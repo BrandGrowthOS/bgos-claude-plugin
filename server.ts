@@ -5477,8 +5477,11 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
               'Set this to true on one reply only when the person asks for a voice note. ' +
               'Wait for a new request before using it again. Keep the reply short and plain, at most 600 characters. ' +
               'Speech skips code blocks, tables and link addresses. ' +
-              'Replies with files or in a group, meeting or channel arrive as text. ' +
-              'If speech fails, the same reply arrives as text. Send it only once.',
+              'The server sends the reply as text instead when it has files, ' +
+              'when it goes to a group, meeting, channel or side thread, or to any chat other than your main chat with your owner, ' +
+              'when Voice notes are off, or when 3 voice notes are already being made at once. ' +
+              'If speech fails, the same reply arrives as text. ' +
+              'The tool result says whether it went as a voice note or as text. Send it only once.',
           },
           files: {
             type: 'array',
@@ -7560,7 +7563,20 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         if (msgId) parts.push(`message_id: ${msgId}`)
         if (resolvedFiles.length) parts.push(`${resolvedFiles.length} file(s)`)
         if (options.length) parts.push(`${options.length} button(s) (${body.renderMode})`)
-        if (body.voice === true) parts.push('Voice note requested')
+        // What became of a voice request, from the stored row the server
+        // answers with: it speaks only where it may (VoiceNoteService
+        // skipReason) and otherwise stores the same reply as text. An answer
+        // without the field cannot tell, so the result says text is possible.
+        if (body.voice === true) {
+          const row = (result as any)?.message
+          parts.push(
+            row != null && typeof row === 'object' && Object.hasOwn(row, 'isAudioMessage')
+              ? row.isAudioMessage === true
+                ? 'sent as a voice note'
+                : 'sent as text, not a voice note'
+              : 'voice note requested, it may arrive as text',
+          )
+        }
         log(`reply sent to chat ${resolvedChatId} (${parts.join(', ')})`)
         // Session controls: refresh the context-window gauge after each
         // successful reply (fire-and-forget, never blocks the reply).
@@ -7594,15 +7610,19 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         return { content: [{ type: 'text', text: `Sent (${parts.join(', ')}) Delivered to ${replyDestination}.${notes.map((n) => `\n${n}`).join('')}` }] }
       } catch (err) {
         if (sendingVoiceReply && isFetchTimeoutError(err)) {
-          // The send may have landed. Stop the reminder for this inbound only.
-          if (pendingInbounds.get(String(resolvedChatId))?.messageId === answeringInboundId) {
-            clearInbound(resolvedChatId)
-          }
-          log('Voice note requested. Send timed out with delivery unconfirmed.')
+          // Delivery unknown, as for a text send that times out: the server
+          // caps speech at a few seconds and then sends text, so a deadline
+          // this long is not speech running late. The reminder stays armed.
+          // A reply that did land clears it when the stream or the poll sees
+          // the agent's own message; a lost one gets the usual reminder.
+          log('Voice note requested. Send timed out with delivery unconfirmed; the reply reminder stays armed.')
           return {
             content: [{
               type: 'text',
-              text: 'Voice note requested. The send timed out and the reply may have been delivered. Do not send it again.',
+              text:
+                'Voice note requested. The send timed out and the reply may have been delivered. ' +
+                'Do not send it again now. If a reply-overdue reminder comes for the message you were answering, ' +
+                'the reply was lost: send it once more then.',
             }],
             isError: true,
           }

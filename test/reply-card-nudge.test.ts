@@ -16,11 +16,17 @@
  *
  * Run with: npx tsx --test test/reply-card-nudge.test.ts
  */
-import { test } from 'node:test'
+import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo, Socket } from 'node:net'
 import ts from 'typescript'
-import { FetchTimeoutError, isFetchTimeoutError } from '../lib/bounded-fetch.ts'
+import { FetchTimeoutError, boundedFetch, isFetchTimeoutError } from '../lib/bounded-fetch.ts'
+import { inboundOwesReply } from '../lib/channel-liveness.ts'
+import { errorBodyText } from '../lib/error-body.ts'
+import { classifyPeerRefusal } from '../lib/peer-refusal.ts'
+import { channelNotifyFor } from './helpers/channel-notify.ts'
 import { collidesWithReserved, escapeAgentButtonValue, getFileCategory, normalizeButtonStyle } from '../lib/message-text.ts'
 import * as peerClosedReply from '../lib/peer-closed-reply.ts'
 
@@ -33,7 +39,12 @@ const START = Date.UTC(2026, 9, 25, 9, 0, 0)
 const MINUTE = 60_000
 const LINE_START = 'This reply would read better as a card'
 const MAIN_CHAT = '33001'
-const VOICE_REQUESTED = 'Voice note requested'
+// What the result says about a voice request, read from the stored row the
+// send-message answer carries (its isAudioMessage).
+const VOICE_SENT = 'sent as a voice note'
+const VOICE_AS_TEXT = 'sent as text, not a voice note'
+const VOICE_MAYBE_TEXT = 'voice note requested, it may arrive as text'
+const VOICE_WORDS = [VOICE_SENT, VOICE_AS_TEXT, VOICE_MAYBE_TEXT, 'Voice note requested']
 
 const EMAIL_DRAFT = [
   'Here is the draft for Sarah, ready to paste:',
@@ -97,6 +108,47 @@ function liftIfPresent(header: string): string {
   return SERVER.slice(start + 1, end + 3)
 }
 
+/** The same, and server.ts must have it. */
+function lift(header: string): string {
+  const found = liftIfPresent(header)
+  assert.ok(found, `${header} exists in server.ts`)
+  return found
+}
+
+// A fake backend on a local port, for the daemon's own HTTP client.
+
+type BackendMode = 'stall' | 'error500'
+const servers: Array<{ server: Server; sockets: Set<Socket> }> = []
+after(async () => {
+  for (const { server, sockets } of servers) {
+    for (const socket of sockets) socket.destroy()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
+
+/** A backend that takes the send and never answers (stall), or answers 500. */
+async function startBackend(mode: BackendMode): Promise<{ url: string; received: string[] }> {
+  const received: string[] = []
+  const sockets = new Set<Socket>()
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => chunks.push(chunk))
+    req.on('end', () => {
+      received.push(Buffer.concat(chunks).toString('utf8'))
+      if (mode === 'stall') return
+      res.writeHead(500, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ statusCode: 500, message: 'Internal server error' }))
+    })
+  })
+  server.on('connection', (socket: Socket) => {
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+  })
+  servers.push({ server, sockets })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1`, received }
+}
+
 type ToolResult = { content: Array<{ type: string; text: string }>; isError?: boolean }
 
 const TEST_FILE = {
@@ -115,6 +167,12 @@ interface Harness {
   sendToPeer(sideThreadChatId: string, conversationId: number, turnState?: string): Promise<ToolResult>
   closedPeerChats: Set<string>
   pendingInbounds: Map<string, { messageId: number }>
+  /** An inbound from the owner that owes a reply, as the daemon records it. */
+  recordInbound(chatId: string, messageId: number): void
+  /** One pass of the reply-overdue sweep. */
+  sweep(): void
+  /** The reply-overdue reminders sent so far, as chat id and message id. */
+  reminders: Array<{ chatId: string; messageId: string }>
   advance(ms: number): void
   /** Exact bytes of every send-message body, in order. */
   sent: string[]
@@ -127,13 +185,35 @@ function harness(opts: {
   fileError?: Error
   peerChats?: string[]
   closedChats?: string[]
+  /** Fields of the stored row the send-message answer carries. */
+  answer?: Record<string, unknown>
+  /** A chat refresh (discoverChats, after the POST) that throws this. */
+  discoverError?: Error
+  /** The daemon's real HTTP client against this backend, in place of the stub. */
+  backend?: string
+  httpTimeoutMs?: number
 }): Harness {
   const source = [
     liftIfPresent('function rememberPeerConvChat('),
     liftIfPresent('function notePeerConversationOpened('),
+    lift('function recordInbound('),
+    lift('function clearInbound('),
+    lift('function checkReplyOverdue('),
+    ...(opts.backend
+      ? [
+          lift('class HttpError extends Error {'),
+          lift('function httpStatusOf('),
+          lift('function bgosCall<T>('),
+          lift('async function bgosPost('),
+        ]
+      : []),
     liftReplyCase(),
     liftSendToPeerCase(),
-  ].join('\n')
+  ]
+    .join('\n')
+    // The sweep's deaf branch names the script it runs from; it never runs
+    // here, and import.meta is not legal outside a module.
+    .replace(/import\.meta\.url/g, 'IMPORT_META_URL')
   const js = ts.transpileModule(source, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
   }).outputText
@@ -151,6 +231,7 @@ function harness(opts: {
 
   const sent: string[] = []
   const logs: string[] = []
+  const reminders: Array<{ chatId: string; messageId: string }> = []
   const closedPeerChats = new Set<string>(opts.closedChats ?? [])
   const pendingInbounds = new Map<string, { messageId: number }>()
   const peerConvByChat = new Map((opts.peerChats ?? []).map((c) => [c, '76']))
@@ -159,6 +240,7 @@ function harness(opts: {
     get: (_t, key) => (key === Symbol.toPrimitive ? () => '' : recorder),
     apply: () => undefined,
   })
+  let mcp: { notification: (n: any) => Promise<void> }
   const Nudges = shapes.ReplyCardNudges as (new (o: { now: () => number }) => unknown) | undefined
   const known: Record<string, unknown> = {
     ...shapes,
@@ -169,7 +251,30 @@ function harness(opts: {
     resolveAuthorizedChat: (id: string) => ({ ok: true, chatId: id, sessionHandle: undefined }),
     peerReplyRefusedChats: new Set<string>(),
     pendingInbounds,
-    clearInbound: (chatId: string) => pendingInbounds.delete(chatId),
+    // The inbound tracker and the reply-overdue sweep, as a live session
+    // reads them: the session is live, so the deaf branch never runs.
+    noteMonitoredChat: () => undefined,
+    markConversationClosed: () => undefined,
+    inboundOwesReply,
+    USER_ID: 'user_owner947',
+    updateDrainMode: false,
+    REPLY_OVERDUE_MS: 240_000,
+    deafSessionAction: () => null,
+    unansweredProbe: () => null,
+    channelLiveness: { lastToolCallAt: 0, recentlyLive: () => true },
+    deafProbeSentAt: null,
+    deafEscalationDone: false,
+    trackMessageOperation: (op: () => Promise<unknown>) => op(),
+    channelNotify: channelNotifyFor(() => mcp),
+    mcp: (mcp = {
+      notification: async (n: { params: { meta?: Record<string, string> } }) => {
+        const meta = n.params.meta ?? {}
+        if (meta.event_type === 'reply_overdue') reminders.push({ chatId: meta.chat_id, messageId: meta.message_id })
+      },
+    }),
+    discoverChats: async () => {
+      if (opts.discoverError) throw opts.discoverError
+    },
     meetingIdByChatId: new Map<string, number>(),
     peerConvByChat,
     peerSideThreadChats: new Set<string>(),
@@ -192,16 +297,34 @@ function harness(opts: {
     usageTracker: { collect: () => null },
     peerRefusalOf: () => null,
     isFetchTimeoutError,
-    bgosPost: async (path: string, body: unknown) => {
-      assert.equal(path, 'send-message')
-      sent.push(JSON.stringify(body))
-      if (opts.sendError) throw opts.sendError
-      const chatId = String((body as { chatId: unknown }).chatId)
-      return {
-        message: { id: 9002 },
-        ...(peerConvByChat.has(chatId) ? { peerDelivery: { state: 'forwarded' } } : {}),
-      }
-    },
+    ...(opts.backend
+      ? {
+          // The daemon's own client (bgosPost, bgosCall, boundedFetch) on a
+          // real socket: a stalled backend times out exactly as it does live.
+          boundedFetch,
+          authHeaders: () => ({}),
+          noteAuthOutcome: () => undefined,
+          isBackendUrl: () => false,
+          messagesCallerHeaders: () => ({}),
+          errorBodyText,
+          classifyPeerRefusal,
+          ownMessages: { noteCreate: () => undefined },
+          a2aRouteRefusedChats: new Set<string>(),
+          API_BASE: opts.backend,
+          HTTP_TIMEOUT_MS: opts.httpTimeoutMs ?? 30_000,
+        }
+      : {
+          bgosPost: async (path: string, body: unknown) => {
+            assert.equal(path, 'send-message')
+            sent.push(JSON.stringify(body))
+            if (opts.sendError) throw opts.sendError
+            const chatId = String((body as { chatId: unknown }).chatId)
+            return {
+              message: { id: 9002, ...(opts.answer ?? {}) },
+              ...(peerConvByChat.has(chatId) ? { peerDelivery: { state: 'forwarded' } } : {}),
+            }
+          },
+        }),
     // The gate's own inputs, as a Linux pairing with no tmux target reads them.
     compactTarget: null,
     FLOOR_HOOK: { registered: false },
@@ -219,10 +342,15 @@ function harness(opts: {
     },
   })
   // eslint-disable-next-line no-new-func
-  const factory = new Function('scope', `with (scope) {\n${js}\nreturn { replyTool, sendToPeerTool }\n}`)
+  const factory = new Function(
+    'scope',
+    `with (scope) {\n${js}\nreturn { replyTool, sendToPeerTool, recordInbound, checkReplyOverdue }\n}`,
+  )
   const lifted = factory(scope) as {
     replyTool(args: Record<string, unknown>): Promise<ToolResult>
     sendToPeerTool(args: Record<string, unknown>): Promise<ToolResult>
+    recordInbound(chatId: string, messageId: number, turnState?: string, senderKind?: string | null, actingUserId?: string | null): void
+    checkReplyOverdue(): void
   }
 
   return {
@@ -238,6 +366,9 @@ function harness(opts: {
     },
     closedPeerChats,
     pendingInbounds,
+    recordInbound: (chatId, messageId) => lifted.recordInbound(chatId, messageId, undefined, 'user', 'user_owner947'),
+    sweep: () => lifted.checkReplyOverdue(),
+    reminders,
     advance: (ms) => {
       clock += ms
     },
@@ -299,8 +430,11 @@ test('the reply schema lists the optional boolean voice field and its guidance',
       'Set this to true on one reply only when the person asks for a voice note.',
       'Wait for a new request before using it again. Keep the reply short and plain, at most 600 characters.',
       'Speech skips code blocks, tables and link addresses.',
-      'Replies with files or in a group, meeting or channel arrive as text.',
-      'If speech fails, the same reply arrives as text. Send it only once.',
+      'The server sends the reply as text instead when it has files,',
+      'when it goes to a group, meeting, channel or side thread, or to any chat other than your main chat with your owner,',
+      'when Voice notes are off, or when 3 voice notes are already being made at once.',
+      'If speech fails, the same reply arrives as text.',
+      'The tool result says whether it went as a voice note or as text. Send it only once.',
     ].join(' '),
   )
 })
@@ -329,17 +463,46 @@ test('a requested voice note adds just the voice field on that single reply', as
   assert.deepEqual(JSON.parse(h.sent[0]), { ...JSON.parse(h.sent[1]), voice: true })
 })
 
-test('the tool result and send log say a voice note was requested for that reply', async () => {
+test('the result and send log say a voice note when the stored row is one', async () => {
+  const h = harness({ declared: UNDECLARED, answer: { isAudioMessage: true } })
+  const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  assert.equal(textOf(result), `Sent (message_id: 9002, ${VOICE_SENT}) Delivered to the main chat 33001.`)
+  const sendLog = h.logs.filter((line) => line.startsWith('reply sent to chat '))
+  assert.deepEqual(sendLog, [`reply sent to chat 33001 (message_id: 9002, ${VOICE_SENT})`])
+})
+
+test('the result and send log say text when the server stored the voice request as text', async () => {
+  // The server answers with the stored row: a reply it did not speak (files,
+  // a group, a side thread, Voice notes off, speech failed) is a text row.
+  for (const isAudioMessage of [null, false]) {
+    const h = harness({ declared: UNDECLARED, answer: { isAudioMessage } })
+    const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+    assert.equal(
+      textOf(result),
+      `Sent (message_id: 9002, ${VOICE_AS_TEXT}) Delivered to the main chat 33001.`,
+      `isAudioMessage = ${isAudioMessage}`,
+    )
+    assert.ok(h.logs.some((line) => line === `reply sent to chat 33001 (message_id: 9002, ${VOICE_AS_TEXT})`), h.logs.join('\n'))
+    assert.ok(!textOf(result).includes(VOICE_SENT))
+  }
+})
+
+test('an answer without isAudioMessage says the voice note may arrive as text', async () => {
   const h = harness({ declared: UNDECLARED })
   const text = 'The notes are ready.'
   const result = await h.reply(MAIN_CHAT, text, { voice: true })
-  assert.ok(textOf(result).includes(VOICE_REQUESTED))
+  assert.equal(textOf(result), `Sent (message_id: 9002, ${VOICE_MAYBE_TEXT}) Delivered to the main chat 33001.`)
   const ordinary = await h.reply(MAIN_CHAT, text)
-  assert.ok(!textOf(ordinary).includes(VOICE_REQUESTED))
+  for (const words of VOICE_WORDS) assert.ok(!textOf(ordinary).includes(words), words)
   const sendLogs = h.logs.filter((line) => line.startsWith('reply sent to chat '))
   assert.equal(sendLogs.length, 2)
-  assert.ok(sendLogs[0].includes(VOICE_REQUESTED))
-  assert.ok(!sendLogs[1].includes(VOICE_REQUESTED))
+  assert.ok(sendLogs[0].includes(VOICE_MAYBE_TEXT))
+  for (const words of VOICE_WORDS) assert.ok(!sendLogs[1].includes(words), words)
+})
+
+test('an ordinary reply never reads a voice word, even off an audio row', async () => {
+  const h = harness({ declared: UNDECLARED, answer: { isAudioMessage: true } })
+  assert.equal(textOf(await h.reply(MAIN_CHAT, 'The notes are ready.')), 'Sent (message_id: 9002) Delivered to the main chat 33001.')
 })
 
 test('ordinary replies omit voice and keep the same request bytes', async () => {
@@ -355,15 +518,68 @@ test('ordinary replies omit voice and keep the same request bytes', async () => 
   assert.equal(h.sent.length, 5)
 })
 
-test('a voice send timeout warns against a resend and clears its overdue reminder', async () => {
+test('a voice send timeout says the reply may have landed and keeps its overdue reminder', async () => {
   const sendError = new FetchTimeoutError('POST send-message', 30_000)
   const h = harness({ declared: UNDECLARED, sendError })
-  h.pendingInbounds.set(MAIN_CHAT, { messageId: 1 })
+  const inbound = { messageId: 1 }
+  h.pendingInbounds.set(MAIN_CHAT, inbound)
   const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
   assert.equal(result.isError, true)
-  assert.match(textOf(result), /timed out.*may have been delivered.*Do not send it again\./)
+  assert.equal(
+    textOf(result),
+    'Voice note requested. The send timed out and the reply may have been delivered. ' +
+      'Do not send it again now. If a reply-overdue reminder comes for the message you were answering, ' +
+      'the reply was lost: send it once more then.',
+  )
   assert.equal(h.sent.length, 1)
-  assert.equal(h.pendingInbounds.has(MAIN_CHAT), false)
+  // A landed reply clears the tracker when the stream or the poll sees it; a
+  // lost one is still owed, so the tracker stays.
+  assert.equal(h.pendingInbounds.get(MAIN_CHAT), inbound)
+})
+
+test('P2: a stalled backend times out a voice reply and the reminder still fires', async () => {
+  const backend = await startBackend('stall')
+  const h = harness({ declared: UNDECLARED, backend: backend.url, httpTimeoutMs: 300 })
+  h.recordInbound(MAIN_CHAT, 501)
+  const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  assert.equal(result.isError, true)
+  assert.match(textOf(result), /^Voice note requested\. The send timed out and the reply may have been delivered\./)
+  assert.equal(backend.received.length, 1, 'the backend took the send')
+  assert.equal(JSON.parse(backend.received[0]).voice, true)
+  assert.ok(h.logs.some((line) => line.startsWith('network deadline exceeded after 300ms: POST send-message')), h.logs.join('\n'))
+
+  // Nothing was stored, so nothing clears the tracker: four minutes after the
+  // owner's message the sweep reminds the agent, once.
+  h.advance(239_000)
+  h.sweep()
+  assert.deepEqual(h.reminders, [], 'not before four minutes')
+  h.advance(1_000)
+  h.sweep()
+  h.sweep()
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(h.reminders, [{ chatId: MAIN_CHAT, messageId: '501' }])
+})
+
+test('P1: a voice reply the backend answers with HTTP 500 reads as a failure, not a timeout', async () => {
+  const backend = await startBackend('error500')
+  const h = harness({ declared: UNDECLARED, backend: backend.url })
+  h.recordInbound(MAIN_CHAT, 501)
+  const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  assert.equal(result.isError, true)
+  assert.match(textOf(result), /^Failed to send: POST 500: /)
+  assert.doesNotMatch(textOf(result), /timed out|may have been delivered/)
+  assert.equal(backend.received.length, 1)
+  assert.ok(h.pendingInbounds.has(MAIN_CHAT), 'the reminder stays armed')
+})
+
+test('a timeout after a voice POST that landed reads as the ordinary failure (the flag resets)', async () => {
+  // The send landed; the chat refresh that follows for an unknown chat then
+  // timed out. That is not a voice send timeout.
+  const discoverError = new FetchTimeoutError('GET chats', 30_000)
+  const h = harness({ declared: UNDECLARED, discoverError })
+  const result = await h.reply('33099', 'The notes are ready.', { voice: true })
+  assert.equal(h.sent.length, 1)
+  assert.equal(textOf(result), `Failed to send: ${discoverError.message}`)
 })
 
 test('a voice send timeout keeps the reminder for a newer inbound', async () => {
