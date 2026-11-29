@@ -20,6 +20,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
+import { FetchTimeoutError, isFetchTimeoutError } from '../lib/bounded-fetch.ts'
 import { collidesWithReserved, escapeAgentButtonValue, getFileCategory, normalizeButtonStyle } from '../lib/message-text.ts'
 import * as peerClosedReply from '../lib/peer-closed-reply.ts'
 
@@ -31,6 +32,8 @@ const SERVER = readFileSync(new URL('../server.ts', import.meta.url), 'utf8').re
 const START = Date.UTC(2026, 9, 25, 9, 0, 0)
 const MINUTE = 60_000
 const LINE_START = 'This reply would read better as a card'
+const MAIN_CHAT = '33001'
+const VOICE_REQUESTED = 'Voice note requested'
 
 const EMAIL_DRAFT = [
   'Here is the draft for Sarah, ready to paste:',
@@ -111,6 +114,7 @@ interface Harness {
   /** send_to_peer, the backend answering with this side thread and conversation. */
   sendToPeer(sideThreadChatId: string, conversationId: number, turnState?: string): Promise<ToolResult>
   closedPeerChats: Set<string>
+  pendingInbounds: Map<string, { messageId: number }>
   advance(ms: number): void
   /** Exact bytes of every send-message body, in order. */
   sent: string[]
@@ -119,7 +123,8 @@ interface Harness {
 
 function harness(opts: {
   declared: () => readonly string[]
-  failSend?: boolean
+  sendError?: Error
+  fileError?: Error
   peerChats?: string[]
   closedChats?: string[]
 }): Harness {
@@ -147,6 +152,7 @@ function harness(opts: {
   const sent: string[] = []
   const logs: string[] = []
   const closedPeerChats = new Set<string>(opts.closedChats ?? [])
+  const pendingInbounds = new Map<string, { messageId: number }>()
   const peerConvByChat = new Map((opts.peerChats ?? []).map((c) => [c, '76']))
   let peerSendResult: unknown = null
   const recorder: unknown = new Proxy(function () {}, {
@@ -162,11 +168,12 @@ function harness(opts: {
     ASSISTANT_ID: '947',
     resolveAuthorizedChat: (id: string) => ({ ok: true, chatId: id, sessionHandle: undefined }),
     peerReplyRefusedChats: new Set<string>(),
-    pendingInbounds: new Map<string, unknown>(),
+    pendingInbounds,
+    clearInbound: (chatId: string) => pendingInbounds.delete(chatId),
     meetingIdByChatId: new Map<string, number>(),
     peerConvByChat,
     peerSideThreadChats: new Set<string>(),
-    mainChatIds: ['33001'],
+    mainChatIds: [MAIN_CHAT],
     groupChatIds: new Set<string>(),
     meetingChatIds: new Set<string>(),
     peerConvChats: new Map((opts.peerChats ?? []).map((c) => ['76', c])),
@@ -177,14 +184,18 @@ function harness(opts: {
     escapeAgentButtonValue,
     getFileCategory,
     normalizeButtonStyle,
-    resolveFile: async () => TEST_FILE,
+    resolveFile: async () => {
+      if (opts.fileError) throw opts.fileError
+      return TEST_FILE
+    },
     recentButtonPrompts: new Map<string, unknown>(),
     usageTracker: { collect: () => null },
     peerRefusalOf: () => null,
+    isFetchTimeoutError,
     bgosPost: async (path: string, body: unknown) => {
       assert.equal(path, 'send-message')
       sent.push(JSON.stringify(body))
-      if (opts.failSend) throw new Error('HTTP 500: Internal server error')
+      if (opts.sendError) throw opts.sendError
       const chatId = String((body as { chatId: unknown }).chatId)
       return {
         message: { id: 9002 },
@@ -226,6 +237,7 @@ function harness(opts: {
       })
     },
     closedPeerChats,
+    pendingInbounds,
     advance: (ms) => {
       clock += ms
     },
@@ -270,17 +282,64 @@ test('a prose reply returns the plain result', async () => {
   assert.equal(textOf(await h.reply('33001', PROSE)), 'Sent (message_id: 9002) Delivered to the main chat 33001.')
 })
 
-test('a requested voice note sends true on that single reply', async () => {
+test('the reply schema lists the optional boolean voice field and its guidance', () => {
+  const start = SERVER.indexOf("\n      name: 'reply',")
+  const end = SERVER.indexOf("\n      name: 'propose_plan',", start)
+  assert.ok(start >= 0 && end > start, 'find the reply tool schema')
+  const schema = SERVER.slice(start, end)
+  const voice = schema.match(/^ {10}voice: \{\n([\s\S]*?)^ {10}\},$/m)
+  assert.ok(voice, 'voice is in the reply schema')
+  assert.match(voice[1], /^\s*type: 'boolean',$/m)
+  assert.doesNotMatch(schema, /^\s*required:.*'voice'/m)
+  const description = voice[1].match(/^\s*description:([\s\S]*)$/m)
+  assert.ok(description, 'voice has a description')
+  assert.equal(
+    Array.from(description[1].matchAll(/'([^']*)'/g), (part) => part[1]).join(''),
+    [
+      'Set this to true on one reply only when the person asks for a voice note.',
+      'Wait for a new request before using it again. Keep the reply short and plain, at most 600 characters.',
+      'Speech skips code blocks, tables and link addresses.',
+      'Replies with files or in a group, meeting or channel arrive as text.',
+      'If speech fails, the same reply arrives as text. Send it only once.',
+    ].join(' '),
+  )
+})
+
+test('the bundled instructions tell the caller when to ask for a voice note', () => {
+  const start = SERVER.indexOf('    instructions: [\n')
+  const end = SERVER.indexOf("\n    ].join('\\n'),", start)
+  assert.ok(start >= 0 && end > start, 'find the bundled instructions')
+  const lines = SERVER.slice(start, end).split('\n').map((line) => line.trim())
+  assert.ok(lines.includes(
+    "'Set `voice: true` on one short, plain reply only when the person asks for a voice note.',",
+  ), 'the voice note instruction is on its own line')
+})
+
+test('a requested voice note adds just the voice field on that single reply', async () => {
   const h = harness({ declared: UNDECLARED })
   const text = 'The notes are ready.'
-  const result = await h.reply('33001', text, { voice: true })
+  const result = await h.reply(MAIN_CHAT, text, { voice: true })
   assert.ok(!result.isError, textOf(result))
   assert.equal(h.sent.length, 1)
   assert.equal(JSON.parse(h.sent[0]).voice, true)
 
-  await h.reply('33001', text)
+  await h.reply(MAIN_CHAT, text)
   assert.equal(h.sent.length, 2)
   assert.ok(!Object.hasOwn(JSON.parse(h.sent[1]), 'voice'))
+  assert.deepEqual(JSON.parse(h.sent[0]), { ...JSON.parse(h.sent[1]), voice: true })
+})
+
+test('the tool result and send log say a voice note was requested for that reply', async () => {
+  const h = harness({ declared: UNDECLARED })
+  const text = 'The notes are ready.'
+  const result = await h.reply(MAIN_CHAT, text, { voice: true })
+  assert.ok(textOf(result).includes(VOICE_REQUESTED))
+  const ordinary = await h.reply(MAIN_CHAT, text)
+  assert.ok(!textOf(ordinary).includes(VOICE_REQUESTED))
+  const sendLogs = h.logs.filter((line) => line.startsWith('reply sent to chat '))
+  assert.equal(sendLogs.length, 2)
+  assert.ok(sendLogs[0].includes(VOICE_REQUESTED))
+  assert.ok(!sendLogs[1].includes(VOICE_REQUESTED))
 })
 
 test('ordinary replies omit voice and keep the same request bytes', async () => {
@@ -289,11 +348,49 @@ test('ordinary replies omit voice and keep the same request bytes', async () => 
   await h.reply('33001', text)
   assert.ok(!Object.hasOwn(JSON.parse(h.sent[0]), 'voice'))
 
-  for (const voice of [false, 'true', 1]) {
+  for (const voice of [false, 'true', 1, null]) {
     await h.reply('33001', text, { voice })
     assert.equal(h.sent.at(-1), h.sent[0], `body for voice = ${JSON.stringify(voice)}`)
   }
-  assert.equal(h.sent.length, 4)
+  assert.equal(h.sent.length, 5)
+})
+
+test('a voice send timeout warns against a resend and clears its overdue reminder', async () => {
+  const sendError = new FetchTimeoutError('POST send-message', 30_000)
+  const h = harness({ declared: UNDECLARED, sendError })
+  h.pendingInbounds.set(MAIN_CHAT, { messageId: 1 })
+  const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  assert.equal(result.isError, true)
+  assert.match(textOf(result), /timed out.*may have been delivered.*Do not send it again\./)
+  assert.equal(h.sent.length, 1)
+  assert.equal(h.pendingInbounds.has(MAIN_CHAT), false)
+})
+
+test('a voice send timeout keeps the reminder for a newer inbound', async () => {
+  const sendError = new FetchTimeoutError('POST send-message', 30_000)
+  const h = harness({ declared: UNDECLARED, sendError })
+  h.pendingInbounds.set(MAIN_CHAT, { messageId: 1 })
+  const reply = h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  assert.equal(h.sent.length, 1, 'the send is in flight')
+  const newer = { messageId: 2 }
+  h.pendingInbounds.set(MAIN_CHAT, newer)
+  await reply
+  assert.equal(h.pendingInbounds.get(MAIN_CHAT), newer)
+})
+
+test('ordinary send and voice file upload timeouts keep the existing error', async () => {
+  const sendError = new FetchTimeoutError('POST send-message', 30_000)
+  const ordinary = harness({ declared: UNDECLARED, sendError })
+  const text = 'The notes are ready.'
+  ordinary.pendingInbounds.set(MAIN_CHAT, { messageId: 1 })
+  assert.equal(textOf(await ordinary.reply(MAIN_CHAT, text)), `Failed to send: ${sendError.message}`)
+  assert.ok(ordinary.pendingInbounds.has(MAIN_CHAT))
+
+  const fileError = new FetchTimeoutError('PUT file', 30_000)
+  const upload = harness({ declared: UNDECLARED, fileError })
+  const result = await upload.reply(MAIN_CHAT, text, { voice: true, files: [{ path: 'notes.txt' }] })
+  assert.equal(textOf(result), `Failed to send: ${fileError.message}`)
+  assert.equal(upload.sent.length, 0)
 })
 
 test('a reply with a file and buttons still sends them with ordinary rendering', async () => {
@@ -345,7 +442,7 @@ test('the sent message body is byte identical with or without the nudge', async 
 })
 
 test('a failed send is not nudged and reads as before', async () => {
-  const h = harness({ declared: DECLARED, failSend: true })
+  const h = harness({ declared: DECLARED, sendError: new Error('HTTP 500: Internal server error') })
   const result = await h.reply('33001', TABLE)
   assert.equal(result.isError, true)
   assert.equal(textOf(result), 'Failed to send: HTTP 500: Internal server error')

@@ -7421,6 +7421,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         }
       }
 
+      let sendingVoiceReply = false
       try {
         const resolvedFiles: ResolvedFile[] = []
         if (filesInput?.length) {
@@ -7473,7 +7474,9 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
           /* usage is optional enrichment; never block a reply on it */
         }
 
+        sendingVoiceReply = body.voice === true
         const result = await bgosPost('send-message', body)
+        sendingVoiceReply = false
         const msgId = (result as any)?.message?.id
         // The server resolves session handles, including older handles whose
         // local mapping has been replaced. Classify its actual stored chat,
@@ -7557,6 +7560,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         if (msgId) parts.push(`message_id: ${msgId}`)
         if (resolvedFiles.length) parts.push(`${resolvedFiles.length} file(s)`)
         if (options.length) parts.push(`${options.length} button(s) (${body.renderMode})`)
+        if (body.voice === true) parts.push('Voice note requested')
         log(`reply sent to chat ${resolvedChatId} (${parts.join(', ')})`)
         // Session controls: refresh the context-window gauge after each
         // successful reply (fire-and-forget, never blocks the reply).
@@ -7589,6 +7593,20 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         const notes = [cardNudge, decisionWarning].filter((n): n is string => n !== null)
         return { content: [{ type: 'text', text: `Sent (${parts.join(', ')}) Delivered to ${replyDestination}.${notes.map((n) => `\n${n}`).join('')}` }] }
       } catch (err) {
+        if (sendingVoiceReply && isFetchTimeoutError(err)) {
+          // The send may have landed. Stop the reminder for this inbound only.
+          if (pendingInbounds.get(String(resolvedChatId))?.messageId === answeringInboundId) {
+            clearInbound(resolvedChatId)
+          }
+          log('Voice note requested. Send timed out with delivery unconfirmed.')
+          return {
+            content: [{
+              type: 'text',
+              text: 'Voice note requested. The send timed out and the reply may have been delivered. Do not send it again.',
+            }],
+            isError: true,
+          }
+        }
         if (peerRefusalOf(err) === PEER_NOT_PARTICIPANT) {
           // HOAI refuses this reply every time (lib/peer-refusal.ts). Say so in
           // words the model cannot take for a hiccup, answer any later reply
