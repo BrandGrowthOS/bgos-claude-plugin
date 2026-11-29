@@ -20,6 +20,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
+import { collidesWithReserved, escapeAgentButtonValue, getFileCategory, normalizeButtonStyle } from '../lib/message-text.ts'
 import * as peerClosedReply from '../lib/peer-closed-reply.ts'
 
 // Absent on code without the nudge, which is exactly what the red run needs.
@@ -95,8 +96,18 @@ function liftIfPresent(header: string): string {
 
 type ToolResult = { content: Array<{ type: string; text: string }>; isError?: boolean }
 
+const TEST_FILE = {
+  fileName: 'notes.txt',
+  fileData: 'data:text/plain;base64,bm90ZXM=',
+  fileMimeType: 'text/plain',
+  isImage: false,
+  isVideo: false,
+  isDocument: true,
+  isAudio: false,
+}
+
 interface Harness {
-  reply(chatId: string, text: string): Promise<ToolResult>
+  reply(chatId: string, text: string, fields?: Record<string, unknown>): Promise<ToolResult>
   /** send_to_peer, the backend answering with this side thread and conversation. */
   sendToPeer(sideThreadChatId: string, conversationId: number, turnState?: string): Promise<ToolResult>
   closedPeerChats: Set<string>
@@ -162,6 +173,11 @@ function harness(opts: {
     closedPeerChats,
     bgosPeerPost: async () => peerSendResult,
     protectBackslashesForMarkdown: (text: string) => text,
+    collidesWithReserved,
+    escapeAgentButtonValue,
+    getFileCategory,
+    normalizeButtonStyle,
+    resolveFile: async () => TEST_FILE,
     recentButtonPrompts: new Map<string, unknown>(),
     usageTracker: { collect: () => null },
     peerRefusalOf: () => null,
@@ -199,7 +215,7 @@ function harness(opts: {
   }
 
   return {
-    reply: (chatId, text) => lifted.replyTool({ chat_id: chatId, text }),
+    reply: (chatId, text, fields) => lifted.replyTool({ chat_id: chatId, text, ...fields }),
     sendToPeer: (sideThreadChatId, conversationId, turnState) => {
       peerSendResult = { sideThreadChatId: Number(sideThreadChatId), conversationId, message: { id: 9100 } }
       return lifted.sendToPeerTool({
@@ -252,6 +268,51 @@ test('a card shaped reply returns the line once, a second within 30 minutes does
 test('a prose reply returns the plain result', async () => {
   const h = harness({ declared: DECLARED })
   assert.equal(textOf(await h.reply('33001', PROSE)), 'Sent (message_id: 9002) Delivered to the main chat 33001.')
+})
+
+test('a requested voice note sends true on that single reply', async () => {
+  const h = harness({ declared: UNDECLARED })
+  const text = 'The notes are ready.'
+  const result = await h.reply('33001', text, { voice: true })
+  assert.ok(!result.isError, textOf(result))
+  assert.equal(h.sent.length, 1)
+  assert.equal(JSON.parse(h.sent[0]).voice, true)
+
+  await h.reply('33001', text)
+  assert.equal(h.sent.length, 2)
+  assert.ok(!Object.hasOwn(JSON.parse(h.sent[1]), 'voice'))
+})
+
+test('ordinary replies omit voice and keep the same request bytes', async () => {
+  const h = harness({ declared: UNDECLARED })
+  const text = 'The notes are ready.'
+  await h.reply('33001', text)
+  assert.ok(!Object.hasOwn(JSON.parse(h.sent[0]), 'voice'))
+
+  for (const voice of [false, 'true', 1]) {
+    await h.reply('33001', text, { voice })
+    assert.equal(h.sent.at(-1), h.sent[0], `body for voice = ${JSON.stringify(voice)}`)
+  }
+  assert.equal(h.sent.length, 4)
+})
+
+test('a reply with a file and buttons still sends them with ordinary rendering', async () => {
+  const h = harness({ declared: UNDECLARED })
+  const result = await h.reply('33001', 'Review the notes?', {
+    files: [{ path: 'notes.txt' }],
+    buttons: [{ label: 'Review', value: 'review' }, { label: 'Later', value: 'later' }],
+  })
+  assert.ok(!result.isError, textOf(result))
+  assert.equal(h.sent.length, 1)
+  const body = JSON.parse(h.sent[0])
+  assert.ok(!Object.hasOwn(body, 'voice'))
+  assert.equal(body.hasAttachment, true)
+  assert.deepEqual(body.files, [TEST_FILE])
+  assert.deepEqual(body.options, [
+    { text: 'Review', callbackData: 'u:review' },
+    { text: 'Later', callbackData: 'u:later' },
+  ])
+  assert.equal(body.renderMode, 'inline')
 })
 
 test('an undeclared daemon never gets the line', async () => {

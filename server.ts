@@ -3611,6 +3611,7 @@ const mcp = new Server(
       '',
       'Once you have a response, use the `reply` tool to send it back.',
       'The reply will appear as a chat bubble in the BGOS desktop/mobile app.',
+      'Set `voice: true` on one short, plain reply only when the person asks for a voice note.',
       'You can use markdown in your replies: **bold**, *italic*, `inline code`,',
       'fenced code blocks, [links](url), #/##/### headers, lists, > blockquotes.',
       'Tables do not render on mobile - use lists instead.',
@@ -5469,6 +5470,15 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
               'auto-link (Telegram-style); masked [text](url) links show the ' +
               'user an "Open this link?" confirmation, so prefer bare URLs. ' +
               'URLs in code spans stay plain. Optional if sending files or buttons.',
+          },
+          voice: {
+            type: 'boolean',
+            description:
+              'Set this to true on one reply only when the person asks for a voice note. ' +
+              'Wait for a new request before using it again. Keep the reply short and plain, at most 600 characters. ' +
+              'Speech skips code blocks, tables and link addresses. ' +
+              'Replies with files or in a group, meeting or channel arrive as text. ' +
+              'If speech fails, the same reply arrives as text. Send it only once.',
           },
           files: {
             type: 'array',
@@ -7442,6 +7452,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
           isMixedAttachments: isMixedAttachments || null,
           files: resolvedFiles,
           options,
+          ...(rawArgs.voice === true ? { voice: true } : {}),
           // Prefer the opaque, server-minted handle when we have one, the
           // hardened backend treats it as authoritative for chat resolution.
           ...(replySessionHandle ? { sessionHandle: replySessionHandle } : {}),
