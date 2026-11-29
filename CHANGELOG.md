@@ -2,6 +2,18 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.90.34 (2026-11-29)
+
+Background notices and Stop feedback leave delivery receipts available for their original messages. Older clipped prompts with an unknown source cannot open private access.
+
+## 0.90.33 (2026-11-29)
+
+**A long owner task keeps its access to schedules, boards, artifacts and the browser when the agent's own goal line arrives mid turn.** When the agent created a mission with Keep working inside the owner's own message turn, the daemon typed `/goal <condition>` into the session. The CLI then handed its own `Goal set: <condition>` notice to the prompt hook as a prompt of the running turn (the `/goal` line itself when idle; `docs/evidence/2026-11-29-privturn/goal-prompt-forms.md`). The tracker took it for a prompt with no delivery, so every private tool refused until the owner wrote again ("its current sender could not be verified"). The daemon now records both forms before it types the line (`noteOwnGoal`, `goalSetPrompts`), tied to the owner turn bound at that moment, and only when the goal's condition was written inside that very turn: its own `create_mission`, stamped before the request leaves while the owner's own turn is bound (`noteOwnWrite`). That one prompt keeps that one turn. Who wrote the frame that armed the goal does not count: a mission created in another sender's turn, or edited in the app, and armed later by any frame, still ends the owner's turn, and so does every line after a daemon restart, which forgets the stamps. The same words typed by anyone else, typed while no owner turn is bound, typed in an earlier turn or submitted a second time still end it too.
+
+**The owner's own question card answers count as the owner's when the server says the owner answered in person.** An ask answer now keeps the server's stamps (`answeredByUserId`, and `humanPrincipal` beside the payload). When every answer of a card is the owner's, in person, on the options as the agent posted them, its `ask_answered` turn is the owner's, once, under its `ask:<id>` fire; email_send still never treats it as a reason to send. Unlike a tap, this has no 90 s window: the sweep at boot, on a reconnect and on its timer announces a completed card whenever it finds it, so an answer of any age opens the owner's turn, once per ask id. Anything else stays as it was: another answerer, a machine credential, a reworded option, an `ask_withdrawn` card. Button taps are unchanged.
+
+Guards: `test/private-turn-trusted-events.test.ts`, `test/ask-tracker.test.ts`.
+
 ## 0.90.32 (2026-11-27)
 
 **The agent browser says a busy browser ran nothing and can be retried.** When the managed browser is still finishing an earlier command, the bundled shim waits and sends the same call again for a short, bounded time (`HOAI_BUSY_RETRY_MS`, default 15 s, `0` turns it off), on a call and while connecting. If it is still busy, the agent is told `browser_runtime_busy`: nothing ran and it can try again, instead of being told the action may have run. One shim now sends one command at a time to one browser profile.

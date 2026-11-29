@@ -229,7 +229,7 @@ export function agentHost(t: any) {
         if (entrySession() !== attachedSession) attach()
         if (payload.hook_event_name === 'SessionEnd') tracker.end({ at: lineAt(line), startedAt: line?.startedAt })
         if (payload.hook_event_name === 'UserPromptSubmit') {
-          const began = tracker.begin({ prompt: payload.prompt, promptHash: payload.hoai_clipped === true ? payload.prompt_sha256 : undefined, sessionId: hookSessionId, promptId: payload.prompt_id, startedAt: line?.startedAt })
+          const began = tracker.beginHook(payload, line?.startedAt)
           const matched = turnChat.matchDelivered(String(payload.prompt ?? ''))
           if (began !== 'repeat' && began !== 'replayed' && (began !== 'no-token' || matched !== null)) lines.push(privateBeginLine(began, hookSessionId))
         }
@@ -371,8 +371,8 @@ export function agentHost(t: any) {
       return host.raw(`[Meeting #77] Sam: ${text}${tag}`, { event_type: 'meeting_message', meeting_id: '77', chat_id: String(MEETING_CHAT) })
     },
     /** The CLI's UserPromptSubmit for one prompt (its own prompt_id); nothing runs until mark() or spool(). */
-    prompt(prompt: string): Submission {
-      return submission(payloadOf('UserPromptSubmit', { prompt_id: randomUUID(), prompt }))
+    prompt(prompt: string, promptId: string = randomUUID()): Submission {
+      return submission(payloadOf('UserPromptSubmit', { prompt_id: promptId, prompt }))
     },
     /**
      * Another claude session in this agent's folder (a person's own claude there, or a second session of the agent),

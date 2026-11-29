@@ -406,11 +406,31 @@ export function buildGoalSetInjectionSteps(
   t: TmuxTarget,
   condition: string,
 ): InjectionStep[] | null {
+  const line = goalSetText(condition)
+  return line === null ? null : typeSteps(t, line)
+}
+
+/**
+ * The exact line the goal lane types for a condition (`/goal <condition>`, trimmed), or null when it types none. The
+ * daemon records this line with the private turn tracker before it types it (noteOwnGoal): the CLI runs it as a
+ * prompt of the turn it lands in, and that prompt is the daemon's own keystrokes, not anyone's message.
+ */
+export function goalSetText(condition: unknown): string | null {
   if (typeof condition !== 'string') return null
   const trimmed = condition.trim()
   if (trimmed === '') return null
   if (trimmed.length > GOAL_CONDITION_MAX) return null
   if (CONTROL_CHAR_RE.test(trimmed)) return null
   if (trimmed.startsWith('/')) return null
-  return typeSteps(t, `/goal ${trimmed}`)
+  return `/goal ${trimmed}`
+}
+
+/**
+ * Every prompt the CLI hands UserPromptSubmit for that typed line (claude 2.1.332, docs/evidence/2026-11-29-privturn):
+ * the line itself when the session is idle, and its own `Goal set: <condition>` when the line lands while a turn runs
+ * (it queues the command and injects that notice into the running turn). Empty when the lane types nothing.
+ */
+export function goalSetPrompts(condition: unknown): string[] {
+  const line = goalSetText(condition)
+  return line === null ? [] : [line, `Goal set: ${line.slice('/goal '.length)}`]
 }
