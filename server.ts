@@ -9105,7 +9105,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       }
 
       // Where the goal condition is written: stamped here, before the request leaves, only in the owner's own turn
-      // (noteOwnMissionCreate, board row 01a223b4, review F1), then bound to the id the create answers with.
+      // (noteOwnMissionCreate, the goal line rule), then bound to the id the create answers with.
       const settleOwnCreate = noteOwnMissionCreate(built.body.title)
       try {
         const result = (await bgosPost(builtPath.path, {
@@ -14525,7 +14525,7 @@ function announceCompleteAsks(via: string): void {
           // as the owner's, given in person (answeredByUserId with
           // humanPrincipal), on the options this daemon posted
           // (askAnsweredByOwner): then it opens, or keeps, an owner turn once,
-          // under its ask:<id> fire (board row 01a223b4). Any other answer is
+          // under its ask:<id> fire (the owner answer rule). Any other answer is
           // noted like any other untracked card, as before.
           content: privateTapCardNoting({ tracker: privateTurns, lane: 'ask', ownerUserId: USER_ID, chatId: ask.chatId, messageId: ask.questions[0]?.messageId, tapperUserId: null, humanPrincipal: isHumanClick(null), answeredAt: null, receivedAt: Date.now(), callbackData: '', customText: null, posted: false, askId: ask.askId, ownerAnswered: askAnsweredByOwner(ask, USER_ID), content: event.content }),
           meta: event.meta,
@@ -15239,7 +15239,7 @@ function clearNativeGoal(why: string): void {
   if (!compactTarget) return
   if (goalLane.condition === null || goalLane.closed) return
   goalSelfClears += 1
-  // The line is this daemon's own keystrokes: the owner's turn it lands in keeps its private access (board row 01a223b4).
+  // The line is this daemon's own keystrokes: the owner's turn it lands in keeps its private access (the goal line rule).
   privateTurns.noteOwnGoalClear()
   void runGoalInjection(buildInjectionSteps(compactTarget, 'goalClear'), `clear the goal (${why})`)
 }
@@ -15304,11 +15304,11 @@ async function armNativeGoal(
       `(cap ${command.turnCap ?? 'none'}, ${command.turnsBefore} turns already used)`,
   )
   // Recorded BEFORE the keystrokes: the CLI runs the typed line as a prompt of the turn it lands in, with no delivery
-  // token, and that ended the owner's own turn mid task (board row 01a223b4, 2026-11-28). It is this daemon's own line,
+  // token, and that ended the owner's own turn mid task (seen 2026-11-28). It is this daemon's own line,
   // so the owner turn bound now keeps its private access; any other turn, or the same words typed by anyone else, does not.
   // Only when the condition was WRITTEN in that very owner turn: this daemon's own create_mission made in it
   // (noteOwnMissionCreate's stamp), never who wrote the frame. A peer's words armed by the agent's own tick in a later
-  // owner turn still end it (review F1), and so does every line after a daemon restart, which forgets the stamps.
+  // owner turn still end it, and so does every line after a daemon restart, which forgets the stamps.
   // Both forms the CLI may hand the hook (goalSetPrompts): the line itself, or `Goal set: <condition>` mid turn.
   const ownLine = privateTurns.noteOwnGoal({
     missionId: command.missionId, condition: command.condition, created: ownCreate, lines: goalSetPrompts(command.condition),
@@ -15647,8 +15647,8 @@ async function stopGoalIfDue(): Promise<void> {
 }
 
 /**
- * create_mission is about to post a mission titled `title`: stamp where its goal condition is written (board row
- * 01a223b4, review F1). Taken before the request leaves, while the turn that asked for it is the one bound, so only
+ * create_mission is about to post a mission titled `title`: stamp where its goal condition is written (the goal
+ * line rule). Taken before the request leaves, while the turn that asked for it is the one bound, so only
  * the owner's own turn stamps (lib/private-turn.mjs noteOwnWrite); a peer's, an email's or a room's turn stamps
  * nothing although create_mission acts for the owner there. The returned settle binds the stamp to the id the create
  * answered with, or drops it (no id). The backend emits mission_created inside the transaction it answers from, so the

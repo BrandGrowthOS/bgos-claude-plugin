@@ -426,7 +426,7 @@ export function goalSetText(condition: unknown): string | null {
 }
 
 /**
- * Every prompt the CLI hands UserPromptSubmit for that typed line (claude 2.1.332, docs/evidence/2026-11-29-privturn):
+ * Every prompt the CLI hands UserPromptSubmit for that typed line (the CLI as of 2026-11-28, docs/evidence/2026-11-29-privturn):
  * the line itself when the session is idle, and its own `Goal set: <condition>` when the line lands while a turn runs
  * (it queues the command and injects that notice into the running turn). Empty when the lane types nothing.
  */

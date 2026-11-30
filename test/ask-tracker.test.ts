@@ -419,7 +419,7 @@ test('the pending text says private tools refuse in the ask_answered turn, and w
   assert.match(text, /not your owner's own message/)
   assert.match(text, /schedule/)
   assert.match(text, /wait_seconds/)
-  // Board row 01a223b4: the owner's own answers, given in person, make that turn the owner's; email_send still never.
+  // The owner answer rule: the owner's own answers, given in person, make that turn the owner's; email_send still never.
   assert.match(text, /only when your owner answered every question themselves in the app/)
   assert.match(text, /email_send never does/)
 })

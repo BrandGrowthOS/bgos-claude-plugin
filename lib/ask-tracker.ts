@@ -305,7 +305,7 @@ export function askAnswerFromRow(row: AskRow): AskAnswer | null {
   // Answered, but with nothing this reader can name (an option id the row no
   // longer carries): still an answer, so the group can complete, read as a skip.
   if (Object.keys(answer).length === 0) answer.skipped = true
-  // The server's own stamps, kept for askAnsweredByOwner (board row 01a223b4): who answered, from the payload's
+  // The server's own stamps, kept for askAnsweredByOwner (the owner answer rule): who answered, from the payload's
   // answeredByUserId (both spellings must agree), and whether a signed in person did, from the row's humanPrincipal
   // (exactly true, beside the payload; one inside the payload is the caller's words and is never read).
   const camel = payload.answeredByUserId
@@ -317,7 +317,7 @@ export function askAnswerFromRow(row: AskRow): AskAnswer | null {
 }
 
 /**
- * Whether a complete group is the owner's own answer (board rows 01a223b4 and 6408bb7a): every question answered, each
+ * Whether a complete group is the owner's own answer (the owner answer rule; person stamped taps stay an open question): every question answered, each
  * answer stamped by the server with the owner as the answerer AND as a signed in person (askAnswerFromRow), and every
  * pick exactly an option this daemon posted on that question, value and label. Typed words in person are the owner's
  * own. Anything else (no stamp, another answerer, a machine credential, an option reworded after it was posted) is not,

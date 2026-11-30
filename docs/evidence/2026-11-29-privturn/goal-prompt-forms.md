@@ -1,4 +1,4 @@
-# What the CLI hands UserPromptSubmit for a typed `/goal` line (claude 2.1.332, 2026-11-28)
+# What the CLI hands UserPromptSubmit for a typed `/goal` line (the CLI as of 2026-11-28)
 
 A throwaway session, with one UserPromptSubmit hook and one Stop hook that log `prompt` and `stop_hook_active`. Lines were typed with `tmux send-keys -l` and then Enter, the way the goal lane types them.
 
