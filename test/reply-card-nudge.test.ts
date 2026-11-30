@@ -29,7 +29,13 @@ import { OwnMessages } from '../lib/own-messages.ts'
 import { errorBodyText } from '../lib/error-body.ts'
 import { classifyPeerRefusal } from '../lib/peer-refusal.ts'
 import { channelNotifyFor } from './helpers/channel-notify.ts'
-import { collidesWithReserved, escapeAgentButtonValue, getFileCategory, normalizeButtonStyle } from '../lib/message-text.ts'
+import {
+  collidesWithReserved,
+  escapeAgentButtonValue,
+  getFileCategory,
+  normalizeButtonStyle,
+  protectBackslashesForMarkdown,
+} from '../lib/message-text.ts'
 import * as peerClosedReply from '../lib/peer-closed-reply.ts'
 
 // Absent on code without the nudge, which is exactly what the red run needs.
@@ -357,7 +363,8 @@ function harness(opts: {
     peerConvChats: new Map((opts.peerChats ?? []).map((c) => ['76', c])),
     closedPeerChats,
     bgosPeerPost: async () => peerSendResult,
-    protectBackslashesForMarkdown: (text: string) => text,
+    // The real one: what the backend stores is the protected text.
+    protectBackslashesForMarkdown,
     collidesWithReserved,
     escapeAgentButtonValue,
     getFileCategory,
@@ -937,6 +944,99 @@ test('G2: a landing seen in the millisecond the send started counts', async () =
   h.recordInbound(MAIN_CHAT, 501)
   h.duringNextSend(() => h.seeAssistantMessage(MAIN_CHAT, 9002))
   assert.equal(textOf(await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })), VOICE_PROBABLY_DELIVERED)
+})
+
+const FAILED = 'Failed to send: timed out after 30000ms: POST send-message'
+
+/** A chat with the cursor at CURSOR and the owner's message INBOUND pending, its voice send timing out. */
+function landingChat(): Harness {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.setCursor(MAIN_CHAT, CURSOR)
+  h.recordInbound(MAIN_CHAT, INBOUND)
+  return h
+}
+
+test('L1: a row at the cursor id itself is not above it, and is not the landing', async () => {
+  const h = landingChat()
+  h.duringNextSend(() => h.streamSees(MAIN_CHAT, CURSOR, { text: 'The notes are ready.' }))
+  assert.equal(textOf(await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })), FAILED)
+})
+
+test('L2: the floor is the cursor as the send starts, not as it times out (the stream moves it at once)', async () => {
+  const h = landingChat()
+  h.duringNextSend(() => {
+    h.streamSees(MAIN_CHAT, CURSOR + 1, { text: 'The notes are ready.' })
+    h.setCursor(MAIN_CHAT, CURSOR + 1)
+  })
+  assert.equal(textOf(await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })), VOICE_PROBABLY_DELIVERED)
+})
+
+test('L3: a reply whose backslashes were protected matches the stored row, which holds the protected words', async () => {
+  const h = landingChat()
+  const text = 'Saved as C:\\notes\\_draft.txt, ready.'
+  const stored = protectBackslashesForMarkdown(text)
+  assert.notEqual(stored, text, 'the fixture has a backslash the protect doubles')
+  h.duringNextSend(() => h.streamSees(MAIN_CHAT, CURSOR + 1, { text: stored }))
+  assert.equal(textOf(await h.reply(MAIN_CHAT, text, { voice: true })), VOICE_PROBABLY_DELIVERED)
+})
+
+test('L4: a row seen before the send started and read again during it is still not the landing', async () => {
+  const h = landingChat()
+  h.streamSees(MAIN_CHAT, CURSOR + 1, { text: 'The notes are ready.' })
+  h.advance(1_000)
+  h.duringNextSend(() => h.pollSees(MAIN_CHAT, [{ id: CURSOR + 1, text: 'The notes are ready.' }], CURSOR))
+  assert.equal(textOf(await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })), FAILED)
+})
+
+test('L5: another agent row landing after the reply does not push the reply out', async () => {
+  const h = landingChat()
+  h.duringNextSend(() => {
+    h.streamSees(MAIN_CHAT, CURSOR + 1, { text: 'The notes are ready.' })
+    h.streamSees(MAIN_CHAT, CURSOR + 2, { text: 'Scheduled check: all systems normal.' })
+  })
+  assert.equal(textOf(await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })), VOICE_PROBABLY_DELIVERED)
+})
+
+test('L6: a first poll read (cursor 0) is history: its rows never land', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.recordInbound(MAIN_CHAT, INBOUND)
+  h.duringNextSend(() => h.pollSees(MAIN_CHAT, [{ id: CURSOR + 1 }], 0))
+  assert.equal(textOf(await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })), FAILED)
+})
+
+test('L7: stored words with a trailing newline still match', async () => {
+  const h = landingChat()
+  h.duringNextSend(() => h.streamSees(MAIN_CHAT, CURSOR + 1, { text: 'The notes are ready.\n' }))
+  assert.equal(textOf(await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })), VOICE_PROBABLY_DELIVERED)
+})
+
+test('L8: sent words with spaces around them still match the trimmed row', async () => {
+  const h = landingChat()
+  h.duringNextSend(() => h.streamSees(MAIN_CHAT, CURSOR + 1, { text: 'The notes are ready.' }))
+  assert.equal(textOf(await h.reply(MAIN_CHAT, '  The notes are ready.  ', { voice: true })), VOICE_PROBABLY_DELIVERED)
+})
+
+test('L9: a poll row with other words is not this reply', async () => {
+  const h = landingChat()
+  h.duringNextSend(() => h.pollSees(MAIN_CHAT, [{ id: CURSOR + 1, text: 'Scheduled check: all systems normal.' }], CURSOR))
+  assert.equal(textOf(await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })), FAILED)
+})
+
+test('L10: with the cursor at 0, an older wordless row mid send is not the landing: the reminder still comes', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.recordInbound(MAIN_CHAT, INBOUND)
+  h.advance(240_000)
+  h.sweep()
+  await settle()
+  assert.equal(h.reminders.length, 1, 'the first reminder fired')
+  // The floor is the message being answered at least, not the empty cursor.
+  h.duringNextSend(() => h.streamSees(MAIN_CHAT, OLD_ROW))
+  const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  h.advance(240_000)
+  h.sweep()
+  await settle()
+  assert.equal(h.reminders.length, 2, 'the lost reply is reminded again')
+  assert.equal(textOf(result), VOICE_TIMEOUT)
 })
 
 test('the real deaf branch reads the re-armed clock: no liveness probe until two windows after the re-arm', async () => {

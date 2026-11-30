@@ -7483,8 +7483,10 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         sendingVoiceReply = body.voice === true
         voiceSendStartedAt = Date.now()
         // The chat's highest message id as this send starts, and the words it
-        // stores: what a landing must beat and match (sendSeenLanding).
-        voiceSendFloorId = chatLastSeen.get(String(resolvedChatId)) ?? 0
+        // stores: what a landing must beat and match (sendSeenLanding). Never
+        // below the message this reply answers: the cursor can lag it (a chat
+        // never read, or a live message before its read).
+        voiceSendFloorId = Math.max(chatLastSeen.get(String(resolvedChatId)) ?? 0, answeringInboundId ?? 0)
         voiceSendTexts = [text, safeText].filter((t): t is string => typeof t === 'string')
         const result = await bgosPost('send-message', body)
         sendingVoiceReply = false
