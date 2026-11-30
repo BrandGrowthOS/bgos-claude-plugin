@@ -389,6 +389,7 @@ export const OWN_MCP_TOOLS = [
   'vault_fill_prepare',
   'email_draft',
   'email_send',
+  'email_keep_unread',
   'boards_list',
   'boards_describe',
   'boards_create',
