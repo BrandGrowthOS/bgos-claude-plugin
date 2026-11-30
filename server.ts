@@ -7426,6 +7426,8 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
 
       let sendingVoiceReply = false
       let voiceSendStartedAt = 0
+      let voiceSendFloorId = 0
+      let voiceSendTexts: string[] = []
       try {
         const resolvedFiles: ResolvedFile[] = []
         if (filesInput?.length) {
@@ -7480,6 +7482,10 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
 
         sendingVoiceReply = body.voice === true
         voiceSendStartedAt = Date.now()
+        // The chat's highest message id as this send starts, and the words it
+        // stores: what a landing must beat and match (sendSeenLanding).
+        voiceSendFloorId = chatLastSeen.get(String(resolvedChatId)) ?? 0
+        voiceSendTexts = [text, safeText].filter((t): t is string => typeof t === 'string')
         const result = await bgosPost('send-message', body)
         sendingVoiceReply = false
         const msgId = (result as any)?.message?.id
@@ -7615,15 +7621,16 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         // speech at a few seconds and then sends text, so a deadline this long
         // is not speech running late.
         //
-        // First: when the stream or the poll saw a new assistant message land
-        // here after the send started, that was most likely this reply, stored
-        // before its answer was lost, and a resend would be a second voice
-        // note. Any other clear (a delete, a close, an earlier reply) says
-        // nothing about this send, so it falls through.
+        // First: when the stream or the poll saw a new agent row land here
+        // during the send, above the chat's highest id at its start and with
+        // its words where the row had them, that was most likely this reply,
+        // stored before its answer was lost, and a resend would be a second
+        // voice note. Anything else (an edit, an older row, a delete, a close,
+        // an earlier reply) says nothing about this send, so it falls through.
         if (
           sendingVoiceReply &&
           isFetchTimeoutError(err) &&
-          (assistantMessageSeenAt.get(String(resolvedChatId)) ?? Number.NEGATIVE_INFINITY) >= voiceSendStartedAt
+          sendSeenLanding(String(resolvedChatId), voiceSendFloorId, voiceSendStartedAt, voiceSendTexts)
         ) {
           log(`reply to chat ${resolvedChatId}: voice note requested, send timed out after a new assistant message landed there; told the agent it was probably delivered`)
           return {
@@ -10571,15 +10578,56 @@ function clearInbound(chatId: string | undefined): void {
   pendingInbounds.delete(chatId)
 }
 
-// When the stream or the poll last saw an assistant message land in a chat, per chat, leaving out the messages this
-// daemon already knows it stored (ownMessages): a voice send that times out reads it (the reply tool). A message
-// seen after that send started was most likely the reply itself, stored before the answer was lost.
-const assistantMessageSeenAt = new Map<string, number>()
+// Agent rows that landed in a chat as NEW messages (a stream message_new, or a row past the poll's cursor), per chat,
+// leaving out the rows this daemon knows it stored itself (ownMessages): the id, the words when the row carried
+// them, and when the landing was seen. A voice send that times out reads it (the reply tool, sendSeenLanding). An
+// edit or a finalize of a row is never a landing: an old row changes, the reply does not arrive.
+const assistantLandings = new Map<string, Array<{ id: number; text: string | null; at: number }>>()
+const ASSISTANT_LANDINGS_PER_CHAT = 20
 
-/** The stream or the poll saw an assistant message land in this chat: it answers the pending inbound. */
-function clearInboundOnAssistantMessage(chatId: string, messageId: unknown): void {
-  if (!ownMessages.has(messageId)) assistantMessageSeenAt.set(String(chatId), Date.now())
-  clearInbound(chatId)
+function noteAssistantLanding(chatId: string, messageId: unknown, text: unknown): void {
+  const id = Number(messageId)
+  if (!Number.isFinite(id) || ownMessages.has(id)) return
+  const key = String(chatId)
+  const landed = assistantLandings.get(key) ?? []
+  if (landed.some((l) => l.id === id)) return
+  landed.push({ id, text: typeof text === 'string' && text.trim() !== '' ? text.trim() : null, at: Date.now() })
+  if (landed.length > ASSISTANT_LANDINGS_PER_CHAT) landed.shift()
+  assistantLandings.set(key, landed)
+}
+
+/** Did a send's reply land: an agent row seen as new in this chat at or after the send started, above the chat's
+ *  highest message id at that moment, with the sent words where the row carried words? */
+function sendSeenLanding(chatId: string, floorId: number, startedAt: number, sentTexts: readonly string[]): boolean {
+  const words = sentTexts.map((t) => t.trim()).filter((t) => t !== '')
+  return (assistantLandings.get(String(chatId)) ?? []).some(
+    (l) => l.id > floorId && l.at >= startedAt && (l.text === null || words.includes(l.text)),
+  )
+}
+
+/** The stream's reply boundary (5.7): an agent row newer than the pending inbound answers it. Only a new message is
+ *  a landing; an edit or a finalize of an older row neither lands nor answers a newer message. */
+function streamAssistantBoundary(chatId: string, cls: string, view: { messageId: unknown; text?: unknown }): void {
+  if (cls === 'message_new') noteAssistantLanding(chatId, view.messageId, view.text)
+  const pending = pendingInbounds.get(chatId)
+  if (pending && Number(view.messageId) > pending.messageId) clearInbound(chatId)
+}
+
+/** The poll's: every agent row past the read's cursor is a landing (not only the first, which may be this agent's
+ *  own card), and any agent row newer than the pending inbound answers it. A first read (cursor 0) is history. */
+function pollAssistantBoundary<R extends { message: { id: number; text?: unknown } }>(
+  chatId: string,
+  rows: readonly R[],
+  isAssistant: (row: R) => boolean,
+  lastSeen: number,
+): void {
+  if (lastSeen > 0) {
+    for (const row of rows) {
+      if (row.message.id > lastSeen && isAssistant(row)) noteAssistantLanding(chatId, row.message.id, row.message.text)
+    }
+  }
+  const pending = pendingInbounds.get(chatId)
+  if (pending && rows.some((row) => row.message.id > pending.messageId && isAssistant(row))) clearInbound(chatId)
 }
 
 function normalizeMeetingParticipant(raw: any): MeetingParticipantSummary | null {
@@ -13401,16 +13449,9 @@ async function pollChat(chatId: string): Promise<void> {
 
     // If an assistant message has already been written that supersedes our
     // pending unanswered inbound (covers replies sent via non-Claude paths
-    // like n8n agents or scheduled callbacks), clear the overdue tracker.
-    const pendingForChat = pendingInbounds.get(chatId)
-    if (pendingForChat) {
-      const supersedingAssistant = ordered.find(
-        (m) =>
-          m.message.id > pendingForChat.messageId &&
-          pollStoredSenderOf(m) === 'assistant',
-      )
-      if (supersedingAssistant) clearInboundOnAssistantMessage(chatId, supersedingAssistant.message.id)
-    }
+    // like n8n agents or scheduled callbacks), clear the overdue tracker,
+    // and note every new agent row as a landing (pollAssistantBoundary).
+    pollAssistantBoundary(chatId, ordered, (m) => pollStoredSenderOf(m) === 'assistant', lastSeen)
 
     // ── Detect inline/modal button-click transitions ──────────────────────
     // For every assistant message that still has options attached and is
@@ -18380,7 +18421,7 @@ async function applyStreamMessage(
   } else if (decision.reason === 'assistant_authored') {
     // Reply boundary (5.7): the assistant's own message supersedes any
     // pending unanswered inbound in this chat.
-    clearInboundOnAssistantMessage(chatId, view.messageId)
+    streamAssistantBoundary(chatId, cls, view)
   }
   advanceStreamChatCursor(chatId, view.messageId)
 }

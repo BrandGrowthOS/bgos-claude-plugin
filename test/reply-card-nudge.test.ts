@@ -193,6 +193,12 @@ interface Harness {
   toolCall(): void
   /** The stream or the poll sees an assistant message land in this chat and clears its tracker. */
   seeAssistantMessage(chatId: string, messageId: number): void
+  /** The stream's reply boundary for one assistant message: new, finalized or edited, with its words. */
+  streamSees(chatId: string, messageId: number, opts?: { kind?: StreamKind; text?: string }): void
+  /** The poll's reply boundary for the assistant rows one read returned, above the read's cursor. */
+  pollSees(chatId: string, rows: Array<{ id: number; text?: string }>, lastSeen: number): void
+  /** The chat's highest seen message id (the per chat cursor). */
+  setCursor(chatId: string, messageId: number): void
   /** The daemon's own tracker clear, as a close, a delete or another reply runs it. */
   clearInbound(chatId: string): void
   /** Run this while the next send is in flight, before it answers or fails. */
@@ -207,10 +213,24 @@ interface Harness {
 
 // Where the stream and the poll clear a tracker on an assistant message (the
 // fix adds it; before it, both cleared the tracker bare).
-const SEEN_HELPER = [
-  SERVER.match(/^const assistantMessageSeenAt = .*$/m)?.[0] ?? '',
-  liftIfPresent('function clearInboundOnAssistantMessage('),
+type StreamKind = 'message_new' | 'message_finalized' | 'message_edited'
+const BOUNDARY = [
+  SERVER.match(/^const assistantLandings = .*$/m)?.[0] ?? '',
+  SERVER.match(/^const ASSISTANT_LANDINGS_PER_CHAT = .*$/m)?.[0] ?? '',
+  liftIfPresent('function noteAssistantLanding('),
+  liftIfPresent('function sendSeenLanding('),
+  liftIfPresent('function streamAssistantBoundary('),
+  liftIfPresent('function pollAssistantBoundary<'),
 ].join('\n')
+const HAS_BOUNDARY = BOUNDARY.includes('function streamAssistantBoundary(')
+assert.equal(BOUNDARY.includes('function pollAssistantBoundary<'), HAS_BOUNDARY, 'the stream and poll helpers come together')
+// The round before: one helper both the stream and the poll called.
+const SEEN_HELPER = HAS_BOUNDARY
+  ? ''
+  : [
+      SERVER.match(/^const assistantMessageSeenAt = .*$/m)?.[0] ?? '',
+      liftIfPresent('function clearInboundOnAssistantMessage('),
+    ].join('\n')
 
 function harness(opts: {
   declared: () => readonly string[]
@@ -235,6 +255,7 @@ function harness(opts: {
     lift('function recordInbound('),
     lift('function clearInbound('),
     SEEN_HELPER,
+    BOUNDARY,
     lift('function checkReplyOverdue('),
     ...(opts.backend
       ? [
@@ -273,6 +294,7 @@ function harness(opts: {
   let probes = 0
   let duringSend: (() => void) | null = null
   const ownMessages = new OwnMessages({ filePath: null, assistantId: '947' })
+  const chatLastSeen = new Map<string, number>()
   const liveness = {
     lastToolCallAt: null as number | null,
     recentlyLive: (now: number, windowMs: number) => liveness.lastToolCallAt !== null && now - liveness.lastToolCallAt < windowMs,
@@ -308,6 +330,7 @@ function harness(opts: {
       ? { deafSessionAction, unansweredProbe, lastToolCallPhrase, buildLivenessProbeNotification, channelLiveness: liveness }
       : { deafSessionAction: () => null, unansweredProbe: () => null, channelLiveness: { lastToolCallAt: 0, recentlyLive: () => true } }),
     ownMessages,
+    chatLastSeen,
     deafProbeSentAt: null,
     deafEscalationDone: false,
     trackMessageOperation: (op: () => Promise<unknown>) => op(),
@@ -398,7 +421,9 @@ function harness(opts: {
   const factory = new Function(
     'scope',
     `with (scope) {\n${js}\nreturn { replyTool, sendToPeerTool, recordInbound, checkReplyOverdue, ` +
-      `clearInboundOnAssistantMessage: ${SEEN_HELPER.trim() ? 'clearInboundOnAssistantMessage' : 'null'}, clearInbound }\n}`,
+      `clearInboundOnAssistantMessage: ${SEEN_HELPER.trim() ? 'clearInboundOnAssistantMessage' : 'null'}, clearInbound, ` +
+      `streamAssistantBoundary: ${HAS_BOUNDARY ? 'streamAssistantBoundary' : 'null'}, ` +
+      `pollAssistantBoundary: ${HAS_BOUNDARY ? 'pollAssistantBoundary' : 'null'} }\n}`,
   )
   const lifted = factory(scope) as {
     replyTool(args: Record<string, unknown>): Promise<ToolResult>
@@ -406,7 +431,19 @@ function harness(opts: {
     recordInbound(chatId: string, messageId: number, turnState?: string, senderKind?: string | null, actingUserId?: string | null): void
     checkReplyOverdue(): void
     clearInboundOnAssistantMessage: ((chatId: string, messageId: unknown) => void) | null
+    streamAssistantBoundary: ((chatId: string, cls: string, view: { messageId: number; text: string }) => void) | null
+    pollAssistantBoundary:
+      | ((chatId: string, rows: unknown[], isAssistant: (row: any) => boolean, lastSeen: number) => void)
+      | null
     clearInbound(chatId: string): void
+  }
+
+  /** The stream's reply boundary, or the round before's: every assistant message, any kind, went to the one helper. */
+  const streamSees = (chatId: string, messageId: number, o: { kind?: StreamKind; text?: string } = {}) => {
+    const kind = o.kind ?? 'message_new'
+    if (lifted.streamAssistantBoundary) lifted.streamAssistantBoundary(chatId, kind, { messageId, text: o.text ?? '' })
+    else if (lifted.clearInboundOnAssistantMessage) lifted.clearInboundOnAssistantMessage(chatId, messageId)
+    else lifted.clearInbound(chatId)
   }
 
   return {
@@ -434,10 +471,22 @@ function harness(opts: {
     },
     // Where the stream and the poll clear a tracker on an assistant message:
     // through the helper where server.ts has it, as a bare clear before it.
-    seeAssistantMessage: (chatId, messageId) =>
-      lifted.clearInboundOnAssistantMessage
-        ? lifted.clearInboundOnAssistantMessage(chatId, messageId)
-        : lifted.clearInbound(chatId),
+    seeAssistantMessage: (chatId, messageId) => streamSees(chatId, messageId),
+    streamSees: (chatId, messageId, o) => streamSees(chatId, messageId, o),
+    pollSees: (chatId, rows, lastSeen) => {
+      const read = rows.map((r) => ({ message: { id: r.id, text: r.text ?? '' }, sender: 'assistant' }))
+      if (lifted.pollAssistantBoundary) {
+        lifted.pollAssistantBoundary(chatId, read, (m) => m.sender === 'assistant', lastSeen)
+        return
+      }
+      // The round before: the first assistant row past the pending inbound.
+      const pending = pendingInbounds.get(chatId)
+      const first = pending ? read.find((m) => m.message.id > pending.messageId) : undefined
+      if (first) lifted.clearInboundOnAssistantMessage?.(chatId, first.message.id)
+    },
+    setCursor: (chatId, messageId) => {
+      chatLastSeen.set(chatId, messageId)
+    },
     clearInbound: (chatId) => lifted.clearInbound(chatId),
     duringNextSend: (fn) => {
       duringSend = fn
@@ -766,13 +815,159 @@ test('C4: an assistant message seen before the send started does not read as thi
   assert.equal(textOf(result), 'Failed to send: timed out after 30000ms: POST send-message')
 })
 
-test('the stream and the poll clear a tracker through the helper that notes the landing', () => {
+// The chat as these shapes find it: the owner's message, older agent rows
+// below it, and the per chat cursor at the newest id seen.
+const OLD_ROW = 8950
+const INBOUND = 8990
+const CURSOR = 9000
+
+test('E1: an older agent row edited mid send is not the landing and clears nothing: the reminder comes', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.setCursor(MAIN_CHAT, CURSOR)
+  h.recordInbound(MAIN_CHAT, INBOUND)
+  h.duringNextSend(() => {
+    h.streamSees(MAIN_CHAT, OLD_ROW, { kind: 'message_edited', text: 'Last week: the notes are ready.' })
+    h.streamSees(MAIN_CHAT, OLD_ROW, { kind: 'message_finalized', text: 'Last week: the notes are ready.' })
+  })
+  const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  assert.equal(textOf(result), VOICE_TIMEOUT)
+  h.advance(240_000)
+  h.sweep()
+  await settle()
+  assert.deepEqual(h.reminders, [{ chatId: MAIN_CHAT, messageId: String(INBOUND) }])
+})
+
+test('E2: an older agent row delivered late mid send is not the landing and clears nothing: the reminder comes', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.setCursor(MAIN_CHAT, CURSOR)
+  h.recordInbound(MAIN_CHAT, INBOUND)
+  h.duringNextSend(() => h.streamSees(MAIN_CHAT, OLD_ROW, { text: 'The notes are ready.' }))
+  const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  assert.equal(textOf(result), VOICE_TIMEOUT)
+  h.advance(240_000)
+  h.sweep()
+  await settle()
+  assert.deepEqual(h.reminders, [{ chatId: MAIN_CHAT, messageId: String(INBOUND) }])
+})
+
+test('E3: a late row newer than the message but not above the cursor at send start answers it, and reads as failed', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.setCursor(MAIN_CHAT, CURSOR)
+  h.recordInbound(MAIN_CHAT, INBOUND)
+  h.duringNextSend(() => h.streamSees(MAIN_CHAT, CURSOR - 5, { text: 'The notes are ready.' }))
+  const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  assert.equal(textOf(result), 'Failed to send: timed out after 30000ms: POST send-message')
+})
+
+test('E4: a new row above the cursor with other words is not this reply', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.setCursor(MAIN_CHAT, CURSOR)
+  h.recordInbound(MAIN_CHAT, INBOUND)
+  h.duringNextSend(() => h.streamSees(MAIN_CHAT, CURSOR + 1, { text: 'Scheduled check: all systems normal.' }))
+  const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  assert.equal(textOf(result), 'Failed to send: timed out after 30000ms: POST send-message')
+})
+
+test('E5: a new row above the cursor with the sent words is this reply', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.setCursor(MAIN_CHAT, CURSOR)
+  h.recordInbound(MAIN_CHAT, INBOUND)
+  h.duringNextSend(() => h.streamSees(MAIN_CHAT, CURSOR + 1, { text: 'The notes are ready.' }))
+  const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  assert.equal(textOf(result), VOICE_PROBABLY_DELIVERED)
+})
+
+test('E6: an edit or finalize of a row above the cursor, never seen arriving, is not a landing either', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.setCursor(MAIN_CHAT, CURSOR)
+  h.recordInbound(MAIN_CHAT, INBOUND)
+  h.duringNextSend(() => {
+    h.streamSees(MAIN_CHAT, CURSOR + 1, { kind: 'message_edited' })
+    h.streamSees(MAIN_CHAT, CURSOR + 1, { kind: 'message_finalized' })
+  })
+  const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  assert.equal(textOf(result), 'Failed to send: timed out after 30000ms: POST send-message')
+})
+
+test('P3: the poll notes the reply behind an own card: probably delivered, one send', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.setCursor(MAIN_CHAT, CURSOR)
+  h.recordInbound(MAIN_CHAT, INBOUND)
+  // The stream is down. One read returns this agent's own question card
+  // (stored by an earlier call) and then the voice reply.
+  h.ownMessages.note({ message: { id: CURSOR + 1, sender: 'assistant' } })
+  h.duringNextSend(() =>
+    h.pollSees(MAIN_CHAT, [{ id: CURSOR + 1, text: 'Which file?' }, { id: CURSOR + 2, text: 'The notes are ready.' }], CURSOR),
+  )
+  const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  assert.equal(textOf(result), VOICE_PROBABLY_DELIVERED)
+  assert.equal(h.sent.length, 1)
+})
+
+test('F1: a text reply that times out after a landing mid send keeps the ordinary failure', async () => {
+  const sendError = new FetchTimeoutError('POST send-message', 30_000)
+  const h = harness({ declared: UNDECLARED, sendError })
+  h.recordInbound(MAIN_CHAT, 501)
+  h.duringNextSend(() => h.seeAssistantMessage(MAIN_CHAT, 9002))
+  assert.equal(textOf(await h.reply(MAIN_CHAT, 'The notes are ready.')), `Failed to send: ${sendError.message}`)
+})
+
+test('F2: a voice reply refused by a server error after a landing mid send is a failure, not probably delivered', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: (body) => (body.voice === true ? new Error('POST 500: Internal server error') : undefined) })
+  h.recordInbound(MAIN_CHAT, 501)
+  h.duringNextSend(() => h.seeAssistantMessage(MAIN_CHAT, 9002))
+  const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  assert.equal(textOf(result), 'Failed to send: POST 500: Internal server error')
+})
+
+test('G1: a landing in another chat mid send does not count; the reminder comes 4 minutes after the timeout', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.recordInbound(MAIN_CHAT, 501)
+  h.duringNextSend(() => h.seeAssistantMessage('33002', 9002))
+  const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  assert.equal(textOf(result), VOICE_TIMEOUT)
+  h.advance(240_000)
+  h.sweep()
+  await settle()
+  assert.deepEqual(h.reminders, [{ chatId: MAIN_CHAT, messageId: '501' }])
+})
+
+test('G2: a landing seen in the millisecond the send started counts', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.recordInbound(MAIN_CHAT, 501)
+  h.duringNextSend(() => h.seeAssistantMessage(MAIN_CHAT, 9002))
+  assert.equal(textOf(await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })), VOICE_PROBABLY_DELIVERED)
+})
+
+test('the real deaf branch reads the re-armed clock: no liveness probe until two windows after the re-arm', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut, deaf: true })
+  h.recordInbound(MAIN_CHAT, 501)
+  // The session answers at 230 s and the voice send times out: re-armed then.
+  h.advance(230_000)
+  h.toolCall()
+  assert.equal(textOf(await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })), VOICE_TIMEOUT)
+  h.advance(240_000)
+  h.sweep()
+  await settle()
+  assert.equal(h.reminders.length, 1, 'the reminder 4 minutes after the timeout')
+  // 600 s after the message, 370 s after the re-arm: one window unacted, not two.
+  h.advance(130_000)
+  h.sweep()
+  await settle()
+  assert.equal(h.probes, 0, 'no probe a window after the re-armed reminder')
+  h.advance(110_000)
+  h.sweep()
+  await settle()
+  assert.equal(h.probes, 1, 'the probe two windows after the re-arm')
+})
+
+test('the stream and the poll run their reply boundary through the helpers these tests drive', () => {
   const stream = SERVER.match(/\} else if \(decision\.reason === 'assistant_authored'\) \{\n((?: *\/\/.*\n)*) *(.*)\n/)
   assert.ok(stream, 'the stream branch exists')
-  assert.equal(stream[2].trim(), 'clearInboundOnAssistantMessage(chatId, view.messageId)')
+  assert.equal(stream[2].trim(), 'streamAssistantBoundary(chatId, cls, view)')
   assert.ok(
-    SERVER.includes('      if (supersedingAssistant) clearInboundOnAssistantMessage(chatId, supersedingAssistant.message.id)\n'),
-    'the poll clears through the helper',
+    SERVER.includes("    pollAssistantBoundary(chatId, ordered, (m) => pollStoredSenderOf(m) === 'assistant', lastSeen)\n"),
+    'the poll runs the helper over every row it read',
   )
 })
 
