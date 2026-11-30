@@ -23,7 +23,9 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo, Socket } from 'node:net'
 import ts from 'typescript'
 import { FetchTimeoutError, boundedFetch, isFetchTimeoutError } from '../lib/bounded-fetch.ts'
-import { inboundOwesReply } from '../lib/channel-liveness.ts'
+import { deafSessionAction, inboundOwesReply, lastToolCallPhrase, unansweredProbe } from '../lib/channel-liveness.ts'
+import { buildLivenessProbeNotification } from '../lib/boot-hello.ts'
+import { OwnMessages } from '../lib/own-messages.ts'
 import { errorBodyText } from '../lib/error-body.ts'
 import { classifyPeerRefusal } from '../lib/peer-refusal.ts'
 import { channelNotifyFor } from './helpers/channel-notify.ts'
@@ -49,6 +51,11 @@ const VOICE_TIMEOUT =
   'Voice note requested. The send timed out: the reply may have been delivered, or it may have been lost. ' +
   'Do not send it again now. If a reply-overdue reminder comes for this chat in about 4 minutes, ' +
   'the reply may have been lost: send it once more then.'
+// The voice timeout result when the stream or the poll saw a new assistant
+// message land in the chat after the send started.
+const VOICE_PROBABLY_DELIVERED =
+  'Voice note requested. The send timed out, but a new message from you showed up in this chat after the send started, ' +
+  'so the reply was probably delivered. Do not send it again.'
 const VOICE_WORDS = [VOICE_SENT, VOICE_AS_TEXT, VOICE_MAYBE_TEXT, 'Voice note requested']
 
 const EMAIL_DRAFT = [
@@ -171,18 +178,39 @@ interface Harness {
   /** send_to_peer, the backend answering with this side thread and conversation. */
   sendToPeer(sideThreadChatId: string, conversationId: number, turnState?: string): Promise<ToolResult>
   closedPeerChats: Set<string>
-  pendingInbounds: Map<string, { messageId: number }>
+  pendingInbounds: Map<string, { messageId: number; ts?: number }>
   /** An inbound from the owner that owes a reply, as the daemon records it. */
   recordInbound(chatId: string, messageId: number): void
   /** One pass of the reply-overdue sweep. */
   sweep(): void
   /** The reply-overdue reminders sent so far, as chat id and message id. */
   reminders: Array<{ chatId: string; messageId: string }>
+  /** The words of each reminder, in order. */
+  reminderTexts: string[]
+  /** The liveness probes sent so far (the deaf branch, with `deaf`). */
+  probes: number
+  /** A bgos tool call by the session now (it answers a probe, with `deaf`). */
+  toolCall(): void
+  /** The stream or the poll sees an assistant message land in this chat and clears its tracker. */
+  seeAssistantMessage(chatId: string, messageId: number): void
+  /** The daemon's own tracker clear, as a close, a delete or another reply runs it. */
+  clearInbound(chatId: string): void
+  /** Run this while the next send is in flight, before it answers or fails. */
+  duringNextSend(fn: () => void): void
+  /** This daemon's record of its own stored messages. */
+  ownMessages: OwnMessages
   advance(ms: number): void
   /** Exact bytes of every send-message body, in order. */
   sent: string[]
   logs: string[]
 }
+
+// Where the stream and the poll clear a tracker on an assistant message (the
+// fix adds it; before it, both cleared the tracker bare).
+const SEEN_HELPER = [
+  SERVER.match(/^const assistantMessageSeenAt = .*$/m)?.[0] ?? '',
+  liftIfPresent('function clearInboundOnAssistantMessage('),
+].join('\n')
 
 function harness(opts: {
   declared: () => readonly string[]
@@ -198,12 +226,15 @@ function harness(opts: {
   /** The daemon's real HTTP client against this backend, in place of the stub. */
   backend?: string
   httpTimeoutMs?: number
+  /** The real deaf branch (deafSessionAction) on a session that is live only within a window of its last tool call. */
+  deaf?: boolean
 }): Harness {
   const source = [
     liftIfPresent('function rememberPeerConvChat('),
     liftIfPresent('function notePeerConversationOpened('),
     lift('function recordInbound('),
     lift('function clearInbound('),
+    SEEN_HELPER,
     lift('function checkReplyOverdue('),
     ...(opts.backend
       ? [
@@ -238,6 +269,14 @@ function harness(opts: {
   const sent: string[] = []
   const logs: string[] = []
   const reminders: Array<{ chatId: string; messageId: string }> = []
+  const reminderTexts: string[] = []
+  let probes = 0
+  let duringSend: (() => void) | null = null
+  const ownMessages = new OwnMessages({ filePath: null, assistantId: '947' })
+  const liveness = {
+    lastToolCallAt: null as number | null,
+    recentlyLive: (now: number, windowMs: number) => liveness.lastToolCallAt !== null && now - liveness.lastToolCallAt < windowMs,
+  }
   const closedPeerChats = new Set<string>(opts.closedChats ?? [])
   const pendingInbounds = new Map<string, { messageId: number }>()
   const peerConvByChat = new Map((opts.peerChats ?? []).map((c) => [c, '76']))
@@ -265,9 +304,10 @@ function harness(opts: {
     USER_ID: 'user_owner947',
     updateDrainMode: false,
     REPLY_OVERDUE_MS: 240_000,
-    deafSessionAction: () => null,
-    unansweredProbe: () => null,
-    channelLiveness: { lastToolCallAt: 0, recentlyLive: () => true },
+    ...(opts.deaf
+      ? { deafSessionAction, unansweredProbe, lastToolCallPhrase, buildLivenessProbeNotification, channelLiveness: liveness }
+      : { deafSessionAction: () => null, unansweredProbe: () => null, channelLiveness: { lastToolCallAt: 0, recentlyLive: () => true } }),
+    ownMessages,
     deafProbeSentAt: null,
     deafEscalationDone: false,
     trackMessageOperation: (op: () => Promise<unknown>) => op(),
@@ -275,7 +315,11 @@ function harness(opts: {
     mcp: (mcp = {
       notification: async (n: { params: { meta?: Record<string, string> } }) => {
         const meta = n.params.meta ?? {}
-        if (meta.event_type === 'reply_overdue') reminders.push({ chatId: meta.chat_id, messageId: meta.message_id })
+        if (meta.event_type === 'reply_overdue') {
+          reminders.push({ chatId: meta.chat_id, messageId: meta.message_id })
+          reminderTexts.push(String((n.params as { content?: unknown }).content))
+        }
+        if (meta.event_type === 'liveness_probe') probes += 1
       },
     }),
     discoverChats: async () => {
@@ -314,7 +358,6 @@ function harness(opts: {
           messagesCallerHeaders: () => ({}),
           errorBodyText,
           classifyPeerRefusal,
-          ownMessages: { noteCreate: () => undefined },
           a2aRouteRefusedChats: new Set<string>(),
           API_BASE: opts.backend,
           HTTP_TIMEOUT_MS: opts.httpTimeoutMs ?? 30_000,
@@ -323,6 +366,9 @@ function harness(opts: {
           bgosPost: async (path: string, body: unknown) => {
             assert.equal(path, 'send-message')
             sent.push(JSON.stringify(body))
+            const during = duringSend
+            duringSend = null
+            during?.()
             const sendError = typeof opts.sendError === 'function' ? opts.sendError(body as Record<string, unknown>) : opts.sendError
             if (sendError) throw sendError
             const chatId = String((body as { chatId: unknown }).chatId)
@@ -351,13 +397,16 @@ function harness(opts: {
   // eslint-disable-next-line no-new-func
   const factory = new Function(
     'scope',
-    `with (scope) {\n${js}\nreturn { replyTool, sendToPeerTool, recordInbound, checkReplyOverdue }\n}`,
+    `with (scope) {\n${js}\nreturn { replyTool, sendToPeerTool, recordInbound, checkReplyOverdue, ` +
+      `clearInboundOnAssistantMessage: ${SEEN_HELPER.trim() ? 'clearInboundOnAssistantMessage' : 'null'}, clearInbound }\n}`,
   )
   const lifted = factory(scope) as {
     replyTool(args: Record<string, unknown>): Promise<ToolResult>
     sendToPeerTool(args: Record<string, unknown>): Promise<ToolResult>
     recordInbound(chatId: string, messageId: number, turnState?: string, senderKind?: string | null, actingUserId?: string | null): void
     checkReplyOverdue(): void
+    clearInboundOnAssistantMessage: ((chatId: string, messageId: unknown) => void) | null
+    clearInbound(chatId: string): void
   }
 
   return {
@@ -376,6 +425,24 @@ function harness(opts: {
     recordInbound: (chatId, messageId) => lifted.recordInbound(chatId, messageId, undefined, 'user', 'user_owner947'),
     sweep: () => lifted.checkReplyOverdue(),
     reminders,
+    reminderTexts,
+    get probes() {
+      return probes
+    },
+    toolCall: () => {
+      liveness.lastToolCallAt = clock
+    },
+    // Where the stream and the poll clear a tracker on an assistant message:
+    // through the helper where server.ts has it, as a bare clear before it.
+    seeAssistantMessage: (chatId, messageId) =>
+      lifted.clearInboundOnAssistantMessage
+        ? lifted.clearInboundOnAssistantMessage(chatId, messageId)
+        : lifted.clearInbound(chatId),
+    clearInbound: (chatId) => lifted.clearInbound(chatId),
+    duringNextSend: (fn) => {
+      duringSend = fn
+    },
+    ownMessages,
     advance: (ms) => {
       clock += ms
     },
@@ -649,6 +716,112 @@ test('Q4: a voice reply sent just before 4 minutes is reminded again 4 minutes a
   assert.equal(h.reminders.length, 2, 'a reminder 4 minutes after the timeout')
   assert.doesNotMatch(textOf(result), /was lost/)
   assert.equal(textOf(result), VOICE_TIMEOUT)
+})
+
+test('C1: the stream sees the voice reply land before the send times out: probably delivered, no resend, no reminder', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.recordInbound(MAIN_CHAT, 501)
+  h.duringNextSend(() => {
+    // The backend stored the reply; the stream shows it before the answer.
+    h.advance(5_000)
+    h.seeAssistantMessage(MAIN_CHAT, 9002)
+  })
+  const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  assert.equal(result.isError, true)
+  assert.equal(textOf(result), VOICE_PROBABLY_DELIVERED)
+  assert.equal(h.pendingInbounds.has(MAIN_CHAT), false)
+  for (let i = 0; i < 3; i++) {
+    h.advance(240_000)
+    h.sweep()
+  }
+  await settle()
+  assert.deepEqual(h.reminders, [], 'the landed reply is owed nothing')
+  assert.equal(h.sent.length, 1)
+})
+
+test('C2: a tracker dropped mid send without a landing (a delete, a close) keeps the failure', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.recordInbound(MAIN_CHAT, 501)
+  h.duringNextSend(() => h.clearInbound(MAIN_CHAT))
+  const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  assert.equal(textOf(result), 'Failed to send: timed out after 30000ms: POST send-message')
+})
+
+test('C3: the stream sees an earlier reply this daemon already stored, mid send: the failure stands', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.recordInbound(MAIN_CHAT, 501)
+  // "On it" went out and was stored; its echo arrives while the voice send waits.
+  h.ownMessages.note({ message: { id: 9001, sender: 'assistant' } })
+  h.duringNextSend(() => h.seeAssistantMessage(MAIN_CHAT, 9001))
+  const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  assert.equal(textOf(result), 'Failed to send: timed out after 30000ms: POST send-message')
+})
+
+test('C4: an assistant message seen before the send started does not read as this reply', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.recordInbound(MAIN_CHAT, 501)
+  h.seeAssistantMessage(MAIN_CHAT, 9003)
+  h.advance(1_000)
+  const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  assert.equal(textOf(result), 'Failed to send: timed out after 30000ms: POST send-message')
+})
+
+test('the stream and the poll clear a tracker through the helper that notes the landing', () => {
+  const stream = SERVER.match(/\} else if \(decision\.reason === 'assistant_authored'\) \{\n((?: *\/\/.*\n)*) *(.*)\n/)
+  assert.ok(stream, 'the stream branch exists')
+  assert.equal(stream[2].trim(), 'clearInboundOnAssistantMessage(chatId, view.messageId)')
+  assert.ok(
+    SERVER.includes('      if (supersedingAssistant) clearInboundOnAssistantMessage(chatId, supersedingAssistant.message.id)\n'),
+    'the poll clears through the helper',
+  )
+})
+
+test('a re-armed reminder keeps the arrival time and says no reply is confirmed', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.recordInbound(MAIN_CHAT, 501)
+  h.advance(240_000)
+  h.sweep()
+  await settle()
+  assert.match(h.reminderTexts[0], /arrived 240s ago and no reply has been sent yet\. /)
+
+  h.advance(60_000)
+  assert.equal(textOf(await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })), VOICE_TIMEOUT)
+  assert.equal(h.pendingInbounds.get(MAIN_CHAT)?.ts, START, 'the arrival time is kept')
+  h.advance(240_000)
+  h.sweep()
+  await settle()
+  assert.equal(h.reminderTexts.length, 2)
+  assert.match(h.reminderTexts[1], /arrived 540s ago and no reply is confirmed yet: a reply sent for it timed out\. /)
+  assert.doesNotMatch(h.reminderTexts[1], /no reply has been sent yet/)
+})
+
+test('the real deaf branch: a re-arm never asks the liveness question a second time for the same message', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut, deaf: true })
+  h.recordInbound(MAIN_CHAT, 501)
+  h.advance(240_000)
+  h.sweep()
+  await settle()
+  assert.equal(h.reminders.length, 1, 'the first reminder')
+  h.advance(240_000)
+  h.sweep()
+  await settle()
+  assert.equal(h.probes, 1, 'the reminder went unacted for a window: one liveness probe')
+
+  // The session wakes, answers with a voice note, and the send times out.
+  h.advance(10_000)
+  h.toolCall()
+  assert.equal(textOf(await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })), VOICE_TIMEOUT)
+  h.advance(240_000)
+  h.sweep()
+  await settle()
+  assert.equal(h.reminders.length, 2, 'the re-armed reminder')
+  for (let i = 0; i < 4; i++) {
+    h.advance(240_000)
+    h.sweep()
+  }
+  await settle()
+  assert.equal(h.probes, 1, 'this message was already probed once')
+  assert.equal(h.reminders.length, 2)
 })
 
 test('P1: a voice reply the backend answers with HTTP 500 reads as a failure, not a timeout', async () => {

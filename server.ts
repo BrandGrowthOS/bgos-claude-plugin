@@ -7425,6 +7425,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       }
 
       let sendingVoiceReply = false
+      let voiceSendStartedAt = 0
       try {
         const resolvedFiles: ResolvedFile[] = []
         if (filesInput?.length) {
@@ -7478,6 +7479,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         }
 
         sendingVoiceReply = body.voice === true
+        voiceSendStartedAt = Date.now()
         const result = await bgosPost('send-message', body)
         sendingVoiceReply = false
         const msgId = (result as any)?.message?.id
@@ -7611,20 +7613,43 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       } catch (err) {
         // A voice send that times out: delivery is unknown. The server caps
         // speech at a few seconds and then sends text, so a deadline this long
-        // is not speech running late. Tell the agent to wait only where a
-        // reminder will follow: the tracker of the message this reply answers
-        // starts its clock again now and may remind again, whether its reminder
-        // already fired (a late reply, a resend that stalled too) or would
-        // fire mid send. A reply that did land clears it when the stream or
-        // the poll sees the agent's own message. A newer message keeps its
-        // own clock. With no tracker (an earlier reply cleared it) nothing
-        // would remind, so the agent gets the ordinary failure below.
+        // is not speech running late.
+        //
+        // First: when the stream or the poll saw a new assistant message land
+        // here after the send started, that was most likely this reply, stored
+        // before its answer was lost, and a resend would be a second voice
+        // note. Any other clear (a delete, a close, an earlier reply) says
+        // nothing about this send, so it falls through.
+        if (
+          sendingVoiceReply &&
+          isFetchTimeoutError(err) &&
+          (assistantMessageSeenAt.get(String(resolvedChatId)) ?? Number.NEGATIVE_INFINITY) >= voiceSendStartedAt
+        ) {
+          log(`reply to chat ${resolvedChatId}: voice note requested, send timed out after a new assistant message landed there; told the agent it was probably delivered`)
+          return {
+            content: [{
+              type: 'text',
+              text:
+                'Voice note requested. The send timed out, but a new message from you showed up in this chat after the send started, ' +
+                'so the reply was probably delivered. Do not send it again.',
+            }],
+            isError: true,
+          }
+        }
+        // Otherwise tell the agent to wait only where a reminder will follow:
+        // the tracker of the message this reply answers starts its reminder
+        // clock again now (remindFromTs, its arrival time kept) and may remind
+        // again, whether its reminder already fired (a late reply, a resend
+        // that stalled too) or would fire mid send. A reply that did land
+        // clears it when the stream or the poll sees it. A newer message
+        // keeps its own clock. With no tracker (an earlier reply cleared it)
+        // nothing would remind, so the agent gets the ordinary failure below.
         const pendingAfterVoiceTimeout = sendingVoiceReply && isFetchTimeoutError(err)
           ? pendingInbounds.get(String(resolvedChatId))
           : undefined
         if (pendingAfterVoiceTimeout) {
           if (pendingAfterVoiceTimeout.messageId === answeringInboundId) {
-            pendingAfterVoiceTimeout.ts = Date.now()
+            pendingAfterVoiceTimeout.remindFromTs = Date.now()
             pendingAfterVoiceTimeout.reminded = false
           }
           log(`reply to chat ${resolvedChatId}: voice note requested, send timed out with delivery unconfirmed; the reply reminder is armed`)
@@ -10338,6 +10363,9 @@ interface PendingInbound {
   ownerInbound: boolean
   // A liveness probe went out for THIS message: the ladder asks once per pending message (deafSessionAction).
   probed: boolean
+  // Set when a voice reply to this message timed out (the reply tool): the reminder clock runs from here, so a lost
+  // reply is reminded again. `ts` stays the arrival time, which the reminder words and the status read.
+  remindFromTs?: number
 }
 const pendingInbounds = new Map<string, PendingInbound>()
 const meetingChatIds = new Set<string>()
@@ -10543,6 +10571,17 @@ function clearInbound(chatId: string | undefined): void {
   pendingInbounds.delete(chatId)
 }
 
+// When the stream or the poll last saw an assistant message land in a chat, per chat, leaving out the messages this
+// daemon already knows it stored (ownMessages): a voice send that times out reads it (the reply tool). A message
+// seen after that send started was most likely the reply itself, stored before the answer was lost.
+const assistantMessageSeenAt = new Map<string, number>()
+
+/** The stream or the poll saw an assistant message land in this chat: it answers the pending inbound. */
+function clearInboundOnAssistantMessage(chatId: string, messageId: unknown): void {
+  if (!ownMessages.has(messageId)) assistantMessageSeenAt.set(String(chatId), Date.now())
+  clearInbound(chatId)
+}
+
 function normalizeMeetingParticipant(raw: any): MeetingParticipantSummary | null {
   const assistantId = Number(raw?.assistantId ?? raw?.id)
   if (!Number.isFinite(assistantId)) return null
@@ -10706,9 +10745,11 @@ function checkReplyOverdue(): void {
   // unansweredProbe in lib/channel-liveness.ts.
   deafProbeSentAt = unansweredProbe(deafProbeSentAt, channelLiveness.lastToolCallAt)
   for (const [chatId, p] of pendingInbounds.entries()) {
+    // The reminder clock: the arrival, or a voice send timeout that re-armed it.
+    const remindFrom = p.remindFromTs ?? p.ts
     const deafAction = deafSessionAction({
       live: channelLiveness.recentlyLive(now, REPLY_OVERDUE_MS),
-      pending: p,
+      pending: p.remindFromTs === undefined ? p : { ...p, ts: remindFrom },
       now,
       alreadyEscalated: deafEscalationDone,
       probeSentAt: deafProbeSentAt,
@@ -10790,14 +10831,15 @@ function checkReplyOverdue(): void {
       )
     }
     if (p.reminded) continue
-    if (now - p.ts < REPLY_OVERDUE_MS) continue
+    if (now - remindFrom < REPLY_OVERDUE_MS) continue
     p.reminded = true
     const ageSec = Math.round((now - p.ts) / 1000)
     log(`reply-overdue fired for chat ${chatId} message ${p.messageId} (${ageSec}s)`)
     void trackMessageOperation(() => channelNotify(() => ({
         content:
           `[reply-overdue] Message in chat_id=${chatId} (message_id=${p.messageId}) ` +
-          `arrived ${ageSec}s ago and no reply has been sent yet. ` +
+          `arrived ${ageSec}s ago and ` +
+          (p.remindFromTs === undefined ? 'no reply has been sent yet. ' : 'no reply is confirmed yet: a reply sent for it timed out. ') +
           `If you intended to respond, call the \`reply\` tool now. ` +
           `If you intended to stay silent, ignore this notification.`,
         meta: {
@@ -13367,7 +13409,7 @@ async function pollChat(chatId: string): Promise<void> {
           m.message.id > pendingForChat.messageId &&
           pollStoredSenderOf(m) === 'assistant',
       )
-      if (supersedingAssistant) clearInbound(chatId)
+      if (supersedingAssistant) clearInboundOnAssistantMessage(chatId, supersedingAssistant.message.id)
     }
 
     // ── Detect inline/modal button-click transitions ──────────────────────
@@ -18338,7 +18380,7 @@ async function applyStreamMessage(
   } else if (decision.reason === 'assistant_authored') {
     // Reply boundary (5.7): the assistant's own message supersedes any
     // pending unanswered inbound in this chat.
-    clearInbound(chatId)
+    clearInboundOnAssistantMessage(chatId, view.messageId)
   }
   advanceStreamChatCursor(chatId, view.messageId)
 }
