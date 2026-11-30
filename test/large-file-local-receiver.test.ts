@@ -1,6 +1,6 @@
 /**
  * Large files from an owner's paired agent, end to end against a real local
- * HTTP receiver (board row 01a15e84: a paired agent could not attach a deck
+ * HTTP receiver (the large file fix: a paired agent could not attach a deck
  * over 25 MB).
  *
  * test/direct-upload.test.ts pins the uploader with a fake PUT. This file

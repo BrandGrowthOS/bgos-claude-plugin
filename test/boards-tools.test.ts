@@ -1192,7 +1192,7 @@ test('an oversized file is refused from its size on disk, never read in', async 
   const path = join(dir, 'huge.bin')
   try {
     await writeFile(path, '')
-    // 200 MB is the paired agent's limit (it was 25 MB before 0.90.26).
+    // 200 MB is the paired agent's limit (it was 25 MB before 0.90.41).
     await truncate(path, 201 * 1024 * 1024)
     await chmod(path, 0o000)
     const f = fakeDeps()
