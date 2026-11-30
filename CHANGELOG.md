@@ -2,6 +2,14 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.90.36 (2026-11-30)
+
+**An email the agent's session got turns read for its owner, and the agent can keep one unread.** When an email card is written into the live session, the daemon acks its message once, so the server marks that email read. Written means the write to the session went through: a session that is open but not listening still turns the email read. A failed ack is tried again after 2, 10 and 30 seconds, never twice at once. Logs carry the message id and the status only.
+
+The new `email_keep_unread` tool (`email_id` and a short reason, at most 200 characters) leaves one email unread for the owner, who sees the reason. It is turn aware, and the caller is always this agent. The email frame ends with one line from this host saying the email is read and how to keep it unread. The capability token `email_keep_unread` is declared, so the server tells the agent about the tool only when this plugin has it.
+
+Guards: `test/email-read-ack.test.ts`, `test/email-keep-unread.test.ts`, `test/external-email-label.test.ts`.
+
 ## 0.90.32 (2026-11-27)
 
 **The agent browser says a busy browser ran nothing and can be retried.** When the managed browser is still finishing an earlier command, the bundled shim waits and sends the same call again for a short, bounded time (`HOAI_BUSY_RETRY_MS`, default 15 s, `0` turns it off), on a call and while connecting. If it is still busy, the agent is told `browser_runtime_busy`: nothing ran and it can try again, instead of being told the action may have run. One shim now sends one command at a time to one browser profile.
