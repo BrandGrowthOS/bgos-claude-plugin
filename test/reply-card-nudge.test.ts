@@ -1039,6 +1039,72 @@ test('L10: with the cursor at 0, an older wordless row mid send is not the landi
   assert.equal(textOf(result), VOICE_TIMEOUT)
 })
 
+test('L11: a cursor above 0 but below the message answered (a live message before its read): an older wordless row is still no landing', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.setCursor(MAIN_CHAT, OLD_ROW - 50)
+  h.recordInbound(MAIN_CHAT, INBOUND)
+  h.advance(240_000)
+  h.sweep()
+  await settle()
+  assert.equal(h.reminders.length, 1, 'the first reminder fired')
+  h.duringNextSend(() => h.streamSees(MAIN_CHAT, OLD_ROW))
+  const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  h.advance(240_000)
+  h.sweep()
+  await settle()
+  assert.equal(h.reminders.length, 2, 'the lost reply is reminded again')
+  assert.equal(textOf(result), VOICE_TIMEOUT)
+})
+
+test('L12: the reply landing at the first id after the message answered counts', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.setCursor(MAIN_CHAT, OLD_ROW)
+  h.recordInbound(MAIN_CHAT, INBOUND)
+  h.duringNextSend(() => h.streamSees(MAIN_CHAT, INBOUND + 1, { text: 'The notes are ready.' }))
+  assert.equal(textOf(await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })), VOICE_PROBABLY_DELIVERED)
+})
+
+test('L13: after an "On it" text cleared the tracker, a stalled voice note seen landing is probably delivered, one copy', async () => {
+  const h = landingChat()
+  assert.equal(textOf(await h.reply(MAIN_CHAT, 'On it, one minute.')), 'Sent (message_id: 9002) Delivered to the main chat 33001.')
+  assert.equal(h.pendingInbounds.has(MAIN_CHAT), false, 'nothing tracks the chat at send start')
+  h.duringNextSend(() => h.streamSees(MAIN_CHAT, CURSOR + 3, { text: 'The notes are ready.' }))
+  assert.equal(textOf(await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })), VOICE_PROBABLY_DELIVERED)
+  assert.equal(h.sent.length, 2, 'the text, then one voice send')
+})
+
+test('L14: a newer owner message mid send, after the reply landed, does not hide the landing', async () => {
+  const h = landingChat()
+  h.duringNextSend(() => {
+    h.streamSees(MAIN_CHAT, CURSOR + 1, { text: 'The notes are ready.' })
+    h.recordInbound(MAIN_CHAT, CURSOR + 5)
+  })
+  assert.equal(textOf(await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })), VOICE_PROBABLY_DELIVERED)
+  assert.equal(h.pendingInbounds.get(MAIN_CHAT)?.messageId, CURSOR + 5, 'the newer message keeps its own tracker')
+})
+
+test('L15: ids compare as numbers: a landing at 10000 is above a cursor of 9999', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.setCursor(MAIN_CHAT, 9_999)
+  h.recordInbound(MAIN_CHAT, 9_990)
+  h.duringNextSend(() => h.streamSees(MAIN_CHAT, 10_000, { text: 'The notes are ready.' }))
+  assert.equal(textOf(await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })), VOICE_PROBABLY_DELIVERED)
+})
+
+test('L16: a reply seen landing after the timeout, inside the 4 minutes, ends the re-armed reminder', async () => {
+  const h = landingChat()
+  assert.equal(textOf(await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })), VOICE_TIMEOUT)
+  h.advance(100_000)
+  h.streamSees(MAIN_CHAT, CURSOR + 1, { text: 'The notes are ready.' })
+  assert.equal(h.pendingInbounds.has(MAIN_CHAT), false, 'the late landing answers the message')
+  for (let i = 0; i < 4; i++) {
+    h.advance(240_000)
+    h.sweep()
+  }
+  await settle()
+  assert.deepEqual(h.reminders, [], 'no reminder for a reply that arrived')
+})
+
 test('the real deaf branch reads the re-armed clock: no liveness probe until two windows after the re-arm', async () => {
   const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut, deaf: true })
   h.recordInbound(MAIN_CHAT, 501)
