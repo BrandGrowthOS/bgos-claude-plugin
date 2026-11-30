@@ -2,6 +2,14 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.90.39 (2026-11-30)
+
+**The reply tool can send one short reply as a voice note, and says what became of it.** `reply` takes `voice: true`. The result reads the stored message the server sends back: "sent as a voice note", "sent as text, not a voice note" (over 600 characters or nothing to speak, files, any chat but the main chat with the owner, Voice notes off, 3 already being made, or speech failing), or "voice note requested, it may arrive as text" when the answer does not say. The tool description lists the same cases and says to send once, unless a reminder asks.
+
+**A voice reply that times out is not left without a reminder.** The plugin waits 30 s and the server gives speech about 8 s, so a timeout means the reply may have landed or be lost. If a new agent message showed up in that chat during the send, above both the chat's cursor at send start and the message answered, with the same words when it has words, the result says probably delivered and not to send again. Otherwise, when a reply reminder tracks the message answered, its 4 minutes start again from the timeout, even if it already fired, and the result says to wait and send once more only if a reminder comes; the reminder still gives the arrival time and says no reply is confirmed. With nothing tracking, the result is the ordinary failure, as for text. Edits, late copies of older agent messages and the plugin's own sends do not count as the voice reply landing, and an edit or late copy of an older agent message no longer clears a newer pending one, so an agent that answers by editing is reminded and may send again. A text reply that times out is unchanged.
+
+Guards: `test/reply-card-nudge.test.ts` (a stalled local backend, a fake clock, the landing rules, the re-armed reminder, the liveness check) and `test/room-agent-followup.test.ts` (the stream's own reply ends an older pending message through the real boundary). Known limits: a reply stored but seen only after the timeout and after the 4 minutes can still go twice; a message sent another way at the same moment, with the same words or none, can be taken for the reply; meeting replies drop the voice request.
+
 ## 0.90.38 (2026-11-30)
 
 **Saved Claude accounts (Helper Accounts).**
