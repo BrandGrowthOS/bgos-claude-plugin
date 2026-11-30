@@ -100,6 +100,7 @@ import { MemoryRpcHandler, memoryRpcFailure } from './lib/memory-rpc.js'
 import { SkillsRpcHandler, normalizeSkillsRpc } from './lib/skills-rpc.js'
 import { listSkills, managedSkillsDir, removeAgentSkill } from './lib/skills-inventory.js'
 import { exportSkill, installBundle } from './lib/skills-share.js'
+import { createSkillSaveReporter } from './lib/skill-save.js'
 import { TEACH_WRITE_FIRST, applyOrigins, closingTeachWindows, createCardDeliveries, createTeachWindows, isHumanClick, logOriginsTo, noteSkillToolUse, noteTeachTap, originIdentOf, stampOrigin, teachTapOpens } from './lib/skill-origins.js'
 import { ChangesRpcHandler, normalizeChangesRpc } from './lib/changes-rpc.js'
 import { DoctorRpcHandler, buildDoctorChecks, normalizeDoctorRpc, type DoctorCheck } from './lib/doctor-rpc.ts'
@@ -1816,13 +1817,17 @@ let cachedCapabilities: ServedCapabilities | null = null
 // again on every socket connect, since the switch only changes with a backend restart.
 const serverQuiet = createServerQuietSwitch({ log })
 /** Read the switch again, off on any failure. Never throws, never holds the caller. */
+let capabilityRead = 0
 function refreshServerQuietTurn(): void {
+  const read = ++capabilityRead
   void (async () => {
+    const connectionId = realtimeSocket?.id
     let data: unknown = null
     try {
       data = await bgosGetCapped(capabilitiesFetchPath(RUNNING_VERSION ?? '0.0.0', []), CAPABILITIES_FETCH_MAX_BYTES, STARTUP_WARMUP_TIMEOUT_MS)
     } catch { /* Off: a server that cannot be asked has not said on. */ }
     serverQuiet.note(data)
+    if (read === capabilityRead && connectionId && connectionId === realtimeSocket?.id) skillSaves.advertise(data)
   })()
 }
 
@@ -12200,7 +12205,9 @@ function onHookPayload(payload: Record<string, unknown>, line?: SpoolLine): void
     if (event.name === 'UserPromptSubmit') teachCards.prompt(payload.prompt, receivedAt)
     if (event.name === 'Stop') teachCards.stopped(receivedAt)
     if (event.name === 'PreToolUse' || event.name === 'PostToolUse' || event.name === 'PostToolUseFailure') {
+      let taught = false
       noteSkillToolUse({
+        onTaughtWindow: () => { taught = true },
         event: event.name,
         toolName: payload.tool_name,
         toolInput: payload.tool_input,
@@ -12211,6 +12218,7 @@ function onHookPayload(payload: Record<string, unknown>, line?: SpoolLine): void
         assistantId: ASSISTANT_ID,
         writtenAt: receivedAt,
       })
+      void skillSaves.observe(line, hookIntake?.bound() ?? null, taught)
     }
   } catch {
     log('skills: origin unavailable')
@@ -17321,6 +17329,12 @@ const skillsTrashDir = (): string =>
     'skills-trash',
   )
 const SKILL_ORIGINS_FILE = pathJoin(pathDirname(skillsTrashDir()), 'skill-origins.json')
+const skillSaves = createSkillSaveReporter({
+  agentDir: SKILLS_AGENT_DIR, configDir: CLAUDE_CONFIG_DIR, managedDir: SKILLS_MANAGED_DIR,
+  home: homedir(), originsFile: SKILL_ORIGINS_FILE,
+  connected: () => AUTH.mode === 'pairing' && lockHeld && isWsHealthy(),
+  post: (event, timeoutMs) => bgosPost(`integrations/assistants/${ASSISTANT_ID}/skill-saves`, event, { timeoutMs }),
+})
 const skillsRpc = new SkillsRpcHandler({
   inventory: {
     list: () =>
@@ -18954,6 +18968,7 @@ function connectWebsocket(): void {
   })
 
   realtimeSocket.on('disconnect', (reason: string) => {
+    skillSaves.advertise(null)
     log(`WS disconnected: ${reason}, polling resumes normal cadence`)
   })
 

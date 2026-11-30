@@ -304,14 +304,29 @@ function stampOf(value: unknown): OriginStamp | null {
 }
 
 /** Every entry under a skill name whose value is an object, as written: what a stamp keeps when it rewrites the file. */
-function rawEntries(file: string): Record<string, unknown> {
+function rawEntries(file: string, strict = false): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   const parsed = JSON.parse(readFileSync(file, 'utf8'))
   if (parsed?.v !== 1 || !parsed.skills || typeof parsed.skills !== 'object' || Array.isArray(parsed.skills)) throw new Error('invalid origins')
   for (const [folder, value] of Object.entries(parsed.skills)) {
+    if (strict && (!SKILL_NAME_RE.test(folder) || !stampOf(value))) throw new Error('unknown origin')
     if (SKILL_NAME_RE.test(folder) && value !== null && typeof value === 'object' && !Array.isArray(value)) out[folder] = value
   }
   return out
+}
+
+/** A saved note needs a readable provenance store. A matching stamp survives a directory rename. */
+export function mayReportMadeFolder(file: string, folder: string): boolean {
+  try {
+    const ident = originIdentOf(folder)
+    if (ident === null) return false
+    return Object.values(rawEntries(file, true)).every(value => {
+      const stamp = stampOf(value)
+      return stamp !== null && (stamp.ident !== ident || stamp.origin === 'made')
+    })
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT'
+  }
 }
 
 /** The marks this build can read. One bad entry is skipped; only a file that is not a marks file at all reads empty. */
@@ -366,6 +381,7 @@ export function stampTaughtWrite(input: {
   agentDir: string | null
   file: string
   windows: Pick<TeachWindows, 'take'>
+  onTaughtWindow?: () => void
   chatId: string
   assistantId: string
   writtenAt: number
@@ -377,7 +393,9 @@ export function stampTaughtWrite(input: {
     const ident = originIdentOf(join(input.agentDir, '.claude', 'skills', folder), input.identFs)
     // Any write into the skills folder uses the window, a stamped folder's or one of unknown identity included.
     const window = input.windows.take(input.chatId, input.assistantId, input.writtenAt)
-    if (!window || ident === null) return false
+    if (!window) return false
+    input.onTaughtWindow?.()
+    if (ident === null) return false
     if (readOrigins(input.file).skills[folder]?.ident === ident) return false
     stampOrigin(input.file, folder, { origin: 'taught', ident })
     return true
@@ -433,6 +451,7 @@ export function noteSkillToolUse(input: {
   agentDir: string | null
   file: string
   windows: Pick<TeachWindows, 'take' | 'closeAll'>
+  onTaughtWindow?: () => void
   chatId: string
   assistantId: string
   writtenAt: number

@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.7 (2026-11-29)
+
+A connected agent can report a newly created skill to a server that requests saved skill notes.
+
 ## 0.90.34 (2026-11-29)
 
 Background notices and Stop feedback leave delivery receipts available for their original messages. Older clipped prompts with an unknown source cannot open private access.

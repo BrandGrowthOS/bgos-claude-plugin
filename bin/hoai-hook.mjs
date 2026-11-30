@@ -300,6 +300,11 @@ export function clipPayload(payload, maxBytes = PAYLOAD_MAX_BYTES) {
     // The kept keys loop above has no way to shrink an object, so it put the
     // whole response in. Replace it with the reduced one, or drop it.
     const response = reduceToolResponse(payload.tool_response)
+    // Bind a shortened Write to the original result before either body is discarded.
+    if (payload.tool_name === 'Write' && isRecord(response) && response.type === 'create' &&
+        payload.tool_response.userModified === false && payload.tool_response.originalFile === null &&
+        typeof payload.tool_input?.content === 'string' && payload.tool_input.content === payload.tool_response.content &&
+        payload.tool_input.file_path === payload.tool_response.filePath) response.confirmedCreate = true
     if (response === undefined) delete reduced.tool_response
     else reduced.tool_response = response
   }
