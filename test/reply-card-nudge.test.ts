@@ -44,6 +44,11 @@ const MAIN_CHAT = '33001'
 const VOICE_SENT = 'sent as a voice note'
 const VOICE_AS_TEXT = 'sent as text, not a voice note'
 const VOICE_MAYBE_TEXT = 'voice note requested, it may arrive as text'
+// The voice timeout result: delivery is unknown and a reminder follows.
+const VOICE_TIMEOUT =
+  'Voice note requested. The send timed out: the reply may have been delivered, or it may have been lost. ' +
+  'Do not send it again now. If a reply-overdue reminder comes for this chat in about 4 minutes, ' +
+  'the reply may have been lost: send it once more then.'
 const VOICE_WORDS = [VOICE_SENT, VOICE_AS_TEXT, VOICE_MAYBE_TEXT, 'Voice note requested']
 
 const EMAIL_DRAFT = [
@@ -181,7 +186,8 @@ interface Harness {
 
 function harness(opts: {
   declared: () => readonly string[]
-  sendError?: Error
+  /** Thrown by every send, or by the sends this picks (a voice send only, say). */
+  sendError?: Error | ((body: Record<string, unknown>) => Error | undefined)
   fileError?: Error
   peerChats?: string[]
   closedChats?: string[]
@@ -317,7 +323,8 @@ function harness(opts: {
           bgosPost: async (path: string, body: unknown) => {
             assert.equal(path, 'send-message')
             sent.push(JSON.stringify(body))
-            if (opts.sendError) throw opts.sendError
+            const sendError = typeof opts.sendError === 'function' ? opts.sendError(body as Record<string, unknown>) : opts.sendError
+            if (sendError) throw sendError
             const chatId = String((body as { chatId: unknown }).chatId)
             return {
               message: { id: 9002, ...(opts.answer ?? {}) },
@@ -430,11 +437,11 @@ test('the reply schema lists the optional boolean voice field and its guidance',
       'Set this to true on one reply only when the person asks for a voice note.',
       'Wait for a new request before using it again. Keep the reply short and plain, at most 600 characters.',
       'Speech skips code blocks, tables and link addresses.',
-      'The server sends the reply as text instead when it has files,',
+      'The server sends the reply as text instead when it is over 600 characters or has nothing to speak, when it has files,',
       'when it goes to a group, meeting, channel or side thread, or to any chat other than your main chat with your owner,',
       'when Voice notes are off, or when 3 voice notes are already being made at once.',
       'If speech fails, the same reply arrives as text.',
-      'The tool result says whether it went as a voice note or as text. Send it only once.',
+      'The tool result says whether it went as a voice note or as text. Send it once, unless a reminder asks.',
     ].join(' '),
   )
 })
@@ -525,12 +532,8 @@ test('a voice send timeout says the reply may have landed and keeps its overdue 
   h.pendingInbounds.set(MAIN_CHAT, inbound)
   const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
   assert.equal(result.isError, true)
-  assert.equal(
-    textOf(result),
-    'Voice note requested. The send timed out and the reply may have been delivered. ' +
-      'Do not send it again now. If a reply-overdue reminder comes for the message you were answering, ' +
-      'the reply was lost: send it once more then.',
-  )
+  assert.equal(textOf(result), VOICE_TIMEOUT)
+  assert.doesNotMatch(textOf(result), /was lost/)
   assert.equal(h.sent.length, 1)
   // A landed reply clears the tracker when the stream or the poll sees it; a
   // lost one is still owed, so the tracker stays.
@@ -543,7 +546,7 @@ test('P2: a stalled backend times out a voice reply and the reminder still fires
   h.recordInbound(MAIN_CHAT, 501)
   const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
   assert.equal(result.isError, true)
-  assert.match(textOf(result), /^Voice note requested\. The send timed out and the reply may have been delivered\./)
+  assert.equal(textOf(result), VOICE_TIMEOUT)
   assert.equal(backend.received.length, 1, 'the backend took the send')
   assert.equal(JSON.parse(backend.received[0]).voice, true)
   assert.ok(h.logs.some((line) => line.startsWith('network deadline exceeded after 300ms: POST send-message')), h.logs.join('\n'))
@@ -558,6 +561,94 @@ test('P2: a stalled backend times out a voice reply and the reminder still fires
   h.sweep()
   for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(h.reminders, [{ chatId: MAIN_CHAT, messageId: '501' }])
+})
+
+/** Times out every voice send; a text send lands. */
+const voiceTimesOut = (body: Record<string, unknown>) =>
+  body.voice === true ? new FetchTimeoutError('POST send-message', 30_000) : undefined
+
+/** Let the reminder's channel send settle. */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve))
+}
+
+test('Q1: a voice reply after the reminder fired times out, and a new reminder follows 4 minutes later', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.recordInbound(MAIN_CHAT, 501)
+  h.advance(240_000)
+  h.sweep()
+  await settle()
+  assert.equal(h.reminders.length, 1, 'the first reminder, before the agent answered')
+
+  h.advance(60_000)
+  const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  h.advance(239_000)
+  h.sweep()
+  await settle()
+  assert.equal(h.reminders.length, 1, 'not before 4 minutes from the timeout')
+  h.advance(1_000)
+  h.sweep()
+  await settle()
+  assert.equal(h.reminders.length, 2, 'the lost reply is reminded again')
+  assert.deepEqual(h.reminders.at(-1), { chatId: MAIN_CHAT, messageId: '501' })
+  assert.equal(textOf(result), VOICE_TIMEOUT)
+})
+
+test('Q2: the resend the reminder asks for stalls too, and still gets a reminder', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.recordInbound(MAIN_CHAT, 501)
+  const first = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  h.advance(240_000)
+  h.sweep()
+  await settle()
+  assert.equal(h.reminders.length, 1, 'the reminder after the first timeout')
+
+  const second = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  h.advance(240_000)
+  h.sweep()
+  await settle()
+  assert.equal(h.reminders.length, 2, 'the reminder after the second timeout')
+  assert.equal(h.sent.length, 2)
+  assert.equal(textOf(first), VOICE_TIMEOUT)
+  assert.equal(textOf(second), VOICE_TIMEOUT)
+})
+
+test('Q3: with no reminder armed (an earlier text reply cleared it), a voice timeout reads as the ordinary failure', async () => {
+  const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut })
+  h.recordInbound(MAIN_CHAT, 501)
+  assert.equal(textOf(await h.reply(MAIN_CHAT, 'On it, one minute.')), 'Sent (message_id: 9002) Delivered to the main chat 33001.')
+  assert.equal(h.pendingInbounds.has(MAIN_CHAT), false, 'the text reply cleared the tracker')
+
+  const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  assert.equal(result.isError, true)
+  assert.equal(textOf(result), 'Failed to send: timed out after 30000ms: POST send-message')
+  assert.equal(h.pendingInbounds.has(MAIN_CHAT), false)
+})
+
+test('Q4: a voice reply sent just before 4 minutes is reminded again 4 minutes after its timeout', async () => {
+  // The reminder clock starts at the inbound, so one reminder can fire while
+  // the send is still in flight. The timeout starts the clock again.
+  const backend = await startBackend('stall')
+  const h = harness({ declared: UNDECLARED, backend: backend.url, httpTimeoutMs: 300 })
+  h.recordInbound(MAIN_CHAT, 501)
+  h.advance(235_000)
+  const reply = h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
+  h.advance(5_000)
+  h.sweep()
+  await settle()
+  assert.equal(h.reminders.length, 1, 'a reminder while the send is in flight')
+  h.advance(25_000)
+  const result = await reply
+  h.advance(239_000)
+  h.sweep()
+  await settle()
+  assert.equal(h.reminders.length, 1, 'not before 4 minutes from the timeout')
+  h.advance(1_000)
+  h.sweep()
+  await settle()
+  assert.equal(h.reminders.length, 2, 'a reminder 4 minutes after the timeout')
+  assert.doesNotMatch(textOf(result), /was lost/)
+  assert.equal(textOf(result), VOICE_TIMEOUT)
 })
 
 test('P1: a voice reply the backend answers with HTTP 500 reads as a failure, not a timeout', async () => {
@@ -590,8 +681,10 @@ test('a voice send timeout keeps the reminder for a newer inbound', async () => 
   assert.equal(h.sent.length, 1, 'the send is in flight')
   const newer = { messageId: 2 }
   h.pendingInbounds.set(MAIN_CHAT, newer)
-  await reply
+  // The newer message owes its own reply and keeps its own clock.
+  assert.equal(textOf(await reply), VOICE_TIMEOUT)
   assert.equal(h.pendingInbounds.get(MAIN_CHAT), newer)
+  assert.deepEqual(newer, { messageId: 2 })
 })
 
 test('ordinary send and voice file upload timeouts keep the existing error', async () => {

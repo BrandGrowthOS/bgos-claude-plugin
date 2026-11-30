@@ -5477,11 +5477,11 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
               'Set this to true on one reply only when the person asks for a voice note. ' +
               'Wait for a new request before using it again. Keep the reply short and plain, at most 600 characters. ' +
               'Speech skips code blocks, tables and link addresses. ' +
-              'The server sends the reply as text instead when it has files, ' +
+              'The server sends the reply as text instead when it is over 600 characters or has nothing to speak, when it has files, ' +
               'when it goes to a group, meeting, channel or side thread, or to any chat other than your main chat with your owner, ' +
               'when Voice notes are off, or when 3 voice notes are already being made at once. ' +
               'If speech fails, the same reply arrives as text. ' +
-              'The tool result says whether it went as a voice note or as text. Send it only once.',
+              'The tool result says whether it went as a voice note or as text. Send it once, unless a reminder asks.',
           },
           files: {
             type: 'array',
@@ -7609,23 +7609,38 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         const notes = [cardNudge, decisionWarning].filter((n): n is string => n !== null)
         return { content: [{ type: 'text', text: `Sent (${parts.join(', ')}) Delivered to ${replyDestination}.${notes.map((n) => `\n${n}`).join('')}` }] }
       } catch (err) {
-        if (sendingVoiceReply && isFetchTimeoutError(err)) {
-          // Delivery unknown, as for a text send that times out: the server
-          // caps speech at a few seconds and then sends text, so a deadline
-          // this long is not speech running late. The reminder stays armed.
-          // A reply that did land clears it when the stream or the poll sees
-          // the agent's own message; a lost one gets the usual reminder.
-          log('Voice note requested. Send timed out with delivery unconfirmed; the reply reminder stays armed.')
+        // A voice send that times out: delivery is unknown. The server caps
+        // speech at a few seconds and then sends text, so a deadline this long
+        // is not speech running late. Tell the agent to wait only where a
+        // reminder will follow: the tracker of the message this reply answers
+        // starts its clock again now and may remind again, whether its reminder
+        // already fired (a late reply, a resend that stalled too) or would
+        // fire mid send. A reply that did land clears it when the stream or
+        // the poll sees the agent's own message. A newer message keeps its
+        // own clock. With no tracker (an earlier reply cleared it) nothing
+        // would remind, so the agent gets the ordinary failure below.
+        const pendingAfterVoiceTimeout = sendingVoiceReply && isFetchTimeoutError(err)
+          ? pendingInbounds.get(String(resolvedChatId))
+          : undefined
+        if (pendingAfterVoiceTimeout) {
+          if (pendingAfterVoiceTimeout.messageId === answeringInboundId) {
+            pendingAfterVoiceTimeout.ts = Date.now()
+            pendingAfterVoiceTimeout.reminded = false
+          }
+          log(`reply to chat ${resolvedChatId}: voice note requested, send timed out with delivery unconfirmed; the reply reminder is armed`)
           return {
             content: [{
               type: 'text',
               text:
-                'Voice note requested. The send timed out and the reply may have been delivered. ' +
-                'Do not send it again now. If a reply-overdue reminder comes for the message you were answering, ' +
-                'the reply was lost: send it once more then.',
+                'Voice note requested. The send timed out: the reply may have been delivered, or it may have been lost. ' +
+                'Do not send it again now. If a reply-overdue reminder comes for this chat in about 4 minutes, ' +
+                'the reply may have been lost: send it once more then.',
             }],
             isError: true,
           }
+        }
+        if (sendingVoiceReply && isFetchTimeoutError(err)) {
+          log(`reply to chat ${resolvedChatId}: voice note requested, send timed out and no reply reminder is armed; told the agent it failed`)
         }
         if (peerRefusalOf(err) === PEER_NOT_PARTICIPANT) {
           // HOAI refuses this reply every time (lib/peer-refusal.ts). Say so in
