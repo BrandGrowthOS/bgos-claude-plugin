@@ -190,6 +190,7 @@ import {
   buildGoalSetInjectionSteps,
   buildInjectionSteps,
   buildInterruptSteps,
+  goalSetPrompts,
   type InjectionStep,
   type TmuxTarget,
 } from './lib/compact-inject.js'
@@ -360,6 +361,7 @@ import {
   askRetireBody,
   askWaitSeconds,
   askWithdrawnText,
+  askAnsweredByOwner,
   buildAskAnsweredEvent,
   buildAskWithdrawnEvent,
   type AskQuestionInput,
@@ -392,6 +394,7 @@ import {
   buildGoalMissionCreateBody,
   goalCommandForMissionFrame,
   goalConditionFor,
+  goalConditionOfCreate,
   goalPendingStopFor,
   goalSentinelActionFor,
   goalWriteFor,
@@ -5765,7 +5768,9 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         'The pending result carries the ask_id; the ask_answered event (meta.ask_id, meta.answers) ' +
         'carries every answer and starts a new turn. With wait_seconds above 0 the call returns the ' +
         'answers if they all come in time, otherwise pending, never invented skips. withdraw_ask ' +
-        'retires a card you no longer need. The ask_answered turn is not your owner\'s own ' +
+        'retires a card you no longer need. The ask_answered turn counts as your owner\'s own only ' +
+        'when your owner answered every question themselves in the app: then schedule, boards and ' +
+        'the browser work in it (email_send never does). If anyone else answered, it is not your owner\'s own ' +
         'message, so tools that act for your owner (schedule, boards, the browser, email_send, ' +
         'call_owner) refuse in it: when one of them must follow the answers and your owner is ' +
         'in the chat, use wait_seconds, and the answers come back inside their own turn. ' +
@@ -9099,6 +9104,9 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         }
       }
 
+      // Where the goal condition is written: stamped here, before the request leaves, only in the owner's own turn
+      // (noteOwnMissionCreate, the goal line rule), then bound to the id the create answers with.
+      const settleOwnCreate = noteOwnMissionCreate(built.body.title)
       try {
         const result = (await bgosPost(builtPath.path, {
           ...built.body,
@@ -9121,6 +9129,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         // of the mission it replaced says clear_reason 'replaced', and neither
         // is narrated on either count.
         rememberMissionSelfWrite(result.mission)
+        settleOwnCreate(result.mission.id)
         log(`create_mission: #${result.mission.id} "${result.mission.title}"`)
         return {
           content: [
@@ -9139,6 +9148,9 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
           content: [{ type: 'text', text: `Failed to create the mission: ${errMsg}` }],
           isError: true,
         }
+      } finally {
+        // No mission came back (a refusal, a failure): the stamp is dropped. After a bound id this does nothing.
+        settleOwnCreate(null)
       }
     }
 
@@ -12434,7 +12446,7 @@ function onHookPayload(payload: Record<string, unknown>, line?: SpoolLine): void
     // A prompt past the forwarder's clip arrives as its token(s) plus the full prompt's hash.
     // startedAt: when claude submitted it (the forwarder's own start), so a Stop line places it by that, wherever the
     // two lines land (lib/private-turn.mjs ranSinceStop, the final review of e7166041).
-    const began = privateTurns.begin({ prompt: payload.prompt, promptHash: payload.hoai_clipped === true ? payload.prompt_sha256 : undefined, sessionId: hookSessionId, promptId: payload.prompt_id, startedAt: line?.startedAt })
+    const began = privateTurns.beginHook(payload, line?.startedAt)
     scheduleGrantRuns.noteBegin(payload.prompt)
     // After the tracker's begin: a pending card's own prompt hands over to the tracker's bound turn.
     quietTurns.noteBegin(payload.prompt)
@@ -14509,10 +14521,13 @@ function announceCompleteAsks(via: string): void {
     const ageMin = Math.round((Date.now() - ask.postedAt) / 60_000)
     void trackMessageOperation(() =>
       channelNotify(() => ({
-          // The backend stamps no tapper on an ask answer, and typed words
-          // ride in it, so it is never shown to be the owner's own words: it
-          // opens no private turn and is noted like any other untracked card.
-          content: privateTapCardNoting({ tracker: privateTurns, lane: 'ask', ownerUserId: USER_ID, chatId: ask.chatId, messageId: ask.questions[0]?.messageId, tapperUserId: null, humanPrincipal: isHumanClick(null), answeredAt: null, receivedAt: Date.now(), callbackData: '', customText: null, posted: false, content: event.content }),
+          // The owner's own answer only when the server stamped every answer
+          // as the owner's, given in person (answeredByUserId with
+          // humanPrincipal), on the options this daemon posted
+          // (askAnsweredByOwner): then it opens, or keeps, an owner turn once,
+          // under its ask:<id> fire (the owner answer rule). Any other answer is
+          // noted like any other untracked card, as before.
+          content: privateTapCardNoting({ tracker: privateTurns, lane: 'ask', ownerUserId: USER_ID, chatId: ask.chatId, messageId: ask.questions[0]?.messageId, tapperUserId: null, humanPrincipal: isHumanClick(null), answeredAt: null, receivedAt: Date.now(), callbackData: '', customText: null, posted: false, askId: ask.askId, ownerAnswered: askAnsweredByOwner(ask, USER_ID), content: event.content }),
           meta: event.meta,
         })),
     )
@@ -15224,6 +15239,8 @@ function clearNativeGoal(why: string): void {
   if (!compactTarget) return
   if (goalLane.condition === null || goalLane.closed) return
   goalSelfClears += 1
+  // The line is this daemon's own keystrokes: the owner's turn it lands in keeps its private access (the goal line rule).
+  privateTurns.noteOwnGoalClear()
   void runGoalInjection(buildInjectionSteps(compactTarget, 'goalClear'), `clear the goal (${why})`)
 }
 
@@ -15233,6 +15250,8 @@ async function armNativeGoal(
   command: Extract<GoalCommand, { kind: 'arm' }>,
   chatId: string | null,
   keepWorking: boolean,
+  /** The frame is the agent's own mission_created (createdByAssistant): it may stand for its create still in flight. */
+  ownCreate = false,
 ): Promise<void> {
   // Serialised per mission. The pure decision already answers `none` for a
   // frame that lands while this mission's arm is in flight; this is the
@@ -15284,6 +15303,17 @@ async function armNativeGoal(
     `goal lane: arming the goal for mission #${command.missionId} ` +
       `(cap ${command.turnCap ?? 'none'}, ${command.turnsBefore} turns already used)`,
   )
+  // Recorded BEFORE the keystrokes: the CLI runs the typed line as a prompt of the turn it lands in, with no delivery
+  // token, and that ended the owner's own turn mid task (seen 2026-11-28). It is this daemon's own line,
+  // so the owner turn bound now keeps its private access; any other turn, or the same words typed by anyone else, does not.
+  // Only when the condition was WRITTEN in that very owner turn: this daemon's own create_mission made in it
+  // (noteOwnMissionCreate's stamp), never who wrote the frame. A peer's words armed by the agent's own tick in a later
+  // owner turn still end it, and so does every line after a daemon restart, which forgets the stamps.
+  // Both forms the CLI may hand the hook (goalSetPrompts): the line itself, or `Goal set: <condition>` mid turn.
+  const ownLine = privateTurns.noteOwnGoal({
+    missionId: command.missionId, condition: command.condition, created: ownCreate, lines: goalSetPrompts(command.condition),
+  })
+  if (ownLine) log('private turn: the goal line typed now keeps the owner\'s turn it lands in')
   if (!(await runGoalInjection(steps, 'set the goal'))) {
     // Nothing was typed, so nothing is in flight and no watcher will come
     // along to release the record. A tmux that went away must not lock this
@@ -15617,6 +15647,19 @@ async function stopGoalIfDue(): Promise<void> {
 }
 
 /**
+ * create_mission is about to post a mission titled `title`: stamp where its goal condition is written (the goal
+ * line rule). Taken before the request leaves, while the turn that asked for it is the one bound, so only
+ * the owner's own turn stamps (lib/private-turn.mjs noteOwnWrite); a peer's, an email's or a room's turn stamps
+ * nothing although create_mission acts for the owner there. The returned settle binds the stamp to the id the create
+ * answered with, or drops it (no id). The backend emits mission_created inside the transaction it answers from, so the
+ * frame can beat the answer home: an unsettled stamp stands for the agent's own mission_created frame meanwhile.
+ */
+function noteOwnMissionCreate(title: unknown): (missionId: unknown) => void {
+  const settle = privateTurns.noteOwnWrite({ condition: goalConditionOfCreate(title) })
+  return (missionId) => settle?.(missionId)
+}
+
+/**
  * One mission frame, onto the native goal.
  *
  * Every decision is lib/goal-writes.ts's; this is the wiring. A frame this
@@ -15681,7 +15724,9 @@ function applyMissionFrameToGoalLane(
     // The switch as this frame carries it: ON for the owner's own arm, OFF for
     // a Resume putting back a goal a person typed. Only an ON arm runs the
     // stall stop without a cap.
-    void armNativeGoal(command, missionChatId(event.mission), event.mission.keepWorking === true)
+    // The agent's own mission_created may stand for a create of its own still in flight (noteOwnMissionCreate).
+    void armNativeGoal(command, missionChatId(event.mission), event.mission.keepWorking === true,
+      event.frame === 'mission_created' && event.mission.createdByAssistant === true)
   } catch (err) {
     log(`goal lane: ${event.frame} not applied: ${err}`)
   }

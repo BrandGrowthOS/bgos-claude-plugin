@@ -75,6 +75,13 @@ export const PAYLOAD_MAX_BYTES = 256 * 1024
 const PRIVATE_TURN_TOKEN = /<hoai-private-turn id="[a-f0-9-]{36}"\/>/g
 /** The tag lib/private-turn.mjs (PRIVATE_UNTRACKED_TAG) puts on a card with no delivery behind it. */
 const PRIVATE_UNTRACKED_TAG = '<hoai-untracked/>'
+/** These prompt forms have no verified delivery of their own. The header is used only to withhold receipts. */
+export function isPrivateFeedback(prompt) {
+  if (typeof prompt !== 'string') return false
+  const text = prompt.trimStart()
+  return text.startsWith('<task-notification>') || text.startsWith('Stop hook feedback:')
+}
+
 /** Per field clip inside a reduced tool_input. */
 export const REDUCED_FIELD_MAX = 200
 
@@ -319,6 +326,7 @@ export function clipPayload(payload, maxBytes = PAYLOAD_MAX_BYTES) {
     // this plugin's drops it (the re-review of c69224fe).
     const kept = (payload.prompt.match(PRIVATE_TURN_TOKEN) ?? []).slice(0, 2)
     if (payload.prompt.includes(PRIVATE_UNTRACKED_TAG)) kept.push(PRIVATE_UNTRACKED_TAG)
+    reduced.hoai_feedback = isPrivateFeedback(payload.prompt)
     reduced.prompt = kept.join('\n')
     reduced.prompt_sha256 = createHash('sha256').update(payload.prompt).digest('hex')
   }
