@@ -2,13 +2,52 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.90.37 (2026-11-30)
+## 0.90.39 (2026-11-30)
 
 **The reply tool can send one short reply as a voice note, and says what became of it.** `reply` takes `voice: true`. The result reads the stored message the server sends back: "sent as a voice note", "sent as text, not a voice note" (over 600 characters or nothing to speak, files, any chat but the main chat with the owner, Voice notes off, 3 already being made, or speech failing), or "voice note requested, it may arrive as text" when the answer does not say. The tool description lists the same cases and says to send once, unless a reminder asks.
 
 **A voice reply that times out is not left without a reminder.** The plugin waits 30 s and the server gives speech about 8 s, so a timeout means the reply may have landed or be lost. If a new agent message showed up in that chat during the send, above both the chat's cursor at send start and the message answered, with the same words when it has words, the result says probably delivered and not to send again. Otherwise, when a reply reminder tracks the message answered, its 4 minutes start again from the timeout, even if it already fired, and the result says to wait and send once more only if a reminder comes; the reminder still gives the arrival time and says no reply is confirmed. With nothing tracking, the result is the ordinary failure, as for text. Edits, late copies of older agent messages and the plugin's own sends do not count as the voice reply landing, and an edit or late copy of an older agent message no longer clears a newer pending one, so an agent that answers by editing is reminded and may send again. A text reply that times out is unchanged.
 
 Guards: `test/reply-card-nudge.test.ts` (a stalled local backend, a fake clock, the landing rules, the re-armed reminder, the liveness check) and `test/room-agent-followup.test.ts` (the stream's own reply ends an older pending message through the real boundary). Known limits: a reply stored but seen only after the timeout and after the 4 minutes can still go twice; a message sent another way at the same moment, with the same words or none, can be taken for the reply; meeting replies drop the voice request.
+
+## 0.90.38 (2026-11-30)
+
+**Saved Claude accounts (Helper Accounts).**
+
+**feat(watcher): saved Claude accounts, switched now, at the limit, or by Auto.** The owner saves Claude logins per computer (each in its own folder under `~/.bgos-agent/helper-accounts/`) and assigns one to the computer's new starts or to one agent from HOAI Helper. Switch now waits for the agent's turn and restarts it in the same conversation. Switch at limit keeps the current login until the agent's own "You've hit your ... limit" line appears in its transcript (any model, read the way capkeeper reads it; the statusline has no per model usage), then switches once. Auto switches now to the saved login with the most week room (capkeeper's statusline sample, up to a day old; a tie keeps the current login) and picks again at each limit. A login whose agent just hit a model limit has no room for that model until the reset Claude gave; a session or weekly limit blocks it for every model. With no login left with room, the agent waits. At a limit the switch does not wait for the turn (the agent cannot answer anyway), but never cuts a permission question, thread work or a background job (`atLimitSafe`). The refused message is not sent again by itself.
+
+**fix(watcher): a saved login starts with the source login's settings.** A saved login now mirrors the source login's `permissions`, `hooks`, `sandbox` and `disableAllHooks` settings and its global `CLAUDE.md` at every start, and a source it cannot read stops the start; a rollback or an unassigned start gets the supervisor's own launch login and provider settings back; one bad registry entry hides that login only, and an unreadable registry or a lost computer default no longer stops other agents; the sign in check runs from home, never inside a saved login folder.
+
+**fix(watcher): Helper Accounts switches, rollbacks and jobs.**
+- A recovered switch rolls back only the conversation it was made for, never one the owner opened since.
+- A rollback held by a safety check waits and runs, instead of being dropped.
+- The registry is bound to the backend that issued it, and another deployment sees and uses nothing.
+- A Switch now waiting for its turn is cancelled (`clear`), never silently replaced.
+- A provably stopped agent takes the new login at its next start.
+- A job that threw is recorded as failed under its own id, and statuses name their account.
+- `rebind` brings a re-enrolled watcher's logins back for the same owner without a slot.
+- No restart is requested without the pinned transcript, and a test pins it.
+
+**fix(watcher): refused jobs reach the owner, and a held rollback gives up.**
+- A refused or thrown account job is published by its id (`refusedRpcIds`, memory only), even with no registry and without overwriting a change still waiting.
+- A rollback held by a safety check gives up after 30 minutes.
+- New tests drive the real stopped-agent reading and the frame handler's failure hook.
+
+**fix(watcher): another Claude account is the only login proof.** Usage counts as back on a login only when `claude auth status --json` (CLI 2.1.317 or newer) names another Claude account than the one read at the limit. The CLI prints no account id for a claude.ai login, so the account is the seat: its organization id and email, kept only as a one way token (sha256) on this computer, never logged or sent. Two seats of one Team organization are two accounts; a status with no email or no organization is unknown and presses nothing. The same seat again, a token refresh or a touched credential file presses nothing, on every platform; the credential file is never opened and is no longer part of any proof. The account at the limit is the first read started after the limit began and within 5 minutes of it, and only when it names the same account as the last read that answered before the limit (at most 10 minutes before it; a read still running when the limit came is not from before it); with no such pair, or a pair that differs, that limit waits for its reset. Every answered read goes to one log that the switcher and the limit watch share. For the account at a limit only, a read started on one look counts on any later one; that account is worked out for every agent, rule or not, and kept on this computer: a Switch at limit or Auto press made later, even after the watcher restarted, still has it. A first read that finds the login signed out leaves it unknown, and so does a limit from before the agent's last start (its conversation carried the old refusal onto another login). Switch at limit and Auto move only to a saved login on another seat, judged on a read started since the limit began and since the press, and never pick while a login has no such read. Just before a restart the watcher reads the target again, and at a limit the agent's own login too, and moves only if the target is still signed in to another seat. A Switch now press waits for a read started after the press; if that read fails nothing moves and the change is reported as failed, never as a sign in. A status read that fails or times out presses nothing and switches nothing: the rule waits, and the reset time frees the agent. Inside the watcher each login folder is read once a minute, failures included and never twice at once, plus the reads a press and the last check before a restart ask for, and while an agent has no limit one read of its login is kept at most every 5 minutes, two folders at a time, so its next limit has a read from before it (by the limit watch, and for an agent on its own login once a saved login exists, by the switcher too); the desktop app and the macOS launcher make their own reads. The watcher's regular tick does not wait on its status reads: they run beside it, one at a time, and a switch may land one heartbeat later. A look about to restart an agent, and a Switch now press, wait for their own reads; a Switch at limit or Auto press never does. On Windows a timed out read also ends what its `claude.cmd` shim started, only children born after the shim, and no kill is sent to that shim once it has exited; a child that exits between the listing and the kill is not covered. The Enter is still derived from the screen: only "Stop and wait for limit to reset".
+
+**fix(launcher): the linked conversation's identity check reads file numbers safely.** A saved login's transcript link compared plain device and inode numbers, which the file identity guard refuses: on some drives a number is 0 (unknown), and a large id loses precision as a plain number. It now compares bigint "dev:ino" identities, and an unknown identity is never taken as the conversation (the link is refused). The full suite found it (`test/file-identity.guard.test.ts`), and a new test pins the conflict.
+
+**test(launcher): the unknown file identity case is pinned.** The identity decision is now the exported pure `sameKnownFile`. A test shows an unknown identity (null) never matches, not even another unknown one, and the `a === b` mutant fails it.
+
+**test(launcher): the supervisor keeps its launch login across a rollback.** A keep-alive supervisor runs its first child in a saved login, the owner moves the computer back to the agent's own login, and the relaunch must carry the launch's `ANTHROPIC_BASE_URL` and key again (`test/helper-account-security.test.ts`). With the supervisor's `launchEnv` wiring removed it fails.
+
+## 0.90.36 (2026-11-30)
+
+**An email the agent's session got turns read for its owner, and the agent can keep one unread.** When an email card is written into the live session, the daemon acks its message once, so the server marks that email read. Written means the write to the session went through: a session that is open but not listening still turns the email read. A failed ack is tried again after 2, 10 and 30 seconds, never twice at once. Logs carry the message id and the status only.
+
+The new `email_keep_unread` tool (`email_id` and a short reason, at most 200 characters) leaves one email unread for the owner, who sees the reason. It is turn aware, and the caller is always this agent. The email frame ends with one line from this host saying the email is read and how to keep it unread. The capability token `email_keep_unread` is declared, so the server tells the agent about the tool only when this plugin has it.
+
+Guards: `test/email-read-ack.test.ts`, `test/email-keep-unread.test.ts`, `test/external-email-label.test.ts`.
 
 ## 0.90.32 (2026-11-27)
 
