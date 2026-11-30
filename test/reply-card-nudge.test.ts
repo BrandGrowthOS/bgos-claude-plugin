@@ -1105,6 +1105,22 @@ test('L16: a reply seen landing after the timeout, inside the 4 minutes, ends th
   assert.deepEqual(h.reminders, [], 'no reminder for a reply that arrived')
 })
 
+test('L17: the same late landing seen by the poll ends the re-armed reminder too, one copy', async () => {
+  const h = landingChat()
+  assert.equal(textOf(await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })), VOICE_TIMEOUT)
+  h.advance(100_000)
+  // The stream is down: one poll read returns the stored reply, above the cursor.
+  h.pollSees(MAIN_CHAT, [{ id: CURSOR + 1, text: 'The notes are ready.' }], CURSOR)
+  assert.equal(h.pendingInbounds.has(MAIN_CHAT), false, 'the late landing answers the message')
+  for (let i = 0; i < 4; i++) {
+    h.advance(240_000)
+    h.sweep()
+  }
+  await settle()
+  assert.deepEqual(h.reminders, [], 'no reminder for a reply that arrived')
+  assert.equal(h.sent.length, 1, 'one copy')
+})
+
 test('the real deaf branch reads the re-armed clock: no liveness probe until two windows after the re-arm', async () => {
   const h = harness({ declared: UNDECLARED, sendError: voiceTimesOut, deaf: true })
   h.recordInbound(MAIN_CHAT, 501)
