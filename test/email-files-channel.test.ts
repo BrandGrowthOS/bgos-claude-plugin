@@ -80,7 +80,7 @@ function onRecord(over: Record<string, unknown> = {}): Record<string, unknown> {
 const OFF_FILE_WORDS = 'not opened here; your owner can open it in the Email chat'
 
 /**
- * Today's turn with its links taken out (Data's review of #3387, Medium 1), and the read line after the end line
+ * Today's turn with its links taken out, and the read line after the end line
  * when the email names its email_id: the only two changes the off form makes.
  */
 function todayWithoutLinks(today: { content: string; meta: Record<string, string> }): { content: string; meta: Record<string, string> } {

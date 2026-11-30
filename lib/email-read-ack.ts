@@ -10,6 +10,13 @@
  * empty body, the same route a person's lane uses for its own messages; the
  * server turns that into the email's read.
  *
+ * KNOWN LIMIT: handed means written to the session, not looked at. The write
+ * is the one to Claude Code's channel (stdio), which resolves once Claude
+ * Code took the bytes, never once the model read them. So a session that is
+ * open but not listening (stuck, waiting at a prompt, or busy elsewhere) still
+ * turns the email read for the owner. Only a card that was never written (no
+ * session, a hold, a drop, a failed write) stays unread.
+ *
  * Fire and forget: nothing here blocks or throws into the send. One post per
  * message id in this process once the server took it; a failed post is tried
  * again a few times, then left for the next delivery of the same email (the

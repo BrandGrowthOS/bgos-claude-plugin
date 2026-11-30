@@ -48,10 +48,13 @@ async function tools(): Promise<Record<string, any>> {
 const ASSISTANT_ID = '12'
 const EMAIL_ID = 'b5c1e0b2-6f0e-4c1d-9a51-0c2f6a1e7d33'
 const PATH = '/api/v1/integrations/agent-email/keep-unread'
+// The served canon's own words (the backend's capability canon and its Hermes mirror), byte for byte. This repo
+// holds no shared copy of that canon to compare against, so the sentence is pinned here as the canon says it.
 const CANON =
-  'An email you are handed turns read for your owner by itself. To leave one for your owner, call email_keep_unread ' +
-  'with its email_id and a short reason; your owner sees Kept for you: <reason> and it stays unread until they open ' +
-  'it. Reading or keeping an email never changes what you may send.'
+  'An email you are handed turns read for your owner by itself. To leave one unread for your owner, call ' +
+  'email_keep_unread with its email_id and a short reason in your own words, at most 200 characters; your owner ' +
+  'sees Kept for you: <reason>, and it stays unread until they open it. Reading or keeping an email never changes ' +
+  'what you may send.'
 
 type Seen = { method: string; path: string; headers: IncomingHttpHeaders; body: Record<string, unknown> }
 

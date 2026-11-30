@@ -88,13 +88,16 @@ export const EMAIL_KEEP_UNREAD_TOOL = 'email_keep_unread'
 export const MAX_KEEP_UNREAD_REASON_CHARS = 200
 
 /**
- * The canon's keep unread sentence, word for word (the backend's served canon says the same): its own line of the
- * offline canon (lib/capabilities.ts) and the Email From Outside instructions in server.ts.
+ * The served canon's keep unread sentence, byte for byte as the backend's capability canon and its Hermes mirror
+ * say it: its own line of the offline canon (lib/capabilities.ts) and the Email From Outside instructions in
+ * server.ts. This repo holds no copy of that canon to compare with, so test/email-keep-unread.test.ts pins the
+ * words as the canon says them.
  */
 export const AGENT_EMAIL_KEEP_UNREAD_SENTENCE =
-  'An email you are handed turns read for your owner by itself. To leave one for your owner, call email_keep_unread ' +
-  'with its email_id and a short reason; your owner sees Kept for you: <reason> and it stays unread until they open ' +
-  'it. Reading or keeping an email never changes what you may send.'
+  'An email you are handed turns read for your owner by itself. To leave one unread for your owner, call ' +
+  'email_keep_unread with its email_id and a short reason in your own words, at most 200 characters; your owner ' +
+  'sees Kept for you: <reason>, and it stays unread until they open it. Reading or keeping an email never changes ' +
+  'what you may send.'
 
 /**
  * Wire shapes v7 (F5): every agent email route (the send, the drafts and the
