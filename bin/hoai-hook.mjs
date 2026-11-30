@@ -84,6 +84,8 @@ export function isPrivateFeedback(prompt) {
 
 /** Per field clip inside a reduced tool_input. */
 export const REDUCED_FIELD_MAX = 200
+/** A confirmed new SKILL.md keeps this head of its body: FRONTMATTER_READ_MAX in lib/skills-inventory.ts (pinned by test/skill-save.test.ts). */
+export const SKILL_HEAD_KEPT = 8192
 
 /**
  * This process's tag: random, so two forwarders started in the same
@@ -304,7 +306,16 @@ export function clipPayload(payload, maxBytes = PAYLOAD_MAX_BYTES) {
     if (payload.tool_name === 'Write' && isRecord(response) && response.type === 'create' &&
         payload.tool_response.userModified === false && payload.tool_response.originalFile === null &&
         typeof payload.tool_input?.content === 'string' && payload.tool_input.content === payload.tool_response.content &&
-        payload.tool_input.file_path === payload.tool_response.filePath) response.confirmedCreate = true
+        payload.tool_input.file_path === payload.tool_response.filePath) {
+      response.confirmedCreate = true
+      // A new SKILL.md keeps its whole path and the head the saved note reads its
+      // front matter from (lib/skill-save.ts): no more than a small payload carries.
+      const path = payload.tool_input.file_path
+      if (typeof path === 'string' && /(?:^|[\\/])SKILL\.md$/.test(path) && isRecord(reduced.tool_input)) {
+        reduced.tool_input.file_path = path
+        reduced.tool_input.content = payload.tool_input.content.slice(0, SKILL_HEAD_KEPT)
+      }
+    }
     if (response === undefined) delete reduced.tool_response
     else reduced.tool_response = response
   }

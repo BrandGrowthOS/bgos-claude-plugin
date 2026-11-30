@@ -4,7 +4,11 @@ Notable changes to the HOAI Claude Code plugin.
 
 ## 0.91.7 (2026-11-29)
 
-A connected agent can report a newly created skill to a server that requests saved skill notes.
+A connected agent can report a newly created skill to a server that requests saved skill notes (`skillSaveEvents: true`, served from 0.91.7). Only the bound session's own successful Write that creates the agent's SKILL.md with `origin: made` is reported, as `{id, name}`.
+
+A shortened hook line (a payload over 256 KB) keeps a new SKILL.md's whole path and the first 8192 characters of its body, the head the front matter is read from, so a large skill with a real header or a long agent folder is still reported. The number is above 0.90.34, 0.90.35 and 0.91.6, which other plugin work already claims.
+
+Guards: `test/skill-save.test.ts`, `test/hoai-hook.test.ts`.
 
 ## 0.90.34 (2026-11-29)
 

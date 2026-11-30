@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, renameSync, copyFileSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, renameSync, copyFileSync, symlinkSync, linkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { clipPayload } from '../bin/hoai-hook.mjs'
+import * as hook from '../bin/hoai-hook.mjs'
+import { clipPayload, REDUCED_FIELD_MAX } from '../bin/hoai-hook.mjs'
+import { FRONTMATTER_READ_MAX } from '../lib/skills-inventory.js'
 
 async function fixture(t: { after(f: () => void): void }) {
   const { createSkillSaveReporter } = await import('../lib/skill-save.js')
@@ -80,6 +82,81 @@ test('the captured Write shape and clipped create send only a fresh random id an
   }
 })
 
+test('a large SKILL.md with a real header, or in a long agent folder, is noted from its clipped line', async (t) => {
+  // Finding 3: the clipped line kept 200 characters of every field, which cut
+  // a real front matter before its closing line and a long path anywhere.
+  assert.equal((hook as Record<string, unknown>).SKILL_HEAD_KEPT, FRONTMATTER_READ_MAX)
+  const description = 'Use when the owner asks for the weekly summary of every open task. '.repeat(5)
+  for (const longFolder of [false, true]) {
+    const f = await fixture(t)
+    let reporter = f.reporter
+    let path = f.path
+    if (longFolder) {
+      const agentDir = join(dirname(f.options.agentDir), 'a'.repeat(120), 'b'.repeat(120), 'agent')
+      path = join(agentDir, '.claude', 'skills', 'sample', 'SKILL.md')
+      mkdirSync(dirname(path), { recursive: true })
+      assert.ok(path.length > REDUCED_FIELD_MAX)
+      f.later(1)
+      reporter = f.createSkillSaveReporter({ ...f.options, agentDir })
+      reporter.advertise({ skillSaveEvents: true })
+      f.line.startedAt = f.line.receivedAt += 2
+      f.later(2)
+    }
+    const header = longFolder
+      ? f.content
+      : `---\norigin: made\nname: Weekly summary\ndescription: ${description}\n---\nprivate body\n`
+    assert.ok(longFolder || header.indexOf('\n---\n', 4) > REDUCED_FIELD_MAX)
+    const text = header + 'x'.repeat(300000)
+    writeFileSync(path, text)
+    const p = f.line.payload
+    p.tool_input = { file_path: path, content: text }
+    p.tool_response = { ...p.tool_response, filePath: path, content: text }
+    const clipped = clipPayload(p) as Record<string, any>
+    assert.equal(clipped.hoai_clipped, true)
+    assert.ok(JSON.stringify(clipped).length < 32 * 1024)
+    await reporter.observe({ ...f.line, payload: clipped as typeof p }, 'session', false)
+    assert.deepEqual(f.calls.map(call => call.name), ['Weekly summary'], longFolder ? 'long folder' : 'long header')
+  }
+})
+
+test('a clipped Write is confirmed only with no original file, nothing changed by the user, and the same body and path', async (t) => {
+  // Finding 5b: type create already implies no original file; the hook still asks for both.
+  for (const change of ['originalFile', 'userModified', 'content', 'filePath', 'none']) {
+    const f = await fixture(t)
+    const text = f.content + 'x'.repeat(300000)
+    writeFileSync(f.path, text)
+    const p = f.line.payload as Record<string, any>
+    p.tool_input.content = p.tool_response.content = text
+    if (change === 'originalFile') p.tool_response.originalFile = f.content
+    if (change === 'userModified') p.tool_response.userModified = true
+    if (change === 'content') p.tool_response.content = text + 'y'
+    if (change === 'filePath') p.tool_response.filePath = f.path + '.other'
+    const clipped = clipPayload(p) as Record<string, any>
+    assert.equal(clipped.tool_response?.confirmedCreate === true, change === 'none', change)
+    await f.reporter.observe({ ...f.line, payload: clipped as typeof f.line.payload }, 'session', false)
+    assert.equal(f.calls.length, change === 'none' ? 1 : 0, change)
+  }
+})
+
+test('a name with repeated inner spaces is sent exactly as the Skills list row names it', async (t) => {
+  // Finding 4: View looks the skill up by the name the list shows.
+  const { listSkills } = await import('../lib/skills-inventory.js')
+  const f = await fixture(t)
+  mkdirSync(join(f.options.agentDir, '.git'))
+  const p = f.line.payload
+  p.tool_input.content = p.tool_response.content = f.content.replace('Weekly summary', 'Weekly   summary  notes')
+  writeFileSync(f.path, p.tool_input.content)
+  await f.reporter.observe(f.line, 'session', false)
+  const listed = listSkills({
+    agentDir: f.options.agentDir,
+    home: f.options.home,
+    configDir: f.options.configDir,
+    managedDir: join(f.options.home, 'managed'),
+  }).skills.filter(row => row.scope === 'agent').map(row => row.name)
+  assert.deepEqual(listed, ['Weekly summary notes'])
+  assert.deepEqual(f.calls.map(call => call.name), listed)
+})
+
 for (const reason of [
   'update',
   'copy',
@@ -100,6 +177,7 @@ for (const reason of [
   'restart',
   'different result',
   'linked file',
+  'hard linked file',
   'foreign root',
   'bad origin store',
   'path name',
@@ -148,6 +226,8 @@ for (const reason of [
       renameSync(f.path, f.path + '.else')
       symlinkSync(f.path + '.else', f.path)
     }
+    // Finding 5a: a second name for the same file is another skill's file too.
+    if (reason === 'hard linked file') linkSync(f.path, join(dirname(dirname(f.path)), 'SKILL-twin.md'))
     await reporter.observe(f.line, reason === 'session' ? 'foreign' : 'session', reason === 'taught')
     assert.deepEqual(f.calls, [])
   })
