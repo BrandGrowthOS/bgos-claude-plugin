@@ -241,6 +241,22 @@ test('a clear that fails to answer is itself an unknown write: the fence counts 
   assert.equal(r.backend(), true)
 })
 
+// The clear's send time decides, never its answer time: the lost write could
+// still land after a clear sent inside its 5 minutes, however late that clear
+// answers, so a clear is still owed.
+test('a clear sent inside the 5 minutes that answers after them keeps the fence', async t => {
+  const r = rig(t)
+  r.loseNext()
+  await assert.rejects(r.tracker.mark({ ...scope, working: true }), /socket hang up/)
+  const first = readFileSync(r.fence, 'utf8')
+  r.advance(4 * MINUTE + 50_000)
+  const gate = writeLocks.createMissionWorkingWriteLock(r.root, { now: r.clock })
+  const slowClear = async () => { r.advance(30_000); return 'answered' }
+  assert.equal(await gate(slowClear, { missionId: scope.missionId, goalId: scope.goalId }, false), 'answered')
+  assert.equal(r.unconfirmed(), true, 'sent at 4 min 50 s, answered at 5 min 20 s: the fence stays')
+  assert.equal(readFileSync(r.fence, 'utf8'), first)
+})
+
 test('an answered write whose own fence cannot be removed still answers as sent', async t => {
   const r = rig(t)
   r.loseNext()

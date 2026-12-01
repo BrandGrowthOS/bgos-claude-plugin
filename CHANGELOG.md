@@ -14,7 +14,7 @@ Notable changes to the HOAI Claude Code plugin.
 - A fence written by an earlier version has no send time; its file time stands in, so a goal stuck before this update is freed by its next write.
 - The refusal, now given only inside those 5 minutes, says when the goal can be marked again: `This goal has an unconfirmed write; a later selection cannot safely replace it yet. Mark it again in 3 min or later.`
 
-Guards: `test/mission-working-unstick.test.ts` (a write that never answers, then `working: false`, then a held `working: true`, which was refused before this change; a mark 6 minutes after a lost write; a held mark's lost refresh; a peer daemon's lost mark under a held mark; a clear inside the 5 minutes; the 30 minute lapse; an earlier version's fence; a write still in flight), `test/mission-working-lock.test.ts`, `test/mission-working-ownership.test.ts`, `test/mission-working-wiring.test.ts`.
+Guards: `test/mission-working-unstick.test.ts` (a write that never answers, then `working: false`, then a held `working: true`, which was refused before this change; a mark 6 minutes after a lost write; a held mark's lost refresh; a peer daemon's lost mark under a held mark; a clear inside the 5 minutes; a clear sent inside them that answers after them; the 30 minute lapse; an earlier version's fence; a write still in flight), `test/mission-working-lock.test.ts`, `test/mission-working-ownership.test.ts`, `test/mission-working-wiring.test.ts`.
 
 ## 0.90.41 (2026-11-30)
 
