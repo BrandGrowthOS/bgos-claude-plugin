@@ -1,13 +1,74 @@
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
 type Ticket = { pid: number; ticket: number | null; name: string }
 type Scope = { missionId: number; goalId: number }
-type Receipt = { token: string; pid: number; working: boolean; uncertain: boolean }
+/** `sentAt` is when the write went out; a receipt from plugin 0.90.41 or
+ * earlier has none, and its file time stands in (the receipt is renamed into
+ * place just before its write is sent and rewritten only when it fails). */
+type Receipt = { token: string; pid: number; working: boolean; uncertain: boolean; sentAt?: number }
 const activeReceipts = new Set<string>()
+
+/** How long after it was sent a write that never answered can still land on
+ * the server. The request's own deadline is 30 seconds and the edge in front
+ * of the backend closes a connection at 60, so this is a wide margin. Inside
+ * it the write may still be in flight, and nothing drops its fence. */
+export const MISSION_WORKING_WRITE_SETTLE_MS = 5 * 60_000
+/** A fence older than this lapses with no call at all: the write it guards has
+ * landed or never will, and the server reads a mark that was not sent again
+ * within 30 minutes as not working, so even a landed `true` has ended. */
+export const MISSION_WORKING_WRITE_EXPIRY_MS = 30 * 60_000
+
+type Fence = { raw: string; receipt: Receipt | null; sentAt: number }
+
+/** The goal's fence, or null when there is none. An unreadable receipt is
+ * still a fence; an unknown send time (NaN) never settles and never lapses. */
+function readFence(path: string): Fence | null {
+  let raw: string
+  try { raw = readFileSync(path, 'utf8') } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+  let receipt: Receipt | null = null
+  try { receipt = JSON.parse(raw) } catch { /* corrupt: still fenced */ }
+  let sentAt = typeof receipt?.sentAt === 'number' && Number.isFinite(receipt.sentAt) ? receipt.sentAt : NaN
+  if (Number.isNaN(sentAt)) {
+    try { sentAt = statSync(path).mtimeMs } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    }
+  }
+  return { raw, receipt, sentAt }
+}
+
+const fenceAge = (fence: Fence, now: number) => now - fence.sentAt
+const fenceLapsed = (fence: Fence, now: number) => fenceAge(fence, now) >= MISSION_WORKING_WRITE_EXPIRY_MS
+const fenceSettled = (fence: Fence, at: number) => fenceAge(fence, at) >= MISSION_WORKING_WRITE_SETTLE_MS
+
+function removeFence(path: string): void {
+  try { unlinkSync(path) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+}
+
+/** The refusal the agent reads: when a clear can lift the fence, and when it
+ * lapses with no call. */
+function fencedRefusal(fence: Fence, now: number): Error {
+  const age = fenceAge(fence, now)
+  const minutes = (ms: number) => Math.max(1, Math.ceil(ms / 60_000))
+  let advice = ''
+  if (Number.isFinite(age)) {
+    const clearIn = MISSION_WORKING_WRITE_SETTLE_MS - age
+    advice = (clearIn > 0
+      ? ` Send working: false for it in ${minutes(clearIn)} min or later, then mark it again;`
+      : ' Send working: false for it, then mark it again;') +
+      ` with no call the fence lapses in ${minutes(MISSION_WORKING_WRITE_EXPIRY_MS - age)} min.`
+  }
+  return Object.assign(new Error(`This goal has an unconfirmed write; a later selection cannot safely replace it yet.${advice}`),
+    { workingWriteFenced: true })
+}
 
 /** PID liveness alone cannot distinguish a queue owner from a reused PID.
  * An unreadable start identity is unknown, never proof that a writer died. */
@@ -56,22 +117,32 @@ export function createMissionWorkingGeneration(root: string) {
 }
 
 /** An unknown write remains a cleanup obligation, even after an acknowledged
- * clear, because the original server operation could still commit later. */
-export function hasUnconfirmedWorkingWrite(root: string, scope: Scope): boolean {
+ * clear, while the original server operation could still commit: until an
+ * answered clear sent after MISSION_WORKING_WRITE_SETTLE_MS lifts it, or it
+ * lapses at MISSION_WORKING_WRITE_EXPIRY_MS. */
+export function hasUnconfirmedWorkingWrite(root: string, scope: Scope, now: () => number = Date.now): boolean {
+  let fence: Fence | null
   try {
-    const receipt: Receipt = JSON.parse(readFileSync(join(goalDirectory(root, scope), 'unconfirmed-write'), 'utf8'))
-    return receipt.uncertain || !activeReceipts.has(receipt.token)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    fence = readFence(join(goalDirectory(root, scope), 'unconfirmed-write'))
+  } catch {
     return true
   }
+  if (!fence) return false
+  if (fenceLapsed(fence, now())) return false
+  return !fence.receipt || fence.receipt.uncertain || !activeReceipts.has(fence.receipt.token)
 }
 
 /** A pairing-local bakery queue. Each writer only updates its own unique file.
  * Hold the ticket until HTTP settles so a delayed old clear cannot overtake
  * its successor. Live writers are never evicted on a wall-clock deadline.
+ *
+ * A write that never answered leaves a fence that refuses a new `true`. An
+ * answered clear sent once that write can no longer land lifts it, and so
+ * does its expiry; a write still in flight holds its ticket, so neither can
+ * reach its fence. `now` is the fence clock; the queue wait is real time.
  */
-export function createMissionWorkingWriteLock(root: string, options: { waitMs?: number } = {}) {
+export function createMissionWorkingWriteLock(root: string, options: { waitMs?: number; now?: () => number } = {}) {
+  const now = options.now ?? Date.now
   const incarnation = processIncarnation(process.pid)
   const readTickets = (directory: string): Ticket[] => {
     const tickets: Ticket[] = []
@@ -141,22 +212,31 @@ export function createMissionWorkingWriteLock(root: string, options: { waitMs?: 
         ))
         if (!waiting) {
           const fence = join(directory, 'unconfirmed-write')
-          const fenced = existsSync(fence)
-          if (fenced && working) {
-            throw Object.assign(new Error('This goal has an unconfirmed write; a later selection cannot safely replace it.'), { workingWriteFenced: true })
+          // Holding the first ticket means no live writer of this goal is
+          // mid-request, so a fence here belongs to a write that already
+          // ended without an answer, or to a process that died sending it.
+          let prior = readFence(fence)
+          if (prior && fenceLapsed(prior, now())) {
+            removeFence(fence)
+            prior = null
           }
+          const fenced = prior !== null
+          if (prior && working) throw fencedRefusal(prior, now())
           // Persist BEFORE sending a write, so a timeout or process death
           // cannot let a later mark overtake an unknown remote operation.
-          const receipt: Receipt = { token: name, pid: process.pid, working, uncertain: false }
+          const sentAt = now()
+          const receipt: Receipt = { token: name, pid: process.pid, working, uncertain: false, sentAt }
           if (!fenced) {
             activeReceipts.add(name)
             writeFileSync(temp, JSON.stringify(receipt), { mode: 0o600 })
             renameSync(temp, fence)
           }
           let acknowledged = false
+          let answered = false
           try {
             const result = await work()
             acknowledged = true
+            answered = true
             return result
           } catch (error) {
             const outcome = error as { status?: unknown; workingWriteNotSent?: boolean }
@@ -168,6 +248,12 @@ export function createMissionWorkingWriteLock(root: string, options: { waitMs?: 
             throw error
           } finally {
             if (!fenced && acknowledged && JSON.parse(readFileSync(fence, 'utf8')).token === name) unlinkSync(fence)
+            // An answered clear SENT after the old write could still land is
+            // the last word on the server, so the old write's cleanup is done.
+            // A clear sent inside that time keeps the fence for a later clear.
+            if (prior && !working && answered && fenceSettled(prior, sentAt) && readFence(fence)?.raw === prior.raw) {
+              removeFence(fence)
+            }
           }
         }
         if (Date.now() >= deadline) throw new Error('Working-mark write queue timed out.')

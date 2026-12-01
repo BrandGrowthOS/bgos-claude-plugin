@@ -85,7 +85,7 @@ export function createMissionWorkingTracker(opts: {
   const write = async (entry: Entry, working: boolean, scope = entry.scope, check?: () => void) => {
     const epoch = authorityEpoch
     try {
-      return await withWriteLock(async () => {
+      const landed = await withWriteLock(async () => {
         // Recheck after acquiring the cross-daemon gate, not before waiting for it.
         try {
           // Fresh unbound tool intent remains available in passive daemons.
@@ -137,6 +137,14 @@ export function createMissionWorkingTracker(opts: {
         }
         return result
       }, scope, working)
+      // The gate lifts a settled fence only after this clear's answer, so the
+      // look inside the gate saw it still there. Without one, no cleanup is owed.
+      if (!working && entry.uncertain && epoch === authorityEpoch && !opts.hasUnconfirmedWrite?.(scope)) {
+        entry.uncertain = false
+        entry.clearRetryAt = 0
+        entry.clearRetryDelay = MISSION_WORKING_SWEEP_MS
+      }
+      return landed
     } catch (error) {
       if (epoch !== authorityEpoch) {
         retire(entry)

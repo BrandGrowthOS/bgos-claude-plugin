@@ -2,6 +2,18 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.90.42 (2026-12-01)
+
+**A goal whose working mark once went unanswered can be marked again.** When a `set_goal_working` write got no answer (a timeout, a dropped connection, a daemon that died mid request), the plugin kept a fence for that goal so a later mark could not be overtaken by the unknown write. Nothing ever removed it: a `working: false` for the goal went through, but every later `working: true` was refused with "This goal has an unconfirmed write; a later selection cannot safely replace it", for good, and the sweep kept clearing the goal, so a goal with a running worker showed idle on the mission card. Other goals in the same call were marked as usual.
+
+- **An answered `working: false` now lifts the fence** when it was sent at least 5 minutes after the unanswered write (the request's own deadline is 30 seconds and the edge in front of the server closes a connection at 60). The next mark goes through. The daemon's own sweep sends that clear by itself, so the goal frees up even if the agent does not.
+- **With no call at all, the fence lapses after 30 minutes**, the time after which the server reads an unrefreshed mark as not working anyway.
+- **A write still in flight is never dropped**: it holds the goal's queue until it answers, and a clear sent inside its 5 minutes keeps the fence for a later clear, as before.
+- A fence written by an earlier version has no send time; its file time stands in, so a goal stuck before this update is freed by its next clear or at once if the fence is over 30 minutes old.
+- The refusal now says when the goal can be marked again: `Send working: false for it in 3 min or later, then mark it again; with no call the fence lapses in 28 min.`
+
+Guards: `test/mission-working-unstick.test.ts` (a write that never answers, then `working: false`, then a held `working: true`, which was refused before this change; a clear inside the 5 minutes; the 30 minute lapse; an earlier version's fence; a write still in flight), `test/mission-working-lock.test.ts`, `test/mission-working-ownership.test.ts`, `test/mission-working-wiring.test.ts`.
+
 ## 0.90.41 (2026-11-30)
 
 **feat(files): an agent paired to its owner sends files up to 200 MB, straight from disk.** The server already lets an owner's paired agent upload a file of up to 200 MB; the plugin still stopped at 25 MB (board files and documents), 10 MB (images), 20 MB (audio) and 100 MB (video). Now a reply's `files` and `boards_attach`'s `file_path` take up to 200 MB of every kind.
