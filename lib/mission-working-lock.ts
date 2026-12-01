@@ -258,8 +258,9 @@ export function createMissionWorkingWriteLock(root: string, options: { waitMs?: 
             } else if (prior && !acknowledged && readFence(fence)?.raw === prior.raw) {
               // A clear that went out under the fence and got no answer is an
               // unknown write too: the fence now dates from it, so no later
-              // write and no lapse can come before it could land.
-              const kept: Receipt = prior.receipt ? { ...prior.receipt, uncertain: true, sentAt } : { ...receipt, uncertain: true }
+              // write and no lapse can come before it could land. Its value
+              // is the newest unknown one; the token stays the first write's.
+              const kept: Receipt = prior.receipt ? { ...prior.receipt, working, uncertain: true, sentAt } : { ...receipt, uncertain: true }
               writeFileSync(temp, JSON.stringify(kept), { mode: 0o600 })
               renameSync(temp, fence)
             }

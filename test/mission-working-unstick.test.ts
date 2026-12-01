@@ -241,6 +241,19 @@ test('a clear that fails to answer is itself an unknown write: the fence counts 
   assert.equal(r.backend(), true)
 })
 
+test('a fence re-dated by a lost clear carries that clear\'s value', async t => {
+  const r = rig(t)
+  r.loseNext()
+  await assert.rejects(r.tracker.mark({ ...scope, working: true }), /socket hang up/)
+  assert.equal(JSON.parse(readFileSync(r.fence, 'utf8')).working, true)
+  r.advance(2 * MINUTE)
+  r.loseNext()
+  await assert.rejects(r.tracker.mark({ ...scope, working: false }), /socket hang up/)
+  const fence = JSON.parse(readFileSync(r.fence, 'utf8'))
+  assert.equal(fence.working, false, 'working is the newest unknown write\'s value')
+  assert.equal(fence.sentAt, r.clock(), 'and the fence dates from it')
+})
+
 // The clear's send time decides, never its answer time: the lost write could
 // still land after a clear sent inside its 5 minutes, however late that clear
 // answers, so a clear is still owed.
