@@ -2,6 +2,17 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.90.43 (2026-12-01)
+
+**Two open missions in one chat no longer make the goal loop open copies of them.** With two missions open in a chat (the second made with `alongside: true`) and Keep working on for both, each mission's frames armed its own `/goal`, typing over the other's, and the set sentinel of every line that had been typed over matched nothing the lane held. The lane then asked the server for the chat's open mission, got the 409 that several open missions answer, and created a mission with the same title and no goals beside them, again and again until the server's limit of 5 open missions per chat refused more. Setting the copies aside freed slots, and the loop filled them again.
+
+- **One session holds one goal.** While another open mission's goal is held or arming, a mission's frames arm nothing, and it is left to its own Keep working wakes. A goal held for a mission that has closed, one the runtime dropped (a stop or a pause), and an arm the owner stopped hold nothing, so a replace and the next mission after one closes arm at once, as before.
+- **A goal the lane typed itself never creates a mission.** Its set sentinel binds to the mission it was typed for, by id, even when a newer arm replaced the record, and that mission's Keep working switch and turn cap come back with it.
+- **A goal whose words are an open mission's goal or title binds to that mission.** The open missions the plugin has seen frames for answer first, then the server's read, whose 409 now counts as an answer naming each open mission by id and title instead of an error.
+- **With several open missions and none of them naming the goal, no mission is created beside them.** The goal still runs; it writes no checks. With one open mission, a goal a person types gets its own mission as before.
+
+Guards: `test/goal-loop.test.ts` (the loop itself, driven through the lane's decisions with two open missions, red before this change; the late sentinel; a restart replaying a sentinel; one open mission unchanged; the server wiring), `test/goal-writes.test.ts`, `test/mission-ws-wiring.test.ts`.
+
 ## 0.90.42 (2026-12-01)
 
 **A goal whose working mark once went unanswered can be marked again.** When a `set_goal_working` write got no answer (a timeout, a dropped connection, a daemon that died mid request), the plugin kept a fence for that goal so a later mark could not be overtaken by the unknown write. Nothing ever removed it: a `working: false` for the goal went through, but every later `working: true` was refused with "This goal has an unconfirmed write; a later selection cannot safely replace it", for good, and the sweep kept clearing the goal, so a goal with a running worker showed idle on the mission card. Other goals in the same call were marked as usual.

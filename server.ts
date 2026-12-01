@@ -396,13 +396,19 @@ import {
   goalCommandForMissionFrame,
   goalConditionFor,
   goalConditionOfCreate,
+  goalMissionResolutionFor,
+  goalOpenMissionOf,
   goalPendingStopFor,
   goalSentinelActionFor,
+  goalSentinelBindingFor,
   goalWriteFor,
+  type GoalActiveRead,
   type GoalArmRecord,
   type GoalCommand,
+  type GoalOpenMission,
   type GoalPendingArm,
   type GoalReportRecord,
+  type GoalTypedArm,
 } from './lib/goal-writes.js'
 import {
   resolveAuth,
@@ -15144,6 +15150,17 @@ let goalHeld: { missionId: number; condition: string } | null = null
  *  second confirmation watcher behind it, again on the next frame. Released
  *  by the set sentinel, and by the confirmation giving up. */
 let goalPendingArm: GoalPendingArm | null = null
+/** The arms this daemon TYPED, newest last, kept after a newer arm replaces
+ *  `goalArm`: a set sentinel arriving late still binds to the mission its
+ *  line was typed for and never creates one (two open missions, 1 Dec).
+ *  Dropped when that mission closes. */
+let goalTypedArms: GoalTypedArm[] = []
+const GOAL_TYPED_ARMS_MAX = 8
+/** Every OPEN mission this daemon has seen a frame for (active or paused),
+ *  by id. A sentinel names one of these by its goal or title before the
+ *  server is asked, and only an open mission's goal makes another wait. */
+const goalOpenMissions = new Map<number, GoalOpenMission>()
+const GOAL_OPEN_MISSIONS_MAX = 64
 /** Single flight, the shape flushHookCard uses: a caller that finds a poll in
  *  flight leaves it alone, because the next Stop, beat or sweep comes soon. */
 let goalPollFlight: Promise<void> | null = null
@@ -15267,6 +15284,12 @@ async function armNativeGoal(
     turnCap: command.turnCap,
     keepWorking,
   }
+  // Kept past a newer arm, so this line's own sentinel binds to this mission. Per mission AND condition: a line
+  // typed before the owner rewrote the Done when line still answers with the old words.
+  goalTypedArms = [
+    ...goalTypedArms.filter((arm) => arm.missionId !== command.missionId || arm.condition !== command.condition),
+    { ...goalArm, turnsBefore: command.turnsBefore },
+  ].slice(-GOAL_TYPED_ARMS_MAX)
   // Both identities move together. A frame that lands between this and the
   // set sentinel would otherwise read an attachment to the PREVIOUS mission
   // and clear a goal that is already being replaced.
@@ -15436,6 +15459,13 @@ async function applyGoalEffect(effect: GoalEffect): Promise<void> {
  * Windows story. An open mission whose own done when line IS this condition
  * is ADOPTED rather than replaced, which is what a daemon that restarted mid
  * goal finds, and what stops it abandoning the card it wrote itself.
+ *
+ * A goal THIS lane typed never creates a mission (two open missions, 1 Dec):
+ * its sentinel binds to the mission its line was typed for, by id, even after
+ * a newer arm took the record; an open mission in the chat whose goal or
+ * title it is binds before the server is asked; and with several open
+ * missions none of which names it, nothing is created beside them
+ * (lib/goal-writes.ts goalSentinelBindingFor, goalMissionResolutionFor).
  */
 async function attachGoalToMission(condition: string): Promise<void> {
   goalReasons = []
@@ -15463,7 +15493,18 @@ async function attachGoalToMission(condition: string): Promise<void> {
     return
   }
 
-  if (goalArm !== null && goalArm.condition === condition) {
+  const chat = resolveMissionToolChat(undefined, null)
+  const chatId = chat.ok ? chat.chatId : null
+  // Which mission this goal is, from what this daemon knows (lib/goal-writes.ts): the arm record, an arm this
+  // lane typed earlier (a goal the sync set never creates a mission), or an open mission that names it.
+  const binding = goalSentinelBindingFor({
+    condition,
+    chatId,
+    armed: goalArm,
+    typed: goalTypedArms,
+    open: [...goalOpenMissions.values()],
+  })
+  if (binding.kind === 'armed' && goalArm !== null) {
     goalMissionId = goalArm.missionId
     goalTurnCap = goalArm.turnCap
     goalKeepWorking = goalArm.keepWorking
@@ -15472,38 +15513,99 @@ async function attachGoalToMission(condition: string): Promise<void> {
     log(`goal lane: the goal for mission #${goalArm.missionId} is armed`)
     return
   }
+  if (binding.kind === 'typed') {
+    // The line this lane typed for this mission, answered after a newer arm took the record: the runtime holds
+    // THIS goal now, so the records follow it, by the mission id it was typed for.
+    const { turnsBefore, ...arm } = binding.arm
+    goalArm = arm
+    goalMissionId = arm.missionId
+    goalTurnCap = arm.turnCap
+    goalKeepWorking = arm.keepWorking
+    goalTurnsBefore = turnsBefore
+    goalTurnsUsed = turnsBefore
+    goalHeld = { missionId: arm.missionId, condition }
+    log(`goal lane: the goal typed for mission #${arm.missionId} is armed`)
+    return
+  }
 
   goalArm = null
   goalTurnCap = null
   goalKeepWorking = false
   goalTurnsBefore = 0
   goalTurnsUsed = 0
-  goalMissionId = await resolveGoalMission(condition)
+  if (binding.kind === 'open') {
+    goalMissionId = binding.missionId
+    log(`goal lane: adopting open mission #${binding.missionId}, which already names this goal`)
+  } else {
+    goalMissionId = await resolveGoalMission(condition, chatId)
+  }
   // Held whoever typed it: the owner's Pause reaches this mission through
   // THIS record, and a goal a person typed has no other.
   goalHeld = goalMissionId === null ? null : { missionId: goalMissionId, condition }
 }
 
-async function resolveGoalMission(condition: string): Promise<number | null> {
-  const chat = resolveMissionToolChat(undefined, null)
-  const chatId = chat.ok ? chat.chatId : null
-
+/** The chat's active mission read, with the 409 a pairing caller gets for several open missions kept as an
+ *  answer (its choices name each by id and title) rather than an error. Never throws. */
+async function readGoalActiveMissions(chatId: string | null): Promise<GoalActiveRead> {
+  const activePath = buildMissionActivePath(ASSISTANT_ID, chatId)
+  if (!activePath.ok) return { kind: 'failed' }
   try {
-    const activePath = buildMissionActivePath(ASSISTANT_ID, chatId)
-    if (activePath.ok) {
-      const answer = (await bgosGetCachedOn304(activePath.path)) as {
-        mission?: MissionSnapshot | null
-      }
-      const open = answer?.mission ?? null
-      if (open && goalConditionFor(open) === condition) {
-        goalTurnCap = open.keepWorking === true ? (open.turnCap ?? null) : null
-        goalKeepWorking = open.keepWorking === true
-        log(`goal lane: adopting open mission #${open.id}, which already names this goal`)
-        return open.id
-      }
-    }
+    return await bgosCall(
+      {
+        url: `${API_BASE}/${activePath.path}`,
+        init: { headers: { ...authHeaders(AUTH) } },
+        timeoutMs: HTTP_TIMEOUT_MS,
+        label: `GET ${activePath.path}`,
+      },
+      async (response): Promise<GoalActiveRead> => {
+        const body = (await response.json().catch(() => null)) as {
+          mission?: MissionSnapshot | null
+          missions?: unknown
+          code?: unknown
+        } | null
+        if (response.status === 409 && body?.code === 'MISSION_TARGET_AMBIGUOUS' && Array.isArray(body.missions)) {
+          const choices = body.missions.flatMap((m: { id?: unknown; title?: unknown }) =>
+            Number.isInteger(m?.id) && typeof m?.title === 'string' ? [{ id: m.id as number, title: m.title }] : [],
+          )
+          return { kind: 'ambiguous', choices }
+        }
+        if (!response.ok || body === null) return { kind: 'failed' }
+        const missions = Array.isArray(body.missions)
+          ? (body.missions as MissionSnapshot[])
+          : body.mission ? [body.mission] : []
+        return { kind: 'missions', missions }
+      },
+    )
   } catch (err) {
     log(`goal lane: could not read the chat's open mission: ${err}`)
+    return { kind: 'failed' }
+  }
+}
+
+async function resolveGoalMission(condition: string, chatId: string | null): Promise<number | null> {
+  const read = await readGoalActiveMissions(chatId)
+  if (read.kind === 'failed') log('goal lane: no answer from the chat\'s open mission read')
+  const resolution = goalMissionResolutionFor(condition, read)
+  if (resolution.kind === 'adopt') {
+    // A 409 choice carries no snapshot: no switch and no cap are taken from it.
+    const open = resolution.mission
+    if (open !== null) {
+      goalTurnCap = open.keepWorking === true ? (open.turnCap ?? null) : null
+      goalKeepWorking = open.keepWorking === true
+      // Open as of this read even when no frame for it was seen since boot: its goal now holds the session.
+      const noted = goalOpenMissionOf(open, chatId)
+      if (noted !== null && !goalOpenMissions.has(noted.id)) goalOpenMissions.set(noted.id, noted)
+    } else if (read.kind === 'ambiguous' && !goalOpenMissions.has(resolution.missionId)) {
+      // The 409 lists open missions only, so the one it named is open, with its title as its goal.
+      const choice = read.choices.find((c) => c.id === resolution.missionId)
+      if (choice) goalOpenMissions.set(choice.id, { id: choice.id, title: choice.title, condition, chatId })
+    }
+    log(`goal lane: adopting open mission #${resolution.missionId}, which already names this goal`)
+    return resolution.missionId
+  }
+  if (resolution.kind === 'none') {
+    log(`goal lane: no mission for this goal: ${resolution.why}`)
+    return null
   }
 
   const built = buildGoalMissionCreateBody(condition, chatId)
@@ -15637,6 +15739,24 @@ function noteOwnMissionCreate(title: unknown): (missionId: unknown) => void {
   return (missionId) => settle?.(missionId)
 }
 
+/** Keep the open mission registry current from one frame: an open mission is (re)noted, a closed one is dropped
+ *  together with any arm this lane typed for it, so a late sentinel for a closed mission binds to nothing. */
+function noteGoalOpenMission(event: MissionEventWire): void {
+  const open = goalOpenMissionOf(event.mission, event.chatId)
+  goalOpenMissions.delete(event.mission.id)
+  if (open === null) {
+    goalTypedArms = goalTypedArms.filter((arm) => arm.missionId !== event.mission.id)
+    return
+  }
+  goalOpenMissions.set(open.id, open)
+  // Oldest first out: a Map keeps insertion order, and the delete above moves a mission seen again to the end.
+  while (goalOpenMissions.size > GOAL_OPEN_MISSIONS_MAX) {
+    const oldest = goalOpenMissions.keys().next().value
+    if (oldest === undefined) break
+    goalOpenMissions.delete(oldest)
+  }
+}
+
 /**
  * One mission frame, onto the native goal.
  *
@@ -15651,6 +15771,7 @@ function applyMissionFrameToGoalLane(
 ): void {
   if (alreadySeen) return
   try {
+    noteGoalOpenMission(event)
     const command = goalCommandForMissionFrame({
       frame: event.frame,
       mission: event.mission,
@@ -15658,6 +15779,8 @@ function applyMissionFrameToGoalLane(
       armed: goalArmRecord(),
       reporting: goalReportRecord(),
       pending: goalPendingArm,
+      // One session holds one goal: another OPEN mission's goal makes this one wait for its wakes.
+      stillOpen: (missionId) => goalOpenMissions.has(missionId),
     })
     // The clear below can only reach a goal the runtime is already holding,
     // and inside the arming window there is none: the goal arrives AFTER the

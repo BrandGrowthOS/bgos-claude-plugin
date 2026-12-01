@@ -459,15 +459,17 @@ test('the owner Pause reaches the mission this lane REPORTS on, not only one it 
     'reading the arm record here would rebuild the defect',
   )
 
-  // Both branches of the attach remember it: the goal the owner armed, and
-  // the derived or adopted mission a typed goal lands on.
+  // Every branch of the attach remembers it: the goal the owner armed, a
+  // goal this lane typed whose sentinel came after a newer arm (two open
+  // missions, test/goal-loop.test.ts), and the derived or adopted mission a
+  // typed goal lands on.
   const attach = server.indexOf('async function attachGoalToMission(')
   assert.ok(attach > 0)
   const attachBody = server.slice(attach, server.indexOf('\n}', attach))
   assert.equal(
     [...attachBody.matchAll(/goalHeld = /g)].length,
-    2,
-    'a goal the owner armed and a goal a person typed are both attached',
+    3,
+    'a goal the owner armed, an earlier arm of this lane and a goal a person typed are all attached',
   )
 
   // And the two identities move together at the arm, or a frame landing

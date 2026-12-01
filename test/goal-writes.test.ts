@@ -27,7 +27,10 @@
  *   - clear on the daemon's own completion -> the self write test red
  *   - read the mission from the arm record -> the typed goal control tests red
  *   - drop the pending arm check            -> the in flight frame test red
- *   - block every mission while one arms    -> the other mission test red
+ *   - block every mission while one arms    -> the stopped or closed mission
+ *                                              test red
+ *   - let another open mission's goal be    -> the one session one goal
+ *     typed over                               test red
  *   - never re arm a goal that looks dead   -> the released record test red
  *   - re arm the condition already armed    -> the never confirmed test red
  *   - let a Pause pass an arm in flight by  -> the stop marks the record red
@@ -557,18 +560,81 @@ test('a frame landing while the arm is in flight types nothing, however dead the
   )
 })
 
-test('an arm in flight for ONE mission never stops another mission arming its own', () => {
-  // The record is held per mission on purpose. A goal for another mission
-  // supersedes this one in the runtime, which is a real thing the owner can
-  // ask for, and it is the serialisation in server.ts that keeps two arms for
-  // the SAME mission from overlapping.
+test('an arm in flight for a mission that is STOPPED or CLOSED never stops another mission arming its own', () => {
+  // The record is held per mission. A replace (the backend emits the old
+  // mission's abandon, then the new one's create) and the next mission after
+  // one closes must arm at once, exactly as with one open mission before.
+  const arms = { kind: 'arm', missionId: 91, condition: CONDITION, turnCap: 20, turnsBefore: 0 }
   assert.deepEqual(
     goalCommandForMissionFrame({
       frame: 'mission_created',
       mission: mission({ id: 91 }),
       selfAuthored: false,
       armed: null,
+      pending: pendingArm({ stopped: 'cleared' }),
+    }),
+    arms,
+  )
+  assert.deepEqual(
+    goalCommandForMissionFrame({
+      frame: 'mission_created',
+      mission: mission({ id: 91 }),
+      selfAuthored: false,
+      armed: armed(),
       pending: pendingArm(),
+      stillOpen: (id) => id !== 77,
+    }),
+    arms,
+  )
+})
+
+test('one session holds ONE goal: another open mission holding or arming it leaves this one to its wakes (1 Dec)', () => {
+  // Two Keep working missions in one chat used to arm each other over and
+  // over, and every superseded line's sentinel made a copy of its mission
+  // (test/goal-loop.test.ts drives the whole loop).
+  for (const frame of ['mission_created', 'mission_updated', 'mission_resumed'] as const) {
+    // Arming, not yet answered.
+    assert.deepEqual(
+      goalCommandForMissionFrame({
+        frame,
+        mission: mission({ id: 91 }),
+        selfAuthored: false,
+        armed: null,
+        pending: pendingArm(),
+      }),
+      { kind: 'none' },
+    )
+    // Held by the runtime now, armed by the switch.
+    assert.deepEqual(
+      goalCommandForMissionFrame({
+        frame,
+        mission: mission({ id: 91 }),
+        selfAuthored: false,
+        armed: armed(),
+        stillOpen: () => true,
+      }),
+      { kind: 'none' },
+    )
+    // Held by the runtime now, typed by a person.
+    assert.deepEqual(
+      goalCommandForMissionFrame({
+        frame,
+        mission: mission({ id: 91 }),
+        selfAuthored: false,
+        armed: null,
+        reporting: reported(),
+      }),
+      { kind: 'none' },
+    )
+  }
+  // A goal the runtime dropped (a stop this daemon typed, a pause) holds
+  // nothing, so the other mission may take the session.
+  assert.deepEqual(
+    goalCommandForMissionFrame({
+      frame: 'mission_updated',
+      mission: mission({ id: 91 }),
+      selfAuthored: false,
+      armed: armed({ live: false }),
     }),
     { kind: 'arm', missionId: 91, condition: CONDITION, turnCap: 20, turnsBefore: 0 },
   )

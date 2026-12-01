@@ -56,6 +56,14 @@
  *   settled when the sentinel lands, which is the first moment anything can
  *   act on it. Without that, the owner's Pause typed a clear into thin air
  *   and the sentinel then handed the runtime a mission they had just stopped.
+ * - ONE SESSION, ONE GOAL, AND A GOAL THE LANE TYPED NEVER MAKES A MISSION
+ *   (1 Dec). With several open missions the first Keep working goal to arm
+ *   keeps the session and the others wait for their wakes; a set sentinel
+ *   binds to the arm this lane typed for it, by mission id, or to an open
+ *   mission whose goal or title it is; and a goal nothing names is never
+ *   created beside several open missions. Two Keep working missions in one
+ *   chat otherwise armed each other in turn and filled the chat with copies
+ *   up to the server's cap of five.
  * - A CONTROL THE OWNER PRESSED REACHES THE GOAL THIS LANE IS REPORTING ON.
  *   Pause, Resume and Set aside are offered on every open mission of a daemon
  *   that said it can enforce them, and the enforcement IS clearing the native
@@ -324,6 +332,14 @@ const capOf = (mission: MissionSnapshot): number | null => {
  *     nothing. A goal that met its condition closed itself in the runtime
  *     already, and typing a clear for it would put "No goal set" into the
  *     person's terminal for no reason.
+ *   another OPEN mission's goal held or arming (1 Dec)
+ *     nothing about arming. One session holds one /goal, so with several
+ *     Keep working missions the first to arm keeps it and the others are
+ *     left to their own wakes. Arming over it was a flip: each mission's
+ *     next frame armed it back, and each superseded line's sentinel made a
+ *     copy of its mission (test/goal-loop.test.ts). A goal for a mission
+ *     that closed, one the runtime dropped, and an arm its owner stopped
+ *     hold nothing, which is how a replace still arms at once.
  *   any frame about another mission
  *     nothing, ever. A goal belongs to the mission it is held for, and "this
  *     mission" means the one this lane holds a goal for whichever way it got
@@ -338,10 +354,17 @@ export function goalCommandForMissionFrame(input: {
   reporting?: GoalReportRecord | null
   /** An arm this daemon has typed for some mission and not yet had answered. */
   pending?: GoalPendingArm | null
+  /**
+   * Is this mission still open, as far as this daemon has seen. A goal held
+   * for a mission that is closed holds nothing another mission must wait for.
+   * Omitted, every mission is taken to be open.
+   */
+  stillOpen?: (missionId: number) => boolean
 }): GoalCommand {
   const { frame, mission, selfAuthored, armed } = input
   const reporting = input.reporting ?? null
   const pending = input.pending ?? null
+  const stillOpen = input.stillOpen ?? (() => true)
   // The goal this lane holds FOR THIS MISSION, whoever typed it. The arm
   // record answers for a goal the owner's switch armed; the report record
   // answers for one a person typed in their own terminal, which has a derived
@@ -364,6 +387,11 @@ export function goalCommandForMissionFrame(input: {
       // the record is released.
       if (pending !== null && pending.missionId === mission.id) return NONE
       if (mission.status !== 'active') return NONE
+      // One session holds one /goal. While ANOTHER open mission's goal is
+      // held or arming, this mission is left to its own wakes: arming it
+      // would type over that goal, its frame would arm it back, and each
+      // superseded line's sentinel used to make a copy of its mission.
+      if (heldByAnother({ missionId: mission.id, armed, reporting, pending, stillOpen })) return NONE
       if (mission.keepWorking !== true) {
         // The switch is off, so the mission itself asks for no goal. A Resume
         // is the one exception: this lane cleared a goal it was reporting on
@@ -409,6 +437,32 @@ export function goalCommandForMissionFrame(input: {
     default:
       return NONE
   }
+}
+
+/**
+ * Is the session's one goal taken by another mission that is still open: an
+ * arm typed for it and not yet answered (and not stopped by its owner), or a
+ * goal the runtime holds for it now.
+ *
+ * Only an OPEN occupant counts. A goal still held for a mission that closed
+ * (the agent completed it itself, which types no clear) stands in nobody's
+ * way, and neither does a mission an owner stopped mid arm: that is how a
+ * replace, or the next mission after one closes, arms at once, exactly as
+ * with one open mission before.
+ */
+function heldByAnother(input: {
+  missionId: number
+  armed: GoalArmRecord | null
+  reporting: GoalReportRecord | null
+  pending: GoalPendingArm | null
+  stillOpen: (missionId: number) => boolean
+}): boolean {
+  const { missionId, armed, reporting, pending, stillOpen } = input
+  const other = (id: number) => id !== missionId && stillOpen(id)
+  if (pending !== null && (pending.stopped ?? null) === null && other(pending.missionId)) return true
+  if (armed !== null && armed.live && other(armed.missionId)) return true
+  if (reporting !== null && reporting.live && other(reporting.missionId)) return true
+  return false
 }
 
 /**
@@ -475,6 +529,159 @@ export function goalSentinelActionFor(input: {
   if (pending.condition !== input.condition) return { kind: 'attach' }
   return { kind: 'stop', stopped }
 }
+
+// ── Which mission a set sentinel belongs to ──────────────────────────────────
+
+/** An arm this daemon TYPED, kept after it is superseded so its own sentinel,
+ *  arriving late, still finds the mission it was typed for. */
+export interface GoalTypedArm {
+  missionId: number
+  condition: string
+  turnCap: number | null
+  keepWorking: boolean
+  turnsBefore: number
+}
+
+/** An open mission (active or paused) this daemon has seen a frame for. */
+export interface GoalOpenMission {
+  id: number
+  title: string
+  /** goalConditionFor of the mission: its Done when line, else its title. */
+  condition: string | null
+  /** The mission's chat as a string id, or null when the frame named none. */
+  chatId: string | null
+}
+
+/**
+ * The open mission record of one snapshot, or null when the mission is closed
+ * (completed, failed, abandoned) and so names no goal any more. The chat is
+ * the snapshot's own, else the frame's envelope chat.
+ */
+export function goalOpenMissionOf(
+  mission: MissionSnapshot,
+  envelopeChatId: string | null,
+): GoalOpenMission | null {
+  if (!Number.isInteger(mission.id) || mission.id <= 0) return null
+  if (mission.status !== 'active' && mission.status !== 'paused') return null
+  const own = mission.chatId
+  const chatId =
+    typeof own === 'number' && Number.isInteger(own) && own > 0
+      ? String(own)
+      : typeof envelopeChatId === 'string' && /^[1-9]\d*$/.test(envelopeChatId)
+        ? envelopeChatId
+        : null
+  return {
+    id: mission.id,
+    title: cut(oneLine(mission.title), GOAL_CONDITION_MAX),
+    condition: goalConditionFor(mission),
+    chatId,
+  }
+}
+
+export type GoalSentinelBinding =
+  /** The arm record answers: today's ordinary arm. */
+  | { kind: 'armed' }
+  /** An arm this lane typed earlier answers. It binds by the mission id it was typed for. */
+  | { kind: 'typed'; arm: GoalTypedArm }
+  /** An open mission in the chat already names this goal. */
+  | { kind: 'open'; missionId: number }
+  /** Nothing this daemon knows names the goal: ask the server. */
+  | { kind: 'resolve' }
+
+/**
+ * Which mission a set sentinel's goal belongs to, from what this daemon knows
+ * without asking the server.
+ */
+export function goalSentinelBindingFor(input: {
+  condition: string
+  chatId: string | null
+  armed: { missionId: number; condition: string } | null
+  typed: ReadonlyArray<GoalTypedArm>
+  open: ReadonlyArray<GoalOpenMission>
+}): GoalSentinelBinding {
+  const { condition, armed } = input
+  if (armed !== null && armed.condition === condition) return { kind: 'armed' }
+  // A goal set by the sync itself never creates a mission: the newest arm this
+  // lane typed with these words names its mission by id. This is the sentinel
+  // that arrives after a newer arm replaced the record, which before 1 Dec
+  // matched nothing and made a copy of the mission it was typed for.
+  for (let i = input.typed.length - 1; i >= 0; i--) {
+    const arm = input.typed[i]!
+    if (arm.condition === condition) return { kind: 'typed', arm }
+  }
+  // An open mission in this chat whose goal or title IS these words: a goal
+  // typed again, or one a restarted daemon reads back from the transcript.
+  const named = openMissionNaming(condition, input.chatId, input.open)
+  if (named !== null) return { kind: 'open', missionId: named }
+  return { kind: 'resolve' }
+}
+
+/** The open mission in the chat whose goal condition, else whose title, is
+ *  this condition; the lowest id when several do. */
+function openMissionNaming(
+  condition: string,
+  chatId: string | null,
+  open: ReadonlyArray<GoalOpenMission>,
+): number | null {
+  const inChat = open
+    .filter((m) => chatId === null || m.chatId === null || m.chatId === chatId)
+    .sort((a, b) => a.id - b.id)
+  const byCondition = inChat.find((m) => m.condition === condition)
+  if (byCondition !== undefined) return byCondition.id
+  const byTitle = inChat.find((m) => m.title === condition)
+  return byTitle === undefined ? null : byTitle.id
+}
+
+/** A mission title as a goal condition reads it: one line, cut to the runtime's cap. */
+function titleAsCondition(title: unknown): string {
+  return cut(oneLine(title), GOAL_CONDITION_MAX)
+}
+
+/** What the chat's active mission read answered, as the resolver needs it. */
+export type GoalActiveRead =
+  /** 200: the open missions of the chat, zero, one or (a person's view) several. */
+  | { kind: 'missions'; missions: ReadonlyArray<MissionSnapshot> }
+  /** 409 MISSION_TARGET_AMBIGUOUS: several open missions, named by id and title only. */
+  | { kind: 'ambiguous'; choices: ReadonlyArray<{ id: number; title: string }> }
+  /** Anything else: no answer to judge by. */
+  | { kind: 'failed' }
+
+export type GoalMissionResolution =
+  | { kind: 'adopt'; missionId: number; mission: MissionSnapshot | null }
+  | { kind: 'create' }
+  | { kind: 'none'; why: string }
+
+/**
+ * What a goal nothing local could place gets: an open mission that already
+ * names it, a derived mission of its own, or nothing.
+ */
+export function goalMissionResolutionFor(
+  condition: string,
+  read: GoalActiveRead,
+): GoalMissionResolution {
+  if (read.kind === 'missions') {
+    const named =
+      read.missions.find((m) => goalConditionFor(m) === condition) ??
+      read.missions.find((m) => titleAsCondition(m.title) === condition)
+    if (named !== undefined) return { kind: 'adopt', missionId: named.id, mission: named }
+    // A create beside several open missions is the copy the loop was made of.
+    if (read.missions.length > 1) return { kind: 'none', why: SEVERAL_OPEN }
+    return { kind: 'create' }
+  }
+  if (read.kind === 'ambiguous') {
+    // The 409 names each open mission by id and title only.
+    const named = [...read.choices]
+      .sort((a, b) => a.id - b.id)
+      .find((choice) => titleAsCondition(choice.title) === condition)
+    if (named !== undefined) return { kind: 'adopt', missionId: named.id, mission: null }
+    return { kind: 'none', why: SEVERAL_OPEN }
+  }
+  // No answer at all: as before, the goal gets its own mission.
+  return { kind: 'create' }
+}
+
+const SEVERAL_OPEN =
+  'the chat has several open missions and none of them names this goal, so no mission is created beside them'
 
 // ── A goal a person typed gets a mission of its own ──────────────────────────
 
