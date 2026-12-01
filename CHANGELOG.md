@@ -2,6 +2,17 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.90.42 (2026-12-01)
+
+**boards_insert and boards_update answer in one short line by default.** A board write used to answer the whole row with its history, about 5 KB, so a 28 row sweep cost about 140 KB of the agent's context and agents skipped updates. Both tools now take `response_format`, and its default for these two writes is `"minimal"`: `{"ok":true,"id":"<row id>","changed":["<field key>",...],"updatedAt":"<time>"}`, about 150 characters. `changed` names the field keys this write changed (an insert names every cell it wrote; an update that changed nothing answers `[]`).
+
+- **Why the default and not an opt in:** an opt in helps only an agent that reads the argument and remembers it on every call; the default helps every sweep. The whole row is one `boards_get_row` away.
+- **`"json"` and `"markdown"` are exactly as before:** no format is sent and the whole row comes back in the same bytes.
+- **The server answers minimal itself** when it knows `?format=minimal` (sent only for minimal), with `changed` taken from its own diff. A server that does not know it answers the whole row, and the plugin cuts it down: an insert's cell keys, or an update's keys at the newest provenance instant (which cannot tell a write that changed nothing; the newer server can), and no `changed` at all when the row carries no provenance.
+- The read tools keep `markdown` and `json` only, and refuse `minimal`.
+
+Guards: `test/boards-tools.test.ts` (each format on both tools, the paths sent, the older server answer, the 204 answer, a 28 row sweep under 6 KB against over 120 KB, a denial passed through, reads refusing minimal).
+
 ## 0.90.41 (2026-11-30)
 
 **feat(files): an agent paired to its owner sends files up to 200 MB, straight from disk.** The server already lets an owner's paired agent upload a file of up to 200 MB; the plugin still stopped at 25 MB (board files and documents), 10 MB (images), 20 MB (audio) and 100 MB (video). Now a reply's `files` and `boards_attach`'s `file_path` take up to 200 MB of every kind.

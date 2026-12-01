@@ -306,6 +306,32 @@ const RESPONSE_FORMAT_ARG = {
     'Use "json" only when you are going to parse the result.',
 }
 
+/**
+ * boards_insert and boards_update answer "minimal" unless asked otherwise.
+ *
+ * Why minimal is the DEFAULT for these two writes rather than an opt in: the
+ * whole row plus its provenance is about 5 KB, so a 28 row sweep cost about
+ * 140 KB of the agent's context and agents skipped updates to save it. An
+ * opt in only helps an agent that reads this argument and remembers it on
+ * every call; a default helps every sweep. A writer needs the row id, what
+ * changed and that it landed; the whole row is one boards_get_row away, and
+ * "json" or "markdown" still answer it exactly as before.
+ */
+const WRITE_FORMATS = ['minimal', 'markdown', 'json'] as const
+type WriteFormat = (typeof WRITE_FORMATS)[number]
+
+const WRITE_FORMAT_TOOLS = new Set(['boards_insert', 'boards_update'])
+
+const WRITE_RESPONSE_FORMAT_ARG = {
+  type: 'string',
+  enum: [...WRITE_FORMATS],
+  description:
+    'How you want the answer. "minimal" (default) is one short line: ok, the ' +
+    'row id, the keys of the cells this write changed and updatedAt. ' +
+    '"json" or "markdown" answer the whole row with its history, about 5 KB, ' +
+    'so ask for them only when you need the row back.',
+}
+
 const ROW_KEY_ARG = {
   type: 'string',
   description:
@@ -819,11 +845,17 @@ export const BOARDS_TOOL_DECLS = [
       'existing row instead of adding a second one about the same thing. ' +
       'Fill the cells with the board\'s own select options as written. On a ' +
       'multi-table board, pass table to choose which table the row lands in; ' +
-      'omit it for the default table.',
+      'omit it for the default table. Answers the new row\'s id and the ' +
+      'cells written in one short line.',
     inputSchema: {
       type: 'object' as const,
       additionalProperties: false,
-      properties: { board: BOARD_ARG, table: TABLE_ARG, cells: CELLS_ARG },
+      properties: {
+        board: BOARD_ARG,
+        table: TABLE_ARG,
+        cells: CELLS_ARG,
+        response_format: WRITE_RESPONSE_FORMAT_ARG,
+      },
       required: ['board', 'cells'],
     },
   },
@@ -834,11 +866,17 @@ export const BOARDS_TOOL_DECLS = [
       'board history. Needs write access, or a grant on that one row. ' +
       'Update your assigned rows when the work moves, so the owner never ' +
       'has to ask you where something stands. Send only the cells that ' +
-      'changed; the rest are left alone.',
+      'changed; the rest are left alone. Answers in one short line which ' +
+      'cells changed, so a sweep over many rows stays cheap.',
     inputSchema: {
       type: 'object' as const,
       additionalProperties: false,
-      properties: { board: BOARD_ARG, row_key: ROW_KEY_ARG, cells: CELLS_ARG },
+      properties: {
+        board: BOARD_ARG,
+        row_key: ROW_KEY_ARG,
+        cells: CELLS_ARG,
+        response_format: WRITE_RESPONSE_FORMAT_ARG,
+      },
       required: ['board', 'row_key', 'cells'],
     },
   },
@@ -2426,24 +2464,124 @@ export async function handleBoardsTool(
     )
   }
 
-  const format = readEnum(name, args, 'response_format', ['markdown', 'json'], false)
+  const writes = WRITE_FORMAT_TOOLS.has(name)
+  const format = readEnum(
+    name,
+    args,
+    'response_format',
+    writes ? [...WRITE_FORMATS] : ['markdown', 'json'],
+    false,
+  )
   if (!format.ok) return errorResult(format.error)
-  const fmt = (format.value ?? 'markdown') as 'markdown' | 'json'
+  const fmt = (format.value ?? (writes ? 'minimal' : 'markdown')) as
+    | WriteFormat
+    | 'markdown'
+    | 'json'
 
   try {
     const built = await buildCall(name, args, deps, fmt)
     if (!built.ok) return errorResult(built.error)
+    if (fmt === 'minimal') {
+      return ok(
+        JSON.stringify(
+          minimalWriteAnswer(
+            built.data,
+            name === 'boards_insert' ? 'insert' : 'update',
+          ),
+        ),
+      )
+    }
     return ok(renderBoardsResponse(built.data, fmt))
   } catch (err) {
     return errorResult(extractBackendErrorBody(err))
   }
 }
 
+/** The short answer of a one row write: `response_format: "minimal"`. */
+export interface MinimalWriteAnswer {
+  ok: true
+  id?: string
+  changed?: string[]
+  updatedAt?: string
+}
+
+const isStringArray = (v: unknown): v is string[] =>
+  Array.isArray(v) && v.every((x) => typeof x === 'string')
+
+/**
+ * The four keys of a minimal write answer, from whatever the server answered.
+ *
+ * A server that knows `?format=minimal` answers exactly these keys, with
+ * `changed` taken from its own diff: the field keys whose value this write
+ * moved, `[]` when every value was already there. That answer is passed on
+ * as it came, and nothing else it might carry is.
+ *
+ * An OLDER server ignores the query and answers the whole row. Then the
+ * answer is cut down here, so the agent's context is spared either way:
+ *  - an insert wrote every cell the new row holds, so `changed` is the row's
+ *    own cell keys;
+ *  - an update's changed cells all carry one provenance instant, the newest
+ *    on the row, so `changed` is the keys stamped with it. A write that
+ *    changed nothing cannot be told apart this way (the newest instant is
+ *    then the previous write's); only the newer server answers that exactly.
+ *  - no provenance on the row: `changed` is left out rather than guessed.
+ * An empty success (204) is `{"ok":true}`.
+ */
+export function minimalWriteAnswer(
+  data: unknown,
+  kind: 'insert' | 'update',
+): MinimalWriteAnswer {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return { ok: true }
+  const body = data as Record<string, unknown>
+  const answer: MinimalWriteAnswer = { ok: true }
+  if (typeof body.id === 'string') answer.id = body.id
+
+  if (body.ok === true && isStringArray(body.changed)) {
+    answer.changed = [...body.changed]
+  } else if (kind === 'insert' && body.cells && typeof body.cells === 'object') {
+    answer.changed = Object.keys(body.cells as Record<string, unknown>)
+  } else if (kind === 'update') {
+    const changed = newestProvenanceKeys(body.provenance)
+    if (changed) answer.changed = changed
+  }
+
+  if (typeof body.updatedAt === 'string') answer.updatedAt = body.updatedAt
+  return answer
+}
+
+function newestProvenanceKeys(provenance: unknown): string[] | null {
+  if (!provenance || typeof provenance !== 'object' || Array.isArray(provenance)) {
+    return null
+  }
+  let newest = ''
+  let keys: string[] = []
+  for (const [key, entry] of Object.entries(provenance as Record<string, unknown>)) {
+    const at =
+      entry && typeof entry === 'object'
+        ? (entry as Record<string, unknown>).at
+        : undefined
+    if (typeof at !== 'string') continue
+    if (at > newest) {
+      newest = at
+      keys = [key]
+    } else if (at === newest) {
+      keys.push(key)
+    }
+  }
+  return newest ? keys : null
+}
+
+/** `?format=minimal` on a write path, after any `?table=`. */
+function withWriteFormat(path: string, fmt: string): string {
+  if (fmt !== 'minimal') return path
+  return `${path}${path.includes('?') ? '&' : '?'}format=minimal`
+}
+
 async function buildCall(
   name: string,
   args: Record<string, unknown>,
   deps: BoardsToolDeps,
-  fmt: 'markdown' | 'json',
+  fmt: WriteFormat | 'markdown' | 'json',
 ): Promise<{ ok: true; data: unknown } | Fail> {
   const base = boardsBase(deps.assistantId)
 
@@ -2545,7 +2683,9 @@ async function buildCall(
       const suffix = table.value
         ? `/rows?table=${encodeURIComponent(table.value)}`
         : '/rows'
-      const path = boardPath(deps, boardSeg, suffix)
+      // "markdown" and "json" send no format, exactly as before; "minimal"
+      // asks the server for the short answer (an older one ignores it).
+      const path = boardPath(deps, boardSeg, withWriteFormat(suffix, fmt))
       return { ok: true, data: await deps.bgosPost(path, { cells: cells.value }) }
     }
 
@@ -2557,7 +2697,7 @@ async function buildCall(
       const path = boardPath(
         deps,
         boardSeg,
-        `/rows/${encodeURIComponent(rowKey.value)}`,
+        withWriteFormat(`/rows/${encodeURIComponent(rowKey.value)}`, fmt),
       )
       return { ok: true, data: await deps.bgosPatch(path, { cells: cells.value }) }
     }
@@ -2566,7 +2706,8 @@ async function buildCall(
       return attach(name, args, deps, boardSeg)
 
     case 'boards_download':
-      return download(name, args, deps, boardSeg, fmt)
+      // A read never gets "minimal": its enum refuses it before this point.
+      return download(name, args, deps, boardSeg, fmt === 'json' ? 'json' : 'markdown')
 
     case 'boards_search': {
       const query = readString(name, args, 'query', true)
