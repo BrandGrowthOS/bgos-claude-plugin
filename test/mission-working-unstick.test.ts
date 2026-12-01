@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createMissionWorkingTracker } from '../lib/mission-working.ts'
@@ -283,6 +283,19 @@ test('a fence dated in the future, after the clock stepped back, counts from now
   r.advance(5 * MINUTE)
   await r.tracker.mark({ ...scope, working: true, holdMs: 180 * MINUTE })
   assert.equal(r.backend(), true, 'held for the 5 minutes a lost write needs, not for the day the clock stepped')
+})
+
+test('an older fence whose file time is a moment ahead of the clock is left as it is', async t => {
+  const r = rig(t)
+  const goal = { missionId: 77, goalId: 7 }
+  await writeLocks.createMissionWorkingWriteLock(r.root, { now: r.clock })(async () => {}, goal, true)
+  const fence = join(r.root, '77-7', 'unconfirmed-write')
+  const legacy = JSON.stringify({ token: 'old-plugin-write', pid: process.pid, working: true, uncertain: true })
+  writeFileSync(fence, legacy)
+  // File times can run a fraction of a millisecond ahead of Date.now().
+  const gate = writeLocks.createMissionWorkingWriteLock(r.root, { now: () => statSync(fence).mtimeMs - 500 })
+  await assert.rejects(gate(async () => {}, goal, true), /unconfirmed write/i)
+  assert.equal(readFileSync(fence, 'utf8'), legacy, 'no clock step: the fence still ages by its file time')
 })
 
 test('a fence dated in the future also lapses from now', async t => {
