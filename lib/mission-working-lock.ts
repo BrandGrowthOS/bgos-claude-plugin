@@ -215,8 +215,10 @@ export function createMissionWorkingWriteLock(root: string, options: { waitMs?: 
           const at = now()
           // A send time in the future means the wall clock stepped back
           // since. That send has happened, so now is a late bound for it:
-          // the fence dates from now and waits 5 minutes, not the step.
-          if (prior && prior.sentAt > at) {
+          // the fence dates from now and waits 5 minutes, not the step. A
+          // file time, standing in for an older receipt's send time, can run
+          // a fraction of a millisecond ahead of the clock; that is no step.
+          if (prior && prior.sentAt > at + 1_000) {
             const kept: Receipt = { ...(prior.receipt ?? { token: name, pid: process.pid, working }), uncertain: true, sentAt: at }
             writeFileSync(temp, JSON.stringify(kept), { mode: 0o600 })
             renameSync(temp, fence)
