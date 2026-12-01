@@ -23,7 +23,7 @@ export const MISSION_WORKING_WRITE_SETTLE_MS = 5 * 60_000
  * working, so even a landed `true` has ended. */
 export const MISSION_WORKING_WRITE_EXPIRY_MS = 30 * 60_000
 
-type Fence = { raw: string; receipt: Receipt | null; sentAt: number }
+type Fence = { raw: string | null; receipt: Receipt | null; sentAt: number }
 
 /** The goal's fence, or null when there is none. An unreadable receipt is
  * still a fence; an unknown send time (NaN) never settles and never lapses. */
@@ -42,6 +42,14 @@ function readFence(path: string): Fence | null {
     }
   }
   return { raw, receipt, sentAt }
+}
+
+/** Inside the gate a fence that cannot be read (not missing: a folder, or no
+ * permission) is still a fence, of unknown time. It refuses a new `true` and
+ * never settles, but a clear goes through, as in 0.90.41. Its `raw` is null,
+ * so nothing rewrites it. */
+function readFenceInGate(path: string): Fence | null {
+  try { return readFence(path) } catch { return { raw: null, receipt: null, sentAt: NaN } }
 }
 
 const fenceAge = (fence: Fence, now: number) => now - fence.sentAt
@@ -211,7 +219,7 @@ export function createMissionWorkingWriteLock(root: string, options: { waitMs?: 
           // Holding the first ticket means no live writer of this goal is
           // mid-request, so a fence here belongs to a write that already
           // ended without an answer, or to a process that died sending it.
-          let prior = readFence(fence)
+          let prior = readFenceInGate(fence)
           const at = now()
           // A send time in the future means the wall clock stepped back
           // since. That send has happened, so now is a late bound for it:
@@ -257,7 +265,7 @@ export function createMissionWorkingWriteLock(root: string, options: { waitMs?: 
             if (!fenced && !acknowledged) {
               writeFileSync(temp, JSON.stringify({ ...receipt, uncertain: true }), { mode: 0o600 })
               renameSync(temp, fence)
-            } else if (prior && !acknowledged && readFence(fence)?.raw === prior.raw) {
+            } else if (prior && prior.raw !== null && !acknowledged && readFenceInGate(fence)?.raw === prior.raw) {
               // A clear that went out under the fence and got no answer is an
               // unknown write too: the fence now dates from it, so no later
               // write and no lapse can come before it could land. Its value

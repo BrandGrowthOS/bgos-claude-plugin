@@ -296,6 +296,22 @@ test('a fence dated in the future also lapses from now', async t => {
   assert.equal(r.unconfirmed(), false, 'the clear it owes ends 30 minutes after the gate first saw it')
 })
 
+test('a fence that cannot be read refuses a new mark but lets a clear through', async t => {
+  const r = rig(t)
+  const gate = writeLocks.createMissionWorkingWriteLock(r.root, { now: r.clock })
+  const goal = { missionId: 77, goalId: 6 }
+  await gate(async () => {}, goal, true)
+  mkdirSync(join(r.root, '77-6', 'unconfirmed-write'))
+  const sent: boolean[] = []
+  await assert.rejects(gate(async () => { sent.push(true) }, goal, true),
+    /unconfirmed write; a later selection cannot safely replace it yet\.$/)
+  assert.equal(await gate(async () => { sent.push(false); return 'cleared' }, goal, false), 'cleared')
+  await assert.rejects(gate(async () => { sent.push(false); throw new Error('socket hang up') }, goal, false),
+    /socket hang up/, 'a lost clear answers with its own error')
+  assert.deepEqual(sent, [false, false])
+  assert.equal(writeLocks.hasUnconfirmedWorkingWrite(r.root, goal, r.clock), true, 'it still counts as a fence')
+})
+
 test('an answered write whose own fence cannot be removed still answers as sent', async t => {
   const r = rig(t)
   r.loseNext()
