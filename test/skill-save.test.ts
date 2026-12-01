@@ -83,7 +83,7 @@ test('the captured Write shape and clipped create send only a fresh random id an
 })
 
 test('a large SKILL.md with a real header, or in a long agent folder, is noted from its clipped line', async (t) => {
-  // Finding 3: the clipped line kept 200 characters of every field, which cut
+  // the clipped line kept 200 characters of every field, which cut
   // a real front matter before its closing line and a long path anywhere.
   assert.equal((hook as Record<string, unknown>).SKILL_HEAD_KEPT, FRONTMATTER_READ_MAX)
   const description = 'Use when the owner asks for the weekly summary of every open task. '.repeat(5)
@@ -120,7 +120,7 @@ test('a large SKILL.md with a real header, or in a long agent folder, is noted f
 })
 
 test('a clipped Write is confirmed only with no original file, nothing changed by the user, and the same body and path', async (t) => {
-  // Finding 5b: type create already implies no original file; the hook still asks for both.
+  // type create already implies no original file; the hook still asks for both.
   for (const change of ['originalFile', 'userModified', 'content', 'filePath', 'none']) {
     const f = await fixture(t)
     const text = f.content + 'x'.repeat(300000)
@@ -139,7 +139,7 @@ test('a clipped Write is confirmed only with no original file, nothing changed b
 })
 
 test('a name with repeated inner spaces is sent exactly as the Skills list row names it', async (t) => {
-  // Finding 4: View looks the skill up by the name the list shows.
+  // View looks the skill up by the name the list shows.
   const { listSkills } = await import('../lib/skills-inventory.js')
   const f = await fixture(t)
   mkdirSync(join(f.options.agentDir, '.git'))
@@ -226,7 +226,7 @@ for (const reason of [
       renameSync(f.path, f.path + '.else')
       symlinkSync(f.path + '.else', f.path)
     }
-    // Finding 5a: a second name for the same file is another skill's file too.
+    // a second name for the same file is another skill's file too.
     if (reason === 'hard linked file') linkSync(f.path, join(dirname(dirname(f.path)), 'SKILL-twin.md'))
     await reporter.observe(f.line, reason === 'session' ? 'foreign' : 'session', reason === 'taught')
     assert.deepEqual(f.calls, [])

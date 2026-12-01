@@ -603,7 +603,7 @@ test('the stall stop hears whether the owner armed the goal, from every place a 
   )
   assert.match(
     server,
-    // The fourth argument (ownCreate, board row 01a223b4) is pinned in test/private-turn-trusted-events.test.ts.
+    // The fourth argument (ownCreate, the goal line rule) is pinned in test/private-turn-trusted-events.test.ts.
     /void armNativeGoal\(command, missionChatId\(event\.mission\), event\.mission\.keepWorking === true(,\s*event\.frame === 'mission_created' && event\.mission\.createdByAssistant === true)?\)/,
     'the owner arm carries the switch as the frame states it',
   )
