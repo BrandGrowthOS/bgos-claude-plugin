@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createMissionWorkingTracker } from '../lib/mission-working.ts'
@@ -140,6 +140,8 @@ test('a fence written by an older plugin, with no send time, ages by its file ti
   assert.equal(existsSync(fence), false)
 })
 
+// The queue, not the fence clock, protects a write that has not answered: it
+// holds the goal's first ticket, so no later write reaches the fence at all.
 test('a write still in flight is never dropped, however long the clock runs', async t => {
   const r = rig(t)
   let now = Date.now()
@@ -166,14 +168,41 @@ test('a write still in flight is never dropped, however long the clock runs', as
   assert.equal(existsSync(fence), false, 'its own answer removes its fence')
 })
 
-test('a clear that fails to answer keeps the old fence', async t => {
+test('a clear that fails to answer is itself an unknown write: the fence counts from it', async t => {
   const r = rig(t)
   r.loseNext()
   await assert.rejects(r.tracker.mark({ ...scope, working: true }), /socket hang up/)
-  const before = readFileSync(r.fence, 'utf8')
-  r.advance(10 * MINUTE)
+  const first = JSON.parse(readFileSync(r.fence, 'utf8'))
+  // A clear lost just before the first write's 5 minutes run out.
+  r.advance(4 * MINUTE + 50_000)
   r.loseNext()
   await assert.rejects(r.tracker.mark({ ...scope, working: false }), /socket hang up/)
-  assert.equal(readFileSync(r.fence, 'utf8'), before, 'only an answered clear settles the old write')
+  const second = JSON.parse(readFileSync(r.fence, 'utf8'))
+  assert.equal(second.token, first.token, 'the fence still names the first unknown write')
+  assert.equal(second.uncertain, true)
+  assert.equal(second.sentAt, first.sentAt + 4 * MINUTE + 50_000, 'it now dates from the lost clear')
+  // 5 min 20 s after the first write, but 30 s after the lost clear: that
+  // clear can still land, so an answered clear here must not lift the fence.
+  r.advance(30_000)
+  await r.tracker.mark({ ...scope, working: false })
   assert.equal(r.unconfirmed(), true)
+  await assert.rejects(r.tracker.mark({ ...scope, working: true }), /unconfirmed write/i)
+  // The lapse counts from the lost clear too.
+  r.advance(26 * MINUTE)
+  assert.equal(r.unconfirmed(), true, '31 min after the first write, under 30 after the lost clear')
+  r.advance(4 * MINUTE)
+  assert.equal(r.unconfirmed(), false)
+  await r.tracker.mark({ ...scope, working: true, holdMs: 180 * MINUTE })
+  assert.equal(r.backend(), true)
+})
+
+test('an answered clear whose fence cannot be lifted still answers as sent', async t => {
+  const r = rig(t)
+  r.loseNext()
+  await assert.rejects(r.tracker.mark({ ...scope, working: true }), /socket hang up/)
+  r.advance(10 * MINUTE)
+  const gate = writeLocks.createMissionWorkingWriteLock(r.root, { now: () => Date.now() + 10 * MINUTE })
+  // The send lands, then the fence turns into a folder nothing can unlink.
+  const fenceAsFolder = async () => { rmSync(r.fence); mkdirSync(join(r.fence, 'stuck'), { recursive: true }); return 'sent' }
+  assert.equal(await gate(fenceAsFolder, { missionId: scope.missionId, goalId: scope.goalId }, false), 'sent')
 })

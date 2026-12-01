@@ -244,6 +244,13 @@ export function createMissionWorkingWriteLock(root: string, options: { waitMs?: 
             if (!fenced && !acknowledged) {
               writeFileSync(temp, JSON.stringify({ ...receipt, uncertain: true }), { mode: 0o600 })
               renameSync(temp, fence)
+            } else if (prior && !acknowledged && readFence(fence)?.raw === prior.raw) {
+              // A clear that went out under the fence and got no answer is an
+              // unknown write too: the fence now dates from it, so neither a
+              // later clear nor the lapse can come before it could land.
+              const kept: Receipt = prior.receipt ? { ...prior.receipt, uncertain: true, sentAt } : { ...receipt, uncertain: true }
+              writeFileSync(temp, JSON.stringify(kept), { mode: 0o600 })
+              renameSync(temp, fence)
             }
             throw error
           } finally {
@@ -251,8 +258,12 @@ export function createMissionWorkingWriteLock(root: string, options: { waitMs?: 
             // An answered clear SENT after the old write could still land is
             // the last word on the server, so the old write's cleanup is done.
             // A clear sent inside that time keeps the fence for a later clear.
-            if (prior && !working && answered && fenceSettled(prior, sentAt) && readFence(fence)?.raw === prior.raw) {
-              removeFence(fence)
+            // Failing to lift it leaves the fence for that later clear, and
+            // never turns this answered clear into a failure.
+            if (prior && !working && answered && fenceSettled(prior, sentAt)) {
+              try {
+                if (readFence(fence)?.raw === prior.raw) removeFence(fence)
+              } catch { /* the fence stays; the sweep's next clear retries */ }
             }
           }
         }

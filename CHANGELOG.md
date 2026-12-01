@@ -8,7 +8,7 @@ Notable changes to the HOAI Claude Code plugin.
 
 - **An answered `working: false` now lifts the fence** when it was sent at least 5 minutes after the unanswered write (the request's own deadline is 30 seconds and the edge in front of the server closes a connection at 60). The next mark goes through. The daemon's own sweep sends that clear by itself, so the goal frees up even if the agent does not.
 - **With no call at all, the fence lapses after 30 minutes**, the time after which the server reads an unrefreshed mark as not working anyway.
-- **A write still in flight is never dropped**: it holds the goal's queue until it answers, and a clear sent inside its 5 minutes keeps the fence for a later clear, as before.
+- **A write still in flight is never dropped**: it holds the goal's queue until it answers, and a clear sent inside its 5 minutes keeps the fence for a later clear, as before. A clear that itself gets no answer is an unknown write too: the fence then dates from it, for both the 5 minutes and the 30.
 - A fence written by an earlier version has no send time; its file time stands in, so a goal stuck before this update is freed by its next clear or at once if the fence is over 30 minutes old.
 - The refusal now says when the goal can be marked again: `Send working: false for it in 3 min or later, then mark it again; with no call the fence lapses in 28 min.`
 
