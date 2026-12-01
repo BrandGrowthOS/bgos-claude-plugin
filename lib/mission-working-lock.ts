@@ -212,12 +212,22 @@ export function createMissionWorkingWriteLock(root: string, options: { waitMs?: 
           // mid-request, so a fence here belongs to a write that already
           // ended without an answer, or to a process that died sending it.
           let prior = readFence(fence)
+          const at = now()
+          // A send time in the future means the wall clock stepped back
+          // since. That send has happened, so now is a late bound for it:
+          // the fence dates from now and waits 5 minutes, not the step.
+          if (prior && prior.sentAt > at) {
+            const kept: Receipt = { ...(prior.receipt ?? { token: name, pid: process.pid, working }), uncertain: true, sentAt: at }
+            writeFileSync(temp, JSON.stringify(kept), { mode: 0o600 })
+            renameSync(temp, fence)
+            prior = { raw: JSON.stringify(kept), receipt: kept, sentAt: at }
+          }
           // Once that write has settled it has landed or never will, so the
           // write about to go out is the last word on the server, whatever
           // its value. It carries its own receipt below: answered, its owner
           // holds the mark; lost, the receipt is the new fence. Only inside
           // the settle time is a `true` refused and a clear sent fenced.
-          if (prior && fenceSettled(prior, now())) {
+          if (prior && fenceSettled(prior, at)) {
             try {
               removeFence(fence)
               prior = null

@@ -11,10 +11,11 @@ Notable changes to the HOAI Claude Code plugin.
 - **A held mark keeps its hold through a refusal**: when another daemon's unanswered write is still inside its 5 minutes, the refresh is tried again on the next sweep and goes through once it can.
 - **With no write at all, the clear a lost write owes lapses after 30 minutes**, the time after which the server reads an unrefreshed mark as not working anyway.
 - **A write still in flight is never dropped**: it holds the goal's queue until it answers. Inside the 5 minutes a new `working: true` is refused and a clear keeps the fence, as before. A clear that itself gets no answer is an unknown write too: the fence then dates from it, for both the 5 minutes and the 30.
+- **A wall clock stepped back no longer holds a goal for the length of the step.** A fence whose send time lies in the future is dated from now when the next write reaches it, so it waits the 5 minutes, and the 30, from then.
 - A fence written by an earlier version has no send time; its file time stands in, so a goal stuck before this update is freed by its next write.
 - The refusal, now given only inside those 5 minutes, says when the goal can be marked again: `This goal has an unconfirmed write; a later selection cannot safely replace it yet. Mark it again in 3 min or later.`
 
-Guards: `test/mission-working-unstick.test.ts` (a write that never answers, then `working: false`, then a held `working: true`, which was refused before this change; a mark 6 minutes after a lost write; a held mark's lost refresh; a peer daemon's lost mark under a held mark; a clear inside the 5 minutes; a clear sent inside them that answers after them; the 30 minute lapse; an earlier version's fence; a write still in flight), `test/mission-working-lock.test.ts`, `test/mission-working-ownership.test.ts`, `test/mission-working-wiring.test.ts`.
+Guards: `test/mission-working-unstick.test.ts` (a write that never answers, then `working: false`, then a held `working: true`, which was refused before this change; a mark 6 minutes after a lost write; a held mark's lost refresh; a peer daemon's lost mark under a held mark; a clear inside the 5 minutes; a clear sent inside them that answers after them; the 30 minute lapse; a fence dated in the future after the clock stepped back; an earlier version's fence; a write still in flight), `test/mission-working-lock.test.ts`, `test/mission-working-ownership.test.ts`, `test/mission-working-wiring.test.ts`.
 
 ## 0.90.41 (2026-11-30)
 

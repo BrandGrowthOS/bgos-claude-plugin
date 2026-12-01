@@ -257,6 +257,32 @@ test('a clear sent inside the 5 minutes that answers after them keeps the fence'
   assert.equal(readFileSync(r.fence, 'utf8'), first)
 })
 
+// After the wall clock steps back, a fence's send time lies in the future and
+// it would neither settle nor lapse until real time caught up.
+test('a fence dated in the future, after the clock stepped back, counts from now', async t => {
+  const r = rig(t)
+  r.loseNext()
+  await assert.rejects(r.tracker.mark({ ...scope, working: true }), /socket hang up/)
+  r.advance(-24 * 60 * MINUTE)
+  r.advance(MINUTE)
+  await assert.rejects(r.tracker.mark({ ...scope, working: true }), /unconfirmed write.*Mark it again in 5 min or later\.$/)
+  assert.ok(JSON.parse(readFileSync(r.fence, 'utf8')).sentAt <= r.clock(), 'the fence now dates from no later than now')
+  r.advance(5 * MINUTE)
+  await r.tracker.mark({ ...scope, working: true, holdMs: 180 * MINUTE })
+  assert.equal(r.backend(), true, 'held for the 5 minutes a lost write needs, not for the day the clock stepped')
+})
+
+test('a fence dated in the future also lapses from now', async t => {
+  const r = rig(t)
+  r.loseNext()
+  await assert.rejects(r.tracker.mark({ ...scope, working: true }), /socket hang up/)
+  r.advance(-24 * 60 * MINUTE)
+  await r.tracker.mark({ ...scope, working: false })
+  assert.equal(r.unconfirmed(), true)
+  r.advance(31 * MINUTE)
+  assert.equal(r.unconfirmed(), false, 'the clear it owes ends 30 minutes after the gate first saw it')
+})
+
 test('an answered write whose own fence cannot be removed still answers as sent', async t => {
   const r = rig(t)
   r.loseNext()
