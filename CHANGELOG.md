@@ -2,6 +2,14 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.7 (2026-11-29)
+
+A connected agent can report a newly created skill to a server that requests saved skill notes (`skillSaveEvents: true`, served from 0.91.7). Only the bound session's own successful Write that creates the agent's SKILL.md with `origin: made` is reported, as `{id, name}`.
+
+A shortened hook line (a payload over 256 KB) keeps a new SKILL.md's whole path and the first 8192 characters of its body, the head the front matter is read from, so a large skill with a real header or a long agent folder is still reported.
+
+Guards: `test/skill-save.test.ts`, `test/hoai-hook.test.ts`.
+
 ## 0.90.41 (2026-11-30)
 
 **feat(files): an agent paired to its owner sends files up to 200 MB, straight from disk.** The server already lets an owner's paired agent upload a file of up to 200 MB; the plugin still stopped at 25 MB (board files and documents), 10 MB (images), 20 MB (audio) and 100 MB (video). Now a reply's `files` and `boards_attach`'s `file_path` take up to 200 MB of every kind.
