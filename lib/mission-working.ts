@@ -137,19 +137,15 @@ export function createMissionWorkingTracker(opts: {
         }
         return result
       }, scope, working)
-      // The gate lifts a settled fence only after this clear's answer, so the
-      // look inside the gate saw it still there. Without one, no cleanup is owed.
-      if (!working && entry.uncertain && epoch === authorityEpoch && !opts.hasUnconfirmedWrite?.(scope)) {
-        entry.uncertain = false
-        entry.clearRetryAt = 0
-        entry.clearRetryDelay = MISSION_WORKING_SWEEP_MS
-      }
       return landed
     } catch (error) {
       if (epoch !== authorityEpoch) {
         retire(entry)
       } else if ((error as { workingWriteFenced?: boolean } | null)?.workingWriteFenced && opts.hasUnconfirmedWrite?.(scope)) {
-        entry.wanted = false
+        // The gate refuses only while an unknown write could still land, and
+        // lets the next write through once it cannot. A held mark keeps its
+        // hold, so the sweep refreshes it then; any other mark stands down.
+        if (!holding(entry)) entry.wanted = false
         entry.uncertain = true
       } else if (finalRefusal(error)) {
         retire(entry)

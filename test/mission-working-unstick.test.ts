@@ -44,7 +44,7 @@ function rig(t: { after(fn: () => void): void }) {
   })
   const fence = join(root, `${scope.missionId}-${scope.goalId}`, 'unconfirmed-write')
   return {
-    root, tracker, writes, fence,
+    root, tracker, writes, fence, clock,
     backend: () => backend,
     loseNext: () => { lose = true },
     advance: (ms: number) => { now += ms },
@@ -98,29 +98,74 @@ test('a clear inside the lost write\'s time keeps the fence; a later clear lifts
   assert.equal(r.backend(), true)
 })
 
-test('a fence lapses by itself after 30 minutes, with no working false at all', async t => {
+test('with no write at all, the clear a lost write owes lapses after 30 minutes', async t => {
   const r = rig(t)
   r.loseNext()
   await assert.rejects(r.tracker.mark({ ...scope, working: true }), /socket hang up/)
   r.advance(29 * MINUTE)
-  await assert.rejects(r.tracker.mark({ ...scope, sessionId: 'session-b', working: true }), /unconfirmed write/i)
+  assert.equal(r.unconfirmed(), true, 'a landed true may still show; the clear is still owed')
   r.advance(2 * MINUTE)
-  assert.equal(r.unconfirmed(), false)
+  assert.equal(r.unconfirmed(), false, 'the server has read an unrefreshed mark as idle by now')
   await r.tracker.mark({ ...scope, sessionId: 'session-b', working: true, holdMs: 180 * MINUTE })
   assert.equal(r.backend(), true)
   assert.equal(existsSync(r.fence), false, 'the lapsed fence is gone')
 })
 
-test('the refusal says when the goal can be marked again', async t => {
+test('a mark is refused only inside the lost write\'s 5 minutes, and the refusal says when', async t => {
   const r = rig(t)
   r.loseNext()
   await assert.rejects(r.tracker.mark({ ...scope, working: true }), /socket hang up/)
   r.advance(2 * MINUTE)
   await assert.rejects(r.tracker.mark({ ...scope, working: true }),
-    /unconfirmed write.*working: false.*in 3 min.*lapses in 28 min/i)
+    /unconfirmed write; a later selection cannot safely replace it yet\. Mark it again in 3 min or later\.$/)
   r.advance(4 * MINUTE)
-  await assert.rejects(r.tracker.mark({ ...scope, working: true }),
-    /unconfirmed write.*send working: false for it, then mark it again.*lapses in 24 min/i)
+  // The lost write has landed or never will: this mark is the last word.
+  await r.tracker.mark({ ...scope, working: true, holdMs: 180 * MINUTE })
+  assert.equal(r.backend(), true)
+  assert.deepEqual(r.writes, ['true:lost', 'true'])
+})
+
+// The bug's own symptom on the daemon's path: a held mark's refresh that gets
+// no answer used to make the next refresh refused, which dropped the hold, and
+// the sweep then cleared the goal while its worker still ran.
+test('a held mark whose refresh got no answer is refreshed again and stays on', async t => {
+  const r = rig(t)
+  await r.tracker.mark({ ...scope, working: true, holdMs: 180 * MINUTE })
+  r.advance(10 * MINUTE)
+  r.loseNext()
+  await r.tracker.sweep()
+  assert.equal(r.unconfirmed(), true, 'the lost refresh leaves its fence')
+  r.advance(10 * MINUTE)
+  await r.tracker.sweep()
+  assert.deepEqual(r.writes, ['true', 'true:lost', 'true'], 'the next refresh goes through')
+  for (let i = 0; i < 40; i++) { r.advance(MINUTE); await r.tracker.sweep() }
+  assert.equal(r.backend(), true, 'the goal shows working 60 minutes into a 180 minute hold')
+  assert.equal(r.writes.includes('false'), false, 'nothing cleared it')
+  assert.equal(r.unconfirmed(), false)
+})
+
+test('a peer daemon\'s lost mark does not drop this daemon\'s hold', async t => {
+  const r = rig(t)
+  await r.tracker.mark({ ...scope, working: true, holdMs: 180 * MINUTE })
+  // A second daemon on the same pairing marks the goal and gets no answer.
+  const peer = createMissionWorkingTracker({
+    now: r.clock,
+    isArmed: () => true,
+    withWriteLock: writeLocks.createMissionWorkingWriteLock(r.root, { now: r.clock }),
+    generation: writeLocks.createMissionWorkingGeneration(r.root),
+    hasUnconfirmedWrite: s => writeLocks.hasUnconfirmedWorkingWrite(r.root, s, r.clock),
+    patch: async () => { throw new Error('socket hang up') },
+  })
+  r.advance(7 * MINUTE)
+  await assert.rejects(peer.mark({ ...scope, sessionId: 'session-b', working: true }), /socket hang up/)
+  // This daemon's 10 minute refresh meets the peer's fence 3 minutes in.
+  r.advance(3 * MINUTE)
+  await r.tracker.sweep()
+  assert.deepEqual(r.writes, ['true'], 'refused inside the 5 minutes')
+  for (let i = 0; i < 10; i++) { r.advance(30_000); await r.tracker.sweep() }
+  assert.deepEqual(r.writes, ['true', 'true'], 'the hold was kept, and the refresh went through once it could')
+  assert.equal(r.backend(), true)
+  assert.equal(r.unconfirmed(), false)
 })
 
 test('a fence written by an older plugin, with no send time, ages by its file time', async t => {
@@ -196,12 +241,12 @@ test('a clear that fails to answer is itself an unknown write: the fence counts 
   assert.equal(r.backend(), true)
 })
 
-test('an answered clear whose fence cannot be lifted still answers as sent', async t => {
+test('an answered write whose own fence cannot be removed still answers as sent', async t => {
   const r = rig(t)
   r.loseNext()
   await assert.rejects(r.tracker.mark({ ...scope, working: true }), /socket hang up/)
   r.advance(10 * MINUTE)
-  const gate = writeLocks.createMissionWorkingWriteLock(r.root, { now: () => Date.now() + 10 * MINUTE })
+  const gate = writeLocks.createMissionWorkingWriteLock(r.root, { now: r.clock })
   // The send lands, then the fence turns into a folder nothing can unlink.
   const fenceAsFolder = async () => { rmSync(r.fence); mkdirSync(join(r.fence, 'stuck'), { recursive: true }); return 'sent' }
   assert.equal(await gate(fenceAsFolder, { missionId: scope.missionId, goalId: scope.goalId }, false), 'sent')

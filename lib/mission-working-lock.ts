@@ -15,11 +15,12 @@ const activeReceipts = new Set<string>()
 /** How long after it was sent a write that never answered can still land on
  * the server. The request's own deadline is 30 seconds and the edge in front
  * of the backend closes a connection at 60, so this is a wide margin. Inside
- * it the write may still be in flight, and nothing drops its fence. */
+ * it the write may still be in flight, and nothing drops its fence. After it
+ * the next write of either value lifts the fence before it is sent. */
 export const MISSION_WORKING_WRITE_SETTLE_MS = 5 * 60_000
-/** A fence older than this lapses with no call at all: the write it guards has
- * landed or never will, and the server reads a mark that was not sent again
- * within 30 minutes as not working, so even a landed `true` has ended. */
+/** With no write at all, a fence older than this owes no clear any more: the
+ * server reads a mark that was not sent again within 30 minutes as not
+ * working, so even a landed `true` has ended. */
 export const MISSION_WORKING_WRITE_EXPIRY_MS = 30 * 60_000
 
 type Fence = { raw: string; receipt: Receipt | null; sentAt: number }
@@ -53,19 +54,13 @@ function removeFence(path: string): void {
   }
 }
 
-/** The refusal the agent reads: when a clear can lift the fence, and when it
- * lapses with no call. */
+/** The refusal the agent reads, with when the goal can be marked again. It is
+ * only ever given inside the unknown write's settle time. */
 function fencedRefusal(fence: Fence, now: number): Error {
   const age = fenceAge(fence, now)
-  const minutes = (ms: number) => Math.max(1, Math.ceil(ms / 60_000))
-  let advice = ''
-  if (Number.isFinite(age)) {
-    const clearIn = MISSION_WORKING_WRITE_SETTLE_MS - age
-    advice = (clearIn > 0
-      ? ` Send working: false for it in ${minutes(clearIn)} min or later, then mark it again;`
-      : ' Send working: false for it, then mark it again;') +
-      ` with no call the fence lapses in ${minutes(MISSION_WORKING_WRITE_EXPIRY_MS - age)} min.`
-  }
+  const advice = Number.isFinite(age)
+    ? ` Mark it again in ${Math.max(1, Math.ceil((MISSION_WORKING_WRITE_SETTLE_MS - age) / 60_000))} min or later.`
+    : ''
   return Object.assign(new Error(`This goal has an unconfirmed write; a later selection cannot safely replace it yet.${advice}`),
     { workingWriteFenced: true })
 }
@@ -117,8 +112,8 @@ export function createMissionWorkingGeneration(root: string) {
 }
 
 /** An unknown write remains a cleanup obligation, even after an acknowledged
- * clear, while the original server operation could still commit: until an
- * answered clear sent after MISSION_WORKING_WRITE_SETTLE_MS lifts it, or it
+ * clear, while the original server operation could still commit: until a
+ * write sent after MISSION_WORKING_WRITE_SETTLE_MS lifts its fence, or it
  * lapses at MISSION_WORKING_WRITE_EXPIRY_MS. */
 export function hasUnconfirmedWorkingWrite(root: string, scope: Scope, now: () => number = Date.now): boolean {
   let fence: Fence | null
@@ -136,10 +131,11 @@ export function hasUnconfirmedWorkingWrite(root: string, scope: Scope, now: () =
  * Hold the ticket until HTTP settles so a delayed old clear cannot overtake
  * its successor. Live writers are never evicted on a wall-clock deadline.
  *
- * A write that never answered leaves a fence that refuses a new `true`. An
- * answered clear sent once that write can no longer land lifts it, and so
- * does its expiry; a write still in flight holds its ticket, so neither can
- * reach its fence. `now` is the fence clock; the queue wait is real time.
+ * A write that never answered leaves a fence. While that write could still
+ * land, the fence refuses a new `true` and outlives any clear. Once it has
+ * settled, the next write of either value lifts the fence before it is sent.
+ * A write still in flight holds its ticket, so nothing reaches its fence.
+ * `now` is the fence clock; the queue wait is real time.
  */
 export function createMissionWorkingWriteLock(root: string, options: { waitMs?: number; now?: () => number } = {}) {
   const now = options.now ?? Date.now
@@ -216,9 +212,16 @@ export function createMissionWorkingWriteLock(root: string, options: { waitMs?: 
           // mid-request, so a fence here belongs to a write that already
           // ended without an answer, or to a process that died sending it.
           let prior = readFence(fence)
-          if (prior && fenceLapsed(prior, now())) {
-            removeFence(fence)
-            prior = null
+          // Once that write has settled it has landed or never will, so the
+          // write about to go out is the last word on the server, whatever
+          // its value. It carries its own receipt below: answered, its owner
+          // holds the mark; lost, the receipt is the new fence. Only inside
+          // the settle time is a `true` refused and a clear sent fenced.
+          if (prior && fenceSettled(prior, now())) {
+            try {
+              removeFence(fence)
+              prior = null
+            } catch { /* the fence stays, and so does its refusal */ }
           }
           const fenced = prior !== null
           if (prior && working) throw fencedRefusal(prior, now())
@@ -232,11 +235,9 @@ export function createMissionWorkingWriteLock(root: string, options: { waitMs?: 
             renameSync(temp, fence)
           }
           let acknowledged = false
-          let answered = false
           try {
             const result = await work()
             acknowledged = true
-            answered = true
             return result
           } catch (error) {
             const outcome = error as { status?: unknown; workingWriteNotSent?: boolean }
@@ -246,24 +247,22 @@ export function createMissionWorkingWriteLock(root: string, options: { waitMs?: 
               renameSync(temp, fence)
             } else if (prior && !acknowledged && readFence(fence)?.raw === prior.raw) {
               // A clear that went out under the fence and got no answer is an
-              // unknown write too: the fence now dates from it, so neither a
-              // later clear nor the lapse can come before it could land.
+              // unknown write too: the fence now dates from it, so no later
+              // write and no lapse can come before it could land.
               const kept: Receipt = prior.receipt ? { ...prior.receipt, uncertain: true, sentAt } : { ...receipt, uncertain: true }
               writeFileSync(temp, JSON.stringify(kept), { mode: 0o600 })
               renameSync(temp, fence)
             }
             throw error
           } finally {
-            if (!fenced && acknowledged && JSON.parse(readFileSync(fence, 'utf8')).token === name) unlinkSync(fence)
-            // An answered clear SENT after the old write could still land is
-            // the last word on the server, so the old write's cleanup is done.
-            // A clear sent inside that time keeps the fence for a later clear.
-            // Failing to lift it leaves the fence for that later clear, and
-            // never turns this answered clear into a failure.
-            if (prior && !working && answered && fenceSettled(prior, sentAt)) {
+            // An answered write's own receipt goes. A clear sent under the
+            // fence leaves it for a write after the settle time. A receipt
+            // that cannot be removed stays and settles like a lost write's;
+            // it never turns this answered write into a failure.
+            if (!fenced && acknowledged) {
               try {
-                if (readFence(fence)?.raw === prior.raw) removeFence(fence)
-              } catch { /* the fence stays; the sweep's next clear retries */ }
+                if (readFence(fence)?.receipt?.token === name) removeFence(fence)
+              } catch { /* the receipt stays as a fence */ }
             }
           }
         }
