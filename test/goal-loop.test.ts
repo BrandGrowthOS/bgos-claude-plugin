@@ -138,7 +138,7 @@ class LaneModel {
     const open = goalOpenMissionOf(mission, CHAT)
     if (open === null) {
       this.openMissions.delete(mission.id)
-      this.typedArms = this.typedArms.filter((arm) => arm.missionId !== mission.id)
+      this.typedArms = this.typedArms.map((arm) => (arm.missionId === mission.id ? { ...arm, closed: true } : arm))
     } else {
       this.openMissions.set(mission.id, open)
     }
@@ -216,6 +216,19 @@ class LaneModel {
       typed: this.typedArms,
       open: [...this.openMissions.values()],
     })
+    if (binding.kind === 'withheld') {
+      // A line typed for a mission that closed (or was paused mid arm): no mission, and a clear unless a newer
+      // line is on its way. test/goal-lane-server.test.ts runs the real wiring of this.
+      this.typedArms = this.typedArms.filter((t) => t.missionId !== binding.missionId || t.condition !== condition)
+      this.goalMissionId = null
+      if (pending !== null && pending.condition !== condition) {
+        this.goalPendingArm = pending
+      } else {
+        this.typedLines.push('/goal clear')
+        this.runtimeGoal = null
+      }
+      return
+    }
     if (binding.kind === 'armed') {
       this.goalMissionId = this.goalArm!.missionId
       this.goalHeld = { missionId: this.goalArm!.missionId, condition }
@@ -360,8 +373,9 @@ test('a sentinel for an arm this lane typed binds to that mission even after a n
 })
 
 test('a sentinel replayed after a restart binds to the open mission whose title it is, never a copy', () => {
-  // A restarted daemon reads a bounded tail of the transcript back, so it can
-  // meet a `Goal set` it did not type in this process, with no arm record.
+  // A restarted daemon drops every record older than its own start
+  // (GOAL_FLOOR_MS), so this is a line the old daemon typed that lands after
+  // the restart: a `Goal set` it did not type in this process, with no arm record.
   const lane = new LaneModel(A, B)
   lane.frame('mission_updated', A.id) // seen, and armed
   lane.drainSentinels()
@@ -440,7 +454,27 @@ test('the frame reader notes open missions and lets only an open mission hold th
   assert.match(body, /stillOpen: \(missionId\) => goalOpenMissions\.has\(missionId\)/)
   const note = fnBody('noteGoalOpenMission')
   assert.match(note, /goalOpenMissionOf\(event\.mission, event\.chatId\)/)
-  assert.match(note, /goalTypedArms = goalTypedArms\.filter/, 'a closed mission drops the arms typed for it')
+  assert.match(
+    note,
+    /goalTypedArms = goalTypedArms\.map\(\(arm\) => \(arm\.missionId === event\.mission\.id \? \{ \.\.\.arm, closed: true \} : arm\)\)/,
+    'a closed mission KEEPS the arms typed for it, marked closed, so their late sentinels are withheld (0.91.9)',
+  )
+  assert.doesNotMatch(note, /goalTypedArms = goalTypedArms\.filter/, 'dropping them sent a late sentinel to a create')
+})
+
+test('a line typed for a mission that then closed creates nothing, even after a newer arm took the record (0.91.9)', () => {
+  // ONE open mission at a time: the owner replaces A with C while A's line is still queued.
+  const lane = new LaneModel(A)
+  lane.frame('mission_updated', A.id)
+  lane.missions.set(A.id, { ...A, status: 'abandoned' })
+  lane.frame('mission_abandoned', A.id)
+  const C = snapshot({ id: 106, title: 'Plan the offsite' })
+  lane.missions.set(C.id, C)
+  lane.frame('mission_created', C.id)
+  lane.drainSentinels() // A's line, then C's
+  assert.deepEqual(lane.creates, [], 'A\'s own line created a mission that replaced C')
+  assert.equal(lane.missions.get(C.id)!.status, 'active')
+  assert.equal(lane.goalMissionId, C.id)
 })
 
 test('every arm this lane types is remembered BEFORE its keystrokes leave', () => {

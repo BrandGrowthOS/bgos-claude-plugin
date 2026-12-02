@@ -2,6 +2,17 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.9 (2026-12-02)
+
+**A goal line the plugin typed for a mission that has since closed no longer creates a mission, and a pause that lands while a goal is arming is kept.** Both are follow ups to the 0.90.43 goal loop fix.
+
+- **A line typed for a mission that closed takes no mission.** When a mission closed, the plugin dropped the goal lines it had typed for it, so a line still queued behind a busy turn answered with nothing to bind to, and the plugin asked the server and created a mission for it. With one open mission the worst case was a replace: the owner started mission B while A's line was queued, B armed at once, and A's line then created a mission that replaced B, so the owner's new mission was set aside. A line that landed after the 4 minute confirmation gave up did the same. Now such a line is kept, marked closed, and when it lands it takes no mission and creates none. Its goal is cleared, unless a newer line of the plugin is still on its way, which replaces it anyway.
+- **A pause that lands while a goal is arming is kept.** The owner's pause rode only on the record of the arm in flight, and a second mission arming (or the confirmation giving up) dropped that record before the line landed. The paused mission was then handed the goal for that line, and got a "goal cleared" line on its feed when the next line replaced it. Now the pause is kept on the typed line too: when it lands, the paused mission is not handed the goal and nothing is written onto its card. Its goal is cleared unless a newer line is on its way, and Resume puts it back as before.
+- **Declared: with one open mission, a rewritten Done when line carries the turns already used.** Since 0.90.43, when the owner rewrites the Done when line of a Keep working mission, the new goal keeps counting from the checks already made (2 checks, then 3 after the next one), so the turn cap holds across the rewrite. Before 0.90.43 the count restarted at 0 there, by accident.
+- One session holds one goal across chats as well: a Keep working mission in a second chat waits for the goal of the first chat's mission instead of typing over it (since 0.90.43).
+
+Guards: `test/goal-lane-server.test.ts` (runs the real goal lane block of `server.ts` against a fake runtime and a fake server: the replace while the old line is queued, the other mission arming first, a line landing after the confirmation gave up, a pause mid arm with another mission arming and with the confirmation giving up, and the carried turn count; the five closed and paused tests were red before this change), `test/goal-writes.test.ts`, `test/goal-loop.test.ts`, `test/mission-ws-wiring.test.ts`.
+
 ## 0.91.7 (2026-11-29)
 
 A connected agent can report a newly created skill to a server that requests saved skill notes (`skillSaveEvents: true`, served from 0.91.7). Only the bound session's own successful Write that creates the agent's SKILL.md with `origin: made` is reported, as `{id, name}`.

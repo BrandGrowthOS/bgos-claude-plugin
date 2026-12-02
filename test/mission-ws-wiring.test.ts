@@ -467,10 +467,20 @@ test('the owner Pause reaches the mission this lane REPORTS on, not only one it 
   assert.ok(attach > 0)
   const attachBody = server.slice(attach, server.indexOf('\n}', attach))
   assert.equal(
-    [...attachBody.matchAll(/goalHeld = /g)].length,
+    [...attachBody.matchAll(/goalHeld = (?!null\b)/g)].length,
     3,
     'a goal the owner armed, an earlier arm of this lane and a goal a person typed are all attached',
   )
+  // A line withheld from a mission that closed or was paused mid arm attaches nothing: it only lets go of a closed
+  // mission's record (0.91.9).
+  const withheld = attachBody.slice(
+    attachBody.indexOf("if (binding.kind === 'withheld') {"),
+    attachBody.indexOf("if (binding.kind === 'armed' && goalArm !== null) {"),
+  )
+  assert.ok(withheld.length > 0, 'the attach has a withheld branch before the armed one')
+  assert.doesNotMatch(withheld, /goalHeld = (?!null\b)/)
+  assert.doesNotMatch(withheld, /resolveGoalMission\(/)
+  assert.match(withheld, /goalMissionId = null/)
 
   // And the two identities move together at the arm, or a frame landing
   // before the set sentinel reads an attachment to the previous mission.

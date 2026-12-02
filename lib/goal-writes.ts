@@ -540,6 +540,19 @@ export interface GoalTypedArm {
   turnCap: number | null
   keepWorking: boolean
   turnsBefore: number
+  /** The mission closed after this line was typed: its sentinel takes no mission and creates none. */
+  closed?: boolean
+  /** The owner's stop that landed while this line was arming, kept here as well as on the pending record,
+   *  because a newer arm, a sentinel for an older line or the confirmation giving up can each drop that record
+   *  before this line's own sentinel arrives. */
+  stopped?: GoalPendingStop | null
+}
+
+/** Why a line this lane typed is withheld from its mission, or null when it is not. */
+function withheldWhy(arm: GoalTypedArm): 'closed' | 'paused' | null {
+  if (arm.closed === true || arm.stopped === 'cleared') return 'closed'
+  if (arm.stopped === 'paused') return 'paused'
+  return null
 }
 
 /** An open mission (active or paused) this daemon has seen a frame for. */
@@ -583,6 +596,9 @@ export type GoalSentinelBinding =
   | { kind: 'armed' }
   /** An arm this lane typed earlier answers. It binds by the mission id it was typed for. */
   | { kind: 'typed'; arm: GoalTypedArm }
+  /** A line this lane typed for a mission that has since closed, or that its owner paused while the line was
+   *  arming. It takes no mission and creates none: the goal is cleared unless a newer line is on its way. */
+  | { kind: 'withheld'; missionId: number; why: 'closed' | 'paused' }
   /** An open mission in the chat already names this goal. */
   | { kind: 'open'; missionId: number }
   /** Nothing this daemon knows names the goal: ask the server. */
@@ -600,20 +616,45 @@ export function goalSentinelBindingFor(input: {
   open: ReadonlyArray<GoalOpenMission>
 }): GoalSentinelBinding {
   const { condition, armed } = input
-  if (armed !== null && armed.condition === condition) return { kind: 'armed' }
+  if (armed !== null && armed.condition === condition) {
+    // The arm record still names the mission, but its owner paused it while this line was arming and the
+    // confirmation gave up before the sentinel came: the pause wins here too.
+    const own = newestTyped(input.typed, condition, armed.missionId)
+    const why = own === null ? null : withheldWhy(own)
+    if (why !== null) return { kind: 'withheld', missionId: armed.missionId, why }
+    return { kind: 'armed' }
+  }
   // A goal set by the sync itself never creates a mission: the newest arm this
   // lane typed with these words names its mission by id. This is the sentinel
   // that arrives after a newer arm replaced the record, which before 1 Dec
-  // matched nothing and made a copy of the mission it was typed for.
-  for (let i = input.typed.length - 1; i >= 0; i--) {
-    const arm = input.typed[i]!
-    if (arm.condition === condition) return { kind: 'typed', arm }
+  // matched nothing and made a copy of the mission it was typed for. A line
+  // typed for a mission that closed, or that its owner paused mid arm, is
+  // withheld: before 0.91.9 the closed one fell through to the server and
+  // created a mission, which could replace the owner's live one.
+  const arm = newestTyped(input.typed, condition, null)
+  if (arm !== null) {
+    const why = withheldWhy(arm)
+    if (why !== null) return { kind: 'withheld', missionId: arm.missionId, why }
+    return { kind: 'typed', arm }
   }
   // An open mission in this chat whose goal or title IS these words: a goal
   // typed again, or one a restarted daemon reads back from the transcript.
   const named = openMissionNaming(condition, input.chatId, input.open)
   if (named !== null) return { kind: 'open', missionId: named }
   return { kind: 'resolve' }
+}
+
+/** The newest arm this lane typed with these words, for one mission or for any. */
+function newestTyped(
+  typed: ReadonlyArray<GoalTypedArm>,
+  condition: string,
+  missionId: number | null,
+): GoalTypedArm | null {
+  for (let i = typed.length - 1; i >= 0; i--) {
+    const arm = typed[i]!
+    if (arm.condition === condition && (missionId === null || arm.missionId === missionId)) return arm
+  }
+  return null
 }
 
 /** The open mission in the chat whose goal condition, else whose title, is
