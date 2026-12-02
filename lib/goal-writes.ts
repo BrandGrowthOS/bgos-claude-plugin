@@ -620,6 +620,14 @@ export function goalTypedArmsAfterArm(
  * marks every line of that mission still in the air, whether or not the
  * pending record still names it: after the confirmation gave up there is no
  * record, and the stop must still win when the line lands.
+ *
+ * A Resume lifts the pause from that mission's lines still in the air: a line
+ * landing after Resume binds to the resumed mission, which is open again. A
+ * line the runtime never answered can leave a later line looking in the air
+ * for good (a sentinel takes the oldest line with its words), and a pause
+ * kept on it would withhold the resumed goal from its mission, with no check
+ * and no cap stop written onto the card. The pending record's own stop is not
+ * touched, so a line whose record still holds the pause is cleared as before.
  */
 export function goalTypedArmsAfterFrame(
   typed: ReadonlyArray<GoalTypedArm>,
@@ -628,7 +636,12 @@ export function goalTypedArmsAfterFrame(
   const { mission } = input
   const closed = goalOpenMissionOf(mission, null) === null
   const stop = frameStop(input.frame, input.selfAuthored)
-  if (!closed && stop === null) return [...typed]
+  if (!closed && stop === null) {
+    if (input.frame !== 'mission_resumed') return [...typed]
+    return typed.map((arm) =>
+      arm.missionId === mission.id && arm.answered !== true && arm.stopped === 'paused' ? { ...arm, stopped: null } : arm,
+    )
+  }
   return typed.flatMap((arm) => {
     if (arm.missionId !== mission.id) return [arm]
     if (arm.answered === true) return closed ? [] : [arm]

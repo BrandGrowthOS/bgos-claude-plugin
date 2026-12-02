@@ -900,8 +900,24 @@ test('typed lines: one entry per line, marked by frames while in the air, settle
     }),
     [{ ...one, answered: true }, { ...two, stopped: 'paused' }],
   )
+  // A Resume lifts the pause from that mission's lines still in the air, and touches nothing else: an answered line,
+  // a line stopped by a close, and another mission's paused line keep their marks.
+  const pausedTwo = { ...two, stopped: 'paused' as const }
+  const otherPaused = { ...other, stopped: 'paused' as const }
+  const cleared = typedArm({ seq: 4, stopped: 'cleared' })
+  assert.deepEqual(
+    goalTypedArmsAfterFrame([{ ...one, answered: true, stopped: 'paused' }, pausedTwo, cleared, otherPaused], {
+      frame: 'mission_resumed', mission: m('active'), selfAuthored: false,
+    }),
+    [{ ...one, answered: true, stopped: 'paused' }, { ...two, stopped: null }, cleared, otherPaused],
+  )
   // An ordinary frame changes nothing.
   assert.deepEqual(goalTypedArmsAfterFrame([two], { frame: 'mission_updated', mission: m('active'), selfAuthored: false }), [two])
+  assert.deepEqual(
+    goalTypedArmsAfterFrame([pausedTwo], { frame: 'mission_updated', mission: m('active'), selfAuthored: false }),
+    [pausedTwo],
+    'only a Resume lifts a pause',
+  )
   // A sentinel marks the line it answered, or uses up one it stopped or withheld; the line goes by identity.
   assert.deepEqual(goalTypedArmsSettled([one, two], two, 'answered'), [one, { ...two, answered: true }])
   assert.deepEqual(goalTypedArmsSettled([one, two], one, 'used'), [two])

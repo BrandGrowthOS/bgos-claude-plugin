@@ -22,15 +22,21 @@
  *     mission is not handed the goal and gets no feed line, whether another
  *     mission armed meanwhile or the confirmation gave up first;
  *   - one open mission, the owner rewrites the Done when line: the turns
- *     already used are carried into the new goal (0.91.9 declares it).
+ *     already used are carried into the new goal (0.91.9 declares it);
+ *   - after a line the runtime never answered and a re-arm, a Pause and
+ *     Resume leave the resumed goal attached: its checks and its cap stop
+ *     report reach the card, on every later Pause and Resume too.
  *
- * Red first: on lane/goalloop (0.90.43) merged with main (0.91.7), eight
- * tests were red: the closed mission tests created a mission (the replace
- * abandoned the owner's mission B), the pause tests handed paused mission 11
- * the goal, two lines with the same words created a mission, and a closed
- * line's clear landed after a newer line. Green there and kept as guards: the
- * two real block tests, the carried turn count, and the answered line after
- * its mission closed (it guards a person's own goal with the same words).
+ * Red first: on 0.90.43 merged with main (0.91.7), eight tests were red: the
+ * closed mission tests created a mission (the replace abandoned the owner's
+ * mission B), the pause tests handed paused mission 11 the goal, two lines
+ * with the same words created a mission, and a closed line's clear landed
+ * after a newer line. Green there and kept as guards: the two real block
+ * tests, the carried turn count, and the answered line after its mission
+ * closed (it guards a person's own goal with the same words). The two Pause
+ * and Resume tests after a dropped line were red on the first 0.91.9 head
+ * (the resumed goal stayed unattached); the dropped line test with no pause
+ * was green there and is kept as their control.
  *
  * Run with: node --import tsx --test test/goal-lane-server.test.ts
  */
@@ -117,6 +123,8 @@ function makeWorld() {
     notices: [] as string[],
     sleepers: [] as Array<() => void>,
     serverFrames: [] as Array<[string, number, boolean]>,
+    /** The runtime drops the next typed line: it is typed, but never read and never answered. */
+    dropNext: false,
   }
   const response = (status: number, body: unknown) => ({
     status,
@@ -184,13 +192,12 @@ function makeWorld() {
     // A confirmation watcher parks here until a test lets its sleeps return.
     sleepMs: () => new Promise<void>((resolve) => world.sleepers.push(resolve)),
     execFileAsync: async (_cmd: string, args: string[]) => {
-      if (args[0] === 'SET') {
-        world.inbox.push({ kind: 'set', condition: args[1]! })
-        world.typedLines.push(`/goal ${args[1]}`)
-      } else {
-        world.inbox.push({ kind: 'clear' })
-        world.typedLines.push('/goal clear')
+      world.typedLines.push(args[0] === 'SET' ? `/goal ${args[1]}` : '/goal clear')
+      if (world.dropNext) {
+        world.dropNext = false
+        return
       }
+      world.inbox.push(args[0] === 'SET' ? { kind: 'set', condition: args[1]! } : { kind: 'clear' })
     },
     buildInjectionSteps: () => [{ argv: ['fake', 'CLEAR'], delayMsBefore: 0 }],
     buildGoalSetInjectionSteps: (_target: unknown, condition: string) => [
@@ -512,6 +519,74 @@ test('one open mission: a pause AFTER the confirmation gave up is kept too', asy
   await w.drain()
   assert.equal(w.state().goalMissionId, 11, 'Resume arms it again')
   assert.equal(w.world.runtimeGoal, 'Pricing page live on prod')
+})
+
+// ── R1: a line the runtime never answered, then Pause and Resume ─────────────
+
+/**
+ * One open mission with a cap of 3. The runtime drops line 1, the
+ * confirmation gives up, and the next frame types line 2 with the same words.
+ * Line 2's sentinel is taken by line 1 (the oldest line in the air with those
+ * words), so line 2 stays in the air with no answer to come.
+ */
+async function armAfterADroppedLine() {
+  const w = makeWorld()
+  w.add(snapshot({ id: 11, title: 'Ship the pricing page', doneWhen: 'Pricing page live on prod', turnCap: 3 }))
+  w.world.dropNext = true
+  await w.frame('mission_updated', 11) // line 1, never answered
+  await w.confirmationsGiveUp()
+  await w.frame('mission_updated', 11) // line 2, the same words
+  await w.drain()
+  assert.deepEqual(w.world.typedLines, [A_LINE, A_LINE])
+  assert.equal(w.state().goalMissionId, 11, 'the re-arm attaches the goal')
+  return w
+}
+
+const checksAndStopOn = (w: ReturnType<typeof makeWorld>, id: number) =>
+  writesOn(w, id).map((write) => (write.body?.runReport ? `check ${write.body.runReport.turnsUsed}` : write.path))
+
+test('one open mission, a dropped line and a re-arm, no pause: the checks and the cap stop are written onto it', async () => {
+  const w = await armAfterADroppedLine()
+  for (let i = 1; i <= 3; i++) await w.check(`n${i}`)
+  assert.equal(w.state().goalMissionId, 11)
+  const written = checksAndStopOn(w, 11)
+  assert.deepEqual(written.slice(0, 3), ['check 1', 'check 2', 'check 3'])
+  assert.ok(written.some((path) => path.endsWith('missions/11/stopped')), 'the cap stop report reaches the card')
+})
+
+test('one open mission, a dropped line and a re-arm, then Pause and Resume: the resumed goal is attached and its checks and cap stop reach the card', async () => {
+  const w = await armAfterADroppedLine()
+  await w.frame('mission_paused', 11)
+  await w.drain()
+  assert.equal(w.state().goalMissionId, null)
+  assert.equal(w.world.runtimeGoal, null)
+  await w.frame('mission_resumed', 11) // line 3
+  await w.drain()
+  await w.confirmationsGiveUp()
+  assert.deepEqual(w.world.typedLines, [A_LINE, A_LINE, '/goal clear', A_LINE])
+  assert.equal(w.world.runtimeGoal, 'Pricing page live on prod')
+  assert.equal(w.state().goalMissionId, 11, 'the resumed goal is attached to its mission')
+  const mark = writesOn(w, 11).length
+  for (let i = 1; i <= 3; i++) await w.check(`n${i}`)
+  const written = checksAndStopOn(w, 11).slice(mark)
+  assert.deepEqual(written.slice(0, 3), ['check 1', 'check 2', 'check 3'], 'the resumed goal\'s checks are written onto it')
+  assert.ok(written.some((path) => path.endsWith('missions/11/stopped')), 'the cap stop report reaches the card')
+})
+
+test('one open mission, a dropped line and a re-arm: a second Pause and Resume attaches the goal again', async () => {
+  const w = await armAfterADroppedLine()
+  for (let round = 0; round < 2; round++) {
+    await w.frame('mission_paused', 11)
+    await w.drain()
+    await w.frame('mission_resumed', 11)
+    await w.drain()
+    await w.confirmationsGiveUp()
+    assert.equal(w.state().goalMissionId, 11, `Resume ${round + 1} attaches the goal`)
+  }
+  const mark = writesOn(w, 11).length
+  await w.check('n1')
+  assert.deepEqual(checksAndStopOn(w, 11).slice(mark), ['check 1'])
+  assert.deepEqual(w.world.creates, [])
 })
 
 // ── F3: one open mission, the owner rewrites the Done when line ──────────────
