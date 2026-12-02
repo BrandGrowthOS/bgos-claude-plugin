@@ -7213,7 +7213,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       const text = !PRIVATE_HOOK.registered && lockHeld ? PRIVATE_HOOK_MISSING_REFUSAL : String((err as Error).message)
       return Promise.resolve({ content: [{ type: 'text' as const, text }], isError: true })
     }
-  } else if (['call_owner', 'list_chats', 'create_mission', 'tick_mini_goal', 'set_mission_goals', 'add_mission_goals', 'cancel_mission_goal', 'set_goal_working', 'set_goal_waiting', 'complete_mission', 'email_keep_unread'].includes(req.params.name)) {
+  } else if (['call_owner', 'send_to_peer', 'add_to_meeting', 'list_chats', 'create_mission', 'tick_mini_goal', 'set_mission_goals', 'add_mission_goals', 'cancel_mission_goal', 'set_goal_working', 'set_goal_waiting', 'complete_mission', 'email_keep_unread'].includes(req.params.name)) {
     // TURN AWARE, not turn gated (shared agents Phase 0, items 0.3, 0.4, 0.7;
     // lib/private-turn.mjs turnAwarePrivateTurn). A verified turn is used as
     // above, so a share recipient's is named; with none the owner's own work
@@ -8635,6 +8635,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
             ...(timeout_seconds !== undefined && { timeoutSeconds: timeout_seconds }),
             ...(turn_state !== undefined && { turnState: turn_state }),
           },
+          privateCall!.headers,
         )
         rememberReturnedMessageId(result, rememberForwarded)
         rememberReturnedMessageId(result, deliveryProof.noteSettled)
@@ -8785,7 +8786,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         await bgosPost(
           `meetings/${meeting_id}/participants`,
           { assistantId: Number(assistant_id) },
-          { headers: { 'X-Caller-Assistant-Id': String(ASSISTANT_ID) } },
+          { headers: { 'X-Caller-Assistant-Id': String(ASSISTANT_ID), ...privateCall!.headers } },
         )
         return {
           content: [{
