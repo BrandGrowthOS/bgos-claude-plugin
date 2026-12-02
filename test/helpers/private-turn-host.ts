@@ -29,6 +29,7 @@ import { createTurnChatTracker } from '../../lib/turn-chat.ts'
 import * as floorState from '../../lib/floor-state.mjs'
 import { daemonFloorFolders, floorKey, markFloorAttached } from '../../lib/floor-state.mjs'
 import * as privateTurn from '../../lib/private-turn.mjs'
+import { applyRestartLine, createRestartLineSlot } from '../../lib/restart-notice.mjs'
 import { createCardDeliveries, createTeachWindows } from '../../lib/skill-origins.ts'
 import {
   PRIVATE_TURN_REFUSAL,
@@ -245,16 +246,22 @@ export function agentHost(t: any) {
   }
 
   let life = daemon()
+  // The restart line's slot (lib/restart-notice.mjs): empty unless a test says this daemon was restarted (host.restarted).
+  const restartLineSlot = createRestartLineSlot()
   const notify = (content: string, meta: Record<string, string>): string => {
-    const mcp = { notification: (notification: any) => String(notification.params.content) }
+    // The text the CLI gets; the send itself is a promise, as the MCP server's is (the wrapper's restores hang on it).
+    let sentText = ''
+    const mcp = { notification: (notification: any) => { sentText = String(notification.params.content); return Promise.resolve() } }
     // The notification chain as server.ts builds it: group threads' step (summaries, lane verdicts) passes every card
     // through with no group lane here, and the scheduled run hold (0.86.20) passes every card unchanged with no run open.
     // The quiet turn hold (2026-11-11) is switched off in this host: its cards are built before they are handed over and
     // these tests pin what the tracker does with a card that DOES reach a turn (a card let in after its five minutes).
     // The hold itself is tested over the real tracker in test/quiet-turn-threats.test.ts.
+    // The restart line (lib/restart-notice.mjs) rides the next card only when host.restarted() put one in the slot.
     const quietTurns = createQuietTurns({ trusted: () => null, deliveryOf: () => null, ownerUserId: OWNER, enabled: () => false })
-    const notification = new Function('mcp', 'groupNotificationStep', 'privateTurns', 'holdChannelCardsDuringGrantedRun', 'scheduleGrantRuns', 'log', 'holdChannelCardsDuringQuietTurn', 'quietTurns', 'teachCards', notificationJs)(mcp, () => null, life.tracker, holdChannelCardsDuringGrantedRun, createScheduleGrantRuns(), () => {}, holdChannelCardsDuringQuietTurn, quietTurns, createCardDeliveries(createTeachWindows()))
-    return notification({ method: 'notifications/claude/channel', params: { content, meta } })
+    const notification = new Function('mcp', 'groupNotificationStep', 'privateTurns', 'holdChannelCardsDuringGrantedRun', 'scheduleGrantRuns', 'log', 'holdChannelCardsDuringQuietTurn', 'quietTurns', 'teachCards', 'applyRestartLine', 'restartLineSlot', notificationJs)(mcp, () => null, life.tracker, holdChannelCardsDuringGrantedRun, createScheduleGrantRuns(), () => {}, holdChannelCardsDuringQuietTurn, quietTurns, createCardDeliveries(createTeachWindows()), applyRestartLine, restartLineSlot)
+    void notification({ method: 'notifications/claude/channel', params: { content, meta } })
+    return sentText
   }
   const payloadOf = (event: string, extra: Record<string, unknown> = {}) =>
     ({ session_id: session, transcript_path: transcript, cwd: folder, hook_event_name: event, permission_mode: 'bypassPermissions', ...extra })
@@ -277,6 +284,10 @@ export function agentHost(t: any) {
   const host = {
     /** Every forwarder line from now on carries no startedAt (an older forwarder). */
     unstamped: false,
+    /** This daemon took a restart notice on its first arm (server.ts): its next card carries the line. */
+    restarted(line: string): void {
+      restartLineSlot.set(line)
+    },
     session, markerPaths, lines, recorded, firesPath, root, folder, folders, projectDir,
     get tracker(): any { return life.tracker },
     /** A lane delivers a frame (server.ts deliverWsInbound): actor, reason to send, fire key. The card the CLI gets. */

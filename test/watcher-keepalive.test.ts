@@ -45,6 +45,7 @@ import { buildLaunchRecipe } from '../lib/agent-inventory.mjs'
 import { agentTaskSpec } from '../lib/agent-task-win32.mjs'
 import { RESTART_EXEC_TIMEOUT_MS } from '../lib/agent-restart.mjs'
 import { CHANNEL_DEAF_CONFIRM_MS, CHANNEL_DEAF_EPISODE_CLEAR_MS, buildKeepAliveCache } from '../lib/keepalive-plan.mjs'
+import { RESTART_NOTICE_FILE_NAME, parseRestartNotice, restartLine } from '../lib/restart-notice.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 import { fakeAgentTasks, type FakeAgentTaskOptions, type FakeAgentTasks } from './helpers/fake-agent-tasks.ts'
 
@@ -2675,6 +2676,48 @@ test('off the marker tier a marker on disk never blocks the restart (a canonical
   assert.deepEqual(report.agents.map((a: any) => [a.state, a.reason]), [['restarted', 'service']])
 })
 
+// -- the restart line (board row b7276b5a): the watcher's own restarts tell the session they bring up -------
+
+const NOTICE_912 = `${HOME}/.bgos-agent/912/${RESTART_NOTICE_FILE_NAME}`
+
+test('restart line: the sweep restarting an idle agent onto an installed update leaves "restarted by the watcher ... to load an update"', async () => {
+  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
+  const rec = recorder({ ps: IDLE_PS })
+  const clock = fakeClock()
+  answerProbes(fs, clock, ['912'])
+  const report = await runKeepAliveSweep(ctxFor(fs, rec, clock).ctx as any)
+  assert.deepEqual(report.agents.map((a: any) => [a.state, a.reason]), [['restarted', 'service']])
+  const notice = parseRestartNotice(fs.files.get(NOTICE_912) ?? null)
+  assert.deepEqual(notice, { by: 'watcher', atMs: T0, why: 'update' })
+  assert.equal(restartLine(notice), `[hoai] You were restarted by the watcher at ${new Date(T0).toISOString().slice(11, 16)} UTC to load an update; your conversation continued.`)
+})
+
+test('restart line: the sweep upgrading a generation 1 supervisor (a reinstall that restarts the agent) leaves the same notice', async () => {
+  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', generation: null, state: { runningVersion: '0.62.1' } }])
+  const rec = recorder({ ps: IDLE_PS })
+  const clock = fakeClock()
+  answerProbes(fs, clock, ['912'])
+  const report = await runKeepAliveSweep(ctxFor(fs, rec, clock).ctx as any)
+  assert.deepEqual(report.agents.map((a: any) => [a.state, a.reason]), [['restarted', 'reinstall']])
+  assert.deepEqual(parseRestartNotice(fs.files.get(NOTICE_912) ?? null), { by: 'watcher', atMs: T0, why: 'update' })
+})
+
+test('restart line: a sweep that restarts nothing (a turn in flight) leaves no notice', async () => {
+  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: { turnInFlight: true, lastActivityAt: new Date(T0 - 60_000).toISOString() } }])
+  const rec = recorder({ ps: IDLE_PS })
+  const report = await runKeepAliveSweep(ctxFor(fs, rec, fakeClock()).ctx as any)
+  assert.notEqual(report.agents[0]?.state, 'restarted')
+  assert.equal(fs.files.has(NOTICE_912), false)
+})
+
+test('restart line (win32): a crash the watcher recovers by starting the task is a restart nobody asked for: no notice, as on posix where the service relaunches it', async () => {
+  const fs = crashedMachine()
+  const rec = recorder({ win32Ps: listed() })
+  const report = await runKeepAliveSweep(windowsCtx(fs, rec, { pidAlive: aliveIn() }) as any)
+  assert.deepEqual(report.agents.map((a: any) => [a.state, a.reason]), [['supervised', 'task_started']])
+  assert.equal([...fs.files.keys()].some((p) => p.endsWith(RESTART_NOTICE_FILE_NAME)), false)
+})
+
 // -- deafwatch: a live claude whose channel never came up (mission 298 goal 21) -------------------
 //
 // Ares's Windows PC, 2026-11-13: antivirus removed bin/bgos-launch.mjs (with hoai-core.mjs and the
@@ -2830,6 +2873,22 @@ test('deafwatch: a restart that brings the channel back is `restarted`, and a ch
   assert.equal(deafRecord(fs).attempts, 0)
   assert.equal(deafRecord(fs).target, null)
   assert.equal('deafLiveSince' in deafRecord(fs), false)
+})
+
+test('restart line (deafwatch): a deaf channel the sweep restarts is told the watcher restarted it, never "to load an update", since no update was loaded', async () => {
+  const clock = fakeClock()
+  const fs = deafMachine({ beaconAt: T0 - 11 * 60 * MIN })
+  const rec = recorder({ ps: deafPs(T0 - 11 * 60 * MIN) })
+  answerProbes(fs, clock, ['912'])
+  const { ctx } = ctxFor(fs, rec, clock, { pidAlive: (pid: number) => [5912, 4100].includes(pid) })
+  const fixed = await confirmedSweep(ctx, clock)
+  assert.equal(kicks(rec), 1)
+  assert.deepEqual(fixed.agents.map((a: any) => [a.state, a.reason]), [['restarted', 'service']])
+  const notice = parseRestartNotice(fs.files.get(NOTICE_912) ?? null)
+  assert.ok(notice, 'the session the restart brings up is told it was restarted')
+  assert.deepEqual({ by: notice.by, why: notice.why }, { by: 'watcher', why: undefined })
+  assert.ok(notice.atMs > T0 && notice.atMs <= clock.now(), 'stamped at the restart')
+  assert.match(restartLine(notice), /^\[hoai\] You were restarted by the watcher at \d\d:\d\d UTC; your conversation continued\.$/)
 })
 
 test('deafwatch review F5: a channel that comes back after each restart and dies again is ONE episode: three restarts, then failed attempts_exhausted, never a restart every 30 min for ever', async () => {

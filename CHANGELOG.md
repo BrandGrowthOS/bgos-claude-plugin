@@ -2,6 +2,14 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.10 (2026-12-02)
+
+**After a restart somebody asked for, the agent knows it was restarted.** On 2026-11-13 the owner pressed Restart on an agent in the Helper; the restart was real (a new claude resumed the same session), but asked whether it had been restarted the agent said no, because a resumed session carries nothing that says so. Now the owner's Restart, the Helper's check up and the watcher's own restarts leave `restart-notice.json` beside the agent's state (`~/.bgos-agent/<id>/`) just before they hand the restart over, and take it back when it could not be handed over. The daemon the restart brings up reads it once, on its first arm as the pairing lock holder, and removes it; the first channel card it sends after that starts with one line, for example `[hoai] You were restarted by the owner at 14:02 UTC; your conversation continued.` (the Helper, the watcher). A Helper or owner start of a session that had stopped adds "after your session stopped"; a watcher restart onto an installed update adds "to load an update". A watcher restart of a channel that never came up (deafwatch) says only who restarted it and when, since it loaded no update. The card's meta is not touched. Nothing is posted to chat. A first start, or a crash relaunch nobody asked for (the launcher's, the service's, or the watcher starting a Windows agent whose launcher died), leaves no notice and adds nothing; nor does a restart the daemon asks of its own ladder. A notice written after the daemon booted is left for the next session, and one older than 15 minutes is removed without a word.
+
+When the first card after a restart is the owner's own teach Approve tap, it keeps the teach window it opened: the teach step reads the card as it was built, before the restart line is put in front of it.
+
+Guards: `test/restart-notice.test.ts`, `test/restart-notice.wiring.test.ts`, `test/restart-notice.private-turn.test.ts`, `test/restart-line.e2e.test.ts`, the restart line cases in `test/watcher-checkup.test.ts` and `test/watcher-keepalive.test.ts` (the deafwatch case among them), and the restart case in `test/skills-wiring.test.ts`.
+
 ## 0.91.8 (2026-12-02)
 
 **The agent asks the owner once and waits once.** When a browser action needs the owner's permission and they have not answered yet, the agent sends one `hoai_browser_wait_gate` call and the bundled shim keeps that one call open until the owner answers. The desktop still answers "still waiting" (`gate_parked`) once per attach window; the shim now asks again by itself, under a fresh request id each time, instead of handing that answer back, so the agent is woken once, by the owner's answer, with the action's own result. `HOAI_GATE_WAIT_HOLD_MS` bounds the hold (default 35 minutes; `0` turns it off and hands every `gate_parked` back as before).
