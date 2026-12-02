@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.13 (2026-12-03)
+
+**The background row posts once per new job, not once per turn.** At every turn end while a background job ran, the plugin posted "Work continues in the background" again, so one long running watcher filled the owner's chat with the same row (69 times in one evening for a single job). The plugin now remembers which jobs were running at the last turn end and posts only for a job it has not seen, naming that job. A job still running, or one that ends while another runs, posts nothing.
+
+- Tests: `test/hook-events.test.ts` (same job again posts nothing; a new job posts once and is named; a short helper coming and going repeats nothing; red before the fix).
+
 ## 0.91.10 (2026-12-02)
 
 **A restarted agent can write in a group it sits in.** The daemon refuses a reply, rename or ask into a chat it was never told about, and it learnt a group or channel only from an inbound message, because `/peers/inbox` never lists them. That list lives in memory, so after a restart an agent could not post in its own group until somebody else wrote there. Chat discovery now also reads `GET /peers/seats`, the groups and channels where this agent holds a live seat and its owner an active membership, and admits exactly those. Nothing else is admitted: a group it is not seated in, one its owner left and one where only another person's agent sits are still refused before any POST, and the backend still decides every write. A backend without the route (404) is logged once and behaves as before. Needs the matching BGOS backend change.
