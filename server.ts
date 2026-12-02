@@ -402,6 +402,10 @@ import {
   goalPendingStopFor,
   goalSentinelActionFor,
   goalSentinelBindingFor,
+  goalTypedArmsAfterArm,
+  goalTypedArmsAfterFrame,
+  goalTypedArmsSettled,
+  goalTypedLineFor,
   goalWriteFor,
   type GoalActiveRead,
   type GoalArmRecord,
@@ -15158,12 +15162,15 @@ let goalHeld: { missionId: number; condition: string } | null = null
  *  second confirmation watcher behind it, again on the next frame. Released
  *  by the set sentinel, and by the confirmation giving up. */
 let goalPendingArm: GoalPendingArm | null = null
-/** The arms this daemon TYPED, newest last, kept after a newer arm replaces
- *  `goalArm`: a set sentinel arriving late still binds to the mission its
- *  line was typed for and never creates one (two open missions, 1 Dec).
- *  Marked `closed` when that mission closes and `stopped` when its owner
- *  stops it mid arm, so that sentinel is withheld instead; an entry is used
- *  up by the sentinel a stop or a withhold settles. */
+/** The `/goal` lines this daemon TYPED, one entry per line, newest last,
+ *  kept after a newer arm replaces `goalArm`: a set sentinel arriving late
+ *  still binds to the mission its line was typed for and never creates one
+ *  (two open missions, 1 Dec). A line still in the air is marked `closed`
+ *  when its mission closes and `stopped` when its owner stops it, so its
+ *  sentinel is withheld instead (0.91.9). A sentinel marks the line it
+ *  answers `answered`, or uses it up when it was stopped or withheld
+ *  (lib/goal-writes.ts goalTypedArmsAfterArm, goalTypedArmsAfterFrame,
+ *  goalTypedArmsSettled). */
 let goalTypedArms: GoalTypedArm[] = []
 const GOAL_TYPED_ARMS_MAX = 8
 /** Every OPEN mission this daemon has seen a frame for (active or paused),
@@ -15294,12 +15301,11 @@ async function armNativeGoal(
     turnCap: command.turnCap,
     keepWorking,
   }
-  // Kept past a newer arm, so this line's own sentinel binds to this mission. Per mission AND condition: a line
-  // typed before the owner rewrote the Done when line still answers with the old words.
-  goalTypedArms = [
-    ...goalTypedArms.filter((arm) => arm.missionId !== command.missionId || arm.condition !== command.condition),
-    { ...goalArm, turnsBefore: command.turnsBefore },
-  ].slice(-GOAL_TYPED_ARMS_MAX)
+  // Kept past a newer arm, so this line's own sentinel binds to this mission. One entry per LINE (0.91.9): a line
+  // typed before the owner rewrote the Done when line still answers with the old words, and two lines with the
+  // same words each keep their own entry until their own sentinels come back.
+  const typedLine: GoalTypedArm = { ...goalArm, turnsBefore: command.turnsBefore }
+  goalTypedArms = goalTypedArmsAfterArm(goalTypedArms, typedLine, GOAL_TYPED_ARMS_MAX)
   // Both identities move together. A frame that lands between this and the
   // set sentinel would otherwise read an attachment to the PREVIOUS mission
   // and clear a goal that is already being replaced.
@@ -15328,8 +15334,9 @@ async function armNativeGoal(
   if (!(await runGoalInjection(steps, 'set the goal'))) {
     // Nothing was typed, so nothing is in flight and no watcher will come
     // along to release the record. A tmux that went away must not lock this
-    // mission out of ever arming again.
+    // mission out of ever arming again. No sentinel will answer it either, so its typed entry goes too.
     goalPendingArm = null
+    goalTypedArms = goalTypedArmsSettled(goalTypedArms, typedLine, 'used')
     return
   }
   void confirmGoalArmed(command.condition, command.missionId, chatId)
@@ -15495,11 +15502,9 @@ async function attachGoalToMission(condition: string): Promise<void> {
   const action = goalSentinelActionFor({ condition, pending })
   if (action.kind === 'stop') {
     goalMissionId = null
-    // This sentinel was that line's one answer: its typed arm, marked with the same stop, is used up, so the same
+    // This sentinel is that line's one answer: its typed entry, marked with the same stop, is used up, so the same
     // words typed later by a person are theirs.
-    goalTypedArms = goalTypedArms.filter(
-      (arm) => !(pending !== null && arm.missionId === pending.missionId && arm.condition === condition),
-    )
+    goalTypedArms = goalTypedArmsSettled(goalTypedArms, goalTypedLineFor(goalTypedArms, condition), 'used')
     clearNativeGoal(`the owner's ${action.stopped === 'paused' ? 'pause' : 'stop'} while it armed`)
     log(
       `goal lane: the goal armed after the owner's ${action.stopped}, ` +
@@ -15519,23 +15524,27 @@ async function attachGoalToMission(condition: string): Promise<void> {
     typed: goalTypedArms,
     open: [...goalOpenMissions.values()],
   })
+  // The typed line this sentinel answers, if any, is answered now; a withheld one is used up.
+  goalTypedArms = goalTypedArmsSettled(
+    goalTypedArms,
+    binding.kind === 'armed' || binding.kind === 'typed' || binding.kind === 'withheld' ? binding.line : null,
+    binding.kind === 'withheld' ? 'used' : 'answered',
+  )
   if (binding.kind === 'withheld') {
-    // A line this lane typed for a mission that has since closed, or that its owner paused while it armed and
-    // whose pending record is gone (a newer arm took it, or the confirmation gave up). It takes no mission and
+    // A line this lane typed for a mission that closed, or whose owner stopped it, while the line was in the air,
+    // and whose pending record is gone (a newer arm took it, or the confirmation gave up). It takes no mission and
     // creates none (0.91.9): before, a closed one reached the server and its create could replace the owner's
     // live mission, and a paused one was handed the goal and wrote onto the paused card.
-    goalTypedArms = goalTypedArms.filter(
-      (arm) => !(arm.missionId === binding.missionId && arm.condition === condition),
-    )
     goalMissionId = null
     if (binding.why === 'closed') {
       // Nothing is kept for a closed mission. A pause keeps goalArm and goalHeld, which is what Resume puts back.
       if (goalArm !== null && goalArm.missionId === binding.missionId) goalArm = null
       if (goalHeld !== null && goalHeld.missionId === binding.missionId) goalHeld = null
     }
-    if (pending !== null && pending.condition !== condition) {
-      // A newer line of this lane is still on its way and replaces this goal when it lands: no clear, which
-      // would land after it and clear it, and its record stays, so its own mission's frames do not type it twice.
+    if (binding.newer) {
+      // A newer line of this lane is still on its way and replaces this goal when it lands: no clear, which would
+      // land after it and clear it. Its pending record, if it still has one, stays, so its own mission's frames
+      // do not type it twice.
       goalPendingArm = pending
     } else {
       clearNativeGoal(`a goal typed for a mission that is ${binding.why}`)
@@ -15555,7 +15564,8 @@ async function attachGoalToMission(condition: string): Promise<void> {
   if (binding.kind === 'typed') {
     // The line this lane typed for this mission, answered after a newer arm took the record: the runtime holds
     // THIS goal now, so the records follow it, by the mission id it was typed for.
-    const { turnsBefore, ...arm } = binding.arm
+    const { turnsBefore, missionId, condition: armCondition, turnCap, keepWorking } = binding.arm
+    const arm = { missionId, condition: armCondition, turnCap, keepWorking }
     goalArm = arm
     goalMissionId = arm.missionId
     goalTurnCap = arm.turnCap
@@ -15779,16 +15789,11 @@ function noteOwnMissionCreate(title: unknown): (missionId: unknown) => void {
 }
 
 /** Keep the open mission registry current from one frame: an open mission is (re)noted, a closed one is dropped.
- *  The arms this lane typed for a closed mission are KEPT, marked closed, so a late sentinel for one of them is
- *  withheld (no mission, no create). Dropping them sent that sentinel to the server, which created a mission that
- *  could replace the owner's live one (0.91.9). */
+ *  The lines typed for a closed mission are settled by goalTypedArmsAfterFrame in the frame reader. */
 function noteGoalOpenMission(event: MissionEventWire): void {
   const open = goalOpenMissionOf(event.mission, event.chatId)
   goalOpenMissions.delete(event.mission.id)
-  if (open === null) {
-    goalTypedArms = goalTypedArms.map((arm) => (arm.missionId === event.mission.id ? { ...arm, closed: true } : arm))
-    return
-  }
+  if (open === null) return
   goalOpenMissions.set(open.id, open)
   // Oldest first out: a Map keeps insertion order, and the delete above moves a mission seen again to the end.
   while (goalOpenMissions.size > GOAL_OPEN_MISSIONS_MAX) {
@@ -15813,6 +15818,12 @@ function applyMissionFrameToGoalLane(
   if (alreadySeen) return
   try {
     noteGoalOpenMission(event)
+    // The lines typed for this mission and still in the air carry its close or its owner's stop to their own
+    // sentinels, pending record or not, and a closed mission's answered lines are dropped (0.91.9). Before, a
+    // closed mission's lines were dropped outright, so a late one reached the server and created a mission that
+    // could replace the owner's live one, and a pause rode only on a pending record that a newer arm or the
+    // confirmation giving up could drop.
+    goalTypedArms = goalTypedArmsAfterFrame(goalTypedArms, { frame: event.frame, mission: event.mission, selfAuthored })
     const command = goalCommandForMissionFrame({
       frame: event.frame,
       mission: event.mission,
@@ -15838,14 +15849,6 @@ function applyMissionFrameToGoalLane(
     })
     if (pendingStop !== null && goalPendingArm !== null) {
       goalPendingArm = { ...goalPendingArm, stopped: pendingStop }
-      // And on the line's typed arm: a newer arm, an older line's sentinel or the confirmation giving up each drop
-      // the pending record before this line's own sentinel, and the stop must still win then (0.91.9).
-      const stoppedArm = goalPendingArm
-      goalTypedArms = goalTypedArms.map((arm) =>
-        arm.missionId === stoppedArm.missionId && arm.condition === stoppedArm.condition
-          ? { ...arm, stopped: pendingStop }
-          : arm,
-      )
       log(
         `goal lane: the owner's ${event.frame} landed while mission ` +
           `#${event.mission.id}'s goal was arming; the stop wins`,

@@ -483,7 +483,12 @@ export function goalPendingStopFor(input: {
 }): GoalPendingStop | null {
   const pending = input.pending
   if (pending === null || pending.missionId !== input.mission.id) return null
-  switch (input.frame) {
+  return frameStop(input.frame, input.selfAuthored)
+}
+
+/** The owner's stop a frame is, for whatever line of its mission is still in the air. */
+function frameStop(frame: MissionFrame, selfAuthored: boolean): GoalPendingStop | null {
+  switch (frame) {
     case 'mission_paused':
       return 'paused'
 
@@ -492,7 +497,7 @@ export function goalPendingStopFor(input: {
     case 'mission_failed':
       // This daemon's own completion is not the owner stopping anything: a
       // goal that met its condition closed itself in the runtime already.
-      return input.selfAuthored ? null : 'cleared'
+      return selfAuthored ? null : 'cleared'
 
     default:
       return null
@@ -532,19 +537,24 @@ export function goalSentinelActionFor(input: {
 
 // ── Which mission a set sentinel belongs to ──────────────────────────────────
 
-/** An arm this daemon TYPED, kept after it is superseded so its own sentinel,
- *  arriving late, still finds the mission it was typed for. */
+/** One `/goal` line this daemon TYPED, kept after a newer arm replaces the
+ *  record so its own sentinel, arriving late, still finds the mission it was
+ *  typed for. One entry per line: the runtime answers each typed line with
+ *  one set sentinel, in the order they were typed. */
 export interface GoalTypedArm {
   missionId: number
   condition: string
   turnCap: number | null
   keepWorking: boolean
   turnsBefore: number
-  /** The mission closed after this line was typed: its sentinel takes no mission and creates none. */
+  /** Its set sentinel has come back. An answered line is kept only so a replay of the same words binds to its
+   *  open mission; it withholds nothing, and it is dropped when its mission closes. */
+  answered?: boolean
+  /** The mission closed while this line was still in the air: its sentinel takes no mission and creates none. */
   closed?: boolean
-  /** The owner's stop that landed while this line was arming, kept here as well as on the pending record,
-   *  because a newer arm, a sentinel for an older line or the confirmation giving up can each drop that record
-   *  before this line's own sentinel arrives. */
+  /** The owner's stop that landed while this line was still in the air. Kept here as well as on the pending
+   *  record, because a newer arm, a sentinel for an older line or the confirmation giving up can each drop that
+   *  record (or never had it) before this line's own sentinel arrives. */
   stopped?: GoalPendingStop | null
 }
 
@@ -553,6 +563,78 @@ function withheldWhy(arm: GoalTypedArm): 'closed' | 'paused' | null {
   if (arm.closed === true || arm.stopped === 'cleared') return 'closed'
   if (arm.stopped === 'paused') return 'paused'
   return null
+}
+
+/**
+ * The line a set sentinel with these words answers: the OLDEST line this lane
+ * typed with them that no sentinel has answered yet, because the runtime
+ * answers lines in the order they were typed. Null when none is in the air.
+ */
+export function goalTypedLineFor(typed: ReadonlyArray<GoalTypedArm>, condition: string): GoalTypedArm | null {
+  return typed.find((arm) => arm.answered !== true && arm.condition === condition) ?? null
+}
+
+/**
+ * The typed lines after one more is typed. Every line keeps its own entry
+ * until its sentinel answers it; an ANSWERED line of the same mission and
+ * words is replaced, since the new line now answers any replay of them. Over
+ * the cap, answered lines go first, oldest first.
+ */
+export function goalTypedArmsAfterArm(
+  typed: ReadonlyArray<GoalTypedArm>,
+  line: GoalTypedArm,
+  max: number,
+): GoalTypedArm[] {
+  const next = [
+    ...typed.filter(
+      (arm) => !(arm.answered === true && arm.missionId === line.missionId && arm.condition === line.condition),
+    ),
+    line,
+  ]
+  while (next.length > max) {
+    const answered = next.findIndex((arm) => arm.answered === true)
+    next.splice(answered >= 0 ? answered : 0, 1)
+  }
+  return next
+}
+
+/**
+ * The typed lines after one mission frame. A closed mission's answered lines
+ * are dropped (nothing more can answer for them) and the lines still in the
+ * air for it are marked closed. An owner's stop (Pause, Set aside, Mark done)
+ * marks every line of that mission still in the air, whether or not the
+ * pending record still names it: after the confirmation gave up there is no
+ * record, and the stop must still win when the line lands.
+ */
+export function goalTypedArmsAfterFrame(
+  typed: ReadonlyArray<GoalTypedArm>,
+  input: { frame: MissionFrame; mission: MissionSnapshot; selfAuthored: boolean },
+): GoalTypedArm[] {
+  const { mission } = input
+  const closed = goalOpenMissionOf(mission, null) === null
+  const stop = frameStop(input.frame, input.selfAuthored)
+  if (!closed && stop === null) return [...typed]
+  return typed.flatMap((arm) => {
+    if (arm.missionId !== mission.id) return [arm]
+    if (arm.answered === true) return closed ? [] : [arm]
+    return [{ ...arm, ...(closed ? { closed: true } : {}), ...(stop !== null ? { stopped: stop } : {}) }]
+  })
+}
+
+/**
+ * The typed lines once a sentinel has settled `line`: an answered line that
+ * bound to its mission is marked answered (a replay of its words still finds
+ * it), and a line that was stopped or withheld is used up, so the same words
+ * typed later by a person are theirs.
+ */
+export function goalTypedArmsSettled(
+  typed: ReadonlyArray<GoalTypedArm>,
+  line: GoalTypedArm | null,
+  how: 'answered' | 'used',
+): GoalTypedArm[] {
+  if (line === null) return [...typed]
+  if (how === 'used') return typed.filter((arm) => arm !== line)
+  return typed.map((arm) => (arm === line ? { ...arm, answered: true } : arm))
 }
 
 /** An open mission (active or paused) this daemon has seen a frame for. */
@@ -592,13 +674,15 @@ export function goalOpenMissionOf(
 }
 
 export type GoalSentinelBinding =
-  /** The arm record answers: today's ordinary arm. */
-  | { kind: 'armed' }
-  /** An arm this lane typed earlier answers. It binds by the mission id it was typed for. */
-  | { kind: 'typed'; arm: GoalTypedArm }
-  /** A line this lane typed for a mission that has since closed, or that its owner paused while the line was
-   *  arming. It takes no mission and creates none: the goal is cleared unless a newer line is on its way. */
-  | { kind: 'withheld'; missionId: number; why: 'closed' | 'paused' }
+  /** The arm record answers: today's ordinary arm. `line` is the typed line it answers, if one is in the air. */
+  | { kind: 'armed'; line: GoalTypedArm | null }
+  /** An arm this lane typed earlier answers. It binds by the mission id it was typed for. `line` is `arm` when
+   *  the sentinel answers that line, and null when it is a replay of an answered line's words. */
+  | { kind: 'typed'; arm: GoalTypedArm; line: GoalTypedArm | null }
+  /** A line this lane typed for a mission that has since closed, or that its owner stopped while the line was
+   *  in the air. It takes no mission and creates none. `newer`: a later line of this lane is still in the air
+   *  and replaces this goal when it lands, so no clear is typed (it would land after that line and clear it). */
+  | { kind: 'withheld'; missionId: number; why: 'closed' | 'paused'; line: GoalTypedArm; newer: boolean }
   /** An open mission in the chat already names this goal. */
   | { kind: 'open'; missionId: number }
   /** Nothing this daemon knows names the goal: ask the server. */
@@ -616,27 +700,33 @@ export function goalSentinelBindingFor(input: {
   open: ReadonlyArray<GoalOpenMission>
 }): GoalSentinelBinding {
   const { condition, armed } = input
-  if (armed !== null && armed.condition === condition) {
-    // The arm record still names the mission, but its owner paused it while this line was arming and the
-    // confirmation gave up before the sentinel came: the pause wins here too.
-    const own = newestTyped(input.typed, condition, armed.missionId)
-    const why = own === null ? null : withheldWhy(own)
-    if (why !== null) return { kind: 'withheld', missionId: armed.missionId, why }
-    return { kind: 'armed' }
+  // A goal set by the sync itself never creates a mission: the line this
+  // sentinel answers names its mission by id. This is the sentinel that
+  // arrives after a newer arm replaced the record, which before 1 Dec matched
+  // nothing and made a copy of the mission it was typed for. A line whose
+  // mission closed, or whose owner stopped it, while it was in the air is
+  // withheld: before 0.91.9 a closed one fell through to the server and
+  // created a mission, which could replace the owner's live one, and a paused
+  // one was handed the goal (the arm record still named it once the
+  // confirmation gave up, or the line answered after a newer arm).
+  const line = goalTypedLineFor(input.typed, condition)
+  if (line !== null) {
+    const why = withheldWhy(line)
+    if (why !== null) {
+      const at = input.typed.indexOf(line)
+      const newer = input.typed.some((arm, i) => i > at && arm.answered !== true)
+      return { kind: 'withheld', missionId: line.missionId, why, line, newer }
+    }
+    if (armed !== null && armed.condition === condition && armed.missionId === line.missionId) {
+      return { kind: 'armed', line }
+    }
+    return { kind: 'typed', arm: line, line }
   }
-  // A goal set by the sync itself never creates a mission: the newest arm this
-  // lane typed with these words names its mission by id. This is the sentinel
-  // that arrives after a newer arm replaced the record, which before 1 Dec
-  // matched nothing and made a copy of the mission it was typed for. A line
-  // typed for a mission that closed, or that its owner paused mid arm, is
-  // withheld: before 0.91.9 the closed one fell through to the server and
-  // created a mission, which could replace the owner's live one.
-  const arm = newestTyped(input.typed, condition, null)
-  if (arm !== null) {
-    const why = withheldWhy(arm)
-    if (why !== null) return { kind: 'withheld', missionId: arm.missionId, why }
-    return { kind: 'typed', arm }
-  }
+  if (armed !== null && armed.condition === condition) return { kind: 'armed', line: null }
+  // A replay of words a line of this lane already answered: the mission it was typed for, while it is open
+  // (a closed mission's answered lines are dropped).
+  const replay = newestAnswered(input.typed, condition)
+  if (replay !== null) return { kind: 'typed', arm: replay, line: null }
   // An open mission in this chat whose goal or title IS these words: a goal
   // typed again, or one a restarted daemon reads back from the transcript.
   const named = openMissionNaming(condition, input.chatId, input.open)
@@ -644,15 +734,11 @@ export function goalSentinelBindingFor(input: {
   return { kind: 'resolve' }
 }
 
-/** The newest arm this lane typed with these words, for one mission or for any. */
-function newestTyped(
-  typed: ReadonlyArray<GoalTypedArm>,
-  condition: string,
-  missionId: number | null,
-): GoalTypedArm | null {
+/** The newest answered line this lane typed with these words. */
+function newestAnswered(typed: ReadonlyArray<GoalTypedArm>, condition: string): GoalTypedArm | null {
   for (let i = typed.length - 1; i >= 0; i--) {
     const arm = typed[i]!
-    if (arm.condition === condition && (missionId === null || arm.missionId === missionId)) return arm
+    if (arm.answered === true && arm.condition === condition && withheldWhy(arm) === null) return arm
   }
   return null
 }

@@ -161,6 +161,10 @@ function makeWorld() {
     goalPendingStopFor: goalWrites.goalPendingStopFor,
     goalSentinelActionFor: goalWrites.goalSentinelActionFor,
     goalSentinelBindingFor: goalWrites.goalSentinelBindingFor,
+    goalTypedArmsAfterArm: goalWrites.goalTypedArmsAfterArm,
+    goalTypedArmsAfterFrame: goalWrites.goalTypedArmsAfterFrame,
+    goalTypedArmsSettled: goalWrites.goalTypedArmsSettled,
+    goalTypedLineFor: goalWrites.goalTypedLineFor,
     goalWriteFor: goalWrites.goalWriteFor,
     buildGoalMissionCreateBody: goalWrites.buildGoalMissionCreateBody,
     buildMissionActivePath: missions.buildMissionActivePath,
@@ -437,6 +441,73 @@ test('one open mission: A is paused mid arm and the confirmation gives up first;
   assert.equal(w.state().goalTurnCap, 10)
   await w.check('not yet')
   assert.equal(writesOn(w, 11).length, 1)
+})
+
+// ── Each typed line is its own entry, answered once ──────────────────────────
+
+test('a line already answered withholds nothing after its mission closes: a person\'s own goal with the same words survives', async () => {
+  const w = makeWorld()
+  w.add(A())
+  await w.frame('mission_updated', 11)
+  await w.drain() // answered: the goal is A's
+  assert.equal(w.state().goalMissionId, 11)
+  await w.frame('mission_abandoned', 11) // the owner sets A aside: its goal is cleared and forgotten
+  await w.drain()
+  assert.deepEqual(w.world.typedLines, [A_LINE, '/goal clear'])
+  // A person types the same words in their own terminal, with no open mission: their goal, their own mission.
+  await w.foreignSet('Pricing page live on prod')
+  assert.deepEqual(w.world.typedLines, [A_LINE, '/goal clear'], 'no clear is typed over the person\'s goal')
+  assert.equal(w.world.runtimeGoal, 'Pricing page live on prod')
+  assert.deepEqual(w.world.creates, ['Pricing page live on prod'])
+})
+
+test('two lines with the same words, then the mission closes: neither reaches a create', async () => {
+  const w = makeWorld()
+  w.add(A())
+  await w.frame('mission_updated', 11) // line 1 queues behind a busy turn
+  await w.confirmationsGiveUp() // its record is released while it is still queued
+  await w.frame('mission_updated', 11) // A's next frame types line 2, the same words
+  assert.deepEqual(w.world.typedLines, [A_LINE, A_LINE])
+  await w.frame('mission_abandoned', 11) // the owner sets A aside before either lands
+  await w.drain()
+  assert.deepEqual(w.world.creates, [], 'the second line found no entry and created a mission')
+  assert.equal(w.world.runtimeGoal, null)
+  assert.equal(w.state().goalMissionId, null)
+  assert.deepEqual(writesOn(w, 11), [])
+})
+
+test('a closed line whose newer line lost its pending record does not clear that newer line', async () => {
+  const w = makeWorld()
+  w.add(A())
+  await w.frame('mission_created', 11) // A's line queues
+  w.world.missions.get(11)!.status = 'abandoned'
+  w.add(B())
+  await w.frame('mission_abandoned', 11)
+  await w.frame('mission_created', 12) // B's line is typed behind it
+  await w.confirmationsGiveUp() // B's 4 minute confirmation gives up while both lines are queued
+  assert.equal(w.state().goalPendingArm, null)
+  await w.drain()
+  assert.deepEqual(w.world.typedLines, [A_LINE, B_LINE], 'no clear lands after B\'s line')
+  assert.equal(w.world.runtimeGoal, 'Login lands on home')
+  assert.equal(w.state().goalMissionId, 12)
+  assert.deepEqual(w.world.creates, [])
+})
+
+test('one open mission: a pause AFTER the confirmation gave up is kept too', async () => {
+  const w = makeWorld()
+  w.add(A())
+  await w.frame('mission_updated', 11)
+  await w.confirmationsGiveUp() // no pending record any more
+  await w.frame('mission_paused', 11) // the owner pauses A; its line is still queued
+  await w.drain()
+  assert.equal(w.state().goalMissionId, null, 'the paused mission is not handed the goal')
+  assert.deepEqual(w.world.typedLines, [A_LINE, '/goal clear'])
+  assert.equal(w.world.runtimeGoal, null)
+  assert.deepEqual(writesOn(w, 11), [])
+  await w.frame('mission_resumed', 11)
+  await w.drain()
+  assert.equal(w.state().goalMissionId, 11, 'Resume arms it again')
+  assert.equal(w.world.runtimeGoal, 'Pricing page live on prod')
 })
 
 // ── F3: one open mission, the owner rewrites the Done when line ──────────────

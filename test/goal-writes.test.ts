@@ -54,6 +54,10 @@ import {
   goalPendingStopFor,
   goalSentinelActionFor,
   goalSentinelBindingFor,
+  goalTypedArmsAfterArm,
+  goalTypedArmsAfterFrame,
+  goalTypedArmsSettled,
+  goalTypedLineFor,
   goalWriteFor,
   type GoalArmRecord,
   type GoalPendingArm,
@@ -818,33 +822,81 @@ const typedArm = (over: Partial<GoalTypedArm> = {}): GoalTypedArm => ({
   missionId: 77, condition: CONDITION, turnCap: 10, keepWorking: true, turnsBefore: 0, ...over,
 })
 
-test('a line typed for a mission that closed, or that its owner paused mid arm, is WITHHELD from it (0.91.9)', () => {
+test('a line typed for a mission that closed, or that its owner stopped while it was in the air, is WITHHELD (0.91.9)', () => {
   const bind = (typed: GoalTypedArm[], armedRecord: { missionId: number; condition: string } | null = null) =>
     goalSentinelBindingFor({ condition: CONDITION, chatId: '4403', armed: armedRecord, typed, open: [] })
-  // Open and never stopped: the late sentinel binds to the mission it was typed for, as before.
-  assert.deepEqual(bind([typedArm()]), { kind: 'typed', arm: typedArm() })
-  // Closed since (its frame marked it), or stopped by a Set aside or the owner's Mark done mid arm: withheld, so
-  // it never reaches the server read and its create, which could replace the owner's live mission.
-  assert.deepEqual(bind([typedArm({ closed: true })]), { kind: 'withheld', missionId: 77, why: 'closed' })
-  assert.deepEqual(bind([typedArm({ stopped: 'cleared' })]), { kind: 'withheld', missionId: 77, why: 'closed' })
-  // Paused mid arm: withheld too, so the paused card is not handed the goal.
-  assert.deepEqual(bind([typedArm({ stopped: 'paused' })]), { kind: 'withheld', missionId: 77, why: 'paused' })
-  // Still the arm record's mission (the confirmation gave up after the pause): the pause wins over the record.
+  // In the air and never stopped: the late sentinel binds to the mission it was typed for, as before.
+  const open = typedArm()
+  assert.deepEqual(bind([open]), { kind: 'typed', arm: open, line: open })
+  // Closed since (its frame marked it), or stopped by a Set aside or the owner's Mark done: withheld, so it never
+  // reaches the server read and its create, which could replace the owner's live mission.
+  const closed = typedArm({ closed: true })
+  assert.deepEqual(bind([closed]), { kind: 'withheld', missionId: 77, why: 'closed', line: closed, newer: false })
+  const cleared = typedArm({ stopped: 'cleared' })
+  assert.deepEqual(bind([cleared]), { kind: 'withheld', missionId: 77, why: 'closed', line: cleared, newer: false })
+  // Paused: withheld too, so the paused card is not handed the goal, even while the arm record still names it.
+  const paused = typedArm({ stopped: 'paused' })
+  assert.deepEqual(bind([paused]), { kind: 'withheld', missionId: 77, why: 'paused', line: paused, newer: false })
   assert.deepEqual(
-    bind([typedArm({ stopped: 'paused' })], { missionId: 77, condition: CONDITION }),
-    { kind: 'withheld', missionId: 77, why: 'paused' },
+    bind([paused], { missionId: 77, condition: CONDITION }),
+    { kind: 'withheld', missionId: 77, why: 'paused', line: paused, newer: false },
   )
-  assert.deepEqual(bind([typedArm()], { missionId: 77, condition: CONDITION }), { kind: 'armed' })
-  // The NEWEST line with these words decides: a later arm of an open mission with the same words is not withheld.
+  // A later line still in the air, whatever its words, replaces this goal when it lands: `newer`, so no clear.
+  const later = typedArm({ missionId: 78, condition: 'the other goal' })
+  assert.equal((bind([closed, later]) as { newer: boolean }).newer, true)
+  assert.equal((bind([closed, { ...later, answered: true }]) as { newer: boolean }).newer, false)
+  // The arm record's own line in the air binds as `armed`, and answers that line.
+  assert.deepEqual(bind([open], { missionId: 77, condition: CONDITION }), { kind: 'armed', line: open })
+  // The OLDEST line in the air with these words is the one answered: the runtime answers lines in typing order.
+  const second = typedArm({ missionId: 78 })
+  assert.deepEqual(bind([closed, second]).kind, 'withheld')
+  assert.deepEqual(bind([{ ...closed, answered: true }, second]), { kind: 'typed', arm: second, line: second })
+  // An ANSWERED line withholds nothing: a replay of its words binds to its (open) mission, and answers no line.
+  const answered = typedArm({ answered: true })
+  assert.deepEqual(bind([answered]), { kind: 'typed', arm: answered, line: null })
+  assert.deepEqual(bind([answered], { missionId: 77, condition: CONDITION }), { kind: 'armed', line: null })
+  // With nothing typed, the arm record answers as before.
+  assert.deepEqual(bind([], { missionId: 77, condition: CONDITION }), { kind: 'armed', line: null })
+})
+
+test('typed lines: one entry per line, marked by frames while in the air, settled by their own sentinels (0.91.9)', () => {
+  const m = (status: string) => mission({ id: 77, status } as Partial<MissionSnapshot>)
+  // Two lines with the same words keep two entries; a new line replaces only an ANSWERED one of the same words.
+  const one = typedArm()
+  const two = typedArm()
+  assert.deepEqual(goalTypedArmsAfterArm([one], two, 8).length, 2)
+  assert.deepEqual(goalTypedArmsAfterArm([{ ...one, answered: true }], two, 8), [two])
+  // Over the cap, answered lines go first.
+  const many = Array.from({ length: 8 }, (_, i) => typedArm({ missionId: 100 + i, answered: i === 3 }))
+  const capped = goalTypedArmsAfterArm(many, two, 8)
+  assert.equal(capped.length, 8)
+  assert.ok(!capped.some((arm) => arm.missionId === 103), 'the answered line went, not the oldest in the air')
+  // A close marks the lines in the air and drops the answered ones; another mission's lines are untouched.
+  const other = typedArm({ missionId: 78 })
+  const afterClose = goalTypedArmsAfterFrame([{ ...one, answered: true }, two, other], {
+    frame: 'mission_abandoned', mission: m('abandoned'), selfAuthored: false,
+  })
+  assert.deepEqual(afterClose, [{ ...two, closed: true, stopped: 'cleared' }, other])
+  // The agent's own completion closes without a stop.
   assert.deepEqual(
-    bind([typedArm({ closed: true }), typedArm({ missionId: 78 })]),
-    { kind: 'typed', arm: typedArm({ missionId: 78 }) },
+    goalTypedArmsAfterFrame([two], { frame: 'mission_completed', mission: m('completed'), selfAuthored: true }),
+    [{ ...two, closed: true }],
   )
-  // Another mission's stop is not this arm record's: the record's own mission answers.
+  // A pause marks the lines in the air, pending record or not, and leaves an answered line alone.
   assert.deepEqual(
-    bind([typedArm({ missionId: 78, stopped: 'paused' })], { missionId: 77, condition: CONDITION }),
-    { kind: 'armed' },
+    goalTypedArmsAfterFrame([{ ...one, answered: true }, two], {
+      frame: 'mission_paused', mission: m('paused'), selfAuthored: false,
+    }),
+    [{ ...one, answered: true }, { ...two, stopped: 'paused' }],
   )
+  // An ordinary frame changes nothing.
+  assert.deepEqual(goalTypedArmsAfterFrame([two], { frame: 'mission_updated', mission: m('active'), selfAuthored: false }), [two])
+  // A sentinel marks the line it answered, or uses up one it stopped or withheld; the line goes by identity.
+  assert.deepEqual(goalTypedArmsSettled([one, two], two, 'answered'), [one, { ...two, answered: true }])
+  assert.deepEqual(goalTypedArmsSettled([one, two], one, 'used'), [two])
+  assert.deepEqual(goalTypedArmsSettled([one, two], null, 'used'), [one, two])
+  assert.equal(goalTypedLineFor([{ ...one, answered: true }, two], CONDITION), two)
+  assert.equal(goalTypedLineFor([{ ...one, answered: true }], CONDITION), null)
 })
 
 // ── A goal a person typed gets a mission of its own ──────────────────────────

@@ -58,6 +58,10 @@ import {
   goalOpenMissionOf,
   goalSentinelActionFor,
   goalSentinelBindingFor,
+  goalTypedArmsAfterArm,
+  goalTypedArmsAfterFrame,
+  goalTypedArmsSettled,
+  goalTypedLineFor,
   type GoalActiveRead,
   type GoalOpenMission,
   type GoalPendingArm,
@@ -138,10 +142,10 @@ class LaneModel {
     const open = goalOpenMissionOf(mission, CHAT)
     if (open === null) {
       this.openMissions.delete(mission.id)
-      this.typedArms = this.typedArms.map((arm) => (arm.missionId === mission.id ? { ...arm, closed: true } : arm))
     } else {
       this.openMissions.set(mission.id, open)
     }
+    this.typedArms = goalTypedArmsAfterFrame(this.typedArms, { frame, mission, selfAuthored })
     const command = goalCommandForMissionFrame({
       frame,
       mission,
@@ -174,10 +178,7 @@ class LaneModel {
     this.goalPendingArm = { missionId: arm.missionId, condition: arm.condition }
     this.goalArm = arm
     this.goalHeld = { missionId: arm.missionId, condition: arm.condition }
-    this.typedArms = [
-      ...this.typedArms.filter((t) => t.missionId !== arm.missionId || t.condition !== arm.condition),
-      arm,
-    ]
+    this.typedArms = goalTypedArmsAfterArm(this.typedArms, { ...arm }, 8)
     this.typedLines.push(`/goal ${arm.condition}`)
     this.sentinels.push(arm.condition)
   }
@@ -207,6 +208,7 @@ class LaneModel {
     const action = goalSentinelActionFor({ condition, pending })
     if (action.kind === 'stop') {
       this.goalMissionId = null
+      this.typedArms = goalTypedArmsSettled(this.typedArms, goalTypedLineFor(this.typedArms, condition), 'used')
       return
     }
     const binding = goalSentinelBindingFor({
@@ -216,12 +218,16 @@ class LaneModel {
       typed: this.typedArms,
       open: [...this.openMissions.values()],
     })
+    this.typedArms = goalTypedArmsSettled(
+      this.typedArms,
+      binding.kind === 'armed' || binding.kind === 'typed' || binding.kind === 'withheld' ? binding.line : null,
+      binding.kind === 'withheld' ? 'used' : 'answered',
+    )
     if (binding.kind === 'withheld') {
-      // A line typed for a mission that closed (or was paused mid arm): no mission, and a clear unless a newer
-      // line is on its way. test/goal-lane-server.test.ts runs the real wiring of this.
-      this.typedArms = this.typedArms.filter((t) => t.missionId !== binding.missionId || t.condition !== condition)
+      // A line typed for a mission that closed (or was stopped while in the air): no mission, and a clear unless
+      // a newer line is on its way. test/goal-lane-server.test.ts runs the real wiring of this.
       this.goalMissionId = null
-      if (pending !== null && pending.condition !== condition) {
+      if (binding.newer) {
         this.goalPendingArm = pending
       } else {
         this.typedLines.push('/goal clear')
@@ -454,12 +460,12 @@ test('the frame reader notes open missions and lets only an open mission hold th
   assert.match(body, /stillOpen: \(missionId\) => goalOpenMissions\.has\(missionId\)/)
   const note = fnBody('noteGoalOpenMission')
   assert.match(note, /goalOpenMissionOf\(event\.mission, event\.chatId\)/)
-  assert.match(
-    note,
-    /goalTypedArms = goalTypedArms\.map\(\(arm\) => \(arm\.missionId === event\.mission\.id \? \{ \.\.\.arm, closed: true \} : arm\)\)/,
-    'a closed mission KEEPS the arms typed for it, marked closed, so their late sentinels are withheld (0.91.9)',
+  assert.doesNotMatch(note, /goalTypedArms/, 'dropping a closed mission\'s lines sent a late one to a create')
+  // Every frame settles the typed lines through the pure rule, before the frame is judged (0.91.9).
+  const settled = body.indexOf(
+    'goalTypedArms = goalTypedArmsAfterFrame(goalTypedArms, { frame: event.frame, mission: event.mission, selfAuthored })',
   )
-  assert.doesNotMatch(note, /goalTypedArms = goalTypedArms\.filter/, 'dropping them sent a late sentinel to a create')
+  assert.ok(settled > noted && settled < decided, 'the lines in the air are marked before the frame is judged')
 })
 
 test('a line typed for a mission that then closed creates nothing, even after a newer arm took the record (0.91.9)', () => {
@@ -479,11 +485,11 @@ test('a line typed for a mission that then closed creates nothing, even after a 
 
 test('every arm this lane types is remembered BEFORE its keystrokes leave', () => {
   const body = fnBody('armNativeGoal')
-  const remembered = body.indexOf('goalTypedArms = [')
+  const remembered = body.indexOf('goalTypedArms = goalTypedArmsAfterArm(goalTypedArms, typedLine, GOAL_TYPED_ARMS_MAX)')
   const typed = body.indexOf("runGoalInjection(steps, 'set the goal')")
   assert.ok(remembered > 0 && typed > remembered)
-  // Per mission AND condition, so a line typed before the Done when line was rewritten still binds.
-  assert.match(body, /arm\.missionId !== command\.missionId \|\| arm\.condition !== command\.condition/)
+  // One entry per line (0.91.9); a line that was never typed takes its entry with it.
+  assert.match(body, /goalTypedArms = goalTypedArmsSettled\(goalTypedArms, typedLine, 'used'\)/)
 })
 
 test('a late sentinel for a line typed before the owner rewrote the Done when line binds to the same mission', () => {
