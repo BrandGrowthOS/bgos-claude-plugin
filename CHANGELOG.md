@@ -2,6 +2,17 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.10 (2026-12-02)
+
+**fix(private turn): on a stock install, the owner's tap on the agent's own buttons opens a private turn as the owner (board row a81977fc).** The Agent Update Stream is opt in (`BGOS_UPDATE_STREAM=true`, 0.34.0), and a stock install never sets it, so every button tap reaches such an agent on the poll. The tap rule of 4bf28148 opened a private turn only for a tap the stream announced, so the owner's own tap ran in a turn with no actor, and boards, schedules and the browser refused it as not shown to be the owner's ("I'm not sure this is from you").
+
+- **The poll carries the stream's proof, all of it** (`lib/private-turn.mjs` `ownerTapOpens`, `pollTapCarriesProof`). The poll reads the same backend stamp (`answeredByUserId`, through the same `readTapperUserId` on the same answer payload) and the same `answeredAt`, and both poll sites (the open card read and the history transition loop) already passed the receipt time and the posted check. So a poll tap opens a private turn on exactly the stream's terms: the backend stamped the owner, the button and its label are ones this daemon life posted on that card as posted, no words were typed with it, and it was received at most 90 s after `answeredAt` (60 s before it for the clocks). A chat with a fresh button card is polled every 2 s, so the owner's tap lands well inside the window; a tap found later (the five minute sweep, the open card watch's later reads) opens none, as a late stream tap does.
+- **Every other safety stays.** A tap the backend stamped for someone else or for nobody is still noted as someone else's words and opens none. The boot sweep still opens none. A second announce of the same tap, on the poll, the stream or after a restart, is a replay under its `tap:<message id>` fire. A tap is still never a reason to send.
+- **Why not turn the stream on by default.** That is one line, but it switches a whole transport on for every stock install at once: session token mints, the 60 s beacon and sweep authority, the daily demotion of the full sweep, reconnect chains, the wake card holds and the room agent settle waits, which were made opt in so that a daemon without the flag behaves exactly as before (0.34.0). Letting the poll carry the proof it already reads is one condition in one pure function.
+- **`BGOS_UPDATE_STREAM=false`, set on purpose, keeps the old behaviour whole**: no stream, and a poll tap that opens no private turn. `BGOS_UPDATE_STREAM=true` is unchanged, and a tap the poll finds first there opens the same single turn.
+
+Guards: `test/private-turn-poll-tap.test.ts` (new: a stock install's poll tap through the real `server.ts` poll sites and through the private turn host, the refusals, the replay across lanes and restarts, `BGOS_UPDATE_STREAM=false` and `=true`), `test/private-turn-owner-tap.test.ts` (the old rule's pins moved: the boot sweep and `=false` open none, the poll's own announce opens the turn and the stream's later one is a replay).
+
 ## 0.91.7 (2026-11-29)
 
 A connected agent can report a newly created skill to a server that requests saved skill notes (`skillSaveEvents: true`, served from 0.91.7). Only the bound session's own successful Write that creates the agent's SKILL.md with `origin: made` is reported, as `{id, name}`.

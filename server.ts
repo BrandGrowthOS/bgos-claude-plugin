@@ -13715,8 +13715,9 @@ async function pollChat(chatId: string): Promise<void> {
           `(answeredAt=${mm.answeredAt}); the stream lane did not deliver it first`,
       )
       void trackMessageOperation(() => channelNotify(() => ({
-          // 70f1898b: a tap by anyone but the owner is someone else's words in the turn it reaches. The poll opens no
-          // private turn, however fresh the tap (4bf28148: only the stream's, in its window).
+          // 70f1898b: a tap by anyone but the owner is someone else's words in the turn it reaches. The owner's own tap,
+          // as the backend stamped it, on a card as posted, in its window, opens a private turn here as on the stream
+          // (a81977fc: a stock install has no stream; BGOS_UPDATE_STREAM=false keeps the poll from opening one).
           content: privateTapCardNoting({ tracker: privateTurns, lane: 'poll', ownerUserId: USER_ID, chatId: String(chatId), messageId: mm.id, tapperUserId: readTapperUserId(payload), humanPrincipal: isHumanClick(mm), answeredAt: mm.answeredAt, receivedAt: Date.now(), callbackData: agentCallbackData, customText: customText, posted: postedButton, content: contentLines.join('\n') }),
           // `user_id` is the tapper the server stamped on the answer, or
           // absent. It was this daemon's own USER_ID, so every tap read as

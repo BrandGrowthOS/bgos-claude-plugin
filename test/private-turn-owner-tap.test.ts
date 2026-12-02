@@ -1,8 +1,9 @@
 /**
  * The owner's own button tap opens a private turn (HOAI board row 4bf28148, Data's decision of 2026-10-15): ONLY when
  * the backend stamped the tap as the owner's (answeredByUserId = the owner, readTapperUserId) and the tap arrives on
- * the STREAM lane within a short window of the tap (the backend's answeredAt). A late poll re-announce opens none, and
- * the fire ledger de-duplicates it (`tap:<message id>`): a second announce of the same tap is a replay.
+ * the STREAM lane within a short window of the tap (the backend's answeredAt), or on the poll, which carries the same
+ * proof (board row a81977fc: a stock install has no stream) unless BGOS_UPDATE_STREAM=false. A late poll re-announce
+ * opens none, and the fire ledger de-duplicates it (`tap:<message id>`): a second announce of the same tap is a replay.
  *
  * On main (0.71.1) no tap opens a private turn: every tap site (the boot sweep server.ts:9039, the poll :10597, the
  * stream :13457) appends noteTap's tag to a card with no delivery, so a turn the owner's tap runs in has no actor, and
@@ -92,12 +93,21 @@ test('a tap the stream announces outside the window, or with no answeredAt, open
   }
 })
 
-test('a fresh tap of the owner announced by the poll or the boot sweep opens none (a late poll re-announce opens none)', async (t) => {
-  for (const lane of ['poll', 'boot'] as const) {
-    const host = agentHost(t)
-    host.submit(host.laneTap({ lane, tapperUserId: OWNER }))
-    await assertGatedRefused(host, lane)
+test('a fresh tap of the owner announced by the boot sweep opens none, and by the poll only with BGOS_UPDATE_STREAM=false (a81977fc; a late poll re-announce opens none)', async (t) => {
+  const before = process.env.BGOS_UPDATE_STREAM
+  try {
+    for (const [lane, stream] of [['boot', undefined], ['boot', 'true'], ['poll', 'false']] as const) {
+      if (stream === undefined) delete process.env.BGOS_UPDATE_STREAM
+      else process.env.BGOS_UPDATE_STREAM = stream
+      const host = agentHost(t)
+      host.submit(host.laneTap({ lane, tapperUserId: OWNER }))
+      await assertGatedRefused(host, `${lane}, BGOS_UPDATE_STREAM=${stream}`)
+    }
+  } finally {
+    if (before === undefined) delete process.env.BGOS_UPDATE_STREAM
+    else process.env.BGOS_UPDATE_STREAM = before
   }
+  // A stock install's fresh poll tap opens one: test/private-turn-poll-tap.test.ts.
 })
 
 test('a tap the backend stamped as someone else\'s, or as nobody\'s, opens none on the stream, and is noted', async (t) => {
@@ -226,7 +236,8 @@ test('review (Low): a tap the poll announced, announced again by the stream in a
   const host = agentHost(t)
   const messageId = 880_901
   host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER, messageId }))
-  await assertGatedRefused(host, 'the poll\'s announce')
+  // a81977fc: the poll's own announce of a fresh tap opens the turn, once.
+  await assertTapTurn(host, 'the poll\'s announce')
   assert.equal(typeof readFiresOf(host)[`tap:${messageId}`], 'number', 'the owner\'s tap the poll announced is in the ledger')
   host.stop()
   host.restart()
@@ -259,7 +270,7 @@ test('review 3 (Medium, e7166041\'s rule): the owner\'s message, an outside emai
 
 // Notification provenance participates in whole-turn ordering.
 const tokenlessFirst: Record<string, (host: Host) => string> = {
-  'the owner\'s poll tap': (host) => host.laneTap({ lane: 'poll', tapperUserId: OWNER, text: 'Yes' }),
+  'the owner\'s poll tap past its window': (host) => host.laneTap({ lane: 'poll', tapperUserId: OWNER, text: 'Yes', answeredAt: ago(10 * 60_000) }),
   'the owner\'s boot sweep tap': (host) => host.laneTap({ lane: 'boot', tapperUserId: OWNER, text: 'Yes' }),
   'the owner\'s stream tap past its window': (host) => host.laneTap({ lane: 'stream', tapperUserId: OWNER, text: 'Yes', answeredAt: ago(10 * 60_000) }),
   'a reply reminder': (host) => host.replyOverdue(),
@@ -842,8 +853,9 @@ test('re-verify (Medium): privateTapCard notes an owner stamped tap as someone e
       answeredAt: new Date().toISOString(), receivedAt: Date.now(), callbackData: 'yes', posted: true, content: '[button_clicked] tap', ...input })
     return { content, noted, handled }
   }
-  const asPosted = run({})
-  assert.equal(asPosted.content, '[button_clicked] tap', 'control: the owner\'s tap as posted is the owner\'s')
+  assert.equal(run({}).content, 'DELIVERED', 'the owner\'s fresh poll tap as posted opens a private turn (a81977fc)')
+  const asPosted = run({ answeredAt: ago(600_000) })
+  assert.equal(asPosted.content, '[button_clicked] tap', 'control: the owner\'s late poll tap as posted is the owner\'s')
   assert.deepEqual(asPosted.handled, ['tap:812'])
   const stale = run({ lane: 'stream', answeredAt: ago(600_000) })
   assert.equal(stale.content, '[button_clicked] tap', 'control: the owner\'s late stream tap as posted is the owner\'s')
