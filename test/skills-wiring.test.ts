@@ -274,6 +274,27 @@ test('every channel card that reaches the session, run as server.ts has it, clos
   await send({ method: 'notifications/message', params: { level: 'info', data: 'log' } })
 })
 
+test('the owner\'s own tap card keeps its teach window when it is the first card after a restart and carries the restart line', async () => {
+  const teachWindows = createTeachWindows()
+  const teachCards = createCardDeliveries(teachWindows)
+  const turnChat = closingTeachWindows(createTurnChatTracker(), teachWindows, 'assistant')
+  // The owner restarted this agent: the next card, whoever it is for, carries the line (lib/restart-notice.mjs).
+  const restartLineSlot = createRestartLineSlot()
+  const LINE = '[hoai] You were restarted by the owner at 14:02 UTC; your conversation continued.'
+  restartLineSlot.set(LINE)
+  const rekeyed: Array<[unknown, unknown]> = []
+  const scope = { groupNotificationStep: () => null, privateTurns: { tagRawCard: (c: unknown) => c, rawCard: () => {}, rekeyCard: (before: unknown, after: unknown) => { rekeyed.push([before, after]) } }, teachCards, applyRestartLine, restartLineSlot, log: () => {} }
+  const { send, sent } = cardStep(scope)
+  const wrapper = tapWrapper({ noteTeachTap, teachTapOpens, TEACH_WRITE_FIRST, teachWindows, turnChat, teachCards, teachSessionIdle: () => true, ASSISTANT_ID: 'assistant', privateTapCard: () => TAP_CARD, log: () => {} })
+  await send({ method: 'notifications/claude/channel', params: { content: String(wrapper(ownApprove)), meta: { chat_id: 'chat' } } })
+  const out = (sent[0] as { params: { content: string } }).params.content
+  assert.equal(out, `${LINE}\n\n${TAP_CARD}`, 'the tap card went out with the restart line in front')
+  assert.deepEqual(rekeyed, [[TAP_CARD, out]], 'its private turn still finds it by its text')
+  // The prompt the CLI makes of the card that went out carries the line and the tap card: the window starts on it.
+  teachWindows.beginTurn(`<channel source="bgos">${out}</channel>`)
+  assert.ok(teachWindows.take('chat', 'assistant', Date.now() + 1), 'the restart line did not close the window the owner\'s tap opened')
+})
+
 test('a /goal typed into the pane closes every teach window: its words are not what the owner approved', () => {
   const goal = server.slice(server.indexOf('async function runGoalInjection('))
   assert.match(goal.slice(0, 600), /goalInjectionsInFlight\+\+\n\s*\/\/[^\n]*\n\s*teachWindows\.closeAll\(\)\n\s*try \{/)
