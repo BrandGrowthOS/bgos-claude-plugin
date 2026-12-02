@@ -2,6 +2,16 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.8 (2026-12-02)
+
+**The agent asks the owner once and waits once.** When a browser action needs the owner's permission and they have not answered yet, the agent sends one `hoai_browser_wait_gate` call and the bundled shim keeps that one call open until the owner answers. The desktop still answers "still waiting" (`gate_parked`) once per attach window; the shim now asks again by itself, under a fresh request id each time, instead of handing that answer back, so the agent is woken once, by the owner's answer, with the action's own result. `HOAI_GATE_WAIT_HOLD_MS` bounds the hold (default 35 minutes; `0` turns it off and hands every `gate_parked` back as before).
+
+A cancel of that one call withdraws the request, so a later Allow runs nothing. If the cancel lands just as the desktop's "still waiting" answer is on its way back, the shim sends one last re-attach and cancels it, so the desktop still has a waiter to withdraw. The held wait runs beside the request queue, so a ping or another call is never held behind the owner's answer, and it sends progress notifications when the client gave a progress token.
+
+`bin/hoai-browser-mcp.mjs` is re-vendored byte for byte from BGOS `fb28668bffbfb8264655df196c9e7c971963fb4e` (SHA-256 `59df48d7cbf3920c126f28d9943b955032a3699222481788074d7637c7bc7f78`), at parity.
+
+Guards: `test/hoai-browser-mcp.ask-once.test.ts` and `test/hoai-browser-mcp.ask-once.r2.test.ts` (ported from BGOS `shim.ask-once.test.js` and `shim.ask-once.r2.test.js`, run against a synthetic desktop in `test/helpers/fake-gate-desktop.ts`; all 9 cases fail on the previous copy), `test/hoai-browser-mcp.vendor.test.ts`, `scripts/check-browser-shim-source.mjs`.
+
 ## 0.91.7 (2026-11-29)
 
 A connected agent can report a newly created skill to a server that requests saved skill notes (`skillSaveEvents: true`, served from 0.91.7). Only the bound session's own successful Write that creates the agent's SKILL.md with `origin: made` is reported, as `{id, name}`.

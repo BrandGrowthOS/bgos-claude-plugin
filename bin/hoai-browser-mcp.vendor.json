@@ -1,11 +1,11 @@
 {
   "file": "bin/hoai-browser-mcp.mjs",
   "source": "BGOS: frontend/electron-app/agent-browser/shim/hoai-browser-mcp.mjs",
-  "sha256": "4969259ac573f66e16e18837e9d9d4558d543393b614c415245cc234b22c6013",
-  "sourceSha256": "4969259ac573f66e16e18837e9d9d4558d543393b614c415245cc234b22c6013",
-  "vendoredAt": "2026-11-27",
-  "sourceCommit": "41b567e66ee73a593629eec2226ab12ad56b9fc8",
-  "why": "Byte-identical copy of the BGOS blob at sourceCommit (BGOS PR #6039, fix/browser-busy-retry), at parity: the fill-only shim this plugin led with in 0.86.12 (taken back by BGOS d6b67ce9e) plus the busy browser handling. A managed browser that is still busy with an earlier command is retried with a bounded backoff under the same request id, on a call and while connecting (HOAI_BUSY_RETRY_MS, default 15 s, 0 turns it off), then answered as browser_runtime_busy, which says nothing ran and the call can be tried again; one shim sends one command at a time to one profile.",
+  "sha256": "59df48d7cbf3920c126f28d9943b955032a3699222481788074d7637c7bc7f78",
+  "sourceSha256": "59df48d7cbf3920c126f28d9943b955032a3699222481788074d7637c7bc7f78",
+  "vendoredAt": "2026-12-02",
+  "sourceCommit": "fb28668bffbfb8264655df196c9e7c971963fb4e",
+  "why": "Byte-identical copy of the BGOS blob at sourceCommit (BGOS PR #6639), at parity: the fill-only shim and the busy browser handling of the previous copy, plus ask once and wait. One hoai_browser_wait_gate call from the agent now stays open while the owner decides: when the desktop answers that the request is still waiting (gate_parked, once per attach window), the shim asks again under a fresh request id instead of handing that answer back, so the agent is woken once, by the owner's answer. The hold ends at HOAI_GATE_WAIT_HOLD_MS (default 35 minutes; 0 turns it off and hands every gate_parked back as before). A cancel of that one call cancels the re-attach in flight; if the desktop had already answered it, the shim sends one last re-attach and cancels it, so the request is withdrawn and a later Allow runs nothing. The held wait runs beside the request queue, so a ping or another call is never held behind it, and it sends progress notifications when the client gave a progress token. A busy managed browser is still retried for a bounded time (HOAI_BUSY_RETRY_MS) and then answered as browser_runtime_busy, which says nothing ran.",
   "howToUpdate": "docs/vendoring-the-hoai-browser-shim.md",
   "crossTreeCheck": "Offline CI: node scripts/check-browser-shim-source.mjs verifies the vendored bytes against sourceSha256 recorded with sourceCommit, without network or credentials. Trusted pushes and scheduled runs: node scripts/check-browser-shim-source.mjs --live fetches the pinned source when BGOS_SOURCE_READ_TOKEN is available, verifies both hashes and byte parity, then runs the vendor suite with HOAI_BROWSER_SHIM_SOURCE set. An unavailable token emits a skip notice; fetch failures or mismatches fail. Local checkout audit: HOAI_BROWSER_SHIM_SOURCE=<path to the pinned BGOS shim> node --import tsx --test --test-concurrency=4 test/hoai-browser-mcp.vendor.test.ts"
 }
