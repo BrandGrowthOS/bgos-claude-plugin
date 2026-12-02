@@ -231,8 +231,7 @@ function makeWorld() {
           id: world.nextId++, title: body.title, doneWhen: body.doneWhen ?? null, keepWorking: false,
         })
         world.creates.push(mission.title)
-        // A derived create replaces the sole open mission (mission.repository.ts) and opens beside several.
-        if (open.length === 1) {
+        if (open.length === 1 && body.alongside !== true) {
           open[0]!.status = 'abandoned'
           world.serverFrames.push(['mission_abandoned', open[0]!.id, false])
         }
@@ -258,6 +257,23 @@ function makeWorld() {
   const api = {
     world,
     lane,
+    async createMission(rawArgs: Record<string, unknown>) {
+      const start = source.indexOf("    case 'create_mission': {")
+      const end = source.indexOf("    case 'tick_mini_goal': {", start)
+      assert.ok(start >= 0 && end > start)
+      const handler = `async function create(rawArgs) { switch ('create_mission') { ${source.slice(start, end)} } }`
+      const js = ts.transpileModule(handler, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
+      const bindings = {
+        ...env,
+        privateCall: { headers: {} },
+        buildMissionCreateBody: missions.buildMissionCreateBody,
+        formatMissionSummary: missions.formatMissionSummary,
+        noteOwnMissionCreate: () => () => {},
+      }
+      const create = new Function(...Object.keys(bindings), `${js}\nreturn create`)(...Object.values(bindings))
+      const result = await create(rawArgs)
+      assert.ok(result && !result.isError, JSON.stringify(result))
+    },
     state: () => lane.state(),
     add(mission: Snapshot) {
       world.missions.set(mission.id, mission)
@@ -326,6 +342,19 @@ function makeWorld() {
 
 const writesOn = (w: ReturnType<typeof makeWorld>, id: number) =>
   w.world.writes.filter((write) => write.path.includes(`missions/${id}/`))
+
+for (const alongside of [false, true]) {
+  test(`a second create_mission ${alongside ? 'with alongside keeps' : 'without alongside sets aside'} the first card`, async () => {
+    const w = makeWorld()
+    const mini_goals = [{ name: 'Draft', done_when: 'Draft exists' }, { name: 'Publish', done_when: 'Page is live' }]
+    await w.createMission({ title: 'Newsletter', mini_goals })
+    await w.createMission({ title: 'Website', mini_goals, ...(alongside ? { alongside: true } : {}) })
+    assert.deepEqual([...w.world.missions.values()].map(({ title, status }) => [title, status]), [
+      ['Newsletter', alongside ? 'active' : 'abandoned'],
+      ['Website', 'active'],
+    ])
+  })
+}
 
 // ── The block runs, and the loop fix holds on the real wiring ────────────────
 

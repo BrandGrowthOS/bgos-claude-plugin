@@ -3775,9 +3775,8 @@ const mcp = new Server(
       '6. A mission belongs to ONE CHAT. Pass `chat_id` on `create_mission`,',
       '   the same chat you are answering in; omit it only when you truly',
       '   mean this agent\'s main chat. `tick_mini_goal` and',
-      '   `complete_mission` target that chat\'s open mission unless you pass',
-      '   `mission_id`. A mission started in one chat never sets aside the',
-      '   mission in another.',
+      '   `complete_mission` take a `mission_id`. Pass it when several',
+      '   missions are open in the chat. Other chats keep their missions.',
       '7. Mark EVERY goal you are working on right now with',
       '   `set_goal_working` (goal_ids, working: true), as many as you run at',
       '   once, and the card animates each one. Hooks refresh selected goals',
@@ -3794,9 +3793,9 @@ const mcp = new Server(
       '   `set_goal_waiting` (goal_id, on "owner" or "agent", who, why), and',
       '   clear it with clear: true once it no longer waits.',
       '',
-      'Rules: ONE open mission per CHAT, and creating a new one in a chat',
-      'sets aside that chat\'s previous open mission, so finish a mission',
-      'before starting the next one in the same chat. Do NOT create missions',
+      'When exactly one mission is open, a new create normally sets it aside.',
+      'Pass `alongside: true` to keep it open and start a separate card.',
+      'You can have up to 5 open missions in a chat. Do NOT create missions',
       'for single-step or conversational asks (a question, a one-file edit).',
       'Mini-goals are OUTCOMES, not keystrokes: "Landing page live", not',
       '"open the editor". Never claim progress in prose that you have not',
@@ -6360,9 +6359,9 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         '`done_when` line stating the observable check that proves it. Call ' +
         'this FIRST whenever a user request is multi-step (3+ distinct ' +
         'steps or work spanning tools and minutes), then work normally and ' +
-        'tick goals with `tick_mini_goal` as their checks come true. One ' +
-        'open mission per CHAT; creating a new one sets aside that chat\'s ' +
-        'previous open mission and leaves every other chat alone. NEVER call ' +
+        'tick goals with `tick_mini_goal` as their checks come true. When ' +
+        'exactly one mission is open in this chat, a new create normally ' +
+        'replaces it. Pass alongside: true to keep both cards open. NEVER call ' +
         'this to change a mission that is already running: use ' +
         'add_mission_goals or cancel_mission_goal, which keep the card and ' +
         'every tick on it. Maps to ' +
@@ -6415,9 +6414,13 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
             description:
               'The chat this mission belongs to: the chat_id (or ' +
               'session_handle) of the turn you are answering. Omit it only ' +
-              "when you truly mean this agent's main chat. Each chat has at " +
-              'most one open mission, so a mission started in one chat never ' +
-              'sets aside the mission in another.',
+              "when you truly mean this agent's main chat.",
+          },
+          alongside: {
+            type: 'boolean',
+            description:
+              'true opens this mission beside your other open missions in this chat instead of ' +
+              'replacing the one that is open. A chat holds up to 5 open missions. One more is refused.',
           },
         },
         required: ['title', 'mini_goals'],
@@ -6471,8 +6474,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         'Pass 2 to 20 binary goals (aim for 4 to 10), each { name, done_when } ' +
         'where done_when is the observable check that proves it. Refused on a ' +
         'mission that already has goals: tick those, or ADD to them with ' +
-        'add_mission_goals. Never use create_mission for either, it would ' +
-        'replace the mission. Targets your ' +
+        'add_mission_goals. To keep the same card, use these goal tools. Targets your ' +
         'active mission unless mission_id is passed. Maps to PUT ' +
         '/api/v1/integrations/assistants/:id/missions/:missionId/goals.',
       inputSchema: {
@@ -6528,8 +6530,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         'asks for a goal to be added to work already under way, and it is ' +
         'the only correct answer on a mission the app will not let them edit ' +
         'themselves (every /goal mission), where the card tells them to ask ' +
-        'you. NEVER call create_mission to add a goal: that sets the mission ' +
-        'aside and discards every tick on it. Send ONLY the new goals, 1 to ' +
+        'you. Send ONLY the new goals, 1 to ' +
         '20, each { name, done_when }; never restate the goals the mission ' +
         'already has. A mission holds 20 in all, so an add that would pass ' +
         'that is refused with both numbers. Refused on a mission with NO ' +
@@ -9082,6 +9083,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         title: rawArgs.title,
         mini_goals: rawArgs.mini_goals,
         chat_id: chat.chatId,
+        alongside: rawArgs.alongside,
       })
       if (!built.ok) {
         return {
