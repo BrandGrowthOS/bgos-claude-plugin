@@ -273,6 +273,18 @@ export function goalConditionFor(mission: MissionSnapshot): string | null {
   return cut(condition, GOAL_CONDITION_MAX)
 }
 
+/**
+ * The goal condition a mission this agent creates with `title` is armed with: goalConditionFor of a new mission,
+ * which has no Done when line yet, so its title. create_mission stamps it as written in the owner turn bound then
+ * (lib/private-turn.mjs noteOwnWrite); the backend trims a title as buildMissionCreateBody does, so the frame's
+ * goalConditionFor gives the same words. No agent tool writes a mission's title or Done when line after the create:
+ * those are the owner's edits in the app, and they change the condition away from the stamp.
+ */
+export function goalConditionOfCreate(title: unknown): string | null {
+  const condition = oneLine(title)
+  return condition === '' ? null : cut(condition, GOAL_CONDITION_MAX)
+}
+
 const capOf = (mission: MissionSnapshot): number | null => {
   const raw = mission.turnCap
   return typeof raw === 'number' && Number.isInteger(raw) && raw > 0 ? raw : null

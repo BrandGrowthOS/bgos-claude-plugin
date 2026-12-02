@@ -759,7 +759,7 @@ test('final review (Low): a share recipient\'s message run alone as a CLI turn, 
 
 test('server.ts: every private turn begin and end passes the forwarder line\'s own start (startedAt), never its receivedAt', () => {
   const server = readFileSync('server.ts', 'utf8')
-  assert.match(server, /privateTurns\.begin\(\{[^\n]*startedAt: line\?\.startedAt \}\)/, 'begin() gets the prompt line\'s startedAt')
+  assert.match(server, /privateTurns\.beginHook\(payload, line\?\.startedAt\)/, 'beginHook() gets the prompt line\'s startedAt')
   assert.match(server, /if \(event\.name === 'SessionEnd'\) privateTurns\.end\(\{ at: lineAt, startedAt: line\?\.startedAt \}\)/, 'the SessionEnd end() gets the line\'s startedAt')
   assert.match(server, /privateTurns\.end\(hookLineAt === null \? \{\} : \{ at: hookLineAt, startedAt: hookLineStartedAt \}\)/, 'the Stop end() gets the line\'s startedAt')
   assert.match(server, /hookLineStartedAt = line\?\.startedAt/, 'kept beside hookLineAt for the Stop')

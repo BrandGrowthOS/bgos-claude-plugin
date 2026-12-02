@@ -30,7 +30,7 @@ const ROOT = join(import.meta.dirname, '..')
  * example paths name /Users/you instead of our own home folders, so the literal moved here first; the
  * BGOS copy and its spec must take the same bytes.
  */
-const LANE_FIXTURE_FILE_SHA256 = '0e8475175c4ab0e91350a3bba9162e4cd931874a19814f72c142a277c192a3c2'
+const LANE_FIXTURE_FILE_SHA256 = 'a1b40c382ee8a1a084e50c1f1c61db3b439aef710e3022d63a7c1e306e038484'
 
 test('version 5, one above the owner list it extends, which is 4', () => {
   assert.equal(HARD_FLOOR_LANE_RULES_VERSION, 5)

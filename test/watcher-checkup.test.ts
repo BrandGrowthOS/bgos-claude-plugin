@@ -32,6 +32,7 @@ import { bundleFingerprint } from '../lib/watcher-bundle.mjs'
 import { CHANNEL_CORE_FILES } from '../lib/keepalive-plan.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
+import { seatToken } from './helpers/claude-auth-status.ts'
 
 const HOME = '/home/person'
 const USER = 'kc'
@@ -226,6 +227,8 @@ function rig(fs: MemoryFs, backend: ReturnType<typeof fakeBackend>, clock: Retur
     // The sweep and the windows pass are other packets; here they never act.
     keepAliveSweep: async () => ({ enabled: false, agents: [] }),
     windowsPass: async () => ({ memory: {}, report: { mode: 'none', reason: 'unsupported' } }),
+    // A fake `claude auth status --json`: the owner's account B is signed in now. The CLI never runs.
+    readClaudeAccount: () => ({ ok: true, token: ACCOUNT_B, readAt: clock.now() }),
     ...overrides,
   }
   delete (deps as any).alive
@@ -236,7 +239,7 @@ function rig(fs: MemoryFs, backend: ReturnType<typeof fakeBackend>, clock: Retur
 function daemonAnswersProbe(fs: MemoryFs, clock: ReturnType<typeof fakeClock>) {
   clock.onSleep((_ms, nowMs) => {
     if (fs.files.has(`${STATE_DIR}/probe-requested.json`)) {
-      fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: 'x', lastLiveAt: new Date(nowMs).toISOString() }))
+      fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: 'x', lastLiveAt: new Date(nowMs).toISOString(), bootedAt: new Date(nowMs).toISOString() }))
     }
   })
 }
@@ -468,6 +471,15 @@ const LIMIT_SCREEN = [
 ].join('\n')
 const SOCKET = agentServiceNamesFor('912', HOME, 'linux')!.current.tmuxSocket
 
+// Two seats of one Team organization, in the CLI's real key set (orgId and email).
+const ACCOUNT_A = seatToken('a')
+const ACCOUNT_B = seatToken('b')
+/** What the limit watch's first look at a limit writes: the account signed in at it, as a token. */
+function seenAtLimit(fs: MemoryFs, limitAtMs: number, token: string) {
+  const limitAccount = { limitAt: new Date(limitAtMs).toISOString(), token }
+  fs.writeFile(`${HOME}/.bgos-agent/watcher/limit-watch.json`, `${JSON.stringify({ schemaVersion: 1, agents: { 912: { limitAccount } } })}\n`)
+}
+
 /** ps for the live claude and daemon of agent 912, and a fake tmux on its socket whose pane is the limit screen until ONE Enter. */
 function limitExec(ps: string) {
   const tmux: string[][] = []
@@ -491,9 +503,9 @@ function limitExec(ps: string) {
 test('a usage limit with usage back (the login changed after it): the checkup presses ONE Enter on the limit screen, verified by a fresh turn', async () => {
   const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
   writeTranscript(fs, [assistantTurn(T0 - 40 * MIN), ownerMessage(T0 - 31 * MIN), limitEnvelope(T0 - 30 * MIN, T0 + 3 * 60 * MIN), ownerMessage(T0 - 15 * MIN)], T0 - 15 * MIN)
-  // The owner switched the Claude account 10 minutes ago: the credential file moved (its mtime only; never opened).
-  fs.writeFile(`${CONFIG}/.credentials.json`, 'NEVER-READ')
-  fs.touch(`${CONFIG}/.credentials.json`, T0 - 10 * MIN)
+  // The owner switched the Claude account 10 minutes ago: account A was signed in at the limit (the
+  // watcher's first look recorded it), account B is signed in now.
+  seenAtLimit(fs, T0 - 30 * MIN, ACCOUNT_A)
   const ps = [psLine(1, 0, '/sbin/init'), psLine(3000, 4242, `node ${ROOT}/bin/hoai-core.mjs`), psLine(5912, 3000, `claude --resume ${SID}`), psLine(4912, 5912, `node ${ROOT}/server.ts`)].join('\n')
   const fake = limitExec(ps)
   const backend = fakeBackend(checkupJob())
@@ -524,9 +536,9 @@ test('a usage limit with usage back (the login changed after it): the checkup pr
 
 test('a usage limit with usage back but a corrupt Enter record: the checkup reads and presses nothing for the hour, and keeps the bad copy', async () => {
   const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
-  writeTranscript(fs, [assistantTurn(T0 - 40 * MIN), ownerMessage(T0 - 31 * MIN), limitEnvelope(T0 - 30 * MIN, T0 + 3 * 60 * MIN), ownerMessage(T0 - 15 * MIN)], T0 - 15 * MIN)
-  fs.writeFile(`${CONFIG}/.credentials.json`, 'NEVER-READ')
-  fs.touch(`${CONFIG}/.credentials.json`, T0 - 10 * MIN)
+  // Usage back on the reset time (5 minutes ago): a torn watch record also loses the account seen at the
+  // limit, so the reset is the proof this hold is tested on.
+  writeTranscript(fs, [assistantTurn(T0 - 40 * MIN), ownerMessage(T0 - 31 * MIN), limitEnvelope(T0 - 30 * MIN, T0 - 5 * MIN), ownerMessage(T0 - 15 * MIN)], T0 - 15 * MIN)
   // A torn write: the record may have held an Enter a minute ago, so it counts as one just now.
   const watchFile = `${HOME}/.bgos-agent/watcher/limit-watch.json`
   const torn = '{"schemaVersion":1,"agents":{"912":{"lastEnterAt":"'
@@ -550,9 +562,10 @@ test('a usage limit with usage back but a corrupt Enter record: the checkup read
 test('a usage limit still in force: the checkup reports it and never reads or presses the screen', async () => {
   const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
   writeTranscript(fs, [assistantTurn(T0 - 40 * MIN), limitEnvelope(T0 - 30 * MIN, T0 + 3 * 60 * MIN)], T0 - 30 * MIN)
-  // The login did not change since the limit.
+  // The account did not change since the limit: the first look records B, and B is signed in now. A
+  // credential file touched since (a token refresh) proves nothing.
   fs.writeFile(`${CONFIG}/.credentials.json`, 'NEVER-READ')
-  fs.touch(`${CONFIG}/.credentials.json`, T0 - 5 * 60 * MIN)
+  fs.touch(`${CONFIG}/.credentials.json`, T0 - 5 * MIN)
   const ps = [psLine(1, 0, '/sbin/init'), psLine(3000, 4242, `node ${ROOT}/bin/hoai-core.mjs`), psLine(5912, 3000, `claude --resume ${SID}`), psLine(4912, 5912, `node ${ROOT}/server.ts`)].join('\n')
   const fake = limitExec(ps)
   const backend = fakeBackend(checkupJob())
@@ -691,6 +704,47 @@ test('a dead session with a supervisor is started and verified; a named launch f
   assert.match(t2.findings[0].fix, /exited-during-startup/)
   assert.deepEqual(t2.actions.map((a: any) => [a.cause, a.did, a.outcome]), [['dead_session', 'report', 'not_fixed']])
   assert.deepEqual(run2.spawns, [])
+})
+
+test('an agent nobody keeps running, deaf for 20 minutes, and the watcher down 5 minutes then back: its first heartbeat still names the finding, so no check up comes and nothing is restarted', async () => {
+  const fs = agentFs()
+  writeTranscript(fs, [assistantTurn(T0 - 50 * MIN)], T0 - 50 * MIN)
+  // What the watcher saved before it stopped: 912 deaf for 20 minutes and not kept running,
+  // last looked at 5 minutes ago, when the watcher went down.
+  const since = new Date(T0 - 20 * MIN).toISOString()
+  const seen = new Date(T0 - 5 * MIN).toISOString()
+  fs.writeFile(
+    `${HOME}/.bgos-agent/watcher/keepalive-state.json`,
+    JSON.stringify({
+      schemaVersion: 1,
+      enabled: false,
+      agents: {},
+      watched: { '912': { state: 'failed', reason: 'no-channel-heartbeat: no live channel (not_cleared)', since, deafSince: since, deafSeenAt: seen } },
+    }),
+  )
+  const ps = [psLine(1, 0, '/sbin/init'), psLine(3000, 4242, `node ${ROOT}/bin/hoai-core.mjs`), psLine(5912, 3000, `claude --resume ${SID}`)].join('\n')
+  // The server as its rule reads (the app's Helper table, round 2): an agent offline for more than
+  // 15 minutes gets an automatic check up, unless the heartbeat names it as a deaf agent nobody
+  // keeps running. The desktop's check up reaches this watcher on its next poll.
+  const backend = fakeBackend(checkupJob())
+  let firstBeatNamesIt: boolean | null = null
+  const fetch = async (url: string, init: any) => {
+    const path = new URL(url).pathname
+    if (path.endsWith('/integrations/heartbeat') && firstBeatNamesIt === null) {
+      const watched = JSON.parse(init.body)?.env?.watcherHealth?.keepAlive?.watched ?? []
+      firstBeatNamesIt = watched.some((w: any) => w.id === '912' && w.state === 'failed' && String(w.reason).includes('no-channel-heartbeat'))
+    }
+    if (path.endsWith('/machine-rpc/pending') && firstBeatNamesIt === true) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ frames: [] }) }
+    }
+    return backend.fetch(url, init)
+  }
+  const run = rig(fs, backend, fakeClock(), ps, { alive: [3000, 5912], fetch })
+  await runWatcher(run.deps as any)
+  assert.deepEqual(backend.progress('chk-1'), [], 'no check up ran')
+  assert.deepEqual(run.kills, [], 'nothing was ended')
+  assert.deepEqual(run.spawns, [], 'nothing was started')
+  assert.equal(firstBeatNamesIt, true, 'the first heartbeat after the restart names the deaf agent nobody keeps running')
 })
 
 test('the pass deadline bounds the verify: a deaf agent is not_fixed inside 75 s, never a 120 s wait', async () => {
@@ -960,7 +1014,7 @@ test('finding 1: a wedged claude that does not end for the launcher is ended (SI
   // The relaunched session answers the probe once the old claude is gone.
   clock.onSleep((_ms, nowMs) => {
     if (!live.has(5912) && fs.files.has(`${STATE_DIR}/probe-requested.json`)) {
-      fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: 'x', lastLiveAt: new Date(nowMs).toISOString() }))
+      fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: 'x', lastLiveAt: new Date(nowMs).toISOString(), bootedAt: new Date(nowMs).toISOString() }))
     }
   })
   const run = rig(fs, backend, clock, PS_912, {
@@ -1218,7 +1272,7 @@ test('item 5: a frozen claude is woken and ended, and when the launcher does not
   // Only a session started by the second step answers the probe.
   clock.onSleep((_ms, nowMs) => {
     if (run.spawns.length > 0 && fs.files.has(`${STATE_DIR}/probe-requested.json`)) {
-      fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: 'x', lastLiveAt: new Date(nowMs).toISOString() }))
+      fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: 'x', lastLiveAt: new Date(nowMs).toISOString(), bootedAt: new Date(nowMs).toISOString() }))
     }
   })
   await runWatcher(run.deps as any)
