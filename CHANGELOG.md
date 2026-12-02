@@ -2,6 +2,14 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.7 (2026-11-29)
+
+A connected agent can report a newly created skill to a server that requests saved skill notes (`skillSaveEvents: true`, served from 0.91.7). Only the bound session's own successful Write that creates the agent's SKILL.md with `origin: made` is reported, as `{id, name}`.
+
+A shortened hook line (a payload over 256 KB) keeps a new SKILL.md's whole path and the first 8192 characters of its body, the head the front matter is read from, so a large skill with a real header or a long agent folder is still reported.
+
+Guards: `test/skill-save.test.ts`, `test/hoai-hook.test.ts`.
+
 ## 0.90.43 (2026-12-01)
 
 **Two open missions in one chat no longer make the goal loop open copies of them.** With two missions open in a chat (the second made with `alongside: true`) and Keep working on for both, each mission's frames armed its own `/goal`, typing over the other's, and the set sentinel of every line that had been typed over matched nothing the lane held. The lane then asked the server for the chat's open mission, got the 409 that several open missions answer, and created a mission with the same title and no goals beside them, again and again until the server's limit of 5 open missions per chat refused more. Setting the copies aside freed slots, and the loop filled them again.
