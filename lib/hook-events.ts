@@ -252,6 +252,10 @@ export interface TurnState {
   startedAt: number
   lastActivityAt: number
   lastCompactMarkerAt: number | null
+  /** The background jobs the last turn end announced, as one key. The same
+   *  jobs still running at the next turn end are not news: on 2026-12-02 one
+   *  watcher alive for two hours posted its bubble 69 times, one per turn. */
+  lastContinuesKey: string | null
 }
 
 /** How many cards a turn state holds for working children at once.
@@ -274,6 +278,7 @@ export function emptyTurn(): TurnState {
     startedAt: 0,
     lastActivityAt: 0,
     lastCompactMarkerAt: null,
+    lastContinuesKey: null,
   }
 }
 
@@ -908,6 +913,7 @@ const cloneTurn = (state: TurnState): TurnState => ({
   startedAt: state.startedAt,
   lastActivityAt: state.lastActivityAt,
   lastCompactMarkerAt: state.lastCompactMarkerAt,
+  lastContinuesKey: state.lastContinuesKey,
 })
 
 const rowsOf = (state: TurnState): ToolRow[] =>
@@ -1301,6 +1307,22 @@ function markCompacted(next: TurnState, raw: Record<string, unknown>, now: numbe
   return [compactMarker(reason, before, after)]
 }
 
+const backgroundKey = (raw: Record<string, unknown>): string | null => {
+  const list = Array.isArray(raw.background_tasks) ? raw.background_tasks : []
+  if (list.length === 0) return null
+  const ids = list.map((t) => {
+    if (typeof t === 'string') return t
+    if (isRecord(t)) {
+      for (const key of ['id', 'task_id', 'description', 'command']) {
+        const v = t[key]
+        if (typeof v === 'string' && v !== '') return v
+      }
+    }
+    return JSON.stringify(t)
+  })
+  return JSON.stringify(ids.sort())
+}
+
 const backgroundWhat = (raw: Record<string, unknown>): string => {
   const list = Array.isArray(raw.background_tasks) ? raw.background_tasks : []
   const first = list[0]
@@ -1482,8 +1504,12 @@ export function applyHookEventToTurn(
         effects.push(keepCard ? cardEffect(next, false) : cardEffect(next, true, now))
       }
       if (next.tasks.size > 0) effects.push({ kind: 'steps', turnId: next.turnId, steps: [] })
-      const marker = turnContinuesMarker(raw)
-      if (marker) effects.push(marker)
+      const continuesKey = backgroundKey(raw)
+      if (continuesKey !== next.lastContinuesKey) {
+        const marker = turnContinuesMarker(raw)
+        if (marker) effects.push(marker)
+      }
+      next.lastContinuesKey = continuesKey
       // Before turn_end, which every reader of this file may assume is last.
       effects.push({ kind: 'goal_poll' })
       if (keepCard) {

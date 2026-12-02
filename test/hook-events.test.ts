@@ -579,6 +579,22 @@ test('a Stop with background tasks posts the turn_continues marker exactly once'
   assert.equal(out.effects[out.effects.length - 1]!.kind, 'turn_end')
 })
 
+test('the same background jobs at the next turn end post no second marker; a new job does', () => {
+  // 2026-12-02 chat 1048: one watcher alive for two hours posted its bubble 69 times, one per turn end.
+  const stop = (tasks: unknown[]) => base('Stop', { background_tasks: tasks, session_crons: [] })
+  const watch = { id: 'bg1', description: 'watch lanes' }
+  const first = feed(emptyTurn(), stop([watch]))
+  assert.equal(markersOf(first.effects).length, 1)
+  const again = feed(first.next, stop([watch]))
+  assert.equal(markersOf(again.effects).length, 0, 'the same job still running is not news')
+  const added = feed(again.next, stop([watch, { id: 'bg2', description: 'timer' }]))
+  assert.equal(markersOf(added.effects).length, 1, 'a new job is news')
+  const cleared = feed(added.next, stop([]))
+  assert.equal(markersOf(cleared.effects).length, 0)
+  const back = feed(cleared.next, stop([watch]))
+  assert.equal(markersOf(back.effects).length, 1, 'after the jobs ended, a job is news again')
+})
+
 test('an empty background_tasks list posts no marker', () => {
   const out = feed(emptyTurn(), base('Stop', { background_tasks: [], session_crons: [] }))
   assert.equal(markersOf(out.effects).length, 0)
