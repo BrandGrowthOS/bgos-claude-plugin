@@ -2,6 +2,17 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.9 (2026-12-02)
+
+**boards_insert and boards_update answer in one short line by default.** A board write used to answer the whole row with its history, about 5 KB, so a 28 row sweep cost about 140 KB of the agent's context and agents skipped updates. Both tools now take `response_format`, and its default for these two writes is `"minimal"`: `{"ok":true,"id":"<row id>","changed":["<field key>",...],"updatedAt":"<time>"}`, about 150 characters. `changed` names the field keys this write changed (an insert names every cell it wrote; an update that changed nothing answers `[]`).
+
+- **Why the default and not an opt in:** an opt in helps only an agent that reads the argument and remembers it on every call; the default helps every sweep. The whole row is one `boards_get_row` away.
+- **`"json"` and `"markdown"` are exactly as before:** no format is sent and the whole row comes back in the same bytes.
+- **The server answers minimal itself** when it knows `?format=minimal` (sent only for minimal), with `changed` taken from its own diff. A server that does not know it answers the whole row, and the plugin cuts it down: an insert's cell keys, or an update's keys at the newest provenance instant (which cannot tell a write that changed nothing; the newer server can), and no `changed` at all when the row carries no provenance.
+- The read tools keep `markdown` and `json` only, and refuse `minimal`.
+
+Guards: `test/boards-tools.test.ts` (each format on both tools, the paths sent, the older server answer, the 204 answer, a 28 row sweep under 6 KB against over 120 KB, a denial passed through, reads refusing minimal).
+
 ## 0.91.7 (2026-11-29)
 
 A connected agent can report a newly created skill to a server that requests saved skill notes (`skillSaveEvents: true`, served from 0.91.7). Only the bound session's own successful Write that creates the agent's SKILL.md with `origin: made` is reported, as `{id, name}`.

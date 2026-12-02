@@ -31,6 +31,7 @@ import {
   createBoardsTransports,
   renderBoardsResponse,
   extractBackendErrorBody,
+  minimalWriteAnswer,
   type BoardsToolDeps,
 } from '../lib/boards-tools.ts'
 
@@ -556,7 +557,7 @@ test('boards_insert posts cells to the rows collection', async () => {
   )
   assert.deepEqual(f.calls[0], {
     method: 'POST',
-    path: `${BASE}/decisions/rows`,
+    path: `${BASE}/decisions/rows?format=minimal`,
     body: { cells: { Decision: 'Restart the fee test', Urgency: 'High' } },
   })
 })
@@ -570,7 +571,7 @@ test('boards_update patches the single row', async () => {
   )
   assert.deepEqual(f.calls[0], {
     method: 'PATCH',
-    path: `${BASE}/decisions/rows/3f9a2b7c`,
+    path: `${BASE}/decisions/rows/3f9a2b7c?format=minimal`,
     body: { cells: { Status: 'Answered' } },
   })
 })
@@ -753,6 +754,223 @@ test('response_format only accepts markdown or json', async () => {
   )
   assert.equal(r.isError, true)
   assert.equal(f.calls.length, 0)
+})
+
+// ── Write answers: response_format on boards_insert and boards_update ────────
+
+/** A row as an older server answers a write: the whole thing, about 5 KB. */
+const ROW_ID = '019fc651-1111-7000-8000-0000deadbeef'
+const FULL_ROW = {
+  id: ROW_ID,
+  cells: { title: 'Ship it', status: 'Done', notes: 'n'.repeat(4000) },
+  createdAt: '2026-12-01T09:00:00.000Z',
+  updatedAt: '2026-12-01T10:00:00.250Z',
+  provenance: {
+    title: {
+      actorName: 'Vera',
+      actorKind: 'agent',
+      via: 'mcp',
+      action: 'create_row',
+      at: '2026-12-01T09:00:00.000Z',
+    },
+    status: {
+      actorName: 'Vera',
+      actorKind: 'agent',
+      via: 'mcp',
+      action: 'update_cell',
+      before: 'Open',
+      at: '2026-12-01T10:00:00.240Z',
+    },
+    notes: {
+      actorName: 'Vera',
+      actorKind: 'agent',
+      via: 'mcp',
+      action: 'update_cell',
+      before: '',
+      at: '2026-12-01T10:00:00.240Z',
+    },
+  },
+  lastMcpTouch: '2026-12-01T10:00:00.240Z',
+}
+
+/** What a server that knows ?format=minimal answers. */
+const SERVER_MINIMAL = {
+  ok: true,
+  id: ROW_ID,
+  changed: ['status'],
+  updatedAt: '2026-12-01T10:00:00.250Z',
+}
+
+const UPDATE_ARGS = {
+  board: 'decisions',
+  row_key: '3f9a2b7c',
+  cells: { Status: 'Done' },
+}
+const INSERT_ARGS = { board: 'decisions', cells: { Title: 'Ship it' } }
+
+test('the write tools take minimal, markdown or json; the reads still take markdown or json', () => {
+  const formatsOf = (name: string) =>
+    (
+      (decl(name).inputSchema as unknown as {
+        properties: Record<string, { enum?: string[] }>
+      }).properties.response_format ?? {}
+    ).enum
+  assert.deepEqual(formatsOf('boards_insert'), ['minimal', 'markdown', 'json'])
+  assert.deepEqual(formatsOf('boards_update'), ['minimal', 'markdown', 'json'])
+  for (const read of ['boards_query', 'boards_get_row', 'boards_download', 'boards_search', 'boards_changes']) {
+    assert.deepEqual(formatsOf(read), ['markdown', 'json'], read)
+  }
+  const desc = (decl('boards_update').inputSchema as unknown as {
+    properties: Record<string, { description: string }>
+  }).properties.response_format!.description
+  assert.match(desc, /"minimal" \(default\)/)
+})
+
+test('minimal is the default for boards_update: asks the server for it and passes its four keys on', async () => {
+  const f = fakeDeps({ patch: async () => ({ ...SERVER_MINIMAL, extra: 'x'.repeat(500) }) })
+  const r = await handleBoardsTool('boards_update', UPDATE_ARGS, f.deps)
+  assert.notEqual(r.isError, true, textOf(r))
+  assert.equal(f.calls[0]!.path, `${BASE}/decisions/rows/3f9a2b7c?format=minimal`)
+  assert.equal(textOf(r), JSON.stringify(SERVER_MINIMAL))
+  assert.deepEqual(JSON.parse(textOf(r)), SERVER_MINIMAL)
+})
+
+test('response_format minimal named explicitly is the same answer as the default', async () => {
+  const f = fakeDeps({ patch: async () => SERVER_MINIMAL })
+  const r = await handleBoardsTool(
+    'boards_update',
+    { ...UPDATE_ARGS, response_format: 'minimal' },
+    f.deps,
+  )
+  assert.equal(f.calls[0]!.path, `${BASE}/decisions/rows/3f9a2b7c?format=minimal`)
+  assert.equal(textOf(r), JSON.stringify(SERVER_MINIMAL))
+})
+
+test('minimal boards_insert: the new row id and the cells written, table kept in the path', async () => {
+  const answer = { ok: true, id: ROW_ID, changed: ['title'], updatedAt: '2026-12-01T09:00:00.000Z' }
+  const f = fakeDeps({ post: async () => answer })
+  const r = await handleBoardsTool('boards_insert', { ...INSERT_ARGS, table: 'Assets' }, f.deps)
+  assert.equal(f.calls[0]!.path, `${BASE}/decisions/rows?table=Assets&format=minimal`)
+  assert.deepEqual(JSON.parse(textOf(r)), answer)
+})
+
+test('markdown on boards_update is exactly as before: no format sent, the whole row back', async () => {
+  const f = fakeDeps({ patch: async () => FULL_ROW })
+  const r = await handleBoardsTool(
+    'boards_update',
+    { ...UPDATE_ARGS, response_format: 'markdown' },
+    f.deps,
+  )
+  assert.equal(f.calls[0]!.path, `${BASE}/decisions/rows/3f9a2b7c`)
+  assert.equal(textOf(r), JSON.stringify(FULL_ROW, null, 2))
+  assert.equal(textOf(r), renderBoardsResponse(FULL_ROW, 'markdown'))
+})
+
+test('json on boards_update is exactly as before: no format sent, the whole row back', async () => {
+  const f = fakeDeps({ patch: async () => FULL_ROW })
+  const r = await handleBoardsTool(
+    'boards_update',
+    { ...UPDATE_ARGS, response_format: 'json' },
+    f.deps,
+  )
+  assert.equal(f.calls[0]!.path, `${BASE}/decisions/rows/3f9a2b7c`)
+  assert.equal(textOf(r), JSON.stringify(FULL_ROW, null, 2))
+})
+
+test('markdown and json on boards_insert are exactly as before, table included', async () => {
+  for (const format of ['markdown', 'json'] as const) {
+    const f = fakeDeps({ post: async () => FULL_ROW })
+    const r = await handleBoardsTool(
+      'boards_insert',
+      { ...INSERT_ARGS, table: 'Assets', response_format: format },
+      f.deps,
+    )
+    assert.equal(f.calls[0]!.path, `${BASE}/decisions/rows?table=Assets`, format)
+    assert.equal(textOf(r), JSON.stringify(FULL_ROW, null, 2), format)
+  }
+})
+
+test('an older server answers the whole row: minimal cuts it down, the update naming the newest provenance instant', async () => {
+  const f = fakeDeps({ patch: async () => FULL_ROW })
+  const r = await handleBoardsTool('boards_update', UPDATE_ARGS, f.deps)
+  assert.deepEqual(JSON.parse(textOf(r)), {
+    ok: true,
+    id: ROW_ID,
+    changed: ['status', 'notes'],
+    updatedAt: FULL_ROW.updatedAt,
+  })
+})
+
+test('an older server answers the whole row: a minimal insert names the new row\'s cells', async () => {
+  const f = fakeDeps({ post: async () => FULL_ROW })
+  const r = await handleBoardsTool('boards_insert', INSERT_ARGS, f.deps)
+  assert.deepEqual(JSON.parse(textOf(r)), {
+    ok: true,
+    id: ROW_ID,
+    changed: ['title', 'status', 'notes'],
+    updatedAt: FULL_ROW.updatedAt,
+  })
+})
+
+test('a row with no provenance leaves changed out rather than guess it', () => {
+  const { provenance: _p, ...bare } = FULL_ROW
+  assert.deepEqual(minimalWriteAnswer(bare, 'update'), {
+    ok: true,
+    id: ROW_ID,
+    updatedAt: FULL_ROW.updatedAt,
+  })
+})
+
+test('a server minimal answer that changed nothing stays an empty list', () => {
+  assert.deepEqual(
+    minimalWriteAnswer({ ok: true, id: ROW_ID, changed: [], updatedAt: 'u' }, 'update'),
+    { ok: true, id: ROW_ID, changed: [], updatedAt: 'u' },
+  )
+})
+
+test('a 28 row sweep costs under 6 KB of answers in minimal, against over 120 KB in full', async () => {
+  let minimal = 0
+  let full = 0
+  for (let i = 0; i < 28; i++) {
+    const f = fakeDeps({
+      patch: async (path) => (path.endsWith('?format=minimal') ? SERVER_MINIMAL : FULL_ROW),
+    })
+    minimal += textOf(await handleBoardsTool('boards_update', UPDATE_ARGS, f.deps)).length
+    full += textOf(
+      await handleBoardsTool('boards_update', { ...UPDATE_ARGS, response_format: 'json' }, f.deps),
+    ).length
+  }
+  assert.ok(minimal < 6 * 1024, `minimal sweep ${minimal}`)
+  assert.ok(full > 120 * 1024, `full sweep ${full}`)
+})
+
+test('minimal is refused on a read, and an unknown write format is refused before the backend', async () => {
+  const read = fakeDeps()
+  const r = await handleBoardsTool(
+    'boards_get_row',
+    { board: 'decisions', row_key: '3f9a2b7c', response_format: 'minimal' },
+    read.deps,
+  )
+  assert.equal(r.isError, true)
+  assert.equal(read.calls.length, 0)
+
+  const write = fakeDeps()
+  const w = await handleBoardsTool('boards_update', { ...UPDATE_ARGS, response_format: 'yaml' }, write.deps)
+  assert.equal(w.isError, true)
+  assert.match(textOf(w), /minimal/)
+  assert.equal(write.calls.length, 0)
+})
+
+test('a denial on a minimal write still reaches the model byte for byte', async () => {
+  const body = '{ "error": "not_found", "message": "No such row." }'
+  const f = fakeDeps({
+    patch: async () => {
+      throw new Error(`PATCH 404: ${body}`)
+    },
+  })
+  const r = await handleBoardsTool('boards_update', UPDATE_ARGS, f.deps)
+  assert.equal(r.isError, true)
+  assert.equal(textOf(r), body)
 })
 
 // ── Backend error passthrough (the leak-proof contract) ──────────────────────
@@ -946,13 +1164,33 @@ test('a non-JSON success body is tolerated instead of crashing the tool', async 
 
 test('an empty success body renders as a plain success line', async () => {
   const t = transports(() => ({ status: 204, body: '' }))
+  const deps = {
+    assistantId: '42',
+    bgosGet: t.bgosGet,
+    bgosPost: t.bgosPost,
+    bgosPatch: t.bgosPatch,
+  }
   const r = await handleBoardsTool(
     'boards_update',
-    { board: 'decisions', row_key: '3f9a2b7c', cells: { Status: 'Answered' } },
-    { assistantId: '42', bgosGet: t.bgosGet, bgosPost: t.bgosPost, bgosPatch: t.bgosPatch },
+    {
+      board: 'decisions',
+      row_key: '3f9a2b7c',
+      cells: { Status: 'Answered' },
+      response_format: 'markdown',
+    },
+    deps,
   )
   assert.notEqual(r.isError, true, textOf(r))
   assert.equal(textOf(r), 'Done.')
+
+  // The default (minimal) says the same in its own shape.
+  const m = await handleBoardsTool(
+    'boards_update',
+    { board: 'decisions', row_key: '3f9a2b7c', cells: { Status: 'Answered' } },
+    deps,
+  )
+  assert.notEqual(m.isError, true, textOf(m))
+  assert.equal(textOf(m), '{"ok":true}')
 })
 
 test('renderBoardsResponse turns an empty body into a success line, not "{}"', () => {
@@ -1285,7 +1523,7 @@ test('boards_insert threads the optional table arg into the query string', async
   )
   assert.deepEqual(f.calls[0], {
     method: 'POST',
-    path: `${BASE}/decisions/rows?table=Assets`,
+    path: `${BASE}/decisions/rows?table=Assets&format=minimal`,
     body: { cells: { Item: 'Logo' } },
   })
 })
@@ -1294,7 +1532,7 @@ test('boards_insert without a table keeps the plain rows path', async () => {
   const f = fakeDeps()
   await handleBoardsTool(
     'boards_insert',
-    { board: 'decisions', cells: { Item: 'Logo' } },
+    { board: 'decisions', cells: { Item: 'Logo' }, response_format: 'json' },
     f.deps,
   )
   assert.equal(f.calls[0]!.path, `${BASE}/decisions/rows`)
