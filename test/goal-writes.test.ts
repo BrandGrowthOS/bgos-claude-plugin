@@ -862,10 +862,21 @@ test('a line typed for a mission that closed, or that its owner stopped while it
 test('typed lines: one entry per line, marked by frames while in the air, settled by their own sentinels (0.91.9)', () => {
   const m = (status: string) => mission({ id: 77, status } as Partial<MissionSnapshot>)
   // Two lines with the same words keep two entries; a new line replaces only an ANSWERED one of the same words.
-  const one = typedArm()
-  const two = typedArm()
-  assert.deepEqual(goalTypedArmsAfterArm([one], two, 8).length, 2)
-  assert.deepEqual(goalTypedArmsAfterArm([{ ...one, answered: true }], two, 8), [two])
+  // Each new line is numbered above every entry kept.
+  const one = typedArm({ seq: 1 })
+  const two = typedArm({ seq: 2 })
+  assert.deepEqual(goalTypedArmsAfterArm([one], typedArm(), 8), [one, two])
+  assert.deepEqual(goalTypedArmsAfterArm([{ ...one, answered: true }], typedArm(), 8), [two])
+  // A frame copies an entry to mark it; the line is still found by its number (a failed injection uses it up).
+  const marked = goalTypedArmsAfterFrame([one, two], {
+    frame: 'mission_paused', mission: mission({ id: 77, status: 'paused' }), selfAuthored: false,
+  })
+  assert.deepEqual(goalTypedArmsSettled(marked, two, 'used'), [{ ...one, stopped: 'paused' }])
+  // The stop path names the pending record's mission: that mission's line is the one used up.
+  const otherMission = typedArm({ missionId: 78, seq: 3 })
+  assert.equal(goalTypedLineFor([one, otherMission], CONDITION, 78), otherMission)
+  assert.equal(goalTypedLineFor([one, otherMission], CONDITION, null), one)
+  assert.equal(goalTypedLineFor([one], CONDITION, 99), one, 'no line of that mission: the oldest in the air')
   // Over the cap, answered lines go first.
   const many = Array.from({ length: 8 }, (_, i) => typedArm({ missionId: 100 + i, answered: i === 3 }))
   const capped = goalTypedArmsAfterArm(many, two, 8)

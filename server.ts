@@ -15304,8 +15304,9 @@ async function armNativeGoal(
   // Kept past a newer arm, so this line's own sentinel binds to this mission. One entry per LINE (0.91.9): a line
   // typed before the owner rewrote the Done when line still answers with the old words, and two lines with the
   // same words each keep their own entry until their own sentinels come back.
-  const typedLine: GoalTypedArm = { ...goalArm, turnsBefore: command.turnsBefore }
-  goalTypedArms = goalTypedArmsAfterArm(goalTypedArms, typedLine, GOAL_TYPED_ARMS_MAX)
+  goalTypedArms = goalTypedArmsAfterArm(goalTypedArms, { ...goalArm, turnsBefore: command.turnsBefore }, GOAL_TYPED_ARMS_MAX)
+  // This line's entry, numbered: a frame landing while it is typed may copy the entry to mark it.
+  const typedLine: GoalTypedArm | null = goalTypedArms[goalTypedArms.length - 1] ?? null
   // Both identities move together. A frame that lands between this and the
   // set sentinel would otherwise read an attachment to the PREVIOUS mission
   // and clear a goal that is already being replaced.
@@ -15504,7 +15505,11 @@ async function attachGoalToMission(condition: string): Promise<void> {
     goalMissionId = null
     // This sentinel is that line's one answer: its typed entry, marked with the same stop, is used up, so the same
     // words typed later by a person are theirs.
-    goalTypedArms = goalTypedArmsSettled(goalTypedArms, goalTypedLineFor(goalTypedArms, condition), 'used')
+    goalTypedArms = goalTypedArmsSettled(
+      goalTypedArms,
+      goalTypedLineFor(goalTypedArms, condition, pending === null ? null : pending.missionId),
+      'used',
+    )
     clearNativeGoal(`the owner's ${action.stopped === 'paused' ? 'pause' : 'stop'} while it armed`)
     log(
       `goal lane: the goal armed after the owner's ${action.stopped}, ` +

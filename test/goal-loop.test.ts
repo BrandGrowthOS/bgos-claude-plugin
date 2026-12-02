@@ -208,7 +208,11 @@ class LaneModel {
     const action = goalSentinelActionFor({ condition, pending })
     if (action.kind === 'stop') {
       this.goalMissionId = null
-      this.typedArms = goalTypedArmsSettled(this.typedArms, goalTypedLineFor(this.typedArms, condition), 'used')
+      this.typedArms = goalTypedArmsSettled(
+        this.typedArms,
+        goalTypedLineFor(this.typedArms, condition, pending === null ? null : pending.missionId),
+        'used',
+      )
       return
     }
     const binding = goalSentinelBindingFor({
@@ -485,7 +489,7 @@ test('a line typed for a mission that then closed creates nothing, even after a 
 
 test('every arm this lane types is remembered BEFORE its keystrokes leave', () => {
   const body = fnBody('armNativeGoal')
-  const remembered = body.indexOf('goalTypedArms = goalTypedArmsAfterArm(goalTypedArms, typedLine, GOAL_TYPED_ARMS_MAX)')
+  const remembered = body.indexOf('goalTypedArms = goalTypedArmsAfterArm(goalTypedArms, { ...goalArm, turnsBefore: command.turnsBefore }, GOAL_TYPED_ARMS_MAX)')
   const typed = body.indexOf("runGoalInjection(steps, 'set the goal')")
   assert.ok(remembered > 0 && typed > remembered)
   // One entry per line (0.91.9); a line that was never typed takes its entry with it.

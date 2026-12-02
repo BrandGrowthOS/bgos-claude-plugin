@@ -547,6 +547,9 @@ export interface GoalTypedArm {
   turnCap: number | null
   keepWorking: boolean
   turnsBefore: number
+  /** Which line this is, unique among the entries kept (goalTypedArmsAfterArm numbers it). A frame copies an
+   *  entry to mark it, so the line is found again by this number, not by the object. */
+  seq?: number
   /** Its set sentinel has come back. An answered line is kept only so a replay of the same words binds to its
    *  open mission; it withholds nothing, and it is dropped when its mission closes. */
   answered?: boolean
@@ -570,9 +573,20 @@ function withheldWhy(arm: GoalTypedArm): 'closed' | 'paused' | null {
  * typed with them that no sentinel has answered yet, because the runtime
  * answers lines in the order they were typed. Null when none is in the air.
  */
-export function goalTypedLineFor(typed: ReadonlyArray<GoalTypedArm>, condition: string): GoalTypedArm | null {
-  return typed.find((arm) => arm.answered !== true && arm.condition === condition) ?? null
+export function goalTypedLineFor(
+  typed: ReadonlyArray<GoalTypedArm>,
+  condition: string,
+  /** Prefer this mission's line, when the caller knows whose line the sentinel answers (the pending record). */
+  missionId: number | null = null,
+): GoalTypedArm | null {
+  const inAir = (arm: GoalTypedArm) => arm.answered !== true && arm.condition === condition
+  const own = missionId === null ? undefined : typed.find((arm) => inAir(arm) && arm.missionId === missionId)
+  return own ?? typed.find(inAir) ?? null
 }
+
+/** Is this entry that line: the same number, or the very object for an entry that has none. */
+const sameLine = (arm: GoalTypedArm, line: GoalTypedArm) =>
+  arm === line || (line.seq !== undefined && arm.seq === line.seq)
 
 /**
  * The typed lines after one more is typed. Every line keeps its own entry
@@ -585,11 +599,12 @@ export function goalTypedArmsAfterArm(
   line: GoalTypedArm,
   max: number,
 ): GoalTypedArm[] {
+  const seq = typed.reduce((top, arm) => Math.max(top, arm.seq ?? 0), 0) + 1
   const next = [
     ...typed.filter(
       (arm) => !(arm.answered === true && arm.missionId === line.missionId && arm.condition === line.condition),
     ),
-    line,
+    { ...line, seq },
   ]
   while (next.length > max) {
     const answered = next.findIndex((arm) => arm.answered === true)
@@ -633,8 +648,8 @@ export function goalTypedArmsSettled(
   how: 'answered' | 'used',
 ): GoalTypedArm[] {
   if (line === null) return [...typed]
-  if (how === 'used') return typed.filter((arm) => arm !== line)
-  return typed.map((arm) => (arm === line ? { ...arm, answered: true } : arm))
+  if (how === 'used') return typed.filter((arm) => !sameLine(arm, line))
+  return typed.map((arm) => (sameLine(arm, line) ? { ...arm, answered: true } : arm))
 }
 
 /** An open mission (active or paused) this daemon has seen a frame for. */
