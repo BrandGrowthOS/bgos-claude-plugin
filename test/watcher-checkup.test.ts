@@ -29,14 +29,16 @@ import { freeLimitResult, runWatcher } from '../lib/watcher-core.mjs'
 import { checkupTarget, endOldClaudes, isOwnerChannelText, parseTranscriptTail } from '../lib/watcher-checkup.mjs'
 import { agentServiceNamesFor, buildLaunchRecipe } from '../lib/agent-inventory.mjs'
 import { bundleFingerprint } from '../lib/watcher-bundle.mjs'
+import { CHANNEL_CORE_FILES } from '../lib/keepalive-plan.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { RESTART_NOTICE_FILE_NAME, parseRestartNotice, restartLine, takeRestartNotice } from '../lib/restart-notice.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
+import { seatToken } from './helpers/claude-auth-status.ts'
 
-const HOME = '/home/kc'
+const HOME = '/home/person'
 const USER = 'kc'
 const TOKEN = 'bgp_' + 'S3cretPairingTokenValue0123456789'
-const CONFIG = '/home/kc/.claude'
+const CONFIG = '/home/person/.claude'
 const ROOT = `${CONFIG}/plugins/cache/hoai/hoai/0.38.4`
 const T0 = Date.parse('2026-08-25T12:00:00.000Z')
 const MIN = 60_000
@@ -79,7 +81,7 @@ function fakeClock(start = T0) {
 type Call = { method: string; path: string; body: any }
 
 /** An in-process fake backend: serves the given frames once, the job bodies, records every call. */
-function fakeBackend(opts: { frames?: any[]; jobs?: Record<string, any> } = {}) {
+function fakeBackend(opts: { frames?: any[]; jobs?: Record<string, any>; keepAlive?: any } = {}) {
   const calls: Call[] = []
   let served = false
   const respond = (status: number, json: any) => ({ ok: status < 400, status, text: async () => JSON.stringify(json) })
@@ -92,6 +94,8 @@ function fakeBackend(opts: { frames?: any[]; jobs?: Record<string, any> } = {}) 
       served = true
       return respond(200, { frames: opts.frames ?? [] })
     }
+    // The keep-alive answer (GET integrations/watchers/keep-alive), only when a test gives one.
+    if (opts.keepAlive !== undefined && u.pathname.endsWith('/integrations/watchers/keep-alive')) return respond(200, opts.keepAlive)
     const m = /\/machine-rpc\/([^/]+)$/.exec(u.pathname)
     if (m && init?.method === 'GET') return respond(200, opts.jobs?.[decodeURIComponent(m[1]!)] ?? {})
     return respond(200, {})
@@ -114,6 +118,8 @@ function agentFs(extra: Record<string, string> = {}): MemoryFs {
       [`${STATE_DIR}/supervisor.json`]: supervisorFileBody(4242, 'x'),
       [`${STATE_DIR}/session-id`]: `${SID}\n`,
       [`${AVA}/.bgos-agent-id`]: '912\n',
+      // A whole plugin root: every file the channel starts from is there (deafwatch names a missing one).
+      ...Object.fromEntries(CHANNEL_CORE_FILES.map((rel) => [`${ROOT}/${rel}`, rel.endsWith('.json') ? '{"name":"hoai"}' : '// x\n'])),
       ...extra,
     },
     [AVA],
@@ -155,6 +161,9 @@ function writeTranscript(fs: MemoryFs, lines: string[], mtimeMs: number) {
   fs.writeFile(TRANSCRIPT, `${lines.join('\n')}\n`)
   fs.touch(TRANSCRIPT, mtimeMs)
 }
+
+/** The server's keep-alive answer to this watcher, placing exactly these agents on this computer (agentWindows). */
+const keepAliveAnswer = (ids: string[]) => ({ enabled: false, enabledAt: null, assistantIds: [], switchState: 'off', showAgentWindows: false, agentWindows: Object.fromEntries(ids.map((id) => [id, false])) })
 
 /** The checkup job as the backend enqueues it (P1: op reconcile, intent checkup, one target, a numeric id). */
 function checkupJob(rpcId = 'chk-1', targets: any[] = [{ pairingId: 3, assistantId: 912 }]) {
@@ -219,6 +228,8 @@ function rig(fs: MemoryFs, backend: ReturnType<typeof fakeBackend>, clock: Retur
     // The sweep and the windows pass are other packets; here they never act.
     keepAliveSweep: async () => ({ enabled: false, agents: [] }),
     windowsPass: async () => ({ memory: {}, report: { mode: 'none', reason: 'unsupported' } }),
+    // A fake `claude auth status --json`: the owner's account B is signed in now. The CLI never runs.
+    readClaudeAccount: () => ({ ok: true, token: ACCOUNT_B, readAt: clock.now() }),
     ...overrides,
   }
   delete (deps as any).alive
@@ -229,7 +240,7 @@ function rig(fs: MemoryFs, backend: ReturnType<typeof fakeBackend>, clock: Retur
 function daemonAnswersProbe(fs: MemoryFs, clock: ReturnType<typeof fakeClock>) {
   clock.onSleep((_ms, nowMs) => {
     if (fs.files.has(`${STATE_DIR}/probe-requested.json`)) {
-      fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: 'x', lastLiveAt: new Date(nowMs).toISOString() }))
+      fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: 'x', lastLiveAt: new Date(nowMs).toISOString(), bootedAt: new Date(nowMs).toISOString() }))
     }
   })
 }
@@ -461,6 +472,15 @@ const LIMIT_SCREEN = [
 ].join('\n')
 const SOCKET = agentServiceNamesFor('912', HOME, 'linux')!.current.tmuxSocket
 
+// Two seats of one Team organization, in the CLI's real key set (orgId and email).
+const ACCOUNT_A = seatToken('a')
+const ACCOUNT_B = seatToken('b')
+/** What the limit watch's first look at a limit writes: the account signed in at it, as a token. */
+function seenAtLimit(fs: MemoryFs, limitAtMs: number, token: string) {
+  const limitAccount = { limitAt: new Date(limitAtMs).toISOString(), token }
+  fs.writeFile(`${HOME}/.bgos-agent/watcher/limit-watch.json`, `${JSON.stringify({ schemaVersion: 1, agents: { 912: { limitAccount } } })}\n`)
+}
+
 /** ps for the live claude and daemon of agent 912, and a fake tmux on its socket whose pane is the limit screen until ONE Enter. */
 function limitExec(ps: string) {
   const tmux: string[][] = []
@@ -484,9 +504,9 @@ function limitExec(ps: string) {
 test('a usage limit with usage back (the login changed after it): the checkup presses ONE Enter on the limit screen, verified by a fresh turn', async () => {
   const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
   writeTranscript(fs, [assistantTurn(T0 - 40 * MIN), ownerMessage(T0 - 31 * MIN), limitEnvelope(T0 - 30 * MIN, T0 + 3 * 60 * MIN), ownerMessage(T0 - 15 * MIN)], T0 - 15 * MIN)
-  // The owner switched the Claude account 10 minutes ago: the credential file moved (its mtime only; never opened).
-  fs.writeFile(`${CONFIG}/.credentials.json`, 'NEVER-READ')
-  fs.touch(`${CONFIG}/.credentials.json`, T0 - 10 * MIN)
+  // The owner switched the Claude account 10 minutes ago: account A was signed in at the limit (the
+  // watcher's first look recorded it), account B is signed in now.
+  seenAtLimit(fs, T0 - 30 * MIN, ACCOUNT_A)
   const ps = [psLine(1, 0, '/sbin/init'), psLine(3000, 4242, `node ${ROOT}/bin/hoai-core.mjs`), psLine(5912, 3000, `claude --resume ${SID}`), psLine(4912, 5912, `node ${ROOT}/server.ts`)].join('\n')
   const fake = limitExec(ps)
   const backend = fakeBackend(checkupJob())
@@ -517,9 +537,9 @@ test('a usage limit with usage back (the login changed after it): the checkup pr
 
 test('a usage limit with usage back but a corrupt Enter record: the checkup reads and presses nothing for the hour, and keeps the bad copy', async () => {
   const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
-  writeTranscript(fs, [assistantTurn(T0 - 40 * MIN), ownerMessage(T0 - 31 * MIN), limitEnvelope(T0 - 30 * MIN, T0 + 3 * 60 * MIN), ownerMessage(T0 - 15 * MIN)], T0 - 15 * MIN)
-  fs.writeFile(`${CONFIG}/.credentials.json`, 'NEVER-READ')
-  fs.touch(`${CONFIG}/.credentials.json`, T0 - 10 * MIN)
+  // Usage back on the reset time (5 minutes ago): a torn watch record also loses the account seen at the
+  // limit, so the reset is the proof this hold is tested on.
+  writeTranscript(fs, [assistantTurn(T0 - 40 * MIN), ownerMessage(T0 - 31 * MIN), limitEnvelope(T0 - 30 * MIN, T0 - 5 * MIN), ownerMessage(T0 - 15 * MIN)], T0 - 15 * MIN)
   // A torn write: the record may have held an Enter a minute ago, so it counts as one just now.
   const watchFile = `${HOME}/.bgos-agent/watcher/limit-watch.json`
   const torn = '{"schemaVersion":1,"agents":{"912":{"lastEnterAt":"'
@@ -543,9 +563,10 @@ test('a usage limit with usage back but a corrupt Enter record: the checkup read
 test('a usage limit still in force: the checkup reports it and never reads or presses the screen', async () => {
   const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
   writeTranscript(fs, [assistantTurn(T0 - 40 * MIN), limitEnvelope(T0 - 30 * MIN, T0 + 3 * 60 * MIN)], T0 - 30 * MIN)
-  // The login did not change since the limit.
+  // The account did not change since the limit: the first look records B, and B is signed in now. A
+  // credential file touched since (a token refresh) proves nothing.
   fs.writeFile(`${CONFIG}/.credentials.json`, 'NEVER-READ')
-  fs.touch(`${CONFIG}/.credentials.json`, T0 - 5 * 60 * MIN)
+  fs.touch(`${CONFIG}/.credentials.json`, T0 - 5 * MIN)
   const ps = [psLine(1, 0, '/sbin/init'), psLine(3000, 4242, `node ${ROOT}/bin/hoai-core.mjs`), psLine(5912, 3000, `claude --resume ${SID}`), psLine(4912, 5912, `node ${ROOT}/server.ts`)].join('\n')
   const fake = limitExec(ps)
   const backend = fakeBackend(checkupJob())
@@ -616,6 +637,41 @@ test('a checkup with no agent, or with several, is refused by name and touches n
   }
 })
 
+test('board row 23415823: an agent whose login file is gone but whose records are here is a lost login, reported in the DTO shape and never restarted', async () => {
+  // The 13 Nov wipe: credentials-912.json deleted, everything else of agent 912 left in place.
+  const fs = agentFs()
+  fs.rm(`${HOME}/.bgos-agent/credentials-912.json`)
+  // The server places agent 912's pairing on this computer (its keep-alive map for this watcher).
+  const backend = fakeBackend({ ...checkupJob(), keepAlive: keepAliveAnswer(['912']) })
+  const clock = fakeClock()
+  const run = rig(fs, backend, clock, psLine(1, 0, '/sbin/init'))
+  await runWatcher(run.deps as any)
+  const terminal = terminalOf(backend)
+  assert.equal(terminal.state, 'done')
+  assert.match(terminal.message, /found login_file_missing/)
+  assert.deepEqual(terminal.findings.map((f: any) => [f.cause, f.status, f.target, f.fix]), [['login_file_missing', 'FAIL', '912', "This agent's login file is missing on this computer. Pair it again to fix it."]])
+  assert.deepEqual(terminal.actions.map((a: any) => [a.cause, a.did, a.outcome]), [['login_file_missing', 'report', 'not_fixed']])
+  assertDtoShape(backend.progress('chk-1'))
+  assertNoSecrets(backend.progress('chk-1').map((b) => JSON.stringify(b)), 'the lost login report')
+  assert.equal(restartRequested(fs), false)
+  assert.deepEqual(run.spawns, [])
+  assert.equal(fs.files.has(`${HOME}/.bgos-agent/credentials-912.json`), false)
+})
+
+test('board row 23415823, round 2: the same records with the pairing moved to another computer (the server places it elsewhere) stay agent_not_on_this_machine', async () => {
+  const fs = agentFs()
+  fs.rm(`${HOME}/.bgos-agent/credentials-912.json`)
+  const backend = fakeBackend({ ...checkupJob(), keepAlive: keepAliveAnswer(['913']) })
+  const run = rig(fs, backend, fakeClock(), psLine(1, 0, '/sbin/init'))
+  await runWatcher(run.deps as any)
+  const terminal = terminalOf(backend)
+  assert.equal(terminal.state, 'failed')
+  assert.equal(terminal.message, 'agent_not_on_this_machine:912')
+  assert.equal(JSON.stringify(backend.progress('chk-1')).includes('login_file_missing'), false)
+  assert.ok(backend.calls.some((c) => c.method === 'GET' && c.path.endsWith('/integrations/watchers/keep-alive')), 'the server was asked')
+  assert.equal(restartRequested(fs), false)
+})
+
 test('the op checkup is a checkup too', async () => {
   const fs = agentFs()
   const backend = fakeBackend({ frames: [{ rpcId: 'chk-1', op: 'checkup' }], jobs: { 'chk-1': { op: 'checkup', targets: [] } } })
@@ -649,6 +705,47 @@ test('a dead session with a supervisor is started and verified; a named launch f
   assert.match(t2.findings[0].fix, /exited-during-startup/)
   assert.deepEqual(t2.actions.map((a: any) => [a.cause, a.did, a.outcome]), [['dead_session', 'report', 'not_fixed']])
   assert.deepEqual(run2.spawns, [])
+})
+
+test('an agent nobody keeps running, deaf for 20 minutes, and the watcher down 5 minutes then back: its first heartbeat still names the finding, so no check up comes and nothing is restarted', async () => {
+  const fs = agentFs()
+  writeTranscript(fs, [assistantTurn(T0 - 50 * MIN)], T0 - 50 * MIN)
+  // What the watcher saved before it stopped: 912 deaf for 20 minutes and not kept running,
+  // last looked at 5 minutes ago, when the watcher went down.
+  const since = new Date(T0 - 20 * MIN).toISOString()
+  const seen = new Date(T0 - 5 * MIN).toISOString()
+  fs.writeFile(
+    `${HOME}/.bgos-agent/watcher/keepalive-state.json`,
+    JSON.stringify({
+      schemaVersion: 1,
+      enabled: false,
+      agents: {},
+      watched: { '912': { state: 'failed', reason: 'no-channel-heartbeat: no live channel (not_cleared)', since, deafSince: since, deafSeenAt: seen } },
+    }),
+  )
+  const ps = [psLine(1, 0, '/sbin/init'), psLine(3000, 4242, `node ${ROOT}/bin/hoai-core.mjs`), psLine(5912, 3000, `claude --resume ${SID}`)].join('\n')
+  // The server as its rule reads (the app's Helper table, round 2): an agent offline for more than
+  // 15 minutes gets an automatic check up, unless the heartbeat names it as a deaf agent nobody
+  // keeps running. The desktop's check up reaches this watcher on its next poll.
+  const backend = fakeBackend(checkupJob())
+  let firstBeatNamesIt: boolean | null = null
+  const fetch = async (url: string, init: any) => {
+    const path = new URL(url).pathname
+    if (path.endsWith('/integrations/heartbeat') && firstBeatNamesIt === null) {
+      const watched = JSON.parse(init.body)?.env?.watcherHealth?.keepAlive?.watched ?? []
+      firstBeatNamesIt = watched.some((w: any) => w.id === '912' && w.state === 'failed' && String(w.reason).includes('no-channel-heartbeat'))
+    }
+    if (path.endsWith('/machine-rpc/pending') && firstBeatNamesIt === true) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ frames: [] }) }
+    }
+    return backend.fetch(url, init)
+  }
+  const run = rig(fs, backend, fakeClock(), ps, { alive: [3000, 5912], fetch })
+  await runWatcher(run.deps as any)
+  assert.deepEqual(backend.progress('chk-1'), [], 'no check up ran')
+  assert.deepEqual(run.kills, [], 'nothing was ended')
+  assert.deepEqual(run.spawns, [], 'nothing was started')
+  assert.equal(firstBeatNamesIt, true, 'the first heartbeat after the restart names the deaf agent nobody keeps running')
 })
 
 test('the pass deadline bounds the verify: a deaf agent is not_fixed inside 75 s, never a 120 s wait', async () => {
@@ -918,7 +1015,7 @@ test('finding 1: a wedged claude that does not end for the launcher is ended (SI
   // The relaunched session answers the probe once the old claude is gone.
   clock.onSleep((_ms, nowMs) => {
     if (!live.has(5912) && fs.files.has(`${STATE_DIR}/probe-requested.json`)) {
-      fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: 'x', lastLiveAt: new Date(nowMs).toISOString() }))
+      fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: 'x', lastLiveAt: new Date(nowMs).toISOString(), bootedAt: new Date(nowMs).toISOString() }))
     }
   })
   const run = rig(fs, backend, clock, PS_912, {
@@ -971,12 +1068,19 @@ test('finding 2: a held check up reports "not fixed yet", never a result the app
       }),
     ],
     [
-      'a dead connector under a session that was active minutes ago',
+      // deafwatch (Ares 2026-11-13 17:29Z): a dead connector past the start grace is no longer held by
+      // recent session activity, which is how this case used to be held. A job under claude still holds it.
+      'a dead connector with a job under claude',
       () => {
         const fs = agentFs()
         writeTranscript(fs, [assistantTurn(T0 - 5 * MIN)], T0 - 5 * MIN)
-        const ps = [psLine(1, 0, '/sbin/init'), psLine(3000, 4242, `node ${ROOT}/bin/hoai-core.mjs`), psLine(5912, 3000, `claude --resume ${SID}`)].join('\n')
-        return { fs, ps, alive: [3000, 5912] }
+        const ps = [
+          psLine(1, 0, '/sbin/init'),
+          psLine(3000, 4242, `node ${ROOT}/bin/hoai-core.mjs`),
+          psLine(5912, 3000, `claude --resume ${SID}`),
+          psLine(6000, 5912, `/bin/zsh -c source ${HOME}/.claude/shell-snapshots/snapshot-zsh-1.sh && eval 'npm test'`),
+        ].join('\n')
+        return { fs, ps, alive: [3000, 5912, 6000] }
       },
     ],
   ]
@@ -1169,7 +1273,7 @@ test('item 5: a frozen claude is woken and ended, and when the launcher does not
   // Only a session started by the second step answers the probe.
   clock.onSleep((_ms, nowMs) => {
     if (run.spawns.length > 0 && fs.files.has(`${STATE_DIR}/probe-requested.json`)) {
-      fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: 'x', lastLiveAt: new Date(nowMs).toISOString() }))
+      fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: 'x', lastLiveAt: new Date(nowMs).toISOString(), bootedAt: new Date(nowMs).toISOString() }))
     }
   })
   await runWatcher(run.deps as any)
@@ -1457,4 +1561,105 @@ test('restart line: a check up that restarts nothing leaves no notice', async ()
   await runWatcher(run.deps as any)
   assert.equal(restartRequested(fs), false)
   assert.equal(fs.files.has(NOTICE), false)
+})
+
+// -- deafwatch: a live claude whose channel never came up (mission 298 goal 21) -------------------
+
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+/** `ps -o lstart=` for an instant, in the local zone the listing parser reads it in. */
+function lstartOf(ms: number) {
+  const d = new Date(ms)
+  const two = (n: number) => String(n).padStart(2, '0')
+  return `${WEEKDAYS[d.getDay()]} ${MONTHS[d.getMonth()]} ${String(d.getDate()).padStart(2, ' ')} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())} ${d.getFullYear()}`
+}
+/** The launcher and the agent's claude on its pin, started at `startedAt`, with NO MCP server under it. */
+const deafPs = (startedAt: number) =>
+  [psLine(1, 0, '/sbin/init'), psLine(3000, 4242, `node ${ROOT}/bin/hoai-core.mjs`, lstartOf(startedAt - 1_000)), psLine(5912, 3000, `claude --resume ${SID}`, lstartOf(startedAt))].join('\n')
+
+test('deafwatch: a check up during a slow start (claude up 2 min, its MCP server not up yet) finds nothing and restarts nothing', async () => {
+  const fs = agentFs()
+  const backend = fakeBackend(checkupJob())
+  const clock = fakeClock()
+  const run = rig(fs, backend, clock, deafPs(T0 - 2 * MIN), { alive: [3000, 5912] })
+  await runWatcher(run.deps as any)
+  const terminal = terminalOf(backend)
+  assert.equal(terminal.state, 'done')
+  assert.deepEqual(terminal.findings, [], 'a launch still coming up is not a dead connector')
+  assert.equal(restartRequested(fs), false)
+  assert.equal(keepAliveRecord(fs), null, 'no restart spent')
+})
+
+test('deafwatch (Ares): past the grace with bin/bgos-launch.mjs removed, the check up names the missing file, restarts once, and reports not fixed while it stays deaf', async () => {
+  const fs = agentFs()
+  fs.rm(`${ROOT}/bin/bgos-launch.mjs`)
+  const backend = fakeBackend(checkupJob())
+  const clock = fakeClock()
+  const run = rig(fs, backend, clock, deafPs(T0 - 11 * 60 * MIN), { alive: [3000, 5912] })
+  await runWatcher(run.deps as any)
+  const terminal = terminalOf(backend)
+  assert.deepEqual(terminal.findings.map((f: any) => [f.cause, f.status, f.detail]), [['daemon_down', 'FAIL', 'claude is running and no daemon is; missing bin/bgos-launch.mjs']])
+  assert.equal(restartRequested(fs), true, 'restarted through the live launcher')
+  assert.deepEqual(terminal.actions.map((a: any) => [a.cause, a.did, a.outcome]), [['daemon_down', 'restart_agent', 'not_fixed']])
+  assert.match(terminal.actions[0].detail, /did not answer: agent_deaf_after_restart/)
+  assert.equal(terminal.state, 'failed')
+  assert.equal(keepAliveRecord(fs).state, 'failed')
+  assertDtoShape(backend.progress('chk-1'))
+  assertNoSecrets(backend.calls.map((c) => JSON.stringify(c.body ?? {})), 'request body')
+})
+
+test('deafwatch (Ares 17:29Z): a daemon down past the grace is restarted though the session was active a minute ago (never "not fixed yet: recent_activity")', async () => {
+  const fs = agentFs()
+  // The session touched its transcript a minute ago; its channel has been down since it started 20 min ago.
+  writeTranscript(fs, [assistantTurn(T0 - 1 * MIN)], T0 - 1 * MIN)
+  const backend = fakeBackend(checkupJob())
+  const clock = fakeClock()
+  daemonAnswersProbe(fs, clock)
+  const run = rig(fs, backend, clock, deafPs(T0 - 20 * MIN), { alive: [3000, 5912] })
+  await runWatcher(run.deps as any)
+  const terminal = terminalOf(backend)
+  assert.deepEqual(terminal.findings.map((f: any) => f.cause), ['daemon_down'])
+  assert.equal(restartRequested(fs), true, 'restarted, not held')
+  assert.deepEqual(terminal.actions.map((a: any) => [a.cause, a.did, a.outcome]), [['daemon_down', 'restart_agent', 'fixed']])
+  assert.ok(!terminal.actions.some((a: any) => /recent_activity/.test(a.detail)), JSON.stringify(terminal.actions))
+  assert.equal(terminal.state, 'done')
+})
+
+test('deafwatch review F2 (red on 3b55728): hoai wrote claude-login-expired under THIS claude: the check up names the login and restarts nothing', async () => {
+  const fs = agentFs()
+  writeTranscript(fs, [assistantTurn(T0 - 1 * MIN)], T0 - 1 * MIN)
+  // bin/hoai-core.mjs, 3 min into the claude that started 20 min ago: no heartbeat, the shared login failed, no relaunch.
+  fs.writeFile(`${STATE_DIR}/launch-status`, '2026-10-06T18:43:00.000Z outcome=claude-login-expired waited=180s\n')
+  fs.touch(`${STATE_DIR}/launch-status`, T0 - 17 * MIN)
+  const backend = fakeBackend(checkupJob())
+  const clock = fakeClock()
+  daemonAnswersProbe(fs, clock)
+  const run = rig(fs, backend, clock, deafPs(T0 - 20 * MIN), { alive: [3000, 5912] })
+  await runWatcher(run.deps as any)
+  const terminal = terminalOf(backend)
+  assert.ok(terminal.findings.some((f: any) => f.cause === 'login_expired'), JSON.stringify(terminal.findings))
+  assert.equal(restartRequested(fs), false, 'a restart meets the same login')
+  assert.ok(!terminal.actions.some((a: any) => a.did === 'restart_agent' && a.outcome === 'fixed'), JSON.stringify(terminal.actions))
+})
+
+test('deafwatch: a claude only a cwd lookup finds still gives its start time, so a deaf channel past the grace is restarted (Windows hand relaunch)', async () => {
+  const fs = agentFs()
+  writeTranscript(fs, [assistantTurn(T0 - 1 * MIN)], T0 - 1 * MIN)
+  const backend = fakeBackend(checkupJob())
+  const clock = fakeClock()
+  daemonAnswersProbe(fs, clock)
+  // A plain `claude` (no pin on its command line) in the agent's folder, under the live launcher.
+  const ps = [psLine(1, 0, '/sbin/init'), psLine(3000, 4242, `node ${ROOT}/bin/hoai-core.mjs`, lstartOf(T0 - 21 * MIN)), psLine(5912, 3000, 'claude', lstartOf(T0 - 20 * MIN))].join('\n')
+  const run = rig(fs, backend, clock, ps, {
+    alive: [3000, 5912],
+    exec: async (file: string, args: string[]) => {
+      if (file === 'ps') return { code: 0, stdout: `${ps}\n`, stderr: '', error: null, timedOut: false }
+      if (file === 'readlink' && args[0] === '/proc/5912/cwd') return { code: 0, stdout: `${AVA}\n`, stderr: '', error: null, timedOut: false }
+      return { code: 1, stdout: '', stderr: '', error: null, timedOut: false }
+    },
+  })
+  await runWatcher(run.deps as any)
+  const terminal = terminalOf(backend)
+  assert.deepEqual(terminal.findings.map((f: any) => f.cause), ['daemon_down'])
+  assert.deepEqual(terminal.actions.map((a: any) => [a.cause, a.did, a.outcome]), [['daemon_down', 'restart_agent', 'fixed']])
 })

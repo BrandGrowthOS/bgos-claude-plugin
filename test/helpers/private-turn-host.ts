@@ -11,6 +11,7 @@
  * asked to record, and the daemon's private turn log lines.
  */
 import { createScheduleGrantRuns, holdChannelCardsDuringGrantedRun, requireBoardsTurn } from '../../lib/schedule-grant-run.mjs'
+import { createQuietTurns, holdChannelCardsDuringQuietTurn } from '../../lib/quiet-turn.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -29,6 +30,7 @@ import * as floorState from '../../lib/floor-state.mjs'
 import { daemonFloorFolders, floorKey, markFloorAttached } from '../../lib/floor-state.mjs'
 import * as privateTurn from '../../lib/private-turn.mjs'
 import { applyRestartLine, createRestartLineSlot } from '../../lib/restart-notice.mjs'
+import { createCardDeliveries, createTeachWindows } from '../../lib/skill-origins.ts'
 import {
   PRIVATE_TURN_REFUSAL,
   createFireLedger,
@@ -228,7 +230,7 @@ export function agentHost(t: any) {
         if (entrySession() !== attachedSession) attach()
         if (payload.hook_event_name === 'SessionEnd') tracker.end({ at: lineAt(line), startedAt: line?.startedAt })
         if (payload.hook_event_name === 'UserPromptSubmit') {
-          const began = tracker.begin({ prompt: payload.prompt, promptHash: payload.hoai_clipped === true ? payload.prompt_sha256 : undefined, sessionId: hookSessionId, promptId: payload.prompt_id, startedAt: line?.startedAt })
+          const began = tracker.beginHook(payload, line?.startedAt)
           const matched = turnChat.matchDelivered(String(payload.prompt ?? ''))
           if (began !== 'repeat' && began !== 'replayed' && (began !== 'no-token' || matched !== null)) lines.push(privateBeginLine(began, hookSessionId))
         }
@@ -251,9 +253,13 @@ export function agentHost(t: any) {
     let sentText = ''
     const mcp = { notification: (notification: any) => { sentText = String(notification.params.content); return Promise.resolve() } }
     // The notification chain as server.ts builds it: group threads' step (summaries, lane verdicts) passes every card
-    // through with no group lane here, the scheduled run hold (0.86.20) passes every card unchanged with no run open,
-    // and the restart line (lib/restart-notice.mjs) rides the next card only when host.restarted() put one in the slot.
-    const notification = new Function('mcp', 'groupNotificationStep', 'privateTurns', 'holdChannelCardsDuringGrantedRun', 'scheduleGrantRuns', 'log', 'applyRestartLine', 'restartLineSlot', notificationJs)(mcp, () => null, life.tracker, holdChannelCardsDuringGrantedRun, createScheduleGrantRuns(), () => {}, applyRestartLine, restartLineSlot)
+    // through with no group lane here, and the scheduled run hold (0.86.20) passes every card unchanged with no run open.
+    // The quiet turn hold (2026-11-11) is switched off in this host: its cards are built before they are handed over and
+    // these tests pin what the tracker does with a card that DOES reach a turn (a card let in after its five minutes).
+    // The hold itself is tested over the real tracker in test/quiet-turn-threats.test.ts.
+    // The restart line (lib/restart-notice.mjs) rides the next card only when host.restarted() put one in the slot.
+    const quietTurns = createQuietTurns({ trusted: () => null, deliveryOf: () => null, ownerUserId: OWNER, enabled: () => false })
+    const notification = new Function('mcp', 'groupNotificationStep', 'privateTurns', 'holdChannelCardsDuringGrantedRun', 'scheduleGrantRuns', 'log', 'holdChannelCardsDuringQuietTurn', 'quietTurns', 'teachCards', 'applyRestartLine', 'restartLineSlot', notificationJs)(mcp, () => null, life.tracker, holdChannelCardsDuringGrantedRun, createScheduleGrantRuns(), () => {}, holdChannelCardsDuringQuietTurn, quietTurns, createCardDeliveries(createTeachWindows()), applyRestartLine, restartLineSlot)
     void notification({ method: 'notifications/claude/channel', params: { content, meta } })
     return sentText
   }
@@ -376,8 +382,8 @@ export function agentHost(t: any) {
       return host.raw(`[Meeting #77] Sam: ${text}${tag}`, { event_type: 'meeting_message', meeting_id: '77', chat_id: String(MEETING_CHAT) })
     },
     /** The CLI's UserPromptSubmit for one prompt (its own prompt_id); nothing runs until mark() or spool(). */
-    prompt(prompt: string): Submission {
-      return submission(payloadOf('UserPromptSubmit', { prompt_id: randomUUID(), prompt }))
+    prompt(prompt: string, promptId: string = randomUUID()): Submission {
+      return submission(payloadOf('UserPromptSubmit', { prompt_id: promptId, prompt }))
     },
     /**
      * Another claude session in this agent's folder (a person's own claude there, or a second session of the agent),

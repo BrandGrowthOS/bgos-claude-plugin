@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync, rmSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { findOwnAttachedKey, floorKey, floorStateRoot, pidIsAlive, sessionFolders } from '../lib/floor-state.mjs'
-import { GROUP_LANE_ENV, PRIVATE_TOOL_MATCHER, privateAgentsPath, privateMarkerPath, privateOwnTurnPath, privatePromptHash, privateTurnRecord, privateUnservedPath, readPrivateJson, writePrivateJson } from '../lib/private-turn.mjs'
+import { GROUP_LANE_ENV, PRIVATE_TOOL_MATCHER, privateAgentsPath, privateMarkerPath, privateOwnTurnPath, privatePromptHash, privateRawCardPrompt, privateTurnRecord, privateUnservedPath, readPrivateJson, writePrivateJson } from '../lib/private-turn.mjs'
 
 const envText = (env, name) => (env && typeof env[name] === 'string' ? env[name].trim() : '')
 
@@ -101,7 +101,7 @@ function closeMarkers(paths, sessionId, { hold = false } = {}) {
         for (const key of HELD_TURN_KEYS) if (marker[key] !== undefined) held[key] = marker[key]
         held.staleTurn = sessionId
       }
-      const closed = { schemaVersion: 1, turnId: randomUUID(), sessionId: '', promptHash: '', live: false, ...held }
+      const closed = { schemaVersion: 1, turnId: randomUUID(), sessionId: '', promptHash: '', live: false, ...held, writtenAt: Date.now() }
       writePrivateJson(path, closed)
       keepOwnCopy(path, sessionId, closed)
     } catch {
@@ -188,6 +188,10 @@ export function recordPrivateBoundary(payload, env = process.env, report = () =>
     ...(promptId ? { promptId } : {}),
     ...record,
     ...(ended ? { ended } : {}),
+    // When this marker was written, on the clock the daemon's own moments are on: the daemon orders the marker by it,
+    // never by the file's modification time, which a file clock ahead of the real one moves (lib/private-turn.mjs
+    // privateMarkerWrittenAt, board row 495d73c1). Taken last, right before the write.
+    writtenAt: Date.now(),
   }
   writePrivateJson(path, marker)
   if (event === 'SessionEnd') {
@@ -299,10 +303,13 @@ export async function main() {
       process.exitCode = 1
       return
     }
-    if (recorded && recorded.marker.live && String(payload.prompt).includes('<hoai-private-turn id="')) {
+    if (recorded && recorded.marker.live && (String(payload.prompt).includes('<hoai-private-turn id="') || privateRawCardPrompt(payload.prompt))) {
       // Claude runs matching hooks in parallel. Give the existing async
       // forwarder and daemon intake time to publish before the first tool,
       // within the deadline counted from this process's start (performance.now()).
+      // A card pushed with no delivery (a reply reminder, a peer close) run as
+      // its own prompt too: the daemon keeps the owner's turn for it only once
+      // its line is read, and the first tool must not come before that.
       const until = readyWaitEnd(performance.now())
       while (performance.now() < until) {
         const ready = readPrivateJson(`${recorded.path}.ready`, 2048)
@@ -334,7 +341,7 @@ export async function main() {
 }
 // REAL paths on both sides: node resolves the module URL through symlinks but
 // leaves argv[1] as the caller wrote it, so a launch through an aliased home
-// (/Users/fitecho is /Users/bgos) skipped main() silently (board bbbf3438).
+// (/Users/you-link is /Users/you) skipped main() silently (board bbbf3438).
 function isRunAsMain(argv1 = process.argv[1], moduleUrl = import.meta.url) {
   if (typeof argv1 !== 'string' || !argv1) return false
   try {

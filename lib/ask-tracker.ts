@@ -192,6 +192,10 @@ export interface AskAnswer {
   optionValues?: string[]
   optionLabels?: string[]
   freeText?: string
+  /** Who answered, as the server stamped it (askAnswerFromRow); absent when it named nobody. */
+  answeredBy?: string
+  /** A signed in person gave the answer, as the server stamped it (humanPrincipal); absent otherwise. */
+  person?: true
 }
 
 /** The daemon process that posted a group: its pid and when it started, ms since the epoch. */
@@ -250,7 +254,15 @@ export interface AskRow {
       optionIds?: number[]
       freeText?: string
       skipped?: boolean
+      /** Who answered, stamped by the server from the caller's credential (handleAskResponse). */
+      answeredByUserId?: string
+      answered_by_user_id?: string
     } | null
+    /**
+     * True only when a signed in person gave the answer: the server derives it from the stored
+     * answered_by_credential on a machine read of an answered row (message.dto.ts), beside the payload, never in it.
+     */
+    humanPrincipal?: boolean
   }
   messageOptions?: Array<{ id: number; text: string; callbackData: string }> | null
 }
@@ -293,7 +305,40 @@ export function askAnswerFromRow(row: AskRow): AskAnswer | null {
   // Answered, but with nothing this reader can name (an option id the row no
   // longer carries): still an answer, so the group can complete, read as a skip.
   if (Object.keys(answer).length === 0) answer.skipped = true
+  // The server's own stamps, kept for askAnsweredByOwner (the owner answer rule): who answered, from the payload's
+  // answeredByUserId (both spellings must agree), and whether a signed in person did, from the row's humanPrincipal
+  // (exactly true, beside the payload; one inside the payload is the caller's words and is never read).
+  const camel = payload.answeredByUserId
+  const snake = payload.answered_by_user_id
+  const by = typeof camel === 'string' && camel.trim() !== '' ? camel : typeof snake === 'string' && snake.trim() !== '' ? snake : null
+  if (by !== null && (snake === undefined || snake === by) && (camel === undefined || camel === by)) answer.answeredBy = by
+  if (m.humanPrincipal === true) answer.person = true
   return answer
+}
+
+/**
+ * Whether a complete group is the owner's own answer (the owner answer rule; person stamped taps stay an open question): every question answered, each
+ * answer stamped by the server with the owner as the answerer AND as a signed in person (askAnswerFromRow), and every
+ * pick exactly an option this daemon posted on that question, value and label. Typed words in person are the owner's
+ * own. Anything else (no stamp, another answerer, a machine credential, an option reworded after it was posted) is not,
+ * and its ask_answered event stays what it was: noted like any card that names nobody. Never throws.
+ */
+export function askAnsweredByOwner(ask: PendingAsk, ownerUserId: unknown): boolean {
+  try {
+    if (typeof ownerUserId !== 'string' || !/^user_[A-Za-z0-9_-]+$/.test(ownerUserId)) return false
+    if (!ask || !Array.isArray(ask.questions) || ask.questions.length === 0) return false
+    return ask.questions.every((q) => {
+      const a = ask.answers?.[String(q.messageId)]
+      if (!a || a.answeredBy !== ownerUserId || a.person !== true) return false
+      const values = a.optionValues ?? (a.optionValue !== undefined ? [a.optionValue] : [])
+      const labels = a.optionLabels ?? (a.optionLabel !== undefined ? [a.optionLabel] : [])
+      if (values.length !== labels.length) return false
+      const options = Array.isArray(q.options) ? q.options : []
+      return values.every((value, i) => options.some((o) => o.value === value && o.label === labels[i]))
+    })
+  } catch {
+    return false
+  }
 }
 
 /** The questions ask_user_input takes, as the agent sends them. */
@@ -385,7 +430,9 @@ export function askPendingText(opts: {
     `${lead} End your turn now and do nothing that depends on these answers. ` +
       `When every question is answered or skipped, the answers arrive later, together, as ONE ` +
       `ask_answered channel event (meta.ask_id = ${opts.askId}), however late, and that event ` +
-      `starts a new turn. That turn is not your owner's own message, so the tools that act for ` +
+      `starts a new turn. That turn counts as your owner's own only when your owner answered every ` +
+      `question themselves in the app: then schedule, boards and the browser work in it (email_send never ` +
+      `does). If anyone else answered, it is not your owner's own message, and the tools that act for ` +
       `your owner refuse in it: schedule, boards, the browser, email_send and call_owner. ` +
       `If you will need one of them after these answers, call withdraw_ask with this ask_id, then ask ` +
       `again with wait_seconds while your owner is in the chat; or wait for your owner's next message ` +

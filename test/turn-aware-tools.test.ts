@@ -16,7 +16,7 @@ import { recordPrivateBoundary } from '../bin/hoai-private-turn-hook.mjs'
 
 const OWNER = 'user_owner'
 const RECIPIENT = 'user_recipient'
-const TURN_AWARE = ['call_owner', 'list_chats', 'create_mission', 'tick_mini_goal', 'set_mission_goals', 'add_mission_goals', 'cancel_mission_goal', 'set_goal_working', 'set_goal_waiting', 'complete_mission']
+const TURN_AWARE = ['call_owner', 'list_chats', 'create_mission', 'tick_mini_goal', 'set_mission_goals', 'add_mission_goals', 'cancel_mission_goal', 'set_goal_working', 'set_goal_waiting', 'complete_mission', 'email_keep_unread']
 const source = readFileSync('server.ts', 'utf8')
 const admissionStart = source.indexOf('  // Freeze private authority at request admission')
 const admissionSource = source.slice(admissionStart, source.indexOf('  return trackMessageOperation(async () => {', admissionStart))
@@ -53,6 +53,24 @@ function session(t: any) {
   }
   return { deliver, prompt, stop, call, tracker, markerPaths }
 }
+
+test('a reaction records a member for turn aware tools and preserves the owner continuation', () => {
+  const tracker = privateTurn.createPrivateTurnTracker({ ownerUserId: OWNER })
+  const call = () => turnAwarePrivateTurn({ tracker, markerPaths: [], ownerUserId: OWNER })
+  tracker.rawCard('Reaction', { event_type: 'reaction', user_id: OWNER })
+  assert.equal(call().actingUserId, OWNER)
+  tracker.rawCard('Reaction', { event_type: 'reaction', user_id: RECIPIENT })
+  assert.deepEqual(tracker.turnSenders().people, [RECIPIENT])
+  assert.throws(call, { message: TURN_AWARE_REFUSAL })
+})
+
+test('a reaction with no verified sender leaves turn aware tools closed', () => {
+  const tracker = privateTurn.createPrivateTurnTracker({ ownerUserId: OWNER })
+  tracker.rawCard('Reaction', { event_type: 'reaction' })
+  assert.throws(() => turnAwarePrivateTurn({ tracker, markerPaths: [], ownerUserId: OWNER }), {
+    message: privateTurn.TURN_AWARE_UNVERIFIED_REFUSAL,
+  })
+})
 
 test('a verified turn is used as requirePrivateTurn answers it', (t) => {
   const s = session(t)

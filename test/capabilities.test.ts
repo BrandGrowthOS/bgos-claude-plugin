@@ -250,6 +250,7 @@ test('the daemon\'s own base declaration reaches the fetch, boards_playbook incl
     'email_label',
     'email_send',
     'email_files',
+    'email_keep_unread',
     'hard_floor',
     'hard_floor_rules_2',
   ])
