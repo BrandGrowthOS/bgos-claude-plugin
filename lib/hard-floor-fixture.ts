@@ -4427,6 +4427,70 @@ export const HARD_FLOOR_FIXTURE: HardFloorFixtureCase[] = [
     input: { kind: "command", command: "[[ ( a > .env ) ]]" },
     ruleId: null,
   },
+  // A process substitution inside a test runs its own commands as well, so
+  // its `<` and `>` redirect: bash reads the file in `[[ -n <(cat <x) ]]`,
+  // also when the `<(` is written against other text (`a<(...)`).
+  {
+    name: "review30_bracket_test_process_substitution_reads_a_key",
+    input: { kind: "command", command: "[[ -n <(cat <id_rsa) ]]" },
+    ruleId: "uses_secret_key",
+  },
+  {
+    name: "review30_bracket_test_process_substitution_redirect_writes",
+    input: { kind: "command", command: "[[ -n <(echo X=1 > .env) ]]" },
+    ruleId: "env_file_write",
+  },
+  {
+    name: "review30_bracket_test_output_process_substitution_redirect_writes",
+    input: { kind: "command", command: "[[ -n >(cat > .env) ]]" },
+    ruleId: "env_file_write",
+  },
+  {
+    name: "review30_bracket_test_glued_process_substitution_reads_a_key",
+    input: { kind: "command", command: "[[ a<(cat <id_rsa) ]]" },
+    ruleId: "uses_secret_key",
+  },
+  // Only a single unquoted angle opens one; a quoted one before a bracket is
+  // no substitution, so the lines after it are still read as commands.
+  {
+    name: "review30_bracket_test_quoted_angle_opens_no_substitution",
+    input: {
+      kind: "command",
+      command: "[[ -n \"<\"(cat <<EOF) ]]\ncat <id_rsa\nEOF",
+    },
+    ruleId: "uses_secret_key",
+  },
+  {
+    name: "review30_bracket_test_doubled_angle_opens_no_substitution",
+    input: {
+      kind: "command",
+      command: "[[ -n <<(cat <<EOF) ]]\ncat <id_rsa\nEOF",
+    },
+    ruleId: "uses_secret_key",
+  },
+  // A heredoc opened inside a process substitution a test opened has its
+  // lines read as commands too, also where the shell rejects the test.
+  {
+    name: "review30_bracket_test_empty_quote_heredoc_lines_are_read",
+    input: {
+      kind: "command",
+      command: "[[ -n <\"\"(cat <<EOF) ]]\ncat <id_rsa\nEOF",
+    },
+    ruleId: "uses_secret_key",
+  },
+  {
+    name: "review30_bracket_test_second_compare_heredoc_lines_are_read",
+    input: {
+      kind: "command",
+      command: "[[ -n x<y<(cat <<EOF) ]]\ncat <id_rsa\nEOF",
+    },
+    ruleId: "uses_secret_key",
+  },
+  {
+    name: "review30_bracket_test_compares_again_after_a_process_substitution",
+    input: { kind: "command", command: "[[ <(true) > .env ]]" },
+    ruleId: null,
+  },
 ];
 
 /**
@@ -4742,7 +4806,7 @@ export const HARD_FLOOR_CARD_FIXTURE: HardFloorFixtureCardCase[] = [
 
 /** sha256 of JSON.stringify(HARD_FLOOR_FIXTURE). Identical in both repos, and pinned again as a literal in each repo's spec. */
 export const HARD_FLOOR_FIXTURE_DIGEST =
-  "a601aee95d1bb61dba6bbe9bc027457cede231aeaec68f354d93ba871cbd1c52";
+  "f7c448bcfeba6bf885838fd2b157e62c72c12a9d31793f1f2d4f9b2e4dd8ca56";
 
 /** sha256 of JSON.stringify(HARD_FLOOR_CARD_FIXTURE). Identical in both repos, and pinned again as a literal in each repo's spec. */
 export const HARD_FLOOR_CARD_FIXTURE_DIGEST =

@@ -81,7 +81,7 @@ test('this plugin carries exactly the fixture rule ids and words, in order', () 
  * here first. The BGOS backend copy and its spec must take the same bytes and
  * literals; until then the two repos differ only in those example paths.
  */
-const PINNED_FIXTURE_DIGEST = 'a601aee95d1bb61dba6bbe9bc027457cede231aeaec68f354d93ba871cbd1c52'
+const PINNED_FIXTURE_DIGEST = 'f7c448bcfeba6bf885838fd2b157e62c72c12a9d31793f1f2d4f9b2e4dd8ca56'
 const PINNED_CARD_FIXTURE_DIGEST = '7e38e0431aeaa9df3d0f7876bd21b609ebdd6d0ef6e4cce88eefde4bb13e372d'
 const PINNED_RULES_DIGEST = '1129586f99287d66f67a3154eff4614c47d8a5799f057a10f9a766fb379b98c5'
 /**
@@ -90,7 +90,7 @@ const PINNED_RULES_DIGEST = '1129586f99287d66f67a3154eff4614c47d8a5799f057a10f9a
  * above let a comment, a type or the header drift in one copy while both
  * suites stay green; this does not.
  */
-const PINNED_FIXTURE_FILE_SHA256 = 'edc42bacfe94c36ad1a6db7c7c730a99612a89d2a94b04fc92406e679ea5b10b'
+const PINNED_FIXTURE_FILE_SHA256 = 'ede419ec015f99bb68b230f6cec5cafd89d22a68f96db2a38fbab266c018eccc'
 
 test('pins the fixture data and the rules against the file AND a literal here (regenerate BOTH repos together)', () => {
   const fixture = sha256(JSON.stringify(HARD_FLOOR_FIXTURE))
