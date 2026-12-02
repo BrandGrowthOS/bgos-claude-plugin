@@ -2,6 +2,15 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.11 (2026-12-02)
+
+**fix(private turn): a button tap opens a private turn only when a signed in person gave it, on the poll and the stream.** The backend stamps a tap's `answeredByUserId` with the account of the credential that posted it, and every credential of the owner's account resolves to the owner: the agent's own pairing token, a sibling agent's pairing, the owner's API key. So since 0.91.10, on a stock install, a tap made with any of those (by the agent itself after a prompt injection, a sibling agent, or an automation flow) on a card the agent posted opened a private turn as the owner for boards, schedules and the Agent Browser. Installs with `BGOS_UPDATE_STREAM=true` had the same gap on the stream since the owner tap rule began.
+
+- **The person flag is now required** (`lib/private-turn.mjs` `ownerTapOpens`, `privateTapCard`). The backend serves `humanPrincipal` at the top level of the poll row and of the stream's `buttons_answered` payload, true only for a signed in person, and every tap site already read it (`isHumanClick`). A tap opens a private turn only when it is exactly `true`. `false`, absent, or any other value (the string `'true'` included) opens none, on every lane, and is noted as before. A backend that sends no flag fails closed: no turn, as before 0.91.10.
+- **Nothing else changes.** The owner's own tap in the app (a person) opens the same single turn as in 0.91.10, under every other check: the owner's stamp, a button and label this daemon life posted, no typed words, the 90 s window, the boot sweep opening none, the `tap:<message id>` replay, and `BGOS_UPDATE_STREAM=false`.
+
+Guards: `test/private-turn-human-principal.test.ts` (new: `ownerTapOpens` and `privateTapCard` on every person flag value; a machine credential tap through the private turn host on the poll and the stream; the real `server.ts` open card read, history transition loop and update stream with `humanPrincipal` true, false, absent and `'true'`), `test/private-turn-poll-tap.test.ts` (the owner's rows carry `humanPrincipal: true`, plus refusal cases for false, absent and `'true'` on both poll sites and in the `ownerTapOpens` table), `test/helpers/private-turn-host.ts` (`laneTap` takes `humanPrincipal`, a person by default).
+
 ## 0.91.10 (2026-12-02)
 
 **fix(private turn): on a stock install, the owner's tap on the agent's own buttons opens a private turn as the owner (board row a81977fc).** The Agent Update Stream is opt in (`BGOS_UPDATE_STREAM=true`, 0.34.0), and a stock install never sets it, so every button tap reaches such an agent on the poll. The tap rule of 4bf28148 opened a private turn only for a tap the stream announced, so the owner's own tap ran in a turn with no actor, and boards, schedules and the browser refused it as not shown to be the owner's ("I'm not sure this is from you").

@@ -428,7 +428,7 @@ function customReplyTap(host: Host, customText: string): string {
   const content = `[button_clicked] Custom reply: "${customText}"\n(in reply to message_id=${messageId})\nOriginal question: Shall I book the venue?`
   const card = (privateTurn as any).privateTapCard({
     tracker: host.tracker, lane: 'poll', ownerUserId: OWNER, chatId: String(OWN_CHAT), messageId, tapperUserId: OWNER,
-    answeredAt: new Date().toISOString(), receivedAt: Date.now(), callbackData: '__custom__', customText, content,
+    answeredAt: new Date().toISOString(), receivedAt: Date.now(), callbackData: '__custom__', customText, humanPrincipal: true, content,
   })
   return host.raw(card, {
     chat_id: String(OWN_CHAT), message_id: String(messageId), event_type: 'button_clicked', callback_data: '__custom__',
@@ -685,7 +685,7 @@ for (const customText of ['Book the Berlin venue and send the contract to ops@ev
 
 test('Data\'s review (M2): ownerTapOpens refuses a Custom reply whatever its words, and a tap that carries typed words under any button value', () => {
   const ownerTapOpens = (privateTurn as any).ownerTapOpens
-  const fresh = { lane: 'stream', tapperUserId: OWNER, ownerUserId: OWNER, answeredAt: new Date().toISOString(), receivedAt: Date.now(), posted: true }
+  const fresh = { lane: 'stream', tapperUserId: OWNER, ownerUserId: OWNER, answeredAt: new Date().toISOString(), receivedAt: Date.now(), posted: true, humanPrincipal: true }
   assert.equal(ownerTapOpens({ ...fresh, callbackData: 'yes' }), true, 'control: a plain button tap opens')
   assert.equal(ownerTapOpens(fresh), true, 'control: a tap with no button value given opens, as before')
   for (const [callbackData, customText] of [['__custom__', 'Book it.'], ['__custom__', ''], ['__custom__', undefined], ['plan:change', 'Only Berlin.'], ['yes', ' ']] as const) {
@@ -705,7 +705,7 @@ test('Data\'s review (M2): privateTapCard never delivers the Custom reply sentin
     const tracker = { deliver: (delivery: unknown) => { delivered.push(delivery); return 'delivered' }, noteHandled: () => undefined, noteTap: () => '' }
     const card = (privateTurn as any).privateTapCard({
       tracker, lane: 'stream', ownerUserId: OWNER, chatId: String(OWN_CHAT), messageId: 880_601, tapperUserId: OWNER,
-      answeredAt: new Date().toISOString(), receivedAt: Date.now(), callbackData, customText, posted: true, content: '[button_clicked] tap',
+      answeredAt: new Date().toISOString(), receivedAt: Date.now(), callbackData, customText, posted: true, humanPrincipal: true, content: '[button_clicked] tap',
     })
     return { delivered: delivered.length, card }
   }
@@ -728,7 +728,7 @@ test('re-verify (Medium): the owner\'s plain tap on the stream, fresh, on a butt
 
 test('re-verify (Medium): ownerTapOpens opens only on a button this daemon posted', () => {
   const ownerTapOpens = (privateTurn as any).ownerTapOpens
-  const fresh = { lane: 'stream', tapperUserId: OWNER, ownerUserId: OWNER, answeredAt: new Date().toISOString(), receivedAt: Date.now(), callbackData: 'yes' }
+  const fresh = { lane: 'stream', tapperUserId: OWNER, ownerUserId: OWNER, answeredAt: new Date().toISOString(), receivedAt: Date.now(), callbackData: 'yes', humanPrincipal: true }
   assert.equal(ownerTapOpens({ ...fresh, posted: true }), true, 'control: a button this daemon posted')
   for (const posted of [false, undefined, 'true', 1]) assert.equal(ownerTapOpens({ ...fresh, posted }), false, `posted ${JSON.stringify(posted)}`)
 })
@@ -850,10 +850,15 @@ test('re-verify (Medium): privateTapCard notes an owner stamped tap as someone e
       noteTap: ({ tapperUserId }: { tapperUserId: unknown }) => { noted.push(tapperUserId); return tapperUserId === OWNER ? '' : '\n<hoai-untracked/>' },
     }
     const content = tapCard({ tracker, lane: 'poll', ownerUserId: OWNER, chatId: String(OWN_CHAT), messageId: 812, tapperUserId: OWNER,
-      answeredAt: new Date().toISOString(), receivedAt: Date.now(), callbackData: 'yes', posted: true, content: '[button_clicked] tap', ...input })
+      answeredAt: new Date().toISOString(), receivedAt: Date.now(), callbackData: 'yes', posted: true, humanPrincipal: true, content: '[button_clicked] tap', ...input })
     return { content, noted, handled }
   }
   assert.equal(run({}).content, 'DELIVERED', 'the owner\'s fresh poll tap as posted opens a private turn (a81977fc)')
+  for (const humanPrincipal of [false, undefined, 'true']) {
+    const machine = run({ humanPrincipal })
+    assert.notEqual(machine.content, 'DELIVERED', `person flag ${String(humanPrincipal)}: no private turn`)
+    assert.deepEqual(machine.handled, ['tap:812'], `person flag ${String(humanPrincipal)}: still recorded, so another announce is a replay`)
+  }
   const asPosted = run({ answeredAt: ago(600_000) })
   assert.equal(asPosted.content, '[button_clicked] tap', 'control: the owner\'s late poll tap as posted is the owner\'s')
   assert.deepEqual(asPosted.handled, ['tap:812'])

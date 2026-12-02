@@ -8,7 +8,9 @@
  * The poll now carries the stream's proof, every part of it: the backend's stamp (answeredByUserId, read by the same
  * readTapperUserId off the same answer payload), a button and label this daemon life posted on that card as posted, no
  * typed words, a receipt at most PRIVATE_TAP_WINDOW_MS after the backend's answeredAt (PRIVATE_TAP_SKEW_MS before it),
- * and the `tap:<message id>` fire, so a second announce on any lane, or after a restart, is a replay. The boot sweep
+ * and the `tap:<message id>` fire, so a second announce on any lane, or after a restart, is a replay. And the row's
+ * person flag (humanPrincipal exactly true, isHumanClick): every credential of the owner's account is stamped the owner,
+ * so a tap no signed in person gave (false, absent, or any other value) opens none. The boot sweep
  * still opens none, and BGOS_UPDATE_STREAM=false, set on purpose, keeps the old behaviour whole: no stream, and a poll
  * tap that opens none.
  *
@@ -159,7 +161,7 @@ test('BGOS_UPDATE_STREAM=true: the stream is on, and a tap the poll found first 
 })
 
 test('ownerTapOpens: the poll carries the stream\'s proof unless BGOS_UPDATE_STREAM is false on purpose', async () => {
-  const fresh = { tapperUserId: OWNER, ownerUserId: OWNER, answeredAt: new Date().toISOString(), receivedAt: Date.now(), callbackData: 'yes', posted: true }
+  const fresh = { tapperUserId: OWNER, ownerUserId: OWNER, answeredAt: new Date().toISOString(), receivedAt: Date.now(), callbackData: 'yes', posted: true, humanPrincipal: true }
   const carries = (privateTurn as any).pollTapCarriesProof as (env?: Record<string, string | undefined>) => boolean
   assert.equal(typeof carries, 'function', 'lib/private-turn.mjs exports pollTapCarriesProof')
   for (const [env, expected] of [[{}, true], [{ BGOS_UPDATE_STREAM: '' }, true], [{ BGOS_UPDATE_STREAM: 'true' }, true], [{ BGOS_UPDATE_STREAM: 'false' }, false]] as const) {
@@ -169,9 +171,11 @@ test('ownerTapOpens: the poll carries the stream\'s proof unless BGOS_UPDATE_STR
   assert.equal(ownerTapOpens({ ...fresh, lane: 'poll', pollProof: false } as any), false, 'the poll, BGOS_UPDATE_STREAM=false')
   assert.equal(ownerTapOpens({ ...fresh, lane: 'stream', pollProof: false } as any), true, 'the stream is the stream either way')
   for (const lane of ['boot', 'ask', 'socket', undefined]) assert.equal(ownerTapOpens({ ...fresh, lane, pollProof: true } as any), false, `lane ${lane}`)
-  for (const bad of [{ posted: false }, { tapperUserId: RECIPIENT }, { tapperUserId: null }, { ownerUserId: 'owner' }, { callbackData: '__custom__' }, { customText: 'and more' }, { answeredAt: ago(91_000) }, { answeredAt: null }]) {
+  for (const bad of [{ posted: false }, { tapperUserId: RECIPIENT }, { tapperUserId: null }, { ownerUserId: 'owner' }, { callbackData: '__custom__' }, { customText: 'and more' }, { answeredAt: ago(91_000) }, { answeredAt: null }, { humanPrincipal: false }, { humanPrincipal: undefined }, { humanPrincipal: 'true' }, { humanPrincipal: 1 }]) {
     assert.equal(ownerTapOpens({ ...fresh, lane: 'poll', pollProof: true, ...bad } as any), false, JSON.stringify(bad))
   }
+  const { humanPrincipal: _person, ...noFlag } = fresh
+  for (const lane of ['poll', 'stream']) assert.equal(ownerTapOpens({ ...noFlag, lane, pollProof: true } as any), false, `${lane}: no person flag at all`)
 })
 
 // ── server.ts: the shipping poll code ──
@@ -193,13 +197,15 @@ function declaration(name: string): string {
 const CHAT = '601'
 const ID = 2002
 const TAP_OWNER = 'user_tapowner1'
-function row(tapper: string | null, answeredAt: string | null = new Date().toISOString()) {
+/** A poll row. `person` is the row's top level person flag (humanPrincipal); `{}` leaves it absent. */
+function row(tapper: string | null, answeredAt: string | null = new Date().toISOString(), person: Record<string, unknown> = { humanPrincipal: true }) {
   return {
     lane: 'owner',
     message: {
       id: ID, chatId: Number(CHAT), sender: 'assistant', messageType: 'standard', text: 'Archive the launch card?',
       answeredAt,
       answerPayload: { callbackData: 'u:archive', buttonText: 'Archive it', ...(tapper ? { answeredByUserId: tapper } : {}) },
+      ...person,
     },
     messageOptions: [{ text: 'Archive it', callbackData: 'u:archive' }],
   }
@@ -258,17 +264,17 @@ function rig(read: (path: string, opts: unknown) => Promise<unknown>) {
 }
 
 for (const site of ['the open card read (announcePostedButtonAnswer)', 'the history transition loop'] as const) {
-  const drive = async (tapper: string | null, answeredAt?: string | null) => {
+  const drive = async (tapper: string | null, answeredAt?: string | null, person?: Record<string, unknown>) => {
     if (site === 'the history transition loop') {
       const h = rig(async () => ({ messages: [] }))
       h.post(false)
-      const open = row(tapper); open.message.answeredAt = null as any
+      const open = row(tapper, undefined, person); open.message.answeredAt = null as any
       h.api.pollPage({ messages: [open] })
-      h.api.pollPage({ messages: [row(tapper, answeredAt)] })
+      h.api.pollPage({ messages: [row(tapper, answeredAt, person)] })
       await flush()
       return h.notes
     }
-    const h = rig(async () => ({ messages: [row(tapper, answeredAt)] }))
+    const h = rig(async () => ({ messages: [row(tapper, answeredAt, person)] }))
     h.post()
     await flush()
     return h.notes
@@ -292,6 +298,16 @@ for (const site of ['the open card read (announcePostedButtonAnswer)', 'the hist
         assert.doesNotMatch(notes[0].params.content, TOKEN, `${label}: no private turn`)
         // Someone else's tap is tagged as their words; the owner's late tap is the owner's words, just no turn (noteTap).
         assert.equal(notes[0].params.content.includes(PRIVATE_UNTRACKED_TAG), tapper !== TAP_OWNER, `${label}: noted as whose words`)
+      }
+    })
+  })
+
+  test(`server.ts, ${site}, stock install: the owner stamped fresh tap no signed in person gave (person flag false, absent or the string 'true') opens none`, async () => {
+    await withStreamEnv(undefined, async () => {
+      for (const person of [{ humanPrincipal: false }, {}, { humanPrincipal: 'true' }]) {
+        const notes = await drive(TAP_OWNER, undefined, person)
+        assert.equal(notes.length, 1, `${JSON.stringify(person)}: announced once`)
+        assert.doesNotMatch(notes[0].params.content, TOKEN, `${JSON.stringify(person)}: no private turn`)
       }
     })
   })
