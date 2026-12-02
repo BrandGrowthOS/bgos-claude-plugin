@@ -24,9 +24,13 @@
  *   - one open mission, the owner rewrites the Done when line: the turns
  *     already used are carried into the new goal (0.91.9 declares it).
  *
- * Red first: on lane/goalloop (0.90.43) merged with main (0.91.7), the three
- * closed mission tests created a mission (the replace abandoned the owner's
- * mission B), and both pause tests handed paused mission 11 the goal.
+ * Red first: on lane/goalloop (0.90.43) merged with main (0.91.7), eight
+ * tests were red: the closed mission tests created a mission (the replace
+ * abandoned the owner's mission B), the pause tests handed paused mission 11
+ * the goal, two lines with the same words created a mission, and a closed
+ * line's clear landed after a newer line. Green there and kept as guards: the
+ * two real block tests, the carried turn count, and the answered line after
+ * its mission closed (it guards a person's own goal with the same words).
  *
  * Run with: node --import tsx --test test/goal-lane-server.test.ts
  */
