@@ -851,6 +851,7 @@ impl Job {
         arguments: &str,
         cwd: &Path,
         environment: &mut [u16],
+        outer: Option<&Job>,
     ) -> Result<Process, String> {
         let application_wide = wide(application.as_os_str());
         let mut command_line = wide(format!("\"{}\" {arguments}", application.display()));
@@ -864,14 +865,17 @@ impl Job {
         if unsafe { InitializeProcThreadAttributeList(attributes, 1, 0, &mut bytes) } == 0 {
             return Err(error("initialize job attribute"));
         }
-        let handle = self.0;
+        let jobs = match outer {
+            Some(job) => &[job.0, self.0][..],
+            None => std::slice::from_ref(&self.0),
+        };
         let updated = unsafe {
             UpdateProcThreadAttribute(
                 attributes,
                 0,
                 PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
-                (&handle as *const HANDLE).cast(),
-                size_of::<HANDLE>(),
+                jobs.as_ptr().cast(),
+                std::mem::size_of_val(jobs),
                 null_mut(),
                 null(),
             )
@@ -1104,7 +1108,17 @@ impl Fixture {
         overrides: &[(&str, &str)],
         allow_breakaway: bool,
     ) -> Result<Run<'_>, String> {
-        self.launch_selected(verb, Some(&self.config_path), overrides, allow_breakaway)
+        self.launch_selected(
+            verb,
+            Some(&self.config_path),
+            overrides,
+            allow_breakaway,
+            None,
+        )
+    }
+
+    pub fn launch_in_nested_job(&self, outer: &Job) -> Result<Run<'_>, String> {
+        self.launch_selected("run", Some(&self.config_path), &[], true, Some(outer))
     }
 
     pub fn launch_without_config(
@@ -1112,11 +1126,11 @@ impl Fixture {
         verb: &str,
         overrides: &[(&str, &str)],
     ) -> Result<Run<'_>, String> {
-        self.launch_selected(verb, None, overrides, false)
+        self.launch_selected(verb, None, overrides, false, None)
     }
 
     pub fn launch_config_alias(&self, verb: &str, config: &Path) -> Result<Run<'_>, String> {
-        self.launch_selected(verb, Some(config), &[], false)
+        self.launch_selected(verb, Some(config), &[], false, None)
     }
 
     fn launch_selected(
@@ -1125,6 +1139,7 @@ impl Fixture {
         selected: Option<&Path>,
         overrides: &[(&str, &str)],
         allow_breakaway: bool,
+        outer: Option<&Job>,
     ) -> Result<Run<'_>, String> {
         if !["run", "register", "unregister"].contains(&verb) {
             return Err("unknown test CLI verb".to_owned());
@@ -1166,7 +1181,13 @@ impl Fixture {
         let baseline_helpers = helper_snapshot()?;
         let job = Job::new(allow_breakaway)?;
         let started = Instant::now();
-        let helper = job.launch(&self.binary, &arguments, &self.root, &mut environment)?;
+        let helper = job.launch(
+            &self.binary,
+            &arguments,
+            &self.root,
+            &mut environment,
+            outer,
+        )?;
         Ok(Run {
             fixture: self,
             helper,
@@ -1438,6 +1459,7 @@ impl Run<'_> {
             &format!("\"{}\"", script.display()),
             &self.fixture.root,
             &mut environment,
+            None,
         )
     }
 }

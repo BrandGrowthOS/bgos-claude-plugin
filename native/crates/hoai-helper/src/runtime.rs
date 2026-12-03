@@ -22,7 +22,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetFileAttributesW, FILE_ATTRIBUTE_DIRECTORY, INVALID_FILE_ATTRIBUTES,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{SetThreadErrorMode, SEM_FAILCRITICALERRORS};
-use windows_sys::Win32::System::Environment::{GetCommandLineW, GetCurrentDirectoryW};
+use windows_sys::Win32::System::Environment::GetCurrentDirectoryW;
 use windows_sys::Win32::System::JobObjects::IsProcessInJob;
 use windows_sys::Win32::System::LibraryLoader::{
     GetModuleFileNameW, SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
@@ -67,14 +67,18 @@ pub fn harden() -> Result<(), u32> {
 struct Arguments {
     verb: String,
     config_path: String,
+    relaunched: bool,
 }
+
+const RELAUNCH_MARKER: &str = "--relaunched";
 
 fn arguments() -> Result<Arguments, ()> {
     let values: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|value| value.into_string().map_err(|_| ()))
         .collect::<Result<_, _>>()?;
-    if values.len() != 3
+    let relaunched = values.len() == 4 && values[0] == "run" && values[3] == RELAUNCH_MARKER;
+    if (values.len() != 3 && !relaunched)
         || !matches!(values[0].as_str(), "run" | "register" | "unregister")
         || values[1] != "--config"
         || values[2].contains(['"', '\0'])
@@ -93,6 +97,7 @@ fn arguments() -> Result<Arguments, ()> {
     Ok(Arguments {
         verb: values[0].clone(),
         config_path,
+        relaunched,
     })
 }
 
@@ -126,7 +131,7 @@ pub fn entry(mut hardening: Result<(), u32>) -> i32 {
         }
     };
     if arguments.verb == "run" {
-        supervise(config, &arguments.config_path)
+        supervise(config, &arguments.config_path, arguments.relaunched)
     } else {
         registration(
             &config,
@@ -241,20 +246,13 @@ fn mutex_failure(failure: MutexFailure, logger: &Logger) -> i32 {
     }
 }
 
-fn relaunch_outside_job() -> Result<u32, u32> {
-    let application = wide(&current_image()?);
+fn relaunch_outside_job(config_path: &str) -> Result<u32, u32> {
+    let image = current_image()?;
+    let application = wide(&image);
     let directory = current_directory()?;
-    let original = unsafe { GetCommandLineW() };
-    if original.is_null() {
-        return Err(87);
-    }
-    let mut length = 0;
-    unsafe {
-        while *original.add(length) != 0 {
-            length += 1;
-        }
-    }
-    let mut command = unsafe { std::slice::from_raw_parts(original, length + 1) }.to_vec();
+    let mut command = wide(&format!(
+        "\"{image}\" run --config \"{config_path}\" {RELAUNCH_MARKER}"
+    ));
     let mut startup: STARTUPINFOW = unsafe { zeroed() };
     startup.cb = size_of::<STARTUPINFOW>() as u32;
     let mut child: PROCESS_INFORMATION = unsafe { zeroed() };
@@ -396,7 +394,7 @@ fn record_failure(
     logger.record(code, path, None)
 }
 
-fn supervise(config: Config, config_path: &str) -> i32 {
+fn supervise(config: Config, config_path: &str, relaunched: bool) -> i32 {
     let directory = Path::new(&config.state_dir);
     let logger = Logger::new(directory);
     let mutex = match acquire_mutex(config_path) {
@@ -408,9 +406,19 @@ fn supervise(config: Config, config_path: &str) -> i32 {
         let _ = logger.record(last_code(), None, None);
         return 1;
     }
-    let (mutex, job_result, job_error) = if in_job != 0 {
+    let (mutex, job_result, job_error) = if in_job == 0 {
+        (mutex, "not in job", 0)
+    } else if relaunched {
+        if logger
+            .append("Still in a job after relaunch. Continuing in this job.\n")
+            .is_err()
+        {
+            return 1;
+        }
+        (mutex, "still in job after relaunch", 0)
+    } else {
         drop(mutex);
-        match relaunch_outside_job() {
+        match relaunch_outside_job(config_path) {
             Ok(pid) => {
                 return if logger.record(0, None, Some(pid)).is_ok() {
                     0
@@ -426,8 +434,6 @@ fn supervise(config: Config, config_path: &str) -> i32 {
                 (mutex, "breakaway refused", code)
             }
         }
-    } else {
-        (mutex, "not in job", 0)
     };
     let _mutex = mutex;
     let pid = unsafe { GetCurrentProcessId() };

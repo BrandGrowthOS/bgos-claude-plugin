@@ -80,6 +80,10 @@ impl Logger {
             line.push_str(&format!(" pid={pid}"));
         }
         line.push('\n');
+        self.append(&line)
+    }
+
+    pub(crate) fn append(&self, line: &str) -> io::Result<()> {
         if line.len() as u64 > LOG_LIMIT {
             return Err(io::Error::from_raw_os_error(ERROR_BUFFER_OVERFLOW as i32));
         }

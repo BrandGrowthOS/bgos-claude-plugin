@@ -738,6 +738,41 @@ fn deny_breakaway_records_and_stays() {
 }
 
 #[test]
+fn relaunched_child_still_in_job_stops_after_one_attempt() {
+    let fixture = Fixture::new("nested-job").expect("scratch fixture");
+    // The inner job allows the first handoff. The outer job bounds even a broken helper.
+    let outer = Job::new(false).expect("refusing outer job");
+    let mut run = fixture.launch_in_nested_job(&outer).expect("nested launch");
+    assert_eq!(run.helper.exit_code(Duration::from_secs(30)).unwrap(), 0);
+    let state = published_state(&mut run, |state| {
+        state["watcherPid"].as_u64().is_some_and(|pid| pid > 0)
+    });
+    let child_pid = state["helperPid"].as_u64().unwrap() as u32;
+    assert_ne!(child_pid, run.helper.pid);
+    let child = run.process(child_pid);
+    assert!(child.in_this_job(&outer).unwrap());
+    assert!(!child.in_this_job(run.job.as_ref().unwrap()).unwrap());
+    let log = fixture.log();
+    let handoffs: Vec<_> = log
+        .lines()
+        .filter_map(|line| line.split_once(" pid="))
+        .collect();
+    assert_eq!(handoffs.len(), 1, "one successful handoff");
+    assert_eq!(handoffs[0].1, child_pid.to_string());
+    assert_eq!(
+        state["inJob"], "still in job after relaunch",
+        "no second breakaway attempt"
+    );
+    assert_eq!(state["inJobErrorCode"], 0);
+    assert_eq!(
+        log.lines()
+            .filter(|line| *line == "Still in a job after relaunch. Continuing in this job.")
+            .count(),
+        1,
+    );
+}
+
+#[test]
 fn job_membership_reads_the_job_named() {
     let fixture = Fixture::new("job-named").expect("scratch fixture");
     let mut run = fixture
