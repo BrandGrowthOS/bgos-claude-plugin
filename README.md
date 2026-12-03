@@ -932,9 +932,10 @@ is deduped, so the same decision is never told twice.
 
 **A mission belongs to ONE CHAT.** `create_mission`, `tick_mini_goal` and
 `complete_mission` take an optional `chat_id`: pass the chat you are answering
-in, and omit it only when you truly mean the agent's main chat. Each chat holds
-at most one open mission, so starting one in a side chat never sets aside the
-main chat's mission. An agent with one chat behaves exactly as it did before.
+in, and omit it only when you truly mean the agent's main chat. When exactly
+one mission is open in that chat, a new create normally replaces it. Pass
+`alongside: true` to keep it open beside the new card. You can have up to 5
+open missions in a chat. In a group, each agent still has one open mission.
 With no `chat_id` named the daemon uses the chat of the turn, then the first
 chat it watches, skipping any chat the server would refuse a mission in (a
 meeting room, or a chat whose last message came from somebody other than the

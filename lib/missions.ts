@@ -37,7 +37,7 @@
  * 3. AN ABSENT BLOCK IS AN ABSENT KEY. Never `verdict: null`, never an empty
  *    object: the backend runs whitelist: true and would strip or reject it.
  *
- * Create body: { title, miniGoals: [{ name, doneWhen }], chatId? }.
+ * Create body: { title, miniGoals: [{ name, doneWhen }], chatId?, alongside?: true }.
  * Complete body: { summary? }, where summary is at most 500 chars. The backend
  * accepts 2..20 goals (the trained flow targets 4 to 10), assigns goal ids
  * 1..n, auto-completes on the last tick, and treats a tick of an already-done
@@ -48,8 +48,8 @@
  * `?chatId=` on the active read asks for that chat's open mission. OMITTING
  * the chat means the agent's MAIN chat, which is exactly what a single-chat
  * agent has always meant, so the requests below are byte identical to the
- * pre-0.41.0 ones when no chat is named. Each chat holds at most one open
- * mission, so creating one in chat A never sets aside chat B's mission. Never
+ * pre-0.41.0 ones when no chat or alongside flag is supplied. Creating a
+ * mission in one chat leaves every other chat's missions alone. Never
  * send `chatId: null`: the backend's ValidationPipe runs with whitelist: true
  * and strips an undeclared or wrongly typed field in silence, so a null would
  * be a lie with no error anywhere.
@@ -107,6 +107,7 @@ export interface MissionGoalWaiting {
 export interface MissionCreateBody {
   title: string
   miniGoals: MissionGoalBody[]
+  alongside?: true
   /** Present ONLY when the caller named a chat. Never null: see the header. */
   chatId?: number
 }
@@ -386,6 +387,7 @@ export function buildMissionCreateBody(input: {
   title?: unknown
   mini_goals?: unknown
   chat_id?: unknown
+  alongside?: unknown
 }): MissionBuildResult<MissionCreateBody> {
   const { title, mini_goals, chat_id } = input
 
@@ -405,6 +407,7 @@ export function buildMissionCreateBody(input: {
   const miniGoals = goals.body
 
   const body: MissionCreateBody = { title: trimmedTitle, miniGoals }
+  if (input.alongside === true) body.alongside = true
   // A chat is OPTIONAL and, when absent, the key must not exist at all. A
   // refusal here is better than a silent main-chat create: a mission planted
   // in the wrong chat sets aside the wrong chat's mission.
