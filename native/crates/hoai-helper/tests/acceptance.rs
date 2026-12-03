@@ -555,13 +555,11 @@ fn register_roundtrip_touches_only_own_value() {
     let values = key.values().unwrap();
     let name = hoai_common::helper_value_name(&fixture.home.to_string_lossy(), Some("gh"))
         .expect("helper name");
+    let binary_path = support::full_path(&fixture.binary.to_string_lossy()).unwrap();
     let config_path = support::full_path(&fixture.config_path.to_string_lossy()).unwrap();
     assert_eq!(
         values.get(&name),
-        Some(&format!(
-            "\"{}\" run --config \"{config_path}\"",
-            fixture.binary.display()
-        )),
+        Some(&format!("\"{binary_path}\" run --config \"{config_path}\"")),
         "exact REG_SZ command"
     );
     assert_eq!(values.len(), 2, "only helper and sentinel values");
