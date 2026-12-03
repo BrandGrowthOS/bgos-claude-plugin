@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.15 (2026-12-03)
+
+**A stamp test no longer fails at random on Windows.** `processStamp` takes an optional `alive` check in its deps, used when the process read fails, so a test's made-up pid never meets a real process on the machine running it (Windows ignores a pid's low two bits, so 4242 could reach a live 4240). Without it the same `kill(pid, 0)` probe runs, and only ESRCH counts as gone: no production change.
+
+- Tests: `test/lane-process.test.ts` (a failed read answers from the alive check alone; red before the fix).
+
 ## 0.91.14 (2026-12-03)
 
 **Listing peers shows the circle of the person who asked.** `list_peers` uses the same turn as `peer_status`. A helper can reply to a peer, a meeting or a chat of unknown kind only during the turn that started it. It can still reply in a known main or group chat after that turn ends.
