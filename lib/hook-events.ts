@@ -252,6 +252,10 @@ export interface TurnState {
   startedAt: number
   lastActivityAt: number
   lastCompactMarkerAt: number | null
+  /** The ids of the background jobs running at the last turn end, as a sorted
+   *  JSON array. Only a job not in it is news at the next turn end: on
+   *  2026-12-02 one watcher alive for two hours posted its bubble 69 times. */
+  lastContinuesKey: string | null
 }
 
 /** How many cards a turn state holds for working children at once.
@@ -274,6 +278,7 @@ export function emptyTurn(): TurnState {
     startedAt: 0,
     lastActivityAt: 0,
     lastCompactMarkerAt: null,
+    lastContinuesKey: null,
   }
 }
 
@@ -908,6 +913,7 @@ const cloneTurn = (state: TurnState): TurnState => ({
   startedAt: state.startedAt,
   lastActivityAt: state.lastActivityAt,
   lastCompactMarkerAt: state.lastCompactMarkerAt,
+  lastContinuesKey: state.lastContinuesKey,
 })
 
 const rowsOf = (state: TurnState): ToolRow[] =>
@@ -1301,8 +1307,41 @@ function markCompacted(next: TurnState, raw: Record<string, unknown>, now: numbe
   return [compactMarker(reason, before, after)]
 }
 
-const backgroundWhat = (raw: Record<string, unknown>): string => {
-  const list = Array.isArray(raw.background_tasks) ? raw.background_tasks : []
+const backgroundId = (t: unknown): string => {
+  if (typeof t === 'string') return t
+  if (isRecord(t)) {
+    for (const key of ['id', 'task_id', 'description', 'command']) {
+      const v = t[key]
+      if (typeof v === 'string' && v !== '') return v
+    }
+  }
+  return JSON.stringify(t)
+}
+
+const announcedIds = (key: string | null): Set<string> => {
+  if (key === null) return new Set()
+  try {
+    const parsed: unknown = JSON.parse(key)
+    return new Set(Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [])
+  } catch {
+    return new Set()
+  }
+}
+
+/** The background jobs at this turn end that the last announcement did not
+ *  name. Only these are news: a job still running, or one that ended while
+ *  another runs, posts nothing (2026-12-02: one watcher posted its row 69
+ *  times, one per turn end, and short helpers coming and going would repeat
+ *  the long job's row each time). */
+const newBackgroundTasks = (list: unknown[], lastKey: string | null): unknown[] => {
+  const seen = announcedIds(lastKey)
+  return list.filter((t) => !seen.has(backgroundId(t)))
+}
+
+const backgroundKey = (list: unknown[]): string | null =>
+  list.length === 0 ? null : JSON.stringify(list.map(backgroundId).sort())
+
+const backgroundWhat = (list: unknown[]): string => {
   const first = list[0]
   if (typeof first === 'string') return first.trim()
   if (isRecord(first)) {
@@ -1314,10 +1353,9 @@ const backgroundWhat = (raw: Record<string, unknown>): string => {
   return ''
 }
 
-function turnContinuesMarker(raw: Record<string, unknown>): Effect | null {
-  const list = Array.isArray(raw.background_tasks) ? raw.background_tasks : []
+function turnContinuesMarker(list: unknown[]): Effect | null {
   if (list.length === 0) return null
-  const what = clipForWire(redactForWire(backgroundWhat(raw)), MARKER_WHAT_MAX)
+  const what = clipForWire(redactForWire(backgroundWhat(list)), MARKER_WHAT_MAX)
   const payload: Record<string, unknown> = { kind: 'turn_continues' }
   if (what) payload.what = what
   const title = 'Work continues in the background'
@@ -1482,8 +1520,10 @@ export function applyHookEventToTurn(
         effects.push(keepCard ? cardEffect(next, false) : cardEffect(next, true, now))
       }
       if (next.tasks.size > 0) effects.push({ kind: 'steps', turnId: next.turnId, steps: [] })
-      const marker = turnContinuesMarker(raw)
+      const running = Array.isArray(raw.background_tasks) ? raw.background_tasks : []
+      const marker = turnContinuesMarker(newBackgroundTasks(running, next.lastContinuesKey))
       if (marker) effects.push(marker)
+      next.lastContinuesKey = backgroundKey(running)
       // Before turn_end, which every reader of this file may assume is last.
       effects.push({ kind: 'goal_poll' })
       if (keepCard) {

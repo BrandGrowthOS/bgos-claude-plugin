@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.13 (2026-12-03)
+
+**The background row posts once per new job, not once per turn.** At every turn end while a background job ran, the plugin posted "Work continues in the background" again, so one long running watcher filled the owner's chat with the same row (69 times in one evening for a single job). The plugin now remembers which jobs were running at the last turn end and posts only for a job it has not seen, naming that job. A job still running, or one that ends while another runs, posts nothing.
+
+- Tests: `test/hook-events.test.ts` (same job again posts nothing; a new job posts once and is named; a short helper coming and going repeats nothing; red before the fix).
+
 ## 0.91.12 (2026-12-03)
 
 **`send_to_peer` and `add_to_meeting` carry the turn's person, as `schedule` does.**
