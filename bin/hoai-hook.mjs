@@ -75,8 +75,17 @@ export const PAYLOAD_MAX_BYTES = 256 * 1024
 const PRIVATE_TURN_TOKEN = /<hoai-private-turn id="[a-f0-9-]{36}"\/>/g
 /** The tag lib/private-turn.mjs (PRIVATE_UNTRACKED_TAG) puts on a card with no delivery behind it. */
 const PRIVATE_UNTRACKED_TAG = '<hoai-untracked/>'
+/** These prompt forms have no verified delivery of their own. The header is used only to withhold receipts. */
+export function isPrivateFeedback(prompt) {
+  if (typeof prompt !== 'string') return false
+  const text = prompt.trimStart()
+  return text.startsWith('<task-notification>') || text.startsWith('Stop hook feedback:')
+}
+
 /** Per field clip inside a reduced tool_input. */
 export const REDUCED_FIELD_MAX = 200
+/** A confirmed new SKILL.md keeps this head of its body: FRONTMATTER_READ_MAX in lib/skills-inventory.ts (pinned by test/skill-save.test.ts). */
+export const SKILL_HEAD_KEPT = 8192
 
 /**
  * This process's tag: random, so two forwarders started in the same
@@ -293,6 +302,20 @@ export function clipPayload(payload, maxBytes = PAYLOAD_MAX_BYTES) {
     // The kept keys loop above has no way to shrink an object, so it put the
     // whole response in. Replace it with the reduced one, or drop it.
     const response = reduceToolResponse(payload.tool_response)
+    // Bind a shortened Write to the original result before either body is discarded.
+    if (payload.tool_name === 'Write' && isRecord(response) && response.type === 'create' &&
+        payload.tool_response.userModified === false && payload.tool_response.originalFile === null &&
+        typeof payload.tool_input?.content === 'string' && payload.tool_input.content === payload.tool_response.content &&
+        payload.tool_input.file_path === payload.tool_response.filePath) {
+      response.confirmedCreate = true
+      // A new SKILL.md keeps its whole path and the head the saved note reads its
+      // front matter from (lib/skill-save.ts): no more than a small payload carries.
+      const path = payload.tool_input.file_path
+      if (typeof path === 'string' && /(?:^|[\\/])SKILL\.md$/.test(path) && isRecord(reduced.tool_input)) {
+        reduced.tool_input.file_path = path
+        reduced.tool_input.content = payload.tool_input.content.slice(0, SKILL_HEAD_KEPT)
+      }
+    }
     if (response === undefined) delete reduced.tool_response
     else reduced.tool_response = response
   }
@@ -319,6 +342,7 @@ export function clipPayload(payload, maxBytes = PAYLOAD_MAX_BYTES) {
     // this plugin's drops it (the re-review of c69224fe).
     const kept = (payload.prompt.match(PRIVATE_TURN_TOKEN) ?? []).slice(0, 2)
     if (payload.prompt.includes(PRIVATE_UNTRACKED_TAG)) kept.push(PRIVATE_UNTRACKED_TAG)
+    reduced.hoai_feedback = isPrivateFeedback(payload.prompt)
     reduced.prompt = kept.join('\n')
     reduced.prompt_sha256 = createHash('sha256').update(payload.prompt).digest('hex')
   }
@@ -471,7 +495,7 @@ export async function main(opts = {}) {
 
 // REAL paths on both sides: node resolves the module URL through symlinks but
 // leaves argv[1] as the caller wrote it, so a launch through an aliased home
-// (/Users/fitecho is /Users/bgos) skipped main() silently (board bbbf3438).
+// (/Users/you-link is /Users/you) skipped main() silently (board bbbf3438).
 function isRunAsMain(argv1 = process.argv[1], moduleUrl = import.meta.url) {
   if (typeof argv1 !== 'string' || !argv1) return false
   try {

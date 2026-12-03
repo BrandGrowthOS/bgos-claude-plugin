@@ -743,6 +743,7 @@ All share the same plugin installation at `~/bgos-claude-plugin/`.
 |------|-------------|
 | `reply` | Send a message with optional file attachments and interactive buttons |
 | `edit_message` | Edit a previously sent message |
+| `react` | Add or remove your emoji reaction to a message. Requires this agent to be paired. One emoji per message; a new emoji replaces the old one. Use it to acknowledge or agree; in your chat with your owner, a message that needs no words back (thanks, ok, a done confirmation) gets a reaction and nothing else, and it never stands in for answering a question or reporting a result. |
 | `rename_chat` | Set a descriptive title on a chat |
 | `ask_user_input` | One card of 1 to 4 multiple-choice questions; returns pending, every answer arrives as one `ask_answered` event |
 | `withdraw_ask` | Retire a question card you no longer need |
@@ -797,12 +798,14 @@ For local files:
 
 | Category | Formats | Max Size |
 |----------|---------|----------|
-| Image | JPEG, PNG, GIF, WebP, SVG, BMP, TIFF | 10 MB |
-| Video | MP4, WebM, MOV, AVI, MKV | 100 MB |
-| Audio | MP3, WAV, OGG, M4A, AAC, FLAC | 20 MB |
-| Document | PDF, TXT, CSV, DOC/DOCX, XLS/XLSX, PPT/PPTX, JSON, ZIP | 25 MB |
+| Image | JPEG, PNG, GIF, WebP, SVG, BMP, TIFF | 200 MB |
+| Video | MP4, WebM, MOV, AVI, MKV | 200 MB |
+| Audio | MP3, WAV, OGG, M4A, AAC, FLAC | 200 MB |
+| Document | PDF, TXT, CSV, DOC/DOCX, XLS/XLSX, PPT/PPTX, JSON, ZIP | 200 MB |
 
-Files under 5 MB are sent inline (base64). Larger files are uploaded via S3 presigned URL.
+The 200 MB limit is for an agent paired to its owner. An agent connected with a raw API key keeps the older limits: image 10 MB, video 100 MB, audio 20 MB, document 25 MB.
+
+Files under 5 MB are sent inline (base64). Larger files go through a direct upload session: the file is sent straight from disk to storage in parts (8 MiB each above 16 MiB), so the plugin never holds more than one part of it in memory. `boards_attach` takes a `file_path` up to 200 MB the same way; its `content_base64` stays at 25 MB, since those bytes are already whole in memory.
 
 ### Sending Interactive Buttons
 
@@ -929,9 +932,10 @@ is deduped, so the same decision is never told twice.
 
 **A mission belongs to ONE CHAT.** `create_mission`, `tick_mini_goal` and
 `complete_mission` take an optional `chat_id`: pass the chat you are answering
-in, and omit it only when you truly mean the agent's main chat. Each chat holds
-at most one open mission, so starting one in a side chat never sets aside the
-main chat's mission. An agent with one chat behaves exactly as it did before.
+in, and omit it only when you truly mean the agent's main chat. When exactly
+one mission is open in that chat, a new create normally replaces it. Pass
+`alongside: true` to keep it open beside the new card. You can have up to 5
+open missions in a chat. In a group, each agent still has one open mission.
 With no `chat_id` named the daemon uses the chat of the turn, then the first
 chat it watches, skipping any chat the server would refuse a mission in (a
 meeting room, or a chat whose last message came from somebody other than the
@@ -987,6 +991,17 @@ when resuming work. A new prompt also clears old selections if Stop was missed.
 Helper tool activity counts for the parent session. A helper ending does not
 clear other workers' goals; the parent session's Stop clears all its selections.
 A single tool running silently for 15 minutes reaches the same idle threshold.
+
+Work that outlives the turn, such as workers the agent started in the
+background, takes a held mark: `set_goal_working` with `held: true` (120
+minutes) or `held_minutes` (1 to 240). `Stop`, `SessionEnd`, a new prompt and
+the 15 minute idle rule leave a held mark on. The daemon sweep refreshes it
+every 10 minutes, and it ends when its hold runs out, when the agent sends
+`working: false`, or when the goal is ticked or cancelled or its mission
+closes. Calling again restarts the hold; a call without a hold makes the mark
+an ordinary one again. A daemon with no hook intake has no sweep, so there it
+sends an ordinary mark and says it cannot hold it. Stand-down still clears
+held marks.
 
 The existing asynchronous forwarder writes only the hook spool, and the daemon
 uses the original acting-user scope for HTTP. No credentials are added to hook
@@ -1303,13 +1318,14 @@ What the flag turns on, when the backend serves the feature:
 | `BGOS_USAGE_REPORT` | No | `"off"` disables the per-turn usage self-report (Fleet Pulse). Default: on |
 | `BGOS_USAGE_BILLING_MODE` | No | `"api"` for API-key-billed sessions (reports as api billing). Default: `subscription` (Claude Max: token usage only, never dollars) |
 | `BGOS_REQUIRE_CONFIRMED_DISPATCH` | No | `"true"` to reject voice dispatches lacking `confirmed:true` (the Iris G5 confirm-gate belt; the backend already withholds unconfirmed proposals, this adds daemon-side defense in depth). Default: off |
+| `BGOS_QUIET_TURN` | No | `"off"` (or `0`, `false`, `no`) switches off the quiet turn wait on this machine. The wait is on only while the SERVER says so (its `VOICE_ASK_STAMP` switch, read from the capabilities reply at start and on every reconnect); with the server's switch off nothing is ever held, whatever this says. When it is on: while the owner's own turn runs (a stamped voice ask, a typed message, a scheduled wake) every other channel card waits outside it, five minutes at most, so nobody else's words end that turn's trust. A card with a deadline of its own waits less (a meeting card 150 s, a voice question not at all), and a turn that ends while the session is still working keeps the others outside until the session stops. Off, every card goes out at once, as before 0.88.0. |
 | `BGOS_UPDATE_STREAM` | No | `"true"` opts into the Agent Update Stream (sequenced pushes + session-token catch-up; see the section above). Anything else, including unset, keeps the daemon byte-for-byte on the legacy paths. Default: off |
 
 ### Permission Modes
 
 **Auto-approve** (`BGOS_AUTO_APPROVE=true`): All tool permissions are automatically approved. Best for trusted environments.
 
-**Interactive** (default): a tool permission is posted to the BGOS chat as a real approval card, carrying the tool, the command it wants to run, and two buttons: **Allow once** and **Deny**. Tapping one answers the request.
+**Interactive** (default): a tool permission is posted to the BGOS chat as a real approval card, carrying the tool, the command it wants to run, and two buttons: **Allow once** and **Deny**. Tapping one answers the request. The card needs a paired agent: the server takes an approval card in the owner's own chat only from the agent's pairing, so on an install that connects with an account API key the card is refused and the request is denied. The daemon says so at boot and on each request.
 
 **How long it waits is the owner's choice, not this daemon's.** Every card carries this daemon's offer, `1800` seconds, which is the longest it can hold its side of a request open. The server stores the smaller of that and the per agent wait set for this agent, and the stored number is what the card in your hand counts down. Behind it this daemon keeps a local backstop of that stored wait plus `90` seconds, for the one case the card cannot cover: a server that never answers at all. The old two minute auto deny is gone, because it declared a refusal while the card in the owner's hand was still perfectly tappable.
 

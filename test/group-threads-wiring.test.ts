@@ -123,8 +123,9 @@ test('server.ts answers group_thread_end through the group lanes, and stops them
   assert.match(server, /Promise\.allSettled\(\[threadLanes\.stopAll\(\), groupLanes\.stopAll\(\), asideForks\.stopAll\(\)\]\)/)
   assert.match(server, /onPaused: \(\{ chatId, title, summary \}\) => groupSummaries\.add\(\{ chatId, title, summary \}\)/)
   // A group lane's prompt meets the owner's gate: approvals always the card, full the owner's whole handler.
-  assert.match(server, /const ownHandler = input\.level === 'full' \? permissionRequestHandler\(\) : null/)
-  assert.match(server, /\? ownHandler\(\{ method: 'notifications\/claude\/channel\/permission_request', params \}\)\n\s*: relayPermissionToOwner\(params\)/)
+  // Full goes through the owner's own handler, under the id the group prompt already holds.
+  assert.match(server, /const ownHandler = input\.level === 'full' \? handlePermissionRequest : null/)
+  assert.match(server, /\? ownHandler\(params\)\n\s*: relayPermissionToOwner\(params\)/)
 })
 
 // -- the capability -----------------------------------------------------------
@@ -470,4 +471,47 @@ test('round 5 B: HOAI_GROUP_LEVELS is on only for the literal true, and group_le
   assert.equal(declaredCapabilities({ ...base, groupLevels: true, platform: 'win32' }).includes(GROUP_LEVELS_TOKEN), false)
   const manager = server.slice(server.indexOf('const groupLanes = new GroupLaneManager({'), server.indexOf('\n})\n', server.indexOf('const groupLanes = new GroupLaneManager({')))
   assert.match(manager, /levelsEnabled: groupLevelsEnabled\(process\.env\),/)
+})
+
+test('a group reaction leaves the original message available for forwarding', () => {
+  const at = server.indexOf('function routeGroupDelivery(')
+  assert.ok(at > 0)
+  const source = server.slice(at, server.indexOf('\n}\n', at) + 2)
+  const js = ts.transpileModule(source + '\nreturn routeGroupDelivery', {
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.None,
+    },
+  }).outputText
+  const remembered: number[] = []
+  const route = new Function(
+    'groupRouteOf',
+    'groupLanesOn',
+    'updateDrainMode',
+    'groupLanes',
+    'readGroupDelivery',
+    'rememberForwarded',
+    'log',
+    js,
+  )(
+    groupRouteOf,
+    () => true,
+    false,
+    { deliver: () => true },
+    readGroupDelivery,
+    (id: number) => remembered.push(id),
+    () => {},
+  )
+  const input = { messageId: stamped.messageId, text: 'Ready?' }
+  const records = [{ lane: 'group:' + stamped.chatId }]
+  assert.equal(
+    route(records, { ...input, key: 'reaction:' + input.messageId }, 'socket'),
+    true,
+  )
+  assert.deepEqual(remembered, [])
+  assert.equal(
+    route(records, { ...input, key: String(input.messageId) }, 'socket'),
+    true,
+  )
+  assert.deepEqual(remembered, [input.messageId])
 })

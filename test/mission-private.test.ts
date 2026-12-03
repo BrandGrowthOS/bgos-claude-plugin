@@ -192,7 +192,7 @@ function rig(privateCall: { actingUserId: string; chatId: string; headers: Recor
     turnChat: { current: () => ({ chatId: privateCall.chatId }) },
     resolveAuthorizedChat: (chatId: string) => ({ ok: true, chatId }),
     formatMissionSummary: () => 'summary',
-    rememberMissionSelfWrite: () => {}, noteMissionPendingSelfWrite: () => {},
+    rememberMissionSelfWrite: () => {}, noteMissionPendingSelfWrite: () => {}, noteOwnMissionCreate: () => () => {},
     bgosGetCachedOn304: async (path: string) => { sent.push({ method: 'GET cached', path, headers: {} }); onRead?.(); return answer },
     bgosGet: async (path: string, opts?: { headers?: Record<string, string> }) => { sent.push({ method: 'GET', path, headers: headersOf(opts?.headers) }); onRead?.(); return answer },
     bgosPost: async (path: string, body: unknown, opts?: { headers?: Record<string, string> }) => { sent.push({ method: 'POST', path, body, headers: headersOf(opts?.headers) }); return answer },
