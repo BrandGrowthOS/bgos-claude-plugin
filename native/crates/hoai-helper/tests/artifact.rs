@@ -136,7 +136,7 @@ impl PeImage {
 }
 
 #[test]
-#[ignore = "needs the C2 release build"]
+#[ignore = "requires the release helper executable"]
 fn release_has_gui_subsystem() {
     let pe = PeImage::load();
     let subsystem = read_u16(&pe.bytes, pe.optional + 68);
@@ -145,7 +145,7 @@ fn release_has_gui_subsystem() {
 }
 
 #[test]
-#[ignore = "needs the C2 release build"]
+#[ignore = "requires the release helper executable"]
 fn release_imports_and_dependent_load_flag() {
     let pe = PeImage::load();
     let system = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot is required"))
@@ -210,7 +210,7 @@ fn query_version_string(data: &[u8], language: u16, codepage: u16, name: &str) -
 }
 
 #[test]
-#[ignore = "needs the C2 release build"]
+#[ignore = "requires the release helper executable"]
 fn release_version_resource_matches_plugin() {
     let path = release_path();
     let path_wide = wide(path.as_os_str());
