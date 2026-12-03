@@ -818,7 +818,8 @@ is true, call `tick_mini_goal` with its `goal_id` and a short `evidence` line;
 tick per goal as you go, never in one batch at the end (ticks are quiet, no
 user ping). Ticking the last open goal completes the mission automatically;
 call `complete_mission` only to end early when remaining goals became moot.
-ONE active mission per agent; creating a new one abandons the previous. Do NOT
+When one mission is open in this chat, a new create normally replaces it.
+Pass `alongside: true` to keep both cards open, up to 5 open missions. Do NOT
 create missions for single-step or conversational asks. This applies even when
 the bgos tools are deferred: search for the tool by name and call it.
 

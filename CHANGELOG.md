@@ -2,7 +2,7 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.91.9 (2026-12-02)
+## 0.91.17 (2026-12-03)
 
 Always ask asks before a command deletes a file, uses admin rights, uses a secret key or sends data off this computer, and its card names every risky thing the command does, the most dangerous first.
 
@@ -13,6 +13,51 @@ Always ask asks before a command deletes a file, uses admin rights, uses a secre
 **Always ask reads the ways a command reaches a key file.** The secret part of the list, held byte for byte with the server, reads a key named through old style arithmetic, and the lines after it, a key inside an unquoted here document whose body runs a command, through a local file URL, after a change into a key folder, as the value of an option, through a brace list, and with a shell escape in the path. A bracket test that compares two values with an angle bracket is read as a comparison, not a file read, so it does not ask. Both classifiers read every one of these the same, and each reading is linear in the length of the command.
 
 **Always ask reads a command kept inside a word, and a lane refuses what the list cannot read to its end.** A command written inside old style arithmetic (`$[ ... ]`) or a parameter's default (`${x:-...}`) runs, and asks as it does anywhere else. Inside a bracket test, a command substitution's own redirects write and read files, and so do a process substitution's (`<(...)` and `>(...)`), and a redirect written right against the closing brackets writes. An escaped backtick pair inside a backtick pair in an unquoted here document is read as the command it runs. A bracket test after a reserved word (`if [[ $v < id_rsa ]]`) compares two values and does not ask, the same as one at the start of a command. In a person's lane, a shell command longer than the list reads (a megabyte) that matched nothing is refused, as the server's lane route holds it. Each case is in the list held byte for byte with the server.
+
+## 0.91.15 (2026-12-03)
+
+**A stamp test no longer fails at random on Windows.** `processStamp` takes an optional `alive` check in its deps, used when the process read fails, so a test's made-up pid never meets a real process on the machine running it (Windows ignores a pid's low two bits, so 4242 could reach a live 4240). Without it the same `kill(pid, 0)` probe runs, and only ESRCH counts as gone: no production change.
+
+- Tests: `test/lane-process.test.ts` (a failed read answers from the alive check alone; red before the fix).
+
+## 0.91.14 (2026-12-03)
+
+**Listing peers shows the circle of the person who asked.** `list_peers` uses the same turn as `peer_status`. A helper can reply to a peer, a meeting or a chat of unknown kind only during the turn that started it. It can still reply in a known main or group chat after that turn ends.
+
+## 0.91.13 (2026-12-03)
+
+**The background row posts once per new job, not once per turn.** At every turn end while a background job ran, the plugin posted "Work continues in the background" again, so one long running watcher filled the owner's chat with the same row (69 times in one evening for a single job). The plugin now remembers which jobs were running at the last turn end and posts only for a job it has not seen, naming that job. A job still running, or one that ends while another runs, posts nothing.
+
+- Tests: `test/hook-events.test.ts` (same job again posts nothing; a new job posts once and is named; a short helper coming and going repeats nothing; red before the fix).
+
+## 0.91.12 (2026-12-03)
+
+**`send_to_peer` and `add_to_meeting` carry the turn's person, as `schedule` does.**
+
+Owner requests keep their usual headers. Checking a peer's status, closing a peer conversation and replying in a meeting also use the turn's person. A mixed turn whose sender cannot be verified is refused before anything is sent. As with `call_owner`, a helper started in an earlier turn is refused these tools. Replies into conversations with other agents carry the turn's person too.
+
+## 0.91.11 (2026-12-03)
+
+**Keep two mission cards open in the same chat.** Pass `alongside: true` to `create_mission` to start a separate card for another feature and keep the first card open.
+
+## 0.91.10 (2026-12-02)
+
+**A restarted agent can write in a group it sits in.** The daemon refuses a reply, rename or ask into a chat it was never told about, and it learnt a group or channel only from an inbound message, because `/peers/inbox` never lists them. That list lives in memory, so after a restart an agent could not post in its own group until somebody else wrote there. Chat discovery now also reads `GET /peers/seats`, the groups and channels where this agent holds a live seat and its owner an active membership, and admits exactly those. Nothing else is admitted: a group it is not seated in, one its owner left and one where only another person's agent sits are still refused before any POST, and the backend still decides every write. A backend without the route (404) is logged once and behaves as before. Needs the matching BGOS backend change.
+
+- Tests: `test/group-write-after-restart.e2e.test.ts` (the real daemon: restart then reply, red before the fix; negative controls; the 404 case) and `test/room-seats.test.ts`.
+
+## 0.91.9 (2026-12-02)
+
+**A goal line the plugin typed for a mission that has since closed no longer creates a mission, and a pause that lands while a goal is arming is kept.** Both are follow ups to the 0.90.43 goal loop fix.
+
+- **A line typed for a mission that closed takes no mission.** When a mission closed, the plugin dropped the goal lines it had typed for it, so a line still queued behind a busy turn answered with nothing to bind to, and the plugin asked the server and created a mission for it. With one open mission the worst case was a replace: the owner started mission B while A's line was queued, B armed at once, and A's line then created a mission that replaced B, so the owner's new mission was set aside. A line that landed after the 4 minute confirmation gave up did the same. Now such a line is kept, marked closed, and when it lands it takes no mission and creates none. Its goal is cleared, unless a newer line of the plugin is still on its way, which replaces it anyway.
+- **A pause that lands while a goal line is still in the air is kept.** The owner's pause rode only on the record of the arm in flight, and a second mission arming, or the confirmation giving up (before or after the pause), left the line without it. The paused mission was then handed the goal for that line, and its checks, or a "goal cleared" line, were written onto the paused card. Now the pause is kept on the typed line itself: when it lands, the paused mission is not handed the goal and nothing is written onto its card. Its goal is cleared unless a newer line is on its way, and Resume puts it back as before.
+- **Each typed line is tracked on its own until its own answer comes back.** The runtime answers the lines in the order they were typed, so a set sentinel settles the oldest line in the air with its words. A line already answered withholds nothing: when its mission closes it is dropped, so a person's own `/goal` with the same words later is still theirs. Two lines with the same words (a re-arm after the confirmation gave up) each get their answer, so neither reaches a create when the mission closes. A later line still in the air counts as newer even after its own confirmation gave up, so a closed line's clear never lands after it.
+- **Resume lifts the pause from the lines still in the air.** If the runtime never answered a typed line, the next line with the same words (a re-arm after the confirmation gave up) could look in the air for good, because a sentinel settles the oldest line with its words. A Pause then marked that line paused, and after Resume the new goal's sentinel took it, so the resumed goal was withheld from its mission: the runtime ran it, but its checks and its cap stop report never reached the card, and every later Pause and Resume of that mission did the same. Now a Resume lifts the pause from that mission's lines still in the air, so a line landing after Resume binds to the resumed mission, which is open again.
+- **Declared: with one open mission, a rewritten Done when line carries the turns already used.** Since 0.90.43, when the owner rewrites the Done when line of a Keep working mission, the new goal keeps counting from the checks already made (2 checks, then 3 after the next one), so the turn cap holds across the rewrite. Before 0.90.43 the count restarted at 0 there, by accident.
+- One session holds one goal across chats as well: a Keep working mission in a second chat waits for the goal of the first chat's mission instead of typing over it (since 0.90.43).
+
+Guards: `test/goal-lane-server.test.ts` (runs the real goal lane block of `server.ts` against a fake runtime and a fake server: the replace while the old line is queued, the other mission arming first, a line landing after the confirmation gave up, a pause mid arm with another mission arming and with the confirmation giving up before or after it, an answered line after its mission closed, two lines with the same words, a newer line whose confirmation gave up, the carried turn count, and a Pause and Resume after a line the runtime never answered; eight of its tests were red before this change and the two Pause and Resume tests on its first head, and the answered line test guards a person's own goal), `test/goal-writes.test.ts`, `test/goal-loop.test.ts`, `test/mission-ws-wiring.test.ts`.
 
 ## 0.91.8 (2026-12-02)
 
@@ -31,6 +76,33 @@ A connected agent can report a newly created skill to a server that requests sav
 A shortened hook line (a payload over 256 KB) keeps a new SKILL.md's whole path and the first 8192 characters of its body, the head the front matter is read from, so a large skill with a real header or a long agent folder is still reported.
 
 Guards: `test/skill-save.test.ts`, `test/hoai-hook.test.ts`.
+
+## 0.90.43 (2026-12-01)
+
+**Two open missions in one chat no longer make the goal loop open copies of them.** With two missions open in a chat (the second made with `alongside: true`) and Keep working on for both, each mission's frames armed its own `/goal`, typing over the other's, and the set sentinel of every line that had been typed over matched nothing the lane held. The lane then asked the server for the chat's open mission, got the 409 that several open missions answer, and created a mission with the same title and no goals beside them, again and again until the server's limit of 5 open missions per chat refused more. Setting the copies aside freed slots, and the loop filled them again.
+
+- **One session holds one goal.** While another open mission's goal is held or arming, a mission's frames arm nothing, and it is left to its own Keep working wakes. A goal held for a mission that has closed, one the runtime dropped (a stop or a pause), and an arm the owner stopped hold nothing, so a replace and the next mission after one closes arm at once, as before.
+- **A goal the lane typed itself never creates a mission.** Its set sentinel binds to the mission it was typed for, by id, even when a newer arm replaced the record, and that mission's Keep working switch and turn cap come back with it.
+- **A goal whose words are an open mission's goal or title binds to that mission.** The open missions the plugin has seen frames for answer first, then the server's read, whose 409 now counts as an answer naming each open mission by id and title instead of an error.
+- **With several open missions and none of them naming the goal, no mission is created beside them.** The goal still runs; it writes no checks. With one open mission, a goal a person types gets its own mission as before.
+
+Guards: `test/goal-loop.test.ts` (the loop itself, driven through the lane's decisions with two open missions, red before this change; the late sentinel; a restart replaying a sentinel; one open mission unchanged; the server wiring), `test/goal-writes.test.ts`, `test/mission-ws-wiring.test.ts`.
+
+## 0.90.42 (2026-12-01)
+
+**A goal whose working mark once went unanswered can be marked again.** When a `set_goal_working` write got no answer (a timeout, a dropped connection, a daemon that died mid request), the plugin kept a fence for that goal so a later mark could not be overtaken by the unknown write. Nothing ever removed it: a `working: false` for the goal went through, but every later `working: true` was refused with "This goal has an unconfirmed write; a later selection cannot safely replace it", for good, and the sweep kept clearing the goal, so a goal with a running worker showed idle on the mission card. Other goals in the same call were marked as usual.
+
+- **Once the unanswered write has settled, the next write lifts the fence and goes through**, whatever its value. 5 minutes after it was sent (the request's own deadline is 30 seconds and the edge in front of the server closes a connection at 60) that write has landed or never will, so the next one is the last word on the server. The daemon's own sweep sends one by itself, a clear or a held mark's refresh, so the goal frees up even if the agent does nothing.
+- **A held mark whose own refresh got no answer stays on**: the next refresh, 10 minutes later, goes through. Before, it was refused, the hold was dropped and the sweep cleared the goal while its worker ran.
+- **A held mark keeps its hold through a refusal**: when another daemon's unanswered write is still inside its 5 minutes, the refresh is tried again on the next sweep and goes through once it can.
+- **With no write at all, the clear a lost write owes lapses after 30 minutes**, the time after which the server reads an unrefreshed mark as not working anyway.
+- **A write still in flight is never dropped**: it holds the goal's queue until it answers. Inside the 5 minutes a new `working: true` is refused and a clear keeps the fence, as before. A clear that itself gets no answer is an unknown write too: the fence then dates from it, for both the 5 minutes and the 30, and records its value.
+- **A wall clock stepped back no longer holds a goal for the length of the step.** A fence whose send time lies in the future is dated from now when the next write reaches it, so it waits the 5 minutes, and the 30, from then.
+- **A fence that cannot be read** (a folder in its place, or no permission) refuses a new `working: true` but lets a clear through again, as in 0.90.41; it no longer fails every write for the goal.
+- A fence written by an earlier version has no send time; its file time stands in, so a goal stuck before this update is freed by its next write.
+- The refusal, now given only inside those 5 minutes, says when the goal can be marked again: `This goal has an unconfirmed write; a later selection cannot safely replace it yet. Mark it again in 3 min or later.`
+
+Guards: `test/mission-working-unstick.test.ts` (a write that never answers, then `working: false`, then a held `working: true`, which was refused before this change; a mark 6 minutes after a lost write; a held mark's lost refresh; a peer daemon's lost mark under a held mark; a clear inside the 5 minutes; a clear sent inside them that answers after them; the 30 minute lapse; a fence dated in the future after the clock stepped back; a fence that cannot be read; an earlier version's fence; a write still in flight), `test/mission-working-lock.test.ts`, `test/mission-working-ownership.test.ts`, `test/mission-working-wiring.test.ts`.
 
 ## 0.90.41 (2026-11-30)
 

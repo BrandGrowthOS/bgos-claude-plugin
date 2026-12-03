@@ -271,7 +271,15 @@ test('a peer created mission, with another mission held: the owner\'s own missio
   assert.equal(b.recorded, true, 'mission B was written in this owner turn')
   host.submit(b.notice)
   await assertOwnerTurn(host, 'after mission B\'s line')
-  const heldB = { missionId: 777, condition: 'Launch checklist done', turnCap: null, turns: 0, live: true }
+  // One session holds one goal (0.90.43): while B's goal is live, A's frame types no line at all.
+  const liveB = { missionId: 777, condition: 'Launch checklist done', turnCap: null, turns: 0, live: true }
+  assert.equal(
+    goalCommandForMissionFrame({ frame: 'mission_updated', mission: peerMission(), selfAuthored: true, armed: liveB, reporting: null, pending: null }).kind,
+    'none',
+    'mission A waits for its wakes while B holds the session',
+  )
+  // Once B's goal no longer holds the session (a stop this daemon typed cleared it), A's frame arms it.
+  const heldB = { ...liveB, live: false }
   const a = frameArms(host, 'mission_updated', peerMission(), heldB)
   assert.equal(a.recorded, false, 'mission A\'s condition was written in the peer\'s turn')
   await assertLineEnds(host, a.notice, 'mission A\'s line while B is held')
