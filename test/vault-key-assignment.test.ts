@@ -64,6 +64,18 @@ test('an extra field or bad base64 is assignment_invalid', async () => {
   await assert.rejects(readAssignment({ ...route, fetch: async () => new Response('invalid') }), isCode('assignment_invalid'));
 });
 
+test('duplicate assignment members are refused before object parsing merges them', async () => {
+  const value = JSON.stringify(fixture.policy);
+  const read = (body: string) => readAssignment({ ...route, fetch: async () => new Response(body) });
+  for (const body of [
+    '{"v":1,"v":1,"policy":' + value + '}',
+    '{"v":1,"\\u0076":1,"policy":' + value + '}',
+    '{"policy":' + value + ',"v":1,"policy":' + value + '}',
+  ]) await assert.rejects(read(body), isCode('assignment_invalid'));
+  const result = await read('{ "policy" : ' + value + ', "\\u0076" : 1 }');
+  assert.deepEqual(Buffer.from(result.policyBytes), raw);
+});
+
 async function signedRead() {
   let headers = new Headers(), input = Buffer.alloc(0);
   const result = await readAssignment({ ...route, fetch: async (url: RequestInfo | URL, options?: RequestInit) => {

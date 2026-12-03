@@ -42,6 +42,61 @@ type Lease = Awaited<ReturnType<typeof openLease>>;
 const op = () => randomBytes(16).toString('base64url');
 const send = (lease: Lease) => requestImage({ lease, operationId: op(), prompt: 'a picture' });
 
+async function fixtureLease(t: TestContext, endpoint: ReturnType<typeof createServer>, expiresAtMs: number) {
+  endpoint.listen(0, '127.0.0.1');
+  await once(endpoint, 'listening');
+  t.after(() => new Promise<void>(resolve => endpoint.close(() => resolve())));
+  const address = endpoint.address();
+  assert.ok(address && typeof address === 'object');
+  const fields = vectors.records.find((r: { name: string }) => r.name === 'leaseGrant').record;
+  return { ...fields, pass: Buffer.from(fields.pass, 'base64url'), port: address.port, expiresAtMs };
+}
+
+test('an interrupted header block after a 200 status line is charged_image_rejected', async t => {
+  const replies = [
+    ['HTTP/1.1 200 OK\r\n', 'Content-Type: image/'],
+    ['HTTP/1.1 2', '00 OK\r', '\nContent-Type: image/'],
+    ['HTTP/1.1 100 Continue\r\n\r\n', 'HTTP/1.1 200 OK\r\nContent-Type: image/'],
+    ['HTTP/1.1 200 OK'],
+    ['HTTP/1.1 403 Forbidden\r\nX-Note: HTTP/1.1 200 OK\r\n'],
+  ];
+  const endpoint = createServer((req, res) => {
+    req.resume();
+    const parts = replies.shift()!;
+    const socket = res.socket!;
+    function writePart() {
+      const next = parts.shift();
+      if (next === undefined) socket.end();
+      else socket.write(next, () => setImmediate(writePart));
+    }
+    writePart();
+  });
+  const lease = await fixtureLease(t, endpoint, Date.now() + 60_000);
+  for (const code of ['charged_image_rejected', 'charged_image_rejected', 'charged_image_rejected',
+    'holder_reply_invalid', 'holder_reply_invalid']) {
+    assert.deepEqual(await send(lease), { ok: false, code });
+  }
+});
+
+test('a successful reply past its deadline loses even before the timer callback runs', async t => {
+  let now = 0;
+  let elapsed = REQUEST_DEADLINE_MS - 1;
+  const endpoint = createServer((req, res) => {
+    req.resume();
+    now += elapsed;
+    res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store',
+      'hvk-receipt': Buffer.alloc(32).toString('base64url') });
+    res.end(png(1024, 1024));
+  });
+  const lease = await fixtureLease(t, endpoint, 1_000_000);
+  const run = () => requestImage({ lease, operationId: op(), prompt: 'a picture', now: () => now });
+  assert.equal((await run()).ok, true);
+  elapsed = REQUEST_DEADLINE_MS + 1;
+  const late = await run();
+  assert.equal(late.ok, false, 'a late picture must be refused');
+  assert.equal(late.code, 'holder_timeout');
+});
+
 test('checkPng accepts the provider PNG and refuses 512, animated, tEXt, bytes after IEND and a bad CRC', () => {
   const ok = png(1024, 1024);
   checkPng(ok);
