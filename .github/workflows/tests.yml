@@ -195,3 +195,8 @@ jobs:
           if ((& $binary --exact $name --list) -notcontains "${name}: test") { throw "Missing test: $name" }
           & $binary --exact $name
           exit $LASTEXITCODE
+
+      - name: Test the release helper artifact
+        if: ${{ !cancelled() && steps.build_release.outcome == 'success' }}
+        working-directory: native
+        run: cargo test --locked -p hoai-helper --test artifact -- --ignored
