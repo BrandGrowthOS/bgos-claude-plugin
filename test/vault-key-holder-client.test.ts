@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
+import * as fsPromises from 'node:fs/promises';
 import { mkdtemp, rm, writeFile, chmod, readFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -35,7 +36,7 @@ async function setup(t: TestContext, clock = Date.now) {
   const discover = () => readHolderDiscovery({ hoaiHome: home, platform });
   const discovery = await discover();
   const lease = () => openLease({ discovery, assignment: policy, identity: identity(), now: clock });
-  return { holder, discover, discovery, lease };
+  return { home, holder, discover, discovery, lease };
 }
 
 type Lease = Awaited<ReturnType<typeof openLease>>;
@@ -126,6 +127,26 @@ test('discovery: a world readable file is holder_discovery_exposed', { skip: win
   const { holder, discover } = await setup(t);
   await chmod(holder.discoveryPath, 0o644);
   await assert.rejects(discover(), isCode('holder_discovery_exposed'));
+});
+
+test('discovery refuses a file with an unknown device or inode', async t => {
+  const { home, holder } = await setup(t);
+  const fs = { ...fsPromises };
+  const stat = await fs.lstat(holder.discoveryPath, { bigint: true });
+  t.mock.method(fs, 'lstat', (path: string) => path === holder.discoveryPath ? stat : fsPromises.lstat(path));
+  t.mock.method(fs, 'open', async (...args: Parameters<typeof fsPromises.open>) => {
+    const handle = await fsPromises.open(...args);
+    t.mock.method(handle, 'stat', () => stat);
+    return handle;
+  });
+  for (const field of ['dev', 'ino'] as const) {
+    const original = stat[field];
+    for (const unknown of [undefined, 0n]) {
+      Object.assign(stat, { [field]: unknown });
+      await assert.rejects(readHolderDiscovery({ hoaiHome: home, platform, fs }), isCode('holder_discovery_exposed'));
+    }
+    stat[field] = original;
+  }
 });
 
 test('an ACL granting Everyone is holder_discovery_exposed', { skip: !windows }, async t => {
