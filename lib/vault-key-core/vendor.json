@@ -1,0 +1,26 @@
+{
+  "why": "Use the same codec and golden bytes as the desktop holder.",
+  "pinPending": true,
+  "files": {
+    "lib/vault-key-core/wire.cjs": {
+      "source": "frontend/electron-app/vault-key/wire.cjs",
+      "sourceCommit": "7493ddb52bb5f056eff278181755d8c6cd3bb547",
+      "sha256": "ab418a4b8f1008b052a5e67a3fb0eb7b47420ce2870dc76684b174bb9911b165"
+    },
+    "test/fixtures/vault-key/vectors.json": {
+      "source": "e2e/fixture-rig/vault-key-contract/vectors.json",
+      "sourceCommit": "7493ddb52bb5f056eff278181755d8c6cd3bb547",
+      "sha256": "24cb0430c187d0a7a72f5c990526c7ab00b7e20ac873c8ae9624e0b3e31a89be"
+    },
+    "test/fixtures/vault-key/check-vectors.cjs": {
+      "source": "e2e/fixture-rig/vault-key-contract/check-vectors.cjs",
+      "sourceCommit": "7493ddb52bb5f056eff278181755d8c6cd3bb547",
+      "sha256": "bb9e2e6d5f5d87fe9aafcb0d130e7e6fd4a68d1d9f975e5bbd5f2d1086b5cc39"
+    },
+    "test/fixtures/vault-key/fake-provider.cjs": {
+      "source": "e2e/fixture-rig/vault-key-contract/fake-provider.cjs",
+      "sourceCommit": "7493ddb52bb5f056eff278181755d8c6cd3bb547",
+      "sha256": "acd5ca96fc0a0c86022f894f796380debbd583bfc5cdc2e4c8e7f12cec1c46ad"
+    }
+  }
+}

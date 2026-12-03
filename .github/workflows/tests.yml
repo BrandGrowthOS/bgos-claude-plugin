@@ -6,6 +6,7 @@ on:
   pull_request:
   schedule:
     - cron: '23 4 * * *'
+    - cron: '41 4 * * 1'
 
 # The default token only reads this plugin. Source verification uses a separate
 # credential with read-only contents access to BGOS.
@@ -38,6 +39,9 @@ jobs:
       - name: Verify pinned BGOS browser shim
         run: node scripts/check-browser-shim-source.mjs
 
+      - name: Verify pinned key use contract
+        run: node scripts/check-vault-key-source.mjs
+
       - name: Run tests
         run: npm test
         env:
@@ -63,6 +67,17 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Compare pinned BGOS browser shim with live source
         run: node scripts/check-browser-shim-source.mjs --live
+        env:
+          BGOS_SOURCE_READ_TOKEN: ${{ secrets.BGOS_SOURCE_READ_TOKEN }}
+
+      - name: Compare pinned key use contract with live source
+        run: node scripts/check-vault-key-source.mjs --live
+        env:
+          BGOS_SOURCE_READ_TOKEN: ${{ secrets.BGOS_SOURCE_READ_TOKEN }}
+
+      - name: Report key use contract drift
+        if: always() && github.event.schedule == '41 4 * * 1'
+        run: node scripts/check-vault-key-source.mjs --drift
         env:
           BGOS_SOURCE_READ_TOKEN: ${{ secrets.BGOS_SOURCE_READ_TOKEN }}
 
@@ -114,6 +129,9 @@ jobs:
       # installed above, for the bun:test files and the type check.
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
+
+      - name: Verify pinned key use contract
+        run: node scripts/check-vault-key-source.mjs
 
       - name: Run tests
         run: npm test
