@@ -24,7 +24,7 @@ fn main() -> io::Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if env::args_os().nth(1).as_deref() == Some(OsStr::new("--check-child")) {
-        println!("Skipping allow_breakaway_survives_job_close: an enclosing Windows job retained the probe child.");
+        println!("::warning::Skipping standalone allow_breakaway_survives_job_close: an enclosing Windows job retained the probe child.");
         return Ok(ExitCode::from(SKIP));
     }
 
@@ -44,7 +44,7 @@ fn main() -> io::Result<ExitCode> {
     if limits.LimitFlags & (JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)
         == 0
     {
-        println!("Skipping allow_breakaway_survives_job_close: the runner's Windows job does not allow breakaway.");
+        println!("::warning::Skipping standalone allow_breakaway_survives_job_close: the runner's Windows job does not allow breakaway.");
         return Ok(ExitCode::from(SKIP));
     }
 
