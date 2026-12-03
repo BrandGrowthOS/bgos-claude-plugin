@@ -14,6 +14,10 @@ Always ask asks before a command deletes a file, uses admin rights, uses a secre
 
 **Always ask reads a command kept inside a word, and a lane refuses what the list cannot read to its end.** A command written inside old style arithmetic (`$[ ... ]`) or a parameter's default (`${x:-...}`) runs, and asks as it does anywhere else. Inside a bracket test, a command substitution's own redirects write and read files, and so do a process substitution's (`<(...)` and `>(...)`), and a redirect written right against the closing brackets writes. An escaped backtick pair inside a backtick pair in an unquoted here document is read as the command it runs. A bracket test after a reserved word (`if [[ $v < id_rsa ]]`) compares two values and does not ask, the same as one at the start of a command. In a person's lane, a shell command longer than the list reads (a megabyte) that matched nothing is refused, as the server's lane route holds it. Each case is in the list held byte for byte with the server.
 
+## 0.91.16 (2026-12-03)
+
+Adds a native Windows helper for starting and supervising the watcher. If the helper relaunches and still belongs to a Windows job, it logs the outcome and continues in that job.
+
 ## 0.91.15 (2026-12-03)
 
 **A stamp test no longer fails at random on Windows.** `processStamp` takes an optional `alive` check in its deps, used when the process read fails, so a test's made-up pid never meets a real process on the machine running it (Windows ignores a pid's low two bits, so 4242 could reach a live 4240). Without it the same `kill(pid, 0)` probe runs, and only ESRCH counts as gone: no production change.
