@@ -1,0 +1,249 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { readdirSync, readFileSync } from 'node:fs'
+import { extname, join } from 'node:path'
+import ts from 'typescript'
+import { PRIVATE_TOOL_MATCHER as preseedMatcher } from '../lib/claude-preseed.mjs'
+import { messagesCallerHeaders } from '../lib/messages-caller-header.ts'
+import { protectBackslashesForMarkdown } from '../lib/message-text.ts'
+import { peerDeliveryOf } from '../lib/peer-closed-reply.ts'
+import { rememberReturnedMessageId } from '../lib/poll-core.ts'
+import { buildReachableChatsPath, summarizeReachableChats } from '../lib/reachable-chats.ts'
+import { PRIVATE_TOOL_MATCHER, TURN_AWARE_REFUSAL, turnAwarePrivateTurn } from '../lib/private-turn.mjs'
+import { AGENT, OWNER, OWN_CHAT, RECIPIENT, RECIPIENT_CHAT, SIDE_CHAT, agentHost, ownerFrame, peerFrame, recipientFrame, type Host } from './helpers/private-turn-host.ts'
+
+const examples = {
+  send_to_peer: { method: 'POST', path: 'peers/2/send', args: { target_assistant_id: 2, parent_message_id: 1, text: 'Hello' } },
+  add_to_meeting: { method: 'POST', path: 'meetings/1/participants', args: { meeting_id: 1, assistant_id: 2 } },
+  complete_peer_thread: { method: 'POST', path: 'peers/conversations/close', args: { peer_assistant_id: 2 } },
+  peer_status: { method: 'GET', path: 'peers/2/status', args: { peer_assistant_id: 2 } },
+  list_chats: { method: 'GET', path: 'peers/reachable', args: {} },
+  reply: { method: 'POST', path: 'send-message', args: { chat_id: String(SIDE_CHAT), text: 'Hello' } },
+  meeting_reply: { method: 'POST', path: 'meetings/1/messages', args: { meeting_id: 1, text: 'Hello' } },
+}
+type Tool = keyof typeof examples
+
+const source = ts.createSourceFile('server.ts', readFileSync('server.ts', 'utf8'), ts.ScriptTarget.Latest, true)
+const registration = source.statements.find(s => s.getText(source).startsWith('mcp.setRequestHandler(CallToolRequestSchema,'))
+assert.ok(registration && ts.isExpressionStatement(registration) && ts.isCallExpression(registration.expression))
+const handler = registration.expression.arguments[1]!
+const transports = source.statements.filter(s => ts.isFunctionDeclaration(s) && ['resolveAuthorizedChat', 'bgosPost', 'bgosPeerPost', 'bgosPeerGet'].includes(s.name?.text ?? ''))
+const js = ts.transpileModule([...transports.map(s => s.getText(source)), `return ${handler.getText(source)}`].join('\n'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+}).outputText
+
+// Walk the installed code and scripts, including new, untracked helpers in a working copy.
+function* sourceFiles(dir = '.'): Generator<string> {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const file = dir === '.' ? entry.name : `${dir}/${entry.name}`
+    if (entry.isDirectory()) {
+      if (entry.name !== 'node_modules' && !['.git', 'docs', 'test'].includes(file)) yield* sourceFiles(file)
+    } else if (entry.isFile() && (/\.(?:[cm]?[jt]sx?|sh|py|ps1|cmd|bat|vbs|tcl)$/.test(file) || (dir === 'bin' && !extname(file)))) {
+      yield file
+    }
+  }
+}
+
+test('every peer and meeting request has a turn example or a named exception', () => {
+  const expected = Object.entries(examples).map(([tool, { path }]) =>
+    `server.ts ${tool} ${path.replace(/\/\d+/g, '/:id')}`)
+  expected.push(
+    // The builder returns the route used by list_chats above.
+    'lib/reachable-chats.ts buildReachableChatsPath peers/reachable',
+    // List the agent directory and finish the legacy parent-message thread.
+    'server.ts list_peers peers', 'server.ts complete_side_thread peers/threads/:id/complete',
+    // reply also reaches an existing meeting by its chat.
+    'server.ts reply meetings/:id/messages',
+    // Background discovery refreshes the inbox, active meetings and seats.
+    'server.ts discoverChats peers/inbox', 'server.ts discoverChats meetings', 'server.ts discoverSeatChats peers/seats',
+    // The lane notifier looks up the chat where it delivers its notice.
+    'server.ts drainLaneEventsOnce.notifyPerson peers/inbox',
+    // The separate person and group sessions reply to their delivered chat.
+    'lane-server.ts callTool send-message', 'server.ts groupLanes.reply send-message',
+    // The daemon sends its connection, login, settings and plan notices.
+    'server.ts sendDaemonText send-message', 'server.ts sendConnectionNotice send-message',
+    'server.ts sendLoginText send-message', 'server.ts modelEffortPicker.sendNote send-message',
+    'server.ts postPlanVerifierLine send-message',
+    // The voice session posts its own confirmation. Lane notices go to the associated person's chat.
+    'server.ts voiceRpc.sendChatMessage send-message', 'server.ts drainLaneEventsOnce.notifyPerson send-message',
+    'server.ts drainLaneEventsOnce.notifyOwner send-message', 'server.ts drainLaneEventsOnce.notify send-message',
+  )
+  const found: string[] = []
+  const route = /(?:^|\/)((?:peers|meetings|peer-conversations?|send-message)(?:\/[^\s`'"?#]*)?)(?:[?#].*)?$/
+  for (const file of sourceFiles()) {
+    const text = readFileSync(file, 'utf8')
+    if (!/peers|meetings|peer-conversation|send-message|buildReachableChatsPath/.test(text)) continue
+    if (!/\.[cm]?[jt]sx?$/.test(file)) {
+      for (const line of text.split('\n')) {
+        if (!line.trimStart().startsWith('#') && /\b(?:(?:peers|meetings|peer-conversations?)\/|send-message\b)/.test(line)) found.push(`${file} ${line.trim()}`)
+      }
+      continue
+    }
+    const tree = file === 'server.ts' ? source : ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
+    function visit(node: ts.Node, caller = '') {
+      if (ts.isCaseClause(node) && ts.isStringLiteral(node.expression)) caller = node.expression.text
+      if (ts.isFunctionDeclaration(node) && node.name) caller = node.name.text
+      if (ts.isVariableDeclaration(node) && node.parent.parent.parent === tree) caller = node.name.getText(tree)
+      if (ts.isPropertyAssignment(node) && ts.isArrowFunction(node.initializer)) caller += '.' + node.name.getText(tree)
+      if (ts.isCallExpression(node) && node.arguments[0]?.getText(tree) === 'CallToolRequestSchema') caller = 'callTool'
+      if (ts.isIdentifier(node) && node.text === 'buildReachableChatsPath' &&
+          !ts.isFunctionDeclaration(node.parent) && !(ts.isImportSpecifier(node.parent) && !node.parent.propertyName)) {
+        found.push(`${file} ${caller} peers/reachable`)
+      }
+      if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) {
+        const value = ts.isTemplateExpression(node)
+          ? node.head.text + node.templateSpans.map(span => ':id' + span.literal.text).join('')
+          : node.text
+        const match = !/\s/.test(value) && value.match(route)
+        // Bare collection names can also be object fields and tool schema values.
+        if (match && (value.includes('/') || ts.isCallExpression(node.parent) || ts.isReturnStatement(node.parent))) {
+          found.push(`${file} ${caller} ${match[1]}`)
+        }
+      }
+      ts.forEachChild(node, child => visit(child, caller))
+    }
+    visit(tree)
+  }
+  assert.deepEqual(found.sort(), expected.sort())
+})
+
+type Request = { url: string; init: { method?: string; headers: Record<string, string>; body?: string } }
+const sentDate = '2000-01-01T00:00:00.000Z'
+
+async function request(host: Host, name: Tool, afterAdmission?: () => void, chat = String(SIDE_CHAT), meeting = false) {
+  const sent: Request[] = []
+  const args = name === 'reply' ? { ...examples.reply.args, chat_id: chat } : examples[name].args
+  const bindings = {
+    privateTurns: host.tracker, PRIVATE_MARKER_PATHS: host.markerPaths, USER_ID: OWNER, ASSISTANT_ID: AGENT,
+    turnAwarePrivateTurn, channelLiveness: { live: true, markToolCall() {} },
+    decideToolAdmission: () => 'admit', restartDrainSnapshot() {}, updateDrainMode: false,
+    trackMessageOperation: (run: () => Promise<unknown>) => { afterAdmission?.(); return run() },
+    withRetiredOwnAskNotes: (result: unknown) => result,
+    API_BASE: 'https://example.invalid', AUTH: {}, authHeaders: () => ({ 'X-BGOS-Pairing': 'fixture' }), messagesCallerHeaders,
+    HTTP_TIMEOUT_MS: 1000, PEER_HTTP_TIMEOUT_MS: 1000,
+    bgosCall: async (request: Request) => {
+      sent.push(request)
+      return { message: { id: 1 }, ...(chat === String(SIDE_CHAT) && { peerDelivery: { state: 'forwarded' } }) }
+    },
+    Date: class extends Date { constructor() { super(sentDate) } },
+    protectBackslashesForMarkdown, peerDeliveryOf, mainChatIds: [String(OWN_CHAT), String(RECIPIENT_CHAT)],
+    monitoredChatSet: new Set([chat]), knownSessionHandles: new Set(), sessionHandleByChat: new Map(),
+    peerSideThreadChats: new Set([String(SIDE_CHAT)]), peerConvByChat: new Map(), closedPeerChats: new Set(),
+    groupChatIds: new Set(), meetingChatIds: new Set(meeting ? [chat] : []), meetingIdByChatId: new Map(meeting ? [[chat, 1]] : []),
+    meetingContexts: new Map(), peerReplyRefusedChats: new Set(), pendingInbounds: new Map(), chatLastSeen: new Map(),
+    usageTracker: { collect: () => null }, sessionBinder: { recordReplyMessageId() {} }, clearInbound() {}, reportContextPct() {},
+    replyCardNudges: { forReply: () => null }, discoverChats() {}, peerReplyUnconfirmedResult: () => ({ isError: true }),
+    buildReachableChatsPath, summarizeReachableChats,
+    rememberReturnedMessageId, rememberForwarded() {}, deliveryProof: { noteSettled() {} }, log() {},
+  }
+  const call = new Function(...Object.keys(bindings), js)(...Object.values(bindings))
+  const result = await call({ params: { name, arguments: args } }, { signal: new AbortController().signal })
+  return { sent, result }
+}
+
+function expectRequest(name: Tool, { sent, result }: Awaited<ReturnType<typeof request>>, person?: string) {
+  assert.ok(!result.isError, result.content[0].text)
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0]!.url, `https://example.invalid/${examples[name].path}`)
+  assert.equal(sent[0]!.init.method ?? 'GET', examples[name].method)
+  assert.deepEqual(sent[0]!.init.headers, {
+    ...(examples[name].method === 'POST' && { 'Content-Type': 'application/json' }),
+    'X-BGOS-Pairing': 'fixture',
+    ...(!['reply', 'meeting_reply'].includes(name) && { 'X-Caller-Assistant-Id': AGENT }),
+    ...(person && { 'X-BGOS-Acting-User': person }),
+  })
+}
+
+for (const name of Object.keys(examples) as Tool[]) {
+  test(`${name} sends the person from the admitted turn`, async t => {
+    const host = agentHost(t)
+    host.submit(host.card(recipientFrame('Send an update')))
+    const answer = await request(host, name, () => {
+      host.stop()
+      host.submit(host.card(ownerFrame('New request')))
+    })
+    expectRequest(name, answer, RECIPIENT)
+  })
+
+  for (const turn of ['owner', 'peer', 'no delivery'] as const) {
+    test(`${name} sends no person header for ${turn}`, async t => {
+      const host = agentHost(t)
+      if (turn === 'owner') host.submit(host.card(ownerFrame('Send an update')))
+      if (turn === 'peer') host.submit(host.card(peerFrame('Send an update')))
+      if (turn === 'no delivery') host.submit('Send an update')
+      expectRequest(name, await request(host, name))
+    })
+  }
+
+  test(`${name} returns the mixed-turn refusal before sending`, async t => {
+    const host = agentHost(t)
+    host.submit(host.card(ownerFrame('Send an update')))
+    host.card(recipientFrame('Another request'))
+    const { sent, result } = await request(host, name)
+    assert.equal(result.isError, true)
+    assert.equal(result.content[0].text, TURN_AWARE_REFUSAL)
+    assert.deepEqual(sent, [])
+  })
+
+  if (name === 'reply') continue
+  test(`${name} matches both installed tool names`, () => {
+    for (const matcher of [PRIVATE_TOOL_MATCHER, preseedMatcher]) {
+      for (const prefix of ['mcp__bgos__', 'mcp__plugin_hoai_bgos__']) {
+        assert.match(prefix + name, new RegExp(matcher))
+        assert.doesNotMatch(prefix + name + '_more', new RegExp(matcher))
+      }
+    }
+  })
+
+  for (const start of [ownerFrame, recipientFrame]) {
+    test(`${name} checks a helper from ${start === ownerFrame ? 'the owner' : 'the recipient'} across turns`, t => {
+      const host = agentHost(t)
+      host.submit(host.card(start('Send an update')))
+      const hook = (event: string) => spawnSync(process.execPath, ['bin/hoai-private-turn-hook.mjs'], {
+        env: { ...process.env, BGOS_PLUGIN_STATE_DIR: host.root, CLAUDE_PROJECT_DIR: host.folder },
+        input: JSON.stringify({
+          hook_event_name: event, agent_id: 'helper', tool_name: `mcp__bgos__${name}`,
+          session_id: host.session, cwd: host.folder, transcript_path: join(host.projectDir, `${host.session}.jsonl`),
+        }),
+        encoding: 'utf8',
+      })
+      assert.equal(hook('SubagentStart').status, 0)
+      assert.equal(hook('PreToolUse').status, 0)
+      host.stop()
+      host.submit(host.card(ownerFrame('New request')))
+      const refused = hook('PreToolUse')
+      assert.equal(refused.status, 2, refused.stderr)
+      assert.match(refused.stderr, /started in an earlier turn/)
+    })
+  }
+}
+
+for (const [label, frame, chat] of [
+  ['owner to own chat', ownerFrame, OWN_CHAT],
+  ['recipient to own chat', recipientFrame, RECIPIENT_CHAT],
+  ['recipient to owner chat', recipientFrame, OWN_CHAT],
+] as const) {
+  test(`reply keeps the main chat request bytes for ${label}`, async t => {
+    const host = agentHost(t)
+    host.submit(host.card(frame('Send an update')))
+    const answer = await request(host, 'reply', undefined, String(chat))
+    expectRequest('reply', answer)
+    assert.equal(JSON.stringify(answer.sent[0]!.init.headers), '{"Content-Type":"application/json","X-BGOS-Pairing":"fixture"}')
+    assert.equal(answer.sent[0]!.init.body, JSON.stringify({
+      chatId: chat, assistantId: Number(AGENT), text: 'Hello', sender: 'assistant', sentDate,
+      hasAttachment: false, isMixedAttachments: null, files: [], options: [],
+    }))
+  })
+}
+
+test('reply names the recipient for an unclassified chat and for a meeting chat', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(recipientFrame('Send an update')))
+  for (const meeting of [false, true]) {
+    const { sent } = await request(host, 'reply', undefined, '3', meeting)
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0]!.url, `https://example.invalid/${meeting ? 'meetings/1/messages' : 'send-message'}`)
+    assert.equal(sent[0]!.init.headers['X-BGOS-Acting-User'], RECIPIENT)
+  }
+})

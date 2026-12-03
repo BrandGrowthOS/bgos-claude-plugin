@@ -192,7 +192,11 @@ function liftCase(name: string, next: string, fn: string): string {
   const start = SERVER.indexOf(`\n    case '${name}': {`)
   const end = SERVER.indexOf(`\n    case '${next}': {`, start)
   assert.ok(start > 0 && end > start, `the ${name} case exists`)
-  return `async function ${fn}(rawArgs) {\n  switch ('${name}') {\n${SERVER.slice(start + 1, end)}\n  }\n}\n`
+  const admission = name === 'reply' ? `
+    const replyAuth = rawArgs.chat_id ? resolveAuthorizedChat(rawArgs.chat_id) : null
+    const replyMeeting = replyAuth?.ok ? meetingIdByChatId.get(replyAuth.chatId) : undefined
+    const privateCall = null` : ''
+  return `async function ${fn}(rawArgs) {\n  ${admission}\n  switch ('${name}') {\n${SERVER.slice(start + 1, end)}\n  }\n}\n`
 }
 
 /** The socket's peer_conversation_closed handler, as a function of its own. */

@@ -3776,9 +3776,8 @@ const mcp = new Server(
       '6. A mission belongs to ONE CHAT. Pass `chat_id` on `create_mission`,',
       '   the same chat you are answering in; omit it only when you truly',
       '   mean this agent\'s main chat. `tick_mini_goal` and',
-      '   `complete_mission` target that chat\'s open mission unless you pass',
-      '   `mission_id`. A mission started in one chat never sets aside the',
-      '   mission in another.',
+      '   `complete_mission` take a `mission_id`. Pass it when several',
+      '   missions are open in the chat. Other chats keep their missions.',
       '7. Mark EVERY goal you are working on right now with',
       '   `set_goal_working` (goal_ids, working: true), as many as you run at',
       '   once, and the card animates each one. Hooks refresh selected goals',
@@ -3795,9 +3794,9 @@ const mcp = new Server(
       '   `set_goal_waiting` (goal_id, on "owner" or "agent", who, why), and',
       '   clear it with clear: true once it no longer waits.',
       '',
-      'Rules: ONE open mission per CHAT, and creating a new one in a chat',
-      'sets aside that chat\'s previous open mission, so finish a mission',
-      'before starting the next one in the same chat. Do NOT create missions',
+      'When exactly one mission is open, a new create normally sets it aside.',
+      'Pass `alongside: true` to keep it open and start a separate card.',
+      'You can have up to 5 open missions in a chat. Do NOT create missions',
       'for single-step or conversational asks (a question, a one-file edit).',
       'Mini-goals are OUTCOMES, not keystrokes: "Landing page live", not',
       '"open the editor". Never claim progress in prose that you have not',
@@ -6361,9 +6360,9 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         '`done_when` line stating the observable check that proves it. Call ' +
         'this FIRST whenever a user request is multi-step (3+ distinct ' +
         'steps or work spanning tools and minutes), then work normally and ' +
-        'tick goals with `tick_mini_goal` as their checks come true. One ' +
-        'open mission per CHAT; creating a new one sets aside that chat\'s ' +
-        'previous open mission and leaves every other chat alone. NEVER call ' +
+        'tick goals with `tick_mini_goal` as their checks come true. When ' +
+        'exactly one mission is open in this chat, a new create normally ' +
+        'replaces it. Pass alongside: true to keep both cards open. NEVER call ' +
         'this to change a mission that is already running: use ' +
         'add_mission_goals or cancel_mission_goal, which keep the card and ' +
         'every tick on it. Maps to ' +
@@ -6416,9 +6415,13 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
             description:
               'The chat this mission belongs to: the chat_id (or ' +
               'session_handle) of the turn you are answering. Omit it only ' +
-              "when you truly mean this agent's main chat. Each chat has at " +
-              'most one open mission, so a mission started in one chat never ' +
-              'sets aside the mission in another.',
+              "when you truly mean this agent's main chat.",
+          },
+          alongside: {
+            type: 'boolean',
+            description:
+              'true opens this mission beside your other open missions in this chat instead of ' +
+              'replacing the one that is open. A chat holds up to 5 open missions. One more is refused.',
           },
         },
         required: ['title', 'mini_goals'],
@@ -6472,8 +6475,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         'Pass 2 to 20 binary goals (aim for 4 to 10), each { name, done_when } ' +
         'where done_when is the observable check that proves it. Refused on a ' +
         'mission that already has goals: tick those, or ADD to them with ' +
-        'add_mission_goals. Never use create_mission for either, it would ' +
-        'replace the mission. Targets your ' +
+        'add_mission_goals. To keep the same card, use these goal tools. Targets your ' +
         'active mission unless mission_id is passed. Maps to PUT ' +
         '/api/v1/integrations/assistants/:id/missions/:missionId/goals.',
       inputSchema: {
@@ -6529,8 +6531,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         'asks for a goal to be added to work already under way, and it is ' +
         'the only correct answer on a mission the app will not let them edit ' +
         'themselves (every /goal mission), where the card tells them to ask ' +
-        'you. NEVER call create_mission to add a goal: that sets the mission ' +
-        'aside and discards every tick on it. Send ONLY the new goals, 1 to ' +
+        'you. Send ONLY the new goals, 1 to ' +
         '20, each { name, done_when }; never restate the goals the mission ' +
         'already has. A mission holds 20 in all, so an add that would pass ' +
         'that is refused with both numbers. Refused on a mission with NO ' +
@@ -7188,6 +7189,9 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
   }
   // Freeze private authority at request admission, before any awaited work.
   let privateCall: ReturnType<typeof requirePrivateTurn> | null = null
+  const replyChat = req.params.name === 'reply' ? req.params.arguments?.chat_id : null
+  const replyAuth = replyChat ? resolveAuthorizedChat(String(replyChat)) : null
+  const replyMeeting = replyAuth?.ok ? meetingIdByChatId.get(replyAuth.chatId) : undefined
   if (req.params.name.startsWith('boards_') || req.params.name.startsWith('artifact_') || req.params.name.startsWith('vault_') || ['schedule', 'list_schedules', 'cancel_schedule'].includes(req.params.name)) {
     try {
       if (!lockHeld) throw new Error('This private action did not start because this daemon does not hold the active agent connection.')
@@ -7213,18 +7217,16 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       const text = !PRIVATE_HOOK.registered && lockHeld ? PRIVATE_HOOK_MISSING_REFUSAL : String((err as Error).message)
       return Promise.resolve({ content: [{ type: 'text' as const, text }], isError: true })
     }
-  } else if (['call_owner', 'list_chats', 'create_mission', 'tick_mini_goal', 'set_mission_goals', 'add_mission_goals', 'cancel_mission_goal', 'set_goal_working', 'set_goal_waiting', 'complete_mission', 'email_keep_unread'].includes(req.params.name)) {
-    // TURN AWARE, not turn gated (shared agents Phase 0, items 0.3, 0.4, 0.7;
-    // lib/private-turn.mjs turnAwarePrivateTurn). A verified turn is used as
-    // above, so a share recipient's is named; with none the owner's own work
-    // (the goal lane, a mission card, a tap, a peer) runs as it always did,
-    // unless the tracker saw another person reach this prompt. These tools,
-    // email_keep_unread aside, and the gated ones above are
-    // PRIVATE_TOOL_MATCHER, the helper guard's list. email_keep_unread is
-    // turn aware here only: it is not in that matcher, so the helper's hook
-    // never holds it; this admission and the server's own checks decide it.
+  } else if (['call_owner', 'list_chats', 'create_mission', 'tick_mini_goal', 'set_mission_goals', 'add_mission_goals', 'cancel_mission_goal', 'set_goal_working', 'set_goal_waiting', 'complete_mission', 'email_keep_unread', 'send_to_peer', 'add_to_meeting', 'complete_peer_thread', 'peer_status', 'meeting_reply', 'reply'].includes(req.params.name)) {
+    // Known main and group chats keep their ordinary reply unless a peer or meeting record names the chat.
+    const ordinaryReply = replyAuth?.ok &&
+      (mainChatIds.includes(replyAuth.chatId) || groupChatIds.has(replyAuth.chatId)) &&
+      !peerSideThreadChats.has(replyAuth.chatId) && !peerConvByChat.has(replyAuth.chatId) &&
+      !closedPeerChats.has(replyAuth.chatId) && !meetingChatIds.has(replyAuth.chatId) && replyMeeting == null
     try {
-      privateCall = turnAwarePrivateTurn({ tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID })
+      if (req.params.name !== 'reply' || (replyAuth?.ok && !ordinaryReply)) {
+        privateCall = turnAwarePrivateTurn({ tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID })
+      }
     } catch (err) {
       try { log(`private turn: refused ${req.params.name}: no verified sender, and another person reached this prompt`) } catch { /* A diagnostic line never changes the refusal. */ }
       return Promise.resolve({ content: [{ type: 'text' as const, text: String((err as Error).message) }], isError: true })
@@ -7318,7 +7320,6 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
     }
 
     case 'reply': {
-      const chat_id = rawArgs.chat_id as string | undefined
       const text = (rawArgs.text as string | undefined) ?? ''
       const filesInput = rawArgs.files as Array<{
         url?: string; path?: string; file_name?: string; mime_type?: string
@@ -7333,7 +7334,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
           : undefined
       const reply_to_id = rawArgs.reply_to_id as number | undefined
 
-      if (!chat_id) {
+      if (!replyAuth) {
         return { content: [{ type: 'text', text: 'Error: chat_id is required' }] }
       }
       if (!text && !filesInput?.length && !buttonsInput?.length) {
@@ -7347,7 +7348,6 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       // Membership check: refuse to forward a chat_id we were never authorized
       // to see. Resolves an opaque sessionHandle back to its raw chat id and
       // returns the handle to prefer on the way back.
-      const replyAuth = resolveAuthorizedChat(chat_id)
       if (!replyAuth.ok) return replyAuth.error
       const resolvedChatId = replyAuth.chatId
       const replySessionHandle = replyAuth.sessionHandle
@@ -7365,8 +7365,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       // arrived while the send was in flight.
       const answeringInboundId = pendingInbounds.get(String(resolvedChatId))?.messageId
 
-      const meetingIdForChat = meetingIdByChatId.get(String(resolvedChatId))
-      if (meetingIdForChat != null) {
+      if (replyMeeting != null) {
         if (filesInput?.length || buttonsInput?.length) {
           return {
             content: [
@@ -7379,13 +7378,13 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
           }
         }
         try {
-          const result = await bgosPost(`meetings/${meetingIdForChat}/messages`, {
+          const result = await bgosPost(`meetings/${replyMeeting}/messages`, {
             text,
             asAssistantId: Number(ASSISTANT_ID),
-          })
+          }, { headers: privateCall?.headers })
           rememberReturnedMessageId(result, rememberForwarded)
           rememberReturnedMessageId(result, deliveryProof.noteSettled)
-          log(`meeting reply sent via reply tool to meeting ${meetingIdForChat} (chat ${resolvedChatId})`)
+          log(`meeting reply sent via reply tool to meeting ${replyMeeting} (chat ${resolvedChatId})`)
           clearInbound(resolvedChatId)
           return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
         } catch (err) {
@@ -7508,7 +7507,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         // never read, or a live message before its read).
         voiceSendFloorId = Math.max(chatLastSeen.get(String(resolvedChatId)) ?? 0, answeringInboundId ?? 0)
         voiceSendTexts = [text, safeText].filter((t): t is string => typeof t === 'string')
-        const result = await bgosPost('send-message', body)
+        const result = await bgosPost('send-message', body, { headers: privateCall?.headers })
         sendingVoiceReply = false
         const msgId = (result as any)?.message?.id
         // The server resolves session handles, including older handles whose
@@ -8635,6 +8634,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
             ...(timeout_seconds !== undefined && { timeoutSeconds: timeout_seconds }),
             ...(turn_state !== undefined && { turnState: turn_state }),
           },
+          privateCall!.headers,
         )
         rememberReturnedMessageId(result, rememberForwarded)
         rememberReturnedMessageId(result, deliveryProof.noteSettled)
@@ -8683,6 +8683,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
             peerAssistantId: peer_assistant_id,
             ...(summary && summary.trim().length > 0 && { summary: summary.trim() }),
           },
+          privateCall!.headers,
         )
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
       } catch (err) {
@@ -8700,7 +8701,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         }
       }
       try {
-        const result = await bgosPeerGet(`peers/${peer_assistant_id}/status`)
+        const result = await bgosPeerGet(`peers/${peer_assistant_id}/status`, privateCall!.headers)
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err)
@@ -8757,7 +8758,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         ...(yield_only && { yieldTurn: true }),
       }
       try {
-        const result = await bgosPost(`meetings/${meeting_id}/messages`, body)
+        const result = await bgosPost(`meetings/${meeting_id}/messages`, body, { headers: privateCall!.headers })
         rememberReturnedMessageId(result, rememberForwarded)
         rememberReturnedMessageId(result, deliveryProof.noteSettled)
         const ctx = meetingContexts.get(Number(meeting_id))
@@ -8785,7 +8786,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         await bgosPost(
           `meetings/${meeting_id}/participants`,
           { assistantId: Number(assistant_id) },
-          { headers: { 'X-Caller-Assistant-Id': String(ASSISTANT_ID) } },
+          { headers: { 'X-Caller-Assistant-Id': String(ASSISTANT_ID), ...privateCall!.headers } },
         )
         return {
           content: [{
@@ -9083,6 +9084,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         title: rawArgs.title,
         mini_goals: rawArgs.mini_goals,
         chat_id: chat.chatId,
+        alongside: rawArgs.alongside,
       })
       if (!built.ok) {
         return {

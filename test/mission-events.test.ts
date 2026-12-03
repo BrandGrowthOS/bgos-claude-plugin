@@ -257,13 +257,7 @@ test('a frame already seen is never told twice', () => {
 })
 
 test('a mission the owner REPLACED is not narrated as a set aside', () => {
-  // createMission sets the chat's open mission aside to make room for the new
-  // one, and stamps that abandon with clear_reason 'replaced'. The
-  // [mission_started] notice that rides the same write already says the new
-  // mission replaced any that was open, so a second notice telling the model
-  // to STOP and post a "where I stopped" line for a mission its owner simply
-  // swapped out is wrong twice over: the work is not over, and the model is
-  // told to stand down from the thing it was just told to pursue.
+  // A replacement already sends a start notice for the new mission.
   assert.equal(notice('mission_abandoned', { clear_reason: 'replaced' }), null)
   // Every other way a mission is set aside still tells.
   const setAside = notice('mission_abandoned', { clear_reason: 'set_aside' })
@@ -327,6 +321,7 @@ test('the started notice carries the goal count and the checkbox ledger the mode
   const started = notice('mission_created')!
   assert.match(started.content, /^\[mission_started\] /)
   assert.ok(started.content.includes('with 2 mini goals'))
+  assert.doesNotMatch(started.content, /replaced any mission/i)
   assert.ok(started.content.includes('[x] 1. Draft written'))
   assert.ok(started.content.includes('[ ] 2. List imported'))
   assert.ok(started.content.includes('Next: 2. List imported'))
