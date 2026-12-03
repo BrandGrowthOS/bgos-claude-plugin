@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.15
+
+Adds a native Windows helper for starting and supervising the watcher. If the helper relaunches and still belongs to a Windows job, it logs the outcome and continues in that job.
+
 ## 0.91.11 (2026-12-03)
 
 **Keep two mission cards open in the same chat.** Pass `alongside: true` to `create_mission` to start a separate card for another feature and keep the first card open.
