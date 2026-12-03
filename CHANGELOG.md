@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.14 (2026-12-03)
+
+**Listing peers shows the circle of the person who asked.** `list_peers` uses the same turn as `peer_status`. A helper can reply to a peer, a meeting or a chat of unknown kind only during the turn that started it. It can still reply in a known main or group chat after that turn ends.
+
 ## 0.91.13 (2026-12-03)
 
 **The background row posts once per new job, not once per turn.** At every turn end while a background job ran, the plugin posted "Work continues in the background" again, so one long running watcher filled the owner's chat with the same row (69 times in one evening for a single job). The plugin now remembers which jobs were running at the last turn end and posts only for a job it has not seen, naming that job. A job still running, or one that ends while another runs, posts nothing.

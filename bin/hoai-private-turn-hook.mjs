@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync, rmSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { findOwnAttachedKey, floorKey, floorStateRoot, pidIsAlive, sessionFolders } from '../lib/floor-state.mjs'
-import { GROUP_LANE_ENV, PRIVATE_TOOL_MATCHER, privateAgentsPath, privateMarkerPath, privateOwnTurnPath, privatePromptHash, privateRawCardPrompt, privateTurnRecord, privateUnservedPath, readPrivateJson, writePrivateJson } from '../lib/private-turn.mjs'
+import { GROUP_LANE_ENV, PRIVATE_TOOL_MATCHER, helperStartedInTurn, privateAgentsPath, privateMarkerPath, privateOwnTurnPath, privatePromptHash, privateRawCardPrompt, privateTurnRecord, privateUnservedPath, readPrivateJson, writePrivateJson } from '../lib/private-turn.mjs'
 
 const envText = (env, name) => (env && typeof env[name] === 'string' ? env[name].trim() : '')
 
@@ -242,21 +242,27 @@ function draftCarriesFiles(input) {
  * started it. The main agent is left to the daemon and the browser shim, which
  * check the live turn themselves. Returns the refusal text, or null.
  */
-export function privateToolRefusal(payload, env = process.env) {
+export function privateToolRefusal(payload, env = process.env, updateReply = (_input) => {}) {
   if (!new RegExp(PRIVATE_TOOL_MATCHER).test(String(payload?.tool_name ?? ''))) return null
   // email_draft is private only with files (outbound email files, rule 2: a helper from an earlier turn may not
   // attach a file on the next sender's say). A text draft never sends and carries no file, so it passes as before.
   if (/(?:^|_)email_draft$/.test(String(payload?.tool_name ?? '')) && !draftCarriesFiles(payload?.tool_input)) return null
   if (String(payload?.agent_id ?? '').trim() === '') return null
+  if (payload.tool_name.endsWith('__reply')) {
+    // The daemon resolves the destination and checks the helper at reply admission.
+    updateReply({
+      ...payload.tool_input,
+      _hoai_reply_helper: { agent_id: helperId(payload) ?? '', session_id: String(payload.session_id ?? '') },
+    })
+    return null
+  }
   const target = managedMarker(payload, env)
   // A helper in a session whose own daemon is not attached: the turn that started it cannot be checked.
   if (!target.path) return target.why ? 'HOAI refused this private tool: no HOAI daemon of this agent is attached to the session, so the turn that started this helper agent cannot be checked.' : null
   const path = target.path
   const agentId = helperId(payload)
   const marker = readPrivateJson(path, 2048)
-  const known = readPrivateJson(privateAgentsPath(path), 16384)
-  if (agentId && marker?.live === true && typeof marker.turnId === 'string' && marker.turnId &&
-      known && typeof known === 'object' && Object.hasOwn(known, agentId) && known[agentId] === marker.turnId) return null
+  if (helperStartedInTurn(path, marker, agentId)) return null
   return 'HOAI refused this private tool: this helper agent was started in an earlier turn (or its start was not recorded), so it cannot act for the person who sent the current message. Finish without it, or ask the sender to send the request again.'
 }
 
@@ -284,7 +290,9 @@ export async function main() {
     }
     payload = JSON.parse(Buffer.concat(chunks).toString('utf8'))
     if (payload?.hook_event_name === 'PreToolUse') {
-      const refusal = privateToolRefusal(payload)
+      const refusal = privateToolRefusal(payload, process.env, (updatedInput) => {
+        process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput } }))
+      })
       if (refusal) {
         process.stderr.write(`${refusal}\n`)
         process.exitCode = 2
