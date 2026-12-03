@@ -6,6 +6,8 @@ Notable changes to the HOAI Claude Code plugin.
 
 **`send_to_peer` and `add_to_meeting` carry the turn's person, as `schedule` does.**
 
+Owner requests keep their usual headers. Checking a peer's status, closing a peer conversation and replying in a meeting also use the turn's person. A mixed turn whose sender cannot be verified is refused before anything is sent. As with `call_owner`, a helper started in an earlier turn is refused these tools. Replies into conversations with other agents carry the turn's person too.
+
 ## 0.91.10 (2026-12-02)
 
 **A restarted agent can write in a group it sits in.** The daemon refuses a reply, rename or ask into a chat it was never told about, and it learnt a group or channel only from an inbound message, because `/peers/inbox` never lists them. That list lives in memory, so after a restart an agent could not post in its own group until somebody else wrote there. Chat discovery now also reads `GET /peers/seats`, the groups and channels where this agent holds a live seat and its owner an active membership, and admits exactly those. Nothing else is admitted: a group it is not seated in, one its owner left and one where only another person's agent sits are still refused before any POST, and the backend still decides every write. A backend without the route (404) is logged once and behaves as before. Needs the matching BGOS backend change.

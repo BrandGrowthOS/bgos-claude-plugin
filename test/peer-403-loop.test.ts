@@ -182,7 +182,12 @@ function liftReplyCase(): string {
   const start = SERVER.indexOf("\n    case 'reply': {")
   const end = SERVER.indexOf("\n    case 'propose_plan': {", start)
   assert.ok(start > 0 && end > start, 'the reply case exists')
-  return `async function replyTool(rawArgs) {\n  switch ('reply') {\n${SERVER.slice(start + 1, end)}\n  }\n}\n`
+  return `async function replyTool(rawArgs) {
+    const replyAuth = rawArgs.chat_id ? resolveAuthorizedChat(rawArgs.chat_id) : null
+    const replyMeeting = replyAuth?.ok ? meetingIdByChatId.get(replyAuth.chatId) : undefined
+    const privateCall = null
+    switch ('reply') { ${SERVER.slice(start + 1, end)} }
+  }\n`
 }
 
 /** The send_to_peer case, wrapped the same way. */
