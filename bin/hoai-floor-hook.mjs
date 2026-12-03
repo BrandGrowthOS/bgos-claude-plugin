@@ -32,6 +32,11 @@
  * (lib/floor-state.mjs); anywhere else the hook prints nothing, exactly as
  * before 0.53.0.
  *
+ * The attached daemon must also advertise the same floor rules version as
+ * the hook. A relay with different rules can send the owner a card for a
+ * command it cannot classify even when Always ask is off. If the version
+ * differs or is missing, the hook prints nothing and leaves no floor record.
+ *
  * AND IT LEAVES A RECORD FOR THE RELAY. Before it asks, it writes a floor
  * record (the rule, the matched command, the session's permission mode) under
  * the plugin state folder, because the request the CLI then sends the relay
@@ -163,7 +168,7 @@ export function floorDeps(state, { env = process.env, root } = {}) {
   const stateRoot = root ?? state.floorStateRoot(env)
   return {
     attachedKey: (payload) =>
-      state.findAttachedKey({ root: stateRoot, folders: state.sessionFolders(payload, env) }),
+      state.findAttachedKey({ root: stateRoot, folders: state.sessionFolders(payload, env), requireMatchingRules: true }),
     recordAsk: (key, payload, match) =>
       state.writeFloorRecord({
         root: stateRoot,
