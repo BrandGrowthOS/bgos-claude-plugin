@@ -16,3 +16,4 @@ node_modules
 /BRIEF*.md
 /REPORT*.md
 /*-REPORT.md
+/native/target/
