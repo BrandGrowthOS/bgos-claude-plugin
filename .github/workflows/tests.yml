@@ -168,9 +168,30 @@ jobs:
           key: native-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}
 
       - name: Build the release helper for the artifact tests
+        id: build_release
         working-directory: native
         run: cargo build --locked --release --bin hoai-helper
 
       - name: Test the native workspace
         working-directory: native
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace -- --skip allow_breakaway_survives_job_close
+
+      - name: Test job breakaway outside Cargo
+        if: ${{ !cancelled() && steps.build_release.outcome == 'success' }}
+        working-directory: native
+        shell: pwsh
+        run: |
+          # Cargo's job refuses breakaway. Ask Cargo which test binary it built, then run it directly.
+          $binaries = @(
+            cargo test --locked -p hoai-helper --test acceptance --no-run --message-format=json |
+              ForEach-Object { $_ | ConvertFrom-Json } |
+              Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'acceptance' -and $_.executable } |
+              Select-Object -ExpandProperty executable
+          )
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($binaries.Count -ne 1) { throw 'Expected one acceptance test executable' }
+          $binary = $binaries[0]
+          $name = 'allow_breakaway_survives_job_close'
+          if ((& $binary --exact $name --list) -notcontains "${name}: test") { throw "Missing test: $name" }
+          & $binary --exact $name
+          exit $LASTEXITCODE
