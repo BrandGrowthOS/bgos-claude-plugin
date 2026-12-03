@@ -15,17 +15,17 @@
  * And the contract itself: for every case of the shared fixture that a hook
  * can see, the ask line with the rule's words on a match and nothing
  * otherwise; ONLY in a session a HOAI daemon is attached to (its marker for
- * the session's folder, with a live pid), and with a floor record left for
+ * the session's folder, with a live pid and matching rules), and with a floor record left for
  * the relay before the ask.
  *
  * Run with: npx tsx --test test/hoai-floor-hook.test.ts
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { PassThrough, Readable } from 'node:stream'
 
@@ -43,6 +43,7 @@ import {
 import { HARD_FLOOR_FIXTURE } from '../lib/hard-floor-fixture.ts'
 import {
   attachedMarkerPath,
+  findAttachedKey,
   floorAsksDir,
   floorKey,
   markFloorAttached,
@@ -671,6 +672,48 @@ test('as a process: a listed action prints the ask line and exits 0', () => {
   assert.equal(run.status, 0, run.stderr)
   assert.equal(run.stdout, floorAskOutput(DELETE_WORDS))
   assert.equal(run.stderr, '')
+})
+
+const fileDelete = JSON.stringify({ ...D1_PAYLOAD, tool_input: { command: 'rm notes.txt' } })
+
+for (const [label, version] of [['no rules version', undefined], ['rules version 3', 3]] as const) {
+  test(`as a process: a live marker with ${label} leaves rm notes.txt silent`, () => {
+    const folder = D1_PAYLOAD.cwd
+    // A compatible daemon higher up the tree cannot handle this session's request.
+    const root = attachedRoot(dirname(folder))
+    try {
+      const key = floorKey(folder)
+      writeFileSync(attachedMarkerPath(root, key), JSON.stringify({ v: 1, pid: process.pid, at: Date.now(), rulesVersion: version }))
+      assert.equal(findAttachedKey({ root, folders: [folder] }), key, 'the daemon is still attached for other callers')
+      const run = runHook(fileDelete, root)
+      const wroteRecord = existsSync(join(root, 'floor', 'asks'))
+      assert.deepEqual(
+        { status: run.status, stdout: run.stdout, stderr: run.stderr, wroteRecord },
+        { status: 0, stdout: '', stderr: '', wroteRecord: false },
+      )
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+}
+
+test('as a process: markFloorAttached writes the current rules version and rm notes.txt asks', () => {
+  const folder = D1_PAYLOAD.cwd
+  const root = attachedRoot(folder)
+  try {
+    const marker = JSON.parse(readFileSync(attachedMarkerPath(root, floorKey(folder)), 'utf8'))
+    assert.equal(marker.rulesVersion, core.HARD_FLOOR_RULES_VERSION)
+    const run = runHook(fileDelete, root)
+    assert.equal(run.status, 0, run.stderr)
+    assert.equal(run.stdout, floorAskOutput('deleting a file'))
+    assert.equal(run.stderr, '')
+    const records = recordsIn(root, folder)
+    assert.equal(records.length, 1)
+    assert.equal(records[0].ruleId, 'file_delete')
+    assert.equal(records[0].rulesVersion, marker.rulesVersion)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test('as a process: with no daemon attached, a listed action prints nothing', () => {

@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.18 (2026-12-04)
+
+The risky-command hook asks only when the running agent reports the same rules version. This fixes an unwanted approval card for commands such as `rm notes.txt` when an older agent was running with "Always ask before risky actions" off. If the agent reports a different version or none at all, the hook stays silent and writes no floor record.
+
 ## 0.91.17 (2026-12-03)
 
 Always ask asks before a command deletes a file, uses admin rights, uses a secret key or sends data off this computer, and its card names every risky thing the command does, the most dangerous first.
