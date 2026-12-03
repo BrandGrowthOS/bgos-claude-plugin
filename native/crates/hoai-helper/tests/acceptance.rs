@@ -872,20 +872,32 @@ fn allow_breakaway_survives_job_close() {
         .expect("retain relaunched helper");
     let observations = observed(&mut run, 1);
     assert_eq!(observations.len(), 1, "one escaped fake");
-    assert_eq!(state["inJob"], "not in job");
-    run.job.take();
+    let job = run.job.take().expect("the run holds its job");
+    let watcher = run.process(pid(&observations[0]));
+    assert!(
+        !helper.in_this_job(&job).unwrap(),
+        "relaunched helper must leave the harness job"
+    );
+    assert!(
+        !watcher.in_this_job(&job).unwrap(),
+        "watcher must be outside the harness job"
+    );
+    drop(job);
     sentinel
         .exit_code(Duration::from_secs(5))
         .expect("job sentinel dies when job closes");
     assert!(!sentinel.running(), "job close control works");
     assert!(
-        helper.running() && run.process(pid(&observations[0])).running(),
+        helper.running() && watcher.running(),
         "escaped helper and watcher survive job close"
     );
-    assert!(
-        !helper.in_job().unwrap() && !run.process(pid(&observations[0])).in_job().unwrap(),
-        "escaped processes are outside jobs"
-    );
+    if !harness_in_job().expect("query harness job") {
+        assert_eq!(state["inJob"], "not in job");
+        assert!(
+            !helper.in_job().unwrap() && !watcher.in_job().unwrap(),
+            "escaped processes are outside jobs"
+        );
+    }
 }
 
 #[test]

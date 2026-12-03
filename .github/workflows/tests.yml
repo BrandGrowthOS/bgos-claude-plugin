@@ -174,7 +174,7 @@ jobs:
 
       - name: Test the native workspace
         working-directory: native
-        run: cargo test --locked --workspace -- --skip allow_breakaway_survives_job_close
+        run: cargo test --locked --workspace
 
       - name: Test job breakaway outside Cargo
         if: ${{ !cancelled() && steps.build_release.outcome == 'success' }}
