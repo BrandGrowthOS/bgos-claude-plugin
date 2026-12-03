@@ -181,6 +181,15 @@ jobs:
         working-directory: native
         shell: pwsh
         run: |
+          # Handle native exit codes explicitly, including the probe's skip result.
+          $PSNativeCommandUseErrorActionPreference = $false
+          cargo build --locked -p hoai-helper --example job-breakaway
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Launch the probe under the same runner job as the standalone test.
+          & (Join-Path $env:CARGO_TARGET_DIR 'debug/examples/job-breakaway.exe')
+          if ($LASTEXITCODE -eq 77) { exit 0 }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
           # Cargo's job refuses breakaway. Ask Cargo which test binary it built, then run it directly.
           $binaries = @(
             cargo test --locked -p hoai-helper --test acceptance --no-run --message-format=json |
@@ -192,7 +201,9 @@ jobs:
           if ($binaries.Count -ne 1) { throw 'Expected one acceptance test executable' }
           $binary = $binaries[0]
           $name = 'allow_breakaway_survives_job_close'
-          if ((& $binary --exact $name --list) -notcontains "${name}: test") { throw "Missing test: $name" }
+          $listed = & $binary --exact $name --list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($listed -notcontains "${name}: test") { throw "Missing test: $name" }
           & $binary --exact $name
           exit $LASTEXITCODE
 
