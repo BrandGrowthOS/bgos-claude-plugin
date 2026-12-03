@@ -110,6 +110,23 @@ test('execute reports the specific grant refusal, denial and expired approval in
   }
 })
 
+test('backend refusals and failed actions return at most 500 characters of backend text', async () => {
+  for (const [message, expected] of [
+    ['x'.repeat(500) + 'extra', 'x'.repeat(500)],
+    ['x'.repeat(499) + '🌐', 'x'.repeat(499)],
+  ]) {
+    const refused = backend(() => Response.json({ message }, { status: 503 }))
+    const refusal = await handleAppsTool('apps_run', run, refused.deps)
+    assert.equal(refusal.isError, true)
+    assert.equal(refusal.content[0].text, 'HTTP 503. ' + expected + ' The server did not confirm the outcome. Do not retry automatically.')
+
+    const failed = backend(() => Response.json({ successful: false, error: message }))
+    const failure = await handleAppsTool('apps_run', run, failed.deps)
+    assert.equal(failure.isError, true)
+    assert.equal(failure.content[0].text, expected)
+  }
+})
+
 test('an app failure and a lost execute response are distinct and neither repeats the POST', async () => {
   const failed = backend(() => Response.json({ successful: false, data: null, error: 'The app could not complete this action.' }))
   const result = await handleAppsTool('apps_run', run, failed.deps)

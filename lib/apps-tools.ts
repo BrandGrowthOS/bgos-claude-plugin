@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { BoundedFetchCall } from './bounded-fetch.js'
-import { agentSignatureHeaders } from './vault-host.mjs'
+import { capErrorMessage } from './error-body.js'
+import { agentSignatureHeaders, REFUSAL_TEXT_MAX } from './vault-host.mjs'
 
 const schemas = {
   apps_list: z.strictObject({}),
@@ -99,14 +100,17 @@ export async function handleAppsTool(name: string, args: Record<string, unknown>
       if (!response.ok) {
         const refusal = await response.json().catch(() => null)
         const reason = typeof refusal?.message === 'string' ? refusal.message : 'The connected app request failed.'
-        let text = `HTTP ${response.status}. ${reason}`
+        let text = `HTTP ${response.status}. ${capErrorMessage(reason, REFUSAL_TEXT_MAX)}`
         if (name === 'apps_run' && response.status === 403 && reason === 'The approval timed out.') text += ' Nothing ran. Do not retry automatically.'
         if (name === 'apps_run' && response.status >= 500) text += ' ' + unconfirmed
         return answer(text, true)
       }
       const result = await response.json()
       if (name === 'apps_run') {
-        if (result?.successful === false) return answer(result.error || 'The app could not complete this action.', true)
+        if (result?.successful === false) {
+          const reason = typeof result.error === 'string' && result.error ? result.error : 'The app could not complete this action.'
+          return answer(capErrorMessage(reason, REFUSAL_TEXT_MAX), true)
+        }
         if (result?.successful !== true) throw new Error('Missing execute result')
       }
       return answer(JSON.stringify(result))
