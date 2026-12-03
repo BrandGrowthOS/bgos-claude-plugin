@@ -312,9 +312,9 @@ test('a subagent may use private tools only inside the turn that started it', (t
     assert.equal(refused.status, 2, `${tool} from a helper of an earlier turn must be refused`)
     assert.match(refused.stderr, /earlier turn|started/)
   }
-  // The main agent and non-private tools are never touched by this guard.
+  // The main agent can use the browser. Helpers can still use rename_chat and Bash.
   assert.equal(call(browser).status, 0)
-  assert.equal(call('mcp__plugin_hoai_bgos__reply', 'agent-a').status, 0)
+  assert.equal(call('mcp__plugin_hoai_bgos__rename_chat', 'agent-a').status, 0)
   assert.equal(call('Bash', 'agent-a').status, 0)
   // After the turn stops, no helper may act either.
   assert.equal(hook({ hook_event_name: 'SubagentStart', agent_id: 'agent-b' }).status, 0)

@@ -255,11 +255,11 @@ test('reply names the recipient for an unclassified chat and for a meeting chat'
   }
 })
 
-function helperHook(host: Host, event: 'SubagentStart' | 'PreToolUse', input: Record<string, unknown>) {
+function helperHook(host: Host, event: 'SubagentStart' | 'PreToolUse', input: Record<string, unknown>, agentId = 'helper') {
   const hook = spawnSync(process.execPath, ['bin/hoai-private-turn-hook.mjs'], {
     env: { ...process.env, BGOS_PLUGIN_STATE_DIR: host.root, CLAUDE_PROJECT_DIR: host.folder },
     input: JSON.stringify({
-      hook_event_name: event, agent_id: 'helper', tool_name: 'mcp__bgos__reply', tool_input: input,
+      hook_event_name: event, agent_id: agentId, tool_name: 'mcp__bgos__reply', tool_input: input,
       session_id: host.session, cwd: host.folder, transcript_path: join(host.projectDir, `${host.session}.jsonl`),
     }),
     encoding: 'utf8',
@@ -311,4 +311,52 @@ test('a side reply checks the helper turn at admission, including a Stop after t
   const { sent, result } = await request(host, 'reply', undefined, { input: pending })
   assert.deepEqual(sent, [])
   assert.match(result.content[0].text, /started in an earlier turn/)
+})
+
+async function expectHelperReplyRefused(host: Host, input: Record<string, unknown>) {
+  const { sent, result } = await request(host, 'reply', undefined, { input })
+  assert.equal(result.isError, true, 'the side reply must be refused')
+  assert.match(result.content[0].text, /started in an earlier turn/)
+  assert.deepEqual(sent, [])
+}
+
+test('an earlier helper is refused even when its reply input names the current helper', async t => {
+  const host = agentHost(t)
+  const args = examples.reply.args
+  host.submit(host.card(recipientFrame('First request')))
+  helperHook(host, 'SubagentStart', args, 'first')
+  host.stop()
+  host.submit(host.card(ownerFrame('Next request')))
+  helperHook(host, 'SubagentStart', args, 'second')
+  const current = helperHook(host, 'PreToolUse', args, 'second')
+  expectRequest('reply', await request(host, 'reply', undefined, { input: current }))
+  await expectHelperReplyRefused(host, helperHook(host, 'PreToolUse', current, 'first'))
+})
+
+test('a Stop line ends helper replies even when the turn marker stays live', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(recipientFrame('Send an update')))
+  helperHook(host, 'SubagentStart', examples.reply.args)
+  const input = helperHook(host, 'PreToolUse', examples.reply.args)
+  expectRequest('reply', await request(host, 'reply', undefined, { input }), RECIPIENT)
+
+  const stop = host.stopping({ hook: false })
+  stop.mark()
+  stop.spool()
+  host.pump()
+  assert.equal(JSON.parse(readFileSync(host.markerPaths[0]!, 'utf8')).live, true)
+  await expectHelperReplyRefused(host, input)
+})
+
+test('a helper reply from another session is refused even with the same helper id', async t => {
+  const local = agentHost(t)
+  const other = agentHost(t)
+  assert.notEqual(local.session, other.session)
+  for (const host of [local, other]) {
+    host.submit(host.card(recipientFrame('Send an update')))
+    helperHook(host, 'SubagentStart', examples.reply.args)
+  }
+  const input = helperHook(other, 'PreToolUse', examples.reply.args)
+  expectRequest('reply', await request(other, 'reply', undefined, { input }), RECIPIENT)
+  await expectHelperReplyRefused(local, input)
 })
