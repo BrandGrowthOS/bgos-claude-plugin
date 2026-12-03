@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.12 (2026-12-03)
+
+**`send_to_peer` and `add_to_meeting` carry the turn's person, as `schedule` does.**
+
+Owner requests keep their usual headers. Checking a peer's status, closing a peer conversation and replying in a meeting also use the turn's person. A mixed turn whose sender cannot be verified is refused before anything is sent. As with `call_owner`, a helper started in an earlier turn is refused these tools. Replies into conversations with other agents carry the turn's person too.
+
 ## 0.91.11 (2026-12-03)
 
 **Keep two mission cards open in the same chat.** Pass `alongside: true` to `create_mission` to start a separate card for another feature and keep the first card open.
