@@ -389,7 +389,7 @@ test('findOwnAttachedKey: only a live entry whose projectDir holds the transcrip
     markFloorAttached({ root, folders: [vera], pid: 1, projectDir: '/w/agents/vera/.cw/projects/x', baseDir: vera })
     assert.equal(findOwnAttachedKey({ root, folders: [vera], transcriptPath: '.cw/projects/x/s.jsonl', base: '/elsewhere', isAlive: alive }).key, floorKey(vera))
     const entry = JSON.parse(readFileSync(join(root, 'floor', 'attached', `${floorKey(vera)}.json`), 'utf8'))
-    assert.deepEqual(Object.keys(entry), ['v', 'pid', 'at', 'projectDir', 'baseDir'])
+    assert.deepEqual(Object.keys(entry), ['v', 'pid', 'at', 'rulesVersion', 'projectDir', 'baseDir'])
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
