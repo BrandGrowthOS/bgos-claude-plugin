@@ -143,3 +143,26 @@ jobs:
         run: node --import tsx --test --test-concurrency=4 test/lane-subprocess-env.test.ts
         env:
           HOAI_REQUIRE_LANE_CLI: '1'
+
+  native-windows:
+    name: Native helper (Windows)
+    runs-on: windows-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Build the release helper for the artifact tests
+        working-directory: native
+        run: cargo build --locked --release --bin hoai-helper
+
+      - name: Test the native workspace
+        working-directory: native
+        run: cargo test --locked --workspace
+
+      - name: Check Windows startup sources
+        if: success() || failure()
+        run: npm run guard:win
