@@ -1,11 +1,6 @@
 "use strict";
-// Vault key use, P0: runs every golden vector both ways (encode to the golden
-// bytes, decode back to the record) against one implementation of the wire,
-// and checks every written decision. make-vectors.cjs runs it before writing;
-// frontend/electron-app/vault-key/__tests__/wire.test.js runs it on the
-// committed vectors.json. The backend twin has its own copy of these loops in
-// TypeScript (backend/src/agent-vault/vault-key-wire.spec.ts), because the
-// backend tier cannot load this file's implementation.
+// Each implementation must encode to the golden bytes, decode to the
+// recorded values and reproduce every expected decision.
 
 const assert = require("node:assert/strict");
 
@@ -103,9 +98,9 @@ function run(v, w, crypto) {
     count++;
   }
 
-  // The approving phone (review finding 1): an attested chain, a replacement that revokes in the same step.
+  // The approving phone: an attested chain, a replacement that revokes in the same step.
   const attestation = (fixtureTrust = true) => ({ fixtureTrust, fixtureRoot: v.approvers.fixtureRoot });
-  // At the holder, a chain name may carry the approver head its mark names (review finding 1).
+  // At the holder, a chain name may carry the approver head its mark names.
   const approversOf = (name) => {
     const head = v.approvers.heads[name ?? "phone"];
     return { chain: v.approvers.chains[name ?? "phone"].map(raw), attestation: attestation(), ...(head ? { head } : {}) };
@@ -123,7 +118,7 @@ function run(v, w, crypto) {
     assert.deepEqual(shown(got), c.expect, c.name);
     count++;
   }
-  // The server's append duty (review finding 3): every record, the first included, is told at once.
+  // The server's append duty: every record, the first included, is told at once.
   for (const c of v.approverAppends) {
     const got = w.approverAppend(
       { chain: c.chain.map(raw), bytes: raw(c.record), attestation: attestation(), ownerId: v.records.find((r) => r.name === "approverPhone").record.ownerId, serverNowMs: c.serverNowMs },

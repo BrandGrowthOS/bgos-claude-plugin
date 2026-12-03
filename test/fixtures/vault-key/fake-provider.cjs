@@ -1,10 +1,6 @@
 "use strict";
-// Vault key use, P0: the one fake image provider the later slices drive
-// (P3's holder, P4's plugin, P6's qualification), as a pure function: a
-// request in, a reply out, no listener and no network. It accepts only the
-// exact bytes the contract's preset builds (providerRequestBytes in
-// frontend/electron-app/vault-key/wire.cjs) under the fixture key, and its
-// modes produce every hostile reply the holder must refuse.
+// A fixture image provider with no listener or network. It accepts the exact
+// preset request under the fixture key and supplies the replies a holder checks.
 //
 // Only a fixture build may trust it: it answers for the fixture tariff
 // (vectors.json, `fixture: true`), which a shipping build refuses.
