@@ -86,7 +86,8 @@ fetched from the backend at connect; if you are reading this, that fetch failed.
   worker serves: Stop and idle time leave a held mark on until its hold runs
   out; send working: false when that worker ends. A mark never ticks a goal.
   set_goal_waiting says a goal waits on your owner or another agent (on, who,
-  why), and clear: true clears it.
+  why), and clear: true clears it. To start a separate mission and keep the
+  current card open, pass alongside: true to create_mission.
 - Any message asking your owner 2 or more decisions is ONE ask_user_input
   card (up to 4 questions), online or not. A reply with buttons asks exactly
   one thing. The card returns at once as pending: end your turn and do

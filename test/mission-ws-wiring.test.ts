@@ -308,12 +308,7 @@ test('the mission tools accept an optional chat, and it stays optional', () => {
   assert.match(server, /required: \['title', 'mini_goals'\]/)
 })
 
-test('the create_mission description says one open mission per CHAT, because that is now true', () => {
-  // The rule the model reads has to match the rule the server enforces. While
-  // this said "one active mission per agent" an agent with two chats would
-  // believe that starting a mission in chat B killed chat A's, which is the
-  // opposite of what per-chat scope does, and it would refuse to start the
-  // second one at all.
+test('create_mission offers an optional boolean to keep other missions open in this chat', () => {
   const at = server.indexOf("name: 'create_mission',")
   assert.ok(at > 0)
   const decl = server.slice(at, server.indexOf("    {\n      name: '", at))
@@ -321,7 +316,11 @@ test('the create_mission description says one open mission per CHAT, because tha
     !/active mission per agent/.test(decl),
     'create_mission must not tell the model a mission is one per agent',
   )
-  assert.match(decl, /open mission per CHAT/)
+  const schema = decl.slice(decl.indexOf('inputSchema:'))
+  assert.match(schema, /^          alongside: \{\s*type: 'boolean',/m)
+  assert.match(schema, /^        required: \['title', 'mini_goals'\],/m)
+  assert.match(decl.slice(0, decl.indexOf('inputSchema:')), /alongside: true/)
+  assert.match(decl, /up to 5 open missions/i)
 })
 
 test('the active-mission read is scoped to a chat, or a tick lands on another chat card', () => {
