@@ -365,7 +365,7 @@ fn fake_watcher_launch_contract() {
     assert_fake_contract(&fixture, observation, Some("gh"));
     assert_eq!(
         observation["stdoutIsTTY"], true,
-        "B5 requires a console-backed stdout"
+        "the control requires a console-backed stdout"
     );
     assert!(
         run.process(pid(observation))

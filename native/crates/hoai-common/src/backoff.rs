@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-/// Q10: may a state replace be retried, given the error and the retries already made?
+/// May a state replace be retried, given the error and the retries already made?
 pub fn state_retry_allowed(os_error: Option<i32>, retries_done: u32) -> bool {
     matches!(os_error, Some(5 | 32)) && retries_done < 5
 }

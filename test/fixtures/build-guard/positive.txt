@@ -41,7 +41,7 @@ pwsh -ec PLACEHOLDER
 Start-Process tool.exe -WindowStyle Hidden; Write-Output ok
 (-WindowStyle Hidden)
 -ExecutionPolicy Bypass; Write-Output ok
-{ file: comspec, args: ['/c', 'claude.cmd'] }
+{ file: comspec, args: ['/c', 'tool.cmd'] }
 spawn('tool.cmd', args, {
 Command::new(std::env::temp_dir().join("x.exe"))
 & "$env:TEMP\tool.exe"

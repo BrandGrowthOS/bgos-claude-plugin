@@ -29,7 +29,7 @@ fn workspace_manifest_and_lock_are_exact() {
     let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
     assert!(
         manifest.contains("rust-version = \"1.95\""),
-        "NAT-1 MSRV is exact"
+        "minimum Rust version is exact"
     );
     assert!(manifest.contains("crates/hoai-common"));
     assert!(manifest.contains("crates/hoai-helper"));

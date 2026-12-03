@@ -274,7 +274,7 @@ test('split_switch_value_reads_the_next_line', () => {
   assert.deepEqual(rulesFor("'-ExecutionPolicy',\n\n    'Bypass',"), [])
   assert.deepEqual(rulesFor("'-ExecutionPolicy',\n    '-NoProfile',\n    'Bypass',"), [])
   assert.deepEqual(rulesFor("'-ExecutionPolicy', 'RemoteSigned',\n    'Bypass',"), [])
-  // Q11: forms of 1 or 2 letters count only on a line that also names the shell.
+  // Forms of 1 or 2 letters count only on a line that also names the shell.
   assert.deepEqual(rulesFor("'-ep',\n    'Bypass',"), [])
 })
 

@@ -41,7 +41,7 @@ tool -ec PLACEHOLDER
 Start-Process tool.exe -WindowStyle Hiddenly; Write-Output ok
 (-WindowStyle Hiddens)
 -ExecutionPolicy Bypassed; Write-Output ok
-{ file: comspec, args: ['/copy', 'claude.txt'] }
+{ file: comspec, args: ['/copy', 'tool.txt'] }
 spawn('tool.cmd.txt', args, {
 Other::new(std::env::temp_dir().join("x.exe"))
 note "$env:TEMP\tool.exe"

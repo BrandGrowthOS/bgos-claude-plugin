@@ -100,7 +100,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 fs::write(&before, serde_json::to_vec_pretty(&snapshot)?)?;
             }
-            println!("SAFE-3 BEGIN names={} sha256={}", names.len(), digest);
+            println!("Registry baseline names={} sha256={}", names.len(), digest);
         }
         "end" => {
             let old: serde_json::Value = serde_json::from_slice(&fs::read(&before)?)?;
@@ -118,7 +118,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             remove_empty_parent("Software\\HOAI-Test")?;
             println!(
-                "SAFE-3 PASS names={} sha256={} unchanged",
+                "Registry check passed names={} sha256={} unchanged",
                 names.len(),
                 digest
             );

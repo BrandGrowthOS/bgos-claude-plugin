@@ -4,7 +4,7 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 
-// D11: replace this one placeholder when the certificate's legal name is known.
+// Replace this placeholder when the certificate's legal name is known.
 const COMPANY_NAME: &str = "HOAI";
 
 fn main() {
