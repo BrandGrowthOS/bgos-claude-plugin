@@ -212,9 +212,10 @@ test('a record carries only what the relay needs: the rule, the matched command,
     now: 7,
   })
   assert.deepEqual(Object.keys(record).sort(), [
-    'at', 'evidence', 'permissionMode', 'probe', 'ruleId', 'rulesVersion', 'sessionId', 'toolName', 'toolUseId', 'v',
+    'at', 'evidence', 'evidences', 'permissionMode', 'probe', 'ruleId', 'ruleIds', 'rulesVersion', 'sessionId', 'toolName', 'toolUseId', 'v',
   ])
   assert.equal(record.evidence, 'rm -rf build', 'the matched command, not the whole input')
+  assert.deepEqual(record.ruleIds, ['recursive_delete'], 'every kind it names, here the one')
   assert.equal(JSON.stringify(record).includes('Bearer'), false)
 })
 
@@ -388,7 +389,7 @@ test('findOwnAttachedKey: only a live entry whose projectDir holds the transcrip
     markFloorAttached({ root, folders: [vera], pid: 1, projectDir: '/w/agents/vera/.cw/projects/x', baseDir: vera })
     assert.equal(findOwnAttachedKey({ root, folders: [vera], transcriptPath: '.cw/projects/x/s.jsonl', base: '/elsewhere', isAlive: alive }).key, floorKey(vera))
     const entry = JSON.parse(readFileSync(join(root, 'floor', 'attached', `${floorKey(vera)}.json`), 'utf8'))
-    assert.deepEqual(Object.keys(entry), ['v', 'pid', 'at', 'projectDir', 'baseDir'])
+    assert.deepEqual(Object.keys(entry), ['v', 'pid', 'at', 'rulesVersion', 'projectDir', 'baseDir'])
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

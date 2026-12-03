@@ -2,6 +2,36 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.18 (2026-12-04)
+
+The risky-command hook asks only when the running agent reports the same rules version. This fixes an unwanted approval card for commands such as `rm notes.txt` when an older agent was running with "Always ask before risky actions" off. If the agent reports a different version or none at all, the hook stays silent and writes no floor record.
+
+## 0.91.17 (2026-12-03)
+
+Always ask asks before a command deletes a file, uses admin rights, uses a secret key or sends data off this computer, and its card names every risky thing the command does, the most dangerous first.
+
+**Always ask reads risky commands in their less common forms.** An upload inside a group of short curl options, scp and rsync with an option after the destination, a file delete whose files come from xargs, find or a PowerShell pipe, and admin rights through PowerShell's Start-Process, find, time or WSL run as root always ask, here and on the server alike. So do a delete whose files come from another command's output and curl reading JSON or a form field from a file, while Start-Process opening a web address does not ask. find's exec commands are each read once, so a very long command is read well inside the time the hook waits.
+
+**Always ask names every risky thing a command does, the most dangerous first.** The list includes deleting a file, using admin rights on this computer, using a secret key or a key file, and sending data off this computer. A command that does several risky things reaches the server with all of them: the hook's record, the check the relay sends and the card carry every kind the command falls under, the most dangerous first. A long command is shortened to the words each of its parts needs, found by reading parts of it kind by kind, and a very long word, such as a token or a deep path, is shortened in its middle, never the part that matched. A part that still cannot fit is left out without taking the others with it, a shortened part never reads as a kind the command does not have, and the check and the card never name fewer kinds than the command as shown. The shortening counts its work instead of timing it, so the same command gets the same card on a fast or a slow machine, and a command naming thousands of files is read in one pass. A card with no hook record behind it reads the same kinds from the command it shows. The two record fields an older relay reads keep their form, so it sends the same check; every kind and its command ride beside them.
+
+**Always ask reads the ways a command reaches a key file.** The secret part of the list, held byte for byte with the server, reads a key named through old style arithmetic, and the lines after it, a key inside an unquoted here document whose body runs a command, through a local file URL, after a change into a key folder, as the value of an option, through a brace list, and with a shell escape in the path. A bracket test that compares two values with an angle bracket is read as a comparison, not a file read, so it does not ask. Both classifiers read every one of these the same, and each reading is linear in the length of the command.
+
+**Always ask reads a command kept inside a word, and a lane refuses what the list cannot read to its end.** A command written inside old style arithmetic (`$[ ... ]`) or a parameter's default (`${x:-...}`) runs, and asks as it does anywhere else. Inside a bracket test, a command substitution's own redirects write and read files, and so do a process substitution's (`<(...)` and `>(...)`), and a redirect written right against the closing brackets writes. An escaped backtick pair inside a backtick pair in an unquoted here document is read as the command it runs. A bracket test after a reserved word (`if [[ $v < id_rsa ]]`) compares two values and does not ask, the same as one at the start of a command. In a person's lane, a shell command longer than the list reads (a megabyte) that matched nothing is refused, as the server's lane route holds it. Each case is in the list held byte for byte with the server.
+
+## 0.91.16 (2026-12-03)
+
+Adds a native Windows helper for starting and supervising the watcher. If the helper relaunches and still belongs to a Windows job, it logs the outcome and continues in that job.
+
+## 0.91.15 (2026-12-03)
+
+**A stamp test no longer fails at random on Windows.** `processStamp` takes an optional `alive` check in its deps, used when the process read fails, so a test's made-up pid never meets a real process on the machine running it (Windows ignores a pid's low two bits, so 4242 could reach a live 4240). Without it the same `kill(pid, 0)` probe runs, and only ESRCH counts as gone: no production change.
+
+- Tests: `test/lane-process.test.ts` (a failed read answers from the alive check alone; red before the fix).
+
+## 0.91.14 (2026-12-03)
+
+**Listing peers shows the circle of the person who asked.** `list_peers` uses the same turn as `peer_status`. A helper can reply to a peer, a meeting or a chat of unknown kind only during the turn that started it. It can still reply in a known main or group chat after that turn ends.
+
 ## 0.91.13 (2026-12-03)
 
 **The background row posts once per new job, not once per turn.** At every turn end while a background job ran, the plugin posted "Work continues in the background" again, so one long running watcher filled the owner's chat with the same row (69 times in one evening for a single job). The plugin now remembers which jobs were running at the last turn end and posts only for a job it has not seen, naming that job. A job still running, or one that ends while another runs, posts nothing.

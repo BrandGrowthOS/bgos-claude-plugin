@@ -161,3 +161,71 @@ jobs:
         run: node --import tsx --test --test-concurrency=4 test/lane-subprocess-env.test.ts
         env:
           HOAI_REQUIRE_LANE_CLI: '1'
+
+  native-windows:
+    name: Glass helper (Windows cargo test)
+    runs-on: windows-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/native/target
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+
+      - name: Check Windows startup sources
+        run: npm run guard:win
+
+      - name: Cache Cargo dependencies and build output
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: native-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}
+
+      - name: Build the release helper for the artifact tests
+        id: build_release
+        working-directory: native
+        run: cargo build --locked --release --bin hoai-helper
+
+      - name: Test the native workspace
+        working-directory: native
+        run: cargo test --locked --workspace
+
+      - name: Test job breakaway outside Cargo
+        if: ${{ !cancelled() && steps.build_release.outcome == 'success' }}
+        working-directory: native
+        shell: pwsh
+        run: |
+          # Handle native exit codes explicitly, including the probe's skip result.
+          $PSNativeCommandUseErrorActionPreference = $false
+          cargo build --locked -p hoai-helper --example job-breakaway
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Launch the probe under the same runner job as the standalone test.
+          & (Join-Path $env:CARGO_TARGET_DIR 'debug/examples/job-breakaway.exe')
+          if ($LASTEXITCODE -eq 77) { exit 0 }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Cargo's job refuses breakaway. Ask Cargo which test binary it built, then run it directly.
+          $binaries = @(
+            cargo test --locked -p hoai-helper --test acceptance --no-run --message-format=json |
+              ForEach-Object { $_ | ConvertFrom-Json } |
+              Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'acceptance' -and $_.executable } |
+              Select-Object -ExpandProperty executable
+          )
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($binaries.Count -ne 1) { throw 'Expected one acceptance test executable' }
+          $binary = $binaries[0]
+          $name = 'allow_breakaway_survives_job_close'
+          $listed = & $binary --exact $name --list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($listed -notcontains "${name}: test") { throw "Missing test: $name" }
+          & $binary --exact $name
+          exit $LASTEXITCODE
+
+      - name: Test the release helper artifact
+        if: ${{ !cancelled() && steps.build_release.outcome == 'success' }}
+        working-directory: native
+        run: cargo test --locked -p hoai-helper --test artifact -- --ignored
