@@ -6,6 +6,12 @@ Notable changes to the HOAI Claude Code plugin.
 
 **Keep two mission cards open in the same chat.** Pass `alongside: true` to `create_mission` to start a separate card for another feature and keep the first card open.
 
+## 0.91.10 (2026-12-02)
+
+**A restarted agent can write in a group it sits in.** The daemon refuses a reply, rename or ask into a chat it was never told about, and it learnt a group or channel only from an inbound message, because `/peers/inbox` never lists them. That list lives in memory, so after a restart an agent could not post in its own group until somebody else wrote there. Chat discovery now also reads `GET /peers/seats`, the groups and channels where this agent holds a live seat and its owner an active membership, and admits exactly those. Nothing else is admitted: a group it is not seated in, one its owner left and one where only another person's agent sits are still refused before any POST, and the backend still decides every write. A backend without the route (404) is logged once and behaves as before. Needs the matching BGOS backend change.
+
+- Tests: `test/group-write-after-restart.e2e.test.ts` (the real daemon: restart then reply, red before the fix; negative controls; the 404 case) and `test/room-seats.test.ts`.
+
 ## 0.91.9 (2026-12-02)
 
 **A goal line the plugin typed for a mission that has since closed no longer creates a mission, and a pause that lands while a goal is arming is kept.** Both are follow ups to the 0.90.43 goal loop fix.
