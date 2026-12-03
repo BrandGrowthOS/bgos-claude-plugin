@@ -67,7 +67,7 @@ test('the six mission tools are private for the helper guard, under any install 
     for (const tool of MISSION_TOOLS) {
       for (const name of [`mcp__bgos__${tool}`, `mcp__plugin_hoai_bgos__${tool}`]) assert.equal(re.test(name), true, `${name} against ${matcher}`)
     }
-    assert.equal(re.test('mcp__bgos__reply'), false)
+    assert.equal(re.test('mcp__bgos__rename_chat'), false)
     assert.equal(re.test('mcp__bgos__create_mission_x'), false)
   }
 })
