@@ -18,6 +18,7 @@ const examples = {
   add_to_meeting: { method: 'POST', path: 'meetings/1/participants', args: { meeting_id: 1, assistant_id: 2 } },
   complete_peer_thread: { method: 'POST', path: 'peers/conversations/close', args: { peer_assistant_id: 2 } },
   peer_status: { method: 'GET', path: 'peers/2/status', args: { peer_assistant_id: 2 } },
+  list_peers: { method: 'GET', path: 'peers', args: {} },
   list_chats: { method: 'GET', path: 'peers/reachable', args: {} },
   reply: { method: 'POST', path: 'send-message', args: { chat_id: String(SIDE_CHAT), text: 'Hello' } },
   meeting_reply: { method: 'POST', path: 'meetings/1/messages', args: { meeting_id: 1, text: 'Hello' } },
@@ -51,8 +52,8 @@ test('every peer and meeting request has a turn example or a named exception', (
   expected.push(
     // The builder returns the route used by list_chats above.
     'lib/reachable-chats.ts buildReachableChatsPath peers/reachable',
-    // List the agent directory and finish the legacy parent-message thread.
-    'server.ts list_peers peers', 'server.ts complete_side_thread peers/threads/:id/complete',
+    // Finish the legacy parent-message thread.
+    'server.ts complete_side_thread peers/threads/:id/complete',
     // reply also reaches an existing meeting by its chat.
     'server.ts reply meetings/:id/messages',
     // Background discovery refreshes the inbox, active meetings and seats.
@@ -98,6 +99,9 @@ test('every peer and meeting request has a turn example or a named exception', (
         const match = !/\s/.test(value) && value.match(route)
         // Bare collection names can also be object fields and tool schema values.
         if (match && (value.includes('/') || ts.isCallExpression(node.parent) || ts.isReturnStatement(node.parent))) {
+          if (value === 'peers' && ts.isCallExpression(node.parent)) {
+            assert.ok(node.parent.arguments.length > 1, 'the peer directory request must pass its turn headers')
+          }
           found.push(`${file} ${caller} ${match[1]}`)
         }
       }
@@ -111,9 +115,12 @@ test('every peer and meeting request has a turn example or a named exception', (
 type Request = { url: string; init: { method?: string; headers: Record<string, string>; body?: string } }
 const sentDate = '2000-01-01T00:00:00.000Z'
 
-async function request(host: Host, name: Tool, afterAdmission?: () => void, chat = String(SIDE_CHAT), meeting = false) {
+type ChatOptions = { chat?: string; meeting?: boolean; group?: boolean; input?: Record<string, unknown> }
+
+async function request(host: Host, name: Tool, afterAdmission?: () => void, options: ChatOptions = {}) {
+  const { chat = String(SIDE_CHAT), meeting, group, input } = options
   const sent: Request[] = []
-  const args = name === 'reply' ? { ...examples.reply.args, chat_id: chat } : examples[name].args
+  const args = input ?? (name === 'reply' ? { ...examples.reply.args, chat_id: chat } : examples[name].args)
   const bindings = {
     privateTurns: host.tracker, PRIVATE_MARKER_PATHS: host.markerPaths, USER_ID: OWNER, ASSISTANT_ID: AGENT,
     turnAwarePrivateTurn, channelLiveness: { live: true, markToolCall() {} },
@@ -130,7 +137,7 @@ async function request(host: Host, name: Tool, afterAdmission?: () => void, chat
     protectBackslashesForMarkdown, peerDeliveryOf, mainChatIds: [String(OWN_CHAT), String(RECIPIENT_CHAT)],
     monitoredChatSet: new Set([chat]), knownSessionHandles: new Set(), sessionHandleByChat: new Map(),
     peerSideThreadChats: new Set([String(SIDE_CHAT)]), peerConvByChat: new Map(), closedPeerChats: new Set(),
-    groupChatIds: new Set(), meetingChatIds: new Set(meeting ? [chat] : []), meetingIdByChatId: new Map(meeting ? [[chat, 1]] : []),
+    groupChatIds: new Set(group ? [chat] : []), meetingChatIds: new Set(meeting ? [chat] : []), meetingIdByChatId: new Map(meeting ? [[chat, 1]] : []),
     meetingContexts: new Map(), peerReplyRefusedChats: new Set(), pendingInbounds: new Map(), chatLastSeen: new Map(),
     usageTracker: { collect: () => null }, sessionBinder: { recordReplyMessageId() {} }, clearInbound() {}, reportContextPct() {},
     replyCardNudges: { forReply: () => null }, discoverChats() {}, peerReplyUnconfirmedResult: () => ({ isError: true }),
@@ -186,7 +193,6 @@ for (const name of Object.keys(examples) as Tool[]) {
     assert.deepEqual(sent, [])
   })
 
-  if (name === 'reply') continue
   test(`${name} matches both installed tool names`, () => {
     for (const matcher of [PRIVATE_TOOL_MATCHER, preseedMatcher]) {
       for (const prefix of ['mcp__bgos__', 'mcp__plugin_hoai_bgos__']) {
@@ -196,6 +202,7 @@ for (const name of Object.keys(examples) as Tool[]) {
     }
   })
 
+  if (name === 'reply') continue
   for (const start of [ownerFrame, recipientFrame]) {
     test(`${name} checks a helper from ${start === ownerFrame ? 'the owner' : 'the recipient'} across turns`, t => {
       const host = agentHost(t)
@@ -227,7 +234,7 @@ for (const [label, frame, chat] of [
   test(`reply keeps the main chat request bytes for ${label}`, async t => {
     const host = agentHost(t)
     host.submit(host.card(frame('Send an update')))
-    const answer = await request(host, 'reply', undefined, String(chat))
+    const answer = await request(host, 'reply', undefined, { chat: String(chat) })
     expectRequest('reply', answer)
     assert.equal(JSON.stringify(answer.sent[0]!.init.headers), '{"Content-Type":"application/json","X-BGOS-Pairing":"fixture"}')
     assert.equal(answer.sent[0]!.init.body, JSON.stringify({
@@ -241,9 +248,115 @@ test('reply names the recipient for an unclassified chat and for a meeting chat'
   const host = agentHost(t)
   host.submit(host.card(recipientFrame('Send an update')))
   for (const meeting of [false, true]) {
-    const { sent } = await request(host, 'reply', undefined, '3', meeting)
+    const { sent } = await request(host, 'reply', undefined, { chat: '3', meeting })
     assert.equal(sent.length, 1)
     assert.equal(sent[0]!.url, `https://example.invalid/${meeting ? 'meetings/1/messages' : 'send-message'}`)
     assert.equal(sent[0]!.init.headers['X-BGOS-Acting-User'], RECIPIENT)
   }
+})
+
+function helperHook(host: Host, event: 'SubagentStart' | 'PreToolUse', input: Record<string, unknown>, agentId = 'helper') {
+  const hook = spawnSync(process.execPath, ['bin/hoai-private-turn-hook.mjs'], {
+    env: { ...process.env, BGOS_PLUGIN_STATE_DIR: host.root, CLAUDE_PROJECT_DIR: host.folder },
+    input: JSON.stringify({
+      hook_event_name: event, agent_id: agentId, tool_name: 'mcp__bgos__reply', tool_input: input,
+      session_id: host.session, cwd: host.folder, transcript_path: join(host.projectDir, `${host.session}.jsonl`),
+    }),
+    encoding: 'utf8',
+  })
+  assert.equal(hook.status, 0, hook.stderr)
+  if (!hook.stdout.trim()) return input
+  const { hookSpecificOutput } = JSON.parse(hook.stdout)
+  assert.equal(hookSpecificOutput.hookEventName, 'PreToolUse')
+  assert.equal(hookSpecificOutput.permissionDecision, undefined)
+  return hookSpecificOutput.updatedInput ?? input
+}
+
+for (const [kind, chat, ordinary] of [
+  ['peer', String(SIDE_CHAT), false], ['meeting', '3', false], ['unclassified', '4', false],
+  ['main', String(OWN_CHAT), true], ['group', '5', true], ['group with a peer record', String(SIDE_CHAT), false],
+] as const) {
+  test(`an earlier helper replies in a ${kind} chat only if it is ordinary`, async t => {
+    const host = agentHost(t)
+    host.submit(host.card(recipientFrame('Send an update')))
+    const args = { ...examples.reply.args, chat_id: chat }
+    helperHook(host, 'SubagentStart', args)
+    host.stop()
+    host.submit('Continue')
+    const input = helperHook(host, 'PreToolUse', args)
+    const answer = await request(host, 'reply', undefined, { chat, input, meeting: kind === 'meeting', group: kind.startsWith('group') })
+    if (ordinary) {
+      expectRequest('reply', answer)
+      assert.equal(answer.sent[0]!.init.body, JSON.stringify({
+        chatId: Number(chat), assistantId: Number(AGENT), text: 'Hello', sender: 'assistant', sentDate,
+        hasAttachment: false, isMixedAttachments: null, files: [], options: [],
+      }))
+    } else {
+      assert.deepEqual(answer.sent, [])
+      assert.equal(answer.result.isError, true)
+      assert.match(answer.result.content[0].text, /started in an earlier turn/)
+    }
+  })
+}
+
+test('a side reply checks the helper turn at admission, including a Stop after the hook', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(recipientFrame('Send an update')))
+  const args = examples.reply.args
+  helperHook(host, 'SubagentStart', args)
+  const input = helperHook(host, 'PreToolUse', args)
+  expectRequest('reply', await request(host, 'reply', undefined, { input }), RECIPIENT)
+  const pending = helperHook(host, 'PreToolUse', args)
+  host.stop()
+  const { sent, result } = await request(host, 'reply', undefined, { input: pending })
+  assert.deepEqual(sent, [])
+  assert.match(result.content[0].text, /started in an earlier turn/)
+})
+
+async function expectHelperReplyRefused(host: Host, input: Record<string, unknown>) {
+  const { sent, result } = await request(host, 'reply', undefined, { input })
+  assert.equal(result.isError, true, 'the side reply must be refused')
+  assert.match(result.content[0].text, /started in an earlier turn/)
+  assert.deepEqual(sent, [])
+}
+
+test('an earlier helper is refused even when its reply input names the current helper', async t => {
+  const host = agentHost(t)
+  const args = examples.reply.args
+  host.submit(host.card(recipientFrame('First request')))
+  helperHook(host, 'SubagentStart', args, 'first')
+  host.stop()
+  host.submit(host.card(ownerFrame('Next request')))
+  helperHook(host, 'SubagentStart', args, 'second')
+  const current = helperHook(host, 'PreToolUse', args, 'second')
+  expectRequest('reply', await request(host, 'reply', undefined, { input: current }))
+  await expectHelperReplyRefused(host, helperHook(host, 'PreToolUse', current, 'first'))
+})
+
+test('a Stop line ends helper replies even when the turn marker stays live', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(recipientFrame('Send an update')))
+  helperHook(host, 'SubagentStart', examples.reply.args)
+  const input = helperHook(host, 'PreToolUse', examples.reply.args)
+  expectRequest('reply', await request(host, 'reply', undefined, { input }), RECIPIENT)
+
+  const stop = host.stopping({ hook: false })
+  stop.mark()
+  stop.spool()
+  host.pump()
+  assert.equal(JSON.parse(readFileSync(host.markerPaths[0]!, 'utf8')).live, true)
+  await expectHelperReplyRefused(host, input)
+})
+
+test('a helper reply from another session is refused even with the same helper id', async t => {
+  const local = agentHost(t)
+  const other = agentHost(t)
+  assert.notEqual(local.session, other.session)
+  for (const host of [local, other]) {
+    host.submit(host.card(recipientFrame('Send an update')))
+    helperHook(host, 'SubagentStart', examples.reply.args)
+  }
+  const input = helperHook(other, 'PreToolUse', examples.reply.args)
+  expectRequest('reply', await request(other, 'reply', undefined, { input }), RECIPIENT)
+  await expectHelperReplyRefused(local, input)
 })
