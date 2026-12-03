@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.14 (2026-12-03)
+
+**Listing peers shows the circle of the person who asked.** `list_peers` uses the same turn as `peer_status`. A helper can reply to a peer, a meeting or a chat of unknown kind only during the turn that started it. It can still reply in a known main or group chat after that turn ends.
+
 ## 0.91.12 (2026-12-03)
 
 **`send_to_peer` and `add_to_meeting` carry the turn's person, as `schedule` does.**

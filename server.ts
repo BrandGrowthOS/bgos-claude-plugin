@@ -5472,6 +5472,12 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
               'session_handle) from the channel event you are answering. The ' +
               'plugin rejects chat ids it has not received an inbound event for, except a group or channel this agent sits in.',
           },
+          _hoai_reply_helper: {
+            type: 'object',
+            description: 'Filled by the local hook when a helper replies. Leave this field omitted.',
+            properties: { agent_id: { type: 'string' }, session_id: { type: 'string' } },
+            required: ['agent_id', 'session_id'],
+          },
           text: {
             type: 'string',
             description:
@@ -7216,7 +7222,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       const text = !PRIVATE_HOOK.registered && lockHeld ? PRIVATE_HOOK_MISSING_REFUSAL : String((err as Error).message)
       return Promise.resolve({ content: [{ type: 'text' as const, text }], isError: true })
     }
-  } else if (['call_owner', 'list_chats', 'create_mission', 'tick_mini_goal', 'set_mission_goals', 'add_mission_goals', 'cancel_mission_goal', 'set_goal_working', 'set_goal_waiting', 'complete_mission', 'email_keep_unread', 'send_to_peer', 'add_to_meeting', 'complete_peer_thread', 'peer_status', 'meeting_reply', 'reply'].includes(req.params.name)) {
+  } else if (['call_owner', 'list_chats', 'create_mission', 'tick_mini_goal', 'set_mission_goals', 'add_mission_goals', 'cancel_mission_goal', 'set_goal_working', 'set_goal_waiting', 'complete_mission', 'email_keep_unread', 'send_to_peer', 'add_to_meeting', 'complete_peer_thread', 'peer_status', 'meeting_reply', 'reply', 'list_peers'].includes(req.params.name)) {
     // Known main and group chats keep their ordinary reply unless a peer or meeting record names the chat.
     const ordinaryReply = replyAuth?.ok &&
       (mainChatIds.includes(replyAuth.chatId) || groupChatIds.has(replyAuth.chatId)) &&
@@ -7224,10 +7230,13 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       !closedPeerChats.has(replyAuth.chatId) && !meetingChatIds.has(replyAuth.chatId) && replyMeeting == null
     try {
       if (req.params.name !== 'reply' || (replyAuth?.ok && !ordinaryReply)) {
+        if (req.params.name === 'reply' && req.params.arguments?._hoai_reply_helper !== undefined) {
+          privateTurns.requireReplyHelper(req.params.arguments._hoai_reply_helper)
+        }
         privateCall = turnAwarePrivateTurn({ tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID })
       }
     } catch (err) {
-      try { log(`private turn: refused ${req.params.name}: no verified sender, and another person reached this prompt`) } catch { /* A diagnostic line never changes the refusal. */ }
+      try { log(`private turn: refused ${req.params.name}: ${(err as Error).message}`) } catch { /* A diagnostic line never changes the refusal. */ }
       return Promise.resolve({ content: [{ type: 'text' as const, text: String((err as Error).message) }], isError: true })
     }
   }
@@ -8570,7 +8579,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
 
     case 'list_peers': {
       try {
-        const result = await bgosPeerGet('peers')
+        const result = await bgosPeerGet('peers', privateCall!.headers)
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err)
