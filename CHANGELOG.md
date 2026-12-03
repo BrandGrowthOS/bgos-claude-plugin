@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.19
+
+Agents can list the apps their owner grants them, read each app's tool schemas and run an action. Changes can wait for owner approval. If approval expires, nothing runs. Connected app errors show up to 500 characters of the backend message.
+
 ## 0.91.18 (2026-12-04)
 
 The risky-command hook asks only when the running agent reports the same rules version. This fixes an unwanted approval card for commands such as `rm notes.txt` when an older agent was running with "Always ask before risky actions" off. If the agent reports a different version or none at all, the hook stays silent and writes no floor record.

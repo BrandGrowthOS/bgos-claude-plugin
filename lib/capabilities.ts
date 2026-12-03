@@ -75,6 +75,10 @@ fetched from the backend at connect; if you are reading this, that fetch failed.
   vault_request_login {name,website,username?} opens the owner's secure form.
   VAULT_HOST_NOT_PINNED means the owner must run hoai vault-host in a terminal
   on the agent machine; never put the host fingerprint in chat.
+- Your owner can grant you access to a connected app. Use apps_list to find
+  granted connections, apps_tools to read their actions and input schemas,
+  and apps_run to run one action. A change may wait for your owner's approval.
+  Wait for the same call. If approval times out, nothing ran.
 - Missions: mark every goal you are working on right now with
   set_goal_working (goal_ids, working: true) so the card animates each one;
   hooks refresh selections during tool activity at most once per 10 minutes.
