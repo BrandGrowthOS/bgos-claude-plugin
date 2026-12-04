@@ -1,0 +1,138 @@
+{
+  "note": "Subscriptions slice 3 shared test vector. Fake keys and a fake token, made for tests only. Twins: backend, app and plugin read this same file.",
+  "ownerId": "user_vectorOwner01",
+  "accountPublic": "Q2FS-JilGRL9uKpU9GQ8nf-qhDabGcUUzNrlgBwvJ_8",
+  "accountSecret": "THAyxqiQpowbU2Cfu7I4ydSMZ8nldGSzEHKF6l-QHyY",
+  "device": {
+    "id": "11111111-1111-4111-8111-111111111111",
+    "signingPublic": "eqipGTv-qHs9zgNX-5AvRnRveMOefSrZL0SiRTddSiU",
+    "platform": "electron",
+    "role": "desktop",
+    "createdAt": "2026-12-01T10:00:00.000Z",
+    "revokedAt": null,
+    "certificate": "avWfFAs_XNjQpd2C4pCTV4zvn2fNVhKtTs7_0dxCfeq4t1JOiqJhOb0zJ02nq9gmlEuRb-HxsBp8m-P27gVvAA"
+  },
+  "deviceSecret": "JbjD00qDDZA5_dik6v_tqfMwNSgldYeuIlsjzUvNKfE",
+  "computers": {
+    "studio": {
+      "machineId": "vector-machine-studio-01",
+      "identityPublic": "MCowBQYDK2VwAyEAvgW7Sj3XzbGvt6-q5jV0QgMZm7AE6lG4-6tIej7fAbk",
+      "publicKey": "icH7udUJAgj4U0RuTxLe8iCWae2hbOTPKqog1rAaWUk",
+      "keySignature": "s--6W9wDN6uo28W7F0zmMjBq2aAxETTURQ6TJEwLd4k7P0_-K-K9kOAcGPd1tuTlHN5LIbjtD4-Wjn1wO9GzDw",
+      "secretKey": "GYKLqdOso8gxcpUDIjmciP3AsZVhz_DD2-RZTlTZPRc",
+      "identitySecret": "jjkzs-PXYDZK_H2ehF99d2hXg6OfvASd2meXnYYAtMM"
+    },
+    "lab": {
+      "machineId": "vector-machine-lab-0002",
+      "identityPublic": "MCowBQYDK2VwAyEAyLju1Cfuc0gL1bU1FXnx7LXm2tKdL0jT9K9O_EZRjzA",
+      "publicKey": "O_TrHQ7AOKN9s7T2e7FX_-tUONqcp6jMGS80iNujSzM",
+      "keySignature": "8GgMFUsba8_3Ccen5GxcgbGK6A6lIM4BAI5kND0pKihazEFY4S7ovoIZrA9cXznJW0Q16uD5yERvlEE8mzIbBw",
+      "secretKey": "8ZHqu8buPGD-8V1Dv2Rkqf_3Bi7T8bKhCivqUyUHn-8",
+      "identitySecret": "N4YE1nfwIOQ4tJ1cOEV29ncO0yQnG8KmrIaBnjno7RI"
+    },
+    "other": {
+      "machineId": "vector-machine-other-003",
+      "identityPublic": "MCowBQYDK2VwAyEA8mG60ychGMLLQg-t3oIUcxyv93Q0UI0V-thkAn0U_e4",
+      "publicKey": "cegqe1HDXk9WeexTRfy48YUB5UL_csnEqdjc_rgwv1w",
+      "keySignature": "_grOjh2euuJjlra7h0ThBHTSkgTtim0pyogp6UBpUz83i1YREsTKrEMxJUAae0tYLD1s-9RV1yPPteFahDnVAw",
+      "secretKey": "nlOl4zLuO-w3_XG1BS0Iw5fyBcuMq5WR5xg1VIn2L8g",
+      "identitySecret": "hXtcj6onXVRuMzX6LN-eac04TafKcSjbxOabglS7jSY"
+    }
+  },
+  "state": {
+    "version": 1,
+    "scope": "subscriptions",
+    "id": "22222222-2222-4222-8222-222222222222",
+    "ownerId": "user_vectorOwner01",
+    "revision": 3,
+    "subscriptions": [
+      {
+        "id": "33333333-3333-4333-8333-333333333333",
+        "provider": "claude",
+        "kind": "plan",
+        "label": "Claude Max Studio",
+        "plan": "Max 20x",
+        "computers": [
+          {
+            "machineId": "vector-machine-lab-0002",
+            "accountId": null,
+            "key": {
+              "identityPublic": "MCowBQYDK2VwAyEAyLju1Cfuc0gL1bU1FXnx7LXm2tKdL0jT9K9O_EZRjzA",
+              "publicKey": "O_TrHQ7AOKN9s7T2e7FX_-tUONqcp6jMGS80iNujSzM"
+            }
+          },
+          {
+            "machineId": "vector-machine-studio-01",
+            "accountId": "44444444-4444-4444-8444-444444444444",
+            "key": {
+              "identityPublic": "MCowBQYDK2VwAyEAvgW7Sj3XzbGvt6-q5jV0QgMZm7AE6lG4-6tIej7fAbk",
+              "publicKey": "icH7udUJAgj4U0RuTxLe8iCWae2hbOTPKqog1rAaWUk"
+            }
+          },
+          {
+            "machineId": "vector-machine-other-003",
+            "accountId": null
+          }
+        ],
+        "agents": [
+          {
+            "assistantId": 101,
+            "tokenType": "sign_in"
+          },
+          {
+            "assistantId": 202,
+            "tokenType": "setup_token"
+          }
+        ]
+      }
+    ],
+    "signerDeviceId": "11111111-1111-4111-8111-111111111111",
+    "signature": "dd6azh7Fene_O8zwlPdTXodJfRkSWfN4r2UuRo9tj6jseX7nCUVqZp-Fw4GKC3slOVgqLAI6plSb5hkMLf9aBA"
+  },
+  "record": {
+    "version": 1,
+    "scope": "subscription-value",
+    "ownerId": "user_vectorOwner01",
+    "vaultId": "22222222-2222-4222-8222-222222222222",
+    "subscriptionId": "33333333-3333-4333-8333-333333333333",
+    "kind": "setup_token",
+    "revision": 1,
+    "sealed": {
+      "nonce": "EqSurhLBxbN28jKP",
+      "ciphertext": "Ac0icFBD-skRIWMqob7Kq9W8e59PT1RdrcC0CaTnzbxb-A7VFncsU67esKmiCdg1j0rHODERfv92E9rHPP4gncOyZbrQ_f6SNemnv-hachzglBjKyEdOpmBtEUrlbqdp"
+    },
+    "computers": [
+      {
+        "machineId": "vector-machine-lab-0002",
+        "publicKey": "O_TrHQ7AOKN9s7T2e7FX_-tUONqcp6jMGS80iNujSzM",
+        "key": {
+          "ephemeralPublic": "z_ICieCwL4RfvLqtD523UGUWk0cPEvCMI4Ds3b4ZghI",
+          "nonce": "JETko9Z2BlM-VveI",
+          "ciphertext": "DpPHoOyYwnII_GPTT4toqivp6vv9VvGs_bkSfESH1BeD-V3glaDQdSGW97nROxFd"
+        }
+      },
+      {
+        "machineId": "vector-machine-studio-01",
+        "publicKey": "icH7udUJAgj4U0RuTxLe8iCWae2hbOTPKqog1rAaWUk",
+        "key": {
+          "ephemeralPublic": "-clIp4RuXBHgaiklDJNlmHJysk07hFe4dwVD3lm2jH4",
+          "nonce": "LVyi3VYsQJLe5cdz",
+          "ciphertext": "yQkNRVuL31BMoQb3lNqA6cENewrIzGFiDpcmJCwk-XCB29hu2e_wAup-bmWNl3BO"
+        }
+      }
+    ],
+    "devices": [
+      {
+        "deviceId": "11111111-1111-4111-8111-111111111111",
+        "key": {
+          "ephemeralPublic": "U24aUkTRPK4eK8knd-8Z03uBIHcZxaFheHA2Fwo8wRU",
+          "nonce": "dcguPL7pXqJfsDuw",
+          "ciphertext": "e4onzOZvHrs1J2YBYC8XV4PqCy8vKE4PQiIEv1MHtyYwYsTUh5lkcds-6prW2LOh"
+        }
+      }
+    ],
+    "signerDeviceId": "11111111-1111-4111-8111-111111111111",
+    "signature": "UVVYeuHS02GLoEfiEFLbirn-A2OBTaMJCtggn_cq2W5LYXt_0bAjhlnnOgfeakVFaszkddjeZ8a4OHu-XIZEDg"
+  },
+  "token": "hoai.vector.setup-token.NOTREAL.Q7Q7Q7Q7Q7Q7Q7Q7Q7Q7Q7Q7Q7Q7Q7Q7Q7Q7Q7Q7Q7Q7Q7Q7"
+}

@@ -65,6 +65,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { applyHelperAccount, isManagedProfile, profileEnvOf } from '../lib/helper-account-launch.mjs'
 import { probeClaudeSignedIn } from '../lib/claude-subscription-status.mjs'
+import { applySubscriptionToken, fetchSubscriptionToken, QUIET_REASONS } from '../lib/subscription-token.mjs'
 import { randomUUID } from 'node:crypto'
 import {
   closeSync,
@@ -2793,12 +2794,16 @@ export async function superviseClaude(args, opts = {}) {
   const spawnGateHelper = opts.spawnGateHelper ?? defaultSpawnGateHelper
   const clearConsole = opts.clearConsole ?? (() => clearWin32Console(process.stdout))
   let spawnsSoFar = 0
+  // The setup token of this agent's subscription, when the owner put it on one (lib/subscription-token.mjs).
+  // Held here only, read again before every start, and given to the child's env alone: never to `env`, so the
+  // launch login (launchEnv), the recipe, launch.json, the status file and the heartbeat never see it.
+  let subscriptionToken = null
   const spawnSupervised = (spawnArgs, onSpawn, onGateHelperExit) => {
     const relaunch = spawnsSoFar > 0
     spawnsSoFar += 1
     const method = relaunchInstallMethod({ scriptDir, env, home })
     // Built at every spawn: main() adds the plan's env before the first one.
-    const childEnv = childEnvWithoutSupervision(env, platform)
+    const childEnv = applySubscriptionToken(childEnvWithoutSupervision(env, platform), subscriptionToken, platform)
     // Supervised, the gate is handled whatever detection says: every launch
     // carries the dev-channels flag, so the warning shows on every launch, and
     // an 'unknown' method (a workspace .mcp.json beside an npx root) would
@@ -3269,6 +3274,21 @@ export async function superviseClaude(args, opts = {}) {
       print(`[hoai] identity: could not refresh the identity file (${err?.message ?? err}); launching on it as it is`)
     }
   }
+  // Before every start: the setup token, when this agent's subscription gives it one. Anything short of a token
+  // the computer verified and opened itself leaves the launch exactly as before (its own login). One line names
+  // why a token was not used; it never holds the value.
+  const refreshSubscriptionToken = async () => {
+    subscriptionToken = null
+    const result = await fetchSubscriptionToken({
+      home, assistantId: id, env, fetchImpl, platform, timeoutMs: opts.subscriptionTimeoutMs ?? 5000,
+    })
+    if (result.ok) {
+      subscriptionToken = result.token
+      print("[hoai] subscription: this agent starts on its subscription's setup token")
+    } else if (!QUIET_REASONS.has(result.reason)) {
+      print(`[hoai] subscription: the setup token was not used (${result.reason}); this agent starts on its own login`)
+    }
+  }
   // The recipe never carries the launcher's own identity args: a watcher
   // relaunch goes through hoai, which adds them again from the file.
   const withoutOwnIdentity = (launchArgs) => {
@@ -3395,6 +3415,7 @@ export async function superviseClaude(args, opts = {}) {
   let healthRelaunchesAt = []
   let exhausted = false
   await refreshIdentityFile()
+  await refreshSubscriptionToken()
   let currentArgs = [...args, ...identityArgsNow(), ...sessionArgsFor(pinnedId, sessionExistsNow())]
   // The never-leave-dead fresh fallback is one-shot per relaunch cycle; a
   // marker relaunch (a genuine update) resets it below. Recovery keys on whether
@@ -3661,6 +3682,7 @@ export async function superviseClaude(args, opts = {}) {
           ? sessionArgsFor(carried, exists(sessionTranscriptPath(home, cwd, carried, env.CLAUDE_CONFIG_DIR)))
           : sessionArgsFor(pinnedId, sessionExistsNow())
         await refreshIdentityFile()
+        await refreshSubscriptionToken()
         if (stopSignal?.aborted) return code
         const identityArgs = relaunchIdentityArgs()
         const relaunchArgs = relaunchClaudeArgs({ scriptDir, env, home, cwd, readFile, sessionArgs, extraArgs: identityArgs })
@@ -3759,6 +3781,7 @@ export async function superviseClaude(args, opts = {}) {
           freshSessionArgs = []
         }
         await refreshIdentityFile()
+        await refreshSubscriptionToken()
         if (stopSignal?.aborted) return code
         const freshArgs = relaunchClaudeArgs({
           scriptDir,
@@ -3826,6 +3849,7 @@ export async function superviseClaude(args, opts = {}) {
       rereadPin()
       readSelection(pinnedId, env.CLAUDE_CONFIG_DIR || null)
       await refreshIdentityFile()
+      await refreshSubscriptionToken()
       if (stopSignal?.aborted) return code
       const keepArgs = relaunchClaudeArgs({
         scriptDir,

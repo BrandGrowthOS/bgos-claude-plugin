@@ -248,6 +248,7 @@ import {
   type EmailSendGo,
 } from './lib/agent-email-tools.js'
 import { outboundRuntimeDirs, readOutboundFiles, type OutboundFileCtx } from './lib/email-outbound-files.js'
+import { SUBSCRIPTION_TOKEN_REFUSAL, subscriptionTokenGuard } from './lib/subscription-token-mask.mjs'
 import {
   EMAIL_SEND_FLOOR_MATCH,
   EMAIL_SEND_FLOOR_TOOL,
@@ -1410,8 +1411,16 @@ const messageActivity = new MessageActivityTracker()
 // the chat warning directly.
 const channelLiveness = new ChannelLiveness()
 
+// The Subscriptions setup token this agent's process was started with, if any (lib/subscription-token-mask.mjs).
+// A var, read on first use, so a log line written before this point of the module is scrubbed too.
+// eslint-disable-next-line no-var
+var SUBSCRIPTION_TOKEN_GUARD: ReturnType<typeof subscriptionTokenGuard> | undefined
+function subscriptionToken(): ReturnType<typeof subscriptionTokenGuard> {
+  return (SUBSCRIPTION_TOKEN_GUARD ??= subscriptionTokenGuard(process.env))
+}
+
 function log(msg: string): void {
-  const line = `[bgos] ${msg}\n`
+  const line = `[bgos] ${subscriptionToken().scrub(msg)}\n`
   // The stderr write used to be unguarded while the file append below was wrapped, and that asymmetry
   // was a real loop: when the launching terminal went away this threw EPIPE, which surfaced as an
   // uncaughtException, whose handler called log() again, which threw again. Logging is the one thing
@@ -4280,7 +4289,7 @@ function handlePermissionRequest(params: PermissionRequestParams): Promise<void>
   // is not plain letters, a key it does not take) never reaches the owner's
   // card, which would carry it into a chat row and a push: denied here, before
   // the floor, and the line says why without repeating it.
-  const emailRefusal = emailSendPreflight(tool_name, input_preview, [AUTH.mode === 'pairing' ? AUTH.pairingToken : AUTH.apiKey], outboundFileCtx())
+  const emailRefusal = emailSendPreflight(tool_name, input_preview, [AUTH.mode === 'pairing' ? AUTH.pairingToken : AUTH.apiKey, ...subscriptionToken().secrets], outboundFileCtx())
   if (emailRefusal) {
     // Take (delete) the hook's record for this call too, so it can never pair
     // with a later request and lend that card this email's start.
@@ -4437,7 +4446,7 @@ function relayPermissionToOwner(
         toolName: tool_name,
         inputPreview: input_preview,
         record: floorRecord,
-        refusal: (fields) => emailCallRefusal('email_send', fields, [AUTH.mode === 'pairing' ? AUTH.pairingToken : AUTH.apiKey], outboundFileCtx()),
+        refusal: (fields) => emailCallRefusal('email_send', fields, [AUTH.mode === 'pairing' ? AUTH.pairingToken : AUTH.apiKey, ...subscriptionToken().secrets], outboundFileCtx()),
       })
     : null
   if (emailCard?.refused) {
@@ -7183,6 +7192,13 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
     recordLiveMarker(LIVE_MARKER_PATH, new Date().toISOString(), DAEMON_BOOTED_AT_ISO)
     return Promise.resolve({ content: [{ type: 'text' as const, text: 'ok' }] })
   }
+  // The Subscriptions setup token never leaves through a tool: a reply, a peer or meeting message, a board, an
+  // artifact, a status, a schedule or an email whose arguments hold it in any form is refused before anything is
+  // read or sent (lib/subscription-token-mask.mjs). The refusal and the log name the tool only, never the value.
+  if (subscriptionToken().carries(req.params.arguments) === true) {
+    log(`subscription token: refused ${req.params.name}: its arguments hold this agent's setup token`)
+    return Promise.resolve({ content: [{ type: 'text' as const, text: SUBSCRIPTION_TOKEN_REFUSAL }], isError: true })
+  }
   // A pending update only DEFERS the restart (HOAI product board row a741d98b,
   // Pylon 929, 2026-10-11: a staged update refused every tool for as long as it
   // waited for work to finish, and that work was waiting on a send). A call is
@@ -9893,7 +9909,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         assistantId: ASSISTANT_ID,
         basis: emailSendReason,
         // An email that carries this daemon's own credential never leaves.
-        secrets: [AUTH.mode === 'pairing' ? AUTH.pairingToken : AUTH.apiKey],
+        secrets: [AUTH.mode === 'pairing' ? AUTH.pairingToken : AUTH.apiKey, ...subscriptionToken().secrets],
         // Always ask stops a send: the owner's Allow on its card, or the server's word that they do not ask first.
         approve: (args) => emailSendApproval(args),
         // A too long email the server kept as a draft: the very same one again saves no second.
@@ -10070,7 +10086,7 @@ const OUTBOUND_RUNTIME_DIRS: readonly string[] = outboundRuntimeDirs([
 ])
 /** The ctx of every outbound file check: the readFiles, the tool's lexical step and both preflights. */
 function outboundFileCtx(): OutboundFileCtx {
-  return { actorUserId: USER_ID, secrets: [AUTH.mode === 'pairing' ? AUTH.pairingToken : AUTH.apiKey], runtimeDirs: OUTBOUND_RUNTIME_DIRS }
+  return { actorUserId: USER_ID, secrets: [AUTH.mode === 'pairing' ? AUTH.pairingToken : AUTH.apiKey, ...subscriptionToken().secrets], runtimeDirs: OUTBOUND_RUNTIME_DIRS }
 }
 // Fix 09: the channel-live marker lives next to the cursor file. Written on
 // the first tool call of every boot (positive proof the session hears us);

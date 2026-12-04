@@ -107,6 +107,8 @@ test('WATCHER_BUNDLE_FILES is exactly the design 7.5 list (order and names)', ()
     'lib/agent-windows-plan.mjs',
     'bin/hoai-agent-viewer.vbs',
     'bin/hoai-agent-viewer.ps1',
+    // Subscriptions: the computer key the watcher offers at start.
+    'lib/subscription-computer-key.mjs',
   ])
   assert.equal(Object.isFrozen(WATCHER_BUNDLE_FILES), true)
 })

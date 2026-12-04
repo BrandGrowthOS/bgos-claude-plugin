@@ -380,7 +380,7 @@ test('server.ts admits an email tool call through the email_send turn check when
   // Review round 2: the reader is also handed this daemon's own credential, as the email's words are (final fix: through
   // outboundFileCtx(), the one ctx of every file check, which adds the moved runtime folders).
   assert.ok(SRC.includes('readFiles: (paths) => readOutboundFiles(paths, outboundFileCtx()),'))
-  assert.ok(SRC.includes("return { actorUserId: USER_ID, secrets: [AUTH.mode === 'pairing' ? AUTH.pairingToken : AUTH.apiKey], runtimeDirs: OUTBOUND_RUNTIME_DIRS }"))
+  assert.ok(SRC.includes("return { actorUserId: USER_ID, secrets: [AUTH.mode === 'pairing' ? AUTH.pairingToken : AUTH.apiKey, ...subscriptionToken().secrets], runtimeDirs: OUTBOUND_RUNTIME_DIRS }"))
 })
 
 test('rule 2: a helper started in an earlier turn cannot attach files to a draft; its text draft still saves', (t) => {
@@ -838,8 +838,8 @@ test('final fix: server.ts hands every file check of a call the moved Claude and
   assert.ok(/import \{[^}]*\boutboundRuntimeDirs\b[^}]*\} from '\.\/lib\/email-outbound-files\.js'/.test(SRC), 'imported from the file check')
   assert.ok(SRC.includes('readFiles: (paths) => readOutboundFiles(paths, outboundFileCtx()),'))
   assert.ok(SRC.includes('fileCtx: outboundFileCtx(),'))
-  assert.ok(SRC.includes("emailSendPreflight(tool_name, input_preview, [AUTH.mode === 'pairing' ? AUTH.pairingToken : AUTH.apiKey], outboundFileCtx())"))
-  assert.ok(SRC.includes("refusal: (fields) => emailCallRefusal('email_send', fields, [AUTH.mode === 'pairing' ? AUTH.pairingToken : AUTH.apiKey], outboundFileCtx()),"))
+  assert.ok(SRC.includes("emailSendPreflight(tool_name, input_preview, [AUTH.mode === 'pairing' ? AUTH.pairingToken : AUTH.apiKey, ...subscriptionToken().secrets], outboundFileCtx())"))
+  assert.ok(SRC.includes("refusal: (fields) => emailCallRefusal('email_send', fields, [AUTH.mode === 'pairing' ? AUTH.pairingToken : AUTH.apiKey, ...subscriptionToken().secrets], outboundFileCtx()),"))
 })
 
 test('final fix: a moved Claude config folder is refused by the tool\'s own lexical step and both preflights, before any read or upload', async () => {

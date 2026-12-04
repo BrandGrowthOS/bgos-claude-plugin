@@ -125,6 +125,8 @@ async function request(host: Host, name: Tool, afterAdmission?: () => void, opti
     privateTurns: host.tracker, PRIVATE_MARKER_PATHS: host.markerPaths, USER_ID: OWNER, ASSISTANT_ID: AGENT,
     turnAwarePrivateTurn, channelLiveness: { live: true, markToolCall() {} },
     decideToolAdmission: () => 'admit', restartDrainSnapshot() {}, updateDrainMode: false,
+    // No setup token in this process: the subscription token guard passes every call (lib/subscription-token-mask.mjs).
+    subscriptionToken: () => ({ carries: () => false }), SUBSCRIPTION_TOKEN_REFUSAL: '',
     trackMessageOperation: (run: () => Promise<unknown>) => { afterAdmission?.(); return run() },
     withRetiredOwnAskNotes: (result: unknown) => result,
     API_BASE: 'https://example.invalid', AUTH: {}, authHeaders: () => ({ 'X-BGOS-Pairing': 'fixture' }), messagesCallerHeaders,
