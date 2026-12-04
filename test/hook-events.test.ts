@@ -43,6 +43,7 @@ import { REACT_TOOL } from '../lib/react-tool.ts'
 import { BOARDS_TOOL_DECLS } from '../lib/boards-tools.ts'
 import { ARTIFACT_TOOL_DECLS } from '../lib/artifacts-tools.ts'
 import { VAULT_TOOL_DECLS } from '../lib/vault-tools.ts'
+import { APPS_TOOL_DECLS } from '../lib/apps-tools.ts'
 import { EMAIL_KEEP_UNREAD_TOOL_DECLS, EMAIL_TOOL_DECLS } from '../lib/agent-email-tools.ts'
 
 import {
@@ -355,7 +356,7 @@ function assertToolDrift(server: string, skipped: readonly string[], extraBindin
   assert.ok(ts.isObjectLiteralExpression(body))
   const tools = body.properties.find(property => ts.isPropertyAssignment(property) && property.name.getText(ast) === 'tools')
   assert.ok(tools && ts.isPropertyAssignment(tools) && ts.isArrayLiteralExpression(tools.initializer))
-  const bindings: Record<string, unknown> = { REACT_TOOL, BOARDS_TOOL_DECLS, ARTIFACT_TOOL_DECLS, VAULT_TOOL_DECLS, EMAIL_TOOL_DECLS, EMAIL_KEEP_UNREAD_TOOL_DECLS, ...extraBindings }
+  const bindings: Record<string, unknown> = { REACT_TOOL, BOARDS_TOOL_DECLS, ARTIFACT_TOOL_DECLS, VAULT_TOOL_DECLS, APPS_TOOL_DECLS, EMAIL_TOOL_DECLS, EMAIL_KEEP_UNREAD_TOOL_DECLS, ...extraBindings }
   const declared = new Set<string>()
   const add = (value: unknown) => {
     assert.ok(value && typeof value === 'object' && !Array.isArray(value), 'each tool must be an object')

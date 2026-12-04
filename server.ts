@@ -222,7 +222,8 @@ import { sendLocalChatFile, boardUploadLimit, type DirectUploadDeps } from './li
 import { createActingUserTracker } from './lib/acting-user.js'
 import { ARTIFACT_TOOL_DECLS, handleArtifactTool } from './lib/artifacts-tools.js'
 import { VAULT_TOOL_DECLS, handleVaultTool } from './lib/vault-tools.js'
-import { vaultHostDir } from './lib/vault-host.mjs'
+import { APPS_TOOL_DECLS, handleAppsTool } from './lib/apps-tools.js'
+import { readHostRecord, vaultHostDir } from './lib/vault-host.mjs'
 import { ensureAutoHost } from './lib/vault-host-auto.mjs'
 import { createScheduleGrantRuns, holdChannelCardsDuringGrantedRun, requireBoardsTurn, scheduleGrantOf } from './lib/schedule-grant-run.mjs'
 import { createQuietTurns, createServerQuietSwitch, holdChannelCardsDuringQuietTurn, quietCardOf, quietTurnEnabled, voiceQuietCard } from './lib/quiet-turn.mjs'
@@ -7022,6 +7023,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     // Agent vault, request and fill (lib/vault-tools.ts): metadata, an owner
     // request card and a signed one-use fill ticket. Owner turns only.
     ...VAULT_TOOL_DECLS,
+    ...APPS_TOOL_DECLS,
     // Agent email (outgoing email modes, HOAI board row 2dd04488): save a
     // draft for the owner, or send on the owner's own instruction
     // (lib/agent-email-tools.ts). Both always listed; the backend answers
@@ -7202,7 +7204,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
   const replyChat = req.params.name === 'reply' ? req.params.arguments?.chat_id : null
   const replyAuth = replyChat ? resolveAuthorizedChat(String(replyChat)) : null
   const replyMeeting = replyAuth?.ok ? meetingIdByChatId.get(replyAuth.chatId) : undefined
-  if (req.params.name.startsWith('boards_') || req.params.name.startsWith('artifact_') || req.params.name.startsWith('vault_') || ['schedule', 'list_schedules', 'cancel_schedule'].includes(req.params.name)) {
+  if (req.params.name.startsWith('boards_') || req.params.name.startsWith('artifact_') || req.params.name.startsWith('vault_') || req.params.name.startsWith('apps_') || ['schedule', 'list_schedules', 'cancel_schedule'].includes(req.params.name)) {
     try {
       if (!lockHeld) throw new Error('This private action did not start because this daemon does not hold the active agent connection.')
       // A boards call in a granted scheduled run carries its grant, and is admitted on it alone after another
@@ -7276,6 +7278,22 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
   }
   return trackMessageOperation(async () => {
   const rawArgs = req.params.arguments as Record<string, unknown>
+
+  if (req.params.name.startsWith('apps_')) {
+    return handleAppsTool(req.params.name, rawArgs ?? {}, {
+      assistantId: ASSISTANT_ID,
+      ownerId: USER_ID,
+      actingUserId: privateCall!.actingUserId,
+      apiBase: API_BASE,
+      authHeaders: authHeaders(AUTH),
+      signingKey: async () => {
+        const dir = agentStateDir(homedir(), ASSISTANT_ID)
+        const record = dir && await readHostRecord(vaultHostDir(dir))
+        return String(record?.assistantId) === ASSISTANT_ID ? record.signingSecret : undefined
+      },
+      call: bgosCall,
+    })
+  }
 
   if (req.params.name.startsWith('vault_')) {
     // The vault routes accept only the owner's own pairing with a signed agent

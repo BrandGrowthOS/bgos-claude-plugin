@@ -4,7 +4,11 @@ Notable changes to the HOAI Claude Code plugin.
 
 ## 0.91.20
 
-An agent can ask the local key holder to make an image with a saved key. The holder keeps the key and returns the image and a receipt. The agent never sees the key.
+The plugin can ask the owner's own computer to make an image with a saved key. Once the app supports these requests, it will return the image and a receipt while keeping the key on that computer.
+
+## 0.91.19
+
+Agents can list the apps their owner grants them, read each app's tool schemas and run an action. Changes can wait for owner approval. If approval expires, nothing runs. Connected app errors show up to 500 characters of the backend message.
 
 ## 0.91.18 (2026-12-04)
 
