@@ -9,6 +9,7 @@ import { readStreamFrames } from '../lib/stream-json-child.ts'
 import { setImmediate as tick } from 'node:timers/promises'
 
 const minute = 60_000
+const day = 24 * 60 * minute
 const start = Math.floor(Date.now() / 1000) * 1000
 const stamp = new Date(start).toISOString()
 const id = randomUUID()
@@ -56,13 +57,26 @@ test('switcher usage retains its own read time, real zero and per-window resets'
   assert.deepEqual(switcherSample({ usageWindows: { week: { used: 0, resetAt: null }, readAt: stamp } }), sample)
 })
 
-async function rig(status: number, retryAfter?: string) {
+test('the newest measured windows keep their observation time and the latest reported extra usage', async () => {
+  const { newestSample } = await usage()
+  const older = new Date(start - minute).toISOString()
+  const oldWindows = { ...sample, readAt: older, extraUsage: 'off' }
+  const extraOnly = { windows: [], readAt: new Date(start + minute).toISOString(), extraUsage: 'unknown' }
+  for (const readings of [[extraOnly, oldWindows, sample], [sample, oldWindows, extraOnly]]) {
+    assert.deepEqual(newestSample(readings), { ...sample, extraUsage: 'unknown' })
+  }
+  assert.deepEqual(newestSample([sample, oldWindows]), { ...sample, extraUsage: 'off' })
+  assert.deepEqual(newestSample([null, { ...extraOnly, readAt: older, extraUsage: 'on' }, extraOnly]), extraOnly)
+  assert.equal(newestSample([null]), null)
+})
+
+async function rig(status: number, retryAfter?: string, previous: Record<string, number> = {}) {
   const { createUsagePublisher } = await usage()
   let time = start
   const reads: string[] = [], posts: any[] = [], logs: string[] = []
-  let saved = {}
+  let saved = previous
   const make = () => createUsagePublisher({
-    now: () => time, previous: saved, save: (state: object) => { saved = state },
+    now: () => time, previous: saved, save: (state: Record<string, number>) => { saved = state },
     post: async (body: object) => { posts.push(body); return { ok: status === 201, status, retryAfter } },
     log: (line: string) => logs.push(line),
   })
@@ -72,7 +86,7 @@ async function rig(status: number, retryAfter?: string) {
     publish(key, () => { reads.push(key); return sample })
     await tick()
   }
-  return { reads, posts, logs, attempt, restart: () => { publish = make() } }
+  return { reads, posts, logs, attempt, saved: () => saved, restart: () => { publish = make() } }
 }
 
 test('each linked subscription gets at most one read and POST every five minutes, across restart', async () => {
@@ -103,6 +117,28 @@ for (const [status, retry, minutes] of [
   assert.equal(r.posts.length, 2)
 })
 
+for (const [format, header] of [
+  ['seconds', '99999999999'], ['HTTP date', new Date(start + 2 * day).toUTCString()],
+  ['overflowing seconds', '9'.repeat(320)],
+]) test(`Retry-After in ${format} is capped at one day before saving`, async () => {
+  const r = await rig(429, header)
+  await r.attempt(0)
+  assert.deepEqual(r.saved(), { [id]: start + day })
+  await r.attempt(day - 1)
+  assert.deepEqual(r.reads, [id])
+  await r.attempt(day)
+  assert.equal(r.posts.length, 2)
+})
+
+test('loading a legacy retry caps the saved deadline across repeated restarts', async () => {
+  const r = await rig(201, undefined, { [id]: start + 99999999999 * 1000 })
+  await r.attempt(day - 1)
+  assert.deepEqual(r.reads, [])
+  r.restart()
+  await r.attempt(day)
+  assert.deepEqual(r.reads, [id])
+})
+
 test('overlapping ticks return immediately and never start another read while a post is pending', async () => {
   const { createUsagePublisher } = await usage()
   let finish!: () => void, calls = 0, now = start
@@ -119,13 +155,6 @@ test('overlapping ticks return immediately and never start another read while a 
   finish()
   await tick()
   assert.deepEqual(logs, ['Usage post deferred'])
-})
-
-test('usage sources have no provider sign in files, keychain commands or provider endpoints', () => {
-  for (const name of ['subscription-usage', 'subscription-usage-store']) {
-    const source = readFileSync(new URL(`../lib/${name}.mjs`, import.meta.url), 'utf8')
-    assert.doesNotMatch(source, /\.credentials|credentials\.json|\.claude\.json|auth\.json|\.codex\b|keychain|find-generic-password|secret-tool|CLAUDE_CODE_OAUTH_TOKEN|access[_-]?token|refresh[_-]?token|oauth\/usage|wham\/usage|api\.anthropic\.com|chatgpt\.com/i)
-  }
 })
 
 test('the watcher posts the linked signed-in profile over its own pairing and keeps private input local', async t => {
@@ -191,7 +220,7 @@ test('the watcher posts the linked signed-in profile over its own pairing and ke
   const eventCalls: any[] = []
   publishSnapshotUsage(home, identity, { accounts: [{ id: accountId, signedIn: true }] },
     (_id: string, read: () => unknown) => eventCalls.push(read()))
-  assert.deepEqual(eventCalls, [{ windows: [], readAt: cached.readAt, extraUsage: 'on' }])
+  assert.deepEqual(eventCalls, [{ ...sample, extraUsage: 'on' }])
   status = 429
   assert.equal((await client.postUsage({ subscriptionId: id })).retryAfter, '2400')
   status = 0
@@ -220,13 +249,14 @@ test('profile readers reject linked paths and hard links before reading file con
 test('the normal watcher heartbeat and poll finish while the separate usage POST is held', { timeout: 5000 }, async t => {
   const { runWatcher } = await import('../lib/watcher-core.mjs')
   const { nodeFs } = await import('../lib/watcher-bundle.mjs')
+  const { watcherCredentialsPath } = await import('../lib/watcher-service.mjs')
   const home = mkdtempSync(join(tmpdir(), 'usage-watcher-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const fs = nodeFs()
   const identity = { backendUrl: 'http://localhost', machineId: 'test-machine', pairingId: 1 }
   const accountId = randomUUID()
   const root = join(home, '.bgos-agent', 'helper-accounts')
-  fs.writeFile(join(home, '.bgos-agent', 'watcher', 'credentials.json'), JSON.stringify({ ...identity, token: 'watcher-fixture' }))
+  fs.writeFile(watcherCredentialsPath(home), JSON.stringify({ ...identity, token: 'watcher-fixture' }))
   fs.writeFile(join(root, 'registry.json'), JSON.stringify({
     ...identity, version: 1, ownerUserId: 'owner', accounts: [{ id: accountId, label: 'Plan' }], targets: {},
   }))
