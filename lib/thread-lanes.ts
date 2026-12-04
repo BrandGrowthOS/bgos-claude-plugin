@@ -75,7 +75,7 @@ import {
   type ThreadLaneConfinement,
   type ThreadTurnMode,
 } from './thread-lane-args.ts'
-import { lineSplitter, userMessageLine, type SpawnStreamJson, type StreamJsonChild } from './stream-json-child.ts'
+import { readStreamFrames, userMessageLine, type SpawnStreamJson, type StreamJsonChild } from './stream-json-child.ts'
 import { sessionTranscriptPath } from '../bin/hoai-core.mjs'
 
 export const THREAD_LANE_MAX_RUNNING = 2
@@ -973,7 +973,7 @@ export class ThreadLaneManager {
         done()
       })
     })
-    child.onStdout(lineSplitter((frame) => this.safely(`lane ${lane.state.rootId} frame`, () => this.onFrame(lane, child, frame))))
+    readStreamFrames(child, (frame) => this.safely(`lane ${lane.state.rootId} frame`, () => this.onFrame(lane, child, frame)))
   }
 
   /** The fork's own transcript, its inherited goal cleared in place. */

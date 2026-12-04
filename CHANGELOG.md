@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.20
+
+The Helper can send usage for linked saved accounts from the CLI's status line, limit events and switcher readings. [Configure subscription links](docs/subscription-usage.md).
+
 ## 0.91.19
 
 Agents can list the apps their owner grants them, read each app's tool schemas and run an action. Changes can wait for owner approval. If approval expires, nothing runs. Connected app errors show up to 500 characters of the backend message.
