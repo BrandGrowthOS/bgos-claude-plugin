@@ -31,7 +31,7 @@ test('golden vectors pass', () => {
   assert.equal(checker.run(vectors, wire, wire.nodeCrypto()), 517);
 });
 
-function checkerFixture(t: TestContext, pinPending: boolean) {
+function checkerFixture(t: TestContext, pinPending: unknown) {
   const scratch = mkdtempSync(join(tmpdir(), 'vault-pin-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   for (const file of [pinPath, ...files]) {
@@ -52,6 +52,29 @@ test('the checker refuses a pending source pin', t => {
   const result = run();
   assert.equal(result.status, 1);
   assert.match(result.stderr, /pin waits on its source change/i);
+});
+
+for (const pending of ['true', 1, undefined]) {
+  test(`the checker refuses a pin with flag ${JSON.stringify(pending)}`, t => {
+    const result = checkerFixture(t, pending).run();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /pin waits on its source change/i);
+  });
+}
+
+test('the pin gates the workflow after both test jobs report', () => {
+  const workflow = bytes('.github/workflows/tests.yml').toString();
+  const jobs = new Map([...workflow.matchAll(/^  ([\w-]+):\n((?:    .*\n|\n)*)/gm)]
+    .map(match => [match[1], match[2]]));
+  for (const name of ['test', 'test-windows']) {
+    assert.match(jobs.get(name) ?? '', /run: npm test/);
+    assert.doesNotMatch(jobs.get(name) ?? '', /check-vault-key-source/);
+  }
+  const gate = jobs.get('verify-vault-key-pin') ?? '';
+  assert.match(gate, /needs: \[test, test-windows\]/);
+  assert.match(gate, /if: \$\{\{ !cancelled\(\) \}\}/);
+  assert.match(gate, /run: node scripts\/check-vault-key-source\.mjs\n/);
+  assert.doesNotMatch(gate, /continue-on-error/);
 });
 
 test('the checker accepts a settled source pin', t => {

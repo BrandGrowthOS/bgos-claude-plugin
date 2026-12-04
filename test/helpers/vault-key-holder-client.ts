@@ -9,7 +9,9 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { channel } from 'node:diagnostics_channel';
+import { execFile, execFileSync } from 'node:child_process';
 import * as fsPromises from 'node:fs/promises';
 import { mkdtemp, rm, writeFile, chmod, readFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -32,13 +34,13 @@ const isCode = (code: string) => (e: unknown) => e instanceof VaultKeyRefusal &&
 const platform = process.platform;
 const windows = platform === 'win32';
 
-export async function setup(t: Pick<TestContext, 'after'>, clock = Date.now) {
+export async function setup(t: Pick<TestContext, 'after'>, clock = Date.now, imageServer?: Server) {
   const home = await mkdtemp(join(tmpdir(), 'vk-client-'));
   let holder: Awaited<ReturnType<typeof startHolderStandIn>>;
   t.after(async () => {
     try { await holder?.stop(); } finally { await rm(home, { recursive: true, force: true }); }
   });
-  holder = await startHolderStandIn({ hoaiHome: home, policy, clock });
+  holder = await startHolderStandIn({ hoaiHome: home, policy, clock }, imageServer);
   const discover = () => readHolderDiscovery({ hoaiHome: home, platform });
   const discovery = await discover();
   const lease = () => openLease({ discovery, assignment: policy, identity: identity(), now: clock });
@@ -49,29 +51,50 @@ type Lease = Awaited<ReturnType<typeof openLease>>;
 const op = () => randomBytes(16).toString('base64url');
 const send = (lease: Lease) => requestImage({ lease, operationId: op(), prompt: 'a picture' });
 
-async function fixtureLease(t: TestContext, endpoint: Server, expiresAtMs: number) {
-  endpoint.listen(0, '127.0.0.1');
-  await once(endpoint, 'listening');
-  t.after(() => new Promise<void>(resolve => endpoint.close(() => resolve())));
-  const address = endpoint.address();
-  assert.ok(address && typeof address === 'object');
-  const fields = vectors.records.find((r: { name: string }) => r.name === 'leaseGrant').record;
-  return { ...fields, pass: Buffer.from(fields.pass, 'base64url'), port: address.port, expiresAtMs };
+async function fixtureLease(t: TestContext, endpoint: Server, clock = Date.now) {
+  const { lease } = await setup(t, clock, endpoint);
+  return lease();
 }
 
 export async function useHolder(home: string) {
+  let httpClientRequests = 0;
+  channel('http.client.request.start').subscribe(() => { httpClientRequests++; });
   const discovery = await readHolderDiscovery({ hoaiHome: home, platform });
   const grant = await openLease({ discovery, assignment: policy, identity: identity() });
   try {
     const result = await send(grant);
     assert.equal(result.ok, true);
     assert.deepEqual(result.png, png(1024, 1024));
+    assert.equal(httpClientRequests, 0, 'the image must use the direct socket transport');
   } finally {
     dropLease(grant);
   }
 }
 
 export function registerHolderClientTests(test: Register) {
+  test('a fresh runtime sends the image directly while both proxies are set', async t => {
+    const { home, holder } = await setup(t);
+    let connections = 0;
+    const trap = createSocketServer(socket => { connections++; socket.destroy(); });
+    trap.listen(0, '127.0.0.1');
+    await once(trap, 'listening');
+    t.after(() => new Promise<void>(resolve => trap.close(() => resolve())));
+    const address = trap.address();
+    assert.ok(address && typeof address === 'object');
+    const proxy = 'http://127.0.0.1:' + address.port;
+    const env = { ...process.env, HTTP_PROXY: proxy, HTTPS_PROXY: proxy, http_proxy: proxy,
+      https_proxy: proxy, ALL_PROXY: proxy, all_proxy: proxy, NO_PROXY: '', no_proxy: '', NODE_USE_ENV_PROXY: '1' };
+    try {
+      const loader = process.versions.bun ? [] : ['--import', 'tsx', '--input-type=module'];
+      await promisify(execFile)(process.execPath, [...loader, '-e',
+        "import { useHolder } from './vault-key-holder-client.ts'; await useHolder(process.argv[1]);",
+        home], { cwd: import.meta.dirname, env, timeout: 8000 });
+    } finally {
+      assert.equal(connections, 0, 'the proxy received a connection');
+    }
+    assert.equal(holder.claimCount, 1);
+  });
+
   test('an interrupted header block after a 200 status line is charged_image_rejected', async t => {
     const replies = [
       ['HTTP/1.1 200 OK\r\n', 'Content-Type: image/'],
@@ -92,7 +115,7 @@ export function registerHolderClientTests(test: Register) {
       }
       socket.once('data', writePart);
     });
-    const lease = await fixtureLease(t, endpoint, Date.now() + 60_000);
+    const lease = await fixtureLease(t, endpoint);
     for (const code of ['charged_image_rejected', 'charged_image_rejected', 'charged_image_rejected',
       'charged_image_rejected', 'holder_reply_invalid', 'holder_reply_invalid']) {
       assert.deepEqual(await send(lease), { ok: false, code });
@@ -109,7 +132,7 @@ export function registerHolderClientTests(test: Register) {
         'hvk-receipt': Buffer.alloc(32).toString('base64url') });
       res.end(png(1024, 1024));
     });
-    const lease = await fixtureLease(t, endpoint, 1_000_000);
+    const lease = await fixtureLease(t, endpoint, () => now);
     const run = () => requestImage({ lease, operationId: op(), prompt: 'a picture', now: () => now });
     assert.equal((await run()).ok, true);
     elapsed = REQUEST_DEADLINE_MS + 1;
@@ -127,9 +150,12 @@ export function registerHolderClientTests(test: Register) {
         'hvk-receipt': Buffer.alloc(32).toString('base64url') });
       res.end(png(1024, 1024));
     });
-    const lease = await fixtureLease(t, endpoint, 1_000_000);
+    const lease = await fixtureLease(t, endpoint, () => now);
+    const delays = t.watchTimeouts();
     const result = await requestImage({ lease, operationId: op(), prompt: 'a picture',
       now: () => now, deadlineMs: 240_000 });
+    assert.ok(delays().includes(120_000), 'the image timer must be capped at two minutes');
+    assert.ok(!delays().includes(240_000));
     assert.equal(result.code, 'holder_timeout');
   });
 
@@ -156,6 +182,23 @@ export function registerHolderClientTests(test: Register) {
       await writeFile(holder.discoveryPath, candidate);
       await assert.rejects(discover(), isCode('holder_discovery_invalid'));
     }
+  });
+
+  test('an injected file reader must return a valid local discovery record', async t => {
+    const { home, holder } = await setup(t);
+    const record = JSON.parse(await readFile(holder.discoveryPath, 'utf8'));
+    const forged = Buffer.from(JSON.stringify({ ...record, host: 'localhost' }));
+    const fs = { ...fsPromises, async open(...args: Parameters<typeof fsPromises.open>) {
+      const handle = await fsPromises.open(...args);
+      return Object.assign(handle, {
+        async read(buffer: Buffer, offset: number, length: number, position: number) {
+          const bytesRead = forged.copy(buffer, offset, position, position + length);
+          return { buffer, bytesRead };
+        },
+      });
+    } };
+    await assert.rejects(readHolderDiscovery({ hoaiHome: home, platform, fs }), isCode('holder_discovery_invalid'));
+    assert.equal(holder.connections, 0);
   });
 
   test('discovery: a world readable file is holder_discovery_exposed', async t => {
@@ -286,6 +329,24 @@ export function registerHolderClientTests(test: Register) {
     assert.deepEqual(holder.remoteAddresses, []);
   });
 
+  test('image requests check the lease port against discovery before sending', async t => {
+    const { lease, holder, discovery } = await setup(t);
+    const grant = await lease();
+    const delays = t.watchTimeouts();
+    for (const port of [0, 65536, 1.5, String(discovery.port), undefined]) {
+      Object.assign(grant, { port });
+      assert.deepEqual(await send(grant), { ok: false, code: 'holder_reply_invalid' });
+    }
+    const other = await setup(t);
+    grant.port = other.discovery.port;
+    assert.deepEqual(await send(grant), { ok: false, code: 'holder_reply_invalid' });
+    assert.deepEqual(other.holder.remoteAddresses, []);
+    assert.deepEqual(holder.remoteAddresses, []);
+    assert.ok(!delays().includes(REQUEST_DEADLINE_MS));
+    grant.port = discovery.port;
+    assert.equal((await send(grant)).ok, true);
+  });
+
   test('a lease near expiry does not cut a normal call short', async t => {
     let now = Date.now();
     let elapsed = () => 0;
@@ -327,13 +388,7 @@ export function registerHolderClientTests(test: Register) {
       if (mode === 'body bytes') res.setHeader('Content-Length', 8 * 1024 * 1024 + 1);
       res.end(png(1024, 1024));
     });
-    endpoint.listen(0, '127.0.0.1');
-    await once(endpoint, 'listening');
-    t.after(() => new Promise<void>(resolve => endpoint.close(() => resolve())));
-    const address = endpoint.address();
-    assert.ok(address && typeof address === 'object');
-    const fields = vectors.records.find((r: { name: string }) => r.name === 'leaseGrant').record;
-    const lease = { ...fields, pass: Buffer.from(fields.pass, 'base64url'), port: address.port, expiresAtMs: Date.now() + 60_000 };
+    const lease = await fixtureLease(t, endpoint);
     assert.equal((await send(lease)).ok, true);
     for (mode of ['count', 'header bytes', 'body bytes']) {
       assert.deepEqual(await send(lease), { ok: false, code: 'charged_image_rejected' }, mode);

@@ -39,9 +39,6 @@ jobs:
       - name: Verify pinned BGOS browser shim
         run: node scripts/check-browser-shim-source.mjs
 
-      - name: Verify pinned key use contract
-        run: node scripts/check-vault-key-source.mjs
-
       - name: Run tests
         run: npm test
         env:
@@ -67,17 +64,6 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Compare pinned BGOS browser shim with live source
         run: node scripts/check-browser-shim-source.mjs --live
-        env:
-          BGOS_SOURCE_READ_TOKEN: ${{ secrets.BGOS_SOURCE_READ_TOKEN }}
-
-      - name: Compare pinned key use contract with live source
-        run: node scripts/check-vault-key-source.mjs --live
-        env:
-          BGOS_SOURCE_READ_TOKEN: ${{ secrets.BGOS_SOURCE_READ_TOKEN }}
-
-      - name: Report key use contract drift
-        if: always() && github.event.schedule == '41 4 * * 1'
-        run: node scripts/check-vault-key-source.mjs --drift
         env:
           BGOS_SOURCE_READ_TOKEN: ${{ secrets.BGOS_SOURCE_READ_TOKEN }}
 
@@ -130,9 +116,6 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
-      - name: Verify pinned key use contract
-        run: node scripts/check-vault-key-source.mjs
-
       - name: Run tests
         run: npm test
         env:
@@ -141,6 +124,31 @@ jobs:
       - name: Type check
         if: success() || failure()
         run: bun run build
+
+  verify-vault-key-pin:
+    needs: [test, test-windows]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Verify pinned key use contract
+        run: node scripts/check-vault-key-source.mjs
+
+      - name: Compare pinned key use contract with live source
+        if: github.event_name == 'push' || github.event_name == 'schedule'
+        run: node scripts/check-vault-key-source.mjs --live
+        env:
+          BGOS_SOURCE_READ_TOKEN: ${{ secrets.BGOS_SOURCE_READ_TOKEN }}
+
+      - name: Report key use contract drift
+        if: always() && github.event.schedule == '41 4 * * 1'
+        run: node scripts/check-vault-key-source.mjs --drift
+        env:
+          BGOS_SOURCE_READ_TOKEN: ${{ secrets.BGOS_SOURCE_READ_TOKEN }}
 
   test-lane-cli:
     name: test (lane CLI on macOS)

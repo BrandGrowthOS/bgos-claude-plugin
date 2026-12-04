@@ -55,7 +55,8 @@ function refuse(res, code, extra = false) {
 }
 
 export async function startHolderStandIn({ hoaiHome, policy, holderKey = 'holderSigning',
-  enrollmentId = policy.holderEnrollmentId, mode = 'ok', clock = Date.now, random = randomBytes }) {
+  enrollmentId = policy.holderEnrollmentId, mode = 'ok', clock = Date.now, random = randomBytes },
+  /** @type {import('node:net').Server | undefined} */ imageServer = undefined) {
   const folder = join(hoaiHome, '.hoai');
   const discoveryPath = join(folder, 'vault-key-holder.json');
   const windows = process.platform === 'win32';
@@ -154,7 +155,7 @@ export async function startHolderStandIn({ hoaiHome, policy, holderKey = 'holder
     socket.setTimeout(10_000, () => socket.destroy());
     handshake(socket).catch(() => socket.destroy());
   });
-  const http = httpServer((req, res) => handle(req, res).catch(() => res.destroy()));
+  const http = imageServer ?? httpServer((req, res) => handle(req, res).catch(() => res.destroy()));
   http.on('connection', track);
   async function stop() {
     cancellation.abort();

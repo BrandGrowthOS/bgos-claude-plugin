@@ -25,7 +25,7 @@ async function verify() {
   const mode = process.argv[2];
   assert.ok(!mode || ['--live', '--drift'].includes(mode), 'unknown verification option');
   const { pinPending, files } = JSON.parse(readFileSync('lib/vault-key-core/vendor.json', 'utf8'));
-  assert.notEqual(pinPending, true, 'The vault key pin waits on its source change.');
+  assert.equal(pinPending, false, 'The vault key pin waits on its source change.');
   assert.deepEqual(Object.keys(files).sort(), Object.keys(sourceFiles).sort());
   for (const [file, source] of Object.entries(sourceFiles)) {
     const pin = files[file];
