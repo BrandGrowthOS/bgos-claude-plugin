@@ -535,6 +535,69 @@ test('offline: the copy is checked under the account key pinned when it was kept
   assert.equal(existsSync(join(subscriptionStoreDir(home), ACCOUNT_PIN_FILE_NAME)), false)
 })
 
+test('offline: a refusal from a reached server (401, 403, 400, any 4xx) forgets the copy; only 408 and 429 keep and use it', async (t) => {
+  const offline = async () => { throw new Error('offline') }
+  for (const status of [401, 403, 400, 410]) {
+    const home = homeFor(studio)
+    t.after(() => rmSync(home, { recursive: true, force: true }))
+    await fetchSubscriptionToken({ home, assistantId: 202, fetchImpl: answer(200, delivery()) })
+    const copyPath = join(subscriptionStoreDir(home), deliveryCopyName(202))
+    assert.equal(existsSync(copyPath), true, 'positive control: a copy was kept')
+    assert.deepEqual(await fetchSubscriptionToken({ home, assistantId: 202, fetchImpl: answer(status, { message: 'no' }) }), { ok: false, reason: 'refused' })
+    assert.equal(existsSync(copyPath), false, `${status} forgets the copy`)
+    // A revoked pairing never opens the token offline afterwards.
+    assert.deepEqual(await fetchSubscriptionToken({ home, assistantId: 202, fetchImpl: offline }), { ok: false, reason: 'unreachable' })
+  }
+  for (const status of [408, 429]) {
+    const home = homeFor(studio)
+    t.after(() => rmSync(home, { recursive: true, force: true }))
+    await fetchSubscriptionToken({ home, assistantId: 202, fetchImpl: answer(200, delivery()) })
+    assert.deepEqual(await fetchSubscriptionToken({ home, assistantId: 202, fetchImpl: answer(status, {}) }), { ok: true, token: vector.token, source: 'offline_copy' })
+    assert.equal(existsSync(join(subscriptionStoreDir(home), deliveryCopyName(202))), true, `${status} keeps the copy`)
+  }
+})
+
+test('offline: a copy re-signed whole under ANOTHER account key is refused under the pinned key', async (t) => {
+  const home = homeFor(studio)
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  await fetchSubscriptionToken({ home, assistantId: 202, fetchImpl: answer(200, delivery()) })
+  const copyPath = join(subscriptionStoreDir(home), deliveryCopyName(202))
+  // A complete, self consistent chain under a new account: a new account key
+  // certifies a new device, which signs the state and the record again.
+  const account = generateKeyPairSync('ed25519')
+  const deviceKeys = generateKeyPairSync('ed25519')
+  const raw = (k: any) => k.export({ format: 'der', type: 'spki' }).subarray(-32)
+  const seed = (k: any) => k.export({ format: 'der', type: 'pkcs8' }).subarray(-32).toString('base64url')
+  const u32 = (n: number) => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b }
+  const framed = (...fields: (string | Buffer)[]) => Buffer.concat(fields.flatMap((f) => { const b = Buffer.from(f); return [u32(b.length), b] }))
+  const device = {
+    id: '99999999-9999-4999-8999-999999999999',
+    signingPublic: raw(deviceKeys.publicKey).toString('base64url'),
+    platform: 'electron',
+    role: 'desktop',
+    createdAt: '2026-12-01T11:00:00.000Z',
+    revokedAt: null,
+  } as any
+  device.certificate = sign(null, framed('bgos-device-cert-v1', device.id, raw(deviceKeys.publicKey), device.platform, device.role, device.createdAt), account.privateKey).toString('base64url')
+  const copy = JSON.parse(readFileSync(copyPath, 'utf8'))
+  copy.accountPublic = raw(account.publicKey).toString('base64url')
+  copy.devices = [device]
+  copy.state = resignState({ ...copy.state, signerDeviceId: device.id }, seed(deviceKeys.privateKey))
+  copy.record = resignRecord(
+    { ...copy.record, signerDeviceId: device.id, devices: [{ deviceId: device.id, key: copy.record.devices[0].key }] },
+    seed(deviceKeys.privateKey),
+  )
+  // Control: the forged chain is whole: it opens when no account key is pinned.
+  assert.equal(
+    openSetupTokenDelivery(copy, { ...opts(studio), pinnedAccountPublic: null }).ok,
+    true,
+    'positive control: the chain under the other account is valid on its own',
+  )
+  writeFileSync(copyPath, JSON.stringify(copy), { mode: 0o600 })
+  assert.deepEqual(await fetchSubscriptionToken({ home, assistantId: 202, fetchImpl: async () => { throw new Error('offline') } }), { ok: false, reason: 'unreachable' })
+  assert.equal(existsSync(copyPath), false, 'the forged copy is forgotten')
+})
+
 // -- The owner is told ----------------------------------------------------------------------------------
 
 test('outcome: what the owner is told for each start, exact keys, never the token', () => {
