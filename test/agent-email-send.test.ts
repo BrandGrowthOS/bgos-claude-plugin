@@ -1005,6 +1005,8 @@ async function serverCallTool(
     ...a,
     ...b,
     emailSendApprovals: a.createEmailSendApprovals?.(),
+    // No setup token in this process: no card or send is refused for it (lib/subscription-token-mask.mjs).
+    permissionCardCarriesToken: () => false, assertSendCarriesNoToken: () => {},
     consultFloor,
     floorCheckPath,
     FLOOR_CHECK_TIMEOUT_MS,
@@ -1698,6 +1700,8 @@ async function relayRun(t: any, f: ReturnType<typeof fixture>, over: Record<stri
     ...b,
     isOwnSendingTool,
     pickPermissionChat,
+    // No setup token in this process: no card is refused for it (lib/subscription-token-mask.mjs).
+    permissionCardCarriesToken: () => false,
     pendingPermissions: pending,
     emailSendApprovals: store,
     // The reservation the relay asks before it records a grant, and the

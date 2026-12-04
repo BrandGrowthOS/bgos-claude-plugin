@@ -76,9 +76,22 @@ export const LANE_CHILD_ENV_VARS: readonly string[] = Object.freeze([
   'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
 ])
 
+/**
+ * Set by the launcher beside the owner's subscription setup token (twin of
+ * lib/subscription-token.mjs SUBSCRIPTION_TOKEN_MARK and lib/lane-core.mjs
+ * LANE_SUBSCRIPTION_TOKEN_MARK; a test holds the three equal).
+ */
+export const STREAM_LANE_SUBSCRIPTION_TOKEN_MARK = 'HOAI_SUBSCRIPTION_SETUP_TOKEN'
+
 export function laneChildEnv(env: Record<string, string | undefined>): Record<string, string> {
   const out: Record<string, string> = {}
+  // A group, thread or aside lane never carries the owner's subscription setup
+  // token: a group member at Full could ask its lane for the environment, and
+  // its answer is posted by the daemon, not through a tool. The lane keeps the
+  // config folder and signs in there.
+  const ownerSubscription = env[STREAM_LANE_SUBSCRIPTION_TOKEN_MARK] === '1'
   for (const key of LANE_CHILD_ENV_VARS) {
+    if (ownerSubscription && key === 'CLAUDE_CODE_OAUTH_TOKEN') continue
     const value = env[key]
     if (value !== undefined) out[key] = value
   }

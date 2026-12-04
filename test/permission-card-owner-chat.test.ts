@@ -167,6 +167,8 @@ function relayRig(opts: { monitored: string[]; refuse?: Record<string, number | 
     refuseHookRailChat: () => false,
     // Release 0.69.0: the relay first asks whether this is the channel's own email_send (#228); a Bash card is not.
     isOwnSendingTool,
+    // No setup token in this process: no card is refused for it (lib/subscription-token-mask.mjs).
+    permissionCardCarriesToken: () => false, subscriptionToken: () => ({ carries: () => false, secrets: [] }),
     bgosPost: async (_path: string, body: { chatId: number | string }) => {
       const chatId = String(body.chatId)
       posts.push(chatId)

@@ -69,7 +69,8 @@ function relayRig(opts: { monitored: string[]; main: string[]; refuse?: string[]
     isOwnSendingTool, emailSendCardBinding, emailSendCardTooLong, emailSendCardChat, emailCallRefusal, emailSendFilesGetNoCard,
     outboundFileCtx: () => ({}),
     // No setup token in this process: nothing beside the pairing token joins the email checks' list.
-    subscriptionToken: () => ({ secrets: [] }),
+    subscriptionToken: () => ({ secrets: [], carries: () => false }),
+    permissionCardCarriesToken: () => false,
     AUTH: { mode: 'pairing', pairingToken: 'fake-pairing-token-for-tests-only-0000' },
     emailSendApprovals: store,
     privateTurns: { current: () => opts.turn ?? null },

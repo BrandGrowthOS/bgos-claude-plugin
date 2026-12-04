@@ -103,6 +103,8 @@ function relayRig() {
     isOwnSendingTool,
     // A held Bash request is not an email: the email arms are never reached.
     emailSendFilesGetNoCard: () => false,
+    // No setup token in this process: no card is refused for it (lib/subscription-token-mask.mjs).
+    permissionCardCarriesToken: () => false, subscriptionToken: () => ({ carries: () => false, secrets: [] }),
     bgosPost: () => {
       const post = deferred<unknown>()
       posts.push(post)

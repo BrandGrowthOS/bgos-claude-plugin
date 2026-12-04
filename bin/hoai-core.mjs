@@ -65,7 +65,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { applyHelperAccount, isManagedProfile, profileEnvOf } from '../lib/helper-account-launch.mjs'
 import { probeClaudeSignedIn } from '../lib/claude-subscription-status.mjs'
-import { applySubscriptionToken, fetchSubscriptionToken, QUIET_REASONS } from '../lib/subscription-token.mjs'
+import { applySubscriptionToken, fetchSubscriptionToken, keepTellingOwner, QUIET_REASONS } from '../lib/subscription-token.mjs'
 import { randomUUID } from 'node:crypto'
 import {
   closeSync,
@@ -2798,6 +2798,8 @@ export async function superviseClaude(args, opts = {}) {
   // Held here only, read again before every start, and given to the child's env alone: never to `env`, so the
   // launch login (launchEnv), the recipe, launch.json, the status file and the heartbeat never see it.
   let subscriptionToken = null
+  // Stops the last start's report to the owner, so a newer one replaces it.
+  let stopTellingOwner = () => {}
   const spawnSupervised = (spawnArgs, onSpawn, onGateHelperExit) => {
     const relaunch = spawnsSoFar > 0
     spawnsSoFar += 1
@@ -3284,10 +3286,21 @@ export async function superviseClaude(args, opts = {}) {
     })
     if (result.ok) {
       subscriptionToken = result.token
-      print("[hoai] subscription: this agent starts on its subscription's setup token")
+      print(
+        result.source === 'offline_copy'
+          ? "[hoai] subscription: the server could not be reached; this agent starts on its last verified setup token"
+          : "[hoai] subscription: this agent starts on its subscription's setup token",
+      )
     } else if (!QUIET_REASONS.has(result.reason)) {
       print(`[hoai] subscription: the setup token was not used (${result.reason}); this agent starts on its own login`)
     }
+    // The owner is told what this start used (never only this log). Not
+    // awaited: it never holds the launch. A start that could not reach the
+    // server keeps trying until it can; a newer start's words replace it.
+    stopTellingOwner()
+    stopTellingOwner = keepTellingOwner({
+      params: { home, assistantId: id, result: result.ok ? { ok: true, source: result.source } : result, fetchImpl },
+    })
   }
   // The recipe never carries the launcher's own identity args: a watcher
   // relaunch goes through hoai, which adds them again from the file.

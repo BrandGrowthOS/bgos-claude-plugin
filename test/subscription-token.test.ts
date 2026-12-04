@@ -21,7 +21,7 @@ import {
   randomBytes,
   sign,
 } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -30,11 +30,20 @@ import {
   canonical,
   fetchSubscriptionToken,
   openSetupTokenDelivery,
+  keepTellingOwner,
+  reportSubscriptionOutcome,
+  subscriptionOutcomeBody,
   SUBSCRIPTION_TOKEN_MARK,
   valueContext,
 } from '../lib/subscription-token.mjs'
 import { LANE_SUBSCRIPTION_TOKEN_MARK, laneChildEnv } from '../lib/lane-core.mjs'
-import { ACCOUNT_PIN_FILE_NAME, COMPUTER_KEY_FILE_NAME, subscriptionStoreDir } from '../lib/subscription-computer-key.mjs'
+import { STREAM_LANE_SUBSCRIPTION_TOKEN_MARK, laneChildEnv as streamLaneChildEnv } from '../lib/stream-json-child.ts'
+import {
+  ACCOUNT_PIN_FILE_NAME,
+  COMPUTER_KEY_FILE_NAME,
+  deliveryCopyName,
+  subscriptionStoreDir,
+} from '../lib/subscription-computer-key.mjs'
 
 const vector = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'subscription-value-vector.json'), 'utf8'))
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value))
@@ -293,7 +302,7 @@ test('fetch: a verified delivery gives the token and pins the account key on fir
     return answer(200, delivery())()
   }
   const r = await fetchSubscriptionToken({ home, assistantId: 202, fetchImpl })
-  assert.deepEqual(r, { ok: true, token: vector.token })
+  assert.deepEqual(r, { ok: true, token: vector.token, source: 'fresh' })
   assert.equal(seen[0].url, 'http://127.0.0.1:9/api/v1/vault/subscriptions/delivery/202')
   assert.equal(seen[0].pairing, 'fixture-watcher-pairing', 'the watcher pairing, never the agent own')
   const pin = JSON.parse(readFileSync(join(subscriptionStoreDir(home), ACCOUNT_PIN_FILE_NAME), 'utf8'))
@@ -440,4 +449,219 @@ test('launcher: a delivery that fails a check starts the agent on its own login 
   const run = await supervise(home, answer(200, delivery({ record: resignRecord(record) })), { BGOS_ASSISTANT_ID: '202', PATH: '/usr/bin' })
   assert.equal('CLAUDE_CODE_OAUTH_TOKEN' in run.launches[0].env, false)
   assert.ok(run.printed.some((l) => l.includes('not_sealed_to_listed')))
+})
+
+// -- This computer's OWN keys: both halves must match the state's pin ----------------------------------
+
+test("mutant: the state pins this machine id with this computer's X25519 key but another identity, or the reverse", () => {
+  const withKey = (key: { identityPublic: string; publicKey: string }) => {
+    const state = clone(vector.state)
+    state.subscriptions[0].computers.find((c: any) => c.machineId === studio.machineId).key = key
+    return delivery({ state: resignState(state) })
+  }
+  // Control: the state's own pin for this computer opens.
+  assert.equal(openSetupTokenDelivery(withKey({ identityPublic: studio.identityPublic, publicKey: studio.publicKey }), opts(studio)).ok, true)
+  assert.deepEqual(
+    openSetupTokenDelivery(withKey({ identityPublic: other.identityPublic, publicKey: studio.publicKey }), opts(studio)),
+    { ok: false, reason: 'computer_not_listed' },
+    'another identity beside this computer key',
+  )
+  assert.deepEqual(
+    openSetupTokenDelivery(withKey({ identityPublic: studio.identityPublic, publicKey: other.publicKey }), opts(studio)),
+    { ok: false, reason: 'computer_not_listed' },
+    "this computer's identity beside another key",
+  )
+})
+
+// -- Group, thread and aside lanes: never the owner's subscription token ------------------------------
+
+test('a group, thread or aside lane never carries the owner subscription setup token', () => {
+  assert.equal(STREAM_LANE_SUBSCRIPTION_TOKEN_MARK, SUBSCRIPTION_TOKEN_MARK, 'the launcher and the stream lanes read one mark')
+  const agentEnv = applySubscriptionToken({ PATH: '/usr/bin', CLAUDE_CONFIG_DIR: '/agents/a/.claude-a' }, vector.token, 'darwin')
+  const lane = streamLaneChildEnv(agentEnv)
+  assert.equal(lane.CLAUDE_CODE_OAUTH_TOKEN, undefined)
+  assert.equal(lane.CLAUDE_CONFIG_DIR, '/agents/a/.claude-a', 'the lane keeps the config folder')
+  assert.ok(!JSON.stringify(lane).includes(vector.token))
+  // Control: a token the owner exported himself (no mark) is passed as before.
+  assert.equal(streamLaneChildEnv({ CLAUDE_CODE_OAUTH_TOKEN: vector.token }).CLAUDE_CODE_OAUTH_TOKEN, vector.token)
+})
+
+// -- The offline copy -----------------------------------------------------------------------------------
+
+test('offline: the last verified delivery is kept sealed and used when the server cannot be reached', async (t) => {
+  const home = homeFor(studio)
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const copyPath = join(subscriptionStoreDir(home), deliveryCopyName(202))
+  // Before any verified delivery there is no copy: offline is the agent's own login.
+  assert.deepEqual(await fetchSubscriptionToken({ home, assistantId: 202, fetchImpl: async () => { throw new Error('offline') } }), { ok: false, reason: 'unreachable' })
+  assert.deepEqual(await fetchSubscriptionToken({ home, assistantId: 202, fetchImpl: answer(200, delivery()) }), { ok: true, token: vector.token, source: 'fresh' })
+  assert.equal(statSync(copyPath).mode & 0o777, 0o600)
+  const kept = readFileSync(copyPath, 'utf8')
+  for (const form of forms(vector.token)) assert.equal(kept.includes(form), false, 'the copy is sealed, never the token')
+  assert.match(kept, /"ciphertext"/, 'positive control: the copy holds the sealed record')
+  for (const down of [async () => { throw new Error('ECONNREFUSED') }, answer(503, { message: 'down' }), answer(500, {})])
+    assert.deepEqual(await fetchSubscriptionToken({ home, assistantId: 202, fetchImpl: down }), { ok: true, token: vector.token, source: 'offline_copy' })
+})
+
+test('offline: a tampered copy is refused and forgotten; a 409 or a 404 forgets the copy', async (t) => {
+  const offline = async () => { throw new Error('offline') }
+  for (const forget of [answer(409, { code: 'value_stale' }), answer(404, { message: 'Not Found' }), answer(200, { tokenType: 'sign_in', subscriptionId: 'x', accountId: null })]) {
+    const home = homeFor(studio)
+    t.after(() => rmSync(home, { recursive: true, force: true }))
+    await fetchSubscriptionToken({ home, assistantId: 202, fetchImpl: answer(200, delivery()) })
+    assert.equal(existsSync(join(subscriptionStoreDir(home), deliveryCopyName(202))), true, 'positive control: a copy was kept')
+    assert.equal((await fetchSubscriptionToken({ home, assistantId: 202, fetchImpl: forget })).ok, false)
+    assert.equal(existsSync(join(subscriptionStoreDir(home), deliveryCopyName(202))), false)
+    assert.deepEqual(await fetchSubscriptionToken({ home, assistantId: 202, fetchImpl: offline }), { ok: false, reason: 'unreachable' })
+  }
+  const home = homeFor(studio)
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  await fetchSubscriptionToken({ home, assistantId: 202, fetchImpl: answer(200, delivery()) })
+  const copyPath = join(subscriptionStoreDir(home), deliveryCopyName(202))
+  const copy = JSON.parse(readFileSync(copyPath, 'utf8'))
+  // Tamper: put agent 202 on the sign in token in the kept state, keeping its old signature.
+  copy.state.subscriptions[0].agents = [{ assistantId: 101, tokenType: 'sign_in' }, { assistantId: 202, tokenType: 'sign_in' }]
+  writeFileSync(copyPath, JSON.stringify(copy), { mode: 0o600 })
+  assert.deepEqual(await fetchSubscriptionToken({ home, assistantId: 202, fetchImpl: offline }), { ok: false, reason: 'unreachable' })
+  assert.equal(existsSync(copyPath), false, 'a copy that fails a check is forgotten')
+})
+
+test('offline: the copy is checked under the account key pinned when it was kept, never pinned anew', async (t) => {
+  const home = homeFor(studio)
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  await fetchSubscriptionToken({ home, assistantId: 202, fetchImpl: answer(200, delivery()) })
+  rmSync(join(subscriptionStoreDir(home), ACCOUNT_PIN_FILE_NAME))
+  assert.deepEqual(await fetchSubscriptionToken({ home, assistantId: 202, fetchImpl: async () => { throw new Error('offline') } }), { ok: false, reason: 'unreachable' })
+  assert.equal(existsSync(join(subscriptionStoreDir(home), ACCOUNT_PIN_FILE_NAME)), false)
+})
+
+// -- The owner is told ----------------------------------------------------------------------------------
+
+test('outcome: what the owner is told for each start, exact keys, never the token', () => {
+  assert.deepEqual(subscriptionOutcomeBody({ ok: true, source: 'fresh' }), { outcome: 'opened' })
+  assert.deepEqual(subscriptionOutcomeBody({ ok: true, source: 'offline_copy' }), { outcome: 'offline_copy', code: 'unreachable' })
+  for (const code of ['not_signed_in', 'computer_not_allowed', 'no_setup_token', 'value_stale', 'unreachable', 'refused'])
+    assert.deepEqual(subscriptionOutcomeBody({ ok: false, reason: code }), { outcome: 'own_login', code })
+  for (const reason of ['computer_not_listed', 'record_signature', 'account_key_changed', 'store_exposed', 'open_failed', 'failed'])
+    assert.deepEqual(subscriptionOutcomeBody({ ok: false, reason }), { outcome: 'own_login', code: 'check_failed' })
+  for (const reason of ['off', 'none', 'sign_in', 'no_watcher', 'no_computer_key', 'windows_store_owed'])
+    assert.equal(subscriptionOutcomeBody({ ok: false, reason }), null, `${reason} is quiet`)
+})
+
+test('outcome: posted with the watcher pairing to the delivery route; any failure is swallowed', async (t) => {
+  const home = homeFor(studio)
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const seen: any[] = []
+  const ok = async (url: string, init: any) => {
+    seen.push({ url, init })
+    return { ok: true, status: 201, text: async () => '{}' }
+  }
+  assert.equal(await reportSubscriptionOutcome({ home, assistantId: 202, result: { ok: false, reason: 'value_stale' }, fetchImpl: ok }), true)
+  assert.equal(seen[0].url, 'http://127.0.0.1:9/api/v1/vault/subscriptions/delivery/202/outcome')
+  assert.equal(seen[0].init.method, 'POST')
+  assert.equal(seen[0].init.headers['X-BGOS-Pairing'], 'fixture-watcher-pairing')
+  assert.deepEqual(JSON.parse(seen[0].init.body), { outcome: 'own_login', code: 'value_stale' })
+  // A token never rides it, even when the caller hands one in.
+  await reportSubscriptionOutcome({ home, assistantId: 202, result: { ok: true, token: vector.token, source: 'fresh' } as any, fetchImpl: ok })
+  assert.deepEqual(JSON.parse(seen[1].init.body), { outcome: 'opened' })
+  for (const form of forms(vector.token)) assert.equal(seen.map((s) => s.init.body).join('\n').includes(form), false)
+  // Quiet: nothing is asked.
+  assert.equal(await reportSubscriptionOutcome({ home, assistantId: 202, result: { ok: false, reason: 'off' }, fetchImpl: ok }), false)
+  assert.equal(seen.length, 2)
+  // A 404 (switch off) and a failure are swallowed, never thrown.
+  assert.equal(await reportSubscriptionOutcome({ home, assistantId: 202, result: { ok: false, reason: 'refused' }, fetchImpl: answer(404, {}) }), false)
+  assert.equal(await reportSubscriptionOutcome({ home, assistantId: 202, result: { ok: false, reason: 'refused' }, fetchImpl: async () => { throw new Error('down') } }), false)
+})
+
+test('launcher: each start tells the owner what it used, without holding the launch', async (t) => {
+  const home = homeFor(studio)
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const outcomes: any[] = []
+  const fetchImpl = async (url: string, init: any) => {
+    if (String(url).endsWith('/outcome')) {
+      outcomes.push(JSON.parse(init.body))
+      return { ok: true, status: 201, text: async () => '{}' }
+    }
+    if (String(url).endsWith('/vault/subscriptions/delivery/202')) return answer(409, { code: 'computer_not_allowed' })()
+    throw new Error('no other network in this fixture')
+  }
+  const run = await supervise(home, fetchImpl, { BGOS_ASSISTANT_ID: '202', PATH: '/usr/bin' })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal('CLAUDE_CODE_OAUTH_TOKEN' in run.launches[0].env, false)
+  assert.deepEqual(outcomes, [{ outcome: 'own_login', code: 'computer_not_allowed' }])
+})
+
+test('outcome: a start that could not reach the server keeps telling the owner until it can; a 404 or a newer start stops it', async (t) => {
+  const home = homeFor(studio)
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const timers: (() => void)[] = []
+  const setTimer = ((fn: () => void) => {
+    timers.push(fn)
+    return { unref() {} }
+  }) as any
+  const flush = async () => {
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve))
+  }
+  // The server is down twice, then answers: the words arrive on the third try.
+  let calls = 0
+  const downThenUp = async () => {
+    calls += 1
+    if (calls < 3) throw new Error('down')
+    return { ok: true, status: 201, text: async () => '{}' }
+  }
+  keepTellingOwner({
+    params: { home, assistantId: 202, result: { ok: true, source: 'offline_copy' } as any, fetchImpl: downThenUp },
+    setTimer,
+    clearTimer: () => {},
+  })
+  await flush()
+  assert.equal(calls, 1)
+  timers.shift()!()
+  await flush()
+  timers.shift()!()
+  await flush()
+  assert.equal(calls, 3)
+  assert.equal(timers.length, 0, 'sent: no more tries')
+  // A 5xx keeps trying; a 404 (the switch off) stops at once.
+  let fiveCalls = 0
+  keepTellingOwner({
+    params: {
+      home,
+      assistantId: 202,
+      result: { ok: false, reason: 'value_stale' },
+      fetchImpl: async () => (fiveCalls++, { ok: false, status: 503, text: async () => '' }),
+    },
+    setTimer,
+    clearTimer: () => {},
+  })
+  await flush()
+  assert.equal(timers.length, 1)
+  timers.length = 0
+  keepTellingOwner({
+    params: { home, assistantId: 202, result: { ok: false, reason: 'value_stale' }, fetchImpl: answer(404, {}) },
+    setTimer,
+    clearTimer: () => {},
+  })
+  await flush()
+  assert.equal(timers.length, 0)
+  // A newer start stops the old one's retries.
+  let stale = 0
+  const stop = keepTellingOwner({
+    params: { home, assistantId: 202, result: { ok: false, reason: 'refused' }, fetchImpl: async () => (stale++, Promise.reject(new Error('down'))) },
+    setTimer,
+    clearTimer: () => {},
+  })
+  await flush()
+  stop()
+  for (const fn of timers.splice(0)) fn()
+  await flush()
+  assert.equal(stale, 1)
+  // A quiet launch asks nothing.
+  let quiet = 0
+  keepTellingOwner({
+    params: { home, assistantId: 202, result: { ok: false, reason: 'off' }, fetchImpl: async () => (quiet++, { ok: true, status: 201 }) },
+    setTimer,
+  })
+  await flush()
+  assert.equal(quiet, 0)
 })

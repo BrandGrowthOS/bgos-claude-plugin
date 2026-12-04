@@ -248,7 +248,12 @@ import {
   type EmailSendGo,
 } from './lib/agent-email-tools.js'
 import { outboundRuntimeDirs, readOutboundFiles, type OutboundFileCtx } from './lib/email-outbound-files.js'
-import { SUBSCRIPTION_TOKEN_REFUSAL, subscriptionTokenGuard } from './lib/subscription-token-mask.mjs'
+import {
+  SUBSCRIPTION_TOKEN_REFUSAL,
+  assertSendCarriesNoToken,
+  permissionCardCarriesToken,
+  subscriptionTokenGuard,
+} from './lib/subscription-token-mask.mjs'
 import {
   EMAIL_SEND_FLOOR_MATCH,
   EMAIL_SEND_FLOOR_TOOL,
@@ -1725,6 +1730,17 @@ function bgosCall<T>(
   call: { url: string; init?: RequestInit; timeoutMs: number; label: string },
   consume: (response: Response) => Promise<T>,
 ): Promise<T> {
+  // THE ONE GUARD ON EVERY BODY THE DAEMON SENDS (bgosPost, bgosPatch, bgosPut,
+  // the peer routes and every other call through here): a group lane's
+  // injected reply, an approval card, a notice, a status. They skip the tool
+  // handler's guard, so a body that holds this agent's subscription setup token
+  // is refused here, before any network (lib/subscription-token-mask.mjs).
+  try {
+    assertSendCarriesNoToken(subscriptionToken(), call.init?.body, call.label)
+  } catch (err) {
+    log(`${call.label}: not sent, the body holds this agent's Claude sign in token`)
+    return Promise.reject(err)
+  }
   let answered = false
   const backend = isBackendUrl(call.url)
   return boundedFetch(
@@ -4285,6 +4301,23 @@ function handlePermissionRequest(params: PermissionRequestParams): Promise<void>
 
   log(`Permission request: ${tool_name} [${request_id}], ${description}`)
 
+  // A card that would carry this agent's subscription setup token (a Bash
+  // preview with a bearer header, a description quoting it) is denied here,
+  // before the floor and before any card, chat row or push: a group lane at
+  // Full comes through here too (lib/subscription-token-mask.mjs).
+  if (permissionCardCarriesToken(subscriptionToken(), params)) {
+    takeOwnFloorRecord(tool_name, input_preview)
+    log(`Permission request ${tool_name} [${request_id}] denied before any card: it holds this agent's Claude sign in token`)
+    return mcp
+      .notification({
+        method: 'notifications/claude/channel/permission',
+        params: { request_id, behavior: 'deny' },
+      })
+      .catch((err) => {
+        log(`Failed to send the sign in token refusal verdict: ${err}`)
+      })
+  }
+
   // An email_send the tool itself would refuse (a secret in it, an address that
   // is not plain letters, a key it does not take) never reaches the owner's
   // card, which would carry it into a chat row and a push: denied here, before
@@ -4392,6 +4425,20 @@ function relayPermissionToOwner(
   floorRecord: unknown = null,
 ): Promise<void> {
   const { request_id, tool_name, description, input_preview } = params
+
+  // The card route of every request, a group lane below Full included: a card
+  // that would carry this agent's subscription setup token is never posted.
+  if (permissionCardCarriesToken(subscriptionToken(), params)) {
+    log(`Permission request ${tool_name} [${request_id}] denied before any card: it holds this agent's Claude sign in token`)
+    return mcp
+      .notification({
+        method: 'notifications/claude/channel/permission',
+        params: { request_id, behavior: 'deny' },
+      })
+      .catch((err) => {
+        log(`Failed to send the sign in token refusal verdict: ${err}`)
+      })
+  }
 
   if (updateDrainMode) {
     // An update is draining this daemon: inbound intake is closed, so nobody

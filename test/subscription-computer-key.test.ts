@@ -14,7 +14,9 @@ import { join } from 'node:path'
 import {
   COMPUTER_KEY_FILE_NAME,
   COMPUTER_KEY_OFFER_PATH,
+  COMPUTER_KEY_PUBLIC_FILE_NAME,
   checkAccountPin,
+  computerKeyPublicRecord,
   computerKeyOffer,
   computerKeyProofText,
   loadOrCreateComputerKey,
@@ -119,6 +121,26 @@ test('the account key pin is made once and never replaced', (t) => {
   assert.equal(checkAccountPin(home, 'user_fixtureOwner', a), true)
   assert.equal(checkAccountPin(home, 'user_fixtureOwner', b), false)
   assert.equal(checkAccountPin(home, 'user_another', a), false)
+})
+
+test('the public copy beside the key holds exactly the four public fields, matches the record, and is remade when missing', (t) => {
+  const home = tempHome(t)
+  const made = loadOrCreateComputerKey(home, MACHINE)
+  const path = join(subscriptionStoreDir(home), COMPUTER_KEY_PUBLIC_FILE_NAME)
+  assert.equal(statSync(path).mode & 0o777, 0o600)
+  const copy = JSON.parse(readFileSync(path, 'utf8'))
+  assert.deepEqual(copy, { version: 1, machineId: MACHINE, identityPublic: made.identityPublic, publicKey: made.publicKey })
+  const text = readFileSync(path, 'utf8')
+  for (const secret of [made.secretKey, made.identitySeed]) assert.equal(text.includes(secret), false, 'no private half')
+  assert.equal(/secretKey|identitySeed/.test(text), false)
+  // Gone or edited: the next load writes it again from the private record.
+  rmSync(path)
+  loadOrCreateComputerKey(home, MACHINE)
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), copy)
+  writeFileSync(path, JSON.stringify({ ...copy, publicKey: x25519PublicOf(Buffer.alloc(32, 7).toString('base64url')) }), { mode: 0o600 })
+  loadOrCreateComputerKey(home, MACHINE)
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), copy)
+  assert.deepEqual(computerKeyPublicRecord(made), copy)
 })
 
 test('the watcher bundle carries the module its core imports', () => {
