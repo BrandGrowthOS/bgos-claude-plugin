@@ -16,7 +16,7 @@ import * as fsPromises from 'node:fs/promises';
 import { mkdtemp, rm, writeFile, chmod, readFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createRequire } from 'node:module';
+import Module, { createRequire } from 'node:module';
 import { crc32 } from 'node:zlib';
 import { startHolderStandIn } from './vault-key-holder.mjs';
 import { checkPng } from '../../lib/vault-key/png-check.mjs';
@@ -63,8 +63,25 @@ export async function useHolder(home: string) {
   const grant = await openLease({ discovery, assignment: policy, identity: identity() });
   try {
     const result = await send(grant);
-    assert.equal(result.ok, true);
+    assert.equal(result.ok, true, 'loopback image requests require a compatible node:_http_common.HTTPParser');
     assert.deepEqual(result.png, png(1024, 1024));
+    const { HTTPParser } = require('node:_http_common');
+    const original = Module.prototype.require;
+    for (const fault of ['missing module', 'missing body callback']) {
+      let loads = 0;
+      Module.prototype.require = function (id) {
+        if (id !== 'node:_http_common') return original.call(this, id);
+        loads++;
+        if (fault === 'missing module') throw Error('parser module unavailable');
+        return { HTTPParser: class extends HTTPParser { static kOnBody = undefined; } };
+      };
+      try {
+        assert.deepEqual(await send(grant), { ok: false, code: 'holder_reply_invalid' }, fault);
+        assert.ok(loads > 0, fault);
+      } finally {
+        Module.prototype.require = original;
+      }
+    }
     assert.equal(httpClientRequests, 0, 'the image must use the direct socket transport');
   } finally {
     dropLease(grant);
@@ -72,7 +89,7 @@ export async function useHolder(home: string) {
 }
 
 export function registerHolderClientTests(test: Register) {
-  test('a fresh runtime sends the image directly while both proxies are set', async t => {
+  test('a fresh runtime sends directly with both proxies set and refuses a missing or incompatible parser', async t => {
     const { home, holder } = await setup(t);
     let connections = 0;
     const trap = createSocketServer(socket => { connections++; socket.destroy(); });
@@ -88,11 +105,12 @@ export function registerHolderClientTests(test: Register) {
       const loader = process.versions.bun ? [] : ['--import', 'tsx', '--input-type=module'];
       await promisify(execFile)(process.execPath, [...loader, '-e',
         "import { useHolder } from './vault-key-holder-client.ts'; await useHolder(process.argv[1]);",
-        home], { cwd: import.meta.dirname, env, timeout: 8000 });
+        home], { cwd: import.meta.dirname, env, timeout: 30_000 });
     } finally {
       assert.equal(connections, 0, 'the proxy received a connection');
     }
     assert.equal(holder.claimCount, 1);
+    assert.equal(holder.remoteAddresses.length, 1, 'only the request with a working parser may reach the holder');
   });
 
   test('an interrupted header block after a 200 status line is charged_image_rejected', async t => {
@@ -311,7 +329,7 @@ export function registerHolderClientTests(test: Register) {
   });
 
   test('every outcome after the send says may have been charged', () => {
-    assert.equal(LOCAL_REFUSALS.length, 15);
+    assert.equal(LOCAL_REFUSALS.length, 16);
     for (const code of ['holder_timeout','holder_reply_invalid','charged_image_rejected'])
       assert.match(refusalText(code), /may have been charged/);
     for (const [code] of wire.REFUSALS) assert.ok(refusalText(code).length > 0);
@@ -335,11 +353,12 @@ export function registerHolderClientTests(test: Register) {
     const delays = t.watchTimeouts();
     for (const port of [0, 65536, 1.5, String(discovery.port), undefined]) {
       Object.assign(grant, { port });
-      assert.deepEqual(await send(grant), { ok: false, code: 'holder_reply_invalid' });
+      assert.deepEqual(await send(grant), { ok: false, code: 'holder_lease_invalid' });
     }
     const other = await setup(t);
     grant.port = other.discovery.port;
-    assert.deepEqual(await send(grant), { ok: false, code: 'holder_reply_invalid' });
+    assert.deepEqual(await send(grant), { ok: false, code: 'holder_lease_invalid' });
+    assert.match(refusalText('holder_lease_invalid'), /no image request was sent/i);
     assert.deepEqual(other.holder.remoteAddresses, []);
     assert.deepEqual(holder.remoteAddresses, []);
     assert.ok(!delays().includes(REQUEST_DEADLINE_MS));

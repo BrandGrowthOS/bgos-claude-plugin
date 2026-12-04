@@ -63,18 +63,34 @@ for (const pending of ['true', 1, undefined]) {
 }
 
 test('the pin gates the workflow after both test jobs report', () => {
-  const workflow = bytes('.github/workflows/tests.yml').toString();
-  const jobs = new Map([...workflow.matchAll(/^  ([\w-]+):\n((?:    .*\n|\n)*)/gm)]
-    .map(match => [match[1], match[2]]));
+  const parsed = spawnSync('bun', ['-e', 'console.log(JSON.stringify(Bun.YAML.parse(await Bun.stdin.text())))'], {
+    input: bytes('.github/workflows/tests.yml'), encoding: 'utf8',
+  });
+  assert.equal(parsed.status, 0, parsed.error?.message ?? parsed.stderr);
+  const { jobs, env } = JSON.parse(parsed.stdout);
+  type Step = { run?: string; if?: string; env?: Record<string, string> };
+  const command = 'node scripts/check-vault-key-source.mjs';
   for (const name of ['test', 'test-windows']) {
-    assert.match(jobs.get(name) ?? '', /run: npm test/);
-    assert.doesNotMatch(jobs.get(name) ?? '', /check-vault-key-source/);
+    const steps: Step[] = jobs[name].steps;
+    assert.ok(steps.some(step => step.run === 'npm test'));
+    assert.ok(steps.every(step => !step.run?.includes('check-vault-key-source')));
   }
-  const gate = jobs.get('verify-vault-key-pin') ?? '';
-  assert.match(gate, /needs: \[test, test-windows\]/);
-  assert.match(gate, /if: \$\{\{ !cancelled\(\) \}\}/);
-  assert.match(gate, /run: node scripts\/check-vault-key-source\.mjs\n/);
-  assert.doesNotMatch(gate, /continue-on-error/);
+  const gate = jobs['verify-vault-key-pin'];
+  assert.deepEqual(gate.needs, ['test', 'test-windows']);
+  assert.equal(gate.if, '${{ !cancelled() }}');
+  assert.doesNotMatch(JSON.stringify(gate), /continue-on-error/);
+  const steps: Step[] = gate.steps;
+  const offline = steps.filter(step => step.run === command);
+  assert.equal(offline.length, 1);
+  assert.equal(offline[0].if, undefined);
+  for (const scope of [env, gate.env, offline[0].env]) {
+    assert.doesNotMatch(JSON.stringify(scope ?? {}), /BGOS_SOURCE_READ_TOKEN|\bsecrets\s*[.\[]|\bgithub\.token/i,
+      'the offline pin must run without a credential in its environment');
+  }
+  const live = steps.filter(step => step.run === command + ' --live');
+  assert.equal(live.length, 1);
+  assert.equal(live[0].if, "github.event_name == 'push' || github.event_name == 'schedule'");
+  assert.equal(live[0].env?.BGOS_SOURCE_READ_TOKEN, '${{ secrets.BGOS_SOURCE_READ_TOKEN }}');
 });
 
 test('the checker accepts a settled source pin', t => {
