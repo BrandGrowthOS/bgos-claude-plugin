@@ -83,14 +83,26 @@ test('the pin gates the workflow after both test jobs report', () => {
   const offline = steps.filter(step => step.run === command);
   assert.equal(offline.length, 1);
   assert.equal(offline[0].if, undefined);
+  const credential = /BGOS_SOURCE_READ_TOKEN|\bsecrets\s*[.\[]|\bgithub\.token/i;
   for (const scope of [env, gate.env, offline[0].env]) {
-    assert.doesNotMatch(JSON.stringify(scope ?? {}), /BGOS_SOURCE_READ_TOKEN|\bsecrets\s*[.\[]|\bgithub\.token/i,
+    assert.doesNotMatch(JSON.stringify(scope ?? {}), credential,
       'the offline pin must run without a credential in its environment');
   }
+  const trustedEvents = "github.event_name == 'push' || github.event_name == 'schedule'";
+  const weeklyDrift = `always() && (${trustedEvents}) && github.event.schedule == '41 4 * * 1'`;
   const live = steps.filter(step => step.run === command + ' --live');
+  const drift = steps.filter(step => step.run === command + ' --drift');
   assert.equal(live.length, 1);
-  assert.equal(live[0].if, "github.event_name == 'push' || github.event_name == 'schedule'");
-  assert.equal(live[0].env?.BGOS_SOURCE_READ_TOKEN, '${{ secrets.BGOS_SOURCE_READ_TOKEN }}');
+  assert.equal(drift.length, 1);
+  for (const step of [live[0], drift[0]]) {
+    assert.equal(step.env?.BGOS_SOURCE_READ_TOKEN, '${{ secrets.BGOS_SOURCE_READ_TOKEN }}');
+  }
+  for (const step of steps.filter(step => credential.test(JSON.stringify(step)))) {
+    assert.equal(step.if, step === drift[0] ? weeklyDrift : trustedEvents,
+      'every step with a credential must check the trusted event');
+    assert.doesNotMatch(JSON.stringify(step), /\bGITHUB_ENV\b/i,
+      'a credential must stay within its step');
+  }
 });
 
 test('the checker accepts a settled source pin', t => {

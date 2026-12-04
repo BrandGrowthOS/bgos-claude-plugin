@@ -145,7 +145,7 @@ jobs:
           BGOS_SOURCE_READ_TOKEN: ${{ secrets.BGOS_SOURCE_READ_TOKEN }}
 
       - name: Report key use contract drift
-        if: always() && github.event.schedule == '41 4 * * 1'
+        if: always() && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.schedule == '41 4 * * 1'
         run: node scripts/check-vault-key-source.mjs --drift
         env:
           BGOS_SOURCE_READ_TOKEN: ${{ secrets.BGOS_SOURCE_READ_TOKEN }}

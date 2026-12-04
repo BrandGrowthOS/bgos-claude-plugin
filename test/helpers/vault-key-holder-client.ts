@@ -67,16 +67,26 @@ export async function useHolder(home: string) {
     assert.deepEqual(result.png, png(1024, 1024));
     const { HTTPParser } = require('node:_http_common');
     const original = Module.prototype.require;
-    for (const fault of ['missing module', 'missing body callback']) {
+    for (const fault of ['module', 'kOnBody', 'execute', 'RESPONSE', 'kLenientNone']) {
       let loads = 0;
+      let constructions = 0;
       Module.prototype.require = function (id) {
         if (id !== 'node:_http_common') return original.call(this, id);
         loads++;
-        if (fault === 'missing module') throw Error('parser module unavailable');
-        return { HTTPParser: class extends HTTPParser { static kOnBody = undefined; } };
+        if (fault === 'module') throw Error('parser module unavailable');
+        class IncompatibleParser extends HTTPParser {}
+        Object.defineProperty(fault === 'execute' ? IncompatibleParser.prototype : IncompatibleParser,
+          fault, { value: undefined });
+        // An invalid shape must be refused before any native parser is constructed.
+        return { HTTPParser: new Proxy(IncompatibleParser, { construct() {
+          constructions++;
+          throw Error('incompatible parser constructed');
+        } }) };
       };
       try {
-        assert.deepEqual(await send(grant), { ok: false, code: 'holder_reply_invalid' }, fault);
+        const refusal = await send(grant);
+        assert.equal(constructions, 0, fault);
+        assert.deepEqual(refusal, { ok: false, code: 'holder_parser_unavailable' }, fault);
         assert.ok(loads > 0, fault);
       } finally {
         Module.prototype.require = original;
@@ -328,8 +338,11 @@ export function registerHolderClientTests(test: Register) {
     }
   });
 
-  test('every outcome after the send says may have been charged', () => {
-    assert.equal(LOCAL_REFUSALS.length, 16);
+  test('refusal text distinguishes parser setup from failures after the send', () => {
+    assert.equal(LOCAL_REFUSALS.length, 17);
+    assert.ok(LOCAL_REFUSALS.includes('holder_parser_unavailable'));
+    assert.match(refusalText('holder_parser_unavailable'), /parser.*no image request was sent/i);
+    assert.doesNotMatch(refusalText('holder_parser_unavailable'), /charged/i);
     for (const code of ['holder_timeout','holder_reply_invalid','charged_image_rejected'])
       assert.match(refusalText(code), /may have been charged/);
     for (const [code] of wire.REFUSALS) assert.ok(refusalText(code).length > 0);
@@ -359,6 +372,7 @@ export function registerHolderClientTests(test: Register) {
     grant.port = other.discovery.port;
     assert.deepEqual(await send(grant), { ok: false, code: 'holder_lease_invalid' });
     assert.match(refusalText('holder_lease_invalid'), /no image request was sent/i);
+    assert.doesNotMatch(refusalText('holder_lease_invalid'), /charged/i);
     assert.deepEqual(other.holder.remoteAddresses, []);
     assert.deepEqual(holder.remoteAddresses, []);
     assert.ok(!delays().includes(REQUEST_DEADLINE_MS));
