@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.20
+
+An agent can ask the local key holder to make an image with a saved key. The holder keeps the key and returns the image and a receipt. The agent never sees the key.
+
 ## 0.91.18 (2026-12-04)
 
 The risky-command hook asks only when the running agent reports the same rules version. This fixes an unwanted approval card for commands such as `rm notes.txt` when an older agent was running with "Always ask before risky actions" off. If the agent reports a different version or none at all, the hook stays silent and writes no floor record.

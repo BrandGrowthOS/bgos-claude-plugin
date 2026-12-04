@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -31,7 +31,7 @@ test('golden vectors pass', () => {
   assert.equal(checker.run(vectors, wire, wire.nodeCrypto()), 517);
 });
 
-test('a one byte change is caught', t => {
+function checkerFixture(t: TestContext, pinPending: boolean) {
   const scratch = mkdtempSync(join(tmpdir(), 'vault-pin-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   for (const file of [pinPath, ...files]) {
@@ -39,10 +39,29 @@ test('a one byte change is caught', t => {
     mkdirSync(dirname(dest), { recursive: true });
     cpSync(join(root, file), dest);
   }
+  const manifest = JSON.parse(bytes(pinPath).toString());
+  writeFileSync(join(scratch, pinPath), JSON.stringify({ ...manifest, pinPending }));
   const run = () => spawnSync(process.execPath, [join(root, 'scripts/check-vault-key-source.mjs')], {
     cwd: scratch, encoding: 'utf8',
   });
-  assert.equal(run().status, 0);
+  return { run, scratch };
+}
+
+test('the checker refuses a pending source pin', t => {
+  const { run } = checkerFixture(t, true);
+  const result = run();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /pin waits on its source change/i);
+});
+
+test('the checker accepts a settled source pin', t => {
+  const { run } = checkerFixture(t, false);
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('a one byte change is caught', t => {
+  const { run, scratch } = checkerFixture(t, false);
   const changed = bytes(codec);
   changed[0] ^= 1;
   writeFileSync(join(scratch, codec), changed);
