@@ -62,14 +62,40 @@ for (const pending of ['true', 1, undefined]) {
   });
 }
 
-test('the pin gates the workflow after both test jobs report', () => {
+type Step = { name?: string; run?: string; if?: string; env?: Record<string, string> };
+type Workflow = { jobs: Record<string, { needs?: string[]; if?: string; env?: unknown; steps: Step[] }>; env?: unknown };
+const command = 'node scripts/check-vault-key-source.mjs';
+const trustedEvents = "github.event_name == 'push' || github.event_name == 'schedule'";
+
+function testWorkflow(): Workflow {
   const parsed = spawnSync('bun', ['-e', 'console.log(JSON.stringify(Bun.YAML.parse(await Bun.stdin.text())))'], {
     input: bytes('.github/workflows/tests.yml'), encoding: 'utf8',
   });
   assert.equal(parsed.status, 0, parsed.error?.message ?? parsed.stderr);
-  const { jobs, env } = JSON.parse(parsed.stdout);
-  type Step = { run?: string; if?: string; env?: Record<string, string> };
-  const command = 'node scripts/check-vault-key-source.mjs';
+  return JSON.parse(parsed.stdout);
+}
+
+test('the pin gates the workflow after both test jobs report', () => {
+  checkPinGate(testWorkflow());
+});
+
+// Each leak hands the credential beyond its step: a file under a secrets folder, or
+// the runner files that carry values into later steps and jobs.
+const leaks = {
+  'a path under /secrets/': 'printf %s "$BGOS_SOURCE_READ_TOKEN" > "$RUNNER_TEMP/secrets/source-token"',
+  'the GITHUB_ENV file': 'echo "SOURCE_TOKEN=$BGOS_SOURCE_READ_TOKEN" >> "$GITHUB_ENV"',
+  'the GITHUB_OUTPUT file': 'echo "token=$BGOS_SOURCE_READ_TOKEN" >> "$GITHUB_OUTPUT"',
+};
+for (const [target, run] of Object.entries(leaks)) {
+  test(`the pin gate refuses a credential step that writes ${target}`, () => {
+    const workflow = testWorkflow();
+    workflow.jobs['verify-vault-key-pin'].steps.push({ name: 'Leak', if: trustedEvents, run,
+      env: { BGOS_SOURCE_READ_TOKEN: '${{ secrets.BGOS_SOURCE_READ_TOKEN }}' } });
+    assert.throws(() => checkPinGate(workflow), /a credential must stay within its step/);
+  });
+}
+
+function checkPinGate({ jobs, env }: Workflow) {
   for (const name of ['test', 'test-windows']) {
     const steps: Step[] = jobs[name].steps;
     assert.ok(steps.some(step => step.run === 'npm test'));
@@ -88,7 +114,6 @@ test('the pin gates the workflow after both test jobs report', () => {
     assert.doesNotMatch(JSON.stringify(scope ?? {}), credential,
       'the offline pin must run without a credential in its environment');
   }
-  const trustedEvents = "github.event_name == 'push' || github.event_name == 'schedule'";
   const weeklyDrift = `always() && (${trustedEvents}) && github.event.schedule == '41 4 * * 1'`;
   const live = steps.filter(step => step.run === command + ' --live');
   const drift = steps.filter(step => step.run === command + ' --drift');
@@ -100,10 +125,10 @@ test('the pin gates the workflow after both test jobs report', () => {
   for (const step of steps.filter(step => credential.test(JSON.stringify(step)))) {
     assert.equal(step.if, step === drift[0] ? weeklyDrift : trustedEvents,
       'every step with a credential must check the trusted event');
-    assert.doesNotMatch(JSON.stringify(step), /\bGITHUB_ENV\b/i,
+    assert.doesNotMatch(JSON.stringify(step), /\/secrets\/|\bGITHUB_(?:ENV|OUTPUT)\b/i,
       'a credential must stay within its step');
   }
-});
+}
 
 test('the checker accepts a settled source pin', t => {
   const { run } = checkerFixture(t, false);

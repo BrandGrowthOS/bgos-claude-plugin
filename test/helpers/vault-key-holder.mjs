@@ -64,7 +64,7 @@ export async function startHolderStandIn({ hoaiHome, policy, holderKey = 'holder
   const channel = (windows ? 'pipe:' : 'unix:') + endpoint;
   const leases = new Map(), claims = new Map(), outcomes = new Map();
   const remoteAddresses = [], sockets = new Set();
-  let connections = 0, port, ownsDiscovery = false;
+  let connections = 0, imageConnections = 0, port, ownsDiscovery = false;
   const cancellation = new AbortController();
   const track = socket => {
     sockets.add(socket);
@@ -156,7 +156,7 @@ export async function startHolderStandIn({ hoaiHome, policy, holderKey = 'holder
     handshake(socket).catch(() => socket.destroy());
   });
   const http = imageServer ?? httpServer((req, res) => handle(req, res).catch(() => res.destroy()));
-  http.on('connection', track);
+  http.on('connection', socket => { imageConnections++; track(socket); });
   async function stop() {
     cancellation.abort();
     for (const socket of sockets) socket.destroy();
@@ -182,6 +182,7 @@ export async function startHolderStandIn({ hoaiHome, policy, holderKey = 'holder
     if (security) await security.restrictWindowsAcl(discoveryPath);
     return { discoveryPath, port, channel, claims, remoteAddresses,
       get claimCount() { return claims.size; }, get connections() { return connections; },
+      get imageConnections() { return imageConnections; },
       setMode(next) { mode = next; }, stop };
   } catch (error) {
     await stop();

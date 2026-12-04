@@ -1,4 +1,4 @@
-import { createServer as createSocketServer, type Server } from 'node:net';
+import { createServer as createSocketServer, Socket, type Server } from 'node:net';
 
 type TestContext = {
   after(fn: () => void | Promise<void>): void;
@@ -20,6 +20,7 @@ import Module, { createRequire } from 'node:module';
 import { crc32 } from 'node:zlib';
 import { startHolderStandIn } from './vault-key-holder.mjs';
 import { checkPng } from '../../lib/vault-key/png-check.mjs';
+import { sendLoopback } from '../../lib/vault-key/loopback.mjs';
 import { VaultKeyRefusal, refusalText, LOCAL_REFUSALS } from '../../lib/vault-key/refusals.mjs';
 import { openLease, readHolderDiscovery, requestImage, leaseUsable, dropLease, REQUEST_DEADLINE_MS } from '../../lib/vault-key/holder-client.mjs';
 
@@ -51,6 +52,39 @@ type Lease = Awaited<ReturnType<typeof openLease>>;
 const op = () => randomBytes(16).toString('base64url');
 const send = (lease: Lease) => requestImage({ lease, operationId: op(), prompt: 'a picture' });
 
+// A parser class whose instances are real parsers with instance overrides, since a
+// native parser may ignore a subclass prototype when it is constructed.
+function parserWith(overrides: (close: () => void) => Record<string, unknown>) {
+  const { HTTPParser } = require('node:_http_common');
+  function Parser() {
+    const parser = new HTTPParser();
+    const close = parser.close;
+    return Object.assign(parser, overrides(() => close.call(parser)));
+  }
+  Object.setPrototypeOf(Parser, HTTPParser);
+  Parser.prototype = HTTPParser.prototype;
+  return Parser;
+}
+
+// Serve a stand-in parser class to the loopback module for the duration of run.
+function withParser<T>(Parser: unknown, run: () => T): T {
+  const original = Module.prototype.require;
+  Module.prototype.require = function (id) {
+    return id === 'node:_http_common' ? { HTTPParser: Parser } : original.call(this, id);
+  };
+  let restore = true;
+  try {
+    const result = run();
+    if (result instanceof Promise) {
+      restore = false;
+      return result.finally(() => { Module.prototype.require = original; }) as T;
+    }
+    return result;
+  } finally {
+    if (restore) Module.prototype.require = original;
+  }
+}
+
 async function fixtureLease(t: TestContext, endpoint: Server, clock = Date.now) {
   const { lease } = await setup(t, clock, endpoint);
   return lease();
@@ -67,9 +101,15 @@ export async function useHolder(home: string) {
     assert.deepEqual(result.png, png(1024, 1024));
     const { HTTPParser } = require('node:_http_common');
     const original = Module.prototype.require;
+    const originalConnect = Socket.prototype.connect;
     for (const fault of ['module', 'kOnBody', 'execute', 'RESPONSE', 'kLenientNone']) {
       let loads = 0;
       let constructions = 0;
+      let connects = 0;
+      Socket.prototype.connect = function (this: Socket, ...args: unknown[]) {
+        connects++;
+        return (originalConnect as (...rest: unknown[]) => Socket).apply(this, args);
+      } as typeof originalConnect;
       Module.prototype.require = function (id) {
         if (id !== 'node:_http_common') return original.call(this, id);
         loads++;
@@ -88,8 +128,10 @@ export async function useHolder(home: string) {
         assert.equal(constructions, 0, fault);
         assert.deepEqual(refusal, { ok: false, code: 'holder_parser_unavailable' }, fault);
         assert.ok(loads > 0, fault);
+        assert.equal(connects, 0, fault + ': a failed parser setup must not connect to the holder');
       } finally {
         Module.prototype.require = original;
+        Socket.prototype.connect = originalConnect;
       }
     }
     assert.equal(httpClientRequests, 0, 'the image must use the direct socket transport');
@@ -121,6 +163,38 @@ export function registerHolderClientTests(test: Register) {
     }
     assert.equal(holder.claimCount, 1);
     assert.equal(holder.remoteAddresses.length, 1, 'only the request with a working parser may reach the holder');
+    assert.equal(holder.imageConnections, 1, 'a failed parser setup must not connect to the holder');
+  });
+
+  test('a parser that fails to initialize is closed and nothing connects', async t => {
+    const { holder, lease } = await setup(t);
+    const grant = await lease();
+    t.after(() => dropLease(grant));
+    let closes = 0;
+    const FailingParser = parserWith(close => ({
+      initialize() { throw Error('initialize failed'); },
+      close() { closes++; close(); },
+    }));
+    const refusal = await withParser(FailingParser, () => send(grant));
+    assert.deepEqual(refusal, { ok: false, code: 'holder_parser_unavailable' });
+    assert.equal(closes, 1, 'the parser built before initialize failed must be closed');
+    assert.equal(holder.imageConnections, 0);
+    assert.equal(holder.claimCount, 0);
+  });
+
+  test('a failure after the socket opens closes the parser and the socket', async () => {
+    let closes = 0;
+    const CountingParser = parserWith(close => ({ close() { closes++; close(); } }));
+    let opened: Socket | undefined;
+    const failure = Error('observe failed');
+    withParser(CountingParser, () => assert.throws(() => sendLoopback(1, { Host: '127.0.0.1:1' }, Buffer.alloc(0),
+      () => assert.fail('no reply expected'), (socket: Socket) => { opened = socket; throw failure; },
+      () => assert.fail('no invalid callback expected')), error => error === failure));
+    assert.ok(opened, 'the socket was opened before the failure');
+    assert.equal(opened.destroyed, true, 'the socket must be destroyed');
+    assert.equal(closes, 1, 'the parser must be closed');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(closes, 1, 'the parser is closed once');
   });
 
   test('an interrupted header block after a 200 status line is charged_image_rejected', async t => {
