@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.21
+
+Browser calls from an agent on a busy Windows PC are signed again. To sign a browser turn the agent finds the claude it runs under, and on Windows it did that with one PowerShell call that listed every process. On a busy PC that listing took about 13 seconds, past the 5 second limit on every try, so every browser call was refused as "sender could not be verified". The agent now reads one process at a time, by its id, from itself up to the first claude, usually three reads, under its own 10 second limit. A reused process id is still refused by its start time, and a probe that fails or runs out of time still leaves the turn unsigned. The first failure and the later find are each logged once.
+
 ## 0.91.20
 
 The Helper can send usage for linked saved accounts from the CLI's status line, limit events and switcher readings. [Configure subscription links](docs/subscription-usage.md).

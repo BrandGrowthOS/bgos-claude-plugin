@@ -17019,11 +17019,19 @@ const AGENT_STATE_TICK_MS = 1_000
 // be read (HOAI board row 7046de2a: on a busy PC it ran past the 5 s exec cap)
 // is no miss: the signed browser context needs this pid, and every browser
 // call was refused until the 10 minute retry. It is retried after 30 s,
-// doubling while it keeps failing, up to the same 10 minutes.
+// doubling while it keeps failing, up to the same 10 minutes. The Windows walk
+// reads one process per hop by its key and stops at the first claude, under
+// its own cap (lib/agent-state.ts win32AncestryCommand): the full process
+// listing it replaced took about 13 s on a busy PC and never answered. The
+// first failure, and a later find, are logged once each.
 const CLAUDE_ANCESTOR_RETRY_MS = 10 * 60_000
 const CLAUDE_ANCESTOR_UNREADABLE_RETRY_MS = 30_000
-const agentClaudePid = memoizeAncestorReading(CLAUDE_ANCESTOR_RETRY_MS, CLAUDE_ANCESTOR_UNREADABLE_RETRY_MS, Date.now, () =>
-  readClaudeAncestor({ platform: process.platform, ownPid: process.pid, execSync: defaultExecSync }),
+const agentClaudePid = memoizeAncestorReading(
+  CLAUDE_ANCESTOR_RETRY_MS,
+  CLAUDE_ANCESTOR_UNREADABLE_RETRY_MS,
+  Date.now,
+  () => readClaudeAncestor({ platform: process.platform, ownPid: process.pid, execSync: defaultExecSync }),
+  (line) => process.stderr.write(`[bgos] ${line}\n`),
 )
 // installed_plugins.json is a file read; the 1 s tick must not repeat it.
 const agentStatePendingRestart = memoizeFor(AGENT_STATE_MAX_INTERVAL_MS, Date.now, () =>

@@ -58,15 +58,20 @@ const noClaude = () => ({ code: 0, stdout: JSON.stringify([DAEMON, LAUNCH, { ...
 
 /**
  * A faked powershell.exe with this PC's cost shape, measured 10 times each:
- * starting powershell.exe ~270 ms, each Get-CimInstance Win32_Process ~0.5 to
- * 0.8 s whatever its -Filter (the provider walks every process per query), so
- * a query inside the per-link loop is paid once per link. Over the cap it
- * answers as defaultExecSync does on a timeout. The rows are the fake's own;
- * the script decides only how much the call costs.
+ * starting powershell.exe ~270 ms, each Get-CimInstance Win32_Process table
+ * query ~0.5 to 0.8 s whatever its -Filter (the provider builds every process
+ * per query), so a table query inside the per-link loop is paid once per link.
+ * A keyed read of ONE process (Get-CimInstance -InputObject on a client only
+ * instance carrying the Handle key) is a GetInstance of that process and is
+ * priced in milliseconds, paid once per hop walked; the walk stops at the
+ * first claude (test/agent-state.win-hop-walk.test.ts prices the 13 s PC).
+ * Over the cap it answers as defaultExecSync does on a timeout. The rows are
+ * the fake's own; the script decides only how much the call costs.
  */
-function busyPowerShell(rows: WinRow[], opts: { startupMs?: number; perQueryMs?: number; capMs?: number } = {}) {
+function busyPowerShell(rows: WinRow[], opts: { startupMs?: number; perQueryMs?: number; perKeyedReadMs?: number; capMs?: number } = {}) {
   const startupMs = opts.startupMs ?? 270
   const perQueryMs = opts.perQueryMs ?? 600
+  const perKeyedReadMs = opts.perKeyedReadMs ?? 15
   const capMs = opts.capMs ?? EXEC_CAP_MS
   const spent: number[] = []
   const exec = (file: string, args: string[]) => {
@@ -75,14 +80,17 @@ function busyPowerShell(rows: WinRow[], opts: { startupMs?: number; perQueryMs?:
     // A query written after the loop opens is paid once per link.
     const loopAt = script.indexOf('for (')
     const parts = script.split('Get-CimInstance')
-    let queries = 0
+    const claudeAt = rows.findIndex((r, i) => i > 0 && /^claude(\.exe)?$/i.test(r.Name))
+    const hops = claudeAt > 0 ? claudeAt + 1 : rows.length
+    let ms = startupMs
     let at = 0
-    for (const part of parts.slice(0, -1)) {
-      at += part.length
-      queries += loopAt >= 0 && at > loopAt ? rows.length : 1
+    for (let i = 0; i < parts.length - 1; i++) {
+      at += parts[i]!.length
+      const keyed = parts[i + 1]!.startsWith(' -InputObject $k')
+      const perLink = loopAt >= 0 && at > loopAt
+      ms += keyed ? perKeyedReadMs * (perLink ? hops : 1) : perQueryMs * (perLink ? rows.length : 1)
       at += 'Get-CimInstance'.length
     }
-    const ms = startupMs + perQueryMs * queries
     spent.push(ms)
     if (ms > capMs) return TIMED_OUT
     return { code: 0, stdout: JSON.stringify(rows) }
@@ -97,21 +105,22 @@ test('a slow probe: on a nine link chain of a busy PC the walk still answers ins
   assert.ok(spent[0]! <= EXEC_CAP_MS, `the call costs ${spent[0]} ms, inside the cap`)
 })
 
-test('the ancestry script makes ONE Win32_Process query, before the walk, and still follows ParentProcessId from this process', () => {
+test('the ancestry script makes no Win32_Process table query, filtered or not: one keyed read per hop, following ParentProcessId from this process', () => {
   const cmd = agentState.win32AncestryCommand(DAEMON.ProcessId)!
   const script = cmd.args[3]!
   assert.deepEqual(cmd.args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command'])
-  assert.equal(script.split('Get-CimInstance').length - 1, 1, 'one CIM query')
-  assert.match(script, /Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate,CommandLine -ErrorAction Stop/, 'a CIM error ends the call non-zero')
-  assert.ok(script.indexOf('Get-CimInstance') < script.indexOf('for ('), 'the query is not paid per link')
+  assert.equal(script.split('Get-CimInstance').length - 1, 1, 'one CIM read in the script')
+  assert.ok(!/Get-CimInstance\s+(-ClassName\s+)?Win32_Process/.test(script), 'no table query')
+  assert.ok(!script.includes('-Filter'), 'no filtered query: a filter on ProcessId costs a whole table')
+  assert.match(script, /Get-CimInstance -InputObject \$k -ErrorAction Stop/, 'a CIM error other than a gone pid ends the call non-zero')
   assert.match(script, /^\$p = 29760;/)
-  assert.match(script, /\$p = \$x\.ParentProcessId/)
+  assert.match(script, /\$p = \[int64\]\$x\.ParentProcessId/)
   assert.match(script, /\$i -lt 64/, 'still bounded at 64 links')
   assert.ok(!script.includes('"'), 'no double quote (Node escapes one on the Windows command line)')
-  // Win32_Process ids are UInt32 and a PowerShell literal is Int32; a
-  // hashtable keyed by one never finds the other, so both sides are cast.
-  assert.match(script, /\$all\[\[int64\]\$_\.ProcessId\] = \$_/)
-  assert.match(script, /\$x = \$all\[\[int64\]\$p\]/)
+  // Win32_Process ids are UInt32 and a PowerShell literal is Int32, so every
+  // id that is compared or printed is cast.
+  assert.match(script, /ProcessId = \[int64\]\$x\.ProcessId; ParentProcessId = \[int64\]\$x\.ParentProcessId/)
+  assert.match(script, /\[int64\]\$x\.ParentProcessId -eq \[int64\]\$p/)
 })
 
 test('a probe that could not be read is unreadable, never "no claude"', () => {
@@ -245,8 +254,6 @@ test('server.ts wires the probe with a short retry for a failed read and the 10 
   const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
   assert.match(server, /const CLAUDE_ANCESTOR_RETRY_MS = 10 \* 60_000\n/)
   assert.match(server, /const CLAUDE_ANCESTOR_UNREADABLE_RETRY_MS = 30_000\n/)
-  assert.match(
-    server,
-    /const agentClaudePid = memoizeAncestorReading\(CLAUDE_ANCESTOR_RETRY_MS, CLAUDE_ANCESTOR_UNREADABLE_RETRY_MS, Date\.now, \(\) =>\s*readClaudeAncestor\(\{ platform: process\.platform, ownPid: process\.pid, execSync: defaultExecSync \}\),?\s*\)/,
-  )
+  const wiring = /const agentClaudePid = memoizeAncestorReading\(\s*CLAUDE_ANCESTOR_RETRY_MS,\s*CLAUDE_ANCESTOR_UNREADABLE_RETRY_MS,\s*Date\.now,\s*\(\) =>\s*readClaudeAncestor\(\{ platform: process\.platform, ownPid: process\.pid, execSync: defaultExecSync \}\),/
+  assert.ok(wiring.test(server), 'agentClaudePid: a short retry for a failed read, the 10 minute hold for an absence')
 })

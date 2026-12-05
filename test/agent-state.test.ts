@@ -726,11 +726,12 @@ test('win32: the ancestry is one PowerShell call that follows ParentProcessId up
   assert.deepEqual(cmd.args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command'])
   const script = cmd.args[3]!
   assert.match(script, /^\$p = 4912;/, 'starts at this process')
-  // One query for the whole table, walked in PowerShell: a filtered query
-  // costs as much as a full one, and one per link ran past the 5 s exec cap
-  // on a busy PC (test/agent-state.ancestor-probe.test.ts).
-  assert.match(script, /Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate,CommandLine/)
-  assert.match(script, /\$p = \$x\.ParentProcessId/)
+  // One keyed read of ONE process per hop, never a table query: a full
+  // listing took about 13 s on a busy PC, and a filter on ProcessId costs a
+  // whole table (test/agent-state.win-hop-walk.test.ts).
+  assert.match(script, /Get-CimInstance -InputObject \$k -ErrorAction Stop/)
+  assert.ok(!/Get-CimInstance\s+(-ClassName\s+)?Win32_Process/.test(script))
+  assert.match(script, /\$p = \[int64\]\$x\.ParentProcessId/)
   // No double quote anywhere: Node escapes one as \" on the Windows command
   // line, which is the kind of quoting a PowerShell -Command must not depend on.
   assert.ok(!script.includes('"'))
@@ -798,10 +799,8 @@ test('findClaudeAncestor walks with PowerShell on win32 and with ps elsewhere', 
 test('server.ts finds the claude ancestor through the platform aware walk', () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), '..')
   const server = readFileSync(join(root, 'server.ts'), 'utf8').replace(/\r\n/g, '\n')
-  assert.match(
-    server,
-    /const agentClaudePid = memoizeAncestorReading\(CLAUDE_ANCESTOR_RETRY_MS, CLAUDE_ANCESTOR_UNREADABLE_RETRY_MS, Date\.now, \(\) =>\s*readClaudeAncestor\(\{ platform: process\.platform, ownPid: process\.pid, execSync: defaultExecSync \}\),?\s*\)/,
-  )
+  const wiring = /const agentClaudePid = memoizeAncestorReading\(\s*CLAUDE_ANCESTOR_RETRY_MS,\s*CLAUDE_ANCESTOR_UNREADABLE_RETRY_MS,\s*Date\.now,\s*\(\) =>\s*readClaudeAncestor\(\{ platform: process\.platform, ownPid: process\.pid, execSync: defaultExecSync \}\),/
+  assert.ok(wiring.test(server), 'agentClaudePid walks through readClaudeAncestor')
 })
 
 // -- helperwedge finding 3: the stop then send freeze ---------------------------------------------

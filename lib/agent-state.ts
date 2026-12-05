@@ -231,43 +231,69 @@ export function nearestClaudeAncestor(
 // process tree, and every staged update waited in process_tree_unreadable.
 
 /**
- * One PowerShell call that follows ParentProcessId up from `ownPid` through ONE
- * Get-CimInstance of the process table, walked in PowerShell, so only the chain
- * is printed. HOAI board row 7046de2a: it was one filtered Get-CimInstance per
- * link, and a filtered query costs as much as a full one (the provider walks
- * every process each time: each link added about 0.5 s on a busy PC), so on
- * AlienAres the nine links from the daemon to wininit took 4.0 to 6.3 s against
- * defaultExecSync's 5 s cap; this script took 1.1 to 1.4 s for the same chain.
- * Ids are cast to int64 on both sides: Win32_Process ids are UInt32, a
- * PowerShell literal is Int32, and a hashtable keyed by one never finds the
- * other. A CIM error stops the script (-ErrorAction Stop), so it exits non-zero
- * instead of walking an empty table. Bounded at 64 links and stopped at a
- * process that is its own parent. No double quote anywhere in the script:
- * Node escapes one as \" on the Windows command line, and a -Command must not
- * depend on how that is read back. CreationDate is converted to epoch ms
- * inside PowerShell, as lib/process-tree.mjs does, so the JSON never carries
- * a locale formatted date. Null for a pid that is not a positive integer (it
- * is the one value interpolated).
+ * The exec cap for the Windows ancestor walk. The walk is powershell.exe's own
+ * start (about 0.3 s, a few seconds on a loaded PC) plus one keyed read of ONE
+ * process per hop up to the first claude, usually three hops (the daemon, its
+ * launcher, the claude). 10 s leaves that several times over and still bounds
+ * how long a stuck probe can hold the daemon's synchronous tick.
+ */
+export const WIN32_ANCESTRY_EXEC_TIMEOUT_MS = 10_000
+
+/**
+ * One PowerShell call that follows ParentProcessId up from `ownPid`, reading
+ * ONE process per hop by its key, and stops at the first claude, so only the
+ * short chain is read and printed.
+ *
+ * Why per hop by key. The walk used to read the whole Win32_Process table in
+ * one Get-CimInstance (CommandLine included) and walk it in memory. On a busy
+ * PC that listing alone took about 13 s, past the exec cap on every try, so
+ * the claude pid stayed null and the browser shim refused every call as
+ * unsigned. Before that it was one `-Filter 'ProcessId=N'` query per link, and
+ * a filter on ProcessId costs as much as the full listing (about 0.5 s per
+ * link on a busy PC), because ProcessId is not the
+ * class key and the provider builds every process to test it. Handle IS the
+ * key: a client only instance carrying Handle, handed to Get-CimInstance
+ * -InputObject, is a GetInstance of that one process, and its cost does not
+ * grow with the rest of the process table.
+ *
+ * The walk stops at the first process, self excluded, whose name is claude or
+ * claude.exe, or a node whose command line runs Claude Code's cli.js (the
+ * isWin32ClaudeProcess rule; readClaudeAncestorWin32 re-checks every link and
+ * every start time, so this stop only saves hops). It also stops at a parent
+ * created after its child (a reused pid, refused by the reader), at a process
+ * that is its own parent, at a pid that is gone, and after 64 links. A gone pid
+ * is ObjectNotFound and ends the chain; any other CIM error is rethrown, so the
+ * call exits non-zero and reads as no reading, never as "no claude".
+ *
+ * Only ProcessId, ParentProcessId, Name and CreationDate leave PowerShell, plus
+ * CommandLine for a node (the one image whose command line decides whether it
+ * is a claude). Ids are cast to int64. CreationDate is converted to epoch ms
+ * inside PowerShell, as lib/process-tree.mjs does, so the JSON never carries a
+ * locale formatted date. No double quote anywhere in the script: Node escapes
+ * one as \" on the Windows command line, and a -Command must not depend on how
+ * that is read back (the cli.js lookahead spells its quotes \x22 and \x27).
+ * Null for a pid that is not a positive integer (it is the one value
+ * interpolated).
  */
 export function win32AncestryCommand(ownPid: number): { file: string; args: string[] } | null {
   if (!Number.isInteger(ownPid) || ownPid <= 0) return null
+  const cliRe = String.raw`'[\\/]@anthropic-ai[\\/]claude-code[\\/]cli\.m?js(?=[\x22\x27\s]|$)'`
   const script = [
     `$p = ${ownPid};`,
-    '$all = @{};',
-    'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate,CommandLine -ErrorAction Stop | ForEach-Object { $all[[int64]$_.ProcessId] = $_ };',
     '$out = @();',
+    '$prev = $null;',
     'for ($i = 0; $i -lt 64 -and $p -gt 0; $i++) {',
-    '$x = $all[[int64]$p];',
-    'if (-not $x) { break };',
-    '$out += [pscustomobject]@{',
-    'ProcessId = $x.ProcessId;',
-    'ParentProcessId = $x.ParentProcessId;',
-    'Name = $x.Name;',
-    'CreationDate = $(if ($x.CreationDate) { ([DateTimeOffset]$x.CreationDate).ToUnixTimeMilliseconds() } else { $null });',
-    'CommandLine = $x.CommandLine',
-    '};',
-    'if ($x.ParentProcessId -eq $p) { break };',
-    '$p = $x.ParentProcessId',
+    '$k = New-CimInstance -ClassName Win32_Process -Namespace root/cimv2 -Property @{ Handle = [string]$p } -Key Handle -ClientOnly;',
+    "try { $x = Get-CimInstance -InputObject $k -ErrorAction Stop } catch { if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { break }; throw };",
+    '$n = [string]$x.Name;',
+    '$c = $(if ($x.CreationDate) { ([DateTimeOffset]$x.CreationDate).ToUnixTimeMilliseconds() } else { $null });',
+    String.raw`$l = $(if ($n -match '^node(\.exe)?$') { [string]$x.CommandLine } else { $null });`,
+    '$out += [pscustomobject]@{ ProcessId = [int64]$x.ProcessId; ParentProcessId = [int64]$x.ParentProcessId; Name = $n; CreationDate = $c; CommandLine = $l };',
+    String.raw`if ($i -gt 0 -and ($n -match '^claude(\.exe)?$' -or $l -match ${cliRe})) { break };`,
+    'if ($null -ne $prev -and $null -ne $c -and $c -gt $prev) { break };',
+    'if ([int64]$x.ParentProcessId -eq [int64]$p) { break };',
+    '$prev = $c;',
+    '$p = [int64]$x.ParentProcessId',
     '};',
     'ConvertTo-Json -Compress -InputObject $out',
   ].join(' ')
@@ -334,21 +360,27 @@ export function isWin32ClaudeProcess(proc: { name: string | null | undefined; co
  */
 export type ClaudeAncestorReading = { readable: true; pid: number | null } | { readable: false }
 
+/** A synchronous exec (lib/service-supervision.mjs defaultExecSync) that may
+ *  be handed its own cap; an exec that ignores the cap is still accepted. */
+export type AncestryExec = (file: string, args: string[], opts?: { timeoutMs?: number }) => SyncExecResult
+
 /**
  * The claude this daemon serves on Windows: the NEAREST ancestor that
  * isWin32ClaudeProcess accepts, self excluded. Windows reuses pids, so a
  * "parent" created after its child is a stranger that inherited a dead
  * parent's pid, and the walk stops there rather than adopt it: a chain that
- * was read, with no claude in it. Never throws.
+ * was read, with no claude in it. The one PowerShell call is capped at
+ * WIN32_ANCESTRY_EXEC_TIMEOUT_MS; a call killed at the cap is no reading
+ * (fail closed: no pid, so no signed browser turn). Never throws.
  */
 export function readClaudeAncestorWin32(
   ownPid: number,
-  execSync: (file: string, args: string[]) => SyncExecResult,
+  execSync: AncestryExec,
 ): ClaudeAncestorReading {
   try {
     const cmd = win32AncestryCommand(ownPid)
     if (!cmd) return { readable: true, pid: null }
-    const result = execSync(cmd.file, cmd.args)
+    const result = execSync(cmd.file, cmd.args, { timeoutMs: WIN32_ANCESTRY_EXEC_TIMEOUT_MS })
     if (result.code !== 0) return { readable: false }
     const links = parseWin32Ancestry(result.stdout)
     if (!links) return { readable: false }
@@ -375,7 +407,7 @@ export function readClaudeAncestorWin32(
 /** readClaudeAncestorWin32's pid, null for no claude and for no reading. */
 export function nearestClaudeAncestorWin32(
   ownPid: number,
-  execSync: (file: string, args: string[]) => SyncExecResult,
+  execSync: AncestryExec,
 ): number | null {
   const reading = readClaudeAncestorWin32(ownPid, execSync)
   return reading.readable ? reading.pid : null
@@ -389,7 +421,7 @@ export function nearestClaudeAncestorWin32(
 export function readClaudeAncestor(input: {
   platform: string
   ownPid: number
-  execSync: (file: string, args: string[]) => SyncExecResult
+  execSync: AncestryExec
 }): ClaudeAncestorReading {
   if (input.platform === 'win32') return readClaudeAncestorWin32(input.ownPid, input.execSync)
   const pid = nearestClaudeAncestor(readProcessAncestry(input.ownPid, input.execSync), (p) =>
@@ -402,7 +434,7 @@ export function readClaudeAncestor(input: {
 export function findClaudeAncestor(input: {
   platform: string
   ownPid: number
-  execSync: (file: string, args: string[]) => SyncExecResult
+  execSync: AncestryExec
 }): number | null {
   const reading = readClaudeAncestor(input)
   return reading.readable ? reading.pid : null
@@ -660,17 +692,31 @@ export function memoizeUntilFound<T>(
  * it keeps failing and never held longer than `retryMs`, so one slow probe no
  * longer reads as "no claude" for 10 minutes, and a PC where the probe never
  * answers does not pay for it every half minute.
+ *
+ * `log` hears about it ONCE: the first read that could not be taken (the
+ * reason every browser call is unsigned until a retry answers), and then the
+ * pid when a later try finds it. A PC where the probe keeps failing does not
+ * fill the log with one line per retry. A log that throws changes nothing.
  */
 export function memoizeAncestorReading(
   retryMs: number,
   unreadableRetryMs: number,
   now: () => number,
   read: () => ClaudeAncestorReading,
+  log: (line: string) => void = () => {},
 ): () => number | null {
   let found: number | null = null
   let triedAt = Number.NEGATIVE_INFINITY
   let holdMs = 0
   let unreadable = 0
+  let failures = 0
+  const say = (line: string) => {
+    try {
+      log(line)
+    } catch {
+      // the log is a courtesy; the reading stands without it
+    }
+  }
   return () => {
     if (found !== null) return found
     const t = now()
@@ -686,9 +732,14 @@ export function memoizeAncestorReading(
       unreadable = 0
       found = reading.pid
       holdMs = retryMs
+      if (found !== null && failures > 0) say(`claude ancestor ${found} found after ${failures} unreadable tries; browser turns can be signed`)
     } else {
       unreadable += 1
+      failures += 1
       holdMs = Math.min(unreadableRetryMs * 2 ** Math.min(unreadable - 1, 30), retryMs)
+      if (failures === 1) {
+        say(`claude ancestor could not be read (the process probe failed or ran past its cap); browser turns stay unsigned, retrying in ${Math.round(holdMs / 1000)} s with backoff`)
+      }
     }
     return found
   }
