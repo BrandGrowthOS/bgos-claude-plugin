@@ -27,7 +27,7 @@ import assert from 'node:assert/strict'
 import * as agentState from '../lib/agent-state.ts'
 import { publishPrivateContext } from '../lib/private-turn.mjs'
 
-const T0 = Date.parse('2026-10-15T19:00:00.000Z')
+const T0 = 1_700_000_000_000
 const ABSENT_HOLD_MS = 10 * 60_000
 const UNREADABLE_RETRY_MS = 30_000
 
@@ -61,12 +61,13 @@ const noClaude = () => ({ code: 0, stdout: JSON.stringify([DAEMON, LAUNCH, { ...
  * starting powershell.exe ~270 ms, each Get-CimInstance Win32_Process table
  * query ~0.5 to 0.8 s whatever its -Filter (the provider builds every process
  * per query), so a table query inside the per-link loop is paid once per link.
- * A keyed read of ONE process (Get-CimInstance -InputObject on a client only
- * instance carrying the Handle key) is a GetInstance of that process and is
- * priced in milliseconds, paid once per hop walked; the walk stops at the
- * first claude (test/agent-state.win-hop-walk.test.ts prices the 13 s PC).
- * Over the cap it answers as defaultExecSync does on a timeout. The rows are
- * the fake's own; the script decides only how much the call costs.
+ * A keyed read of ONE process (Get-CimInstance -InputObject) is priced in
+ * milliseconds here, paid once per hop walked; on a busier PC it measured
+ * 9.6 s per hop, which is why the walk now uses no WMI at all: a script with
+ * no CIM read pays only the start here (test/agent-state.win-hop-walk.test.ts
+ * prices the busy PC, snapshot and all). Over the cap it answers as
+ * defaultExecSync does on a timeout. The rows are the fake's own; the script
+ * decides only how much the call costs.
  */
 function busyPowerShell(rows: WinRow[], opts: { startupMs?: number; perQueryMs?: number; perKeyedReadMs?: number; capMs?: number } = {}) {
   const startupMs = opts.startupMs ?? 270
@@ -105,22 +106,25 @@ test('a slow probe: on a nine link chain of a busy PC the walk still answers ins
   assert.ok(spent[0]! <= EXEC_CAP_MS, `the call costs ${spent[0]} ms, inside the cap`)
 })
 
-test('the ancestry script makes no Win32_Process table query, filtered or not: one keyed read per hop, following ParentProcessId from this process', () => {
+test('the ancestry script makes no WMI query at all: one Toolhelp snapshot, walked from this process by its parent pids', () => {
   const cmd = agentState.win32AncestryCommand(DAEMON.ProcessId)!
   const script = cmd.args[3]!
   assert.deepEqual(cmd.args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command'])
-  assert.equal(script.split('Get-CimInstance').length - 1, 1, 'one CIM read in the script')
-  assert.ok(!/Get-CimInstance\s+(-ClassName\s+)?Win32_Process/.test(script), 'no table query')
-  assert.ok(!script.includes('-Filter'), 'no filtered query: a filter on ProcessId costs a whole table')
-  assert.match(script, /Get-CimInstance -InputObject \$k -ErrorAction Stop/, 'a CIM error other than a gone pid ends the call non-zero')
+  assert.equal(script.split('Get-CimInstance').length - 1, 0, 'no CIM read: every one pays for a listing of the table')
+  assert.ok(!script.includes('-Filter'), 'no filtered query')
+  assert.equal(script.split('[HoaiAncestry]::Snap()').length - 1, 1, 'one snapshot')
+  assert.ok(script.indexOf('[HoaiAncestry]::Snap()') < script.indexOf('for ('), 'taken before the walk, not per link')
+  assert.match(script, /\} catch \{ \[Console\]::Error\.WriteLine\(\[string\]\$_\); exit 1 \}$/, 'any failure ends the call non-zero')
   assert.match(script, /^\$p = 29760;/)
-  assert.match(script, /\$p = \[int64\]\$x\.ParentProcessId/)
+  assert.match(script, /\$pp = \[int64\]\$e\[0\];/)
+  assert.match(script, /\$p = \$pp \};/, 'follows the parent pid')
   assert.match(script, /\$i -lt 64/, 'still bounded at 64 links')
   assert.ok(!script.includes('"'), 'no double quote (Node escapes one on the Windows command line)')
-  // Win32_Process ids are UInt32 and a PowerShell literal is Int32, so every
-  // id that is compared or printed is cast.
-  assert.match(script, /ProcessId = \[int64\]\$x\.ProcessId; ParentProcessId = \[int64\]\$x\.ParentProcessId/)
-  assert.match(script, /\[int64\]\$x\.ParentProcessId -eq \[int64\]\$p/)
+  // A PowerShell literal is Int32 and the snapshot is keyed by Int64, so every
+  // id that is looked up, compared or printed is cast.
+  assert.match(script, /\$m\.ContainsKey\(\[int64\]\$p\)/)
+  assert.match(script, /ProcessId = \[int64\]\$p; ParentProcessId = \$pp/)
+  assert.match(script, /if \(\$pp -eq \[int64\]\$p\) \{ break \}/)
 })
 
 test('a probe that could not be read is unreadable, never "no claude"', () => {

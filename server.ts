@@ -17020,10 +17020,11 @@ const AGENT_STATE_TICK_MS = 1_000
 // is no miss: the signed browser context needs this pid, and every browser
 // call was refused until the 10 minute retry. It is retried after 30 s,
 // doubling while it keeps failing, up to the same 10 minutes. The Windows walk
-// reads one process per hop by its key and stops at the first claude, under
-// its own cap (lib/agent-state.ts win32AncestryCommand): the full process
-// listing it replaced took about 13 s on a busy PC and never answered. The
-// first failure, and a later find, are logged once each.
+// takes one Toolhelp snapshot, walks it in memory to the first claude and opens
+// only that short chain, under its own cap (lib/agent-state.ts
+// win32AncestryCommand): every WMI route it replaced, even a keyed read per
+// hop, took about 10 s or more on a busy PC and never answered. The first
+// failure, and a later find, are logged once each.
 const CLAUDE_ANCESTOR_RETRY_MS = 10 * 60_000
 const CLAUDE_ANCESTOR_UNREADABLE_RETRY_MS = 30_000
 const agentClaudePid = memoizeAncestorReading(
