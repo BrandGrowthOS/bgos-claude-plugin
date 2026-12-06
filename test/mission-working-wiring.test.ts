@@ -156,11 +156,14 @@ for (const scenario of [
   })
 }
 
+// The live work-note rail (lib/work-note-rail.ts) is not what these tests are about: a silent one.
+const silentWorkNoteRail = () => ({ begin: () => {}, tool: () => {}, end: async () => {} })
+
 function stopIntake(tracker: ReturnType<typeof createMissionWorkingTracker>) {
   return runFunction('stopHookIntake', { args: [], hookIntake: { stop: () => {} },
     missionWorking: tracker, missionWorkingTimer: null, clearInterval: () => {},
     clearFloorAttachedMarker: () => {}, hookCardTimer: null, hookCardPending: { clear: () => {} }, hookTurnCardKey: null,
-    hookCardIds: new Map(), stopHookStepsHeartbeat: () => {},
+    hookCardIds: new Map(), stopHookStepsHeartbeat: () => {}, workNoteRail: silentWorkNoteRail(),
   })
 }
 
@@ -233,6 +236,7 @@ test('the actual admitted hook handler refreshes selected goals and clears them 
       hookLineAt: null, hookLineStartedAt: null, runHookEffects: () => {}, agentStatePublisher: { tick: () => {} }, publishBrowserPrivateTurn: () => {},
       // A tool hook line also goes to the teach window (lib/skill-origins.ts noteSkillToolUse).
       noteSkillToolUse: () => false, SKILLS_AGENT_DIR: null, SKILL_ORIGINS_FILE: '', teachWindows: {}, turnChat: { current: () => null }, ASSISTANT_ID: 'assistant', log: () => {},
+      workNoteRail: silentWorkNoteRail(), askedDelivery: () => null,
     })
   }
   handle('PreToolUse')
@@ -279,7 +283,7 @@ test('the daemon starts an unrefed idle sweep and stops it on stand-down', async
   await runFunction('stopHookIntake', { args: [], hookIntake: { stop: () => {} },
     missionWorking: tracker, missionWorkingTimer: timer, clearInterval: (handle: unknown) => { assert.equal(handle, timer); cleared = true },
     clearFloorAttachedMarker: () => {}, hookCardTimer: null, hookCardPending: { clear: () => {} }, hookTurnCardKey: null,
-    hookCardIds: new Map(), stopHookStepsHeartbeat: () => {},
+    hookCardIds: new Map(), stopHookStepsHeartbeat: () => {}, workNoteRail: silentWorkNoteRail(),
   })
   assert.equal(cleared, true)
   assert.deepEqual(writes, [true, false, true, false])
