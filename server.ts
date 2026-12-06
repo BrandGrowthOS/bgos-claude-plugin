@@ -1330,6 +1330,10 @@ import {
 import { messagesCallerHeaders } from './lib/messages-caller-header.js'
 import { createChatOwnership } from './lib/chat-ownership.js'
 import { createTurnChatTracker } from './lib/turn-chat.js'
+// The live work line (statuscheck, KC 5 Dec 2026): one sentence naming the
+// real step an asked turn is on, drawn in place of "{name} is working".
+import { WorkNoteNarrator } from './lib/work-notes.js'
+import { askedDelivery, createWorkNoteRail } from './lib/work-note-rail.js'
 
 // One stable, documented log path under the plugin state root so remote
 // agents (where stderr isn't easily reachable from inside the agent loop)
@@ -11560,6 +11564,31 @@ const HOOK_CARD_COALESCE_MS = 600
  */
 const HOOK_STEPS_HEARTBEAT_MS = 60_000
 
+/**
+ * THE LIVE WORK LINE (statuscheck, KC 5 Dec 2026). The chat's working line
+ * takes its words from a work note first, and Hermes and Gobot post them for
+ * their agent; this daemon posted none, so a Claude Code agent's asked work
+ * read as "I'm still on it". One narrator (lib/work-notes.ts, Gobot's rules)
+ * and one rail (lib/work-note-rail.ts) that opens the line only for a turn
+ * whose prompt carries a person's message: background work stays silent.
+ *
+ * The USER scoped route, as the Steps PUT: this daemon authenticates with a
+ * pairing token on a modern install and an X-API-Key on an old one, and the
+ * user family takes both (the backend's work note controller names this
+ * plugin as its caller). The level comes back on every answer; nothing here
+ * reads the agent row. Best effort: a failure is one log line.
+ */
+const workNoteNarrator = new WorkNoteNarrator(
+  async ({ chatId, text, turnId }) =>
+    (await bgosPost(`assistants/${ASSISTANT_ID}/chats/${chatId}/work-note`, { text, turnId })) as {
+      posted: boolean
+      reason?: string
+      level?: string
+    },
+  { warn: (message) => log(`work note: ${message}`) },
+)
+const workNoteRail = createWorkNoteRail({ assistantId: Number(ASSISTANT_ID), narrator: workNoteNarrator })
+
 const teachWindows = createTeachWindows()
 logOriginsTo(log)
 /** The chat a hook event belongs to: the last thing delivered to this session,
@@ -12491,7 +12520,13 @@ function onHookPayload(payload: Record<string, unknown>, line?: SpoolLine): void
     if (began !== 'repeat' && began !== 'replayed' && (began !== 'no-token' || matched !== null)) log(privateBeginLine(began, hookSessionId))
     turnChat.beginTurn({ chatId: matched?.chatId ?? null, now: Date.now() })
     noteMissionTurnStart(turnChat.current(Date.now())?.chatId ?? null)
+    // The live work line: ends the turn before this one, and opens only for a
+    // prompt that carries a person's message (lib/work-note-rail.ts).
+    workNoteRail.begin(askedDelivery(payload.prompt, matched, turnChat.current(Date.now())))
   }
+  if (event.name === 'PreToolUse') workNoteRail.tool(payload.tool_name, payload.tool_input)
+  // The answer is written by the Stop: the line is cleared after it.
+  if (event.name === 'Stop' || event.name === 'SessionEnd') void workNoteRail.end()
   const { next, effects } = applyHookEventToTurn(hookTurn, event, receivedAt)
   hookTurn = next
   hookLineAt = lineAt
@@ -12583,6 +12618,8 @@ function stopHookIntake(): Promise<void> {
   hookTurnCardKey = null
   hookCardIds.clear()
   stopHookStepsHeartbeat()
+  // A line this daemon opened is cleared, not left to the daemon that takes over.
+  void workNoteRail.end()
   return missionWorking.stop().catch(() => {})
 }
 
