@@ -60,7 +60,8 @@ const SENTENCES: Record<string, string> = {
   browser_profile_managed: "Your browser's managed profile refused this call on the route it came by, and it may still have run; check the page with browser_snapshot before you repeat it, and ask your owner to open your browser in HOAI if this keeps happening.",
   browser_profile_unavailable: 'Your browser could not be reached through HOAI just now, so nothing ran; try again in a moment, and if it repeats ask your owner to open your browser in HOAI.',
   browser_profile_unconfirmed: 'Your browser did not confirm this action, so it may have run; check the page with browser_snapshot before you repeat it.',
-  browser_profile_storage_full: "Your browser's storage in HOAI is full, so nothing new was saved or opened; ask your owner to free space for it in HOAI.",
+  // BGOS fix/browser-profile-retention (profprune round 2): opening the browser in Home of Agents now clears old saves, so the sentence asks for that.
+  browser_profile_storage_full: "Your browser's storage in HOAI is full, so nothing new was saved or opened: ask your owner to open this browser in Home of Agents; that clears old saves.",
   browser_profile_close_blocked: 'Your browser could not close cleanly yet, so it is still open; try closing it again in a moment.',
   browser_profile_transition_absent: "HOAI could not find your browser's move between computers, so your owner needs to open your browser in HOAI to finish it.",
   // Said only while the host probe says a desktop app is online: a relaunch after a crash, or another computer, holds

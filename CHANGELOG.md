@@ -2,6 +2,14 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.24
+
+**A full browser storage names the owner's way out.** When an agent's managed browser storage in HOAI is full, the bundled shim answers `browser_profile_storage_full` with a new sentence: nothing new was saved or opened, and the owner should open this browser in Home of Agents, which now clears old saves. The old sentence asked the owner to free space nobody could free. Only the words changed.
+
+`bin/hoai-browser-mcp.mjs` is re-vendored byte for byte from BGOS `9fc237329cd1a9a3b4db9fc55f80f57563317fe0` (PR #6993 with PR #6987 merged into it, SHA-256 `fb5e65757600e9592a889881c4599f0c9918e79ccd58cdb511c9f2183c86299d`), at parity.
+
+Guards: `test/hoai-browser-mcp.refusals.test.ts` (the pinned sentence, ported from BGOS `shim.refusals.test.js`), `test/hoai-browser-mcp.vendor.test.ts`, `scripts/check-browser-shim-source.mjs`.
+
 ## 0.91.23
 
 **A closed browser names the owner's way back.** When an agent's managed browser is stopped or staged, the bundled shim refuses the call with `browser_profile_restart_review_required` and a new sentence: nothing ran, the owner can press Open on the agent's last browser card in their chat (the pages it had open come back as it left them) or open the browser in HOAI, and after the owner's Stop that card has no Open, so the agent waits until it may browse again. Only the words changed.
