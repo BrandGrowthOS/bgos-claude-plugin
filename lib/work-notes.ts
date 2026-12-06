@@ -20,7 +20,9 @@
  *     echoes the tool's arguments (no file names, no commands, no secrets).
  *   - THE OWNER'S LEVEL, learned from the server's answer to every post. Once
  *     Off is known no note leaves; the level is learned with an EMPTY clear,
- *     which carries no words. Quieter (the default): only the big steps
+ *     which carries no words, and a learned Off is kept an hour, so Off sends
+ *     at most one empty request an hour, not one per asked turn.
+ *     Quieter (the default): only the big steps
  *     (writing, testing, building, installing, the web), at most one note a
  *     minute. More detail: every step, at most one every 10 seconds.
  *   - THE FLOOR, measured from the last note in this chat whatever the turn,
@@ -28,7 +30,11 @@
  *     gets none, and at most 12 notes a turn.
  *   - THE TURN ID on every note and on the clear, fresh per turn.
  *   - NO NOTE AFTER THE ANSWER. `endTurn` closes the turn, waits for a note in
- *     flight and then clears the line.
+ *     flight and then clears the line. The rail calls it when the reply tool
+ *     posts to the turn's chat, and again (a no op by then) at Stop.
+ *   - THE SAME CONTRACT AS GOBOT AND HERMES, pinned by
+ *     test/fixtures/work-note-contract.json; CLAUDE_CODE_WORK_NOTE_EXTRAS
+ *     names what this side adds.
  *
  * Best effort throughout: a failed post is logged and dropped, never retried,
  * never reaches the model and never blocks a turn.
@@ -76,6 +82,17 @@ export const WORK_NOTE_FIRST_NOTE_MS = 8_000
 export const WORK_NOTE_TURN_CAP = 12
 /** How long a learned level is trusted before the next post learns it again. */
 export const WORK_NOTE_LEVEL_TTL_MS = 5 * 60_000
+/**
+ * How long a learned Off is kept (statusfix1, the review's F5, as ruled).
+ * Learning a level costs an empty request, and under Off that request is the
+ * only thing that leaves: one per asked turn would still tell the server when
+ * each asked turn ran. Once Off is learned it is kept until a settings change
+ * reaches the daemon; no such signal reaches this daemon today (it never reads
+ * the agent row, and no socket event carries the level), so the hour bound
+ * stands alone: an owner who turns the line back on sees it within the hour.
+ * A Claude Code extra (Gobot and Hermes relearn Off like any level).
+ */
+export const WORK_NOTE_OFF_TTL_MS = 60 * 60_000
 /** A chat that refused a note (403, no seat or no line) is left alone this long. */
 export const WORK_NOTE_REFUSED_MS = 10 * 60_000
 /** A server without the route (404) is left alone this long. */
@@ -136,7 +153,8 @@ const PLAN_TOOLS = new Set(['todowrite', 'todo_write', 'todo', 'exitplanmode', '
 const DELEGATE_TOOLS = new Set(['task', 'agent', 'delegate_task'])
 
 // Match only the program and its leading arguments, never words in later
-// arguments or shell fragments. The same patterns as Gobot and Hermes.
+// arguments or shell fragments. The same patterns as Gobot and Hermes,
+// pinned by test/work-note-contract.test.ts.
 const TEST_RE =
   /^(?:(?:pytest|vitest|jest|mocha|unittest|tox|nox|phpunit|rspec)|(?:npx\s+(?:vitest|jest|mocha))|(?:python3?\s+-m\s+(?:pytest|unittest))|(?:(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?test(?::[^\s]+)?)|(?:(?:go|cargo|dotnet|mix|deno|make)\s+test))(?:\s|$)/
 const INSTALL_RE =
@@ -144,6 +162,53 @@ const INSTALL_RE =
 const BUILD_RE =
   /^(?:(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?build(?::[^\s]+)?|tsc|(?:cargo|go|docker)\s+build|(?:\.\/)?gradlew?|make)(?:\s|$)/
 const DATA_RE = /^(?:psql|mysql|sqlite3|mongosh|redis-cli)(?:\s|$)/
+const DATA_TOOL_RE = /(^|_)(sql|psql|postgres|db|database)(_|$)/
+
+/**
+ * The tool names and patterns the classifier reads, exported only so the
+ * pinned contract (test/fixtures/work-note-contract.json) can compare them to
+ * Gobot's and Hermes's. A change here fails that test until the fixture, Gobot
+ * and Hermes move with it, or the name is listed below as a Claude Code extra.
+ */
+export const WORK_NOTE_TOOL_SETS: Readonly<Record<string, ReadonlySet<string>>> = {
+  SHELL_TOOLS,
+  EDIT_TOOLS,
+  READ_TOOLS,
+  SEARCH_TOOLS,
+  WEB_TOOLS,
+  PLAN_TOOLS,
+  DELEGATE_TOOLS,
+}
+export const WORK_NOTE_PATTERNS: Readonly<Record<string, RegExp>> = {
+  TEST_RE,
+  INSTALL_RE,
+  BUILD_RE,
+  DATA_RE,
+  DATA_TOOL_RE,
+}
+
+/**
+ * What this plugin does on top of the shared contract, by name (the review's
+ * F4). Everything else matches Gobot and Hermes word for word.
+ *   - tools: Claude Code's own tool names (PowerShell on Windows, the task
+ *     list tools), which the other channels never see;
+ *   - mcp-prefix-read-off: an `mcp__<server>__` tool is read by its own name;
+ *   - held-first-step: a step seen before the first note may go out is posted
+ *     at that moment if the turn is still open (Gobot and Hermes drop it);
+ *   - turn-ends-at-reply: the reply tool ends the turn on its chat
+ *     (lib/work-note-rail.ts replied), where Gobot ends it at finalizeTurn;
+ *   - off-kept-an-hour: WORK_NOTE_OFF_TTL_MS.
+ */
+export const CLAUDE_CODE_WORK_NOTE_EXTRAS = {
+  tools: {
+    SHELL_TOOLS: ['powershell'],
+    PLAN_TOOLS: ['taskcreate', 'taskupdate'],
+  },
+  constants: {
+    WORK_NOTE_OFF_TTL_MS,
+  },
+  behaviors: ['mcp-prefix-read-off', 'held-first-step', 'turn-ends-at-reply', 'off-kept-an-hour'],
+} as const
 
 /**
  * The step a tool stands for, or null when it is not one this plugin can name
@@ -170,7 +235,7 @@ export function classifyWorkStep(toolName: string, args?: string | null): WorkSt
   if (t.startsWith('browser')) return 'browser'
   if (PLAN_TOOLS.has(t)) return 'plan'
   if (DELEGATE_TOOLS.has(t)) return 'delegate'
-  if (/(^|_)(sql|psql|postgres|db|database)(_|$)/.test(t)) return 'data'
+  if (DATA_TOOL_RE.test(t)) return 'data'
   return null
 }
 
@@ -392,7 +457,8 @@ export class WorkNoteNarrator {
   private freshLevel(assistantId: number): NarrationLevel | null {
     const known = this.levels.get(assistantId)
     if (!known) return null
-    return this.now() - known.at < WORK_NOTE_LEVEL_TTL_MS ? known.level : null
+    const ttl = known.level === 'off' ? WORK_NOTE_OFF_TTL_MS : WORK_NOTE_LEVEL_TTL_MS
+    return this.now() - known.at < ttl ? known.level : null
   }
 
   private async decideAndPost(

@@ -189,13 +189,19 @@ test('the real stopHookIntake waits for the work note clear and the mission swee
   releaseNote()
   await stopping
   assert.equal(settled, true)
-  // A failed clear never fails the shutdown.
-  await runFunction('stopHookIntake', { args: [], hookIntake: { stop: () => {} },
-    missionWorking: { stop: async () => {} }, missionWorkingTimer: null, clearInterval: () => {},
+  // A failed clear never fails the shutdown, nor cuts the wait for the mission sweep short.
+  let releaseSweep!: () => void
+  let sweptSettled = false
+  const sweeping = (runFunction('stopHookIntake', { args: [], hookIntake: { stop: () => {} },
+    missionWorking: { stop: () => new Promise<void>(resolve => { releaseSweep = resolve }) }, missionWorkingTimer: null, clearInterval: () => {},
     clearFloorAttachedMarker: () => {}, hookCardTimer: null, hookCardPending: { clear: () => {} }, hookTurnCardKey: null,
     hookCardIds: new Map(), stopHookStepsHeartbeat: () => {},
     workNoteRail: { ...silentWorkNoteRail(), end: async () => { throw new Error('down') } },
-  })
+  }) as Promise<void>).then(() => { sweptSettled = true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(sweptSettled, false, 'a failed clear let stopHookIntake settle before the mission sweep')
+  releaseSweep()
+  await sweeping
   // Still inside the existing bound: shutdown races that promise against 2 s, then exits.
   const start = source.indexOf('const shutdown = (cause: ShutdownCause | string, code: number): void => {')
   assert.ok(start > 0)
