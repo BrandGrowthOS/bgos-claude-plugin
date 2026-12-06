@@ -47,7 +47,9 @@ const FALSE_OFFLINE = /not running|not signed in/
 // The words, pinned. Changing one is a decision, not a refactor: the agent repeats them to a person.
 const SENTENCES: Record<string, string> = {
   browser_profile_setup_required: 'Your owner has not set up your browser yet; a Set up card is in your chat.',
-  browser_profile_restart_review_required: 'Your browser is closed and your owner needs to open it once in HOAI before you can use it again.',
+  // BGOS lane browserpolish2, case 5: the closed browser's way back is the owner's one tap, so the sentence names it.
+  // Lane browserpolish3, item 3: and that Open brings its pages back, said plainly.
+  browser_profile_restart_review_required: 'Your browser is closed, so nothing ran; ask your owner to press Open on your last browser card in their chat with you, and the pages you had open come back as you left them, or to open your browser in HOAI, then try again; if they stopped you, that card has no Open, so wait until they let you browse again, and only their own open of your browser in the browser panel of their app brings your pages back.',
   browser_profile_recovery_required: 'Your browser needs your owner to look at it in HOAI before it can open again, so nothing ran.',
   browser_profile_outcome_unknown: "HOAI could not confirm your browser's last change, so your owner needs to check your browser in HOAI before you use it again.",
   browser_profile_return_pending: 'Your browser is still moving back from another computer, so try again in a few minutes.',

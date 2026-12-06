@@ -2,6 +2,14 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.23
+
+**A closed browser names the owner's way back.** When an agent's managed browser is stopped or staged, the bundled shim refuses the call with `browser_profile_restart_review_required` and a new sentence: nothing ran, the owner can press Open on the agent's last browser card in their chat (the pages it had open come back as it left them) or open the browser in HOAI, and after the owner's Stop that card has no Open, so the agent waits until it may browse again. Only the words changed.
+
+`bin/hoai-browser-mcp.mjs` is re-vendored byte for byte from BGOS `b28b436b4e283756da39015949d6daa53ef78064` (PR #6987, SHA-256 `0d9836d935b306db96aef7d74f75baa6d05a4e2afad1290cefb554f2c8a42a37`), at parity.
+
+Guards: `test/hoai-browser-mcp.refusals.test.ts` (the pinned sentence, ported from BGOS `shim.refusals.test.js`), `test/hoai-browser-mcp.vendor.test.ts`, `scripts/check-browser-shim-source.mjs`.
+
 ## 0.91.22
 
 Browser calls from an agent on a busy Windows PC are signed again, this time without WMI. 0.91.21 read one process per hop through WMI, but on a busy PC every WMI read costs a listing of the whole process table, about 9.6 seconds per hop, so even a two hop walk took about 19 seconds and failed its 10 second limit every time. The agent now takes one snapshot of the process table from Windows itself, walks it in memory from its own process up to the first claude, and opens each process on that short chain once, for its start time and, for a node process, its command line: about 2 seconds in all, PowerShell's own start included. A reused process id is still refused by its start time. A process that cannot be opened, a node whose command line cannot be read, or a snapshot that fails now leaves the reading unreadable, retried with the usual backoff, and never reads as "no claude". The 10 second limit and the once only logs are unchanged.
