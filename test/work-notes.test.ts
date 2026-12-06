@@ -57,7 +57,16 @@ function harness(level: NarrationLevel = 'quiet', learned = true) {
     return { posted: true, level: server.level }
   }
   const warnings: string[] = []
-  const narrator = new WorkNoteNarrator(post, { now: () => now, warn: (m) => warnings.push(m) })
+  // A fake timer: nothing fires until the test calls fire(), and then only what is due.
+  const timers: { at: number; fn: () => void; live: boolean }[] = []
+  const schedule = (fn: () => void, ms: number) => {
+    const t = { at: now + ms, fn, live: true }
+    timers.push(t)
+    return () => {
+      t.live = false
+    }
+  }
+  const narrator = new WorkNoteNarrator(post, { now: () => now, warn: (m) => warnings.push(m), schedule })
   if (learned) narrator.setLevel(42, level)
   return {
     narrator,
@@ -69,6 +78,16 @@ function harness(level: NarrationLevel = 'quiet', learned = true) {
     advance: (ms: number) => {
       now += ms
     },
+    fire: async () => {
+      for (const t of timers) {
+        if (t.live && t.at <= now) {
+          t.live = false
+          t.fn()
+        }
+      }
+      await narrator.settled()
+    },
+    liveTimers: () => timers.filter((t) => t.live).length,
   }
 }
 
@@ -123,6 +142,67 @@ test('the narrator waits about 8 seconds into a turn before the first note', asy
     h.notes().map((n) => [n.assistantId, n.chatId, n.text, n.turnId === turn.id]),
     [[42, 7, 'Writing the changes.', true]],
   )
+})
+
+// The rig run of 5 Dec: Wren started a 15 second `npm test` about 5 seconds into the turn. The step was dropped as
+// too early, so the line said "Wren is working" for 24 seconds while the tests ran. A big step that starts before
+// the first note may go out is held and shown at that moment, if the turn is still open.
+test('a big step that starts in the first 8 seconds shows at 8 seconds while the turn is open', async () => {
+  const h = harness('quiet')
+  const turn = h.narrator.beginTurn(42, 7)
+  h.advance(5_000)
+  assert.equal(await h.narrator.step(turn, 'Bash', 'npm test 2>&1 | tail -40'), 'too_early')
+  assert.deepEqual(h.notes(), [])
+  h.advance(WORK_NOTE_FIRST_NOTE_MS - 5_000)
+  await h.fire()
+  assert.deepEqual(
+    h.notes().map((n) => [n.chatId, n.text, n.turnId === turn.id]),
+    [[7, 'Running the tests.', true]],
+  )
+  // The held note counts as the turn's note: the same step again is no new note, and the floor holds.
+  assert.equal(await h.narrator.step(turn, 'Bash', 'npm test'), 'same_step')
+  h.advance(10_000)
+  assert.equal(await h.narrator.step(turn, 'Edit'), 'too_soon')
+  await h.narrator.endTurn(turn)
+  assert.equal(h.clears().filter((c) => c.turnId === turn.id).length, 1, 'the held note is cleared at the turn end')
+})
+
+test('a held step says nothing when the turn ends before 8 seconds', async () => {
+  const h = harness('quiet')
+  const turn = h.narrator.beginTurn(42, 7)
+  h.advance(2_000)
+  assert.equal(await h.narrator.step(turn, 'Edit'), 'too_early')
+  h.advance(3_000)
+  await h.narrator.endTurn(turn)
+  assert.equal(h.liveTimers(), 0, 'the turn end cancels the hold')
+  h.advance(10_000)
+  await h.fire()
+  assert.deepEqual(h.sent, [], 'a quick turn puts nothing on the line and clears nothing')
+})
+
+test('a held big step is not replaced by a later small one', async () => {
+  const h = harness('quiet')
+  const turn = h.narrator.beginTurn(42, 7)
+  h.advance(3_000)
+  assert.equal(await h.narrator.step(turn, 'Bash', 'npm test'), 'too_early')
+  h.advance(3_000)
+  assert.equal(await h.narrator.step(turn, 'Read'), 'too_early')
+  assert.equal(h.liveTimers(), 1, 'one hold per turn')
+  h.advance(2_000)
+  await h.fire()
+  assert.deepEqual(h.notes().map((n) => n.text), ['Running the tests.'])
+})
+
+test('a later big step replaces the held one', async () => {
+  const h = harness('quiet')
+  const turn = h.narrator.beginTurn(42, 7)
+  h.advance(2_000)
+  assert.equal(await h.narrator.step(turn, 'Bash', 'npm test'), 'too_early')
+  h.advance(4_000)
+  assert.equal(await h.narrator.step(turn, 'Edit'), 'too_early')
+  h.advance(2_000)
+  await h.fire()
+  assert.deepEqual(h.notes().map((n) => n.text), ['Writing the changes.'])
 })
 
 test('Quieter shows only the big steps, at most one a minute', async () => {
