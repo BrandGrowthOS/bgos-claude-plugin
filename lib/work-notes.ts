@@ -204,11 +204,30 @@ export interface WorkNoteTurn {
   /** When this turn last sent a note (reserved before the post goes out). */
   lastSentAt: number | null
   inflight: Promise<unknown> | null
+  /**
+   * The step seen before the first note may go out, shown at that moment if
+   * the turn is still open (a 15 second test run that starts at 5 seconds
+   * would otherwise never reach the line).
+   */
+  held: WorkStepKind | null
+  /** Cancels the timer that posts `held`. */
+  cancelHold: (() => void) | null
+}
+
+/** Runs `fn` after `ms`; returns a cancel. */
+export type WorkNoteSchedule = (fn: () => void, ms: number) => () => void
+
+const realSchedule: WorkNoteSchedule = (fn, ms) => {
+  const timer = setTimeout(fn, ms)
+  timer.unref?.()
+  return () => clearTimeout(timer)
 }
 
 export interface WorkNoteNarratorOptions {
   /** Injectable clock, epoch ms. */
   now?: () => number
+  /** Injectable timer for the held first step. */
+  schedule?: WorkNoteSchedule
   /** Where a failed post is logged. */
   warn?: (message: string) => void
 }
@@ -231,6 +250,7 @@ function key(chatId: number, assistantId: number): string {
 export class WorkNoteNarrator {
   private readonly post: WorkNotePoster
   private readonly now: () => number
+  private readonly schedule: WorkNoteSchedule
   private readonly warn: (message: string) => void
   private readonly turns = new Set<WorkNoteTurn>()
   private readonly lastSentAt = new Map<string, number>()
@@ -243,6 +263,7 @@ export class WorkNoteNarrator {
   constructor(post: WorkNotePoster, options: WorkNoteNarratorOptions = {}) {
     this.post = post
     this.now = options.now ?? (() => Date.now())
+    this.schedule = options.schedule ?? realSchedule
     this.warn = options.warn ?? (() => {})
   }
 
@@ -266,6 +287,8 @@ export class WorkNoteNarrator {
       lastKind: null,
       lastSentAt: null,
       inflight: null,
+      held: null,
+      cancelHold: null,
     }
     this.turns.add(turn)
     return turn
@@ -285,12 +308,40 @@ export class WorkNoteNarrator {
     const kind = classifyWorkStep(toolName, args)
     if (kind === null) return 'not_a_step'
     if (kind === turn.lastKind) return 'same_step'
-    if (now - turn.startedAt < WORK_NOTE_FIRST_NOTE_MS) return 'too_early'
+    if (now - turn.startedAt < WORK_NOTE_FIRST_NOTE_MS) {
+      this.hold(turn, kind, turn.startedAt + WORK_NOTE_FIRST_NOTE_MS - now)
+      return 'too_early'
+    }
+    this.dropHold(turn)
     if (turn.posted >= WORK_NOTE_TURN_CAP) return 'turn_cap'
     if (turn.inflight) return 'busy'
     const run = this.decideAndPost(assistantId, chatId, k, turn, kind)
     this.track(turn, run)
     return run
+  }
+
+  /**
+   * Keep the latest early step for the moment the first note may go out. A
+   * small step does not replace a held big one: under Quieter it would put
+   * nothing on the line, and the big step is the work the owner waits on.
+   */
+  private hold(turn: WorkNoteTurn, kind: WorkStepKind, ms: number): void {
+    if (!(turn.held && MINOR_WORK_STEPS.has(kind) && !MINOR_WORK_STEPS.has(turn.held))) turn.held = kind
+    if (turn.cancelHold) return
+    turn.cancelHold = this.schedule(() => {
+      turn.cancelHold = null
+      const held = turn.held
+      turn.held = null
+      if (!held || !turn.open || turn.posted > 0 || turn.inflight) return
+      const run = this.decideAndPost(turn.assistantId, turn.chatId, key(turn.chatId, turn.assistantId), turn, held)
+      this.track(turn, run)
+    }, ms)
+  }
+
+  private dropHold(turn: WorkNoteTurn): void {
+    turn.held = null
+    turn.cancelHold?.()
+    turn.cancelHold = null
   }
 
   /**
@@ -304,6 +355,7 @@ export class WorkNoteNarrator {
     const k = key(chatId, assistantId)
     this.turns.delete(turn)
     turn.open = false
+    this.dropHold(turn)
     if (turn.inflight) await turn.inflight.catch(() => undefined)
     if (!turn.notePosted) return
     const clear = this.send(assistantId, chatId, k, '', turn.id).then(() => undefined)
@@ -321,7 +373,10 @@ export class WorkNoteNarrator {
 
   /** Stand down: forget every turn. Nothing is sent. */
   dispose(): void {
-    for (const turn of this.turns) turn.open = false
+    for (const turn of this.turns) {
+      turn.open = false
+      this.dropHold(turn)
+    }
     this.turns.clear()
   }
 
