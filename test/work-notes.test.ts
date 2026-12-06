@@ -120,7 +120,8 @@ test('classifyWorkStep names Claude Code tools as real steps, never echoing them
   assert.equal(classifyWorkStep('ToolSearch'), null)
   assert.equal(classifyWorkStep(''), null)
   for (const sentence of Object.values(WORK_STEP_SENTENCE)) {
-    assert.doesNotMatch(sentence, /[–—]/, 'no em or en dash reaches the owner')
+    // Built from char codes so this file holds no dash itself: en dash 0x2013, em dash 0x2014.
+    assert.doesNotMatch(sentence, new RegExp(`[${String.fromCharCode(0x2013, 0x2014)}]`), 'no em or en dash reaches the owner')
   }
 })
 
