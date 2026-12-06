@@ -2,6 +2,14 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.25
+
+**After the agent closes its browser, its browser tools stay listed.** When an agent closed its managed browser in HOAI, the bundled shim's tool list dropped to `hoai_browser_status` alone, and Claude Code got the other browser tools back only after the agent made a status call: between turns nothing told Claude Code to list again. The shim now keeps answering the last browser tool list it served while the browser is refused only by its own state on a desktop app that is reachable. Every call is still checked afresh, so a call on the closed browser is refused with that state's sentence and nothing runs; once the owner opens the browser, the agent's next call just works. With the desktop app not running, the list is still the status tool alone.
+
+`bin/hoai-browser-mcp.mjs` is re-vendored byte for byte from BGOS `7f3e92d9115fd6fbe4f04bcca69d17e7d59bd708` (branch shim-source/browserclosefix: BGOS fix/browser-close-tools on top of `9fc237329c`, PR #6993 with PR #6987), SHA-256 `2d4d22878986a18fa9e930736b62e706dc2d339cda8ea53f0b7997f36d471e00`, at parity.
+
+Guards: `test/hoai-browser-mcp.close-tools.test.ts` (ported from BGOS `shim.close-tools.test.js`), `test/hoai-browser-mcp.vendor.test.ts`, `scripts/check-browser-shim-source.mjs`.
+
 ## 0.91.24
 
 **A full browser storage names the owner's way out.** When an agent's managed browser storage in HOAI is full, the bundled shim answers `browser_profile_storage_full` with a new sentence: nothing new was saved or opened, and the owner should open this browser in Home of Agents, which now clears old saves. The old sentence asked the owner to free space nobody could free. Only the words changed.
