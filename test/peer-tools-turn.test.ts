@@ -143,6 +143,8 @@ async function request(host: Host, name: Tool, afterAdmission?: () => void, opti
     replyCardNudges: { forReply: () => null }, discoverChats() {}, peerReplyUnconfirmedResult: () => ({ isError: true }),
     buildReachableChatsPath, summarizeReachableChats,
     rememberReturnedMessageId, rememberForwarded() {}, deliveryProof: { noteSettled() {} }, log() {},
+    // The reply tool ends the work note turn when it answers in the turn's chat (statusfix1, F2).
+    workNoteRail: { begin() {}, tool() {}, replied: async () => {}, end: async () => {} },
   }
   const call = new Function(...Object.keys(bindings), js)(...Object.values(bindings))
   const result = await call({ params: { name, arguments: args } }, { signal: new AbortController().signal })
