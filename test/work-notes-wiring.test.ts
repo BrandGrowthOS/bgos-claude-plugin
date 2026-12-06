@@ -36,3 +36,28 @@ test('onHookPayload steps on each tool and ends the line at Stop and SessionEnd'
   assert.match(handler, /event\.name === 'PreToolUse'[\s\S]{0,200}workNoteRail\.tool\(/)
   assert.match(handler, /event\.name === 'Stop' \|\| event\.name === 'SessionEnd'[\s\S]{0,120}workNoteRail\.end\(\)/)
 })
+
+// statusfix1, the review's F2: the answer ends the narrator's turn, the way
+// Gobot's finalizeTurn does, so a held or later step never lands under it.
+test('the reply tool ends the turn on its chat before the answer is sent', () => {
+  const replyStart = server.indexOf("    case 'reply': {")
+  assert.ok(replyStart > 0, 'server.ts still has the reply tool')
+  const send = server.indexOf("await bgosPost('send-message', body", replyStart)
+  assert.ok(send > replyStart, 'the reply tool still posts send-message')
+  const reply = server.slice(replyStart, send)
+  const ended = reply.indexOf('workNoteRail.replied(resolvedChatId)')
+  assert.ok(ended > 0, 'the reply tool ends the work note turn on the chat it answers')
+  assert.ok(ended > reply.indexOf('if (!replyAuth.ok) return replyAuth.error'), 'only once the chat is authorized')
+})
+
+// statusfix1, the review's F6: a row a peer agent sent is never a person's ask,
+// whatever sender type an older backend or a stream row declares.
+test('every turn chat kind treats a row with an agentOrigin as a peer', () => {
+  const kinds = [...server.matchAll(/turnChat\.note\(\{[\s\S]{0,400}?\n\s*kind: ([^\n]+)/g)]
+    .map((m) => m[1]!)
+    .filter((expr) => expr.includes("'peer'"))
+  assert.equal(kinds.length, 3, `the poll, stream and live socket sites: ${JSON.stringify(kinds)}`)
+  for (const expr of kinds) {
+    assert.match(expr, /\|\| (?:pollAgentOrigin|view\.agentOrigin|wsAgentOrigin) \? 'peer'/, expr)
+  }
+})

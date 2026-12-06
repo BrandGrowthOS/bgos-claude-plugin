@@ -34,7 +34,7 @@ import {
   type WorkNotePost,
 } from '../lib/work-notes.ts'
 import { askedDelivery, createWorkNoteRail, workNoteToolArgs } from '../lib/work-note-rail.ts'
-import type { TurnChatRecord } from '../lib/turn-chat.ts'
+import { TURN_CHAT_STALE_MS, createTurnChatTracker, type TurnChatRecord } from '../lib/turn-chat.ts'
 
 interface Sent extends WorkNotePost {
   at: number
@@ -73,6 +73,7 @@ function harness(level: NarrationLevel = 'quiet', learned = true) {
     sent,
     server,
     warnings,
+    now: () => now,
     notes: () => sent.filter((s) => s.text !== ''),
     clears: () => sent.filter((s) => s.text === ''),
     advance: (ms: number) => {
@@ -91,7 +92,9 @@ function harness(level: NarrationLevel = 'quiet', learned = true) {
   }
 }
 
-const userDelivery = (chatId: string, messageId: number): TurnChatRecord => ({ chatId, messageId, at: 0, kind: 'user' })
+/** The harness clock's start: a delivery made the moment the test begins is fresh. */
+const DELIVERED_AT = 1_000_000
+const userDelivery = (chatId: string, messageId: number): TurnChatRecord => ({ chatId, messageId, at: DELIVERED_AT, kind: 'user' })
 
 test('classifyWorkStep names Claude Code tools as real steps, never echoing them', () => {
   assert.equal(classifyWorkStep('Edit'), 'edit')
@@ -298,9 +301,9 @@ test('askedDelivery: only a person’s message the prompt provably carries makes
 /** The brief's scenario: an agent works 30 s or more on an asked message. */
 async function driveTurn(kind: TurnChatRecord['kind']) {
   const h = harness('quiet')
-  const rail = createWorkNoteRail({ assistantId: 42, narrator: h.narrator })
+  const rail = createWorkNoteRail({ assistantId: 42, narrator: h.narrator, now: h.now })
   const prompt = '<channel source="bgos" chat_id="7" message_id="901">Please fix the invoice export.</channel>'
-  rail.begin(askedDelivery(prompt, { chatId: '7', messageId: 901, at: 0, kind }, null))
+  rail.begin(askedDelivery(prompt, { chatId: '7', messageId: 901, at: DELIVERED_AT, kind }, null))
   h.advance(2_000)
   rail.tool('Read', { file_path: 'src/export.ts' })
   h.advance(4_000)
@@ -330,7 +333,7 @@ test('background work the person did not ask for stays silent', async () => {
 
 test('a new prompt ends the turn before it: its line is cleared, the next turn speaks for itself', async () => {
   const h = harness('detail')
-  const rail = createWorkNoteRail({ assistantId: 42, narrator: h.narrator })
+  const rail = createWorkNoteRail({ assistantId: 42, narrator: h.narrator, now: h.now })
   rail.begin(userDelivery('7', 1))
   h.advance(10_000)
   rail.tool('Edit', {})
@@ -342,4 +345,171 @@ test('a new prompt ends the turn before it: its line is cleared, the next turn s
   rail.tool('Bash', { command: 'npm test' })
   await h.narrator.settled()
   assert.equal(h.notes().length, 1, 'an unasked turn after it posts nothing')
+})
+
+// ---------------------------------------------------------------------------
+// statusfix1: the review's findings (rvstatus). Each test below fails on
+// lane/statuscheck 231a19a.
+
+/** One prompt through the real tracker and rail, the way server.ts onHookPayload drives them. */
+function promptTurn(
+  tracker: ReturnType<typeof createTurnChatTracker>,
+  rail: ReturnType<typeof createWorkNoteRail>,
+  prompt: string,
+  now: number,
+) {
+  const matched = tracker.matchDelivered(prompt)
+  tracker.beginTurn({ chatId: matched?.chatId ?? null, now })
+  rail.begin(askedDelivery(prompt, matched, tracker.current(now)))
+}
+
+/** The rest of a 30 second job after its prompt: a test run past the first 8 s, then Stop. */
+async function workThenStop(
+  h: ReturnType<typeof harness>,
+  tracker: ReturnType<typeof createTurnChatTracker>,
+  rail: ReturnType<typeof createWorkNoteRail>,
+) {
+  h.advance(10_000)
+  rail.tool('Bash', { command: 'npm test' })
+  await h.narrator.settled()
+  h.advance(20_000)
+  await rail.end()
+  tracker.end(h.now())
+}
+
+test('F1 a cron or self started prompt repeating an old ask is never narrated; the fresh ask still is', async () => {
+  const h = harness('quiet')
+  const tracker = createTurnChatTracker()
+  const rail = createWorkNoteRail({ assistantId: 42, narrator: h.narrator, now: h.now })
+  const asked = 'Every morning, summarize my unread email and post it here'
+  tracker.note({ chatId: '7', messageId: 900, kind: 'user', text: asked, now: h.now() })
+  // The person's own ask: narrated.
+  promptTurn(tracker, rail, `<channel source="bgos" chat_id="7" message_id="900">${asked}</channel>`, h.now())
+  await workThenStop(h, tracker, rail)
+  assert.deepEqual(h.notes().map((n) => n.text), ['Running the tests.'], 'the fresh ask is narrated')
+  // Two minutes later a cron wake the agent set up runs the same words: background work, never narrated.
+  h.advance(2 * 60_000)
+  promptTurn(tracker, rail, asked, h.now())
+  await workThenStop(h, tracker, rail)
+  // The next morning, again.
+  h.advance(24 * 60 * 60_000)
+  promptTurn(tracker, rail, asked, h.now())
+  await workThenStop(h, tracker, rail)
+  assert.equal(h.notes().length, 1, `a repeat of an old ask was narrated: ${JSON.stringify(h.notes().map((n) => n.text))}`)
+})
+
+test('F1 a delivery older than TURN_CHAT_STALE_MS opens no turn, even on its first use', async () => {
+  const h = harness('quiet')
+  const tracker = createTurnChatTracker()
+  const rail = createWorkNoteRail({ assistantId: 42, narrator: h.narrator, now: h.now })
+  const asked = 'Please run the tests on the billing service'
+  tracker.note({ chatId: '7', messageId: 900, kind: 'user', text: asked, now: h.now() })
+  h.advance(TURN_CHAT_STALE_MS + 60_000)
+  promptTurn(tracker, rail, `Scheduled check: ${asked}`, h.now())
+  await workThenStop(h, tracker, rail)
+  assert.equal(h.sent.length, 0, 'a 16 minute old delivery opened the line')
+})
+
+test('F1 one delivery opens one asked turn, by the opening tag too, and by text when it has no message id', async () => {
+  const h = harness('quiet')
+  const tracker = createTurnChatTracker()
+  const rail = createWorkNoteRail({ assistantId: 42, narrator: h.narrator, now: h.now })
+  // Too short to match by text: proof 2, the opening tag names the newest delivery.
+  tracker.note({ chatId: '7', messageId: 901, kind: 'user', text: 'go on', now: h.now() })
+  const tagged = '<channel source="bgos" chat_id="7" message_id="901">go on</channel>'
+  promptTurn(tracker, rail, tagged, h.now())
+  await workThenStop(h, tracker, rail)
+  assert.equal(h.notes().length, 1, 'the fresh short ask is narrated')
+  h.advance(60_000)
+  promptTurn(tracker, rail, tagged, h.now())
+  await workThenStop(h, tracker, rail)
+  assert.equal(h.notes().length, 1, 'the same tagged delivery opened a second turn')
+  // A delivery site that has no message id: the delivery itself is remembered.
+  h.advance(60_000)
+  const words = 'Draft the quarterly numbers for the board'
+  tracker.note({ chatId: '7', kind: 'user', text: words, now: h.now() })
+  promptTurn(tracker, rail, words, h.now())
+  await workThenStop(h, tracker, rail)
+  assert.equal(h.notes().length, 2, 'the fresh ask without an id is narrated')
+  h.advance(60_000)
+  promptTurn(tracker, rail, words, h.now())
+  await workThenStop(h, tracker, rail)
+  assert.equal(h.notes().length, 2, 'the same delivery without an id opened a second turn')
+})
+
+test('F2 a held step never posts after the answer went out', async () => {
+  const h = harness('quiet')
+  const rail = createWorkNoteRail({ assistantId: 42, narrator: h.narrator, now: h.now })
+  rail.begin(userDelivery('7', 1))
+  h.advance(2_000)
+  rail.tool('Bash', { command: 'npm test' }) // held: inside the first 8 s
+  h.advance(4_500)
+  const replyAt = h.now()
+  // 6.5 s: the reply tool posts the answer to the turn's chat.
+  void rail.replied('7')
+  h.advance(1_500) // 8 s: the hold timer is due
+  await h.fire()
+  h.advance(5_000) // the agent keeps tidying up after its answer
+  rail.tool('Edit', { file_path: 'notes.md' })
+  await h.narrator.settled()
+  h.advance(500) // Stop
+  await rail.end()
+  const late = h.notes().filter((n) => n.at >= replyAt)
+  assert.deepEqual(late.map((n) => n.text), [], 'a step reached the line after the answer')
+})
+
+test('F2 the answer clears a note already on the line; a reply to another chat leaves the turn alone', async () => {
+  const h = harness('detail')
+  const rail = createWorkNoteRail({ assistantId: 42, narrator: h.narrator, now: h.now })
+  rail.begin(userDelivery('7', 1))
+  h.advance(10_000)
+  rail.tool('Edit', {})
+  await h.narrator.settled()
+  assert.equal(h.notes().length, 1)
+  // A reply into some other chat is not this turn's answer.
+  await rail.replied('8')
+  assert.equal(h.clears().length, 0, 'a reply to another chat ended the turn')
+  h.advance(11_000)
+  rail.tool('Bash', { command: 'npm test' })
+  await h.narrator.settled()
+  assert.equal(h.notes().length, 2)
+  // The answer to the turn's own chat: the line is cleared at once, with the turn id.
+  await rail.replied('7')
+  assert.equal(h.clears().length, 1)
+  assert.equal(h.clears()[0]!.turnId, h.notes()[0]!.turnId)
+  h.advance(11_000)
+  rail.tool('Read', {})
+  await h.narrator.settled()
+  await rail.end()
+  assert.equal(h.notes().length, 2, 'a step after the answer reached the line')
+  assert.equal(h.clears().length, 1, 'Stop after the answer cleared twice')
+})
+
+test('F5 once Off is learned it is kept: 24 asked turns under Off send at most 1 request', async () => {
+  const h = harness('off', false)
+  const rail = createWorkNoteRail({ assistantId: 42, narrator: h.narrator, now: h.now })
+  // 24 asked turns, one every 2 minutes, each running the tests past the first 8 s.
+  for (let i = 0; i < 24; i++) {
+    rail.begin({ chatId: '7', messageId: 100 + i, at: h.now(), kind: 'user' })
+    h.advance(9_000)
+    rail.tool('Bash', { command: 'npm test' })
+    await h.narrator.settled()
+    h.advance(30_000)
+    await rail.end()
+    h.advance(2 * 60_000 - 39_000)
+  }
+  assert.equal(h.notes().length, 0, 'a sentence left under Off')
+  assert.ok(h.sent.length <= 1, `Off sent ${h.sent.length} requests over 24 asked turns`)
+  // No settings signal reaches the daemon, so after 60 minutes the level is learned again, once:
+  // an owner who turned the line back on sees it within the hour.
+  h.server.level = 'quiet'
+  h.advance(60 * 60_000)
+  rail.begin({ chatId: '7', messageId: 200, at: h.now(), kind: 'user' })
+  h.advance(9_000)
+  rail.tool('Bash', { command: 'npm test' })
+  await h.narrator.settled()
+  await rail.end()
+  // The first Off probe, one empty request that learns the level again after the hour, then the turn end clear.
+  assert.equal(h.clears().length, 3)
+  assert.deepEqual(h.notes().map((n) => n.text), ['Running the tests.'])
 })
