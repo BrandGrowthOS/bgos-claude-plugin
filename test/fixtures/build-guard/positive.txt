@@ -61,3 +61,5 @@ wShowWindow: 0,
 si.dwFlags |= STARTF_USESHOWWINDOW; si.wShowWindow = 0;
 ITaskService
 schtasks.exe /Create /TN task
+si.dwFlags |= STARTF_USESHOWWINDOW;
+let si = STARTUPINFOW { dwFlags: STARTF_USESHOWWINDOW, ..unsafe { zeroed() } };

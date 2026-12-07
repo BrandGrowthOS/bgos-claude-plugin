@@ -62,7 +62,9 @@
     {"name":"startup-hide-field","ruleId":"HIDDEN_STARTUP","line":60,"native":true},
     {"name":"startup-flag-and-hide","ruleId":"HIDDEN_STARTUP","line":61,"native":true},
     {"name":"task-scheduler-com","ruleId":"SCHEDULED_TASK","line":62},
-    {"name":"schtasks-create-already-caught","ruleId":"SCHEDULED_TASK","line":63}
+    {"name":"schtasks-create-already-caught","ruleId":"SCHEDULED_TASK","line":63},
+    {"name":"startup-flag-without-show-value","ruleId":"HIDDEN_STARTUP","line":64,"native":true},
+    {"name":"startup-flag-in-a-zeroed-literal","ruleId":"HIDDEN_STARTUP","line":65,"native":true}
   ],
   "extensions": [
     {"path":"bin/tool.vbs","ruleId":"SCRIPT_RUNNER","near":"bin/tool.vbs.txt"},

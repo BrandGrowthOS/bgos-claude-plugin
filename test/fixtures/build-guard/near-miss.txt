@@ -61,3 +61,5 @@ wShowWindow: 5,
 si.dwFlags |= STARTF_USESHOWWINDOW; si.wShowWindow = 5;
 ITaskServiceExtra
 schtasks_note /Create
+si.dwFlags |= STARTF_USESHOWWINDOW; si.wShowWindow = SW_SHOWNORMAL as u16;
+let si = STARTUPINFOW { dwFlags: STARTF_USESHOWWINDOW, wShowWindow: 1, ..unsafe { zeroed() } };

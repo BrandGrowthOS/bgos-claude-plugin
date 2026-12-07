@@ -230,18 +230,139 @@ test('hide_window_words_report_only_a_hidden_value', () => {
     assert.equal(rules(text).includes('SHOW_WINDOW'), false, text)
   }
   assert.equal(rules('SW_HIDE', 'lib/unit.mjs').includes('SHOW_WINDOW'), false)
-  // The start-up record: STARTF_USESHOWWINDOW matters only with a hidden wShowWindow.
+  // The start-up record: a hidden wShowWindow, or STARTF_USESHOWWINDOW with no visible wShowWindow beside it
+  // (a zeroed record keeps wShowWindow at 0, which is SW_HIDE).
   for (const text of [
     'si.wShowWindow = 0;', 'si.wShowWindow=0', 'wShowWindow: 0,', 'wShowWindow: 0x0,', 'si.wShowWindow = 0x00;', 'si.wShowWindow = SW_HIDE as u16;',
     'si.dwFlags |= STARTF_USESHOWWINDOW; si.wShowWindow = 0;', 'w_show_window: SW_HIDE,',
     'wShowWindow: 0u16,', 'si.wShowWindow = 0_u16;', 'wShowWindow: 0usize', 'wShowWindow = 00', 'wShowWindow = 0b0', 'wShowWindow = 0o0', 'wShowWindow = 0X0', 'wShowWindow = 0x0_0',
+    'si.dwFlags |= STARTF_USESHOWWINDOW;',
   ]) assert.equal(rules(text).includes('HIDDEN_STARTUP'), true, text)
   for (const text of [
-    'si.dwFlags |= STARTF_USESHOWWINDOW;', 'si.wShowWindow = SW_SHOW as u16;', 'si.wShowWindow = 1;', 'wShowWindow: 5,', 'si.wShowWindow = 05;', 'si.wShowWindow = 0.5;',
+    'si.wShowWindow = SW_SHOW as u16;', 'si.wShowWindow = 1;', 'wShowWindow: 5,', 'si.wShowWindow = 05;', 'si.wShowWindow = 0.5;',
     'si.wShowWindow = SW_HIDEOUT;', 'wShowWindow: 1u16,', 'wShowWindow: 5u16', 'wShowWindow = 05', 'wShowWindow = 0b1', 'wShowWindow = 0x01', 'xwShowWindow = 0;', '// wShowWindow stays visible', 'si.dwFlags |= STARTF_USESHOWWINDOW; si.wShowWindow = 5;',
   ]) assert.equal(rules(text).includes('HIDDEN_STARTUP'), false, text)
   assert.equal(rules('si.wShowWindow = 0;', 'lib/unit.mjs').includes('HIDDEN_STARTUP'), false)
 })
+
+// rustfmt writes a long call one argument per line (hoai-helper runtime.rs and tests/support/mod.rs do).
+// Every line inside a launch call is checked, up to the call's own closing paren, under the call line's number rules.
+const rustfmtLaunch = (flags: string) => [
+  'let created = unsafe {',
+  '    CreateProcessW(',
+  '        application.as_ptr(),',
+  '        command_line.as_mut_ptr(),',
+  '        null(),',
+  '        null(),',
+  '        0,',
+  `        ${flags},`,
+  '        environment.as_ptr().cast(),',
+  '        cwd.as_ptr(),',
+  '        &startup.StartupInfo,',
+  '        &mut information,',
+  '    )',
+  '};',
+].join('\n')
+// A ")" in a string, a char, a raw string or a comment does not end the call early, and nested parens are counted.
+const closeInside = (argument: string) => ['CreateProcessW(', `    ${argument}`, '    null(),', '    8,', ')'].join('\n')
+// A "(" in a string, a char, a raw string or a comment does not hold the call open past its closing paren.
+const openInside = (argument: string) => ['CreateProcessW(', `    ${argument}`, '    null(),', '    CREATE_UNICODE_ENVIRONMENT,', ');', 'let size = 8;'].join('\n')
+const launchCarryCases: Array<[string, string, string[]]> = [
+  ['one-line-below', 'CreateProcessW(\n    0x08000000,\n    null(),\n)', ['2:0x08000000']],
+  ['six-lines-below-hex', rustfmtLaunch('0x08080400'), ['8:0x08080400']],
+  // The reported text is the number without its type suffix, as on the call line.
+  ['six-lines-below-typed-hex', rustfmtLaunch('0x0800_0000_u32'), ['8:0x0800_0000_']],
+  ['six-lines-below-binary', rustfmtLaunch('0b1000'), ['8:0b1000']],
+  ['six-lines-below-octal', rustfmtLaunch('0o10'), ['8:0o10']],
+  ['six-lines-below-decimal-no-window', rustfmtLaunch('134217728'), ['8:134217728']],
+  ['six-lines-below-decimal-detached', rustfmtLaunch('8'), ['8:8']],
+  ['six-lines-below-or-with-a-name', rustfmtLaunch('CREATE_UNICODE_ENVIRONMENT | 0x08000000'), ['8:0x08000000']],
+  ['creation-flags-chain', ['let child = Command::new(program)', '    .creation_flags(', '        CREATE_UNICODE_ENVIRONMENT', '            | CREATE_BREAKAWAY_FROM_JOB', '            | 134217728,', '    )', '    .spawn()?;'].join('\n'), ['5:134217728']],
+  ['creation-flags-argument-on-the-call-line', 'command.creation_flags(CREATE_UNICODE_ENVIRONMENT\n    | 0x8);', ['2:0x8']],
+  ['close-paren-in-string', closeInside('wide(&format!("{image} run)")).as_ptr(),'), ['4:8']],
+  ['close-paren-in-char', closeInside("name.split(')').count(),"), ['4:8']],
+  ['close-paren-in-raw-string', closeInside('wide(r#"tools)"#).as_ptr(),'), ['4:8']],
+  ['close-paren-in-block-comment', closeInside('null(), /* ) */'), ['4:8']],
+  ['close-paren-in-line-comment', closeInside('null(), // ) ends nothing'), ['4:8']],
+  ['nested-parens-keep-it-open', closeInside('wide(&join(dir, name(id))).as_ptr(),'), ['4:8']],
+  // Near misses: these stay clean.
+  ['visible-flag-name', rustfmtLaunch('CREATE_BREAKAWAY_FROM_JOB'), []],
+  ['visible-flag-number', rustfmtLaunch('0x01000000'), []],
+  ['open-paren-in-string', openInside('wide(&format!("({image}")).as_ptr(),'), []],
+  ['open-paren-in-char', openInside("name.split('(').count(),"), []],
+  ['open-paren-in-raw-string', openInside('wide(r#"tools ("#).as_ptr(),'), []],
+  ['open-paren-in-block-comment', openInside('null(), /* ( */'), []],
+  ['open-paren-in-nested-block-comment', openInside('null(), /* /* inner */ ( */'), []],
+  ['open-paren-in-line-comment', openInside('null(), // see (1'), []],
+  ['nested-parens-then-close', openInside('wide(&join(dir, name(id))).as_ptr(),'), []],
+  ['close-paren-in-string-then-close', openInside('wide(&format!("{image} run)")).as_ptr(),'), []],
+  ['byte-offsets-in-a-call-that-launches-nothing', ['let flags = read_u16(', '    &pe.bytes,', '    offset + 78,', ');', 'let characteristics = u16::from_le_bytes(', '    bytes[offset + 8..offset + 10].try_into().unwrap(),', ');'].join('\n'), []],
+  ['numbers-after-the-closing-paren', 'CreateProcessW(\n    null(),\n) == 0 && size == 8', []],
+  ['a-commented-call-opens-nothing', '// CreateProcessW(\nlet color = 0x08000000;', []],
+]
+for (const [name, source, expectedHits] of launchCarryCases) {
+  test(`launch_call_split_over_lines_is_checked_to_its_closing_paren:${name}`, () => {
+    const hits = api().scanContent('native/unit.rs', source)
+      .filter((item: any) => item.ruleId === 'HIDDEN_FLAG_NUMBER')
+      .map((item: any) => `${item.line}:${item.matchedText}`)
+    assert.deepEqual(hits, expectedHits)
+  })
+}
+
+// A zeroed STARTUPINFOW (mem::zeroed, zeroed(), Default::default) keeps wShowWindow at 0, which is SW_HIDE, so
+// STARTF_USESHOWWINDOW hides the window unless a visible wShowWindow is beside it. Visible means a non-zero number or
+// an SW_ name other than SW_HIDE. Beside means at most 3 lines away (the same line counts) and not inside a { } block
+// that the flag is outside of.
+const startupFlagCases: Array<[string, string, number[]]> = [
+  ['mem-zeroed-no-show-value', 'let mut si: STARTUPINFOW = unsafe { mem::zeroed() };\nsi.cb = size_of::<STARTUPINFOW>() as u32;\nsi.dwFlags = STARTF_USESHOWWINDOW;', [3]],
+  ['default-no-show-value', 'let mut si: STARTUPINFOW = Default::default();\nsi.dwFlags |= STARTF_USESHOWWINDOW;', [2]],
+  ['literal-default-rest-no-show-value', 'let si = STARTUPINFOW {\n    cb: size_of::<STARTUPINFOW>() as u32,\n    dwFlags: STARTF_USESHOWWINDOW,\n    ..Default::default()\n};', [3]],
+  ['literal-zeroed-rest-no-show-value', 'let si = STARTUPINFOW {\n    dwFlags: STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES,\n    ..unsafe { zeroed() }\n};', [2]],
+  ['flag-alone', 'si.dwFlags |= STARTF_USESHOWWINDOW;', [1]],
+  ['zero-beside-in-a-literal', 'let si = STARTUPINFOW {\n    dwFlags: STARTF_USESHOWWINDOW,\n    wShowWindow: 0,\n    ..Default::default()\n};', [2]],
+  ['sw-hide-beside', 'si.dwFlags = STARTF_USESHOWWINDOW;\nsi.wShowWindow = SW_HIDE as u16;', [1]],
+  ['snake-case-zero-beside', 'si.dwFlags = STARTF_USESHOWWINDOW;\nsi.w_show_window = 0x0;', [1]],
+  ['a-variable-is-not-visible', 'si.dwFlags = STARTF_USESHOWWINDOW;\nsi.wShowWindow = show;', [1]],
+  ['a-comparison-is-not-visible', 'si.dwFlags = STARTF_USESHOWWINDOW;\nassert!(si.wShowWindow == 1);', [1]],
+  ['a-field-type-is-not-visible', 'struct Start {\n    flags: u32, // STARTF_USESHOWWINDOW\n    wShowWindow: u16,\n}', [2]],
+  ['four-lines-below-is-not-beside', 'si.dwFlags = STARTF_USESHOWWINDOW;\nsi.hStdInput = input;\nsi.hStdOutput = output;\nsi.hStdError = error;\nsi.wShowWindow = 1;', [1]],
+  ['four-lines-above-is-not-beside', 'si.wShowWindow = 1;\nsi.hStdInput = input;\nsi.hStdOutput = output;\nsi.hStdError = error;\nsi.dwFlags = STARTF_USESHOWWINDOW;', [5]],
+  ['visible-only-in-a-later-branch', 'si.dwFlags |= STARTF_USESHOWWINDOW;\nif visible {\n    si.wShowWindow = SW_SHOWNORMAL as u16;\n}', [1]],
+  ['visible-only-in-an-earlier-branch', 'if visible {\n    si.wShowWindow = SW_SHOWNORMAL as u16;\n}\nsi.dwFlags |= STARTF_USESHOWWINDOW;', [4]],
+  ['visible-only-in-another-function', 'fn show(si: &mut STARTUPINFOW) { si.wShowWindow = 1; }\nfn start(si: &mut STARTUPINFOW) { si.dwFlags = STARTF_USESHOWWINDOW; }', [2]],
+  // Every mention counts, like every other name the guard reports: an import and a comment too.
+  ['an-import-counts', 'use windows_sys::Win32::System::Threading::{STARTF_USESHOWWINDOW, STARTUPINFOW};', [1]],
+  ['a-comment-counts', '// STARTF_USESHOWWINDOW keeps the window visible', [1]],
+  // A visible value counts only in code: a comment or a string that holds one is not a way to switch the report off.
+  ['a-visible-value-in-a-line-comment-does-not-count', 'si.dwFlags = STARTF_USESHOWWINDOW;\n// si.wShowWindow = SW_SHOWNORMAL as u16;', [1]],
+  ['a-visible-value-in-a-trailing-comment-does-not-count', 'si.dwFlags = STARTF_USESHOWWINDOW; // wShowWindow: 1', [1]],
+  ['a-visible-value-in-a-block-comment-does-not-count', 'si.dwFlags = STARTF_USESHOWWINDOW;\n/* si.wShowWindow = 1; */', [1]],
+  ['a-visible-value-in-a-string-does-not-count', 'si.dwFlags = STARTF_USESHOWWINDOW;\nlog("si.wShowWindow = 1");', [1]],
+  ['a-visible-value-in-a-raw-string-does-not-count', 'si.dwFlags = STARTF_USESHOWWINDOW;\nlet note = r#"wShowWindow: 5"#;', [1]],
+  // Near misses: these stay clean.
+  ['visible-name-same-line', 'si.dwFlags |= STARTF_USESHOWWINDOW; si.wShowWindow = SW_SHOWNORMAL as u16;', []],
+  ['one-next-line', 'si.dwFlags = STARTF_USESHOWWINDOW;\nsi.wShowWindow = 1;', []],
+  ['visible-name-line-above', 'si.wShowWindow = SW_SHOWNORMAL as u16;\nsi.dwFlags = STARTF_USESHOWWINDOW;', []],
+  ['visible-name-in-a-zeroed-literal', 'let si = STARTUPINFOW {\n    cb: size_of::<STARTUPINFOW>() as u32,\n    dwFlags: STARTF_USESHOWWINDOW,\n    wShowWindow: SW_SHOWNORMAL as u16,\n    ..unsafe { zeroed() }\n};', []],
+  ['literal-then-visible-statement', 'let mut si = STARTUPINFOW { dwFlags: STARTF_USESHOWWINDOW, ..Default::default() };\nsi.wShowWindow = SW_SHOWNORMAL as u16;', []],
+  ['snake-case-typed-number', 'si.dwFlags = STARTF_USESHOWWINDOW;\nsi.w_show_window = 5u16;', []],
+  ['hex-one', 'si.dwFlags = STARTF_USESHOWWINDOW;\nsi.wShowWindow = 0x1;', []],
+  ['name-in-parens', 'si.dwFlags = STARTF_USESHOWWINDOW;\nsi.wShowWindow = (SW_SHOW as u16);', []],
+  ['three-lines-below-is-beside', 'si.dwFlags = STARTF_USESHOWWINDOW;\nsi.hStdOutput = output;\nsi.hStdError = error;\nsi.wShowWindow = 1;', []],
+  ['three-lines-above-is-beside', 'si.wShowWindow = 1;\nsi.hStdOutput = output;\nsi.hStdError = error;\nsi.dwFlags = STARTF_USESHOWWINDOW;', []],
+  ['braces-in-strings-and-comments-open-no-block', 'si.dwFlags = STARTF_USESHOWWINDOW; // {\nlog("{");\nsi.wShowWindow = 1;', []],
+  ['visible-after-the-branch-that-sets-the-flag', 'if console {\n    si.dwFlags |= STARTF_USESHOWWINDOW;\n}\nsi.wShowWindow = 1;', []],
+  ['visible-in-code-with-a-trailing-comment', 'si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = 1; // set ")"', []],
+]
+for (const [name, source, expectedLines] of startupFlagCases) {
+  test(`startup_flag_needs_a_visible_show_value_beside_it:${name}`, () => {
+    const lines = api().scanContent('native/unit.rs', source)
+      .filter((item: any) => item.ruleId === 'HIDDEN_STARTUP' && item.matchedText === 'STARTF_USESHOWWINDOW')
+      .map((item: any) => item.line)
+    assert.deepEqual(lines, expectedLines)
+    assert.equal(api().scanContent('lib/unit.mjs', source).some((item: any) => item.ruleId === 'HIDDEN_STARTUP'), false, 'native only')
+  })
+}
 
 test('task_scheduler_com_is_reported_in_every_root', () => {
   api()
