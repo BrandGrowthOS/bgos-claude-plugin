@@ -8,7 +8,9 @@ Notable changes to the HOAI Claude Code plugin.
 
 A server without the new route says so in one line and pairing still succeeds. A pairing that ends with no agent bound installs nothing; pairing again once the agent exists gives it its key.
 
-Guard: `test/apps-identity-from-pairing.test.ts`. Needs the BGOS backend half (branch `lane/appsident1-bgos`).
+An agent that already has a signing key keeps it. The server installs a pairing's key only on an agent with no key yet (or that already has this very key), so a plain "Add an agent" code never moves an existing agent's owner minted key, and a pairing that found its key already active is spent, so its token can never undo a later owner rotation. On this computer, pairing again without `--assistant-id` no longer replaces the agent's vault identity before the server answers: when the agent's vault host file already holds another identity, the new key is offered first and written only after the server installed it, and the file is proven writable (the same atomic owner only write of the record as it is) before the server is asked. On a 404, a refusal, no answer, or a folder that cannot take the key, the file, its registration and the owner's pin stay exactly as they were, and pairing says so in one line.
+
+Guard: `test/apps-identity-from-pairing.test.ts` (8 cases; the two re-pair cases of review RVAPPSIDENT1 Q2 and the post first order failed on the appsident1 code, 3 of 7 red). Needs the BGOS backend half (branch `lane/appsidentfix1-bgos`).
 
 ## 0.91.25
 

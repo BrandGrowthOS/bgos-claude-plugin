@@ -42,7 +42,7 @@ Every other refusal stays here: no such item, an item that is not a login, a
 login of another owner, a host the owner has not pinned and a turn not admitted
 for the owner.
 
-## The agent identity comes with pairing (0.91.25)
+## The agent identity comes with pairing (0.91.26)
 
 Pairing (`bin/bgos-pair.mjs`) makes the agent's Ed25519 identity on this
 computer, or keeps the one already in this file when the agent is pinned. The
@@ -50,10 +50,18 @@ pair code carries only its public half (`signing_public_key` on
 `/integrations/pair-exchange`), the private half goes into this owner only
 file, and then this pairing's own token asks HOAI to install exactly that key
 (`POST /integrations/pairings/<id>/signing-key`). HOAI installs only the key
-the pair code carried, only for the one agent the pairing serves, and only
+the pair code carried, only for the one agent the pairing serves, only on an
+agent that has no signing key yet (or already has this very key), and only
 once per pairing. So a freshly paired agent signs its own requests, and the
 connected apps tools work, with no vault step. The zero setup offer below
 then offers this same identity, so the vault adds a host key and nothing else.
+
+An agent that already has a key keeps it: a pair code never moves it, and the
+owner changes it from HOAI (the rotation, or the zero setup accept). When this
+file already holds another identity and the agent pairs again without
+`--assistant-id`, the new key is offered to HOAI first and written here only
+after HOAI installed it, so a refusal or an older server leaves this file, its
+registration and the owner's pin exactly as they were.
 
 ## Setting up the host: nothing to do (0.90.0)
 
