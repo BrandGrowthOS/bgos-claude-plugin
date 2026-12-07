@@ -293,6 +293,7 @@ import {
   type RestingEpisode,
   type RestingSignal,
 } from './lib/resting.js'
+import { readClaudeStartedAtMs, standingLimitFromTail, standingLimitSignal } from './lib/stuck-limit.js'
 import {
   ClaudeLoginWatcher,
   LOGIN_OK,
@@ -2298,6 +2299,17 @@ let emittedResting: RestingEpisode | null = null
 // ticks pile up duplicate PATCHes for the same episode, or complete out of
 // order and leave the backend on a stale resetAt.
 let restingSweepInFlight = false
+// When this daemon's own claude started (lib/stuck-limit.ts): read once per
+// claude pid, a failed read is tried again on the next sweep.
+let claudeStartRead: { pid: number; startedAtMs: number | null } | null = null
+function agentClaudeStartedAtMs(now: number): number | null {
+  const pid = agentClaudePid()
+  if (pid === null) return null
+  if (claudeStartRead?.pid === pid && claudeStartRead.startedAtMs !== null) return claudeStartRead.startedAtMs
+  const startedAtMs = readClaudeStartedAtMs({ pid, platform: process.platform, now, exec: defaultExecSync })
+  claudeStartRead = { pid, startedAtMs }
+  return startedAtMs
+}
 function reportResting(): void {
   if (restingSweepInFlight) return
   restingSweepInFlight = true
@@ -2308,6 +2320,23 @@ function reportResting(): void {
       signal = restingWatcher.scan(now)
     } catch {
       signal = null
+    }
+    // The limit THIS session is still on (BGOS mission 559). Claude Code's
+    // limit picker writes nothing while it waits for a key, so the scan above,
+    // which reads only records under ten minutes old, never tells a daemon
+    // that started later (an update, a connector restart, a crash) that its
+    // own session is stopped. The bound session's own tail does, unless this
+    // claude started after the record (a restart has no picker yet). It wins
+    // over the scan: the bound session's newest truth is the limit, whatever
+    // another session in the folder did.
+    try {
+      const standing = standingLimitSignal(
+        standingLimitFromTail(sessionBinder.readBoundTail() ?? '', now),
+        agentClaudeStartedAtMs(now),
+      )
+      if (standing) signal = standing
+    } catch {
+      /* a status nicety must never break the server */
     }
     const tick = resolveRestingTick(
       { observed: observedResting, emitted: emittedResting },
@@ -10873,6 +10902,9 @@ function checkReplyOverdue(): void {
     const remindFrom = p.remindFromTs ?? p.ts
     const deafAction = deafSessionAction({
       live: channelLiveness.recentlyLive(now, REPLY_OVERDUE_MS),
+      // The account is the cause (a dead login, a usage limit): the session
+      // cannot answer a probe, and the server names the cause (mission 559).
+      accountFault: currentAccountError(now) !== null,
       pending: p.remindFromTs === undefined ? p : { ...p, ts: remindFrom },
       now,
       alreadyEscalated: deafEscalationDone,
