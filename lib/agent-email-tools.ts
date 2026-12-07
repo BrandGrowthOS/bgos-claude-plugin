@@ -376,7 +376,7 @@ export const EMAIL_TOOL_DECLS = Object.freeze([
       'Send (on the email card in your chat with them, or the draft in your Email chat): ' +
       'that is the normal path, so say it is waiting for their Send, never that you cannot ' +
       'send email. Say exactly what it answered, and never say an email was ' +
-      'sent unless it answered sent. With files there is no card: the server decides by your owner\'s setting. ' +
+      'sent unless it answered sent. With files there is no approval card: the server decides by your owner\'s setting. ' +
       EMAIL_SIGNATURE_SENTENCE + ' ' + AGENT_EMAIL_FILES_SENTENCE,
     inputSchema: {
       type: 'object' as const,
@@ -613,6 +613,9 @@ const HELD_REASONS: Readonly<Record<string, string>> = Object.freeze({
   owner_limit: 'your owner\'s agents sent 100 emails today',
   warm_up_limit: 'the daily limit for the new sending domain is reached',
   thread_limit: 'this conversation already had 5 emails today',
+  approval_required: 'your owner approves every email before it is sent and this send did not carry their approval for exactly this email',
+  too_long_to_approve: 'it is too long for an approval card, so only your owner can send it',
+  domain_off: 'your company email domain is not ready to send, or your owner\'s plan no longer includes it',
 })
 
 /**
@@ -678,7 +681,11 @@ function renderSend(answer: unknown, text = '', { alwaysAskOff = false, withoutC
   if (a.outcome === 'draft') {
     if (reason === null) {
       // Ask me before every send (and Drafts only): the owner sends the draft with Send, where they can edit it first.
-      return { content: [{ type: 'text', text: `Not sent yet: it waits as a draft for your owner, who sends it with Send in your Email chat and can edit it first (${draftLine(draft)}). ${WAITS_FOR_SEND}\n${json}` }] }
+      // With a cardId (Drafts only while the email card is on) it is on the card in the agent's chat with its owner.
+      const where = typeof a.cardId === 'string' && a.cardId !== ''
+        ? 'on a card in your chat with them, where they can open it, edit it and send it'
+        : 'in your Email chat, where they send it with Send and can edit it first'
+      return { content: [{ type: 'text', text: `Not sent yet: it waits as a draft for your owner, ${where} (${draftLine(draft)}). ${WAITS_FOR_SEND}\n${json}` }] }
     }
     return { content: [{ type: 'text', text: `Not sent: ${heldWhy(reason)}, so it waits as a draft for your owner with that reason shown (${draftLine(draft)}). Do not try again; tell your owner.\n${json}` }] }
   }
