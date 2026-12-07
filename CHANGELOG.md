@@ -2,6 +2,14 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.25
+
+**After the agent closes its browser, its browser tools stay listed, and a full browser storage names the owner's way out.** When an agent closed its managed browser in HOAI, the bundled shim's tool list dropped to `hoai_browser_status` alone, and Claude Code got the other browser tools back only after a status call. The shim now keeps answering the last browser tool list it served that client, but only where the browser was reached: the desktop's host probe said the app is online, or the managed browser itself refused the shim's initialize with a `browser_profile_*` code or as busy. A failed `/rpc/resolve`, a failed host probe, a desktop app that is not running, or a client that never listed still gets the status tool alone. Lists are kept per verified client (person, chat and session), so one person never gets another's, and at most 32 are kept. Every call is still checked afresh, so a call on the closed browser is refused with that state's sentence and nothing runs. Separately, `browser_profile_storage_full` now asks the owner to open this browser in Home of Agents, which clears old saves, instead of asking them to free space nobody could free.
+
+`bin/hoai-browser-mcp.mjs` is re-vendored byte for byte from BGOS `3c571921603d132d08e5af9fe9edd15c79930c79` (PR #6993, fix/browser-profile-retention, with PR #6987 merged into it), SHA-256 `eb30474e8da2d4957c37fdb2fcb5f7bbe822b4ac4531eb0f6e7902f19833656f`, at parity.
+
+Guards: `test/hoai-browser-mcp.close-tools.test.ts` (11 cases, ported from BGOS `shim.close-tools.test.js`; 9 of 11 fail on the previous copy), `test/hoai-browser-mcp.refusals.test.ts` (the storage_full sentence, ported from BGOS `shim.refusals.test.js`), `test/hoai-browser-mcp.vendor.test.ts`, `scripts/check-browser-shim-source.mjs`.
+
 ## 0.91.24
 
 After an account switch, the Helper reports when the restarted agent first finishes a turn on the selected saved account. The report carries the switch job ID, account ID, and completion time.
