@@ -24,7 +24,7 @@ import { mkdtemp, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { main, PAIR_EXIT_CODES } from '../bin/bgos-pair.mjs'
+import { agentIdentityLine, main, PAIR_EXIT_CODES } from '../bin/bgos-pair.mjs'
 import { agentSigningSecret, handleAppsTool } from '../lib/apps-tools.ts'
 import { a2aKeyId, hostPinStatus, readHostRecord, writeHostRecord } from '../lib/vault-host.mjs'
 
@@ -323,6 +323,99 @@ test('a vault folder that cannot take the new key: nothing is asked of the serve
     assert.equal(hostPinStatus(after), 'pinned')
     assert.deepEqual(await readdir(dir), ['vault-host.json'], 'no temporary file is left')
     assert.match(output, /keeps the agent's current signing key/)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+/**
+ * appsidentfix2 D (review RVAPPSIDENT2 Q7). Once the server holds a key for
+ * the agent, a pair again is refused (appsidentfix1 F2, the agentHasKey 409),
+ * and since appsidentfix2 B a plain code pinned to an existing agent installs
+ * nothing either. So no line may send the person to pair again for a key:
+ * only the owner changing the agent's key in HOAI helps.
+ */
+const OWNER_REMEDY = /ask the owner to change this agent's key in HOAI/
+
+test('the server installed the new key but this computer could not store it: the line says to ask the owner to change the key, not to pair again', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+  const { home, dir } = await pinnedHome()
+  const { chmod } = await import('node:fs/promises')
+  try {
+    const second = backend()
+    // The server installs, then the folder stops taking writes before this
+    // computer stores the new key (the narrow race the preflight cannot close).
+    const lockingAfterInstall = (async (input: string | URL | Request, init?: RequestInit) => {
+      const answer = await second.fetchImpl(input, init)
+      if (String(input).endsWith(`/pairings/${PAIRING}/signing-key`)) await chmod(dir, 0o500)
+      return answer
+    }) as typeof fetch
+    let code, output
+    try {
+      ({ code, output } = await pairFresh(lockingAfterInstall, home))
+    } finally {
+      await chmod(dir, 0o700)
+    }
+    assert.equal(code, PAIR_EXIT_CODES.DONE, output)
+    assert.ok(second.state.installedKey, 'the server did install the new key')
+    assert.match(output, OWNER_REMEDY)
+    assert.doesNotMatch(output, /pair(ed)? again/i)
+    assert.ok(!output.includes(second.state.installedKey!), 'no key is printed')
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('a server that refuses the install because the agent already has a key: the line says to ask the owner to change the key, not to pair again', async () => {
+  const server = backend({ refuses: { status: 409, message: 'This agent already has a signing key. The owner changes it from HOAI; pair with --assistant-id to keep the key this computer has.' } })
+  const { home, code, output } = await pairFresh(server.fetchImpl as typeof fetch)
+  try {
+    assert.equal(code, PAIR_EXIT_CODES.DONE, output)
+    assert.equal(server.state.enrollCalls, 1)
+    assert.match(output, OWNER_REMEDY)
+    assert.doesNotMatch(output, /until it is paired again/)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('no line for an agent left without a working key tells the person to pair again', () => {
+  for (const result of [
+    { kind: 'refused', message: 'This agent already has a signing key.' },
+    { kind: 'store_failed' },
+    { kind: 'store_failed', installed: true },
+    { kind: 'unreachable' },
+  ]) {
+    const line = agentIdentityLine(result)
+    assert.match(line, OWNER_REMEDY, `${result.kind}: ${line}`)
+    assert.doesNotMatch(line, /pair(ed)? again/i, `${result.kind}: ${line}`)
+  }
+  // A server with no install route never took a key: its line is unchanged.
+  assert.match(agentIdentityLine({ kind: 'not_offered' }), /does not take an agent key at pairing yet/)
+})
+
+/**
+ * appsidentfix2, the review's low note (bin/bgos-pair.mjs:333 and :340). The
+ * kept path read the record once and then proved the folder writable by
+ * writing that same record back: a pin another process wrote in between was
+ * put back to the older record. The proof now writes a temporary file only,
+ * so the record is never rewritten until the server installed the new key.
+ */
+test('pairing again that keeps the pinned identity never rewrites the record it read', { skip: process.platform === 'win32' }, async () => {
+  const { home, dir, before } = await pinnedHome()
+  try {
+    const { stat } = await import('node:fs/promises')
+    const file = join(dir, 'vault-host.json')
+    const was = await stat(file)
+    const bytes = await readFile(file, 'utf8')
+    const second = backend({ refuses: { status: 409, message: 'This agent already has a signing key.' } })
+    const { code, output } = await pairFresh(second.fetchImpl as typeof fetch, home)
+    assert.equal(code, PAIR_EXIT_CODES.DONE, output)
+    assert.equal(second.state.enrollCalls, 1)
+    const now = await stat(file)
+    assert.equal(now.ino, was.ino, 'the record file is the same file: nothing was written over it')
+    assert.equal(await readFile(file, 'utf8'), bytes)
+    assert.deepEqual((await readHostRecord(dir)).pin, before.pin)
+    assert.deepEqual(await readdir(dir), ['vault-host.json'], 'the write proof leaves no temporary file')
   } finally {
     await rm(home, { recursive: true, force: true })
   }

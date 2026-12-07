@@ -52,7 +52,9 @@ file, and then this pairing's own token asks HOAI to install exactly that key
 (`POST /integrations/pairings/<id>/signing-key`). HOAI installs only the key
 the pair code carried, only for the one agent the pairing serves, only on an
 agent that has no signing key yet (or already has this very key), and only
-once per pairing. So a freshly paired agent signs its own requests, and the
+once per pairing. An agent that existed before the pairing takes a key only
+from a code the owner made for that agent: a plain "Add an agent" code pinned
+to it with `--assistant-id` carries no key onto it. So a freshly paired agent signs its own requests, and the
 connected apps tools work, with no vault step. The zero setup offer below
 then offers this same identity, so the vault adds a host key and nothing else.
 
@@ -61,7 +63,10 @@ owner changes it from HOAI (the rotation, or the zero setup accept). When this
 file already holds another identity and the agent pairs again without
 `--assistant-id`, the new key is offered to HOAI first and written here only
 after HOAI installed it, so a refusal or an older server leaves this file, its
-registration and the owner's pin exactly as they were.
+registration and the owner's pin exactly as they were. When pairing ends with
+the agent holding no working key (HOAI refused, no answer, or this computer
+could not store the key), pairing again does not help: pairing says to ask the
+owner to change this agent's key in HOAI.
 
 ## Setting up the host: nothing to do (0.90.0)
 

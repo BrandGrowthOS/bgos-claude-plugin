@@ -62,7 +62,7 @@ import { installHoaiCli } from './hoai-core.mjs'
 import { preseedClaudeTrust } from '../lib/claude-preseed.mjs'
 import { identityFilePath, identityFromMe, writeAgentIdentity } from '../lib/agent-identity.mjs'
 import { agentStateDir } from '../lib/agent-inventory.mjs'
-import { provisionSigningIdentity, readHostRecord, vaultHostDir, writeHostRecord } from '../lib/vault-host.mjs'
+import { proveHostDirWritable, provisionSigningIdentity, readHostRecord, vaultHostDir } from '../lib/vault-host.mjs'
 import { createPrivateKey, createPublicKey, generateKeyPairSync } from 'node:crypto'
 import { refreshInstalledPlugin, refreshReportLines } from '../lib/installed-plugin-refresh.mjs'
 import { runClaudeCli } from '../lib/plugin-cli.mjs'
@@ -324,6 +324,13 @@ function identityHalvesMatch(identity) {
  * 404, a refusal or no answer the file, its registration and its pin are
  * exactly as they were. A home with no identity yet stores first, as before,
  * so a key the computer cannot keep is never installed.
+ *
+ * appsidentfix2: the record is read once, here, and the kept path never
+ * writes it back. The write proof is a temporary file of the same atomic
+ * owner only write (proveHostDirWritable), so a pin another process wrote
+ * after this read is never put back to the older record. When the server
+ * installed the key and this computer still could not store it, the result
+ * says so (`installed: true`): only the owner changing the key helps then.
  */
 export async function installAgentIdentity({ home, assistantId, identity, apiBase, pairingId, pairingToken, fetchImpl = fetch }) {
   const id = validAssistantIdText(assistantId)
@@ -334,10 +341,10 @@ export async function installAgentIdentity({ home, assistantId, identity, apiBas
   const kept = Boolean(existing?.signingSecret && existing?.identityPublic && existing.identityPublic !== identity.identityPublic)
   if (kept) {
     if (!identityHalvesMatch(identity)) return { kind: 'store_failed', kept }
-    // Prove the file can be written before the server is asked: the same
-    // atomic owner only write of the record exactly as it is, so a folder
-    // that cannot take the new key never gets a key installed on the server.
-    try { await writeHostRecord(dir, existing) } catch { return { kind: 'store_failed', kept } }
+    // Prove the folder takes the atomic write before the server is asked, so
+    // a folder that cannot take the new key never gets a key installed on the
+    // server. Only a temporary file is written: the record stays as it is.
+    try { await proveHostDirWritable(dir) } catch { return { kind: 'store_failed', kept } }
   } else if (!(await storeAgentIdentity(dir, id, identity))) {
     return { kind: 'store_failed' }
   }
@@ -355,7 +362,7 @@ export async function installAgentIdentity({ home, assistantId, identity, apiBas
   if (answer.ok && answer.body?.installed === true) {
     // Confirmed: only now does the new identity replace the earlier one (and
     // the earlier registration and pin, which described the earlier key).
-    if (kept && !(await storeAgentIdentity(dir, id, identity))) return { kind: 'store_failed' }
+    if (kept && !(await storeAgentIdentity(dir, id, identity))) return { kind: 'store_failed', installed: true }
     return { kind: 'installed' }
   }
   if (answer.status === 404) return { kind: 'not_offered', kept }
@@ -364,6 +371,13 @@ export async function installAgentIdentity({ home, assistantId, identity, apiBas
     : `HTTP ${answer.status}`
   return { kind: 'refused', message, kept }
 }
+
+/**
+ * What helps an agent left without a working key. Not a pair again: once the
+ * server holds a key for the agent a pair again is refused (agentHasKey), and
+ * a plain code pinned to an existing agent installs no key (appsidentfix2 B).
+ */
+const OWNER_CHANGES_KEY = 'ask the owner to change this agent\'s key in HOAI'
 
 /** The one line pairing prints for installAgentIdentity's result. Never a key. */
 export function agentIdentityLine(result) {
@@ -383,11 +397,13 @@ export function agentIdentityLine(result) {
     case 'not_offered':
       return 'note: this HOAI server does not take an agent key at pairing yet, so connected apps wait for the vault set up.'
     case 'refused':
-      return `note: the server did not install this agent's signing key (${result.message}); connected apps will refuse until it is paired again.`
+      return `note: the server did not install this agent's signing key (${result.message}), so connected apps will refuse this agent; ${OWNER_CHANGES_KEY}.`
     case 'unreachable':
-      return 'note: could not reach the server to install this agent\'s signing key; pair again for connected apps.'
+      return `note: could not reach the server to install this agent's signing key, so connected apps will refuse this agent; ${OWNER_CHANGES_KEY}.`
     default:
-      return 'note: could not store this agent\'s signing key on this computer; connected apps will refuse until it is paired again.'
+      return result?.installed
+        ? `note: the server installed this agent's new signing key but this computer could not store it, so connected apps will refuse this agent; ${OWNER_CHANGES_KEY}.`
+        : `note: could not store this agent's signing key on this computer, so connected apps will refuse this agent; ${OWNER_CHANGES_KEY}.`
   }
 }
 
@@ -2085,7 +2101,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
     if (installed.kind === 'installed') console.log(line)
     else console.error(line)
   } else {
-    console.error('[bgos-pair] note: no agent is bound yet, so no signing key was installed; pair again once the agent exists for connected apps.')
+    console.error('[bgos-pair] note: no agent is bound yet, so no signing key was installed; for connected apps, once the agent exists, ask the owner to change its key in HOAI.')
   }
   // Finding A (board row 05893eed): the one click Connect script's `claude
   // plugin install hoai@hoai` answers "already installed" for ANY installed
