@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.30
+
+**The held usage limit stop's wiring is now guarded.** No code changes. A test reads `server.ts` and fails when the heartbeat stops carrying the held stop (`currentAccountError` passing `held: heldLimit`, which the heartbeat's `lastError` reads) or when the held file is no longer read at boot before the boot heartbeat. A review mutant that dropped `held: heldLimit` passed all 195 tests before this. (0.91.29 is taken by another fix on the public plugin.)
+
+Guards: `test/stuck-limit-held.test.ts`.
+
 ## 0.91.28
 
 **A usage limit stop is reported until the session truly answers again.** The daemon read a standing limit only while its reset was still ahead and while the record sat in the last 256 KB of the transcript, and forgot it on a restart, so past the reset (the limit picker still waits for a key), behind a long queue, or right after a daemon restart on the picker, its heartbeat read healthy and the server could only guess. Now, once a limit record is seen, the daemon holds it (`lib/stuck-limit.ts` `nextHeldLimit`, kept in the agent's state folder as `held-limit.json`) until a real main loop turn after the record, and reports `claude_usage_limit` with the record's own time and reset even past the reset. A claude started after the record still never starts a stop. The first limit and login reads run before the boot heartbeat, so a restart on the picker never sends a beat with no error first.

@@ -158,6 +158,36 @@ test('P2: the boot heartbeat is sent only after the first limit and login sweeps
   assert.match(before, /\n\s*sweepClaudeLogin\(\)\n/, 'sweepClaudeLogin() runs once before the boot beat')
 })
 
+// THE WIRING THAT MAKES THE HELD STOP REACH THE SERVER (lane stuckfix3,
+// REPORT-RVSTUCKLIMIT2 G3). The pure rule above is tested; these three lines of
+// server.ts are what put it on the heartbeat, and a review mutant that dropped
+// `held: heldLimit` from currentAccountError survived 195 tests. Read from the
+// source because server.ts runs a daemon when imported.
+test('G3: the heartbeat carries the held stop, and the held file is read at boot', () => {
+  const src = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
+  const fn = /\nfunction currentAccountError\([^)]*\)[^{]*\{([\s\S]*?)\n\}/.exec(src)
+  assert.ok(fn, 'currentAccountError is defined at the top level of server.ts')
+  // The account error every beat reports passes the held stop.
+  assert.match(
+    fn[1],
+    /heartbeatClaudeAccountError\(\{[^}]*\bheld:\s*heldLimit\b[^}]*\}\)/,
+    'currentAccountError hands heartbeatClaudeAccountError the held stop',
+  )
+  // ...and the heartbeat's lastError is built from it.
+  const beat = src.indexOf('versionHeartbeat = startVersionHeartbeat(')
+  assert.ok(beat > 0)
+  const lastError = /\n\s*lastError: \(\) => \{([\s\S]*?)\n\s*\},\n/.exec(src.slice(beat))
+  assert.ok(lastError, 'the boot heartbeat has a lastError reader')
+  assert.match(lastError[1], /currentAccountError\(now\)/, 'the heartbeat lastError asks currentAccountError')
+  // The held file is read when the daemon starts, before the boot heartbeat,
+  // and written each time the held stop moves.
+  const read = /\nlet heldLimit\b[^=\n]*=\s*readHeldLimitFile\(HELD_LIMIT_FILE\)\n/.exec(src)
+  assert.ok(read, 'heldLimit starts from readHeldLimitFile(HELD_LIMIT_FILE)')
+  assert.ok(read.index < beat, 'the held file is read before the boot heartbeat')
+  assert.match(src, /\n\s*writeHeldLimitFile\(HELD_LIMIT_FILE, next\)\n/, 'the held stop is written when it moves')
+  assert.match(src, /\n\s*heldLimit = next\n/, 'the held stop in memory follows the read')
+})
+
 test('a claude started after the record never starts a stop (a restart has no picker yet)', () => {
   const restarted = LIMIT_AT_MS + 60_000
   assert.equal(nextHeldLimit({ held: null, tail: PICKER_TAIL, nowMs: BEFORE_RESET_MS, claudeStartedAtMs: restarted }), null)
