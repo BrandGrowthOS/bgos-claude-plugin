@@ -2,13 +2,21 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.91.25
+## 0.91.26
 
 **A freshly paired agent can use connected apps.** Before, `apps_list`, `apps_tools` and `apps_run` refused every call with "This computer needs a signing identity for this agent to use connected apps." until a separate vault set up gave the agent a signing key. Now pairing does it: `bgos-pair` makes the agent's Ed25519 identity on this computer (or keeps the one already in the agent's vault host file when the agent is pinned), sends only its public half with the pair code (`signing_public_key`), stores the private half in the agent's owner only vault host file (`~/.bgos-agent/<id>/vault/vault-host.json`, the same file and the same Windows access check the vault uses), and then asks the server, with this pairing's own token, to install exactly that key for the agent (`POST /integrations/pairings/:id/signing-key`). The server installs only the key the pair code carried, only for the one agent the pairing serves, and only once per pairing. The private key is never printed, logged, sent or put in an environment variable.
 
 A server without the new route says so in one line and pairing still succeeds. A pairing that ends with no agent bound installs nothing; pairing again once the agent exists gives it its key.
 
 Guard: `test/apps-identity-from-pairing.test.ts`. Needs the BGOS backend half (branch `lane/appsident1-bgos`).
+
+## 0.91.25
+
+**After the agent closes its browser, its browser tools stay listed, and a full browser storage names the owner's way out.** When an agent closed its managed browser in HOAI, the bundled shim's tool list dropped to `hoai_browser_status` alone, and Claude Code got the other browser tools back only after a status call. The shim now keeps answering the last browser tool list it served that client, but only where the browser was reached: the desktop's host probe said the app is online, or the managed browser itself refused the shim's initialize with a `browser_profile_*` code or as busy. A failed `/rpc/resolve`, a failed host probe, a desktop app that is not running, or a client that never listed still gets the status tool alone. Lists are kept per verified client (person, chat and session), so one person never gets another's, and at most 32 are kept. Every call is still checked afresh, so a call on the closed browser is refused with that state's sentence and nothing runs. Separately, `browser_profile_storage_full` now asks the owner to open this browser in Home of Agents, which clears old saves, instead of asking them to free space nobody could free.
+
+`bin/hoai-browser-mcp.mjs` is re-vendored byte for byte from BGOS `3c571921603d132d08e5af9fe9edd15c79930c79` (PR #6993, fix/browser-profile-retention, with PR #6987 merged into it), SHA-256 `eb30474e8da2d4957c37fdb2fcb5f7bbe822b4ac4531eb0f6e7902f19833656f`, at parity.
+
+Guards: `test/hoai-browser-mcp.close-tools.test.ts` (11 cases, ported from BGOS `shim.close-tools.test.js`; 9 of 11 fail on the previous copy), `test/hoai-browser-mcp.refusals.test.ts` (the storage_full sentence, ported from BGOS `shim.refusals.test.js`), `test/hoai-browser-mcp.vendor.test.ts`, `scripts/check-browser-shim-source.mjs`.
 
 ## 0.91.24
 
