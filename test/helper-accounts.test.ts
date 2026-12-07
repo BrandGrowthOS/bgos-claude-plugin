@@ -168,6 +168,25 @@ const HOUR = 3600000
 const limitAt = (atMs: number, model: string | null = null, resetsAtMs = now + 4 * HOUR) => ({ atMs, resetsAtMs, model, agentModel: 'opus' })
 const agentOf = async (f: any) => (await f.watcher.snapshot()).agents.find((a: any) => a.assistantId === 41)
 
+test('the agent report emits only the current restart receipt and only for its pairing', async (t) => {
+  const f = fixture(t)
+  const id = await f.add('Fixture account')
+  f.sign(id, 10, 20, 30)
+  await f.assign('now', id, 41)
+  const rpcId = (await f.watcher.snapshot()).statusRpcId
+  const expected = { rpcId, accountId: id, at: new Date(now + 1000).toISOString() }
+  const receipt = { ...expected, switchedAt: now, privateValue: 'fixture only' }
+  Object.assign(f.row, { answerReceipt: receipt })
+  f.setNow(now + 2000)
+  assert.deepEqual((await agentOf(f)).answer, expected)
+  for (const change of [{ rpcId: randomUUID() }, { accountId: randomUUID() }, { at: 'invalid' }, { switchedAt: now - 1 }]) {
+    Object.assign(f.row, { answerReceipt: { ...receipt, ...change } })
+    assert.equal((await agentOf(f)).answer, undefined)
+  }
+  Object.assign(f.row, { answerReceipt: receipt, pairingId: 14 })
+  assert.equal((await agentOf(f)).answer, undefined)
+})
+
 test('Switch at limit waits for the agent own limit line, then switches once and blocks the old account', async (t) => {
   const f = fixture(t)
   const a = await f.add('Primary'),

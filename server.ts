@@ -791,6 +791,7 @@ import {
   userBusExecSync,
 } from './lib/always-on-reconcile.js'
 import { serviceNotesFrom, serviceRefusalFrom } from './lib/agent-service.mjs'
+import { createHelperAnswerRecorder } from './lib/helper-account-answer.js'
 import { heldBadCheckoutVersion, installedPluginsPath, resolvePendingRestartVersion } from './lib/pending-restart.js'
 import {
   AGENT_STATE_FILE_NAME,
@@ -10054,6 +10055,10 @@ const CURSOR_FILE_PATH = resolveCursorFilePath({
   assistantId: ASSISTANT_ID,
   cwd: process.cwd(),
 })
+const recordHelperAccountAnswer = createHelperAnswerRecorder({
+  env: process.env, home: homedir(), assistantId: ASSISTANT_ID, stateDir: pathDirname(CURSOR_FILE_PATH),
+  projectDir: sessionBinder.projectDirectory, cwd: LAUNCH_CWD,
+})
 
 // Outbound email files, final pre push fix: this daemon's own Claude and HOAI folders wherever they were moved, which
 // the name patterns (~/.claude*, ~/.bgos-*) cannot see: the resolved CLAUDE_CONFIG_DIR, the plugin state folder as
@@ -12402,6 +12407,7 @@ let hookLineStartedAt: number | undefined
 function onHookPayload(payload: Record<string, unknown>, line?: SpoolLine): void {
   const event = parseHookEvent(payload)
   if (event === null) return
+  recordHelperAccountAnswer(payload, line?.startedAt)
   const receivedAt = line?.receivedAt ?? Date.now()
   // A skill write is judged by when its line was received, never by when it drains: a SKILL.md written before the
   // owner's Approve never reads taught. Only a Write of a SKILL.md can mark; any other write into the agent skills

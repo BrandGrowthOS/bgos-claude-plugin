@@ -73,10 +73,11 @@ test('the ordinary supervisor starts its pinned conversation using the computer 
   write(tap, '#!/bin/sh\nexit 0\n')
   const statusLine = { type: 'command', command: 'bash "$HOME/.claude/scripts/capkeeper-usage-tap.sh"' }
   write(join(home, '.claude', 'settings.json'), JSON.stringify({ statusLine, env: { privateFixture: true } }))
-  const env: any = { CLAUDE_CODE_OAUTH_TOKEN: 'fixture-ambient-credential' }
+  const env: any = { CLAUDE_CODE_OAUTH_TOKEN: 'fixture-ambient-credential', HOAI_HELPER_ACCOUNT_RESTART: 'previous fixture job' }
   applyHelperAccount({ home, cwd, env, assistantId: '41', sessionId: pin, sessionTranscriptPath, scriptDir })
   assert.equal(env.CLAUDE_CONFIG_DIR, dest)
   assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, undefined)
+  assert.equal(env.HOAI_HELPER_ACCOUNT_RESTART, undefined)
   const settingsPath = join(dest, 'settings.json')
   const settings = JSON.parse(readFileSync(settingsPath, 'utf8'))
   assert.deepEqual(settings.statusLine, statusLine)
