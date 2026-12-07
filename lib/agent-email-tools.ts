@@ -372,7 +372,10 @@ export const EMAIL_TOOL_DECLS = Object.freeze([
       'for me on, it sends only to your owner\'s sending list and within the daily ' +
       'limits; otherwise, or when a rule stops it, it saves a draft for your owner and ' +
       'says why. When your owner chose Always ask, each send first waits for their ' +
-      'approval on a card. Say exactly what it answered, and never say an email was ' +
+      'approval on a card. In Ask me before every send, a send waits for your owner\'s ' +
+      'Send (on the email card in your chat with them, or the draft in your Email chat): ' +
+      'that is the normal path, so say it is waiting for their Send, never that you cannot ' +
+      'send email. Say exactly what it answered, and never say an email was ' +
       'sent unless it answered sent. With files there is no card: the server decides by your owner\'s setting. ' +
       EMAIL_SIGNATURE_SENTENCE + ' ' + AGENT_EMAIL_FILES_SENTENCE,
     inputSchema: {
@@ -612,6 +615,27 @@ const HELD_REASONS: Readonly<Record<string, string>> = Object.freeze({
   thread_limit: 'this conversation already had 5 emails today',
 })
 
+/**
+ * A send that waits for the owner's Send is the expected path in Ask me before every send, not a failure: the agent
+ * says it waits and never that it cannot send (an owner report, 2026-12-07: agents answered "I cannot send an email").
+ */
+const WAITS_FOR_SEND = 'That is the expected path, not a failure: tell your owner in one line that it is waiting for their Send, and never say you cannot send email. Do not send it again.'
+
+/** The held reason as the agent reads it, or null for none. */
+function heldWhy(reason: string | null): string | null {
+  if (reason === null) return null
+  return Object.hasOwn(HELD_REASONS, reason) ? HELD_REASONS[reason]! : `a sending rule stopped it (${reason.replace(/[^a-z_]/g, '').slice(0, 40)})`
+}
+
+/**
+ * The server posted the email card in the agent's chat with its owner (`waiting_for_owner`): the owner sends it,
+ * edits it first, or keeps it as a draft there.
+ */
+function waitingOnCardText(reason: string | null, where: string): string {
+  const why = heldWhy(reason)
+  return `Waiting for your owner: the email is on a card in your chat with them, where they can send it, edit it first, or keep it as a draft${why ? `; it did not go by itself because ${why}` : ''} (${where}). Not sent yet. ${WAITS_FOR_SEND}`
+}
+
 function draftLine(answer: Record<string, unknown>): string {
   const draft = answer && typeof answer === 'object' ? (answer as Record<string, unknown>) : {}
   const id = typeof draft.id === 'string' ? draft.id : 'unknown'
@@ -627,6 +651,9 @@ function renderSend(answer: unknown, text = '', { alwaysAskOff = false, withoutC
     return { content: [{ type: 'text', text: `Sent (${draftLine(draft)}). It shows in your Email chat as sent by you; tell your owner.\n${json}` }] }
   }
   const reason = typeof a.reason === 'string' ? a.reason : null
+  if (a.outcome === 'waiting_for_owner') {
+    return { content: [{ type: 'text', text: `${waitingOnCardText(reason, draftLine(draft))}\n${json}` }] }
+  }
   // v7: the server names it. An approval was needed and the text is over what any card can approve.
   if (a.outcome === 'draft' && reason === 'too_long_to_approve') {
     return { content: [{ type: 'text', text: `${emailSendTooLongDraftText(Array.from(text).length, draftLine(draft))}\n${json}` }] }
@@ -649,10 +676,11 @@ function renderSend(answer: unknown, text = '', { alwaysAskOff = false, withoutC
     }
   }
   if (a.outcome === 'draft') {
-    const why = reason === null
-      ? 'your owner sends every email themselves, so it waits as a draft for them'
-      : `${Object.hasOwn(HELD_REASONS, reason) ? HELD_REASONS[reason] : `a sending rule stopped it (${reason.replace(/[^a-z_]/g, '').slice(0, 40)})`}, so it waits as a draft for your owner with that reason shown`
-    return { content: [{ type: 'text', text: `Not sent: ${why} (${draftLine(draft)}). Do not try again; tell your owner.\n${json}` }] }
+    if (reason === null) {
+      // Ask me before every send (and Drafts only): the owner sends the draft with Send, where they can edit it first.
+      return { content: [{ type: 'text', text: `Not sent yet: it waits as a draft for your owner, who sends it with Send in your Email chat and can edit it first (${draftLine(draft)}). ${WAITS_FOR_SEND}\n${json}` }] }
+    }
+    return { content: [{ type: 'text', text: `Not sent: ${heldWhy(reason)}, so it waits as a draft for your owner with that reason shown (${draftLine(draft)}). Do not try again; tell your owner.\n${json}` }] }
   }
   return {
     content: [{ type: 'text', text: `Not sent as far as HOAI can tell: the server did not answer sent. Tell your owner.\n${json}` }],
@@ -744,6 +772,10 @@ function filesSendRender(answer: unknown, count: number): EmailToolResult {
   const files = emailFilesCountWords(new Array(count))
   if (a.outcome === 'sent') {
     return { content: [{ type: 'text', text: `Sent with ${files} (${draftLine(draft)}). It shows in your Email chat as sent by you; tell your owner.\n${json}` }] }
+  }
+  if (a.outcome === 'waiting_for_owner') {
+    const reason = typeof a.reason === 'string' ? a.reason : null
+    return { content: [{ type: 'text', text: `${waitingOnCardText(reason, `${draftLine(draft)}, with ${files}`)}\n${json}` }] }
   }
   if (a.outcome === 'draft') {
     const reason = typeof a.reason === 'string' ? a.reason : null

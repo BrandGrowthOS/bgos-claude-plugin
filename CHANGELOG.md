@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.29
+
+**An email that waits for the owner's Send is reported as waiting, never as "I cannot send".** In Ask me before every send, `email_send` writes a draft the owner sends, and the tool told the agent "Not sent: your owner sends every email themselves", so agents told their owner they could not send email. The answer now says the email waits for the owner's Send in the Email chat, where they can edit it first, and tells the agent to say so and never that it cannot send. The server's email card answer (`outcome: 'waiting_for_owner'`, when the email card in the agent's chat is on) had no case and fell to "Not sent as far as HOAI can tell" as an error; it now says the email is on a card in the agent's chat with its owner, where they can send it, edit it first or keep it as a draft, with the held reason when a rule held it, for emails with and without files. The `email_send` description says the same. Nothing about when an email is sent changes: the server still decides and Send stays the owner's.
+
+Guards: four cases in `test/agent-email-send.test.ts` and `test/agent-email-files.test.ts` (the card answer with and without a reason, the plain draft, the card answer with files); all four fail on the previous version.
+
 ## 0.91.25
 
 **After the agent closes its browser, its browser tools stay listed, and a full browser storage names the owner's way out.** When an agent closed its managed browser in HOAI, the bundled shim's tool list dropped to `hoai_browser_status` alone, and Claude Code got the other browser tools back only after a status call. The shim now keeps answering the last browser tool list it served that client, but only where the browser was reached: the desktop's host probe said the app is online, or the managed browser itself refused the shim's initialize with a `browser_profile_*` code or as busy. A failed `/rpc/resolve`, a failed host probe, a desktop app that is not running, or a client that never listed still gets the status tool alone. Lists are kept per verified client (person, chat and session), so one person never gets another's, and at most 32 are kept. Every call is still checked afresh, so a call on the closed browser is refused with that state's sentence and nothing runs. Separately, `browser_profile_storage_full` now asks the owner to open this browser in Home of Agents, which clears old saves, instead of asking them to free space nobody could free.
