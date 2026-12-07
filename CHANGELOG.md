@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.28
+
+**A usage limit stop is reported until the session truly answers again.** The daemon read a standing limit only while its reset was still ahead and while the record sat in the last 256 KB of the transcript, and forgot it on a restart, so past the reset (the limit picker still waits for a key), behind a long queue, or right after a daemon restart on the picker, its heartbeat read healthy and the server could only guess. Now, once a limit record is seen, the daemon holds it (`lib/stuck-limit.ts` `nextHeldLimit`, kept in the agent's state folder as `held-limit.json`) until a real main loop turn after the record, and reports `claude_usage_limit` with the record's own time and reset even past the reset. A claude started after the record still never starts a stop. The first limit and login reads run before the boot heartbeat, so a restart on the picker never sends a beat with no error first.
+
+Guards: `test/stuck-limit-held.test.ts`.
+
 ## 0.91.26
 
 **An agent stopped on Claude Code's usage limit picker is reported, and its daemon stops calling it deaf.** The picker ("What do you want to do? 1. Stop and wait for limit to reset ...") writes nothing to the transcript while it waits for a key, and the daemon read a limit only from records under ten minutes old, so a daemon that started later (an update, a connector restart, a crash) never reported the limit its own session was stopped on. It now reads the bound session's own tail every 30 s (`lib/stuck-limit.ts`): the newest genuine cap with no real turn of the main loop after it and a reset still ahead (the CLI's structured `resetsAt` first, else the text's time) reports `claude_usage_limit` with that reset, unless this daemon's own claude started after the record (`ps -o etime=`; unknown on Windows, believed). While the daemon reports a usage limit or a dead login, the deaf check neither probes nor posts "has not answered a direct check": the server names the cause. A changed account verdict, and a changed signed in Claude account, are sent again by the minute poll until the server took them, instead of waiting for the 6 hourly beat after one failed post.

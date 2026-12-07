@@ -293,7 +293,15 @@ import {
   type RestingEpisode,
   type RestingSignal,
 } from './lib/resting.js'
-import { readClaudeStartedAtMs, standingLimitFromTail, standingLimitSignal } from './lib/stuck-limit.js'
+import {
+  nextHeldLimit,
+  readClaudeStartedAtMs,
+  readHeldLimitFile,
+  standingLimitFromTail,
+  standingLimitSignal,
+  writeHeldLimitFile,
+  type HeldLimit,
+} from './lib/stuck-limit.js'
 import {
   ClaudeLoginWatcher,
   LOGIN_OK,
@@ -2310,11 +2318,37 @@ function agentClaudeStartedAtMs(now: number): number | null {
   claudeStartRead = { pid, startedAtMs }
   return startedAtMs
 }
+// THE STOP THIS SESSION IS HELD ON (lane stuckfix2, Data's ruling R1): once
+// seen it stands until a real answer, past its reset and past the 256 KB
+// bound tail, and a restarted daemon starts from its file, so the boot beat
+// already carries it (lib/stuck-limit.ts nextHeldLimit).
+const HELD_LIMIT_FILE = pathJoin(
+  agentStateDir(homedir(), ASSISTANT_ID) ?? pathJoin(homedir(), '.bgos-agent', 'unknown'),
+  'held-limit.json',
+)
+let heldLimit: HeldLimit | null = readHeldLimitFile(HELD_LIMIT_FILE)
+function holdLimit(now: number): void {
+  try {
+    const next = nextHeldLimit({
+      held: heldLimit,
+      tail: sessionBinder.readBoundTail() ?? '',
+      nowMs: now,
+      claudeStartedAtMs: agentClaudeStartedAtMs(now),
+    })
+    if (JSON.stringify(next) === JSON.stringify(heldLimit)) return
+    log(next ? `Usage limit stop held (resetAt=${next.resetAt})` : 'Usage limit stop over: the session answered')
+    heldLimit = next
+    writeHeldLimitFile(HELD_LIMIT_FILE, next)
+  } catch {
+    /* a status nicety must never break the server */
+  }
+}
 function reportResting(): void {
   if (restingSweepInFlight) return
   restingSweepInFlight = true
   void (async () => {
     const now = Date.now()
+    holdLimit(now)
     let signal: RestingSignal | null = null
     try {
       signal = restingWatcher.scan(now)
@@ -2376,7 +2410,7 @@ const claudeLoginWatcher = new ClaudeLoginWatcher(CLAUDE_PROJECT_CWD, CLAUDE_CON
 let claudeLoginState: ClaudeLoginState = LOGIN_OK
 let reportedAccountCode: string | null = null
 function currentAccountError(now: number): { code: string; message: string; at: string } | null {
-  return heartbeatClaudeAccountError({ login: claudeLoginState, resting: observedResting, now })
+  return heartbeatClaudeAccountError({ login: claudeLoginState, resting: observedResting, now, held: heldLimit })
 }
 function sweepClaudeLogin(): void {
   try {
@@ -22747,6 +22781,14 @@ async function main(): Promise<void> {
           `network refresh ${MARKETPLACE_LATEST_INITIAL_DELAY_MS / 1000}s after boot, then every 6h)`,
       )
     }
+    // The first limit and login sweeps run NOW, before the boot beat (lane
+    // stuckfix2, review F1): the boot beat used to leave before the first 30 s
+    // sweep with no error, and a server that took that as recovery told the
+    // owner a stopped agent "works again", then announced the same stop twice.
+    // Both read synchronously before their first await, so the beat below
+    // carries the standing verdict (and the held stop from its file).
+    reportResting()
+    sweepClaudeLogin()
     versionHeartbeat = startVersionHeartbeat({
       authMode: AUTH.mode,
       rootDir: import.meta.dir,

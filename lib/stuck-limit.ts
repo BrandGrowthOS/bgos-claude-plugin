@@ -30,6 +30,9 @@
  * injected exec.
  */
 
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+
 import { isUsageCapText, parseResetText, type RestingSignal } from './resting.ts'
 
 export interface StandingLimit {
@@ -75,7 +78,18 @@ const CONTROL = /[\u0000-\u001f\u007f]/g
  * this session's own, and the picker writes nothing while it waits.
  */
 export function standingLimitFromTail(chunk: string, nowMs: number, timeZone?: string): StandingLimit | null {
+  const { standing } = readLimitTail(chunk, timeZone)
+  if (standing && Date.parse(standing.resetAt) <= nowMs) return null
+  return standing
+}
+
+/**
+ * The tail read once: the newest cap record with no real turn of the main
+ * loop after it (whatever its reset), and the newest real turn's own time.
+ */
+function readLimitTail(chunk: string, timeZone?: string): { standing: StandingLimit | null; lastRealTurnMs: number | null } {
   let standing: StandingLimit | null = null
+  let lastRealTurnMs: number | null = null
   for (const line of String(chunk ?? '').split('\n')) {
     const trimmed = line.trim()
     if (!trimmed) continue
@@ -107,9 +121,76 @@ export function standingLimitFromTail(chunk: string, nowMs: number, timeZone?: s
     // about the main loop's picker, and a synthetic record is not the model speaking.
     if (entry.isSidechain === true || message.model === '<synthetic>') continue
     standing = null
+    if (lastRealTurnMs === null || at > lastRealTurnMs) lastRealTurnMs = at
   }
-  if (standing && Date.parse(standing.resetAt) <= nowMs) return null
-  return standing
+  return { standing, lastRealTurnMs }
+}
+
+/** A stop this daemon holds until its session truly answers again (lane stuckfix2, R1). */
+export type HeldLimit = StandingLimit
+
+/**
+ * ONCE SEEN, A STOP STANDS UNTIL A REAL ANSWER (BGOS mission 559 goal 2, lane
+ * stuckfix2, Data's ruling R1). The review of stucklimit1 found three ways a
+ * stop still on Claude Code's limit picker read as over: a reset in the past
+ * (option 1 of the picker waits for a key, so nothing moves at the reset), a
+ * long queue that pushed the record out of the 256 KB bound tail, and a
+ * daemon restart whose boot heartbeat went out before any sweep. So the stop
+ * is HELD (its reset and its record's own time) and re-derived from nothing:
+ *
+ * - a cap record this claude may be on (started before it) starts or renews
+ *   the hold; a newer one replaces an older one;
+ * - a real turn of the main loop after the held record ends it (a subagent's
+ *   turn and a synthetic record are not the model answering);
+ * - anything else keeps it: a reset in the past, a tail without the record,
+ *   an unbound session, a claude restarted since (its next turn decides).
+ *
+ * PURE. The caller persists the result (writeHeldLimitFile) so a restarted
+ * daemon starts from it.
+ */
+export function nextHeldLimit(input: {
+  held: HeldLimit | null
+  tail: string
+  nowMs: number
+  claudeStartedAtMs: number | null
+  timeZone?: string
+}): HeldLimit | null {
+  const { held } = input
+  const { standing, lastRealTurnMs } = readLimitTail(input.tail, input.timeZone)
+  if (standing && limitScreenMayBeOpen(standing, input.claudeStartedAtMs) && (!held || standing.atMs >= held.atMs)) {
+    return standing
+  }
+  if (!held) return null
+  if (lastRealTurnMs !== null && lastRealTurnMs > held.atMs) return null
+  return held
+}
+
+/** A held stop read from its file, or null for no file, no stop or a file that is not one. Never throws. */
+export function readHeldLimitFile(path: string): HeldLimit | null {
+  try {
+    const raw: unknown = JSON.parse(readFileSync(path, 'utf8'))
+    if (!isRecord(raw)) return null
+    const { resetAt, atMs, text } = raw
+    if (typeof resetAt !== 'string' || !Number.isFinite(Date.parse(resetAt))) return null
+    if (typeof atMs !== 'number' || !Number.isFinite(atMs) || atMs <= 0) return null
+    return {
+      resetAt: new Date(Date.parse(resetAt)).toISOString(),
+      atMs,
+      text: typeof text === 'string' ? text.replace(CONTROL, ' ').trim().slice(0, 160) : '',
+    }
+  } catch {
+    return null
+  }
+}
+
+/** Write (or, with null, clear) the held stop. Never throws: a status nicety. */
+export function writeHeldLimitFile(path: string, held: HeldLimit | null): void {
+  try {
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, held ? JSON.stringify(held) : '{}', { mode: 0o600 })
+  } catch {
+    /* a status nicety must never break the server */
+  }
 }
 
 /**
