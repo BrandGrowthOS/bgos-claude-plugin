@@ -379,16 +379,25 @@ export async function installAgentIdentity({ home, assistantId, identity, apiBas
  */
 const OWNER_CHANGES_KEY = 'ask the owner to change this agent\'s key in HOAI'
 
-/** The one line pairing prints for installAgentIdentity's result. Never a key. */
+/**
+ * The one line pairing prints for installAgentIdentity's result. Never a key.
+ *
+ * appsidentfix4 (review RVAPPSIDENT4 finding 2): a kept key the server refused
+ * is never followed by pair again advice. Offering the kept key again installs
+ * only when the server already holds that same key, so nothing needed doing;
+ * after an owner rotation it is refused again (agentHasKey), and on a plain
+ * code it is refused with notNamedByCode. Only the owner's key change helps.
+ */
 export function agentIdentityLine(result) {
+  if (result?.kept && result.kind === 'refused') {
+    return `note: the server did not install a new signing key (${result.message}), so this computer keeps the agent's current signing key. If connected apps refuse this agent, ${OWNER_CHANGES_KEY}.`
+  }
   if (result?.kept && result.kind !== 'installed') {
     const why = result.kind === 'not_offered'
       ? 'this HOAI server does not take an agent key at pairing yet'
-      : result.kind === 'refused'
-        ? `the server did not install a new signing key (${result.message})`
-        : result.kind === 'unreachable'
-          ? 'could not reach the server to install a new signing key'
-          : 'the new signing key could not be used'
+      : result.kind === 'unreachable'
+        ? 'could not reach the server to install a new signing key'
+        : 'the new signing key could not be used'
     return `note: ${why}, so this computer keeps the agent's current signing key. Pair with --assistant-id to offer that key again.`
   }
   switch (result?.kind) {

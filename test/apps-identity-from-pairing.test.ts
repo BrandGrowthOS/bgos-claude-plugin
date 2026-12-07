@@ -337,6 +337,22 @@ test('a vault folder that cannot take the new key: nothing is asked of the serve
  */
 const OWNER_REMEDY = /ask the owner to change this agent's key in HOAI/
 
+/**
+ * The server's refusal words today (BGOS SIGNING_KEY_REFUSALS, appsidentfix3 F).
+ * None of them is helped by pairing again (review RVAPPSIDENT4 finding 2):
+ * offering the kept key again installs only when the server already holds that
+ * same key, after an owner rotation it is refused with agentHasKey, and on a
+ * plain code with notNamedByCode.
+ */
+const SERVER_REFUSALS = {
+  agentHasKey: "This agent already has a signing key. Ask the owner to change this agent's key in HOAI.",
+  notPresented: "This computer did not present this signing key when it paired. Ask the owner to change this agent's key in HOAI.",
+  notNamedByCode: 'This pair code was not made for this agent, so it cannot give the agent a signing key. The owner changes the key from HOAI.',
+}
+
+/** Any advice to pair again, in any words (the server's own pattern, widened). */
+const PAIR_AGAIN = /\bpair (it|again|with|this)\b|\bre-?pair|--assistant-id|pair(ed)? again|offer (that|the|this) key again/i
+
 test('the server installed the new key but this computer could not store it: the line says to ask the owner to change the key, not to pair again', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
   const { home, dir } = await pinnedHome()
   const { chmod } = await import('node:fs/promises')
@@ -366,7 +382,7 @@ test('the server installed the new key but this computer could not store it: the
 })
 
 test('a server that refuses the install because the agent already has a key: the line says to ask the owner to change the key, not to pair again', async () => {
-  const server = backend({ refuses: { status: 409, message: 'This agent already has a signing key. The owner changes it from HOAI; pair with --assistant-id to keep the key this computer has.' } })
+  const server = backend({ refuses: { status: 409, message: SERVER_REFUSALS.agentHasKey } })
   const { home, code, output } = await pairFresh(server.fetchImpl as typeof fetch)
   try {
     assert.equal(code, PAIR_EXIT_CODES.DONE, output)
@@ -384,10 +400,14 @@ test('no line for an agent left without a working key tells the person to pair a
     { kind: 'store_failed' },
     { kind: 'store_failed', installed: true },
     { kind: 'unreachable' },
+    // This computer kept the agent's current key and the server refused the
+    // new one: only the owner's key change in HOAI can help (finding 2).
+    ...Object.values(SERVER_REFUSALS).map((message) => ({ kind: 'refused', message, kept: true })),
   ]) {
     const line = agentIdentityLine(result)
-    assert.match(line, OWNER_REMEDY, `${result.kind}: ${line}`)
-    assert.doesNotMatch(line, /pair(ed)? again/i, `${result.kind}: ${line}`)
+    const name = `${result.kind}${'kept' in result ? ' kept' : ''}: ${line}`
+    assert.match(line, OWNER_REMEDY, name)
+    assert.doesNotMatch(line, PAIR_AGAIN, name)
   }
   // A server with no install route never took a key: its line is unchanged.
   assert.match(agentIdentityLine({ kind: 'not_offered' }), /does not take an agent key at pairing yet/)

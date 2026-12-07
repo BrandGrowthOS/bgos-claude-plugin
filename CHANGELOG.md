@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.27
+
+**When the server refuses a new key and this computer keeps the agent's current one, pairing no longer says to pair again.** The kept line used to end "Pair with --assistant-id to offer that key again" right after quoting the server's "Ask the owner to change this agent's key in HOAI". Pairing again cannot help there: offering the kept key again installs only when the server already holds that same key, after an owner rotation it is refused again (`agentHasKey`), and on a plain code it is refused with `notNamedByCode`. The line now ends "If connected apps refuse this agent, ask the owner to change this agent's key in HOAI." A kept key with no answer from the server, or a server without the install route, keeps its line, since nothing was refused there.
+
+Guard: `test/apps-identity-from-pairing.test.ts`, "no line for an agent left without a working key tells the person to pair again", now passes `kept: true` results with the server's current `agentHasKey`, `notPresented` and `notNamedByCode` words and catches any pair again advice ("offer that key again", `--assistant-id`, re-pair, pair with or pair again). It failed on 0.91.26 (review RVAPPSIDENT4 finding 2). The 409 fixture now uses the server's current `agentHasKey` words.
+
 ## 0.91.26
 
 **A freshly paired agent can use connected apps.** Before, `apps_list`, `apps_tools` and `apps_run` refused every call with "This computer needs a signing identity for this agent to use connected apps." until a separate vault set up gave the agent a signing key. Now pairing does it: `bgos-pair` makes the agent's Ed25519 identity on this computer (or keeps the one already in the agent's vault host file when the agent is pinned), sends only its public half with the pair code (`signing_public_key`), stores the private half in the agent's owner only vault host file (`~/.bgos-agent/<id>/vault/vault-host.json`, the same file and the same Windows access check the vault uses), and then asks the server, with this pairing's own token, to install exactly that key for the agent (`POST /integrations/pairings/:id/signing-key`). The server installs only the key the pair code carried, only for the one agent the pairing serves, and only once per pairing. The private key is never printed, logged, sent or put in an environment variable.
