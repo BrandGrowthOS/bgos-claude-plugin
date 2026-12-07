@@ -62,6 +62,8 @@ import { installHoaiCli } from './hoai-core.mjs'
 import { preseedClaudeTrust } from '../lib/claude-preseed.mjs'
 import { identityFilePath, identityFromMe, writeAgentIdentity } from '../lib/agent-identity.mjs'
 import { agentStateDir } from '../lib/agent-inventory.mjs'
+import { provisionSigningIdentity, readHostRecord, vaultHostDir } from '../lib/vault-host.mjs'
+import { generateKeyPairSync } from 'node:crypto'
 import { refreshInstalledPlugin, refreshReportLines } from '../lib/installed-plugin-refresh.mjs'
 import { runClaudeCli } from '../lib/plugin-cli.mjs'
 
@@ -209,7 +211,7 @@ export function claudeCatalogEntry() {
  *   intendedAssistantId?: string | number | null,
  * }} input
  */
-export function buildExchangeBody({ code, deviceLabel, version, intendedAssistantId }) {
+export function buildExchangeBody({ code, deviceLabel, version, intendedAssistantId, signingPublicKey }) {
   /** @type {{
    *   code: string,
    *   deviceLabel: string,
@@ -217,6 +219,7 @@ export function buildExchangeBody({ code, deviceLabel, version, intendedAssistan
    *   agentCatalog: Array<{ agent_route: string, name: string }>,
    *   daemonVersion: string,
    *   intended_assistant_id?: number,
+   *   signing_public_key?: string,
    * }} */
   const body = {
     code,
@@ -229,7 +232,108 @@ export function buildExchangeBody({ code, deviceLabel, version, intendedAssistan
   if (Number.isInteger(pinned) && pinned > 0 && /^\d+$/.test(String(intendedAssistantId).trim())) {
     body.intended_assistant_id = pinned
   }
+  // The PUBLIC half of this computer's identity for the agent (see
+  // agentIdentityForPairing). An older backend strips the unknown field.
+  if (typeof signingPublicKey === 'string' && signingPublicKey) body.signing_public_key = signingPublicKey
   return body
+}
+
+/**
+ * THE AGENT'S SIGNING IDENTITY, MADE AT PAIRING (appsident1). Connected apps
+ * (and every route that wants a signed agent) refuse an agent with no Ed25519
+ * identity the server knows, and a freshly paired agent used to have none.
+ *
+ * The identity is made HERE, on this computer, and never leaves it:
+ *   1. before the exchange: the identity already in this agent's vault host
+ *      file when the agent is pinned (--assistant-id) and the file has one, so
+ *      pairing again keeps the key the owner may have pinned; otherwise a new
+ *      Ed25519 key, held in memory only;
+ *   2. the exchange carries its PUBLIC half (signing_public_key), so the
+ *      server records it with the one time code that makes this pairing;
+ *   3. once the agent is known, installAgentIdentity writes the private half
+ *      into the agent's owner only vault host file (lib/vault-host.mjs, ACL
+ *      checked on Windows) and only then asks the server, with this pairing's
+ *      own token, to install exactly that public key for the agent.
+ * The private key is never printed, logged, sent or put in an environment
+ * variable. Nothing here is ever fatal to pairing.
+ */
+export async function agentIdentityForPairing({ home, requestedId, makeKey = () => generateKeyPairSync('ed25519') }) {
+  const id = validAssistantIdText(requestedId)
+  if (id) {
+    try {
+      const record = await readHostRecord(vaultHostDir(agentStateDir(home, id)))
+      if (record && String(record.assistantId) === id && record.signingSecret && record.identityPublic) {
+        return { secret: record.signingSecret, identityPublic: record.identityPublic }
+      }
+    } catch {
+      // A key file that cannot be used: pairing makes a new identity, and the
+      // write below replaces it only through the vault host module's own rules.
+    }
+  }
+  const pair = makeKey()
+  return {
+    secret: pair.privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url'),
+    identityPublic: pair.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url'),
+  }
+}
+
+const validAssistantIdText = (value) => {
+  const text = String(value ?? '').trim()
+  return /^[1-9]\d*$/.test(text) ? text : null
+}
+
+/**
+ * Step 3 of agentIdentityForPairing. Returns what happened, as one of:
+ * 'installed' | 'not_offered' (an older server) | 'refused' | 'store_failed' | 'unreachable'.
+ */
+export async function installAgentIdentity({ home, assistantId, identity, apiBase, pairingId, pairingToken, fetchImpl = fetch }) {
+  const id = validAssistantIdText(assistantId)
+  if (!id || !identity?.secret || !identity?.identityPublic) return { kind: 'store_failed' }
+  const dir = vaultHostDir(agentStateDir(home, id))
+  try {
+    let record = null
+    try { record = await readHostRecord(dir) } catch {}
+    if (record?.identityPublic !== identity.identityPublic) {
+      await provisionSigningIdentity(dir, id, identity.secret)
+    }
+    const stored = await readHostRecord(dir)
+    if (stored?.identityPublic !== identity.identityPublic) return { kind: 'store_failed' }
+  } catch {
+    return { kind: 'store_failed' }
+  }
+  let answer
+  try {
+    answer = await postJson(
+      `${apiBase}/integrations/pairings/${encodeURIComponent(String(pairingId))}/signing-key`,
+      { assistant_id: Number(id), signing_public_key: identity.identityPublic },
+      { 'X-BGOS-Pairing': pairingToken },
+      fetchImpl,
+    )
+  } catch {
+    return { kind: 'unreachable' }
+  }
+  if (answer.ok && answer.body?.installed === true) return { kind: 'installed' }
+  if (answer.status === 404) return { kind: 'not_offered' }
+  const message = typeof answer.body?.message === 'string' && answer.body.message.length <= 300 && !/[\r\n]/.test(answer.body.message)
+    ? answer.body.message
+    : `HTTP ${answer.status}`
+  return { kind: 'refused', message }
+}
+
+/** The one line pairing prints for installAgentIdentity's result. Never a key. */
+export function agentIdentityLine(result) {
+  switch (result?.kind) {
+    case 'installed':
+      return 'this agent has its own signing key on this computer, so it can use connected apps.'
+    case 'not_offered':
+      return 'note: this HOAI server does not take an agent key at pairing yet, so connected apps wait for the vault set up.'
+    case 'refused':
+      return `note: the server did not install this agent's signing key (${result.message}); connected apps will refuse until it is paired again.`
+    case 'unreachable':
+      return 'note: could not reach the server to install this agent\'s signing key; pair again for connected apps.'
+    default:
+      return 'note: could not store this agent\'s signing key on this computer; connected apps will refuse until it is paired again.'
+  }
 }
 
 /** POST /integrations/pairings/:id/agent-catalog body (fires pair_ready). */
@@ -1690,6 +1794,10 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
     console.log(`[bgos-pair] pairing as assistant ${requestedId} (explicitly requested)`)
   }
 
+  // The agent's own signing identity, made (or kept) on this computer before
+  // the code is spent: its public half travels in the exchange.
+  const agentIdentity = await agentIdentityForPairing({ home, requestedId })
+
   console.log('[bgos-pair] pairing this computer with your HOAI account...')
   const exchangeOnce = () =>
     postJson(
@@ -1698,6 +1806,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
         code: args.code,
         deviceLabel,
         intendedAssistantId: requestedId,
+        signingPublicKey: agentIdentity.identityPublic,
       }),
       {},
       fetchImpl,
@@ -1909,6 +2018,19 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
     console.log(
       '[bgos-pair] and one shared file cannot hold more than one identity. Each daemon pins BGOS_ASSISTANT_ID instead.',
     )
+  }
+  // The agent's signing key (agentIdentityForPairing): stored on this computer
+  // first, then installed by this pairing's own token. Only for a known agent;
+  // with none bound yet the identity is dropped and nothing is installed.
+  if (assistantId != null) {
+    const installed = await installAgentIdentity({
+      home, assistantId, identity: agentIdentity, apiBase, pairingId, pairingToken, fetchImpl,
+    })
+    const line = `[bgos-pair] ${agentIdentityLine(installed)}`
+    if (installed.kind === 'installed') console.log(line)
+    else console.error(line)
+  } else {
+    console.error('[bgos-pair] note: no agent is bound yet, so no signing key was installed; pair again once the agent exists for connected apps.')
   }
   // Finding A (board row 05893eed): the one click Connect script's `claude
   // plugin install hoai@hoai` answers "already installed" for ANY installed

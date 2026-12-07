@@ -2,6 +2,14 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.25
+
+**A freshly paired agent can use connected apps.** Before, `apps_list`, `apps_tools` and `apps_run` refused every call with "This computer needs a signing identity for this agent to use connected apps." until a separate vault set up gave the agent a signing key. Now pairing does it: `bgos-pair` makes the agent's Ed25519 identity on this computer (or keeps the one already in the agent's vault host file when the agent is pinned), sends only its public half with the pair code (`signing_public_key`), stores the private half in the agent's owner only vault host file (`~/.bgos-agent/<id>/vault/vault-host.json`, the same file and the same Windows access check the vault uses), and then asks the server, with this pairing's own token, to install exactly that key for the agent (`POST /integrations/pairings/:id/signing-key`). The server installs only the key the pair code carried, only for the one agent the pairing serves, and only once per pairing. The private key is never printed, logged, sent or put in an environment variable.
+
+A server without the new route says so in one line and pairing still succeeds. A pairing that ends with no agent bound installs nothing; pairing again once the agent exists gives it its key.
+
+Guard: `test/apps-identity-from-pairing.test.ts`. Needs the BGOS backend half (branch `lane/appsident1-bgos`).
+
 ## 0.91.24
 
 After an account switch, the Helper reports when the restarted agent first finishes a turn on the selected saved account. The report carries the switch job ID, account ID, and completion time.

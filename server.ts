@@ -222,8 +222,8 @@ import { sendLocalChatFile, boardUploadLimit, type DirectUploadDeps } from './li
 import { createActingUserTracker } from './lib/acting-user.js'
 import { ARTIFACT_TOOL_DECLS, handleArtifactTool } from './lib/artifacts-tools.js'
 import { VAULT_TOOL_DECLS, handleVaultTool } from './lib/vault-tools.js'
-import { APPS_TOOL_DECLS, handleAppsTool } from './lib/apps-tools.js'
-import { readHostRecord, vaultHostDir } from './lib/vault-host.mjs'
+import { agentSigningSecret, APPS_TOOL_DECLS, handleAppsTool } from './lib/apps-tools.js'
+import { vaultHostDir } from './lib/vault-host.mjs'
 import { ensureAutoHost } from './lib/vault-host-auto.mjs'
 import { createScheduleGrantRuns, holdChannelCardsDuringGrantedRun, requireBoardsTurn, scheduleGrantOf } from './lib/schedule-grant-run.mjs'
 import { createQuietTurns, createServerQuietSwitch, holdChannelCardsDuringQuietTurn, quietCardOf, quietTurnEnabled, voiceQuietCard } from './lib/quiet-turn.mjs'
@@ -7287,11 +7287,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       actingUserId: privateCall!.actingUserId,
       apiBase: API_BASE,
       authHeaders: authHeaders(AUTH),
-      signingKey: async () => {
-        const dir = agentStateDir(homedir(), ASSISTANT_ID)
-        const record = dir && await readHostRecord(vaultHostDir(dir))
-        return String(record?.assistantId) === ASSISTANT_ID ? record.signingSecret : undefined
-      },
+      signingKey: () => agentSigningSecret(homedir(), ASSISTANT_ID),
       call: bgosCall,
     })
   }
