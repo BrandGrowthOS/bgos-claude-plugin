@@ -721,6 +721,39 @@ test('a draft answer in Ask me before every send says the owner sends it', async
   assert.match(textOf(result), /owner/i)
 })
 
+const CARD_DRAFT = { id: DRAFT_ID, emailId: EMAIL_ID, kind: 'reply', author: 'agent', to: ['dana@northwind.co'], state: 'draft', createdAt: '2026-10-13T09:14:02.000Z' }
+
+test('a send that waits on the email card in the owner\'s chat is not a failure, and the agent is told to say it waits for their Send', async (t) => {
+  const backend = await fakeBackend(t, { answer: { outcome: 'waiting_for_owner', reason: null, draft: CARD_DRAFT, cardId: '4321' } })
+  const result = await callTool('email_send', { email_id: EMAIL_ID, text: 'Hi Dana.' }, { post: backend.post, basis: { kind: 'owner_message', id: '1' } })
+  const text = textOf(result)
+  assert.equal(result.isError, undefined, text)
+  assert.match(text, /^Waiting for your owner: /)
+  assert.match(text, /card in your chat/)
+  assert.match(text, /waiting for their Send/)
+  assert.match(text, /never say you cannot send/i)
+  assert.equal(/as far as HOAI can tell/.test(text), false)
+  assert.equal(/\bwas sent\b/i.test(text), false)
+})
+
+test('a send a rule held onto the email card names the rule and still waits for the owner\'s Send', async (t) => {
+  const backend = await fakeBackend(t, { answer: { outcome: 'waiting_for_owner', reason: 'daily_limit', draft: CARD_DRAFT, cardId: '4321' } })
+  const result = await callTool('email_send', { email_id: EMAIL_ID, text: 'Hi Dana.' }, { post: backend.post, basis: { kind: 'owner_message', id: '1' } })
+  const text = textOf(result)
+  assert.equal(result.isError, undefined, text)
+  assert.match(text, /today's sending limit your owner set is reached/)
+  assert.match(text, /card in your chat/)
+})
+
+test('a plain draft in Ask me before every send tells the agent it waits for the owner\'s Send, never that it cannot send', async (t) => {
+  const backend = await fakeBackend(t, { answer: { outcome: 'draft', reason: null, draft: CARD_DRAFT } })
+  const result = await callTool('email_send', { email_id: EMAIL_ID, text: 'Hi Dana.' }, { post: backend.post, basis: { kind: 'owner_message', id: '1' } })
+  const text = textOf(result)
+  assert.equal(result.isError, undefined, text)
+  assert.match(text, /waiting for their Send/)
+  assert.match(text, /never say you cannot send/i)
+})
+
 test('a send held because the owner turned this agent\'s email off says so (wire shapes v2 `email_off`)', async (t) => {
   const backend = await fakeBackend(t, { answer: { outcome: 'draft', reason: 'email_off', draft: { id: DRAFT_ID, emailId: EMAIL_ID, kind: 'reply', author: 'agent', to: ['dana@northwind.co'], state: 'draft', createdAt: '2026-10-13T09:14:02.000Z' } } })
   const result = await callTool('email_send', { email_id: EMAIL_ID, text: 'Hi Dana.' }, { post: backend.post, basis: { kind: 'owner_message', id: '1' } })
