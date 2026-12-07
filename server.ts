@@ -779,10 +779,12 @@ import {
   resolveSupervision,
   serviceOwnsProcess,
   supervisorFilePath,
+  restartMarkerPath,
   wireSupervisedKind,
   type ResolvedService,
   type UpdateReadiness,
 } from './lib/update-readiness.js'
+import { brainRestartStep, liveLauncherMarker } from './lib/claude-code-brain-restart.js'
 import {
   type AlwaysOnSupervision,
   decideAlwaysOnReconcile,
@@ -17477,6 +17479,9 @@ const idleRestartAuthority = memoizeFor(60_000, Date.now, () =>
   }),
 )
 
+// The last claude_code_brain_changed version this daemon restarted for: a repeat restarts nothing.
+let brainChangeVersionActedOn = 0
+
 function idleOpenAsks(now: number): number {
   return asksWaiting + openPlansByChat.size + askTracker.pending().filter((ask) => now - ask.postedAt < IDLE_ASK_FRESH_MS).length
 }
@@ -19393,6 +19398,46 @@ function connectWebsocket(): void {
   realtimeSocket.on('vault_host_setup', whenArmed('vault_host_setup', (frame: any) => {
     if (Number(frame?.assistantId) !== Number(ASSISTANT_ID)) return
     void runVaultAutoHost('frame')
+  }))
+
+  // The owner changed this agent's brain ("Runs on" in its settings, BGOS
+  // mission 562): restart this agent's own claude through the authority an
+  // update uses. The launcher reads the new brain before the start (its key
+  // never rides this frame: ids and a version only). Another agent's frame on
+  // the same pairing restarts nothing.
+  realtimeSocket.on('claude_code_brain_changed', whenArmed('claude_code_brain_changed', (frame: any) => {
+    try {
+      // A service is the restart only when it holds this daemon; else the live launcher of this agent (the hand
+      // started `hoai` a keep alive service waits behind). lib/claude-code-brain-restart.ts says why.
+      const supPath = supervisorFilePath(homedir(), ASSISTANT_ID)
+      const step = brainRestartStep(frame, ASSISTANT_ID, brainChangeVersionActedOn, idleRestartAuthority(), {
+        serviceOwnsUs: idleServiceOwnsUs,
+        liveLauncherMarker: liveLauncherMarker(
+          supPath ? readTextOrNull(supPath) : null,
+          defaultPidAlive,
+          restartMarkerPath(homedir(), ASSISTANT_ID),
+        ),
+      })
+      if (step.kind === 'ignore') return
+      brainChangeVersionActedOn = Number(frame?.version)
+      if (step.kind === 'marker') {
+        mkdirSync(pathDirname(step.markerPath), { recursive: true })
+        writeFileSync(step.markerPath, JSON.stringify({ requestedAt: new Date().toISOString(), reason: 'brain_changed' }))
+        log('brain changed: restart marker written, the launcher starts claude on the new brain')
+      } else if (step.kind === 'command') {
+        const child = spawnProcess(step.file, step.args, { detached: true, stdio: 'ignore' })
+        child.on('error', () => {})
+        child.unref()
+        log('brain changed: restarting through this agent\'s service')
+      } else if (step.kind === 'signal') {
+        process.kill(step.pid, 'SIGTERM')
+        log('brain changed: the keepalive script restarts the session')
+      } else {
+        log('brain changed: nothing here can restart claude; the new brain applies at the next start')
+      }
+    } catch (err) {
+      log(`brain changed: restart failed (${String(err)})`)
+    }
   }))
 
   realtimeSocket.on('voice_rpc', whenArmed('voice_rpc', (payload: any) => {

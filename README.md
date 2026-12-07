@@ -63,6 +63,47 @@ You **must** have all of the following installed before setting up the plugin:
 > Verify with `claude /status` — the "Auth" line should say `Claude subscription`,
 > not `API key`. Only then will the channel deliver inbound messages to your
 > session.
+>
+> **An agent on a provider brain still needs this.** An agent whose brain is a
+> provider (OpenRouter, Venice or another address, chosen in HOAI; see
+> [An agent's brain](#an-agents-brain-your-claude-account-or-a-provider)) sends
+> every model call to that provider, but Claude Code delivers the channel only
+> when Claude Code itself is signed in on that computer. Keep it signed in; the
+> provider brain changes where that one agent thinks, not how it is reached.
+
+## An agent's brain: your Claude account or a provider
+
+Each Claude Code agent thinks with your Claude account (the default, as before) or with a provider: OpenRouter,
+Venice, or any other address, with a key from your HOAI Agent Vault and a model from that provider's live list. It
+is chosen in HOAI (Add an agent, then Brain, Key and Model; later, Runs on and Model in the agent's settings), never
+in a file you edit.
+
+How the launcher applies it, before every start of that agent:
+
+- `hoai` reads the agent's brain from HOAI with **this agent's own pairing** (`GET /api/v1/integrations/claude-code-brain`;
+  the server answers only the agent the calling pairing serves).
+- A provider brain is set on the environment of **this agent's one `claude` process only**: `ANTHROPIC_BASE_URL`,
+  `ANTHROPIC_AUTH_TOKEN` (the key), `ANTHROPIC_MODEL` and the model names Claude Code uses for its smaller calls.
+  `ANTHROPIC_API_KEY` and any Claude sign in variable the launch carried are cleared for that process. Nothing is
+  written to `~/.claude`, to the folder's settings or to any file another agent reads, so the other Claude Code agents
+  on the same computer are not touched (each keeps its own account or provider).
+- A provider that speaks the OpenAI format (Venice, or an OpenAI style address) gets a small translator, started by
+  this agent's launcher on `127.0.0.1` for this agent only and stopped with it. Claude Code then sees only the
+  translator's local address and a local token; the provider key stays in the launcher. OpenRouter speaks Claude
+  Code's own format, so nothing runs in between.
+- The one thing kept on disk is a fingerprint of the brain (`~/.bgos-agent/<id>/brain-applied.json`: source,
+  provider and model id, never a key or an address). A start on a different brain than the last one starts a fresh
+  Claude Code session in the same HOAI chat: no session is carried between models.
+- A Claude account brain removes every provider variable the launch did not itself carry.
+- When the brain cannot be read at a start after a provider start, the agent is **not** started (it never falls
+  back to your Claude account by accident); a read that fails while it runs keeps the brain it has.
+
+Changing the brain in HOAI restarts that agent on its computer: the server sends `claude_code_brain_changed` (ids and
+a version, never a key) to the agent's own daemon, which restarts its claude through whatever holds it (its service
+when the service really holds it, else the `hoai` launcher it runs under).
+
+Claude Code is tuned for Claude models, so another model may be weaker with tools. HOAI offers only models the
+provider reports as able to use tools.
 
 ## One-command setup: `hoai-agent` (recommended)
 
@@ -736,6 +777,10 @@ Each project gets its own `.mcp.json` with a unique `BGOS_ASSISTANT_ID`:
 ```
 
 All share the same plugin installation at `~/bgos-claude-plugin/`.
+
+Each agent's brain is its own: on one computer, one agent can run on your Claude account and another on OpenRouter;
+the provider's address and key reach only that agent's `claude` process (see
+[An agent's brain](#an-agents-brain-your-claude-account-or-a-provider)).
 
 ## Tools
 
