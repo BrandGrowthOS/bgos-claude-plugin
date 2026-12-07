@@ -53,12 +53,15 @@ export function createHelperAnswerRecorder(opts: {
   return (payload, at) => {
     if (at !== undefined && at >= restart.launchedAt && at <= firstAt && Number.isFinite(new Date(at).getTime())) {
       const event = payload.hook_event_name
-      if (event !== 'UserPromptSubmit' && event !== 'Stop' && event !== 'StopFailure') return
+      // Finding F5: hooks/hooks.json forwards no StopFailure (its manifest guard keeps that event
+      // unregistered), so none is read here. A turn that failed at the API is refused because no
+      // Stop fires for it: its prompt stays unmatched, bounded below, and is never an answer.
+      if (event !== 'UserPromptSubmit' && event !== 'Stop') return
       const id = payload.prompt_id
       if (typeof id !== 'string' || !id || payload.agent_id ||
           payload.session_id !== restart.sessionId || typeof payload.transcript_path !== 'string' ||
           relative(transcript, resolve(opts.cwd, payload.transcript_path)) !== '') return
-      if (event === 'StopFailure' || payload.error || payload.is_interrupt) {
+      if (payload.error || payload.is_interrupt) {
         pending.delete(id)
         return
       }

@@ -179,11 +179,53 @@ test('the agent report emits only the current restart receipt and only for its p
   Object.assign(f.row, { answerReceipt: receipt })
   f.setNow(now + 2000)
   assert.deepEqual((await agentOf(f)).answer, expected)
-  for (const change of [{ rpcId: randomUUID() }, { accountId: randomUUID() }, { at: 'invalid' }, { switchedAt: now - 1 }]) {
+  // Finding F3: a receipt stamped after the watcher's clock (its clock stepped back) is held, not reported.
+  const ahead = { at: new Date(now + 3000).toISOString() }
+  for (const change of [{ rpcId: randomUUID() }, { accountId: randomUUID() }, { at: 'invalid' }, { switchedAt: now - 1 }, ahead]) {
     Object.assign(f.row, { answerReceipt: { ...receipt, ...change } })
     assert.equal((await agentOf(f)).answer, undefined)
   }
   Object.assign(f.row, { answerReceipt: receipt, pairingId: 14 })
+  assert.equal((await agentOf(f)).answer, undefined)
+})
+
+test('F1 (W4): Auto saving a stopped agent back on an account it answered on earlier never reports that old answer', async (t) => {
+  const f = fixture(t)
+  const a = await f.add('A'),
+    b = await f.add('B'),
+    c = await f.add('C')
+  for (const id of [a, b, c]) f.sign(id, 10, 10, 10)
+  f.week(a, 80)
+  f.week(b, 36)
+  f.week(c, 14)
+  f.row.accountId = a
+  await f.assign('auto', undefined, 41)
+  const registered = () => JSON.parse(readFileSync(registryOf(f), 'utf8')).targets['41']
+  const first = registered()
+  assert.equal(first.choice, c)
+  // The child started on C answers.
+  f.setNow(now + 1000)
+  const old = { rpcId: first.rpcId, accountId: c, switchedAt: first.switchedAt, at: new Date(now + 500).toISOString() }
+  Object.assign(f.row, { answerReceipt: old })
+  assert.deepEqual((await agentOf(f)).answer, { rpcId: old.rpcId, at: old.at, accountId: c })
+  // The agent stops. C reaches a short limit: Auto picks B and, for a stopped agent, only saves it.
+  Object.assign(f.row, { stopped: true, ready: false })
+  await f.hitLimit(now + 10_000, null, now + 15_000)
+  f.setNow(now + 11_000)
+  await f.watcher.tick()
+  assert.equal(registered().choice, b)
+  assert.equal(registered().status, 'saved')
+  assert.equal((await agentOf(f)).answer, undefined)
+  // Later it ran on B, stopped again, and B reaches its limit: C has room again and is saved the same way.
+  f.row.accountId = b
+  await f.hitLimit(now + 20_000)
+  f.setNow(now + 21_000)
+  await f.watcher.tick()
+  const again = registered()
+  assert.equal(again.choice, c)
+  assert.equal(again.status, 'saved')
+  assert.equal(again.rpcId, first.rpcId, 'Auto keeps one rpcId over many switches')
+  // The receipt still on disk is from before C was chosen this time: it is never this choice's answer.
   assert.equal((await agentOf(f)).answer, undefined)
 })
 

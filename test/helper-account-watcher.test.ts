@@ -226,12 +226,22 @@ test('authenticated watcher frame returns only after the selected child resumes 
   await t.test('a turn that began before boot and a failed turn report no answer', async () => {
     record(hook('UserPromptSubmit', prompt), bootAt - 1)
     record(hook('Stop', prompt), bootAt + 3)
+    // A turn that fails at the API fires no Stop (finding F5): its prompt is never matched. The
+    // manifest forwards no StopFailure, and the recorder ignores one should it ever arrive.
     const failed = randomUUID()
     record(hook('UserPromptSubmit', failed), bootAt + 4)
     record(hook('StopFailure', failed), bootAt + 5)
     record(hook('Stop', randomUUID()), bootAt + 6)
     record(hook('UserPromptSubmit', prompt), bootAt + 6)
     record({ ...hook('Stop', prompt), is_interrupt: true }, bootAt + 6)
+    assert.equal(await answer(), undefined)
+  })
+  await t.test('a sub agent Stop and a SubagentStop carrying the parent prompt id report no answer', async () => {
+    // Finding F2: a sub agent's end names the parent's prompt and session, never the turn's end.
+    const parent = randomUUID()
+    record(hook('UserPromptSubmit', parent), bootAt + 4)
+    record({ ...hook('SubagentStop', parent), agent_id: 'fixture-agent' }, bootAt + 5)
+    record({ ...hook('Stop', parent), agent_id: 'fixture-agent' }, bootAt + 5)
     assert.equal(await answer(), undefined)
   })
   await t.test('the first successful turn on this job and account survives later turns and watcher restarts', async () => {
