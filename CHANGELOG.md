@@ -2,6 +2,13 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.26
+
+**The Windows build guard catches four more ways to hide a window.** `npm run guard:win` (`scripts/build-guard.mjs`) now also reports, in native code: `CREATE_NO_WINDOW` or `DETACHED_PROCESS` written as a number (hex, binary, octal, with underscores or a type suffix, alone, OR'ed or already summed) on a line that names flags or a `CreateProcess` call; `SW_HIDE`; and `wShowWindow` set to `SW_HIDE` or to 0. In every root it now also reports `ITaskService`. A decimal counts only on a line that names creation flags or a `CreateProcess` call, so a byte offset such as `offset + 78` passes. Names are allowed: `CREATE_NO_WINDOW` is not reported, a number for it is. There are still no exemptions and no suppression comments.
+
+The helper's own hidden-window flag is now written by name with the same bits: `CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT` in `hoai-common` `config.rs` and its contract test, and `CREATE_NO_WINDOW` in `hoai-helper` `build.rs`, which now takes `windows-sys` (the workspace entry) as a Windows only build dependency. `Cargo.lock` is unchanged.
+
+Guards: `test/build-guard.test.ts` (15 new cases, red before the matcher change) with its fixtures. Notes and limits: `docs/notes/feat-glasshelper-s2-guard.md`.
 ## 0.91.25
 
 **After the agent closes its browser, its browser tools stay listed, and a full browser storage names the owner's way out.** When an agent closed its managed browser in HOAI, the bundled shim's tool list dropped to `hoai_browser_status` alone, and Claude Code got the other browser tools back only after a status call. The shim now keeps answering the last browser tool list it served that client, but only where the browser was reached: the desktop's host probe said the app is online, or the managed browser itself refused the shim's initialize with a `browser_profile_*` code or as busy. A failed `/rpc/resolve`, a failed host probe, a desktop app that is not running, or a client that never listed still gets the status tool alone. Lists are kept per verified client (person, chat and session), so one person never gets another's, and at most 32 are kept. Every call is still checked afresh, so a call on the closed browser is refused with that state's sentence and nothing runs. Separately, `browser_profile_storage_full` now asks the owner to open this browser in Home of Agents, which clears old saves, instead of asking them to free space nobody could free.
