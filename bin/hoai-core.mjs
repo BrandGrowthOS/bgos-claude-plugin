@@ -3314,6 +3314,9 @@ export async function superviseClaude(args, opts = {}) {
   const launchEnv = profileEnvOf(env)
   let helperApplied = false
   const readSelection = (sessionId, previousConfigDir) => {
+    // Finding F6: only applyHelperAccount sets this, for the one child of an open move. An inherited
+    // value (hoai run from the agent's own Bash tool) never rides past an early return below.
+    delete env.HOAI_HELPER_ACCOUNT_RESTART
     if (env.HOAI_HELPER_ACCOUNTS === 'false') return
     const registry = joinDir(joinDir(agentDir(home), 'helper-accounts'), 'registry.json')
     if (!helperApplied && !exists(registry) && !isManagedProfile(home, env.CLAUDE_CONFIG_DIR)) return

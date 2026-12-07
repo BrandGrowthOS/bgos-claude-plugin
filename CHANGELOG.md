@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.24
+
+After an account switch, the Helper reports when the restarted agent first finishes a turn on the selected saved account. The report carries the switch job ID, account ID, and completion time.
+
 ## 0.91.23
 
 **A closed browser names the owner's way back.** When an agent's managed browser is stopped or staged, the bundled shim refuses the call with `browser_profile_restart_review_required` and a new sentence: nothing ran, the owner can press Open on the agent's last browser card in their chat (the pages it had open come back as it left them) or open the browser in HOAI, and after the owner's Stop that card has no Open, so the agent waits until it may browse again. Only the words changed.
