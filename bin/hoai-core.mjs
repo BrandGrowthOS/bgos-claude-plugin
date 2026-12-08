@@ -1233,6 +1233,23 @@ export function decideMarkerRelaunch(relaunchesAt, now, max = MAX_RELAUNCHES_PER
 }
 
 /**
+ * Whether a restart marker was written for a saved brain (server.ts
+ * actOnBrainFrame writes `reason: 'brain_changed'`). Such a relaunch is a
+ * person's Save, not an update, so it is outside the marker budget (review
+ * rvproviderfix3 F1): the daemon writes one per saved version only. Any other
+ * body, junk included, is an ordinary marker.
+ * @param {string | null | undefined} raw
+ * @returns {boolean}
+ */
+export function isBrainRestartMarker(raw) {
+  try {
+    return JSON.parse(String(raw ?? ''))?.reason === 'brain_changed'
+  } catch {
+    return false
+  }
+}
+
+/**
  * The singleton guard's decision: given the CURRENT supervisor.json body (raw,
  * or null when absent), our own pid, and a pid-liveness probe, decide whether
  * this launch may arm as the restart authority for the agent.
@@ -3713,23 +3730,37 @@ export async function superviseClaude(args, opts = {}) {
         if (pinTimer && typeof pinTimer === 'object' && typeof pinTimer.unref === 'function') pinTimer.unref()
       }
       const poller = setInterval(() => {
-        if (exhausted || restartRequested || !childRef) return
+        if (restartRequested || !childRef) return
         if (!exists(markerPath)) return
-        removeFile(markerPath)
-        const decision = decideMarkerRelaunch(relaunchesAt, now())
-        relaunchesAt = decision.recent
-        if (!decision.allow) {
-          exhausted = true
-          print(
-            `[hoai] restart marker ignored: ${MAX_RELAUNCHES_PER_WINDOW} relaunches in the ` +
-              'last hour. Not relaunching again; exit and run hoai to pick up the update.',
-          )
-          return
+        // A person pressed Save on a new brain: never counted against the cap,
+        // and never held back by it (review rvproviderfix3 F1).
+        const brainSaved = isBrainRestartMarker(readFile(markerPath))
+        if (exhausted && !brainSaved) {
+          // The cap is per rolling hour: the marker waits until the hour frees.
+          if (!decideMarkerRelaunch(relaunchesAt, now()).allow) return
+          exhausted = false
         }
-        relaunchesAt.push(now())
+        removeFile(markerPath)
+        if (!brainSaved) {
+          const decision = decideMarkerRelaunch(relaunchesAt, now())
+          relaunchesAt = decision.recent
+          if (!decision.allow) {
+            exhausted = true
+            print(
+              `[hoai] restart marker ignored: ${MAX_RELAUNCHES_PER_WINDOW} relaunches in the ` +
+                'last hour. Not relaunching again within the hour; exit and run hoai to pick up the update sooner.',
+            )
+            return
+          }
+          relaunchesAt.push(now())
+        }
         restartRequested = true
         markerRestart = true
-        print('[hoai] restart requested by the daemon; restarting claude to pick up the update...')
+        print(
+          brainSaved
+            ? '[hoai] restart requested by the daemon; restarting claude on the brain that was just saved...'
+            : '[hoai] restart requested by the daemon; restarting claude to pick up the update...',
+        )
         try {
           endClaude(childRef)
         } catch {
