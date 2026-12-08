@@ -207,7 +207,9 @@ test('G3 (H5): server.ts opens the store before the boot heartbeat and reports a
   const open = /\nconst heldLimitStore = openHeldLimitStore\(heldLimitFilePath\(homedir\(\), ASSISTANT_ID\)\)\n/.exec(src)
   assert.ok(open, 'the store is opened at the top level from the agent home')
   assert.ok(open.index < beat, 'the held file is read before the boot heartbeat')
-  const fn = /\nfunction currentAccountError\([^)]*\)[^{]*\{([\s\S]*?)\n\}/.exec(src)
+  // The body: from the end of the signature line (its return type has braces
+  // of its own) to the closing brace at the start of a line.
+  const fn = /\nfunction currentAccountError\([^)]*\)[^\n]*\{\n([\s\S]*?)\n\}/.exec(src)
   assert.ok(fn, 'currentAccountError is defined at the top level of server.ts')
   assert.equal(
     fn[1].trim(),
@@ -221,6 +223,12 @@ test('G3 (H5): server.ts opens the store before the boot heartbeat and reports a
   // into it, and no second copy of it lives in server.ts.
   assert.match(src, /nextHeldLimit\(\{\n\s*held: heldLimitStore\.current\(\),/)
   assert.match(src, /\n\s*if \(!heldLimitStore\.move\(next\)\) return\n/)
+  // Those three calls are the only ones: nothing else in server.ts moves the
+  // stop (a `heldLimitStore.move(null)` after the open is the M-D mutant).
+  assert.deepEqual(
+    [...src.matchAll(/\bheldLimitStore\.(\w+)\(([^)]*)\)?/g)].map((m) => `${m[1]}(${m[1] === 'accountError' ? '' : m[2]})`),
+    ['current()', 'move(next)', 'accountError()'],
+  )
   assert.doesNotMatch(src, /\bheldLimit\b/, 'no held stop variable outside the store')
   assert.doesNotMatch(src, /\b(read|write)HeldLimitFile\(/, 'the file is read and written by the store alone')
 })

@@ -296,12 +296,10 @@ import {
 import {
   nextHeldLimit,
   readClaudeStartedAtMs,
-  readHeldLimitFile,
   standingLimitFromTail,
   standingLimitSignal,
-  writeHeldLimitFile,
-  type HeldLimit,
 } from './lib/stuck-limit.js'
+import { heldLimitFilePath, openHeldLimitStore } from './lib/held-limit-store.js'
 import {
   ClaudeLoginWatcher,
   LOGIN_OK,
@@ -2321,24 +2319,20 @@ function agentClaudeStartedAtMs(now: number): number | null {
 // THE STOP THIS SESSION IS HELD ON (lane stuckfix2, Data's ruling R1): once
 // seen it stands until a real answer, past its reset and past the 256 KB
 // bound tail, and a restarted daemon starts from its file, so the boot beat
-// already carries it (lib/stuck-limit.ts nextHeldLimit).
-const HELD_LIMIT_FILE = pathJoin(
-  agentStateDir(homedir(), ASSISTANT_ID) ?? pathJoin(homedir(), '.bgos-agent', 'unknown'),
-  'held-limit.json',
-)
-let heldLimit: HeldLimit | null = readHeldLimitFile(HELD_LIMIT_FILE)
+// already carries it (lib/stuck-limit.ts nextHeldLimit). The stop lives only
+// in its store (lib/held-limit-store.ts, lane stuckfix4 H5), which reads the
+// file here, before the boot heartbeat, and builds every beat's account error.
+const heldLimitStore = openHeldLimitStore(heldLimitFilePath(homedir(), ASSISTANT_ID))
 function holdLimit(now: number): void {
   try {
     const next = nextHeldLimit({
-      held: heldLimit,
+      held: heldLimitStore.current(),
       tail: sessionBinder.readBoundTail() ?? '',
       nowMs: now,
       claudeStartedAtMs: agentClaudeStartedAtMs(now),
     })
-    if (JSON.stringify(next) === JSON.stringify(heldLimit)) return
+    if (!heldLimitStore.move(next)) return
     log(next ? `Usage limit stop held (resetAt=${next.resetAt})` : 'Usage limit stop over: the session answered')
-    heldLimit = next
-    writeHeldLimitFile(HELD_LIMIT_FILE, next)
   } catch {
     /* a status nicety must never break the server */
   }
@@ -2410,7 +2404,7 @@ const claudeLoginWatcher = new ClaudeLoginWatcher(CLAUDE_PROJECT_CWD, CLAUDE_CON
 let claudeLoginState: ClaudeLoginState = LOGIN_OK
 let reportedAccountCode: string | null = null
 function currentAccountError(now: number): { code: string; message: string; at: string } | null {
-  return heartbeatClaudeAccountError({ login: claudeLoginState, resting: observedResting, now, held: heldLimit })
+  return heldLimitStore.accountError({ login: claudeLoginState, resting: observedResting, now })
 }
 function sweepClaudeLogin(): void {
   try {
