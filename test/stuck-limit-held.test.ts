@@ -333,6 +333,10 @@ test("F7: the store guard catches the review's alias and every other second use"
     'openHeldLimitStore(heldLimitFilePath(homedir(), ASSISTANT_ID)).move(null)\n',
     'const reopen = openHeldLimitStore\nreopen(heldLimitFilePath(homedir(), ASSISTANT_ID)).move(null)\n',
     "writeFileSync(heldLimitFilePath(homedir(), ASSISTANT_ID), 'null')\n",
+    // Lane stuckfix7, REPORT-RVSTUCKLIMIT6 F2 (M2): a second import under
+    // other names opens the same file without naming either function again.
+    "import { heldLimitFilePath as hlPath, openHeldLimitStore as reopenHeld } from './lib/held-limit-store.js'\n" +
+      'reopenHeld(hlPath(homedir(), ASSISTANT_ID)).move(null)\n',
   ]) {
     assert.throws(
       () => assertStoreUsedOnlyThrough(src.replace(openLine, openLine + mutant)),
