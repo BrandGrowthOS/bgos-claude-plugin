@@ -4035,7 +4035,7 @@ test('the swap check compares device and file numbers as bigint, on every look',
 // ── the same-file check: a number left out or zero is unknown, and then the times decide ───────────────────────
 
 /** What a bigint stat carries that the same-file check reads. A field left undefined is one the system did not give. */
-type Look = { dev?: bigint, ino?: bigint, size?: bigint, mtimeNs?: bigint, ctimeNs?: bigint, birthtimeNs?: bigint }
+type Look = { dev?: bigint, ino?: bigint, size?: bigint, nlink?: bigint, mtimeNs?: bigint, ctimeNs?: bigint, birthtimeNs?: bigint }
 
 /** An unchanged file as a bigint stat gives it: device, file number, size and the three times in ns. */
 const UNCHANGED: Look = {
@@ -4075,6 +4075,12 @@ function oneLookDiffers(same: Look, other: Look): Array<[Look, Look, Look, strin
 }
 
 const MEM_CHANGED = changedSentence(`${MEM_HOME}\\Documents\\q3.pdf`)
+
+test('the second look requires a file with one name', async () => {
+  const single = { ...UNCHANGED, nlink: 1n }
+  assert.deepEqual(await readLooks(single, single, { ...single, nlink: 2n }), { ok: false, error: MEM_CHANGED })
+  assert.equal((await readLooks(single, single, single)).ok, true)
+})
 
 test('the same-file check: a device number left out on both sides is not a match, so the times decide', async () => {
   const noDev: Look = { ...UNCHANGED, dev: undefined }
