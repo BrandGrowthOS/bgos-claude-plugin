@@ -198,6 +198,43 @@ test('IS_SANDBOX=1 already set and nothing stored: the owner already decided, so
   assert.equal(readRootSandbox(flagged), 'yes')
 })
 
+// -- the wording: remembered for root on this machine, in this file ---------------------------
+
+test('every saved answer says it is remembered for root on this machine and names the file', async (t) => {
+  for (const answer of [true, false]) {
+    const home = tempHome(t)
+    const out = printer()
+    await resolveRootSandbox({ platform: 'linux', uid: 0, home, flag: false, interactive: true, ask: async () => answer, print: out.print })
+    const saved = out.lines.filter((l) => l.startsWith('[hoai] Saved'))
+    assert.equal(saved.length, 1, out.lines.join(' | '))
+    assert.match(saved[0]!, /remembered for root on this machine/, saved[0])
+    assert.ok(saved[0]!.includes(rootSandboxPath(home)), `names the file: ${saved[0]}`)
+  }
+  for (const what of ['on', 'off']) {
+    const m = agentMachine(t)
+    const r = await m.launch(['sandbox', what])
+    assert.equal(r.code, 0, r.printed.join('\n'))
+    assert.ok(r.printed.some((l) => /remembered for root on this machine/.test(l) && l.includes(rootSandboxPath(m.home))), `${what}: ${r.printed.join(' | ')}`)
+  }
+})
+
+test('README and CHANGELOG say "remembered for root on this machine" and name the file, never "for the machine"', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+  const readme = readFileSync(join(root, 'README.md'), 'utf8')
+  const start = readme.indexOf('### Demo servers: a throwaway Linux server running as root')
+  assert.ok(start >= 0, 'the README section is there')
+  const section = readme.slice(start, readme.indexOf('\n### ', start + 1))
+  const flat = section.replace(/\s+/g, ' ')
+  assert.match(flat, /remembered for root on this machine/)
+  assert.match(flat, /`~\/\.bgos-agent\/root-sandbox\.json` in root's home/)
+  assert.doesNotMatch(flat, /remembered for the machine/)
+  const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8')
+  const entry = changelog.slice(changelog.indexOf('## 0.91.33'), changelog.indexOf('## 0.91.32'))
+  assert.match(entry, /remembered for root on this machine/)
+  assert.match(entry, /`~\/\.bgos-agent\/root-sandbox\.json` in root's home/)
+  assert.doesNotMatch(entry, /started on that machine/)
+})
+
 // -- Ctrl-C at the question stops ------------------------------------------------------------
 
 /** A terminal stand in: readline runs in terminal mode (raw keys), as it does on a real TTY. */
