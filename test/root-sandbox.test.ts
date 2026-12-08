@@ -567,8 +567,8 @@ test('hoai sandbox off undoes it: stored No, the next launch has no IS_SANDBOX, 
   const next = await m.launch([], { answers: [true] })
   assert.deepEqual(next.asked, [], 'off is an answer: not asked again')
   assert.equal('IS_SANDBOX' in next.childEnv, false)
-  // The always-on unit written while it was on still has Environment="IS_SANDBOX=1",
-  // and beside it the marker that says hoai wrote it (run.sh hands both on).
+  // The always-on unit written while it was on still has hoai's marker
+  // Environment="HOAI_ROOT_SANDBOX=1", which run.sh hands on as IS_SANDBOX=1 plus the marker.
   const service = await m.launch([], { env: { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: '871', IS_SANDBOX: '1', HOAI_ROOT_SANDBOX: '1' } })
   assert.equal(service.spawns.length, 1)
   assert.equal('IS_SANDBOX' in service.childEnv, false, 'after off, a service restart starts claude without it')

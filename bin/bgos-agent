@@ -1103,20 +1103,24 @@ elif [ "$have_tmux" = 1 ]; then
   # the one line that says why a hoai died before it could write launch-status
   # (a node too old to parse it, a pruned import, a fatal error).
   : > "$sd/hoai.err"
-  # IS_SANDBOX=1 (a throwaway root server's Yes, one Environment= line in the
-  # unit) is handed on the same way, as an `env` ARGUMENT. A tmux session takes
-  # its environment from its SERVER, not from the client that asks for it: a
-  # server that already exists on this socket (one that outlived the kill
-  # above) keeps the environment it was started with, and a variable only this
-  # run.sh has would never reach claude. On the command line it always does.
-  # Only the value 1 is handed on. HOAI_ROOT_SANDBOX=1, the marker the unit
-  # carries when hoai wrote that value, goes with it (and only with it): hoai
-  # drops the value after a No only when the marker says it is hoai's own.
+  # IS_SANDBOX=1 (a throwaway root server's Yes) is handed on the same way, as
+  # an `env` ARGUMENT. A tmux session takes its environment from its SERVER,
+  # not from the client that asks for it: a server that already exists on this
+  # socket (one that outlived the kill above) keeps the environment it was
+  # started with, and a variable only this run.sh has would never reach claude.
+  # On the command line it always does. Only the value 1 counts.
+  # The unit hoai writes carries only the marker HOAI_ROOT_SANDBOX=1, never
+  # IS_SANDBOX itself, so an IS_SANDBOX=1 here is the owner's own (their
+  # systemd override): it goes on with NO marker, and hoai never drops it.
+  # Otherwise the marker becomes IS_SANDBOX=1 and goes on with it: hoai drops
+  # that value after a No, because the marker says it is hoai's own.
   sandbox_env=""
   sandbox_marker=""
   if [ "${IS_SANDBOX:-}" = 1 ]; then
     sandbox_env="IS_SANDBOX=1"
-    [ "${HOAI_ROOT_SANDBOX:-}" = 1 ] && sandbox_marker="HOAI_ROOT_SANDBOX=1"
+  elif [ "${HOAI_ROOT_SANDBOX:-}" = 1 ]; then
+    sandbox_env="IS_SANDBOX=1"
+    sandbox_marker="HOAI_ROOT_SANDBOX=1"
   fi
   if tmux -f /dev/null -L "$sock" new-session -d -s "$sock" -x 200 -y 50 -c "$workdir" \
       /bin/sh -c 'err=$1; shift; exec "$@" 2>>"$err"' hoai-stderr "$sd/hoai.err" \
@@ -1460,12 +1464,13 @@ install_systemd() { # $1 id $2 workdir $3 statedir $4 path [$5 claude config dir
   [ -n "$config_dir" ] && env_extra="$env_extra$(systemd_env_line CLAUDE_CONFIG_DIR "$config_dir")"$'\n'
   [ -n "$namespace" ] && env_extra="${env_extra}Environment=HOAI_SERVICE_NAMESPACE=$namespace"$'\n'
   # The owner's Yes on a throwaway root server (decide_root_sandbox): the unit's
-  # environment is fixed, so this line is the only way the service has it. run.sh
-  # hands it on to hoai as a tmux argument (see write_run_sh). The marker beside
-  # it says hoai wrote this value, so a later No drops only hoai's own value,
-  # never an IS_SANDBOX the owner set by hand in their own override.
+  # environment is fixed, so this line is the only way the service has it. hoai
+  # writes ONLY its marker, never an IS_SANDBOX line: systemd merges the unit
+  # and the owner's own drop-ins (<unit>.service.d/*.conf) into one
+  # environment, so an IS_SANDBOX there can then only be the owner's. run.sh
+  # turns the marker into IS_SANDBOX=1 for hoai (see write_run_sh), and a later
+  # No drops only that, never a value the owner set by hand.
   if [ "$sandbox" = 1 ]; then
-    env_extra="$env_extra$(systemd_env_line IS_SANDBOX 1)"$'\n'
     env_extra="$env_extra$(systemd_env_line HOAI_ROOT_SANDBOX 1)"$'\n'
   fi
   mkdir -p "$HOME/.config/systemd/user"
