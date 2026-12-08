@@ -4598,6 +4598,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
       platform,
       uid,
       home,
+      env,
       flag: sandbox,
       interactive,
       ask: opts.askSandbox ?? ((question) => askYesNo(question, { input: process.stdin, output: process.stdout })),

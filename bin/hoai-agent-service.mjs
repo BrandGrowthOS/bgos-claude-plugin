@@ -120,7 +120,7 @@ export async function main(argv = process.argv.slice(2), {
   }
   if (command === 'sandbox') {
     const uidValue = f.uid !== undefined && /^\d+$/.test(f.uid) ? Number(f.uid) : uid
-    const on = await resolveRootSandbox({ platform, uid: uidValue, home, flag: f.flag === '1', interactive, ask, print: err })
+    const on = await resolveRootSandbox({ platform, uid: uidValue, home, env, flag: f.flag === '1', interactive, ask, print: err })
     out(`sandbox=${on ? 1 : 0}`)
     return 0
   }
