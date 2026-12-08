@@ -299,6 +299,19 @@ const launchCarryCases: Array<[string, string, string[]]> = [
   ['byte-offsets-in-a-call-that-launches-nothing', ['let flags = read_u16(', '    &pe.bytes,', '    offset + 78,', ');', 'let characteristics = u16::from_le_bytes(', '    bytes[offset + 8..offset + 10].try_into().unwrap(),', ');'].join('\n'), []],
   ['numbers-after-the-closing-paren', 'CreateProcessW(\n    null(),\n) == 0 && size == 8', []],
   ['a-commented-call-opens-nothing', '// CreateProcessW(\nlet color = 0x08000000;', []],
+  // A comment or a string that runs over several lines keeps its state at every line start: a ")" inside it does not end the call.
+  ['multi-line-block-comment-with-close-paren', ['CreateProcessW(', '    /* a note', '       with ) in it */', '    0x08000000,', '    null(),', ')'].join('\n'), ['4:0x08000000']],
+  ['multi-line-nested-block-comment-with-close-paren', ['CreateProcessW(', '    /* outer', '       /* inner */ ) still outer */', '    0x08000000,', '    null(),', ')'].join('\n'), ['4:0x08000000']],
+  ['multi-line-string-with-close-paren', ['CreateProcessW(', '    "first line', ') second line",', '    0x08000000,', '    null(),', ')'].join('\n'), ['4:0x08000000']],
+  // A raw string takes a quote and a final backslash as plain text (the helper's registry key does: r"...\"). Read as a plain
+  // string, its backslash would swallow the closing quote and every later line, call included, would be taken for string text.
+  ['raw-string-ending-in-a-backslash', ['let key = r"Software\\Test\\";', 'CreateProcessW(', '    0x08000000,', '    null(),', ');'].join('\n'), ['3:0x08000000']],
+  ['raw-string-with-a-quote-and-a-final-backslash', ['let key = r#"say "hi" \\"#;', 'CreateProcessW(', '    0x08000000,', '    null(),', ');'].join('\n'), ['3:0x08000000']],
+  ['raw-string-argument-then-a-split-call', ['if self', '    .key_parent', '    .starts_with(r"Software\\Test\\")', '{', '    release();', '}', 'CreateProcessW(', '    0x08000000,', '    null(),', ');'].join('\n'), ['8:0x08000000']],
+  // Near misses: a multi-line comment or string that has closed leaves the next lines as code.
+  ['multi-line-block-comment-then-code', ['/* a note', '   over lines */', 'CreateProcessW(', '    CREATE_UNICODE_ENVIRONMENT,', ');', 'let size = 8;'].join('\n'), []],
+  ['multi-line-string-then-code', ['let text = "first line', 'second line";', 'CreateProcessW(', '    CREATE_UNICODE_ENVIRONMENT,', ');', 'let size = 8;'].join('\n'), []],
+  ['raw-string-ending-in-a-backslash-then-clean-call', ['let key = r"Software\\Test\\";', 'CreateProcessW(', '    CREATE_UNICODE_ENVIRONMENT,', ');', 'let size = 8;'].join('\n'), []],
 ]
 for (const [name, source, expectedHits] of launchCarryCases) {
   test(`launch_call_split_over_lines_is_checked_to_its_closing_paren:${name}`, () => {
@@ -339,8 +352,16 @@ const startupFlagCases: Array<[string, string, number[]]> = [
   ['a-visible-value-in-a-block-comment-does-not-count', 'si.dwFlags = STARTF_USESHOWWINDOW;\n/* si.wShowWindow = 1; */', [1]],
   ['a-visible-value-in-a-string-does-not-count', 'si.dwFlags = STARTF_USESHOWWINDOW;\nlog("si.wShowWindow = 1");', [1]],
   ['a-visible-value-in-a-raw-string-does-not-count', 'si.dwFlags = STARTF_USESHOWWINDOW;\nlet note = r#"wShowWindow: 5"#;', [1]],
+  // A comment or a string that runs over several lines keeps its state at every line start, so a value inside it is not code.
+  ['a-visible-value-in-a-multi-line-block-comment-does-not-count', 'let mut si: STARTUPINFOW = unsafe { mem::zeroed() };\nsi.dwFlags = STARTF_USESHOWWINDOW;\n/* keep the window\n   si.wShowWindow = 1;\n*/', [2]],
+  ['a-visible-value-in-a-nested-multi-line-comment-does-not-count', 'si.dwFlags = STARTF_USESHOWWINDOW;\n/* outer\n   /* inner */\n   si.wShowWindow = 1;\n*/', [1]],
+  ['a-visible-value-in-a-multi-line-string-does-not-count', 'si.dwFlags = STARTF_USESHOWWINDOW;\nlet note = "the old way\n    si.wShowWindow = 1;\nended";', [1]],
+  ['a-visible-value-in-a-multi-line-raw-string-does-not-count', 'si.dwFlags = STARTF_USESHOWWINDOW;\nlet note = r#"the old way\n    si.wShowWindow: 5\n"#;', [1]],
   // Near misses: these stay clean.
-  ['visible-name-same-line', 'si.dwFlags |= STARTF_USESHOWWINDOW; si.wShowWindow = SW_SHOWNORMAL as u16;', []],
+  ['visible-value-after-a-multi-line-comment-closes', 'si.dwFlags = STARTF_USESHOWWINDOW;\n/* note\n*/ si.wShowWindow = 1;', []],
+  ['visible-value-after-a-multi-line-string-closes', 'si.dwFlags = STARTF_USESHOWWINDOW;\nlet note = "one\ntwo";\nsi.wShowWindow = 1;', []],
+  ['visible-value-after-a-raw-string-ending-in-a-backslash', 'si.dwFlags = STARTF_USESHOWWINDOW;\nlet key = r"Software\\Test\\";\nsi.wShowWindow = 1;', []],
+  ['visible-name-same-line','si.dwFlags |= STARTF_USESHOWWINDOW; si.wShowWindow = SW_SHOWNORMAL as u16;', []],
   ['one-next-line', 'si.dwFlags = STARTF_USESHOWWINDOW;\nsi.wShowWindow = 1;', []],
   ['visible-name-line-above', 'si.wShowWindow = SW_SHOWNORMAL as u16;\nsi.dwFlags = STARTF_USESHOWWINDOW;', []],
   ['visible-name-in-a-zeroed-literal', 'let si = STARTUPINFOW {\n    cb: size_of::<STARTUPINFOW>() as u32,\n    dwFlags: STARTF_USESHOWWINDOW,\n    wShowWindow: SW_SHOWNORMAL as u16,\n    ..unsafe { zeroed() }\n};', []],
