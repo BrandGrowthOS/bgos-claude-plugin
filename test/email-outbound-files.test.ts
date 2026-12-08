@@ -3874,6 +3874,65 @@ async function readOne(path: string, ctx: Record<string, unknown>): Promise<any>
 
 const changedSentence = (path: string) => `${path} was changing while we tried to attach it. Wait a moment and try again.`
 
+test('the open handle must pass the attachment path rules before any read', { skip: !['linux', 'darwin'].includes(process.platform) }, async (t) => {
+  const home = scratchHome(t)
+  const requested = join(home, 'docs', 'report.pdf')
+  const folders = ['.ssh', '.aws', '.gnupg', '.azure', '.kube', '.docker', '.password-store', '.config/gcloud']
+  const mem = memFs(PDF)
+  let observed = requested
+  let reads = 0
+  let closes = 0
+  const fs = {
+    ...mem,
+    open: async () => {
+      const handle = await mem.open()
+      return {
+        ...handle,
+        realPath: async () => {
+          if (!observed) throw new Error('descriptor path unavailable')
+          return observed
+        },
+        read: (...args: Parameters<typeof handle.read>) => {
+          reads++
+          return handle.read(...args)
+        },
+        close: async () => { closes++ },
+      }
+    },
+  }
+  const tries = 2000
+  let accepted = 0
+  for (let i = 0; i < tries; i++) {
+    observed = join(home, folders[i % folders.length]!, 'report.pdf')
+    if ((await readOne(requested, { home, fs })).ok) accepted++
+  }
+  t.diagnostic(`Protected synthetic handles accepted: ${accepted}/${tries}`)
+  assert.equal(accepted, 0)
+  observed = ''
+  assert.equal((await readOne(requested, { home, fs })).ok, false)
+  assert.equal(reads, 0)
+  assert.equal(closes, tries + 1)
+  observed = requested
+  assert.equal((await readOne(requested, { home, fs })).ok, true)
+  assert.ok(reads > 0)
+})
+
+test('the real open handle reports its current path after a rename', { skip: !['linux', 'darwin'].includes(process.platform) }, async (t) => {
+  const { OUTBOUND_REAL_FS_FOR_TESTS: fs } = await m()
+  const { rename } = await import('node:fs/promises')
+  const home = scratchHome(t)
+  const from = join(home, 'docs', 'original.pdf')
+  const to = join(home, 'docs', 'renamed report.pdf')
+  writeFileSync(from, PDF)
+  const handle = await fs.open(from, fsConstants.O_RDONLY)
+  try {
+    await rename(from, to)
+    assert.equal(await handle.realPath(), realpathSync.native(to))
+  } finally {
+    await handle.close()
+  }
+})
+
 test('final fix: a path that leads somewhere else when HOAI looks again after opening it is refused (a parent folder swapped for a junction)', async (t) => {
   const home = scratchHome(t)
   mkdirSync(join(home, 'docs', 'sw'), { recursive: true })
