@@ -225,12 +225,44 @@ test('G3 (H5): server.ts opens the store before the boot heartbeat and reports a
   assert.match(src, /\n\s*if \(!heldLimitStore\.move\(next\)\) return\n/)
   // Those three calls are the only ones: nothing else in server.ts moves the
   // stop (a `heldLimitStore.move(null)` after the open is the M-D mutant).
+  assertStoreUsedOnlyThrough(src)
+  assert.doesNotMatch(src, /\bheldLimit\b/, 'no held stop variable outside the store')
+  assert.doesNotMatch(src, /\b(read|write)HeldLimitFile\(/, 'the file is read and written by the store alone')
+})
+
+/**
+ * The held stop is used in server.ts only by its open and its three calls:
+ * read it (current), move it (move(next)) and report it (accountError).
+ */
+function assertStoreUsedOnlyThrough(src: string): void {
   assert.deepEqual(
     [...src.matchAll(/\bheldLimitStore\.(\w+)\(([^)]*)\)?/g)].map((m) => `${m[1]}(${m[1] === 'accountError' ? '' : m[2]})`),
     ['current()', 'move(next)', 'accountError()'],
   )
-  assert.doesNotMatch(src, /\bheldLimit\b/, 'no held stop variable outside the store')
-  assert.doesNotMatch(src, /\b(read|write)HeldLimitFile\(/, 'the file is read and written by the store alone')
+}
+
+/**
+ * Lane stuckfix5, REPORT-RVSTUCKLIMIT4 F7 (mutant M-D'): an alias sidesteps
+ * a guard that matches `heldLimitStore.<call>(` text. Each mutant here moves
+ * the stop after the open without that text, and the guard must refuse it.
+ */
+test("F7: the store guard catches the review's alias and every other second use", () => {
+  const src = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
+  const openLine = 'const heldLimitStore = openHeldLimitStore(heldLimitFilePath(homedir(), ASSISTANT_ID))\n'
+  assert.ok(src.includes(openLine))
+  assert.doesNotThrow(() => assertStoreUsedOnlyThrough(src))
+  for (const mutant of [
+    'void [heldLimitStore].map((s) => s.move(null))\n',
+    'const keep = heldLimitStore\nkeep.move(null)\n',
+    'void ((s) => s.move(null))(heldLimitStore)\n',
+    "heldLimitStore['move'](null)\n",
+  ]) {
+    assert.throws(
+      () => assertStoreUsedOnlyThrough(src.replace(openLine, openLine + mutant)),
+      undefined,
+      `the guard catches: ${mutant.trim()}`,
+    )
+  }
 })
 
 test('a claude started after the record never starts a stop (a restart has no picker yet)', () => {
