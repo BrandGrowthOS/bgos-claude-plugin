@@ -87,7 +87,12 @@ How the launcher applies it, before every start of that agent:
   Code's own format (OpenRouter, a Claude format address), which passes each call through as it came and adds the
   key, and a translator for one that speaks the OpenAI format (Venice, an OpenAI style address). The key stays in the
   launcher's memory. Another process on the computer, another agent included, that reads this agent's environment
-  (`ps eww`) finds no key and no hash of it.
+  (`ps eww`) finds no key and no hash of it. The relay drops any response header that carries the key and takes the
+  key out of the answer, a streamed one included, as it does from an error.
+- **The same OS user is the boundary**, as it already is for Claude's own sign in. HOAI hands the key only to this
+  agent's own pairing (the server answers no other agent and no other person), and the provider call stays on this
+  computer. But any process of that user can read that pairing file and ask HOAI for the key, just as any process of
+  that user can read Claude's own login. Keep agents you do not trust under another OS user.
 - The bridge is set on the environment of **this agent's one `claude` process only**: `ANTHROPIC_BASE_URL` (the
   bridge's local address), `ANTHROPIC_AUTH_TOKEN` (a random local token the bridge alone accepts), `ANTHROPIC_MODEL`
   and the model names Claude Code uses for its smaller calls. `ANTHROPIC_API_KEY` and any Claude sign in variable the
@@ -108,7 +113,8 @@ away (asleep, offline, the daemon restarting) applies when it comes back: on eac
 version alone (`GET /api/v1/integrations/claude-code-brain/version`, no key), compares it with the version the
 launcher recorded in `brain-applied.json`, and restarts the agent the same way when the saved one is newer. It tries
 each version once (`~/.bgos-agent/<id>/brain-catchup.json`), so a launcher that cannot read its brain is not
-restarted on every connect.
+restarted on every connect. A saved brain always applies: its restart is a person's Save, so it never counts against
+the launcher's limit of three update restarts an hour, and that limit itself frees again once its hour has passed.
 
 Claude Code is tuned for Claude models, so another model may be weaker with tools. HOAI offers only models the
 provider reports as able to use tools.
