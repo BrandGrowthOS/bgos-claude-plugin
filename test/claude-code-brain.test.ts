@@ -14,6 +14,7 @@
 
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { test } from 'node:test'
@@ -149,6 +150,29 @@ const claudeOf = (spawns: Spawned[]) => {
   assert.ok(c, 'claude was started')
   return c!
 }
+
+// ---------------------------------------------------------------- the S1 claim
+
+// Review rvproviderfix3 P12, KC's ruling (mission 562 goal 3): the same OS
+// user is the boundary, as it already is for Claude's own sign in. The key
+// reaches only the agent's own pairing, and any process of that user can read
+// the pairing file and ask for it. The docs say so plainly, never "no process
+// can reach the key".
+test('the S1 claim says the same OS user is the boundary, in the README and the changelog', () => {
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
+  const start = readme.indexOf("## An agent's brain")
+  assert.ok(start >= 0, "the README has its brain section")
+  const section = readme.slice(start, readme.indexOf('\n## ', start + 5))
+  const changelog = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8')
+  const entry = changelog.slice(changelog.indexOf('## 0.92.0'), changelog.indexOf('\n## ', changelog.indexOf('## 0.92.0') + 5))
+  for (const [where, text] of [['README', section], ['CHANGELOG 0.92.0', entry]] as const) {
+    const flat = text.replace(/\s+/g, ' ')
+    assert.match(flat, /same OS user is the boundary/i, `${where} names the boundary`)
+    assert.match(flat, /own pairing/i, `${where} says the key reaches the agent's own pairing`)
+    assert.match(flat, /any process of (that|the same) user can read/i, `${where} says what that user's processes can read`)
+    assert.match(flat, /Claude's own (sign in|login)/i, `${where} compares it with Claude's own sign in`)
+  }
+})
 
 // ---------------------------------------------------------------- parsing
 
