@@ -29,7 +29,8 @@
  *       same decision hoai makes): on Linux as root with no stored answer, it
  *       asks once when a person is at the terminal (the question and every
  *       line go to stderr, so bash can read the answer alone); --flag 1 is
- *       --sandbox, Yes with no question. One line: sandbox=1 or sandbox=0, or
+ *       --sandbox, Yes with no question. It answers for the service, so an
+ *       IS_SANDBOX in this process's own env never counts. One line: sandbox=1 or sandbox=0, or
  *       sandbox=stopped after Ctrl-C at the question (nothing stored; bash
  *       stops the install).
  *
@@ -122,7 +123,12 @@ export async function main(argv = process.argv.slice(2), {
   }
   if (command === 'sandbox') {
     const uidValue = f.uid !== undefined && /^\d+$/.test(f.uid) ? Number(f.uid) : uid
-    const on = await resolveRootSandbox({ platform, uid: uidValue, home, env, flag: f.flag === '1', interactive, ask, print: err })
+    // The installer asks for the always-on service, which never sees the
+    // installer's own shell: an IS_SANDBOX=1 exported there (say from
+    // /root/.bashrc) is not the service's answer, so it is resolved with an
+    // empty env and asked as if the value were not there. The "already set"
+    // path stays for hoai's own launches, where the value really reaches claude.
+    const on = await resolveRootSandbox({ platform, uid: uidValue, home, env: {}, flag: f.flag === '1', interactive, ask, print: err })
     // Ctrl-C at the question is an answer too (exit 0, so bash reads it and
     // does not ask again on the next runtime): bash stops the install.
     out(`sandbox=${on === ROOT_SANDBOX_STOPPED ? 'stopped' : on === true ? 1 : 0}`)
