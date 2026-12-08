@@ -139,8 +139,14 @@ hoai sandbox off                                            # undo (then: hoai-a
 ```
 
 With no terminal and no stored answer, nothing is set and one line names
-`--sandbox`. macOS, Windows and non root Linux are never asked and never get
-it. `hoai doctor` shows a Sandbox mode line while it is on. Use it only on a
+`--sandbox`. If `IS_SANDBOX=1` is already set (by hand, in your shell or in your
+own systemd override) and nothing is stored, hoai does not ask and leaves it as
+it is; one line says `hoai sandbox on` records it. hoai drops `IS_SANDBOX` after
+a No only where it put the value there itself (a `HOAI_ROOT_SANDBOX=1` marker
+beside it in the unit), so a value you set by hand is never removed. Ctrl-C at
+the question stops: hoai exits 130 and `hoai-agent install` stops with nothing
+changed, and nothing is stored. macOS, Windows and non root Linux are never
+asked and never get it (`hoai sandbox off` there just says it does not apply). `hoai doctor` shows a Sandbox mode line while it is on. Use it only on a
 server you would throw away: the agents run as root with no permission prompts.
 
 ### What the always-on service runs (supervisor generation 2)

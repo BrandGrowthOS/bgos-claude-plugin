@@ -2,6 +2,18 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.34
+
+**On a root Linux server, hoai never undoes a sandbox setting the owner made by hand, never asks someone who already decided, and Ctrl-C at the question stops cleanly.**
+
+- When hoai puts `IS_SANDBOX=1` in an always-on agent's systemd unit, it now writes a marker beside it (`Environment="HOAI_ROOT_SANDBOX=1"`), and run.sh hands the marker on with the value. After a No (asked, or `hoai sandbox off`), a service start drops `IS_SANDBOX` only when that marker says hoai put it there. A value the owner set by hand (their own systemd override, from before hoai asked) survives a stored No, so the agent keeps starting. The marker is for hoai alone and never reaches claude's environment.
+- `IS_SANDBOX=1` already set with nothing stored is the owner's own answer: hoai, a service start and `hoai-agent install` ask nothing, never print the no terminal line, store nothing, leave the value as it is, and print one line naming `hoai sandbox on` to record it.
+- Ctrl-C at the question now stops. `hoai` prints one line and exits 130 without starting the agent; `hoai-agent install` dies with "stopped at the sandbox question; nothing was changed". Nothing is stored, so the next run asks again. The installer now asks right after its preflight, before anything of the agent is written (on a first install that must clone the plugin, right after the clone).
+- `hoai sandbox off` on macOS, Windows or a non root Linux account prints the "does not apply here" line, stores nothing and exits 0.
+- Every saved answer says it is remembered for root on this machine and names the file (`~/.bgos-agent/root-sandbox.json` in root's home).
+
+Guards: `test/root-sandbox.test.ts` (the marker, the value set by hand, the one line, Ctrl-C on a fake terminal and on a real pseudo terminal with expect for the helper on node and bun and for hoai, `hoai sandbox off` where it does not apply, the wording) and `test/bgos-agent.sandbox.test.ts` (the marker in the unit and on the tmux command line, the installer's stop, and the question before anything is written).
+
 ## 0.91.33
 
 **On a throwaway Linux server running as root, hoai asks once, and Yes lets the agents run.** Claude Code refuses to run as root without `IS_SANDBOX=1`, so a HOAI agent on such a server never started. When `hoai` or `hoai-agent install` runs as root on Linux with no stored answer, it now asks once, in a terminal: "This computer runs as root. Is it a throwaway server just for agents? Yes lets the agents run here without asking for permission." Yes is remembered for root on this machine (`~/.bgos-agent/root-sandbox.json` in root's home) and every HOAI agent root starts there gets `IS_SANDBOX=1`: the direct launch, and the always-on service, whose systemd unit gets one `Environment="IS_SANDBOX=1"` line. run.sh hands that value to hoai as an argument of the tmux command, because a tmux session takes its environment from its server and a server that already exists keeps the one it started with. No is stored, changes nothing, and is not asked again. `--sandbox` on `hoai` or `hoai-agent install` answers Yes with no question, for scripted installs; a run with no terminal, no stored answer and no flag never sets it and prints one line naming `--sandbox`. A service launch never asks. macOS, Windows and non root Linux never ask and never set it. `hoai sandbox off` undoes it (an always-on agent drops it at its next restart), `hoai sandbox on` says Yes later, and `hoai doctor` shows one Sandbox mode line while it is on.
