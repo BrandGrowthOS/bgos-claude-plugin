@@ -120,6 +120,7 @@ import { declaredCheckout } from '../lib/clone-hooks.mjs'
 import { ATTACH_SCOPE_DIR_ENV, ATTACH_SCOPE_ENV } from '../lib/attach-scope.mjs'
 import {
   ROOT_SANDBOX_FLAG,
+  ROOT_SANDBOX_MARKER_ENV,
   applyRootSandboxEnv,
   askYesNo,
   currentUid,
@@ -232,14 +233,16 @@ export function isSupervisedLaunch(env) {
  * act as THIS agent's service: in another agent's folder it stopped with
  * identity-mismatch (7), in a pinless one with already-supervised (3), and
  * both overwrote this agent's launch-status. hoai's own env keeps them (a
- * relaunch resolves the service identity from them). Names are case
+ * relaunch resolves the service identity from them). The root sandbox marker
+ * (HOAI_ROOT_SANDBOX, lib/root-sandbox.mjs) is hoai's alone too: it only tells
+ * hoai that the unit's IS_SANDBOX=1 is hoai's own. Names are case
  * insensitive on win32, as Windows treats them. Never mutates `env`.
  * @param {Record<string, string | undefined> | undefined} env
  * @param {string} [platform]
  * @returns {Record<string, string>}
  */
 export function childEnvWithoutSupervision(env, platform = process.platform) {
-  const drop = new Set([SUPERVISED_ENV, SUPERVISED_ASSISTANT_ID_ENV])
+  const drop = new Set([SUPERVISED_ENV, SUPERVISED_ASSISTANT_ID_ENV, ROOT_SANDBOX_MARKER_ENV])
   const out = {}
   for (const [key, value] of Object.entries(env ?? {})) {
     if (value === undefined) continue
@@ -4607,7 +4610,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
       stored: readRootSandbox(home),
     })
     if (applied === 'dropped') {
-      say('[hoai] Sandbox mode is off (hoai sandbox off), so this agent starts without the IS_SANDBOX=1 its service was installed with.')
+      say('[hoai] Sandbox mode is off (the answer stored for root on this machine is No), so this agent starts without the IS_SANDBOX=1 hoai put in its service. To say Yes: hoai sandbox on')
     }
   }
   if (plan.hooks) {

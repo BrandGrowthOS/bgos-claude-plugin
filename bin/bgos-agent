@@ -1096,13 +1096,19 @@ elif [ "$have_tmux" = 1 ]; then
   # server that already exists on this socket (one that outlived the kill
   # above) keeps the environment it was started with, and a variable only this
   # run.sh has would never reach claude. On the command line it always does.
-  # Only the value 1 is handed on.
+  # Only the value 1 is handed on. HOAI_ROOT_SANDBOX=1, the marker the unit
+  # carries when hoai wrote that value, goes with it (and only with it): hoai
+  # drops the value after a No only when the marker says it is hoai's own.
   sandbox_env=""
-  [ "${IS_SANDBOX:-}" = 1 ] && sandbox_env="IS_SANDBOX=1"
+  sandbox_marker=""
+  if [ "${IS_SANDBOX:-}" = 1 ]; then
+    sandbox_env="IS_SANDBOX=1"
+    [ "${HOAI_ROOT_SANDBOX:-}" = 1 ] && sandbox_marker="HOAI_ROOT_SANDBOX=1"
+  fi
   if tmux -f /dev/null -L "$sock" new-session -d -s "$sock" -x 200 -y 50 -c "$workdir" \
       /bin/sh -c 'err=$1; shift; exec "$@" 2>>"$err"' hoai-stderr "$sd/hoai.err" \
       /usr/bin/env HOAI_SUPERVISED=1 "HOAI_SUPERVISED_ASSISTANT_ID=$id" \
-      "BGOS_TMUX_SESSION=$sock" "BGOS_TMUX_SOCKET=$sock" ${sandbox_env:+"$sandbox_env"} \
+      "BGOS_TMUX_SESSION=$sock" "BGOS_TMUX_SOCKET=$sock" ${sandbox_env:+"$sandbox_env"} ${sandbox_marker:+"$sandbox_marker"} \
       "$node_bin" "$root/bin/hoai-core.mjs"; then
     # A fixed 200x50 window (the layout this Mac's own wrapper proved): an
     # attaching terminal of another size must not reflow the agent's screen.
@@ -1442,8 +1448,13 @@ install_systemd() { # $1 id $2 workdir $3 statedir $4 path [$5 claude config dir
   [ -n "$namespace" ] && env_extra="${env_extra}Environment=HOAI_SERVICE_NAMESPACE=$namespace"$'\n'
   # The owner's Yes on a throwaway root server (decide_root_sandbox): the unit's
   # environment is fixed, so this line is the only way the service has it. run.sh
-  # hands it on to hoai as a tmux argument (see write_run_sh).
-  [ "$sandbox" = 1 ] && env_extra="$env_extra$(systemd_env_line IS_SANDBOX 1)"$'\n'
+  # hands it on to hoai as a tmux argument (see write_run_sh). The marker beside
+  # it says hoai wrote this value, so a later No drops only hoai's own value,
+  # never an IS_SANDBOX the owner set by hand in their own override.
+  if [ "$sandbox" = 1 ]; then
+    env_extra="$env_extra$(systemd_env_line IS_SANDBOX 1)"$'\n'
+    env_extra="$env_extra$(systemd_env_line HOAI_ROOT_SANDBOX 1)"$'\n'
+  fi
   mkdir -p "$HOME/.config/systemd/user"
   # StartLimitIntervalSec=0 → never give up restarting (matches launchd KeepAlive);
   # crash-loop visibility comes from run.sh, not from systemd marking it failed.
