@@ -326,11 +326,12 @@ test('run.sh forwards only the value 1: anything else in the service environment
 
 // -- the installer's question ------------------------------------------------------------------
 
-function decide(t: TestContext, { os, uid, flag, stdin }: { os: string; uid: string; flag: '0' | '1'; stdin?: string }) {
+function decide(t: TestContext, { os, uid, flag, stdin, helperSays }: { os: string; uid: string; flag: '0' | '1'; stdin?: string; helperSays?: string }) {
   const m = machine(t)
-  // id -u is the fake uid; node runs the real helper on the runtime running this test.
+  // id -u is the fake uid; node runs the real helper on the runtime running this test,
+  // or, with helperSays, stands in for a helper that answered that line.
   m.script('id', `case "$1" in -u) echo ${uid} ;; *) echo root ;; esac`)
-  m.script('node', `exec '${process.execPath}' "$@"`)
+  m.script('node', helperSays === undefined ? `exec '${process.execPath}' "$@"` : `echo '${helperSays}'`)
   const gen = join(m.root, 'decide.sh')
   writeFileSync(
     gen,
@@ -381,6 +382,26 @@ test('hoai-agent install on macOS or as a normal user: never asks, never sets, s
     assert.match(r.stdout, /^SANDBOX=0$/m, JSON.stringify(c))
     assert.equal(r.stderr.trim(), '', JSON.stringify(c))
     assert.equal(existsSync(rootSandboxPath(r.home)), false)
+  }
+})
+
+test('hoai-agent install, Ctrl-C at the sandbox question: the installer dies saying it stopped and nothing was changed', (t) => {
+  if (!ready(t)) return
+  const r = decide(t, { os: 'Linux', uid: '0', flag: '0', helperSays: 'sandbox=stopped' })
+  assert.notEqual(r.status, 0, 'the install stops')
+  assert.doesNotMatch(r.stdout, /SANDBOX=/, 'nothing after the question ran')
+  assert.match(r.stderr, /stopped at the sandbox question; nothing was changed/)
+  assert.equal(existsSync(rootSandboxPath(r.home)), false)
+})
+
+test('wiring: the sandbox question comes before anything of the agent is written, so "nothing was changed" is true', () => {
+  const install = fn('cmd_install')
+  const decided = install.indexOf('decide_root_sandbox')
+  assert.ok(decided > 0, 'cmd_install asks')
+  for (const write of ['mkdir -p "$workdir" "$statedir"', 'write_mcp_json ', 'write_claude_md_stub ']) {
+    const at = install.indexOf(write)
+    assert.ok(at > 0, `${write} is in cmd_install`)
+    assert.ok(decided < at, `asked before ${write}`)
   }
 })
 

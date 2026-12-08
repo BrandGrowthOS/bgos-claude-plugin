@@ -17,15 +17,19 @@
  * Run: npx tsx --test test/root-sandbox.test.ts
  */
 
+import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { PassThrough } from 'node:stream'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
   ROOT_SANDBOX_FLAG,
+  askYesNo,
   ROOT_SANDBOX_NO_TTY_LINE,
   ROOT_SANDBOX_QUESTION,
   ROOT_SANDBOX_UNDO,
@@ -192,6 +196,140 @@ test('IS_SANDBOX=1 already set and nothing stored: the owner already decided, so
   const flagged = tempHome(t)
   assert.equal(await resolveRootSandbox({ platform: 'linux', uid: 0, home: flagged, env: { IS_SANDBOX: '1' }, flag: true, interactive: false, ask: a.ask, print: () => {} } as never), true)
   assert.equal(readRootSandbox(flagged), 'yes')
+})
+
+// -- Ctrl-C at the question stops ------------------------------------------------------------
+
+/** A terminal stand in: readline runs in terminal mode (raw keys), as it does on a real TTY. */
+function fakeTerminal() {
+  const input = new PassThrough() as PassThrough & { isTTY: boolean; setRawMode: (on: boolean) => unknown }
+  input.isTTY = true
+  input.setRawMode = () => input
+  const output = new PassThrough() as PassThrough & { isTTY: boolean; columns: number }
+  output.isTTY = true
+  output.columns = 200
+  let shown = ''
+  output.on('data', (chunk) => { shown += String(chunk) })
+  return { input, output, shown: () => shown }
+}
+
+test('askYesNo: Ctrl-C at the question resolves "stopped", not "no answer"', async () => {
+  const term = fakeTerminal()
+  const answer = askYesNo(ROOT_SANDBOX_QUESTION, { input: term.input, output: term.output })
+  await new Promise((r) => setImmediate(r))
+  assert.match(term.shown(), /\(yes\/no\)/)
+  term.input.write('\x03')
+  assert.equal(await answer, 'stopped')
+  // The other answers on the same kind of terminal are unchanged.
+  const yes = fakeTerminal()
+  const said = askYesNo(ROOT_SANDBOX_QUESTION, { input: yes.input, output: yes.output })
+  await new Promise((r) => setImmediate(r))
+  yes.input.write('yes\r')
+  assert.equal(await said, true)
+})
+
+test('resolveRootSandbox: a stopped question stores nothing, sets nothing, and says it stopped', async (t) => {
+  const home = tempHome(t)
+  const out = printer()
+  const r = await resolveRootSandbox({ platform: 'linux', uid: 0, home, flag: false, interactive: true, ask: async () => 'stopped' as never, print: out.print })
+  assert.equal(r, 'stopped')
+  assert.equal(existsSync(rootSandboxPath(home)), false)
+})
+
+test('hoai: Ctrl-C at the question stops hoai with 130, starts nothing, stores nothing', async (t) => {
+  const m = agentMachine(t)
+  const r = await m.launch([], { tty: true, answers: ['stopped' as never] })
+  assert.equal(r.code, 130, r.printed.join('\n'))
+  assert.equal(r.spawns.length, 0, 'no agent was started')
+  assert.equal(existsSync(rootSandboxPath(m.home)), false)
+  assert.ok(r.printed.some((l) => /stopped at the sandbox question/i.test(l) && /nothing was/.test(l)), r.printed.join('\n'))
+  // And the next launch asks again: nothing was decided.
+  const next = await m.launch([], { tty: true, answers: [true] })
+  assert.deepEqual(next.asked, [ROOT_SANDBOX_QUESTION])
+})
+
+test('hoai-agent-service sandbox: Ctrl-C at the question answers sandbox=stopped, stores nothing', async (t) => {
+  const home = tempHome(t)
+  const r = await service(['sandbox', '--os', 'Linux', '--uid', '0', '--flag', '0'], home, { interactive: true, answers: ['stopped'] })
+  assert.equal(r.code, 0, 'an answer, so bash reads it and does not try the next runtime')
+  assert.deepEqual(r.out, ['sandbox=stopped'])
+  assert.equal(existsSync(rootSandboxPath(home)), false)
+})
+
+/** expect on a real pseudo terminal: spawn, wait for the question, send Ctrl-C, report what came out and the exit code. */
+function ctrlCOnPty(command: string[], env: Record<string, string>) {
+  const quoted = command.map((a) => `{${a}}`).join(' ')
+  const script = [
+    'set timeout 30',
+    `spawn ${quoted}`,
+    'expect {',
+    '  "(yes/no) " {}',
+    '  timeout { puts "NO_QUESTION"; exit 3 }',
+    '  eof { puts "NO_QUESTION"; exit 3 }',
+    '}',
+    'send "\\x03"',
+    'expect eof',
+    'set result [wait]',
+    'puts "EXIT=[lindex $result 3]"',
+  ].join('\n')
+  const r = spawnSync('expect', ['-c', script], { encoding: 'utf8', env: { ...env }, timeout: 60_000 })
+  return { out: String(r.stdout ?? '') + String(r.stderr ?? ''), status: r.status }
+}
+
+function onPath(name: string): string | null {
+  const r = spawnSync('/bin/sh', ['-c', `command -v ${name}`], { encoding: 'utf8' })
+  return String(r.stdout ?? '').trim() || null
+}
+
+function runtimes(): string[] {
+  const list = [process.execPath]
+  const bun = onPath('bun') ?? (existsSync(join(String(process.env.HOME ?? ''), '.bun', 'bin', 'bun')) ? join(String(process.env.HOME), '.bun', 'bin', 'bun') : null)
+  if (bun) list.push(bun)
+  return list
+}
+
+test('real terminal: Ctrl-C at the installer helper\'s question gives sandbox=stopped and stores nothing, on node and bun', (t) => {
+  if (process.platform === 'win32' || !onPath('expect')) return t.skip('needs expect on a POSIX host')
+  const helper = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'hoai-agent-service.mjs')
+  for (const rt of runtimes()) {
+    const home = tempHome(t)
+    const r = ctrlCOnPty([rt, helper, 'sandbox', '--os', 'Linux', '--uid', '0', '--flag', '0'], { HOME: home, PATH: '/usr/bin:/bin' })
+    assert.doesNotMatch(r.out, /NO_QUESTION/, `${rt}: ${r.out}`)
+    assert.match(r.out, /sandbox=stopped/, `${rt}: ${r.out}`)
+    assert.match(r.out, /EXIT=0/, `${rt}: ${r.out}`)
+    assert.equal(existsSync(rootSandboxPath(home)), false, rt)
+  }
+})
+
+test('real terminal: Ctrl-C at hoai\'s question exits 130 and never starts the agent', (t) => {
+  if (process.platform === 'win32' || !onPath('expect')) return t.skip('needs expect on a POSIX host')
+  const m = agentMachine(t)
+  const driver = join(m.folder, 'drive-hoai.mjs')
+  const core = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'hoai-core.mjs')).href
+  writeFileSync(
+    driver,
+    [
+      `import { EventEmitter } from 'node:events'`,
+      `import { main } from ${JSON.stringify(core)}`,
+      `const [home, cwd, bin] = process.argv.slice(2)`,
+      `const code = await main([], {`,
+      `  platform: 'linux', uid: 0, env: { PATH: bin }, home, cwd, scriptDir: ${JSON.stringify(CLONE_SCRIPT_DIR)},`,
+      `  listProcesses: () => [], registerHooks: () => {}, preseedTrust: () => {}, signals: new EventEmitter(),`,
+      `  healthyMs: 60000, hasExpect: true,`,
+      `  spawnImpl: () => { console.log('CHILD_READY'); const c = new EventEmitter(); c.kill = () => {}; setImmediate(() => c.emit('exit', 0, null)); return c },`,
+      `})`,
+      `console.log('HOAI_EXIT=' + code)`,
+      `process.exit(code)`,
+      '',
+    ].join('\n'),
+  )
+  const bin = String(spawnSync('/bin/sh', ['-c', 'dirname "$(command -v expect)"'], { encoding: 'utf8' }).stdout).trim()
+  const r = ctrlCOnPty([process.execPath, driver, m.home, m.folder, bin], { HOME: m.home, PATH: '/usr/bin:/bin' })
+  assert.doesNotMatch(r.out, /NO_QUESTION/, r.out)
+  assert.doesNotMatch(r.out, /CHILD_READY/, `the agent must not start: ${r.out}`)
+  assert.match(r.out, /HOAI_EXIT=130/, r.out)
+  assert.match(r.out, /EXIT=130/, r.out)
+  assert.equal(existsSync(rootSandboxPath(m.home)), false)
 })
 
 test('a stored answer file that is not ours (garbage, another shape) is no answer', (t) => {
