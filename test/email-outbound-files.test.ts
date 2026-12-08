@@ -3891,7 +3891,7 @@ test('the open handle must pass the attachment path rules before any read', { sk
       return {
         ...handle,
         realPath: async () => {
-          if (!observed) throw new Error('descriptor path unavailable')
+          if (!observed) throw new Error(`lookup failed for ${requested}`)
           return observed
         },
         read: (...args: Parameters<typeof handle.read>) => {
@@ -3911,7 +3911,12 @@ test('the open handle must pass the attachment path rules before any read', { sk
   t.diagnostic(`Protected synthetic handles accepted: ${accepted}/${tries}`)
   assert.equal(accepted, 0)
   observed = ''
-  assert.equal((await readOne(requested, { home, fs })).ok, false)
+  const log = t.mock.method(console, 'error', () => {})
+  assert.deepEqual(await readOne(requested, { home, fs }), {
+    ok: false,
+    error: 'HOAI could not confirm where report.pdf is on disk, so it is not attached. Try again; if it keeps happening, tell your owner.',
+  })
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [['[bgos] Could not confirm the open attachment location.']])
   assert.equal(reads, 0)
   assert.equal(closes, tries + 1)
   observed = requested
