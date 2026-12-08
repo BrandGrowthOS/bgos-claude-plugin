@@ -317,12 +317,40 @@ test('hoai sandbox off undoes it: stored No, the next launch has no IS_SANDBOX, 
   const next = await m.launch([], { answers: [true] })
   assert.deepEqual(next.asked, [], 'off is an answer: not asked again')
   assert.equal('IS_SANDBOX' in next.childEnv, false)
-  // The always-on unit written while it was on still has Environment="IS_SANDBOX=1".
-  const service = await m.launch([], { env: { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: '871', IS_SANDBOX: '1' } })
+  // The always-on unit written while it was on still has Environment="IS_SANDBOX=1",
+  // and beside it the marker that says hoai wrote it (run.sh hands both on).
+  const service = await m.launch([], { env: { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: '871', IS_SANDBOX: '1', HOAI_ROOT_SANDBOX: '1' } })
+  assert.equal(service.spawns.length, 1)
   assert.equal('IS_SANDBOX' in service.childEnv, false, 'after off, a service restart starts claude without it')
+  assert.equal('HOAI_ROOT_SANDBOX' in service.childEnv, false, 'the marker is hoai\'s, never claude\'s')
+  assert.ok(service.printed.some((l) => /starts without the IS_SANDBOX=1 hoai put in its service/.test(l)), service.printed.join('\n'))
   const on = await m.launch(['sandbox', 'on'], { tty: true })
   assert.equal(on.code, 0)
   assert.equal(readRootSandbox(m.home), 'yes')
+})
+
+test('a stored No never removes an IS_SANDBOX the owner set by hand in the service (no hoai marker beside it)', async (t) => {
+  // An upgraded box: the owner put IS_SANDBOX=1 in their own systemd override before hoai
+  // asked anything. Then a No is stored (asked in a terminal, or hoai sandbox off).
+  const m = agentMachine(t)
+  mkdirSync(join(m.home, '.bgos-agent'), { recursive: true })
+  writeFileSync(rootSandboxPath(m.home), JSON.stringify({ answer: 'no' }))
+  const service = await m.launch([], { env: { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: '871', IS_SANDBOX: '1' } })
+  assert.equal(service.spawns.length, 1)
+  assert.equal(service.childEnv.IS_SANDBOX, '1', 'the owner\'s own value survives the No')
+  assert.equal(service.printed.some((l) => /starts without the IS_SANDBOX=1/.test(l)), false, service.printed.join('\n'))
+  // The marker with any other value is not the marker.
+  const other = await m.launch([], { env: { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: '871', IS_SANDBOX: '1', HOAI_ROOT_SANDBOX: 'yes' } })
+  assert.equal(other.childEnv.IS_SANDBOX, '1')
+  assert.equal('HOAI_ROOT_SANDBOX' in other.childEnv, false)
+})
+
+test('the marker never reaches claude, whatever the answer', async (t) => {
+  const m = agentMachine(t)
+  await m.launch(['--sandbox'], { tty: false })
+  const r = await m.launch([], { env: { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: '871', IS_SANDBOX: '1', HOAI_ROOT_SANDBOX: '1' } })
+  assert.equal(r.childEnv.IS_SANDBOX, '1')
+  assert.equal('HOAI_ROOT_SANDBOX' in r.childEnv, false)
 })
 
 test('hoai sandbox on is refused where it does not apply (macOS, non root Linux) and stores nothing', async (t) => {

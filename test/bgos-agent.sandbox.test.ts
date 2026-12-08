@@ -123,6 +123,7 @@ esac`,
     'node',
     `{ printf 'node'; for a in "$@"; do printf '\\t%s' "$a"; done; printf '\\n'; } >> "$LOG"
 printf 'node-env\\tIS_SANDBOX=%s\\n' "\${IS_SANDBOX-unset}" >> "$LOG"
+printf 'node-marker\\tHOAI_ROOT_SANDBOX=%s\\n' "\${HOAI_ROOT_SANDBOX-unset}" >> "$LOG"
 exit 0`,
   )
   script('ps', `${RECORD('ps')}\nexit 0`)
@@ -218,18 +219,46 @@ exit 0`,
 
 const newSession = (c: string[]) => c[0] === 'tmux' && c.includes('new-session')
 
-test('a Yes puts exactly ONE Environment= line in the unit, quoted as the unit\'s other quoted lines are, and changes nothing else', (t) => {
+test('a Yes puts exactly ONE IS_SANDBOX line in the unit, and beside it the marker that says hoai wrote it, and changes nothing else', (t) => {
   if (!ready(t)) return
   const m = machine(t)
   const on = m.writeUnit('1')
   const off = m.writeUnit('0')
   const none = m.writeUnit(null)
-  assert.equal(on.split('\n').filter((l) => l.includes('IS_SANDBOX')).length, 1, on)
-  assert.ok(on.split('\n').includes('Environment="IS_SANDBOX=1"'), on)
+  const lines = on.split('\n')
+  assert.equal(lines.filter((l) => /(^|[^_])IS_SANDBOX/.test(l) && !l.includes('HOAI_ROOT_SANDBOX')).length, 1, on)
+  assert.ok(lines.includes('Environment="IS_SANDBOX=1"'), on)
+  assert.equal(lines.filter((l) => l.includes('HOAI_ROOT_SANDBOX')).length, 1, on)
+  const marker = lines.indexOf('Environment="HOAI_ROOT_SANDBOX=1"')
+  assert.equal(marker, lines.indexOf('Environment="IS_SANDBOX=1"') + 1, `the marker sits right beside the line: ${on}`)
   assert.ok(on.indexOf('Environment="IS_SANDBOX=1"') > on.indexOf('[Service]') && on.indexOf('Environment="IS_SANDBOX=1"') < on.indexOf('[Install]'))
   assert.doesNotMatch(off, /IS_SANDBOX/)
+  assert.doesNotMatch(off, /HOAI_ROOT_SANDBOX/)
   assert.equal(off, none, 'no answer and No write the same unit')
-  assert.equal(on.split('\n').filter((l) => l !== 'Environment="IS_SANDBOX=1"').join('\n'), off, 'the one line is the only difference')
+  assert.equal(
+    lines.filter((l) => l !== 'Environment="IS_SANDBOX=1"' && l !== 'Environment="HOAI_ROOT_SANDBOX=1"').join('\n'),
+    off,
+    'the line and its marker are the only difference',
+  )
+})
+
+test('run.sh hands on the marker only beside IS_SANDBOX=1: a value the owner set by hand reaches hoai with no marker', (t) => {
+  if (!ready(t)) return
+  const m = machine(t)
+  // The owner's own override: IS_SANDBOX=1 in the service, no marker.
+  const byHand = m.writeUnit('0').replace('Environment=CLAUDE_CODE_ENABLE_TODO_TOOLS=1', 'Environment=CLAUDE_CODE_ENABLE_TODO_TOOLS=1\nEnvironment="IS_SANDBOX=1"')
+  m.writeRunSh()
+  m.runUnit(byHand)
+  const launched = m.calls().find(newSession)!
+  assert.ok(launched.includes('IS_SANDBOX=1'), launched.join(' '))
+  assert.equal(launched.some((a) => a.startsWith('HOAI_ROOT_SANDBOX')), false, launched.join(' '))
+  // A marker without the value hands on nothing.
+  const lone = machine(t)
+  const markerOnly = lone.writeUnit('0').replace('Environment=CLAUDE_CODE_ENABLE_TODO_TOOLS=1', 'Environment=CLAUDE_CODE_ENABLE_TODO_TOOLS=1\nEnvironment="HOAI_ROOT_SANDBOX=1"')
+  lone.writeRunSh()
+  lone.runUnit(markerOnly)
+  const started = lone.calls().find(newSession)!
+  assert.equal(started.some((a) => a.startsWith('HOAI_ROOT_SANDBOX') || a.startsWith('IS_SANDBOX')), false, started.join(' '))
 })
 
 test('the exact command the unit runs: Environment="IS_SANDBOX=1" reaches hoai through run.sh and the tmux command line, never through tmux\'s own environment', (t) => {
@@ -245,10 +274,12 @@ test('the exact command the unit runs: Environment="IS_SANDBOX=1" reaches hoai t
     'tmux', '-f', '/dev/null', '-L', 'hoai-42-home-test', 'new-session', '-d', '-s', 'hoai-42-home-test', '-x', '200', '-y', '50', '-c', m.realWorkdir,
     '/bin/sh', '-c', 'err=$1; shift; exec "$@" 2>>"$err"', 'hoai-stderr', join(m.state, 'hoai.err'),
     '/usr/bin/env', 'HOAI_SUPERVISED=1', 'HOAI_SUPERVISED_ASSISTANT_ID=42', 'BGOS_TMUX_SESSION=hoai-42-home-test', 'BGOS_TMUX_SOCKET=hoai-42-home-test', 'IS_SANDBOX=1',
+    'HOAI_ROOT_SANDBOX=1',
     m.fakeNode, join(m.cloneRoot, 'bin', 'hoai-core.mjs'),
   ])
-  // The pane ran with an environment that had no IS_SANDBOX: hoai has it anyway.
+  // The pane ran with an environment that had no IS_SANDBOX: hoai has it anyway, and the marker with it.
   assert.deepEqual(m.calls().filter((c) => c[0] === 'node-env'), [['node-env', 'IS_SANDBOX=1']])
+  assert.deepEqual(m.calls().filter((c) => c[0] === 'node-marker'), [['node-marker', 'HOAI_ROOT_SANDBOX=1']])
 })
 
 test('a tmux server that already exists on the agent\'s socket, and survives the kill, still cannot drop it: the value is on the command line', (t) => {
