@@ -270,17 +270,23 @@ function assertStoreUsedOnlyThrough(src: string): void {
 /**
  * Lane stuckfix6, REPORT-RVSTUCKLIMIT5 N3: the store is OPENED once. A second
  * open of the same file never names heldLimitStore, so every use of the
- * opener and of the file path is listed too (its import aside): exactly one
- * call of each, the path inside the open, the open the initializer of
- * heldLimitStore. An alias, a second call or any other use is refused.
+ * opener and of the file path is listed too (its plain import aside): exactly
+ * one call of each, the path inside the open, the open the initializer of
+ * heldLimitStore. An alias, an import under another name (lane stuckfix7,
+ * REPORT-RVSTUCKLIMIT6 F2), a second call or any other use is refused.
  */
 function assertStoreOpenedOnce(sf: ts.SourceFile): void {
   const uses: string[] = []
   const visit = (node: ts.Node): void => {
     if (ts.isIdentifier(node) && (node.text === 'openHeldLimitStore' || node.text === 'heldLimitFilePath')) {
       const parent = node.parent
-      if (ts.isImportSpecifier(parent)) {
-        // The import names it; that is not a use.
+      if (ts.isImportSpecifier(parent) && parent.propertyName) {
+        // Lane stuckfix7 F2: an import under another name (`x as y`, either
+        // side) is a use. Its local name is never matched again, so a second
+        // open through it would pass otherwise.
+        uses.push(`aliased import: ${parent.getText(sf).slice(0, 80)}`)
+      } else if (ts.isImportSpecifier(parent)) {
+        // The plain import names it; that is not a use.
       } else if (ts.isCallExpression(parent) && parent.expression === node) {
         const holder = parent.parent
         if (
