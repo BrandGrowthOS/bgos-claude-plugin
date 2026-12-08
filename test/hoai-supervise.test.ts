@@ -431,6 +431,21 @@ test('superviseClaude: a normal exit relaunches nothing and cleans up supervisor
   assert.equal(h.files.has(SUPERVISOR_PATH), false)
 })
 
+// Review rvproviderfix3 F2: an overlapping restart. A newer launcher (another
+// pid) claimed the agent while this one's claude was still exiting; this one's
+// way out must not delete the newer one's record.
+test('superviseClaude: on the way out supervisor.json is removed only while it still names this launcher', async () => {
+  const h = loopHarness()
+  const done = h.run(BASE_ARGS)
+  await waitUntil(() => h.spawns.length === 1, 'first spawn')
+  assert.equal(JSON.parse(h.files.get(SUPERVISOR_PATH)!).pid, process.pid)
+  const newer = supervisorFileBody(process.pid + 7777, new Date().toISOString())
+  h.files.set(SUPERVISOR_PATH, newer)
+  h.spawns[0]!.exit(0)
+  assert.equal(await done, 0)
+  assert.equal(h.files.get(SUPERVISOR_PATH), newer, "the newer launcher's record is still there")
+})
+
 test('superviseClaude: the first launch creates the agents OWN session by id (never --continue)', async () => {
   const h = loopHarness()
   const done = h.run(BASE_ARGS)

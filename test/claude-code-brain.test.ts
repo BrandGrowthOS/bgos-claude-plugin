@@ -19,7 +19,7 @@ import type { AddressInfo } from 'node:net'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { FOLDER_PIN_FILE, SESSION_ID_FILE_NAME, superviseClaude } from '../bin/hoai-core.mjs'
+import { FOLDER_PIN_FILE, SESSION_ID_FILE_NAME, SUPERVISOR_FILE_NAME, superviseClaude, supervisorFileBody } from '../bin/hoai-core.mjs'
 import {
   BRAIN_ENV_KEYS,
   BRAIN_RECORD_FILE_NAME,
@@ -334,6 +334,38 @@ test('the brain cannot be read at a cold start after a provider start: claude is
   const code = await run.done
   assert.equal(code, EXIT_BRAIN_UNREADABLE)
   assert.equal(run.spawns.length, 0)
+})
+
+// Review rvproviderfix3 F2: an overlapping restart. While this launcher waits
+// on the brain, a newer launcher (another pid) claims the agent; this one
+// stops on the unreadable brain and must leave the newer one's record alone.
+test('a launcher that stops on an unreadable brain removes supervisor.json only while it still names its own pid', async () => {
+  const files = new Map<string, string>()
+  const supervisorPath = `${STATE('871')}/${SUPERVISOR_FILE_NAME}`
+  files.set(
+    `${STATE('871')}/${BRAIN_RECORD_FILE_NAME}`,
+    JSON.stringify({ fingerprint: brainFingerprint(parseClaudeCodeBrain(OPENROUTER_BRAIN)!), source: 'provider' }),
+  )
+  const newer = supervisorFileBody(process.pid + 7777, new Date().toISOString(), null)
+  const offline = fakeBackend({ '871': 'offline' })
+  const run = launchAgent('871', files, async (url: string, init: never) => {
+    // This launcher armed before it asked; the newer launcher's claim lands while it waits.
+    assert.equal(JSON.parse(files.get(supervisorPath) ?? '{}').pid, process.pid, 'this launcher armed first')
+    files.set(supervisorPath, newer)
+    return offline(url, init)
+  })
+  assert.equal(await run.done, EXIT_BRAIN_UNREADABLE)
+  assert.equal(files.get(supervisorPath), newer, "the newer launcher's record is still there")
+
+  // Its own record, unchanged: removed as before.
+  const own = new Map<string, string>()
+  own.set(
+    `${STATE('872')}/${BRAIN_RECORD_FILE_NAME}`,
+    JSON.stringify({ fingerprint: brainFingerprint(parseClaudeCodeBrain(OPENROUTER_BRAIN)!), source: 'provider' }),
+  )
+  const alone = launchAgent('872', own, fakeBackend({ '872': 'offline' }))
+  assert.equal(await alone.done, EXIT_BRAIN_UNREADABLE)
+  assert.equal(own.has(`${STATE('872')}/${SUPERVISOR_FILE_NAME}`), false)
 })
 
 // ---------------------------------------------------------------- the translator
