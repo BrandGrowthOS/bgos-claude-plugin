@@ -192,7 +192,9 @@ agent_service_js() {
 # answer line is read here. SANDBOX is 1 only for a stored or given Yes on
 # Linux as root; --sandbox (SANDBOX_FLAG) is Yes with no question. Ctrl-C at the
 # question (the helper answers sandbox=stopped) stops the install right there:
-# it is asked before anything of the agent is written, so nothing was changed.
+# it is asked before anything of the agent is written (on a first install the
+# plugin clone, its deps and the daemon wrapper come first), and the line says
+# only that.
 SANDBOX_FLAG=0
 SANDBOX=0
 SANDBOX_DECIDED=0
@@ -209,7 +211,7 @@ decide_root_sandbox() {
     command -v "$rt" >/dev/null 2>&1 || continue
     out="$("$rt" "$AGENT_SERVICE_JS" sandbox --os "$OS" --uid "$(id -u)" --flag "$SANDBOX_FLAG")" || continue
     case "$out" in
-      *sandbox=stopped*) die "stopped at the sandbox question; nothing was changed" ;;
+      *sandbox=stopped*) die "stopped at the sandbox question; nothing of the agent was written" ;;
       *sandbox=1*) SANDBOX=1 ;;
     esac
     return 0
@@ -484,7 +486,7 @@ cmd_install() {
   # The root sandbox question (decide_root_sandbox), once per machine, asked
   # BEFORE anything of the agent is written: the answer goes into the unit, a
   # hand launch (hoai) reads the same one, and Ctrl-C at it stops the install
-  # with nothing changed. The helper that asks lives in the plugin, so on a
+  # with nothing of the agent written. The helper that asks lives in the plugin, so on a
   # first install that still has to clone it, it is asked right after the
   # clone instead (still before the agent's folder, .mcp.json or service).
   if [ -f "$AGENT_SERVICE_JS" ]; then
