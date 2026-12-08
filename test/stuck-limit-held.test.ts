@@ -281,6 +281,11 @@ test("F7: the store guard catches the review's alias and every other second use"
     'const keep = heldLimitStore\nkeep.move(null)\n',
     'void ((s) => s.move(null))(heldLimitStore)\n',
     "heldLimitStore['move'](null)\n",
+    // Lane stuckfix6, REPORT-RVSTUCKLIMIT5 N3: a second open of the same
+    // file never names heldLimitStore at all.
+    'openHeldLimitStore(heldLimitFilePath(homedir(), ASSISTANT_ID)).move(null)\n',
+    'const reopen = openHeldLimitStore\nreopen(heldLimitFilePath(homedir(), ASSISTANT_ID)).move(null)\n',
+    "writeFileSync(heldLimitFilePath(homedir(), ASSISTANT_ID), 'null')\n",
   ]) {
     assert.throws(
       () => assertStoreUsedOnlyThrough(src.replace(openLine, openLine + mutant)),
