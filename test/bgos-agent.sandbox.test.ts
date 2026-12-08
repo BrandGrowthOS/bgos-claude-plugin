@@ -1,5 +1,5 @@
 /**
- * Root sandbox through the always-on service (board 7336de6, the VPS report of
+ * Root sandbox through the always-on service (board 7336de6, a field report of
  * 2026-12-08): the unit bin/bgos-agent writes has its own fixed environment,
  * so IS_SANDBOX typed in the owner's terminal never reached the service and
  * the agent failed every start. A Yes now puts ONE Environment= line in the

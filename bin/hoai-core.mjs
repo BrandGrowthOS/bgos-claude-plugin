@@ -119,6 +119,16 @@ import {
 import { declaredCheckout } from '../lib/clone-hooks.mjs'
 import { ATTACH_SCOPE_DIR_ENV, ATTACH_SCOPE_ENV } from '../lib/attach-scope.mjs'
 import {
+  ROOT_SANDBOX_FLAG,
+  applyRootSandboxEnv,
+  askYesNo,
+  currentUid,
+  readRootSandbox,
+  resolveRootSandbox,
+  rootSandboxApplies,
+  runSandboxCommand,
+} from '../lib/root-sandbox.mjs'
+import {
   MCP_CONFIG_FILE_NAME,
   parseMcpChannelServerName,
   readFolderIdentity,
@@ -456,12 +466,19 @@ export const RUN_FORCE_FLAGS = Object.freeze(['--force'])
 export const RUN_KEEP_ALIVE_FLAGS = Object.freeze(['--keep-alive'])
 
 /**
+ * The flag that answers the root sandbox question Yes with no question, for a
+ * scripted start on a throwaway Linux server running as root
+ * (lib/root-sandbox.mjs). Anywhere else it changes nothing and says so.
+ */
+export const RUN_SANDBOX_FLAGS = Object.freeze([ROOT_SANDBOX_FLAG])
+
+/**
  * Classify one token as a run flag: 'resume' (a synonym of bare `hoai`),
  * 'new' (force a fresh session), 'force' (skip the incumbent wait),
- * 'keep-alive' (relaunch claude after every exit of its own), or null (not a
- * run flag).
+ * 'keep-alive' (relaunch claude after every exit of its own), 'sandbox' (a
+ * throwaway root server's Yes), or null (not a run flag).
  * @param {unknown} token
- * @returns {'resume' | 'new' | 'force' | 'keep-alive' | null}
+ * @returns {'resume' | 'new' | 'force' | 'keep-alive' | 'sandbox' | null}
  */
 export function classifyRunFlag(token) {
   const value = String(token ?? '')
@@ -472,6 +489,7 @@ export function classifyRunFlag(token) {
   if (RUN_FRESH_FLAGS.includes(value)) return 'new'
   if (RUN_FORCE_FLAGS.includes(value)) return 'force'
   if (RUN_KEEP_ALIVE_FLAGS.includes(value)) return 'keep-alive'
+  if (RUN_SANDBOX_FLAGS.includes(value)) return 'sandbox'
   return null
 }
 
@@ -483,12 +501,13 @@ export function classifyRunFlag(token) {
  * Consuming a run of them (rather than exactly one) is also what keeps
  * `hoai --force --new` off the unknown-flag path, which prints the help.
  * @param {readonly string[]} tokens
- * @returns {{ rest: string[], fresh: boolean, force: boolean, keepAlive: boolean }}
+ * @returns {{ rest: string[], fresh: boolean, force: boolean, keepAlive: boolean, sandbox: boolean }}
  */
 function collectRunFlags(tokens) {
   let fresh = false
   let force = false
   let keepAlive = false
+  let sandbox = false
   let index = 0
   while (index < tokens.length) {
     const kind = classifyRunFlag(tokens[index])
@@ -496,9 +515,10 @@ function collectRunFlags(tokens) {
     if (kind === 'new') fresh = true
     if (kind === 'force') force = true
     if (kind === 'keep-alive') keepAlive = true
+    if (kind === 'sandbox') sandbox = true
     index += 1
   }
-  return { rest: tokens.slice(index), fresh, force, keepAlive }
+  return { rest: tokens.slice(index), fresh, force, keepAlive, sandbox }
 }
 
 /**
@@ -506,29 +526,36 @@ function collectRunFlags(tokens) {
  *   (nothing) / run  -> run     doctor -> doctor     pair -> pair
  *   setup -> setup              logs -> logs         help / -h / --help -> help
  *   install-cli -> install-cli (put the hoai command on PATH)
- * A run flag (-c / --continue / --resume, --new, --force and --keep-alive)
- * routes to run, either as the first token or right after `run`; `fresh`,
- * `force` and `keepAlive` say which ones were given, and they combine.
- * `keepAlive` is present only when given, so every route that does not ask for
- * it keeps exactly the shape it always had.
+ *   sandbox -> sandbox (a throwaway root server's answer: on, off or status)
+ * A run flag (-c / --continue / --resume, --new, --force, --keep-alive and
+ * --sandbox) routes to run, either as the first token or right after `run`;
+ * `fresh`, `force`, `keepAlive` and `sandbox` say which ones were given, and
+ * they combine. `keepAlive` and `sandbox` are present only when given, so
+ * every route that does not ask for them keeps exactly the shape it always had.
  * An unknown first token that LOOKS like a pair code (BGOS-... / OC-...)
  * routes to pair with itself prepended, so `hoai BGOS-7F3A-2K` just works.
  * Anything else routes to help (with the tokens kept, so main can name them).
  * @param {readonly string[]} argv
- * @returns {{ action: 'run' | 'doctor' | 'pair' | 'setup' | 'logs' | 'install-cli' | 'help',
- *             rest: string[], fresh: boolean, force: boolean, keepAlive?: true }}
+ * @returns {{ action: 'run' | 'doctor' | 'pair' | 'setup' | 'logs' | 'install-cli' | 'sandbox' | 'help',
+ *             rest: string[], fresh: boolean, force: boolean, keepAlive?: true, sandbox?: true }}
  */
 export function resolveHoaiAction(argv) {
   const args = Array.isArray(argv) ? argv.map((value) => String(value ?? '')) : []
-  const route = (action, rest, fresh = false, force = false, keepAlive = false) =>
-    keepAlive ? { action, rest, fresh, force, keepAlive: true } : { action, rest, fresh, force }
+  const route = (action, rest, fresh = false, force = false, keepAlive = false, sandbox = false) => ({
+    action,
+    rest,
+    fresh,
+    force,
+    ...(keepAlive ? { keepAlive: true } : {}),
+    ...(sandbox ? { sandbox: true } : {}),
+  })
   if (args.length === 0) return route('run', [])
   const first = args[0]
   const lowered = first.toLowerCase()
   const rest = args.slice(1)
   if (lowered === 'run') {
     const run = collectRunFlags(rest)
-    return route('run', run.rest, run.fresh, run.force, run.keepAlive)
+    return route('run', run.rest, run.fresh, run.force, run.keepAlive, run.sandbox)
   }
   if (lowered === 'doctor') return route('doctor', rest)
   if (lowered === 'pair') return route('pair', rest)
@@ -536,12 +563,13 @@ export function resolveHoaiAction(argv) {
   if (lowered === 'logs') return route('logs', rest)
   if (lowered === 'install-cli') return route('install-cli', rest)
   if (lowered === 'vault-host') return route('vault-host', rest)
+  if (lowered === 'sandbox') return route('sandbox', rest)
   if (lowered === 'help' || lowered === '-h' || lowered === '--help') {
     return route('help', rest)
   }
   if (classifyRunFlag(first)) {
     const run = collectRunFlags(args)
-    return route('run', run.rest, run.fresh, run.force, run.keepAlive)
+    return route('run', run.rest, run.fresh, run.force, run.keepAlive, run.sandbox)
   }
   if (/^(BGOS|OC)-/i.test(first)) return route('pair', [first, ...rest])
   return route('help', args)
@@ -4371,6 +4399,13 @@ Usage:
                        again on the same conversation, waiting 5 s at first
                        and up to 60 s when it keeps exiting (the Windows
                        logon task runs this).
+  hoai --sandbox       on a throwaway Linux server running as root: say Yes
+                       with no question, so every HOAI agent started here gets
+                       IS_SANDBOX=1 (Claude Code refuses to run as root without
+                       it). Without the flag, hoai asks once in a terminal.
+  hoai sandbox off     undo that Yes (hoai sandbox on says Yes, hoai sandbox
+                       shows the answer). Only a Linux computer running as root
+                       is ever asked; nothing is set anywhere else.
   hoai doctor [...]    diagnose this host's HOAI agent setup
   hoai setup <CODE>    first run: add the marketplace, install HOAI, put the
                        hoai command on your PATH, then pair (this is the line
@@ -4445,7 +4480,13 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
   const listDir = opts.listDir ?? defaultListDir
   const spawnImpl = opts.spawnImpl ?? spawn
 
-  const { action, rest, fresh, force, keepAlive = false } = resolveHoaiAction(argv)
+  const { action, rest, fresh, force, keepAlive = false, sandbox = false } = resolveHoaiAction(argv)
+  // Who runs this hoai: the root sandbox question exists only for uid 0 on Linux.
+  const uid = opts.uid !== undefined ? opts.uid : currentUid()
+
+  if (action === 'sandbox') {
+    return runSandboxCommand(rest, { platform, uid, home, print: opts.print })
+  }
 
   if (action === 'help') {
     if (rest.length > 0 && !/^(help|-h|--help)$/i.test(rest[0] ?? '')) {
@@ -4536,6 +4577,39 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
   // The attach scope is the one entry an inherited value must NOT win: it says
   // which agent THIS launch is for (lib/attach-scope.mjs).
   applyAttachScope(env, plan.attachScope, plan.attachScopeDir)
+  // A throwaway Linux server running as root (lib/root-sandbox.mjs): Claude
+  // Code refuses to run there without IS_SANDBOX=1, and only the owner may say
+  // it is that kind of server. Asked once, and only with a person at a
+  // terminal: a service launch (run.sh, whose tmux pane IS a terminal) and
+  // --keep-alive have nobody to answer, so they use the stored answer or print
+  // the one line naming --sandbox. Decided before claude is spawned, so the
+  // child inherits the result.
+  {
+    const supervised = isSupervisedLaunch(env) || keepAlive
+    const interactive =
+      !supervised &&
+      Boolean(opts.stdinIsTTY ?? process.stdin?.isTTY) &&
+      Boolean(opts.stdoutIsTTY ?? process.stdout?.isTTY)
+    const say = opts.print ?? ((line) => console.log(line))
+    const on = await resolveRootSandbox({
+      platform,
+      uid,
+      home,
+      flag: sandbox,
+      interactive,
+      ask: opts.askSandbox ?? ((question) => askYesNo(question, { input: process.stdin, output: process.stdout })),
+      print: say,
+    })
+    const applied = applyRootSandboxEnv(env, {
+      on,
+      applies: rootSandboxApplies({ platform, uid }),
+      supervised: isSupervisedLaunch(env),
+      stored: readRootSandbox(home),
+    })
+    if (applied === 'dropped') {
+      say('[hoai] Sandbox mode is off (hoai sandbox off), so this agent starts without the IS_SANDBOX=1 its service was installed with.')
+    }
+  }
   if (plan.hooks) {
     const register = opts.registerHooks ?? ensureHookEntries
     try {

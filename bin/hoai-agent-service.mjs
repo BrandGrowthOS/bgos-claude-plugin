@@ -24,6 +24,12 @@
  *   records-home --file <plist or unit> --os <Darwin|Linux>
  *       yes when that service file records $HOME (by real path, in any layout
  *       plutil may have rewritten it to), else no.
+ *   sandbox --os <Darwin|Linux> [--uid <n>] [--flag 0|1]
+ *       The root sandbox answer for this machine (lib/root-sandbox.mjs, the
+ *       same decision hoai makes): on Linux as root with no stored answer, it
+ *       asks once when a person is at the terminal (the question and every
+ *       line go to stderr, so bash can read the answer alone); --flag 1 is
+ *       --sandbox, Yes with no question. One line: sandbox=1 or sandbox=0.
  *
  * Exit 0 whenever it answered (a refusal is an answer), 2 on a usage error.
  * Plain JavaScript, node >= 18 or bun, builtins only.
@@ -35,6 +41,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { agentHomeId, agentServiceNamesFor, validAssistantId } from '../lib/agent-inventory.mjs'
 import { agentLeftAlone, fileRecordsAgentHome, posixAgentServiceSpec, readBackAgentService } from '../lib/agent-service.mjs'
 import { nodeExec, nodeFs } from '../lib/watcher-bundle.mjs'
+import { askYesNo, resolveRootSandbox } from '../lib/root-sandbox.mjs'
 
 const PLATFORMS = Object.freeze({ Darwin: 'darwin', Linux: 'linux' })
 
@@ -56,10 +63,21 @@ export const PROBE_TIMEOUT_MS = 30_000
 /**
  * @param {string[]} [argv]
  * @param {{ env?: Record<string, string | undefined>, exec?: import('../lib/watcher-bundle.mjs').Exec, fs?: import('../lib/watcher-bundle.mjs').WatcherFs,
- *   out?: (line: string) => unknown, err?: (line: string) => unknown, uid?: number | null }} [deps]
+ *   out?: (line: string) => unknown, err?: (line: string) => unknown, uid?: number | null,
+ *   interactive?: boolean, ask?: (question: string) => Promise<boolean | null> }} [deps]
  * @returns {Promise<number>}
  */
-export async function main(argv = process.argv.slice(2), { env = process.env, exec = nodeExec(), fs = nodeFs(), out = (l) => process.stdout.write(`${l}\n`), err = (l) => process.stderr.write(`${l}\n`), uid = typeof process.getuid === 'function' ? process.getuid() : null } = {}) {
+export async function main(argv = process.argv.slice(2), {
+  env = process.env,
+  exec = nodeExec(),
+  fs = nodeFs(),
+  out = (l) => process.stdout.write(`${l}\n`),
+  err = (l) => process.stderr.write(`${l}\n`),
+  uid = typeof process.getuid === 'function' ? process.getuid() : null,
+  // stdout is bash's $( ), so a person is there when stdin and stderr are a terminal.
+  interactive = Boolean(process.stdin?.isTTY) && Boolean(process.stderr?.isTTY),
+  ask = (question) => askYesNo(question, { input: process.stdin, output: process.stderr }),
+} = {}) {
   const [command, ...rest] = argv
   const f = flags(rest)
   const platform = PLATFORMS[f.os]
@@ -100,7 +118,13 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ex
     out(content != null && fileRecordsAgentHome(content, platform, home) ? 'yes' : 'no')
     return 0
   }
-  err('hoai-agent-service: home-id | probe | records-home')
+  if (command === 'sandbox') {
+    const uidValue = f.uid !== undefined && /^\d+$/.test(f.uid) ? Number(f.uid) : uid
+    const on = await resolveRootSandbox({ platform, uid: uidValue, home, flag: f.flag === '1', interactive, ask, print: err })
+    out(`sandbox=${on ? 1 : 0}`)
+    return 0
+  }
+  err('hoai-agent-service: home-id | probe | records-home | sandbox')
   return 2
 }
 

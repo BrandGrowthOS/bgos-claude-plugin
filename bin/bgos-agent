@@ -181,6 +181,38 @@ agent_service_js() {
   done
   return 1
 }
+# --- a throwaway Linux server running as root (board 7336de6) ------------------
+# Claude Code refuses --dangerously-skip-permissions as root unless IS_SANDBOX=1
+# is in its environment, and the unit below has its own fixed environment, so a
+# value typed in the owner's terminal never reached the service. Only the owner
+# may say this is a throwaway server: the decision, and the one question, are
+# lib/root-sandbox.mjs's, asked through the shared helper so hoai and this
+# installer can never disagree. The helper writes its question and lines to
+# stderr (the terminal) and reads the answer from this terminal; only the
+# answer line is read here. SANDBOX is 1 only for a stored or given Yes on
+# Linux as root; --sandbox (SANDBOX_FLAG) is Yes with no question.
+SANDBOX_FLAG=0
+SANDBOX=0
+decide_root_sandbox() {
+  SANDBOX=0
+  if [ "$OS" != Linux ]; then
+    [ "$SANDBOX_FLAG" = 1 ] && warn "--sandbox is only for a Linux computer running as root; nothing was changed here."
+    return 0
+  fi
+  local rt out
+  for rt in bun node; do
+    command -v "$rt" >/dev/null 2>&1 || continue
+    out="$("$rt" "$AGENT_SERVICE_JS" sandbox --os "$OS" --uid "$(id -u)" --flag "$SANDBOX_FLAG")" || continue
+    case "$out" in
+      *sandbox=1*) SANDBOX=1 ;;
+    esac
+    return 0
+  done
+  if [ "$(id -u)" = 0 ]; then
+    warn "this computer runs as root and the sandbox answer could not be read ($AGENT_SERVICE_JS runs on bun or node, and neither answered), so agents start without IS_SANDBOX=1"
+  fi
+  return 0
+}
 # Sets HOME_ID; 1 when it cannot be computed (no bun or node answers).
 compute_home_id() {
   [ -n "$HOME_ID" ] && return 0
@@ -521,6 +553,10 @@ cmd_install() {
       ;;
   esac
 
+  # Asked here, once per machine, before anything of the supervisor is written:
+  # the answer goes into the unit, and a hand launch (hoai) reads the same one.
+  decide_root_sandbox
+
   if [ "${ALWAYS_ON:-}" != "1" ]; then
     say_launch_hint "$workdir" "$channel"
     return 0
@@ -634,7 +670,7 @@ cmd_install() {
   fi
   case "$OS" in
     Darwin) install_launchd "$ASSISTANT_ID" "$workdir" "$statedir" "$path" "$config_dir" "$namespace" "$legacy_state" ;;
-    Linux)  install_systemd "$ASSISTANT_ID" "$workdir" "$statedir" "$path" "$config_dir" "$namespace" "$legacy_state" ;;
+    Linux)  install_systemd "$ASSISTANT_ID" "$workdir" "$statedir" "$path" "$config_dir" "$namespace" "$legacy_state" "$SANDBOX" ;;
     *)      die "unsupported OS '$OS' (macOS + Linux only; on Windows use WSL)" ;;
   esac
   [ -n "$RUN_SH_PREV" ] && rm -f "$RUN_SH_PREV"
@@ -1054,10 +1090,19 @@ elif [ "$have_tmux" = 1 ]; then
   # the one line that says why a hoai died before it could write launch-status
   # (a node too old to parse it, a pruned import, a fatal error).
   : > "$sd/hoai.err"
+  # IS_SANDBOX=1 (a throwaway root server's Yes, one Environment= line in the
+  # unit) is handed on the same way, as an `env` ARGUMENT. A tmux session takes
+  # its environment from its SERVER, not from the client that asks for it: a
+  # server that already exists on this socket (one that outlived the kill
+  # above) keeps the environment it was started with, and a variable only this
+  # run.sh has would never reach claude. On the command line it always does.
+  # Only the value 1 is handed on.
+  sandbox_env=""
+  [ "${IS_SANDBOX:-}" = 1 ] && sandbox_env="IS_SANDBOX=1"
   if tmux -f /dev/null -L "$sock" new-session -d -s "$sock" -x 200 -y 50 -c "$workdir" \
       /bin/sh -c 'err=$1; shift; exec "$@" 2>>"$err"' hoai-stderr "$sd/hoai.err" \
       /usr/bin/env HOAI_SUPERVISED=1 "HOAI_SUPERVISED_ASSISTANT_ID=$id" \
-      "BGOS_TMUX_SESSION=$sock" "BGOS_TMUX_SOCKET=$sock" \
+      "BGOS_TMUX_SESSION=$sock" "BGOS_TMUX_SOCKET=$sock" ${sandbox_env:+"$sandbox_env"} \
       "$node_bin" "$root/bin/hoai-core.mjs"; then
     # A fixed 200x50 window (the layout this Mac's own wrapper proved): an
     # attaching terminal of another size must not reflow the agent's screen.
@@ -1384,8 +1429,8 @@ systemd_env_line() { # $1 name $2 value
   printf 'Environment="%s=%s"\n' "$1" "$v"
 }
 
-install_systemd() { # $1 id $2 workdir $3 statedir $4 path [$5 claude config dir] [$6 service namespace] [$7 old name's state]
-  local id="$1" workdir="$2" statedir="$3" path="$4" config_dir="${5:-}" namespace="${6:-}" legacy_state="${7:-absent}"
+install_systemd() { # $1 id $2 workdir $3 statedir $4 path [$5 claude config dir] [$6 service namespace] [$7 old name's state] [$8 sandbox 1/0]
+  local id="$1" workdir="$2" statedir="$3" path="$4" config_dir="${5:-}" namespace="${6:-}" legacy_state="${7:-absent}" sandbox="${8:-0}"
   local unit; unit="$(unit_for "$id")"
   local unitfile; unitfile="$(unitfile_for "$id")"
   # Keep USER/LOGNAME consistent with the shell Claude was logged in from;
@@ -1395,6 +1440,10 @@ install_systemd() { # $1 id $2 workdir $3 statedir $4 path [$5 claude config dir
   local env_extra=""
   [ -n "$config_dir" ] && env_extra="$env_extra$(systemd_env_line CLAUDE_CONFIG_DIR "$config_dir")"$'\n'
   [ -n "$namespace" ] && env_extra="${env_extra}Environment=HOAI_SERVICE_NAMESPACE=$namespace"$'\n'
+  # The owner's Yes on a throwaway root server (decide_root_sandbox): the unit's
+  # environment is fixed, so this line is the only way the service has it. run.sh
+  # hands it on to hoai as a tmux argument (see write_run_sh).
+  [ "$sandbox" = 1 ] && env_extra="$env_extra$(systemd_env_line IS_SANDBOX 1)"$'\n'
   mkdir -p "$HOME/.config/systemd/user"
   # StartLimitIntervalSec=0 → never give up restarting (matches launchd KeepAlive);
   # crash-loop visibility comes from run.sh, not from systemd marking it failed.
@@ -2201,6 +2250,10 @@ ${B}install options${Z}
   --auto-approve <t/f> default true
   --channel <name>     dev channel (default $DEFAULT_CHANNEL; advanced/testing)
   --no-clone           assume the plugin is already at \$BGOS_PLUGIN_DIR
+  --sandbox            this Linux server runs as root and is a throwaway one just for
+                       agents: Yes with no question, so the agents get IS_SANDBOX=1
+                       (Claude Code refuses to run as root without it). Without it,
+                       root on Linux is asked once in a terminal. Undo: hoai sandbox off
 
 ${B}examples${Z}
   hoai-agent pair BGOS-7F3A-2K
@@ -2269,6 +2322,7 @@ while [ $# -gt 0 ]; do
     --always-on) ALWAYS_ON=1; shift;;
     --continue)  CONTINUE=1; shift;;
     --no-clone)  NO_CLONE=1; shift;;
+    --sandbox)   SANDBOX_FLAG=1; shift;;
     -h|--help)   usage; exit 0;;
     *) die "unknown option: $1 (try: hoai-agent help)";;
   esac

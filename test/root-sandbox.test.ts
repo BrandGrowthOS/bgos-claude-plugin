@@ -355,15 +355,17 @@ test('routing: --sandbox is a run flag that combines with the others; sandbox on
 // -- hoai doctor ----------------------------------------------------------------------------
 
 test('hoai doctor: one line when sandbox mode is on, none when it is off', () => {
-  const on = buildDoctorRows({ sandbox: { on: true } }).filter((r) => r.id === 'sandbox')
+  // Only the sandbox probe matters here; every other row reports its own probe as missing.
+  const rows = (probes: object) => buildDoctorRows(probes as never)
+  const on = rows({ sandbox: { on: true } }).filter((r) => r.id === 'sandbox')
   assert.equal(on.length, 1)
   assert.match(on[0]!.detail, /IS_SANDBOX=1/)
   assert.match(on[0]!.detail, /hoai sandbox off/)
-  const table = renderDoctorTable(buildDoctorRows({ sandbox: { on: true } }))
+  const table = renderDoctorTable(rows({ sandbox: { on: true } }))
   assert.equal(table.split('\n').filter((l) => /Sandbox mode/.test(l)).length, 1, table)
   assert.doesNotMatch(table, /Fix \(Sandbox mode\)/, 'a line, not a failure')
-  assert.equal(buildDoctorRows({ sandbox: { on: false } }).some((r) => r.id === 'sandbox'), false)
-  assert.equal(buildDoctorRows({}).some((r) => r.id === 'sandbox'), false)
+  assert.equal(rows({ sandbox: { on: false } }).some((r) => r.id === 'sandbox'), false)
+  assert.equal(rows({}).some((r) => r.id === 'sandbox'), false)
 })
 
 // -- hoai-agent install: the bash installer's helper ------------------------------------------
