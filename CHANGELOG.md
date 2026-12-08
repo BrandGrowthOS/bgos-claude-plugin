@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.3
+
+**The held usage limit stop's guard also catches a second open of the store, and the guard typechecks.** No code changes. The 0.92.2 guard listed every use of the name `heldLimitStore`, so a second open of the same file (`openHeldLimitStore(heldLimitFilePath(homedir(), ASSISTANT_ID)).move(null)` after the open) never named it and passed all 9 tests. `test/stuck-limit-held.test.ts` now also lists every use of `openHeldLimitStore` and `heldLimitFilePath` in `server.ts`, its import aside: exactly one call of each, the path inside the open and the open the initializer of `heldLimitStore`; three more mutants (that second open, the same through an alias of the opener, and a write to the store's file path) must fail it. Its `assert.throws` names `assert.AssertionError`, so `npm run build` (`tsc --noEmit`) passes again. (BGOS mission 559 goal 2, lane stuckfix6, REPORT-RVSTUCKLIMIT5 R5 and N3.)
+
 ## 0.92.2
 
 **The held usage limit stop's guard can no longer be sidestepped by an alias.** No code changes. The 0.92.1 guard matched `heldLimitStore.<call>(` as text, so a review mutant (`void [heldLimitStore].map((s) => s.move(null))` after the open) moved the stop and passed every test. `test/stuck-limit-held.test.ts` now parses `server.ts` with the TypeScript compiler and lists every use of the store: only its open and its three calls (`current()`, `move(next)`, `accountError()`) are allowed. An alias, an argument, an element read or a second call fails, and a case puts four such mutants after the open. (BGOS mission 559 goal 2, lane stuckfix5, REPORT-RVSTUCKLIMIT4 F7.)

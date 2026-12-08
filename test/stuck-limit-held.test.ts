@@ -264,6 +264,53 @@ function assertStoreUsedOnlyThrough(src: string): void {
   }
   visit(sf)
   assert.deepEqual(uses, ['open', 'current()', 'move(next)', 'accountError()'])
+  assertStoreOpenedOnce(sf)
+}
+
+/**
+ * Lane stuckfix6, REPORT-RVSTUCKLIMIT5 N3: the store is OPENED once. A second
+ * open of the same file never names heldLimitStore, so every use of the
+ * opener and of the file path is listed too (its import aside): exactly one
+ * call of each, the path inside the open, the open the initializer of
+ * heldLimitStore. An alias, a second call or any other use is refused.
+ */
+function assertStoreOpenedOnce(sf: ts.SourceFile): void {
+  const uses: string[] = []
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && (node.text === 'openHeldLimitStore' || node.text === 'heldLimitFilePath')) {
+      const parent = node.parent
+      if (ts.isImportSpecifier(parent)) {
+        // The import names it; that is not a use.
+      } else if (ts.isCallExpression(parent) && parent.expression === node) {
+        const holder = parent.parent
+        if (
+          node.text === 'openHeldLimitStore' &&
+          ts.isVariableDeclaration(holder) &&
+          holder.initializer === parent &&
+          ts.isIdentifier(holder.name) &&
+          holder.name.text === 'heldLimitStore'
+        ) {
+          uses.push('open the store')
+        } else if (
+          node.text === 'heldLimitFilePath' &&
+          ts.isCallExpression(holder) &&
+          ts.isIdentifier(holder.expression) &&
+          holder.expression.text === 'openHeldLimitStore' &&
+          holder.arguments.length === 1 &&
+          holder.arguments[0] === parent
+        ) {
+          uses.push('the path of the open')
+        } else {
+          uses.push(`other call: ${parent.getText(sf).slice(0, 80)}`)
+        }
+      } else {
+        uses.push(`other: ${parent.getText(sf).slice(0, 80)}`)
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  assert.deepEqual(uses.sort(), ['open the store', 'the path of the open'])
 }
 
 /**
