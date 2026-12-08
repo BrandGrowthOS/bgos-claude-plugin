@@ -579,6 +579,21 @@ test('hoai sandbox off undoes it: stored No, the next launch has no IS_SANDBOX, 
   assert.equal(readRootSandbox(m.home), 'yes')
 })
 
+test('hoai sandbox off says a value you set by hand yourself stays, and where to remove it (your shell, your own systemd override)', async (t) => {
+  const m = agentMachine(t)
+  const off = await m.launch(['sandbox', 'off'], { tty: true })
+  assert.equal(off.code, 0, off.printed.join('\n'))
+  const said = off.printed.filter((l) => /by hand yourself/.test(l))
+  assert.equal(said.length, 1, off.printed.join('\n'))
+  assert.match(said[0]!, /IS_SANDBOX=1/)
+  assert.match(said[0]!, /stays/)
+  assert.match(said[0]!, /remove it there/)
+  assert.match(said[0]!, /your shell/)
+  assert.match(said[0]!, /systemd override/)
+  assert.ok(said[0]!.includes('~/.config/systemd/user/'), said[0])
+  assert.doesNotMatch(said[0]!, /\n/)
+})
+
 test('a stored No never removes an IS_SANDBOX the owner set by hand in the service (no hoai marker beside it)', async (t) => {
   // An upgraded box: the owner put IS_SANDBOX=1 in their own systemd override before hoai
   // asked anything. Then a No is stored (asked in a terminal, or hoai sandbox off).
