@@ -19,10 +19,11 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import childProcess, { execFileSync, type SpawnOptions } from 'node:child_process'
 import { closeSync, constants as fsConstants, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { lstat as lstatPromise } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { crc32, deflateRawSync } from 'node:zlib'
@@ -3922,6 +3923,31 @@ test('the open handle must pass the attachment path rules before any read', { sk
   observed = requested
   assert.equal((await readOne(requested, { home, fs })).ok, true)
   assert.ok(reads > 0)
+})
+
+test('macOS refuses the attachment after five seconds when the lookup child ignores SIGTERM', { skip: process.platform !== 'darwin' }, async (t) => {
+  const home = scratchHome(t)
+  const path = join(home, 'docs', 'report.pdf')
+  writeFileSync(path, PDF)
+  const spawn = childProcess.spawn
+  const lookup = t.mock.method(childProcess, 'spawn', (command: string, _args: string[], options: SpawnOptions) => {
+    assert.equal(command, '/usr/bin/perl')
+    const child = spawn(command, ['-T', '-e', '$SIG{TERM} = "IGNORE"; sleep 10; exit 1'], options)
+    t.diagnostic(`Lookup child PID ${child.pid}`)
+    return child
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    lookup.mock.restore()
+    syncBuiltinESMExports()
+  })
+  const start = performance.now()
+  const why = await refusal(path, { home })
+  const ms = Math.round(performance.now() - start)
+  t.diagnostic(`Lookup refused after ${ms} ms`)
+  assert.equal(lookup.mock.callCount(), 1)
+  assert.equal(why, 'HOAI could not confirm where report.pdf is on disk, so it is not attached. Try again; if it keeps happening, tell your owner.')
+  assert.ok(ms >= 4500 && ms < 6500, `expected a five second timeout, took ${ms} ms`)
 })
 
 test('the real open handle reports its current path after a rename', { skip: !['linux', 'darwin'].includes(process.platform) }, async (t) => {
