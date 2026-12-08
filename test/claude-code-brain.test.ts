@@ -600,7 +600,8 @@ test('relay: only this agent\'s claude may use it (its own local token), and not
   const up = await claudeUpstream((_req, _raw, res) => res.end('{}'))
   const relay = await startBrainRelay({ upstreamBase: up.url, upstreamKey: KEY })
   try {
-    for (const headers of [{ authorization: 'Bearer somebody-else' }, { 'x-api-key': KEY }, {}]) {
+    const tries: Record<string, string>[] = [{ authorization: 'Bearer somebody-else' }, { 'x-api-key': KEY }, {}]
+    for (const headers of tries) {
       const res = await fetch(`${relay.url}/v1/messages`, {
         method: 'POST',
         headers: { ...headers, 'content-type': 'application/json' },

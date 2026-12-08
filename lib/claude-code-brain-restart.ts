@@ -85,3 +85,72 @@ export function brainRestartStep(
   if (authority.kind === 'keepalive') return { kind: 'signal', pid: authority.sessionPid }
   return { kind: 'by-hand' }
 }
+
+/**
+ * The note of the last catch up this daemon acted on, beside the agent's
+ * other state (`~/.bgos-agent/<id>/brain-catchup.json`): ids and a version.
+ */
+export const BRAIN_CATCHUP_FILE_NAME = 'brain-catchup.json'
+
+export type BrainCatchUp =
+  | { kind: 'restart'; frame: { assistantId: number; version: number } }
+  | { kind: 'none'; why: 'malformed' | 'never-applied' | 'current' | 'already-tried' }
+
+function wholeFromZero(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
+}
+
+function parsedObject(raw: string | null): Record<string, unknown> | null {
+  if (!raw) return null
+  try {
+    const value = JSON.parse(raw)
+    return value && typeof value === 'object' ? (value as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Review rvprovider1 S2: a brain saved while this agent's computer was away.
+ * `claude_code_brain_changed` is sent once, at save; a daemon that was not
+ * connected never hears it. So on each start and reconnect the daemon reads
+ * the saved version (GET integrations/claude-code-brain/version, no key) and
+ * this decides, purely:
+ *
+ * - `answer` is the server's `{assistantId, version}`; anything else, or
+ *   another agent's, restarts nothing.
+ * - `appliedRaw` is the launcher's brain-applied.json. Without a recorded
+ *   version (none yet, or an older launcher) nothing is compared: the next
+ *   start reads the brain afresh anyway.
+ * - A saved version above the applied one becomes the same frame a live
+ *   change sends, for brainRestartStep to act on through the same authority.
+ * - `caughtUpRaw` is this file's note of the last version tried. One try per
+ *   version: a launcher that cannot read its brain (and so does not record
+ *   the new version) is not restarted on every connect.
+ */
+export function brainCatchUpFrame(
+  answer: unknown,
+  appliedRaw: string | null,
+  caughtUpRaw: string | null,
+  ownAssistantId: string | number,
+): BrainCatchUp {
+  const own = Number(ownAssistantId)
+  const asked = answer && typeof answer === 'object' ? (answer as Record<string, unknown>) : null
+  const version = wholeFromZero(asked?.version)
+  if (!asked || version === null || Number(asked.assistantId) !== own || !Number.isSafeInteger(own)) {
+    return { kind: 'none', why: 'malformed' }
+  }
+  const applied = parsedObject(appliedRaw)
+  const appliedVersion = typeof applied?.fingerprint === 'string' ? wholeFromZero(applied.version) : null
+  if (appliedVersion === null) return { kind: 'none', why: 'never-applied' }
+  if (version <= appliedVersion) return { kind: 'none', why: 'current' }
+  const tried = parsedObject(caughtUpRaw)
+  const triedVersion = Number(tried?.assistantId) === own ? wholeFromZero(tried?.version) : null
+  if (triedVersion !== null && version <= triedVersion) return { kind: 'none', why: 'already-tried' }
+  return { kind: 'restart', frame: { assistantId: own, version } }
+}
+
+/** The catch up note for one frame acted on. */
+export function brainCatchUpNote(frame: { assistantId: number; version: number }, at: string): string {
+  return `${JSON.stringify({ assistantId: frame.assistantId, version: frame.version, at })}\n`
+}

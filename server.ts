@@ -784,7 +784,14 @@ import {
   type ResolvedService,
   type UpdateReadiness,
 } from './lib/update-readiness.js'
-import { brainRestartStep, liveLauncherMarker } from './lib/claude-code-brain-restart.js'
+import {
+  BRAIN_CATCHUP_FILE_NAME,
+  brainCatchUpFrame,
+  brainCatchUpNote,
+  brainRestartStep,
+  liveLauncherMarker,
+} from './lib/claude-code-brain-restart.js'
+import { BRAIN_RECORD_FILE_NAME } from './lib/claude-code-brain.mjs'
 import {
   type AlwaysOnSupervision,
   decideAlwaysOnReconcile,
@@ -17482,6 +17489,82 @@ const idleRestartAuthority = memoizeFor(60_000, Date.now, () =>
 // The last claude_code_brain_changed version this daemon restarted for: a repeat restarts nothing.
 let brainChangeVersionActedOn = 0
 
+// One brain frame, live (claude_code_brain_changed) or caught up (below),
+// acted on through the authority an update uses. A service is the restart
+// only when it holds this daemon; else the live launcher of this agent (the
+// hand started `hoai` a keep alive service waits behind).
+// lib/claude-code-brain-restart.ts says why.
+function actOnBrainFrame(frame: any, label: string): void {
+  try {
+    const supPath = supervisorFilePath(homedir(), ASSISTANT_ID)
+    const step = brainRestartStep(frame, ASSISTANT_ID, brainChangeVersionActedOn, idleRestartAuthority(), {
+      serviceOwnsUs: idleServiceOwnsUs,
+      liveLauncherMarker: liveLauncherMarker(
+        supPath ? readTextOrNull(supPath) : null,
+        defaultPidAlive,
+        restartMarkerPath(homedir(), ASSISTANT_ID),
+      ),
+    })
+    if (step.kind === 'ignore') return
+    brainChangeVersionActedOn = Number(frame?.version)
+    if (step.kind === 'marker') {
+      mkdirSync(pathDirname(step.markerPath), { recursive: true })
+      writeFileSync(step.markerPath, JSON.stringify({ requestedAt: new Date().toISOString(), reason: 'brain_changed' }))
+      log(`${label}: restart marker written, the launcher starts claude on the new brain`)
+    } else if (step.kind === 'command') {
+      const child = spawnProcess(step.file, step.args, { detached: true, stdio: 'ignore' })
+      child.on('error', () => {})
+      child.unref()
+      log(`${label}: restarting through this agent's service`)
+    } else if (step.kind === 'signal') {
+      process.kill(step.pid, 'SIGTERM')
+      log(`${label}: the keepalive script restarts the session`)
+    } else {
+      log(`${label}: nothing here can restart claude; the new brain applies at the next start`)
+    }
+  } catch (err) {
+    log(`${label}: restart failed (${String(err)})`)
+  }
+}
+
+// Review rvprovider1 S2: a brain saved while this computer was away.
+// claude_code_brain_changed is sent once, at save; a daemon that was not
+// connected never heard it. On every connect, and when the channel arms
+// (the first connect after a boot comes before the arm), read the saved
+// version alone (no key) and compare it with what this agent's launcher
+// applied; a newer one is acted on like a live frame. Only the daemon that
+// holds the pairing lock acts, as for the live frame. The one try note is
+// written first, so a restart that ends this daemon still counts as tried
+// and a launcher that cannot read its brain is not restarted on every
+// connect. An older server (404) or a failed read changes nothing: the next
+// start reads the brain anyway.
+async function catchUpBrain(why: string): Promise<void> {
+  if (!channelArmed || updateDrainMode) return
+  try {
+    const stateDir = agentStateDir(homedir(), ASSISTANT_ID)
+    if (!stateDir) return
+    const answer = await bgosGet(
+      `integrations/claude-code-brain/version?assistantId=${encodeURIComponent(String(ASSISTANT_ID))}`,
+      { conditional: false },
+    )
+    if (!channelArmed || updateDrainMode) return
+    const catchUpPath = pathJoin(stateDir, BRAIN_CATCHUP_FILE_NAME)
+    const decision = brainCatchUpFrame(
+      answer,
+      readTextOrNull(pathJoin(stateDir, BRAIN_RECORD_FILE_NAME)),
+      readTextOrNull(catchUpPath),
+      ASSISTANT_ID,
+    )
+    if (decision.kind !== 'restart') return
+    mkdirSync(stateDir, { recursive: true })
+    writeFileSync(catchUpPath, brainCatchUpNote(decision.frame, new Date().toISOString()))
+    log(`brain caught up (${why}): version ${decision.frame.version} was saved while this daemon was away`)
+    actOnBrainFrame(decision.frame, 'brain caught up')
+  } catch (err) {
+    log(`brain catch up (${why}): not read (${String(err).slice(0, 120)})`)
+  }
+}
+
 function idleOpenAsks(now: number): number {
   return asksWaiting + openPlansByChat.size + askTracker.pending().filter((ask) => now - ask.postedAt < IDLE_ASK_FRESH_MS).length
 }
@@ -19324,6 +19407,8 @@ function connectWebsocket(): void {
     // Threads phase 1: a turn the person sent while this daemon was away is
     // run now (also when the channel arms, for the first connect after boot).
     reconcilePendingThreads('ws connect')
+    // A brain saved while this daemon was away applies now (review rvprovider1 S2).
+    void catchUpBrain('ws connect')
     // Pending ask groups are read again on every connect: an answer given
     // while this daemon was down or disconnected is due now, and a stream
     // entry for it may be behind a cursor this life never reads.
@@ -19406,38 +19491,7 @@ function connectWebsocket(): void {
   // never rides this frame: ids and a version only). Another agent's frame on
   // the same pairing restarts nothing.
   realtimeSocket.on('claude_code_brain_changed', whenArmed('claude_code_brain_changed', (frame: any) => {
-    try {
-      // A service is the restart only when it holds this daemon; else the live launcher of this agent (the hand
-      // started `hoai` a keep alive service waits behind). lib/claude-code-brain-restart.ts says why.
-      const supPath = supervisorFilePath(homedir(), ASSISTANT_ID)
-      const step = brainRestartStep(frame, ASSISTANT_ID, brainChangeVersionActedOn, idleRestartAuthority(), {
-        serviceOwnsUs: idleServiceOwnsUs,
-        liveLauncherMarker: liveLauncherMarker(
-          supPath ? readTextOrNull(supPath) : null,
-          defaultPidAlive,
-          restartMarkerPath(homedir(), ASSISTANT_ID),
-        ),
-      })
-      if (step.kind === 'ignore') return
-      brainChangeVersionActedOn = Number(frame?.version)
-      if (step.kind === 'marker') {
-        mkdirSync(pathDirname(step.markerPath), { recursive: true })
-        writeFileSync(step.markerPath, JSON.stringify({ requestedAt: new Date().toISOString(), reason: 'brain_changed' }))
-        log('brain changed: restart marker written, the launcher starts claude on the new brain')
-      } else if (step.kind === 'command') {
-        const child = spawnProcess(step.file, step.args, { detached: true, stdio: 'ignore' })
-        child.on('error', () => {})
-        child.unref()
-        log('brain changed: restarting through this agent\'s service')
-      } else if (step.kind === 'signal') {
-        process.kill(step.pid, 'SIGTERM')
-        log('brain changed: the keepalive script restarts the session')
-      } else {
-        log('brain changed: nothing here can restart claude; the new brain applies at the next start')
-      }
-    } catch (err) {
-      log(`brain changed: restart failed (${String(err)})`)
-    }
+    actOnBrainFrame(frame, 'brain changed')
   }))
 
   realtimeSocket.on('voice_rpc', whenArmed('voice_rpc', (payload: any) => {
@@ -22032,6 +22086,7 @@ async function main(): Promise<void> {
       startHookIntakeIfHolder()
       handleUnboundBeforeArm()
       reconcilePendingThreads('re-armed')
+      void catchUpBrain('re-armed')
       void runVaultAutoHost('armed')
       log(
         `delivery re-armed after reclaiming the pairing lock; ` +
@@ -22915,6 +22970,7 @@ async function main(): Promise<void> {
     handleUnboundBeforeArm()
     // The first connect after a boot came before this arm: run what waits.
     reconcilePendingThreads('armed')
+    void catchUpBrain('armed')
     // Zero setup: this machine offers its vault key by itself (no terminal).
     void runVaultAutoHost('armed')
   }

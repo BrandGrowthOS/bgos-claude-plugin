@@ -139,7 +139,7 @@ test('catch up: an answer for another agent, or not an answer at all, restarts n
 })
 
 test('catch up: the frame it makes is one brainRestartStep acts on, through the same authority as a live frame', () => {
-  const out = brainCatchUpFrame({ assistantId: 871, version: 5 }, APPLIED(4), null, 871) as { kind: string; frame: unknown }
+  const out = brainCatchUpFrame({ assistantId: 871, version: 5 }, APPLIED(4), null, 871) as { kind: string; frame: { assistantId: number; version: number } }
   assert.deepEqual(brainRestartStep(out.frame, 871, 0, LAUNCHER), { kind: 'marker', markerPath: LAUNCHER.markerPath })
 })
 

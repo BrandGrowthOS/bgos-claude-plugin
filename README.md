@@ -103,7 +103,12 @@ How the launcher applies it, before every start of that agent:
 
 Changing the brain in HOAI restarts that agent on its computer: the server sends `claude_code_brain_changed` (ids and
 a version, never a key) to the agent's own daemon, which restarts its claude through whatever holds it (its service
-when the service really holds it, else the `hoai` launcher it runs under).
+when the service really holds it, else the `hoai` launcher it runs under). A brain saved while the agent's computer was
+away (asleep, offline, the daemon restarting) applies when it comes back: on each connect the daemon reads the saved
+version alone (`GET /api/v1/integrations/claude-code-brain/version`, no key), compares it with the version the
+launcher recorded in `brain-applied.json`, and restarts the agent the same way when the saved one is newer. It tries
+each version once (`~/.bgos-agent/<id>/brain-catchup.json`), so a launcher that cannot read its brain is not
+restarted on every connect.
 
 Claude Code is tuned for Claude models, so another model may be weaker with tools. HOAI offers only models the
 provider reports as able to use tools.
