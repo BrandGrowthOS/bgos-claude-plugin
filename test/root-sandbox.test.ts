@@ -1,0 +1,416 @@
+/**
+ * Root sandbox: on a throwaway Linux server running as root, hoai asks once,
+ * and Yes lets the agents run (board 7336de6).
+ *
+ * Claude Code refuses --dangerously-skip-permissions as root, so a HOAI agent
+ * on a root Linux server never started. IS_SANDBOX=1 in the agent's
+ * environment lets it run. hoai never sets it on its own: on Linux as root,
+ * with no answer stored, it asks once in a terminal; Yes is stored in
+ * ~/.bgos-agent and every HOAI agent it starts gets IS_SANDBOX=1, No is stored
+ * and changes nothing. --sandbox answers Yes with no question; a run with no
+ * terminal and no stored answer never sets it and prints one line naming the
+ * flag. macOS, Windows and non root Linux never ask and never set it.
+ *
+ * Every OS effect is a fake: uid, platform and the terminal are injected,
+ * HOME and the agent folder are temp dirs, spawn is recorded.
+ *
+ * Run: npx tsx --test test/root-sandbox.test.ts
+ */
+
+import { EventEmitter } from 'node:events'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+
+import {
+  ROOT_SANDBOX_FLAG,
+  ROOT_SANDBOX_NO_TTY_LINE,
+  ROOT_SANDBOX_QUESTION,
+  ROOT_SANDBOX_UNDO,
+  readRootSandbox,
+  resolveRootSandbox,
+  rootSandboxOn,
+  rootSandboxPath,
+} from '../lib/root-sandbox.mjs'
+import { FOLDER_PIN_FILE, main, resolveHoaiAction } from '../bin/hoai-core.mjs'
+import { buildDoctorRows, renderDoctorTable } from '../bin/bgos-doctor.mjs'
+import { main as serviceMain } from '../bin/hoai-agent-service.mjs'
+
+const CLONE_SCRIPT_DIR = '/home/kc/bgos-claude-plugin/bin'
+
+function tempHome(t: TestContext): string {
+  const home = mkdtempSync(join(tmpdir(), 'hoai-sandbox-home-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  return home
+}
+
+/** An ask that records each question and answers from a script (true = Yes, false = No, null = no answer). */
+function scriptedAsk(...answers: Array<boolean | null>) {
+  const asked: string[] = []
+  const ask = async (question: string) => {
+    asked.push(question)
+    return answers.length > 0 ? answers.shift()! : null
+  }
+  return { asked, ask }
+}
+
+function printer() {
+  const lines: string[] = []
+  return { lines, print: (line: string) => lines.push(line) }
+}
+
+// -- the decision itself ----------------------------------------------------------------
+
+test('the question is the owner\'s exact wording', () => {
+  assert.equal(
+    ROOT_SANDBOX_QUESTION,
+    'This computer runs as root. Is it a throwaway server just for agents? Yes lets the agents run here without asking for permission.',
+  )
+  assert.equal(ROOT_SANDBOX_FLAG, '--sandbox')
+  assert.equal(ROOT_SANDBOX_UNDO, 'hoai sandbox off')
+})
+
+test('root on Linux, in a terminal, no answer stored: asks once; Yes is stored and remembered, and is not asked again', async (t) => {
+  const home = tempHome(t)
+  const first = scriptedAsk(true)
+  const out = printer()
+  const on = await resolveRootSandbox({ platform: 'linux', uid: 0, home, flag: false, interactive: true, ask: first.ask, print: out.print })
+  assert.equal(on, true)
+  assert.deepEqual(first.asked, [ROOT_SANDBOX_QUESTION], 'asked exactly once, in the owner\'s words')
+  assert.equal(readRootSandbox(home), 'yes')
+  assert.ok(existsSync(rootSandboxPath(home)), 'stored where hoai keeps its machine settings')
+  assert.ok(rootSandboxPath(home).startsWith(join(home, '.bgos-agent')), rootSandboxPath(home))
+  assert.ok(out.lines.some((l) => l.includes(ROOT_SANDBOX_UNDO)), `says how to undo it: ${out.lines.join(' | ')}`)
+
+  const again = scriptedAsk(false)
+  assert.equal(await resolveRootSandbox({ platform: 'linux', uid: 0, home, flag: false, interactive: true, ask: again.ask, print: () => {} }), true)
+  assert.deepEqual(again.asked, [], 'never asked a second time')
+})
+
+test('No is stored, changes nothing, and is not asked again', async (t) => {
+  const home = tempHome(t)
+  const first = scriptedAsk(false)
+  assert.equal(await resolveRootSandbox({ platform: 'linux', uid: 0, home, flag: false, interactive: true, ask: first.ask, print: () => {} }), false)
+  assert.equal(first.asked.length, 1)
+  assert.equal(readRootSandbox(home), 'no')
+  const again = scriptedAsk(true)
+  assert.equal(await resolveRootSandbox({ platform: 'linux', uid: 0, home, flag: false, interactive: true, ask: again.ask, print: () => {} }), false)
+  assert.deepEqual(again.asked, [], 'No is remembered: not asked again')
+})
+
+test('no answer at the prompt (the terminal closed) stores nothing and sets nothing', async (t) => {
+  const home = tempHome(t)
+  const first = scriptedAsk(null)
+  assert.equal(await resolveRootSandbox({ platform: 'linux', uid: 0, home, flag: false, interactive: true, ask: first.ask, print: () => {} }), false)
+  assert.equal(readRootSandbox(home), null)
+  assert.equal(existsSync(rootSandboxPath(home)), false)
+})
+
+test('non root Linux, macOS (even as root) and Windows never ask and never set it', async (t) => {
+  for (const c of [
+    { platform: 'linux', uid: 1000 },
+    { platform: 'darwin', uid: 0 },
+    { platform: 'darwin', uid: 501 },
+    { platform: 'win32', uid: null },
+    { platform: 'linux', uid: null },
+  ]) {
+    const home = tempHome(t)
+    const a = scriptedAsk(true)
+    const out = printer()
+    const on = await resolveRootSandbox({ ...c, home, flag: false, interactive: true, ask: a.ask, print: out.print })
+    assert.equal(on, false, JSON.stringify(c))
+    assert.deepEqual(a.asked, [], `never asked: ${JSON.stringify(c)}`)
+    assert.deepEqual(out.lines, [], `nothing said: ${JSON.stringify(c)}`)
+    assert.equal(existsSync(rootSandboxPath(home)), false, `nothing stored: ${JSON.stringify(c)}`)
+    // A Yes stored by hand (or by another account) is not on here either.
+    mkdirSync(join(home, '.bgos-agent'), { recursive: true })
+    writeFileSync(rootSandboxPath(home), JSON.stringify({ answer: 'yes' }))
+    assert.equal(rootSandboxOn({ ...c, home }), false, JSON.stringify(c))
+    assert.equal(await resolveRootSandbox({ ...c, home, flag: false, interactive: true, ask: a.ask, print: () => {} }), false)
+  }
+})
+
+test('--sandbox answers Yes with no question, and is stored for the next launch', async (t) => {
+  const home = tempHome(t)
+  const a = scriptedAsk(false)
+  assert.equal(await resolveRootSandbox({ platform: 'linux', uid: 0, home, flag: true, interactive: true, ask: a.ask, print: () => {} }), true)
+  assert.deepEqual(a.asked, [], '--sandbox skips the question')
+  assert.equal(readRootSandbox(home), 'yes')
+  // Also after an earlier No, and with no terminal (a scripted install).
+  const other = tempHome(t)
+  mkdirSync(join(other, '.bgos-agent'), { recursive: true })
+  writeFileSync(rootSandboxPath(other), JSON.stringify({ answer: 'no' }))
+  assert.equal(await resolveRootSandbox({ platform: 'linux', uid: 0, home: other, flag: true, interactive: false, ask: a.ask, print: () => {} }), true)
+  assert.equal(readRootSandbox(other), 'yes')
+})
+
+test('--sandbox on macOS or non root Linux sets nothing and says it does not apply', async (t) => {
+  for (const c of [{ platform: 'darwin', uid: 0 }, { platform: 'linux', uid: 1000 }]) {
+    const home = tempHome(t)
+    const out = printer()
+    assert.equal(await resolveRootSandbox({ ...c, home, flag: true, interactive: false, ask: async () => true, print: out.print }), false)
+    assert.equal(existsSync(rootSandboxPath(home)), false)
+    assert.equal(out.lines.length, 1)
+    assert.match(out.lines[0]!, /only for a Linux computer running as root/)
+  }
+})
+
+test('no terminal, no stored answer, no flag: never set, nothing stored, and ONE line naming --sandbox', async (t) => {
+  const home = tempHome(t)
+  const a = scriptedAsk(true)
+  const out = printer()
+  assert.equal(await resolveRootSandbox({ platform: 'linux', uid: 0, home, flag: false, interactive: false, ask: a.ask, print: out.print }), false)
+  assert.deepEqual(a.asked, [])
+  assert.equal(existsSync(rootSandboxPath(home)), false)
+  assert.deepEqual(out.lines, [ROOT_SANDBOX_NO_TTY_LINE])
+  assert.match(ROOT_SANDBOX_NO_TTY_LINE, /--sandbox/)
+  assert.doesNotMatch(ROOT_SANDBOX_NO_TTY_LINE, /\n/)
+})
+
+test('a stored answer file that is not ours (garbage, another shape) is no answer', (t) => {
+  const home = tempHome(t)
+  mkdirSync(join(home, '.bgos-agent'), { recursive: true })
+  for (const body of ['', 'yes', '{"answer":"maybe"}', '[1]', '{"answer":true}']) {
+    writeFileSync(rootSandboxPath(home), body)
+    assert.equal(readRootSandbox(home), null, body)
+  }
+})
+
+// -- hoai: the direct launch ------------------------------------------------------------
+
+interface Spawned {
+  file: string
+  args: string[]
+  opts: { env?: Record<string, string | undefined> } & Record<string, unknown>
+}
+
+function exitingChild(code = 0) {
+  const child = new EventEmitter() as EventEmitter & { kill: () => void }
+  child.kill = () => child.emit('exit', null, 'SIGTERM')
+  setImmediate(() => child.emit('exit', code, null))
+  return child
+}
+
+function agentMachine(t: TestContext) {
+  const home = tempHome(t)
+  const folder = mkdtempSync(join(tmpdir(), 'hoai-sandbox-agent-'))
+  const bin = mkdtempSync(join(tmpdir(), 'hoai-sandbox-bin-'))
+  t.after(() => {
+    rmSync(folder, { recursive: true, force: true })
+    rmSync(bin, { recursive: true, force: true })
+  })
+  writeFileSync(join(bin, 'expect'), '')
+  writeFileSync(join(folder, FOLDER_PIN_FILE), '871\n')
+  mkdirSync(join(home, '.bgos-agent'), { recursive: true })
+  const launch = async (
+    argv: string[],
+    o: { platform?: string; uid?: number | null; tty?: boolean; answers?: Array<boolean | null>; env?: Record<string, string | undefined> } = {},
+  ) => {
+    const spawns: Spawned[] = []
+    const asked: string[] = []
+    const printed: string[] = []
+    const answers = [...(o.answers ?? [])]
+    const env: Record<string, string | undefined> = { PATH: bin, ...(o.env ?? {}) }
+    const code = await main(argv, {
+      platform: o.platform ?? 'linux',
+      uid: o.uid === undefined ? 0 : o.uid,
+      env,
+      home,
+      cwd: folder,
+      scriptDir: CLONE_SCRIPT_DIR,
+      listProcesses: () => [],
+      print: (line: string) => printed.push(line),
+      registerHooks: () => {},
+      preseedTrust: () => {},
+      signals: new EventEmitter(),
+      stdinIsTTY: o.tty ?? true,
+      stdoutIsTTY: o.tty ?? true,
+      askSandbox: async (question: string) => {
+        asked.push(question)
+        return answers.length > 0 ? answers.shift()! : null
+      },
+      healthyMs: 60_000,
+      hasExpect: true,
+      spawnImpl: ((file: string, args: readonly string[], opts: Spawned['opts']) => {
+        spawns.push({ file, args: [...args], opts })
+        return exitingChild(0)
+      }) as never,
+    } as never)
+    const childEnv = spawns[0]?.opts.env ?? env
+    return { code, spawns, asked, printed, childEnv, env }
+  }
+  return { home, folder, launch }
+}
+
+test('hoai as root on Linux: asks once, and Yes puts IS_SANDBOX=1 in the launch env, this launch and the next, with no second question', async (t) => {
+  const m = agentMachine(t)
+  const first = await m.launch([], { answers: [true] })
+  assert.equal(first.code, 0, first.printed.join('\n'))
+  assert.deepEqual(first.asked, [ROOT_SANDBOX_QUESTION])
+  assert.equal(first.spawns.length, 1, 'claude (under expect) was started')
+  assert.equal(first.childEnv.IS_SANDBOX, '1', 'the launch env carries IS_SANDBOX=1')
+  assert.equal(readRootSandbox(m.home), 'yes')
+  const second = await m.launch([], { answers: [false] })
+  assert.deepEqual(second.asked, [], 'not asked again')
+  assert.equal(second.childEnv.IS_SANDBOX, '1')
+})
+
+test('hoai as root on Linux: No leaves IS_SANDBOX off, and is not asked again', async (t) => {
+  const m = agentMachine(t)
+  const first = await m.launch([], { answers: [false] })
+  assert.equal(first.asked.length, 1)
+  assert.equal('IS_SANDBOX' in first.childEnv, false)
+  const second = await m.launch([], { answers: [true] })
+  assert.deepEqual(second.asked, [])
+  assert.equal('IS_SANDBOX' in second.childEnv, false)
+  assert.equal(readRootSandbox(m.home), 'no')
+})
+
+test('hoai as a normal user on Linux, or on macOS (even as root), or on Windows: never asks, never sets IS_SANDBOX', async (t) => {
+  for (const c of [{ platform: 'linux', uid: 1000 }, { platform: 'darwin', uid: 0 }, { platform: 'darwin', uid: 501 }]) {
+    const m = agentMachine(t)
+    const r = await m.launch([], { ...c, answers: [true] })
+    assert.deepEqual(r.asked, [], JSON.stringify(c))
+    assert.equal('IS_SANDBOX' in r.childEnv, false, JSON.stringify(c))
+    assert.equal(existsSync(rootSandboxPath(m.home)), false, JSON.stringify(c))
+  }
+})
+
+test('hoai --sandbox: Yes with no question, IS_SANDBOX=1 in the launch env, stored for the next launch', async (t) => {
+  const m = agentMachine(t)
+  const r = await m.launch(['--sandbox'], { tty: false })
+  assert.equal(r.code, 0, r.printed.join('\n'))
+  assert.deepEqual(r.asked, [])
+  assert.equal(r.childEnv.IS_SANDBOX, '1')
+  assert.equal(readRootSandbox(m.home), 'yes')
+  const next = await m.launch([], { tty: false })
+  assert.equal(next.childEnv.IS_SANDBOX, '1')
+})
+
+test('hoai with no terminal, no stored answer and no flag: IS_SANDBOX is not set, and one line says how (the flag)', async (t) => {
+  const m = agentMachine(t)
+  const r = await m.launch([], { tty: false, answers: [true] })
+  assert.deepEqual(r.asked, [])
+  assert.equal('IS_SANDBOX' in r.childEnv, false)
+  assert.equal(r.printed.filter((l) => l === ROOT_SANDBOX_NO_TTY_LINE).length, 1, r.printed.join('\n'))
+  assert.equal(existsSync(rootSandboxPath(m.home)), false)
+})
+
+test('a supervised launch (the service, whose tmux pane IS a terminal) never asks', async (t) => {
+  const m = agentMachine(t)
+  const r = await m.launch([], { tty: true, answers: [true], env: { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: '871' } })
+  assert.deepEqual(r.asked, [], 'nobody sits at a service\'s pane to answer')
+  assert.equal('IS_SANDBOX' in r.childEnv, false)
+  assert.ok(r.printed.includes(ROOT_SANDBOX_NO_TTY_LINE))
+})
+
+test('hoai sandbox off undoes it: stored No, the next launch has no IS_SANDBOX, and a service launch drops the one its unit carries', async (t) => {
+  const m = agentMachine(t)
+  await m.launch(['--sandbox'], { tty: false })
+  assert.equal(readRootSandbox(m.home), 'yes')
+  const off = await m.launch(['sandbox', 'off'], { tty: true })
+  assert.equal(off.code, 0)
+  assert.equal(off.spawns.length, 0, 'the sandbox command launches nothing')
+  assert.equal(readRootSandbox(m.home), 'no')
+  const next = await m.launch([], { answers: [true] })
+  assert.deepEqual(next.asked, [], 'off is an answer: not asked again')
+  assert.equal('IS_SANDBOX' in next.childEnv, false)
+  // The always-on unit written while it was on still has Environment="IS_SANDBOX=1".
+  const service = await m.launch([], { env: { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: '871', IS_SANDBOX: '1' } })
+  assert.equal('IS_SANDBOX' in service.childEnv, false, 'after off, a service restart starts claude without it')
+  const on = await m.launch(['sandbox', 'on'], { tty: true })
+  assert.equal(on.code, 0)
+  assert.equal(readRootSandbox(m.home), 'yes')
+})
+
+test('hoai sandbox on is refused where it does not apply (macOS, non root Linux) and stores nothing', async (t) => {
+  for (const c of [{ platform: 'darwin', uid: 0 }, { platform: 'linux', uid: 1000 }]) {
+    const m = agentMachine(t)
+    const r = await m.launch(['sandbox', 'on'], c)
+    assert.equal(r.code, 1, JSON.stringify(c))
+    assert.equal(existsSync(rootSandboxPath(m.home)), false)
+  }
+})
+
+test('a user\'s own IS_SANDBOX is never removed outside the service, on any platform', async (t) => {
+  const m = agentMachine(t)
+  await m.launch(['sandbox', 'off'])
+  const r = await m.launch([], { env: { IS_SANDBOX: '1' } })
+  assert.equal(r.childEnv.IS_SANDBOX, '1', 'typed by the owner in their own terminal: theirs')
+  const mac = agentMachine(t)
+  const d = await mac.launch([], { platform: 'darwin', uid: 501, env: { IS_SANDBOX: '1' } })
+  assert.equal(d.childEnv.IS_SANDBOX, '1')
+})
+
+test('routing: --sandbox is a run flag that combines with the others; sandbox on|off is its own command', () => {
+  assert.deepEqual(resolveHoaiAction(['--sandbox']), { action: 'run', rest: [], fresh: false, force: false, sandbox: true })
+  assert.deepEqual(resolveHoaiAction(['run', '--new', '--sandbox']), { action: 'run', rest: [], fresh: true, force: false, sandbox: true })
+  assert.deepEqual(resolveHoaiAction(['--keep-alive', '--sandbox']), { action: 'run', rest: [], fresh: false, force: false, keepAlive: true, sandbox: true })
+  assert.deepEqual(resolveHoaiAction([]), { action: 'run', rest: [], fresh: false, force: false }, 'no flag, no new key')
+  assert.deepEqual(resolveHoaiAction(['sandbox', 'off']), { action: 'sandbox', rest: ['off'], fresh: false, force: false })
+})
+
+// -- hoai doctor ----------------------------------------------------------------------------
+
+test('hoai doctor: one line when sandbox mode is on, none when it is off', () => {
+  const on = buildDoctorRows({ sandbox: { on: true } }).filter((r) => r.id === 'sandbox')
+  assert.equal(on.length, 1)
+  assert.match(on[0]!.detail, /IS_SANDBOX=1/)
+  assert.match(on[0]!.detail, /hoai sandbox off/)
+  const table = renderDoctorTable(buildDoctorRows({ sandbox: { on: true } }))
+  assert.equal(table.split('\n').filter((l) => /Sandbox mode/.test(l)).length, 1, table)
+  assert.doesNotMatch(table, /Fix \(Sandbox mode\)/, 'a line, not a failure')
+  assert.equal(buildDoctorRows({ sandbox: { on: false } }).some((r) => r.id === 'sandbox'), false)
+  assert.equal(buildDoctorRows({}).some((r) => r.id === 'sandbox'), false)
+})
+
+// -- hoai-agent install: the bash installer's helper ------------------------------------------
+
+async function service(args: string[], home: string, deps: { interactive?: boolean; answers?: Array<boolean | null> } = {}) {
+  const out: string[] = []
+  const err: string[] = []
+  const asked: string[] = []
+  const answers = [...(deps.answers ?? [])]
+  const code = await serviceMain(args, {
+    env: { HOME: home },
+    out: (l: string) => out.push(l),
+    err: (l: string) => err.push(l),
+    interactive: deps.interactive ?? false,
+    ask: async (q: string) => {
+      asked.push(q)
+      return answers.length > 0 ? answers.shift()! : null
+    },
+  } as never)
+  return { code, out, err, asked }
+}
+
+test('hoai-agent-service sandbox: the installer gets the same decision (ask once as root on Linux, --flag 1 skips it, no TTY never sets it)', async (t) => {
+  const home = tempHome(t)
+  const noTty = await service(['sandbox', '--os', 'Linux', '--uid', '0', '--flag', '0'], home)
+  assert.equal(noTty.code, 0)
+  assert.deepEqual(noTty.out, ['sandbox=0'])
+  assert.deepEqual(noTty.err, [ROOT_SANDBOX_NO_TTY_LINE])
+  assert.equal(existsSync(rootSandboxPath(home)), false)
+
+  const asked = await service(['sandbox', '--os', 'Linux', '--uid', '0', '--flag', '0'], home, { interactive: true, answers: [true] })
+  assert.deepEqual(asked.asked, [ROOT_SANDBOX_QUESTION])
+  assert.deepEqual(asked.out, ['sandbox=1'])
+  const again = await service(['sandbox', '--os', 'Linux', '--uid', '0', '--flag', '0'], home, { interactive: true, answers: [false] })
+  assert.deepEqual(again.asked, [])
+  assert.deepEqual(again.out, ['sandbox=1'])
+
+  const flagged = tempHome(t)
+  const f = await service(['sandbox', '--os', 'Linux', '--uid', '0', '--flag', '1'], flagged)
+  assert.deepEqual(f.out, ['sandbox=1'])
+  assert.deepEqual(f.asked, [])
+  assert.equal(JSON.parse(readFileSync(rootSandboxPath(flagged), 'utf8')).answer, 'yes')
+
+  for (const c of [['--os', 'Darwin', '--uid', '0'], ['--os', 'Linux', '--uid', '1000']]) {
+    const h = tempHome(t)
+    const r = await service(['sandbox', ...c, '--flag', '0'], h, { interactive: true, answers: [true] })
+    assert.deepEqual(r.out, ['sandbox=0'], c.join(' '))
+    assert.deepEqual(r.asked, [], c.join(' '))
+  }
+})
