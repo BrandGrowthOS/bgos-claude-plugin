@@ -544,6 +544,17 @@ test('hoai sandbox on is refused where it does not apply (macOS, non root Linux)
   }
 })
 
+test('hoai sandbox off where it does not apply (macOS, non root Linux, Windows): the does-not-apply line, nothing stored, exit 0', async (t) => {
+  for (const c of [{ platform: 'darwin', uid: 0 }, { platform: 'darwin', uid: 501 }, { platform: 'linux', uid: 1000 }, { platform: 'win32', uid: null }]) {
+    const m = agentMachine(t)
+    const r = await m.launch(['sandbox', 'off'], c)
+    assert.equal(r.code, 0, JSON.stringify(c))
+    assert.equal(r.spawns.length, 0)
+    assert.equal(existsSync(rootSandboxPath(m.home)), false, `nothing stored: ${JSON.stringify(c)}`)
+    assert.deepEqual(r.printed, ['[hoai] Sandbox mode does not apply here: it is only for a Linux computer running as root.'], JSON.stringify(c))
+  }
+})
+
 test('a user\'s own IS_SANDBOX is never removed outside the service, on any platform', async (t) => {
   const m = agentMachine(t)
   await m.launch(['sandbox', 'off'])
