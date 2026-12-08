@@ -272,7 +272,7 @@ test('README and CHANGELOG say "remembered for root on this machine" and name th
   assert.match(flat, /`~\/\.bgos-agent\/root-sandbox\.json` in root's home/)
   assert.doesNotMatch(flat, /remembered for the machine/)
   const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8')
-  const entry = changelog.slice(changelog.indexOf('## 0.91.33'), changelog.indexOf('## 0.91.32'))
+  const entry = changelog.slice(changelog.indexOf('## 0.91.34'), changelog.indexOf('## 0.91.32'))
   assert.match(entry, /remembered for root on this machine/)
   assert.match(entry, /`~\/\.bgos-agent\/root-sandbox\.json` in root's home/)
   assert.doesNotMatch(entry, /started on that machine/)
@@ -295,17 +295,55 @@ test('0.91.34: the version moves everywhere, and the CHANGELOG and README say wh
   const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8')
   const at = changelog.indexOf('\n## 0.91.34\n')
   assert.ok(at >= 0, 'there is a 0.91.34 entry')
-  const entry = changelog.slice(at + 1, changelog.indexOf('\n## 0.91.33', at))
-  for (const said of [/HOAI_ROOT_SANDBOX/, /by hand/, /hoai sandbox on/, /Ctrl-C/, /130/, /stopped at the sandbox question; nothing was changed/, /does not apply here/, /remembered for root on this machine/]) {
+  // 0.91.33 never shipped (main is 0.91.32): ONE entry for what users actually get.
+  assert.equal(changelog.includes('\n## 0.91.33\n'), false, 'no separate 0.91.33 entry')
+  const entry = changelog.slice(at + 1, changelog.indexOf('\n## 0.91.32', at)).replace(/\s+/g, ' ')
+  for (const said of [
+    /throwaway/,
+    /This computer runs as root\. Is it a throwaway server just for agents\? Yes lets the agents run here without asking for permission\./,
+    /HOAI_ROOT_SANDBOX=1/,
+    /never an `IS_SANDBOX` line/,
+    /by hand/,
+    /the service never sees/,
+    /hoai sandbox on/,
+    /hoai sandbox off/,
+    /stays/,
+    /Ctrl-C/,
+    /130/,
+    /stopped at the sandbox question; nothing of the agent was written/,
+    /Ctrl-D/,
+    /the next run in a terminal asks again/,
+    /--sandbox/,
+    /does not apply here/,
+    /remembered for root on this machine/,
+    /hoai doctor/,
+  ]) {
     assert.match(entry, said)
   }
+  // The claims N1 and N2 broke are gone.
+  assert.doesNotMatch(entry, /`hoai-agent install` ask nothing/)
+  assert.doesNotMatch(entry, /nothing was changed"/)
   // Built from char codes, so this file itself carries no such character.
   const dashes = new RegExp(`[${String.fromCharCode(0x2013, 0x2014)}]`)
   assert.doesNotMatch(entry, dashes, 'no em or en dashes')
   const readme = readFileSync(join(root, 'README.md'), 'utf8')
   const start = readme.indexOf('### Demo servers: a throwaway Linux server running as root')
   const section = readme.slice(start, readme.indexOf('\n### ', start + 1)).replace(/\s+/g, ' ')
-  for (const said of [/already set/, /hoai sandbox on/, /Ctrl-C/, /by hand/]) assert.match(section, said)
+  for (const said of [
+    /already set/,
+    /hoai sandbox on/,
+    /Ctrl-C/,
+    /Ctrl-D/,
+    /by hand/,
+    /HOAI_ROOT_SANDBOX=1/,
+    /never an `IS_SANDBOX` line/,
+    /the service never sees/,
+    /stays/,
+    /nothing of the agent was written/,
+  ]) {
+    assert.match(section, said)
+  }
+  assert.doesNotMatch(section, /stops with nothing changed/)
   assert.doesNotMatch(section, dashes, 'no em or en dashes')
 })
 
