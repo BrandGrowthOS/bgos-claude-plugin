@@ -706,16 +706,25 @@ test('hoai-agent-service sandbox: the installer gets the same decision (ask once
   }
 })
 
-test('hoai-agent-service sandbox with IS_SANDBOX=1 already in the installer\'s shell and nothing stored: no question, no no-TTY line, one line naming hoai sandbox on', async (t) => {
-  for (const interactive of [true, false]) {
-    const home = tempHome(t)
-    const r = await service(['sandbox', '--os', 'Linux', '--uid', '0', '--flag', '0'], home, { interactive, answers: [false], env: { IS_SANDBOX: '1' } })
-    assert.equal(r.code, 0)
-    assert.deepEqual(r.asked, [])
-    assert.deepEqual(r.out, ['sandbox=0'])
-    assert.equal(r.err.includes(ROOT_SANDBOX_NO_TTY_LINE), false, r.err.join(' | '))
-    assert.equal(r.err.length, 1, r.err.join(' | '))
-    assert.match(r.err[0]!, /hoai sandbox on/)
-    assert.equal(existsSync(rootSandboxPath(home)), false)
-  }
+test('hoai-agent-service sandbox with IS_SANDBOX=1 in the installer\'s own shell and nothing stored: it asks for the service anyway (the service never sees that shell), and a Yes gives sandbox=1', async (t) => {
+  // The review's case: root's shell exports IS_SANDBOX=1 (say from /root/.bashrc), a person at the terminal.
+  const home = tempHome(t)
+  const r = await service(['sandbox', '--os', 'Linux', '--uid', '0', '--flag', '0'], home, { interactive: true, answers: [true], env: { IS_SANDBOX: '1' } })
+  assert.equal(r.code, 0)
+  assert.deepEqual(r.asked, [ROOT_SANDBOX_QUESTION], 'asked: the shell\'s value never reaches the service')
+  assert.deepEqual(r.out, ['sandbox=1'])
+  assert.equal(readRootSandbox(home), 'yes')
+  assert.equal(r.err.some((l) => /already set/.test(l)), false, r.err.join(' | '))
+  // A No is stored as a No, as without the shell value.
+  const no = tempHome(t)
+  const n = await service(['sandbox', '--os', 'Linux', '--uid', '0', '--flag', '0'], no, { interactive: true, answers: [false], env: { IS_SANDBOX: '1' } })
+  assert.deepEqual(n.asked, [ROOT_SANDBOX_QUESTION])
+  assert.deepEqual(n.out, ['sandbox=0'])
+  assert.equal(readRootSandbox(no), 'no')
+  // No terminal: the one line naming --sandbox, not "already set" (nothing is set for the service).
+  const quiet = tempHome(t)
+  const q = await service(['sandbox', '--os', 'Linux', '--uid', '0', '--flag', '0'], quiet, { interactive: false, env: { IS_SANDBOX: '1' } })
+  assert.deepEqual(q.out, ['sandbox=0'])
+  assert.deepEqual(q.err, [ROOT_SANDBOX_NO_TTY_LINE])
+  assert.equal(existsSync(rootSandboxPath(quiet)), false)
 })

@@ -430,7 +430,7 @@ test('run.sh forwards only the value 1: anything else in the service environment
 
 // -- the installer's question ------------------------------------------------------------------
 
-function decide(t: TestContext, { os, uid, flag, stdin, helperSays }: { os: string; uid: string; flag: '0' | '1'; stdin?: string; helperSays?: string }) {
+function decide(t: TestContext, { os, uid, flag, stdin, helperSays, env }: { os: string; uid: string; flag: '0' | '1'; stdin?: string; helperSays?: string; env?: Record<string, string> }) {
   const m = machine(t)
   // id -u is the fake uid; node runs the real helper on the runtime running this test,
   // or, with helperSays, stands in for a helper that answered that line.
@@ -457,10 +457,23 @@ function decide(t: TestContext, { os, uid, flag, stdin, helperSays }: { os: stri
   const r = spawnSync(BASH!, [gen], {
     encoding: 'utf8',
     input: stdin ?? '',
-    env: { HOME: m.home, PATH: `${m.bin}:${m.tools}:/usr/bin:/bin` },
+    env: { ...(env ?? {}), HOME: m.home, PATH: `${m.bin}:${m.tools}:/usr/bin:/bin` },
   })
   return { ...r, home: m.home }
 }
+
+test('hoai-agent install from a root shell that exports IS_SANDBOX=1: the shell never answers for the service, so with no terminal it is the one line naming --sandbox, never "already set"', (t) => {
+  if (!ready(t)) return
+  const r = decide(t, { os: 'Linux', uid: '0', flag: '0', env: { IS_SANDBOX: '1' } })
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stdout, /^SANDBOX=0$/m)
+  assert.doesNotMatch(r.stderr, /already set/, r.stderr)
+  assert.equal(r.stderr.split('\n').filter((l) => l.includes('--sandbox') && /runs as root/.test(l)).length, 1, r.stderr)
+  assert.equal(existsSync(rootSandboxPath(r.home)), false)
+  // And --sandbox from that shell is still Yes for the service.
+  const f = decide(t, { os: 'Linux', uid: '0', flag: '1', env: { IS_SANDBOX: '1' } })
+  assert.match(f.stdout, /^SANDBOX=1$/m, f.stderr)
+})
 
 test('hoai-agent install --sandbox, as root on Linux: Yes with no question, stored for this machine', (t) => {
   if (!ready(t)) return
