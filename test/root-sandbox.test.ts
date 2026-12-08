@@ -169,6 +169,31 @@ test('no terminal, no stored answer, no flag: never set, nothing stored, and ONE
   assert.doesNotMatch(ROOT_SANDBOX_NO_TTY_LINE, /\n/)
 })
 
+test('IS_SANDBOX=1 already set and nothing stored: the owner already decided, so no question, no no-TTY line, one line naming hoai sandbox on, nothing stored', async (t) => {
+  for (const interactive of [true, false]) {
+    const home = tempHome(t)
+    const a = scriptedAsk(false)
+    const out = printer()
+    const on = await resolveRootSandbox({ platform: 'linux', uid: 0, home, env: { IS_SANDBOX: '1' }, flag: false, interactive, ask: a.ask, print: out.print } as never)
+    assert.equal(on, false, 'hoai sets nothing: the value is the owner\'s and is left as it is')
+    assert.deepEqual(a.asked, [], `not asked (interactive=${interactive})`)
+    assert.equal(out.lines.includes(ROOT_SANDBOX_NO_TTY_LINE), false, out.lines.join(' | '))
+    assert.equal(out.lines.length, 1, out.lines.join(' | '))
+    assert.match(out.lines[0]!, /IS_SANDBOX=1 is already set/)
+    assert.match(out.lines[0]!, /hoai sandbox on/)
+    assert.equal(existsSync(rootSandboxPath(home)), false, 'nothing stored')
+  }
+  // Only the value 1 counts as the owner's answer; anything else is asked as before.
+  const home = tempHome(t)
+  const a = scriptedAsk(false)
+  await resolveRootSandbox({ platform: 'linux', uid: 0, home, env: { IS_SANDBOX: 'maybe' }, flag: false, interactive: true, ask: a.ask, print: () => {} } as never)
+  assert.deepEqual(a.asked, [ROOT_SANDBOX_QUESTION])
+  // A stored answer still wins, and --sandbox still stores Yes.
+  const flagged = tempHome(t)
+  assert.equal(await resolveRootSandbox({ platform: 'linux', uid: 0, home: flagged, env: { IS_SANDBOX: '1' }, flag: true, interactive: false, ask: a.ask, print: () => {} } as never), true)
+  assert.equal(readRootSandbox(flagged), 'yes')
+})
+
 test('a stored answer file that is not ours (garbage, another shape) is no answer', (t) => {
   const home = tempHome(t)
   mkdirSync(join(home, '.bgos-agent'), { recursive: true })
@@ -298,6 +323,25 @@ test('hoai with no terminal, no stored answer and no flag: IS_SANDBOX is not set
   assert.equal(existsSync(rootSandboxPath(m.home)), false)
 })
 
+test('hoai with IS_SANDBOX=1 already in the owner\'s shell and nothing stored: no question, the value reaches claude, one line naming hoai sandbox on', async (t) => {
+  const m = agentMachine(t)
+  const r = await m.launch([], { tty: true, answers: [false], env: { IS_SANDBOX: '1' } })
+  assert.equal(r.code, 0, r.printed.join('\n'))
+  assert.deepEqual(r.asked, [], 'the owner already decided by hand')
+  assert.equal(r.childEnv.IS_SANDBOX, '1')
+  assert.equal(r.printed.includes(ROOT_SANDBOX_NO_TTY_LINE), false)
+  assert.equal(r.printed.filter((l) => /hoai sandbox on/.test(l)).length, 1, r.printed.join('\n'))
+  assert.equal(existsSync(rootSandboxPath(m.home)), false)
+})
+
+test('an upgraded service whose owner set IS_SANDBOX=1 by hand, nothing stored: no false no-TTY line on its start, one line naming hoai sandbox on', async (t) => {
+  const m = agentMachine(t)
+  const r = await m.launch([], { tty: true, env: { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: '871', IS_SANDBOX: '1' } })
+  assert.equal(r.childEnv.IS_SANDBOX, '1')
+  assert.equal(r.printed.includes(ROOT_SANDBOX_NO_TTY_LINE), false, r.printed.join('\n'))
+  assert.equal(r.printed.filter((l) => /hoai sandbox on/.test(l)).length, 1, r.printed.join('\n'))
+})
+
 test('a supervised launch (the service, whose tmux pane IS a terminal) never asks', async (t) => {
   const m = agentMachine(t)
   const r = await m.launch([], { tty: true, answers: [true], env: { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: '871' } })
@@ -398,13 +442,13 @@ test('hoai doctor: one line when sandbox mode is on, none when it is off', () =>
 
 // -- hoai-agent install: the bash installer's helper ------------------------------------------
 
-async function service(args: string[], home: string, deps: { interactive?: boolean; answers?: Array<boolean | null> } = {}) {
+async function service(args: string[], home: string, deps: { interactive?: boolean; answers?: Array<boolean | null | string>; env?: Record<string, string> } = {}) {
   const out: string[] = []
   const err: string[] = []
   const asked: string[] = []
   const answers = [...(deps.answers ?? [])]
   const code = await serviceMain(args, {
-    env: { HOME: home },
+    env: { HOME: home, ...(deps.env ?? {}) },
     out: (l: string) => out.push(l),
     err: (l: string) => err.push(l),
     interactive: deps.interactive ?? false,
@@ -442,5 +486,19 @@ test('hoai-agent-service sandbox: the installer gets the same decision (ask once
     const r = await service(['sandbox', ...c, '--flag', '0'], h, { interactive: true, answers: [true] })
     assert.deepEqual(r.out, ['sandbox=0'], c.join(' '))
     assert.deepEqual(r.asked, [], c.join(' '))
+  }
+})
+
+test('hoai-agent-service sandbox with IS_SANDBOX=1 already in the installer\'s shell and nothing stored: no question, no no-TTY line, one line naming hoai sandbox on', async (t) => {
+  for (const interactive of [true, false]) {
+    const home = tempHome(t)
+    const r = await service(['sandbox', '--os', 'Linux', '--uid', '0', '--flag', '0'], home, { interactive, answers: [false], env: { IS_SANDBOX: '1' } })
+    assert.equal(r.code, 0)
+    assert.deepEqual(r.asked, [])
+    assert.deepEqual(r.out, ['sandbox=0'])
+    assert.equal(r.err.includes(ROOT_SANDBOX_NO_TTY_LINE), false, r.err.join(' | '))
+    assert.equal(r.err.length, 1, r.err.join(' | '))
+    assert.match(r.err[0]!, /hoai sandbox on/)
+    assert.equal(existsSync(rootSandboxPath(home)), false)
   }
 })
