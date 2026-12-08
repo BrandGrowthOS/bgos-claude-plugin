@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.2
+
+**The held usage limit stop's guard can no longer be sidestepped by an alias.** No code changes. The 0.92.1 guard matched `heldLimitStore.<call>(` as text, so a review mutant (`void [heldLimitStore].map((s) => s.move(null))` after the open) moved the stop and passed every test. `test/stuck-limit-held.test.ts` now parses `server.ts` with the TypeScript compiler and lists every use of the store: only its open and its three calls (`current()`, `move(next)`, `accountError()`) are allowed. An alias, an argument, an element read or a second call fails, and a case puts four such mutants after the open. (BGOS mission 559 goal 2, lane stuckfix5, REPORT-RVSTUCKLIMIT4 F7.)
+
 ## 0.92.1
 
 **The held usage limit stop lives in one store, and its guard loads it.** The 0.91.30 guard read `server.ts` as text, and two review mutants survived it: passing `held: heldLimit && null`, and setting `heldLimit = null` right after the boot read. The held stop's wiring (the file read at boot, the stop moved in memory and in its file, and the account error every heartbeat reports) is now `lib/held-limit-store.ts`, which loads without starting a daemon. `test/stuck-limit-held.test.ts` puts a held file in a temp home, opens the store and asserts what the heartbeat reports, past the reset too; `server.ts` keeps one store opened before the boot heartbeat and only three calls into it, pinned as text, with no copy of the stop of its own. The heartbeat's words are unchanged. (BGOS mission 559 goal 2, lane stuckfix4, REPORT-RVSTUCKLIMIT3 H5.)

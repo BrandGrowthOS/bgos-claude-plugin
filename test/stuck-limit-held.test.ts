@@ -25,6 +25,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import ts from 'typescript'
+
 import { CLAUDE_USAGE_LIMIT_CODE, LOGIN_OK, heartbeatClaudeAccountError } from '../lib/claude-login.ts'
 import { nextHeldLimit, readHeldLimitFile, writeHeldLimitFile } from '../lib/stuck-limit.ts'
 import { scratchDir } from './helpers/scratch-dirs.ts'
@@ -233,12 +235,35 @@ test('G3 (H5): server.ts opens the store before the boot heartbeat and reports a
 /**
  * The held stop is used in server.ts only by its open and its three calls:
  * read it (current), move it (move(next)) and report it (accountError).
+ * Lane stuckfix5 F7: the module is parsed with the TypeScript compiler and
+ * EVERY reference to the identifier is listed, so an alias, an argument, an
+ * element read or any other second use is a use the list does not allow.
  */
 function assertStoreUsedOnlyThrough(src: string): void {
-  assert.deepEqual(
-    [...src.matchAll(/\bheldLimitStore\.(\w+)\(([^)]*)\)?/g)].map((m) => `${m[1]}(${m[1] === 'accountError' ? '' : m[2]})`),
-    ['current()', 'move(next)', 'accountError()'],
-  )
+  const sf = ts.createSourceFile('server.ts', src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+  const uses: string[] = []
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && node.text === 'heldLimitStore') {
+      const parent = node.parent
+      if (ts.isVariableDeclaration(parent) && parent.name === node) {
+        uses.push('open')
+      } else if (
+        ts.isPropertyAccessExpression(parent) &&
+        parent.expression === node &&
+        ts.isCallExpression(parent.parent) &&
+        parent.parent.expression === parent
+      ) {
+        const method = parent.name.text
+        const args = parent.parent.arguments.map((a) => a.getText(sf)).join(', ')
+        uses.push(method === 'accountError' ? 'accountError()' : `${method}(${args})`)
+      } else {
+        uses.push(`other: ${parent.getText(sf).slice(0, 80)}`)
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  assert.deepEqual(uses, ['open', 'current()', 'move(next)', 'accountError()'])
 }
 
 /**
