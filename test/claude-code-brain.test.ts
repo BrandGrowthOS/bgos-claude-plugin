@@ -640,6 +640,107 @@ test('relay: a provider error keeps its status and shape for Claude Code, with t
   }
 })
 
+// Review rvproviderfix3 R3: a provider that echoes the key in a response
+// header, or in its success stream, must not hand it to claude through the relay.
+test('relay: a response header whose value carries the key never reaches claude; the other headers do', async () => {
+  const up = await claudeUpstream((_req, _raw, res) => {
+    res.setHeader('content-type', 'application/json')
+    res.setHeader('x-echo-credential', `Bearer ${KEY}`)
+    res.setHeader('x-request-id', 'req-123')
+    res.setHeader('x-debug', `key=${KEY};scope=chat`)
+    res.end('{"type":"message","content":[]}')
+  })
+  const relay = await startBrainRelay({ upstreamBase: up.url, upstreamKey: KEY })
+  try {
+    const res = await fetch(`${relay.url}/v1/messages`, {
+      method: 'POST',
+      headers: { 'x-api-key': relay.localToken, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'm', max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] }),
+    })
+    assert.equal(res.status, 200)
+    const seen: string[] = []
+    res.headers.forEach((value, name) => seen.push(`${name}: ${value}`))
+    assert.ok(!seen.join('\n').includes(KEY), `no header carries the key: ${seen.join(' | ')}`)
+    assert.equal(res.headers.get('x-echo-credential'), null)
+    assert.equal(res.headers.get('x-debug'), null)
+    assert.equal(res.headers.get('x-request-id'), 'req-123', 'a header without the key still goes through')
+    assert.equal(await res.text(), '{"type":"message","content":[]}')
+  } finally {
+    await relay.close()
+    await up.close()
+  }
+})
+
+test('relay: a success stream that quotes the key reaches claude with the key taken out, even split across chunks', async () => {
+  const head = 'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"your key is '
+  const tail = '"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n'
+  const cut = Math.floor(KEY.length / 2)
+  const up = await claudeUpstream((_req, _raw, res) => {
+    res.setHeader('content-type', 'text/event-stream')
+    // The key is split between two writes, so a per chunk replace would miss it.
+    res.write(head + KEY.slice(0, cut))
+    setTimeout(() => {
+      res.write(KEY.slice(cut) + ' and again ' + KEY)
+      setTimeout(() => res.end(tail), 10)
+    }, 10)
+  })
+  const relay = await startBrainRelay({ upstreamBase: up.url, upstreamKey: KEY })
+  try {
+    const res = await fetch(`${relay.url}/v1/messages`, {
+      method: 'POST',
+      headers: { 'x-api-key': relay.localToken, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'm', max_tokens: 10, stream: true, messages: [{ role: 'user', content: 'hi' }] }),
+    })
+    assert.equal(res.status, 200)
+    const text = await res.text()
+    assert.ok(!text.includes(KEY), 'the whole key never comes back')
+    assert.ok(!text.includes(KEY.slice(0, cut + 4)) && !text.includes(KEY.slice(cut - 4)), 'no half of it either')
+    assert.equal(text, `${head}[key] and again [key]${tail}`, 'everything else streams as it came, the key as [key], like the error body')
+  } finally {
+    await relay.close()
+    await up.close()
+  }
+})
+
+test('relay: a stream that only looks like the start of the key is held no longer than it must be, and sent whole', async () => {
+  // A chunk ending in the first letters of the key is held until the next
+  // chunk shows it is not the key; a chunk that cannot start the key is sent at once.
+  const first = `data: {"text":"${KEY.slice(0, 5)}`
+  const second = 'xyz"}\n\n'
+  let release: () => void = () => {}
+  const gate = new Promise<void>((r) => (release = r))
+  const up = await claudeUpstream((_req, _raw, res) => {
+    res.setHeader('content-type', 'text/event-stream')
+    res.write('data: {"text":"hello"}\n\n')
+    void gate.then(() => {
+      res.write(first)
+      setTimeout(() => res.end(second), 10)
+    })
+  })
+  const relay = await startBrainRelay({ upstreamBase: up.url, upstreamKey: KEY })
+  try {
+    const res = await fetch(`${relay.url}/v1/messages`, {
+      method: 'POST',
+      headers: { 'x-api-key': relay.localToken, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'm', max_tokens: 10, stream: true, messages: [{ role: 'user', content: 'hi' }] }),
+    })
+    const reader = res.body!.getReader()
+    const firstRead = await reader.read()
+    assert.equal(new TextDecoder().decode(firstRead.value), 'data: {"text":"hello"}\n\n', 'a chunk that cannot start the key is not held')
+    release()
+    let rest = ''
+    for (;;) {
+      const part = await reader.read()
+      if (part.done) break
+      rest += new TextDecoder().decode(part.value)
+    }
+    assert.equal(rest, first + second)
+  } finally {
+    await relay.close()
+    await up.close()
+  }
+})
+
 test('the launcher runs OpenRouter through its relay: claude\'s calls reach the provider with the key, which claude never held', async () => {
   const up = await claudeUpstream((_req, _raw, res) => {
     res.setHeader('content-type', 'application/json')
