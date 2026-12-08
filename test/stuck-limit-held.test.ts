@@ -22,8 +22,9 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFileSync, readdirSync } from 'node:fs'
+import { join, relative, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import ts from 'typescript'
 
@@ -446,14 +447,126 @@ const HELD_DOOR_MUTANTS: Array<{ name: string; imports: string; body: string; ex
 ]
 
 /** The held stop's whole door: its uses in server.ts and the module it lives in. */
-function assertHeldStopDoor(server: string, _extra: Record<string, string> = {}): void {
+function assertHeldStopDoor(server: string, extra: Record<string, string> = {}): void {
   assertStoreUsedOnlyThrough(server)
+  assert.deepEqual(heldStoreModuleProblems({ ...pluginSources(), ...extra, 'server.ts': server }), [])
+}
+
+const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url))
+const SOURCE_FILE = /\.(c|m)?[jt]sx?$/
+let sourcesRead: Record<string, string> | null = null
+
+/** Every source file of the plugin outside test/ (and node_modules), by its path from the root. */
+function pluginSources(): Record<string, string> {
+  if (sourcesRead) return sourcesRead
+  const out: Record<string, string> = {}
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name)
+      const rel = relative(PLUGIN_ROOT, full).split(sep).join('/')
+      if (entry.isDirectory()) {
+        if (entry.name === 'node_modules' || entry.name === '.git' || rel === 'test') continue
+        walk(full)
+      } else if (entry.isFile() && SOURCE_FILE.test(entry.name)) {
+        out[rel] = readFileSync(full, 'utf8')
+      }
+    }
+  }
+  walk(PLUGIN_ROOT)
+  sourcesRead = out
+  return out
+}
+
+/**
+ * Lane stuckfix8, REPORT-RVSTUCKLIMIT8 F5: the store's MODULE has one door.
+ * (a) server.ts reaches lib/held-limit-store only by ONE plain named import
+ *     of exactly { heldLimitFilePath, openHeldLimitStore }: no alias, no
+ *     namespace or default import, no dynamic import, no require;
+ * (b) no other source file outside test/ imports, re-exports or names it;
+ * (c) only the store and lib/stuck-limit.ts (which defines them) name the
+ *     file helpers readHeldLimitFile and writeHeldLimitFile, in any form, and
+ *     no string anywhere else names the store, its file or its exports (an
+ *     element access, a hand built path to held-limit.json).
+ * Local names are never trusted: the module specifier and the exported names
+ * are what is judged. Returns each problem; empty is the one door.
+ */
+function heldStoreModuleProblems(files: Record<string, string>): string[] {
+  const STORE = 'lib/held-limit-store.ts'
+  const HELPERS_HOME = 'lib/stuck-limit.ts'
+  const NAMES_IT = /held-limit|HeldLimitFile|openHeldLimitStore|heldLimitFilePath/
+  const isStoreSpecifier = (s: string) => /^\.\/lib\/held-limit-store(\.[jt]s)?$/.test(s)
+  const out: string[] = []
+  for (const [name, text] of Object.entries(files)) {
+    if (name === STORE) continue
+    const sf = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+    let plainImports = 0
+    const visit = (node: ts.Node): void => {
+      if (
+        ts.isStringLiteral(node) ||
+        ts.isNoSubstitutionTemplateLiteral(node) ||
+        ts.isTemplateHead(node) ||
+        ts.isTemplateMiddle(node) ||
+        ts.isTemplateTail(node)
+      ) {
+        const p = node.parent
+        const clause = ts.isImportDeclaration(p) ? p.importClause : undefined
+        const bindings = clause?.namedBindings
+        const plain =
+          name === 'server.ts' &&
+          ts.isStringLiteral(node) &&
+          ts.isImportDeclaration(p) &&
+          p.moduleSpecifier === node &&
+          isStoreSpecifier(node.text) &&
+          !!clause &&
+          !clause.isTypeOnly &&
+          !clause.name &&
+          !!bindings &&
+          ts.isNamedImports(bindings) &&
+          bindings.elements.every((e) => !e.propertyName && !e.isTypeOnly) &&
+          bindings.elements.map((e) => e.name.text).sort().join() === 'heldLimitFilePath,openHeldLimitStore'
+        if (plain) plainImports++
+        else if (NAMES_IT.test(node.text)) out.push(`${name}: "${node.text}" in ${ts.SyntaxKind[p.kind]}`)
+      }
+      if (
+        ts.isIdentifier(node) &&
+        (node.text === 'readHeldLimitFile' || node.text === 'writeHeldLimitFile') &&
+        name !== HELPERS_HOME
+      ) {
+        out.push(`${name}: names ${node.text}`)
+      }
+      if (name === 'server.ts') {
+        // A specifier the guard cannot read is refused: an import() of
+        // anything but a plain string, and createRequire.
+        if (
+          ts.isCallExpression(node) &&
+          node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+          !(node.arguments.length >= 1 && ts.isStringLiteral(node.arguments[0]))
+        ) {
+          out.push(`server.ts: an import() of a computed specifier: ${node.getText(sf).slice(0, 80)}`)
+        }
+        if (ts.isIdentifier(node) && node.text === 'createRequire') {
+          out.push(`server.ts: names createRequire`)
+        }
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(sf)
+    if (name === 'server.ts' && plainImports !== 1) {
+      out.push(`server.ts: ${plainImports} plain imports of the store, not 1`)
+    }
+  }
+  return out
 }
 
 test('F5 (stuckfix8): the held stop store is reached only by its one door, judged by the module', () => {
   const src = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
   const openLine = 'const heldLimitStore = openHeldLimitStore(heldLimitFilePath(homedir(), ASSISTANT_ID))\n'
   assert.ok(src.includes(openLine))
+  // The walk reads the plugin's sources (else (b) and (c) would pass on nothing).
+  const read = Object.keys(pluginSources())
+  for (const f of ['server.ts', 'lib/held-limit-store.ts', 'lib/stuck-limit.ts']) assert.ok(read.includes(f), f)
+  assert.ok(read.filter((f) => f.startsWith('lib/')).length > 100)
+  assert.ok(!read.some((f) => f.startsWith('test/') || f.includes('node_modules/')))
   assert.doesNotThrow(() => assertHeldStopDoor(src))
   assert.equal(HELD_DOOR_MUTANTS.length, 15)
   const missed: string[] = []
