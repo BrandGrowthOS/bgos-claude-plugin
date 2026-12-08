@@ -386,7 +386,7 @@ async function descriptorPath(fd: number): Promise<string | null> {
     // Darwin F_GETPATH (50) needs a MAXPATHLEN (1024 byte) buffer. No attachment bytes or path arguments are used.
     const script = String.raw`my $path = "\0" x 1024; fcntl(STDIN, 50, $path) or exit 1; print unpack("Z*", $path);`
     const child = spawn('/usr/bin/perl', ['-T', '-e', script], {
-      stdio: [fd, 'pipe', 'ignore'], env: { LC_ALL: 'C' }, timeout: 5000,
+      stdio: [fd, 'pipe', 'ignore'], env: { LC_ALL: 'C' }, timeout: 5000, killSignal: 'SIGKILL',
     })
     const [output, [code]] = await Promise.all([readStream(child.stdout!), once(child, 'close')])
     if (code !== 0) throw new Error('Cannot resolve the open attachment')
