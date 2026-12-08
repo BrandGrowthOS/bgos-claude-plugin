@@ -2896,6 +2896,20 @@ export async function superviseClaude(args, opts = {}) {
   }
   const stateDir = joinDir(agentDir(home), id)
   const supervisorPath = joinDir(stateDir, SUPERVISOR_FILE_NAME)
+  // On the way out the claim goes only while it is still this launcher's own
+  // (review rvproviderfix3 F2): read, compare, remove. An overlapping restart
+  // may already have written a newer launcher's record there; deleting it left
+  // that live launcher unclaimed. A record that cannot be read is not proven
+  // ours and is left; the next arming reclaims a malformed one as stale.
+  const releaseOwnClaim = () => {
+    let holder = null
+    try {
+      holder = JSON.parse(String(readFile(supervisorPath) ?? 'null'))?.pid ?? null
+    } catch {
+      holder = null
+    }
+    if (Number(holder) === process.pid) removeFile(supervisorPath)
+  }
   const markerPath = joinDir(stateDir, RESTART_MARKER_FILE_NAME)
   // How this agent's most recent launch went, for `hoai-agent status`, the
   // WEDGED line and the watcher. Only an unattended launch writes it: a person
@@ -3448,7 +3462,7 @@ export async function superviseClaude(args, opts = {}) {
   if (!brainStart.ok) {
     noteStatus('brain-unreadable')
     watchdog?.stop()
-    removeFile(supervisorPath)
+    releaseOwnClaim()
     return EXIT_BRAIN_UNREADABLE
   }
   // A new brain is a new conversation: no session is carried between models.
@@ -3978,7 +3992,7 @@ export async function superviseClaude(args, opts = {}) {
     }
   } finally {
     watchdog?.stop()
-    removeFile(supervisorPath)
+    releaseOwnClaim()
     // The translator lives only as long as its agent's launcher.
     void translator?.close()
   }
