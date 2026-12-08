@@ -12,6 +12,7 @@
  * Run: npx tsx --test test/claude-code-brain.test.ts
  */
 
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -28,7 +29,19 @@ import {
   fetchClaudeCodeBrain,
   parseClaudeCodeBrain,
 } from '../lib/claude-code-brain.mjs'
-import { startBrainTranslator } from '../lib/brain-translator.mjs'
+import * as bridge from '../lib/brain-translator.mjs'
+
+const { startBrainTranslator } = bridge
+// The relay for a provider that speaks Claude's format (OpenRouter, a Claude
+// format Other address): read through the module so a build without it fails
+// each relay test by name instead of failing the whole file at import.
+const startBrainRelay = (opts: { upstreamBase: string; upstreamKey: string }) => {
+  const start = (bridge as Record<string, unknown>).startBrainRelay as
+    | ((o: typeof opts) => Promise<{ url: string; localToken: string; close: () => Promise<void> }>)
+    | undefined
+  assert.equal(typeof start, 'function', 'lib/brain-translator.mjs exports startBrainRelay')
+  return start!(opts)
+}
 
 const KEY = 'sk-or-v1-made-up-test-key-0000000000000000'
 const VENICE_KEY = 'venice-made-up-test-key-1111'
@@ -157,16 +170,21 @@ test('brainFingerprint: never carries the key, and changes with the provider, th
   assert.equal(fp, brainFingerprint(parseClaudeCodeBrain({ ...OPENROUTER_BRAIN, key: 'sk-or-v1-another' })!))
 })
 
-test('applyBrainEnv: a provider sets its own address, key and model and clears every other login; an account puts the launch back', () => {
+test('applyBrainEnv: a provider sets the local relay\'s address and token and its model, and clears every other login; an account puts the launch back', () => {
   const launchEnv: Record<string, string> = {
     ANTHROPIC_API_KEY: 'sk-ant-from-the-shell',
     CLAUDE_CODE_OAUTH_TOKEN: 'oauth-from-the-shell',
     CLAUDE_CONFIG_DIR: '/home/kc/.claude-work',
   }
   const env: Record<string, string | undefined> = { PATH: '/usr/bin', ...launchEnv }
-  const left = applyBrainEnv(env, parseClaudeCodeBrain(OPENROUTER_BRAIN)!, { launchEnv })
-  assert.equal(env.ANTHROPIC_BASE_URL, 'https://openrouter.ai/api')
-  assert.equal(env.ANTHROPIC_AUTH_TOKEN, KEY)
+  const local = { baseUrl: 'http://127.0.0.1:41000', authToken: 'hoai-local-0123' }
+  const left = applyBrainEnv(env, parseClaudeCodeBrain(OPENROUTER_BRAIN)!, { launchEnv, local })
+  assert.equal(env.ANTHROPIC_BASE_URL, 'http://127.0.0.1:41000')
+  assert.equal(env.ANTHROPIC_AUTH_TOKEN, 'hoai-local-0123')
+  for (const [name, value] of Object.entries(env)) {
+    assert.ok(!String(value).includes(KEY), `${name} does not carry the provider key`)
+    assert.ok(!String(value).includes('openrouter.ai'), `${name} does not name the provider's address`)
+  }
   assert.equal(env.ANTHROPIC_MODEL, 'qwen/qwen3-coder')
   assert.equal(env.ANTHROPIC_DEFAULT_HAIKU_MODEL, 'qwen/qwen3-coder', 'the small model is the same model: no Claude model name reaches the provider')
   assert.equal(env.ANTHROPIC_API_KEY, undefined)
@@ -177,12 +195,19 @@ test('applyBrainEnv: a provider sets its own address, key and model and clears e
   for (const key of BRAIN_ENV_KEYS) assert.equal(env[key], launchEnv[key], `${key} is back to what the launch carried`)
   // A saved login the Helper applied after the provider's start is not undone by the account brain.
   const env2: Record<string, string | undefined> = { PATH: '/usr/bin' }
-  const left2 = applyBrainEnv(env2, parseClaudeCodeBrain(OPENROUTER_BRAIN)!, {})
+  const left2 = applyBrainEnv(env2, parseClaudeCodeBrain(OPENROUTER_BRAIN)!, { local })
   delete env2.ANTHROPIC_BASE_URL
   env2.CLAUDE_CODE_OAUTH_TOKEN = 'oauth-of-the-saved-login'
   applyBrainEnv(env2, { source: 'account' }, { previous: left2 })
   assert.equal(env2.CLAUDE_CODE_OAUTH_TOKEN, 'oauth-of-the-saved-login')
   assert.equal(env2.ANTHROPIC_AUTH_TOKEN, undefined)
+})
+
+test('applyBrainEnv: a provider brain with no local relay is refused, so the key can never be handed to claude', () => {
+  const env: Record<string, string | undefined> = { PATH: '/usr/bin' }
+  assert.throws(() => applyBrainEnv(env, parseClaudeCodeBrain(OPENROUTER_BRAIN)!, {}), /local relay/)
+  assert.equal(env.ANTHROPIC_AUTH_TOKEN, undefined)
+  assert.equal(env.ANTHROPIC_BASE_URL, undefined)
 })
 
 test('fetchClaudeCodeBrain: its own pairing in one header, no redirect, and an older server (404) is the account', async () => {
@@ -209,10 +234,24 @@ test('ISOLATION: two agents on one computer. The provider agent alone gets the a
   const account = launchAgent('872', files, fetchImpl, { ...shell })
   await Promise.all([provider.done, account.done])
 
+  // S1 (review rvprovider1): even the provider agent's own claude never holds
+  // the key. OpenRouter (Claude's format) runs through the launcher's own
+  // relay, like Venice: claude gets a loopback address and a local token; the
+  // key stays in the launcher's memory. No hash of it either (ps eww reads
+  // a process's whole environment).
   const pEnv = claudeOf(provider.spawns).opts.env!
-  assert.equal(pEnv.ANTHROPIC_BASE_URL, 'https://openrouter.ai/api')
-  assert.equal(pEnv.ANTHROPIC_AUTH_TOKEN, KEY)
+  assert.match(String(pEnv.ANTHROPIC_BASE_URL), /^http:\/\/127\.0\.0\.1:\d+$/)
+  assert.match(String(pEnv.ANTHROPIC_AUTH_TOKEN), /^hoai-local-[0-9a-f]{48}$/)
   assert.equal(pEnv.ANTHROPIC_MODEL, 'qwen/qwen3-coder')
+  const keyHash = createHash('sha256').update(KEY).digest('hex')
+  for (const [name, value] of Object.entries(pEnv)) {
+    const v = String(value)
+    assert.ok(!v.includes(KEY), `the provider agent's ${name} does not carry its key`)
+    assert.ok(!v.includes(KEY.slice(-12)), `the provider agent's ${name} carries no part of its key`)
+    assert.ok(!v.includes(keyHash.slice(0, 12)), `the provider agent's ${name} carries no hash of its key`)
+    assert.ok(!v.includes(Buffer.from(KEY).toString('base64').slice(0, 16)), `the provider agent's ${name} carries no encoding of its key`)
+    assert.ok(!v.includes('openrouter.ai'), `the provider agent's ${name} does not name the provider's address`)
+  }
 
   const aEnv = claudeOf(account.spawns).opts.env!
   for (const key of BRAIN_ENV_KEYS) assert.equal(aEnv[key], undefined, `the account agent has no ${key}`)
@@ -447,6 +486,200 @@ test('translator: a provider error comes back in Claude\'s error shape with its 
     assert.ok(!body.includes(VENICE_KEY))
   } finally {
     await tr.close()
+    await up.close()
+  }
+})
+
+// ---------------------------------------------------------------- the relay (Claude's format)
+
+/** A made up provider that speaks Claude's format, as OpenRouter's /api/v1/messages does. */
+async function claudeUpstream(handler: (req: IncomingMessage, raw: string, res: ServerResponse) => void) {
+  const seen: { url: string; method: string; headers: IncomingMessage['headers']; raw: string }[] = []
+  const server = createServer((req, res) => {
+    let raw = ''
+    req.on('data', (c) => (raw += c))
+    req.on('end', () => {
+      seen.push({ url: req.url ?? '', method: req.method ?? '', headers: req.headers, raw })
+      handler(req, raw, res)
+    })
+  })
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  // A test that fails before its finally must not hold the run open.
+  server.unref()
+  const port = (server.address() as AddressInfo).port
+  return { url: `http://127.0.0.1:${port}/openrouter/api`, seen, close: () => new Promise<void>((r) => server.close(() => r())) }
+}
+
+test('relay: a Claude format call goes through as it came, to the provider\'s own path, with the real key added by the launcher only', async () => {
+  const up = await claudeUpstream((_req, raw, res) => {
+    res.setHeader('content-type', 'application/json')
+    res.end(JSON.stringify({ id: 'msg_1', type: 'message', role: 'assistant', content: [{ type: 'text', text: 'Hi' }], echo: JSON.parse(raw).model }))
+  })
+  const relay = await startBrainRelay({ upstreamBase: up.url, upstreamKey: KEY })
+  try {
+    assert.match(relay.url, /^http:\/\/127\.0\.0\.1:\d+$/)
+    assert.match(relay.localToken, /^hoai-local-[0-9a-f]{48}$/)
+    const body = { model: 'qwen/qwen3-coder', max_tokens: 64, messages: [{ role: 'user', content: 'hi' }] }
+    const res = await fetch(`${relay.url}/v1/messages?beta=true`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${relay.localToken}`,
+        'content-type': 'application/json',
+        'anthropic-version': '2023-06-01',
+        'anthropic-beta': 'fine-grained-tool-streaming-2025-05-14',
+      },
+      body: JSON.stringify(body),
+    })
+    assert.equal(res.status, 200)
+    const out = await res.json()
+    assert.equal(out.echo, 'qwen/qwen3-coder', 'the body reached the provider untouched')
+    const sent = up.seen[0]!
+    assert.equal(sent.method, 'POST')
+    assert.equal(sent.url, '/openrouter/api/v1/messages?beta=true', 'the path and query ride on the provider\'s own base')
+    assert.equal(sent.headers.authorization, `Bearer ${KEY}`, 'the key goes to the provider, and only there')
+    assert.equal(sent.headers['x-api-key'], undefined, 'the local token never reaches the provider')
+    assert.equal(sent.headers['anthropic-version'], '2023-06-01')
+    assert.equal(sent.headers['anthropic-beta'], 'fine-grained-tool-streaming-2025-05-14')
+    assert.deepEqual(JSON.parse(sent.raw), body)
+    assert.ok(!JSON.stringify(sent.headers).includes(relay.localToken))
+  } finally {
+    await relay.close()
+    await up.close()
+  }
+})
+
+test('relay: a streamed answer streams back byte for byte, as Claude Code reads it', async () => {
+  const stream =
+    'event: message_start\ndata: {"type":"message_start"}\n\n' +
+    'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Hel"}}\n\n' +
+    'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+  const up = await claudeUpstream((_req, _raw, res) => {
+    res.setHeader('content-type', 'text/event-stream')
+    res.write(stream.slice(0, 40))
+    setTimeout(() => res.end(stream.slice(40)), 20)
+  })
+  const relay = await startBrainRelay({ upstreamBase: up.url, upstreamKey: KEY })
+  try {
+    const res = await fetch(`${relay.url}/v1/messages`, {
+      method: 'POST',
+      headers: { 'x-api-key': relay.localToken, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'm', max_tokens: 10, stream: true, messages: [{ role: 'user', content: 'hi' }] }),
+    })
+    assert.equal(res.status, 200)
+    assert.match(res.headers.get('content-type') ?? '', /text\/event-stream/)
+    assert.equal(await res.text(), stream)
+    assert.equal(up.seen[0]!.headers.authorization, `Bearer ${KEY}`)
+  } finally {
+    await relay.close()
+    await up.close()
+  }
+})
+
+test('relay: only this agent\'s claude may use it (its own local token), and nothing reaches the provider otherwise', async () => {
+  const up = await claudeUpstream((_req, _raw, res) => res.end('{}'))
+  const relay = await startBrainRelay({ upstreamBase: up.url, upstreamKey: KEY })
+  try {
+    for (const headers of [{ authorization: 'Bearer somebody-else' }, { 'x-api-key': KEY }, {}]) {
+      const res = await fetch(`${relay.url}/v1/messages`, {
+        method: 'POST',
+        headers: { ...headers, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'm', max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] }),
+      })
+      assert.equal(res.status, 401)
+    }
+    assert.equal(up.seen.length, 0, 'nothing reached the provider')
+    assert.notEqual(relay.localToken, KEY)
+  } finally {
+    await relay.close()
+    await up.close()
+  }
+})
+
+test('relay: a provider error keeps its status and shape for Claude Code, with the key taken out of its words', async () => {
+  const up = await claudeUpstream((_req, _raw, res) => {
+    res.statusCode = 401
+    res.setHeader('content-type', 'application/json')
+    res.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: `No auth credentials found for ${KEY}` } }))
+  })
+  const relay = await startBrainRelay({ upstreamBase: up.url, upstreamKey: KEY })
+  try {
+    const res = await fetch(`${relay.url}/v1/messages`, {
+      method: 'POST',
+      headers: { 'x-api-key': relay.localToken, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'm', max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] }),
+    })
+    assert.equal(res.status, 401)
+    const text = await res.text()
+    assert.match(text, /"authentication_error"/)
+    assert.ok(!text.includes(KEY), 'the key never comes back to claude')
+  } finally {
+    await relay.close()
+    await up.close()
+  }
+})
+
+test('the launcher runs OpenRouter through its relay: claude\'s calls reach the provider with the key, which claude never held', async () => {
+  const up = await claudeUpstream((_req, _raw, res) => {
+    res.setHeader('content-type', 'application/json')
+    res.end('{"type":"message","content":[]}')
+  })
+  const files = new Map<string, string>()
+  const brain = { ...OPENROUTER_BRAIN, baseUrl: up.url }
+  let relayed: Promise<number> | null = null
+  const spawns: Spawned[] = []
+  const cwd = '/agents/881'
+  files.set(`${cwd}/${FOLDER_PIN_FILE}`, '881')
+  files.set(
+    `${HOME}/.bgos-agent/credentials-881.json`,
+    JSON.stringify({ assistantId: '881', pairingToken: 'pair-881', backendUrl: 'https://api.test.invalid' }),
+  )
+  const code = await superviseClaude(['--dangerously-skip-permissions'], {
+    platform: 'linux',
+    env: { PATH: '/usr/bin' },
+    home: HOME,
+    cwd,
+    scriptDir: '/home/kc/bgos-claude-plugin/bin',
+    readFile: (p: string) => files.get(p) ?? null,
+    listDir: () => [],
+    spawnImpl: ((file: string, args: readonly string[], opts: Spawned['opts']) => {
+      spawns.push({ file, args: [...args], opts })
+      const child = new EventEmitter() as EventEmitter & { kill: () => void }
+      child.kill = () => child.emit('exit', null, 'SIGTERM')
+      // claude calls the address it was given, with the token it was given, while it runs.
+      relayed = fetch(`${opts.env!.ANTHROPIC_BASE_URL}/v1/messages`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${opts.env!.ANTHROPIC_AUTH_TOKEN}`, 'content-type': 'application/json' },
+        body: '{"model":"qwen/qwen3-coder","max_tokens":1,"messages":[]}',
+      }).then((r) => r.status)
+      void relayed.finally(() => setImmediate(() => child.emit('exit', 0, null)))
+      return child
+    }) as never,
+    spawnGateHelper: () => ({ pid: 1 }),
+    writeErr: () => {},
+    exists: (p: string) => files.has(p),
+    writeFile: (p: string, c: string) => {
+      files.set(p, c)
+      return true
+    },
+    removeFile: (p: string) => files.delete(p),
+    print: () => {},
+    hasExpect: false,
+    stdinIsTTY: false,
+    listProcesses: () => [],
+    pidProcess: () => null,
+    fetchImpl: fakeBackend({ '881': brain }),
+    brainRetryMs: 1,
+  } as never)
+  try {
+    assert.equal(code, 0)
+    assert.equal(await relayed, 200)
+    assert.equal(up.seen.length, 1)
+    assert.equal(up.seen[0]!.headers.authorization, `Bearer ${KEY}`)
+    assert.equal(up.seen[0]!.url, '/openrouter/api/v1/messages')
+    const env = claudeOf(spawns).opts.env!
+    assert.notEqual(env.ANTHROPIC_AUTH_TOKEN, KEY)
+    for (const value of Object.values(env)) assert.ok(!String(value).includes(KEY))
+  } finally {
     await up.close()
   }
 })
