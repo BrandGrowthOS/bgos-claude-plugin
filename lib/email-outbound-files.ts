@@ -1099,7 +1099,7 @@ async function stillLeadsTo(fs: OutboundFs, path: string, ctx: OutboundFileCtx, 
   } catch {
     return false
   }
-  return seen.isFile() && sameFileAs(seen, opened)
+  return seen.isFile() && !moreThanOneName(seen) && sameFileAs(seen, opened)
 }
 
 /**
