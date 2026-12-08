@@ -29,6 +29,7 @@ import {
   fetchClaudeCodeBrain,
   parseClaudeCodeBrain,
 } from '../lib/claude-code-brain.mjs'
+import * as brainModule from '../lib/claude-code-brain.mjs'
 import * as bridge from '../lib/brain-translator.mjs'
 
 const { startBrainTranslator } = bridge
@@ -158,6 +159,26 @@ test('parseClaudeCodeBrain: an account brain, a provider brain, and every shape 
   assert.equal(parseClaudeCodeBrain({ ...OPENROUTER_BRAIN, format: 'gemini' }), null)
   assert.equal(parseClaudeCodeBrain({ source: 'nope' }), null)
   assert.equal(parseClaudeCodeBrain(null), null)
+})
+
+// S2 (review rvprovider1): the launcher records the version it applied, so
+// the daemon can tell on its next connect that a newer brain was saved while
+// this computer was away.
+test('the applied record keeps the version the server answered, and only that; the account answer keeps its version too', () => {
+  const mod = brainModule as Record<string, unknown>
+  const body = (mod.brainRecordBody as (b: unknown, at: string) => string)
+  const read = (mod.readBrainRecord as (t: string | null) => Record<string, unknown>)
+  assert.deepEqual(parseClaudeCodeBrain({ source: 'account', version: 4 }), { source: 'account', version: 4 })
+  const account = read(body(parseClaudeCodeBrain({ source: 'account', version: 4 }), '2026-12-08T10:00:00Z'))
+  assert.equal(account.version, 4)
+  const provider = read(body(parseClaudeCodeBrain(OPENROUTER_BRAIN), '2026-12-08T10:00:00Z'))
+  assert.equal(provider.version, 3)
+  assert.equal(provider.source, 'provider')
+  // No version answered (an older server, or no pairing to ask with): none recorded, so nothing is compared.
+  assert.equal(read(body({ source: 'account' }, '2026-12-08T10:00:00Z')).version, null)
+  assert.equal(read(null).version, null)
+  assert.equal(read('{"fingerprint":"account","source":"account"}').version, null, 'an older record has no version')
+  assert.ok(!body(parseClaudeCodeBrain(OPENROUTER_BRAIN), 'x').includes(KEY))
 })
 
 test('brainFingerprint: never carries the key, and changes with the provider, the address or the model', () => {

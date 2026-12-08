@@ -7,8 +7,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { brainRestartStep, liveLauncherMarker } from '../lib/claude-code-brain-restart.js'
+import * as restart from '../lib/claude-code-brain-restart.js'
 import type { RestartAuthority } from '../lib/update-readiness.js'
+
+const { brainRestartStep, liveLauncherMarker } = restart
+// Read through the module so a build without it fails each catch up test by name.
+const brainCatchUpFrame = (...args: unknown[]) => {
+  const fn = (restart as Record<string, unknown>).brainCatchUpFrame as ((...a: unknown[]) => unknown) | undefined
+  assert.equal(typeof fn, 'function', 'lib/claude-code-brain-restart.ts exports brainCatchUpFrame')
+  return fn!(...args)
+}
 
 const LAUNCHER = { kind: 'launcher', markerPath: '/home/kc/.bgos-agent/871/restart-requested.json' } as const
 
@@ -74,6 +82,65 @@ test('the live launcher\'s marker: a supervisor.json that declares relaunch, its
   assert.equal(liveLauncherMarker(null, () => true, marker), null)
   assert.equal(liveLauncherMarker('not json', () => true, marker), null)
   assert.equal(liveLauncherMarker(live, () => true, null), null)
+})
+
+// ---------------------------------------------------------------- S2: catching up on a brain saved while away
+
+// Review rvprovider1 S2: the frame is sent once, at save. A computer that was
+// away (asleep, offline, the daemon restarting) never heard it, and the agent
+// kept its old brain. On each start and reconnect the daemon reads the saved
+// version (GET integrations/claude-code-brain/version) and compares it with
+// the version this agent's launcher last applied (brain-applied.json).
+const APPLIED = (version?: number) =>
+  JSON.stringify({ fingerprint: 'account', source: 'account', ...(version === undefined ? {} : { version }), at: '2026-12-08T10:00:00Z' })
+
+test('catch up: a saved version newer than the one applied becomes this agent\'s own restart frame', () => {
+  assert.deepEqual(brainCatchUpFrame({ assistantId: 871, version: 5 }, APPLIED(4), null, 871), {
+    kind: 'restart',
+    frame: { assistantId: 871, version: 5 },
+  })
+  assert.deepEqual(brainCatchUpFrame({ assistantId: 871, version: 5 }, APPLIED(0), null, '871'), {
+    kind: 'restart',
+    frame: { assistantId: 871, version: 5 },
+  })
+})
+
+test('catch up: the brain applied is current, so nothing restarts', () => {
+  assert.deepEqual(brainCatchUpFrame({ assistantId: 871, version: 5 }, APPLIED(5), null, 871), { kind: 'none', why: 'current' })
+  assert.deepEqual(brainCatchUpFrame({ assistantId: 871, version: 4 }, APPLIED(5), null, 871), { kind: 'none', why: 'current' })
+})
+
+test('catch up: no launcher applied a known version here (none yet, or an older launcher): nothing is compared', () => {
+  assert.deepEqual(brainCatchUpFrame({ assistantId: 871, version: 5 }, null, null, 871), { kind: 'none', why: 'never-applied' })
+  assert.deepEqual(brainCatchUpFrame({ assistantId: 871, version: 5 }, APPLIED(), null, 871), { kind: 'none', why: 'never-applied' })
+  assert.deepEqual(brainCatchUpFrame({ assistantId: 871, version: 5 }, 'not json', null, 871), { kind: 'none', why: 'never-applied' })
+})
+
+test('catch up: one try per version, so a launcher that cannot read its brain is not restarted over and over', () => {
+  const tried = JSON.stringify({ assistantId: 871, version: 5, at: '2026-12-08T10:01:00Z' })
+  assert.deepEqual(brainCatchUpFrame({ assistantId: 871, version: 5 }, APPLIED(4), tried, 871), { kind: 'none', why: 'already-tried' })
+  // A still newer save is tried again.
+  assert.deepEqual(brainCatchUpFrame({ assistantId: 871, version: 6 }, APPLIED(4), tried, 871), {
+    kind: 'restart',
+    frame: { assistantId: 871, version: 6 },
+  })
+  // Another agent's note does not count for this one.
+  assert.deepEqual(brainCatchUpFrame({ assistantId: 871, version: 5 }, APPLIED(4), JSON.stringify({ assistantId: 872, version: 9 }), 871), {
+    kind: 'restart',
+    frame: { assistantId: 871, version: 5 },
+  })
+})
+
+test('catch up: an answer for another agent, or not an answer at all, restarts nothing', () => {
+  assert.deepEqual(brainCatchUpFrame({ assistantId: 872, version: 9 }, APPLIED(1), null, 871), { kind: 'none', why: 'malformed' })
+  assert.deepEqual(brainCatchUpFrame({ assistantId: 871, version: 'x' }, APPLIED(1), null, 871), { kind: 'none', why: 'malformed' })
+  assert.deepEqual(brainCatchUpFrame({ assistantId: 871, version: -1 }, APPLIED(1), null, 871), { kind: 'none', why: 'malformed' })
+  assert.deepEqual(brainCatchUpFrame(null, APPLIED(1), null, 871), { kind: 'none', why: 'malformed' })
+})
+
+test('catch up: the frame it makes is one brainRestartStep acts on, through the same authority as a live frame', () => {
+  const out = brainCatchUpFrame({ assistantId: 871, version: 5 }, APPLIED(4), null, 871) as { kind: string; frame: unknown }
+  assert.deepEqual(brainRestartStep(out.frame, 871, 0, LAUNCHER), { kind: 'marker', markerPath: LAUNCHER.markerPath })
 })
 
 test('ownership is asked only for a service (it costs a process walk)', () => {
