@@ -1379,7 +1379,8 @@ function memFs(bytes: Buffer) {
   return {
     realpath: async (path: string) => path,
     lstat: async () => stat,
-    open: async () => ({
+    open: async (path: string) => ({
+      realPath: async () => path,
       stat: async () => stat,
       read: async (buffer: Uint8Array, offset: number, length: number, position: number) => {
         const n = Math.max(0, Math.min(length, bytes.length - position))
@@ -1892,8 +1893,8 @@ test('review round 7: a file that goes comes back from the Worker whole, byte fo
     const fs = memFs(bytes)
     const seen: { into: Uint8Array | null } = { into: null }
     const open = fs.open
-    fs.open = async () => {
-      const handle = await open()
+    fs.open = async (path) => {
+      const handle = await open(path)
       const read = handle.read
       handle.read = async (buffer: Uint8Array, offset: number, length: number, position: number) => {
         seen.into = buffer
@@ -2034,6 +2035,7 @@ test('review round 8: a [Content_Types].xml of 26000 unclosed <Override tags is 
     realpath: async (path: string) => path,
     lstat: async (path: string) => ({ isFile: () => true, size: files[path]!.length, dev: 1, ino: 7 }),
     open: async (path: string) => ({
+      realPath: async () => path,
       stat: async () => ({ isFile: () => true, size: files[path]!.length, dev: 1, ino: 7 }),
       read: async (buffer: Uint8Array, offset: number, length: number, position: number) => {
         const bytes = files[path]!
@@ -2252,7 +2254,7 @@ test('review round 8: the content Worker never keeps the daemon alive (it is unr
   const got = await r8Child(dir, 'one-file.mjs', `const lib = await import(${JSON.stringify(lib)})
 const bytes = Buffer.from('date,item,qty\\n2026-10-01,widget,4\\n')
 const stat = { isFile: () => true, size: bytes.length, dev: 1, ino: 7 }
-const fs = { realpath: async (p) => p, lstat: async () => stat, open: async () => ({ stat: async () => stat, read: async (b, o, l, p) => { const n = Math.max(0, Math.min(l, bytes.length - p)); b.set(bytes.subarray(p, p + n), o); return { bytesRead: n } }, close: async () => {} }) }
+const fs = { realpath: async (p) => p, lstat: async () => stat, open: async (path) => ({ realPath: async () => path, stat: async () => stat, read: async (b, o, l, p) => { const n = Math.max(0, Math.min(l, bytes.length - p)); b.set(bytes.subarray(p, p + n), o); return { bytesRead: n } }, close: async () => {} }) }
 const why = await lib.outboundFileRefusal('/home/u/docs/sales.csv', { home: '/home/u', fs })
 console.log('checked', why)
 `, 30_000)
@@ -3884,8 +3886,8 @@ test('the open handle must pass the attachment path rules before any read', { sk
   let closes = 0
   const fs = {
     ...mem,
-    open: async () => {
-      const handle = await mem.open()
+    open: async (path: string) => {
+      const handle = await mem.open(path)
       return {
         ...handle,
         realPath: async () => {
@@ -3991,7 +3993,8 @@ test('the swap check compares device and file numbers as bigint, on every look',
     return {
       realpath: async (given: string) => given,
       lstat: async (_: string, options?: { bigint?: boolean }) => stat(looks[n++]!, options),
-      open: async () => ({
+      open: async (path: string) => ({
+        realPath: async () => path,
         stat: async (options?: { bigint?: boolean }) => stat(opened, options),
         read: async (buffer: Uint8Array, offset: number, length: number, position: number) => {
           const read = Math.max(0, Math.min(length, PDF.length - position))
@@ -4048,7 +4051,8 @@ function lookFs(first: Look, opened: Look, second: Look) {
   return {
     realpath: async (given: string) => given,
     lstat: async () => stat(looks[Math.min(n++, 1)]!),
-    open: async () => ({
+    open: async (path: string) => ({
+      realPath: async () => path,
       stat: async () => stat(opened),
       read: async (buffer: Uint8Array, offset: number, length: number, position: number) => {
         const read = Math.max(0, Math.min(length, PDF.length - position))
@@ -4177,7 +4181,7 @@ test('the real file system answers a stat with bigints, on a path and on an open
     lstat: async (p: string, options: { bigint: true }) => noNumbers(await fs.lstat(p, options)),
     open: async (p: string, flags: 'r') => {
       const h = await fs.open(p, flags)
-      return { stat: async (options: { bigint: true }) => noNumbers(await h.stat(options)), read: h.read, close: h.close }
+      return { ...h, stat: async (options: { bigint: true }) => noNumbers(await h.stat(options)) }
     },
   }
   const read = await readOne(path, { home, fs: zeroDrive })
@@ -4192,7 +4196,8 @@ test('final fix: a file swapped in place between the check and the open is refus
   const fs = {
     realpath: async (p: string) => p,
     lstat: async () => stat(stats[Math.min(lstats++, 1)]!),
-    open: async () => ({
+    open: async (path: string) => ({
+      realPath: async () => path,
       stat: async () => stat(8),
       read: async (buffer: Uint8Array, offset: number, length: number, position: number) => {
         const n = Math.max(0, Math.min(length, PDF.length - position))
@@ -4303,6 +4308,7 @@ function answeredFs(answers: Record<string, string | string[]>) {
     open: async (path: string) => {
       calls.push(`open ${path}`)
       return {
+        realPath: async () => path,
         stat: async () => stat,
         read: async (buffer: Uint8Array, offset: number, length: number, position: number) => {
           const n = Math.max(0, Math.min(length, PDF.length - position))
@@ -4845,8 +4851,8 @@ test('the main thread is free while a large text file is checked: a timer queued
         const fs = memFs(bytes)
         const open = fs.open
         let lateMs = -1
-        fs.open = async () => {
-          const handle = await open()
+        fs.open = async (path) => {
+          const handle = await open(path)
           const close = handle.close
           handle.close = async () => {
             const queued = performance.now()
@@ -5001,7 +5007,7 @@ test('hardening 3: a FIFO swapped in for the file cannot freeze the read: the op
   const flagsOf = async (): Promise<unknown> => {
     let seen: unknown = 'not opened'
     const mem = memFs(PDF)
-    const fs = { ...mem, open: async (_path: string, flags: unknown) => ((seen = flags), mem.open()) }
+    const fs = { ...mem, open: async (path: string, flags: unknown) => ((seen = flags), mem.open(path)) }
     const read = await readOne(`${MEM_HOME}\\Documents\\q3.pdf`, { home: MEM_HOME, fs })
     assert.equal(read.ok, true, JSON.stringify(read.error))
     return seen
