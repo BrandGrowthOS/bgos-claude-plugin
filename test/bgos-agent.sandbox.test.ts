@@ -340,7 +340,10 @@ function decide(t: TestContext, { os, uid, flag, stdin, helperSays }: { os: stri
       `OS=${os}`,
       `AGENT_SERVICE_JS='${join(repoRoot, 'bin', 'hoai-agent-service.mjs')}'`,
       `SANDBOX_FLAG=${flag}`,
+      'R=""; Z=""',
       'warn() { printf "! %s\\n" "$*" >&2; }',
+      // The installer's own one line die, as it is in bin/bgos-agent.
+      /^die\(\)\s*\{.*\}$/m.exec(agentSource)![0],
       fn('decide_root_sandbox'),
       'decide_root_sandbox',
       'printf "SANDBOX=%s\\n" "$SANDBOX"',

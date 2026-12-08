@@ -121,6 +121,9 @@ import { ATTACH_SCOPE_DIR_ENV, ATTACH_SCOPE_ENV } from '../lib/attach-scope.mjs'
 import {
   ROOT_SANDBOX_FLAG,
   ROOT_SANDBOX_MARKER_ENV,
+  ROOT_SANDBOX_STOPPED,
+  ROOT_SANDBOX_STOPPED_EXIT,
+  ROOT_SANDBOX_STOPPED_LINE,
   applyRootSandboxEnv,
   askYesNo,
   currentUid,
@@ -4604,6 +4607,13 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
       ask: opts.askSandbox ?? ((question) => askYesNo(question, { input: process.stdin, output: process.stdout })),
       print: say,
     })
+    // Ctrl-C at the question: the person wants to stop, so nothing is stored
+    // and no agent is started (a root claude without the answer would only
+    // refuse with its own error).
+    if (on === ROOT_SANDBOX_STOPPED) {
+      say(ROOT_SANDBOX_STOPPED_LINE)
+      return ROOT_SANDBOX_STOPPED_EXIT
+    }
     const applied = applyRootSandboxEnv(env, {
       on,
       applies: rootSandboxApplies({ platform, uid }),

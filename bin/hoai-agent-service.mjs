@@ -29,7 +29,9 @@
  *       same decision hoai makes): on Linux as root with no stored answer, it
  *       asks once when a person is at the terminal (the question and every
  *       line go to stderr, so bash can read the answer alone); --flag 1 is
- *       --sandbox, Yes with no question. One line: sandbox=1 or sandbox=0.
+ *       --sandbox, Yes with no question. One line: sandbox=1 or sandbox=0, or
+ *       sandbox=stopped after Ctrl-C at the question (nothing stored; bash
+ *       stops the install).
  *
  * Exit 0 whenever it answered (a refusal is an answer), 2 on a usage error.
  * Plain JavaScript, node >= 18 or bun, builtins only.
@@ -41,7 +43,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { agentHomeId, agentServiceNamesFor, validAssistantId } from '../lib/agent-inventory.mjs'
 import { agentLeftAlone, fileRecordsAgentHome, posixAgentServiceSpec, readBackAgentService } from '../lib/agent-service.mjs'
 import { nodeExec, nodeFs } from '../lib/watcher-bundle.mjs'
-import { askYesNo, resolveRootSandbox } from '../lib/root-sandbox.mjs'
+import { ROOT_SANDBOX_STOPPED, askYesNo, resolveRootSandbox } from '../lib/root-sandbox.mjs'
 
 const PLATFORMS = Object.freeze({ Darwin: 'darwin', Linux: 'linux' })
 
@@ -121,7 +123,9 @@ export async function main(argv = process.argv.slice(2), {
   if (command === 'sandbox') {
     const uidValue = f.uid !== undefined && /^\d+$/.test(f.uid) ? Number(f.uid) : uid
     const on = await resolveRootSandbox({ platform, uid: uidValue, home, env, flag: f.flag === '1', interactive, ask, print: err })
-    out(`sandbox=${on ? 1 : 0}`)
+    // Ctrl-C at the question is an answer too (exit 0, so bash reads it and
+    // does not ask again on the next runtime): bash stops the install.
+    out(`sandbox=${on === ROOT_SANDBOX_STOPPED ? 'stopped' : on === true ? 1 : 0}`)
     return 0
   }
   err('hoai-agent-service: home-id | probe | records-home | sandbox')
