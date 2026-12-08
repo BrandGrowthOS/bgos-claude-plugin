@@ -256,12 +256,14 @@ test('0.91.34: the version moves everywhere, and the CHANGELOG and README say wh
   for (const said of [/HOAI_ROOT_SANDBOX/, /by hand/, /hoai sandbox on/, /Ctrl-C/, /130/, /stopped at the sandbox question; nothing was changed/, /does not apply here/, /remembered for root on this machine/]) {
     assert.match(entry, said)
   }
-  assert.doesNotMatch(entry, /[–—]/, 'no em or en dashes')
+  // Built from char codes, so this file itself carries no such character.
+  const dashes = new RegExp(`[${String.fromCharCode(0x2013, 0x2014)}]`)
+  assert.doesNotMatch(entry, dashes, 'no em or en dashes')
   const readme = readFileSync(join(root, 'README.md'), 'utf8')
   const start = readme.indexOf('### Demo servers: a throwaway Linux server running as root')
   const section = readme.slice(start, readme.indexOf('\n### ', start + 1)).replace(/\s+/g, ' ')
   for (const said of [/already set/, /hoai sandbox on/, /Ctrl-C/, /by hand/]) assert.match(section, said)
-  assert.doesNotMatch(section, /[–—]/, 'no em or en dashes')
+  assert.doesNotMatch(section, dashes, 'no em or en dashes')
 })
 
 // -- Ctrl-C at the question stops ------------------------------------------------------------
