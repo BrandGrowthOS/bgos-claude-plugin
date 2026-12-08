@@ -235,6 +235,35 @@ test('README and CHANGELOG say "remembered for root on this machine" and name th
   assert.doesNotMatch(entry, /started on that machine/)
 })
 
+test('0.91.34: the version moves everywhere, and the CHANGELOG and README say what changed', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+  const json = (p: string) => JSON.parse(readFileSync(join(root, p), 'utf8'))
+  const version = json('package.json').version as string
+  const atLeast = (v: string, min: number[]) => {
+    const parts = v.split('.').map(Number)
+    for (let i = 0; i < min.length; i += 1) if (parts[i] !== min[i]) return parts[i]! > min[i]!
+    return true
+  }
+  assert.ok(atLeast(version, [0, 91, 34]), `the version moved to 0.91.34 or later: ${version}`)
+  assert.equal(json('.claude-plugin/plugin.json').version, version)
+  const lock = json('package-lock.json')
+  assert.equal(lock.version, version)
+  assert.equal(lock.packages[''].version, version)
+  const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8')
+  const at = changelog.indexOf('\n## 0.91.34\n')
+  assert.ok(at >= 0, 'there is a 0.91.34 entry')
+  const entry = changelog.slice(at + 1, changelog.indexOf('\n## 0.91.33', at))
+  for (const said of [/HOAI_ROOT_SANDBOX/, /by hand/, /hoai sandbox on/, /Ctrl-C/, /130/, /stopped at the sandbox question; nothing was changed/, /does not apply here/, /remembered for root on this machine/]) {
+    assert.match(entry, said)
+  }
+  assert.doesNotMatch(entry, /[–—]/, 'no em or en dashes')
+  const readme = readFileSync(join(root, 'README.md'), 'utf8')
+  const start = readme.indexOf('### Demo servers: a throwaway Linux server running as root')
+  const section = readme.slice(start, readme.indexOf('\n### ', start + 1)).replace(/\s+/g, ' ')
+  for (const said of [/already set/, /hoai sandbox on/, /Ctrl-C/, /by hand/]) assert.match(section, said)
+  assert.doesNotMatch(section, /[–—]/, 'no em or en dashes')
+})
+
 // -- Ctrl-C at the question stops ------------------------------------------------------------
 
 /** A terminal stand in: readline runs in terminal mode (raw keys), as it does on a real TTY. */
