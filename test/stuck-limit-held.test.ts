@@ -352,6 +352,122 @@ test("F7: the store guard catches the review's alias and every other second use"
   }
 })
 
+/**
+ * Lane stuckfix8, REPORT-RVSTUCKLIMIT8 F5: the held stop's door is judged by
+ * the MODULE, not by local names. Each mutant (the review's fifteen, made up
+ * as text, never written to disk) reaches lib/held-limit-store or the file
+ * helpers another way after the open; `extra` are source files the mutant
+ * adds beside server.ts (a re-export). The six the guard of round 7 passed
+ * are marked "round 7 passed it".
+ */
+const HELD_DOOR_MUTANTS: Array<{ name: string; imports: string; body: string; extra?: Record<string, string> }> = [
+  {
+    name: 'aliased import of both (round 7 M2)',
+    imports: "import { heldLimitFilePath as hlPath, openHeldLimitStore as reopenHeld } from './lib/held-limit-store.js'\n",
+    body: 'reopenHeld(hlPath(homedir(), ASSISTANT_ID)).move(null)\n',
+  },
+  {
+    name: 'aliased opener, plain path',
+    imports: "import { openHeldLimitStore as reopenHeld } from './lib/held-limit-store.js'\n",
+    body: 'reopenHeld(heldLimitFilePath(homedir(), ASSISTANT_ID)).move(null)\n',
+  },
+  {
+    name: 'aliased opener with its own path',
+    imports: "import { openHeldLimitStore as reopenHeld } from './lib/held-limit-store.js'\n",
+    body: "reopenHeld(pathJoin(agentStateDir(homedir(), ASSISTANT_ID) ?? '', 'held-limit.json')).move(null)\n",
+  },
+  {
+    name: 'namespace import, dotted',
+    imports: "import * as hls from './lib/held-limit-store.js'\n",
+    body: 'hls.openHeldLimitStore(hls.heldLimitFilePath(homedir(), ASSISTANT_ID)).move(null)\n',
+  },
+  {
+    name: 'namespace import, element access (round 7 passed it)',
+    imports: "import * as hls from './lib/held-limit-store.js'\n",
+    body: "hls['openHeldLimitStore'](hls['heldLimitFilePath'](homedir(), ASSISTANT_ID)).move(null)\n",
+  },
+  {
+    name: 'dynamic import, destructured under new names',
+    imports: '',
+    body: "const { openHeldLimitStore: o3, heldLimitFilePath: p3 } = await import('./lib/held-limit-store.js')\no3(p3(homedir(), ASSISTANT_ID)).move(null)\n",
+  },
+  {
+    name: 'dynamic import, dotted',
+    imports: '',
+    body: "void import('./lib/held-limit-store.js').then((m) => m.openHeldLimitStore(m.heldLimitFilePath(homedir(), ASSISTANT_ID)).move(null))\n",
+  },
+  {
+    name: 'dynamic import, element access (round 7 passed it)',
+    imports: '',
+    body: "void import('./lib/held-limit-store.js').then((m) => m['openHeldLimitStore'](m['heldLimitFilePath'](homedir(), ASSISTANT_ID)).move(null))\n",
+  },
+  {
+    name: 're-export from another file under other names (round 7 passed it)',
+    imports: "import { reopenStore, storePath } from './lib/held-door-reexport.js'\n",
+    body: 'reopenStore(storePath(homedir(), ASSISTANT_ID)).move(null)\n',
+    extra: {
+      'lib/held-door-reexport.ts':
+        "export { openHeldLimitStore as reopenStore, heldLimitFilePath as storePath } from './held-limit-store.js'\n",
+    },
+  },
+  {
+    name: 're-export from another file, namespace import of it, dotted',
+    imports: "import * as rx from './lib/held-door-reexport.js'\n",
+    body: 'rx.openHeldLimitStore(rx.heldLimitFilePath(homedir(), ASSISTANT_ID)).move(null)\n',
+    extra: {
+      'lib/held-door-reexport.ts': "export { openHeldLimitStore, heldLimitFilePath } from './held-limit-store.js'\n",
+    },
+  },
+  {
+    name: 'createRequire, destructured under new names',
+    imports: "import { createRequire as mkReq } from 'node:module'\n",
+    body: "const { openHeldLimitStore: o4, heldLimitFilePath: p4 } = mkReq(import.meta.url)('./lib/held-limit-store.js')\no4(p4(homedir(), ASSISTANT_ID)).move(null)\n",
+  },
+  {
+    name: 'createRequire, element access (round 7 passed it)',
+    imports: "import { createRequire as mkReq } from 'node:module'\n",
+    body: "const hr = mkReq(import.meta.url)('./lib/held-limit-store.js')\nhr['openHeldLimitStore'](hr['heldLimitFilePath'](homedir(), ASSISTANT_ID)).move(null)\n",
+  },
+  {
+    name: 'the write helper aliased, the plain path',
+    imports: "import { writeHeldLimitFile as whl } from './lib/stuck-limit.js'\n",
+    body: 'whl(heldLimitFilePath(homedir(), ASSISTANT_ID), null)\n',
+  },
+  {
+    name: 'the write helper under another name, a hand built path (round 7 passed it)',
+    imports: "import { writeHeldLimitFile as whl } from './lib/stuck-limit.js'\n",
+    body: "whl(pathJoin(agentStateDir(homedir(), ASSISTANT_ID) ?? '', 'held-limit.json'), null)\n",
+  },
+  {
+    name: 'the read helper under another name, a second copy of the stop (round 7 passed it)',
+    imports: "import { readHeldLimitFile as rhl } from './lib/stuck-limit.js'\n",
+    body: "const heldCopy = rhl(pathJoin(agentStateDir(homedir(), ASSISTANT_ID) ?? '', 'held-limit.json'))\nvoid heldCopy\n",
+  },
+]
+
+/** The held stop's whole door: its uses in server.ts and the module it lives in. */
+function assertHeldStopDoor(server: string, _extra: Record<string, string> = {}): void {
+  assertStoreUsedOnlyThrough(server)
+}
+
+test('F5 (stuckfix8): the held stop store is reached only by its one door, judged by the module', () => {
+  const src = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
+  const openLine = 'const heldLimitStore = openHeldLimitStore(heldLimitFilePath(homedir(), ASSISTANT_ID))\n'
+  assert.ok(src.includes(openLine))
+  assert.doesNotThrow(() => assertHeldStopDoor(src))
+  assert.equal(HELD_DOOR_MUTANTS.length, 15)
+  const missed: string[] = []
+  for (const m of HELD_DOOR_MUTANTS) {
+    try {
+      assertHeldStopDoor(m.imports + src.replace(openLine, openLine + m.body), m.extra)
+      missed.push(m.name)
+    } catch (err) {
+      assert.ok(err instanceof assert.AssertionError, `${m.name}: ${String(err)}`)
+    }
+  }
+  assert.deepEqual(missed, [], 'the door guard catches every mutant')
+})
+
 test('a claude started after the record never starts a stop (a restart has no picker yet)', () => {
   const restarted = LIMIT_AT_MS + 60_000
   assert.equal(nextHeldLimit({ held: null, tail: PICKER_TAIL, nowMs: BEFORE_RESET_MS, claudeStartedAtMs: restarted }), null)
