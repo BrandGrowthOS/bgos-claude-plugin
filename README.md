@@ -126,10 +126,11 @@ Claude Code refuses to run as root unless `IS_SANDBOX=1` is set, so on a root
 Linux server an agent would never start. When `hoai` or `hoai-agent install`
 runs as root on Linux, it asks once: *"This computer runs as root. Is it a
 throwaway server just for agents? Yes lets the agents run here without asking
-for permission."* Yes is remembered for the machine (`~/.bgos-agent/root-sandbox.json`),
-and every HOAI agent started there gets `IS_SANDBOX=1`, including the always-on
-service (one `Environment=` line in its unit, handed on through its tmux
-session). No is remembered too and changes nothing.
+for permission."* Yes is remembered for root on this machine
+(`~/.bgos-agent/root-sandbox.json` in root's home), and every HOAI agent root
+starts there gets `IS_SANDBOX=1`, including the always-on service (one
+`Environment=` line in its unit, handed on through its tmux session). No is
+remembered the same way and changes nothing.
 
 ```bash
 hoai-agent install --assistant <id> --always-on --sandbox   # scripted: Yes, no question
