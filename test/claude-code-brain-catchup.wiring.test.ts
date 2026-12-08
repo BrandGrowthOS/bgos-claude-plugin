@@ -40,6 +40,46 @@ test('every connect asks whether a brain was saved while this daemon was away', 
   assert.match(handlerBody('connect'), /catchUpBrain\(/)
 })
 
+// Review rvproviderfix3 S2-b and S2-e: the first connect after a boot comes
+// before the pairing lock is won, so the catch up must also run when delivery
+// arms, and when a daemon that stood down re-arms (its socket never dropped,
+// so no connect fires). Each call taken out left every brain test green.
+
+/** armDelivery's own body, comments taken out so a commented out call does not count. */
+function armDeliveryCode(): string {
+  const start = server.indexOf('const armDelivery = async (): Promise<void> => {')
+  assert.ok(start >= 0, 'server.ts declares armDelivery')
+  const end = server.indexOf('\n  }\n', start)
+  assert.ok(end > start, 'armDelivery closes')
+  return server
+    .slice(start, end)
+    .split('\n')
+    .map((line) => line.replace(/\/\/.*$/, ''))
+    .join('\n')
+}
+
+test('a daemon that re-arms after standing down asks whether a brain was saved meanwhile', () => {
+  const body = armDeliveryCode()
+  const firstArm = body.indexOf('deliveryLoopsStarted = true')
+  assert.ok(firstArm > 0, 'the re-arm branch comes before the first arm')
+  const rearm = body.slice(0, firstArm)
+  const armed = rearm.lastIndexOf('channelArmed = true')
+  const catchUp = rearm.indexOf("catchUpBrain('re-armed')")
+  assert.ok(armed >= 0, 'the re-arm branch arms the channel')
+  assert.ok(catchUp > armed, "catchUpBrain('re-armed') runs once the channel is armed again")
+  assert.ok(rearm.indexOf('return', catchUp) > catchUp, 'inside the re-arm branch, before it returns')
+})
+
+test('a daemon that arms delivery for the first time asks whether a brain was saved before it held the lock', () => {
+  const body = armDeliveryCode()
+  const firstArm = body.indexOf('deliveryLoopsStarted = true')
+  const first = body.slice(firstArm)
+  const armed = first.lastIndexOf('channelArmed = true')
+  const catchUp = first.indexOf("catchUpBrain('armed')")
+  assert.ok(armed >= 0, 'the first arm arms the channel')
+  assert.ok(catchUp > armed, "catchUpBrain('armed') runs after the arm that holds the lock, not on a path that stood down")
+})
+
 test('the catch up reads the version alone with this agent\'s own pairing, and compares it purely', () => {
   const body = functionBody('catchUpBrain')
   assert.match(body, /bgosGet\(\s*`integrations\/claude-code-brain\/version\?assistantId=\$\{encodeURIComponent\(String\(ASSISTANT_ID\)\)\}`/)
