@@ -19,7 +19,14 @@ import type { AddressInfo } from 'node:net'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { FOLDER_PIN_FILE, SESSION_ID_FILE_NAME, SUPERVISOR_FILE_NAME, superviseClaude, supervisorFileBody } from '../bin/hoai-core.mjs'
+import {
+  FOLDER_PIN_FILE,
+  RESTART_MARKER_FILE_NAME,
+  SESSION_ID_FILE_NAME,
+  SUPERVISOR_FILE_NAME,
+  superviseClaude,
+  supervisorFileBody,
+} from '../bin/hoai-core.mjs'
 import {
   BRAIN_ENV_KEYS,
   BRAIN_RECORD_FILE_NAME,
@@ -366,6 +373,80 @@ test('a launcher that stops on an unreadable brain removes supervisor.json only 
   const alone = launchAgent('872', own, fakeBackend({ '872': 'offline' }))
   assert.equal(await alone.done, EXIT_BRAIN_UNREADABLE)
   assert.equal(own.has(`${STATE('872')}/${SUPERVISOR_FILE_NAME}`), false)
+})
+
+// Review rvproviderfix3 F1: a brain marker is a person pressing Save, so it
+// never counts against the relaunch cap (three update relaunches an hour). The
+// rig saw the fourth and later saves logged as ignored or never applied.
+test('five brains saved in one hour each apply: a brain marker never counts against the relaunch cap', async () => {
+  const id = '873'
+  const files = new Map<string, string>()
+  const cwd = `/agents/${id}`
+  files.set(`${cwd}/${FOLDER_PIN_FILE}`, id)
+  files.set(
+    `${HOME}/.bgos-agent/credentials-${id}.json`,
+    JSON.stringify({ assistantId: id, pairingToken: `pair-${id}`, backendUrl: 'https://api.test.invalid' }),
+  )
+  const brainAt = (n: number) => ({ ...OPENROUTER_BRAIN, baseUrl: 'http://127.0.0.1:9/api', modelId: `made-up/model-${n}`, version: n })
+  const brains: Record<string, unknown> = { [id]: brainAt(1) }
+  const spawns: Spawned[] = []
+  const children: (EventEmitter & { kill: () => void })[] = []
+  const prints: string[] = []
+  const markerPath = `${STATE(id)}/${RESTART_MARKER_FILE_NAME}`
+  const done = superviseClaude(['--dangerously-skip-permissions'], {
+    platform: 'linux',
+    env: { PATH: '/usr/bin' },
+    home: HOME,
+    cwd,
+    scriptDir: '/home/kc/bgos-claude-plugin/bin',
+    readFile: (p: string) => files.get(p) ?? null,
+    listDir: () => [],
+    spawnImpl: ((file: string, args: readonly string[], opts: Spawned['opts']) => {
+      spawns.push({ file, args: [...args], opts })
+      // A claude that runs until it is stopped.
+      const child = new EventEmitter() as EventEmitter & { kill: () => void }
+      child.kill = () => setTimeout(() => child.emit('exit', null, 'SIGTERM'), 1)
+      children.push(child)
+      return child
+    }) as never,
+    spawnGateHelper: () => ({ pid: 1 }),
+    writeErr: () => {},
+    exists: (p: string) => files.has(p),
+    writeFile: (p: string, c: string) => {
+      files.set(p, c)
+      return true
+    },
+    removeFile: (p: string) => files.delete(p),
+    print: (line: string) => prints.push(line),
+    hasExpect: false,
+    stdinIsTTY: false,
+    listProcesses: () => [],
+    pidProcess: () => null,
+    fetchImpl: fakeBackend(brains),
+    brainRetryMs: 1,
+    pollMs: 5,
+  } as never)
+  const claudes = () => spawns.filter((s) => s.file === 'claude')
+  const waitFor = async (check: () => boolean, what: string) => {
+    const deadline = Date.now() + 3000
+    while (!check()) {
+      if (Date.now() > deadline) assert.fail(`timed out waiting for ${what}; printed: ${prints.join(' | ')}`)
+      await new Promise((r) => setTimeout(r, 2))
+    }
+  }
+  await waitFor(() => claudes().length === 1, 'the first start')
+  assert.equal(claudes()[0]!.opts.env!.ANTHROPIC_MODEL, 'made-up/model-1')
+  // Five saves inside the hour, each written by the daemon as a brain marker.
+  for (let n = 2; n <= 6; n += 1) {
+    brains[id] = brainAt(n)
+    files.set(markerPath, JSON.stringify({ requestedAt: new Date().toISOString(), reason: 'brain_changed' }))
+    await waitFor(() => claudes().length === n, `brain version ${n} applied`)
+    assert.equal(claudes()[n - 1]!.opts.env!.ANTHROPIC_MODEL, `made-up/model-${n}`, `save ${n - 1} applied its model`)
+    assert.equal(JSON.parse(files.get(`${STATE(id)}/${BRAIN_RECORD_FILE_NAME}`)!).version, n)
+  }
+  assert.ok(!prints.some((l) => l.includes('restart marker ignored')), 'no save was ignored')
+  children[children.length - 1]!.emit('exit', 0, null)
+  assert.equal(await done, 0)
 })
 
 // ---------------------------------------------------------------- the translator
