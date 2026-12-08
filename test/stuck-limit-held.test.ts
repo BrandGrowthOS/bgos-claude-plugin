@@ -284,7 +284,7 @@ test("F7: the store guard catches the review's alias and every other second use"
   ]) {
     assert.throws(
       () => assertStoreUsedOnlyThrough(src.replace(openLine, openLine + mutant)),
-      undefined,
+      assert.AssertionError,
       `the guard catches: ${mutant.trim()}`,
     )
   }
