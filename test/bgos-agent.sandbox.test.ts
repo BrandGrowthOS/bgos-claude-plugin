@@ -124,6 +124,7 @@ esac`,
     `{ printf 'node'; for a in "$@"; do printf '\\t%s' "$a"; done; printf '\\n'; } >> "$LOG"
 printf 'node-env\\tIS_SANDBOX=%s\\n' "\${IS_SANDBOX-unset}" >> "$LOG"
 printf 'node-marker\\tHOAI_ROOT_SANDBOX=%s\\n' "\${HOAI_ROOT_SANDBOX-unset}" >> "$LOG"
+/usr/bin/env | while IFS= read -r l; do printf 'node-envline\\t%s\\n' "$l"; done >> "$LOG"
 exit 0`,
   )
   script('ps', `${RECORD('ps')}\nexit 0`)
@@ -183,13 +184,15 @@ exit 0`,
    * What systemd does with the unit: its Environment= lines (plain or quoted, with the \\ \" and %%
    * escapes undone) are the WHOLE environment, and ExecStart runs in WorkingDirectory. PATH is
    * swapped for the fakes (the unit's PATH names real directories), LOG and FAKE are this
-   * harness's plumbing; everything else is exactly what the unit sets.
+   * harness's plumbing; everything else is exactly what the unit sets. `dropIns` are the owner's
+   * own `<unit>.service.d/*.conf` files: systemd reads their Environment= lines after the unit's,
+   * into the same one environment.
    */
-  const runUnit = (unit: string) => {
+  const runUnit = (unit: string, dropIns: string[] = []) => {
     const env: Record<string, string> = {}
     let execStart = ''
     let cwd = ''
-    for (const line of unit.split('\n')) {
+    for (const line of [unit, ...dropIns].join('\n').split('\n')) {
       const quoted = /^Environment="((?:[^"\\]|\\.)*)"$/.exec(line)
       const plain = /^Environment=(.*)$/.exec(line)
       const assignment = quoted ? quoted[1]!.replace(/\\(.)/g, '$1').replace(/%%/g, '%') : plain ? plain[1]! : null
@@ -214,60 +217,161 @@ exit 0`,
 
   const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => l.split('\t')) : [])
   const agentLog = () => (existsSync(join(state, 'agent.log')) ? readFileSync(join(state, 'agent.log'), 'utf8') : '')
-  return { root, home, state, workdir, realWorkdir: realpathSync(workdir), bin, tools, fake, fakeNode, cloneRoot, log, writeUnit, writeRunSh, runUnit, calls, agentLog, script }
+  /** The whole environment hoai (the fake node) was started with by run.sh's tmux command. */
+  const hoaiEnv = () => {
+    const env: Record<string, string> = {}
+    for (const c of calls()) {
+      if (c[0] !== 'node-envline') continue
+      const line = c.slice(1).join('\t')
+      const eq = line.indexOf('=')
+      if (eq > 0) env[line.slice(0, eq)] = line.slice(eq + 1)
+    }
+    return env
+  }
+  return { root, home, state, workdir, realWorkdir: realpathSync(workdir), bin, tools, fake, fakeNode, cloneRoot, log, writeUnit, writeRunSh, runUnit, calls, agentLog, hoaiEnv, script }
+}
+
+/** The owner's own systemd override (`<unit>.service.d/override.conf`), made by hand: IS_SANDBOX=1. */
+const OWNER_OVERRIDE = '[Service]\nEnvironment="IS_SANDBOX=1"\n'
+
+/**
+ * The real hoai (bin/hoai-core.mjs main), started as the service starts it: with exactly the
+ * environment run.sh handed the fake node, root on Linux, `home` as root's home. Only the OS
+ * effects are fakes (claude's spawn is recorded). Imported here, not at the top, so the bash
+ * cases above stay on their own.
+ */
+async function hoaiStartsWith(env: Record<string, string>, home: string, folder: string, argv: string[] = []) {
+  const { main, FOLDER_PIN_FILE } = await import('../bin/hoai-core.mjs')
+  const { EventEmitter } = await import('node:events')
+  const expectBin = join(folder, '.fake-expect')
+  mkdirSync(expectBin, { recursive: true })
+  writeFileSync(join(expectBin, 'expect'), '')
+  writeFileSync(join(folder, FOLDER_PIN_FILE), '42\n')
+  mkdirSync(join(home, '.bgos-agent'), { recursive: true })
+  const spawns: Array<{ env?: Record<string, string | undefined> }> = []
+  const printed: string[] = []
+  const launchEnv: Record<string, string | undefined> = { ...env, PATH: expectBin }
+  const code = await main(argv, {
+    platform: 'linux',
+    uid: 0,
+    env: launchEnv,
+    home,
+    cwd: folder,
+    scriptDir: '/root/bgos-claude-plugin/bin',
+    listProcesses: () => [],
+    print: (line: string) => printed.push(line),
+    registerHooks: () => {},
+    preseedTrust: () => {},
+    signals: new EventEmitter(),
+    stdinIsTTY: true,
+    stdoutIsTTY: true,
+    askSandbox: async () => null,
+    healthyMs: 60_000,
+    hasExpect: true,
+    spawnImpl: ((_file: string, _args: readonly string[], opts: { env?: Record<string, string | undefined> }) => {
+      spawns.push(opts)
+      const child = new EventEmitter() as InstanceType<typeof EventEmitter> & { kill: () => void }
+      child.kill = () => child.emit('exit', null, 'SIGTERM')
+      setImmediate(() => child.emit('exit', 0, null))
+      return child
+    }) as never,
+  } as never)
+  return { code, printed, childEnv: spawns[0]?.env }
 }
 
 const newSession = (c: string[]) => c[0] === 'tmux' && c.includes('new-session')
 
-test('a Yes puts exactly ONE IS_SANDBOX line in the unit, and beside it the marker that says hoai wrote it, and changes nothing else', (t) => {
+test('a Yes puts ONLY the marker in the unit (no IS_SANDBOX line), so an IS_SANDBOX in the service can only be the owner\'s, and changes nothing else', (t) => {
   if (!ready(t)) return
   const m = machine(t)
   const on = m.writeUnit('1')
   const off = m.writeUnit('0')
   const none = m.writeUnit(null)
   const lines = on.split('\n')
-  assert.equal(lines.filter((l) => /(^|[^_])IS_SANDBOX/.test(l) && !l.includes('HOAI_ROOT_SANDBOX')).length, 1, on)
-  assert.ok(lines.includes('Environment="IS_SANDBOX=1"'), on)
+  assert.equal(lines.filter((l) => /(^|[^_])IS_SANDBOX/.test(l)).length, 0, `hoai writes no IS_SANDBOX line: ${on}`)
   assert.equal(lines.filter((l) => l.includes('HOAI_ROOT_SANDBOX')).length, 1, on)
-  const marker = lines.indexOf('Environment="HOAI_ROOT_SANDBOX=1"')
-  assert.equal(marker, lines.indexOf('Environment="IS_SANDBOX=1"') + 1, `the marker sits right beside the line: ${on}`)
-  assert.ok(on.indexOf('Environment="IS_SANDBOX=1"') > on.indexOf('[Service]') && on.indexOf('Environment="IS_SANDBOX=1"') < on.indexOf('[Install]'))
+  assert.ok(lines.includes('Environment="HOAI_ROOT_SANDBOX=1"'), on)
+  assert.ok(on.indexOf('Environment="HOAI_ROOT_SANDBOX=1"') > on.indexOf('[Service]') && on.indexOf('Environment="HOAI_ROOT_SANDBOX=1"') < on.indexOf('[Install]'))
   assert.doesNotMatch(off, /IS_SANDBOX/)
-  assert.doesNotMatch(off, /HOAI_ROOT_SANDBOX/)
   assert.equal(off, none, 'no answer and No write the same unit')
-  assert.equal(
-    lines.filter((l) => l !== 'Environment="IS_SANDBOX=1"' && l !== 'Environment="HOAI_ROOT_SANDBOX=1"').join('\n'),
-    off,
-    'the line and its marker are the only difference',
-  )
+  assert.equal(lines.filter((l) => l !== 'Environment="HOAI_ROOT_SANDBOX=1"').join('\n'), off, 'the marker is the only difference')
 })
 
-test('run.sh hands on the marker only beside IS_SANDBOX=1: a value the owner set by hand reaches hoai with no marker', (t) => {
+test('run.sh: the owner\'s own IS_SANDBOX=1 goes on with no marker (marker or not); hoai\'s marker alone goes on as IS_SANDBOX=1 plus the marker', (t) => {
   if (!ready(t)) return
+  // The owner's own override, no hoai marker: the value, no marker.
   const m = machine(t)
-  // The owner's own override: IS_SANDBOX=1 in the service, no marker.
-  const byHand = m.writeUnit('0').replace('Environment=CLAUDE_CODE_ENABLE_TODO_TOOLS=1', 'Environment=CLAUDE_CODE_ENABLE_TODO_TOOLS=1\nEnvironment="IS_SANDBOX=1"')
   m.writeRunSh()
-  m.runUnit(byHand)
+  m.runUnit(m.writeUnit('0'), [OWNER_OVERRIDE])
   const launched = m.calls().find(newSession)!
   assert.ok(launched.includes('IS_SANDBOX=1'), launched.join(' '))
   assert.equal(launched.some((a) => a.startsWith('HOAI_ROOT_SANDBOX')), false, launched.join(' '))
-  // A marker without the value hands on nothing.
+  // hoai's marker alone (a Yes): the value and the marker.
   const lone = machine(t)
-  const markerOnly = lone.writeUnit('0').replace('Environment=CLAUDE_CODE_ENABLE_TODO_TOOLS=1', 'Environment=CLAUDE_CODE_ENABLE_TODO_TOOLS=1\nEnvironment="HOAI_ROOT_SANDBOX=1"')
   lone.writeRunSh()
-  lone.runUnit(markerOnly)
+  lone.runUnit(lone.writeUnit('1'))
   const started = lone.calls().find(newSession)!
-  assert.equal(started.some((a) => a.startsWith('HOAI_ROOT_SANDBOX') || a.startsWith('IS_SANDBOX')), false, started.join(' '))
+  assert.ok(started.includes('IS_SANDBOX=1'), started.join(' '))
+  assert.ok(started.includes('HOAI_ROOT_SANDBOX=1'), started.join(' '))
+  // Both: the owner's own value wins, so no marker goes on and hoai can never drop it.
+  const both = machine(t)
+  both.writeRunSh()
+  both.runUnit(both.writeUnit('1'), [OWNER_OVERRIDE])
+  const went = both.calls().find(newSession)!
+  assert.ok(went.includes('IS_SANDBOX=1'), went.join(' '))
+  assert.equal(went.some((a) => a.startsWith('HOAI_ROOT_SANDBOX')), false, went.join(' '))
+  assert.deepEqual(both.calls().filter((c) => c[0] === 'node-marker'), [['node-marker', 'HOAI_ROOT_SANDBOX=unset']])
 })
 
-test('the exact command the unit runs: Environment="IS_SANDBOX=1" reaches hoai through run.sh and the tmux command line, never through tmux\'s own environment', (t) => {
+test('the owner\'s IS_SANDBOX=1 (their own override) plus hoai\'s marker, then a stored No: run through run.sh, the real hoai keeps IS_SANDBOX=1 for claude', async (t) => {
+  if (!ready(t)) return
+  const m = machine(t)
+  m.writeRunSh()
+  m.runUnit(m.writeUnit('1'), [OWNER_OVERRIDE])
+  mkdirSync(join(m.home, '.bgos-agent'), { recursive: true })
+  writeFileSync(rootSandboxPath(m.home), JSON.stringify({ answer: 'no' }))
+  const r = await hoaiStartsWith(m.hoaiEnv(), m.home, m.workdir)
+  assert.equal(r.code, 0, r.printed.join('\n'))
+  assert.equal(r.childEnv?.IS_SANDBOX, '1', `the owner's own value reaches claude: ${r.printed.join(' | ')}`)
+  assert.equal(r.printed.some((l) => /starts without the IS_SANDBOX=1/.test(l)), false, r.printed.join('\n'))
+})
+
+test('--sandbox at install, then hoai sandbox off: a value the owner set by hand still reaches claude; hoai\'s own one is dropped', async (t) => {
+  if (!ready(t)) return
+  const helper = join(repoRoot, 'bin', 'hoai-agent-service.mjs')
+  for (const byHand of [true, false]) {
+    const m = machine(t)
+    // hoai-agent install --sandbox: the real helper stores Yes, install_systemd writes the unit with it.
+    const said = spawnSync(process.execPath, [helper, 'sandbox', '--os', 'Linux', '--uid', '0', '--flag', '1'], { encoding: 'utf8', env: { HOME: m.home, PATH: '/usr/bin:/bin' } })
+    assert.match(String(said.stdout), /^sandbox=1$/m, said.stderr)
+    const unit = m.writeUnit('1')
+    m.writeRunSh()
+    // hoai sandbox off, the real command.
+    const off = await hoaiStartsWith({}, m.home, m.workdir, ['sandbox', 'off'])
+    assert.equal(off.code, 0, off.printed.join('\n'))
+    assert.equal(JSON.parse(readFileSync(rootSandboxPath(m.home), 'utf8')).answer, 'no')
+    // The service restarts: the unit, the owner's override if any, run.sh, then the real hoai.
+    m.runUnit(unit, byHand ? [OWNER_OVERRIDE] : [])
+    const r = await hoaiStartsWith(m.hoaiEnv(), m.home, m.workdir)
+    assert.equal(r.code, 0, r.printed.join('\n'))
+    if (byHand) {
+      assert.equal(r.childEnv?.IS_SANDBOX, '1', `set by hand: stays. ${r.printed.join(' | ')}`)
+    } else {
+      assert.equal(r.childEnv && 'IS_SANDBOX' in r.childEnv, false, `hoai's own: dropped. ${r.printed.join(' | ')}`)
+      assert.ok(r.printed.some((l) => /starts without the IS_SANDBOX=1 hoai put in its service/.test(l)), r.printed.join('\n'))
+    }
+    assert.equal(r.childEnv && 'HOAI_ROOT_SANDBOX' in r.childEnv, false, 'the marker never reaches claude')
+  }
+})
+
+test('the exact command the unit runs: hoai\'s marker in the unit reaches hoai as IS_SANDBOX=1 through run.sh and the tmux command line, never through tmux\'s own environment', (t) => {
   if (!ready(t)) return
   const m = machine(t)
   const unit = m.writeUnit('1')
   m.writeRunSh()
   const r = m.runUnit(unit)
-  assert.equal(r.env.IS_SANDBOX, '1', 'the unit sets it')
+  assert.equal(r.env.HOAI_ROOT_SANDBOX, '1', 'the unit sets the marker')
+  assert.equal(r.env.IS_SANDBOX, undefined, 'and no IS_SANDBOX of its own')
   assert.equal(r.status, 0, m.agentLog())
   const launched = m.calls().find(newSession)
   assert.deepEqual(launched, [
