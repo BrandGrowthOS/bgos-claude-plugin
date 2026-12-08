@@ -120,6 +120,28 @@ run several. Full options: `hoai-agent help`.
 > Prefer to wire it up by hand? The manual **Quick Start** below does exactly the
 > same thing, step by step.
 
+### Demo servers: a throwaway Linux server running as root
+
+Claude Code refuses to run as root unless `IS_SANDBOX=1` is set, so on a root
+Linux server an agent would never start. When `hoai` or `hoai-agent install`
+runs as root on Linux, it asks once: *"This computer runs as root. Is it a
+throwaway server just for agents? Yes lets the agents run here without asking
+for permission."* Yes is remembered for the machine (`~/.bgos-agent/root-sandbox.json`),
+and every HOAI agent started there gets `IS_SANDBOX=1`, including the always-on
+service (one `Environment=` line in its unit, handed on through its tmux
+session). No is remembered too and changes nothing.
+
+```bash
+hoai-agent install --assistant <id> --always-on --sandbox   # scripted: Yes, no question
+hoai --sandbox                                              # the same for a hand launch
+hoai sandbox off                                            # undo (then: hoai-agent restart --assistant <id>)
+```
+
+With no terminal and no stored answer, nothing is set and one line names
+`--sandbox`. macOS, Windows and non root Linux are never asked and never get
+it. `hoai doctor` shows a Sandbox mode line while it is on. Use it only on a
+server you would throw away: the agents run as root with no permission prompts.
+
 ### What the always-on service runs (supervisor generation 2)
 
 ```
