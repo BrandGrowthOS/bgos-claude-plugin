@@ -159,33 +159,70 @@ test('P2: the boot heartbeat is sent only after the first limit and login sweeps
 })
 
 // THE WIRING THAT MAKES THE HELD STOP REACH THE SERVER (lane stuckfix3,
-// REPORT-RVSTUCKLIMIT2 G3). The pure rule above is tested; these three lines of
-// server.ts are what put it on the heartbeat, and a review mutant that dropped
-// `held: heldLimit` from currentAccountError survived 195 tests. Read from the
-// source because server.ts runs a daemon when imported.
-test('G3: the heartbeat carries the held stop, and the held file is read at boot', () => {
+// REPORT-RVSTUCKLIMIT2 G3; made sturdier in lane stuckfix4, REPORT-RVSTUCKLIMIT3
+// H5). The stuckfix3 guard read server.ts as text, and two of the reviewer's
+// four wiring mutants survived it: `held: heldLimit && null` (M-C) and
+// `heldLimit = null` right after the read (M-D). The wiring now lives in a
+// module that loads without starting a daemon (lib/held-limit-store.ts): this
+// test loads it, puts a held file in a temp home, and reads what the heartbeat
+// would report. server.ts keeps only the calls, pinned below.
+test('G3 (H5): a held file in the home is what the heartbeat reports, read from the loaded store', async () => {
+  const { heldLimitFilePath, openHeldLimitStore } = await import('../lib/held-limit-store.ts')
+  const home = scratchDir('stuck-limit-held-home')
+  const file = heldLimitFilePath(home, 873)
+  assert.equal(file, join(home, '.bgos-agent', '873', 'held-limit.json'))
+  const held = nextHeldLimit({ held: null, tail: PICKER_TAIL, nowMs: BEFORE_RESET_MS, claudeStartedAtMs: CLAUDE_STARTED_MS })
+  assert.ok(held)
+  writeHeldLimitFile(file, held)
+
+  // The daemon starts: the store reads the file before anything else runs.
+  const store = openHeldLimitStore(file)
+  assert.deepEqual(store.current(), held)
+  // Past the reset, signed in, no resting episode: the beat still reports the
+  // stop, with the record's own time.
+  const beat = store.accountError({ login: LOGIN_OK, resting: null, now: AFTER_RESET_MS })
+  assert.deepEqual(beat, heartbeatClaudeAccountError({ login: LOGIN_OK, resting: null, now: AFTER_RESET_MS, held }))
+  assert.equal(beat?.code, CLAUDE_USAGE_LIMIT_CODE)
+  assert.equal(beat?.at, new Date(held.atMs).toISOString())
+  assert.match(beat?.message ?? '', /resetting at 2026-12-11T18:00:00\.000Z\./)
+
+  // The same stop again moves nothing.
+  assert.equal(store.move(held), false)
+  // A real answer ends it, in memory and in the file, and the beat is clean.
+  assert.equal(store.move(null), true)
+  assert.equal(store.current(), null)
+  assert.equal(store.accountError({ login: LOGIN_OK, resting: null, now: AFTER_RESET_MS }), null)
+  assert.equal(readHeldLimitFile(file), null)
+  // A new stop is written, and a restarted daemon reports it at once.
+  assert.equal(store.move(held), true)
+  assert.deepEqual(openHeldLimitStore(file).accountError({ login: LOGIN_OK, resting: null, now: AFTER_RESET_MS }), beat)
+  // An agent with no id reads the shared fallback file, as before.
+  assert.equal(heldLimitFilePath(home, null), join(home, '.bgos-agent', 'unknown', 'held-limit.json'))
+})
+
+test('G3 (H5): server.ts opens the store before the boot heartbeat and reports and moves the stop only through it', () => {
   const src = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
-  const fn = /\nfunction currentAccountError\([^)]*\)[^{]*\{([\s\S]*?)\n\}/.exec(src)
-  assert.ok(fn, 'currentAccountError is defined at the top level of server.ts')
-  // The account error every beat reports passes the held stop.
-  assert.match(
-    fn[1],
-    /heartbeatClaudeAccountError\(\{[^}]*\bheld:\s*heldLimit\b[^}]*\}\)/,
-    'currentAccountError hands heartbeatClaudeAccountError the held stop',
-  )
-  // ...and the heartbeat's lastError is built from it.
   const beat = src.indexOf('versionHeartbeat = startVersionHeartbeat(')
   assert.ok(beat > 0)
+  const open = /\nconst heldLimitStore = openHeldLimitStore\(heldLimitFilePath\(homedir\(\), ASSISTANT_ID\)\)\n/.exec(src)
+  assert.ok(open, 'the store is opened at the top level from the agent home')
+  assert.ok(open.index < beat, 'the held file is read before the boot heartbeat')
+  const fn = /\nfunction currentAccountError\([^)]*\)[^{]*\{([\s\S]*?)\n\}/.exec(src)
+  assert.ok(fn, 'currentAccountError is defined at the top level of server.ts')
+  assert.equal(
+    fn[1].trim(),
+    'return heldLimitStore.accountError({ login: claudeLoginState, resting: observedResting, now })',
+    'every beat reports the account error the store gives',
+  )
   const lastError = /\n\s*lastError: \(\) => \{([\s\S]*?)\n\s*\},\n/.exec(src.slice(beat))
   assert.ok(lastError, 'the boot heartbeat has a lastError reader')
   assert.match(lastError[1], /currentAccountError\(now\)/, 'the heartbeat lastError asks currentAccountError')
-  // The held file is read when the daemon starts, before the boot heartbeat,
-  // and written each time the held stop moves.
-  const read = /\nlet heldLimit\b[^=\n]*=\s*readHeldLimitFile\(HELD_LIMIT_FILE\)\n/.exec(src)
-  assert.ok(read, 'heldLimit starts from readHeldLimitFile(HELD_LIMIT_FILE)')
-  assert.ok(read.index < beat, 'the held file is read before the boot heartbeat')
-  assert.match(src, /\n\s*writeHeldLimitFile\(HELD_LIMIT_FILE, next\)\n/, 'the held stop is written when it moves')
-  assert.match(src, /\n\s*heldLimit = next\n/, 'the held stop in memory follows the read')
+  // The held stop moves only through the store: it is read from it and moved
+  // into it, and no second copy of it lives in server.ts.
+  assert.match(src, /nextHeldLimit\(\{\n\s*held: heldLimitStore\.current\(\),/)
+  assert.match(src, /\n\s*if \(!heldLimitStore\.move\(next\)\) return\n/)
+  assert.doesNotMatch(src, /\bheldLimit\b/, 'no held stop variable outside the store')
+  assert.doesNotMatch(src, /\b(read|write)HeldLimitFile\(/, 'the file is read and written by the store alone')
 })
 
 test('a claude started after the record never starts a stop (a restart has no picker yet)', () => {
