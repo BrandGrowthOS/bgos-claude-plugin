@@ -505,16 +505,19 @@ test('hoai-agent install on macOS or as a normal user: never asks, never sets, s
   }
 })
 
-test('hoai-agent install, Ctrl-C at the sandbox question: the installer dies saying it stopped and nothing was changed', (t) => {
+test('hoai-agent install, Ctrl-C at the sandbox question: the installer dies saying it stopped and nothing of the agent was written', (t) => {
   if (!ready(t)) return
   const r = decide(t, { os: 'Linux', uid: '0', flag: '0', helperSays: 'sandbox=stopped' })
   assert.notEqual(r.status, 0, 'the install stops')
   assert.doesNotMatch(r.stdout, /SANDBOX=/, 'nothing after the question ran')
-  assert.match(r.stderr, /stopped at the sandbox question; nothing was changed/)
+  // On a first install the plugin was already cloned, its deps installed and the daemon
+  // wrapper written before the question, so the line claims only what is true.
+  assert.match(r.stderr, /stopped at the sandbox question; nothing of the agent was written/)
+  assert.doesNotMatch(r.stderr, /nothing was changed/)
   assert.equal(existsSync(rootSandboxPath(r.home)), false)
 })
 
-test('wiring: the sandbox question comes before anything of the agent is written, so "nothing was changed" is true', () => {
+test('wiring: the sandbox question comes before anything of the agent is written, so "nothing of the agent was written" is true', () => {
   const install = fn('cmd_install')
   const decided = install.indexOf('decide_root_sandbox')
   assert.ok(decided > 0, 'cmd_install asks')
