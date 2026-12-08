@@ -1193,7 +1193,13 @@ export async function readOutboundFile(path: unknown, ctx: OutboundFileCtx = {})
     // Final pre push fix: and the path, resolved again, still leads to this very file through no refused place.
     if (!(await stillLeadsTo(fs, path, ctx, opened, realCtx))) return { ok: false, error: changed }
     if (opened.size > AGENT_EMAIL_OUTBOUND_MAX_BYTES) return { ok: false, error: tooBig(opened.size) }
-    const openPath = await handle.realPath()
+    let openPath: string | null
+    try {
+      openPath = await handle.realPath()
+    } catch {
+      console.error('[bgos] Could not confirm the open attachment location.')
+      return { ok: false, error: `HOAI could not confirm where ${name} is on disk, so it is not attached. Try again; if it keeps happening, tell your owner.` }
+    }
     if (openPath !== null) {
       const checked = lexical(openPath, realCtx)
       if (checked.kind !== 'ok') return { ok: false, error: lexicalSentence(checked.kind, path, true) }
