@@ -392,8 +392,7 @@ async function descriptorPath(fd: number): Promise<string | null> {
     if (code !== 0) throw new Error('Cannot resolve the open attachment')
     bytes = output
   } else {
-    // Windows FileHandle exposes a runtime fd, without a supported final-path lookup.
-    // A parent junction can still change between the pathname and identity checks on Windows.
+    // Windows has no supported final path lookup for this handle; the pathname and identity checks above apply.
     return null
   }
   const path = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
@@ -1079,10 +1078,8 @@ function sameFileAs(a: ReadStat, b: ReadStat): boolean {
 }
 
 /**
- * Final pre push fix: after the open, the path the agent gave is resolved AGAIN and must still pass steps 1 and 2 and
- * name the very file the handle holds. A parent folder swapped for a junction after the first realpath leads both the
- * lstat and the open into the new place. This second look checks the supplied name again. Only the descriptor lookup
- * below checks the location of the file that will actually be read.
+ * Resolve the supplied path again after opening the file. It must still pass the path rules and name the same
+ * regular file with one name. On supported systems, the caller also checks the open handle's location.
  */
 async function stillLeadsTo(fs: OutboundFs, path: string, ctx: OutboundFileCtx, opened: ReadStat, realCtx: OutboundFileCtx): Promise<boolean> {
   let again: string
