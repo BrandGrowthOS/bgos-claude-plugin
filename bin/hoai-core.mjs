@@ -74,7 +74,7 @@ import {
   fetchClaudeCodeBrain,
   readBrainRecord,
 } from '../lib/claude-code-brain.mjs'
-import { startBrainTranslator } from '../lib/brain-translator.mjs'
+import { startBrainRelay, startBrainTranslator } from '../lib/brain-translator.mjs'
 import { probeClaudeSignedIn } from '../lib/claude-subscription-status.mjs'
 import { randomUUID } from 'node:crypto'
 import {
@@ -3347,9 +3347,11 @@ export async function superviseClaude(args, opts = {}) {
   // Claude account, or a provider with a key from the person's vault and a
   // model. Read before every start with THIS agent's own pairing, after the
   // Helper's account above, and set on the environment of the one claude this
-  // launcher starts: never a file, never ~/.claude, never another agent. An
-  // OpenAI format provider gets a translator in this process, on this
-  // computer only, that answers only this agent's claude. The one thing kept
+  // launcher starts: never a file, never ~/.claude, never another agent. Every
+  // provider gets a bridge in this process, on this computer only, that
+  // answers only this agent's claude: a translator for the OpenAI format, a
+  // relay for Claude's own (OpenRouter). claude holds a loopback address and
+  // a local token, never the key (review rvprovider1 S1). The one thing kept
   // on disk is the brain's fingerprint (no key, no address): a start on a
   // different brain than the last one starts a fresh Claude Code session in
   // the same chat (`fresh`). A read that fails keeps the brain this process
@@ -3359,6 +3361,7 @@ export async function superviseClaude(args, opts = {}) {
   const brainRecordPath = joinDir(stateDir, BRAIN_RECORD_FILE_NAME)
   const brainRetryMs = opts.brainRetryMs ?? 5_000
   const startTranslator = opts.startBrainTranslator ?? startBrainTranslator
+  const startRelay = opts.startBrainRelay ?? startBrainRelay
   let brainLeft = {}
   let brainNow = null
   let translator = null
@@ -3404,15 +3407,20 @@ export async function superviseClaude(args, opts = {}) {
     const brain = read.brain
     const fingerprint = brainFingerprint(brain)
     let local = null
-    if (brain.source === 'provider' && brain.format === 'openai') {
+    if (brain.source === 'provider') {
+      // Every provider runs through a bridge in THIS process (review
+      // rvprovider1 S1): the translator for the OpenAI format, the relay for
+      // Claude's own format (OpenRouter). claude gets a loopback address and a
+      // local token; the key stays here, never in claude's environment.
       if (!translator || translator.fingerprint !== fingerprint || translator.key !== brain.key) {
         await translator?.close()
         translator = null
+        const start = brain.format === 'openai' ? startTranslator : startRelay
         try {
-          const started = await startTranslator({ upstreamBase: brain.baseUrl, upstreamKey: brain.key, log: print })
+          const started = await start({ upstreamBase: brain.baseUrl, upstreamKey: brain.key, log: print })
           translator = { ...started, fingerprint, key: brain.key }
         } catch (err) {
-          print(`[hoai] brain: the local translator did not start (${err?.message ?? err}); not starting claude`)
+          print(`[hoai] brain: the local ${brain.format === 'openai' ? 'translator' : 'relay'} did not start (${err?.message ?? err}); not starting claude`)
           return { ok: false, fresh: false }
         }
       }

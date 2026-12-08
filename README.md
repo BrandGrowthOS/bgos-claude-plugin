@@ -82,15 +82,18 @@ How the launcher applies it, before every start of that agent:
 
 - `hoai` reads the agent's brain from HOAI with **this agent's own pairing** (`GET /api/v1/integrations/claude-code-brain`;
   the server answers only the agent the calling pairing serves).
-- A provider brain is set on the environment of **this agent's one `claude` process only**: `ANTHROPIC_BASE_URL`,
-  `ANTHROPIC_AUTH_TOKEN` (the key), `ANTHROPIC_MODEL` and the model names Claude Code uses for its smaller calls.
-  `ANTHROPIC_API_KEY` and any Claude sign in variable the launch carried are cleared for that process. Nothing is
-  written to `~/.claude`, to the folder's settings or to any file another agent reads, so the other Claude Code agents
-  on the same computer are not touched (each keeps its own account or provider).
-- A provider that speaks the OpenAI format (Venice, or an OpenAI style address) gets a small translator, started by
-  this agent's launcher on `127.0.0.1` for this agent only and stopped with it. Claude Code then sees only the
-  translator's local address and a local token; the provider key stays in the launcher. OpenRouter speaks Claude
-  Code's own format, so nothing runs in between.
+- **No `claude` process ever holds the provider's key.** Every provider runs through a small bridge that this agent's
+  launcher starts on `127.0.0.1`, for this agent only, and stops with it: a relay for a provider that speaks Claude
+  Code's own format (OpenRouter, a Claude format address), which passes each call through as it came and adds the
+  key, and a translator for one that speaks the OpenAI format (Venice, an OpenAI style address). The key stays in the
+  launcher's memory. Another process on the computer, another agent included, that reads this agent's environment
+  (`ps eww`) finds no key and no hash of it.
+- The bridge is set on the environment of **this agent's one `claude` process only**: `ANTHROPIC_BASE_URL` (the
+  bridge's local address), `ANTHROPIC_AUTH_TOKEN` (a random local token the bridge alone accepts), `ANTHROPIC_MODEL`
+  and the model names Claude Code uses for its smaller calls. `ANTHROPIC_API_KEY` and any Claude sign in variable the
+  launch carried are cleared for that process. Nothing is written to `~/.claude`, to the folder's settings or to any
+  file another agent reads, so the other Claude Code agents on the same computer are not touched (each keeps its own
+  account or provider).
 - The one thing kept on disk is a fingerprint of the brain (`~/.bgos-agent/<id>/brain-applied.json`: source,
   provider and model id, never a key or an address). A start on a different brain than the last one starts a fresh
   Claude Code session in the same HOAI chat: no session is carried between models.
