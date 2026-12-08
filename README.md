@@ -128,9 +128,10 @@ runs as root on Linux, it asks once: *"This computer runs as root. Is it a
 throwaway server just for agents? Yes lets the agents run here without asking
 for permission."* Yes is remembered for root on this machine
 (`~/.bgos-agent/root-sandbox.json` in root's home), and every HOAI agent root
-starts there gets `IS_SANDBOX=1`, including the always-on service (one
-`Environment=` line in its unit, handed on through its tmux session). No is
-remembered the same way and changes nothing.
+starts there gets `IS_SANDBOX=1`, including the always-on service. Its unit
+gets one line, hoai's marker `Environment="HOAI_ROOT_SANDBOX=1"`, and never an
+`IS_SANDBOX` line; run.sh turns the marker into `IS_SANDBOX=1` and hands it on
+through its tmux session. No is remembered the same way and changes nothing.
 
 ```bash
 hoai-agent install --assistant <id> --always-on --sandbox   # scripted: Yes, no question
@@ -139,15 +140,21 @@ hoai sandbox off                                            # undo (then: hoai-a
 ```
 
 With no terminal and no stored answer, nothing is set and one line names
-`--sandbox`. If `IS_SANDBOX=1` is already set (by hand, in your shell or in your
-own systemd override) and nothing is stored, hoai does not ask and leaves it as
-it is; one line says `hoai sandbox on` records it. hoai drops `IS_SANDBOX` after
-a No only where it put the value there itself (a `HOAI_ROOT_SANDBOX=1` marker
-beside it in the unit), so a value you set by hand is never removed. Ctrl-C at
-the question stops: hoai exits 130 and `hoai-agent install` stops with nothing
-changed, and nothing is stored. macOS, Windows and non root Linux are never
-asked and never get it (`hoai sandbox off` there just says it does not apply). `hoai doctor` shows a Sandbox mode line while it is on. Use it only on a
-server you would throw away: the agents run as root with no permission prompts.
+`--sandbox`. If `IS_SANDBOX=1` is already set when `hoai` starts (by hand, in
+your shell or in your own systemd override) and nothing is stored, hoai does
+not ask and leaves it as it is; one line says `hoai sandbox on` records it.
+`hoai-agent install` asks even when its own shell has `IS_SANDBOX=1`, because
+the service never sees the installer's shell. hoai drops `IS_SANDBOX` after a
+No only where the value came from its own marker; a value you set by hand in
+your own override reaches hoai with no marker, so it stays, even after
+`--sandbox` and then `hoai sandbox off` (which says so, and where to remove
+it). Ctrl-C at the question stops: hoai exits 130 and `hoai-agent install`
+stops, saying nothing of the agent was written. Ctrl-D (no answer) says nothing was
+saved, and the agents start without it. Neither stores anything. macOS,
+Windows and non root Linux are never asked and never get it (`hoai sandbox off`
+there just says it does not apply). `hoai doctor` shows a Sandbox mode line
+while it is on. Use it only on a server you would throw away: the agents run as
+root with no permission prompts.
 
 ### What the always-on service runs (supervisor generation 2)
 
