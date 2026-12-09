@@ -84,6 +84,37 @@ test('the brain strip list, its tests and the pairing reader pass the guard; a s
   assert.equal(lineViolates('test/claude-code-brain.test.ts', `+  const real = readFileSync(join(homedir(), '${claudeJson}'))`), true)
 })
 
+// Review rvprovider6 (mission 562 goal 3, plugin CI): the two helper account
+// tests write HOAI's own pairing file into a scratch home and put a made up
+// sign in variable in a launch environment that must come out without it.
+// Those exact words pass; a real sign in read in the same files still fails.
+test('the helper account tests pass the guard with their written exceptions; a sign in read there still fails it', () => {
+  const name = ['CLAUDE', 'CODE', 'OAUTH', 'TOKEN'].join('_')
+  const pairingFile = ['credentials', 'json'].join('.')
+  const loginFile = ['', 'credentials', 'json'].join('.')
+  const launch = 'test/helper-account-launch.test.ts'
+  const watcher = 'test/helper-account-watcher.test.ts'
+  // The lines the guard named against the lane's merge base.
+  assert.equal(lineViolates(launch, `+    join(home, '.bgos-agent', 'watcher', '${pairingFile}'),`), false)
+  assert.equal(
+    lineViolates(launch, `+  const env: any = { ${name}: 'fixture-ambient-credential', HOAI_HELPER_ACCOUNT_RESTART: 'previous fixture job' }`),
+    false,
+  )
+  assert.equal(lineViolates(watcher, `+  write(join(home, '.bgos-agent', 'watcher', '${pairingFile}'), { ...credentials, token: 'fixture-token' })`), false)
+  // Their twins in the same files.
+  assert.equal(lineViolates(launch, `+  const oldSlot = join(home, '.bgos-agent', '${pairingFile}')`), false)
+  assert.equal(lineViolates(launch, `+  assert.equal(env.${name}, undefined)`), false)
+  assert.equal(lineViolates(launch, `+    env: { HOME: home, PATH: bin, ${name}: 'fixture', anthropic_api_key: 'fixture' },`), false)
+  assert.equal(lineViolates(watcher, `+  write(join(home, '.bgos-agent', 'watcher', '${pairingFile}'), JSON.stringify(credentials))`), false)
+  // Still caught there: Claude's own login file, a sign in variable read into a value, any real value.
+  assert.equal(lineViolates(watcher, `+  const login = readFileSync(join(home, '.claude', '${loginFile}'))`), true)
+  assert.equal(lineViolates(launch, `+  const token = process.env.${name}`), true)
+  assert.equal(lineViolates(launch, `+  const env: any = { ${name}: realLogin }`), true)
+  // And the exceptions belong to these two files only.
+  assert.equal(lineViolates('lib/helper-accounts.mjs', `+    join(home, '.bgos-agent', 'watcher', '${pairingFile}'),`), true)
+  assert.equal(lineViolates('lib/helper-accounts.mjs', `+  const env = { ${name}: 'fixture' }`), true)
+})
+
 test('usage changes introduce no provider sign in access anywhere in the branch', () => {
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' })
   const base = git('merge-base', 'HEAD', `origin/${process.env.GITHUB_BASE_REF || 'main'}`).trim()
