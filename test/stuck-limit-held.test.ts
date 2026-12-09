@@ -22,8 +22,8 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
-import { join, relative, sep } from 'node:path'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { join, posix, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import ts from 'typescript'
@@ -491,7 +491,7 @@ const HELD_DOOR_MUTANTS: Array<{ name: string; imports: string; body: string; ex
 /** The held stop's whole door: its uses in server.ts and the module it lives in. */
 function assertHeldStopDoor(server: string, extra: Record<string, string> = {}): void {
   assertStoreUsedOnlyThrough(server)
-  assert.deepEqual(heldStoreModuleProblems({ ...walkedSources(extra), 'server.ts': server }), [])
+  assert.deepEqual(heldStoreModuleProblems({ ...walkedSources(extra), 'server.ts': server }, extra), [])
 }
 
 const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -553,34 +553,137 @@ function walkedSources(extra: Record<string, string>): Record<string, string> {
  *     element access, a hand built path to held-limit.json).
  * Local names are never trusted: the module specifier and the exported names
  * are what is judged. Returns each problem; empty is the one door.
+ *
+ * Lane stuckfix9, REPORT-RVSTUCKLIMIT9 G3, three more rules:
+ * (d) the files judged are the walk's AND every file reachable from server.ts
+ *     by module resolution, so a file under test/ that the daemon imports is
+ *     read too; `unwalked` holds a mutant's files the walk skips;
+ * (e) a string is matched as a whole expression: + and template parts are
+ *     folded to their literal text first ('held' + '-limit.json');
+ * (f) in every file reachable from server.ts, code the guard cannot read is
+ *     refused: eval, Function, require, createRequire, and an import() of a
+ *     specifier that is not a plain string, except the ones named in
+ *     COMPUTED_IMPORTS_KNOWN (each exactly as written today).
  */
-function heldStoreModuleProblems(files: Record<string, string>): string[] {
+function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record<string, string> = {}): string[] {
   const STORE = 'lib/held-limit-store.ts'
   const HELPERS_HOME = 'lib/stuck-limit.ts'
-  const NAMES_IT = /held-limit|HeldLimitFile|openHeldLimitStore|heldLimitFilePath/
-  const isStoreSpecifier = (s: string) => /^\.\/lib\/held-limit-store(\.[jt]s)?$/.test(s)
-  const out: string[] = []
-  for (const [name, text] of Object.entries(files)) {
-    if (name === STORE) continue
-    const sf = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
-    let plainImports = 0
+  const NAMES_IT = /held-limit|HeldLimitFile|HeldLimitStore|heldLimitFilePath/
+  const LOADERS = new Set(['eval', 'Function', 'require', 'createRequire'])
+  /** The computed import() calls the plugin has today, by file and exact text: a new one must be named here. */
+  const COMPUTED_IMPORTS_KNOWN = new Set(['lib/marketplace-update.mjs: import(MODULE_SOURCES[name])'])
+  const read = (rel: string): string | null => {
+    if (rel in files) return files[rel]
+    if (rel in unwalked) return unwalked[rel]
+    const full = join(PLUGIN_ROOT, ...rel.split('/'))
+    return existsSync(full) && statSync(full).isFile() ? readFileSync(full, 'utf8') : null
+  }
+  /** A relative specifier resolved the way tsx and node resolve the plugin's own files; null for a package. */
+  const resolve = (from: string, spec: string): string | null => {
+    if (!spec.startsWith('.')) return null
+    const base = posix.normalize(posix.join(posix.dirname(from), spec))
+    if (base.startsWith('..') || base.split('/').includes('node_modules')) return null
+    for (const c of [
+      base,
+      base.replace(/\.js$/, '.ts'),
+      base.replace(/\.mjs$/, '.mts'),
+      base.replace(/\.cjs$/, '.cts'),
+      `${base}.ts`,
+      `${base}/index.ts`,
+    ]) {
+      if (read(c) !== null) return c
+    }
+    return null
+  }
+  const parsed = new Map<string, ts.SourceFile>()
+  const parse = (rel: string): ts.SourceFile | null => {
+    const text = read(rel)
+    if (text === null) return null
+    let sf = parsed.get(rel)
+    if (!sf) {
+      sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+      parsed.set(rel, sf)
+    }
+    return sf
+  }
+  /** Every plain string specifier a file names: import, export from, import(). */
+  const specifiersOf = (sf: ts.SourceFile): ts.StringLiteralLike[] => {
+    const specs: ts.StringLiteralLike[] = []
     const visit = (node: ts.Node): void => {
       if (
-        ts.isStringLiteral(node) ||
-        ts.isNoSubstitutionTemplateLiteral(node) ||
-        ts.isTemplateHead(node) ||
-        ts.isTemplateMiddle(node) ||
-        ts.isTemplateTail(node)
+        (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+        node.moduleSpecifier &&
+        ts.isStringLiteral(node.moduleSpecifier)
       ) {
-        const p = node.parent
-        const clause = ts.isImportDeclaration(p) ? p.importClause : undefined
+        specs.push(node.moduleSpecifier)
+      }
+      if (
+        ts.isCallExpression(node) &&
+        node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+        node.arguments[0] &&
+        ts.isStringLiteralLike(node.arguments[0])
+      ) {
+        specs.push(node.arguments[0])
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(sf)
+    return specs
+  }
+  // (d) Everything the daemon loads from server.ts, test/ included.
+  const reachable = new Set<string>()
+  const queue = ['server.ts']
+  while (queue.length > 0) {
+    const rel = queue.shift() as string
+    if (reachable.has(rel)) continue
+    reachable.add(rel)
+    if (rel === STORE) continue
+    const sf = parse(rel)
+    if (!sf) continue
+    for (const s of specifiersOf(sf)) {
+      const to = resolve(rel, s.text)
+      if (to) queue.push(to)
+    }
+  }
+  const isConcat = (n: ts.Node | undefined): n is ts.BinaryExpression =>
+    !!n && ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken
+  /** (e) The literal text of a string expression with its + and template parts folded; null when it has none. */
+  const literalText = (n: ts.Node): string | null => {
+    if (ts.isStringLiteralLike(n)) return n.text
+    if (ts.isParenthesizedExpression(n)) return literalText(n.expression)
+    if (isConcat(n)) {
+      const a = literalText(n.left)
+      const b = literalText(n.right)
+      return a === null && b === null ? null : (a ?? '') + (b ?? '')
+    }
+    if (ts.isTemplateExpression(n)) {
+      let s = n.head.text
+      for (const span of n.templateSpans) s += (literalText(span.expression) ?? '') + span.literal.text
+      return s
+    }
+    return null
+  }
+  const out: string[] = []
+  const judged = [...new Set([...Object.keys(files), ...reachable])].sort()
+  let plainImports = 0
+  for (const name of judged) {
+    if (name === STORE) continue
+    const sf = parse(name)
+    if (!sf) continue
+    const loads = reachable.has(name)
+    const visit = (node: ts.Node): void => {
+      // The store reached by module: only server.ts's one plain named import.
+      if (
+        (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+        node.moduleSpecifier &&
+        ts.isStringLiteral(node.moduleSpecifier) &&
+        resolve(name, node.moduleSpecifier.text) === STORE
+      ) {
+        const clause = ts.isImportDeclaration(node) ? node.importClause : undefined
         const bindings = clause?.namedBindings
         const plain =
           name === 'server.ts' &&
-          ts.isStringLiteral(node) &&
-          ts.isImportDeclaration(p) &&
-          p.moduleSpecifier === node &&
-          isStoreSpecifier(node.text) &&
+          ts.isImportDeclaration(node) &&
           !!clause &&
           !clause.isTypeOnly &&
           !clause.name &&
@@ -588,38 +691,61 @@ function heldStoreModuleProblems(files: Record<string, string>): string[] {
           ts.isNamedImports(bindings) &&
           bindings.elements.every((e) => !e.propertyName && !e.isTypeOnly) &&
           bindings.elements.map((e) => e.name.text).sort().join() === 'heldLimitFilePath,openHeldLimitStore'
-        if (plain) plainImports++
-        else if (NAMES_IT.test(node.text)) out.push(`${name}: "${node.text}" in ${ts.SyntaxKind[p.kind]}`)
-      }
-      if (
-        ts.isIdentifier(node) &&
-        (node.text === 'readHeldLimitFile' || node.text === 'writeHeldLimitFile') &&
-        name !== HELPERS_HOME
-      ) {
-        out.push(`${name}: names ${node.text}`)
-      }
-      if (name === 'server.ts') {
-        // A specifier the guard cannot read is refused: an import() of
-        // anything but a plain string, and createRequire.
-        if (
-          ts.isCallExpression(node) &&
-          node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-          !(node.arguments.length >= 1 && ts.isStringLiteral(node.arguments[0]))
-        ) {
-          out.push(`server.ts: an import() of a computed specifier: ${node.getText(sf).slice(0, 80)}`)
+        if (plain) {
+          plainImports++
+          // Its specifier is the one string allowed to name the store.
+          ts.forEachChild(node, (child) => (child === node.moduleSpecifier ? undefined : visit(child)))
+          return
         }
-        if (ts.isIdentifier(node) && node.text === 'createRequire') {
-          out.push(`server.ts: names createRequire`)
+        out.push(`${name}: reaches the store: ${node.getText(sf).slice(0, 90)}`)
+      }
+      if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        const arg = node.arguments[0]
+        if (arg && ts.isStringLiteralLike(arg)) {
+          if (resolve(name, arg.text) === STORE) out.push(`${name}: an import() of the store`)
+        } else if (loads && !COMPUTED_IMPORTS_KNOWN.has(`${name}: ${node.getText(sf)}`)) {
+          out.push(`${name}: an import() of a specifier the guard cannot read: ${node.getText(sf).slice(0, 80)}`)
+        }
+      }
+      if (ts.isIdentifier(node)) {
+        if ((node.text === 'readHeldLimitFile' || node.text === 'writeHeldLimitFile') && name !== HELPERS_HOME) {
+          out.push(`${name}: names ${node.text}`)
+        }
+        // (f) A loader by name, called, read or passed (globalThis.eval too).
+        if (loads && LOADERS.has(node.text) && !isTypeOnlyName(node)) out.push(`${name}: names ${node.text}`)
+      }
+      // (e) A whole string expression, its parts folded.
+      const stringy =
+        ts.isStringLiteralLike(node) || ts.isTemplateExpression(node) || isConcat(node)
+      const part =
+        !!node.parent &&
+        (isConcat(node.parent) || ts.isTemplateSpan(node.parent) || ts.isParenthesizedExpression(node.parent))
+      if (stringy && !part) {
+        const s = literalText(node)
+        if (s !== null && NAMES_IT.test(s)) out.push(`${name}: "${s.slice(0, 60)}" in ${ts.SyntaxKind[node.parent.kind]}`)
+        // (f) A loader reached by a string key: globalThis['ev' + 'al'].
+        if (
+          loads &&
+          s !== null &&
+          LOADERS.has(s) &&
+          ts.isElementAccessExpression(node.parent) &&
+          node.parent.argumentExpression === node
+        ) {
+          out.push(`${name}: reaches ${s} by a string key`)
         }
       }
       ts.forEachChild(node, visit)
     }
     visit(sf)
-    if (name === 'server.ts' && plainImports !== 1) {
-      out.push(`server.ts: ${plainImports} plain imports of the store, not 1`)
-    }
   }
+  if (plainImports !== 1) out.push(`server.ts: ${plainImports} plain imports of the store, not 1`)
   return out
+}
+
+/** An identifier that names a type only (`fn: Function`), which loads nothing. */
+function isTypeOnlyName(node: ts.Identifier): boolean {
+  const p = node.parent
+  return ts.isTypeReferenceNode(p) || ts.isExpressionWithTypeArguments(p) || ts.isQualifiedName(p)
 }
 
 test('F5 (stuckfix8): the held stop store is reached only by its one door, judged by the module', () => {
