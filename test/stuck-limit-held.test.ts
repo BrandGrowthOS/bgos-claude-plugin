@@ -986,6 +986,23 @@ test('stuckfix10 (i): a constructor read is a loader on its own, its .name and .
   assert.deepEqual(judge('void (async () => {}).constructor.name\nvoid (async () => {}).constructor.prototype\n'), [])
 })
 
+test("stuckfix10 (Data's ruling 2): the door guard's header states its scope, honest mistakes, not deliberate obfuscation", () => {
+  const self = readFileSync(new URL(import.meta.url), 'utf8')
+  const at = self.indexOf('\nfunction heldStoreModuleProblems(')
+  assert.ok(at > 0)
+  const header = self.slice(self.lastIndexOf('/**', at), at).replace(/\n \* ?/g, ' ')
+  for (const words of [
+    'SCOPE',
+    'catch an honest mistake',
+    'a second plain import of the store',
+    'a direct write of the held file',
+    'not to win against deliberate obfuscation inside our own code',
+    'reports it as a note, not a FIX',
+  ]) {
+    assert.ok(header.includes(words), `the header says: ${words}`)
+  }
+})
+
 test('a claude started after the record never starts a stop (a restart has no picker yet)', () => {
   const restarted = LIMIT_AT_MS + 60_000
   assert.equal(nextHeldLimit({ held: null, tail: PICKER_TAIL, nowMs: BEFORE_RESET_MS, claudeStartedAtMs: restarted }), null)
