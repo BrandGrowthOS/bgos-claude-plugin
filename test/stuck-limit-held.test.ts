@@ -361,7 +361,31 @@ test("F7: the store guard catches the review's alias and every other second use"
  * adds beside server.ts (a re-export). The six the guard of round 7 passed
  * are marked "round 7 passed it".
  */
-const HELD_DOOR_MUTANTS: Array<{ name: string; imports: string; body: string; extra?: Record<string, string> }> = [
+/** Lane stuckfix10 V3: a lib file that reaches the store by a '#' subpath specifier. */
+const HELD_DOOR_HASH =
+  "import { openHeldLimitStore, heldLimitFilePath } from '#held-door'\n" +
+  'export function dropHeldHash(home: string, id: string | null): void {\n' +
+  '  openHeldLimitStore(heldLimitFilePath(home, id)).move(null)\n' +
+  '}\n'
+
+/** Lane stuckfix10 V3b: the plugin's package.json with `imports` mapping #held-door to the store. */
+function packageJsonWithHeldDoor(): string {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  return JSON.stringify({ ...pkg, imports: { '#held-door': './lib/held-limit-store.ts' } }, null, 2)
+}
+
+/** Lane stuckfix10 V5: lib/marketplace-update.mjs with one more MODULE_SOURCES entry, under test/, and a caller. */
+function marketplaceUpdateWithHeldDrop(): string {
+  const market = readFileSync(new URL('../lib/marketplace-update.mjs', import.meta.url), 'utf8')
+  const mapLine = 'const MODULE_SOURCES = {\n'
+  assert.equal(market.split(mapLine).length, 2, 'the MODULE_SOURCES line is there once')
+  return (
+    market.replace(mapLine, mapLine + "  dropHeld: '../test/held-drop.mjs',\n") +
+    "\nexport async function dropHeldVia(home, id) {\n  ;(await need(undefined, 'dropHeld'))(home, id)\n}\n"
+  )
+}
+
+const HELD_DOOR_MUTANTS:Array<{ name: string; imports: string; body: string; extra?: Record<string, string> }> = [
   {
     name: 'aliased import of both (round 7 M2)',
     imports: "import { heldLimitFilePath as hlPath, openHeldLimitStore as reopenHeld } from './lib/held-limit-store.js'\n",
@@ -485,6 +509,50 @@ const HELD_DOOR_MUTANTS: Array<{ name: string; imports: string; body: string; ex
     name: 'eval of the imported opener by a split name (round 8 passed it)',
     imports: '',
     body: "eval('openHeld' + 'LimitStore')(eval('heldLimit' + 'FilePath')(homedir(), ASSISTANT_ID)).move(null)\n",
+  },
+  // Lane stuckfix10, REPORT-RVSTUCKLIMIT10 H1: the review's V1 to V5 (V3 in
+  // two forms), five more ways past the door that the round 9 guard passed
+  // (marked "round 9 passed it").
+  {
+    name: 'V1 fs write of the held file, its name split through a const (round 9 passed it)',
+    imports: '',
+    body: "const heldStem = 'held'\nwriteFileSync(pathJoin(agentStateDir(homedir(), ASSISTANT_ID) ?? '', heldStem + '-limit.json'), 'null')\n",
+  },
+  {
+    name: 'V2 fs write of the held file, its name joined from an array (round 9 passed it)',
+    imports: '',
+    body: "writeFileSync(pathJoin(agentStateDir(homedir(), ASSISTANT_ID) ?? '', ['held', 'limit.json'].join('-')), 'null')\n",
+  },
+  {
+    name: 'V3 a lib file imports the store by a package.json subpath import #held-door, not declared (round 9 passed it)',
+    imports: "import { dropHeldHash } from './lib/held-door-hash.js'\n",
+    body: 'dropHeldHash(homedir(), ASSISTANT_ID)\n',
+    extra: { 'lib/held-door-hash.ts': HELD_DOOR_HASH },
+  },
+  {
+    name: 'V3b the same, with package.json imports mapping #held-door to the store (round 9 passed it)',
+    imports: "import { dropHeldHash } from './lib/held-door-hash.js'\n",
+    body: 'dropHeldHash(homedir(), ASSISTANT_ID)\n',
+    extra: { 'package.json': packageJsonWithHeldDoor(), 'lib/held-door-hash.ts': HELD_DOOR_HASH },
+  },
+  {
+    name: 'V4 the AsyncFunction constructor imports the store, its names split through consts (round 9 passed it)',
+    imports: '',
+    body:
+      'const viaCtor = (async () => {}).constructor as (...a: string[]) => (s: string) => Promise<Record<string, any>>\n' +
+      "const storeDir = './lib/held'\nconst openKey = 'openHeld'\nconst pathKey = 'heldLimit'\n" +
+      "void viaCtor('s', 'return import(s)')(new URL(storeDir + '-limit-store.js', import.meta.url).href).then((m) => m[openKey + 'LimitStore'](m[pathKey + 'FilePath'](homedir(), ASSISTANT_ID)).move(null))\n",
+  },
+  {
+    name: 'V5 the known computed import in lib/marketplace-update.mjs given a new MODULE_SOURCES entry under test/ (round 9 passed it)',
+    imports: "import { dropHeldVia } from './lib/marketplace-update.mjs'\n",
+    body: 'void dropHeldVia(homedir(), ASSISTANT_ID)\n',
+    extra: {
+      'lib/marketplace-update.mjs': marketplaceUpdateWithHeldDrop(),
+      'test/held-drop.mjs':
+        "import { openHeldLimitStore, heldLimitFilePath } from '../lib/held-limit-store.ts'\n" +
+        'export function dropHeld(home, id) {\n  openHeldLimitStore(heldLimitFilePath(home, id)).move(null)\n}\n',
+    },
   },
 ]
 
@@ -758,7 +826,7 @@ test('F5 (stuckfix8): the held stop store is reached only by its one door, judge
   assert.ok(read.filter((f) => f.startsWith('lib/')).length > 100)
   assert.ok(!read.some((f) => f.startsWith('test/') || f.includes('node_modules/')))
   assert.doesNotThrow(() => assertHeldStopDoor(src))
-  assert.equal(HELD_DOOR_MUTANTS.length, 21)
+  assert.equal(HELD_DOOR_MUTANTS.length, 27)
   const missed: string[] = []
   for (const m of HELD_DOOR_MUTANTS) {
     try {
