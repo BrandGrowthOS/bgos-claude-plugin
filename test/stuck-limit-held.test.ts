@@ -22,8 +22,9 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { join, posix, relative, sep } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, posix, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import ts from 'typescript'
@@ -173,7 +174,9 @@ test('G3 (H5): a held file in the home is what the heartbeat reports, read from 
   const { heldLimitFilePath, openHeldLimitStore } = await import('../lib/held-limit-store.ts')
   const home = scratchDir('stuck-limit-held-home')
   const file = heldLimitFilePath(home, 873)
-  assert.equal(file, join(home, '.bgos-agent', '873', 'held-limit.json'))
+  // A folder of its own inside the agent's state folder (lane stuckfix11 J1):
+  // the bash supervisor works in the state folder and never in this one.
+  assert.equal(file, join(home, '.bgos-agent', '873', 'held-limit', 'held-limit.json'))
   const held = nextHeldLimit({ held: null, tail: PICKER_TAIL, nowMs: BEFORE_RESET_MS, claudeStartedAtMs: CLAUDE_STARTED_MS })
   assert.ok(held)
   writeHeldLimitFile(file, held)
@@ -200,7 +203,7 @@ test('G3 (H5): a held file in the home is what the heartbeat reports, read from 
   assert.equal(store.move(held), true)
   assert.deepEqual(openHeldLimitStore(file).accountError({ login: LOGIN_OK, resting: null, now: AFTER_RESET_MS }), beat)
   // An agent with no id reads the shared fallback file, as before.
-  assert.equal(heldLimitFilePath(home, null), join(home, '.bgos-agent', 'unknown', 'held-limit.json'))
+  assert.equal(heldLimitFilePath(home, null), join(home, '.bgos-agent', 'unknown', 'held-limit', 'held-limit.json'))
 })
 
 test('G3 (H5): server.ts opens the store before the boot heartbeat and reports and moves the stop only through it', () => {
@@ -385,6 +388,31 @@ function marketplaceUpdateWithHeldDrop(): string {
   )
 }
 
+/** The bash supervisor's reinstall cleanup of a stale file in the agent's state folder. */
+const SUPERVISOR_CLEANUP = '  rm -f "$statedir/run.expect"\n'
+
+/**
+ * Lane stuckfix11 W1 (REPORT-RVSTUCKLIMIT11 J1): bin/bgos-agent with one more
+ * plain line in its reinstall cleanup, beside the run.expect one.
+ */
+function supervisorWithLine(line: string): string {
+  const agent = readFileSync(new URL('../bin/bgos-agent', import.meta.url), 'utf8')
+  assert.equal(agent.split(SUPERVISOR_CLEANUP).length, 2, 'the run.expect cleanup line is there once')
+  return agent.replace(SUPERVISOR_CLEANUP, () => SUPERVISOR_CLEANUP + line)
+}
+
+/** Lane stuckfix11 W2: hooks/hooks.json with a SessionStart command that removes the held file. */
+function hooksWithHeldRemoval(): string {
+  const hooks = JSON.parse(readFileSync(new URL('../hooks/hooks.json', import.meta.url), 'utf8')) as {
+    hooks: Record<string, unknown[]>
+  }
+  hooks.hooks.SessionStart = [
+    ...(hooks.hooks.SessionStart ?? []),
+    { hooks: [{ type: 'command', command: 'rm -f "$HOME/.bgos-agent/$BGOS_ASSISTANT_ID/held-limit.json"' }] },
+  ]
+  return JSON.stringify(hooks, null, 2) + '\n'
+}
+
 const HELD_DOOR_MUTANTS:Array<{ name: string; imports: string; body: string; extra?: Record<string, string> }> = [
   {
     name: 'aliased import of both (round 7 M2)',
@@ -553,6 +581,27 @@ const HELD_DOOR_MUTANTS:Array<{ name: string; imports: string; body: string; ext
         "import { openHeldLimitStore, heldLimitFilePath } from '../lib/held-limit-store.ts'\n" +
         'export function dropHeld(home, id) {\n  openHeldLimitStore(heldLimitFilePath(home, id)).move(null)\n}\n',
     },
+  },
+  // Lane stuckfix11, REPORT-RVSTUCKLIMIT11 J1: plain lines in the plugin's
+  // code that is not JS or TS, which the round 10 guard never read (marked
+  // "round 10 passed it"). Honest mistakes: a reinstall that "starts clean".
+  {
+    name: 'W1 the bash supervisor removes the held file on a reinstall, beside its run.expect cleanup (round 10 passed it)',
+    imports: '',
+    body: '',
+    extra: { 'bin/bgos-agent': supervisorWithLine('  rm -f "$statedir/held-limit.json"\n') },
+  },
+  {
+    name: "W1b the same cleanup removes the held stop's own folder (lane stuckfix11's home for it)",
+    imports: '',
+    body: '',
+    extra: { 'bin/bgos-agent': supervisorWithLine('  rm -rf "$statedir/held-limit"\n') },
+  },
+  {
+    name: 'W2 a SessionStart command in hooks/hooks.json removes the held file (round 10 passed it)',
+    imports: '',
+    body: '',
+    extra: { 'hooks/hooks.json': hooksWithHeldRemoval() },
   },
 ]
 
@@ -973,7 +1022,7 @@ test('F5 (stuckfix8): the held stop store is reached only by its one door, judge
   assert.ok(read.filter((f) => f.startsWith('lib/')).length > 100)
   assert.ok(!read.some((f) => f.startsWith('test/') || f.includes('node_modules/')))
   assert.doesNotThrow(() => assertHeldStopDoor(src))
-  assert.equal(HELD_DOOR_MUTANTS.length, 27)
+  assert.equal(HELD_DOOR_MUTANTS.length, 30)
   const missed: string[] = []
   for (const m of HELD_DOOR_MUTANTS) {
     try {
@@ -1040,6 +1089,92 @@ test("stuckfix10 (Data's ruling 2): the door guard's header states its scope, ho
   ]) {
     assert.ok(header.includes(words), `the header says: ${words}`)
   }
+})
+
+// Lane stuckfix11, REPORT-RVSTUCKLIMIT11 J1, Data's ruling 1: the bash
+// supervisor (bin/bgos-agent) works in the agent's state folder
+// (~/.bgos-agent/<id>), which held the held file too, and already removes a
+// stale file there by name on a reinstall. The held file now has a folder of
+// its own one level down, which the supervisor never names or writes in.
+
+/** Every path bin/bgos-agent names inside an agent's state folder, with the function it sits in. */
+function supervisorStatePaths(): Array<{ path: string; fn: string }> {
+  const lines = readFileSync(new URL('../bin/bgos-agent', import.meta.url), 'utf8').split('\n')
+  const out: Array<{ path: string; fn: string }> = []
+  let fn = ''
+  for (const line of lines) {
+    const def = /^([A-Za-z_][A-Za-z0-9_]*)\(\)\s*\{/.exec(line)
+    if (def) fn = def[1]
+    // $statedir in the supervisor, $sd in the run.sh it writes, $dir and $state_dir in its helpers.
+    for (const m of line.matchAll(/\$\{?(?:statedir|sd|dir|state_dir)\}?"?\/([^\s"')|;]*)/g)) out.push({ path: m[1], fn })
+    // An agent's folder reached from the state root by a variable ($STATE_ROOT/$id/...).
+    for (const m of line.matchAll(/\$\{?STATE_ROOT\}?"?\/"?\$/g)) out.push({ path: `STATE_ROOT/${m.index}`, fn: `${fn} (an agent folder by its id)` })
+  }
+  return out
+}
+
+test('stuckfix11 J1: the held file has a folder of its own, and the supervisor never writes beside it', async () => {
+  const { heldLimitFilePath } = await import('../lib/held-limit-store.ts')
+  const { agentStateDir } = await import('../lib/update-readiness.ts')
+  const home = join(sep, 'home', 'someone')
+  const state = agentStateDir(home, 873) as string
+  assert.equal(dirname(heldLimitFilePath(home, 873)), join(state, 'held-limit'))
+  const named = supervisorStatePaths()
+  // The walk finds the supervisor's files (else the rule below would pass on nothing).
+  for (const f of ['run.expect', 'run.sh', 'agent.log', 'failcount', 'launch-status', 'hoai.err']) {
+    assert.ok(named.some((n) => n.path === f), `the supervisor's ${f} is found`)
+  }
+  // Each is a file directly in the state folder, never the held folder or a
+  // path inside it. Only the uninstall (remove_state_keep_pin) takes whole
+  // entries, the held folder included: it ends the agent's claude, so the
+  // stop on its picker ends with it.
+  const beside = named.filter(
+    (n) =>
+      !(n.fn === 'remove_state_keep_pin' && /^[.[\]!?*]+$/.test(n.path)) &&
+      (n.path.includes('/') || /[*?[]/.test(n.path) || n.path === 'held-limit' || n.path === '' || n.fn.includes('by its id')),
+  )
+  assert.deepEqual(beside, [], 'the supervisor writes only its own files, directly in the state folder')
+})
+
+test('stuckfix11 J1: a sweep of every file directly in the state folder, by a real bash, leaves the held stop', async () => {
+  const { heldLimitFilePath, openHeldLimitStore } = await import('../lib/held-limit-store.ts')
+  const { agentStateDir } = await import('../lib/update-readiness.ts')
+  const home = scratchDir('stuck-limit-held-sweep')
+  const state = agentStateDir(home, 873) as string
+  const held = nextHeldLimit({ held: null, tail: PICKER_TAIL, nowMs: BEFORE_RESET_MS, claudeStartedAtMs: CLAUDE_STARTED_MS })
+  assert.ok(held)
+  assert.equal(openHeldLimitStore(heldLimitFilePath(home, 873)).move(held), true)
+  for (const f of ['run.expect', 'run.sh', 'failcount', 'supervisor-generation']) writeFileSync(join(state, f), 'x\n')
+  // The supervisor's kind of cleanup, with no name in it: every plain file in its folder.
+  execFileSync('bash', ['-c', 'for f in "$1"/*; do if [ -f "$f" ]; then rm -f "$f"; fi; done', 'sweep', state])
+  assert.equal(existsSync(join(state, 'run.expect')), false, 'the sweep ran')
+  assert.deepEqual(openHeldLimitStore(heldLimitFilePath(home, 873)).current(), held)
+})
+
+test('stuckfix11 J1: a held file in the old place (plugin 0.92.2 and before) is moved into its folder at open, so an update during a stop keeps it', async () => {
+  const { heldLimitFilePath, openHeldLimitStore } = await import('../lib/held-limit-store.ts')
+  const { agentStateDir } = await import('../lib/update-readiness.ts')
+  const home = scratchDir('stuck-limit-held-old-place')
+  const state = agentStateDir(home, 873) as string
+  const old = join(state, 'held-limit.json')
+  const file = heldLimitFilePath(home, 873)
+  const held = nextHeldLimit({ held: null, tail: PICKER_TAIL, nowMs: BEFORE_RESET_MS, claudeStartedAtMs: CLAUDE_STARTED_MS })
+  assert.ok(held)
+  writeHeldLimitFile(old, held)
+  // The updated daemon opens its store: the stop is held, and only in the new place.
+  const store = openHeldLimitStore(file)
+  assert.deepEqual(store.current(), held)
+  assert.equal(existsSync(old), false, 'the old file is moved, never left beside the supervisor')
+  assert.deepEqual(readHeldLimitFile(file), held)
+  // Once the new file is there, an old one found beside the supervisor again is never read.
+  assert.equal(store.move(null), true)
+  writeHeldLimitFile(old, held)
+  assert.equal(openHeldLimitStore(file).current(), null)
+  // The shared fallback (no id) moves the same way.
+  const oldUnknown = join(home, '.bgos-agent', 'unknown', 'held-limit.json')
+  writeHeldLimitFile(oldUnknown, held)
+  assert.deepEqual(openHeldLimitStore(heldLimitFilePath(home, null)).current(), held)
+  assert.equal(existsSync(oldUnknown), false)
 })
 
 test('a claude started after the record never starts a stop (a restart has no picker yet)', () => {
