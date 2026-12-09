@@ -444,17 +444,70 @@ const HELD_DOOR_MUTANTS: Array<{ name: string; imports: string; body: string; ex
     imports: "import { readHeldLimitFile as rhl } from './lib/stuck-limit.js'\n",
     body: "const heldCopy = rhl(pathJoin(agentStateDir(homedir(), ASSISTANT_ID) ?? '', 'held-limit.json'))\nvoid heldCopy\n",
   },
+  // Lane stuckfix9, REPORT-RVSTUCKLIMIT9 G3: six more ways past the door that
+  // the round 8 guard passed (marked "round 8 passed it").
+  {
+    name: 'fs write of the held file, its name split by + (round 8 passed it)',
+    imports: '',
+    body: "writeFileSync(pathJoin(agentStateDir(homedir(), ASSISTANT_ID) ?? '', 'held' + '-limit.json'), 'null')\n",
+  },
+  {
+    name: 'fs write of the held file, its name split by a template (round 8 passed it)',
+    imports: '',
+    body: "writeFileSync(pathJoin(agentStateDir(homedir(), ASSISTANT_ID) ?? '', `held-${''}limit.json`), 'null')\n",
+  },
+  {
+    name: 'fs read of a second copy of the stop, its name split (round 8 passed it)',
+    imports: '',
+    body: "const heldCopy2 = readFileSync(pathJoin(agentStateDir(homedir(), ASSISTANT_ID) ?? '', 'held' + '-limit.json'), 'utf8')\nvoid heldCopy2\n",
+  },
+  {
+    name: 're-export under other names placed under test/ (round 8 passed it)',
+    imports: "import { reopen, where } from './test/held-door.js'\n",
+    body: 'reopen(where(homedir(), ASSISTANT_ID)).move(null)\n',
+    extra: {
+      'test/held-door.ts': "export { openHeldLimitStore as reopen, heldLimitFilePath as where } from '../lib/held-limit-store.js'\n",
+    },
+  },
+  {
+    name: 'another lib file reaches the store by a computed import() and split element access (round 8 passed it)',
+    imports: "import { dropHeld } from './lib/held-door-dyn.js'\n",
+    body: 'void dropHeld(homedir(), ASSISTANT_ID)\n',
+    extra: {
+      'lib/held-door-dyn.ts':
+        "export async function dropHeld(home: string, id: string | null): Promise<void> {\n" +
+        "  const m = await import('./held' + '-limit-store.js')\n" +
+        "  m['open' + 'HeldLimitStore'](m['held' + 'LimitFilePath'](home, id)).move(null)\n" +
+        '}\n',
+    },
+  },
+  {
+    name: 'eval of the imported opener by a split name (round 8 passed it)',
+    imports: '',
+    body: "eval('openHeld' + 'LimitStore')(eval('heldLimit' + 'FilePath')(homedir(), ASSISTANT_ID)).move(null)\n",
+  },
 ]
 
 /** The held stop's whole door: its uses in server.ts and the module it lives in. */
 function assertHeldStopDoor(server: string, extra: Record<string, string> = {}): void {
   assertStoreUsedOnlyThrough(server)
-  assert.deepEqual(heldStoreModuleProblems({ ...pluginSources(), ...extra, 'server.ts': server }), [])
+  assert.deepEqual(heldStoreModuleProblems({ ...walkedSources(extra), 'server.ts': server }), [])
 }
 
 const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url))
 const SOURCE_FILE = /\.(c|m)?[jt]sx?$/
 let sourcesRead: Record<string, string> | null = null
+
+/** Whether the source walk reads a file at this path from the root: a source file outside test/ and node_modules. */
+function walkReads(rel: string): boolean {
+  const parts = rel.split('/')
+  return (
+    SOURCE_FILE.test(parts[parts.length - 1]) &&
+    parts[0] !== 'test' &&
+    !parts.includes('node_modules') &&
+    !parts.includes('.git')
+  )
+}
 
 /** Every source file of the plugin outside test/ (and node_modules), by its path from the root. */
 function pluginSources(): Record<string, string> {
@@ -467,13 +520,24 @@ function pluginSources(): Record<string, string> {
       if (entry.isDirectory()) {
         if (entry.name === 'node_modules' || entry.name === '.git' || rel === 'test') continue
         walk(full)
-      } else if (entry.isFile() && SOURCE_FILE.test(entry.name)) {
+      } else if (entry.isFile() && walkReads(rel)) {
         out[rel] = readFileSync(full, 'utf8')
       }
     }
   }
   walk(PLUGIN_ROOT)
   sourcesRead = out
+  return out
+}
+
+/**
+ * What the walk reads from a plugin that also holds `extra` (a mutant's files,
+ * judged as if written to disk, never written): an extra file under test/ is
+ * skipped by the walk exactly as a real one would be (lane stuckfix9 G3 M4).
+ */
+function walkedSources(extra: Record<string, string>): Record<string, string> {
+  const out = { ...pluginSources() }
+  for (const [rel, text] of Object.entries(extra)) if (walkReads(rel)) out[rel] = text
   return out
 }
 
@@ -568,7 +632,7 @@ test('F5 (stuckfix8): the held stop store is reached only by its one door, judge
   assert.ok(read.filter((f) => f.startsWith('lib/')).length > 100)
   assert.ok(!read.some((f) => f.startsWith('test/') || f.includes('node_modules/')))
   assert.doesNotThrow(() => assertHeldStopDoor(src))
-  assert.equal(HELD_DOOR_MUTANTS.length, 15)
+  assert.equal(HELD_DOOR_MUTANTS.length, 21)
   const missed: string[] = []
   for (const m of HELD_DOOR_MUTANTS) {
     try {
