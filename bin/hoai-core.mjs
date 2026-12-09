@@ -237,9 +237,10 @@ export function isSupervisedLaunch(env) {
  * identity-mismatch (7), in a pinless one with already-supervised (3), and
  * both overwrote this agent's launch-status. hoai's own env keeps them (a
  * relaunch resolves the service identity from them). The root sandbox marker
- * (HOAI_ROOT_SANDBOX, lib/root-sandbox.mjs) is hoai's alone too: it only tells
- * hoai that the unit's IS_SANDBOX=1 is hoai's own. Names are case
- * insensitive on win32, as Windows treats them. Never mutates `env`.
+ * (HOAI_ROOT_SANDBOX, lib/root-sandbox.mjs) is hoai's alone too: the unit
+ * carries only the marker, never an IS_SANDBOX line, and the marker only
+ * tells hoai that the IS_SANDBOX=1 run.sh made from it is hoai's own. Names
+ * are case insensitive on win32, as Windows treats them. Never mutates `env`.
  * @param {Record<string, string | undefined> | undefined} env
  * @param {string} [platform]
  * @returns {Record<string, string>}
