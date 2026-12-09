@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.33
+
+After a session restart, an agent gets its browser tools within about a second of its turn going live, instead of seeing only `hoai_browser_status` until a later 20 s check happened to land inside a turn (the bundled shim now leads BGOS by `bin/hoai-browser-mcp.ahead.patch`). This also holds for the turn after one that met a closed or quitting desktop app.
+
 ## 0.91.32
 
 **An email attachment is sent only when HOAI can confirm the file it opened is the one you named.** Before attaching, the plugin checks that the opened file is still at that location, is a plain file and has one name only. On macOS the location lookup now stops at its timeout. When the location cannot be confirmed, the file is not attached and the agent gets one plain sentence saying so.
