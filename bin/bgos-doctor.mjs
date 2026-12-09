@@ -67,6 +67,7 @@ import {
 import { alternateSlashSpelling, claudeConfigFilePath } from '../lib/claude-preseed.mjs'
 import { observeMarketplaceInstall } from '../lib/plugin-cli.mjs'
 import { mcpEnvValues, MCP_CONFIG_FILE_NAME } from '../lib/service-supervision.mjs'
+import { currentUid, rootSandboxOn } from '../lib/root-sandbox.mjs'
 import { assertBrowserNodeVersion } from '../lib/browser-profile-node-runtime.mjs'
 import {
   normalizeApiBase,
@@ -340,6 +341,7 @@ function joinPreservingStyle(dir, name) {
  *   mcpList: { ok: boolean, state?: string, raw?: string } | null,
  *   backend: { ok: boolean, status?: number, url: string, error?: string },
  *   logPath: string,
+ *   sandbox?: { on: boolean },
  * }} probes
  * @returns {Array<{ id: string, label: string, ok: boolean | null | 'unproven' | 'warn', detail: string, fix: string }>}
  */
@@ -785,6 +787,19 @@ export function buildDoctorRows(probes) {
         'launch the agent (open its folder, run: hoai) and wait for its hello; if it never arrives, the channel launch flag is wrong (see the Install method row)',
       )
     }
+  }
+
+  // Sandbox mode (lib/root-sandbox.mjs): one line, and only when it is on. The
+  // owner said this root Linux server is a throwaway one for agents, so every
+  // agent runs as root without asking for permission. Worth seeing, never a
+  // failure: WARN has no Fix line and gates no preflight.
+  if (p.sandbox?.on) {
+    row(
+      'sandbox',
+      'Sandbox mode',
+      WARN,
+      'on: this computer runs as root and was said to be a throwaway server for agents, so every HOAI agent starts with IS_SANDBOX=1 and runs without asking for permission (undo: hoai sandbox off)',
+    )
   }
 
   return rows
@@ -2585,6 +2600,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
     backend,
     logPath,
     liveMarker,
+    sandbox: { on: rootSandboxOn({ platform, uid: opts.uid !== undefined ? opts.uid : currentUid(), home }) },
   })
 
   if (args.json) {

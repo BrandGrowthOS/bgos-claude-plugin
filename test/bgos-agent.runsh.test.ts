@@ -284,7 +284,8 @@ test('tmux + marketplace: the stale server goes first, then the singleton wait, 
   assert.deepEqual(calls[launched], [
     'tmux', '-f', '/dev/null', '-L', 'hoai-42', 'new-session', '-d', '-s', 'hoai-42', '-x', '200', '-y', '50', '-c', box.realWorkdir,
     '/bin/sh', '-c', 'err=$1; shift; exec "$@" 2>>"$err"', 'hoai-stderr', join(box.state, 'hoai.err'),
-    '/usr/bin/env', 'HOAI_SUPERVISED=1', 'HOAI_SUPERVISED_ASSISTANT_ID=42', 'BGOS_TMUX_SESSION=hoai-42', 'BGOS_TMUX_SOCKET=hoai-42',
+    // -u: the root sandbox marker reaches hoai only as run.sh's own argument (test/bgos-agent.sandbox.test.ts).
+    '/usr/bin/env', '-u', 'HOAI_ROOT_SANDBOX', 'HOAI_SUPERVISED=1', 'HOAI_SUPERVISED_ASSISTANT_ID=42', 'BGOS_TMUX_SESSION=hoai-42', 'BGOS_TMUX_SOCKET=hoai-42',
     box.fakeNode, join(box.mktRoot, 'bin', 'hoai-core.mjs'),
   ])
   assert.deepEqual(calls[launched + 1], ['tmux', '-L', 'hoai-42', 'set-option', '-g', 'window-size', 'manual'])
