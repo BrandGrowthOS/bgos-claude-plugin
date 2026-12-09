@@ -647,6 +647,18 @@ function walkedSources(extra: Record<string, string>): Record<string, string> {
  * (j) a const name is folded to its same file initializer, and an array
  *     literal's .join(sep) and a string's .concat(...) are folded, before a
  *     string is matched; a const key that folds to a loader name is refused.
+ *
+ * SCOPE (Data's ruling, lane stuckfix10, after the guard's third round of new
+ * bypasses): this guard's job is to catch an honest mistake, such as a second
+ * plain import of the store or a direct write of the held file (by its name,
+ * split or not), the way a person or an agent editing the plugin would make
+ * it. Its job is not to win against deliberate obfuscation inside our own
+ * code: a name built at run time by other means, code written to hide from a
+ * parser, or a write with no name at all (REPORT-RVSTUCKLIMIT10 V6
+ * overwrites every .json file in the agent's folder and passes it). A future
+ * reviewer who finds a new deliberate bypass reports it as a note, not a FIX.
+ * A run time door (the store opening only with a value server.ts creates and
+ * keeps) would hold where a parser cannot; it is not built.
  */
 function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record<string, string> = {}): string[] {
   const STORE = 'lib/held-limit-store.ts'
