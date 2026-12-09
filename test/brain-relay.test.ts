@@ -256,6 +256,38 @@ test('N3 relay: a stream with no key goes through byte for byte, by event, even 
   assert.equal(raw, MSG_START + events.join('') + MSG_END)
 })
 
+test('N3 relay: CRLF line endings and a ping between the pieces still give claude [key]', async () => {
+  const crlf = (s: string) => s.replace(/\n/g, '\r\n')
+  const { raw } = await throughRelay(
+    claudeStream([
+      crlf(open({ type: 'text', text: '' })),
+      crlf(delta(`k ${KEY.slice(0, 11)}`)),
+      crlf(sseEv({ type: 'ping' })),
+      crlf(delta(`${KEY.slice(11)} z`)),
+      crlf(stop()),
+    ]),
+  )
+  const lf = raw.replace(/\r\n/g, '\n')
+  assert.deepEqual(formsIn(claudeReads(lf)), [], raw)
+  assert.equal(assemble(lf).blocks.get(0)!.text, 'k [key] z')
+  wellFormed(lf)
+})
+
+test('N3 relay: tool arguments with only some characters of the key escaped, and a key in a block start, reach claude as [key]', async () => {
+  const mixed = [...KEY].map((c, i) => (i % 3 === 0 ? `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}` : c)).join('')
+  const { raw } = await throughRelay(
+    claudeStream([
+      open({ type: 'tool_use', id: `toolu_${KEY}`, name: 'reply', input: {} }),
+      jdelta(`{"text":"${mixed.slice(0, 17)}`),
+      jdelta(`${mixed.slice(17)}"}`),
+      stop(),
+    ]),
+  )
+  assert.deepEqual(formsIn(claudeReads(raw)), [], raw)
+  assert.deepEqual(JSON.parse(assemble(raw).blocks.get(0)!.json), { text: '[key]' })
+  wellFormed(raw)
+})
+
 // ---------------------------------------------------------------- B5, B6, T2, T6: JSON \u escapes
 
 test('B5 relay: a plain JSON answer with the key written as JSON \\u escapes reaches claude as [key]', async () => {
