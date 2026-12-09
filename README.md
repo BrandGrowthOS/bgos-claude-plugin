@@ -131,7 +131,8 @@ for permission."* Yes is remembered for root on this machine
 starts there gets `IS_SANDBOX=1`, including the always-on service. Its unit
 gets one line, hoai's marker `Environment="HOAI_ROOT_SANDBOX=1"`, and never an
 `IS_SANDBOX` line; run.sh turns the marker into `IS_SANDBOX=1` and hands it on
-through its tmux session. No is remembered the same way and changes nothing.
+to hoai, with tmux or without, and the marker reaches hoai only beside hoai's
+own value. No is remembered the same way and changes nothing.
 
 ```bash
 hoai-agent install --assistant <id> --always-on --sandbox   # scripted: Yes, no question
@@ -146,7 +147,8 @@ not ask and leaves it as it is; one line says `hoai sandbox on` records it.
 `hoai-agent install` asks even when its own shell has `IS_SANDBOX=1`, because
 the service never sees the installer's shell. hoai drops `IS_SANDBOX` after a
 No only where the value came from its own marker; a value you set by hand in
-your own override reaches hoai with no marker, so it stays, even after
+your own override reaches hoai with no marker, with tmux or without, so it
+stays, even after
 `--sandbox` and then `hoai sandbox off` (which says so, and where to remove
 it). Ctrl-C at the question stops: hoai exits 130 and `hoai-agent install`
 stops, saying nothing of the agent was written. Ctrl-D (no answer) says nothing was
