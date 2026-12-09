@@ -12,6 +12,8 @@ const usageModules = ['lib/subscription-usage.mjs', 'lib/subscription-usage-stor
 // the line is still checked. Names are built from pieces so these lines pass.
 const OAUTH_VAR = ['CLAUDE', 'CODE', 'OAUTH', 'TOKEN'].join('_')
 const PAIRING_FILE = ['credentials', 'json'].join('\\.')
+// The helper account watcher test's own fixture object of HOAI pairing fields.
+const PAIRING_FIXTURE = 'credentials'
 const exceptions: { file: string; words: RegExp; why: string }[] = [
   {
     file: 'lib/claude-code-brain.mjs',
@@ -30,6 +32,25 @@ const exceptions: { file: string; words: RegExp; why: string }[] = [
     words: new RegExp(`pairingFromCredentials\\(readFile\\(joinDir\\(agentDir\\(home\\), '${PAIRING_FILE}'\\)\\), id, env\\)`),
     why:
       "The launcher reads this agent's own HOAI pairing (assistantId, pairingToken, backendUrl) from ~/.bgos-agent to ask HOAI for its brain. That file is HOAI's pairing, the same one the daemon uses, never a Claude or Codex sign in.",
+  },
+  // Review rvprovider6 (plugin CI): the two helper account tests.
+  {
+    file: 'test/helper-account-launch.test.ts',
+    words: new RegExp(`join\\(home, '\\.bgos-agent', ('watcher', )?'${PAIRING_FILE}'\\)`, 'g'),
+    why:
+      "The helper account launch tests write and move HOAI's own pairing file (the watcher's and the agent's slot under ~/.bgos-agent) inside a scratch home the test makes. It is HOAI's pairing, never a Claude or Codex sign in, and no real home is read.",
+  },
+  {
+    file: 'test/helper-account-launch.test.ts',
+    words: new RegExp(`${OAUTH_VAR}(: 'fixture(-ambient-credential)?'|, undefined)`, 'g'),
+    why:
+      "The helper account launch must not pass an ambient Claude sign in variable to the account it starts: the test puts a made up value ('fixture...') in the launch environment and asserts it is gone. No sign in is read.",
+  },
+  {
+    file: 'test/helper-account-watcher.test.ts',
+    words: new RegExp(`join\\(home, '\\.bgos-agent', 'watcher', '${PAIRING_FILE}'\\)|\\{ \\.\\.\\.${PAIRING_FIXTURE}, token: 'fixture-token' \\}`, 'g'),
+    why:
+      "The helper account watcher tests write the watcher's own HOAI pairing file, with a made up token, inside a scratch home the test makes, spreading the test's own fixture object of HOAI pairing fields into it. It is HOAI's pairing, never a Claude or Codex sign in.",
   },
 ]
 
@@ -100,7 +121,8 @@ test('the helper account tests pass the guard with their written exceptions; a s
     lineViolates(launch, `+  const env: any = { ${name}: 'fixture-ambient-credential', HOAI_HELPER_ACCOUNT_RESTART: 'previous fixture job' }`),
     false,
   )
-  assert.equal(lineViolates(watcher, `+  write(join(home, '.bgos-agent', 'watcher', '${pairingFile}'), { ...credentials, token: 'fixture-token' })`), false)
+  const spread = ['..', PAIRING_FIXTURE].join('.')
+  assert.equal(lineViolates(watcher, `+  write(join(home, '.bgos-agent', 'watcher', '${pairingFile}'), { ${spread}, token: 'fixture-token' })`), false)
   // Their twins in the same files.
   assert.equal(lineViolates(launch, `+  const oldSlot = join(home, '.bgos-agent', '${pairingFile}')`), false)
   assert.equal(lineViolates(launch, `+  assert.equal(env.${name}, undefined)`), false)
