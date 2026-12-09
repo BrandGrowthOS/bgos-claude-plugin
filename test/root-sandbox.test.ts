@@ -320,6 +320,17 @@ test('0.91.34: the version moves everywhere, and the CHANGELOG and README say wh
   ]) {
     assert.match(entry, said)
   }
+  // What holds after the marker fix, on every path run.sh starts hoai by: the marker reaches hoai
+  // only beside hoai's own value, with tmux (a fresh server copies run.sh's environment) or without.
+  for (const said of [
+    /or of hoai's own launch when the host has no tmux/,
+    /a fresh tmux server copies run\.sh's whole environment/,
+    /the marker reaches hoai only beside hoai's own value/,
+    /reaches hoai with no marker, with tmux or without, so a stored No never removes it, not even `--sandbox` at install followed by `hoai sandbox off`/,
+    /on every launch path: a fresh tmux server, one that already exists, and no tmux/,
+  ]) {
+    assert.match(entry, said)
+  }
   // The claims N1 and N2 broke are gone.
   assert.doesNotMatch(entry, /`hoai-agent install` ask nothing/)
   assert.doesNotMatch(entry, /nothing was changed"/)
@@ -343,6 +354,10 @@ test('0.91.34: the version moves everywhere, and the CHANGELOG and README say wh
   ]) {
     assert.match(section, said)
   }
+  // After the marker fix: handed on with tmux or without, and only beside hoai's own value.
+  assert.match(section, /hands it on to hoai, with tmux or without, and the marker reaches hoai only beside hoai's own value/)
+  assert.match(section, /reaches hoai with no marker, with tmux or without, so it stays, even after `--sandbox` and then `hoai sandbox off`/)
+  assert.doesNotMatch(section, /hands it on through its tmux session/, 'not tmux only')
   assert.doesNotMatch(section, /stops with nothing changed/)
   assert.doesNotMatch(section, dashes, 'no em or en dashes')
 })
