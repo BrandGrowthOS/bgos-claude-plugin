@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.33
+
+Email attachments are refused when a pass heading starts with a credential qualifier beside a Service, App or Bank cell. Ticket headings such as Day pass and Season pass still go through.
+
 ## 0.91.32
 
 **An email attachment is sent only when HOAI can confirm the file it opened is the one you named.** Before attaching, the plugin checks that the opened file is still at that location, is a plain file and has one name only. On macOS the location lookup now stops at its timeout. When the location cannot be confirmed, the file is not attached and the agent gets one plain sentence saying so.
