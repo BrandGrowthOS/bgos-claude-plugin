@@ -91,6 +91,8 @@ const PASSWORD_COLUMN = new RegExp(String.raw`^(?:.*[ _-])?(?:pass(?:word|wd)s?|
  * Round 6: not pins, the plural (`Item | Pins | Site` is a stock list).
  */
 const LOOSE_PASSWORD_COLUMN = /^(?:.*[ _-])?(?:pass|pws?|pwds?|pin|pin[ _-]?codes?|secret)$/
+/** A leading credential qualifier distinguishes a pass heading from a ticket beside Service, App or Bank. */
+const PASS_QUALIFIER = /^(?:master|admin|root|login|my|your|online|db)[ _-]/
 /** A user, login, email or site column: what a home made password table puts beside the password. */
 const ACCOUNT_WORDS = String.raw`user(?: ?name)?|userid|login(?: ?name)?|e-?mail(?: address)?|account|(?:web ?)?site|sitio|url|uri|benutzername|identifiant|usuario|utilisateur`
 const ACCOUNT_COLUMN = new RegExp(String.raw`^(?:.*[ _-])?(?:${ACCOUNT_WORDS})$`)
@@ -246,7 +248,7 @@ function namesStrict(name: string, rule: RegExp = PASSWORD_COLUMN): boolean {
  * in it. Round 10: no gradebook exemption (rounds 8 and 9 let a pass column beside a grade go; each narrowing was
  * fooled by where the cells sat), so Student, Email, Grade, Pass is refused, as it was before round 8. Round 16: a lone
  * bank, service or app cell is an account cell beside a loose one too, so Bank, Card, PIN is refused. Round 17: but
- * not beside a cell of two or more words ending in pass, so Service over Day pass (a price list) goes.
+ * not beside a cell of two or more words ending in pass unless it starts with a credential qualifier.
  */
 class PasswordRow {
   cells = 0
@@ -255,13 +257,12 @@ class PasswordRow {
   private account = false
   /**
    * Round 15: a password word in a label (a 3 word cell that ends with a colon), and an account word on its own. Round
-   * 16: a loose cell pairs with an account word on its own too (ACCOUNT_CELL: Bank | Card | PIN, App, PIN). Round 17:
-   * only a loose cell that is not two or more words ending in pass (looseBare: Pass, PIN, Card PIN, PW, Secret, not
-   * Day pass or Xbox Game Pass, which a price list headed Service lays down column A).
+   * 16: a loose cell pairs with an account word on its own too. For a multiword pass heading the first word must
+   * qualify it, since a price list headed Service can have ticket names down column A.
    */
   private labelLoose = false
   private accountCell = false
-  private looseBare = false
+  private looseForAccountCell = false
 
   /**
    * Round 11: the stage's budget, read every ROW_CELLS_PER_CHECK cells (a row of a sheet may hold 50000 cells), and
@@ -276,7 +277,7 @@ class PasswordRow {
     if (namesStrict(name)) this.strict = true
     if (LOOSE_PASSWORD_COLUMN.test(name)) {
       this.loose = true
-      if (!/^.+[ _-]pass$/i.test(name)) this.looseBare = true
+      if (!/^.+[ _-]pass$/i.test(name) || PASS_QUALIFIER.test(name)) this.looseForAccountCell = true
     }
     if (ACCOUNT_COLUMN.test(name)) this.account = true
     if (ACCOUNT_CELL.test(name)) this.accountCell = true
@@ -291,7 +292,7 @@ class PasswordRow {
   }
 
   get names(): boolean {
-    return this.strict || (this.loose && this.account) || (this.looseBare && this.accountCell) || (this.labelLoose && this.accountCell)
+    return this.strict || (this.loose && this.account) || (this.looseForAccountCell && this.accountCell) || (this.labelLoose && this.accountCell)
   }
 }
 
