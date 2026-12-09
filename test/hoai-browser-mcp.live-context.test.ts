@@ -1,6 +1,6 @@
 /**
- * After a session restart the agent's browser tools appear as the turn goes live, not up to a minute later
- * (board row 94c6a3fb, first carried by plugin PR #276).
+ * After a session restart the agent's browser tools appear as the turn goes live, not when a later 20 s probe happens
+ * to land inside a turn (board row 94c6a3fb, first carried by plugin PR #276).
  *
  * THE DEFECT. A managed shim (HOAI_RELAY_CONTEXT_FILE set) refuses a turn context whose live is not true, and a
  * refused context is offline mode: tools/list serves hoai_browser_status alone. A restarted session's shim starts
@@ -8,13 +8,15 @@
  * the 20 s host probe (RELAY_PROBE_MS) happened to land inside a live turn, and notifications/tools/list_changed fired
  * only on that mode change. Measured in the field: app connected at 3.15 s, list_changed at 60.24 s.
  *
- * THE FIX. While the last resolve met a refused context, the shim reads its context file every second (a local read,
- * no request) and resolves the moment the context turns valid, so list_changed follows the live turn.
+ * THE FIX. While the shim is offline it reads its context file every second (a local read, no request). A refused
+ * context arms the watch, whether a resolve or a watch tick met it, so a turn that ends while offline (the desktop
+ * app closed, or quit mid session) arms it too; the moment the context turns valid the shim resolves, so list_changed
+ * follows the live turn.
  *
  * These cases hold: the browser tools are offered within a few seconds of the turn going live with the probe at its
- * default; a turn that goes live on a host with no browser (no desktop app online) still lists hoai_browser_status
- * alone and costs one host probe; a context that is not live never reaches the backend; and a turn that ends still
- * refuses the next call.
+ * default, also on the turn after one that met a closed app or an app that quit mid session; a turn that goes live on
+ * a host with no browser (no desktop app online) still lists hoai_browser_status alone and costs one host probe; a
+ * context that is not live never reaches the backend; and a turn that ends still refuses the next call.
  *
  * Real shim process, disposable HTTP backend, no browser, no account.
  * Run with: node --import tsx --test test/hoai-browser-mcp.live-context.test.ts
@@ -146,6 +148,47 @@ test('a host with no browser still lists hoai_browser_status alone when the turn
   assert.equal(r.listChanged(live), undefined, 'still offline, so the list did not change')
   assert.deepEqual(await r.toolNames(), ['hoai_browser_status'], 'a host with no browser lists the status tool alone')
   assert.equal((await r.request('tools/call', { name: 'browser_snapshot', arguments: {} })).result?.isError, true, 'the offline refusal is unchanged')
+  assert.equal(r.stderr(), '')
+})
+
+test('after a turn on a closed app, the next turn lists the tools as it goes live once the app is open', async (t) => {
+  const r = await rig(t)
+  await r.initialize()
+  assert.deepEqual(await r.toolNames(), ['hoai_browser_status'])
+  r.publish(true) // turn 1, desktop app closed
+  await wait(2_500)
+  assert.deepEqual(await r.toolNames(), ['hoai_browser_status'], 'app closed: status tool alone')
+  r.publish(false) // turn 1 ends
+  r.state.hostOnline = true // the owner opens the app
+  await wait(2_000)
+  r.publish(true) // turn 2 goes live, well inside one 20 s probe
+  const live = Date.now()
+  const gap = await r.waitListChanged(live, LIMIT_MS)
+  t.diagnostic(`turn 2 live to list_changed: ${gap === null ? `none in ${LIMIT_MS}` : gap} ms`)
+  assert.ok(gap !== null, 'turn 2 went live with the app open, but list_changed waits for the next 20 s probe')
+  assert.deepEqual(await r.toolNames(), ['browser_snapshot'])
+  assert.equal(r.stderr(), '')
+})
+
+test('after the app quits mid session, the next turn lists the tools as it goes live once the app is back', async (t) => {
+  const r = await rig(t)
+  r.state.hostOnline = true
+  await r.initialize()
+  r.publish(true)
+  assert.notEqual(await r.waitListChanged(Date.now() - 50, LIMIT_MS), null)
+  assert.deepEqual(await r.toolNames(), ['browser_snapshot'])
+  r.state.hostOnline = false // the app quits mid turn
+  assert.equal((await r.request('tools/call', { name: 'browser_snapshot', arguments: {} })).result?.isError, true)
+  assert.deepEqual(await r.toolNames(), ['hoai_browser_status'], 'app gone: status tool alone')
+  r.publish(false)
+  r.state.hostOnline = true // the app is back between turns
+  await wait(2_000)
+  r.publish(true)
+  const live = Date.now()
+  const gap = await r.waitListChanged(live, LIMIT_MS)
+  t.diagnostic(`next turn live to list_changed: ${gap === null ? `none in ${LIMIT_MS}` : gap} ms`)
+  assert.ok(gap !== null, 'the next turn went live with the app back, but list_changed waits for the next 20 s probe')
+  assert.deepEqual(await r.toolNames(), ['browser_snapshot'])
   assert.equal(r.stderr(), '')
 })
 
