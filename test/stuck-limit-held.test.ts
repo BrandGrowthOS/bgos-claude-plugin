@@ -1256,8 +1256,10 @@ test("stuckfix10 (Data's ruling 2): the door guard's header states its scope, ho
 // its own one level down, which the supervisor never names or writes in.
 
 /** Every path bin/bgos-agent names inside an agent's state folder, with the function it sits in. */
-function supervisorStatePaths(): Array<{ path: string; fn: string }> {
-  const lines = readFileSync(new URL('../bin/bgos-agent', import.meta.url), 'utf8').split('\n')
+function supervisorStatePaths(
+  agent = readFileSync(new URL('../bin/bgos-agent', import.meta.url), 'utf8'),
+): Array<{ path: string; fn: string }> {
+  const lines = agent.split('\n')
   const out: Array<{ path: string; fn: string }> = []
   let fn = ''
   for (const line of lines) {
@@ -1269,6 +1271,20 @@ function supervisorStatePaths(): Array<{ path: string; fn: string }> {
     for (const m of line.matchAll(/\$\{?STATE_ROOT\}?"?\/"?\$/g)) out.push({ path: `STATE_ROOT/${m.index}`, fn: `${fn} (an agent folder by its id)` })
   }
   return out
+}
+
+/**
+ * The supervisor's paths that are not one of its own files directly in the
+ * state folder. Only the uninstall (remove_state_keep_pin) takes whole
+ * entries, the held folder included: it ends the agent's claude, so the stop
+ * on its picker ends with it.
+ */
+function supervisorWritesBeside(named: Array<{ path: string; fn: string }>): Array<{ path: string; fn: string }> {
+  return named.filter(
+    (n) =>
+      !(n.fn === 'remove_state_keep_pin' && /^[.[\]!?*]+$/.test(n.path)) &&
+      (n.path.includes('/') || /[*?[]/.test(n.path) || n.path === 'held-limit' || n.path === '' || n.fn.includes('by its id')),
+  )
 }
 
 test('stuckfix11 J1: the held file has a folder of its own, and the supervisor never writes beside it', async () => {
@@ -1283,15 +1299,25 @@ test('stuckfix11 J1: the held file has a folder of its own, and the supervisor n
     assert.ok(named.some((n) => n.path === f), `the supervisor's ${f} is found`)
   }
   // Each is a file directly in the state folder, never the held folder or a
-  // path inside it. Only the uninstall (remove_state_keep_pin) takes whole
-  // entries, the held folder included: it ends the agent's claude, so the
-  // stop on its picker ends with it.
-  const beside = named.filter(
-    (n) =>
-      !(n.fn === 'remove_state_keep_pin' && /^[.[\]!?*]+$/.test(n.path)) &&
-      (n.path.includes('/') || /[*?[]/.test(n.path) || n.path === 'held-limit' || n.path === '' || n.fn.includes('by its id')),
-  )
-  assert.deepEqual(beside, [], 'the supervisor writes only its own files, directly in the state folder')
+  // path inside it.
+  assert.deepEqual(supervisorWritesBeside(named), [], 'the supervisor writes only its own files, directly in the state folder')
+})
+
+test('stuckfix12 N2: the supervisor case also sees a path built through $(statedir_for ...) and a find over the state folder', () => {
+  // REPORT-RVSTUCKLIMIT12 N2: each line after the reinstall's run.expect
+  // cleanup reaches the held folder; the last two passed the round 11 case
+  // (marked "round 11 passed it").
+  const rows = [
+    'rm -rf "$statedir"/*',
+    'rm -rf "$statedir/held-limit"',
+    'rm -rf "$(statedir_for "$ASSISTANT_ID")"/* (round 11 passed it)',
+    'find "$statedir" -mindepth 1 -mtime +1 -delete (round 11 passed it)',
+  ]
+  const missed = rows.filter((row) => {
+    const line = '  ' + row.replace(' (round 11 passed it)', '') + '\n'
+    return supervisorWritesBeside(supervisorStatePaths(supervisorWithLine(line))).length === 0
+  })
+  assert.deepEqual(missed, [], 'the supervisor case sees every line that reaches the held folder')
 })
 
 test('stuckfix11 J1: a sweep of every file directly in the state folder, by a real bash, leaves the held stop', async () => {
