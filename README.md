@@ -88,7 +88,9 @@ How the launcher applies it, before every start of that agent:
   key, and a translator for one that speaks the OpenAI format (Venice, an OpenAI style address). The key stays in the
   launcher's memory. Another process on the computer, another agent included, that reads this agent's environment
   (`ps eww`) finds no key and no hash of it. The relay drops any response header that carries the key and takes the
-  key out of the answer, a streamed one included, as it does from an error.
+  key out of the answer, a streamed one included, as it does from an error. The translator does the same to its own
+  answers, plain and streamed, tool call arguments included (review rvprovider5 N1). Both catch the key as it is and
+  in base64, base64url, hex and URL encoded form, in headers and in bodies (review rvprovider5 N2).
 - **The same OS user is the boundary**, as it already is for Claude's own sign in. HOAI hands the key only to this
   agent's own pairing (the server answers no other agent and no other person), and the provider call stays on this
   computer. But any process of that user can read that pairing file and ask HOAI for the key, just as any process of
