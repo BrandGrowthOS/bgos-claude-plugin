@@ -1264,6 +1264,16 @@ test('stuckfix11 N1: rule (a), the computed import() refusal and the .concat fol
   assert.ok(concat.some((p) => p.startsWith('server.ts: "held-limit.json"')), concat.join('\n'))
 })
 
+test('stuckfix11 (b): a lib file that reaches the store by a # specifier is refused itself, not only through package.json', () => {
+  // Rule (k) also reads package.json as raw text, so V3b's imports map naming
+  // the store is caught there too and F5 no longer fails with (b) alone taken
+  // out; this case is the one that does.
+  const src = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
+  const extra = { 'package.json': packageJsonWithHeldDoor(), 'lib/held-door-hash.ts': HELD_DOOR_HASH }
+  const problems = heldStoreModuleProblems({ ...walkedSources(extra), 'server.ts': src }, extra)
+  assert.ok(problems.some((p) => p.startsWith("lib/held-door-hash.ts: reaches the store: import { openHeldLimitStore")), problems.join('\n'))
+})
+
 test('a claude started after the record never starts a stop (a restart has no picker yet)', () => {
   const restarted = LIMIT_AT_MS + 60_000
   assert.equal(nextHeldLimit({ held: null, tail: PICKER_TAIL, nowMs: BEFORE_RESET_MS, claudeStartedAtMs: restarted }), null)
