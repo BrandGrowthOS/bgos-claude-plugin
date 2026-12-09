@@ -1267,6 +1267,12 @@ function supervisorStatePaths(
     if (def) fn = def[1]
     // $statedir in the supervisor, $sd in the run.sh it writes, $dir and $state_dir in its helpers.
     for (const m of line.matchAll(/\$\{?(?:statedir|sd|dir|state_dir)\}?"?\/([^\s"')|;]*)/g)) out.push({ path: m[1], fn })
+    // Lane stuckfix12 N2: a path built through the folder's helper ("$(statedir_for "$id")"/...).
+    for (const m of line.matchAll(/\$\(statedir_for [^)]*\)"?\/([^\s"')|;]*)/g)) out.push({ path: m[1], fn })
+    // Lane stuckfix12 N2: a find over the state folder reaches every entry in it, the held folder included.
+    for (const m of line.matchAll(/\bfind\s+"?(?:\$\{?(?:statedir|sd|dir|state_dir)\}?|\$\(statedir_for [^)]*\))"?(?=[\s;|)]|$)/g)) {
+      out.push({ path: '', fn: `${fn} (a find over the state folder at ${m.index})` })
+    }
     // An agent's folder reached from the state root by a variable ($STATE_ROOT/$id/...).
     for (const m of line.matchAll(/\$\{?STATE_ROOT\}?"?\/"?\$/g)) out.push({ path: `STATE_ROOT/${m.index}`, fn: `${fn} (an agent folder by its id)` })
   }
