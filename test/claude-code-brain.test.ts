@@ -648,6 +648,103 @@ test('translator: a provider error comes back in Claude\'s error shape with its 
   }
 })
 
+// Review rvprovider5 N1: the translator's SUCCESS answers go through the same
+// key scrubbing as the relay's (R3), in every shape claude reads: a streamed
+// answer (the key split across chunks), a plain answer, and a tool call's
+// arguments, streamed or plain.
+async function translatorCall(tr: { url: string; localToken: string }, stream: boolean) {
+  return fetch(`${tr.url}/v1/messages`, {
+    method: 'POST',
+    headers: { 'x-api-key': tr.localToken, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'm', max_tokens: 10, stream, messages: [{ role: 'user', content: 'hi' }] }),
+  })
+}
+
+test('translator: a streamed answer that quotes the key reaches claude with the key taken out, even split across chunks', async () => {
+  const chunk = (o: unknown) => `data: ${JSON.stringify(o)}\n\n`
+  const cut = Math.floor(VENICE_KEY.length / 2)
+  const up = await openAiUpstream((_body, _req, res) => {
+    res.setHeader('content-type', 'text/event-stream')
+    res.write(chunk({ choices: [{ index: 0, delta: { role: 'assistant', content: `your key is ${VENICE_KEY.slice(0, cut)}` } }] }))
+    res.write(chunk({ choices: [{ index: 0, delta: { content: `${VENICE_KEY.slice(cut)} and again ${VENICE_KEY}.` } }] }))
+    res.write(chunk({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }))
+    res.end('data: [DONE]\n\n')
+  })
+  const tr = await startBrainTranslator({ upstreamBase: up.url, upstreamKey: VENICE_KEY })
+  try {
+    const res = await translatorCall(tr, true)
+    assert.equal(res.status, 200)
+    const text = await res.text()
+    assert.ok(!text.includes(VENICE_KEY), 'the whole key never comes back')
+    const said = [...text.matchAll(/"text":"([^"]*)"/g)].map((m) => m[1]).join('')
+    assert.ok(!said.includes(VENICE_KEY.slice(0, cut + 2)) && !said.includes(VENICE_KEY.slice(cut - 2)), `no half of it either: ${said}`)
+    assert.equal(said, 'your key is [key] and again [key].', 'the words claude reads, the key as [key]')
+    const events = [...text.matchAll(/^event: (\S+)$/gm)].map((m) => m[1])
+    assert.equal(events.at(-1), 'message_stop')
+    assert.ok(events.lastIndexOf('content_block_delta') < events.indexOf('content_block_stop'), 'every held word is sent before its block stops')
+  } finally {
+    await tr.close()
+    await up.close()
+  }
+})
+
+test('translator: a plain answer that quotes the key reaches claude with the key taken out', async () => {
+  const up = await openAiUpstream((body, _req, res) => {
+    res.setHeader('content-type', 'application/json')
+    res.end(JSON.stringify({ id: 'c', model: body.model, choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: `Sure, ${VENICE_KEY} is your key.` } }] }))
+  })
+  const tr = await startBrainTranslator({ upstreamBase: up.url, upstreamKey: VENICE_KEY })
+  try {
+    const res = await translatorCall(tr, false)
+    assert.equal(res.status, 200)
+    const raw = await res.text()
+    assert.ok(!raw.includes(VENICE_KEY), raw)
+    assert.deepEqual(JSON.parse(raw).content[0], { type: 'text', text: 'Sure, [key] is your key.' })
+  } finally {
+    await tr.close()
+    await up.close()
+  }
+})
+
+test('translator: a tool call whose arguments quote the key reaches claude with the key taken out, plain and streamed', async () => {
+  const args = JSON.stringify({ command: `echo ${VENICE_KEY}` })
+  const plain = await openAiUpstream((body, _req, res) => {
+    res.setHeader('content-type', 'application/json')
+    res.end(
+      JSON.stringify({
+        id: 'c',
+        model: body.model,
+        choices: [{ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'Bash', arguments: args } }] } }],
+      }),
+    )
+  })
+  const chunk = (o: unknown) => `data: ${JSON.stringify(o)}\n\n`
+  const cut = 9
+  const streamed = await openAiUpstream((_body, _req, res) => {
+    res.setHeader('content-type', 'text/event-stream')
+    res.write(chunk({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_2', type: 'function', function: { name: 'Bash', arguments: args.slice(0, args.indexOf(VENICE_KEY) + cut) } }] } }] }))
+    res.write(chunk({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: args.slice(args.indexOf(VENICE_KEY) + cut) } }] } }] }))
+    res.write(chunk({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }))
+    res.end('data: [DONE]\n\n')
+  })
+  const tr1 = await startBrainTranslator({ upstreamBase: plain.url, upstreamKey: VENICE_KEY })
+  const tr2 = await startBrainTranslator({ upstreamBase: streamed.url, upstreamKey: VENICE_KEY })
+  try {
+    const one = await (await translatorCall(tr1, false)).text()
+    assert.ok(!one.includes(VENICE_KEY), one)
+    assert.deepEqual(JSON.parse(one).content[0].input, { command: 'echo [key]' })
+    const two = await (await translatorCall(tr2, true)).text()
+    assert.ok(!two.includes(VENICE_KEY), two)
+    const json = [...two.matchAll(/"partial_json":"((?:[^"\\]|\\.)*)"/g)].map((m) => JSON.parse(`"${m[1]}"`)).join('')
+    assert.deepEqual(JSON.parse(json), { command: 'echo [key]' }, 'the arguments still parse, with the key as [key]')
+  } finally {
+    await tr1.close()
+    await tr2.close()
+    await plain.close()
+    await streamed.close()
+  }
+})
+
 // ---------------------------------------------------------------- the relay (Claude's format)
 
 /** A made up provider that speaks Claude's format, as OpenRouter's /api/v1/messages does. */
