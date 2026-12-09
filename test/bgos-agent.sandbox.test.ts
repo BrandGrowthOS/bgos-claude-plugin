@@ -13,9 +13,11 @@
  * bin/bgos-agent and run with bash in a temp HOME. The unit's own
  * Environment= lines and ExecStart are then parsed and used to run run.sh,
  * which is the exact command systemd runs. tmux, node, ps, lsof, uname,
- * sleep, systemctl and id are recording fakes; the fake tmux runs the pane
- * command in an environment that does NOT have IS_SANDBOX (an older server's),
- * so what reaches hoai can only have come through the command line.
+ * sleep, systemctl and id are recording fakes. The fake tmux runs the pane as
+ * a real tmux does: a fresh server (the normal case) hands the pane run.sh's
+ * WHOLE environment, the unit's marker included, and a server that was
+ * already there hands it only the environment it was started with. So hoai's
+ * environment is checked on both paths, and with no tmux at all.
  *
  * Run: npx tsx --test test/bgos-agent.sandbox.test.ts
  */
@@ -94,9 +96,14 @@ function machine(t: TestContext) {
     chmodSync(path, 0o755)
     return path
   }
-  // tmux. A session's environment is its SERVER's: the pane command runs with only HOME, PATH,
-  // LOG and FAKE (what a server started before IS_SANDBOX existed would have), never run.sh's.
-  // FAKE/stale is a server already on the socket; FAKE/kill-fails makes it survive kill-server.
+  // tmux. A session's environment is its SERVER's (man tmux: "When the server is started, tmux
+  // copies the environment into the global environment"), merged into the pane command's.
+  // A FRESH server, the normal case (run.sh kills the old one first), is started by run.sh's own
+  // call, so the pane gets run.sh's WHOLE environment: the unit's marker and the owner's
+  // override included, whatever the command line says. FAKE/stale is a server already on the
+  // socket, started by an earlier run with only HOME, PATH, LOG and FAKE, plus whatever
+  // FAKE/stale-env lists (that earlier run's own environment). FAKE/kill-fails makes it survive
+  // kill-server.
   script(
     'tmux',
     `${RECORD('tmux')}
@@ -107,13 +114,19 @@ case "$sub" in
   list-sessions) [ -f "$FAKE/stale" ] && exit 0; exit 1 ;;
   kill-server) [ -f "$FAKE/kill-fails" ] && exit 1; rm -f "$FAKE/stale"; exit 0 ;;
   new-session)
-    if [ -f "$FAKE/stale" ]; then echo "new-session joined an existing server" >> "$LOG"; fi
     shift 3
     dir="."
     while [ $# -gt 0 ]; do
       case "$1" in -d) shift ;; -s|-x|-y) shift 2 ;; -c) dir="$2"; shift 2 ;; *) break ;; esac
     done
-    ( cd "$dir" && /usr/bin/env -i HOME="$HOME" PATH="$PATH" LOG="$LOG" FAKE="$FAKE" "$@" ) > "$FAKE/pane" 2>&1
+    if [ -f "$FAKE/stale" ]; then
+      echo "new-session joined an existing server" >> "$LOG"
+      old=""
+      [ -f "$FAKE/stale-env" ] && old="$(cat "$FAKE/stale-env")"
+      ( cd "$dir" && /usr/bin/env -i HOME="$HOME" PATH="$PATH" LOG="$LOG" FAKE="$FAKE" $old "$@" ) > "$FAKE/pane" 2>&1
+    else
+      ( cd "$dir" && "$@" ) > "$FAKE/pane" 2>&1
+    fi
     exit 0 ;;
   has-session) exit 1 ;;
   *) exit 0 ;;
@@ -305,7 +318,7 @@ test('run.sh: the owner\'s own IS_SANDBOX=1 goes on with no marker (marker or no
   m.runUnit(m.writeUnit('0'), [OWNER_OVERRIDE])
   const launched = m.calls().find(newSession)!
   assert.ok(launched.includes('IS_SANDBOX=1'), launched.join(' '))
-  assert.equal(launched.some((a) => a.startsWith('HOAI_ROOT_SANDBOX')), false, launched.join(' '))
+  assert.equal(launched.some((a) => a.startsWith('HOAI_ROOT_SANDBOX=')), false, launched.join(' '))
   // hoai's marker alone (a Yes): the value and the marker.
   const lone = machine(t)
   lone.writeRunSh()
@@ -319,7 +332,7 @@ test('run.sh: the owner\'s own IS_SANDBOX=1 goes on with no marker (marker or no
   both.runUnit(both.writeUnit('1'), [OWNER_OVERRIDE])
   const went = both.calls().find(newSession)!
   assert.ok(went.includes('IS_SANDBOX=1'), went.join(' '))
-  assert.equal(went.some((a) => a.startsWith('HOAI_ROOT_SANDBOX')), false, went.join(' '))
+  assert.equal(went.some((a) => a.startsWith('HOAI_ROOT_SANDBOX=')), false, went.join(' '))
   assert.deepEqual(both.calls().filter((c) => c[0] === 'node-marker'), [['node-marker', 'HOAI_ROOT_SANDBOX=unset']])
 })
 
@@ -336,11 +349,29 @@ test('the owner\'s IS_SANDBOX=1 (their own override) plus hoai\'s marker, then a
   assert.equal(r.printed.some((l) => /starts without the IS_SANDBOX=1/.test(l)), false, r.printed.join('\n'))
 })
 
-test('--sandbox at install, then hoai sandbox off: a value the owner set by hand still reaches claude; hoai\'s own one is dropped', async (t) => {
+/**
+ * How run.sh reaches hoai: a fresh tmux server (the normal case), no tmux on the host, or a
+ * server an earlier run started, still on the socket after the kill, with that run's own
+ * environment (the unit's marker, and the owner's override when there is one).
+ */
+type LaunchPath = 'fresh tmux server' | 'no tmux' | 'earlier server'
+const LAUNCH_PATHS: LaunchPath[] = ['fresh tmux server', 'no tmux', 'earlier server']
+function takePath(m: ReturnType<typeof machine>, path: LaunchPath, byHand: boolean) {
+  if (path === 'no tmux') rmSync(join(m.bin, 'tmux'))
+  if (path === 'earlier server') {
+    writeFileSync(join(m.fake, 'stale'), '')
+    writeFileSync(join(m.fake, 'kill-fails'), '')
+    writeFileSync(join(m.fake, 'stale-env'), byHand ? 'HOAI_ROOT_SANDBOX=1 IS_SANDBOX=1' : 'HOAI_ROOT_SANDBOX=1')
+  }
+}
+
+test('--sandbox at install, then hoai sandbox off: a value the owner set by hand still reaches claude; hoai\'s own one is dropped (fresh tmux server, no tmux, an earlier server)', async (t) => {
   if (!ready(t)) return
   const helper = join(repoRoot, 'bin', 'hoai-agent-service.mjs')
-  for (const byHand of [true, false]) {
-    const m = machine(t)
+  // One subtest per launch path, so each path passes or fails on its own.
+  for (const path of LAUNCH_PATHS) await t.test(path, async (st) => { for (const byHand of [true, false]) {
+    const m = machine(st)
+    takePath(m, path, byHand)
     // hoai-agent install --sandbox: the real helper stores Yes, install_systemd writes the unit with it.
     const said = spawnSync(process.execPath, [helper, 'sandbox', '--os', 'Linux', '--uid', '0', '--flag', '1'], { encoding: 'utf8', env: { HOME: m.home, PATH: '/usr/bin:/bin' } })
     assert.match(String(said.stdout), /^sandbox=1$/m, said.stderr)
@@ -351,17 +382,44 @@ test('--sandbox at install, then hoai sandbox off: a value the owner set by hand
     assert.equal(off.code, 0, off.printed.join('\n'))
     assert.equal(JSON.parse(readFileSync(rootSandboxPath(m.home), 'utf8')).answer, 'no')
     // The service restarts: the unit, the owner's override if any, run.sh, then the real hoai.
-    m.runUnit(unit, byHand ? [OWNER_OVERRIDE] : [])
-    const r = await hoaiStartsWith(m.hoaiEnv(), m.home, m.workdir)
+    const ran = m.runUnit(unit, byHand ? [OWNER_OVERRIDE] : [])
+    assert.equal(ran.status, 0, `${path}: ${m.agentLog()}`)
+    const hoaiEnv = m.hoaiEnv()
+    assert.equal(hoaiEnv.IS_SANDBOX, '1', `${path}: hoai is handed IS_SANDBOX=1 either way`)
+    // The marker reaches hoai only beside hoai's own value, never beside the owner's.
+    assert.equal(hoaiEnv.HOAI_ROOT_SANDBOX, byHand ? undefined : '1', `${path}, by hand ${byHand}: the marker`)
+    const r = await hoaiStartsWith(hoaiEnv, m.home, m.workdir)
     assert.equal(r.code, 0, r.printed.join('\n'))
     if (byHand) {
-      assert.equal(r.childEnv?.IS_SANDBOX, '1', `set by hand: stays. ${r.printed.join(' | ')}`)
+      assert.equal(r.childEnv?.IS_SANDBOX, '1', `${path}, set by hand: stays. ${r.printed.join(' | ')}`)
+      assert.equal(r.printed.some((l) => /starts without the IS_SANDBOX=1/.test(l)), false, `${path}: ${r.printed.join('\n')}`)
     } else {
-      assert.equal(r.childEnv && 'IS_SANDBOX' in r.childEnv, false, `hoai's own: dropped. ${r.printed.join(' | ')}`)
-      assert.ok(r.printed.some((l) => /starts without the IS_SANDBOX=1 hoai put in its service/.test(l)), r.printed.join('\n'))
+      assert.equal(r.childEnv && 'IS_SANDBOX' in r.childEnv, false, `${path}, hoai's own: dropped. ${r.printed.join(' | ')}`)
+      assert.ok(r.printed.some((l) => /starts without the IS_SANDBOX=1 hoai put in its service/.test(l)), `${path}: ${r.printed.join('\n')}`)
     }
     assert.equal(r.childEnv && 'HOAI_ROOT_SANDBOX' in r.childEnv, false, 'the marker never reaches claude')
-  }
+  } })
+})
+
+test('the owner\'s IS_SANDBOX=1 set by hand survives a stored No on every launch path: a fresh tmux server, no tmux, an earlier server; with no override, nothing is set', async (t) => {
+  if (!ready(t)) return
+  for (const path of LAUNCH_PATHS) await t.test(path, async (st) => { for (const answer of ['1', '0'] as const) for (const byHand of [true, false]) {
+    const m = machine(st)
+    takePath(m, path, byHand)
+    if (path === 'earlier server' && answer === '0') writeFileSync(join(m.fake, 'stale-env'), byHand ? 'IS_SANDBOX=1' : '')
+    m.writeRunSh()
+    const ran = m.runUnit(m.writeUnit(answer), byHand ? [OWNER_OVERRIDE] : [])
+    assert.equal(ran.status, 0, `${path}: ${m.agentLog()}`)
+    mkdirSync(join(m.home, '.bgos-agent'), { recursive: true })
+    writeFileSync(rootSandboxPath(m.home), JSON.stringify({ answer: 'no' }))
+    const hoaiEnv = m.hoaiEnv()
+    const what = `${path}, unit ${answer}, by hand ${byHand}`
+    assert.equal(hoaiEnv.HOAI_ROOT_SANDBOX, !byHand && answer === '1' ? '1' : undefined, `${what}: the marker`)
+    const r = await hoaiStartsWith(hoaiEnv, m.home, m.workdir)
+    assert.equal(r.code, 0, r.printed.join('\n'))
+    assert.equal(r.childEnv?.IS_SANDBOX, byHand ? '1' : undefined, `${what}: ${r.printed.join(' | ')}`)
+    assert.equal(r.childEnv && 'HOAI_ROOT_SANDBOX' in r.childEnv, false, `${what}: the marker never reaches claude`)
+  } })
 })
 
 test('the exact command the unit runs: hoai\'s marker in the unit reaches hoai as IS_SANDBOX=1 through run.sh and the tmux command line, never through tmux\'s own environment', (t) => {
@@ -377,11 +435,14 @@ test('the exact command the unit runs: hoai\'s marker in the unit reaches hoai a
   assert.deepEqual(launched, [
     'tmux', '-f', '/dev/null', '-L', 'hoai-42-home-test', 'new-session', '-d', '-s', 'hoai-42-home-test', '-x', '200', '-y', '50', '-c', m.realWorkdir,
     '/bin/sh', '-c', 'err=$1; shift; exec "$@" 2>>"$err"', 'hoai-stderr', join(m.state, 'hoai.err'),
-    '/usr/bin/env', 'HOAI_SUPERVISED=1', 'HOAI_SUPERVISED_ASSISTANT_ID=42', 'BGOS_TMUX_SESSION=hoai-42-home-test', 'BGOS_TMUX_SOCKET=hoai-42-home-test', 'IS_SANDBOX=1',
+    // -u first: env removes the marker the server's own environment has (a fresh server copies
+    // run.sh's), then sets what run.sh hands on, so hoai has the marker only from this line.
+    '/usr/bin/env', '-u', 'HOAI_ROOT_SANDBOX',
+    'HOAI_SUPERVISED=1', 'HOAI_SUPERVISED_ASSISTANT_ID=42', 'BGOS_TMUX_SESSION=hoai-42-home-test', 'BGOS_TMUX_SOCKET=hoai-42-home-test', 'IS_SANDBOX=1',
     'HOAI_ROOT_SANDBOX=1',
     m.fakeNode, join(m.cloneRoot, 'bin', 'hoai-core.mjs'),
   ])
-  // The pane ran with an environment that had no IS_SANDBOX: hoai has it anyway, and the marker with it.
+  // The unit has no IS_SANDBOX: hoai has it anyway, from the command line, and the marker with it.
   assert.deepEqual(m.calls().filter((c) => c[0] === 'node-env'), [['node-env', 'IS_SANDBOX=1']])
   assert.deepEqual(m.calls().filter((c) => c[0] === 'node-marker'), [['node-marker', 'HOAI_ROOT_SANDBOX=1']])
 })
