@@ -14,11 +14,31 @@ Notable changes to the HOAI Claude Code plugin.
 
 **The held usage limit stop lives in one store, and its guard loads it.** The 0.91.30 guard read `server.ts` as text, and two review mutants survived it: passing `held: heldLimit && null`, and setting `heldLimit = null` right after the boot read. The held stop's wiring (the file read at boot, the stop moved in memory and in its file, and the account error every heartbeat reports) is now `lib/held-limit-store.ts`, which loads without starting a daemon. `test/stuck-limit-held.test.ts` puts a held file in a temp home, opens the store and asserts what the heartbeat reports, past the reset too; `server.ts` keeps one store opened before the boot heartbeat and only three calls into it, pinned as text, with no copy of the stop of its own. The heartbeat's words are unchanged. (BGOS mission 559 goal 2, lane stuckfix4, REPORT-RVSTUCKLIMIT3 H5.)
 
+## 0.91.32
+
+**An email attachment is sent only when HOAI can confirm the file it opened is the one you named.** Before attaching, the plugin checks that the opened file is still at that location, is a plain file and has one name only. On macOS the location lookup now stops at its timeout. When the location cannot be confirmed, the file is not attached and the agent gets one plain sentence saying so.
+
+## 0.91.31
+
+**The Windows build guard catches four more ways to hide a window.** `npm run guard:win` (`scripts/build-guard.mjs`) now also reports, in native code: `CREATE_NO_WINDOW` or `DETACHED_PROCESS` written as a number (hex, binary, octal, with underscores or a type suffix, alone, OR'ed or already summed) on a line that names flags or a `CreateProcess` call; `SW_HIDE`; and `wShowWindow` set to `SW_HIDE` or to 0. In every root it now also reports `ITaskService`. A decimal counts only on a line that names creation flags or a `CreateProcess` call, so a byte offset such as `offset + 78` passes. Names are allowed: `CREATE_NO_WINDOW` is not reported, a number for it is. There are still no exemptions and no suppression comments.
+
+Review round 2: a launch call that rustfmt writes one argument per line is checked to its own closing paren (parens in strings, chars and comments do not count), and `STARTF_USESHOWWINDOW` is reported unless a visible `wShowWindow` (a non-zero number or an `SW_` name other than `SW_HIDE`) is set beside it, because a zeroed `STARTUPINFOW` leaves it at 0, which is `SW_HIDE`; a visible value in a comment or a string does not count; the one number this found in native code, in the helper's test support, is now named; 67 more cases in `test/build-guard.test.ts`, 41 of them red before the matcher change.
+
+The helper's own hidden-window flag is now written by name with the same bits: `CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT` in `hoai-common` `config.rs` and its contract test, and `CREATE_NO_WINDOW` in `hoai-helper` `build.rs`, which now takes `windows-sys` (the workspace entry) as a Windows only build dependency. `Cargo.lock` is unchanged.
+
+Guards: `test/build-guard.test.ts` (15 new cases, red before the matcher change) with its fixtures. Notes and limits: `docs/notes/feat-glasshelper-s2-guard.md`.
+
 ## 0.91.30
 
 **The held usage limit stop's wiring is now guarded.** No code changes. A test reads `server.ts` and fails when the heartbeat stops carrying the held stop (`currentAccountError` passing `held: heldLimit`, which the heartbeat's `lastError` reads) or when the held file is no longer read at boot before the boot heartbeat. A review mutant that dropped `held: heldLimit` passed all 195 tests before this. (0.91.29 is taken by another fix on the public plugin.)
 
 Guards: `test/stuck-limit-held.test.ts`.
+
+## 0.91.29
+
+**An email that waits for the owner's Send is reported as waiting, never as "I cannot send".** In Ask me before every send, `email_send` writes a draft the owner sends, and the tool told the agent "Not sent: your owner sends every email themselves", so agents told their owner they could not send email. The answer now says the email waits for the owner's Send in the Email chat, where they can edit it first, and tells the agent to say so and never that it cannot send. The server's email card answer (`outcome: 'waiting_for_owner'`, when the email card in the agent's chat is on) had no case and fell to "Not sent as far as HOAI can tell" as an error; it now says the email is on a card in the agent's chat with its owner, where they can send it, edit it first or keep it as a draft, with the held reason when a rule held it, for emails with and without files. A Drafts only draft the server put on the email card (a `cardId` on the draft answer) is named as on the card in the chat, not in the Email chat, and the held reasons `approval_required`, `too_long_to_approve` and `domain_off` read as plain sentences instead of an unnamed rule. The `email_send` description says the same, and says an email with files gets no approval card (the email card can still show it). Nothing about when an email is sent changes: the server still decides and Send stays the owner's.
+
+Guards: seven cases in `test/agent-email-send.test.ts` and `test/agent-email-files.test.ts` (the card answer with and without a reason, the plain draft, the card answer with files, the three named reasons, the Drafts only card draft, the files sentence in the description); all seven fail on the previous version.
 
 ## 0.91.28
 
