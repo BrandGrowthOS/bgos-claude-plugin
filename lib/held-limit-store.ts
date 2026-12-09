@@ -17,16 +17,45 @@
  * keeps no copy of the stop of its own.
  */
 
-import { join } from 'node:path'
+import { existsSync, mkdirSync, renameSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 
 import { heartbeatClaudeAccountError, type ClaudeLoginState } from './claude-login.ts'
 import type { RestingEpisode } from './resting.ts'
 import { readHeldLimitFile, writeHeldLimitFile, type HeldLimit } from './stuck-limit.ts'
 import { agentStateDir } from './update-readiness.ts'
 
-/** Where an agent's held stop lives: its own state folder, else the shared fallback. */
+/**
+ * The held stop's own folder inside the agent's state folder (lane
+ * stuckfix11, REPORT-RVSTUCKLIMIT11 J1). The bash supervisor (bin/bgos-agent)
+ * works in the state folder itself: it writes run.sh, failcount and
+ * launch-status there and removes stale files there on a reinstall. It never
+ * names or writes in this folder, so a "start clean" line in the supervisor
+ * cannot take the stop with it.
+ */
+const HELD_FOLDER = 'held-limit'
+
+/** Where an agent's held stop lives: a folder of its own in its state folder, else in the shared fallback. */
 export function heldLimitFilePath(home: string, assistantId: string | number | null | undefined): string {
-  return join(agentStateDir(home, assistantId) ?? join(home, '.bgos-agent', 'unknown'), 'held-limit.json')
+  return join(agentStateDir(home, assistantId) ?? join(home, '.bgos-agent', 'unknown'), HELD_FOLDER, 'held-limit.json')
+}
+
+/**
+ * Plugin 0.92.2 and before kept the file directly in the state folder. When
+ * the store opens with no file in the new place and one in the old place, the
+ * old one is moved in (one rename), so a daemon updated during a stop still
+ * holds it, and no copy is left beside the supervisor's files. Never throws.
+ */
+function moveFromOldPlace(path: string): void {
+  if (basename(dirname(path)) !== HELD_FOLDER) return
+  const old = join(dirname(dirname(path)), basename(path))
+  try {
+    if (existsSync(path) || !existsSync(old)) return
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    renameSync(old, path)
+  } catch {
+    /* a status nicety must never break the server */
+  }
 }
 
 export interface HeldLimitStore {
@@ -45,8 +74,9 @@ export interface HeldLimitStore {
   }): { code: string; message: string; at: string } | null
 }
 
-/** Open the store: the file is read now, once. Never throws. */
+/** Open the store: the file is read now, once (moved from its old place first). Never throws. */
 export function openHeldLimitStore(path: string): HeldLimitStore {
+  moveFromOldPlace(path)
   let held: HeldLimit | null = readHeldLimitFile(path)
   return {
     current: () => held,

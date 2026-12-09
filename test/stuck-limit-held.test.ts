@@ -647,6 +647,53 @@ function pluginSources(): Record<string, string> {
   return out
 }
 
+/** What rule (k) never reads as raw text: prose, pictures, fonts, archives and lock files. */
+const RAW_SKIP = /\.(md|png|svg|jpe?g|gif|webp|ico|icns|woff2?|ttf|zip|gz|tgz|lock)$/
+let rawRead: Record<string, string> | null = null
+
+/**
+ * Lane stuckfix11 J1, rule (k): whether a file is plugin code the parser does
+ * not read (bash, PowerShell, shell, hooks JSON, Tcl, Rust, Python), outside
+ * test/ and docs/.
+ */
+function rawReads(rel: string): boolean {
+  const parts = rel.split('/')
+  return (
+    !walkReads(rel) &&
+    parts[0] !== 'test' &&
+    parts[0] !== 'docs' &&
+    !parts.includes('node_modules') &&
+    !parts.includes('.git') &&
+    !parts.includes('target') &&
+    !RAW_SKIP.test(rel) &&
+    rel !== 'package-lock.json'
+  )
+}
+
+/** Every file rule (k) reads as raw text, by its path from the root, with a mutant's `extra` files over them. */
+function rawSources(extra: Record<string, string>): Record<string, string> {
+  if (!rawRead) {
+    const found: Record<string, string> = {}
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name)
+        const rel = relative(PLUGIN_ROOT, full).split(sep).join('/')
+        if (entry.isDirectory()) {
+          if (['node_modules', '.git', 'target'].includes(entry.name) || rel === 'test' || rel === 'docs') continue
+          walk(full)
+        } else if (entry.isFile() && rawReads(rel) && statSync(full).size < 4_000_000) {
+          found[rel] = readFileSync(full, 'utf8')
+        }
+      }
+    }
+    walk(PLUGIN_ROOT)
+    rawRead = found
+  }
+  const out = { ...rawRead }
+  for (const [rel, text] of Object.entries(extra)) if (rawReads(rel)) out[rel] = text
+  return out
+}
+
 /**
  * What the walk reads from a plugin that also holds `extra` (a mutant's files,
  * judged as if written to disk, never written): an extra file under test/ is
@@ -697,11 +744,19 @@ function walkedSources(extra: Record<string, string>): Record<string, string> {
  *     literal's .join(sep) and a string's .concat(...) are folded, before a
  *     string is matched; a const key that folds to a loader name is refused.
  *
+ * Lane stuckfix11, REPORT-RVSTUCKLIMIT11 J1, the review's rule as tried:
+ * (k) every plugin file the parser does not read (the bash supervisor
+ *     bin/bgos-agent, hooks/hooks.json, PowerShell, shell, Tcl, Rust, Python),
+ *     outside test/ and docs/, is read as raw text, and none may name the held
+ *     stop; Markdown, pictures and lock files are skipped. A mutant's such
+ *     files count too. The held file also lives in a folder of its own
+ *     (lib/held-limit-store.ts), which the supervisor never writes in.
+ *
  * SCOPE (Data's ruling, lane stuckfix10, after the guard's third round of new
  * bypasses): this guard's job is to catch an honest mistake, such as a second
  * plain import of the store or a direct write of the held file (by its name,
- * split or not), the way a person or an agent editing the plugin would make
- * it. Its job is not to win against deliberate obfuscation inside our own
+ * split or not, in JS and TS or in any other code the plugin ships), the way
+ * a person or an agent editing the plugin would make it. Its job is not to win against deliberate obfuscation inside our own
  * code: a name built at run time by other means, code written to hide from a
  * parser, or a write with no name at all (REPORT-RVSTUCKLIMIT10 V6
  * overwrites every .json file in the agent's folder and passes it). A future
@@ -1003,6 +1058,10 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
     visit(sf)
   }
   if (plainImports !== 1) out.push(`server.ts: ${plainImports} plain imports of the store, not 1`)
+  // (k) Code the parser does not read is matched as raw text: no line of it may name the held stop.
+  for (const [rel, text] of Object.entries(rawSources(unwalked))) {
+    if (NAMES_IT.test(text)) out.push(`${rel}: names the held stop in code the parser does not read`)
+  }
   return out
 }
 
@@ -1021,6 +1080,10 @@ test('F5 (stuckfix8): the held stop store is reached only by its one door, judge
   for (const f of ['server.ts', 'lib/held-limit-store.ts', 'lib/stuck-limit.ts']) assert.ok(read.includes(f), f)
   assert.ok(read.filter((f) => f.startsWith('lib/')).length > 100)
   assert.ok(!read.some((f) => f.startsWith('test/') || f.includes('node_modules/')))
+  // Rule (k) reads the code the parser does not (else it would pass on nothing).
+  const raw = Object.keys(rawSources({}))
+  for (const f of ['bin/bgos-agent', 'hooks/hooks.json', 'bin/hoai.ps1', 'bin/hoai-bootstrap.sh']) assert.ok(raw.includes(f), f)
+  assert.ok(!raw.some((f) => read.includes(f) || /^(test|docs)\//.test(f) || f.endsWith('.md')))
   assert.doesNotThrow(() => assertHeldStopDoor(src))
   assert.equal(HELD_DOOR_MUTANTS.length, 30)
   const missed: string[] = []
