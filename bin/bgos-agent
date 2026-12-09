@@ -1077,6 +1077,22 @@ fi
 
 rc=0
 how="hoai exit $rc"
+# IS_SANDBOX=1 (a throwaway root server's Yes), for whichever launch below.
+# Only the value 1 counts. The unit hoai writes carries only the marker
+# HOAI_ROOT_SANDBOX=1, never IS_SANDBOX itself, so an IS_SANDBOX=1 here is
+# the owner's own (their systemd override): it goes on with NO marker, and
+# hoai never drops it. Otherwise the marker becomes IS_SANDBOX=1 and goes on
+# with it: hoai drops that value after a No, because the marker says it is
+# hoai's own. Both launches start hoai with `env -u HOAI_ROOT_SANDBOX`, so
+# the marker in this run.sh's own environment never reaches hoai otherwise.
+sandbox_env=""
+sandbox_marker=""
+if [ "${IS_SANDBOX:-}" = 1 ]; then
+  sandbox_env="IS_SANDBOX=1"
+elif [ "${HOAI_ROOT_SANDBOX:-}" = 1 ]; then
+  sandbox_env="IS_SANDBOX=1"
+  sandbox_marker="HOAI_ROOT_SANDBOX=1"
+fi
 if [ "$node_missing" = 1 ]; then
   rc=2
   how="node missing"
@@ -1105,28 +1121,17 @@ elif [ "$have_tmux" = 1 ]; then
   # the one line that says why a hoai died before it could write launch-status
   # (a node too old to parse it, a pruned import, a fatal error).
   : > "$sd/hoai.err"
-  # IS_SANDBOX=1 (a throwaway root server's Yes) is handed on the same way, as
-  # an `env` ARGUMENT. A tmux session takes its environment from its SERVER,
-  # not from the client that asks for it: a server that already exists on this
-  # socket (one that outlived the kill above) keeps the environment it was
-  # started with, and a variable only this run.sh has would never reach claude.
-  # On the command line it always does. Only the value 1 counts.
-  # The unit hoai writes carries only the marker HOAI_ROOT_SANDBOX=1, never
-  # IS_SANDBOX itself, so an IS_SANDBOX=1 here is the owner's own (their
-  # systemd override): it goes on with NO marker, and hoai never drops it.
-  # Otherwise the marker becomes IS_SANDBOX=1 and goes on with it: hoai drops
-  # that value after a No, because the marker says it is hoai's own.
-  sandbox_env=""
-  sandbox_marker=""
-  if [ "${IS_SANDBOX:-}" = 1 ]; then
-    sandbox_env="IS_SANDBOX=1"
-  elif [ "${HOAI_ROOT_SANDBOX:-}" = 1 ]; then
-    sandbox_env="IS_SANDBOX=1"
-    sandbox_marker="HOAI_ROOT_SANDBOX=1"
-  fi
+  # IS_SANDBOX=1 and the marker (above) are `env` ARGUMENTS here too: a server
+  # that already exists on this socket (one that outlived the kill above)
+  # keeps the environment it was started with, and a variable only this
+  # run.sh has would never reach claude. -u HOAI_ROOT_SANDBOX comes first: a
+  # FRESH server copies this run.sh's whole environment (the unit's marker
+  # with it) and an earlier one may hold an earlier run's marker, and either
+  # would reach hoai beside the owner's own value. env removes it before it
+  # sets the arguments, so hoai has the marker only when run.sh hands it on.
   if tmux -f /dev/null -L "$sock" new-session -d -s "$sock" -x 200 -y 50 -c "$workdir" \
       /bin/sh -c 'err=$1; shift; exec "$@" 2>>"$err"' hoai-stderr "$sd/hoai.err" \
-      /usr/bin/env HOAI_SUPERVISED=1 "HOAI_SUPERVISED_ASSISTANT_ID=$id" \
+      /usr/bin/env -u HOAI_ROOT_SANDBOX HOAI_SUPERVISED=1 "HOAI_SUPERVISED_ASSISTANT_ID=$id" \
       "BGOS_TMUX_SESSION=$sock" "BGOS_TMUX_SOCKET=$sock" ${sandbox_env:+"$sandbox_env"} ${sandbox_marker:+"$sandbox_marker"} \
       "$node_bin" "$root/bin/hoai-core.mjs"; then
     # A fixed 200x50 window (the layout this Mac's own wrapper proved): an
@@ -1166,7 +1171,8 @@ else
   # so its claude is then the incumbent the next run.sh waits for, as with a
   # session started by hand.)
   set -m
-  HOAI_SUPERVISED=1 HOAI_SUPERVISED_ASSISTANT_ID="$id" "$node_bin" "$root/bin/hoai-core.mjs" &
+  HOAI_SUPERVISED=1 HOAI_SUPERVISED_ASSISTANT_ID="$id" /usr/bin/env -u HOAI_ROOT_SANDBOX \
+    ${sandbox_env:+"$sandbox_env"} ${sandbox_marker:+"$sandbox_marker"} "$node_bin" "$root/bin/hoai-core.mjs" &
   child=$!
   set +m
   wait "$child" || rc=$?
