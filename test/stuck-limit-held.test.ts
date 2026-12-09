@@ -998,6 +998,33 @@ test('stuckfix10 (i): a constructor read is a loader on its own, its .name and .
   assert.deepEqual(judge('void (async () => {}).constructor.name\nvoid (async () => {}).constructor.prototype\n'), [])
 })
 
+test('stuckfix10 (f): a loader is refused on its own, by name, by a string key and by a const key, a type name is not', () => {
+  // Every eval, Function and createRequire row of F5 is also caught by the
+  // store's name in its folded strings, so this case is the one that fails
+  // when rule (f) alone is taken out.
+  const src = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
+  const openLine = 'const heldLimitStore = openHeldLimitStore(heldLimitFilePath(homedir(), ASSISTANT_ID))\n'
+  const judge = (body: string): string[] =>
+    heldStoreModuleProblems({ ...walkedSources({}), 'server.ts': src.replace(openLine, openLine + body) })
+  assert.ok(judge("void eval('1')\n").includes('server.ts: names eval'))
+  assert.ok(judge("void (globalThis as any)['ev' + 'al']('1')\n").includes('server.ts: reaches eval by a string key'))
+  assert.ok(judge("const loaderKey = 'Func' + 'tion'\nvoid (globalThis as any)[loaderKey]\n").includes('server.ts: reaches Function by a const key'))
+  assert.deepEqual(judge('const typedOnly: Function | null = null\nvoid typedOnly\n'), [])
+})
+
+test('stuckfix10 (c): another lib file that names the file helpers is refused, with no store name in it', () => {
+  // F5's helper rows sit in server.ts, where the older F7 check catches them
+  // too, so this case is the one that fails when rule (c) alone is taken out.
+  const src = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
+  const extra = {
+    'lib/held-copy.ts':
+      "import { readHeldLimitFile } from './stuck-limit.js'\n" +
+      'export function copyOf(file: string): unknown {\n  return readHeldLimitFile(file)\n}\n',
+  }
+  const problems = heldStoreModuleProblems({ ...walkedSources(extra), 'server.ts': src }, extra)
+  assert.ok(problems.includes('lib/held-copy.ts: names readHeldLimitFile'), problems.join('\n'))
+})
+
 test("stuckfix10 (Data's ruling 2): the door guard's header states its scope, honest mistakes, not deliberate obfuscation", () => {
   const self = readFileSync(new URL(import.meta.url), 'utf8')
   const at = self.indexOf('\nfunction heldStoreModuleProblems(')
