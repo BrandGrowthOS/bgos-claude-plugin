@@ -974,6 +974,18 @@ test('F5 (stuckfix8): the held stop store is reached only by its one door, judge
   assert.deepEqual(missed, [], 'the door guard catches every mutant')
 })
 
+test('stuckfix10 (i): a constructor read is a loader on its own, its .name and .prototype reads are not', () => {
+  // V4 is also caught by (j)'s folding of its names, so this case is the one
+  // that fails when rule (i) alone is taken out.
+  const src = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
+  const openLine = 'const heldLimitStore = openHeldLimitStore(heldLimitFilePath(homedir(), ASSISTANT_ID))\n'
+  const judge = (body: string): string[] =>
+    heldStoreModuleProblems({ ...walkedSources({}), 'server.ts': src.replace(openLine, openLine + body) })
+  const loader = judge("void (async () => {}).constructor('return 1')()\n")
+  assert.ok(loader.some((p) => p.startsWith('server.ts: reads a constructor')), loader.join('\n'))
+  assert.deepEqual(judge('void (async () => {}).constructor.name\nvoid (async () => {}).constructor.prototype\n'), [])
+})
+
 test('a claude started after the record never starts a stop (a restart has no picker yet)', () => {
   const restarted = LIMIT_AT_MS + 60_000
   assert.equal(nextHeldLimit({ held: null, tail: PICKER_TAIL, nowMs: BEFORE_RESET_MS, claudeStartedAtMs: restarted }), null)
