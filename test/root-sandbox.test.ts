@@ -362,6 +362,14 @@ test('0.91.34: the version moves everywhere, and the CHANGELOG and README say wh
   assert.doesNotMatch(section, dashes, 'no em or en dashes')
 })
 
+test('hoai-core says what the marker means now: the unit has no IS_SANDBOX line, the marker says the value run.sh made from it is hoai\'s own', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+  const core = readFileSync(join(root, 'bin', 'hoai-core.mjs'), 'utf8')
+  const doc = core.slice(core.lastIndexOf('/**', core.indexOf('export function childEnvWithoutSupervision')), core.indexOf('export function childEnvWithoutSupervision')).replace(/\s*\*\s*/g, ' ')
+  assert.doesNotMatch(doc, /the unit's IS_SANDBOX=1/)
+  assert.match(doc, /the IS_SANDBOX=1 run\.sh made from it is hoai's own/)
+})
+
 // -- Ctrl-C at the question stops ------------------------------------------------------------
 
 /** A terminal stand in: readline runs in terminal mode (raw keys), as it does on a real TTY. */
