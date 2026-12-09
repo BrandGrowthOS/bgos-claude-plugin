@@ -632,6 +632,21 @@ function walkedSources(extra: Record<string, string>): Record<string, string> {
  *     refused: eval, Function, require, createRequire, and an import() of a
  *     specifier that is not a plain string, except the ones named in
  *     COMPUTED_IMPORTS_KNOWN (each exactly as written today).
+ *
+ * Lane stuckfix10, REPORT-RVSTUCKLIMIT10 H1, the review's four rules, as tried:
+ * (g) a '#' subpath specifier or the package's own name is resolved through
+ *     package.json (`imports`, `exports`); one that reaches the store counts
+ *     as reaching it, and one the guard cannot resolve to a plugin file is
+ *     refused in a file server.ts reaches;
+ * (h) in a file holding a known computed import(), every relative string that
+ *     resolves to a plugin file is an edge, so what MODULE_SOURCES can load is
+ *     reachable and judged;
+ * (i) a `constructor` read is a loader in a file server.ts reaches
+ *     ((async () => {}).constructor is the AsyncFunction constructor); reading
+ *     only its .name or .prototype is allowed;
+ * (j) a const name is folded to its same file initializer, and an array
+ *     literal's .join(sep) and a string's .concat(...) are folded, before a
+ *     string is matched; a const key that folds to a loader name is refused.
  */
 function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record<string, string> = {}): string[] {
   const STORE = 'lib/held-limit-store.ts'
@@ -646,10 +661,13 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
     const full = join(PLUGIN_ROOT, ...rel.split('/'))
     return existsSync(full) && statSync(full).isFile() ? readFileSync(full, 'utf8') : null
   }
-  /** A relative specifier resolved the way tsx and node resolve the plugin's own files; null for a package. */
-  const resolve = (from: string, spec: string): string | null => {
-    if (!spec.startsWith('.')) return null
-    const base = posix.normalize(posix.join(posix.dirname(from), spec))
+  const pkg = JSON.parse(read('package.json') ?? '{}') as {
+    name?: string
+    imports?: Record<string, unknown>
+    exports?: unknown
+  }
+  /** A path from the root resolved the way tsx and node resolve the plugin's own files; null outside it. */
+  const fileOf = (base: string): string | null => {
     if (base.startsWith('..') || base.split('/').includes('node_modules')) return null
     for (const c of [
       base,
@@ -663,6 +681,30 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
     }
     return null
   }
+  /**
+   * (g) The plugin file a specifier names: a relative one, a '#' subpath one
+   * (package.json `imports`) or the package's own name (`exports`); null for
+   * another package, 'unresolved' when it should be a plugin file and is not.
+   */
+  const resolveAny = (from: string, spec: string): string | null => {
+    if (spec.startsWith('.')) return fileOf(posix.normalize(posix.join(posix.dirname(from), spec)))
+    const own = !!pkg.name && (spec === pkg.name || spec.startsWith(`${pkg.name}/`))
+    if (!spec.startsWith('#') && !own) return null
+    const map = spec.startsWith('#') ? pkg.imports : pkg.exports
+    const key = spec.startsWith('#') ? spec : `.${spec.slice((pkg.name ?? '').length)}`
+    const target = map && typeof map === 'object' ? (map as Record<string, unknown>)[key] : undefined
+    const t =
+      typeof target === 'string'
+        ? target
+        : target && typeof target === 'object'
+          ? ((target as Record<string, unknown>).import ?? (target as Record<string, unknown>).default)
+          : undefined
+    return typeof t === 'string' && t.startsWith('./') ? (fileOf(posix.normalize(t.slice(2))) ?? 'unresolved') : 'unresolved'
+  }
+  const resolve = (from: string, spec: string): string | null => {
+    const r = resolveAny(from, spec)
+    return r === 'unresolved' ? null : r
+  }
   const parsed = new Map<string, ts.SourceFile>()
   const parse = (rel: string): ts.SourceFile | null => {
     const text = read(rel)
@@ -674,24 +716,46 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
     }
     return sf
   }
-  /** Every plain string specifier a file names: import, export from, import(). */
-  const specifiersOf = (sf: ts.SourceFile): ts.StringLiteralLike[] => {
-    const specs: ts.StringLiteralLike[] = []
+  /** Whether a file holds one of the known computed import() calls. */
+  const hasKnownComputed = (rel: string, sf: ts.SourceFile): boolean => {
+    let yes = false
+    const v = (n: ts.Node): void => {
+      if (
+        ts.isCallExpression(n) &&
+        n.expression.kind === ts.SyntaxKind.ImportKeyword &&
+        COMPUTED_IMPORTS_KNOWN.has(`${rel}: ${n.getText(sf)}`)
+      ) {
+        yes = true
+      }
+      ts.forEachChild(n, v)
+    }
+    v(sf)
+    return yes
+  }
+  /**
+   * Every specifier a file loads: import, export from, a plain import(), and
+   * (h) in a file holding a known computed import(), every relative string it
+   * names, so what MODULE_SOURCES can load is reachable and judged.
+   */
+  const specifiersOf = (rel: string, sf: ts.SourceFile): string[] => {
+    const specs: string[] = []
+    const known = hasKnownComputed(rel, sf)
     const visit = (node: ts.Node): void => {
       if (
         (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
         node.moduleSpecifier &&
         ts.isStringLiteral(node.moduleSpecifier)
       ) {
-        specs.push(node.moduleSpecifier)
-      }
-      if (
+        specs.push(node.moduleSpecifier.text)
+      } else if (
         ts.isCallExpression(node) &&
         node.expression.kind === ts.SyntaxKind.ImportKeyword &&
         node.arguments[0] &&
         ts.isStringLiteralLike(node.arguments[0])
       ) {
-        specs.push(node.arguments[0])
+        specs.push(node.arguments[0].text)
+      } else if (known && ts.isStringLiteralLike(node) && node.text.startsWith('.')) {
+        specs.push(node.text)
       }
       ts.forEachChild(node, visit)
     }
@@ -708,26 +772,68 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
     if (rel === STORE) continue
     const sf = parse(rel)
     if (!sf) continue
-    for (const s of specifiersOf(sf)) {
-      const to = resolve(rel, s.text)
+    for (const s of specifiersOf(rel, sf)) {
+      const to = resolve(rel, s)
       if (to) queue.push(to)
     }
   }
   const isConcat = (n: ts.Node | undefined): n is ts.BinaryExpression =>
     !!n && ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken
-  /** (e) The literal text of a string expression with its + and template parts folded; null when it has none. */
-  const literalText = (n: ts.Node): string | null => {
+  /** (j) A const name's initializer in the same file (its first const declaration); undefined when none. */
+  const constInit = (sf: ts.SourceFile, name: string): ts.Expression | undefined => {
+    let found: ts.Expression | undefined
+    const v = (n: ts.Node): void => {
+      if (found) return
+      if (
+        ts.isVariableDeclaration(n) &&
+        ts.isIdentifier(n.name) &&
+        n.name.text === name &&
+        n.initializer &&
+        ts.isVariableDeclarationList(n.parent) &&
+        n.parent.flags & ts.NodeFlags.Const
+      ) {
+        found = n.initializer
+      }
+      ts.forEachChild(n, v)
+    }
+    v(sf)
+    return found
+  }
+  /**
+   * (e) The literal text of a string expression with its + and template parts
+   * folded, and (j) a const name folded to its initializer, an array literal's
+   * .join(sep) and a string's .concat(...) folded too; null when it has none.
+   */
+  const literalText = (n: ts.Node, sf: ts.SourceFile, depth = 0): string | null => {
+    if (depth > 8) return null
+    const lt = (x: ts.Node): string | null => literalText(x, sf, depth + 1)
     if (ts.isStringLiteralLike(n)) return n.text
-    if (ts.isParenthesizedExpression(n)) return literalText(n.expression)
+    if (ts.isParenthesizedExpression(n) || ts.isAsExpression(n)) return lt(n.expression)
+    if (ts.isIdentifier(n)) {
+      const init = constInit(sf, n.text)
+      return init ? lt(init) : null
+    }
     if (isConcat(n)) {
-      const a = literalText(n.left)
-      const b = literalText(n.right)
+      const a = lt(n.left)
+      const b = lt(n.right)
       return a === null && b === null ? null : (a ?? '') + (b ?? '')
     }
     if (ts.isTemplateExpression(n)) {
       let s = n.head.text
-      for (const span of n.templateSpans) s += (literalText(span.expression) ?? '') + span.literal.text
+      for (const span of n.templateSpans) s += (lt(span.expression) ?? '') + span.literal.text
       return s
+    }
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression)) {
+      const method = n.expression.name.text
+      const target = n.expression.expression
+      if (method === 'join' && ts.isArrayLiteralExpression(target)) {
+        const sepText = n.arguments[0] ? (lt(n.arguments[0]) ?? '') : ','
+        return target.elements.map((e) => lt(e) ?? '').join(sepText)
+      }
+      if (method === 'concat') {
+        const head = lt(target)
+        if (head !== null) return head + n.arguments.map((a) => lt(a) ?? '').join('')
+      }
     }
     return null
   }
@@ -740,6 +846,16 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
     if (!sf) continue
     const loads = reachable.has(name)
     const visit = (node: ts.Node): void => {
+      // (g) A specifier that should name a plugin file and names none is refused where the daemon loads it.
+      if (
+        (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+        node.moduleSpecifier &&
+        ts.isStringLiteral(node.moduleSpecifier) &&
+        loads &&
+        resolveAny(name, node.moduleSpecifier.text) === 'unresolved'
+      ) {
+        out.push(`${name}: a specifier the guard cannot resolve to a plugin file: ${node.moduleSpecifier.text}`)
+      }
       // The store reached by module: only server.ts's one plain named import.
       if (
         (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
@@ -751,6 +867,7 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
         const bindings = clause?.namedBindings
         const plain =
           name === 'server.ts' &&
+          node.moduleSpecifier.text.startsWith('.') &&
           ts.isImportDeclaration(node) &&
           !!clause &&
           !clause.isTypeOnly &&
@@ -770,7 +887,9 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
       if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
         const arg = node.arguments[0]
         if (arg && ts.isStringLiteralLike(arg)) {
-          if (resolve(name, arg.text) === STORE) out.push(`${name}: an import() of the store`)
+          const r = resolveAny(name, arg.text)
+          if (r === STORE) out.push(`${name}: an import() of the store`)
+          if (r === 'unresolved' && loads) out.push(`${name}: an import() the guard cannot resolve: ${arg.text}`)
         } else if (loads && !COMPUTED_IMPORTS_KNOWN.has(`${name}: ${node.getText(sf)}`)) {
           out.push(`${name}: an import() of a specifier the guard cannot read: ${node.getText(sf).slice(0, 80)}`)
         }
@@ -781,26 +900,42 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
         }
         // (f) A loader by name, called, read or passed (globalThis.eval too).
         if (loads && LOADERS.has(node.text) && !isTypeOnlyName(node)) out.push(`${name}: names ${node.text}`)
+        // (i) A function's constructor is Function (or AsyncFunction): a loader by another name.
+        // Reading only its .name or .prototype (answer-privacy.js and storage.js today) loads nothing.
+        const p = node.parent
+        if (loads && node.text === 'constructor' && ts.isPropertyAccessExpression(p) && p.name === node) {
+          const up = p.parent
+          const onlyReads =
+            ts.isPropertyAccessExpression(up) &&
+            up.expression === p &&
+            (up.name.text === 'name' || up.name.text === 'prototype')
+          if (!onlyReads) out.push(`${name}: reads a constructor: ${up.getText(sf).slice(0, 60)}`)
+        }
       }
-      // (e) A whole string expression, its parts folded.
+      // (e) A whole string expression, its parts folded; (j) a join or concat call too.
       const stringy =
-        ts.isStringLiteralLike(node) || ts.isTemplateExpression(node) || isConcat(node)
+        ts.isStringLiteralLike(node) || ts.isTemplateExpression(node) || isConcat(node) || ts.isCallExpression(node)
       const part =
         !!node.parent &&
         (isConcat(node.parent) || ts.isTemplateSpan(node.parent) || ts.isParenthesizedExpression(node.parent))
       if (stringy && !part) {
-        const s = literalText(node)
+        const s = literalText(node, sf)
         if (s !== null && NAMES_IT.test(s)) out.push(`${name}: "${s.slice(0, 60)}" in ${ts.SyntaxKind[node.parent.kind]}`)
-        // (f) A loader reached by a string key: globalThis['ev' + 'al'].
+        // (f) A loader reached by a string key: globalThis['ev' + 'al']; (i) a constructor too.
         if (
           loads &&
           s !== null &&
-          LOADERS.has(s) &&
+          (LOADERS.has(s) || s === 'constructor') &&
           ts.isElementAccessExpression(node.parent) &&
           node.parent.argumentExpression === node
         ) {
           out.push(`${name}: reaches ${s} by a string key`)
         }
+      }
+      // (j) A const key whose folded value names a loader is one too (const k = 'ev' + 'al'; globalThis[k]).
+      if (loads && ts.isElementAccessExpression(node) && ts.isIdentifier(node.argumentExpression)) {
+        const s = literalText(node.argumentExpression, sf)
+        if (s !== null && (LOADERS.has(s) || s === 'constructor')) out.push(`${name}: reaches ${s} by a const key`)
       }
       ts.forEachChild(node, visit)
     }
