@@ -37,7 +37,8 @@ use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess,
     GetProcessIoCounters, GetProcessTimes, InitializeProcThreadAttributeList, OpenProcess,
     QueryFullProcessImageNameW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
-    IO_COUNTERS, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, IO_COUNTERS,
+    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
     PROC_THREAD_ATTRIBUTE_JOB_LIST, STARTUPINFOEXW,
 };
 use windows_sys::Win32::UI::Shell::{FOLDERID_Profile, SHGetKnownFolderPath};
@@ -897,7 +898,7 @@ impl Job {
                 null(),
                 null(),
                 0,
-                0x08080400,
+                CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
                 environment.as_ptr().cast(),
                 cwd_wide.as_ptr(),
                 &startup.StartupInfo,
