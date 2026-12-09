@@ -1240,6 +1240,30 @@ test('stuckfix11 J1: a held file in the old place (plugin 0.92.2 and before) is 
   assert.equal(existsSync(oldUnknown), false)
 })
 
+test('stuckfix11 N1: rule (a), the computed import() refusal and the .concat fold each have a case of their own', () => {
+  // REPORT-RVSTUCKLIMIT11 N1: each of these parts was taken out alone with
+  // every other case still green; each check below fails when its part alone
+  // is out, so every rule of rounds 8 to 11 fails some case alone.
+  const src = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
+  const openLine = 'const heldLimitStore = openHeldLimitStore(heldLimitFilePath(homedir(), ASSISTANT_ID))\n'
+  const plainImport = "import { heldLimitFilePath, openHeldLimitStore } from './lib/held-limit-store.js'\n"
+  assert.equal(src.split(plainImport).length, 2, 'the one plain import is there once')
+  const judge = (server: string): string[] => heldStoreModuleProblems({ ...walkedSources({}), 'server.ts': server })
+  const withBody = (body: string): string[] => judge(src.replace(openLine, openLine + body))
+  // (a) only the one plain named import is let through in server.ts.
+  const ns = judge("import * as heldNs from './lib/held-limit-store.js'\n" + src)
+  assert.ok(ns.some((p) => p.startsWith('server.ts: reaches the store: import * as heldNs')), ns.join('\n'))
+  // (a) exactly one plain import.
+  const twice = judge(src.replace(plainImport, plainImport + plainImport))
+  assert.ok(twice.includes('server.ts: 2 plain imports of the store, not 1'), twice.join('\n'))
+  // (f) an import() of a specifier the guard cannot read.
+  const computed = withBody("const someName = process.env.HOAI_SOME_MODULE ?? ''\nvoid import(someName)\n")
+  assert.ok(computed.includes('server.ts: an import() of a specifier the guard cannot read: import(someName)'), computed.join('\n'))
+  // (j) a string's .concat(...) is folded before it is matched.
+  const concat = withBody("writeFileSync(pathJoin(agentStateDir(homedir(), ASSISTANT_ID) ?? '', 'held'.concat('-limit.json')), 'null')\n")
+  assert.ok(concat.some((p) => p.startsWith('server.ts: "held-limit.json"')), concat.join('\n'))
+})
+
 test('a claude started after the record never starts a stop (a restart has no picker yet)', () => {
   const restarted = LIMIT_AT_MS + 60_000
   assert.equal(nextHeldLimit({ held: null, tail: PICKER_TAIL, nowMs: BEFORE_RESET_MS, claudeStartedAtMs: restarted }), null)
