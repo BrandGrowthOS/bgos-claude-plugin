@@ -730,14 +730,17 @@ function pluginSources(): Record<string, string> {
   return out
 }
 
-/** What rule (k) never reads as raw text: prose, pictures, fonts, archives and lock files. */
-const RAW_SKIP = /\.(md|png|svg|jpe?g|gif|webp|ico|icns|woff2?|ttf|zip|gz|tgz|lock)$/
+/** What rule (k) never reads as raw text: pictures, fonts, archives and lock files. */
+const RAW_SKIP = /\.(png|svg|jpe?g|gif|webp|ico|icns|woff2?|ttf|zip|gz|tgz|lock)$/
+/** The two prose files at the root, which nothing runs (lane stuckfix12 K1). */
+const RAW_SKIP_PROSE = new Set(['README.md', 'CHANGELOG.md'])
 let rawRead: Record<string, string> | null = null
 
 /**
  * Lane stuckfix11 J1, rule (k): whether a file is plugin code the parser does
  * not read (bash, PowerShell, shell, hooks JSON, Tcl, Rust, Python), outside
- * test/ and docs/.
+ * test/ and docs/. Lane stuckfix12 K1: the plugin's commands and skills too,
+ * Markdown the agent runs; only the root README.md and CHANGELOG.md are skipped.
  */
 function rawReads(rel: string): boolean {
   const parts = rel.split('/')
@@ -749,6 +752,7 @@ function rawReads(rel: string): boolean {
     !parts.includes('.git') &&
     !parts.includes('target') &&
     !RAW_SKIP.test(rel) &&
+    !RAW_SKIP_PROSE.has(rel) &&
     rel !== 'package-lock.json'
   )
 }
@@ -831,14 +835,21 @@ function walkedSources(extra: Record<string, string>): Record<string, string> {
  * (k) every plugin file the parser does not read (the bash supervisor
  *     bin/bgos-agent, hooks/hooks.json, PowerShell, shell, Tcl, Rust, Python),
  *     outside test/ and docs/, is read as raw text, and none may name the held
- *     stop; Markdown, pictures and lock files are skipped. A mutant's such
- *     files count too. The held file also lives in a folder of its own
+ *     stop; pictures and lock files are skipped. A mutant's such files count
+ *     too. The held file also lives in a folder of its own
  *     (lib/held-limit-store.ts), which the supervisor never writes in.
+ *
+ * Lane stuckfix12, REPORT-RVSTUCKLIMIT12 K1: rule (k) also reads the plugin's
+ *     Markdown, because its commands (commands/*.md, a ! line runs before the
+ *     prompt) and skills (skills/<name>/SKILL.md) tell the agent which shell
+ *     commands to run; only the root README.md and CHANGELOG.md, prose that
+ *     nothing runs, are skipped (docs/ and test/ stay out as before).
  *
  * SCOPE (Data's ruling, lane stuckfix10, after the guard's third round of new
  * bypasses): this guard's job is to catch an honest mistake, such as a second
  * plain import of the store or a direct write of the held file (by its name,
- * split or not, in JS and TS or in any other code the plugin ships), the way
+ * split or not, in JS and TS or in any other code the plugin ships, its
+ * commands and skills written in Markdown included), the way
  * a person or an agent editing the plugin would make it. Its job is not to win against deliberate obfuscation inside our own
  * code: a name built at run time by other means, code written to hide from a
  * parser, or a write with no name at all (REPORT-RVSTUCKLIMIT10 V6
@@ -1166,7 +1177,7 @@ test('F5 (stuckfix8): the held stop store is reached only by its one door, judge
   // Rule (k) reads the code the parser does not (else it would pass on nothing).
   const raw = Object.keys(rawSources({}))
   for (const f of ['bin/bgos-agent', 'hooks/hooks.json', 'bin/hoai.ps1', 'bin/hoai-bootstrap.sh']) assert.ok(raw.includes(f), f)
-  assert.ok(!raw.some((f) => read.includes(f) || /^(test|docs)\//.test(f) || f.endsWith('.md')))
+  assert.ok(!raw.some((f) => read.includes(f) || /^(test|docs)\//.test(f) || f === 'README.md' || f === 'CHANGELOG.md'))
   assert.doesNotThrow(() => assertHeldStopDoor(src))
   assert.equal(HELD_DOOR_MUTANTS.length, 36)
   const missed: string[] = []
@@ -1230,6 +1241,7 @@ test("stuckfix10 (Data's ruling 2): the door guard's header states its scope, ho
     'catch an honest mistake',
     'a second plain import of the store',
     'a direct write of the held file',
+    'its commands and skills written in Markdown included',
     'not to win against deliberate obfuscation inside our own code',
     'reports it as a note, not a FIX',
   ]) {
