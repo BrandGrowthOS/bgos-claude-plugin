@@ -26,25 +26,27 @@
  // ─── Mode resolution: local, then relay, then offline ────────────────────────
  
  const resolving = new Map();
-+let contextRefused = false; // the last resolve met a refused managed context, so the watch below looks for a live one
++let contextRefused = false; // the last resolve or watch tick met a refused managed context, so the watch below looks for a live one
  function resolveMode(context = readManagedContext()) {
 +  contextRefused = context?.valid === false;
    if (context?.valid === false) { setMode("offline"); return Promise.resolve({ mode: "offline", refusal: context }); }
    const key = relayClientId(context);
    if (!resolving.has(key)) resolving.set(key, doResolveMode(context).finally(() => resolving.delete(key)));
-@@ -980,6 +988,19 @@ const probe = setInterval(() => {
+@@ -980,6 +988,21 @@ const probe = setInterval(() => {
  }, RELAY_PROBE_MS);
  probe.unref();
  
 +// A refused context turns valid when the daemon publishes a live turn, which the backend probe cannot see. After a
 +// session restart the shim starts between turns, so only a 20 s probe that landed inside a turn found it live (board
-+// row 94c6a3fb: app connected at 3.15 s, list_changed at 60.24 s). Each tick is a local read; the backend hears from
-+// the watch once per refused context that turns valid, never more.
++// row 94c6a3fb: app connected at 3.15 s, list_changed at 60.24 s). While offline each tick is a local read, so a turn
++// that ends while offline (the app closed, or quit mid session) arms the watch too; the backend hears from the watch
++// once per refused context that turns valid, never more.
 +if (MANAGED_CONTEXT_REQUIRED && RELAY) {
 +  const watch = setInterval(() => {
-+    if (!contextRefused || mode !== "offline" || !clientInfo) return;
++    if (mode !== "offline" || !clientInfo) return;
 +    const context = readManagedContext();
-+    if (context.valid) resolveMode(context).catch(() => {});
++    if (!context.valid) contextRefused = true; // a turn ended while offline: the next live turn is resolved too
++    else if (contextRefused) resolveMode(context).catch(() => {});
 +  }, CONTEXT_WATCH_MS);
 +  watch.unref();
 +}

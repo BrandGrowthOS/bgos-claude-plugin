@@ -4,7 +4,7 @@ Notable changes to the HOAI Claude Code plugin.
 
 ## 0.91.33
 
-After a session restart, an agent gets its browser tools as soon as its turn goes live, instead of seeing only `hoai_browser_status` for up to a minute (the bundled shim now leads BGOS by `bin/hoai-browser-mcp.ahead.patch`).
+After a session restart, an agent gets its browser tools within about a second of its turn going live, instead of seeing only `hoai_browser_status` until a later 20 s check happened to land inside a turn (the bundled shim now leads BGOS by `bin/hoai-browser-mcp.ahead.patch`). This also holds for the turn after one that met a closed or quitting desktop app.
 
 ## 0.91.32
 
