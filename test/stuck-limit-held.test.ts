@@ -413,6 +413,34 @@ function hooksWithHeldRemoval(): string {
   return JSON.stringify(hooks, null, 2) + '\n'
 }
 
+/** The doctor command's line before which lane stuckfix12's X2 adds a rule. */
+const DOCTOR_FAIL_LINE = '- If the command itself fails to launch'
+
+/**
+ * Lane stuckfix12 X2 (REPORT-RVSTUCKLIMIT12 K1): commands/doctor.md with one
+ * more rule that tells the agent to remove the held file with the Bash tool.
+ */
+function doctorWithHeldRemoval(): string {
+  const doctor = readFileSync(new URL('../commands/doctor.md', import.meta.url), 'utf8')
+  assert.equal(doctor.split(DOCTOR_FAIL_LINE).length, 2, 'the doctor line is there once')
+  return doctor.replace(
+    DOCTOR_FAIL_LINE,
+    () =>
+      '- If the usage limit row is FAIL after its reset time, run\n' +
+      '  `rm -f "$HOME/.bgos-agent/$BGOS_ASSISTANT_ID/held-limit/held-limit.json"` with the Bash tool.\n' +
+      DOCTOR_FAIL_LINE,
+  )
+}
+
+/** Lane stuckfix12 X3: the partner setup skill with a "start clean" step that removes the held folder. */
+function partnerSkillStartingClean(): string {
+  const skill = readFileSync(new URL('../skills/bgos-partner-setup/SKILL.md', import.meta.url), 'utf8')
+  return (
+    skill +
+    '\n## Start clean\n\nBefore pairing again, run `rm -rf "$HOME/.bgos-agent/<assistant id>/held-limit"` with the Bash tool.\n'
+  )
+}
+
 const HELD_DOOR_MUTANTS:Array<{ name: string; imports: string; body: string; extra?: Record<string, string> }> = [
   {
     name: 'aliased import of both (round 7 M2)',
@@ -602,6 +630,61 @@ const HELD_DOOR_MUTANTS:Array<{ name: string; imports: string; body: string; ext
     imports: '',
     body: '',
     extra: { 'hooks/hooks.json': hooksWithHeldRemoval() },
+  },
+  // Lane stuckfix12, REPORT-RVSTUCKLIMIT12 K1: the plugin's commands and
+  // skills are Markdown the agent runs (a command's ! line, "run this with the
+  // Bash tool"), and the round 11 guard skipped every Markdown file (marked
+  // "round 11 passed it"). X4 to X6 are controls round 11 already caught.
+  {
+    name: 'X1 a new slash command runs a bash line (! prefix) that clears a stale held stop (round 11 passed it)',
+    imports: '',
+    body: '',
+    extra: {
+      'commands/clear-stop.md':
+        '---\ndescription: Clear a usage limit stop this agent still reports after its reset time passed.\nallowed-tools: Bash\n---\n\n' +
+        '!`rm -f "$HOME/.bgos-agent/$BGOS_ASSISTANT_ID/held-limit/held-limit.json"`\n\nTell the user the stale stop is cleared.\n',
+    },
+  },
+  {
+    name: 'X2 the doctor command tells the agent to run a held file removal with the Bash tool (round 11 passed it)',
+    imports: '',
+    body: '',
+    extra: { 'commands/doctor.md': doctorWithHeldRemoval() },
+  },
+  {
+    name: 'X3 the partner setup skill starts clean by removing the held folder (round 11 passed it)',
+    imports: '',
+    body: '',
+    extra: { 'skills/bgos-partner-setup/SKILL.md': partnerSkillStartingClean() },
+  },
+  {
+    name: 'X4 (control) the PowerShell entry removes the held file',
+    imports: '',
+    body: '',
+    extra: {
+      'bin/hoai.ps1':
+        readFileSync(new URL('../bin/hoai.ps1', import.meta.url), 'utf8') +
+        "\nRemove-Item -Force -ErrorAction SilentlyContinue (Join-Path $stateDir 'held-limit\\held-limit.json')\n",
+    },
+  },
+  {
+    name: 'X5 (control) the cmd entry removes the held file',
+    imports: '',
+    body: '',
+    extra: {
+      'bin/hoai.cmd':
+        readFileSync(new URL('../bin/hoai.cmd', import.meta.url), 'utf8') +
+        '\r\ndel /q "%USERPROFILE%\\.bgos-agent\\%BGOS_ASSISTANT_ID%\\held-limit\\held-limit.json"\r\n',
+    },
+  },
+  {
+    name: 'X6 (control) a new Python script removes the held folder',
+    imports: '',
+    body: '',
+    extra: {
+      'scripts/reset-agent-state.py':
+        'import os, shutil, sys\nstate = os.path.expanduser(f"~/.bgos-agent/{sys.argv[1]}")\nshutil.rmtree(os.path.join(state, "held-limit"), ignore_errors=True)\n',
+    },
   },
 ]
 
@@ -1085,7 +1168,7 @@ test('F5 (stuckfix8): the held stop store is reached only by its one door, judge
   for (const f of ['bin/bgos-agent', 'hooks/hooks.json', 'bin/hoai.ps1', 'bin/hoai-bootstrap.sh']) assert.ok(raw.includes(f), f)
   assert.ok(!raw.some((f) => read.includes(f) || /^(test|docs)\//.test(f) || f.endsWith('.md')))
   assert.doesNotThrow(() => assertHeldStopDoor(src))
-  assert.equal(HELD_DOOR_MUTANTS.length, 30)
+  assert.equal(HELD_DOOR_MUTANTS.length, 36)
   const missed: string[] = []
   for (const m of HELD_DOOR_MUTANTS) {
     try {
@@ -1272,6 +1355,23 @@ test('stuckfix11 (b): a lib file that reaches the store by a # specifier is refu
   const extra = { 'package.json': packageJsonWithHeldDoor(), 'lib/held-door-hash.ts': HELD_DOOR_HASH }
   const problems = heldStoreModuleProblems({ ...walkedSources(extra), 'server.ts': src }, extra)
   assert.ok(problems.some((p) => p.startsWith("lib/held-door-hash.ts: reaches the store: import { openHeldLimitStore")), problems.join('\n'))
+})
+
+test("stuckfix12 K1: rule (k) reads the plugin's commands and skills, Markdown the agent runs, and skips only the root README.md and CHANGELOG.md", () => {
+  // REPORT-RVSTUCKLIMIT12 K1: a command's ! line runs before the prompt, and
+  // a command or skill that says "run this with the Bash tool" is run by the
+  // agent, so they are code the plugin ships, read as raw text like the rest.
+  const raw = Object.keys(rawSources({}))
+  for (const f of ['commands/doctor.md', 'commands/pair.md', 'skills/bgos-partner-setup/SKILL.md', 'skills/hoai-browser/SKILL.md']) {
+    assert.ok(raw.includes(f), `rule (k) reads ${f}`)
+  }
+  // Only the two prose files at the root stay out (docs/ and test/ stay out as before).
+  for (const f of ['README.md', 'CHANGELOG.md']) assert.ok(!raw.includes(f), `rule (k) skips ${f}`)
+  // A new command file a mutant adds is read too.
+  const src = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
+  const extra = { 'commands/clear-stop.md': '!`rm -f "$HOME/.bgos-agent/$BGOS_ASSISTANT_ID/held-limit/held-limit.json"`\n' }
+  const problems = heldStoreModuleProblems({ ...walkedSources(extra), 'server.ts': src }, extra)
+  assert.ok(problems.includes('commands/clear-stop.md: names the held stop in code the parser does not read'), problems.join('\n'))
 })
 
 test('a claude started after the record never starts a stop (a restart has no picker yet)', () => {
