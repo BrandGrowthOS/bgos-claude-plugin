@@ -842,10 +842,10 @@ test('providerfix8 H2 relay: tool arguments after their block\'s stop still join
   assertClean(r, 'H2')
 })
 
-test('providerfix8 H3 relay: tool arguments that never close, the key partly as \\u escapes (the SDK\'s partial parse decodes them)', async () => {
+test('providerfix8 H3 relay: tool arguments whose object never closes, the key partly as \\u escapes (the SDK\'s partial parse decodes them)', async () => {
   const tool = pEv('content_block_start', { index: 0, content_block: { type: 'tool_use', id: 'toolu_1', name: 'Bash', input: {} } })
   const j = (p: string) => pEv('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: p } })
-  const json = `{"command":"echo ${escEvery(PROBE_KEY, 3)} more`
+  const json = `{"command":"echo ${escEvery(PROBE_KEY, 3)} more","then":`
   const r = await relayProbe([pMsgStart(), tool, j(json.slice(0, 40)), j(json.slice(40)), pStop(0), pEnd()])
   assertClean(r, 'H3')
 })
