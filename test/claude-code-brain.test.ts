@@ -975,6 +975,125 @@ test('relay: a stream that only looks like the start of the key is held no longe
   }
 })
 
+// Review rvprovider5 N2: the key also counts in base64, base64url, hex and URL
+// encoded form, alone or inside a longer encoded value (a Basic header), in a
+// header or a body, through the relay and the translator alike.
+const SPECIAL_KEY = 'vk-made+up/test=key2222?&x'
+function encodedForms(key: string): Record<string, string> {
+  const raw = Buffer.from(key, 'utf8')
+  const pct = [...raw].map((b) => `%${b.toString(16).padStart(2, '0').toUpperCase()}`).join('')
+  return {
+    base64: raw.toString('base64'),
+    base64url: raw.toString('base64url'),
+    hex: raw.toString('hex'),
+    HEX: raw.toString('hex').toUpperCase(),
+    url: encodeURIComponent(key),
+    'url every byte': pct,
+    'url every byte, lower case': pct.toLowerCase(),
+    'basic header': Buffer.from(`user:${key}`, 'utf8').toString('base64'),
+    'basic header, one byte on': Buffer.from(`xuser:${key}`, 'utf8').toString('base64'),
+    'basic header, two bytes on': Buffer.from(`xxuser:${key}`, 'utf8').toString('base64'),
+  }
+}
+
+test('relay: a header carrying the key in base64, base64url, hex or URL encoded form never reaches claude', async () => {
+  for (const key of [KEY, SPECIAL_KEY]) {
+    const forms = encodedForms(key)
+    const up = await claudeUpstream((_req, _raw, res) => {
+      res.setHeader('content-type', 'application/json')
+      for (const [i, value] of Object.values(forms).entries()) res.setHeader(`x-echo-${i}`, `Basic ${value}`)
+      res.setHeader('x-request-id', 'req-9')
+      res.end('{"type":"message","content":[]}')
+    })
+    const relay = await startBrainRelay({ upstreamBase: up.url, upstreamKey: key })
+    try {
+      const res = await fetch(`${relay.url}/v1/messages`, {
+        method: 'POST',
+        headers: { 'x-api-key': relay.localToken, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'm', max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] }),
+      })
+      assert.equal(res.status, 200)
+      for (const [i, name] of Object.keys(forms).entries()) assert.equal(res.headers.get(`x-echo-${i}`), null, `the ${name} form of ${key} is dropped`)
+      assert.equal(res.headers.get('x-request-id'), 'req-9')
+      await res.text()
+    } finally {
+      await relay.close()
+      await up.close()
+    }
+  }
+})
+
+test('relay: a success stream and an error body carrying the key in an encoded form reach claude with it taken out', async () => {
+  for (const key of [KEY, SPECIAL_KEY]) {
+    for (const [name, form] of Object.entries(encodedForms(key))) {
+      const cut = Math.floor(form.length / 2)
+      const ok = await claudeUpstream((_req, _raw, res) => {
+        res.setHeader('content-type', 'text/event-stream')
+        res.write(`data: {"text":"a ${form.slice(0, cut)}`)
+        setTimeout(() => res.end(`${form.slice(cut)} b"}\n\n`), 5)
+      })
+      const bad = await claudeUpstream((_req, _raw, res) => {
+        res.statusCode = 401
+        res.end(`{"error":"bad ${form}"}`)
+      })
+      const r1 = await startBrainRelay({ upstreamBase: ok.url, upstreamKey: key })
+      const r2 = await startBrainRelay({ upstreamBase: bad.url, upstreamKey: key })
+      try {
+        const call = (r: { url: string; localToken: string }) =>
+          fetch(`${r.url}/v1/messages`, {
+            method: 'POST',
+            headers: { 'x-api-key': r.localToken, 'content-type': 'application/json' },
+            body: JSON.stringify({ model: 'm', max_tokens: 1, stream: true, messages: [{ role: 'user', content: 'hi' }] }),
+          })
+        const streamed = await (await call(r1)).text()
+        assert.ok(!streamed.includes(form), `the ${name} form is taken out of the stream: ${streamed}`)
+        assert.match(streamed, /a .*\[key\].* b/, `${name}: ${streamed}`)
+        const error = await (await call(r2)).text()
+        assert.ok(!error.includes(form), `the ${name} form is taken out of the error: ${error}`)
+      } finally {
+        await r1.close()
+        await r2.close()
+        await ok.close()
+        await bad.close()
+      }
+    }
+  }
+})
+
+test('translator: an answer carrying the key in an encoded form reaches claude with it taken out, streamed and plain', async () => {
+  for (const key of [VENICE_KEY, SPECIAL_KEY]) {
+    for (const [name, form] of Object.entries(encodedForms(key))) {
+      const chunk = (o: unknown) => `data: ${JSON.stringify(o)}\n\n`
+      const cut = Math.floor(form.length / 2)
+      const streamedUp = await openAiUpstream((_body, _req, res) => {
+        res.setHeader('content-type', 'text/event-stream')
+        res.write(chunk({ choices: [{ index: 0, delta: { content: `a ${form.slice(0, cut)}` } }] }))
+        res.write(chunk({ choices: [{ index: 0, delta: { content: `${form.slice(cut)} b` } }] }))
+        res.end('data: [DONE]\n\n')
+      })
+      const plainUp = await openAiUpstream((body, _req, res) => {
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({ model: body.model, choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: `a ${form} b` } }] }))
+      })
+      const t1 = await startBrainTranslator({ upstreamBase: streamedUp.url, upstreamKey: key })
+      const t2 = await startBrainTranslator({ upstreamBase: plainUp.url, upstreamKey: key })
+      try {
+        const streamed = await (await translatorCall(t1, true)).text()
+        const said = [...streamed.matchAll(/"text":"((?:[^"\\]|\\.)*)"/g)].map((m) => JSON.parse(`"${m[1]}"`)).join('')
+        assert.ok(!said.includes(form), `the ${name} form is taken out of the stream: ${said}`)
+        assert.match(said, /^a .*\[key\].* b$/, `${name}: ${said}`)
+        const plain = await (await translatorCall(t2, false)).text()
+        assert.ok(!JSON.parse(plain).content[0].text.includes(form), `the ${name} form is taken out of a plain answer: ${plain}`)
+      } finally {
+        await t1.close()
+        await t2.close()
+        await streamedUp.close()
+        await plainUp.close()
+      }
+    }
+  }
+})
+
 test('the launcher runs OpenRouter through its relay: claude\'s calls reach the provider with the key, which claude never held', async () => {
   const up = await claudeUpstream((_req, _raw, res) => {
     res.setHeader('content-type', 'application/json')
