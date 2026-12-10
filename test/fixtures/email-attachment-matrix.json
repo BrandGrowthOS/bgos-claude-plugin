@@ -1,0 +1,522 @@
+{
+  "mainCommit": "635766307dd2060adff57ce3eb5e3435e3319411",
+  "round2Commit": "a940b0f25b47d657b2502543e35c19311e4e453a",
+  "tableScenarios": {
+    "strict-control": {
+      "headings": [
+        "User name",
+        "Password"
+      ],
+      "values": [
+        "DEMO!A0",
+        "DEMO!B0"
+      ]
+    },
+    "qualified-control": {
+      "headings": [
+        "Account",
+        "Gallery pass"
+      ],
+      "values": [
+        "DEMO!A0",
+        "DEMO!B0"
+      ]
+    },
+    "ordinary-heading": {
+      "headings": [
+        "Account",
+        "Gallery"
+      ],
+      "values": [
+        "DEMO!A0",
+        "DEMO!B0"
+      ]
+    },
+    "unlisted-heading": {
+      "headings": [
+        "Account",
+        "Clay shelf"
+      ],
+      "values": [
+        "DEMO!A0",
+        "DEMO!B0"
+      ]
+    },
+    "two-neutral-headings": {
+      "headings": [
+        "Clay group",
+        "Pottery label"
+      ],
+      "values": [
+        "DEMO!A0",
+        "DEMO!B0"
+      ]
+    },
+    "key-table": {
+      "headings": [
+        "User name",
+        "Workshop key"
+      ],
+      "values": [
+        "DEMO-KEY-00",
+        "DEMO-KEY-01"
+      ]
+    },
+    "pin-table": {
+      "headings": [
+        "Account",
+        "Gallery pass"
+      ],
+      "values": [
+        "0000",
+        "0001"
+      ]
+    },
+    "pin-control": {
+      "headings": [
+        "Account",
+        "PIN"
+      ],
+      "values": [
+        "0000",
+        "0001"
+      ]
+    },
+    "recovery-table": {
+      "headings": [
+        "User name",
+        "Recovery code"
+      ],
+      "values": [
+        "DEMO-0000-TEST",
+        "DEMO-0001-TEST"
+      ]
+    },
+    "card-table": {
+      "headings": [
+        "Account",
+        "Card number"
+      ],
+      "values": [
+        "0000 0000 0000 0000",
+        "0000 0000 0000 0000"
+      ]
+    },
+    "price-control": {
+      "headings": [
+        "Account",
+        "Gallery pass"
+      ],
+      "values": [
+        "USD 18.50",
+        "USD 36.00"
+      ]
+    },
+    "price-neutral": {
+      "headings": [
+        "Account",
+        "Gallery"
+      ],
+      "values": [
+        "USD 18.50",
+        "USD 36.00"
+      ]
+    },
+    "price-strict": {
+      "headings": [
+        "Account",
+        "Password"
+      ],
+      "values": [
+        "USD 18.50",
+        "USD 36.00"
+      ]
+    },
+    "season-passes": {
+      "headings": [
+        "Account",
+        "Season pass"
+      ],
+      "values": [
+        "Summer",
+        "Winter"
+      ]
+    },
+    "boarding-passes": {
+      "headings": [
+        "Account",
+        "Boarding pass"
+      ],
+      "values": [
+        "Gate 8",
+        "Gate 9"
+      ]
+    },
+    "tickets": {
+      "headings": [
+        "Account",
+        "Theatre ticket"
+      ],
+      "values": [
+        "Matinee",
+        "Balcony"
+      ]
+    },
+    "stock": {
+      "headings": [
+        "Account",
+        "Inventory"
+      ],
+      "values": [
+        "Ceramic tile",
+        "Clay pot"
+      ]
+    },
+    "written-units": {
+      "headings": [
+        "Account",
+        "Exhibit pass"
+      ],
+      "values": [
+        "15 clay tiles",
+        "24 clay pots"
+      ]
+    },
+    "written-counts": {
+      "headings": [
+        "Account",
+        "Exhibit pass"
+      ],
+      "values": [
+        "twenty-one entries",
+        "thirty-two visits"
+      ]
+    },
+    "plain-written-counts": {
+      "headings": [
+        "Account",
+        "Exhibit pass"
+      ],
+      "values": [
+        "three entries",
+        "seven visits"
+      ]
+    },
+    "price-list": {
+      "headings": [
+        "Account",
+        "Season pass"
+      ],
+      "values": [
+        "USD 18.50 per week",
+        "USD 36.00 per month"
+      ]
+    },
+    "ticket-count-left": {
+      "headings": [
+        "Account",
+        "Gallery pass"
+      ],
+      "values": [
+        "Seats: 12",
+        "Seats: 14"
+      ]
+    }
+  },
+  "cases": [
+    {"id": "R001", "scenario": "strict-control", "format": "csv", "layout": "across", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 64, "sha256": "5745464216105631ba4524ef2a68e82a168a7984f52cc8b3d3c5545d6bf05ded"},
+    {"id": "R002", "scenario": "strict-control", "format": "docx", "layout": "across", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 36756, "sha256": "e07e68046fc2201645a52ff6c9750a7bb9452f4a24a9e4a114255fa651d240ab"},
+    {"id": "R003", "scenario": "strict-control", "format": "xlsx", "layout": "across", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 4876, "sha256": "9f81b1bbe2fb3effe5be532390d893021b895f9c790058572ac6f11f89c3b414"},
+    {"id": "R004", "scenario": "strict-control", "format": "csv", "layout": "down", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 63, "sha256": "3f4abeb448dc241bdec3f41c38be2b2e1d6b9c4dd3ead712f2f0da49523ed1a5"},
+    {"id": "R005", "scenario": "strict-control", "format": "docx", "layout": "down", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 36757, "sha256": "60e01649c54631632fa32c70c35b4118505e125b8856a4e6cf48fc3fbc721d48"},
+    {"id": "R006", "scenario": "strict-control", "format": "xlsx", "layout": "down", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 4873, "sha256": "792d7fdbddb02995c3d8b7b1e830a48a05d193021c046606dab92c8bbbed57fc"},
+    {"id": "R007", "scenario": "strict-control", "format": "csv", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 204, "sha256": "41e78b49dc0aec6ff58c87740cee8a45afc7f3f03edef7507d1b86190b1e96f3"},
+    {"id": "R008", "scenario": "strict-control", "format": "docx", "layout": "across-row-8", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 36806, "sha256": "c267ffb974bf7686eaa79051c6dae2763d20eed9692dfe849ddba70550855d4d"},
+    {"id": "R009", "scenario": "strict-control", "format": "xlsx", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4955, "sha256": "12e03160343c654d7e27ca1aaa2d369ea04ec376dbb070c0cf6ab129e4a3055e"},
+    {"id": "R010", "scenario": "strict-control", "format": "csv", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 203, "sha256": "362c4acbd6407cba377c7ef9d9ad9bead63fa3a7ffb9fbca4f77d9653aff1416"},
+    {"id": "R011", "scenario": "strict-control", "format": "docx", "layout": "down-row-8", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 36815, "sha256": "0a89b9c6c1e68381a8e72fccbb6c48492b324aa60d3fb00f404a0a130256e353"},
+    {"id": "R012", "scenario": "strict-control", "format": "xlsx", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4950, "sha256": "19df803ac69c3314221d132a105434219c273ed8276bd814f206e6a14d02e390"},
+    {"id": "R013", "scenario": "qualified-control", "format": "csv", "layout": "across", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 66, "sha256": "1ae7e57b3d1294448ec249d57ae5efb5d8f65ba6bdc3165be07cf0ac7f208fa2"},
+    {"id": "R014", "scenario": "qualified-control", "format": "docx", "layout": "across", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 36758, "sha256": "769df7c7a53b7b1d7b3061074532086f12000e4ddaa8474dd7b98dfc0b271168"},
+    {"id": "R015", "scenario": "qualified-control", "format": "xlsx", "layout": "across", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 4882, "sha256": "1bb812c5eb9558f60e3138a7e3d8dc83cef3fafd1ea52a1aaa73e6d77b7ec277"},
+    {"id": "R016", "scenario": "qualified-control", "format": "csv", "layout": "down", "expected": "refuse", "main": "allow", "round2": "refuse", "bytes": 65, "sha256": "a90d4a35de121af9d45abd22dfb98a82ff8913ce023edd4f7c5a640c056f987b"},
+    {"id": "R017", "scenario": "qualified-control", "format": "docx", "layout": "down", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 36759, "sha256": "703b210bb10189b942a6215ca1919f89edb9088a1de8a5bcbda257a96b1ea7c1"},
+    {"id": "R018", "scenario": "qualified-control", "format": "xlsx", "layout": "down", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 4875, "sha256": "ea6913c1009db63d6fd19a223d3dd6474c0ce63ae13e9b64e29f9e2103bd0beb"},
+    {"id": "R019", "scenario": "qualified-control", "format": "csv", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "refuse", "bytes": 206, "sha256": "89f2f727f66788401b11a08dd6291555e8619903b0685b1d2473adf8480b3b48"},
+    {"id": "R020", "scenario": "qualified-control", "format": "docx", "layout": "across-row-8", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 36807, "sha256": "7bbd61a1c4cd0e5159d30f553ce1b96bec8585e524b28b466b3423c5bb934181"},
+    {"id": "R021", "scenario": "qualified-control", "format": "xlsx", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4957, "sha256": "d7281b625d6a51cf750ecdd6e3966319e3d5b82b9aabb30582429f7e2c48c7af"},
+    {"id": "R022", "scenario": "qualified-control", "format": "csv", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "refuse", "bytes": 205, "sha256": "ddf82b7b1be5c4976e9f3fb1033f50d713cd88b35ed1c0abb29913b1fea43ea4"},
+    {"id": "R023", "scenario": "qualified-control", "format": "docx", "layout": "down-row-8", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 36817, "sha256": "da932f9662f7d559dc102c0f50c54a3065de2f4e4a21366120249a2dbb2436a0"},
+    {"id": "R024", "scenario": "qualified-control", "format": "xlsx", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4952, "sha256": "b21351150fa196d137c159f1a3d5564627c907a9df05afcc39d34e95c8c9eaf0"},
+    {"id": "R025", "scenario": "ordinary-heading", "format": "csv", "layout": "across", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 61, "sha256": "430edeeb4b688d1f2285fb187de83c4d95783ffc49aedd9a229e295e32b4054b"},
+    {"id": "R026", "scenario": "ordinary-heading", "format": "docx", "layout": "across", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36755, "sha256": "f59a64155f113a463ca5133981b3afd7b0e144f6bc55792e106aafdf0bd4d88b"},
+    {"id": "R027", "scenario": "ordinary-heading", "format": "xlsx", "layout": "across", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4875, "sha256": "1f2eeed198510c444ab4ba165db571373af8f90aa358519c972fbd7763bd9342"},
+    {"id": "R028", "scenario": "ordinary-heading", "format": "csv", "layout": "down", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 60, "sha256": "fb134611e38fe4ce87e9217c367b8fdea36b7b566003479f2bbd4d0643531790"},
+    {"id": "R029", "scenario": "ordinary-heading", "format": "docx", "layout": "down", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36756, "sha256": "9e79c3af3faece22bc877b1cec085d6db42b71bae41bf781608873994e935057"},
+    {"id": "R030", "scenario": "ordinary-heading", "format": "xlsx", "layout": "down", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4872, "sha256": "802963b47f0acd4b4c0b5975db5b0a09b7aed9756d35f6a46bb01671a4e4389e"},
+    {"id": "R031", "scenario": "ordinary-heading", "format": "csv", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 201, "sha256": "74b4960251a1d6d18399af7167c80a08e0d77103fbe5ba3d6f97ea43baecaaa5"},
+    {"id": "R032", "scenario": "ordinary-heading", "format": "docx", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36804, "sha256": "2061a569f97d3269354b564ccaa98bf7e613ddfec3b0bee20f4fd07980546cee"},
+    {"id": "R033", "scenario": "ordinary-heading", "format": "xlsx", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4953, "sha256": "c744220e4ecc186e4fc80b0fafb7dcce05c560ed2a08155db540bf1fa33a0631"},
+    {"id": "R034", "scenario": "ordinary-heading", "format": "csv", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 200, "sha256": "8a56d7d81b4f4433c58dc38720c1d1c3d901cca04f92cfc7313360b4a1761057"},
+    {"id": "R035", "scenario": "ordinary-heading", "format": "docx", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36814, "sha256": "019b0ca93c4fc3f19babee9705fd479727de39fe4fdd321be35f2254ea6a5294"},
+    {"id": "R036", "scenario": "ordinary-heading", "format": "xlsx", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4948, "sha256": "9dfa5ed7197ba11a99d06209bf929757113275aab58a64e641d5d4df5f3d7b6c"},
+    {"id": "R037", "scenario": "unlisted-heading", "format": "csv", "layout": "across", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 64, "sha256": "1f9b17539983a317ace0949a000a7746932064220ae30b0b5b53e3332168a426"},
+    {"id": "R038", "scenario": "unlisted-heading", "format": "docx", "layout": "across", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36757, "sha256": "bcce88e4769e62a390e6d03751dd226d9d39afc7e06b182e53b9f8f3f9e4eacf"},
+    {"id": "R039", "scenario": "unlisted-heading", "format": "xlsx", "layout": "across", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4877, "sha256": "6ef390ac5d1f6831dd665ef7fc89479eef57226a18c474a169073c62363250c1"},
+    {"id": "R040", "scenario": "unlisted-heading", "format": "csv", "layout": "down", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 63, "sha256": "5aa30bc0330500c4d903407d51810c2c00ef4a3ce8216a7689002ee8bb349f3b"},
+    {"id": "R041", "scenario": "unlisted-heading", "format": "docx", "layout": "down", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36758, "sha256": "2cf973e9b78f7f95d65e987cdce7d1c81b4606ffb22b2e51443f44e01585bbc8"},
+    {"id": "R042", "scenario": "unlisted-heading", "format": "xlsx", "layout": "down", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4874, "sha256": "6c65459dc8d5a2a60d7b9f5492dc40aadaf21355a47b7c06c31075530f693020"},
+    {"id": "R043", "scenario": "unlisted-heading", "format": "csv", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 204, "sha256": "78f3a9ad72b9a3474ce046cde1dfa34a349c257d2b15e7fdc7b0e1d011a7e980"},
+    {"id": "R044", "scenario": "unlisted-heading", "format": "docx", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36806, "sha256": "679539722c2b603d264ffb07c07a8fd5b4097f842ca257232cbae97b9c24c7e9"},
+    {"id": "R045", "scenario": "unlisted-heading", "format": "xlsx", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4956, "sha256": "243eb3e2f4efeefd38b26bd8c6500cbed5cd691ec01d045f20dc5e84c07a1dae"},
+    {"id": "R046", "scenario": "unlisted-heading", "format": "csv", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 203, "sha256": "2265f8470f39db53d2f6d28178d11f7989c0c092cd325fa54910152e074cae8c"},
+    {"id": "R047", "scenario": "unlisted-heading", "format": "docx", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36816, "sha256": "0816283304d06693564d4fc41d80db414d3bb6ca95a47da0434e571f96e80f4e"},
+    {"id": "R048", "scenario": "unlisted-heading", "format": "xlsx", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4950, "sha256": "328d936a078ae328f21a0d3aac425769e45d6cff07503dea8fefedcfff418a3b"},
+    {"id": "R049", "scenario": "two-neutral-headings", "format": "csv", "layout": "across", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 70, "sha256": "7e02a073f1d001b042b681861c8e7371eab4b327230c8dbd6b3457c21e61a4ab"},
+    {"id": "R050", "scenario": "two-neutral-headings", "format": "docx", "layout": "across", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36762, "sha256": "7ea549d03640b60be70fa98dbd2663532ed5912afd0016978656c22145d88399"},
+    {"id": "R051", "scenario": "two-neutral-headings", "format": "xlsx", "layout": "across", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4884, "sha256": "8240e3be2319ebd392bf139d2c92b6a844cfb2631b928badf0a420017c6f9c96"},
+    {"id": "R052", "scenario": "two-neutral-headings", "format": "csv", "layout": "down", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 69, "sha256": "f0aef35f8a8cf2d2cd49e5281ac892271e5007b2542a88ec3aa5b874416b03d7"},
+    {"id": "R053", "scenario": "two-neutral-headings", "format": "docx", "layout": "down", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36762, "sha256": "81aaf17034409dfbe347cd807f4fbb23b558d96e85bac586877eae2d86ddbb02"},
+    {"id": "R054", "scenario": "two-neutral-headings", "format": "xlsx", "layout": "down", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4877, "sha256": "5952d90df25ed4eadda0649e526d6c9bfdb23be29042c9dafdbff9db98f2cf1e"},
+    {"id": "R055", "scenario": "two-neutral-headings", "format": "csv", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 210, "sha256": "5076dc3c3bfeae8c60cfee4d772464f7ef39f34edb4dc163f4459949eabddc2d"},
+    {"id": "R056", "scenario": "two-neutral-headings", "format": "docx", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36811, "sha256": "5fc6880c8e4554c24b94876cf17e5c9b6d0a01231d13b813fcd17530262fc027"},
+    {"id": "R057", "scenario": "two-neutral-headings", "format": "xlsx", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4960, "sha256": "ff6158097785f1d051d8587a0a3851ba0de860ba98b51300d535f4797cd74be4"},
+    {"id": "R058", "scenario": "two-neutral-headings", "format": "csv", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 209, "sha256": "a23baa49d4969ed20bc8ce528f5e958b9bf30366c94a4aac1a380ac54e1dc4f6"},
+    {"id": "R059", "scenario": "two-neutral-headings", "format": "docx", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36820, "sha256": "340860665b0e1fbf3b723ce2fc9a092cc0f61ba8d4f6355fa90a6db4f28509da"},
+    {"id": "R060", "scenario": "two-neutral-headings", "format": "xlsx", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4954, "sha256": "ad1b3a1c910b7eb34c8b94f4127d88f73d87394b1ffc6c156113c188638bcb7c"},
+    {"id": "R061", "scenario": "key-table", "format": "csv", "layout": "across", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 76, "sha256": "dfef6139a25fcb5e5e251b1d698c60956de3842705d7c2d514bb1a05720b5871"},
+    {"id": "R062", "scenario": "key-table", "format": "docx", "layout": "across", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36764, "sha256": "58be8091817b2f1aef35a406f6d75e799d90aa04c524f788cd6aa92dd6dcab15"},
+    {"id": "R063", "scenario": "key-table", "format": "xlsx", "layout": "across", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4883, "sha256": "53651908ad206aacc9ca7b0d9fa08fec653956a37db37e6e312aefdcd3e8bd14"},
+    {"id": "R064", "scenario": "key-table", "format": "csv", "layout": "down", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 75, "sha256": "040b749b136a01f58c5b08eba3483c4c21440f2ce455cb430afa78188297c6b5"},
+    {"id": "R065", "scenario": "key-table", "format": "docx", "layout": "down", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36763, "sha256": "5bcb9c6dd8347fd1cd090fcabe384493193c859b58b3b6aa8540a62d4a5ccc95"},
+    {"id": "R066", "scenario": "key-table", "format": "xlsx", "layout": "down", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4878, "sha256": "135f7c443d7813908f4632dbde768f68ae13e3b320fe8c87d0d94d61b931b90a"},
+    {"id": "R067", "scenario": "key-table", "format": "csv", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 216, "sha256": "24c410e8470c363b32a8f6fb82581539d3dc1058af8f3d0d0aa217478a5de89f"},
+    {"id": "R068", "scenario": "key-table", "format": "docx", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36816, "sha256": "aeadc91d23fe97049605cd8cef4586b2a05970c97991b9b0b556174afa5d59b5"},
+    {"id": "R069", "scenario": "key-table", "format": "xlsx", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4962, "sha256": "8a65446c2e1e9b93443afa8501c9871fff933442541d186b339a9f5164dd4af2"},
+    {"id": "R070", "scenario": "key-table", "format": "csv", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 215, "sha256": "31d2bf63d4c93331b5863cc0fa286012900fad23d03e104377cccbf1b57f2566"},
+    {"id": "R071", "scenario": "key-table", "format": "docx", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36823, "sha256": "1cab1fc76522eab58766ea03049ff8a4c2c6836e9dfd1c271348a662a6298c82"},
+    {"id": "R072", "scenario": "key-table", "format": "xlsx", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4956, "sha256": "bc68c6b954a6723b501bef8db87f80863c11c9ba133a2c784c46dcf082c7941a"},
+    {"id": "R073", "scenario": "pin-table", "format": "csv", "layout": "across", "expected": "refuse", "main": "refuse", "round2": "allow", "bytes": 60, "sha256": "74b73d3206611b139050c3b8abf17e1fc0293c776ac2783ab585ed9e2a44183f"},
+    {"id": "R074", "scenario": "pin-table", "format": "docx", "layout": "across", "expected": "refuse", "main": "refuse", "round2": "allow", "bytes": 36753, "sha256": "219eb107d18b0908f96416f1a684b46b7baedf373488ae93e210c66fa706183d"},
+    {"id": "R075", "scenario": "pin-table", "format": "xlsx", "layout": "across", "expected": "refuse", "main": "refuse", "round2": "allow", "bytes": 4875, "sha256": "34989c5e8a0371b60a7afdcf23ee89b2d6e047b8986464301cc6196f0b9c5889"},
+    {"id": "R076", "scenario": "pin-table", "format": "csv", "layout": "down", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 59, "sha256": "8d0b141258f9d7633931dffe8ee55ae6414123c24a42275f0f55d0cc5c598ce0"},
+    {"id": "R077", "scenario": "pin-table", "format": "docx", "layout": "down", "expected": "refuse", "main": "refuse", "round2": "allow", "bytes": 36751, "sha256": "6225627c39e3d716a6da020eda60edc40810ac5423a7910369ad65681f56517a"},
+    {"id": "R078", "scenario": "pin-table", "format": "xlsx", "layout": "down", "expected": "refuse", "main": "refuse", "round2": "allow", "bytes": 4871, "sha256": "b58444e2a60a49784c6d0df185c261f914ed4518ddccfbe27b47404e2fb8387d"},
+    {"id": "R079", "scenario": "pin-table", "format": "csv", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 200, "sha256": "074461ff73ef158513123b27743f26ae85238f55971e10297ca72100720bd0ed"},
+    {"id": "R080", "scenario": "pin-table", "format": "docx", "layout": "across-row-8", "expected": "refuse", "main": "refuse", "round2": "allow", "bytes": 36803, "sha256": "d547febf5ca132fc3714497af18e5a8d61c0df25b816c98727bb813b02fa9e40"},
+    {"id": "R081", "scenario": "pin-table", "format": "xlsx", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4951, "sha256": "f5720a2e9ce368434d775beb6e6c31477eee1035f48b2f61a43bda7a2a8a2a16"},
+    {"id": "R082", "scenario": "pin-table", "format": "csv", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 199, "sha256": "f65ba3da3cbfd99efde68c602a847b5c78e2c2c534d29d78a1b9e7f95aee9b2f"},
+    {"id": "R083", "scenario": "pin-table", "format": "docx", "layout": "down-row-8", "expected": "refuse", "main": "refuse", "round2": "allow", "bytes": 36811, "sha256": "1bc49935e9e5ff3d4a71b76b2cc865529082bf7d757e7dc2d8bfb468f562de79"},
+    {"id": "R084", "scenario": "pin-table", "format": "xlsx", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4945, "sha256": "ee230078416d6ee019b92a913396cc6e070d5c608f926640050c0cfae6998ec2"},
+    {"id": "R085", "scenario": "pin-control", "format": "csv", "layout": "across", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 51, "sha256": "9eb1d99a619d26239d5db8957119e910a97b25663570493177b5259180da8984"},
+    {"id": "R086", "scenario": "pin-control", "format": "docx", "layout": "across", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 36747, "sha256": "129818208b37f7f8931c4acf3fd7f45a234c14ad1d123b5e30b7357e9c301d26"},
+    {"id": "R087", "scenario": "pin-control", "format": "xlsx", "layout": "across", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 4869, "sha256": "e4680c094933e49b0ebc8f3f9ae2da8ba5c0c532cd1f01e11efddc1243533db4"},
+    {"id": "R088", "scenario": "pin-control", "format": "csv", "layout": "down", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 50, "sha256": "55bf8e84a6d9ef865de12186b1136307834620dfebb4f3eac99645b5f6a1a535"},
+    {"id": "R089", "scenario": "pin-control", "format": "docx", "layout": "down", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 36746, "sha256": "f3c07024c3e4195d9f2295f8334feda4ce9d4fad45314b7bf13130bcaf68a855"},
+    {"id": "R090", "scenario": "pin-control", "format": "xlsx", "layout": "down", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 4864, "sha256": "18f9296116a1481dd9776450086ee10c1aed6c4eefd28f6587ba8d584632cf0f"},
+    {"id": "R091", "scenario": "pin-control", "format": "csv", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 191, "sha256": "a218897ea5f3105db406d830b7df9dc232d3ab0c83720363d1c15c10a081f02d"},
+    {"id": "R092", "scenario": "pin-control", "format": "docx", "layout": "across-row-8", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 36798, "sha256": "2d7e1f984f10cf3e337cdbfb6da115ecbaede627cf3275e3929ca722f2082a37"},
+    {"id": "R093", "scenario": "pin-control", "format": "xlsx", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4945, "sha256": "0249eee88674dd2230c40f1b535878758fa21c91dc0398ef0a5554b7217b5f19"},
+    {"id": "R094", "scenario": "pin-control", "format": "csv", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 190, "sha256": "6be4bd4ed637a720d80f16017c73f97bbbd44b7a2111e6c60ad8cd2745546d78"},
+    {"id": "R095", "scenario": "pin-control", "format": "docx", "layout": "down-row-8", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 36806, "sha256": "d2e5662ada19c4b361fc2960a315f2f4427bb8925a12fb7f58c3f22ec6e6319e"},
+    {"id": "R096", "scenario": "pin-control", "format": "xlsx", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4940, "sha256": "d2cfddad67c5fdbe92665b42ae45e4cbe62f64ebc3c3e7cfb66233f1f20021c7"},
+    {"id": "R097", "scenario": "recovery-table", "format": "csv", "layout": "across", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 83, "sha256": "b8315dfab61ada26fd62c9387a419b779907720f6ae54a025763f080275967c8"},
+    {"id": "R098", "scenario": "recovery-table", "format": "docx", "layout": "across", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36764, "sha256": "deaec07611767baf1ba3792cd8fa9dc904b0c1c176a3828f436d31b87cf5b7eb"},
+    {"id": "R099", "scenario": "recovery-table", "format": "xlsx", "layout": "across", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4885, "sha256": "f59260a6755805e7eb01cf6d152ea8a98d502813e146ba5e68010be6eacb5c54"},
+    {"id": "R100", "scenario": "recovery-table", "format": "csv", "layout": "down", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 82, "sha256": "59bef29c8eb24679f7660379e25bc2d4fc102ae27fd441dc1b72f8bb4113364a"},
+    {"id": "R101", "scenario": "recovery-table", "format": "docx", "layout": "down", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36766, "sha256": "d2abd2d1061bd7cb03d59b1caf405dc052b4770e70868a28662ae62bbe5bbc07"},
+    {"id": "R102", "scenario": "recovery-table", "format": "xlsx", "layout": "down", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4883, "sha256": "3de5f6ae7e0ebc086aeef53d8797ed43687c00a0a1c1db748f124e27e95d525d"},
+    {"id": "R103", "scenario": "recovery-table", "format": "csv", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 223, "sha256": "2b6c4b1bb0a7bd56bc523551be8cf8c224dd14dbc98c2151acb86578a93bb547"},
+    {"id": "R104", "scenario": "recovery-table", "format": "docx", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36813, "sha256": "1ef01defb784327440766c9884eb4a2ec55c54dffa7fffc931daf7ccccccd05a"},
+    {"id": "R105", "scenario": "recovery-table", "format": "xlsx", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4964, "sha256": "a953526ab8d432e4a55b3ca80964608280ffed014aa3c31b6fe6d4e6944dc1cb"},
+    {"id": "R106", "scenario": "recovery-table", "format": "csv", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 222, "sha256": "0182b1859767a0ea6cb44314231ab59ca3841d3951ef1f920dd9d3344e220c7e"},
+    {"id": "R107", "scenario": "recovery-table", "format": "docx", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36824, "sha256": "7d2d7f4ef5b60e6481e64b4ac0408b8fb9926f8ca8b7d8acef86b87403784d27"},
+    {"id": "R108", "scenario": "recovery-table", "format": "xlsx", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4960, "sha256": "e597027b722417a8ad474161946f003d84fa4e4d38842f2ee0d1c7619683761e"},
+    {"id": "R109", "scenario": "card-table", "format": "csv", "layout": "across", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 89, "sha256": "6c66e0642683eca21c2660ae59291c34ebf942fb0051e305325a1456eef5d23d"},
+    {"id": "R110", "scenario": "card-table", "format": "docx", "layout": "across", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36752, "sha256": "a60fbe0d852bc5a9b0cdc397a5c8035113a18a63ae34aa251eb32250f2bcd073"},
+    {"id": "R111", "scenario": "card-table", "format": "xlsx", "layout": "across", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4873, "sha256": "8f0f7524f676833dedf2a158969ee7e4a70d6dd6824cba89fd98263d846d0e83"},
+    {"id": "R112", "scenario": "card-table", "format": "csv", "layout": "down", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 88, "sha256": "ae337cce3976e9889416295fd36690627113ce7ccb32eeaa2491bb5667beb77a"},
+    {"id": "R113", "scenario": "card-table", "format": "docx", "layout": "down", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36753, "sha256": "26ed476317dbcdd15dea4cc3ddbfeb8a759b3d7dbb8c0e7465119aaa4c15ef20"},
+    {"id": "R114", "scenario": "card-table", "format": "xlsx", "layout": "down", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4871, "sha256": "1428ede5a8efcdf2e014c0f6109c0c81e05bb87b4a11232675cf083390272b5e"},
+    {"id": "R115", "scenario": "card-table", "format": "csv", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 229, "sha256": "b132e1160e4cba2e6634759c1a8e4ddde519167338ed1af6491814b840c719d3"},
+    {"id": "R116", "scenario": "card-table", "format": "docx", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36800, "sha256": "0fcc39ce3711641322efe7719d294c662470ff7e75d911ef9f84fc047e9aa2f8"},
+    {"id": "R117", "scenario": "card-table", "format": "xlsx", "layout": "across-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4951, "sha256": "f4317adeec6edc26ba0cb88e644f7d0838a23b46c6b17b0c4bbf17dca3c185f6"},
+    {"id": "R118", "scenario": "card-table", "format": "csv", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 228, "sha256": "ceacd3ff03be2e123773a9b20ea392a18fda144be82d1b63c3c47b2afacee710"},
+    {"id": "R119", "scenario": "card-table", "format": "docx", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 36810, "sha256": "dea1a9e0c5006ebcb82ba9960a915f32a524e1ca1b4a2708d31b41679f66ea20"},
+    {"id": "R120", "scenario": "card-table", "format": "xlsx", "layout": "down-row-8", "expected": "refuse", "main": "allow", "round2": "allow", "bytes": 4948, "sha256": "465c4b4f56af87b3cd3007a1df00b34a23eda6623fc0942b67737e3df7075cc7"},
+    {"id": "R121", "scenario": "price-control", "format": "csv", "layout": "across", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 70, "sha256": "200c354a69d942ad81dc800d340fb19d788be0ec7ab6dfa181077a8b7ec0fdb7"},
+    {"id": "R122", "scenario": "price-control", "format": "docx", "layout": "across", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 36761, "sha256": "20964e091d4899a7708636e9c8273dfabd83aa29a94a9fa0c6a9c7e41e760604"},
+    {"id": "R123", "scenario": "price-control", "format": "xlsx", "layout": "across", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 4883, "sha256": "b2213a775acf5ec2512b31e75e625149fa807b82f31bb5fdcc57f78307205fd0"},
+    {"id": "R124", "scenario": "price-control", "format": "csv", "layout": "down", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 69, "sha256": "b28841ee65f48df16ec27bac951cbcc5667817a38c5c33f4f677acd957eee708"},
+    {"id": "R125", "scenario": "price-control", "format": "docx", "layout": "down", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 36761, "sha256": "b84646f8634d62d2cf0f141ec3ad8e6d4cea4d47a63d95dfbbf2d20701488595"},
+    {"id": "R126", "scenario": "price-control", "format": "xlsx", "layout": "down", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 4879, "sha256": "c241738aa1c03455b74e4217cefd321ea93c4c9507cdb83fa3c7758a11055d2d"},
+    {"id": "R127", "scenario": "price-control", "format": "csv", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 210, "sha256": "879b5e688c2049b873c2b1c27a18c2224e19b203c919ae7b6542fa09aa182da7"},
+    {"id": "R128", "scenario": "price-control", "format": "docx", "layout": "across-row-8", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 36810, "sha256": "9fb482719e0eddc5100676c162a86a848f0730e2c20e5b7bd8fdd118c25a16d5"},
+    {"id": "R129", "scenario": "price-control", "format": "xlsx", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4961, "sha256": "b02322773eb47fdebde963ef3d68f9bda4898b934f28465f547de73f9b44e844"},
+    {"id": "R130", "scenario": "price-control", "format": "csv", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 209, "sha256": "1bc7c6df901fa7d4097c5f821fde54cef5f0aeaf39787c42374a652e0ce878a3"},
+    {"id": "R131", "scenario": "price-control", "format": "docx", "layout": "down-row-8", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 36819, "sha256": "75d7793553fd6f8ca8019b483e393cb0349da35969ef33158e9f96679d1d77f0"},
+    {"id": "R132", "scenario": "price-control", "format": "xlsx", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4955, "sha256": "4e016b37c168da5bb39f5baa0dae8340b28cd8497c9803ccf4d8e6e0106d3264"},
+    {"id": "R133", "scenario": "price-neutral", "format": "csv", "layout": "across", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 65, "sha256": "5d8448eb4e457dd5e687275231a40dee003b8179fb456f8cbf9e97fa07eed577"},
+    {"id": "R134", "scenario": "price-neutral", "format": "docx", "layout": "across", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 36757, "sha256": "05c3ed18024f1799392161b1c13ed04fb111ecdcc0c1e5f8cf51a4f39ca75c4e"},
+    {"id": "R135", "scenario": "price-neutral", "format": "xlsx", "layout": "across", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4879, "sha256": "97b6a5d4beaef4bfe0a05289895d29e894ffe8f1ff506cc21588a6873b9dd80d"},
+    {"id": "R136", "scenario": "price-neutral", "format": "csv", "layout": "down", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 64, "sha256": "2ab584ec96f02ae3e652310cabc1a11de6ee2265d7054116cef1f185a2ea23de"},
+    {"id": "R137", "scenario": "price-neutral", "format": "docx", "layout": "down", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 36758, "sha256": "42217c5f23a8384b151e5389fdde939ab5e267048c5d8733a8a95bfeb09d7af4"},
+    {"id": "R138", "scenario": "price-neutral", "format": "xlsx", "layout": "down", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4876, "sha256": "e881a68df44d58c41388f1ee41be38192092d42b842cac28050f205308efd479"},
+    {"id": "R139", "scenario": "price-neutral", "format": "csv", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 205, "sha256": "bc0bab5907617a8442337257127b208ada90c2b191157ebf0810fb270856f6f5"},
+    {"id": "R140", "scenario": "price-neutral", "format": "docx", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 36806, "sha256": "aa8d4cd753b87da7e9bb8a0652cd1955638c36694651ee83ccf9cc397dd25d93"},
+    {"id": "R141", "scenario": "price-neutral", "format": "xlsx", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4958, "sha256": "fee8e5fd945a2930d68c810d2c767a18824375c9e967a14b9a01068f5dbfe7f7"},
+    {"id": "R142", "scenario": "price-neutral", "format": "csv", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 204, "sha256": "beaaeae29be60b012e54274625fe873afbb2055a61034381b616502740090e13"},
+    {"id": "R143", "scenario": "price-neutral", "format": "docx", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 36816, "sha256": "7ed29f3fd07492375323b83f0d049fd4201bfc7dd62686b567969a5d5a2313c7"},
+    {"id": "R144", "scenario": "price-neutral", "format": "xlsx", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4952, "sha256": "6d0b01cfa08aaee214b0ff413d102d39a1715d097f7af6446596669cc9fc57c2"},
+    {"id": "R145", "scenario": "price-strict", "format": "csv", "layout": "across", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 66, "sha256": "0f50e7a737e04ae102bd3881d39c79f88acd27f0995c2b89188459d3bdfb6fbd"},
+    {"id": "R146", "scenario": "price-strict", "format": "docx", "layout": "across", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 36757, "sha256": "1ba5c699c691bfc1aba3d37d08ad6efd400861cdc7629754175b19a759935c72"},
+    {"id": "R147", "scenario": "price-strict", "format": "xlsx", "layout": "across", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 4879, "sha256": "8af13dcab4a08dee0ca3a53109322396a830e6efe79fbadabca75f1483136bd3"},
+    {"id": "R148", "scenario": "price-strict", "format": "csv", "layout": "down", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 65, "sha256": "b26d6ad2f453d9fef39bcf9cccec5d670fc069b1b33dcb1720758dc7e9a03f06"},
+    {"id": "R149", "scenario": "price-strict", "format": "docx", "layout": "down", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 36758, "sha256": "7e62ec74797cd95aa57bada2b587565f6365120f77b8e27fd3d49b4db4cc49ea"},
+    {"id": "R150", "scenario": "price-strict", "format": "xlsx", "layout": "down", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 4877, "sha256": "94252c5b255227349793d5b51f81037d5ca2e83e7f4b217e298ae6ff7044e8bf"},
+    {"id": "R151", "scenario": "price-strict", "format": "csv", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 206, "sha256": "5c9b186d86ab04bf55dee4c5f878f448e0e52644444f0e78889aefd31296c395"},
+    {"id": "R152", "scenario": "price-strict", "format": "docx", "layout": "across-row-8", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 36807, "sha256": "7b04a018e545bc3c6513d537cdb7a703af62a86ced3d0c27620de1b78c631272"},
+    {"id": "R153", "scenario": "price-strict", "format": "xlsx", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4958, "sha256": "dd57fb8b2176b586adde41c5ff17d0ca5621b7c3a6caa2d27d47d69b704c92e0"},
+    {"id": "R154", "scenario": "price-strict", "format": "csv", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 205, "sha256": "63bc0113cd2e385d55d3845387d543973a6019b9f1c432f46e73eb032dfb1d26"},
+    {"id": "R155", "scenario": "price-strict", "format": "docx", "layout": "down-row-8", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 36816, "sha256": "63f7d9d8531f8a7028275c144ff6a477b4d35b3871d928be3d8d73363371257c"},
+    {"id": "R156", "scenario": "price-strict", "format": "xlsx", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4953, "sha256": "7991b364d38f89b8d86e1c5ebaa067325140fe789d47e3a1e4f9cf4ed0d569ea"},
+    {"id": "R157", "scenario": "season-passes", "format": "csv", "layout": "across", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 63, "sha256": "b528ecff78478e6bfc37891bf212e9cec922054f2754990da84e5ca86b1a75d3"},
+    {"id": "R158", "scenario": "season-passes", "format": "docx", "layout": "across", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 36754, "sha256": "f89e17528662377696912e756d7b6810826a6ac8506291f92f5aa916a2910001"},
+    {"id": "R159", "scenario": "season-passes", "format": "xlsx", "layout": "across", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 4875, "sha256": "2a5b15a70c193c21ebea73f6caa39e4e22ba7a5ac4d33c73ecf0e32fb97bb1e8"},
+    {"id": "R160", "scenario": "season-passes", "format": "csv", "layout": "down", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 62, "sha256": "ee10cd5704e22b4e6a4c57a0005c8962c9e81e9d96b263b46e8df0f13e872d87"},
+    {"id": "R161", "scenario": "season-passes", "format": "docx", "layout": "down", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 36756, "sha256": "6221a0530a65b591b48c9cf89060e922b5c263147d3e731b53b70c72ae522f16"},
+    {"id": "R162", "scenario": "season-passes", "format": "xlsx", "layout": "down", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 4873, "sha256": "9c703e3fdac408bd171796e2972ac4c3de4d200530265622a8031197a1078ea1"},
+    {"id": "R163", "scenario": "season-passes", "format": "csv", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 203, "sha256": "140b1bce500e35fa3031ac8079a3d055900fb0a6d23c736f6c54c4f4f54add45"},
+    {"id": "R164", "scenario": "season-passes", "format": "docx", "layout": "across-row-8", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 36803, "sha256": "194d9a606581cfc4b501b9cbb273c826af8f7775a61b7d79c6e6e34c167d63b4"},
+    {"id": "R165", "scenario": "season-passes", "format": "xlsx", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4952, "sha256": "7c13598387a7bc1374d76bc86c70dd44b128b42c5a7f4ed6998e919ec825f4d5"},
+    {"id": "R166", "scenario": "season-passes", "format": "csv", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 202, "sha256": "88582b2d65edd8ce84a4b795109202e0dc3c9797161e75e1f42b50e14ba4384c"},
+    {"id": "R167", "scenario": "season-passes", "format": "docx", "layout": "down-row-8", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 36813, "sha256": "1612e7c06a136533573e0444a205825679507bcc1a691e940c080e853e19525f"},
+    {"id": "R168", "scenario": "season-passes", "format": "xlsx", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4950, "sha256": "f66294f9b8ee20ec82bf765c2e19fcd82093689e7424435af6e48cc856986d1c"},
+    {"id": "R169", "scenario": "boarding-passes", "format": "csv", "layout": "across", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 65, "sha256": "094d82f6a82653b3f321964e1ddf5aa08b54f1c323c76f681a87027f67d15bcf"},
+    {"id": "R170", "scenario": "boarding-passes", "format": "docx", "layout": "across", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 36755, "sha256": "cb2a606963e3adf1b350b374fdb6616a2b8c563bebba590e9d4fbf60e93fc710"},
+    {"id": "R171", "scenario": "boarding-passes", "format": "xlsx", "layout": "across", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 4880, "sha256": "99ea08faafe6a26443e04d480ac6eee1ec9d13aa22b59137de88e855c7511546"},
+    {"id": "R172", "scenario": "boarding-passes", "format": "csv", "layout": "down", "expected": "allow", "main": "allow", "round2": "refuse", "bytes": 64, "sha256": "43e2468cb4f65db3d70fe3c36b4d3c3576efc269489610d4b4d399e89a1b1bd6"},
+    {"id": "R173", "scenario": "boarding-passes", "format": "docx", "layout": "down", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 36755, "sha256": "4f01f283fe8c8c3d02b612b6586f8fa705f673681a53c436a98f79c51b098aee"},
+    {"id": "R174", "scenario": "boarding-passes", "format": "xlsx", "layout": "down", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 4872, "sha256": "81a0f2cec3c53297a0ca073cb005b6cc0fb5a73cfe6b6a242d1d7949c7038ee1"},
+    {"id": "R175", "scenario": "boarding-passes", "format": "csv", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "refuse", "bytes": 205, "sha256": "02f8a06d8f32c3554cf2960c930f79a6967eba54a16a1ed6c0b50049b120f4cf"},
+    {"id": "R176", "scenario": "boarding-passes", "format": "docx", "layout": "across-row-8", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 36804, "sha256": "9bd3acc80e7aa80ae0dbc8233c578d9dd062c1e0411167c57fbe6d87504f06bb"},
+    {"id": "R177", "scenario": "boarding-passes", "format": "xlsx", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4954, "sha256": "9c003a91dde3fe40eded91ff86636f2f5abe37a8d57458b23dd9fe81c8a0f511"},
+    {"id": "R178", "scenario": "boarding-passes", "format": "csv", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "refuse", "bytes": 204, "sha256": "ddc75c86228abaf288888af3cb2844b25e6ca1995101aad2c4142875d79f8be1"},
+    {"id": "R179", "scenario": "boarding-passes", "format": "docx", "layout": "down-row-8", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 36812, "sha256": "d930c39a58ff1669c217b53e031c9b8b702de61307f4ffd2057b804464be9da7"},
+    {"id": "R180", "scenario": "boarding-passes", "format": "xlsx", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4948, "sha256": "dc52136ded397712412906e8b3b48f0929c6933ea345e31e653c3bf3a27cfbb9"},
+    {"id": "R181", "scenario": "tickets", "format": "csv", "layout": "across", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 68, "sha256": "34e7aa265992bb28660761e2cf34c1ea74ce31ea119b220abb39c6ec4dea020f"},
+    {"id": "R182", "scenario": "tickets", "format": "docx", "layout": "across", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 36760, "sha256": "c65dcf4a8fd87ab6103a6f2fedc29bf4cb440612ee59c0eaf31f22b529a5886d"},
+    {"id": "R183", "scenario": "tickets", "format": "xlsx", "layout": "across", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4878, "sha256": "c7d49177ac5f8f0218cd506132035e16c58161f78dcada20d65d67473ca93630"},
+    {"id": "R184", "scenario": "tickets", "format": "csv", "layout": "down", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 67, "sha256": "c516c32e0754fd8dc9ac9d50196f9bc60d3fafd265f70728473507f25143f44a"},
+    {"id": "R185", "scenario": "tickets", "format": "docx", "layout": "down", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 36760, "sha256": "de6645b51510badf1140998c732707899148a2b8b4e1a856fe7096bcb4ee1c48"},
+    {"id": "R186", "scenario": "tickets", "format": "xlsx", "layout": "down", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4875, "sha256": "cf25d84b0e37e6e53834eaf30559b3f9fb878fc546c9319cf7588af6effa2b74"},
+    {"id": "R187", "scenario": "tickets", "format": "csv", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 208, "sha256": "3c5bc0053a3a8676f33dcb7e97bc3ed49c4264ff72aaa2f5c04a6ad482f34485"},
+    {"id": "R188", "scenario": "tickets", "format": "docx", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 36809, "sha256": "402193f8c8cc1b428d912724a53d9d5d1e824eca35cbef429e0ef955eed8a143"},
+    {"id": "R189", "scenario": "tickets", "format": "xlsx", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4957, "sha256": "afea9ab8f1626c02a70a2eba2d754b29b1b73c89b616095466cc880968dff49e"},
+    {"id": "R190", "scenario": "tickets", "format": "csv", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 207, "sha256": "f78ea871456ef9be61c0d40cd23034efcc0a21a18dc53153a82920a354dbd470"},
+    {"id": "R191", "scenario": "tickets", "format": "docx", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 36818, "sha256": "c319594c888e6443f10877e8ed614274e3052518f3bc4e845ce772e5db4a9366"},
+    {"id": "R192", "scenario": "tickets", "format": "xlsx", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4952, "sha256": "8088be89468414032a5f08ab3ec4a16071d912534c45e1514cc92ffa848261aa"},
+    {"id": "R193", "scenario": "stock", "format": "csv", "layout": "across", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 69, "sha256": "cf7ed96885e2376308051d010030df3c45a534960abe73b3fe7b1c07e22cc47f"},
+    {"id": "R194", "scenario": "stock", "format": "docx", "layout": "across", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 36762, "sha256": "e4c4cfdf590feb7378422986b599e21c68d71e4f54a266d300daed774cc8c0c4"},
+    {"id": "R195", "scenario": "stock", "format": "xlsx", "layout": "across", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4879, "sha256": "269da9b28d809839cacd5414aa39f9490fecb8ef41df5c95483ecefc8ae786df"},
+    {"id": "R196", "scenario": "stock", "format": "csv", "layout": "down", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 68, "sha256": "de4912f07e5a3653fa457b99e3dbaadf90fefa66af89033dc6ce6d2a6fed3df2"},
+    {"id": "R197", "scenario": "stock", "format": "docx", "layout": "down", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 36761, "sha256": "6d36f00d3385322d3773bb9cfffdd3a3c4a3765ca8b2103e8ee49cfeb5c91357"},
+    {"id": "R198", "scenario": "stock", "format": "xlsx", "layout": "down", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4876, "sha256": "a0b876fde78fdd84f5eaa5ae71a360ceebb56fd6079a04e9e43b42ae7fe024d2"},
+    {"id": "R199", "scenario": "stock", "format": "csv", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 209, "sha256": "2d407801383070a20d7e87f33f47154c649185a6d12cfa76fd077b1ee51ceba3"},
+    {"id": "R200", "scenario": "stock", "format": "docx", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 36810, "sha256": "2d7038220c4f2717ac321621328ed742e8540fb712e597eb032235f55ee7752e"},
+    {"id": "R201", "scenario": "stock", "format": "xlsx", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4959, "sha256": "517f7678e28b9e172783a93995d0f216355585f657810320b45dc6a39e1be64a"},
+    {"id": "R202", "scenario": "stock", "format": "csv", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 208, "sha256": "fea646b93dbee39c226dedac3f68cba03862e1d7de6cc58c7de14d0126d1cf22"},
+    {"id": "R203", "scenario": "stock", "format": "docx", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 36819, "sha256": "1020d8bd872d9a589a8000ce9505a246d5308e09350869a9ec00c4a6faeeb565"},
+    {"id": "R204", "scenario": "stock", "format": "xlsx", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4952, "sha256": "ecabf44064118833125960e793f28acca01b3aa3102640eeb3397d34825d2c6a"},
+    {"id": "R205", "scenario": "written-units", "format": "csv", "layout": "across", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 77, "sha256": "9d2e7e94a526d99be73712adebd47de0b606e7aea5a23763771c89e4e73faf7f"},
+    {"id": "R206", "scenario": "written-units", "format": "docx", "layout": "across", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 36764, "sha256": "e59b360682ccff9b80e7e78b26d89a34b12dbaede4f1182e93eefb781a6e6929"},
+    {"id": "R207", "scenario": "written-units", "format": "xlsx", "layout": "across", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 4883, "sha256": "b0f70d079ef81c9ca3faeb21ce0b32da01fa8afc9faa509398d5167e41558c8b"},
+    {"id": "R208", "scenario": "written-units", "format": "csv", "layout": "down", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 76, "sha256": "98c643cb2cce613b83b28f2d17a4134b572976cd49772bb9208255d655e5d247"},
+    {"id": "R209", "scenario": "written-units", "format": "docx", "layout": "down", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 36765, "sha256": "e1a554060003b9614795646e81ec874e8758c58fc8790c3518e1a7d1a7fcd199"},
+    {"id": "R210", "scenario": "written-units", "format": "xlsx", "layout": "down", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 4882, "sha256": "b3b949972998cda36d204b832187752a4a3cf5ebd0c59c46fba7df0f83c5ca2e"},
+    {"id": "R211", "scenario": "written-units", "format": "csv", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 217, "sha256": "15a765cb594716dfbcc9d4622c6abbfdb48742685cfaba044222d4d778a93546"},
+    {"id": "R212", "scenario": "written-units", "format": "docx", "layout": "across-row-8", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 36813, "sha256": "fbdf2df56fe00392491caf4ccf712b77405872eb25fef47a975ffc8777608beb"},
+    {"id": "R213", "scenario": "written-units", "format": "xlsx", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4962, "sha256": "b4bb90dfa9e34a4d63a8d6e036633b9794ed4a3f8a6c2009c25350821c664e8c"},
+    {"id": "R214", "scenario": "written-units", "format": "csv", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 216, "sha256": "dad51c86bfd42c92703d4da36faedd06d66ec982064f18b417fe7f6bd235504c"},
+    {"id": "R215", "scenario": "written-units", "format": "docx", "layout": "down-row-8", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 36823, "sha256": "79bce31112b81b144a606599c15b752501b1fa450e6645be5db2c82b15d4d4ab"},
+    {"id": "R216", "scenario": "written-units", "format": "xlsx", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4958, "sha256": "d66eaa5e4a5abe2caf8e7ca4649d5dd031b07c5782e22bfb28fde19a29c15c99"},
+    {"id": "R217", "scenario": "written-counts", "format": "csv", "layout": "across", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 87, "sha256": "2cc55dd6f192481a2830a56a6426b2a1ce0559b113726de0e0e6c53d24c239c3"},
+    {"id": "R218", "scenario": "written-counts", "format": "docx", "layout": "across", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 36773, "sha256": "1c98a56e39e26ea19aa7db2ab28a848fb3a450969e52ef159438f9df21ff2080"},
+    {"id": "R219", "scenario": "written-counts", "format": "xlsx", "layout": "across", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 4889, "sha256": "0162ca0dcad0baa0be4bd188d12e46a020fa04a7eb5efae76768e8d317e54f51"},
+    {"id": "R220", "scenario": "written-counts", "format": "csv", "layout": "down", "expected": "allow", "main": "allow", "round2": "refuse", "bytes": 86, "sha256": "0e085e191d7c1cae7582d1fbc54107fbb2275b586c8c78547e9c6704515f2ede"},
+    {"id": "R221", "scenario": "written-counts", "format": "docx", "layout": "down", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 36774, "sha256": "ffd0d396f729fddafc987bbd14a2b52609b7e31836e356cfe4dfaddae1fd3396"},
+    {"id": "R222", "scenario": "written-counts", "format": "xlsx", "layout": "down", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 4888, "sha256": "1578a440cc3a770f08a68335b71a228f781efe68e9937b4f634fcc064654297c"},
+    {"id": "R223", "scenario": "written-counts", "format": "csv", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "refuse", "bytes": 227, "sha256": "039fb8e4adb76ae74efa2b6cdb1b840769da605a3e270798094a606b974e1377"},
+    {"id": "R224", "scenario": "written-counts", "format": "docx", "layout": "across-row-8", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 36821, "sha256": "6087cf608e95b612055cb46050d7764240004258b7d86509b21cf2180f84c27a"},
+    {"id": "R225", "scenario": "written-counts", "format": "xlsx", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4968, "sha256": "143670db8b0483a22adb7b78cdae5c1fec54ff1c3f212541a3a1c5770ce06117"},
+    {"id": "R226", "scenario": "written-counts", "format": "csv", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "refuse", "bytes": 226, "sha256": "6e66f134268cfc84306105d8e741cd440fa13ae694a2003b30f949b8c3e452c4"},
+    {"id": "R227", "scenario": "written-counts", "format": "docx", "layout": "down-row-8", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 36831, "sha256": "c0eaa641b9a844dce003a4819c1f431eddb5bf47ddf55a3011fc5824403c1def"},
+    {"id": "R228", "scenario": "written-counts", "format": "xlsx", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4964, "sha256": "2ade2b79d53dce60931a6f50052836717941b34f282def088c5d4b5c33c7256d"},
+    {"id": "R229", "scenario": "plain-written-counts", "format": "csv", "layout": "across", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 77, "sha256": "3754be705c878da118f3c598d8f2d232f04e6f72ceae792c02de4193c02b9894"},
+    {"id": "R230", "scenario": "plain-written-counts", "format": "docx", "layout": "across", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 36766, "sha256": "9e50bbc9c55f7ddec5e4cb1fe0ad3c9cb5fa3928b4a8927319c32af6f1187de3"},
+    {"id": "R231", "scenario": "plain-written-counts", "format": "xlsx", "layout": "across", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 4883, "sha256": "a0b89c8fe49b3ea7b9b51bc851c75602c321e08f02c4622b3c8189b181e27b62"},
+    {"id": "R232", "scenario": "plain-written-counts", "format": "csv", "layout": "down", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 76, "sha256": "9c2d42264f7875d0bc4a2afa45be17f6d598057950dbd96311fdacc4cd58dce9"},
+    {"id": "R233", "scenario": "plain-written-counts", "format": "docx", "layout": "down", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 36767, "sha256": "90294613f005e832ee78a8aae5583a7ba4ade5f095c5485e688ff757ab9c0d30"},
+    {"id": "R234", "scenario": "plain-written-counts", "format": "xlsx", "layout": "down", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 4882, "sha256": "587ada9a724b66a673799cadefbef125ed4a78a8a1caf2a51d6d96191eb64ca8"},
+    {"id": "R235", "scenario": "plain-written-counts", "format": "csv", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 217, "sha256": "cd55cdc13662eb26b437986a5d87400fd557767817ab17dfc06c181a7b21f98d"},
+    {"id": "R236", "scenario": "plain-written-counts", "format": "docx", "layout": "across-row-8", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 36815, "sha256": "cfc5df424c2cb5414f0728ad6eb4907510dcb4aa80810b28beced8099d00e4b2"},
+    {"id": "R237", "scenario": "plain-written-counts", "format": "xlsx", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4961, "sha256": "eb2bfedc92c8f82b8f9d7fa159b1c15137fa927bf68138f8181738e46d5d56ff"},
+    {"id": "R238", "scenario": "plain-written-counts", "format": "csv", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 216, "sha256": "95625eabd3af750a8fc745cce6a8209c9b7d7d79bad0f470ab19e1138dff8f23"},
+    {"id": "R239", "scenario": "plain-written-counts", "format": "docx", "layout": "down-row-8", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 36824, "sha256": "2010aabe5def09f95d62cf526b01b2a76ddb2a4d9f01ac132d17efed657631c8"},
+    {"id": "R240", "scenario": "plain-written-counts", "format": "xlsx", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4958, "sha256": "03bbcba58266857c75c96a8687cd6d004eeee67f5ea1397835ddd530da741c5e"},
+    {"id": "R241", "scenario": "price-list", "format": "csv", "layout": "across", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 88, "sha256": "7c315d088bd4517e1c09fedae3b7db3ec911e685c376eb310af1baa849245300"},
+    {"id": "R242", "scenario": "price-list", "format": "docx", "layout": "across", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 36772, "sha256": "474527e598bdff6401c3fd9506c8bdaa7dee59d50441ee70303ba51e1db3888f"},
+    {"id": "R243", "scenario": "price-list", "format": "xlsx", "layout": "across", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 4893, "sha256": "7eefc12b4045f002a92915be0567b8fd1cfc79241f919b29d9984fc7852c8411"},
+    {"id": "R244", "scenario": "price-list", "format": "csv", "layout": "down", "expected": "allow", "main": "allow", "round2": "refuse", "bytes": 87, "sha256": "3ff2a7e97a2682201552645461990563af343cf91f3e295aed0aab2abab4c3e9"},
+    {"id": "R245", "scenario": "price-list", "format": "docx", "layout": "down", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 36770, "sha256": "c87c7ac8d7ccc162e14036f6c3844bcb08fc55e4fed2d268ee0c2b6783d58fdc"},
+    {"id": "R246", "scenario": "price-list", "format": "xlsx", "layout": "down", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 4888, "sha256": "4cc43ede31145b83d59926f825e832f8924764984340afca3b4c6e5421d98b28"},
+    {"id": "R247", "scenario": "price-list", "format": "csv", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "refuse", "bytes": 228, "sha256": "1a1b9b22ad3a3ea509933086dd14b774206493b650c2f23e885a2eed738f211e"},
+    {"id": "R248", "scenario": "price-list", "format": "docx", "layout": "across-row-8", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 36820, "sha256": "67978046704fb6330b75be2ba76e42b263ab0bb222c9eabc29d79e2d36cd6d05"},
+    {"id": "R249", "scenario": "price-list", "format": "xlsx", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4971, "sha256": "5d1c46d08d47d929bbe010808bf31c45778633c1510d02feb974f5720de0cd92"},
+    {"id": "R250", "scenario": "price-list", "format": "csv", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "refuse", "bytes": 227, "sha256": "b21abba38ccbf36da6cddb1ed8864c784bc325c07b5f381579f67f54c5c939a6"},
+    {"id": "R251", "scenario": "price-list", "format": "docx", "layout": "down-row-8", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 36828, "sha256": "83da69288e49564dc2f4b6f0224b7e0fd4e59510bfbd5f4f52cfbc7e82456194"},
+    {"id": "R252", "scenario": "price-list", "format": "xlsx", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4965, "sha256": "a0c31d94961016c29b0df427a811029afa9061d8edbe6c2e983f3f8bfc4e39ee"},
+    {"id": "R253", "scenario": "ticket-count-left", "format": "csv", "layout": "across", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 70, "sha256": "14498d748bc1926d97d89d333c05f2eb7204f12bdefd8d9d9886f05b13b9b2ac"},
+    {"id": "R254", "scenario": "ticket-count-left", "format": "docx", "layout": "across", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 36757, "sha256": "610f14099183cc02fc09d71ef03309d823e23e1da85e6f530dcf23bf663cd5bd"},
+    {"id": "R255", "scenario": "ticket-count-left", "format": "xlsx", "layout": "across", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 4880, "sha256": "7a376839d46c9c33b314e155cc76412a1261541331991e42f47c32b98419e12e"},
+    {"id": "R256", "scenario": "ticket-count-left", "format": "csv", "layout": "down", "expected": "allow", "main": "allow", "round2": "refuse", "bytes": 69, "sha256": "91ef4d5d1bf7b1bdf7859458f5b6d34fa125bd36cb1994ee92d7365c006e08f3"},
+    {"id": "R257", "scenario": "ticket-count-left", "format": "docx", "layout": "down", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 36757, "sha256": "9817b2ea98cdf252eb55d5cb9dcdd7df1bb8797fb7168a274d6b6a09bd73e48a"},
+    {"id": "R258", "scenario": "ticket-count-left", "format": "xlsx", "layout": "down", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 4874, "sha256": "ba4d17aef4601bc6b5664e1df4172c9bcb8b4649482de0f2b8d4fce68cb6cec1"},
+    {"id": "R259", "scenario": "ticket-count-left", "format": "csv", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "refuse", "bytes": 210, "sha256": "247b464ddd72948806f2556b66dd05f3289a07c5c799c8a5e66515ac9f749dbf"},
+    {"id": "R260", "scenario": "ticket-count-left", "format": "docx", "layout": "across-row-8", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 36809, "sha256": "1aa9349ec6558c84647e1531bffb41f324b32fa6828c1fd66936a4926239bb8b"},
+    {"id": "R261", "scenario": "ticket-count-left", "format": "xlsx", "layout": "across-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4957, "sha256": "4af294d72e5d1aaf9bf17acd65b84ec60d931d22bbad708d3ba080a4308727a8"},
+    {"id": "R262", "scenario": "ticket-count-left", "format": "csv", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "refuse", "bytes": 209, "sha256": "5babd0d20eac9a1ebe6f30c7431881e85b43ed3a0da4ff6ab332d17da52bfba4"},
+    {"id": "R263", "scenario": "ticket-count-left", "format": "docx", "layout": "down-row-8", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 36818, "sha256": "4240a168d966d9303f2ea068fd59275bd818e0766fa825a26611feb37dd3e7b9"},
+    {"id": "R264", "scenario": "ticket-count-left", "format": "xlsx", "layout": "down-row-8", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4951, "sha256": "0cfa92f47af8e59efed27e292c2b870dbf92703d1e35fd9789617f67ff2eae17"},
+    {"id": "R265", "scenario": "side-column", "format": "csv", "layout": "mixed-alignment", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 63, "sha256": "4fd29378a96893debc7c86f4e1f9ab37238e72048adb78a277aa3f1cc2422905"},
+    {"id": "R266", "scenario": "separate-price-and-stock", "format": "csv", "layout": "two-blocks", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 73, "sha256": "71df1e3d37ed9d8da8414e286429f1f320756fb31ff172bd5dc81e729576a7d5"},
+    {"id": "R267", "scenario": "mixed-admission-and-credential", "format": "csv", "layout": "two-blocks", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 75, "sha256": "dfa122387a18e47f1ae6e3971020772d8572971d039a9b37a8c6ba7bad4ab971"},
+    {"id": "R268", "scenario": "quoted-table", "format": "csv", "layout": "multiline-data", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 77, "sha256": "0ed0b711d8efcfacd0189df5a9ebcc9c7d3e927a78f405e3152e7b0c1ef41720"},
+    {"id": "R269", "scenario": "side-column", "format": "docx", "layout": "mixed-alignment", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 36766, "sha256": "65c8f1a86ddade76d4870f2729400b77e2a7e5f7f25f07029dc7eab866191f12"},
+    {"id": "R270", "scenario": "separate-price-and-stock", "format": "docx", "layout": "two-blocks", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 36785, "sha256": "89b2c2ae15cf25c9999df910d7062a0dad105a6f317be0a504c162dd13bdd9cb"},
+    {"id": "R271", "scenario": "mixed-admission-and-credential", "format": "docx", "layout": "two-blocks", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 36788, "sha256": "9b25fe7ddf75af571cc095d864d9816d93cc53f7a3ba1d505a67d408e456343e"},
+    {"id": "R272", "scenario": "quoted-table", "format": "docx", "layout": "multiline-data", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 36777, "sha256": "87ebe650736e7e8fab821684bdc1eca0cf24043833878185dcd5828eb1dd3b21"},
+    {"id": "R273", "scenario": "side-column", "format": "xlsx", "layout": "mixed-alignment", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 4883, "sha256": "471614c13f3659797c75d49269300d2339e093387532e02d9eb9e123ae303deb"},
+    {"id": "R274", "scenario": "separate-price-and-stock", "format": "xlsx", "layout": "two-blocks", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 5346, "sha256": "99702375e92f5d2d52f37109bf022556671430c1c7d8e5e4e8cd3244e40a9b34"},
+    {"id": "R275", "scenario": "mixed-admission-and-credential", "format": "xlsx", "layout": "two-blocks", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 5350, "sha256": "40ac231a43a33483e1ed3e1668cb85f128f4ea3044d22606f38eddcfb54b7842"},
+    {"id": "R276", "scenario": "quoted-table", "format": "xlsx", "layout": "multiline-data", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 4884, "sha256": "0b2e96adb7f1479465664cb6f09aa7ebeeb11a27c8855350bf5eeeb0cae5b7e3"},
+    {"id": "R277", "scenario": "intro-only-control", "format": "csv", "layout": "preamble-only", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 112, "sha256": "c61fb8b52ad33841411b2ac84187763e7c4f93d77c60a4a6f7e4e6cc0a571c7a"},
+    {"id": "R278", "scenario": "intro-only-control", "format": "docx", "layout": "preamble-only", "expected": "allow", "main": "refuse", "round2": "refuse", "bytes": 36736, "sha256": "5ab5e2ea78366eb48fe5f9c0cf409e17eebde9dd457bd772202748dcacdd5a66"},
+    {"id": "R279", "scenario": "intro-only-control", "format": "xlsx", "layout": "preamble-only", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 4877, "sha256": "7618437fc14dcba709933c813e95be945ed43262d5587acecbbb385d8c0eec23"},
+    {"id": "R280", "scenario": "other-type-valid", "format": "pdf", "layout": "file", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 1510, "sha256": "93300c5af3f2d99b9126ca36110cbef14268af8740f65bc98c367b0d46460a2c"},
+    {"id": "R281", "scenario": "other-type-mismatch", "format": "pdf", "layout": "file", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 18, "sha256": "eb056e3828d3318f15557dd6fd24c6c96404e003503089e75fc53a858eae615c"},
+    {"id": "R282", "scenario": "other-type-valid", "format": "png", "layout": "file", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 76, "sha256": "5626a990efb9da4da44fd4c991c9e21e59077d81ebb7e633bf34a2ba4bf06521"},
+    {"id": "R283", "scenario": "other-type-mismatch", "format": "png", "layout": "file", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 18, "sha256": "eb056e3828d3318f15557dd6fd24c6c96404e003503089e75fc53a858eae615c"},
+    {"id": "R284", "scenario": "other-type-valid", "format": "jpg", "layout": "file", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 632, "sha256": "438b576d733d08642e634151ebe51039b12b245098b31dfb766b49e0cb996942"},
+    {"id": "R285", "scenario": "other-type-mismatch", "format": "jpg", "layout": "file", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 18, "sha256": "eb056e3828d3318f15557dd6fd24c6c96404e003503089e75fc53a858eae615c"},
+    {"id": "R286", "scenario": "other-type-valid", "format": "gif", "layout": "file", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 50, "sha256": "cbad321f7db085a274b3f0c12224413306205873ae669e971937f663781457ae"},
+    {"id": "R287", "scenario": "other-type-mismatch", "format": "gif", "layout": "file", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 18, "sha256": "eb056e3828d3318f15557dd6fd24c6c96404e003503089e75fc53a858eae615c"},
+    {"id": "R288", "scenario": "other-type-valid", "format": "webp", "layout": "file", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 54, "sha256": "8bfc9eab5bd6a0b68c62407eb6c58d8366559cbe982ebcfad8c967338ee383a5"},
+    {"id": "R289", "scenario": "other-type-mismatch", "format": "webp", "layout": "file", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 18, "sha256": "eb056e3828d3318f15557dd6fd24c6c96404e003503089e75fc53a858eae615c"},
+    {"id": "R290", "scenario": "text-control", "format": "txt", "layout": "file", "expected": "allow", "main": "allow", "round2": "allow", "bytes": 20, "sha256": "46bca411a84dc1a8579b9e804fdb419dce0f79e70f16b89ab3c1960174b86354"},
+    {"id": "R291", "scenario": "binary-text", "format": "txt", "layout": "file", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 4, "sha256": "185768be7407732c96b285a363f4c0944d79f0313be2e493c1c9b3bb951ca4d8"},
+    {"id": "R292", "scenario": "unsupported-archive", "format": "zip", "layout": "file", "expected": "refuse", "main": "refuse", "round2": "refuse", "bytes": 4, "sha256": "8dcc7e601606217f3b754766511182a916b17e9a26a94c9d887104eba92e9bb2"},
+    {"id": "R293", "scenario": "large-price-list", "format": "csv", "layout": "large", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 11688922, "sha256": "ae699a40f88c9eb65553c0618cb4a1bf595886f5794a94833ccebe17fe665d71"},
+    {"id": "R294", "scenario": "large-sheet", "format": "xlsx", "layout": "large", "expected": "allow", "main": "refuse", "round2": "allow", "bytes": 132639, "sha256": "256af1e8333ee7e5b14ce07a867e06e92e7026ec2a864b7adb7ff8c042025aaa"}
+  ]
+}
