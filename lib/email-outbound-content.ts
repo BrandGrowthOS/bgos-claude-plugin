@@ -301,120 +301,241 @@ function looksLikePasswordTable(cells: Iterable<string>, clock: StageClock = NO_
 }
 
 const CURRENCY_CODES = new Set<string>(Intl.supportedValuesOf('currency'))
-const AMOUNT = String.raw`[+-]?\d[\d.,]*(?:[ /-]\d[\d.,]*)?`
-// A written quantity may use any unit. Packed amounts and rates need a recognizable suffix.
-const WRITTEN_QUANTITY = new RegExp(String.raw`^${AMOUNT}\s+(?:\p{L}+(?:[ -]\p{L}+)*|for\s+${AMOUNT})$`, 'iu')
-const PRICED_UNIT = new RegExp(String.raw`^${AMOUNT}\s*(?:[-/]\s*|per\s+)?(?:%|[x×]|st|nd|rd|th|p\.?p\.?|people|persons?|adults?|children|tickets?|pass(?:es)?|visits?|rides?|entries|uses?|units?|items?|pcs?|packs?|days?|nights?|weeks?|months?|years?|hours?|hrs?|minutes?|mins?|kg|g|km|m|ml|l)$`, 'i')
-const PRICE_OR_COUNT = new RegExp(String.raw`^(?:qty\.?|quantity|save|from|[x×])\s*[:=]?\s*${AMOUNT}%?$`, 'i')
-const TICKET_LOCATION_OR_COUNT = /^(?:gate\s+\d+|seats?:\s*\d+)$/i
-const SPELLED_COUNT = /^(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)-(?:one|two|three|four|five|six|seven|eight|nine)\s+(?:entries|visits|rides|seats|tickets|passes)$/i
-const MONEY = new RegExp(String.raw`^(?:([a-z]{3})\s*${AMOUNT}|${AMOUNT}\s*([a-z]{3}))(?:\s*/\s*[a-z]+|\s+per\s+(?:hour|day|week|month|year))?$`, 'i')
+const AMOUNT = String.raw`[+-]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:[ .]\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?)`
+const MONEY = new RegExp(String.raw`^(?:([a-z]{3}|\p{Sc})\s*${AMOUNT}|${AMOUNT}\s*([a-z]{3}|\p{Sc}))(?:\s*(?:/|\sper\s)\s*(?:hour|day|week|month|year))?$`, 'iu')
 const MONTH = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)`
-const MONTH_DAY = String.raw`\d{1,2}(?:st|nd|rd|th)?`
-const CALENDAR_DATE = new RegExp(String.raw`^(?:${MONTH_DAY}[ ./-]${MONTH}|${MONTH}[ ./-]${MONTH_DAY})(?:,?[ ./-]\d{2,4})?$`, 'i')
-const CLOCK_TIME = /^(?:\d{4}-\d{2}-\d{2}[T ])?\d{1,2}(?::\d{2}){0,2}(?:\.\d+)?\s*(?:[ap]\.?m\.?|z|[+-]\d{2}:?\d{2})?$/i
+const MONTH_DAY = String.raw`(\d{1,2})(?:st|nd|rd|th)?`
+const MONTH_FIRST = new RegExp(String.raw`^(${MONTH})[ ./-]${MONTH_DAY}(?:,?[ ./-](\d{2}|\d{4}))?$`, 'i')
+const DAY_FIRST = new RegExp(String.raw`^${MONTH_DAY}[ ./-](${MONTH})(?:,?[ ./-](\d{2}|\d{4}))?$`, 'i')
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
 
-function credentialPassValue(cell: string): boolean {
-  const value = cell.trim()
-  // An unmarked integer of four or more digits can be a PIN, including one with leading zeros.
-  if (/^\p{Nd}{4,}$/u.test(value)) return true
-  if (!HAS_LETTER.test(value) || !/[\p{N}\p{P}\p{S}]/u.test(value) || /\p{Sc}/u.test(value)) return false
-  if (/^(?:free|included)[.!]+$/i.test(value) || CLOCK_TIME.test(value) || CALENDAR_DATE.test(value)) return false
-  if (WRITTEN_QUANTITY.test(value) || PRICED_UNIT.test(value) || PRICE_OR_COUNT.test(value)) return false
-  if (TICKET_LOCATION_OR_COUNT.test(value) || SPELLED_COUNT.test(value)) return false
-  const money = MONEY.exec(value)
-  return money === null || !CURRENCY_CODES.has((money[1] ?? money[2]).toUpperCase())
+function calendarDay(year: number, month: number, day: number): boolean {
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+  return day >= 1 && day <= (days[month - 1] ?? 0)
 }
 
-/** Remember matched columns, and whether a first-column pass row has a marked value to its right. */
+function calendarDate(value: string): boolean {
+  const iso = /^(\d{4})([-/.])(\d{1,2})\2(\d{1,2})$/.exec(value)
+  if (iso) return calendarDay(+iso[1]!, +iso[3]!, +iso[4]!)
+  const local = /^(\d{1,2})([-/.])(\d{1,2})\2(\d{2}|\d{4})$/.exec(value)
+  if (local) return calendarDay(+local[4]!, +local[1]!, +local[3]!) || calendarDay(+local[4]!, +local[3]!, +local[1]!)
+  const first = MONTH_FIRST.exec(value)
+  const named = first ?? DAY_FIRST.exec(value)
+  if (!named) return false
+  const month = named[first ? 1 : 2]!.slice(0, 3).toLowerCase()
+  return calendarDay(Number(named[3] ?? 2000), MONTHS.indexOf(month) + 1, Number(named[first ? 2 : 1]))
+}
+
+const CLOCK_TIME = /^(?:(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:\s*(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d))?|(?:0?[1-9]|1[0-2])(?::[0-5]\d(?::[0-5]\d)?)?\s*[ap]\.?m\.?)$/i
+
+/** Only called for an assignment to an ambiguous pass heading. */
+function credentialPassValue(cell: string): boolean {
+  const value = cell.trim()
+  // Move an optional sign before a currency to the number (e.g. -£18).
+  const amount = /^[+-]/.test(value) ? value.replace(/^([+-])(\p{Sc}|[a-z]{3})\s*(?=\d)/iu, '$2$1') : value
+  const money = MONEY.exec(amount)
+  if (money) {
+    const currency = (money[1] ?? money[2])!
+    if (/^\p{Sc}$/u.test(currency) || CURRENCY_CODES.has(currency.toUpperCase())) return false
+  }
+  if (CLOCK_TIME.test(value) || calendarDate(value)) return false
+  const stamp = /^(\d{4}-\d\d-\d\d)[T ](.+)$/i.exec(value)
+  return !(stamp && calendarDate(stamp[1]!) && CLOCK_TIME.test(stamp[2]!))
+}
+
+// Admission types that identify what the pass is for. A generic venue name such as Gallery
+// leaves the meaning open. A compound day or visitor pass can also name its service or venue.
+const ADMISSION_PASS = /(?:^|[ _-])(?:boarding|season|weekend|annual|monthly|game|bus|rail|ski)[ _-]pass$|[ _-](?:day|visitor|museum|rental|resident|carer|parking|tour|arcade|companion|group)[ _-]pass$/
+const CREDENTIAL_MENTION = /(?<![\p{L}\p{N}])(?:pins?|passwords?|passcodes?|login[ _-]+codes?|secrets?)(?![\p{L}\p{N}])/iu
+const PRICE_COLUMN = /^(?:price|cost|fare|rate)$/
+const GRADE_FIELD = /^(?:(?:final|exam)[ _-])?(?:grade|result|score|marks)$/
+type PassHeading = 'public' | 'ambiguous' | 'exam' | 'credential'
+
+/** Track assignments and credential mentions in logical records, in either orientation.
+ * Only keep column positions. A description can appear before or after the pass field. */
 class PassTable {
-  private columns = new Set<number>()
-  private pending: number[] = []
+  private columns = new Map<number, PassHeading | 'context'>()
+  private descriptionColumn = -1
+  private pending = new Map<number, PassHeading>()
   private rowAccount = false
-  private rowPass = false
+  private rowGrade = false
+  private rowPass?: PassHeading
+  private rowDescription = -1
+  private rowAssigned = false
+  private rowMention = false
   private columnAccount = false
-  private columnValue = false
+  private columnGrade = false
+  private priceColumns = new Set<number>()
+  private suspectDownValue = false
+  private assignedAcross = false
+  private assignedDown = new Set<number>()
+  private mentionsDown = new Set<number>()
+  private describedDownValue = false
   found = false
 
+  constructor(private tableMention = false) {}
+
   get needsValues(): boolean {
-    return this.columns.size > 0 || this.columnAccount || this.columnValue
+    return this.columns.size > 0 || this.columnAccount || this.assignedDown.size > 0 || this.tableMention
   }
 
   add(column: number, cell: string, tableCell = true): void {
-    if (this.found || !cell) return
-    if ((this.columns.has(column) || (column > 0 && this.rowPass)) && credentialPassValue(cell)) {
-      if (this.columns.has(column)) this.found = true
-      else this.columnValue = true
-    }
+    if (this.found || isBlank(cell)) return
     const name = headerName(cell, tableCell, true).normalize('NFKC')
+    const mention = CREDENTIAL_MENTION.test(cell)
+    if (mention) {
+      this.rowMention = true
+      if (column === this.descriptionColumn || (column > 0 && this.rowDescription === 0)) this.tableMention = true
+      if (column > 0 && this.columns.size === 0) {
+        this.mentionsDown.add(column)
+        if (this.assignedDown.has(column)) this.describedDownValue = true
+      }
+    }
+    const heading = this.columns.get(column)
+    if (heading) {
+      this.rowAssigned = true
+      if (heading === 'credential' || (heading === 'ambiguous' && credentialPassValue(cell))) this.found = true
+    }
+    if (column > 0 && this.rowPass && this.columns.size === 0) {
+      this.assignedDown.add(column)
+      if (this.rowPass === 'credential' || this.mentionsDown.has(column)) this.describedDownValue = true
+      const ambiguous = this.rowPass === 'ambiguous' || (this.rowPass === 'exam' && !this.columnGrade)
+      if (ambiguous && !this.priceColumns.has(column) && credentialPassValue(cell)) this.suspectDownValue = true
+    }
     if (ACCOUNT_CELL.test(name) || ACCOUNT_COLUMN.test(name)) {
       this.rowAccount = true
       if (column === 0) this.columnAccount = true
     }
+    // In a Service, Price catalogue the first column contains items for sale.
+    if (column > 0 && this.rowAccount && PRICE_COLUMN.test(name)) this.priceColumns.add(column)
+    if (GRADE_FIELD.test(name)) {
+      this.rowGrade = true
+      if (column === 0) this.columnGrade = true
+    }
+    if (name === 'description') this.rowDescription = column
     if (QUALIFIED_PASS_COLUMN.test(name) || (name.endsWith('pass') && /[a-z]Pass\s*$/.test(cell))) {
-      this.pending.push(column)
-      if (column === 0) this.rowPass = true
+      let kind: PassHeading = 'ambiguous'
+      if (mention) kind = 'credential'
+      else if (ADMISSION_PASS.test(name)) kind = 'public'
+      else if (/^exam[ _-]pass$/.test(name)) kind = 'exam'
+      this.pending.set(column, kind)
+      if (column === 0) this.rowPass = kind
     }
   }
 
-  endRow(): void {
-    if (this.rowAccount) for (const column of this.pending) this.columns.add(column)
-    if (this.columnAccount && this.columnValue) this.found = true
-    this.pending.length = 0
+  endRow(caption = false, header = false): void {
+    if (caption && this.rowMention) this.tableMention = true
+    if ((this.rowAccount || (header && (!this.rowPass || this.rowDescription > 0))) && this.pending.size) {
+      // Without an account label a qualified heading needs an explicit credential mention.
+      for (const [column, kind] of this.pending) {
+        if (kind === 'credential') this.columns.set(column, kind)
+        else if (!this.rowAccount) this.columns.set(column, 'context')
+        else if (kind === 'exam') this.columns.set(column, this.rowGrade ? 'public' : 'ambiguous')
+        else this.columns.set(column, kind)
+      }
+      this.descriptionColumn = this.rowDescription
+      if (this.rowMention) this.tableMention = true
+    }
+    if (this.rowAssigned) this.assignedAcross = true
+    if ((this.rowAssigned && this.rowMention) || (this.assignedAcross && this.tableMention)) this.found = true
+    if (this.columns.size === 0 && (this.describedDownValue || (this.assignedDown.size > 0 && this.tableMention) ||
+        (this.columnAccount && this.suspectDownValue))) this.found = true
+    this.pending.clear()
+    this.rowDescription = -1
     this.rowAccount = false
-    this.rowPass = false
+    this.rowGrade = false
+    this.rowPass = undefined
+    this.rowAssigned = false
+    this.rowMention = false
   }
 }
 
 // Complete field names. Separators can be omitted in export formats such as apiKey.
-const CREDENTIAL_FIELD_WORDS = String.raw`pass[ _-]?(?:word|code|key)s?|passwds?|pwds?|pws?|pin(?:[ _-]?codes?)?|(?:door|access|recovery)[ _-]?codes?|(?:client[ _-]?)?secrets?|(?:(?:access|refresh|session)[ _-]?)?tokens?|(?:api|private)[ _-]?keys?|${FOREIGN_PASSWORD_WORDS}`
+const CREDENTIAL_FIELD_WORDS = String.raw`pass[ _-]?(?:word|code|key)s?|passwds?|pwds?|pws?|pin(?:[ _-]?codes?)?|(?:door|access|recovery|login)[ _-]?codes?|(?:client[ _-]?)?secrets?|(?:(?:access|refresh|session)[ _-]?)?tokens?|(?:api|private)[ _-]?keys?|${FOREIGN_PASSWORD_WORDS}`
 const CREDENTIAL_FIELD = new RegExp(`^(?:${CREDENTIAL_FIELD_WORDS})$`)
 const POSSIBLE_TABLE_FIELD = new RegExp(`pass|[\\uFF01-\\uFF5E]|${CREDENTIAL_FIELD_WORDS}`, 'iu')
+const LIST_FIELD = /^(?:stock|item|quantity|description|note|reference|name|location|venue|route|programme|section|price|cost|fare|rate)$/
 
 /** A structured table has column labels at its head, or field labels down its first column. */
 class AttachmentTable {
-  private qualified = new PassTable()
+  private qualified: PassTable
   private labeledColumns = new Set<number>()
   private atHead = true
-  private width = 0
+  private hasOtherText = false
   private hasText = false
   private labeledRow = false
   private assigned = false
+  private previous?: { pass: PassTable; fields: Set<number>; assigned: boolean }
+  private onlyFieldNames = true
+  private namedCells = 0
+
+  constructor(private readonly credentialDescription = false) {
+    this.qualified = new PassTable(credentialDescription)
+  }
+
+  get seekingHeader(): boolean {
+    return this.atHead
+  }
 
   get found(): boolean {
     return this.assigned || this.qualified.found
   }
 
   get needsValues(): boolean {
-    return this.labeledColumns.size > 0 || this.qualified.needsValues
+    return this.labeledColumns.size > 0 || this.qualified.needsValues || this.previous !== undefined
   }
 
   add(column: number, cell: string, tableCell = true): void {
-    if (this.found) return
-    this.qualified.add(column, cell, tableCell)
-    this.width = Math.max(this.width, column + 1)
-    if (isBlank(cell)) return
+    if (this.found || isBlank(cell)) return
     this.hasText = true
+    if (column > 0) this.hasOtherText = true
     if (!this.atHead && (this.labeledColumns.has(column) || (this.labeledRow && column > 0))) {
       this.assigned = true
       return
     }
-    if (!this.atHead && column !== 0) return
-    const label = headerName(cell, tableCell).normalize('NFKC')
-    if (!namesStrict(label, CREDENTIAL_FIELD)) return
-    if (this.atHead) this.labeledColumns.add(column)
-    else this.labeledRow = true
+    if (this.atHead || column === 0) {
+      const label = headerName(cell, tableCell).normalize('NFKC')
+      const credential = namesStrict(label, CREDENTIAL_FIELD)
+      if (credential) {
+        if (this.atHead) this.labeledColumns.add(column)
+        else this.labeledRow = true
+      }
+      // A spacer can precede either another assigned record or the next table's header.
+      if (this.previous) {
+        this.previous.pass.add(column, cell, tableCell)
+        if (this.previous.fields.has(column)) this.previous.assigned = true
+        this.namedCells++
+        const field = credential || ACCOUNT_COLUMN.test(label) || ACCOUNT_CELL.test(label) ||
+          QUALIFIED_PASS_COLUMN.test(label) || LIST_FIELD.test(label)
+        if (!field) this.onlyFieldNames = false
+      }
+    }
+    this.qualified.add(column, cell, tableCell)
   }
 
   endRow(): void {
-    this.qualified.endRow()
+    if (this.found) return
     if (!this.hasText) {
+      if (this.previous || (this.atHead && !this.needsValues)) return
+      if (this.needsValues) this.previous = { pass: this.qualified, fields: this.labeledColumns, assigned: false }
       this.atHead = true
-      this.labeledColumns.clear()
-    } else if (this.width > 1 || this.labeledColumns.size > 0) {
-      this.atHead = false
+      this.labeledColumns = new Set()
+      this.qualified = new PassTable(this.credentialDescription)
+      return
     }
-    this.width = 0
+    this.qualified.endRow(this.atHead && !this.hasOtherText, this.atHead)
+    if (this.previous && !(this.onlyFieldNames && this.namedCells >= 2)) {
+      this.qualified = this.previous.pass
+      this.qualified.endRow()
+      this.labeledColumns = this.previous.fields
+      this.assigned = this.previous.assigned
+    }
+    this.previous = undefined
+    if (this.hasOtherText || this.labeledColumns.size > 0) this.atHead = false
+    this.onlyFieldNames = true
+    this.namedCells = 0
+    this.hasOtherText = false
     this.hasText = false
     this.labeledRow = false
   }
@@ -1333,11 +1454,26 @@ function* xmlElements(xml: string, name: string, prefixed: boolean, read: Office
 
 /** Round 7: the end of a Word paragraph, under any namespace prefix. */
 const WORD_PARAGRAPH_END = new RegExp(String.raw`</${XML_PREFIX}p>`, 'gi')
+const WORD_PROPERTY_VALUE = new RegExp(String.raw`(?:^|\s)${XML_PREFIX}val\s*=\s*(?:"([^"]*)"|'([^']*)')`, 'i')
+
+function wordTableCredentialDescription(table: string, read: OfficeRead): boolean {
+  for (const properties of xmlElements(table, 'tblPr', true, read)) {
+    for (const name of ['tblCaption', 'tblDescription']) {
+      for (const property of xmlElements(properties.inner, name, true, read)) {
+        const value = WORD_PROPERTY_VALUE.exec(property.attrs)
+        if (value && CREDENTIAL_MENTION.test(xmlEntities((value[1] ?? value[2])!, read.budget))) return true
+      }
+    }
+    break
+  }
+  return false
+}
 
 /** Round 5: a worksheet part's usual place, a cell's type (the t attribute) and (round 6) its column (the r attribute). */
 const SHEET_PART = /^xl\/worksheets\/[^/]+\.xml$/
 const SHEET_CELL_TYPE = /(?:^|\s)t\s*=\s*["']([^"']*)["']/
 const SHEET_CELL_COLUMN = /(?:^|\s)r\s*=\s*["']([a-z]+)/i
+const SHEET_ROW_NUMBER = /(?:^|\s)r\s*=\s*["'](\d+)["']/
 /** Round 6: the workbook's relationships part, and a relationship's type, target and target mode. */
 const WORKBOOK_RELS = 'xl/_rels/workbook.xml.rels'
 const REL_TYPE = /(?:^|\s)Type\s*=\s*["']([^"']*)["']/
@@ -1359,10 +1495,14 @@ async function sheetHeadRows(sheet: ZipEntry, shared: SharedStrings, used: Set<n
   const columnA: string[] = []
   const pass = new AttachmentTable()
   let rowEnd = 0
+  let lastRow = 0
   function readRows(xml: string) {
     for (const row of xmlElements(xml, 'row', true, read)) {
+      const rowNumber = Number(SHEET_ROW_NUMBER.exec(row.attrs)?.[1] ?? lastRow + 1)
+      if (rowNumber > lastRow + 1) pass.endRow()
+      lastRow = rowNumber
       const header = rows.length < HEADER_LINES
-      if (!header && (!pass.needsValues || pass.found)) break
+      if (!header && ((!pass.needsValues && !pass.seekingHeader) || pass.found)) break
       rowEnd = row.end
       const cells: string[] = []
       let first = ''
@@ -1618,7 +1758,7 @@ async function officeWordsOf(read: OfficeRead, entries: ZipEntry[], type: 'docx'
     // Round 6: each table's first column, as one row (a table laid down a column: Bank, Login, PIN).
     for (const tbl of xmlElements(xml, 'tbl', true, read)) {
       const column = new PasswordRow(read.budget)
-      const pass = new AttachmentTable()
+      const pass = new AttachmentTable(wordTableCredentialDescription(tbl.inner, read))
       for (const row of xmlElements(tbl.inner, 'tr', true, read)) {
         let index = 0
         for (const cell of xmlElements(row.inner, 'tc', true, read)) {
