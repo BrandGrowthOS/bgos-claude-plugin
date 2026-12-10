@@ -318,6 +318,29 @@ test('a deleted chat no longer requests special history recovery', async () => {
   assert.equal(h.api.hasPendingPostedButtonCard(CHAT), false)
 })
 
+test('a live tap on a download card stays private while another browser card still reaches the agent', async () => {
+  for (const field of ['approvalMeta', 'approval_meta']) {
+    for (const kind of ['download', 'sensitive']) {
+      const h = rig()
+      const tapped = row()
+      Object.assign(tapped.message, {
+        messageType: 'approval_request',
+        text: 'Allow sample-file.pdf?',
+        [field]: { tool: 'browser_gate', browser_gate: { kind } },
+      })
+      tapped.message.answerPayload.callbackData = 'ea:once:g_sample01'
+      h.stream(tapped)
+      await flush()
+      if (kind === 'download') {
+        assert.equal(h.notes.length, 0, 'the download tap stays private')
+      } else {
+        assert.equal(h.notes.length, 1)
+        assert.match(h.notes[0].params.content, /sample-file\.pdf/)
+      }
+    }
+  }
+})
+
 // A browser download card names a file the page downloaded, and the file may be the owner's own. The real poll page
 // never watches it, so a tap on it reaches the agent as nothing and its text is never quoted. Another browser gate
 // card, through the same two polls, is announced: the rig would have caught a download card that was.

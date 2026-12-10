@@ -18420,13 +18420,7 @@ const roomAgentSettler = createRoomAgentSettler<StreamMessageView & { inboundTra
  * baseline keeps selectClickTransitions silent forever after.
  */
 function applyStreamButtonsAnswered(update: StreamUpdate): void {
-  // OBSERVABILITY (2026-09-05). A tap of Kc's reached his agent ~5.5 minutes
-  // after the backend stamped it, and NOBODY could tell whether it was
-  // delivered late or delivered on time and queued behind a busy turn: this
-  // function had three unlogged early returns, and ws-delivered inbound was
-  // never logged at all, so "late" and "lost" produced identical evidence
-  // (namely none). Every exit below now says what it dropped and why, and the
-  // receipt is stamped so the next real tap carries its own timeline.
+  // Stamp receipt before routing so a delayed tap can be traced. Log each reason for dropping it.
   const receivedAtMs = Date.now()
   const authorityAtReceipt = streamAuthority !== null
   const view = viewStreamMessage(update)
@@ -18435,6 +18429,10 @@ function applyStreamButtonsAnswered(update: StreamUpdate): void {
       `button_clicked DROPPED at view: ${!view ? 'unresolvable message id' : 'no chatId'} ` +
         `(streamAuthority=${authorityAtReceipt})`,
     )
+    return
+  }
+  if (view.browserDownloadCard) {
+    log(`button_clicked SKIPPED: browser download card (streamAuthority=${authorityAtReceipt})`)
     return
   }
   const chatId = view.chatId

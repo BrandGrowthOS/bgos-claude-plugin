@@ -974,30 +974,44 @@ test('a download ask open on the browser that no row explains never shows its su
   }
 })
 
-test("a file first found while the owner held the browser stays the owner's, even when the agent acts before it is adopted", async () => {
-  const s = setup()
-  try {
-    await s.call('browser_navigate', { url: 'https://files.example.com/' })
-    const { slot, input, view } = ownerView(s)
-    await input.acquire(view)
-    const held = s.engines[0].heldDir
-    mkdirSync(held, { recursive: true })
-    writeFileSync(join(held, randomUUID()), OWNER_BODY)
-    // The watcher sees it while the owner holds the browser; no download event claims it.
-    slot.downloads._adoptUnclaimed(false)
-    input.release(view)
-    const acted = await s.call('browser_click', { element: 'Next' })
-    assert.equal(acted.isError, false, acted.text)
-    slot.downloads._adoptUnclaimed(true)
-    const row = slot.downloads.records.at(-1)
-    const next = await s.call('browser_snapshot')
-    const status = await s.call('hoai_browser_status')
-    assert.doesNotMatch(next.text, /### Download/, 'the next reply')
-    assertNamesNothing(status.text, row, 'status')
-  } finally {
-    s.done()
-  }
-})
+for (const partial of [false, true]) {
+  test(`an unclaimed file first seen ${partial ? 'in progress' : 'complete'} stays private across handback and two agent actions`, async (t) => {
+    const s = setup()
+    try {
+      await s.call('browser_navigate', { url: 'https://files.example.com/' })
+      const held = s.engines[0].heldDir
+      const final = join(held, randomUUID())
+      const arriving = `${final}.crdownload`
+      const slot = await ownerClicksAndHandsBack(s, () => {
+        mkdirSync(held, { recursive: true })
+        writeFileSync(partial ? arriving : final, OWNER_BODY)
+        s.pool.peek(s.ctx).downloads._adoptUnclaimed(false)
+      })
+      for (const element of ['Next', 'Continue']) {
+        const acted = await s.call('browser_click', { element })
+        assert.equal(acted.isError, false, acted.text)
+      }
+      assert.equal(slot.downloads.records.length, 0)
+      if (partial) {
+        renameSync(arriving, final)
+        const afterTransfer = Date.now() + slot.downloads.unclaimedAfterMs + 1
+        const clock = t.mock.method(Date, 'now', () => afterTransfer)
+        slot.downloads._adoptUnclaimed(false)
+        clock.mock.restore()
+        assert.equal(slot.downloads.records.length, 0, 'the finished file still gets time for its event')
+      }
+      slot.downloads._adoptUnclaimed(true)
+      const row = slot.downloads.records.at(-1)
+      assert.ok(row, 'the completed file was adopted')
+      const next = await s.call('browser_snapshot')
+      const status = await s.call('hoai_browser_status')
+      assertNamesNothing(status.text, row, 'status')
+      assert.doesNotMatch(next.text, /### Download/, 'the next reply')
+    } finally {
+      s.done()
+    }
+  })
+}
 
 test("the owner's downloads never push the agent's own out of status", async () => {
   const s = setup()
@@ -1063,12 +1077,13 @@ test("a download that may be the owner's is never settled by the agent's site ru
 // no sleep.
 
 /** The owner takes the browser, clicks once (a pointer down and up, as the remote view sends it) and hands it back. */
-async function ownerClicksAndHandsBack(s: ReturnType<typeof setup>) {
+async function ownerClicksAndHandsBack(s: ReturnType<typeof setup>, beforeHandBack?: () => void) {
   const { slot, input, view } = ownerView(s)
   view.page = { evaluate: async () => ({ allowed: true, credential: false, editable: false }) }
   const { leaseId } = await input.acquire(view)
   await input.pointer(view, { leaseId, type: 'down', x: 10, y: 10, button: 'left' })
   await input.pointer(view, { leaseId, type: 'up', x: 10, y: 10, button: 'left' })
+  beforeHandBack?.()
   input.release(view)
   assert.equal(slot.ownerInputLease, null, 'the owner handed the browser back')
   return slot
