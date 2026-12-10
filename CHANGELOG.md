@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.38
+
+Email checks labeled PINs, door codes and other credential fields in both rows and columns of CSV, Word and Excel attachments.
+
 ## 0.91.36
 
 Email accepts price and ticket lists under qualified pass headings in CSV, Word and Excel attachments. It still refuses a table when an aligned value looks like a PIN, including one with leading zeros.

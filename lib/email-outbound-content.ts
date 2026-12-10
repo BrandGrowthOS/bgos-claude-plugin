@@ -366,6 +366,60 @@ class PassTable {
   }
 }
 
+// Complete field names. Separators can be omitted in export formats such as apiKey.
+const CREDENTIAL_FIELD_WORDS = String.raw`pass[ _-]?(?:word|code|key)s?|passwds?|pwds?|pws?|pin(?:[ _-]?codes?)?|(?:door|access|recovery)[ _-]?codes?|(?:client[ _-]?)?secrets?|(?:(?:access|refresh|session)[ _-]?)?tokens?|(?:api|private)[ _-]?keys?|${FOREIGN_PASSWORD_WORDS}`
+const CREDENTIAL_FIELD = new RegExp(`^(?:${CREDENTIAL_FIELD_WORDS})$`)
+const POSSIBLE_TABLE_FIELD = new RegExp(`pass|[\\uFF01-\\uFF5E]|${CREDENTIAL_FIELD_WORDS}`, 'iu')
+
+/** A structured table has column labels at its head, or field labels down its first column. */
+class AttachmentTable {
+  private qualified = new PassTable()
+  private labeledColumns = new Set<number>()
+  private atHead = true
+  private width = 0
+  private hasText = false
+  private labeledRow = false
+  private assigned = false
+
+  get found(): boolean {
+    return this.assigned || this.qualified.found
+  }
+
+  get needsValues(): boolean {
+    return this.labeledColumns.size > 0 || this.qualified.needsValues
+  }
+
+  add(column: number, cell: string, tableCell = true): void {
+    if (this.found) return
+    this.qualified.add(column, cell, tableCell)
+    this.width = Math.max(this.width, column + 1)
+    if (isBlank(cell)) return
+    this.hasText = true
+    if (!this.atHead && (this.labeledColumns.has(column) || (this.labeledRow && column > 0))) {
+      this.assigned = true
+      return
+    }
+    if (!this.atHead && column !== 0) return
+    const label = headerName(cell, tableCell).normalize('NFKC')
+    if (!namesStrict(label, CREDENTIAL_FIELD)) return
+    if (this.atHead) this.labeledColumns.add(column)
+    else this.labeledRow = true
+  }
+
+  endRow(): void {
+    this.qualified.endRow()
+    if (!this.hasText) {
+      this.atHead = true
+      this.labeledColumns.clear()
+    } else if (this.width > 1 || this.labeledColumns.size > 0) {
+      this.atHead = false
+    }
+    this.width = 0
+    this.hasText = false
+    this.labeledRow = false
+  }
+}
+
 /** Round 11: what a text header line is split on into cells: a comma, a semicolon, a tab or a bar. */
 const HEADER_SEPARATORS = /[,;\t|]/
 const HEADER_SEPARATORS_ALL = /[,;\t|]/g
@@ -600,11 +654,13 @@ function hasPasswordColumn(bytes: Uint8Array, text: string, clock: StageClock): 
 
 /** Follow the delimiter outside quoted cells, including quoted cells containing a line break. */
 function delimitedPassTable(text: string, clock: StageClock): boolean {
-  if (!/pass|ｐａｓｓ/iu.test(text) || !HEADER_SEPARATORS.test(text)) return false
-  const table = new PassTable()
+  if (!HEADER_SEPARATORS.test(text) || !POSSIBLE_TABLE_FIELD.test(text)) return false
+  const table = new AttachmentTable()
   const marks = /[";,\t|\r\n]/g
-  let delimiter = /^sep=([,;\t|])\r?\n/i.exec(text)?.[1]
-  let start = 0
+  const directive = /^sep=([,;\t|])\r?\n/i.exec(text)
+  let delimiter = directive?.[1]
+  let start = directive?.[0].length ?? 0
+  marks.lastIndex = start
   let column = 0
   let quoted = false
   for (let steps = 0; ; steps++) {
@@ -1301,7 +1357,7 @@ async function sheetHeadRows(sheet: ZipEntry, shared: SharedStrings, used: Set<n
   const rows: string[][] = []
   const own: string[] = []
   const columnA: string[] = []
-  const pass = new PassTable()
+  const pass = new AttachmentTable()
   let rowEnd = 0
   function readRows(xml: string) {
     for (const row of xmlElements(xml, 'row', true, read)) {
@@ -1562,7 +1618,7 @@ async function officeWordsOf(read: OfficeRead, entries: ZipEntry[], type: 'docx'
     // Round 6: each table's first column, as one row (a table laid down a column: Bank, Login, PIN).
     for (const tbl of xmlElements(xml, 'tbl', true, read)) {
       const column = new PasswordRow(read.budget)
-      const pass = new PassTable()
+      const pass = new AttachmentTable()
       for (const row of xmlElements(tbl.inner, 'tr', true, read)) {
         let index = 0
         for (const cell of xmlElements(row.inner, 'tc', true, read)) {
