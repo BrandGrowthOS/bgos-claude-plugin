@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.36
+
+Email accepts price and ticket lists under qualified pass headings in CSV, Word and Excel attachments. It still refuses a table when an aligned value looks like a PIN, including one with leading zeros.
+
 ## 0.91.34
 
 Email checks the values under or beside a qualified pass heading in CSV, Word and Excel attachments. It refuses tables containing credential-shaped values and accepts ticket lists containing prices, quantities or included items.
