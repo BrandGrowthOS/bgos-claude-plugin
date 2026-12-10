@@ -236,6 +236,37 @@ test('DENY deletes every byte of it and the agent reads "your owner said no"; a 
   }
 })
 
+test('an incompatible file answer gets at most three fresh asks before the owner is told the file was kept', async (t) => {
+  const s = setup()
+  try {
+    t.mock.method(s.slot, 'ownerHeldSinceAgent', () => true)
+    const raise = s.gates.raise.bind(s.gates)
+    let busy = 4
+    let asks = 0
+    t.mock.method(s.gates, 'raise', (card: Parameters<typeof raise>[0]) => {
+      if (card.download?.stage !== 'ask') return raise(card)
+      if (busy > 0) {
+        busy--
+        return Promise.resolve({ parked: true })
+      }
+      assert.deepEqual(card.choices, ['allow_once', 'deny'])
+      asks++
+      return Promise.resolve({ allowed: true, choice: 'allow_session' })
+    })
+    const download = fakeDownload(s.paths.held, { name: 'sample.csv' })
+    const row = s.slot.onDownload(download)
+    await until(() => s.downloadCards().some(card => card.download?.stage === 'kept'), () => 'kept notice')
+    assert.equal(asks, 4, 'one original ask and three fresh asks')
+    assert.equal(s.downloadCards().length, 1, 'one kept notice')
+    assert.match(s.downloadCards()[0]!.summary, /the answers did not match the file choices/)
+    assert.deepEqual(s.remembered, [])
+    assert.equal(existsSync(join(s.outputDir, 'sample.csv')), false)
+    assert.equal(readFileSync(join(s.paths.kept, row.id)).byteLength, 257)
+  } finally {
+    s.done()
+  }
+})
+
 test('ALLOW lands in the output folder the ask named, under its own name, never over another file, and the agent gets the path', async () => {
   const s = setup()
   try {
