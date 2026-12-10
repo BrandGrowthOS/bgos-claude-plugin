@@ -83,3 +83,9 @@ for (const value of [
 checkLayouts('Qualified heading', 'an account heading can precede or follow it',
   [['Online day pass', 'Account'], ['Included', 'SAMPLE0']], 'ok')
 checkLayouts('Qualified heading', 'a heading alone has no value', [['App', 'Admin pass']], 'ok')
+
+for (const digits of ['0042', '7816', '439261']) {
+  checkLayouts('Numeric PIN', digits, [['Account', 'Gallery pass'], ['Standard', 'USD 12'], ['Member', digits]], 'table')
+}
+checkLayouts('Ticket price', 'four digits with a currency and a PIN-shaped reference',
+  [['Account', 'Gallery pass', 'Reference'], ['Standard', 'USD 7816', '0042']], 'ok')
