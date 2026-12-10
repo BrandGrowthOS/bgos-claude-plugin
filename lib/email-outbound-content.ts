@@ -91,7 +91,7 @@ const PASSWORD_COLUMN = new RegExp(String.raw`^(?:.*[ _-])?(?:pass(?:word|wd)s?|
  * Round 6: not pins, the plural (`Item | Pins | Site` is a stock list).
  */
 const LOOSE_PASSWORD_COLUMN = /^(?:.*[ _-])?(?:pass|pws?|pwds?|pin|pin[ _-]?codes?|secret)$/
-const QUALIFIED_PASS_COLUMN = /^.+[ _-]pass$/
+const QUALIFIED_PASS_COLUMN = /[ _-]pass$/
 /** A user, login, email or site column: what a home made password table puts beside the password. */
 const ACCOUNT_WORDS = String.raw`user(?: ?name)?|userid|login(?: ?name)?|e-?mail(?: address)?|account|(?:web ?)?site|sitio|url|uri|benutzername|identifiant|usuario|utilisateur`
 const ACCOUNT_COLUMN = new RegExp(String.raw`^(?:.*[ _-])?(?:${ACCOUNT_WORDS})$`)
@@ -246,15 +246,13 @@ function namesStrict(name: string, rule: RegExp = PASSWORD_COLUMN): boolean {
  * cell names one, or when a loose cell (pass, pw, pin, secret) and an account cell (user, login, email, site) are both
  * in it. Round 10: no gradebook exemption (rounds 8 and 9 let a pass column beside a grade go; each narrowing was
  * fooled by where the cells sat), so Student, Email, Grade, Pass is refused, as it was before round 8. Round 16: a lone
- * bank, service or app cell is an account cell beside a loose one too, so Bank, Card, PIN is refused. An account
- * column paired with a qualified pass heading already identifies the table, even when its values are all digits.
- * Beside Bank, Service or App alone, a qualified pass heading still needs evidence from its values (PassTable).
+ * bank, service or app cell is an account cell beside a loose one too, so Bank, Card, PIN is refused. PassTable
+ * reads the aligned values for qualified pass headings shared by ticket lists and credential tables.
  */
 class PasswordRow {
   cells = 0
   private strict = false
   private loose = false
-  private looseBare = false
   private account = false
   /**
    * Round 15: a password word in a label (a 3 word cell that ends with a colon), and an account word on its own. Round
@@ -274,10 +272,7 @@ class PasswordRow {
     if (this.strict) return
     const name = headerName(cell, this.tableCells)
     if (namesStrict(name)) this.strict = true
-    if (LOOSE_PASSWORD_COLUMN.test(name)) {
-      this.loose = true
-      if (!QUALIFIED_PASS_COLUMN.test(name)) this.looseBare = true
-    }
+    if (LOOSE_PASSWORD_COLUMN.test(name) && !QUALIFIED_PASS_COLUMN.test(name)) this.loose = true
     if (ACCOUNT_COLUMN.test(name)) this.account = true
     if (ACCOUNT_CELL.test(name)) this.accountCell = true
     // Round 14: a sheet or Word table cell that kept its colon may be a label of HEADER_LABEL_WORDS_MAX words. Round
@@ -291,7 +286,7 @@ class PasswordRow {
   }
 
   get names(): boolean {
-    return this.strict || (this.loose && this.account) || ((this.looseBare || this.labelLoose) && this.accountCell)
+    return this.strict || (this.loose && (this.account || this.accountCell)) || (this.labelLoose && this.accountCell)
   }
 }
 
@@ -319,8 +314,10 @@ const MONTH_DAY = String.raw`\d{1,2}(?:st|nd|rd|th)?`
 const CALENDAR_DATE = new RegExp(String.raw`^(?:${MONTH_DAY}[ ./-]${MONTH}|${MONTH}[ ./-]${MONTH_DAY})(?:,?[ ./-]\d{2,4})?$`, 'i')
 const CLOCK_TIME = /^(?:\d{4}-\d{2}-\d{2}[T ])?\d{1,2}(?::\d{2}){0,2}(?:\.\d+)?\s*(?:[ap]\.?m\.?|z|[+-]\d{2}:?\d{2})?$/i
 
-function mixedPassValue(cell: string): boolean {
+function credentialPassValue(cell: string): boolean {
   const value = cell.trim()
+  // An unmarked integer of four or more digits can be a PIN, including one with leading zeros.
+  if (/^\p{Nd}{4,}$/u.test(value)) return true
   if (!HAS_LETTER.test(value) || !/[\p{N}\p{P}\p{S}]/u.test(value) || /\p{Sc}/u.test(value)) return false
   if (/^(?:free|included)[.!]+$/i.test(value) || CLOCK_TIME.test(value) || CALENDAR_DATE.test(value)) return false
   if (WRITTEN_QUANTITY.test(value) || PRICED_UNIT.test(value) || PRICE_OR_COUNT.test(value)) return false
@@ -345,7 +342,7 @@ class PassTable {
 
   add(column: number, cell: string, tableCell = true): void {
     if (this.found || !cell) return
-    if ((this.columns.has(column) || (column > 0 && this.rowPass)) && mixedPassValue(cell)) {
+    if ((this.columns.has(column) || (column > 0 && this.rowPass)) && credentialPassValue(cell)) {
       if (this.columns.has(column)) this.found = true
       else this.columnValue = true
     }
@@ -354,7 +351,7 @@ class PassTable {
       this.rowAccount = true
       if (column === 0) this.columnAccount = true
     }
-    if (/[ _-]pass$/.test(name) || (name.endsWith('pass') && /[a-z]Pass\s*$/.test(cell))) {
+    if (QUALIFIED_PASS_COLUMN.test(name) || (name.endsWith('pass') && /[a-z]Pass\s*$/.test(cell))) {
       this.pending.push(column)
       if (column === 0) this.rowPass = true
     }
