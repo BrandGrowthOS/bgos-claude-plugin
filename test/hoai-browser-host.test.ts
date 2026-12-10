@@ -877,9 +877,13 @@ test(
         return post.body.message
       }
       const tool = async (principal: string | undefined, name: string, args: Record<string, unknown> = {}) => {
+        const cardsBefore = relay.gateCards.length
         const response = await rpc(principal, { jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: args } })
         // Session tool results carry no isError at all, as on the desktop.
         assert.notEqual(response.result.isError, true, JSON.stringify(response))
+        if (name === 'browser_navigate' && (principal ?? 'owner') !== 'owner') {
+          assert.deepEqual(relay.gateCards.slice(cardsBefore).map(c => c.choices), [['allow_once', 'deny']])
+        }
         return response.result.content.map((c: any) => c.text ?? '').join('\n')
       }
       const cookieSeenBy = async (principal: string | undefined) => {
@@ -913,7 +917,11 @@ test(
       // permissions; what each ANSWER does is pinned in browser-gate.test.ts,
       // and the assertions after the browsing check the cards that were
       // really posted through a real socket to a real HTTP route.
-      relay.autoAnswer('allow_session')
+      relay.answerCardsBy(card => {
+        const choice = ['allow_session', 'allow_once'].find(button => card.choices.includes(button))
+        assert.ok(choice, 'the navigation card offers an allow button')
+        return { state: 'answered', choice }
+      })
 
       // Scripting is OFF by default on this host, exactly as on the desktop
       // (settings.js allowEvaluate), and browser_evaluate is how this case
@@ -971,22 +979,8 @@ test(
       assert.ok(String(first.socketId).length > 0, 'the card carries the host socket the backend checks it against')
       assert.ok(Array.isArray(first.choices) && first.choices.includes('deny'), 'the owner must be able to say no')
       assert.ok(Number(first.waitSeconds) >= 1 && Number(first.waitSeconds) <= 1800, 'waitSeconds must satisfy @Min(1) @Max(1800)')
-      // And the session grant it left behind means the same origin is not
-      // asked about again. FOUR profiles browsed this site, and a grant is
-      // per browser AND per gate kind, so the ceiling is two cards each: one
-      // navigate and one evaluate (allow_session on a navigate does not cover
-      // running scripts, which is the whole point of them being separate
-      // kinds). Anything above that is a grant failing to stick; anything at
-      // or below it is the repeat asks being suppressed.
-      const principals = 4
-      assert.ok(
-        relay.gateCards.length <= principals * 2,
-        `asked ${relay.gateCards.length} times for ${principals} profiles; an allow_session must stop the repeat asks`,
-      )
-      // And a floor, so the ceiling cannot pass by nobody being asked at all.
-      assert.ok(relay.gateCards.length >= principals, `only ${relay.gateCards.length} cards for ${principals} profiles; each new browser must ask`)
-      // Each profile asked about the site on its OWN account: a grant that
-      // leaked across profiles would show up as fewer cards than profiles.
+      const ownerNavigations = relay.gateCards.filter(c => c.kind === 'navigate' && c.origin === site.url)
+      assert.equal(ownerNavigations.length, 1, 'the session answer covers later visits on the owner turn')
       assert.equal(new Set(relay.gateCards.map((c) => String(c.gateId))).size, relay.gateCards.length, 'every card carries its own gate id')
 
       const browserDir = join(agentRoot, '700', 'browser')
