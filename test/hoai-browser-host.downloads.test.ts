@@ -974,6 +974,27 @@ test("the owner's ask nobody answers is kept for them, and after the host restar
   }
 })
 
+test("waiting on an old owner file card says no agent action was waiting", async (t) => {
+  const s = setup()
+  try {
+    await s.call('browser_navigate', { url: 'https://files.example.com/' })
+    const raise = s.gates.raise.bind(s.gates)
+    t.mock.method(s.gates, 'raise', (card: Parameters<typeof raise>[0]) => raise({ ...card, choices: agentDownloadChoices }), { times: 1 })
+    const { row, gate } = await ownerAskAfterHandBack(s)
+    s.srv.answer(gate.gateId, 'allow_session')
+    await until(() => row.askGateId !== gate.gateId, () => 'replacement file card')
+    const waited = await s.call('hoai_browser_wait_gate', { gate_id: gate.gateId })
+    assert.equal(waited.isError, false)
+    assert.equal(waited.text, 'No action of yours was waiting to run.')
+    assertNamesNothing(waited.text, row, 'waiting on the old card')
+    assert.equal(s.gates.pending(s.pool.slotKey(s.ctx))?.gateId, row.askGateId)
+    s.srv.answer(row.askGateId, 'deny')
+    await until(() => row.state === 'deleted', () => 'new card settled')
+  } finally {
+    s.done()
+  }
+})
+
 test("hoai_browser_wait_gate on a download ask no row explains, still open, names nothing", async () => {
   const s = setup()
   try {
