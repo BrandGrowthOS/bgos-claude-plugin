@@ -852,6 +852,26 @@ for (const choice of ['allow_once', 'deny'] as const) {
 
 const agentDownloadChoices = ['allow_once', 'allow_session', 'trust_site', 'deny']
 
+test("the agent's download card remembers Allow for this session", async () => {
+  const s = setup()
+  try {
+    const origin = 'https://files.example.com'
+    await s.call('browser_navigate', { url: origin })
+    const engine = s.engines[0]
+    const row = engine.onDownload(fakeDownload(engine.heldDir, 'first.csv'))
+    await until(() => s.srv.cards.some(card => card.gateId === row.askGateId), () => 'first download card')
+    assert.ok(s.srv.cards.find(card => card.gateId === row.askGateId)!.choices.includes('allow_session'))
+    s.srv.answer(row.askGateId, 'allow_session')
+    await until(() => row.state === 'saved', () => 'first file saved')
+    assert.equal(s.pool.peek(s.ctx).grants[origin]?.downloads, 'allow')
+    const next = engine.onDownload(fakeDownload(engine.heldDir, 'second.csv'))
+    await until(() => next.state === 'saved', () => 'second file saved with the session grant')
+    assert.equal(s.srv.cards.filter(card => card.kind === 'download').length, 1)
+  } finally {
+    s.done()
+  }
+})
+
 for (const ownerFile of [true, false]) {
   test(`the ${ownerFile ? "owner's" : "agent's"} download card offers the choices for that file`, async () => {
     const s = setup()
