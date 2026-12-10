@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.39
+
+Email checks the labels of credential and payment fields in attachments. For ambiguous pass and key fields it checks the assigned value, so counts, prices and schedules can be attached.
+
 ## 0.91.38
 
 Email checks labeled PINs, door codes and other credential fields in both rows and columns of CSV, Word and Excel attachments.

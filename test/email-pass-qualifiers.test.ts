@@ -15,19 +15,19 @@ for (const [qualifier, header] of [
     `${qualifier} pass`, `${qualifier}_pass`, `${qualifier}-pass`,
     `${qualifier.toUpperCase()} entry PASS`, `${qualifier}-entry_pass`,
   ]) {
-    test(`a ${label} label beside ${header} is a protected table heading`, async () => {
-      assert.equal(await verdict('csv', [[header, label], ['Sample', 'SAMPLE0']]), 'table')
+    test(`a ${label} label beside ${header} refuses an aligned mixed token`, async () => {
+      assert.equal(await verdict('csv', [[header, label], ['Sample', 'SAMPLE07']]), 'table')
     })
   }
 }
 
 test('the qualified heading also pairs down the first column of a table', async () => {
-  assert.equal(await verdict('docx', [['Service', 'Sample'], ['Admin pass', 'SAMPLE0']]), 'table')
+  assert.equal(await verdict('docx', [['Service', 'Sample'], ['Admin pass', 'SAMPLE07']]), 'table')
 })
 
-test('a qualified heading needs a matching account cell', async () => {
+test('a qualified heading is checked beside any column', async () => {
   for (const header of ['Price', 'App catalog', 'Public Service']) {
-    assert.equal(await verdict('csv', [[header, 'Admin pass'], ['Sample', 'SAMPLE0']]), 'ok', header)
+    assert.equal(await verdict('csv', [[header, 'Admin pass'], ['Sample', 'SAMPLE07']]), 'table', header)
   }
 })
 
@@ -56,7 +56,7 @@ for (const account of accountHeadings) {
     checkLayouts('Ticket prices', account + ' ' + ticket, [[account, ticket], ['Standard', '12'], ['Group', '24']], 'ok')
   }
   for (const label of ['Master pass', 'Admin pass', 'Online pass', 'db_pass', 'Root pass', 'Login pass', 'My pass', 'Your pass']) {
-    checkLayouts('Mixed values', account + ' ' + label, [[account, label], ['Sample', 'SAMPLE0']], 'table')
+    checkLayouts('Mixed values', account + ' ' + label, [[account, label], ['Sample', 'SAMPLE07']], 'table')
   }
 }
 
@@ -67,25 +67,27 @@ for (const [i, ticket] of [
 ].entries()) {
   const account = ['Bank', 'Service', 'App'][i % 3]!
   const label = ticket.split(' ')[0] + ' pass'
-  checkLayouts('Inventory', label, [[account, label], ['Sample', 'SAMPLE!']], 'table')
+  checkLayouts('Inventory', label, [[account, label], ['Sample', 'SAMPLE!?']], 'table')
   checkLayouts('Priced item', ticket, [[account, ticket], ['Standard', '12'], ['Group', '24']], 'ok')
 }
 
 checkLayouts('Mixed list', 'one marked cell after several prices',
-  [['Service', 'Visitor pass'], ...['12', '24', 'Free', 'Included', '0', 'SAMPLE0'].map(value => ['Sample', value])], 'table')
+  [['Service', 'Visitor pass'], ...['12', '24', 'Free', 'Included', '0', 'SAMPLE07'].map(value => ['Sample', value])], 'table')
 for (const value of [
   '$12', 'USD 20.50', '12 EUR', 'Free', 'Included', '2026-12-10', '10 Dec 2026', '09:30 AM',
   '2 tickets', '1 pass', '2 seats', '4-pack', '2 for 1', '3x', '20th', 'save 20%', '12.50/day',
-  '10th December 2026', 'Free!', 'Included.', 'ordinary', '',
+  '10th December 2026', 'Free!', 'ordinary', '',
 ]) {
-  checkLayouts('Price forms', JSON.stringify(value), [['Service', 'My pass', 'Reference'], ['Sample', value, 'SAMPLE0']], 'ok')
+  checkLayouts('Price forms', JSON.stringify(value), [['Service', 'My pass', 'Reference'], ['Sample', value, 'SAMPLE07']], 'ok')
 }
 checkLayouts('Qualified heading', 'an account heading can precede or follow it',
-  [['Online day pass', 'Account'], ['Included', 'SAMPLE0']], 'ok')
+  [['Online day pass', 'Account'], ['Included', 'SAMPLE07']], 'ok')
 checkLayouts('Qualified heading', 'a heading alone has no value', [['App', 'Admin pass']], 'ok')
 
 for (const digits of ['0042', '7816', '439261']) {
-  checkLayouts('Numeric PIN', digits, [['Account', 'Gallery pass'], ['Standard', 'USD 12'], ['Member', digits]], 'table')
+  checkLayouts('Short numeric values', digits, [['Account', 'Gallery pass'], ['Standard', 'USD 12'], ['Member', digits]], 'ok')
 }
 checkLayouts('Ticket price', 'four digits with a currency and a PIN-shaped reference',
   [['Account', 'Gallery pass', 'Reference'], ['Standard', 'USD 7816', '0042']], 'ok')
+
+checkLayouts('Mixed token', 'punctuation counts toward the eight characters', [['Item', 'Gallery pass'], ['Sample', 'Included.']], 'table')

@@ -13,6 +13,7 @@
 //
 // No em or en dashes in this file.
 
+import { createHash } from 'node:crypto'
 import { createInflateRaw } from 'node:zlib'
 
 import { BIP39_ENGLISH_WORDS } from './bip39-english.ts'
@@ -91,7 +92,7 @@ const PASSWORD_COLUMN = new RegExp(String.raw`^(?:.*[ _-])?(?:pass(?:word|wd)s?|
  * Round 6: not pins, the plural (`Item | Pins | Site` is a stock list).
  */
 const LOOSE_PASSWORD_COLUMN = /^(?:.*[ _-])?(?:pass|pws?|pwds?|pin|pin[ _-]?codes?|secret)$/
-const QUALIFIED_PASS_COLUMN = /[ _-]pass$/
+const QUALIFIED_PASS_COLUMN = /(?:^|[ _-])pass$/
 /** A user, login, email or site column: what a home made password table puts beside the password. */
 const ACCOUNT_WORDS = String.raw`user(?: ?name)?|userid|login(?: ?name)?|e-?mail(?: address)?|account|(?:web ?)?site|sitio|url|uri|benutzername|identifiant|usuario|utilisateur`
 const ACCOUNT_COLUMN = new RegExp(String.raw`^(?:.*[ _-])?(?:${ACCOUNT_WORDS})$`)
@@ -246,7 +247,7 @@ function namesStrict(name: string, rule: RegExp = PASSWORD_COLUMN): boolean {
  * cell names one, or when a loose cell (pass, pw, pin, secret) and an account cell (user, login, email, site) are both
  * in it. Round 10: no gradebook exemption (rounds 8 and 9 let a pass column beside a grade go; each narrowing was
  * fooled by where the cells sat), so Student, Email, Grade, Pass is refused, as it was before round 8. Round 16: a lone
- * bank, service or app cell is an account cell beside a loose one too, so Bank, Card, PIN is refused. PassTable
+ * bank, service or app cell is an account cell beside a loose one too, so Bank, Card, PIN is refused. AttachmentTable
  * reads the aligned values for qualified pass headings shared by ticket lists and credential tables.
  */
 class PasswordRow {
@@ -332,6 +333,10 @@ const CLOCK_TIME = /^(?:(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:\s*(
 /** Only called for an assignment to an ambiguous pass heading. */
 function credentialPassValue(cell: string): boolean {
   const value = cell.trim()
+  if (/\s/u.test(value) || !/\p{L}/u.test(value) || !/[\p{N}\p{P}\p{S}]/u.test(value) || !/^.{8}/u.test(value)) return false
+  // Counts with units or recurring prices can also be a single mixed token.
+  if (/^(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)-(?:one|two|three|four|five|six|seven|eight|nine)$/i.test(value)) return false
+  if (/^[+-]?\d+(?:[.,]\d+)?(?:x|st|nd|rd|th|[-/]?(?:pack|seats?|visits?|tickets?|entries|days?|weeks?|months?|years?))$/i.test(value)) return false
   // Move an optional sign before a currency to the number (e.g. -£18).
   const amount = /^[+-]/.test(value) ? value.replace(/^([+-])(\p{Sc}|[a-z]{3})\s*(?=\d)/iu, '$2$1') : value
   const money = MONEY.exec(amount)
@@ -344,200 +349,91 @@ function credentialPassValue(cell: string): boolean {
   return !(stamp && calendarDate(stamp[1]!) && CLOCK_TIME.test(stamp[2]!))
 }
 
-// Admission types that identify what the pass is for. A generic venue name such as Gallery
-// leaves the meaning open. A compound day or visitor pass can also name its service or venue.
-const ADMISSION_PASS = /(?:^|[ _-])(?:boarding|season|weekend|annual|monthly|game|bus|rail|ski)[ _-]pass$|[ _-](?:day|visitor|museum|rental|resident|carer|parking|tour|arcade|companion|group)[ _-]pass$/
-const CREDENTIAL_MENTION = /(?<![\p{L}\p{N}])(?:pins?|passwords?|passcodes?|login[ _-]+codes?|secrets?)(?![\p{L}\p{N}])/iu
-const PRICE_COLUMN = /^(?:price|cost|fare|rate)$/
-const GRADE_FIELD = /^(?:(?:final|exam)[ _-])?(?:grade|result|score|marks)$/
-type PassHeading = 'public' | 'ambiguous' | 'exam' | 'credential'
+// Structured exports use both spaced labels and identifiers such as login_password and apiKey.
+const SECRET_FIELD = new RegExp(String.raw`^(?:(?:login|master|admin|card|client|online|training|bank)[ _-])?(?:pass[ _-]?(?:word|code|key)s?|passwds?|pwds?|pws?|pin(?:[ _-]?codes?)?|(?:door|access|recovery|login|one[ _-]?time)[ _-]?codes?|secrets?|(?:access|refresh|session)[ _-]?tokens?|(?:api|private)[ _-]?keys?|(?:card|account)[ _-]?number|cvv|iban|${FOREIGN_PASSWORD_WORDS})$`)
+const AMBIGUOUS_FIELD = /pass|key/i
+const FIELD_TEXT = /^[\p{L}\p{N}][\p{L}\p{N} _-]*$/u
+const POSSIBLE_FIELD = new RegExp(String.raw`pass|key|code|secret|token|pin|cvv|iban|number|pwd?|[\uFF01-\uFF5E]|${FOREIGN_PASSWORD_WORDS}`, 'iu')
+const LIST_FIELD = /^(?:stock|item|quantity|description|note|reference|name|location|venue|route|programme|section|price|cost|fare|rate|result|score|grade|status|category|date|time)$/
 
-/** Track assignments and credential mentions in logical records, in either orientation.
- * Only keep column positions. A description can appear before or after the pass field. */
-class PassTable {
-  private columns = new Map<number, PassHeading | 'context'>()
-  private descriptionColumn = -1
-  private pending = new Map<number, PassHeading>()
-  private rowAccount = false
-  private rowGrade = false
-  private rowPass?: PassHeading
-  private rowDescription = -1
-  private rowAssigned = false
-  private rowMention = false
-  private columnAccount = false
-  private columnGrade = false
-  private priceColumns = new Set<number>()
-  private suspectDownValue = false
-  private assignedAcross = false
-  private assignedDown = new Set<number>()
-  private mentionsDown = new Set<number>()
-  private describedDownValue = false
-  found = false
-
-  constructor(private tableMention = false) {}
-
-  get needsValues(): boolean {
-    return this.columns.size > 0 || this.columnAccount || this.assignedDown.size > 0 || this.tableMention
-  }
-
-  add(column: number, cell: string, tableCell = true): void {
-    if (this.found || isBlank(cell)) return
-    const name = headerName(cell, tableCell, true).normalize('NFKC')
-    const mention = CREDENTIAL_MENTION.test(cell)
-    if (mention) {
-      this.rowMention = true
-      if (column === this.descriptionColumn || (column > 0 && this.rowDescription === 0)) this.tableMention = true
-      if (column > 0 && this.columns.size === 0) {
-        this.mentionsDown.add(column)
-        if (this.assignedDown.has(column)) this.describedDownValue = true
-      }
-    }
-    const heading = this.columns.get(column)
-    if (heading) {
-      this.rowAssigned = true
-      if (heading === 'credential' || (heading === 'ambiguous' && credentialPassValue(cell))) this.found = true
-    }
-    if (column > 0 && this.rowPass && this.columns.size === 0) {
-      this.assignedDown.add(column)
-      if (this.rowPass === 'credential' || this.mentionsDown.has(column)) this.describedDownValue = true
-      const ambiguous = this.rowPass === 'ambiguous' || (this.rowPass === 'exam' && !this.columnGrade)
-      if (ambiguous && !this.priceColumns.has(column) && credentialPassValue(cell)) this.suspectDownValue = true
-    }
-    if (ACCOUNT_CELL.test(name) || ACCOUNT_COLUMN.test(name)) {
-      this.rowAccount = true
-      if (column === 0) this.columnAccount = true
-    }
-    // In a Service, Price catalogue the first column contains items for sale.
-    if (column > 0 && this.rowAccount && PRICE_COLUMN.test(name)) this.priceColumns.add(column)
-    if (GRADE_FIELD.test(name)) {
-      this.rowGrade = true
-      if (column === 0) this.columnGrade = true
-    }
-    if (name === 'description') this.rowDescription = column
-    if (QUALIFIED_PASS_COLUMN.test(name) || (name.endsWith('pass') && /[a-z]Pass\s*$/.test(cell))) {
-      let kind: PassHeading = 'ambiguous'
-      if (mention) kind = 'credential'
-      else if (ADMISSION_PASS.test(name)) kind = 'public'
-      else if (/^exam[ _-]pass$/.test(name)) kind = 'exam'
-      this.pending.set(column, kind)
-      if (column === 0) this.rowPass = kind
-    }
-  }
-
-  endRow(caption = false, header = false): void {
-    if (caption && this.rowMention) this.tableMention = true
-    if ((this.rowAccount || (header && (!this.rowPass || this.rowDescription > 0))) && this.pending.size) {
-      // Without an account label a qualified heading needs an explicit credential mention.
-      for (const [column, kind] of this.pending) {
-        if (kind === 'credential') this.columns.set(column, kind)
-        else if (!this.rowAccount) this.columns.set(column, 'context')
-        else if (kind === 'exam') this.columns.set(column, this.rowGrade ? 'public' : 'ambiguous')
-        else this.columns.set(column, kind)
-      }
-      this.descriptionColumn = this.rowDescription
-      if (this.rowMention) this.tableMention = true
-    }
-    if (this.rowAssigned) this.assignedAcross = true
-    if ((this.rowAssigned && this.rowMention) || (this.assignedAcross && this.tableMention)) this.found = true
-    if (this.columns.size === 0 && (this.describedDownValue || (this.assignedDown.size > 0 && this.tableMention) ||
-        (this.columnAccount && this.suspectDownValue))) this.found = true
-    this.pending.clear()
-    this.rowDescription = -1
-    this.rowAccount = false
-    this.rowGrade = false
-    this.rowPass = undefined
-    this.rowAssigned = false
-    this.rowMention = false
-  }
+function knownField(name: string): boolean {
+  return namesStrict(name, SECRET_FIELD) || (AMBIGUOUS_FIELD.test(name) && FIELD_TEXT.test(name) && !credentialPassValue(name)) ||
+    ACCOUNT_COLUMN.test(name) || ACCOUNT_CELL.test(name) || LIST_FIELD.test(name)
 }
 
-// Complete field names. Separators can be omitted in export formats such as apiKey.
-const CREDENTIAL_FIELD_WORDS = String.raw`pass[ _-]?(?:word|code|key)s?|passwds?|pwds?|pws?|pin(?:[ _-]?codes?)?|(?:door|access|recovery|login)[ _-]?codes?|(?:client[ _-]?)?secrets?|(?:(?:access|refresh|session)[ _-]?)?tokens?|(?:api|private)[ _-]?keys?|${FOREIGN_PASSWORD_WORDS}`
-const CREDENTIAL_FIELD = new RegExp(`^(?:${CREDENTIAL_FIELD_WORDS})$`)
-const POSSIBLE_TABLE_FIELD = new RegExp(`pass|[\\uFF01-\\uFF5E]|${CREDENTIAL_FIELD_WORDS}`, 'iu')
-const LIST_FIELD = /^(?:stock|item|quantity|description|note|reference|name|location|venue|route|programme|section|price|cost|fare|rate)$/
-
-/** A structured table has column labels at its head, or field labels down its first column. */
+/** Follow assigned positions, including vertical field/value records and tables following a caption.
+ * Keep column numbers only. A blank row can start a new table or continue the preceding one. */
 class AttachmentTable {
-  private qualified: PassTable
-  private labeledColumns = new Set<number>()
-  private atHead = true
-  private hasOtherText = false
-  private hasText = false
-  private labeledRow = false
-  private assigned = false
-  private previous?: { pass: PassTable; fields: Set<number>; assigned: boolean }
-  private onlyFieldNames = true
-  private namedCells = 0
+  private columns = new Set<number>()
+  private head = true
+  private spacer = false
+  private newColumns = new Set<number>()
+  private hasCells = false
+  private hasRight = false
+  private knownRight = false
+  private firstField = false
+  private vertical = true
+  private rowPass = false
+  private downMatch = false
+  private acrossMatch = false
+  private credential = false
+  found = false
 
-  constructor(private readonly credentialDescription = false) {
-    this.qualified = new PassTable(credentialDescription)
-  }
+  constructor(private readonly structured = true) {}
 
-  get seekingHeader(): boolean {
-    return this.atHead
-  }
-
-  get found(): boolean {
-    return this.assigned || this.qualified.found
-  }
-
-  get needsValues(): boolean {
-    return this.labeledColumns.size > 0 || this.qualified.needsValues || this.previous !== undefined
-  }
+  get seekingHeader(): boolean { return this.head || this.spacer }
+  get readsFieldRows(): boolean { return this.vertical }
+  get needsValues(): boolean { return this.columns.size > 0 || this.vertical }
 
   add(column: number, cell: string, tableCell = true): void {
     if (this.found || isBlank(cell)) return
-    this.hasText = true
-    if (column > 0) this.hasOtherText = true
-    if (!this.atHead && (this.labeledColumns.has(column) || (this.labeledRow && column > 0))) {
-      this.assigned = true
-      return
+    this.hasCells = true
+    if (this.columns.has(column) && credentialPassValue(cell)) this.acrossMatch = true
+    if (column > 0) {
+      this.hasRight = true
+      if (this.rowPass && credentialPassValue(cell)) this.downMatch = true
     }
-    if (this.atHead || column === 0) {
-      const label = headerName(cell, tableCell).normalize('NFKC')
-      const credential = namesStrict(label, CREDENTIAL_FIELD)
-      if (credential) {
-        if (this.atHead) this.labeledColumns.add(column)
-        else this.labeledRow = true
-      }
-      // A spacer can precede either another assigned record or the next table's header.
-      if (this.previous) {
-        this.previous.pass.add(column, cell, tableCell)
-        if (this.previous.fields.has(column)) this.previous.assigned = true
-        this.namedCells++
-        const field = credential || ACCOUNT_COLUMN.test(label) || ACCOUNT_CELL.test(label) ||
-          QUALIFIED_PASS_COLUMN.test(label) || LIST_FIELD.test(label)
-        if (!field) this.onlyFieldNames = false
-      }
+    if (!this.seekingHeader && !(column === 0 && this.vertical)) return
+    const name = headerName(cell, tableCell).normalize('NFKC')
+    if (column === 0) this.firstField = knownField(name)
+    else if (knownField(name)) this.knownRight = true
+    if (this.structured && (namesStrict(name, SECRET_FIELD) || namesStrict(name))) this.credential = true
+    if (this.structured && cell.length <= HEADER_CELL_MAX && cell.includes('(')) {
+      const annotation = /\(([^()]+)\)\s*$/.exec(cell.trim())
+      if (annotation && namesStrict(headerName(annotation[1]!), SECRET_FIELD)) this.credential = true
     }
-    this.qualified.add(column, cell, tableCell)
+    if (AMBIGUOUS_FIELD.test(name) && !namesStrict(name) && FIELD_TEXT.test(name.trimStart())) {
+      if (this.seekingHeader) this.newColumns.add(column)
+      if (column === 0) this.rowPass = true
+    }
   }
 
   endRow(): void {
     if (this.found) return
-    if (!this.hasText) {
-      if (this.previous || (this.atHead && !this.needsValues)) return
-      if (this.needsValues) this.previous = { pass: this.qualified, fields: this.labeledColumns, assigned: false }
-      this.atHead = true
-      this.labeledColumns = new Set()
-      this.qualified = new PassTable(this.credentialDescription)
+    if (!this.hasCells) {
+      if (!this.head) this.spacer = true
       return
     }
-    this.qualified.endRow(this.atHead && !this.hasOtherText, this.atHead)
-    if (this.previous && !(this.onlyFieldNames && this.namedCells >= 2)) {
-      this.qualified = this.previous.pass
-      this.qualified.endRow()
-      this.labeledColumns = this.previous.fields
-      this.assigned = this.previous.assigned
+    const header = this.head || (this.spacer && this.firstField && this.knownRight)
+    const vertical = header ? !this.knownRight : this.vertical
+    this.found = this.credential || (!header && this.acrossMatch) || (vertical && this.downMatch)
+    if (header) {
+      this.columns = this.newColumns
+      this.newColumns = new Set()
+      this.vertical = vertical
+      // One cell in column A can be the caption before a multi-column table.
+      this.head = !this.hasRight && !this.firstField
     }
-    this.previous = undefined
-    if (this.hasOtherText || this.labeledColumns.size > 0) this.atHead = false
-    this.onlyFieldNames = true
-    this.namedCells = 0
-    this.hasOtherText = false
-    this.hasText = false
-    this.labeledRow = false
+    this.spacer = false
+    this.newColumns.clear()
+    this.hasCells = false
+    this.hasRight = false
+    this.knownRight = false
+    this.firstField = false
+    this.rowPass = false
+    this.downMatch = false
+    this.acrossMatch = false
+    this.credential = false
   }
 }
 
@@ -644,7 +540,7 @@ const STRICT_PASSWORD_CELL = new RegExp(String.raw`^(?:pass(?:word|wd)s?|passcod
  */
 class WordHeader {
   private lines = 0
-  private pass = new PassTable()
+  private pass = new AttachmentTable(false)
 
   constructor(private readonly clock: StageClock) {}
 
@@ -708,7 +604,7 @@ class WordHeader {
     const spaces = twoFinds(line, SPACE_RUNS_ALL)
     const split = HEADER_SEPARATORS.test(line)
     if (!dashes && !spaces && !split) {
-      if (this.pass.needsValues) this.pass = new PassTable()
+      if (this.pass.needsValues) this.pass = new AttachmentTable(false)
       return false
     }
     let column = 0
@@ -766,16 +662,21 @@ function isBlank(text: string): boolean {
 const HEADER_LINES = 5
 
 /** A text file whose header, in its first few lines, has a password column: a renamed password export. */
-function hasPasswordColumn(bytes: Uint8Array, text: string, clock: StageClock): boolean {
+function hasPasswordColumn(bytes: Uint8Array, text: string, clock: StageClock, csv: boolean): boolean {
   const head = new TextDecoder().decode(bytes.subarray(0, 4096))
   const lines = head.split('\n').filter((line) => line.trim() !== '').slice(0, HEADER_LINES)
-  if (lines.some((line) => looksLikePasswordTable(lineCells(line), clock, false))) return true
+  if (!csv && lines.some((line) => looksLikePasswordTable(lineCells(line), clock, false))) return true
+  if (!POSSIBLE_FIELD.test(text)) return false
+  if (!HEADER_SEPARATORS.test(text)) {
+    const first = lines[0]?.trim() ?? ''
+    const name = headerName(first, false).normalize('NFKC')
+    if (!csv || !FIELD_TEXT.test(name) || wordsIn(name) > HEADER_WORDS_MAX) return false
+  }
   return delimitedPassTable(text, clock)
 }
 
 /** Follow the delimiter outside quoted cells, including quoted cells containing a line break. */
 function delimitedPassTable(text: string, clock: StageClock): boolean {
-  if (!HEADER_SEPARATORS.test(text) || !POSSIBLE_TABLE_FIELD.test(text)) return false
   const table = new AttachmentTable()
   const marks = /[";,\t|\r\n]/g
   const directive = /^sep=([,;\t|])\r?\n/i.exec(text)
@@ -947,13 +848,41 @@ function isWrittenValue(value: string, loose: boolean): boolean {
   return !(loose && LETTERS_ONLY.test(value))
 }
 
+// A complete key/value field at the start of a line, including ordinary form text.
+const WRITTEN_FIELD = /^[ \t]{0,32}([\p{L}\p{N}][\p{L}\p{N}_ -]{0,127})[:=\uFF1A][ \t]*([^\r\n]*)/gmu
+
+function hasAssignedField(text: string, clock: StageClock): boolean {
+  if (!POSSIBLE_FIELD.test(text) || !/[:=\uFF1A]/u.test(text)) return false
+  let fields = 0
+  for (const field of text.matchAll(WRITTEN_FIELD)) {
+    if (fields++ % ROW_CELLS_PER_CHECK === 0) checkBudget(clock)
+    const label = headerName(field[1]!, false)
+    if (namesStrict(label, SECRET_FIELD) || namesStrict(label)) return true
+    if (AMBIGUOUS_FIELD.test(label)) {
+      const value = field[2]!.trim().replace(/^(["'])(.*)\1$/u, '$2')
+      if (credentialPassValue(value)) return true
+    }
+  }
+  return false
+}
+
 /** A line in notes that writes a password or key out (Gmail password: ...), which the shared scanner's rules miss. */
 function hasWrittenPassword(text: string, clock: StageClock = NO_CLOCK): boolean {
+  if (hasAssignedField(text, clock)) return true
   for (const m of matchesWhereWordsStart(text, WRITTEN_PASSWORD_WORDS, WRITTEN_PASSWORD_AT, clock)) {
     if (m[1] !== undefined && !HAS_LETTER.test(m[3]!)) continue
     if (isWrittenValue(m[3]!, m[2] === undefined)) return true
   }
-  for (const m of matchesWhereWordsStart(text, WRITTEN_PASS_WORDS, WRITTEN_PASS_AT, clock)) if (isWrittenValue(m[2]!, true)) return true
+  for (const m of matchesWhereWordsStart(text, WRITTEN_PASS_WORDS, WRITTEN_PASS_AT, clock)) {
+    if (!isWrittenValue(m[2]!, true)) continue
+    // A complete colon or equals field was judged with its whole value above.
+    if (m[1] !== undefined) {
+      const prefix = text.slice(Math.max(0, m.index - 160), m.index)
+      if (/(?:^|[\r\n])[ \t]{0,32}(?:[\p{L}\p{N}][\p{L}\p{N}_ -]{0,122})?$/u.test(prefix) &&
+          (prefix.length < 160 || /[\r\n]/.test(prefix))) continue
+    }
+    return true
+  }
   for (const m of matchesWhereWordsStart(text, WRITTEN_PIN_WORDS, WRITTEN_PIN_AT, clock)) if (m[2]) return true
   for (const value of nextLineValues(text, clock)) if (isWrittenValue(value, false)) return true
   return false
@@ -975,9 +904,32 @@ const GROUPED_KEY = /^[A-Z0-9]{4,8}([- ])[A-Z0-9]{4,8}(?:\1[A-Z0-9]{4,8}){2}(?![
 const BIP39_SHORTEST = Math.min(...BIP39_ENGLISH_WORDS.map((word) => word.length))
 const BIP39_LONGEST = Math.max(...BIP39_ENGLISH_WORDS.map((word) => word.length))
 /** Round 8: each list word as a number (wordCode), so the walk below looks a word up with no string made. */
-const BIP39_CODES: ReadonlySet<number> = new Set(BIP39_ENGLISH_WORDS.map((word) => wordCode(word)))
+const BIP39_INDEX = new Map(BIP39_ENGLISH_WORDS.map((word, index) => [wordCode(word), index]))
 /** A wallet recovery phrase is 12, 15, 18, 21 or 24 words: any run of 12 holds the shortest. */
 const RECOVERY_PHRASE_RUN = 12
+
+/** Even across numbered form labels, keep every checksum-valid mnemonic protected. */
+function validRecoveryPhraseEndingAt(words: Uint16Array, count: number): boolean {
+  for (const length of [12, 15, 18, 21, 24]) {
+    if (count < length) break
+    const checksumBits = length / 3
+    const entropy = Buffer.alloc(4 * checksumBits)
+    let bits = 0
+    let available = 0
+    let byte = 0
+    for (let i = count - length; i < count; i++) {
+      bits = (bits << 11) | words[i % 24]!
+      available += 11
+      while (available >= 8 && byte < entropy.length) {
+        available -= 8
+        entropy[byte++] = bits >>> available
+      }
+    }
+    const checksum = createHash('sha256').update(entropy).digest()[0]! >>> (8 - checksumBits)
+    if ((bits & ((1 << checksumBits) - 1)) === checksum) return true
+  }
+  return false
+}
 
 /**
  * Round 4: a run of 12 or more list words one after another (numbers, punctuation and line breaks between them do
@@ -986,14 +938,25 @@ const RECOVERY_PHRASE_RUN = 12
  */
 function hasRecoveryPhrase(text: string, clock: StageClock = NO_CLOCK): boolean {
   // Round 8: the words (runs of ASCII letters, as /[a-z]+/gi read them) are walked by character code and each read as
-  // a number (BIP39_CODES), with no string made: 1.1 s on 25 MB of prose under bun before, with a string per word.
+  // a number (BIP39_INDEX), with no string made: 1.1 s on 25 MB of prose under bun before, with a string per word.
   let run = 0
+  let lastFormBoundary = 0
+  const words = new Uint16Array(24)
   let at = 0
   // Round 9: the budget, every STEPS_PER_CHECK words or characters between them.
   let steps = 0
   while (at < text.length) {
     if (steps++ % STEPS_PER_CHECK === 0) checkBudget(clock)
     if (!isAsciiLetter(text.charCodeAt(at))) {
+      // Repeated, numbered form labels are separate records, even when all their
+      // words are dictionary entries. A numbered list of individual words still counts.
+      if (run >= 4 && text.charCodeAt(at) === 10) {
+        const end = text.charCodeAt(at - 1) === 13 ? at - 1 : at
+        if (isDigit(text.charCodeAt(end - 1))) {
+          const pair = /(?:^|\n)(?:\d{1,4}\. )?([a-z]{3,8} [a-z]{3,8}) (\d{1,4})\r?\n(?:\d{1,4}\. )?\1 (\d{1,4})$/i.exec(text.slice(Math.max(0, end - 80), end))
+          if (pair && Number(pair[3]) === Number(pair[2]) + 1) lastFormBoundary = run
+        }
+      }
       at++
       continue
     }
@@ -1007,8 +970,16 @@ function hasRecoveryPhrase(text: string, clock: StageClock = NO_CLOCK): boolean 
       at++
     }
     const length = at - start
-    if (length < BIP39_SHORTEST || length > BIP39_LONGEST || !BIP39_CODES.has(code)) run = 0
-    else if (++run >= RECOVERY_PHRASE_RUN) return true
+    const index = length >= BIP39_SHORTEST && length <= BIP39_LONGEST ? BIP39_INDEX.get(code) : undefined
+    if (index === undefined) {
+      run = 0
+      lastFormBoundary = 0
+    } else {
+      words[run % 24] = index
+      run++
+      if (run - lastFormBoundary >= RECOVERY_PHRASE_RUN) return true
+      if (run >= RECOVERY_PHRASE_RUN && validRecoveryPhraseEndingAt(words, run)) return true
+    }
   }
   return false
 }
@@ -1423,7 +1394,7 @@ function openingTag(name: string, prefixed: boolean): RegExp {
  * whole scan: the rest is read as cut off. The clock is checked at every element, and (round 11) each counts against
  * OFFICE_ELEMENTS_MAX.
  */
-function* xmlElements(xml: string, name: string, prefixed: boolean, read: OfficeRead): Generator<{ attrs: string; inner: string; end: number }> {
+function* xmlElements(xml: string, name: string, prefixed: boolean, read: OfficeRead): Generator<{ start: number; attrs: string; inner: string; end: number }> {
   // One regex per name, shared: its lastIndex is set before each exec and read at once, before any yield.
   const re = openingTag(name, prefixed)
   let at = 0
@@ -1439,7 +1410,7 @@ function* xmlElements(xml: string, name: string, prefixed: boolean, read: Office
     // Round 11: every element read counts against OFFICE_ELEMENTS_MAX (round 10: 8 characters of words each).
     if (xml[gt - 1] === '/') {
       element(read)
-      yield { attrs: xml.slice(after, gt - 1), inner: '', end: gt + 1 }
+      yield { start: open.index, attrs: xml.slice(after, gt - 1), inner: '', end: gt + 1 }
       at = gt + 1
       continue
     }
@@ -1447,29 +1418,13 @@ function* xmlElements(xml: string, name: string, prefixed: boolean, read: Office
     const end = xml.indexOf(close, gt + 1)
     if (end < 0) return
     element(read)
-    yield { attrs: xml.slice(after, gt), inner: xml.slice(gt + 1, end), end: end + close.length }
+    yield { start: open.index, attrs: xml.slice(after, gt), inner: xml.slice(gt + 1, end), end: end + close.length }
     at = end + close.length
   }
 }
 
 /** Round 7: the end of a Word paragraph, under any namespace prefix. */
 const WORD_PARAGRAPH_END = new RegExp(String.raw`</${XML_PREFIX}p>`, 'gi')
-const WORD_PROPERTY_VALUE = new RegExp(String.raw`(?:^|\s)${XML_PREFIX}val\s*=\s*(?:"([^"]*)"|'([^']*)')`, 'i')
-
-function wordTableCredentialDescription(table: string, read: OfficeRead): boolean {
-  for (const properties of xmlElements(table, 'tblPr', true, read)) {
-    for (const name of ['tblCaption', 'tblDescription']) {
-      for (const property of xmlElements(properties.inner, name, true, read)) {
-        const value = WORD_PROPERTY_VALUE.exec(property.attrs)
-        if (value && CREDENTIAL_MENTION.test(xmlEntities((value[1] ?? value[2])!, read.budget))) return true
-      }
-    }
-    break
-  }
-  return false
-}
-
-/** Round 5: a worksheet part's usual place, a cell's type (the t attribute) and (round 6) its column (the r attribute). */
 const SHEET_PART = /^xl\/worksheets\/[^/]+\.xml$/
 const SHEET_CELL_TYPE = /(?:^|\s)t\s*=\s*["']([^"']*)["']/
 const SHEET_CELL_COLUMN = /(?:^|\s)r\s*=\s*["']([a-z]+)/i
@@ -1490,7 +1445,8 @@ const REL_EXTERNAL = /(?:^|\s)TargetMode\s*=\s*["']External["']/i
  * per Worker, with no budget read), and the budget is read before each row's blank check.
  */
 async function sheetHeadRows(sheet: ZipEntry, shared: SharedStrings, used: Set<number>, read: OfficeRead) {
-  const rows: string[][] = []
+  let headerRows = 0
+  let legacyHeader = false
   const own: string[] = []
   const columnA: string[] = []
   const pass = new AttachmentTable()
@@ -1501,8 +1457,9 @@ async function sheetHeadRows(sheet: ZipEntry, shared: SharedStrings, used: Set<n
       const rowNumber = Number(SHEET_ROW_NUMBER.exec(row.attrs)?.[1] ?? lastRow + 1)
       if (rowNumber > lastRow + 1) pass.endRow()
       lastRow = rowNumber
-      const header = rows.length < HEADER_LINES
-      if (!header && ((!pass.needsValues && !pass.seekingHeader) || pass.found)) break
+      const header = headerRows < HEADER_LINES
+      if (!header && pass.found) break
+      const atHead = pass.seekingHeader
       rowEnd = row.end
       const cells: string[] = []
       let first = ''
@@ -1547,8 +1504,9 @@ async function sheetHeadRows(sheet: ZipEntry, shared: SharedStrings, used: Set<n
       checkBudget(read.budget)
       pass.endRow()
       if (!header || cells.every(isBlank)) continue
-      rows.push(cells)
-      columnA.push(first)
+      headerRows++
+      if (atHead && looksLikePasswordTable(cells, read.budget)) legacyHeader = true
+      if (pass.readsFieldRows) columnA.push(first)
     }
   }
   const head = await inflatedText(read, sheet, SHEET_HEAD_MAX)
@@ -1560,8 +1518,8 @@ async function sheetHeadRows(sheet: ZipEntry, shared: SharedStrings, used: Set<n
     if (full === 'unreadable') return full
     readRows(full.slice(rowEnd))
   }
-  if (columnA.length > 1) rows.push(columnA)
-  return { rows, own, pass: pass.found }
+  const verticalHeader = columnA.length > 1 && looksLikePasswordTable(columnA, read.budget)
+  return { own, pass: pass.found || legacyHeader || verticalHeader }
 }
 
 /**
@@ -1734,10 +1692,32 @@ async function inflatedText(read: OfficeRead, entry: ZipEntry, head?: number, ma
   return text
 }
 
+function wordTableHasSecret(xml: string, read: OfficeRead): boolean {
+  let table = false
+  const column = new PasswordRow(read.budget)
+  const pass = new AttachmentTable()
+  for (const row of xmlElements(xml, 'tr', true, read)) {
+    const header = pass.seekingHeader ? new PasswordRow(read.budget) : undefined
+    let index = 0
+    for (const cell of xmlElements(row.inner, 'tc', true, read)) {
+      const words = xmlText(cell.inner, read.budget)
+      header?.add(words)
+      if (index === 0 && pass.readsFieldRows) column.add(words)
+      pass.add(index, words)
+      const span = /<(?:[\w.-]+:)?gridSpan\b[^>]*?\b(?:[\w.-]+:)?val=["'](\d{1,5})["']/.exec(cell.inner)
+      index += Math.max(1, Number(span?.[1] ?? 1))
+    }
+    pass.endRow()
+    if (header?.names || pass.found) table = true
+  }
+  if (pass.readsFieldRows && column.cells > 1 && column.names) table = true
+  return table
+}
+
 /**
  * The words of a Word or Excel file and whether a row of it names a password column. Round 10: each row is judged as
  * it is read. Each Word table's first column and column A of each sheet's first rows are also read as headers.
- * PassTable follows qualified headings across rows within the same table or sheet.
+ * AttachmentTable follows qualified headings across rows within the same table or sheet.
  */
 async function officeWordsOf(read: OfficeRead, entries: ZipEntry[], type: 'docx' | 'xlsx'): Promise<{ text: string; table: boolean } | 'unreadable'> {
   const find = (want: string) => entries.find((e) => e.name === want)
@@ -1749,47 +1729,35 @@ async function officeWordsOf(read: OfficeRead, entries: ZipEntry[], type: 'docx'
     // so a main part past it is refused (OfficeUnsafe) without inflating the rest.
     const xml = main === undefined ? 'unreadable' : await inflatedText(read, main, undefined, OFFICE_TEXT_MAX)
     if (xml === 'unreadable') return xml
-    // Round 7: rows, cells and tables under any namespace prefix (x:tr, or tr under a default namespace), as Excel's are.
-    for (const row of xmlElements(xml, 'tr', true, read)) {
-      const cells = new PasswordRow(read.budget)
-      for (const cell of xmlElements(row.inner, 'tc', true, read)) cells.add(xmlText(cell.inner, read.budget))
-      if (cells.names) table = true
-    }
-    // Round 6: each table's first column, as one row (a table laid down a column: Bank, Login, PIN).
-    for (const tbl of xmlElements(xml, 'tbl', true, read)) {
-      const column = new PasswordRow(read.budget)
-      const pass = new AttachmentTable(wordTableCredentialDescription(tbl.inner, read))
-      for (const row of xmlElements(tbl.inner, 'tr', true, read)) {
-        let index = 0
-        for (const cell of xmlElements(row.inner, 'tc', true, read)) {
-          const words = xmlText(cell.inner, read.budget)
-          if (index === 0) column.add(words)
-          pass.add(index++, words)
-        }
-        pass.endRow()
-      }
-      if ((column.cells > 1 && column.names) || pass.found) table = true
-    }
     // Round 8: the paragraphs are walked one at a time and their words counted as they are taken (split made every
     // paragraph's string first, millions of them for <w:p/> over and over). Round 10: the lines are joined as they
     // come (TextPieces). Round 11: each paragraph counts against OFFICE_ELEMENTS_MAX, and each is read as a text file's
     // header line too (WordHeader: a password list typed as tabbed or comma separated paragraphs).
     const lines = new TextPieces()
-    const header = new WordHeader(read.budget)
+    let header = new WordHeader(read.budget)
+    const tables = xmlElements(xml, 'tbl', true, read)
+    let nextTable = tables.next()
     const seen = { added: false }
     let at = 0
     for (;;) {
       tick(read)
       WORD_PARAGRAPH_END.lastIndex = at
       const end = WORD_PARAGRAPH_END.exec(xml)
-      const part = xml.slice(at, end === null ? xml.length : end.index)
+      const paragraphEnd = end?.index ?? xml.length
+      while (!nextTable.done && nextTable.value.end <= paragraphEnd) {
+        if (wordTableHasSecret(nextTable.value.inner, read)) table = true
+        nextTable = tables.next()
+        header = new WordHeader(read.budget)
+      }
+      const inTable = !nextTable.done && paragraphEnd >= nextTable.value.start
+      const part = xml.slice(at, paragraphEnd)
       seen.added = false
       const line = xmlText(part, read.budget, false, seen)
       take(read, line.length + 1)
       element(read)
       // Round 15: and the paragraph as round 12 built it, for the joined reading; read again only when it differs (a
       // tab or break with attributes or whitespace), and not kept.
-      if (!table && header.names(line, seen.added ? xmlText(part, read.budget, true) : line)) table = true
+      if (!inTable && !table && header.names(line, seen.added ? xmlText(part, read.budget, true) : line)) table = true
       if (at > 0) lines.push('\n')
       lines.push(line)
       if (end === null) break
@@ -1838,7 +1806,7 @@ async function officeWordsOf(read: OfficeRead, entries: ZipEntry[], type: 'docx'
     // A sheet the workbook names that is not in the file is not read: refused, never passed unread.
     const got = sheet === undefined ? 'unreadable' : await sheetHeadRows(sheet, shared, used, read)
     if (got === 'unreadable') return got
-    if (got.pass || got.rows.some((row) => looksLikePasswordTable(row, read.budget))) table = true
+    if (got.pass) table = true
     // Round 11: one at a time (a spread of tens of thousands of strings passes them all as arguments).
     for (const words of got.own) {
       take(read, words.length + 1)
@@ -1998,7 +1966,7 @@ async function verdictWithin(bytes: Uint8Array, type: ContentType, name: string,
     // is the text every check below reads, so the file is decoded once.
     const clean = cleanTextOf(bytes)
     if (clean === null) return { kind: 'not_type' }
-    table = hasPasswordColumn(bytes, clean, budget)
+    table = hasPasswordColumn(bytes, clean, budget, name.toLowerCase().endsWith('.csv'))
     text = clean
   } else {
     const words = await officeWords(bytes, type, budget)
@@ -2011,7 +1979,7 @@ async function verdictWithin(bytes: Uint8Array, type: ContentType, name: string,
     // judged as they were read.
     table = words.table
   }
-  if (table) return { kind: 'table' }
+
   await turnWithin(budget)
   if (hasPrivateKey(text, budget)) return { kind: 'private_key' }
   if (COOKIE_FILE_HEADER.test(text)) return { kind: 'cookie' }
@@ -2025,6 +1993,7 @@ async function verdictWithin(bytes: Uint8Array, type: ContentType, name: string,
   // The scanner an email's words go through (lib/secret-scan.ts): only the rule's name is said, never the value.
   const rule = await firstSecretRule(name, text, budget)
   if (rule !== null) return { kind: 'secret', rule }
+  if (table) return { kind: 'table' }
   await turnWithin(budget)
   if (hasWrittenPassword(text, budget)) return { kind: 'written' }
   return { kind: 'ok' }

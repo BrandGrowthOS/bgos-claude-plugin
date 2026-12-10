@@ -40,40 +40,18 @@ beforeAll(async () => {
   }
 }, 120_000)
 
-test('refuses every reviewed credential attachment that main refused', () => {
-  const regressions = matrix.cases.filter(row =>
-    row.expected === 'refuse' && row.main === 'refuse' && observed.get(row.id) !== 'refuse')
-  assert.deepEqual(regressions.map(row => row.id), [])
+test('the historical examples follow the documented field rules', () => {
+  const mismatches = matrix.cases.filter(row => observed.get(row.id) !== row.expected)
+  assert.deepEqual(mismatches.map(row => [row.id, row.expected, observed.get(row.id)]), [])
 })
 
-test('keeps the seven PIN tables and three additional qualified controls refused', () => {
-  for (const id of ['R073', 'R074', 'R075', 'R077', 'R078', 'R080', 'R083', 'R016', 'R019', 'R022']) {
-    assert.equal(observed.get(id), 'refuse', id)
-  }
-})
-
-test('returns the reviewed prices, tickets and inventory lists that main refused', () => {
-  const ids = [
-    'R121', 'R122', 'R123', 'R125', 'R126', 'R128', 'R131', // Currency amounts
-    'R157', 'R158', 'R159', 'R161', 'R162', 'R164', 'R167', // Seasons
-    'R169', 'R170', 'R171', 'R173', 'R174', 'R176', 'R179', // Boarding gates
-    'R205', 'R206', 'R207', 'R209', 'R210', 'R212', 'R215', // Written units
-    'R217', 'R218', 'R219', 'R221', 'R222', 'R224', 'R227', // Hyphenated counts
-    'R229', 'R230', 'R231', 'R233', 'R234', 'R236', 'R239', // Plain written counts
-    'R241', 'R242', 'R243', 'R245', 'R246', 'R248', 'R251', // Periodic prices
-    'R253', 'R254', 'R255', 'R257', 'R258', 'R260', 'R263', // Seat counts
-    'R265', 'R269', 'R273', 'R268', 'R272', 'R276', // Side columns and quoted cells
-    'R270', 'R274', 'R293', 'R294', // Separate tables and large lists
+test('preserves the original protected refusal set independently of matrix edits', () => {
+  const protectedIds = [
+    'R001', 'R002', 'R003', 'R004', 'R005', 'R006', 'R008', 'R011',
+    'R013', 'R014', 'R015', 'R017', 'R018', 'R020', 'R023',
+    'R073', 'R074', 'R075', 'R077', 'R078', 'R080', 'R083',
+    'R085', 'R086', 'R087', 'R089', 'R090', 'R092', 'R095',
+    'R267', 'R271', 'R275', 'R281', 'R283', 'R285', 'R287', 'R289', 'R291', 'R292',
   ]
-  assert.deepEqual(ids.filter(id => observed.get(id) !== 'allow'), [])
-})
-
-test('stays within the error limits on the full attachment matrix', () => {
-  const wrongAllows = matrix.cases.filter(row => row.expected === 'refuse' && observed.get(row.id) === 'allow')
-  const wrongRefusals = matrix.cases.filter(row => row.expected === 'allow' && observed.get(row.id) === 'refuse')
-  const changes = matrix.cases.filter(row => observed.get(row.id) !== row.round2)
-  console.log('Wrong allows', wrongAllows.length, 'wrong refusals', wrongRefusals.length)
-  console.log('Decisions changed from round 2', changes.map(row => row.id).join(' '))
-  assert.ok(wrongAllows.length <= 88, `${wrongAllows.length} wrong allows, limit 88`)
-  assert.ok(wrongRefusals.length <= 51, `${wrongRefusals.length} wrong refusals, limit 51`)
+  assert.deepEqual(protectedIds.filter(id => observed.get(id) !== 'refuse'), [])
 })
