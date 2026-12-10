@@ -601,7 +601,7 @@ function readsAs(final: any): Truth | null {
   }
 }
 
-test(`fuzz: ${COUNT} seeded streams that split, decoy and reorder the key; the relay lets it reach no reader (seed ${SEED})`, { timeout: 600_000 }, async () => {
+test(`fuzz: ${COUNT} seeded streams that split, decoy and reorder the key; the relay lets it reach no reader (seed ${SEED})`, { timeout: 120_000 }, async () => {
   const r = rng(SEED)
   let directLeaks = 0
   let refused = 0
@@ -622,7 +622,7 @@ test(`fuzz: ${COUNT} seeded streams that split, decoy and reorder the key; the r
   assert.deepEqual(leaks, [], `the relay let the key through:\n${leaks.join('\n')}`)
 })
 
-test(`fuzz liveness: 300 key free streams with benign noise come out of the relay with the same words, tool inputs and stop reason (seed ${SEED})`, { timeout: 300_000 }, async () => {
+test(`fuzz liveness: 300 key free streams with benign noise come out of the relay with the same words, tool inputs and stop reason (seed ${SEED})`, { timeout: 120_000 }, async () => {
   const r = rng(SEED + 1)
   const wrong: string[] = []
   for (let n = 0; n < 300; n += 1) {
@@ -671,7 +671,7 @@ function openAiKeyStream(r: Rng): Plan {
   return ok(network(r, chunks))
 }
 
-test(`fuzz: ${TRANSLATOR_COUNT} seeded OpenAI format streams; the translator lets the key reach no reader (seed ${SEED})`, { timeout: 300_000 }, async () => {
+test(`fuzz: ${TRANSLATOR_COUNT} seeded OpenAI format streams; the translator lets the key reach no reader (seed ${SEED})`, { timeout: 120_000 }, async () => {
   const r = rng(SEED + 2)
   let leaked = 0
   const leaks: string[] = []
