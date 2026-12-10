@@ -1,20 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { outboundContentVerdict } from '../lib/email-outbound-content.ts'
-import { buildStoredZip } from '../lib/pack-zip.ts'
+import { accountHeadings, attachment, formats, ticketHeadings, transpose, type Format } from './fixtures/email-pass-tables.ts'
 
-function csvVerdict(rows: string[][]) {
-  const text = rows.map(row => row.join(',')).join('\n')
-  return outboundContentVerdict(Buffer.from(text), 'text', 'sample.csv', [])
-}
-
-// A Word table exercises the first-column check used for vertically arranged lists.
-function wordVerdict(rows: string[][]) {
-  const table = rows.map(row => '<w:tr>' + row.map(cell =>
-    `<w:tc><w:p><w:r><w:t>${cell}</w:t></w:r></w:p></w:tc>`).join('') + '</w:tr>').join('')
-  const xml = `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl>${table}</w:tbl></w:body></w:document>`
-  const bytes = buildStoredZip([{ path: 'word/document.xml', data: Buffer.from(xml) }], new Date(0))
-  return outboundContentVerdict(bytes, 'docx', 'sample.docx', [])
+async function verdict(format: Format, rows: string[][]) {
+  return (await outboundContentVerdict(attachment(format, rows), format === 'csv' ? 'text' : format, `sample.${format}`, [])).kind
 }
 
 for (const [qualifier, header] of [
@@ -26,32 +16,68 @@ for (const [qualifier, header] of [
     `${qualifier.toUpperCase()} entry PASS`, `${qualifier}-entry_pass`,
   ]) {
     test(`a ${label} label beside ${header} is a protected table heading`, async () => {
-      assert.equal((await csvVerdict([[header, label], ['Sample', 'omitted']])).kind, 'table')
+      assert.equal(await verdict('csv', [[header, label], ['Sample', 'SAMPLE0']]), 'table')
     })
   }
 }
 
 test('the qualified heading also pairs down the first column of a table', async () => {
-  assert.equal((await wordVerdict([['Service', 'Sample'], ['Admin pass', 'omitted']])).kind, 'table')
+  assert.equal(await verdict('docx', [['Service', 'Sample'], ['Admin pass', 'SAMPLE0']]), 'table')
 })
 
 test('a qualified heading needs a matching account cell', async () => {
   for (const header of ['Price', 'App catalog', 'Public Service']) {
-    assert.equal((await csvVerdict([[header, 'Admin pass']])).kind, 'ok', header)
+    assert.equal(await verdict('csv', [[header, 'Admin pass'], ['Sample', 'SAMPLE0']]), 'ok', header)
   }
 })
 
-for (const header of ['Service', 'App', 'Bank']) {
-  for (const ticket of [
-    'Day pass', 'Season pass', 'Game pass', 'Boarding pass', 'Bus pass', 'Ski pass',
-    'Weekend pass', 'Studio game pass', 'Annual ski pass', 'Family day_pass', 'Night-bus-pass',
-    'WiFi pass', 'User pass', 'Masterclass pass', 'Weekend admin pass', 'Park login-pass',
-  ]) {
+for (const header of accountHeadings) {
+  for (const ticket of ticketHeadings) {
     test(`${header} pricing accepts the ${ticket} ticket`, async () => {
       const across = [[header, ticket], ['Standard', '12'], ['Group', '24']]
       const down = [[header, 'Price'], [ticket, '12'], ['Group ticket', '24']]
-      assert.equal((await csvVerdict(across)).kind, 'ok')
-      assert.equal((await wordVerdict(down)).kind, 'ok')
+      for (const format of formats) assert.equal(await verdict(format, format === 'csv' ? across : down), 'ok', format)
     })
   }
 }
+
+function checkLayouts(group: string, label: string, rows: string[][], expected: 'ok' | 'table') {
+  for (const format of formats) {
+    for (const layout of ['across', 'down']) {
+      test(`${group} | ${label} | ${layout} | ${format}`, async () => {
+        assert.equal(await verdict(format, layout === 'across' ? rows : transpose(rows)), expected)
+      })
+    }
+  }
+}
+
+for (const account of accountHeadings) {
+  for (const ticket of ['Online day pass', 'My boarding pass', 'Your season pass', 'Online museum pass']) {
+    checkLayouts('Ticket prices', account + ' ' + ticket, [[account, ticket], ['Standard', '12'], ['Group', '24']], 'ok')
+  }
+  for (const label of ['Master pass', 'Admin pass', 'Online pass', 'db_pass', 'Root pass', 'Login pass', 'My pass', 'Your pass']) {
+    checkLayouts('Mixed values', account + ' ' + label, [[account, label], ['Sample', 'SAMPLE0']], 'table')
+  }
+}
+
+for (const [i, ticket] of [
+  'Network rail day pass', 'Device rental pass', 'Router rental pass', 'Mailbox rental pass', 'Local resident pass',
+  'Primary carer pass', 'Portal game pass', 'Secure parking pass', 'Private tour pass', 'Storage locker pass',
+  'Console arcade pass', 'Server weekend pass', 'Access companion pass',
+].entries()) {
+  const account = ['Bank', 'Service', 'App'][i % 3]!
+  const label = ticket.split(' ')[0] + ' pass'
+  checkLayouts('Inventory', label, [[account, label], ['Sample', 'SAMPLE!']], 'table')
+  checkLayouts('Priced item', ticket, [[account, ticket], ['Standard', '12'], ['Group', '24']], 'ok')
+}
+
+checkLayouts('Mixed list', 'one marked cell after several prices',
+  [['Service', 'Visitor pass'], ...['12', '24', 'Free', 'Included', '0', 'SAMPLE0'].map(value => ['Sample', value])], 'table')
+checkLayouts('Price forms', 'only values belonging to the pass heading count',
+  [['Service', 'My pass', 'Reference'], ...[
+    '$12', 'USD 20.50', '12 EUR', 'Free', 'Included', '2026-12-10', '10 Dec 2026', '09:30 AM',
+    '2 tickets', '3x', '20th', 'save 20%', '12.50/day', 'ordinary', '',
+  ].map(value => ['Sample', value, 'SAMPLE0'])], 'ok')
+checkLayouts('Qualified heading', 'an account heading can precede or follow it',
+  [['Online day pass', 'Account'], ['Included', 'SAMPLE0']], 'ok')
+checkLayouts('Qualified heading', 'a heading alone has no value', [['App', 'Admin pass']], 'ok')
