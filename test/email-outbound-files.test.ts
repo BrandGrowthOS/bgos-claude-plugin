@@ -2994,12 +2994,16 @@ test('review round 11: a cell longer than a header is judged on its last charact
     for (const cell of cells) row.add(cell)
     return row.names
   }
-  const long = 'note '.repeat(200_000)
+  const long = 'fixture '.repeat(200_000)
   // A long cell that ends in a password word is still a password column; one whose last word only ends in one is not.
   assert.equal(names(`${long}Password`), true)
   assert.equal(names(`${long}Password   \n `), true)
   assert.equal(names(`${long.slice(0, -1)}xPassword`), false)
-  assert.equal(names(`${long}Pass`, 'Email'), true)
+  assert.equal(names(`${long}Pass`, 'Email'), false)
+  for (const [value, expected] of [['Included', 'ok'], ['SAMPLE0', 'table']]) {
+    const contents = Buffer.from(`Email,${long}Pass\nFixture,${value}`)
+    assert.equal((await C.outboundContentVerdict(contents, 'text', 'sample.csv', [])).kind, expected)
+  }
   assert.equal(names(`${long}Notes`, 'Email'), false)
   // The name of a long cell is read from a bounded window, whatever its length.
   assert.ok(H.headerName(`${long}Password`).length <= H.HEADER_CELL_MAX, 'bounded name')
