@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.34
+
+Email checks the values under or beside a qualified pass heading in CSV, Word and Excel attachments. It refuses tables containing credential-shaped values and accepts ticket lists containing prices, quantities or included items.
+
 ## 0.91.33
 
 Email attachments are refused when a pass heading starts with a credential qualifier beside a Service, App or Bank cell. Ticket headings such as Day pass and Season pass still go through.
