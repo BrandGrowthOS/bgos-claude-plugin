@@ -90,7 +90,8 @@ const PASSWORD_COLUMN = new RegExp(String.raw`^(?:.*[ _-])?(?:pass(?:word|wd)s?|
  * A short or loose name for one (pass, pw, pwd, pin, pin code, secret): a password column only beside an account column.
  * Round 6: not pins, the plural (`Item | Pins | Site` is a stock list).
  */
-const LOOSE_PASSWORD_COLUMN = /^(?:pass|(?:.*[ _-])?(?:pws?|pwds?|pin|pin[ _-]?codes?|secret))$/
+const LOOSE_PASSWORD_COLUMN = /^(?:.*[ _-])?(?:pass|pws?|pwds?|pin|pin[ _-]?codes?|secret)$/
+const QUALIFIED_PASS_COLUMN = /^.+[ _-]pass$/
 /** A user, login, email or site column: what a home made password table puts beside the password. */
 const ACCOUNT_WORDS = String.raw`user(?: ?name)?|userid|login(?: ?name)?|e-?mail(?: address)?|account|(?:web ?)?site|sitio|url|uri|benutzername|identifiant|usuario|utilisateur`
 const ACCOUNT_COLUMN = new RegExp(String.raw`^(?:.*[ _-])?(?:${ACCOUNT_WORDS})$`)
@@ -245,13 +246,15 @@ function namesStrict(name: string, rule: RegExp = PASSWORD_COLUMN): boolean {
  * cell names one, or when a loose cell (pass, pw, pin, secret) and an account cell (user, login, email, site) are both
  * in it. Round 10: no gradebook exemption (rounds 8 and 9 let a pass column beside a grade go; each narrowing was
  * fooled by where the cells sat), so Student, Email, Grade, Pass is refused, as it was before round 8. Round 16: a lone
- * bank, service or app cell is an account cell beside a loose one too, so Bank, Card, PIN is refused. Qualified pass
- * headings use their associated values (PassTable).
+ * bank, service or app cell is an account cell beside a loose one too, so Bank, Card, PIN is refused. An account
+ * column paired with a qualified pass heading already identifies the table, even when its values are all digits.
+ * Beside Bank, Service or App alone, a qualified pass heading still needs evidence from its values (PassTable).
  */
 class PasswordRow {
   cells = 0
   private strict = false
   private loose = false
+  private looseBare = false
   private account = false
   /**
    * Round 15: a password word in a label (a 3 word cell that ends with a colon), and an account word on its own. Round
@@ -271,7 +274,10 @@ class PasswordRow {
     if (this.strict) return
     const name = headerName(cell, this.tableCells)
     if (namesStrict(name)) this.strict = true
-    if (LOOSE_PASSWORD_COLUMN.test(name)) this.loose = true
+    if (LOOSE_PASSWORD_COLUMN.test(name)) {
+      this.loose = true
+      if (!QUALIFIED_PASS_COLUMN.test(name)) this.looseBare = true
+    }
     if (ACCOUNT_COLUMN.test(name)) this.account = true
     if (ACCOUNT_CELL.test(name)) this.accountCell = true
     // Round 14: a sheet or Word table cell that kept its colon may be a label of HEADER_LABEL_WORDS_MAX words. Round
@@ -285,7 +291,7 @@ class PasswordRow {
   }
 
   get names(): boolean {
-    return this.strict || (this.loose && (this.account || this.accountCell)) || (this.labelLoose && this.accountCell)
+    return this.strict || (this.loose && this.account) || ((this.looseBare || this.labelLoose) && this.accountCell)
   }
 }
 
@@ -305,7 +311,9 @@ const AMOUNT = String.raw`[+-]?\d[\d.,]*(?:[ /-]\d[\d.,]*)?`
 const WRITTEN_QUANTITY = new RegExp(String.raw`^${AMOUNT}\s+(?:\p{L}+(?:[ -]\p{L}+)*|for\s+${AMOUNT})$`, 'iu')
 const PRICED_UNIT = new RegExp(String.raw`^${AMOUNT}\s*(?:[-/]\s*|per\s+)?(?:%|[x×]|st|nd|rd|th|p\.?p\.?|people|persons?|adults?|children|tickets?|pass(?:es)?|visits?|rides?|entries|uses?|units?|items?|pcs?|packs?|days?|nights?|weeks?|months?|years?|hours?|hrs?|minutes?|mins?|kg|g|km|m|ml|l)$`, 'i')
 const PRICE_OR_COUNT = new RegExp(String.raw`^(?:qty\.?|quantity|save|from|[x×])\s*[:=]?\s*${AMOUNT}%?$`, 'i')
-const MONEY = new RegExp(String.raw`^(?:([a-z]{3})\s*${AMOUNT}|${AMOUNT}\s*([a-z]{3}))(?:\s*/\s*[a-z]+)?$`, 'i')
+const TICKET_LOCATION_OR_COUNT = /^(?:gate\s+\d+|seats?:\s*\d+)$/i
+const SPELLED_COUNT = /^(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)-(?:one|two|three|four|five|six|seven|eight|nine)\s+(?:entries|visits|rides|seats|tickets|passes)$/i
+const MONEY = new RegExp(String.raw`^(?:([a-z]{3})\s*${AMOUNT}|${AMOUNT}\s*([a-z]{3}))(?:\s*/\s*[a-z]+|\s+per\s+(?:hour|day|week|month|year))?$`, 'i')
 const MONTH = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)`
 const MONTH_DAY = String.raw`\d{1,2}(?:st|nd|rd|th)?`
 const CALENDAR_DATE = new RegExp(String.raw`^(?:${MONTH_DAY}[ ./-]${MONTH}|${MONTH}[ ./-]${MONTH_DAY})(?:,?[ ./-]\d{2,4})?$`, 'i')
@@ -316,6 +324,7 @@ function mixedPassValue(cell: string): boolean {
   if (!HAS_LETTER.test(value) || !/[\p{N}\p{P}\p{S}]/u.test(value) || /\p{Sc}/u.test(value)) return false
   if (/^(?:free|included)[.!]+$/i.test(value) || CLOCK_TIME.test(value) || CALENDAR_DATE.test(value)) return false
   if (WRITTEN_QUANTITY.test(value) || PRICED_UNIT.test(value) || PRICE_OR_COUNT.test(value)) return false
+  if (TICKET_LOCATION_OR_COUNT.test(value) || SPELLED_COUNT.test(value)) return false
   const money = MONEY.exec(value)
   return money === null || !CURRENCY_CODES.has((money[1] ?? money[2]).toUpperCase())
 }
