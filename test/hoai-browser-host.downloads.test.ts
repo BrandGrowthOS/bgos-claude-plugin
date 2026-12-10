@@ -19,7 +19,7 @@ function test(name: string, body: (context: TestContext) => void | Promise<void>
 }
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 
 import { BrowserHostCore, BrowserPool, DOWNLOAD_SENTENCE, hostInstructions, loadPlaywright } from '../bin/hoai-browser-host.mjs'
@@ -52,9 +52,9 @@ function server() {
 
 const readyGuard = { ready: true, reason: null, prepare: async () => true, verify: () => true }
 
-function fakeDownload(held: string, name: string, body = 'PLUGDL-HOST-BYTES') {
+function fakeDownload(held: string, name: string, body = 'PLUGDL-HOST-BYTES', guid = randomUUID()) {
   mkdirSync(held, { recursive: true })
-  const final = join(held, randomUUID())
+  const final = join(held, guid)
   writeFileSync(`${final}.crdownload`, body)
   renameSync(`${final}.crdownload`, final)
   return {
@@ -850,19 +850,56 @@ for (const choice of ['allow_once', 'deny'] as const) {
   })
 }
 
-// The owner's word is Allow once. Allow for this session and Trust this site stay on the owner's card and still give
-// the file to the agent's folder, but they do not name it.
-for (const choice of ['allow_session', 'trust_site'] as const) {
-  test(`the owner's ${choice} on their own download's ask gives the file and names nothing`, async () => {
+const agentDownloadChoices = ['allow_once', 'allow_session', 'trust_site', 'deny']
+
+for (const ownerFile of [true, false]) {
+  test(`the ${ownerFile ? "owner's" : "agent's"} download card offers the choices for that file`, async () => {
     const s = setup()
     try {
       await s.call('browser_navigate', { url: 'https://files.example.com/' })
+      const row = ownerFile
+        ? (await ownerAskAfterHandBack(s)).row
+        : s.engines[0].onDownload(fakeDownload(s.engines[0].heldDir, 'sample-agent.csv'))
+      await until(() => s.srv.cards.some(c => c.gateId === row.askGateId), () => 'download card posted')
+      const card = s.srv.cards.find(c => c.gateId === row.askGateId)!
+      assert.deepEqual(card.choices, ownerFile ? ['allow_once', 'deny'] : agentDownloadChoices)
+      s.srv.answer(card.gateId, 'deny')
+      await until(() => row.state === 'deleted', () => 'file deleted')
+    } finally {
+      s.done()
+    }
+  })
+}
+
+for (const choice of ['allow_session', 'trust_site'] as const) {
+  test(`an old owner download card answered with ${choice} changes no trust and moves no file`, async (t) => {
+    const s = setup()
+    try {
+      await s.call('browser_navigate', { url: 'https://files.example.com/' })
+      const slot = s.pool.peek(s.ctx)
+      const grantsBefore = structuredClone(slot.grants)
+      const settings = join(slot.paths.profileDir, 'agent-browser.settings.json')
+      const readSettings = () => existsSync(settings) ? readFileSync(settings, 'utf8') : null
+      const settingsBefore = readSettings()
+      // Post the first card with the old menu. Its answer follows the normal gate polling path.
+      const raise = s.gates.raise.bind(s.gates)
+      t.mock.method(s.gates, 'raise', (args: Parameters<typeof raise>[0]) => raise({ ...args, choices: agentDownloadChoices }), { times: 1 })
       const { row, gate } = await ownerAskAfterHandBack(s)
-      s.srv.answer(String(gate.gateId), choice)
-      await until(() => row.state === 'saved', () => `saved: ${row.state}`)
-      const answers = await nextAnswers(s)
-      assert.deepEqual(linesNaming(answers), [], `${choice} names nothing`)
-      for (const a of answers) assertNamesNothing(a.text, row, `an answer after ${choice}`)
+      const oldCard = s.srv.cards.find(c => c.gateId === gate.gateId)!
+      assert.ok(oldCard.choices.includes(choice))
+      s.srv.answer(oldCard.gateId, choice)
+      await until(() => row.askGateId !== gate.gateId || row.state === 'saved' || row.state === 'deleted' || row.keptReady, () => 'old answer processed')
+      assert.deepEqual({
+        grants: slot.grants,
+        settings: readSettings(),
+        stillHeld: existsSync(row.heldPath) && readFileSync(row.heldPath, 'utf8') === OWNER_BODY,
+        delivered: existsSync(join(s.store.outputDir(row.key), OWNER_FILE)),
+      }, { grants: grantsBefore, settings: settingsBefore, stillHeld: true, delivered: false })
+      const card = s.srv.cards.find(c => c.gateId === row.askGateId)!
+      assert.notEqual(card.gateId, oldCard.gateId)
+      assert.deepEqual(card.choices, ['allow_once', 'deny'])
+      s.srv.answer(card.gateId, 'deny')
+      await until(() => row.state === 'deleted', () => 'file deleted by the new answer')
     } finally {
       s.done()
     }
@@ -1007,6 +1044,54 @@ for (const partial of [false, true]) {
       const status = await s.call('hoai_browser_status')
       assertNamesNothing(status.text, row, 'status')
       assert.doesNotMatch(next.text, /### Download/, 'the next reply')
+    } finally {
+      s.done()
+    }
+  })
+}
+
+for (const [timing, ownerFile, adopted] of [
+  ['during owner control stays private', true, false],
+  ['during owner control stays private after the watcher keeps it', true, true],
+  ['after two agent actions stays visible', false, false],
+] as const) {
+  test(`a late download report for a file first seen ${timing}`, async () => {
+    const s = setup()
+    try {
+      await s.call('browser_navigate', { url: 'https://files.example.com/' })
+      const held = s.engines[0].heldDir
+      const guid = randomUUID()
+      const fileName = ownerFile ? OWNER_FILE : 'sample-agent.csv'
+      const seePartial = () => {
+        mkdirSync(held, { recursive: true })
+        writeFileSync(join(held, `${guid}.crdownload`), OWNER_BODY)
+        s.pool.peek(s.ctx).downloads._tick()
+      }
+      const slot = await ownerClicksAndHandsBack(s, ownerFile ? seePartial : undefined)
+      for (const element of ['Next', 'Continue']) {
+        const action = await s.call('browser_click', { element })
+        assert.equal(action.isError, false, action.text)
+      }
+      if (!ownerFile) seePartial()
+      const download = fakeDownload(held, fileName, OWNER_BODY, guid)
+      if (adopted) {
+        slot.downloads.unclaimedAfterMs = 0
+        slot.downloads._tick()
+        await until(() => slot.downloads.records[0]?.notice?.told, () => 'the watcher kept the file for its owner')
+      }
+      const row = slot.downloads.onDownload(download)
+      const status = await s.call('hoai_browser_status')
+      const reply = await s.call('browser_snapshot')
+      if (ownerFile) {
+        assertNamesNothing(status.text, row, 'status after the late report')
+        assertNamesNothing(reply.text, row, 'reply after the late report')
+      } else {
+        assert.ok(status.text.includes(row.handle) && status.text.includes(fileName), status.text)
+      }
+      assert.equal(row.owner, ownerFile)
+      assert.equal(slot.downloads.records.length, 1, 'one decision per file')
+      s.srv.answer(row.askGateId ?? row.notice.gateId, 'deny')
+      await until(() => row.state === 'deleted', () => 'download denied')
     } finally {
       s.done()
     }
