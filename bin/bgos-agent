@@ -1104,6 +1104,23 @@ else
   how="hoai exit $rc"
 fi
 
+# Three launches in a row whose startup screen stayed unanswered (hoai's supervised
+# tail counts them in gate-unanswered, waits 60 s on each, ends that claude by its
+# pid and writes outcome=gate-held:<gate> on the third). Another launch would show
+# the same screen: STOP, say so once in plain words with the screen's own words,
+# and wait for a person. The count is cleared here, so a restart (which ends this
+# run.sh through the trap) starts three fresh tries. launch-status keeps the
+# reason for hoai-agent status and the watcher, which reports the agent failed.
+case "$(cat "$sd/launch-status" 2>/dev/null)" in
+  *" outcome=gate-held:"*)
+    rm -f "$sd/gate-unanswered"
+    echo 0 > "$sd/failcount"
+    held_screen="$(sed -n 's/.* screen="\([^"]*\)".*/\1/p' "$sd/launch-status" 2>/dev/null | head -n 1)"
+    echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code showed a start up screen HOAI could not read on 3 launches in a row, and nothing was pressed on it: \"${held_screen:-no words were read}\". To try again: hoai-agent restart --assistant $id"
+    while :; do sleep 3600 & wait $!; done
+    ;;
+esac
+
 dur=$(( $(date +%s) - start ))
 if [ "$dur" -lt 20 ]; then fails=$(( fails + 1 )); else fails=0; fi
 echo "$fails" > "$sd/failcount"

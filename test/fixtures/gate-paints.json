@@ -1,0 +1,44 @@
+{
+  "_source": "Recorded paints for test/gate-block.test.ts (gatefix1, 2026-12-10). channels-2.1.341 is verbatim what the real Claude Code 2.1.341 wrote to expect for its development channels warning, the first screen of a launch in a trusted folder, terminal queries included (expect log, macOS 27.2, tmux 3.8). The other paints are built from it: channels-clobbered puts the incident's echoed query replies (Kc's Mac mini, 10 Dec 19:08Z, tmux 3.6a) where option 1 was, as the screen showed them; channels-clobbered-flipped is the same with Exit numbered 1 and option 2 lost; transcript-quotes-gate is a resumed transcript that quotes the gate, footer and all, followed by the live footer. In each entry: digits = what the simulated CLI does on a digit key (measured on 2.1.341: 1 goes live at once, 2 exits at once), enter = what Enter does, liveAfterMs = when the live footer follows by itself.",
+  "paints": {
+    "channels-2.1.341": {
+      "screen": "\u001b[3G\u001b[38;5;211m\u001b[1mWARNING:\u001b[12GLoading\u001b[20Gdevelopment\u001b[32Gchannels\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3G--dangerously-load-development-channels\u001b[43Gis\u001b[46Gfor\u001b[50Glocal\u001b[56Gchannel\u001b[64Gdevelopment\u001b[76Gonly.\u001b[82GDo\u001b[85Gnot\u001b[89Guse\u001b[93Gthis\u001b[98Goption\u001b[105Gto\u001b[108Grun\u001b[112Gchannels\u001b[121Gyou\u001b[125Ghave\u001b[130Gdownloaded\u001b[141Goff\u001b[145Gthe\u001b[149Ginternet.\r\r\n\r\r\n\u001b[3GPlease\u001b[10Guse\u001b[14G--channels\u001b[25Gto\u001b[28Grun\u001b[32Ga\u001b[34Glist\u001b[39Gof\u001b[42Gapproved\u001b[51Gchannels.\r\r\n\r\r\n\u001b[3G\u001b[38;5;246mChannels:\u001b[13Gserver:bgos\u001b[39m\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m❯\u001b[5G\u001b[38;5;246m1.\u001b[8G\u001b[38;5;153mI\u001b[10Gam\u001b[13Gusing\u001b[19Gthis\u001b[24Gfor\u001b[28Glocal\u001b[34Gdevelopment\u001b[39m\r\r\n\u001b[5G\u001b[38;5;246m2.\u001b[8G\u001b[39mExit\r\r\n\r\r\n\u001b[3G\u001b[38;5;246menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G·\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n\u001b[2C\u001b[4A\u001b[>0q\u001b[?u\u001b]7501;?\u0007\u001b[c",
+      "digits": { "1": "live", "2": "exit" },
+      "enter": "live"
+    },
+    "channels-clobbered": {
+      "screen": "\u001b[3G\u001b[38;5;211m\u001b[1mWARNING:\u001b[12GLoading\u001b[20Gdevelopment\u001b[32Gchannels\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3G--dangerously-load-development-channels\u001b[43Gis\u001b[46Gfor\u001b[50Glocal\u001b[56Gchannel\u001b[64Gdevelopment\u001b[76Gonly.\u001b[82GDo\u001b[85Gnot\u001b[89Guse\u001b[93Gthis\u001b[98Goption\u001b[105Gto\u001b[108Grun\u001b[112Gchannels\u001b[121Gyou\u001b[125Ghave\u001b[130Gdownloaded\u001b[141Goff\u001b[145Gthe\u001b[149Ginternet.\r\r\n\r\r\n\u001b[3GPlease\u001b[10Guse\u001b[14G--channels\u001b[25Gto\u001b[28Grun\u001b[32Ga\u001b[34Glist\u001b[39Gof\u001b[42Gapproved\u001b[51Gchannels.\r\r\n\r\r\n\u001b[3G\u001b[38;5;246mChannels:\u001b[13Gserver:bgos\u001b[39m\r\r\n\r\r\n\u001b[3G^[P>|tmux 3.6a^[\\^[[?1;2;4c^[[I^[[?997;1n\r\r\n\u001b[5G\u001b[38;5;246m2.\u001b[8G\u001b[39mExit\r\r\n\r\r\n\u001b[3G\u001b[38;5;246menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G·\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n",
+      "digits": { "1": "live", "2": "exit" },
+      "enter": "live"
+    },
+    "channels-clobbered-flipped": {
+      "screen": "\u001b[3G\u001b[38;5;211m\u001b[1mWARNING:\u001b[12GLoading\u001b[20Gdevelopment\u001b[32Gchannels\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3G--dangerously-load-development-channels\u001b[43Gis\u001b[46Gfor\u001b[50Glocal\u001b[56Gchannel\u001b[64Gdevelopment\u001b[76Gonly.\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m❯\u001b[5G\u001b[38;5;246m1.\u001b[8G\u001b[38;5;153mExit\u001b[39m\r\r\n\u001b[3G^[P>|tmux 3.6a^[\\^[[?1;2;4c^[[I^[[?997;1n\r\r\n\r\r\n\u001b[3G\u001b[38;5;246menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G·\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n",
+      "digits": { "1": "exit", "2": "live" },
+      "enter": "exit"
+    },
+    "transcript-quotes-gate": {
+      "screen": "\u001b[2G> Data, after the reboot the screen read: WARNING: Loading development channels\r\r\n\u001b[4G1. I am using this for local development\r\r\n\u001b[4G2. Exit\r\r\n\u001b[4Genter to confirm · esc to cancel\r\r\n\u001b[2G● I typed 1 and it went through.\r\r\n",
+      "digits": { "1": "typed", "2": "typed" },
+      "enter": "typed",
+      "liveAfterMs": 400
+    },
+    "account-gate": {
+      "_note": "NOT recorded: built from the incident report's words (resumed sessions on Kc's Mac mini, 10 Dec 2026). No paint of this screen exists on this MacBook, which is part of why the block never answers it.",
+      "screen": "\u001b[3G\u001b[1mStarted\u001b[11Gas\u001b[14Ganother\u001b[22Gaccount\u001b[22m\r\r\n\r\r\n\u001b[3GLogged\u001b[10Gin\u001b[13Gas\u001b[16Gowner-b@example.com\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m❯\u001b[5G1.\u001b[8GExit\u001b[13GClaude\u001b[20GCode\u001b[39m\r\r\n\u001b[5G2.\u001b[8GChange\u001b[15Glogin\r\r\n\u001b[5G3.\u001b[8GCopy\u001b[13Gto\u001b[16Gowner-b@example.com\u001b[36Gand\u001b[40Gcontinue\r\r\n\r\r\n\u001b[3G\u001b[38;5;246menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G·\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n",
+      "digits": { "1": "exit", "2": "typed", "3": "typed" },
+      "enter": "exit"
+    },
+    "account-gate-no-footer": {
+      "_note": "As account-gate, with no footer at all: the block must still name it, not wait on it.",
+      "screen": "\u001b[3GStarted as another account\r\r\n\u001b[3GLogged in as owner-b@example.com\r\r\n\u001b[5G1. Exit Claude Code\r\r\n\u001b[5G2. Change login\r\r\n\u001b[5G3. Copy to owner-b@example.com and continue\r\r\n",
+      "digits": { "1": "exit", "2": "typed", "3": "typed" },
+      "enter": "exit"
+    },
+    "transcript-lowercase-footer": {
+      "screen": "\u001b[2G> can you check the booking? the form says enter to confirm · esc to cancel\r\r\n",
+      "digits": { "1": "typed", "2": "typed" },
+      "enter": "typed",
+      "liveAfterMs": 400
+    }
+  }
+}

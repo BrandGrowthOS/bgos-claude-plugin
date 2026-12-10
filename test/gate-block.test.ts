@@ -30,6 +30,7 @@ import { scratchDir } from './helpers/scratch-dirs'
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 const blockPath = join(repoRoot, 'lib', 'gate-block.tcl')
+const paintsPath = join(repoRoot, 'test', 'fixtures', 'gate-paints.json')
 const block = readFileSync(blockPath, 'utf8')
 const code = block
   .split('\n')
@@ -45,7 +46,7 @@ test('gate block: every send lives inside hoai_answer, so no key is sent to a sc
   const outside = code.slice(0, procStart) + code.slice(procEnd)
   assert.doesNotMatch(outside, /\bsend\b/, 'a send outside hoai_answer is a key pressed without reading the screen')
   const inside = code.slice(procStart, procEnd)
-  assert.equal((inside.match(/\bsend\b/g) ?? []).length, 2, 'exactly the Down and the Enter')
+  assert.equal((inside.match(/\bsend\b/g) ?? []).length, 3, 'exactly the Down, the Enter and the wanted option\'s number')
 })
 
 test('gate block: the timeout and the unrecognised-screen branches never send', () => {
@@ -68,7 +69,7 @@ test('gate block: a gate is its FOOTER phrase, not the bare word, and the match 
   // the supervisor called that an unanswerable gate and killed a healthy agent.
   assert.match(code, /set hoai_footer "\\\[Ee\\\]nter\$\{hoai_gap\}to\$\{hoai_gap\}confirm"/)
   assert.doesNotMatch(code, /\)confirm\}/, 'no rule may key on the bare word any more')
-  for (const gate of ['safety', 'Bypass', 'channels', 'Resuming']) {
+  for (const gate of ['safety', 'Bypass', 'development\\$\\{hoai_gap\\}channels', 'Resuming']) {
     assert.match(code, new RegExp(`-re "${gate}\\(\\.\\*\\?\\)\\$\\{hoai_footer\\}"`), gate)
   }
   // The default buffer is 2000 bytes; a long paint pushed the gate word out before its footer arrived.
@@ -86,7 +87,10 @@ test('gate block: the Down arrow is sent only while the selection marker is NOT 
   assert.match(code, /proc hoai_selected \{text want avoid\}/)
   assert.match(code, /foreach hit \[regexp -all -inline -indices -- \$hoai_mark \$text\] \{ set last/, 'the LAST marker wins: a repaint supersedes the first paint')
   // BOTH option words must be on the screen before any key goes out.
-  assert.match(code, /if \{\[string first \$want \$body\] < 0 \|\| \[string first \$avoid \$body\] < 0\} \{\s*\n\s*set hoai_outcome "gate-unreadable:\$gate"/)
+  // (gatefix1: or, with the selection unreadable, the wanted option's NUMBER must be readable.)
+  assert.match(code, /set readable \[expr \{\[string first \$want \$body\] >= 0 && \[string first \$avoid \$body\] >= 0\}\]/)
+  assert.match(code, /if \{!\$readable\} \{\s*\n(?:\s*#.*\n)*\s*set hoai_outcome "gate-unreadable:\$gate"/)
+  assert.match(code, /if \{\$state eq "unknown" && \$number ne ""\} \{/)
   // A selection that will not move is a named outcome, not an endless loop of Downs.
   assert.match(code, /if \{\$downs >= 4\} \{\s*\n\s*set hoai_outcome "gate-selection-stuck:\$gate"/)
 })
@@ -148,7 +152,10 @@ const SIMULATOR = `
 // the real TUI does, record the raw bytes received, and go "live" only if Enter lands on the
 // WANTED option (otherwise leave, as the real CLI does), so the block's decisions are visible.
 const fs = require('node:fs')
-const [mode, keyFile] = process.argv.slice(2)
+const [mode, keyFile, paintFile] = process.argv.slice(2)
+// A RECORDED paint (test/fixtures/gate-paints.json): written as it was, and each key acted on as
+// the fixture says the real CLI does (a digit picks and confirms its numbered option at once).
+const PAINT = String(mode).startsWith('paint:') ? JSON.parse(fs.readFileSync(paintFile, 'utf8')).paints[mode.slice(6)] : null
 const M = '\\u276f'
 const GATES = {
   'trust-no-first':   { head: 'Accessing workspace:\\r\\n Quick safety check: Is this a project you trust?', opts: ['No, exit', 'Yes, I trust this folder'], want: 1 },
@@ -182,6 +189,7 @@ let enters = 0
 process.stdin.on('data', (d) => {
   got = Buffer.concat([got, d])
   save()
+  if (PAINT) return paintKeys(d.toString('latin1'))
   const text = d.toString('latin1')
   if (gate && text.includes('\\x1b[B')) {
     sel = (sel + 1) % gate.opts.length
@@ -205,6 +213,20 @@ if (mode === 'resumed-transcript') { process.stdout.write('> Can you confirm the
 if (mode === 'login-tip') setTimeout(() => process.stdout.write(LIVE + ' Tip: run /login to switch accounts\\r\\n'), 200)
 if (mode === 'signed-out') setTimeout(() => process.stdout.write(LIVE + '\\x1b[53GNot\\x1b[57Glogged\\x1b[64Gin\\x1b[69GRun\\x1b[73G/login\\r\\n'), 200)
 // a screen the block will not answer: say what was SENT (nothing, if the rule holds) once it has had its chance
+let paintDone = false
+function paintKeys(text) {
+  for (const ch of text) {
+    const what = /[0-9]/.test(ch) ? PAINT.digits[ch] : ch === '\\r' ? PAINT.enter : null
+    if (!what || paintDone) continue
+    // 'typed' is a key that reached a live REPL as text: recorded, nothing happens on screen
+    if (what === 'live') { paintDone = true; setTimeout(() => process.stdout.write(LIVE), 200) }
+    if (what === 'exit') { paintDone = true; setTimeout(() => process.exit(0), 100) }
+  }
+}
+if (PAINT) {
+  process.stdout.write(PAINT.screen)
+  if (PAINT.liveAfterMs) setTimeout(() => process.stdout.write(LIVE), PAINT.liveAfterMs)
+}
 if (!gate || gate.want < 0) setTimeout(save, 2500)
 setTimeout(save, 1500)
 setTimeout(() => process.exit(0), 20000)
@@ -224,7 +246,7 @@ function runBlock(
     harness,
     [
       'log_user 0',
-      `spawn {${process.execPath}} {${sim}} {${mode}} {${keyFile}}`,
+      `spawn {${process.execPath}} {${sim}} {${mode}} {${keyFile}} {${paintsPath}}`,
       `source {${blockPath}}`,
       `set f [open {${statusFile}} w]`,
       'puts $f "$hoai_outcome|$hoai_answered|$hoai_screen"',
@@ -369,4 +391,84 @@ test('behaviour: a claude that rejects the launch flag leaves its own words in t
   const rejected = await runBlock('rejects-flag', { recordsKeys: false })
   assert.equal(rejected.outcome, 'exited-during-startup')
   assert.match(rejected.screen, /unknown option '--dangerously-load-development-channels'/)
+})
+
+// -- gatefix1: recorded paints (test/fixtures/gate-paints.json) ---------------------------------
+//
+// Kc's Mac mini, 10 Dec 2026 19:08Z, after a reboot: the dev channels warning sat unanswered
+// because tmux's replies to Claude Code's terminal queries were echoed as text over option 1
+// (`^[P>|tmux 3.6a^[\^[[?1;2;4c^[[I^[[?997;1n`). The screen read only "2. Exit" and the footer;
+// the block keyed on "using" and, by its rule, sent nothing. Measured on 2.1.341 here: a digit
+// picks AND confirms its numbered option at once (1 goes live, 2 exits), so the block answers
+// such a screen by the wanted option's NUMBER, which it can still read off the numbered "2. Exit".
+
+const DIGIT_1 = '31'
+
+test('recorded: the real 2.1.341 dev channels paint, terminal queries and all, is still answered as before', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  const real = await runBlock('paint:channels-2.1.341')
+  assert.deepEqual([real.outcome, real.answered, real.keys], ['live', 'channels', ENTER])
+})
+
+test('recorded: the dev channels gate with option 1 overwritten by echoed query replies is answered with the digit 1', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  const clobbered = await runBlock('paint:channels-clobbered')
+  assert.deepEqual([clobbered.outcome, clobbered.answered, clobbered.keys], ['live', 'channels', DIGIT_1])
+})
+
+test('recorded: with Exit numbered 1 and the other option lost, the wanted number cannot be read, so nothing is sent', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  // "1. Exit" is readable and option 2 is junk. Nothing on the screen says how many options
+  // there are, so "it must be 2" would be a guess, and a wrong digit is an Exit at once.
+  const flipped = await runBlock('paint:channels-clobbered-flipped')
+  assert.equal(flipped.outcome, 'gate-unreadable:channels')
+  assert.equal(flipped.keys, NOTHING)
+  assert.match(flipped.screen, /1\. Exit/)
+})
+
+test('recorded: a resumed transcript that QUOTES the gate, "enter to confirm" and all, is not a gate: no key, and the session is live', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  const [quoted, plain] = await Promise.all([runBlock('paint:transcript-quotes-gate'), runBlock('paint:transcript-lowercase-footer')])
+  assert.deepEqual([quoted.outcome, quoted.keys], ['live', NOTHING])
+  assert.equal(quoted.answered, '', 'a transcript is never recorded as an answered gate')
+  assert.deepEqual([plain.outcome, plain.answered, plain.keys], ['live', '', NOTHING])
+})
+
+test('recorded words: the "Started as another account" screen is NEVER answered, with or without a footer, and is named with its words', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  // Choosing "Copy to <email> and continue" shares this session's history with another login,
+  // and no paint of this screen was ever recorded, so no key can be derived from a read screen.
+  // The rule (gatefix1): never answered by the block, not even for the same owner; it is named.
+  const [withFooter, noFooter] = await Promise.all([runBlock('paint:account-gate'), runBlock('paint:account-gate-no-footer')])
+  for (const run of [withFooter, noFooter]) {
+    assert.equal(run.outcome, 'gate-refused:account')
+    assert.equal(run.answered, '')
+    assert.equal(run.keys, NOTHING)
+    assert.match(run.screen, /Started as another account Logged in as owner-b@example\.com .*Copy to owner-b@example\.com and continue/)
+  }
+})
+
+test('gate block: the dev channels gate is "development channels" + the footer + a numbered Exit, and a digit goes out only by number', () => {
+  assert.match(code, /-re "development\$\{hoai_gap\}channels\(\.\*\?\)\$\{hoai_footer\}"/)
+  assert.doesNotMatch(code, /-re "channels\(\.\*\?\)/, 'the bare word "channels" is in the live banner and in transcripts')
+  assert.match(code, /proc hoai_option_number \{text want avoid\}/)
+  // The digit is the one hoai_option_number read; never a literal.
+  assert.match(code, /send -- \$number/)
+  assert.doesNotMatch(code, /send -- "?[0-9]"?\s*$/m)
+})
+
+test('gate block: tmux\'s replies to claude\'s terminal queries are neither echoed onto the screen nor typed into the session', () => {
+  // MEASURED here (tmux 3.8 and 3.6a, expect 5.45): claude asks its terminal for XTVERSION, DA1
+  // and more; under expect the questions reach tmux through log_user, tmux answers into EXPECT's
+  // own terminal, which is still cooked with echo on, so the tty echoes the answer in caret
+  // notation over the gate and keeps it queued, and interact later types it into the session.
+  // The block turns echo off on its own terminal (when it has one), and drops what is queued
+  // there before it hands over.
+  assert.match(code, /proc hoai_quiet_tty \{\}[\s\S]*?catch \{stty raw -echo\}/)
+  assert.match(code, /proc hoai_drop_replies \{\}[\s\S]*?expect_user \{/)
+  const loopAt = code.indexOf('while {$hoai_outcome eq ""}')
+  assert.ok(code.indexOf('hoai_quiet_tty\n') < loopAt, 'echo goes off before the first gate is read')
+  assert.ok(code.lastIndexOf('hoai_drop_replies\n') > loopAt, 'and the queue is dropped after the gates')
+  const drop = code.slice(code.indexOf('proc hoai_drop_replies'), code.indexOf('\n}\n', code.indexOf('proc hoai_drop_replies')))
+  assert.doesNotMatch(drop, /\bsend\b/, 'a dropped reply is never forwarded to claude')
 })

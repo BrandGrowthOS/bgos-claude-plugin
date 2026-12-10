@@ -7,10 +7,14 @@
 #
 #   hoai_outcome   live | live-but-not-signed-in | no-live-marker |
 #                  gate-unrecognised | gate-unreadable:<gate> | gate-repeated:<gate> |
-#                  gate-selection-stuck:<gate> |
+#                  gate-selection-stuck:<gate> | gate-refused:account |
 #                  exited-during-startup
+#                  (the supervised tail in bin/hoai-core.mjs turns an unanswered one
+#                  into gate-unreadable:<gate> after its wait, and gate-held:<gate>
+#                  on the third launch in a row: hoai_wait_unanswered below)
 #   hoai_answered  the gates it answered, in order (trust bypass channels resume)
 #   hoai_screen    the words of the screen it could not answer, else ""
+#   hoai_dropped   bytes of terminal replies dropped from expect's own terminal
 #
 # THE RULE: a key is only ever sent to a screen that was READ, and the key is
 # derived from what that screen says. Every line below was run against the real
@@ -60,6 +64,31 @@
 #      for a quiet second.
 # If claude exits anyway, that is outcome exited-during-startup with the gates
 # answered first, never silence.
+#
+# BY NUMBER, AND NO ECHO (gatefix1, 2026-12-10, measured on Claude Code 2.1.341
+# inside tmux 3.6a and 3.8 on macOS). After a reboot Kc's Mac mini showed the
+# dev-channels warning with option 1 overwritten by
+# `^[P>|tmux 3.6a^[\^[[?1;2;4c^[[I^[[?997;1n` and nothing was answered. Why:
+#   * claude asks its terminal who it is (XTVERSION, DA1, a colour report).
+#     log_user copies the questions to the pane, tmux answers them into THIS
+#     expect's own terminal, which is still cooked with echo on, so the tty
+#     echoes the answers in caret notation wherever the cursor is (on option 1)
+#     and keeps them queued; interact later types them into the session (the
+#     junk seen in the input box after earlier relaunches).
+#   * Under expect the stream claude writes is intact. The screen a person or
+#     another reader sees is not, and a gate whose wanted option cannot be read
+#     was, by the rule, not answered.
+# So the block turns echo off on its own terminal before the first gate
+# (hoai_quiet_tty) and drops what tmux queued there before it hands over
+# (hoai_drop_replies). And the dev-channels gate is recognised by "development
+# channels" plus the footer plus a NUMBERED Exit option. Its menu takes digits:
+# measured, a single 1 goes live at once and a single 2 exits at once, no Enter.
+# When the selection cannot be read but the numbered options can, the key is
+# the wanted option's number (hoai_option_number), never a guess: when the
+# wanted line itself is lost its number is taken only from a list closed by Exit
+# with exactly one number missing. Every key now also waits for a screen that
+# stays a gate: a live footer painted during the settle means the "gate" was a
+# resumed transcript quoting one, and nothing is sent.
 
 # The default match buffer is 2000 bytes. A gate paint is 1 to 1.5 KB of escapes today, so the word
 # that identifies the gate could be pushed out before its footer arrives. Measured by review.
@@ -68,6 +97,13 @@ set timeout 12
 set hoai_outcome ""
 set hoai_answered {}
 set hoai_screen ""
+# What the settle before a key read (for the signed-out check), what was still
+# unread when the block gave up (the screen words), and the bytes of terminal
+# replies dropped from this expect's own terminal.
+set hoai_seen ""
+set hoai_pending ""
+set hoai_dropped 0
+set hoai_tty_raw 0
 # Extra seconds to wait before the first key of each gate. The supervisor sets it
 # from its fail count before this block runs; everything else leaves it at 0.
 if {![info exists hoai_extra_settle]} { set hoai_extra_settle 0 }
@@ -90,23 +126,124 @@ proc hoai_plain {raw} {
   return [string range [string trim $s] end-400 end]
 }
 
+# Does `text` carry a live session's footer? The same three markers the main loop
+# goes live on.
+proc hoai_is_live {text} {
+  global hoai_gap
+  if {[regexp -nocase {experimental} $text] || [regexp -nocase {connecting} $text]} { return 1 }
+  return [regexp "bypass${hoai_gap}permissions${hoai_gap}on" $text]
+}
+
 # Wait until claude has written nothing for a full second (8 s at most), then any
 # extra settle the supervisor asked for. The gate is a static screen, so silence
-# means claude has finished setting itself up behind it.
+# means claude has finished setting itself up behind it. Returns 1 when what was
+# painted meanwhile carries a live footer: then the screen was never a gate (a
+# resumed transcript that quotes one, footer and all), and no key may follow.
 proc hoai_wait_quiet {} {
-  global hoai_extra_settle
+  global hoai_extra_settle hoai_seen
+  set seen ""
   set until [expr {[clock seconds] + 8}]
   while {[clock seconds] < $until} {
     set quiet 1
     expect {
       -timeout 1
-      -re {.+} { set quiet 0 }
+      -re {.+} { set quiet 0; append seen $expect_out(0,string) }
       timeout {}
       eof {}
     }
     if {$quiet} { break }
   }
   if {$hoai_extra_settle > 0} { sleep $hoai_extra_settle }
+  # What arrived during the sleep is still queued: read it now, without waiting.
+  expect {
+    -timeout 0
+    -re {.+} { append seen $expect_out(0,string) }
+    timeout {}
+    eof {}
+  }
+  append hoai_seen $seen
+  return [hoai_is_live $seen]
+}
+
+# Echo off on THIS expect's own terminal, so tmux's answers to claude's terminal
+# queries are not painted over the gate. Only where there is a terminal: under
+# launchd with no tmux there is none, and stty fails harmlessly.
+proc hoai_quiet_tty {} {
+  global hoai_tty_raw
+  if {![catch {stty raw -echo}]} { set hoai_tty_raw 1 }
+}
+
+# Drop what tmux queued on this expect's own terminal while the gates were up:
+# answers to questions claude asked at its first paint, which interact would
+# otherwise type into the session as text. Read and discarded, never forwarded.
+# A person at a terminal loses nothing they meant for the session: it was not
+# up yet. The terminal goes back to cooked mode unless a live session is about
+# to be handed over (interact sets its own mode).
+proc hoai_drop_replies {} {
+  global hoai_tty_raw hoai_dropped hoai_outcome
+  if {!$hoai_tty_raw} { return }
+  expect_user {
+    -timeout 1
+    -re {.+} { incr hoai_dropped [string length $expect_out(0,string)]; exp_continue -continue_timer }
+    timeout {}
+    eof {}
+  }
+  if {$hoai_outcome ne "live"} { catch {stty -raw echo} }
+}
+
+# The numbered options in `text`, as a dict number -> the words after "N.". A
+# line is an option only when "N." starts it, after spaces and at most the
+# selection marker, and a space follows the dot: "tmux 3.6a" in echoed junk is not
+# one. A repaint replaces an earlier paint of the same number.
+proc hoai_options {text} {
+  global hoai_mark
+  regsub -all {\x1b\[[0-9;?<>=]*[A-Za-z]} $text " " s
+  regsub -all {\x1b\][^\a]*\a} $s "" s
+  regsub -all {\x1b} $s " " s
+  set re [string map [list MARK $hoai_mark] {^[ \t]*(?:MARK[ \t]*)?([1-9])\.[ \t]+([^ \t].*)$}]
+  set opts [dict create]
+  foreach line [split [string map [list "\r" ""] $s] "\n"] {
+    if {[regexp -- $re $line -> n rest]} { dict set opts $n $rest }
+  }
+  return $opts
+}
+
+# The digit to press for the wanted option, or "" when it cannot be READ off the
+# numbered options. The wanted option's own number when its line is there. When
+# that line was lost (echoed junk over it), its number is still known in one case
+# only: the avoid option is numbered last, so the list is closed, and exactly one
+# number below it is missing. Anything else is a guess, and a wrong digit is
+# confirmed at once (measured: 2 exits claude on the dev-channels gate).
+proc hoai_option_number {text want avoid} {
+  set opts [hoai_options $text]
+  set wantN ""
+  set avoidN ""
+  dict for {n words} $opts {
+    if {[string first $want $words] >= 0} { set wantN $n }
+    if {[string first $avoid $words] >= 0} { set avoidN $n }
+  }
+  if {$wantN ne "" && $wantN ne $avoidN} { return $wantN }
+  if {$wantN ne "" || $avoidN eq ""} { return "" }
+  set max [tcl::mathfunc::max {*}[dict keys $opts]]
+  if {$avoidN != $max} { return "" }
+  set missing {}
+  for {set i 1} {$i < $max} {incr i} {
+    if {![dict exists $opts $i]} { lappend missing $i }
+  }
+  if {[llength $missing] == 1} { return [lindex $missing 0] }
+  return ""
+}
+
+# What claude painted that no pattern took, kept for the screen words when the
+# block gives up without a match.
+proc hoai_keep_pending {} {
+  global hoai_pending
+  expect {
+    -timeout 0
+    -re {.+} { append hoai_pending $expect_out(0,string) }
+    timeout {}
+    eof {}
+  }
 }
 
 # Which option is highlighted in `text`: the first of `want` / `avoid` to occur
@@ -137,22 +274,42 @@ proc hoai_answer {gate body want avoid} {
     set hoai_screen [hoai_plain $body]
     return
   }
-  if {[string first $want $body] < 0 || [string first $avoid $body] < 0} {
+  set options [hoai_options $body]
+  if {$gate eq "channels"} {
+    # The dev-channels gate is "development channels" + the footer + a NUMBERED
+    # Exit option. Without the numbered Exit it is not the screen measured here.
+    set numberedExit 0
+    dict for {n words} $options { if {[string first $avoid $words] >= 0} { set numberedExit 1 } }
+    if {!$numberedExit} { hoai_unrecognised $body; return }
+  }
+  set number [hoai_option_number $body $want $avoid]
+  set readable [expr {[string first $want $body] >= 0 && [string first $avoid $body] >= 0}]
+  set state unknown
+  if {$readable} { set state [hoai_selected $body $want $avoid] }
+  if {$state eq "unknown" && $number ne ""} {
+    # The selection cannot be read, the numbered options can: press the wanted
+    # option's NUMBER, which picks and confirms it at once (measured on 2.1.341).
+    # Only on a screen that stays a gate through the settle.
+    if {[hoai_wait_quiet]} { set hoai_outcome live; return }
+    lappend hoai_answered $gate
+    send -- $number
+    return
+  }
+  if {!$readable} {
     # BOTH options must be readable. With only the wanted word found, "it is
     # painted first" would be a guess, and the guess is an Enter on "No, exit".
     set hoai_outcome "gate-unreadable:$gate"
     set hoai_screen [hoai_plain $body]
     return
   }
-  set state [hoai_selected $body $want $avoid]
   if {$state eq "unknown"} {
-    # No marker to read (a glyph this build does not know). Fall back to paint
-    # order: the option painted first is the highlighted default.
+    # No marker to read (a glyph this build does not know) and no numbers. Fall
+    # back to paint order: the option painted first is the highlighted default.
     set a [string first $avoid $body]
     set state [expr {($a >= 0 && $a < [string first $want $body]) ? "avoid" : "want"}]
   }
+  if {[hoai_wait_quiet]} { set hoai_outcome live; return }
   lappend hoai_answered $gate
-  hoai_wait_quiet
   set downs 0
   while {1} {
     set sent 0
@@ -210,14 +367,77 @@ proc hoai_unrecognised {body} {
   set hoai_screen $screen
 }
 
+# A screen the block recognises and REFUSES to answer, whatever it shows. Today one:
+# "Started as another account / Logged in as <email>" on a resumed session, with
+# "Exit Claude Code", "Change login" and "Copy to <email> and continue", then a
+# "Continue / Go Back" confirm. Copy shares this session's history with the other
+# login. THE ACCOUNT RULE (gatefix1, 2026-12-10): never answered by the block, not
+# even when both logins are the same owner's, because (1) no paint of the screen
+# has been recorded, so no key could come from a read screen, and (2) the screen
+# names logins, not owners: one person's work and personal accounts differ in
+# exactly what Copy moves, and only the owner can say it may move. It is named
+# with its words (outcome gate-refused:account); the supervisor stops on it at
+# once, since a relaunch on the same session shows it again. Recognised by its
+# own words with or without the footer, after the same five seconds a live
+# marker gets to show it was a quoted transcript instead.
+proc hoai_refuse {gate body} {
+  global hoai_outcome hoai_screen hoai_gap
+  expect {
+    -timeout 5
+    -nocase -re {experimental}                       { set hoai_outcome live; return }
+    -nocase -re {connecting}                         { set hoai_outcome live; return }
+    -re "bypass${hoai_gap}permissions${hoai_gap}on"  { set hoai_outcome live; return }
+    -re {.+}                                         { append body $expect_out(0,string); exp_continue -continue_timer }
+    timeout {}
+    eof { set hoai_outcome "exited-during-startup"; return }
+  }
+  set hoai_outcome "gate-refused:$gate"
+  set hoai_screen [hoai_plain $body]
+}
+
+# SUPERVISED ONLY (bin/hoai-core.mjs's unattended tail calls it; a person at a
+# terminal answers for themselves). A gate the block did not answer, or a launch
+# that never showed a live footer, is given `seconds` more to go live by itself.
+# If it does not, a screen with the gate footer on it is outcome
+# gate-unreadable:<gate> (unknown when no rule named it) with its words, and the
+# block's own verdict stays in hoai_why. A launch with no footer on screen keeps
+# no-live-marker: nothing says it is a gate, and killing a healthy session is the
+# worse mistake.
+proc hoai_wait_unanswered {seconds} {
+  global hoai_outcome hoai_screen hoai_footer hoai_pending hoai_why
+  set hoai_why $hoai_outcome
+  # No live footer AND no start up footer on screen: nothing says a gate is there.
+  # Go on at once, as before (a lane in dontAsk mode never paints the bypass footer).
+  if {$hoai_outcome eq "no-live-marker" && ![regexp -- $hoai_footer $hoai_pending]} { return }
+  set seen ""
+  set until [expr {[clock seconds] + $seconds}]
+  while {[clock seconds] < $until} {
+    expect {
+      -timeout 1
+      -re {.+} { append seen $expect_out(0,string) }
+      timeout {}
+      eof { set hoai_outcome "exited-during-startup"; return }
+    }
+    if {[hoai_is_live $seen]} { set hoai_outcome live; return }
+  }
+  set all "$hoai_pending$seen"
+  if {$hoai_why eq "no-live-marker" && ![regexp -- $hoai_footer $all]} { return }
+  set gate unknown
+  regexp {^gate-[a-z-]+:(.+)$} $hoai_why -> gate
+  set hoai_outcome "gate-unreadable:$gate"
+  if {$hoai_screen eq ""} { set hoai_screen [hoai_plain $all] }
+}
+
+hoai_quiet_tty
 while {$hoai_outcome eq ""} {
   expect {
     -nocase -re {experimental}                        { set hoai_outcome live }
     -nocase -re {connecting}                          { set hoai_outcome live }
     -re "bypass${hoai_gap}permissions${hoai_gap}on"   { set hoai_outcome live }
-    -re "safety(.*?)${hoai_footer}"                   { hoai_answer trust    $expect_out(1,string) "Yes"         "exit" }
+    -re "Started${hoai_gap}as${hoai_gap}another${hoai_gap}account.*?Logged${hoai_gap}in${hoai_gap}as.*" { hoai_refuse account $expect_out(0,string) }
+    -re "safety(.*?)${hoai_footer}"                  { hoai_answer trust    $expect_out(1,string) "Yes"         "exit" }
     -re "Bypass(.*?)${hoai_footer}"                   { hoai_answer bypass   $expect_out(1,string) "Yes"         "exit" }
-    -re "channels(.*?)${hoai_footer}"                 { hoai_answer channels $expect_out(1,string) "using"       "Exit" }
+    -re "development${hoai_gap}channels(.*?)${hoai_footer}" { hoai_answer channels $expect_out(1,string) "using" "Exit" }
     -re "Resuming(.*?)${hoai_footer}"                 { hoai_answer resume   $expect_out(1,string) "recommended" "as-is" }
     -re "(.*)${hoai_footer}"                          { hoai_unrecognised $expect_out(1,string) }
     eof {
@@ -227,7 +447,7 @@ while {$hoai_outcome eq ""} {
       # words of its output, in the status line and in hoai.err.
       catch { set hoai_screen [hoai_plain $expect_out(buffer)] }
     }
-    timeout                                           { set hoai_outcome "no-live-marker" }
+    timeout                                           { set hoai_outcome "no-live-marker"; hoai_keep_pending }
   }
 }
 
@@ -237,9 +457,15 @@ while {$hoai_outcome eq ""} {
 # tip line may mention /login in a session that is signed in perfectly well.
 if {$hoai_outcome eq "live"} {
   set timeout 3
-  expect {
-    -re "Not${hoai_gap}logged${hoai_gap}in" { set hoai_outcome "live-but-not-signed-in" }
-    timeout                                 {}
-    eof                                     { set hoai_outcome "exited-during-startup" }
+  if {[regexp "Not${hoai_gap}logged${hoai_gap}in" $hoai_seen]} {
+    # Already painted during a settle that found the session live.
+    set hoai_outcome "live-but-not-signed-in"
+  } else {
+    expect {
+      -re "Not${hoai_gap}logged${hoai_gap}in" { set hoai_outcome "live-but-not-signed-in" }
+      timeout                                 {}
+      eof                                     { set hoai_outcome "exited-during-startup" }
+    }
   }
 }
+hoai_drop_replies

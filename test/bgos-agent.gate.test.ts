@@ -24,7 +24,7 @@
  * Run: npm test, or npx tsx --test test/bgos-agent.gate.test.ts
  */
 import { spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test, type TestContext } from 'node:test'
@@ -62,12 +62,15 @@ const SIMULATOR = `
 const M = '\\u276f'
 const mode = process.env.HOAI_SIM_MODE
 const born = Date.now()
+// Its own pid, so a test can tell that THIS claude was ended (gatefix1: by its recorded pid).
+if (process.env.HOAI_SIM_PIDFILE) require('node:fs').writeFileSync(process.env.HOAI_SIM_PIDFILE, String(process.pid))
 const GATES = {
   trust: { head: 'Quick safety check: Is this a project you trust?', opts: ['No, exit', 'Yes, I trust this folder'], want: 1 },
   // MEASURED on the real CLI: a key that arrives before claude has finished initialising is
   // PAINTED and not honoured. Here "finished" is 2.5 s after the paint, to stand in for a loaded Mac.
   'slow-init': { head: 'Quick safety check: Is this a project you trust?', opts: ['No, exit', 'Yes, I trust this folder'], want: 1, deafMs: 2500 },
   unknown: { head: 'Claude Code would like to enable shiny new telemetry.', opts: ['Decline', 'Allow'], want: -1 },
+  account: { head: 'Started as another account\\r\\n Logged in as owner-b@example.com', opts: ['1. Exit Claude Code', '2. Change login', '3. Copy to owner-b@example.com and continue'], want: -1 },
 }
 if (mode === 'dies') process.exit(0)
 const LIVE = '\\r\\n\\x1b[6Gbypass\\x1b[13Gpermissions\\x1b[25Gon\\r\\n'
@@ -88,17 +91,23 @@ process.stdin.on('data', (d) => {
   }
 })
 if (gate) process.stdout.write(gate.head + '\\r\\n' + lines() + '\\r\\n Enter to confirm\\r\\n')
+// a session that never paints a live footer NOR any startup footer (a lane in dontAsk mode has no bypass footer)
+if (mode === 'silent') process.stdout.write('Welcome back\\r\\n')
 if (mode === 'signed-out') setTimeout(() => process.stdout.write(LIVE + '\\x1b[53GNot\\x1b[57Glogged\\x1b[64Gin\\x1b[69GRun\\x1b[73G/login\\r\\n'), 200)
 // a live session ends when the test is done with it, well past the block's 3 s sign-in check
 setTimeout(() => process.exit(0), 14000)
 `
 
 /** The supervised script hoai would spawn, with the simulator standing in for claude. */
-function generate(failcount?: number): { dir: string; script: string } {
+function generate(
+  failcount?: number,
+  { gateTries, gateWaitSeconds = 2 }: { gateTries?: number; gateWaitSeconds?: number } = {},
+): { dir: string; script: string } {
   const root = scratchDir('hoai-agent-gate-')
   const dir = join(root, 'state')
   mkdirSync(dir)
   if (failcount !== undefined) writeFileSync(join(dir, 'failcount'), `${failcount}\n`)
+  if (gateTries !== undefined) writeFileSync(join(dir, 'gate-unanswered'), `${gateTries}\n`)
   const simJs = join(root, 'sim.cjs')
   writeFileSync(simJs, SIMULATOR)
   // A two line sh wrapper, not a shebang: a shebang cannot carry a runtime path with a space in it.
@@ -109,7 +118,8 @@ function generate(failcount?: number): { dir: string; script: string } {
     claudePath: sim,
     args: ['--dangerously-skip-permissions', '--dangerously-load-development-channels', 'plugin:hoai@hoai'],
     // A launchd job with no tmux: no terminal, so the live session is held with expect eof.
-    supervised: { stateDir: dir, interactive: false, compact: 'compact=off reason=no-tmux' },
+    // The 60 s an unanswered gate is given (gatefix1), shortened so a test does not wait a minute.
+    supervised: { stateDir: dir, interactive: false, compact: 'compact=off reason=no-tmux', gateWaitSeconds },
   })
   writeFileSync(join(dir, 'supervised.exp'), script)
   return { dir, script }
@@ -119,7 +129,7 @@ function runExpect(state: string, mode: string): Promise<{ status: number | null
   return new Promise((resolve, reject) => {
     const child = spawn(expectBin!, ['-f', join(state, 'supervised.exp')], {
       stdio: 'ignore',
-      env: { ...process.env, HOAI_SIM_MODE: mode },
+      env: { ...process.env, HOAI_SIM_MODE: mode, HOAI_SIM_PIDFILE: join(state, 'sim.pid') },
     })
     child.on('error', reject)
     child.on('exit', (status) => {
@@ -185,7 +195,109 @@ test('behaviour: a screen nobody can answer is a failed launch with a reason, ne
   const { dir } = generate()
   const run = await runExpect(dir, 'unknown')
   assert.equal(run.status, EXIT_SUPERVISED_GATE)
+  assert.match(run.launchStatus, /outcome=gate-unreadable:unknown why=gate-unrecognised answered=\[\] screen=".*shiny new telemetry.*" .*compact=off reason=no-tmux/)
+})
+
+// -- gatefix1: never hang silently on a startup screen ------------------------------------------
+//
+// Kc's Mac mini, 10 Dec 2026: Data sat on the dev channels warning after a reboot until another
+// agent typed 1 by hand. A gate that stays unanswered is now bounded: after the wait (60 s in
+// production, 2 s here) the launch is gate-unreadable with the screen's words, THAT claude is
+// ended by the pid recorded at spawn, and the next launch settles longer. The third such launch
+// in a row is gate-held: run.sh stops relaunching and says why in one plain line.
+
+const pidAlive = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+test('behaviour: a gate left unanswered for the wait is gate-unreadable with its words, and only ITS claude (the recorded pid) is ended', SLOW, async (t) => {
+  if (!expectOrSkip(t)) return
+  const { dir } = generate()
+  const started = Date.now()
+  const run = await runExpect(dir, 'unknown')
+  assert.equal(run.status, EXIT_SUPERVISED_GATE)
+  const pid = Number(readFileSync(join(dir, 'sim.pid'), 'utf8'))
+  const killed = /killed=(\d+)/.exec(run.launchStatus)
+  assert.ok(killed, run.launchStatus)
+  assert.equal(Number(killed[1]), pid, 'the pid ended is the one spawned for this launch')
+  assert.equal(pidAlive(pid), false, 'that claude is gone')
+  // The simulator would live 14 s on its own: the supervisor ended it, it did not just wait.
+  assert.ok(Date.now() - started < 12_000, `ended by the supervisor (${Date.now() - started} ms)`)
+  assert.equal(readFileSync(join(dir, 'gate-unanswered'), 'utf8').trim(), '1', 'the unanswered launch is counted')
+})
+
+test('behaviour: after an unanswered gate the next launch settles longer and gets through, and a live launch clears the count', SLOW, async (t) => {
+  if (!expectOrSkip(t)) return
+  // The slow-init simulator ignores keys for 2.5 s after its paint (the measured startup race).
+  // No counted failure: the quiet second is not enough. One unanswered gate counted: it waits
+  // 5 s more before its first key and wins.
+  const { dir } = generate(0, { gateTries: 1 })
+  const run = await runExpect(dir, 'slow-init')
+  assert.equal(run.status, 0)
+  assert.match(run.launchStatus, /outcome=live answered=\[trust\]/)
+  assert.equal(readFileSync(join(dir, 'gate-unanswered'), 'utf8').trim(), '0')
+})
+
+test('behaviour: the THIRD unanswered launch in a row is gate-held, so run.sh stops relaunching', SLOW, async (t) => {
+  if (!expectOrSkip(t)) return
+  const { dir } = generate(undefined, { gateTries: 2 })
+  const run = await runExpect(dir, 'unknown')
+  assert.equal(run.status, EXIT_SUPERVISED_GATE)
+  assert.match(run.launchStatus, /outcome=gate-held:unknown why=gate-unrecognised answered=\[\] screen=".*shiny new telemetry.*" tries=3 killed=\d+/)
+  assert.equal(readFileSync(join(dir, 'gate-unanswered'), 'utf8').trim(), '3')
+})
+
+test('behaviour: the "Started as another account" screen stops the agent on the FIRST launch and names the screen: a relaunch would show it again, and only the owner may choose', SLOW, async (t) => {
+  if (!expectOrSkip(t)) return
+  const { dir } = generate()
+  const run = await runExpect(dir, 'account')
+  assert.equal(run.status, EXIT_SUPERVISED_GATE)
+  assert.match(run.launchStatus, /outcome=gate-held:account why=gate-refused:account answered=\[\] screen="Started as another account Logged in as owner-b@example\.com .*Copy to owner-b@example\.com and continue.*" tries=3 killed=\d+/)
+})
+
+test('behaviour: no live footer and NO startup footer on screen is not a gate: the launch goes on at once, never waits or kills', SLOW, async (t) => {
+  if (!expectOrSkip(t)) return
+  // Found by the real-CLI lane test (test/lane-subprocess-env.test.ts): a lane in dontAsk mode
+  // never paints "bypass permissions on", so its block ends no-live-marker, and a wait in front
+  // of its permission watcher held a dialog it must end at once.
+  const { dir } = generate(undefined, { gateWaitSeconds: 30 })
+  const started = Date.now()
+  const run = await runExpect(dir, 'silent')
+  const statusAt = statSync(join(dir, 'launch-status')).mtimeMs
+  assert.equal(run.status, 0, 'held until claude ends by itself, as before')
+  assert.match(run.launchStatus, /outcome=no-live-marker answered=\[\]/)
+  assert.doesNotMatch(run.launchStatus, /killed=/)
+  assert.ok(statusAt - started < 16_000, `the status was written after the block's own 12 s, not after the 30 s wait (${statusAt - started} ms)`)
+})
+
+test('behaviour: with the wait off (gateWaitSeconds 0, what a lane passes) a gate exits at once as before, uncounted', SLOW, async (t) => {
+  if (!expectOrSkip(t)) return
+  const { dir } = generate(undefined, { gateWaitSeconds: 0 })
+  const run = await runExpect(dir, 'unknown')
+  assert.equal(run.status, EXIT_SUPERVISED_GATE)
   assert.match(run.launchStatus, /outcome=gate-unrecognised answered=\[\] screen=".*shiny new telemetry.*" compact=off reason=no-tmux/)
+  assert.equal(existsSync(join(dir, 'gate-unanswered')), false)
+})
+
+test('a lane passes gateWaitSeconds 0: the agent supervisor\'s wait, count and hold stay out of a lane, which watches itself', () => {
+  const lane = readFileSync(join(repoRoot, 'lib', 'lane-supervisor.mjs'), 'utf8')
+  assert.match(lane, /supervised: \{ stateDir: paths\.laneDir, [^}]*gateWaitSeconds: 0 \}/)
+})
+
+test('the supervised script reads the unanswered count, settles 5 s more per unanswered launch, and waits 60 s by default', () => {
+  const text = buildGateAutoAcceptExpect({ claudePath: 'claude', args: [], supervised: { stateDir: '/s', interactive: false, compact: 'compact=on' } })
+  assert.match(text, /\$hoai_statedir\/gate-unanswered/)
+  assert.match(text, /set hoai_gate_wait 60\b/)
+  assert.match(text, /set hoai_claude_pid \[exp_pid\]/, 'the pid is recorded right after spawn')
+  assert.ok(text.indexOf('set hoai_claude_pid [exp_pid]') > text.indexOf('spawn claude'))
+  assert.match(text, /hoai_wait_unanswered \$hoai_gate_wait/)
+  assert.match(text, /exec kill \$hoai_claude_pid/)
+  assert.doesNotMatch(text, /pkill|killall/, 'never a kill by name')
 })
 
 test('behaviour: claude exiting during startup, and a signed-out claude, are each a named exit with the reason on disk', SLOW, async (t) => {
