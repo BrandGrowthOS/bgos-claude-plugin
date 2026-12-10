@@ -258,7 +258,12 @@ test('an incompatible file answer gets at most three fresh asks before the owner
     await until(() => s.downloadCards().some(card => card.download?.stage === 'kept'), () => 'kept notice')
     assert.equal(asks, 4, 'one original ask and three fresh asks')
     assert.equal(s.downloadCards().length, 1, 'one kept notice')
-    assert.match(s.downloadCards()[0]!.summary, /the answers did not match the file choices/)
+    const notice = s.downloadCards()[0]!
+    // Kept reasons accepted by backend/src/agent-browser/browser-gate-card.ts.
+    const keptReasons = ['no_answer', 'session_closed', 'owner_download', 'unnamed', 'save_failed']
+    assert.ok(keptReasons.includes(notice.download.reason), `unexpected kept reason: ${notice.download.reason}`)
+    assert.equal(notice.download.reason, 'no_answer')
+    assert.match(notice.summary, /nobody answered/)
     assert.deepEqual(s.remembered, [])
     assert.equal(existsSync(join(s.outputDir, 'sample.csv')), false)
     assert.equal(readFileSync(join(s.paths.kept, row.id)).byteLength, 257)

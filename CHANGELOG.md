@@ -4,7 +4,7 @@ Notable changes to the HOAI Claude Code plugin.
 
 ## 0.91.40
 
-**Browser permission cards accept only the choices they show.** Allow once covers one action. A session or site choice takes effect only when the card offers it. If an older download card keeps returning an incompatible answer, the browser asks again at most three times and then keeps the file for you if it fits. A late browser report uses the original kept file and its card. Waiting on a finished request now tells the agent when it had no action waiting to run.
+**Browser permission cards accept only the choices they show.** Allow once covers one action. A session or site choice takes effect only when the card offers it. On your own file's card, an answer the card did not offer counts as no answer. The browser keeps the file for you if it fits, without asking again. An internal safety limit caps repeat requests at three. A late browser report uses the original kept file and its card. Waiting on a finished request now tells the agent when it had no action waiting to run.
 
 ## 0.91.36
 
