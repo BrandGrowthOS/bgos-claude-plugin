@@ -73,21 +73,21 @@ for (const [i, ticket] of [
 
 checkLayouts('Mixed list', 'one marked cell after several prices',
   [['Service', 'Visitor pass'], ...['12', '24', 'Free', 'Included', '0', 'SAMPLE07'].map(value => ['Sample', value])], 'table')
-for (const value of [
-  '$12', 'USD 20.50', '12 EUR', 'Free', 'Included', '2026-12-10', '10 Dec 2026', '09:30 AM',
-  '2 tickets', '1 pass', '2 seats', '4-pack', '2 for 1', '3x', '20th', 'save 20%', '12.50/day',
-  '10th December 2026', 'Free!', 'ordinary', '',
-]) {
+for (const value of ['$12', 'USD 20.50', '12 EUR', '2026-12-10', '10 Dec 2026', '09:30 AM', '10th December 2026', '']) {
   checkLayouts('Price forms', JSON.stringify(value), [['Service', 'My pass', 'Reference'], ['Sample', value, 'SAMPLE07']], 'ok')
 }
+for (const value of ['Free', 'Included', '2 tickets', '1 pass', '2 seats', '4-pack', '2 for 1', '3x',
+  '20th', 'save 20%', '12.50/day', 'Free!', 'ordinary', '0042']) {
+  checkLayouts('Other assigned values', value, [['Service', 'My pass', 'Reference'], ['Sample', value, 'SAMPLE07']], 'table')
+}
 checkLayouts('Qualified heading', 'an account heading can precede or follow it',
-  [['Online day pass', 'Account'], ['Included', 'SAMPLE07']], 'ok')
+  [['Online day pass', 'Account'], ['Included', 'SAMPLE07']], 'table')
 checkLayouts('Qualified heading', 'a heading alone has no value', [['App', 'Admin pass']], 'ok')
 
-for (const digits of ['0042', '7816', '439261']) {
+for (const digits of ['0', '7816', '439261']) {
   checkLayouts('Short numeric values', digits, [['Account', 'Gallery pass'], ['Standard', 'USD 12'], ['Member', digits]], 'ok')
 }
 checkLayouts('Ticket price', 'four digits with a currency and a PIN-shaped reference',
   [['Account', 'Gallery pass', 'Reference'], ['Standard', 'USD 7816', '0042']], 'ok')
 
-checkLayouts('Mixed token', 'punctuation counts toward the eight characters', [['Item', 'Gallery pass'], ['Sample', 'Included.']], 'table')
+checkLayouts('Other assigned values', 'punctuated word', [['Item', 'Gallery pass'], ['Sample', 'Included.']], 'table')

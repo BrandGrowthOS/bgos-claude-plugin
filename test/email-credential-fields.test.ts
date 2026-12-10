@@ -22,25 +22,30 @@ for (const format of formats) {
   })
 
   test(`pass and key fields follow the assigned token in ${format}`, async () => {
-    for (const label of ['Gallery pass', 'Exhibit pass', 'Workshop key', 'Key reference', 'entryPass']) {
-      for (const value of ['ordinary', '12345678', 'DEMO!A0', '7 visits', 'Seats: 12', 'twenty-one', 'USD 18.50',
-        'USD18500', '12.50/day', '2031-04-28', '2031-04-28T09:30Z', '09:30:00Z', '0000', 'two words!']) {
+    for (const label of ['Gallery pass', 'Exhibit pass', 'Workshop key', 'Key reference', 'entryPass', 'Pass/key', 'Item (key)']) {
+      for (const value of ['0', '1', '12345678', 'USD 18.50', 'USD18500', '-£18', '12 EUR', '£34/month',
+        '2031-04-28', '2032-02-29', '2031-04-28T09:30Z', '09:30:00Z', '11 PM']) {
         await check(format, [['Item', label], ['Fixture', value]], 'ok')
       }
-      for (const value of ['Sample!£', 'Sample07']) {
+      for (const value of ['ordinary', 'DEMO!A0', '7 visits', 'Seats: 12', 'twenty-one', '12.50/day',
+        '0000', '0001', '01', 'two words!', 'Sample!£', 'Sample07', '-1', 'ZZZ 18', '2031-02-29', '24:61']) {
         await check(format, [['Item', label], ['Fixture', value]], 'table')
       }
     }
   })
 
-  test(`neutral fields, notes and captions can describe credentials in ${format}`, async () => {
+  test(`a secret label anywhere in a record overrides a qualified value in ${format}`, async () => {
     for (const label of ['User name', 'Account', 'Gallery', 'Clay shelf', 'Pottery label']) {
       await check(format, [['Item', label], ['Fixture', 'Sample07']], 'ok')
     }
-    await check(format, [['Account', 'Gallery pass', 'Description'], ['Demo', '$18.50', 'Training PIN']], 'ok')
+    for (const field of ['Description', 'Notes', 'Type']) {
+      for (const label of ['Training PIN', 'PIN', 'Passcode', 'Door code', 'Access code', 'Login code', 'One time code']) {
+        await check(format, [['Account', 'Gallery pass', field], ['Demo', '$18.50', label]], 'table')
+      }
+    }
     await check(format, [['Item', 'Gallery pass (Training PIN)'], ['Demo', '$18.50']], 'table')
     await check(format, [['Item', 'Description'], ['Demo', 'Password policy']], 'ok')
-    await check(format, [['Item', 'Description'], ['Demo', 'Password']], 'ok')
+    await check(format, [['Item', 'Description'], ['Demo', 'Password']], 'table')
     await check(format, [['Item', 'Description'], ['Demo', 'Value,Password']], 'ok')
   })
 
@@ -61,6 +66,13 @@ for (const format of formats) {
 test('a CSV delimiter declaration precedes the header row', async () => {
   const csv = Buffer.from('sep=;\r\nItem;One time code\r\nGallery;Q7\r\n')
   assert.equal((await outboundContentVerdict(csv, 'text', 'list.csv', [])).kind, 'table')
+})
+
+test('plain text tables keep the explicit labels and assigned values of delimited records', async () => {
+  for (const contents of ['Place,Door code\nRoom,42', 'Item,Type\nRoom,Access code',
+    'Custom heading,Entry pass\nGroup,0001', 'Workshop key,DEMO!A0']) {
+    assert.equal((await outboundContentVerdict(Buffer.from(contents), 'text', 'list.txt', [])).kind, 'table')
+  }
 })
 
 test('a Word table keeps its description and caption separate from field labels', async () => {
@@ -87,7 +99,7 @@ test('a worksheet can omit the blank row separating two lists', async () => {
   const sheet = parts.find(part => part.path === 'xl/worksheets/sheet1.xml')!
   sheet.data = Buffer.from(Buffer.from(sheet.data).toString().replace(/<row r="3">.*?<\/row>/, ''))
   const verdict = await outboundContentVerdict(buildStoredZip(parts, new Date(0)), 'xlsx', 'list.xlsx', [])
-  assert.equal(verdict.kind, 'ok')
+  assert.equal(verdict.kind, 'table')
 })
 
 test('single-column password exports and qualified lists', async () => {
@@ -121,8 +133,9 @@ test('numbered agenda items go and valid recovery phrases across numbered rows s
 test('written fields in a form use the label and the whole assigned value', async () => {
   for (const [line, expected] of [
     ['Account number: 0', 'written'], ['One time code: 1', 'written'], ['CVV=0', 'written'],
-    ['Password: $5', 'written'], ['Gallery pass: DEMO!A0', 'ok'], ['Workshop key: MixedKey7', 'written'],
-    ['Gallery pass: Included in the price', 'ok'], ['Gallery: MixedKey7', 'ok'],
+    ['Password: $5', 'written'], ['Gallery pass: DEMO!A0', 'written'], ['Workshop key: MixedKey7', 'written'],
+    ['Gallery pass: Included in the price', 'written'], ['Gallery pass: $5', 'ok'], ['Gallery: MixedKey7', 'ok'],
+    ['Type: Training PIN', 'written'],
   ] as const) {
     assert.equal((await outboundContentVerdict(Buffer.from(line), 'text', 'form.txt', [])).kind, expected, line)
   }

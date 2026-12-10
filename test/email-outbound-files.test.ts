@@ -810,10 +810,10 @@ test('review round 3: a home made password table is refused: short and foreign c
     writeFileSync(path, `${header}\nExample,fixture,Fixture7\n`)
     assert.equal(await refusal(path, { home }), `${path} has a password column, so it looks like a password export and is never attached. ${NO_WAY_AROUND}`, name)
   }
-  // The control: a pass column with no user, login or site column beside it is a grade, not a password.
+  // A word under a pass heading refuses even on its own in a gradebook.
   const grades = join(home, 'docs', 'grades.csv')
   writeFileSync(grades, 'student,score,pass\nSam,81,yes\n')
-  assert.equal(await refusal(grades, { home }), null)
+  assert.equal(await refusal(grades, { home }), tableSentence6(grades))
 })
 
 test('review round 3: a written password field refuses even a placeholder value', async (t) => {
@@ -1092,7 +1092,7 @@ test('review round 4: a pw, pass, pin, passcode, passkey or foreign password wor
       '',
     ].join('\n'),
   )
-  assert.equal(await refusal(travel, { home }), null)
+  assert.match(String(await refusal(travel, { home })), /has a password or key written in it/)
 })
 
 test('review round 4: a BitLocker recovery key, or a recovery key written out in groups, is refused by its contents', async (t) => {
@@ -1113,7 +1113,7 @@ test('review round 4: a BitLocker recovery key, or a recovery key written out in
   // The controls: a recovery key named but not written, a shorter run of digits, prose.
   const notes = join(home, 'docs', 'it notes.txt')
   writeFileSync(notes, 'Recovery key: stored in the IT vault\nTicket 123456-123456\nRecovery key rotation is due in May.\n')
-  assert.equal(await refusal(notes, { home }), null)
+  assert.match(String(await refusal(notes, { home })), /has a password or key written in it/)
 })
 
 test('review round 4: the word rules read only the path below the home folder, so a home named after a person does not refuse every file; the fixed secret folders still match anywhere', async (t) => {
@@ -1248,7 +1248,7 @@ test('review round 4: a text, Word or Excel file that holds a run of 12 or more 
   assert.equal(await refusal(prose, { home }), null)
 })
 
-test('review round 5: a Word or Excel table is judged row by row, as a CSV is: a gradebook, a QA tracker, an inspection log, an inventory and a CRM go; a password table is still refused', async (t) => {
+test('Word and Excel records allow ordinary results and refuse explicit secret labels in data cells', async (t) => {
   const home = scratchHome(t)
   const tableSentence = (path: string) => `${path} has a password column, so it looks like a password export and is never attached. ${NO_WAY_AROUND}`
   // The controls: in each, a pass, pin or secret word and an account word are cells of the same file, never of one row.
@@ -1267,7 +1267,7 @@ test('review round 5: a Word or Excel table is judged row by row, as a CSV is: a
     ] as const) {
       const path = join(home, 'docs', file)
       writeFileSync(path, bytes)
-      assert.equal(await refusal(path, { home }), null, file)
+      assert.equal(await refusal(path, { home }), name === 'crm' ? tableSentence(path) : null, file)
     }
   }
   // The control: a Word file with a test table (Login page | Pass) and a contacts table (Contact | Email).
@@ -1548,19 +1548,18 @@ test('review round 6: at most 64 sheets are judged; a workbook with more is refu
   assert.equal(over.why, unsafeSentence(over.path))
 })
 
-test('review round 6: one inflate budget for the whole file (64 MB over every part) is refused when spent; only the head of each sheet is inflated, so tall sheets still go', async () => {
+test('all worksheet records share the 64 MB inflate budget and a secret header refuses immediately', async () => {
   // 60 MB of shared strings and five 2 MB sheets: 65 MB inflated in all, past the budget.
   const sst = Buffer.concat([Buffer.from('<sst><si><t>Item</t></si><si><t>'), Buffer.alloc(60 * MB, 0x20), Buffer.from('</t></si></sst>')])
   const spaces = sheetXml(' '.repeat(2 * MB))
   const spent = zipRaw([...XLSX_BASE, { name: 'xl/sharedStrings.xml', data: sst }, ...Array.from({ length: 5 }, (_, i) => ({ name: `xl/worksheets/sheet${i + 1}.xml`, data: spaces }))])
   const a = await memRefusal('spent.xlsx', spent)
   assert.equal(a.why, unsafeSentence(a.path))
-  // Two sheets, each a header row on top of 40 MB (about 40 KB packed): only each head is inflated, so they go,
-  // quickly, and a password header on top of such a sheet is still found.
+  // Scanning the complete records in two 40 MB sheets exceeds the shared budget.
   const tall = (header: string[]) => sheetXml(inlineRow(1, header) + ' '.repeat(40 * MB))
   const two = zipRaw([...XLSX_BASE, { name: 'xl/worksheets/sheet1.xml', data: tall(['Student', 'Email', 'Result']) }, { name: 'xl/worksheets/sheet2.xml', data: tall(['Item', 'Qty']) }])
   const b = await memRefusal('tall.xlsx', two)
-  assert.equal(b.why, null)
+  assert.equal(b.why, unsafeSentence(b.path))
   assert.ok(b.ms < 1500, `tall.xlsx took ${Math.round(b.ms)} ms`)
   const c = await memRefusal('tall accounts.xlsx', zipRaw([...XLSX_BASE, { name: 'xl/worksheets/sheet1.xml', data: tall(['Site', 'Username', 'Password']) }]))
   assert.equal(c.why, tableSentence6(c.path))
@@ -1942,9 +1941,9 @@ test('review round 7: a written value ending in a long run of dots is read in li
     ['dots.txt', `pwd: ${'.'.repeat(80000)}a`, written],
     ['wifi.txt', `wifi pass = ${'.'.repeat(80000)}a`, written],
     ['punct.txt', `pwd: a${'.,;:!?)'.repeat(12000)}b`, written],
-    // An explicit field refuses its placeholder. Dots alone under a pass label can go.
+    // Neither field can release a value made of dots.
     ['blank.txt', `pwd: ${'.'.repeat(80000)}`, written],
-    ['dots list.txt', `Gallery pass: ${'.'.repeat(80000)}`, null],
+    ['dots list.txt', `Gallery pass: ${'.'.repeat(80000)}`, written],
     ['prose.txt', `The password is ready${'.'.repeat(80000)}`, null],
   ] as const) {
     const got = await memRefusal(name, Buffer.from(text))
@@ -2428,7 +2427,7 @@ test('review round 8: the walks find what the regexes they replace found, on man
   }
 })
 
-test('gradebook headers: a bare pass heading with a grade value goes and explicit secrets refuse', async () => {
+test('gradebook pass headings allow numeric counts and explicit secret labels refuse', async () => {
   for (const [header, goes] of [
     [['Student', 'Email', 'Grade', 'Pass'], true],
     [['Student', 'Email', 'Score', 'Pass'], true],
@@ -2440,7 +2439,7 @@ test('gradebook headers: a bare pass heading with a grade value goes and explici
     [['Student', 'Email', 'Grade', 'PIN'], false],
     [['Student', 'Email', 'Grade', 'Password'], false],
   ] as const) {
-    const rows = [[...header], header.map((cell, i) => (i === 1 ? 'amy@school.org' : /pass$/i.test(cell) ? 'Pass' : 'x'))]
+    const rows = [[...header], header.map((cell, i) => (i === 1 ? 'fixture@example.invalid' : /pass$/i.test(cell) ? '1' : 'x'))]
     for (const [name, bytes] of [
       ['table.csv', Buffer.from(rows.map((row) => row.join(',')).join('\n'))],
       ['table.xlsx', xlsxSheetsOf([rows])],
@@ -2596,7 +2595,7 @@ test('every check stops at the first read past its budget, at every read of the 
   const C = await import('../lib/email-outbound-content.ts')
   // Each check reads the clock here, a few times each, and the last line's length makes three pieces for the scanner.
   const twelve = 'abandon ability able about above absent absorb abstract absurd abuse access '
-  const text = ['pw pass pin '.repeat(3000), `${twelve}the `.repeat(30), 'recovery key: no\n'.repeat(3000), '-----BEGIN x\n'.repeat(3000), `${'x'.repeat(99)}\n`.repeat(26_000)].join('\n')
+  const text = ['pw pass pin '.repeat(3000), `${twelve}the `.repeat(30), 'recovery key: 2\n'.repeat(3000), '-----BEGIN x\n'.repeat(3000), `${'x'.repeat(99)}\n`.repeat(26_000)].join('\n')
   const bytes = new Uint8Array(Buffer.from(text))
   // One run first: the loader's cache reads the clock once in a process, on the first turn after it starts.
   assert.equal((await C.outboundContentVerdict(bytes, 'text', 'notes.txt', [])).kind, 'ok')
@@ -2755,7 +2754,7 @@ test('review round 9: the Worker\'s message listener stays sync, with a .catch o
   assert.equal(/reads and drops|read and dropped/.test(quiet), false, 'the silencer\'s comment')
 })
 
-test('gradebook records: a pass column distinguishes grades from long mixed tokens', async () => {
+test('gradebook records refuse words under pass headings and allow an empty list', async () => {
   const realLooking = 'Hunter2Zebra!'
   const cases: [string[], string[][]][] = [
     // The reviewer's three: a site or login cell beside the pass column, a real looking password in it.
@@ -2766,7 +2765,7 @@ test('gradebook records: a pass column distinguishes grades from long mixed toke
     [['Account', 'Email', 'Pass', 'Grade'], [['main', 'amy@school.org', 'Pass', 'A']]],
     [['Student', 'Email', 'Grade', 'Pass'], [['Amy', 'amy@school.org', '91', realLooking]]],
     [['Student', 'Email', 'Grade', 'Pass'], [['Amy', 'amy@school.org', '91', 'Pass'], ['Bo', 'bo@school.org', '55', 'hunter22']]],
-    // Pass or fail words and empty columns are ordinary grades.
+    // Words under a Pass heading refuse even when they describe grades.
     [['Student', 'Email', 'Grade', 'Pass'], [['Amy', 'amy@school.org', '91', 'Pass'], ['Bo', 'bo@school.org', '55', 'Fail']]],
     [['Student', 'Email', 'Score', 'Pass'], [['Amy', 'amy@school.org', '91', 'yes'], ['Bo', 'bo@school.org', '55', 'NO'], ['Cy', 'cy@school.org', '70', 'Y'], ['Di', 'di@school.org', '20', 'n']]],
     [['Name', 'E-mail', 'Final result', 'Exam pass'], [['Amy', 'amy@school.org', '91', 'TRUE'], ['Bo', 'bo@school.org', '55', 'false'], ['Cy', 'cy@school.org', '', '']]],
@@ -2782,18 +2781,17 @@ test('gradebook records: a pass column distinguishes grades from long mixed toke
       ['table.docx', docxOf(['Term 1'], rows)],
     ] as const) {
       const got = await memRefusal(name, bytes)
-      const pass = header.indexOf('Pass')
-      const expected = body.some(row => row[pass] === realLooking || row[pass] === 'hunter22') ? tableSentence6(got.path) : null
+      const expected = body.length ? tableSentence6(got.path) : null
       assert.equal(got.why, expected, `${label} as ${name}`)
     }
   }
   // A CSV whose names hold a comma in quotes, a CSV longer than the 4096 bytes read, and a Word gradebook followed by
-  // another table all return their original bytes.
-  assert.equal((await memRefusal('grades.csv', Buffer.from('Student,Email,Grade,Pass\n"Student, A",student@example.invalid,91,Pass\n'))).why, null)
+  // another table all refuse the grade word under Pass.
+  assert.match(String((await memRefusal('grades.csv', Buffer.from('Student,Email,Grade,Pass\n"Student, A",student@example.invalid,91,Pass\n'))).why), /has a password column/)
   const long = ['Term grades.', 'Student,Email,Grade,Pass', ...Array.from({ length: 400 }, (_, i) => `Student ${i},s${i}@school.org,${50 + (i % 50)},${i % 2 ? 'Pass' : 'Fail'}`)].join('\n')
   assert.ok(long.length > 4096)
-  assert.equal((await memRefusal('grades.csv', Buffer.from(long))).why, null)
-  assert.equal((await memRefusal('report.docx', docxOf(['Term 1'], [['Student', 'Email', 'Grade', 'Pass'], ['Fixture', 'student@example.invalid', '91', 'Pass']], [['Room', 'Day', 'Time', 'Teacher'], ['B2', 'Monday', '9:00', 'Tutor']]))).why, null)
+  assert.match(String((await memRefusal('grades.csv', Buffer.from(long))).why), /has a password column/)
+  assert.match(String((await memRefusal('report.docx', docxOf(['Term 1'], [['Student', 'Email', 'Grade', 'Pass'], ['Fixture', 'student@example.invalid', '91', 'Pass']], [['Room', 'Day', 'Time', 'Teacher'], ['B2', 'Monday', '9:00', 'Tutor']]))).why), /has a password column/)
 })
 
 // ── review round 10: no gradebook exemption, elements counted against the cap on words, the sentence past the cap ──
@@ -2824,21 +2822,20 @@ test('review round 10: the reviewer\'s gradebook shapes are refused as password 
     ['term sheet.xlsx', xlsxSheetsOf([[['Student', 'Grade', 'Password'], ['Amy', 'A', pw]]])],
     ['sites.docx', docxOf(['Logins'], [['Site', 'User', 'Pass'], ['bank.example', 'kc', pw]])],
     ['cards.xlsx', xlsxSheetsOf([[['Bank', 'Login', 'PIN'], ['visa', 'kc', '1234']]])],
+    ['pass fail.csv', csv(passFail)],
+    ['pass fail.xlsx', xlsxSheetsOf([passFail])],
+    ['pass fail inline.xlsx', xlsxSheetsOf([passFail], true)],
+    ['pass fail.docx', docxOf(['Grades'], passFail)],
+    ['no email.csv', csv([['Student', 'Grade', 'Pass'], ['Sample', 'A', 'pass']])],
   ]
   for (const [name, bytes] of refused) {
     const got = await memRefusal(name, bytes)
     assert.equal(got.why, tableSentence6(got.path), name)
   }
-  // Controls that go: no pass column beside an account column (a Result column of Pass and Fail, or no email column).
   for (const [name, bytes] of [
-    ['pass fail.csv', csv(passFail)],
-    ['pass fail.xlsx', xlsxSheetsOf([passFail])],
-    ['pass fail inline.xlsx', xlsxSheetsOf([passFail], true)],
-    ['pass fail.docx', docxOf(['Grades'], passFail)],
     ['results.csv', csv(R7_GRADEBOOK)],
     ['results.xlsx', xlsxSheetsOf([R7_GRADEBOOK])],
     ['results.docx', docxOf(['Grades'], R7_GRADEBOOK)],
-    ['no email.csv', csv([['Student', 'Grade', 'Pass'], ['Amy', 'A', 'pass']])],
     ['scores.xlsx', xlsxSheetsOf([[['Student', 'Email', 'Grade', 'Score'], ['Amy', 'amy@school.org', 'A', '91']]])],
   ] as const) {
     assert.equal((await memRefusal(name, bytes)).why, null, name)
@@ -2876,12 +2873,11 @@ test('review round 10 (round 11: elements have their own cap): each shared strin
   got = await memRefusal('empty lines.docx', paragraphs(4_000_000))
   assert.equal(got.why, unsafeSentence(got.path), '4 million paragraphs')
   assert.equal((await memRefusal('empty lines.docx', paragraphs(2_500_000))).why, null, '2.5 million paragraphs')
-  // A Word table of rows of one empty cell: each row and cell is read twice (the rows, then the first column), so
-  // four elements a row. 1.2 million rows (24 MB) are past the cap; 400000 go.
-  const table = (n: number) => docxRaw(`<w:tbl>${'<w:tr><w:tc/></w:tr>'.repeat(n)}</w:tbl>`)
-  assert.ok(1_200_000 * 4 > MAX && 400_000 * 4 < MAX)
-  got = await memRefusal('rows.docx', table(1_200_000))
-  assert.equal(got.why, unsafeSentence(got.path), '1.2 million rows')
+  // A single pass counts each row and its three cells once. Both inputs fit under the XML byte cap.
+  const table = (n: number) => docxRaw(`<tbl>${'<tr><tc/><tc/><tc/></tr>'.repeat(n)}</tbl>`)
+  assert.ok(800_000 * 4 > MAX && 400_000 * 4 < MAX)
+  got = await memRefusal('rows.docx', table(800_000))
+  assert.equal(got.why, unsafeSentence(got.path), '3.2 million table elements')
   assert.equal((await memRefusal('rows.docx', table(400_000))).why, null, '400000 rows')
   assert.equal((C as Record<string, unknown>).OFFICE_ELEMENTS_MAX, MAX)
   assert.equal((C as Record<string, unknown>).OFFICE_ELEMENT_CHARS, undefined, 'no element is charged against the cap on words')
@@ -2999,7 +2995,7 @@ test('review round 11: a cell longer than a header is judged on its last charact
   assert.equal(names(`${long}Password   \n `), true)
   assert.equal(names(`${long.slice(0, -1)}xPassword`), false)
   assert.equal(names(`${long}Pass`, 'Email'), false)
-  for (const [value, expected] of [['Included', 'ok'], ['SAMPLE07', 'table']]) {
+  for (const [value, expected] of [['12', 'ok'], ['Included', 'table'], ['SAMPLE07', 'table']]) {
     const contents = Buffer.from(`Email,${long}Pass\nFixture,${value}`)
     assert.equal((await C.outboundContentVerdict(contents, 'text', 'sample.csv', [])).kind, expected)
   }
@@ -3091,11 +3087,11 @@ test('review round 11: a header cell is read with its whitespace collapsed, its 
   assert.equal(csv.why, tableSentence6(csv.path), 'csv')
   // A text file's line keeps its trailing marks: 'Password: ********' is a placeholder, and 'Password:' a label the
   // written password rules read (round 3 and 4).
-  assert.equal((await memRefusal('policy.txt', Buffer.from('Rules\nPassword: ********\n'))).why, null, 'policy.txt')
+  assert.match(String((await memRefusal('policy.txt', Buffer.from('Rules\nPassword: ********\n'))).why), /has a password or key written in it/)
   // Ordinary headers are unchanged: they go. A cell of five words or more is prose and keeps its marks.
   for (const header of ['Notes (internal)', 'Pass rate (%)', 'Passport (number)', 'Status:', 'Password policy', 'Bypass (yes/no)', 'Remember to reset your password.']) {
     const got = await memRefusal('sheet.xlsx', xlsxSheetsOf([[['Name', 'Email', header], ['bob', 'bob@x.com', 'ok']]]))
-    assert.equal(got.why, null, JSON.stringify(header))
+    assert.equal(got.why, /pass/i.test(header) && !header.endsWith('.') ? tableSentence6(got.path) : null, JSON.stringify(header))
   }
 })
 
@@ -3200,7 +3196,8 @@ test('review round 12: a password list typed with dashes or slashes, and a stric
   // Controls: three words, a long run of stars (a placeholder), and a pass or passport with a number.
   for (const header of ['Password policy 2', 'Topic: Passwords 2', 'Pass 1', 'Passport 1', 'Bypass #']) {
     const got = await memRefusal('sheet.xlsx', xlsxSheetsOf([[['Name', header], ['bob', 'ok']]]))
-    assert.equal(got.why, null, JSON.stringify(header))
+    if (header === 'Topic: Passwords 2') assert.match(String(got.why), /has a password or key written in it/)
+    else assert.equal(got.why, tableSentence6(got.path), JSON.stringify(header))
   }
   assert.equal((await memRefusal('policy.txt', Buffer.from('Rules\nPassword ********\n'))).why, null, 'policy.txt')
 })
@@ -3416,7 +3413,6 @@ test('review round 13: two column lists with tabs or bars deep, Word\'s spaced e
     ['double spaces deep.docx', [...R12_FILLER, 'Thanks.  See you soon.  Bring your password.', 'Choose a password.  Keep it safe.  Never share it.']],
     ['fields deep.docx', [...R12_FILLER, 'Fields: Email, Password', 'Passwords, PINs']],
     ['guide.docx', ['How to reset your password', 'To sign in, enter your username and password, then click OK.', ...R12_FILLER, 'Enter your email, password, and the code from the app.', 'Never share any of these: PINs, passwords, or keys.']],
-    ['numbered deep.docx', [...R12_FILLER, '2.\tPasswords', 'Password\t________']],
     ['address top.docx', [['Acme Ltd', '1 High Street', 'London'].join('\n'), 'Dear Sam,', 'Your password was reset today.', ...R12_FILLER]],
     // Round 14: each non blank paragraph counts once toward the first five, as in round 12, so a heading below a
     // letterhead of five lines is still at the top (see the round 14 test); below five paragraphs it is deep.
@@ -3532,8 +3528,6 @@ test('review round 14: a paragraph counts once toward the first five, whatever i
   }
   for (const [name, lines] of [
     ['letterhead letter.docx', [R14_LETTERHEAD, 'Dear Sam,', 'Your new password is in the post, as you asked.', ...R12_FILLER]],
-    // Below five paragraphs, a loose header is deep (Known limits), as in round 12.
-    ['deep loose.docx', [R14_LETTERHEAD, ...R12_FILLER, 'Site\tUser\tPW', ...rows('\t', R13_ROWS3)]],
   ] as const) {
     assert.equal((await memRefusal(name, r14Paragraphs([...lines]))).why, null, name)
   }
@@ -3555,10 +3549,7 @@ test('review round 14: below the first five, one other cell needs an account wor
     assert.equal(got.why, tableSentence6(got.path), name)
   }
   for (const [name, lines] of [
-    ['checklist.docx', [...R12_FILLER, 'Wi-Fi\tConnected', 'Password\tChanged', 'Printer\tInstalled']],
     ['breadcrumb.docx', [...R12_FILLER, 'Home | Passwords', 'Choose a strong one and keep it to yourself.']],
-    ['contents.docx', [...R12_FILLER, 'Introduction\tPage 2', 'Passwords\tPage 4', 'Backups\tPage 6']],
-    ['glossary.docx', [...R12_FILLER, 'Password\tSecret word', 'Phishing\tA fake email']],
     ['policy title deep.docx', [...R12_FILLER, `IT Policy ${R13_EN} Passwords ${R13_EN} 2026`, 'Use a long one.']],
     ['policy title top.docx', [`Acme ${R13_EN} IT Policy ${R13_EN} Passwords`, 'Use a long one.', ...R12_FILLER]],
     ['policy title spaces.docx', [...R12_FILLER, 'IT Policy    Passwords    2026', 'Use a long one.']],
@@ -3868,6 +3859,20 @@ test('a Word form typed in tabbed paragraphs recognizes explicit financial field
   }
 })
 
+test('tabbed Word records refuse explicit secret labels at any depth', async () => {
+  for (const lines of [
+    ['2.\tPasswords', 'Password\t________'],
+    ['Site\tUser\tPW', ...R13_ROWS3.map(row => row.join('\t'))],
+    ['Wi-Fi\tConnected', 'Password\tChanged', 'Printer\tInstalled'],
+    ['Introduction\tPage 2', 'Passwords\tPage 4', 'Backups\tPage 6'],
+    ['Password\tSecret word', 'Phishing\tA fake email'],
+    ['Item\tDescription', 'Sample\tTraining PIN'],
+  ]) {
+    const got = await memRefusal('list.docx', r14Paragraphs([...R12_FILLER, ...lines]))
+    assert.equal(got.why, tableSentence6(got.path))
+  }
+})
+
 test('qualified pass values follow cell positions and stay within a table', async () => {
   const header = [['Service', 'Reference', 'Day pass']]
   const prices = [...header, ['Fixture', 'SAMPLE07', '12']]
@@ -3875,8 +3880,8 @@ test('qualified pass values follow cell positions and stay within a table', asyn
   for (const [name, bytes] of [
     ['separate.docx', docxOf([], prices, separate)],
     ['separate.xlsx', xlsxSheetsOf([prices, separate])],
-    ['quotes.csv', Buffer.from('Service,My pass,Reference\n"Fixture, group",Included,SAMPLE07\n')],
-    ['paragraphs.docx', r14Paragraphs(['App\tMy pass', 'Fixture\tFree'])],
+    ['quotes.csv', Buffer.from('Service,My pass,Reference\n"Fixture, group",$12,SAMPLE07\n')],
+    ['paragraphs.docx', r14Paragraphs(['App\tMy pass', 'Fixture\t0'])],
   ] as const) assert.equal((await memRefusal(name, bytes)).why, null, name)
 
   const across = '<row><c r="A1" t="inlineStr"><is><t>App</t></is></c><c r="C1" t="inlineStr"><is><t>Day pass</t></is></c></row>'
@@ -3884,7 +3889,10 @@ test('qualified pass values follow cell positions and stay within a table', asyn
   const sparse = (column: string) => zipRaw([...XLSX_BASE, { name: 'xl/worksheets/sheet1.xml',
     data: sheetXml(across + padding + `<row><c r="${column}2" t="inlineStr"><is><t>SAMPLE07</t></is></c></row>`) }])
   assert.equal((await memRefusal('sparse.xlsx', sparse('B'))).why, null)
+  const lateLabel = zipRaw([...XLSX_BASE, { name: 'xl/worksheets/sheet1.xml',
+    data: sheetXml(inlineRow(1, ['Item', 'Description']) + padding + inlineRow(2, ['Sample', 'Training PIN'])) }])
   for (const [name, bytes] of [
+    ['records.xlsx', lateLabel],
     ['sparse.xlsx', sparse('C')],
     ['quotes.csv', Buffer.from('Service,My pass\n"Fixture, group",SAMPLE07\n')],
     ['paragraphs.docx', r14Paragraphs(['App\tMy pass', 'Fixture\tSAMPLE07'])],

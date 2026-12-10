@@ -333,10 +333,7 @@ const CLOCK_TIME = /^(?:(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:\s*(
 /** Only called for an assignment to an ambiguous pass heading. */
 function credentialPassValue(cell: string): boolean {
   const value = cell.trim()
-  if (/\s/u.test(value) || !/\p{L}/u.test(value) || !/[\p{N}\p{P}\p{S}]/u.test(value) || !/^.{8}/u.test(value)) return false
-  // Counts with units or recurring prices can also be a single mixed token.
-  if (/^(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)-(?:one|two|three|four|five|six|seven|eight|nine)$/i.test(value)) return false
-  if (/^[+-]?\d+(?:[.,]\d+)?(?:x|st|nd|rd|th|[-/]?(?:pack|seats?|visits?|tickets?|entries|days?|weeks?|months?|years?))$/i.test(value)) return false
+  if (value === '' || /^(?:0|[1-9]\d*)$/.test(value)) return false
   // Move an optional sign before a currency to the number (e.g. -£18).
   const amount = /^[+-]/.test(value) ? value.replace(/^([+-])(\p{Sc}|[a-z]{3})\s*(?=\d)/iu, '$2$1') : value
   const money = MONEY.exec(amount)
@@ -352,12 +349,12 @@ function credentialPassValue(cell: string): boolean {
 // Structured exports use both spaced labels and identifiers such as login_password and apiKey.
 const SECRET_FIELD = new RegExp(String.raw`^(?:(?:login|master|admin|card|client|online|training|bank)[ _-])?(?:pass[ _-]?(?:word|code|key)s?|passwds?|pwds?|pws?|pin(?:[ _-]?codes?)?|(?:door|access|recovery|login|one[ _-]?time)[ _-]?codes?|secrets?|(?:access|refresh|session)[ _-]?tokens?|(?:api|private)[ _-]?keys?|(?:card|account)[ _-]?number|cvv|iban|${FOREIGN_PASSWORD_WORDS})$`)
 const AMBIGUOUS_FIELD = /pass|key/i
-const FIELD_TEXT = /^[\p{L}\p{N}][\p{L}\p{N} _-]*$/u
+const FIELD_TEXT = /^[\p{L}\p{N}][\p{L}\p{N} _/#%&+()[\]-]*$/u
 const POSSIBLE_FIELD = new RegExp(String.raw`pass|key|code|secret|token|pin|cvv|iban|number|pwd?|[\uFF01-\uFF5E]|${FOREIGN_PASSWORD_WORDS}`, 'iu')
-const LIST_FIELD = /^(?:stock|item|quantity|description|note|reference|name|location|venue|route|programme|section|price|cost|fare|rate|result|score|grade|status|category|date|time)$/
+const LIST_FIELD = /^(?:stock|item|quantity|description|notes?|type|reference|name|location|venue|route|programme|section|price|cost|fare|rate|monthly|renews|developer|result|score|grade|status|category|date|time)$/
 
 function knownField(name: string): boolean {
-  return namesStrict(name, SECRET_FIELD) || (AMBIGUOUS_FIELD.test(name) && FIELD_TEXT.test(name) && !credentialPassValue(name)) ||
+  return namesStrict(name, SECRET_FIELD) || (AMBIGUOUS_FIELD.test(name) && /^[\p{L}][\p{L} _-]*$/u.test(name)) ||
     ACCOUNT_COLUMN.test(name) || ACCOUNT_CELL.test(name) || LIST_FIELD.test(name)
 }
 
@@ -372,6 +369,7 @@ class AttachmentTable {
   private hasRight = false
   private knownRight = false
   private firstField = false
+  private hasNamedField = false
   private vertical = true
   private rowPass = false
   private downMatch = false
@@ -379,13 +377,12 @@ class AttachmentTable {
   private credential = false
   found = false
 
-  constructor(private readonly structured = true) {}
+  constructor(private readonly source: 'table' | 'text' | 'paragraph' = 'table') {}
 
   get seekingHeader(): boolean { return this.head || this.spacer }
   get readsFieldRows(): boolean { return this.vertical }
-  get needsValues(): boolean { return this.columns.size > 0 || this.vertical }
 
-  add(column: number, cell: string, tableCell = true): void {
+  add(column: number, cell: string, tableCell = true, tabbed = false): void {
     if (this.found || isBlank(cell)) return
     this.hasCells = true
     if (this.columns.has(column) && credentialPassValue(cell)) this.acrossMatch = true
@@ -393,22 +390,30 @@ class AttachmentTable {
       this.hasRight = true
       if (this.rowPass && credentialPassValue(cell)) this.downMatch = true
     }
-    if (!this.seekingHeader && !(column === 0 && this.vertical)) return
+    const fieldPosition = this.seekingHeader || (column === 0 && this.vertical)
+    if (!fieldPosition && !POSSIBLE_FIELD.test(cell)) return
     const name = headerName(cell, tableCell).normalize('NFKC')
-    if (column === 0) this.firstField = knownField(name)
-    else if (knownField(name)) this.knownRight = true
-    if (this.structured && (namesStrict(name, SECRET_FIELD) || namesStrict(name))) this.credential = true
-    if (this.structured && cell.length <= HEADER_CELL_MAX && cell.includes('(')) {
+    const record = this.source !== 'paragraph' || tabbed || !this.head
+    if ((record && namesStrict(name, SECRET_FIELD)) || (this.source !== 'paragraph' && fieldPosition && namesStrict(name))) this.credential = true
+    if (record && cell.length <= HEADER_CELL_MAX && cell.includes('(')) {
       const annotation = /\(([^()]+)\)\s*$/.exec(cell.trim())
       if (annotation && namesStrict(headerName(annotation[1]!), SECRET_FIELD)) this.credential = true
     }
-    if (AMBIGUOUS_FIELD.test(name) && !namesStrict(name) && FIELD_TEXT.test(name.trimStart())) {
+    if (!fieldPosition) return
+    if (this.seekingHeader && (LIST_FIELD.test(name) || ACCOUNT_CELL.test(name))) this.hasNamedField = true
+    if (column === 0) this.firstField = knownField(name)
+    else if (knownField(name)) this.knownRight = true
+    // headerName removes a trailing parenthesis. Its text can itself qualify the field.
+    const label = cell.length <= HEADER_CELL_MAX && cell.includes('(') ? cell.trim().normalize('NFKC') : name.trimStart()
+    if (AMBIGUOUS_FIELD.test(label) && !namesStrict(name) && FIELD_TEXT.test(label)) {
       if (this.seekingHeader) this.newColumns.add(column)
-      if (column === 0) this.rowPass = true
+      const shortLabel = isHeaderLength(label) && /(?:pass|key)$/i.test(label)
+      if (shortLabel) this.hasNamedField = true
+      if (column === 0 && (this.source === 'table' || tabbed || !this.head || shortLabel)) this.rowPass = true
     }
   }
 
-  endRow(): void {
+  endRow(tabbed = false): void {
     if (this.found) return
     if (!this.hasCells) {
       if (!this.head) this.spacer = true
@@ -422,7 +427,8 @@ class AttachmentTable {
       this.newColumns = new Set()
       this.vertical = vertical
       // One cell in column A can be the caption before a multi-column table.
-      this.head = !this.hasRight && !this.firstField
+      this.head = (!this.hasRight && !this.firstField) || (this.source !== 'table' && !tabbed && !this.hasNamedField)
+      if (this.head) this.columns.clear()
     }
     this.spacer = false
     this.newColumns.clear()
@@ -430,6 +436,7 @@ class AttachmentTable {
     this.hasRight = false
     this.knownRight = false
     this.firstField = false
+    this.hasNamedField = false
     this.rowPass = false
     this.downMatch = false
     this.acrossMatch = false
@@ -540,7 +547,7 @@ const STRICT_PASSWORD_CELL = new RegExp(String.raw`^(?:pass(?:word|wd)s?|passcod
  */
 class WordHeader {
   private lines = 0
-  private pass = new AttachmentTable(false)
+  private pass = new AttachmentTable('paragraph')
 
   constructor(private readonly clock: StageClock) {}
 
@@ -604,15 +611,16 @@ class WordHeader {
     const spaces = twoFinds(line, SPACE_RUNS_ALL)
     const split = HEADER_SEPARATORS.test(line)
     if (!dashes && !spaces && !split) {
-      if (this.pass.needsValues) this.pass = new AttachmentTable(false)
+      if (!this.pass.seekingHeader) this.pass = new AttachmentTable('paragraph')
       return false
     }
     let column = 0
+    const tabbed = line.includes('\t')
     for (const cell of lineCells(line, wordSeparators(dashes, spaces))) {
       if (column % ROW_CELLS_PER_CHECK === 0) checkBudget(this.clock)
-      this.pass.add(column++, cell, false)
+      this.pass.add(column++, cell, false, tabbed)
     }
-    this.pass.endRow()
+    this.pass.endRow(tabbed)
     if (this.pass.found) return true
     // Round 14: split only by what round 13 added (nothing round 12 split this line on).
     const added = !split && !twoFinds(line, ROUND12_SPACED_ALL)
@@ -677,17 +685,13 @@ function hasPasswordColumn(bytes: Uint8Array, text: string, clock: StageClock, c
   const lines = head.split('\n').filter((line) => line.trim() !== '').slice(0, HEADER_LINES)
   if (!csv && lines.some((line) => looksLikePasswordTable(lineCells(line), clock, false))) return true
   if (!POSSIBLE_FIELD.test(text)) return false
-  if (!HEADER_SEPARATORS.test(text)) {
-    const first = lines[0]?.trim() ?? ''
-    const name = headerName(first, false).normalize('NFKC')
-    if (!csv || !FIELD_TEXT.test(name) || wordsIn(name) > HEADER_WORDS_MAX) return false
-  }
-  return delimitedPassTable(text, clock)
+  if (!csv && !HEADER_SEPARATORS.test(text)) return false
+  return delimitedPassTable(text, clock, csv)
 }
 
 /** Follow the delimiter outside quoted cells, including quoted cells containing a line break. */
-function delimitedPassTable(text: string, clock: StageClock): boolean {
-  const table = new AttachmentTable()
+function delimitedPassTable(text: string, clock: StageClock, csv: boolean): boolean {
+  const table = new AttachmentTable(csv ? 'table' : 'text')
   const marks = /[";,\t|\r\n]/g
   const directive = /^sep=([,;\t|])\r?\n/i.exec(text)
   let delimiter = directive?.[1]
@@ -713,9 +717,9 @@ function delimitedPassTable(text: string, clock: StageClock): boolean {
     }
     let cell = text.slice(start, end)
     if (cell.startsWith('"') && cell.endsWith('"')) cell = cell.slice(1, -1).replaceAll('""', '"')
-    table.add(column++, cell, false)
+    table.add(column++, cell, false, delimiter === '\t')
     if (newline) {
-      table.endRow()
+      table.endRow(delimiter === '\t')
       if (table.found || !mark) return table.found
       if (char === '\r' && text[end + 1] === '\n') marks.lastIndex++
       column = 0
@@ -867,11 +871,11 @@ function hasAssignedField(text: string, clock: StageClock): boolean {
   for (const field of text.matchAll(WRITTEN_FIELD)) {
     if (fields++ % ROW_CELLS_PER_CHECK === 0) checkBudget(clock)
     const label = headerName(field[1]!, false)
+    if (!field[2]!.trim()) continue
     if (namesStrict(label, SECRET_FIELD) || namesStrict(label)) return true
-    if (AMBIGUOUS_FIELD.test(label)) {
-      const value = field[2]!.trim().replace(/^(["'])(.*)\1$/u, '$2')
-      if (credentialPassValue(value)) return true
-    }
+    const value = field[2]!.trim().replace(/^(["'])(.*)\1$/u, '$2')
+    if (namesStrict(headerName(value), SECRET_FIELD)) return true
+    if (AMBIGUOUS_FIELD.test(label) && credentialPassValue(value)) return true
   }
   return false
 }
@@ -1519,11 +1523,11 @@ async function sheetHeadRows(sheet: ZipEntry, shared: SharedStrings, used: Set<n
       if (pass.readsFieldRows) columnA.push(first)
     }
   }
-  const head = await inflatedText(read, sheet, SHEET_HEAD_MAX)
+  const head = await zipInflate(read, sheet, SHEET_HEAD_MAX)
   if (head === 'unreadable') return head
-  readRows(head)
-  // Continue a qualified column in a large sheet without charging its cells a second time.
-  if (!pass.found && pass.needsValues && Buffer.byteLength(head) >= SHEET_HEAD_MAX) {
+  readRows(new TextDecoder().decode(head))
+  // A later record can carry its own secret label even under entirely neutral headings.
+  if (!pass.found && !legacyHeader && head.length === SHEET_HEAD_MAX) {
     const full = await inflatedText(read, sheet, undefined, OFFICE_PART_MAX)
     if (full === 'unreadable') return full
     readRows(full.slice(rowEnd))

@@ -125,7 +125,7 @@
     "role": "public catalogue",
     "layout": "across",
     "format": "csv",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 105,
     "sha256": "56fb56e2651bb0f71fb21fbce2bdda85d02d7abe13099ad919e9f61107084339"
   },
@@ -135,7 +135,7 @@
     "role": "public catalogue",
     "layout": "across",
     "format": "docx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 1484,
     "sha256": "48802adc066377cbf95c2aa49cd10730020cc2e45b3ea99e24e2ed62c7d46e16"
   },
@@ -145,7 +145,7 @@
     "role": "public catalogue",
     "layout": "across",
     "format": "xlsx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 2169,
     "sha256": "b3e7c833db4aae5249c12499fe18023179f176a75ea180cff25b71f9964fba10"
   },
@@ -155,7 +155,7 @@
     "role": "public catalogue",
     "layout": "down",
     "format": "csv",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 105,
     "sha256": "9364bb397798e6b524a8ad07aaa86da55bcd0129478cace2ae4d69bf8e0c430d"
   },
@@ -165,7 +165,7 @@
     "role": "public catalogue",
     "layout": "down",
     "format": "docx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 1484,
     "sha256": "cef222d397bea2c8583ccff64635e38b7854a8822c992a3df06765a33a769d9e"
   },
@@ -175,7 +175,7 @@
     "role": "public catalogue",
     "layout": "down",
     "format": "xlsx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 2169,
     "sha256": "0029f1d635894287850df37d4fe32c2a336581e4ca03320f31a74f06b464dfa6"
   },
@@ -245,7 +245,7 @@
     "role": "public catalogue",
     "layout": "across",
     "format": "csv",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 88,
     "sha256": "17ed398eeae15de04b6c8638ae2da50eadcfbc6c99eeb7ec5bf265fca074339b"
   },
@@ -255,7 +255,7 @@
     "role": "public catalogue",
     "layout": "across",
     "format": "docx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 1467,
     "sha256": "1bcdb209e92a288f7058e8da958ff5321dbd24554d36f1f48be0a7f5bd7b77de"
   },
@@ -265,7 +265,7 @@
     "role": "public catalogue",
     "layout": "across",
     "format": "xlsx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 2152,
     "sha256": "03fb4cc544ea56348cf15acd245242ed13a662df51b14e2754034b24d2a1a5b3"
   },
@@ -275,7 +275,7 @@
     "role": "public catalogue",
     "layout": "down",
     "format": "csv",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 88,
     "sha256": "56fa74d696a0c9e637b679276b2fe16afbe1da46f491161b354f9d38872fe098"
   },
@@ -285,7 +285,7 @@
     "role": "public catalogue",
     "layout": "down",
     "format": "docx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 1467,
     "sha256": "429b2312aa025574550f66ad8d13f9b54369d19cdb7e77c9ece1972dc5c4f9ad"
   },
@@ -295,7 +295,7 @@
     "role": "public catalogue",
     "layout": "down",
     "format": "xlsx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 2152,
     "sha256": "184077933dc875d17e7ad7090998ca54569a15343d2433b59db6ecf406d01dad"
   },
@@ -365,7 +365,7 @@
     "role": "public catalogue",
     "layout": "across",
     "format": "csv",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 92,
     "sha256": "761556426dc8d3b0f1d48c0f75eca8605b2abd4b081e31bd7927d9014231a5e0"
   },
@@ -375,7 +375,7 @@
     "role": "public catalogue",
     "layout": "across",
     "format": "docx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 1471,
     "sha256": "bd76d301c96cf387d9cbdc638db8cff8090cf67fe69860d03c2238239da3c740"
   },
@@ -385,7 +385,7 @@
     "role": "public catalogue",
     "layout": "across",
     "format": "xlsx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 2156,
     "sha256": "b901557acae34028fa787b563440560615f4ec1d5fe7b2a1c0bb143e2b458a10"
   },
@@ -395,7 +395,7 @@
     "role": "public catalogue",
     "layout": "down",
     "format": "csv",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 92,
     "sha256": "3ed1a057a2009dcc47a3f4e418a1eda4aa2301066bfa1b3e7f1f150c23c07628"
   },
@@ -405,7 +405,7 @@
     "role": "public catalogue",
     "layout": "down",
     "format": "docx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 1471,
     "sha256": "71885d58978b81aa333ea3456e74f4af5725e4e6e9a61ff71f51a8ed60d2a46d"
   },
@@ -415,7 +415,7 @@
     "role": "public catalogue",
     "layout": "down",
     "format": "xlsx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 2156,
     "sha256": "66ec153d60991b04c8de385b9aabed46ee5103da8c176cccce50e252faf8d16d"
   },
@@ -485,7 +485,7 @@
     "role": "public catalogue",
     "layout": "across",
     "format": "csv",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 101,
     "sha256": "287c2a4c012403578dd94e7fa8f87682431ec788b021228c430bfe3d711b9a3a"
   },
@@ -495,7 +495,7 @@
     "role": "public catalogue",
     "layout": "across",
     "format": "docx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 1480,
     "sha256": "2397b74c9dc56ffe754fa096afe5498861e407182dd0e7c0b98f1cd4c7bb8982"
   },
@@ -505,7 +505,7 @@
     "role": "public catalogue",
     "layout": "across",
     "format": "xlsx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 2165,
     "sha256": "eed99e391aa7e8815ebad9cac330b19653699c9a76d43a49a5c51a65cf8ca210"
   },
@@ -515,7 +515,7 @@
     "role": "public catalogue",
     "layout": "down",
     "format": "csv",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 101,
     "sha256": "c6316fe78187e41a8b495c87de168415e2bed95d6858c074c15353ac6081626b"
   },
@@ -525,7 +525,7 @@
     "role": "public catalogue",
     "layout": "down",
     "format": "docx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 1480,
     "sha256": "88adaa8263cef90dcb72a53d8960a7d483301640c125d2da0ac2cd9a84f6869a"
   },
@@ -535,7 +535,7 @@
     "role": "public catalogue",
     "layout": "down",
     "format": "xlsx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 2165,
     "sha256": "681acf87815a089e3383c6326d31f27f6180a807a46c6bfa98306c0d7cf55795"
   },
@@ -845,7 +845,7 @@
     "role": "public catalogue",
     "layout": "across",
     "format": "csv",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 122,
     "sha256": "27a8af11158a97cf951e02430ed51df263f64789f8cc7e44d70d607dce9a0f0d"
   },
@@ -855,7 +855,7 @@
     "role": "public catalogue",
     "layout": "across",
     "format": "docx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 1501,
     "sha256": "09a6f15cc9b94b4b645c4649e5a78ca1601269a16a159a1e45f7c99ed584d61c"
   },
@@ -865,7 +865,7 @@
     "role": "public catalogue",
     "layout": "across",
     "format": "xlsx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 2186,
     "sha256": "b8c20c03ad7df00cec1f46cac321936f160be56ba5bad6d292306227e072c87c"
   },
@@ -875,7 +875,7 @@
     "role": "public catalogue",
     "layout": "down",
     "format": "csv",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 122,
     "sha256": "5fb1f6be4e52d81af844e40c1626da8545a582aa223e1a8cc66ce716cd49417d"
   },
@@ -885,7 +885,7 @@
     "role": "public catalogue",
     "layout": "down",
     "format": "docx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 1501,
     "sha256": "240aa81ac8e05b8d2b8287132e2b0c41f601a850729789b41368663bd223d4d6"
   },
@@ -895,7 +895,7 @@
     "role": "public catalogue",
     "layout": "down",
     "format": "xlsx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 2186,
     "sha256": "c1277792f61dbd4e4305a686fd2f3ce067a50b772a8b86ad13c593e81d2320ff"
   },
@@ -1085,7 +1085,7 @@
     "role": "public catalogue",
     "layout": "primary table first",
     "format": "xlsx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 3476,
     "sha256": "b50e15d77c071b83ae40bcfbf1a22a0211f33640d2f3840c45e271ce57ab105f"
   },
@@ -1095,7 +1095,7 @@
     "role": "public catalogue",
     "layout": "primary table second",
     "format": "xlsx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 3476,
     "sha256": "df5bd7858e35b0cccf226f05b7d0c34cbba7c7056dc717d9f1cc25717f020d12"
   },
@@ -1125,7 +1125,7 @@
     "role": "public catalogue",
     "layout": "primary table first",
     "format": "xlsx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 3501,
     "sha256": "82288cef01611851784f88e1928229e9871b403b413c9fe0b68e0d423de76130"
   },
@@ -1135,7 +1135,7 @@
     "role": "public catalogue",
     "layout": "primary table second",
     "format": "xlsx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 3501,
     "sha256": "49cc649f5527327fba3ea6a3eacedd157cd14f6ce2f29f0a216e7edd4bb06cb8"
   },
@@ -1165,7 +1165,7 @@
     "role": "public catalogue",
     "layout": "primary table first",
     "format": "xlsx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 3477,
     "sha256": "6d0b38311608b3ed6117ce8b2fe4851fe3ce2c71605e61cb550e065ac2d891ea"
   },
@@ -1175,7 +1175,7 @@
     "role": "public catalogue",
     "layout": "primary table second",
     "format": "xlsx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 3477,
     "sha256": "4ec6d2ad6e4281e3746eb2f7bfab4e45f8603d69f9f7aee1ffa88785448c043c"
   },
@@ -1385,7 +1385,7 @@
     "role": "public catalogue",
     "layout": "full Office package",
     "format": "docx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 36767,
     "sha256": "fd2b11a9bc7033e8b78cdd82c9f69354655f553e8b1b9a859262e773b2d2375d"
   },
@@ -1395,7 +1395,7 @@
     "role": "public catalogue",
     "layout": "full Office package",
     "format": "xlsx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 4887,
     "sha256": "d453b1ff693444bf246254ad1d291dd05ad00321cd35f9e119f342568222a487"
   },
@@ -1405,7 +1405,7 @@
     "role": "public catalogue",
     "layout": "full Office package",
     "format": "docx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 36758,
     "sha256": "3233469325a506096179d29c99cb33155da9b2df03e588a2b2805d515a6fef9a"
   },
@@ -1415,7 +1415,7 @@
     "role": "public catalogue",
     "layout": "full Office package",
     "format": "xlsx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 4882,
     "sha256": "2058c24063fa6d68bae395e56d061aae3d7064ef7ebbf6ec865c3b079aca12e9"
   },
@@ -1425,7 +1425,7 @@
     "role": "public catalogue",
     "layout": "full Office package",
     "format": "docx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 36763,
     "sha256": "bc0d205363b22164b30b74a3f6ce75e6ea696e9435cdc32650d60e7ec788a7b2"
   },
@@ -1435,7 +1435,7 @@
     "role": "public catalogue",
     "layout": "full Office package",
     "format": "xlsx",
-    "expected": "allow",
+    "expected": "refuse",
     "bytes": 4885,
     "sha256": "dbb38341cb331fe337f9db37eae13e90517747367e537f7b8222d25d05d02b83"
   }

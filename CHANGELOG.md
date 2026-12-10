@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.40
+
+Email refuses attachments with secret labels in table records, including descriptions and notes. A pass or key field accepts a count without leading zeros, a currency amount, a date or a time. Other assigned values refuse the attachment.
+
 ## 0.91.39
 
 Email checks the labels of credential and payment fields in attachments. For ambiguous pass and key fields it checks the assigned value, so counts, prices and schedules can be attached.
