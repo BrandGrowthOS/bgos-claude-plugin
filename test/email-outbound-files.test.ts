@@ -3861,6 +3861,13 @@ test('review round 17: price and subscription lists headed Service, App or Bank 
   }
 })
 
+test('a Word form typed in tabbed paragraphs recognizes explicit financial fields', async () => {
+  for (const label of ['IBAN', 'Account number', 'Card number', 'CVV', 'One time code']) {
+    const got = await memRefusal('list.docx', r14Paragraphs(['Meeting records', `Item\t${label}`, 'Sample\t0']))
+    assert.equal(got.why, tableSentence6(got.path), label)
+  }
+})
+
 test('qualified pass values follow cell positions and stay within a table', async () => {
   const header = [['Service', 'Reference', 'Day pass']]
   const prices = [...header, ['Fixture', 'SAMPLE07', '12']]

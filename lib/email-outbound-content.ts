@@ -621,13 +621,22 @@ class WordHeader {
     let others = 0
     let account = false
     let beside = false
+    let namedField = false
+    let formLabel = false
     let steps = 0
     for (const cell of lineCells(line, wordSeparators(dashes, spaces))) {
       if (steps++ % ROW_CELLS_PER_CHECK === 0) checkBudget(this.clock)
       if (!isHeaderLength(cell)) return false
       if (row !== null) row.add(cell)
-      if (isBlank(cell) || (row !== null && !added)) continue
+      if (isBlank(cell)) continue
       const name = headerName(cell, false)
+      // Delimited form labels in a typed paragraph obey the same rules as native cells.
+      // A neighboring field distinguishes a header from a sentence split at punctuation.
+      if (split) {
+        if (namesStrict(name, SECRET_FIELD) && !/^(?:pws?|pwds?)$/.test(name)) namedField = true
+        else if (LIST_FIELD.test(name) || ACCOUNT_CELL.test(name)) formLabel = true
+      }
+      if (row !== null && !added) continue
       // Round 14: an account or loose cell (never a strict one) beside the strict one, for a line `added` splits.
       // Round 15: or an account word on its own (ACCOUNT_CELL: Service \u2013 Password \u2013 Notes).
       if (added && (ACCOUNT_COLUMN.test(name) || ACCOUNT_CELL.test(name) || LOOSE_PASSWORD_COLUMN.test(name))) beside = true
@@ -639,6 +648,7 @@ class WordHeader {
       others++
       if (ACCOUNT_CELL.test(name)) account = true
     }
+    if (namedField && formLabel) return true
     if (row !== null) return row.names && (!added || beside)
     if (!strict) return false
     if (added) return beside
