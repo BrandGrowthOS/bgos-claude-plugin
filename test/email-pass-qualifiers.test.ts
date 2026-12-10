@@ -75,7 +75,8 @@ checkLayouts('Mixed list', 'one marked cell after several prices',
   [['Service', 'Visitor pass'], ...['12', '24', 'Free', 'Included', '0', 'SAMPLE0'].map(value => ['Sample', value])], 'table')
 for (const value of [
   '$12', 'USD 20.50', '12 EUR', 'Free', 'Included', '2026-12-10', '10 Dec 2026', '09:30 AM',
-  '2 tickets', '3x', '20th', 'save 20%', '12.50/day', 'ordinary', '',
+  '2 tickets', '1 pass', '2 seats', '4-pack', '2 for 1', '3x', '20th', 'save 20%', '12.50/day',
+  '10th December 2026', 'Free!', 'Included.', 'ordinary', '',
 ]) {
   checkLayouts('Price forms', JSON.stringify(value), [['Service', 'My pass', 'Reference'], ['Sample', value, 'SAMPLE0']], 'ok')
 }
