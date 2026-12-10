@@ -1118,6 +1118,32 @@ for (const [timing, ownerFile, adopted] of [
   })
 }
 
+test("a late report for the agent's already kept file uses the original card", async () => {
+  const s = setup()
+  try {
+    await s.call('browser_navigate', { url: 'https://files.example.com/' })
+    const engine = s.engines[0]
+    const downloads = s.pool.peek(s.ctx).downloads
+    const download = fakeDownload(engine.heldDir, 'sample.csv', 'file contents')
+    downloads.unclaimedAfterMs = 0
+    downloads._tick()
+    await until(() => downloads.records[0]?.notice?.told, () => 'original kept notice')
+    const kept = downloads.records[0]
+    assert.equal(kept.owner, false)
+    const card = kept.notice.gateId
+    const reported = engine.onDownload(download)
+    assert.equal(reported.handle, kept.handle)
+    assert.equal(downloads.records.length, 1)
+    s.srv.answer(card, 'allow_once')
+    await until(() => kept.state === 'saved', () => 'file saved through the original notice')
+    assert.equal(readFileSync(kept.savedPath, 'utf8'), 'file contents')
+    assert.equal(s.srv.cards.filter(c => c.kind === 'download').length, 1)
+    assert.match((await s.call('hoai_browser_status')).text, /saved in your browser folder/)
+  } finally {
+    s.done()
+  }
+})
+
 test("the owner's downloads never push the agent's own out of status", async () => {
   const s = setup()
   try {
