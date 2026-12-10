@@ -79,7 +79,7 @@ import {
   type GroupRosterEntry,
 } from './group-lane-args.ts'
 import { isSessionId } from './thread-lane-args.ts'
-import { lineSplitter, userMessageLine, type SpawnStreamJson, type StreamJsonChild } from './stream-json-child.ts'
+import { readStreamFrames, userMessageLine, type SpawnStreamJson, type StreamJsonChild } from './stream-json-child.ts'
 import { THREAD_ORPHAN_POLL_MS } from './thread-lanes.ts'
 import { GROUP_LANE_ENV } from './private-turn.mjs'
 
@@ -645,7 +645,7 @@ export class GroupLaneManager {
     lane.st.started = true
     if (d.messageId !== null) {
       if (lane.st.firstMessageId === null) lane.st.firstMessageId = d.messageId
-      lane.st.lastMessageId = d.messageId
+      lane.st.lastMessageId = Math.max(lane.st.lastMessageId ?? d.messageId, d.messageId)
     }
     this.persist(lane)
     this.postState({ chatId: lane.chatId, state: 'live', sessionId }, lane)
@@ -830,7 +830,7 @@ export class GroupLaneManager {
           done()
         })
       })
-      child.onStdout(lineSplitter((frame) => this.onFrame(lane, child, frame)))
+      readStreamFrames(child, (frame) => this.onFrame(lane, child, frame))
     } catch (err) {
       this.releaseSlot(lane)
       throw err

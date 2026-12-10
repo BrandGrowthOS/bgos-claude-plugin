@@ -20,9 +20,69 @@ The ticket is single use and expires in 60 seconds.
 Every call goes to `/api/v1/vault/agent/<id>/...` with the pairing credential
 (`X-BGOS-Pairing`) and a BGOS-A2A-V1 request signature over the exact body. A
 turn admitted for anyone but the owner is refused before any request. Failures
-are fixed `VAULT_*` codes that never echo a response body.
+are fixed `VAULT_*` codes. One exception: when the server refuses a
+`vault_fill_prepare` (HTTP 400, 409 or 422, code `VAULT_REQUEST_REFUSED`), the
+result's `message` is the server's own sentence, unchanged, for example "The
+login must match this browser website.". It is passed on only when it is one
+plain line of at most 500 characters that carries neither the pairing
+credential, a host key nor anything shaped like the host fingerprint;
+otherwise the fixed text is used. It is never written to the log.
 
-## Setting up the host: `hoai vault-host`
+### Which site a login may fill: the server decides
+
+The plugin does not compare the login's website with the tab's origin. It signs
+the tab's exact origin into the intent and asks the server, which decides. A
+server with BGOS #6057 lets a login fill its own website or another host of the
+same site by the public suffix list (a `google.com` login on
+`accounts.google.com`), never across sites or between two people's sites on a
+public suffix, and the owner's desktop asks the owner once for that host and
+unlocks every such fill. A server without #6057 refuses every other host with
+"The login must match this browser website.", which reaches the agent as is.
+Every other refusal stays here: no such item, an item that is not a login, a
+login of another owner, a host the owner has not pinned and a turn not admitted
+for the owner.
+
+## Setting up the host: nothing to do (0.90.0)
+
+Where the HOAI server takes host offers (`VAULT_ZERO_SETUP_ENABLED`), this
+machine sets itself up. Nobody opens a terminal, pastes a key, compares a
+fingerprint or types anything.
+
+1. **Keys.** When the daemon arms, when HOAI sends `vault_host_setup`, and on a
+   vault tool's first use, `lib/vault-host-auto.mjs` makes the host key (as in
+   step 1 below) and this machine's OWN Ed25519 agent identity, both in the
+   owner only file. No private key crosses the server.
+2. **Offer.** It posts `{identityPublic, publicKey, keySignature}` to
+   `/api/v1/vault/agent/<id>/host-offer` with the pairing credential only.
+   `keySignature` is the host key proof of step 3 below.
+3. **HOAI finishes it.** The owner's app verifies the proof, accepts the offer
+   from the owner's own session and pins the key, in the background. The answer
+   to the next offer reads `installed` and names the installed keys; this
+   machine records its registration and pin only when they are its own.
+4. **A changed key.** A new key on a machine the owner already set up answers
+   `change_offered`. The owner sees "this computer changed" in HOAI and taps
+   Use the new computer; until then the vault tools stay blocked and say so.
+
+`hoai vault-host auto` shows the state from a command line (no terminal
+needed). `HOAI_VAULT_AUTO_HOST=0` switches this off on a machine. A server
+without the flag answers 404 to the first request: no key is made and the
+older steps below are the way.
+
+A key file another account could read is never used: it is removed, a fresh
+key is made, and the owner sees a changed computer. A folder that cannot be
+made private makes no key; HOAI tells the owner why with a fixed code. A file
+is removed only when that is KNOWN: one whose protection could not be read (a
+slow PowerShell), that another account owns, or that belongs to another agent
+is left alone. One setup runs at a time on a machine (a lock file beside the
+vault folder), so the daemon and a command never make two identities.
+
+What this trades: the owner's app trusts the FIRST key it sees for an agent.
+A server already hostile at that minute could substitute its own key and read
+what is shared with this agent. Values stay end to end encrypted and a later
+change is never trusted without the owner. HOAI's design note
+(`docs/superpowers/specs/2026-11-12-vault-zero-setup-design.md`) says so in full.
+
+## Setting up the host by hand: `hoai vault-host` (servers without zero setup)
 
 Run it in a terminal on the agent machine, from the agent's folder. It refuses
 to run without a terminal, because the fingerprint must not reach a pipe, a log

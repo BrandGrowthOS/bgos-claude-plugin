@@ -47,7 +47,9 @@ const FALSE_OFFLINE = /not running|not signed in/
 // The words, pinned. Changing one is a decision, not a refactor: the agent repeats them to a person.
 const SENTENCES: Record<string, string> = {
   browser_profile_setup_required: 'Your owner has not set up your browser yet; a Set up card is in your chat.',
-  browser_profile_restart_review_required: 'Your browser is closed and your owner needs to open it once in HOAI before you can use it again.',
+  // BGOS lane browserpolish2, case 5: the closed browser's way back is the owner's one tap, so the sentence names it.
+  // Lane browserpolish3, item 3: and that Open brings its pages back, said plainly.
+  browser_profile_restart_review_required: 'Your browser is closed, so nothing ran; ask your owner to press Open on your last browser card in their chat with you, and the pages you had open come back as you left them, or to open your browser in HOAI, then try again; if they stopped you, that card has no Open, so wait until they let you browse again, and only their own open of your browser in the browser panel of their app brings your pages back.',
   browser_profile_recovery_required: 'Your browser needs your owner to look at it in HOAI before it can open again, so nothing ran.',
   browser_profile_outcome_unknown: "HOAI could not confirm your browser's last change, so your owner needs to check your browser in HOAI before you use it again.",
   browser_profile_return_pending: 'Your browser is still moving back from another computer, so try again in a few minutes.',
@@ -58,7 +60,8 @@ const SENTENCES: Record<string, string> = {
   browser_profile_managed: "Your browser's managed profile refused this call on the route it came by, and it may still have run; check the page with browser_snapshot before you repeat it, and ask your owner to open your browser in HOAI if this keeps happening.",
   browser_profile_unavailable: 'Your browser could not be reached through HOAI just now, so nothing ran; try again in a moment, and if it repeats ask your owner to open your browser in HOAI.',
   browser_profile_unconfirmed: 'Your browser did not confirm this action, so it may have run; check the page with browser_snapshot before you repeat it.',
-  browser_profile_storage_full: "Your browser's storage in HOAI is full, so nothing new was saved or opened; ask your owner to free space for it in HOAI.",
+  // BGOS fix/browser-profile-retention (profprune round 2): opening the browser in Home of Agents now clears old saves, so the sentence asks for that.
+  browser_profile_storage_full: "Your browser's storage in HOAI is full, so nothing new was saved or opened: ask your owner to open this browser in Home of Agents; that clears old saves.",
   browser_profile_close_blocked: 'Your browser could not close cleanly yet, so it is still open; try closing it again in a moment.',
   browser_profile_transition_absent: "HOAI could not find your browser's move between computers, so your owner needs to open your browser in HOAI to finish it.",
   // Said only while the host probe says a desktop app is online: a relaunch after a crash, or another computer, holds

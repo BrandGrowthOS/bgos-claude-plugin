@@ -21,7 +21,7 @@
  */
 
 import { asideArgs, asidePrompt, isSessionId, type AsideExchange } from './thread-lane-args.ts'
-import { lineSplitter, type SpawnStreamJson, type StreamJsonChild } from './stream-json-child.ts'
+import { readStreamFrames, type SpawnStreamJson, type StreamJsonChild } from './stream-json-child.ts'
 import { sessionTranscriptPath } from '../bin/hoai-core.mjs'
 
 export const ASIDE_TIMEOUT_MS = 55_000
@@ -170,7 +170,7 @@ function startAside(input: AsideInput, deps: AsideDeps, mainId: string, claude: 
       settle(() => reject(new AsideError('timed_out', 'The side question took too long to answer.')))
     }, deps.timeoutMs ?? ASIDE_TIMEOUT_MS)
 
-    child.onStdout(lineSplitter((frame) => {
+    readStreamFrames(child, (frame) => {
       if (frame.type === 'system' && frame.subtype === 'init') {
         const id = frame.session_id
         // Never the main session: that file is the chat itself.
@@ -198,7 +198,7 @@ function startAside(input: AsideInput, deps: AsideDeps, mainId: string, claude: 
         const text = resultText ?? streamed
         if (text.trim() !== '') settle(() => resolve({ text }))
       }
-    }))
+    })
 
     child.onExit(() => {
       clearTimer(timer)

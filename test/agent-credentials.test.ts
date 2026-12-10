@@ -13,8 +13,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Server as SocketServer } from 'socket.io'
+import { io as socketIoClient } from 'socket.io-client'
 
 import {
   resolveAuth,
@@ -28,6 +32,7 @@ import {
   loadCredentialsFile,
   authHeaders,
   wsAuthOptions,
+  formatHandshakeAgent,
   missingCredsMessage,
 } from '../lib/agent-credentials.ts'
 import {
@@ -57,6 +62,9 @@ test('legacy api-key env resolves to apikey mode (Echo path, unchanged)', () => 
   assert.equal(auth.complete, true)
   assert.deepEqual(authHeaders(auth), { 'X-API-Key': 'raw_key' })
   assert.deepEqual(wsAuthOptions(auth), { auth: { apiKey: 'raw_key', assistantId: '1234' } })
+  assert.deepEqual(wsAuthOptions(auth, ['heard_reactions']), {
+    auth: { apiKey: 'raw_key', assistantId: '1234', capabilities: ['heard_reactions'] },
+  })
 })
 
 test('credentials file resolves to pairing mode with X-BGOS-Pairing + query token', () => {
@@ -77,7 +85,7 @@ test('credentials file resolves to pairing mode with X-BGOS-Pairing + query toke
   assert.equal(auth.assistantId, '1234', 'numeric assistant id becomes a string')
   assert.equal(auth.complete, true)
   assert.deepEqual(authHeaders(auth), { 'X-BGOS-Pairing': 'pair_secret' })
-  assert.deepEqual(wsAuthOptions(auth), { query: { pairingToken: 'pair_secret' } })
+  assert.deepEqual(wsAuthOptions(auth), { query: { pairingToken: 'pair_secret' }, auth: { servesAgent: 1234 } })
 })
 
 test('BGOS_PAIRING_TOKEN env takes precedence over the credentials file', () => {
@@ -175,7 +183,7 @@ test('matching configured and file assistant ids keep pairing file auth', () => 
   assert.equal(auth.apiKey, '')
   assert.equal(auth.complete, true)
   assert.deepEqual(authHeaders(auth), { 'X-BGOS-Pairing': 'pair_secret' })
-  assert.deepEqual(wsAuthOptions(auth), { query: { pairingToken: 'pair_secret' } })
+  assert.deepEqual(wsAuthOptions(auth), { query: { pairingToken: 'pair_secret' }, auth: { servesAgent: 888 } })
 })
 
 test('unsubstituted assistant config placeholder keeps pairing file auth', () => {
@@ -224,7 +232,216 @@ test('pairing file keeps precedence when no assistant id is configured', () => {
   assert.equal(auth.apiKey, '')
   assert.equal(auth.complete, true)
   assert.deepEqual(authHeaders(auth), { 'X-BGOS-Pairing': 'pair_secret' })
-  assert.deepEqual(wsAuthOptions(auth), { query: { pairingToken: 'pair_secret' } })
+  assert.deepEqual(wsAuthOptions(auth), { query: { pairingToken: 'pair_secret' }, auth: { servesAgent: 972 } })
+})
+
+// ── The pairing connection names the agent it serves ─────────────────────────
+//
+// A paired daemon says which agent it serves in its connection handshake: a
+// positive whole number in the handshake auth, beside `capabilities`. It sends
+// nothing there when it does not know its agent, and never any other value.
+
+/** A pairing identity as the resolver hands it over, for the agent id given. */
+function pairingAuthFor(assistantId: unknown) {
+  return {
+    ...resolveAuth({
+      env: {},
+      creds: { backendUrl: 'https://file.example/api/v1', pairingToken: 'pair_secret', userId: 'user_file', assistantId: 1234 },
+    }),
+    assistantId: assistantId as string,
+  }
+}
+
+/** The handshake auth exactly as it is sent: JSON, the way the socket encodes it. */
+const sent = (options: unknown) => JSON.stringify(options)
+
+test('the pairing connection names its agent as a whole number, beside its capabilities', () => {
+  const auth = pairingAuthFor('1234')
+  assert.deepEqual(wsAuthOptions(auth), { query: { pairingToken: 'pair_secret' }, auth: { servesAgent: 1234 } })
+  assert.deepEqual(wsAuthOptions(auth, ['heard_reactions', 'lane_memory_rpc']), {
+    query: { pairingToken: 'pair_secret' },
+    auth: { capabilities: ['heard_reactions', 'lane_memory_rpc'], servesAgent: 1234 },
+  })
+  assert.equal(sent(wsAuthOptions(auth, ['heard_reactions'])), '{"query":{"pairingToken":"pair_secret"},"auth":{"capabilities":["heard_reactions"],"servesAgent":1234}}')
+  // The largest id a number holds exactly still goes out whole.
+  assert.deepEqual(wsAuthOptions(pairingAuthFor('9007199254740991')).auth, { servesAgent: 9007199254740991 })
+  assert.deepEqual(wsAuthOptions(pairingAuthFor('1')).auth, { servesAgent: 1 })
+})
+
+test('a pairing connection that does not know its agent names none: the handshake is what it was', () => {
+  for (const unknown of ['', undefined, null]) {
+    const auth = pairingAuthFor(unknown)
+    assert.equal(sent(wsAuthOptions(auth)), '{"query":{"pairingToken":"pair_secret"}}', `agent ${String(unknown)}`)
+    assert.equal(
+      sent(wsAuthOptions(auth, ['heard_reactions', 'lane_memory_rpc'])),
+      '{"query":{"pairingToken":"pair_secret"},"auth":{"capabilities":["heard_reactions","lane_memory_rpc"]}}',
+      `agent ${String(unknown)}`,
+    )
+  }
+  // The resolver's own "not known yet": a pairing token with no agent beside it.
+  const unbound = resolveAuth({ env: { BGOS_PAIRING_TOKEN: 'pair_secret', BGOS_BACKEND_URL: 'https://env.example/api/v1', BGOS_USER_ID: 'user_env' }, creds: null })
+  assert.equal(unbound.mode, 'pairing')
+  assert.equal(sent(wsAuthOptions(unbound)), '{"query":{"pairingToken":"pair_secret"}}')
+})
+
+test('a value that is not a positive whole number is never sent as the agent', () => {
+  const strays = [
+    'abc', '0', '-7', '+7', '1.5', '7.0', '1e3', '0x10', '007', ' 12', '12 ', '1 2', '12abc', '1,234', '１２',
+    '9007199254740992', '9007199254740993', '9999999999999999', '12345678901234567',
+    'NaN', 'Infinity', 'true', 'null', 'undefined', '[object Object]', '${user_config.assistant_id}',
+    0, -7, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1, true, false, {}, [], [12, 13],
+  ]
+  for (const stray of strays) {
+    const auth = pairingAuthFor(stray)
+    const label = `agent ${JSON.stringify(stray) ?? String(stray)}`
+    assert.equal(sent(wsAuthOptions(auth)), '{"query":{"pairingToken":"pair_secret"}}', label)
+    const withCapabilities = wsAuthOptions(auth, ['heard_reactions'])
+    assert.deepEqual(withCapabilities, { query: { pairingToken: 'pair_secret' }, auth: { capabilities: ['heard_reactions'] } }, label)
+    assert.ok(!('servesAgent' in (withCapabilities.auth ?? {})), `${label}: not even an empty field`)
+  }
+  // Read from the environment as a real start does: an unfilled setting is not an agent.
+  const placeholder = resolveAuth({
+    env: { BGOS_PAIRING_TOKEN: 'pair_secret', BGOS_BACKEND_URL: 'https://env.example/api/v1', BGOS_USER_ID: 'user_env', BGOS_ASSISTANT_ID: '${user_config.assistant_id}' },
+    creds: null,
+  })
+  assert.equal(placeholder.mode, 'pairing')
+  assert.equal(sent(wsAuthOptions(placeholder)), '{"query":{"pairingToken":"pair_secret"}}')
+})
+
+test('whatever goes out as the agent is a positive whole number that reads back as the id the daemon holds', () => {
+  const held = ['1', '7', '42', '1234', '999999', '4294967296', '9007199254740991', '0', '-1', '1.0', '08', 'x', '', ' 5']
+  let named = 0
+  for (const id of held) {
+    const auth = wsAuthOptions(pairingAuthFor(id)).auth as { servesAgent?: unknown } | undefined
+    if (!auth || !('servesAgent' in auth)) continue
+    named++
+    assert.equal(typeof auth.servesAgent, 'number', id)
+    assert.ok(Number.isSafeInteger(auth.servesAgent) && (auth.servesAgent as number) > 0, id)
+    assert.equal(String(auth.servesAgent), id, 'the same agent, digit for digit')
+  }
+  assert.equal(named, 7, 'the seven plain ids are named, the other seven are not')
+})
+
+test('an agent id held as a number is named the same as its text', () => {
+  assert.deepEqual(wsAuthOptions(pairingAuthFor(1234)), { query: { pairingToken: 'pair_secret' }, auth: { servesAgent: 1234 } })
+  assert.deepEqual(wsAuthOptions(pairingAuthFor(1), ['heard_reactions']).auth, { capabilities: ['heard_reactions'], servesAgent: 1 })
+  assert.deepEqual(wsAuthOptions(pairingAuthFor(Number.MAX_SAFE_INTEGER)).auth, { servesAgent: 9007199254740991 })
+  assert.equal(formatHandshakeAgent(pairingAuthFor(1234)), 'WS handshake names agent 1234')
+})
+
+// One line at connect says whether the handshake named an agent: its id, or
+// that none was named. A start whose agent setting is padded or unfilled
+// connects without a name, and this line is where that shows.
+
+test('the connect line names the agent the handshake carries, the id only', () => {
+  for (const id of ['1', '42', '1234', '9007199254740991']) {
+    const auth = pairingAuthFor(id)
+    assert.equal(formatHandshakeAgent(auth), `WS handshake names agent ${id}`)
+    assert.equal(String((wsAuthOptions(auth).auth as { servesAgent?: number }).servesAgent), id, 'the line and the handshake agree')
+  }
+  const line = formatHandshakeAgent(pairingAuthFor('1234')) ?? ''
+  assert.ok(!line.includes('pair_secret') && !line.includes('user_file'), 'no token and no user in the line')
+})
+
+test('the connect line says "no agent named" when the handshake carries none, and never repeats the stray value', () => {
+  for (const held of ['', undefined, null, ' 12 ', '12 ', '007', '0', '-7', '1.5', 'abc', '${user_config.assistant_id}', 0, 1.5, {}]) {
+    const auth = pairingAuthFor(held)
+    assert.equal(formatHandshakeAgent(auth), 'WS handshake: no agent named', `agent ${JSON.stringify(held) ?? String(held)}`)
+    assert.ok(!('auth' in wsAuthOptions(auth)), 'and the handshake carries none')
+  }
+  // The environment pairing route, read as a real start reads it.
+  const fromEnv = (assistantId: string | undefined) => resolveAuth({
+    env: { BGOS_PAIRING_TOKEN: 'pair_secret', BGOS_BACKEND_URL: 'https://env.example/api/v1', BGOS_USER_ID: 'user_env', BGOS_ASSISTANT_ID: assistantId },
+    creds: null,
+  })
+  assert.equal(formatHandshakeAgent(fromEnv(' 12 ')), 'WS handshake: no agent named', 'a padded setting')
+  assert.equal(formatHandshakeAgent(fromEnv('${user_config.assistant_id}')), 'WS handshake: no agent named', 'an unfilled setting')
+  assert.equal(formatHandshakeAgent(fromEnv(undefined)), 'WS handshake: no agent named', 'no setting')
+  assert.equal(formatHandshakeAgent(fromEnv('12')), 'WS handshake names agent 12')
+})
+
+test('the API key connection gets no such line: its handshake never carries the field', () => {
+  const apikey = resolveAuth({
+    env: { BGOS_BACKEND_URL: 'https://api.brandgrowthos.ai/api/v1', BGOS_API_KEY: 'raw_key', BGOS_USER_ID: 'user_abc', BGOS_ASSISTANT_ID: '1234' },
+    creds: null,
+  })
+  assert.equal(apikey.mode, 'apikey')
+  assert.equal(formatHandshakeAgent(apikey), null)
+})
+
+test('server.ts: the handshake is built from the daemon\'s own identity, and every connect logs that line right after it logs the connection', () => {
+  // The handshake and the line read the same identity, so the id the line reports is the id that went out.
+  assert.match(serverSource, /\.\.\.wsAuthOptions\(AUTH, \[HEARD_REACTIONS_CAPABILITY, \.\.\.\(laneSupport\(\)\.ok \? \[LANE_MEMORY_RPC_TOKEN\] : \[\]\)\]\),/)
+  assert.match(serverSource, /^  formatHandshakeAgent,$/m, 'imported from the credentials module')
+  const at = serverSource.indexOf("realtimeSocket.on('connect', () => {")
+  assert.ok(at > serverSource.indexOf('function connectWebsocket(): void {'), 'inside connectWebsocket')
+  const handler = serverSource.slice(at, at + 400).replace(/\r\n/g, '\n')
+  assert.match(handler, /log\(`WS connected \(id=\$\{realtimeSocket\?\.id\}\), polling will throttle`\)\n    const handshakeAgent = formatHandshakeAgent\(AUTH\)\n    if \(handshakeAgent\) log\(handshakeAgent\)\n/)
+})
+
+test('the API key connection is unchanged: it never carries the new field', () => {
+  const apikey = resolveAuth({
+    env: { BGOS_BACKEND_URL: 'https://api.brandgrowthos.ai/api/v1', BGOS_API_KEY: 'raw_key', BGOS_USER_ID: 'user_abc', BGOS_ASSISTANT_ID: '1234' },
+    creds: null,
+  })
+  assert.equal(apikey.mode, 'apikey')
+  assert.equal(sent(wsAuthOptions(apikey)), '{"auth":{"apiKey":"raw_key","assistantId":"1234"}}')
+  assert.equal(
+    sent(wsAuthOptions(apikey, ['heard_reactions', 'lane_memory_rpc'])),
+    '{"auth":{"apiKey":"raw_key","assistantId":"1234","capabilities":["heard_reactions"]}}',
+  )
+  assert.equal(sent(wsAuthOptions(apikey, ['lane_memory_rpc'])), '{"auth":{"apiKey":"raw_key","assistantId":"1234"}}')
+})
+
+test('the capabilities a pairing connection declares are unchanged by the agent name', () => {
+  const lists = [['heard_reactions'], ['heard_reactions', 'lane_memory_rpc'], ['lane_memory_rpc', 'heard_reactions']]
+  for (const list of lists) {
+    const named = wsAuthOptions(pairingAuthFor('1234'), list).auth as { capabilities?: string[] }
+    const unnamed = wsAuthOptions(pairingAuthFor(''), list).auth as { capabilities?: string[] }
+    assert.deepEqual(named.capabilities, list)
+    assert.deepEqual(unnamed.capabilities, list)
+    assert.notEqual(named.capabilities, list, 'a copy, never the caller\'s own list')
+    assert.equal(Object.keys(named)[0], 'capabilities', 'capabilities stays first, the name follows it')
+  }
+})
+
+test('on a real connection the server end receives the agent as a number, with the token and capabilities where they were', { timeout: 30_000 }, async () => {
+  const http = createServer()
+  const io = new SocketServer(http)
+  await new Promise<void>((ok) => http.listen(0, '127.0.0.1', ok))
+  const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}`
+  const arrivals: Array<{ auth: Record<string, unknown>; token: unknown }> = []
+  io.on('connection', (socket) => {
+    arrivals.push({ auth: { ...socket.handshake.auth }, token: socket.handshake.query.pairingToken })
+  })
+  const connect = async (options: ReturnType<typeof wsAuthOptions>) => {
+    const before = arrivals.length
+    const client = socketIoClient(url, { transports: ['websocket'], reconnection: false, ...options })
+    try {
+      await new Promise<void>((ok, fail) => {
+        client.once('connect', () => ok())
+        client.once('connect_error', fail)
+      })
+      assert.equal(arrivals.length, before + 1)
+      return arrivals[before]
+    } finally {
+      client.close()
+    }
+  }
+  try {
+    assert.deepEqual(await connect(wsAuthOptions(pairingAuthFor('1234'), ['heard_reactions'])), {
+      auth: { capabilities: ['heard_reactions'], servesAgent: 1234 },
+      token: 'pair_secret',
+    })
+    assert.deepEqual(await connect(wsAuthOptions(pairingAuthFor('1234'))), { auth: { servesAgent: 1234 }, token: 'pair_secret' })
+    assert.deepEqual(await connect(wsAuthOptions(pairingAuthFor(''), ['heard_reactions'])), {
+      auth: { capabilities: ['heard_reactions'] },
+      token: 'pair_secret',
+    })
+    assert.deepEqual(await connect(wsAuthOptions(pairingAuthFor('12abc'))), { auth: {}, token: 'pair_secret' })
+  } finally {
+    await io.close()
+  }
 })
 
 test('missing everything is incomplete and names the missing fields', () => {
@@ -287,10 +504,13 @@ test('legacy single credentials file still resolves when no per-assistant file e
   // ~/.bgos-agent/credentials.json with no BGOS_CREDENTIALS_PATH and no
   // per-assistant file; this machine's assistant 900 is the identical shape.
   // If this fallback regresses, those agents silently drop to api-key.
+  // The legacy file is 872's own pairing: that is what makes it this agent's to read (helperwedge
+  // finding 4; another agent's legacy file is never read for 872).
   const path = resolveCredentialsPath({
     env: { BGOS_ASSISTANT_ID: '872' },
     defaultPath: '/home/kc/.bgos-agent/credentials.json',
-    exists: () => false,
+    exists: (p: string) => p === '/home/kc/.bgos-agent/credentials.json',
+    readText: (p: string) => (p === '/home/kc/.bgos-agent/credentials.json' ? JSON.stringify({ assistantId: 872, pairingToken: 'pair_secret' }) : null),
   })
   assert.equal(path, '/home/kc/.bgos-agent/credentials.json')
   const auth = resolveAuth({
@@ -906,11 +1126,16 @@ test('every identity call site uses the SAME directory', () => {
   // folder's .mcp.json to find the checkout registered there (lib/duplicate-copy.mjs).
   // That file lives where the agent LAUNCHED, so a relocated cwd would miss it and the
   // copy would keep running as a second daemon.
+  //
+  // 2026-12-07: eight to nine. The Helper's answer recorder (lib/helper-account-answer.ts,
+  // PR #450) decides whether a finished turn is this agent's first answer on its new
+  // account; it must resolve the agent from the folder it LAUNCHED in, or a relocated cwd
+  // would read another agent's pinned session and report an answer that is not ours.
   const uses = serverSource.match(/cwd: LAUNCH_CWD/g) ?? []
   assert.equal(
     uses.length,
-    8,
-    `expected boot, recheck, boot-log, the env-only risk check, the deaf-notice route resolver, the home-folder binding, the duplicate-copy lookup and the marketplace preflight to share LAUNCH_CWD, found ${uses.length}`,
+    9,
+    `expected boot, recheck, boot-log, the env-only risk check, the deaf-notice route resolver, the home-folder binding, the duplicate-copy lookup, the marketplace preflight and the Helper answer recorder to share LAUNCH_CWD, found ${uses.length}`,
   )
   // Scoped to the identity paths ON PURPOSE. Other call sites still pass
   // process.cwd() and should: the cursor-file path and the health report are
@@ -988,4 +1213,48 @@ test('an unpinned host is never warned, since it cannot lose a pin it does not h
     listDir: () => ['credentials-888.json', 'credentials-972.json'],
   })
   assert.equal(warn, null, 'it is already refusing or resolving some other way; not this warning')
+})
+
+// -- helperwedge finding 4: an agent never borrows another agent's pairing -------------------------
+// Section 5's plant (production test, 2026-11-12) moved credentials-1175.json away. With the id named
+// (env or folder pin) the resolver fell back to the shared credentials.json, which was agent 900's
+// live pairing: any restart during the plant would have started 1175 as 900. When an id is named,
+// only that agent's own file counts; the shared one only when it is that same agent's.
+
+const credsOf = (assistantId: number) => JSON.stringify({ backendUrl: 'https://x', pairingToken: `pair_${assistantId}`, userId: 'u', assistantId })
+
+function hostWith(opts: { perAssistantIds?: number[]; legacyAssistantId?: number | null; folderPin?: { cwd: string; id: string } | null }) {
+  const base = stubHost({ agentDir: AGENT_DIR, perAssistantIds: opts.perAssistantIds, hasLegacy: opts.legacyAssistantId != null, folderPin: opts.folderPin ?? null })
+  return {
+    ...base,
+    readText: (p: string) => (p === DEFAULT_PATH && opts.legacyAssistantId != null ? credsOf(opts.legacyAssistantId) : base.readText(p)),
+  }
+}
+
+test('finding 4: an env pin whose own file is missing never falls back to the shared file of another agent', () => {
+  const sel = resolveCredentialsSelection({ env: { BGOS_ASSISTANT_ID: '1175' }, defaultPath: DEFAULT_PATH, ...hostWith({ perAssistantIds: [1081, 1090], legacyAssistantId: 900 }) })
+  assert.deepEqual(sel, { kind: 'ok', path: join(AGENT_DIR, 'credentials-1175.json'), via: 'env-assistant' })
+})
+
+test('finding 4: an env pin whose own file is missing still uses the shared file when it IS that agent (old layout)', () => {
+  const sel = resolveCredentialsSelection({ env: { BGOS_ASSISTANT_ID: '872' }, defaultPath: DEFAULT_PATH, ...hostWith({ legacyAssistantId: 872 }) })
+  assert.deepEqual(sel, { kind: 'ok', path: DEFAULT_PATH, via: 'legacy' })
+})
+
+test('finding 4: a folder pin whose own file is missing never lands on another agent (its sole file, or the shared one)', () => {
+  const pin = { cwd: '/work/agent-1175', id: '1175' }
+  const sole = resolveCredentialsSelection({ env: {}, cwd: pin.cwd, defaultPath: DEFAULT_PATH, ...hostWith({ perAssistantIds: [900], legacyAssistantId: null, folderPin: pin }) })
+  assert.deepEqual(sole, { kind: 'ok', path: join(AGENT_DIR, 'credentials-1175.json'), via: 'folder-pin' })
+  const shared = resolveCredentialsSelection({ env: {}, cwd: pin.cwd, defaultPath: DEFAULT_PATH, ...hostWith({ perAssistantIds: [], legacyAssistantId: 900, folderPin: pin }) })
+  assert.deepEqual(shared, { kind: 'ok', path: join(AGENT_DIR, 'credentials-1175.json'), via: 'folder-pin' })
+  const same = resolveCredentialsSelection({ env: {}, cwd: pin.cwd, defaultPath: DEFAULT_PATH, ...hostWith({ perAssistantIds: [900], legacyAssistantId: 1175, folderPin: pin }) })
+  assert.deepEqual(same, { kind: 'ok', path: DEFAULT_PATH, via: 'legacy' })
+})
+
+test('finding 4: the daemon with that selection has no identity at all rather than another agent\'s', () => {
+  // The own file is missing: nothing is read, so no pairing; an api key in the env stays this id's.
+  const auth = resolveAuth({ env: { BGOS_ASSISTANT_ID: '1175', BGOS_BACKEND_URL: 'https://x', BGOS_USER_ID: 'u' }, creds: null })
+  assert.equal(auth.assistantId, '1175')
+  assert.equal(auth.complete, false)
+  assert.notEqual(auth.pairingToken, 'pair_900')
 })

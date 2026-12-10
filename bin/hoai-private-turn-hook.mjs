@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync, rmSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { findOwnAttachedKey, floorKey, floorStateRoot, pidIsAlive, sessionFolders } from '../lib/floor-state.mjs'
-import { GROUP_LANE_ENV, PRIVATE_TOOL_MATCHER, privateAgentsPath, privateMarkerPath, privateOwnTurnPath, privatePromptHash, privateTurnRecord, privateUnservedPath, readPrivateJson, writePrivateJson } from '../lib/private-turn.mjs'
+import { GROUP_LANE_ENV, PRIVATE_TOOL_MATCHER, helperStartedInTurn, privateAgentsPath, privateMarkerPath, privateOwnTurnPath, privatePromptHash, privateRawCardPrompt, privateTurnRecord, privateUnservedPath, readPrivateJson, writePrivateJson } from '../lib/private-turn.mjs'
 
 const envText = (env, name) => (env && typeof env[name] === 'string' ? env[name].trim() : '')
 
@@ -101,7 +101,7 @@ function closeMarkers(paths, sessionId, { hold = false } = {}) {
         for (const key of HELD_TURN_KEYS) if (marker[key] !== undefined) held[key] = marker[key]
         held.staleTurn = sessionId
       }
-      const closed = { schemaVersion: 1, turnId: randomUUID(), sessionId: '', promptHash: '', live: false, ...held }
+      const closed = { schemaVersion: 1, turnId: randomUUID(), sessionId: '', promptHash: '', live: false, ...held, writtenAt: Date.now() }
       writePrivateJson(path, closed)
       keepOwnCopy(path, sessionId, closed)
     } catch {
@@ -188,6 +188,10 @@ export function recordPrivateBoundary(payload, env = process.env, report = () =>
     ...(promptId ? { promptId } : {}),
     ...record,
     ...(ended ? { ended } : {}),
+    // When this marker was written, on the clock the daemon's own moments are on: the daemon orders the marker by it,
+    // never by the file's modification time, which a file clock ahead of the real one moves (lib/private-turn.mjs
+    // privateMarkerWrittenAt, board row 495d73c1). Taken last, right before the write.
+    writtenAt: Date.now(),
   }
   writePrivateJson(path, marker)
   if (event === 'SessionEnd') {
@@ -238,21 +242,27 @@ function draftCarriesFiles(input) {
  * started it. The main agent is left to the daemon and the browser shim, which
  * check the live turn themselves. Returns the refusal text, or null.
  */
-export function privateToolRefusal(payload, env = process.env) {
+export function privateToolRefusal(payload, env = process.env, updateReply = (_input) => {}) {
   if (!new RegExp(PRIVATE_TOOL_MATCHER).test(String(payload?.tool_name ?? ''))) return null
   // email_draft is private only with files (outbound email files, rule 2: a helper from an earlier turn may not
   // attach a file on the next sender's say). A text draft never sends and carries no file, so it passes as before.
   if (/(?:^|_)email_draft$/.test(String(payload?.tool_name ?? '')) && !draftCarriesFiles(payload?.tool_input)) return null
   if (String(payload?.agent_id ?? '').trim() === '') return null
+  if (payload.tool_name.endsWith('__reply')) {
+    // The daemon resolves the destination and checks the helper at reply admission.
+    updateReply({
+      ...payload.tool_input,
+      _hoai_reply_helper: { agent_id: helperId(payload) ?? '', session_id: String(payload.session_id ?? '') },
+    })
+    return null
+  }
   const target = managedMarker(payload, env)
   // A helper in a session whose own daemon is not attached: the turn that started it cannot be checked.
   if (!target.path) return target.why ? 'HOAI refused this private tool: no HOAI daemon of this agent is attached to the session, so the turn that started this helper agent cannot be checked.' : null
   const path = target.path
   const agentId = helperId(payload)
   const marker = readPrivateJson(path, 2048)
-  const known = readPrivateJson(privateAgentsPath(path), 16384)
-  if (agentId && marker?.live === true && typeof marker.turnId === 'string' && marker.turnId &&
-      known && typeof known === 'object' && Object.hasOwn(known, agentId) && known[agentId] === marker.turnId) return null
+  if (helperStartedInTurn(path, marker, agentId)) return null
   return 'HOAI refused this private tool: this helper agent was started in an earlier turn (or its start was not recorded), so it cannot act for the person who sent the current message. Finish without it, or ask the sender to send the request again.'
 }
 
@@ -280,7 +290,9 @@ export async function main() {
     }
     payload = JSON.parse(Buffer.concat(chunks).toString('utf8'))
     if (payload?.hook_event_name === 'PreToolUse') {
-      const refusal = privateToolRefusal(payload)
+      const refusal = privateToolRefusal(payload, process.env, (updatedInput) => {
+        process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput } }))
+      })
       if (refusal) {
         process.stderr.write(`${refusal}\n`)
         process.exitCode = 2
@@ -299,10 +311,13 @@ export async function main() {
       process.exitCode = 1
       return
     }
-    if (recorded && recorded.marker.live && String(payload.prompt).includes('<hoai-private-turn id="')) {
+    if (recorded && recorded.marker.live && (String(payload.prompt).includes('<hoai-private-turn id="') || privateRawCardPrompt(payload.prompt))) {
       // Claude runs matching hooks in parallel. Give the existing async
       // forwarder and daemon intake time to publish before the first tool,
       // within the deadline counted from this process's start (performance.now()).
+      // A card pushed with no delivery (a reply reminder, a peer close) run as
+      // its own prompt too: the daemon keeps the owner's turn for it only once
+      // its line is read, and the first tool must not come before that.
       const until = readyWaitEnd(performance.now())
       while (performance.now() < until) {
         const ready = readPrivateJson(`${recorded.path}.ready`, 2048)
@@ -334,7 +349,7 @@ export async function main() {
 }
 // REAL paths on both sides: node resolves the module URL through symlinks but
 // leaves argv[1] as the caller wrote it, so a launch through an aliased home
-// (/Users/fitecho is /Users/bgos) skipped main() silently (board bbbf3438).
+// (/Users/you-link is /Users/you) skipped main() silently (board bbbf3438).
 function isRunAsMain(argv1 = process.argv[1], moduleUrl = import.meta.url) {
   if (typeof argv1 !== 'string' || !argv1) return false
   try {

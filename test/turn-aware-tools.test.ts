@@ -16,7 +16,7 @@ import { recordPrivateBoundary } from '../bin/hoai-private-turn-hook.mjs'
 
 const OWNER = 'user_owner'
 const RECIPIENT = 'user_recipient'
-const TURN_AWARE = ['call_owner', 'list_chats', 'create_mission', 'tick_mini_goal', 'set_mission_goals', 'add_mission_goals', 'cancel_mission_goal', 'set_goal_working', 'set_goal_waiting', 'complete_mission']
+const TURN_AWARE = ['call_owner', 'list_chats', 'create_mission', 'tick_mini_goal', 'set_mission_goals', 'add_mission_goals', 'cancel_mission_goal', 'set_goal_working', 'set_goal_waiting', 'complete_mission', 'email_keep_unread']
 const source = readFileSync('server.ts', 'utf8')
 const admissionStart = source.indexOf('  // Freeze private authority at request admission')
 const admissionSource = source.slice(admissionStart, source.indexOf('  return trackMessageOperation(async () => {', admissionStart))
@@ -53,6 +53,24 @@ function session(t: any) {
   }
   return { deliver, prompt, stop, call, tracker, markerPaths }
 }
+
+test('a reaction records a member for turn aware tools and preserves the owner continuation', () => {
+  const tracker = privateTurn.createPrivateTurnTracker({ ownerUserId: OWNER })
+  const call = () => turnAwarePrivateTurn({ tracker, markerPaths: [], ownerUserId: OWNER })
+  tracker.rawCard('Reaction', { event_type: 'reaction', user_id: OWNER })
+  assert.equal(call().actingUserId, OWNER)
+  tracker.rawCard('Reaction', { event_type: 'reaction', user_id: RECIPIENT })
+  assert.deepEqual(tracker.turnSenders().people, [RECIPIENT])
+  assert.throws(call, { message: TURN_AWARE_REFUSAL })
+})
+
+test('a reaction with no verified sender leaves turn aware tools closed', () => {
+  const tracker = privateTurn.createPrivateTurnTracker({ ownerUserId: OWNER })
+  tracker.rawCard('Reaction', { event_type: 'reaction' })
+  assert.throws(() => turnAwarePrivateTurn({ tracker, markerPaths: [], ownerUserId: OWNER }), {
+    message: privateTurn.TURN_AWARE_UNVERIFIED_REFUSAL,
+  })
+})
 
 test('a verified turn is used as requirePrivateTurn answers it', (t) => {
   const s = session(t)
@@ -180,14 +198,14 @@ test('the admission gate, for every turn aware tool: verified, someone else unve
   }
 })
 
-test('boards, Artifacts and schedules require a verified private turn', async () => {
-  for (const name of ['schedule', 'list_schedules', 'cancel_schedule', 'boards_list', 'artifact_create', 'artifact_update', 'artifact_read', 'artifact_list', 'artifact_versions', 'vault_items', 'vault_request_login', 'vault_fill_prepare']) {
+test('boards, Artifacts, the vault, connected apps and schedules require a verified private turn', async () => {
+  for (const name of ['schedule', 'list_schedules', 'cancel_schedule', 'boards_list', 'artifact_create', 'artifact_update', 'artifact_read', 'artifact_list', 'artifact_versions', 'vault_items', 'vault_request_login', 'vault_fill_prepare', 'apps_list', 'apps_tools', 'apps_run']) {
     const { result, strictCalls } = admit(name, stubTracker(null, null))
     const refused = await result
     assert.equal(strictCalls, 1, name)
     assert.equal(refused?.isError, true, `${name}: an unverified turn is refused, wherever it is`)
   }
-  assert.match(admissionSource, /if \(req\.params\.name\.startsWith\('boards_'\) \|\| req\.params\.name\.startsWith\('artifact_'\) \|\| req\.params\.name\.startsWith\('vault_'\) \|\| \['schedule', 'list_schedules', 'cancel_schedule'\]\.includes\(req\.params\.name\)\) \{/, 'boards, Artifacts, the vault and schedules keep the strict private-turn gate')
+  assert.match(admissionSource, /if \(req\.params\.name\.startsWith\('boards_'\) \|\| req\.params\.name\.startsWith\('artifact_'\) \|\| req\.params\.name\.startsWith\('vault_'\) \|\| req\.params\.name\.startsWith\('apps_'\) \|\| \['schedule', 'list_schedules', 'cancel_schedule'\]\.includes\(req\.params\.name\)\) \{/, 'boards, Artifacts, the vault, connected apps and schedules keep the strict private-turn gate')
 })
 
 test('a prompt carrying several deliveries at once (queued messages, the boot sweep) counts every sender', (t) => {

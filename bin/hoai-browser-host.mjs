@@ -2652,7 +2652,7 @@ export class BrowserHostCore {
       // (a snapshot, a screenshot, the tab list) starts none either, so a download Chrome raises after it stays the owner's.
       // Once the owner used the page, Chrome may raise their download while this action runs or as it ends, and nothing
       // tells the two apart: the owner's window stays open through it (and any action alongside it), until the agent
-      // acts again after it (board row 0ce57b35).
+      // acts again after it.
       const acting = classification.kind !== 'read'
       const afterOwner = acting && slot.ownerUsedSinceAgent === true
       if (acting && !afterOwner) slot.ownerHeldSinceAgent = false

@@ -267,9 +267,10 @@ test('a link that is not https is never fetched', async () => {
 })
 
 test('a file bigger than the ceiling is refused before it is fetched', async () => {
+  // The ceiling is 200 MB since 0.90.41: a paired agent attaches files up to 200 MB.
   await withDir(async (dir) => {
     const { deps: d, seen } = deps(dir, {
-      minted: { url: SIGNED, expiresInSeconds: 300, name: 'huge.mov', mime: 'video/quicktime', size: 101 * 1024 * 1024 },
+      minted: { url: SIGNED, expiresInSeconds: 300, name: 'huge.mov', mime: 'video/quicktime', size: 201 * 1024 * 1024 },
     })
     const r = await handleBoardsTool('boards_download', { board: 'b', attachment_id: ATT }, d)
     assert.equal(r.isError, true)
@@ -412,7 +413,7 @@ test('boards_download is a private tool: refused with no verified turn, like eve
   assert.ok(new RegExp(PRIVATE_TOOL_MATCHER).test('mcp__bgos__boards_download'))
   assert.ok(new RegExp(PRIVATE_TOOL_MATCHER).test('mcp__plugin_bgos_bgos__boards_download'))
   // The daemon's admission gate keys on the prefix, so the tool is gated there too.
-  assert.match(SERVER, /if \(req\.params\.name\.startsWith\('boards_'\) \|\| req\.params\.name\.startsWith\('artifact_'\) \|\| req\.params\.name\.startsWith\('vault_'\) \|\| \['schedule', 'list_schedules', 'cancel_schedule'\]\.includes\(req\.params\.name\)\) \{\n    try \{\n      if \(!lockHeld\)/)
+  assert.match(SERVER, /if \(req\.params\.name\.startsWith\('boards_'\) \|\| req\.params\.name\.startsWith\('artifact_'\) \|\| req\.params\.name\.startsWith\('vault_'\) \|\| req\.params\.name\.startsWith\('apps_'\) \|\| \['schedule', 'list_schedules', 'cancel_schedule'\]\.includes\(req\.params\.name\)\) \{\n    try \{\n      if \(!lockHeld\)/)
 })
 
 test('the daemon declares boards_download on every host, so the canon tells its agent about the tool', () => {

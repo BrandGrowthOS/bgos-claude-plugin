@@ -51,6 +51,7 @@ import {
   HARD_FLOOR_RULES_VERSION,
   classifyCommand,
   classifyFloor,
+  classifyFloorAll,
   classifyPermissionRequest,
   type HardFloorInput,
 } from '../lib/hard-floor.ts'
@@ -58,8 +59,8 @@ import { permissionCardTool } from '../lib/permission-relay.ts'
 
 const sha256 = (value: string): string => createHash('sha256').update(value).digest('hex')
 
-test('the rules version is the cross repo key, and both sides say 3', () => {
-  assert.equal(HARD_FLOOR_FIXTURE_RULES_VERSION, 3)
+test('the rules version is the cross repo key, and both sides say 4', () => {
+  assert.equal(HARD_FLOOR_FIXTURE_RULES_VERSION, 4)
   assert.equal(HARD_FLOOR_RULES_VERSION, HARD_FLOOR_FIXTURE_RULES_VERSION)
 })
 
@@ -74,17 +75,22 @@ test('this plugin carries exactly the fixture rule ids and words, in order', () 
  * The digests, as literals, equal to the backend spec's PINNED_FIXTURE_DIGEST
  * and PINNED_RULES_DIGEST. Change these only together with a fixture copied
  * afresh from the backend.
+ *
+ * 0.87.5 (board row a633fb9c): this copy's example paths name /Users/you and
+ * /home/you instead of our own home folders, so these three literals moved
+ * here first. The BGOS backend copy and its spec must take the same bytes and
+ * literals; until then the two repos differ only in those example paths.
  */
-const PINNED_FIXTURE_DIGEST = 'fcf7ed968947d326bb7afa077f920e5bf5b3657025b8be39f42d8d37ef9599fa'
-const PINNED_CARD_FIXTURE_DIGEST = '87efa65cfcfbd2f24e8a991d1229d5ab53461eb8aeb4619b045590d3ebebd920'
-const PINNED_RULES_DIGEST = 'f92093a8f99e6d472ddc5b5834d044cb628cb54727795247b2189c8f6d5c75e9'
+const PINNED_FIXTURE_DIGEST = 'f7c448bcfeba6bf885838fd2b157e62c72c12a9d31793f1f2d4f9b2e4dd8ca56'
+const PINNED_CARD_FIXTURE_DIGEST = '7e38e0431aeaa9df3d0f7876bd21b609ebdd6d0ef6e4cce88eefde4bb13e372d'
+const PINNED_RULES_DIGEST = '1129586f99287d66f67a3154eff4614c47d8a5799f057a10f9a766fb379b98c5'
 /**
  * sha256 of lib/hard-floor-fixture.ts's BYTES, equal to the backend spec's
  * PINNED_FIXTURE_FILE_SHA256 (the #1623 / #152 shape). The data digests
  * above let a comment, a type or the header drift in one copy while both
  * suites stay green; this does not.
  */
-const PINNED_FIXTURE_FILE_SHA256 = 'ae22949ff2a207422a773f29f2d67107121ee4844037dab8e799823699d9ebbb'
+const PINNED_FIXTURE_FILE_SHA256 = 'ede419ec015f99bb68b230f6cec5cafd89d22a68f96db2a38fbab266c018eccc'
 
 test('pins the fixture data and the rules against the file AND a literal here (regenerate BOTH repos together)', () => {
   const fixture = sha256(JSON.stringify(HARD_FLOOR_FIXTURE))
@@ -168,6 +174,21 @@ test('every named case classifies exactly as the fixture says', () => {
     const got = classifyFloor(testCase.input as HardFloorInput)?.ruleId ?? null
     if (got !== testCase.ruleId) {
       wrong.push(`${testCase.name}: expected ${testCase.ruleId}, got ${got}`)
+    }
+  }
+  assert.deepEqual(wrong, [])
+})
+
+test('every named case keeps every matched kind (classifyFloorAll), as the fixture says', () => {
+  // Version 4: a case with `ruleIds` names more than one kind; every other
+  // case names exactly its single `ruleId` (or none). ruleIds[0] is the single
+  // ruleId, so an older reader that takes only the first reads the same kind.
+  const wrong: string[] = []
+  for (const testCase of HARD_FLOOR_FIXTURE) {
+    const want = testCase.ruleIds ?? (testCase.ruleId === null ? [] : [testCase.ruleId])
+    const got = classifyFloorAll(testCase.input as HardFloorInput).map((m) => m.ruleId)
+    if (JSON.stringify(got) !== JSON.stringify(want)) {
+      wrong.push(`${testCase.name}: expected ${JSON.stringify(want)}, got ${JSON.stringify(got)}`)
     }
   }
   assert.deepEqual(wrong, [])

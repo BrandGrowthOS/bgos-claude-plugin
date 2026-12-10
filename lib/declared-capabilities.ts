@@ -257,6 +257,15 @@
  *                       files_not_declared). Declared right after email_send,
  *                       only while shipsEmailFilesTools(), the files tools'
  *                       own check, holds.
+ *   email_keep_unread   this daemon ships email_keep_unread {email_id,
+ *                       reason}: the agent leaves an email unread for the
+ *                       owner with a short reason the owner sees, and it
+ *                       acks each email card it hands to the live session,
+ *                       so the email turns read by itself
+ *                       (lib/email-read-ack.ts). Declared right after
+ *                       email_files, only while shipsEmailKeepUnreadTool()
+ *                       holds, and inside the 32 tokens the canon fetch
+ *                       sends.
  *   ui_card             this daemon's show_component sends a card the agent
  *                       composes (kind ui_card, mission 168): the tool
  *                       fetches the live renderables catalog on every call
@@ -328,6 +337,7 @@ import { ASK_ANSWERED_TOKEN, ASK_MULTI_SELECT_TOKEN, HARD_FLOOR_RULES_2_TOKEN, H
 import { SESSIONS_LIBRARY, STOP_PAUSES_MISSION } from './session-controls-contract.ts'
 import { EMAIL_LABEL, labelsExternalEmail } from './inbound-channel.ts'
 import { EMAIL_FILES, EMAIL_SEND, shipsEmailFilesTools, shipsEmailTools } from './agent-email-tools.ts'
+import { EMAIL_KEEP_UNREAD, shipsEmailKeepUnreadTool } from './agent-email-tools.ts'
 import { LANE_MEMORY_RPC_TOKEN, PERSON_LANES_TOKEN } from './lane-core.mjs'
 
 /** Declared wherever this plugin runs, on every host and every connection. */
@@ -491,6 +501,7 @@ export function declaredCapabilities(input: {
     ...(labelsExternalEmail() ? [EMAIL_LABEL] : []),
     ...(shipsEmailTools() ? [EMAIL_SEND] : []),
     ...(shipsEmailFilesTools() ? [EMAIL_FILES] : []),
+    ...(shipsEmailKeepUnreadTool() ? [EMAIL_KEEP_UNREAD] : []),
     ...(input.authMode === 'pairing' && input.floorHook === true ? DECLARED_CAPABILITIES_PAIRING : []),
     ...(input.canInjectGoal === true ? DECLARED_CAPABILITIES_INJECTOR : []),
     ...(input.authMode === 'pairing' && input.personLanes === true ? [PERSON_LANES_TOKEN, LANE_MEMORY_RPC_TOKEN] : []),

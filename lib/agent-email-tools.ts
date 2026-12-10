@@ -75,6 +75,29 @@ export const AGENT_EMAIL_SEND_PATH = 'integrations/agent-email/send'
 export const AGENT_EMAIL_OUTBOUND_FILES_PATH = 'integrations/agent-email/outbound-files'
 /** GET <this>/:requestId: the approval an owner's tap issued for that card (server approval, section 3b). */
 export const AGENT_EMAIL_SEND_APPROVALS_PATH = 'integrations/agent-email/send-approvals'
+/** POST {assistantId, emailId, reason}: keep one email unread for the owner, with the reason they see. */
+export const AGENT_EMAIL_KEEP_UNREAD_PATH = 'integrations/agent-email/keep-unread'
+
+/**
+ * The keep unread token: "this daemon ships email_keep_unread". Declared right after EMAIL_FILES only while
+ * shipsEmailKeepUnreadTool() holds; the server tells the keep unread sentence only to a daemon that declares it.
+ */
+export const EMAIL_KEEP_UNREAD = 'email_keep_unread'
+export const EMAIL_KEEP_UNREAD_TOOL = 'email_keep_unread'
+/** The server's cap on the reason, after trimming and folding each run of spaces into one. */
+export const MAX_KEEP_UNREAD_REASON_CHARS = 200
+
+/**
+ * The served canon's keep unread sentence, byte for byte as the backend's capability canon and its Hermes mirror
+ * say it: its own line of the offline canon (lib/capabilities.ts) and the Email From Outside instructions in
+ * server.ts. This repo holds no copy of that canon to compare with, so test/email-keep-unread.test.ts pins the
+ * words as the canon says them.
+ */
+export const AGENT_EMAIL_KEEP_UNREAD_SENTENCE =
+  'An email you are handed turns read for your owner by itself. To leave one unread for your owner, call ' +
+  'email_keep_unread with its email_id and a short reason in your own words, at most 200 characters; your owner ' +
+  'sees Kept for you: <reason>, and it stays unread until they open it. Reading or keeping an email never changes ' +
+  'what you may send.'
 
 /**
  * Wire shapes v7 (F5): every agent email route (the send, the drafts and the
@@ -349,8 +372,11 @@ export const EMAIL_TOOL_DECLS = Object.freeze([
       'for me on, it sends only to your owner\'s sending list and within the daily ' +
       'limits; otherwise, or when a rule stops it, it saves a draft for your owner and ' +
       'says why. When your owner chose Always ask, each send first waits for their ' +
-      'approval on a card. Say exactly what it answered, and never say an email was ' +
-      'sent unless it answered sent. With files there is no card: the server decides by your owner\'s setting. ' +
+      'approval on a card. In Ask me before every send, a send waits for your owner\'s ' +
+      'Send (on the email card in your chat with them, or the draft in your Email chat): ' +
+      'that is the normal path, so say it is waiting for their Send, never that you cannot ' +
+      'send email. Say exactly what it answered, and never say an email was ' +
+      'sent unless it answered sent. With files there is no approval card: the server decides by your owner\'s setting. ' +
       EMAIL_SIGNATURE_SENTENCE + ' ' + AGENT_EMAIL_FILES_SENTENCE,
     inputSchema: {
       type: 'object' as const,
@@ -550,7 +576,7 @@ export function emailCallRefusal(name: string, rawArgs: unknown, secrets: readon
   return secretRefusal(name, target.kind === 'new' ? [target.to, target.subject, text] : [text], secrets) ?? filesLexicalRefusal(name, files, fileCtx)
 }
 
-/** Rule 4's steps 1 and 2 on every path, with no file system call: why one is refused, or null. */
+/** Rule 4's steps 1 and 2 on every path, with no file system call on a path (only the owner's home is resolved): why one is refused, or null. */
 function filesLexicalRefusal(tool: string, files: readonly string[], fileCtx: OutboundFileCtx = {}): string | null {
   for (const path of files) {
     const why = outboundFileLexicalRefusal(path, fileCtx)
@@ -587,7 +613,31 @@ const HELD_REASONS: Readonly<Record<string, string>> = Object.freeze({
   owner_limit: 'your owner\'s agents sent 100 emails today',
   warm_up_limit: 'the daily limit for the new sending domain is reached',
   thread_limit: 'this conversation already had 5 emails today',
+  approval_required: 'your owner approves every email before it is sent and this send did not carry their approval for exactly this email',
+  too_long_to_approve: 'it is too long for an approval card, so only your owner can send it',
+  domain_off: 'your company email domain is not ready to send, or your owner\'s plan no longer includes it',
 })
+
+/**
+ * A send that waits for the owner's Send is the expected path in Ask me before every send, not a failure: the agent
+ * says it waits and never that it cannot send (an owner report, 2026-12-07: agents answered "I cannot send an email").
+ */
+const WAITS_FOR_SEND = 'That is the expected path, not a failure: tell your owner in one line that it is waiting for their Send, and never say you cannot send email. Do not send it again.'
+
+/** The held reason as the agent reads it, or null for none. */
+function heldWhy(reason: string | null): string | null {
+  if (reason === null) return null
+  return Object.hasOwn(HELD_REASONS, reason) ? HELD_REASONS[reason]! : `a sending rule stopped it (${reason.replace(/[^a-z_]/g, '').slice(0, 40)})`
+}
+
+/**
+ * The server posted the email card in the agent's chat with its owner (`waiting_for_owner`): the owner sends it,
+ * edits it first, or keeps it as a draft there.
+ */
+function waitingOnCardText(reason: string | null, where: string): string {
+  const why = heldWhy(reason)
+  return `Waiting for your owner: the email is on a card in your chat with them, where they can send it, edit it first, or keep it as a draft${why ? `; it did not go by itself because ${why}` : ''} (${where}). Not sent yet. ${WAITS_FOR_SEND}`
+}
 
 function draftLine(answer: Record<string, unknown>): string {
   const draft = answer && typeof answer === 'object' ? (answer as Record<string, unknown>) : {}
@@ -604,6 +654,9 @@ function renderSend(answer: unknown, text = '', { alwaysAskOff = false, withoutC
     return { content: [{ type: 'text', text: `Sent (${draftLine(draft)}). It shows in your Email chat as sent by you; tell your owner.\n${json}` }] }
   }
   const reason = typeof a.reason === 'string' ? a.reason : null
+  if (a.outcome === 'waiting_for_owner') {
+    return { content: [{ type: 'text', text: `${waitingOnCardText(reason, draftLine(draft))}\n${json}` }] }
+  }
   // v7: the server names it. An approval was needed and the text is over what any card can approve.
   if (a.outcome === 'draft' && reason === 'too_long_to_approve') {
     return { content: [{ type: 'text', text: `${emailSendTooLongDraftText(Array.from(text).length, draftLine(draft))}\n${json}` }] }
@@ -626,10 +679,15 @@ function renderSend(answer: unknown, text = '', { alwaysAskOff = false, withoutC
     }
   }
   if (a.outcome === 'draft') {
-    const why = reason === null
-      ? 'your owner sends every email themselves, so it waits as a draft for them'
-      : `${Object.hasOwn(HELD_REASONS, reason) ? HELD_REASONS[reason] : `a sending rule stopped it (${reason.replace(/[^a-z_]/g, '').slice(0, 40)})`}, so it waits as a draft for your owner with that reason shown`
-    return { content: [{ type: 'text', text: `Not sent: ${why} (${draftLine(draft)}). Do not try again; tell your owner.\n${json}` }] }
+    if (reason === null) {
+      // Ask me before every send (and Drafts only): the owner sends the draft with Send, where they can edit it first.
+      // With a cardId (Drafts only while the email card is on) it is on the card in the agent's chat with its owner.
+      const where = typeof a.cardId === 'string' && a.cardId !== ''
+        ? 'on a card in your chat with them, where they can open it, edit it and send it'
+        : 'in your Email chat, where they send it with Send and can edit it first'
+      return { content: [{ type: 'text', text: `Not sent yet: it waits as a draft for your owner, ${where} (${draftLine(draft)}). ${WAITS_FOR_SEND}\n${json}` }] }
+    }
+    return { content: [{ type: 'text', text: `Not sent: ${heldWhy(reason)}, so it waits as a draft for your owner with that reason shown (${draftLine(draft)}). Do not try again; tell your owner.\n${json}` }] }
   }
   return {
     content: [{ type: 'text', text: `Not sent as far as HOAI can tell: the server did not answer sent. Tell your owner.\n${json}` }],
@@ -721,6 +779,10 @@ function filesSendRender(answer: unknown, count: number): EmailToolResult {
   const files = emailFilesCountWords(new Array(count))
   if (a.outcome === 'sent') {
     return { content: [{ type: 'text', text: `Sent with ${files} (${draftLine(draft)}). It shows in your Email chat as sent by you; tell your owner.\n${json}` }] }
+  }
+  if (a.outcome === 'waiting_for_owner') {
+    const reason = typeof a.reason === 'string' ? a.reason : null
+    return { content: [{ type: 'text', text: `${waitingOnCardText(reason, `${draftLine(draft)}, with ${files}`)}\n${json}` }] }
   }
   if (a.outcome === 'draft') {
     const reason = typeof a.reason === 'string' ? a.reason : null
@@ -896,4 +958,131 @@ export async function handleEmailTool(name: string, rawArgs: unknown, deps: Emai
       ? `email_send failed, so treat it as not sent and tell your owner: ${errorText(err)}`
       : `email_send did not get an answer, so the email may have been sent: do not send it again; tell your owner to look in the Email chat. ${errorText(err)}`)
   }
+}
+
+// ── email_keep_unread: leave one email unread for the owner ─────────────────
+//
+// An email handed to the live session turns read for the owner by itself (lib/email-read-ack.ts). This tool is how
+// the agent leaves one unread for them instead, with a short reason the owner sees as "Kept for you: <reason>".
+// It sends nothing and changes no sending rule, so it is admitted in the email's own turn: it is in no private tool
+// matcher and needs no send turn (emailToolNeedsTurn is false for it).
+
+export const EMAIL_KEEP_UNREAD_TOOL_DECLS = Object.freeze([
+  {
+    name: EMAIL_KEEP_UNREAD_TOOL,
+    description:
+      'Keep this email unread for your owner, with a short reason they will see as Kept for you: <reason>. ' +
+      'An email you are handed turns read for your owner by itself; use this when your owner should look at it ' +
+      'themselves. It stays unread until they open it. It sends nothing and never changes what you may send.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        email_id: {
+          type: 'string',
+          description: 'The `email_id` from the meta of the email delivered to you.',
+        },
+        reason: {
+          type: 'string',
+          maxLength: MAX_KEEP_UNREAD_REASON_CHARS,
+          description:
+            `Why your owner should look at it, in a few plain words, at most ${MAX_KEEP_UNREAD_REASON_CHARS} characters. ` +
+            'Your owner sees it beside the email.',
+        },
+      },
+      required: ['email_id', 'reason'],
+      additionalProperties: false,
+    },
+  },
+])
+
+/**
+ * Does this build ship email_keep_unread, taking an email id and a reason? EMAIL_KEEP_UNREAD is declared only while
+ * this holds, so a build that lost the tool stops promising it.
+ */
+export function shipsEmailKeepUnreadTool(
+  decls: ReadonlyArray<{ name: string; inputSchema?: unknown }> = EMAIL_KEEP_UNREAD_TOOL_DECLS,
+): boolean {
+  const decl = decls.find((d) => d.name === EMAIL_KEEP_UNREAD_TOOL)
+  const schema = decl?.inputSchema as { properties?: Record<string, { type?: unknown }>; required?: unknown } | undefined
+  const required = Array.isArray(schema?.required) ? (schema!.required as unknown[]) : []
+  return (
+    decl !== undefined &&
+    schema?.properties?.email_id?.type === 'string' &&
+    schema?.properties?.reason?.type === 'string' &&
+    required.includes('email_id') &&
+    required.includes('reason')
+  )
+}
+
+const KEEP_UNREAD_ARGS: ReadonlySet<string> = new Set(['email_id', 'reason'])
+
+export interface EmailKeepUnreadDeps {
+  /** POSTs `body` to `path` with these extra headers (the caller header). */
+  post: (path: string, body: Record<string, unknown>, headers: Record<string, string>) => Promise<unknown>
+  assistantId: string | number
+  /**
+   * The headers of the turn admitted for this call (server.ts: the turn aware
+   * admission), so the server knows whose turn it is: a person the agent is
+   * shared with is named, the owner's own turn names nobody. They never
+   * change which agent is the caller.
+   */
+  turnHeaders?: Record<string, string>
+}
+
+/** The turn's headers without any caller header of their own; this agent's caller header goes last. */
+function keepUnreadHeaders(turnHeaders: Record<string, string> | undefined, assistantId: number): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [key, value] of Object.entries(turnHeaders ?? {})) {
+    if (key.toLowerCase() === 'x-caller-assistant-id' || typeof value !== 'string') continue
+    out[key] = value
+  }
+  return { ...out, ...agentEmailCallerHeaders(assistantId) }
+}
+
+/** The reason as the server keeps it: trimmed, each run of spaces or line breaks one space. */
+export function foldKeepUnreadReason(reason: string): string {
+  return reason.replace(/\s+/g, ' ').trim()
+}
+
+/** One email_keep_unread call: check the arguments, post, answer in plain words. */
+export async function handleEmailKeepUnread(rawArgs: unknown, deps: EmailKeepUnreadDeps): Promise<EmailToolResult> {
+  const tool = EMAIL_KEEP_UNREAD_TOOL
+  if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
+    return fail(`${tool} needs email_id (from the email's meta) and a short reason.`)
+  }
+  const args = rawArgs as Record<string, unknown>
+  for (const key of Object.keys(args)) {
+    if (!KEEP_UNREAD_ARGS.has(key)) return fail(`${tool} does not take "${key.slice(0, 40)}". It takes email_id and reason.`)
+  }
+  const emailId = typeof args.email_id === 'string' ? args.email_id.trim() : ''
+  if (emailId === '') return fail(`${tool} needs email_id: the email_id from the meta of the email delivered to you.`)
+  if (!UUID.test(emailId)) return fail(`${tool}: email_id must be the email_id from the email's meta (a uuid).`)
+  if (typeof args.reason !== 'string') return fail(`${tool} needs a short reason your owner will see.`)
+  const reason = foldKeepUnreadReason(args.reason)
+  if (reason === '') return fail(`${tool} needs a short reason your owner will see.`)
+  if (reason.length > MAX_KEEP_UNREAD_REASON_CHARS) {
+    return fail(`${tool}: the reason is ${reason.length} characters; at most ${MAX_KEEP_UNREAD_REASON_CHARS}. Say it in fewer words.`)
+  }
+  const control = controlIn(reason)
+  if (control) return fail(`${tool}: the reason holds a control character (${control}); plain words only.`)
+  if (LONE_SURROGATE.test(reason)) return fail(`${tool}: the reason holds a broken character; write it again whole.`)
+  const assistantId = Number(deps.assistantId)
+  if (!Number.isSafeInteger(assistantId) || assistantId <= 0) return fail(`${tool}: this daemon has no agent id, so nothing was kept.`)
+  try {
+    await deps.post(AGENT_EMAIL_KEEP_UNREAD_PATH, { assistantId, emailId, reason }, keepUnreadHeaders(deps.turnHeaders, assistantId))
+  } catch (err) {
+    const status = statusOf(err)
+    if (status === 404) {
+      return fail('Not kept: the server found no such email for you, or email is off for your owner. Use the email_id from the meta of an email delivered to you.')
+    }
+    if (status === 403) {
+      return fail('Not kept: this agent is not allowed to keep that email unread (it was not delivered to you, or this connection may not do it). Nothing changed.')
+    }
+    if (status === 400) {
+      return fail(`Not kept: the server refused the reason. Write a short plain reason, at most ${MAX_KEEP_UNREAD_REASON_CHARS} characters, and try again.`)
+    }
+    if (status !== null) return fail(`Not kept: the server answered ${status}. The email stays as it was.`)
+    return fail('Not kept as far as HOAI can tell: the server did not answer. You may try once more.')
+  }
+  return { content: [{ type: 'text', text: 'Kept unread for your owner.' }] }
 }

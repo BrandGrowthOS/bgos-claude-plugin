@@ -363,6 +363,11 @@ function streamLane(extra: Record<string, unknown> = {}) {
     SRC.includes('\nconst roomAgentSettler = createRoomAgentSettler')
       ? serverFunction('const roomAgentSettler = createRoomAgentSettler', '\n})\n')
       : '',
+    // The stream's reply boundary, where server.ts keeps it in a helper: the real one, so a clear is the real decision.
+    ...(SRC.includes('\nfunction streamAssistantBoundary(')
+      ? [serverConst('assistantLandings'), serverConst('ASSISTANT_LANDINGS_PER_CHAT'),
+          serverFunction('function noteAssistantLanding('), serverFunction('function streamAssistantBoundary(')]
+      : []),
     serverFunction('async function applyStreamMessage('),
     ...(extra.withUpdate ? [serverFunction('async function applyStreamUpdate(')] : []),
   ].join('\n')
@@ -1136,7 +1141,8 @@ test('reader: a poll envelope carries the same room author as a flat push', () =
 })
 
 test('stream: this agent\'s own message is its reply boundary and never wakes it', async () => {
-  const { fn, run, clock } = streamLane()
+  // A human message older than this agent's row waits for the reply.
+  const { fn, run, clock } = streamLane({ pendingInbounds: new Map([[CHAT, { messageId: 9050 }]]) })
   await fn(streamUpdate(streamAgentRow({ senderAssistantId: Number(ASSISTANT_ID) })), 'message_new')
   assert.equal(run.notifications.length, 0)
   assert.deepEqual(run.cleared, [CHAT], 'it ends the pending reply, as it always did')
