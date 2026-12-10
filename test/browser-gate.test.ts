@@ -218,6 +218,54 @@ test('an answered card with a choice the host cannot read is a DENIAL, not a ret
   assert.equal(ran, 0, 'an unreadable answer must never run the action')
 })
 
+function resumeCard(srv: ReturnType<typeof server>, card: Card, choices: string[]) {
+  return keeper(srv).watch({
+    key: ASK.key, assistantId: ASK.assistantId, kind: ASK.kind,
+    gateId: card.gateId, expiresAt: card.expiresAt, pollMs: POLL_MS, choices,
+  })
+}
+
+for (const restart of [false, true]) {
+  test(`a ${restart ? 'resumed' : 'new'} gate keeps the offered choices when the caller changes its menu`, async () => {
+    const srv = server()
+    const original = keeper(srv)
+    const choices = ['allow_once', 'deny']
+    const raised = original.raise({ ...ASK, choices })
+    const [card] = srv.cards
+    let answer = raised
+    let callerMenu = choices
+    if (restart) {
+      original.closeAll()
+      await raised
+      callerMenu = [...(card.choices as string[])]
+      answer = resumeCard(srv, card, callerMenu)
+    }
+    callerMenu.push('trust_site')
+    srv.answer(String(card.gateId), 'trust_site')
+    const outcome = await answer
+    assert.equal(outcome.allowed, false)
+    assert.equal(outcome.reason, 'denied_by_owner')
+    assert.equal(outcome.choice, null)
+    assert.deepEqual(card.choices, ['allow_once', 'deny'])
+  })
+}
+
+test('a resumed gate accepts Allow once only with a recorded offer', async () => {
+  for (const choices of [['allow_once', 'deny'], []]) {
+    const srv = server()
+    const original = keeper(srv)
+    const raised = original.raise({ ...ASK, choices: ['allow_once', 'deny'] })
+    const [card] = srv.cards
+    original.closeAll()
+    await raised
+    const resumed = resumeCard(srv, card, choices)
+    srv.answer(String(card.gateId), 'allow_once')
+    const outcome = await resumed
+    assert.equal(outcome.allowed, choices.includes('allow_once'))
+    if (!choices.length) assert.equal(outcome.reason, 'denied_by_owner')
+  }
+})
+
 test('a card the server reports EXPIRED refuses, and the action does not run', async () => {
   const srv = server()
   const g = keeper(srv)

@@ -852,6 +852,26 @@ for (const choice of ['allow_once', 'deny'] as const) {
 
 const agentDownloadChoices = ['allow_once', 'allow_session', 'trust_site', 'deny']
 
+test("the agent's download card remembers Allow for this session", async () => {
+  const s = setup()
+  try {
+    const origin = 'https://files.example.com'
+    await s.call('browser_navigate', { url: origin })
+    const engine = s.engines[0]
+    const row = engine.onDownload(fakeDownload(engine.heldDir, 'first.csv'))
+    await until(() => s.srv.cards.some(card => card.gateId === row.askGateId), () => 'first download card')
+    assert.ok(s.srv.cards.find(card => card.gateId === row.askGateId)!.choices.includes('allow_session'))
+    s.srv.answer(row.askGateId, 'allow_session')
+    await until(() => row.state === 'saved', () => 'first file saved')
+    assert.equal(s.pool.peek(s.ctx).grants[origin]?.downloads, 'allow')
+    const next = engine.onDownload(fakeDownload(engine.heldDir, 'second.csv'))
+    await until(() => next.state === 'saved', () => 'second file saved with the session grant')
+    assert.equal(s.srv.cards.filter(card => card.kind === 'download').length, 1)
+  } finally {
+    s.done()
+  }
+})
+
 for (const ownerFile of [true, false]) {
   test(`the ${ownerFile ? "owner's" : "agent's"} download card offers the choices for that file`, async () => {
     const s = setup()
@@ -949,6 +969,27 @@ test("the owner's ask nobody answers is kept for them, and after the host restar
     } finally {
       fresh.stop()
     }
+  } finally {
+    s.done()
+  }
+})
+
+test("waiting on an old owner file card says no agent action was waiting", async (t) => {
+  const s = setup()
+  try {
+    await s.call('browser_navigate', { url: 'https://files.example.com/' })
+    const raise = s.gates.raise.bind(s.gates)
+    t.mock.method(s.gates, 'raise', (card: Parameters<typeof raise>[0]) => raise({ ...card, choices: agentDownloadChoices }), { times: 1 })
+    const { row, gate } = await ownerAskAfterHandBack(s)
+    s.srv.answer(gate.gateId, 'allow_session')
+    await until(() => row.askGateId !== gate.gateId, () => 'replacement file card')
+    const waited = await s.call('hoai_browser_wait_gate', { gate_id: gate.gateId })
+    assert.equal(waited.isError, false)
+    assert.equal(waited.text, 'No action of yours was waiting to run.')
+    assertNamesNothing(waited.text, row, 'waiting on the old card')
+    assert.equal(s.gates.pending(s.pool.slotKey(s.ctx))?.gateId, row.askGateId)
+    s.srv.answer(row.askGateId, 'deny')
+    await until(() => row.state === 'deleted', () => 'new card settled')
   } finally {
     s.done()
   }
@@ -1097,6 +1138,32 @@ for (const [timing, ownerFile, adopted] of [
     }
   })
 }
+
+test("a late report for the agent's already kept file uses the original card", async () => {
+  const s = setup()
+  try {
+    await s.call('browser_navigate', { url: 'https://files.example.com/' })
+    const engine = s.engines[0]
+    const downloads = s.pool.peek(s.ctx).downloads
+    const download = fakeDownload(engine.heldDir, 'sample.csv', 'file contents')
+    downloads.unclaimedAfterMs = 0
+    downloads._tick()
+    await until(() => downloads.records[0]?.notice?.told, () => 'original kept notice')
+    const kept = downloads.records[0]
+    assert.equal(kept.owner, false)
+    const card = kept.notice.gateId
+    const reported = engine.onDownload(download)
+    assert.equal(reported.handle, kept.handle)
+    assert.equal(downloads.records.length, 1)
+    s.srv.answer(card, 'allow_once')
+    await until(() => kept.state === 'saved', () => 'file saved through the original notice')
+    assert.equal(readFileSync(kept.savedPath, 'utf8'), 'file contents')
+    assert.equal(s.srv.cards.filter(c => c.kind === 'download').length, 1)
+    assert.match((await s.call('hoai_browser_status')).text, /saved in your browser folder/)
+  } finally {
+    s.done()
+  }
+})
 
 test("the owner's downloads never push the agent's own out of status", async () => {
   const s = setup()

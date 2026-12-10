@@ -2,9 +2,13 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.40
+
+**Browser permission cards accept only the choices they show.** Allow once covers one action. A session or site choice takes effect only when the card offers it. On your own file's card, an answer the card did not offer counts as no answer. The browser keeps the file for you if it fits, without asking again. An internal safety limit caps repeat requests at three. A late browser report uses the original kept file and its card. Waiting on a finished request now tells the agent when it had no action waiting to run.
+
 ## 0.91.36
 
-**Files you download while you control the browser stay private.** The browser keeps a download out of the agent's status and replies even when it first sees the file still arriving and you hand control back before it finishes. Tapping the file's card also keeps its details private. Choose Allow once to share the saved filename with the agent. The host recognizes your file even if the browser reports it several agent actions later. Your file's card offers only Allow once and Deny so it cannot change site permissions. A session or site answer on an older card leaves the file in place and asks you to choose again.
+**Files you download while you control the browser stay private.** The browser keeps a download out of the agent's status and replies even when it first sees the file still arriving and you hand control back before it finishes. Tapping the file's card also keeps its details private. Choose Allow once to share the saved filename with the agent. The host can recognize your file when it saw the file arriving, even if the browser reports it several agent actions later. Your file's card offers only Allow once and Deny so it cannot change site permissions. A session or site answer on an older card leaves the file in place and asks you to choose again.
 
 ## 0.91.35
 

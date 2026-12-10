@@ -137,6 +137,44 @@ async function answerOnce(agentRoot: string, id: number, choice: string) {
   await host.stop()
 }
 
+for (const principal of [OWNER, 'user-sample']) {
+  for (const choice of ['allow_once', 'allow_session', 'trust_site']) {
+    test(`navigation accepts only offered choices on the ${principal === OWNER ? 'full' : 'restricted'} card: ${choice}`, async () => {
+      const r = root()
+      const host = startHost(r.agentRoot, choice)
+      try {
+        host.core.isOwnerPrincipal = (ctx: { principal: string }) => ctx.principal === OWNER
+        const ctx = { assistantId: 42, principal }
+        const result = await host.core.callTool(ctx, 'browser_navigate', { url: SITE + '/' })
+        const [card] = host.srv.cards
+        const full = principal === OWNER
+        assert.deepEqual(card.choices, full
+          ? ['allow_once', 'allow_session', 'always_allow', 'trust_site', 'deny']
+          : ['allow_once', 'deny'])
+        const slot = host.pool.peek(ctx)!
+        const allowed = full || choice === 'allow_once'
+        const remembered = full && choice !== 'allow_once'
+        const settings = hostSettings.readSettings(slot.paths.profileDir).settings
+        const outcome = await host.core.gates.attach(card.gateId)
+        assert.deepEqual({
+          allowed: outcome.allowed, reason: outcome.reason, refused: result.isError === true,
+          page: slot.engine.pages()[0].url(),
+          grant: slot.grants?.[SITE],
+          savedGrants: hostProfiles.sessionGrants(settings, host.core._profileKey(ctx)),
+        }, {
+          allowed, reason: allowed ? undefined : 'denied_by_owner', refused: !allowed,
+          page: allowed ? SITE + '/' : 'about:blank',
+          grant: remembered ? (choice === 'trust_site' ? { trust: 'allow' } : { access: 'allow' }) : undefined,
+          savedGrants: full && choice === 'trust_site' ? { [SITE]: { trust: 'allow' } } : {},
+        })
+      } finally {
+        await host.stop()
+        r.done()
+      }
+    })
+  }
+}
+
 test('Always allow survives a host restart for the same agent, filed under its assistant key in its own folder', async () => {
   const r = root()
   try {

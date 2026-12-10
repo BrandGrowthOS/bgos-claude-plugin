@@ -2573,7 +2573,7 @@ export class BrowserHostCore {
 
   /** The held action's result, for a call that waited the gate out. */
   async _runHeld(answer) {
-    if (!answer.ran) return text('The owner allowed it. Nothing was held to run, so ask again for the action you wanted.')
+    if (!answer.ran) return text('No action of yours was waiting to run.')
     try {
       return toolResult(await answer.ran)
     } catch (err) {
