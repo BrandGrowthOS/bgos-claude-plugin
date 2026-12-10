@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.35
+
+**Agents get past Claude Code's start up questions again after a restart.** Claude Code 2.1.341 writes the footer of those questions in lowercase ("enter to confirm · esc to cancel"). The plugin looked for "Enter to confirm" with a capital E, so after an account switch it answered nothing on the development channels warning, waited, and left agents for a person. The footer now matches in either case, in the start up answers (`lib/gate-block.tcl`) and in the usage limit watch (`lib/limit-screen.mjs`). Nothing else about when a key is pressed changes.
+
 ## 0.91.32
 
 **An email attachment is sent only when HOAI can confirm the file it opened is the one you named.** Before attaching, the plugin checks that the opened file is still at that location, is a plain file and has one name only. On macOS the location lookup now stops at its timeout. When the location cannot be confirmed, the file is not attached and the agent gets one plain sentence saying so.

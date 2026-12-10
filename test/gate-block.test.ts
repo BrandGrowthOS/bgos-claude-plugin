@@ -66,7 +66,7 @@ test('gate block: a gate is its FOOTER phrase, not the bare word, and the match 
   // Found by review: hoai resumes sessions, so a transcript that says "can you
   // confirm the booking" is painted above the prompt. Keyed on the bare word,
   // the supervisor called that an unanswerable gate and killed a healthy agent.
-  assert.match(code, /set hoai_footer "Enter\$\{hoai_gap\}to\$\{hoai_gap\}confirm"/)
+  assert.match(code, /set hoai_footer "\\\[Ee\\\]nter\$\{hoai_gap\}to\$\{hoai_gap\}confirm"/)
   assert.doesNotMatch(code, /\)confirm\}/, 'no rule may key on the bare word any more')
   for (const gate of ['safety', 'Bypass', 'channels', 'Resuming']) {
     assert.match(code, new RegExp(`-re "${gate}\\(\\.\\*\\?\\)\\$\\{hoai_footer\\}"`), gate)
@@ -164,6 +164,10 @@ const GATES = {
   'resume-flipped':   { head: 'Resuming the full session will consume a substantial portion. We recommend resuming from a summary.', opts: ['1. Resume full session as-is', '2. Resume from summary (recommended)'], want: 1 },
   'unknown-gate':     { head: 'Claude Code would like to enable shiny new telemetry.', opts: ['Decline', 'Allow'], want: -1 },
   'trust-reworded':   { head: 'Quick safety check: do you vouch for this place?', opts: ['Nope', 'Sure thing'], want: -1 },
+  // Claude Code 2.1.341 paints the footer in lowercase (seen live 2026-12-10, an account switch stranded agents)
+  'channels-lower':   { head: 'WARNING: Loading development channels\\r\\n is for local channel development only.', opts: ['1. I am using this for local development', '2. Exit'], want: 0, foot: ' enter to confirm \\u00b7 esc to cancel' },
+  'trust-lower':      { head: 'Accessing workspace:\\r\\n Quick safety check: Is this a project you trust?', opts: ['No, exit', 'Yes, I trust this folder'], want: 1, foot: ' enter to confirm \\u00b7 esc to cancel' },
+  'unknown-lower':    { head: 'Claude Code would like to enable shiny new telemetry.', opts: ['Decline', 'Allow'], want: -1, foot: ' enter to confirm \\u00b7 esc to cancel' },
 }
 if (mode === 'dies') process.exit(0)
 // a claude too old for the launch flag: it prints this and exits 1 at once (board row 84296679)
@@ -194,7 +198,7 @@ process.stdin.on('data', (d) => {
     else setTimeout(() => process.exit(0), 100)
   }
 })
-if (gate) process.stdout.write(gate.head + '\\r\\n' + lines() + '\\r\\n Enter to confirm\\r\\n')
+if (gate) process.stdout.write(gate.head + '\\r\\n' + lines() + '\\r\\n' + (gate.foot ?? ' Enter to confirm') + '\\r\\n')
 // a resumed transcript that SAYS confirm, then a perfectly healthy live footer a moment later
 if (mode === 'resumed-transcript') { process.stdout.write('> Can you confirm the booking for Friday? Press Enter to confirm it.\\r\\n'); setTimeout(() => process.stdout.write(LIVE), 400) }
 // signed IN, with a tip line that merely mentions /login
@@ -275,6 +279,16 @@ test('behaviour: the dev-channels gate gets Enter as painted today, and Down the
   // The prose above the options says "local", so a rule keyed on that word would
   // read the prose, call the wanted option first, and press Enter on "Exit".
   assert.deepEqual([flipped.outcome, flipped.answered, flipped.keys], ['live', 'channels', DOWN_ENTER])
+})
+
+test('behaviour: the lowercase footer of Claude Code 2.1.341 ("enter to confirm") is still read as a gate', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  const [channels, trust, unknown] = await Promise.all([runBlock('channels-lower'), runBlock('trust-lower'), runBlock('unknown-lower')])
+  assert.deepEqual([channels.outcome, channels.answered, channels.keys], ['live', 'channels', ENTER])
+  assert.deepEqual([trust.outcome, trust.answered, trust.keys], ['live', 'trust', DOWN_ENTER])
+  // An unknown gate is still named, and still gets nothing.
+  assert.match(unknown.outcome, /^gate-unrecognised/)
+  assert.equal(unknown.keys, NOTHING)
 })
 
 test('behaviour: a selection that visibly goes BACK to the declining option is moved again, never confirmed there', SLOW, async () => {
