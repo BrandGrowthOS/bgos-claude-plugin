@@ -793,6 +793,8 @@ import {
 } from './lib/always-on-reconcile.js'
 import { serviceNotesFrom, serviceRefusalFrom } from './lib/agent-service.mjs'
 import { createHelperAnswerRecorder } from './lib/helper-account-answer.js'
+import { claudeSwapAnswer } from './lib/engine-swap-answer.mjs'
+import { engineSwapEnabled } from './lib/engine-swap-files.mjs'
 import { heldBadCheckoutVersion, installedPluginsPath, resolvePendingRestartVersion } from './lib/pending-restart.js'
 import {
   AGENT_STATE_FILE_NAME,
@@ -7603,6 +7605,11 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         // (message_id: N)...") verbatim into THIS session's transcript, so
         // the minted id is positive proof of which transcript is ours.
         if (msgId != null) sessionBinder.recordReplyMessageId(msgId)
+        if ((answeringInboundId != null || reply_to_id != null) &&
+            recordEngineAnswer && lockHeld && channelArmed && hookEndedSessionId === null) {
+          const session = liveSessionId ?? process.env.CLAUDE_CODE_SESSION_ID ?? basename(sessionBinder.provenTranscriptPath() ?? '', '.jsonl')
+          recordEngineAnswer(session)
+        }
         // Fast-poll scope for the tap (0.38.26). Without the Agent Update
         // Stream a click reaches this daemon only on the chat sweep, and the
         // WS-healthy sweep is five minutes; a fresh prompt puts its chat on the
@@ -10060,6 +10067,9 @@ const recordHelperAccountAnswer = createHelperAnswerRecorder({
   env: process.env, home: homedir(), assistantId: ASSISTANT_ID, stateDir: pathDirname(CURSOR_FILE_PATH),
   projectDir: sessionBinder.projectDirectory, cwd: LAUNCH_CWD,
 })
+const recordEngineAnswer = AUTH.mode === 'pairing' && engineSwapEnabled(process.env)
+  ? claudeSwapAnswer(agentStateDir(homedir(), ASSISTANT_ID), ASSISTANT_ID)
+  : null
 
 // Outbound email files, final pre push fix: this daemon's own Claude and HOAI folders wherever they were moved, which
 // the name patterns (~/.claude*, ~/.bgos-*) cannot see: the resolved CLAUDE_CONFIG_DIR, the plugin state folder as
@@ -17091,6 +17101,13 @@ function sessionStatusFacts(): SessionFacts {
   }
 }
 
+const resolveProjectMemory = (agentDir: string, configDir: string) => resolveMemoryFolder({
+  fs: nodeMemoryFs, agentDir, configDir, home: homedir(), env: process.env,
+})
+const swapMemory = recordEngineAnswer ? memoizeFor(AGENT_STATE_MAX_INTERVAL_MS, Date.now, () => {
+  const resolved = resolveProjectMemory(LAUNCH_CWD, CLAUDE_CONFIG_DIR)
+  return resolved.ok ? resolved.memDir : null
+}) : null
 const agentStatePublisher = new AgentStatePublisher({
   path: pathJoin(pathDirname(CURSOR_FILE_PATH), AGENT_STATE_FILE_NAME),
   pid: process.pid,
@@ -17098,6 +17115,7 @@ const agentStatePublisher = new AgentStatePublisher({
   shouldPublish: () => lockHeld,
   snapshot: () => ({
     assistantId: ASSISTANT_ID,
+    ...(swapMemory ? { swapMemoryDir: swapMemory() } : {}),
     claudePid: agentClaudePid(),
     runningVersion: RUNNING_VERSION,
     pendingRestartVersion: agentStatePendingRestart(),
@@ -17676,14 +17694,7 @@ const MEMORY_AGENT_DIR = LAUNCH_CWD
 const memoryRpc = new MemoryRpcHandler({
   store: createClaudeMemoryStore({
     fs: nodeMemoryFs,
-    resolve: () =>
-      resolveMemoryFolder({
-        fs: nodeMemoryFs,
-        agentDir: LAUNCH_CWD,
-        configDir: CLAUDE_CONFIG_DIR,
-        home: homedir(),
-        env: process.env,
-      }),
+    resolve: () => resolveProjectMemory(LAUNCH_CWD, CLAUDE_CONFIG_DIR),
     trashDir: pathJoin(
       pluginStateDirFor({
         env: process.env,

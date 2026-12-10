@@ -333,6 +333,7 @@
  */
 
 import { groupLevelsEnabled } from './group-lane-args.ts'
+import { engineSwapEnabled } from './engine-swap-files.mjs'
 import { ASK_ANSWERED_TOKEN, ASK_MULTI_SELECT_TOKEN, HARD_FLOOR_RULES_2_TOKEN, HARD_FLOOR_TOKEN, PERMISSION_CARD, PLAN_CARD } from './claude-capability-tokens.js'
 import { SESSIONS_LIBRARY, STOP_PAUSES_MISSION } from './session-controls-contract.ts'
 import { EMAIL_LABEL, labelsExternalEmail } from './inbound-channel.ts'
@@ -498,6 +499,7 @@ export function declaredCapabilities(input: {
 }): readonly string[] {
   return [
     ...DECLARED_CAPABILITIES_BASE,
+    ...(input.authMode === 'pairing' && engineSwapEnabled(process.env) ? ['engine_swap'] : []),
     ...(labelsExternalEmail() ? [EMAIL_LABEL] : []),
     ...(shipsEmailTools() ? [EMAIL_SEND] : []),
     ...(shipsEmailFilesTools() ? [EMAIL_FILES] : []),
