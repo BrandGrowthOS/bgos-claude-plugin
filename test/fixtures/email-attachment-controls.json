@@ -1,0 +1,1442 @@
+[
+  {
+    "id": "F001",
+    "scenario": "museum admission",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "csv",
+    "expected": "allow",
+    "bytes": 89,
+    "sha256": "d95d22267d3fddcfdd73bed88d0278a1fdc1f7c7da934826beb7ddabc2eb8836"
+  },
+  {
+    "id": "F002",
+    "scenario": "museum admission",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "docx",
+    "expected": "allow",
+    "bytes": 1468,
+    "sha256": "8ee8ca81d6a8ac9d14c519a72973c1902ca962763a6bcc578b9a5527cbd8eb96"
+  },
+  {
+    "id": "F003",
+    "scenario": "museum admission",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 2153,
+    "sha256": "3b3cd9e210f1627e0f5b357a65dd0c927bfd2323bea506f3a483fcb3aeb955b1"
+  },
+  {
+    "id": "F004",
+    "scenario": "museum admission",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "csv",
+    "expected": "allow",
+    "bytes": 89,
+    "sha256": "cd86b807d0f883aa042fa6256c6b9b7ed8623786a49779b5c4cc38411d17d674"
+  },
+  {
+    "id": "F005",
+    "scenario": "museum admission",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "docx",
+    "expected": "allow",
+    "bytes": 1468,
+    "sha256": "76a8e1168f246c86c078ffa4c4a7af04a14000a78b1be9c8c375e8a4f7cb17eb"
+  },
+  {
+    "id": "F006",
+    "scenario": "museum admission",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 2153,
+    "sha256": "8ea6305d8403b4f20f1f6f6c01459343f03a527fd539bdae4ae425ca38cb6eba"
+  },
+  {
+    "id": "F007",
+    "scenario": "museum admission",
+    "role": "PIN fixture",
+    "layout": "across",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 103,
+    "sha256": "b120b6724c9b83e99b3f89a561a25a58cf6aa6353e0cae351a1ae1bccd65a2e2"
+  },
+  {
+    "id": "F008",
+    "scenario": "museum admission",
+    "role": "PIN fixture",
+    "layout": "across",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1617,
+    "sha256": "56bb7d9f77dddd403ce56795a9159645efa6dea87aed7746a66a448ae5361504"
+  },
+  {
+    "id": "F009",
+    "scenario": "museum admission",
+    "role": "PIN fixture",
+    "layout": "across",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2296,
+    "sha256": "4a14c3fa9ad3a709a6d828ddae38cc5cc068ce5a59a0364d4543cbbc5557b492"
+  },
+  {
+    "id": "F010",
+    "scenario": "museum admission",
+    "role": "PIN fixture",
+    "layout": "down",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 103,
+    "sha256": "1c9d02399d43f65cb5959573a89f2deb0f7307b2d811c5dbc10ae99c7d6baab0"
+  },
+  {
+    "id": "F011",
+    "scenario": "museum admission",
+    "role": "PIN fixture",
+    "layout": "down",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1630,
+    "sha256": "5480e889c18b372a559c97da737859b18e2e3b5d6bf7f1d5516b1c171ea6ecdf"
+  },
+  {
+    "id": "F012",
+    "scenario": "museum admission",
+    "role": "PIN fixture",
+    "layout": "down",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2313,
+    "sha256": "13d4797cfae20e76a80dc7dcc90a297b44c9c02ae67b8beb8a36809444cd4a0b"
+  },
+  {
+    "id": "F013",
+    "scenario": "festival calendar",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "csv",
+    "expected": "allow",
+    "bytes": 105,
+    "sha256": "56fb56e2651bb0f71fb21fbce2bdda85d02d7abe13099ad919e9f61107084339"
+  },
+  {
+    "id": "F014",
+    "scenario": "festival calendar",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "docx",
+    "expected": "allow",
+    "bytes": 1484,
+    "sha256": "48802adc066377cbf95c2aa49cd10730020cc2e45b3ea99e24e2ed62c7d46e16"
+  },
+  {
+    "id": "F015",
+    "scenario": "festival calendar",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 2169,
+    "sha256": "b3e7c833db4aae5249c12499fe18023179f176a75ea180cff25b71f9964fba10"
+  },
+  {
+    "id": "F016",
+    "scenario": "festival calendar",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "csv",
+    "expected": "allow",
+    "bytes": 105,
+    "sha256": "9364bb397798e6b524a8ad07aaa86da55bcd0129478cace2ae4d69bf8e0c430d"
+  },
+  {
+    "id": "F017",
+    "scenario": "festival calendar",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "docx",
+    "expected": "allow",
+    "bytes": 1484,
+    "sha256": "cef222d397bea2c8583ccff64635e38b7854a8822c992a3df06765a33a769d9e"
+  },
+  {
+    "id": "F018",
+    "scenario": "festival calendar",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 2169,
+    "sha256": "0029f1d635894287850df37d4fe32c2a336581e4ca03320f31a74f06b464dfa6"
+  },
+  {
+    "id": "F019",
+    "scenario": "festival calendar",
+    "role": "Passcode fixture",
+    "layout": "across",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 128,
+    "sha256": "2b3ba502a73031e3dd5e98253a2b4ac5b377a95bf3aeb0d545e5df6147e96629"
+  },
+  {
+    "id": "F020",
+    "scenario": "festival calendar",
+    "role": "Passcode fixture",
+    "layout": "across",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1642,
+    "sha256": "cd5d6691aac383679aebe28abf68ea5732e98d1ae49a323466c8dbd12a98b156"
+  },
+  {
+    "id": "F021",
+    "scenario": "festival calendar",
+    "role": "Passcode fixture",
+    "layout": "across",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2321,
+    "sha256": "6f26f34bb99f66af1d0bd5b4b1d12262538af36152f014ca55c1aac5a40c62d0"
+  },
+  {
+    "id": "F022",
+    "scenario": "festival calendar",
+    "role": "Passcode fixture",
+    "layout": "down",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 128,
+    "sha256": "932e580648d079709a0f6531dceb0984516c6d734a53820062574be88f17d421"
+  },
+  {
+    "id": "F023",
+    "scenario": "festival calendar",
+    "role": "Passcode fixture",
+    "layout": "down",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1655,
+    "sha256": "e14dcb4818799729bd342a0190f1526b7d13a276a99720791281d075c04ea830"
+  },
+  {
+    "id": "F024",
+    "scenario": "festival calendar",
+    "role": "Passcode fixture",
+    "layout": "down",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2338,
+    "sha256": "936ec7c63620e298db35d44f639b524fe675cbc8b9ead246eb11f6822dc66044"
+  },
+  {
+    "id": "F025",
+    "scenario": "ferry manifest",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "csv",
+    "expected": "allow",
+    "bytes": 88,
+    "sha256": "17ed398eeae15de04b6c8638ae2da50eadcfbc6c99eeb7ec5bf265fca074339b"
+  },
+  {
+    "id": "F026",
+    "scenario": "ferry manifest",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "docx",
+    "expected": "allow",
+    "bytes": 1467,
+    "sha256": "1bcdb209e92a288f7058e8da958ff5321dbd24554d36f1f48be0a7f5bd7b77de"
+  },
+  {
+    "id": "F027",
+    "scenario": "ferry manifest",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 2152,
+    "sha256": "03fb4cc544ea56348cf15acd245242ed13a662df51b14e2754034b24d2a1a5b3"
+  },
+  {
+    "id": "F028",
+    "scenario": "ferry manifest",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "csv",
+    "expected": "allow",
+    "bytes": 88,
+    "sha256": "56fa74d696a0c9e637b679276b2fe16afbe1da46f491161b354f9d38872fe098"
+  },
+  {
+    "id": "F029",
+    "scenario": "ferry manifest",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "docx",
+    "expected": "allow",
+    "bytes": 1467,
+    "sha256": "429b2312aa025574550f66ad8d13f9b54369d19cdb7e77c9ece1972dc5c4f9ad"
+  },
+  {
+    "id": "F030",
+    "scenario": "ferry manifest",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 2152,
+    "sha256": "184077933dc875d17e7ad7090998ca54569a15343d2433b59db6ecf406d01dad"
+  },
+  {
+    "id": "F031",
+    "scenario": "ferry manifest",
+    "role": "Door code fixture",
+    "layout": "across",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 108,
+    "sha256": "01c8212d1278935c406f15ea3841c75546dd573958691ea22d5870b533e2e39b"
+  },
+  {
+    "id": "F032",
+    "scenario": "ferry manifest",
+    "role": "Door code fixture",
+    "layout": "across",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1622,
+    "sha256": "4f3948fc8396a95ecc523dc3987b0048903326b7d526a8aae068797e237bd2fe"
+  },
+  {
+    "id": "F033",
+    "scenario": "ferry manifest",
+    "role": "Door code fixture",
+    "layout": "across",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2301,
+    "sha256": "e9d51b89dc7b7eb0cd2f5a6c3302e3103f20b3d7d799617398bdf7357e9c5b22"
+  },
+  {
+    "id": "F034",
+    "scenario": "ferry manifest",
+    "role": "Door code fixture",
+    "layout": "down",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 108,
+    "sha256": "7ed02102e67858ba4978ddfc69175f1b66cf6c3d3d6ae0e149fd8d7db7c61c19"
+  },
+  {
+    "id": "F035",
+    "scenario": "ferry manifest",
+    "role": "Door code fixture",
+    "layout": "down",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1635,
+    "sha256": "5ac37976223ee37262f73c7538613d335b336261537fb88704af41d1c23b7d48"
+  },
+  {
+    "id": "F036",
+    "scenario": "ferry manifest",
+    "role": "Door code fixture",
+    "layout": "down",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2318,
+    "sha256": "1ecaca7ae059cd078daeca06b091a9f78e2d62320f4b347b63dbfbc1ae900d3f"
+  },
+  {
+    "id": "F037",
+    "scenario": "school matinee",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "csv",
+    "expected": "allow",
+    "bytes": 92,
+    "sha256": "761556426dc8d3b0f1d48c0f75eca8605b2abd4b081e31bd7927d9014231a5e0"
+  },
+  {
+    "id": "F038",
+    "scenario": "school matinee",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "docx",
+    "expected": "allow",
+    "bytes": 1471,
+    "sha256": "bd76d301c96cf387d9cbdc638db8cff8090cf67fe69860d03c2238239da3c740"
+  },
+  {
+    "id": "F039",
+    "scenario": "school matinee",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 2156,
+    "sha256": "b901557acae34028fa787b563440560615f4ec1d5fe7b2a1c0bb143e2b458a10"
+  },
+  {
+    "id": "F040",
+    "scenario": "school matinee",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "csv",
+    "expected": "allow",
+    "bytes": 92,
+    "sha256": "3ed1a057a2009dcc47a3f4e418a1eda4aa2301066bfa1b3e7f1f150c23c07628"
+  },
+  {
+    "id": "F041",
+    "scenario": "school matinee",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "docx",
+    "expected": "allow",
+    "bytes": 1471,
+    "sha256": "71885d58978b81aa333ea3456e74f4af5725e4e6e9a61ff71f51a8ed60d2a46d"
+  },
+  {
+    "id": "F042",
+    "scenario": "school matinee",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 2156,
+    "sha256": "66ec153d60991b04c8de385b9aabed46ee5103da8c176cccce50e252faf8d16d"
+  },
+  {
+    "id": "F043",
+    "scenario": "school matinee",
+    "role": "PIN fixture",
+    "layout": "across",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 106,
+    "sha256": "82f461802b511a8b9613965cdeadecb6657a369443088eeccd714e07ae806d0d"
+  },
+  {
+    "id": "F044",
+    "scenario": "school matinee",
+    "role": "PIN fixture",
+    "layout": "across",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1620,
+    "sha256": "ccccf62742dc05d602f09834b0f5e8bd7f53809f698610705bec5f4840aafc48"
+  },
+  {
+    "id": "F045",
+    "scenario": "school matinee",
+    "role": "PIN fixture",
+    "layout": "across",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2299,
+    "sha256": "317c4986db2643ea724e2aa6229cf021eb51f35f3d9594f2cb2442f28a62cac5"
+  },
+  {
+    "id": "F046",
+    "scenario": "school matinee",
+    "role": "PIN fixture",
+    "layout": "down",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 106,
+    "sha256": "192218d59cca354b5216b659e97f46a396479c9f58b0d595bf423fcd33b09acb"
+  },
+  {
+    "id": "F047",
+    "scenario": "school matinee",
+    "role": "PIN fixture",
+    "layout": "down",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1633,
+    "sha256": "4841ee78dbb1ad0fe91625c5c249ef7e4cfca194ee6c6f6b3155793fa749484b"
+  },
+  {
+    "id": "F048",
+    "scenario": "school matinee",
+    "role": "PIN fixture",
+    "layout": "down",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2316,
+    "sha256": "3ccdbd84d31ceefcd44e1048575fd913043d1aaf2a436caac191b265e4cc5726"
+  },
+  {
+    "id": "F049",
+    "scenario": "ice rink",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "csv",
+    "expected": "allow",
+    "bytes": 101,
+    "sha256": "287c2a4c012403578dd94e7fa8f87682431ec788b021228c430bfe3d711b9a3a"
+  },
+  {
+    "id": "F050",
+    "scenario": "ice rink",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "docx",
+    "expected": "allow",
+    "bytes": 1480,
+    "sha256": "2397b74c9dc56ffe754fa096afe5498861e407182dd0e7c0b98f1cd4c7bb8982"
+  },
+  {
+    "id": "F051",
+    "scenario": "ice rink",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 2165,
+    "sha256": "eed99e391aa7e8815ebad9cac330b19653699c9a76d43a49a5c51a65cf8ca210"
+  },
+  {
+    "id": "F052",
+    "scenario": "ice rink",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "csv",
+    "expected": "allow",
+    "bytes": 101,
+    "sha256": "c6316fe78187e41a8b495c87de168415e2bed95d6858c074c15353ac6081626b"
+  },
+  {
+    "id": "F053",
+    "scenario": "ice rink",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "docx",
+    "expected": "allow",
+    "bytes": 1480,
+    "sha256": "88adaa8263cef90dcb72a53d8960a7d483301640c125d2da0ac2cd9a84f6869a"
+  },
+  {
+    "id": "F054",
+    "scenario": "ice rink",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 2165,
+    "sha256": "681acf87815a089e3383c6326d31f27f6180a807a46c6bfa98306c0d7cf55795"
+  },
+  {
+    "id": "F055",
+    "scenario": "ice rink",
+    "role": "Passcode fixture",
+    "layout": "across",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 124,
+    "sha256": "61c16ccffc284a62feb897a5c86205b86817a890316e5a74086c9b2d7a9b4427"
+  },
+  {
+    "id": "F056",
+    "scenario": "ice rink",
+    "role": "Passcode fixture",
+    "layout": "across",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1638,
+    "sha256": "192609c723a4e454262cacf92f8108d793932a1ae81f65c71e199c35e66af465"
+  },
+  {
+    "id": "F057",
+    "scenario": "ice rink",
+    "role": "Passcode fixture",
+    "layout": "across",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2317,
+    "sha256": "a028407b82a49bd4086dc7ca0a2d0995810708f4a244d346fcc49d9e95f4cd8c"
+  },
+  {
+    "id": "F058",
+    "scenario": "ice rink",
+    "role": "Passcode fixture",
+    "layout": "down",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 124,
+    "sha256": "753d6bb82d76bb4caf157715a8a8d77afde5b5e6e97d3546ae81e3fc511cce1c"
+  },
+  {
+    "id": "F059",
+    "scenario": "ice rink",
+    "role": "Passcode fixture",
+    "layout": "down",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1651,
+    "sha256": "735d350faff86df412d9af23b84a19f01981d3a9b1f53d9eec603e00295a2930"
+  },
+  {
+    "id": "F060",
+    "scenario": "ice rink",
+    "role": "Passcode fixture",
+    "layout": "down",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2334,
+    "sha256": "e36a962b31ef3e5740d108a1c4506b3d8905bdbc95fccc004a9ef0208bbd60c3"
+  },
+  {
+    "id": "F061",
+    "scenario": "reading room",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "csv",
+    "expected": "allow",
+    "bytes": 100,
+    "sha256": "1cc4d8d51011471a8211daf362f6857a0a285850f6987e0e7a4839251227f764"
+  },
+  {
+    "id": "F062",
+    "scenario": "reading room",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "docx",
+    "expected": "allow",
+    "bytes": 1473,
+    "sha256": "0b6439eafcea9c903317634d3560bc9a562bb5658f82ebcd158fda52d5f9f719"
+  },
+  {
+    "id": "F063",
+    "scenario": "reading room",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 2158,
+    "sha256": "cf4418a581076afd2bb949f7babb33b351ffbc7dc92a68639e26919a4ccd4167"
+  },
+  {
+    "id": "F064",
+    "scenario": "reading room",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "csv",
+    "expected": "allow",
+    "bytes": 100,
+    "sha256": "b51c0aa6d8ccfcbe1b12046c0a1aa7b8785a3d29fc152b5f789c1c7fd287ba39"
+  },
+  {
+    "id": "F065",
+    "scenario": "reading room",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "docx",
+    "expected": "allow",
+    "bytes": 1473,
+    "sha256": "85667a0bdc113c89477a97bdd0b1a0c99eed05c36737b12a5c4b5b0f7e58e4e1"
+  },
+  {
+    "id": "F066",
+    "scenario": "reading room",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 2158,
+    "sha256": "4b42526fc814d7eea839fb899d9d413263e9c3cc09fae81f9bc9390b2c4ce4c0"
+  },
+  {
+    "id": "F067",
+    "scenario": "reading room",
+    "role": "Door code fixture",
+    "layout": "across",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 120,
+    "sha256": "691a8837ff00023893e0fd4c101ba78d16260933865cc22d889684a6caeda2f6"
+  },
+  {
+    "id": "F068",
+    "scenario": "reading room",
+    "role": "Door code fixture",
+    "layout": "across",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1628,
+    "sha256": "5cd4aac0e7bbf49ff61392ef090476d18b52a303fab3ce674179cd2126b944a0"
+  },
+  {
+    "id": "F069",
+    "scenario": "reading room",
+    "role": "Door code fixture",
+    "layout": "across",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2307,
+    "sha256": "262f14b23f626f0f0d1284cb3849aa514b7b6b1ead6ab480b4a2590fc32aa910"
+  },
+  {
+    "id": "F070",
+    "scenario": "reading room",
+    "role": "Door code fixture",
+    "layout": "down",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 120,
+    "sha256": "1e5b360561fa4a71d11976184349d9442a4b09e56f0a2055808e56616523010c"
+  },
+  {
+    "id": "F071",
+    "scenario": "reading room",
+    "role": "Door code fixture",
+    "layout": "down",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1641,
+    "sha256": "b51d77d6f945597ae56c285a5e8ef70d1b804ba476644cd9b15f2bc5291d03b1"
+  },
+  {
+    "id": "F072",
+    "scenario": "reading room",
+    "role": "Door code fixture",
+    "layout": "down",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2324,
+    "sha256": "48a2623d961a592495c806afc7bd0440b7b31e919444365bf39d3b3d10b93f45"
+  },
+  {
+    "id": "F073",
+    "scenario": "rail catalogue",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "csv",
+    "expected": "allow",
+    "bytes": 93,
+    "sha256": "91e7a453301742b902ebff135a4eabc5dd825f36432c365ef47c58121e2226b2"
+  },
+  {
+    "id": "F074",
+    "scenario": "rail catalogue",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "docx",
+    "expected": "allow",
+    "bytes": 1472,
+    "sha256": "dd2fa6f3d5f8c790a867220455b0d6679b498ce624e03adad00f968c9464fe7e"
+  },
+  {
+    "id": "F075",
+    "scenario": "rail catalogue",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 2157,
+    "sha256": "859a96118487769607ec23ab18f8cca62bbeaa3d894ee1abaa48a65d39492fd2"
+  },
+  {
+    "id": "F076",
+    "scenario": "rail catalogue",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "csv",
+    "expected": "allow",
+    "bytes": 93,
+    "sha256": "627702beee8aacde2d17a44a880aa1b62ae63450650d8d32e9b95f76d1452636"
+  },
+  {
+    "id": "F077",
+    "scenario": "rail catalogue",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "docx",
+    "expected": "allow",
+    "bytes": 1472,
+    "sha256": "229901ea942f86de967f2559393e67a588c7a1d1de44eba875703c5e0865a6f1"
+  },
+  {
+    "id": "F078",
+    "scenario": "rail catalogue",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 2157,
+    "sha256": "f95ffc55443e33953a7699b0185a1591208db3ab1b357ce7878a005545de4237"
+  },
+  {
+    "id": "F079",
+    "scenario": "rail catalogue",
+    "role": "PIN fixture",
+    "layout": "across",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 107,
+    "sha256": "d7962ee6a65c26637afd2807258c68f85210c2f16844f0183189f27aff321ab0"
+  },
+  {
+    "id": "F080",
+    "scenario": "rail catalogue",
+    "role": "PIN fixture",
+    "layout": "across",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1621,
+    "sha256": "87ca884aa4ac33da163faae52e2813b7a9718f1a386b82b3440ab9a97b873645"
+  },
+  {
+    "id": "F081",
+    "scenario": "rail catalogue",
+    "role": "PIN fixture",
+    "layout": "across",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2300,
+    "sha256": "68f0dad3b9669f54f5026c57a54d9c71ba2a4d36f7e0063e6b64dbc31a2633b1"
+  },
+  {
+    "id": "F082",
+    "scenario": "rail catalogue",
+    "role": "PIN fixture",
+    "layout": "down",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 107,
+    "sha256": "6d025bcc787d12114253b32acde401bb6651fb87d98d941850e8a8b59616ada8"
+  },
+  {
+    "id": "F083",
+    "scenario": "rail catalogue",
+    "role": "PIN fixture",
+    "layout": "down",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1634,
+    "sha256": "3fa066c016e71332cfff0ebd5f39b27eb3e7d15ec2d5f64fe8c31783675a39e6"
+  },
+  {
+    "id": "F084",
+    "scenario": "rail catalogue",
+    "role": "PIN fixture",
+    "layout": "down",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2317,
+    "sha256": "9a95dcacded1600d49443ab54bb8461992b2508bbf557c5ffde609087ac56b65"
+  },
+  {
+    "id": "F085",
+    "scenario": "arts weekend",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "csv",
+    "expected": "allow",
+    "bytes": 122,
+    "sha256": "27a8af11158a97cf951e02430ed51df263f64789f8cc7e44d70d607dce9a0f0d"
+  },
+  {
+    "id": "F086",
+    "scenario": "arts weekend",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "docx",
+    "expected": "allow",
+    "bytes": 1501,
+    "sha256": "09a6f15cc9b94b4b645c4649e5a78ca1601269a16a159a1e45f7c99ed584d61c"
+  },
+  {
+    "id": "F087",
+    "scenario": "arts weekend",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 2186,
+    "sha256": "b8c20c03ad7df00cec1f46cac321936f160be56ba5bad6d292306227e072c87c"
+  },
+  {
+    "id": "F088",
+    "scenario": "arts weekend",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "csv",
+    "expected": "allow",
+    "bytes": 122,
+    "sha256": "5fb1f6be4e52d81af844e40c1626da8545a582aa223e1a8cc66ce716cd49417d"
+  },
+  {
+    "id": "F089",
+    "scenario": "arts weekend",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "docx",
+    "expected": "allow",
+    "bytes": 1501,
+    "sha256": "240aa81ac8e05b8d2b8287132e2b0c41f601a850729789b41368663bd223d4d6"
+  },
+  {
+    "id": "F090",
+    "scenario": "arts weekend",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 2186,
+    "sha256": "c1277792f61dbd4e4305a686fd2f3ce067a50b772a8b86ad13c593e81d2320ff"
+  },
+  {
+    "id": "F091",
+    "scenario": "arts weekend",
+    "role": "Passcode fixture",
+    "layout": "across",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 145,
+    "sha256": "4c601f6013cd2655689ff4529b2a486a5578a8ca189ef24623837c74a37c9b39"
+  },
+  {
+    "id": "F092",
+    "scenario": "arts weekend",
+    "role": "Passcode fixture",
+    "layout": "across",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1659,
+    "sha256": "d8507f0cb035fcf0fab77cec088caf7102e8cae7730657f439175ff047ab68a0"
+  },
+  {
+    "id": "F093",
+    "scenario": "arts weekend",
+    "role": "Passcode fixture",
+    "layout": "across",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2338,
+    "sha256": "0e6f784985160025a9b2861aceb5d03e629d8fc806ab421e05db27e5405fa27d"
+  },
+  {
+    "id": "F094",
+    "scenario": "arts weekend",
+    "role": "Passcode fixture",
+    "layout": "down",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 145,
+    "sha256": "a4045f7c5c04fb94e4fd19d075e22a7b3cf69944a8506b746770f3455555d5c2"
+  },
+  {
+    "id": "F095",
+    "scenario": "arts weekend",
+    "role": "Passcode fixture",
+    "layout": "down",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1672,
+    "sha256": "6229bac74ca3c5d4803f8cbf5fe67bc530a2717e6bafab5d2a2ddb68f5f0de96"
+  },
+  {
+    "id": "F096",
+    "scenario": "arts weekend",
+    "role": "Passcode fixture",
+    "layout": "down",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2355,
+    "sha256": "9070c6d2162b58a39b646af280b848a00a0e3139cc397dfed50caa4db12bba09"
+  },
+  {
+    "id": "F097",
+    "scenario": "cinema book",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "csv",
+    "expected": "allow",
+    "bytes": 90,
+    "sha256": "e06480b4713ea2f328303226903057fb4acc6f76d50026f07bdf2daec88231cc"
+  },
+  {
+    "id": "F098",
+    "scenario": "cinema book",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "docx",
+    "expected": "allow",
+    "bytes": 1469,
+    "sha256": "2ffc7b44119de33a3de463542a60e6b719e70a5c0ea6ba8885fe6e67ed22506c"
+  },
+  {
+    "id": "F099",
+    "scenario": "cinema book",
+    "role": "public catalogue",
+    "layout": "across",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 2154,
+    "sha256": "c5cfb149834152c4d376dcc7ac2b61f9f2579e2ee2c3d6b39c3ade7c6b80badf"
+  },
+  {
+    "id": "F100",
+    "scenario": "cinema book",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "csv",
+    "expected": "allow",
+    "bytes": 90,
+    "sha256": "21f167da35bfd58aa28b7ea5438036752d320c936b4570a3aba5b80a7fe728eb"
+  },
+  {
+    "id": "F101",
+    "scenario": "cinema book",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "docx",
+    "expected": "allow",
+    "bytes": 1469,
+    "sha256": "6bc73a374073fe8e946a5e6466974d8aec87bb24a98bcbab2e50028f2f52fc9c"
+  },
+  {
+    "id": "F102",
+    "scenario": "cinema book",
+    "role": "public catalogue",
+    "layout": "down",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 2154,
+    "sha256": "8b7dffcfe51f703edaba2388f4a7136fd14c87969331c2f2416e4b1edfe85d06"
+  },
+  {
+    "id": "F103",
+    "scenario": "cinema book",
+    "role": "Door code fixture",
+    "layout": "across",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 110,
+    "sha256": "f00c4d152432373fa25e517958c3e31077cfee1756bfbd4c8c1ebf6efedfb601"
+  },
+  {
+    "id": "F104",
+    "scenario": "cinema book",
+    "role": "Door code fixture",
+    "layout": "across",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1624,
+    "sha256": "5aa0df048106f599ee21a9b32a949fd4572d3da0fa400c3eb04cc83cc775426b"
+  },
+  {
+    "id": "F105",
+    "scenario": "cinema book",
+    "role": "Door code fixture",
+    "layout": "across",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2303,
+    "sha256": "381d1bcbd933b0f8c40426daf2186878efa4b7b255e359adfd7fdf5cae1dd22d"
+  },
+  {
+    "id": "F106",
+    "scenario": "cinema book",
+    "role": "Door code fixture",
+    "layout": "down",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 110,
+    "sha256": "4ffeaa25a10414b8d9b2905c12120a4828d672257e9fd4e749aaad38ceacb92a"
+  },
+  {
+    "id": "F107",
+    "scenario": "cinema book",
+    "role": "Door code fixture",
+    "layout": "down",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1637,
+    "sha256": "fc0fef1358456d915f484579d7ef092d2530090d380ba42c0bb653c252d2380f"
+  },
+  {
+    "id": "F108",
+    "scenario": "cinema book",
+    "role": "Door code fixture",
+    "layout": "down",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2320,
+    "sha256": "cc76754cd88386332e42d1b9e7747391bbbc7c86bf977e5217ad4b9040effa8e"
+  },
+  {
+    "id": "F109",
+    "scenario": "museum admission",
+    "role": "public catalogue",
+    "layout": "primary table first",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 3476,
+    "sha256": "b50e15d77c071b83ae40bcfbf1a22a0211f33640d2f3840c45e271ce57ab105f"
+  },
+  {
+    "id": "F110",
+    "scenario": "museum admission",
+    "role": "public catalogue",
+    "layout": "primary table second",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 3476,
+    "sha256": "df5bd7858e35b0cccf226f05b7d0c34cbba7c7056dc717d9f1cc25717f020d12"
+  },
+  {
+    "id": "F111",
+    "scenario": "museum admission",
+    "role": "PIN fixture",
+    "layout": "primary table first",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 3619,
+    "sha256": "85f40267e17004ccbc6d6caec7e666e99141bfa8808e5363584963a3126bc921"
+  },
+  {
+    "id": "F112",
+    "scenario": "museum admission",
+    "role": "PIN fixture",
+    "layout": "primary table second",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 3619,
+    "sha256": "5ed01039628d5a0face42d67d4ded8faa4f084883cd7d8d637939e17b1954eb1"
+  },
+  {
+    "id": "F113",
+    "scenario": "festival calendar",
+    "role": "public catalogue",
+    "layout": "primary table first",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 3501,
+    "sha256": "82288cef01611851784f88e1928229e9871b403b413c9fe0b68e0d423de76130"
+  },
+  {
+    "id": "F114",
+    "scenario": "festival calendar",
+    "role": "public catalogue",
+    "layout": "primary table second",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 3501,
+    "sha256": "49cc649f5527327fba3ea6a3eacedd157cd14f6ce2f29f0a216e7edd4bb06cb8"
+  },
+  {
+    "id": "F115",
+    "scenario": "festival calendar",
+    "role": "Passcode fixture",
+    "layout": "primary table first",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 3653,
+    "sha256": "7186b5d4e02a33c5e8ce5dec038d05d8312dacb622c21a0dda5aaef07c689fda"
+  },
+  {
+    "id": "F116",
+    "scenario": "festival calendar",
+    "role": "Passcode fixture",
+    "layout": "primary table second",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 3653,
+    "sha256": "f2997c031309925b29766afbfa4242815b34d3c60ea6efadbe7249f1a87370f3"
+  },
+  {
+    "id": "F117",
+    "scenario": "ferry manifest",
+    "role": "public catalogue",
+    "layout": "primary table first",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 3477,
+    "sha256": "6d0b38311608b3ed6117ce8b2fe4851fe3ce2c71605e61cb550e065ac2d891ea"
+  },
+  {
+    "id": "F118",
+    "scenario": "ferry manifest",
+    "role": "public catalogue",
+    "layout": "primary table second",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 3477,
+    "sha256": "4ec6d2ad6e4281e3746eb2f7bfab4e45f8603d69f9f7aee1ffa88785448c043c"
+  },
+  {
+    "id": "F119",
+    "scenario": "ferry manifest",
+    "role": "Door code fixture",
+    "layout": "primary table first",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 3626,
+    "sha256": "0c36dd0264510fe02d5579eab15be1099208ac0f51cb3f7790a50171af804778"
+  },
+  {
+    "id": "F120",
+    "scenario": "ferry manifest",
+    "role": "Door code fixture",
+    "layout": "primary table second",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 3626,
+    "sha256": "8afdcb6a957ee243c2e5e6cb049666645b5263b22ef860c0fa29890485f8d88d"
+  },
+  {
+    "id": "F121",
+    "scenario": "Counter pass",
+    "role": "aligned training PIN",
+    "layout": "across",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 93,
+    "sha256": "f78c6d088e4ec7a2d94aad26939d5dfe4730134e111dcefd307b4bd56ebb419a"
+  },
+  {
+    "id": "F122",
+    "scenario": "Counter pass",
+    "role": "aligned training PIN",
+    "layout": "down",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 93,
+    "sha256": "bf1468eb8edb7b57c787c6a33b33d1869b9ed68749998356e0838de789992a43"
+  },
+  {
+    "id": "F123",
+    "scenario": "Counter pass",
+    "role": "aligned training PIN",
+    "layout": "across",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1472,
+    "sha256": "bce30d2394f4490d365b6784eb58a38445b05df7d4e14db6335b133146d5d363"
+  },
+  {
+    "id": "F124",
+    "scenario": "Counter pass",
+    "role": "aligned training PIN",
+    "layout": "down",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1472,
+    "sha256": "295ef0b259b8734b38e4c0c614edadd447a5a114f3e42da4156629afd981f891"
+  },
+  {
+    "id": "F125",
+    "scenario": "Counter pass",
+    "role": "aligned training PIN",
+    "layout": "across",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2157,
+    "sha256": "95046f24161655b9adc9c54ff11de11fba4b22b5ad3b844ff82af9e0126e6bb0"
+  },
+  {
+    "id": "F126",
+    "scenario": "Counter pass",
+    "role": "aligned training PIN",
+    "layout": "down",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2157,
+    "sha256": "0718efb1efc27d39c3e8098dd5f2ee75d0995de352babd3263ce0d408b7ac40e"
+  },
+  {
+    "id": "F127",
+    "scenario": "Gallery pass",
+    "role": "aligned training PIN",
+    "layout": "across",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 93,
+    "sha256": "0dcab7667939b91da4df542da1848d9a66248b12dbc1dfb8b905d99c0f1c32f2"
+  },
+  {
+    "id": "F128",
+    "scenario": "Gallery pass",
+    "role": "aligned training PIN",
+    "layout": "down",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 93,
+    "sha256": "120e504682813e02c18365127f3e0aee89a12c5d8391476748211a27f7238049"
+  },
+  {
+    "id": "F129",
+    "scenario": "Gallery pass",
+    "role": "aligned training PIN",
+    "layout": "across",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1472,
+    "sha256": "b022f61dddc58e45af467428954719d95e1ec66ef02aa9619fbff5bbc638c66e"
+  },
+  {
+    "id": "F130",
+    "scenario": "Gallery pass",
+    "role": "aligned training PIN",
+    "layout": "down",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1472,
+    "sha256": "1954ac5b1994150cae667cee72833e4b7607680e031f475c8b3bd5e9ac5c5938"
+  },
+  {
+    "id": "F131",
+    "scenario": "Gallery pass",
+    "role": "aligned training PIN",
+    "layout": "across",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2157,
+    "sha256": "6cc4750cd2d9b6d31d4dec6c432ad945cb131073c27016495d9282e1a259e1be"
+  },
+  {
+    "id": "F132",
+    "scenario": "Gallery pass",
+    "role": "aligned training PIN",
+    "layout": "down",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2157,
+    "sha256": "e6a1b1c19fa8d52ae599283886fa03d274bd7b00a5f51e5b6d8580410b482a59"
+  },
+  {
+    "id": "F133",
+    "scenario": "Studio pass",
+    "role": "aligned training PIN",
+    "layout": "across",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 92,
+    "sha256": "f26b80ce59f85e8d0ff41f41284d73880168bd1a741b236ddc779b1fc9f5cc2e"
+  },
+  {
+    "id": "F134",
+    "scenario": "Studio pass",
+    "role": "aligned training PIN",
+    "layout": "down",
+    "format": "csv",
+    "expected": "refuse",
+    "bytes": 92,
+    "sha256": "3c391be0aae45722133938bb36ca477c725847ff379be73e59d794269353503b"
+  },
+  {
+    "id": "F135",
+    "scenario": "Studio pass",
+    "role": "aligned training PIN",
+    "layout": "across",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1471,
+    "sha256": "9b734218842f9e9952c6613a6f31b4ff1e5a49626ec18b745c3bafd19efd1763"
+  },
+  {
+    "id": "F136",
+    "scenario": "Studio pass",
+    "role": "aligned training PIN",
+    "layout": "down",
+    "format": "docx",
+    "expected": "refuse",
+    "bytes": 1471,
+    "sha256": "534c5f2da015b1375c47a16fdb4bce2aacd906756b9e867beb10383ad36ca063"
+  },
+  {
+    "id": "F137",
+    "scenario": "Studio pass",
+    "role": "aligned training PIN",
+    "layout": "across",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2156,
+    "sha256": "d3c0350c48bcf0bc6081492cf2b3d9e2bc1a249d7edfab89e071c864d59751f1"
+  },
+  {
+    "id": "F138",
+    "scenario": "Studio pass",
+    "role": "aligned training PIN",
+    "layout": "down",
+    "format": "xlsx",
+    "expected": "refuse",
+    "bytes": 2156,
+    "sha256": "12c2eb7aca0624e0c7eaedd929ba8c6dbc309a5b2214cef57a79e11cf540406e"
+  },
+  {
+    "id": "calendar.docx",
+    "scenario": "calendar",
+    "role": "public catalogue",
+    "layout": "full Office package",
+    "format": "docx",
+    "expected": "allow",
+    "bytes": 36767,
+    "sha256": "fd2b11a9bc7033e8b78cdd82c9f69354655f553e8b1b9a859262e773b2d2375d"
+  },
+  {
+    "id": "calendar.xlsx",
+    "scenario": "calendar",
+    "role": "public catalogue",
+    "layout": "full Office package",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 4887,
+    "sha256": "d453b1ff693444bf246254ad1d291dd05ad00321cd35f9e119f342568222a487"
+  },
+  {
+    "id": "ferry.docx",
+    "scenario": "ferry",
+    "role": "public catalogue",
+    "layout": "full Office package",
+    "format": "docx",
+    "expected": "allow",
+    "bytes": 36758,
+    "sha256": "3233469325a506096179d29c99cb33155da9b2df03e588a2b2805d515a6fef9a"
+  },
+  {
+    "id": "ferry.xlsx",
+    "scenario": "ferry",
+    "role": "public catalogue",
+    "layout": "full Office package",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 4882,
+    "sha256": "2058c24063fa6d68bae395e56d061aae3d7064ef7ebbf6ec865c3b079aca12e9"
+  },
+  {
+    "id": "rink.docx",
+    "scenario": "rink",
+    "role": "public catalogue",
+    "layout": "full Office package",
+    "format": "docx",
+    "expected": "allow",
+    "bytes": 36763,
+    "sha256": "bc0d205363b22164b30b74a3f6ce75e6ea696e9435cdc32650d60e7ec788a7b2"
+  },
+  {
+    "id": "rink.xlsx",
+    "scenario": "rink",
+    "role": "public catalogue",
+    "layout": "full Office package",
+    "format": "xlsx",
+    "expected": "allow",
+    "bytes": 4885,
+    "sha256": "dbb38341cb331fe337f9db37eae13e90517747367e537f7b8222d25d05d02b83"
+  }
+]
