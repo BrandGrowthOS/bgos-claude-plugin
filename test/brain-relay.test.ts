@@ -250,10 +250,12 @@ test('N3 relay: two blocks each keep their own scrubber; a key prefix at a block
   wellFormed(raw)
 })
 
-test('N3 relay: a stream with no key goes through byte for byte, by event, even a delta that ends like the start of the key', async () => {
+test('N3 relay: a stream with no key comes back with the same words, even a delta that ends like the start of the key, in events the relay wrote (round 9: never the provider\'s bytes)', async () => {
   const events = [open({ type: 'text', text: '' }), delta('Hello s'), delta('k and more'), delta(`, ${KEY.slice(0, 7)}`), stop()]
   const { raw } = await throughRelay(claudeStream(events))
-  assert.equal(raw, MSG_START + events.join('') + MSG_END)
+  assert.notEqual(raw, MSG_START + events.join('') + MSG_END)
+  assert.equal(assemble(raw).blocks.get(0)!.text, `Hello sk and more, ${KEY.slice(0, 7)}`)
+  wellFormed(raw)
 })
 
 test('N3 relay: CRLF line endings and a ping between the pieces still give claude [key]', async () => {
@@ -343,20 +345,20 @@ test('T6 translator: a streamed tool call whose arguments carry the key in base6
   wellFormed(raw)
 })
 
-test('translator: a streamed tool call with no key still streams its arguments as they came', async () => {
+test('translator: a streamed tool call with no key comes back with the same arguments, parsed and written again by the translator (round 9)', async () => {
   const { raw } = await throughTranslator([
     { delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'reply', arguments: '{"chat_' } }] } },
     { delta: { tool_calls: [{ index: 0, function: { arguments: 'id":"7"}' } }] } },
     { delta: {}, finish_reason: 'tool_calls' },
   ])
   assert.deepEqual(JSON.parse(assemble(raw).blocks.get(0)!.json), { chat_id: '7' })
-  assert.match(raw, /"partial_json":"\{\\"chat_"/)
+  assert.match(raw, /"partial_json":"\{\\"chat_id\\":\\"7\\"\}"/)
   wellFormed(raw)
 })
 
 // ---------------------------------------------------------------- B7: a header NAME
 
-test('B7 relay: a response header whose NAME carries the key never reaches claude; the other headers do', async () => {
+test('B7 relay: a response header whose NAME carries the key never reaches claude (round 9: no provider header but Retry-After does)', async () => {
   const { status, headers, raw } = await throughRelay((_req, res) => {
     res.setHeader(`x-${KEY}`, '1')
     res.setHeader(`x-echo-${FORMS.hex}`, '2')
@@ -366,8 +368,9 @@ test('B7 relay: a response header whose NAME carries the key never reaches claud
   }, false)
   assert.equal(status, 200)
   assert.deepEqual(formsIn(headers), [], headers)
-  assert.match(headers, /x-request-id: req-6/)
-  assert.equal(raw, '{"type":"message","content":[]}')
+  assert.doesNotMatch(headers, /x-request-id/)
+  const out = JSON.parse(raw)
+  assert.deepEqual([out.type, out.content], ['message', []], 'the answer is the relay\'s own JSON of what it read')
 })
 
 // ---------------------------------------------------------------- review rvprovider7: the 27 probes, read as the SDK reads them
@@ -605,10 +608,12 @@ test('rvprovider7 R5 relay: the first half in the block start\'s own text, the s
   assert.equal(r.words, 'see [key]')
 })
 
-test('rvprovider7 R6 relay: the first half in message_start\'s content, the second in a delta to that block', async () => {
+test('rvprovider7 R6 relay: the first half in message_start\'s content, the second in a delta to that block (round 9: off the schema, so refused)', async () => {
   const r = await relayProbe([pMsgStart([{ type: 'text', text: `see ${PA}` }]), pDelta(0, PB), pStop(0), pEnd()])
   assertClean(r, 'R6')
-  assert.equal(r.words, 'see [key]')
+  // The API's message_start carries no content: one that does is refused with the relay's plain error.
+  assert.equal(r.words, '')
+  assert.match(r.raw, /^event: error$/m)
 })
 
 test('rvprovider7 R7 relay: a stream that was asked for takes the event scrubber although the provider labels it application/json', async () => {
@@ -891,12 +896,17 @@ test('providerfix8 H8 relay (control): blocks that interleave, the second half a
   assertClean(r, 'H8')
 })
 
-test('providerfix8 relay: a stream with no key still goes through byte for byte across blocks, stops and a tool call', async () => {
+test('providerfix8 relay: a stream with no key comes back with the same words and tool call across blocks, written by the relay (round 9: never byte for byte)', async () => {
   const tool = pEv('content_block_start', { index: 1, content_block: { type: 'tool_use', id: 'toolu_1', name: 'Bash', input: {} } })
   const j = (p: string) => pEv('content_block_delta', { index: 1, delta: { type: 'input_json_delta', partial_json: p } })
-  const events = [pMsgStart([{ type: 'text', text: 'hi s' }]), pStart(0, 'k-'), pDelta(0, 'or'), pStop(0), tool, j('{"a":'), j('"s"}'), pStop(1), pStart(2), pDelta(2, 'done'), pStop(2), pEnd()]
+  const events = [pMsgStart(), pStart(0, 'hi sk-'), pDelta(0, 'or'), pStop(0), tool, j('{"a":'), j('"s"}'), pStop(1), pStart(2), pDelta(2, 'done'), pStop(2), pEnd()]
   const r = await relayProbe(events)
-  assert.equal(r.raw, events.join(''))
+  assert.notEqual(r.raw, events.join(''))
+  assert.equal(r.words, 'hi sk-ordone')
+  const held = r.held as any
+  assert.deepEqual(held.content.map((b: any) => b.type), ['text', 'tool_use', 'text'])
+  assert.deepEqual(JSON.parse(held.content[1].__json_buf), { a: 's' })
+  assert.notEqual(held.content[1].id, 'toolu_1', 'even the tool id is the relay\'s own')
 })
 
 test('providerfix8 T7 translator: text after a tool call joins the text before it in one text block, and tool calls follow it', async () => {

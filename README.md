@@ -84,17 +84,21 @@ How the launcher applies it, before every start of that agent:
   the server answers only the agent the calling pairing serves).
 - **No `claude` process ever holds the provider's key.** Every provider runs through a small bridge that this agent's
   launcher starts on `127.0.0.1`, for this agent only, and stops with it: a relay for a provider that speaks Claude
-  Code's own format (OpenRouter, a Claude format address), which passes each call through as it came and adds the
-  key, and a translator for one that speaks the OpenAI format (Venice, an OpenAI style address). The key stays in the
-  launcher's memory. Another process on the computer, another agent included, that reads this agent's environment
-  (`ps eww`) finds no key and no hash of it. The relay drops any response header that carries the key and takes the
-  key out of the answer, a streamed one included, as it does from an error. The translator does the same to its own
-  answers, plain and streamed, tool call arguments included (review rvprovider5 N1). Both catch the key as it is and
-  in base64, base64url, hex and URL encoded form, in headers and in bodies (review rvprovider5 N2). Both read a
-  stream as claude does, by event: the words of one content block are checked joined, so a key the provider streams
-  in pieces is caught, and a tool call's arguments are checked joined and parsed. A JSON answer is checked after its
-  JSON decode, so a key written with `\u` escapes is caught too, and a header whose name carries the key is dropped
-  like one whose value does (review rvprovider6 N3).
+  Code's own format (OpenRouter, a Claude format address), which passes each call to the provider as it came and adds
+  the key, and a translator for one that speaks the OpenAI format (Venice, an OpenAI style address). The key stays in
+  the launcher's memory. Another process on the computer, another agent included, that reads this agent's environment
+  (`ps eww`) finds no key and no hash of it.
+- **No bridge passes the provider's answer on.** The relay and the translator read the provider's whole answer into
+  one strict model of a message (its content blocks in order: text, thinking and tool calls with their arguments
+  parsed; its stop reason; its usage), take the key out of that model, and send claude only events and JSON they
+  write themselves from the clean model, with their own message and tool ids. The key counts as it is and in base64,
+  base64url, hex, URL encoded and JSON `\u` escaped form (reviews rvprovider5 N2, rvprovider6 B5), in one string, in
+  all of the message's words joined and in its text joined, as claude reads them, however the provider splits it.
+  Anything off that schema (an unknown or unnamed event, an array where words belong, an index out of order, a piece
+  after the message stopped) is left out or the whole answer is refused with a plain error; it is never passed on.
+  An error keeps its status and is written again in Claude's error shape with the key taken out of its words, and no
+  provider header reaches claude but Retry-After, as a number. While it reads a streamed answer, the bridge sends its
+  own keep alive pings, so claude waits as it would for a model that thinks before it writes (round 9).
 - **The same OS user is the boundary**, as it already is for Claude's own sign in. HOAI hands the key only to this
   agent's own pairing (the server answers no other agent and no other person), and the provider call stays on this
   computer. But any process of that user can read that pairing file and ask HOAI for the key, just as any process of

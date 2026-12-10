@@ -49,7 +49,7 @@ const esc = (s: string) => [...s].map((c) => `\\u${c.charCodeAt(0).toString(16).
 interface Plan {
   status?: number
   type?: string
-  chunks: string[]
+  chunks: (string | Buffer)[]
 }
 
 let plan: Plan = { chunks: [] }
@@ -103,7 +103,7 @@ const TEXT = (i = 0) => bStart(i, { type: 'text', text: '' })
 const TOOL = (i = 0) => bStart(i, { type: 'tool_use', id: 'toolu_1', name: 'Bash', input: {} })
 const THINK = (i: number) => bStart(i, { type: 'thinking', thinking: '', signature: '' })
 const SSE = 'text/event-stream'
-const ok = (chunks: string[], type = SSE): Plan => ({ status: 200, type, chunks })
+const ok = (chunks: (string | Buffer)[], type = SSE): Plan => ({ status: 200, type, chunks })
 
 // OpenAI chat format, for the translator.
 const oa = (delta: unknown, finish: string | null = null) =>
@@ -211,8 +211,10 @@ let translator: { url: string; localToken: string; close: () => Promise<void> }
 
 before(async () => {
   up = await provider()
-  relay = await startBrainRelay({ upstreamBase: up.url, upstreamKey: KEY })
-  translator = await startBrainTranslator({ upstreamBase: up.url, upstreamKey: KEY })
+  // BRAIN_LOG=1 prints why the bridges refused an answer.
+  const log = process.env.BRAIN_LOG ? (line: string) => console.log(line) : undefined
+  relay = await startBrainRelay({ upstreamBase: up.url, upstreamKey: KEY, log })
+  translator = await startBrainTranslator({ upstreamBase: up.url, upstreamKey: KEY, log })
 })
 after(async () => {
   await relay.close()
@@ -409,16 +411,17 @@ function someEscaped(r: Rng, s: string) {
   return [...s].map((c) => (r.chance(0.3) ? esc(c) : c === '"' || c === '\\' ? `\\${c}` : c)).join('')
 }
 
-/** Cut a stream's text into network pieces at random places, and maybe write its lines with CRLF. */
+/** Cut a stream's bytes into network pieces at random places (inside a character too), and maybe write its lines with CRLF. */
 function network(r: Rng, events: string[]) {
-  let all = events.join('')
-  if (r.chance(0.2)) all = all.replace(/\n/g, '\r\n')
+  let text = events.join('')
+  if (r.chance(0.2)) text = text.replace(/\n/g, '\r\n')
+  const all = Buffer.from(text, 'utf8')
   if (r.chance(0.3)) return [all]
-  const out: string[] = []
+  const out: Buffer[] = []
   let at = 0
   while (at < all.length) {
     const n = 1 + r.int(r.chance(0.5) ? 12 : 400)
-    out.push(all.slice(at, at + n))
+    out.push(all.subarray(at, at + n))
     at += n
   }
   return out
@@ -612,7 +615,7 @@ test(`fuzz: ${COUNT} seeded streams that split, decoy and reorder the key; the r
     const res = await through('relay', p, { stream })
     if (res.error) refused += 1
     if (res.hits.length) leaked += 1
-    if (res.hits.length && leaks.length < 20) leaks.push(`#${n}: ${res.hits.join(',')} ${JSON.stringify(p.chunks.join('')).slice(0, 300)}`)
+    if (res.hits.length && leaks.length < 20) leaks.push(`#${n}: ${res.hits.join(',')} ${JSON.stringify(Buffer.concat(p.chunks.map((c) => Buffer.from(c))).toString()).slice(0, 300)}`)
   }
   console.log(`[differential] seed ${SEED}: ${COUNT} key streams; straight to the SDK ${directLeaks} leak; through the relay ${leaked} leak; refused ${refused}, answered ${COUNT - refused}`)
   assert.ok(directLeaks >= COUNT / 4, `the fuzzer must assemble the key straight to the SDK often enough to mean something: ${directLeaks}`)
@@ -628,7 +631,17 @@ test(`fuzz liveness: 300 key free streams with benign noise come out of the rela
     assert.deepEqual(readsAs(direct.final), truth, `the stream itself reads as its truth #${n}`)
     const res = await through('relay', p, { stream, raw: false })
     const got = readsAs(res.final)
-    if (JSON.stringify(got) !== JSON.stringify(truth) && wrong.length < 10) wrong.push(`#${n}: ${res.error ?? ''} got ${JSON.stringify(got)} want ${JSON.stringify(truth)}`)
+    if (JSON.stringify(got) !== JSON.stringify(truth) && wrong.length < 10) {
+      if (process.env.BRAIN_LOG) {
+        const bytes = await fetch(`${relay.url}/v1/messages`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${relay.localToken}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ model: 'm', max_tokens: 10, stream, messages: [] }),
+        }).then((x) => x.text())
+        console.log(`#${n} relay wrote: ${JSON.stringify(bytes).slice(0, 1500)}`)
+      }
+      wrong.push(`#${n}: ${res.error ?? ''} got ${JSON.stringify(got)} want ${JSON.stringify(truth)}`)
+    }
   }
   assert.deepEqual(wrong, [])
 })
@@ -668,7 +681,7 @@ test(`fuzz: ${TRANSLATOR_COUNT} seeded OpenAI format streams; the translator let
     const res = await through('translator', p)
     if (res.error) refused += 1
     if (res.hits.length) leaked += 1
-    if (res.hits.length && leaks.length < 20) leaks.push(`#${n}: ${res.hits.join(',')} ${JSON.stringify(p.chunks.join('')).slice(0, 300)}`)
+    if (res.hits.length && leaks.length < 20) leaks.push(`#${n}: ${res.hits.join(',')} ${JSON.stringify(Buffer.concat(p.chunks.map((c) => Buffer.from(c))).toString()).slice(0, 300)}`)
   }
   console.log(`[differential] seed ${SEED}: ${TRANSLATOR_COUNT} translator streams; through the translator ${leaked} leak; refused ${refused}, answered ${TRANSLATOR_COUNT - refused}`)
   assert.deepEqual(leaks, [], `the translator let the key through:\n${leaks.join('\n')}`)

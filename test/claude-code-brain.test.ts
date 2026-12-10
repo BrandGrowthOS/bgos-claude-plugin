@@ -583,21 +583,22 @@ test('translator: a streamed answer streams back in Claude\'s events, text then 
     assert.equal(res.status, 200)
     assert.match(res.headers.get('content-type') ?? '', /text\/event-stream/)
     const text = await res.text()
-    const events = [...text.matchAll(/^event: (\S+)$/gm)].map((m) => m[1])
+    // Round 9: the translator reads the whole answer, then writes every event itself from the clean model:
+    // its own keep alive ping first, the words as one piece, the tool call's arguments parsed and written again.
+    const events = [...text.matchAll(/^event: (\S+)$/gm)].map((m) => m[1]).filter((e) => e !== 'ping')
     assert.deepEqual(events, [
       'message_start',
       'content_block_start',
       'content_block_delta',
-      'content_block_delta',
       'content_block_stop',
       'content_block_start',
-      'content_block_delta',
       'content_block_delta',
       'content_block_stop',
       'message_delta',
       'message_stop',
     ])
-    assert.match(text, /"partial_json":"\{\\"chat_"/)
+    assert.match(text, /"text_delta","text":"Hello"/)
+    assert.match(text, /"partial_json":"\{\\"chat_id\\":\\"7\\"\}"/)
     assert.match(text, /"stop_reason":"tool_use"/)
     assert.equal(up.seen[0]!.body.stream, true)
   } finally {
@@ -765,10 +766,33 @@ async function claudeUpstream(handler: (req: IncomingMessage, raw: string, res: 
   return { url: `http://127.0.0.1:${port}/openrouter/api`, seen, close: () => new Promise<void>((r) => server.close(() => r())) }
 }
 
+/** Claude's stream events for one text block whose words are `text`, as a provider writes them. */
+const claudeEvent = (o: Record<string, unknown>) => `event: ${o.type}\ndata: ${JSON.stringify(o)}\n\n`
+function claudeTextStream(pieces: string[]) {
+  return (
+    claudeEvent({ type: 'message_start', message: { id: 'msg_up', type: 'message', role: 'assistant', model: 'm', content: [], usage: { input_tokens: 2, output_tokens: 0 } } }) +
+    claudeEvent({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }) +
+    pieces.map((text) => claudeEvent({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } })).join('') +
+    claudeEvent({ type: 'content_block_stop', index: 0 }) +
+    claudeEvent({ type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 3 } }) +
+    claudeEvent({ type: 'message_stop' })
+  )
+}
+/** The words claude reads from a stream the relay wrote: every text_delta joined. */
+const wordsOfStream = (raw: string) =>
+  raw
+    .split('\n\n')
+    .map((e) => e.split('\n').find((l) => l.startsWith('data: ')))
+    .filter((l): l is string => !!l)
+    .map((l) => JSON.parse(l.slice(6)))
+    .filter((ev) => ev.type === 'content_block_delta' && ev.delta.type === 'text_delta')
+    .map((ev) => ev.delta.text)
+    .join('')
+
 test('relay: a Claude format call goes through as it came, to the provider\'s own path, with the real key added by the launcher only', async () => {
   const up = await claudeUpstream((_req, raw, res) => {
     res.setHeader('content-type', 'application/json')
-    res.end(JSON.stringify({ id: 'msg_1', type: 'message', role: 'assistant', content: [{ type: 'text', text: 'Hi' }], echo: JSON.parse(raw).model }))
+    res.end(JSON.stringify({ id: 'msg_1', type: 'message', role: 'assistant', content: [{ type: 'text', text: `echo ${JSON.parse(raw).model}` }], stop_reason: 'end_turn' }))
   })
   const relay = await startBrainRelay({ upstreamBase: up.url, upstreamKey: KEY })
   try {
@@ -787,7 +811,7 @@ test('relay: a Claude format call goes through as it came, to the provider\'s ow
     })
     assert.equal(res.status, 200)
     const out = await res.json()
-    assert.equal(out.echo, 'qwen/qwen3-coder', 'the body reached the provider untouched')
+    assert.equal(out.content[0].text, 'echo qwen/qwen3-coder', 'the body reached the provider untouched')
     const sent = up.seen[0]!
     assert.equal(sent.method, 'POST')
     assert.equal(sent.url, '/openrouter/api/v1/messages?beta=true', 'the path and query ride on the provider\'s own base')
@@ -803,11 +827,8 @@ test('relay: a Claude format call goes through as it came, to the provider\'s ow
   }
 })
 
-test('relay: a streamed answer streams back byte for byte, as Claude Code reads it', async () => {
-  const stream =
-    'event: message_start\ndata: {"type":"message_start"}\n\n' +
-    'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Hel"}}\n\n' +
-    'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+test('relay: a streamed answer comes back as Claude\'s events the relay wrote itself from what it read, never the provider\'s bytes (round 9)', async () => {
+  const stream = claudeTextStream(['Hel', 'lo'])
   const up = await claudeUpstream((_req, _raw, res) => {
     res.setHeader('content-type', 'text/event-stream')
     res.write(stream.slice(0, 40))
@@ -822,7 +843,12 @@ test('relay: a streamed answer streams back byte for byte, as Claude Code reads 
     })
     assert.equal(res.status, 200)
     assert.match(res.headers.get('content-type') ?? '', /text\/event-stream/)
-    assert.equal(await res.text(), stream)
+    const text = await res.text()
+    assert.notEqual(text, stream, 'the provider\'s bytes are not passed on')
+    assert.ok(!text.includes('msg_up'), 'not even its message id')
+    const events = [...text.matchAll(/^event: (\S+)$/gm)].map((m) => m[1]).filter((e) => e !== 'ping')
+    assert.deepEqual(events, ['message_start', 'content_block_start', 'content_block_delta', 'content_block_stop', 'message_delta', 'message_stop'])
+    assert.equal(wordsOfStream(text), 'Hello', 'the words are the same')
     assert.equal(up.seen[0]!.headers.authorization, `Bearer ${KEY}`)
   } finally {
     await relay.close()
@@ -876,11 +902,12 @@ test('relay: a provider error keeps its status and shape for Claude Code, with t
 
 // Review rvproviderfix3 R3: a provider that echoes the key in a response
 // header, or in its success stream, must not hand it to claude through the relay.
-test('relay: a response header whose value carries the key never reaches claude; the other headers do', async () => {
+test('relay: no provider header reaches claude (one carrying the key least of all) but Retry-After, as a number (round 9)', async () => {
   const up = await claudeUpstream((_req, _raw, res) => {
     res.setHeader('content-type', 'application/json')
     res.setHeader('x-echo-credential', `Bearer ${KEY}`)
     res.setHeader('x-request-id', 'req-123')
+    res.setHeader('retry-after', '7')
     res.setHeader('x-debug', `key=${KEY};scope=chat`)
     res.end('{"type":"message","content":[]}')
   })
@@ -897,8 +924,10 @@ test('relay: a response header whose value carries the key never reaches claude;
     assert.ok(!seen.join('\n').includes(KEY), `no header carries the key: ${seen.join(' | ')}`)
     assert.equal(res.headers.get('x-echo-credential'), null)
     assert.equal(res.headers.get('x-debug'), null)
-    assert.equal(res.headers.get('x-request-id'), 'req-123', 'a header without the key still goes through')
-    assert.equal(await res.text(), '{"type":"message","content":[]}')
+    assert.equal(res.headers.get('x-request-id'), null, 'a provider header without the key is not passed on either')
+    assert.equal(res.headers.get('retry-after'), '7', 'Retry-After, a number, is')
+    const out = await res.json()
+    assert.deepEqual([out.type, out.content, out.stop_reason], ['message', [], 'end_turn'], 'the answer is the relay\'s own JSON of what it read')
   } finally {
     await relay.close()
     await up.close()
@@ -906,17 +935,14 @@ test('relay: a response header whose value carries the key never reaches claude;
 })
 
 test('relay: a success stream that quotes the key reaches claude with the key taken out, even split across chunks', async () => {
-  const head = 'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"your key is '
-  const tail = '"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n'
   const cut = Math.floor(KEY.length / 2)
+  const stream = claudeTextStream([`your key is ${KEY.slice(0, cut)}`, `${KEY.slice(cut)} and again ${KEY}`])
+  const at = stream.indexOf(KEY.slice(0, cut)) + 4
   const up = await claudeUpstream((_req, _raw, res) => {
     res.setHeader('content-type', 'text/event-stream')
-    // The key is split between two writes, so a per chunk replace would miss it.
-    res.write(head + KEY.slice(0, cut))
-    setTimeout(() => {
-      res.write(KEY.slice(cut) + ' and again ' + KEY)
-      setTimeout(() => res.end(tail), 10)
-    }, 10)
+    // The key is split between two events and two writes, so a per chunk replace would miss it.
+    res.write(stream.slice(0, at))
+    setTimeout(() => res.end(stream.slice(at)), 10)
   })
   const relay = await startBrainRelay({ upstreamBase: up.url, upstreamKey: KEY })
   try {
@@ -929,26 +955,26 @@ test('relay: a success stream that quotes the key reaches claude with the key ta
     const text = await res.text()
     assert.ok(!text.includes(KEY), 'the whole key never comes back')
     assert.ok(!text.includes(KEY.slice(0, cut + 4)) && !text.includes(KEY.slice(cut - 4)), 'no half of it either')
-    assert.equal(text, `${head}[key] and again [key]${tail}`, 'everything else streams as it came, the key as [key], like the error body')
+    assert.equal(wordsOfStream(text), 'your key is [key] and again [key]', 'the words are the same, the key as [key], like the error body')
   } finally {
     await relay.close()
     await up.close()
   }
 })
 
-test('relay: a stream that only looks like the start of the key is held no longer than it must be, and sent whole', async () => {
-  // A chunk ending in the first letters of the key is held until the next
-  // chunk shows it is not the key; a chunk that cannot start the key is sent at once.
-  const first = `data: {"text":"${KEY.slice(0, 5)}`
-  const second = 'xyz"}\n\n'
+test('relay: claude gets the relay\'s own ping at once, and the words only once the whole answer is read and clean (round 9)', async () => {
+  // Round 9 reads the whole answer before it writes a word, so nothing the
+  // provider wrote can reach claude before the model is clean. claude is not
+  // left waiting in silence: the relay's own keep alive ping comes at once.
+  const stream = claudeTextStream(['hello ', `${KEY.slice(0, 5)}xyz`])
+  const half = stream.indexOf('hello') + 3
   let release: () => void = () => {}
   const gate = new Promise<void>((r) => (release = r))
   const up = await claudeUpstream((_req, _raw, res) => {
     res.setHeader('content-type', 'text/event-stream')
-    res.write('data: {"text":"hello"}\n\n')
+    res.write(stream.slice(0, half))
     void gate.then(() => {
-      res.write(first)
-      setTimeout(() => res.end(second), 10)
+      setTimeout(() => res.end(stream.slice(half)), 10)
     })
   })
   const relay = await startBrainRelay({ upstreamBase: up.url, upstreamKey: KEY })
@@ -960,7 +986,7 @@ test('relay: a stream that only looks like the start of the key is held no longe
     })
     const reader = res.body!.getReader()
     const firstRead = await reader.read()
-    assert.equal(new TextDecoder().decode(firstRead.value), 'data: {"text":"hello"}\n\n', 'a chunk that cannot start the key is not held')
+    assert.equal(new TextDecoder().decode(firstRead.value), 'event: ping\ndata: {"type":"ping"}\n\n', 'the relay\'s own ping, before the provider has finished')
     release()
     let rest = ''
     for (;;) {
@@ -968,7 +994,7 @@ test('relay: a stream that only looks like the start of the key is held no longe
       if (part.done) break
       rest += new TextDecoder().decode(part.value)
     }
-    assert.equal(rest, first + second)
+    assert.equal(wordsOfStream(rest), `hello ${KEY.slice(0, 5)}xyz`, 'words that only start like the key are sent whole')
   } finally {
     await relay.close()
     await up.close()
@@ -996,7 +1022,7 @@ function encodedForms(key: string): Record<string, string> {
   }
 }
 
-test('relay: a header carrying the key in base64, base64url, hex or URL encoded form never reaches claude', async () => {
+test('relay: a header carrying the key in base64, base64url, hex or URL encoded form never reaches claude (round 9: no provider header does)', async () => {
   for (const key of [KEY, SPECIAL_KEY]) {
     const forms = encodedForms(key)
     const up = await claudeUpstream((_req, _raw, res) => {
@@ -1014,7 +1040,7 @@ test('relay: a header carrying the key in base64, base64url, hex or URL encoded 
       })
       assert.equal(res.status, 200)
       for (const [i, name] of Object.keys(forms).entries()) assert.equal(res.headers.get(`x-echo-${i}`), null, `the ${name} form of ${key} is dropped`)
-      assert.equal(res.headers.get('x-request-id'), 'req-9')
+      assert.equal(res.headers.get('x-request-id'), null)
       await res.text()
     } finally {
       await relay.close()
@@ -1027,10 +1053,12 @@ test('relay: a success stream and an error body carrying the key in an encoded f
   for (const key of [KEY, SPECIAL_KEY]) {
     for (const [name, form] of Object.entries(encodedForms(key))) {
       const cut = Math.floor(form.length / 2)
+      const stream = claudeTextStream([`a ${form.slice(0, cut)}`, `${form.slice(cut)} b`])
+      const at = stream.indexOf(`a ${form.slice(0, cut)}`) + 3
       const ok = await claudeUpstream((_req, _raw, res) => {
         res.setHeader('content-type', 'text/event-stream')
-        res.write(`data: {"text":"a ${form.slice(0, cut)}`)
-        setTimeout(() => res.end(`${form.slice(cut)} b"}\n\n`), 5)
+        res.write(stream.slice(0, at))
+        setTimeout(() => res.end(stream.slice(at)), 5)
       })
       const bad = await claudeUpstream((_req, _raw, res) => {
         res.statusCode = 401
@@ -1047,7 +1075,7 @@ test('relay: a success stream and an error body carrying the key in an encoded f
           })
         const streamed = await (await call(r1)).text()
         assert.ok(!streamed.includes(form), `the ${name} form is taken out of the stream: ${streamed}`)
-        assert.match(streamed, /a .*\[key\].* b/, `${name}: ${streamed}`)
+        assert.match(wordsOfStream(streamed), /^a .*\[key\].* b$/, `${name}: ${streamed}`)
         const error = await (await call(r2)).text()
         assert.ok(!error.includes(form), `the ${name} form is taken out of the error: ${error}`)
       } finally {
