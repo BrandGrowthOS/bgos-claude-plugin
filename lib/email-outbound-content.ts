@@ -301,17 +301,21 @@ function looksLikePasswordTable(cells: Iterable<string>, clock: StageClock = NO_
 
 const CURRENCY_CODES = new Set<string>(Intl.supportedValuesOf('currency'))
 const AMOUNT = String.raw`[+-]?\d[\d.,]*(?:[ /-]\d[\d.,]*)?`
-const PRICED_UNIT = new RegExp(String.raw`^${AMOUNT}\s*(?:%|[x×]|st|nd|rd|th|(?:per\s+|/)?(?:p\.?p\.?|people|persons?|adults?|children|tickets?|passes|visits?|rides?|entries|uses?|units?|items?|pcs?|packs?|days?|nights?|weeks?|months?|years?|hours?|hrs?|minutes?|mins?|kg|g|km|m|ml|l))$`, 'i')
+// A written quantity may use any unit. Packed amounts and rates need a recognizable suffix.
+const WRITTEN_QUANTITY = new RegExp(String.raw`^${AMOUNT}\s+(?:\p{L}+(?:[ -]\p{L}+)*|for\s+${AMOUNT})$`, 'iu')
+const PRICED_UNIT = new RegExp(String.raw`^${AMOUNT}\s*(?:[-/]\s*|per\s+)?(?:%|[x×]|st|nd|rd|th|p\.?p\.?|people|persons?|adults?|children|tickets?|pass(?:es)?|visits?|rides?|entries|uses?|units?|items?|pcs?|packs?|days?|nights?|weeks?|months?|years?|hours?|hrs?|minutes?|mins?|kg|g|km|m|ml|l)$`, 'i')
 const PRICE_OR_COUNT = new RegExp(String.raw`^(?:qty\.?|quantity|save|from|[x×])\s*[:=]?\s*${AMOUNT}%?$`, 'i')
 const MONEY = new RegExp(String.raw`^(?:([a-z]{3})\s*${AMOUNT}|${AMOUNT}\s*([a-z]{3}))(?:\s*/\s*[a-z]+)?$`, 'i')
 const MONTH = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)`
-const CALENDAR_DATE = new RegExp(String.raw`^(?:\d{1,2}[ ./-]${MONTH}|${MONTH}[ ./-]\d{1,2})(?:,?[ ./-]\d{2,4})?$`, 'i')
+const MONTH_DAY = String.raw`\d{1,2}(?:st|nd|rd|th)?`
+const CALENDAR_DATE = new RegExp(String.raw`^(?:${MONTH_DAY}[ ./-]${MONTH}|${MONTH}[ ./-]${MONTH_DAY})(?:,?[ ./-]\d{2,4})?$`, 'i')
 const CLOCK_TIME = /^(?:\d{4}-\d{2}-\d{2}[T ])?\d{1,2}(?::\d{2}){0,2}(?:\.\d+)?\s*(?:[ap]\.?m\.?|z|[+-]\d{2}:?\d{2})?$/i
 
 function mixedPassValue(cell: string): boolean {
   const value = cell.trim()
   if (!HAS_LETTER.test(value) || !/[\p{N}\p{P}\p{S}]/u.test(value) || /\p{Sc}/u.test(value)) return false
-  if (CLOCK_TIME.test(value) || CALENDAR_DATE.test(value) || PRICED_UNIT.test(value) || PRICE_OR_COUNT.test(value)) return false
+  if (/^(?:free|included)[.!]+$/i.test(value) || CLOCK_TIME.test(value) || CALENDAR_DATE.test(value)) return false
+  if (WRITTEN_QUANTITY.test(value) || PRICED_UNIT.test(value) || PRICE_OR_COUNT.test(value)) return false
   const money = MONEY.exec(value)
   return money === null || !CURRENCY_CODES.has((money[1] ?? money[2]).toUpperCase())
 }
