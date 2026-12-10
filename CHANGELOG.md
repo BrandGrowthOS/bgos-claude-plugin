@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.36
+
+**Files you download while you control the browser stay private.** The browser keeps a download out of the agent's status and replies even when it first sees the file still arriving and you hand control back before it finishes. Tapping the file's card also keeps its details private. Choose Allow once to share the saved filename with the agent. The host recognizes your file even if the browser reports it several agent actions later. Your file's card offers only Allow once and Deny so it cannot change site permissions. A session or site answer on an older card leaves the file in place and asks you to choose again.
+
 ## 0.91.35
 
 **Agents get past Claude Code's start up questions again after a restart.** Claude Code 2.1.341 writes the footer of those questions in lowercase ("enter to confirm · esc to cancel"). The plugin looked for "Enter to confirm" with a capital E, so after an account switch it answered nothing on the development channels warning, waited, and left agents for a person. The footer now matches in either case, in the start up answers (`lib/gate-block.tcl`) and in the usage limit watch (`lib/limit-screen.mjs`). Nothing else about when a key is pressed changes.
