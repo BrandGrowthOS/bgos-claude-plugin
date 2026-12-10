@@ -32,8 +32,7 @@
 //      anything the secret scanner finds (lib/secret-scan.ts, the scan an
 //      email's words get) or a password written out anywhere in it is
 //      refused. Round 3: a Word file's words and an Excel file's shared
-//      strings get the same checks. A PDF's words are not read: a PDF is
-//      caught only by its name. Round 5: the password table check reads a
+//      strings get the same checks. PDF pages must yield readable text. Round 5: the password table check reads a
 //      Word or Excel file row by row (each Word table row, the first rows of
 //      each Excel sheet, inline strings too), as a text header is read.
 //      Round 4: a disk recovery key (BitLocker's eight groups of six digits,
@@ -1000,7 +999,7 @@ function contentInWorker(owned: ArrayBuffer, length: number, type: ContentType, 
  * lets the file go), saying that nothing was found in it.
  */
 const outboundSafetyStop = (path: string): string =>
-  `${shown(path)} is not attached for now: too many files could not be checked since this agent started, so no text, Word or Excel file is attached until the agent is restarted (a safety stop; nothing was found in this file).`
+  `${shown(path)} is not attached for now: too many files could not be checked since this agent started, so no PDF, text, Word or Excel file is attached until the agent is restarted (a safety stop; nothing was found in this file).`
 
 /**
  * The file's check ran out of time, by the Worker's budget or the hard deadline. Still refused, with no "never": it may
@@ -1227,8 +1226,8 @@ export async function readOutboundFile(path: unknown, ctx: OutboundFileCtx = {})
   if (type !== 'text' && !isType(bytes, type)) return { ok: false, error: notThatType(path, type) }
   // Round 7: the content stage (a text file's type check, header and whole text, a Word or Excel file's rows and words,
   // and every check on them) runs in the content Worker under a hard deadline; the steps above stay on this thread. A
-  // picture or a PDF has no words read here.
-  if (type === 'text' || type === 'docx' || type === 'xlsx') {
+  // picture has no words read here.
+  if (type === 'text' || type === 'docx' || type === 'xlsx' || type === 'pdf') {
     // `bytes` is a view, at offset 0, of the buffer allocated above for this read alone: it is transferred, not copied.
     const checked = await contentInWorker(bytes.buffer as ArrayBuffer, bytes.length, type, name, ctx)
     if (checked === WORKERS_SPENT) return { ok: false, error: outboundSafetyStop(path) }

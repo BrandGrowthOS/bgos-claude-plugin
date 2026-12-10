@@ -197,7 +197,8 @@ function headerName(cell: string, tableCell = true, label = false): string {
     cut = end - start > HEADER_CELL_MAX
     text = text.slice(cut ? end - HEADER_CELL_MAX : start, end)
   }
-  let name = text.replace(/\s+/g, ' ').toLowerCase()
+  // A truncated window starts inside an unknown word. Keep its original separators.
+  let name = (cut ? text : identifierWords(text)).replace(/\s+/g, ' ').toLowerCase()
   if (cut) {
     // The window may start inside a word: only what follows its first separator is read, the separator kept, so the
     // rules' (?:.*[ _-])? reads a word that follows one, as on the whole cell.
@@ -346,9 +347,14 @@ function credentialPassValue(cell: string): boolean {
   return !(stamp && calendarDate(stamp[1]!) && CLOCK_TIME.test(stamp[2]!))
 }
 
+// Split identifier word boundaries before case folding, including APIKey and galleryPass.
+function identifierWords(text: string): string {
+  return text.replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1 $2').replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, '$1 $2')
+}
+
 // Structured exports use both spaced labels and identifiers such as login_password and apiKey.
 const SECRET_FIELD = new RegExp(String.raw`^(?:(?:login|master|admin|card|client|online|training|bank)[ _-])?(?:pass[ _-]?(?:word|code|key)s?|passwds?|pwds?|pws?|pin(?:[ _-]?codes?)?|(?:door|access|recovery|login|one[ _-]?time)[ _-]?codes?|secrets?|(?:access|refresh|session)[ _-]?tokens?|(?:api|private)[ _-]?keys?|(?:card|account)[ _-]?number|cvv|iban|${FOREIGN_PASSWORD_WORDS})$`)
-const AMBIGUOUS_FIELD = /pass|key/i
+const AMBIGUOUS_FIELD = new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}])(?:pass(?:es|words?|wds?|codes?|keys?)?|keys?|${FOREIGN_PASSWORD_WORDS})(?![\p{L}\p{M}\p{N}])`, 'iu')
 const FIELD_TEXT = /^[\p{L}\p{N}][\p{L}\p{N} _/#%&+()[\]-]*$/u
 const POSSIBLE_FIELD = new RegExp(String.raw`pass|key|code|secret|token|pin|cvv|iban|number|pwd?|[\uFF01-\uFF5E]|${FOREIGN_PASSWORD_WORDS}`, 'iu')
 const LIST_FIELD = /^(?:stock|item|quantity|description|notes?|type|reference|name|location|venue|route|programme|section|price|cost|fare|rate|monthly|renews|developer|result|score|grade|status|category|date|time)$/
@@ -382,13 +388,13 @@ class AttachmentTable {
   get seekingHeader(): boolean { return this.head || this.spacer }
   get readsFieldRows(): boolean { return this.vertical }
 
-  add(column: number, cell: string, tableCell = true, tabbed = false): void {
+  add(column: number, cell: string, tableCell = true, tabbed = false, nativeDateTime = false): void {
     if (this.found || isBlank(cell)) return
     this.hasCells = true
-    if (this.columns.has(column) && credentialPassValue(cell)) this.acrossMatch = true
+    if (this.columns.has(column) && !nativeDateTime && credentialPassValue(cell)) this.acrossMatch = true
     if (column > 0) {
       this.hasRight = true
-      if (this.rowPass && credentialPassValue(cell)) this.downMatch = true
+      if (this.rowPass && !nativeDateTime && credentialPassValue(cell)) this.downMatch = true
     }
     const fieldPosition = this.seekingHeader || (column === 0 && this.vertical)
     if (!fieldPosition && !POSSIBLE_FIELD.test(cell)) return
@@ -404,7 +410,7 @@ class AttachmentTable {
     if (column === 0) this.firstField = knownField(name)
     else if (knownField(name)) this.knownRight = true
     // headerName removes a trailing parenthesis. Its text can itself qualify the field.
-    const label = cell.length <= HEADER_CELL_MAX && cell.includes('(') ? cell.trim().normalize('NFKC') : name.trimStart()
+    const label = cell.length <= HEADER_CELL_MAX && cell.includes('(') ? identifierWords(cell.trim().normalize('NFKC')) : name.trimStart()
     if (AMBIGUOUS_FIELD.test(label) && !namesStrict(name) && FIELD_TEXT.test(label)) {
       if (this.seekingHeader) this.newColumns.add(column)
       const shortLabel = isHeaderLength(label) && /(?:pass|key)$/i.test(label)
@@ -743,14 +749,14 @@ const WRITTEN_SEPARATOR = String.raw`[ \t]*(?:([:=\uFF1A])|[ \t](?:-|is)(?=[ \t]
  * A password, passcode, api key or token written out: the word, a separator, then a value of six or more characters.
  * Groups: 1 an api key or token word, 2 a strict separator, 3 the value.
  */
-const WRITTEN_PASSWORD = new RegExp(String.raw`(?<![a-z0-9])${WRITTEN_WORDS}${WRITTEN_SEPARATOR}["']?([^\s"']{6,})`, 'gi')
+const WRITTEN_PASSWORD = new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}])${WRITTEN_WORDS}${WRITTEN_SEPARATOR}["']?([^\s"']{6,})`, 'giu')
 /** Round 4: a pass written out (wifi pass = ...), not a boarding or day pass: its value must hold something other than letters. */
-const WRITTEN_PASS = new RegExp(String.raw`(?<![a-z0-9])(?<!(?<![a-z0-9])(?:${PASS_NOT_A_PASSWORD})[ _-])pass(?:es)?${WRITTEN_SEPARATOR}["']?([^\s"']{6,})`, 'gi')
+const WRITTEN_PASS = new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}])(?<!(?<![\p{L}\p{M}\p{N}])(?:${PASS_NOT_A_PASSWORD})[ _-])pass(?:es)?${WRITTEN_SEPARATOR}["']?([^\s"']{6,})`, 'giu')
 /**
  * Round 4: a PIN, PIN code or passcode written out as four or more digits (a phone's passcode is often 4 to 6). Round 5:
  * not pins, the plural (`Pins: 1500` is a stock count).
  */
-const WRITTEN_PIN = new RegExp(String.raw`(?<![a-z0-9])(?:pin(?:[ _-]?codes?)?|passcodes?)${WRITTEN_SEPARATOR}["']?(\d{4,})(?![\d])`, 'gi')
+const WRITTEN_PIN = new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}])(?:pin(?:[ _-]?codes?)?|passcodes?)${WRITTEN_SEPARATOR}["']?(\d{4,})(?![\d])`, 'giu')
 /**
  * Round 4: a bare `password:` that ends its line, and the value alone on the next line that is not empty. Round 8: read
  * as a line walk (NEXT_LINE_LABEL, then the blank lines skipped by indexOf, then NEXT_LINE_VALUE on the value line):
@@ -758,7 +764,7 @@ const WRITTEN_PIN = new RegExp(String.raw`(?<![a-z0-9])(?:pin(?:[ _-]?codes?)?|p
  * lines (JavaScriptCore gives up and says no match, where V8 throws).
  */
 const NEXT_LINE_WORDS = String.raw`(?:password|passwd|pwd|pw|passcode|passkey|${FOREIGN_PASSWORD_WORDS})`
-const NEXT_LINE_LABEL = new RegExp(String.raw`(?<![a-z0-9])${NEXT_LINE_WORDS}s?[ \t]*[:=\uFF1A][ \t]*\r?\n`, 'iy')
+const NEXT_LINE_LABEL = new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}])${NEXT_LINE_WORDS}s?[ \t]*[:=\uFF1A][ \t]*\r?\n`, 'iyu')
 /** The value line, from its start: the value alone (quoted or not) and only spaces after it. */
 const NEXT_LINE_VALUE = /[ \t]*["']?([^\s"']{6,}?)["']?[ \t]*\r?$/my
 
@@ -1443,7 +1449,77 @@ const SHEET_PART = /^xl\/worksheets\/[^/]+\.xml$/
 const SHEET_CELL_TYPE = /(?:^|\s)t\s*=\s*["']([^"']*)["']/
 const SHEET_CELL_COLUMN = /(?:^|\s)r\s*=\s*["']([a-z]+)/i
 const SHEET_ROW_NUMBER = /(?:^|\s)r\s*=\s*["'](\d+)["']/
-/** Round 6: the workbook's relationships part, and a relationship's type, target and target mode. */
+const FORMAT_ID = /(?:^|\s)numFmtId\s*=\s*["'](\d+)["']/
+const FORMAT_CODE = /(?:^|\s)formatCode\s*=\s*(?:"([^"]*)"|'([^']*)')/
+const STYLE_INDEX = /(?:^|\s)s\s*=\s*["'](\d+)["']/
+const BASE_STYLE = /(?:^|\s)xfId\s*=\s*["'](\d+)["']/
+const INHERIT_NUMBER_FORMAT = /(?:^|\s)applyNumberFormat\s*=\s*["'](?:0|false)["']/
+const SERIAL_NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i
+
+// Numerical sections describe positive, negative and zero values. Strip quoted
+// units, escaped characters and colors before identifying date/time tokens.
+type DateFormat = (value: number) => boolean
+const alwaysDate: DateFormat = () => true
+const neverDate: DateFormat = () => false
+
+function dateFormat(code: string): DateFormat {
+  if (code.length > 255) return neverDate
+  const sections = code.replace(/"[^"]*"|[\\_*].|\[([^\]]*)\]/g, (token, bracket?: string) => {
+    if (bracket && /^(?:h+|m+|s+)$/i.test(bracket)) return bracket
+    return bracket && /^[<=>]/.test(bracket) ? token : ''
+  }).split(';')
+  if (sections.length > 4) return neverDate
+  if (sections.length === 4 || sections.at(-1)?.includes('@')) sections.pop()
+  const masks = sections.map(section => {
+    const condition = /^\[(<>|<=|>=|<|>|=)([+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\]/i.exec(section)
+    const mask = section.slice(condition?.[0].length ?? 0)
+    const date = /[ymdhs]/i.test(mask) && /^(?:am\/pm|a\/p|[ymdhseg :./,()-]|\.0+)*$/i.test(mask)
+    return { date, condition }
+  })
+  if (!masks.some(mask => mask.date)) return neverDate
+  if (masks.some(mask => mask.condition)) {
+    if (!masks[0]?.condition) return neverDate
+    return value => {
+      for (const { date, condition } of masks) {
+        if (!condition) return date
+        const limit = Number(condition[2])
+        const comparison = value < limit ? '<' : value > limit ? '>' : '='
+        if (condition[1]!.includes(comparison)) return date
+      }
+      return false
+    }
+  }
+  if (masks.every(mask => mask.date)) return alwaysDate
+  return value => (value < 0 ? masks[1] : value === 0 ? masks[2] : masks[0])?.date ?? masks[0]!.date
+}
+
+function sheetDateStyles(xml: string, read: OfficeRead): Map<number, DateFormat> {
+  const custom = new Map<number, DateFormat>()
+  for (const fmt of xmlElements(xml, 'numFmt', true, read)) {
+    const code = FORMAT_CODE.exec(fmt.attrs)
+    const id = FORMAT_ID.exec(fmt.attrs)
+    if (id && code) custom.set(Number(id[1]), dateFormat(xmlEntities(code[1] ?? code[2]!, read.budget)))
+  }
+  const base: number[] = []
+  for (const group of xmlElements(xml, 'cellStyleXfs', true, read)) {
+    for (const xf of xmlElements(group.inner, 'xf', true, read)) base.push(Number(FORMAT_ID.exec(xf.attrs)?.[1] ?? 0))
+  }
+  const dates = new Map<number, DateFormat>()
+  let index = 0
+  for (const group of xmlElements(xml, 'cellXfs', true, read)) {
+    for (const xf of xmlElements(group.inner, 'xf', true, read)) {
+      const inherited = base[Number(BASE_STYLE.exec(xf.attrs)?.[1] ?? 0)] ?? 0
+      const id = INHERIT_NUMBER_FORMAT.test(xf.attrs) ? inherited : Number(FORMAT_ID.exec(xf.attrs)?.[1] ?? inherited)
+      const builtin = (id >= 14 && id <= 22) || (id >= 27 && id <= 36) || (id >= 45 && id <= 47) || (id >= 50 && id <= 58)
+      const format = custom.get(id) ?? (builtin ? alwaysDate : neverDate)
+      if (format !== neverDate) dates.set(index, format)
+      index++
+    }
+  }
+  return dates
+}
+
+/** The workbook's relationships part, and a relationship's type, target and target mode. */
 const WORKBOOK_RELS = 'xl/_rels/workbook.xml.rels'
 const REL_TYPE = /(?:^|\s)Type\s*=\s*["']([^"']*)["']/
 const REL_TARGET = /(?:^|\s)Target\s*=\s*["']([^"']*)["']/
@@ -1458,7 +1534,7 @@ const REL_EXTERNAL = /(?:^|\s)TargetMode\s*=\s*["']External["']/i
  * that points at it (the reviewer's amp shape: 50000 cells pointing at one string of up to 25 MB was hours of one core
  * per Worker, with no budget read), and the budget is read before each row's blank check.
  */
-async function sheetHeadRows(sheet: ZipEntry, shared: SharedStrings, used: Set<number>, read: OfficeRead) {
+async function sheetHeadRows(sheet: ZipEntry, shared: SharedStrings, used: Set<number>, read: OfficeRead, dates: Map<number, DateFormat>) {
   let headerRows = 0
   let legacyHeader = false
   const own: string[] = []
@@ -1508,7 +1584,10 @@ async function sheetHeadRows(sheet: ZipEntry, shared: SharedStrings, used: Set<n
           position--
         }
         nextColumn = position + 1
-        pass.add(position, words)
+        const style = kind === 'n' && dates.size ? dates.get(Number(STYLE_INDEX.exec(cell.attrs)?.[1] ?? 0)) : undefined
+        const serial = style ? Number(words) : NaN
+        const nativeDateTime = !!style && Number.isFinite(serial) && SERIAL_NUMBER.test(words.trim()) && style(serial)
+        pass.add(position, words, true, false, nativeDateTime)
         if (header) {
           if (position === 0) first = words
           cells.push(words)
@@ -1576,7 +1655,7 @@ function workbookTarget(target: string): string {
  * ROWS, as a text file's header lines are read one by one: each row of each Word table, and the first rows of each
  * Excel sheet (shared string indexes and inline strings). A gradebook's Pass cell and its Email column are not one
  * row, so they are not a password table. A workbook with no sheet part has only its shared strings, which are then
- * read as one row (the stricter reading). A PDF's words are not read.
+ * read as one row (the stricter reading). PDF pages are handled separately.
  *
  * Round 6: bounded. One inflate budget for the whole file, only the head of each sheet, at most SHEETS_MAX sheets, no
  * two entries over the same bytes and linear scans: past any of them the file is refused ('unsafe'). Past the wall
@@ -1793,6 +1872,7 @@ async function officeWordsOf(read: OfficeRead, entries: ZipEntry[], type: 'docx'
   shared.done()
   // Round 6: the sheets the workbook's relationships name, then any other part in xl/worksheets/.
   const names = new Set<string>()
+  let stylePart = 'xl/styles.xml'
   const relsEntry = find(WORKBOOK_RELS)
   if (relsEntry !== undefined) {
     const rels = await inflatedText(read, relsEntry, undefined, RELS_PART_MAX)
@@ -1801,10 +1881,16 @@ async function officeWordsOf(read: OfficeRead, entries: ZipEntry[], type: 'docx'
     for (const rel of xmlElements(rels, 'Relationship', true, read)) {
       if (++relationships > RELS_MAX) throw new OfficeUnsafe()
       const target = REL_TARGET.exec(rel.attrs)?.[1]
-      if (!/\/worksheet$/i.test(REL_TYPE.exec(rel.attrs)?.[1] ?? '') || target === undefined || REL_EXTERNAL.test(rel.attrs)) continue
+      const type = REL_TYPE.exec(rel.attrs)?.[1] ?? ''
+      if (!/\/(?:worksheet|styles)$/i.test(type) || target === undefined || REL_EXTERNAL.test(rel.attrs)) continue
       // Round 12: a target longer than any part's path is refused before it is read.
       if (target.length > REL_TARGET_MAX) throw new OfficeUnsafe()
-      names.add(workbookTarget(xmlEntities(target, read.budget)))
+      const path = workbookTarget(xmlEntities(target, read.budget))
+      if (/\/styles$/i.test(type)) {
+        stylePart = path
+        continue
+      }
+      names.add(path)
       // Round 13: at once, so at most SHEETS_MAX + 1 targets are walked (round 12 looked after the loop).
       if (names.size > SHEETS_MAX) throw new OfficeUnsafe()
     }
@@ -1814,11 +1900,15 @@ async function officeWordsOf(read: OfficeRead, entries: ZipEntry[], type: 'docx'
   // A workbook with no sheet part: its shared strings are judged as one row (the stricter reading).
   if (names.size === 0) return { text: shared.lines(), table: shared.count > 0 && looksLikePasswordTable(shared.each(used, read.budget), read.budget) }
   if (names.size > SHEETS_MAX) throw new OfficeUnsafe()
+  const styles = find(stylePart)
+  const styleXml = styles && await inflatedText(read, styles, undefined, OFFICE_TEXT_MAX)
+  if (styleXml === 'unreadable') return styleXml
+  const dates = styleXml ? sheetDateStyles(styleXml, read) : new Map<number, DateFormat>()
   const own: string[] = []
   for (const name of names) {
     const sheet = find(name)
     // A sheet the workbook names that is not in the file is not read: refused, never passed unread.
-    const got = sheet === undefined ? 'unreadable' : await sheetHeadRows(sheet, shared, used, read)
+    const got = sheet === undefined ? 'unreadable' : await sheetHeadRows(sheet, shared, used, read, dates)
     if (got === 'unreadable') return got
     if (got.pass) table = true
     // Round 11: one at a time (a spread of tens of thousands of strings passes them all as arguments).
@@ -1940,7 +2030,7 @@ async function firstSecretRule(name: string, text: string, clock: StageClock = N
 }
 
 /** Round 7: the files whose words the content stage reads. */
-export type ContentType = 'text' | 'docx' | 'xlsx'
+export type ContentType = 'text' | 'docx' | 'xlsx' | 'pdf'
 
 /**
  * Round 7: the whole content stage of one file: a text file's type check first (clean UTF-8 text, 'not_type' when it is
@@ -1982,6 +2072,47 @@ async function verdictWithin(bytes: Uint8Array, type: ContentType, name: string,
     if (clean === null) return { kind: 'not_type' }
     table = hasPasswordColumn(bytes, clean, budget, name.toLowerCase().endsWith('.csv'))
     text = clean
+  } else if (type === 'pdf') {
+    const { readPdfRows } = await import('./email-outbound-pdf.ts')
+    const records = new AttachmentTable()
+    let columnStarts: number[] = []
+    const lines = new TextPieces()
+    try {
+      const readable = await readPdfRows(bytes, {
+        maxText: OFFICE_TEXT_MAX, maxItems: OFFICE_ELEMENTS_MAX,
+        check(size) {
+          checkBudget(budget)
+          grow(budget, size)
+        },
+      }, (cells, left) => {
+        const line = cells.join('\t')
+        if (lines.length + line.length + 1 > OFFICE_TEXT_MAX) throw new OfficeUnsafe()
+        lines.push(line)
+        lines.push('\n')
+        // An annotation is its own field/value record. Physical page rows share
+        // a table, including rows whose first few columns are empty.
+        const record = left || !cells.length ? records : new AttachmentTable()
+        const header = record.seekingHeader
+        const delimited = cells.length === 1 && HEADER_SEPARATORS.test(line)
+        let column = 0
+        let index = 0
+        for (const field of delimited ? lineCells(line) : cells) {
+          if (left && !header && !delimited) {
+            while (column + 1 < columnStarts.length && left[index]! >= columnStarts[column + 1]! - 1) column++
+          }
+          record.add(column++, field)
+          index++
+        }
+        record.endRow()
+        if (header && left && !record.seekingHeader) columnStarts = delimited ? [] : left
+        if (record.found) table = true
+      })
+      if (!readable) return { kind: 'unread' }
+    } catch (error) {
+      if (error instanceof OverBudget) throw error
+      return { kind: error instanceof OfficeUnsafe ? 'unsafe' : 'unread' }
+    }
+    text = lines.text()
   } else {
     const words = await officeWords(bytes, type, budget)
     // Round 6: a file that would cost too much to read (a zip bomb's shape) is never attached.

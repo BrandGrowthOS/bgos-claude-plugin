@@ -27,6 +27,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { crc32, deflateRawSync } from 'node:zlib'
+import { emailPdf } from './helpers/email-pdf.ts'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let mod: Record<string, any> | null = null
@@ -38,7 +39,7 @@ async function m(): Promise<Record<string, any>> {
   return mod!
 }
 
-const PDF = Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n', 'latin1')
+const PDF = emailPdf([['Quarterly report']])
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13])
 /** A Windows program's first bytes: harmless on their own, and never a PDF. */
 const PROGRAM = Buffer.from([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00])
@@ -2477,7 +2478,7 @@ test('review round 8: Word\'s main part is inflated up to 25 MB and no further, 
 
 /** Round 9: the sentence past the cap on content Workers (OUTBOUND_CONTENT_WORKERS_MAX). */
 const safetySentence = (path: string) =>
-  `${path} is not attached for now: too many files could not be checked since this agent started, so no text, Word or Excel file is attached until the agent is restarted (a safety stop; nothing was found in this file).`
+  `${path} is not attached for now: too many files could not be checked since this agent started, so no PDF, text, Word or Excel file is attached until the agent is restarted (a safety stop; nothing was found in this file).`
 
 /** Round 9: the reviewer's docxslow.mjs, one Word paragraph of `unit` over `mb` MB (24 KB packed for 24 MB of 'pw '). */
 const docxSlow = (mb: number, unit = 'pw ') => docxRaw(`<w:p><w:r><w:t>${unit.repeat(Math.floor((mb * MB) / unit.length))}</w:t></w:r></w:p>`)
@@ -2699,7 +2700,7 @@ test('review round 9: the hard deadline always ends after the Worker\'s own budg
     assert.equal(lib.outboundContentHardDeadlineMs('text', size), lib.outboundContentDeadlineMs(size))
     assert.ok(lib.outboundContentHardDeadlineMs('text', size) - C.officeReadBudgetMs(size) >= 3000, `text ${size}`)
     // A Word or Excel file's budget grows with its words, up to the 25 MB cap: its deadline is that of 25 MB.
-    for (const type of ['docx', 'xlsx']) {
+    for (const type of ['docx', 'xlsx', 'pdf']) {
       assert.equal(lib.outboundContentHardDeadlineMs(type, size), 30_000, `${type} ${size}`)
       assert.ok(lib.outboundContentHardDeadlineMs(type, size) - C.officeReadBudgetMs(25 * MB) >= 3000, `${type} ${size}`)
     }
@@ -2707,7 +2708,7 @@ test('review round 9: the hard deadline always ends after the Worker\'s own budg
   assert.equal(C.OFFICE_TEXT_MAX, 25 * MB)
 })
 
-test('review round 9: at most 8 content Workers start in a process; past them every text, Word and Excel file is a safety refusal and no Worker starts', { timeout: 60_000 }, async (t) => {
+test('review round 9: at most 8 content Workers start in a process; past them every PDF, text, Word and Excel file is a safety refusal and no Worker starts', { timeout: 60_000 }, async (t) => {
   const lib = await m()
   const { pathToFileURL } = await import('node:url')
   assert.equal(lib.OUTBOUND_CONTENT_WORKERS_MAX, 8)
@@ -2737,8 +2738,10 @@ test('review round 9: at most 8 content Workers start in a process; past them ev
     assert.ok(got.cpuMs < 500, `${name} took ${Math.round(got.cpuMs)} ms of CPU`)
     assert.equal(lib.outboundContentWorkersStarted(url), 8, `${name}: no Worker started past the cap`)
   }
-  // A picture or a PDF has no words read, so it still goes; the real Worker's host is its own.
-  assert.equal((await memRefusal('scan.pdf', PDF, { contentWorker: url })).why, null)
+  // An exhausted worker cannot inspect PDF text. Attaching it could disclose a code.
+  const pdf = await memRefusal('scan.pdf', PDF, { contentWorker: url })
+  assert.equal(pdf.why, safetySentence(pdf.path))
+  assert.equal((await memRefusal('photo.png', PNG, { contentWorker: url })).why, null)
   assert.equal((await memRefusal('plan.txt', Buffer.from('Plan for Monday.\n'))).why, null)
 })
 
@@ -3088,10 +3091,11 @@ test('review round 11: a header cell is read with its whitespace collapsed, its 
   // A text file's line keeps its trailing marks: 'Password: ********' is a placeholder, and 'Password:' a label the
   // written password rules read (round 3 and 4).
   assert.match(String((await memRefusal('policy.txt', Buffer.from('Rules\nPassword: ********\n'))).why), /has a password or key written in it/)
-  // Ordinary headers are unchanged: they go. A cell of five words or more is prose and keeps its marks.
+  // Only the two headings with a complete pass or password word qualify the assigned value.
   for (const header of ['Notes (internal)', 'Pass rate (%)', 'Passport (number)', 'Status:', 'Password policy', 'Bypass (yes/no)', 'Remember to reset your password.']) {
     const got = await memRefusal('sheet.xlsx', xlsxSheetsOf([[['Name', 'Email', header], ['bob', 'bob@x.com', 'ok']]]))
-    assert.equal(got.why, /pass/i.test(header) && !header.endsWith('.') ? tableSentence6(got.path) : null, JSON.stringify(header))
+    const qualified = header === 'Pass rate (%)' || header === 'Password policy'
+    assert.equal(got.why, qualified ? tableSentence6(got.path) : null, JSON.stringify(header))
   }
 })
 
@@ -3197,7 +3201,10 @@ test('review round 12: a password list typed with dashes or slashes, and a stric
   for (const header of ['Password policy 2', 'Topic: Passwords 2', 'Pass 1', 'Passport 1', 'Bypass #']) {
     const got = await memRefusal('sheet.xlsx', xlsxSheetsOf([[['Name', header], ['bob', 'ok']]]))
     if (header === 'Topic: Passwords 2') assert.match(String(got.why), /has a password or key written in it/)
-    else assert.equal(got.why, tableSentence6(got.path), JSON.stringify(header))
+    else {
+      const qualified = header === 'Password policy 2' || header === 'Pass 1'
+      assert.equal(got.why, qualified ? tableSentence6(got.path) : null, JSON.stringify(header))
+    }
   }
   assert.equal((await memRefusal('policy.txt', Buffer.from('Rules\nPassword ********\n'))).why, null, 'policy.txt')
 })
@@ -3852,6 +3859,62 @@ test('review round 17: price and subscription lists headed Service, App or Bank 
   }
 })
 
+test('PDF inspection applies both record rules to positioned cells on later pages', async () => {
+  for (const [header, value] of [['Notes', 'Training PIN'], ['Studio key', '0017']] as const) {
+    const pdf = emailPdf([['Public timetable']], [['Item', header], ['Gallery', value]])
+    assert.match(String((await memRefusal('register.pdf', pdf)).why), /has a password column/, header)
+  }
+  const sparse = emailPdf([['Item', 'Studio key'], ['', '0017']])
+  assert.match(String((await memRefusal('sparse.pdf', sparse)).why), /has a password column/)
+  const pdf = emailPdf([['Item', 'Studio key'], ['Gallery', '08:30']])
+  assert.equal((await memRefusal('register.pdf', pdf)).why, null)
+})
+
+test('PDF inspection refuses damaged files and pages without readable text', async () => {
+  for (const bytes of [Buffer.from('%PDF-1.7\n%%EOF\n'), emailPdf([['Cover']], [])]) {
+    assert.match(String((await memRefusal('pages.pdf', bytes)).why), /could not be read/)
+  }
+})
+
+test('PDF inspection charges decoded text and item counts and observes the worker clock', async () => {
+  const { readPdfRows } = await import('../lib/email-outbound-pdf.ts')
+  const pdf = emailPdf([['Ordinary agenda']])
+  const check = () => {}
+  assert.equal(await readPdfRows(pdf, { maxText: 5, maxItems: 100, check }, () => {}), false)
+  assert.equal(await readPdfRows(pdf, { maxText: 100, maxItems: 0, check }, () => {}), false)
+  const late = await memRefusal('agenda.pdf', pdf, { officeReadMs: OVER_BUDGET_MS })
+  assert.match(String(late.why), /took too long/)
+})
+
+test('Excel number formats distinguish native times from unformatted numbers and explicit labels', async () => {
+  const workbook = (format: number, label = 'Key time', custom = 'yyyy-mm-dd hh:mm', value = '49085.35417') => zipOf({
+    '[Content_Types].xml': officeTypes('xlsx'),
+    'xl/workbook.xml': '<workbook/>',
+    'xl/styles.xml': `<styleSheet><numFmts><numFmt numFmtId="164" formatCode="${custom}"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="${format}"/></cellXfs></styleSheet>`,
+    'xl/worksheets/sheet1.xml': sheetXml(inlineRow(1, ['Item', label]) + `<row><c r="B2" s="1"><v>${value}</v></c></row>`),
+  })
+  for (const id of [21, 22, 14, 164]) assert.equal((await memRefusal('calendar.xlsx', workbook(id))).why, null, String(id))
+  for (const mask of ['[h]:mm:ss', 'yyyy-mm-dd;0.00', '[&gt;1]hh:mm;0.00']) {
+    assert.equal((await memRefusal('schedule.xlsx', workbook(164, 'Key time', mask))).why, null)
+  }
+  for (const bytes of [workbook(0), workbook(21, 'Training PIN'), workbook(164, 'Key time', '0.00&quot; days&quot;'),
+    workbook(164, 'Key time', '[&gt;1]hh:mm;0.00', '0.25'),
+    workbook(21, 'Key time', '', 'EXAMPLE')]) {
+    assert.match(String((await memRefusal('calendar.xlsx', bytes)).why), /has a password column/)
+  }
+})
+
+test('credential words respect word and identifier boundaries in records and assignments', async () => {
+  for (const label of ['Compass model', 'Hockey team', 'Spindle', 'Turnkey price', 'CompassModel', 'Eurocontraseña', 'Wachtwoordenboek', 'épass']) {
+    assert.equal((await memRefusal('inventory.csv', Buffer.from(`Item,${label}\nClub,Mariner Plus\n`))).why, null, label)
+    assert.equal((await memRefusal('inventory.txt', Buffer.from(`${label}: Mariner Plus\n`))).why, null, label)
+  }
+  for (const label of ['galleryPass', 'Gallery_Key', 'gallery-pass', 'apiKey', 'pinCode', 'Passwort', 'mot de passe',
+    'contraseña', 'senha', 'wachtwoord', 'passkey', 'password', 'passcode']) {
+    assert.match(String((await memRefusal('register.csv', Buffer.from(`Item,${label}\nClub,DEMO!A0\n`))).why), /has a password column/, label)
+  }
+})
+
 test('a Word form typed in tabbed paragraphs recognizes explicit financial fields', async () => {
   for (const label of ['IBAN', 'Account number', 'Card number', 'CVV', 'One time code']) {
     const got = await memRefusal('list.docx', r14Paragraphs(['Meeting records', `Item\t${label}`, 'Sample\t0']))
@@ -3905,7 +3968,7 @@ test('qualified pass values follow cell positions and stay within a table', asyn
 test('no em or en dash in the new module', async () => {
   const { readFileSync } = await import('node:fs')
   // Round 7: and the content stage and its Worker.
-  for (const file of ['email-outbound-files.ts', 'email-outbound-content.ts', 'email-outbound-content-worker.ts', 'email-outbound-content-quiet.ts']) {
+  for (const file of ['email-outbound-files.ts', 'email-outbound-content.ts', 'email-outbound-content-worker.ts', 'email-outbound-content-quiet.ts', 'email-outbound-pdf.ts']) {
     const src = readFileSync(new URL(`../lib/${file}`, import.meta.url), 'utf8')
     assert.equal(/[\u2013\u2014]/.test(src), false, file)
   }

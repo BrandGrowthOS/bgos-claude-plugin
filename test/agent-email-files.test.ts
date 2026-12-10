@@ -28,6 +28,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { emailPdf } from './helpers/email-pdf.ts'
 
 import * as privateTurn from '../lib/private-turn.mjs'
 import { createPrivateTurnTracker, privateActor, privateMarkerPath } from '../lib/private-turn.mjs'
@@ -80,7 +81,7 @@ const PAIRING_TOKEN = 'fake-pairing-token-for-tests-only-0000'
 const FILES_PARAGRAPH =
   "Files: you can attach files to an email only when your owner asked for it in their own chat or in a task they scheduled. Safe types only (PDF, pictures, text, Word and Excel), at most 10 files and 25 MB in all. An email with a file follows your usual send setting, but it waits for your owner's tap in Send for me while your owner's Always ask before risky actions is on, or when a file could not be checked for viruses. Key, password and sign in files are never attached."
 
-const PDF = Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n', 'latin1')
+const PDF = emailPdf([['Quarterly report']])
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52])
 
 // ── the turns (as test/agent-email-send.test.ts builds them) ────────────────

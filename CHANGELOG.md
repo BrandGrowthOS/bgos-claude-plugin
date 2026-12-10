@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.41
+
+Email checks PDF text for credential fields and refuses PDFs it cannot read. Excel time and date formats are recognized under pass and key headings. Words such as compass and hockey can appear in ordinary attachment headings.
+
 ## 0.91.40
 
 Email refuses attachments with secret labels in table records, including descriptions and notes. A pass or key field accepts a count without leading zeros, a currency amount, a date or a time. Other assigned values refuse the attachment.
