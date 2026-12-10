@@ -90,9 +90,7 @@ const PASSWORD_COLUMN = new RegExp(String.raw`^(?:.*[ _-])?(?:pass(?:word|wd)s?|
  * A short or loose name for one (pass, pw, pwd, pin, pin code, secret): a password column only beside an account column.
  * Round 6: not pins, the plural (`Item | Pins | Site` is a stock list).
  */
-const LOOSE_PASSWORD_COLUMN = /^(?:.*[ _-])?(?:pass|pws?|pwds?|pin|pin[ _-]?codes?|secret)$/
-/** A leading credential qualifier distinguishes a pass heading from a ticket beside Service, App or Bank. */
-const PASS_QUALIFIER = /^(?:master|admin|root|login|my|your|online|db)[ _-]/
+const LOOSE_PASSWORD_COLUMN = /^(?:pass|(?:.*[ _-])?(?:pws?|pwds?|pin|pin[ _-]?codes?|secret))$/
 /** A user, login, email or site column: what a home made password table puts beside the password. */
 const ACCOUNT_WORDS = String.raw`user(?: ?name)?|userid|login(?: ?name)?|e-?mail(?: address)?|account|(?:web ?)?site|sitio|url|uri|benutzername|identifiant|usuario|utilisateur`
 const ACCOUNT_COLUMN = new RegExp(String.raw`^(?:.*[ _-])?(?:${ACCOUNT_WORDS})$`)
@@ -247,8 +245,8 @@ function namesStrict(name: string, rule: RegExp = PASSWORD_COLUMN): boolean {
  * cell names one, or when a loose cell (pass, pw, pin, secret) and an account cell (user, login, email, site) are both
  * in it. Round 10: no gradebook exemption (rounds 8 and 9 let a pass column beside a grade go; each narrowing was
  * fooled by where the cells sat), so Student, Email, Grade, Pass is refused, as it was before round 8. Round 16: a lone
- * bank, service or app cell is an account cell beside a loose one too, so Bank, Card, PIN is refused. Round 17: but
- * not beside a cell of two or more words ending in pass unless it starts with a credential qualifier.
+ * bank, service or app cell is an account cell beside a loose one too, so Bank, Card, PIN is refused. Qualified pass
+ * headings use their associated values (PassTable).
  */
 class PasswordRow {
   cells = 0
@@ -257,12 +255,10 @@ class PasswordRow {
   private account = false
   /**
    * Round 15: a password word in a label (a 3 word cell that ends with a colon), and an account word on its own. Round
-   * 16: a loose cell pairs with an account word on its own too. For a multiword pass heading the first word must
-   * qualify it, since a price list headed Service can have ticket names down column A.
+   * 16: a loose cell pairs with an account word on its own too.
    */
   private labelLoose = false
   private accountCell = false
-  private looseForAccountCell = false
 
   /**
    * Round 11: the stage's budget, read every ROW_CELLS_PER_CHECK cells (a row of a sheet may hold 50000 cells), and
@@ -275,10 +271,7 @@ class PasswordRow {
     if (this.strict) return
     const name = headerName(cell, this.tableCells)
     if (namesStrict(name)) this.strict = true
-    if (LOOSE_PASSWORD_COLUMN.test(name)) {
-      this.loose = true
-      if (!/^.+[ _-]pass$/i.test(name) || PASS_QUALIFIER.test(name)) this.looseForAccountCell = true
-    }
+    if (LOOSE_PASSWORD_COLUMN.test(name)) this.loose = true
     if (ACCOUNT_COLUMN.test(name)) this.account = true
     if (ACCOUNT_CELL.test(name)) this.accountCell = true
     // Round 14: a sheet or Word table cell that kept its colon may be a label of HEADER_LABEL_WORDS_MAX words. Round
@@ -292,7 +285,7 @@ class PasswordRow {
   }
 
   get names(): boolean {
-    return this.strict || (this.loose && this.account) || (this.looseForAccountCell && this.accountCell) || (this.labelLoose && this.accountCell)
+    return this.strict || (this.loose && (this.account || this.accountCell)) || (this.labelLoose && this.accountCell)
   }
 }
 
@@ -304,6 +297,63 @@ function looksLikePasswordTable(cells: Iterable<string>, clock: StageClock = NO_
   const row = new PasswordRow(clock, tableCells)
   for (const cell of cells) row.add(cell)
   return row.names
+}
+
+const CURRENCY_CODES = new Set<string>(Intl.supportedValuesOf('currency'))
+const AMOUNT = String.raw`[+-]?\d[\d.,]*(?:[ /-]\d[\d.,]*)?`
+const PRICED_UNIT = new RegExp(String.raw`^${AMOUNT}\s*(?:%|[x×]|st|nd|rd|th|(?:per\s+|/)?(?:p\.?p\.?|people|persons?|adults?|children|tickets?|passes|visits?|rides?|entries|uses?|units?|items?|pcs?|packs?|days?|nights?|weeks?|months?|years?|hours?|hrs?|minutes?|mins?|kg|g|km|m|ml|l))$`, 'i')
+const PRICE_OR_COUNT = new RegExp(String.raw`^(?:qty\.?|quantity|save|from|[x×])\s*[:=]?\s*${AMOUNT}%?$`, 'i')
+const MONEY = new RegExp(String.raw`^(?:([a-z]{3})\s*${AMOUNT}|${AMOUNT}\s*([a-z]{3}))(?:\s*/\s*[a-z]+)?$`, 'i')
+const MONTH = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)`
+const CALENDAR_DATE = new RegExp(String.raw`^(?:\d{1,2}[ ./-]${MONTH}|${MONTH}[ ./-]\d{1,2})(?:,?[ ./-]\d{2,4})?$`, 'i')
+const CLOCK_TIME = /^(?:\d{4}-\d{2}-\d{2}[T ])?\d{1,2}(?::\d{2}){0,2}(?:\.\d+)?\s*(?:[ap]\.?m\.?|z|[+-]\d{2}:?\d{2})?$/i
+
+function mixedPassValue(cell: string): boolean {
+  const value = cell.trim()
+  if (!HAS_LETTER.test(value) || !/[\p{N}\p{P}\p{S}]/u.test(value) || /\p{Sc}/u.test(value)) return false
+  if (CLOCK_TIME.test(value) || CALENDAR_DATE.test(value) || PRICED_UNIT.test(value) || PRICE_OR_COUNT.test(value)) return false
+  const money = MONEY.exec(value)
+  return money === null || !CURRENCY_CODES.has((money[1] ?? money[2]).toUpperCase())
+}
+
+/** Remember matched columns, and whether a first-column pass row has a marked value to its right. */
+class PassTable {
+  private columns = new Set<number>()
+  private pending: number[] = []
+  private rowAccount = false
+  private rowPass = false
+  private columnAccount = false
+  private columnValue = false
+  found = false
+
+  get needsValues(): boolean {
+    return this.columns.size > 0 || this.columnAccount || this.columnValue
+  }
+
+  add(column: number, cell: string, tableCell = true): void {
+    if (this.found || !cell) return
+    if ((this.columns.has(column) || (column > 0 && this.rowPass)) && mixedPassValue(cell)) {
+      if (this.columns.has(column)) this.found = true
+      else this.columnValue = true
+    }
+    const name = headerName(cell, tableCell, true).normalize('NFKC')
+    if (ACCOUNT_CELL.test(name) || ACCOUNT_COLUMN.test(name)) {
+      this.rowAccount = true
+      if (column === 0) this.columnAccount = true
+    }
+    if (/[ _-]pass$/.test(name) || (name.endsWith('pass') && /[a-z]Pass\s*$/.test(cell))) {
+      this.pending.push(column)
+      if (column === 0) this.rowPass = true
+    }
+  }
+
+  endRow(): void {
+    if (this.rowAccount) for (const column of this.pending) this.columns.add(column)
+    if (this.columnAccount && this.columnValue) this.found = true
+    this.pending.length = 0
+    this.rowAccount = false
+    this.rowPass = false
+  }
 }
 
 /** Round 11: what a text header line is split on into cells: a comma, a semicolon, a tab or a bar. */
@@ -409,6 +459,7 @@ const STRICT_PASSWORD_CELL = new RegExp(String.raw`^(?:pass(?:word|wd)s?|passcod
  */
 class WordHeader {
   private lines = 0
+  private pass = new PassTable()
 
   constructor(private readonly clock: StageClock) {}
 
@@ -471,7 +522,17 @@ class WordHeader {
     const dashes = twoFinds(line, SPACED_SEPARATORS_ALL)
     const spaces = twoFinds(line, SPACE_RUNS_ALL)
     const split = HEADER_SEPARATORS.test(line)
-    if (!dashes && !spaces && !split) return false
+    if (!dashes && !spaces && !split) {
+      if (this.pass.needsValues) this.pass = new PassTable()
+      return false
+    }
+    let column = 0
+    for (const cell of lineCells(line, wordSeparators(dashes, spaces))) {
+      if (column % ROW_CELLS_PER_CHECK === 0) checkBudget(this.clock)
+      this.pass.add(column++, cell, false)
+    }
+    this.pass.endRow()
+    if (this.pass.found) return true
     // Round 14: split only by what round 13 added (nothing round 12 split this line on).
     const added = !split && !twoFinds(line, ROUND12_SPACED_ALL)
     const row = top ? new PasswordRow(this.clock, false) : null
@@ -520,10 +581,49 @@ function isBlank(text: string): boolean {
 const HEADER_LINES = 5
 
 /** A text file whose header, in its first few lines, has a password column: a renamed password export. */
-function hasPasswordColumn(bytes: Uint8Array): boolean {
+function hasPasswordColumn(bytes: Uint8Array, text: string, clock: StageClock): boolean {
   const head = new TextDecoder().decode(bytes.subarray(0, 4096))
   const lines = head.split('\n').filter((line) => line.trim() !== '').slice(0, HEADER_LINES)
-  return lines.some((line) => looksLikePasswordTable(lineCells(line), NO_CLOCK, false))
+  if (lines.some((line) => looksLikePasswordTable(lineCells(line), clock, false))) return true
+  return delimitedPassTable(text, clock)
+}
+
+/** Follow the delimiter outside quoted cells, including quoted cells containing a line break. */
+function delimitedPassTable(text: string, clock: StageClock): boolean {
+  if (!/pass|ｐａｓｓ/iu.test(text) || !HEADER_SEPARATORS.test(text)) return false
+  const table = new PassTable()
+  const marks = /[";,\t|\r\n]/g
+  let delimiter = /^sep=([,;\t|])\r?\n/i.exec(text)?.[1]
+  let start = 0
+  let column = 0
+  let quoted = false
+  for (let steps = 0; ; steps++) {
+    if (steps % ROW_CELLS_PER_CHECK === 0) checkBudget(clock)
+    const mark = marks.exec(text)
+    const end = mark?.index ?? text.length
+    const char = mark?.[0]
+    if (char === '"') {
+      if (quoted && text[end + 1] === '"') marks.lastIndex++
+      else if (quoted || end === start) quoted = !quoted
+      continue
+    }
+    if (mark && quoted) continue
+    const newline = char === '\n' || char === '\r' || !mark
+    if (!newline) {
+      delimiter ??= char
+      if (delimiter !== char) continue
+    }
+    let cell = text.slice(start, end)
+    if (cell.startsWith('"') && cell.endsWith('"')) cell = cell.slice(1, -1).replaceAll('""', '"')
+    table.add(column++, cell, false)
+    if (newline) {
+      table.endRow()
+      if (table.found || !mark) return table.found
+      if (char === '\r' && text[end + 1] === '\n') marks.lastIndex++
+      column = 0
+    }
+    start = marks.lastIndex
+  }
 }
 
 /**
@@ -1136,7 +1236,7 @@ function openingTag(name: string, prefixed: boolean): RegExp {
  * whole scan: the rest is read as cut off. The clock is checked at every element, and (round 11) each counts against
  * OFFICE_ELEMENTS_MAX.
  */
-function* xmlElements(xml: string, name: string, prefixed: boolean, read: OfficeRead): Generator<{ attrs: string; inner: string }> {
+function* xmlElements(xml: string, name: string, prefixed: boolean, read: OfficeRead): Generator<{ attrs: string; inner: string; end: number }> {
   // One regex per name, shared: its lastIndex is set before each exec and read at once, before any yield.
   const re = openingTag(name, prefixed)
   let at = 0
@@ -1152,7 +1252,7 @@ function* xmlElements(xml: string, name: string, prefixed: boolean, read: Office
     // Round 11: every element read counts against OFFICE_ELEMENTS_MAX (round 10: 8 characters of words each).
     if (xml[gt - 1] === '/') {
       element(read)
-      yield { attrs: xml.slice(after, gt - 1), inner: '' }
+      yield { attrs: xml.slice(after, gt - 1), inner: '', end: gt + 1 }
       at = gt + 1
       continue
     }
@@ -1160,7 +1260,7 @@ function* xmlElements(xml: string, name: string, prefixed: boolean, read: Office
     const end = xml.indexOf(close, gt + 1)
     if (end < 0) return
     element(read)
-    yield { attrs: xml.slice(after, gt), inner: xml.slice(gt + 1, end) }
+    yield { attrs: xml.slice(after, gt), inner: xml.slice(gt + 1, end), end: end + close.length }
     at = end + close.length
   }
 }
@@ -1187,48 +1287,75 @@ const REL_EXTERNAL = /(?:^|\s)TargetMode\s*=\s*["']External["']/i
  * that points at it (the reviewer's amp shape: 50000 cells pointing at one string of up to 25 MB was hours of one core
  * per Worker, with no budget read), and the budget is read before each row's blank check.
  */
-function sheetHeadRows(xml: string, shared: SharedStrings, used: Set<number>, read: OfficeRead): { rows: string[][]; own: string[] } {
+async function sheetHeadRows(sheet: ZipEntry, shared: SharedStrings, used: Set<number>, read: OfficeRead) {
   const rows: string[][] = []
   const own: string[] = []
   const columnA: string[] = []
-  for (const row of xmlElements(xml, 'row', true, read)) {
-    const cells: string[] = []
-    let first = ''
-    for (const cell of xmlElements(row.inner, 'c', true, read)) {
-      const kind = SHEET_CELL_TYPE.exec(cell.attrs)?.[1] ?? 'n'
-      const column = SHEET_CELL_COLUMN.exec(cell.attrs)?.[1]
-      let value: string | undefined
-      for (const v of xmlElements(cell.inner, 'v', true, read)) {
-        value = v.inner
-        break
+  const pass = new PassTable()
+  let rowEnd = 0
+  function readRows(xml: string) {
+    for (const row of xmlElements(xml, 'row', true, read)) {
+      const header = rows.length < HEADER_LINES
+      if (!header && (!pass.needsValues || pass.found)) break
+      rowEnd = row.end
+      const cells: string[] = []
+      let first = ''
+      let nextColumn = 0
+      for (const cell of xmlElements(row.inner, 'c', true, read)) {
+        const kind = SHEET_CELL_TYPE.exec(cell.attrs)?.[1] ?? 'n'
+        const column = SHEET_CELL_COLUMN.exec(cell.attrs)?.[1]
+        let value: string | undefined
+        for (const v of xmlElements(cell.inner, 'v', true, read)) {
+          value = v.inner
+          break
+        }
+        let words: string
+        if (kind === 'inlineStr') {
+          words = xmlText(cell.inner, read.budget)
+          if (header) own.push(words)
+        } else if (kind === 's') {
+          const index = value === undefined ? Number.NaN : Number(value.trim())
+          words = shared.at(index) ?? ''
+          if (header && Number.isInteger(index)) used.add(index)
+        } else {
+          words = value === undefined ? '' : xmlText(value, read.budget)
+          if (header && kind === 'str') own.push(words)
+        }
+        // Round 11: the words this cell reads, charged as it reads them.
+        take(read, words.length)
+        // Column A: the cell its r attribute puts there, or the row's first cell when the cells carry no r.
+        let position = nextColumn
+        if (column && column.length <= 3) {
+          position = 0
+          for (const letter of column.toUpperCase()) position = position * 26 + letter.charCodeAt(0) - 64
+          position--
+        }
+        nextColumn = position + 1
+        pass.add(position, words)
+        if (header) {
+          if (position === 0) first = words
+          cells.push(words)
+        }
       }
-      let words: string
-      if (kind === 'inlineStr') {
-        words = xmlText(cell.inner, read.budget)
-        own.push(words)
-      } else if (kind === 's') {
-        const index = value === undefined ? Number.NaN : Number(value.trim())
-        words = shared.at(index) ?? ''
-        if (Number.isInteger(index)) used.add(index)
-      } else {
-        words = value === undefined ? '' : xmlText(value, read.budget)
-        if (kind === 'str') own.push(words)
-      }
-      // Round 11: the words this cell reads, charged as it reads them.
-      take(read, words.length)
-      // Column A: the cell its r attribute puts there, or the row's first cell when the cells carry no r.
-      if (column === undefined ? cells.length === 0 : column.toUpperCase() === 'A') first = words
-      cells.push(words)
+      // Round 11: the budget, then the blank check one cell at a time (each read up to its first other character).
+      checkBudget(read.budget)
+      pass.endRow()
+      if (!header || cells.every(isBlank)) continue
+      rows.push(cells)
+      columnA.push(first)
     }
-    // Round 11: the budget, then the blank check one cell at a time (each read up to its first other character).
-    checkBudget(read.budget)
-    if (cells.every(isBlank)) continue
-    rows.push(cells)
-    columnA.push(first)
-    if (rows.length >= HEADER_LINES) break
+  }
+  const head = await inflatedText(read, sheet, SHEET_HEAD_MAX)
+  if (head === 'unreadable') return head
+  readRows(head)
+  // Continue a qualified column in a large sheet without charging its cells a second time.
+  if (!pass.found && pass.needsValues && Buffer.byteLength(head) >= SHEET_HEAD_MAX) {
+    const full = await inflatedText(read, sheet, undefined, OFFICE_PART_MAX)
+    if (full === 'unreadable') return full
+    readRows(full.slice(rowEnd))
   }
   if (columnA.length > 1) rows.push(columnA)
-  return { rows, own }
+  return { rows, own, pass: pass.found }
 }
 
 /**
@@ -1403,8 +1530,8 @@ async function inflatedText(read: OfficeRead, entry: ZipEntry, head?: number, ma
 
 /**
  * The words of a Word or Excel file and whether a row of it names a password column. Round 10: each row is judged as
- * it is read (no gradebook exemption, so no row needs the values below it), each Word table's first column and column A
- * of each sheet's first rows as one row more, and no row is held.
+ * it is read. Each Word table's first column and column A of each sheet's first rows are also read as headers.
+ * PassTable follows qualified headings across rows within the same table or sheet.
  */
 async function officeWordsOf(read: OfficeRead, entries: ZipEntry[], type: 'docx' | 'xlsx'): Promise<{ text: string; table: boolean } | 'unreadable'> {
   const find = (want: string) => entries.find((e) => e.name === want)
@@ -1425,13 +1552,17 @@ async function officeWordsOf(read: OfficeRead, entries: ZipEntry[], type: 'docx'
     // Round 6: each table's first column, as one row (a table laid down a column: Bank, Login, PIN).
     for (const tbl of xmlElements(xml, 'tbl', true, read)) {
       const column = new PasswordRow(read.budget)
+      const pass = new PassTable()
       for (const row of xmlElements(tbl.inner, 'tr', true, read)) {
+        let index = 0
         for (const cell of xmlElements(row.inner, 'tc', true, read)) {
-          column.add(xmlText(cell.inner, read.budget))
-          break
+          const words = xmlText(cell.inner, read.budget)
+          if (index === 0) column.add(words)
+          pass.add(index++, words)
         }
+        pass.endRow()
       }
-      if (column.cells > 1 && column.names) table = true
+      if ((column.cells > 1 && column.names) || pass.found) table = true
     }
     // Round 8: the paragraphs are walked one at a time and their words counted as they are taken (split made every
     // paragraph's string first, millions of them for <w:p/> over and over). Round 10: the lines are joined as they
@@ -1499,10 +1630,9 @@ async function officeWordsOf(read: OfficeRead, entries: ZipEntry[], type: 'docx'
   for (const name of names) {
     const sheet = find(name)
     // A sheet the workbook names that is not in the file is not read: refused, never passed unread.
-    const head = sheet === undefined ? 'unreadable' : await inflatedText(read, sheet, SHEET_HEAD_MAX)
-    if (head === 'unreadable') return head
-    const got = sheetHeadRows(head, shared, used, read)
-    if (got.rows.some((row) => looksLikePasswordTable(row, read.budget))) table = true
+    const got = sheet === undefined ? 'unreadable' : await sheetHeadRows(sheet, shared, used, read)
+    if (got === 'unreadable') return got
+    if (got.pass || got.rows.some((row) => looksLikePasswordTable(row, read.budget))) table = true
     // Round 11: one at a time (a spread of tens of thousands of strings passes them all as arguments).
     for (const words of got.own) {
       take(read, words.length + 1)
@@ -1662,7 +1792,7 @@ async function verdictWithin(bytes: Uint8Array, type: ContentType, name: string,
     // is the text every check below reads, so the file is decoded once.
     const clean = cleanTextOf(bytes)
     if (clean === null) return { kind: 'not_type' }
-    table = hasPasswordColumn(bytes)
+    table = hasPasswordColumn(bytes, clean, budget)
     text = clean
   } else {
     const words = await officeWords(bytes, type, budget)

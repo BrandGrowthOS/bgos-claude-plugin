@@ -73,11 +73,12 @@ for (const [i, ticket] of [
 
 checkLayouts('Mixed list', 'one marked cell after several prices',
   [['Service', 'Visitor pass'], ...['12', '24', 'Free', 'Included', '0', 'SAMPLE0'].map(value => ['Sample', value])], 'table')
-checkLayouts('Price forms', 'only values belonging to the pass heading count',
-  [['Service', 'My pass', 'Reference'], ...[
-    '$12', 'USD 20.50', '12 EUR', 'Free', 'Included', '2026-12-10', '10 Dec 2026', '09:30 AM',
-    '2 tickets', '3x', '20th', 'save 20%', '12.50/day', 'ordinary', '',
-  ].map(value => ['Sample', value, 'SAMPLE0'])], 'ok')
+for (const value of [
+  '$12', 'USD 20.50', '12 EUR', 'Free', 'Included', '2026-12-10', '10 Dec 2026', '09:30 AM',
+  '2 tickets', '3x', '20th', 'save 20%', '12.50/day', 'ordinary', '',
+]) {
+  checkLayouts('Price forms', JSON.stringify(value), [['Service', 'My pass', 'Reference'], ['Sample', value, 'SAMPLE0']], 'ok')
+}
 checkLayouts('Qualified heading', 'an account heading can precede or follow it',
   [['Online day pass', 'Account'], ['Included', 'SAMPLE0']], 'ok')
 checkLayouts('Qualified heading', 'a heading alone has no value', [['App', 'Admin pass']], 'ok')

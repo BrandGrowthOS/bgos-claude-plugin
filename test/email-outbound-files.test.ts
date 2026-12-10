@@ -2432,7 +2432,7 @@ test('review round 8 (round 10: the gradebook exemption is gone): a header Stude
     // Round 10: a loose pass column beside an email column is a password column, a grade beside it or not.
     [['Student', 'Email', 'Grade', 'Pass'], false],
     [['Student', 'Email', 'Score', 'Pass'], false],
-    [['Name', 'E-mail', 'Final result', 'Exam pass'], false],
+    [['Name', 'E-mail', 'Final result', 'Exam pass'], true],
     [['Student', 'Login', 'Marks', 'Pass'], false],
     [['Site', 'User', 'Pass'], false],
     [['Bank', 'Login', 'PIN'], false],
@@ -2783,7 +2783,8 @@ test('review round 9 (round 10: refused, the exemption is gone): a pass column b
       ['table.docx', docxOf(['Term 1'], rows)],
     ] as const) {
       const got = await memRefusal(name, bytes)
-      assert.equal(got.why, tableSentence6(got.path), `${label} as ${name}`)
+      const expected = header.includes('Exam pass') ? null : tableSentence6(got.path)
+      assert.equal(got.why, expected, `${label} as ${name}`)
     }
   }
   // A CSV whose names hold a comma in quotes, a CSV longer than the 4096 bytes read, and a Word gradebook followed by
@@ -3851,6 +3852,32 @@ test('review round 17: price and subscription lists headed Service, App or Bank 
     ['banks online.csv', Buffer.from('Bank,Online PIN\nChase,4417\n')],
     ['vertical bank.xlsx', r16NumberSheet([['Bank:', 'Chase'], ['Card PIN:', 4417], ['Online PIN:', 9921]])],
     ['vertical plain.xlsx', xlsxSheetsOf([[['Bank', 'Chase'], ['PIN', '4417']]])],
+  ] as const) {
+    const got = await memRefusal(name, bytes)
+    assert.equal(got.why, tableSentence6(got.path), name)
+  }
+})
+
+test('qualified pass values follow cell positions and stay within a table', async () => {
+  const header = [['Service', 'Reference', 'Day pass']]
+  const prices = [...header, ['Fixture', 'SAMPLE0', '12']]
+  const separate = [['Description', 'Reference', 'Mark'], ['Fixture', 'Included', 'SAMPLE0']]
+  for (const [name, bytes] of [
+    ['separate.docx', docxOf([], prices, separate)],
+    ['separate.xlsx', xlsxSheetsOf([prices, separate])],
+    ['quotes.csv', Buffer.from('Service,My pass,Reference\n"Fixture, group",Included,SAMPLE0\n')],
+    ['paragraphs.docx', r14Paragraphs(['App\tMy pass', 'Fixture\tFree'])],
+  ] as const) assert.equal((await memRefusal(name, bytes)).why, null, name)
+
+  const across = '<row><c r="A1" t="inlineStr"><is><t>App</t></is></c><c r="C1" t="inlineStr"><is><t>Day pass</t></is></c></row>'
+  const padding = '<!--' + ' '.repeat(1024 * 1024) + '-->'
+  const sparse = (column: string) => zipRaw([...XLSX_BASE, { name: 'xl/worksheets/sheet1.xml',
+    data: sheetXml(across + padding + `<row><c r="${column}2" t="inlineStr"><is><t>SAMPLE0</t></is></c></row>`) }])
+  assert.equal((await memRefusal('sparse.xlsx', sparse('B'))).why, null)
+  for (const [name, bytes] of [
+    ['sparse.xlsx', sparse('C')],
+    ['quotes.csv', Buffer.from('Service,My pass\n"Fixture, group",SAMPLE0\n')],
+    ['paragraphs.docx', r14Paragraphs(['App\tMy pass', 'Fixture\tSAMPLE0'])],
   ] as const) {
     const got = await memRefusal(name, bytes)
     assert.equal(got.why, tableSentence6(got.path), name)
