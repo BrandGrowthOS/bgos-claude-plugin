@@ -493,13 +493,15 @@ export function declaredCapabilities(input: {
    * is read, as the email tokens read theirs.
    */
   groupLevels?: boolean
+  /** The synchronous prompt admission hook is registered for this connector. */
+  engineSwapReady?: boolean
   authMode: 'pairing' | 'apikey'
   /** The host platform; process.platform when absent. The picker and the thread tokens are never declared on win32. */
   platform?: NodeJS.Platform
 }): readonly string[] {
   return [
     ...DECLARED_CAPABILITIES_BASE,
-    ...(input.authMode === 'pairing' && engineSwapEnabled(process.env) ? ['engine_swap'] : []),
+    ...(input.authMode === 'pairing' && input.engineSwapReady && engineSwapEnabled(process.env) ? ['engine_swap'] : []),
     ...(labelsExternalEmail() ? [EMAIL_LABEL] : []),
     ...(shipsEmailTools() ? [EMAIL_SEND] : []),
     ...(shipsEmailFilesTools() ? [EMAIL_FILES] : []),

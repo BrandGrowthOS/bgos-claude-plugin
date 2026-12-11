@@ -222,9 +222,15 @@ test('the actual admitted hook handler refreshes selected goals and clears them 
   })
   await tracker.mark({ ...scope, working: true })
   now += 600_000
+  const answerEvents: string[] = []
   const handle = (event: string) => {
     const args = [{ hook_event_name: event, session_id: 'session-a', tool_name: 'Bash', tool_use_id: 'call-1' }, { receivedAt: now + 20, startedAt: now }]
     runFunction('onHookPayload', { args, parseHookEvent,
+      recordEngineAnswer: { hook: (payload: { hook_event_name: string }, at: number) => {
+        assert.equal(payload, args[0])
+        assert.equal(at, now)
+        answerEvents.push(payload.hook_event_name)
+      } },
       recordHelperAccountAnswer: (payload: unknown, at: number) => {
         assert.equal(payload, args[0])
         assert.equal(at, now)
@@ -244,6 +250,7 @@ test('the actual admitted hook handler refreshes selected goals and clears them 
   handle('Stop')
   await Promise.all(pending.splice(0))
   assert.deepEqual(writes, [true, true, false])
+  assert.deepEqual(answerEvents, ['PreToolUse', 'Stop'])
 })
 
 test('the actual PATCH transport preserves HTTP 409 for the hook tracker', async () => {

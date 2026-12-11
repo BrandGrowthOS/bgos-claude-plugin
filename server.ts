@@ -793,6 +793,8 @@ import {
 } from './lib/always-on-reconcile.js'
 import { serviceNotesFrom, serviceRefusalFrom } from './lib/agent-service.mjs'
 import { createHelperAnswerRecorder } from './lib/helper-account-answer.js'
+import { serveClaudePause } from './lib/engine-swap-pause.mjs'
+import { defaultPidAlive as swapPidAlive } from './lib/lane-registry.mjs'
 import { claudeSwapAnswer } from './lib/engine-swap-answer.mjs'
 import { engineSwapEnabled } from './lib/engine-swap-files.mjs'
 import { heldBadCheckoutVersion, installedPluginsPath, resolvePendingRestartVersion } from './lib/pending-restart.js'
@@ -1366,6 +1368,8 @@ const RUNNING_ROOT = import.meta.dir
 // readiness must compare against what is RUNNING.
 const RUNNING_VERSION = readOwnVersion(RUNNING_ROOT)
 let updateDrainMode = false
+let updateRequestedDrain = false
+let swapRequestedDrain = false
 // The idle update (lib/idle-update.mjs, docs/idle-update/DESIGN.md): the facts
 // it reads that nothing else kept, each stamped where it happens, and its
 // report, the heartbeat's fourth lastError producer. Its windows shrink by
@@ -1598,8 +1602,13 @@ function startAuthRecheck(): void {
 }
 
 function setUpdateDrainMode(enabled: boolean): void {
-  updateDrainMode = enabled
-  if (enabled) {
+  updateRequestedDrain = enabled
+  applyDeliveryDrain()
+}
+
+function applyDeliveryDrain(): void {
+  updateDrainMode = updateRequestedDrain || swapRequestedDrain
+  if (updateDrainMode) {
     realtimeSocket?.disconnect()
   } else {
     realtimeSocket?.connect()
@@ -2060,7 +2069,7 @@ async function loadServedCapabilities(): Promise<ServedCapabilities> {
     // ONE declared list for the fetch AND the offline copy, so a fetch that
     // fails tells the agent no more than the served canon would have told
     // this daemon (capabilitiesFallbackFor, the stage 6 backend review).
-    const declared = declaredCapabilities({ canInjectGoal: false, floorHook: FLOOR_HOOK.registered, personLanes: laneSupport().ok, threads: threadsDeclared(), authMode: AUTH.mode })
+    const declared = declaredCapabilities({ canInjectGoal: false, floorHook: FLOOR_HOOK.registered, personLanes: laneSupport().ok, threads: threadsDeclared(), engineSwapReady: engineSwapEnabled(process.env) && process.env.HOAI_SUPERVISED_ASSISTANT_ID === String(ASSISTANT_ID) && PRIVATE_HOOK.registered, authMode: AUTH.mode })
     try {
       data = await bgosGetCapped(
         capabilitiesFetchPath(
@@ -7399,6 +7408,8 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       // may block the chat and drop that tracker only if no newer message
       // arrived while the send was in flight.
       const answeringInboundId = pendingInbounds.get(String(resolvedChatId))?.messageId
+      const swapTurn = (answeringInboundId != null || reply_to_id != null) && typeof recordEngineAnswer !== 'undefined'
+        ? recordEngineAnswer?.current() : null
 
       if (replyMeeting != null) {
         if (filesInput?.length || buttonsInput?.length) {
@@ -7605,10 +7616,8 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         // (message_id: N)...") verbatim into THIS session's transcript, so
         // the minted id is positive proof of which transcript is ours.
         if (msgId != null) sessionBinder.recordReplyMessageId(msgId)
-        if ((answeringInboundId != null || reply_to_id != null) &&
-            recordEngineAnswer && lockHeld && channelArmed && hookEndedSessionId === null) {
-          const session = liveSessionId ?? process.env.CLAUDE_CODE_SESSION_ID ?? basename(sessionBinder.provenTranscriptPath() ?? '', '.jsonl')
-          recordEngineAnswer(session)
+        if (swapTurn && msgId != null && lockHeld && channelArmed && hookEndedSessionId === null) {
+          recordEngineAnswer?.delivered(swapTurn, text)
         }
         // Fast-poll scope for the tap (0.38.26). Without the Agent Update
         // Stream a click reaches this daemon only on the chat sweep, and the
@@ -7663,7 +7672,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
               chatId: String(resolvedChatId),
               text,
               declared: () =>
-                declaredCapabilities({ canInjectGoal: compactTarget !== null, floorHook: FLOOR_HOOK.registered, personLanes: laneSupport().ok, threads: threadsDeclared(), authMode: AUTH.mode }).includes(UI_CARD),
+                declaredCapabilities({ canInjectGoal: compactTarget !== null, floorHook: FLOOR_HOOK.registered, personLanes: laneSupport().ok, threads: threadsDeclared(), engineSwapReady: engineSwapEnabled(process.env) && process.env.HOAI_SUPERVISED_ASSISTANT_ID === String(ASSISTANT_ID) && PRIVATE_HOOK.registered, authMode: AUTH.mode }).includes(UI_CARD),
               log,
             })
         if (cardNudge) log(`reply to chat ${resolvedChatId}: card nudge given`)
@@ -10067,9 +10076,9 @@ const recordHelperAccountAnswer = createHelperAnswerRecorder({
   env: process.env, home: homedir(), assistantId: ASSISTANT_ID, stateDir: pathDirname(CURSOR_FILE_PATH),
   projectDir: sessionBinder.projectDirectory, cwd: LAUNCH_CWD,
 })
-const recordEngineAnswer = AUTH.mode === 'pairing' && engineSwapEnabled(process.env)
-  ? claudeSwapAnswer(agentStateDir(homedir(), ASSISTANT_ID), ASSISTANT_ID)
-  : null
+const swapDir = AUTH.mode === 'pairing' && engineSwapEnabled(process.env) ? agentStateDir(homedir(), ASSISTANT_ID) : null
+const swapGeneration = swapDir ? { pid: process.pid, bootId: crypto.randomUUID() } : null
+const recordEngineAnswer = swapGeneration ? claudeSwapAnswer(swapDir, ASSISTANT_ID, swapGeneration, DAEMON_START_MS) : null
 
 // Outbound email files, final pre push fix: this daemon's own Claude and HOAI folders wherever they were moved, which
 // the name patterns (~/.claude*, ~/.bgos-*) cannot see: the resolved CLAUDE_CONFIG_DIR, the plugin state folder as
@@ -12419,6 +12428,7 @@ function onHookPayload(payload: Record<string, unknown>, line?: SpoolLine): void
   const event = parseHookEvent(payload)
   if (event === null) return
   recordHelperAccountAnswer(payload, line?.startedAt)
+  recordEngineAnswer?.hook(payload, line?.startedAt)
   const receivedAt = line?.receivedAt ?? Date.now()
   // A skill write is judged by when its line was received, never by when it drains: a SKILL.md written before the
   // owner's Approve never reads taught. Only a Write of a SKILL.md can mark; any other write into the agent skills
@@ -16066,7 +16076,7 @@ const stopPauseLane = new StopPauseLane({
  *  this daemon never pauses on a host whose owner was never offered Pause. */
 function stopGoalView(): StopGoalView {
   return {
-    pauseDeclared: declaredCapabilities({ canInjectGoal: compactTarget !== null, floorHook: FLOOR_HOOK.registered, personLanes: laneSupport().ok, modelEffortPicker: modelEffortDeclared(), threads: threadsDeclared(), authMode: AUTH.mode }).includes('mission_pause'),
+    pauseDeclared: declaredCapabilities({ canInjectGoal: compactTarget !== null, floorHook: FLOOR_HOOK.registered, personLanes: laneSupport().ok, modelEffortPicker: modelEffortDeclared(), threads: threadsDeclared(), engineSwapReady: engineSwapEnabled(process.env) && process.env.HOAI_SUPERVISED_ASSISTANT_ID === String(ASSISTANT_ID) && PRIVATE_HOOK.registered, authMode: AUTH.mode }).includes('mission_pause'),
     held: goalHeld,
     attachedMissionId: goalMissionId,
     pending: goalPendingArm,
@@ -17104,10 +17114,6 @@ function sessionStatusFacts(): SessionFacts {
 const resolveProjectMemory = (agentDir: string, configDir: string) => resolveMemoryFolder({
   fs: nodeMemoryFs, agentDir, configDir, home: homedir(), env: process.env,
 })
-const swapMemory = recordEngineAnswer ? memoizeFor(AGENT_STATE_MAX_INTERVAL_MS, Date.now, () => {
-  const resolved = resolveProjectMemory(LAUNCH_CWD, CLAUDE_CONFIG_DIR)
-  return resolved.ok ? resolved.memDir : null
-}) : null
 const agentStatePublisher = new AgentStatePublisher({
   path: pathJoin(pathDirname(CURSOR_FILE_PATH), AGENT_STATE_FILE_NAME),
   pid: process.pid,
@@ -17115,7 +17121,7 @@ const agentStatePublisher = new AgentStatePublisher({
   shouldPublish: () => lockHeld,
   snapshot: () => ({
     assistantId: ASSISTANT_ID,
-    ...(swapMemory ? { swapMemoryDir: swapMemory() } : {}),
+    ...(swapGeneration ? { engineSwapBootId: swapGeneration.bootId, engineSwapLaunchId: recordEngineAnswer?.launchId } : {}),
     claudePid: agentClaudePid(),
     runningVersion: RUNNING_VERSION,
     pendingRestartVersion: agentStatePendingRestart(),
@@ -21495,6 +21501,14 @@ async function main(): Promise<void> {
 
   // agent-state.json (design section 7): ticks from here on; it writes only
   // while this daemon holds the pairing lock, so a passive daemon never does.
+  if (swapDir && swapGeneration) {
+    const serve = serveClaudePause({ dir: swapDir, generation: swapGeneration, bootAt: DAEMON_START_MS,
+      session: () => liveSessionId, active: () => lockHeld && channelArmed && !shuttingDown,
+      busy: () => updateRequestedDrain || hookTurnLive || hookTurn.carried.size > 0 || pendingInbounds.size > 0 ||
+        pendingPermissions.size > 0 || messageActivity.activeOperations > 0 || liveThreadWork(laneWork, asideForks) > 0,
+      drain: (enabled: boolean) => { swapRequestedDrain = enabled; applyDeliveryDrain() }, alive: swapPidAlive })
+    setInterval(serve, 250).unref()
+  }
   setInterval(() => { agentStatePublisher.tick(); publishBrowserPrivateTurn() }, AGENT_STATE_TICK_MS).unref()
   // Threads phase 1: the worktree of a thread closed more than 7 days ago goes.
   setInterval(() => {
@@ -22767,7 +22781,7 @@ async function main(): Promise<void> {
       // CLI's composer, and lib/compact-capability.ts can discover that up to
       // thirty minutes after boot. See lib/declared-capabilities.ts.
       capabilities: () => [
-        ...declaredCapabilities({ canInjectGoal: compactTarget !== null, floorHook: FLOOR_HOOK.registered, personLanes: laneSupport().ok, modelEffortPicker: modelEffortDeclared(), threads: threadsDeclared(), authMode: AUTH.mode }),
+        ...declaredCapabilities({ canInjectGoal: compactTarget !== null, floorHook: FLOOR_HOOK.registered, personLanes: laneSupport().ok, modelEffortPicker: modelEffortDeclared(), threads: threadsDeclared(), engineSwapReady: engineSwapEnabled(process.env) && process.env.HOAI_SUPERVISED_ASSISTANT_ID === String(ASSISTANT_ID) && PRIVATE_HOOK.registered, authMode: AUTH.mode }),
       ],
       // One-click update telemetry (wire contract v1): the newest version this
       // daemon found at its own pinned source (origin/main for a clone, the

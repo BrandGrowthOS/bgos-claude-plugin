@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 // A synchronous boundary for private tools. The existing telemetry hook stays async.
+import { hookSwapBoundary } from '../lib/engine-swap-pause.mjs'
+import { engineSwapEnabled } from '../lib/engine-swap-files.mjs'
 import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync, rmSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -149,6 +151,7 @@ export function recordPrivateBoundary(payload, env = process.env, report = () =>
   if (!['UserPromptSubmit', 'Stop', 'SessionEnd'].includes(event)) return false
   const target = managedMarker(payload, env)
   const sessionId = String(payload?.session_id ?? '').trim()
+  if (engineSwapEnabled(env)) hookSwapBoundary(payload, target.daemon?.pid)
   const notePath = fileSafeSession(sessionId) ? privateUnservedPath(target.root, sessionId) : ''
   if (!target.path) {
     if (event === 'UserPromptSubmit') closeMarkers(target.stale, sessionId, { hold: true })

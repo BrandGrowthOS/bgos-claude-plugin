@@ -91,8 +91,8 @@ export interface AgentState {
   /** When the first owner message the daemon still owes a reply to reached it (helperwedge finding 3). */
   ownerWaitingSince: string | null
   sessionId: string | null
-  /** Local workspace context for an opted-in engine swap. Null when auto memory is unavailable. */
-  swapMemoryDir?: string | null
+  engineSwapBootId?: string
+  engineSwapLaunchId?: string
   updatedAt: string
 }
 
@@ -116,7 +116,8 @@ export interface AgentStateSnapshot {
   /** oldestOwnerWaitMs over the pending inbounds: null when no owner message is owed. */
   ownerWaitingSinceMs?: number | null
   sessionId: string | null | undefined
-  swapMemoryDir?: string | null
+  engineSwapBootId?: string
+  engineSwapLaunchId?: string
 }
 
 function count(value: unknown): number {
@@ -172,7 +173,8 @@ export function buildAgentState(
     lastActivityAt: isoOrNull(input.lastActivityAtMs),
     ownerWaitingSince: isoOrNull(input.ownerWaitingSinceMs),
     sessionId: session && isSessionIdLike(session) ? session : null,
-    ...(input.swapMemoryDir !== undefined ? { swapMemoryDir: input.swapMemoryDir } : {}),
+    ...(input.engineSwapBootId ? { engineSwapBootId: input.engineSwapBootId } : {}),
+    ...(input.engineSwapLaunchId ? { engineSwapLaunchId: input.engineSwapLaunchId } : {}),
     updatedAt: isoOrNull(input.nowMs) ?? new Date(0).toISOString(),
   }
 }

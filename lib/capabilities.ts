@@ -35,6 +35,13 @@ import { HARD_FLOOR_TOKEN, PERMISSION_CARD } from './claude-capability-tokens.js
 import { AGENT_EMAIL_FILES_SENTENCE, AGENT_EMAIL_KEEP_UNREAD_SENTENCE, AGENT_EMAIL_SEND_SENTENCE } from './agent-email-tools.ts';
 import { ARTIFACTS_GUIDANCE } from './artifacts-tools.js';
 
+export const ENGINE_SWAP_GUIDANCE = 'Both paired connectors must declare engine_swap. The switch defaults to off. A busy-safe pause holds turn admission under a lease through the service stop and refuses a busy or unknown process. Codex must capture engine-swap-pending.json from its agent home at launch. After delivery and successful completion of the same answering turn, it atomically writes engine-swap-answer.json with the swap, assistant, engine, session, launch, turn and process generation. A progress reply leaves the swap waiting.'
+
+function withEngineSwap(text: string, declared: readonly string[]): string {
+  return declared.includes('engine_swap') && !text.includes(ENGINE_SWAP_GUIDANCE)
+    ? text + '\n\n## Engine swap\n\n' + ENGINE_SWAP_GUIDANCE : text
+}
+
 /** Compact frozen fallback used only when the served canon cannot be fetched. */
 export const BGOS_CAPABILITIES_FALLBACK = `# BGOS Channel Agent Capabilities (bundled fallback)
 
@@ -216,9 +223,9 @@ export const CLAUDE_HARD_FLOOR_FALLBACK_SENTENCE =
  */
 export function capabilitiesFallbackFor(declared: readonly string[]): string {
   if (declared.includes(HARD_FLOOR_TOKEN) && declared.includes(PERMISSION_CARD)) {
-    return BGOS_CAPABILITIES_FALLBACK;
+    return withEngineSwap(BGOS_CAPABILITIES_FALLBACK, declared);
   }
-  return BGOS_CAPABILITIES_FALLBACK.replace(` ${CLAUDE_HARD_FLOOR_FALLBACK_SENTENCE}`, '');
+  return withEngineSwap(BGOS_CAPABILITIES_FALLBACK.replace(` ${CLAUDE_HARD_FLOOR_FALLBACK_SENTENCE}`, ''), declared);
 }
 
 /**
@@ -244,7 +251,7 @@ export function pickCapabilities(
     ) {
       const rawVersion = (data as { version?: unknown }).version;
       return {
-        text,
+        text: withEngineSwap(text, declared),
         version: typeof rawVersion === 'string' ? rawVersion : 'unknown',
         source: 'backend',
       };

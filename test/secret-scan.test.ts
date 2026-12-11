@@ -287,7 +287,7 @@ const JWT_TWIN = /\beyJ[A-Za-z0-9_=-]{8,}\.[A-Za-z0-9_=-]{8,}\.[A-Za-z0-9_=-]{8,
 
 test('jwt: the rule keeps the twin regex source, and a long run of -eyJ is scanned in linear time', async () => {
   const { readFileSync } = await import('node:fs')
-  const src = readFileSync(new URL('../lib/secret-scan.ts', import.meta.url), 'utf8')
+  const src = readFileSync(new URL('../lib/secret-scan.mjs', import.meta.url), 'utf8')
   assert.ok(src.includes(`pattern: ${String(JWT_TWIN)},`), 'the jwt rule keeps the backend twin regex source')
   for (const n of [20000, 200000]) {
     const line = '-eyJ'.repeat(n)
@@ -358,7 +358,7 @@ const PRIVATE_KEY_TWIN = /-----BEGIN\s+(?:[A-Z0-9]+\s+)*PRIVATE\s+KEY(?:\s+BLOCK
 
 test('round 8: private_key_block keeps the twin regex source, and its linear match finds exactly what the regex finds', async () => {
   const { readFileSync } = await import('node:fs')
-  const src = readFileSync(new URL('../lib/secret-scan.ts', import.meta.url), 'utf8')
+  const src = readFileSync(new URL('../lib/secret-scan.mjs', import.meta.url), 'utf8')
   assert.ok(src.includes(`pattern: ${String(PRIVATE_KEY_TWIN)},`), 'the private_key_block rule keeps the backend twin regex source')
   const privateKeyBlockMatch = (secretScan as Record<string, unknown>).privateKeyBlockMatch as ((line: string) => string | null) | undefined
   assert.equal(typeof privateKeyBlockMatch, 'function', 'lib/secret-scan.ts exports privateKeyBlockMatch')
@@ -530,7 +530,7 @@ function awsLines(count: number, seed: number): string[] {
 
 test('aws_secret_access_key: the rule keeps the twin regex source, and its own match finds exactly what the regex finds, on 200000 generated lines and on long lines made of them', async () => {
   const { readFileSync } = await import('node:fs')
-  const src = readFileSync(new URL('../lib/secret-scan.ts', import.meta.url), 'utf8')
+  const src = readFileSync(new URL('../lib/secret-scan.mjs', import.meta.url), 'utf8')
   assert.ok(src.includes(`pattern: ${String(AWS_SECRET_TWIN)},`), 'the aws_secret_access_key rule keeps the backend twin regex source')
   const awsSecretMatch = exportedAwsSecretMatch()
   const lines = awsLines(200_000, 2026)

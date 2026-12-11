@@ -2,9 +2,9 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.91.37
+## 0.91.42
 
-With `AGENT_ENGINE_SWAP=true`, the Helper can carry an owner's engine swap between two prepared agent services, with a handover note, shared workspace and pinned Claude session. The swap waits for a delivered answer and restores the previous service on failure. Both connectors must support engine swap. The switch defaults to off.
+With `AGENT_ENGINE_SWAP=true`, the Helper can move an agent between two prepared services in its original workspace and pinned Claude session. It verifies the owner's exact request, pauses under a turn-admission lease, and transfers screened task facts. A completed answer from the target process confirms the swap. The Helper preserves workspace bytes, restores the previous service on failure and remembers confirmed Codex agents during outages. Both connectors and the server must support the protocol in the README. The switch defaults to off.
 
 ## 0.91.36
 

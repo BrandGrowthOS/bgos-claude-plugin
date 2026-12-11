@@ -1321,6 +1321,7 @@ What the flag turns on, when the backend serves the feature:
 | `BGOS_USAGE_REPORT` | No | `"off"` disables the per-turn usage self-report (Fleet Pulse). Default: on |
 | `BGOS_USAGE_BILLING_MODE` | No | `"api"` for API-key-billed sessions (reports as api billing). Default: `subscription` (Claude Max: token usage only, never dollars) |
 | `BGOS_REQUIRE_CONFIRMED_DISPATCH` | No | `"true"` to reject voice dispatches lacking `confirmed:true` (the Iris G5 confirm-gate belt; the backend already withholds unconfirmed proposals, this adds daemon-side defense in depth). Default: off |
+| `AGENT_ENGINE_SWAP` | No | Set to `true` in the Helper and both connectors to enable owner-requested engine swaps. |
 | `BGOS_QUIET_TURN` | No | `"off"` (or `0`, `false`, `no`) switches off the quiet turn wait on this machine. The wait is on only while the SERVER says so (its `VOICE_ASK_STAMP` switch, read from the capabilities reply at start and on every reconnect); with the server's switch off nothing is ever held, whatever this says. When it is on: while the owner's own turn runs (a stamped voice ask, a typed message, a scheduled wake) every other channel card waits outside it, five minutes at most, so nobody else's words end that turn's trust. A card with a deadline of its own waits less (a meeting card 150 s, a voice question not at all), and a turn that ends while the session is still working keeps the others outside until the session stops. Off, every card goes out at once, as before 0.88.0. |
 | `BGOS_UPDATE_STREAM` | No | `"true"` opts into the Agent Update Stream (sequenced pushes + session-token catch-up; see the section above). Anything else, including unset, keeps the daemon byte-for-byte on the legacy paths. Default: off |
 
@@ -1521,3 +1522,17 @@ With the updated HOAI app/backend and GPT-Live selected, `call_owner` accepts op
 ### Person lane commands
 
 Running commands is not available for people you share with yet. Person lanes keep their file tools and other supported share options. Command access requires a separate OS user, which is future work.
+
+### Engine swap connector contract
+
+Both paired connectors must declare engine_swap. The switch defaults to off. A busy-safe pause holds turn admission under a lease through the service stop and refuses a busy or unknown process. Codex must capture engine-swap-pending.json from its agent home at launch. After delivery and successful completion of the same answering turn, it atomically writes engine-swap-answer.json with the swap, assistant, engine, session, launch, turn and process generation. A progress reply leaves the swap waiting.
+
+The Helper verifies the current owner, pairing IDs, assistant route, workspace identity and pinned session on each leg. The server must support a pairing-authenticated GET on `integrations/engine-swaps/{swapId}` that applies its timeout before returning `id`, `assistantId`, `from`, `to`, `fromPairingId`, `toPairingId`, `route` and `state`. Terminal status also carries `reason` and `returned` when applicable. A missing confirmation keeps the running service in place. After dispatching a Claude stop, the Helper keeps a private shutdown record so an unconfirmed or delayed stop continues to hold prompts and deliveries across watcher restarts. The other engine starts only after the source supervisor confirms it has stopped.
+
+The source may keep an `engine-swap-facts.json` in its per-agent service state directory. Bind it to `assistantId`, `engine` and the pinned `sessionId`. Its shareable fields are `taskTitle`, `branch`, workspace-relative `files` and `openQuestions` written for handover. Missing facts produce empty fields. The local scanner checks each value before either connector receives the note.
+
+Codex publishes a random `engineSwapBootId` for each boot and a new `engineSwapTurnEpoch` UUID on each admitted turn, with `swapPauseProtocol: 1` in its pairing heartbeat. Its `pause-service-if-idle` command takes `--home`, `--swap-id`, `--boot-id`, `--pid` and `--turn-epoch`. The named generation must close admission and check for queued, active and background work while holding the lease through supervisor shutdown. A busy or mismatched generation refuses the command.
+
+On Windows Codex also answers the read-only `swap-service-status --home` check with the home, `stopped` and `swapPauseProtocol` after checking its launch lock.
+
+The pending marker carries `swapId`, `assistantId`, `engine`, `sessionId` and `launchId`. The target captures `launchId` at boot and publishes it as `engineSwapLaunchId` in its heartbeat. The receipt repeats the pending fields and adds `turnId`, `completed: true` and `generation` containing `pid` and `bootId`. On Claude the completed prompt's final text must match the addressed reply that was delivered. Both files are private and are replaced atomically. Terminal cleanup removes the note and receipts.
