@@ -134,6 +134,13 @@ test('the dialog far below the newest limit line is not taken for its picker', (
   assert.deepEqual(pick(readLimitScreen(far)), [false, 'limit_line_far'])
 })
 
+test('the lowercase footer of Claude Code 2.1.341 ("enter to confirm · esc to cancel") is the same dialog', () => {
+  const seen = readLimitScreen(picker({ footer: 'enter to confirm · esc to cancel' }))
+  assert.equal(seen.ok, true, seen.reason)
+  assert.deepEqual(pick(readLimitScreen([picker(), '  esc to cancel'].join('\n'))), [false, 'below_footer'])
+  assert.deepEqual(pick(readLimitScreen([picker({ footer: 'enter to confirm · esc to cancel' }), picker({ limit: null, footer: 'enter to confirm' })].join('\n'))), [false, 'below_footer'])
+})
+
 test('anything dialog like below the footer (another choice list, another footer) is not pressed', () => {
   const second = ['╭──────────────────────────╮', '│ Do you trust this folder? │', '│ ❯ 1. Yes                  │', '│   2. No                   │', '│ Enter to confirm          │', '╰──────────────────────────╯']
   assert.deepEqual(pick(readLimitScreen([picker(), ...second].join('\n'))), [false, 'below_footer'])
