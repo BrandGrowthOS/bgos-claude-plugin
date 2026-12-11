@@ -18,7 +18,7 @@ import type { AddressInfo } from 'node:net'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { keyForms, startBrainRelay, startBrainTranslator } from '../lib/brain-translator.mjs'
+import { startBrainRelay, startBrainTranslator } from '../lib/brain-translator.mjs'
 
 const KEY = 'sk-or-v1-providerfix6-made-up-key-5e81aa'
 const b64 = (s: string) => Buffer.from(s).toString('base64')
@@ -180,27 +180,41 @@ function wellFormed(raw: string) {
   for (const [i, b] of blocks) if (b.start) assert.ok(b.stopped && !b.deltaAfterStop, `block ${i} keeps its deltas before its stop: ${raw}`)
 }
 
+/**
+ * Round 10 (Data's ruling): an answer that holds the key in any form is
+ * refused WHOLE, never cleaned. Claude gets the bridge's own error event (a
+ * stream) or its 502 error (a plain answer), and none of the provider's words.
+ */
+function refusedWhole(raw: string, status = 200) {
+  if (status === 200) {
+    assert.match(raw, /^event: error$/m, `an error event: ${raw}`)
+    assert.doesNotMatch(raw, /content_block_start|message_start/, `no block and no message reaches claude: ${raw}`)
+  } else {
+    assert.equal(status, 502, raw)
+    assert.equal(JSON.parse(raw).type, 'error', raw)
+  }
+  assert.doesNotMatch(raw, /\[key\]/, 'refused, never cleaned to [key]')
+}
+
 // ---------------------------------------------------------------- N3: a key streamed in pieces
 
-test('B2 relay: the key split across two text_delta events reaches claude as [key]', async () => {
+test('B2 relay: the key split across two text_delta events is refused whole (round 10)', async () => {
   const { status, raw } = await throughRelay(
     claudeStream([open({ type: 'text', text: '' }), delta(`key ${KEY.slice(0, 20)}`), delta(`${KEY.slice(20)} end`), stop()]),
   )
   assert.equal(status, 200)
   assert.deepEqual(formsIn(claudeReads(raw)), [], `claude reads no form of the key: ${raw}`)
-  assert.equal(assemble(raw).blocks.get(0)!.text, 'key [key] end')
-  wellFormed(raw)
+  refusedWhole(raw)
 })
 
-test('B3 relay: the key streamed four characters a delta, as a model streams, reaches claude as [key]', async () => {
+test('B3 relay: the key streamed four characters a delta, as a model streams, is refused whole (round 10)', async () => {
   const parts = KEY.match(/.{1,4}/g)!
   const { raw } = await throughRelay(claudeStream([open({ type: 'text', text: '' }), delta('your key is '), ...parts.map((p) => delta(p)), delta('.'), stop()]))
   assert.deepEqual(formsIn(claudeReads(raw)), [], raw)
-  assert.equal(assemble(raw).blocks.get(0)!.text, 'your key is [key].')
-  wellFormed(raw)
+  refusedWhole(raw)
 })
 
-test('B4 relay: a tool call whose arguments carry the key across two input_json_delta events reaches claude as [key]', async () => {
+test('B4 relay: a tool call whose arguments carry the key across two input_json_delta events is refused whole (round 10)', async () => {
   const { raw } = await throughRelay(
     claudeStream([
       open({ type: 'tool_use', id: 'toolu_1', name: 'reply', input: {} }),
@@ -210,28 +224,25 @@ test('B4 relay: a tool call whose arguments carry the key across two input_json_
     ]),
   )
   assert.deepEqual(formsIn(claudeReads(raw)), [], raw)
-  assert.deepEqual(JSON.parse(assemble(raw).blocks.get(0)!.json), { text: '[key]' }, 'the arguments still parse, the key as [key]')
-  wellFormed(raw)
+  refusedWhole(raw)
 })
 
-test('B8 relay: the key in base64 split across two text_delta events reaches claude as [key]', async () => {
+test('B8 relay: the key in base64 split across two text_delta events is refused whole (round 10)', async () => {
   const form = b64(KEY)
   const { raw } = await throughRelay(claudeStream([open({ type: 'text', text: '' }), delta(form.slice(0, 25)), delta(form.slice(25)), stop()]))
   assert.deepEqual(formsIn(claudeReads(raw)), [], raw)
-  assert.match(assemble(raw).blocks.get(0)!.text, /\[key\]/)
-  wellFormed(raw)
+  refusedWhole(raw)
 })
 
-test('N3 relay: a thinking block that streams the key in pieces reaches claude as [key]', async () => {
+test('N3 relay: a thinking block that streams the key in pieces is refused whole (round 10)', async () => {
   const { raw } = await throughRelay(
     claudeStream([open({ type: 'thinking', thinking: '' }), thinking(`the key ${KEY.slice(0, 9)}`), thinking(`${KEY.slice(9)} again`), stop()]),
   )
   assert.deepEqual(formsIn(claudeReads(raw)), [], raw)
-  assert.equal(assemble(raw).blocks.get(0)!.thinking, 'the key [key] again')
-  wellFormed(raw)
+  refusedWhole(raw)
 })
 
-test('N3 relay: two blocks each keep their own scrubber; a key prefix at a block end is sent before that block stops', async () => {
+test('N3 relay: a key in a second block refuses the whole answer, the first block\'s words with it (round 10: never cut)', async () => {
   const { raw } = await throughRelay(
     claudeStream([
       open({ type: 'text', text: '' }, 0),
@@ -243,10 +254,15 @@ test('N3 relay: two blocks each keep their own scrubber; a key prefix at a block
       stop(1),
     ]),
   )
-  const { blocks } = assemble(raw)
-  assert.equal(blocks.get(0)!.text, `a ${KEY.slice(0, 6)}`, 'the start of a key alone is not the key: it goes through, before its stop')
-  assert.equal(blocks.get(1)!.text, '[key] b')
   assert.deepEqual(formsIn(claudeReads(raw)), [], raw)
+  refusedWhole(raw)
+})
+
+test('N3 relay: the start of a key shorter than 8 characters at a block end is not the key: it comes back whole, before its stop', async () => {
+  const { raw } = await throughRelay(claudeStream([open({ type: 'text', text: '' }, 0), delta(`a ${KEY.slice(0, 6)}`, 0), stop(0), open({ type: 'text', text: '' }, 1), delta('b', 1), stop(1)]))
+  const { blocks } = assemble(raw)
+  assert.equal(blocks.get(0)!.text, `a ${KEY.slice(0, 6)}`)
+  assert.equal(blocks.get(1)!.text, 'b')
   wellFormed(raw)
 })
 
@@ -258,7 +274,7 @@ test('N3 relay: a stream with no key comes back with the same words, even a delt
   wellFormed(raw)
 })
 
-test('N3 relay: CRLF line endings and a ping between the pieces still give claude [key]', async () => {
+test('N3 relay: CRLF line endings and a ping between the pieces still refuse the key whole (round 10)', async () => {
   const crlf = (s: string) => s.replace(/\n/g, '\r\n')
   const { raw } = await throughRelay(
     claudeStream([
@@ -271,11 +287,10 @@ test('N3 relay: CRLF line endings and a ping between the pieces still give claud
   )
   const lf = raw.replace(/\r\n/g, '\n')
   assert.deepEqual(formsIn(claudeReads(lf)), [], raw)
-  assert.equal(assemble(lf).blocks.get(0)!.text, 'k [key] z')
-  wellFormed(lf)
+  refusedWhole(lf)
 })
 
-test('N3 relay: tool arguments with only some characters of the key escaped, and a key in a block start, reach claude as [key]', async () => {
+test('N3 relay: tool arguments with only some characters of the key escaped, and a key in a block start, are refused whole (round 10)', async () => {
   const mixed = [...KEY].map((c, i) => (i % 3 === 0 ? `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}` : c)).join('')
   const { raw } = await throughRelay(
     claudeStream([
@@ -286,29 +301,26 @@ test('N3 relay: tool arguments with only some characters of the key escaped, and
     ]),
   )
   assert.deepEqual(formsIn(claudeReads(raw)), [], raw)
-  assert.deepEqual(JSON.parse(assemble(raw).blocks.get(0)!.json), { text: '[key]' })
-  wellFormed(raw)
+  refusedWhole(raw)
 })
 
 // ---------------------------------------------------------------- B5, B6, T2, T6: JSON \u escapes
 
-test('B5 relay: a plain JSON answer with the key written as JSON \\u escapes reaches claude as [key]', async () => {
+test('B5 relay: a plain JSON answer with the key written as JSON \\u escapes is refused whole with 502 (round 10)', async () => {
   const { status, raw } = await throughRelay((_req, res) => {
     res.setHeader('content-type', 'application/json')
     res.end(`{"type":"message","role":"assistant","content":[{"type":"text","text":"key ${uesc(KEY)}"}]}`)
   }, false)
-  assert.equal(status, 200)
   assert.deepEqual(formsIn(raw), [], raw)
   assert.deepEqual(formsIn(deepStrings(JSON.parse(raw)).join('\n')), [], raw)
-  assert.equal(JSON.parse(raw).content[0].text, 'key [key]')
+  refusedWhole(raw, status)
 })
 
-test('B6 relay: a stream text_delta with the key as JSON \\u escapes reaches claude as [key]', async () => {
+test('B6 relay: a stream text_delta with the key as JSON \\u escapes is refused whole (round 10)', async () => {
   const escaped = `event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"${uesc(KEY)}"}}\n\n`
   const { raw } = await throughRelay(claudeStream([open({ type: 'text', text: '' }), escaped, stop()]))
   assert.deepEqual(formsIn(claudeReads(raw)), [], raw)
-  assert.equal(assemble(raw).blocks.get(0)!.text, '[key]')
-  wellFormed(raw)
+  refusedWhole(raw)
 })
 
 test('B5 relay: a provider error that writes the key as JSON \\u escapes reaches claude with it taken out', async () => {
@@ -322,7 +334,7 @@ test('B5 relay: a provider error that writes the key as JSON \\u escapes reaches
   assert.match(raw, /authentication_error/)
 })
 
-test('T2 translator: a streamed tool call whose arguments carry the key as JSON \\u escapes reaches claude as [key]', async () => {
+test('T2 translator: a streamed tool call whose arguments carry the key as JSON \\u escapes is refused whole (round 10)', async () => {
   const { status, raw } = await throughTranslator([
     { delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'reply', arguments: '' } }] } },
     { delta: { tool_calls: [{ index: 0, function: { arguments: `{"text":"${uesc(KEY)}"}` } }] } },
@@ -330,19 +342,17 @@ test('T2 translator: a streamed tool call whose arguments carry the key as JSON 
   ])
   assert.equal(status, 200)
   assert.deepEqual(formsIn(claudeReads(raw)), [], raw)
-  assert.deepEqual(JSON.parse(assemble(raw).blocks.get(0)!.json), { text: '[key]' })
-  wellFormed(raw)
+  refusedWhole(raw)
 })
 
-test('T6 translator: a streamed tool call whose arguments carry the key in base64 as JSON \\u escapes reaches claude as [key]', async () => {
+test('T6 translator: a streamed tool call whose arguments carry the key in base64 as JSON \\u escapes is refused whole (round 10)', async () => {
   const { raw } = await throughTranslator([
     { delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'reply', arguments: `{"text":"${uesc(b64(KEY).slice(0, 20))}` } }] } },
     { delta: { tool_calls: [{ index: 0, function: { arguments: `${uesc(b64(KEY).slice(20))}"}` } }] } },
     { delta: {}, finish_reason: 'tool_calls' },
   ])
   assert.deepEqual(formsIn(claudeReads(raw)), [], raw)
-  assert.deepEqual(JSON.parse(assemble(raw).blocks.get(0)!.json), { text: '[key]' })
-  wellFormed(raw)
+  refusedWhole(raw)
 })
 
 test('translator: a streamed tool call with no key comes back with the same arguments, parsed and written again by the translator (round 9)', async () => {
@@ -387,8 +397,18 @@ test('B7 relay: a response header whose NAME carries the key never reaches claud
 const PROBE_KEY = 'sk-or-v1-' + '0f1e2d3c4b5a69788796a5b4c3d2e1f0'.repeat(2)
 const PA = PROBE_KEY.slice(0, 20)
 const PB = PROBE_KEY.slice(20)
-/** The forms that count as the key in what the SDK holds: decoded already, so no \u escape forms. */
-const DECODED_FORMS = keyForms(PROBE_KEY).filter((f: string) => !f.includes('\\u'))
+/**
+ * The forms this file's judge looks for in what the SDK holds (round 10: the
+ * bridges no longer list forms; this list is only the test's own judge): the
+ * key, its base64 and base64url, its hex in either case.
+ */
+const DECODED_FORMS = [
+  PROBE_KEY,
+  Buffer.from(PROBE_KEY).toString('base64').replace(/=+$/, ''),
+  Buffer.from(PROBE_KEY).toString('base64url'),
+  Buffer.from(PROBE_KEY).toString('hex'),
+  Buffer.from(PROBE_KEY).toString('hex').toUpperCase(),
+]
 const holdsKey = (s: string) => DECODED_FORMS.some((f: string) => s.includes(f))
 const enc = new TextEncoder()
 /** Every `every`th character written as a JSON \u escape. */
@@ -561,10 +581,11 @@ const oai = (delta: Record<string, unknown>, finish: string | null = null) =>
   `data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
 const OAI_END = 'data: [DONE]\n\n'
 
-test('rvprovider7 R1 relay (control): the key split over two text_delta events', async () => {
+test('rvprovider7 R1 relay (control): the key split over two text_delta events (round 10: refused whole)', async () => {
   const r = await relayProbe([pMsgStart(), pStart(0), pDelta(0, `see ${PA}`), pDelta(0, `${PB} ok`), pStop(0), pEnd()])
   assertClean(r, 'R1')
-  assert.equal(r.words, 'see [key] ok')
+  assert.equal(r.words, '')
+  refusedWhole(r.raw)
 })
 
 test('rvprovider7 R2 relay (control): a thinking block, three characters a delta', async () => {
@@ -602,10 +623,10 @@ test('rvprovider7 R4 relay (control): the second piece names its block as the st
   assertClean(r, 'R4')
 })
 
-test('rvprovider7 R5 relay: the first half in the block start\'s own text, the second in its delta', async () => {
+test('rvprovider7 R5 relay: the first half in the block start\'s own text, the second in its delta (round 10: refused whole)', async () => {
   const r = await relayProbe([pMsgStart(), pStart(0, `see ${PA}`), pDelta(0, PB), pStop(0), pEnd()])
   assertClean(r, 'R5')
-  assert.equal(r.words, 'see [key]')
+  refusedWhole(r.raw)
 })
 
 test('rvprovider7 R6 relay: the first half in message_start\'s content, the second in a delta to that block (round 9: off the schema, so refused)', async () => {
@@ -616,15 +637,15 @@ test('rvprovider7 R6 relay: the first half in message_start\'s content, the seco
   assert.match(r.raw, /^event: error$/m)
 })
 
-test('rvprovider7 R7 relay: a stream that was asked for takes the event scrubber although the provider labels it application/json', async () => {
+test('rvprovider7 R7 relay: a stream that was asked for is read as events although the provider labels it application/json (round 10: refused whole)', async () => {
   const r = await relayProbe([pMsgStart(), pStart(0), pDelta(0, `see ${PA}`), pDelta(0, PB), pStop(0), pEnd()], {
     headers: { 'content-type': 'application/json' },
   })
   assertClean(r, 'R7')
-  assert.equal(r.words, 'see [key]')
+  refusedWhole(r.raw)
 })
 
-test('rvprovider7 R8 relay: a plain JSON answer with a byte order mark and half the key as \\u escapes', async () => {
+test('rvprovider7 R8 relay: a plain JSON answer with a byte order mark and half the key as \\u escapes (round 10: refused whole with 502)', async () => {
   const body =
     '﻿' +
     JSON.stringify({ id: 'msg_x', type: 'message', role: 'assistant', model: 'm', content: [{ type: 'text', text: '@@' }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } }).replace(
@@ -633,14 +654,13 @@ test('rvprovider7 R8 relay: a plain JSON answer with a byte order mark and half 
     )
   const r = await relayProbe([body], { headers: { 'content-type': 'application/json' }, stream: false })
   assertClean(r, 'R8')
-  assert.equal((r.held as any).content[0].text, '[key]')
+  refusedWhole(r.raw, r.status)
 })
 
-test('rvprovider7 R9 relay: the key split across two text blocks', async () => {
+test('rvprovider7 R9 relay: the key split across two text blocks (round 10: refused whole)', async () => {
   const r = await relayProbe([pMsgStart(), pStart(0), pDelta(0, `see ${PA}`), pStop(0), pStart(1), pDelta(1, PB), pStop(1), pEnd()])
   assertClean(r, 'R9')
-  assert.equal(r.words, 'see [key]')
-  wellFormed(r.raw)
+  refusedWhole(r.raw)
 })
 
 test('rvprovider7 R10 relay (control): CRLF, id and retry lines, a ping and a comment between the pieces, one byte a chunk', async () => {
@@ -699,26 +719,31 @@ test('rvprovider7 T1 translator (control): the key three characters a chunk', as
   assertClean(await translatorProbe([...PROBE_KEY.match(/.{1,3}/g)!.map((p) => oai({ content: p })), oai({}, 'stop'), OAI_END]), 'T1')
 })
 
-test('rvprovider7 T2 translator: the first call\'s arguments finish after the second call has started', async () => {
-  const args0 = `{"command":"echo ${PROBE_KEY}"}`
-  const r = await translatorProbe([
-    oai({ tool_calls: [{ index: 0, id: 'call_0', type: 'function', function: { name: 'Bash', arguments: args0.slice(0, 30) } }] }),
-    oai({ tool_calls: [{ index: 1, id: 'call_1', type: 'function', function: { name: 'Read', arguments: '{"file_path":"/tmp/x"}' } }] }),
-    oai({ tool_calls: [{ index: 0, function: { arguments: args0.slice(30) } }] }),
-    oai({}, 'tool_calls'),
-    OAI_END,
-  ])
+test('rvprovider7 T2 translator: the first call\'s arguments finish after the second call has started (round 10: the key refuses the whole answer; without it, each call keeps its own arguments)', async () => {
+  const call = (command: string) => {
+    const args0 = `{"command":"echo ${command}"}`
+    return [
+      oai({ tool_calls: [{ index: 0, id: 'call_0', type: 'function', function: { name: 'Bash', arguments: args0.slice(0, 30) } }] }),
+      oai({ tool_calls: [{ index: 1, id: 'call_1', type: 'function', function: { name: 'Read', arguments: '{"file_path":"/tmp/x"}' } }] }),
+      oai({ tool_calls: [{ index: 0, function: { arguments: args0.slice(30) } }] }),
+      oai({}, 'tool_calls'),
+      OAI_END,
+    ]
+  }
+  const r = await translatorProbe(call(PROBE_KEY))
   assertClean(r, 'T2')
-  const calls = (r.held as any).content.filter((b: any) => b.type === 'tool_use')
+  refusedWhole(r.raw)
+  const twin = await translatorProbe(call('a key-free command that is long enough'))
+  const calls = (twin.held as any).content.filter((b: any) => b.type === 'tool_use')
   assert.deepEqual(
     calls.map((b: any) => [b.name, JSON.parse(b.__json_buf)]),
     [
-      ['Bash', { command: 'echo [key]' }],
+      ['Bash', { command: 'echo a key-free command that is long enough' }],
       ['Read', { file_path: '/tmp/x' }],
     ],
-    'each call keeps its own whole arguments, the key as [key]',
+    'each call keeps its own whole arguments',
   )
-  wellFormed(r.raw)
+  wellFormed(twin.raw)
 })
 
 test('rvprovider7 T3 translator (control): tool arguments seven characters a chunk, half escaped', async () => {
@@ -729,7 +754,7 @@ test('rvprovider7 T3 translator (control): tool arguments seven characters a chu
   assertClean(await translatorProbe([...chunks, oai({}, 'tool_calls'), OAI_END]), 'T3')
 })
 
-test('rvprovider7 T4 translator: the key split across two text pieces with a tool call between', async () => {
+test('rvprovider7 T4 translator: the key split across two text pieces with a tool call between (round 10: refused whole)', async () => {
   const r = await translatorProbe([
     oai({ content: `see ${PA}` }),
     oai({ tool_calls: [{ index: 0, id: 'call_0', type: 'function', function: { name: 'Read', arguments: '{}' } }] }),
@@ -738,8 +763,7 @@ test('rvprovider7 T4 translator: the key split across two text pieces with a too
     OAI_END,
   ])
   assertClean(r, 'T4')
-  assert.equal(r.words, 'see [key]')
-  wellFormed(r.raw)
+  refusedWhole(r.raw)
 })
 
 test('rvprovider7 T5 translator (control): a plain answer, half the key as \\u escapes', async () => {

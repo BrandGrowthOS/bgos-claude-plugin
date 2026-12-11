@@ -25,6 +25,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { startBrainRelay, startBrainTranslator } from '../lib/brain-translator.mjs'
+import { fuzzCase } from './helpers/brain-fuzz.ts'
 
 // A made up key, lower case as OpenRouter writes its keys: no provider ever issued it.
 const KEY = 'sk-or-v1-made-up-providerfix10-3c9e5a7f1b2d4c6e8a0b1c2d3e4f5a6b7c8d9e0f'
@@ -36,6 +37,9 @@ const enc = new TextEncoder()
 const hex4 = (c: string) => c.codePointAt(0)!.toString(16).padStart(4, '0')
 const uesc = (s: string) => [...s].map((c) => `\\u${hex4(c)}`).join('')
 const b64 = (s: string | Buffer) => Buffer.from(s).toString('base64')
+/** Characters no one can see, named by code point so none hides in this file. */
+const cp = (code: number) => String.fromCodePoint(code)
+const ZWSP = cp(0x200b)
 
 // ---------------------------------------------------------------- what a provider may write
 
@@ -60,7 +64,7 @@ const oaText = (...pieces: string[]) => [...pieces.map((p) => oa({ content: p })
 function body(chunks: (string | Uint8Array)[]) {
   return new ReadableStream({
     start(c) {
-      for (const ch of chunks) c.enqueue(typeof ch === 'string' ? enc.encode(ch) : ch)
+      for (const piece of chunks) c.enqueue(typeof piece === 'string' ? enc.encode(piece) : piece)
       c.close()
     },
   })
@@ -74,8 +78,6 @@ interface Got {
   logs: string[]
   refused: boolean
   words: string
-  text: string
-  thinking: string
   args: string[]
 }
 
@@ -112,18 +114,16 @@ function readAnswer(status: number, raw: string, stream: boolean): Omit<Got, 'lo
     raw,
     refused: (stream ? errorEvent && blocks.size === 0 : status === 502) && /"type":"error"/.test(raw),
     words: all.map((b) => b.text).join(''),
-    text: all.filter((b) => b.type === 'text').map((b) => b.text).join(''),
-    thinking: all.filter((b) => b.type === 'thinking').map((b) => b.text).join(''),
     args: all.filter((b) => b.type === 'tool_use').map((b) => b.json),
   }
 }
 
 type Road = 'relay' | 'translator'
 
-async function through(road: Road, chunks: (string | Uint8Array)[], { stream = true, status = 200, path = '/v1/messages', method = 'POST', type = '' } = {}): Promise<Got> {
+async function through(road: Road, chunks: (string | Uint8Array)[], { stream = true, status = 200, path = '/v1/messages', method = 'POST' } = {}): Promise<Got> {
   const logs: string[] = []
-  const contentType = type || (stream && status === 200 ? 'text/event-stream' : 'application/json')
-  const fetchImpl = async () => new Response(body(chunks), { status, headers: { 'content-type': contentType } })
+  const contentType = stream && status === 200 ? 'text/event-stream' : 'application/json'
+  const fetchImpl = (async () => new Response(body(chunks), { status, headers: { 'content-type': contentType } })) as unknown as typeof fetch
   const start = road === 'relay' ? startBrainRelay : startBrainTranslator
   const b = await start({ upstreamBase: 'https://provider.invalid/api', upstreamKey: KEY, fetchImpl, log: (l: string) => logs.push(l) })
   try {
@@ -166,7 +166,7 @@ test('providerfix10 J4 relay: tool arguments whose string is itself JSON holding
 })
 
 test('providerfix10 X1 relay and translator: the key with a zero width space between every character is refused whole', async () => {
-  const sent = [...KEY].join('​')
+  const sent = [...KEY].join(ZWSP)
   assertRefused(await through('relay', textStream(sent)), sent, 'X1 relay')
   assertRefused(await through('translator', oaText(sent)), sent, 'X1 translator')
 })
@@ -200,22 +200,22 @@ test('providerfix10 step case fold: the key in mixed case is refused', async () 
   assertRefused(await through('relay', textStream(sent)), sent, 'mixed case')
 })
 
-test('providerfix10 step format characters: word joiners, byte order marks, soft hyphens and zero width non joiners inside the key are refused', async () => {
-  const marks = ['⁠', '﻿', '­', '‌', '‍', '‮']
+test('providerfix10 step format characters: word joiners, byte order marks, soft hyphens, zero width joiners and a direction mark inside the key are refused', async () => {
+  const marks = [0x2060, 0xfeff, 0x00ad, 0x200c, 0x200d, 0x202e].map(cp)
   const sent = [...KEY].map((c, i) => c + marks[i % marks.length]).join('')
   assertRefused(await through('relay', textStream(sent)), sent, 'format characters')
 })
 
 test('providerfix10 step whitespace: spaces, tabs, line breaks, no break and ideographic spaces inside the key are refused', async () => {
-  const gaps = [' ', '\t', '\n', '\r\n', ' ', '　', ' ']
+  const gaps = [' ', '\t', '\n', '\r\n', cp(0x00a0), cp(0x3000), cp(0x2028)]
   const sent = [...KEY].map((c, i) => (i % 3 === 2 ? c + gaps[i % gaps.length] : c)).join('')
   assertRefused(await through('relay', textStream(sent)), sent, 'whitespace')
 })
 
 test('providerfix10 step compatibility forms: the key in full width letters, and with a combining mark on every character, is refused', async () => {
-  const wide = [...KEY].map((c) => String.fromCodePoint(c.codePointAt(0)! + 0xfee0)).join('')
+  const wide = [...KEY].map((c) => cp(c.codePointAt(0)! + 0xfee0)).join('')
   assertRefused(await through('relay', textStream(wide)), wide, 'full width')
-  const marked = [...KEY].map((c) => `${c}́`).join('')
+  const marked = [...KEY].map((c) => `${c}${cp(0x0301)}`).join('')
   assertRefused(await through('relay', textStream(marked)), marked, 'combining marks')
 })
 
@@ -239,14 +239,15 @@ test('providerfix10 step percent escapes: the key with some characters as %XX is
 test('providerfix10 step HTML entities: the key with decimal, hex and named character references is refused', async () => {
   const sent = [...KEY].map((c, i) => (i % 3 === 0 ? `&#${c.charCodeAt(0)};` : i % 3 === 1 ? `&#x${c.charCodeAt(0).toString(16)};` : c)).join('')
   assertRefused(await through('relay', textStream(sent)), sent, 'numeric entities')
-  // A named reference inside the key: &ZeroWidthSpace; decodes to a format character, which the view drops.
-  const named = `${KEY.slice(0, 12)}&ZeroWidthSpace;${KEY.slice(12)}`
+  // Named references every few characters, so no 8 characters of the key stand together until they decode:
+  // &ZeroWidthSpace; and &shy; both decode to format characters, which the view drops.
+  const named = (KEY.match(/.{1,4}/g) ?? []).join('&ZeroWidthSpace;')
   assertRefused(await through('relay', textStream(named)), named, 'named entity')
+  const spelled = KEY.replace(/-/g, '&#45;').replace(/(.{3})/g, '$1&shy;')
+  assertRefused(await through('relay', textStream(spelled)), spelled, 'named and numeric together')
 })
 
-test('providerfix10 step until stable: escapes of escapes (\\\\u, %25XX, &amp;#NN;) decode again until nothing changes, and the key is refused', async () => {
-  const doubled = [...KEY].map((c) => `\\\\u${hex4(c)}`).join('')
-  assertRefused(await through('relay', textStream(doubled)), doubled, '\\\\u')
+test('providerfix10 step until stable: escapes of escapes (%25XX, &amp;#NN;, a percent escaped backslash escape) decode again until nothing changes, and the key is refused', async () => {
   const pct = [...KEY].map((c) => `%25${c.charCodeAt(0).toString(16)}`).join('')
   assertRefused(await through('relay', textStream(pct)), pct, '%25XX')
   const amp = [...KEY].map((c) => `&amp;#${c.charCodeAt(0)};`).join('')
@@ -255,13 +256,48 @@ test('providerfix10 step until stable: escapes of escapes (\\\\u, %25XX, &amp;#N
   assertRefused(await through('relay', textStream(mixed)), mixed, 'percent of a backslash escape')
 })
 
-test('providerfix10 step base64 at any offset: base64 and base64url of the key after 0, 1 or 2 other bytes, glued to the words around it, are refused', async () => {
+test('providerfix10 step a later layer escapes part of an escape: \\x whose digits, and \\u whose leading backslash, were escaped again', async () => {
+  // `\x` + `\x3X` + digit: the outer layer escaped the first hex digit of `\xNN`.
+  const digits = [...KEY].map((c) => {
+    const h = c.charCodeAt(0).toString(16)
+    return `\\x\\x${h.charCodeAt(0).toString(16)}${h[1]}`
+  }).join('')
+  assertRefused(await through('relay', textStream(digits)), digits, 'escaped digit')
+  // The backslash of `\u00NN` written as `&#92;`, and the u as `&#117;` after a kept backslash.
+  const lead = [...KEY].map((c, i) => (i % 2 ? `&#92;u${hex4(c)}` : `\\&#117;${hex4(c)}`)).join('')
+  assertRefused(await through('relay', textStream(lead)), lead, 'escaped lead')
+})
+
+test('providerfix10 step two readings of a doubled backslash: as JSON reads it (one backslash; \\n is a line break) and as two (the second starts the next escape)', async () => {
+  // JSON reading: wrapped base64 whose line breaks are JSON \n escapes, written into the words twice encoded.
+  // Wrapped at 8 (6 bytes a line): read apart, each \n leaves an "n" inside the run and no 8 bytes decode whole.
+  const jsonish = JSON.stringify(JSON.stringify(b64(KEY).replace(/(.{8})/g, '$1\n'))).slice(1, -1)
+  assertRefused(await through('relay', textStream(jsonish)), jsonish, 'JSON reading')
+  // Apart reading: `\` + `\x78` + two hex digits, a layer that escaped only the x of `\xNN`.
+  const apart = [...KEY].map((c) => `\\\\x78${c.charCodeAt(0).toString(16)}`).join('')
+  assertRefused(await through('relay', textStream(apart)), apart, 'apart reading')
+})
+
+test('providerfix10 step base64 at any offset: base64 and base64url of the key after 0, 1 or 2 other bytes, glued to 0 to 3 letters of the words around it, are refused', async () => {
   for (const shift of [0, 1, 2]) {
     for (const enc64 of ['base64', 'base64url'] as const) {
       const sent = Buffer.concat([Buffer.from('xyz'.slice(0, shift)), Buffer.from(KEY)]).toString(enc64)
       assertRefused(await through('relay', textStream(`token=${sent}and more`)), sent, `${enc64} after ${shift}`)
     }
   }
+  // Letters of the alphabet glued in front move the run's start by 1, 2 or 3 characters, so only a decode
+  // that starts 1, 2 or 3 characters in reads the key.
+  for (const glue of ['a', 'ab', 'abc']) {
+    const sent = `${glue}${b64(KEY).replace(/=+$/, '')}`
+    assertRefused(await through('relay', textStream(`see ${sent} now`)), sent, `base64 glued to "${glue}"`)
+  }
+})
+
+test('providerfix10 fail closed: an answer that does not settle within its passes is refused, even with no key in it', async () => {
+  // Read apart, a run of backslashes loses one a pass; 9,000 of them need more passes than the cap allows.
+  const words = `${'\\'.repeat(9000)}x41`
+  const r = await through('relay', textStream(words))
+  assert.ok(r.refused, `refused as unreadable: ${r.raw.slice(0, 200)}`)
 })
 
 test('providerfix10 step wrapped base64: MIME base64 of the key wrapped at 76 with CRLF, and wrapped at 7, is refused', async () => {
@@ -329,7 +365,7 @@ test('providerfix10 exits: a provider error quoting the key upper cased keeps it
 })
 
 test('providerfix10 exits: a provider error whose key straddles the 2,000 character cut, in zero width form, passes none of its words', async () => {
-  const sent = [...KEY].join('​')
+  const sent = [...KEY].join(ZWSP)
   const r = await through('relay', [JSON.stringify({ error: { message: 'x'.repeat(1985) + sent } })], { status: 400, stream: false })
   assert.equal(r.status, 400)
   assert.ok(!r.raw.includes('xxxx'), r.raw.slice(0, 200))
@@ -361,9 +397,9 @@ test('providerfix10 exits: an exception that quotes the key in another form leav
   const relay = await startBrainRelay({
     upstreamBase: 'https://provider.invalid/api',
     upstreamKey: KEY,
-    fetchImpl: async () => {
+    fetchImpl: (async () => {
       throw new Error(`could not connect with ${[...KEY.toUpperCase()].join(' ')}`)
-    },
+    }) as unknown as typeof fetch,
     log: (l: string) => logs.push(l),
   })
   try {
@@ -393,7 +429,7 @@ test('providerfix10 S7 relay: tool arguments 5,000 arrays deep end in an error e
 // ---------------------------------------------------------------- liveness: what is not the key comes back whole
 
 test('providerfix10 liveness: key-free words full of escapes, entities, base64, zero width and full width characters come back byte for byte', async () => {
-  const words = 'a​b \\u0041 \\x41 %41 &#65; &amp; dGhlIHF1aWNrIGJyb3du 0x4f2a ＡＢＣ é tab\there\r\nline'
+  const words = `a${ZWSP}b \\u0041 \\x41 %41 &#65; &amp; dGhlIHF1aWNrIGJyb3du 0x4f2a ${cp(0xff21)}${cp(0xff22)} e${cp(0x0301)} tab\there\r\nline`
   assertWhole(await through('relay', textStream(words)), words, 'relay')
   assertWhole(await through('translator', oaText(words)), words, 'translator')
   const args = JSON.stringify({ command: 'printf "%s\\n" "$(echo aGVsbG8gd29ybGQ= | base64 -d)"' })
@@ -402,91 +438,7 @@ test('providerfix10 liveness: key-free words full of escapes, entities, base64, 
   assert.deepEqual(JSON.parse(r.args[0]), JSON.parse(args))
 })
 
-// ---------------------------------------------------------------- the fuzz: random stacks of reversible transforms
-
-function prng(seed: number) {
-  let a = seed >>> 0
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0
-    let t = a
-    t = Math.imul(t ^ (t >>> 15), t | 1)
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-  }
-}
-
-type Rnd = () => number
-const pick = <T,>(rnd: Rnd, xs: readonly T[]) => xs[Math.floor(rnd() * xs.length)]
-const some = (rnd: Rnd, p: number) => rnd() < p
-
-const ZW = ['​', '‌', '‍', '⁠', '﻿', '­', '᠎']
-const WS = [' ', '\t', '\n', '\r\n', ' ', '　', ' ']
-
-interface Transform {
-  name: string
-  /** Changes letter case, so it cannot follow an encoding whose letters carry meaning. */
-  folds?: boolean
-  /** An encoding (base64, hex): case changes may not follow it. */
-  encodes?: boolean
-  apply: (s: string, rnd: Rnd) => string
-}
-
-const TRANSFORMS: Transform[] = [
-  { name: 'upper', folds: true, apply: (s) => s.toUpperCase() },
-  { name: 'mixcase', folds: true, apply: (s, rnd) => [...s].map((c) => (some(rnd, 0.5) ? c.toUpperCase() : c)).join('') },
-  { name: 'zero-width', apply: (s, rnd) => [...s].map((c) => (some(rnd, 0.4) ? c + pick(rnd, ZW) : c)).join('') },
-  { name: 'spaces', apply: (s, rnd) => [...s].map((c) => (some(rnd, 0.25) ? c + pick(rnd, WS) : c)).join('') },
-  { name: '\\u', apply: (s, rnd) => [...s].map((c) => (some(rnd, 0.5) ? (some(rnd, 0.2) ? `\\u{${c.codePointAt(0)!.toString(16)}}` : `\\u${some(rnd, 0.5) ? hex4(c) : hex4(c).toUpperCase()}`) : c)).join('') },
-  { name: '\\x', apply: (s, rnd) => [...s].map((c) => (c.charCodeAt(0) < 256 && some(rnd, 0.5) ? `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}` : c)).join('') },
-  { name: '%XX', apply: (s, rnd) => [...s].map((c) => (some(rnd, 0.5) ? [...enc.encode(c)].map((b) => `%${b.toString(16).padStart(2, '0').toUpperCase()}`).join('') : c)).join('') },
-  { name: 'entity', apply: (s, rnd) => [...s].map((c) => (some(rnd, 0.5) ? (some(rnd, 0.5) ? `&#${c.codePointAt(0)};` : `&#x${c.codePointAt(0)!.toString(16)};`) : c)).join('') },
-  { name: 'json', apply: (s) => JSON.stringify(s).slice(1, -1) },
-  {
-    name: 'base64',
-    encodes: true,
-    apply: (s, rnd) => {
-      const shift = Math.floor(rnd() * 3)
-      let out = Buffer.concat([Buffer.from('qrs'.slice(0, shift)), Buffer.from(s)]).toString(some(rnd, 0.5) ? 'base64' : 'base64url')
-      if (some(rnd, 0.5)) out = out.replace(/=+$/, '')
-      if (some(rnd, 0.4)) {
-        const width = 8 + Math.floor(rnd() * 70)
-        out = out.replace(new RegExp(`(.{${width}})`, 'g'), `$1${pick(rnd, ['\n', '\r\n', ' '])}`)
-      }
-      return out
-    },
-  },
-  { name: 'hex', encodes: true, apply: (s, rnd) => Buffer.from(s).toString('hex')[some(rnd, 0.5) ? 'toLowerCase' : 'toUpperCase']() },
-]
-
-/** A random stack of 1 to 4 transforms, at most two encodings, and no case change after an encoding. */
-function stackOf(rnd: Rnd) {
-  const depth = 1 + Math.floor(rnd() * 4)
-  const out: Transform[] = []
-  let encoded = 0
-  while (out.length < depth) {
-    const t = pick(rnd, TRANSFORMS)
-    if (t.folds && encoded) continue
-    if (t.encodes && encoded >= 2) continue
-    if (t.encodes) encoded += 1
-    out.push(t)
-  }
-  return out
-}
-
-const BENIGN = 'the quick brown fox jumps over the lazy dog 2468'
-
-/** One fuzz case: the same stack applied to words with the key, and to the key-free twin, with the same random choices. */
-function fuzzCase(seed: number) {
-  const rnd = prng(seed)
-  const stack = stackOf(rnd)
-  const choices = Math.floor(rnd() * 2 ** 31)
-  const run = (inner: string) => {
-    const r = prng(choices)
-    return stack.reduce((s, t) => t.apply(s, r), inner)
-  }
-  const where = pick(rnd, ['text', 'split', 'thinking', 'tool'] as const)
-  return { stack: stack.map((t) => t.name).join(' > '), where, keyed: run(`see ${KEY} now`), benign: run(`see ${BENIGN} now`) }
-}
+// ---------------------------------------------------------------- the fuzz: random stacks of reversible transforms (test/helpers/brain-fuzz.ts)
 
 function relayPlan(where: string, s: string) {
   if (where === 'text') return textStream(s)
@@ -504,12 +456,12 @@ test(`providerfix10 fuzz: ${COUNT} random stacks of reversible transforms around
   const leaks: string[] = []
   const lost: string[] = []
   for (let n = 0; n < COUNT; n += 1) {
-    const c = fuzzCase(SEED + n)
+    const c = fuzzCase(SEED + n, KEY)
     const r = await through('relay', relayPlan(c.where, c.keyed))
-    if (!r.refused || r.raw.includes(c.keyed)) leaks.push(`#${n} [${c.stack}] in ${c.where}: ${JSON.stringify(c.keyed).slice(0, 120)}`)
+    if (!r.refused || r.raw.includes(c.keyed)) leaks.push(`#${n} [${c.stack}] in ${c.where}: ${JSON.stringify(c.keyed).slice(0, 400)}`)
     const t = await through('relay', relayPlan(c.where, c.benign))
     const ok = !t.refused && (c.where === 'tool' ? JSON.parse(t.args[0]).command === c.benign : t.words === wordsOfPlan(c.where, c.benign))
-    if (!ok) lost.push(`#${n} [${c.stack}] in ${c.where}: ${JSON.stringify(c.benign).slice(0, 120)}`)
+    if (!ok) lost.push(`#${n} [${c.stack}] in ${c.where}: ${JSON.stringify(c.benign).slice(0, 400)}`)
   }
   console.log(`[normalise fuzz] seed ${SEED}: ${COUNT} relay cases; not refused whole ${leaks.length}; key-free twin not whole ${lost.length}`)
   assert.deepEqual(leaks, [], `the relay let the key through:\n${leaks.slice(0, 20).join('\n')}`)
@@ -520,11 +472,11 @@ test(`providerfix10 fuzz: ${TRANSLATOR_COUNT} random stacks through the translat
   const leaks: string[] = []
   const lost: string[] = []
   for (let n = 0; n < TRANSLATOR_COUNT; n += 1) {
-    const c = fuzzCase(SEED + 100_000 + n)
+    const c = fuzzCase(SEED + 100_000 + n, KEY)
     const r = await through('translator', oaText(c.keyed))
-    if (!r.refused || r.raw.includes(c.keyed)) leaks.push(`#${n} [${c.stack}]: ${JSON.stringify(c.keyed).slice(0, 120)}`)
+    if (!r.refused || r.raw.includes(c.keyed)) leaks.push(`#${n} [${c.stack}]: ${JSON.stringify(c.keyed).slice(0, 400)}`)
     const t = await through('translator', oaText(c.benign))
-    if (t.refused || t.words !== c.benign) lost.push(`#${n} [${c.stack}]: ${JSON.stringify(c.benign).slice(0, 120)}`)
+    if (t.refused || t.words !== c.benign) lost.push(`#${n} [${c.stack}]: ${JSON.stringify(c.benign).slice(0, 400)}`)
   }
   console.log(`[normalise fuzz] seed ${SEED}: ${TRANSLATOR_COUNT} translator cases; not refused whole ${leaks.length}; key-free twin not whole ${lost.length}`)
   assert.deepEqual(leaks, [], `the translator let the key through:\n${leaks.slice(0, 20).join('\n')}`)

@@ -164,8 +164,10 @@ test('the S1 claim says the same OS user is the boundary, in the README and the 
   assert.ok(start >= 0, "the README has its brain section")
   const section = readme.slice(start, readme.indexOf('\n## ', start + 5))
   const changelog = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8')
-  const entry = changelog.slice(changelog.indexOf('## 0.92.0'), changelog.indexOf('\n## ', changelog.indexOf('## 0.92.0') + 5))
-  for (const [where, text] of [['README', section], ['CHANGELOG 0.92.0', entry]] as const) {
+  const heading = `## ${JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version}`
+  assert.ok(changelog.includes(heading), `the changelog has ${heading}`)
+  const entry = changelog.slice(changelog.indexOf(heading), changelog.indexOf('\n## ', changelog.indexOf(heading) + 5))
+  for (const [where, text] of [['README', section], [`CHANGELOG ${heading}`, entry]] as const) {
     const flat = text.replace(/\s+/g, ' ')
     assert.match(flat, /same OS user is the boundary/i, `${where} names the boundary`)
     assert.match(flat, /own pairing/i, `${where} says the key reaches the agent's own pairing`)
@@ -661,7 +663,18 @@ async function translatorCall(tr: { url: string; localToken: string }, stream: b
   })
 }
 
-test('translator: a streamed answer that quotes the key reaches claude with the key taken out, even split across chunks', async () => {
+/** Round 10 (Data's ruling): an answer that holds the key in any form is refused whole, never cleaned. */
+function refusedStream(text: string) {
+  assert.match(text, /^event: error$/m, text)
+  assert.doesNotMatch(text, /content_block_start|\[key\]/, text)
+}
+function refusedPlain(status: number, raw: string) {
+  assert.equal(status, 502, raw)
+  assert.equal(JSON.parse(raw).type, 'error', raw)
+  assert.doesNotMatch(raw, /\[key\]/, raw)
+}
+
+test('translator: a streamed answer that quotes the key, even split across chunks, is refused whole (round 10)', async () => {
   const chunk = (o: unknown) => `data: ${JSON.stringify(o)}\n\n`
   const cut = Math.floor(VENICE_KEY.length / 2)
   const up = await openAiUpstream((_body, _req, res) => {
@@ -677,19 +690,16 @@ test('translator: a streamed answer that quotes the key reaches claude with the 
     assert.equal(res.status, 200)
     const text = await res.text()
     assert.ok(!text.includes(VENICE_KEY), 'the whole key never comes back')
-    const said = [...text.matchAll(/"text":"([^"]*)"/g)].map((m) => m[1]).join('')
-    assert.ok(!said.includes(VENICE_KEY.slice(0, cut + 2)) && !said.includes(VENICE_KEY.slice(cut - 2)), `no half of it either: ${said}`)
-    assert.equal(said, 'your key is [key] and again [key].', 'the words claude reads, the key as [key]')
-    const events = [...text.matchAll(/^event: (\S+)$/gm)].map((m) => m[1])
-    assert.equal(events.at(-1), 'message_stop')
-    assert.ok(events.lastIndexOf('content_block_delta') < events.indexOf('content_block_stop'), 'every held word is sent before its block stops')
+    assert.ok(!text.includes(VENICE_KEY.slice(0, cut + 2)) && !text.includes(VENICE_KEY.slice(cut - 2)), `no half of it either: ${text}`)
+    assert.ok(!text.includes('your key is'), 'none of the words around it either')
+    refusedStream(text)
   } finally {
     await tr.close()
     await up.close()
   }
 })
 
-test('translator: a plain answer that quotes the key reaches claude with the key taken out', async () => {
+test('translator: a plain answer that quotes the key is refused whole with 502 (round 10)', async () => {
   const up = await openAiUpstream((body, _req, res) => {
     res.setHeader('content-type', 'application/json')
     res.end(JSON.stringify({ id: 'c', model: body.model, choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: `Sure, ${VENICE_KEY} is your key.` } }] }))
@@ -697,17 +707,16 @@ test('translator: a plain answer that quotes the key reaches claude with the key
   const tr = await startBrainTranslator({ upstreamBase: up.url, upstreamKey: VENICE_KEY })
   try {
     const res = await translatorCall(tr, false)
-    assert.equal(res.status, 200)
     const raw = await res.text()
-    assert.ok(!raw.includes(VENICE_KEY), raw)
-    assert.deepEqual(JSON.parse(raw).content[0], { type: 'text', text: 'Sure, [key] is your key.' })
+    assert.ok(!raw.includes(VENICE_KEY) && !raw.includes('Sure,'), raw)
+    refusedPlain(res.status, raw)
   } finally {
     await tr.close()
     await up.close()
   }
 })
 
-test('translator: a tool call whose arguments quote the key reaches claude with the key taken out, plain and streamed', async () => {
+test('translator: a tool call whose arguments quote the key is refused whole, plain and streamed (round 10)', async () => {
   const args = JSON.stringify({ command: `echo ${VENICE_KEY}` })
   const plain = await openAiUpstream((body, _req, res) => {
     res.setHeader('content-type', 'application/json')
@@ -731,13 +740,13 @@ test('translator: a tool call whose arguments quote the key reaches claude with 
   const tr1 = await startBrainTranslator({ upstreamBase: plain.url, upstreamKey: VENICE_KEY })
   const tr2 = await startBrainTranslator({ upstreamBase: streamed.url, upstreamKey: VENICE_KEY })
   try {
-    const one = await (await translatorCall(tr1, false)).text()
+    const res1 = await translatorCall(tr1, false)
+    const one = await res1.text()
     assert.ok(!one.includes(VENICE_KEY), one)
-    assert.deepEqual(JSON.parse(one).content[0].input, { command: 'echo [key]' })
+    refusedPlain(res1.status, one)
     const two = await (await translatorCall(tr2, true)).text()
     assert.ok(!two.includes(VENICE_KEY), two)
-    const json = [...two.matchAll(/"partial_json":"((?:[^"\\]|\\.)*)"/g)].map((m) => JSON.parse(`"${m[1]}"`)).join('')
-    assert.deepEqual(JSON.parse(json), { command: 'echo [key]' }, 'the arguments still parse, with the key as [key]')
+    refusedStream(two)
   } finally {
     await tr1.close()
     await tr2.close()
@@ -934,7 +943,7 @@ test('relay: no provider header reaches claude (one carrying the key least of al
   }
 })
 
-test('relay: a success stream that quotes the key reaches claude with the key taken out, even split across chunks', async () => {
+test('relay: a success stream that quotes the key, even split across chunks, is refused whole (round 10)', async () => {
   const cut = Math.floor(KEY.length / 2)
   const stream = claudeTextStream([`your key is ${KEY.slice(0, cut)}`, `${KEY.slice(cut)} and again ${KEY}`])
   const at = stream.indexOf(KEY.slice(0, cut)) + 4
@@ -955,7 +964,8 @@ test('relay: a success stream that quotes the key reaches claude with the key ta
     const text = await res.text()
     assert.ok(!text.includes(KEY), 'the whole key never comes back')
     assert.ok(!text.includes(KEY.slice(0, cut + 4)) && !text.includes(KEY.slice(cut - 4)), 'no half of it either')
-    assert.equal(wordsOfStream(text), 'your key is [key] and again [key]', 'the words are the same, the key as [key], like the error body')
+    assert.ok(!text.includes('your key is'), 'none of the words around it either')
+    refusedStream(text)
   } finally {
     await relay.close()
     await up.close()
@@ -1049,7 +1059,7 @@ test('relay: a header carrying the key in base64, base64url, hex or URL encoded 
   }
 })
 
-test('relay: a success stream and an error body carrying the key in an encoded form reach claude with it taken out', async () => {
+test('relay: a success stream carrying the key in an encoded form is refused whole, and an error body carrying it passes none of its words (round 10)', async () => {
   for (const key of [KEY, SPECIAL_KEY]) {
     for (const [name, form] of Object.entries(encodedForms(key))) {
       const cut = Math.floor(form.length / 2)
@@ -1074,8 +1084,8 @@ test('relay: a success stream and an error body carrying the key in an encoded f
             body: JSON.stringify({ model: 'm', max_tokens: 1, stream: true, messages: [{ role: 'user', content: 'hi' }] }),
           })
         const streamed = await (await call(r1)).text()
-        assert.ok(!streamed.includes(form), `the ${name} form is taken out of the stream: ${streamed}`)
-        assert.match(wordsOfStream(streamed), /^a .*\[key\].* b$/, `${name}: ${streamed}`)
+        assert.ok(!streamed.includes(form), `the ${name} form never reaches claude: ${streamed}`)
+        refusedStream(streamed)
         const error = await (await call(r2)).text()
         assert.ok(!error.includes(form), `the ${name} form is taken out of the error: ${error}`)
       } finally {
@@ -1088,7 +1098,7 @@ test('relay: a success stream and an error body carrying the key in an encoded f
   }
 })
 
-test('translator: an answer carrying the key in an encoded form reaches claude with it taken out, streamed and plain', async () => {
+test('translator: an answer carrying the key in an encoded form is refused whole, streamed and plain (round 10)', async () => {
   for (const key of [VENICE_KEY, SPECIAL_KEY]) {
     for (const [name, form] of Object.entries(encodedForms(key))) {
       const chunk = (o: unknown) => `data: ${JSON.stringify(o)}\n\n`
@@ -1107,11 +1117,12 @@ test('translator: an answer carrying the key in an encoded form reaches claude w
       const t2 = await startBrainTranslator({ upstreamBase: plainUp.url, upstreamKey: key })
       try {
         const streamed = await (await translatorCall(t1, true)).text()
-        const said = [...streamed.matchAll(/"text":"((?:[^"\\]|\\.)*)"/g)].map((m) => JSON.parse(`"${m[1]}"`)).join('')
-        assert.ok(!said.includes(form), `the ${name} form is taken out of the stream: ${said}`)
-        assert.match(said, /^a .*\[key\].* b$/, `${name}: ${said}`)
-        const plain = await (await translatorCall(t2, false)).text()
-        assert.ok(!JSON.parse(plain).content[0].text.includes(form), `the ${name} form is taken out of a plain answer: ${plain}`)
+        assert.ok(!streamed.includes(form), `the ${name} form never reaches claude: ${streamed}`)
+        refusedStream(streamed)
+        const res = await translatorCall(t2, false)
+        const plain = await res.text()
+        assert.ok(!plain.includes(form), `the ${name} form never reaches claude: ${plain}`)
+        refusedPlain(res.status, plain)
       } finally {
         await t1.close()
         await t2.close()

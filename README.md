@@ -90,14 +90,20 @@ How the launcher applies it, before every start of that agent:
   (`ps eww`) finds no key and no hash of it.
 - **No bridge passes the provider's answer on.** The relay and the translator read the provider's whole answer into
   one strict model of a message (its content blocks in order: text, thinking and tool calls with their arguments
-  parsed; its stop reason; its usage), take the key out of that model, and send claude only events and JSON they
-  write themselves from the clean model, with their own message and tool ids. The key counts as it is and in base64,
-  base64url, hex, URL encoded and JSON `\u` escaped form (reviews rvprovider5 N2, rvprovider6 B5), in one string, in
-  all of the message's words joined and in its text joined, as claude reads them, however the provider splits it.
+  parsed; its stop reason; its usage), check that model, and send claude only events and JSON they write themselves
+  from it, with their own message and tool ids.
+- **Normalise, then match: an answer that holds the key in any form is refused whole** (round 10). The bridge does
+  not list the forms a key can take. It turns every string of the model, and all of its words, its text and its
+  thinking joined, into a normalised view: compatibility forms folded; every zero width, format, control and space
+  character removed; `\u`, `\x`, other backslash escapes, `%XX` and HTML references decoded again and again until
+  nothing changes; every base64, base64url and hex run decoded at every offset, wrapped or not, and normalised the
+  same way. When any view, case folded, holds any 8 characters in a row of the key, claude gets the bridge's plain
+  error and none of the provider's words; nothing is ever cleaned. A string that will not settle is refused too.
+  Because `sk-or-v1` is itself 8 characters of every OpenRouter key, an answer that quotes that prefix is refused.
   Anything off that schema (an unknown or unnamed event, an array where words belong, an index out of order, a piece
   after the message stopped) is left out or the whole answer is refused with a plain error; it is never passed on.
-  An error keeps its status and is written again in Claude's error shape with the key taken out of its words, and no
-  provider header reaches claude but Retry-After, as a number. While it reads a streamed answer, the bridge sends its
+  An error keeps its status and is written again in Claude's error shape, without the provider's words when they
+  hold the key, and no provider header reaches claude but Retry-After, as a number. While it reads a streamed answer, the bridge sends its
   own keep alive pings, so claude waits as it would for a model that thinks before it writes (round 9).
 - **The same OS user is the boundary**, as it already is for Claude's own sign in. HOAI hands the key only to this
   agent's own pairing (the server answers no other agent and no other person), and the provider call stays on this
