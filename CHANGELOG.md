@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.37
+
+**Browser tools reconnect after the desktop restarts.** The agent can list tools again. If the restart interrupts an action or a wait for approval, the agent gets a message to check the page. The shim leaves the decision to try the action again with the agent.
+
+The bundled shim matches BGOS commit `00d44bd04378afb52eec5dae5da91bd68d54ae37` (SHA-256 `f3014c489ce7e4d9529a5ec791518124b2e30581cbb46ff30214eed056c8fab1`).
+
 ## 0.91.36
 
 **Files you download while you control the browser stay private.** The browser keeps a download out of the agent's status and replies even when it first sees the file still arriving and you hand control back before it finishes. Tapping the file's card also keeps its details private. Choose Allow once to share the saved filename with the agent. The host recognizes your file even if the browser reports it several agent actions later. Your file's card offers only Allow once and Deny so it cannot change site permissions. A session or site answer on an older card leaves the file in place and asks you to choose again.
