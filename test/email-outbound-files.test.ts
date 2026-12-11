@@ -3911,6 +3911,8 @@ for (const [label, details] of [
   ['standard document information', { info: `<< /Title (${pdfReference}) >>` }],
   ['custom document information', { info: `<< /Edition (${pdfReference}) >>` }],
   ['compressed XMP text', { xmp: pdfDescription, compressXmp: true }],
+  ['XMP with leading whitespace', { xmp: '  \n' + pdfDescription }],
+  ['XMP CDATA', { xmp: `<edition><![CDATA[${pdfReference}]]></edition>` }],
   ['XMP attributes', { xmp: `<edition value="${pdfReference.replace('-', '&#45;')}"/>` }],
 ] as const) {
   test(`PDF document inspection checks ${label}`, async (t) => {
@@ -3938,12 +3940,38 @@ for (const [label, details] of [
 for (const [label, details] of [
   ['unreadable information dictionary', { info: '(damaged dictionary)' }],
   ['unreadable XMP packet', { xmp: '<document><title>Agenda</document>' }],
+  ['XMP packet with text before the root', { xmp: 'draft' + pdfDescription }],
+  ['XMP packet with whitespace before its XML declaration', { xmp: '  \n<?xml version="1.0"?>' + pdfDescription }],
   ['embedded file in a document name tree', { inventory: 'embedded' }],
   ['unreadable document file inventory', { inventory: 'unreadable' }],
 ] as const) {
   test(`PDF document inspection refuses an ${label}`, async () => {
     const bytes = emailPdfDocument(details, [['Public timetable']])
     assert.match(String((await memRefusal('edition.pdf', bytes)).why), /could not be read/)
+  })
+}
+
+const editionXmp = '<edition>Public  timetable</edition>'
+for (const [difference, displayXmp, agrees] of [
+  ['outer XML whitespace', editionXmp + '\t\r\n ', true],
+  ['changed whitespace inside an element', editionXmp.replace('  ', ' '), false],
+  ['an extra element', editionXmp.replace('</edition>', '<year/></edition>'), false],
+  ['a non-XML space after the root', editionXmp + '\u00a0', false],
+  ['a missing packet', undefined, false],
+] as const) {
+  test(`PDF XMP reader agreement with ${difference}`, async () => {
+    const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs')
+    const { readPdfStructure } = await import('../lib/email-outbound-pdf-structure.ts')
+    const original = emailPdfDocument({ xmp: editionXmp }, [['Timetable']])
+    // Supply the display reader's view independently of the source stream.
+    const other = emailPdfDocument({ xmp: displayXmp }, [['Timetable']])
+    const task = getDocument({ data: new Uint8Array(other), verbosity: 0 })
+    try {
+      const doc = await readPdfStructure(original, await task.promise, () => {}, () => {}, () => 1000)
+      assert.equal(doc !== null, agrees)
+    } finally {
+      await task.destroy()
+    }
   })
 }
 

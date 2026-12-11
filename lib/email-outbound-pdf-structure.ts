@@ -55,9 +55,21 @@ export async function readPdfStructure(bytes: Uint8Array, rendered: PDFDocumentP
     if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') return null
     field(label, String(value))
   }
-  if ((result.metadata?.getRaw() ?? undefined) !== xml) return null
+  if (trimXmlSpace(result.metadata?.getRaw() ?? undefined) !== trimXmlSpace(xml)) return null
   if (xml !== undefined) readXmp(xml, charge, field)
   return doc
+}
+
+// PDF.js can drop whitespace outside the root. Only XML's four space
+// characters may differ there. The parser still receives the original packet.
+function trimXmlSpace(xml: string | undefined) {
+  if (xml === undefined) return undefined
+  const space = ' \t\r\n'
+  let start = 0
+  let end = xml.length
+  while (start < end && space.includes(xml[start]!)) start++
+  while (end > start && space.includes(xml[end - 1]!)) end--
+  return xml.slice(start, end)
 }
 
 function emptyFileTree(root: PDFDict, charge: Charge): boolean {
