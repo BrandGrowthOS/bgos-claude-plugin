@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.37
+
+**An account switch the computer already ran is never reported as refused.** When a Switch now, Switch at limit, Auto or Clear job throws, the Helper watcher used to list it in `refusedRpcIds`, the list HOAI reads as "this job never ran" and that frees a move in the limit of moves in five hours. That was wrong when the job had already been accepted and the agent restarted on the new login (a full disk failing the next registry write, say), so a move that did happen stopped counting. Now only a job that threw before it was accepted and before it changed anything is listed refused. A job that threw later is reported as `failed` under its own id, and that report is kept in memory until the registry records a newer status, because the write that failed may be the registry's own. Guards: `test/helper-account-throw.test.ts` (red before the change: the move's id was listed refused and its status read `restarting`; controls: the same switch with no failed write, and a job refused before any change).
+
 ## 0.91.36
 
 **Files you download while you control the browser stay private.** The browser keeps a download out of the agent's status and replies even when it first sees the file still arriving and you hand control back before it finishes. Tapping the file's card also keeps its details private. Choose Allow once to share the saved filename with the agent. The host recognizes your file even if the browser reports it several agent actions later. Your file's card offers only Allow once and Deny so it cannot change site permissions. A session or site answer on an older card leaves the file in place and asks you to choose again.
