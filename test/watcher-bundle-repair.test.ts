@@ -398,6 +398,7 @@ test('the fallback and the entry restate watcher-health and watcher-service, and
       HEALTH_STRING_MAX: health.HEALTH_STRING_MAX,
       HEALTH_MAX_AGENTS: health.HEALTH_MAX_AGENTS,
       KEEPALIVE_STATE_FILE_NAME: health.KEEPALIVE_STATE_FILE_NAME,
+      SWEEP_HEALTH_KEY: health.SWEEP_HEALTH_KEY,
       CRASH_MESSAGE_MAX: health.CRASH_MESSAGE_MAX,
       FATAL_HEARTBEAT_TIMEOUT_MS: health.FATAL_HEARTBEAT_TIMEOUT_MS,
       EXIT_FATAL: health.EXIT_FATAL,
