@@ -14,6 +14,12 @@ Notable changes to the HOAI Claude Code plugin.
 
 **The held usage limit stop lives in one store, and its guard loads it.** The 0.91.30 guard read `server.ts` as text, and two review mutants survived it: passing `held: heldLimit && null`, and setting `heldLimit = null` right after the boot read. The held stop's wiring (the file read at boot, the stop moved in memory and in its file, and the account error every heartbeat reports) is now `lib/held-limit-store.ts`, which loads without starting a daemon. `test/stuck-limit-held.test.ts` puts a held file in a temp home, opens the store and asserts what the heartbeat reports, past the reset too; `server.ts` keeps one store opened before the boot heartbeat and only three calls into it, pinned as text, with no copy of the stop of its own. The heartbeat's words are unchanged. (BGOS mission 559 goal 2, lane stuckfix4, REPORT-RVSTUCKLIMIT3 H5.)
 
+## 0.91.38
+
+**Browser setup now explains which button to press.** If you set up the browser on another computer and have never used it, choose **Use it here** on the browser card. For a new browser, choose **Set up**. Anyone using a shared agent gets a separate message that their own browser needs setup.
+
+The bundled shim matches BGOS commit `9110c18b54201d85a6160e194e154ad78a43bfdd` (SHA-256 `f43abe75fbcc3d0bd1a091f832c0161facf298d734a595254d302aad9d921f0f`).
+
 ## 0.91.37
 
 **Browser tools reconnect after the desktop restarts.** The agent can list tools again. If the restart interrupts an action or a wait for approval, the agent gets a message to check the page. The shim leaves the decision to try the action again with the agent.
