@@ -2,9 +2,15 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.91.37
+## 0.91.38
 
 **An account switch the computer already ran is never reported as refused.** When a Switch now, Switch at limit, Auto or Clear job throws, the Helper watcher used to list it in `refusedRpcIds`, the list HOAI reads as "this job never ran" and that frees a move in the limit of moves in five hours. That was wrong when the job had already been accepted and the agent restarted on the new login (a full disk failing the next registry write, say), so a move that did happen stopped counting. Now only a job that threw before it was accepted and before it changed anything is listed refused. A job that threw later is reported as `failed` under its own id, and that report is kept in memory until the registry records a newer status, because the write that failed may be the registry's own. Guards: `test/helper-account-throw.test.ts` (red before the change: the move's id was listed refused and its status read `restarting`; controls: the same switch with no failed write, and a job refused before any change).
+
+## 0.91.37
+
+**Browser tools reconnect after the desktop restarts.** The agent can list tools again. If the restart interrupts an action or a wait for approval, the agent gets a message to check the page. The shim leaves the decision to try the action again with the agent.
+
+The bundled shim matches BGOS commit `00d44bd04378afb52eec5dae5da91bd68d54ae37` (SHA-256 `f3014c489ce7e4d9529a5ec791518124b2e30581cbb46ff30214eed056c8fab1`).
 
 ## 0.91.36
 

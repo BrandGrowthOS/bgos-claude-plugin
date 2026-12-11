@@ -95,7 +95,8 @@ BGOS, then bring the copy across with this list.
 
    ```bash
    node --import tsx --test --test-concurrency=4 test/hoai-browser-mcp.cancellation.test.ts test/hoai-browser-mcp.relay.test.ts test/hoai-browser-mcp.test.ts \
-     test/hoai-browser-mcp.ask-once.test.ts test/hoai-browser-mcp.ask-once.r2.test.ts
+     test/hoai-browser-mcp.ask-once.test.ts test/hoai-browser-mcp.ask-once.r2.test.ts \
+     test/hoai-browser-mcp.session-recovery.test.ts
    npm test && npm run build
    ```
 
