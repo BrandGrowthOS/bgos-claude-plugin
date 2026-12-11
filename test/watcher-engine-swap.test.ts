@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { fork, spawn, type ChildProcess } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -34,6 +34,7 @@ const put = (path: string, value: string | object) => {
 
 async function rig(t: TestContext) {
   const home = mkdtempSync(join(tmpdir(), 'swap-agent-'))
+  put(join(home, '.bgos-agent/watcher/keepalive-state.json'), { schemaVersion: 1, agents: {} })
   const cwd = join(home, 'workspace')
   const stateDir = join(home, '.bgos-agent', String(id))
   const codexHome = join(home, '.codex-bgos', 'agents', String(id))
@@ -601,7 +602,7 @@ test('The connector guide and markdown mirror pin all eight engine swap rulings'
     'A busy-safe pause holds turn admission through the supervisor stop. A busy or unknown process stays running until its generation can confirm an idle pause.',
     'The private handover uses mode 0600 and only screened task title, branch, relative file names and open questions. Missing facts yield an empty note. Delete both handover copies after use.',
     'Preserve instruction bytes and concurrent owner edits. Remove only unchanged generated content. Reserve thread archives without replacing existing files on either leg.',
-    'Journal the first confirmed Codex binding under the agent lock. Keep Claude keep-alive excluded through an empty work list, a 404, a restart or switch-off. The OS releases the lock when its Helper exits. With keep-alive consent, supervise the bound engine every sweep. Report the latest wait reason on each heartbeat. Repair a missing supervisor registration using the installer for the bound engine. A competing Helper preserves the records and checkpoints for that agent. The lock follows the canonical agent path across directory replacement. Heartbeats use the latest completed sweep in this process, including when its state write fails.',
+    'Journal the first confirmed Codex binding under the agent lock. Keep Claude keep-alive excluded through an empty work list, a 404, a restart or switch-off. The OS releases the lock when its Helper exits. With keep-alive consent, supervise the bound engine every sweep. Report the latest wait reason on each heartbeat. Repair a missing supervisor registration using the installer for the bound engine. With discovery enabled, confirm the server binding again at the repair command. A failed state read prevents publication for that sweep. Only a dispatched install spends its retry. A competing Helper preserves the records and checkpoints for that agent. The lock follows the canonical agent path across directory replacement. Heartbeats use the latest completed sweep in this process, including when its state write fails.',
     'A no_answer timeout is terminal. Journal and retry its failure report even while the target is busy. Ignore late receipts.',
     'Verify the specific swap ID, pairings, route, workspace and pinned session. Restart the source only after safe target shutdown, terminal return and a fresh source binding. Retain settled IDs across restarts to prevent replay.',
     'Capture engine-swap-pending.json at launch. After delivery and successful completion of the same answering turn, atomically write engine-swap-answer.json with the swap, assistant, engine, session, launch, turn and running process generation. Progress alone leaves the swap waiting.',
@@ -1187,6 +1188,147 @@ function keepAliveContext(r: Rig) {
     fetchKeepAlive: async () => ({ ok: true, status: 200, json: { enabled: true, assistantIds: [id] } }),
     execSync: () => ({ code: 1, stdout: '' }), exec: async () => ({ code: 1, stdout: '' }),
     pidAlive: (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } } }
+}
+
+async function repairSweep(t: TestContext, r: Rig, fault = '', flag = 'false', time = Date.now()) {
+  const child = fork(join(import.meta.dirname, 'fixtures/engine-swap-repair.mjs'), [], {
+    execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'] })
+  const exited = once(child, 'exit')
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill() })
+  const starts: string[] = []
+  let result: any
+  child.on('message', async (m: any) => {
+    if (!m.start) { result = m; return }
+    starts.push(m.start)
+    await r.ctx.engineServices().start(m.start)
+    if (m.start === codex) put(join(r.codexHome, 'bgos_heartbeat.json'), {
+      pid: r.children.get(codex)!.pid, pairingId: 2, wsConnected: true, ts: new Date(time).toISOString() })
+    else {
+      const { posixAgentServiceSpec } = await import('../lib/agent-service.mjs')
+      const label = posixAgentServiceSpec({ platform: 'darwin', home: r.home, assistantId: id })!.label
+      put(join(r.home, 'Library/LaunchAgents', label + '.plist'), '<dict><key>HOME</key><string>' + r.home + '</string></dict>')
+      put(join(r.stateDir, 'supervisor-generation'), '2')
+      put(join(r.home, '.bgos-plugin-state', String(id), 'agent-state.json'), { schemaVersion: 1, assistantId: String(id),
+        sessionId: pin, pid: r.children.get(claude)!.pid, updatedAt: new Date(time).toISOString(),
+        turnInFlight: false, pendingMessages: 0, pendingPermissions: 0, activeOperations: 0 })
+    }
+    child.send('started')
+  })
+  child.send({ home: r.home, root: r.ctx.pluginRootOverride, url: r.ctx.credentials.backendUrl, time, flag, fault, id })
+  assert.deepEqual(await exited, [0, null])
+  return { ...result, starts }
+}
+
+for (const fault of ['read', 'first read', 'missing', 'malformed', 'invalid map', 'write only']) {
+  test('A competing Helper preserves shared state on read failure (' + fault + ')', { timeout: 15000 }, async t => {
+    if (fault === 'write only' && (process.platform === 'win32' || process.getuid?.() === 0)) {
+      t.skip('Requires a non-root POSIX file permission check')
+      return
+    }
+    const r = await rig(t), state = join(r.home, '.bgos-agent/watcher/keepalive-state.json')
+    publishRecipe(r)
+    const holder = fork(join(import.meta.dirname, 'fixtures/engine-swap-watcher.mjs'), [], {
+      execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'] })
+    const exited = once(holder, 'exit'), entered = once(holder, 'message')
+    try {
+      holder.send({ installer: true, home: r.home, root: r.ctx.pluginRootOverride, time: Date.now(), id })
+      await entered
+      if (fault === 'missing') rmSync(state)
+      if (fault === 'malformed') put(state, '{"agents":')
+      if (fault === 'invalid map') put(state, { agents: [], watched: { '42': { state: 'failed' } } })
+      const before = existsSync(state) ? read(state) : null
+      if (fault === 'write only') chmodSync(state, 0o200)
+      let result
+      try { result = await repairSweep(t, r, fault) } finally { if (fault === 'write only') chmodSync(state, 0o600) }
+      assert.equal(existsSync(state) ? read(state) : null, before)
+      assert.equal(result.writes, 0)
+      assert.match(result.report.stateError, /read|invalid/i)
+      assert.equal(buildWatcherHealth({ boots: [], crash: null, now: Date.now(), keepAlive: result.report }).keepAlive?.stateError, result.report.stateError)
+      assert.match(result.report.engineSwaps[0].reason, /lock/i)
+      assert.deepEqual(result.starts, [])
+    } finally { holder.kill(); await exited }
+  })
+}
+
+test('A failed checkpoint leaves the next install eligible immediately', async t => {
+  const r = await rig(t), time = Date.now()
+  publishRecipe(r)
+  await r.ctx.engineServices().stop(claude)
+  const failed = await repairSweep(t, r, 'checkpoint', 'false', time)
+  assert.equal(failed.injected, true)
+  assert.deepEqual(failed.starts, [])
+  const state = join(r.home, '.bgos-agent/watcher/keepalive-state.json')
+  assert.equal(JSON.parse(read(state)).agents[id].lastInstallAt, undefined)
+  const retry = await repairSweep(t, r, '', 'false', time + 60000)
+  assert.deepEqual(retry.starts, [claude])
+  assert.equal(JSON.parse(read(state)).agents[id].lastInstallAt, new Date(time + 60000).toISOString())
+})
+
+test('The first ordinary install checks the paired server after its checkpoint', async t => {
+  const r = await rig(t)
+  publishRecipe(r)
+  await r.ctx.engineServices().stop(claude)
+  r.mode.emptyWork = true
+  r.mode.beforeBinding = async () => { if (existsSync(join(r.home, 'authority-changed'))) r.tap(codex) }
+  assert.deepEqual((await repairSweep(t, r, 'switch', 'true')).starts, [])
+})
+
+for (const engine of [claude, codex]) {
+  test('Repair rechecks the server at the ' + engine + ' command boundary', async t => {
+    const r = await rig(t)
+    publishRecipe(r)
+    for (const source of engine === claude ? [claude, codex] : [claude]) {
+      r.tap(source)
+      await r.tick()
+      await r.receipt(other(source))
+      await r.tick()
+    }
+    await r.ctx.engineServices().stop(engine)
+    const marker = join(r.home, 'authority-changed')
+    r.mode.emptyWork = true
+    r.mode.beforeBinding = async () => { if (existsSync(marker)) r.tap(other(engine)) }
+    const dist = join(r.codexHome, 'runtime/node_modules/codex-channel-bgos/dist')
+    put(join(dist, '../package.json'), { type: 'module' })
+    put(join(dist, 'cli.js'), '')
+    put(join(dist, 'setup/background-service.js'), `
+      import { mkdirSync, writeFileSync } from 'node:fs'
+      import { createHash } from 'node:crypto'
+      import { dirname, join } from 'node:path'
+      export async function installBackgroundService(home, deps) {
+        const label = 'ai.hoai.codex.' + createHash('sha256').update(home).digest('hex').slice(0, 16)
+        const plist = join(deps.userHome, 'Library/LaunchAgents', label + '.plist')
+        mkdirSync(dirname(plist), { recursive: true })
+        writeFileSync(plist, '<key>RunAtLoad</key><true/>')
+        writeFileSync(join(home, '../../..', 'authority-changed'), '')
+        deps.run('launchctl', ['bootstrap', 'gui/501', plist])
+      }
+    `)
+    const original = read(join(r.stateDir, 'engine-swap.json'))
+    const result = await repairSweep(t, r, 'switch', 'true')
+    assert.ok(existsSync(marker))
+    assert.equal(read(join(r.stateDir, 'engine-swap.json')), original)
+    assert.deepEqual(result.starts, [])
+    assert.equal(r.children.size, 0)
+    const label = 'ai.hoai.codex.' + createHash('sha256').update(r.codexHome).digest('hex').slice(0, 16)
+    const plist = join(r.home, 'Library/LaunchAgents', label + '.plist')
+    assert.equal(existsSync(plist), false, 'an aborted repair leaves no enabled startup definition')
+    assert.equal(JSON.parse(read(join(r.home, '.bgos-agent/watcher/keepalive-state.json'))).agents[id]?.lastInstallAt, undefined)
+    // The same authority, stable through dispatch, allows the selected engine.
+    r.tap(engine)
+    r.mode.beforeBinding = async () => {}
+    assert.deepEqual((await repairSweep(t, r, '', 'true')).starts, [engine])
+    assert.deepEqual([...r.children.keys()], [engine])
+    if (engine === codex) assert.equal(read(plist), '<key>RunAtLoad</key><true/>')
+    const child = r.children.get(engine)!, exit = once(child, 'exit')
+    child.kill('SIGKILL')
+    await exit
+    r.children.delete(engine)
+    const down = performance.now()
+    assert.equal(r.children.size, 0)
+    assert.deepEqual((await repairSweep(t, r, '', 'true')).starts, [engine])
+    assert.ok(keepAliveContext(r).pidAlive(r.children.get(engine)!.pid!))
+    t.diagnostic(engine + ' back after one sweep in ' + Math.ceil(performance.now() - down) + ' ms')
+  })
 }
 
 function startHelper(t: TestContext, r: Rig, beforeService = async (_method: string) => {}) {

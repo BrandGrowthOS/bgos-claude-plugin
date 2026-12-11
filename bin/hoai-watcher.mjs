@@ -889,6 +889,10 @@ export async function runFallbackGuard({
       .slice(0, G.HEALTH_MAX_AGENTS).map(e => ({ id: String(e.id), reason: e.reason.slice(0, G.HEALTH_STRING_MAX) }))
     if (rows.length) health.keepAlive = { enabled: saved.enabled === true, agents: [], engineSwaps: rows }
   }
+  if (typeof saved?.stateError === 'string' && saved.stateError) {
+    health.keepAlive ??= { enabled: saved.enabled === true, agents: [] }
+    health.keepAlive.stateError = saved.stateError.slice(0, G.HEALTH_STRING_MAX)
+  }
   if (!creds) {
     appendLog(at, 'crash heartbeat: not sent (no credentials.json)')
   } else if (typeof fetchImpl !== 'function') {

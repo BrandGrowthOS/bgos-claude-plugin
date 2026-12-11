@@ -14,6 +14,9 @@ if (config.installer) {
     fetchKeepAlive: async () => ({ ok: true, status: 200, json: { enabled: true, assistantIds: [config.id] } }),
     exec: async (_file, args) => {
       if (args.includes('--always-on')) {
+        // The command has been dispatched. Let the writer finish its synchronous
+        // checkpoint before telling the competing process to inspect the file.
+        await new Promise(resolve => setImmediate(resolve))
         process.send('installing')
         await once(process, 'message')
       }

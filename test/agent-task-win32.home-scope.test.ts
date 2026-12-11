@@ -27,7 +27,7 @@ import { join } from 'node:path'
 import { agentTaskRegistration, agentTaskSpec, agentTaskStatus, installAgentTask, runAgentTask, uninstallAgentTask } from '../lib/agent-task-win32.mjs'
 import { agentHomeId, agentServiceNames, listAgents } from '../lib/agent-inventory.mjs'
 import { restartAgent } from '../lib/agent-restart.mjs'
-import { runKeepAliveSweep } from '../lib/watcher-keepalive.mjs'
+import { keepAliveStatePath, runKeepAliveSweep } from '../lib/watcher-keepalive.mjs'
 import { buildLaunchRecipe } from '../lib/agent-inventory.mjs'
 import { watcherHomeId } from '../lib/watcher-service.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
@@ -518,6 +518,7 @@ const T0 = Date.parse('2026-10-15T12:00:00.000Z')
 
 function sweepMachine(fs: MemoryFs) {
   const files: Record<string, string> = {
+    [keepAliveStatePath(OWNER)]: '{"schemaVersion":1,"agents":{}}',
     [`${ROOT}\\bin\\hoai-core.mjs`]: HOAI_CORE_KEEP_ALIVE,
     [`${OWNER}\\.bgos-agent\\credentials-${ID}.json`]: '{}',
     [`${stateDir(OWNER)}\\launch.json`]: JSON.stringify(buildLaunchRecipe({ assistantId: ID, cwd: CWD, argv: [], installMethod: 'marketplace', pluginRoot: ROOT, node: 'node', startedAt: 'x', pid: null })),
@@ -671,6 +672,7 @@ test('the watcher in a scratch HOME leaves the owner\'s old task alone (logged),
   // The scratch HOME: its own credentials and recipe for the same agent, no task of its own yet.
   const sroot = 'E:\\rig\\scratch-home\\.claude\\plugins\\cache\\hoai\\hoai\\0.69.5'
   for (const [path, text] of Object.entries({
+    [keepAliveStatePath(SCRATCH)]: '{"schemaVersion":1,"agents":{}}',
     [`${sroot}\\bin\\hoai-core.mjs`]: HOAI_CORE_KEEP_ALIVE,
     [`${SCRATCH}\\.bgos-agent\\credentials-${ID}.json`]: '{}',
     [`${stateDir(SCRATCH)}\\launch.json`]: JSON.stringify(buildLaunchRecipe({ assistantId: ID, cwd: SCRATCH_CWD, argv: [], installMethod: 'marketplace', pluginRoot: sroot, node: 'node', startedAt: 'x', pid: null })),

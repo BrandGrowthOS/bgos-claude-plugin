@@ -142,6 +142,7 @@ const BGOS_AGENT_V1 = '#!/usr/bin/env bash\nwrite_run_expect "$statedir/run.expe
  */
 function machine(agents: AgentSpec[], opts: { platform?: string; installedVersion?: string; lastUpdated?: string; bgosAgent?: string; scoped?: boolean } = {}): MemoryFs {
   const files: Record<string, string> = {
+    [keepAliveStatePath(HOME)]: '{"schemaVersion":1,"agents":{}}',
     [`${ROOT}/bin/bgos-agent`]: opts.bgosAgent ?? BGOS_AGENT_V2,
     [`${HOME}/.bgos-agent/watcher/manifest.json`]: JSON.stringify({ version: '0.62.1', fingerprint: 'f', installedAt: 'x', pluginRoot: OLD_ROOT, files: [] }),
     [`${CONFIG}/plugins/installed_plugins.json`]: JSON.stringify({
@@ -1081,19 +1082,23 @@ test('state (F8): a throw during verify still counts the attempt (counted before
   assert.equal(saved.agents['912'].lastRestartAt, new Date(T0).toISOString())
 })
 
-test('state (F8): a supervisor install is on disk BEFORE it runs, so a watcher killed mid install waits out the retry hour instead of installing again at once', async () => {
+test('state (F8): a dispatched supervisor install is on disk while it runs, so a watcher killed mid install waits out the retry hour', async () => {
   const fs = machine([{ id: '912', cwd: AVA, service: 'none' }])
   const rec = recorder({ ps: IDLE_PS })
   let duringInstall: string | null = null
   const exec = async (file: string, args: readonly string[], o: any = {}) => {
     // What a kill at this moment (bun install running) would leave on disk.
-    if (file === 'bash') duringInstall = fs.files.get(keepAliveStatePath(HOME)) ?? null
+    if (file === 'bash') {
+      assert.equal(JSON.parse(fs.files.get(keepAliveStatePath(HOME))!).agents['912'].lastInstallAt, undefined)
+      await new Promise(resolve => setImmediate(resolve))
+      duringInstall = fs.files.get(keepAliveStatePath(HOME)) ?? null
+    }
     return rec.exec(file, args, o)
   }
   await runKeepAliveSweep(ctxFor(fs, rec, fakeClock(), { exec }).ctx as any)
   assert.equal(rec.calls.filter((c) => c.file === 'bash').length, 1)
   const saved = JSON.parse(duringInstall ?? '{}')
-  assert.equal(saved.agents?.['912']?.lastInstallAt, new Date(T0).toISOString(), 'the install is recorded before bgos-agent runs')
+  assert.equal(saved.agents?.['912']?.lastInstallAt, new Date(T0).toISOString(), 'the dispatched install is recorded')
   assert.deepEqual([saved.agents?.['912']?.state, saved.agents?.['912']?.reason], ['installing', 'install_in_progress'])
   // The watcher died there: the next start reads that file, and does not install again within the hour.
   const killed = machine([{ id: '912', cwd: AVA, service: 'none' }])
@@ -1569,6 +1574,7 @@ function windowsMachine(extra: Record<string, string> = {}) {
     {
       // A whole plugin root: every file the channel starts from is there (deafwatch names a missing one).
       ...channelFilesAt(WROOT, '\\'),
+      [keepAliveStatePath(WHOME)]: '{"schemaVersion":1,"agents":{}}',
       [`${WROOT}\\bin\\hoai-core.mjs`]: HOAI_CORE_KEEP_ALIVE,
       [`${WHOME}\\.bgos-agent\\credentials-912.json`]: '{}',
       [`${WSTATE}\\launch.json`]: JSON.stringify(buildLaunchRecipe({ assistantId: '912', cwd: WCWD, argv: [], installMethod: 'marketplace', pluginRoot: WROOT, node: 'node', startedAt: 'x', pid: null })),
