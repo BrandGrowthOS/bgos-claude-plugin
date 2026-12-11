@@ -2739,8 +2739,10 @@ test('review round 9: at most 8 content Workers start in a process; past them ev
     assert.equal(lib.outboundContentWorkersStarted(url), 8, `${name}: no Worker started past the cap`)
   }
   // An exhausted worker cannot inspect PDF text. Attaching it could disclose a code.
-  const pdf = await memRefusal('scan.pdf', PDF, { contentWorker: url })
-  assert.equal(pdf.why, safetySentence(pdf.path))
+  for (const bytes of [PDF, emailPdf({ picture: true })]) {
+    const pdf = await memRefusal('scan.pdf', bytes, { contentWorker: url })
+    assert.equal(pdf.why, safetySentence(pdf.path))
+  }
   assert.equal((await memRefusal('photo.png', PNG, { contentWorker: url })).why, null)
   assert.equal((await memRefusal('plan.txt', Buffer.from('Plan for Monday.\n'))).why, null)
 })
@@ -3870,10 +3872,39 @@ test('PDF inspection applies both record rules to positioned cells on later page
   assert.equal((await memRefusal('register.pdf', pdf)).why, null)
 })
 
-test('PDF inspection refuses damaged files and pages without readable text', async () => {
-  for (const bytes of [Buffer.from('%PDF-1.7\n%%EOF\n'), emailPdf([['Cover']], [])]) {
-    assert.match(String((await memRefusal('pages.pdf', bytes)).why), /could not be read/)
-  }
+test('PDF inspection returns the original bytes of a picture-only document', async (t) => {
+  const home = scratchHome(t)
+  const path = join(home, 'docs', 'scans.pdf')
+  const bytes = emailPdf({ picture: true }, { picture: true })
+  writeFileSync(path, bytes)
+  const read = await readOne(path, { home, secrets: [] })
+  assert.ok(read.ok, read.error)
+  assert.ok(bytes.equals(read.file.bytes))
+})
+
+test('PDF inspection allows ordinary text among picture pages', async () => {
+  const pdf = emailPdf({ picture: true }, [['Item', 'Studio key'], ['Gallery', '08:30']], { picture: true })
+  assert.equal((await memRefusal('pages.pdf', pdf)).why, null)
+})
+
+for (const [rule, header, value] of [['2a', 'Notes', 'Training PIN'], ['2b', 'Studio key', '0017']] as const) {
+  test(`PDF inspection applies rule ${rule} to text beside picture pages`, async () => {
+    const rows = [['Item', header], ['Gallery', value]]
+    for (const pdf of [emailPdf({ picture: true }, rows), emailPdf(rows, { picture: true })]) {
+      assert.match(String((await memRefusal('pages.pdf', pdf)).why), /has a password column/)
+    }
+  })
+}
+
+test('PDF inspection checks text annotations on picture pages', async () => {
+  const pdf = emailPdf({ picture: true, note: 'The gallery reference is example-annotation-123.' })
+  const result = await memRefusal('pages.pdf', pdf, { secrets: ['example-annotation-123'] })
+  assert.match(String(result.why), /holds this agent's own credential/)
+})
+
+test('PDF inspection refuses damaged files', async () => {
+  const result = await memRefusal('pages.pdf', Buffer.from('%PDF-1.7\n%%EOF\n'))
+  assert.match(String(result.why), /could not be read/)
 })
 
 test('PDF inspection charges decoded text and item counts and observes the worker clock', async () => {
@@ -3882,8 +3913,10 @@ test('PDF inspection charges decoded text and item counts and observes the worke
   const check = () => {}
   assert.equal(await readPdfRows(pdf, { maxText: 5, maxItems: 100, check }, () => {}), false)
   assert.equal(await readPdfRows(pdf, { maxText: 100, maxItems: 0, check }, () => {}), false)
-  const late = await memRefusal('agenda.pdf', pdf, { officeReadMs: OVER_BUDGET_MS })
-  assert.match(String(late.why), /took too long/)
+  for (const bytes of [pdf, emailPdf({ picture: true })]) {
+    const late = await memRefusal('agenda.pdf', bytes, { officeReadMs: OVER_BUDGET_MS })
+    assert.match(String(late.why), /took too long/)
+  }
 })
 
 test('Excel number formats distinguish native times from unformatted numbers and explicit labels', async () => {

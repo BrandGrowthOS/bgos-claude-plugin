@@ -51,7 +51,8 @@ export async function readPdfRows(
           }
           limits.check(size)
         }
-        if (!runs.length) return false
+        // A completed text stream can have no rows on a picture page.
+        // Its annotations are still checked below.
         // Content streams can paint a column at a time. Recover physical rows
         // and use the space between glyph runs to distinguish words from cells.
         runs.sort((a, b) => a.y - b.y || a.x - b.x)
