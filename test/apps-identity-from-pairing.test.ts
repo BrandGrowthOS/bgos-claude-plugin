@@ -19,14 +19,19 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createHash, createPublicKey, verify } from 'node:crypto'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
 import { mkdtemp, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { text } from 'node:stream/consumers'
 
 import { agentIdentityLine, main, PAIR_EXIT_CODES } from '../bin/bgos-pair.mjs'
+import { authHeaders, loadCredentialsFile, resolveAuth, resolveCredentialsPath } from '../lib/agent-credentials.ts'
 import { agentSigningSecret, handleAppsTool } from '../lib/apps-tools.ts'
-import { a2aKeyId, hostPinStatus, readHostRecord, writeHostRecord } from '../lib/vault-host.mjs'
+import { boundedFetch } from '../lib/bounded-fetch.ts'
+import { hostPinStatus, readHostRecord, writeHostRecord } from '../lib/vault-host.mjs'
+import { a2aKeyId, checkSignedRequest } from './fixtures/vault-server-contract.ts'
 
 const BACKEND = 'https://rig.test'
 const API = `${BACKEND}/api/v1`
@@ -40,66 +45,60 @@ const OWNER = 'user_fixture_maya'
  * the install with that status and sentence, as the real route does for an
  * agent that already holds another key (appsidentfix1 F2).
  */
-function backend(opts: { takesKeys?: boolean, refuses?: { status: number, message: string } } = {}) {
+function backend(opts: { takesKeys?: boolean, refuses?: { status: number, message: string } } = {}, api = API) {
   const takesKeys = opts.takesKeys ?? true
   const state = {
     exchangeKey: undefined as string | undefined,
     installedKey: null as string | null,
     enrollCalls: 0,
+    bound: false,
     bodies: [] as string[],
   }
   const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input)
     const method = String(init?.method ?? 'GET')
-    const headers = (init?.headers ?? {}) as Record<string, string>
+    const headers = new Headers(init?.headers)
     const body = init?.body ? JSON.parse(String(init.body)) : undefined
     if (init?.body) state.bodies.push(String(init.body))
-    if (url === `${API}/integrations/pair-exchange`) {
+    if (method === 'POST' && url === `${api}/integrations/pair-exchange`) {
       state.exchangeKey = body?.signing_public_key
       return Response.json({ pairing_token: TOKEN, pairing_id: PAIRING, user_id: OWNER }, { status: 201 })
     }
-    if (url === `${API}/integrations/me`) {
+    if (headers.get('X-BGOS-Pairing') !== TOKEN) return Response.json({ message: 'Forbidden' }, { status: 403 })
+    const pairing = `${api}/integrations/pairings/${PAIRING}`
+    if (method === 'POST' && url === pairing + '/agent-catalog') return Response.json({})
+    if (method === 'POST' && url === pairing + '/assistants') {
+      state.bound = true
+      return Response.json({})
+    }
+    if (method === 'GET' && state.bound && url === `${api}/integrations/me`) {
       return Response.json({ assistants: [{ assistant_id: AGENT, agent_route: 'claude', name: 'Juno' }] })
     }
-    if (method === 'POST' && url === `${API}/integrations/pairings/${PAIRING}/signing-key`) {
+    if (method === 'POST' && url === pairing + '/signing-key') {
       state.enrollCalls++
       if (!takesKeys) return Response.json({ statusCode: 404, message: 'Cannot POST' }, { status: 404 })
       if (opts.refuses) return Response.json({ statusCode: opts.refuses.status, message: opts.refuses.message }, { status: opts.refuses.status })
-      if (headers['X-BGOS-Pairing'] !== TOKEN) return Response.json({ message: 'Forbidden' }, { status: 403 })
-      if (body?.assistant_id !== AGENT) return Response.json({ message: 'This pairing does not serve that agent.' }, { status: 403 })
+      if (!state.bound || body?.assistant_id !== AGENT) return Response.json({ message: 'This pairing does not serve that agent.' }, { status: 403 })
       if (!state.exchangeKey || body?.signing_public_key !== state.exchangeKey) {
         return Response.json({ message: 'This computer did not present this signing key when it paired.' }, { status: 409 })
       }
       state.installedKey = state.exchangeKey
       return Response.json({ installed: true, key_id: a2aKeyId(AGENT, state.installedKey) })
     }
-    return Response.json({})
+    return Response.json({ message: 'Unknown route' }, { status: 404 })
   }
   return { fetchImpl, state }
 }
 
 /** The backend's BGOS-A2A check (assistant-request-signing.ts), against the installed key only. */
 function signatureVerifies(state: { installedKey: string | null }, req: { url: string, method: string, headers: Record<string, string>, body?: string }) {
-  if (!state.installedKey) return false
-  const h = req.headers
-  if (h['x-bgos-a2a-key-id'] !== a2aKeyId(AGENT, state.installedKey)) return false
-  const canonical = [
-    'BGOS-A2A-V1',
-    req.method,
-    new URL(req.url).pathname,
-    String(AGENT),
-    String(AGENT),
-    '',
-    createHash('sha256').update(req.body ?? '').digest('hex'),
-    '',
-    h['x-bgos-a2a-timestamp'],
-    h['x-bgos-a2a-nonce'],
-  ].join('\n')
-  const key = createPublicKey({ key: Buffer.from(state.installedKey, 'base64url'), format: 'der', type: 'spki' })
-  return verify(null, Buffer.from(canonical), key, Buffer.from(String(h['x-bgos-a2a-signature']).replace(/^v1=/, ''), 'base64url'))
+  return !!state.installedKey && checkSignedRequest({
+    identityPublic: state.installedKey, pairingToken: TOKEN, assistantId: AGENT,
+    method: req.method, path: new URL(req.url).pathname, body: req.body ?? '', headers: req.headers,
+  }) === null
 }
 
-async function pairFresh(fetchImpl: typeof fetch, existingHome?: string) {
+async function pairFresh(fetchImpl: typeof fetch, existingHome?: string, backendUrl = BACKEND) {
   const home = existingHome ?? await mkdtemp(join(tmpdir(), 'appsident1-'))
   const folder = join(home, 'agents', 'juno')
   await mkdir(folder, { recursive: true })
@@ -110,7 +109,7 @@ async function pairFresh(fetchImpl: typeof fetch, existingHome?: string) {
   console.error = (...values: unknown[]) => output.push(values.join(' '))
   try {
     // The app's fresh "Add an agent" code: no target and no pin.
-    const code = await main(['BGOS-6MPJ-8S', '--backend', BACKEND, '--no-plugin-update'], {
+    const code = await main(['BGOS-6MPJ-8S', '--backend', backendUrl, '--no-plugin-update'], {
       env: {}, home, cwd: folder, fetchImpl, isInteractive: () => false, bindTimeoutMs: 2_000,
     })
     return { home, code, output: output.join('\n') }
@@ -153,6 +152,79 @@ test('a freshly paired agent answers apps_list instead of the signing refusal', 
     assert.deepEqual(JSON.parse(result.content[0].text), { grants: [] })
   } finally {
     await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('fresh pairing authorizes apps_list, apps_tools and apps_run over loopback', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'apps-loopback-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const http = createServer()
+  http.listen(0, '127.0.0.1')
+  await once(http, 'listening')
+  t.after(() => new Promise<void>((done) => http.close(() => done())))
+  const address = http.address()
+  assert.ok(address && typeof address === 'object')
+  const origin = `http://127.0.0.1:${address.port}`
+  const api = origin + '/api/v1'
+  const rig = backend({}, api)
+  const apps = `${api}/app-connections/agents/${AGENT}`
+  const grants = { connections: [{ id: 'calendar_1', app: 'calendar' }] }
+  const catalog = { tools: [{ name: 'CALENDAR_LIST' }], nextCursor: null }
+  const run = { connectionId: 'calendar_1', tool: 'CALENDAR_LIST', arguments: { limit: 1 } }
+  http.on('request', async (req, res) => {
+    try {
+      const url = new URL(req.url!, origin)
+      const method = req.method!
+      const headers = Object.fromEntries(Object.entries(req.headersDistinct).map(([k, v]) => [k, v!.join(', ')]))
+      const body = await text(req)
+      let reply: Response
+      if (url.pathname.startsWith('/api/v1/integrations/')) {
+        reply = await rig.fetchImpl(url, { method, headers, body })
+      } else if (headers['x-caller-assistant-id'] !== String(AGENT) ||
+                 !signatureVerifies(rig.state, { method, url: url.href, headers, body })) {
+        reply = Response.json({ message: 'Signed agent identity required.' }, { status: 403 })
+      } else if (method === 'GET' && url.href === apps + '/grants') {
+        reply = Response.json(grants)
+      } else if (method === 'GET' && url.href === apps + '/tools?app=calendar') {
+        reply = Response.json(catalog)
+      } else if (method === 'POST' && url.href === apps + '/execute') {
+        reply = Response.json({ successful: true, data: JSON.parse(body) })
+      } else {
+        reply = Response.json({ message: 'Unknown route' }, { status: 404 })
+      }
+      res.writeHead(reply.status, { 'content-type': 'application/json' }).end(await reply.text())
+    } catch {
+      res.writeHead(500).end('Invalid fixture request')
+    }
+  })
+
+  const { code, output } = await pairFresh(fetch, home, origin)
+  assert.equal(code, PAIR_EXIT_CODES.DONE, output)
+  assert.equal(rig.state.enrollCalls, 1)
+  assert.ok(rig.state.installedKey)
+  const path = resolveCredentialsPath({
+    env: {}, cwd: join(home, 'agents', 'juno'), defaultPath: join(home, '.bgos-agent', 'credentials.json'),
+  })
+  const auth = resolveAuth({ env: {}, creds: loadCredentialsFile(path) })
+  assert.equal(auth.source, 'pairing-file')
+  assert.equal(auth.backendUrl, api)
+  const headers = authHeaders(auth)
+  const unsigned = await fetch(apps + '/grants', { headers: { ...headers, 'X-Caller-Assistant-Id': auth.assistantId } })
+  assert.equal(unsigned.status, 403)
+  await unsigned.text()
+
+  for (const [name, args, expected] of [
+    ['apps_list', {}, grants],
+    ['apps_tools', { app: 'calendar' }, catalog],
+    ['apps_run', run, { successful: true, data: run }],
+  ] as const) {
+    const result = await handleAppsTool(name, args, {
+      assistantId: auth.assistantId, ownerId: auth.userId, actingUserId: OWNER,
+      apiBase: auth.backendUrl, authHeaders: headers,
+      signingKey: () => agentSigningSecret(home, auth.assistantId), call: boundedFetch,
+    })
+    assert.equal(result.isError, undefined, `${name}: ${result.content[0].text}`)
+    assert.deepEqual(JSON.parse(result.content[0].text), expected)
   }
 })
 
@@ -400,17 +472,21 @@ test('no line for an agent left without a working key tells the person to pair a
     { kind: 'store_failed' },
     { kind: 'store_failed', installed: true },
     { kind: 'unreachable' },
-    // This computer kept the agent's current key and the server refused the
-    // new one: only the owner's key change in HOAI can help (finding 2).
-    ...Object.values(SERVER_REFUSALS).map((message) => ({ kind: 'refused', message, kept: true })),
   ]) {
     const line = agentIdentityLine(result)
-    const name = `${result.kind}${'kept' in result ? ' kept' : ''}: ${line}`
-    assert.match(line, OWNER_REMEDY, name)
-    assert.doesNotMatch(line, PAIR_AGAIN, name)
+    assert.doesNotMatch(line, PAIR_AGAIN, result.kind)
+    assert.match(line, OWNER_REMEDY, result.kind)
   }
   // A server with no install route never took a key: its line is unchanged.
   assert.match(agentIdentityLine({ kind: 'not_offered' }), /does not take an agent key at pairing yet/)
+})
+
+test('a refused install with a kept key directs the owner to change the key in HOAI', () => {
+  for (const message of Object.values(SERVER_REFUSALS)) {
+    const line = agentIdentityLine({ kind: 'refused', message, kept: true })
+    assert.doesNotMatch(line, PAIR_AGAIN)
+    assert.match(line, OWNER_REMEDY)
+  }
 })
 
 /**

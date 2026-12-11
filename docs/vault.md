@@ -42,7 +42,7 @@ Every other refusal stays here: no such item, an item that is not a login, a
 login of another owner, a host the owner has not pinned and a turn not admitted
 for the owner.
 
-## The agent identity comes with pairing (0.91.26)
+## The agent identity comes with pairing (0.91.42)
 
 Pairing (`bin/bgos-pair.mjs`) makes the agent's Ed25519 identity on this
 computer, or keeps the one already in this file when the agent is pinned. The
@@ -122,10 +122,11 @@ or chat.
    ACL owned by the current account, with no access granted to other accounts.
    Setup restricts and verifies an empty temporary file before writing keys;
    existing exposed folders or files are refused.
-2. **Agent signing key.** HOAI only trusts an agent signing identity that the
-   owner minted for this agent (`POST /api/v1/assistants/<id>/signing-key/rotate`,
-   which returns the private key once). Paste it when asked; it is not echoed
-   and is stored in the same owner-only file. `--new-signing-key` replaces it
+2. **Agent signing key.** The command uses the agent's stored signing key when
+   available. If it asks for a key, paste the one the owner minted for this agent
+   in HOAI (`POST /api/v1/assistants/<id>/signing-key/rotate` returns it once).
+   The command hides the input and stores the key in the same owner-only file.
+   `--new-signing-key` replaces it
    after a rotation, which also drops the old registration and pin.
 3. **Registration.** It posts `{publicKey, signature}` to `.../host-key`, where
    the signature is the agent identity's Ed25519 signature over

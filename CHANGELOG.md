@@ -56,7 +56,7 @@ An agent that already has a signing key keeps it. The server installs a pairing'
 
 An agent left without a working key is never told to pair again, since a pair again cannot give it one: the server refuses a second key for an agent that has one, and a plain code pinned to an existing agent (`--assistant-id`) carries no key onto it; only a code the owner made for that agent does. Every such line (the server refused, no answer, this computer could not store the key, and the server installed the key but this computer could not store it) now says to ask the owner to change this agent's key in HOAI.
 
-Guard: `test/apps-identity-from-pairing.test.ts` (12 cases; the two re-pair cases of review RVAPPSIDENT1 Q2 and the post first order failed on the appsident1 code, 3 of 7 red; the review RVAPPSIDENT2 Q7 wording and the record never written back failed on appsidentfix1, 4 of 12 red). Needs the BGOS backend half (branch `lane/appsidentfix2-bgos`).
+Guard: `test/apps-identity-from-pairing.test.ts` (12 cases; the two re-pair cases of review RVAPPSIDENT1 Q2 and the post first order failed on the appsident1 code, 3 of 7 red; the review RVAPPSIDENT2 Q7 wording and the record never written back failed on appsidentfix1, 4 of 12 red). The server half shipped in BGOS #7096.
 
 ## 0.91.25
 
