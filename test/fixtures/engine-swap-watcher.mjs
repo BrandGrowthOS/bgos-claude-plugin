@@ -4,7 +4,7 @@ import { nodeFs } from '../../lib/watcher-bundle.mjs'
 import { runEngineSwaps } from '../../lib/watcher-engine-swap.mjs'
 import { runKeepAliveSweep } from '../../lib/watcher-keepalive.mjs'
 
-const methods = ['running', 'stopped', 'ready', 'idle', 'generation', 'stamp', 'pause', 'start']
+const methods = ['running', 'stopped', 'ready', 'idle', 'generation', 'stamp', 'pause', 'start', 'stopUnselected']
 const [config] = await once(process, 'message')
 if (config.installer) {
   const noCommand = () => ({ code: 1, stdout: '' })
@@ -14,9 +14,6 @@ if (config.installer) {
     fetchKeepAlive: async () => ({ ok: true, status: 200, json: { enabled: true, assistantIds: [config.id] } }),
     exec: async (_file, args) => {
       if (args.includes('--always-on')) {
-        // The command has been dispatched. Let the writer finish its synchronous
-        // checkpoint before telling the competing process to inspect the file.
-        await new Promise(resolve => setImmediate(resolve))
         process.send('installing')
         await once(process, 'message')
       }
@@ -32,7 +29,7 @@ const services = Object.fromEntries(methods.map(name => [name, async (...args) =
   return reply.value
 }]))
 const ctx = { home: config.home, credentials: { backendUrl: config.url }, env: { AGENT_ENGINE_SWAP: 'true' },
-  fs: nodeFs(), engineServices: () => services, swapClient: token => buildRpcClient({ backendUrl: config.url, token, fetch }) }
+  fs: nodeFs(), listHelperProcesses: async () => ({ ok: true, processes: [] }), engineServices: () => services, swapClient: token => buildRpcClient({ backendUrl: config.url, token, fetch }) }
 const held = await runEngineSwaps(ctx, [config.row])
 process.send({ held: [...held] })
 process.disconnect()

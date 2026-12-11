@@ -22,12 +22,16 @@ try {
       write(path, ...args)
     }
     const report = await runKeepAliveSweep({ home: config.home, platform: config.platform, env: {}, fs,
-      execSync: noCommand, exec: async () => noCommand(), now: () => now, pidAlive: () => false,
+      execSync: noCommand, exec: async () => noCommand(), listHelperProcesses: async () => ({ ok: true, processes: [] }), now: () => now, pidAlive: () => false,
       fetchKeepAlive: async () => ({ ok: true, status: 200, json: { enabled: true, assistantIds: [config.id] } }) } as any)
     assert.ok(failed)
     assert.match(report.engineSwaps?.[0]?.reason ?? '', /waiting/i)
   }
-  await assert.rejects(runWatcher({
+  if (config.singleSweep) {
+    await runWatcher({ home: config.home, env: { AGENT_ENGINE_SWAP: config.flag, HOAI_HELPER_ACCOUNTS: 'false' },
+      once: true, platform: 'darwin', now: () => config.time, modules: {}, pidAlive: () => false,
+      execSync: noCommand, exec: async () => noCommand(), hasCommand: () => false, hasScript: false, hasTmux: false } as any)
+  } else await assert.rejects(runWatcher({
     home: config.home, platform: config.platform, env: { HOAI_HELPER_ACCOUNTS: 'false' }, modules: {},
     exec: async () => noCommand(), execSync: noCommand, hasTmux: false, hasScript: false,
     hasCommand: () => false, pidAlive: () => false, now: () => now, sleep: async () => { throw stop },

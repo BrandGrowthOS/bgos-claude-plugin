@@ -1089,8 +1089,6 @@ test('state (F8): a dispatched supervisor install is on disk while it runs, so a
   const exec = async (file: string, args: readonly string[], o: any = {}) => {
     // What a kill at this moment (bun install running) would leave on disk.
     if (file === 'bash') {
-      assert.equal(JSON.parse(fs.files.get(keepAliveStatePath(HOME))!).agents['912'].lastInstallAt, undefined)
-      await new Promise(resolve => setImmediate(resolve))
       duringInstall = fs.files.get(keepAliveStatePath(HOME)) ?? null
     }
     return rec.exec(file, args, o)
