@@ -29,6 +29,7 @@
  */
 
 import type { StreamUpdate } from './update-stream.ts'
+import { isBrowserDownloadCard } from './poll-core.ts'
 export { HumanMessageEdits, humanEditTime } from './message-edits.ts'
 import {
   buildButtonClickedMeta,
@@ -108,6 +109,7 @@ export interface StreamMessageView {
   turnState?: string
   sessionHandle?: string
   messageType: string
+  browserDownloadCard?: true
   senderUserId?: string
   sentDate?: string
   eventMetaRaw:
@@ -295,6 +297,7 @@ export function viewStreamMessage(
     turnState: turnStateRaw == null ? undefined : String(turnStateRaw),
     sessionHandle: str(source.sessionHandle ?? source.session_handle),
     messageType: String(source.messageType ?? source.message_type ?? ''),
+    ...(isBrowserDownloadCard(source.approvalMeta ?? source.approval_meta) ? { browserDownloadCard: true } : {}),
     senderUserId,
     sentDate: str(source.sentDate ?? source.sent_date),
     eventMetaRaw:

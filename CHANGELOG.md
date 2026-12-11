@@ -2,6 +2,44 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.42
+
+Pairing now gives a new agent a signing identity for connected apps. Only its public key travels with the pair code. The private key stays in the agent's vault on this computer. When pairing an existing agent, the plugin keeps its current identity and pin until the server accepts the replacement. If the agent has no working key or the server refuses the offered key, pairing directs the owner to change the agent's key in HOAI.
+
+## 0.91.37
+
+**Browser tools reconnect after the desktop restarts.** The agent can list tools again. If the restart interrupts an action or a wait for approval, the agent gets a message to check the page. The shim leaves the decision to try the action again with the agent.
+
+The bundled shim matches BGOS commit `00d44bd04378afb52eec5dae5da91bd68d54ae37` (SHA-256 `f3014c489ce7e4d9529a5ec791518124b2e30581cbb46ff30214eed056c8fab1`).
+
+## 0.91.36
+
+**Files you download while you control the browser stay private.** The browser keeps a download out of the agent's status and replies even when it first sees the file still arriving and you hand control back before it finishes. Tapping the file's card also keeps its details private. Choose Allow once to share the saved filename with the agent. The host recognizes your file even if the browser reports it several agent actions later. Your file's card offers only Allow once and Deny so it cannot change site permissions. A session or site answer on an older card leaves the file in place and asks you to choose again.
+
+## 0.91.35
+
+**Agents get past Claude Code's start up questions again after a restart.** Claude Code 2.1.341 writes the footer of those questions in lowercase ("enter to confirm · esc to cancel"). The plugin looked for "Enter to confirm" with a capital E, so after an account switch it answered nothing on the development channels warning, waited, and left agents for a person. The footer now matches in either case, in the start up answers (`lib/gate-block.tcl`) and in the usage limit watch (`lib/limit-screen.mjs`). Nothing else about when a key is pressed changes.
+
+## 0.91.32
+
+**An email attachment is sent only when HOAI can confirm the file it opened is the one you named.** Before attaching, the plugin checks that the opened file is still at that location, is a plain file and has one name only. On macOS the location lookup now stops at its timeout. When the location cannot be confirmed, the file is not attached and the agent gets one plain sentence saying so.
+
+## 0.91.31
+
+**The Windows build guard catches four more ways to hide a window.** `npm run guard:win` (`scripts/build-guard.mjs`) now also reports, in native code: `CREATE_NO_WINDOW` or `DETACHED_PROCESS` written as a number (hex, binary, octal, with underscores or a type suffix, alone, OR'ed or already summed) on a line that names flags or a `CreateProcess` call; `SW_HIDE`; and `wShowWindow` set to `SW_HIDE` or to 0. In every root it now also reports `ITaskService`. A decimal counts only on a line that names creation flags or a `CreateProcess` call, so a byte offset such as `offset + 78` passes. Names are allowed: `CREATE_NO_WINDOW` is not reported, a number for it is. There are still no exemptions and no suppression comments.
+
+Review round 2: a launch call that rustfmt writes one argument per line is checked to its own closing paren (parens in strings, chars and comments do not count), and `STARTF_USESHOWWINDOW` is reported unless a visible `wShowWindow` (a non-zero number or an `SW_` name other than `SW_HIDE`) is set beside it, because a zeroed `STARTUPINFOW` leaves it at 0, which is `SW_HIDE`; a visible value in a comment or a string does not count; the one number this found in native code, in the helper's test support, is now named; 67 more cases in `test/build-guard.test.ts`, 41 of them red before the matcher change.
+
+The helper's own hidden-window flag is now written by name with the same bits: `CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT` in `hoai-common` `config.rs` and its contract test, and `CREATE_NO_WINDOW` in `hoai-helper` `build.rs`, which now takes `windows-sys` (the workspace entry) as a Windows only build dependency. `Cargo.lock` is unchanged.
+
+Guards: `test/build-guard.test.ts` (15 new cases, red before the matcher change) with its fixtures. Notes and limits: `docs/notes/feat-glasshelper-s2-guard.md`.
+
+## 0.91.29
+
+**An email that waits for the owner's Send is reported as waiting, never as "I cannot send".** In Ask me before every send, `email_send` writes a draft the owner sends, and the tool told the agent "Not sent: your owner sends every email themselves", so agents told their owner they could not send email. The answer now says the email waits for the owner's Send in the Email chat, where they can edit it first, and tells the agent to say so and never that it cannot send. The server's email card answer (`outcome: 'waiting_for_owner'`, when the email card in the agent's chat is on) had no case and fell to "Not sent as far as HOAI can tell" as an error; it now says the email is on a card in the agent's chat with its owner, where they can send it, edit it first or keep it as a draft, with the held reason when a rule held it, for emails with and without files. A Drafts only draft the server put on the email card (a `cardId` on the draft answer) is named as on the card in the chat, not in the Email chat, and the held reasons `approval_required`, `too_long_to_approve` and `domain_off` read as plain sentences instead of an unnamed rule. The `email_send` description says the same, and says an email with files gets no approval card (the email card can still show it). Nothing about when an email is sent changes: the server still decides and Send stays the owner's.
+
+Guards: seven cases in `test/agent-email-send.test.ts` and `test/agent-email-files.test.ts` (the card answer with and without a reason, the plain draft, the card answer with files, the three named reasons, the Drafts only card draft, the files sentence in the description); all seven fail on the previous version.
+
 ## 0.91.27
 
 **When the server refuses a new key and this computer keeps the agent's current one, pairing no longer says to pair again.** The kept line used to end "Pair with --assistant-id to offer that key again" right after quoting the server's "Ask the owner to change this agent's key in HOAI". Pairing again cannot help there: offering the kept key again installs only when the server already holds that same key, after an owner rotation it is refused again (`agentHasKey`), and on a plain code it is refused with `notNamedByCode`. The line now ends "If connected apps refuse this agent, ask the owner to change this agent's key in HOAI." A kept key with no answer from the server, or a server without the install route, keeps its line, since nothing was refused there.

@@ -456,6 +456,24 @@ test('an owner asked send with files never asks the approval step: it posts the 
   assert.match(textOf(reply), /^Sent with 2 files \(draft 8c1e7a52/)
 })
 
+test('a files send that waits on the email card in the owner\'s chat is not a failure', async (t) => {
+  const lib = await outbound()
+  const { home, pdf } = homeWithFiles(t)
+  const backend = stubBackend({
+    send: () => ({ outcome: 'waiting_for_owner', reason: null, cardId: '4321', draft: { id: DRAFT_ID, to: ['sam@harborhall.com'], state: 'draft', files: [{ id: FILE_IDS[0], name: 'Q3 report.pdf', type: 'pdf', size: PDF.length, state: 'clean' }] } }),
+  })
+  const result = await callTool('email_send', { ...NEW_EMAIL, files: [{ path: pdf }] }, {
+    post: backend.post,
+    basis: OWNER_BASIS,
+    readFiles: (paths: string[]) => lib.readOutboundFiles(paths, { home }),
+  })
+  const text = textOf(result)
+  assert.equal(result.isError, undefined, text)
+  assert.match(text, /card in your chat/)
+  assert.match(text, /with 1 file\)/)
+  assert.match(text, /never say you cannot send/i)
+})
+
 test('a files send the server holds or keeps says it waits for the owner\'s tap in the Email tab, with the reason', async (t) => {
   const lib = await outbound()
   const { home, pdf } = homeWithFiles(t)
