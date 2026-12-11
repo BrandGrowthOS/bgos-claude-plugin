@@ -3,7 +3,7 @@ import { buildRpcClient } from '../../lib/watcher-core.mjs'
 import { nodeFs } from '../../lib/watcher-bundle.mjs'
 import { runEngineSwaps } from '../../lib/watcher-engine-swap.mjs'
 
-const methods = ['running', 'stopped', 'idle', 'generation', 'stamp', 'pause', 'start']
+const methods = ['running', 'stopped', 'ready', 'idle', 'generation', 'stamp', 'pause', 'start']
 const [config] = await once(process, 'message')
 const services = Object.fromEntries(methods.map(name => [name, async (...args) => {
   const response = once(process, 'message')

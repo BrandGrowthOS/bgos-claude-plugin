@@ -6,6 +6,7 @@
  */
 
 export type MemoryFs = {
+  lockEngineSwap: (path: string) => (() => void) | null
   files: Map<string, string>
   modes: Map<string, number>
   dirs: Set<string>
@@ -50,6 +51,11 @@ export function memoryFs(initial: Record<string, string> = {}, dirs: string[] = 
     return false
   }
   const fs: MemoryFs = {
+    lockEngineSwap: path => {
+      if (fs.exists(path)) return null
+      files.set(path, JSON.stringify({ pid: process.pid }))
+      return () => fs.rm(path)
+    },
     files,
     modes,
     dirs: dirSet,
