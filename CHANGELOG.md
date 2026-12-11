@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.38
+
+**Browser setup now explains which button to press.** If you set up the browser on another computer and have never used it, choose **Use it here** on the browser card. For a new browser, choose **Set up**. Anyone using a shared agent gets a separate message that their own browser needs setup.
+
+The bundled shim matches BGOS commit `9110c18b54201d85a6160e194e154ad78a43bfdd` (SHA-256 `f43abe75fbcc3d0bd1a091f832c0161facf298d734a595254d302aad9d921f0f`).
+
 ## 0.91.37
 
 **Browser tools reconnect after the desktop restarts.** The agent can list tools again. If the restart interrupts an action or a wait for approval, the agent gets a message to check the page. The shim leaves the decision to try the action again with the agent.
