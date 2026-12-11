@@ -22,7 +22,7 @@ try {
       write(path, ...args)
     }
     const report = await runKeepAliveSweep({ home: config.home, platform: config.platform, env: {}, fs,
-      execSync: noCommand, exec: async () => noCommand(), listHelperProcesses: async () => ({ ok: true, processes: [] }), now: () => now, pidAlive: () => false,
+      execSync: noCommand, exec: async () => noCommand(), now: () => now, pidAlive: () => false,
       fetchKeepAlive: async () => ({ ok: true, status: 200, json: { enabled: true, assistantIds: [config.id] } }) } as any)
     assert.ok(failed)
     assert.match(report.engineSwaps?.[0]?.reason ?? '', /waiting/i)

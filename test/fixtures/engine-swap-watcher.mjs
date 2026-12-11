@@ -1,4 +1,6 @@
+import { join } from 'node:path'
 import { once } from 'node:events'
+import { trySupervisorLock } from '../../bin/hoai-watcher.mjs'
 import { buildRpcClient } from '../../lib/watcher-core.mjs'
 import { nodeFs } from '../../lib/watcher-bundle.mjs'
 import { runEngineSwaps } from '../../lib/watcher-engine-swap.mjs'
@@ -9,7 +11,7 @@ const [config] = await once(process, 'message')
 if (config.installer) {
   const noCommand = () => ({ code: 1, stdout: '' })
   await runKeepAliveSweep({ home: config.home, env: {}, fs: nodeFs(), platform: 'darwin',
-    pluginRootOverride: config.root, now: () => config.time, pidAlive: () => false,
+    trySupervisorLock: () => trySupervisorLock(join(config.home, 'machine.lock')), pluginRootOverride: config.root, now: () => config.time, pidAlive: () => false,
     nodePath: process.execPath, execSync: noCommand,
     fetchKeepAlive: async () => ({ ok: true, status: 200, json: { enabled: true, assistantIds: [config.id] } }),
     exec: async (_file, args) => {
@@ -29,7 +31,7 @@ const services = Object.fromEntries(methods.map(name => [name, async (...args) =
   return reply.value
 }]))
 const ctx = { home: config.home, credentials: { backendUrl: config.url }, env: { AGENT_ENGINE_SWAP: 'true' },
-  fs: nodeFs(), listHelperProcesses: async () => ({ ok: true, processes: [] }), engineServices: () => services, swapClient: token => buildRpcClient({ backendUrl: config.url, token, fetch }) }
+  fs: nodeFs(), trySupervisorLock: () => trySupervisorLock(join(config.home, 'machine.lock')), engineServices: () => services, swapClient: token => buildRpcClient({ backendUrl: config.url, token, fetch }) }
 const held = await runEngineSwaps(ctx, [config.row])
 process.send({ held: [...held] })
 process.disconnect()

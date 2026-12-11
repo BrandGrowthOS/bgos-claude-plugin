@@ -62,10 +62,82 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { createServer } from 'node:net'
+import { closeSync, constants, fchmodSync, fstatSync, openSync, appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+
+// The machine name is independent of the account, HOME, plugin and runtime.
+// Keep this in the builtins-only entry: even diagnosing a damaged bundle
+// publishes shared state and therefore requires the same lock.
+export async function trySupervisorLock(name = '/tmp/.hoai-helper-supervisor.lock') {
+  if (process.platform === 'darwin') {
+    // Darwin O_EXLOCK. Keep the named inode across releases, so a waiter
+    // cannot lock an unlinked file while its successor locks a new one.
+    let fd
+    try {
+      const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | 0x20
+      try {
+        fd = openSync(name, flags | constants.O_CREAT | constants.O_EXCL, 0o644)
+        // Shared even when the creating account runs with a private umask.
+        fchmodSync(fd, 0o644)
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error
+        fd = openSync(name, flags)
+      }
+      if (!fstatSync(fd).isFile()) throw Error('Invalid Helper lock file.')
+      return () => closeSync(fd)
+    } catch (error) {
+      if (fd !== undefined) closeSync(fd)
+      if (['EAGAIN', 'EWOULDBLOCK', 'EACCES'].includes(error.code)) return null
+      throw error
+    }
+  }
+  const windows = process.platform === 'win32'
+  if (!windows && process.platform !== 'linux') throw Error('Unsupported Helper lock platform.')
+  const key = 'hoai-supervisor-' + createHash('sha256').update(name).digest('hex')
+  const path = (windows ? '\\\\.\\pipe\\' : '\0') + key
+  const server = createServer(socket => socket.destroy())
+  return new Promise((resolve, reject) => {
+    server.once('error', error => {
+      if (error.code === 'EADDRINUSE' || (windows && error.code === 'EACCES')) resolve(null)
+      else reject(error)
+    })
+    server.listen({ path, exclusive: true }, () => resolve(() => new Promise(done => server.close(done))))
+  })
+}
+
+// Serialize bundle publication and service handoff across installer processes.
+// A newly admitted daemon crosses this gate before loading the bundle.
+export async function withInstallationLock(deps, work) {
+  const acquire = deps.tryInstallationLock ?? (deps.fs?.lockEngineSwap
+    ? () => deps.fs.lockEngineSwap('watcher-install')
+    : () => trySupervisorLock('/tmp/.hoai-helper-install.lock'))
+  let release
+  while (!(release = await acquire())) await new Promise(done => setTimeout(done, 100))
+  try { return await work() } finally { await release() }
+}
+
+export async function withSupervisorLock(deps, work, standby = undefined) {
+  if (deps.supervisorLock) {
+    deps.supervisorLock.verify()
+    return work(deps.supervisorLock)
+  }
+  const acquire = deps.trySupervisorLock ?? deps.fs?.trySupervisorLock ?? trySupervisorLock
+  let release = await acquire()
+  while (!release) {
+    if (standby) return standby()
+    const sleep = deps.sleep ?? (ms => new Promise(done => setTimeout(done, ms)))
+    await sleep(60000)
+    release = await acquire()
+  }
+  let held = true
+  const lock = { verify() { if (!held) throw Error('The Helper lock was released.') } }
+  try { return await work(lock) }
+  finally { held = false; await release() }
+}
 
 /** Mirrors of lib/watcher-core.mjs EXIT_SELF_REFRESH / EXIT_NO_CREDENTIALS / INTENTS,
  *  restated so parsing argv never needs a module that might not load (pinned by
@@ -212,21 +284,13 @@ async function commandInstall({ m, flags, home, env, platform, fs, exec, scriptP
     err('[hoai-watcher] no plugin root: pass --plugin-root <dir> (the checkout or the marketplace cache dir).')
     return EXIT.USAGE
   }
-  let bundle
-  try {
-    bundle = await installWatcherBundle({ pluginRoot, home, fs, claudeConfigDir: env.CLAUDE_CONFIG_DIR ?? null })
-  } catch (error) {
-    err(`[hoai-watcher] bundle install failed: ${error?.message ?? error}`)
-    return EXIT.FAILED
-  }
-  out(`[hoai-watcher] bundle ${bundle.version} (${bundle.fingerprint.slice(0, 12)}) installed at ${bundle.bundleDir}`)
   let spec
   try {
     spec = watcherServiceSpec({
       platform,
       home,
       nodePath: flags.node || process.execPath,
-      bundleDir: bundle.bundleDir,
+      bundleDir: m.bundle.watcherHome(home),
       uid: typeof process.getuid === 'function' ? process.getuid() : null,
       localAppData: String(env.LOCALAPPDATA ?? '').trim() || undefined,
       username: defaultUsername(env),
@@ -236,6 +300,15 @@ async function commandInstall({ m, flags, home, env, platform, fs, exec, scriptP
     err(`[hoai-watcher] service spec failed: ${error?.message ?? error}`)
     return EXIT.FAILED
   }
+  let bundle
+  try {
+    await m.service.verifyWatcherInstall(spec, { exec, fs })
+    bundle = await installWatcherBundle({ pluginRoot, home, fs, claudeConfigDir: env.CLAUDE_CONFIG_DIR ?? null })
+  } catch (error) {
+    err(`[hoai-watcher] bundle install failed: ${error?.message ?? error}`)
+    return EXIT.FAILED
+  }
+  out(`[hoai-watcher] bundle ${bundle.version} (${bundle.fingerprint.slice(0, 12)}) installed at ${bundle.bundleDir}`)
   const result = await installWatcherService(spec, { exec, fs })
   for (const ran of result.ran) out(`[hoai-watcher]   ${ran.file} ${ran.args.join(' ')} -> rc ${ran.code}${ran.ignored && ran.code !== 0 ? ' (ignored)' : ''}`)
   for (const note of result.notes ?? []) out(`[hoai-watcher] ${note}`)
@@ -771,10 +844,14 @@ function writeTextFile(path, text) {
  * possible, comes first.
  * @param {{ error: unknown, home: string, env?: Record<string, string | undefined>, platform: string, username?: string,
  *   err?: (line: string) => void, fetch?: typeof fetch, now?: () => number, sleep?: (ms: number) => Promise<unknown>,
- *   pid?: number, beforeBoot?: () => Promise<unknown>, repair?: ((error: unknown) => Promise<{ repaired: boolean, message: string, exitCode?: number } | null>) | null }} params
+ *   pid?: number, repair?: ((error: unknown) => Promise<{ repaired: boolean, message: string, exitCode?: number } | null>) | null }} params
  * @returns {Promise<number>}
  */
-export async function runFallbackGuard({
+export async function runFallbackGuard(deps) {
+  return withSupervisorLock(deps, () => fallbackHealth(deps))
+}
+
+async function fallbackHealth({
   error,
   home,
   env = {},
@@ -786,7 +863,6 @@ export async function runFallbackGuard({
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   pid = process.pid,
   repair = null,
-  beforeBoot,
 }) {
   const G = FALLBACK_GUARD
   const dir = joinKeep(joinKeep(home, '.bgos-agent'), 'watcher')
@@ -815,7 +891,6 @@ export async function runFallbackGuard({
 
   const rawVersion = String(readJsonFile(joinKeep(dir, 'manifest.json'))?.version ?? '').trim()
   const version = GUARD_VERSION_RE.test(rawVersion) ? rawVersion : null
-  await beforeBoot?.()
   const startedAt = new Date(now()).toISOString()
   /** @type {Array<{ startedAt: string, pid: number | null, version: string | null, backoffMs?: number }>} */
   const boots = [...readRing(), { startedAt, pid, version }].slice(-G.BOOTS_RING_SIZE)
@@ -935,7 +1010,6 @@ export async function runFallbackGuard({
 
   if (crashLoop) {
     try {
-      await beforeBoot?.()
       const ring = readRing()
       const mine = [...ring].reverse().find((b) => b.pid === pid && b.startedAt === startedAt)
       if (mine) {
@@ -958,7 +1032,7 @@ export async function runFallbackGuard({
  *   fs?: object, exec?: Function, spawnDetached?: Function, scriptPath?: string, bundleDir?: string,
  *   out?: (line: string) => void, err?: (line: string) => void, runWatcherImpl?: Function,
  *   loadModules?: () => Promise<any>, loadHealth?: () => Promise<any>,
- *   loadRepairModule?: (pluginRoot: string | null) => Promise<any>,
+ *   trySupervisorLock?: Function, tryInstallationLock?: Function, loadRepairModule?: (pluginRoot: string | null) => Promise<any>,
  *   rerun?: (input: { argv: string[], scriptPath: string, env: Record<string, string | undefined>, command: string }) => number,
  *   fetch?: typeof fetch, now?: () => number, sleep?: (ms: number) => Promise<unknown>, pid?: number }} [opts]
  * @returns {Promise<number>}
@@ -1000,48 +1074,54 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
       ...(opts.sleep ? { sleep: opts.sleep } : {}),
       ...(opts.pid ? { pid: opts.pid } : {}),
     }
-    // Inspect peers before the crash guard records a boot. If this bundle
-    // cannot load, let the existing guarded loader diagnose and repair it.
-    let peerWatch = opts.peerWatch
-    if (!peerWatch && isRunAsMain()) {
+    return withSupervisorLock(opts, async supervisorLock => {
+      await withInstallationLock(opts, () => {})
+      // A pre-lock Windows self refresh spawns its successor before exiting.
+      // Hand that upgrade to the service installer. It can retire the old
+      // task and its detached child without running inside either process.
+      if (platform === 'win32') {
+        const launcher = join(bundleDir, HIDDEN_LAUNCHER_FILE)
+        const content = opts.fs?.readFile ? opts.fs.readFile(launcher) :
+          existsSync(launcher) ? readFileSync(launcher, 'utf8') : ''
+        if (/^shell\.Run .+, 0, False\s*$/im.test(content ?? '')) {
+          const child = (opts.spawnDetached ?? builtinSpawnDetached)(process.execPath, [scriptPath, 'install'],
+            { cwd: bundleDir, windowsHide: true })
+          return child?.pid ? EXIT.OK : EXIT.FAILED
+        }
+      }
+      let health
       try {
-        const [core, bundle] = await Promise.all([import('../lib/watcher-core.mjs'), import('../lib/watcher-bundle.mjs')])
-        peerWatch = core.watcherPeerWatch({ ...guard, fs: opts.fs ?? bundle.nodeFs(), exec: opts.exec ?? bundle.nodeExec() })
-      } catch {}
-    }
-    guard.beforeBoot = peerWatch?.wait
-    await peerWatch?.wait()
-    let health
-    try {
-      health = await (opts.loadHealth ?? loadWatcherHealth)()
-    } catch (error) {
-      return runFallbackGuard({ ...guard, error })
-    }
-    return health.runGuarded({
-      ...guard,
-      load: loadModules,
-      run: (m) => {
-        const runImpl = opts.runWatcherImpl ?? m.core.runWatcher
-        return runImpl({
-          home,
-          env,
-          platform,
-          peerWatch,
-          fs: opts.fs ?? m.bundle.nodeFs(),
-          exec: opts.exec ?? m.bundle.nodeExec(),
-          spawnDetached: opts.spawnDetached ?? m.bundle.nodeSpawnDetached(),
-          nodePath: process.execPath,
-          echo: flags.verbose ? (line) => err(line) : undefined,
-          modules: m.lifecycle,
-        })
-      },
+        health = await (opts.loadHealth ?? loadWatcherHealth)()
+      } catch (error) {
+        return runFallbackGuard({ ...guard, supervisorLock, error })
+      }
+      return health.runGuarded({
+        ...guard,
+        supervisorLock,
+        load: loadModules,
+        run: (m) => {
+          const runImpl = opts.runWatcherImpl ?? m.core.runWatcher
+          return runImpl({
+            home,
+            env,
+            platform,
+            supervisorLock,
+            fs: opts.fs ?? m.bundle.nodeFs(),
+            exec: opts.exec ?? m.bundle.nodeExec(),
+            spawnDetached: opts.spawnDetached ?? m.bundle.nodeSpawnDetached(),
+            nodePath: process.execPath,
+            echo: flags.verbose ? (line) => err(line) : undefined,
+            modules: m.lifecycle,
+          })
+        },
+      })
     })
   }
   let m
   try {
     m = await loadModules()
   } catch (error) {
-    const repair = await attemptBundleRepair(error, repairContext)
+    const repair = await withSupervisorLock(opts, () => attemptBundleRepair(error, repairContext), () => null)
     if (repair?.repaired) {
       err(`[hoai-watcher] ${repair.message}; running the command again`)
       return (opts.rerun ?? rerunCommand)({ argv: [...argv], scriptPath, env, command })
@@ -1051,6 +1131,17 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
     return EXIT.FAILED
   }
   if (flags.help || command === 'help') {
+    if (platform !== 'win32' && bundleDir === join(home, '.bgos-agent', 'watcher', 'next') &&
+        env.HOAI_HELPER_LOCK_PROTOCOL !== '1') {
+      try {
+        const spec = m.service.watcherServiceSpec({ home, platform, env, nodePath: process.execPath,
+          bundleDir: dirname(bundleDir), uid: process.getuid?.() })
+        await m.service.verifyStagedWatcherUpgrade(spec, { fs: opts.fs ?? m.bundle.nodeFs(), exec: opts.exec ?? m.bundle.nodeExec() })
+      } catch (error) {
+        err('[hoai-watcher] ' + error.message)
+        return EXIT.FAILED
+      }
+    }
     if (errors.length) for (const e of errors) err(`[hoai-watcher] ${e}`)
     usage()
     return errors.length ? EXIT.USAGE : EXIT.OK
@@ -1066,7 +1157,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
   const common = { m, flags, home, env, platform, fs, exec, spawnDetached, scriptPath, out, err }
   switch (command) {
     case 'install':
-      return commandInstall(common)
+      return withInstallationLock(common, () => commandInstall(common))
     case 'uninstall':
       return commandUninstall(common)
     case 'status':
@@ -1074,7 +1165,10 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
     case 'enroll':
       return commandEnroll(common)
     case 'reconcile':
-      return commandReconcile(common)
+      return withSupervisorLock({ ...opts, fs }, () => commandReconcile(common), () => {
+        err('[hoai-watcher] Another Helper holds the machine lock.')
+        return EXIT.FAILED
+      })
     default:
       err(`[hoai-watcher] unknown command: ${command}`)
       usage()

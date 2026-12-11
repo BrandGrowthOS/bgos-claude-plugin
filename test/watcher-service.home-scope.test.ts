@@ -141,6 +141,8 @@ const LEGACY_PLIST_PATH = (who: Home) => `${who.home}/Library/LaunchAgents/ai.bg
 /** Seed the owner's 0.69.x watcher: its registration (running) and the files that version left. */
 function seedLegacy(platform: Platform, h: FakeServiceHost, fs: MemoryFs, who: Home) {
   if (platform === 'win32') {
+    const launcher = spec('win32', who).files.find(f => f.role === 'launcher')!
+    fs.writeFile(launcher.path, launcher.content.replace(', 0, True', ', 0, False'))
     fs.writeFile(`${who.bundleDir}\\install-task.ps1`, LEGACY_PS1_HEAD(who.bundleDir))
     h.seed.task('HOAI Watcher', `${who.bundleDir}\\run-hidden.vbs`)
   } else if (platform === 'darwin') {
@@ -249,7 +251,7 @@ test('linux: a scratch HOME install never reaches the owner unit (the user manag
   assert.match(scratch.message, /does not exist/)
   assert.deepEqual(stateOf(h, fs, OWNER.linux), ownerBefore)
   // Reading the old name's record (show) is how ownership is decided; nothing else may name the owner's units.
-  for (const call of h.calls.slice(mark)) assert.ok(!call.includes(ownerUnit) && (/ show /.test(call) || !/ bgos-watcher$/.test(call)), call)
+  for (const call of h.calls.slice(mark)) assert.ok(/ show /.test(call) || (!call.includes(ownerUnit) && !/ bgos-watcher$/.test(call)), call)
 })
 
 // -- a scratch HOME cannot touch the default HOME's (0.69.x) watcher -------------------------
@@ -323,6 +325,8 @@ for (const platform of ['win32', 'darwin', 'linux'] as const) {
 
 test('win32: the old Run key fallback value of the same HOME is retired too; another HOME\'s is left alone', async () => {
   const { fs, h } = host('win32')
+  const launcher = spec('win32', OWNER.win32).files.find(f => f.role === 'launcher')!
+  fs.writeFile(launcher.path, launcher.content)
   h.seed.runValue('HOAIWatcher', `${OWNER.win32.bundleDir}\\run-hidden.vbs`)
   const result = await installWatcherService(spec('win32', OWNER.win32), { exec: h.exec, fs, sleep })
   assert.equal(result.ok, true, result.message)
@@ -330,7 +334,7 @@ test('win32: the old Run key fallback value of the same HOME is retired too; ano
   const other = host('win32')
   other.h.seed.runValue('HOAIWatcher', `${SCRATCH.win32.bundleDir}\\run-hidden.vbs`)
   const kept = await installWatcherService(spec('win32', OWNER.win32), { exec: other.h.exec, fs: other.fs, sleep })
-  assert.equal(kept.ok, true, kept.message)
+  assert.equal(kept.ok, false, kept.message)
   assert.equal(other.h.runValues.get('HOAIWatcher'), `wscript.exe //B "${SCRATCH.win32.bundleDir}\\run-hidden.vbs"`)
   assert.equal(kept.legacy?.state, 'foreign')
 })
@@ -361,7 +365,7 @@ test('win32: when the old task cannot be unregistered, the new one is unregister
   assert.match(result.message, /rolled back/)
   assert.equal(result.legacy?.state, 'own')
   assert.deepEqual([...h.tasks.keys()], ['HOAI Watcher'])
-  assert.equal(stateOf(h, fs, OWNER.win32).running, 1, 'the running watcher was never stopped')
+  assert.equal(stateOf(h, fs, OWNER.win32).running, 1, 'the old registration restarted the Helper after rollback')
 })
 
 test('linux: when the old unit cannot be disabled, the new one is disabled again: one registration, as before', async () => {
@@ -477,7 +481,7 @@ test('win32: an old task another HOME re-pointed, whose launcher pins no HOME, i
   fs.writeFile(`${SCRATCH.win32.bundleDir}\\run-hidden.vbs`, ['Set shell = CreateObject("WScript.Shell")', `shell.CurrentDirectory = "${SCRATCH.win32.bundleDir}"`, 'shell.Run "x", 0, False', ''].join('\r\n'))
   h.seed.task('HOAI Watcher', `${SCRATCH.win32.bundleDir}\\run-hidden.vbs`)
   const result = await installWatcherService(spec('win32', OWNER.win32), { exec: h.exec, fs, sleep })
-  assert.equal(result.ok, true, result.message)
+  assert.equal(result.ok, false, result.message)
   assert.equal(h.tasks.has('HOAI Watcher'), true, 'left alone')
   const note = result.notes.join('\n')
   assert.match(note, /installed from another HOME \(E:\\rig\\scratch-home\); its launcher pins no HOME, so at logon it serves the logon user's profile/)
@@ -699,3 +703,39 @@ test('hoai-watcher uninstall is refused (exit 1, no purge) when this HOME\'s own
   assert.equal(h.tasks.has(s.label), true)
   assert.equal(fs.exists(`${OWNER.win32.bundleDir}\\credentials.json`), true, 'no purge after a refusal')
 })
+
+for (const platform of ['darwin', 'linux', 'win32'] as const) {
+  test(platform + ': a pre-lock registered Helper under a different scoped name blocks activation', async () => {
+    const { fs, h } = host(platform)
+    const current = spec(platform, OWNER[platform])
+    const other = watcherServiceSpec({ ...OWNER[platform], platform, env: { HOAI_SERVICE_NAMESPACE: 'fixture' } })
+    if (platform === 'darwin') h.seed.launchd(other.files[0]!.path, other.files[0]!.content.replace('HOAI_HELPER_LOCK_PROTOCOL', 'previous'))
+    else if (platform === 'linux') h.seed.unit(other.label, other.files[0]!.content.replace('HOAI_HELPER_LOCK_PROTOCOL', 'previous'))
+    else h.seed.task(other.label, other.files[0]!.path)
+    const { verifyWatcherInstall } = await import('../lib/watcher-service.mjs')
+    await assert.rejects(verifyWatcherInstall(current, { exec: h.exec, fs }), /Upgrade the registered Helper/)
+    const initialStarts = h.startsOf(current.bundleDir)
+    const result = await installWatcherService(current, { exec: h.exec, fs, sleep })
+    assert.equal(result.ok, false)
+    assert.ok(result.message.includes(other.label), result.message)
+    assert.equal(h.startsOf(current.bundleDir), initialStarts)
+  })
+}
+
+for (const platform of ['darwin', 'linux'] as const) {
+  test(platform + ': the staged update of a pre-lock service checks its registrations before activation', async () => {
+    const who = OWNER[platform], fs = memoryFs()
+    const h = fakeServiceHost({ platform, fs, uid: process.getuid?.() ?? 501, managerHome: who.home })
+    const options = { platform, home: who.home, env: {}, fs, exec: h.exec, bundleDir: join(who.bundleDir, 'next'),
+      out: () => {}, err: () => {} }
+    assert.equal(await watcherMain(['help'], options), 1)
+    if (platform === 'darwin') h.seed.launchd(LEGACY_PLIST_PATH(who), legacyPlist(who))
+    else h.seed.unit('bgos-watcher', legacyUnit(who))
+    assert.equal(await watcherMain(['help'], options), 0)
+    const second = watcherServiceSpec({ ...who, platform, env: { HOAI_SERVICE_NAMESPACE: 'second' } })
+    const file = second.files[0]!, old = file.content.replace('HOAI_HELPER_LOCK_PROTOCOL', 'previous')
+    if (platform === 'darwin') h.seed.launchd(file.path, old)
+    else h.seed.unit(second.label, old)
+    assert.equal(await watcherMain(['help'], options), 1)
+  })
+}

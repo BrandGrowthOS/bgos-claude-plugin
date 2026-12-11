@@ -100,6 +100,8 @@ test('resolveNodePath: PATH first, then execPath only when it is node, never bun
 // ── Handler ──────────────────────────────────────────────────────────────────
 
 interface Overrides {
+  beforeBundle?: () => Promise<void>
+  withInstallationLock?: (work: () => Promise<void>) => Promise<void>
   ackError?: boolean
   progressError?: boolean
   machineId?: string
@@ -125,6 +127,8 @@ function harness(over: Overrides = {}) {
   let removals = 0
   let credentialsOnDisk = false
   const handler = new WatcherInstallRpcHandler({
+    beforeBundle: over.beforeBundle,
+    withInstallationLock: over.withInstallationLock,
     postAck: async (rpcId) => {
       if (over.ackError) throw new Error('ack 500')
       acks.push(rpcId)
@@ -404,13 +408,31 @@ test('service install failure: failed at service and the credentials file is REM
   assert.equal((h.diagnostics[0] as { signature: { cause: string } }).signature.cause, 'watcher_service:service_install_failed')
 })
 
-test('an old watcher registration another HOME installed is left alone and REPORTED in the daemon log, and the install still succeeds (board row dfafdfb6)', async () => {
-  const note = 'left the Scheduled Task "HOAI Watcher" alone: it was installed from another HOME (C:\\Users\\kc)'
-  const h = harness({ installService: async () => ({ ok: true, message: 'installed', ran: [], legacy: { label: 'HOAI Watcher', state: 'foreign', home: 'C:\\Users\\kc' }, notes: [note] }) })
+test('a pre-lock registration blocks bundle publication under the install lock', async () => {
+  const events: string[] = []
+  const h = harness({
+    withInstallationLock: async work => {
+      events.push('acquire')
+      try { await work() } finally { events.push('release') }
+    },
+    beforeBundle: async () => { events.push('inspect'); throw Error('Upgrade the registered Helper in its own HOME.') },
+  })
   await h.handler.handle(FRAME)
-  assert.equal(h.progress[h.progress.length - 1]!.state, 'done')
-  assert.ok(h.logs.some((l) => l.includes(note)), h.logs.join('\n'))
-  assert.equal(h.removals(), 0)
+  assert.deepEqual(events, ['acquire', 'inspect', 'release'])
+  assert.equal(h.progress.at(-1)!.state, 'failed')
+  assert.match(String(h.progress.at(-1)!.message), /Upgrade the registered Helper/)
+  assert.deepEqual(h.bundles, [])
+  assert.deepEqual(h.credentials, [])
+  assert.deepEqual(h.installs, [])
+})
+
+test('a registration that changes during install is reported and the service step fails', async () => {
+  const note = 'The old registered Helper belongs to another HOME.'
+  const h = harness({ installService: async () => ({ ok: false, message: 'Resolve the old registered Helper.', notes: [note] }) })
+  await h.handler.handle(FRAME)
+  assert.equal(h.progress.at(-1)!.state, 'failed')
+  assert.ok(h.logs.some(line => line.includes(note)))
+  assert.equal(h.removals(), 1)
 })
 
 test('a throwing service install, a throwing spec builder, and a missing node all remove the credentials', async () => {

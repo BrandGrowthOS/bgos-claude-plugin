@@ -4,12 +4,12 @@ import { renameSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { lockEngineSwap } from '../../lib/engine-swap-files.mjs'
 import { nodeExec, nodeFs, watcherHome } from '../../lib/watcher-bundle.mjs'
+import { trySupervisorLock } from '../../bin/hoai-watcher.mjs'
 import { buildRpcClient } from '../../lib/watcher-core.mjs'
 import { keepAliveStatePath, runKeepAliveSweep } from '../../lib/watcher-keepalive.mjs'
 
 const [config] = await once(process, 'message')
 const { home, url, root, time, fault } = config
-const nativePeer = config.peer?.live && process.platform === 'darwin'
 const disk = nodeFs(), state = keepAliveStatePath(home)
 let locked = false, injected = false, accepted = false, writes = 0
 const fs = {
@@ -70,9 +70,8 @@ try {
     pidAlive: pid => { try { process.kill(pid, 0); return true } catch { return false } },
     swapClient: token => buildRpcClient({ backendUrl: url, token, fetch }),
     fetchKeepAlive: async () => ({ ok: true, status: 200, json: { enabled: true, assistantIds: [config.id] } }),
-    ...(config.peer && !nativePeer && { listHelperProcesses: async () => ({ ok: true, processes: [config.peer] }) }),
+    trySupervisorLock: () => trySupervisorLock(join(home, 'machine.lock')),
     exec: (file, args) => {
-      if (file === '/usr/bin/perl' && nativePeer && args.at(-1) === String(config.peer?.pid)) return nodeExec()(file, args)
       if (fault === 'missing-executable' && args.includes('--always-on')) return nodeExec()(join(home, 'absent-installer'), [])
       return execute(file, args)
     },
@@ -82,8 +81,7 @@ try {
 
 async function execute(file, args) {
   if (file === 'ps') {
-    const peer = config.peer ?? { pid: process.pid, command: process.execPath }
-    return { code: 0, stdout: peer.pid + (args.at(-1) === 'pid=,command=' ? ' ' : ' 1 501 Fri Dec 11 12:00:00 2026 ') + peer.command }
+    return { code: 0, stdout: process.pid + ' 1 501 Fri Dec 11 12:00:00 2026 ' + process.execPath }
   }
   if (file === 'launchctl' && args[0] === 'bootout') {
     const reply = once(process, 'message')

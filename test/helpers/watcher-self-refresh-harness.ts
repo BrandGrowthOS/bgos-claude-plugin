@@ -16,6 +16,7 @@ import './real-os-sentinel.ts'
 import { join } from 'node:path'
 
 import { runWatcher } from '../../lib/watcher-core.mjs'
+import { trySupervisorLock } from '../../bin/hoai-watcher.mjs'
 import { WATCHER_BUNDLE_FILES, installWatcherBundle, nodeExec, nodeFs } from '../../lib/watcher-bundle.mjs'
 import { observeMarketplaceInstall } from '../../lib/plugin-cli.mjs'
 import { fakeWindowHost, type FakeWindowHost } from './fake-window-host.ts'
@@ -200,6 +201,7 @@ export async function realFilesRun(repo: string, base: string, opts: { platform?
   const stagedProbe = join(live, 'next', 'bin', 'hoai-watcher.mjs')
   const code = await runWatcher({
     home,
+    trySupervisorLock: () => trySupervisorLock(join(base, 'machine.lock')),
     env: { USER: 'kc' },
     platform,
     fetch: fakeBackend().fetch as any,

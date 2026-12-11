@@ -10,6 +10,7 @@ import { test, type TestContext } from 'node:test'
 import { buildLaunchRecipe } from '../lib/agent-inventory.mjs'
 import { buildWatcherHealth } from '../lib/watcher-health.mjs'
 import { writeWatcherCredentials } from '../lib/watcher-service.mjs'
+import { trySupervisorLock } from '../bin/hoai-watcher.mjs'
 import { buildRpcClient } from '../lib/watcher-core.mjs'
 import { nodeFs } from '../lib/watcher-bundle.mjs'
 import { readKeepAliveReport, transcriptPathFor, runKeepAliveSweep } from '../lib/watcher-keepalive.mjs'
@@ -186,7 +187,7 @@ async function rig(t: TestContext) {
   }
   const ctx = {
     home, env: { AGENT_ENGINE_SWAP: 'true' }, credentials: { backendUrl }, fs: nodeFs(), now: Date.now,
-    listHelperProcesses: async () => ({ ok: true, processes: [] }),
+    trySupervisorLock: () => trySupervisorLock(join(home, 'machine.lock')),
     platform: 'darwin', pluginRootOverride: dirname(import.meta.dirname), log: (s: string) => log.push(s),
     swapClient: (token: string) => buildRpcClient({ backendUrl, token, fetch }),
     engineServices: () => services,
@@ -606,13 +607,13 @@ test('The connector guide and markdown mirror pin all eight engine swap rulings'
   assert.ok(mirror.includes(ENGINE_SWAP_GUIDANCE))
   const rulings = [
     'Both paired connectors must declare engine_swap. The switch defaults to off and both connector guides publish these same rules.',
-    'Check for a peer and confirm the fresh binding immediately before pausing the source. Hold turn admission through its supervisor stop. Complete the handoff under the same owner lease. If the target cannot start and both supervisors confirm a stop, restart the source before the sweep ends. If a peer arrives after the source stops and both supervisors are stopped, finish that in-flight step. Restart the source as the last action before yielding.',
+    'Confirm the fresh binding immediately before pausing the source. Hold turn admission through its supervisor stop. Complete the handoff under the same owner lease. If the target cannot start and both supervisors confirm a stop, restart the source before the sweep ends.',
     'The private handover uses mode 0600 and only screened task title, branch, relative file names and open questions. Missing facts yield an empty note. Delete both handover copies after use.',
     'Preserve instruction bytes and concurrent owner edits. Remove only unchanged generated content. Reserve thread archives without replacing existing files on either leg.',
-    'Journal the first confirmed Codex binding under the agent lock. Keep Claude keep-alive excluded through an empty work list, a 404, a restart or switch-off. The OS releases the lock when its Helper exits. With keep-alive consent, supervise the bound engine every sweep. Report the latest wait reason on each heartbeat. Repair a missing supervisor registration using the installer for the bound engine. Only the pairing selected by the server receives this agent\'s messages. Confirm the binding again after dispatch. For an interrupted switch, recover from the fresh positive binding and local journal under the owner lease. In the first sweep with a readable binding, stop the superseded engine if present and start the selected engine if absent. Process recovery proceeds independently of a missing, failed or slow old swap status. After a service repair, a later sweep handles acknowledgements and settlement. Settlement requires the selected engine ready and the other stopped. While a peer is running, yield new supervision, state writes, installs and swap requests. Recognize the watcher entry script and its daemon arguments with any runtime name. Check admission again at boot publication. A peer arriving during startup leaves the boot record unwritten while the Helper waits. Report the reason once by heartbeat and resume on the next sweep alone. Each state publication needs its own successful read. A later read failure leaves earlier checkpoints intact and prevents further publication in that sweep. Charge every Claude and Codex installer in durable state before dispatch, including missing registration repair. Installer errors retain the charge. Refund only a proven non-start. On Darwin, retain the identity of a fresh or restored plist through dispatch and the final ownership check. On lease loss, remove only that publication. A cold checkup replans its restart against the locked retry budget. The lock follows the canonical agent path across directory replacement. Heartbeats use the latest completed sweep in this process, including when its state write fails.',
+    'Journal the first confirmed Codex binding under the agent lock. Keep Claude keep-alive excluded through an empty work list, a 404, a restart or switch-off. The OS releases the lock when its Helper exits. With keep-alive consent, supervise the bound engine every sweep. Report the latest wait reason on each heartbeat. Repair a missing supervisor registration using the installer for the bound engine. Only the pairing selected by the server receives this agent\'s messages. Confirm the binding again after dispatch. For an interrupted switch, recover from the fresh positive binding and local journal under the owner lease. In the first sweep with a readable binding, stop the superseded engine if present and start the selected engine if absent. Process recovery proceeds independently of a missing, failed or slow old swap status. After a service repair, a later sweep handles acknowledgements and settlement. Settlement requires the selected engine ready and the other stopped. One Helper holds the exclusive machine lock through keep-alive, switching and recovery. Only its holder writes boot records, crash.json and shared health. A standby Helper waits without publishing. The kernel releases the lock when the holder exits, including after a forced kill. Installation and update retire the registered Helper and wait for its exit before the replacement starts. Manually launching an old Helper is outside the supported upgrade path. Each state publication needs its own successful read. A later read failure leaves earlier checkpoints intact and prevents further publication in that sweep. Charge every Claude and Codex installer in durable state before dispatch, including missing registration repair. Installer errors retain the charge. Refund only a proven non-start. On Darwin, retain the identity of a fresh or restored plist through dispatch and the final ownership check. On lease loss, remove only that publication. A cold checkup replans its restart against the locked retry budget. The lock follows the canonical agent path across directory replacement. Heartbeats use the latest completed sweep in this process, including when its state write fails.',
     'A no_answer timeout is terminal. Journal and retry its failure report even while the target is busy. Ignore late receipts.',
     'Verify the specific swap ID, pairings, route, workspace and pinned session. Workspace restoration and settlement require confirmed terminal authority. The source can run in standby during a failed handoff. The server binding alone determines which engine receives messages. Retain settled IDs across restarts to prevent replay.',
-    'Capture engine-swap-pending.json at launch. After delivery and successful completion of the same answering turn, atomically write engine-swap-answer.json with the swap, assistant, engine, session, launch, turn and running process generation. Progress alone leaves the swap waiting.',
+    'Before each switch launch or recovery restart, record a fresh launch ID durably and publish the target marker before dispatch. Accept a receipt only for the latest recorded ready generation. An older receipt is ignored. Only the server binding selects the engine. Capture engine-swap-pending.json at launch. After delivery and successful completion of the same answering turn, atomically write engine-swap-answer.json with the swap, assistant, engine, session, launch, turn and running process generation. Progress alone leaves the swap waiting.',
   ]
   for (const ruling of rulings) {
     assert.ok(guide.includes(ruling), ruling)
@@ -1209,7 +1210,7 @@ function keepAliveContext(r: Rig) {
     pidAlive: (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } } }
 }
 
-async function repairSweep(t: TestContext, r: Rig, fault = '', flag = 'false', time = Date.now(), peer?: { pid: number, command: string, live?: boolean }) {
+async function repairSweep(t: TestContext, r: Rig, fault = '', flag = 'false', time = Date.now()) {
   const child = fork(join(import.meta.dirname, 'fixtures/engine-swap-repair.mjs'), [], {
     execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'] })
   const exited = once(child, 'exit')
@@ -1239,7 +1240,7 @@ async function repairSweep(t: TestContext, r: Rig, fault = '', flag = 'false', t
     if (fault === 'flip-dispatch') r.tap(other(m.start))
     child.send('started')
   })
-  child.send({ home: r.home, root: r.ctx.pluginRootOverride, url: r.ctx.credentials.backendUrl, time, flag, fault, id, peer })
+  child.send({ home: r.home, root: r.ctx.pluginRootOverride, url: r.ctx.credentials.backendUrl, time, flag, fault, id })
   assert.deepEqual(await exited, [fault === 'crash-dispatch' ? 73 : 0, null])
   return { ...result, starts }
 }
@@ -1252,12 +1253,10 @@ for (const fault of ['read', 'first read', 'missing', 'malformed', 'invalid map'
     }
     const r = await rig(t), state = join(r.home, '.bgos-agent/watcher/keepalive-state.json')
     publishRecipe(r)
-    const holder = fork(join(import.meta.dirname, 'fixtures/engine-swap-watcher.mjs'), [], {
-      execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'] })
-    const exited = once(holder, 'exit'), entered = once(holder, 'message')
+    const { lockEngineSwap } = await import('../lib/engine-swap-files.mjs')
+    const release = await lockEngineSwap(r.ctx, r.stateDir)
+    assert.ok(release)
     try {
-      holder.send({ installer: true, home: r.home, root: r.ctx.pluginRootOverride, time: Date.now(), id })
-      await entered
       if (fault === 'missing') rmSync(state)
       if (fault === 'malformed') put(state, '{"agents":')
       if (fault === 'invalid map') put(state, { agents: [], watched: { '42': { state: 'failed' } } })
@@ -1271,7 +1270,7 @@ for (const fault of ['read', 'first read', 'missing', 'malformed', 'invalid map'
       assert.equal(buildWatcherHealth({ boots: [], crash: null, now: Date.now(), keepAlive: result.report }).keepAlive?.stateError, result.report.stateError)
       assert.match(result.report.engineSwaps[0].reason, /lock/i)
       assert.deepEqual(result.starts, [])
-    } finally { holder.kill(); await exited }
+    } finally { await release() }
   })
 }
 
@@ -1730,11 +1729,10 @@ for (const state of ['preparation', 'unknown_swap', 'generation', 'waiting', 'lo
           await r.receipt(claude)
           await r.tick()
           assert.equal(savedJournal(r).engine, claude)
-          const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
-          r.mode.beforeBinding = async () => { entered.resolve(); await release.promise }
-          const helper = startHelper(t, r)
-          finishHelper = async () => { release.resolve(); await helper.exited }
-          await entered.promise
+          const { lockEngineSwap } = await import('../lib/engine-swap-files.mjs')
+          const release = await lockEngineSwap(r.ctx, r.stateDir)
+          assert.ok(release)
+          finishHelper = async () => { await release() }
           ctx.env = { AGENT_ENGINE_SWAP: 'false' }
         }
       }
@@ -2006,7 +2004,7 @@ test('A contending sweep preserves the killed installer checkpoint', { timeout: 
       return { code: 1, stdout: '' }
     } } as any)
   try {
-    assert.match((await sweep()).engineSwaps?.[0]?.reason ?? '', /lock/i)
+    assert.match((await sweep()).yieldReason ?? '', /lock/i)
     assert.deepEqual(JSON.parse(read(stateFile)).agents[id], checkpoint)
     const starts: string[] = []
     for (const enabled of [false, true]) {
@@ -2016,10 +2014,10 @@ test('A contending sweep preserves the killed installer checkpoint', { timeout: 
           if (args.includes('--always-on')) starts.push(args[args.indexOf('--assistant') + 1])
           return { code: 1, stdout: '' }
         } } as any)
-      assert.match(report.engineSwaps?.find(e => e.id === String(id))?.reason ?? '', /lock/i)
+      assert.match(report.yieldReason ?? '', /lock/i)
       assert.deepEqual(JSON.parse(read(stateFile)).agents[id], checkpoint)
     }
-    assert.deepEqual(starts, [second], r.log.join('\n'))
+    assert.deepEqual(starts, [], r.log.join('\n'))
   } finally { child.kill('SIGKILL'); await exited }
   await sweep()
   assert.equal(attempts, 0)
@@ -2051,7 +2049,7 @@ for (const replace of ['move', 'delete']) {
       await runEngineSwaps({ ...r.ctx, env: {} }, [{ ...r.row, stateDir: alias }], waits)
       const report = await runKeepAliveSweep({ ...keepAliveContext(r), env: {} } as any)
       assert.match(waits.get(String(id)) ?? '', /lock/i)
-      assert.match(report.engineSwaps?.[0]?.reason ?? '', /lock/i)
+      assert.match(report.yieldReason ?? report.engineSwaps?.[0]?.reason ?? '', /lock/i)
       assert.equal(existsSync(join(alias, 'engine-swap.json')), false)
     } finally {
       if (replace === 'delete') holder.child.kill('SIGKILL')
@@ -2168,67 +2166,24 @@ for (const cold of [false, true]) {
   })
 }
 
-async function startPeer(t: TestContext, home: string, args: string[]) {
-  // CI can point this at the actual pre-protocol release. The small stand-in
-  // exercises the same live command line without requiring historical Git refs.
-  const entry = join(process.env.SWAP_LEGACY_ROOT ?? join(home, 'old-helper'), 'bin/hoai-watcher.mjs')
-  if (!process.env.SWAP_LEGACY_ROOT) put(entry, "process.send('online'); setInterval(() => {}, 60000)")
-  const poll = Promise.withResolvers<void>()
-  const backend = createServer((req, res) => {
-    if (req.url?.includes('/machine-rpc/pending')) { poll.resolve(); return }
-    res.writeHead(200, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify({ enabled: false, assistantIds: [] }))
-  })
-  backend.listen(0, '127.0.0.1')
-  await once(backend, 'listening')
-  t.after(() => { backend.closeAllConnections(); backend.close() })
-  writeWatcherCredentials(home, { pairingId: 3, token: 'fixture-watcher',
-    backendUrl: 'http://127.0.0.1:' + (backend.address() as any).port, machineId: 'fixture' }, nodeFs())
-  const peer = fork(entry, args, { execArgv: [], env: { HOME: home, TMPDIR: process.env.TMPDIR, PATH: process.env.PATH, HOAI_HELPER_ACCOUNTS: 'false' }, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] })
-  const exited = once(peer, 'exit')
-  t.after(async () => { if (peer.exitCode === null && peer.signalCode === null) peer.kill(); await exited })
-  if (process.env.SWAP_LEGACY_ROOT) {
-    await poll.promise
-    const state = join(home, '.bgos-agent/watcher/state.json')
-    assert.equal(JSON.parse(read(state)).pid, peer.pid)
-  } else await once(peer, 'message')
-  return peer
-}
-
-test('A live main Helper with options before run owns all ordinary and swap work', { timeout: 15000 }, async t => {
+test('Standby preserves all shared state with discovery on or off', async t => {
   const r = await rig(t)
   publishRecipe(r)
-  await r.ctx.engineServices().stop(claude)
-  put(join(r.codexHome, 'agent.json'), { ...JSON.parse(read(join(r.codexHome, 'agent.json'))), workdir: r.cwd })
-  r.mode.emptyWork = true
-  r.tap(codex)
-  const journal = join(r.stateDir, 'engine-swap.json')
-  put(journal, { schemaVersion: 1, engine: codex, swap: null, edits: [], settled: [] })
-  const before = read(journal)
-  const peer = await startPeer(t, r.home, ['--verbose', '--file', 'path with spaces', '--intent', 'repair', 'RUN'])
-  for (const flag of ['true', 'false']) {
-    const result = await repairSweep(t, r, '', flag, Date.now(), { pid: peer.pid!, command: peer.spawnargs.join(' '), live: true })
-    assert.match(result.report.yieldReason ?? '', /another Helper/i)
-    assert.deepEqual(result.starts, [])
-    assert.equal(result.writes, 0)
-    assert.equal(read(journal), before)
-  }
-  await r.ctx.engineServices().stop(claude)
-  rmSync(join(r.home, 'Library/LaunchAgents'), { recursive: true, force: true })
-  const path = join(r.home, '.bgos-agent/watcher/keepalive-state.json')
-  const saved = JSON.parse(read(path)), charged = Date.now()
-  saved.agents[id] = { ...saved.agents[id], engine: codex, lastInstallAt: new Date(charged).toISOString(), ownerField: 'retained' }
-  put(path, saved)
-  const ordinary = await repairSweep(t, r, '', 'true', charged + 60000, { pid: peer.pid!, command: peer.spawnargs.join(' '), live: true })
-  assert.deepEqual(ordinary.starts, [], 'ordinary keep-alive honors the existing retry budget')
-  assert.equal(JSON.parse(read(path)).agents[id].ownerField, 'retained')
-  rmSync(journal)
-  r.tap(claude)
-  r.mode.emptyWork = false
-  const discovery = await repairSweep(t, r, '', 'true', Date.now(), { pid: peer.pid!, command: peer.spawnargs.join(' '), live: true })
-  assert.match(discovery.report.yieldReason ?? '', /another Helper/i)
-  assert.equal(existsSync(journal), false)
-  assert.equal(r.requests.length, 0)
+  r.tap()
+  const acquire = () => trySupervisorLock(join(r.home, 'machine.lock'))
+  const release = await acquire()
+  assert.ok(release)
+  try {
+    const before = folderContents(r.home)
+    for (const flag of ['true', 'false']) {
+      const report = await runKeepAliveSweep({ ...keepAliveContext(r), env: { AGENT_ENGINE_SWAP: flag },
+        trySupervisorLock: acquire } as any)
+      assert.match(report.yieldReason ?? '', /machine lock/)
+      assert.deepEqual(folderContents(r.home), before)
+      assert.deepEqual(r.requests, [])
+      assert.deepEqual(r.events, [])
+    }
+  } finally { await release() }
 })
 
 test('A later read failure preserves the charged checkpoint and blocks dispatch and later writes', async t => {
@@ -2288,42 +2243,6 @@ for (const selected of [codex, claude]) {
     t.diagnostic(selected + ' flip to one selected PID in ' + Math.ceil(performance.now() - flipped) + ' ms including ' + wait + ' ms between sweeps')
   })
 }
-
-test('A second current Helper blocks repair until its process exits', { timeout: 15000 }, async t => {
-  const r = await rig(t)
-  publishRecipe(r)
-  await r.ctx.engineServices().stop(claude)
-  put(join(r.codexHome, 'agent.json'), { ...JSON.parse(read(join(r.codexHome, 'agent.json'))), workdir: r.cwd })
-  stageInstaller(r)
-  r.mode.emptyWork = true
-  r.tap(codex)
-  const peer = fork(join(r.ctx.pluginRootOverride, 'bin/hoai-watcher.mjs'), ['run'], {
-    execArgv: [], env: { HOME: r.home, TMPDIR: process.env.TMPDIR, PATH: process.env.PATH }, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] })
-  const exited = once(peer, 'exit')
-  try {
-    await once(peer, 'spawn')
-    assert.ok(keepAliveContext(r).pidAlive(peer.pid!))
-    const result = await repairSweep(t, r, '', 'true', Date.now(), { pid: peer.pid!, command: peer.spawnargs.join(' '), live: true })
-    assert.deepEqual(result.starts, [])
-    assert.equal(result.writes, 0)
-  } finally { peer.kill(); await exited }
-  assert.deepEqual((await repairSweep(t, r, '', 'true')).starts, [codex])
-})
-
-test('A peer arriving in the first binding response keeps the source running without handover', async t => {
-  const r = await rig(t)
-  r.tap()
-  const source = r.children.get(claude)!.pid
-  r.mode.beforeBinding = async () => {
-    r.mode.beforeBinding = async () => {}
-    const peer = await startPeer(t, join(r.home, 'peer'), ['run'])
-    r.ctx.listHelperProcesses = async () => ({ ok: true, processes: [{ pid: peer.pid, argv: peer.spawnargs }] } as any)
-  }
-  await r.tick()
-  assert.deepEqual([...r.children.keys()], [claude])
-  assert.equal(r.children.get(claude)!.pid, source)
-  assert.deepEqual(r.events, [])
-})
 
 for (const point of ['accepted handover', 'confirmed stop']) {
   for (const fault of ['404', '500', 'slow', 'missing']) {
@@ -2486,7 +2405,10 @@ test('The fresh binding retires the superseded PID within one owner sweep when t
   await r.tick()
   assert.equal(keepAliveContext(r).pidAlive(pid), false)
   assert.deepEqual([...r.children.keys()], [claude])
-  assert.deepEqual(savedJournal(r), before)
+  const after = savedJournal(r)
+  assert.equal(after.lastLaunch.engine, claude)
+  assert.notEqual(after.lastLaunch.launchId, before.lastLaunch.launchId)
+  assert.deepEqual({ ...after, lastLaunch: before.lastLaunch }, before)
   t.diagnostic('404 binding recovery in one sweep, ' + Math.ceil(performance.now() - sweepAt) + ' ms, ' + Math.ceil(performance.now() - at) + ' ms from flip')
 })
 
@@ -2546,158 +2468,46 @@ for (const fault of ['restored-link', 'restore-final', 'restore-replaced']) {
   })
 }
 
-test('A peer publishing a charge during the final writer lock retains its exact bytes', async t => {
-  const r = await rig(t)
-  publishRecipe(r)
-  const ctx = keepAliveContext(r)
-  const state = join(r.home, '.bgos-agent/watcher/keepalive-state.json')
-  let bytes = JSON.stringify({ agents: { [id]: { lastInstallAt: new Date().toISOString() } } })
-  const { lockEngineSwap } = await import('../lib/engine-swap-files.mjs')
-  let peer = false
-  const fs = { ...ctx.fs, async lockEngineSwap(dir: string) {
-    const lock = await lockEngineSwap({ fs: ctx.fs }, dir, false)
-    if (lock && dir.endsWith('/watcher')) {
-      peer = true
-      if (process.env.SWAP_LEGACY_ROOT) {
-        const { runKeepAliveSweep: mainSweep } = await import(join(process.env.SWAP_LEGACY_ROOT, 'lib/watcher-keepalive.mjs'))
-        let installs = 0
-        await mainSweep({ ...ctx, exec: async (_cmd: string, args: string[]) => {
-          if (args.includes('--always-on')) installs++
-          return { code: 0, stdout: '' }
-        } })
-        assert.equal(installs, 1)
-        bytes = read(state)
-        assert.ok(JSON.parse(bytes).agents[id].lastInstallAt)
-      } else put(state, bytes)
+for (const check of ['fresh launch before dispatch', 'late receipt', 'malformed receipt', 'superseded journal', 'current receipt']) {
+  test('Replacement target uses its own generation: ' + check, async t => {
+    const r = await rig(t)
+    const swapId = r.tap()
+    await r.tick()
+    await r.receipt(codex)
+    const first = savedJournal(r).swap
+    const answer = join(r.codexHome, 'engine-swap-answer.json')
+    const oldReceipt = read(answer)
+    const services = r.ctx.engineServices()
+    await services.stop(codex)
+    const start = services.start
+    let atDispatch: any
+    services.start = async engine => {
+      atDispatch = { journal: savedJournal(r).swap, marker: JSON.parse(read(join(r.codexHome, 'engine-swap-pending.json'))) }
+      await start(engine)
     }
-    return lock
-  } }
-  await runKeepAliveSweep({ ...ctx, fs, env: {}, listHelperProcesses: async () => ({ ok: true,
-    processes: peer ? [{ pid: 43, command: 'node hoai-watcher.mjs run' }] : [] }),
-    fetchKeepAlive: async () => ({ ok: true, status: 200, json: { enabled: false } }) } as any)
-  assert.ok(peer)
-  assert.equal(read(state), bytes)
-})
-
-test('A peer with a third agent lease holder prevents all candidate publications', async t => {
-  const r = await rig(t)
-  publishRecipe(r)
-  const { lockEngineSwap } = await import('../lib/engine-swap-files.mjs')
-  const release = await lockEngineSwap(r.ctx, r.row.stateDir)
-  try {
-    const peer = await startPeer(t, join(r.home, 'peer'), ['run'])
-    const result = await repairSweep(t, r, '', 'true', Date.now(),
-      { pid: peer.pid!, command: peer.spawnargs.join(' '), live: true })
-    assert.equal(result.writes, 0)
-    assert.deepEqual(result.starts, [])
-    assert.equal(r.requests.length, 0)
-    if (process.env.SWAP_LEGACY_ROOT) {
-      const { runKeepAliveSweep: mainSweep } = await import(join(process.env.SWAP_LEGACY_ROOT, 'lib/watcher-keepalive.mjs'))
-      let installs = 0
-      await mainSweep({ ...keepAliveContext(r), exec: async (_cmd: string, args: string[]) => {
-        if (args.includes('--always-on')) installs++
-        return { code: 0, stdout: '' }
-      } })
-      assert.equal(installs, 1, 'main keeps its ordinary behavior despite the lease')
+    await r.tick()
+    const current = savedJournal(r).swap
+    assert.notEqual(r.children.get(codex)?.pid, first.generation.pid)
+    if (check === 'fresh launch before dispatch') {
+      assert.notEqual(atDispatch.journal.launchId, first.launchId)
+      assert.equal(atDispatch.marker.launchId, atDispatch.journal.launchId)
+      assert.equal(current.generation.pid, r.children.get(codex)?.pid)
+    } else if (check !== 'current receipt') {
+      if (check === 'superseded journal') {
+        await r.receipt(codex)
+        const journal = savedJournal(r)
+        journal.lastLaunch.launchId = randomUUID()
+        put(join(r.stateDir, 'engine-swap.json'), journal)
+      } else put(answer, check === 'late receipt' ? oldReceipt : '{')
+      await r.tick()
+      assert.equal(r.state(), 'waiting_for_answer')
+      assert.deepEqual([...r.children.keys()], [codex])
+      assert.equal(r.posts.some(p => p.op === 'failed' || p.op === 'answer'), false)
+    } else {
+      await r.receipt(codex)
+      await r.tick()
+      assert.equal(r.state(), 'done')
+      assert.deepEqual(savedJournal(r).settled, [swapId])
     }
-  } finally { await release!() }
-})
-
-test('Peer recognition follows the watcher CLI for every option on either side of run', async () => {
-  const { parseWatcherArgs } = await import('../bin/hoai-watcher.mjs')
-  const { helperSwapStatus } = await import('../lib/engine-swap-files.mjs')
-  const options = [['-v'], ['--verbose'], ['--json'], ['--purge'], ['--dry-run'], ['--file', 'run'],
-    ['--plugin-root', 'path with spaces'], ['--node', 'another node'], ['--intent', 'restart_only'], ['--help'], ['-h']]
-  const cases = options.flatMap(flags => [[...flags, 'RUN'], ['run', ...flags]])
-  for (const args of [...cases, ['--file', 'run'], ['status', '--node', 'run'], ['run', '--unknown'], ['run', 'extra']]) {
-    const parsed = parseWatcherArgs(args)
-    const row = { pid: 42, argv: ['node', 'hoai-watcher.mjs', ...args] }
-    assert.equal(Boolean(await helperSwapStatus({ listHelperProcesses: async () => ({ ok: true, processes: [row] }) })),
-      parsed.command === 'run' && !parsed.flags.help && parsed.errors.length === 0, JSON.stringify(args))
-  }
-})
-
-test('Any runtime loading the watcher entry script blocks the next sweep', async () => {
-  const { helperSwapStatus } = await import('../lib/engine-swap-files.mjs')
-  for (const row of [
-    { argv: ['hoai-watcher.mjs', 'run'] },
-    { command: '"custom runtime" "/agent folder/hoai-watcher.mjs" --verbose run' },
-    { argv: ['packaged', 'run', 'hoai-watcher.mjs', '--json', 'run'] },
-  ]) {
-    const status = await helperSwapStatus({ listHelperProcesses: async () => ({ ok: true, processes: [{ pid: 42, ...row }] }) })
-    assert.match(status ?? '', /another Helper/i)
-  }
-})
-
-test('A peer arriving during startup holds the boot record until admission resumes', async t => {
-  const r = await rig(t)
-  const { main } = await import('../bin/hoai-watcher.mjs')
-  const { watcherPeerWatch } = await import('../lib/watcher-core.mjs')
-  const boot = join(r.home, '.bgos-agent/watcher/boots.json')
-  let checks = 0, waited = false
-  const watch = watcherPeerWatch({ home: r.home, platform: 'darwin', fs: r.ctx.fs,
-    listHelperProcesses: async () => ({ ok: true, processes: ++checks > 1 && !waited
-      ? [{ pid: 42, argv: ['node', 'hoai-watcher.mjs', 'run'] }] : [] }),
-    sleep: async () => {
-      assert.equal(existsSync(boot), false)
-      waited = true
-    } })
-  await main(['run'], { home: r.home, peerWatch: watch, fs: r.ctx.fs, exec: async () => ({}), spawnDetached: () => ({}), loadModules: async () => ({}),
-    runWatcherImpl: async () => { await watch.wait(); return 0 } } as any)
-  assert.ok(waited)
-  assert.equal(JSON.parse(read(boot)).length, 1)
-})
-
-test('A Helper entering standby sends one heartbeat and resumes only after the peer exits', async t => {
-  const r = await rig(t)
-  const { main } = await import('../bin/hoai-watcher.mjs')
-  const { watcherPeerWatch } = await import('../lib/watcher-core.mjs')
-  writeWatcherCredentials(r.home, { pairingId: 3, token: 'fixture-watcher', backendUrl: 'http://localhost', machineId: 'fixture' }, r.ctx.fs)
-  const before = folderContents(r.home)
-  const beats: any[] = []
-  let sleeps = 0, starts = 0
-  const peerWatch = watcherPeerWatch({
-    home: r.home, platform: 'darwin', fs: r.ctx.fs,
-    fetch: (async (_url, opts) => {
-      beats.push(JSON.parse(String(opts?.body)))
-      return { ok: true, status: 200 }
-    }) as typeof fetch,
-    listHelperProcesses: async () => ({ ok: true, processes: sleeps < 3 ? [{ pid: 42, argv: ['node', 'hoai-watcher.mjs', '-v', 'run'] }] : [] }),
-    sleep: async () => {
-      assert.deepEqual(folderContents(r.home), before)
-      assert.equal(starts, 0)
-      sleeps++
-    } })
-  await main(['run'], { home: r.home, fs: r.ctx.fs, peerWatch, loadModules: async () => ({}),
-    runWatcherImpl: async () => { starts++; return 0 }, exec: async () => ({}), spawnDetached: () => ({}) } as any)
-  assert.equal(starts, 1)
-  assert.equal(sleeps, 3)
-  assert.equal(beats.length, 1)
-  assert.match(beats[0].env.watcherHealth.keepAlive.yieldReason, /another Helper/i)
-})
-
-test('An in-flight stop finishes with one compensation start as the last action before yielding', async t => {
-  const r = await rig(t)
-  publishRecipe(r)
-  let requestsAtStop = 0, peer = false
-  r.ctx.listHelperProcesses = async () => ({ ok: true, processes: peer ? [{ pid: 43, command: 'node hoai-watcher.mjs run' }] : [] } as any)
-  const writes: string[] = []
-  const disk = r.ctx.fs
-  r.ctx.fs = { ...disk, writeFile: (path, bytes, opts) => {
-    if (peer) writes.push(path)
-    return disk.writeFile(path, bytes, opts)
-  } }
-  const service = r.ctx.engineServices(), pause = service.pause
-  service.pause = async engine => {
-    await pause(engine)
-    requestsAtStop = r.requests.length
-    peer = true
-  }
-  r.tap()
-  const report = await runKeepAliveSweep(keepAliveContext(r) as any)
-  assert.match(report.yieldReason ?? '', /another Helper/i)
-  assert.equal(r.requests.length, requestsAtStop)
-  assert.deepEqual(writes, [])
-  assert.deepEqual([...r.children.keys()], [claude])
-  assert.deepEqual(r.events, ['handover', 'stop claude-code', 'start claude-code'])
-})
+  })
+}

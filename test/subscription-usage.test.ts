@@ -270,7 +270,6 @@ test('the normal watcher heartbeat and poll finish while the separate usage POST
   t.after(release)
   const code = await runWatcher({
     home, fs, once: true, env: {}, platform: 'darwin', modules: {}, now: () => start,
-    listHelperProcesses: async () => ({ ok: true, processes: [] }),
     log: () => {}, pidAlive: () => false, execSync: () => ({ code: 1, stdout: '' }), hasTmux: false,
     accountPorts: { list: () => [], probe: async () => true },
     keepAliveSweep: async () => ({ enabled: false, agents: [], source: 'fixture', showAgentWindows: false }),

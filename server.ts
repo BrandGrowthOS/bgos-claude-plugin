@@ -856,7 +856,8 @@ import {
   summarizeAttachScopeEvents,
 } from './lib/attach-scope.mjs'
 import { evaluateMarketplaceAttach } from './lib/marketplace-attach.js'
-import { installWatcherBundle, nodeExec } from './lib/watcher-bundle.mjs'
+import { withInstallationLock } from './bin/hoai-watcher.mjs'
+import { installWatcherBundle, nodeExec, watcherHome } from './lib/watcher-bundle.mjs'
 import { listProcesses } from './lib/process-tree.mjs'
 import {
   drawCatchupDelayMs,
@@ -867,6 +868,7 @@ import { readRollbackLatch } from './lib/watcher-core.mjs'
 import {
   applyWin32CredentialsAcl,
   installWatcherService,
+  verifyWatcherInstall,
   watcherCredentialsPath,
   watcherServiceSpec,
   writeWatcherCredentials,
@@ -17551,6 +17553,10 @@ async function idleRollbackInstall(record: any): Promise<{ ok: boolean; reason?:
 // posture (credentials removed when the service did not install), and the
 // dedupe; this block only wires REST, the filesystem, and platform pieces.
 const watcherInstallRpc = new WatcherInstallRpcHandler({
+  withInstallationLock: work => withInstallationLock({}, work),
+  beforeBundle: () => verifyWatcherInstall(watcherServiceSpec({ platform: process.platform,
+    home: homedir(), nodePath: process.execPath, bundleDir: watcherHome(homedir()), uid: process.getuid?.(),
+    localAppData: process.env.LOCALAPPDATA, username: safeUsername() })),
   postAck: (rpcId) =>
     bgosPost(`integrations/machine-rpc/${encodeURIComponent(rpcId)}/ack`, {}),
   postProgress: (rpcId, body) =>

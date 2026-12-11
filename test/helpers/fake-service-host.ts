@@ -233,7 +233,8 @@ export function fakeServiceHost(options: FakeHostOptions) {
     const runValue = psVar(script, 'runValue')!
     const legacyRunValue = psVar(script, 'legacyRunValue')
     const description = psVar(script, 'description') ?? ''
-    const launcher = `wscript.exe //B "${vbs}"`
+    const marker = script.includes('hoai-supervisor-v1') ? ' hoai-supervisor-v1' : ''
+    const launcher = `wscript.exe //B "${vbs}"${marker}`
     const probe = (taskName: string | null, valueName: string | null) => {
       const lines: string[] = []
       const task = taskName ? tasks.get(taskName) : undefined
@@ -248,7 +249,7 @@ export function fakeServiceHost(options: FakeHostOptions) {
           runValues.set(runValue, launcher)
           return ok('task registration refused: Access is denied.; falling back to the Run key\r\nrun key registered\r\n')
         }
-        tasks.set(name, { description, action: `wscript.exe //B "${vbs}"`, state: 'Ready' })
+        tasks.set(name, { description, action: launcher, state: 'Ready' })
         return ok('task registered\r\n')
       case 'start':
         startWin(tasks.has(name) ? bundleOfAction(tasks.get(name)!.action) : dirOf(vbs))
@@ -266,6 +267,13 @@ export function fakeServiceHost(options: FakeHostOptions) {
         return { ...ok('not registered\r\n'), code: 1 }
       case 'probe':
         return probe(name, runValue)
+      case 'probe-others':
+        return ok([
+          ...[...tasks].filter(([label, task]) => /^HOAI Watcher(?: \([a-z0-9]{1,16}\))?(?: home-[a-f0-9]{8})?$/.test(label) &&
+            label !== name && label !== legacyName && !task.action.endsWith(' hoai-supervisor-v1')).map(([label]) => label),
+          ...[...runValues].filter(([label, action]) => /^HOAIWatcher(?:-[a-z0-9]{1,16})?(?:-home-[a-f0-9]{8})?$/.test(label) &&
+            label !== runValue && label !== legacyRunValue && !action.endsWith(' hoai-supervisor-v1')).map(([label]) => label),
+        ].join('\n'))
       case 'probe-legacy':
         return probe(legacyName, legacyRunValue)
       case 'retire-legacy-task':
@@ -288,6 +296,7 @@ export function fakeServiceHost(options: FakeHostOptions) {
       if (entry.left < 0) lingering.delete(label)
     }
     const listed = (label: string) => launchd.get(label) ?? lingering.get(label)?.job
+    if (verb === 'list') return ok([...launchd.keys(), ...lingering.keys()].map(label => '123 0 ' + label).join('\n'))
     if (verb === 'bootout') {
       const label = targetLabel(args[1]!)
       if (!launchd.has(label)) return bad(113, `Boot-out failed: 113: Could not find service "${label}" in domain for user gui: ${uid}`)
@@ -382,6 +391,8 @@ export function fakeServiceHost(options: FakeHostOptions) {
     const unit = args[args.length - 1]!
     const file = () => fs.readFile(unitPath(unit))
     switch (verb) {
+      case 'list-unit-files':
+        return ok([...enabled].map(label => label + '.service enabled').join('\n'))
       case 'daemon-reload':
         return ok()
       case 'enable': {
