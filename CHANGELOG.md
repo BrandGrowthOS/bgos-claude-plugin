@@ -6,6 +6,18 @@ Notable changes to the HOAI Claude Code plugin.
 
 With `AGENT_ENGINE_SWAP=true`, the Helper can move an agent between two prepared services in its original workspace and pinned Claude session. It verifies the owner's exact request, pauses under a turn-admission lease, and transfers screened task facts. A completed answer from the target process confirms the swap. The Helper preserves workspace bytes, restores the previous service on failure and remembers confirmed Codex agents during outages. Both connectors and the server must support the protocol in the README. The switch defaults to off.
 
+## 0.91.38
+
+**Browser setup now explains which button to press.** If you set up the browser on another computer and have never used it, choose **Use it here** on the browser card. For a new browser, choose **Set up**. Anyone using a shared agent gets a separate message that their own browser needs setup.
+
+The bundled shim matches BGOS commit `9110c18b54201d85a6160e194e154ad78a43bfdd` (SHA-256 `f43abe75fbcc3d0bd1a091f832c0161facf298d734a595254d302aad9d921f0f`).
+
+## 0.91.37
+
+**Browser tools reconnect after the desktop restarts.** The agent can list tools again. If the restart interrupts an action or a wait for approval, the agent gets a message to check the page. The shim leaves the decision to try the action again with the agent.
+
+The bundled shim matches BGOS commit `00d44bd04378afb52eec5dae5da91bd68d54ae37` (SHA-256 `f3014c489ce7e4d9529a5ec791518124b2e30581cbb46ff30214eed056c8fab1`).
+
 ## 0.91.36
 
 **Files you download while you control the browser stay private.** The browser keeps a download out of the agent's status and replies even when it first sees the file still arriving and you hand control back before it finishes. Tapping the file's card also keeps its details private. Choose Allow once to share the saved filename with the agent. The host recognizes your file even if the browser reports it several agent actions later. Your file's card offers only Allow once and Deny so it cannot change site permissions. A session or site answer on an older card leaves the file in place and asks you to choose again.

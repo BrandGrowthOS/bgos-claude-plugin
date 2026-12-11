@@ -137,7 +137,7 @@ const PROFILE_CODE = /^browser_profile_[a-z0-9_]{1,80}$/;
 // done), so its words are true either way and never invite a blind repeat.
 const PROFILE_OLDER_ROUTE = "Your browser's managed profile refused this call on the route it came by, and it may still have run; check the page with browser_snapshot before you repeat it, and ask your owner to open your browser in HOAI if this keeps happening.";
 const PROFILE_REFUSAL_TEXT = {
-  browser_profile_setup_required: "Your owner has not set up your browser yet; a Set up card is in your chat.",
+  browser_profile_setup_required: "Ask your owner to open your browser card on the computer they are using and press Use it here for an unused browser set up elsewhere, or Set up for a new browser.",
   // BGOS lane browserpolish2, case 5: no agent route reopens a stopped browser, so the words name the owner's one tap
   // (Open on the last browser card) and keep round 1's hold (an owner's Stop is waited out, never asked around).
   // Lane browserpolish3, item 3: that Open brings the agent's pages back (desktop-host.js _bringPagesBackForOwner).
@@ -210,6 +210,9 @@ function profileCodeOf(payload) {
 
 /** "<code>: <sentence>". On a share recipient's turn the browser is theirs, so the sentence names them, not the owner. */
 function profileLine(code, context) {
+  if (context?.recipient && code === "browser_profile_setup_required") {
+    return `${code}: The browser for the person you act for needs setup before you can open it.`;
+  }
   const sentence = Object.hasOwn(PROFILE_REFUSAL_TEXT, code) ? PROFILE_REFUSAL_TEXT[code] : PROFILE_UNKNOWN_TEXT;
   const words = context?.recipient ? sentence.replace(/\bYour owner\b/g, "The person you act for").replace(/\byour owner\b/g, "the person you act for") : sentence;
   return `${code}: ${words}`;
@@ -401,6 +404,13 @@ async function post(body, { url, token, sessionId }, signal) {
   return { status: res.status, sid, payload };
 }
 
+// The loopback server rejected the transport before dispatch. Only discovery can be
+// repeated in a newly initialized client scope, never an action on the original tab.
+function invalidLocalSession(response) {
+  return response?.status === 400 && response.payload?.id === null && response.payload?.error?.code === -32000 &&
+    response.payload.error.message === "Bad request: no valid MCP session. Send an initialize request first.";
+}
+
 function initializeParams() {
   return { protocolVersion: clientProtocol, capabilities: {}, clientInfo: clientInfo || { name: "hoai-browser-shim", version: "2" } };
 }
@@ -410,9 +420,10 @@ async function ensureLocal(doc) {
   const candidate = { url: doc.url, token: doc.token, sessionId: null, initialized: false };
   try {
     const init = await post({ jsonrpc: "2.0", id: `shim-init-${++initSeq}`, method: "initialize", params: initializeParams() }, candidate);
-    if (!init.payload || init.payload.error) throw new Error("initialize failed");
+    if (init.status !== 200 || !init.payload?.result) throw new Error("initialize failed");
     candidate.sessionId = init.sid;
-    await post({ jsonrpc: "2.0", method: "notifications/initialized" }, candidate);
+    const notified = await post({ jsonrpc: "2.0", method: "notifications/initialized" }, candidate);
+    if (notified.status < 200 || notified.status >= 300 || notified.payload?.error) throw new Error("initialize failed");
     candidate.initialized = true;
     candidate.instructions = init.payload.result?.instructions || "";
     upstream = candidate;
@@ -1076,7 +1087,9 @@ async function handle(msg, entry) {
   const localRequest = async (body, up) => {
     signal?.throwIfAborted();
     if (entry) entry.destination = { mode: "local", up: { ...up } };
-    return post(body, up, signal).catch(() => { signal?.throwIfAborted(); return null; });
+    const response = await post(body, up, signal).catch(() => { signal?.throwIfAborted(); return null; });
+    if (upstream === up && invalidLocalSession(response)) upstream = null;
+    return response;
   };
   const relayRequest = async body => {
     signal?.throwIfAborted();
@@ -1109,7 +1122,12 @@ async function handle(msg, entry) {
     // refusal, a /resolve that itself failed included (review RVQUITSTART2 F3), is the status tool alone.
     if (r.mode === "offline") return reply({ tools: r.refusal?.held ? relayToolLists.get(relayClientId(context)) || [PROFILE_REFUSED_TOOL] : [r.refusal?.profile ? PROFILE_REFUSED_TOOL : OFFLINE_TOOL] });
     if (r.mode === "local") {
-      const res = await localRequest({ jsonrpc: "2.0", id, method, params: params || {} }, r.up);
+      const list = { jsonrpc: "2.0", id, method, params: params || {} };
+      let res = await localRequest(list, r.up);
+      if (invalidLocalSession(res)) {
+        const fresh = await resolveRequestMode();
+        if (fresh.mode === "local") res = await localRequest(list, fresh.up);
+      }
       if (!res?.payload) {
         upstream = null;
         return reply({ tools: [OFFLINE_TOOL] });
@@ -1155,6 +1173,7 @@ async function handle(msg, entry) {
       let res;
       try {
         res = await localRequest({ jsonrpc: "2.0", id, method, params: ownBrowserCall(params, "local") }, r.up);
+        if (invalidLocalSession(res)) return reply({ content: [{ type: "text", text: "The desktop browser connection restarted. This action did not run. Check the page before trying again." }], isError: true });
         for (let n = 1, innerId; res?.payload && (innerId = stillWaiting(res.payload, n)); n++) {
           res = await localRequest({ jsonrpc: "2.0", id: innerId, method, params: ownBrowserCall(params, "local") }, r.up);
         }
@@ -1163,6 +1182,7 @@ async function handle(msg, entry) {
         throw e;
       }
       if (await heldCancelled("local", r.up)) return;
+      if (invalidLocalSession(res)) return reply({ content: [{ type: "text", text: "The desktop browser restarted while you were waiting. Check the page for the latest status." }], isError: true });
       if (!res?.payload) {
         upstream = null;
         return reply({ content: [{ type: "text", text: "The HOAI Agent Browser stopped answering (the desktop app may have quit). " + offlineText(undefined, context) }], isError: true });
