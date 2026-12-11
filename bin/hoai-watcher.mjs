@@ -1003,6 +1003,16 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
     } catch (error) {
       return runFallbackGuard({ ...guard, error })
     }
+    // Inspect peers before the crash guard records a boot. If this bundle
+    // cannot load, let the existing guarded loader diagnose and repair it.
+    let peerWatch = opts.peerWatch
+    if (!peerWatch && isRunAsMain()) {
+      try {
+        const [core, bundle] = await Promise.all([import('../lib/watcher-core.mjs'), import('../lib/watcher-bundle.mjs')])
+        peerWatch = core.watcherPeerWatch({ ...guard, fs: opts.fs ?? bundle.nodeFs(), exec: opts.exec ?? bundle.nodeExec() })
+      } catch {}
+    }
+    await peerWatch?.wait()
     return health.runGuarded({
       ...guard,
       load: loadModules,
@@ -1012,6 +1022,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
           home,
           env,
           platform,
+          peerWatch,
           fs: opts.fs ?? m.bundle.nodeFs(),
           exec: opts.exec ?? m.bundle.nodeExec(),
           spawnDetached: opts.spawnDetached ?? m.bundle.nodeSpawnDetached(),

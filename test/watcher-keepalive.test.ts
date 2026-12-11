@@ -539,7 +539,10 @@ test('installProductSupervisor (shared by the sweep and create_agent): win32 reg
   assert.match(fs.files.get('C:\\Users\\user\\.bgos-agent\\55\\run-agent.vbs')!, /--keep-alive", 0, True\)\r\n$/)
   calls.length = 0
   wrapped = 0
-  const registered = await installProductSupervisor({ ...base, platform: 'win32', start: false, run } as any)
+  const retry = await installProductSupervisor({ ...base, platform: 'win32', start: false, run } as any)
+  assert.equal(retry.message, 'install_retry_wait')
+  assert.equal(calls.length, 0)
+  const registered = await installProductSupervisor({ ...base, now: () => Date.now() + 61 * MIN, platform: 'win32', start: false, run } as any)
   assert.equal(registered.ok, true)
   assert.deepEqual(calls.map((c) => [c.file, c.args[c.args.length - 1]]), [['powershell.exe', 'probe'], ['powershell.exe', 'probe-legacy'], ['powershell.exe', 'install']], 'registered, not started')
   for (const c of calls) assert.equal(c.opts?.timeoutMs, RESTART_EXEC_TIMEOUT_MS, `${actionOf(c)} is bounded (no start)`)
@@ -961,7 +964,12 @@ test('restart: a canonical generation 1 supervisor is upgraded by a reinstall at
   const clock = fakeClock()
   answerProbes(fs, clock, ['912'])
   const { ctx } = ctxFor(fs, rec, clock)
-  const report = await runKeepAliveSweep(ctx as any)
+  let atDispatch
+  const report = await runKeepAliveSweep({ ...ctx, exec: (...args: Parameters<typeof rec.exec>) => {
+    if (args[0] === 'bash') atDispatch = JSON.parse(fs.files.get(keepAliveStatePath(HOME))!).agents['912'].lastInstallAt
+    return rec.exec(...args)
+  } } as any)
+  assert.equal(atDispatch, new Date(T0).toISOString())
   assert.deepEqual(rec.calls.filter((c) => c.file === 'bash').map((c) => c.args), [[`${ROOT}/bin/bgos-agent`, 'install', '--assistant', '912', '--dir', AVA, '--always-on', '--no-clone']])
   assert.equal(rec.calls.some((c) => c.file === 'launchctl'), false)
   assert.deepEqual(report.agents.map((a: any) => [a.state, a.reason]), [['restarted', 'reinstall']])

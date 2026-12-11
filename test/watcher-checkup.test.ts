@@ -1563,3 +1563,25 @@ test('deafwatch: a claude only a cwd lookup finds still gives its start time, so
   assert.deepEqual(terminal.findings.map((f: any) => f.cause), ['daemon_down'])
   assert.deepEqual(terminal.actions.map((a: any) => [a.cause, a.did, a.outcome]), [['daemon_down', 'restart_agent', 'fixed']])
 })
+
+test('Cold checkup replans a restart when a full budget arrives before the spend', async () => {
+  const fs = runCFs({})
+  const backend = fakeBackend(checkupJob())
+  const run = rig(fs, backend, fakeClock(), PS_912, { alive: [3000, 5912, 4912] })
+  const fetch = run.deps.fetch
+  let injected = false
+  run.deps.fetch = async (url: string, init: any) => {
+    if (!injected && url.endsWith('/progress') && JSON.parse(init.body).state === 'running') {
+      injected = true
+      fs.writeFile(KEEPALIVE_STATE, JSON.stringify({ agents: { '42': { owner: true }, '912': {
+        target: 'checkup', attempts: 3, lastRestartAt: new Date(T0 - 60 * MIN).toISOString() } } }))
+    }
+    return fetch(url, init)
+  }
+  await runWatcher(run.deps as any)
+  assert.ok(injected)
+  assert.equal(keepAliveRecord(fs).attempts, 3)
+  assert.equal(restartRequested(fs), false)
+  assert.equal(HELD_TOKEN.exec(terminalOf(backend).actions[0].detail)?.[1], 'attempts_exhausted')
+  assert.deepEqual(JSON.parse(fs.readFile(KEEPALIVE_STATE)!).agents['42'], { owner: true })
+})

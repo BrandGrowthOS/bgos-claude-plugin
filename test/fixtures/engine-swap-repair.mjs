@@ -9,18 +9,27 @@ import { keepAliveStatePath, runKeepAliveSweep } from '../../lib/watcher-keepali
 
 const [config] = await once(process, 'message')
 const { home, url, root, time, fault } = config
+const nativePeer = config.peer?.live && process.platform === 'darwin'
 const disk = nodeFs(), state = keepAliveStatePath(home)
-let locked = false, injected = false, writes = 0
+let locked = false, injected = false, accepted = false, writes = 0
 const fs = {
   ...disk,
   async lockEngineSwap(dir) {
     const release = await lockEngineSwap({ fs: disk }, dir, false)
-    if (release && fault === 'post-link' && dir.endsWith('/' + config.id)) {
+    if (release && ['post-link', 'restored-link', 'restore-final', 'restore-replaced'].includes(fault) && dir.endsWith('/' + config.id)) {
       const verify = release.verify
       release.verify = () => {
-        if (!injected && disk.listDir(join(home, 'Library/LaunchAgents')).some(name => name.startsWith('ai.hoai.codex.'))) {
+        const names = disk.listDir(join(home, 'Library/LaunchAgents'))
+        const afterDispatch = fault === 'restore-final' || fault === 'restore-replaced'
+        if (!injected && (!afterDispatch || accepted) && names.some(name => name.startsWith('ai.hoai.codex.')) &&
+            (fault !== 'restored-link' || !disk.listDir(join(home, 'Library/.hoai-paused-agents')).some(name => name.startsWith('ai.hoai.codex.')))) {
           injected = true
           renameSync(dir, dir + '.previous')
+          if (fault === 'restore-replaced') {
+            const plist = join(home, 'Library/LaunchAgents', names.find(name => name.startsWith('ai.hoai.codex.')))
+            writeFileSync(plist + '.new', 'new owner', { mode: 0o640 })
+            renameSync(plist + '.new', plist)
+          }
         }
         verify()
       }
@@ -61,7 +70,9 @@ try {
     pidAlive: pid => { try { process.kill(pid, 0); return true } catch { return false } },
     swapClient: token => buildRpcClient({ backendUrl: url, token, fetch }),
     fetchKeepAlive: async () => ({ ok: true, status: 200, json: { enabled: true, assistantIds: [config.id] } }),
+    ...(config.peer && !nativePeer && { listHelperProcesses: async () => ({ ok: true, processes: [config.peer] }) }),
     exec: (file, args) => {
+      if (file === '/usr/bin/perl' && nativePeer && args.at(-1) === String(config.peer?.pid)) return nodeExec()(file, args)
       if (fault === 'missing-executable' && args.includes('--always-on')) return nodeExec()(join(home, 'absent-installer'), [])
       return execute(file, args)
     },
@@ -70,11 +81,6 @@ try {
 } finally { process.disconnect() }
 
 async function execute(file, args) {
-  if (file === 'ps' && process.env.SWAP_NATIVE_PEERS === '1' && config.peer) {
-    // Read this trial's PID from the kernel. Other Helpers on the build host
-    // belong to other users of the machine and are outside the fixture.
-    return nodeExec()(file, ['-p', String(config.peer.pid), '-ww', '-o', args.at(-1)], { env: { ...process.env, LC_ALL: 'C' } })
-  }
   if (file === 'ps') {
     const peer = config.peer ?? { pid: process.pid, command: process.execPath }
     return { code: 0, stdout: peer.pid + (args.at(-1) === 'pid=,command=' ? ' ' : ' 1 501 Fri Dec 11 12:00:00 2026 ') + peer.command }
@@ -100,5 +106,6 @@ async function execute(file, args) {
   const reply = once(process, 'message')
   process.send({ start })
   await reply
-  return { code: 0, stdout: '' }
+  accepted = true
+  return { code: fault === 'installer-error' ? 1 : 0, stdout: '' }
 }

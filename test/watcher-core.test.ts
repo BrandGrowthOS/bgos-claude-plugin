@@ -1060,6 +1060,9 @@ test('create_agent linux (review): bgos-agent install that fails AFTER installin
     execCode: (file) => (file === 'bash' ? 1 : 0),
   })
   assert.equal(run.terminal.state, 'done', JSON.stringify(run.terminal))
+  const state = JSON.parse(run.fs.readFile(`${HOME}/.bgos-agent/watcher/keepalive-state.json`)!)
+  assert.ok(state.agents['55'].lastInstallAt)
+  assert.match(state.agents['55'].lastInstallError, /install_failed/)
   assert.deepEqual(run.spawns, [], 'the service is the launch')
   assert.equal(run.terminal.steps[3]!.message, 'launched via service (keep agents running: switch_on)')
 })
