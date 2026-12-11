@@ -771,7 +771,7 @@ function writeTextFile(path, text) {
  * possible, comes first.
  * @param {{ error: unknown, home: string, env?: Record<string, string | undefined>, platform: string, username?: string,
  *   err?: (line: string) => void, fetch?: typeof fetch, now?: () => number, sleep?: (ms: number) => Promise<unknown>,
- *   pid?: number, repair?: ((error: unknown) => Promise<{ repaired: boolean, message: string, exitCode?: number } | null>) | null }} params
+ *   pid?: number, beforeBoot?: () => Promise<unknown>, repair?: ((error: unknown) => Promise<{ repaired: boolean, message: string, exitCode?: number } | null>) | null }} params
  * @returns {Promise<number>}
  */
 export async function runFallbackGuard({
@@ -786,6 +786,7 @@ export async function runFallbackGuard({
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   pid = process.pid,
   repair = null,
+  beforeBoot,
 }) {
   const G = FALLBACK_GUARD
   const dir = joinKeep(joinKeep(home, '.bgos-agent'), 'watcher')
@@ -812,9 +813,10 @@ export async function runFallbackGuard({
   }
   const writeRing = (ring) => writeTextFile(bootsFile, `${JSON.stringify(ring.slice(-G.BOOTS_RING_SIZE), null, 2)}\n`)
 
-  const startedAt = new Date(now()).toISOString()
   const rawVersion = String(readJsonFile(joinKeep(dir, 'manifest.json'))?.version ?? '').trim()
   const version = GUARD_VERSION_RE.test(rawVersion) ? rawVersion : null
+  await beforeBoot?.()
+  const startedAt = new Date(now()).toISOString()
   /** @type {Array<{ startedAt: string, pid: number | null, version: string | null, backoffMs?: number }>} */
   const boots = [...readRing(), { startedAt, pid, version }].slice(-G.BOOTS_RING_SIZE)
   try {
@@ -933,6 +935,7 @@ export async function runFallbackGuard({
 
   if (crashLoop) {
     try {
+      await beforeBoot?.()
       const ring = readRing()
       const mine = [...ring].reverse().find((b) => b.pid === pid && b.startedAt === startedAt)
       if (mine) {
@@ -997,12 +1000,6 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
       ...(opts.sleep ? { sleep: opts.sleep } : {}),
       ...(opts.pid ? { pid: opts.pid } : {}),
     }
-    let health
-    try {
-      health = await (opts.loadHealth ?? loadWatcherHealth)()
-    } catch (error) {
-      return runFallbackGuard({ ...guard, error })
-    }
     // Inspect peers before the crash guard records a boot. If this bundle
     // cannot load, let the existing guarded loader diagnose and repair it.
     let peerWatch = opts.peerWatch
@@ -1012,7 +1009,14 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
         peerWatch = core.watcherPeerWatch({ ...guard, fs: opts.fs ?? bundle.nodeFs(), exec: opts.exec ?? bundle.nodeExec() })
       } catch {}
     }
+    guard.beforeBoot = peerWatch?.wait
     await peerWatch?.wait()
+    let health
+    try {
+      health = await (opts.loadHealth ?? loadWatcherHealth)()
+    } catch (error) {
+      return runFallbackGuard({ ...guard, error })
+    }
     return health.runGuarded({
       ...guard,
       load: loadModules,
