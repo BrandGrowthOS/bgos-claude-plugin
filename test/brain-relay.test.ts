@@ -537,7 +537,7 @@ async function relayProbe(
   { status = 200, headers = { 'content-type': 'text/event-stream' } as Record<string, string>, stream = true } = {},
 ) {
   const fetchImpl = async () => new Response(probeStream(chunks), { status, headers })
-  const relay = await startBrainRelay({ upstreamBase: 'https://provider.invalid/api', upstreamKey: PROBE_KEY, fetchImpl })
+  const relay = await startBrainRelay({ upstreamBase: 'https://provider.invalid/api', upstreamKey: PROBE_KEY, fetchImpl: fetchImpl as unknown as typeof fetch })
   try {
     const res = await fetch(`${relay.url}/v1/messages`, {
       method: 'POST',
@@ -554,7 +554,7 @@ async function relayProbe(
 
 async function translatorProbe(chunks: (string | Uint8Array)[], { stream = true, contentType = 'text/event-stream' } = {}) {
   const fetchImpl = async () => new Response(probeStream(chunks), { status: 200, headers: { 'content-type': contentType } })
-  const tr = await startBrainTranslator({ upstreamBase: 'https://provider.invalid/api/v1', upstreamKey: PROBE_KEY, fetchImpl })
+  const tr = await startBrainTranslator({ upstreamBase: 'https://provider.invalid/api/v1', upstreamKey: PROBE_KEY, fetchImpl: fetchImpl as unknown as typeof fetch })
   try {
     const res = await fetch(`${tr.url}/v1/messages`, {
       method: 'POST',
@@ -792,7 +792,7 @@ for (const [name, road] of [
       return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
     }
     const start = road === 'relay' ? startBrainRelay : startBrainTranslator
-    const b = await start({ upstreamBase: 'https://provider.invalid/api', upstreamKey: PROBE_KEY, fetchImpl })
+    const b = await start({ upstreamBase: 'https://provider.invalid/api', upstreamKey: PROBE_KEY, fetchImpl: fetchImpl as unknown as typeof fetch })
     try {
       const res = await fetch(`${b.url}/v1/messages`, {
         method: 'POST',
@@ -824,9 +824,9 @@ for (const [name, road] of [
     const b = await start({
       upstreamBase: 'https://provider.invalid/api',
       upstreamKey: PROBE_KEY,
-      fetchImpl: async () => {
+      fetchImpl: (async () => {
         throw new Error('must not be called')
-      },
+      }) as unknown as typeof fetch,
     })
     try {
       const res = await fetch(`${b.url}/v1/messages`, {
