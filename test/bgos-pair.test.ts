@@ -1118,7 +1118,10 @@ test('main reaches the post-success pin check without a home ReferenceError', as
     // resolves it; exit 3 for this shape is what broke onboarding on a
     // ten-agent host while the server side had paired fine.
     assert.equal(code, PAIR_EXIT_CODES.DONE)
-    assert.equal(requests.length, 4)
+    // Exchange, catalog, bind, me, and (0.91.26, appsident1) the install of
+    // the agent's signing key by this pairing's own token.
+    assert.equal(requests.length, 5)
+    assert.ok(requests[4].endsWith('/integrations/pairings/77/signing-key'))
     assert.match(output.join('\n'), /verified: this file resolves to assistant 936/)
     assert.match(output.join('\n'), /live-safe via the launch-folder pin/)
     assert.match(output.join('\n'), /done\. To go live/)
@@ -1145,7 +1148,7 @@ test('main reaches the post-success pin check without a home ReferenceError', as
       },
     )
     assert.equal(safeCode, PAIR_EXIT_CODES.DONE)
-    assert.equal(requests.length, 4)
+    assert.equal(requests.length, 5)
     assert.match(output.join('\n'), /done\. To go live/)
     assert.doesNotMatch(errors.join('\n'), /NOT DONE/)
   } finally {

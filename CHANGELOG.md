@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.42
+
+Pairing now gives a new agent a signing identity for connected apps. Only its public key travels with the pair code. The private key stays in the agent's vault on this computer. When pairing an existing agent, the plugin keeps its current identity and pin until the server accepts the replacement. If the agent has no working key or the server refuses the offered key, pairing directs the owner to change the agent's key in HOAI.
+
 ## 0.91.37
 
 **Browser tools reconnect after the desktop restarts.** The agent can list tools again. If the restart interrupts an action or a wait for approval, the agent gets a message to check the page. The shim leaves the decision to try the action again with the agent.
@@ -35,6 +39,24 @@ Guards: `test/build-guard.test.ts` (15 new cases, red before the matcher change)
 **An email that waits for the owner's Send is reported as waiting, never as "I cannot send".** In Ask me before every send, `email_send` writes a draft the owner sends, and the tool told the agent "Not sent: your owner sends every email themselves", so agents told their owner they could not send email. The answer now says the email waits for the owner's Send in the Email chat, where they can edit it first, and tells the agent to say so and never that it cannot send. The server's email card answer (`outcome: 'waiting_for_owner'`, when the email card in the agent's chat is on) had no case and fell to "Not sent as far as HOAI can tell" as an error; it now says the email is on a card in the agent's chat with its owner, where they can send it, edit it first or keep it as a draft, with the held reason when a rule held it, for emails with and without files. A Drafts only draft the server put on the email card (a `cardId` on the draft answer) is named as on the card in the chat, not in the Email chat, and the held reasons `approval_required`, `too_long_to_approve` and `domain_off` read as plain sentences instead of an unnamed rule. The `email_send` description says the same, and says an email with files gets no approval card (the email card can still show it). Nothing about when an email is sent changes: the server still decides and Send stays the owner's.
 
 Guards: seven cases in `test/agent-email-send.test.ts` and `test/agent-email-files.test.ts` (the card answer with and without a reason, the plain draft, the card answer with files, the three named reasons, the Drafts only card draft, the files sentence in the description); all seven fail on the previous version.
+
+## 0.91.27
+
+**When the server refuses a new key and this computer keeps the agent's current one, pairing no longer says to pair again.** The kept line used to end "Pair with --assistant-id to offer that key again" right after quoting the server's "Ask the owner to change this agent's key in HOAI". Pairing again cannot help there: offering the kept key again installs only when the server already holds that same key, after an owner rotation it is refused again (`agentHasKey`), and on a plain code it is refused with `notNamedByCode`. The line now ends "If connected apps refuse this agent, ask the owner to change this agent's key in HOAI." A kept key with no answer from the server, or a server without the install route, keeps its line, since nothing was refused there.
+
+Guard: `test/apps-identity-from-pairing.test.ts`, "no line for an agent left without a working key tells the person to pair again", now passes `kept: true` results with the server's current `agentHasKey`, `notPresented` and `notNamedByCode` words and catches any pair again advice ("offer that key again", `--assistant-id`, re-pair, pair with or pair again). It failed on 0.91.26 (review RVAPPSIDENT4 finding 2). The 409 fixture now uses the server's current `agentHasKey` words.
+
+## 0.91.26
+
+**A freshly paired agent can use connected apps.** Before, `apps_list`, `apps_tools` and `apps_run` refused every call with "This computer needs a signing identity for this agent to use connected apps." until a separate vault set up gave the agent a signing key. Now pairing does it: `bgos-pair` makes the agent's Ed25519 identity on this computer (or keeps the one already in the agent's vault host file when the agent is pinned), sends only its public half with the pair code (`signing_public_key`), stores the private half in the agent's owner only vault host file (`~/.bgos-agent/<id>/vault/vault-host.json`, the same file and the same Windows access check the vault uses), and then asks the server, with this pairing's own token, to install exactly that key for the agent (`POST /integrations/pairings/:id/signing-key`). The server installs only the key the pair code carried, only for the one agent the pairing serves, and only once per pairing. The private key is never printed, logged, sent or put in an environment variable.
+
+A server without the new route says so in one line and pairing still succeeds. A pairing that ends with no agent bound installs nothing.
+
+An agent that already has a signing key keeps it. The server installs a pairing's key only on an agent with no key yet (or that already has this very key), so a plain "Add an agent" code never moves an existing agent's owner minted key, and a pairing that found its key already active is spent, so its token can never undo a later owner rotation. On this computer, pairing again without `--assistant-id` no longer replaces the agent's vault identity before the server answers: when the agent's vault host file already holds another identity, the new key is offered first and written only after the server installed it, and the folder is proven writable (a temporary file of the same atomic owner only write; the record itself is read once and never written back, so a pin written meanwhile is never put back to an older record) before the server is asked. On a 404, a refusal, no answer, or a folder that cannot take the key, the file, its registration and the owner's pin stay exactly as they were, and pairing says so in one line.
+
+An agent left without a working key is never told to pair again, since a pair again cannot give it one: the server refuses a second key for an agent that has one, and a plain code pinned to an existing agent (`--assistant-id`) carries no key onto it; only a code the owner made for that agent does. Every such line (the server refused, no answer, this computer could not store the key, and the server installed the key but this computer could not store it) now says to ask the owner to change this agent's key in HOAI.
+
+Guard: `test/apps-identity-from-pairing.test.ts` (12 cases; the two re-pair cases of review RVAPPSIDENT1 Q2 and the post first order failed on the appsident1 code, 3 of 7 red; the review RVAPPSIDENT2 Q7 wording and the record never written back failed on appsidentfix1, 4 of 12 red). The server half shipped in BGOS #7096.
 
 ## 0.91.25
 

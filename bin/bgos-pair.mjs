@@ -62,6 +62,8 @@ import { installHoaiCli } from './hoai-core.mjs'
 import { preseedClaudeTrust } from '../lib/claude-preseed.mjs'
 import { identityFilePath, identityFromMe, writeAgentIdentity } from '../lib/agent-identity.mjs'
 import { agentStateDir } from '../lib/agent-inventory.mjs'
+import { proveHostDirWritable, provisionSigningIdentity, readHostRecord, vaultHostDir } from '../lib/vault-host.mjs'
+import { createPrivateKey, createPublicKey, generateKeyPairSync } from 'node:crypto'
 import { refreshInstalledPlugin, refreshReportLines } from '../lib/installed-plugin-refresh.mjs'
 import { runClaudeCli } from '../lib/plugin-cli.mjs'
 
@@ -209,7 +211,7 @@ export function claudeCatalogEntry() {
  *   intendedAssistantId?: string | number | null,
  * }} input
  */
-export function buildExchangeBody({ code, deviceLabel, version, intendedAssistantId }) {
+export function buildExchangeBody({ code, deviceLabel, version, intendedAssistantId, signingPublicKey }) {
   /** @type {{
    *   code: string,
    *   deviceLabel: string,
@@ -217,6 +219,7 @@ export function buildExchangeBody({ code, deviceLabel, version, intendedAssistan
    *   agentCatalog: Array<{ agent_route: string, name: string }>,
    *   daemonVersion: string,
    *   intended_assistant_id?: number,
+   *   signing_public_key?: string,
    * }} */
   const body = {
     code,
@@ -229,7 +232,188 @@ export function buildExchangeBody({ code, deviceLabel, version, intendedAssistan
   if (Number.isInteger(pinned) && pinned > 0 && /^\d+$/.test(String(intendedAssistantId).trim())) {
     body.intended_assistant_id = pinned
   }
+  // The PUBLIC half of this computer's identity for the agent (see
+  // agentIdentityForPairing). An older backend strips the unknown field.
+  if (typeof signingPublicKey === 'string' && signingPublicKey) body.signing_public_key = signingPublicKey
   return body
+}
+
+/**
+ * THE AGENT'S SIGNING IDENTITY, MADE AT PAIRING (appsident1). Connected apps
+ * (and every route that wants a signed agent) refuse an agent with no Ed25519
+ * identity the server knows, and a freshly paired agent used to have none.
+ *
+ * The identity is made HERE, on this computer, and never leaves it:
+ *   1. before the exchange: the identity already in this agent's vault host
+ *      file when the agent is pinned (--assistant-id) and the file has one, so
+ *      pairing again keeps the key the owner may have pinned; otherwise a new
+ *      Ed25519 key, held in memory only;
+ *   2. the exchange carries its PUBLIC half (signing_public_key), so the
+ *      server records it with the one time code that makes this pairing;
+ *   3. once the agent is known, installAgentIdentity writes the private half
+ *      into the agent's owner only vault host file (lib/vault-host.mjs, ACL
+ *      checked on Windows) and only then asks the server, with this pairing's
+ *      own token, to install exactly that public key for the agent. When that
+ *      file already holds another identity, the order is reversed: the file
+ *      is replaced only after the server installed the new key, so a 404 or a
+ *      refusal leaves the computer holding the key the server trusts.
+ * The private key is never printed, logged, sent or put in an environment
+ * variable. Nothing here is ever fatal to pairing.
+ */
+export async function agentIdentityForPairing({ home, requestedId, makeKey = () => generateKeyPairSync('ed25519') }) {
+  const id = validAssistantIdText(requestedId)
+  if (id) {
+    try {
+      const record = await readHostRecord(vaultHostDir(agentStateDir(home, id)))
+      if (record && String(record.assistantId) === id && record.signingSecret && record.identityPublic) {
+        return { secret: record.signingSecret, identityPublic: record.identityPublic }
+      }
+    } catch {
+      // A key file that cannot be used: pairing makes a new identity, and the
+      // write below replaces it only through the vault host module's own rules.
+    }
+  }
+  const pair = makeKey()
+  return {
+    secret: pair.privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url'),
+    identityPublic: pair.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url'),
+  }
+}
+
+const validAssistantIdText = (value) => {
+  const text = String(value ?? '').trim()
+  return /^[1-9]\d*$/.test(text) ? text : null
+}
+
+/** Store the identity in the agent's vault host file and read it back; true when the file now holds it. */
+async function storeAgentIdentity(dir, id, identity) {
+  try {
+    let record = null
+    try { record = await readHostRecord(dir) } catch {}
+    if (record?.identityPublic !== identity.identityPublic) {
+      await provisionSigningIdentity(dir, id, identity.secret)
+    }
+    const stored = await readHostRecord(dir)
+    return stored?.identityPublic === identity.identityPublic
+  } catch {
+    return false
+  }
+}
+
+/** True when the private half really is the public half's key, checked before anything is sent. */
+function identityHalvesMatch(identity) {
+  try {
+    const key = createPrivateKey({ key: Buffer.from(identity.secret, 'base64url'), format: 'der', type: 'pkcs8' })
+    if (key.asymmetricKeyType !== 'ed25519') return false
+    return createPublicKey(key).export({ format: 'der', type: 'spki' }).toString('base64url') === identity.identityPublic
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Step 3 of agentIdentityForPairing. Returns what happened, as one of:
+ * 'installed' | 'not_offered' (an older server) | 'refused' | 'store_failed' | 'unreachable',
+ * with `kept: true` when this computer kept the agent's earlier identity.
+ *
+ * appsidentfix1 F3: when the agent's vault host file already holds ANOTHER
+ * identity (pairing again without --assistant-id makes a new key), that file
+ * is the key the server may trust and the owner may have pinned. It is never
+ * replaced on the strength of a pairing alone: the new key is offered first,
+ * held in memory, and written only after the server answers installed. On a
+ * 404, a refusal or no answer the file, its registration and its pin are
+ * exactly as they were. A home with no identity yet stores first, as before,
+ * so a key the computer cannot keep is never installed.
+ *
+ * appsidentfix2: the record is read once, here, and the kept path never
+ * writes it back. The write proof is a temporary file of the same atomic
+ * owner only write (proveHostDirWritable), so a pin another process wrote
+ * after this read is never put back to the older record. When the server
+ * installed the key and this computer still could not store it, the result
+ * says so (`installed: true`): only the owner changing the key helps then.
+ */
+export async function installAgentIdentity({ home, assistantId, identity, apiBase, pairingId, pairingToken, fetchImpl = fetch }) {
+  const id = validAssistantIdText(assistantId)
+  if (!id || !identity?.secret || !identity?.identityPublic) return { kind: 'store_failed' }
+  const dir = vaultHostDir(agentStateDir(home, id))
+  let existing = null
+  try { existing = await readHostRecord(dir) } catch {}
+  const kept = Boolean(existing?.signingSecret && existing?.identityPublic && existing.identityPublic !== identity.identityPublic)
+  if (kept) {
+    if (!identityHalvesMatch(identity)) return { kind: 'store_failed', kept }
+    // Prove the folder takes the atomic write before the server is asked, so
+    // a folder that cannot take the new key never gets a key installed on the
+    // server. Only a temporary file is written: the record stays as it is.
+    try { await proveHostDirWritable(dir) } catch { return { kind: 'store_failed', kept } }
+  } else if (!(await storeAgentIdentity(dir, id, identity))) {
+    return { kind: 'store_failed' }
+  }
+  let answer
+  try {
+    answer = await postJson(
+      `${apiBase}/integrations/pairings/${encodeURIComponent(String(pairingId))}/signing-key`,
+      { assistant_id: Number(id), signing_public_key: identity.identityPublic },
+      { 'X-BGOS-Pairing': pairingToken },
+      fetchImpl,
+    )
+  } catch {
+    return { kind: 'unreachable', kept }
+  }
+  if (answer.ok && answer.body?.installed === true) {
+    // Confirmed: only now does the new identity replace the earlier one (and
+    // the earlier registration and pin, which described the earlier key).
+    if (kept && !(await storeAgentIdentity(dir, id, identity))) return { kind: 'store_failed', installed: true }
+    return { kind: 'installed' }
+  }
+  if (answer.status === 404) return { kind: 'not_offered', kept }
+  const message = typeof answer.body?.message === 'string' && answer.body.message.length <= 300 && !/[\r\n]/.test(answer.body.message)
+    ? answer.body.message
+    : `HTTP ${answer.status}`
+  return { kind: 'refused', message, kept }
+}
+
+/**
+ * What helps an agent left without a working key. Not a pair again: once the
+ * server holds a key for the agent a pair again is refused (agentHasKey), and
+ * a plain code pinned to an existing agent installs no key (appsidentfix2 B).
+ */
+const OWNER_CHANGES_KEY = 'ask the owner to change this agent\'s key in HOAI'
+
+/**
+ * The one line pairing prints for installAgentIdentity's result. Never a key.
+ *
+ * appsidentfix4 (review RVAPPSIDENT4 finding 2): a kept key the server refused
+ * is never followed by pair again advice. Offering the kept key again installs
+ * only when the server already holds that same key, so nothing needed doing;
+ * after an owner rotation it is refused again (agentHasKey), and on a plain
+ * code it is refused with notNamedByCode. Only the owner's key change helps.
+ */
+export function agentIdentityLine(result) {
+  if (result?.kept && result.kind === 'refused') {
+    return `note: the server did not install a new signing key (${result.message}), so this computer keeps the agent's current signing key. If connected apps refuse this agent, ${OWNER_CHANGES_KEY}.`
+  }
+  if (result?.kept && result.kind !== 'installed') {
+    const why = result.kind === 'not_offered'
+      ? 'this HOAI server does not take an agent key at pairing yet'
+      : result.kind === 'unreachable'
+        ? 'could not reach the server to install a new signing key'
+        : 'the new signing key could not be used'
+    return `note: ${why}, so this computer keeps the agent's current signing key. Pair with --assistant-id to offer that key again.`
+  }
+  switch (result?.kind) {
+    case 'installed':
+      return 'this agent has its own signing key on this computer, so it can use connected apps.'
+    case 'not_offered':
+      return 'note: this HOAI server does not take an agent key at pairing yet, so connected apps wait for the vault set up.'
+    case 'refused':
+      return `note: the server did not install this agent's signing key (${result.message}), so connected apps will refuse this agent; ${OWNER_CHANGES_KEY}.`
+    case 'unreachable':
+      return `note: could not reach the server to install this agent's signing key, so connected apps will refuse this agent; ${OWNER_CHANGES_KEY}.`
+    default:
+      return result?.installed
+        ? `note: the server installed this agent's new signing key but this computer could not store it, so connected apps will refuse this agent; ${OWNER_CHANGES_KEY}.`
+        : `note: could not store this agent's signing key on this computer, so connected apps will refuse this agent; ${OWNER_CHANGES_KEY}.`
+  }
 }
 
 /** POST /integrations/pairings/:id/agent-catalog body (fires pair_ready). */
@@ -1690,6 +1874,10 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
     console.log(`[bgos-pair] pairing as assistant ${requestedId} (explicitly requested)`)
   }
 
+  // The agent's own signing identity, made (or kept) on this computer before
+  // the code is spent: its public half travels in the exchange.
+  const agentIdentity = await agentIdentityForPairing({ home, requestedId })
+
   console.log('[bgos-pair] pairing this computer with your HOAI account...')
   const exchangeOnce = () =>
     postJson(
@@ -1698,6 +1886,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
         code: args.code,
         deviceLabel,
         intendedAssistantId: requestedId,
+        signingPublicKey: agentIdentity.identityPublic,
       }),
       {},
       fetchImpl,
@@ -1909,6 +2098,19 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
     console.log(
       '[bgos-pair] and one shared file cannot hold more than one identity. Each daemon pins BGOS_ASSISTANT_ID instead.',
     )
+  }
+  // The agent's signing key (agentIdentityForPairing): stored on this computer
+  // first, then installed by this pairing's own token. Only for a known agent;
+  // with none bound yet the identity is dropped and nothing is installed.
+  if (assistantId != null) {
+    const installed = await installAgentIdentity({
+      home, assistantId, identity: agentIdentity, apiBase, pairingId, pairingToken, fetchImpl,
+    })
+    const line = `[bgos-pair] ${agentIdentityLine(installed)}`
+    if (installed.kind === 'installed') console.log(line)
+    else console.error(line)
+  } else {
+    console.error('[bgos-pair] note: no agent is bound yet, so no signing key was installed; for connected apps, once the agent exists, ask the owner to change its key in HOAI.')
   }
   // Finding A (board row 05893eed): the one click Connect script's `claude
   // plugin install hoai@hoai` answers "already installed" for ANY installed
