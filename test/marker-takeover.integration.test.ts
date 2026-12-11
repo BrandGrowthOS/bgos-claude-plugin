@@ -16,9 +16,13 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 
 import { MAX_RELAUNCHES_PER_WINDOW, sessionTranscriptPath, superviseClaude } from '../bin/hoai-core.mjs'
+import { memoryFs } from './helpers/memory-fs.ts'
 import { listAgents } from '../lib/agent-inventory.mjs'
 import { restartAgent } from '../lib/agent-restart.mjs'
 
@@ -60,6 +64,7 @@ async function until(check: () => boolean, what: string, ms = 3000) {
 }
 
 function harness({ keepAlive = false } = {}) {
+  const { lockEngineSwap } = memoryFs()
   const clock = { now: T0 }
   const files = new Map<string, { text: string; mtimeMs: number }>()
   const dirs = new Set([CWD, `${HOME}\\.bgos-agent`, STATE])
@@ -162,7 +167,7 @@ function harness({ keepAlive = false } = {}) {
         launcherRuns.push(launch())
         return { pid: 4242 }
       },
-      fs: { writeFile: (p: string, t: string) => put(p, t), readFile: (p: string) => files.get(p)?.text ?? null, exists: (p: string) => files.has(p) },
+      fs: { lockEngineSwap, writeFile: (p: string, t: string) => put(p, t), readFile: (p: string) => files.get(p)?.text ?? null, exists: (p: string) => files.has(p) },
     },
   })
   const newController = (g: Gen) =>
@@ -273,7 +278,15 @@ async function spendBudget(h: ReturnType<typeof harness>) {
   }
 }
 
-test('interactive launcher, budget spent: marker 4 is swallowed, the daemon takes it over, and ONE new launcher resumes the SAME session', async () => {
+test('interactive launcher, budget spent: marker 4 is swallowed, the daemon takes it over, and ONE new launcher resumes the SAME session', async t => {
+  const original = process.cwd()
+  const empty = mkdtempSync(join(tmpdir(), 'restart-fixture-'))
+  process.chdir(empty)
+  t.after(() => {
+    process.chdir(original)
+    try { assert.deepEqual(readdirSync(empty), [], 'all restart state belongs on the injected disk') }
+    finally { rmSync(empty, { recursive: true, force: true }) }
+  })
   const h = harness()
   const first = h.launch()
   await spendBudget(h)

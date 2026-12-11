@@ -728,6 +728,8 @@ export const FALLBACK_GUARD = Object.freeze({
   CRASH_BACKOFF_MIN_MS: 30_000,
   CRASH_BACKOFF_MAX_MS: 10 * 60_000,
   HEALTH_STRING_MAX: 120,
+  HEALTH_MAX_AGENTS: 64,
+  KEEPALIVE_STATE_FILE_NAME: 'keepalive-state.json',
   CRASH_MESSAGE_MAX: 500,
   FATAL_HEARTBEAT_TIMEOUT_MS: 10_000,
   EXIT_FATAL: 1,
@@ -879,6 +881,14 @@ export async function runFallbackGuard({
     status: crashLoop ? 'crash_loop' : 'degraded',
     bootsLastHour,
     lastFatal: { at: clipTo(at, G.HEALTH_STRING_MAX), message: clipTo(message, G.HEALTH_STRING_MAX) },
+  }
+  // The fallback may be the only loadable file. Read the sweep's published
+  // reasons from the same state file as the normal crash guard.
+  const saved = readJsonFile(joinKeep(dir, G.KEEPALIVE_STATE_FILE_NAME))
+  if (Array.isArray(saved?.engineSwaps)) {
+    const rows = saved.engineSwaps.filter(e => /^\d+$/.test(e?.id) && typeof e.reason === 'string')
+      .slice(0, G.HEALTH_MAX_AGENTS).map(e => ({ id: String(e.id), reason: e.reason.slice(0, G.HEALTH_STRING_MAX) }))
+    if (rows.length) health.keepAlive = { enabled: saved.enabled === true, agents: [], engineSwaps: rows }
   }
   if (!creds) {
     appendLog(at, 'crash heartbeat: not sent (no credentials.json)')

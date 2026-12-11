@@ -327,6 +327,9 @@ test('runFallbackGuard writes the same crash.json and boots.json and sends the s
   const a = guardBox()
   const b = guardBox()
   try {
+    const rows = [{ id: '31', reason: 'Waiting for engine swap waiting.' }]
+    for (const box of [a, b]) writeFileSync(join(box.bundle, health.KEEPALIVE_STATE_FILE_NAME),
+      JSON.stringify({ enabled: true, engineSwaps: [...rows, { id: 'bad', reason: 'invalid row' }] }))
     const fa = recordingFetch()
     const fb = recordingFetch()
     const common = { env: {}, platform: 'darwin', username: 'nobody-here', now: () => T0, sleep: async () => {}, pid: 4321, err: () => {} }
@@ -347,6 +350,7 @@ test('runFallbackGuard writes the same crash.json and boots.json and sends the s
     assert.equal(fa.calls[0]!.init.headers['X-BGOS-Pairing'], TOKEN)
     assert.deepEqual(fa.calls[0]!.body, fb.calls[0]!.body)
     assert.deepEqual(fa.calls[0]!.body.env.agents, ['31', '912'])
+    assert.deepEqual(fa.calls[0]!.body.env.watcherHealth.keepAlive, { enabled: true, agents: [], engineSwaps: rows })
     assert.equal(fa.calls[0]!.body.env.watcherHealth.status, 'degraded')
     assert.equal(fa.calls[0]!.body.daemonVersion, '0.61.4')
     assert.match(readFileSync(join(a.bundle, 'logs', 'watcher.log'), 'utf8'), /crash heartbeat to https:\/\/api\.example\.test\/api\/v1\/integrations\/heartbeat: delivered \(HTTP 200\)/)
@@ -392,6 +396,8 @@ test('the fallback and the entry restate watcher-health and watcher-service, and
       CRASH_BACKOFF_MIN_MS: health.CRASH_BACKOFF_MIN_MS,
       CRASH_BACKOFF_MAX_MS: health.CRASH_BACKOFF_MAX_MS,
       HEALTH_STRING_MAX: health.HEALTH_STRING_MAX,
+      HEALTH_MAX_AGENTS: health.HEALTH_MAX_AGENTS,
+      KEEPALIVE_STATE_FILE_NAME: health.KEEPALIVE_STATE_FILE_NAME,
       CRASH_MESSAGE_MAX: health.CRASH_MESSAGE_MAX,
       FATAL_HEARTBEAT_TIMEOUT_MS: health.FATAL_HEARTBEAT_TIMEOUT_MS,
       EXIT_FATAL: health.EXIT_FATAL,

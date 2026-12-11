@@ -20,6 +20,7 @@ import assert from 'node:assert/strict'
 
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { restartAgent } from '../lib/agent-restart.mjs'
+import { memoryFs } from './helpers/memory-fs.ts'
 import { fakeAgentTasks } from './helpers/fake-agent-tasks.ts'
 
 const MISSING =
@@ -208,7 +209,7 @@ function world(opts: { keepAlive?: boolean; task?: boolean; recipe?: boolean; wr
       return { ok: true, how: r.service?.kind === 'schtasks' ? 'task' : 'recipe-hidden', message: 'started' }
     },
     // mkdir: the task tier writes its task script into the state dir before it reads the task back (directories are implicit here).
-    restartDeps: { exec: async () => ({ code: 0, stdout: '', stderr: '' }), spawnDetached: () => ({ pid: 1 }), fs: { writeFile: (p: string, t: string) => put(p, t), readFile: (p: string) => files.get(p)?.text ?? null, exists: (p: string) => files.has(p), mkdir: () => {} } },
+    restartDeps: { exec: async () => ({ code: 0, stdout: '', stderr: '' }), spawnDetached: () => ({ pid: 1 }), fs: { lockEngineSwap: memoryFs().lockEngineSwap, writeFile: (p: string, t: string) => put(p, t), readFile: (p: string) => files.get(p)?.text ?? null, exists: (p: string) => files.has(p), mkdir: () => {} } },
   }
   const params = {
     assistantId: '909', kind: 'stranded', markerMtimeMs: T0 - 20_000, bootAtMs: T0 - 599_000, daemonPid: DAEMON, claudePid: CLAUDE,

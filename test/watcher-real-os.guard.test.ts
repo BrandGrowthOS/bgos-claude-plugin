@@ -76,7 +76,7 @@ test('static: every test file that drives the watcher loop loads the real OS sen
   }
   const names = [...drives].map((p) => relative(repo, p).replace(/\\/g, '/')).sort()
   // Never vacuous: the files this row is about are found as drivers.
-  for (const expected of ['test/watcher-core.test.ts', 'test/watcher-self-refresh.test.ts', 'test/helpers/watcher-self-refresh-harness.ts']) {
+  for (const expected of ['test/watcher-core.test.ts', 'test/watcher-self-refresh.test.ts', 'test/helpers/watcher-self-refresh-harness.ts', 'test/fixtures/engine-swap-heartbeat.ts']) {
     assert.equal(names.includes(expected), true, `${expected} is found as a driver of the watcher loop (found: ${names.join(', ')})`)
   }
   const unguarded = [...drives]

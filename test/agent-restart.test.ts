@@ -930,3 +930,11 @@ test('recipeLaunchCommand win32: an id that is not digits is never written into 
   assert.equal(recipeLaunchCommand({ platform: 'win32', assistantId: '9"12', cwd: 'C:\\a', nodePath: 'node', pluginRoot: WIN_ROOT, stateDir: WIN_STATE } as any), null)
   assert.equal(recipeLaunchCommand({ platform: 'win32', assistantId: '', cwd: 'C:\\a', nodePath: 'node', pluginRoot: WIN_ROOT, stateDir: WIN_STATE } as any), null)
 })
+
+test('an injected filesystem must own the lock even when its directory exists on the host', async () => {
+  const { lockEngineSwap, ...fs } = memoryFs()
+  const row = agentRow({ stateDir: process.cwd(), launcherLive: true })
+  const result = await restartAgent(row, { ...BASE_DEPS, fs })
+  assert.equal(result.message, 'engine_swap_lock_unavailable')
+  assert.equal(fs.files.size, 0)
+})
