@@ -7,12 +7,12 @@
 #
 #   hoai_outcome   live | live-but-not-signed-in | no-live-marker |
 #                  gate-unrecognised | gate-unreadable:<gate> | gate-repeated:<gate> |
-#                  gate-selection-stuck:<gate> | gate-refused:account |
+#                  gate-selection-stuck:<gate> | gate-refused:<account|login|theme> |
 #                  exited-during-startup
 #                  (the supervised tail in bin/hoai-core.mjs turns an unanswered one,
-#                  and a gate whose key claude ignored, into gate-unreadable:<gate>
-#                  after its wait, and gate-held:<gate> on the third launch in a
-#                  row: hoai_wait_unanswered below)
+#                  a gate whose key claude ignored and a start up screen found in its
+#                  wait into gate-unreadable:<gate> after its wait, and gate-held:<gate>
+#                  on the third launch in a row: hoai_wait_unanswered below)
 #   hoai_answered  the gates it answered, in order (trust bypass channels resume)
 #   hoai_screen    the words of the screen it could not answer, else ""
 #   hoai_dropped   bytes of terminal replies dropped from expect's own terminal
@@ -107,6 +107,31 @@
 #
 # Ctrl-C still works for a person at a terminal during the gates (gatefix2):
 # `stty raw` turns signals off, so they are turned back on.
+#
+# ROUND 3 (gatefix3, review rvgatefix2, each measured under tmux 3.8 with the
+# review's own probes before and after):
+#   * Signals are on ONLY while the gates are up. A live session is handed over
+#     with them off again, so a person's Ctrl-C, Ctrl-Z or Ctrl-\ in an attached
+#     agent reaches claude as a byte (cancel, as Claude Code means it) instead of
+#     ending hoai, expect and the agent (hoai_drop_replies).
+#   * A slow start is waited for. 12 s with NOTHING painted is not "no live
+#     marker": claude has not started. The loop keeps waiting for its first
+#     words, up to hoai_first_paint_wait seconds (60), so a gate painted 15 s
+#     after a reboot is read and answered like any other.
+#   * Only a key followed by SILENCE is a key claude ignored (why=key-ignored:
+#     <gate>). Words painted after the key are claude moving on: a live session
+#     whose footer words changed is kept, as before gatefix2, and a new start up
+#     screen is named with ITS words, never the gate the key went to.
+#   * Start up screens with no "Enter to confirm" footer are named too: real
+#     2.1.346 on a config that never finished first run setup paints "Choose the
+#     text style ..." (theme) and then "Select login method:" (login), neither
+#     with a footer; an update notice says "Press Enter to continue". Theme and
+#     login are REFUSED like the account screen: only the owner may set up or
+#     sign in their Claude Code, so the supervisor stops on the first sighting
+#     and says so. "Press Enter" screens nobody recognises are gate-unrecognised.
+#   * The supervised wait runs with echo off and drops what tmux wrote during
+#     it, as the gates do, so a focus report (^[[I) is not typed into the
+#     session at handover.
 
 # The default match buffer is 2000 bytes. A gate paint is 1 to 1.5 KB of escapes today, so the word
 # that identifies the gate could be pushed out before its footer arrives. Measured by review.
@@ -128,6 +153,9 @@ set hoai_keyed_body ""
 # Extra seconds to wait before the first key of each gate. The supervisor sets it
 # from its fail count before this block runs; everything else leaves it at 0.
 if {![info exists hoai_extra_settle]} { set hoai_extra_settle 0 }
+# Seconds the block waits for claude's FIRST words before it calls a silent
+# launch no-live-marker (gatefix3: a cold start after a reboot paints late).
+if {![info exists hoai_first_paint_wait]} { set hoai_first_paint_wait 60 }
 set hoai_gap {(?:\x1b\[[0-9;?]*[A-Za-z]|[ \r\n])+}
 # The selection marker, U+276F, as decoded UTF-8 and as the three raw bytes a
 # launchd job with no LANG sees them.
@@ -137,14 +165,49 @@ set hoai_mark {(?:\u276f|\u00e2\u009d\u00af)}
 # Claude Code 2.1.341 paints it in lowercase ("enter to confirm"), so the first letter takes either
 # case; with "Enter" only, every gate went unanswered and an account switch stranded agents.
 set hoai_footer "\[Ee\]nter${hoai_gap}to${hoai_gap}confirm"
+# A start up screen that asks for Enter without the confirm footer (gatefix3): an
+# update notice's "Press Enter to continue". Never answered: named, like a footer
+# screen no rule knows.
+set hoai_press "(?:\[Pp\]ress${hoai_gap}\[Ee\]nter|\[Ee\]nter${hoai_gap}to${hoai_gap}continue)"
+# The start up screens no key is ever sent to, by their own words, footer or not
+# (gatefix3, recorded on real 2.1.346 with a config that never finished first run
+# setup: the theme picker, then the login method screen, neither with a footer).
+set hoai_login_words "Select${hoai_gap}login${hoai_gap}method"
+set hoai_theme_words "Choose${hoai_gap}the${hoai_gap}text${hoai_gap}style"
+set hoai_account_words "Started${hoai_gap}as${hoai_gap}another${hoai_gap}account.*?Logged${hoai_gap}in${hoai_gap}as"
 
-# The words of a raw paint, for a status line a person can read.
-proc hoai_plain {raw} {
+# The words of a raw paint, for a status line a person can read: the last 400
+# characters, or with `from` start the first 400 (a screen whose heading comes
+# before a long sample, as the theme picker's does).
+proc hoai_plain {raw {from end}} {
   regsub -all {\x1b\[[0-9;?<>=]*[A-Za-z]} $raw " " s
   regsub -all {\x1b\][^\a]*\a} $s "" s
   regsub -all {[^\x20-\x7e]+} $s " " s
   regsub -all { +} $s " " s
-  return [string range [string trim $s] end-400 end]
+  set s [string trim $s]
+  if {$from eq "start"} { return [string range $s 0 399] }
+  return [string range $s end-400 end]
+}
+
+# Did `raw` paint any WORDS? Escapes, terminal queries and blank lines are not words.
+proc hoai_has_words {raw} {
+  return [expr {[hoai_plain $raw] ne ""}]
+}
+
+# The start up screen `text` shows, by the same words the main loop knows, or ""
+# when it shows none. The refused screens by their own words; a gate by its word
+# AND a prompt (the confirm footer or "Press Enter"); any other prompt is unknown.
+# Used by the supervised wait on what claude painted that no pattern took.
+proc hoai_prompt_name {text} {
+  global hoai_gap hoai_footer hoai_press hoai_login_words hoai_theme_words hoai_account_words
+  if {[regexp -- $hoai_account_words $text]} { return account }
+  if {[regexp -- $hoai_login_words $text]} { return login }
+  if {[regexp -- $hoai_theme_words $text]} { return theme }
+  if {![regexp -- $hoai_footer $text] && ![regexp -- $hoai_press $text]} { return "" }
+  foreach {name re} [list channels "development${hoai_gap}channels" trust "safety" bypass "Bypass" resume "Resuming"] {
+    if {[regexp -- $re $text]} { return $name }
+  }
+  return unknown
 }
 
 # Does `text` carry a live session's footer? The same three markers the main loop
@@ -189,9 +252,10 @@ proc hoai_wait_quiet {} {
 # Echo off on THIS expect's own terminal, so tmux's answers to claude's terminal
 # queries are not painted over the gate. Only where there is a terminal: under
 # launchd with no tmux there is none, and stty fails harmlessly. Signals stay on
-# (`stty raw` turns them off): a person's Ctrl-C during the gates ends hoai, as
-# it did before gatefix1, instead of being read as a byte and dropped. No
-# terminal reply carries ^C, ^\ or ^Z.
+# WHILE THE GATES ARE UP (`stty raw` turns them off): a person's Ctrl-C then ends
+# hoai, as it did before gatefix1, instead of being read as a byte and dropped.
+# No terminal reply carries ^C, ^\ or ^Z. hoai_drop_replies turns them off again
+# for a live session.
 proc hoai_quiet_tty {} {
   global hoai_tty_raw
   if {![catch {stty raw -echo}]} {
@@ -205,7 +269,12 @@ proc hoai_quiet_tty {} {
 # otherwise type into the session as text. Read and discarded, never forwarded.
 # A person at a terminal loses nothing they meant for the session: it was not
 # up yet. The terminal goes back to cooked mode unless a live session is about
-# to be handed over (interact sets its own mode).
+# to be handed over. A live one keeps raw and no echo, and its signals go OFF
+# (gatefix3, review rvgatefix2 finding 1): interact keeps the mode expect has
+# already recorded as raw, so with signals left on, a person's Ctrl-C in an
+# attached agent killed hoai and expect, claude got SIGHUP and the agent was
+# gone; Ctrl-Z was swallowed. With them off, each reaches claude as its byte,
+# as before gatefix2.
 proc hoai_drop_replies {} {
   global hoai_tty_raw hoai_dropped hoai_outcome
   if {!$hoai_tty_raw} { return }
@@ -215,7 +284,11 @@ proc hoai_drop_replies {} {
     timeout {}
     eof {}
   }
-  if {$hoai_outcome ne "live"} { catch {stty -raw echo} }
+  if {$hoai_outcome ne "live"} {
+    catch {stty -raw echo}
+  } else {
+    catch {stty -isig}
+  }
 }
 
 # The numbered options in `text`, as a dict number -> the words after "N.". A
@@ -402,6 +475,14 @@ proc hoai_unrecognised {body} {
 # once, since a relaunch on the same session shows it again. Recognised by its
 # own words with or without the footer, after the same five seconds a live
 # marker gets to show it was a quoted transcript instead.
+#
+# THE SAME RULE for first run setup (gatefix3): "Choose the text style ..." (the
+# theme picker, gate theme) and "Select login method:" (gate login), recorded on
+# real 2.1.346 with a config that never finished setup. Neither has a footer, so
+# the block used to time out on them and the supervisor sat there for good. They
+# are refused: a config that lost its setup has lost its sign in too, and signing
+# in is the owner's. The theme picker's words are named from its heading, since a
+# long code sample follows it.
 proc hoai_refuse {gate body} {
   global hoai_outcome hoai_screen hoai_gap
   expect {
@@ -414,29 +495,51 @@ proc hoai_refuse {gate body} {
     eof { set hoai_outcome "exited-during-startup"; return }
   }
   set hoai_outcome "gate-refused:$gate"
-  set hoai_screen [hoai_plain $body]
+  set hoai_screen [hoai_plain $body [expr {$gate eq "theme" ? "start" : "end"}]]
 }
 
 # SUPERVISED ONLY (bin/hoai-core.mjs's unattended tail calls it; a person at a
 # terminal answers for themselves). A gate the block did not answer, or a launch
 # that never showed a live footer, is given `seconds` more to go live by itself.
-# If it does not, a screen with the gate footer on it is outcome
-# gate-unreadable:<gate> (unknown when no rule named it) with its words, and the
-# block's own verdict stays in hoai_why. A launch with no footer on screen keeps
+# If it does not, a start up screen is outcome gate-unreadable:<gate> (unknown
+# when no rule named it) with its words, and the block's own verdict stays in
+# hoai_why. A launch that painted words but no start up screen keeps
 # no-live-marker: nothing says it is a gate, and killing a healthy session is the
-# worse mistake. Except after a key (gatefix2): a key went to a gate and no live
-# footer followed, so claude ignored it, and that gate is the last screen known
-# to be up. It is on screen: it gets the wait, then it is gate-unreadable:<that
-# gate> with the words read there, why=no-live-marker. (Every launch this wait
-# runs for has the bypass footer; a lane, which has none, passes a wait of 0.)
+# worse mistake (a Claude Code that rewords its live footer is such a session).
+#
+# After a key (gatefix2, narrowed in gatefix3): a key went to a gate and claude
+# painted NOTHING with words after it, so it ignored the key, and that gate is
+# the last screen known to be up. It gets the wait, then it is gate-unreadable:
+# <that gate> with the words read there, why=key-ignored:<that gate>. Words
+# painted after the key (or during the wait) are claude moving on: they are
+# judged by what they show, never by the gate the key went to.
+#
+# A launch that painted no words at all yet gets the wait too (gatefix3): a
+# start up screen painted after the block's first paint wait is named, not sat
+# on. A refused screen (account, login, theme) found here is why=gate-refused:
+# <it>, so the tail holds it at once, as when the block saw it.
+#
+# The wait runs with echo off and its replies dropped (gatefix3, review rvgatefix2
+# finding 4): tmux writes a focus report or a late query answer into this
+# terminal while claude starts, and interact would type it into the session.
+# (Every launch this wait runs for has the bypass footer; a lane, which has none,
+# passes a wait of 0.)
 proc hoai_wait_unanswered {seconds} {
-  global hoai_outcome hoai_screen hoai_footer hoai_pending hoai_why hoai_keyed_gate hoai_keyed_body
+  global hoai_tty_raw
+  if {$hoai_tty_raw} { hoai_quiet_tty }
+  hoai_watch_unanswered $seconds
+  hoai_drop_replies
+}
+
+proc hoai_watch_unanswered {seconds} {
+  global hoai_outcome hoai_screen hoai_pending hoai_why hoai_keyed_gate hoai_keyed_body
   set hoai_why $hoai_outcome
-  set keyed [expr {$hoai_outcome eq "no-live-marker" && $hoai_keyed_gate ne ""}]
-  # No live footer, no start up footer on screen and no key left on a gate: nothing
+  set blank [expr {$hoai_outcome eq "no-live-marker" && ![hoai_has_words $hoai_pending]}]
+  set keyed [expr {$blank && $hoai_keyed_gate ne ""}]
+  # Words, no live footer, no start up screen and no key left on a gate: nothing
   # says a gate is there. Go on at once, as before (a lane in dontAsk mode never
-  # paints the bypass footer).
-  if {$hoai_outcome eq "no-live-marker" && !$keyed && ![regexp -- $hoai_footer $hoai_pending]} { return }
+  # paints the bypass footer; a reworded live footer is a live session).
+  if {$hoai_outcome eq "no-live-marker" && !$blank && [hoai_prompt_name $hoai_pending] eq ""} { return }
   set seen ""
   set until [expr {[clock seconds] + $seconds}]
   while {[clock seconds] < $until} {
@@ -449,29 +552,52 @@ proc hoai_wait_unanswered {seconds} {
     if {[hoai_is_live $seen]} { set hoai_outcome live; return }
   }
   set all "$hoai_pending$seen"
-  if {$hoai_why eq "no-live-marker" && !$keyed && ![regexp -- $hoai_footer $all]} { return }
-  set gate unknown
-  regexp {^gate-[a-z-]+:(.+)$} $hoai_why -> gate
-  if {$keyed} {
-    set gate $hoai_keyed_gate
-    set hoai_screen [hoai_plain $hoai_keyed_body]
+  if {$hoai_why ne "no-live-marker"} {
+    # A gate the block named: it stayed up for the wait.
+    set gate unknown
+    regexp {^gate-[a-z-]+:(.+)$} $hoai_why -> gate
+    set hoai_outcome "gate-unreadable:$gate"
+    if {$hoai_screen eq ""} { set hoai_screen [hoai_plain $all] }
+    return
   }
+  if {$keyed && ![hoai_has_words $seen]} {
+    # The key drew nothing, before or during the wait: the gate it went to is still up.
+    set hoai_why "key-ignored:$hoai_keyed_gate"
+    set hoai_outcome "gate-unreadable:$hoai_keyed_gate"
+    set hoai_screen [hoai_plain $hoai_keyed_body]
+    return
+  }
+  set gate [hoai_prompt_name $all]
+  if {$gate eq ""} { return }
   set hoai_outcome "gate-unreadable:$gate"
-  if {$hoai_screen eq ""} { set hoai_screen [hoai_plain $all] }
+  set hoai_screen [hoai_plain $all]
+  if {[lsearch -exact {account login theme} $gate] >= 0} {
+    set hoai_why "gate-refused:$gate"
+    # Named from its own heading on: what claude painted before it (the banner) is not the screen.
+    global hoai_${gate}_words
+    if {[regexp -indices -- [set hoai_${gate}_words] $all at]} {
+      set hoai_screen [hoai_plain [string range $all [lindex $at 0] end] start]
+    }
+  }
 }
 
 hoai_quiet_tty
+# Until when a launch that has painted no words yet is still starting (gatefix3).
+set hoai_paint_until [expr {[clock seconds] + $hoai_first_paint_wait}]
 while {$hoai_outcome eq ""} {
   expect {
     -nocase -re {experimental}                        { set hoai_outcome live }
     -nocase -re {connecting}                          { set hoai_outcome live }
     -re "bypass${hoai_gap}permissions${hoai_gap}on"   { set hoai_outcome live }
-    -re "Started${hoai_gap}as${hoai_gap}another${hoai_gap}account.*?Logged${hoai_gap}in${hoai_gap}as.*" { hoai_refuse account $expect_out(0,string) }
+    -re "${hoai_account_words}.*"                     { hoai_refuse account $expect_out(0,string) }
+    -re "${hoai_login_words}.*"                       { hoai_refuse login   $expect_out(0,string) }
+    -re "${hoai_theme_words}.*"                       { hoai_refuse theme   $expect_out(0,string) }
     -re "safety(.*?)${hoai_footer}"                  { hoai_answer trust    $expect_out(1,string) "Yes"         "exit" }
     -re "Bypass(.*?)${hoai_footer}"                   { hoai_answer bypass   $expect_out(1,string) "Yes"         "exit" }
     -re "development${hoai_gap}channels(.*?)${hoai_footer}" { hoai_answer channels $expect_out(1,string) "using" "Exit" }
     -re "Resuming(.*?)${hoai_footer}"                 { hoai_answer resume   $expect_out(1,string) "recommended" "as-is" }
     -re "(.*)${hoai_footer}"                          { hoai_unrecognised $expect_out(1,string) }
+    -re "(.*${hoai_press}.*)"                         { hoai_unrecognised $expect_out(1,string) }
     eof {
       set hoai_outcome "exited-during-startup"
       # What claude printed before it went (an `error: unknown option` from a CLI too old
@@ -479,7 +605,13 @@ while {$hoai_outcome eq ""} {
       # words of its output, in the status line and in hoai.err.
       catch { set hoai_screen [hoai_plain $expect_out(buffer)] }
     }
-    timeout                                           { set hoai_outcome "no-live-marker"; hoai_keep_pending }
+    timeout {
+      hoai_keep_pending
+      # Nothing with words painted yet and no gate answered: claude is still starting (a cold
+      # start after a reboot). Keep waiting for its first screen, up to the first paint wait.
+      set starting [expr {[llength $hoai_answered] == 0 && ![hoai_has_words $hoai_pending] && [clock seconds] < $hoai_paint_until}]
+      if {!$starting} { set hoai_outcome "no-live-marker" }
+    }
   }
 }
 

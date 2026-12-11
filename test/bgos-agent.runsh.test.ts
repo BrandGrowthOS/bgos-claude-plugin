@@ -671,12 +671,47 @@ test('gatefix2: the "Started as another account" hold says what it is, that HOAI
 
 test('gatefix2: a hold whose key was pressed and ignored does not say "nothing was pressed"', async (t) => {
   if (!ready(t)) return
-  // why=no-live-marker: the block read the gate and pressed the option it read, and claude stayed
-  // on it (review rvgatefix1 finding 1). Saying "nothing was pressed on it" would be false.
+  // why=key-ignored:<gate> (gatefix3; gatefix2 said no-live-marker): the block read the gate and
+  // pressed the option it read, and claude painted nothing after it (review rvgatefix1 finding 1).
+  // Saying "nothing was pressed on it" would be false.
   const { line } = await stoppedLineFor(
     t,
-    '2026-12-11 09:00:00 outcome=gate-held:channels why=no-live-marker answered=[channels] screen="is for local channel development only. 1. I am using this for local development 2. Exit" tries=3 killed=4242 compact=on\n',
+    '2026-12-11 09:00:00 outcome=gate-held:channels why=key-ignored:channels answered=[channels] screen="is for local channel development only. 1. I am using this for local development 2. Exit" tries=3 killed=4242 compact=on\n',
   )
   assert.match(line, /STOPPED: agent 42 is not started again\. Claude Code stayed on a start up screen after HOAI pressed the option it read there, on 3 launches in a row: "is for local channel development only\. 1\. I am using this for local development 2\. Exit"\. To try again: hoai-agent restart --assistant 42$/)
   assert.doesNotMatch(line, /nothing was pressed/)
+})
+
+test('gatefix3: why=no-live-marker alone never says HOAI pressed: a key went out only when the verdict is key-ignored', async (t) => {
+  if (!ready(t)) return
+  // Review rvgatefix2 finding 5: the "pressed" line was chosen from why=no-live-marker, which also
+  // holds for a start up screen found in the supervised wait that no key ever went to (an update
+  // notice painted after the dev channels key, a screen painted late). Its own words, and the truth.
+  const { line } = await stoppedLineFor(
+    t,
+    '2026-12-12 09:00:00 outcome=gate-held:unknown why=no-live-marker answered=[channels] screen="Claude Code has been updated to 2.2.0 What\'s new: faster start up Press Enter to continue" tries=3 killed=4242 compact=on\n',
+  )
+  assert.match(line, /STOPPED: agent 42 is not started again\. Claude Code showed a start up screen HOAI could not read on 3 launches in a row, and nothing was pressed on it: "Claude Code has been updated to 2\.2\.0 What's new: faster start up Press Enter to continue"\. To try again: hoai-agent restart --assistant 42$/)
+  assert.doesNotMatch(line, /HOAI pressed/)
+})
+
+test('gatefix3: a signed out Claude Code ("Select login method") and its first run setup ("Choose the text style") are each held with what the owner does', async (t) => {
+  if (!ready(t)) return
+  // Recorded on real Claude Code 2.1.346 with a config that never finished first run setup: the
+  // theme picker, then the login method screen. HOAI answers neither: signing in is the owner's.
+  const login = await stoppedLineFor(
+    t,
+    '2026-12-12 09:00:00 outcome=gate-held:login why=gate-refused:login answered=[] screen="Select login method: 1. Claude account with subscription 2. Anthropic Console account" tries=3 killed=4242 compact=on\n',
+  )
+  assert.match(login.line, /STOPPED: agent 42 is not started again\. Claude Code asks how to log in \("Select login method"\): it is not signed in on this machine, and HOAI never signs in for the owner\./)
+  assert.ok(login.line.includes(`cd "${login.box.realWorkdir}" && hoai.`), login.line)
+  assert.match(login.line, /Then restart the agent: hoai-agent restart --assistant 42$/)
+  assert.doesNotMatch(login.line, /could not read|3 launches|HOAI pressed/)
+  const theme = await stoppedLineFor(
+    t,
+    '2026-12-12 09:00:00 outcome=gate-held:theme why=gate-refused:theme answered=[] screen="Choose the text style that looks best with your terminal To change this later, run /theme" tries=3 killed=4242 compact=on\n',
+  )
+  assert.match(theme.line, /STOPPED: agent 42 is not started again\. Claude Code is showing its first run setup \("Choose the text style"\), so its settings on this machine were reset, and HOAI never finishes setup or signs in for the owner\./)
+  assert.ok(theme.line.includes(`cd "${theme.box.realWorkdir}" && hoai.`), theme.line)
+  assert.doesNotMatch(theme.line, /could not read|3 launches|HOAI pressed/)
 })

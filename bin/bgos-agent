@@ -1108,11 +1108,13 @@ fi
 # tail counts them in gate-unanswered, waits 60 s on each, ends that claude by its
 # pid and writes outcome=gate-held:<gate> on the third). Another launch would show
 # the same screen: STOP, say so once in plain words with the screen's own words,
-# and wait for a person. The words follow hoai's verdict (why=): the account screen
-# is held on its first sighting and only the owner may answer it, and a gate whose
-# key claude ignored was pressed, so "nothing was pressed" would be false there. The count is cleared here, so a restart (which ends this
-# run.sh through the trap) starts three fresh tries. launch-status keeps the
-# reason for hoai-agent status and the watcher, which reports the agent failed.
+# and wait for a person. The words follow hoai's verdict (why=): the account, login
+# and theme screens are held on their first sighting and only the owner may answer
+# them, and a gate whose key claude ignored (why=key-ignored:<gate>, set only when
+# a key went out and claude painted nothing after it) was pressed, so "nothing was
+# pressed" would be false there. The count is cleared here, so a restart (which
+# ends this run.sh through the trap) starts three fresh tries. launch-status keeps
+# the reason for hoai-agent status and the watcher, which reports the agent failed.
 case "$(cat "$sd/launch-status" 2>/dev/null)" in
   *" outcome=gate-held:"*)
     rm -f "$sd/gate-unanswered"
@@ -1124,8 +1126,14 @@ case "$(cat "$sd/launch-status" 2>/dev/null)" in
       gate-refused:account)
         # Held on the FIRST sighting, by rule: which login a session continues as is the owner's choice.
         echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code asks which account to continue this session as (\"Started as another account\"), and HOAI never chooses that for the owner. Open the folder with hoai and choose there: cd \"$workdir\" && hoai. Then restart the agent: hoai-agent restart --assistant $id" ;;
-      no-live-marker)
-        # A key went to the gate read on screen, and claude stayed on it (gatefix2).
+      gate-refused:login)
+        # Claude Code is signed out on this machine (gatefix3): signing in is the owner's.
+        echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code asks how to log in (\"Select login method\"): it is not signed in on this machine, and HOAI never signs in for the owner. Sign in once in the folder with hoai and choose there: cd \"$workdir\" && hoai. Then restart the agent: hoai-agent restart --assistant $id" ;;
+      gate-refused:theme)
+        # Claude Code's first run setup (gatefix3): its settings were reset, and finishing setup is the owner's.
+        echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code is showing its first run setup (\"Choose the text style\"), so its settings on this machine were reset, and HOAI never finishes setup or signs in for the owner. Finish it once in the folder with hoai: cd \"$workdir\" && hoai. Then restart the agent: hoai-agent restart --assistant $id" ;;
+      key-ignored:*)
+        # A key went to the gate read on screen, and claude painted nothing after it (gatefix2, gatefix3).
         echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code stayed on a start up screen after HOAI pressed the option it read there, on 3 launches in a row: \"${held_screen:-no words were read}\". To try again: hoai-agent restart --assistant $id" ;;
       *)
         echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code showed a start up screen HOAI could not read on 3 launches in a row, and nothing was pressed on it: \"${held_screen:-no words were read}\". To try again: hoai-agent restart --assistant $id" ;;

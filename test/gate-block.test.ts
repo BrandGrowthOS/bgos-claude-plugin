@@ -177,6 +177,10 @@ const GATES = {
   'channels-lower':   { head: 'WARNING: Loading development channels\\r\\n is for local channel development only.', opts: ['1. I am using this for local development', '2. Exit'], want: 0, foot: ' enter to confirm \\u00b7 esc to cancel' },
   'trust-lower':      { head: 'Accessing workspace:\\r\\n Quick safety check: Is this a project you trust?', opts: ['No, exit', 'Yes, I trust this folder'], want: 1, foot: ' enter to confirm \\u00b7 esc to cancel' },
   'unknown-lower':    { head: 'Claude Code would like to enable shiny new telemetry.', opts: ['Decline', 'Allow'], want: -1, foot: ' enter to confirm \\u00b7 esc to cancel' },
+  // gatefix3: a notice that asks for Enter with no confirm footer, and the dev channels gate whose
+  // live footer follows the Enter only after 18 s (past the block's 12 s, inside a supervised wait)
+  'update-notice':    { head: 'Claude Code has been updated to 2.2.0', opts: ["What's new: faster start up"], want: -1, foot: ' Press Enter to continue' },
+  'channels-slow-live': { head: 'WARNING: Loading development channels\\r\\n is for local channel development only.', opts: ['1. I am using this for local development', '2. Exit'], want: 0, liveMs: 18000, lifeMs: 30000 },
 }
 if (mode === 'dies') process.exit(0)
 // a claude too old for the launch flag: it prints this and exits 1 at once (board row 84296679)
@@ -204,7 +208,7 @@ process.stdin.on('data', (d) => {
     enters += 1
     // the SAME gate painted again after it was answered: the block must not answer it twice
     if (mode === 'trust-twice' && enters === 1) { sel = 0; setTimeout(() => process.stdout.write(gate.head + '\\r\\n' + lines() + '\\r\\n Enter to confirm\\r\\n'), 200); return }
-    if (gate && sel === gate.want) setTimeout(() => process.stdout.write(LIVE), 200)
+    if (gate && sel === gate.want) setTimeout(() => process.stdout.write(LIVE), gate.liveMs ?? 200)
     else setTimeout(() => process.exit(0), 100)
   }
 })
@@ -231,7 +235,7 @@ if (PAINT) {
 }
 if (!gate || gate.want < 0) setTimeout(save, 2500)
 setTimeout(save, 1500)
-setTimeout(() => process.exit(0), 20000)
+setTimeout(() => process.exit(0), gate?.lifeMs ?? 20000)
 `
 
 function runBlock(
@@ -483,6 +487,51 @@ test('recorded words: the "Started as another account" screen is NEVER answered,
   }
 })
 
+// -- gatefix3: start up screens with no "enter to confirm" footer --------------------------------
+
+test('recorded: the theme picker and the login screen of a never set up Claude Code (2.1.346, no footer) are REFUSED with their words, and NOT ONE byte is sent', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  // Recorded on real 2.1.346 with an empty config folder (test/fixtures/gate-paints.json). Without
+  // a footer the block timed out on them (no-live-marker) and a supervisor sat there for good.
+  const [theme, login] = await Promise.all([runBlock('paint:theme-2.1.346'), runBlock('paint:login-2.1.346')])
+  assert.equal(theme.outcome, 'gate-refused:theme')
+  assert.equal(theme.keys, NOTHING)
+  assert.match(theme.screen, /^Choose the text style that looks best with your terminal To change this later, run \/theme /, 'named from its heading, not the code sample below it')
+  assert.equal(login.outcome, 'gate-refused:login')
+  assert.equal(login.keys, NOTHING)
+  assert.match(login.screen, /Select login method: .*1\. Claude account with subscription/)
+})
+
+test('behaviour: a screen that says "Press Enter to continue" and no rule knows is named with its words, and NOT ONE byte is sent', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  const run = await runBlock('update-notice')
+  assert.equal(run.outcome, 'gate-unrecognised')
+  assert.equal(run.keys, NOTHING)
+  assert.match(run.screen, /Claude Code has been updated to 2\.2\.0 .*Press Enter to continue/)
+})
+
+test('gate block: the refused screens are matched by their own words, footer or not, and no send reaches them', () => {
+  for (const [gate, words] of [['account', 'hoai_account_words'], ['login', 'hoai_login_words'], ['theme', 'hoai_theme_words']]) {
+    assert.match(code, new RegExp(`-re "\\$\\{${words}\\}\\.\\*"\\s+\\{ hoai_refuse ${gate}\\s+\\$expect_out\\(0,string\\) \\}`), gate)
+  }
+  assert.match(code, /set hoai_login_words "Select\$\{hoai_gap\}login\$\{hoai_gap\}method"/)
+  assert.match(code, /set hoai_theme_words "Choose\$\{hoai_gap\}the\$\{hoai_gap\}text\$\{hoai_gap\}style"/)
+  const refuse = code.slice(code.indexOf('proc hoai_refuse'), code.indexOf('\n}\n', code.indexOf('proc hoai_refuse')))
+  assert.doesNotMatch(refuse, /\bsend\b/)
+  // A "Press Enter" screen goes where an unknown footer screen goes: named, never answered.
+  // (Its words run through the prompt line itself: "Press Enter to continue" is part of the screen.)
+  assert.match(code, /-re "\(\.\*\$\{hoai_press\}\.\*\)"\s+\{ hoai_unrecognised \$expect_out\(1,string\) \}/)
+})
+
+test('gate block: a launch that has painted no words yet is still starting, up to the first paint wait, and a silent key is the only ignored key', () => {
+  // Review rvgatefix2 findings 2, 3 and 5, pinned where they are decided.
+  assert.match(code, /if \{!\[info exists hoai_first_paint_wait\]\} \{ set hoai_first_paint_wait 60 \}/)
+  assert.match(code, /set starting \[expr \{\[llength \$hoai_answered\] == 0 && !\[hoai_has_words \$hoai_pending\] && \[clock seconds\] < \$hoai_paint_until\}\]/)
+  assert.match(code, /set keyed \[expr \{\$blank && \$hoai_keyed_gate ne ""\}\]/)
+  assert.match(code, /if \{\$keyed && !\[hoai_has_words \$seen\]\} \{/)
+  assert.match(code, /set hoai_why "key-ignored:\$hoai_keyed_gate"/)
+})
+
 test('gate block: the dev channels gate is "development channels" + the footer + a numbered Exit, and a digit goes out only by number', () => {
   assert.match(code, /-re "development\$\{hoai_gap\}channels\(\.\*\?\)\$\{hoai_footer\}"/)
   assert.doesNotMatch(code, /-re "channels\(\.\*\?\)/, 'the bare word "channels" is in the live banner and in transcripts')
@@ -549,18 +598,22 @@ function pidAlive(pid: number): boolean {
 /**
  * Run the block on a pty, with the simulator as claude, and write `input` into the pty (what tmux
  * writes when it answers claude's terminal queries, or a person's key) `afterMs` after the
- * simulator has started. The harness then does what both tails do with a live session: interact.
+ * simulator has started, or with `afterLive` that long after the block handed a live session over.
+ * With `supervisedWait` the harness then runs the supervised wait, as the supervised tail does
+ * (bin/hoai-core.mjs). It then does what both tails do with a live session: interact.
  */
 function runInPty(
   mode: string,
   input: string,
   afterMs: number,
-): Promise<{ status: string; screen: string; keys: string; simPid: number }> {
+  { afterLive = false, supervisedWait = 0 }: { afterLive?: boolean; supervisedWait?: number } = {},
+): Promise<{ status: string; screen: string; keys: string; simPid: number; handedOver: boolean }> {
   const dir = scratchDir('hoai-gate-pty-')
   const sim = join(dir, 'sim.cjs')
   const keyFile = join(dir, 'keys.hex')
   const pidFile = join(dir, 'sim.pid')
   const statusFile = join(dir, 'status.txt')
+  const afterFile = join(dir, 'after-interact.txt')
   const blockCopy = join(dir, 'gate-block.tcl')
   const harness = join(dir, 'harness.exp')
   writeFileSync(sim, SIMULATOR)
@@ -573,12 +626,19 @@ function runInPty(
       `source {${blockCopy}}`,
       // (a block from before gatefix1 has no drop count; it is 0 there)
       'if {![info exists hoai_dropped]} { set hoai_dropped 0 }',
+      ...(supervisedWait > 0
+        ? [`if {$hoai_outcome eq "no-live-marker" || [string match "gate-*" $hoai_outcome]} { hoai_wait_unanswered ${supervisedWait} }`]
+        : []),
       `set f [open {${statusFile}} w]`,
       'puts $f "$hoai_outcome|$hoai_answered|$hoai_dropped"',
       'close $f',
       // A live session is handed over (the launcher and the supervised tail under tmux both do
-      // this): whatever is still queued on this terminal now goes to claude.
+      // this): whatever is still queued on this terminal now goes to claude. Then say expect lived
+      // through it: a signal that ends expect never reaches this line.
       'if {$hoai_outcome eq "live"} { interact timeout 2 return }',
+      `set f [open {${afterFile}} w]`,
+      'puts $f handed',
+      'close $f',
       'catch {close}',
       'catch {wait}',
     ].join('\n'),
@@ -598,7 +658,7 @@ function runInPty(
     child.on('error', reject)
     let wrote = false
     const poll = setInterval(() => {
-      if (wrote || !existsSync(pidFile)) return
+      if (wrote || !existsSync(afterLive ? statusFile : pidFile)) return
       wrote = true
       setTimeout(() => {
         if (!ended) child.stdin.write(input)
@@ -620,6 +680,7 @@ function runInPty(
             screen: screen.replace(PTY_EXIT, ''),
             keys: existsSync(keyFile) ? readFileSync(keyFile, 'utf8') : NOTHING,
             simPid,
+            handedOver: existsSync(afterFile),
           })
         } catch (err) {
           reject(err)
@@ -664,4 +725,33 @@ test('pty: a person at a terminal can Ctrl-C while a gate is up, and the claude 
   assert.ok(run.simPid > 0, `the simulator started: ${JSON.stringify(run.screen)}`)
   assert.equal(pidAlive(run.simPid), false, 'and the claude under it is gone, not orphaned')
   assert.equal(run.keys, NOTHING, 'nothing was sent to it')
+})
+
+test('pty: in a LIVE session a person\'s Ctrl-C, Ctrl-Z and Ctrl-\\ reach claude as bytes, and the agent stays up', SLOW, async (t) => {
+  if (!ptyOrSkip(t)) return
+  // Review rvgatefix2 finding 1: signals stayed on for the live session (interact keeps the mode
+  // expect recorded as raw), so a person attached to an agent who pressed Ctrl-C, Claude Code's
+  // "cancel", killed hoai and expect, claude got SIGHUP and the agent was gone; Ctrl-Z was
+  // swallowed. Signals are for the gates only. The keys go in 300 ms after the handover.
+  const run = await runInPty('channels', '\x03\x1a\x1c', 300, { afterLive: true })
+  const [outcome, answered] = run.status.split('|')
+  assert.deepEqual([outcome, answered], ['live', 'channels'], `${run.status} ${JSON.stringify(run.screen)}`)
+  assert.equal(run.keys, ENTER + '031a1c', 'claude got its Enter, then each control key as its byte')
+  assert.equal(run.handedOver, true, 'expect lived through them: no signal ended the agent')
+})
+
+test('pty: a terminal reply written during the SUPERVISED wait is not echoed and never reaches claude', SLOW, async (t) => {
+  if (!ptyOrSkip(t)) return
+  // Review rvgatefix2 finding 4: the block put the terminal back to cooked with echo when it ended
+  // no-live-marker, the supervised wait then ran on it, and interact typed what tmux wrote during
+  // the wait into the live session (a focus report, ^[[I, the incident's own bytes). Here the live
+  // footer follows the Enter after 18 s: the block ends at about 13 s, its own drop at about 14 s,
+  // and the focus report goes in at 16 s, inside the wait.
+  const FOCUS_IN = '\x1b[I'
+  const run = await runInPty('channels-slow-live', FOCUS_IN, 16_000, { supervisedWait: 15 })
+  const [outcome, answered, dropped] = run.status.split('|')
+  assert.deepEqual([outcome, answered], ['live', 'channels'], `${run.status} ${JSON.stringify(run.screen)}`)
+  assert.equal(run.keys, ENTER, 'claude got the Enter for its gate and not one byte of the report')
+  assert.ok(Number(dropped) >= FOCUS_IN.length, `the report was read off the terminal and dropped (${dropped})`)
+  assert.doesNotMatch(run.screen, /\^\[\[I/, `and never echoed: ${JSON.stringify(run.screen)}`)
 })
