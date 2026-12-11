@@ -27,7 +27,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { crc32, deflateRawSync } from 'node:zlib'
-import { emailPdf } from './helpers/email-pdf.ts'
+import { emailPdf, emailPdfDocument } from './helpers/email-pdf.ts'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let mod: Record<string, any> | null = null
@@ -3900,6 +3900,91 @@ test('PDF inspection checks text annotations on picture pages', async () => {
   const pdf = emailPdf({ picture: true, note: 'The gallery reference is example-annotation-123.' })
   const result = await memRefusal('pages.pdf', pdf, { secrets: ['example-annotation-123'] })
   assert.match(String(result.why), /holds this agent's own credential/)
+})
+
+const pdfReference = 'sample-catalog-reference'
+const pdfDescription = `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:description>${pdfReference}</dc:description></rdf:Description>
+</rdf:RDF>`
+
+for (const [label, details] of [
+  ['standard document information', { info: `<< /Title (${pdfReference}) >>` }],
+  ['custom document information', { info: `<< /Edition (${pdfReference}) >>` }],
+  ['compressed XMP text', { xmp: pdfDescription, compressXmp: true }],
+  ['XMP attributes', { xmp: `<edition value="${pdfReference.replace('-', '&#45;')}"/>` }],
+] as const) {
+  test(`PDF document inspection checks ${label}`, async (t) => {
+    const home = scratchHome(t)
+    const path = join(home, 'docs', 'edition.pdf')
+    const bytes = emailPdfDocument(details, [['Public timetable']])
+    writeFileSync(path, bytes)
+    const read = await readOne(path, { home, secrets: [] })
+    assert.ok(read.ok, read.error)
+    assert.ok(bytes.equals(read.file.bytes))
+    assert.match(String(await refusal(path, { home, secrets: [pdfReference] })), /holds this agent's own credential/)
+  })
+}
+
+for (const [label, details] of [
+  ['information field', { info: '<< /TrainingPIN (sample) >>' }],
+  ['XMP property', { xmp: '<details><TrainingPIN>sample</TrainingPIN></details>' }],
+] as const) {
+  test(`PDF document inspection applies credential field rules to an ${label}`, async () => {
+    const bytes = emailPdfDocument(details, [['Public timetable']])
+    assert.match(String((await memRefusal('edition.pdf', bytes)).why), /has a password column/)
+  })
+}
+
+for (const [label, details] of [
+  ['unreadable information dictionary', { info: '(damaged dictionary)' }],
+  ['unreadable XMP packet', { xmp: '<document><title>Agenda</document>' }],
+  ['embedded file in a document name tree', { inventory: 'embedded' }],
+  ['unreadable document file inventory', { inventory: 'unreadable' }],
+] as const) {
+  test(`PDF document inspection refuses an ${label}`, async () => {
+    const bytes = emailPdfDocument(details, [['Public timetable']])
+    assert.match(String((await memRefusal('edition.pdf', bytes)).why), /could not be read/)
+  })
+}
+
+test('PDF document inspection checks page file attachments and requires readable annotation entries', async () => {
+  for (const attachment of [true, 'unreadable'] as const) {
+    const pdf = emailPdf([['Timetable']], { picture: true, attachment })
+    assert.match(String((await memRefusal('pages.pdf', pdf)).why), /could not be read/, String(attachment))
+  }
+})
+
+test('PDF document inspection requires image drawing within the item budget for an empty text layer', async (t) => {
+  const { readPdfRows } = await import('../lib/email-outbound-pdf.ts')
+  const bytes = emailPdfDocument({ inventory: 'empty' }, { picture: true })
+  const home = scratchHome(t)
+  const path = join(home, 'docs', 'scan.pdf')
+  writeFileSync(path, bytes)
+  const read = await readOne(path, { home, secrets: [] })
+  assert.ok(read.ok, read.error)
+  assert.ok(bytes.equals(read.file.bytes))
+  const picture = emailPdf({ picture: true })
+  assert.equal(await readPdfRows(picture, { maxText: 200, maxItems: 0, check() {} }, () => {}), false)
+})
+
+test('PDF document inspection refuses text drawn outside the crop even alongside an image', async () => {
+  const pdf = emailPdf({ picture: true, commands: 'BT /F1 12 Tf 36 900 Td (Figure caption) Tj ET' })
+  assert.match(String((await memRefusal('pages.pdf', pdf)).why), /could not be read/)
+})
+
+test('PDF document inspection refuses a vector-only page with no recovered text', async () => {
+  const pdf = emailPdf({ commands: '40 40 100 80 re S' })
+  assert.match(String((await memRefusal('pages.pdf', pdf)).why), /could not be read/)
+})
+
+test('PDF document inspection charges metadata to the shared text and item limits', async () => {
+  const { readPdfRows } = await import('../lib/email-outbound-pdf.ts')
+  const read = (maxText: number, maxItems: number) => readPdfRows(
+    emailPdfDocument({ info: '<< /Title (Timetable) >>', xmp: pdfDescription }, [['Agenda']]),
+    { maxText, maxItems, check() {} }, () => {},
+  )
+  assert.equal(await read(50, 100), false)
+  assert.equal(await read(1000, 1), false)
 })
 
 test('PDF inspection refuses damaged files', async () => {

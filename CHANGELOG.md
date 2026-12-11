@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.4
+
+Email checks PDF document information and XMP metadata for credentials and refuses files embedded in the document or attached to a page. When a page yields no text, it qualifies as a picture only if the page draws an image and has no text showing operations. If the reader cannot check the metadata, inventory or page within its limits, it refuses the PDF.
+
 ## 0.91.41
 
 Email treats a PDF page with no text layer as a picture, like a PNG or JPEG attachment. It checks text on other pages and in annotations. A reader failure, exhausted worker, timeout or inspection limit still refuses the PDF. Excel time and date formats are recognized under pass and key headings. Words such as compass and hockey can appear in ordinary attachment headings.
