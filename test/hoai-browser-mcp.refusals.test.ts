@@ -46,7 +46,7 @@ const FALSE_OFFLINE = /not running|not signed in/
 
 // The words, pinned. Changing one is a decision, not a refactor: the agent repeats them to a person.
 const SENTENCES: Record<string, string> = {
-  browser_profile_setup_required: 'Your owner has not set up your browser yet; a Set up card is in your chat.',
+  browser_profile_setup_required: 'Ask your owner to open your browser card on the computer they are using and press Use it here for an unused browser set up elsewhere, or Set up for a new browser.',
   // BGOS lane browserpolish2, case 5: the closed browser's way back is the owner's one tap, so the sentence names it.
   // Lane browserpolish3, item 3: and that Open brings its pages back, said plainly.
   browser_profile_restart_review_required: 'Your browser is closed, so nothing ran; ask your owner to press Open on your last browser card in their chat with you, and the pages you had open come back as you left them, or to open your browser in HOAI, then try again; if they stopped you, that card has no Open, so wait until they let you browse again, and only their own open of your browser in the browser panel of their app brings your pages back.',
@@ -253,17 +253,24 @@ test('each sentence is one plain sentence: no dashes, no second sentence, no des
 
 // ─── One test per code, each reached the way it arrives ───────────────────────
 
-test('browser_profile_setup_required: a managed profile that was never set up, and the desktop refusing an agent with no profile', async t => {
+test('browser_profile_setup_required: an idle managed profile gives the owner both setup choices', async t => {
   const f = await rig(t, { setup: backend => { backend.resolve = 'idle' } })
   const result = await f.call()
   assert.equal(result.isError, true)
   assert.equal(textOf(result), line('browser_profile_setup_required'))
   // The host probe (a status check, asked once because the profile is not active) is the only other request.
   assert.ok(!f.frames.some(frame => frame.path.startsWith('/api/v1/integrations/browser/mcp') || frame.path.endsWith('/call')), 'nothing was sent to any browser')
-  // The 5.21 desktop's admission, through the legacy relay, as the plain tool_error it sends today (RC4, "Moss").
-  const g = await rig(t)
-  g.backend.call = toolError('### Error\ntool_error: browser_profile_setup_required')
-  assert.equal(textOf(await g.call()), line('browser_profile_setup_required'))
+})
+
+test('a keyless desktop setup refusal keeps its code and explains Use it here', async t => {
+  const f = await rig(t)
+  f.backend.call = toolError('### Error\ntool_error: browser_profile_setup_required')
+  const result = await f.call()
+  assert.equal(result.isError, true)
+  const words = textOf(result)
+  assert.equal(words, line('browser_profile_setup_required'))
+  assert.match(words, /Use it here/)
+  assert.doesNotMatch(words, /has not set up/)
 })
 
 test('browser_profile_restart_review_required: a stopped or staged managed profile', async t => {
@@ -380,7 +387,7 @@ test('a browser_profile_* code this copy does not know keeps its code and gets t
 test("on a share recipient's turn the sentence names the person the agent acts for, not the owner", async t => {
   const f = await rig(t, { actor: RECIPIENT })
   f.backend.resolve = 'idle'
-  assert.equal(textOf(await f.call()), 'browser_profile_setup_required: The person you act for has not set up your browser yet; a Set up card is in your chat.')
+  assert.equal(textOf(await f.call()), 'browser_profile_setup_required: The browser for the person you act for needs setup before you can open it.')
 })
 
 // ─── A 409 is host_offline only when the relay says so ────────────────────────
