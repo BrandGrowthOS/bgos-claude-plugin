@@ -9,9 +9,10 @@
 #                  gate-unrecognised | gate-unreadable:<gate> | gate-repeated:<gate> |
 #                  gate-selection-stuck:<gate> | gate-refused:account |
 #                  exited-during-startup
-#                  (the supervised tail in bin/hoai-core.mjs turns an unanswered one
-#                  into gate-unreadable:<gate> after its wait, and gate-held:<gate>
-#                  on the third launch in a row: hoai_wait_unanswered below)
+#                  (the supervised tail in bin/hoai-core.mjs turns an unanswered one,
+#                  and a gate whose key claude ignored, into gate-unreadable:<gate>
+#                  after its wait, and gate-held:<gate> on the third launch in a
+#                  row: hoai_wait_unanswered below)
 #   hoai_answered  the gates it answered, in order (trust bypass channels resume)
 #   hoai_screen    the words of the screen it could not answer, else ""
 #   hoai_dropped   bytes of terminal replies dropped from expect's own terminal
@@ -83,12 +84,29 @@
 # (hoai_drop_replies). And the dev-channels gate is recognised by "development
 # channels" plus the footer plus a NUMBERED Exit option. Its menu takes digits:
 # measured, a single 1 goes live at once and a single 2 exits at once, no Enter.
-# When the selection cannot be read but the numbered options can, the key is
-# the wanted option's number (hoai_option_number), never a guess: when the
-# wanted line itself is lost its number is taken only from a list closed by Exit
-# with exactly one number missing. Every key now also waits for a screen that
-# stays a gate: a live footer painted during the settle means the "gate" was a
-# resumed transcript quoting one, and nothing is sent.
+# When the selection cannot be read but the wanted option's own numbered line
+# can, the key is that line's number (hoai_option_number). Every key now also
+# waits for a screen that stays a gate: a live footer painted during the settle
+# means the "gate" was a resumed transcript quoting one, and nothing is sent.
+#
+# ONLY A LINE WHOSE WORDS WERE READ IS PRESSED (gatefix2, review rvgatefix1).
+# gatefix1 also inferred a lost line's number from the others ("Exit is last and
+# exactly one number is missing"). On a Claude Code that rewords option 1 that
+# pressed 1 on "Continue without loading channels", words nobody read, and a
+# digit confirms at once. The inference served a damaged stream that, measured,
+# never reaches expect (the echo damaged only the screen), so it is gone: a lost
+# wanted line is gate-unreadable with its words.
+#
+# A KEY CLAUDE IGNORES IS NOT AN ANSWER (gatefix2). A key that lands on a UI
+# instance which is then replaced draws no repaint and no live footer. The
+# loop then times out (no-live-marker) with the gate's footer already consumed
+# by its match, so nothing said a gate was still up, and the supervisor sat on
+# it in interact forever. The block keeps the gate it last sent a key to and
+# what that screen said (hoai_keyed_gate, hoai_keyed_body): with no live footer
+# after the key, the supervised wait treats THAT gate as still on screen.
+#
+# Ctrl-C still works for a person at a terminal during the gates (gatefix2):
+# `stty raw` turns signals off, so they are turned back on.
 
 # The default match buffer is 2000 bytes. A gate paint is 1 to 1.5 KB of escapes today, so the word
 # that identifies the gate could be pushed out before its footer arrives. Measured by review.
@@ -104,6 +122,9 @@ set hoai_seen ""
 set hoai_pending ""
 set hoai_dropped 0
 set hoai_tty_raw 0
+# The gate the block last sent a key to, and the screen it read there (gatefix2).
+set hoai_keyed_gate ""
+set hoai_keyed_body ""
 # Extra seconds to wait before the first key of each gate. The supervisor sets it
 # from its fail count before this block runs; everything else leaves it at 0.
 if {![info exists hoai_extra_settle]} { set hoai_extra_settle 0 }
@@ -167,10 +188,16 @@ proc hoai_wait_quiet {} {
 
 # Echo off on THIS expect's own terminal, so tmux's answers to claude's terminal
 # queries are not painted over the gate. Only where there is a terminal: under
-# launchd with no tmux there is none, and stty fails harmlessly.
+# launchd with no tmux there is none, and stty fails harmlessly. Signals stay on
+# (`stty raw` turns them off): a person's Ctrl-C during the gates ends hoai, as
+# it did before gatefix1, instead of being read as a byte and dropped. No
+# terminal reply carries ^C, ^\ or ^Z.
 proc hoai_quiet_tty {} {
   global hoai_tty_raw
-  if {![catch {stty raw -echo}]} { set hoai_tty_raw 1 }
+  if {![catch {stty raw -echo}]} {
+    set hoai_tty_raw 1
+    catch {stty isig}
+  }
 }
 
 # Drop what tmux queued on this expect's own terminal while the gates were up:
@@ -208,29 +235,20 @@ proc hoai_options {text} {
   return $opts
 }
 
-# The digit to press for the wanted option, or "" when it cannot be READ off the
-# numbered options. The wanted option's own number when its line is there. When
-# that line was lost (echoed junk over it), its number is still known in one case
-# only: the avoid option is numbered last, so the list is closed, and exactly one
-# number below it is missing. Anything else is a guess, and a wrong digit is
-# confirmed at once (measured: 2 exits claude on the dev-channels gate).
+# The digit to press for the wanted option: the number on the line where the
+# wanted option's OWN words were read, and only there. "" when that line was not
+# read (lost under echoed junk, reworded, on a marker this block does not know),
+# whatever the other options say: a number taken from the others is a guess, and
+# a digit is confirmed at once (measured: 2 exits claude on the dev-channels
+# gate; on a reworded screen 1 can start an agent without its channel).
 proc hoai_option_number {text want avoid} {
-  set opts [hoai_options $text]
   set wantN ""
   set avoidN ""
-  dict for {n words} $opts {
+  dict for {n words} [hoai_options $text] {
     if {[string first $want $words] >= 0} { set wantN $n }
     if {[string first $avoid $words] >= 0} { set avoidN $n }
   }
   if {$wantN ne "" && $wantN ne $avoidN} { return $wantN }
-  if {$wantN ne "" || $avoidN eq ""} { return "" }
-  set max [tcl::mathfunc::max {*}[dict keys $opts]]
-  if {$avoidN != $max} { return "" }
-  set missing {}
-  for {set i 1} {$i < $max} {incr i} {
-    if {![dict exists $opts $i]} { lappend missing $i }
-  }
-  if {[llength $missing] == 1} { return [lindex $missing 0] }
   return ""
 }
 
@@ -268,7 +286,7 @@ proc hoai_selected {text want avoid} {
 # local channel development"), and the session-age gate on "recommended" and not
 # "summary" (its prose says "resuming from a summary").
 proc hoai_answer {gate body want avoid} {
-  global hoai_outcome hoai_answered hoai_screen hoai_mark
+  global hoai_outcome hoai_answered hoai_screen hoai_mark hoai_keyed_gate hoai_keyed_body
   if {[lsearch -exact $hoai_answered $gate] >= 0} {
     set hoai_outcome "gate-repeated:$gate"
     set hoai_screen [hoai_plain $body]
@@ -292,6 +310,8 @@ proc hoai_answer {gate body want avoid} {
     # Only on a screen that stays a gate through the settle.
     if {[hoai_wait_quiet]} { set hoai_outcome live; return }
     lappend hoai_answered $gate
+    set hoai_keyed_gate $gate
+    set hoai_keyed_body $body
     send -- $number
     return
   }
@@ -310,6 +330,8 @@ proc hoai_answer {gate body want avoid} {
   }
   if {[hoai_wait_quiet]} { set hoai_outcome live; return }
   lappend hoai_answered $gate
+  set hoai_keyed_gate $gate
+  set hoai_keyed_body $body
   set downs 0
   while {1} {
     set sent 0
@@ -402,13 +424,19 @@ proc hoai_refuse {gate body} {
 # gate-unreadable:<gate> (unknown when no rule named it) with its words, and the
 # block's own verdict stays in hoai_why. A launch with no footer on screen keeps
 # no-live-marker: nothing says it is a gate, and killing a healthy session is the
-# worse mistake.
+# worse mistake. Except after a key (gatefix2): a key went to a gate and no live
+# footer followed, so claude ignored it, and that gate is the last screen known
+# to be up. It is on screen: it gets the wait, then it is gate-unreadable:<that
+# gate> with the words read there, why=no-live-marker. (Every launch this wait
+# runs for has the bypass footer; a lane, which has none, passes a wait of 0.)
 proc hoai_wait_unanswered {seconds} {
-  global hoai_outcome hoai_screen hoai_footer hoai_pending hoai_why
+  global hoai_outcome hoai_screen hoai_footer hoai_pending hoai_why hoai_keyed_gate hoai_keyed_body
   set hoai_why $hoai_outcome
-  # No live footer AND no start up footer on screen: nothing says a gate is there.
-  # Go on at once, as before (a lane in dontAsk mode never paints the bypass footer).
-  if {$hoai_outcome eq "no-live-marker" && ![regexp -- $hoai_footer $hoai_pending]} { return }
+  set keyed [expr {$hoai_outcome eq "no-live-marker" && $hoai_keyed_gate ne ""}]
+  # No live footer, no start up footer on screen and no key left on a gate: nothing
+  # says a gate is there. Go on at once, as before (a lane in dontAsk mode never
+  # paints the bypass footer).
+  if {$hoai_outcome eq "no-live-marker" && !$keyed && ![regexp -- $hoai_footer $hoai_pending]} { return }
   set seen ""
   set until [expr {[clock seconds] + $seconds}]
   while {[clock seconds] < $until} {
@@ -421,9 +449,13 @@ proc hoai_wait_unanswered {seconds} {
     if {[hoai_is_live $seen]} { set hoai_outcome live; return }
   }
   set all "$hoai_pending$seen"
-  if {$hoai_why eq "no-live-marker" && ![regexp -- $hoai_footer $all]} { return }
+  if {$hoai_why eq "no-live-marker" && !$keyed && ![regexp -- $hoai_footer $all]} { return }
   set gate unknown
   regexp {^gate-[a-z-]+:(.+)$} $hoai_why -> gate
+  if {$keyed} {
+    set gate $hoai_keyed_gate
+    set hoai_screen [hoai_plain $hoai_keyed_body]
+  }
   set hoai_outcome "gate-unreadable:$gate"
   if {$hoai_screen eq ""} { set hoai_screen [hoai_plain $all] }
 }

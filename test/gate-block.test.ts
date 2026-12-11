@@ -21,10 +21,10 @@
  * Run: npm test, or npx tsx --test test/gate-block.test.ts
  */
 import { spawn } from 'node:child_process'
-import { readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { scratchDir } from './helpers/scratch-dirs'
 
@@ -152,7 +152,9 @@ const SIMULATOR = `
 // the real TUI does, record the raw bytes received, and go "live" only if Enter lands on the
 // WANTED option (otherwise leave, as the real CLI does), so the block's decisions are visible.
 const fs = require('node:fs')
-const [mode, keyFile, paintFile] = process.argv.slice(2)
+const [mode, keyFile, paintFile, pidFile] = process.argv.slice(2)
+// Its own pid (the pty tests): they write into the terminal once it is up, and check it is gone.
+if (pidFile) fs.writeFileSync(pidFile, String(process.pid))
 // A RECORDED paint (test/fixtures/gate-paints.json): written as it was, and each key acted on as
 // the fixture says the real CLI does (a digit picks and confirms its numbered option at once).
 const PAINT = String(mode).startsWith('paint:') ? JSON.parse(fs.readFileSync(paintFile, 'utf8')).paints[mode.slice(6)] : null
@@ -241,13 +243,17 @@ function runBlock(
   const keyFile = join(dir, 'keys.hex')
   const statusFile = join(dir, 'status.txt')
   const harness = join(dir, 'harness.exp')
+  // The text this file read from lib/gate-block.tcl, so the static and the behaviour tests always
+  // judge the same block.
+  const blockCopy = join(dir, 'gate-block.tcl')
   writeFileSync(sim, SIMULATOR)
+  writeFileSync(blockCopy, block)
   writeFileSync(
     harness,
     [
       'log_user 0',
       `spawn {${process.execPath}} {${sim}} {${mode}} {${keyFile}} {${paintsPath}}`,
-      `source {${blockPath}}`,
+      `source {${blockCopy}}`,
       `set f [open {${statusFile}} w]`,
       'puts $f "$hoai_outcome|$hoai_answered|$hoai_screen"',
       'close $f',
@@ -264,7 +270,9 @@ function runBlock(
     child.on('exit', (status) => {
       try {
         assert.equal(status, 0, `expect exited ${status} for ${mode}`)
-        const [outcome = '', answered = '', screen = ''] = readFileSync(statusFile, 'utf8').trim().split('|')
+        // The screen is last and may hold a "|" itself (tmux's XTVERSION reply: ^[P>|tmux 3.6a).
+        const [outcome = '', answered = '', ...rest] = readFileSync(statusFile, 'utf8').trim().split('|')
+        const screen = rest.join('|')
         if (recordsKeys) assert.ok(existsSync(keyFile), `the simulator never recorded its input for ${mode}`)
         resolve({ outcome, answered, screen, keys: recordsKeys ? readFileSync(keyFile, 'utf8') : '' })
       } catch (err) {
@@ -399,10 +407,10 @@ test('behaviour: a claude that rejects the launch flag leaves its own words in t
 // because tmux's replies to Claude Code's terminal queries were echoed as text over option 1
 // (`^[P>|tmux 3.6a^[\^[[?1;2;4c^[[I^[[?997;1n`). The screen read only "2. Exit" and the footer;
 // the block keyed on "using" and, by its rule, sent nothing. Measured on 2.1.341 here: a digit
-// picks AND confirms its numbered option at once (1 goes live, 2 exits), so the block answers
-// such a screen by the wanted option's NUMBER, which it can still read off the numbered "2. Exit".
-
-const DIGIT_1 = '31'
+// picks AND confirms its numbered option at once (1 goes live, 2 exits). The echo was the cause,
+// and it is off now (hoai_quiet_tty, guarded in a pty below): the stream claude writes to expect
+// was never damaged, only the screen. gatefix2: a lost line is NOT answered by inferring its number
+// from the others. Only a line whose words were read is pressed (review rvgatefix1, finding 2).
 
 test('recorded: the real 2.1.341 dev channels paint, terminal queries and all, is still answered as before', SLOW, async () => {
   if (!expectBin) return requireExpect()
@@ -410,10 +418,37 @@ test('recorded: the real 2.1.341 dev channels paint, terminal queries and all, i
   assert.deepEqual([real.outcome, real.answered, real.keys], ['live', 'channels', ENTER])
 })
 
-test('recorded: the dev channels gate with option 1 overwritten by echoed query replies is answered with the digit 1', SLOW, async () => {
+test('recorded: the dev channels gate with option 1 overwritten by echoed query replies gets NO key: its number is never inferred', SLOW, async () => {
   if (!expectBin) return requireExpect()
+  // "2. Exit" is the only option read. "Exactly one number is missing, so it must be 1" is a
+  // guess about words nobody read, and a digit picks and confirms at once.
   const clobbered = await runBlock('paint:channels-clobbered')
-  assert.deepEqual([clobbered.outcome, clobbered.answered, clobbered.keys], ['live', 'channels', DIGIT_1])
+  assert.equal(clobbered.outcome, 'gate-unreadable:channels')
+  assert.equal(clobbered.answered, '')
+  assert.equal(clobbered.keys, NOTHING)
+  assert.match(clobbered.screen, /2\. Exit/)
+})
+
+test('a future paint: a new marker glyph and option 1 reworded ("Continue without loading channels") gets NO key, although "2. Exit" is numbered', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  // Review rvgatefix1 finding 2: the inferred digit sent 1 here, which on the real CLI starts the
+  // agent WITHOUT its channel. The wanted words ("using") are nowhere on this screen.
+  const [reworded, three] = await Promise.all([runBlock('paint:channels-reworded'), runBlock('paint:channels-three-options')])
+  assert.equal(reworded.outcome, 'gate-unreadable:channels')
+  assert.equal(reworded.answered, '')
+  assert.equal(reworded.keys, NOTHING)
+  assert.match(reworded.screen, /Continue without loading channels/)
+  // Three options, Exit numbered last, option 1 on the unknown glyph: 1 would be "Learn more".
+  assert.equal(three.outcome, 'gate-unreadable:channels')
+  assert.equal(three.keys, NOTHING)
+  assert.match(three.screen, /Learn more/)
+})
+
+test('gate block: the wanted option\'s number is only ever the number on the line its words were read on', () => {
+  // gatefix2: the missing number inference is gone. No list arithmetic, no "the one number left".
+  const proc = code.slice(code.indexOf('proc hoai_option_number'), code.indexOf('\n}\n', code.indexOf('proc hoai_option_number')))
+  assert.match(proc, /if \{\[string first \$want \$words\] >= 0\} \{ set wantN \$n \}/)
+  assert.doesNotMatch(proc, /missing|mathfunc::max|llength/, 'no number may be inferred from the other options')
 })
 
 test('recorded: with Exit numbered 1 and the other option lost, the wanted number cannot be read, so nothing is sent', SLOW, async () => {
@@ -467,8 +502,166 @@ test('gate block: tmux\'s replies to claude\'s terminal queries are neither echo
   assert.match(code, /proc hoai_quiet_tty \{\}[\s\S]*?catch \{stty raw -echo\}/)
   assert.match(code, /proc hoai_drop_replies \{\}[\s\S]*?expect_user \{/)
   const loopAt = code.indexOf('while {$hoai_outcome eq ""}')
-  assert.ok(code.indexOf('hoai_quiet_tty\n') < loopAt, 'echo goes off before the first gate is read')
-  assert.ok(code.lastIndexOf('hoai_drop_replies\n') > loopAt, 'and the queue is dropped after the gates')
+  assert.ok(loopAt >= 0, 'the main loop is there')
+  // The CALL, alone on its line, at the top level (gatefix2: indexOf of a removed call is -1, and
+  // -1 is "before the loop" too, so review rvgatefix1 deleted the call and this stayed green).
+  const quietAt = code.search(/^hoai_quiet_tty$/m)
+  assert.ok(quietAt >= 0, 'hoai_quiet_tty is called, alone on its line, outside any proc')
+  assert.ok(quietAt < loopAt, 'echo goes off before the first gate is read')
+  const dropAt = code.search(/^hoai_drop_replies$/m)
+  assert.ok(dropAt > loopAt, 'and the queue is dropped after the gates')
   const drop = code.slice(code.indexOf('proc hoai_drop_replies'), code.indexOf('\n}\n', code.indexOf('proc hoai_drop_replies')))
   assert.doesNotMatch(drop, /\bsend\b/, 'a dropped reply is never forwarded to claude')
+})
+
+// -- gatefix2: the block on a REAL terminal (a pty from `script`) ---------------------------------
+//
+// The tests above run expect with no terminal of its own, so `stty` fails there and the echo fix
+// never runs. These give expect a pty, the way tmux does, and play tmux's part: they write a
+// terminal reply into that pty while the gate is up. The block is sourced from the text this file
+// read, so what the static tests check is what runs here.
+
+const scriptBin = ['/usr/bin/script', '/bin/script'].find((p) => existsSync(p))
+
+const PTY_EXIT = /\[pty-exit (\d+)\]\n/
+
+function ptyCommand(harness: string): string[] {
+  // BSD script (macOS): script -q file command... ; util-linux script (CI): script -q -e -c 'command' file
+  const run = process.platform === 'darwin'
+    ? `'${scriptBin}' -q /dev/null '${expectBin}' -f '${harness}'`
+    : `'${scriptBin}' -q -e -c "'${expectBin}' -f '${harness}'" /dev/null`
+  // script's input must be a real pipe: macOS script refuses a socket (Node's stdio pipes) and a
+  // FIFO (socket backed there) with "tcgetattr/ioctl: Operation not supported on socket". So sh
+  // pipes cat into it. The input stays open for the whole run (BSD script types an end of input
+  // into the pty as ^D), and the marker says when script is done, so the test can close it.
+  return ['-c', `cat | { ${run}; echo "[pty-exit $?]"; }`]
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Run the block on a pty, with the simulator as claude, and write `input` into the pty (what tmux
+ * writes when it answers claude's terminal queries, or a person's key) `afterMs` after the
+ * simulator has started. The harness then does what both tails do with a live session: interact.
+ */
+function runInPty(
+  mode: string,
+  input: string,
+  afterMs: number,
+): Promise<{ status: string; screen: string; keys: string; simPid: number }> {
+  const dir = scratchDir('hoai-gate-pty-')
+  const sim = join(dir, 'sim.cjs')
+  const keyFile = join(dir, 'keys.hex')
+  const pidFile = join(dir, 'sim.pid')
+  const statusFile = join(dir, 'status.txt')
+  const blockCopy = join(dir, 'gate-block.tcl')
+  const harness = join(dir, 'harness.exp')
+  writeFileSync(sim, SIMULATOR)
+  writeFileSync(blockCopy, block)
+  writeFileSync(
+    harness,
+    [
+      'log_user 0',
+      `spawn {${process.execPath}} {${sim}} {${mode}} {${keyFile}} {${paintsPath}} {${pidFile}}`,
+      `source {${blockCopy}}`,
+      // (a block from before gatefix1 has no drop count; it is 0 there)
+      'if {![info exists hoai_dropped]} { set hoai_dropped 0 }',
+      `set f [open {${statusFile}} w]`,
+      'puts $f "$hoai_outcome|$hoai_answered|$hoai_dropped"',
+      'close $f',
+      // A live session is handed over (the launcher and the supervised tail under tmux both do
+      // this): whatever is still queued on this terminal now goes to claude.
+      'if {$hoai_outcome eq "live"} { interact timeout 2 return }',
+      'catch {close}',
+      'catch {wait}',
+    ].join('\n'),
+  )
+  return new Promise((resolve, reject) => {
+    const child = spawn('/bin/sh', ptyCommand(harness), { stdio: ['pipe', 'pipe', 'pipe'] })
+    let screen = ''
+    let ended = false
+    child.stdout.on('data', (d) => {
+      screen += d.toString('latin1')
+      if (!ended && PTY_EXIT.test(screen)) {
+        ended = true
+        child.stdin.end()
+      }
+    })
+    child.stderr.on('data', (d) => (screen += d.toString('latin1')))
+    child.on('error', reject)
+    let wrote = false
+    const poll = setInterval(() => {
+      if (wrote || !existsSync(pidFile)) return
+      wrote = true
+      setTimeout(() => {
+        if (!ended) child.stdin.write(input)
+      }, afterMs)
+    }, 50)
+    // A run that never prints the marker still ends inside the test's own budget.
+    const stop = setTimeout(() => {
+      ended = true
+      child.stdin.end()
+    }, 60_000)
+    child.on('exit', () => {
+      clearInterval(poll)
+      clearTimeout(stop)
+      setTimeout(() => {
+        try {
+          const simPid = existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : 0
+          resolve({
+            status: existsSync(statusFile) ? readFileSync(statusFile, 'utf8').trim() : '',
+            screen: screen.replace(PTY_EXIT, ''),
+            keys: existsSync(keyFile) ? readFileSync(keyFile, 'utf8') : NOTHING,
+            simPid,
+          })
+        } catch (err) {
+          reject(err)
+        }
+      }, 500)
+    })
+  })
+}
+
+function ptyOrSkip(t: TestContext): boolean {
+  if (expectBin && scriptBin) return true
+  assert.notEqual(process.env.HOAI_REQUIRE_EXPECT, '1', 'HOAI_REQUIRE_EXPECT=1 but expect or script is missing')
+  t.skip('expect or script is not installed on this machine')
+  return false
+}
+
+const DA1_REPLY = '\x1b[?1;2c'
+
+test('pty: a DA1 reply written into the terminal during the gate is never echoed onto the screen and never reaches claude', SLOW, async (t) => {
+  if (!ptyOrSkip(t)) return
+  // The incident (gatefix1): tmux answered claude's DA1 into expect's own terminal while it was
+  // cooked with echo on. The tty painted `^[[?1;2c` over option 1, and interact later typed the
+  // reply into the session. Here the reply lands while the real 2.1.341 paint is up.
+  // 500 ms after the simulator is up: well inside the block's quiet second before its key.
+  const run = await runInPty('paint:channels-2.1.341', DA1_REPLY, 500)
+  const [outcome, answered, dropped] = run.status.split('|')
+  assert.deepEqual([outcome, answered], ['live', 'channels'], `${run.status} ${JSON.stringify(run.screen)}`)
+  assert.equal(run.keys, ENTER, 'claude got the Enter for its gate and not one byte of the reply')
+  assert.ok(Number(dropped) >= DA1_REPLY.length, `the reply was read off the terminal and dropped (${dropped})`)
+  assert.doesNotMatch(run.screen, /\x1b/, `no ESC reaches the screen: ${JSON.stringify(run.screen)}`)
+  assert.doesNotMatch(run.screen, /\^\[/, `and no caret echo of one: ${JSON.stringify(run.screen)}`)
+})
+
+test('pty: a person at a terminal can Ctrl-C while a gate is up, and the claude under it goes too', SLOW, async (t) => {
+  if (!ptyOrSkip(t)) return
+  // Review rvgatefix1 finding 5: `stty raw` turned ISIG off, so ^C during the gates was read as a
+  // byte, later dropped, and the person had to wait the gate out. The unknown screen is waited on
+  // for 5 s; ^C goes in 1 s after the paint.
+  const run = await runInPty('unknown-gate', '\x03', 1000)
+  // Without the interrupt the block names the screen after its 5 s wait and writes its status.
+  assert.equal(run.status, '', `the block never finished: the interrupt ended expect (${run.status})`)
+  assert.ok(run.simPid > 0, `the simulator started: ${JSON.stringify(run.screen)}`)
+  assert.equal(pidAlive(run.simPid), false, 'and the claude under it is gone, not orphaned')
+  assert.equal(run.keys, NOTHING, 'nothing was sent to it')
 })

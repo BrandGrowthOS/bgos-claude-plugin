@@ -634,3 +634,49 @@ test('gatefix1: after hoai says gate-held (3 unanswered startup screens in a row
   assert.equal(code, 0)
   assert.doesNotMatch(box.agentLog(), /syntax error|command not found|unbound variable|bad substitution/)
 })
+
+/** run.sh with hoai's gate-held status line given, until its one STOPPED line; that line. */
+async function stoppedLineFor(t: TestContext, status: string): Promise<{ line: string; box: Box }> {
+  const box = sandbox()
+  t.after(box.cleanup)
+  writeFileSync(join(box.fake, 'run-pane'), '')
+  writeFileSync(join(box.state, 'gate-unanswered'), '3\n')
+  writeFileSync(join(box.fake, 'node-status'), status)
+  const run = runAsync(box, box.generate('clone'))
+  t.after(() => run.child.kill('SIGKILL'))
+  await untilFile(join(box.state, 'agent.log'), /STOPPED/, 'the stop line')
+  await new Promise((r) => setTimeout(r, 300))
+  assert.equal(run.child.exitCode, null, 'run.sh holds instead of exiting into another launch')
+  const stopLines = box.agentLog().split('\n').filter((l) => /STOPPED/.test(l))
+  assert.equal(stopLines.length, 1, 'ONE plain line')
+  run.term()
+  await run.exited
+  assert.doesNotMatch(box.agentLog(), /syntax error|command not found|unbound variable|bad substitution/)
+  return { line: stopLines[0]!, box }
+}
+
+test('gatefix2: the "Started as another account" hold says what it is, that HOAI never chooses it, and how the owner chooses', async (t) => {
+  if (!ready(t)) return
+  // Review rvgatefix1 finding 4: this hold said "a start up screen HOAI could not read on 3
+  // launches in a row", which is wrong twice: it was read, on the FIRST launch, and refused by rule.
+  const { line, box } = await stoppedLineFor(
+    t,
+    '2026-12-11 09:00:00 outcome=gate-held:account why=gate-refused:account answered=[] screen="Started as another account Logged in as owner-b@example.com 1. Exit Claude Code 2. Change login 3. Copy to owner-b@example.com and continue" tries=3 killed=4242 compact=on\n',
+  )
+  assert.match(line, /STOPPED: agent 42 is not started again\. Claude Code asks which account to continue this session as \("Started as another account"\), and HOAI never chooses that for the owner\./)
+  assert.ok(line.includes(`Open the folder with hoai and choose there: cd "${box.realWorkdir}" && hoai.`), line)
+  assert.match(line, /Then restart the agent: hoai-agent restart --assistant 42$/)
+  assert.doesNotMatch(line, /could not read|3 launches/)
+})
+
+test('gatefix2: a hold whose key was pressed and ignored does not say "nothing was pressed"', async (t) => {
+  if (!ready(t)) return
+  // why=no-live-marker: the block read the gate and pressed the option it read, and claude stayed
+  // on it (review rvgatefix1 finding 1). Saying "nothing was pressed on it" would be false.
+  const { line } = await stoppedLineFor(
+    t,
+    '2026-12-11 09:00:00 outcome=gate-held:channels why=no-live-marker answered=[channels] screen="is for local channel development only. 1. I am using this for local development 2. Exit" tries=3 killed=4242 compact=on\n',
+  )
+  assert.match(line, /STOPPED: agent 42 is not started again\. Claude Code stayed on a start up screen after HOAI pressed the option it read there, on 3 launches in a row: "is for local channel development only\. 1\. I am using this for local development 2\. Exit"\. To try again: hoai-agent restart --assistant 42$/)
+  assert.doesNotMatch(line, /nothing was pressed/)
+})

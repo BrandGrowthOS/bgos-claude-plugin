@@ -71,14 +71,26 @@ const GATES = {
   'slow-init': { head: 'Quick safety check: Is this a project you trust?', opts: ['No, exit', 'Yes, I trust this folder'], want: 1, deafMs: 2500 },
   unknown: { head: 'Claude Code would like to enable shiny new telemetry.', opts: ['Decline', 'Allow'], want: -1 },
   account: { head: 'Started as another account\\r\\n Logged in as owner-b@example.com', opts: ['1. Exit Claude Code', '2. Change login', '3. Copy to owner-b@example.com and continue'], want: -1 },
+  // gatefix2: the dev channels warning, numbered, the wanted option first (as 2.1.341 paints it).
+  channels: { head: 'WARNING: Loading development channels\\r\\n is for local channel development only.', opts: ['1. I am using this for local development', '2. Exit'], want: 0 },
 }
 if (mode === 'dies') process.exit(0)
 const LIVE = '\\r\\n\\x1b[6Gbypass\\x1b[13Gpermissions\\x1b[25Gon\\r\\n'
-const gate = GATES[mode]
+// ignore-key: the channels gate, and every key is IGNORED, with no repaint and never a live footer
+// (the early key race: a key landing on a UI instance that is then replaced; review rvgatefix1
+// finding 1). slow-live: the key is honoured, but the live footer only follows 17 s later, past
+// the block's own 12 s. ignore-digit: as ignore-key, painted with no selection marker, so the block
+// presses the wanted option's number instead of Enter.
+const ignores = mode === 'ignore-key' || mode === 'ignore-digit'
+const gate = GATES[mode] ?? (ignores || mode === 'slow-live' ? GATES.channels : undefined)
+const mark = mode === 'ignore-digit' ? ' ' : M
 let shown = 0, real = 0
-const lines = () => gate.opts.map((o, i) => ' ' + (i === shown ? M : ' ') + ' ' + o).join('\\r\\n')
+const lines = () => gate.opts.map((o, i) => ' ' + (i === shown ? mark : ' ') + ' ' + o).join('\\r\\n')
 if (process.stdin.isTTY) process.stdin.setRawMode(true)
 process.stdin.on('data', (d) => {
+  // Every byte it was sent, so a test can say exactly which keys went out.
+  if (process.env.HOAI_SIM_KEYS) require('node:fs').appendFileSync(process.env.HOAI_SIM_KEYS, d.toString('hex'))
+  if (ignores) return
   const text = d.toString('latin1')
   if (gate && text.includes('\\x1b[B')) {
     shown = (shown + 1) % gate.opts.length
@@ -86,7 +98,7 @@ process.stdin.on('data', (d) => {
     process.stdout.write('\\x1b[2A' + lines() + '\\r\\n')
   }
   if (text.includes('\\r')) {
-    if (gate && real === gate.want) setTimeout(() => process.stdout.write(LIVE), 200)
+    if (gate && real === gate.want) setTimeout(() => process.stdout.write(LIVE), mode === 'slow-live' ? 17000 : 200)
     else setTimeout(() => process.exit(0), 100)
   }
 })
@@ -95,7 +107,8 @@ if (gate) process.stdout.write(gate.head + '\\r\\n' + lines() + '\\r\\n Enter to
 if (mode === 'silent') process.stdout.write('Welcome back\\r\\n')
 if (mode === 'signed-out') setTimeout(() => process.stdout.write(LIVE + '\\x1b[53GNot\\x1b[57Glogged\\x1b[64Gin\\x1b[69GRun\\x1b[73G/login\\r\\n'), 200)
 // a live session ends when the test is done with it, well past the block's 3 s sign-in check
-setTimeout(() => process.exit(0), 14000)
+// (and, for the two gatefix2 modes, well past the block's 12 s and the wait after it)
+setTimeout(() => process.exit(0), ignores ? 45000 : mode === 'slow-live' ? 34000 : 14000)
 `
 
 /** The supervised script hoai would spawn, with the simulator standing in for claude. */
@@ -129,7 +142,7 @@ function runExpect(state: string, mode: string): Promise<{ status: number | null
   return new Promise((resolve, reject) => {
     const child = spawn(expectBin!, ['-f', join(state, 'supervised.exp')], {
       stdio: 'ignore',
-      env: { ...process.env, HOAI_SIM_MODE: mode, HOAI_SIM_PIDFILE: join(state, 'sim.pid') },
+      env: { ...process.env, HOAI_SIM_MODE: mode, HOAI_SIM_PIDFILE: join(state, 'sim.pid'), HOAI_SIM_KEYS: join(state, 'sim.keys') },
     })
     child.on('error', reject)
     child.on('exit', (status) => {
@@ -258,6 +271,57 @@ test('behaviour: the "Started as another account" screen stops the agent on the 
   const run = await runExpect(dir, 'account')
   assert.equal(run.status, EXIT_SUPERVISED_GATE)
   assert.match(run.launchStatus, /outcome=gate-held:account why=gate-refused:account answered=\[\] screen="Started as another account Logged in as owner-b@example\.com .*Copy to owner-b@example\.com and continue.*" tries=3 killed=\d+/)
+})
+
+// -- gatefix2: a gate whose key claude ignores -------------------------------------------------
+//
+// Review rvgatefix1 finding 1: the block read the gate, pressed the option it read, and claude
+// ignored the key with no repaint (the early key race this block's own header describes; a cold
+// start after a reboot is where it happens). The loop then timed out with no live marker, the
+// footer had been consumed by the match, and the supervisor sat in interact on the gate forever:
+// not counted, not ended, nobody told. Now a key sent to a gate with no live footer after it means
+// that gate is still the screen: it gets the wait, then it is gate-unreadable with ITS words.
+
+test('behaviour: a gate whose key claude IGNORES (no repaint, never live) ends gate-unreadable with the gate\'s words, counted, and its claude ended', SLOW, async (t) => {
+  if (!expectOrSkip(t)) return
+  // Enter on the marked option, and (no marker painted) the wanted option's own number.
+  const enter = generate()
+  const digit = generate()
+  const started = Date.now()
+  const [byEnter, byDigit] = await Promise.all([runExpect(enter.dir, 'ignore-key'), runExpect(digit.dir, 'ignore-digit')])
+  for (const [run, dir, key] of [[byEnter, enter.dir, '0d'], [byDigit, digit.dir, '31']] as const) {
+    assert.equal(run.status, EXIT_SUPERVISED_GATE, run.launchStatus)
+    assert.match(run.launchStatus, /outcome=gate-unreadable:channels why=no-live-marker answered=\[channels\] screen="[^"]*1\. I am using this for local development[^"]*2\. Exit[^"]*" tries=1 killed=\d+/)
+    const pid = Number(readFileSync(join(dir, 'sim.pid'), 'utf8'))
+    assert.equal(Number(/killed=(\d+)/.exec(run.launchStatus)![1]), pid, 'the pid ended is the one spawned for this launch')
+    assert.equal(pidAlive(pid), false, 'that claude is gone')
+    assert.equal(readFileSync(join(dir, 'gate-unanswered'), 'utf8').trim(), '1', 'the launch is counted, so the next one settles longer')
+    assert.equal(readFileSync(join(dir, 'sim.keys'), 'utf8'), key, 'one key on the option it read, and not one byte after it')
+  }
+  // The simulator would sit on its gate for 45 s: the supervisor ended it.
+  assert.ok(Date.now() - started < 30_000, `ended by the supervisor (${Date.now() - started} ms)`)
+})
+
+test('behaviour: the THIRD launch in a row whose key was ignored is gate-held, so run.sh stops and the owner is told', SLOW, async (t) => {
+  if (!expectOrSkip(t)) return
+  const { dir } = generate(undefined, { gateTries: 2 })
+  const run = await runExpect(dir, 'ignore-key')
+  assert.equal(run.status, EXIT_SUPERVISED_GATE, run.launchStatus)
+  assert.match(run.launchStatus, /outcome=gate-held:channels why=no-live-marker answered=\[channels\] screen="[^"]*I am using this for local development[^"]*" tries=3 killed=\d+/)
+  assert.equal(readFileSync(join(dir, 'gate-unanswered'), 'utf8').trim(), '3')
+})
+
+test('behaviour: a key claude honours LATE (live 17 s after it, past the block\'s 12 s) goes live in the wait: nothing ended, the count cleared', SLOW, async (t) => {
+  if (!expectOrSkip(t)) return
+  // A slow start after a reboot must not be killed for being slow: the wait is its chance. The live
+  // footer comes about 4 s after the block's 12 s end and 6 s before the wait's.
+  const { dir } = generate(undefined, { gateTries: 1, gateWaitSeconds: 10 })
+  const run = await runExpect(dir, 'slow-live')
+  assert.equal(run.status, 0, run.launchStatus)
+  assert.match(run.launchStatus, /outcome=live why=no-live-marker answered=\[channels\]/)
+  assert.doesNotMatch(run.launchStatus, /killed=/)
+  assert.equal(readFileSync(join(dir, 'gate-unanswered'), 'utf8').trim(), '0', 'a live launch clears the count')
+  assert.equal(readFileSync(join(dir, 'sim.keys'), 'utf8'), '0d')
 })
 
 test('behaviour: no live footer and NO startup footer on screen is not a gate: the launch goes on at once, never waits or kills', SLOW, async (t) => {
