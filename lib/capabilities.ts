@@ -35,7 +35,14 @@ import { HARD_FLOOR_TOKEN, PERMISSION_CARD } from './claude-capability-tokens.js
 import { AGENT_EMAIL_FILES_SENTENCE, AGENT_EMAIL_KEEP_UNREAD_SENTENCE, AGENT_EMAIL_SEND_SENTENCE } from './agent-email-tools.ts';
 import { ARTIFACTS_GUIDANCE } from './artifacts-tools.js';
 
-export const ENGINE_SWAP_GUIDANCE = 'Both paired connectors must declare engine_swap. The switch defaults to off. A busy-safe pause holds turn admission under a lease through the service stop and refuses a busy or unknown process. Codex must capture engine-swap-pending.json from its agent home at launch. After delivery and successful completion of the same answering turn, it atomically writes engine-swap-answer.json with the swap, assistant, engine, session, launch, turn and process generation. A progress reply leaves the swap waiting.'
+export const ENGINE_SWAP_GUIDANCE = `- Both paired connectors must declare engine_swap. The switch defaults to off and both connector guides publish these same rules.
+- A busy-safe pause holds turn admission through the supervisor stop. A busy or unknown process stays running until its generation can confirm an idle pause.
+- The private handover uses mode 0600 and only screened task title, branch, relative file names and open questions. Missing facts yield an empty note. Delete both handover copies after use.
+- Preserve instruction bytes and concurrent owner edits. Remove only unchanged generated content. Reserve thread archives without replacing existing files on either leg.
+- Journal the first confirmed Codex binding under the agent lock. Keep Claude keep-alive excluded through an empty work list, a 404, a restart or switch-off.
+- A no_answer timeout is terminal. Journal and retry its failure report even while the target is busy. Ignore late receipts.
+- Verify the specific swap ID, pairings, route, workspace and pinned session. Restart the source only after safe target shutdown, terminal return and a fresh source binding. Retain settled IDs across restarts to prevent replay.
+- Capture engine-swap-pending.json at launch. After delivery and successful completion of the same answering turn, atomically write engine-swap-answer.json with the swap, assistant, engine, session, launch, turn and running process generation. Progress alone leaves the swap waiting.`
 
 function withEngineSwap(text: string, declared: readonly string[]): string {
   return declared.includes('engine_swap') && !text.includes(ENGINE_SWAP_GUIDANCE)

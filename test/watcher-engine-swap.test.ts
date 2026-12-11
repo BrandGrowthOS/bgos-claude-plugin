@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import { spawn, type ChildProcess } from 'node:child_process'
+import { fork, spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -53,7 +53,7 @@ async function rig(t: TestContext) {
     children.delete(engine)
   }
   const mode = { off: false, refuse: false, failStart: false, failClaude: false, busy: false, queue: false, dropAnswer: false, failReport: false }
-  let swapId = randomUUID(), from = claude, state = 'idle'
+  let swapId = randomUUID(), from = claude, state = 'idle', terminalReason = 'no_answer'
   const queued = randomUUID()
   const keys = new Map([['fixture-claude-pair', claude], ['fixture-codex-pair', codex]])
   const server = createServer(async (req, res) => {
@@ -74,7 +74,7 @@ async function rig(t: TestContext) {
     if (req.method === 'GET' && path === swapId) {
       return send({ id: swapId, assistantId: id, from, to: other(from), state, route,
         fromPairingId: from === claude ? 1 : 2, toPairingId: from === claude ? 2 : 1,
-        ...(state === 'not_done' ? { returned: 'done', reason: 'no_answer' } : {}) })
+        ...(state === 'not_done' ? { returned: 'done', reason: terminalReason } : {}) })
     }
     if (req.method === 'GET' && path === 'work') {
       const work: any[] = []
@@ -104,7 +104,7 @@ async function rig(t: TestContext) {
       state = mode.refuse ? 'not_done' : 'starting'
     else if (op === 'started' && state === 'starting' && engine !== from) state = 'waiting_for_answer'
     else if (op === 'answer' && state === 'waiting_for_answer' && engine !== from) state = 'done'
-    else if (op === 'failed' && ['starting', 'waiting_for_answer'].includes(state) && engine !== from) state = 'not_done'
+    else if (op === 'failed' && ['starting', 'waiting_for_answer'].includes(state) && engine !== from) { state = 'not_done'; terminalReason = 'failed' }
     else if (op === 'failed' && state === 'not_done') {
       posts.push({ swapId, op, engine, body })
       return send({ message: 'not_waiting' }, 409)
@@ -185,7 +185,7 @@ async function rig(t: TestContext) {
     const { runEngineSwaps } = await import('../lib/watcher-engine-swap.mjs')
     return runEngineSwaps(ctx, [row])
   }
-  function tap(engine = claude) { from = engine; swapId = randomUUID(); state = 'handing_over'; return swapId }
+  function tap(engine = claude, nextId = randomUUID()) { from = engine; swapId = nextId; state = 'handing_over'; return swapId }
   async function receipt(engine: string, staleId?: string) {
     if (staleId) {
       put(join(engine === codex ? codexHome : stateDir, 'engine-swap-answer.json'), { assistantId: id, swapId: staleId, engine })
@@ -204,9 +204,10 @@ async function rig(t: TestContext) {
       { type: 'event_msg', payload: { type: 'agent_message', message: 'The fixture passes.' } },
     ].map(x => JSON.stringify(x)).join('\n'))
   }
-  return { ctx, row, home, cwd, codexHome, stateDir, mode, events, posts, requests, children, tap, receipt, tick,
+  return { ctx, row, home, cwd, log, codexHome, stateDir, mode, events, posts, requests, children, tap, receipt, tick,
     codexHistory, releaseQueued: () => { mode.queue = false; swapId = queued; state = 'handing_over'; return queued },
-    undo: () => { state = 'not_done' }, state: () => state }
+    legacyWaiting: () => { state = 'waiting_for_answer' },
+    undo: () => { state = 'not_done'; terminalReason = 'no_answer' }, state: () => state }
 }
 
 test('A. The ordinary keep-alive tick makes zero swap requests off and polls when enabled', async t => {
@@ -356,16 +357,26 @@ test('A busy agent waits. Losing the accepted answer response never starts eithe
   assert.deepEqual(r.events, ['handover', 'stop claude-code', 'start codex', 'started', 'answer'])
 })
 
-test('A failed report is retried after the source and original instructions have been restored', async t => {
+test('A failed launch retries its report before restoring instructions or starting the source', async t => {
   const r = await rig(t)
-  r.tap()
+  const swap = r.tap()
   r.mode.failStart = r.mode.failReport = true
   await r.tick()
-  assert.deepEqual([...r.children.keys()], [claude])
-  assert.equal(read(join(r.cwd, 'AGENTS.md')), 'Keep my instructions.\n')
+  const me = await r.ctx.swapClient('fixture-codex-pair').get('integrations/me')
+  assert.deepEqual(me.json.assistants.map((a: any) => a.assistant_id), [id])
+  assert.equal(r.state(), 'starting')
+  assert.deepEqual([...r.children.keys()], [])
+  const journal = () => JSON.parse(read(join(r.stateDir, 'engine-swap.json')))
+  assert.match(journal().swap.failure, /could not start/)
+  assert.match(read(join(r.cwd, 'AGENTS.md')), /prior work context/)
+  await r.tick()
+  assert.equal(r.requests.filter(path => path === swap + '/failed').length, 2)
   r.mode.failReport = false
   await r.tick()
+  await r.tick()
   assert.equal(r.state(), 'not_done')
+  assert.deepEqual(journal().settled, [swap])
+  assert.equal(read(join(r.cwd, 'AGENTS.md')), 'Keep my instructions.\n')
   assert.equal(r.events.filter(e => e === 'start claude-code').length, 1)
 })
 
@@ -412,7 +423,8 @@ test('The pairing advertises engine_swap only when enabled', async () => {
 
 test('A failed reverse start returns to the same Codex folder and conversation', async t => {
   const r = await rig(t)
-  r.tap()
+  r.codexHistory()
+  const forward = r.tap()
   await r.tick()
   await r.receipt(codex)
   await r.tick()
@@ -427,6 +439,7 @@ test('A failed reverse start returns to the same Codex folder and conversation',
   assert.deepEqual([...r.children.keys()], [codex])
   assert.deepEqual(folderContents(r.cwd), codexWorkspace)
   assert.equal(read(join(r.codexHome, 'threads.json')), threads)
+  assert.equal(existsSync(join(r.codexHome, 'threads-during-' + forward + '.json')), false)
   assert.equal(r.posts.at(-1).engine, claude)
   assert.equal(r.posts.at(-1).op, 'failed')
 })
@@ -568,7 +581,7 @@ test('A receipt needs a completed turn and the running target generation', async
   assert.equal(r.state(), 'done')
 })
 
-test('The connector guide and markdown mirror describe the pause and receipt', async () => {
+test('The connector guide and markdown mirror pin all eight engine swap rulings', async () => {
   const { pickCapabilities, ENGINE_SWAP_GUIDANCE } = await import('../lib/capabilities.ts')
   const guide = pickCapabilities(null, ['engine_swap']).text
   const mirror = read(join(import.meta.dirname, '..', 'README.md'))
@@ -576,9 +589,19 @@ test('The connector guide and markdown mirror describe the pause and receipt', a
   assert.ok(pickCapabilities(served, ['engine_swap']).text.includes(ENGINE_SWAP_GUIDANCE))
   assert.equal(pickCapabilities(served, []).text, served.text)
   assert.ok(mirror.includes(ENGINE_SWAP_GUIDANCE))
-  for (const term of ['engine_swap', 'engine-swap-pending.json', 'engine-swap-answer.json', 'busy-safe pause']) {
-    assert.ok(guide.includes(term), term)
-    assert.ok(mirror.includes(term), term)
+  const rulings = [
+    'Both paired connectors must declare engine_swap. The switch defaults to off and both connector guides publish these same rules.',
+    'A busy-safe pause holds turn admission through the supervisor stop. A busy or unknown process stays running until its generation can confirm an idle pause.',
+    'The private handover uses mode 0600 and only screened task title, branch, relative file names and open questions. Missing facts yield an empty note. Delete both handover copies after use.',
+    'Preserve instruction bytes and concurrent owner edits. Remove only unchanged generated content. Reserve thread archives without replacing existing files on either leg.',
+    'Journal the first confirmed Codex binding under the agent lock. Keep Claude keep-alive excluded through an empty work list, a 404, a restart or switch-off.',
+    'A no_answer timeout is terminal. Journal and retry its failure report even while the target is busy. Ignore late receipts.',
+    'Verify the specific swap ID, pairings, route, workspace and pinned session. Restart the source only after safe target shutdown, terminal return and a fresh source binding. Retain settled IDs across restarts to prevent replay.',
+    'Capture engine-swap-pending.json at launch. After delivery and successful completion of the same answering turn, atomically write engine-swap-answer.json with the swap, assistant, engine, session, launch, turn and running process generation. Progress alone leaves the swap waiting.',
+  ]
+  for (const ruling of rulings) {
+    assert.ok(guide.includes(ruling), ruling)
+    assert.ok(mirror.includes(ruling), ruling)
   }
 })
 
@@ -682,6 +705,7 @@ test('A status read that observes a timeout on restart never launches the expire
     return client
   }
   await r.tick()
+  assert.equal(r.posts.at(-1)?.body?.reason, 'no_answer')
   await r.tick()
   assert.deepEqual([...r.children.keys()], [claude])
   assert.deepEqual(r.posts.map(p => p.op), ['handover', 'failed'])
@@ -794,4 +818,344 @@ test('A session pin changed while the target stops prevents restoration and sour
   assert.equal(r.events.includes('start claude-code'), false)
   assert.deepEqual(folderContents(r.cwd), staged)
   assert.ok(JSON.parse(read(join(r.stateDir, 'engine-swap.json'))).swap)
+})
+
+test('A source without exported facts has an empty handover', async t => {
+  const r = await rig(t)
+  rmSync(join(r.stateDir, 'engine-swap-facts.json'))
+  r.tap()
+  await r.tick()
+  const note = r.posts.find(p => p.op === 'handover').body.note
+  assert.deepEqual(note, { asked: '', done: '', open: '', files: [] })
+})
+
+test('A completed round trip preserves owner bytes and removes both private notes', async t => {
+  const r = await rig(t)
+  const path = join(r.cwd, 'AGENTS.md'), source = join(r.stateDir, 'engine-swap-handover.json')
+  const original = Buffer.from([0xff, 0, 0x61, 13, 10]), edit = Buffer.from([0xfe, 0x62, 13, 10])
+  writeFileSync(path, original)
+  const transcript = transcriptPathFor({ configDir: r.row.recipe.claudeConfigDir, cwd: r.cwd, sessionId: r.row.sessionId })
+  const { scanText } = await import('../lib/secret-scan.mjs')
+  const sentinel = 'AKIA' + 'Z'.repeat(16)
+  assert.deepEqual(scanText('fixture', sentinel).map(f => f.rule), ['aws_access_key_id'])
+  appendFileSync(transcript, '\n' + JSON.stringify({ type: 'user', message: { content: sentinel } }))
+  appendFileSync(join(dirname(transcript), 'memory', 'MEMORY.md'), sentinel)
+  const makeClient = r.ctx.swapClient
+  const sourceModes: number[] = []
+  r.ctx.swapClient = token => {
+    const client = makeClient(token), post = client.post
+    client.post = async (url, body) => {
+      if (url.endsWith('/handover') && existsSync(source)) {
+        sourceModes.push(statSync(source).mode & 0o777)
+        assert.equal(JSON.stringify(body.note).includes(sentinel), false)
+      }
+      return post(url, body)
+    }
+    return client
+  }
+  const id = r.tap()
+  await r.tick()
+  assert.deepEqual(sourceModes, [0o600])
+  const staged = join(r.cwd, '.bgos-handover-' + id + '.json')
+  assert.equal(statSync(staged).mode & 0o777, 0o600)
+  assert.equal(existsSync(source), false)
+  appendFileSync(path, edit)
+  await r.receipt('codex')
+  await r.tick()
+  assert.equal(existsSync(staged), false)
+  r.tap('codex')
+  await r.tick()
+  await r.receipt('claude-code')
+  await r.tick()
+  assert.deepEqual(readFileSync(path), Buffer.concat([original, edit]))
+})
+
+test('Two watcher processes and a restart after the target supervisor accepts a launch', { timeout: 20000 }, async t => {
+  const r = await rig(t)
+  const supervisor = r.ctx.engineServices()
+  const swapId = r.tap()
+  const own = new Set<ChildProcess>()
+  t.after(() => { for (const p of own) p.kill() })
+  const admitted = Promise.withResolvers<void>(), launched = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  function watcher(interruptAfterLaunch = false) {
+    const p = fork(join(import.meta.dirname, 'fixtures', 'engine-swap-watcher.mjs'), [], { execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'] })
+    own.add(p)
+    const exited = once(p, 'exit').then(result => { own.delete(p); return result })
+    let held: string[] | undefined, serviceCalls = 0, firstIdle = true
+    p.on('message', async (m: any) => {
+      if ('held' in m) { held = m.held; return }
+      try {
+        serviceCalls++
+        if (interruptAfterLaunch && m.method === 'idle' && firstIdle) {
+          firstIdle = false
+          admitted.resolve()
+          await release.promise
+        }
+        const value = await (supervisor as any)[m.method](...m.args)
+        if (interruptAfterLaunch && m.method === 'start') {
+          launched.resolve()
+          return
+        }
+        p.send({ value })
+      } catch (error) { if (p.connected) p.send({ error: String(error) }) }
+    })
+    p.send({ row: r.row, home: r.home, url: r.ctx.credentials.backendUrl })
+    return { p, exited, result: () => ({ held, serviceCalls }) }
+  }
+  const first = watcher(true)
+  await admitted.promise
+  const second = watcher()
+  assert.equal((await second.exited)[0], 0)
+  assert.deepEqual(second.result(), { held: [r.row.assistantId], serviceCalls: 0 })
+  release.resolve()
+  await launched.promise
+  first.p.kill('SIGTERM')
+  assert.equal((await first.exited)[1], 'SIGTERM')
+  const journalPath = join(r.stateDir, 'engine-swap.json')
+  const journal = () => JSON.parse(read(journalPath))
+  assert.equal(journal().swap.phase, 'start')
+  assert.equal(journal().swap.launchAttempted, true)
+  const restarted = watcher()
+  assert.equal((await restarted.exited)[0], 0)
+  assert.equal(r.state(), 'waiting_for_answer')
+  await r.receipt('codex')
+  assert.equal((await watcher().exited)[0], 0)
+  assert.equal(r.state(), 'done')
+  assert.deepEqual(journal().settled, [swapId])
+  assert.deepEqual(r.events, ['handover', 'stop claude-code', 'start codex', 'started', 'answer'])
+})
+
+test('A first Codex binding survives an empty list, a 404 and an ordinary keep-alive restart', async t => {
+  const r = await rig(t), makeClient = r.ctx.swapClient
+  let workStatus = 200
+  r.ctx.swapClient = token => {
+    const client = makeClient(token), get = client.get
+    client.get = path => path.endsWith('/work')
+      ? Promise.resolve({ ok: workStatus === 200, status: workStatus, json: [], text: '', error: null }) : get(path)
+    return client
+  }
+  r.tap(codex)
+  assert.ok((await r.tick()).has(r.row.assistantId))
+  const path = join(r.stateDir, 'engine-swap.json')
+  assert.equal(JSON.parse(read(path)).engine, codex)
+  workStatus = 404
+  assert.ok((await r.tick()).has(r.row.assistantId))
+  const sweep = { ...r.ctx, fetchKeepAlive: async () => ({ ok: true, status: 200, json: { enabled: true, assistantIds: [id] } }),
+    execSync: () => ({ code: 1, stdout: '' }), exec: async () => ({ code: 1, stdout: '' }), pidAlive: () => false }
+  r.mode.off = true
+  assert.deepEqual((await runKeepAliveSweep(sweep as any)).agents, [])
+  r.mode.off = false
+  workStatus = 200
+  r.tap(claude)
+  assert.equal((await r.tick()).size, 0)
+  assert.equal(JSON.parse(read(path)).engine, claude)
+})
+
+test('A timeout reports and retries while busy, without accepting a late receipt', async t => {
+  const r = await rig(t), swap = r.tap()
+  await r.tick()
+  r.undo()
+  r.mode.busy = r.mode.failReport = true
+  await r.tick()
+  const pending = JSON.parse(read(join(r.stateDir, 'engine-swap.json'))).swap
+  assert.equal(pending.failure, 'no_answer')
+  assert.equal(r.requests.filter(path => path === swap + '/failed').length, 1)
+  await r.receipt(codex)
+  r.mode.failReport = false
+  await r.tick()
+  await r.tick()
+  assert.deepEqual([...r.children.keys()], [codex])
+  assert.equal(r.posts.filter(p => p.op === 'failed' && p.body.reason === 'no_answer').length, 1)
+  r.mode.busy = false
+  await r.tick()
+  assert.deepEqual([...r.children.keys()], [claude])
+  assert.equal(r.posts.filter(p => p.op === 'answer').length, 0)
+  assert.equal(r.requests.filter(path => path === swap + '/failed').length, 2)
+})
+
+for (const direction of ['forward', 'return']) {
+  test('An occupied ' + direction + ' thread archive refuses the swap before the source stops', async t => {
+    const r = await rig(t)
+    const swap = r.tap(), threads = join(r.codexHome, 'threads.json')
+    put(threads, 'original map')
+    if (direction === 'return') {
+      await r.tick()
+      await r.receipt(codex)
+      await r.tick()
+      put(threads, 'current map')
+      r.tap(codex)
+    }
+    const archive = join(r.codexHome, 'threads-' + (direction === 'forward' ? 'before-' : 'during-') + swap + '.json')
+    const map = readFileSync(threads), ownerBytes = Buffer.from([0xff, 0, 13, 10])
+    writeFileSync(archive, ownerBytes)
+    const before = r.events.length
+    await r.tick()
+    await r.tick()
+    assert.deepEqual(readFileSync(archive), ownerBytes)
+    assert.deepEqual(readFileSync(threads), map)
+    assert.equal(r.events.slice(before).some(e => e.startsWith('stop ')), false)
+    assert.deepEqual([...r.children.keys()], [direction === 'forward' ? claude : codex])
+  })
+}
+
+for (const serverReturned of [true, false]) {
+  test('A 0.91.37 waiting journal recovers after upgrade with ' + (serverReturned ? 'a terminal return' : 'an active swap'), async t => {
+    const r = await rig(t)
+    // Captured from the 0.91.37 writer. Only the synthetic home varies between runs.
+    const { journal, note } = JSON.parse(read(join(import.meta.dirname, 'fixtures', 'engine-swap-0.91.37.json')))
+    const swap = r.tap(claude, journal.swap.id), path = join(r.stateDir, 'engine-swap.json')
+    const settingsPath = join(r.codexHome, 'agent.json'), settings = JSON.parse(read(settingsPath))
+    for (const edit of journal.edits) {
+      if (edit.kind === 'workdir') edit.old = settings.workdir
+      if (edit.kind === 'directory') mkdirSync(join(r.cwd, edit.rel))
+      if (edit.kind === 'block') appendFileSync(join(r.cwd, edit.rel), edit.block)
+      if (edit.kind === 'copy') put(join(r.cwd, edit.rel), edit.group === 'turn' ? note : 'Review the tests.')
+    }
+    put(settingsPath, { ...settings, workdir: r.cwd })
+    put(path, journal)
+    put(join(r.codexHome, 'engine-swap-pending.json'), { swapId: swap, assistantId: id, engine: codex, sessionId: pin })
+    const services = r.ctx.engineServices()
+    await services.stop(claude)
+    await services.start(codex)
+    r.legacyWaiting()
+    if (serverReturned) r.undo()
+    const makeClient = r.ctx.swapClient
+    let wrongId = true
+    r.ctx.swapClient = token => {
+      const client = makeClient(token), get = client.get
+      client.get = async path => {
+        const result = await get(path)
+        if (wrongId && path.endsWith('/' + swap)) result.json.id = randomUUID()
+        return result
+      }
+      return client
+    }
+    await r.tick()
+    assert.ok(r.requests.includes(swap))
+    assert.deepEqual([...r.children.keys()], [codex])
+    assert.match(JSON.parse(read(path)).recovery, /pairing/)
+    assert.ok(r.log.some(line => /recover|upgrade/i.test(line)))
+    wrongId = false
+    put(join(r.stateDir, 'session-id'), randomUUID())
+    await r.tick()
+    assert.deepEqual([...r.children.keys()], [codex])
+    put(join(r.stateDir, 'session-id'), pin)
+    await r.tick()
+    await r.tick()
+    const saved = JSON.parse(read(path))
+    assert.equal(saved.swap, null)
+    assert.ok(saved.schemaVersion >= 1)
+    assert.deepEqual(saved.settled, [swap])
+    assert.deepEqual([...r.children.keys()], [claude])
+    assert.equal(read(join(r.cwd, 'AGENTS.md')), 'Keep my instructions.\n')
+    assert.equal(existsSync(join(r.cwd, '.bgos-handover-' + swap + '.json')), false)
+    assert.deepEqual(JSON.parse(read(settingsPath)), settings)
+    assert.equal(r.posts.some(p => p.op === 'answer'), false)
+    assert.equal(r.posts.at(-1)?.op, 'failed')
+  })
+}
+
+test('A failure acknowledgement cannot restart a source on stale status or a target binding', async t => {
+  const r = await rig(t), swap = r.tap(), makeClient = r.ctx.swapClient
+  let proof = 'active'
+  r.mode.failStart = true
+  r.ctx.swapClient = token => {
+    const client = makeClient(token), get = client.get
+    client.get = async path => {
+      const result = await get(path)
+      if (r.state() !== 'not_done') return result
+      if (path.endsWith('/' + swap)) {
+        if (proof === 'active') result.json.state = 'starting'
+        if (proof === 'wrong swap') result.json.id = randomUUID()
+      }
+      if (proof === 'target binding' && path === 'integrations/me')
+        result.json.assistants = token === 'fixture-codex-pair' ? [{ assistant_id: id, agent_route: route }] : []
+      return result
+    }
+    return client
+  }
+  for (proof of ['active', 'wrong swap', 'target binding']) {
+    await r.tick()
+    assert.deepEqual([...r.children.keys()], [])
+    assert.match(read(join(r.cwd, 'AGENTS.md')), /prior work context/)
+  }
+  proof = 'returned'
+  await r.tick()
+  assert.deepEqual([...r.children.keys()], [claude])
+  assert.equal(r.events.filter(e => e === 'start claude-code').length, 1)
+})
+
+test('Both thread archives are exclusively linked and journaled before the corresponding pause', async t => {
+  const r = await rig(t), services = r.ctx.engineServices(), pause = services.pause
+  const swap = r.tap(), path = join(r.codexHome, 'threads.json')
+  const before = 'threads-before-' + swap + '.json', during = 'threads-during-' + swap + '.json'
+  const reservations: string[] = []
+  services.pause = async engine => {
+    const journal = JSON.parse(read(join(r.stateDir, 'engine-swap.json')))
+    const edit = journal.edits.find((e: any) => e.kind === 'threads')
+    const name = engine === claude ? edit.archive : edit.returnArchive
+    assert.equal(name, engine === claude ? before : during)
+    assert.equal(statSync(join(r.codexHome, name), { bigint: true }).ino, statSync(path, { bigint: true }).ino)
+    reservations.push(name)
+    await pause(engine)
+  }
+  put(path, 'original map')
+  await r.tick()
+  await r.receipt(codex)
+  await r.tick()
+  put(path, 'new map')
+  r.tap(codex)
+  await r.tick()
+  await r.receipt(claude)
+  await r.tick()
+  assert.deepEqual(reservations, [before, during])
+  assert.equal(read(path), 'original map')
+  assert.equal(read(join(r.codexHome, during)), 'new map')
+  assert.equal(existsSync(join(r.codexHome, before)), false)
+})
+
+test('Replacing the original archive before a reverse swap keeps Codex running', async t => {
+  const r = await rig(t), swap = r.tap()
+  const threads = join(r.codexHome, 'threads.json'), archive = join(r.codexHome, 'threads-before-' + swap + '.json')
+  put(threads, 'original map')
+  await r.tick()
+  await r.receipt(codex)
+  await r.tick()
+  put(threads, 'current map')
+  // Retain the original inode, so the replacement cannot reuse its file number.
+  const { renameSync } = await import('node:fs')
+  renameSync(archive, archive + '.saved')
+  put(archive, 'owner replacement')
+  r.tap(codex)
+  await r.tick()
+  assert.deepEqual([...r.children.keys()], [codex])
+  assert.equal(read(archive), 'owner replacement')
+  assert.equal(read(archive + '.saved'), 'original map')
+  assert.equal(read(threads), 'current map')
+  assert.equal(r.events.includes('stop codex'), false)
+})
+
+test('Restoring an unversioned archive preserves its bytes across later live map writes', async t => {
+  const r = await rig(t), swap = r.tap()
+  const path = join(r.stateDir, 'engine-swap.json'), threads = join(r.codexHome, 'threads.json')
+  put(threads, 'original map')
+  await r.tick()
+  await r.receipt(codex)
+  await r.tick()
+  const journal = JSON.parse(read(path))
+  delete journal.schemaVersion
+  const record = journal.edits.find((e: any) => e.kind === 'threads')
+  delete record.original
+  delete record.detached
+  put(path, journal)
+  put(threads, 'current map')
+  r.tap(codex)
+  await r.tick()
+  await r.receipt(claude)
+  await r.tick()
+  assert.equal(read(threads), 'original map')
+  put(threads, 'owner edit')
+  assert.equal(read(join(r.codexHome, 'threads-before-' + swap + '.json')), 'original map')
+  assert.equal(read(join(r.codexHome, 'threads-during-' + swap + '.json')), 'current map')
 })

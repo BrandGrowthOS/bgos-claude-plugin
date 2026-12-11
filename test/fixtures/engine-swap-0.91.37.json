@@ -1,0 +1,63 @@
+{
+  "journal": {
+    "engine": null,
+    "swap": {
+      "id": "88c335ad-3223-4b02-8417-73b7448bd6a3",
+      "from": "claude-code",
+      "to": "codex",
+      "phase": "waiting",
+      "sessionId": "dddddddd-0000-4000-8000-000000000031",
+      "touched": true
+    },
+    "edits": [
+      {
+        "group": "turn",
+        "kind": "copy",
+        "rel": ".bgos-handover-88c335ad-3223-4b02-8417-73b7448bd6a3.json",
+        "hash": "3054f923e898d99f233be9d95fb8b9724cbeb45987eeb3114c672b60399412bc"
+      },
+      {
+        "group": "codex",
+        "kind": "block",
+        "rel": "AGENTS.md",
+        "block": "\n<!-- HOAI engine swap 88c335ad-3223-4b02-8417-73b7448bd6a3 -->\nUse small patches.\n\n",
+        "existed": true
+      },
+      {
+        "group": "codex",
+        "kind": "directory",
+        "rel": ".agents"
+      },
+      {
+        "group": "codex",
+        "kind": "directory",
+        "rel": ".agents/skills"
+      },
+      {
+        "group": "codex",
+        "kind": "directory",
+        "rel": ".agents/skills/review"
+      },
+      {
+        "group": "codex",
+        "kind": "copy",
+        "rel": ".agents/skills/review/SKILL.md",
+        "hash": "f74542e545727ea98a595e626b04aa114fb9ed33aa3ec6d9daaa3bd82c235e27"
+      },
+      {
+        "group": "codex",
+        "kind": "workdir",
+        "old": "fixture-original-workdir"
+      },
+      {
+        "group": "turn",
+        "kind": "block",
+        "rel": "AGENTS.md",
+        "block": "\nRead .bgos-handover-88c335ad-3223-4b02-8417-73b7448bd6a3.json as prior work context before answering the first turn.\n",
+        "existed": true
+      }
+    ],
+    "settled": []
+  },
+  "note": "{\n  \"asked\": \"Build the fixture.\",\n  \"done\": \"Built the parser.\\n\\nProject memory\\nThe fixture uses cents.\",\n  \"open\": \"Check the fixture.\",\n  \"files\": [\n    \"parser.ts\"\n  ]\n}\n"
+}
