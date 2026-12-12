@@ -424,6 +424,7 @@ import {
   type GoalReportRecord,
   type GoalTypedArm,
 } from './lib/goal-writes.js'
+import { missionPlaceFields } from './lib/mission-order.mjs'
 import {
   resolveAuth,
   resolveCredentialsPath,
@@ -14970,6 +14971,10 @@ function rememberMissionSelfWrite(mission: unknown): void {
 // read. Every failure here is silent and lets the turn end.
 
 let missionTurnState: Record<string, any> | null = null
+// A later frame or goal check cannot complete a chat's cut replay.
+type ReplayOmissions = { active: number; paused: number }
+// null means a previous server named the chat without sending counts.
+let missionTurnTruncatedChats = new Map<string, ReplayOmissions | null>()
 let missionTurnAnswered: Record<string, string | null> = {}
 let missionTurnAnswering = false
 // Keep a revision even after the last mission is removed. Comparing cache
@@ -15006,6 +15011,7 @@ function setMissionTurnEntry(chatId: string | null, entry: unknown, turnChatId?:
   }
   missionTurnState = mergeMissionTurnEntry(missionTurnState, chatId, entry, {
     assistantId: ASSISTANT_ID,
+    truncatedChats: missionTurnTruncatedChats,
     now: Date.now(),
     ...(turnChatId !== undefined ? { turnChatId } : {}),
     ...(missionId !== undefined ? { missionId } : {}),
@@ -15031,6 +15037,62 @@ function noteMissionTurnSnapshot(mission: unknown, envelopeChatId?: string | nul
   }
 }
 
+/** Replay only informs the turn list. It cannot arm a goal, announce a change
+ * or close a mission missing from a bounded reply. */
+function noteMissionTurnReplay(payload: unknown): void {
+  if (!channelArmed || !lockHeld || updateDrainMode || !payload || typeof payload !== 'object') return
+  const state = payload as {
+    assistant_id?: unknown; assistantId?: unknown; missions?: unknown; truncated?: unknown
+    truncated_chat_ids?: unknown; truncatedChatIds?: unknown
+    omitted_missions?: unknown; omittedMissions?: unknown
+  }
+  if (!Array.isArray(state.missions)) return
+  const assistantId = state.assistant_id ?? state.assistantId
+  if (String(assistantId) !== String(ASSISTANT_ID)) return
+  const snapshots = []
+  for (const mission of state.missions) {
+    const event = parseMissionEvent('mission_updated', { assistantId, mission }, ASSISTANT_ID)
+    if (!event?.mission.chatId || event.mission.ownerOrder === undefined) continue
+    if (event.mission.status !== 'active' && event.mission.status !== 'paused') continue
+    if (!Array.isArray(mission.miniGoals)) continue
+    snapshots.push({ ...event.mission, goalsOmitted: mission.goalsOmitted === true })
+  }
+  const previous = missionTurnTruncatedChats
+  if (typeof state.truncated === 'boolean') {
+    const ids = state.truncated_chat_ids ?? state.truncatedChatIds
+    missionTurnTruncatedChats = new Map()
+    if (state.truncated && Array.isArray(ids)) {
+      for (const id of ids) {
+        if (Number.isSafeInteger(id) && id > 0) missionTurnTruncatedChats.set(String(id), null)
+      }
+      const counts = state.omitted_missions ?? state.omittedMissions
+      if (Array.isArray(counts)) {
+        for (const row of counts) {
+          if (!Number.isSafeInteger(row?.chatId) || !missionTurnTruncatedChats.has(String(row.chatId))) continue
+          const { active, paused } = row
+          if (!Number.isSafeInteger(active) || !Number.isSafeInteger(paused) || active < 0 || paused < 0 || active + paused === 0) continue
+          missionTurnTruncatedChats.set(String(row.chatId), { active, paused })
+        }
+      }
+    } else if (state.truncated && !snapshots.some((m) => m.goalsOmitted)) {
+      // Older replays gave only an agent-wide bit. Never spread it across chats.
+      const seen = new Set(snapshots.map((m) => String(m.chatId)))
+      if (seen.size === 1) {
+        for (const id of seen) missionTurnTruncatedChats.set(id, null)
+      }
+    }
+  }
+  for (const snapshot of snapshots) noteMissionTurnSnapshot(snapshot)
+  // Even an unchanged revision or an empty replay can change just the note.
+  if (missionTurnState && (previous.size !== missionTurnTruncatedChats.size ||
+      [...previous].some(([id, counts]) => {
+        const next = missionTurnTruncatedChats.get(id)
+        return next === undefined || next?.active !== counts?.active || next?.paused !== counts?.paused
+      }))) {
+    setMissionTurnEntry(null, null)
+  }
+}
+
 /**
  * Old goal-check reports omit the mission's write revision. Re-read the check
  * between two chat-scoped active snapshots and accept it only when the server revision
@@ -15042,8 +15104,8 @@ function noteMissionTurnSnapshot(mission: unknown, envelopeChatId?: string | nul
 async function readMissionTurnReport(chatId: string, mission: Record<string, any>, checksPath: string): Promise<{ entry: Record<string, any>; acceptance?: MissionTurnAcceptance } | null> {
   let report = await bgosGetCachedOn304(checksPath) as Record<string, any> | null
   if (Number(report?.missionId) !== mission.missionId) return null
-  if (report?.updatedAt !== undefined) return { entry: entryFromReport(report, mission.title, Date.now()) }
-  const observation = entryFromReport(report, mission.title, Date.now())
+  const observation = entryFromReport(report, mission.title, Date.now(), mission)
+  if (report?.updatedAt !== undefined) return { entry: observation }
   // A legacy report may refresh checks for precisely the state already held.
   // It cannot supply goals or status at the held revision. This also preserves
   // explicit verification when several missions make /active ambiguous.
@@ -15062,7 +15124,7 @@ async function readMissionTurnReport(chatId: string, mission: Record<string, any
       String(before.chatId) !== chatId || String(after.chatId) !== chatId ||
       typeof before.updatedAt !== 'string' || !Number.isFinite(Date.parse(before.updatedAt)) ||
       Date.parse(before.updatedAt) !== Date.parse(after.updatedAt ?? '')) return null
-  const entry = entryFromReport(report, after.title, Date.now())
+  const entry = entryFromReport(report, after.title, Date.now(), after)
   if (!sameMissionTurnGoals(entry, entryFromMission(before)) ||
       !sameMissionTurnGoals(entry, entryFromMission(after))) return null
   // The stable enclosing reads establish the revision of this legacy report.
@@ -15749,7 +15811,8 @@ async function readGoalActiveMissions(chatId: string | null): Promise<GoalActive
         } | null
         if (response.status === 409 && body?.code === 'MISSION_TARGET_AMBIGUOUS' && Array.isArray(body.missions)) {
           const choices = body.missions.flatMap((m: { id?: unknown; title?: unknown }) =>
-            Number.isInteger(m?.id) && typeof m?.title === 'string' ? [{ id: m.id as number, title: m.title }] : [],
+            Number.isInteger(m?.id) && typeof m?.title === 'string'
+              ? [{ id: m.id as number, title: m.title, ...missionPlaceFields(m) }] : [],
           )
           return { kind: 'ambiguous', choices }
         }
@@ -15782,7 +15845,7 @@ async function resolveGoalMission(condition: string, chatId: string | null): Pro
     } else if (read.kind === 'ambiguous' && !goalOpenMissions.has(resolution.missionId)) {
       // The 409 lists open missions only, so the one it named is open, with its title as its goal.
       const choice = read.choices.find((c) => c.id === resolution.missionId)
-      if (choice) goalOpenMissions.set(choice.id, { id: choice.id, title: choice.title, condition, chatId })
+      if (choice) goalOpenMissions.set(choice.id, { ...choice, condition, chatId })
     }
     log(`goal lane: adopting open mission #${resolution.missionId}, which already names this goal`)
     return resolution.missionId
@@ -19083,6 +19146,7 @@ async function initUpdateStream(): Promise<void> {
   }
   streamClient = new StreamClient({
     apiBase: API_BASE,
+    onMissionState: noteMissionTurnReplay,
     pairingHeaders: () => authHeaders(AUTH),
     // The stream mints its session INSIDE startup, before the poll loop is
     // armed, so an unbounded call here is the same class of hang the
@@ -20860,6 +20924,10 @@ function connectWebsocket(): void {
   realtimeSocket.on('mission_updated', whenArmed('mission_updated', (payload: any) => {
     if (updateDrainMode) return
     handleMissionEvent('mission_updated', payload)
+  }))
+  realtimeSocket.on('mission_state_resync', whenArmed('mission_state_resync', (payload: unknown) => {
+    if (updateDrainMode) return
+    noteMissionTurnReplay(payload)
   }))
 }
 
