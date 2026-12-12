@@ -372,7 +372,6 @@ import {
   askRetireBody,
   askWaitSeconds,
   askWithdrawnText,
-  askAnsweredByOwner,
   buildAskAnsweredEvent,
   buildAskWithdrawnEvent,
   type AskQuestionInput,
@@ -14646,15 +14645,21 @@ function announceCompleteAsks(via: string): void {
     for (const q of ask.questions) rememberAnnouncedClick(q.messageId)
     const event = buildAskAnsweredEvent(ask, { assistantId: String(ASSISTANT_ID) })
     const ageMin = Math.round((Date.now() - ask.postedAt) / 60_000)
+    // The owner's own answer only when the server stamped every answer as the
+    // owner's, given in person (answeredByUserId with humanPrincipal), on the
+    // options this daemon posted, judged on this process's memory alone
+    // (askTracker.answeredByOwner): a group THIS process posted, every answer
+    // one THIS process read off a backend row. Never on pending-asks.json,
+    // which the agent's own shell can write (rvtapstream2 G1): a group adopted
+    // from disk or answered by another daemon is announced, but opens no
+    // owner turn. Judged now, before any later merge of the file.
+    const ownerAnswered = askTracker.answeredByOwner(ask.askId, USER_ID)
     void trackMessageOperation(() =>
       channelNotify(() => ({
-          // The owner's own answer only when the server stamped every answer
-          // as the owner's, given in person (answeredByUserId with
-          // humanPrincipal), on the options this daemon posted
-          // (askAnsweredByOwner): then it opens, or keeps, an owner turn once,
-          // under its ask:<id> fire (the owner answer rule). Any other answer is
-          // noted like any other untracked card, as before.
-          content: privateTapCardNoting({ tracker: privateTurns, lane: 'ask', ownerUserId: USER_ID, chatId: ask.chatId, messageId: ask.questions[0]?.messageId, tapperUserId: null, humanPrincipal: isHumanClick(null), answeredAt: null, receivedAt: Date.now(), callbackData: '', customText: null, posted: false, askId: ask.askId, ownerAnswered: askAnsweredByOwner(ask, USER_ID), content: event.content }),
+          // The owner's own answer (ownerAnswered above) opens, or keeps, an
+          // owner turn once, under its ask:<id> fire (the owner answer rule).
+          // Any other answer is noted like any other untracked card, as before.
+          content: privateTapCardNoting({ tracker: privateTurns, lane: 'ask', ownerUserId: USER_ID, chatId: ask.chatId, messageId: ask.questions[0]?.messageId, tapperUserId: null, humanPrincipal: isHumanClick(null), answeredAt: null, receivedAt: Date.now(), callbackData: '', customText: null, posted: false, askId: ask.askId, ownerAnswered, content: event.content }),
           meta: event.meta,
         })),
     )

@@ -167,6 +167,18 @@ test('ownerTapOpens: the poll carries the stream\'s proof unless BGOS_UPDATE_STR
   for (const [env, expected] of [[{}, true], [{ BGOS_UPDATE_STREAM: '' }, true], [{ BGOS_UPDATE_STREAM: 'true' }, true], [{ BGOS_UPDATE_STREAM: 'false' }, false]] as const) {
     assert.equal(carries(env), expected, JSON.stringify(env))
   }
+  // rvtapstream2 N1: the off words are decided in one place (updateStreamSwitchedOff): false, 0, off, no, any case, trimmed.
+  const switchedOff = (privateTurn as any).updateStreamSwitchedOff as (value: unknown) => boolean
+  assert.equal(typeof switchedOff, 'function', 'lib/private-turn.mjs exports updateStreamSwitchedOff')
+  assert.deepEqual([...(privateTurn as any).UPDATE_STREAM_OFF_WORDS], ['false', '0', 'off', 'no'])
+  for (const word of ['false', 'FALSE', 'False', ' false', 'false ', '\tfalse\n', '0', ' 0 ', 'off', 'OFF', 'Off ', 'no', 'NO', ' No ']) {
+    assert.equal(switchedOff(word), true, `off: ${JSON.stringify(word)}`)
+    assert.equal(carries({ BGOS_UPDATE_STREAM: word }), false, `the poll carries no proof: ${JSON.stringify(word)}`)
+  }
+  for (const word of [undefined, null, '', '   ', 'true', 'TRUE', '1', 'yes', 'on', 'nope', 'f', 'n', 'falsey', 'no way', '00', 0, false]) {
+    assert.equal(switchedOff(word), false, `not off: ${JSON.stringify(word)}`)
+    if (typeof word === 'string' || word === undefined) assert.equal(carries({ BGOS_UPDATE_STREAM: word }), true, `the poll carries the proof: ${JSON.stringify(word)}`)
+  }
   assert.equal(ownerTapOpens({ ...fresh, lane: 'poll', pollProof: true } as any), true, 'the poll, carrying the proof')
   assert.equal(ownerTapOpens({ ...fresh, lane: 'poll', pollProof: false } as any), false, 'the poll, BGOS_UPDATE_STREAM=false')
   assert.equal(ownerTapOpens({ ...fresh, lane: 'stream', pollProof: false } as any), true, 'the stream is the stream either way')
