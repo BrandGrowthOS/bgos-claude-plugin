@@ -798,7 +798,8 @@ test('re-verify (Medium): server.ts notes the buttons of the reply tool\'s and t
   assert.equal((source.match(/postedButtons\.note\(/g) ?? []).length, 2, 'the reply tool and the plan card')
   assert.match(source, /postedButtons\.note\(msgId, options, safeText\)\n *notePostedButtonCard\(String\(resolvedChatId\), msgId\)\n/)
   assert.match(source, /openPlansByChat\.set\(planChatId, \{[\s\S]{0,2400}?\n {10}\}\)\n(?: *\/\/[^\n]*\n)* *postedButtons\.note\(cardMessageId, bodyBuild\.body\.options, bodyBuild\.body\.text\)\n/)
-  assert.match(source, /\n {2}const postedButton = postedButtons\.posted\(view\.messageId, answer\.callbackData, answer\.buttonText, view\.text\)\n/)
+  // H1 (rvtapstream3): a tap that comes back to the stream because its card's row read failed is never "as posted".
+  assert.match(source, /\n {2}const postedButton = !rowUnread && postedButtons\.posted\(view\.messageId, answer\.callbackData, answer\.buttonText, view\.text\)\n/)
 })
 
 // Unverified tap content cannot retain private authority.

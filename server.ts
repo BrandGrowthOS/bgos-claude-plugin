@@ -18559,8 +18559,13 @@ const roomAgentSettler = createRoomAgentSettler<StreamMessageView & { inboundTra
  * consume any live-tracked baseline entry in the same synchronous step.
  * Poll-first: the set blocks this replay. Stream-first: the consumed
  * baseline keeps selectClickTransitions silent forever after.
+ *
+ * A tap on a card this daemon posted and noted is judged on the card's own
+ * row, never on this payload (review rvtapstream3, H1): see the hand off
+ * below. `rowUnread` is true only when that row read failed and the tap comes
+ * back here to be announced from the stream, never as a private turn.
  */
-function applyStreamButtonsAnswered(update: StreamUpdate): void {
+function applyStreamButtonsAnswered(update: StreamUpdate, rowUnread = false): void {
   // Stamp receipt before routing so a delayed tap can be traced. Log each reason for dropping it.
   const receivedAtMs = Date.now()
   const authorityAtReceipt = streamAuthority !== null
@@ -18653,6 +18658,30 @@ function applyStreamButtonsAnswered(update: StreamUpdate): void {
       `button_clicked SKIPPED for message ${view.messageId} in chat ${chatId}: ${why} ` +
         `(streamAuthority=${authorityAtReceipt})`,
     )
+    return
+  }
+  // H1 (review rvtapstream3): the backend's buttons_answered payload is
+  // { answeredAt, humanPrincipal, answerPayload }, with no card text and no
+  // envelope, so it cannot show the card is still as this daemon posted it,
+  // and every real tap the stream claimed first opened no private turn. A tap
+  // on a card this daemon posted and noted (notePostedButtonCard) is therefore
+  // not announced from this payload: its id goes to the open card path's own
+  // read (readPostedButtonCard, one GET by id), which judges the row's own
+  // text, person flag and stamp (announcePostedButtonAnswer), with the 90 s
+  // window counted from the row's answeredAt, and claims the id in the shared
+  // set, so a tap is announced once whichever lane reads it first. Only a read
+  // that failed, on a card still open and unclaimed, comes back here.
+  const heldCard = postedButtonCards.get(view.messageId)
+  if (decision === 'forward' && !rowUnread && heldCard?.chatId === chatId && !heldCard.settled) {
+    log(
+      `button_clicked RECEIVED on the stream for message ${view.messageId} in chat ${chatId}, ` +
+        `handed to its card's own read (streamAuthority=${authorityAtReceipt})`,
+    )
+    void readPostedButtonCard(chatId, view.messageId).then((outcome) => {
+      if (!outcome.ok && !announcedClickIds.has(view.messageId) && postedButtonCards.get(view.messageId)?.settled === false) {
+        applyStreamButtonsAnswered(update, true)
+      }
+    })
     return
   }
   log(
@@ -18786,7 +18815,8 @@ function applyStreamButtonsAnswered(update: StreamUpdate): void {
   const cardAnswer = answer.card ? { ...answer.card, messageId: view.messageId } : null
   if (cardAnswer) contentLines.splice(0, contentLines.length, cardAnswerText(cardAnswer)!)
   // The raw value and label, as posted: the owner's tap opens a private turn only on a card as this daemon posted it.
-  const postedButton = postedButtons.posted(view.messageId, answer.callbackData, answer.buttonText, view.text)
+  // A tap whose card row could not be read is never shown to be on the card as posted (the payload has no card text).
+  const postedButton = !rowUnread && postedButtons.posted(view.messageId, answer.callbackData, answer.buttonText, view.text)
   void trackMessageOperation(() =>
     channelNotify(() => ({
         // 70f1898b: a tap by anyone but the owner is someone else's words in the turn it reaches. The owner's own tap,
