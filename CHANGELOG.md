@@ -2,6 +2,9 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.9
+
+**An account switch the computer already ran is never reported as refused.** When a Switch now, Switch at limit, Auto or Clear job throws, the Helper watcher used to list it in `refusedRpcIds`, the list HOAI reads as "this job never ran" and that frees a move in the limit of moves in five hours. That was wrong when the job had already been accepted and the agent restarted on the new login (a full disk failing the next registry write, say), so a move that did happen stopped counting. Now only a job that threw before it was accepted and before it changed anything is listed refused. A job that threw later is reported as `failed` under its own id, and that report is kept in memory until the registry records a newer status, because the write that failed may be the registry's own. Guards: `test/helper-account-throw.test.ts` (red before the change: the move's id was listed refused and its status read `restarting`; controls: the same switch with no failed write, and a job refused before any change). This change was built as 0.91.38; that version went to the browser setup guidance below, so it ships as 0.92.9, above 0.92.3 on main and the versions open pull requests and other changes already carry.
 ## 0.92.4
 
 **Agents now explain how to reopen a closed browser.** If the browser is closed, the agent can tell whose computer needs attention, even when someone is using a shared agent. If the owner is away, the agent asks them to unlock the computer and bring Home of Agents to the front. If an action was already sent and its result is unclear, the agent still gets a warning to check the page before trying again.
