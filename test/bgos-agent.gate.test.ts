@@ -86,17 +86,28 @@ const LIVE = '\\r\\n\\x1b[6Gbypass\\x1b[13Gpermissions\\x1b[25Gon\\r\\n'
 // today's live words; screen-after-key honours the key and paints an update notice instead.
 // paint:<name> and late:<name> paint a RECORDED screen (test/fixtures/gate-paints.json) at once,
 // or 14 s after start.
+// gatefix4 (review rvgatefix3): made:<name> paints a MADE start up screen with no footer at once
+// (login-reworded: the recorded 2.1.346 login screen with its heading reworded; menu: a plain
+// numbered menu), and menu-after-key paints that menu after the dev channels key. slow-paint-init
+// and slow-paint-title are slow-paint whose first bytes are escapes that are not CSI: the init
+// real 2.1.346 writes before its first screen (save cursor, scroll region, restore cursor, show
+// cursor), or a window title ended by ST and a tmux passthrough.
 const ignores = mode === 'ignore-key' || mode === 'ignore-digit'
-const CHANNELS_MODES = ['slow-live', 'slow-paint', 'live-reworded', 'screen-after-key']
+const CHANNELS_MODES = ['slow-live', 'slow-paint', 'live-reworded', 'screen-after-key', 'menu-after-key', 'slow-paint-init', 'slow-paint-title']
 const gate = GATES[mode] ?? (ignores || CHANNELS_MODES.includes(mode) ? GATES.channels : undefined)
 const LIVE_REWORDED = '\\x1b[2J\\x1b[H Claude Code\\r\\n \\u276f \\r\\n  \\u23f5\\u23f5 skip permissions mode (shift+tab to cycle)\\r\\n'
 const UPDATED = "\\x1b[2J\\x1b[H Claude Code has been updated to 2.2.0\\r\\n What's new: faster start up\\r\\n Press Enter to continue\\r\\n"
+const MENU = '\\x1b[2J\\x1b[H Claude Code needs one choice before it starts\\r\\n\\r\\n\\x1b[2G' + M + '\\x1b[4G1. Keep the old settings\\r\\n\\x1b[4G2. Start from new settings\\r\\n'
 // update: the update notice is the first screen of the launch
 if (mode === 'update') process.stdout.write(UPDATED)
-const recorded = /^(paint|late):(.+)$/.exec(String(mode))
+if (mode === 'slow-paint-init') process.stdout.write('\\x1b7\\x1b[r\\x1b8\\x1b[?25h')
+if (mode === 'slow-paint-title') process.stdout.write('\\x1b]0;claude\\x1b\\\\\\x1bPtmux;\\x1b\\x1b]0;claude\\x07\\x1b\\\\\\x1b(B\\x1b=')
+const recorded = /^(paint|late|made):(.+)$/.exec(String(mode))
 if (recorded) {
   const paints = JSON.parse(require('node:fs').readFileSync(process.env.HOAI_SIM_PAINTS, 'utf8')).paints
-  setTimeout(() => process.stdout.write(paints[recorded[2]].screen), recorded[1] === 'late' ? 14000 : 0)
+  const made = { 'login-reworded': () => paints['login-2.1.346'].screen.replace('Select login method:', 'Choose how to sign in:'), menu: () => MENU }
+  const screen = recorded[1] === 'made' ? made[recorded[2]]() : paints[recorded[2]].screen
+  setTimeout(() => process.stdout.write(screen), recorded[1] === 'late' ? 14000 : 0)
 }
 const mark = mode === 'ignore-digit' ? ' ' : M
 let shown = 0, real = 0
@@ -113,18 +124,18 @@ process.stdin.on('data', (d) => {
     process.stdout.write('\\x1b[2A' + lines() + '\\r\\n')
   }
   if (text.includes('\\r')) {
-    const next = mode === 'live-reworded' ? LIVE_REWORDED : mode === 'screen-after-key' ? UPDATED : LIVE
+    const next = mode === 'live-reworded' ? LIVE_REWORDED : mode === 'screen-after-key' ? UPDATED : mode === 'menu-after-key' ? MENU : LIVE
     if (gate && real === gate.want) setTimeout(() => process.stdout.write(next), mode === 'slow-live' ? 17000 : 200)
     else setTimeout(() => process.exit(0), 100)
   }
 })
-if (gate) setTimeout(() => process.stdout.write(gate.head + '\\r\\n' + lines() + '\\r\\n Enter to confirm\\r\\n'), mode === 'slow-paint' ? 15000 : 0)
+if (gate) setTimeout(() => process.stdout.write(gate.head + '\\r\\n' + lines() + '\\r\\n Enter to confirm\\r\\n'), String(mode).startsWith('slow-paint') ? 15000 : 0)
 // a session that never paints a live footer NOR any startup footer (a lane in dontAsk mode has no bypass footer)
 if (mode === 'silent') process.stdout.write('Welcome back\\r\\n')
 if (mode === 'signed-out') setTimeout(() => process.stdout.write(LIVE + '\\x1b[53GNot\\x1b[57Glogged\\x1b[64Gin\\x1b[69GRun\\x1b[73G/login\\r\\n'), 200)
 // a live session ends when the test is done with it, well past the block's 3 s sign-in check
 // (and, for the two gatefix2 modes, well past the block's 12 s and the wait after it)
-const LIFE = { 'slow-live': 34000, 'slow-paint': 30000, 'live-reworded': 25000, 'screen-after-key': 45000, update: 45000, account: 45000 }
+const LIFE = { 'slow-live': 34000, 'slow-paint': 30000, 'slow-paint-init': 30000, 'slow-paint-title': 30000, 'live-reworded': 25000, 'screen-after-key': 45000, 'menu-after-key': 45000, update: 45000, account: 45000 }
 setTimeout(() => process.exit(0), ignores || recorded ? 45000 : LIFE[mode] ?? 14000)
 `
 
@@ -414,6 +425,53 @@ test('behaviour: a start up screen painted after the first paint wait is named i
   assert.equal(keysOf(dir), '')
 })
 
+// -- gatefix4: review rvgatefix3 findings 1 and 2 -------------------------------------------------
+
+test('behaviour: a start up screen with no footer and words no rule knows (numbered options under the selection marker) is named and ended, never sat on, and nothing is pressed on it', SLOW, async (t) => {
+  if (!expectOrSkip(t)) return
+  // Review rvgatefix3 finding 1: only "Select login method" and "Choose the text style" were known
+  // without a footer. The same login screen with its heading reworded, a plain numbered menu, and
+  // that menu painted after the dev channels key each ended no-live-marker, and the supervised wait
+  // returned at once: the screen sat there for good, uncounted, with no words in launch-status.
+  const login = generate()
+  const menu = generate()
+  const after = generate()
+  const [byLogin, byMenu, byAfter] = await Promise.all([
+    runExpect(login.dir, 'made:login-reworded'),
+    runExpect(menu.dir, 'made:menu'),
+    runExpect(after.dir, 'menu-after-key'),
+  ])
+  for (const [run, words] of [
+    [byLogin, /screen="[^"]*Choose how to sign in: [^"]*1\. Claude account with subscription[^"]*"/],
+    [byMenu, /screen="Claude Code needs one choice before it starts [^"]*1\. Keep the old settings 2\. Start from new settings"/],
+  ] as const) {
+    assert.equal(run.status, EXIT_SUPERVISED_GATE, run.launchStatus)
+    assert.match(run.launchStatus, /outcome=gate-unreadable:unknown why=no-live-marker answered=\[\] screen="[^"]+" tries=1 killed=\d+/)
+    assert.match(run.launchStatus, words)
+  }
+  assert.equal(keysOf(login.dir) + keysOf(menu.dir), '', 'not one byte to either screen')
+  assert.equal(byAfter.status, EXIT_SUPERVISED_GATE, byAfter.launchStatus)
+  assert.match(byAfter.launchStatus, /outcome=gate-unreadable:unknown why=no-live-marker answered=\[channels\] screen="[^"]*1\. Keep the old settings[^"]*" tries=1 killed=\d+/)
+  assert.doesNotMatch(byAfter.launchStatus, /I am using this for local development|key-ignored/, 'named by its own words, not the gate the key went to')
+  assert.equal(keysOf(after.dir), '0d', 'the dev channels key only, and nothing on the menu')
+})
+
+test('behaviour: a gate painted 15 s late after escapes that are not words (the init real 2.1.346 writes first, a title ended by ST, a tmux passthrough) is read and answered, not left up', SLOW, async (t) => {
+  if (!expectOrSkip(t)) return
+  // Review rvgatefix3 finding 2: the block read `\e7` and `\e8` as the words "7 8", and an OSC
+  // ended by ST or a DCS as words too, so a cold start that wrote them before a late screen was
+  // no-live-marker at 12 s, the supervised wait returned at once, and the gate sat there.
+  const init = generate()
+  const title = generate()
+  const [byInit, byTitle] = await Promise.all([runExpect(init.dir, 'slow-paint-init'), runExpect(title.dir, 'slow-paint-title')])
+  for (const [run, dir] of [[byInit, init.dir], [byTitle, title.dir]] as const) {
+    assert.equal(run.status, 0, run.launchStatus)
+    assert.match(run.launchStatus, /outcome=live answered=\[channels\]/)
+    assert.doesNotMatch(run.launchStatus, /killed=|no-live-marker/)
+    assert.equal(keysOf(dir), '0d', 'Enter on the option it read, once')
+  }
+})
+
 test('after a reboot NO agent waits on a start up screen: trust and dev channels are answered, login, theme, update and account are reported with their words and never answered', SLOW, async (t) => {
   if (!expectOrSkip(t)) return
   // The brief of gatefix3, on one fixture: every start up screen a rebooted agent can meet, each
@@ -428,6 +486,10 @@ test('after a reboot NO agent waits on a start up screen: trust and dev channels
     { mode: 'paint:theme-2.1.346', outcome: /outcome=gate-held:theme why=gate-refused:theme .*screen="Choose the text style /, keys: '' },
     { mode: 'update', outcome: /outcome=gate-unreadable:unknown why=gate-unrecognised .*screen="[^"]*Claude Code has been updated to 2\.2\.0[^"]*Press Enter to continue"/, keys: '' },
     { mode: 'account', outcome: /outcome=gate-held:account why=gate-refused:account .*screen="Started as another account /, keys: '' },
+    // gatefix4 (review rvgatefix3): a late gate after escapes that are not words, and a footerless
+    // screen whose words no rule knows
+    { mode: 'slow-paint-init', live: true, keys: '0d' },
+    { mode: 'made:login-reworded', outcome: /outcome=gate-unreadable:unknown why=no-live-marker .*screen="[^"]*Choose how to sign in: /, keys: '' },
   ]
   const started = Date.now()
   const runs = await Promise.all(cases.map(async (c) => {

@@ -1130,8 +1130,9 @@ case "$(cat "$sd/launch-status" 2>/dev/null)" in
         # Claude Code is signed out on this machine (gatefix3): signing in is the owner's.
         echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code asks how to log in (\"Select login method\"): it is not signed in on this machine, and HOAI never signs in for the owner. Sign in once in the folder with hoai and choose there: cd \"$workdir\" && hoai. Then restart the agent: hoai-agent restart --assistant $id" ;;
       gate-refused:theme)
-        # Claude Code's first run setup (gatefix3): its settings were reset, and finishing setup is the owner's.
-        echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code is showing its first run setup (\"Choose the text style\"), so its settings on this machine were reset, and HOAI never finishes setup or signs in for the owner. Finish it once in the folder with hoai: cd \"$workdir\" && hoai. Then restart the agent: hoai-agent restart --assistant $id" ;;
+        # Claude Code's first run setup (gatefix3): finishing setup is the owner's. All the block knows
+        # is that the theme picker is up; a config folder never set up shows it too (gatefix4).
+        echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code is showing its first run setup (\"Choose the text style\") and HOAI never finishes setup for the owner. Finish it once in the folder with hoai: cd \"$workdir\" && hoai. Then restart the agent: hoai-agent restart --assistant $id" ;;
       key-ignored:*)
         # A key went to the gate read on screen, and claude painted nothing after it (gatefix2, gatefix3).
         echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code stayed on a start up screen after HOAI pressed the option it read there, on 3 launches in a row: \"${held_screen:-no words were read}\". To try again: hoai-agent restart --assistant $id" ;;

@@ -132,6 +132,18 @@
 #   * The supervised wait runs with echo off and drops what tmux wrote during
 #     it, as the gates do, so a focus report (^[[I) is not typed into the
 #     session at handover.
+#
+# ROUND 4 (gatefix4, review rvgatefix3):
+#   * Escapes are not words, CSI or not (hoai_plain). Real 2.1.346 writes
+#     `ESC 7 ESC [r ESC 8` before its first screen; read as "7 8" it ended the
+#     first paint wait at 12 s, and a gate painted at 15 s then sat. A title
+#     ended by ST and a tmux passthrough DCS went the same way.
+#   * A numbered option under the selection marker is a start up question,
+#     footer or not (hoai_prompt_name), so a footerless screen whose heading no
+#     rule knows (a reworded login screen, a new menu) is named after the wait,
+#     not sat on. A screen with neither a number nor a known heading (a theme
+#     picker reworded, whose options carry no number) is still not named: that
+#     is the limit, stated rather than guessed at.
 
 # The default match buffer is 2000 bytes. A gate paint is 1 to 1.5 KB of escapes today, so the word
 # that identifies the gate could be pushed out before its footer arrives. Measured by review.
@@ -179,7 +191,16 @@ set hoai_account_words "Started${hoai_gap}as${hoai_gap}another${hoai_gap}account
 # The words of a raw paint, for a status line a person can read: the last 400
 # characters, or with `from` start the first 400 (a screen whose heading comes
 # before a long sample, as the theme picker's does).
+#
+# Escapes are not words, and not every escape is CSI (gatefix4, review rvgatefix3
+# finding 2). Real 2.1.346 writes `ESC 7 ESC [r ESC 8` before its first screen, a
+# title may end with ST instead of BEL, and under tmux claude wraps some output
+# in a DCS passthrough. Read as text they were the words "7 8" and the like, so a
+# cold start that stalled after them was "painted words" at 12 s and its late
+# screen sat. So the control strings go first: a DCS to its ST, an OSC to its BEL
+# or ST, a charset choice, and the two byte save, restore and keypad escapes.
 proc hoai_plain {raw {from end}} {
+  regsub -all {\x1bP.*?\x1b\\|\x1b\][^\a\x1b]*(?:\a|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b[78=>]} $raw " " raw
   regsub -all {\x1b\[[0-9;?<>=]*[A-Za-z]} $raw " " s
   regsub -all {\x1b\][^\a]*\a} $s "" s
   regsub -all {[^\x20-\x7e]+} $s " " s
@@ -196,14 +217,24 @@ proc hoai_has_words {raw} {
 
 # The start up screen `text` shows, by the same words the main loop knows, or ""
 # when it shows none. The refused screens by their own words; a gate by its word
-# AND a prompt (the confirm footer or "Press Enter"); any other prompt is unknown.
+# AND a prompt (the confirm footer, "Press Enter", or a numbered option under the
+# selection marker); any other prompt is unknown.
 # Used by the supervised wait on what claude painted that no pattern took.
+#
+# A numbered option under the marker is a prompt, footer or not (gatefix4, review
+# rvgatefix3 finding 1). Real Claude Code paints start up screens with no footer
+# (the theme and login screens of 2.1.346), and only their exact headings were
+# known, so the same login screen reworded, or any other footerless menu, was ""
+# and sat for good. The wait only reaches this when no live footer was ever seen,
+# and every supervised agent paints "bypass permissions on" once it is live.
 proc hoai_prompt_name {text} {
-  global hoai_gap hoai_footer hoai_press hoai_login_words hoai_theme_words hoai_account_words
+  global hoai_gap hoai_footer hoai_press hoai_login_words hoai_theme_words hoai_account_words hoai_mark
   if {[regexp -- $hoai_account_words $text]} { return account }
   if {[regexp -- $hoai_login_words $text]} { return login }
   if {[regexp -- $hoai_theme_words $text]} { return theme }
-  if {![regexp -- $hoai_footer $text] && ![regexp -- $hoai_press $text]} { return "" }
+  regsub -all {\x1b\[[0-9;?<>=]*[A-Za-z]} $text " " flat
+  set menu [regexp -- "${hoai_mark}\[ \t\]*\[1-9\]\\.\[ \t\]" $flat]
+  if {![regexp -- $hoai_footer $text] && ![regexp -- $hoai_press $text] && !$menu} { return "" }
   foreach {name re} [list channels "development${hoai_gap}channels" trust "safety" bypass "Bypass" resume "Resuming"] {
     if {[regexp -- $re $text]} { return $name }
   }

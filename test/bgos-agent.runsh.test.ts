@@ -711,7 +711,10 @@ test('gatefix3: a signed out Claude Code ("Select login method") and its first r
     t,
     '2026-12-12 09:00:00 outcome=gate-held:theme why=gate-refused:theme answered=[] screen="Choose the text style that looks best with your terminal To change this later, run /theme" tries=3 killed=4242 compact=on\n',
   )
-  assert.match(theme.line, /STOPPED: agent 42 is not started again\. Claude Code is showing its first run setup \("Choose the text style"\), so its settings on this machine were reset, and HOAI never finishes setup or signs in for the owner\./)
+  // Review rvgatefix3 nit 3: the block knows only that the theme picker is up. A config folder that
+  // was never set up shows the same picker, so the line says nothing about settings being reset.
+  assert.match(theme.line, /STOPPED: agent 42 is not started again\. Claude Code is showing its first run setup \("Choose the text style"\) and HOAI never finishes setup for the owner\. Finish it once in the folder with hoai: /)
+  assert.doesNotMatch(theme.line, /reset/)
   assert.ok(theme.line.includes(`cd "${theme.box.realWorkdir}" && hoai.`), theme.line)
   assert.doesNotMatch(theme.line, /could not read|3 launches|HOAI pressed/)
 })

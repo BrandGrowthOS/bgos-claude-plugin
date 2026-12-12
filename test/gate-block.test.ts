@@ -523,6 +523,85 @@ test('gate block: the refused screens are matched by their own words, footer or 
   assert.match(code, /-re "\(\.\*\$\{hoai_press\}\.\*\)"\s+\{ hoai_unrecognised \$expect_out\(1,string\) \}/)
 })
 
+/**
+ * The block's own word helpers (hoai_plain, hoai_has_words, hoai_prompt_name), run under expect on
+ * raw paints: the definitions from `set hoai_gap` to the end of hoai_prompt_name, cut from the file
+ * this test read, without the main loop. Each input is a file, so the bytes reach Tcl as written.
+ */
+function runHelpers(calls: { proc: string; raw: string }[]): Promise<string[]> {
+  const dir = scratchDir('hoai-gate-helpers-')
+  const from = block.indexOf('set hoai_gap ')
+  const procAt = block.indexOf('proc hoai_prompt_name')
+  const to = block.indexOf('\n}\n', procAt) + 3
+  assert.ok(from >= 0 && procAt > from && to > procAt, 'the helpers are where this test cuts them')
+  const lines = ['log_user 0', block.slice(from, to), `set out [open {${join(dir, 'out.txt')}} w]`, 'fconfigure $out -encoding utf-8']
+  calls.forEach(({ proc, raw }, i) => {
+    const input = join(dir, `in${i}.txt`)
+    writeFileSync(input, raw)
+    lines.push(`set f [open {${input}}]`, 'fconfigure $f -encoding utf-8', 'set raw [read $f]', 'close $f', `puts $out [${proc} $raw]`)
+  })
+  lines.push('close $out')
+  const script = join(dir, 'helpers.exp')
+  writeFileSync(script, lines.join('\n'))
+  return new Promise((resolve, reject) => {
+    const child = spawn(expectBin!, ['-f', script], { stdio: 'ignore' })
+    child.on('error', reject)
+    child.on('exit', (status) => {
+      try {
+        assert.equal(status, 0, `expect exited ${status}`)
+        resolve(readFileSync(join(dir, 'out.txt'), 'utf8').split('\n').slice(0, calls.length))
+      } catch (err) {
+        reject(err)
+      }
+    })
+  })
+}
+
+test('gate block: escapes that are not CSI are not words either (the init real 2.1.346 writes first, a title ended by ST, a tmux passthrough)', async () => {
+  if (!expectBin) return requireExpect()
+  // Review rvgatefix3 finding 2: hoai_plain turned `\e7` and `\e8` into the words "7 8", and an OSC
+  // ended by ST or a DCS into words too. A cold start that wrote them before its first screen was
+  // "painted words" at 12 s, so the block stopped waiting for that screen, and they were also the
+  // first words of the named screen ("7 8 WARNING: Loading development channels ...").
+  const INIT = '\x1b7\x1b[r\x1b8\x1b[?25h'
+  const TITLE = '\x1b]0;claude\x1b\\'
+  const PASSTHROUGH = '\x1bPtmux;\x1b\x1b]0;claude\x07\x1b\\'
+  const CHARSET = '\x1b(B\x1b=\x1b>'
+  const out = await runHelpers([
+    { proc: 'hoai_has_words', raw: INIT },
+    { proc: 'hoai_has_words', raw: TITLE },
+    { proc: 'hoai_has_words', raw: PASSTHROUGH },
+    { proc: 'hoai_has_words', raw: CHARSET },
+    { proc: 'hoai_has_words', raw: INIT + TITLE + PASSTHROUGH + CHARSET + '\x1b]0;claude\x07' },
+    { proc: 'hoai_plain', raw: INIT + TITLE + PASSTHROUGH + 'WARNING: Loading development channels' },
+    // and words are still words
+    { proc: 'hoai_has_words', raw: INIT + '\x1b[2J\x1b[H Welcome back\r\n' },
+  ])
+  assert.deepEqual(out, ['0', '0', '0', '0', '0', 'WARNING: Loading development channels', '1'])
+})
+
+test('gate block: a screen with numbered options under the selection marker is a start up question, footer or not; words without one are not', async () => {
+  if (!expectBin) return requireExpect()
+  // Review rvgatefix3 finding 1: with no footer and no "Press Enter", only the login and theme
+  // headings named a screen, so a reworded login screen or any other footerless menu was "" (no
+  // prompt) and the supervised wait went on at once, leaving it up for good.
+  const paints = JSON.parse(readFileSync(paintsPath, 'utf8')).paints as Record<string, { screen: string }>
+  const login = paints['login-2.1.346']!.screen
+  const MENU = '\x1b[2J\x1b[H Claude Code needs one choice before it starts\r\n\r\n\x1b[2G❯\x1b[4G1. Keep the old settings\r\n\x1b[4G2. Start from new settings\r\n'
+  const out = await runHelpers([
+    { proc: 'hoai_prompt_name', raw: login.replace('Select login method:', 'Choose how to sign in:') },
+    { proc: 'hoai_prompt_name', raw: MENU },
+    // the selection marker as the three raw bytes a launchd job with no LANG reads
+    { proc: 'hoai_prompt_name', raw: MENU.replace('❯', 'â\u009d¯') },
+    { proc: 'hoai_prompt_name', raw: login },
+    // not a menu: no marker, a marker with no numbered option (a live prompt box), a number with no marker
+    { proc: 'hoai_prompt_name', raw: 'Welcome back\r\n 1. Read the notes\r\n' },
+    { proc: 'hoai_prompt_name', raw: '\x1b[2J\x1b[H Claude Code\r\n ❯ \r\n  ⏵⏵ skip permissions mode (shift+tab to cycle)\r\n' },
+    { proc: 'hoai_prompt_name', raw: '❯ tmux 3.6a 1.5 2.0\r\n' },
+  ])
+  assert.deepEqual(out, ['unknown', 'unknown', 'unknown', 'login', '', '', ''])
+})
+
 test('gate block: a launch that has painted no words yet is still starting, up to the first paint wait, and a silent key is the only ignored key', () => {
   // Review rvgatefix2 findings 2, 3 and 5, pinned where they are decided.
   assert.match(code, /if \{!\[info exists hoai_first_paint_wait\]\} \{ set hoai_first_paint_wait 60 \}/)
