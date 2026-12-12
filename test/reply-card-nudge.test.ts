@@ -344,6 +344,7 @@ function harness(opts: {
     chatLastSeen,
     deafProbeSentAt: null,
     deafEscalationDone: false,
+    currentAccountError: () => null,
     trackMessageOperation: (op: () => Promise<unknown>) => op(),
     channelNotify: channelNotifyFor(() => mcp),
     mcp: (mcp = {
