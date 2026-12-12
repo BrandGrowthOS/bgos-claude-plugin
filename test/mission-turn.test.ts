@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 
 import {
   MISSION_TURN_ASK_MAX_AGE_MS,
+  MISSION_TURN_MAX_CHATS,
   MISSION_TURN_REUSE_MS,
   freshMissionTurnEntry,
   missionTurnChatFor,
@@ -40,6 +41,103 @@ import {
  */
 
 const NOW = Date.now()
+const orderRule = 'Work these top first. Move to the next only when every open goal above is waiting on somebody. A paused mission counts as waiting; skip it.'
+const orderedMissions = [4, 1, 3, 2].map((id, i) => ({
+  id, title: `M${id}`, status: 'active', ownerOrder: i + 1, slot: [4, 1, 3, 2][i],
+  miniGoals: (id === 1 ? [1, 2] : [1]).map((n) => ({
+    id: n, name: `goal ${n}`, doneWhen: `goal ${n} done`, done: false,
+    ...(id === 1 ? { waiting: { on: 'owner', who: 'owner', why: 'needs approval' } } : {}),
+  })),
+}))
+
+function rendered(missions: unknown[]) {
+  let state = null
+  for (const m of missions) state = mergeMissionTurnEntry(state, '12', entryFromMission(m), { now: NOW })
+  const text = missionTurnContext(JSON.parse(JSON.stringify(state)).chats['12'])!
+  return { text, ids: [...text.matchAll(/^HOAI: Mission #(\d+) /gm)].map((match) => Number(match[1])) }
+}
+
+test('turn lists missions in owner order after a JSON round trip', () => {
+  for (const rows of [orderedMissions, [...orderedMissions].reverse()]) {
+    assert.deepEqual(rendered(rows).ids, [4, 1, 3, 2])
+  }
+})
+
+test('turn prints the top-first rule once above the list and keeps waiting goals visible', () => {
+  const { text } = rendered(orderedMissions)
+  assert.equal(text.split('\n')[0], orderRule)
+  assert.equal(text.split(orderRule).length, 2)
+  assert.equal(text.match(/waiting on your owner/g)?.length, 2)
+})
+
+test('a paused mission counts as waiting and carries no instruction to tick it', () => {
+  const { text } = rendered([{ ...orderedMissions[0], status: 'paused' }, orderedMissions[1]])
+  assert.match(text, /A paused mission counts as waiting; skip it\./)
+  assert.match(text, /is paused in this chat/)
+  assert.doesNotMatch(text.split('\n\n')[1], /tick_mini_goal/)
+})
+
+test('the turn keeps active missions first and owner order within both groups', () => {
+  const rows = orderedMissions.map((m, i) => ({ ...m, status: i % 2 === 0 ? 'paused' : 'active' }))
+  assert.deepEqual(rendered(rows.reverse()).ids, [1, 2, 4, 3])
+  const all = Array.from({ length: 11 }, (_, i) => ({
+    ...orderedMissions[0], id: i + 1, ownerOrder: i + 1, status: i === 9 ? 'paused' : 'active',
+  }))
+  assert.deepEqual(rendered(all).ids, [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 10])
+})
+
+test('a paused chat cannot displace an active chat at the cache limit', () => {
+  let state: any = null
+  for (let id = 1; id <= MISSION_TURN_MAX_CHATS + 1; id++) {
+    const status = id === MISSION_TURN_MAX_CHATS ? 'paused' : 'active'
+    state = mergeMissionTurnEntry(state, String(id), entryFromMission({ id, status, ownerOrder: 1 }), { now: NOW + id })
+  }
+  assert.ok(state.chats[1])
+  assert.ok(state.chats[MISSION_TURN_MAX_CHATS + 1])
+  assert.equal(state.chats[MISSION_TURN_MAX_CHATS], undefined)
+})
+
+test('the file limit drops a higher pause before the eleventh active mission', () => {
+  let state: any = null
+  const add = (id: number, status: string, title: string) => {
+    const m = { id, title, status, ownerOrder: id }
+    state = mergeMissionTurnEntry(state, '12', entryFromMission(m), { now: NOW + id })
+  }
+  for (let id = 1; id <= 9; id++) add(id, 'active', 'Demo')
+  add(10, 'paused', 'p'.repeat(128 * 1024))
+  assert.ok(state.chats['12'].missions[10])
+  add(11, 'active', 'a'.repeat(128 * 1024))
+  assert.ok(state.chats['12']?.missions[11])
+  assert.equal(state.chats['12'].missions[10], undefined)
+  assert.equal(Object.keys(state.chats['12'].missions).length, 10)
+  assert.match(missionTurnContext(state.chats['12'])!, /0 active and 1 paused/)
+  assert.ok(Buffer.byteLength(JSON.stringify(state)) <= 256 * 1024)
+  add(10, 'active', 'Resumed')
+  assert.doesNotMatch(missionTurnContext(state.chats['12'])!, /may be missing/)
+})
+
+test('a mission with no goals still has a line in its place', () => {
+  const [top, next] = orderedMissions
+  const { ids, text } = rendered([{ ...top, miniGoals: [] }, next])
+  assert.deepEqual(ids, [top.id, next.id])
+  assert.match(text.split('\n')[1], /no (mini )?goals yet/i)
+})
+
+test('a legacy backend with no ownerOrder keeps id order even with reused slots', () => {
+  const legacy = orderedMissions.map(({ id, title, status, miniGoals }) => ({ id, title, status, miniGoals }))
+  assert.deepEqual(rendered(legacy).ids, [1, 2, 3, 4])
+  const withSlots = legacy.map((m, i) => ({ ...m, slot: i + 1 }))
+  for (const rows of [legacy, withSlots]) assert.doesNotMatch(rendered(rows).text, /Work these top first/)
+  assert.deepEqual(rendered(withSlots).ids, [1, 2, 3, 4])
+})
+
+test('a null owner place uses slot, then ties break by slot and id', () => {
+  const rows = orderedMissions.map((m, i) => ({ ...m, ownerOrder: [2, 3, null, 2][i] }))
+  assert.deepEqual(rendered(rows).ids, [2, 4, 1, 3])
+  assert.deepEqual(rendered(rows.map((m) => ({ ...m, slot: 3 }))).ids, [2, 4, 1, 3])
+  assert.deepEqual(rendered(rows.map((m, i) => ({ ...m, ownerOrder: null, slot: i + 1 }))).ids, [4, 1, 3, 2])
+})
+
 const CHECK = { kind: 'pr_merged', repo: 'example/project', number: 42 }
 
 function report(goals: any[]) {

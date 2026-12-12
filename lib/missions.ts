@@ -210,6 +210,8 @@ export type MissionSnapshotStatus =
  *  send it and a reader must degrade rather than blank the notice. */
 export interface MissionSnapshot {
   id: number
+  ownerOrder?: number | null
+  slot?: number
   title: string
   status: MissionSnapshotStatus
   miniGoals: Array<{
