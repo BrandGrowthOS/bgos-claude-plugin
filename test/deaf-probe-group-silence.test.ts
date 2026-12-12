@@ -297,6 +297,8 @@ function daemon(laneSource: string, laneName: string, extra: Record<string, unkn
     channelLiveness: liveness,
     deafProbeSentAt: null,
     deafEscalationDone: false,
+    // The Claude account is healthy here (stucklimit1: a fault holds the ladder).
+    currentAccountError: () => null,
     deafEscalatedAt: null,
     // Whose each chat is: the owner's main chat, and a group.
     mainChatIds: [OWNER_CHAT],

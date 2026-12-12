@@ -237,6 +237,32 @@ export function startVersionHeartbeat(deps: {
   // model_effort_picker reads `claude --help` in the background, so the boot
   // beat never carries it) would otherwise wait for the 6h beat.
   let lastSentCapabilities: string | null = null
+  // What the server last TOOK of the two facts its owner notice about this
+  // agent is built on (BGOS mission 559): the account verdict's code (a usage
+  // limit, a dead login, null when healthy) and the signed in Claude account.
+  // `undefined` = never taken. The daemon sends a changed code once, and a
+  // failed post is swallowed without a line, so until now only the 6 hourly
+  // beat carried it again (on 2026-12-07 two of those timed out). A changed
+  // login (the owner switched accounts) waited for that beat too, and the
+  // server can only offer a restart once it knows the login has room.
+  let takenErrorCode: string | null | undefined
+  let takenAccountLabel: string | null | undefined
+  const readErrorCode = (): string | null | undefined => {
+    if (!deps.lastError) return undefined
+    try {
+      return deps.lastError()?.code ?? null
+    } catch {
+      return undefined
+    }
+  }
+  const readAccountLabel = (): string | null | undefined => {
+    if (!deps.claudeAccount) return undefined
+    try {
+      return deps.claudeAccount()?.label || null
+    } catch {
+      return undefined
+    }
+  }
   const readCapabilities = (): string[] | null => {
     if (!deps.capabilities) return null
     try {
@@ -290,17 +316,22 @@ export function startVersionHeartbeat(deps: {
           lastSentReadiness = JSON.stringify(body.updateReadiness)
         } catch {}
       }
+      let sentErrorCode: string | null | undefined
       if (deps.lastError) {
         try {
           body.lastError = deps.lastError()
+          sentErrorCode = (body.lastError as { code?: string } | null)?.code ?? null
         } catch {}
       }
+      const sentAccountLabel = readAccountLabel()
       const declared = readCapabilities()
       if (declared) body.capabilities = declared
       await deps.post('integrations/heartbeat', body)
       // Recorded only once the server took it, so a failed post is tried
       // again on the next poll instead of waiting for the 6h beat.
       if (declared) lastSentCapabilities = capabilitiesSignature(declared)
+      if (sentErrorCode !== undefined) takenErrorCode = sentErrorCode
+      if (sentAccountLabel !== undefined) takenAccountLabel = sentAccountLabel
       if (sessionReport) lastStatusSentSignature = sessionStatusSignature(sessionReport)
     } catch {
       // Telemetry only: never let a heartbeat failure surface.
@@ -345,7 +376,13 @@ export function startVersionHeartbeat(deps: {
     }
     const declared = readCapabilities()
     const capabilitiesChanged = declared !== null && capabilitiesSignature(declared) !== lastSentCapabilities
-    if (!readinessChanged && !capabilitiesChanged) return
+    // The account verdict or the signed in account the server has not taken
+    // yet (a failed immediate beat, a login switched since): within a minute.
+    const code = readErrorCode()
+    const accountVerdictUntaken = code !== undefined && code !== takenErrorCode
+    const label = readAccountLabel()
+    const loginUntaken = label !== undefined && label !== takenAccountLabel
+    if (!readinessChanged && !capabilitiesChanged && !accountVerdictUntaken && !loginUntaken) return
     await send()
   }
   void send()
