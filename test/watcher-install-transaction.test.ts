@@ -222,21 +222,21 @@ for (const platform of ['darwin', 'linux'] as const) {
     if (platform === 'darwin') host.seed.launchd(spec.files[0]!.path, spec.files[0]!.content)
     else host.seed.unit(spec.label, spec.files[0]!.content)
     const decisions: string[] = []
-    for (const mode of ['refused', 'refused', 'unknown', 'accepted after timeout', 'accepted']) {
+    for (const mode of ['refused', 'refused', 'unknown', 'lost reply', 'accepted after timeout', 'accepted']) {
       const stage = join(spec.bundleDir, '.install-' + crypto.randomUUID())
       const id = basename(stage)
       let checked = false
       const bundle = { stage, publish: () => assert.fail(), rollback: () => assert.fail() }
       const exec = async (file: string, args: readonly string[]) => {
         if (file === 'systemd-run' || args.at(-1) === join(stage, 'owner.plist')) return {
-          code: mode === 'accepted' ? 0 : mode === 'refused' ? 1 : null, timedOut: mode.includes('timeout') || mode === 'unknown',
-          stdout: '', stderr: 'submission response', error: null,
+          code: mode === 'accepted' ? 0 : mode === 'refused' || mode === 'lost reply' ? 1 : null, timedOut: mode.includes('timeout') || mode === 'unknown',
+          stdout: '', stderr: mode === 'lost reply' ? 'Manager connection timed out' : 'submission response', error: null,
         }
         if (args.some(arg => arg.includes(id.slice(9)))) {
           checked = true
           const accepted = mode === 'accepted after timeout'
           return { code: accepted ? 0 : mode === 'unknown' ? 1 : platform === 'darwin' ? 113 : 4,
-            stdout: accepted ? 'LoadState=loaded' : mode === 'refused' ? 'LoadState=not-found' : '', stderr: '', timedOut: false, error: null }
+            stdout: accepted ? 'LoadState=loaded' : mode !== 'unknown' ? 'LoadState=not-found' : '', stderr: '', timedOut: false, error: null }
         }
         return host.exec(file, args)
       }
@@ -368,12 +368,18 @@ for (const enabled of [false, true]) {
     const entry = 'bin/hoai-watcher.mjs'
     fs.writeFile(join(spec.bundleDir, entry), '// old')
     fs.writeFile(join('/package', entry), '// next')
-    fs.writeFile('/package/package.json', '{"version":"2.0.0"}')
+    fs.writeFile('/package/package.json', JSON.stringify({ version: '2.0.0' }))
     const bundle = await stageWatcherBundle({ fs, home, pluginRoot: '/package', files: [entry] })
     const exec = async (file: string, args: readonly string[]) => {
       if (file === 'systemd-run') {
         await runWatcherActivation(spec, bundle.stage, { fs, exec, unlock: async () => {}, sleep: async () => {} })
         return { code: 0, stdout: '', stderr: '', error: null, timedOut: false }
+      }
+      if (args.includes('stop') && args.at(-1) === spec.legacy.label) {
+        const saved = JSON.parse(fs.readFile(join(spec.bundleDir, 'install-transaction.json'))!).legacy
+        assert.equal(saved.label, spec.legacy.label)
+        assert.equal(saved.path, spec.legacy.files[0])
+        assert.equal(saved.enabled, enabled ? 'enabled' : 'disabled')
       }
       return host.exec(file, args)
     }

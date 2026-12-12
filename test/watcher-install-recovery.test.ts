@@ -86,7 +86,9 @@ for (const platform of ['linux', 'darwin'] as const) {
       const result = await runWatcherActivation(spec, stage, { fs, exec, ...deps })
       assert.equal(result.ok, !rejectStart, result.message)
       let recoveries = 0
-      const maxGap = Number(/restart gap of at most (\d+) seconds/.exec(readFileSync(new URL('../README.md', import.meta.url), 'utf8'))?.[1]) * 1000
+      const contract = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
+      const maxGap = Number(/restart gap of at most (\d+) seconds/.exec(contract)?.[1]) * 1000
+      const maxRecovery = Number(/recovery from that cut has a (\d+)-second budget/.exec(contract)?.[1]) * 1000
       const gapTimes: number[] = []
       const measured = new Set<string>()
       for (const cut of cuts) {
@@ -110,7 +112,9 @@ for (const platform of ['linux', 'darwin'] as const) {
           const recovered = await runWatcherActivation(spec, stage, { fs: disk, exec: next.exec, ...deps })
           assert.equal(recovered.ok, receipt ? JSON.parse(receipt).ok : false, cut.boundary)
           if (interrupted) {
-            const elapsed = cut.outage + performance.now() - start
+            const recovery = performance.now() - start
+            assert.ok(recovery <= maxRecovery, cut.boundary + ' took ' + recovery + ' ms after worker death')
+            const elapsed = cut.outage + recovery
             gapTimes.push(elapsed)
             assert.ok(elapsed <= maxGap, cut.boundary + ' recovery took ' + elapsed + ' ms against ' + maxGap)
           }
