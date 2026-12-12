@@ -202,14 +202,14 @@ test('Linux transfers an in-service install to a separate user unit before any l
       assert.equal(args.at(-1), 'activate-staged')
       assert.equal(JSON.parse(fs.readFile(join(stage, 'activation.json'))!).home, home)
       assert.equal(fs.exists(spec.files[0]!.path), false)
-      return { code: 1, stdout: '', stderr: 'manager refused activation', error: null, timedOut: false }
+      return { code: 1, stdout: '', stderr: 'Failed to start transient service unit: Access denied', error: null, timedOut: false }
     }
     const refused = await installWatcherService(spec, { fs, exec, bundle })
     assert.equal(refused.ok, false)
     assert.equal(fs.exists(spec.files[0]!.path), false)
     const result = await installWatcherService(spec, { fs, exec, bundle, unlock: async () => { released = true } })
     assert.equal(result.ok, false)
-    assert.match(result.message, /manager refused activation/)
+    assert.match(result.message, /Access denied/)
     assert.ok(released)
   }
 })
@@ -222,15 +222,16 @@ for (const platform of ['darwin', 'linux'] as const) {
     if (platform === 'darwin') host.seed.launchd(spec.files[0]!.path, spec.files[0]!.content)
     else host.seed.unit(spec.label, spec.files[0]!.content)
     const decisions: string[] = []
-    for (const mode of ['refused', 'refused', 'unknown', 'lost reply', 'accepted after timeout', 'accepted']) {
+    for (const mode of ['refused', 'refused', 'unknown', 'lost reply', 'transport failure', 'accepted after timeout', 'accepted']) {
       const stage = join(spec.bundleDir, '.install-' + crypto.randomUUID())
       const id = basename(stage)
       let checked = false
       const bundle = { stage, publish: () => assert.fail(), rollback: () => assert.fail() }
       const exec = async (file: string, args: readonly string[]) => {
         if (file === 'systemd-run' || args.at(-1) === join(stage, 'owner.plist')) return {
-          code: mode === 'accepted' ? 0 : mode === 'refused' || mode === 'lost reply' ? 1 : null, timedOut: mode.includes('timeout') || mode === 'unknown',
-          stdout: '', stderr: mode === 'lost reply' ? 'Manager connection timed out' : 'submission response', error: null,
+          code: mode === 'accepted' ? 0 : ['refused', 'lost reply', 'transport failure'].includes(mode) ? 1 : null,
+          timedOut: mode.includes('timeout') || mode === 'unknown', stdout: '', error: null,
+          stderr: mode === 'refused' ? 'Access denied' : mode === 'transport failure' ? 'Transport endpoint is not connected' : 'Manager connection timed out',
         }
         if (args.some(arg => arg.includes(id.slice(9)))) {
           checked = true
@@ -357,6 +358,123 @@ for (const source of ['heartbeat', 'reconcile job', 'legacy help probe'] as cons
   })
 }
 
+for (const platform of ['linux', 'darwin'] as const) {
+  test(platform + ' reconciles a missing worker on a later heartbeat and fences late acceptance', async t => {
+    const home = mkdtempSync(join(tmpdir(), 'refresh-reconcile-'))
+    t.after(() => rmSync(home, { recursive: true, force: true }))
+    const fs = nodeFs(), dir = watcherHome(home), entry = 'bin/hoai-watcher.mjs'
+    const root = join(home, 'package'), env = { USER: 'fixture' }, uid = 501
+    const manifest = { version: '1.0.0', fingerprint: 'prior', files: [entry], pluginRoot: root }
+    fs.writeFile(join(dir, entry), '// previous')
+    fs.writeFile(join(dir, 'manifest.json'), JSON.stringify(manifest))
+    fs.writeFile(join(root, entry), '// candidate')
+    fs.writeFile(join(root, 'package.json'), '{"version":"2.0.0"}')
+    const read = fs.readFile, list = fs.listDir
+    fs.readFile = path => path === '/proc/self/cgroup' ? '0::/fixture\n' :
+      path.endsWith('/fixture/cgroup.procs') ? String(process.pid) : read(path)
+    fs.listDir = path => path.startsWith(home) ? list(path) : []
+    Object.assign(fs, { lockEngineSwap: () => () => {} })
+    const spec = watcherServiceSpec({ platform, home, uid, nodePath: process.execPath, env })
+    const host = fakeServiceHost({ platform, fs: fs as unknown as MemoryFs, managerHome: home, uid })
+    if (platform === 'linux') host.seed.unit(spec.label, spec.files[0]!.content)
+    else host.seed.launchd(spec.files[0]!.path, spec.files[0]!.content)
+    const stages: string[] = []
+    let lookups = 0, manager = 'unavailable', stamp = Date.now()
+    const ok = { code: 0, stdout: '', stderr: '', error: null, timedOut: false }
+    const exec = async (file: string, args: readonly string[]) => {
+      if (args.at(-1) === 'help') return ok
+      if (file === 'systemd-run' || args.at(-1)?.endsWith('/owner.plist')) {
+        stages.push(file === 'systemd-run' ? dirname(dirname(dirname(args.at(-2)!))) : dirname(args.at(-1)!))
+        return stages.length === 1 ? { ...ok, code: 1, stderr: 'The connection was disconnected' } : ok
+      }
+      if (args.some(arg => arg.includes('hoai-helper-install-'))) {
+        lookups++
+        if (manager === 'loaded') return { ...ok, stdout: 'LoadState=loaded' }
+        return manager === 'absent' ? { ...ok, code: platform === 'linux' ? 4 : 113, stdout: 'LoadState=not-found' } :
+          { ...ok, code: 1, stderr: 'Manager unavailable' }
+      }
+      return host.exec(file, args)
+    }
+    let lastRefresh: any = null
+    const ctx = { exec, uid, env, nodePath: process.execPath }
+    const beat = () => autoRefreshWatcher({ ctx, platform, fs, home, manifest,
+      now: () => stamp, log() {}, lastRefresh, freshness: { stale: true, installedVersion: '2.0.0', pluginRoot: root },
+      writeState: (patch: any) => { lastRefresh = patch.bundleRefresh } })
+    await beat()
+    const first = stages[0]!, id = basename(first)
+    stamp += 7 * 86400000
+    await beat()
+    assert.equal(watcherInstallationById(dir, id, fs).pending, true)
+    assert.equal(stages.length, 1)
+    manager = 'loaded'
+    stamp += 86400000
+    await beat()
+    assert.equal(watcherInstallationById(dir, id, fs).pending, true)
+    assert.equal(stages.length, 1)
+    manager = 'absent'
+    stamp += 86400000
+    await beat()
+    assert.ok(lookups > 1, 'heartbeat must consult the manager again')
+    assert.equal(stages.length, 2)
+    assert.notEqual(stages[1], first)
+    assert.equal(lastRefresh.installationId, basename(stages[1]!))
+    const decision = watcherInstallationById(dir, id, fs)
+    assert.equal(decision.ok, false)
+    assert.ok(!decision.pending)
+    const replacement = stages[1]!
+    const admitted = await runWatcherActivation(spec, replacement, { fs, unlock: async () => {}, sleep: async () => {},
+      exec: async (file: string, args: readonly string[]) => {
+        const res = await exec(file, args)
+        const pid = /(?:pid = |MainPID=)([1-9]\d*)/.exec(res.stdout)?.[1]
+        if (pid && JSON.parse(fs.readFile(join(dir, 'install-transaction.json')) ?? 'null')?.phase === 'trial') {
+          fs.writeFile(join(replacement, 'ready.json'), JSON.stringify({ id: basename(replacement), pid: Number(pid),
+            fingerprint: JSON.parse(fs.readFile(join(replacement, 'manifest.json'))!).fingerprint }))
+        }
+        return res
+      } })
+    assert.equal(admitted.ok, true, admitted.message)
+    // Release the original manager command after its replacement has committed.
+    const late = spawnSync(process.execPath, [join(first, 'owner', entry), 'activate-staged'], { timeout: 3000 })
+    assert.equal(late.status, 0, String(late.stderr))
+    // A worker that loaded its modules earlier also observes the decision under the install lock.
+    assert.deepEqual(await runWatcherActivation(spec, first, { fs, exec, unlock: async () => {} }), decision)
+    assert.deepEqual(watcherInstallationById(dir, id, fs), decision)
+    assert.equal(fs.readFile(join(dir, entry)), '// candidate')
+  })
+}
+
+for (const enablement of ['disabled', 'enabled-runtime']) for (const commit of [true, false]) {
+  test('scoped refresh preserves ' + enablement + ' across ' + (commit ? 'commit' : 'rollback'), async () => {
+    const home = '/fixture', fs = memoryFs(), entry = 'bin/hoai-watcher.mjs'
+    const spec = watcherServiceSpec({ platform: 'linux', home, uid: 501, nodePath: '/fixture/node' })
+    const host = fakeServiceHost({ platform: 'linux', fs, managerHome: home })
+    host.seed.unit(spec.label, spec.files[0]!.content)
+    fs.writeFile(join(spec.bundleDir, entry), '// old')
+    fs.writeFile(join('/package', entry), '// next')
+    fs.writeFile('/package/package.json', '{"version":"2.0.0"}')
+    const bundle = await stageWatcherBundle({ fs, home, pluginRoot: '/package', files: [entry] })
+    fs.writeFile(join(bundle.stage, 'activation.json'), JSON.stringify({ ...spec.activation, refresh: true }))
+    let current = enablement
+    const exec: typeof host.exec = async (file, args) => {
+      if (args.includes('is-enabled')) return { code: current === 'disabled' ? 1 : 0, stdout: current, stderr: '', error: null, timedOut: false }
+      if (args.includes('stop')) assert.equal(JSON.parse(fs.readFile(join(spec.bundleDir, 'install-transaction.json'))!).refreshEnablement, enablement)
+      if (args.includes('enable')) current = args.includes('--runtime') ? 'enabled-runtime' : 'enabled'
+      if (args.includes('disable')) current = 'disabled'
+      const res = await host.exec(file, args)
+      if (commit && args.includes('start')) {
+        const state = await host.exec(file, ['--user', 'show', spec.label])
+        fs.writeFile(join(bundle.stage, 'ready.json'), JSON.stringify({ id: basename(bundle.stage),
+          pid: Number(/MainPID=(\d+)/.exec(state.stdout)?.[1]), fingerprint: bundle.fingerprint }))
+      }
+      return res
+    }
+    const result = await runWatcherActivation(spec, bundle.stage, { fs, exec, unlock: async () => {}, sleep: async () => {} })
+    assert.equal(result.ok, commit)
+    assert.equal(current, enablement)
+    assert.deepEqual([...host.active], [spec.label])
+  })
+}
+
 for (const enabled of [false, true]) {
   test('a failed migration restores the running legacy unit with enabled=' + enabled, async () => {
     const home = '/fixture', fs = memoryFs()
@@ -365,6 +483,15 @@ for (const enabled of [false, true]) {
     const host = fakeServiceHost({ platform: 'linux', fs, managerHome: home, uid: 501 })
     host.seed.unit(spec.legacy.label, old.files[0]!.content)
     if (!enabled) host.enabled.delete(spec.legacy.label)
+    if (enabled) {
+      // Relative paths resolve from the worker's HOME. The system account owns no units.
+      fs.writeFile('/etc/passwd', 'system:x:12:12::/:/bin/false\nfixture:x:501:501::/fixture:/bin/sh')
+      fs.writeFile(home + '/.config/systemd/user/default.target.wants/' + spec.legacy.label + '.service',
+        old.files[0]!.content.replace('HOAI_HELPER_LOCK_PROTOCOL', 'OLD_PROTOCOL'))
+      const list = fs.listDir, read = fs.readFile
+      fs.listDir = path => list(join(path.startsWith('/') ? '/' : home, path))
+      fs.readFile = path => read(join(path.startsWith('/') ? '/' : home, path))
+    }
     const entry = 'bin/hoai-watcher.mjs'
     fs.writeFile(join(spec.bundleDir, entry), '// old')
     fs.writeFile(join('/package', entry), '// next')
@@ -385,6 +512,7 @@ for (const enabled of [false, true]) {
     }
     const result = await installWatcherService(spec, { fs, bundle, exec })
     assert.equal(result.ok, false)
+    assert.match(result.message, /Restored the previous Helper/)
     assert.equal(fs.readFile(spec.legacy.files[0]!), old.files[0]!.content)
     assert.equal(host.enabled.has(spec.legacy.label), enabled)
     assert.deepEqual([...host.active], [spec.legacy.label])
