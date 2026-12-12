@@ -46,6 +46,7 @@ import { test } from 'node:test'
 import ts from 'typescript'
 
 import * as goalWrites from '../lib/goal-writes.ts'
+import { missionPlaceFields } from '../lib/mission-order.mjs'
 import * as goalStatus from '../lib/goal-status.ts'
 import * as goalCap from '../lib/goal-cap.ts'
 import * as missions from '../lib/missions.ts'
@@ -138,7 +139,7 @@ function makeWorld() {
       return response(409, {
         statusCode: 409,
         code: 'MISSION_TARGET_AMBIGUOUS',
-        missions: open.map((m) => ({ id: m.id, title: m.title })),
+        missions: open.map(({ id, title, ownerOrder, slot }) => ({ id, title, ownerOrder, slot })),
       })
     }
     return response(200, { mission: open[0] ?? null, missions: open })
@@ -169,6 +170,7 @@ function makeWorld() {
     goalCommandForMissionFrame: goalWrites.goalCommandForMissionFrame,
     goalConditionOfCreate: goalWrites.goalConditionOfCreate,
     goalMissionResolutionFor: goalWrites.goalMissionResolutionFor,
+    missionPlaceFields,
     goalOpenMissionOf: goalWrites.goalOpenMissionOf,
     goalPendingStopFor: goalWrites.goalPendingStopFor,
     goalSentinelActionFor: goalWrites.goalSentinelActionFor,
@@ -342,6 +344,18 @@ function makeWorld() {
 
 const writesOn = (w: ReturnType<typeof makeWorld>, id: number) =>
   w.world.writes.filter((write) => write.path.includes(`missions/${id}/`))
+
+test('409 resolves matching titles in owner order and still refuses an unrelated goal', async () => {
+  const w = makeWorld()
+  w.add(snapshot({ id: 11, title: 'Publish', slot: 1, ownerOrder: 3 }))
+  w.add(snapshot({ id: 13, title: 'Prepare', slot: 3, ownerOrder: 1 }))
+  w.add(snapshot({ id: 12, title: 'Publish', slot: 2, ownerOrder: 2 }))
+  await w.foreignSet('Publish')
+  assert.equal(w.state().goalMissionId, 12)
+  await w.foreignSet('Review')
+  assert.equal(w.state().goalMissionId, null)
+  assert.deepEqual(w.world.creates, [])
+})
 
 for (const alongside of [false, true]) {
   test(`a second create_mission ${alongside ? 'with alongside keeps' : 'without alongside sets aside'} the first card`, async () => {
