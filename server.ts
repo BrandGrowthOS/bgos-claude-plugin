@@ -1548,12 +1548,6 @@ function scheduleAuthRecheck(): void {
  * 2026-11-14, bun 1.3.11; node reports a rename) while a folder watch reports
  * it. Armed again after a restore: the old watches follow the deleted inode
  * (or a folder that was removed), so the restored file needs its own.
- * A third watch, on the folder's parent, filtered to the folder's own name:
- * under bun on macOS, when the whole folder is removed (rm -rf ~/.bgos-agent)
- * neither the file watch nor the folder watch reports anything, while a watch
- * on the parent reports the folder's rename (measured 2026-12-12, bun 1.3.14;
- * node reports it on the file watch). Filtered to that one name, so the rest
- * of the parent's traffic schedules nothing.
  */
 function armCredentialsWatch(): boolean {
   for (const watcher of authWatchers) {
@@ -1577,12 +1571,6 @@ function armCredentialsWatch(): boolean {
         if (name == null || String(name) === fileName || !existsSync(CREDENTIALS_PATH)) {
           scheduleAuthRecheck()
         }
-      },
-    ],
-    [
-      pathDirname(pathDirname(CREDENTIALS_PATH)),
-      (_event, name) => {
-        if (name != null && String(name) === basename(pathDirname(CREDENTIALS_PATH))) scheduleAuthRecheck()
       },
     ],
   ]
