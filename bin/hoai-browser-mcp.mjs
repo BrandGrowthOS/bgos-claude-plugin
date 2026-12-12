@@ -15,7 +15,10 @@
 //            backend to that app and back (docs/superpowers/plans/
 //            2026-09-12-agent-browser-relay.md).
 //   offline  one honest tool, hoai_browser_status, whose text says which of
-//            the two doors is missing.
+//            the two doors is missing. When only the managed browser's own
+//            state refuses (closed, on a desktop app that is reachable), the
+//            client keeps the relay tools it last held, and each call answers
+//            the state.
 //
 // Whenever the mode changes the shim sends notifications/tools/list_changed,
 // so clients that honour it refresh the tool list; while relay credentials
@@ -49,6 +52,27 @@ const RELAY_PROBE_MS = Number(process.env.HOAI_RELAY_PROBE_MS) || 20_000;
 // browser_profile_writer_offline), so it is bounded; a probe that times out is a failed probe, never "offline".
 const RELAY_PROBE_TIMEOUT_MS = Number(process.env.HOAI_RELAY_PROBE_TIMEOUT_MS) || 10_000;
 const CANCEL_DELIVERY_MS = 5_000;
+// Ask once and wait (BGOS plan row 6, F9): one hoai_browser_wait_gate call from the agent stays open until the owner
+// answers. The desktop answers a request still waiting with gate_parked once per attach window (90 s, since a
+// relayed call must end under the relay's cap); the shim asks again under a fresh id instead of handing that back, so
+// the agent is woken once, by the answer, and its own cancel withdraws the request. HOAI_GATE_WAIT_HOLD_MS bounds the
+// hold (default 35 minutes, past the longest wait an action can ask for) for a client whose tool calls time out
+// sooner; 0 hands every gate_parked back as before.
+const GATE_WAIT_HOLD_MS = (() => {
+  const raw = process.env.HOAI_GATE_WAIT_HOLD_MS, n = Number(raw);
+  return raw !== undefined && raw !== "" && Number.isFinite(n) && n >= 0 ? n : 35 * 60_000;
+})();
+// The gate a tool answer says is still waiting for the owner, or null.
+function parkedGateId(message) {
+  const result = message && message.result;
+  if (!result || !result.isError || !Array.isArray(result.content)) return null;
+  const text = result.content.map((c) => (c && typeof c.text === "string" ? c.text : "")).join("\n");
+  if (!/^gate_parked: /m.test(text)) return null;
+  const m = /^gateId: (\S+)$/m.exec(text);
+  return m ? m[1] : null;
+}
+// A fresh JSON-RPC id for the shim's own re-attach: the relay replays a result by id, so an id is never reused.
+const heldWaitId = (id, n) => `${typeof id === "string" ? id : `n${id}`}:hoai-wait-${n}`;
 const RELAY_MCP_PATH = "/api/v1/integrations/browser/mcp";
 const RELAY_HOST_PATH = "/api/v1/integrations/browser/host";
 const PROFILE_PATH = "/api/v1/browser/profile-sync/rpc";
@@ -113,8 +137,11 @@ const PROFILE_CODE = /^browser_profile_[a-z0-9_]{1,80}$/;
 // done), so its words are true either way and never invite a blind repeat.
 const PROFILE_OLDER_ROUTE = "Your browser's managed profile refused this call on the route it came by, and it may still have run; check the page with browser_snapshot before you repeat it, and ask your owner to open your browser in HOAI if this keeps happening.";
 const PROFILE_REFUSAL_TEXT = {
-  browser_profile_setup_required: "Your owner has not set up your browser yet; a Set up card is in your chat.",
-  browser_profile_restart_review_required: "Your browser is closed and your owner needs to open it once in HOAI before you can use it again.",
+  browser_profile_setup_required: "Ask your owner to open your browser card on the computer they are using and press Use it here for an unused browser set up elsewhere, or Set up for a new browser.",
+  // BGOS lane browserpolish2, case 5: no agent route reopens a stopped browser, so the words name the owner's one tap
+  // (Open on the last browser card) and keep round 1's hold (an owner's Stop is waited out, never asked around).
+  // Lane browserpolish3, item 3: that Open brings the agent's pages back (desktop-host.js _bringPagesBackForOwner).
+  browser_profile_restart_review_required: "Your browser is closed, so nothing ran; ask your owner to press Open on your last browser card in their chat with you, and the pages you had open come back as you left them, or to open your browser in HOAI, then try again; if they stopped you, that card has no Open, so wait until they let you browse again, and only their own open of your browser in the browser panel of their app brings your pages back.",
   browser_profile_recovery_required: "Your browser needs your owner to look at it in HOAI before it can open again, so nothing ran.",
   browser_profile_outcome_unknown: "HOAI could not confirm your browser's last change, so your owner needs to check your browser in HOAI before you use it again.",
   browser_profile_return_pending: "Your browser is still moving back from another computer, so try again in a few minutes.",
@@ -125,7 +152,7 @@ const PROFILE_REFUSAL_TEXT = {
   browser_profile_managed: PROFILE_OLDER_ROUTE,
   browser_profile_unavailable: "Your browser could not be reached through HOAI just now, so nothing ran; try again in a moment, and if it repeats ask your owner to open your browser in HOAI.",
   browser_profile_unconfirmed: "Your browser did not confirm this action, so it may have run; check the page with browser_snapshot before you repeat it.",
-  browser_profile_storage_full: "Your browser's storage in HOAI is full, so nothing new was saved or opened; ask your owner to free space for it in HOAI.",
+  browser_profile_storage_full: "Your browser's storage in HOAI is full, so nothing new was saved or opened: ask your owner to open this browser in Home of Agents; that clears old saves.",
   browser_profile_close_blocked: "Your browser could not close cleanly yet, so it is still open; try closing it again in a moment.",
   browser_profile_transition_absent: "HOAI could not find your browser's move between computers, so your owner needs to open your browser in HOAI to finish it.",
   // The backend's pre-dispatch browser_profile_writer_offline while the probe says a desktop app IS online (a relaunch
@@ -183,6 +210,9 @@ function profileCodeOf(payload) {
 
 /** "<code>: <sentence>". On a share recipient's turn the browser is theirs, so the sentence names them, not the owner. */
 function profileLine(code, context) {
+  if (context?.recipient && code === "browser_profile_setup_required") {
+    return `${code}: The browser for the person you act for needs setup before you can open it.`;
+  }
   const sentence = Object.hasOwn(PROFILE_REFUSAL_TEXT, code) ? PROFILE_REFUSAL_TEXT[code] : PROFILE_UNKNOWN_TEXT;
   const words = context?.recipient ? sentence.replace(/\bYour owner\b/g, "The person you act for").replace(/\byour owner\b/g, "the person you act for") : sentence;
   return `${code}: ${words}`;
@@ -234,6 +264,10 @@ let upstream = null; // local: { url, token, sessionId, initialized, instruction
 const relayConnections = new Map(); // actor/chat/session clientId -> initialized relay
 const profileScopes = new Map(); // verified client -> current exact authority
 const managedNamespaces = new Set(); // No fallback after this process saw a namespace.
+// The last relay tool list each verified client was served. While its managed browser is closed on a desktop app that
+// is reachable, tools/list answers this list (mission 450 goal 2): the agent's own close no longer takes its tools away
+// until a status call, and every call still resolves fresh, so a call on the closed browser is refused as before.
+const relayToolLists = new Map();
 let clientInfo = null;
 let clientProtocol = PROTOCOL_VERSION;
 let initSeq = 0;
@@ -370,6 +404,13 @@ async function post(body, { url, token, sessionId }, signal) {
   return { status: res.status, sid, payload };
 }
 
+// The loopback server rejected the transport before dispatch. Only discovery can be
+// repeated in a newly initialized client scope, never an action on the original tab.
+function invalidLocalSession(response) {
+  return response?.status === 400 && response.payload?.id === null && response.payload?.error?.code === -32000 &&
+    response.payload.error.message === "Bad request: no valid MCP session. Send an initialize request first.";
+}
+
 function initializeParams() {
   return { protocolVersion: clientProtocol, capabilities: {}, clientInfo: clientInfo || { name: "hoai-browser-shim", version: "2" } };
 }
@@ -379,9 +420,10 @@ async function ensureLocal(doc) {
   const candidate = { url: doc.url, token: doc.token, sessionId: null, initialized: false };
   try {
     const init = await post({ jsonrpc: "2.0", id: `shim-init-${++initSeq}`, method: "initialize", params: initializeParams() }, candidate);
-    if (!init.payload || init.payload.error) throw new Error("initialize failed");
+    if (init.status !== 200 || !init.payload?.result) throw new Error("initialize failed");
     candidate.sessionId = init.sid;
-    await post({ jsonrpc: "2.0", method: "notifications/initialized" }, candidate);
+    const notified = await post({ jsonrpc: "2.0", method: "notifications/initialized" }, candidate);
+    if (notified.status < 200 || notified.status >= 300 || notified.payload?.error) throw new Error("initialize failed");
     candidate.initialized = true;
     candidate.instructions = init.payload.result?.instructions || "";
     upstream = candidate;
@@ -747,10 +789,13 @@ async function ensureRelay(context) {
     relayConnections.delete(clientId);
     // A managed profile that is not active says nothing about whether the desktop app runs, so the probe is asked
     // once: with the app closed (online false, or no payload) the agent hears it is not running, as before the app
-    // ever ran. An online answer, or a probe that failed, keeps the state's own sentence.
+    // ever ran. An online answer, or a probe that failed, keeps the state's own sentence. Only the online answer
+    // marks the refusal held (review RVQUITSTART2 F3): the browser was reached, so tools/list may keep the client's
+    // last tools. A /resolve that itself failed (no state) never asked the probe, so its refusal is not held.
     if (profile.state) {
       const host = await relayHostOnline(context);
       if (!host || (!host.failed && !host.online)) return { relay: null, refusal: null };
+      if (host.online === true) return { relay: null, refusal: { ...profile.failed, held: true } };
     }
     return { relay: null, refusal: profile.failed };
   }
@@ -763,7 +808,8 @@ async function ensureRelay(context) {
   // A profile refusal is said as itself (its code and sentence), never as a connection that could not be set up; a
   // host that is not running (the relay's host_offline, the backend's browser_profile_writer_offline) is offline mode.
   // A browser still busy after its retries is said as itself too: the connection was fine, the browser was busy.
-  if (!init.ok) return { relay: null, refusal: hostAbsent(init) ? null : init.profile || init.busy ? { code: init.code, profile: true, text: init.text } : connectRefusal(init) };
+  // Both come from a host that was online, so they are held (tools/list keeps the client's last tools).
+  if (!init.ok) return { relay: null, refusal: hostAbsent(init) ? null : init.profile || init.busy ? { code: init.code, profile: true, held: true, text: init.text } : connectRefusal(init) };
   if (init.message && init.message.error) return { relay: null, refusal: connectRefusal({ code: "host_init_error", hostError: init.message.error.message || JSON.stringify(init.message.error) }) };
   if (!init.message) return { relay: null, refusal: null };
   await relaySend({ jsonrpc: "2.0", method: "notifications/initialized" }, undefined, context).catch(() => {});
@@ -951,6 +997,55 @@ probe.unref();
 // behind the very tool it is trying to stop. Map keys retain JSON-RPC ID type.
 const requests = new Map();
 
+// One cancellation notice for `requestId`, sent the way that request went. Throws when delivery is not confirmed.
+async function deliverCancel(destination, requestId, signal) {
+  const message = { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId, reason: "Caller cancelled the request" } };
+  if (destination.mode === "local") {
+    const response = await post(message, destination.up, signal);
+    if (response.status < 200 || response.status >= 300) throw new Error("Cancellation refused");
+  } else if (destination.mode === "profile") {
+    if (!destination.rpcId) throw Error("Cancellation outcome unknown");
+    const response = await profileFetch(`/${destination.rpcId}/cancel`, { assistantId: destination.authority.assistantId, clientId: destination.clientId, authority: destination.authority, waitMs: 0 }, signal, destination.context);
+    if (response.status < 200 || response.status >= 300) throw Error("Cancellation refused");
+  } else {
+    const response = await relaySend(message, signal, destination.context);
+    if (!response.ok) throw new Error("Cancellation refused");
+  }
+}
+
+// Ask once and wait (review F3): the agent cancelled a held wait. Its cancel named the shim's re-attach in flight,
+// but the desktop may have answered that one already ("still waiting", on its way back), and then no waiter is left
+// for the desktop to withdraw and a later Allow would run for nobody. One last re-attach under a fresh id, cancelled
+// as soon as the desktop holds it, leaves the desktop a waiter to withdraw. The desktop ignores a cancel for a request
+// it has not taken in yet, so the cancel is repeated until that re-attach ends or WITHDRAW_MS passes. Its answer is
+// never handed to the agent, and it runs nothing: an attach only waits (a request the owner already answered just
+// hands back its result, and one already withdrawn says so).
+const WITHDRAW_MS = CANCEL_DELIVERY_MS;
+const WITHDRAW_EVERY_MS = 200;
+async function withdrawHeldWait(body, mode, up, context) {
+  const own = new AbortController();
+  let destination = null;
+  let ended = false;
+  const reattach = (async () => {
+    if (mode === "local") {
+      destination = { mode: "local", up: { ...up } };
+      return await post(body, up, own.signal);
+    }
+    const authority = profileScopes.get(relayClientId(context));
+    destination = authority ? { mode: "profile", context, authority, clientId: relayClientId(context), rpcId: null } : { mode: "relay", context };
+    return await relaySend(body, own.signal, context, (rpcId) => { if (destination.mode === "profile") destination.rpcId = rpcId; });
+  })().catch(() => null).finally(() => { ended = true; });
+  const until = Date.now() + WITHDRAW_MS;
+  while (!ended && Date.now() < until) {
+    await sleep(WITHDRAW_EVERY_MS);
+    if (ended) break;
+    await deliverCancel(destination, body.id, AbortSignal.timeout(CANCEL_DELIVERY_MS)).catch(() => {});
+  }
+  // A local request whose connection closes is cancelled by the desktop too.
+  own.abort(new Error("Held wait withdrawn"));
+  await reattach;
+}
+
 async function cancelRequest(notification) {
   const entry = requests.get(notification.params?.requestId);
   // initialize is not cancellable in MCP. Unknown, completed and duplicate
@@ -961,22 +1056,11 @@ async function cancelRequest(notification) {
   entry.cancelling = !!destination;
   entry.controller.abort(new Error("Request cancelled by caller"));
   if (!destination) return; // Still queued/connecting: no tool was sent.
-  const message = { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: entry.id, reason: "Caller cancelled the request" } };
   try {
     // This notification has its own short deadline: aborting result collection
     // must not abort delivery of cancellation to the host's SDK AbortSignal.
-    const signal = AbortSignal.timeout(CANCEL_DELIVERY_MS);
-    if (destination.mode === "local") {
-      const response = await post(message, destination.up, signal);
-      if (response.status < 200 || response.status >= 300) throw new Error("Cancellation refused");
-    } else if (destination.mode === "profile") {
-      if (!destination.rpcId) throw Error("Cancellation outcome unknown");
-      const response = await profileFetch(`/${destination.rpcId}/cancel`, { assistantId: destination.authority.assistantId, clientId: destination.clientId, authority: destination.authority, waitMs: 0 }, signal, destination.context);
-      if (response.status < 200 || response.status >= 300) throw Error("Cancellation refused");
-    } else {
-      const response = await relaySend(message, signal, destination.context);
-      if (!response.ok) throw new Error("Cancellation refused");
-    }
+    // A held wait (Ask once and wait) cancels the shim's own re-attach that is in flight now.
+    await deliverCancel(destination, entry.innerId ?? entry.id, AbortSignal.timeout(CANCEL_DELIVERY_MS));
   } catch {
     // No tokens, endpoint, page data, request arguments or caller reason.
     // Delivery failure never replays the original potentially mutating call.
@@ -1003,7 +1087,9 @@ async function handle(msg, entry) {
   const localRequest = async (body, up) => {
     signal?.throwIfAborted();
     if (entry) entry.destination = { mode: "local", up: { ...up } };
-    return post(body, up, signal).catch(() => { signal?.throwIfAborted(); return null; });
+    const response = await post(body, up, signal).catch(() => { signal?.throwIfAborted(); return null; });
+    if (upstream === up && invalidLocalSession(response)) upstream = null;
+    return response;
   };
   const relayRequest = async body => {
     signal?.throwIfAborted();
@@ -1030,9 +1116,18 @@ async function handle(msg, entry) {
   if (method === "ping") return reply({});
   if (method === "tools/list") {
     const r = await resolveRequestMode();
-    if (r.mode === "offline") return reply({ tools: [r.refusal?.profile ? PROFILE_REFUSED_TOOL : OFFLINE_TOOL] });
+    // Offline only because of the managed browser's own state on a browser that was reached (refusal.held: the host
+    // probe said online, or the host answered the initialize; a desktop app the probe says is not running gave no
+    // refusal) keeps the tools this client last held, so a reopened browser needs no list change. Any other profile
+    // refusal, a /resolve that itself failed included (review RVQUITSTART2 F3), is the status tool alone.
+    if (r.mode === "offline") return reply({ tools: r.refusal?.held ? relayToolLists.get(relayClientId(context)) || [PROFILE_REFUSED_TOOL] : [r.refusal?.profile ? PROFILE_REFUSED_TOOL : OFFLINE_TOOL] });
     if (r.mode === "local") {
-      const res = await localRequest({ jsonrpc: "2.0", id, method, params: params || {} }, r.up);
+      const list = { jsonrpc: "2.0", id, method, params: params || {} };
+      let res = await localRequest(list, r.up);
+      if (invalidLocalSession(res)) {
+        const fresh = await resolveRequestMode();
+        if (fresh.mode === "local") res = await localRequest(list, fresh.up);
+      }
       if (!res?.payload) {
         upstream = null;
         return reply({ tools: [OFFLINE_TOOL] });
@@ -1045,21 +1140,66 @@ async function handle(msg, entry) {
       if (!relayConnections.has(relayClientId(context))) setMode("offline");
       return reply({ tools: [OFFLINE_TOOL] });
     }
-    return send({ ...withoutProfileTools(res.message, "relay"), id });
+    const served = withoutProfileTools(res.message, "relay");
+    if (Array.isArray(served.result?.tools)) {
+      const clientId = relayClientId(context);
+      relayToolLists.delete(clientId); relayToolLists.set(clientId, served.result.tools);
+      while (relayToolLists.size > 32) relayToolLists.delete(relayToolLists.keys().next().value);
+    }
+    return send({ ...served, id });
   }
   if (method === "tools/call") {
     if (refusesCompositeAction(params?.name, params?.arguments || {})) return reply({ content: [{ type: "text", text: FORM_CLICK_REQUIRED }], isError: true });
     const r = await resolveRequestMode();
     if (r.mode === "offline") return reply({ content: [{ type: "text", text: offlineText(r.refusal, context) }], isError: params?.name !== "hoai_browser_status" });
+    // Ask once and wait: the wait the agent asked for, held across the desktop's attach windows.
+    const heldGate = params?.name === "hoai_browser_wait_gate" && GATE_WAIT_HOLD_MS > 0 ? String(params?.arguments?.gate_id || "").trim() : "";
+    const holdUntil = Date.now() + GATE_WAIT_HOLD_MS;
+    const progressToken = params?._meta?.progressToken;
+    const stillWaiting = (message, n) => {
+      if (!heldGate || parkedGateId(message) !== heldGate || Date.now() >= holdUntil) return null;
+      if (progressToken !== undefined && !entry?.cancelled) write({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken, progress: n, message: "Waiting for the owner's answer" } });
+      const innerId = heldWaitId(id, n);
+      if (entry) entry.innerId = innerId;
+      return innerId;
+    };
+    // A held wait the agent cancelled after it reached the desktop is withdrawn there (review F3, withdrawHeldWait).
+    const heldCancelled = async (mode, up) => {
+      if (!heldGate || !entry?.cancelled || !entry.destination) return false;
+      await withdrawHeldWait({ jsonrpc: "2.0", id: heldWaitId(id, "last"), method, params: ownBrowserCall(params, mode) }, mode, up, context);
+      return true;
+    };
     if (r.mode === "local") {
-      const res = await localRequest({ jsonrpc: "2.0", id, method, params: ownBrowserCall(params, "local") }, r.up);
+      let res;
+      try {
+        res = await localRequest({ jsonrpc: "2.0", id, method, params: ownBrowserCall(params, "local") }, r.up);
+        if (invalidLocalSession(res)) return reply({ content: [{ type: "text", text: "The desktop browser connection restarted. This action did not run. Check the page before trying again." }], isError: true });
+        for (let n = 1, innerId; res?.payload && (innerId = stillWaiting(res.payload, n)); n++) {
+          res = await localRequest({ jsonrpc: "2.0", id: innerId, method, params: ownBrowserCall(params, "local") }, r.up);
+        }
+      } catch (e) {
+        if (await heldCancelled("local", r.up)) return;
+        throw e;
+      }
+      if (await heldCancelled("local", r.up)) return;
+      if (invalidLocalSession(res)) return reply({ content: [{ type: "text", text: "The desktop browser restarted while you were waiting. Check the page for the latest status." }], isError: true });
       if (!res?.payload) {
         upstream = null;
         return reply({ content: [{ type: "text", text: "The HOAI Agent Browser stopped answering (the desktop app may have quit). " + offlineText(undefined, context) }], isError: true });
       }
       return send({ ...withProfileRefusal(res.payload, context), id });
     }
-    const res = await relayRequest({ jsonrpc: "2.0", id, method, params: ownBrowserCall(params, "relay") });
+    let res;
+    try {
+      res = await relayRequest({ jsonrpc: "2.0", id, method, params: ownBrowserCall(params, "relay") });
+      for (let n = 1, innerId; res.ok && (innerId = stillWaiting(res.message, n)); n++) {
+        res = await relayRequest({ jsonrpc: "2.0", id: innerId, method, params: ownBrowserCall(params, "relay") });
+      }
+    } catch (e) {
+      if (await heldCancelled("relay")) return;
+      throw e;
+    }
+    if (await heldCancelled("relay")) return;
     if (!res.ok) {
       dropRelay(res.code, context);
       if (!relayConnections.has(relayClientId(context))) setMode("offline");
@@ -1113,11 +1253,15 @@ rl.on("line", (line) => {
   }
   const entry = hasId ? { id: msg.id, method: msg.method, context: readManagedContext(), controller: new AbortController(), destination: null, cancelled: false } : null;
   if (entry) requests.set(msg.id, entry);
-  chain = chain.then(() => { if (!entry?.cancelled) return handle(msg, entry); }).catch((e) => {
+  // A held wait (Ask once and wait) starts in turn but runs beside the queue, so a ping, a status read or another
+  // tool is never held behind the owner's answer.
+  const beside = msg.method === "tools/call" && msg.params?.name === "hoai_browser_wait_gate" && GATE_WAIT_HOLD_MS > 0;
+  const settled = chain.then(() => { if (!entry?.cancelled) return handle(msg, entry); }).catch((e) => {
     if (hasId && !entry.cancelled) write({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: String(e?.message || e) } });
   }).finally(() => {
     if (entry) entry.finished = true;
     if (entry && !entry.cancelling && requests.get(msg.id) === entry) requests.delete(msg.id);
   });
+  if (!beside) chain = settled;
 });
 rl.on("close", () => process.exit(0));

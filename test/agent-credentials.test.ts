@@ -1126,11 +1126,16 @@ test('every identity call site uses the SAME directory', () => {
   // folder's .mcp.json to find the checkout registered there (lib/duplicate-copy.mjs).
   // That file lives where the agent LAUNCHED, so a relocated cwd would miss it and the
   // copy would keep running as a second daemon.
+  //
+  // 2026-12-07: eight to nine. The Helper's answer recorder (lib/helper-account-answer.ts,
+  // PR #450) decides whether a finished turn is this agent's first answer on its new
+  // account; it must resolve the agent from the folder it LAUNCHED in, or a relocated cwd
+  // would read another agent's pinned session and report an answer that is not ours.
   const uses = serverSource.match(/cwd: LAUNCH_CWD/g) ?? []
   assert.equal(
     uses.length,
-    8,
-    `expected boot, recheck, boot-log, the env-only risk check, the deaf-notice route resolver, the home-folder binding, the duplicate-copy lookup and the marketplace preflight to share LAUNCH_CWD, found ${uses.length}`,
+    9,
+    `expected boot, recheck, boot-log, the env-only risk check, the deaf-notice route resolver, the home-folder binding, the duplicate-copy lookup, the marketplace preflight and the Helper answer recorder to share LAUNCH_CWD, found ${uses.length}`,
   )
   // Scoped to the identity paths ON PURPOSE. Other call sites still pass
   // process.cwd() and should: the cursor-file path and the health report are

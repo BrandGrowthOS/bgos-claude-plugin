@@ -74,7 +74,7 @@ test('the real stream json child exposes its pid, so the lane state can name it'
 test('on Linux the stamp is the start time from /proc/<pid>/stat, and a zombie counts as gone', async () => {
   // Field 2 is the command in parentheses (it may hold spaces and parentheses), field 3 the state, field 22 the start time.
   const stat = (state: string) => `4242 (claude (x) y) ${state} 1 4242 4242 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 3 0 987654 123 456\n`
-  const linux = (text: string | null) => ({ platform: 'linux' as const, readFile: async () => { if (text === null) throw new Error('ENOENT'); return text } })
+  const linux = (text: string | null) => ({ platform: 'linux' as const, alive: () => false, readFile: async () => { if (text === null) throw new Error('ENOENT'); return text } })
   assert.equal(await processStamp(4242, linux(stat('S'))), 'linux:987654')
   assert.equal(await processStamp(4242, linux(stat('R'))), 'linux:987654')
   assert.equal(await processStamp(4242, linux(stat('Z'))), null)
@@ -83,10 +83,20 @@ test('on Linux the stamp is the start time from /proc/<pid>/stat, and a zombie c
 })
 
 test('elsewhere the stamp is what ps prints as the start, and a zombie or a missing pid counts as gone', async () => {
-  const ps = (status: number, stdout: string) => ({ platform: 'darwin' as const, run: async () => ({ status, stdout }) })
+  const ps = (status: number, stdout: string) => ({ platform: 'darwin' as const, alive: () => false, run: async () => ({ status, stdout }) })
   assert.equal(await processStamp(4242, ps(0, 'Ss   Mon Nov  3 17:00:01 2026\n')), 'Mon Nov 3 17:00:01 2026')
   assert.equal(await processStamp(4242, ps(0, 'Z+   Mon Nov  3 17:00:01 2026\n')), null)
   assert.equal(await processStamp(4242, ps(1, '')), null)
+})
+
+test('a failed read answers from the alive check alone, so a made-up pid never meets a real process', async () => {
+  // A real kill(4242, 0) can reach a live process: Windows ignores a pid's low two bits, so 4242 opens 4240.
+  const failedRead = { platform: 'linux' as const, readFile: async (): Promise<string> => { throw new Error('ENOENT') } }
+  const failedPs = { platform: 'darwin' as const, run: async () => ({ status: 1, stdout: '' }) }
+  for (const deps of [failedRead, failedPs]) {
+    assert.equal(await processStamp(4242, { ...deps, alive: () => true }), undefined, 'a held pid stays unknown')
+    assert.equal(await processStamp(4242, { ...deps, alive: () => false }), null, 'a free pid counts as gone')
+  }
 })
 
 for (const inspection of ['unavailable', 'failed', 'timed out', 'empty', 'malformed']) {

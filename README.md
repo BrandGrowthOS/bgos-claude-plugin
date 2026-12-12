@@ -760,6 +760,9 @@ All share the same plugin installation at `~/bgos-claude-plugin/`.
 | `vault_items` | List the vault items this agent may use, metadata only (v0.86.1+) |
 | `vault_request_login` | Open the owner's secure Add a login form for a name, website and optional username (v0.86.1+) |
 | `vault_fill_prepare` | Sign a one-use fill request for a saved login, to pass unchanged to `hoai_vault_fill` on the HOAI desktop (v0.86.1+) |
+| `apps_list` | List the app connections the owner granted this agent (v0.91.19+) |
+| `apps_tools` | Search granted apps for actions and read their input schemas (v0.91.19+) |
+| `apps_run` | Run one action on a granted connection and wait for owner approval when required (v0.91.19+) |
 | `complete_side_thread` | Legacy: mark a parent message's side-thread complete with a summary (use `complete_peer_thread` for new flows) |
 
 Claude Code retains all its built-in tools: `Bash`, `Read`, `Write`, `Edit`, `Grep`, `Glob`, `WebSearch`, `WebFetch`, etc.
@@ -932,9 +935,10 @@ is deduped, so the same decision is never told twice.
 
 **A mission belongs to ONE CHAT.** `create_mission`, `tick_mini_goal` and
 `complete_mission` take an optional `chat_id`: pass the chat you are answering
-in, and omit it only when you truly mean the agent's main chat. Each chat holds
-at most one open mission, so starting one in a side chat never sets aside the
-main chat's mission. An agent with one chat behaves exactly as it did before.
+in, and omit it only when you truly mean the agent's main chat. When exactly
+one mission is open in that chat, a new create normally replaces it. Pass
+`alongside: true` to keep it open beside the new card. You can have up to 5
+open missions in a chat. In a group, each agent still has one open mission.
 With no `chat_id` named the daemon uses the chat of the turn, then the first
 chat it watches, skipping any chat the server would refuse a mission in (a
 meeting room, or a chat whose last message came from somebody other than the

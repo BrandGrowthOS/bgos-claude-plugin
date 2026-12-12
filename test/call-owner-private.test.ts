@@ -77,7 +77,7 @@ test('call_owner is a private tool for the helper guard, under any install prefi
     const re = new RegExp(matcher)
     for (const name of ['mcp__bgos__call_owner', 'mcp__plugin_hoai_bgos__call_owner']) assert.equal(re.test(name), true, `${name} against ${matcher}`)
     // Controls: an ordinary tool and a look-alike name stay outside.
-    assert.equal(re.test('mcp__bgos__reply'), false)
+    assert.equal(re.test('mcp__bgos__rename_chat'), false)
     assert.equal(re.test('mcp__bgos__call_owner_now'), false)
   }
 })

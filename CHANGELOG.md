@@ -2,18 +2,18 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.91.11 (2026-12-02)
+## 0.92.7
 
-**fix(private turn): a button tap opens a private turn only when a signed in person gave it, on the poll and the stream.** The backend stamps a tap's `answeredByUserId` with the account of the credential that posted it, and every credential of the owner's account resolves to the owner: the agent's own pairing token, a sibling agent's pairing, the owner's API key. So since 0.91.10, on a stock install, a tap made with any of those (by the agent itself after a prompt injection, a sibling agent, or an automation flow) on a card the agent posted opened a private turn as the owner for boards, schedules and the Agent Browser. Installs with `BGOS_UPDATE_STREAM=true` had the same gap on the stream since the owner tap rule began.
+**fix(private turn): on a stock install, the owner's own tap on the agent's buttons opens a private turn as the owner, and only when a signed in person gave the tap.** Two changes ship together: the poll now carries the stream's proof of an owner's tap (first part below), and both lanes now require the backend's person flag, so a tap made with a machine credential of the owner's account never opens a private turn (second part).
 
-- **The person flag is now required** (`lib/private-turn.mjs` `ownerTapOpens`, `privateTapCard`). The backend serves `humanPrincipal` at the top level of the poll row and of the stream's `buttons_answered` payload, true only for a signed in person, and every tap site already read it (`isHumanClick`). A tap opens a private turn only when it is exactly `true`. `false`, absent, or any other value (the string `'true'` included) opens none, on every lane, and is noted as before. A backend that sends no flag fails closed: no turn, as before 0.91.10.
-- **Nothing else changes.** The owner's own tap in the app (a person) opens the same single turn as in 0.91.10, under every other check: the owner's stamp, a button and label this daemon life posted, no typed words, the 90 s window, the boot sweep opening none, the `tap:<message id>` replay, and `BGOS_UPDATE_STREAM=false`.
+**A button tap opens a private turn only when a signed in person gave it, on the poll and the stream.** The backend stamps a tap's `answeredByUserId` with the account of the credential that posted it, and every credential of the owner's account resolves to the owner: the agent's own pairing token, a sibling agent's pairing, the owner's API key. So with the poll rule below alone, on a stock install, a tap made with any of those (by the agent itself after a prompt injection, a sibling agent, or an automation flow) on a card the agent posted would open a private turn as the owner for boards, schedules and the Agent Browser. Installs with `BGOS_UPDATE_STREAM=true` had the same gap on the stream since the owner tap rule began.
+
+- **The person flag is now required** (`lib/private-turn.mjs` `ownerTapOpens`, `privateTapCard`). The backend serves `humanPrincipal` at the top level of the poll row and of the stream's `buttons_answered` payload, true only for a signed in person, and every tap site already read it (`isHumanClick`). A tap opens a private turn only when it is exactly `true`. `false`, absent, or any other value (the string `'true'` included) opens none, on every lane, and is noted as before. A backend that sends no flag fails closed: no turn, as before this release.
+- **Nothing else changes.** The owner's own tap in the app (a person) opens the same single turn the poll rule below gives, under every other check: the owner's stamp, a button and label this daemon life posted, no typed words, the 90 s window, the boot sweep opening none, the `tap:<message id>` replay, and `BGOS_UPDATE_STREAM=false`.
 
 Guards: `test/private-turn-human-principal.test.ts` (new: `ownerTapOpens` and `privateTapCard` on every person flag value; a machine credential tap through the private turn host on the poll and the stream; the real `server.ts` open card read, history transition loop and update stream with `humanPrincipal` true, false, absent and `'true'`), `test/private-turn-poll-tap.test.ts` (the owner's rows carry `humanPrincipal: true`, plus refusal cases for false, absent and `'true'` on both poll sites and in the `ownerTapOpens` table), `test/helpers/private-turn-host.ts` (`laneTap` takes `humanPrincipal`, a person by default).
 
-## 0.91.10 (2026-12-02)
-
-**fix(private turn): on a stock install, the owner's tap on the agent's own buttons opens a private turn as the owner (board row a81977fc).** The Agent Update Stream is opt in (`BGOS_UPDATE_STREAM=true`, 0.34.0), and a stock install never sets it, so every button tap reaches such an agent on the poll. The tap rule of 4bf28148 opened a private turn only for a tap the stream announced, so the owner's own tap ran in a turn with no actor, and boards, schedules and the browser refused it as not shown to be the owner's ("I'm not sure this is from you").
+**On a stock install, the owner's tap on the agent's own buttons opens a private turn as the owner (board row a81977fc).** The Agent Update Stream is opt in (`BGOS_UPDATE_STREAM=true`, 0.34.0), and a stock install never sets it, so every button tap reaches such an agent on the poll. The tap rule of 4bf28148 opened a private turn only for a tap the stream announced, so the owner's own tap ran in a turn with no actor, and boards, schedules and the browser refused it as not shown to be the owner's ("I'm not sure this is from you").
 
 - **The poll carries the stream's proof, all of it** (`lib/private-turn.mjs` `ownerTapOpens`, `pollTapCarriesProof`). The poll reads the same backend stamp (`answeredByUserId`, through the same `readTapperUserId` on the same answer payload) and the same `answeredAt`, and both poll sites (the open card read and the history transition loop) already passed the receipt time and the posted check. So a poll tap opens a private turn on exactly the stream's terms: the backend stamped the owner, the button and its label are ones this daemon life posted on that card as posted, no words were typed with it, and it was received at most 90 s after `answeredAt` (60 s before it for the clocks). A chat with a fresh button card is polled every 2 s, so the owner's tap lands well inside the window; a tap found later (the five minute sweep, the open card watch's later reads) opens none, as a late stream tap does.
 - **Every other safety stays.** A tap the backend stamped for someone else or for nobody is still noted as someone else's words and opens none. The boot sweep still opens none. A second announce of the same tap, on the poll, the stream or after a restart, is a replay under its `tap:<message id>` fire. A tap is still never a reason to send.
@@ -22,6 +22,187 @@ Guards: `test/private-turn-human-principal.test.ts` (new: `ownerTapOpens` and `p
 
 Guards: `test/private-turn-poll-tap.test.ts` (new: a stock install's poll tap through the real `server.ts` poll sites and through the private turn host, the refusals, the replay across lanes and restarts, `BGOS_UPDATE_STREAM=false` and `=true`), `test/private-turn-owner-tap.test.ts` (the old rule's pins moved: the boot sweep and `=false` open none, the poll's own announce opens the turn and the stream's later one is a replay).
 
+## 0.92.3
+
+**The held usage limit stop's guard also catches a second open of the store, and the guard typechecks; the held file moves into a folder of its own.** The 0.92.2 guard listed every use of the name `heldLimitStore`, so a second open of the same file (`openHeldLimitStore(heldLimitFilePath(homedir(), ASSISTANT_ID)).move(null)` after the open) never named it and passed all 9 tests. `test/stuck-limit-held.test.ts` now also lists every use of `openHeldLimitStore` and `heldLimitFilePath` in `server.ts`, its plain import aside (an import under another name, `x as y`, is a use): exactly one call of each, the path inside the open and the open the initializer of `heldLimitStore`; four more mutants (that second open, the same through an alias of the opener, the same through a second import of both under other names, and a write to the store's file path) must fail it. Its `assert.throws` names `assert.AssertionError`, so `npm run build` (`tsc --noEmit`) passes again. The guard now also judges the store's module, not local names: `server.ts` reaches `lib/held-limit-store` only by one plain named import of exactly `{ heldLimitFilePath, openHeldLimitStore }` (no alias, namespace, default or dynamic import, no `createRequire`), no other source file outside `test/` imports, re-exports or names it, and only the store and `lib/stuck-limit.ts` name `readHeldLimitFile` and `writeHeldLimitFile`. A table of fifteen mutants must fail it; six of them passed before (element access on a namespace, dynamic import or require module, a renamed re-export from another file, and the read or write helper under another name with a hand built path). It also reads every file reachable from `server.ts` by module resolution, `test/` included, matches a string with its `+` and template parts folded, and refuses `eval`, `Function`, `require`, `createRequire` and an `import()` it cannot read in any reachable file (the one computed import today, in `lib/marketplace-update.mjs`, is named exactly); six more mutants must fail it (the held file's name split by `+` or a template for a write or a read, a re-export placed under `test/`, a computed `import()` with split element access in a new lib file, and `eval` of a split name). It also resolves a `#` subpath specifier and the package's own name through `package.json` (one it cannot resolve to a plugin file is refused where the daemon loads it), follows every relative string in a file holding the known computed `import()` (so a new `MODULE_SOURCES` entry is read), refuses a `constructor` read other than `.name` or `.prototype`, and folds a `const` name to its initializer and an array's `.join` and a string's `.concat` before matching; six more mutants must fail it (27 in all: the held file's name through a `const` or an array join, a `#held-door` import with and without an `imports` map, the AsyncFunction constructor, and a `MODULE_SOURCES` entry under `test/`). Its header now states its scope: it catches an honest mistake (a second plain import of the store, a direct write of the held file), not deliberate obfuscation inside the plugin's own code, so a new deliberate bypass is a review note, not a fix. The guard read only JS and TS files, so one plain line in the bash supervisor's reinstall cleanup (`rm -f "$statedir/held-limit.json"`, beside its `rm -f "$statedir/run.expect"`) or a `SessionStart` command in `hooks/hooks.json` dropped a held stop and passed it: it now reads every plugin file the parser does not (bash, PowerShell, shell, hooks JSON, Tcl, Rust, Python) outside `test/` and `docs/` as raw text, and none may name the held stop. That read skipped every Markdown file, but the plugin's commands (`commands/doctor.md`, `commands/pair.md`: a `!` line runs before the prompt, and "run this with the Bash tool" is run by the agent) and skills (`skills/<name>/SKILL.md`) are Markdown the agent runs, so a line there that removed the held file passed it: the raw read now takes Markdown too, and skips only the root `README.md` and `CHANGELOG.md`, prose nothing runs (36 mutants in all, three of them a new command, a doctor rule and a skill step). The held file itself moves from `~/.bgos-agent/<id>/held-limit.json`, the folder the supervisor works in, to `~/.bgos-agent/<id>/held-limit/held-limit.json`, a folder the supervisor never names or writes in (its check also sees a path built through `$(statedir_for ...)` and a `find` over the state folder); a file in the old place is moved in when the store opens, so an update during a stop keeps it. (BGOS mission 559 goal 2, lanes stuckfix6 to stuckfix11, REPORT-RVSTUCKLIMIT5 R5 and N3, REPORT-RVSTUCKLIMIT6 F2, REPORT-RVSTUCKLIMIT8 F5, REPORT-RVSTUCKLIMIT9 G3, REPORT-RVSTUCKLIMIT10 H1, REPORT-RVSTUCKLIMIT11 J1.)
+
+## 0.92.2
+
+**The held usage limit stop's guard can no longer be sidestepped by an alias.** No code changes. The 0.92.1 guard matched `heldLimitStore.<call>(` as text, so a review mutant (`void [heldLimitStore].map((s) => s.move(null))` after the open) moved the stop and passed every test. `test/stuck-limit-held.test.ts` now parses `server.ts` with the TypeScript compiler and lists every use of the store: only its open and its three calls (`current()`, `move(next)`, `accountError()`) are allowed. An alias, an argument, an element read or a second call fails, and a case puts four such mutants after the open. (BGOS mission 559 goal 2, lane stuckfix5, REPORT-RVSTUCKLIMIT4 F7.)
+
+## 0.92.1
+
+**The held usage limit stop lives in one store, and its guard loads it.** The 0.91.30 guard read `server.ts` as text, and two review mutants survived it: passing `held: heldLimit && null`, and setting `heldLimit = null` right after the boot read. The held stop's wiring (the file read at boot, the stop moved in memory and in its file, and the account error every heartbeat reports) is now `lib/held-limit-store.ts`, which loads without starting a daemon. `test/stuck-limit-held.test.ts` puts a held file in a temp home, opens the store and asserts what the heartbeat reports, past the reset too; `server.ts` keeps one store opened before the boot heartbeat and only three calls into it, pinned as text, with no copy of the stop of its own. The heartbeat's words are unchanged. (BGOS mission 559 goal 2, lane stuckfix4, REPORT-RVSTUCKLIMIT3 H5.)
+
+## 0.91.38
+
+**Browser setup now explains which button to press.** If you set up the browser on another computer and have never used it, choose **Use it here** on the browser card. For a new browser, choose **Set up**. Anyone using a shared agent gets a separate message that their own browser needs setup.
+
+The bundled shim matches BGOS commit `9110c18b54201d85a6160e194e154ad78a43bfdd` (SHA-256 `f43abe75fbcc3d0bd1a091f832c0161facf298d734a595254d302aad9d921f0f`).
+
+## 0.91.37
+
+**Browser tools reconnect after the desktop restarts.** The agent can list tools again. If the restart interrupts an action or a wait for approval, the agent gets a message to check the page. The shim leaves the decision to try the action again with the agent.
+
+The bundled shim matches BGOS commit `00d44bd04378afb52eec5dae5da91bd68d54ae37` (SHA-256 `f3014c489ce7e4d9529a5ec791518124b2e30581cbb46ff30214eed056c8fab1`).
+
+## 0.91.36
+
+**Files you download while you control the browser stay private.** The browser keeps a download out of the agent's status and replies even when it first sees the file still arriving and you hand control back before it finishes. Tapping the file's card also keeps its details private. Choose Allow once to share the saved filename with the agent. The host recognizes your file even if the browser reports it several agent actions later. Your file's card offers only Allow once and Deny so it cannot change site permissions. A session or site answer on an older card leaves the file in place and asks you to choose again.
+
+## 0.91.35
+
+**Agents get past Claude Code's start up questions again after a restart.** Claude Code 2.1.341 writes the footer of those questions in lowercase ("enter to confirm · esc to cancel"). The plugin looked for "Enter to confirm" with a capital E, so after an account switch it answered nothing on the development channels warning, waited, and left agents for a person. The footer now matches in either case, in the start up answers (`lib/gate-block.tcl`) and in the usage limit watch (`lib/limit-screen.mjs`). Nothing else about when a key is pressed changes.
+
+## 0.91.32
+
+**An email attachment is sent only when HOAI can confirm the file it opened is the one you named.** Before attaching, the plugin checks that the opened file is still at that location, is a plain file and has one name only. On macOS the location lookup now stops at its timeout. When the location cannot be confirmed, the file is not attached and the agent gets one plain sentence saying so.
+
+## 0.91.31
+
+**The Windows build guard catches four more ways to hide a window.** `npm run guard:win` (`scripts/build-guard.mjs`) now also reports, in native code: `CREATE_NO_WINDOW` or `DETACHED_PROCESS` written as a number (hex, binary, octal, with underscores or a type suffix, alone, OR'ed or already summed) on a line that names flags or a `CreateProcess` call; `SW_HIDE`; and `wShowWindow` set to `SW_HIDE` or to 0. In every root it now also reports `ITaskService`. A decimal counts only on a line that names creation flags or a `CreateProcess` call, so a byte offset such as `offset + 78` passes. Names are allowed: `CREATE_NO_WINDOW` is not reported, a number for it is. There are still no exemptions and no suppression comments.
+
+Review round 2: a launch call that rustfmt writes one argument per line is checked to its own closing paren (parens in strings, chars and comments do not count), and `STARTF_USESHOWWINDOW` is reported unless a visible `wShowWindow` (a non-zero number or an `SW_` name other than `SW_HIDE`) is set beside it, because a zeroed `STARTUPINFOW` leaves it at 0, which is `SW_HIDE`; a visible value in a comment or a string does not count; the one number this found in native code, in the helper's test support, is now named; 67 more cases in `test/build-guard.test.ts`, 41 of them red before the matcher change.
+
+The helper's own hidden-window flag is now written by name with the same bits: `CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT` in `hoai-common` `config.rs` and its contract test, and `CREATE_NO_WINDOW` in `hoai-helper` `build.rs`, which now takes `windows-sys` (the workspace entry) as a Windows only build dependency. `Cargo.lock` is unchanged.
+
+Guards: `test/build-guard.test.ts` (15 new cases, red before the matcher change) with its fixtures. Notes and limits: `docs/notes/feat-glasshelper-s2-guard.md`.
+
+## 0.91.30
+
+**The held usage limit stop's wiring is now guarded.** No code changes. A test reads `server.ts` and fails when the heartbeat stops carrying the held stop (`currentAccountError` passing `held: heldLimit`, which the heartbeat's `lastError` reads) or when the held file is no longer read at boot before the boot heartbeat. A review mutant that dropped `held: heldLimit` passed all 195 tests before this. (0.91.29 is taken by another fix on the public plugin.)
+
+Guards: `test/stuck-limit-held.test.ts`.
+
+## 0.91.29
+
+**An email that waits for the owner's Send is reported as waiting, never as "I cannot send".** In Ask me before every send, `email_send` writes a draft the owner sends, and the tool told the agent "Not sent: your owner sends every email themselves", so agents told their owner they could not send email. The answer now says the email waits for the owner's Send in the Email chat, where they can edit it first, and tells the agent to say so and never that it cannot send. The server's email card answer (`outcome: 'waiting_for_owner'`, when the email card in the agent's chat is on) had no case and fell to "Not sent as far as HOAI can tell" as an error; it now says the email is on a card in the agent's chat with its owner, where they can send it, edit it first or keep it as a draft, with the held reason when a rule held it, for emails with and without files. A Drafts only draft the server put on the email card (a `cardId` on the draft answer) is named as on the card in the chat, not in the Email chat, and the held reasons `approval_required`, `too_long_to_approve` and `domain_off` read as plain sentences instead of an unnamed rule. The `email_send` description says the same, and says an email with files gets no approval card (the email card can still show it). Nothing about when an email is sent changes: the server still decides and Send stays the owner's.
+
+Guards: seven cases in `test/agent-email-send.test.ts` and `test/agent-email-files.test.ts` (the card answer with and without a reason, the plain draft, the card answer with files, the three named reasons, the Drafts only card draft, the files sentence in the description); all seven fail on the previous version.
+
+## 0.91.28
+
+**A usage limit stop is reported until the session truly answers again.** The daemon read a standing limit only while its reset was still ahead and while the record sat in the last 256 KB of the transcript, and forgot it on a restart, so past the reset (the limit picker still waits for a key), behind a long queue, or right after a daemon restart on the picker, its heartbeat read healthy and the server could only guess. Now, once a limit record is seen, the daemon holds it (`lib/stuck-limit.ts` `nextHeldLimit`, kept in the agent's state folder as `held-limit.json`) until a real main loop turn after the record, and reports `claude_usage_limit` with the record's own time and reset even past the reset. A claude started after the record still never starts a stop. The first limit and login reads run before the boot heartbeat, so a restart on the picker never sends a beat with no error first.
+
+Guards: `test/stuck-limit-held.test.ts`.
+
+## 0.91.26
+
+**An agent stopped on Claude Code's usage limit picker is reported, and its daemon stops calling it deaf.** The picker ("What do you want to do? 1. Stop and wait for limit to reset ...") writes nothing to the transcript while it waits for a key, and the daemon read a limit only from records under ten minutes old, so a daemon that started later (an update, a connector restart, a crash) never reported the limit its own session was stopped on. It now reads the bound session's own tail every 30 s (`lib/stuck-limit.ts`): the newest genuine cap with no real turn of the main loop after it and a reset still ahead (the CLI's structured `resetsAt` first, else the text's time) reports `claude_usage_limit` with that reset, unless this daemon's own claude started after the record (`ps -o etime=`; unknown on Windows, believed). While the daemon reports a usage limit or a dead login, the deaf check neither probes nor posts "has not answered a direct check": the server names the cause. A changed account verdict, and a changed signed in Claude account, are sent again by the minute poll until the server took them, instead of waiting for the 6 hourly beat after one failed post.
+
+Guards: `test/stuck-limit.test.ts` (a faithful copy of a real agent's transcript and screen at its weekly limit), `test/heartbeat-account-retry.test.ts`.
+
+## 0.91.25
+
+**After the agent closes its browser, its browser tools stay listed, and a full browser storage names the owner's way out.** When an agent closed its managed browser in HOAI, the bundled shim's tool list dropped to `hoai_browser_status` alone, and Claude Code got the other browser tools back only after a status call. The shim now keeps answering the last browser tool list it served that client, but only where the browser was reached: the desktop's host probe said the app is online, or the managed browser itself refused the shim's initialize with a `browser_profile_*` code or as busy. A failed `/rpc/resolve`, a failed host probe, a desktop app that is not running, or a client that never listed still gets the status tool alone. Lists are kept per verified client (person, chat and session), so one person never gets another's, and at most 32 are kept. Every call is still checked afresh, so a call on the closed browser is refused with that state's sentence and nothing runs. Separately, `browser_profile_storage_full` now asks the owner to open this browser in Home of Agents, which clears old saves, instead of asking them to free space nobody could free.
+
+`bin/hoai-browser-mcp.mjs` is re-vendored byte for byte from BGOS `3c571921603d132d08e5af9fe9edd15c79930c79` (PR #6993, fix/browser-profile-retention, with PR #6987 merged into it), SHA-256 `eb30474e8da2d4957c37fdb2fcb5f7bbe822b4ac4531eb0f6e7902f19833656f`, at parity.
+
+Guards: `test/hoai-browser-mcp.close-tools.test.ts` (11 cases, ported from BGOS `shim.close-tools.test.js`; 9 of 11 fail on the previous copy), `test/hoai-browser-mcp.refusals.test.ts` (the storage_full sentence, ported from BGOS `shim.refusals.test.js`), `test/hoai-browser-mcp.vendor.test.ts`, `scripts/check-browser-shim-source.mjs`.
+
+## 0.91.24
+
+After an account switch, the Helper reports when the restarted agent first finishes a turn on the selected saved account. The report carries the switch job ID, account ID, and completion time.
+
+## 0.91.23
+
+**A closed browser names the owner's way back.** When an agent's managed browser is stopped or staged, the bundled shim refuses the call with `browser_profile_restart_review_required` and a new sentence: nothing ran, the owner can press Open on the agent's last browser card in their chat (the pages it had open come back as it left them) or open the browser in HOAI, and after the owner's Stop that card has no Open, so the agent waits until it may browse again. Only the words changed.
+
+`bin/hoai-browser-mcp.mjs` is re-vendored byte for byte from BGOS `b28b436b4e283756da39015949d6daa53ef78064` (PR #6987, SHA-256 `0d9836d935b306db96aef7d74f75baa6d05a4e2afad1290cefb554f2c8a42a37`), at parity.
+
+Guards: `test/hoai-browser-mcp.refusals.test.ts` (the pinned sentence, ported from BGOS `shim.refusals.test.js`), `test/hoai-browser-mcp.vendor.test.ts`, `scripts/check-browser-shim-source.mjs`.
+
+## 0.91.22
+
+Browser calls from an agent on a busy Windows PC are signed again, this time without WMI. 0.91.21 read one process per hop through WMI, but on a busy PC every WMI read costs a listing of the whole process table, about 9.6 seconds per hop, so even a two hop walk took about 19 seconds and failed its 10 second limit every time. The agent now takes one snapshot of the process table from Windows itself, walks it in memory from its own process up to the first claude, and opens each process on that short chain once, for its start time and, for a node process, its command line: about 2 seconds in all, PowerShell's own start included. A reused process id is still refused by its start time. A process that cannot be opened, a node whose command line cannot be read, or a snapshot that fails now leaves the reading unreadable, retried with the usual backoff, and never reads as "no claude". The 10 second limit and the once only logs are unchanged.
+
+## 0.91.21
+
+Browser calls from an agent on a busy Windows PC are signed again. To sign a browser turn the agent finds the claude it runs under, and on Windows it did that with one PowerShell call that listed every process. On a busy PC that listing took about 13 seconds, past the 5 second limit on every try, so every browser call was refused as "sender could not be verified". The agent now reads one process at a time, by its id, from itself up to the first claude, usually three reads, under its own 10 second limit. A reused process id is still refused by its start time, and a probe that fails or runs out of time still leaves the turn unsigned. The first failure and the later find are each logged once.
+
+## 0.91.20
+
+The Helper can send usage for linked saved accounts from the CLI's status line, limit events and switcher readings. [Configure subscription links](docs/subscription-usage.md).
+
+## 0.91.19
+
+Agents can list the apps their owner grants them, read each app's tool schemas and run an action. Changes can wait for owner approval. If approval expires, nothing runs. Connected app errors show up to 500 characters of the backend message.
+
+## 0.91.18 (2026-12-04)
+
+The risky-command hook asks only when the running agent reports the same rules version. This fixes an unwanted approval card for commands such as `rm notes.txt` when an older agent was running with "Always ask before risky actions" off. If the agent reports a different version or none at all, the hook stays silent and writes no floor record.
+
+## 0.91.17 (2026-12-03)
+
+Always ask asks before a command deletes a file, uses admin rights, uses a secret key or sends data off this computer, and its card names every risky thing the command does, the most dangerous first.
+
+**Always ask reads risky commands in their less common forms.** An upload inside a group of short curl options, scp and rsync with an option after the destination, a file delete whose files come from xargs, find or a PowerShell pipe, and admin rights through PowerShell's Start-Process, find, time or WSL run as root always ask, here and on the server alike. So do a delete whose files come from another command's output and curl reading JSON or a form field from a file, while Start-Process opening a web address does not ask. find's exec commands are each read once, so a very long command is read well inside the time the hook waits.
+
+**Always ask names every risky thing a command does, the most dangerous first.** The list includes deleting a file, using admin rights on this computer, using a secret key or a key file, and sending data off this computer. A command that does several risky things reaches the server with all of them: the hook's record, the check the relay sends and the card carry every kind the command falls under, the most dangerous first. A long command is shortened to the words each of its parts needs, found by reading parts of it kind by kind, and a very long word, such as a token or a deep path, is shortened in its middle, never the part that matched. A part that still cannot fit is left out without taking the others with it, a shortened part never reads as a kind the command does not have, and the check and the card never name fewer kinds than the command as shown. The shortening counts its work instead of timing it, so the same command gets the same card on a fast or a slow machine, and a command naming thousands of files is read in one pass. A card with no hook record behind it reads the same kinds from the command it shows. The two record fields an older relay reads keep their form, so it sends the same check; every kind and its command ride beside them.
+
+**Always ask reads the ways a command reaches a key file.** The secret part of the list, held byte for byte with the server, reads a key named through old style arithmetic, and the lines after it, a key inside an unquoted here document whose body runs a command, through a local file URL, after a change into a key folder, as the value of an option, through a brace list, and with a shell escape in the path. A bracket test that compares two values with an angle bracket is read as a comparison, not a file read, so it does not ask. Both classifiers read every one of these the same, and each reading is linear in the length of the command.
+
+**Always ask reads a command kept inside a word, and a lane refuses what the list cannot read to its end.** A command written inside old style arithmetic (`$[ ... ]`) or a parameter's default (`${x:-...}`) runs, and asks as it does anywhere else. Inside a bracket test, a command substitution's own redirects write and read files, and so do a process substitution's (`<(...)` and `>(...)`), and a redirect written right against the closing brackets writes. An escaped backtick pair inside a backtick pair in an unquoted here document is read as the command it runs. A bracket test after a reserved word (`if [[ $v < id_rsa ]]`) compares two values and does not ask, the same as one at the start of a command. In a person's lane, a shell command longer than the list reads (a megabyte) that matched nothing is refused, as the server's lane route holds it. Each case is in the list held byte for byte with the server.
+
+## 0.91.16 (2026-12-03)
+
+Adds a native Windows helper for starting and supervising the watcher. If the helper relaunches and still belongs to a Windows job, it logs the outcome and continues in that job.
+
+## 0.91.15 (2026-12-03)
+
+**A stamp test no longer fails at random on Windows.** `processStamp` takes an optional `alive` check in its deps, used when the process read fails, so a test's made-up pid never meets a real process on the machine running it (Windows ignores a pid's low two bits, so 4242 could reach a live 4240). Without it the same `kill(pid, 0)` probe runs, and only ESRCH counts as gone: no production change.
+
+- Tests: `test/lane-process.test.ts` (a failed read answers from the alive check alone; red before the fix).
+
+## 0.91.14 (2026-12-03)
+
+**Listing peers shows the circle of the person who asked.** `list_peers` uses the same turn as `peer_status`. A helper can reply to a peer, a meeting or a chat of unknown kind only during the turn that started it. It can still reply in a known main or group chat after that turn ends.
+
+## 0.91.13 (2026-12-03)
+
+**The background row posts once per new job, not once per turn.** At every turn end while a background job ran, the plugin posted "Work continues in the background" again, so one long running watcher filled the owner's chat with the same row (69 times in one evening for a single job). The plugin now remembers which jobs were running at the last turn end and posts only for a job it has not seen, naming that job. A job still running, or one that ends while another runs, posts nothing.
+
+- Tests: `test/hook-events.test.ts` (same job again posts nothing; a new job posts once and is named; a short helper coming and going repeats nothing; red before the fix).
+
+## 0.91.12 (2026-12-03)
+
+**`send_to_peer` and `add_to_meeting` carry the turn's person, as `schedule` does.**
+
+Owner requests keep their usual headers. Checking a peer's status, closing a peer conversation and replying in a meeting also use the turn's person. A mixed turn whose sender cannot be verified is refused before anything is sent. As with `call_owner`, a helper started in an earlier turn is refused these tools. Replies into conversations with other agents carry the turn's person too.
+
+## 0.91.11 (2026-12-03)
+
+**Keep two mission cards open in the same chat.** Pass `alongside: true` to `create_mission` to start a separate card for another feature and keep the first card open.
+
+## 0.91.10 (2026-12-02)
+
+**A restarted agent can write in a group it sits in.** The daemon refuses a reply, rename or ask into a chat it was never told about, and it learnt a group or channel only from an inbound message, because `/peers/inbox` never lists them. That list lives in memory, so after a restart an agent could not post in its own group until somebody else wrote there. Chat discovery now also reads `GET /peers/seats`, the groups and channels where this agent holds a live seat and its owner an active membership, and admits exactly those. Nothing else is admitted: a group it is not seated in, one its owner left and one where only another person's agent sits are still refused before any POST, and the backend still decides every write. A backend without the route (404) is logged once and behaves as before. Needs the matching BGOS backend change.
+
+- Tests: `test/group-write-after-restart.e2e.test.ts` (the real daemon: restart then reply, red before the fix; negative controls; the 404 case) and `test/room-seats.test.ts`.
+
+## 0.91.9 (2026-12-02)
+
+**A goal line the plugin typed for a mission that has since closed no longer creates a mission, and a pause that lands while a goal is arming is kept.** Both are follow ups to the 0.90.43 goal loop fix.
+
+- **A line typed for a mission that closed takes no mission.** When a mission closed, the plugin dropped the goal lines it had typed for it, so a line still queued behind a busy turn answered with nothing to bind to, and the plugin asked the server and created a mission for it. With one open mission the worst case was a replace: the owner started mission B while A's line was queued, B armed at once, and A's line then created a mission that replaced B, so the owner's new mission was set aside. A line that landed after the 4 minute confirmation gave up did the same. Now such a line is kept, marked closed, and when it lands it takes no mission and creates none. Its goal is cleared, unless a newer line of the plugin is still on its way, which replaces it anyway.
+- **A pause that lands while a goal line is still in the air is kept.** The owner's pause rode only on the record of the arm in flight, and a second mission arming, or the confirmation giving up (before or after the pause), left the line without it. The paused mission was then handed the goal for that line, and its checks, or a "goal cleared" line, were written onto the paused card. Now the pause is kept on the typed line itself: when it lands, the paused mission is not handed the goal and nothing is written onto its card. Its goal is cleared unless a newer line is on its way, and Resume puts it back as before.
+- **Each typed line is tracked on its own until its own answer comes back.** The runtime answers the lines in the order they were typed, so a set sentinel settles the oldest line in the air with its words. A line already answered withholds nothing: when its mission closes it is dropped, so a person's own `/goal` with the same words later is still theirs. Two lines with the same words (a re-arm after the confirmation gave up) each get their answer, so neither reaches a create when the mission closes. A later line still in the air counts as newer even after its own confirmation gave up, so a closed line's clear never lands after it.
+- **Resume lifts the pause from the lines still in the air.** If the runtime never answered a typed line, the next line with the same words (a re-arm after the confirmation gave up) could look in the air for good, because a sentinel settles the oldest line with its words. A Pause then marked that line paused, and after Resume the new goal's sentinel took it, so the resumed goal was withheld from its mission: the runtime ran it, but its checks and its cap stop report never reached the card, and every later Pause and Resume of that mission did the same. Now a Resume lifts the pause from that mission's lines still in the air, so a line landing after Resume binds to the resumed mission, which is open again.
+- **Declared: with one open mission, a rewritten Done when line carries the turns already used.** Since 0.90.43, when the owner rewrites the Done when line of a Keep working mission, the new goal keeps counting from the checks already made (2 checks, then 3 after the next one), so the turn cap holds across the rewrite. Before 0.90.43 the count restarted at 0 there, by accident.
+- One session holds one goal across chats as well: a Keep working mission in a second chat waits for the goal of the first chat's mission instead of typing over it (since 0.90.43).
+
+Guards: `test/goal-lane-server.test.ts` (runs the real goal lane block of `server.ts` against a fake runtime and a fake server: the replace while the old line is queued, the other mission arming first, a line landing after the confirmation gave up, a pause mid arm with another mission arming and with the confirmation giving up before or after it, an answered line after its mission closed, two lines with the same words, a newer line whose confirmation gave up, the carried turn count, and a Pause and Resume after a line the runtime never answered; eight of its tests were red before this change and the two Pause and Resume tests on its first head, and the answered line test guards a person's own goal), `test/goal-writes.test.ts`, `test/goal-loop.test.ts`, `test/mission-ws-wiring.test.ts`.
+
+## 0.91.8 (2026-12-02)
+
+**The agent asks the owner once and waits once.** When a browser action needs the owner's permission and they have not answered yet, the agent sends one `hoai_browser_wait_gate` call and the bundled shim keeps that one call open until the owner answers. The desktop still answers "still waiting" (`gate_parked`) once per attach window; the shim now asks again by itself, under a fresh request id each time, instead of handing that answer back, so the agent is woken once, by the owner's answer, with the action's own result. `HOAI_GATE_WAIT_HOLD_MS` bounds the hold (default 35 minutes; `0` turns it off and hands every `gate_parked` back as before).
+
+A cancel of that one call withdraws the request, so a later Allow runs nothing. If the cancel lands just as the desktop's "still waiting" answer is on its way back, the shim sends one last re-attach and cancels it, so the desktop still has a waiter to withdraw. The held wait runs beside the request queue, so a ping or another call is never held behind the owner's answer, and it sends progress notifications when the client gave a progress token.
+
+`bin/hoai-browser-mcp.mjs` is re-vendored byte for byte from BGOS `fb28668bffbfb8264655df196c9e7c971963fb4e` (SHA-256 `59df48d7cbf3920c126f28d9943b955032a3699222481788074d7637c7bc7f78`), at parity.
+
+Guards: `test/hoai-browser-mcp.ask-once.test.ts` and `test/hoai-browser-mcp.ask-once.r2.test.ts` (ported from BGOS `shim.ask-once.test.js` and `shim.ask-once.r2.test.js`, run against a synthetic desktop in `test/helpers/fake-gate-desktop.ts`; all 9 cases fail on the previous copy), `test/hoai-browser-mcp.vendor.test.ts`, `scripts/check-browser-shim-source.mjs`.
+
 ## 0.91.7 (2026-11-29)
 
 A connected agent can report a newly created skill to a server that requests saved skill notes (`skillSaveEvents: true`, served from 0.91.7). Only the bound session's own successful Write that creates the agent's SKILL.md with `origin: made` is reported, as `{id, name}`.
@@ -29,6 +210,33 @@ A connected agent can report a newly created skill to a server that requests sav
 A shortened hook line (a payload over 256 KB) keeps a new SKILL.md's whole path and the first 8192 characters of its body, the head the front matter is read from, so a large skill with a real header or a long agent folder is still reported.
 
 Guards: `test/skill-save.test.ts`, `test/hoai-hook.test.ts`.
+
+## 0.90.43 (2026-12-01)
+
+**Two open missions in one chat no longer make the goal loop open copies of them.** With two missions open in a chat (the second made with `alongside: true`) and Keep working on for both, each mission's frames armed its own `/goal`, typing over the other's, and the set sentinel of every line that had been typed over matched nothing the lane held. The lane then asked the server for the chat's open mission, got the 409 that several open missions answer, and created a mission with the same title and no goals beside them, again and again until the server's limit of 5 open missions per chat refused more. Setting the copies aside freed slots, and the loop filled them again.
+
+- **One session holds one goal.** While another open mission's goal is held or arming, a mission's frames arm nothing, and it is left to its own Keep working wakes. A goal held for a mission that has closed, one the runtime dropped (a stop or a pause), and an arm the owner stopped hold nothing, so a replace and the next mission after one closes arm at once, as before.
+- **A goal the lane typed itself never creates a mission.** Its set sentinel binds to the mission it was typed for, by id, even when a newer arm replaced the record, and that mission's Keep working switch and turn cap come back with it.
+- **A goal whose words are an open mission's goal or title binds to that mission.** The open missions the plugin has seen frames for answer first, then the server's read, whose 409 now counts as an answer naming each open mission by id and title instead of an error.
+- **With several open missions and none of them naming the goal, no mission is created beside them.** The goal still runs; it writes no checks. With one open mission, a goal a person types gets its own mission as before.
+
+Guards: `test/goal-loop.test.ts` (the loop itself, driven through the lane's decisions with two open missions, red before this change; the late sentinel; a restart replaying a sentinel; one open mission unchanged; the server wiring), `test/goal-writes.test.ts`, `test/mission-ws-wiring.test.ts`.
+
+## 0.90.42 (2026-12-01)
+
+**A goal whose working mark once went unanswered can be marked again.** When a `set_goal_working` write got no answer (a timeout, a dropped connection, a daemon that died mid request), the plugin kept a fence for that goal so a later mark could not be overtaken by the unknown write. Nothing ever removed it: a `working: false` for the goal went through, but every later `working: true` was refused with "This goal has an unconfirmed write; a later selection cannot safely replace it", for good, and the sweep kept clearing the goal, so a goal with a running worker showed idle on the mission card. Other goals in the same call were marked as usual.
+
+- **Once the unanswered write has settled, the next write lifts the fence and goes through**, whatever its value. 5 minutes after it was sent (the request's own deadline is 30 seconds and the edge in front of the server closes a connection at 60) that write has landed or never will, so the next one is the last word on the server. The daemon's own sweep sends one by itself, a clear or a held mark's refresh, so the goal frees up even if the agent does nothing.
+- **A held mark whose own refresh got no answer stays on**: the next refresh, 10 minutes later, goes through. Before, it was refused, the hold was dropped and the sweep cleared the goal while its worker ran.
+- **A held mark keeps its hold through a refusal**: when another daemon's unanswered write is still inside its 5 minutes, the refresh is tried again on the next sweep and goes through once it can.
+- **With no write at all, the clear a lost write owes lapses after 30 minutes**, the time after which the server reads an unrefreshed mark as not working anyway.
+- **A write still in flight is never dropped**: it holds the goal's queue until it answers. Inside the 5 minutes a new `working: true` is refused and a clear keeps the fence, as before. A clear that itself gets no answer is an unknown write too: the fence then dates from it, for both the 5 minutes and the 30, and records its value.
+- **A wall clock stepped back no longer holds a goal for the length of the step.** A fence whose send time lies in the future is dated from now when the next write reaches it, so it waits the 5 minutes, and the 30, from then.
+- **A fence that cannot be read** (a folder in its place, or no permission) refuses a new `working: true` but lets a clear through again, as in 0.90.41; it no longer fails every write for the goal.
+- A fence written by an earlier version has no send time; its file time stands in, so a goal stuck before this update is freed by its next write.
+- The refusal, now given only inside those 5 minutes, says when the goal can be marked again: `This goal has an unconfirmed write; a later selection cannot safely replace it yet. Mark it again in 3 min or later.`
+
+Guards: `test/mission-working-unstick.test.ts` (a write that never answers, then `working: false`, then a held `working: true`, which was refused before this change; a mark 6 minutes after a lost write; a held mark's lost refresh; a peer daemon's lost mark under a held mark; a clear inside the 5 minutes; a clear sent inside them that answers after them; the 30 minute lapse; a fence dated in the future after the clock stepped back; a fence that cannot be read; an earlier version's fence; a write still in flight), `test/mission-working-lock.test.ts`, `test/mission-working-ownership.test.ts`, `test/mission-working-wiring.test.ts`.
 
 ## 0.90.41 (2026-11-30)
 

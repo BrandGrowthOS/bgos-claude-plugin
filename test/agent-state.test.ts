@@ -39,7 +39,8 @@ import { SessionTranscriptBinder } from '../lib/session-binding.ts'
 import { mungeCwd } from '../lib/usage-report.ts'
 
 const SESSION = '8c1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b'
-const T0 = Date.parse('2026-10-06T19:00:00.000Z')
+const T0 = 1_700_000_000_000
+const iso = (ms: number) => new Date(ms).toISOString()
 
 const baseSnapshot = (over: Partial<AgentStateSnapshot> = {}): AgentStateSnapshot => ({
   assistantId: '123',
@@ -75,10 +76,10 @@ test('buildAgentState is exactly the section 7 contract, field for field, in ord
     pendingPermissions: 0,
     activeOperations: 0,
     threadWork: 0,
-    lastActivityAt: '2026-10-06T19:00:00.000Z',
+    lastActivityAt: iso(T0),
     ownerWaitingSince: null,
     sessionId: SESSION,
-    updatedAt: '2026-10-06T19:00:30.000Z',
+    updatedAt: iso(T0 + 30_000),
   })
   assert.deepEqual(Object.keys(state!), [
     'schemaVersion', 'assistantId', 'pid', 'claudePid', 'runningVersion', 'pendingRestartVersion',
@@ -726,11 +727,13 @@ test('win32: the ancestry is one PowerShell call that follows ParentProcessId up
   assert.deepEqual(cmd.args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command'])
   const script = cmd.args[3]!
   assert.match(script, /^\$p = 4912;/, 'starts at this process')
-  // One query for the whole table, walked in PowerShell: a filtered query
-  // costs as much as a full one, and one per link ran past the 5 s exec cap
-  // on a busy PC (test/agent-state.ancestor-probe.test.ts).
-  assert.match(script, /Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate,CommandLine/)
-  assert.match(script, /\$p = \$x\.ParentProcessId/)
+  // One Toolhelp snapshot walked in memory, no WMI: every Win32_Process read
+  // pays for a listing of the table, about 10 s on a busy PC, even a keyed one
+  // per hop (test/agent-state.win-hop-walk.test.ts).
+  assert.match(script, /\$m = \[HoaiAncestry\]::Snap\(\);/)
+  assert.ok(!/Get-CimInstance|Win32_Process/.test(script))
+  assert.match(script, /\$pp = \[int64\]\$e\[0\];/)
+  assert.match(script, /\$p = \$pp \};/)
   // No double quote anywhere: Node escapes one as \" on the Windows command
   // line, which is the kind of quoting a PowerShell -Command must not depend on.
   assert.ok(!script.includes('"'))
@@ -798,10 +801,8 @@ test('findClaudeAncestor walks with PowerShell on win32 and with ps elsewhere', 
 test('server.ts finds the claude ancestor through the platform aware walk', () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), '..')
   const server = readFileSync(join(root, 'server.ts'), 'utf8').replace(/\r\n/g, '\n')
-  assert.match(
-    server,
-    /const agentClaudePid = memoizeAncestorReading\(CLAUDE_ANCESTOR_RETRY_MS, CLAUDE_ANCESTOR_UNREADABLE_RETRY_MS, Date\.now, \(\) =>\s*readClaudeAncestor\(\{ platform: process\.platform, ownPid: process\.pid, execSync: defaultExecSync \}\),?\s*\)/,
-  )
+  const wiring = /const agentClaudePid = memoizeAncestorReading\(\s*CLAUDE_ANCESTOR_RETRY_MS,\s*CLAUDE_ANCESTOR_UNREADABLE_RETRY_MS,\s*Date\.now,\s*\(\) =>\s*readClaudeAncestor\(\{ platform: process\.platform, ownPid: process\.pid, execSync: defaultExecSync \}\),/
+  assert.ok(wiring.test(server), 'agentClaudePid walks through readClaudeAncestor')
 })
 
 // -- helperwedge finding 3: the stop then send freeze ---------------------------------------------
@@ -821,7 +822,7 @@ test('ownerWaitingSince: the first owed owner message, kept across newer ones in
 
 test('buildAgentState publishes ownerWaitingSince, and the watcher reads it back', async () => {
   const state = buildAgentState({ ...baseSnapshot(), ownerWaitingSinceMs: T0 - 15 * 60_000, pid: 4242, lastActivityAtMs: T0, nowMs: T0 + 30_000 } as any)
-  assert.equal((state as any).ownerWaitingSince, '2026-10-06T18:45:00.000Z')
+  assert.equal((state as any).ownerWaitingSince, iso(T0 - 15 * 60_000))
   assert.equal((buildAgentState({ ...baseSnapshot(), pid: 4242, lastActivityAtMs: T0, nowMs: T0 }) as any).ownerWaitingSince, null)
   const { parseAgentState } = await import('../lib/keepalive-plan.mjs')
   assert.equal((parseAgentState(JSON.stringify(state), '123') as any).ownerWaitingSinceMs, T0 - 15 * 60_000)

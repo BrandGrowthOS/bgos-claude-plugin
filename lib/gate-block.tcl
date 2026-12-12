@@ -77,7 +77,9 @@ set hoai_gap {(?:\x1b\[[0-9;?]*[A-Za-z]|[ \r\n])+}
 set hoai_mark {(?:\u276f|\u00e2\u009d\u00af)}
 # Every gate ends "Enter to confirm". The bare word is not enough: hoai resumes sessions, and a
 # transcript that says "can you confirm the booking" painted above the prompt is not a gate.
-set hoai_footer "Enter${hoai_gap}to${hoai_gap}confirm"
+# Claude Code 2.1.341 paints it in lowercase ("enter to confirm"), so the first letter takes either
+# case; with "Enter" only, every gate went unanswered and an account switch stranded agents.
+set hoai_footer "\[Ee\]nter${hoai_gap}to${hoai_gap}confirm"
 
 # The words of a raw paint, for a status line a person can read.
 proc hoai_plain {raw} {

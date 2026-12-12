@@ -77,7 +77,7 @@ test('an answer to the owner own command stays unmarked (review finding 2)', () 
 
 test('exactly the two unprompted senders mark, and the session reply never does', () => {
   assert.equal((server.match(/markConnectionText\(/g) ?? []).length, 2)
-  const replyAt = server.indexOf("const result = await bgosPost('send-message', body)")
+  const replyAt = server.indexOf("const result = await bgosPost('send-message', body")
   assert.ok(replyAt >= 0, 'the reply tool send moved')
   assert.doesNotMatch(server.slice(replyAt - 2000, replyAt + 60), /markConnectionText|postedBy/)
 })

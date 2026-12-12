@@ -46,8 +46,10 @@ const FALSE_OFFLINE = /not running|not signed in/
 
 // The words, pinned. Changing one is a decision, not a refactor: the agent repeats them to a person.
 const SENTENCES: Record<string, string> = {
-  browser_profile_setup_required: 'Your owner has not set up your browser yet; a Set up card is in your chat.',
-  browser_profile_restart_review_required: 'Your browser is closed and your owner needs to open it once in HOAI before you can use it again.',
+  browser_profile_setup_required: 'Ask your owner to open your browser card on the computer they are using and press Use it here for an unused browser set up elsewhere, or Set up for a new browser.',
+  // BGOS lane browserpolish2, case 5: the closed browser's way back is the owner's one tap, so the sentence names it.
+  // Lane browserpolish3, item 3: and that Open brings its pages back, said plainly.
+  browser_profile_restart_review_required: 'Your browser is closed, so nothing ran; ask your owner to press Open on your last browser card in their chat with you, and the pages you had open come back as you left them, or to open your browser in HOAI, then try again; if they stopped you, that card has no Open, so wait until they let you browse again, and only their own open of your browser in the browser panel of their app brings your pages back.',
   browser_profile_recovery_required: 'Your browser needs your owner to look at it in HOAI before it can open again, so nothing ran.',
   browser_profile_outcome_unknown: "HOAI could not confirm your browser's last change, so your owner needs to check your browser in HOAI before you use it again.",
   browser_profile_return_pending: 'Your browser is still moving back from another computer, so try again in a few minutes.',
@@ -58,7 +60,8 @@ const SENTENCES: Record<string, string> = {
   browser_profile_managed: "Your browser's managed profile refused this call on the route it came by, and it may still have run; check the page with browser_snapshot before you repeat it, and ask your owner to open your browser in HOAI if this keeps happening.",
   browser_profile_unavailable: 'Your browser could not be reached through HOAI just now, so nothing ran; try again in a moment, and if it repeats ask your owner to open your browser in HOAI.',
   browser_profile_unconfirmed: 'Your browser did not confirm this action, so it may have run; check the page with browser_snapshot before you repeat it.',
-  browser_profile_storage_full: "Your browser's storage in HOAI is full, so nothing new was saved or opened; ask your owner to free space for it in HOAI.",
+  // BGOS fix/browser-profile-retention (profprune round 2): opening the browser in Home of Agents now clears old saves, so the sentence asks for that.
+  browser_profile_storage_full: "Your browser's storage in HOAI is full, so nothing new was saved or opened: ask your owner to open this browser in Home of Agents; that clears old saves.",
   browser_profile_close_blocked: 'Your browser could not close cleanly yet, so it is still open; try closing it again in a moment.',
   browser_profile_transition_absent: "HOAI could not find your browser's move between computers, so your owner needs to open your browser in HOAI to finish it.",
   // Said only while the host probe says a desktop app is online: a relaunch after a crash, or another computer, holds
@@ -250,17 +253,24 @@ test('each sentence is one plain sentence: no dashes, no second sentence, no des
 
 // ─── One test per code, each reached the way it arrives ───────────────────────
 
-test('browser_profile_setup_required: a managed profile that was never set up, and the desktop refusing an agent with no profile', async t => {
+test('browser_profile_setup_required: an idle managed profile gives the owner both setup choices', async t => {
   const f = await rig(t, { setup: backend => { backend.resolve = 'idle' } })
   const result = await f.call()
   assert.equal(result.isError, true)
   assert.equal(textOf(result), line('browser_profile_setup_required'))
   // The host probe (a status check, asked once because the profile is not active) is the only other request.
   assert.ok(!f.frames.some(frame => frame.path.startsWith('/api/v1/integrations/browser/mcp') || frame.path.endsWith('/call')), 'nothing was sent to any browser')
-  // The 5.21 desktop's admission, through the legacy relay, as the plain tool_error it sends today (RC4, "Moss").
-  const g = await rig(t)
-  g.backend.call = toolError('### Error\ntool_error: browser_profile_setup_required')
-  assert.equal(textOf(await g.call()), line('browser_profile_setup_required'))
+})
+
+test('a keyless desktop setup refusal keeps its code and explains Use it here', async t => {
+  const f = await rig(t)
+  f.backend.call = toolError('### Error\ntool_error: browser_profile_setup_required')
+  const result = await f.call()
+  assert.equal(result.isError, true)
+  const words = textOf(result)
+  assert.equal(words, line('browser_profile_setup_required'))
+  assert.match(words, /Use it here/)
+  assert.doesNotMatch(words, /has not set up/)
 })
 
 test('browser_profile_restart_review_required: a stopped or staged managed profile', async t => {
@@ -377,7 +387,7 @@ test('a browser_profile_* code this copy does not know keeps its code and gets t
 test("on a share recipient's turn the sentence names the person the agent acts for, not the owner", async t => {
   const f = await rig(t, { actor: RECIPIENT })
   f.backend.resolve = 'idle'
-  assert.equal(textOf(await f.call()), 'browser_profile_setup_required: The person you act for has not set up your browser yet; a Set up card is in your chat.')
+  assert.equal(textOf(await f.call()), 'browser_profile_setup_required: The browser for the person you act for needs setup before you can open it.')
 })
 
 // ─── A 409 is host_offline only when the relay says so ────────────────────────

@@ -392,10 +392,8 @@ function clearedContent(event: MissionEventWire, title: string): string | null {
   const { mission } = event
   if (event.frame === 'mission_abandoned') {
     // A mission the owner REPLACED is not a mission the owner set aside.
-    // createMission closes the chat's open mission to make room for the new
-    // one and stamps that abandon `replaced`; the [mission_started] notice
-    // riding the same write already says the new mission replaced any that
-    // was open. Telling the model to STOP and post a "where I stopped" line
+    // A replacement emits both this abandon and the new mission's start
+    // notice. Telling the model to STOP and post a "where I stopped" line
     // for the mission its owner just swapped out contradicts the start notice
     // it is about to read.
     if (event.clearReason === 'replaced') return null
@@ -492,8 +490,7 @@ export function decideMissionNotice(input: {
       kind = 'mission_started'
       content =
         `[mission_started] Your owner STARTED mission #${mission.id} "${title}" with ` +
-        `${mission.miniGoals.length} mini goals. This is the mission you are pursuing now, ` +
-        'and it replaced any mission that was open. Work it and tick each mini goal with ' +
+        `${mission.miniGoals.length} mini goals. Work this mission and tick each mini goal with ` +
         'tick_mini_goal the moment its check is true. Reply once, short, with how you will ' +
         'start.\n' +
         formatMissionSummary(safeMission(mission))

@@ -6,13 +6,16 @@ import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createAccountWatcher, signedIn } from '../lib/helper-account-watcher.mjs'
-import { handleFrame } from '../lib/watcher-core.mjs'
+import { handleFrame, runWatcher } from '../lib/watcher-core.mjs'
 import { nodeFs } from '../lib/watcher-bundle.mjs'
 import { applyHelperAccount } from '../lib/helper-account-launch.mjs'
+import { createHelperAnswerRecorder } from '../lib/helper-account-answer.ts'
 import { sessionTranscriptPath } from '../bin/hoai-core.mjs'
 import { transcriptPathFor } from '../lib/watcher-keepalive.mjs'
 import { accountTokenFrom, createStatusReader, statusInput } from '../lib/claude-account-id.mjs'
 import { seatStatus, seatToken } from './helpers/claude-auth-status.ts'
+import { fakeBackend } from './helpers/watcher-self-refresh-harness.ts'
+import { fakeWindowHost } from './helpers/fake-window-host.ts'
 
 test('a watcher reports only fresh capkeeper windows from the matching signed-in profile', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'helper-statusline-'))
@@ -81,9 +84,10 @@ test('authenticated watcher frame returns only after the selected child resumes 
     launcherLive: true,
   }
   write(row.credentialsPath, { userId: 'user_fixture', assistantId: 11, pairingId: 19, backendUrl: credentials.backendUrl })
-  write(join(home, '.bgos-agent', 'watcher', 'credentials.json'), credentials)
+  write(join(home, '.bgos-agent', 'watcher', 'credentials.json'), { ...credentials, token: 'fixture-token' })
   write(sessionTranscriptPath(home, cwd, pin), { uuid: pin, message: 'previous fixture turn' })
   const at = Date.now()
+  let clock = at
   const agentState = {
     schemaVersion: 1,
     assistantId: '11',
@@ -106,7 +110,7 @@ test('authenticated watcher frame returns only after the selected child resumes 
     env: {},
     credentials,
     fs: nodeFs(),
-    now: () => at,
+    now: () => clock,
     pidAlive: () => true,
     log: () => {},
     writeState: () => {},
@@ -119,20 +123,26 @@ test('authenticated watcher frame returns only after the selected child resumes 
       },
     },
   }
-  ctx.accounts = createAccountWatcher(ctx, {
-    uuid: () => id,
+  let nextAccount = id
+  let childEnv: Record<string, string> = {}
+  let bootAt = at
+  let pid = agentState.pid
+  const watcher = () => createAccountWatcher(ctx, {
+    uuid: () => nextAccount,
     list: () => [row],
     probe: async () => { probes++; return true },
     eligible: async () => true,
     requestRestart: async () => {
-      const childEnv: any = {}
-      applyHelperAccount({ home, cwd, env: childEnv, assistantId: '11', sessionId: pin, sessionTranscriptPath })
+      childEnv = {}
+      bootAt = ctx.now() + 1
+      applyHelperAccount({ home, cwd, env: childEnv, assistantId: '11', sessionId: pin, sessionTranscriptPath,
+        previousConfigDir: row.recipe.claudeConfigDir, now: () => bootAt })
       assert.equal(
         JSON.parse(readFileSync(sessionTranscriptPath(home, cwd, pin, childEnv.CLAUDE_CONFIG_DIR), 'utf8')).uuid,
         pin,
       )
       row.recipe.claudeConfigDir = childEnv.CLAUDE_CONFIG_DIR
-      write(join(stateDir, 'agent-state.json'), { ...agentState, pid: 102 })
+      write(join(stateDir, 'agent-state.json'), { ...agentState, pid: ++pid })
       steps.push('relaunched')
       return { ok: true }
     },
@@ -141,6 +151,7 @@ test('authenticated watcher frame returns only after the selected child resumes 
       return { ok: true }
     },
   })
+  ctx.accounts = watcher()
   const frame = async (command: any, targets: any[], outcome = 'done') => {
     job = {
       op: 'helper_accounts',
@@ -151,8 +162,10 @@ test('authenticated watcher frame returns only after the selected child resumes 
       targets,
       accountCommand: command,
     }
-    await handleFrame(ctx, { op: job.op, rpcId: randomUUID() })
+    const rpcId = randomUUID()
+    await handleFrame(ctx, { op: job.op, rpcId })
     assert.equal(progress.at(-1).state, outcome)
+    return rpcId
   }
   await frame({ action: 'add', label: 'Local fixture' }, [])
   const command = { action: 'assign', mode: 'now', accountId: id, assistantId: 11 }
@@ -177,12 +190,100 @@ test('authenticated watcher frame returns only after the selected child resumes 
   assert.equal((await ctx.accounts.snapshot()).status, 'failed')
   assert.deepEqual(steps, [])
   write(sessionTranscriptPath(home, cwd, pin), { uuid: pin, message: 'previous fixture turn' })
-  await frame({ action: 'assign', mode: 'now', accountId: id, assistantId: 11 }, [{ assistantId: 11, pairingId: 19 }])
+  const firstJob = await frame(command, targets)
   assert.deepEqual(steps, ['relaunched', 'new-boot-hello'])
   const snapshot = await ctx.accounts.snapshot()
   assert.equal(snapshot.status, 'back_online')
   assert.equal(snapshot.agents[0].accountId, id)
   assert.ok(!JSON.stringify(snapshot).includes(home))
+
+  const answer = async () => (await ctx.accounts.snapshot()).agents[0].answer
+  clock = bootAt + 10
+  await t.test('a new watcher and a successful boot probe alone report no answer', async () => {
+    ctx.accounts = watcher()
+    assert.equal(await answer(), undefined)
+  })
+
+  const recorder = (env = childEnv) => createHelperAnswerRecorder({
+    env, home, assistantId: 11, stateDir, cwd,
+    projectDir: dirname(sessionTranscriptPath(home, cwd, pin, childEnv.CLAUDE_CONFIG_DIR)),
+  })
+  const hook = (event: string, prompt: string, folder = childEnv.CLAUDE_CONFIG_DIR) => ({
+    hook_event_name: event, prompt_id: prompt, session_id: pin,
+    transcript_path: sessionTranscriptPath(home, cwd, pin, folder),
+    last_assistant_message: 'fixture answer stays private',
+  })
+  const prompt = randomUUID()
+  const record = recorder()
+  await t.test('a turn on the old hard-linked transcript reports no answer', async () => {
+    record(hook('UserPromptSubmit', prompt, ''), bootAt + 1)
+    record(hook('Stop', prompt, ''), bootAt + 2)
+    const oldProcess = recorder({ ...childEnv, CLAUDE_CONFIG_DIR: join(home, '.claude') })
+    oldProcess(hook('UserPromptSubmit', prompt), bootAt + 1)
+    oldProcess(hook('Stop', prompt), bootAt + 2)
+    assert.equal(await answer(), undefined)
+  })
+  await t.test('a turn that began before boot and a failed turn report no answer', async () => {
+    record(hook('UserPromptSubmit', prompt), bootAt - 1)
+    record(hook('Stop', prompt), bootAt + 3)
+    // A turn that fails at the API fires no Stop (finding F5): its prompt is never matched. The
+    // manifest forwards no StopFailure, and the recorder ignores one should it ever arrive.
+    const failed = randomUUID()
+    record(hook('UserPromptSubmit', failed), bootAt + 4)
+    record(hook('StopFailure', failed), bootAt + 5)
+    record(hook('Stop', randomUUID()), bootAt + 6)
+    record(hook('UserPromptSubmit', prompt), bootAt + 6)
+    record({ ...hook('Stop', prompt), is_interrupt: true }, bootAt + 6)
+    assert.equal(await answer(), undefined)
+  })
+  await t.test('a sub agent Stop and a SubagentStop carrying the parent prompt id report no answer', async () => {
+    // Finding F2: a sub agent's end names the parent's prompt and session, never the turn's end.
+    const parent = randomUUID()
+    record(hook('UserPromptSubmit', parent), bootAt + 4)
+    record({ ...hook('SubagentStop', parent), agent_id: 'fixture-agent' }, bootAt + 5)
+    record({ ...hook('Stop', parent), agent_id: 'fixture-agent' }, bootAt + 5)
+    assert.equal(await answer(), undefined)
+  })
+  await t.test('the first successful turn on this job and account survives later turns and watcher restarts', async () => {
+    const ok = randomUUID()
+    const later = randomUUID()
+    record(hook('UserPromptSubmit', ok), bootAt + 7)
+    // The next prompt spools before the previous Stop's cold forwarder finishes.
+    record(hook('UserPromptSubmit', later), bootAt + 9)
+    record(hook('Stop', ok), bootAt + 8)
+    const expected = { rpcId: firstJob, at: new Date(bootAt + 8).toISOString(), accountId: id }
+    assert.deepEqual(await answer(), expected)
+    record(hook('Stop', later), bootAt + 10)
+    ctx.accounts = watcher()
+    assert.deepEqual(await answer(), expected)
+  })
+  await t.test('a second job replaces the first answer only after its own successful turn', async () => {
+    nextAccount = randomUUID()
+    clock = at + 100
+    ctx.accounts = watcher()
+    await frame({ action: 'add', label: 'Second fixture' }, [])
+    assert.equal((await answer()).rpcId, firstJob)
+    const secondJob = await frame({ ...command, accountId: nextAccount }, targets)
+    clock = bootAt + 2
+    assert.equal(await answer(), undefined)
+    const second = recorder()
+    const ok = randomUUID()
+    second(hook('Stop', ok), bootAt + 2)
+    assert.equal(await answer(), undefined)
+    second(hook('UserPromptSubmit', ok), bootAt + 1)
+    const expected = { rpcId: secondJob, at: new Date(bootAt + 2).toISOString(), accountId: nextAccount }
+    assert.deepEqual(await answer(), expected)
+
+    const backend = fakeBackend()
+    const host = fakeWindowHost()
+    const exit = await runWatcher({
+      ...ctx, once: true, platform: 'linux', fetch: backend.fetch, exec: host.exec, kill: host.kill,
+      execSync: () => ({ code: 1, stdout: '' }), hasTmux: false, hasCommand: () => false,
+      accountPorts: { list: () => [row], probe: async () => true },
+    })
+    assert.equal(exit, 0)
+    assert.deepEqual(backend.beats()[0].env.watcherHealth.helperAccounts.agents[0].answer, expected)
+  })
 })
 
 test('a job that throws in the real frame handler reaches the owner as refused, by its own id', async (t) => {

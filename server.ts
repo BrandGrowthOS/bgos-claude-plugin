@@ -98,6 +98,7 @@ import {
 import { createClaudeMemoryStore, nodeMemoryFs, resolveMemoryFolder } from './lib/memory.js'
 import { MemoryRpcHandler, memoryRpcFailure } from './lib/memory-rpc.js'
 import { SkillsRpcHandler, normalizeSkillsRpc } from './lib/skills-rpc.js'
+import { seatChatsFrom, seatsRouteMissing } from './lib/room-seats.js'
 import { listSkills, managedSkillsDir, removeAgentSkill } from './lib/skills-inventory.js'
 import { exportSkill, installBundle } from './lib/skills-share.js'
 import { createSkillSaveReporter } from './lib/skill-save.js'
@@ -221,7 +222,8 @@ import { sendLocalChatFile, boardUploadLimit, type DirectUploadDeps } from './li
 import { createActingUserTracker } from './lib/acting-user.js'
 import { ARTIFACT_TOOL_DECLS, handleArtifactTool } from './lib/artifacts-tools.js'
 import { VAULT_TOOL_DECLS, handleVaultTool } from './lib/vault-tools.js'
-import { vaultHostDir } from './lib/vault-host.mjs'
+import { APPS_TOOL_DECLS, handleAppsTool } from './lib/apps-tools.js'
+import { readHostRecord, vaultHostDir } from './lib/vault-host.mjs'
 import { ensureAutoHost } from './lib/vault-host-auto.mjs'
 import { createScheduleGrantRuns, holdChannelCardsDuringGrantedRun, requireBoardsTurn, scheduleGrantOf } from './lib/schedule-grant-run.mjs'
 import { createQuietTurns, createServerQuietSwitch, holdChannelCardsDuringQuietTurn, quietCardOf, quietTurnEnabled, voiceQuietCard } from './lib/quiet-turn.mjs'
@@ -291,6 +293,13 @@ import {
   type RestingEpisode,
   type RestingSignal,
 } from './lib/resting.js'
+import {
+  nextHeldLimit,
+  readClaudeStartedAtMs,
+  standingLimitFromTail,
+  standingLimitSignal,
+} from './lib/stuck-limit.js'
+import { heldLimitFilePath, openHeldLimitStore } from './lib/held-limit-store.js'
 import {
   ClaudeLoginWatcher,
   LOGIN_OK,
@@ -397,13 +406,23 @@ import {
   goalCommandForMissionFrame,
   goalConditionFor,
   goalConditionOfCreate,
+  goalMissionResolutionFor,
+  goalOpenMissionOf,
   goalPendingStopFor,
   goalSentinelActionFor,
+  goalSentinelBindingFor,
+  goalTypedArmsAfterArm,
+  goalTypedArmsAfterFrame,
+  goalTypedArmsSettled,
+  goalTypedLineFor,
   goalWriteFor,
+  type GoalActiveRead,
   type GoalArmRecord,
   type GoalCommand,
+  type GoalOpenMission,
   type GoalPendingArm,
   type GoalReportRecord,
+  type GoalTypedArm,
 } from './lib/goal-writes.js'
 import {
   resolveAuth,
@@ -466,6 +485,7 @@ import {
   globalIntervalMs,
   RECONCILE_ALWAYS_ON_INTERVAL_MS,
   selectClickTransitions,
+  isBrowserDownloadCard,
   FIRST_RUN_RECENT_WINDOW_MS,
 } from './lib/poll-core.js'
 import {
@@ -605,7 +625,7 @@ import {
   permissionRequestFingerprint,
   type PermissionReservation,
 } from './lib/permission-request-ids.js'
-import { classifyPermissionRequest, isOwnSendingTool } from './lib/hard-floor.js'
+import { isOwnSendingTool, readPermissionRequest } from './lib/hard-floor.js'
 import {
   consultElidedFloor,
   consultFloor,
@@ -779,6 +799,7 @@ import {
   userBusExecSync,
 } from './lib/always-on-reconcile.js'
 import { serviceNotesFrom, serviceRefusalFrom } from './lib/agent-service.mjs'
+import { createHelperAnswerRecorder } from './lib/helper-account-answer.js'
 import { heldBadCheckoutVersion, installedPluginsPath, resolvePendingRestartVersion } from './lib/pending-restart.js'
 import {
   AGENT_STATE_FILE_NAME,
@@ -2285,16 +2306,66 @@ let emittedResting: RestingEpisode | null = null
 // ticks pile up duplicate PATCHes for the same episode, or complete out of
 // order and leave the backend on a stale resetAt.
 let restingSweepInFlight = false
+// When this daemon's own claude started (lib/stuck-limit.ts): read once per
+// claude pid, a failed read is tried again on the next sweep.
+let claudeStartRead: { pid: number; startedAtMs: number | null } | null = null
+function agentClaudeStartedAtMs(now: number): number | null {
+  const pid = agentClaudePid()
+  if (pid === null) return null
+  if (claudeStartRead?.pid === pid && claudeStartRead.startedAtMs !== null) return claudeStartRead.startedAtMs
+  const startedAtMs = readClaudeStartedAtMs({ pid, platform: process.platform, now, exec: defaultExecSync })
+  claudeStartRead = { pid, startedAtMs }
+  return startedAtMs
+}
+// THE STOP THIS SESSION IS HELD ON (lane stuckfix2, Data's ruling R1): once
+// seen it stands until a real answer, past its reset and past the 256 KB
+// bound tail, and a restarted daemon starts from its file, so the boot beat
+// already carries it (lib/stuck-limit.ts nextHeldLimit). The stop lives only
+// in its store (lib/held-limit-store.ts, lane stuckfix4 H5), which reads the
+// file here, before the boot heartbeat, and builds every beat's account error.
+const heldLimitStore = openHeldLimitStore(heldLimitFilePath(homedir(), ASSISTANT_ID))
+function holdLimit(now: number): void {
+  try {
+    const next = nextHeldLimit({
+      held: heldLimitStore.current(),
+      tail: sessionBinder.readBoundTail() ?? '',
+      nowMs: now,
+      claudeStartedAtMs: agentClaudeStartedAtMs(now),
+    })
+    if (!heldLimitStore.move(next)) return
+    log(next ? `Usage limit stop held (resetAt=${next.resetAt})` : 'Usage limit stop over: the session answered')
+  } catch {
+    /* a status nicety must never break the server */
+  }
+}
 function reportResting(): void {
   if (restingSweepInFlight) return
   restingSweepInFlight = true
   void (async () => {
     const now = Date.now()
+    holdLimit(now)
     let signal: RestingSignal | null = null
     try {
       signal = restingWatcher.scan(now)
     } catch {
       signal = null
+    }
+    // The limit THIS session is still on (BGOS mission 559). Claude Code's
+    // limit picker writes nothing while it waits for a key, so the scan above,
+    // which reads only records under ten minutes old, never tells a daemon
+    // that started later (an update, a connector restart, a crash) that its
+    // own session is stopped. The bound session's own tail does, unless this
+    // claude started after the record (a restart has no picker yet). It wins
+    // over the scan: the bound session's newest truth is the limit, whatever
+    // another session in the folder did.
+    try {
+      const standing = standingLimitSignal(
+        standingLimitFromTail(sessionBinder.readBoundTail() ?? '', now),
+        agentClaudeStartedAtMs(now),
+      )
+      if (standing) signal = standing
+    } catch {
+      /* a status nicety must never break the server */
     }
     const tick = resolveRestingTick(
       { observed: observedResting, emitted: emittedResting },
@@ -2334,7 +2405,7 @@ const claudeLoginWatcher = new ClaudeLoginWatcher(CLAUDE_PROJECT_CWD, CLAUDE_CON
 let claudeLoginState: ClaudeLoginState = LOGIN_OK
 let reportedAccountCode: string | null = null
 function currentAccountError(now: number): { code: string; message: string; at: string } | null {
-  return heartbeatClaudeAccountError({ login: claudeLoginState, resting: observedResting, now })
+  return heldLimitStore.accountError({ login: claudeLoginState, resting: observedResting, now })
 }
 function sweepClaudeLogin(): void {
   try {
@@ -3765,9 +3836,8 @@ const mcp = new Server(
       '6. A mission belongs to ONE CHAT. Pass `chat_id` on `create_mission`,',
       '   the same chat you are answering in; omit it only when you truly',
       '   mean this agent\'s main chat. `tick_mini_goal` and',
-      '   `complete_mission` target that chat\'s open mission unless you pass',
-      '   `mission_id`. A mission started in one chat never sets aside the',
-      '   mission in another.',
+      '   `complete_mission` take a `mission_id`. Pass it when several',
+      '   missions are open in the chat. Other chats keep their missions.',
       '7. Mark EVERY goal you are working on right now with',
       '   `set_goal_working` (goal_ids, working: true), as many as you run at',
       '   once, and the card animates each one. Hooks refresh selected goals',
@@ -3784,9 +3854,9 @@ const mcp = new Server(
       '   `set_goal_waiting` (goal_id, on "owner" or "agent", who, why), and',
       '   clear it with clear: true once it no longer waits.',
       '',
-      'Rules: ONE open mission per CHAT, and creating a new one in a chat',
-      'sets aside that chat\'s previous open mission, so finish a mission',
-      'before starting the next one in the same chat. Do NOT create missions',
+      'When exactly one mission is open, a new create normally sets it aside.',
+      'Pass `alongside: true` to keep it open and start a separate card.',
+      'You can have up to 5 open missions in a chat. Do NOT create missions',
       'for single-step or conversational asks (a question, a one-file edit).',
       'Mini-goals are OUTCOMES, not keystrokes: "Landing page live", not',
       '"open the editor". Never claim progress in prose that you have not',
@@ -4303,17 +4373,21 @@ function handlePermissionRequest(params: PermissionRequestParams): Promise<void>
   // approve off only a request the record vouches for is asked about, so a
   // floor the owner left off does not turn every hook ask into a card.
   const floorRecord = takeOwnFloorRecord(tool_name, input_preview)
+  // This channel's email_send is read with auto approve off too: its card can
+  // carry the owner's Allow only when the floor holds it (lib/floor-check.ts).
+  // Every kind the preview shows, the most dangerous first (0.88.1), and
+  // whether its read stopped at the list's nesting limit (the fix round).
+  const previewRead =
+    floorRecord === null && (AUTO_APPROVE || isOwnSendingTool(tool_name))
+      ? readPermissionRequest(tool_name, input_preview)
+      : null
   const floorPlan = planFloorRequest({
     autoApprove: AUTO_APPROVE,
     toolName: tool_name,
     inputPreview: input_preview,
     record: floorRecord,
-    // This channel's email_send is read with auto approve off too: its card can
-    // carry the owner's Allow only when the floor holds it (lib/floor-check.ts).
-    previewMatch:
-      floorRecord === null && (AUTO_APPROVE || isOwnSendingTool(tool_name))
-        ? classifyPermissionRequest(tool_name, input_preview)
-        : null,
+    previewMatch: previewRead?.lead ?? null,
+    previewStoppedEarly: previewRead?.stoppedEarly === true,
   })
   if (floorPlan.action === 'consult') return settleFloorRequest(params, floorPlan)
   if (floorPlan.action === 'ask_elided') {
@@ -5459,7 +5533,13 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
             description:
               'The chat to reply in. Pass back the chat_id (or, if present, the ' +
               'session_handle) from the channel event you are answering. The ' +
-              'plugin rejects chat ids it has not received an inbound event for.',
+              'plugin rejects chat ids it has not received an inbound event for, except a group or channel this agent sits in.',
+          },
+          _hoai_reply_helper: {
+            type: 'object',
+            description: 'Filled by the local hook when a helper replies. Leave this field omitted.',
+            properties: { agent_id: { type: 'string' }, session_id: { type: 'string' } },
+            required: ['agent_id', 'session_id'],
           },
           text: {
             type: 'string',
@@ -6350,9 +6430,9 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         '`done_when` line stating the observable check that proves it. Call ' +
         'this FIRST whenever a user request is multi-step (3+ distinct ' +
         'steps or work spanning tools and minutes), then work normally and ' +
-        'tick goals with `tick_mini_goal` as their checks come true. One ' +
-        'open mission per CHAT; creating a new one sets aside that chat\'s ' +
-        'previous open mission and leaves every other chat alone. NEVER call ' +
+        'tick goals with `tick_mini_goal` as their checks come true. When ' +
+        'exactly one mission is open in this chat, a new create normally ' +
+        'replaces it. Pass alongside: true to keep both cards open. NEVER call ' +
         'this to change a mission that is already running: use ' +
         'add_mission_goals or cancel_mission_goal, which keep the card and ' +
         'every tick on it. Maps to ' +
@@ -6405,9 +6485,13 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
             description:
               'The chat this mission belongs to: the chat_id (or ' +
               'session_handle) of the turn you are answering. Omit it only ' +
-              "when you truly mean this agent's main chat. Each chat has at " +
-              'most one open mission, so a mission started in one chat never ' +
-              'sets aside the mission in another.',
+              "when you truly mean this agent's main chat.",
+          },
+          alongside: {
+            type: 'boolean',
+            description:
+              'true opens this mission beside your other open missions in this chat instead of ' +
+              'replacing the one that is open. A chat holds up to 5 open missions. One more is refused.',
           },
         },
         required: ['title', 'mini_goals'],
@@ -6461,8 +6545,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         'Pass 2 to 20 binary goals (aim for 4 to 10), each { name, done_when } ' +
         'where done_when is the observable check that proves it. Refused on a ' +
         'mission that already has goals: tick those, or ADD to them with ' +
-        'add_mission_goals. Never use create_mission for either, it would ' +
-        'replace the mission. Targets your ' +
+        'add_mission_goals. To keep the same card, use these goal tools. Targets your ' +
         'active mission unless mission_id is passed. Maps to PUT ' +
         '/api/v1/integrations/assistants/:id/missions/:missionId/goals.',
       inputSchema: {
@@ -6518,8 +6601,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         'asks for a goal to be added to work already under way, and it is ' +
         'the only correct answer on a mission the app will not let them edit ' +
         'themselves (every /goal mission), where the card tells them to ask ' +
-        'you. NEVER call create_mission to add a goal: that sets the mission ' +
-        'aside and discards every tick on it. Send ONLY the new goals, 1 to ' +
+        'you. Send ONLY the new goals, 1 to ' +
         '20, each { name, done_when }; never restate the goals the mission ' +
         'already has. A mission holds 20 in all, so an add that would pass ' +
         'that is refused with both numbers. Refused on a mission with NO ' +
@@ -7000,6 +7082,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     // Agent vault, request and fill (lib/vault-tools.ts): metadata, an owner
     // request card and a signed one-use fill ticket. Owner turns only.
     ...VAULT_TOOL_DECLS,
+    ...APPS_TOOL_DECLS,
     // Agent email (outgoing email modes, HOAI board row 2dd04488): save a
     // draft for the owner, or send on the owner's own instruction
     // (lib/agent-email-tools.ts). Both always listed; the backend answers
@@ -7177,7 +7260,10 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
   }
   // Freeze private authority at request admission, before any awaited work.
   let privateCall: ReturnType<typeof requirePrivateTurn> | null = null
-  if (req.params.name.startsWith('boards_') || req.params.name.startsWith('artifact_') || req.params.name.startsWith('vault_') || ['schedule', 'list_schedules', 'cancel_schedule'].includes(req.params.name)) {
+  const replyChat = req.params.name === 'reply' ? req.params.arguments?.chat_id : null
+  const replyAuth = replyChat ? resolveAuthorizedChat(String(replyChat)) : null
+  const replyMeeting = replyAuth?.ok ? meetingIdByChatId.get(replyAuth.chatId) : undefined
+  if (req.params.name.startsWith('boards_') || req.params.name.startsWith('artifact_') || req.params.name.startsWith('vault_') || req.params.name.startsWith('apps_') || ['schedule', 'list_schedules', 'cancel_schedule'].includes(req.params.name)) {
     try {
       if (!lockHeld) throw new Error('This private action did not start because this daemon does not hold the active agent connection.')
       // A boards call in a granted scheduled run carries its grant, and is admitted on it alone after another
@@ -7202,20 +7288,21 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       const text = !PRIVATE_HOOK.registered && lockHeld ? PRIVATE_HOOK_MISSING_REFUSAL : String((err as Error).message)
       return Promise.resolve({ content: [{ type: 'text' as const, text }], isError: true })
     }
-  } else if (['call_owner', 'list_chats', 'create_mission', 'tick_mini_goal', 'set_mission_goals', 'add_mission_goals', 'cancel_mission_goal', 'set_goal_working', 'set_goal_waiting', 'complete_mission', 'email_keep_unread'].includes(req.params.name)) {
-    // TURN AWARE, not turn gated (shared agents Phase 0, items 0.3, 0.4, 0.7;
-    // lib/private-turn.mjs turnAwarePrivateTurn). A verified turn is used as
-    // above, so a share recipient's is named; with none the owner's own work
-    // (the goal lane, a mission card, a tap, a peer) runs as it always did,
-    // unless the tracker saw another person reach this prompt. These tools,
-    // email_keep_unread aside, and the gated ones above are
-    // PRIVATE_TOOL_MATCHER, the helper guard's list. email_keep_unread is
-    // turn aware here only: it is not in that matcher, so the helper's hook
-    // never holds it; this admission and the server's own checks decide it.
+  } else if (['call_owner', 'list_chats', 'create_mission', 'tick_mini_goal', 'set_mission_goals', 'add_mission_goals', 'cancel_mission_goal', 'set_goal_working', 'set_goal_waiting', 'complete_mission', 'email_keep_unread', 'send_to_peer', 'add_to_meeting', 'complete_peer_thread', 'peer_status', 'meeting_reply', 'reply', 'list_peers'].includes(req.params.name)) {
+    // Known main and group chats keep their ordinary reply unless a peer or meeting record names the chat.
+    const ordinaryReply = replyAuth?.ok &&
+      (mainChatIds.includes(replyAuth.chatId) || groupChatIds.has(replyAuth.chatId)) &&
+      !peerSideThreadChats.has(replyAuth.chatId) && !peerConvByChat.has(replyAuth.chatId) &&
+      !closedPeerChats.has(replyAuth.chatId) && !meetingChatIds.has(replyAuth.chatId) && replyMeeting == null
     try {
-      privateCall = turnAwarePrivateTurn({ tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID })
+      if (req.params.name !== 'reply' || (replyAuth?.ok && !ordinaryReply)) {
+        if (req.params.name === 'reply' && req.params.arguments?._hoai_reply_helper !== undefined) {
+          privateTurns.requireReplyHelper(req.params.arguments._hoai_reply_helper)
+        }
+        privateCall = turnAwarePrivateTurn({ tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID })
+      }
     } catch (err) {
-      try { log(`private turn: refused ${req.params.name}: no verified sender, and another person reached this prompt`) } catch { /* A diagnostic line never changes the refusal. */ }
+      try { log(`private turn: refused ${req.params.name}: ${(err as Error).message}`) } catch { /* A diagnostic line never changes the refusal. */ }
       return Promise.resolve({ content: [{ type: 'text' as const, text: String((err as Error).message) }], isError: true })
     }
   }
@@ -7250,6 +7337,22 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
   }
   return trackMessageOperation(async () => {
   const rawArgs = req.params.arguments as Record<string, unknown>
+
+  if (req.params.name.startsWith('apps_')) {
+    return handleAppsTool(req.params.name, rawArgs ?? {}, {
+      assistantId: ASSISTANT_ID,
+      ownerId: USER_ID,
+      actingUserId: privateCall!.actingUserId,
+      apiBase: API_BASE,
+      authHeaders: authHeaders(AUTH),
+      signingKey: async () => {
+        const dir = agentStateDir(homedir(), ASSISTANT_ID)
+        const record = dir && await readHostRecord(vaultHostDir(dir))
+        return String(record?.assistantId) === ASSISTANT_ID ? record.signingSecret : undefined
+      },
+      call: bgosCall,
+    })
+  }
 
   if (req.params.name.startsWith('vault_')) {
     // The vault routes accept only the owner's own pairing with a signed agent
@@ -7307,7 +7410,6 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
     }
 
     case 'reply': {
-      const chat_id = rawArgs.chat_id as string | undefined
       const text = (rawArgs.text as string | undefined) ?? ''
       const filesInput = rawArgs.files as Array<{
         url?: string; path?: string; file_name?: string; mime_type?: string
@@ -7322,7 +7424,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
           : undefined
       const reply_to_id = rawArgs.reply_to_id as number | undefined
 
-      if (!chat_id) {
+      if (!replyAuth) {
         return { content: [{ type: 'text', text: 'Error: chat_id is required' }] }
       }
       if (!text && !filesInput?.length && !buttonsInput?.length) {
@@ -7336,7 +7438,6 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       // Membership check: refuse to forward a chat_id we were never authorized
       // to see. Resolves an opaque sessionHandle back to its raw chat id and
       // returns the handle to prefer on the way back.
-      const replyAuth = resolveAuthorizedChat(chat_id)
       if (!replyAuth.ok) return replyAuth.error
       const resolvedChatId = replyAuth.chatId
       const replySessionHandle = replyAuth.sessionHandle
@@ -7354,8 +7455,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       // arrived while the send was in flight.
       const answeringInboundId = pendingInbounds.get(String(resolvedChatId))?.messageId
 
-      const meetingIdForChat = meetingIdByChatId.get(String(resolvedChatId))
-      if (meetingIdForChat != null) {
+      if (replyMeeting != null) {
         if (filesInput?.length || buttonsInput?.length) {
           return {
             content: [
@@ -7368,13 +7468,13 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
           }
         }
         try {
-          const result = await bgosPost(`meetings/${meetingIdForChat}/messages`, {
+          const result = await bgosPost(`meetings/${replyMeeting}/messages`, {
             text,
             asAssistantId: Number(ASSISTANT_ID),
-          })
+          }, { headers: privateCall?.headers })
           rememberReturnedMessageId(result, rememberForwarded)
           rememberReturnedMessageId(result, deliveryProof.noteSettled)
-          log(`meeting reply sent via reply tool to meeting ${meetingIdForChat} (chat ${resolvedChatId})`)
+          log(`meeting reply sent via reply tool to meeting ${replyMeeting} (chat ${resolvedChatId})`)
           clearInbound(resolvedChatId)
           return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
         } catch (err) {
@@ -7497,7 +7597,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         // never read, or a live message before its read).
         voiceSendFloorId = Math.max(chatLastSeen.get(String(resolvedChatId)) ?? 0, answeringInboundId ?? 0)
         voiceSendTexts = [text, safeText].filter((t): t is string => typeof t === 'string')
-        const result = await bgosPost('send-message', body)
+        const result = await bgosPost('send-message', body, { headers: privateCall?.headers })
         sendingVoiceReply = false
         const msgId = (result as any)?.message?.id
         // The server resolves session handles, including older handles whose
@@ -8561,7 +8661,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
 
     case 'list_peers': {
       try {
-        const result = await bgosPeerGet('peers')
+        const result = await bgosPeerGet('peers', privateCall!.headers)
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err)
@@ -8624,6 +8724,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
             ...(timeout_seconds !== undefined && { timeoutSeconds: timeout_seconds }),
             ...(turn_state !== undefined && { turnState: turn_state }),
           },
+          privateCall!.headers,
         )
         rememberReturnedMessageId(result, rememberForwarded)
         rememberReturnedMessageId(result, deliveryProof.noteSettled)
@@ -8672,6 +8773,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
             peerAssistantId: peer_assistant_id,
             ...(summary && summary.trim().length > 0 && { summary: summary.trim() }),
           },
+          privateCall!.headers,
         )
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
       } catch (err) {
@@ -8689,7 +8791,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         }
       }
       try {
-        const result = await bgosPeerGet(`peers/${peer_assistant_id}/status`)
+        const result = await bgosPeerGet(`peers/${peer_assistant_id}/status`, privateCall!.headers)
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err)
@@ -8746,7 +8848,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         ...(yield_only && { yieldTurn: true }),
       }
       try {
-        const result = await bgosPost(`meetings/${meeting_id}/messages`, body)
+        const result = await bgosPost(`meetings/${meeting_id}/messages`, body, { headers: privateCall!.headers })
         rememberReturnedMessageId(result, rememberForwarded)
         rememberReturnedMessageId(result, deliveryProof.noteSettled)
         const ctx = meetingContexts.get(Number(meeting_id))
@@ -8774,7 +8876,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         await bgosPost(
           `meetings/${meeting_id}/participants`,
           { assistantId: Number(assistant_id) },
-          { headers: { 'X-Caller-Assistant-Id': String(ASSISTANT_ID) } },
+          { headers: { 'X-Caller-Assistant-Id': String(ASSISTANT_ID), ...privateCall!.headers } },
         )
         return {
           content: [{
@@ -9072,6 +9174,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         title: rawArgs.title,
         mini_goals: rawArgs.mini_goals,
         chat_id: chat.chatId,
+        alongside: rawArgs.alongside,
       })
       if (!built.ok) {
         return {
@@ -10010,6 +10113,10 @@ const CURSOR_FILE_PATH = resolveCursorFilePath({
   assistantId: ASSISTANT_ID,
   cwd: process.cwd(),
 })
+const recordHelperAccountAnswer = createHelperAnswerRecorder({
+  env: process.env, home: homedir(), assistantId: ASSISTANT_ID, stateDir: pathDirname(CURSOR_FILE_PATH),
+  projectDir: sessionBinder.projectDirectory, cwd: LAUNCH_CWD,
+})
 
 // Outbound email files, final pre push fix: this daemon's own Claude and HOAI folders wherever they were moved, which
 // the name patterns (~/.claude*, ~/.bgos-*) cannot see: the resolved CLAUDE_CONFIG_DIR, the plugin state folder as
@@ -10824,6 +10931,9 @@ function checkReplyOverdue(): void {
     const remindFrom = p.remindFromTs ?? p.ts
     const deafAction = deafSessionAction({
       live: channelLiveness.recentlyLive(now, REPLY_OVERDUE_MS),
+      // The account is the cause (a dead login, a usage limit): the session
+      // cannot answer a probe, and the server names the cause (mission 559).
+      accountFault: currentAccountError(now) !== null,
       pending: p.remindFromTs === undefined ? p : { ...p, ts: remindFrom },
       now,
       alreadyEscalated: deafEscalationDone,
@@ -12358,6 +12468,7 @@ let hookLineStartedAt: number | undefined
 function onHookPayload(payload: Record<string, unknown>, line?: SpoolLine): void {
   const event = parseHookEvent(payload)
   if (event === null) return
+  recordHelperAccountAnswer(payload, line?.startedAt)
   const receivedAt = line?.receivedAt ?? Date.now()
   // A skill write is judged by when its line was received, never by when it drains: a SKILL.md written before the
   // owner's Approve never reads taught. Only a Write of a SKILL.md can mark; any other write into the agent skills
@@ -12713,7 +12824,7 @@ function resolveAuthorizedChat(rawChatId: string):
           type: 'text' as const,
           text:
             `Error: chat_id "${id}" is not one this assistant is a participant of. ` +
-            `Only reply/rename/ask in chats you received an inbound event from. ` +
+            `Only reply/rename/ask in chats you received an inbound event from, or a group or channel you sit in. ` +
             `Pass back the chat_id (or sessionHandle) from the channel event you are answering.`,
         },
       ],
@@ -12793,6 +12904,34 @@ async function discoverChats(): Promise<void> {
     for (const id of monitoredChatIds) noteMonitoredChat(id)
   } catch (err) {
     log(`Failed to discover chats: ${err}`)
+  }
+  await discoverSeatChats()
+}
+
+/**
+ * The groups and channels this agent holds a live seat in. The inbox never lists them, so without this a restarted agent
+ * could not post in its own group until somebody else wrote there. Admits only
+ * what the backend's seat answer names (lib/room-seats.ts), adds and never
+ * prunes like the inbox seed above, and is NOT added to monitoredChatIds: a
+ * group's messages still arrive on the socket and the stream, exactly as
+ * before. The backend stays the final gate on every POST.
+ */
+let seatsRouteMissingSaid = false
+async function discoverSeatChats(): Promise<void> {
+  try {
+    const seats = seatChatsFrom(await bgosPeerGet('peers/seats'))
+    for (const seat of seats) {
+      noteMonitoredChat(seat.chatId)
+      groupChatIds.add(seat.chatId)
+    }
+    seatsRouteMissingSaid = false
+  } catch (err) {
+    if (seatsRouteMissing(err)) {
+      if (!seatsRouteMissingSaid) log('peers/seats: this backend has no seat list yet; a group is admitted on its first inbound message, as before')
+      seatsRouteMissingSaid = true
+      return
+    }
+    log(`Failed to discover seats: ${err}`)
   }
 }
 
@@ -13524,6 +13663,7 @@ async function pollChat(chatId: string): Promise<void> {
         messageType: m.message.messageType,
         hasOptions: (m.messageOptions ?? []).length > 0,
         answered: !!m.message.answeredAt,
+        browserDownloadCard: isBrowserDownloadCard(m.message.approvalMeta),
       })),
       prevUnanswered,
       isFirstPoll,
@@ -15153,6 +15293,22 @@ let goalHeld: { missionId: number; condition: string } | null = null
  *  second confirmation watcher behind it, again on the next frame. Released
  *  by the set sentinel, and by the confirmation giving up. */
 let goalPendingArm: GoalPendingArm | null = null
+/** The `/goal` lines this daemon TYPED, one entry per line, newest last,
+ *  kept after a newer arm replaces `goalArm`: a set sentinel arriving late
+ *  still binds to the mission its line was typed for and never creates one
+ *  (two open missions, 1 Dec). A line still in the air is marked `closed`
+ *  when its mission closes and `stopped` when its owner stops it, so its
+ *  sentinel is withheld instead (0.91.9). A sentinel marks the line it
+ *  answers `answered`, or uses it up when it was stopped or withheld
+ *  (lib/goal-writes.ts goalTypedArmsAfterArm, goalTypedArmsAfterFrame,
+ *  goalTypedArmsSettled). */
+let goalTypedArms: GoalTypedArm[] = []
+const GOAL_TYPED_ARMS_MAX = 8
+/** Every OPEN mission this daemon has seen a frame for (active or paused),
+ *  by id. A sentinel names one of these by its goal or title before the
+ *  server is asked, and only an open mission's goal makes another wait. */
+const goalOpenMissions = new Map<number, GoalOpenMission>()
+const GOAL_OPEN_MISSIONS_MAX = 64
 /** Single flight, the shape flushHookCard uses: a caller that finds a poll in
  *  flight leaves it alone, because the next Stop, beat or sweep comes soon. */
 let goalPollFlight: Promise<void> | null = null
@@ -15276,6 +15432,12 @@ async function armNativeGoal(
     turnCap: command.turnCap,
     keepWorking,
   }
+  // Kept past a newer arm, so this line's own sentinel binds to this mission. One entry per LINE (0.91.9): a line
+  // typed before the owner rewrote the Done when line still answers with the old words, and two lines with the
+  // same words each keep their own entry until their own sentinels come back.
+  goalTypedArms = goalTypedArmsAfterArm(goalTypedArms, { ...goalArm, turnsBefore: command.turnsBefore }, GOAL_TYPED_ARMS_MAX)
+  // This line's entry, numbered: a frame landing while it is typed may copy the entry to mark it.
+  const typedLine: GoalTypedArm | null = goalTypedArms[goalTypedArms.length - 1] ?? null
   // Both identities move together. A frame that lands between this and the
   // set sentinel would otherwise read an attachment to the PREVIOUS mission
   // and clear a goal that is already being replaced.
@@ -15304,8 +15466,9 @@ async function armNativeGoal(
   if (!(await runGoalInjection(steps, 'set the goal'))) {
     // Nothing was typed, so nothing is in flight and no watcher will come
     // along to release the record. A tmux that went away must not lock this
-    // mission out of ever arming again.
+    // mission out of ever arming again. No sentinel will answer it either, so its typed entry goes too.
     goalPendingArm = null
+    goalTypedArms = goalTypedArmsSettled(goalTypedArms, typedLine, 'used')
     return
   }
   void confirmGoalArmed(command.condition, command.missionId, chatId)
@@ -15445,6 +15608,13 @@ async function applyGoalEffect(effect: GoalEffect): Promise<void> {
  * Windows story. An open mission whose own done when line IS this condition
  * is ADOPTED rather than replaced, which is what a daemon that restarted mid
  * goal finds, and what stops it abandoning the card it wrote itself.
+ *
+ * A goal THIS lane typed never creates a mission (two open missions, 1 Dec):
+ * its sentinel binds to the mission its line was typed for, by id, even after
+ * a newer arm took the record; an open mission in the chat whose goal or
+ * title it is binds before the server is asked; and with several open
+ * missions none of which names it, nothing is created beside them
+ * (lib/goal-writes.ts goalSentinelBindingFor, goalMissionResolutionFor).
  */
 async function attachGoalToMission(condition: string): Promise<void> {
   goalReasons = []
@@ -15464,6 +15634,13 @@ async function attachGoalToMission(condition: string): Promise<void> {
   const action = goalSentinelActionFor({ condition, pending })
   if (action.kind === 'stop') {
     goalMissionId = null
+    // This sentinel is that line's one answer: its typed entry, marked with the same stop, is used up, so the same
+    // words typed later by a person are theirs.
+    goalTypedArms = goalTypedArmsSettled(
+      goalTypedArms,
+      goalTypedLineFor(goalTypedArms, condition, pending === null ? null : pending.missionId),
+      'used',
+    )
     clearNativeGoal(`the owner's ${action.stopped === 'paused' ? 'pause' : 'stop'} while it armed`)
     log(
       `goal lane: the goal armed after the owner's ${action.stopped}, ` +
@@ -15472,7 +15649,46 @@ async function attachGoalToMission(condition: string): Promise<void> {
     return
   }
 
-  if (goalArm !== null && goalArm.condition === condition) {
+  const chat = resolveMissionToolChat(undefined, null)
+  const chatId = chat.ok ? chat.chatId : null
+  // Which mission this goal is, from what this daemon knows (lib/goal-writes.ts): the arm record, an arm this
+  // lane typed earlier (a goal the sync set never creates a mission), or an open mission that names it.
+  const binding = goalSentinelBindingFor({
+    condition,
+    chatId,
+    armed: goalArm,
+    typed: goalTypedArms,
+    open: [...goalOpenMissions.values()],
+  })
+  // The typed line this sentinel answers, if any, is answered now; a withheld one is used up.
+  goalTypedArms = goalTypedArmsSettled(
+    goalTypedArms,
+    binding.kind === 'armed' || binding.kind === 'typed' || binding.kind === 'withheld' ? binding.line : null,
+    binding.kind === 'withheld' ? 'used' : 'answered',
+  )
+  if (binding.kind === 'withheld') {
+    // A line this lane typed for a mission that closed, or whose owner stopped it, while the line was in the air,
+    // and whose pending record is gone (a newer arm took it, or the confirmation gave up). It takes no mission and
+    // creates none (0.91.9): before, a closed one reached the server and its create could replace the owner's
+    // live mission, and a paused one was handed the goal and wrote onto the paused card.
+    goalMissionId = null
+    if (binding.why === 'closed') {
+      // Nothing is kept for a closed mission. A pause keeps goalArm and goalHeld, which is what Resume puts back.
+      if (goalArm !== null && goalArm.missionId === binding.missionId) goalArm = null
+      if (goalHeld !== null && goalHeld.missionId === binding.missionId) goalHeld = null
+    }
+    if (binding.newer) {
+      // A newer line of this lane is still on its way and replaces this goal when it lands: no clear, which would
+      // land after it and clear it. Its pending record, if it still has one, stays, so its own mission's frames
+      // do not type it twice.
+      goalPendingArm = pending
+    } else {
+      clearNativeGoal(`a goal typed for a mission that is ${binding.why}`)
+    }
+    log(`goal lane: the goal typed for mission #${binding.missionId}, now ${binding.why}, takes no mission`)
+    return
+  }
+  if (binding.kind === 'armed' && goalArm !== null) {
     goalMissionId = goalArm.missionId
     goalTurnCap = goalArm.turnCap
     goalKeepWorking = goalArm.keepWorking
@@ -15481,38 +15697,100 @@ async function attachGoalToMission(condition: string): Promise<void> {
     log(`goal lane: the goal for mission #${goalArm.missionId} is armed`)
     return
   }
+  if (binding.kind === 'typed') {
+    // The line this lane typed for this mission, answered after a newer arm took the record: the runtime holds
+    // THIS goal now, so the records follow it, by the mission id it was typed for.
+    const { turnsBefore, missionId, condition: armCondition, turnCap, keepWorking } = binding.arm
+    const arm = { missionId, condition: armCondition, turnCap, keepWorking }
+    goalArm = arm
+    goalMissionId = arm.missionId
+    goalTurnCap = arm.turnCap
+    goalKeepWorking = arm.keepWorking
+    goalTurnsBefore = turnsBefore
+    goalTurnsUsed = turnsBefore
+    goalHeld = { missionId: arm.missionId, condition }
+    log(`goal lane: the goal typed for mission #${arm.missionId} is armed`)
+    return
+  }
 
   goalArm = null
   goalTurnCap = null
   goalKeepWorking = false
   goalTurnsBefore = 0
   goalTurnsUsed = 0
-  goalMissionId = await resolveGoalMission(condition)
+  if (binding.kind === 'open') {
+    goalMissionId = binding.missionId
+    log(`goal lane: adopting open mission #${binding.missionId}, which already names this goal`)
+  } else {
+    goalMissionId = await resolveGoalMission(condition, chatId)
+  }
   // Held whoever typed it: the owner's Pause reaches this mission through
   // THIS record, and a goal a person typed has no other.
   goalHeld = goalMissionId === null ? null : { missionId: goalMissionId, condition }
 }
 
-async function resolveGoalMission(condition: string): Promise<number | null> {
-  const chat = resolveMissionToolChat(undefined, null)
-  const chatId = chat.ok ? chat.chatId : null
-
+/** The chat's active mission read, with the 409 a pairing caller gets for several open missions kept as an
+ *  answer (its choices name each by id and title) rather than an error. Never throws. */
+async function readGoalActiveMissions(chatId: string | null): Promise<GoalActiveRead> {
+  const activePath = buildMissionActivePath(ASSISTANT_ID, chatId)
+  if (!activePath.ok) return { kind: 'failed' }
   try {
-    const activePath = buildMissionActivePath(ASSISTANT_ID, chatId)
-    if (activePath.ok) {
-      const answer = (await bgosGetCachedOn304(activePath.path)) as {
-        mission?: MissionSnapshot | null
-      }
-      const open = answer?.mission ?? null
-      if (open && goalConditionFor(open) === condition) {
-        goalTurnCap = open.keepWorking === true ? (open.turnCap ?? null) : null
-        goalKeepWorking = open.keepWorking === true
-        log(`goal lane: adopting open mission #${open.id}, which already names this goal`)
-        return open.id
-      }
-    }
+    return await bgosCall(
+      {
+        url: `${API_BASE}/${activePath.path}`,
+        init: { headers: { ...authHeaders(AUTH) } },
+        timeoutMs: HTTP_TIMEOUT_MS,
+        label: `GET ${activePath.path}`,
+      },
+      async (response): Promise<GoalActiveRead> => {
+        const body = (await response.json().catch(() => null)) as {
+          mission?: MissionSnapshot | null
+          missions?: unknown
+          code?: unknown
+        } | null
+        if (response.status === 409 && body?.code === 'MISSION_TARGET_AMBIGUOUS' && Array.isArray(body.missions)) {
+          const choices = body.missions.flatMap((m: { id?: unknown; title?: unknown }) =>
+            Number.isInteger(m?.id) && typeof m?.title === 'string' ? [{ id: m.id as number, title: m.title }] : [],
+          )
+          return { kind: 'ambiguous', choices }
+        }
+        if (!response.ok || body === null) return { kind: 'failed' }
+        const missions = Array.isArray(body.missions)
+          ? (body.missions as MissionSnapshot[])
+          : body.mission ? [body.mission] : []
+        return { kind: 'missions', missions }
+      },
+    )
   } catch (err) {
     log(`goal lane: could not read the chat's open mission: ${err}`)
+    return { kind: 'failed' }
+  }
+}
+
+async function resolveGoalMission(condition: string, chatId: string | null): Promise<number | null> {
+  const read = await readGoalActiveMissions(chatId)
+  if (read.kind === 'failed') log('goal lane: no answer from the chat\'s open mission read')
+  const resolution = goalMissionResolutionFor(condition, read)
+  if (resolution.kind === 'adopt') {
+    // A 409 choice carries no snapshot: no switch and no cap are taken from it.
+    const open = resolution.mission
+    if (open !== null) {
+      goalTurnCap = open.keepWorking === true ? (open.turnCap ?? null) : null
+      goalKeepWorking = open.keepWorking === true
+      // Open as of this read even when no frame for it was seen since boot: its goal now holds the session.
+      const noted = goalOpenMissionOf(open, chatId)
+      if (noted !== null && !goalOpenMissions.has(noted.id)) goalOpenMissions.set(noted.id, noted)
+    } else if (read.kind === 'ambiguous' && !goalOpenMissions.has(resolution.missionId)) {
+      // The 409 lists open missions only, so the one it named is open, with its title as its goal.
+      const choice = read.choices.find((c) => c.id === resolution.missionId)
+      if (choice) goalOpenMissions.set(choice.id, { id: choice.id, title: choice.title, condition, chatId })
+    }
+    log(`goal lane: adopting open mission #${resolution.missionId}, which already names this goal`)
+    return resolution.missionId
+  }
+  if (resolution.kind === 'none') {
+    log(`goal lane: no mission for this goal: ${resolution.why}`)
+    return null
   }
 
   const built = buildGoalMissionCreateBody(condition, chatId)
@@ -15646,6 +15924,21 @@ function noteOwnMissionCreate(title: unknown): (missionId: unknown) => void {
   return (missionId) => settle?.(missionId)
 }
 
+/** Keep the open mission registry current from one frame: an open mission is (re)noted, a closed one is dropped.
+ *  The lines typed for a closed mission are settled by goalTypedArmsAfterFrame in the frame reader. */
+function noteGoalOpenMission(event: MissionEventWire): void {
+  const open = goalOpenMissionOf(event.mission, event.chatId)
+  goalOpenMissions.delete(event.mission.id)
+  if (open === null) return
+  goalOpenMissions.set(open.id, open)
+  // Oldest first out: a Map keeps insertion order, and the delete above moves a mission seen again to the end.
+  while (goalOpenMissions.size > GOAL_OPEN_MISSIONS_MAX) {
+    const oldest = goalOpenMissions.keys().next().value
+    if (oldest === undefined) break
+    goalOpenMissions.delete(oldest)
+  }
+}
+
 /**
  * One mission frame, onto the native goal.
  *
@@ -15660,6 +15953,13 @@ function applyMissionFrameToGoalLane(
 ): void {
   if (alreadySeen) return
   try {
+    noteGoalOpenMission(event)
+    // The lines typed for this mission and still in the air carry its close or its owner's stop to their own
+    // sentinels, pending record or not, and a closed mission's answered lines are dropped (0.91.9). Before, a
+    // closed mission's lines were dropped outright, so a late one reached the server and created a mission that
+    // could replace the owner's live one, and a pause rode only on a pending record that a newer arm or the
+    // confirmation giving up could drop.
+    goalTypedArms = goalTypedArmsAfterFrame(goalTypedArms, { frame: event.frame, mission: event.mission, selfAuthored })
     const command = goalCommandForMissionFrame({
       frame: event.frame,
       mission: event.mission,
@@ -15667,6 +15967,8 @@ function applyMissionFrameToGoalLane(
       armed: goalArmRecord(),
       reporting: goalReportRecord(),
       pending: goalPendingArm,
+      // One session holds one goal: another OPEN mission's goal makes this one wait for its wakes.
+      stillOpen: (missionId) => goalOpenMissions.has(missionId),
     })
     // The clear below can only reach a goal the runtime is already holding,
     // and inside the arming window there is none: the goal arrives AFTER the
@@ -16786,11 +17088,20 @@ const AGENT_STATE_TICK_MS = 1_000
 // be read (HOAI board row 7046de2a: on a busy PC it ran past the 5 s exec cap)
 // is no miss: the signed browser context needs this pid, and every browser
 // call was refused until the 10 minute retry. It is retried after 30 s,
-// doubling while it keeps failing, up to the same 10 minutes.
+// doubling while it keeps failing, up to the same 10 minutes. The Windows walk
+// takes one Toolhelp snapshot, walks it in memory to the first claude and opens
+// only that short chain, under its own cap (lib/agent-state.ts
+// win32AncestryCommand): every WMI route it replaced, even a keyed read per
+// hop, took about 10 s or more on a busy PC and never answered. The first
+// failure, and a later find, are logged once each.
 const CLAUDE_ANCESTOR_RETRY_MS = 10 * 60_000
 const CLAUDE_ANCESTOR_UNREADABLE_RETRY_MS = 30_000
-const agentClaudePid = memoizeAncestorReading(CLAUDE_ANCESTOR_RETRY_MS, CLAUDE_ANCESTOR_UNREADABLE_RETRY_MS, Date.now, () =>
-  readClaudeAncestor({ platform: process.platform, ownPid: process.pid, execSync: defaultExecSync }),
+const agentClaudePid = memoizeAncestorReading(
+  CLAUDE_ANCESTOR_RETRY_MS,
+  CLAUDE_ANCESTOR_UNREADABLE_RETRY_MS,
+  Date.now,
+  () => readClaudeAncestor({ platform: process.platform, ownPid: process.pid, execSync: defaultExecSync }),
+  (line) => process.stderr.write(`[bgos] ${line}\n`),
 )
 // installed_plugins.json is a file read; the 1 s tick must not repeat it.
 const agentStatePendingRestart = memoizeFor(AGENT_STATE_MAX_INTERVAL_MS, Date.now, () =>
@@ -18170,13 +18481,7 @@ const roomAgentSettler = createRoomAgentSettler<StreamMessageView & { inboundTra
  * baseline keeps selectClickTransitions silent forever after.
  */
 function applyStreamButtonsAnswered(update: StreamUpdate): void {
-  // OBSERVABILITY (2026-09-05). A tap of Kc's reached his agent ~5.5 minutes
-  // after the backend stamped it, and NOBODY could tell whether it was
-  // delivered late or delivered on time and queued behind a busy turn: this
-  // function had three unlogged early returns, and ws-delivered inbound was
-  // never logged at all, so "late" and "lost" produced identical evidence
-  // (namely none). Every exit below now says what it dropped and why, and the
-  // receipt is stamped so the next real tap carries its own timeline.
+  // Stamp receipt before routing so a delayed tap can be traced. Log each reason for dropping it.
   const receivedAtMs = Date.now()
   const authorityAtReceipt = streamAuthority !== null
   const view = viewStreamMessage(update)
@@ -18185,6 +18490,10 @@ function applyStreamButtonsAnswered(update: StreamUpdate): void {
       `button_clicked DROPPED at view: ${!view ? 'unresolvable message id' : 'no chatId'} ` +
         `(streamAuthority=${authorityAtReceipt})`,
     )
+    return
+  }
+  if (view.browserDownloadCard) {
+    log(`button_clicked SKIPPED: browser download card (streamAuthority=${authorityAtReceipt})`)
     return
   }
   const chatId = view.chatId
@@ -22467,6 +22776,14 @@ async function main(): Promise<void> {
           `network refresh ${MARKETPLACE_LATEST_INITIAL_DELAY_MS / 1000}s after boot, then every 6h)`,
       )
     }
+    // The first limit and login sweeps run NOW, before the boot beat (lane
+    // stuckfix2, review F1): the boot beat used to leave before the first 30 s
+    // sweep with no error, and a server that took that as recovery told the
+    // owner a stopped agent "works again", then announced the same stop twice.
+    // Both read synchronously before their first await, so the beat below
+    // carries the standing verdict (and the held stop from its file).
+    reportResting()
+    sweepClaudeLogin()
     versionHeartbeat = startVersionHeartbeat({
       authMode: AUTH.mode,
       rootDir: import.meta.dir,
