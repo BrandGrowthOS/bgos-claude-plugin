@@ -458,10 +458,11 @@ export function fakeServiceHost(options: FakeHostOptions) {
       failure.left -= 1
       result = bad(failure.code ?? 1, failure.stderr ?? `fake host: ${failure.match} failed`)
     } else if (platform === 'win32' && file === 'powershell.exe') result = win32Exec([...args])
-    else if (platform === 'darwin' && file === 'dscl') result = ok('fixture ' + uid)
+    else if (platform === 'darwin' && file === 'dscl') result = ok(args.includes('NFSHomeDirectory') ? 'fixture ' + managerHome : 'fixture ' + uid)
     else if (platform === 'darwin' && file === 'launchctl') result = launchdExec([...args])
     else if (platform === 'linux' && file === 'systemctl' && args[0] === 'list-units') result = ok()
     else if (platform === 'linux' && file === 'systemctl') result = systemdExec([...args])
+    else if (platform === 'linux' && file === 'getent') result = ok(fs.readFile('/etc/passwd') ?? '')
     else if (platform === 'linux' && file === 'loginctl') result = ok()
     else result = bad(127, `fake host: ${file} is not modelled on ${platform}`)
     timeline.push({ cmd: line, registrations: registrations(), running: running() })

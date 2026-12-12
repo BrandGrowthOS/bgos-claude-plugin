@@ -21989,7 +21989,17 @@ async function main(): Promise<void> {
     // startHookIntakeIfHolder at the end, the first backlog prompt after a restart found no entry and lost its turn.
     markFloorAttachedIfHolder()
     // Only the admitted daemon may publish its boot over the current launch record.
-    recordEngineAnswer = swapGeneration ? claudeSwapAnswer(swapDir, ASSISTANT_ID, swapGeneration, DAEMON_START_MS) : null
+    try {
+      recordEngineAnswer = swapGeneration ? claudeSwapAnswer(swapDir, ASSISTANT_ID, swapGeneration, DAEMON_START_MS) : null
+    } catch (error) {
+      recordEngineAnswer = null
+      channelArmed = false
+      lockHeld = false
+      stopHookIntake()
+      log(`Engine dispatch admission failed, retrying on the pairing lock recheck: ${error}`)
+      resumeLockRecheck()
+      return
+    }
     if (deliveryLoopsStarted) {
       await phase('re-discover chats', () => discoverChats())
       // Catch the cursor file up BEFORE the first poll of the new spell. While

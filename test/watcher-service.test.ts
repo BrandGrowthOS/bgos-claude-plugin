@@ -447,6 +447,7 @@ test('installWatcherService (darwin): mkdirs logs, reads back both names (print)
       'launchctl print gui/501/ai.bgos.watcher',
       'launchctl list',
       'dscl /Search -list /Users UniqueID',
+      'dscl /Search -list /Users NFSHomeDirectory',
       `launchctl bootout gui/501/${label}`,
       `launchctl bootstrap gui/501 /home/kc/Library/LaunchAgents/${label}.plist`,
       `launchctl kickstart -k gui/501/${label}`,
@@ -460,6 +461,7 @@ test('installWatcherService (darwin): mkdirs logs, reads back both names (print)
       ['print', 113, true],
       ['print', 113, true],
       ['list', 0, false],
+      ['/Search', 0, false],
       ['/Search', 0, false],
       ['bootout', 3, true],
       ['bootstrap', 0, false],
@@ -492,7 +494,7 @@ test('installWatcherService (darwin): a bootstrap that loses the race with the a
   const slept: number[] = []
   const result = await installWatcherService(spec, { exec, fs, sleep: async (ms: number) => { slept.push(ms) } })
   assert.equal(result.ok, true, result.message)
-  assert.deepEqual(calls, ['launchctl print', 'launchctl print', 'launchctl list', 'dscl /Search', 'launchctl bootout', 'launchctl bootstrap', 'launchctl bootstrap', 'launchctl bootstrap', 'launchctl kickstart', 'launchctl print', 'launchctl print'])
+  assert.deepEqual(calls, ['launchctl print', 'launchctl print', 'launchctl list', 'dscl /Search', 'dscl /Search', 'launchctl bootout', 'launchctl bootstrap', 'launchctl bootstrap', 'launchctl bootstrap', 'launchctl kickstart', 'launchctl print', 'launchctl print'])
   assert.deepEqual(slept, [500, 500, 100])
   assert.deepEqual(result.ran.filter((r) => r.args[0] === 'bootstrap').map((r) => r.code), [5, 5, 0])
 })
@@ -550,6 +552,7 @@ test('installWatcherService (linux): a failing START command is reported by name
       `systemctl ${show} bgos-watcher`,
       'systemctl --user list-unit-files --no-legend --no-pager bgos-watcher*.service',
       'systemctl list-units --no-legend --no-pager --plain user@*.service',
+      'getent passwd',
       'systemctl --user daemon-reload',
       `systemctl --user enable --now ${unit}`,
       'loginctl enable-linger kc',
@@ -616,7 +619,7 @@ test('installWatcherService: a file write failure is reported before any command
   const result = await installWatcherService(spec, { exec, fs })
   assert.equal(result.ok, false)
   assert.match(result.message, /write .*bgos-watcher-home-[0-9a-f]{8}\.service failed: EACCES/)
-  assert.deepEqual(calls.map((c) => c.args[1]), ['show', 'show', 'list-unit-files', '--no-legend'])
+  assert.deepEqual(calls.map((c) => c.args[1] ?? c.args[0]), ['show', 'show', 'list-unit-files', '--no-legend', 'passwd'])
 })
 
 // -- uninstallWatcherService ------------------------------------------------------------------

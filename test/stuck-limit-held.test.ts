@@ -865,6 +865,12 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
   const LOADERS = new Set(['eval', 'Function', 'require', 'createRequire'])
   /** The computed import() calls the plugin has today, by file and exact text: a new one must be named here. */
   const COMPUTED_IMPORTS_KNOWN = new Set(['lib/marketplace-update.mjs: import(MODULE_SOURCES[name])'])
+  // These two imports are rooted in the selected plugin checkout. Follow each
+  // target in this tree just as we follow a static import.
+  const checkoutImports = new Map([
+    ["bin/hoai-watcher.mjs: import(pathToFileURL(join(pluginRoot, 'lib', 'watcher-bundle.mjs')).href)", '../lib/watcher-bundle.mjs'],
+    ["lib/watcher-keepalive.mjs: import(pathToFileURL(joinRel(rootHint, 'lib/watcher-engine-swap.mjs')).href)", './watcher-engine-swap.mjs'],
+  ])
   const read = (rel: string): string | null => {
     if (rel in files) return files[rel]
     if (rel in unwalked) return unwalked[rel]
@@ -964,6 +970,9 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
         ts.isStringLiteralLike(node.arguments[0])
       ) {
         specs.push(node.arguments[0].text)
+      } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        const target = checkoutImports.get(`${rel}: ${node.getText(sf)}`)
+        if (target) specs.push(target)
       } else if (known && ts.isStringLiteralLike(node) && node.text.startsWith('.')) {
         specs.push(node.text)
       }
@@ -1100,8 +1109,17 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
           const r = resolveAny(name, arg.text)
           if (r === STORE) out.push(`${name}: an import() of the store`)
           if (r === 'unresolved' && loads) out.push(`${name}: an import() the guard cannot resolve: ${arg.text}`)
-        } else if (loads && !COMPUTED_IMPORTS_KNOWN.has(`${name}: ${node.getText(sf)}`)) {
-          out.push(`${name}: an import() of a specifier the guard cannot read: ${node.getText(sf).slice(0, 80)}`)
+        } else if (loads) {
+          const call = node.getText(sf)
+          const key = `${name}: ${call}`
+          const target = checkoutImports.get(key)
+          const serviceModule = "join(dirname(cli), 'setup', 'background-service.js')"
+          const external = name === 'lib/engine-swap-process.mjs' &&
+            constInit(sf, 'cli')?.getText(sf) === "join(codexHome, 'runtime', 'node_modules', 'codex-channel-bgos', 'dist', 'cli.js')" &&
+            (call === `import(pathToFileURL(${serviceModule}).href)` ||
+              (call === 'import(pathToFileURL(installer).href)' && constInit(sf, 'installer')?.getText(sf) === serviceModule))
+          if (!COMPUTED_IMPORTS_KNOWN.has(key) && !(target && resolve(name, target)) && !external)
+            out.push(`${name}: an import() of a specifier the guard cannot read: ${call.slice(0, 80)}`)
         }
       }
       if (ts.isIdentifier(node)) {
@@ -1389,6 +1407,16 @@ test('stuckfix11 N1: rule (a), the computed import() refusal and the .concat fol
   // (j) a string's .concat(...) is folded before it is matched.
   const concat = withBody("writeFileSync(pathJoin(agentStateDir(homedir(), ASSISTANT_ID) ?? '', 'held'.concat('-limit.json')), 'null')\n")
   assert.ok(concat.some((p) => p.startsWith('server.ts: "held-limit.json"')), concat.join('\n'))
+})
+
+test('the held stop guard follows checkout imports and pins the external connector service module', () => {
+  const name = 'lib/engine-swap-process.mjs'
+  const source = readFileSync(join(PLUGIN_ROOT, name), 'utf8')
+  const changed = source.replace("const installer = join(dirname(cli), 'setup', 'background-service.js')", "const installer = uncheckedPath")
+  assert.notEqual(changed, source)
+  const extra = { [name]: changed }
+  const problems = heldStoreModuleProblems(walkedSources(extra), extra)
+  assert.ok(problems.includes(name + ': an import() of a specifier the guard cannot read: import(pathToFileURL(installer).href)'), problems.join('\n'))
 })
 
 test('stuckfix11 (b): a lib file that reaches the store by a # specifier is refused itself, not only through package.json', () => {

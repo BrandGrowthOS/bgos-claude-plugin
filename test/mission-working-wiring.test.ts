@@ -297,7 +297,7 @@ test('the daemon starts an unrefed idle sweep and stops it on stand-down', async
 })
 
 test('each real stand-down path clears marks after changing the actual armed flags', async t => {
-  assert.equal(standDownPaths.length, 4)
+  assert.equal(standDownPaths.length, 5)
   assert.ok(trackerArmedCheck)
   for (const [index, standDown] of standDownPaths.entries()) {
     await t.test(`stand-down path ${index + 1}`, async () => {

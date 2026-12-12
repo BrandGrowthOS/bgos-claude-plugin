@@ -64,7 +64,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { createServer } from 'node:net'
-import { closeSync, constants, fchmodSync, fstatSync, openSync, linkSync, unlinkSync, appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fchmodSync, fstatSync, openSync, linkSync, unlinkSync, appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync, writeSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -427,6 +427,7 @@ async function commandStatus({ m, flags, home, env, platform, fs, exec, out }) {
   }
   const status = {
     bundleDir: watcherHome(home),
+    installation: m.service.lastWatcherInstallation(watcherHome(home), fs),
     manifest: manifest ? { version: manifest.version, fingerprint: manifest.fingerprint, installedAt: manifest.installedAt, pluginRoot: manifest.pluginRoot } : null,
     service: { kind: service.kind ?? null, label: service.label ?? null, active: service.active, output: service.output, legacy: service.legacy ?? null },
     credentials: credentials
@@ -1118,12 +1119,15 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
         load: loadModules,
         run: (m) => {
           const runImpl = opts.runWatcherImpl ?? m.core.runWatcher
+          const fs = opts.fs ?? m.bundle.nodeFs()
+          const trial = m.service?.watcherInstallTrial?.(bundleDir, fs)
           return runImpl({
+            installation: trial,
             home,
             env,
             platform,
             supervisorLock,
-            fs: opts.fs ?? m.bundle.nodeFs(),
+            fs,
             exec: opts.exec ?? m.bundle.nodeExec(),
             spawnDetached: opts.spawnDetached ?? m.bundle.nodeSpawnDetached(),
             nodePath: process.execPath,
@@ -1178,15 +1182,23 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
     case 'activate-staged': {
       // The user manager runs this entry outside the service being replaced.
       // Derive the transaction location from the executing entry itself.
-      const spec = JSON.parse(fs.readFile(join(bundleDir, 'activation.json')) ?? 'null')
-      if (platform !== 'linux' || spec?.platform !== 'linux' ||
-          dirname(bundleDir) !== m.bundle.watcherHome(spec.home) || !/^\.install-[a-f0-9-]{36}$/.test(relative(dirname(bundleDir), bundleDir)))
+      const legacyWorker = /^\.install-[a-f0-9-]{36}$/.test(relative(dirname(bundleDir), bundleDir))
+      const stage = legacyWorker ? bundleDir : dirname(bundleDir)
+      const spec = JSON.parse(fs.readFile(join(stage, 'activation.json')) ?? 'null')
+      if (!['darwin', 'linux'].includes(platform) || spec?.platform !== platform ||
+          dirname(stage) !== m.bundle.watcherHome(spec.home) || (!legacyWorker && bundleDir !== join(stage, 'owner')))
         throw Error('Invalid staged Helper activation.')
-      const bundle = m.bundle.stagedPublication(dirname(bundleDir), bundleDir, fs)
-      const result = await withInstallationLock(common, () => m.service.installWatcherService(m.service.watcherServiceSpec(spec), { fs, exec, bundle }))
-      bundle.close(result.ok)
-      out(JSON.stringify(result))
-      return result.ok ? EXIT.OK : EXIT.FAILED
+      if (legacyWorker) {
+        const result = await withInstallationLock(common, unlock => m.service.adoptWatcherActivation(
+          m.service.watcherServiceSpec(spec), stage, { fs, exec, unlock }))
+        try { writeSync(1, JSON.stringify(result) + '\n') } catch (error) { if (error.code !== 'EPIPE') throw error }
+        return result.ok ? EXIT.OK : EXIT.FAILED
+      }
+      await withInstallationLock(common, unlock => m.service.runWatcherActivation(
+        m.service.watcherServiceSpec(spec), stage, { fs, exec, unlock }))
+      // A handled rollback is terminal too. The caller reads the decision
+      // from disk. An interrupted recovery throws, so the manager retries it.
+      return EXIT.OK
     }
     case 'uninstall':
       return commandUninstall(common)

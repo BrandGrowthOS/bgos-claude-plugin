@@ -640,6 +640,60 @@ for (const target of [claude, codex]) {
   })
 }
 
+test('Unreadable pending dispatch holds admission until its launch can be recorded', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dispatch-admission-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const { captureEngineSwapLaunch } = await import('../lib/engine-swap-answer.mjs')
+  const generation = { pid: process.pid, bootId: randomUUID() }
+  const admit = () => captureEngineSwapLaunch(dir, claude, id, generation)
+  const file = join(dir, 'engine-swap-pending.json')
+  assert.equal(admit(), null)
+  const marker = { swapId: randomUUID(), sessionId: pin, launchId: randomUUID(), assistantId: id, engine: claude }
+  put(file, marker)
+  if (process.platform === 'win32' || process.getuid?.() === 0) put(file, '{')
+  else chmodSync(file, 0)
+  assert.throws(admit)
+  assert.equal(existsSync(join(dir, 'engine-swap-launch.json')), false)
+  chmodSync(file, 0o600)
+  put(file, marker)
+  assert.equal(admit()?.launch.dispatchId, marker.launchId)
+  assert.equal(JSON.parse(read(join(dir, 'engine-swap-launch.json'))).launchId, generation.bootId)
+})
+
+test('Claude retries dispatch admission before either delivery arm handles work', async t => {
+  const ts = (await import('typescript')).default
+  const { runInNewContext } = await import('node:vm')
+  const { claudeSwapAnswer } = await import('../lib/engine-swap-answer.mjs')
+  const dir = mkdtempSync(join(tmpdir(), 'arm-dispatch-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'engine-swap-pending.json')
+  const generation = { pid: process.pid, bootId: randomUUID() }
+  const marker = { swapId: randomUUID(), sessionId: pin, launchId: randomUUID(), assistantId: id, engine: claude }
+  const source = read(join(import.meta.dirname, '..', 'server.ts'))
+  const start = source.indexOf('const armDelivery = async (): Promise<void> => {')
+  const gate = source.indexOf('if (deliveryLoopsStarted)', start)
+  assert.ok(start >= 0 && gate > start)
+  const program = ts.transpile(source.slice(start, gate) + 'handled(); }; armDelivery')
+  let retries = 0, calls = 0
+  const logs: string[] = []
+  const scope = { claudeSwapAnswer, swapDir: dir, swapGeneration: generation, ASSISTANT_ID: id, DAEMON_START_MS: Date.now(),
+    recordEngineAnswer: null, lockHeld: true, channelArmed: false, markFloorAttachedIfHolder() {}, stopHookIntake() {},
+    resumeLockRecheck() { retries++ }, handled() { calls++ }, log: (s: string) => logs.push(s) }
+  const arm = runInNewContext(program, scope) as () => Promise<void>
+  put(file, '{')
+  await arm()
+  assert.equal(calls, 0)
+  assert.equal(retries, 1)
+  assert.equal(scope.lockHeld, false)
+  assert.equal(scope.channelArmed, false)
+  assert.match(logs.join('\n'), /admission failed/i)
+  put(file, marker)
+  scope.lockHeld = true
+  await arm()
+  assert.equal(calls, 1)
+  assert.equal(JSON.parse(read(join(dir, 'engine-swap-launch.json'))).launchId, generation.bootId)
+})
+
 test('The connector guide and markdown mirror pin all eight engine swap rulings', async () => {
   const { pickCapabilities, ENGINE_SWAP_GUIDANCE } = await import('../lib/capabilities.ts')
   const guide = pickCapabilities(null, ['engine_swap']).text
@@ -648,15 +702,16 @@ test('The connector guide and markdown mirror pin all eight engine swap rulings'
   assert.ok(pickCapabilities(served, ['engine_swap']).text.includes(ENGINE_SWAP_GUIDANCE))
   assert.equal(pickCapabilities(served, []).text, served.text)
   assert.ok(mirror.includes(ENGINE_SWAP_GUIDANCE))
+  assert.match(mirror, /Legacy (?:connector|receipt) format/i)
   const rulings = [
     'Both paired connectors must declare engine_swap. The switch defaults to off and both connector guides publish these same rules.',
     'Confirm the fresh binding immediately before pausing the source. Hold turn admission through its supervisor stop. Complete the handoff under the same owner lease. If the target cannot start and both supervisors confirm a stop, restart the source before the sweep ends.',
     'The private handover uses mode 0600 and only screened task title, branch, relative file names and open questions. Missing facts yield an empty note. Delete both handover copies after use.',
     'Preserve instruction bytes and concurrent owner edits. Remove only unchanged generated content. Reserve thread archives without replacing existing files on either leg.',
-    'Journal the first confirmed Codex binding under the agent lock. Keep Claude keep-alive excluded through an empty work list, a 404, a restart or switch-off. The OS releases the lock when its Helper exits. With keep-alive consent, supervise the bound engine every sweep. Report the latest wait reason on each heartbeat. Repair a missing supervisor registration using the installer for the bound engine. Only the pairing selected by the server receives this agent\'s messages. Confirm the binding again after dispatch. For an interrupted switch, recover from the fresh positive binding and local journal under the owner lease. In the first sweep with a readable binding, stop the superseded engine if present and start the selected engine if absent. Process recovery proceeds independently of a missing, failed or slow old swap status. After a service repair, a later sweep handles acknowledgements and settlement. Settlement requires the selected engine ready and the other stopped. One Helper holds the exclusive machine lock through keep-alive, switching and recovery. Only its holder writes boot records, crash.json and shared health. A standby Helper waits without publishing. The kernel releases the lock when the holder exits, including after a forced kill. Installation and update retire the registered Helper and wait for its exit before the replacement starts. Manually launching an old Helper is outside the supported upgrade path. Inspect the other user managers before installation. If a manager is inaccessible, identify its user and stop the install. Retain the previous bundle, service definition and credentials until the replacement PID is running. Restore them if the handoff fails. Each state publication needs its own successful read. A later read failure leaves earlier checkpoints intact and prevents further publication in that sweep. Charge every Claude and Codex installer in durable state before dispatch, including missing registration repair. Installer errors retain the charge. Refund only a proven non-start. On Darwin, retain the identity of a fresh or restored plist through dispatch and the final ownership check. On lease loss, remove only that publication. A cold checkup replans its restart against the locked retry budget. The lock follows the canonical agent path across directory replacement. Heartbeats use the latest completed sweep in this process, including when its state write fails.',
+    'Journal the first confirmed Codex binding under the agent lock. Keep Claude keep-alive excluded through an empty work list, a 404, a restart or switch-off. The OS releases the lock when its Helper exits. With keep-alive consent, supervise the bound engine every sweep. Report the latest wait reason on each heartbeat. Repair a missing supervisor registration using the installer for the bound engine. Only the pairing selected by the server receives this agent\'s messages. Confirm the binding again after dispatch. For an interrupted switch, recover from the fresh positive binding and local journal under the owner lease. In the first sweep with a readable binding, stop the superseded engine if present and start the selected engine if absent. Process recovery proceeds independently of a missing, failed or slow old swap status. After a service repair, a later sweep handles acknowledgements and settlement. Settlement requires the selected engine ready and the other stopped. One Helper holds the exclusive machine lock through keep-alive, switching and recovery. Only its holder writes boot records, crash.json and shared health. A standby Helper waits without publishing. The kernel releases the lock when the holder exits, including after a forced kill. Installation and update retire the registered Helper and wait for its exit before the replacement starts. Manually launching an old Helper is outside the supported upgrade path. Inspect the other user managers before installation. If a manager is inaccessible, identify its user and stop the install. Retain the previous bundle, service definition and credentials until the admitted replacement acknowledges initialization for this installation. An independent manager worker restores the previous installation if the replacement fails. Each state publication needs its own successful read. A later read failure leaves earlier checkpoints intact and prevents further publication in that sweep. Charge every Claude and Codex installer in durable state before dispatch, including missing registration repair. Installer errors retain the charge. Refund only a proven non-start. On Darwin, retain the identity of a fresh or restored plist through dispatch and the final ownership check. On lease loss, remove only that publication. A cold checkup replans its restart against the locked retry budget. The lock follows the canonical agent path across directory replacement. Heartbeats use the latest completed sweep in this process, including when its state write fails.',
     'A no_answer timeout is terminal. Journal and retry its failure report even while the target is busy. Ignore late receipts.',
     'Verify the specific swap ID, pairings, route, workspace and pinned session. Workspace restoration and settlement require confirmed terminal authority. The source can run in standby during a failed handoff. The server binding alone determines which engine receives messages. Retain settled IDs across restarts to prevent replay.',
-    'Before each switch launch or recovery restart, record a fresh launch ID durably and publish the target marker before dispatch. Accept a receipt only for the latest recorded ready generation. An older receipt is ignored. Only the server binding selects the engine. Capture engine-swap-pending.json at launch. Its launchId identifies the Helper dispatch. Before admitting a turn, allocate a fresh boot UUID as the process launch ID, including on automatic service restarts. Write engine-swap-launch.json durably with the dispatch, launch and generation before admitting messages. Include engineSwapDispatchId and engineSwapLaunchId in the heartbeat, and dispatchId and launchId in the completed receipt. After delivery and successful completion of the same answering turn, atomically write engine-swap-answer.json with the swap, assistant, engine, session, launch, turn and running process generation. Progress alone leaves the swap waiting.',
+    'Before each switch launch or recovery restart, record a fresh launch ID durably and publish the target marker before dispatch. Accept a receipt only for the latest recorded ready generation. An older receipt is ignored. Only the server binding selects the engine. For new connectors, engine-swap-pending.json carries swapId, assistantId, engine, sessionId and launchId. Its launchId identifies the Helper dispatch. At each boot, including automatic restarts, generate a fresh bootId. Before admitting messages, durably write engine-swap-launch.json with the pending fields, dispatchId equal to the pending launchId, launchId equal to bootId, and generation containing pid and bootId. Publish engineSwapDispatchId, engineSwapLaunchId and engineSwapBootId in the heartbeat with those same values. After delivery and successful completion of the answering turn, atomically write engine-swap-answer.json with the launch record fields, turnId and completed: true. On Claude the final text of the completed prompt must match the delivered reply. An unreadable pending marker holds admission until the connector can retry. Progress alone leaves the swap waiting.',
   ]
   for (const ruling of rulings) {
     assert.ok(guide.includes(ruling), ruling)
