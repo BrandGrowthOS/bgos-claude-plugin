@@ -2,7 +2,7 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.92.6
+## 0.92.11
 
 **An agent no longer sits on a Claude Code start up screen after a reboot.** After a reboot, an agent running in tmux could stay on the development channels warning until someone answered it by hand. When Claude Code started, tmux answered its terminal questions into the supervisor's own terminal. That terminal printed the answers as text over option 1 (`^[P>|tmux 3.6a^[\^[[?1;2;4c...`) and later typed the same text into the agent's message box. Now:
 
@@ -18,6 +18,15 @@ Notable changes to the HOAI Claude Code plugin.
 - The watcher now reads gate outcomes, which contain a colon. Before, `outcome=gate-unreadable:channels` read as no outcome at all. A held agent is reported failed (`launch_failing:gate-held:<gate>`) however old its status is.
 
 Ten real launches of Claude Code 2.1.341 with the development channels flag, each under the supervised script from a fresh tmux 3.6a server, all reached the live prompt with no outside key and no echoed text. Guards: `test/gate-block.test.ts` (recorded paints in `test/fixtures/gate-paints.json`), `test/bgos-agent.gate.test.ts`, `test/bgos-agent.runsh.test.ts`, `test/keepalive-plan.test.ts`, `test/hoai-core.supervised.test.ts`. Fifteen of these fail on 0.91.36. The third round (review rvgatefix2) adds thirteen more, each red on the second round's code: one fixture that runs every start up screen a rebooted agent can meet (trust, dev channels painted late, login, theme, an update notice, the account screen) and checks that each is answered or reported and none sits; signals in a live session and a reply during the supervised wait (on a real pty); a slow first paint; a reworded live footer and a new screen after the key; the recorded theme and login screens; a screen painted after the first paint wait; a "Press Enter" screen; and run.sh's stop lines. The fourth round (review rvgatefix3) adds four tests and extends two, each red with its own fix reverted: escapes that are not CSI are not words, and a gate painted 15 s late after them is answered; a footerless numbered menu, a reworded login screen and a menu after the dev channels key are each named and ended with nothing pressed; the reboot fixture runs two of these as well; and the theme stop line no longer says the settings were reset. This change was built as 0.91.37 on its own branch, a version plugin main has since used for the browser shim, so it is 0.92.6.
+
+## 0.92.9
+
+**An account switch the computer already ran is never reported as refused.** When a Switch now, Switch at limit, Auto or Clear job throws, the Helper watcher used to list it in `refusedRpcIds`, the list HOAI reads as "this job never ran" and that frees a move in the limit of moves in five hours. That was wrong when the job had already been accepted and the agent restarted on the new login (a full disk failing the next registry write, say), so a move that did happen stopped counting. Now only a job that threw before it was accepted and before it changed anything is listed refused. A job that threw later is reported as `failed` under its own id, and that report is kept in memory until the registry records a newer status, because the write that failed may be the registry's own. Guards: `test/helper-account-throw.test.ts` (red before the change: the move's id was listed refused and its status read `restarting`; controls: the same switch with no failed write, and a job refused before any change). This change was built as 0.91.38; that version went to the browser setup guidance below, so it ships as 0.92.9, above 0.92.3 on main and the versions open pull requests and other changes already carry.
+## 0.92.4
+
+**Agents now explain how to reopen a closed browser.** If the browser is closed, the agent can tell whose computer needs attention, even when someone is using a shared agent. If the owner is away, the agent asks them to unlock the computer and bring Home of Agents to the front. If an action was already sent and its result is unclear, the agent still gets a warning to check the page before trying again.
+
+The bundled shim matches BGOS commit `7910f060a8f28c546d303818f38e1baee9ba2244` (SHA-256 `94985d4c2492805a5b277cf3e72bfa4ca89c6c54e03eccf3720e2ba9c341333f`).
 
 ## 0.92.3
 
