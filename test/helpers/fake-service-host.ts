@@ -336,6 +336,7 @@ export function fakeServiceHost(options: FakeHostOptions) {
           `\tpath = ${job.plistPath}`,
           '\ttype = LaunchAgent',
           '\tstate = running',
+          '\tpid = ' + (123 + (starts.get(key(plistValue(job.content, 'WorkingDirectory') ?? '')) ?? 0)),
           '',
           `\tprogram = ${programArgs[0] ?? ''}`,
           '\targuments = {',
@@ -437,6 +438,8 @@ export function fakeServiceHost(options: FakeHostOptions) {
             `WorkingDirectory=${content ? unitValue(content, 'WorkingDirectory') ?? '' : ''}`,
             `FragmentPath=${unitPath(unit)}`,
             'LoadState=loaded',
+            'MainPID=' + (active.has(unit) ? 123 + (starts.get(key(unitDir(unit) ?? '')) ?? 0) : 0),
+            'SubState=' + (active.has(unit) ? 'running' : 'dead'),
             `ActiveState=${active.has(unit) ? 'active' : 'inactive'}`,
           ].join('\n') + '\n',
         )
@@ -455,7 +458,9 @@ export function fakeServiceHost(options: FakeHostOptions) {
       failure.left -= 1
       result = bad(failure.code ?? 1, failure.stderr ?? `fake host: ${failure.match} failed`)
     } else if (platform === 'win32' && file === 'powershell.exe') result = win32Exec([...args])
+    else if (platform === 'darwin' && file === 'dscl') result = ok('fixture ' + uid)
     else if (platform === 'darwin' && file === 'launchctl') result = launchdExec([...args])
+    else if (platform === 'linux' && file === 'systemctl' && args[0] === 'list-units') result = ok()
     else if (platform === 'linux' && file === 'systemctl') result = systemdExec([...args])
     else if (platform === 'linux' && file === 'loginctl') result = ok()
     else result = bad(127, `fake host: ${file} is not modelled on ${platform}`)

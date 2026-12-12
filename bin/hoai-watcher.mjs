@@ -62,9 +62,9 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createServer } from 'node:net'
-import { closeSync, constants, fchmodSync, fstatSync, openSync, appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fchmodSync, fstatSync, openSync, linkSync, unlinkSync, appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -80,18 +80,28 @@ export async function trySupervisorLock(name = '/tmp/.hoai-helper-supervisor.loc
     try {
       const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | 0x20
       try {
-        fd = openSync(name, flags | constants.O_CREAT | constants.O_EXCL, 0o644)
-        // Shared even when the creating account runs with a private umask.
-        fchmodSync(fd, 0o644)
-      } catch (error) {
-        if (error.code !== 'EEXIST') throw error
         fd = openSync(name, flags)
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+        // Publish the locked inode only after its mode is ready for other users.
+        // A creator that dies before link leaves only an unreferenced scratch name.
+        const temp = name + '.' + randomUUID()
+        fd = openSync(temp, flags | constants.O_CREAT | constants.O_EXCL, 0o600)
+        try {
+          fchmodSync(fd, 0o644)
+          try { linkSync(temp, name) } catch (race) {
+            if (race.code !== 'EEXIST') throw race
+            closeSync(fd)
+            fd = undefined
+            fd = openSync(name, flags)
+          }
+        } finally { unlinkSync(temp) }
       }
       if (!fstatSync(fd).isFile()) throw Error('Invalid Helper lock file.')
       return () => closeSync(fd)
     } catch (error) {
       if (fd !== undefined) closeSync(fd)
-      if (['EAGAIN', 'EWOULDBLOCK', 'EACCES'].includes(error.code)) return null
+      if (['EAGAIN', 'EWOULDBLOCK'].includes(error.code)) return null
       throw error
     }
   }
@@ -117,7 +127,12 @@ export async function withInstallationLock(deps, work) {
     : () => trySupervisorLock('/tmp/.hoai-helper-install.lock'))
   let release
   while (!(release = await acquire())) await new Promise(done => setTimeout(done, 100))
-  try { return await work() } finally { await release() }
+  const unlock = async () => {
+    const held = release
+    release = null
+    await held?.()
+  }
+  try { return await work(unlock) } finally { await unlock() }
 }
 
 export async function withSupervisorLock(deps, work, standby = undefined) {
@@ -268,8 +283,8 @@ function defaultUsername(env) {
 
 // -- Commands --------------------------------------------------------------------------
 
-async function commandInstall({ m, flags, home, env, platform, fs, exec, scriptPath, out, err }) {
-  const { installWatcherBundle, readBundleManifest, joinDir } = m.bundle
+async function commandInstall({ m, flags, home, env, platform, fs, exec, scriptPath, out, err }, unlock) {
+  const { stageWatcherBundle, readBundleManifest, joinDir } = m.bundle
   const { installWatcherService, readWatcherCredentials, watcherServiceSpec } = m.service
   const manifest = readBundleManifest(home, fs)
   const pluginRoot = resolvePluginRoot({
@@ -303,19 +318,21 @@ async function commandInstall({ m, flags, home, env, platform, fs, exec, scriptP
   let bundle
   try {
     await m.service.verifyWatcherInstall(spec, { exec, fs })
-    bundle = await installWatcherBundle({ pluginRoot, home, fs, claudeConfigDir: env.CLAUDE_CONFIG_DIR ?? null })
+    bundle = await stageWatcherBundle({ pluginRoot, home, fs, claudeConfigDir: env.CLAUDE_CONFIG_DIR ?? null })
   } catch (error) {
     err(`[hoai-watcher] bundle install failed: ${error?.message ?? error}`)
     return EXIT.FAILED
   }
-  out(`[hoai-watcher] bundle ${bundle.version} (${bundle.fingerprint.slice(0, 12)}) installed at ${bundle.bundleDir}`)
-  const result = await installWatcherService(spec, { exec, fs })
+  let result
+  try { result = await installWatcherService(spec, { exec, fs, bundle, unlock }) }
+  finally { bundle.close(result?.ok) }
   for (const ran of result.ran) out(`[hoai-watcher]   ${ran.file} ${ran.args.join(' ')} -> rc ${ran.code}${ran.ignored && ran.code !== 0 ? ' (ignored)' : ''}`)
   for (const note of result.notes ?? []) out(`[hoai-watcher] ${note}`)
   if (!result.ok) {
     err(`[hoai-watcher] service install failed: ${result.message}`)
     return EXIT.FAILED
   }
+  out(`[hoai-watcher] bundle ${bundle.version} (${bundle.fingerprint.slice(0, 12)}) installed at ${bundle.bundleDir}`)
   out(`[hoai-watcher] service ${spec.kind} "${spec.label}" installed and started`)
   if (!readWatcherCredentials(home, fs)) {
     out('[hoai-watcher] no credentials yet: the daemon enrolls this machine (or run: hoai-watcher enroll --file <json>)')
@@ -1157,7 +1174,20 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
   const common = { m, flags, home, env, platform, fs, exec, spawnDetached, scriptPath, out, err }
   switch (command) {
     case 'install':
-      return withInstallationLock(common, () => commandInstall(common))
+      return withInstallationLock(common, unlock => commandInstall(common, unlock))
+    case 'activate-staged': {
+      // The user manager runs this entry outside the service being replaced.
+      // Derive the transaction location from the executing entry itself.
+      const spec = JSON.parse(fs.readFile(join(bundleDir, 'activation.json')) ?? 'null')
+      if (platform !== 'linux' || spec?.platform !== 'linux' ||
+          dirname(bundleDir) !== m.bundle.watcherHome(spec.home) || !/^\.install-[a-f0-9-]{36}$/.test(relative(dirname(bundleDir), bundleDir)))
+        throw Error('Invalid staged Helper activation.')
+      const bundle = m.bundle.stagedPublication(dirname(bundleDir), bundleDir, fs)
+      const result = await withInstallationLock(common, () => m.service.installWatcherService(m.service.watcherServiceSpec(spec), { fs, exec, bundle }))
+      bundle.close(result.ok)
+      out(JSON.stringify(result))
+      return result.ok ? EXIT.OK : EXIT.FAILED
+    }
     case 'uninstall':
       return commandUninstall(common)
     case 'status':

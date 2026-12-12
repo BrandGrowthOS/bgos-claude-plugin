@@ -93,6 +93,7 @@ export interface AgentState {
   sessionId: string | null
   engineSwapBootId?: string
   engineSwapLaunchId?: string
+  engineSwapDispatchId?: string
   updatedAt: string
 }
 
@@ -118,6 +119,7 @@ export interface AgentStateSnapshot {
   sessionId: string | null | undefined
   engineSwapBootId?: string
   engineSwapLaunchId?: string
+  engineSwapDispatchId?: string
 }
 
 function count(value: unknown): number {
@@ -175,6 +177,7 @@ export function buildAgentState(
     sessionId: session && isSessionIdLike(session) ? session : null,
     ...(input.engineSwapBootId ? { engineSwapBootId: input.engineSwapBootId } : {}),
     ...(input.engineSwapLaunchId ? { engineSwapLaunchId: input.engineSwapLaunchId } : {}),
+    ...(input.engineSwapDispatchId ? { engineSwapDispatchId: input.engineSwapDispatchId } : {}),
     updatedAt: isoOrNull(input.nowMs) ?? new Date(0).toISOString(),
   }
 }

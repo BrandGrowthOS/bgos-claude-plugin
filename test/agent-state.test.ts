@@ -57,6 +57,16 @@ const baseSnapshot = (over: Partial<AgentStateSnapshot> = {}): AgentStateSnapsho
   ...over,
 })
 
+test('the published heartbeat keeps the dispatch and process launch identities together', () => {
+  const boot = '11111111-1111-4111-8111-111111111111'
+  const dispatch = '22222222-2222-4222-8222-222222222222'
+  const state = buildAgentState({ ...baseSnapshot(), pid: 4242, lastActivityAtMs: T0, nowMs: T0,
+    engineSwapBootId: boot, engineSwapLaunchId: boot, engineSwapDispatchId: dispatch })
+  assert.equal(state?.engineSwapBootId, boot)
+  assert.equal(state?.engineSwapLaunchId, boot)
+  assert.equal(state?.engineSwapDispatchId, dispatch)
+})
+
 function tempDir(): string {
   return mkdtempSync(join(tmpdir(), 'agent-state-test-'))
 }

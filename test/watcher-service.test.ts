@@ -54,6 +54,8 @@ function recordingExec(outcomes: Record<string, { code: number; stderr?: string;
   const calls: Array<{ file: string; args: string[] }> = []
   const exec = async (file: string, args: readonly string[]) => {
     calls.push({ file, args: [...args] })
+    if (file === 'launchctl' && args[0] === 'print' && calls.some(c => c.args[0] === 'kickstart'))
+      return { code: 0, stdout: 'state = running\npid = 456\n', stderr: '', error: null, timedOut: false }
     const key = `${file} ${args[0] ?? ''}`.trim()
     const hit = outcomes[key] ?? outcomes[file] ?? { code: 0 }
     return { code: hit.code, stdout: hit.stdout ?? '', stderr: hit.stderr ?? '', error: null, timedOut: false }
@@ -195,7 +197,7 @@ test('linux spec: systemd --user unit (Restart=always, RestartSec=5, quoted Exec
       'StartLimitIntervalSec=0',
       '',
       '[Service]',
-      'Type=simple',
+      'Type=exec',
       'WorkingDirectory=/home/kc/.bgos-agent/watcher',
       'ExecStart="/usr/local/bin/node" "/home/kc/.bgos-agent/watcher/bin/hoai-watcher.mjs" run',
       'Restart=always',
@@ -444,9 +446,12 @@ test('installWatcherService (darwin): mkdirs logs, reads back both names (print)
       `launchctl print gui/501/${label}`,
       'launchctl print gui/501/ai.bgos.watcher',
       'launchctl list',
+      'dscl /Search -list /Users UniqueID',
       `launchctl bootout gui/501/${label}`,
       `launchctl bootstrap gui/501 /home/kc/Library/LaunchAgents/${label}.plist`,
       `launchctl kickstart -k gui/501/${label}`,
+      `launchctl print gui/501/${label}`,
+      `launchctl print gui/501/${label}`,
     ],
   )
   assert.deepEqual(
@@ -455,9 +460,12 @@ test('installWatcherService (darwin): mkdirs logs, reads back both names (print)
       ['print', 113, true],
       ['print', 113, true],
       ['list', 0, false],
+      ['/Search', 0, false],
       ['bootout', 3, true],
       ['bootstrap', 0, false],
       ['kickstart', 0, false],
+      ['print', 0, false],
+      ['print', 0, false],
     ],
   )
 })
@@ -473,6 +481,7 @@ test('installWatcherService (darwin): a bootstrap that loses the race with the a
   let bootstraps = 0
   const exec = async (file: string, args: readonly string[]) => {
     calls.push(`${file} ${args[0]}`)
+    if (args[0] === 'print' && bootstraps >= 3) return { code: 0, stdout: 'state = running\npid = 456\n', stderr: '', error: null, timedOut: false }
     if (args[0] === 'print') return { ...NOT_LOADED, stdout: '', error: null, timedOut: false }
     if (args[0] === 'bootstrap') {
       bootstraps += 1
@@ -483,8 +492,8 @@ test('installWatcherService (darwin): a bootstrap that loses the race with the a
   const slept: number[] = []
   const result = await installWatcherService(spec, { exec, fs, sleep: async (ms: number) => { slept.push(ms) } })
   assert.equal(result.ok, true, result.message)
-  assert.deepEqual(calls, ['launchctl print', 'launchctl print', 'launchctl list', 'launchctl bootout', 'launchctl bootstrap', 'launchctl bootstrap', 'launchctl bootstrap', 'launchctl kickstart'])
-  assert.deepEqual(slept, [500, 500])
+  assert.deepEqual(calls, ['launchctl print', 'launchctl print', 'launchctl list', 'dscl /Search', 'launchctl bootout', 'launchctl bootstrap', 'launchctl bootstrap', 'launchctl bootstrap', 'launchctl kickstart', 'launchctl print', 'launchctl print'])
+  assert.deepEqual(slept, [500, 500, 100])
   assert.deepEqual(result.ran.filter((r) => r.args[0] === 'bootstrap').map((r) => r.code), [5, 5, 0])
 })
 
@@ -540,6 +549,7 @@ test('installWatcherService (linux): a failing START command is reported by name
       `systemctl ${show} ${unit}`,
       `systemctl ${show} bgos-watcher`,
       'systemctl --user list-unit-files --no-legend --no-pager bgos-watcher*.service',
+      'systemctl list-units --no-legend --no-pager --plain user@*.service',
       'systemctl --user daemon-reload',
       `systemctl --user enable --now ${unit}`,
       'loginctl enable-linger kc',
@@ -547,7 +557,7 @@ test('installWatcherService (linux): a failing START command is reported by name
     ],
   )
   // The best-effort linger failure was recorded as ignored, not fatal.
-  assert.deepEqual(result.ran.find((r) => r.file === 'loginctl'), { file: 'loginctl', args: ['enable-linger', 'kc'], code: 1, ignored: true })
+  assert.deepEqual(result.ran.find((r) => r.args[0] === 'enable-linger'), { file: 'loginctl', args: ['enable-linger', 'kc'], code: 1, ignored: true })
 })
 
 /** A task-script exec keyed on `-Action <action>`: probes say nothing is registered, `fail` names the actions that fail. */
@@ -606,7 +616,7 @@ test('installWatcherService: a file write failure is reported before any command
   const result = await installWatcherService(spec, { exec, fs })
   assert.equal(result.ok, false)
   assert.match(result.message, /write .*bgos-watcher-home-[0-9a-f]{8}\.service failed: EACCES/)
-  assert.deepEqual(calls.map((c) => c.args[1]), ['show', 'show', 'list-unit-files'])
+  assert.deepEqual(calls.map((c) => c.args[1]), ['show', 'show', 'list-unit-files', '--no-legend'])
 })
 
 // -- uninstallWatcherService ------------------------------------------------------------------
@@ -724,8 +734,8 @@ test('Reinstall waits for the registered launchd job to disappear before bootstr
   let unloading = false, remaining = 2, starts = 0
   const exec = async (_file: string, args: readonly string[]) => {
     if (args[0] === 'print') {
-      const present = args[1]?.endsWith(spec.label) && (!unloading || remaining-- > 0)
-      return { code: present ? 0 : 113, stdout: present ? 'path = ' + spec.files[0]!.path : '' }
+      const present = args[1]?.endsWith(spec.label) && (starts > 0 || !unloading || remaining-- > 0)
+      return { code: present ? 0 : 113, stdout: present ? 'state = running\npid = ' + (123 + starts) + '\npath = ' + spec.files[0]!.path : '' }
     }
     if (args[0] === 'bootout') unloading = true
     if (args[0] === 'bootstrap') {
@@ -734,7 +744,7 @@ test('Reinstall waits for the registered launchd job to disappear before bootstr
     }
     return { code: 0, stdout: '' }
   }
-  const result = await installWatcherService(spec, { fs: memoryFs(), exec: exec as any, sleep: async () => {} })
+  const result = await installWatcherService(spec, { fs: memoryFs({ [spec.files[0]!.path]: spec.files[0]!.content }), exec: exec as any, sleep: async () => {} })
   assert.ok(result.ok, result.message)
   assert.equal(starts, 1)
 })

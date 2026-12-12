@@ -857,7 +857,7 @@ import {
 } from './lib/attach-scope.mjs'
 import { evaluateMarketplaceAttach } from './lib/marketplace-attach.js'
 import { withInstallationLock } from './bin/hoai-watcher.mjs'
-import { installWatcherBundle, nodeExec, watcherHome } from './lib/watcher-bundle.mjs'
+import { stageWatcherBundle, nodeExec, watcherHome } from './lib/watcher-bundle.mjs'
 import { listProcesses } from './lib/process-tree.mjs'
 import {
   drawCatchupDelayMs,
@@ -867,6 +867,7 @@ import { watchSocketLiveness } from './lib/socket-liveness.js'
 import { readRollbackLatch } from './lib/watcher-core.mjs'
 import {
   applyWin32CredentialsAcl,
+  CREDENTIALS_FILE_NAME,
   installWatcherService,
   verifyWatcherInstall,
   watcherCredentialsPath,
@@ -10080,7 +10081,7 @@ const recordHelperAccountAnswer = createHelperAnswerRecorder({
 })
 const swapDir = AUTH.mode === 'pairing' && engineSwapEnabled(process.env) ? agentStateDir(homedir(), ASSISTANT_ID) : null
 const swapGeneration = swapDir ? { pid: process.pid, bootId: crypto.randomUUID() } : null
-const recordEngineAnswer = swapGeneration ? claudeSwapAnswer(swapDir, ASSISTANT_ID, swapGeneration, DAEMON_START_MS) : null
+let recordEngineAnswer: ReturnType<typeof claudeSwapAnswer> = null
 
 // Outbound email files, final pre push fix: this daemon's own Claude and HOAI folders wherever they were moved, which
 // the name patterns (~/.claude*, ~/.bgos-*) cannot see: the resolved CLAUDE_CONFIG_DIR, the plugin state folder as
@@ -17123,7 +17124,7 @@ const agentStatePublisher = new AgentStatePublisher({
   shouldPublish: () => lockHeld,
   snapshot: () => ({
     assistantId: ASSISTANT_ID,
-    ...(swapGeneration ? { engineSwapBootId: swapGeneration.bootId, engineSwapLaunchId: recordEngineAnswer?.launchId } : {}),
+    ...(swapGeneration ? { engineSwapBootId: swapGeneration.bootId, engineSwapLaunchId: recordEngineAnswer?.launchId, engineSwapDispatchId: recordEngineAnswer?.dispatchId } : {}),
     claudePid: agentClaudePid(),
     runningVersion: RUNNING_VERSION,
     pendingRestartVersion: agentStatePendingRestart(),
@@ -17564,7 +17565,7 @@ const watcherInstallRpc = new WatcherInstallRpcHandler({
   enroll: (body) => bgosPost('integrations/watchers/enroll', body),
   ensureMachineId: () => ensureMachineId({ home: homedir() }),
   installWatcherBundle: ({ pluginRoot, home, pluginVersion }) =>
-    installWatcherBundle({
+    stageWatcherBundle({
       pluginRoot,
       home,
       pluginVersion,
@@ -17573,8 +17574,8 @@ const watcherInstallRpc = new WatcherInstallRpcHandler({
       // another dir), and still null when unset so the default stays implicit.
       claudeConfigDir: process.env.CLAUDE_CONFIG_DIR?.trim() ? CLAUDE_CONFIG_DIR : null,
     }),
-  writeWatcherCredentials: async (creds) => {
-    const path = writeWatcherCredentials(homedir(), creds)
+  writeWatcherCredentials: async (creds, stage) => {
+    const path = writeWatcherCredentials(homedir(), creds, undefined, stage ? pathJoin(stage, CREDENTIALS_FILE_NAME) : undefined)
     if (process.platform === 'win32') {
       // chmod is a no-op on NTFS; lock the file to this user like bgos-pair.
       const acl = await applyWin32CredentialsAcl(path, { username: safeUsername() })
@@ -17600,8 +17601,8 @@ const watcherInstallRpc = new WatcherInstallRpcHandler({
       localAppData: process.env.LOCALAPPDATA,
       username: safeUsername(),
     }),
-  installWatcherService: (spec) =>
-    installWatcherService(spec as Parameters<typeof installWatcherService>[0]),
+  installWatcherService: (spec, bundle, unlock) =>
+    installWatcherService(spec as Parameters<typeof installWatcherService>[0], { bundle, unlock }),
   // `node` on PATH first, then this executable ONLY when it is node: the
   // watcher bundle is bare node and a service pinned to bun would die the
   // day bun moves.
@@ -21927,6 +21928,8 @@ async function main(): Promise<void> {
     // under its own daemon's attached entry, and the boot poll delivers backlog before this arm ends: attached only by
     // startHookIntakeIfHolder at the end, the first backlog prompt after a restart found no entry and lost its turn.
     markFloorAttachedIfHolder()
+    // Only the admitted daemon may publish its boot over the current launch record.
+    recordEngineAnswer = swapGeneration ? claudeSwapAnswer(swapDir, ASSISTANT_ID, swapGeneration, DAEMON_START_MS) : null
     if (deliveryLoopsStarted) {
       await phase('re-discover chats', () => discoverChats())
       // Catch the cursor file up BEFORE the first poll of the new spell. While

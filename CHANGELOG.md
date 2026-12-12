@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.91.43
+
+A switched agent can finish its answer after its service manager restarts it. Helper upgrades retain the previous installation until the replacement process is running. Installation checks other users' service managers and handles an empty Linux inventory. On macOS the shared lock is readable from the moment it appears.
+
 ## 0.91.42
 
 With `AGENT_ENGINE_SWAP=true`, the Helper can move an agent between two prepared services in its original workspace and pinned Claude session. It verifies the owner's exact request, pauses under a turn-admission lease, and transfers screened task facts. A completed answer from the target process confirms the swap. The Helper preserves workspace bytes, restores the previous service on failure and remembers confirmed Codex agents during outages. Both connectors and the server must support the protocol in the README. The switch defaults to off.

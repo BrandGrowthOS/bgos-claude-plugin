@@ -107,9 +107,9 @@ interface Overrides {
   machineId?: string
   enroll?: (body: Record<string, unknown>) => Promise<unknown>
   bundle?: (args: Record<string, unknown>) => Promise<unknown>
-  credentials?: (creds: Record<string, unknown>) => Promise<unknown>
+  credentials?: (creds: Record<string, unknown>, stage?: string) => Promise<unknown>
   serviceSpec?: (args: Record<string, unknown>) => unknown
-  installService?: (spec: unknown) => Promise<unknown>
+  installService?: (spec: unknown, bundle?: unknown) => Promise<unknown>
   nodePath?: () => string | null
   diagnosticsError?: boolean
 }
@@ -150,8 +150,8 @@ function harness(over: Overrides = {}) {
       if (over.bundle) return over.bundle(args)
       return { bundleDir: '/home/x/.bgos-agent/watcher', files: [], fingerprint: 'abc', version: '0.38.3' }
     },
-    writeWatcherCredentials: async (creds) => {
-      if (over.credentials) return over.credentials(creds)
+    writeWatcherCredentials: async (creds, stage) => {
+      if (over.credentials) return over.credentials(creds, stage)
       credentials.push(creds)
       credentialsOnDisk = true
       return '/home/x/.bgos-agent/watcher/credentials.json'
@@ -167,9 +167,9 @@ function harness(over: Overrides = {}) {
       if (over.serviceSpec) return over.serviceSpec(args)
       return { kind: 'launchd', label: 'ai.bgos.watcher', args }
     },
-    installWatcherService: async (spec) => {
+    installWatcherService: async (spec, bundle) => {
       installs.push(spec)
-      if (over.installService) return over.installService(spec)
+      if (over.installService) return over.installService(spec, bundle)
       return { ok: true, message: 'started', ran: [] }
     },
     nodePath: over.nodePath ?? (() => '/usr/local/bin/node'),
@@ -426,6 +426,27 @@ test('a pre-lock registration blocks bundle publication under the install lock',
   assert.deepEqual(h.installs, [])
 })
 
+test('an RPC upgrade stages credentials with the bundle and preserves the prior credentials on service failure', async () => {
+  const events: string[] = []
+  const tx = { bundleDir: '/fixture/live', stage: '/fixture/stage',
+    publish() { events.push('publish') }, rollback() { events.push('rollback') },
+    close(ok: boolean) { events.push('close ' + ok) } }
+  const h = harness({
+    bundle: async () => tx,
+    credentials: async (_creds, stage) => { assert.equal(stage, tx.stage); events.push('stage credentials') },
+    installService: async (_spec, bundle) => {
+      assert.equal(bundle, tx)
+      tx.publish()
+      tx.rollback()
+      return { ok: false, message: 'restored previous service' }
+    },
+  })
+  await h.handler.handle(FRAME)
+  assert.equal(h.progress.at(-1)?.state, 'failed')
+  assert.deepEqual(events, ['stage credentials', 'publish', 'rollback', 'close false'])
+  assert.equal(h.removals(), 0)
+})
+
 test('a registration that changes during install is reported and the service step fails', async () => {
   const note = 'The old registered Helper belongs to another HOME.'
   const h = harness({ installService: async () => ({ ok: false, message: 'Resolve the old registered Helper.', notes: [note] }) })
@@ -533,7 +554,7 @@ test('a throw while building the enroll request is still named at enroll', async
   assert.equal(last.message, 'enroll_failed: os.hostname exploded')
 })
 
-test('an unexpected throw outside any guarded call fails closed at the running step and removes the credentials', async () => {
+test('an unexpected enroll failure preserves the running Helper credentials', async () => {
   const progress: Array<Record<string, unknown>> = []
   let removals = 0
   const thrown = new WatcherInstallRpcHandler({
@@ -563,7 +584,7 @@ test('an unexpected throw outside any guarded call fails closed at the running s
     ['service', 'skipped'],
     ['start', 'skipped'],
   ])
-  assert.equal(removals, 1)
+  assert.equal(removals, 0)
 })
 
 // ── server.ts wiring pins ────────────────────────────────────────────────────

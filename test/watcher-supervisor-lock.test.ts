@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { fork, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -126,4 +128,36 @@ test('The Darwin machine lock remains accessible across accounts with a private 
     try { assert.equal(statSync(path).mode & 0o777, 0o644) }
     finally { await release() }
   } finally { process.umask(mask) }
+})
+
+test('Darwin publishes the lock at its final mode and distinguishes denied access from contention', { skip: process.platform !== 'darwin' }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'lock-publication-'))
+  const path = join(dir, 'lock')
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const link = fs.linkSync
+  let published = false
+  t.mock.method(fs, 'linkSync', (source: string, dest: string) => {
+    assert.equal(dest, path)
+    assert.equal(existsSync(path), false)
+    assert.equal(statSync(source).mode & 0o777, 0o644)
+    link(source, dest)
+    published = true
+  })
+  syncBuiltinESMExports()
+  const mask = process.umask(0o777)
+  try {
+    const release = await watcher.trySupervisorLock(path)
+    assert.ok(release)
+    try {
+      assert.equal(published, true)
+      assert.equal(await watcher.trySupervisorLock(path), null)
+    } finally { await release() }
+    t.mock.method(fs, 'openSync', () => { throw Object.assign(Error('lock access denied'), { code: 'EACCES' }) })
+    syncBuiltinESMExports()
+    await assert.rejects(watcher.trySupervisorLock(path), { code: 'EACCES' })
+  } finally {
+    process.umask(mask)
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  }
 })
