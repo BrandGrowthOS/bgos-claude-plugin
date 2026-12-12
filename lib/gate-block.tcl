@@ -67,7 +67,7 @@
 # answered first, never silence.
 #
 # BY NUMBER, AND NO ECHO (gatefix1, 2026-12-10, measured on Claude Code 2.1.341
-# inside tmux 3.6a and 3.8 on macOS). After a reboot Kc's Mac mini showed the
+# inside tmux 3.6a and 3.8 on macOS). After a reboot an owner's Mac showed the
 # dev-channels warning with option 1 overwritten by
 # `^[P>|tmux 3.6a^[\^[[?1;2;4c^[[I^[[?997;1n` and nothing was answered. Why:
 #   * claude asks its terminal who it is (XTVERSION, DA1, a colour report).

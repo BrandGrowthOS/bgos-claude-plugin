@@ -250,7 +250,7 @@ test('behaviour: a screen nobody can answer is a failed launch with a reason, ne
 
 // -- gatefix1: never hang silently on a startup screen ------------------------------------------
 //
-// Kc's Mac mini, 10 Dec 2026: Data sat on the dev channels warning after a reboot until another
+// An owner's Mac, 10 Dec 2026: an agent sat on the dev channels warning after a reboot until another
 // agent typed 1 by hand. A gate that stays unanswered is now bounded: after the wait (60 s in
 // production, 2 s here) the launch is gate-unreadable with the screen's words, THAT claude is
 // ended by the pid recorded at spawn, and the next launch settles longer. The third such launch

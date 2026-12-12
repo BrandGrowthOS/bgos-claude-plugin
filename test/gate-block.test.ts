@@ -407,7 +407,7 @@ test('behaviour: a claude that rejects the launch flag leaves its own words in t
 
 // -- gatefix1: recorded paints (test/fixtures/gate-paints.json) ---------------------------------
 //
-// Kc's Mac mini, 10 Dec 2026 19:08Z, after a reboot: the dev channels warning sat unanswered
+// An owner's Mac, 10 Dec 2026 19:08Z, after a reboot: the dev channels warning sat unanswered
 // because tmux's replies to Claude Code's terminal queries were echoed as text over option 1
 // (`^[P>|tmux 3.6a^[\^[[?1;2;4c^[[I^[[?997;1n`). The screen read only "2. Exit" and the footer;
 // the block keyed on "using" and, by its rule, sent nothing. Measured on 2.1.341 here: a digit
