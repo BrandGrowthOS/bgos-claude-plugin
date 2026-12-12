@@ -1339,6 +1339,10 @@ import {
 import { messagesCallerHeaders } from './lib/messages-caller-header.js'
 import { createChatOwnership } from './lib/chat-ownership.js'
 import { createTurnChatTracker } from './lib/turn-chat.js'
+// The live work line (statuscheck, KC 5 Dec 2026): one sentence naming the
+// real step an asked turn is on, drawn in place of "{name} is working".
+import { WorkNoteNarrator } from './lib/work-notes.js'
+import { askedDelivery, createWorkNoteRail } from './lib/work-note-rail.js'
 
 // One stable, documented log path under the plugin state root so remote
 // agents (where stderr isn't easily reachable from inside the agent loop)
@@ -7597,6 +7601,9 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         // never read, or a live message before its read).
         voiceSendFloorId = Math.max(chatLastSeen.get(String(resolvedChatId)) ?? 0, answeringInboundId ?? 0)
         voiceSendTexts = [text, safeText].filter((t): t is string => typeof t === 'string')
+        // The answer ends the live work line's turn on its chat (lib/work-note-rail.ts), the way Gobot's finalizeTurn
+        // does: the held first step is cancelled and the note cleared, so no step lands under the answer.
+        void workNoteRail.replied(resolvedChatId)
         const result = await bgosPost('send-message', body, { headers: privateCall?.headers })
         sendingVoiceReply = false
         const msgId = (result as any)?.message?.id
@@ -11626,6 +11633,37 @@ const HOOK_CARD_COALESCE_MS = 600
  */
 const HOOK_STEPS_HEARTBEAT_MS = 60_000
 
+/**
+ * THE LIVE WORK LINE (statuscheck, KC 5 Dec 2026). The chat's working line
+ * takes its words from a work note first, and Hermes and Gobot post them for
+ * their agent; this daemon posted none, so a Claude Code agent's asked work
+ * read as "I'm still on it". One narrator (lib/work-notes.ts, Gobot's rules)
+ * and one rail (lib/work-note-rail.ts) that opens the line only for a turn
+ * whose prompt carries a person's message: background work stays silent.
+ *
+ * The USER scoped route, as the Steps PUT: this daemon authenticates with a
+ * pairing token on a modern install and an X-API-Key on an old one, and the
+ * user family takes both (the backend's work note controller names this
+ * plugin as its caller). The level comes back on every answer; nothing here
+ * reads the agent row. Best effort: a failure is one log line.
+ *
+ * statusfix1 (the review of this line): a delivery opens at most one asked
+ * turn and only while fresh; the reply tool ends the turn on its chat, so no
+ * step lands under the answer; shutdown awaits the clear inside its 2 s bound
+ * (a daemon killed outright leaves the note to the server's 180 s staleness);
+ * Off sends no words and, once learned, at most one empty request an hour.
+ */
+const workNoteNarrator = new WorkNoteNarrator(
+  async ({ chatId, text, turnId }) =>
+    (await bgosPost(`assistants/${ASSISTANT_ID}/chats/${chatId}/work-note`, { text, turnId })) as {
+      posted: boolean
+      reason?: string
+      level?: string
+    },
+  { warn: (message) => log(`work note: ${message}`) },
+)
+const workNoteRail = createWorkNoteRail({ assistantId: Number(ASSISTANT_ID), narrator: workNoteNarrator })
+
 const teachWindows = createTeachWindows()
 logOriginsTo(log)
 /** The chat a hook event belongs to: the last thing delivered to this session,
@@ -12558,7 +12596,13 @@ function onHookPayload(payload: Record<string, unknown>, line?: SpoolLine): void
     if (began !== 'repeat' && began !== 'replayed' && (began !== 'no-token' || matched !== null)) log(privateBeginLine(began, hookSessionId))
     turnChat.beginTurn({ chatId: matched?.chatId ?? null, now: Date.now() })
     noteMissionTurnStart(turnChat.current(Date.now())?.chatId ?? null)
+    // The live work line: ends the turn before this one, and opens only for a
+    // prompt that carries a person's message (lib/work-note-rail.ts).
+    workNoteRail.begin(askedDelivery(payload.prompt, matched, turnChat.current(Date.now())))
   }
+  if (event.name === 'PreToolUse') workNoteRail.tool(payload.tool_name, payload.tool_input)
+  // The answer is written by the Stop: the line is cleared after it.
+  if (event.name === 'Stop' || event.name === 'SessionEnd') void workNoteRail.end()
   const { next, effects } = applyHookEventToTurn(hookTurn, event, receivedAt)
   hookTurn = next
   hookLineAt = lineAt
@@ -12650,7 +12694,12 @@ function stopHookIntake(): Promise<void> {
   hookTurnCardKey = null
   hookCardIds.clear()
   stopHookStepsHeartbeat()
-  return missionWorking.stop().catch(() => {})
+  // A line this daemon opened is cleared, not left to the daemon that takes over. Shutdown races this promise
+  // against its 2 s bound and then exits, so the clear is awaited WITH the mission sweep, not voided: otherwise the
+  // process could exit before it is written and the app would show the agent working until the note goes stale
+  // (180 s). A daemon killed outright (SIGKILL) still relies on that staleness.
+  // Each failure is caught on its own, so one that fails never cuts the wait for the other short.
+  return Promise.all([workNoteRail.end().catch(() => {}), missionWorking.stop().catch(() => {})]).then(() => undefined)
 }
 
 /**
@@ -14256,7 +14305,8 @@ async function pollChat(chatId: string): Promise<void> {
       turnChat.note({
         chatId,
         messageId: Number(msg.message.id),
-        kind: pollIsEmail ? 'email' : pollSenderType === 'agent' ? 'peer' : pollSenderType === 'system' ? 'system' : 'user',
+        // A row with an agentOrigin is a peer's, whatever sender it declares: never a person's ask (the live work line).
+        kind: pollIsEmail ? 'email' : pollSenderType === 'agent' || pollAgentOrigin ? 'peer' : pollSenderType === 'system' ? 'system' : 'user',
         // The delivered text, so the session's next prompt can PROVE it is the
         // one we feed (lib/hook-intake.ts admission, proof a).
         text: content,
@@ -18389,7 +18439,8 @@ async function forwardStreamInbound(
     turnChat.note({
       chatId,
       messageId: Number(view.messageId),
-      kind: streamIsEmail ? 'email' : isSystem ? 'system' : view.senderKind === 'agent' || view.roomAgent ? 'peer' : 'user',
+      // A row with an agentOrigin is a peer's, whatever sender it declares: never a person's ask (the live work line).
+      kind: streamIsEmail ? 'email' : isSystem ? 'system' : view.senderKind === 'agent' || view.roomAgent || view.agentOrigin ? 'peer' : 'user',
       // The delivered text (see the poll site): the binding proof reads it.
       text: content,
       now: Date.now(),
@@ -20035,7 +20086,8 @@ function connectWebsocket(): void {
       turnChat.note({
         chatId,
         messageId: Number(messageId),
-        kind: wsIsEmail ? 'email' : wsSenderType === 'agent' || wsRoomAgent ? 'peer' : wsSenderType === 'system' ? 'system' : 'user',
+        // A row with an agentOrigin is a peer's, whatever sender it declares: never a person's ask (the live work line).
+        kind: wsIsEmail ? 'email' : wsSenderType === 'agent' || wsRoomAgent || wsAgentOrigin ? 'peer' : wsSenderType === 'system' ? 'system' : 'user',
         // The delivered text (see the poll site): the binding proof reads it.
         text,
         now: Date.now(),

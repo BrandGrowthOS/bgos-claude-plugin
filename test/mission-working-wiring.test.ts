@@ -156,13 +156,59 @@ for (const scenario of [
   })
 }
 
+// The live work-note rail (lib/work-note-rail.ts) is not what these tests are about: a silent one.
+const silentWorkNoteRail = () => ({ begin: () => {}, tool: () => {}, end: async () => {} })
+
 function stopIntake(tracker: ReturnType<typeof createMissionWorkingTracker>) {
   return runFunction('stopHookIntake', { args: [], hookIntake: { stop: () => {} },
     missionWorking: tracker, missionWorkingTimer: null, clearInterval: () => {},
     clearFloorAttachedMarker: () => {}, hookCardTimer: null, hookCardPending: { clear: () => {} }, hookTurnCardKey: null,
-    hookCardIds: new Map(), stopHookStepsHeartbeat: () => {},
+    hookCardIds: new Map(), stopHookStepsHeartbeat: () => {}, workNoteRail: silentWorkNoteRail(),
   })
 }
+
+// statusfix1, the review's F3: shutdown races stopHookIntake's promise against
+// its 2 s bound and then exits, so the work note clear must be part of it.
+test('the real stopHookIntake waits for the work note clear and the mission sweep together', async () => {
+  let releaseNote!: () => void, releaseMission!: () => void
+  const steps: string[] = []
+  const noteCleared = new Promise<void>(resolve => { releaseNote = resolve })
+  const missionStopped = new Promise<void>(resolve => { releaseMission = resolve })
+  let settled = false
+  const stopping = (runFunction('stopHookIntake', { args: [], hookIntake: { stop: () => {} },
+    missionWorking: { stop: () => { steps.push('mission'); return missionStopped } }, missionWorkingTimer: null, clearInterval: () => {},
+    clearFloorAttachedMarker: () => {}, hookCardTimer: null, hookCardPending: { clear: () => {} }, hookTurnCardKey: null,
+    hookCardIds: new Map(), stopHookStepsHeartbeat: () => {},
+    workNoteRail: { ...silentWorkNoteRail(), end: () => { steps.push('note'); return noteCleared } },
+  }) as Promise<void>).then(() => { settled = true })
+  // Both start at once: neither waits for the other to begin.
+  assert.deepEqual([...steps].sort(), ['mission', 'note'])
+  releaseMission()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(settled, false, 'stopHookIntake settled while the work note clear was still in flight')
+  releaseNote()
+  await stopping
+  assert.equal(settled, true)
+  // A failed clear never fails the shutdown, nor cuts the wait for the mission sweep short.
+  let releaseSweep!: () => void
+  let sweptSettled = false
+  const sweeping = (runFunction('stopHookIntake', { args: [], hookIntake: { stop: () => {} },
+    missionWorking: { stop: () => new Promise<void>(resolve => { releaseSweep = resolve }) }, missionWorkingTimer: null, clearInterval: () => {},
+    clearFloorAttachedMarker: () => {}, hookCardTimer: null, hookCardPending: { clear: () => {} }, hookTurnCardKey: null,
+    hookCardIds: new Map(), stopHookStepsHeartbeat: () => {},
+    workNoteRail: { ...silentWorkNoteRail(), end: async () => { throw new Error('down') } },
+  }) as Promise<void>).then(() => { sweptSettled = true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(sweptSettled, false, 'a failed clear let stopHookIntake settle before the mission sweep')
+  releaseSweep()
+  await sweeping
+  // Still inside the existing bound: shutdown races that promise against 2 s, then exits.
+  const start = source.indexOf('const shutdown = (cause: ShutdownCause | string, code: number): void => {')
+  assert.ok(start > 0)
+  const body = source.slice(start, source.indexOf('\n  }\n', start))
+  assert.match(body, /const workingStopped = stopHookIntake\(\)/)
+  assert.match(body, /Promise\.race\(\[\s*workingStopped,\s*new Promise<void>\(resolve => setTimeout\(resolve, 2000\)\),\s*\]\)\.finally\(finish\)/)
+})
 
 for (const delayed of [false, true]) {
   test(`the real daemon transport protects a successor across handover, delayed clear=${delayed}`, async t => {
@@ -237,6 +283,7 @@ test('the actual admitted hook handler refreshes selected goals and clears them 
       hookLineAt: null, hookLineStartedAt: null, runHookEffects: () => {}, agentStatePublisher: { tick: () => {} }, publishBrowserPrivateTurn: () => {},
       // A tool hook line also goes to the teach window (lib/skill-origins.ts noteSkillToolUse).
       noteSkillToolUse: () => false, SKILLS_AGENT_DIR: null, SKILL_ORIGINS_FILE: '', teachWindows: {}, turnChat: { current: () => null }, ASSISTANT_ID: 'assistant', log: () => {},
+      workNoteRail: silentWorkNoteRail(), askedDelivery: () => null,
     })
   }
   handle('PreToolUse')
@@ -283,7 +330,7 @@ test('the daemon starts an unrefed idle sweep and stops it on stand-down', async
   await runFunction('stopHookIntake', { args: [], hookIntake: { stop: () => {} },
     missionWorking: tracker, missionWorkingTimer: timer, clearInterval: (handle: unknown) => { assert.equal(handle, timer); cleared = true },
     clearFloorAttachedMarker: () => {}, hookCardTimer: null, hookCardPending: { clear: () => {} }, hookTurnCardKey: null,
-    hookCardIds: new Map(), stopHookStepsHeartbeat: () => {},
+    hookCardIds: new Map(), stopHookStepsHeartbeat: () => {}, workNoteRail: silentWorkNoteRail(),
   })
   assert.equal(cleared, true)
   assert.deepEqual(writes, [true, false, true, false])
