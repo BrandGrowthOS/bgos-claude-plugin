@@ -40,7 +40,7 @@ function listen(server: Server): Promise<number> {
 async function jsonBody(req: IncomingMessage): Promise<any> { let body = ''; for await (const part of req) body += part; return JSON.parse(body) }
 export function textOf(msg: any): string { return (msg?.result?.content || []).map((c: any) => c.text || '').join('\n') }
 
-function childClient(home: string, env: Record<string, string>) {
+export function childClient(home: string, env: Record<string, string>) {
   // Only the synthetic peers below may be reached: inherited relay settings are cleared.
   const base = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('HOAI_RELAY_') && key !== 'HOAI_GATE_WAIT_HOLD_MS'))
   const child = spawn(process.execPath, [SHIM], { env: { ...base, HOAI_HOME: home, HOAI_RELAY_PROBE_MS: '600000', ...env }, stdio: ['pipe', 'pipe', 'pipe'] })

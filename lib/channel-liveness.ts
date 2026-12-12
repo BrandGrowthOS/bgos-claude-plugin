@@ -264,6 +264,14 @@ export type DeafSessionAction = 'wait' | 'probe' | 'escalate'
  * message on 2026-10-17, every probe answered. A session that answered once
  * for this message has proved it hears the channel; a NEWER pending message
  * starts unprobed.
+ *
+ * NOT WHILE THE ACCOUNT IS THE CAUSE (`accountFault`, BGOS mission 559). When
+ * this daemon itself reports that its Claude login failed or its account hit
+ * a usage limit (lib/claude-login.ts heartbeatClaudeAccountError), the session
+ * cannot answer a probe, and the server already tells the owner the cause and
+ * the fix. On 2026-12-07 an agent stopped on the weekly limit picker got this
+ * ladder's "has not answered a direct check" and a launch command instead,
+ * while its daemon was reporting the limit on the same beat.
  */
 export function deafSessionAction(input: {
   live: boolean
@@ -272,7 +280,10 @@ export function deafSessionAction(input: {
   alreadyEscalated: boolean
   probeSentAt: number | null
   windowMs: number
+  /** This daemon reports a failed Claude login or a usage limit right now. */
+  accountFault?: boolean
 }): DeafSessionAction {
+  if (input.accountFault === true) return 'wait'
   if (input.live) return 'wait'
   if (!input.pending) return 'wait'
   if (!input.pending.reminded) return 'wait'

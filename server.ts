@@ -294,6 +294,13 @@ import {
   type RestingSignal,
 } from './lib/resting.js'
 import {
+  nextHeldLimit,
+  readClaudeStartedAtMs,
+  standingLimitFromTail,
+  standingLimitSignal,
+} from './lib/stuck-limit.js'
+import { heldLimitFilePath, openHeldLimitStore } from './lib/held-limit-store.js'
+import {
   ClaudeLoginWatcher,
   LOGIN_OK,
   claudeAccountFile,
@@ -2299,16 +2306,66 @@ let emittedResting: RestingEpisode | null = null
 // ticks pile up duplicate PATCHes for the same episode, or complete out of
 // order and leave the backend on a stale resetAt.
 let restingSweepInFlight = false
+// When this daemon's own claude started (lib/stuck-limit.ts): read once per
+// claude pid, a failed read is tried again on the next sweep.
+let claudeStartRead: { pid: number; startedAtMs: number | null } | null = null
+function agentClaudeStartedAtMs(now: number): number | null {
+  const pid = agentClaudePid()
+  if (pid === null) return null
+  if (claudeStartRead?.pid === pid && claudeStartRead.startedAtMs !== null) return claudeStartRead.startedAtMs
+  const startedAtMs = readClaudeStartedAtMs({ pid, platform: process.platform, now, exec: defaultExecSync })
+  claudeStartRead = { pid, startedAtMs }
+  return startedAtMs
+}
+// THE STOP THIS SESSION IS HELD ON (lane stuckfix2, Data's ruling R1): once
+// seen it stands until a real answer, past its reset and past the 256 KB
+// bound tail, and a restarted daemon starts from its file, so the boot beat
+// already carries it (lib/stuck-limit.ts nextHeldLimit). The stop lives only
+// in its store (lib/held-limit-store.ts, lane stuckfix4 H5), which reads the
+// file here, before the boot heartbeat, and builds every beat's account error.
+const heldLimitStore = openHeldLimitStore(heldLimitFilePath(homedir(), ASSISTANT_ID))
+function holdLimit(now: number): void {
+  try {
+    const next = nextHeldLimit({
+      held: heldLimitStore.current(),
+      tail: sessionBinder.readBoundTail() ?? '',
+      nowMs: now,
+      claudeStartedAtMs: agentClaudeStartedAtMs(now),
+    })
+    if (!heldLimitStore.move(next)) return
+    log(next ? `Usage limit stop held (resetAt=${next.resetAt})` : 'Usage limit stop over: the session answered')
+  } catch {
+    /* a status nicety must never break the server */
+  }
+}
 function reportResting(): void {
   if (restingSweepInFlight) return
   restingSweepInFlight = true
   void (async () => {
     const now = Date.now()
+    holdLimit(now)
     let signal: RestingSignal | null = null
     try {
       signal = restingWatcher.scan(now)
     } catch {
       signal = null
+    }
+    // The limit THIS session is still on (BGOS mission 559). Claude Code's
+    // limit picker writes nothing while it waits for a key, so the scan above,
+    // which reads only records under ten minutes old, never tells a daemon
+    // that started later (an update, a connector restart, a crash) that its
+    // own session is stopped. The bound session's own tail does, unless this
+    // claude started after the record (a restart has no picker yet). It wins
+    // over the scan: the bound session's newest truth is the limit, whatever
+    // another session in the folder did.
+    try {
+      const standing = standingLimitSignal(
+        standingLimitFromTail(sessionBinder.readBoundTail() ?? '', now),
+        agentClaudeStartedAtMs(now),
+      )
+      if (standing) signal = standing
+    } catch {
+      /* a status nicety must never break the server */
     }
     const tick = resolveRestingTick(
       { observed: observedResting, emitted: emittedResting },
@@ -2348,7 +2405,7 @@ const claudeLoginWatcher = new ClaudeLoginWatcher(CLAUDE_PROJECT_CWD, CLAUDE_CON
 let claudeLoginState: ClaudeLoginState = LOGIN_OK
 let reportedAccountCode: string | null = null
 function currentAccountError(now: number): { code: string; message: string; at: string } | null {
-  return heartbeatClaudeAccountError({ login: claudeLoginState, resting: observedResting, now })
+  return heldLimitStore.accountError({ login: claudeLoginState, resting: observedResting, now })
 }
 function sweepClaudeLogin(): void {
   try {
@@ -10874,6 +10931,9 @@ function checkReplyOverdue(): void {
     const remindFrom = p.remindFromTs ?? p.ts
     const deafAction = deafSessionAction({
       live: channelLiveness.recentlyLive(now, REPLY_OVERDUE_MS),
+      // The account is the cause (a dead login, a usage limit): the session
+      // cannot answer a probe, and the server names the cause (mission 559).
+      accountFault: currentAccountError(now) !== null,
       pending: p.remindFromTs === undefined ? p : { ...p, ts: remindFrom },
       now,
       alreadyEscalated: deafEscalationDone,
@@ -22715,6 +22775,14 @@ async function main(): Promise<void> {
           `network refresh ${MARKETPLACE_LATEST_INITIAL_DELAY_MS / 1000}s after boot, then every 6h)`,
       )
     }
+    // The first limit and login sweeps run NOW, before the boot beat (lane
+    // stuckfix2, review F1): the boot beat used to leave before the first 30 s
+    // sweep with no error, and a server that took that as recovery told the
+    // owner a stopped agent "works again", then announced the same stop twice.
+    // Both read synchronously before their first await, so the beat below
+    // carries the standing verdict (and the held stop from its file).
+    reportResting()
+    sweepClaudeLogin()
     versionHeartbeat = startVersionHeartbeat({
       authMode: AUTH.mode,
       rootDir: import.meta.dir,
