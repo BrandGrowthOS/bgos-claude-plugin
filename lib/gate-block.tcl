@@ -144,6 +144,17 @@
 #     not sat on. A screen with neither a number nor a known heading (a theme
 #     picker reworded, whose options carry no number) is still not named: that
 #     is the limit, stated rather than guessed at.
+#
+# ROUND 5 (gatefix5, review rvgatefix4):
+#   * A control string ends at its own BEL or ST (hoai_plain). The DCS branch of
+#     round 4 was not lazy in a Tcl ARE and ate the words between a tmux
+#     passthrough and a later ST title, so a menu painted that way after a key
+#     was "key-ignored" and named with the words of the screen the key went to.
+#   * Every escape is removed, not five listed shapes: any CSI (with colons or
+#     an intermediate byte, as in `ESC [2 q`), then any other escape (`ESC M`).
+#   * A menu is the last marker painted sitting on a numbered option, so a past
+#     user message "1. ..." under the marker, above an empty prompt box, is not
+#     one.
 
 # The default match buffer is 2000 bytes. A gate paint is 1 to 1.5 KB of escapes today, so the word
 # that identifies the gate could be pushed out before its footer arrives. Measured by review.
@@ -197,11 +208,22 @@ set hoai_account_words "Started${hoai_gap}as${hoai_gap}another${hoai_gap}account
 # title may end with ST instead of BEL, and under tmux claude wraps some output
 # in a DCS passthrough. Read as text they were the words "7 8" and the like, so a
 # cold start that stalled after them was "painted words" at 12 s and its late
-# screen sat. So the control strings go first: a DCS to its ST, an OSC to its BEL
-# or ST, a charset choice, and the two byte save, restore and keypad escapes.
+# screen sat.
+#
+# Three passes, each its own regsub (gatefix5, review rvgatefix4 findings 1 and 3).
+# First the control strings (DCS, OSC, SOS, PM, APC), each to its own BEL or ST.
+# Inside a string every ESC must be followed by a byte other than `\`, so a
+# string never crosses an ST: in a Tcl ARE an alternation makes the whole
+# expression prefer the longest match, and the old lazy DCS branch `\x1bP.*?\x1b\\`
+# in a four way alternation ate from the first ESC P to the LAST ESC \ in the
+# text, gate words included (the trap the comment in hoai_answer describes).
+# Then any CSI, with colons and intermediate bytes (`ESC [2 q`, a colour written
+# `ESC [38:2:...m`). Then any other escape (`ESC M`, `ESC 7`, a charset choice),
+# so no escape is words, CSI or not.
 proc hoai_plain {raw {from end}} {
-  regsub -all {\x1bP.*?\x1b\\|\x1b\][^\a\x1b]*(?:\a|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b[78=>]} $raw " " raw
-  regsub -all {\x1b\[[0-9;?<>=]*[A-Za-z]} $raw " " s
+  regsub -all {\x1b[P\]X^_](?:[^\x1b\a]|\x1b[^\\])*(?:\a|\x1b\\)} $raw " " raw
+  regsub -all {\x1b\[[0-9:;<=>?]*[ -/]*[@-~]} $raw " " raw
+  regsub -all {\x1b[ -/]*[0-~]} $raw " " s
   regsub -all {\x1b\][^\a]*\a} $s "" s
   regsub -all {[^\x20-\x7e]+} $s " " s
   regsub -all { +} $s " " s
@@ -225,15 +247,24 @@ proc hoai_has_words {raw} {
 # rvgatefix3 finding 1). Real Claude Code paints start up screens with no footer
 # (the theme and login screens of 2.1.346), and only their exact headings were
 # known, so the same login screen reworded, or any other footerless menu, was ""
-# and sat for good. The wait only reaches this when no live footer was ever seen,
-# and every supervised agent paints "bypass permissions on" once it is live.
+# and sat for good. The wait only reaches this when no live footer was ever seen.
+#
+# A menu is the LAST marker painted sitting on a numbered option (gatefix5, review
+# rvgatefix4 finding 2), the same "last marker" reading hoai_selected uses. Real
+# 2.1.346 paints a past user message in the transcript under the marker, as
+# "1. fix the login bug", so any marker before "N. " named a resumed session whose
+# live footer is reworded, and its claude was ended. In a live screen the last
+# marker painted is the prompt box, and in a menu it sits on an option.
 proc hoai_prompt_name {text} {
   global hoai_gap hoai_footer hoai_press hoai_login_words hoai_theme_words hoai_account_words hoai_mark
   if {[regexp -- $hoai_account_words $text]} { return account }
   if {[regexp -- $hoai_login_words $text]} { return login }
   if {[regexp -- $hoai_theme_words $text]} { return theme }
   regsub -all {\x1b\[[0-9;?<>=]*[A-Za-z]} $text " " flat
-  set menu [regexp -- "${hoai_mark}\[ \t\]*\[1-9\]\\.\[ \t\]" $flat]
+  set menu 0
+  set last -1
+  foreach hit [regexp -all -inline -indices -- $hoai_mark $flat] { set last [lindex $hit 1] }
+  if {$last >= 0 && [regexp -- "^\[ \t\]*\[1-9\]\\.\[ \t\]" [string range $flat [expr {$last + 1}] end]]} { set menu 1 }
   if {![regexp -- $hoai_footer $text] && ![regexp -- $hoai_press $text] && !$menu} { return "" }
   foreach {name re} [list channels "development${hoai_gap}channels" trust "safety" bypass "Bypass" resume "Resuming"] {
     if {[regexp -- $re $text]} { return $name }

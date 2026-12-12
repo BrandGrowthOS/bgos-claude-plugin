@@ -92,12 +92,15 @@ const LIVE = '\\r\\n\\x1b[6Gbypass\\x1b[13Gpermissions\\x1b[25Gon\\r\\n'
 // and slow-paint-title are slow-paint whose first bytes are escapes that are not CSI: the init
 // real 2.1.346 writes before its first screen (save cursor, scroll region, restore cursor, show
 // cursor), or a window title ended by ST and a tmux passthrough.
+// gatefix5 (review rvgatefix4 finding 1): menu-after-key-wrapped paints that menu after the key
+// with a tmux passthrough before it and a window title ended by ST after it.
 const ignores = mode === 'ignore-key' || mode === 'ignore-digit'
-const CHANNELS_MODES = ['slow-live', 'slow-paint', 'live-reworded', 'screen-after-key', 'menu-after-key', 'slow-paint-init', 'slow-paint-title']
+const CHANNELS_MODES = ['slow-live', 'slow-paint', 'live-reworded', 'screen-after-key', 'menu-after-key', 'menu-after-key-wrapped', 'slow-paint-init', 'slow-paint-title']
 const gate = GATES[mode] ?? (ignores || CHANNELS_MODES.includes(mode) ? GATES.channels : undefined)
 const LIVE_REWORDED = '\\x1b[2J\\x1b[H Claude Code\\r\\n \\u276f \\r\\n  \\u23f5\\u23f5 skip permissions mode (shift+tab to cycle)\\r\\n'
 const UPDATED = "\\x1b[2J\\x1b[H Claude Code has been updated to 2.2.0\\r\\n What's new: faster start up\\r\\n Press Enter to continue\\r\\n"
 const MENU = '\\x1b[2J\\x1b[H Claude Code needs one choice before it starts\\r\\n\\r\\n\\x1b[2G' + M + '\\x1b[4G1. Keep the old settings\\r\\n\\x1b[4G2. Start from new settings\\r\\n'
+const WRAPPED_MENU = '\\x1bPtmux;\\x1b\\x1b]0;claude\\x07\\x1b\\\\' + MENU + '\\x1b]0;claude\\x1b\\\\'
 // update: the update notice is the first screen of the launch
 if (mode === 'update') process.stdout.write(UPDATED)
 if (mode === 'slow-paint-init') process.stdout.write('\\x1b7\\x1b[r\\x1b8\\x1b[?25h')
@@ -124,7 +127,7 @@ process.stdin.on('data', (d) => {
     process.stdout.write('\\x1b[2A' + lines() + '\\r\\n')
   }
   if (text.includes('\\r')) {
-    const next = mode === 'live-reworded' ? LIVE_REWORDED : mode === 'screen-after-key' ? UPDATED : mode === 'menu-after-key' ? MENU : LIVE
+    const next = mode === 'live-reworded' ? LIVE_REWORDED : mode === 'screen-after-key' ? UPDATED : mode === 'menu-after-key' ? MENU : mode === 'menu-after-key-wrapped' ? WRAPPED_MENU : LIVE
     if (gate && real === gate.want) setTimeout(() => process.stdout.write(next), mode === 'slow-live' ? 17000 : 200)
     else setTimeout(() => process.exit(0), 100)
   }
@@ -135,7 +138,7 @@ if (mode === 'silent') process.stdout.write('Welcome back\\r\\n')
 if (mode === 'signed-out') setTimeout(() => process.stdout.write(LIVE + '\\x1b[53GNot\\x1b[57Glogged\\x1b[64Gin\\x1b[69GRun\\x1b[73G/login\\r\\n'), 200)
 // a live session ends when the test is done with it, well past the block's 3 s sign-in check
 // (and, for the two gatefix2 modes, well past the block's 12 s and the wait after it)
-const LIFE = { 'slow-live': 34000, 'slow-paint': 30000, 'slow-paint-init': 30000, 'slow-paint-title': 30000, 'live-reworded': 25000, 'screen-after-key': 45000, 'menu-after-key': 45000, update: 45000, account: 45000 }
+const LIFE = { 'slow-live': 34000, 'slow-paint': 30000, 'slow-paint-init': 30000, 'slow-paint-title': 30000, 'live-reworded': 25000, 'screen-after-key': 45000, 'menu-after-key': 45000, 'menu-after-key-wrapped': 45000, update: 45000, account: 45000 }
 setTimeout(() => process.exit(0), ignores || recorded ? 45000 : LIFE[mode] ?? 14000)
 `
 
@@ -454,6 +457,20 @@ test('behaviour: a start up screen with no footer and words no rule knows (numbe
   assert.match(byAfter.launchStatus, /outcome=gate-unreadable:unknown why=no-live-marker answered=\[channels\] screen="[^"]*1\. Keep the old settings[^"]*" tries=1 killed=\d+/)
   assert.doesNotMatch(byAfter.launchStatus, /I am using this for local development|key-ignored/, 'named by its own words, not the gate the key went to')
   assert.equal(keysOf(after.dir), '0d', 'the dev channels key only, and nothing on the menu')
+})
+
+test('behaviour: a menu painted after the dev channels key inside a tmux passthrough and an ST title is named by its own words (unknown), never as a key the dev channels screen ignored', SLOW, async (t) => {
+  if (!expectOrSkip(t)) return
+  // Review rvgatefix4 finding 1: the DCS branch of hoai_plain ate from the passthrough's ESC P to the
+  // title's ST, menu words and all, so what followed the key read as "no words": the launch was
+  // `gate-unreadable:channels why=key-ignored:channels` with the dev channels words, and run.sh said
+  // HOAI pressed the option it read there, about the wrong screen.
+  const { dir } = generate()
+  const run = await runExpect(dir, 'menu-after-key-wrapped')
+  assert.equal(run.status, EXIT_SUPERVISED_GATE, run.launchStatus)
+  assert.match(run.launchStatus, /outcome=gate-unreadable:unknown why=no-live-marker answered=\[channels\] screen="Claude Code needs one choice before it starts [^"]*1\. Keep the old settings 2\. Start from new settings" tries=1 killed=\d+/)
+  assert.doesNotMatch(run.launchStatus, /I am using this for local development|key-ignored|gate-unreadable:channels/, 'named by its own words, not the gate the key went to')
+  assert.equal(keysOf(dir), '0d', 'the dev channels key only, and nothing on the menu')
 })
 
 test('behaviour: a gate painted 15 s late after escapes that are not words (the init real 2.1.346 writes first, a title ended by ST, a tmux passthrough) is read and answered, not left up', SLOW, async (t) => {

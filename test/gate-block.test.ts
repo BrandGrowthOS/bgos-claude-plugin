@@ -567,6 +567,14 @@ test('gate block: escapes that are not CSI are not words either (the init real 2
   const TITLE = '\x1b]0;claude\x1b\\'
   const PASSTHROUGH = '\x1bPtmux;\x1b\x1b]0;claude\x07\x1b\\'
   const CHARSET = '\x1b(B\x1b=\x1b>'
+  // Review rvgatefix4 finding 3: the rule listed five shapes and every other escape was still words:
+  // a reverse index (`ESC M`, read as "M"), a cursor style (`ESC [2 q`, a CSI with an intermediate
+  // byte, read as "[2 q"), a colour with colons, an APC string, a bracketed paste mark.
+  const REVERSE_INDEX = '\x1bM'
+  const CURSOR_STYLE = '\x1b[2 q'
+  const COLON_COLOUR = '\x1b[38:2:255:0:0m\x1b[0m'
+  const APC = '\x1b_Gf=24;payload\x1b\\'
+  const PASTE_MARKS = '\x1b[200~\x1b[201~'
   const out = await runHelpers([
     { proc: 'hoai_has_words', raw: INIT },
     { proc: 'hoai_has_words', raw: TITLE },
@@ -574,10 +582,33 @@ test('gate block: escapes that are not CSI are not words either (the init real 2
     { proc: 'hoai_has_words', raw: CHARSET },
     { proc: 'hoai_has_words', raw: INIT + TITLE + PASSTHROUGH + CHARSET + '\x1b]0;claude\x07' },
     { proc: 'hoai_plain', raw: INIT + TITLE + PASSTHROUGH + 'WARNING: Loading development channels' },
+    { proc: 'hoai_has_words', raw: REVERSE_INDEX },
+    { proc: 'hoai_has_words', raw: CURSOR_STYLE },
+    { proc: 'hoai_has_words', raw: REVERSE_INDEX + CURSOR_STYLE + COLON_COLOUR + APC + PASTE_MARKS },
+    { proc: 'hoai_plain', raw: REVERSE_INDEX + CURSOR_STYLE + 'WARNING: Loading development channels' + COLON_COLOUR },
     // and words are still words
     { proc: 'hoai_has_words', raw: INIT + '\x1b[2J\x1b[H Welcome back\r\n' },
   ])
-  assert.deepEqual(out, ['0', '0', '0', '0', '0', 'WARNING: Loading development channels', '1'])
+  assert.deepEqual(out, ['0', '0', '0', '0', '0', 'WARNING: Loading development channels', '0', '0', '0', 'WARNING: Loading development channels', '1'])
+})
+
+test('gate block: a control string ends at its own ST, so the words between a tmux passthrough and a later ST title are kept', async () => {
+  if (!expectBin) return requireExpect()
+  // Review rvgatefix4 finding 1: in a Tcl ARE an alternation makes the whole expression prefer the
+  // longest match, so the "lazy" DCS branch `\x1bP.*?\x1b\\` ate everything from the first ESC P to
+  // the LAST ESC \ in the text, gate words included: a passthrough, then a screen, then a title ended
+  // by ST was no words at all ("" for the words, 0 for hoai_has_words).
+  const PASSTHROUGH = '\x1bPtmux;\x1b\x1b]0;claude\x07\x1b\\'
+  const TITLE = '\x1b]0;claude\x1b\\'
+  const WORDS = 'WARNING: Loading development channels'
+  const out = await runHelpers([
+    { proc: 'hoai_plain', raw: PASSTHROUGH + 'Hello world' + TITLE + ' end' },
+    { proc: 'hoai_plain', raw: PASSTHROUGH + WORDS + TITLE },
+    { proc: 'hoai_has_words', raw: PASSTHROUGH + WORDS + TITLE },
+    // a passthrough whose own ST is doubled inside it, then words, then a title
+    { proc: 'hoai_plain', raw: '\x1bPtmux;\x1b\x1b_Gf=24\x1b\x1b\\\x1b\\' + WORDS + TITLE },
+  ])
+  assert.deepEqual(out, ['Hello world end', WORDS, '1', WORDS])
 })
 
 test('gate block: a screen with numbered options under the selection marker is a start up question, footer or not; words without one are not', async () => {
@@ -600,6 +631,28 @@ test('gate block: a screen with numbered options under the selection marker is a
     { proc: 'hoai_prompt_name', raw: '❯ tmux 3.6a 1.5 2.0\r\n' },
   ])
   assert.deepEqual(out, ['unknown', 'unknown', 'unknown', 'login', '', '', ''])
+})
+
+test('gate block: a menu is the LAST selection marker painted sitting on a numbered option, so a past user message "1. ..." in a transcript is not one', async () => {
+  if (!expectBin) return requireExpect()
+  // Review rvgatefix4 finding 2: real 2.1.346 paints a past user message as `❯ 1. fix the login bug`
+  // above the prompt box. The menu rule fired on any `❯ N. ` in the text, so a resumed session whose
+  // live footer is reworded was named `unknown` after the supervised wait and its claude was ended.
+  // In a live screen the last marker painted is the prompt box; in a menu it sits on an option.
+  const LIVE_REWORDED = '  ⏵⏵ skip permissions mode (shift+tab to cycle)\r\n'
+  const TRANSCRIPT = '\x1b[2J\x1b[H Claude Code\r\n\r\n❯ 1. fix the login bug\r\n  ⎿ Not logged in\r\n\r\n'
+  const MENU = '\x1b[2J\x1b[H Claude Code needs one choice before it starts\r\n\r\n\x1b[2G❯\x1b[4G1. Keep the old settings\r\n\x1b[4G2. Start from new settings\r\n'
+  const out = await runHelpers([
+    // the transcript line above an empty prompt box: kept running
+    { proc: 'hoai_prompt_name', raw: TRANSCRIPT + ' ❯ \r\n' + LIVE_REWORDED },
+    // the same, the box placed by cursor moves and the marker as the three raw bytes
+    { proc: 'hoai_prompt_name', raw: (TRANSCRIPT + '\x1b[2G❯\x1b[4G\r\n' + LIVE_REWORDED).replaceAll('❯', 'â\u009d¯') },
+    // still menus: the marker on option 1, moved to option 2, and a menu painted after a transcript
+    { proc: 'hoai_prompt_name', raw: MENU },
+    { proc: 'hoai_prompt_name', raw: MENU + '\x1b[2A\x1b[2G \x1b[4G1. Keep the old settings\r\n\x1b[2G❯\x1b[4G2. Start from new settings\r\n' },
+    { proc: 'hoai_prompt_name', raw: TRANSCRIPT + MENU },
+  ])
+  assert.deepEqual(out, ['', '', 'unknown', 'unknown', 'unknown'])
 })
 
 test('gate block: a launch that has painted no words yet is still starting, up to the first paint wait, and a silent key is the only ignored key', () => {
