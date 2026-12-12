@@ -63,10 +63,10 @@ interface Answer {
  * PID this test started). Driven by the answers, not by timers: initialize is
  * written at once (the pipe holds it until the server reads), tools/list once
  * initialize is answered, and stdin closes once tools/list is answered. A hard
- * deadline only bounds a daemon that never answers.
+ * deadline bounds both the answers and a clean exit.
  */
 function boot(r: Rig, extraEnv: Record<string, string> = {}, cwd = r.folder): Promise<Answer> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const child = spawn('bun', [join(r.pluginRoot, 'server.ts')], {
       cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -74,6 +74,7 @@ function boot(r: Rig, extraEnv: Record<string, string> = {}, cwd = r.folder): Pr
         PATH: process.env.PATH,
         HOME: r.home,
         USERPROFILE: r.home, // what os.homedir() reads on Windows
+        APPDATA: r.home,
         CLAUDE_CONFIG_DIR: join(r.home, '.claude'),
         BGOS_LAUNCH_CWD: cwd,
         BGOS_PLUGIN_STATE_DIR: r.stateDir,
@@ -96,19 +97,11 @@ function boot(r: Rig, extraEnv: Record<string, string> = {}, cwd = r.folder): Pr
       if (done) return
       done = true
       clearTimeout(deadline)
+      if (child.exitCode !== 0) {
+        reject(new Error(`Marketplace daemon exited with ${child.exitCode ?? child.signalCode}: ${err}`))
+        return
+      }
       resolve({ tools, names: tools.map((t) => t.name), stderr: err, capabilities, exitCode: child.exitCode })
-    }
-    const stop = () => {
-      try {
-        child.stdin.end()
-      } catch {}
-      // A full daemon does not end with stdin at once: stop it (our own PID).
-      setTimeout(() => {
-        if (child.exitCode === null) child.kill('SIGTERM')
-        setTimeout(() => {
-          if (child.exitCode === null) child.kill('SIGKILL')
-        }, 1500).unref()
-      }, 500).unref()
     }
     child.stdout.on('data', (d) => {
       out += d
@@ -129,19 +122,21 @@ function boot(r: Rig, extraEnv: Record<string, string> = {}, cwd = r.folder): Pr
           send({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
         } else if (msg.id === 2) {
           tools = msg.result?.tools ?? []
-          stop()
+          // Let EOF release the pairing lock. Terminating an attached daemon on
+          // Windows can leave its lock behind for the next dormant boot.
+          child.stdin.end()
         }
       }
     })
-    child.on('error', () => finish())
+    child.on('error', reject)
     child.stderr.on('data', (d) => (err += d))
     // 'close' so the last of stderr has arrived; a process holding the pipes after the exit only gets a second.
     child.on('close', finish)
     child.on('exit', () => setTimeout(finish, 1000))
     send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'probe', version: '1' } } })
     const deadline = setTimeout(() => {
-      stop()
-      finish()
+      reject(new Error(`Marketplace daemon timed out: ${err}`))
+      child.kill()
     }, 45_000)
   })
 }
@@ -342,7 +337,7 @@ test('market2 diagnostics: installed marketplace CLI reports effective home and 
   const r = rig()
   try {
     const script = join(r.pluginRoot, 'bin', 'hoai-attach-scope.mjs')
-    const env = { PATH: process.env.PATH, HOME: r.home, CLAUDE_CONFIG_DIR: join(r.home, '.claude') }
+    const env = { PATH: process.env.PATH, HOME: r.home, USERPROFILE: r.home, APPDATA: r.home, CLAUDE_CONFIG_DIR: join(r.home, '.claude') }
     const json = spawnSync(process.execPath, [script, '--json'], { env, encoding: 'utf8' })
     assert.equal(json.status, 0, json.stderr)
     const parsed = JSON.parse(json.stdout)

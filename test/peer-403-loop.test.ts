@@ -335,6 +335,7 @@ function harness(apiBase: string, turnChat: string): Harness {
     REPLY_OVERDUE_MS: 240_000,
     updateDrainMode: false,
     deafEscalationDone: false,
+    currentAccountError: () => null,
     deafProbeSentAt: null,
     noteMonitoredChat: () => undefined,
     inboundOwesReply,
