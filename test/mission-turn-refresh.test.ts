@@ -123,22 +123,55 @@ test('replay before the live frame still reports a passing open goal at the same
   }
 })
 
-test('a truncated replay withholds priority until a complete replay even without a write', async () => {
+test('a truncated replay keeps priority and names the cut only in the affected chat', async () => {
   const top = mission(102, { slot: 2, ownerOrder: 1, updatedAt: OLD })
   const next = mission(101, { slot: 1, ownerOrder: 2, updatedAt: OLD })
+  const other = mission(103, { chatId: 13, slot: 1, ownerOrder: null, updatedAt: OLD })
   const d = daemon(async () => versionedReport(top))
-  const text = () => turn.missionTurnContext(JSON.parse(JSON.stringify(d.state())).chats['12'])!
-  d.replay({ assistant_id: 7, truncated: true, missions: [top] })
-  assert.match(text(), /Merge 102/)
-  assert.doesNotMatch(text(), /Work these top first/)
+  const text = (chat = '12') => turn.missionTurnContext(JSON.parse(JSON.stringify(d.state())).chats[chat])!
+  d.snapshot(other)
+  const unchanged = text('13')
+  d.replay({ assistant_id: 7, truncated: true, truncated_chat_ids: [12], missions: [top, other] })
+  assert.match(text(), /^Work these top first\./)
+  assert.match(text(), /Lower missions in this chat may be missing\./)
+  assert.doesNotMatch(text(), /Check the full mission order/)
+  assert.equal(text('13'), unchanged)
   await d.refresh('12')
   frame(d, next)
   d.replay({ assistant_id: 8, truncated: false, missions: [top, next] })
-  assert.doesNotMatch(text(), /Work these top first/)
-  d.replay({ assistantId: 7, truncated: false, missions: [top, next] })
+  assert.match(text(), /Lower missions/)
+  assert.equal(text('13'), unchanged)
+  d.replay({ assistantId: 7, truncated: true, truncatedChatIds: [13], missions: [top, next, other] })
+  assert.doesNotMatch(text(), /Lower missions/)
   assert.match(text(), /^Work these top first/)
-  d.replay({ assistantId: 7, truncated: true, missions: [] })
-  assert.doesNotMatch(text(), /Work these top first/)
+  assert.match(text('13'), /Lower missions/)
+  d.replay({ assistantId: 7, truncated: false, missions: [top, next, other] })
+  assert.equal(text('13'), unchanged)
+})
+
+test('a single ordered chat on an older replay gets the note without affecting unseen chats', () => {
+  const d = daemon(async () => null)
+  d.snapshot(mission(101, { ownerOrder: 1 }))
+  const text = (id: string) => turn.missionTurnContext(d.state().chats[id])!
+  const before = text('12')
+  const other = mission(102, { chatId: 13, ownerOrder: 1 })
+  d.replay({ assistant_id: 7, truncated: true, missions: [other] })
+  assert.equal(text('12'), before)
+  assert.match(text('13'), /^Work these top first\..*Lower missions/s)
+  d.replay({ assistant_id: 7, truncated: true, missions: [{ ...other, goalsOmitted: true, miniGoals: [] }] })
+  assert.doesNotMatch(text('13'), /Lower missions/)
+})
+
+test('a truncated legacy replay leaves the id list exactly as it was', () => {
+  const d = daemon(async () => null)
+  const rows = [mission(102), mission(101)]
+  for (const row of rows) d.snapshot(row)
+  const text = () => turn.missionTurnContext(d.state().chats['12'])!
+  const before = text()
+  d.replay({ assistant_id: 7, truncated: true, missions: rows })
+  assert.match(text(), /#101 .*#102 /s)
+  assert.equal(text(), before)
+  assert.equal(turn.missionTurnContext({ ...d.state().chats['12'], truncated: true }), before)
 })
 
 test('a partial replay cannot put the saved list over the hook byte limit', () => {
@@ -149,12 +182,12 @@ test('a partial replay cannot put the saved list over the hook byte limit', () =
   const next = mission(102, { chatId: 13 })
   d.snapshot(old)
   d.snapshot(next)
-  // Fill the cache to within one byte, then mark both chats incomplete.
+  // Fill the cache to within one byte, then mark the first chat incomplete.
   d.snapshot({ ...old, title: 'a'.repeat(limit - bytes() - 1), updatedAt: NEW })
   assert.equal(bytes(), limit - 1)
-  d.replay({ assistant_id: 7, truncated: true, missions: [] })
+  d.replay({ assistant_id: 7, truncated: true, truncated_chat_ids: [12], missions: [] })
   assert.ok(bytes() <= limit)
-  assert.ok(Object.values(d.state().chats).some((chat: any) => chat.truncated))
+  assert.equal(d.state().chats['12'].truncated, true)
 })
 
 test('parseMissionEvent keeps ownerOrder and slot on a silent drag', () => {

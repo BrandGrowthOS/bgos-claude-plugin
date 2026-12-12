@@ -14971,9 +14971,8 @@ function rememberMissionSelfWrite(mission: unknown): void {
 // read. Every failure here is silent and lets the turn end.
 
 let missionTurnState: Record<string, any> | null = null
-// Replay is bounded across all chats. A later frame or check for one
-// mission cannot certify that the rest of the list arrived.
-let missionTurnTruncated = false
+// A later frame or goal check cannot complete a chat's cut replay.
+let missionTurnTruncatedChats = new Set<string>()
 let missionTurnAnswered: Record<string, string | null> = {}
 let missionTurnAnswering = false
 // Keep a revision even after the last mission is removed. Comparing cache
@@ -15010,7 +15009,7 @@ function setMissionTurnEntry(chatId: string | null, entry: unknown, turnChatId?:
   }
   missionTurnState = mergeMissionTurnEntry(missionTurnState, chatId, entry, {
     assistantId: ASSISTANT_ID,
-    truncated: missionTurnTruncated,
+    truncatedChats: missionTurnTruncatedChats,
     now: Date.now(),
     ...(turnChatId !== undefined ? { turnChatId } : {}),
     ...(missionId !== undefined ? { missionId } : {}),
@@ -15040,21 +15039,41 @@ function noteMissionTurnSnapshot(mission: unknown, envelopeChatId?: string | nul
  * or close a mission missing from a bounded reply. */
 function noteMissionTurnReplay(payload: unknown): void {
   if (!channelArmed || !lockHeld || updateDrainMode || !payload || typeof payload !== 'object') return
-  const state = payload as { assistant_id?: unknown; assistantId?: unknown; missions?: unknown; truncated?: unknown }
+  const state = payload as {
+    assistant_id?: unknown; assistantId?: unknown; missions?: unknown; truncated?: unknown
+    truncated_chat_ids?: unknown; truncatedChatIds?: unknown
+  }
   if (!Array.isArray(state.missions)) return
   const assistantId = state.assistant_id ?? state.assistantId
   if (String(assistantId) !== String(ASSISTANT_ID)) return
-  const wasTruncated = missionTurnTruncated
-  if (state.truncated === true) missionTurnTruncated = true
+  const snapshots = []
   for (const mission of state.missions) {
     const event = parseMissionEvent('mission_updated', { assistantId, mission }, ASSISTANT_ID)
     if (!event?.mission.chatId || event.mission.ownerOrder === undefined) continue
     if (event.mission.status !== 'active' && event.mission.status !== 'paused') continue
     if (!Array.isArray(mission.miniGoals)) continue
-    noteMissionTurnSnapshot({ ...event.mission, goalsOmitted: mission.goalsOmitted === true })
+    snapshots.push({ ...event.mission, goalsOmitted: mission.goalsOmitted === true })
   }
-  if (state.truncated === false) missionTurnTruncated = false
-  if (missionTurnState && wasTruncated !== missionTurnTruncated) setMissionTurnEntry(null, null)
+  const previous = missionTurnTruncatedChats
+  if (typeof state.truncated === 'boolean') {
+    const ids = state.truncated_chat_ids ?? state.truncatedChatIds
+    missionTurnTruncatedChats = new Set<string>()
+    if (state.truncated && Array.isArray(ids)) {
+      for (const id of ids) {
+        if (Number.isSafeInteger(id) && id > 0) missionTurnTruncatedChats.add(String(id))
+      }
+    } else if (state.truncated && !snapshots.some((m) => m.goalsOmitted)) {
+      // Older replays gave only an agent-wide bit. Never spread it across chats.
+      const seen = new Set(snapshots.map((m) => String(m.chatId)))
+      if (seen.size === 1) missionTurnTruncatedChats = seen
+    }
+  }
+  for (const snapshot of snapshots) noteMissionTurnSnapshot(snapshot)
+  // Even an unchanged revision or an empty replay can change just the note.
+  if (missionTurnState && (previous.size !== missionTurnTruncatedChats.size ||
+      [...previous].some((id) => !missionTurnTruncatedChats.has(id)))) {
+    setMissionTurnEntry(null, null)
+  }
 }
 
 /**
