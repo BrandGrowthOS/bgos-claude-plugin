@@ -155,6 +155,16 @@
 #   * A menu is the last marker painted sitting on a numbered option, so a past
 #     user message "1. ..." under the marker, above an empty prompt box, is not
 #     one.
+#
+# ROUND 6 (gatefix6, review rvgatefix5):
+#   * Inside a control string the only ESC allowed is a doubled one (tmux's
+#     escaping), so a string whose own BEL or ST never comes matches nothing and
+#     never runs across words to another string's terminator (hoai_unescape).
+#   * The marker a menu is read from is the last one with words after it, not
+#     the last one painted: Claude Code paints by diff, so a marker cell
+#     repainted alone or a prompt box under the options no longer hides a menu.
+#   * Words, menus and option lines go through the same escape pass
+#     (hoai_unescape), so no escape between the marker and "1." hides a menu.
 
 # The default match buffer is 2000 bytes. A gate paint is 1 to 1.5 KB of escapes today, so the word
 # that identifies the gate could be pushed out before its footer arrives. Measured by review.
@@ -210,21 +220,33 @@ set hoai_account_words "Started${hoai_gap}as${hoai_gap}another${hoai_gap}account
 # cold start that stalled after them was "painted words" at 12 s and its late
 # screen sat.
 #
-# Three passes, each its own regsub (gatefix5, review rvgatefix4 findings 1 and 3).
-# First the control strings (DCS, OSC, SOS, PM, APC), each to its own BEL or ST.
-# Inside a string every ESC must be followed by a byte other than `\`, so a
-# string never crosses an ST: in a Tcl ARE an alternation makes the whole
-# expression prefer the longest match, and the old lazy DCS branch `\x1bP.*?\x1b\\`
-# in a four way alternation ate from the first ESC P to the LAST ESC \ in the
-# text, gate words included (the trap the comment in hoai_answer describes).
+# Three passes (gatefix5, review rvgatefix4 findings 1 and 3), in one proc that
+# words, menus and option lines all read through (gatefix6, review rvgatefix5
+# finding 3). First the control strings (DCS, OSC, SOS, PM, APC), each to its
+# own BEL or ST. What keeps a string from crossing an ST is its BODY, not its
+# regsub: inside a string the only ESC allowed is a doubled one (the escaping
+# tmux puts inside a passthrough), so no string can hold an ST or run past
+# one. In a Tcl ARE an alternation makes the whole expression prefer the
+# longest match, and round 4's lazy DCS branch `\x1bP.*?\x1b\\` ate from the
+# first ESC P to the LAST ESC \ in the text, gate words included (the trap the
+# comment in hoai_answer describes). Round 5's body allowed ESC and any byte but
+# `\`, so a string whose own terminator never came ran on across CSIs, words
+# and other escapes to the NEXT BEL or ST anywhere (gatefix6, review rvgatefix5
+# finding 1). With only a doubled ESC inside, an unended string matches
+# nothing: its intro goes in the last pass and its payload stays as words.
 # Then any CSI, with colons and intermediate bytes (`ESC [2 q`, a colour written
-# `ESC [38:2:...m`). Then any other escape (`ESC M`, `ESC 7`, a charset choice),
-# so no escape is words, CSI or not.
-proc hoai_plain {raw {from end}} {
-  regsub -all {\x1b[P\]X^_](?:[^\x1b\a]|\x1b[^\\])*(?:\a|\x1b\\)} $raw " " raw
+# `ESC [38:2:...m`). Then any other escape (`ESC M`, `ESC 7`, a charset choice,
+# an unended string's intro), so no escape is words, CSI or not. Each escape
+# becomes one space; lines and every other byte are kept.
+proc hoai_unescape {raw} {
+  regsub -all {\x1b[P\]X^_](?:[^\x1b\a]|\x1b\x1b)*(?:\a|\x1b\\)} $raw " " raw
   regsub -all {\x1b\[[0-9:;<=>?]*[ -/]*[@-~]} $raw " " raw
-  regsub -all {\x1b[ -/]*[0-~]} $raw " " s
-  regsub -all {\x1b\][^\a]*\a} $s "" s
+  regsub -all {\x1b[ -/]*[0-~]} $raw " " raw
+  return $raw
+}
+
+proc hoai_plain {raw {from end}} {
+  set s [hoai_unescape $raw]
   regsub -all {[^\x20-\x7e]+} $s " " s
   regsub -all { +} $s " " s
   set s [string trim $s]
@@ -249,22 +271,38 @@ proc hoai_has_words {raw} {
 # known, so the same login screen reworded, or any other footerless menu, was ""
 # and sat for good. The wait only reaches this when no live footer was ever seen.
 #
-# A menu is the LAST marker painted sitting on a numbered option (gatefix5, review
-# rvgatefix4 finding 2), the same "last marker" reading hoai_selected uses. Real
-# 2.1.346 paints a past user message in the transcript under the marker, as
-# "1. fix the login bug", so any marker before "N. " named a resumed session whose
-# live footer is reworded, and its claude was ended. In a live screen the last
-# marker painted is the prompt box, and in a menu it sits on an option.
+# A menu is the last marker sitting on a numbered option, not any marker
+# (gatefix5, review rvgatefix4 finding 2). Real 2.1.346 paints a past user message
+# in the transcript under the marker, as "1. fix the login bug", so any marker
+# before "N. " named a resumed session whose live footer is reworded, and its
+# claude was ended.
+#
+# The marker read is the last one with any WORDS after it (gatefix6, review
+# rvgatefix5 finding 2). Real 2.1.346 paints by diff (measured: after the theme
+# picker, its login screen paint carries no marker at all, because it reuses the
+# picker's marker cell), so the last marker PAINTED is not always the one on
+# screen. A marker cell repainted alone, or a prompt box with only rules under
+# it, would hide a menu painted before it; neither has words after it, so both
+# are skipped. In a live screen the prompt box is followed by the footer's words,
+# so a transcript line "1. ..." above it is still not a menu.
+#
+# The screen is read through hoai_unescape, the pass words go through (gatefix6,
+# review rvgatefix5 finding 3): round 4's narrow CSI pass left a colour written
+# with colons, `ESC [2 q`, a charset choice, `ESC 7` or an OSC 8 link between the
+# marker and the number, and the menu was not one.
 proc hoai_prompt_name {text} {
   global hoai_gap hoai_footer hoai_press hoai_login_words hoai_theme_words hoai_account_words hoai_mark
   if {[regexp -- $hoai_account_words $text]} { return account }
   if {[regexp -- $hoai_login_words $text]} { return login }
   if {[regexp -- $hoai_theme_words $text]} { return theme }
-  regsub -all {\x1b\[[0-9;?<>=]*[A-Za-z]} $text " " flat
+  set flat [hoai_unescape $text]
   set menu 0
-  set last -1
-  foreach hit [regexp -all -inline -indices -- $hoai_mark $flat] { set last [lindex $hit 1] }
-  if {$last >= 0 && [regexp -- "^\[ \t\]*\[1-9\]\\.\[ \t\]" [string range $flat [expr {$last + 1}] end]]} { set menu 1 }
+  foreach hit [lreverse [regexp -all -inline -indices -- $hoai_mark $flat]] {
+    set rest [string range $flat [expr {[lindex $hit 1] + 1}] end]
+    if {![hoai_has_words $rest]} { continue }
+    set menu [regexp -- "^\[ \t\]*\[1-9\]\\.\[ \t\]" $rest]
+    break
+  }
   if {![regexp -- $hoai_footer $text] && ![regexp -- $hoai_press $text] && !$menu} { return "" }
   foreach {name re} [list channels "development${hoai_gap}channels" trust "safety" bypass "Bypass" resume "Resuming"] {
     if {[regexp -- $re $text]} { return $name }
@@ -356,11 +394,13 @@ proc hoai_drop_replies {} {
 # The numbered options in `text`, as a dict number -> the words after "N.". A
 # line is an option only when "N." starts it, after spaces and at most the
 # selection marker, and a space follows the dot: "tmux 3.6a" in echoed junk is not
-# one. A repaint replaces an earlier paint of the same number.
+# one. A repaint replaces an earlier paint of the same number. The lines are read
+# through hoai_unescape, the pass words and menus go through (gatefix6, review
+# rvgatefix5 finding 3), so a colour written with colons or an OSC 8 link on an
+# option does not hide its line; a stray ESC left over is a space.
 proc hoai_options {text} {
   global hoai_mark
-  regsub -all {\x1b\[[0-9;?<>=]*[A-Za-z]} $text " " s
-  regsub -all {\x1b\][^\a]*\a} $s "" s
+  set s [hoai_unescape $text]
   regsub -all {\x1b} $s " " s
   set re [string map [list MARK $hoai_mark] {^[ \t]*(?:MARK[ \t]*)?([1-9])\.[ \t]+([^ \t].*)$}]
   set opts [dict create]

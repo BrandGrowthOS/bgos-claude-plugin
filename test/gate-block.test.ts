@@ -524,21 +524,27 @@ test('gate block: the refused screens are matched by their own words, footer or 
 })
 
 /**
- * The block's own word helpers (hoai_plain, hoai_has_words, hoai_prompt_name), run under expect on
- * raw paints: the definitions from `set hoai_gap` to the end of hoai_prompt_name, cut from the file
- * this test read, without the main loop. Each input is a file, so the bytes reach Tcl as written.
+ * The block's own word helpers (hoai_plain, hoai_has_words, hoai_prompt_name, hoai_options,
+ * hoai_option_number), run under expect on raw paints: the definitions from `set hoai_gap` to the
+ * end of hoai_prompt_name, and hoai_options with hoai_option_number, cut from the file this test
+ * read, without the main loop. Each input is a file, so the bytes reach Tcl as written; `args` go
+ * after it as Tcl words.
  */
-function runHelpers(calls: { proc: string; raw: string }[]): Promise<string[]> {
+function runHelpers(calls: { proc: string; raw: string; args?: string }[]): Promise<string[]> {
   const dir = scratchDir('hoai-gate-helpers-')
   const from = block.indexOf('set hoai_gap ')
   const procAt = block.indexOf('proc hoai_prompt_name')
   const to = block.indexOf('\n}\n', procAt) + 3
+  const optsFrom = block.indexOf('proc hoai_options')
+  const numberAt = block.indexOf('proc hoai_option_number')
+  const optsTo = block.indexOf('\n}\n', numberAt) + 3
   assert.ok(from >= 0 && procAt > from && to > procAt, 'the helpers are where this test cuts them')
-  const lines = ['log_user 0', block.slice(from, to), `set out [open {${join(dir, 'out.txt')}} w]`, 'fconfigure $out -encoding utf-8']
-  calls.forEach(({ proc, raw }, i) => {
+  assert.ok(optsFrom >= to && numberAt > optsFrom && optsTo > numberAt, 'the option helpers are where this test cuts them')
+  const lines = ['log_user 0', block.slice(from, to), block.slice(optsFrom, optsTo), `set out [open {${join(dir, 'out.txt')}} w]`, 'fconfigure $out -encoding utf-8']
+  calls.forEach(({ proc, raw, args }, i) => {
     const input = join(dir, `in${i}.txt`)
     writeFileSync(input, raw)
-    lines.push(`set f [open {${input}}]`, 'fconfigure $f -encoding utf-8', 'set raw [read $f]', 'close $f', `puts $out [${proc} $raw]`)
+    lines.push(`set f [open {${input}}]`, 'fconfigure $f -encoding utf-8', 'set raw [read $f]', 'close $f', `puts $out [${proc} $raw${args ? ` ${args}` : ''}]`)
   })
   lines.push('close $out')
   const script = join(dir, 'helpers.exp')
@@ -653,6 +659,73 @@ test('gate block: a menu is the LAST selection marker painted sitting on a numbe
     { proc: 'hoai_prompt_name', raw: TRANSCRIPT + MENU },
   ])
   assert.deepEqual(out, ['', '', 'unknown', 'unknown', 'unknown'])
+})
+
+test('gate block: an unended control string is not a string, so it never runs across words to another string\'s BEL or ST', async () => {
+  if (!expectBin) return requireExpect()
+  // Review rvgatefix5 finding 1: inside a string the body allowed ESC and any byte but `\`, so a
+  // title whose own BEL or ST never came ran on across CSIs, words and other escapes to the NEXT
+  // terminator anywhere: an unended title, a menu, then a title ended by BEL was the one word "end".
+  // Only a doubled ESC (the tmux passthrough's escaping) may sit inside a string. An unended
+  // string then matches nothing: its intro is an escape and goes, its payload stays as words.
+  const WORDS = 'Claude Code needs one more answer before it starts'
+  const OPEN = '\x1b]0;title\r\n'
+  const out = await runHelpers([
+    { proc: 'hoai_plain', raw: OPEN + WORDS + '\x1b]0;t\x07 end' },
+    // the same with a CSI between, and with the later title ended by ST
+    { proc: 'hoai_plain', raw: OPEN + '\x1b[2J' + WORDS + '\x1b]0;t2\x07 end' },
+    { proc: 'hoai_plain', raw: OPEN + WORDS + '\x1b]0;t\x1b\\ end' },
+    { proc: 'hoai_has_words', raw: '\x1b]0;\x1b[2J' + WORDS + '\x1b]0;t\x07' },
+    // the real passthrough (a doubled ESC inside, ended by the inner BEL) is still no words
+    { proc: 'hoai_has_words', raw: '\x1bPtmux;\x1b\x1b]11;?\x07\x1b\\' },
+  ])
+  assert.deepEqual(out, [`0;title ${WORDS} end`, `0;title ${WORDS} end`, `0;title ${WORDS} end`, '1', '0'])
+})
+
+test('gate block: a menu is the last marker with words after it, so a marker repainted alone or a text box under the options does not hide it', async () => {
+  if (!expectBin) return requireExpect()
+  // Review rvgatefix5 finding 2: real 2.1.346 paints by diff (after the theme picker, the login
+  // screen reuses its marker cell and paints no marker at all), so the last marker PAINTED is not
+  // always the marker on screen. A footerless menu, then its marker cell repainted alone or a
+  // prompt box under the options with only a rule below it, was "" and sat. A marker with no
+  // words after it is skipped; in a live screen the box is followed by the footer's words.
+  const MENU = '\x1b[2J\x1b[H Claude Code needs one choice before it starts\r\n\r\n\x1b[2G❯\x1b[4G1. Keep the old settings\r\n\x1b[4G2. Start from new settings\r\n'
+  const LIVE_REWORDED = '  ⏵⏵ skip permissions mode (shift+tab to cycle)\r\n'
+  const TRANSCRIPT = '\x1b[2J\x1b[H Claude Code\r\n\r\n❯ 1. fix the login bug\r\n  ⎿ Not logged in\r\n\r\n'
+  const out = await runHelpers([
+    // the marker cell repainted alone, plain and cursor-placed, and as the three raw bytes
+    { proc: 'hoai_prompt_name', raw: MENU + '\x1b[3;3H❯\x1b[45;1H' },
+    { proc: 'hoai_prompt_name', raw: (MENU + '\x1b[3;2H❯\r\n').replaceAll('❯', 'â\u009d¯') },
+    // a text box painted under the options, with only rules around it
+    { proc: 'hoai_prompt_name', raw: MENU + '\r\n────────────────\r\n❯ \r\n────────────────\r\n' },
+    // the round 5 transcript shapes stay "": the box is followed by the live footer's words
+    { proc: 'hoai_prompt_name', raw: TRANSCRIPT + ' ❯ \r\n' + LIVE_REWORDED },
+    { proc: 'hoai_prompt_name', raw: (TRANSCRIPT + '\x1b[2G❯\x1b[4G\r\n' + LIVE_REWORDED).replaceAll('❯', 'â\u009d¯') },
+  ])
+  assert.deepEqual(out, ['unknown', 'unknown', 'unknown', '', ''])
+})
+
+test('gate block: menus are read through the same escape pass as words, so any escape between the marker and the number is not words', async () => {
+  if (!expectBin) return requireExpect()
+  // Review rvgatefix5 finding 3: the menu rule read the screen through round 4's narrow CSI pass,
+  // so a colour written with colons, a cursor style, a charset choice, a cursor save or an OSC 8
+  // link between the marker and "1." hid the menu ("" and it sat). Words and menus now share one
+  // pass (hoai_unescape), and so do the option lines a digit is read from.
+  const HEAD = '\x1b[2J\x1b[H Claude Code needs one choice before it starts\r\n\r\n\x1b[2G❯ '
+  const TAIL = '1. Keep the old settings\x1b[39m\r\n  2. Start from new settings\r\n'
+  const CHANNELS = '\x1b[2J\x1b[H WARNING: Loading development channels\r\n\r\n\x1b[2G❯ \x1b[38:2:177:185:249m1. I am using this for local development\x1b[39m\r\n  2. Exit\r\n'
+  const out = await runHelpers([
+    { proc: 'hoai_prompt_name', raw: HEAD + '\x1b[38:2:177:185:249m' + TAIL },
+    { proc: 'hoai_prompt_name', raw: HEAD + '\x1b[2 q' + TAIL },
+    { proc: 'hoai_prompt_name', raw: HEAD + '\x1b(B' + TAIL },
+    { proc: 'hoai_prompt_name', raw: HEAD + '\x1b7' + TAIL },
+    { proc: 'hoai_prompt_name', raw: HEAD + '\x1b]8;;https://example.com\x1b\\' + TAIL },
+    // the option lines too: the wanted line's words are read through the colour, so its number is
+    { proc: 'hoai_option_number', raw: CHANNELS, args: 'using Exit' },
+    // and a number on no read line is still never pressed
+    { proc: 'hoai_option_number', raw: CHANNELS.replace('using', 'loading'), args: 'using Exit' },
+  ])
+  assert.deepEqual(out, ['unknown', 'unknown', 'unknown', 'unknown', 'unknown', '1', ''])
 })
 
 test('gate block: a launch that has painted no words yet is still starting, up to the first paint wait, and a silent key is the only ignored key', () => {
