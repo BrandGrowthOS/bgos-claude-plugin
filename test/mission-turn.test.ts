@@ -40,12 +40,12 @@ import {
  */
 
 const NOW = Date.now()
-const orderRule = 'Work these top first. Move to the next only when every open goal above is waiting on somebody.'
-const orderedMissions = [549, 480, 547, 501].map((id, i) => ({
+const orderRule = 'Work these top first. Move to the next only when every open goal above is waiting on somebody. A paused mission counts as waiting; skip it.'
+const orderedMissions = [4, 1, 3, 2].map((id, i) => ({
   id, title: `M${id}`, status: 'active', ownerOrder: i + 1, slot: [4, 1, 3, 2][i],
-  miniGoals: (id === 480 ? [1, 2] : [1]).map((n) => ({
+  miniGoals: (id === 1 ? [1, 2] : [1]).map((n) => ({
     id: n, name: `goal ${n}`, doneWhen: `goal ${n} done`, done: false,
-    ...(id === 480 ? { waiting: { on: 'owner', who: 'owner', why: 'needs approval' } } : {}),
+    ...(id === 1 ? { waiting: { on: 'owner', who: 'owner', why: 'needs approval' } } : {}),
   })),
 }))
 
@@ -58,7 +58,7 @@ function rendered(missions: unknown[]) {
 
 test('turn lists missions in owner order after a JSON round trip', () => {
   for (const rows of [orderedMissions, [...orderedMissions].reverse()]) {
-    assert.deepEqual(rendered(rows).ids, [549, 480, 547, 501])
+    assert.deepEqual(rendered(rows).ids, [4, 1, 3, 2])
   }
 })
 
@@ -69,18 +69,33 @@ test('turn prints the top-first rule once above the list and keeps waiting goals
   assert.equal(text.match(/waiting on your owner/g)?.length, 2)
 })
 
+test('a paused mission counts as waiting and carries no instruction to tick it', () => {
+  const { text } = rendered([{ ...orderedMissions[0], status: 'paused' }, orderedMissions[1]])
+  assert.match(text, /A paused mission counts as waiting; skip it\./)
+  assert.match(text, /is paused in this chat/)
+  assert.doesNotMatch(text.split('\n\n')[0], /tick_mini_goal/)
+})
+
+test('a mission with no goals still has a line in its place', () => {
+  const [top, next] = orderedMissions
+  const { ids, text } = rendered([{ ...top, miniGoals: [] }, next])
+  assert.deepEqual(ids, [top.id, next.id])
+  assert.match(text.split('\n')[1], /no (mini )?goals yet/i)
+})
+
 test('a legacy backend with no ownerOrder keeps id order even with reused slots', () => {
   const legacy = orderedMissions.map(({ id, title, status, miniGoals }) => ({ id, title, status, miniGoals }))
-  assert.deepEqual(rendered(legacy).ids, [480, 501, 547, 549])
-  const withSlots = legacy.map((m, i) => ({ ...m, slot: orderedMissions[i].slot }))
-  assert.deepEqual(rendered(withSlots).ids, [480, 501, 547, 549])
+  assert.deepEqual(rendered(legacy).ids, [1, 2, 3, 4])
+  const withSlots = legacy.map((m, i) => ({ ...m, slot: i + 1 }))
+  for (const rows of [legacy, withSlots]) assert.doesNotMatch(rendered(rows).text, /Work these top first/)
+  assert.deepEqual(rendered(withSlots).ids, [1, 2, 3, 4])
 })
 
 test('a null owner place uses slot, then ties break by slot and id', () => {
   const rows = orderedMissions.map((m, i) => ({ ...m, ownerOrder: [2, 3, null, 2][i] }))
-  assert.deepEqual(rendered(rows).ids, [501, 549, 480, 547])
-  assert.deepEqual(rendered(rows.map((m) => ({ ...m, slot: 3 }))).ids, [501, 549, 480, 547])
-  assert.deepEqual(rendered(rows.map((m, i) => ({ ...m, ownerOrder: null, slot: i + 1 }))).ids, [549, 480, 547, 501])
+  assert.deepEqual(rendered(rows).ids, [2, 4, 1, 3])
+  assert.deepEqual(rendered(rows.map((m) => ({ ...m, slot: 3 }))).ids, [2, 4, 1, 3])
+  assert.deepEqual(rendered(rows.map((m, i) => ({ ...m, ownerOrder: null, slot: i + 1 }))).ids, [4, 1, 3, 2])
 })
 
 const CHECK = { kind: 'pr_merged', repo: 'example/project', number: 42 }

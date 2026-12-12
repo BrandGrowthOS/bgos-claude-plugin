@@ -77,6 +77,7 @@ const PAIRING_FRAMES = [
   'mission_abandoned',
   'mission_failed',
   'mission_updated',
+  'mission_state_resync',
   // Memory (P7 stage 2): the owner's Memory screen lists and changes this
   // agent's auto memory. Only the lock holder may answer: a passive daemon on a
   // shared host answering too would race the real one for the first result.

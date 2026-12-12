@@ -76,7 +76,7 @@
 
 import { GOAL_CONDITION_MAX, GOAL_FEED_TEXT_MAX, type GoalEffect } from './goal-status.ts'
 import type { MissionFrame } from './mission-events.ts'
-import { inMissionOrder } from './mission-order.mjs'
+import { inMissionOrder, missionPlaceFields } from './mission-order.mjs'
 import {
   MISSION_DONE_WHEN_MAX,
   MISSION_TITLE_MAX,
@@ -667,7 +667,7 @@ export function goalTypedArmsSettled(
 }
 
 /** An open mission (active or paused) this daemon has seen a frame for. */
-export interface GoalOpenMission {
+export interface GoalOpenMission extends Pick<MissionSnapshot, 'ownerOrder' | 'slot'> {
   id: number
   title: string
   /** goalConditionFor of the mission: its Done when line, else its title. */
@@ -696,6 +696,7 @@ export function goalOpenMissionOf(
         : null
   return {
     id: mission.id,
+    ...missionPlaceFields(mission),
     title: cut(oneLine(mission.title), GOAL_CONDITION_MAX),
     condition: goalConditionFor(mission),
     chatId,
@@ -773,15 +774,16 @@ function newestAnswered(typed: ReadonlyArray<GoalTypedArm>, condition: string): 
 }
 
 /** The open mission in the chat whose goal condition, else whose title, is
- *  this condition; the lowest id when several do. */
+ *  this condition, in the same order as the choices on an ambiguous read. */
 function openMissionNaming(
   condition: string,
   chatId: string | null,
   open: ReadonlyArray<GoalOpenMission>,
 ): number | null {
-  const inChat = open
-    .filter((m) => chatId === null || m.chatId === null || m.chatId === chatId)
-    .sort((a, b) => a.id - b.id)
+  const inChat = inMissionOrder(
+    open.filter((m) => chatId === null || m.chatId === null || m.chatId === chatId),
+    (m) => m.id,
+  )
   const byCondition = inChat.find((m) => m.condition === condition)
   if (byCondition !== undefined) return byCondition.id
   const byTitle = inChat.find((m) => m.title === condition)

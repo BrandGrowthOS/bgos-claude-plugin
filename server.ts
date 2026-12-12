@@ -14971,6 +14971,9 @@ function rememberMissionSelfWrite(mission: unknown): void {
 // read. Every failure here is silent and lets the turn end.
 
 let missionTurnState: Record<string, any> | null = null
+// Replay is bounded across all chats. A later frame or check for one
+// mission cannot certify that the rest of the list arrived.
+let missionTurnTruncated = false
 let missionTurnAnswered: Record<string, string | null> = {}
 let missionTurnAnswering = false
 // Keep a revision even after the last mission is removed. Comparing cache
@@ -15007,6 +15010,7 @@ function setMissionTurnEntry(chatId: string | null, entry: unknown, turnChatId?:
   }
   missionTurnState = mergeMissionTurnEntry(missionTurnState, chatId, entry, {
     assistantId: ASSISTANT_ID,
+    truncated: missionTurnTruncated,
     now: Date.now(),
     ...(turnChatId !== undefined ? { turnChatId } : {}),
     ...(missionId !== undefined ? { missionId } : {}),
@@ -15036,9 +15040,12 @@ function noteMissionTurnSnapshot(mission: unknown, envelopeChatId?: string | nul
  * or close a mission missing from a bounded reply. */
 function noteMissionTurnReplay(payload: unknown): void {
   if (!channelArmed || !lockHeld || updateDrainMode || !payload || typeof payload !== 'object') return
-  const state = payload as { assistant_id?: unknown; assistantId?: unknown; missions?: unknown }
+  const state = payload as { assistant_id?: unknown; assistantId?: unknown; missions?: unknown; truncated?: unknown }
   if (!Array.isArray(state.missions)) return
   const assistantId = state.assistant_id ?? state.assistantId
+  if (String(assistantId) !== String(ASSISTANT_ID)) return
+  const wasTruncated = missionTurnTruncated
+  if (state.truncated === true) missionTurnTruncated = true
   for (const mission of state.missions) {
     const event = parseMissionEvent('mission_updated', { assistantId, mission }, ASSISTANT_ID)
     if (!event?.mission.chatId || event.mission.ownerOrder === undefined) continue
@@ -15046,6 +15053,8 @@ function noteMissionTurnReplay(payload: unknown): void {
     if (!Array.isArray(mission.miniGoals)) continue
     noteMissionTurnSnapshot({ ...event.mission, goalsOmitted: mission.goalsOmitted === true })
   }
+  if (state.truncated === false) missionTurnTruncated = false
+  if (missionTurnState && wasTruncated !== missionTurnTruncated) setMissionTurnEntry(null, null)
 }
 
 /**
@@ -15800,7 +15809,7 @@ async function resolveGoalMission(condition: string, chatId: string | null): Pro
     } else if (read.kind === 'ambiguous' && !goalOpenMissions.has(resolution.missionId)) {
       // The 409 lists open missions only, so the one it named is open, with its title as its goal.
       const choice = read.choices.find((c) => c.id === resolution.missionId)
-      if (choice) goalOpenMissions.set(choice.id, { id: choice.id, title: choice.title, condition, chatId })
+      if (choice) goalOpenMissions.set(choice.id, { ...choice, condition, chatId })
     }
     log(`goal lane: adopting open mission #${resolution.missionId}, which already names this goal`)
     return resolution.missionId

@@ -97,6 +97,66 @@ function frame(d: any, snapshot: any, name = 'mission_updated') {
   d.snapshot(event.mission, event.chatId)
 }
 
+test('replay before the live frame still reports a passing open goal at the same revision', async () => {
+  // Replay omits the check on a done goal. The live frame and report keep it.
+  const done = { id: 1, name: 'Prepare', doneWhen: 'ready', done: true }
+  const open = { id: 2, name: 'Merge', doneWhen: 'merged', done: false, check: CHECK }
+  const replay = {
+    id: 101, chatId: 12, title: 'Release', status: 'active', slot: 1, ownerOrder: null,
+    updatedAt: OLD, pausedReason: null, doneWhen: null, createdByAssistant: true, keepWorking: false, turnCap: null,
+    miniGoals: [{ ...done, doneAt: OLD }, { ...open, doneAt: null }],
+  }
+  const checked = { ...done, check: { ...CHECK, number: 41 } }
+  const answer = (check = CHECK) => ({
+    missionId: replay.id, ownerOrder: null, slot: 1, status: 'active', updatedAt: OLD, checkedAt: NEW,
+    goals: [checked, { ...open, check, result: { outcome: 'pass', evidence: 'merged' } }],
+  })
+  for (const matches of [true, false]) {
+    const d = daemon(async () => answer(matches ? CHECK : { ...CHECK, number: 43 }))
+    d.replay({ assistant_id: 7, truncated: false, missions: [replay] })
+    frame(d, { ...replay, miniGoals: [{ ...checked, doneAt: OLD }, { ...open, doneAt: null }] })
+    await d.refresh('12')
+    const stop = await d.answer({ chatId: '12' })
+    assert.deepEqual(stop.missions, matches
+      ? [{ missionId: replay.id, passing: [{ id: open.id, name: open.name, evidence: 'merged' }] }]
+      : [])
+  }
+})
+
+test('a truncated replay withholds priority until a complete replay even without a write', async () => {
+  const top = mission(102, { slot: 2, ownerOrder: 1, updatedAt: OLD })
+  const next = mission(101, { slot: 1, ownerOrder: 2, updatedAt: OLD })
+  const d = daemon(async () => versionedReport(top))
+  const text = () => turn.missionTurnContext(JSON.parse(JSON.stringify(d.state())).chats['12'])!
+  d.replay({ assistant_id: 7, truncated: true, missions: [top] })
+  assert.match(text(), /Merge 102/)
+  assert.doesNotMatch(text(), /Work these top first/)
+  await d.refresh('12')
+  frame(d, next)
+  d.replay({ assistant_id: 8, truncated: false, missions: [top, next] })
+  assert.doesNotMatch(text(), /Work these top first/)
+  d.replay({ assistantId: 7, truncated: false, missions: [top, next] })
+  assert.match(text(), /^Work these top first/)
+  d.replay({ assistantId: 7, truncated: true, missions: [] })
+  assert.doesNotMatch(text(), /Work these top first/)
+})
+
+test('a partial replay cannot put the saved list over the hook byte limit', () => {
+  const d = daemon(async () => null)
+  const bytes = () => Buffer.byteLength(JSON.stringify(d.state()))
+  const limit = 256 * 1024
+  const old = mission(101, { title: '', updatedAt: OLD })
+  const next = mission(102, { chatId: 13 })
+  d.snapshot(old)
+  d.snapshot(next)
+  // Fill the cache to within one byte, then mark both chats incomplete.
+  d.snapshot({ ...old, title: 'a'.repeat(limit - bytes() - 1), updatedAt: NEW })
+  assert.equal(bytes(), limit - 1)
+  d.replay({ assistant_id: 7, truncated: true, missions: [] })
+  assert.ok(bytes() <= limit)
+  assert.ok(Object.values(d.state().chats).some((chat: any) => chat.truncated))
+})
+
 test('parseMissionEvent keeps ownerOrder and slot on a silent drag', () => {
   const parsed = parseMissionEvent('mission_updated', { mission: mission(12, { ownerOrder: 1, slot: 4 }) })!
   assert.equal(parsed.mission.ownerOrder, 1)

@@ -73,15 +73,15 @@ function run(f: any, payload: any) {
 test('the prompt hook shows the owner order from disk', (t) => {
   const f = fixture(t)
   let state = null
-  for (const [i, missionId] of [549, 480, 547, 501].entries()) {
+  for (const [i, missionId] of [4, 1, 3, 2].entries()) {
     const entry = { ...openEntry(), missionId, ownerOrder: i + 1, slot: [4, 1, 3, 2][i] }
     state = mergeMissionTurnEntry(state, '12', entry, { now: Date.now() })
   }
   writeMissionTurnJson(missionTurnStatePath(f.root, f.key), state)
   const result = run(f, { hook_event_name: 'UserPromptSubmit', prompt: '<channel chat_id="12">continue</channel>' })
   assert.equal(result.status, 0, result.stderr)
-  assert.deepEqual([...result.stdout.matchAll(/Mission #(\d+) /g)].map((m) => Number(m[1])), [549, 480, 547, 501])
-  assert.ok(result.stdout.startsWith('Work these top first. Move to the next only when every open goal above is waiting on somebody.\n'))
+  assert.deepEqual([...result.stdout.matchAll(/Mission #(\d+) /g)].map((m) => Number(m[1])), [4, 1, 3, 2])
+  assert.ok(result.stdout.startsWith('Work these top first. Move to the next only when every open goal above is waiting on somebody. A paused mission counts as waiting; skip it.\n'))
 })
 
 test('a prompt in a chat with an open mission puts its open goals in front of the agent', (t) => {
