@@ -27,7 +27,7 @@ const mission = (id = 101, extra: any = {}) => ({
   miniGoals: [{ id: 1, name: `Merge ${id}`, doneWhen: 'merged', done: false, check: CHECK }],
   ...extra,
 })
-// The production report has checkedAt but no mission updatedAt revision.
+// Older reports have checkedAt but no mission updatedAt revision.
 const report = (m: any) => ({ missionId: m.id, status: m.status, checkedAt: '2026-11-06T10:00:03.000Z', goals: m.miniGoals.map((g: any) => ({
   ...g, ...(g.check ? { result: { outcome: 'pass', evidence: `merged for ${m.id}` } } : {}),
 })) })
@@ -41,8 +41,8 @@ function deferred<T>() {
 
 function daemon(read: (path: string) => Promise<any>, overrides: any = {}) {
   const deps = {
-    ...turn, ...missions, createMissionSelfWriteLedger, FORWARD_CACHE_MAX: 100,
-    ASSISTANT_ID: '7', FLOOR_KEYS: [], FLOOR_STATE_ROOT: '', lockHeld: true,
+    ...turn, ...missions, createMissionSelfWriteLedger, parseMissionEvent, FORWARD_CACHE_MAX: 100,
+    ASSISTANT_ID: '7', FLOOR_KEYS: [], FLOOR_STATE_ROOT: '', lockHeld: true, channelArmed: true, updateDrainMode: false,
     turnChat: { deliveredRecently: (chatId: string) => chatId === '12' },
     bgosGetCachedOn304: read, writeMissionTurnJson: () => {}, log: () => {},
     // rememberMissionSelfWrite also tells the working tracker (held marks end on a tick).
@@ -53,7 +53,7 @@ function daemon(read: (path: string) => Promise<any>, overrides: any = {}) {
     return { snapshot: noteMissionTurnSnapshot, selfWrite: rememberMissionSelfWrite, refresh: refreshMissionTurnChat,
       answer: missionTurnAnswerFor, answerAsks: answerMissionTurnAsks,
       report: (r) => setMissionTurnEntry('12', entryFromReport(r, 'Demo 101', Date.now()), undefined, r.missionId),
-      state: () => missionTurnState };
+      replay: (state) => noteMissionTurnReplay(state), state: () => missionTurnState };
   `)(...Object.values(deps))
 }
 
@@ -96,6 +96,75 @@ function frame(d: any, snapshot: any, name = 'mission_updated') {
   assert.ok(event, 'the server frame parses')
   d.snapshot(event.mission, event.chatId)
 }
+
+test('parseMissionEvent keeps ownerOrder and slot on a silent drag', () => {
+  const parsed = parseMissionEvent('mission_updated', { mission: mission(12, { ownerOrder: 1, slot: 4 }) })!
+  assert.equal(parsed.mission.ownerOrder, 1)
+  assert.equal(parsed.mission.slot, 4)
+  const legacy = parseMissionEvent('mission_updated', { mission: mission(12) })!
+  assert.equal(legacy.mission.ownerOrder, undefined)
+})
+
+test('refresh carries a new place from a report and keeps it on an older server', async () => {
+  const first = mission(102, { updatedAt: OLD, ownerOrder: 1, slot: 2 })
+  const second = mission(101, { updatedAt: OLD, ownerOrder: 2, slot: 1 })
+  const d = daemon(async (path) => path.includes('/102/')
+    ? versionedReport({ ...first, updatedAt: NEW })
+    : { ...versionedReport({ ...second, updatedAt: NEW }), ownerOrder: 3, slot: 1 })
+  d.snapshot(first)
+  d.snapshot(second)
+  const chat = await d.refresh('12')
+  assert.equal(chat.missions[102].ownerOrder, 1)
+  assert.equal(chat.missions[102].slot, 2)
+  assert.equal(chat.missions[101].ownerOrder, 3)
+  assert.equal(chat.missions[101].slot, 1)
+  assert.match(turn.missionTurnContext(chat)!, /#102 .*#101 /s)
+})
+
+test('socket and stream replay restore order without reversing a newer drag', () => {
+  const d = daemon(async () => null)
+  const missions = [
+    mission(101, { updatedAt: OLD, slot: 1, ownerOrder: 2 }),
+    mission(102, { updatedAt: OLD, slot: 2, ownerOrder: 1 }),
+  ]
+  d.replay({ assistant_id: 8, missions })
+  assert.equal(d.state(), null)
+  d.replay({ assistant_id: 7, missions })
+  const text = () => turn.missionTurnContext(d.state().chats['12'])!
+  assert.match(text(), /#102 .*#101 /s)
+  d.replay({ assistantId: 7, missions: missions.map((m, i) => ({ ...m, updatedAt: NEW, ownerOrder: i + 1 })) })
+  assert.match(text(), /#101 .*#102 /s)
+  d.replay({ assistant_id: 7, missions })
+  assert.match(text(), /#101 .*#102 /s)
+  assert.match(source, /on\('mission_state_resync', whenArmed\('mission_state_resync',[^]*?noteMissionTurnReplay\(payload\)/)
+  assert.match(source, /new StreamClient\(\{[^]*?onMissionState: noteMissionTurnReplay/)
+})
+
+test('a bounded replay keeps the place and a full report fills the missing goals', async () => {
+  const top = mission(102, { updatedAt: NEW, slot: 2, ownerOrder: 1 })
+  const next = mission(101, { updatedAt: OLD, slot: 1, ownerOrder: 2 })
+  const d = daemon(async (path) => versionedReport(path.includes('/102/') ? top : next))
+  d.snapshot(next)
+  d.replay({ assistant_id: 7, truncated: true, missions: [{ ...top, goalsOmitted: true, miniGoals: [] }] })
+  const text = () => turn.missionTurnContext(d.state().chats['12'])!
+  assert.match(text(), /#102 .*#101 /s)
+  assert.doesNotMatch(text(), /Merge 102/)
+  await d.refresh('12')
+  assert.match(text(), /#102 .*Merge 102.*#101 /s)
+  d.replay({ assistant_id: 7, truncated: true, missions: [{ ...top, goalsOmitted: true, miniGoals: [] }] })
+  assert.match(text(), /Merge 102/)
+})
+
+test('a late goal check cannot undo a drag', async () => {
+  const pending = deferred<any>()
+  const d = daemon(() => pending.promise)
+  const old = mission(101, { updatedAt: OLD, ownerOrder: 2, slot: 1 })
+  frame(d, old)
+  const reading = d.refresh('12')
+  frame(d, { ...old, updatedAt: NEW, ownerOrder: 1 })
+  pending.resolve({ ...versionedReport(old), ownerOrder: 2, slot: 1 })
+  assert.equal((await reading).missions[101].ownerOrder, 1)
+})
 
 for (const order of ['HTTP first', 'frame first'] as const) {
   test(`self-write ordering: ${order} retains a newer checked goal and Stop asks and blocks`, { timeout: 15_000 }, async (t) => {

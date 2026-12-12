@@ -424,6 +424,7 @@ import {
   type GoalReportRecord,
   type GoalTypedArm,
 } from './lib/goal-writes.js'
+import { missionPlaceFields } from './lib/mission-order.mjs'
 import {
   resolveAuth,
   resolveCredentialsPath,
@@ -15031,6 +15032,22 @@ function noteMissionTurnSnapshot(mission: unknown, envelopeChatId?: string | nul
   }
 }
 
+/** Replay only informs the turn list. It cannot arm a goal, announce a change
+ * or close a mission missing from a bounded reply. */
+function noteMissionTurnReplay(payload: unknown): void {
+  if (!channelArmed || !lockHeld || updateDrainMode || !payload || typeof payload !== 'object') return
+  const state = payload as { assistant_id?: unknown; assistantId?: unknown; missions?: unknown }
+  if (!Array.isArray(state.missions)) return
+  const assistantId = state.assistant_id ?? state.assistantId
+  for (const mission of state.missions) {
+    const event = parseMissionEvent('mission_updated', { assistantId, mission }, ASSISTANT_ID)
+    if (!event?.mission.chatId || event.mission.ownerOrder === undefined) continue
+    if (event.mission.status !== 'active' && event.mission.status !== 'paused') continue
+    if (!Array.isArray(mission.miniGoals)) continue
+    noteMissionTurnSnapshot({ ...event.mission, goalsOmitted: mission.goalsOmitted === true })
+  }
+}
+
 /**
  * Old goal-check reports omit the mission's write revision. Re-read the check
  * between two chat-scoped active snapshots and accept it only when the server revision
@@ -15042,8 +15059,8 @@ function noteMissionTurnSnapshot(mission: unknown, envelopeChatId?: string | nul
 async function readMissionTurnReport(chatId: string, mission: Record<string, any>, checksPath: string): Promise<{ entry: Record<string, any>; acceptance?: MissionTurnAcceptance } | null> {
   let report = await bgosGetCachedOn304(checksPath) as Record<string, any> | null
   if (Number(report?.missionId) !== mission.missionId) return null
-  if (report?.updatedAt !== undefined) return { entry: entryFromReport(report, mission.title, Date.now()) }
-  const observation = entryFromReport(report, mission.title, Date.now())
+  const observation = entryFromReport(report, mission.title, Date.now(), mission)
+  if (report?.updatedAt !== undefined) return { entry: observation }
   // A legacy report may refresh checks for precisely the state already held.
   // It cannot supply goals or status at the held revision. This also preserves
   // explicit verification when several missions make /active ambiguous.
@@ -15062,7 +15079,7 @@ async function readMissionTurnReport(chatId: string, mission: Record<string, any
       String(before.chatId) !== chatId || String(after.chatId) !== chatId ||
       typeof before.updatedAt !== 'string' || !Number.isFinite(Date.parse(before.updatedAt)) ||
       Date.parse(before.updatedAt) !== Date.parse(after.updatedAt ?? '')) return null
-  const entry = entryFromReport(report, after.title, Date.now())
+  const entry = entryFromReport(report, after.title, Date.now(), after)
   if (!sameMissionTurnGoals(entry, entryFromMission(before)) ||
       !sameMissionTurnGoals(entry, entryFromMission(after))) return null
   // The stable enclosing reads establish the revision of this legacy report.
@@ -15749,7 +15766,8 @@ async function readGoalActiveMissions(chatId: string | null): Promise<GoalActive
         } | null
         if (response.status === 409 && body?.code === 'MISSION_TARGET_AMBIGUOUS' && Array.isArray(body.missions)) {
           const choices = body.missions.flatMap((m: { id?: unknown; title?: unknown }) =>
-            Number.isInteger(m?.id) && typeof m?.title === 'string' ? [{ id: m.id as number, title: m.title }] : [],
+            Number.isInteger(m?.id) && typeof m?.title === 'string'
+              ? [{ id: m.id as number, title: m.title, ...missionPlaceFields(m) }] : [],
           )
           return { kind: 'ambiguous', choices }
         }
@@ -19083,6 +19101,7 @@ async function initUpdateStream(): Promise<void> {
   }
   streamClient = new StreamClient({
     apiBase: API_BASE,
+    onMissionState: noteMissionTurnReplay,
     pairingHeaders: () => authHeaders(AUTH),
     // The stream mints its session INSIDE startup, before the poll loop is
     // armed, so an unbounded call here is the same class of hang the
@@ -20860,6 +20879,10 @@ function connectWebsocket(): void {
   realtimeSocket.on('mission_updated', whenArmed('mission_updated', (payload: any) => {
     if (updateDrainMode) return
     handleMissionEvent('mission_updated', payload)
+  }))
+  realtimeSocket.on('mission_state_resync', whenArmed('mission_state_resync', (payload: unknown) => {
+    if (updateDrainMode) return
+    noteMissionTurnReplay(payload)
   }))
 }
 

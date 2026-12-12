@@ -65,6 +65,7 @@ export interface StreamClientDeps {
   /** The pairing auth headers (authHeaders(AUTH) in server.ts). */
   pairingHeaders: () => Record<string, string>
   fetchImpl?: typeof fetch
+  onMissionState?: (state: unknown) => void
 }
 
 type UnauthorizedCode = 'session_expired' | 'pairing_revoked' | ''
@@ -146,6 +147,7 @@ export class StreamClient {
   private readonly apiBase: string
   private readonly pairingHeaders: () => Record<string, string>
   private readonly fetchImpl: typeof fetch
+  private readonly onMissionState?: StreamClientDeps['onMissionState']
   /** MEMORY ONLY (spec 5.6): never persisted, logged, or exposed. */
   private sessionToken: string | null = null
   private remintInFlight: Promise<boolean> | null = null
@@ -155,6 +157,7 @@ export class StreamClient {
     this.apiBase = deps.apiBase.replace(/\/$/, '')
     this.pairingHeaders = deps.pairingHeaders
     this.fetchImpl = deps.fetchImpl ?? fetch
+    this.onMissionState = deps.onMissionState
   }
 
   /** True after a pairing_revoked verdict: the caller must stop the stream. */
@@ -311,6 +314,7 @@ export class StreamClient {
       throw new Error(`stream updates HTTP ${response.status}`)
     }
     const body = await bodyJson(response)
+    if (body.missionState != null) this.onMissionState?.(body.missionState)
     if (body.tooOld === true) {
       return {
         kind: 'done',

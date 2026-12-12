@@ -40,6 +40,49 @@ import {
  */
 
 const NOW = Date.now()
+const orderRule = 'Work these top first. Move to the next only when every open goal above is waiting on somebody.'
+const orderedMissions = [549, 480, 547, 501].map((id, i) => ({
+  id, title: `M${id}`, status: 'active', ownerOrder: i + 1, slot: [4, 1, 3, 2][i],
+  miniGoals: (id === 480 ? [1, 2] : [1]).map((n) => ({
+    id: n, name: `goal ${n}`, doneWhen: `goal ${n} done`, done: false,
+    ...(id === 480 ? { waiting: { on: 'owner', who: 'owner', why: 'needs approval' } } : {}),
+  })),
+}))
+
+function rendered(missions: unknown[]) {
+  let state = null
+  for (const m of missions) state = mergeMissionTurnEntry(state, '12', entryFromMission(m), { now: NOW })
+  const text = missionTurnContext(JSON.parse(JSON.stringify(state)).chats['12'])!
+  return { text, ids: [...text.matchAll(/^HOAI: Mission #(\d+) /gm)].map((match) => Number(match[1])) }
+}
+
+test('turn lists missions in owner order after a JSON round trip', () => {
+  for (const rows of [orderedMissions, [...orderedMissions].reverse()]) {
+    assert.deepEqual(rendered(rows).ids, [549, 480, 547, 501])
+  }
+})
+
+test('turn prints the top-first rule once above the list and keeps waiting goals visible', () => {
+  const { text } = rendered(orderedMissions)
+  assert.equal(text.split('\n')[0], orderRule)
+  assert.equal(text.split(orderRule).length, 2)
+  assert.equal(text.match(/waiting on your owner/g)?.length, 2)
+})
+
+test('a legacy backend with no ownerOrder keeps id order even with reused slots', () => {
+  const legacy = orderedMissions.map(({ id, title, status, miniGoals }) => ({ id, title, status, miniGoals }))
+  assert.deepEqual(rendered(legacy).ids, [480, 501, 547, 549])
+  const withSlots = legacy.map((m, i) => ({ ...m, slot: orderedMissions[i].slot }))
+  assert.deepEqual(rendered(withSlots).ids, [480, 501, 547, 549])
+})
+
+test('a null owner place uses slot, then ties break by slot and id', () => {
+  const rows = orderedMissions.map((m, i) => ({ ...m, ownerOrder: [2, 3, null, 2][i] }))
+  assert.deepEqual(rendered(rows).ids, [501, 549, 480, 547])
+  assert.deepEqual(rendered(rows.map((m) => ({ ...m, slot: 3 }))).ids, [501, 549, 480, 547])
+  assert.deepEqual(rendered(rows.map((m, i) => ({ ...m, ownerOrder: null, slot: i + 1 }))).ids, [549, 480, 547, 501])
+})
+
 const CHECK = { kind: 'pr_merged', repo: 'example/project', number: 42 }
 
 function report(goals: any[]) {

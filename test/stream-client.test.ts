@@ -72,6 +72,18 @@ function routedFetch(handler: (call: RecordedCall) => Response) {
   return { impl, calls }
 }
 
+test('a successful updates read delivers mission order without changing the cursor', async () => {
+  const missionState = { assistantId: 7, missions: [{ id: 42, slot: 3, ownerOrder: 1 }] }
+  const seen: unknown[] = []
+  const { impl } = scriptedFetch([() => jsonResponse(200, { state: 3, final: true, missionState })])
+  const reader = new StreamClient({
+    apiBase: API_BASE, pairingHeaders: () => PAIRING_HEADERS, fetchImpl: impl,
+    onMissionState: (state) => seen.push(state),
+  })
+  assert.deepEqual(await reader.fetchUpdates(7, 3), { kind: 'ok', state: 3, streamEpoch: 0, final: true, updates: [] })
+  assert.deepEqual(seen, [missionState])
+})
+
 function client(fetchImpl: typeof fetch): StreamClient {
   return new StreamClient({
     apiBase: API_BASE,
