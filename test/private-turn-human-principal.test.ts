@@ -31,7 +31,7 @@ import * as text from '../lib/message-text.ts'
 import * as permission from '../lib/permission-relay.ts'
 import * as inbound from '../lib/inbound-channel.ts'
 import * as card from '../lib/card-answer.ts'
-import { BUTTON_PROMPT_FAST_WINDOW_MS, selectClickTransitions } from '../lib/poll-core.ts'
+import { BUTTON_PROMPT_FAST_WINDOW_MS, isBrowserDownloadCard, selectClickTransitions } from '../lib/poll-core.ts'
 import { ownerAnnounceRefused, ownerLaneVerdict } from '../lib/lane-core.mjs'
 import { isHumanClick } from '../lib/skill-origins.ts'
 
@@ -175,7 +175,7 @@ function rig(read: (path: string, opts: unknown) => Promise<unknown>) {
   const postedButtons = createPostedButtons()
   const scope: Record<string, unknown> = {
     ...plan, ...stream, ...text, ...permission, ...inbound, ...card,
-    BUTTON_PROMPT_FAST_WINDOW_MS, selectClickTransitions,
+    BUTTON_PROMPT_FAST_WINDOW_MS, isBrowserDownloadCard, selectClickTransitions,
     USER_ID: TAP_OWNER, ASSISTANT_ID: '42', FORWARD_CACHE_MAX: 500,
     postedButtonCards: new Map(), announcedClickIds: new Set<number>(), recentButtonPrompts: new Map(),
     chatUnansweredButtons: new Map(), postedButtons, openPlansByChat: new Map(),
