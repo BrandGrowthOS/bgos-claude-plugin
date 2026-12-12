@@ -387,6 +387,17 @@ test('with the REAL installWatcherBundle: a root whose code imports a file it do
   }
 })
 
+test('a queued installation reports its transaction while the service step is running', async () => {
+  const id = '.install-' + crypto.randomUUID()
+  const h = harness({ installService: async () => ({ ok: false, pending: true, id }) })
+  await h.handler.handle(FRAME)
+  const last = h.progress.at(-1)!
+  assert.equal(last.state, 'running')
+  assert.deepEqual(stepStates(last).at(-1), ['service', 'running'])
+  assert.ok(String(last.message).includes(id))
+  assert.equal(h.removals(), 0)
+})
+
 test('service install failure: failed at service and the credentials file is REMOVED', async () => {
   const h = harness({ installService: async () => ({ ok: false, message: 'launchctl bootstrap exited 5: Input/output error', ran: [] }) })
   await h.handler.handle(FRAME)

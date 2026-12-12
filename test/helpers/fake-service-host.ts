@@ -424,6 +424,8 @@ export function fakeServiceHost(options: FakeHostOptions) {
         if (file() == null && !active.has(unit)) return bad(5, `Failed to stop ${unit}.service: Unit ${unit}.service not loaded.`)
         stopUnit(unit)
         return ok()
+      case 'is-enabled':
+        return enabled.has(unit) ? ok('enabled\n') : { ...ok('disabled\n'), code: 1 }
       case 'is-active':
         return active.has(unit) ? ok('active\n') : { ...ok('inactive\n'), code: 3 }
       case 'show': {

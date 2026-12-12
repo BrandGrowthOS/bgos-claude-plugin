@@ -31,6 +31,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { refreshManager } from './helpers/watcher-refresh-manager.ts'
 import { EXIT_SELF_REFRESH, refreshWatcherIfStale } from '../lib/watcher-core.mjs'
 import { SWAPPABLE_ENTRIES, WATCHER_BUNDLE_FILES, installWatcherBundle, readBundleManifest, watcherImportClosure } from '../lib/watcher-bundle.mjs'
 import { memoryFs } from './helpers/memory-fs.ts'
@@ -63,8 +64,8 @@ import {
 test('a watcher whose manifest names an old versioned cache folder reaches the newer install with no job (posix and win32)', async () => {
   for (const L of [POSIX, WINDOWS]) {
     const { fs, newRoot } = await staleMachine(L)
-    const before = new Map(fs.files)
     const w = watcherRun(L, fs)
+    const before = new Map(fs.files)
     const code = await w.run()
 
     assert.equal(fs.readFile(liveEntry(L)), '// bin/hoai-watcher.mjs 0.63.2\n', `${L.name}: the live bundle is the installed plugin's`)
@@ -72,7 +73,11 @@ test('a watcher whose manifest names an old versioned cache folder reaches the n
     assert.equal(manifest.version, '0.63.2', L.name)
     assert.equal(manifest.pluginRoot, newRoot, L.name)
     // The same staged swap as a job: the staged copy was probed under the service's node first.
-    assert.deepEqual(probesOf(w.execs), [{ file: L.node, args: [stagedEntry(L), 'help'] }], L.name)
+    const probes = probesOf(w.execs)
+    assert.equal(probes.length, 1)
+    assert.equal(probes[0]!.file, L.node)
+    if (L.platform === 'win32') assert.equal(probes[0]!.args[0], stagedEntry(L))
+    else assert.match(probes[0]!.args[0]!, /\/\.install-[a-f0-9-]+\/bin\/hoai-watcher\.mjs$/)
     if (L.platform === 'win32') {
       assert.equal(code, 0, L.name)
       assert.deepEqual(w.spawns, [{ file: 'wscript.exe', args: ['//B', at(L, watcherDir(L), 'run-hidden.vbs')] }], L.name)
@@ -207,7 +212,7 @@ test("a swap keeps the agents' Claude config dir in the manifest (the service en
   const custom = '/srv/claude-kc'
   const { fs, newRoot } = await staleMachine(L, { claudeConfigDir: custom })
   const exec = async () => ({ code: 0, stdout: '', stderr: '', error: null, timedOut: false })
-  const out = await refreshWatcherIfStale({ home: L.home, fs, now: () => T0, manifest: readBundleManifest(L.home, fs), pluginRoot: newRoot, exec, nodePath: L.node })
+  const out = await refreshWatcherIfStale({ home: L.home, fs, now: () => T0, manifest: readBundleManifest(L.home, fs), pluginRoot: newRoot, platform: L.platform, uid: 501, exec: refreshManager(L.home, fs, L.platform, L.node, exec), nodePath: L.node })
   assert.equal(out.ok, true)
   assert.equal(readBundleManifest(L.home, fs)!.version, '0.63.2')
   assert.equal(readBundleManifest(L.home, fs)!.claudeConfigDir, custom)
@@ -395,7 +400,10 @@ test('the real bundle of this checkout is staged, passes the real probe under th
   try {
     const { code, platform, live, execs, spawns, host } = await realFilesRun(repo, base)
     assert.equal(code, platform === 'win32' ? 0 : EXIT_SELF_REFRESH)
-    assert.deepEqual(execs, [[process.execPath, join(live, 'next', 'bin', 'hoai-watcher.mjs'), 'help']], 'the real probe ran once')
+    assert.equal(execs.length, 1)
+    assert.equal(execs[0]![0], process.execPath)
+    assert.equal(execs[0]![2], 'help')
+    assert.ok(execs[0]![1]!.startsWith(join(live, platform === 'win32' ? 'next' : '.install-')))
     assert.equal(readFileSync(join(live, 'bin', 'hoai-watcher.mjs'), 'utf8'), readFileSync(join(repo, 'bin', 'hoai-watcher.mjs'), 'utf8'))
     assert.equal(readFileSync(join(live, 'lib', 'watcher-core.mjs'), 'utf8'), readFileSync(join(repo, 'lib', 'watcher-core.mjs'), 'utf8'))
     assert.equal(JSON.parse(readFileSync(join(live, 'manifest.json'), 'utf8')).pluginRoot, repo)

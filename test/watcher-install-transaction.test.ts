@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
+import { main as watcherMain } from '../bin/hoai-watcher.mjs'
+import { autoRefreshWatcher, runReconcileJob } from '../lib/watcher-core.mjs'
 import { nodeFs, stageWatcherBundle, watcherHome } from '../lib/watcher-bundle.mjs'
-import { installWatcherService, runWatcherActivation, verifyWatcherInstall, watcherServiceSpec } from '../lib/watcher-service.mjs'
+import { installWatcherService, runWatcherActivation, watcherInstallationById, verifyWatcherInstall, watcherServiceSpec } from '../lib/watcher-service.mjs'
 import { fakeServiceHost } from './helpers/fake-service-host.ts'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 
@@ -160,10 +163,16 @@ test('The registered executable stays present at each bundle publication boundar
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const fs = nodeFs(), live = watcherHome(home), root = join(home, 'plugin')
   const entry = 'bin/hoai-watcher.mjs'
-  fs.writeFile(join(root, entry), '// new')
+  const outputs: string[] = []
+  fs.writeFile(join(root, entry), 'console.log("candidate")')
   fs.writeFile(join(root, 'package.json'), '{"version":"1.0.0"}')
-  fs.writeFile(join(live, entry), '// old')
+  fs.writeFile(join(live, entry), 'console.log("previous")')
   const bundle = await stageWatcherBundle({ pluginRoot: root, home, fs, files: [entry] })
+  const write = fs.writeFile
+  fs.writeFile = (path, bytes, options) => {
+    write(path, bytes, options)
+    if (path === join(live, entry)) outputs.push(execFileSync(process.execPath, [path], { encoding: 'utf8' }).trim())
+  }
   const rename = fs.rename
   fs.rename = (src, dest) => {
     rename(src, dest)
@@ -171,7 +180,8 @@ test('The registered executable stays present at each bundle publication boundar
   }
   bundle.publish()
   bundle.rollback()
-  assert.equal(fs.readFile(join(live, entry)), '// old')
+  assert.deepEqual(outputs, ['candidate', 'previous'])
+  assert.equal(fs.readFile(join(live, entry)), 'console.log("previous")')
 })
 
 test('Linux transfers an in-service install to a separate user unit before any live writes', async () => {
@@ -183,6 +193,8 @@ test('Linux transfers an in-service install to a separate user unit before any l
     fs.writeFile('/proc/self/cgroup', '0::/user.slice/' + label + '.service\n')
     let released = false
     const exec = async (cmd: string, args: readonly string[]) => {
+      if (cmd === 'systemctl' && args.includes('--property=LoadState'))
+        return { code: 4, stdout: 'LoadState=not-found', stderr: '', error: null, timedOut: false }
       assert.equal(cmd, 'systemd-run')
       assert.ok(!args.includes('--pipe'), 'worker lifetime must be independent of the caller pipe')
       assert.ok(released)
@@ -201,3 +213,177 @@ test('Linux transfers an in-service install to a separate user unit before any l
     assert.ok(released)
   }
 })
+
+for (const platform of ['darwin', 'linux'] as const) {
+  test(platform + ' reconciles submissions and retains the ID-specific decision across later attempts', async () => {
+    const home = '/fixture', fs = memoryFs()
+    const spec = watcherServiceSpec({ platform, home, uid: 501, nodePath: '/fixture/node' })
+    const host = fakeServiceHost({ platform, fs, managerHome: home, uid: 501 })
+    if (platform === 'darwin') host.seed.launchd(spec.files[0]!.path, spec.files[0]!.content)
+    else host.seed.unit(spec.label, spec.files[0]!.content)
+    const decisions: string[] = []
+    for (const mode of ['refused', 'refused', 'unknown', 'accepted after timeout', 'accepted']) {
+      const stage = join(spec.bundleDir, '.install-' + crypto.randomUUID())
+      const id = basename(stage)
+      let checked = false
+      const bundle = { stage, publish: () => assert.fail(), rollback: () => assert.fail() }
+      const exec = async (file: string, args: readonly string[]) => {
+        if (file === 'systemd-run' || args.at(-1) === join(stage, 'owner.plist')) return {
+          code: mode === 'accepted' ? 0 : mode === 'refused' ? 1 : null, timedOut: mode.includes('timeout') || mode === 'unknown',
+          stdout: '', stderr: 'submission response', error: null,
+        }
+        if (args.some(arg => arg.includes(id.slice(9)))) {
+          checked = true
+          const accepted = mode === 'accepted after timeout'
+          return { code: accepted ? 0 : mode === 'unknown' ? 1 : platform === 'darwin' ? 113 : 4,
+            stdout: accepted ? 'LoadState=loaded' : mode === 'refused' ? 'LoadState=not-found' : '', stderr: '', timedOut: false, error: null }
+        }
+        return host.exec(file, args)
+      }
+      const result = await installWatcherService(spec, { bundle, fs, exec, sleep: async () => {} })
+      assert.equal(result.id, id)
+      assert.equal(checked, mode !== 'accepted')
+      assert.equal(fs.exists(stage), mode !== 'refused')
+      const later = watcherInstallationById(spec.bundleDir, id, fs)
+      if (mode === 'refused') {
+        assert.equal(later.ok, false)
+        assert.equal(later.pending, undefined)
+        decisions.push(id)
+      } else assert.equal(later.pending, true)
+    }
+    for (const id of decisions) {
+      let output = ''
+      const code = await watcherMain(['status', '--installation', id, '--json'], { home, platform, fs, out(line: string) { output = line } })
+      assert.equal(code, 1)
+      assert.equal(JSON.parse(output).id, id)
+      assert.equal(JSON.parse(output).ok, false)
+    }
+  })
+
+  test(platform + ' rejects an acknowledgement first observed at 16 seconds', async t => {
+    const home = '/fixture', fs = memoryFs()
+    const spec = watcherServiceSpec({ platform, home, uid: 501, nodePath: '/new/node' })
+    const old = watcherServiceSpec({ platform, home, uid: 501, nodePath: '/old/node' })
+    const host = fakeServiceHost({ platform, fs, managerHome: home, uid: 501 })
+    const entry = 'bin/hoai-watcher.mjs', dir = spec.bundleDir
+    if (platform === 'darwin') host.seed.launchd(old.files[0]!.path, old.files[0]!.content)
+    else host.seed.unit(old.label, old.files[0]!.content)
+    for (const [root, version] of [[dir, '1.0.0'], ['/package', '2.0.0']]) {
+      fs.writeFile(join(root!, entry), '// ' + version)
+      fs.writeFile(join(root!, 'package.json'), JSON.stringify({ version }))
+    }
+    const bundle = await stageWatcherBundle({ fs, home, pluginRoot: '/package', files: [entry] })
+    let elapsed = 0
+    t.mock.method(performance, 'now', () => elapsed)
+    const budgets: number[] = []
+    const exec = async (file: string, args: readonly string[], opts?: { timeoutMs?: number }) => {
+      const res = await host.exec(file, args)
+      const phase = JSON.parse(fs.readFile(join(dir, 'install-transaction.json')) ?? 'null')?.phase
+      if (phase === 'trial' && (args.includes('--property=ActiveState,SubState,MainPID') || args.includes('print'))) {
+        budgets.push(opts!.timeoutMs!)
+        elapsed += 4000
+        if (elapsed === 16000) fs.writeFile(join(bundle.stage, 'ready.json'), JSON.stringify({
+          id: basename(bundle.stage), pid: Number(/(?:pid = |MainPID=)(\d+)/.exec(res.stdout)?.[1]), fingerprint: bundle.fingerprint,
+        }))
+      }
+      return res
+    }
+    const result = await runWatcherActivation(spec, bundle.stage, { fs, exec, unlock: async () => {}, sleep: async () => {} })
+    assert.equal(result.ok, false)
+    assert.deepEqual(budgets, [5000, 5000, 5000, 3000])
+    assert.equal(fs.readFile(join(dir, entry)), '// 1.0.0')
+  })
+}
+
+for (const source of ['heartbeat', 'reconcile job', 'legacy help probe'] as const) {
+  test(source + ' leaves the old version live until the manager tries the registered entry', async t => {
+    const home = mkdtempSync(join(tmpdir(), 'refresh-handoff-'))
+    t.after(() => rmSync(home, { recursive: true, force: true }))
+    const dir = watcherHome(home), fs = nodeFs(), env = { USER: 'fixture' }
+    const root = join(home, '.claude', 'plugins', 'cache', 'plugin', '2.0.0')
+    const manifest = { version: '1.0.0', fingerprint: 'prior', files: ['bin/hoai-watcher.mjs'], pluginRoot: root }
+    const entry = manifest.files[0]!
+    fs.writeFile(join(dir, entry), '// previous')
+    fs.writeFile(join(dir, 'manifest.json'), JSON.stringify(manifest))
+    fs.writeFile(join(root, 'package.json'), '{"version":"2.0.0"}')
+    fs.writeFile(join(root, entry), 'if (process.argv[2] === "run") setTimeout(() => process.exit(41), 80)')
+    const list = fs.listDir
+    fs.listDir = path => path.startsWith(home) ? list(path) : []
+    Object.assign(fs, { lockEngineSwap: () => () => {} })
+    const uid = process.getuid?.() ?? 501
+    const spec = watcherServiceSpec({ platform: 'darwin', home, uid, nodePath: process.execPath, env })
+    const host = fakeServiceHost({ platform: 'darwin', fs: fs as unknown as MemoryFs, uid, managerHome: home })
+    host.seed.launchd(spec.files[0]!.path, spec.files[0]!.content)
+    let stage = '', trialExit: number | null = null
+    const exec = async (cmd: string, args: readonly string[]) => {
+      if (args.at(-1) === 'help') {
+        const probe = spawnSync(cmd, args, { timeout: 3000 })
+        return { code: probe.status, stdout: '', stderr: '', error: null, timedOut: false }
+      }
+      if (args.at(-1)?.endsWith('/owner.plist')) {
+        stage = dirname(args.at(-1)!)
+        return { code: 0, stdout: '', stderr: '', error: null, timedOut: false }
+      }
+      if (args.includes('bootstrap') && JSON.parse(fs.readFile(join(dir, 'install-transaction.json')) ?? 'null')?.phase === 'trial') {
+        assert.equal(fs.readFile(join(stage, 'previous', entry)), '// previous')
+        assert.equal(JSON.parse(fs.readFile(join(dir, 'manifest.json'))!).version, '1.0.0')
+        trialExit = spawnSync(process.execPath, [join(dir, entry), 'run'], { timeout: 3000 }).status
+      }
+      return host.exec(cmd, args)
+    }
+    const ctx = { env, home, uid, nodePath: process.execPath, platform: 'darwin', fs, exec, manifest,
+      now: Date.now, log() {}, execSync: () => ({ code: 1, stdout: '' }), client: { progress: async () => {} },
+      modules: { observeMarketplaceInstall: async () => ({ installed: { present: true, version: '2.0.0', installPath: root } }),
+        planMachine: () => ({ verdict: 'nothing_to_do', steps: [] }) } }
+    if (source === 'heartbeat') {
+      await autoRefreshWatcher({ ...ctx, ctx, lastRefresh: null, freshness: { stale: true, installedVersion: '2.0.0', pluginRoot: root },
+        writeState: () => {} })
+    } else if (source === 'reconcile job') {
+      await runReconcileJob(ctx, 'fixture-job', { op: 'reconcile' })
+    } else {
+      const next = join(dir, 'next')
+      fs.writeFile(join(next, 'manifest.json'), JSON.stringify({ ...manifest, version: '2.0.0' }))
+      const code = await watcherMain(['help'], { ...ctx, fs, exec, bundleDir: next, out() {}, err() {} })
+      assert.equal(code, 1, 'the old caller must leave the live bundle alone')
+    }
+    assert.ok(stage, 'manager never received the refresh')
+    assert.equal(fs.readFile(join(dir, entry)), '// previous')
+    assert.equal(JSON.parse(fs.readFile(join(dir, 'manifest.json'))!).version, '1.0.0')
+    const result = await runWatcherActivation(spec, stage, { fs, exec, unlock: async () => {}, sleep: async () => {} })
+    assert.equal(trialExit, 41)
+    assert.equal(result.ok, false)
+    assert.equal(fs.readFile(join(dir, entry)), '// previous')
+    assert.equal(JSON.parse(fs.readFile(join(dir, 'manifest.json'))!).version, '1.0.0')
+  })
+}
+
+for (const enabled of [false, true]) {
+  test('a failed migration restores the running legacy unit with enabled=' + enabled, async () => {
+    const home = '/fixture', fs = memoryFs()
+    const spec = watcherServiceSpec({ platform: 'linux', home, uid: 501, nodePath: '/new/node' })
+    const old = watcherServiceSpec({ platform: 'linux', home, uid: 501, nodePath: '/old/node' })
+    const host = fakeServiceHost({ platform: 'linux', fs, managerHome: home, uid: 501 })
+    host.seed.unit(spec.legacy.label, old.files[0]!.content)
+    if (!enabled) host.enabled.delete(spec.legacy.label)
+    const entry = 'bin/hoai-watcher.mjs'
+    fs.writeFile(join(spec.bundleDir, entry), '// old')
+    fs.writeFile(join('/package', entry), '// next')
+    fs.writeFile('/package/package.json', '{"version":"2.0.0"}')
+    const bundle = await stageWatcherBundle({ fs, home, pluginRoot: '/package', files: [entry] })
+    const exec = async (file: string, args: readonly string[]) => {
+      if (file === 'systemd-run') {
+        await runWatcherActivation(spec, bundle.stage, { fs, exec, unlock: async () => {}, sleep: async () => {} })
+        return { code: 0, stdout: '', stderr: '', error: null, timedOut: false }
+      }
+      return host.exec(file, args)
+    }
+    const result = await installWatcherService(spec, { fs, bundle, exec })
+    assert.equal(result.ok, false)
+    assert.equal(fs.readFile(spec.legacy.files[0]!), old.files[0]!.content)
+    assert.equal(host.enabled.has(spec.legacy.label), enabled)
+    assert.deepEqual([...host.active], [spec.legacy.label])
+    assert.equal(fs.exists(spec.files[0]!.path), false)
+    assert.equal(host.enabled.has(spec.label), false)
+    assert.equal(fs.readFile(join(spec.bundleDir, entry)), '// old')
+  })
+}

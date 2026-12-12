@@ -723,19 +723,25 @@ for (const platform of ['darwin', 'linux', 'win32'] as const) {
 }
 
 for (const platform of ['darwin', 'linux'] as const) {
-  test(platform + ': the staged update of a pre-lock service checks its registrations before activation', async () => {
+  test(platform + ': a legacy help probe cannot authorize direct publication over a registration', async () => {
     const who = OWNER[platform], fs = memoryFs()
     const h = fakeServiceHost({ platform, fs, uid: process.getuid?.() ?? 501, managerHome: who.home })
+    const { verifyStagedWatcherUpgrade } = await import('../lib/watcher-service.mjs')
+    const installed = watcherServiceSpec({ ...who, platform, uid: process.getuid?.() ?? 501, env: {} })
+    const check = () => verifyStagedWatcherUpgrade(installed, { fs, exec: h.exec })
     const options = { platform, home: who.home, env: {}, fs, exec: h.exec, bundleDir: join(who.bundleDir, 'next'),
       out: () => {}, err: () => {} }
+    await assert.rejects(check)
     assert.equal(await watcherMain(['help'], options), 1)
     if (platform === 'darwin') h.seed.launchd(LEGACY_PLIST_PATH(who), legacyPlist(who))
     else h.seed.unit('bgos-watcher', legacyUnit(who))
-    assert.equal(await watcherMain(['help'], options), 0)
+    await check()
+    assert.equal(await watcherMain(['help'], options), 1)
     const second = watcherServiceSpec({ ...who, platform, env: { HOAI_SERVICE_NAMESPACE: 'second' } })
     const file = second.files[0]!, old = file.content.replace('HOAI_HELPER_LOCK_PROTOCOL', 'previous')
     if (platform === 'darwin') h.seed.launchd(file.path, old)
     else h.seed.unit(second.label, old)
+    await assert.rejects(check)
     assert.equal(await watcherMain(['help'], options), 1)
   })
 }

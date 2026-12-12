@@ -6,6 +6,8 @@ Notable changes to the HOAI Claude Code plugin.
 
 Same-label Helper upgrades on Linux and macOS keep the previous installation until the replacement acknowledges startup. The service manager owns recovery and records the outcome even if the calling unit stops. Installation checks readable login registrations and bounds manager inventory calls. A connector retries an unreadable switch marker before admitting work.
 
+Legacy service renames and automatic or job-triggered Helper refreshes now use the same admitted handoff on Linux and macOS. A queued installer returns its transaction ID, and a refused submission records its decision and releases its stage.
+
 ## 0.92.10
 
 The agent sees open missions in the order you chose. It starts at the top and moves on only when every open goal above is waiting on somebody. Older servers keep the previous order.

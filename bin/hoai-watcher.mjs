@@ -198,7 +198,7 @@ Usage:
                                             install + start the OS service
   hoai-watcher uninstall [--purge]          stop + unregister the service
                                             (--purge also deletes ~/.bgos-agent/watcher)
-  hoai-watcher status [--json]              manifest, service, credentials, last heartbeat
+  hoai-watcher status [--installation <id>] [--json]  installation decision or manifest, service, credentials, last heartbeat
   hoai-watcher enroll --file <json>         write credentials from the daemon's enroll JSON
                                             ({pairingId, token, backendUrl, machineId})
   hoai-watcher reconcile [--dry-run] [--intent <update|reconcile|restart_only|repair>]
@@ -218,7 +218,7 @@ Exit codes:
 
 /**
  * @param {readonly string[]} argv
- * @returns {{ command: string, flags: { file: string, pluginRoot: string, node: string, intent: string,
+ * @returns {{ command: string, flags: { file: string, pluginRoot: string, node: string, intent: string, installation?: string,
  *   dryRun: boolean, json: boolean, purge: boolean, verbose: boolean, help: boolean }, errors: string[] }}
  */
 export function parseWatcherArgs(argv) {
@@ -233,12 +233,13 @@ export function parseWatcherArgs(argv) {
     else if (arg === '--json') flags.json = true
     else if (arg === '--purge') flags.purge = true
     else if (arg === '--verbose' || arg === '-v') flags.verbose = true
-    else if (arg === '--file' || arg === '--plugin-root' || arg === '--node' || arg === '--intent') {
+    else if (arg === '--file' || arg === '--plugin-root' || arg === '--node' || arg === '--intent' || arg === '--installation') {
       const value = args[++i]
       if (value === undefined || value === '') errors.push(`${arg} needs a value`)
       else if (arg === '--file') flags.file = value
       else if (arg === '--plugin-root') flags.pluginRoot = value
       else if (arg === '--node') flags.node = value
+      else if (arg === '--installation') flags.installation = value
       else flags.intent = value
     } else if (arg.startsWith('-')) errors.push(`unknown flag: ${arg}`)
     else if (!command) command = arg.toLowerCase()
@@ -328,6 +329,10 @@ async function commandInstall({ m, flags, home, env, platform, fs, exec, scriptP
   finally { bundle.close(result?.ok) }
   for (const ran of result.ran) out(`[hoai-watcher]   ${ran.file} ${ran.args.join(' ')} -> rc ${ran.code}${ran.ignored && ran.code !== 0 ? ' (ignored)' : ''}`)
   for (const note of result.notes ?? []) out(`[hoai-watcher] ${note}`)
+  if (result.pending) {
+    out(`[hoai-watcher] ${result.message}. Check with hoai-watcher status --installation ${result.id}`)
+    return EXIT.OK
+  }
   if (!result.ok) {
     err(`[hoai-watcher] service install failed: ${result.message}`)
     return EXIT.FAILED
@@ -1152,16 +1157,21 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
     return EXIT.FAILED
   }
   if (flags.help || command === 'help') {
-    if (platform !== 'win32' && bundleDir === join(home, '.bgos-agent', 'watcher', 'next') &&
-        env.HOAI_HELPER_LOCK_PROTOCOL !== '1') {
+    if (platform !== 'win32' && bundleDir === join(home, '.bgos-agent', 'watcher', 'next')) {
+      // Older refresh callers interpret a successful help probe as permission
+      // to rename next/ over the live tree. Hand off a private copy, then veto
+      // that second publication even when the manager accepts the request.
       try {
-        const spec = m.service.watcherServiceSpec({ home, platform, env, nodePath: process.execPath,
-          bundleDir: dirname(bundleDir), uid: process.getuid?.() })
-        await m.service.verifyStagedWatcherUpgrade(spec, { fs: opts.fs ?? m.bundle.nodeFs(), exec: opts.exec ?? m.bundle.nodeExec() })
-      } catch (error) {
-        err('[hoai-watcher] ' + error.message)
-        return EXIT.FAILED
-      }
+        const fs = opts.fs ?? m.bundle.nodeFs()
+        const source = m.bundle.parseBundleManifest(fs.readFile(join(bundleDir, 'manifest.json')))
+        if (!source?.pluginRoot) throw Error('Cannot identify the staged Helper source.')
+        const result = await m.core.refreshWatcherIfStale({
+          platform, home, env, uid: process.getuid?.(), now, fs, exec: opts.exec ?? m.bundle.nodeExec(),
+          nodePath: process.execPath, pluginRoot: source.pluginRoot, manifest: m.bundle.readBundleManifest(home, fs),
+        })
+        err('[hoai-watcher] ' + result.message)
+      } catch (error) { err('[hoai-watcher] ' + error.message) }
+      return EXIT.FAILED
     }
     if (errors.length) for (const e of errors) err(`[hoai-watcher] ${e}`)
     usage()
@@ -1192,7 +1202,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
         const result = await withInstallationLock(common, unlock => m.service.adoptWatcherActivation(
           m.service.watcherServiceSpec(spec), stage, { fs, exec, unlock }))
         try { writeSync(1, JSON.stringify(result) + '\n') } catch (error) { if (error.code !== 'EPIPE') throw error }
-        return result.ok ? EXIT.OK : EXIT.FAILED
+        return result.ok || result.pending ? EXIT.OK : EXIT.FAILED
       }
       await withInstallationLock(common, unlock => m.service.runWatcherActivation(
         m.service.watcherServiceSpec(spec), stage, { fs, exec, unlock }))
@@ -1203,6 +1213,14 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
     case 'uninstall':
       return commandUninstall(common)
     case 'status':
+      if (flags.installation) {
+        try {
+          const result = m.service.watcherInstallationById(m.bundle.watcherHome(home), flags.installation, fs)
+          if (!result) throw Error('Unknown Helper installation.')
+          out(flags.json ? JSON.stringify(result) : result.message)
+          return result.ok || result.pending ? EXIT.OK : EXIT.FAILED
+        } catch (error) { err(error.message); return EXIT.FAILED }
+      }
       return commandStatus(common)
     case 'enroll':
       return commandEnroll(common)

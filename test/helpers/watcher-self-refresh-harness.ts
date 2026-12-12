@@ -13,6 +13,7 @@
 
 import './real-os-sentinel.ts'
 
+import { refreshManager } from './watcher-refresh-manager.ts'
 import { join } from 'node:path'
 
 import { runWatcher } from '../../lib/watcher-core.mjs'
@@ -122,13 +123,13 @@ export function watcherRun(
     platform: L.platform,
     fetch: backend.fetch,
     fs,
-    exec: async (file: string, args: readonly string[], execOpts?: unknown) => {
+    exec: refreshManager(L.home, fs, L.platform, L.node, async (file, args, execOpts) => {
       execs.push({ file, args: [...args] })
       const probe = args[args.length - 1] === 'help'
       if (probe) return { code: opts.probeCode ?? 0, stdout: '', stderr: '', error: null, timedOut: false }
       // Anything else (the windows pass's process listing above all) is the fake layer's.
       return host.exec(file, args, execOpts)
-    },
+    }),
     kill: host.kill,
     spawnDetached: (file: string, args: readonly string[]) => {
       spawns.push({ file, args: [...args] })
@@ -198,7 +199,7 @@ export async function realFilesRun(repo: string, base: string, opts: { platform?
   const realExec = nodeExec()
   // Linux is told it is darwin here: the cgroup guard would read this test runner's own cgroup.
   const platform = opts.platform ?? (process.platform === 'win32' ? 'win32' : 'darwin')
-  const stagedProbe = join(live, 'next', 'bin', 'hoai-watcher.mjs')
+  Object.assign(fs, { lockEngineSwap: () => trySupervisorLock(join(base, 'install.lock')) })
   const code = await runWatcher({
     home,
     trySupervisorLock: () => trySupervisorLock(join(base, 'machine.lock')),
@@ -206,14 +207,14 @@ export async function realFilesRun(repo: string, base: string, opts: { platform?
     platform,
     fetch: fakeBackend().fetch as any,
     fs,
-    exec: async (file: string, args: readonly string[], execOpts?: any) => {
+    exec: refreshManager(home, fs as unknown as MemoryFs, platform, process.execPath, async (file, args, execOpts) => {
       execs.push([file, ...args])
-      if (file === process.execPath && args.length === 2 && args[0] === stagedProbe && args[1] === 'help') {
+      if (file === process.execPath && args.length === 2 && args[0]?.startsWith(live + '/') && args[0]?.endsWith('/bin/hoai-watcher.mjs') && args[1] === 'help') {
         if (opts.probe === 'fails') return { code: 1, stdout: '', stderr: 'the staged bundle does not load (this test)', error: null, timedOut: false }
         return realExec(file, args, execOpts)
       }
       return host.exec(file, args, execOpts)
-    },
+    }),
     kill: host.kill,
     spawnDetached: (file: string) => {
       spawns.push(file)

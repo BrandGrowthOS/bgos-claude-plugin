@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
 import { bundleFingerprint, watcherHome } from '../lib/watcher-bundle.mjs'
 import { lastWatcherInstallation, runWatcherActivation, watcherInstallTrial, watcherServiceSpec } from '../lib/watcher-service.mjs'
 import { fakeServiceHost } from './helpers/fake-service-host.ts'
@@ -51,9 +52,14 @@ for (const platform of ['linux', 'darwin'] as const) {
       else host.seed.unit(old.label, old.files[0]!.content)
       // Each snapshot is the entire surviving filesystem and service-manager
       // state after an operation. No installer object crosses a boundary.
+      let stoppedAt = 0
       function snapshot(boundary: string) {
+        const stopped = Object.values(host.running()).every(count => count === 0)
+        if (!stopped) stoppedAt = 0
+        else if (!stoppedAt) stoppedAt = performance.now()
+        const outage = stoppedAt ? performance.now() - stoppedAt : 0
         assert.ok(fs.readFile(join(dir, entry)), boundary)
-        return { boundary, files: Object.fromEntries(fs.files), dirs: [...fs.dirs], modes: [...fs.modes],
+        return { boundary, outage, files: Object.fromEntries(fs.files), dirs: [...fs.dirs], modes: [...fs.modes],
           jobs: [...host.launchd], active: [...host.active], enabled: [...host.enabled] }
       }
       const cuts: ReturnType<typeof snapshot>[] = []
@@ -80,6 +86,9 @@ for (const platform of ['linux', 'darwin'] as const) {
       const result = await runWatcherActivation(spec, stage, { fs, exec, ...deps })
       assert.equal(result.ok, !rejectStart, result.message)
       let recoveries = 0
+      const maxGap = Number(/restart gap of at most (\d+) seconds/.exec(readFileSync(new URL('../README.md', import.meta.url), 'utf8'))?.[1]) * 1000
+      const gapTimes: number[] = []
+      const measured = new Set<string>()
       for (const cut of cuts) {
         const disk = memoryFs(cut.files, cut.dirs)
         for (const [file, mode] of cut.modes) disk.modes.set(file, mode)
@@ -90,8 +99,21 @@ for (const platform of ['linux', 'darwin'] as const) {
         const transaction = disk.exists(join(dir, 'install-transaction.json'))
         const receipt = disk.readFile(join(dir, 'install-results', id + '.json'))
         if (transaction || receipt) {
+          const interrupted = Object.values(next.running()).every(count => count === 0)
+          const start = performance.now()
+          const phase = JSON.parse(disk.readFile(join(dir, 'install-transaction.json')) ?? 'null')?.phase
+          if (interrupted && ['prepared', 'restoring'].includes(phase) && cut.boundary === 'writeFile ' + join(dir, entry) && !measured.has(phase)) {
+            // The manager restarts a dead worker after its one-second retry interval.
+            await new Promise(resolve => setTimeout(resolve, 1000))
+            measured.add(phase)
+          }
           const recovered = await runWatcherActivation(spec, stage, { fs: disk, exec: next.exec, ...deps })
           assert.equal(recovered.ok, receipt ? JSON.parse(receipt).ok : false, cut.boundary)
+          if (interrupted) {
+            const elapsed = cut.outage + performance.now() - start
+            gapTimes.push(elapsed)
+            assert.ok(elapsed <= maxGap, cut.boundary + ' recovery took ' + elapsed + ' ms against ' + maxGap)
+          }
           recoveries++
         }
         const version = receipt && JSON.parse(receipt).ok ? '2.0.0' : '1.0.0'
@@ -101,6 +123,10 @@ for (const platform of ['linux', 'darwin'] as const) {
         assert.equal(disk.readFile(join(dir, 'manifest.json')), manifest(version), cut.boundary)
         assert.equal(disk.readFile(definition), version === '2.0.0' ? spec.files[0]!.content : old.files[0]!.content, cut.boundary)
       }
+      assert.ok(measured.has('prepared'))
+      if (rejectStart) assert.ok(measured.has('restoring'))
+      assert.ok(gapTimes.length > 0)
+      t.diagnostic('Longest measured recovery after a zero-Helper cut: ' + Math.max(...gapTimes).toFixed(2) + ' ms')
       assert.ok(recoveries > 20)
       t.diagnostic(cuts.length + ' boundaries, ' + recoveries + ' fresh worker invocations')
     })
