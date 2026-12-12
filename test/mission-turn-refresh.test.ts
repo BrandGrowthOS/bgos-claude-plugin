@@ -162,6 +162,42 @@ test('a single ordered chat on an older replay gets the note without affecting u
   assert.doesNotMatch(text('13'), /Lower missions/)
 })
 
+test('an older truncated replay with two visible ordered chats warns neither chat', () => {
+  const d = daemon(async () => null)
+  const missions = [mission(101, { ownerOrder: 1 }), mission(102, { chatId: 13, ownerOrder: 1 })]
+  d.replay({ assistant_id: 7, truncated: true, missions })
+  for (const id of ['12', '13']) {
+    const text = turn.missionTurnContext(d.state().chats[id])!
+    assert.match(text, /^Work these top first\./)
+    assert.doesNotMatch(text, /Lower missions/)
+  }
+})
+
+test('socket and stream count missing active and paused missions only in their own chat', () => {
+  const d = daemon(async () => null)
+  const first = mission(101, { ownerOrder: 2 })
+  const other = mission(102, { chatId: 13, ownerOrder: 1 })
+  const missions = [first, other]
+  const text = (id: string) => turn.missionTurnContext(JSON.parse(JSON.stringify(d.state())).chats[id])!
+  d.replay({
+    assistant_id: 7, truncated: true, truncated_chat_ids: [12, 13], missions,
+    omitted_missions: [{ chatId: 12, active: 0, paused: 1 }, { chatId: 13, active: 2, paused: 0 }],
+  })
+  assert.match(text('12'), /Lower missions in this chat may be missing\. Replay omitted 0 active and 1 paused\./)
+  assert.match(text('13'), /Replay omitted 2 active and 0 paused\./)
+  const before = text('13')
+  d.replay({
+    assistantId: 7, truncated: true, truncatedChatIds: [12, 13], missions,
+    omittedMissions: [{ chatId: 12, active: 1, paused: 3 }, { chatId: 13, active: 2, paused: 0 }],
+  })
+  assert.match(text('12'), /Replay omitted 1 active and 3 paused\./)
+  assert.equal(text('13'), before)
+  frame(d, { ...first, updatedAt: NEW })
+  assert.match(text('12'), /Replay omitted 1 active and 3 paused\./)
+  d.replay({ assistantId: 7, truncated: false, missions })
+  for (const id of ['12', '13']) assert.doesNotMatch(text(id), /Lower missions|Replay omitted/)
+})
+
 test('a truncated legacy replay leaves the id list exactly as it was', () => {
   const d = daemon(async () => null)
   const rows = [mission(102), mission(101)]

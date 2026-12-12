@@ -14972,7 +14972,9 @@ function rememberMissionSelfWrite(mission: unknown): void {
 
 let missionTurnState: Record<string, any> | null = null
 // A later frame or goal check cannot complete a chat's cut replay.
-let missionTurnTruncatedChats = new Set<string>()
+type ReplayOmissions = { active: number; paused: number }
+// null means a previous server named the chat without sending counts.
+let missionTurnTruncatedChats = new Map<string, ReplayOmissions | null>()
 let missionTurnAnswered: Record<string, string | null> = {}
 let missionTurnAnswering = false
 // Keep a revision even after the last mission is removed. Comparing cache
@@ -15042,6 +15044,7 @@ function noteMissionTurnReplay(payload: unknown): void {
   const state = payload as {
     assistant_id?: unknown; assistantId?: unknown; missions?: unknown; truncated?: unknown
     truncated_chat_ids?: unknown; truncatedChatIds?: unknown
+    omitted_missions?: unknown; omittedMissions?: unknown
   }
   if (!Array.isArray(state.missions)) return
   const assistantId = state.assistant_id ?? state.assistantId
@@ -15057,21 +15060,35 @@ function noteMissionTurnReplay(payload: unknown): void {
   const previous = missionTurnTruncatedChats
   if (typeof state.truncated === 'boolean') {
     const ids = state.truncated_chat_ids ?? state.truncatedChatIds
-    missionTurnTruncatedChats = new Set<string>()
+    missionTurnTruncatedChats = new Map()
     if (state.truncated && Array.isArray(ids)) {
       for (const id of ids) {
-        if (Number.isSafeInteger(id) && id > 0) missionTurnTruncatedChats.add(String(id))
+        if (Number.isSafeInteger(id) && id > 0) missionTurnTruncatedChats.set(String(id), null)
+      }
+      const counts = state.omitted_missions ?? state.omittedMissions
+      if (Array.isArray(counts)) {
+        for (const row of counts) {
+          if (!Number.isSafeInteger(row?.chatId) || !missionTurnTruncatedChats.has(String(row.chatId))) continue
+          const { active, paused } = row
+          if (!Number.isSafeInteger(active) || !Number.isSafeInteger(paused) || active < 0 || paused < 0 || active + paused === 0) continue
+          missionTurnTruncatedChats.set(String(row.chatId), { active, paused })
+        }
       }
     } else if (state.truncated && !snapshots.some((m) => m.goalsOmitted)) {
       // Older replays gave only an agent-wide bit. Never spread it across chats.
       const seen = new Set(snapshots.map((m) => String(m.chatId)))
-      if (seen.size === 1) missionTurnTruncatedChats = seen
+      if (seen.size === 1) {
+        for (const id of seen) missionTurnTruncatedChats.set(id, null)
+      }
     }
   }
   for (const snapshot of snapshots) noteMissionTurnSnapshot(snapshot)
   // Even an unchanged revision or an empty replay can change just the note.
   if (missionTurnState && (previous.size !== missionTurnTruncatedChats.size ||
-      [...previous].some((id) => !missionTurnTruncatedChats.has(id)))) {
+      [...previous].some(([id, counts]) => {
+        const next = missionTurnTruncatedChats.get(id)
+        return next === undefined || next?.active !== counts?.active || next?.paused !== counts?.paused
+      }))) {
     setMissionTurnEntry(null, null)
   }
 }

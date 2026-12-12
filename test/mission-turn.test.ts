@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 
 import {
   MISSION_TURN_ASK_MAX_AGE_MS,
+  MISSION_TURN_MAX_CHATS,
   MISSION_TURN_REUSE_MS,
   freshMissionTurnEntry,
   missionTurnChatFor,
@@ -73,7 +74,46 @@ test('a paused mission counts as waiting and carries no instruction to tick it',
   const { text } = rendered([{ ...orderedMissions[0], status: 'paused' }, orderedMissions[1]])
   assert.match(text, /A paused mission counts as waiting; skip it\./)
   assert.match(text, /is paused in this chat/)
-  assert.doesNotMatch(text.split('\n\n')[0], /tick_mini_goal/)
+  assert.doesNotMatch(text.split('\n\n')[1], /tick_mini_goal/)
+})
+
+test('the turn keeps active missions first and owner order within both groups', () => {
+  const rows = orderedMissions.map((m, i) => ({ ...m, status: i % 2 === 0 ? 'paused' : 'active' }))
+  assert.deepEqual(rendered(rows.reverse()).ids, [1, 2, 4, 3])
+  const all = Array.from({ length: 11 }, (_, i) => ({
+    ...orderedMissions[0], id: i + 1, ownerOrder: i + 1, status: i === 9 ? 'paused' : 'active',
+  }))
+  assert.deepEqual(rendered(all).ids, [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 10])
+})
+
+test('a paused chat cannot displace an active chat at the cache limit', () => {
+  let state: any = null
+  for (let id = 1; id <= MISSION_TURN_MAX_CHATS + 1; id++) {
+    const status = id === MISSION_TURN_MAX_CHATS ? 'paused' : 'active'
+    state = mergeMissionTurnEntry(state, String(id), entryFromMission({ id, status, ownerOrder: 1 }), { now: NOW + id })
+  }
+  assert.ok(state.chats[1])
+  assert.ok(state.chats[MISSION_TURN_MAX_CHATS + 1])
+  assert.equal(state.chats[MISSION_TURN_MAX_CHATS], undefined)
+})
+
+test('the file limit drops a higher pause before the eleventh active mission', () => {
+  let state: any = null
+  const add = (id: number, status: string, title: string) => {
+    const m = { id, title, status, ownerOrder: id }
+    state = mergeMissionTurnEntry(state, '12', entryFromMission(m), { now: NOW + id })
+  }
+  for (let id = 1; id <= 9; id++) add(id, 'active', 'Demo')
+  add(10, 'paused', 'p'.repeat(128 * 1024))
+  assert.ok(state.chats['12'].missions[10])
+  add(11, 'active', 'a'.repeat(128 * 1024))
+  assert.ok(state.chats['12']?.missions[11])
+  assert.equal(state.chats['12'].missions[10], undefined)
+  assert.equal(Object.keys(state.chats['12'].missions).length, 10)
+  assert.match(missionTurnContext(state.chats['12'])!, /0 active and 1 paused/)
+  assert.ok(Buffer.byteLength(JSON.stringify(state)) <= 256 * 1024)
+  add(10, 'active', 'Resumed')
+  assert.doesNotMatch(missionTurnContext(state.chats['12'])!, /may be missing/)
 })
 
 test('a mission with no goals still has a line in its place', () => {
