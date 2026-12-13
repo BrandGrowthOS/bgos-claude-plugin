@@ -321,8 +321,10 @@ export function agentHost(t: any) {
      * every site did), then the notification wrapper's rawCard with its meta. The card the CLI gets. With `customText`, a
      * Custom reply: the `__custom__` sentinel and the words typed with it, as every site passes them. `posted` is whether
      * the button and its label are the ones this daemon posted on that card (server.ts postedButtons); by default they are.
+     * `humanPrincipal` is the row's person flag as every site reads it (isHumanClick): by default a signed in person
+     * tapped (true); pass false, undefined (absent) or any other value for a tap made with a machine credential.
      */
-    laneTap(opts: { lane: 'boot' | 'poll' | 'stream', tapperUserId: string | null, answeredAt?: unknown, receivedAt?: number, messageId?: number, chatId?: number, text?: string, customText?: string, posted?: boolean }): string {
+    laneTap(opts: { lane: 'boot' | 'poll' | 'stream', tapperUserId: string | null, answeredAt?: unknown, receivedAt?: number, messageId?: number, chatId?: number, text?: string, customText?: string, posted?: boolean, humanPrincipal?: unknown }): string {
       const chatId = opts.chatId ?? OWN_CHAT
       const tapped = opts.messageId ?? ++messageId
       const custom = typeof opts.customText === 'string'
@@ -333,7 +335,8 @@ export function agentHost(t: any) {
       const card = tapCard({
         tracker: life.tracker, lane: opts.lane, ownerUserId: OWNER, chatId: String(chatId), messageId: tapped,
         tapperUserId: opts.tapperUserId, answeredAt: 'answeredAt' in opts ? opts.answeredAt : new Date().toISOString(), receivedAt: opts.receivedAt ?? Date.now(),
-        callbackData, customText: opts.customText, posted: opts.posted ?? true, content,
+        callbackData, customText: opts.customText, posted: opts.posted ?? true,
+        humanPrincipal: 'humanPrincipal' in opts ? opts.humanPrincipal : true, content,
       })
       const meta: Record<string, string> = {
         chat_id: String(chatId), message_id: String(tapped), event_type: 'button_clicked', callback_data: callbackData,

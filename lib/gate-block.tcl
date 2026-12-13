@@ -315,6 +315,12 @@ proc hoai_has_words {raw} {
 # line looked like a menu, so a reworded live session was ended. A start up menu
 # has no empty box: its marker sits on an option with words, so a menu whose
 # marker is repainted alone is still named.
+# Real 2.1.346 paints a no-break space (U+00A0) after the empty box's marker,
+# then an inverse-video cursor cell. Accept that blank decoded or as raw bytes
+# (gatefix8, review rvgatefix7 finding 1).
+# Only a box painted after the last full screen clear or reset counts: an old
+# box in unread output is no longer on screen after one (gatefix8, review
+# rvgatefix7 finding 2). Without a full clear, keep the same box/menu trade.
 #
 # The screen is read through hoai_unescape, the pass words go through (gatefix6,
 # review rvgatefix5 finding 3): round 4's narrow CSI pass left a colour written
@@ -328,8 +334,12 @@ proc hoai_prompt_name {text} {
   set flat [hoai_unescape $text]
   set menu 0
   set rule {(?:\x2500|\xe2\x94\x80)}
-  set box [string map [list RULE $rule MARK $hoai_mark] {RULE[ \t\r\n]*MARK[ \t\r\n]*RULE}]
-  if {[regexp -- $box $flat]} { set hits {} } else { set hits [regexp -all -inline -indices -- $hoai_mark $flat] }
+  set box [string map [list RULE $rule MARK $hoai_mark] {RULE[ \t\r\n]*MARK(?:[ \t\r\n\xa0]|\xc2\xa0)*RULE}]
+  set screen $text
+  foreach at [regexp -all -inline -indices -- {\x1b\[[23]J|\u001bc} $text] {
+    set screen [string range $text [expr {[lindex $at 1] + 1}] end]
+  }
+  if {[regexp -- $box [hoai_unescape $screen]]} { set hits {} } else { set hits [regexp -all -inline -indices -- $hoai_mark $flat] }
   foreach hit [lreverse $hits] {
     set rest [string range $flat [expr {[lindex $hit 1] + 1}] end]
     if {![hoai_has_words $rest]} {

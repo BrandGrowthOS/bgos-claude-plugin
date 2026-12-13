@@ -755,6 +755,61 @@ test('gate block: a marker with only a rule after it is a prompt box, so a numbe
   assert.deepEqual(out, ['', '', '', '', 'unknown', 'unknown', '', '', '', '', '', 'unknown'])
 })
 
+test('gate block: the recorded no-break space and cursor cell in an empty box keep a repainted transcript from becoming a menu', async () => {
+  if (!expectBin) return requireExpect()
+  // Review rvgatefix7 finding 1: real 2.1.346 paints U+00A0 after the box marker,
+  // then an inverse-video cursor cell. An ASCII-only blank pattern missed that
+  // box and treated a past numbered message repainted after it as a new menu.
+  const RULE = '────────────────'
+  const TRANSCRIPT = '\x1b[2J\x1b[H Claude Code\r\n❯ 1. fix the login bug\r\n  2. then run the tests\r\n'
+  const BOX = RULE + '\r\r\n❯\u00a0\x1b[7m \x1b[27m\r\r\n' + RULE + '\r\n'
+  const REPAINT = '\x1b[3;1H❯ 1. fix the login bug'
+  const LONE_MARKER = '\x1b[9;1H❯\x1b[9;3H'
+  const LIVE_REWORDED = '  ⏵⏵ skip permissions mode (shift+tab to cycle)\r\n'
+  const paints = [
+    TRANSCRIPT + BOX + LIVE_REWORDED + REPAINT + LONE_MARKER,
+    TRANSCRIPT + BOX + LIVE_REWORDED + REPAINT,
+    TRANSCRIPT + BOX + REPAINT + LONE_MARKER,
+    TRANSCRIPT + '\x1b[9;1H' + RULE + '\x1b[10;1H❯\u00a0\x1b[7m \x1b[27m\x1b[11;1H' + RULE + LIVE_REWORDED + REPAINT,
+  ]
+  const out = await runHelpers(paints.flatMap((raw) => [
+    { proc: 'hoai_prompt_name', raw },
+    // The same UTF-8 bytes as a launch without LANG reads them.
+    { proc: 'hoai_prompt_name', raw: Buffer.from(raw).toString('latin1') },
+  ]))
+  assert.deepEqual(out, ['', '', '', '', '', '', '', ''])
+})
+
+test('gate block: a box before the last full screen clear does not hide the footerless menu now on screen', async () => {
+  if (!expectBin) return requireExpect()
+  // Review rvgatefix7 finding 2: a box anywhere in unread output suppressed all
+  // menu markers, even after a full clear removed it from the current screen.
+  const RULE = '────────────────'
+  const BOX = RULE + '\r\n❯ \r\n' + RULE + '\r\n'
+  const REAL_BOX = RULE + '\r\r\n❯\u00a0\x1b[7m \x1b[27m\r\r\n' + RULE + '\r\n'
+  const MENU = '\x1b[H Claude Code needs one more answer before it starts\r\n❯ 1. Continue\r\n  2. Exit\r\n'
+  const LIVE_REWORDED = '  ⏵⏵ skip permissions mode (shift+tab to cycle)\r\n'
+  const calls = [BOX, REAL_BOX].flatMap((box) => ['\x1b[2J', '\x1b[3J', '\x1bc'].flatMap((clear) => [
+    { proc: 'hoai_prompt_name', raw: box + clear + MENU },
+    { proc: 'hoai_prompt_name', raw: Buffer.from(box + LIVE_REWORDED + clear + MENU).toString('latin1') },
+  ]))
+  const out = await runHelpers([
+    ...calls,
+    // The last clear wins, including when earlier paints also held a box.
+    { proc: 'hoai_prompt_name', raw: BOX + '\x1b[2J' + REAL_BOX + '\x1bc' + MENU },
+    // A box painted after the last clear still keeps a transcript repaint live.
+    { proc: 'hoai_prompt_name', raw: BOX + '\x1b[2J' + REAL_BOX + MENU },
+    // Without a full clear, retain the existing healthy-session trade.
+    { proc: 'hoai_prompt_name', raw: BOX + MENU },
+    { proc: 'hoai_prompt_name', raw: BOX + '\x1b[0J' + MENU },
+  ])
+  assert.deepEqual(out, [
+    'unknown', 'unknown', 'unknown', 'unknown', 'unknown', 'unknown',
+    'unknown', 'unknown', 'unknown', 'unknown', 'unknown', 'unknown',
+    'unknown', '', '', '',
+  ])
+})
+
 test('gate block: a control string holds no line break, so an unended title, a line break and a bare BEL keep every line between', async () => {
   if (!expectBin) return requireExpect()
   // Review rvgatefix6 finding 2: the string body took CR and LF, so an unended title, then lines
