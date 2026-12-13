@@ -2,9 +2,17 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.19
+
+Owners can run a Claude Code agent on OpenRouter, Venice or a provider at any address they choose. For every provider, the launcher runs a local relay that translates requests when needed. It gives `claude` only the relay's loopback address (`127.0.0.1`) in `ANTHROPIC_BASE_URL` and a random local token in `ANTHROPIC_AUTH_TOKEN`. The provider key stays in the relay process and never enters `claude`'s environment.
+
+HOAI releases the key to the agent's own pairing. The same OS user is the boundary, as it is for Claude's own login. Any process of that user can read the pairing file and request the key.
+
 ## 0.92.18
 
-Claude Code agents can use OpenRouter, Venice or a custom provider. This release includes the provider support described under 0.92.16 together with the changes in 0.92.17. HOAI gives the key to the agent's own pairing. The same OS user is the boundary, as it is for Claude's own login. Any process of that user can read the pairing file and request the key.
+On Windows, the plugin now retries briefly when a virus scanner or another reader holds a private turn file open. This lets it save the turn context, signal that the turn is ready, and record a handled message once the reader lets go. If the file stays busy, the plugin keeps the previous file and removes its temporary copy.
+
+Agent launch updates and log messages now use the name shown in the app for that computer's switch. On Windows it is "Start with Windows". On macOS and Linux it is "The Helper keeps your agents running".
 
 ## 0.92.17
 

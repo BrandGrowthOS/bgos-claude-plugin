@@ -3,11 +3,9 @@
  * person's Claude account, or a provider (OpenRouter, Venice, any address)
  * with a key from their vault and a model.
  *
- * The promise is isolation: the provider's address and key reach ONLY that
- * agent's own claude, through the environment its launcher hands that one
- * child. Nothing machine wide, nothing in ~/.claude, nothing in a file. These
- * tests drive the real launcher (superviseClaude) for two agents on one
- * computer with every OS effect faked, and read what each child was given.
+ * The launcher keeps the provider's address and key in its local bridge.
+ * These tests drive superviseClaude with fake agents and inspect what each
+ * child receives, including a request through the real bridge on loopback.
  *
  * Run: npx tsx --test test/claude-code-brain.test.ts
  */
@@ -75,10 +73,11 @@ interface Spawned {
   opts: { env?: Record<string, string | undefined> } & Record<string, unknown>
 }
 
-function exitingChild(code = 0) {
+function exitingChild(work: Promise<void>) {
   const child = new EventEmitter() as EventEmitter & { kill: () => void }
   child.kill = () => child.emit('exit', null, 'SIGTERM')
-  setImmediate(() => child.emit('exit', code, null))
+  const exit = () => setImmediate(() => child.emit('exit', 0, null))
+  void work.then(exit, exit)
   return child
 }
 
@@ -106,8 +105,10 @@ function launchAgent(
   files: Map<string, string>,
   fetchImpl: unknown,
   env: Record<string, string | undefined> = { PATH: '/usr/bin' },
+  runClaude?: (env: Record<string, string | undefined>) => Promise<void>,
 ) {
   const spawns: Spawned[] = []
+  let work = Promise.resolve()
   const cwd = `/agents/${id}`
   files.set(`${cwd}/${FOLDER_PIN_FILE}`, id)
   files.set(
@@ -123,8 +124,10 @@ function launchAgent(
     readFile: (p: string) => files.get(p) ?? null,
     listDir: () => [],
     spawnImpl: ((file: string, args: readonly string[], opts: Spawned['opts']) => {
-      spawns.push({ file, args: [...args], opts })
-      return exitingChild(0)
+      const childEnv = { ...opts.env }
+      spawns.push({ file, args: [...args], opts: { ...opts, env: childEnv } })
+      if (file === 'claude' && runClaude) work = runClaude(childEnv)
+      return exitingChild(work)
     }) as never,
     spawnGateHelper: () => ({ pid: 1 }),
     writeErr: () => {},
@@ -141,7 +144,11 @@ function launchAgent(
     pidProcess: () => null,
     fetchImpl,
     brainRetryMs: 1,
-  } as never)
+  } as never).then(async (code) => {
+    // Let the launcher close the bridge before surfacing a failed child assertion.
+    await work
+    return code
+  })
   return { spawns, done }
 }
 
@@ -279,7 +286,7 @@ test('fetchClaudeCodeBrain: its own pairing in one header, no redirect, and an o
 
 // ---------------------------------------------------------------- isolation
 
-test('ISOLATION: two agents on one computer. The provider agent alone gets the address and key; the Claude account agent never sees either, and no file holds the key', async () => {
+test('ISOLATION: only the provider agent gets a local bridge, and neither agent nor any file holds the provider key', async () => {
   const files = new Map<string, string>()
   const fetchImpl = fakeBackend({ '871': OPENROUTER_BRAIN, '872': { source: 'account' } })
   // One shell for both, as on a real computer: whatever it carried reaches both launchers.
@@ -1133,68 +1140,53 @@ test('translator: an answer carrying the key in an encoded form is refused whole
   }
 })
 
-test('the launcher runs OpenRouter through its relay: claude\'s calls reach the provider with the key, which claude never held', async () => {
-  const up = await claudeUpstream((_req, _raw, res) => {
-    res.setHeader('content-type', 'application/json')
-    res.end('{"type":"message","content":[]}')
-  })
-  const files = new Map<string, string>()
-  const brain = { ...OPENROUTER_BRAIN, baseUrl: up.url }
-  let relayed: Promise<number> | null = null
-  const spawns: Spawned[] = []
-  const cwd = '/agents/881'
-  files.set(`${cwd}/${FOLDER_PIN_FILE}`, '881')
-  files.set(
-    `${HOME}/.bgos-agent/credentials-881.json`,
-    JSON.stringify({ assistantId: '881', pairingToken: 'pair-881', backendUrl: 'https://api.test.invalid' }),
-  )
-  const code = await superviseClaude(['--dangerously-skip-permissions'], {
-    platform: 'linux',
-    env: { PATH: '/usr/bin' },
-    home: HOME,
-    cwd,
-    scriptDir: '/home/example/bgos-claude-plugin/bin',
-    readFile: (p: string) => files.get(p) ?? null,
-    listDir: () => [],
-    spawnImpl: ((file: string, args: readonly string[], opts: Spawned['opts']) => {
-      spawns.push({ file, args: [...args], opts })
-      const child = new EventEmitter() as EventEmitter & { kill: () => void }
-      child.kill = () => child.emit('exit', null, 'SIGTERM')
-      // claude calls the address it was given, with the token it was given, while it runs.
-      relayed = fetch(`${opts.env!.ANTHROPIC_BASE_URL}/v1/messages`, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${opts.env!.ANTHROPIC_AUTH_TOKEN}`, 'content-type': 'application/json' },
-        body: '{"model":"qwen/qwen3-coder","max_tokens":1,"messages":[]}',
-      }).then((r) => r.status)
-      void relayed.finally(() => setImmediate(() => child.emit('exit', 0, null)))
-      return child
-    }) as never,
-    spawnGateHelper: () => ({ pid: 1 }),
-    writeErr: () => {},
-    exists: (p: string) => files.has(p),
-    writeFile: (p: string, c: string) => {
-      files.set(p, c)
-      return true
-    },
-    removeFile: (p: string) => files.delete(p),
-    print: () => {},
-    hasExpect: false,
-    stdinIsTTY: false,
-    listProcesses: () => [],
-    pidProcess: () => null,
-    fetchImpl: fakeBackend({ '881': brain }),
-    brainRetryMs: 1,
-  } as never)
-  try {
-    assert.equal(code, 0)
-    assert.equal(await relayed, 200)
-    assert.equal(up.seen.length, 1)
-    assert.equal(up.seen[0]!.headers.authorization, `Bearer ${KEY}`)
-    assert.equal(up.seen[0]!.url, '/openrouter/api/v1/messages')
-    const env = claudeOf(spawns).opts.env!
-    assert.notEqual(env.ANTHROPIC_AUTH_TOKEN, KEY)
-    for (const value of Object.values(env)) assert.ok(!String(value).includes(KEY))
-  } finally {
-    await up.close()
+// Exercise both formats for every provider the launcher accepts. The stand-in
+// for claude must reach the real bridge using only its spawn environment.
+for (const [provider, providerName, key] of [
+  ['openrouter', 'OpenRouter', KEY],
+  ['venice', 'Venice', VENICE_KEY],
+  ['other', 'Custom', 'custom-made-up-test-key-2222'],
+]) {
+  for (const format of ['anthropic', 'openai']) {
+    test(`launcher isolates ${providerName} (${format}) behind a loopback URL and local token`, async () => {
+      const up = await claudeUpstream((_req, _raw, res) => {
+        res.setHeader('content-type', 'application/json')
+        const reply = format === 'anthropic'
+          ? { type: 'message', content: [{ type: 'text', text: 'hello' }] }
+          : { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'hello' } }] }
+        res.end(JSON.stringify(reply))
+      })
+      try {
+        const upstream = new URL(up.url).origin
+        const baseUrl = `${upstream}/${provider}/api`
+        const brain = { ...OPENROUTER_BRAIN, provider, providerName, key, format, baseUrl }
+        const shell = { PATH: '/usr/bin', ANTHROPIC_API_KEY: key, ANTHROPIC_AUTH_TOKEN: key, ANTHROPIC_BASE_URL: baseUrl }
+        const run = launchAgent('881', new Map(), fakeBackend({ '881': brain }), shell, async (env) => {
+          const url = env.ANTHROPIC_BASE_URL
+          const token = env.ANTHROPIC_AUTH_TOKEN
+          assert.match(String(url), /^http:\/\/127\.0\.0\.1:\d+$/)
+          assert.notEqual(url, upstream)
+          assert.match(String(token), /^hoai-local-[0-9a-f]{48}$/)
+          assert.equal(env.ANTHROPIC_API_KEY, undefined)
+          assert.ok(!JSON.stringify(env).includes(key), 'no variable holds the provider key')
+          const response = await fetch(`${url}/v1/messages`, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+            body: JSON.stringify({ model: brain.modelId, max_tokens: 16, messages: [{ role: 'user', content: 'hi' }] }),
+          })
+          assert.equal(response.status, 200)
+          assert.equal((await response.json()).content[0].text, 'hello')
+        })
+        assert.equal(await run.done, 0)
+        const env = claudeOf(run.spawns).opts.env!
+        assert.equal(up.seen.length, 1)
+        const sent = up.seen[0]!
+        assert.equal(sent.url, `/${provider}/api/${format === 'anthropic' ? 'v1/messages' : 'chat/completions'}`)
+        assert.equal(sent.headers.authorization, `Bearer ${key}`)
+        assert.ok(!JSON.stringify(sent.headers).includes(env.ANTHROPIC_AUTH_TOKEN!))
+      } finally {
+        await up.close()
+      }
+    })
   }
-})
+}

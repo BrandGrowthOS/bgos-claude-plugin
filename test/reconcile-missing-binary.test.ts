@@ -59,14 +59,14 @@ describe('always-on reconcile with a missing supervisor binary', () => {
     expect(winLine).toContain('DISABLED')
     expect(winLine).toContain('per-machine watcher installs')
     expect(winLine).toContain('Windows supervisor')
-    expect(winLine).toContain('Keep agents')
-    expect(winLine).toContain('running is on for this computer')
+    expect(winLine).toContain('Start with Windows')
+    expect(winLine).toContain('is on for this computer')
     expect(winLine).toContain('Logged once')
     expect(winLine).not.toContain('until Windows support ships')
   })
 
   it('on win32 the once-only line itself, not the comment above it, names the watcher and the switch', () => {
-    // The branch's WHY comment says "Keep agents running is on for this
+    // The branch's WHY comment says "Start with Windows is on for this
     // computer" too, so a scan of the whole branch stayed green with the words
     // gone from the line an operator actually reads. This reads only the
     // string literals of the log( call.
@@ -79,7 +79,7 @@ describe('always-on reconcile with a missing supervisor binary', () => {
     const said = [...reconcileBody.slice(logAt, logEnd).matchAll(/`([^`]*)`/g)].map((m) => m[1]).join('')
     expect(said).toContain('always-on reconcile DISABLED on this Windows host')
     expect(said).toContain('The per-machine watcher installs the Windows supervisor (a logon Scheduled Task)')
-    expect(said).toContain('when Keep agents running is on for this computer in HOAI (Settings, Computers)')
+    expect(said).toContain('when Start with Windows is on for this computer in HOAI (Settings, Computers)')
     expect(said).toContain('Logged once.')
     expect(said).not.toContain('until Windows support ships')
   })

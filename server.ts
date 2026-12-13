@@ -21372,17 +21372,17 @@ async function reconcileAlwaysOn(): Promise<void> {
     // the real state). So: stand down ONCE, and say the true thing. Since
     // mission 104 (design G7) the true thing is WHO does it instead: the
     // per-machine watcher's keep-alive sweep registers this agent's logon
-    // Scheduled Task when Keep agents running is on for this computer, so
+    // Scheduled Task when Start with Windows is on for this computer, so
     // the line points there rather than at a Windows port of this script.
     reconcileDisabledReason = 'the daemon does not install the Windows supervisor'
     log(
       `always-on reconcile DISABLED on this Windows host: this daemon does not ` +
         `install a per-agent supervisor here. The per-machine watcher installs ` +
-        `the Windows supervisor (a logon Scheduled Task) when Keep agents ` +
-        `running is on for this computer in HOAI (Settings, Computers). ` +
+        `the Windows supervisor (a logon Scheduled Task) when Start with Windows ` +
+        `is on for this computer in HOAI (Settings, Computers). ` +
         `Logged once.`,
     )
-    // The stand-down report says so only when Keep agents running is known to
+    // The stand-down report says so only when Start with Windows is known to
     // be ON for this agent (Data, PR #203): sent whatever the setting, it came
     // from every Windows box once per boot. The switch is the row the reconcile
     // reads below (the computer's switch marks every Claude Code agent on it
