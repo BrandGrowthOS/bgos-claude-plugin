@@ -346,7 +346,12 @@ function readManagedContext() {
     const clientId = crypto.createHash("sha256").update(JSON.stringify([CLIENT_ID, context.actingUserId, context.chatId, context.sessionId])).digest("hex");
     const recipient = context.actingUserId !== context.ownerUserId;
     const headers = recipient ? { "X-BGOS-Acting-User": context.actingUserId } : {};
-    return Object.freeze({ valid: true, clientId, actingUserId: context.actingUserId, headers: Object.freeze(headers), recipient });
+    // Only the signed context at admission can name the calling turn.
+    const named = context.basis;
+    const basis = !recipient && named && Object.keys(named).length === 2 &&
+      (named.kind === "owner_message" || named.kind === "owner_task") &&
+      typeof named.id === "string" && /^[1-9][0-9]{0,14}$/.test(named.id) ? Object.freeze(named) : null;
+    return Object.freeze({ valid: true, clientId, actingUserId: context.actingUserId, headers: Object.freeze(headers), recipient, basis });
   } catch { return CONTEXT_REFUSAL; }
 }
 const relayClientId = context => context?.clientId || CLIENT_ID;
@@ -552,11 +557,12 @@ async function profileSend(message, signal, context, authority, pending) {
 }
 async function profileSendInTurn(message, signal, context, authority, pending) {
   const clientId = relayClientId(context), scope = { assistantId: authority.assistantId, clientId, authority, waitMs: 0 };
+  const call = { ...scope, message, basis: context?.basis ?? null };
   let sent = false, dispatched = false, busySince = null, busyWait = BUSY_FIRST_WAIT_MS;
   try {
     signal?.throwIfAborted();
     const started = Date.now(); sent = true;
-    let response = await profileFetch("/call", { ...scope, message }, signal, context, 8 * 1024 * 1024 + 64 * 1024);
+    let response = await profileFetch("/call", call, signal, context, 8 * 1024 * 1024 + 64 * 1024);
     for (;;) {
       if (response.status >= 200 && response.status < 300 && response.payload.status === "done") return { ok: true, message: response.payload.message || {} };
       if (response.status >= 200 && response.status < 300 && response.payload.status === "pending" && PROFILE_UUID.test(response.payload.rpcId)) {
@@ -575,7 +581,7 @@ async function profileSendInTurn(message, signal, context, authority, pending) {
         if (left > 0) {
           await sleep(Math.max(25, Math.min(busyWait, left)), signal);
           busyWait = Math.min(BUSY_LONGEST_WAIT_MS, busyWait * 2);
-          response = await profileFetch("/call", { ...scope, message }, signal, context, 8 * 1024 * 1024 + 64 * 1024); continue;
+          response = await profileFetch("/call", call, signal, context, 8 * 1024 * 1024 + 64 * 1024); continue;
         }
         return { ok: false, code: RUNTIME_BUSY_CODE, busy: true, sent: false, text: `${RUNTIME_BUSY_CODE}: ${RUNTIME_BUSY_TEXT}` };
       }
@@ -715,7 +721,7 @@ async function relaySend(message, signal, context, pending) {
   signal?.throwIfAborted();
   const authority = profileScopes.get(relayClientId(context));
   if (authority) return profileSend(message, signal, context, authority, pending);
-  const body = { clientId: relayClientId(context), message, waitMs: RELAY_WAIT_MS };
+  const body = { clientId: relayClientId(context), message, waitMs: RELAY_WAIT_MS, basis: context?.basis ?? null };
   if (RELAY.assistantId) body.assistantId = RELAY.assistantId;
   const startedAt = Date.now();
   let collecting = false; // true once the call went pending: from then on it was SENT, whatever the answer

@@ -90,6 +90,8 @@ export interface VaultToolDeps {
   ownerId: string
   /** Who the current turn was admitted for. Only the owner may use the vault. */
   actingUserId: string
+  /** Captured at admission. Only fill preparation names the calling turn. */
+  basis?: Readonly<{ kind: 'owner_message' | 'owner_task'; id: string }> | null
   apiBase: string
   pairingToken: string
   /** The agent's vault host folder (lib/vault-host.mjs vaultHostDir). */
@@ -247,7 +249,7 @@ export async function handleVaultTool(name: string, args: unknown, deps: VaultTo
     // The same check the server and desktop make, before anything leaves here.
     if (!verifyFillIntent(intent, signature, host.identityPublic)) throw new ToolRefusal('VAULT_UNAVAILABLE')
     const answer = await call('POST', `items/${input.itemId}/fill`, {
-      body: { sessionId: input.sessionId, tabId: input.tabId, origin: input.origin, intent, signature },
+      body: { sessionId: input.sessionId, tabId: input.tabId, origin: input.origin, intent, signature, basis: deps.basis ?? null },
     })
     const ticket = isRow(answer) ? str(answer.ticket) : null
     if (!ticket || !/^[A-Za-z0-9_-]{43}$/.test(ticket)) throw new ToolRefusal('VAULT_UNAVAILABLE')

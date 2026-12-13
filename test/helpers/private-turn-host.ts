@@ -207,6 +207,7 @@ export function agentHost(t: any) {
       ownerUserId: OWNER, markerPaths,
       fires: { handledAt: (key: string) => ledger.handledAt(key), record: (key: string) => { recorded.push(key); return ledger.record(key) } },
       onRevoke: (info: any) => { lines.push(privateRevokeLine(info)); publish() },
+      onBasisChange: () => publish(),
       onReplay: (replay: any) => lines.push((privateTurn as any).privateReplayLine(replay)),
     }
     if (typeof (privateTurn as any).privateEndedLine === 'function') options.onEnded = (info: any) => lines.push((privateTurn as any).privateEndedLine(info))
