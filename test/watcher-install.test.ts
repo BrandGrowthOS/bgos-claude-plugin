@@ -19,8 +19,10 @@ import {
   WatcherBundleIncompleteError,
   installWatcherBundle,
   nodeFs,
+  stagedPublication,
   watcherHome,
 } from '../lib/watcher-bundle.mjs'
+import { memoryFs } from './helpers/memory-fs.ts'
 import {
   BUNDLE_INCOMPLETE_CODE,
   WATCHER_INSTALL_OP,
@@ -395,6 +397,26 @@ test('a queued installation reports its transaction while the service step is ru
   assert.equal(last.state, 'running')
   assert.deepEqual(stepStates(last).at(-1), ['service', 'running'])
   assert.ok(String(last.message).includes(id))
+  assert.equal(h.removals(), 0)
+})
+
+test('the RPC finalizer preserves the worker and bootstrap named by a canceled installation', async () => {
+  const fs = memoryFs(), dir = watcherHome('/fixture'), id = '.install-' + crypto.randomUUID()
+  const stage = join(dir, id), worker = join(stage, 'owner/bin/hoai-watcher.mjs'), plist = join(stage, 'owner.plist')
+  const bundle = stagedPublication(dir, stage, fs)
+  const decision = { id, ok: false, canceled: true, message: 'Installation canceled' }
+  const h = harness({
+    bundle: async () => bundle,
+    installService: async () => {
+      fs.writeFile(worker, '// Installation canceled.\n')
+      fs.writeFile(plist, 'retained bootstrap')
+      fs.writeFile(join(dir, 'install-results', id + '.json'), JSON.stringify(decision))
+      return decision
+    },
+  })
+  await h.handler.handle(FRAME)
+  assert.equal(h.progress.at(-1)?.state, 'failed')
+  assert.ok(fs.exists(worker) && fs.exists(plist))
   assert.equal(h.removals(), 0)
 })
 
