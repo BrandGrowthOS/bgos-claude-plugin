@@ -37,11 +37,11 @@ import {
   buildGateAutoAcceptExpect,
   readGateBlock,
 } from '../bin/hoai-core.mjs'
+import { expectBin } from './helpers/gate-expect'
 import { scratchDir } from './helpers/scratch-dirs'
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 const agentSource = readFileSync(join(repoRoot, 'bin', 'bgos-agent'), 'utf8')
-const expectBin = ['/usr/bin/expect', '/opt/homebrew/bin/expect', '/usr/local/bin/expect'].find((p) => existsSync(p))
 const SLOW = { timeout: 90_000 }
 
 function expectOrSkip(t: TestContext): boolean {

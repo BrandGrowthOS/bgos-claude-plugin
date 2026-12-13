@@ -333,7 +333,8 @@ proc hoai_prompt_name {text} {
   if {[regexp -- $hoai_theme_words $text]} { return theme }
   set flat [hoai_unescape $text]
   set menu 0
-  set rule {(?:\x2500|\xe2\x94\x80)}
+  # Use \u for the decoded rule. Tcl 8.6 and 9 take only two hex digits after \x in a regexp.
+  set rule {(?:\u2500|\xe2\x94\x80)}
   set box [string map [list RULE $rule MARK $hoai_mark] {RULE[ \t\r\n]*MARK(?:[ \t\r\n\xa0]|\xc2\xa0)*RULE}]
   set screen $text
   foreach at [regexp -all -inline -indices -- {\x1b\[[23]J|\u001bc} $text] {

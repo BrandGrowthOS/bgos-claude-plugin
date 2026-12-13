@@ -26,6 +26,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
+import { expectBin } from './helpers/gate-expect'
 import { scratchDir } from './helpers/scratch-dirs'
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -142,8 +143,6 @@ test('gate block: every byte is ASCII, so a glyph it matches is written as an es
 })
 
 // -- behaviour, under a real expect --------------------------------------------
-
-const expectBin = ['/usr/bin/expect', '/opt/homebrew/bin/expect', '/usr/local/bin/expect'].find((p) => existsSync(p))
 
 /**
  * These tests return early where expect is not installed, and an early return reports PASS. So CI
@@ -810,6 +809,17 @@ test('gate block: a box before the last full screen clear does not hide the foot
   ])
 })
 
+test('gate block: literal %00 around a marker cannot hide a footerless menu as an empty box', async () => {
+  if (!expectBin) return requireExpect()
+  // In Tcl 8.6 and 9 the regexp \x2500 matches the three characters "%00".
+  const menu = '❯ 1. Continue\r\n  2. Exit\r\n'
+  const out = await runHelpers([
+    { proc: 'hoai_prompt_name', raw: '%00\r\n❯ \r\n%00\r\n' + menu },
+    { proc: 'hoai_prompt_name', raw: '─\r\n❯ \r\n─\r\n' + menu },
+  ])
+  assert.deepEqual(out, ['unknown', ''])
+})
+
 test('gate block: a control string holds no line break, so an unended title, a line break and a bare BEL keep every line between', async () => {
   if (!expectBin) return requireExpect()
   // Review rvgatefix6 finding 2: the string body took CR and LF, so an unended title, then lines
@@ -908,14 +918,15 @@ const PTY_EXIT = /\[pty-exit (\d+)\]\n/
 
 function ptyCommand(harness: string): string[] {
   // BSD script (macOS): script -q file command... ; util-linux script (CI): script -q -e -c 'command' file
+  // Keep the selected binary and harness paths out of both shells' command text.
   const run = process.platform === 'darwin'
-    ? `'${scriptBin}' -q /dev/null '${expectBin}' -f '${harness}'`
-    : `'${scriptBin}' -q -e -c "'${expectBin}' -f '${harness}'" /dev/null`
+    ? `'${scriptBin}' -q /dev/null "$gate_expect" -f "$gate_harness"`
+    : `'${scriptBin}' -q -e -c '"$gate_expect" -f "$gate_harness"' /dev/null`
   // script's input must be a real pipe: macOS script refuses a socket (Node's stdio pipes) and a
   // FIFO (socket backed there) with "tcgetattr/ioctl: Operation not supported on socket". So sh
   // pipes cat into it. The input stays open for the whole run (BSD script types an end of input
   // into the pty as ^D), and the marker says when script is done, so the test can close it.
-  return ['-c', `cat | { ${run}; echo "[pty-exit $?]"; }`]
+  return ['-c', `export gate_expect="$1" gate_harness="$2"; cat | { ${run}; echo "[pty-exit $?]"; }`, 'sh', expectBin!, harness]
 }
 
 function pidAlive(pid: number): boolean {
