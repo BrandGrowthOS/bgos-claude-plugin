@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.20
+
+If the drive cannot identify the temporary file or folder for a website upload, the agent stops before sending the file. It now explains why and tells you who to ask for help.
+
 ## 0.92.17
 
 **An agent can make a picture with a key its owner assigned, without ever seeing the key.** The new tool `make_assigned_image` asks the owner's own desktop holder for one 1024 by 1024 picture. The holder keeps the key, checks the owner's limits and returns checked PNG bytes and a receipt id; the plugin saves the picture in the agent's folder (`.hoai/assigned-images`) and answers with its path and the receipt. The tool follows its assignment, so it needs no fresh message, card or tap per use and works while the owner is away. A turn another person or a peer agent reached is refused before anything is read or sent, and so is any platform but macOS. A lease is reused while it has time left and reopened once, for the same operation, when the holder has closed it. No answer or log line carries the key, the lease pass, the pairing token or the signing key.
