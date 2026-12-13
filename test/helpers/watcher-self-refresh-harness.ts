@@ -14,6 +14,7 @@
 import './real-os-sentinel.ts'
 
 import { refreshManager } from './watcher-refresh-manager.ts'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 
 import { runWatcher } from '../../lib/watcher-core.mjs'
@@ -199,7 +200,8 @@ export async function realFilesRun(repo: string, base: string, opts: { platform?
   const realExec = nodeExec()
   // Linux is told it is darwin here: the cgroup guard would read this test runner's own cgroup.
   const platform = opts.platform ?? (process.platform === 'win32' ? 'win32' : 'darwin')
-  Object.assign(fs, { lockEngineSwap: () => trySupervisorLock(join(base, 'install.lock')) })
+  Object.assign(fs, { lockEngineSwap: (key: string) =>
+    trySupervisorLock(join(base, createHash('sha256').update(key).digest('hex') + '.lock')) })
   const code = await runWatcher({
     home,
     trySupervisorLock: () => trySupervisorLock(join(base, 'machine.lock')),

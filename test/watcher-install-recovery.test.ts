@@ -20,7 +20,9 @@ for (const phase of ['trial', 'restoring']) {
     fs.writeFile(join(dir, entry), '// fixture')
     const fingerprint = bundleFingerprint(dir, fs, [entry])
     fs.writeFile(join(phase === 'trial' ? stage : dir, 'manifest.json'), JSON.stringify({ version: '2.0.0', fingerprint, files: [entry] }))
-    fs.writeFile(join(dir, 'install-transaction.json'), JSON.stringify({ id, phase }))
+    const spec = watcherServiceSpec({ home, platform: 'darwin', uid, nodePath: '/fixture/node' })
+    fs.writeFile(join(stage, 'activation.json'), JSON.stringify(spec.activation))
+    fs.writeFile(join(dir, 'install-transaction.json'), JSON.stringify({ id, phase, original: spec.files[0]!.content, mode: 0o644 }))
     const decision = { id, ok: phase === 'trial', message: phase === 'trial' ? 'installed' : 'restored' }
     const admitted = watcherInstallTrial(dir, fs, async () => {
       const ack = fs.readFile(join(stage, 'ready.json'))
@@ -99,8 +101,9 @@ for (const platform of ['linux', 'darwin'] as const) {
         for (const name of cut.active) next.active.add(name)
         for (const name of cut.enabled) next.enabled.add(name)
         const transaction = disk.exists(join(dir, 'install-transaction.json'))
-        const receipt = disk.readFile(join(dir, 'install-results', id + '.json'))
-        if (transaction || receipt) {
+        const journal = JSON.parse(disk.readFile(join(dir, 'install-records', id + '.json')) ?? 'null')
+        const receipt = journal?.decision ? JSON.stringify(journal.decision) : null
+        if (transaction || receipt || journal && journal.phase !== 'submitted') {
           const interrupted = Object.values(next.running()).every(count => count === 0)
           const start = performance.now()
           const phase = JSON.parse(disk.readFile(join(dir, 'install-transaction.json')) ?? 'null')?.phase

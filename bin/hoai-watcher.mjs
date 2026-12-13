@@ -454,6 +454,7 @@ async function commandStatus({ m, flags, home, env, platform, fs, exec, out }) {
   }
   out(`[hoai-watcher] bundle     : ${manifest ? `${manifest.version} (${manifest.fingerprint.slice(0, 12)}) installed ${manifest.installedAt ?? '?'} from ${manifest.pluginRoot ?? '?'}` : 'not installed'}`)
   out(`[hoai-watcher] service    : ${status.service.kind ?? '-'} ${status.service.label ?? ''} ${status.service.active ? 'active' : 'inactive'}${status.service.output ? ` (${status.service.output.split(/\r?\n/)[0]})` : ''}`)
+  if (status.installation) out(`[hoai-watcher] installation: ${status.installation.id ?? '-'} ${status.installation.message ?? ''}`)
   const oldName = status.service.legacy
   if (oldName && oldName.state !== 'absent') {
     out(`[hoai-watcher] old name   : ${oldName.label} ${oldName.state === 'own' ? 'installed from this HOME (the next install renames it)' : `left alone (${oldName.home ? `installed from ${oldName.home}` : 'its HOME could not be read'})`}`)
@@ -1198,23 +1199,13 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
       const installedHome = dirname(dirname(dir))
       if (!['darwin', 'linux'].includes(platform) || dir !== m.bundle.watcherHome(installedHome) ||
           (!legacyWorker && bundleDir !== join(stage, 'owner'))) throw Error('Invalid staged Helper activation.')
-      const result = await withInstallationLock(common, async unlock => {
-        const input = m.service.watcherActivationInput(dir, id, fs, platform)
-        if (input?.recoveryRequired) return input
-        if (!input || input.canceled) {
-          const decision = await m.service.reconcileWatcherSubmission(installedHome, platform, id, { fs, exec })
-          if (decision) return decision
-          throw Error('Cannot identify the staged Helper activation. Restore its activation journal.')
-        }
-        const spec = m.service.watcherServiceSpec(input)
-        return legacyWorker ? m.service.adoptWatcherActivation(spec, stage, { fs, exec, unlock }) :
-          m.service.runWatcherActivation(spec, stage, { fs, exec, unlock })
-      })
+      const result = await withInstallationLock(common, unlock =>
+        m.service.deliverWatcherInstallation(installedHome, platform, id, { fs, exec, unlock }, legacyWorker))
       if (legacyWorker) {
         try { writeSync(1, JSON.stringify(result) + '\n') } catch (error) { if (error.code !== 'EPIPE') throw error }
         return result.ok || result.pending ? EXIT.OK : EXIT.FAILED
       }
-      if (result.recoveryRequired) err(result.message)
+      if (result.recoveryRequired) { err(result.message); return EXIT.FAILED }
       // A handled rollback is terminal too. The caller reads the decision
       // from disk. An interrupted recovery throws, so the manager retries it.
       return EXIT.OK
@@ -1224,11 +1215,17 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
     case 'status':
       if (flags.installation) {
         try {
-          const result = m.service.watcherInstallationById(m.bundle.watcherHome(home), flags.installation, fs)
+          const result = await withInstallationLock(common, async () =>
+            await m.service.reconcileWatcherSubmission(home, platform, flags.installation, { fs, exec }) ??
+            m.service.watcherInstallationById(m.bundle.watcherHome(home), flags.installation, fs))
           if (!result) throw Error('Unknown Helper installation.')
           out(flags.json ? JSON.stringify(result) : result.message)
           return result.ok || result.pending ? EXIT.OK : EXIT.FAILED
         } catch (error) { err(error.message); return EXIT.FAILED }
+      }
+      if (platform === 'darwin' || platform === 'linux') {
+        for (const id of m.service.watcherInstallationsToReconcile(m.bundle.watcherHome(home), fs))
+          await withInstallationLock(common, () => m.service.reconcileWatcherSubmission(home, platform, id, { fs, exec }))
       }
       return commandStatus(common)
     case 'enroll':

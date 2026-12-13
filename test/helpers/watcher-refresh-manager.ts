@@ -1,5 +1,5 @@
 import { basename, dirname, join } from 'node:path'
-import { runWatcherActivation, watcherServiceSpec } from '../../lib/watcher-service.mjs'
+import { runWatcherActivation, watcherActivationInput, watcherServiceSpec } from '../../lib/watcher-service.mjs'
 import { fakeServiceHost, type ExecResult } from './fake-service-host.ts'
 import type { MemoryFs } from './memory-fs.ts'
 
@@ -17,7 +17,7 @@ export function refreshManager(home: string, fs: MemoryFs, platform: string, nod
   const exec = async (cmd: string, args: readonly string[], opts?: any): Promise<ExecResult> => {
     if (cmd === 'systemd-run' || args.at(-1)?.endsWith('/owner.plist')) {
       stage = cmd === 'systemd-run' ? dirname(dirname(dirname(args.at(-2)!))) : dirname(args.at(-1)!)
-      const activation = JSON.parse(fs.readFile(join(stage, 'activation.json'))!)
+      const activation = watcherActivationInput(spec.bundleDir, basename(stage), fs, platform)
       await runWatcherActivation(watcherServiceSpec(activation), stage, { fs, exec, unlock: async () => {}, sleep: async () => {} })
       return { code: 0, stdout: '', stderr: '', error: null, timedOut: false }
     }

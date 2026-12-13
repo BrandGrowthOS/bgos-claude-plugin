@@ -12,7 +12,7 @@ const ok = { code: 0, stdout: '', stderr: '', error: null, timedOut: false }
 const lost = { ...ok, code: 1, stderr: 'Transport endpoint is not connected' }
 const stopped = { ...ok, stdout: 'state = not running\nlast exit code = 0' }
 
-function installation(platform: 'darwin' | 'linux') {
+function installation(platform: 'darwin' | 'linux', previousSubmitter = false) {
   const home = '/fixture', fs = memoryFs(), uid = 501
   const spec = watcherServiceSpec({ home, platform, uid, nodePath: '/fixture/node' })
   const host = fakeServiceHost({ fs, platform, uid, managerHome: home })
@@ -25,7 +25,16 @@ function installation(platform: 'darwin' | 'linux') {
   let submit: Command = () => lost
   let lookup: Command = () => absent
   const exec = async (file: string, args: readonly string[]) => {
-    if (file === 'systemd-run' || args.at(-1)?.endsWith('/owner.plist')) return submit(args)
+    if (file === 'systemd-run' || args.at(-1)?.endsWith('/owner.plist')) {
+      if (previousSubmitter) {
+        // Recreate the files a still-suspended 0.92.15 submitter actually left.
+        const stage = file === 'systemd-run' ? dirname(dirname(dirname(args.at(-2)!))) : dirname(args.at(-1)!)
+        const id = basename(stage)
+        fs.rm(join(spec.bundleDir, 'install-records', id + '.json'))
+        fs.writeFile(join(stage, 'activation.json'), JSON.stringify({ ...spec.activation, installationId: id, receiptAware: true, refresh: true }))
+      }
+      return submit(args)
+    }
     if (args.some(arg => arg.includes('hoai-helper-install-'))) return lookup(args)
     return host.exec(file, args)
   }
@@ -94,7 +103,7 @@ test('a canceled launchd bootstrap first read later uses an OS executable', asyn
 })
 
 test('interruption before the cancellation receipt leaves a safe plist and a recoverable decision', async () => {
-  const h = installation('darwin'), bundle = await h.stage(), id = basename(bundle.stage)
+  const h = installation('darwin', true), bundle = await h.stage(), id = basename(bundle.stage)
   await h.dispatch(bundle)
   const receipt = join(h.spec.bundleDir, 'install-results', id + '.json')
   const write = h.fs.writeFile
@@ -118,7 +127,7 @@ test('interruption before the cancellation receipt leaves a safe plist and a rec
 })
 
 test('a stopped canceled launchd job releases its payload only after verified bootout', async () => {
-  const h = installation('darwin'), bundle = await h.stage()
+  const h = installation('darwin', true), bundle = await h.stage()
   const id = basename(bundle.stage), label = 'gui/501/hoai-helper-install-' + id.slice(9)
   await h.dispatch(bundle)
   let prints = 0, bootouts = 0
@@ -148,7 +157,7 @@ test('a stopped canceled launchd job releases its payload only after verified bo
 })
 
 test('an installer started before receipt-aware cleanup can resume its old finalizer', async () => {
-  const h = installation('darwin'), bundle = await h.stage(), stage = bundle.stage
+  const h = installation('darwin', true), bundle = await h.stage(), stage = bundle.stage
   await h.dispatch(bundle)
   // The previous installer journaled only the service inputs.
   h.fs.writeFile(join(stage, 'activation.json'), JSON.stringify(h.spec.activation))
@@ -160,7 +169,7 @@ test('an installer started before receipt-aware cleanup can resume its old final
 })
 
 test('a later submission replaces a previously compacted Darwin bootstrap', async () => {
-  const h = installation('darwin'), bundle = await h.stage(), id = basename(bundle.stage)
+  const h = installation('darwin', true), bundle = await h.stage(), id = basename(bundle.stage)
   await h.dispatch(bundle)
   h.fs.writeFile(join(h.spec.bundleDir, 'install-results', id + '.json'), JSON.stringify({ id, canceled: true, ok: false }))
   h.fs.rm(join(bundle.stage, 'activation.json'))
@@ -197,7 +206,7 @@ test('a delayed rejection waits for reconciliation to finish deciding the same I
 })
 
 test('a waiting cancellation wins its own admission during another installation', async () => {
-  const h = installation('darwin'), bundle = await h.stage(), id = basename(bundle.stage)
+  const h = installation('darwin', true), bundle = await h.stage(), id = basename(bundle.stage)
   await h.dispatch(bundle)
   const journal = join(bundle.stage, 'activation.json'), write = h.fs.writeFile
   h.fs.writeFile = (path, bytes, opts) => {
@@ -220,7 +229,7 @@ test('a waiting cancellation wins its own admission during another installation'
 
 for (const clock of ['deadline', 'submission', 'file time', 'corrected clock']) {
   test('repairs a far future ' + clock + ' before the next manager lookup', async () => {
-    const h = installation('linux'), bundle = await h.stage(), journal = join(bundle.stage, 'activation.json')
+    const h = installation('linux', true), bundle = await h.stage(), journal = join(bundle.stage, 'activation.json')
     await h.dispatch(bundle)
     const future = 10 * 365 * 24 * AUTO_REFRESH_RETRY_MS
     const last = clock === 'submission' ? { at: new Date(Date.now() + future).toISOString(), installationId: basename(bundle.stage) } : null
@@ -246,7 +255,7 @@ for (const clock of ['deadline', 'submission', 'file time', 'corrected clock']) 
 
 for (const damage of ['truncated activation', 'missing home', 'wrong home', 'invalid cancellation intent', 'foreign decision', 'truncated decision']) {
   test(damage + ' exposes recovery for one ID and lets the next worker finish', async () => {
-    const h = installation('darwin')
+    const h = installation('darwin', true)
     const [first, second] = [await h.stage(), await h.stage()].sort((a, b) => a.stage.localeCompare(b.stage))
     await h.dispatch(first!)
     await h.dispatch(second!)
@@ -278,7 +287,7 @@ for (const damage of ['truncated activation', 'missing home', 'wrong home', 'inv
 
 for (const superseded of [false, true]) {
   test('replays a canceled receipt and respects the latest decision, superseded=' + superseded, async () => {
-    const h = installation('darwin'), bundle = await h.stage(), id = basename(bundle.stage)
+    const h = installation('darwin', true), bundle = await h.stage(), id = basename(bundle.stage)
     await h.dispatch(bundle)
     const receipt = join(h.spec.bundleDir, 'install-results', id + '.json')
     const write = h.fs.writeFile
@@ -304,7 +313,7 @@ for (const superseded of [false, true]) {
 }
 
 test('a legacy admission fence survives a cut before either bootstrap input changes', async () => {
-  const h = installation('darwin'), bundle = await h.stage(), id = basename(bundle.stage)
+  const h = installation('darwin', true), bundle = await h.stage(), id = basename(bundle.stage)
   await h.dispatch(bundle)
   const journal = join(bundle.stage, 'activation.json'), receipt = join(h.spec.bundleDir, 'install-results', id + '.json')
   const worker = join(bundle.stage, 'owner', entry), previous = h.fs.readFile(worker)
@@ -356,7 +365,7 @@ test('a definite rejection replays its status and removes its stage after a cut'
 })
 
 test('an interrupted legacy cancellation can reconstruct its worker from the saved fence', async () => {
-  const h = installation('darwin'), bundle = await h.stage(), id = basename(bundle.stage)
+  const h = installation('darwin', true), bundle = await h.stage(), id = basename(bundle.stage)
   await h.dispatch(bundle)
   const journal = join(bundle.stage, 'activation.json'), receipt = join(h.spec.bundleDir, 'install-results', id + '.json')
   const write = h.fs.writeFile

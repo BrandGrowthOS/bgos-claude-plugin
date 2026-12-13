@@ -187,9 +187,9 @@ test('The registered executable stays present at each bundle publication boundar
 test('Linux transfers an in-service install to a separate user unit before any live writes', async () => {
   const home = '/fixture', fs = memoryFs()
   const spec = watcherServiceSpec({ platform: 'linux', home, uid: 501, nodePath: '/fixture/node' })
-  const stage = join(watcherHome(home), '.install-00000000-0000-4000-8000-000000000001')
-  const bundle = { stage, publish: () => assert.fail('published in the old unit'), rollback: () => {} }
   for (const label of [spec.label, spec.legacy.label]) {
+    const stage = join(watcherHome(home), '.install-' + crypto.randomUUID())
+    const bundle = { stage, publish: () => assert.fail('published in the old unit'), rollback: () => {} }
     fs.writeFile('/proc/self/cgroup', '0::/user.slice/' + label + '.service\n')
     let released = false
     const exec = async (cmd: string, args: readonly string[]) => {
@@ -200,7 +200,7 @@ test('Linux transfers an in-service install to a separate user unit before any l
       assert.ok(released)
       assert.equal(args.at(-2), join(stage, 'owner', 'bin', 'hoai-watcher.mjs'))
       assert.equal(args.at(-1), 'activate-staged')
-      assert.equal(JSON.parse(fs.readFile(join(stage, 'activation.json'))!).home, home)
+      assert.equal(JSON.parse(fs.readFile(join(spec.bundleDir, 'install-records', basename(stage) + '.json'))!).input.home, home)
       assert.equal(fs.exists(spec.files[0]!.path), false)
       return { code: 1, stdout: '', stderr: 'Failed to start transient service unit: Access denied', error: null, timedOut: false }
     }
@@ -457,7 +457,7 @@ for (const enablement of ['disabled', 'enabled-runtime']) for (const commit of [
     let current = enablement
     const exec: typeof host.exec = async (file, args) => {
       if (args.includes('is-enabled')) return { code: current === 'disabled' ? 1 : 0, stdout: current, stderr: '', error: null, timedOut: false }
-      if (args.includes('stop')) assert.equal(JSON.parse(fs.readFile(join(spec.bundleDir, 'install-transaction.json'))!).refreshEnablement, enablement)
+      if (args.includes('stop')) assert.equal(JSON.parse(fs.readFile(join(spec.bundleDir, 'install-records', basename(bundle.stage) + '.json'))!).snapshot.refreshEnablement, enablement)
       if (args.includes('enable')) current = args.includes('--runtime') ? 'enabled-runtime' : 'enabled'
       if (args.includes('disable')) current = 'disabled'
       const res = await host.exec(file, args)
@@ -503,7 +503,7 @@ for (const enabled of [false, true]) {
         return { code: 0, stdout: '', stderr: '', error: null, timedOut: false }
       }
       if (args.includes('stop') && args.at(-1) === spec.legacy.label) {
-        const saved = JSON.parse(fs.readFile(join(spec.bundleDir, 'install-transaction.json'))!).legacy
+        const saved = JSON.parse(fs.readFile(join(spec.bundleDir, 'install-records', basename(bundle.stage) + '.json'))!).snapshot.legacy
         assert.equal(saved.label, spec.legacy.label)
         assert.equal(saved.path, spec.legacy.files[0])
         assert.equal(saved.enabled, enabled ? 'enabled' : 'disabled')
