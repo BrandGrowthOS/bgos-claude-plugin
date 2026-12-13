@@ -305,7 +305,14 @@ test('special recovery expires after a failed direct read without consuming a la
   assert.equal(h.api.hasPendingPostedButtonCard(CHAT), false)
   assert.equal(h.api.hasPendingPostedButtonCard(CHAT, true), false)
   h.stream()
+  // A stream tap on a card noted here is judged on the card's own row first (H1, rvtapstream3). That read fails here
+  // too, so the tap comes back to the stream and is delivered from it, once, and never as a private turn.
+  for (let i = 0; i < 8; i++) await flush()
   assert.equal(h.notes.length, 1)
+  assert.doesNotMatch(h.notes[0].params.content, /<hoai-private-turn/, 'a tap no row was read for opens no private turn')
+  h.stream()
+  for (let i = 0; i < 8; i++) await flush()
+  assert.equal(h.notes.length, 1, 'a replay of it is skipped')
 })
 
 test('a deleted chat no longer requests special history recovery', async () => {
