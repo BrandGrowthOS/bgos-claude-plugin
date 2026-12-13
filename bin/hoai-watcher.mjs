@@ -1194,18 +1194,27 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
       // Derive the transaction location from the executing entry itself.
       const legacyWorker = /^\.install-[a-f0-9-]{36}$/.test(relative(dirname(bundleDir), bundleDir))
       const stage = legacyWorker ? bundleDir : dirname(bundleDir)
-      const spec = JSON.parse(fs.readFile(join(stage, 'activation.json')) ?? 'null')
-      if (!['darwin', 'linux'].includes(platform) || spec?.platform !== platform ||
-          dirname(stage) !== m.bundle.watcherHome(spec.home) || (!legacyWorker && bundleDir !== join(stage, 'owner')))
-        throw Error('Invalid staged Helper activation.')
+      const dir = dirname(stage), id = relative(dir, stage)
+      const installedHome = dirname(dirname(dir))
+      if (!['darwin', 'linux'].includes(platform) || dir !== m.bundle.watcherHome(installedHome) ||
+          (!legacyWorker && bundleDir !== join(stage, 'owner'))) throw Error('Invalid staged Helper activation.')
+      const result = await withInstallationLock(common, async unlock => {
+        const input = m.service.watcherActivationInput(dir, id, fs, platform)
+        if (input?.recoveryRequired) return input
+        if (!input || input.canceled) {
+          const decision = await m.service.reconcileWatcherSubmission(installedHome, platform, id, { fs, exec })
+          if (decision) return decision
+          throw Error('Cannot identify the staged Helper activation. Restore its activation journal.')
+        }
+        const spec = m.service.watcherServiceSpec(input)
+        return legacyWorker ? m.service.adoptWatcherActivation(spec, stage, { fs, exec, unlock }) :
+          m.service.runWatcherActivation(spec, stage, { fs, exec, unlock })
+      })
       if (legacyWorker) {
-        const result = await withInstallationLock(common, unlock => m.service.adoptWatcherActivation(
-          m.service.watcherServiceSpec(spec), stage, { fs, exec, unlock }))
         try { writeSync(1, JSON.stringify(result) + '\n') } catch (error) { if (error.code !== 'EPIPE') throw error }
         return result.ok || result.pending ? EXIT.OK : EXIT.FAILED
       }
-      await withInstallationLock(common, unlock => m.service.runWatcherActivation(
-        m.service.watcherServiceSpec(spec), stage, { fs, exec, unlock }))
+      if (result.recoveryRequired) err(result.message)
       // A handled rollback is terminal too. The caller reads the decision
       // from disk. An interrupted recovery throws, so the manager retries it.
       return EXIT.OK

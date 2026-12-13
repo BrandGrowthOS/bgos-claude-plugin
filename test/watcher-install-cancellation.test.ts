@@ -3,7 +3,7 @@ import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
 import { stageWatcherBundle } from '../lib/watcher-bundle.mjs'
 import { autoRefreshWatcher, AUTO_REFRESH_RETRY_MS } from '../lib/watcher-core.mjs'
-import { runWatcherActivation, submitWatcherRefresh, watcherInstallationById, watcherServiceSpec } from '../lib/watcher-service.mjs'
+import { adoptWatcherActivation, lastWatcherInstallation, runWatcherActivation, submitWatcherRefresh, watcherInstallationById, watcherServiceSpec } from '../lib/watcher-service.mjs'
 import { fakeServiceHost } from './helpers/fake-service-host.ts'
 import { memoryFs } from './helpers/memory-fs.ts'
 
@@ -31,13 +31,13 @@ function installation(platform: 'darwin' | 'linux') {
   }
   let now = Date.now() + 2 * AUTO_REFRESH_RETRY_MS
   return {
-    fs, spec, stage, absent,
+    fs, spec, stage, absent, exec,
     onSubmit: (fn: Command) => { submit = fn },
     onLookup: (fn: Command) => { lookup = fn },
     advance: (ms: number) => { now += ms },
     // Every beat starts a fresh Helper context reading the same files.
-    beat: () => autoRefreshWatcher({ ctx: { exec }, home, platform, fs, now: () => now,
-      lastRefresh: null, freshness: { stale: false }, manifest: null, log() {}, writeState() {} }),
+    beat: (lastRefresh: { at: string, installationId: string } | null = null) => autoRefreshWatcher({ ctx: { exec }, home, platform, fs, now: () => now,
+      lastRefresh, freshness: { stale: false }, manifest: null, log() {}, writeState() {} }),
     dispatch: (bundle: Awaited<ReturnType<typeof stage>>) => submitWatcherRefresh(spec, bundle, { fs, exec, unlock: async () => {} }),
   }
 }
@@ -194,4 +194,195 @@ test('a delayed rejection waits for reconciliation to finish deciding the same I
   assert.equal(result.canceled, true)
   assert.deepEqual(watcherInstallationById(h.spec.bundleDir, basename(bundle.stage), h.fs), result)
   assert.ok(h.fs.exists(join(bundle.stage, 'owner', entry)))
+})
+
+test('a waiting cancellation wins its own admission during another installation', async () => {
+  const h = installation('darwin'), bundle = await h.stage(), id = basename(bundle.stage)
+  await h.dispatch(bundle)
+  const journal = join(bundle.stage, 'activation.json'), write = h.fs.writeFile
+  h.fs.writeFile = (path, bytes, opts) => {
+    write(path, bytes, opts)
+    if (path === journal && JSON.parse(bytes).canceling) throw Error('cut after intent')
+  }
+  await assert.rejects(h.beat(), /cut after intent/)
+  h.fs.writeFile = write
+  const transaction = join(h.spec.bundleDir, 'install-transaction.json')
+  const other = JSON.stringify({ id: basename((await h.stage()).stage), phase: 'trial' })
+  write(transaction, other)
+  const decision = await runWatcherActivation(h.spec, bundle.stage, { fs: h.fs, exec: h.exec, unlock: async () => {} })
+  assert.equal(decision.canceled, true)
+  assert.equal(h.fs.readFile(transaction), other)
+  h.fs.rm(transaction)
+  await h.dispatch(await h.stage())
+  assert.equal(h.fs.readFile(join(bundle.stage, 'owner', entry)), '// Installation canceled.\n')
+  assert.match(h.fs.readFile(join(bundle.stage, 'owner.plist'))!, /\/usr\/bin\/true/)
+})
+
+for (const clock of ['deadline', 'submission', 'file time', 'corrected clock']) {
+  test('repairs a far future ' + clock + ' before the next manager lookup', async () => {
+    const h = installation('linux'), bundle = await h.stage(), journal = join(bundle.stage, 'activation.json')
+    await h.dispatch(bundle)
+    const future = 10 * 365 * 24 * AUTO_REFRESH_RETRY_MS
+    const last = clock === 'submission' ? { at: new Date(Date.now() + future).toISOString(), installationId: basename(bundle.stage) } : null
+    let checks = 0
+    h.onLookup(() => {
+      const next = JSON.parse(h.fs.readFile(journal)!).nextCheckAt
+      assert.ok(Number.isSafeInteger(next))
+      assert.equal(h.fs.lockEngineSwap('watcher-install'), null)
+      checks++
+      return lost
+    })
+    if (clock === 'deadline') h.fs.writeFile(journal, JSON.stringify({ ...JSON.parse(h.fs.readFile(journal)!), nextCheckAt: Number.MAX_VALUE }))
+    if (clock === 'file time') h.fs.touch(journal, Date.now() + future)
+    if (clock === 'corrected clock') { h.advance(future); await h.beat(); h.advance(-future); checks = 0 }
+    await h.beat(last)
+    assert.equal(checks, 1)
+    const reserved = JSON.parse(h.fs.readFile(journal)!).nextCheckAt
+    assert.ok(Math.abs(reserved - (Date.now() + 3 * AUTO_REFRESH_RETRY_MS)) < 10000)
+    await h.beat(last)
+    assert.equal(checks, 1)
+  })
+}
+
+for (const damage of ['truncated activation', 'missing home', 'wrong home', 'invalid cancellation intent', 'foreign decision', 'truncated decision']) {
+  test(damage + ' exposes recovery for one ID and lets the next worker finish', async () => {
+    const h = installation('darwin')
+    const [first, second] = [await h.stage(), await h.stage()].sort((a, b) => a.stage.localeCompare(b.stage))
+    await h.dispatch(first!)
+    await h.dispatch(second!)
+    const stage = first!.stage, id = basename(stage), next = basename(second!.stage)
+    const journal = join(stage, 'activation.json'), activation = JSON.parse(h.fs.readFile(journal)!)
+    const receipt = join(h.spec.bundleDir, 'install-results', id + '.json')
+    if (damage === 'foreign decision') h.fs.writeFile(receipt, JSON.stringify({ id: next, ok: true, message: 'installed' }))
+    else if (damage === 'truncated decision') h.fs.writeFile(receipt, '{')
+    else {
+      if (damage === 'missing home') delete activation.home
+      if (damage === 'wrong home') activation.home = '/elsewhere'
+      if (damage === 'invalid cancellation intent') activation.canceling = 'true'
+      h.fs.writeFile(journal, damage === 'truncated activation' ? '{' : JSON.stringify(activation))
+    }
+    const checked: string[] = []
+    h.onLookup(args => { checked.push(args.at(-1)!); return h.absent })
+    await h.beat()
+    const problem = watcherInstallationById(h.spec.bundleDir, id, h.fs)
+    assert.equal(problem.id, id)
+    assert.equal(problem.recoveryRequired, true)
+    assert.match(problem.message, /restore|inspect/i)
+    assert.ok(h.fs.exists(join(stage, entry)))
+    assert.ok(!checked.some(label => label.includes(id.slice(9))))
+    assert.equal(watcherInstallationById(h.spec.bundleDir, next, h.fs).canceled, true)
+    await h.dispatch(await h.stage())
+    assert.ok(h.fs.exists(join(stage, 'owner', entry)))
+  })
+}
+
+for (const superseded of [false, true]) {
+  test('replays a canceled receipt and respects the latest decision, superseded=' + superseded, async () => {
+    const h = installation('darwin'), bundle = await h.stage(), id = basename(bundle.stage)
+    await h.dispatch(bundle)
+    const receipt = join(h.spec.bundleDir, 'install-results', id + '.json')
+    const write = h.fs.writeFile
+    h.fs.writeFile = (path, bytes, opts) => {
+      write(path, bytes, opts)
+      if (path === receipt) throw Error('cut after decision')
+    }
+    await assert.rejects(h.beat(), /cut after decision/)
+    h.fs.writeFile = write
+    let expected = id
+    if (superseded) {
+      const later = await h.stage()
+      expected = basename(later.stage)
+      const newer = JSON.stringify({ id: expected, ok: true, message: 'installed' })
+      write(join(h.spec.bundleDir, 'install-results', expected + '.json'), newer)
+      write(join(h.spec.bundleDir, 'install-result.json'), newer)
+    }
+    await h.beat()
+    assert.equal(lastWatcherInstallation(h.spec.bundleDir, h.fs)?.id, expected)
+    assert.equal(h.fs.exists(join(bundle.stage, entry)), false)
+    assert.equal(watcherInstallationById(h.spec.bundleDir, id, h.fs).canceled, true)
+  })
+}
+
+test('a legacy admission fence survives a cut before either bootstrap input changes', async () => {
+  const h = installation('darwin'), bundle = await h.stage(), id = basename(bundle.stage)
+  await h.dispatch(bundle)
+  const journal = join(bundle.stage, 'activation.json'), receipt = join(h.spec.bundleDir, 'install-results', id + '.json')
+  const worker = join(bundle.stage, 'owner', entry), previous = h.fs.readFile(worker)
+  const write = h.fs.writeFile
+  write(journal, JSON.stringify(h.spec.activation))
+  h.fs.writeFile = (path, bytes, opts) => {
+    write(path, bytes, opts)
+    if (path === receipt || path === journal && JSON.parse(bytes).canceling) throw Error('cut at the first fence')
+  }
+  await assert.rejects(h.beat(), /cut at the first fence/)
+  h.fs.writeFile = write
+  assert.equal(h.fs.readFile(worker), previous)
+  assert.equal(JSON.parse(h.fs.readFile(receipt) ?? 'null')?.canceled, true)
+  await h.beat()
+  assert.equal(h.fs.readFile(worker), '// Installation canceled.\n')
+  assert.match(h.fs.readFile(join(bundle.stage, 'owner.plist'))!, /\/usr\/bin\/true/)
+  assert.equal(lastWatcherInstallation(h.spec.bundleDir, h.fs)?.id, id)
+  assert.ok(h.fs.exists(journal), 'the suspended legacy caller still needs its marker')
+})
+
+test('status diagnoses a damaged latest pointer and a later decision can replace it', async () => {
+  const h = installation('darwin'), bundle = await h.stage(), id = basename(bundle.stage)
+  await h.dispatch(bundle)
+  const latest = join(h.spec.bundleDir, 'install-result.json')
+  for (const raw of ['{', 'null', JSON.stringify({ id: '../other' }), JSON.stringify({ id, ok: 'false' }), JSON.stringify({ id })]) {
+    h.fs.writeFile(latest, raw)
+    assert.equal(lastWatcherInstallation(h.spec.bundleDir, h.fs)?.recoveryRequired, true)
+    assert.equal(watcherInstallationById(h.spec.bundleDir, id, h.fs)?.pending, true)
+  }
+  await h.beat()
+  assert.equal(lastWatcherInstallation(h.spec.bundleDir, h.fs)?.canceled, true)
+})
+
+test('a definite rejection replays its status and removes its stage after a cut', async () => {
+  const h = installation('linux'), bundle = await h.stage(), id = basename(bundle.stage)
+  const receipt = join(h.spec.bundleDir, 'install-results', id + '.json')
+  const write = h.fs.writeFile
+  h.onSubmit(() => ({ ...lost, stderr: 'Access denied' }))
+  h.fs.writeFile = (path, bytes, opts) => {
+    write(path, bytes, opts)
+    if (path === receipt) throw Error('cut after rejection')
+  }
+  await assert.rejects(h.dispatch(bundle), /cut after rejection/)
+  h.fs.writeFile = write
+  await h.beat()
+  assert.equal(lastWatcherInstallation(h.spec.bundleDir, h.fs)?.id, id)
+  assert.match(watcherInstallationById(h.spec.bundleDir, id, h.fs).message, /Access denied/)
+  assert.equal(h.fs.exists(bundle.stage), false)
+})
+
+test('an interrupted legacy cancellation can reconstruct its worker from the saved fence', async () => {
+  const h = installation('darwin'), bundle = await h.stage(), id = basename(bundle.stage)
+  await h.dispatch(bundle)
+  const journal = join(bundle.stage, 'activation.json'), receipt = join(h.spec.bundleDir, 'install-results', id + '.json')
+  const write = h.fs.writeFile
+  write(journal, JSON.stringify(h.spec.activation))
+  h.fs.writeFile = (path, bytes, opts) => {
+    write(path, bytes, opts)
+    if (path === receipt) throw Error('cut after fence')
+  }
+  await assert.rejects(h.beat(), /cut after fence/)
+  h.fs.writeFile = write
+  h.fs.rm(journal)
+  await h.beat()
+  assert.equal(h.fs.readFile(join(bundle.stage, 'owner', entry)), '// Installation canceled.\n')
+  assert.match(h.fs.readFile(join(bundle.stage, 'owner.plist'))!, /\/usr\/bin\/true/)
+  assert.equal(JSON.parse(h.fs.readFile(journal)!).canceled, true)
+  assert.equal(h.fs.exists(join(bundle.stage, entry)), false)
+  assert.equal(lastWatcherInstallation(h.spec.bundleDir, h.fs)?.id, id)
+})
+
+test('the staged-entry handoff reads its cancellation before adopting a new installation', async () => {
+  const h = installation('linux'), bundle = await h.stage()
+  await h.dispatch(bundle)
+  await h.beat()
+  const decision = await adoptWatcherActivation(h.spec, bundle.stage, { fs: h.fs, exec: async () => {
+    assert.fail('a settled installation cannot submit another worker')
+  }, unlock: async () => {} })
+  assert.equal(decision.id, basename(bundle.stage))
+  assert.equal(decision.canceled, true)
 })
