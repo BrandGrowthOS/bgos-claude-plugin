@@ -165,6 +165,13 @@
 #     repainted alone or a prompt box under the options no longer hides a menu.
 #   * Words, menus and option lines go through the same escape pass
 #     (hoai_unescape), so no escape between the marker and "1." hides a menu.
+#
+# ROUND 7 (gatefix7, review rvgatefix6):
+#   * A marker with only a rule after it is a prompt box and ends the menu
+#     search, so a numbered past message above an empty box, in a live session
+#     with no footer words, is not a menu and that session is kept.
+#   * A control string holds no line break, so an unended title, a line break and
+#     a bare BEL or ST no longer swallow the lines between (hoai_unescape).
 
 # The default match buffer is 2000 bytes. A gate paint is 1 to 1.5 KB of escapes today, so the word
 # that identifies the gate could be pushed out before its footer arrives. Measured by review.
@@ -232,14 +239,17 @@ set hoai_account_words "Started${hoai_gap}as${hoai_gap}another${hoai_gap}account
 # comment in hoai_answer describes). Round 5's body allowed ESC and any byte but
 # `\`, so a string whose own terminator never came ran on across CSIs, words
 # and other escapes to the NEXT BEL or ST anywhere (gatefix6, review rvgatefix5
-# finding 1). With only a doubled ESC inside, an unended string matches
-# nothing: its intro goes in the last pass and its payload stays as words.
+# finding 1). With only a doubled ESC inside, and no line break (gatefix7, review
+# rvgatefix6 finding 2: a title, an OSC 8 link and a tmux passthrough never hold
+# one, and an unended title, a line break, lines painted with no escape and a
+# bare BEL was still one string, every line in it gone), an unended string
+# matches nothing: its intro goes in the last pass and its payload stays as words.
 # Then any CSI, with colons and intermediate bytes (`ESC [2 q`, a colour written
 # `ESC [38:2:...m`). Then any other escape (`ESC M`, `ESC 7`, a charset choice,
 # an unended string's intro), so no escape is words, CSI or not. Each escape
 # becomes one space; lines and every other byte are kept.
 proc hoai_unescape {raw} {
-  regsub -all {\x1b[P\]X^_](?:[^\x1b\a]|\x1b\x1b)*(?:\a|\x1b\\)} $raw " " raw
+  regsub -all {\x1b[P\]X^_](?:[^\x1b\a\r\n]|\x1b\x1b)*(?:\a|\x1b\\)} $raw " " raw
   regsub -all {\x1b\[[0-9:;<=>?]*[ -/]*[@-~]} $raw " " raw
   regsub -all {\x1b[ -/]*[0-~]} $raw " " raw
   return $raw
@@ -281,10 +291,18 @@ proc hoai_has_words {raw} {
 # rvgatefix5 finding 2). Real 2.1.346 paints by diff (measured: after the theme
 # picker, its login screen paint carries no marker at all, because it reuses the
 # picker's marker cell), so the last marker PAINTED is not always the one on
-# screen. A marker cell repainted alone, or a prompt box with only rules under
-# it, would hide a menu painted before it; neither has words after it, so both
-# are skipped. In a live screen the prompt box is followed by the footer's words,
-# so a transcript line "1. ..." above it is still not a menu.
+# screen. A marker cell repainted alone would hide a menu painted before it; it
+# has no words after it, so it is skipped.
+#
+# But a marker with no words after it and a rule (U+2500) after it is a prompt
+# box: it ends the search and the screen is not a menu (gatefix7, review
+# rvgatefix6 finding 1). Skipping it too walked back past the empty box of a live
+# session whose footer is gone, or is only glyphs, to a past message "1. ..."
+# above it, and a healthy session was ended. A menu with an empty box under it
+# is the same bytes in another order of words, so it is not named either: when
+# no rule can tell them apart, ending a healthy session is the worse mistake.
+# In a live screen with words under the box, the box's own line is read and
+# holds no number, so a transcript line above it is not a menu either way.
 #
 # The screen is read through hoai_unescape, the pass words go through (gatefix6,
 # review rvgatefix5 finding 3): round 4's narrow CSI pass left a colour written
@@ -299,7 +317,10 @@ proc hoai_prompt_name {text} {
   set menu 0
   foreach hit [lreverse [regexp -all -inline -indices -- $hoai_mark $flat]] {
     set rest [string range $flat [expr {[lindex $hit 1] + 1}] end]
-    if {![hoai_has_words $rest]} { continue }
+    if {![hoai_has_words $rest]} {
+      if {[regexp {─|â\u0094\u0080} $rest]} { break }
+      continue
+    }
     set menu [regexp -- "^\[ \t\]*\[1-9\]\\.\[ \t\]" $rest]
     break
   }

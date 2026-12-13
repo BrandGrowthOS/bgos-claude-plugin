@@ -696,13 +696,65 @@ test('gate block: a menu is the last marker with words after it, so a marker rep
     // the marker cell repainted alone, plain and cursor-placed, and as the three raw bytes
     { proc: 'hoai_prompt_name', raw: MENU + '\x1b[3;3H❯\x1b[45;1H' },
     { proc: 'hoai_prompt_name', raw: (MENU + '\x1b[3;2H❯\r\n').replaceAll('❯', 'â\u009d¯') },
-    // a text box painted under the options, with only rules around it
+    // a text box painted under the options, with only rules around it. Since review rvgatefix6
+    // finding 1 this is "" on purpose: a marker with a rule after it and no words is a prompt box,
+    // and these are the same bytes as a numbered transcript line above an empty box in a live
+    // session with no footer. No rule can name one and keep the other, and ending a healthy
+    // session is the worse mistake, so the box ends the search.
     { proc: 'hoai_prompt_name', raw: MENU + '\r\n────────────────\r\n❯ \r\n────────────────\r\n' },
     // the round 5 transcript shapes stay "": the box is followed by the live footer's words
     { proc: 'hoai_prompt_name', raw: TRANSCRIPT + ' ❯ \r\n' + LIVE_REWORDED },
     { proc: 'hoai_prompt_name', raw: (TRANSCRIPT + '\x1b[2G❯\x1b[4G\r\n' + LIVE_REWORDED).replaceAll('❯', 'â\u009d¯') },
   ])
-  assert.deepEqual(out, ['unknown', 'unknown', 'unknown', '', ''])
+  assert.deepEqual(out, ['unknown', 'unknown', '', '', ''])
+})
+
+test('gate block: a marker with only a rule after it is a prompt box, so a numbered transcript line above an empty box is not a menu, footer or not', async () => {
+  if (!expectBin) return requireExpect()
+  // Review rvgatefix6 finding 1: the menu search skipped every marker with no words after it, so in
+  // a live session whose footer is gone (or is only glyphs) it walked back past the empty prompt box
+  // to the past message `❯ 1. fix the login bug` above it, named the screen `unknown` and ended a
+  // healthy session. A marker with no words after it but a rule (U+2500) is the prompt box: it ends
+  // the search and the screen is not a menu. A marker repainted alone (no rule) is still skipped.
+  const RULE = '────────────────'
+  const TRANSCRIPT = '\x1b[2J\x1b[H Claude Code\r\n\r\n❯ 1. fix the login bug\r\n  2. then run the tests\r\n\r\n⏺ Done, both.\r\n\r\n'
+  const BOX = RULE + '\r\n❯ \r\n' + RULE + '\r\n'
+  const MENU = '\x1b[2J\x1b[H Claude Code needs one choice before it starts\r\n\r\n\x1b[2G❯\x1b[4G1. Keep the old settings\r\n\x1b[4G2. Start from new settings\r\n'
+  const raw = (s: string) => s.replaceAll('❯', 'â\u009d¯').replaceAll('─', 'â\u0094\u0080')
+  const out = await runHelpers([
+    // a live session with no footer under its box, and with a footer of glyphs only
+    { proc: 'hoai_prompt_name', raw: TRANSCRIPT + BOX },
+    { proc: 'hoai_prompt_name', raw: TRANSCRIPT + BOX + '  ⏵⏵ ⏸\r\n' },
+    // the same as the raw bytes a launchd job with no LANG reads, and with the box placed by cursor moves
+    { proc: 'hoai_prompt_name', raw: raw(TRANSCRIPT + BOX) },
+    { proc: 'hoai_prompt_name', raw: TRANSCRIPT + '\x1b[9;1H' + RULE + '\x1b[10;1H❯\x1b[10;3H\x1b[11;1H' + RULE + '\x1b[12;1H' },
+    // still menus: a marker repainted alone after a menu has no rule after it, so it is skipped
+    { proc: 'hoai_prompt_name', raw: MENU + '\x1b[3;3H❯\x1b[45;1H' },
+    { proc: 'hoai_prompt_name', raw: raw(MENU + '\x1b[3;2H❯\r\n') },
+  ])
+  assert.deepEqual(out, ['', '', '', '', 'unknown', 'unknown'])
+})
+
+test('gate block: a control string holds no line break, so an unended title, a line break and a bare BEL keep every line between', async () => {
+  if (!expectBin) return requireExpect()
+  // Review rvgatefix6 finding 2: the string body took CR and LF, so an unended title, then lines
+  // painted with no escape, then a bare BEL (or ST) was still one string and every line in it was
+  // gone. In the option lines the removed span joined two lines, and the wanted option's number
+  // came from a line whose own words were "Keep". A title, an OSC 8 link and a tmux passthrough
+  // never hold a line break, so a line break ends the body: an unended string then matches nothing.
+  const WORDS = 'WARNING: Loading development channels'
+  const MENU_PLAIN = 'Claude Code needs one more answer before it starts\r\n\r\n❯ 1. Continue\r\n  2. Exit\r\n'
+  const out = await runHelpers([
+    { proc: 'hoai_plain', raw: '\x1b]0;title\r\n' + WORDS + '\r\n\x07 end' },
+    { proc: 'hoai_plain', raw: '\x1b]0;title\r\n' + WORDS + '\r\n\x1b\\ end' },
+    // the joined lines: no digit for a line whose own words were not read
+    { proc: 'hoai_option_number', raw: '  2. Keep \x1b]0;t\r\n  1. Exit\x07 I am using this\r\n', args: 'using Exit' },
+    // a footerless menu painted after an unended title and a line break, then a bare BEL, is a menu
+    { proc: 'hoai_prompt_name', raw: '\x1b]0;Claude Code\r\n' + MENU_PLAIN + '\x07' },
+    // strings that end on their own line are still removed, the real passthrough included
+    { proc: 'hoai_has_words', raw: '\x1b]0;claude\x07\x1b]8;;https://example.com\x1b\\\x1bPtmux;\x1b\x1b]11;?\x07\x1b\\' },
+  ])
+  assert.deepEqual(out, [`0;title ${WORDS} end`, `0;title ${WORDS} end`, '', 'unknown', '0'])
 })
 
 test('gate block: menus are read through the same escape pass as words, so any escape between the marker and the number is not words', async () => {
