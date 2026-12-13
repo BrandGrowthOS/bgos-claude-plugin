@@ -22,7 +22,7 @@ import {
 } from './helpers/vault-host.mjs'
 import { testSecurity } from './helpers/vault-host.mjs'
 import { VAULT_TOOL_DECLS, handleVaultTool } from '../lib/vault-tools.ts'
-import { agentHost, admitCall, OWN_CHAT, wakeFrame } from './helpers/private-turn-host.ts'
+import { agentHost, admitCall, OWN_CHAT, OWNER as TURN_OWNER, ownerFrame, questionPosted, wakeFrame } from './helpers/private-turn-host.ts'
 import { PRIVATE_TOOL_MATCHER } from '../lib/private-turn.mjs'
 import { checkFillIntent, checkHostKeyProof, checkSignedRequest, referenceFingerprint } from './fixtures/vault-server-contract.ts'
 
@@ -402,6 +402,27 @@ test('vault_fill_prepare sends the admitted wake basis beside the unchanged sign
   }
   const dispatch = readFileSync(join(ROOT, 'server.ts'), 'utf8').split('return handleVaultTool(')[1]!.split('})')[0]!
   assert.match(dispatch, /basis: privateCall!\.basis\b/)
+})
+
+test('vault_fill_prepare posts the owner message behind a Yes tap, never the button card id', async t => {
+  const host = agentHost(t)
+  const first = ownerFrame('Open my account')
+  host.submit(host.card(first))
+  const post = await admitCall(host, 'reply', { buttons: [{ label: 'Yes', value: 'yes' }] })
+  assert.ok('questionTurn' in post)
+  const card = randomInt(1_000_000, 2_000_000)
+  questionPosted(host, post.questionTurn, 'reply', card)
+  host.stop()
+  host.submit(host.laneTap({ lane: 'poll', tapperUserId: TURN_OWNER, messageId: card, text: 'Yes' }))
+  const args = { itemId: LOGIN, sessionId: 'session', tabId: 'tab', origin: 'https://login.example.test' }
+  const { dir, backend } = await pinnedHost(join(host.root, 'vault'))
+  const admission = await admitCall(host, 'vault_fill_prepare', args)
+  assert.ok('privateCall' in admission)
+  const { basis } = admission.privateCall as { basis: { kind: 'owner_message'; id: string } | null }
+  const result = await handleVaultTool('vault_fill_prepare', args, { ...deps(dir, backend.fetch, []), basis })
+  assert.equal(result.isError, undefined)
+  const sent = JSON.parse(backend.calls.at(-1)!.body)
+  assert.deepEqual(sent.basis, { kind: 'owner_message', id: String(first.messageId) })
 })
 
 test('vault_fill_prepare: refuses before any fill call when the owner has not pinned this host', async () => {

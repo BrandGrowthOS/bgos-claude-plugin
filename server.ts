@@ -7372,6 +7372,12 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       return Promise.resolve({ content: [{ type: 'text' as const, text }], isError: true })
     }
   }
+  // A button press has no user row of its own. Capture the question's
+  // opening turn before any await, then bind it to the returned card only.
+  const questionTurn = lockHeld && (
+    (req.params.name === 'reply' && Array.isArray(req.params.arguments?.buttons)) ||
+    req.params.name === 'propose_plan' || req.params.name === 'ask_user_input'
+  ) ? privateTurns.current({ markerPaths: PRIVATE_MARKER_PATHS }) : null
   return trackMessageOperation(async () => {
   const rawArgs = req.params.arguments as Record<string, unknown>
 
@@ -7714,6 +7720,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         if (options.length > 0 && typeof msgId === 'number') {
           postedButtons.note(msgId, options, safeText)
           notePostedButtonCard(String(resolvedChatId), msgId)
+          if (questionTurn) privateTurns.noteQuestion({ messageId: msgId, chatId: resolvedChatId, turn: questionTurn })
         } else if (
           reply_to_id !== undefined &&
           Number(reply_to_id) === recentButtonPrompts.get(String(resolvedChatId))?.messageId
@@ -8005,6 +8012,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
           })
           postedButtons.note(cardMessageId, bodyBuild.body.options, bodyBuild.body.text)
           notePostedButtonCard(planChatId, cardMessageId, PENDING_PLAN_FAST_MAX_MS)
+          if (questionTurn) privateTurns.noteQuestion({ messageId: cardMessageId, chatId: planChatId, turn: questionTurn })
           // The CLI writes this tool result verbatim into the transcript, so
           // the minted id is proof of which transcript is ours, exactly as a
           // reply's is.
@@ -8319,6 +8327,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         }
         // A backend that names no group still gets one key per card.
         const askKey = askId ?? `local-${postedIds[0]}`
+        if (questionTurn) privateTurns.noteQuestion({ askId: askKey, chatId: askChatId, turn: questionTurn })
         log(
           `ask_user_input: posted ${questions.length} question(s) to chat ${askChatId} (askId=${askKey}, wait ${waitSeconds}s)`,
         )
