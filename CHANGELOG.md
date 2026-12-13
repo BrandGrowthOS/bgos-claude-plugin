@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.18
+
+On Windows, the plugin now retries briefly when a virus scanner or another reader holds a private turn file open. This lets it save the turn context, signal that the turn is ready, and record a handled message once the reader lets go. If the file stays busy, the plugin keeps the previous file and removes its temporary copy.
+
 ## 0.92.17
 
 **An agent can make a picture with a key its owner assigned, without ever seeing the key.** The new tool `make_assigned_image` asks the owner's own desktop holder for one 1024 by 1024 picture. The holder keeps the key, checks the owner's limits and returns checked PNG bytes and a receipt id; the plugin saves the picture in the agent's folder (`.hoai/assigned-images`) and answers with its path and the receipt. The tool follows its assignment, so it needs no fresh message, card or tap per use and works while the owner is away. A turn another person or a peer agent reached is refused before anything is read or sent, and so is any platform but macOS. A lease is reused while it has time left and reopened once, for the same operation, when the holder has closed it. No answer or log line carries the key, the lease pass, the pairing token or the signing key.
