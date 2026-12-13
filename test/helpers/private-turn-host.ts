@@ -123,7 +123,7 @@ const admissionJs = ts.transpileModule(`${admissionSource}\nreturn { privateCall
 }).outputText
 
 /** Run the tool's registration when the server returns the posted card or question group. */
-export function questionPosted(host: Host, turn: unknown, tool: 'reply' | 'propose_plan' | 'ask_user_input', id: number | string) {
+export function questionPosted(host: Host, turn: unknown, tool: 'reply' | 'propose_plan' | 'ask_user_input', id: number | string, chatId = OWN_CHAT) {
   const [key, chat] = ({
     reply: ['msgId', 'resolvedChatId'],
     propose_plan: ['cardMessageId', 'planChatId'],
@@ -133,7 +133,7 @@ export function questionPosted(host: Host, turn: unknown, tool: 'reply' | 'propo
   const body = source.slice(start, source.indexOf('\n    case ', start + 1))
   const line = body.split('\n').find(line => line.includes('privateTurns.noteQuestion('))
   assert.ok(start > 0 && line, `${tool} registers its question`)
-  new Function('privateTurns', 'questionTurn', key, chat, line)(host.tracker, turn, id, OWN_CHAT)
+  new Function('privateTurns', 'questionTurn', key, chat, line)(host.tracker, turn, id, chatId)
 }
 
 // Exercise the production notification boundary with a local transport sink.

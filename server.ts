@@ -8134,6 +8134,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         // refused one throws above and leaves the card as it stands, so the
         // owner's tap on it is the owner's.
         postedButtons.edited(id, safeText)
+        privateTurns.forgetQuestion(id, askTracker.askIdOf(Number(id)))
         return { content: [{ type: 'text', text: 'Edited' }] }
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err)

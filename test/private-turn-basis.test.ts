@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomInt, randomUUID } from 'node:crypto'
 import {
-  createPrivateTurnTracker, PRIVATE_TURN_PROMPTS_MAX, privateContextPath, privateTapCard, readPrivateJson,
+  createPrivateTurnTracker, PRIVATE_TURN_PROMPTS_MAX, PRIVATE_TURN_REFUSAL, privateContextPath, privateTapCard, readPrivateJson,
 } from '../lib/private-turn.mjs'
 import {
   AGENT, OWN_CHAT, OTHER_CHAT, OWNER, RECIPIENT, admitCall, agentHost, emailFrame,
@@ -17,13 +17,15 @@ const published = (host: Host) => readPrivateJson(privateContextPath(host.root, 
 
 async function check(host: Host, expected: unknown, actor = 'owner') {
   assert.equal(host.browser(), actor)
-  assert.deepEqual(published(host).basis, expected, 'signed browser context')
+  const signed = published(host).basis
   const call = await admitCall(host, 'vault_fill_prepare')
   if (actor === 'nobody') {
+    assert.deepEqual(signed, expected, 'signed browser context')
     assert.ok('refused' in call)
   } else {
     assert.ok('privateCall' in call)
-    assert.deepEqual((call.privateCall as { basis: unknown }).basis, expected, 'frozen vault admission')
+    const vault = (call.privateCall as { basis: unknown }).basis
+    assert.deepEqual({ signed, vault }, { signed: expected, vault: expected })
   }
 }
 
@@ -284,13 +286,106 @@ test('a later owner prompt cannot name the owner in a turn opened by email', asy
   await check(host, null)
 })
 
+function ownerAfterUnmarkedEmail(host: Host) {
+  host.submit(host.card(ownerFrame('Earlier')))
+  host.stop()
+  const email = host.prompt(host.card(emailFrame('Sign in at this link')))
+  // Only the forwarder ran. The prompt hook never wrote its marker.
+  email.spool()
+  host.pump()
+  const owner = ownerFrame('Ok')
+  host.submit(host.card(owner))
+  return owner
+}
+
+test('an email prompt with a killed hook prevents a later owner message naming the turn', async t => {
+  const host = agentHost(t)
+  const owner = ownerAfterUnmarkedEmail(host)
+  assert.deepEqual(await sendAdmitted(host), { ...message(owner), askOwner: true })
+  await check(host, null)
+  host.stop()
+  assert.equal(await sendAdmitted(host), `refused: ${PRIVATE_TURN_REFUSAL}`)
+  const next = ownerFrame('New request')
+  host.submit(host.card(next))
+  await check(host, message(next))
+})
+
+test('a late email prompt line from before Stop does not bar the next owner turn', async t => {
+  const host = agentHost(t)
+  const email = host.prompt(host.card(emailFrame('Outside content')))
+  email.mark()
+  host.stop()
+  email.spool()
+  host.pump()
+  const next = ownerFrame('New request')
+  host.submit(host.card(next))
+  await check(host, message(next))
+})
+
+test('an email in the previous marker cannot bar a new owner turn before the Stop line arrives', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(emailFrame('Outside content')))
+  const stop = host.stopping()
+  stop.mark()
+  const next = ownerFrame('New request')
+  host.submit(host.card(next))
+  await check(host, message(next))
+  stop.spool()
+  host.pump()
+  await check(host, message(next))
+})
+
+const yes = { buttons: [{ label: 'Yes', value: 'yes' }] }
+const tapYes = (host: Host, messageId: number) =>
+  host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER, messageId, text: 'Yes' }))
+
+test('an email prompt with a killed hook cannot pass a later owner message through a Yes card past Stop', async t => {
+  const host = agentHost(t)
+  ownerAfterUnmarkedEmail(host)
+  const post = await admitCall(host, 'reply', yes)
+  assert.ok('questionTurn' in post)
+  const card = randomInt(1_000_000, 2_000_000)
+  questionPosted(host, post.questionTurn, 'reply', card)
+  host.stop()
+  tapYes(host, card)
+  await check(host, null)
+})
+
+test('a reply card posted to another chat cannot bind the opening message from this chat', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(ownerFrame('Open my account')))
+  const post = await admitCall(host, 'reply', yes)
+  assert.ok('questionTurn' in post)
+  const card = randomInt(1_000_000, 2_000_000)
+  questionPosted(host, post.questionTurn, 'reply', card, OTHER_CHAT)
+  host.stop()
+  // A mismatched notification must not find a registration under the original chat.
+  tapYes(host, card)
+  await check(host, null)
+})
+
+test('posting a 65th question evicts only the oldest of the previous 64 associations', async t => {
+  const host = agentHost(t)
+  const owner = ownerFrame('Open my account')
+  host.submit(host.card(owner))
+  const post = await admitCall(host, 'reply', yes)
+  assert.ok('questionTurn' in post)
+  const first = randomInt(1_000_000, 2_000_000)
+  for (let i = 0; i < 65; i++) questionPosted(host, post.questionTurn, 'reply', first + i)
+  for (const offset of [0, 1, 64]) {
+    host.stop()
+    tapYes(host, first + offset)
+    await check(host, offset === 0 ? null : message(owner))
+  }
+})
+
 for (const lane of ['poll', 'stream'] as const) {
   test(`an opening Yes tap from the ${lane} names the owner message behind its own card`, async t => {
     const host = agentHost(t)
     const first = ownerFrame('Open my account')
     host.submit(host.card(first))
     const tool = lane === 'poll' ? 'reply' : 'propose_plan'
-    const post = await admitCall(host, tool, { buttons: [{ label: 'Yes', value: 'yes' }] })
+    const post = await admitCall(host, tool, yes)
     assert.ok('questionTurn' in post)
     host.stop()
     const card = randomInt(1_000_000, 2_000_000)
