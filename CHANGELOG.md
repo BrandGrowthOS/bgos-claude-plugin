@@ -2,6 +2,15 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.17
+
+**An agent can make a picture with a key its owner assigned, without ever seeing the key.** The new tool `make_assigned_image` asks the owner's own desktop holder for one 1024 by 1024 picture. The holder keeps the key, checks the owner's limits and returns checked PNG bytes and a receipt id; the plugin saves the picture in the agent's folder (`.hoai/assigned-images`) and answers with its path and the receipt. The tool follows its assignment, so it needs no fresh message, card or tap per use and works while the owner is away. A turn another person or a peer agent reached is refused before anything is read or sent, and so is any platform but macOS. A lease is reused while it has time left and reopened once, for the same operation, when the holder has closed it. No answer or log line carries the key, the lease pass, the pairing token or the signing key.
+
+The tool is off by default: it is listed and routed only when `HOAI_VAULT_KEY_USE` is exactly `true`. It is not a private tool, so the private turn gates of the other tools are unchanged.
+
+The key use contract (the codec, golden vectors and vector checker) is pinned to the desktop holder now merged on BGOS main, byte for byte. The plugin runs the holder's permit and grant vectors too (574 checks). The client reads the holder's discovery record under the holder's own file name, `holder.json`, and gives the holder's four new refusals (`grant_invalid`, `proof_invalid`, `proof_expired`, `person_limit_reached`) their own sentences. The held usage limit guard allows a `require` that can reach only Node's own modules, which the codec and its loopback transport use; every other `require` is still refused.
+
+Guards: `test/vault-key-tool.test.ts` and its Bun twin (15 cases each), `test/vault-key-holder-client.test.ts` (refusal text), `test/vault-key-vendor.test.ts`, `test/hook-events.test.ts` (drift guard), `test/stuck-limit-held.test.ts` (rule l).
 ## 0.92.12
 
 **fix(private turn): an answer to a question card opens the owner's private turn only on what this daemon itself read from HOAI, never on `pending-asks.json`.** The ask lane judged a complete `ask_user_input` group the owner's own answer (an owner turn for boards, schedules and the Agent Browser) from the server's stamps (`answeredBy`, `person`) and the options as saved in `~/.bgos-agent/<id>/pending-asks.json`. The agent's own shell can write that file (the hard floor does not ask for a write under `~/.bgos-agent/`), so a group written there with every answer stamped as the owner in person opened an owner turn at the next announce pass, with no tap, no credential and no backend row. This was on plugin main since 0.90.34, not from the tap changes below.
