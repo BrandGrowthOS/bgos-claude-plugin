@@ -137,7 +137,7 @@ const PROFILE_CODE = /^browser_profile_[a-z0-9_]{1,80}$/;
 // done), so its words are true either way and never invite a blind repeat.
 const PROFILE_OLDER_ROUTE = "Your browser's managed profile refused this call on the route it came by, and it may still have run; check the page with browser_snapshot before you repeat it, and ask your owner to open your browser in HOAI if this keeps happening.";
 const PROFILE_REFUSAL_TEXT = {
-  browser_profile_setup_required: "Your owner has not set up your browser yet; a Set up card is in your chat.",
+  browser_profile_setup_required: "Ask your owner to open your browser card on the computer they are using and press Use it here for an unused browser set up elsewhere, or Set up for a new browser.",
   // BGOS lane browserpolish2, case 5: no agent route reopens a stopped browser, so the words name the owner's one tap
   // (Open on the last browser card) and keep round 1's hold (an owner's Stop is waited out, never asked around).
   // Lane browserpolish3, item 3: that Open brings the agent's pages back (desktop-host.js _bringPagesBackForOwner).
@@ -148,6 +148,7 @@ const PROFILE_REFUSAL_TEXT = {
   browser_profile_active_elsewhere: "Your browser is open on another computer right now, so it can only be used there until it is closed.",
   browser_profile_stopped_local_only: "Your browser closed but HOAI has not confirmed its last save yet, so your owner needs to open HOAI on that computer before you can use it.",
   browser_profile_closing: "Your browser is closing and saving right now, so try again in a minute.",
+  browser_profile_owner_away: "Ask your owner to unlock the computer and bring Home of Agents to the front before you reopen your browser.",
   browser_profile_authority_required: PROFILE_OLDER_ROUTE,
   browser_profile_managed: PROFILE_OLDER_ROUTE,
   browser_profile_unavailable: "Your browser could not be reached through HOAI just now, so nothing ran; try again in a moment, and if it repeats ask your owner to open your browser in HOAI.",
@@ -210,6 +211,9 @@ function profileCodeOf(payload) {
 
 /** "<code>: <sentence>". On a share recipient's turn the browser is theirs, so the sentence names them, not the owner. */
 function profileLine(code, context) {
+  if (context?.recipient && code === "browser_profile_setup_required") {
+    return `${code}: The browser for the person you act for needs setup before you can open it.`;
+  }
   const sentence = Object.hasOwn(PROFILE_REFUSAL_TEXT, code) ? PROFILE_REFUSAL_TEXT[code] : PROFILE_UNKNOWN_TEXT;
   const words = context?.recipient ? sentence.replace(/\bYour owner\b/g, "The person you act for").replace(/\byour owner\b/g, "the person you act for") : sentence;
   return `${code}: ${words}`;
@@ -640,7 +644,23 @@ function relaySuffix(code, payload, retryAfter, saidAbout = "") {
   return text;
 }
 
-function relayErrorText(code, status, payload, retryAfter, context) {
+// This standalone shim also ships in two plugins. The refusal tests send the
+// backend's actual owner and recipient sentences through its stdio entry point.
+const LEGACY_NOT_OPEN_SENTENCES = new Set([
+  "This agent's browser profile is set up in Home of Agents but is not open on a connected computer, so the call was refused. This does not mean the desktop app is closed. Ask your owner to open this agent's browser in Home of Agents, then try again",
+  "The browser profile of the person you are acting for is set up in Home of Agents but is not open on a connected computer of theirs, so the call was refused. This does not mean the desktop app is closed. Ask them to open this agent's browser in Home of Agents, then try again",
+]);
+
+function relayErrorText(code, status, payload, retryAfter, context, collecting) {
+  // The legacy fence shares one code across several reasons. Only its not_open
+  // sentence describes a stopped writer. A withheld result keeps its uncertainty.
+  if (!collecting && status === 423 && code === "browser_profile_authority_required" &&
+      LEGACY_NOT_OPEN_SENTENCES.has(payload?.message)) {
+    const words = context?.recipient
+      ? "The computer of the person you act for is not ready to reopen your browser. Ask them to open it in Home of Agents on that computer."
+      : "Your owner's computer is not ready to reopen your browser. Ask your owner to open it in Home of Agents on that computer.";
+    return `${code}: ${words}`;
+  }
   if (PROFILE_CODE.test(code)) return profileLine(code, context);
   if (RELAY_ERROR_TEXT[code]) return RELAY_ERROR_TEXT[code] + relaySuffix(code, payload, retryAfter);
   const detail = relayDetail(payload);
@@ -735,7 +755,7 @@ async function relaySend(message, signal, context, pending) {
     }
     // Any 429 on the collect is a limit on COLLECTING, never the relay refusing to send: the call already went.
     const code = collecting && r.status === 429 ? "collect_throttled" : relayErrorCode(r.status, r.payload);
-    const text = collecting && SENT_CALL_CODES.has(code) ? sentCallText(code, r.status, relayDetail(r.payload), "") : relayErrorText(code, r.status, r.payload, r.retryAfter, context);
+    const text = collecting && SENT_CALL_CODES.has(code) ? sentCallText(code, r.status, relayDetail(r.payload), "") : relayErrorText(code, r.status, r.payload, r.retryAfter, context, collecting);
     return { ok: false, code, ...(PROFILE_CODE.test(code) ? { profile: true } : {}), sent: collecting, text, status: r.status, payload: r.payload, retryAfter: r.retryAfter };
   }
 }

@@ -294,6 +294,13 @@ import {
   type RestingSignal,
 } from './lib/resting.js'
 import {
+  nextHeldLimit,
+  readClaudeStartedAtMs,
+  standingLimitFromTail,
+  standingLimitSignal,
+} from './lib/stuck-limit.js'
+import { heldLimitFilePath, openHeldLimitStore } from './lib/held-limit-store.js'
+import {
   ClaudeLoginWatcher,
   LOGIN_OK,
   claudeAccountFile,
@@ -417,6 +424,7 @@ import {
   type GoalReportRecord,
   type GoalTypedArm,
 } from './lib/goal-writes.js'
+import { missionPlaceFields } from './lib/mission-order.mjs'
 import {
   resolveAuth,
   resolveCredentialsPath,
@@ -2308,16 +2316,66 @@ let emittedResting: RestingEpisode | null = null
 // ticks pile up duplicate PATCHes for the same episode, or complete out of
 // order and leave the backend on a stale resetAt.
 let restingSweepInFlight = false
+// When this daemon's own claude started (lib/stuck-limit.ts): read once per
+// claude pid, a failed read is tried again on the next sweep.
+let claudeStartRead: { pid: number; startedAtMs: number | null } | null = null
+function agentClaudeStartedAtMs(now: number): number | null {
+  const pid = agentClaudePid()
+  if (pid === null) return null
+  if (claudeStartRead?.pid === pid && claudeStartRead.startedAtMs !== null) return claudeStartRead.startedAtMs
+  const startedAtMs = readClaudeStartedAtMs({ pid, platform: process.platform, now, exec: defaultExecSync })
+  claudeStartRead = { pid, startedAtMs }
+  return startedAtMs
+}
+// THE STOP THIS SESSION IS HELD ON (lane stuckfix2, Data's ruling R1): once
+// seen it stands until a real answer, past its reset and past the 256 KB
+// bound tail, and a restarted daemon starts from its file, so the boot beat
+// already carries it (lib/stuck-limit.ts nextHeldLimit). The stop lives only
+// in its store (lib/held-limit-store.ts, lane stuckfix4 H5), which reads the
+// file here, before the boot heartbeat, and builds every beat's account error.
+const heldLimitStore = openHeldLimitStore(heldLimitFilePath(homedir(), ASSISTANT_ID))
+function holdLimit(now: number): void {
+  try {
+    const next = nextHeldLimit({
+      held: heldLimitStore.current(),
+      tail: sessionBinder.readBoundTail() ?? '',
+      nowMs: now,
+      claudeStartedAtMs: agentClaudeStartedAtMs(now),
+    })
+    if (!heldLimitStore.move(next)) return
+    log(next ? `Usage limit stop held (resetAt=${next.resetAt})` : 'Usage limit stop over: the session answered')
+  } catch {
+    /* a status nicety must never break the server */
+  }
+}
 function reportResting(): void {
   if (restingSweepInFlight) return
   restingSweepInFlight = true
   void (async () => {
     const now = Date.now()
+    holdLimit(now)
     let signal: RestingSignal | null = null
     try {
       signal = restingWatcher.scan(now)
     } catch {
       signal = null
+    }
+    // The limit THIS session is still on (BGOS mission 559). Claude Code's
+    // limit picker writes nothing while it waits for a key, so the scan above,
+    // which reads only records under ten minutes old, never tells a daemon
+    // that started later (an update, a connector restart, a crash) that its
+    // own session is stopped. The bound session's own tail does, unless this
+    // claude started after the record (a restart has no picker yet). It wins
+    // over the scan: the bound session's newest truth is the limit, whatever
+    // another session in the folder did.
+    try {
+      const standing = standingLimitSignal(
+        standingLimitFromTail(sessionBinder.readBoundTail() ?? '', now),
+        agentClaudeStartedAtMs(now),
+      )
+      if (standing) signal = standing
+    } catch {
+      /* a status nicety must never break the server */
     }
     const tick = resolveRestingTick(
       { observed: observedResting, emitted: emittedResting },
@@ -2357,7 +2415,7 @@ const claudeLoginWatcher = new ClaudeLoginWatcher(CLAUDE_PROJECT_CWD, CLAUDE_CON
 let claudeLoginState: ClaudeLoginState = LOGIN_OK
 let reportedAccountCode: string | null = null
 function currentAccountError(now: number): { code: string; message: string; at: string } | null {
-  return heartbeatClaudeAccountError({ login: claudeLoginState, resting: observedResting, now })
+  return heldLimitStore.accountError({ login: claudeLoginState, resting: observedResting, now })
 }
 function sweepClaudeLogin(): void {
   try {
@@ -10883,6 +10941,9 @@ function checkReplyOverdue(): void {
     const remindFrom = p.remindFromTs ?? p.ts
     const deafAction = deafSessionAction({
       live: channelLiveness.recentlyLive(now, REPLY_OVERDUE_MS),
+      // The account is the cause (a dead login, a usage limit): the session
+      // cannot answer a probe, and the server names the cause (mission 559).
+      accountFault: currentAccountError(now) !== null,
       pending: p.remindFromTs === undefined ? p : { ...p, ts: remindFrom },
       now,
       alreadyEscalated: deafEscalationDone,
@@ -14919,6 +14980,10 @@ function rememberMissionSelfWrite(mission: unknown): void {
 // read. Every failure here is silent and lets the turn end.
 
 let missionTurnState: Record<string, any> | null = null
+// A later frame or goal check cannot complete a chat's cut replay.
+type ReplayOmissions = { active: number; paused: number }
+// null means a previous server named the chat without sending counts.
+let missionTurnTruncatedChats = new Map<string, ReplayOmissions | null>()
 let missionTurnAnswered: Record<string, string | null> = {}
 let missionTurnAnswering = false
 // Keep a revision even after the last mission is removed. Comparing cache
@@ -14955,6 +15020,7 @@ function setMissionTurnEntry(chatId: string | null, entry: unknown, turnChatId?:
   }
   missionTurnState = mergeMissionTurnEntry(missionTurnState, chatId, entry, {
     assistantId: ASSISTANT_ID,
+    truncatedChats: missionTurnTruncatedChats,
     now: Date.now(),
     ...(turnChatId !== undefined ? { turnChatId } : {}),
     ...(missionId !== undefined ? { missionId } : {}),
@@ -14980,6 +15046,62 @@ function noteMissionTurnSnapshot(mission: unknown, envelopeChatId?: string | nul
   }
 }
 
+/** Replay only informs the turn list. It cannot arm a goal, announce a change
+ * or close a mission missing from a bounded reply. */
+function noteMissionTurnReplay(payload: unknown): void {
+  if (!channelArmed || !lockHeld || updateDrainMode || !payload || typeof payload !== 'object') return
+  const state = payload as {
+    assistant_id?: unknown; assistantId?: unknown; missions?: unknown; truncated?: unknown
+    truncated_chat_ids?: unknown; truncatedChatIds?: unknown
+    omitted_missions?: unknown; omittedMissions?: unknown
+  }
+  if (!Array.isArray(state.missions)) return
+  const assistantId = state.assistant_id ?? state.assistantId
+  if (String(assistantId) !== String(ASSISTANT_ID)) return
+  const snapshots = []
+  for (const mission of state.missions) {
+    const event = parseMissionEvent('mission_updated', { assistantId, mission }, ASSISTANT_ID)
+    if (!event?.mission.chatId || event.mission.ownerOrder === undefined) continue
+    if (event.mission.status !== 'active' && event.mission.status !== 'paused') continue
+    if (!Array.isArray(mission.miniGoals)) continue
+    snapshots.push({ ...event.mission, goalsOmitted: mission.goalsOmitted === true })
+  }
+  const previous = missionTurnTruncatedChats
+  if (typeof state.truncated === 'boolean') {
+    const ids = state.truncated_chat_ids ?? state.truncatedChatIds
+    missionTurnTruncatedChats = new Map()
+    if (state.truncated && Array.isArray(ids)) {
+      for (const id of ids) {
+        if (Number.isSafeInteger(id) && id > 0) missionTurnTruncatedChats.set(String(id), null)
+      }
+      const counts = state.omitted_missions ?? state.omittedMissions
+      if (Array.isArray(counts)) {
+        for (const row of counts) {
+          if (!Number.isSafeInteger(row?.chatId) || !missionTurnTruncatedChats.has(String(row.chatId))) continue
+          const { active, paused } = row
+          if (!Number.isSafeInteger(active) || !Number.isSafeInteger(paused) || active < 0 || paused < 0 || active + paused === 0) continue
+          missionTurnTruncatedChats.set(String(row.chatId), { active, paused })
+        }
+      }
+    } else if (state.truncated && !snapshots.some((m) => m.goalsOmitted)) {
+      // Older replays gave only an agent-wide bit. Never spread it across chats.
+      const seen = new Set(snapshots.map((m) => String(m.chatId)))
+      if (seen.size === 1) {
+        for (const id of seen) missionTurnTruncatedChats.set(id, null)
+      }
+    }
+  }
+  for (const snapshot of snapshots) noteMissionTurnSnapshot(snapshot)
+  // Even an unchanged revision or an empty replay can change just the note.
+  if (missionTurnState && (previous.size !== missionTurnTruncatedChats.size ||
+      [...previous].some(([id, counts]) => {
+        const next = missionTurnTruncatedChats.get(id)
+        return next === undefined || next?.active !== counts?.active || next?.paused !== counts?.paused
+      }))) {
+    setMissionTurnEntry(null, null)
+  }
+}
+
 /**
  * Old goal-check reports omit the mission's write revision. Re-read the check
  * between two chat-scoped active snapshots and accept it only when the server revision
@@ -14991,8 +15113,8 @@ function noteMissionTurnSnapshot(mission: unknown, envelopeChatId?: string | nul
 async function readMissionTurnReport(chatId: string, mission: Record<string, any>, checksPath: string): Promise<{ entry: Record<string, any>; acceptance?: MissionTurnAcceptance } | null> {
   let report = await bgosGetCachedOn304(checksPath) as Record<string, any> | null
   if (Number(report?.missionId) !== mission.missionId) return null
-  if (report?.updatedAt !== undefined) return { entry: entryFromReport(report, mission.title, Date.now()) }
-  const observation = entryFromReport(report, mission.title, Date.now())
+  const observation = entryFromReport(report, mission.title, Date.now(), mission)
+  if (report?.updatedAt !== undefined) return { entry: observation }
   // A legacy report may refresh checks for precisely the state already held.
   // It cannot supply goals or status at the held revision. This also preserves
   // explicit verification when several missions make /active ambiguous.
@@ -15011,7 +15133,7 @@ async function readMissionTurnReport(chatId: string, mission: Record<string, any
       String(before.chatId) !== chatId || String(after.chatId) !== chatId ||
       typeof before.updatedAt !== 'string' || !Number.isFinite(Date.parse(before.updatedAt)) ||
       Date.parse(before.updatedAt) !== Date.parse(after.updatedAt ?? '')) return null
-  const entry = entryFromReport(report, after.title, Date.now())
+  const entry = entryFromReport(report, after.title, Date.now(), after)
   if (!sameMissionTurnGoals(entry, entryFromMission(before)) ||
       !sameMissionTurnGoals(entry, entryFromMission(after))) return null
   // The stable enclosing reads establish the revision of this legacy report.
@@ -15698,7 +15820,8 @@ async function readGoalActiveMissions(chatId: string | null): Promise<GoalActive
         } | null
         if (response.status === 409 && body?.code === 'MISSION_TARGET_AMBIGUOUS' && Array.isArray(body.missions)) {
           const choices = body.missions.flatMap((m: { id?: unknown; title?: unknown }) =>
-            Number.isInteger(m?.id) && typeof m?.title === 'string' ? [{ id: m.id as number, title: m.title }] : [],
+            Number.isInteger(m?.id) && typeof m?.title === 'string'
+              ? [{ id: m.id as number, title: m.title, ...missionPlaceFields(m) }] : [],
           )
           return { kind: 'ambiguous', choices }
         }
@@ -15731,7 +15854,7 @@ async function resolveGoalMission(condition: string, chatId: string | null): Pro
     } else if (read.kind === 'ambiguous' && !goalOpenMissions.has(resolution.missionId)) {
       // The 409 lists open missions only, so the one it named is open, with its title as its goal.
       const choice = read.choices.find((c) => c.id === resolution.missionId)
-      if (choice) goalOpenMissions.set(choice.id, { id: choice.id, title: choice.title, condition, chatId })
+      if (choice) goalOpenMissions.set(choice.id, { ...choice, condition, chatId })
     }
     log(`goal lane: adopting open mission #${resolution.missionId}, which already names this goal`)
     return resolution.missionId
@@ -19111,6 +19234,7 @@ async function initUpdateStream(): Promise<void> {
   }
   streamClient = new StreamClient({
     apiBase: API_BASE,
+    onMissionState: noteMissionTurnReplay,
     pairingHeaders: () => authHeaders(AUTH),
     // The stream mints its session INSIDE startup, before the poll loop is
     // armed, so an unbounded call here is the same class of hang the
@@ -20899,6 +21023,10 @@ function connectWebsocket(): void {
   realtimeSocket.on('mission_updated', whenArmed('mission_updated', (payload: any) => {
     if (updateDrainMode) return
     handleMissionEvent('mission_updated', payload)
+  }))
+  realtimeSocket.on('mission_state_resync', whenArmed('mission_state_resync', (payload: unknown) => {
+    if (updateDrainMode) return
+    noteMissionTurnReplay(payload)
   }))
 }
 
@@ -22815,6 +22943,14 @@ async function main(): Promise<void> {
           `network refresh ${MARKETPLACE_LATEST_INITIAL_DELAY_MS / 1000}s after boot, then every 6h)`,
       )
     }
+    // The first limit and login sweeps run NOW, before the boot beat (lane
+    // stuckfix2, review F1): the boot beat used to leave before the first 30 s
+    // sweep with no error, and a server that took that as recovery told the
+    // owner a stopped agent "works again", then announced the same stop twice.
+    // Both read synchronously before their first await, so the beat below
+    // carries the standing verdict (and the held stop from its file).
+    reportResting()
+    sweepClaudeLogin()
     versionHeartbeat = startVersionHeartbeat({
       authMode: AUTH.mode,
       rootDir: import.meta.dir,
