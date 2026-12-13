@@ -318,7 +318,7 @@ proc hoai_prompt_name {text} {
   foreach hit [lreverse [regexp -all -inline -indices -- $hoai_mark $flat]] {
     set rest [string range $flat [expr {[lindex $hit 1] + 1}] end]
     if {![hoai_has_words $rest]} {
-      if {[regexp {─|â\u0094\u0080} $rest]} { break }
+      if {[regexp {\x2500|\xe2\x94\x80} $rest]} { break }
       continue
     }
     set menu [regexp -- "^\[ \t\]*\[1-9\]\\.\[ \t\]" $rest]

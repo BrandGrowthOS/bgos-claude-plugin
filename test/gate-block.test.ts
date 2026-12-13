@@ -134,6 +134,13 @@ test('gate block: no em or en dashes', () => {
   assert.doesNotMatch(block, /[\u2013\u2014]/)
 })
 
+test('gate block: every byte is ASCII, so a glyph it matches is written as an escape and reads the same under any locale', () => {
+  // The block is embedded in an expect script that a launchd job with no LANG also runs; the marker
+  // and the rule are matched by escapes for the decoded character and its raw UTF-8 bytes.
+  const at = [...block].findIndex((ch) => ch.charCodeAt(0) > 0x7f)
+  assert.equal(at, -1, `a non-ASCII character at offset ${at}: ${JSON.stringify(block.slice(Math.max(0, at - 30), at + 10))}`)
+})
+
 // -- behaviour, under a real expect --------------------------------------------
 
 const expectBin = ['/usr/bin/expect', '/opt/homebrew/bin/expect', '/usr/local/bin/expect'].find((p) => existsSync(p))
