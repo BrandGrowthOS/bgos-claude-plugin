@@ -1,5 +1,5 @@
 /**
- * Normalise, then match (BGOS mission 562 goal 3, round 10, Data's ruling,
+ * Normalise, then match (BGOS mission 562 goal 3, round 10,
  * review rvprovider9 S9). Nine rounds listed the forms a provider could write
  * the key in, and every review found one more. Now a bridge builds a
  * normalised view of every string in its answer (case folded; zero width,
@@ -347,7 +347,7 @@ test('providerfix10 never cleaned: the words around the key are not passed on ei
   assert.ok(!r.raw.includes('before') && !r.raw.includes('after'), r.raw)
 })
 
-test('providerfix10 the public prefix (pinned, for Data): an answer that quotes "sk-or-v1-" is refused, because "sk-or-v1" is itself an 8 character window of every OpenRouter key', async () => {
+test('providerfix10 the public prefix (pinned): an answer that quotes "sk-or-v1-" is refused, because "sk-or-v1" is itself an 8 character window of every OpenRouter key', async () => {
   const words = 'OpenRouter keys start with sk-or-v1- and then 64 hex digits.'
   assertRefused(await through('relay', textStream(words)), 'sk-or-v1', 'the prefix')
   const apart = 'OpenRouter keys start with sk-or-v and then 64 hex digits.'

@@ -1,7 +1,6 @@
 /**
  * The relay and the translator, judged by the reader that matters: the real
- * Anthropic SDK that claude is built on (BGOS mission 562 goal 3, round 9,
- * Data's ruling). Eight rounds scrubbed the provider's bytes by modelling how
+ * Anthropic SDK that claude is built on (BGOS mission 562 goal 3, round 9). Eight rounds scrubbed the provider's bytes by modelling how
  * the SDK reads them, and each review found a place the two readings differed.
  * Round 9 stops forwarding the provider's bytes: the bridges parse the answer
  * into a strict model, scrub the model, and send only events they write

@@ -222,6 +222,7 @@ import { sendLocalChatFile, boardUploadLimit, type DirectUploadDeps } from './li
 import { createActingUserTracker } from './lib/acting-user.js'
 import { ARTIFACT_TOOL_DECLS, handleArtifactTool } from './lib/artifacts-tools.js'
 import { VAULT_TOOL_DECLS, handleVaultTool } from './lib/vault-tools.js'
+import { MAKE_ASSIGNED_IMAGE, VAULT_KEY_TOOL_DECLS, admitAssignedImageTurn, createAssignedImageTool, vaultKeyUseEnabled } from './lib/vault-key/tool.mjs'
 import { APPS_TOOL_DECLS, handleAppsTool } from './lib/apps-tools.js'
 import { readHostRecord, vaultHostDir } from './lib/vault-host.mjs'
 import { ensureAutoHost } from './lib/vault-host-auto.mjs'
@@ -372,7 +373,6 @@ import {
   askRetireBody,
   askWaitSeconds,
   askWithdrawnText,
-  askAnsweredByOwner,
   buildAskAnsweredEvent,
   buildAskWithdrawnEvent,
   type AskQuestionInput,
@@ -1916,6 +1916,28 @@ const BOARD_FILES_ROOT = pathJoin(BOARD_FILES_WORKDIR, '.hoai', 'board-files')
 const BOARD_FILES_SWEEP_MS = 10 * 60_000
 void sweepBoardFiles(BOARD_FILES_ROOT).catch(() => 0)
 setInterval(() => void sweepBoardFiles(BOARD_FILES_ROOT).catch(() => 0), BOARD_FILES_SWEEP_MS).unref()
+
+// make_assigned_image (lib/vault-key/tool.mjs): one picture through the owner's
+// desktop holder with the key the owner assigned to this agent. Off unless
+// HOAI_VAULT_KEY_USE is exactly true: while off it is neither listed nor
+// routed. It saves into the folder claude runs in, under a name of its own.
+const VAULT_KEY_USE_ON = vaultKeyUseEnabled(process.env)
+const VAULT_KEY_TOOLS_LISTED = VAULT_KEY_USE_ON ? VAULT_KEY_TOOL_DECLS : []
+const ASSIGNED_IMAGE_WORKDIR = LAUNCH_CWD
+const assignedImageStateDir = agentStateDir(homedir(), ASSISTANT_ID)
+const assignedImageTool = VAULT_KEY_USE_ON
+  ? createAssignedImageTool({
+      ownerId: USER_ID,
+      assistantId: Number(ASSISTANT_ID),
+      pairingId: AUTH.mode === 'pairing' ? CREDENTIALS_FILE?.pairingId : undefined,
+      apiBase: API_BASE,
+      pairingToken: AUTH.mode === 'pairing' ? AUTH.pairingToken : '',
+      stateDir: assignedImageStateDir ? vaultHostDir(assignedImageStateDir) : null,
+      hoaiHome: homedir(),
+      workspace: ASSIGNED_IMAGE_WORKDIR,
+      log,
+    })
+  : null
 
 // Where an email's files are saved when the owner lets the agent read them
 // (read attachments, lib/email-files.ts): ~/.bgos-agent/email-files, beside
@@ -7092,6 +7114,8 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     // Agent vault, request and fill (lib/vault-tools.ts): metadata, an owner
     // request card and a signed one-use fill ticket. Owner turns only.
     ...VAULT_TOOL_DECLS,
+    // make_assigned_image, listed only while its switch is on (empty otherwise).
+    ...VAULT_KEY_TOOLS_LISTED,
     ...APPS_TOOL_DECLS,
     // Agent email (outgoing email modes, HOAI board row 2dd04488): save a
     // draft for the owner, or send on the owner's own instruction
@@ -7268,6 +7292,18 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       isError: true,
     })
   }
+  // make_assigned_image follows its assignment in both modes: no private turn, card or tap per use, and it works
+  // while the owner is away. Who it acts for is frozen here, before any awaited work: the owner for an owner or
+  // idle turn; nobody for a turn a shared person or a peer agent reached, which the tool refuses before anything
+  // is read or sent.
+  let assignedImageTurn: ReturnType<typeof admitAssignedImageTurn> | null = null
+  if (req.params.name === MAKE_ASSIGNED_IMAGE && assignedImageTool) {
+    assignedImageTurn = admitAssignedImageTurn({
+      lockHeld,
+      admit: () => turnAwarePrivateTurn({ tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID }),
+      peer: () => (privateTurns as { peerTurn?: () => unknown }).peerTurn?.() ?? null,
+    })
+  }
   // Freeze private authority at request admission, before any awaited work.
   let privateCall: ReturnType<typeof requirePrivateTurn> | null = null
   const replyChat = req.params.name === 'reply' ? req.params.arguments?.chat_id : null
@@ -7347,6 +7383,10 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
   }
   return trackMessageOperation(async () => {
   const rawArgs = req.params.arguments as Record<string, unknown>
+
+  if (req.params.name === MAKE_ASSIGNED_IMAGE && assignedImageTool) {
+    return assignedImageTool.call(rawArgs, assignedImageTurn!)
+  }
 
   if (req.params.name.startsWith('apps_')) {
     return handleAppsTool(req.params.name, rawArgs ?? {}, {
@@ -13865,8 +13905,9 @@ async function pollChat(chatId: string): Promise<void> {
           `(answeredAt=${mm.answeredAt}); the stream lane did not deliver it first`,
       )
       void trackMessageOperation(() => channelNotify(() => ({
-          // 70f1898b: a tap by anyone but the owner is someone else's words in the turn it reaches. The poll opens no
-          // private turn, however fresh the tap (4bf28148: only the stream's, in its window).
+          // 70f1898b: a tap by anyone but the owner is someone else's words in the turn it reaches. The owner's own tap,
+          // as the backend stamped it, on a card as posted, in its window, opens a private turn here as on the stream
+          // (a81977fc: a stock install has no stream; BGOS_UPDATE_STREAM=false keeps the poll from opening one).
           content: privateTapCardNoting({ tracker: privateTurns, lane: 'poll', ownerUserId: USER_ID, chatId: String(chatId), messageId: mm.id, tapperUserId: readTapperUserId(payload), humanPrincipal: isHumanClick(mm), answeredAt: mm.answeredAt, receivedAt: Date.now(), callbackData: agentCallbackData, customText: customText, posted: postedButton, content: contentLines.join('\n') }),
           // `user_id` is the tapper the server stamped on the answer, or
           // absent. It was this daemon's own USER_ID, so every tap read as
@@ -14655,15 +14696,21 @@ function announceCompleteAsks(via: string): void {
     for (const q of ask.questions) rememberAnnouncedClick(q.messageId)
     const event = buildAskAnsweredEvent(ask, { assistantId: String(ASSISTANT_ID) })
     const ageMin = Math.round((Date.now() - ask.postedAt) / 60_000)
+    // The owner's own answer only when the server stamped every answer as the
+    // owner's, given in person (answeredByUserId with humanPrincipal), on the
+    // options this daemon posted, judged on this process's memory alone
+    // (askTracker.answeredByOwner): a group THIS process posted, every answer
+    // one THIS process read off a backend row. Never on pending-asks.json,
+    // which the agent's own shell can write (rvtapstream2 G1): a group adopted
+    // from disk or answered by another daemon is announced, but opens no
+    // owner turn. Judged now, before any later merge of the file.
+    const ownerAnswered = askTracker.answeredByOwner(ask.askId, USER_ID)
     void trackMessageOperation(() =>
       channelNotify(() => ({
-          // The owner's own answer only when the server stamped every answer
-          // as the owner's, given in person (answeredByUserId with
-          // humanPrincipal), on the options this daemon posted
-          // (askAnsweredByOwner): then it opens, or keeps, an owner turn once,
-          // under its ask:<id> fire (the owner answer rule). Any other answer is
-          // noted like any other untracked card, as before.
-          content: privateTapCardNoting({ tracker: privateTurns, lane: 'ask', ownerUserId: USER_ID, chatId: ask.chatId, messageId: ask.questions[0]?.messageId, tapperUserId: null, humanPrincipal: isHumanClick(null), answeredAt: null, receivedAt: Date.now(), callbackData: '', customText: null, posted: false, askId: ask.askId, ownerAnswered: askAnsweredByOwner(ask, USER_ID), content: event.content }),
+          // The owner's own answer (ownerAnswered above) opens, or keeps, an
+          // owner turn once, under its ask:<id> fire (the owner answer rule).
+          // Any other answer is noted like any other untracked card, as before.
+          content: privateTapCardNoting({ tracker: privateTurns, lane: 'ask', ownerUserId: USER_ID, chatId: ask.chatId, messageId: ask.questions[0]?.messageId, tapperUserId: null, humanPrincipal: isHumanClick(null), answeredAt: null, receivedAt: Date.now(), callbackData: '', customText: null, posted: false, askId: ask.askId, ownerAnswered, content: event.content }),
           meta: event.meta,
         })),
     )
@@ -18629,8 +18676,13 @@ const roomAgentSettler = createRoomAgentSettler<StreamMessageView & { inboundTra
  * consume any live-tracked baseline entry in the same synchronous step.
  * Poll-first: the set blocks this replay. Stream-first: the consumed
  * baseline keeps selectClickTransitions silent forever after.
+ *
+ * A tap on a card this daemon posted and noted is judged on the card's own
+ * row, never on this payload (review rvtapstream3, H1): see the hand off
+ * below. `rowUnread` is true only when that row read failed and the tap comes
+ * back here to be announced from the stream, never as a private turn.
  */
-function applyStreamButtonsAnswered(update: StreamUpdate): void {
+function applyStreamButtonsAnswered(update: StreamUpdate, rowUnread = false): void {
   // Stamp receipt before routing so a delayed tap can be traced. Log each reason for dropping it.
   const receivedAtMs = Date.now()
   const authorityAtReceipt = streamAuthority !== null
@@ -18723,6 +18775,30 @@ function applyStreamButtonsAnswered(update: StreamUpdate): void {
       `button_clicked SKIPPED for message ${view.messageId} in chat ${chatId}: ${why} ` +
         `(streamAuthority=${authorityAtReceipt})`,
     )
+    return
+  }
+  // H1 (review rvtapstream3): the backend's buttons_answered payload is
+  // { answeredAt, humanPrincipal, answerPayload }, with no card text and no
+  // envelope, so it cannot show the card is still as this daemon posted it,
+  // and every real tap the stream claimed first opened no private turn. A tap
+  // on a card this daemon posted and noted (notePostedButtonCard) is therefore
+  // not announced from this payload: its id goes to the open card path's own
+  // read (readPostedButtonCard, one GET by id), which judges the row's own
+  // text, person flag and stamp (announcePostedButtonAnswer), with the 90 s
+  // window counted from the row's answeredAt, and claims the id in the shared
+  // set, so a tap is announced once whichever lane reads it first. Only a read
+  // that failed, on a card still open and unclaimed, comes back here.
+  const heldCard = postedButtonCards.get(view.messageId)
+  if (decision === 'forward' && !rowUnread && heldCard?.chatId === chatId && !heldCard.settled) {
+    log(
+      `button_clicked RECEIVED on the stream for message ${view.messageId} in chat ${chatId}, ` +
+        `handed to its card's own read (streamAuthority=${authorityAtReceipt})`,
+    )
+    void readPostedButtonCard(chatId, view.messageId).then((outcome) => {
+      if (!outcome.ok && !announcedClickIds.has(view.messageId) && postedButtonCards.get(view.messageId)?.settled === false) {
+        applyStreamButtonsAnswered(update, true)
+      }
+    })
     return
   }
   log(
@@ -18856,7 +18932,8 @@ function applyStreamButtonsAnswered(update: StreamUpdate): void {
   const cardAnswer = answer.card ? { ...answer.card, messageId: view.messageId } : null
   if (cardAnswer) contentLines.splice(0, contentLines.length, cardAnswerText(cardAnswer)!)
   // The raw value and label, as posted: the owner's tap opens a private turn only on a card as this daemon posted it.
-  const postedButton = postedButtons.posted(view.messageId, answer.callbackData, answer.buttonText, view.text)
+  // A tap whose card row could not be read is never shown to be on the card as posted (the payload has no card text).
+  const postedButton = !rowUnread && postedButtons.posted(view.messageId, answer.callbackData, answer.buttonText, view.text)
   void trackMessageOperation(() =>
     channelNotify(() => ({
         // 70f1898b: a tap by anyone but the owner is someone else's words in the turn it reaches. The owner's own tap,

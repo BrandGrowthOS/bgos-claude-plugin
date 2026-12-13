@@ -18,7 +18,7 @@ const brainCatchUpFrame = (...args: unknown[]) => {
   return fn!(...args)
 }
 
-const LAUNCHER = { kind: 'launcher', markerPath: '/home/kc/.bgos-agent/871/restart-requested.json' } as const
+const LAUNCHER = { kind: 'launcher', markerPath: '/home/example/.bgos-agent/871/restart-requested.json' } as const
 
 test('this agent\'s frame under its launcher writes the restart marker', () => {
   assert.deepEqual(brainRestartStep({ assistantId: 871, version: 2 }, '871', 1, LAUNCHER), {
@@ -59,7 +59,7 @@ test('a service, a keepalive script, and nothing that can restart', () => {
 // launcher held the live claude. The service named was real but held nothing, so kicking it restarted nothing and the
 // new brain never started. A brain restart goes only to what holds this daemon.
 test('a service that does not hold this daemon is not the restart: the live launcher\'s marker is', () => {
-  const marker = '/home/kc/.bgos-agent/871/restart-requested.json'
+  const marker = '/home/example/.bgos-agent/871/restart-requested.json'
   assert.deepEqual(
     brainRestartStep({ assistantId: 871, version: 4 }, 871, 0, SERVICE, { serviceOwnsUs: () => false, liveLauncherMarker: marker }),
     { kind: 'marker', markerPath: marker },

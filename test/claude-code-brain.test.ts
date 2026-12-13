@@ -54,7 +54,7 @@ const startBrainRelay = (opts: { upstreamBase: string; upstreamKey: string }) =>
 
 const KEY = 'sk-or-v1-made-up-test-key-0000000000000000'
 const VENICE_KEY = 'venice-made-up-test-key-1111'
-const HOME = '/home/kc'
+const HOME = '/home/example'
 const STATE = (id: string) => `${HOME}/.bgos-agent/${id}`
 
 const OPENROUTER_BRAIN = {
@@ -119,7 +119,7 @@ function launchAgent(
     env,
     home: HOME,
     cwd,
-    scriptDir: '/home/kc/bgos-claude-plugin/bin',
+    scriptDir: '/home/example/bgos-claude-plugin/bin',
     readFile: (p: string) => files.get(p) ?? null,
     listDir: () => [],
     spawnImpl: ((file: string, args: readonly string[], opts: Spawned['opts']) => {
@@ -153,7 +153,7 @@ const claudeOf = (spawns: Spawned[]) => {
 
 // ---------------------------------------------------------------- the S1 claim
 
-// Review rvproviderfix3 P12, KC's ruling (mission 562 goal 3): the same OS
+// Review rvproviderfix3 P12 (mission 562 goal 3): the same OS
 // user is the boundary, as it already is for Claude's own sign in. The key
 // reaches only the agent's own pairing, and any process of that user can read
 // the pairing file and ask for it. The docs say so plainly, never "no process
@@ -228,7 +228,7 @@ test('applyBrainEnv: a provider sets the local relay\'s address and token and it
   const launchEnv: Record<string, string> = {
     ANTHROPIC_API_KEY: 'sk-ant-from-the-shell',
     CLAUDE_CODE_OAUTH_TOKEN: 'oauth-from-the-shell',
-    CLAUDE_CONFIG_DIR: '/home/kc/.claude-work',
+    CLAUDE_CONFIG_DIR: '/home/example/.claude-work',
   }
   const env: Record<string, string | undefined> = { PATH: '/usr/bin', ...launchEnv }
   const local = { baseUrl: 'http://127.0.0.1:41000', authToken: 'hoai-local-0123' }
@@ -244,7 +244,7 @@ test('applyBrainEnv: a provider sets the local relay\'s address and token and it
   assert.equal(env.ANTHROPIC_API_KEY, undefined)
   assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, undefined)
   assert.equal(env.PATH, '/usr/bin')
-  assert.equal(env.CLAUDE_CONFIG_DIR, '/home/kc/.claude-work', 'the config folder is not the brain\'s')
+  assert.equal(env.CLAUDE_CONFIG_DIR, '/home/example/.claude-work', 'the config folder is not the brain\'s')
   applyBrainEnv(env, { source: 'account' }, { launchEnv, previous: left })
   for (const key of BRAIN_ENV_KEYS) assert.equal(env[key], launchEnv[key], `${key} is back to what the launch carried`)
   // A saved login the Helper applied after the provider's start is not undone by the account brain.
@@ -424,7 +424,7 @@ test('five brains saved in one hour each apply: a brain marker never counts agai
     env: { PATH: '/usr/bin' },
     home: HOME,
     cwd,
-    scriptDir: '/home/kc/bgos-claude-plugin/bin',
+    scriptDir: '/home/example/bgos-claude-plugin/bin',
     readFile: (p: string) => files.get(p) ?? null,
     listDir: () => [],
     spawnImpl: ((file: string, args: readonly string[], opts: Spawned['opts']) => {
@@ -663,7 +663,7 @@ async function translatorCall(tr: { url: string; localToken: string }, stream: b
   })
 }
 
-/** Round 10 (Data's ruling): an answer that holds the key in any form is refused whole, never cleaned. */
+/** Round 10: an answer that holds the key in any form is refused whole, never cleaned. */
 function refusedStream(text: string) {
   assert.match(text, /^event: error$/m, text)
   assert.doesNotMatch(text, /content_block_start|\[key\]/, text)
@@ -1153,7 +1153,7 @@ test('the launcher runs OpenRouter through its relay: claude\'s calls reach the 
     env: { PATH: '/usr/bin' },
     home: HOME,
     cwd,
-    scriptDir: '/home/kc/bgos-claude-plugin/bin',
+    scriptDir: '/home/example/bgos-claude-plugin/bin',
     readFile: (p: string) => files.get(p) ?? null,
     listDir: () => [],
     spawnImpl: ((file: string, args: readonly string[], opts: Spawned['opts']) => {

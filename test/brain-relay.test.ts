@@ -181,7 +181,7 @@ function wellFormed(raw: string) {
 }
 
 /**
- * Round 10 (Data's ruling): an answer that holds the key in any form is
+ * Round 10: an answer that holds the key in any form is
  * refused WHOLE, never cleaned. Claude gets the bridge's own error event (a
  * stream) or its 502 error (a plain answer), and none of the provider's words.
  */
