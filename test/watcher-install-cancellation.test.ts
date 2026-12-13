@@ -39,14 +39,15 @@ function installation(platform: 'darwin' | 'linux', previousSubmitter = false) {
     return host.exec(file, args)
   }
   let now = Date.now() + 2 * AUTO_REFRESH_RETRY_MS
+  const messages: string[] = []
   return {
-    fs, spec, stage, absent, exec,
+    fs, spec, stage, absent, exec, messages,
     onSubmit: (fn: Command) => { submit = fn },
     onLookup: (fn: Command) => { lookup = fn },
     advance: (ms: number) => { now += ms },
     // Every beat starts a fresh Helper context reading the same files.
     beat: (lastRefresh: { at: string, installationId: string } | null = null) => autoRefreshWatcher({ ctx: { exec }, home, platform, fs, now: () => now,
-      lastRefresh, freshness: { stale: false }, manifest: null, log() {}, writeState() {} }),
+      lastRefresh, freshness: { stale: false }, manifest: null, log: (line: string) => messages.push(line), writeState() {} }),
     dispatch: (bundle: Awaited<ReturnType<typeof stage>>) => submitWatcherRefresh(spec, bundle, { fs, exec, unlock: async () => {} }),
   }
 }
@@ -111,7 +112,8 @@ test('interruption before the cancellation receipt leaves a safe plist and a rec
     if (path === receipt) throw Error('interrupted before receipt')
     write(path, bytes, opts)
   }
-  await assert.rejects(h.beat(), /interrupted before receipt/)
+  await h.beat()
+  assert.deepEqual(h.messages, ['Helper installation ' + id + ': interrupted before receipt'])
   assert.ok(h.fs.readFile(join(bundle.stage, 'owner.plist'))!.includes('<string>/usr/bin/true</string>'))
   h.fs.writeFile = write
   // A worker that had already loaded the original command crosses admission
@@ -213,7 +215,8 @@ test('a waiting cancellation wins its own admission during another installation'
     write(path, bytes, opts)
     if (path === journal && JSON.parse(bytes).canceling) throw Error('cut after intent')
   }
-  await assert.rejects(h.beat(), /cut after intent/)
+  await h.beat()
+  assert.deepEqual(h.messages, ['Helper installation ' + id + ': cut after intent'])
   h.fs.writeFile = write
   const transaction = join(h.spec.bundleDir, 'install-transaction.json')
   const other = JSON.stringify({ id: basename((await h.stage()).stage), phase: 'trial' })
@@ -295,7 +298,8 @@ for (const superseded of [false, true]) {
       write(path, bytes, opts)
       if (path === receipt) throw Error('cut after decision')
     }
-    await assert.rejects(h.beat(), /cut after decision/)
+    await h.beat()
+    assert.deepEqual(h.messages, ['Helper installation ' + id + ': cut after decision'])
     h.fs.writeFile = write
     let expected = id
     if (superseded) {
@@ -323,7 +327,8 @@ test('a legacy admission fence survives a cut before either bootstrap input chan
     write(path, bytes, opts)
     if (path === receipt || path === journal && JSON.parse(bytes).canceling) throw Error('cut at the first fence')
   }
-  await assert.rejects(h.beat(), /cut at the first fence/)
+  await h.beat()
+  assert.deepEqual(h.messages, ['Helper installation ' + id + ': cut at the first fence'])
   h.fs.writeFile = write
   assert.equal(h.fs.readFile(worker), previous)
   assert.equal(JSON.parse(h.fs.readFile(receipt) ?? 'null')?.canceled, true)
@@ -374,7 +379,8 @@ test('an interrupted legacy cancellation can reconstruct its worker from the sav
     write(path, bytes, opts)
     if (path === receipt) throw Error('cut after fence')
   }
-  await assert.rejects(h.beat(), /cut after fence/)
+  await h.beat()
+  assert.deepEqual(h.messages, ['Helper installation ' + id + ': cut after fence'])
   h.fs.writeFile = write
   h.fs.rm(journal)
   await h.beat()

@@ -4,14 +4,16 @@ import native, { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { basename, dirname, join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { autoRefreshWatcher } from '../../lib/watcher-core.mjs'
+import { autoRefreshWatcher, runWatcher } from '../../lib/watcher-core.mjs'
 import { nodeFs, stageWatcherBundle, watcherHome } from '../../lib/watcher-bundle.mjs'
 import { installWatcherService, watcherServiceSpec } from '../../lib/watcher-service.mjs'
-import { main } from '../../bin/hoai-watcher.mjs'
+import { main, trySupervisorLock } from '../../bin/hoai-watcher.mjs'
 import { fakeServiceHost } from '../helpers/fake-service-host.ts'
 
 const [home, op, arg, cut] = process.argv.slice(2)
 const platform = 'darwin', uid = 501, fs = nodeFs(), dir = watcherHome(home)
+fs.lockEngineSwap = path => trySupervisorLock(path.startsWith(home + '/') ? path : join(home, path))
+fs.trySupervisorLock = () => trySupervisorLock(join(home, 'supervisor.lock'))
 const entry = 'bin/hoai-watcher.mjs', modelPath = join(home, 'manager.json')
 const model = op === 'seed' ? { jobs: [], versions: {}, deliveries: 0, queued: false } : JSON.parse(readFileSync(modelPath))
 const save = () => writeFileSync(modelPath, JSON.stringify(model))
@@ -36,6 +38,7 @@ const exec = async (file, args) => {
     model.lastDispatch = args[0]
     save()
     boundary('worker queued')
+    if (op === 'helper') process.stdout.write('worker queued\n')
     return { code: 0, stdout: '', stderr: '' }
   }
   if (file === 'launchctl' && args[0] === 'print' && args.at(-1)?.includes('hoai-helper-install-') && Number.isInteger(model.workerExit))
@@ -52,6 +55,7 @@ const exec = async (file, args) => {
     if (starting) model.versions[spec.label] = version
     save()
     boundary('manager ' + args[0])
+    if (!starting && op === 'worker' && arg === 'stop Helper') process.stdout.write('Helper stopped\n')
     if (starting && stage && version === fs.readFile(join(stage, entry))) {
       const status = await host.exec('launchctl', spec.probeCommand.args)
       const manifest = JSON.parse(fs.readFile(join(stage, 'manifest.json')))
@@ -135,11 +139,39 @@ if (op === 'seed') {
     const owner = join(stage, 'owner', entry)
     const installed = await import(pathToFileURL(owner))
     if (installed.main) process.exitCode = await installed.main(['activate-staged'], { ...common, scriptPath: owner })
-  } else if (op === 'beat' || op === 'beats') {
-    for (const hours of op === 'beats' ? [2, 4] : [Number(arg)]) {
-      await autoRefreshWatcher({ ctx: { exec }, home, platform, fs, now: () => Date.now() + hours * 3600000,
-        manifest: null, lastRefresh: null, freshness: { stale: false }, log: console.error, writeState() {} })
-      if (model.queued) break
+  } else if (op === 'helper') {
+    // At login only the registered Helper starts. The transient job is gone.
+    host.seed.launchd(definition, fs.readFile(definition))
+    model.jobs = [...host.launchd]
+    model.versions = { [spec.label]: fs.readFile(join(dir, entry)) }
+    model.queued = false
+    delete model.workerExit
+    save()
+    process.exitCode = await main(['run'], { ...common, scriptPath: join(dir, entry),
+      runWatcherImpl(deps) {
+        if (!deps.installation) throw Error('Expected the registered Helper to reach its installation gate')
+        if (cut) {
+          const ready = deps.installation.ready, read = fs.readFile
+          deps.installation.ready = (...args) => {
+            fs.readFile = path => {
+              const bytes = read(path)
+              if (path === join(dir, 'install-records', basename(stage) + '.json')) boundary('Helper reads gate decision')
+              return bytes
+            }
+            return ready(...args)
+          }
+        }
+        return runWatcher(deps)
+      },
+    })
+  } else if (op === 'beat' || op === 'beats' || op === 'minutes') {
+    const ctx = { exec }, start = Date.now()
+    const times = op === 'minutes' ? arg.split(',').map(Number) : op === 'beats' ? [120, 240] : [Number(arg) * 60]
+    for (const minutes of times) {
+      await autoRefreshWatcher({ ctx, home, platform, fs, now: () => start + minutes * 60000,
+        manifest: null, lastRefresh: null, freshness: { stale: false },
+        log: line => console.error(minutes + ' ' + line), writeState() {} })
+      if (op === 'beats' && model.queued) break
     }
   } else if (op === 'inspect') {
     const statuses = []

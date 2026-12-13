@@ -64,6 +64,17 @@ import {
 test('a watcher whose manifest names an old versioned cache folder reaches the newer install with no job (posix and win32)', async () => {
   for (const L of [POSIX, WINDOWS]) {
     const { fs, newRoot } = await staleMachine(L)
+    // A recovery scan takes this same lock before reclaiming an unpublished stage.
+    const mkdir = fs.mkdir
+    let stageLocked = false
+    fs.mkdir = (path) => {
+      mkdir(path)
+      if (L.platform !== 'win32' && /\/\.install-[a-f0-9-]{36}$/.test(path)) {
+        const release = fs.lockEngineSwap('watcher-install')
+        stageLocked = !release
+        release?.()
+      }
+    }
     const w = watcherRun(L, fs)
     const before = new Map(fs.files)
     const code = await w.run()
@@ -82,6 +93,7 @@ test('a watcher whose manifest names an old versioned cache folder reaches the n
       assert.equal(code, 0, L.name)
       assert.deepEqual(w.spawns, [{ file: 'wscript.exe', args: ['//B', at(L, watcherDir(L), 'run-hidden.vbs')] }], L.name)
     } else {
+      assert.ok(stageLocked, 'recovery must wait while a refresh stages its files')
       assert.equal(code, EXIT_SELF_REFRESH, L.name)
       assert.deepEqual(w.spawns, [], L.name)
     }

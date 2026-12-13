@@ -192,10 +192,12 @@ test('Linux transfers an in-service install to a separate user unit before any l
     const bundle = { stage, publish: () => assert.fail('published in the old unit'), rollback: () => {} }
     fs.writeFile('/proc/self/cgroup', '0::/user.slice/' + label + '.service\n')
     let released = false
+    let properties: readonly string[] = []
     const exec = async (cmd: string, args: readonly string[]) => {
       if (cmd === 'systemctl' && args.includes('--property=LoadState'))
         return { code: 4, stdout: 'LoadState=not-found', stderr: '', error: null, timedOut: false }
       assert.equal(cmd, 'systemd-run')
+      properties = args.filter(arg => arg.startsWith('--property='))
       assert.ok(!args.includes('--pipe'), 'worker lifetime must be independent of the caller pipe')
       assert.ok(released)
       assert.equal(args.at(-2), join(stage, 'owner', 'bin', 'hoai-watcher.mjs'))
@@ -208,6 +210,9 @@ test('Linux transfers an in-service install to a separate user unit before any l
     assert.equal(refused.ok, false)
     assert.equal(fs.exists(spec.files[0]!.path), false)
     const result = await installWatcherService(spec, { fs, exec, bundle, unlock: async () => { released = true } })
+    assert.ok(properties.includes('--property=RestartSec=2'))
+    assert.ok(properties.includes('--property=StartLimitIntervalSec=60'))
+    assert.ok(properties.includes('--property=StartLimitBurst=3'))
     assert.equal(result.ok, false)
     assert.match(result.message, /Access denied/)
     assert.ok(released)

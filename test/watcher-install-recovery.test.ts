@@ -30,7 +30,8 @@ for (const phase of ['trial', 'restoring']) {
       else assert.equal(ack, null)
       fs.writeFile(join(dir, 'install-results', id + '.json'), JSON.stringify(decision))
     })
-    assert.deepEqual(await admitted!.ready(), decision)
+    const running = async () => ({ code: 0, stdout: 'state = running', stderr: '', error: null, timedOut: false })
+    assert.deepEqual(await admitted!.ready(running), decision)
     fs.writeFile(join(dir, 'install-result.json'), JSON.stringify({ id }))
     assert.deepEqual(lastWatcherInstallation(dir, fs), decision)
   })
@@ -108,8 +109,8 @@ for (const platform of ['linux', 'darwin'] as const) {
           const start = performance.now()
           const phase = JSON.parse(disk.readFile(join(dir, 'install-transaction.json')) ?? 'null')?.phase
           if (interrupted && ['prepared', 'restoring'].includes(phase) && cut.boundary === 'writeFile ' + join(dir, entry) && !measured.has(phase)) {
-            // The manager restarts a dead worker after its one-second retry interval.
-            await new Promise(resolve => setTimeout(resolve, 1000))
+            // Include the worker's manager retry interval in the restart gap.
+            await new Promise(resolve => setTimeout(resolve, 2000))
             measured.add(phase)
           }
           const recovered = await runWatcherActivation(spec, stage, { fs: disk, exec: next.exec, ...deps })

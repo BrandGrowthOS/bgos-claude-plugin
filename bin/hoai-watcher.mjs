@@ -1205,7 +1205,9 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
         try { writeSync(1, JSON.stringify(result) + '\n') } catch (error) { if (error.code !== 'EPIPE') throw error }
         return result.ok || result.pending ? EXIT.OK : EXIT.FAILED
       }
-      if (result.recoveryRequired) { err(result.message); return EXIT.FAILED }
+      // A damaged record needs repair. Report it once and leave the worker
+      // stopped. The Helper checks the record again on its next heartbeat.
+      if (result.recoveryRequired) err(result.message)
       // A handled rollback is terminal too. The caller reads the decision
       // from disk. An interrupted recovery throws, so the manager retries it.
       return EXIT.OK
