@@ -222,6 +222,7 @@ import { sendLocalChatFile, boardUploadLimit, type DirectUploadDeps } from './li
 import { createActingUserTracker } from './lib/acting-user.js'
 import { ARTIFACT_TOOL_DECLS, handleArtifactTool } from './lib/artifacts-tools.js'
 import { VAULT_TOOL_DECLS, handleVaultTool } from './lib/vault-tools.js'
+import { MAKE_ASSIGNED_IMAGE, VAULT_KEY_TOOL_DECLS, admitAssignedImageTurn, createAssignedImageTool, vaultKeyUseEnabled } from './lib/vault-key/tool.mjs'
 import { APPS_TOOL_DECLS, handleAppsTool } from './lib/apps-tools.js'
 import { readHostRecord, vaultHostDir } from './lib/vault-host.mjs'
 import { ensureAutoHost } from './lib/vault-host-auto.mjs'
@@ -1906,6 +1907,28 @@ const BOARD_FILES_ROOT = pathJoin(BOARD_FILES_WORKDIR, '.hoai', 'board-files')
 const BOARD_FILES_SWEEP_MS = 10 * 60_000
 void sweepBoardFiles(BOARD_FILES_ROOT).catch(() => 0)
 setInterval(() => void sweepBoardFiles(BOARD_FILES_ROOT).catch(() => 0), BOARD_FILES_SWEEP_MS).unref()
+
+// make_assigned_image (lib/vault-key/tool.mjs): one picture through the owner's
+// desktop holder with the key the owner assigned to this agent. Off unless
+// HOAI_VAULT_KEY_USE is exactly true: while off it is neither listed nor
+// routed. It saves into the folder claude runs in, under a name of its own.
+const VAULT_KEY_USE_ON = vaultKeyUseEnabled(process.env)
+const VAULT_KEY_TOOLS_LISTED = VAULT_KEY_USE_ON ? VAULT_KEY_TOOL_DECLS : []
+const ASSIGNED_IMAGE_WORKDIR = LAUNCH_CWD
+const assignedImageStateDir = agentStateDir(homedir(), ASSISTANT_ID)
+const assignedImageTool = VAULT_KEY_USE_ON
+  ? createAssignedImageTool({
+      ownerId: USER_ID,
+      assistantId: Number(ASSISTANT_ID),
+      pairingId: AUTH.mode === 'pairing' ? CREDENTIALS_FILE?.pairingId : undefined,
+      apiBase: API_BASE,
+      pairingToken: AUTH.mode === 'pairing' ? AUTH.pairingToken : '',
+      stateDir: assignedImageStateDir ? vaultHostDir(assignedImageStateDir) : null,
+      hoaiHome: homedir(),
+      workspace: ASSIGNED_IMAGE_WORKDIR,
+      log,
+    })
+  : null
 
 // Where an email's files are saved when the owner lets the agent read them
 // (read attachments, lib/email-files.ts): ~/.bgos-agent/email-files, beside
@@ -7082,6 +7105,8 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     // Agent vault, request and fill (lib/vault-tools.ts): metadata, an owner
     // request card and a signed one-use fill ticket. Owner turns only.
     ...VAULT_TOOL_DECLS,
+    // make_assigned_image, listed only while its switch is on (empty otherwise).
+    ...VAULT_KEY_TOOLS_LISTED,
     ...APPS_TOOL_DECLS,
     // Agent email (outgoing email modes, HOAI board row 2dd04488): save a
     // draft for the owner, or send on the owner's own instruction
@@ -7258,6 +7283,18 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       isError: true,
     })
   }
+  // make_assigned_image follows its assignment in both modes: no private turn, card or tap per use, and it works
+  // while the owner is away. Who it acts for is frozen here, before any awaited work: the owner for an owner or
+  // idle turn; nobody for a turn a shared person or a peer agent reached, which the tool refuses before anything
+  // is read or sent.
+  let assignedImageTurn: ReturnType<typeof admitAssignedImageTurn> | null = null
+  if (req.params.name === MAKE_ASSIGNED_IMAGE && assignedImageTool) {
+    assignedImageTurn = admitAssignedImageTurn({
+      lockHeld,
+      admit: () => turnAwarePrivateTurn({ tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID }),
+      peer: () => (privateTurns as { peerTurn?: () => unknown }).peerTurn?.() ?? null,
+    })
+  }
   // Freeze private authority at request admission, before any awaited work.
   let privateCall: ReturnType<typeof requirePrivateTurn> | null = null
   const replyChat = req.params.name === 'reply' ? req.params.arguments?.chat_id : null
@@ -7337,6 +7374,10 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
   }
   return trackMessageOperation(async () => {
   const rawArgs = req.params.arguments as Record<string, unknown>
+
+  if (req.params.name === MAKE_ASSIGNED_IMAGE && assignedImageTool) {
+    return assignedImageTool.call(rawArgs, assignedImageTurn!)
+  }
 
   if (req.params.name.startsWith('apps_')) {
     return handleAppsTool(req.params.name, rawArgs ?? {}, {

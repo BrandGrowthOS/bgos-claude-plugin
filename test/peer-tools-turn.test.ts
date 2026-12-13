@@ -124,6 +124,8 @@ async function request(host: Host, name: Tool, afterAdmission?: () => void, opti
   const bindings = {
     privateTurns: host.tracker, PRIVATE_MARKER_PATHS: host.markerPaths, USER_ID: OWNER, ASSISTANT_ID: AGENT,
     turnAwarePrivateTurn, channelLiveness: { live: true, markToolCall() {} },
+    // make_assigned_image's switch is off by default, so its tool is null here.
+    MAKE_ASSIGNED_IMAGE: 'make_assigned_image', assignedImageTool: null,
     decideToolAdmission: () => 'admit', restartDrainSnapshot() {}, updateDrainMode: false,
     trackMessageOperation: (run: () => Promise<unknown>) => { afterAdmission?.(); return run() },
     withRetiredOwnAskNotes: (result: unknown) => result,
