@@ -169,7 +169,10 @@
 # ROUND 7 (gatefix7, review rvgatefix6):
 #   * A marker with only a rule after it is a prompt box and ends the menu
 #     search, so a numbered past message above an empty box, in a live session
-#     with no footer words, is not a menu and that session is kept.
+#     with no footer words, is not a menu and that session is kept. While an
+#     empty prompt box (rule, marker, rule) is on screen no marker is read at
+#     all, so a past message repainted after the box, with or without the box's
+#     marker repainted alone, is not a menu either.
 #   * A control string holds no line break, so an unended title, a line break and
 #     a bare BEL or ST no longer swallow the lines between (hoai_unescape).
 
@@ -304,6 +307,15 @@ proc hoai_has_words {raw} {
 # In a live screen with words under the box, the box's own line is read and
 # holds no number, so a transcript line above it is not a menu either way.
 #
+# And while a prompt box is on screen (a rule, the marker with only blanks
+# around it, a rule), the screen is a live session, not a menu: no marker is
+# read (gatefix7, review rvgatefix6 finding 1, its third shape). The diff
+# renderer may repaint a past message "1. ..." after the box and then the box's
+# marker cell alone; walking back, the lone marker is skipped and the repainted
+# line looked like a menu, so a reworded live session was ended. A start up menu
+# has no empty box: its marker sits on an option with words, so a menu whose
+# marker is repainted alone is still named.
+#
 # The screen is read through hoai_unescape, the pass words go through (gatefix6,
 # review rvgatefix5 finding 3): round 4's narrow CSI pass left a colour written
 # with colons, `ESC [2 q`, a charset choice, `ESC 7` or an OSC 8 link between the
@@ -315,10 +327,13 @@ proc hoai_prompt_name {text} {
   if {[regexp -- $hoai_theme_words $text]} { return theme }
   set flat [hoai_unescape $text]
   set menu 0
-  foreach hit [lreverse [regexp -all -inline -indices -- $hoai_mark $flat]] {
+  set rule {(?:\x2500|\xe2\x94\x80)}
+  set box [string map [list RULE $rule MARK $hoai_mark] {RULE[ \t\r\n]*MARK[ \t\r\n]*RULE}]
+  if {[regexp -- $box $flat]} { set hits {} } else { set hits [regexp -all -inline -indices -- $hoai_mark $flat] }
+  foreach hit [lreverse $hits] {
     set rest [string range $flat [expr {[lindex $hit 1] + 1}] end]
     if {![hoai_has_words $rest]} {
-      if {[regexp {\x2500|\xe2\x94\x80} $rest]} { break }
+      if {[regexp -- $rule $rest]} { break }
       continue
     }
     set menu [regexp -- "^\[ \t\]*\[1-9\]\\.\[ \t\]" $rest]

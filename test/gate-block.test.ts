@@ -726,6 +726,7 @@ test('gate block: a marker with only a rule after it is a prompt box, so a numbe
   const RULE = '────────────────'
   const TRANSCRIPT = '\x1b[2J\x1b[H Claude Code\r\n\r\n❯ 1. fix the login bug\r\n  2. then run the tests\r\n\r\n⏺ Done, both.\r\n\r\n'
   const BOX = RULE + '\r\n❯ \r\n' + RULE + '\r\n'
+  const LIVE_REWORDED = '  ⏵⏵ skip permissions mode (shift+tab to cycle)\r\n'
   const MENU = '\x1b[2J\x1b[H Claude Code needs one choice before it starts\r\n\r\n\x1b[2G❯\x1b[4G1. Keep the old settings\r\n\x1b[4G2. Start from new settings\r\n'
   const raw = (s: string) => s.replaceAll('❯', 'â\u009d¯').replaceAll('─', 'â\u0094\u0080')
   const out = await runHelpers([
@@ -738,8 +739,20 @@ test('gate block: a marker with only a rule after it is a prompt box, so a numbe
     // still menus: a marker repainted alone after a menu has no rule after it, so it is skipped
     { proc: 'hoai_prompt_name', raw: MENU + '\x1b[3;3H❯\x1b[45;1H' },
     { proc: 'hoai_prompt_name', raw: raw(MENU + '\x1b[3;2H❯\r\n') },
+    // the review's third shape: a reworded live session whose transcript line is repainted after the
+    // box, then the box's marker cell repainted alone (and the repaint alone). The box is on screen,
+    // so this is a live session, not a menu, plain, as raw bytes and with the box placed by cursor moves
+    { proc: 'hoai_prompt_name', raw: TRANSCRIPT + BOX + LIVE_REWORDED + '\x1b[3;1H❯ 1. fix the login bug\x1b[9;1H❯\x1b[9;3H' },
+    { proc: 'hoai_prompt_name', raw: TRANSCRIPT + BOX + LIVE_REWORDED + '\x1b[3;1H❯ 1. fix the login bug\x1b[9;3H' },
+    { proc: 'hoai_prompt_name', raw: raw(TRANSCRIPT + BOX + LIVE_REWORDED + '\x1b[3;1H❯ 1. fix the login bug\x1b[9;1H❯\x1b[9;3H') },
+    { proc: 'hoai_prompt_name', raw: TRANSCRIPT + '\x1b[9;1H' + RULE + '\x1b[10;1H❯\x1b[10;3H\x1b[11;1H' + RULE + '\x1b[12;1H' + LIVE_REWORDED + '\x1b[3;1H❯ 1. fix the login bug\x1b[10;1H❯\x1b[10;3H' },
+    // a diff repaint of only the box's marker line and the rule under it (no rule before the marker
+    // in the stream): the marker with only a rule after it still ends the search
+    { proc: 'hoai_prompt_name', raw: TRANSCRIPT + '\x1b[10;1H❯\x1b[10;3H\x1b[11;1H' + RULE + '\x1b[12;1H' },
+    // and a menu painted with no box on screen is still a menu, its marker repainted or not
+    { proc: 'hoai_prompt_name', raw: TRANSCRIPT + MENU + '\x1b[3;3H❯\x1b[45;1H' },
   ])
-  assert.deepEqual(out, ['', '', '', '', 'unknown', 'unknown'])
+  assert.deepEqual(out, ['', '', '', '', 'unknown', 'unknown', '', '', '', '', '', 'unknown'])
 })
 
 test('gate block: a control string holds no line break, so an unended title, a line break and a bare BEL keep every line between', async () => {
