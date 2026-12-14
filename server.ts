@@ -301,6 +301,7 @@ import {
   standingLimitSignal,
 } from './lib/stuck-limit.js'
 import { heldLimitFilePath, openHeldLimitStore } from './lib/held-limit-store.js'
+import { handedEmailFilePath, noteHandedEmail, openHandedEmailStore } from './lib/handed-email-store.js'
 import {
   ClaudeLoginWatcher,
   LOGIN_OK,
@@ -10155,6 +10156,8 @@ const CURSOR_FILE_PATH = resolveCursorFilePath({
   assistantId: ASSISTANT_ID,
   cwd: process.cwd(),
 })
+// The email this agent's sessions were handed, per chat, beside the cursor file (lib/handed-email-store.ts).
+const handedEmails = openHandedEmailStore(handedEmailFilePath(CURSOR_FILE_PATH))
 const recordHelperAccountAnswer = createHelperAnswerRecorder({
   env: process.env, home: homedir(), assistantId: ASSISTANT_ID, stateDir: pathDirname(CURSOR_FILE_PATH),
   projectDir: sessionBinder.projectDirectory, cwd: LAUNCH_CWD,
@@ -13607,6 +13610,7 @@ async function pollChat(chatId: string): Promise<void> {
               sender: pollStoredSenderOf(m),
               pendingEmptySystem: isPendingEmptySystem(m),
               sentDateMs: sentDateToMs(m.message.sentDate),
+              emailHanded: isExternalEmailSenderType(pollSenderTypeOf(m)) && handedEmails.has(chatId, m.message.id),
             })),
             lastSeen,
             maxForward: MAX_RESTART_RECOVERY_FORWARD,
@@ -21536,6 +21540,8 @@ async function main(): Promise<void> {
       if (handed) deliveryProof.noteHanded(handed.chatId, handed.messageId)
       // An email card now in the session turns read for the owner. Never waited on, never throws into the send.
       void emailReadAck.handed(args[0])
+      // And is saved as handed, so restart recovery skips it and only it (lib/handed-email-store.ts).
+      noteHandedEmail(handedEmails, args[0])
     })
   await mcp.connect(transport)
   log('MCP server connected over stdio')
