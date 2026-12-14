@@ -82,7 +82,12 @@ test('supervised expect script: fail-count settle first, then spawn, trap, the s
   assert.doesNotMatch(tail, /\bsend\b/)
   assert.match(tail, /open "\$hoai_statedir\/launch-status" w/)
   assert.match(tail, /append hoai_line \{ compact=off reason=no-tmux\}/)
-  assert.match(tail, new RegExp(`string match "gate-\\*" \\$hoai_outcome\\]\\} \\{ catch \\{close\\}; exit ${EXIT_SUPERVISED_GATE} \\}`))
+  // gatefix1: an unanswered gate first gets its wait, then THAT claude is ended by its recorded pid
+  // (and the pty closed) before the named exit.
+  assert.match(tail, new RegExp(`string match "gate-\\*" \\$hoai_outcome\\]\\} \\{ exit ${EXIT_SUPERVISED_GATE} \\}`))
+  const killAt = tail.indexOf('catch {exec kill $hoai_claude_pid}')
+  assert.ok(killAt > tail.indexOf('hoai_wait_unanswered $hoai_gate_wait'), 'the wait comes first')
+  assert.ok(tail.indexOf('catch {close}', killAt) > killAt && tail.indexOf('catch {close}', killAt) < tail.indexOf(`exit ${EXIT_SUPERVISED_GATE}`))
   assert.match(tail, new RegExp(`"exited-during-startup"\\} \\{ exit ${EXIT_SUPERVISED_STARTUP_EXIT} \\}`))
   assert.match(tail, new RegExp(`"live-but-not-signed-in"\\} \\{ catch \\{close\\}; exit ${EXIT_SUPERVISED_SIGNED_OUT} \\}`))
   // With no terminal (no tmux) the live session is HELD, never interacted with: interact on

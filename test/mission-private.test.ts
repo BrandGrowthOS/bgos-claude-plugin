@@ -67,7 +67,7 @@ test('the six mission tools are private for the helper guard, under any install 
     for (const tool of MISSION_TOOLS) {
       for (const name of [`mcp__bgos__${tool}`, `mcp__plugin_hoai_bgos__${tool}`]) assert.equal(re.test(name), true, `${name} against ${matcher}`)
     }
-    assert.equal(re.test('mcp__bgos__reply'), false)
+    assert.equal(re.test('mcp__bgos__rename_chat'), false)
     assert.equal(re.test('mcp__bgos__create_mission_x'), false)
   }
 })
@@ -192,7 +192,7 @@ function rig(privateCall: { actingUserId: string; chatId: string; headers: Recor
     turnChat: { current: () => ({ chatId: privateCall.chatId }) },
     resolveAuthorizedChat: (chatId: string) => ({ ok: true, chatId }),
     formatMissionSummary: () => 'summary',
-    rememberMissionSelfWrite: () => {}, noteMissionPendingSelfWrite: () => {},
+    rememberMissionSelfWrite: () => {}, noteMissionPendingSelfWrite: () => {}, noteOwnMissionCreate: () => () => {},
     bgosGetCachedOn304: async (path: string) => { sent.push({ method: 'GET cached', path, headers: {} }); onRead?.(); return answer },
     bgosGet: async (path: string, opts?: { headers?: Record<string, string> }) => { sent.push({ method: 'GET', path, headers: headersOf(opts?.headers) }); onRead?.(); return answer },
     bgosPost: async (path: string, body: unknown, opts?: { headers?: Record<string, string> }) => { sent.push({ method: 'POST', path, body, headers: headersOf(opts?.headers) }); return answer },

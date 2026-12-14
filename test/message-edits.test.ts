@@ -6,6 +6,9 @@ import { scheduleGrantOf } from '../lib/schedule-grant-run.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { recordPrivateBoundary } from '../bin/hoai-private-turn-hook.mjs'
+import { floorKey, markFloorAttached } from '../lib/floor-state.mjs'
+import { scratchDir } from './helpers/scratch-dirs.ts'
 import ts from 'typescript'
 
 import * as inboundChannel from '../lib/inbound-channel.ts'
@@ -270,6 +273,160 @@ function assertEdit(h: ReturnType<typeof harness>, text: string) {
   assert.equal(edit.meta.sender_type, 'user')
   assert.ok(Object.values(edit.meta).every(value => typeof value === 'string'), 'every wake-card metadata value is a string')
 }
+
+// Keep the history, cursor and private turn files across a restart. Each boot
+// gets a fresh poll, edit cache and private turn tracker.
+function restartFixture() {
+  const root = scratchDir('interrupted-message-')
+  const env = { BGOS_PLUGIN_STATE_DIR: root, CLAUDE_PROJECT_DIR: root }
+  const markerPaths = [privateTurnModule.privateMarkerPath(root, floorKey(root))]
+  const path = privateTurnModule.privateFiresPath(root, ASSISTANT_ID)
+  const chatLastSeen = new Map([[CHAT, 9000]])
+  let boot = 0
+  let message = row('')
+  function start() {
+    markFloorAttached({ root, folders: [root], now: Date.now() + ++boot })
+    const tracker = privateTurnModule.createPrivateTurnTracker({
+      ownerUserId: OWNER, markerPaths, fires: privateTurnModule.createFireLedger({ path }),
+    })
+    const h = harness()
+    Object.assign(h.scope, {
+      privateTurns: tracker, privateFireKey: privateTurnModule.privateFireKey,
+      chatsPolledSinceBoot: new Set(), chatLastSeen, MAX_RESTART_RECOVERY_FORWARD: 10,
+      DAEMON_START_MS: Date.now(),
+    })
+    h.setRows([message])
+    const boundary = (hook_event_name: string, prompt = '') => {
+      const payload = { hook_event_name, session_id: 'session', cwd: root, prompt }
+      assert.ok(recordPrivateBoundary(payload, env))
+      return payload
+    }
+    return {
+      ...h,
+      submit() {
+        assert.equal(h.run.notifications.length, 1, h.run.logs.join('\n'))
+        const prompt = h.run.notifications[0]!.content
+        assert.equal(tracker.beginHook(boundary('UserPromptSubmit', prompt)), 'opened')
+        assert.equal(tracker.current({ markerPaths })?.actingUserId, OWNER)
+        return prompt
+      },
+      stop() {
+        boundary('Stop')
+        tracker.end()
+      },
+    }
+  }
+  const sentDate = new Date(Date.now() - 1000).toISOString()
+  const edit = (text: string) => { message = row(text, { sentDate }) }
+  return {
+    start, edit,
+    async claim(text: string) {
+      edit(text)
+      const first = start()
+      await first.poll()
+      assert.ok(first.submit().includes(text))
+      assert.equal(chatLastSeen.get(CHAT), message.message.id)
+      assert.ok(!readFileSync(path, 'utf8').includes(JSON.stringify(text)), 'keep the identity without a saved copy of the words')
+      return first
+    },
+  }
+}
+
+test('restart recovery uses the latest words of a request edited after it was claimed', async () => {
+  const f = restartFixture()
+  await f.claim('Use the red folder')
+  f.edit('Use the blue folder')
+  const next = f.start()
+  await next.poll()
+  const prompt = next.submit()
+  assert.match(prompt, /Use the blue folder/)
+  assert.doesNotMatch(prompt, /red folder/)
+})
+
+test('restart recovery refreshes a claim edited while the boot poll prepares it', async () => {
+  const f = restartFixture()
+  await f.claim('Use the red folder')
+  const next = f.start()
+  next.scope.emailFileSavesFor = async () => { next.persist('Use the green folder') }
+  await next.poll()
+  assert.equal(next.run.notifications.length, 1)
+  assert.match(next.run.notifications[0]!.content, /Use the green folder/)
+  assert.doesNotMatch(next.submit(), /red folder/)
+})
+
+for (const text of ['stop', 'restart', 'go', 'Read the latest draft and summarize it']) {
+  test(`restart recovery opens exactly one turn after an interruption for "${text}"`, async () => {
+    const f = restartFixture()
+    await f.claim(text)
+    const next = f.start()
+    await next.poll()
+    assert.ok(next.submit().includes(text))
+    await next.poll()
+    assert.equal(next.run.notifications.length, 1)
+    const again = f.start()
+    await again.poll()
+    assert.equal(again.run.notifications.length, 0, 'a second interruption cannot loop')
+  })
+}
+
+test('restart recovery never replaces a newer revision with an older read', async () => {
+  const f = restartFixture()
+  await f.claim('Use the red folder')
+  const next = f.start()
+  next.persist('Use the blue folder', { revision: 2 })
+  next.scope.emailFileSavesFor = async () => { next.persist('Use the red folder', { revision: 1 }) }
+  await next.poll()
+  assert.match(next.submit(), /Use the blue folder/)
+})
+
+test('restart recovery retries the fresh read without sending stale text on failure', async () => {
+  const f = restartFixture()
+  await f.claim('Use the red folder')
+  const next = f.start()
+  const read = next.scope.bgosGet as (path: string) => Promise<unknown>
+  next.scope.bgosGet = async (path: string) => {
+    if (path.includes('limit=1&')) throw new Error('read failed')
+    return read(path)
+  }
+  await next.poll()
+  assert.equal(next.run.notifications.length, 0)
+  next.scope.bgosGet = read
+  next.persist('Use the blue folder')
+  await next.poll()
+  assert.match(next.submit(), /Use the blue folder/)
+})
+
+test('restart recovery cannot reopen a completed turn', async () => {
+  const f = restartFixture()
+  const first = await f.claim('Read the latest draft')
+  first.stop()
+  const next = f.start()
+  await next.poll()
+  assert.equal(next.run.notifications.length, 1)
+  assert.match(next.run.notifications[0]!.content, /already handled/)
+})
+
+test('restart recovery respects a reply even when a system row separates it from the request', async () => {
+  const f = restartFixture()
+  await f.claim('Read the latest draft')
+  const next = f.start()
+  next.setRows([row('Read the latest draft'), row('Notice', { sender: 'system', id: 9002 }), row('Done', { sender: 'assistant', id: 9003 })])
+  await next.poll()
+  const request = next.run.notifications.find(n => n.meta.message_id === '9001')
+  assert.ok(request)
+  assert.match(request.content, /already handled/)
+})
+
+test('restart recovery drops a missing request or a different sender on the fresh read', async () => {
+  for (const rows of [[], [row('Replacement', { senderUserId: 'user_other' })]]) {
+    const f = restartFixture()
+    await f.claim('Read the latest draft')
+    const next = f.start()
+    next.scope.emailFileSavesFor = async () => { next.setRows(rows) }
+    await next.poll()
+    assert.equal(next.run.notifications.length, 0)
+  }
+})
 
 test('socket: a delivered human message gets one labelled replacement', async () => {
   const h = harness()
