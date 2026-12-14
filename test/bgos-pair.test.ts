@@ -2016,6 +2016,11 @@ test('hoai setup puts the hoai command on PATH BEFORE it pairs', async () => {
     platform: 'linux',
     env: {},
     home: '/tmp/not-a-real-home',
+    // Not the home folder, so setup pairs where it was started; and nothing here may make a folder.
+    cwd: '/tmp/not-a-real-home/project',
+    mkdirImpl: () => {
+      throw new Error('setup must not make a folder in this test')
+    },
     scriptDir: '/tmp/not-a-real-plugin/bin',
     spawnImpl: spawnImpl as never,
     spawnClaudeImpl: async () => 0,

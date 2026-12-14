@@ -4087,6 +4087,23 @@ export const HOAI_PLUGIN_REF = 'hoai@hoai'
 /** `hoai setup` ran with no pair code (nothing to pair, nothing to do). */
 export const EXIT_SETUP_NO_CODE = 2
 
+/** `hoai setup` could not give the agent a folder of its own (every name taken,
+ *  the folder could not be made, or an id that cannot name one). Nothing ran
+ *  and the code is unspent. Its own number: 4 is EXIT_CHANNEL_UNRESOLVED here. */
+export const EXIT_SETUP_FOLDER = 12
+
+/** The setup flag that names the agent's folder. Setup's own: pairing does not
+ *  accept it, so it is taken out of the argv before pairing runs. */
+export const SETUP_AGENT_NAME_FLAG = '--agent-name'
+
+/** Folder names tried per agent: <base>, then <base>-2 up to <base>-99. The
+ *  served installers' FOLDER_SUFFIX_LIMIT. */
+export const SETUP_FOLDER_SUFFIX_LIMIT = 99
+
+/** Mirror of bin/bgos-pair.mjs AGENT_FOLDERS_DIR, which is lazily imported
+ *  only by setup (see loadPairGuards), so the help text can name it. */
+const SETUP_AGENT_FOLDERS_DIR = 'hoai-agents'
+
 /**
  * Split `setup <CODE> [...]` into the pair code and the argv that goes on to
  * bgos-pair.
@@ -4098,8 +4115,15 @@ export const EXIT_SETUP_NO_CODE = 2
  * lets a value containing a space or a shell metacharacter survive verbatim on
  * macOS, Linux and Windows alike.
  *
+ * The one exception is `--agent-name <name>` (or `--agent-name=<name>`), which
+ * is setup's own: it names the folder setup makes when it was started from the
+ * home folder (see runSetup), and pairing would refuse it as an unknown flag.
+ * It is taken out wherever it stands after the code and returned as
+ * `agentName`. A missing name, or a name that is the next `--` flag, is
+ * refused, as the served installer refuses it.
+ *
  * @param {readonly string[]} rest argv after the `setup` token
- * @returns {{ ok: true, code: string, pairArgs: string[] }
+ * @returns {{ ok: true, code: string, pairArgs: string[], agentName?: string }
  *          | { ok: false, reason: string }}
  */
 export function parseSetupArgs(rest) {
@@ -4112,7 +4136,146 @@ export function parseSetupArgs(rest) {
         'hoai setup needs the one time pair code from the app, e.g. hoai setup BGOS-7F3A-2K',
     }
   }
-  return { ok: true, code, pairArgs: [...args] }
+  const pairArgs = [code]
+  /** @type {string | undefined} */
+  let agentName
+  const needsName = `${SETUP_AGENT_NAME_FLAG} needs the agent's name after it`
+  for (let i = 1; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === SETUP_AGENT_NAME_FLAG) {
+      const value = args[i + 1]
+      if (value === undefined || value === '' || value.startsWith('--')) {
+        return { ok: false, reason: value ? `${needsName} (got '${value}')` : needsName }
+      }
+      agentName = value
+      i++
+    } else if (arg.startsWith(`${SETUP_AGENT_NAME_FLAG}=`)) {
+      const value = arg.slice(SETUP_AGENT_NAME_FLAG.length + 1)
+      if (value === '') return { ok: false, reason: needsName }
+      agentName = value
+    } else {
+      pairArgs.push(arg)
+    }
+  }
+  return agentName === undefined ? { ok: true, code, pairArgs } : { ok: true, code, pairArgs, agentName }
+}
+
+/**
+ * "Mini B" -> mini-b: the served installer's folder_slug, byte for byte.
+ * Lowercase ASCII letters and digits, one hyphen for each run of anything
+ * else, the leading hyphen dropped before the cut to 64, the trailing one
+ * after it. ASCII only on purpose: the script lowers with `LC_ALL=C tr`, so a
+ * letter outside ASCII (the Kelvin sign, which JavaScript lowers to k) is a
+ * hyphen there and must be one here. Empty when nothing is left.
+ * @param {string} name
+ */
+export function setupFolderSlug(name) {
+  return String(name ?? '')
+    .replace(/[A-Z]/g, (letter) => letter.toLowerCase())
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-/, '')
+    .slice(0, 64)
+    .replace(/-$/, '')
+}
+
+/**
+ * Where a `hoai setup` started from the home folder pairs: the served
+ * installers' ensure_agent_dir, rule for rule.
+ *   base: the slug of the agent name, else agent-<id>, else my-agent.
+ *   then the first of <base>, <base>-2 ... <base>-99 whose .bgos-agent-id is
+ *   absent or empty, or holds exactly this agent's id. Any other text in a pin
+ *   (a number or not) is another agent's folder and is left alone; with no id
+ *   every pinned folder is. A folder that holds other files but no pin is
+ *   taken, as the installers take it. Reads pins only; creates nothing.
+ * @param {{ home: string, agentName?: string, assistantId?: string,
+ *           readFile?: (path: string) => string | null }} opts
+ * @returns {{ ok: true, dir: string, name: string, base: string }
+ *          | { ok: false, base: string }}
+ */
+export function resolveSetupAgentFolder({ home, agentName = '', assistantId = '', readFile = defaultReadText }) {
+  const id = String(assistantId ?? '').trim()
+  const base = setupFolderSlug(agentName) || (id ? `agent-${id}` : 'my-agent')
+  const parent = joinDir(home, SETUP_AGENT_FOLDERS_DIR)
+  for (let n = 1; n <= SETUP_FOLDER_SUFFIX_LIMIT; n++) {
+    const name = n === 1 ? base : `${base}-${n}`
+    const dir = joinDir(parent, name)
+    const raw = readFile(joinDir(dir, FOLDER_PIN_FILE))
+    const pin = raw == null ? '' : String(raw).replace(/\s+/g, '')
+    if (!pin || (id && pin === id)) return { ok: true, dir, name, base }
+  }
+  return { ok: false, base }
+}
+
+/**
+ * The lines that start the agent from a fresh terminal, which opens in the
+ * home folder: `cd ~/hoai-agents/<name> && hoai` on macOS and Linux; on
+ * Windows two lines for PowerShell, `cd ~\hoai-agents\<name>` then `hoai.cmd`
+ * (PowerShell 5.1 has no &&, and a bare hoai there is hoai.ps1, which the
+ * default policy refuses). The same lines the app shows (claudeStartCommand).
+ * @param {string} name the folder name under hoai-agents
+ * @param {string} platform
+ * @returns {string[]}
+ */
+export function setupStartLines(name, platform) {
+  if (platform === 'win32') return [`cd ~\\${SETUP_AGENT_FOLDERS_DIR}\\${name}`, 'hoai.cmd']
+  return [`cd ~/${SETUP_AGENT_FOLDERS_DIR}/${name} && hoai`]
+}
+
+/** bgos-pair's own folder guard and argument parser, loaded only when setup
+ *  needs them. Lazily, because bgos-pair imports this file: a static import
+ *  either way round is a cycle, and it would load pairing's whole module
+ *  graph on every `hoai` launch. */
+async function loadPairGuards() {
+  const pair = await import('./bgos-pair.mjs')
+  return { classifyPairCwd: pair.classifyPairCwd, parsePairArgs: pair.parsePairArgs }
+}
+
+/**
+ * Decide where the pair step of `hoai setup` runs, before anything else runs.
+ *
+ * Pairing refuses the home folder on purpose (bgos-pair classifyPairCwd), and
+ * a terminal opens there, so the app's `hoai setup` line pasted into a fresh
+ * terminal used to end in that refusal. From the home folder setup now does
+ * what the served installers do: it gives the agent ~/hoai-agents/<name>
+ * (resolveSetupAgentFolder) and pairs inside it. The home test is pairing's
+ * own classifyPairCwd, not a second one.
+ *
+ * Everything else is exactly as before ({ kind: 'here' }, the pair step runs
+ * where setup was started): any other folder, a filesystem root (pairing
+ * refuses it itself, as today), --allow-home (the owner said they mean it),
+ * --help, and an argv pairing will reject anyway (it says why, unspent).
+ * @returns {Promise<{ kind: 'here' }
+ *   | { kind: 'agent-folder', dir: string, name: string }
+ *   | { kind: 'refuse', lines: string[] }>}
+ */
+export async function planSetupFolder({ pairArgs, agentName = '', cwd, home, platform, readFile = defaultReadText }) {
+  const { classifyPairCwd, parsePairArgs } = await loadPairGuards()
+  const verdict = classifyPairCwd({ cwd, home, platform })
+  if (verdict.case !== 'home') return { kind: 'here' }
+  const { args, errors } = parsePairArgs(pairArgs)
+  if (errors.length > 0 || args.help || args.allowHome) return { kind: 'here' }
+  const unspent = 'Nothing was installed and your pair code was NOT spent: it is still good for 10 minutes.'
+  const id = String(args.assistantId ?? '').trim()
+  if (id && !/^\d+$/.test(id)) {
+    // The installers refuse it too. Never build a path from it: ../x would leave hoai-agents.
+    return {
+      kind: 'refuse',
+      lines: [`--assistant-id must be a number (got '${id}'). Copy the line from the app as it is.`, unspent],
+    }
+  }
+  const folder = resolveSetupAgentFolder({ home, agentName, assistantId: id, readFile })
+  if (!folder.ok) {
+    const sep = platform === 'win32' ? '\\' : '/'
+    return {
+      kind: 'refuse',
+      lines: [
+        `every folder from ${folder.base} to ${folder.base}-${SETUP_FOLDER_SUFFIX_LIMIT} under ~${sep}${SETUP_AGENT_FOLDERS_DIR} ` +
+          `is pinned to another agent. Remove one you no longer use, or pass a different ${SETUP_AGENT_NAME_FLAG}.`,
+        unspent,
+      ],
+    }
+  }
+  return { kind: 'agent-folder', dir: folder.dir, name: folder.name }
 }
 
 /**
@@ -4135,7 +4298,15 @@ export function parseSetupArgs(rest) {
  * runs BEFORE pairing so that the pairing step's own closing instruction ("run
  * hoai from this folder") is true by the time the user reads it.
  *
- * @param {readonly string[]} pairArgs argv for bgos-pair (code first)
+ * Started from the home folder (planSetupFolder), setup first makes the agent
+ * ~/hoai-agents/<name>, before step 1, and step 4 runs pairing inside it. So a
+ * folder that cannot be made, or names all taken, stop setup with nothing
+ * installed and the code unspent. Pairing's closing "run hoai from this same
+ * folder" then means the agent's folder while the terminal is still in home,
+ * so after a pairing that succeeded setup repeats the start line as its last
+ * words. From any other folder nothing here changes.
+ *
+ * @param {readonly string[]} pairArgs argv for bgos-pair (code first, without --agent-name)
  * @returns {Promise<number>} exit code (0 only when the fatal steps passed)
  */
 export async function runSetup(
@@ -4144,16 +4315,53 @@ export async function runSetup(
     platform = process.platform,
     env = process.env,
     home = homedir(),
+    cwd = process.cwd(),
+    agentName = '',
     scriptDir = defaultScriptDir(),
     spawnImpl = spawn,
     spawnClaudeImpl = spawnClaude,
     installCliImpl = installHoaiCli,
     ensureAutoUpdateImpl = ensureMarketplaceAutoUpdate,
+    readFile = defaultReadText,
+    mkdirImpl = (path) => mkdirSync(path, { recursive: true }),
     print = (text) => console.log(text),
     writeErr = (text) => process.stderr.write(text),
   } = {},
 ) {
   const claudeOpts = { platform, env, spawnImpl, writeErr }
+
+  // Where pairing runs, decided before anything is installed (see planSetupFolder).
+  const place = await planSetupFolder({ pairArgs, agentName, cwd, home, platform, readFile })
+  if (place.kind === 'refuse') {
+    for (const line of place.lines) writeErr(`[hoai] ${line}\n`)
+    return EXIT_SETUP_FOLDER
+  }
+  /** @type {string[]} */
+  let startLines = []
+  let agentFolder = ''
+  if (place.kind === 'agent-folder') {
+    agentFolder = place.dir
+    let made
+    try {
+      made = mkdirImpl(place.dir)
+    } catch (err) {
+      writeErr(
+        `[hoai] could not create the agent's folder ${place.dir} (${err?.message ?? err}).\n` +
+          '[hoai] Nothing was installed and your pair code was NOT spent: it is still good for 10 minutes.\n' +
+          "[hoai] Make a folder for the agent yourself, go into it, and run this command again there.\n",
+      )
+      return EXIT_SETUP_FOLDER
+    }
+    startLines = setupStartLines(place.name, platform)
+    print(
+      made === undefined
+        ? `[hoai] this terminal is in your home folder, so setup pairs in the agent's own folder, already there: ${place.dir}`
+        : `[hoai] this terminal is in your home folder, so setup made the agent a folder of its own: ${place.dir}`,
+    )
+    print('[hoai] pairing runs inside it, never in your home folder. When setup is done, start the agent with')
+    print(platform === 'win32' ? '[hoai] these two lines in PowerShell:' : '[hoai] this line:')
+    for (const line of startLines) print(`[hoai]   ${line}`)
+  }
 
   print(`[hoai] 1/4 adding the HOAI marketplace (${HOAI_MARKETPLACE})`)
   const added = await spawnClaudeImpl(
@@ -4203,7 +4411,18 @@ export async function runSetup(
   await installCliImpl({ platform, env, home, scriptDir, print })
 
   print('[hoai] 4/4 pairing this machine with the code from the app')
-  return runSiblingScript(joinDir(scriptDir, 'bgos-pair.mjs'), pairArgs, spawnImpl)
+  const paired = await runSiblingScript(
+    joinDir(scriptDir, 'bgos-pair.mjs'),
+    pairArgs,
+    spawnImpl,
+    agentFolder ? { cwd: agentFolder } : {},
+  )
+  if (paired === 0 && startLines.length > 0) {
+    print(`[hoai] your agent's folder is ${agentFolder}. This terminal is still in your home folder, so start the agent with`)
+    print(platform === 'win32' ? '[hoai] these two lines in PowerShell:' : '[hoai] this line:')
+    for (const line of startLines) print(`[hoai]   ${line}`)
+  }
+  return paired
 }
 
 // NOTE (2026-08-30): a watcher install ran here briefly and was removed before it shipped.
@@ -4401,12 +4620,15 @@ export function spawnExpectScript(
   })
 }
 
-/** Run a sibling bin/ script under this same node, forwarding the exit code. */
-function runSiblingScript(scriptPath, args, spawnImpl = spawn) {
+/** Run a sibling bin/ script under this same node, forwarding the exit code.
+ *  `cwd` is set only when given (hoai setup's agent folder); otherwise the
+ *  child inherits this process's folder, exactly as before. */
+function runSiblingScript(scriptPath, args, spawnImpl = spawn, { cwd } = {}) {
   return new Promise((resolve) => {
     const child = spawnImpl(process.execPath, [scriptPath, ...args], {
       stdio: 'inherit',
       shell: false,
+      ...(cwd ? { cwd } : {}),
     })
     child.on('error', (err) => {
       console.error(`[hoai] could not start ${scriptPath}: ${err?.message ?? err}`)
@@ -4441,7 +4663,13 @@ Usage:
   hoai setup <CODE>    first run: add the marketplace, install HOAI, put the
                        hoai command on your PATH, then pair (this is the line
                        the app hands you; it works the same in bash, zsh and
-                       Windows PowerShell)
+                       Windows PowerShell). Started from your home folder,
+                       where a new terminal opens, it first makes the agent a
+                       folder of its own, ~/hoai-agents/<name>, pairs inside
+                       it and prints the line that starts the agent there.
+                       <name> is --agent-name <name> as a folder name, else
+                       agent-<id> from --assistant-id, else my-agent; a folder
+                       pinned to another agent is left alone (-2, -3, ...)
   hoai pair <CODE>     pair this folder with a one time code from the HOAI app
   hoai <CODE>          shorthand for hoai pair <CODE> (BGOS-... / OC-... codes)
   hoai install-cli     put the hoai command on your PATH (or repair it)
@@ -4486,6 +4714,7 @@ function defaultScriptDir() {
  *   readFile?: (path: string) => string | null,
  *   listDir?: (path: string) => string[],
  *   spawnImpl?: typeof spawn,
+ *   runSetupImpl?: typeof runSetup,
  *   print?: (line: string) => void,
  *   pollMs?: number,
  *   listProcesses?: () => Array<{ pid: number, uid?: number | null, comm: string, cwd: string | null }>,
@@ -4542,7 +4771,9 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
       console.error(`[hoai] ${parsed.reason}`)
       return EXIT_SETUP_NO_CODE
     }
-    return runSetup(parsed.pairArgs, { platform, env, home, scriptDir, spawnImpl })
+    // Injectable so a test can check what setup is handed without running it.
+    const setup = opts.runSetupImpl ?? runSetup
+    return setup(parsed.pairArgs, { platform, env, home, cwd, agentName: parsed.agentName, scriptDir, spawnImpl })
   }
 
   if (action === 'install-cli') {
