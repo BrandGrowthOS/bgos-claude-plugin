@@ -13934,6 +13934,9 @@ async function pollChat(chatId: string): Promise<void> {
       })
     // Group threads: the backlog rows of a group this read finds, handed to its lane as ONE turn after the loop.
     const groupPollBacklog: GroupDelivery[] = []
+    const lastReply = isBootPoll
+      ? ordered.reduce((id, row) => pollStoredSenderOf(row) === 'assistant' ? row.message.id : id, 0)
+      : 0
     for (const { row: msg, edit } of deliveries) {
       if (humanMessageEdits.isDeleted({ chatId, messageId: msg.message.id })) continue
       if (edit) {
@@ -14000,6 +14003,12 @@ async function pollChat(chatId: string): Promise<void> {
       // A person wrote it: the sign-in code gate and the owner only slash
       // commands (routeSlashCommand's speaker) read this one value.
       const pollFromHuman = !isPollAgent && pollSenderType !== 'system'
+      // A prior admission alone does not prove an interruption. Only retry an
+      // unfinished owner turn when history still has no later reply.
+      const recovery = isBootPoll && pollSenderType === 'user' && !pollAgentOrigin && !isSlashCommand && msg.message.id > lastReply
+        ? privateTurns.recoveryState?.(`owner:${msg.message.id}`, chatId, privateSenderUserId(msg.message))
+        : null
+      if (recovery === 'recovered') continue
 
       // The owner's sign-in code, when one is awaited (lib/auth-login.ts).
       // Here, before the permission parse, the meeting card and every log
@@ -14039,7 +14048,9 @@ async function pollChat(chatId: string): Promise<void> {
       // An edit may have arrived while preparation yielded. Resolve it at
       // the last synchronous stretch before constructing the delivered card.
       const preparedView = viewStreamMessage({ seq: 0, kind: 'message_new', chatId: Number(chatId), messageId: msg.message.id, payload: msg as unknown as Record<string, unknown> }, ASSISTANT_ID)
-      const latestPrepared = preparedView ? await Promise.resolve(humanMessageEdits.resolveOriginal(preparedView, readHumanEdit)).catch((err) => {
+      // A claim records identity only. Read the exact message again after
+      // preparation so an edit since the history snapshot wins on recovery.
+      const latestPrepared = preparedView ? await Promise.resolve(humanMessageEdits.resolveOriginal(preparedView, readHumanEdit, recovery === 'interrupted')).catch((err) => {
         forwardedMessageIds.delete(msg.message.id)
         throw err
       }) : undefined
@@ -14309,7 +14320,7 @@ async function pollChat(chatId: string): Promise<void> {
       const pollActor = privateActor({ senderType: pollSenderType, senderUserId: privateSenderUserId(msg.message), agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta })
       const pollGrant = scheduleGrantOf({ senderType: pollSenderType, eventMeta: msg.message.eventMeta, actingUserId: pollActor, chatId })
       const humanHandoff = trackMessageOperation(() => deliverInbound(steerPlan, (interrupted) => humanMessageEdits.isDeleted({ chatId, messageId: msg.message.id }) ? Promise.resolve() : channelNotify(() => ({
-          content: privateTurns.deliver({ content, chatId, peerSourceAssistantId: pollAgentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: pollSenderType, agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta, messageId: msg.message.id, backlog: isBacklog }), fireKey: privateFireKey({ senderType: pollSenderType, eventMeta: msg.message.eventMeta, messageId: msg.message.id }), actingUserId: privateActor({ senderType: pollSenderType, senderUserId: privateSenderUserId(msg.message), agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta }) }),
+          content: privateTurns.deliver({ content, chatId, recoveryWithoutReply: recovery === 'interrupted', peerSourceAssistantId: pollAgentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: pollSenderType, agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta, messageId: msg.message.id, backlog: isBacklog }), fireKey: privateFireKey({ senderType: pollSenderType, eventMeta: msg.message.eventMeta, messageId: msg.message.id }), actingUserId: privateActor({ senderType: pollSenderType, senderUserId: privateSenderUserId(msg.message), agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta }) }),
           meta: finalInboundMeta(
             pollChannel.meta,
             slashDelivery ? slashDelivery.meta : null,
