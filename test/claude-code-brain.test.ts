@@ -272,7 +272,7 @@ test('applyBrainEnv: a provider brain with no local relay is refused, so the key
   assert.equal(env.ANTHROPIC_BASE_URL, undefined)
 })
 
-test('fetchClaudeCodeBrain: its own pairing in one header, no redirect, and an older server (404) is the account', async () => {
+test('fetchClaudeCodeBrain: its own pairing in one header, no redirect, and not found (404) is told apart from an answer', async () => {
   const calls: string[] = []
   const fetchImpl = fakeBackend({ '871': OPENROUTER_BRAIN }, calls)
   const ok = await fetchClaudeCodeBrain({ apiBase: 'https://api.test.invalid/api/v1', token: 'pair-871', assistantId: '871', fetchImpl })
@@ -280,7 +280,7 @@ test('fetchClaudeCodeBrain: its own pairing in one header, no redirect, and an o
   assert.equal(ok.ok && ok.brain?.source, 'provider')
   assert.equal(calls[0], 'https://api.test.invalid/api/v1/integrations/claude-code-brain?assistantId=871')
   const old = await fetchClaudeCodeBrain({ apiBase: 'https://api.test.invalid/api/v1', token: 'pair-872', assistantId: '872', fetchImpl })
-  assert.deepEqual(old, { ok: true, brain: { source: 'account' } })
+  assert.deepEqual(old, { ok: false, reason: 'status-404', denied: true, missing: true })
   const refused = await fetchClaudeCodeBrain({ apiBase: 'https://api.test.invalid/api/v1', token: 'pair-999', assistantId: '871', fetchImpl })
   assert.equal(refused.ok, false)
 })
@@ -301,7 +301,7 @@ test('key fetch refuses unsafe backend URLs before sending the pairing, with HTT
   }
 })
 
-for (const [status, format] of [[401, 'anthropic'], [409, 'openai'], [403, 'anthropic'], ['unpaired', 'openai'], [503, 'anthropic']] as const) {
+for (const [status, format] of [[401, 'anthropic'], [409, 'openai'], [403, 'anthropic'], [404, 'openai'], ['unpaired', 'openai'], [503, 'anthropic']] as const) {
   test(`provider restart after ${status} (${format}) ${status === 503 ? 'survives a temporary outage' : 'drops the bridge and refuses to relaunch'}`, async () => {
     const files = new Map<string, string>()
     const env: Record<string, string | undefined> = { PATH: '/usr/bin' }
@@ -462,6 +462,25 @@ test('the brain cannot be read at a cold start after a provider start: claude is
   const code = await run.done
   assert.equal(code, EXIT_BRAIN_UNREADABLE)
   assert.equal(run.spawns.length, 0)
+})
+
+// A server without this route, or one that does not know the agent, answers
+// 404. That says nothing about the owner's choice, so an agent last started on
+// a provider waits. An agent on the account starts as it always did.
+test('not found (404) at a cold start: an agent last started on a provider waits, an agent on the account starts', async () => {
+  const path = `${STATE('871')}/${BRAIN_RECORD_FILE_NAME}`
+  const provider = JSON.stringify({ fingerprint: brainFingerprint(parseClaudeCodeBrain(OPENROUTER_BRAIN)!), source: 'provider' })
+  const files = new Map([[path, provider]])
+  const held = launchAgent('871', files, fakeBackend({}))
+  assert.equal(await held.done, EXIT_BRAIN_UNREADABLE)
+  assert.equal(held.spawns.length, 0, 'never on the Claude account in its place')
+  assert.equal(files.get(path), provider, 'the choice is not written over')
+
+  const plain = new Map<string, string>()
+  const run = launchAgent('871', plain, fakeBackend({}))
+  assert.equal(await run.done, 0)
+  assert.equal(claudeOf(run.spawns).opts.env?.HOAI_PROVIDER_BRIDGE, undefined)
+  assert.equal(JSON.parse(plain.get(path)!).source, 'account')
 })
 
 // Review rvproviderfix3 F2: an overlapping restart. While this launcher waits

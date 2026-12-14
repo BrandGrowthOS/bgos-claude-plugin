@@ -3487,6 +3487,8 @@ export async function superviseClaude(args, opts = {}) {
       await sleep(brainRetryMs)
       read = await readOnce()
     }
+    // Not found is the account for an agent that never ran on a provider, as before this feature.
+    if (read.missing && !wasProvider) read = { ok: true, brain: { source: 'account' } }
     if (!read.ok) {
       if (read.denied && wasProvider) {
         // Keep the provider fingerprint so a subsequent offline start cannot fall back to the account.
