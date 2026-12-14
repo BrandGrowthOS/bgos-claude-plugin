@@ -118,6 +118,7 @@ export function watcherRun(
     keepAliveSweep?: () => Promise<Record<string, unknown>>
     /** The loop's windows pass (default: the real one). */
     windowsPass?: (ctx: any) => Promise<any>
+    viewerDir?: string
   } = {},
 ) {
   let nowMs = opts.now ?? T0
@@ -161,6 +162,7 @@ export function watcherRun(
     hasScript: false,
     echo: (line: string) => logs.push(line),
     keepAliveSweep: opts.keepAliveSweep ?? (async () => ({ enabled: false, agents: [] })),
+    viewerDir: opts.viewerDir ?? at(L, watcherDir(L), 'bin'),
     ...(opts.windowsPass ? { windowsPass: opts.windowsPass } : {}),
     modules: {
       planMachine: () => ({ verdict: 'nothing_to_do', targetVersion: null, steps: [] }),

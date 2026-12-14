@@ -419,6 +419,81 @@ test('Windows closes the verified viewer by PID before moving bin', async () => 
   assert.equal(viewers.lastOpenAt['1'], undefined)
 })
 
+test('a swap uses the same viewer folder spelling as the pass', async () => {
+  const m = await heldBinMachine([VIEWER_PID])
+  const viewerDir = 'E:\\BUNDLE~1\\bin'
+  const viewer = m.host.processes.get(VIEWER_PID)!
+  viewer.command = viewer.command.replace(at(WINDOWS, watcherDir(WINDOWS), 'bin'), viewerDir)
+  const w = watcherRun(WINDOWS, m.fs, { host: m.host, viewerDir })
+  await w.run()
+  assert.deepEqual(m.host.kills, [{ pid: VIEWER_PID, signal: 'SIGTERM' }])
+  assert.equal(stateOf(WINDOWS, m.fs).bundleRefresh.ok, true)
+})
+
+const olderWindowMessage = 'An agent window opened by the older Helper is still open. Close it and the update will finish.'
+
+function olderWindow(fs: ReturnType<typeof memoryFs>) {
+  const bin = at(WINDOWS, watcherDir(WINDOWS), 'bin')
+  const older = viewerProcess({ pid: VIEWER_PID, assistantId: '1', consolePid: 42 })
+  older.command = older.command.replace('-ExecutionPolicy Bypass', '-NonInteractive -ExecutionPolicy Bypass -STA')
+  const host = fakeWindowHost({ processes: [older] })
+  const workingFolders = new Map([[older.pid, bin]])
+  const rename = fs.rename
+  let moves = 0
+  fs.rename = (from: string, to: string) => {
+    if (from === bin) {
+      moves++
+      if (host.processes.has(older.pid) && workingFolders.get(older.pid) === from) {
+        throw Object.assign(new Error('EBUSY: directory is in use'), { code: 'EBUSY' })
+      }
+    }
+    rename(from, to)
+  }
+  return { host, older, get moves() { return moves } }
+}
+
+test('an older unrecorded viewer blocks bin until the owner closes it and the next retry finishes', async () => {
+  const { fs } = await staleMachine(WINDOWS)
+  const held = olderWindow(fs)
+  const { host, older } = held
+  const first = watcherRun(WINDOWS, fs, { host })
+  await first.run()
+  assert.equal(held.moves, 4)
+  assert.equal(stateOf(WINDOWS, fs).bundleRefresh.ok, false)
+  assert.equal(fs.readFile(liveEntry(WINDOWS)), '// bin/hoai-watcher.mjs 0.61.1\n')
+  assert.deepEqual(host.kills, [])
+  assert.equal(host.processes.has(older.pid), true)
+  assert.deepEqual(stateOf(WINDOWS, fs).viewers.viewerLaunches ?? [], [])
+
+  const waiting = watcherRun(WINDOWS, fs, { host, now: T0 + 30 * MINUTE })
+  await waiting.run()
+  assert.equal(held.moves, 4)
+  assert.deepEqual(host.kills, [])
+  host.processes.delete(older.pid) // The owner closes the old window.
+  const retry = watcherRun(WINDOWS, fs, { host, now: T0 + 61 * MINUTE })
+  await retry.run()
+  assert.equal(held.moves, 5)
+  assert.equal(stateOf(WINDOWS, fs).bundleRefresh.ok, true)
+  assert.equal(fs.readFile(liveEntry(WINDOWS)), '// bin/hoai-watcher.mjs 0.63.2\n')
+  assert.deepEqual(host.kills, [])
+  assert.equal(waiting.backend.beats()[0].env.watcherHealth.bundle.lastRefresh.outcome, olderWindowMessage)
+})
+
+test('the update step tells the owner which older window to close', async () => {
+  const { fs } = await staleMachine(WINDOWS)
+  const { host } = olderWindow(fs)
+  // Keep the automatic attempt on cooldown so only the requested update runs.
+  fs.writeFile(at(WINDOWS, watcherDir(WINDOWS), 'state.json'), JSON.stringify({ bundleRefresh: { ok: false, at: new Date(T0).toISOString() } }))
+  const backend = fakeBackend({ frames: [{ rpcId: 'update', op: 'reconcile' }], jobs: { update: { op: 'update', intent: 'update', targets: [] } } })
+  await watcherRun(WINDOWS, fs, { host, backend }).run()
+  const progress = backend.calls.filter((call) => call.path.endsWith('/progress')).at(-1)?.body
+  assert.equal(progress?.state, 'done')
+  const refresh = progress.steps.find((step: { kind: string }) => step.kind === 'refresh_watcher')
+  assert.equal(refresh?.state, 'skipped')
+  assert.equal(refresh?.message, olderWindowMessage)
+  assert.deepEqual(host.kills, [])
+})
+
 test('Windows leaves an unrelated holder running and respects the hourly backoff', async () => {
   const m = await heldBinMachine([VIEWER_PID, OTHER_PID])
   const w = watcherRun(WINDOWS, m.fs, { host: m.host })

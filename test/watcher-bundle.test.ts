@@ -280,6 +280,28 @@ test('busy swap retries EBUSY and EPERM three times at three-second intervals', 
   }
 })
 
+test('rollback retries both busy moves and restores the live and staged bundles', async () => {
+  const m = await busyBin('EBUSY', 0)
+  const live = watcherHome(HOME)
+  let aside = 0
+  let restore = 0
+  const fs = {
+    ...m.fs,
+    rename(from: string, to: string) {
+      if (from === live + '/lib') throw Object.assign(new Error('lib unavailable'), { code: 'EACCES' })
+      if (to === live + '/next/bin' && ++aside <= 3) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+      if (from === live + '/prev/bin' && ++restore <= 3) throw Object.assign(new Error('busy'), { code: 'EPERM' })
+      m.fs.rename(from, to)
+    },
+  }
+  const result = await swapStagedBundle({ home: HOME, fs, sleep: m.sleep })
+  assert.equal(result.ok, false)
+  assert.match(result.message, /lib unavailable/)
+  assert.deepEqual([aside, restore], [4, 4])
+  assert.deepEqual(m.sleeps, Array(6).fill(3000))
+  assert.deepEqual(m.fs.files, m.before)
+})
+
 test('still busy after three retries, the swap fails by name with the live bundle intact (the hour wait follows)', async () => {
   const m = await busyBin('EBUSY', 99)
   const result = await swapStagedBundle({ home: HOME, fs: m.busy, sleep: m.sleep })

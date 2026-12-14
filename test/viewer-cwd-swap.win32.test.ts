@@ -1,5 +1,5 @@
 // Use the working folder chosen by the real Windows pass. Only an idle child runs.
-// No viewer, process listing or process-wide signal is needed for this check.
+// The close check below queries only its own child by PID.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -8,8 +8,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
-import { runWindowsPass } from '../lib/agent-windows.mjs'
-import { nodeFs, swapStagedBundle } from '../lib/watcher-bundle.mjs'
+import { CLOSE_VIEWER_SCRIPT, runWindowsPass } from '../lib/agent-windows.mjs'
+import { nodeExec, nodeFs, swapStagedBundle } from '../lib/watcher-bundle.mjs'
 
 test('Windows can replace bin while the viewer is still working in its launch folder', { skip: process.platform !== 'win32', timeout: 60_000 }, async () => {
   const home = mkdtempSync(join(tmpdir(), 'viewer swap '))
@@ -75,5 +75,41 @@ test('Windows can replace bin while the viewer is still working in its launch fo
     assert.equal(cwd, home)
   } finally {
     rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
+})
+
+test('the Windows close script rechecks the parent, start and command of its pinned child', { skip: process.platform !== 'win32', timeout: 90_000 }, async () => {
+  // The open pipe keeps this dummy alive until the exact match or cleanup.
+  const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { cwd: tmpdir(), windowsHide: true, stdio: 'pipe' })
+  const exited = once(child, 'close')
+  const exec = nodeExec()
+  const args = ['-NoProfile', '-NonInteractive', '-Command']
+  try {
+    await once(child, 'spawn')
+    const query = [
+      '$row = Get-CimInstance Win32_Process -Filter ("ProcessId = " + [int]$env:HOAI_VIEWER_PID)',
+      '[pscustomobject]@{ Parent = $row.ParentProcessId; Start = ([DateTimeOffset]$row.CreationDate).ToUnixTimeMilliseconds(); Command = $row.CommandLine } | ConvertTo-Json -Compress',
+    ].join('\n')
+    const env = { ...process.env, HOAI_VIEWER_PID: String(child.pid) }
+    const result = await exec('powershell.exe', [...args, query], { env, timeoutMs: 15_000 })
+    assert.equal(result.code, 0, result.stderr)
+    const row = JSON.parse(result.stdout)
+    assert.equal(row.Parent, process.pid)
+    assert.ok(row.Start && row.Command)
+    const match = { HOAI_VIEWER_PARENT: String(row.Parent), HOAI_VIEWER_START: String(row.Start), HOAI_VIEWER_COMMAND: row.Command }
+    async function attempt(change: Partial<typeof match>, expected: number) {
+      assert.equal(child.exitCode, null)
+      const checked = await exec('powershell.exe', [...args, CLOSE_VIEWER_SCRIPT], { env: { ...env, ...match, ...change }, timeoutMs: 15_000 })
+      assert.equal(checked.code, expected, checked.stderr || Object.keys(change).join())
+    }
+    await attempt({ HOAI_VIEWER_PARENT: '0' }, 1)
+    await attempt({ HOAI_VIEWER_START: String(row.Start + 1) }, 1)
+    await attempt({ HOAI_VIEWER_COMMAND: row.Command + ' extra' }, 1)
+    await attempt({}, 0)
+    await exited
+    assert.notEqual(child.exitCode, null)
+  } finally {
+    child.stdin.end()
+    await exited
   }
 })

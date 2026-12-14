@@ -314,7 +314,12 @@ function winEffects(table: any[]) {
     exec: async (file: string, args: readonly string[], opts?: any) => {
       execs.push({ file, args: [...args], opts })
       if (file === 'powershell.exe' && args.includes(CLOSE_VIEWER_SCRIPT)) {
-        kills.push([Number(opts.env.HOAI_VIEWER_PID), 'SIGTERM'])
+        const env = opts.env
+        const target = table.find((row) => row.ProcessId === Number(env.HOAI_VIEWER_PID))
+        if (!target || target.ParentProcessId !== Number(env.HOAI_VIEWER_PARENT) || target.CreationDate !== Number(env.HOAI_VIEWER_START) || target.CommandLine !== env.HOAI_VIEWER_COMMAND) {
+          return { code: 1, stdout: '', stderr: '', error: null, timedOut: false }
+        }
+        kills.push([target.ProcessId, 'SIGTERM'])
         return { code: 0, stdout: '', stderr: '', error: null, timedOut: false }
       }
       if (file === 'powershell.exe' && args.includes('-Command')) return { code: 0, stdout: JSON.stringify(table), stderr: '', error: null, timedOut: false }
@@ -534,7 +539,7 @@ test('observing a matching viewer never gives the Helper permission to close it'
 })
 
 // Launch through the real pass, then let WScript's child appear in the next scan.
-async function launchedViewer() {
+async function pendingViewer() {
   const fs = winMachine({ '1': 42 })
   const rows = [winRow('1', HOME)]
   const table = [proc(42, 1, 'node')]
@@ -544,6 +549,11 @@ async function launchedViewer() {
   assert.equal(args[6], '-ViewerLaunch')
   assert.match(args[7]!, /^\d{39}$/)
   const viewer = proc(43, 45, viewerCommand(42, '1') + ' -ViewerLaunch ' + args[7])
+  return { fx, fs, rows, table, opened, viewer }
+}
+
+async function launchedViewer() {
+  const { fx, fs, rows, table, opened, viewer } = await pendingViewer()
   table.push(viewer)
   const scanned = await runWindowsPass(winCtx(fx, fs, rows, true, opened.memory) as any)
   const memory = viewerMemoryFromState(JSON.parse(JSON.stringify(viewerMemoryForState(scanned.memory))))
@@ -551,6 +561,104 @@ async function launchedViewer() {
   assert.equal(memory.viewerLaunches?.[0]?.startedAtMs, viewer.CreationDate)
   return { fx, fs, rows, table, viewer, ctx: winCtx(fx, fs, rows, false, memory) }
 }
+
+test('a late child still closes when switched off after a pass missed it', async () => {
+  const { fx, fs, rows, table, opened, viewer } = await pendingViewer()
+  const missed = await runWindowsPass(winCtx(fx, fs, rows, true, opened.memory, T0 + MIN) as any)
+  table.push(viewer)
+  const found = await runWindowsPass(winCtx(fx, fs, rows, true, missed.memory, T0 + 2 * MIN) as any)
+  await runWindowsPass(winCtx(fx, fs, rows, false, found.memory, T0 + 3 * MIN) as any)
+  assert.deepEqual(fx.kills, [[43, 'SIGTERM']])
+  assert.equal(fx.spawns.length, 1)
+})
+
+test('a swap just after a launch releases the first viewer and keeps the second pending', async () => {
+  const { fx, rows, table, ctx } = await launchedViewer()
+  const fs = winMachine({ '1': 42, '2': 52 })
+  rows.push(winRow('2', HOME))
+  table.push(proc(52, 1, 'node'))
+  const pass = await runWindowsPass(winCtx(fx, fs, rows, true, ctx.memory, T0 + MIN) as any)
+  const args = fx.spawns[1]!.args
+  const swapped = await closeViewersForSwap(winCtx(fx, fs, rows, true, pass.memory, T0 + MIN))
+  assert.deepEqual(swapped.closed, [{ pid: 43, id: '1' }])
+  table.splice(1, 1, proc(53, 45, viewerCommand(52, '2') + ' -ViewerLaunch ' + args[7]))
+  const restored = viewerMemoryFromState(viewerMemoryForState(swapped.memory))
+  await runWindowsPass(winCtx(fx, fs, rows, false, restored, T0 + 2 * MIN) as any)
+  assert.deepEqual(fx.kills, [[43, 'SIGTERM'], [53, 'SIGTERM']])
+})
+
+test('ambiguous children grant no close and preserve the pending launch until the listing is unique', async () => {
+  const { fx, fs, rows, table, opened, viewer } = await pendingViewer()
+  table.push(viewer, { ...viewer, ProcessId: 44 })
+  const swapped = await closeViewersForSwap(winCtx(fx, fs, rows, false, opened.memory))
+  assert.deepEqual(swapped.closed, [])
+  const pass = await runWindowsPass(winCtx(fx, fs, rows, false, swapped.memory, T0 + MIN) as any)
+  assert.deepEqual(fx.kills, [])
+  const restored = viewerMemoryFromState(viewerMemoryForState(pass.memory))
+  assert.equal(restored.viewerLaunches?.[0]?.pid, null)
+  table.pop()
+  await runWindowsPass(winCtx(fx, fs, rows, false, restored, T0 + 2 * MIN) as any)
+  assert.deepEqual(fx.kills, [[43, 'SIGTERM']])
+})
+
+test('duplicate PIDs and a missing row cannot erase a bound viewer or prevent reopening after release', async () => {
+  const { fx, fs, rows, table, ctx, viewer } = await launchedViewer()
+  table.push(proc(43, 1, 'other'))
+  const duplicate = await runWindowsPass({ ...ctx, show: true } as any)
+  const refused = await closeViewersForSwap({ ...ctx, memory: duplicate.memory })
+  assert.deepEqual(refused.closed, [])
+  assert.deepEqual(fx.kills, [])
+  table.splice(1)
+  const missed = await runWindowsPass(winCtx(fx, fs, rows, true, refused.memory, T0 + MIN) as any)
+  table.push(viewer)
+  const released = await closeViewersForSwap(winCtx(fx, fs, rows, true, missed.memory, T0 + 2 * MIN))
+  assert.deepEqual(fx.kills, [[43, 'SIGTERM']])
+  table.pop()
+  await runWindowsPass(winCtx(fx, fs, rows, true, released.memory, T0 + 3 * MIN) as any)
+  assert.equal(fx.spawns.length, 2)
+})
+
+test('a pending launch ages out across restarts and cannot authorize a later close', async () => {
+  const { fx, fs, rows, table, opened, viewer } = await pendingViewer()
+  const missed = await runWindowsPass(winCtx(fx, fs, rows, false, opened.memory, T0 + MIN) as any)
+  const restored = viewerMemoryFromState(viewerMemoryForState(missed.memory))
+  table.push(viewer)
+  const expired = await runWindowsPass(winCtx(fx, fs, rows, false, restored, T0 + 6 * MIN) as any)
+  assert.deepEqual(expired.memory.viewerLaunches, [])
+  assert.deepEqual(fx.kills, [])
+})
+
+test('a foreign viewer carrying a valid launch value is never adopted or closed', async () => {
+  const table = [proc(42, 1, 'node'), proc(43, 45, viewerCommand(42, '1') + ' -ViewerLaunch ' + '5'.repeat(39))]
+  const fx = winEffects(table)
+  const ctx = winCtx(fx, winMachine({ '1': 42 }), [winRow('1', HOME)], true)
+  const first = await runWindowsPass(ctx as any)
+  const next = await runWindowsPass({ ...ctx, memory: first.memory, now: () => T0 + MIN } as any)
+  const memory = viewerMemoryFromState(viewerMemoryForState(next.memory))
+  const swap = await closeViewersForSwap({ ...ctx, memory })
+  await runWindowsPass({ ...ctx, show: false, memory } as any)
+  assert.deepEqual(fx.spawns, [])
+  assert.deepEqual(fx.kills, [])
+  assert.deepEqual(swap.closed, [])
+  assert.deepEqual(memory.viewerLaunches ?? [], [])
+})
+
+test('a failed close backs off idle listings while off and retries the verified viewer', async () => {
+  const { ctx, fx } = await launchedViewer()
+  let listings = 0
+  const exec = async (file: string, args: readonly string[], opts: any) => {
+    if (args.includes(CLOSE_VIEWER_SCRIPT) && listings === 1) return { code: 1 }
+    if (!args.includes(CLOSE_VIEWER_SCRIPT)) listings++
+    return fx.exec(file, args, opts)
+  }
+  let memory = ctx.memory
+  for (const minute of [0, 1, 2, 3, 4, 5]) {
+    const pass = await runWindowsPass({ ...ctx, exec, memory, now: () => T0 + minute * MIN } as any)
+    memory = pass.memory
+    assert.equal(listings, minute < 5 ? 1 : 2)
+  }
+  assert.deepEqual(fx.kills, [[43, 'SIGTERM']])
+})
 
 test('a swap refuses a reused viewer PID with a different start time', async () => {
   const { fx, viewer, ctx } = await launchedViewer()

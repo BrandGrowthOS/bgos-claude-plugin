@@ -169,17 +169,20 @@ launchd / systemd --user
   watcher opens a viewer beside every running agent within a minute: a read only
   Terminal on its tmux session on a Mac or Linux desktop, a watch only window on
   Windows that mirrors the agent's hidden console and cannot type into it.
-  Closing a viewer, or turning the setting off, closes only the viewer; nothing
-  restarts. A closed viewer stays closed until the agent's next start.
-  On Windows, viewers run from your home folder so the Helper can replace its
-  files during an update. Before the swap it closes only viewers it launched
-  and can still verify. It reopens those viewers after the update or if the
-  swap fails. If Windows reports a busy file or denies the move, the Helper
-  retries three times at three-second intervals.
+  Closing a viewer or turning the setting off leaves the agent running.
+  Turning the setting off closes the viewers the Helper opened and can still
+  verify. A viewer you close yourself stays closed until the agent restarts or
+  you turn the setting off and on.
 
-  **If an older Helper is stuck updating**, close its viewer windows or turn
-  off Show agent windows. Keep them closed until the update finishes, which
-  can take up to an hour. You can then turn the setting back on.
+  On Windows, viewers run from your home folder so the Helper can replace its
+  files during an update. It reopens the viewers it closes for the update, even
+  if the update fails. If Windows reports a busy file or denies the move, the
+  Helper retries three times at three-second intervals.
+
+  **If an update is stuck after a reinstall**, close any watch-only agent
+  windows left open by the older Helper. Turning off Show agent windows cannot
+  close those windows. The Helper tries again automatically within an hour.
+  To bring the windows back after the update, turn the setting off and on.
 - **The installed plugin, at every launch.** `run.sh` resolves the plugin root
   each time it starts hoai: a marketplace agent reads its install record
   (`<config dir>/plugins/installed_plugins.json`, honouring `CLAUDE_CONFIG_DIR`),
@@ -499,6 +502,17 @@ channel flag to get wrong.
 installer. If your shell cannot find it, run `hoai install-cli` once (or
 `npx --yes --package github:BrandGrowthOS/bgos-claude-plugin hoai install-cli`
 if you have no `hoai` at all), then open a new terminal.
+
+Pairing makes the folder it runs in the agent's folder, so it refuses your home
+folder. `hoai setup` started there (a new terminal opens there) does what the
+one-click installer does instead: it makes `~/hoai-agents/<name>`, pairs inside
+it, and prints the line that starts the agent from a new terminal
+(`cd ~/hoai-agents/<name> && hoai`; in PowerShell `cd ~\hoai-agents\<name>`,
+then `hoai.cmd`). `<name>` is `--agent-name <name>` as a folder name, else
+`agent-<id>` from `--assistant-id`, else `my-agent`, and a folder already pinned
+to another agent is left alone for `<name>-2`, `<name>-3` and so on. From any
+other folder setup pairs right there, as before. `--allow-home` still pairs in
+the home folder itself.
 
 <details>
 <summary>What <code>hoai</code> runs for you, and why you should not hardcode it</summary>

@@ -52,7 +52,7 @@ export function fakeWindowHost(opts: { processes?: FakeProcess[] } = {}) {
     if (name === 'powershell.exe' && args.includes(CLOSE_VIEWER_SCRIPT)) {
       const env = (_opts as { env: Record<string, string> }).env
       const target = processes.get(Number(env.HOAI_VIEWER_PID))
-      if (!target || target.startedAtMs !== Number(env.HOAI_VIEWER_START) || target.command !== env.HOAI_VIEWER_COMMAND) {
+      if (!target || target.ppid !== Number(env.HOAI_VIEWER_PARENT) || target.startedAtMs !== Number(env.HOAI_VIEWER_START) || target.command !== env.HOAI_VIEWER_COMMAND) {
         return { ...ok(''), code: 1 }
       }
       kill(target.pid, 'SIGTERM')
