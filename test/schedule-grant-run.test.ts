@@ -11,6 +11,8 @@ import {
   requireBoardsTurn,
   scheduleGrantOf,
 } from '../lib/schedule-grant-run.mjs'
+import * as brain from '../lib/claude-code-brain.mjs'
+import { isOwnerSlashTurn } from '../lib/slash-catalog.ts'
 import { PRIVATE_TURN_REFUSAL } from '../lib/private-turn.mjs'
 import { holdChannelCardsWhileBusy } from '../lib/model-effort-control.ts'
 import { buildScheduleCreateBody } from '../lib/schedule.js'
@@ -316,7 +318,7 @@ test('server: the real channelNotify hands a granted wake\'s grant to the hold, 
   const fn = source.slice(source.indexOf('function channelNotify('), source.indexOf('\n}\n', source.indexOf('function channelNotify(')) + 3)
   const sent: string[] = []
   const mcp = { notification: holdChannelCardsDuringGrantedRun(runs, async (n: { params: { content: string } }) => { sent.push(n.params.content) }) }
-  const channelNotify = execute(fn + '\nreturn channelNotify;', { mcp })
+  const channelNotify = execute(fn + '\nreturn channelNotify;', { mcp, ...brain, process: { env: {} } })
   const grant = grantAt(FIRED + 60_000)
   await channelNotify(() => ({ content: `wake ${tag(TOKEN)}` }), { scheduleGrant: grant })
   assert.equal(runs.live()?.fireId, grant!.fireId, 'the wake opened its run')
@@ -328,6 +330,56 @@ test('server: the real channelNotify hands a granted wake\'s grant to the hold, 
   runs.end('turn ended')
   await held
   assert.deepEqual(sent, [`wake ${tag(TOKEN)}`, 'member'])
+})
+
+test('a guest queued on the account is refused before building a card when the provider takes over', async () => {
+  const { runs, notify, sent } = rig()
+  const fn = source.slice(source.indexOf('function channelNotify('), source.indexOf('\n}\n', source.indexOf('function channelNotify(')) + 3)
+  const replies: string[] = []
+  const settled: number[] = []
+  const env: Record<string, string> = {}
+  const channelNotify = execute(fn + '\nreturn channelNotify;', {
+    ...brain, isOwnerSlashTurn, process: { env }, USER_ID: OWNER, mcp: { notification: notify },
+    sendDaemonText: async (chat: string, text: string) => { replies.push(`${chat} ${text}`) },
+    deliveryProof: { noteSettled: (id: number) => settled.push(id) },
+    pendingInbounds: new Map(), log: () => {},
+  })
+  const message = (messageId: number, payload: unknown, fromHuman = true) => ({ messageId, chatId: '900', payload, fromHuman })
+  const guest = { userId: OWNER, senderUserId: MEMBER }
+  const owner = { sender: { userId: OWNER, relationship: 'owner' } }
+  await channelNotify(() => ({ content: 'account guest' }), { message: message(1, guest) })
+  await channelNotify(() => ({ content: `wake ${tag(TOKEN)}` }), { scheduleGrant: grantAt(FIRED + 60_000) })
+  const built: string[] = []
+  const held = channelNotify(() => { built.push('guest'); return { content: 'guest' } }, { message: message(2, guest) })
+  await flush()
+  assert.deepEqual(built, [])
+  assert.deepEqual(replies, [])
+  brain.applyBrainEnv(env, { source: 'provider', modelId: 'model' }, {
+    local: { baseUrl: 'http://127.0.0.1:42000', authToken: 'hoai-local-test' },
+  })
+  runs.end('turn ended')
+  await held
+  assert.deepEqual(built, [], 'the queued guest must never reach the private turn tracker')
+  assert.deepEqual(settled, [2])
+  assert.match(replies[0]!, /^900 .*only.*owner/i)
+  await channelNotify(() => ({ content: 'owner' }), { message: message(3, owner) })
+  await channelNotify(() => ({ content: 'no author' }), { message: message(4, { userId: OWNER }) })
+  await channelNotify(() => ({ content: 'contradiction' }), { message: message(5, { ...owner, sender_user_id: MEMBER }) })
+  await channelNotify(() => ({ content: 'peer' }), { message: message(6, owner, false) })
+  await channelNotify(() => ({ content: 'unattributed' }))
+  await channelNotify(() => ({ content: 'guest steer' }), { message: message(7, guest), quiet: { stop: true } })
+  assert.deepEqual(sent, ['account guest', `wake ${tag(TOKEN)}`, 'owner'])
+
+  // A host may filter Claude's auth variables. The provider marker still applies
+  // to actions and anonymous notifications that can start a turn on their own.
+  delete env.ANTHROPIC_AUTH_TOKEN
+  await channelNotify(() => ({ content: 'guest tap' }), { action: { chatId: '901', byOwner: false } })
+  assert.match(replies.at(-1)!, /^901 .*only.*owner/i)
+  await channelNotify(() => ({ content: 'owner tap' }), { action: { chatId: '901', byOwner: true } })
+  await channelNotify(() => ({ content: 'owner wake' }), { quiet: { opens: 'wake', chatId: '900' } })
+  await channelNotify(() => ({ content: 'owner voice' }), { quiet: { opens: 'ask', chatId: '900' } })
+  await channelNotify(() => ({ content: 'unverified' }), { quiet: { within: 0 } })
+  assert.deepEqual(sent.slice(3), ['owner tap', 'owner wake', 'owner voice'])
 })
 
 test('server: every private turn tracker call of a card is inside that card\'s channelNotify builder (F4 B)', () => {

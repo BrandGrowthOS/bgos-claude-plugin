@@ -29,6 +29,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { Server as SocketServer } from 'socket.io'
 
+import { applyBrainEnv } from '../lib/claude-code-brain.mjs'
 import { IDLE_UPDATE_SCHEMA_VERSION } from '../lib/idle-update.mjs'
 
 const ROOT = join(import.meta.dirname, '..')
@@ -74,7 +75,8 @@ interface Backend {
   /** Store a row with no frame: a push the socket missed, or one that never goes out. */
   rows: Row[]
   /** Store a row and push it live, as the backend does for a new message. */
-  pushLive: (row: Row) => void
+  pushLive: (row: Row, sender?: Record<string, unknown>) => void
+  replies: { chatId: number, text: string }[]
   connected: () => number
   /** The proof's reads and the poll's: what each asked, and whether it named the agent. */
   reads: Array<{ query: string; namedAgent: boolean }>
@@ -83,15 +85,22 @@ interface Backend {
 
 async function startBackend(): Promise<Backend> {
   const rows: Row[] = []
+  const replies: Backend['replies'] = []
   const reads: Backend['reads'] = []
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    req.resume()
     const url = new URL(req.url ?? '/', 'http://backend')
     const path = url.pathname.replace(/^\/api\/v1\//, '')
     const json = (body: unknown, status = 200) => {
       res.writeHead(status, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify(body))
     }
+    if (req.method === 'POST' && path === 'send-message') {
+      let body = ''
+      for await (const chunk of req) body += chunk
+      replies.push(JSON.parse(body))
+      return json({})
+    }
+    req.resume()
     if (req.method === 'GET' && path === 'peers/inbox') return json({ chats: [{ id: MAIN, assistantId: ASSISTANT_ID, kind: 'main', userId: USER_ID }] })
     if (req.method === 'GET' && path === 'meetings') return json([])
     const history = /^chats\/(\d+)\/messages$/.exec(path)
@@ -127,9 +136,10 @@ async function startBackend(): Promise<Backend> {
   return {
     url: `http://127.0.0.1:${(http.address() as AddressInfo).port}/api/v1`,
     rows,
-    pushLive: (row) => {
+    replies,
+    pushLive: (row, sender) => {
       rows.push(row)
-      io.emit('inbound_message', { assistantId: ASSISTANT_ID, userId: USER_ID, chatId: row.chatId, messageId: row.id, text: row.text, files: [], messageType: row.messageType, sentDate: row.sentDate })
+      io.emit('inbound_message', { assistantId: ASSISTANT_ID, userId: USER_ID, chatId: row.chatId, messageId: row.id, text: row.text, files: [], messageType: row.messageType, sentDate: row.sentDate, ...sender })
     },
     connected: () => io.of('/').sockets.size,
     reads,
@@ -234,7 +244,7 @@ interface Daemon {
   stop: () => Promise<void>
 }
 
-async function startDaemon(rig: Rig): Promise<Daemon> {
+async function startDaemon(rig: Rig, env: Record<string, string> = {}): Promise<Daemon> {
   const cardIds: number[] = []
   const stderr: string[] = []
   const transport = new StdioClientTransport({
@@ -250,6 +260,7 @@ async function startDaemon(rig: Rig): Promise<Daemon> {
       BGOS_BOOT_HELLO: 'off',
       BGOS_AUTO_UPDATE: 'disabled',
       BGOS_IDLE_UPDATE_SCALE: String(SCALE),
+      ...env,
     },
     stderr: 'pipe',
   })
@@ -342,6 +353,37 @@ async function staysFresh(w: World, ms: number): Promise<void> {
   // Wide for a loaded machine, and still far under the window a build that stopped would fall behind by.
   assert.ok(worst < 12 * POLL_MS, `the stamp fell ${worst} ms behind\n${w.daemon.stderr.slice(-15).join('\n')}`)
 }
+
+test('provider daemon refuses a queued guest on boot and a live guest without suppressing the owner', OPTS, async () => {
+  const backend = await startBackend()
+  const rig = makeRig(backend.url, [])
+  let daemon: Daemon | undefined
+  try {
+    const guest = { senderUserId: 'user_guest', text: 'guest message' }
+    backend.rows.push(ownerRow(101, guest), ownerRow(102))
+    const env: Record<string, string> = {}
+    applyBrainEnv(env, { source: 'provider', modelId: 'model' }, {
+      local: { baseUrl: 'http://127.0.0.1:42000', authToken: 'hoai-local-test' },
+    })
+    daemon = await startDaemon(rig, env)
+    await waitFor(() => backend.connected() > 0 && !!daemon?.cardIds.includes(102), 'owner backlog')
+    backend.pushLive(ownerRow(103, guest), { sender: { userId: guest.senderUserId, relationship: 'shared_recipient' } })
+    backend.pushLive(ownerRow(104), { senderUserId: USER_ID })
+    await waitFor(() => !!daemon?.cardIds.includes(104), 'live owner message')
+    assert.deepEqual(daemon.cardIds, [102, 104], 'only the owner reached the session')
+    await waitFor(() => backend.replies.length >= 2, 'both direct refusals')
+    assert.equal(backend.replies.length, 2)
+    for (const reply of backend.replies) {
+      assert.equal(reply.chatId, MAIN)
+      assert.match(reply.text, /only.*owner/i)
+      assert.doesNotMatch(reply.text, /guest message|hoai-local|127\.0\.0\.1/)
+    }
+  } finally {
+    await daemon?.stop()
+    await backend.close()
+    rmSync(rig.root, { recursive: true, force: true })
+  }
+})
 
 const FAR_PAST_GRACE = 3 * GRACE_MS
 

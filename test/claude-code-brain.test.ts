@@ -144,6 +144,7 @@ function launchAgent(
     pidProcess: () => null,
     fetchImpl,
     brainRetryMs: 1,
+    pollMs: 5,
   } as never).then(async (code) => {
     // Let the launcher close the bridge before surfacing a failed child assertion.
     await work
@@ -283,6 +284,93 @@ test('fetchClaudeCodeBrain: its own pairing in one header, no redirect, and an o
   const refused = await fetchClaudeCodeBrain({ apiBase: 'https://api.test.invalid/api/v1', token: 'pair-999', assistantId: '871', fetchImpl })
   assert.equal(refused.ok, false)
 })
+
+test('key fetch refuses unsafe backend URLs before sending the pairing, with HTTP only on loopback', async () => {
+  const calls: string[] = []
+  const fetchImpl = fakeBackend({ '871': OPENROUTER_BRAIN }, calls)
+  const read = (apiBase: string) => fetchClaudeCodeBrain({ apiBase, token: 'pair-871', assistantId: '871', fetchImpl })
+  for (const base of ['http://api.test.invalid', 'http://localhost.example', 'http://127.0.0.2',
+    'http://[::2]', 'http://localhost@example.invalid', 'ftp://localhost', 'file:///tmp', 'not a URL']) {
+    const result = await read(base)
+    assert.equal(calls.length, 0, `no request to ${base}`)
+    assert.equal(result.ok, false)
+  }
+  for (const base of ['https://api.test.invalid', 'http://127.0.0.1:8123', 'http://[::1]:8123', 'http://localhost:8123']) {
+    assert.equal((await read(`${base}/api/v1/`)).ok, true)
+    assert.equal(calls.at(-1), `${base}/api/v1/integrations/claude-code-brain?assistantId=871`)
+  }
+})
+
+for (const [status, format] of [[401, 'anthropic'], [409, 'openai'], [403, 'anthropic'], ['unpaired', 'openai'], [503, 'anthropic']] as const) {
+  test(`provider restart after ${status} (${format}) ${status === 503 ? 'survives a temporary outage' : 'drops the bridge and refuses to relaunch'}`, async () => {
+    const files = new Map<string, string>()
+    const env: Record<string, string | undefined> = { PATH: '/usr/bin' }
+    const marker = `${STATE('871')}/${RESTART_MARKER_FILE_NAME}`
+    const initial = fakeBackend({ '871': { ...OPENROUTER_BRAIN, format } })
+    let reads = 0
+    const backend = async (url: string, init: never) => {
+      if (url.includes('/integrations/claude-code-brain?') && ++reads > 1) {
+        return new Response('{}', { status: status === 'unpaired' ? 401 : status })
+      }
+      return initial(url, init)
+    }
+    let starts = 0
+    const run = launchAgent('871', files, backend, env, async () => {
+      if (++starts !== 1) return
+      if (status === 'unpaired') files.delete(`${HOME}/.bgos-agent/credentials-871.json`)
+      files.set(marker, JSON.stringify({ reason: 'brain_changed', requestedAt: new Date().toISOString() }))
+      const deadline = Date.now() + 3000
+      while (files.has(marker) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5))
+      assert.equal(files.has(marker), false, 'the supervisor took the restart marker')
+    })
+    const code = await run.done
+    const first = claudeOf(run.spawns).opts.env!
+    assert.match(String(first.ANTHROPIC_AUTH_TOKEN), /^hoai-local-/)
+    assert.equal(reads, status === 'unpaired' ? 1 : 2)
+    if (status === 503) {
+      assert.equal(code, 0)
+      assert.equal(starts, 2)
+      assert.equal(run.spawns.at(-1)?.opts.env?.ANTHROPIC_BASE_URL, first.ANTHROPIC_BASE_URL)
+      return
+    }
+    assert.equal(starts, 1, 'a revoked provider cannot start a second child')
+    assert.equal(code, EXIT_BRAIN_UNREADABLE)
+    assert.equal(env.HOAI_PROVIDER_BRIDGE, undefined)
+    assert.equal(env.ANTHROPIC_BASE_URL, undefined)
+    assert.equal(env.ANTHROPIC_AUTH_TOKEN, undefined)
+    assert.equal(env.ANTHROPIC_MODEL, undefined)
+    assert.equal(JSON.parse(files.get(`${STATE('871')}/${BRAIN_RECORD_FILE_NAME}`)!).source, 'provider', 'no account fallback next boot')
+    await assert.rejects(fetch(`${first.ANTHROPIC_BASE_URL}/`, { signal: AbortSignal.timeout(1000) }), /fetch failed/)
+  })
+}
+
+for (const start of [bridge.startBrainRelay, bridge.startBrainTranslator]) {
+  test(`${start.name} stops an outstanding provider call when its key is dropped`, async () => {
+    const active = Promise.withResolvers<AbortSignal>()
+    const finish = Promise.withResolvers<Response>()
+    const fetchImpl = async (_url: unknown, init: RequestInit) => {
+      active.resolve(init.signal!)
+      return finish.promise
+    }
+    const local = await start({
+      upstreamBase: 'https://provider.test.invalid', upstreamKey: KEY, fetchImpl: fetchImpl as unknown as typeof fetch,
+    })
+    const response = fetch(`${local.url}/v1/messages`, {
+      method: 'POST', headers: { 'x-api-key': local.localToken },
+      body: JSON.stringify({ model: 'm', max_tokens: 1, messages: [{ role: 'user', content: 'hello' }] }),
+    }).catch(() => null)
+    const signal = await active.promise
+    const closed = local.close()
+    try {
+      const deadline = Date.now() + 1000
+      while (!signal.aborted && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5))
+      assert.ok(signal.aborted, 'closing the bridge cancels the provider request')
+    } finally {
+      finish.resolve(new Response('{}'))
+      await Promise.all([closed, response])
+    }
+  })
+}
 
 // ---------------------------------------------------------------- isolation
 

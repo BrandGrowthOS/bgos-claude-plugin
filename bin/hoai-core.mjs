@@ -3385,10 +3385,10 @@ export async function superviseClaude(args, opts = {}) {
   // a local token, never the key (review rvprovider1 S1). The one thing kept
   // on disk is the brain's fingerprint (no key, no address): a start on a
   // different brain than the last one starts a fresh Claude Code session in
-  // the same chat (`fresh`). A read that fails keeps the brain this process
-  // already runs on; at a cold start after a provider start nothing is
-  // started (`ok: false`), so the person's Claude account is never used by
-  // accident in its place.
+  // the same chat (`fresh`). A temporary outage keeps the current brain.
+  // Losing the pairing or vault key stops the bridge and prevents relaunch.
+  // A cold start after a provider start needs a new answer, so the person's
+  // Claude account is never used by accident in its place.
   const brainRecordPath = joinDir(stateDir, BRAIN_RECORD_FILE_NAME)
   const brainRetryMs = opts.brainRetryMs ?? 5_000
   const startTranslator = opts.startBrainTranslator ?? startBrainTranslator
@@ -3412,15 +3412,25 @@ export async function superviseClaude(args, opts = {}) {
     } catch {
       pairing = null
     }
+    const wasProvider = brainNow?.source === 'provider' || before.source === 'provider'
     const readOnce = () =>
-      pairing ? fetchClaudeCodeBrain({ ...pairing, assistantId: id, fetchImpl }) : Promise.resolve({ ok: false, reason: 'no-pairing' })
-    let read = pairing || before.source === 'provider' ? await readOnce() : { ok: true, brain: { source: 'account' } }
+      pairing ? fetchClaudeCodeBrain({ ...pairing, assistantId: id, fetchImpl }) : Promise.resolve({ ok: false, reason: 'no-pairing', denied: true })
+    let read = pairing || wasProvider ? await readOnce() : { ok: true, brain: { source: 'account' } }
     // Waiting is worth it only when the agent runs on a provider: an account start goes on at once, as before.
-    for (let attempt = 1; !read.ok && pairing && before.source === 'provider' && !brainNow && attempt < 3 && !stopSignal?.aborted; attempt += 1) {
+    for (let attempt = 1; !read.ok && !read.denied && wasProvider && !brainNow && attempt < 3 && !stopSignal?.aborted; attempt += 1) {
       await sleep(brainRetryMs)
       read = await readOnce()
     }
     if (!read.ok) {
+      if (read.denied && wasProvider) {
+        // Keep the provider fingerprint so a subsequent offline start cannot fall back to the account.
+        brainNow = null
+        brainLeft = applyBrainEnv(env, { source: 'account' }, { launchEnv, previous: brainLeft })
+        await translator?.close()
+        translator = null
+        print(`[hoai] brain: provider access lost (${read.reason}). Check the pairing and vault key before restarting.`)
+        return { ok: false, fresh: false }
+      }
       if (brainNow) {
         print(`[hoai] brain: could not read it again (${read.reason}); staying on ${brainLogLine(brainNow)}`)
         return { ok: true, fresh: false }

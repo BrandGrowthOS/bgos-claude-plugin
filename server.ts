@@ -276,6 +276,7 @@ import {
 import {
   LatestSerialRunner,
   catalogForCapabilities,
+  isOwnerSlashTurn,
   isSlashCommandPayload,
   mergeSlashCommandCatalog,
   parseSlashCommandMarkdown,
@@ -800,7 +801,7 @@ import {
   brainRestartStep,
   liveLauncherMarker,
 } from './lib/claude-code-brain-restart.js'
-import { BRAIN_RECORD_FILE_NAME } from './lib/claude-code-brain.mjs'
+import { BRAIN_RECORD_FILE_NAME, hasProviderBridge } from './lib/claude-code-brain.mjs'
 import {
   type AlwaysOnSupervision,
   decideAlwaysOnReconcile,
@@ -3034,6 +3035,7 @@ function deliverInbound(
 
 /** A channel card's params, built when the card really goes out (channelNotify). */
 type ChannelCardParams = { content: string; meta?: unknown } & Record<string, unknown>
+type ChannelMessage = { chatId: string; messageId: number; payload: unknown; fromHuman: boolean; refused?: boolean }
 
 /**
  * THE ONLY WAY A CHANNEL CARD IS SENT (0.86.20, the scheduled run hold). The card is a builder: it runs only once the
@@ -3045,15 +3047,44 @@ type ChannelCardParams = { content: string; meta?: unknown } & Record<string, un
  * owner, one that holds nobody's words, or a Stop. A card that names nothing waits while the owner's trusted turn runs.
  */
 function channelNotify(
-  build: () => ChannelCardParams | null,
-  options: { scheduleGrant?: ReturnType<typeof scheduleGrantOf>; quiet?: ReturnType<typeof quietCardOf> | { carried: true } | { stop: true } | { within: number } | null } = {},
+  makeCard: () => ChannelCardParams | null,
+  options: {
+    scheduleGrant?: ReturnType<typeof scheduleGrantOf>
+    quiet?: ReturnType<typeof quietCardOf> | { carried: true } | { stop: true } | { within: number } | null
+    message?: ChannelMessage
+    action?: { chatId: string; byOwner: boolean }
+  } = {},
 ): Promise<void> {
+  // Capture the backend's author at intake. A lane stamp or the transport's user_id
+  // alone cannot prove who wrote a message in the shared session. Only a stamped
+  // scheduler wake or voice ask has an owner without a human message or action.
+  const { message, action, quiet } = options
+  const ownerTurn = message?.fromHuman
+    ? isOwnerSlashTurn(message.payload, { ownerUserId: USER_ID, fromHuman: message.fromHuman })
+    : action?.byOwner || (quiet && 'opens' in quiet && (quiet.opens === 'wake' || quiet.opens === 'ask'))
+  let refusal: Promise<void> | undefined
+  const build = () => {
+    // Check the running brain AFTER every hold, before even recording a private turn.
+    if (!hasProviderBridge(process.env) || ownerTurn) return makeCard()
+    if (message) {
+      message.refused = true
+      deliveryProof.noteSettled(message.messageId)
+      // The socket may already have armed its reminder while this card waited.
+      if (pendingInbounds.get(message.chatId)?.messageId === message.messageId) clearInbound(message.chatId)
+    }
+    const chatId = message?.fromHuman ? message.chatId : action?.chatId
+    if (chatId) {
+      refusal = sendDaemonText(chatId, "This agent is using its owner's provider key. Only the owner can send requests right now.")
+        .catch(() => log('provider: could not deliver the owner-only notice'))
+    }
+    return null
+  }
   return mcp.notification({
     method: 'notifications/claude/channel',
     params: build,
     ...(options.scheduleGrant ? { scheduleGrant: options.scheduleGrant } : {}),
     ...(options.quiet ? { quiet: options.quiet } : {}),
-  } as unknown as Parameters<typeof mcp.notification>[0])
+  } as unknown as Parameters<typeof mcp.notification>[0]).then(() => refusal)
 }
 
 // ── Owner model and effort control (Route A, KC 2026-10-23) ──────────────────
@@ -11085,7 +11116,7 @@ function checkReplyOverdue(): void {
           ts: new Date(now).toISOString(),
           ...(p.ownerInbound ? { owner_inbound: 'true' } : {}),
         },
-      }), { quiet: p.ownerInbound ? { carried: true } : null })).catch((err) => log(`Failed to deliver reply-overdue: ${err}`))
+      }), { action: { chatId, byOwner: p.ownerInbound }, quiet: p.ownerInbound ? { carried: true } : null })).catch((err) => log(`Failed to deliver reply-overdue: ${err}`))
   }
 }
 /**
@@ -11585,7 +11616,7 @@ async function announceMissedPlanAnswers(): Promise<void> {
               assistantId: ASSISTANT_ID,
               ts: mm.answeredAt ?? '',
             }),
-          }), { quiet: readTapperUserId(payload) === USER_ID ? { carried: true } : null }),
+          }), { action: { chatId: String(chatId), byOwner: readTapperUserId(payload) === USER_ID }, quiet: readTapperUserId(payload) === USER_ID ? { carried: true } : null }),
       ).catch((err) => {
         log(`Plan boot sweep: failed to deliver the answer to Claude: ${err}`)
       })
@@ -13307,7 +13338,7 @@ function announcePostedButtonAnswer(chatId: string, m: ChatMessage): void {
   void trackMessageOperation(() => channelNotify(() => ({
       content: privateTapCardNoting({ tracker: privateTurns, lane: 'poll', ownerUserId: USER_ID, chatId: String(chatId), messageId: mm.id, tapperUserId: readTapperUserId(payload), humanPrincipal: isHumanClick(mm), answeredAt: mm.answeredAt, receivedAt: Date.now(), callbackData: agentCallbackData, customText: customText, posted: postedButton, content: contentLines.join('\n') }),
       meta: buildButtonClickedMeta({ chatId, messageId: mm.id, callbackData: planAnswer.callbackData ?? agentCallbackData, buttonText, customText, tapperUserId: readTapperUserId(payload), assistantId: ASSISTANT_ID, ts: mm.answeredAt, card: cardAnswer }),
-    }), { quiet: readTapperUserId(payload) === USER_ID ? { carried: true } : null })).catch((err) => log(`Failed to deliver button_clicked to Claude: ${err}`))
+    }), { action: { chatId: String(chatId), byOwner: readTapperUserId(payload) === USER_ID }, quiet: readTapperUserId(payload) === USER_ID ? { carried: true } : null })).catch((err) => log(`Failed to deliver button_clicked to Claude: ${err}`))
 }
 
 async function pollChat(chatId: string): Promise<void> {
@@ -13923,7 +13954,7 @@ async function pollChat(chatId: string): Promise<void> {
             ts: mm.answeredAt,
             card: cardAnswer,
           }),
-        }), { quiet: readTapperUserId(payload) === USER_ID ? { carried: true } : null })).catch((err) => {
+        }), { action: { chatId: String(chatId), byOwner: readTapperUserId(payload) === USER_ID }, quiet: readTapperUserId(payload) === USER_ID ? { carried: true } : null })).catch((err) => {
         log(`Failed to deliver button_clicked to Claude: ${err}`)
       })
     }
@@ -14092,6 +14123,9 @@ async function pollChat(chatId: string): Promise<void> {
         throw new Error('stood down while an email\'s files downloaded')
       }
 
+      const pollMessage: ChannelMessage = {
+        chatId, messageId: msg.message.id, payload: msg.message, fromHuman: pollFromHuman && pollSenderType === 'user',
+      }
       // An email is never a person's meeting turn, whatever chat it sits in.
       const meetingId = pollIsEmail ? undefined : meetingIdByChatId.get(chatId)
       const meetingCtx = meetingId != null ? meetingContexts.get(meetingId) : undefined
@@ -14129,7 +14163,7 @@ async function pollChat(chatId: string): Promise<void> {
         const meetingHandoff = trackMessageOperation(() => channelNotify(() => {
           card.content += privateTurns.noteUntracked({ chatId })
           return card
-        }, { quiet: { within: 150_000 } }))
+        }, { message: pollMessage, quiet: { within: 150_000 } }))
         humanMessageEdits.rememberOriginal(
           viewStreamMessage({ seq: 0, kind: 'message_new', chatId: Number(chatId), messageId: msg.message.id, payload: msg as unknown as Record<string, unknown> }, ASSISTANT_ID),
           meetingHandoff, card.meta,
@@ -14325,7 +14359,7 @@ async function pollChat(chatId: string): Promise<void> {
             !isSlashCommand && !pollIsEmail ? pollEventMeta : null,
             interrupted ? STEER_INTERRUPTED_META : null,
           ),
-        }), { scheduleGrant: pollGrant, quiet: steerPlan ? { stop: true } : quietCardOf({ ownerUserId: USER_ID, actingUserId: pollActor, senderType: pollSenderType, chatId }) })))
+        }), { message: pollMessage, scheduleGrant: pollGrant, quiet: steerPlan ? { stop: true } : quietCardOf({ ownerUserId: USER_ID, actingUserId: pollActor, senderType: pollSenderType, chatId }) })))
       if (!isSlashCommand) humanMessageEdits.rememberOriginal(
         viewStreamMessage({ seq: 0, kind: 'message_new', chatId: Number(chatId), messageId: msg.message.id, payload: msg as unknown as Record<string, unknown> }, ASSISTANT_ID),
         humanHandoff,
@@ -14348,7 +14382,7 @@ async function pollChat(chatId: string): Promise<void> {
         }
         rememberPeerConvChat(convId, chatId)
       }
-      if (!isBacklog) {
+      if (!isBacklog && !pollMessage.refused) {
         recordInbound(
           chatId,
           msg.message.id,
@@ -14712,7 +14746,7 @@ function announceCompleteAsks(via: string): void {
           // Any other answer is noted like any other untracked card, as before.
           content: privateTapCardNoting({ tracker: privateTurns, lane: 'ask', ownerUserId: USER_ID, chatId: ask.chatId, messageId: ask.questions[0]?.messageId, tapperUserId: null, humanPrincipal: isHumanClick(null), answeredAt: null, receivedAt: Date.now(), callbackData: '', customText: null, posted: false, askId: ask.askId, ownerAnswered, content: event.content }),
           meta: event.meta,
-        })),
+        }), { action: { chatId: ask.chatId, byOwner: ownerAnswered } }),
     )
       .then(() => {
         askTracker.delivered(ask.askId)
@@ -18177,6 +18211,9 @@ async function forwardHumanEdit(view: StreamMessageView, transport: 'poll' | 'ws
       fromHuman: true,
       via: transport,
     })) return
+    const editMessage: ChannelMessage = {
+      chatId: edited.chatId, messageId: edited.messageId, payload: edited.raw, fromHuman: true,
+    }
     const senderUserId = edited.senderUserId ?? USER_ID
     const card = buildInboundChannel({
       chatId: edited.chatId,
@@ -18199,14 +18236,14 @@ async function forwardHumanEdit(view: StreamMessageView, transport: 'poll' | 'ws
     }
     if (originalMeta?.meeting_id) {
       // A correction cannot grant private authority its meeting original lacked.
-      await trackMessageOperation(() => channelNotify(() => ({ content: content + privateTurns.noteUntracked({ chatId: edited.chatId }), meta })))
+      await trackMessageOperation(() => channelNotify(() => ({ content: content + privateTurns.noteUntracked({ chatId: edited.chatId }), meta }), { message: editMessage }))
     } else {
       await trackMessageOperation(() => channelNotify(() => ({
           content: privateTurns.deliver({ content, chatId: edited.chatId, emailBasis: emailSendBasis({ senderType: 'user', messageId: edited.messageId, backlog: false }), fireKey: null, actingUserId: privateActor({ senderType: 'user', senderUserId: privateSenderUserId(edited.raw) }) }),
           meta,
-        }), { quiet: quietCardOf({ ownerUserId: USER_ID, actingUserId: privateActor({ senderType: 'user', senderUserId: privateSenderUserId(edited.raw) }), senderType: 'user', chatId: edited.chatId }) }))
+        }), { message: editMessage, quiet: quietCardOf({ ownerUserId: USER_ID, actingUserId: privateActor({ senderType: 'user', senderUserId: privateSenderUserId(edited.raw) }), senderType: 'user', chatId: edited.chatId }) }))
     }
-    if (humanMessageEdits.isDeleted(edited)) return
+    if (editMessage.refused || humanMessageEdits.isDeleted(edited)) return
     lastInboundAtMs = Date.now()
     if (!originalMeta?.meeting_id) {
       lastInboundUserByChat.set(edited.chatId, senderUserId)
@@ -18607,6 +18644,7 @@ async function forwardStreamInbound(
     }
     log(`Stream replay message in chat ${chatId}: "${content.slice(0, 100)}${content.length > 100 ? '...' : ''}"`)
     try {
+      const streamMessage: ChannelMessage = { chatId, messageId: view.messageId, payload: view.raw, fromHuman: streamFromHuman }
       const streamActor = privateActor({ senderType: isSystem ? 'system' : view.senderKind, senderUserId: privateSenderUserId(view.raw), agentOrigin: view.agentOrigin, eventMeta: view.eventMetaRaw })
       const streamGrant = scheduleGrantOf({ senderType: isSystem ? 'system' : view.senderKind, eventMeta: view.eventMetaRaw, actingUserId: streamActor, chatId })
       const humanHandoff = trackMessageOperation(() =>
@@ -18618,11 +18656,11 @@ async function forwardStreamInbound(
               streamEventMeta,
               interrupted ? STEER_INTERRUPTED_META : null,
             ),
-          }), { scheduleGrant: streamGrant, quiet: steerPlan ? { stop: true } : quietCardOf({ ownerUserId: USER_ID, actingUserId: streamActor, senderType: isSystem ? 'system' : view.senderKind, chatId }) })),
+          }), { message: streamMessage, scheduleGrant: streamGrant, quiet: steerPlan ? { stop: true } : quietCardOf({ ownerUserId: USER_ID, actingUserId: streamActor, senderType: isSystem ? 'system' : view.senderKind, chatId }) })),
       )
       if (!isSlash) humanMessageEdits.rememberOriginal(view, humanHandoff)
       await humanHandoff
-      if (humanMessageEdits.isDeleted(view)) return
+      if (streamMessage.refused || humanMessageEdits.isDeleted(view)) return
     } catch (err) {
       // The handoff did NOT resolve. Un-claim the pre-claimed id: the chain
       // pins the stream cursor on this rejection (5.7) and the retry must not
@@ -18950,7 +18988,7 @@ function applyStreamButtonsAnswered(update: StreamUpdate, rowUnread = false): vo
           assistantId: String(ASSISTANT_ID),
           card: cardAnswer,
         }),
-      }), { quiet: answer.tapperUserId === USER_ID ? { carried: true } : null }),
+      }), { action: { chatId: String(chatId), byOwner: answer.tapperUserId === USER_ID }, quiet: answer.tapperUserId === USER_ID ? { carried: true } : null }),
   )
     .then(() =>
       // Handoff to the MCP transport, NOT the moment the agent's turn applies
@@ -20006,7 +20044,7 @@ function connectWebsocket(): void {
       // Keep the transport's provenance tags on the same line as this short answer.
       const content = privateTurns.tagRawCard(card.content + marker).replace(/\n/g, ' ')
       return { content, meta: card.meta }
-    })).catch((err) => log(`reaction delivery failed: ${String(err)}`))
+    }, { action: { chatId: card.meta.chat_id, byOwner: card.meta.user_id === USER_ID && card.meta.sender_relationship === 'owner' } })).catch((err) => log(`reaction delivery failed: ${String(err)}`))
   }))
 
   realtimeSocket.on('inbound_message', whenArmed('inbound_message', (payload: any) => {
@@ -20260,6 +20298,7 @@ function connectWebsocket(): void {
         fromHuman: wsFromHuman,
         via: 'ws',
       })) return
+      const wsMessage: ChannelMessage = { chatId, messageId, payload, fromHuman: wsFromHuman && wsSenderType === 'user' }
       const wsSenderUserId = wsRoomAgent ? roomAgentUserId(wsRoomAgent) : senderUserIdOf(payload)
       // An email has no human sender, nor has another agent's message, and the
       // owner fallback must not stand in.
@@ -20316,7 +20355,7 @@ function connectWebsocket(): void {
         const meetingHandoff = trackMessageOperation(() => channelNotify(() => {
           card.content += privateTurns.noteUntracked({ chatId })
           return card
-        }, { quiet: { within: 150_000 } }))
+        }, { message: wsMessage, quiet: { within: 150_000 } }))
         humanMessageEdits.rememberOriginal(
           viewStreamMessage({ seq: 0, kind: 'message_new', chatId: null, messageId, payload }, ASSISTANT_ID),
           meetingHandoff, card.meta,
@@ -20444,7 +20483,7 @@ function connectWebsocket(): void {
             !isWsSlashCommand && !wsIsEmail ? wsEventMeta : null,
             interrupted ? STEER_INTERRUPTED_META : null,
           ),
-        }), { scheduleGrant: wsGrant, quiet: steerPlan ? { stop: true } : quietCardOf({ ownerUserId: USER_ID, actingUserId: wsActor, senderType: wsSenderType, chatId }) })))
+        }), { message: wsMessage, scheduleGrant: wsGrant, quiet: steerPlan ? { stop: true } : quietCardOf({ ownerUserId: USER_ID, actingUserId: wsActor, senderType: wsSenderType, chatId }) })))
       if (!isWsSlashCommand) humanMessageEdits.rememberOriginal(
         viewStreamMessage({ seq: 0, kind: 'message_new', chatId: null, messageId, payload }, ASSISTANT_ID),
         humanHandoff,
@@ -20472,6 +20511,7 @@ function connectWebsocket(): void {
       // group, room or channel delivery also tells the poll to read this chat
       // by the group rule (groupChatIds).
       if (chatId && isGroupChatDelivery(payload)) groupChatIds.add(chatId)
+      if (wsMessage.refused) return
       recordInbound(chatId, messageId, wsTurnState, wsSenderType, privateActor({ senderType: wsSenderType, senderUserId: privateSenderUserId(payload), agentOrigin: wsAgentOrigin, eventMeta: payload?.eventMeta ?? payload?.event_meta }), inboundAddressesAgent({ text }))
     } catch (err) {
       log(`WS inbound_message handler error: ${err}`)
@@ -20782,7 +20822,7 @@ function connectWebsocket(): void {
         const meetingHandoff = trackMessageOperation(() => channelNotify(() => {
           card.content += privateTurns.noteUntracked({ chatId })
           return card
-        }, { quiet: { within: 150_000 } }))
+        }, { message: { chatId, messageId, payload, fromHuman: senderId == null && payload?.senderType !== 'agent' }, quiet: { within: 150_000 } }))
         if (senderId == null) humanMessageEdits.rememberOriginal(
           viewStreamMessage({ seq: 0, kind: 'message_new', chatId: null, messageId, payload }, ASSISTANT_ID),
           meetingHandoff, card.meta,
