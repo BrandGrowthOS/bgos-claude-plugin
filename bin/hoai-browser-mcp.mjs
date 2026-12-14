@@ -272,6 +272,7 @@ const relayToolLists = new Map();
 // Between turns this stdio connection can repeat only the list it already showed.
 // This snapshot carries no sender context and is never used to route a call.
 let advertisedTools = [OFFLINE_TOOL];
+let retryListChange = false;
 let clientInfo = null;
 let clientProtocol = PROTOCOL_VERSION;
 let initSeq = 0;
@@ -375,9 +376,10 @@ function offlineText(refusal, context) {
 }
 
 function setMode(next) {
-  if (next === mode) return;
+  if (next === mode && !retryListChange) return;
   mode = next;
-  if (mode === "offline") advertisedTools = [OFFLINE_TOOL];
+  advertisedTools = null;
+  retryListChange = false;
   write({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
 }
 
@@ -1142,7 +1144,12 @@ async function handle(msg, entry) {
   if (method === "ping") return reply({});
   if (method === "tools/list") {
     const r = await resolveRequestMode();
-    if (r.refusal === CONTEXT_REFUSAL) return reply({ tools: advertisedTools });
+    if (r.refusal === CONTEXT_REFUSAL) {
+      // A reconnect can finish after the turn ends. If the client missed the new
+      // list, announce it once more on the next verified resolve.
+      if (advertisedTools === null && mode !== "offline") retryListChange = true;
+      return reply({ tools: advertisedTools ?? [OFFLINE_TOOL] });
+    }
     // Offline only because of the managed browser's own state on a browser that was reached (refusal.held: the host
     // probe said online, or the host answered the initialize; a desktop app the probe says is not running gave no
     // refusal) keeps the tools this client last held, so a reopened browser needs no list change. Any other profile

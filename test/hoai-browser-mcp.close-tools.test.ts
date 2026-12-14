@@ -169,6 +169,61 @@ test('a sender refusal preserves only what this connection was shown', async t =
   assert.equal(call.result?.isError, true)
 })
 
+test('a refused guest sees the same tool descriptors as the owner but cannot call them', async t => {
+  const f = await rig(t)
+  const tools = (await f.request('tools/list')).result?.tools
+  assert.deepEqual(tools?.map(tool => tool.name), ALL_NAMES)
+  const before = f.frames.length
+  f.turn(false, { actingUserId: GUEST })
+  assert.deepEqual((await f.request('tools/list')).result?.tools, tools)
+  const call = await f.request('tools/call', { name: 'browser_snapshot', arguments: {} })
+  assert.equal(call.result?.isError, true)
+  assert.equal(text(call), senderRefusal)
+  assert.equal(f.frames.length, before)
+})
+
+test('a reconnect listed between turns announces the browser tools once on the next live resolve', async t => {
+  const f = await rig(t)
+  assert.deepEqual(await f.clientTools(), ALL_NAMES)
+  await f.request('tools/call', { name: 'hoai_browser_close_session', arguments: {} })
+  f.state.online = false
+  await f.request('tools/call', { name: 'hoai_browser_status', arguments: {} })
+  assert.deepEqual(await f.clientTools(), ['hoai_browser_status'])
+
+  const offline = f.listChanged()
+  f.state.online = true
+  f.state.writer = 'active'
+  assert.equal(text(await f.request('tools/call', { name: 'browser_snapshot', arguments: {} })), 'exact profile result')
+  assert.equal(f.listChanged(), offline + 1)
+  // The client answers the reconnect notification after the turn has ended.
+  f.turn(false)
+  const before = f.frames.length
+  assert.deepEqual(await f.clientTools(), ['hoai_browser_status'])
+  assert.equal(f.frames.length, before)
+  assert.equal(f.listChanged(), offline + 1)
+
+  f.turn(true)
+  await wait(2 * PROBE_MS + 500)
+  assert.equal(text(await f.request('tools/call', { name: 'hoai_browser_status', arguments: {} })), 'exact profile result')
+  assert.deepEqual(await f.clientTools(), ALL_NAMES, 'the client recovers without a manual list or restart')
+  assert.equal(f.listChanged(), offline + 2, 'only one recovery notification')
+})
+
+test('an offline change listed after the turn ends clears the previous browser tools', async t => {
+  const f = await rig(t)
+  assert.deepEqual(await f.clientTools(), ALL_NAMES)
+  await f.request('tools/call', { name: 'hoai_browser_close_session', arguments: {} })
+  const changes = f.listChanged()
+  f.state.online = false
+  await f.request('tools/call', { name: 'hoai_browser_status', arguments: {} })
+  assert.equal(f.listChanged(), changes + 1)
+  f.turn(false)
+  const before = f.frames.length
+  assert.deepEqual(await f.clientTools(), ['hoai_browser_status'])
+  assert.equal(f.frames.length, before)
+  assert.equal(f.listChanged(), changes + 1)
+})
+
 test('after the agent\'s close, its tools stay listed, and are there at the first search of the next turn without a status call', async t => {
   const f = await rig(t)
   assert.ok((await f.clientTools()).includes('hoai_browser_close_session'), 'the browser tools are listed before the close')
