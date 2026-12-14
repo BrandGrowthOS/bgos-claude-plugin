@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
+import * as fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { AgentBrowserProfileCompanion } from '../lib/browser-profile-companion.mjs'
@@ -10,6 +11,7 @@ import { AgentRuntimePermissionClient } from '../lib/browser-profile-permission-
 import { AgentRuntimePermissionRunner } from '../lib/browser-profile-permission-runner.mjs'
 import { RelaySessions } from '../bin/hoai-browser-host.mjs'
 import { AgentProfileFiles } from '../lib/browser-profile-files.mjs'
+import { scratchDir } from './helpers/scratch-dirs'
 const require = createRequire(import.meta.url), codec = require('../lib/browser-profile-core/crypto.js')
 type Row = Record<string, any>
 const tick = () => new Promise<void>(resolve => setImmediate(resolve))
@@ -93,6 +95,37 @@ test('the original opaque upload arguments reach native permission and only then
 test('the managed original request refuses an arbitrary path before native website permission or engine access', async t => {
   const f = await fixture(t); f.companion.createFiles = (input: Row) => new AgentProfileFiles(input as any)
   await f.run('browser_file_upload', { paths: ['/private/agent/path'] }); assert.equal(f.calls.some(row => row.kind === 'request' || row.kind === 'engine'), false); const message = f.calls.find(row => row.kind === 'completion')!.payload.message; assert.ok(message.error || message.result?.isError)
+})
+
+test('a website upload on a drive with unknown file numbers explains the refusal and runs no browser action', async t => {
+  const f = await fixture(t)
+  const directory = await fs.realpath(scratchDir('upload-'))
+  let opens = 0
+  const filesystem = {
+    ...fs,
+    async lstat(file: string, options?: { bigint: true }) {
+      const stat = await fs.lstat(file, options)
+      if (path.dirname(file) === directory) Object.assign(stat, { ino: options?.bigint ? 0n : 0 })
+      return stat
+    },
+    open(...args: Parameters<typeof fs.open>) { opens++; return fs.open(...args) }
+  }
+  const { ProfileFileStaging } = require('../lib/browser-profile-core/profile-file-staging.js')
+  const staging = new ProfileFileStaging({ directory, filesystem, scope: 'a'.repeat(64), assertPrivateDirectory: async () => true })
+  t.after(() => staging.dispose())
+  f.fileRunner.upload = ({ authorize, assertCurrent }: Row) => authorize((tool: string, _args: Row, signal: AbortSignal) => {
+    const handle = staging.stage({ bytes: Buffer.from('fixture'), fileName: 'upload.txt', expiresAt: Date.now() + 60000, assertCurrent })
+    return staging.withFile(handle, { assertCurrent, use: (file: string) => f.engine.callTool(tool, { paths: [file] }, signal) })
+  })
+
+  await f.run('browser_file_upload', { paths: ['hoai-file:' + randomUUID()] })
+  const replies = f.calls.filter(row => row.kind === 'completion').map(row => row.payload.message)
+  assert.deepEqual(replies, [{ jsonrpc: '2.0', id: f.state.frame.message.id, result: {
+    isError: true, content: [{ type: 'text', text: 'The file could not be uploaded: the drive where this agent keeps its files cannot keep them safe. Ask whoever looks after this computer for help.' }]
+  } }])
+  assert.equal(opens, 0)
+  assert.deepEqual(f.calls.filter(row => row.kind === 'engine'), [])
+  assert.deepEqual(await fs.readdir(directory), [])
 })
 
 test('file work participates in positive activity and native disposal starts before its held operation drains', async t => {

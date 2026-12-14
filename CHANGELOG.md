@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.20
+
+If the drive cannot identify the temporary file or folder for a website upload, the agent stops before sending the file. It now explains why and tells you who to ask for help.
+
 ## 0.92.19
 
 Empty prompt boxes now match the no-break space and cursor cell Claude Code actually paints, including when a past numbered message is repainted after the box. After a full screen clear or reset, an old box no longer hides a new start up menu. Two regression tests cover decoded text and raw bytes. The seventh round added three tests, including its ASCII guard.
