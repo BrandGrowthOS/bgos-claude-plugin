@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.24
+
+After a restart, your agent is no longer handed email it already received as if it were new. Mail that came in while it was down still reaches it, and so does an email that was held back and never shown to the agent before it stopped. The plugin keeps a small list of the emails each chat was actually given, beside its read position.
+
 ## 0.92.23
 
 On a call your agent placed, what you ask aloud is a lookup only turn: the agent can read boards, schedules and artifacts for you, and anything that changes, sends or approves, the vault and the browser are refused. The browser privacy file is refreshed from the desktop app.
