@@ -217,3 +217,39 @@ test('the recovery runs on the BOOT poll only, and its result is framed as backl
     `the call must be gated on isBootPoll and nothing else, got: ${gate.trim()}. A steady-state poll re-offering rows below its own cursor would repeat every message forever.`,
   )
 })
+
+// ── Email is read, not answered (Data, 2026-12-14) ──────────────────────────
+//
+// An agent's email chat stores inbound mail as sender 'user', the person
+// shape, and an agent rightly answers no newsletter. So a mail the previous
+// session was already handed sat "unanswered" below the cursor, and every
+// restart offered it again as backlog (Ava 871, chat 20396, message 382428).
+// Mail that came in while the agent was down sits ABOVE the cursor and is the
+// delta path's row; it still arrives.
+
+const mail = (id: number) => ({ ...row(id, 'user'), email: true })
+
+test('a mail the previous session was already handed is not offered again', () => {
+  assert.deepEqual(recover([row(10, 'assistant'), mail(11)], 11), [])
+})
+
+test('an unanswered person behind an old mail still comes back, the mail does not', () => {
+  assert.deepEqual(recover([row(10, 'assistant'), row(11, 'user'), mail(12)], 12), [11])
+})
+
+test('a mail above the cursor is left to the delta path, which still delivers it', () => {
+  // Green before and after: it pins that the email rule reaches no further
+  // than the rows below the cursor.
+  assert.deepEqual(recover([row(10, 'assistant'), mail(11)], 10), [])
+})
+
+test('server.ts tells the recovery which rows are email, by the same sender type the poll labels', () => {
+  const at = server.indexOf('selectRestartRecoveryIds({')
+  assert.ok(at > 0)
+  const call = server.slice(at, server.indexOf('nowMs: Date.now()', at))
+  assert.match(
+    call,
+    /email: isExternalEmailSenderType\(pollSenderTypeOf\(m\)\)/,
+    'the recovery rows must carry the email flag, or every restart re-offers old mail',
+  )
+})

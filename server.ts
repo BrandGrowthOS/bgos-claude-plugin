@@ -13607,6 +13607,7 @@ async function pollChat(chatId: string): Promise<void> {
               sender: pollStoredSenderOf(m),
               pendingEmptySystem: isPendingEmptySystem(m),
               sentDateMs: sentDateToMs(m.message.sentDate),
+              email: isExternalEmailSenderType(pollSenderTypeOf(m)),
             })),
             lastSeen,
             maxForward: MAX_RESTART_RECOVERY_FORWARD,

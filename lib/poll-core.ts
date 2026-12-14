@@ -401,6 +401,8 @@ export interface FirstPollRow {
   /** True for a system wake card still in its empty write-1 state. */
   pendingEmptySystem: boolean
   sentDateMs: number | null
+  /** True for an inbound email (agent email): read, never answered, so restart recovery never re-offers it. */
+  email?: boolean
 }
 
 /**
@@ -569,6 +571,10 @@ export function selectRestartRecoveryIds(opts: {
   for (let i = rows.length - 1; i >= 0; i--) {
     const m = rows[i]!
     if (m.pendingEmptySystem) continue
+    // An email below the cursor was already handed to a session, and no reply
+    // ever follows mail, so it would come back on every boot. Mail that came in
+    // while the agent was down sits above the cursor: the delta path's row.
+    if (m.email) continue
     if (m.sender === 'user' || m.sender === 'system') {
       // Above the cursor is the delta path's row, not ours. Keep scanning:
       // the unanswered row we want can sit below a newer one.
