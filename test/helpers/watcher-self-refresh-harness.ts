@@ -6,7 +6,7 @@
  *
  * The window and process layer is always the fake one (test/helpers/fake-window-host.ts): when a
  * self refresh does not end the loop it goes on to the windows pass, which on win32 lists every
- * process and closes every HOAI viewer it lists while Show agent windows is off. Every exec other
+ * process and can close verified viewers while Show agent windows is off. Every exec other
  * than the staged bundle probe, and every kill, is answered by the fake; the sentinel (first
  * import) refuses anything that still reaches the real layer (board row afa70b0c).
  */

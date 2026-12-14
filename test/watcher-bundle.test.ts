@@ -61,6 +61,14 @@ test('WATCHER_BUNDLE_FILES is exactly the design 7.5 list (order and names)', ()
     'lib/update-diagnostics.mjs',
     'lib/machine-id.mjs',
     'lib/watcher-core.mjs',
+    'lib/helper-accounts.mjs',
+    'lib/subscription-usage.mjs',
+    'lib/subscription-usage-store.mjs',
+    'lib/helper-account-watcher.mjs',
+    'lib/helper-account-launch.mjs',
+    'lib/helper-account-limits.mjs',
+    'lib/claude-subscription-status.mjs',
+    'lib/claude-account-id.mjs',
     'lib/watcher-service.mjs',
     'lib/watcher-bundle.mjs',
     'lib/agent-inventory.mjs',
@@ -261,25 +269,24 @@ async function busyBin(code: string, times: number) {
   return { fs, busy, before, binMoves, sleeps, sleep: async (ms: number) => void sleeps.push(ms) }
 }
 
-test('viewercwd: a rename Windows refuses with EBUSY or EPERM is tried again, up to three times a few seconds apart, and then the swap goes through', async () => {
+test('busy swap retries EBUSY and EPERM three times at three-second intervals', async () => {
   for (const code of ['EBUSY', 'EPERM']) {
     const m = await busyBin(code, 3)
     const result = await swapStagedBundle({ home: HOME, fs: m.busy, sleep: m.sleep })
     assert.deepEqual(result, { ok: true, swapped: ['bin', 'lib', 'manifest.json'], message: 'swapped' }, code)
     assert.equal(m.binMoves.length, 4, `${code}: one try and three retries`)
-    assert.equal(m.sleeps.length, 3, code)
-    for (const ms of m.sleeps) assert.ok(ms >= 1_000 && ms <= 10_000, `${code}: a few seconds apart, not ${ms} ms`)
+    assert.deepEqual(m.sleeps, [3000, 3000, 3000], code)
     for (const rel of WATCHER_BUNDLE_FILES) assert.equal(m.fs.files.get(`/home/person/.bgos-agent/watcher/${rel}`), `// ${rel} v2\n`, `${code} ${rel}`)
   }
 })
 
-test('viewercwd: still busy after three retries, the swap fails by name with the live bundle intact (the hour wait follows)', async () => {
+test('still busy after three retries, the swap fails by name with the live bundle intact (the hour wait follows)', async () => {
   const m = await busyBin('EBUSY', 99)
   const result = await swapStagedBundle({ home: HOME, fs: m.busy, sleep: m.sleep })
   assert.equal(result.ok, false)
   assert.match(result.message, /^swap_failed: EBUSY/)
   assert.equal(m.binMoves.length, 4, 'one try and three retries, no more')
-  assert.equal(m.sleeps.length, 3)
+  assert.deepEqual(m.sleeps, [3000, 3000, 3000])
   for (const rel of WATCHER_BUNDLE_FILES) {
     assert.equal(m.fs.files.get(`/home/person/.bgos-agent/watcher/${rel}`), m.before.get(`/home/person/.bgos-agent/watcher/${rel}`), rel)
   }

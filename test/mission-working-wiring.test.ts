@@ -223,8 +223,12 @@ test('the actual admitted hook handler refreshes selected goals and clears them 
   await tracker.mark({ ...scope, working: true })
   now += 600_000
   const handle = (event: string) => {
-    const args = [{ hook_event_name: event, session_id: 'session-a', tool_name: 'Bash', tool_use_id: 'call-1' }, { receivedAt: now, startedAt: now }]
+    const args = [{ hook_event_name: event, session_id: 'session-a', tool_name: 'Bash', tool_use_id: 'call-1' }, { receivedAt: now + 20, startedAt: now }]
     runFunction('onHookPayload', { args, parseHookEvent,
+      recordHelperAccountAnswer: (payload: unknown, at: number) => {
+        assert.equal(payload, args[0])
+        assert.equal(at, now)
+      },
       missionWorking: { onHook: (...input: any[]) => { const p = (tracker.onHook as any)(...input); pending.push(p); return p } },
       sessionBinder: { noteHookSession: () => {} }, lastHookEventAtMs: null, hookEndedSessionId: null,
       liveSessionId: 'session-a', liveSessionSeenAtMs: 0, floorEntrySession: () => '', floorEntrySessionWritten: '', markFloorAttachedIfHolder: () => {},

@@ -423,7 +423,7 @@ test('server: reporting a task ends its turn before the report is posted, and th
   assert.ok(endAt > 0 && postAt > endAt, 'the trust ends first')
   assert.match(complete, /privateTurns\.endDispatch\(taskId\)\n\s*quietTurns\.recheck\(\)\n\s*publishBrowserPrivateTurn\(\)/)
   // After the tracker's begin, and after its end.
-  assert.match(server, /const began = privateTurns\.begin\([^\n]*\n\s*scheduleGrantRuns\.noteBegin\(payload\.prompt\)\n[^\n]*\n\s*quietTurns\.noteBegin\(payload\.prompt\)/)
+  assert.match(server, /const began = privateTurns\.beginHook\(payload, line\?\.startedAt\)\n\s*scheduleGrantRuns\.noteBegin\(payload\.prompt\)\n[^\n]*\n\s*quietTurns\.noteBegin\(payload\.prompt\)/)
   assert.match(server, /privateTurns\.end\(hookLineAt === null[^\n]*\n[^\n]*\n\s*scheduleGrantRuns\.noteStop\(\)\n[^\n]*\n\s*quietTurns\.recheck\(\)/)
   assert.match(server, /if \(event\.name === 'SessionEnd'\) quietTurns\.recheck\(\)/)
 })

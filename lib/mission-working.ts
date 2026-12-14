@@ -85,7 +85,7 @@ export function createMissionWorkingTracker(opts: {
   const write = async (entry: Entry, working: boolean, scope = entry.scope, check?: () => void) => {
     const epoch = authorityEpoch
     try {
-      return await withWriteLock(async () => {
+      const landed = await withWriteLock(async () => {
         // Recheck after acquiring the cross-daemon gate, not before waiting for it.
         try {
           // Fresh unbound tool intent remains available in passive daemons.
@@ -137,11 +137,15 @@ export function createMissionWorkingTracker(opts: {
         }
         return result
       }, scope, working)
+      return landed
     } catch (error) {
       if (epoch !== authorityEpoch) {
         retire(entry)
       } else if ((error as { workingWriteFenced?: boolean } | null)?.workingWriteFenced && opts.hasUnconfirmedWrite?.(scope)) {
-        entry.wanted = false
+        // The gate refuses only while an unknown write could still land, and
+        // lets the next write through once it cannot. A held mark keeps its
+        // hold, so the sweep refreshes it then; any other mark stands down.
+        if (!holding(entry)) entry.wanted = false
         entry.uncertain = true
       } else if (finalRefusal(error)) {
         retire(entry)

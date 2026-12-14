@@ -8,6 +8,8 @@
  */
 
 import { spawn } from 'node:child_process'
+import { homedir } from 'node:os'
+import { usageEventRecorder } from './subscription-usage-store.mjs'
 
 export interface StreamJsonChild {
   /** The process id (it leads its own process group off Windows), when it started. */
@@ -17,6 +19,7 @@ export interface StreamJsonChild {
   /** Close stdin. */
   end(): void
   kill(signal: 'SIGTERM' | 'SIGKILL'): void
+  observeUsage?(frame: Record<string, unknown>): void
   onStdout(cb: (chunk: string) => void): void
   /** Called once: the exit, or a start that failed (code null). */
   onExit(cb: (code: number | null, signal: string | null) => void): void
@@ -45,6 +48,14 @@ export function lineSplitter(onFrame: (frame: Record<string, unknown>) => void):
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) onFrame(parsed as Record<string, unknown>)
     }
   }
+}
+
+// Use the profile of the child that emitted the frame, including a per-child environment override.
+export function readStreamFrames(child: StreamJsonChild, consume: (frame: Record<string, unknown>) => void) {
+  child.onStdout(lineSplitter(frame => {
+    if (frame.type === 'rate_limit_event') child.observeUsage?.(frame)
+    consume(frame)
+  }))
 }
 
 /** One user message in the CLI's `--input-format stream-json` shape. */
@@ -94,9 +105,10 @@ export function laneChildEnv(env: Record<string, string | undefined>): Record<st
  */
 export function spawnStreamJson(command: string, args: string[], opts: { cwd: string; env?: Record<string, string> }): StreamJsonChild {
   const ownGroup = process.platform !== 'win32'
+  const env = { ...laneChildEnv(process.env), ...(opts.env ?? {}) }
   const child = spawn(command, args, {
     cwd: opts.cwd,
-    env: { ...laneChildEnv(process.env), ...(opts.env ?? {}) },
+    env,
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
     detached: ownGroup,
@@ -121,6 +133,7 @@ export function spawnStreamJson(command: string, args: string[], opts: { cwd: st
   child.stderr?.resume()
   return {
     pid: child.pid,
+    observeUsage: usageEventRecorder(homedir(), env.CLAUDE_CONFIG_DIR, line => console.error(line)),
     write(chunk) {
       if (gone || !child.stdin || child.stdin.destroyed) return
       try {

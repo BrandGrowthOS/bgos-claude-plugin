@@ -63,6 +63,8 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process'
+import { applyHelperAccount, isManagedProfile, profileEnvOf } from '../lib/helper-account-launch.mjs'
+import { probeClaudeSignedIn } from '../lib/claude-subscription-status.mjs'
 import { randomUUID } from 'node:crypto'
 import {
   closeSync,
@@ -103,6 +105,7 @@ import {
   writeLaunchRecipe,
 } from '../lib/agent-inventory.mjs'
 import { readChildProcesses, startLauncherWatchdog } from '../lib/launcher-liveness.mjs'
+import { WIN32_PROCESS_ROWS_SCRIPT, parseWin32ProcessRows, win32ShimTargets } from '../lib/process-tree.mjs'
 export { decideWatchdogAction, startLauncherWatchdog } from '../lib/launcher-liveness.mjs'
 import {
   HOAI_MARKETPLACE as HOAI_MARKETPLACE_NAME,
@@ -110,6 +113,7 @@ import {
 } from '../lib/plugin-cli.mjs'
 import {
   ensureHookEntries,
+  retireCloneHooks,
   ensureMarketplaceAutoUpdate,
   preseedClaudeTrust,
 } from '../lib/claude-preseed.mjs'
@@ -1820,48 +1824,7 @@ export function claudeSignedInSince({ configDir, since, mtimeMs }) {
   return written != null && written > since
 }
 
-/** A non interactive status probe of this launch's credential store. No credential file or Keychain
- *  item is opened here, and neither CLI output nor account details escape this boolean probe.
- *  A failed command, unknown format or non subscription login cannot lift a held login failure.
- *  Keep CLAUDE_CONFIG_DIR exactly as launched: setting it only for the probe could select another
- *  account file or Keychain store, even when the supplied directory is the default one.
- *  Only stable CLI releases >= 2.1.317 may run auth status: older releases can abandon an OAuth
- *  refresh before saving its replacement and invalidate the shared login. Recheck on every probe
- *  so an update or downgrade takes effect without restarting the supervisor.
- *  @param {{ env?: Record<string, string | undefined>, run?: typeof spawnSync,
- *    onUnsupportedVersion?: () => void }} input */
-export function probeClaudeSignedIn({ env = process.env, run = spawnSync, onUnsupportedVersion = () => {} }) {
-  try {
-    const options = {
-      env: { ...env },
-      encoding: 'utf8', timeout: 5000, maxBuffer: 16 * 1024,
-      stdio: ['ignore', 'pipe', 'ignore'], shell: false, windowsHide: true,
-    }
-    let version
-    try {
-      version = run('claude', ['--version'], options)
-    } catch {
-      // Missing CLI and failed version reads leave the hold in place, with update guidance.
-    }
-    const match = !version?.error && version?.status === 0
-      ? /^(\d+)\.(\d+)\.(\d+)(?: \(Claude Code\))?$/.exec(String(version.stdout ?? '').trim())
-      : null
-    const parts = match ? match.slice(1).map(Number) : []
-    const [major, minor, patch] = parts
-    const safe = parts.length === 3 && parts.every(Number.isSafeInteger) &&
-      (major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= 317))))
-    if (!safe) {
-      onUnsupportedVersion()
-      return false
-    }
-    const result = run('claude', ['auth', 'status', '--json'], options)
-    if (result?.error || result?.status !== 0) return false
-    const status = JSON.parse(String(result.stdout ?? ''))
-    return status?.loggedIn === true && status?.authMethod === 'claude.ai'
-  } catch {
-    return false
-  }
-}
+export { probeClaudeSignedIn } from '../lib/claude-subscription-status.mjs'
 
 /** At most one macOS status command per three minutes, only while a login failure is held.
  *  Never cache success: a later failure needs a new proof. Other platforms keep the stat-only path.
@@ -1976,10 +1939,13 @@ export function readGateBlock(read = (p) => readFileSync(p, 'utf8')) {
  * is none (no tmux, stdin is /dev/null): interact would read EOF there at once
  * and end the agent the moment it came up.
  * @param {{ claudePath: string, args: readonly string[], gateBlock?: string,
- *   supervised?: { stateDir: string, interactive: boolean, compact: string, denyPermissionPrompts?: boolean } | null }} params
+ *   supervised?: { stateDir: string, interactive: boolean, compact: string, denyPermissionPrompts?: boolean,
+ *     gateWaitSeconds?: number } | null }} params
  * @returns {string}
  */
 export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGateBlock(), supervised = null }) {
+  // supervised.gateWaitSeconds: how long an unanswered startup screen is given before
+  // that claude is ended (gatefix1). 60 unless a whole number says otherwise; 0 is off.
   const quoted = (args ?? []).map((a) => `{${a}}`).join(' ')
   const spawnLine = quoted ? `spawn ${claudePath} ${quoted}` : `spawn ${claudePath}`
   if (supervised) {
@@ -1994,10 +1960,57 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       '    set hoai_extra_settle [expr {$hoai_fails >= 5 ? 10 : 2 * $hoai_fails}]',
       '  }',
       '}',
+      // gatefix1: launches in a row whose startup screen stayed unanswered. Each one settles
+      // 5 s longer before its first key (a launch that lost the paint race wins on a later one),
+      // and the third stops the agent (gate-held, run.sh holds).
+      'set hoai_gate_tries 0',
+      'catch {',
+      '  set hoai_fh [open "$hoai_statedir/gate-unanswered"]',
+      '  set hoai_gate_tries [string trim [read $hoai_fh]]',
+      '  close $hoai_fh',
+      '}',
+      'if {![string is integer -strict $hoai_gate_tries] || $hoai_gate_tries < 0} { set hoai_gate_tries 0 }',
+      'if {5 * $hoai_gate_tries > $hoai_extra_settle} { set hoai_extra_settle [expr {min(15, 5 * $hoai_gate_tries)}] }',
+      `set hoai_gate_wait ${gateWaitSecondsOf(supervised)}`,
+      'set hoai_why ""',
+      // Defaults for a gate block that does not set them (a caller's own block, as lanes and
+      // their tests may pass): the tail reads them whatever block ran.
+      'set hoai_dropped 0',
       spawnLine,
+      // The pid of THIS launch's claude: the only process an unanswered gate may end.
+      'set hoai_claude_pid [exp_pid]',
       // Kill the spawned claude on SIGTERM so a supervisor kill never orphans it.
       'trap {catch {exec kill [exp_pid]}; exit 143} SIGTERM',
       gateBlock,
+      // Never hang silently on a startup screen (gatefix1). A gate the block did not answer, or
+      // a launch that never showed a live footer, gets hoai_gate_wait seconds to go live.
+      // hoai_gate_wait 0 (lanes: they have their own watcher) keeps the old tail: a gate exits
+      // at once, uncounted, and no-live-marker goes on.
+      'if {$hoai_gate_wait > 0 && [llength [info procs hoai_wait_unanswered]] && ([string match "gate-*" $hoai_outcome] || $hoai_outcome eq "no-live-marker")} { hoai_wait_unanswered $hoai_gate_wait }',
+      'set hoai_killed ""',
+      'if {$hoai_gate_wait == 0 && [string match "gate-*" $hoai_outcome]} {',
+      '  catch {close}',
+      '} elseif {[string match "gate-*" $hoai_outcome]} {',
+      // A screen the block refuses by rule (the other-account screen) comes back on every
+      // relaunch of the same session: it stops the agent on the first sighting.
+      '  if {[string match "gate-refused:*" $hoai_why] && $hoai_gate_tries < 2} { set hoai_gate_tries 2 }',
+      '  incr hoai_gate_tries',
+      '  if {$hoai_gate_tries >= 3} { regsub {^gate-[a-z-]+:} $hoai_outcome {gate-held:} hoai_outcome }',
+      '  catch { set hoai_fh [open "$hoai_statedir/gate-unanswered" w]; puts $hoai_fh $hoai_gate_tries; close $hoai_fh }',
+      // End that claude only: TERM to its recorded pid, KILL if it is still there 3 s later.
+      '  catch {exec kill $hoai_claude_pid}',
+      '  expect {',
+      '    -timeout 3',
+      '    -re {.+} { exp_continue -continue_timer }',
+      '    eof {}',
+      '    timeout { catch {exec kill -KILL $hoai_claude_pid} }',
+      '  }',
+      '  catch {close}',
+      '  catch {wait}',
+      '  set hoai_killed $hoai_claude_pid',
+      '} elseif {[string match "live*" $hoai_outcome]} {',
+      '  catch { set hoai_fh [open "$hoai_statedir/gate-unanswered" w]; puts $hoai_fh 0; close $hoai_fh }',
+      '}',
       // A claude that exited during startup: its exit code and its last words go to hoai.err
       // (the file run.sh reads back and prints) and to the status line, so a CLI too old for
       // the launch flag says so instead of crash looping in silence (board row 84296679).
@@ -2011,9 +2024,14 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       '    close $hoai_ef',
       '  }',
       '}',
-      'set hoai_line "outcome=$hoai_outcome answered=\\[$hoai_answered\\]"',
+      'set hoai_line "outcome=$hoai_outcome"',
+      'if {$hoai_why ne "" && $hoai_why ne $hoai_outcome} { append hoai_line " why=$hoai_why" }',
+      'append hoai_line " answered=\\[$hoai_answered\\]"',
       'if {$hoai_rc ne ""} { append hoai_line " rc=$hoai_rc" }',
-      'if {$hoai_screen ne ""} { append hoai_line " screen=\\"$hoai_screen\\"" }',
+      // A double quote inside the words would end the field early for every reader of it.
+      'if {$hoai_screen ne ""} { append hoai_line " screen=\\"[string map {\\" {\'}} $hoai_screen]\\"" }',
+      'if {$hoai_killed ne ""} { append hoai_line " tries=$hoai_gate_tries killed=$hoai_killed" }',
+      'if {$hoai_dropped > 0} { append hoai_line " dropped=$hoai_dropped" }',
       // Static text from this launcher, brace-quoted: compact=on | compact=off reason=no-tmux.
       `append hoai_line { ${String(supervised.compact ?? '').replace(/[{}\\]/g, '')}}`,
       'catch {',
@@ -2026,7 +2044,7 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       // model picker can no longer find the box (seen on 2026-11-12). launch-status
       // above records every outcome, live included.
       'if {$hoai_outcome ne "live"} { puts "\\n\\[hoai\\] launch: $hoai_line" }',
-      `if {[string match "gate-*" $hoai_outcome]} { catch {close}; exit ${EXIT_SUPERVISED_GATE} }`,
+      `if {[string match "gate-*" $hoai_outcome]} { exit ${EXIT_SUPERVISED_GATE} }`,
       `if {$hoai_outcome eq "exited-during-startup"} { exit ${EXIT_SUPERVISED_STARTUP_EXIT} }`,
       `if {$hoai_outcome eq "live-but-not-signed-in"} { catch {close}; exit ${EXIT_SUPERVISED_SIGNED_OUT} }`,
       'set timeout -1',
@@ -2063,6 +2081,14 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
     'set timeout -1',
     'interact',
   ].join('\n')
+}
+
+/** Seconds an unanswered startup screen is given under the supervisor (gatefix1). 0 turns the
+ *  wait, the count and the hold off (a lane, which has its own watcher). */
+export const SUPERVISED_GATE_WAIT_SECONDS = 60
+function gateWaitSecondsOf(supervised) {
+  const n = supervised?.gateWaitSeconds
+  return Number.isSafeInteger(n) && n >= 0 ? n : SUPERVISED_GATE_WAIT_SECONDS
 }
 
 /** A Tcl double-quoted word whose every special character is escaped, so a
@@ -2234,22 +2260,7 @@ export function clearWin32Console(stream) {
   }
 }
 
-/** Every Windows process as `<pid> <parent pid> <start ms or -> <name>` lines: Win32_Process through
- *  the System32 powershell, never a command line. */
-const WIN32_PROCESS_ROWS_SCRIPT =
-  "Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, " +
-  "$(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { '-' }), $_.Name }"
-
-/** WIN32_PROCESS_ROWS_SCRIPT's lines as `{ pid, ppid, startedAtMs, name }` (a name may hold spaces;
- *  an unknown start is null). Lines of any other shape are skipped. */
-export function parseWin32ProcessRows(stdout) {
-  const out = []
-  for (const line of String(stdout ?? '').split(/\r?\n/)) {
-    const m = line.trim().match(/^(\d+) (\d+) (\d+|-) (.+)$/)
-    if (m) out.push({ pid: Number(m[1]), ppid: Number(m[2]), startedAtMs: m[3] === '-' ? null : Number(m[3]), name: m[4] })
-  }
-  return out
-}
+export { parseWin32ProcessRows, win32ShimTargets }
 
 /** Every process on this Windows computer (pid, parent pid, start, name), or null when it could not be
  *  listed. Fails closed: with no SystemRoot there is no System32 powershell to name, and a bare
@@ -2270,41 +2281,6 @@ export function listWin32Processes({ spawnSyncImpl = spawnSync, env = process.en
   } catch {
     return null
   }
-}
-
-/** What ending a claude started through a shim takes, besides the shim (`rootPid`) itself: the
- *  processes the shim started, and theirs through any further cmd.exe layer (a .cmd that runs another
- *  with cmd /c); never deeper. Claude's own children (its MCP servers) are in claude's kill-on-close
- *  job and end with it, as under a native claude.exe; what the daemon started DETACHED to outlive
- *  claude (its browser host, which closes Chrome cleanly once the daemon is gone; a person lane's
- *  supervisor) must live on, and `taskkill /T` would end it: a detached process still names its parent.
- *  A process that started before its named parent is no child (a pid Windows reused), and neither is
- *  one whose start is unknown.
- *  @param {{ pid: number, ppid: number, startedAtMs: number | null, name: string }[]} processes
- *  @param {number} rootPid
- *  @returns {number[]} */
-export function win32ShimTargets(processes, rootPid) {
-  const root = processes.find((p) => p.pid === rootPid)
-  // Only a shim hides claude: a native claude.exe's children are its MCP servers and tools, in its own
-  // kill-on-close job, ended with it as on main.
-  if (!root || !/^cmd\.exe$/i.test(root.name)) return []
-  const targets = []
-  const seen = new Set([rootPid])
-  let layer = [root]
-  while (layer.length > 0) {
-    const next = []
-    for (const parent of layer) {
-      for (const p of processes) {
-        if (p.ppid !== parent.pid || seen.has(p.pid)) continue
-        if (p.startedAtMs == null || parent.startedAtMs == null || p.startedAtMs < parent.startedAtMs) continue
-        seen.add(p.pid)
-        targets.push(p.pid)
-        if (/^cmd\.exe$/i.test(p.name)) next.push(p)
-      }
-    }
-    layer = next
-  }
-  return targets
 }
 
 /** End a claude hoai started through a shim: the processes the shim started (win32ShimTargets), then
@@ -2812,13 +2788,14 @@ export async function superviseClaude(args, opts = {}) {
   // with no channel heartbeat: the CLI's own records, in the store it signs in through.
   const loginStore = { configDir: claudeConfigDir({ env, home }), listDir, mtimeMs: fileMtimeMs, readTail: (path) => readFileTail(path, LOGIN_TAIL_BYTES) }
   const claudeLoginFailure = opts.claudeLoginFailure ?? (() => fleetClaudeLoginFailure({ ...loginStore, now: now() }))
-  const signedInSince = createClaudeSignInCheck({
+  const createLoginCheck = () => createClaudeSignInCheck({
     platform, configDir: loginStore.configDir, env, now, run: opts.spawnSyncImpl, probe: opts.probeClaudeSignedIn,
     onUnsupportedVersion: () => print(
       '[hoai] Automatic login status checks require Claude Code 2.1.317 or newer. Update Claude Code to 2.1.317 or newer ' +
       'to enable them. The login failure stays held until a safe status check succeeds or an agent answers after the failure.',
     ),
   })
+  let signedInSince = createLoginCheck()
   // Has the login come back since a failure: a sign-in after it, or an agent's answer after it.
   const claudeLoginBackSince =
     opts.claudeLoginBackSince ??
@@ -2884,6 +2861,8 @@ export async function superviseClaude(args, opts = {}) {
     const relaunch = spawnsSoFar > 0
     spawnsSoFar += 1
     const method = relaunchInstallMethod({ scriptDir, env, home })
+    // The login (and its enabled plugins) can change between two children.
+    opts.prepareHooks?.(method, relaunch)
     // Built at every spawn: main() adds the plan's env before the first one.
     const childEnv = childEnvWithoutSupervision(env, platform)
     // Supervised, the gate is handled whatever detection says: every launch
@@ -3392,6 +3371,40 @@ export async function superviseClaude(args, opts = {}) {
       }),
     })
   }
+  // Every launch authority ultimately hands the child to this supervisor.
+  // Read the owner's selection at a new start and after a marker handoff,
+  // when the preceding child has exited and its transcript is complete.
+  let helperSelected = false
+  // The login and provider settings this supervisor was launched with. A saved login
+  // replaces them only while it is assigned; every other start gets them back.
+  const launchEnv = profileEnvOf(env)
+  let helperApplied = false
+  const readSelection = (sessionId, previousConfigDir) => {
+    // Finding F6: only applyHelperAccount sets this, for the one child of an open move. An inherited
+    // value (hoai run from the agent's own Bash tool) never rides past an early return below.
+    delete env.HOAI_HELPER_ACCOUNT_RESTART
+    if (env.HOAI_HELPER_ACCOUNTS === 'false') return
+    const registry = joinDir(joinDir(agentDir(home), 'helper-accounts'), 'registry.json')
+    if (!helperApplied && !exists(registry) && !isManagedProfile(home, env.CLAUDE_CONFIG_DIR)) return
+    const before = env.CLAUDE_CONFIG_DIR
+    helperSelected = applyHelperAccount({
+      home, cwd, env, assistantId: id, sessionId, sessionTranscriptPath, previousConfigDir, scriptDir, launchEnv,
+    })
+    helperApplied = true
+    if (env.CLAUDE_CONFIG_DIR !== before) {
+      loginStore.configDir = claudeConfigDir({ env, home })
+      signedInSince = createLoginCheck()
+      loginFailure = null
+      preseedClaudeTrust({ configDir: loginStore.configDir, cwd, env, home })
+    }
+  }
+  let previousDir
+  try {
+    const prior = JSON.parse(readFile(joinDir(stateDir, 'launch.json')) || 'null')
+    if (prior?.cwd === cwd && String(prior.assistantId) === id) previousDir = prior.claudeConfigDir ?? null
+  } catch { /* No previous validated identity for this folder. */ }
+  const incomingPin = String(readFile(joinDir(stateDir, SESSION_ID_FILE_NAME)) ?? '').trim()
+  readSelection(freshSession || !isSessionIdLike(incomingPin) ? null : incomingPin, previousDir)
   recordRecipe(args)
 
   // GAP 1: pin a per-agent session id and resume THIS agent's OWN session on
@@ -3712,6 +3725,7 @@ export async function superviseClaude(args, opts = {}) {
         // session, so it is the one relaunched, and its window starts again (board row 978da5db).
         // A pin the daemon rewrote meanwhile names the live session and wins, as everywhere.
         const carried = windowPin && pinnedId === pinBefore ? windowPin : null
+        readSelection(carried || pinnedId, env.CLAUDE_CONFIG_DIR || null)
         const sessionArgs = carried
           ? sessionArgsFor(carried, exists(sessionTranscriptPath(home, cwd, carried, env.CLAUDE_CONFIG_DIR)))
           : sessionArgsFor(pinnedId, sessionExistsNow())
@@ -3746,7 +3760,7 @@ export async function superviseClaude(args, opts = {}) {
             isResumeAttempt: currentArgs.includes('--resume') || lastLaunchWasRelaunch,
             exitCode: code,
             elapsedMs,
-            freshTried,
+            freshTried: freshTried || helperSelected === 'switching',
             healthyMs,
           })
       // A launch that carried the identity flag and died at once may have
@@ -3879,6 +3893,7 @@ export async function superviseClaude(args, opts = {}) {
       // The channel is re-resolved, and the session args are the identity-safe
       // pair: --resume <pin> when its transcript exists, else --session-id <pin>.
       rereadPin()
+      readSelection(pinnedId, env.CLAUDE_CONFIG_DIR || null)
       await refreshIdentityFile()
       if (stopSignal?.aborted) return code
       const keepArgs = relaunchClaudeArgs({
@@ -4587,13 +4602,24 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
   // The attach scope is the one entry an inherited value must NOT win: it says
   // which agent THIS launch is for (lib/attach-scope.mjs).
   applyAttachScope(env, plan.attachScope, plan.attachScopeDir)
-  if (plan.hooks) {
-    const register = opts.registerHooks ?? ensureHookEntries
+  // Recheck the selected profile just before every child reads its settings.
+  // Marketplace launches may retire stale clone entries but never add any.
+  const prepareHooks = (method, relaunch) => {
     try {
-      // Best effort, every launch: a folder scaffolded before the rail existed,
-      // or one whose settings file a concurrent claude rewrote, gets it back
-      // here or never.
-      register(plan.hooks)
+      const configDir = claudeConfigDir({ env, home })
+      if (method === 'marketplace') {
+        retireCloneHooks({ settingsPath: joinDir(joinDir(cwd, '.claude'), 'settings.local.json'), configDir })
+        return
+      }
+      const hooks = relaunch ? hookRegistrationFor({
+        cwd, method,
+        scriptDir: hookScriptDirFor({
+          cwd, scriptDir, readFile, exists: existsSync,
+          serverName: resolveChannelSpec({ cwd, env, home, readFile, scriptDir }).serverName,
+        }),
+      }) : plan.hooks
+      const register = opts.registerHooks ?? ensureHookEntries
+      if (hooks) register({ ...hooks, configDir })
     } catch (err) {
       console.error(`[hoai] could not register the activity hooks: ${err?.message ?? err}`)
     }
@@ -4656,6 +4682,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
   }
   try {
     return await superviseClaude(plan.args, {
+      prepareHooks,
       platform,
       env,
       home,

@@ -3,7 +3,7 @@ import { createScheduleGrantRuns, requireBoardsTurn } from '../lib/schedule-gran
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
-import { privateActor, privateSenderUserId } from '../lib/private-turn.mjs'
+import { createPrivateTurnTracker, privateActor, privateSenderUserId } from '../lib/private-turn.mjs'
 import * as privateTurnModule from '../lib/private-turn.mjs'
 import { buildScheduleCancelPath, buildScheduleCreateBody, buildScheduleListPath } from '../lib/schedule.js'
 import { newScheduleRequestId, sendScheduleCreate } from '../lib/schedule-send.js'
@@ -54,12 +54,24 @@ test('actual schedule create/list/cancel carry frozen recipient header; omitted 
   for (const call of calls) assert.deepEqual(call.headers, { 'X-BGOS-Acting-User': 'user_recipient' })
 })
 
+test('hook intake forwards the submission identity, full hash and start time to the tracker', t => {
+  const tracker = createPrivateTurnTracker()
+  const begin = t.mock.method(tracker, 'begin')
+  const hash = 'a'.repeat(64)
+  tracker.beginHook({ session_id: ' sample ', prompt_id: 'submission', prompt: 'Sample',
+    hoai_clipped: true, hoai_feedback: false, prompt_sha256: hash }, 42)
+  assert.deepEqual(begin.mock.calls[0]?.arguments, [{
+    sessionId: 'sample', promptId: 'submission', prompt: 'Sample', promptHash: hash,
+    startedAt: 42, withholdReceipts: false,
+  }])
+})
+
 test('all admitted message lanes use opaque private delivery identity and authoritative actor fields', () => {
   assert.equal((source.match(/content: privateTurns\.deliver\(/g) || []).length, 4)
   assert.match(source, /senderUserId: privateSenderUserId\(msg\.message\)/)
   assert.match(source, /senderUserId: privateSenderUserId\(view\.raw\)/)
   assert.match(source, /senderUserId: privateSenderUserId\(payload\)/)
-  assert.match(source, /privateTurns\.begin\(\{ prompt: payload\.prompt, promptHash: payload\.hoai_clipped === true \? payload\.prompt_sha256 : undefined, sessionId: hookSessionId, promptId: payload\.prompt_id(?:, startedAt: line\?\.startedAt)? \}\)/)
+  assert.match(source, /privateTurns\.beginHook\(payload, line\?\.startedAt\)/)
   // What begin() decided is logged for every prompt that carried a token, and a refused call names the failed check.
   // A replayed fire is said once, by its own line (onReplay), not also by the begin line.
   assert.match(source, /if \(began !== 'repeat' && began !== 'replayed' && \(began !== 'no-token' \|\| matched !== null\)\) log\(privateBeginLine\(began, hookSessionId\)\)/)
@@ -155,4 +167,28 @@ test('a refused private call on a peer turn is counted with the tool name and th
   const human = await run(null)
   assert.equal(human.isError, true)
   assert.deepEqual(recorded, [])
+})
+
+// 2026-12-14: a voice consult on a call the agent placed runs lookups only. The real admission statements read
+// the turn's scope after admitting it, for the private tools and the turn aware ones alike.
+test('a read-only voice turn admits lookups and refuses every write at admission, before any private work', async () => {
+  const readTurn = { actingUserId: 'user_owner', chatId: '24785', scope: 'read', headers: {} }
+  const admit = (name: string, args: Record<string, unknown> = {}) => execute(admissionSource + '\nreturn privateCall;', {
+    req: { params: { name, arguments: args } }, lockHeld: true, privateTurns: {}, PRIVATE_MARKER_PATHS: [], PRIVATE_HOOK: { registered: true },
+    PRIVATE_HOOK_MISSING_REFUSAL: 'hook missing', USER_ID: 'user_owner', log: () => {},
+    // The real scope check, as the real gates run it, on the tool name the admission passes them.
+    // A stub that lets a missing tool name through, so the test fails if the admission ever stops passing the name.
+    requirePrivateTurn: (_tracker: unknown, _paths: unknown, _owner: unknown, tool?: string) => { if (tool) privateTurnModule.assertTurnScope(readTurn, tool); return readTurn },
+    requireBoardsTurn, scheduleGrantRuns: createScheduleGrantRuns(),
+    turnAwarePrivateTurn: ({ toolName }: { toolName?: string }) => { if (toolName) privateTurnModule.assertTurnScope(readTurn, toolName); return readTurn },
+    resolveAuthorizedChat: () => ({ ok: false }), mainChatIds: [], groupChatIds: new Set(), peerSideThreadChats: new Set(),
+    peerConvByChat: new Map(), closedPeerChats: new Set(), meetingChatIds: new Set(), meetingIdByChatId: new Map(),
+  })
+  for (const read of ['boards_query', 'boards_list', 'list_schedules', 'artifact_read'])
+    assert.equal(await admit(read), readTurn, `${read} is admitted on the read-only turn`)
+  for (const write of ['boards_update', 'boards_insert', 'schedule', 'cancel_schedule', 'artifact_update', 'vault_items', 'send_to_peer', 'create_mission']) {
+    const result = await admit(write)
+    assert.equal(result?.isError, true, `${write} is refused`)
+    assert.equal(result.content[0].text, privateTurnModule.PRIVATE_TURN_READ_ONLY_REFUSAL, write)
+  }
 })

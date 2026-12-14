@@ -99,6 +99,18 @@ test('create: accepts doneWhen alias key on goals', () => {
   )
 })
 
+test('create sends alongside only for the boolean true', () => {
+  const args = { title: 'Launch the newsletter', mini_goals: goals(2) }
+  const together = buildMissionCreateBody({ ...args, alongside: true })
+  assert.ok(together.ok)
+  assert.equal(together.body.alongside, true)
+  for (const option of [{}, { alongside: false }, { alongside: 'true' }, { alongside: 1 }]) {
+    const result = buildMissionCreateBody({ ...args, ...option })
+    assert.ok(result.ok)
+    assert.equal(Object.hasOwn(result.body, 'alongside'), false)
+  }
+})
+
 test('create: rejects a missing or empty title', () => {
   for (const title of [undefined, '', '   ', 42]) {
     const r = buildMissionCreateBody({ title, mini_goals: goals(4) })

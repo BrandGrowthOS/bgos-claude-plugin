@@ -229,7 +229,7 @@ export function agentHost(t: any) {
         if (entrySession() !== attachedSession) attach()
         if (payload.hook_event_name === 'SessionEnd') tracker.end({ at: lineAt(line), startedAt: line?.startedAt })
         if (payload.hook_event_name === 'UserPromptSubmit') {
-          const began = tracker.begin({ prompt: payload.prompt, promptHash: payload.hoai_clipped === true ? payload.prompt_sha256 : undefined, sessionId: hookSessionId, promptId: payload.prompt_id, startedAt: line?.startedAt })
+          const began = tracker.beginHook(payload, line?.startedAt)
           const matched = turnChat.matchDelivered(String(payload.prompt ?? ''))
           if (began !== 'repeat' && began !== 'replayed' && (began !== 'no-token' || matched !== null)) lines.push(privateBeginLine(began, hookSessionId))
         }
@@ -321,8 +321,10 @@ export function agentHost(t: any) {
      * every site did), then the notification wrapper's rawCard with its meta. The card the CLI gets. With `customText`, a
      * Custom reply: the `__custom__` sentinel and the words typed with it, as every site passes them. `posted` is whether
      * the button and its label are the ones this daemon posted on that card (server.ts postedButtons); by default they are.
+     * `humanPrincipal` is the row's person flag as every site reads it (isHumanClick): by default a signed in person
+     * tapped (true); pass false, undefined (absent) or any other value for a tap made with a machine credential.
      */
-    laneTap(opts: { lane: 'boot' | 'poll' | 'stream', tapperUserId: string | null, answeredAt?: unknown, receivedAt?: number, messageId?: number, chatId?: number, text?: string, customText?: string, posted?: boolean }): string {
+    laneTap(opts: { lane: 'boot' | 'poll' | 'stream', tapperUserId: string | null, answeredAt?: unknown, receivedAt?: number, messageId?: number, chatId?: number, text?: string, customText?: string, posted?: boolean, humanPrincipal?: unknown }): string {
       const chatId = opts.chatId ?? OWN_CHAT
       const tapped = opts.messageId ?? ++messageId
       const custom = typeof opts.customText === 'string'
@@ -333,7 +335,8 @@ export function agentHost(t: any) {
       const card = tapCard({
         tracker: life.tracker, lane: opts.lane, ownerUserId: OWNER, chatId: String(chatId), messageId: tapped,
         tapperUserId: opts.tapperUserId, answeredAt: 'answeredAt' in opts ? opts.answeredAt : new Date().toISOString(), receivedAt: opts.receivedAt ?? Date.now(),
-        callbackData, customText: opts.customText, posted: opts.posted ?? true, content,
+        callbackData, customText: opts.customText, posted: opts.posted ?? true,
+        humanPrincipal: 'humanPrincipal' in opts ? opts.humanPrincipal : true, content,
       })
       const meta: Record<string, string> = {
         chat_id: String(chatId), message_id: String(tapped), event_type: 'button_clicked', callback_data: callbackData,
@@ -371,8 +374,8 @@ export function agentHost(t: any) {
       return host.raw(`[Meeting #77] Sam: ${text}${tag}`, { event_type: 'meeting_message', meeting_id: '77', chat_id: String(MEETING_CHAT) })
     },
     /** The CLI's UserPromptSubmit for one prompt (its own prompt_id); nothing runs until mark() or spool(). */
-    prompt(prompt: string): Submission {
-      return submission(payloadOf('UserPromptSubmit', { prompt_id: randomUUID(), prompt }))
+    prompt(prompt: string, promptId: string = randomUUID()): Submission {
+      return submission(payloadOf('UserPromptSubmit', { prompt_id: promptId, prompt }))
     },
     /**
      * Another claude session in this agent's folder (a person's own claude there, or a second session of the agent),

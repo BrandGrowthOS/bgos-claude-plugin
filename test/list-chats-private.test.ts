@@ -51,8 +51,7 @@ test('list_chats is a private tool for the helper guard, under any install prefi
   for (const matcher of [PRIVATE_TOOL_MATCHER, PRESEED_MATCHER, guard.matcher]) {
     const re = new RegExp(matcher)
     for (const name of ['mcp__bgos__list_chats', 'mcp__plugin_hoai_bgos__list_chats']) assert.equal(re.test(name), true, `${name} against ${matcher}`)
-    // list_peers and send_to_peer are Phase 4 (D4), not this item.
-    assert.equal(re.test('mcp__bgos__list_peers'), false)
+    assert.equal(re.test('mcp__bgos__rename_chat'), false)
     assert.equal(re.test('mcp__bgos__list_chats_all'), false)
   }
 })

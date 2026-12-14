@@ -485,28 +485,32 @@ $preseed | Out-File -FilePath $preseedPath -Encoding utf8
 # nothing would ever read its hooks file and the activity rail would simply
 # never appear, with no error to notice. The workspace settings file IS read, so
 # the same entries go there with this checkout's absolute forwarder path.
-# A marketplace install already has the rail and is skipped, so no event ever
-# fires twice. Idempotent, and best effort: a failure costs the tool detail.
+# A marketplace install can retire stale clone entries only. It must never
+# add commands pointing into the versioned cache.
 if ($ResolvedMethod -ne 'marketplace') {
     New-Item -ItemType Directory -Force -Path (Join-Path $Workdir '.claude') | Out-Null
+}
+if (Test-Path -LiteralPath (Join-Path $Workdir '.claude')) {
     $env:HOAI_PRESEED = Join-Path $PluginRoot 'lib\claude-preseed.mjs'
     $env:HOAI_SETTINGS = Join-Path $Workdir '.claude\settings.local.json'
     $env:HOAI_FORWARDER = Join-Path $PluginRoot 'bin\hoai-hook.mjs'
     $hookJs = @'
 const { pathToFileURL } = require("node:url");
 import(pathToFileURL(process.env.HOAI_PRESEED).href)
-  .then((m) => m.ensureHookEntries({
-    settingsPath: process.env.HOAI_SETTINGS,
-    forwarderPath: process.env.HOAI_FORWARDER,
-  }))
+  .then((m) => process.argv[2].toLowerCase() === "marketplace"
+    ? m.retireCloneHooks({ settingsPath: process.env.HOAI_SETTINGS })
+    : m.ensureHookEntries({
+      settingsPath: process.env.HOAI_SETTINGS,
+      forwarderPath: process.env.HOAI_FORWARDER,
+    }))
   .catch((err) => { process.stderr.write(String(err) + "\n"); process.exitCode = 1; });
 '@
     $hookJsPath = Join-Path $env:TEMP 'hoai-hook-entries.js'
     $hookJs | Out-File -FilePath $hookJsPath -Encoding utf8
     $global:LASTEXITCODE = 0
-    & node $hookJsPath
+    & node $hookJsPath $ResolvedMethod
     if ($LASTEXITCODE -eq 0) {
-        Say ('[hoai] activity hooks registered in ' + $env:HOAI_SETTINGS)
+        Say ('[hoai] activity hooks checked in ' + $env:HOAI_SETTINGS)
     } else {
         Say '[hoai] warning: could not register the activity hooks; the agent works, tool detail will not show.'
     }

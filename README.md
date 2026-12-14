@@ -171,17 +171,15 @@ launchd / systemd --user
   Windows that mirrors the agent's hidden console and cannot type into it.
   Closing a viewer, or turning the setting off, closes only the viewer; nothing
   restarts. A closed viewer stays closed until the agent's next start.
-  A viewer never blocks the watcher's own update (0.90.22): on Windows each
-  viewer runs from the home folder, never the watcher's `bin` folder (Windows
-  cannot rename a folder a process works in). Right before the watcher swaps in
-  a new copy of itself it closes the viewers it opened, by their process ids
-  (never another process, never by name), and the new watcher opens them again
-  (if the swap fails, the same watcher reopens them, from the home folder);
-  a move Windows still refuses (EBUSY or EPERM) is tried three more times, three
-  seconds apart, before the watcher waits an hour. A Windows PC already stuck on
-  an older watcher needs its viewer window closed (or Show agent windows off)
-  and kept closed until the watcher has updated, which can take up to an hour;
-  turning it back on sooner reopens the old viewer in the same folder.
+  On Windows, viewers run from your home folder so the Helper can replace its
+  files during an update. Before the swap it closes only viewers it launched
+  and can still verify. It reopens those viewers after the update or if the
+  swap fails. If Windows reports a busy file or denies the move, the Helper
+  retries three times at three-second intervals.
+
+  **If an older Helper is stuck updating**, close its viewer windows or turn
+  off Show agent windows. Keep them closed until the update finishes, which
+  can take up to an hour. You can then turn the setting back on.
 - **The installed plugin, at every launch.** `run.sh` resolves the plugin root
   each time it starts hoai: a marketplace agent reads its install record
   (`<config dir>/plugins/installed_plugins.json`, honouring `CLAUDE_CONFIG_DIR`),
@@ -238,7 +236,7 @@ agent comes back by itself once the cause is fixed.
 | 6 | `identity-conflict` (and, with no service id to fall back on, `identity-ambiguous` or no identity at all) | The folder does not say which ONE agent it is: its `.bgos-agent-id` pin and `.mcp.json` name different agents, or nothing names one on a host with several. Make them agree, or pair the folder (`hoai pair <CODE>` from inside it). |
 | 7 | `identity-mismatch` | The folder belongs to another agent than the one the service was installed for. Reinstall the service from this agent's own folder. |
 | 8 | `expect-missing` | No `expect` on the service PATH, so claude would sit on its first screen. Install expect (`apt install expect`; macOS ships it). |
-| 9 | `gate-unrecognised`, `gate-unreadable:<gate>`, `gate-repeated:<gate>`, `gate-selection-stuck:<gate>` | A Claude Code startup screen hoai will not answer for anyone; its words are in the status line. Answer it once by hand (`hoai-agent attach`, or `hoai` in the folder), then restart. |
+| 9 | `gate-unrecognised`, `gate-unreadable:<gate>`, `gate-repeated:<gate>`, `gate-selection-stuck:<gate>`, `gate-refused:account`, `gate-refused:login`, `gate-refused:theme`, `gate-held:<gate>` | A Claude Code startup screen hoai will not answer for anyone, or one that stayed up after the key hoai read off it (`why=key-ignored:<gate>`); its words are in the status line. After 60 s unanswered, that launch's claude is ended (by its recorded pid) and the next launch waits longer; the third in a row (or the first "Started as another account", "Select login method" or "Choose the text style" screen, which are never answered) is `gate-held:<gate>`, and run.sh stops relaunching and says why in `agent.log`. Answer it once by hand (`hoai` in the folder), then `hoai-agent restart`. |
 | 10 | `exited-during-startup` | claude exited before its session was up (the screens it answered first are listed). A resume gets one fresh retry. Run `hoai doctor` in the folder. |
 | 11 | `live-but-not-signed-in` | claude came up signed out. Run `claude` in a terminal, sign in with the subscription account, then restart. |
 
@@ -754,7 +752,7 @@ All share the same plugin installation at `~/bgos-claude-plugin/`.
 |------|-------------|
 | `reply` | Send a message with optional file attachments and interactive buttons |
 | `edit_message` | Edit a previously sent message |
-| `react` | Add or remove your emoji reaction to a message. Requires this agent to be paired. One emoji per message; a new emoji replaces the old one. Use it to acknowledge or agree, not instead of a reply. |
+| `react` | Add or remove your emoji reaction to a message. Requires this agent to be paired. One emoji per message; a new emoji replaces the old one. Use it to acknowledge or agree; in your chat with your owner, a message that needs no words back (thanks, ok, a done confirmation) gets a reaction and nothing else, and it never stands in for answering a question or reporting a result. |
 | `rename_chat` | Set a descriptive title on a chat |
 | `ask_user_input` | One card of 1 to 4 multiple-choice questions; returns pending, every answer arrives as one `ask_answered` event |
 | `withdraw_ask` | Retire a question card you no longer need |
@@ -771,6 +769,9 @@ All share the same plugin installation at `~/bgos-claude-plugin/`.
 | `vault_items` | List the vault items this agent may use, metadata only (v0.86.1+) |
 | `vault_request_login` | Open the owner's secure Add a login form for a name, website and optional username (v0.86.1+) |
 | `vault_fill_prepare` | Sign a one-use fill request for a saved login, to pass unchanged to `hoai_vault_fill` on the HOAI desktop (v0.86.1+) |
+| `apps_list` | List the app connections the owner granted this agent (v0.91.19+) |
+| `apps_tools` | Search granted apps for actions and read their input schemas (v0.91.19+) |
+| `apps_run` | Run one action on a granted connection and wait for owner approval when required (v0.91.19+) |
 | `complete_side_thread` | Legacy: mark a parent message's side-thread complete with a summary (use `complete_peer_thread` for new flows) |
 
 Claude Code retains all its built-in tools: `Bash`, `Read`, `Write`, `Edit`, `Grep`, `Glob`, `WebSearch`, `WebFetch`, etc.
@@ -809,12 +810,14 @@ For local files:
 
 | Category | Formats | Max Size |
 |----------|---------|----------|
-| Image | JPEG, PNG, GIF, WebP, SVG, BMP, TIFF | 10 MB |
-| Video | MP4, WebM, MOV, AVI, MKV | 100 MB |
-| Audio | MP3, WAV, OGG, M4A, AAC, FLAC | 20 MB |
-| Document | PDF, TXT, CSV, DOC/DOCX, XLS/XLSX, PPT/PPTX, JSON, ZIP | 25 MB |
+| Image | JPEG, PNG, GIF, WebP, SVG, BMP, TIFF | 200 MB |
+| Video | MP4, WebM, MOV, AVI, MKV | 200 MB |
+| Audio | MP3, WAV, OGG, M4A, AAC, FLAC | 200 MB |
+| Document | PDF, TXT, CSV, DOC/DOCX, XLS/XLSX, PPT/PPTX, JSON, ZIP | 200 MB |
 
-Files under 5 MB are sent inline (base64). Larger files are uploaded via S3 presigned URL.
+The 200 MB limit is for an agent paired to its owner. An agent connected with a raw API key keeps the older limits: image 10 MB, video 100 MB, audio 20 MB, document 25 MB.
+
+Files under 5 MB are sent inline (base64). Larger files go through a direct upload session: the file is sent straight from disk to storage in parts (8 MiB each above 16 MiB), so the plugin never holds more than one part of it in memory. `boards_attach` takes a `file_path` up to 200 MB the same way; its `content_base64` stays at 25 MB, since those bytes are already whole in memory.
 
 ### Sending Interactive Buttons
 
@@ -941,9 +944,10 @@ is deduped, so the same decision is never told twice.
 
 **A mission belongs to ONE CHAT.** `create_mission`, `tick_mini_goal` and
 `complete_mission` take an optional `chat_id`: pass the chat you are answering
-in, and omit it only when you truly mean the agent's main chat. Each chat holds
-at most one open mission, so starting one in a side chat never sets aside the
-main chat's mission. An agent with one chat behaves exactly as it did before.
+in, and omit it only when you truly mean the agent's main chat. When exactly
+one mission is open in that chat, a new create normally replaces it. Pass
+`alongside: true` to keep it open beside the new card. You can have up to 5
+open missions in a chat. In a group, each agent still has one open mission.
 With no `chat_id` named the daemon uses the chat of the turn, then the first
 chat it watches, skipping any chat the server would refuse a mission in (a
 meeting room, or a chat whose last message came from somebody other than the
@@ -1333,7 +1337,7 @@ What the flag turns on, when the backend serves the feature:
 
 **Auto-approve** (`BGOS_AUTO_APPROVE=true`): All tool permissions are automatically approved. Best for trusted environments.
 
-**Interactive** (default): a tool permission is posted to the BGOS chat as a real approval card, carrying the tool, the command it wants to run, and two buttons: **Allow once** and **Deny**. Tapping one answers the request.
+**Interactive** (default): a tool permission is posted to the BGOS chat as a real approval card, carrying the tool, the command it wants to run, and two buttons: **Allow once** and **Deny**. Tapping one answers the request. The card needs a paired agent: the server takes an approval card in the owner's own chat only from the agent's pairing, so on an install that connects with an account API key the card is refused and the request is denied. The daemon says so at boot and on each request.
 
 **How long it waits is the owner's choice, not this daemon's.** Every card carries this daemon's offer, `1800` seconds, which is the longest it can hold its side of a request open. The server stores the smaller of that and the per agent wait set for this agent, and the stored number is what the card in your hand counts down. Behind it this daemon keeps a local backstop of that stored wait plus `90` seconds, for the one case the card cannot cover: a server that never answers at all. The old two minute auto deny is gone, because it declared a refusal while the card in the owner's hand was still perfectly tappable.
 

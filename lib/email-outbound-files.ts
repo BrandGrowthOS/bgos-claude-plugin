@@ -62,10 +62,13 @@
 //
 // No em or en dashes in this file.
 
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { constants as fsConstants, realpath as realpathCallback, realpathSync } from 'node:fs'
-import { lstat as lstatPromise, open as openPromise, realpath as realpathPromise } from 'node:fs/promises'
+import { lstat as lstatPromise, open as openPromise, readlink, realpath as realpathPromise } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute } from 'node:path'
+import { buffer as readStream } from 'node:stream/consumers'
 import { Worker } from 'node:worker_threads'
 
 import {
@@ -308,6 +311,7 @@ function readStat(stat: OutboundStat): ReadStat {
 /** What the read needs of an open file. */
 export interface OutboundHandle {
   stat(options: typeof FILE_NUMBERS_AS_BIGINT): Promise<OutboundStat>
+  realPath(): Promise<string | null>
   read(buffer: Uint8Array, offset: number, length: number, position: number): Promise<{ bytesRead: number }>
   close(): Promise<void>
 }
@@ -372,6 +376,31 @@ function nativeRealpath(path: string): Promise<string> {
   return new Promise((resolve, reject) => native(path, (err, real) => (err ? reject(err) : resolve(String(real)))))
 }
 
+/** Ask the kernel about the open descriptor. A lookup failure on a supported host must refuse the read. */
+async function descriptorPath(fd: number): Promise<string | null> {
+  let bytes: Buffer
+  if (process.platform === 'linux') {
+    bytes = await readlink(`/proc/self/fd/${fd}`, { encoding: 'buffer' })
+  } else if (process.platform === 'darwin') {
+    // Node and Bun can both pass the descriptor as stdin to Apple's system Perl.
+    // Darwin F_GETPATH (50) needs a MAXPATHLEN (1024 byte) buffer. No attachment bytes or path arguments are used.
+    const script = String.raw`my $path = "\0" x 1024; fcntl(STDIN, 50, $path) or exit 1; print unpack("Z*", $path);`
+    const child = spawn('/usr/bin/perl', ['-T', '-e', script], {
+      stdio: [fd, 'pipe', 'ignore'], env: { LC_ALL: 'C' }, timeout: 5000, killSignal: 'SIGKILL',
+    })
+    const [output, [code]] = await Promise.all([readStream(child.stdout!), once(child, 'close')])
+    if (code !== 0) throw new Error('Cannot resolve the open attachment')
+    bytes = output
+  } else {
+    // Windows has no supported final path lookup for this handle; the pathname and identity checks above apply.
+    return null
+  }
+  const path = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  if (!path.startsWith('/')) throw new Error('Expected an absolute descriptor path')
+  if (process.platform === 'linux' && path.endsWith(' (deleted)')) throw new Error('Attachment was unlinked')
+  return path
+}
+
 const REAL_FS: OutboundFs = Object.freeze<OutboundFs>({
   realpath: nativeRealpath,
   lstat: (path, options) => lstatPromise(path, options),
@@ -379,6 +408,7 @@ const REAL_FS: OutboundFs = Object.freeze<OutboundFs>({
     const handle = await openPromise(path, flags)
     return {
       stat: (options) => handle.stat(options),
+      realPath: () => descriptorPath(handle.fd),
       read: (buffer, offset, length, position) => handle.read(buffer, offset, length, position),
       close: () => handle.close(),
     }
@@ -1048,9 +1078,8 @@ function sameFileAs(a: ReadStat, b: ReadStat): boolean {
 }
 
 /**
- * Final pre push fix: after the open, the path the agent gave is resolved AGAIN and must still pass steps 1 and 2 and
- * name the very file the handle holds. A parent folder swapped for a junction after the first realpath leads both the
- * lstat and the open into the new place, so the handle check agrees with itself; this second look does not.
+ * Resolve the supplied path again after opening the file. It must still pass the path rules and name the same
+ * regular file with one name. On supported systems, the caller also checks the open handle's location.
  */
 async function stillLeadsTo(fs: OutboundFs, path: string, ctx: OutboundFileCtx, opened: ReadStat, realCtx: OutboundFileCtx): Promise<boolean> {
   let again: string
@@ -1067,7 +1096,7 @@ async function stillLeadsTo(fs: OutboundFs, path: string, ctx: OutboundFileCtx, 
   } catch {
     return false
   }
-  return seen.isFile() && sameFileAs(seen, opened)
+  return seen.isFile() && !moreThanOneName(seen) && sameFileAs(seen, opened)
 }
 
 /**
@@ -1164,6 +1193,17 @@ export async function readOutboundFile(path: unknown, ctx: OutboundFileCtx = {})
     // Final pre push fix: and the path, resolved again, still leads to this very file through no refused place.
     if (!(await stillLeadsTo(fs, path, ctx, opened, realCtx))) return { ok: false, error: changed }
     if (opened.size > AGENT_EMAIL_OUTBOUND_MAX_BYTES) return { ok: false, error: tooBig(opened.size) }
+    let openPath: string | null
+    try {
+      openPath = await handle.realPath()
+    } catch {
+      console.error('[bgos] Could not confirm the open attachment location.')
+      return { ok: false, error: `HOAI could not confirm where ${name} is on disk, so it is not attached. Try again; if it keeps happening, tell your owner.` }
+    }
+    if (openPath !== null) {
+      const checked = lexical(openPath, realCtx)
+      if (checked.kind !== 'ok') return { ok: false, error: lexicalSentence(checked.kind, path, true) }
+    }
     // One byte past the cap, so a file that grew after the stat is caught too.
     const buffer = new Uint8Array(Math.min(opened.size, AGENT_EMAIL_OUTBOUND_MAX_BYTES) + 1)
     let read = 0

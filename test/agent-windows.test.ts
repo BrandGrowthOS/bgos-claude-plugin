@@ -41,6 +41,7 @@ import {
   TMUX_FIELD_SEPARATOR,
   VIEWER_LAUNCHER_FILE_NAME,
   VIEWER_SCRIPT_FILE_NAME,
+  CLOSE_VIEWER_SCRIPT,
   closeViewersForSwap,
   findTool,
   hasUtf8Locale,
@@ -312,12 +313,16 @@ function winEffects(table: any[]) {
     kills,
     exec: async (file: string, args: readonly string[], opts?: any) => {
       execs.push({ file, args: [...args], opts })
+      if (file === 'powershell.exe' && args.includes(CLOSE_VIEWER_SCRIPT)) {
+        kills.push([Number(opts.env.HOAI_VIEWER_PID), 'SIGTERM'])
+        return { code: 0, stdout: '', stderr: '', error: null, timedOut: false }
+      }
       if (file === 'powershell.exe' && args.includes('-Command')) return { code: 0, stdout: JSON.stringify(table), stderr: '', error: null, timedOut: false }
       return { code: 0, stdout: '', stderr: '', error: null, timedOut: false }
     },
     spawnDetached: (file: string, args: readonly string[], opts: any) => {
       spawns.push({ file, args: [...args], opts })
-      return { pid: 5555 }
+      return { pid: 45 }
     },
     kill: (pid: number, signal: string) => {
       kills.push([pid, signal])
@@ -343,7 +348,7 @@ test('runWindowsPass win32, setting ON: one viewer per running agent through the
   const out = await runWindowsPass(winCtx(fx, fs, rows, true) as any)
   assert.deepEqual(out.report, { mode: 'viewer', reason: 'showing' })
   assert.deepEqual(
-    fx.spawns.map((s) => [s.file, ...s.args]),
+    fx.spawns.map((s) => [s.file, ...s.args.slice(0, 6)]),
     [
       ['wscript.exe', '//B', VBS, '-ConsolePid', '4343', '-AssistantId', '7'],
       ['wscript.exe', '//B', VBS, '-ConsolePid', '4242', '-AssistantId', '912'],
@@ -352,11 +357,17 @@ test('runWindowsPass win32, setting ON: one viewer per running agent through the
   )
   assert.equal(fx.spawns[1]!.opts.env.HOAI_VIEWER_NAME, 'Wolf')
   assert.equal(fx.spawns[1]!.opts.windowsHide, true)
+  for (const spawn of fx.spawns) {
+    assert.equal(spawn.opts.cwd, HOME, 'each viewer starts at home')
+    assert.equal(spawn.args[6], '-ViewerLaunch')
+    assert.match(spawn.args[7]!, /^\d{39}$/)
+  }
+  assert.notEqual(fx.spawns[0]!.args[7], fx.spawns[1]!.args[7])
   assertAgentUntouched(fx, [4242, 4343])
   assert.deepEqual(fx.kills, [])
 })
 
-test('runWindowsPass win32, setting OFF: no viewer is opened, and every open viewer (and only a viewer, matched by its command line) is closed', async () => {
+test('runWindowsPass win32, setting OFF leaves unverified viewers and other processes alone', async () => {
   const fs = winMachine({ '912': 4242 })
   const rows = [winRow('912', 'C:\\Users\\kc\\hoai-agents\\Wolf')]
   const table = [
@@ -371,11 +382,11 @@ test('runWindowsPass win32, setting OFF: no viewer is opened, and every open vie
   const out = await runWindowsPass(winCtx(fx, fs, rows, false, memory) as any)
   assert.deepEqual(out.report, { mode: 'viewer', reason: 'setting_off' })
   assert.deepEqual(fx.spawns, [], 'nothing opened')
-  assert.deepEqual(fx.kills, [[6001, 'SIGTERM']], 'only the viewer')
+  assert.deepEqual(fx.kills, [], 'remembering an open session alone cannot authorize a close')
   assertAgentUntouched(fx, [4242])
 })
 
-test('runWindowsPass win32: the setting off and already handled is a no-op (no process listing every minute); the first pass of a watcher still looks once, to close viewers left open', async () => {
+test('runWindowsPass win32: the setting off and already handled is a no-op (no process listing every minute); the first pass still scans once', async () => {
   const fs = winMachine({ '912': 4242 })
   const rows = [winRow('912', 'C:\\Users\\kc\\hoai-agents\\Wolf')]
   const idle = winEffects([proc(4242, 1, 'node hoai-core.mjs')])
@@ -384,7 +395,8 @@ test('runWindowsPass win32: the setting off and already handled is a no-op (no p
   assert.deepEqual(idle.execs, [])
   const first = winEffects([proc(4242, 1, 'node hoai-core.mjs'), proc(6001, 1, viewerCommand(4242, '912'))])
   const out = await runWindowsPass(winCtx(first, fs, rows, false) as any)
-  assert.deepEqual(first.kills, [[6001, 'SIGTERM']])
+  assert.deepEqual(first.kills, [])
+  assert.equal(first.execs.length, 1)
   assert.equal(out.memory.scanned, true)
 })
 
@@ -395,7 +407,7 @@ test('runWindowsPass win32 per agent: with the computer value off, an agent set 
   const memory = { ...emptyViewerMemory(), lastShow: false, scanned: true, consolesChecked: [4242, 4343] }
   const out = await runWindowsPass({ ...winCtx(fx, fs, rows, false, memory), agentWindows: { '912': true, '7': false } } as any)
   assert.deepEqual(out.report, { mode: 'viewer', reason: 'showing' })
-  assert.deepEqual(fx.spawns.map((s) => s.args.slice(2)), [['-ConsolePid', '4242', '-AssistantId', '912']])
+  assert.deepEqual(fx.spawns.map((s) => s.args.slice(2, 6)), [['-ConsolePid', '4242', '-AssistantId', rows[0]!.assistantId]])
   assertAgentUntouched(fx, [4242, 4343])
 })
 
@@ -439,7 +451,7 @@ test('runWindowsPass win32: a viewer the owner closed restarts nothing, kills no
   const fs2 = winMachine({ '912': 4999 })
   const restarted = winEffects([proc(4999, 1, 'node hoai-core.mjs')])
   await runWindowsPass(winCtx(restarted, fs2, rows, true, second.memory, T0 + 6 * MIN) as any)
-  assert.deepEqual(restarted.spawns.map((s) => s.args.slice(2)), [['-ConsolePid', '4999', '-AssistantId', '912']])
+  assert.deepEqual(restarted.spawns.map((s) => s.args.slice(2, 6)), [['-ConsolePid', '4999', '-AssistantId', rows[0]!.assistantId]])
 })
 
 test('runWindowsPass win32: a console a supervisor left on screen (the old minimized task launcher, the old cmd /k create launch) is hidden in place ONCE; a person\'s own console never is', async () => {
@@ -461,6 +473,7 @@ test('runWindowsPass win32: a console a supervisor left on screen (the old minim
   const fx = winEffects(table)
   const out = await runWindowsPass(winCtx(fx, fs, rows, false, { ...emptyViewerMemory(), lastShow: false, scanned: true }) as any)
   const hides = fx.execs.filter((c) => c.args.includes('hide'))
+  for (const hide of hides) assert.equal(hide.opts.cwd, HOME)
   assert.deepEqual(
     hides.map((c) => [c.file, ...c.args]),
     [
@@ -505,135 +518,134 @@ test('runWindowsPass win32: an unreadable process table opens nothing (a second 
   assert.deepEqual(out.report, { mode: 'viewer', reason: 'open_failed' })
 })
 
-// -- a viewer never holds the bundle's folder (viewercwd) ---------------------------------------
-//
-// Windows refuses to rename a folder that is any process's working folder. A viewer spawned with
-// its working folder in the watcher's bin folder held it for as long as it stayed open, so every
-// self refresh failed to move bin aside (EBUSY), hour after hour, and again after a reboot (the
-// viewers reopen about 30 s after the watcher starts).
+test('observing a matching viewer never gives the Helper permission to close it', async () => {
+  const table = [proc(42, 1, 'node'), proc(43, 1, viewerCommand(42, '1'))]
+  const fx = winEffects(table)
+  const fs = winMachine({ '1': 42 })
+  const rows = [winRow('1', HOME)]
+  const seen = await runWindowsPass(winCtx(fx, fs, rows, true) as any)
+  assert.deepEqual(fx.spawns, [], 'no duplicate')
+  const restored = viewerMemoryFromState(viewerMemoryForState(seen.memory))
+  const ctx = winCtx(fx, fs, rows, false, restored)
+  const swap = await closeViewersForSwap(ctx)
+  assert.deepEqual(swap.closed, [], 'no ownership from a process scan')
+  await runWindowsPass(ctx as any)
+  assert.deepEqual(fx.kills, [], 'turning the setting off also leaves it alone')
+})
 
-const WATCHER = `${HOME}\\.bgos-agent\\watcher`
-
-/** True when `dir` is the watcher's folder for code (bin, lib, next, prev) or anything inside one. */
-function insideBundle(dir: unknown) {
-  const d = String(dir ?? '').replace(/[\\/]+$/, '').toLowerCase()
-  return ['bin', 'lib', 'next', 'prev'].some((name) => {
-    const root = `${WATCHER}\\${name}`.toLowerCase()
-    return d === root || d.startsWith(`${root}\\`) || d.startsWith(`${root}/`)
-  })
+// Launch through the real pass, then let WScript's child appear in the next scan.
+async function launchedViewer() {
+  const fs = winMachine({ '1': 42 })
+  const rows = [winRow('1', HOME)]
+  const table = [proc(42, 1, 'node')]
+  const fx = winEffects(table)
+  const opened = await runWindowsPass(winCtx(fx, fs, rows, true) as any)
+  const args = fx.spawns[0]!.args
+  assert.equal(args[6], '-ViewerLaunch')
+  assert.match(args[7]!, /^\d{39}$/)
+  const viewer = proc(43, 45, viewerCommand(42, '1') + ' -ViewerLaunch ' + args[7])
+  table.push(viewer)
+  const scanned = await runWindowsPass(winCtx(fx, fs, rows, true, opened.memory) as any)
+  const memory = viewerMemoryFromState(JSON.parse(JSON.stringify(viewerMemoryForState(scanned.memory))))
+  assert.equal(memory.viewerLaunches?.[0]?.pid, viewer.ProcessId)
+  assert.equal(memory.viewerLaunches?.[0]?.startedAtMs, viewer.CreationDate)
+  return { fx, fs, rows, table, viewer, ctx: winCtx(fx, fs, rows, false, memory) }
 }
 
-test('viewercwd: no viewer, and no viewer helper, is started with its working folder inside the watcher bundle (Windows, Linux)', async () => {
-  // Windows: a viewer opened, and a console hidden in place (the same script, hide mode).
-  const fs = winMachine({ '912': 4242, '2': 202 })
-  const rows = [winRow('912', 'C:\\Users\\sample\\hoai-agents\\agent-a'), winRow('2', 'C:\\a\\recipe')]
-  const fx = winEffects([proc(4242, 1, 'node hoai-core.mjs'), proc(22, 1, 'cmd  /k ""C:\\node.exe" "C:\\root\\bin\\hoai-core.mjs""'), proc(202, 22, '"C:\\node.exe" "C:\\root\\bin\\hoai-core.mjs"')])
-  await runWindowsPass(winCtx(fx, fs, rows, true) as any)
-  assert.equal(fx.spawns.length, 2, 'both agents got a viewer')
-  assert.equal(fx.execs.filter((c) => c.args.includes('hide')).length, 1, 'one console hidden in place')
-  for (const s of fx.spawns) {
-    assert.equal(typeof s.opts.cwd, 'string', 'a viewer names its working folder (else it inherits the watcher\'s)')
-    assert.equal(insideBundle(s.opts.cwd), false, `viewer working folder ${s.opts.cwd} is inside the bundle`)
-    assert.equal(s.opts.cwd, HOME)
-  }
-  for (const c of fx.execs) assert.equal(insideBundle(c.opts?.cwd), false, `${c.file} ${c.args.join(' ')} runs in ${c.opts?.cwd}`)
-  const hide = fx.execs.find((c) => c.args.includes('hide'))!
-  assert.equal(hide.opts?.cwd, HOME, 'the hide helper runs from the home folder too')
-
-  // Linux: the terminal running the read only attach.
-  const tmux = tmuxEffects({ 'hoai-912': { sessions: [['hoai-912', 1794600000]], clients: [] } })
-  const pfs = memoryFs()
-  await runWindowsPass({ ...posixCtx('linux', tmux, pfs, [posixRow('912', '/home/p/agent-a')], true, emptyViewerMemory(), { DISPLAY: ':0', PATH: '/usr/bin' }), hasCommand: (n: string) => n === 'xterm' } as any)
-  assert.ok(tmux.spawns.length >= 1, 'the Linux viewer opened')
-  for (const s of tmux.spawns) assert.equal(String(s.opts?.cwd ?? '').includes('.bgos-agent'), false, `Linux viewer runs in ${s.opts?.cwd}`)
-})
-
-test('viewercwd: each pass remembers the viewers it keeps (pid, start time, agent), and the memory survives a watcher restart', async () => {
-  const fs = winMachine({ '912': 4242 })
-  const rows = [winRow('912', 'C:\\Users\\sample\\hoai-agents\\agent-a')]
-  const fx = winEffects([proc(4242, 1, 'node hoai-core.mjs'), proc(6001, 1, viewerCommand(4242, '912'))])
-  const out = await runWindowsPass(winCtx(fx, fs, rows, true) as any)
-  assert.deepEqual(fx.spawns, [], 'the open viewer is adopted, none opened')
-  assert.deepEqual((out.memory as any).viewerPids, [{ pid: 6001, startedAtMs: T0 - 60_000, id: '912' }])
-  const restored = viewerMemoryFromState(JSON.parse(JSON.stringify(viewerMemoryForState(out.memory))))
-  assert.deepEqual((restored as any).viewerPids, [{ pid: 6001, startedAtMs: T0 - 60_000, id: '912' }])
-  // Junk in state.json is dropped, never read as a pid to close.
-  const junk = viewerMemoryFromState({ viewerPids: [{ pid: '6001', startedAtMs: 1, id: '912' }, { pid: 6002, startedAtMs: null, id: 'x' }, { pid: -1, startedAtMs: 1, id: '1' }, 'no', null] })
-  assert.deepEqual((junk as any).viewerPids, [])
-})
-
-test('viewercwd: before a bundle swap the watcher closes ONLY the viewers it knows (pid, start time and this bundle\'s viewer command all still match), by pid, and forgets them so the successor reopens them', async () => {
-  const known = [
-    { pid: 6001, startedAtMs: T0 - 60_000, id: '912' }, // this bundle's viewer, still running: closed
-    { pid: 6002, startedAtMs: T0 - 60_000, id: '912' }, // a viewer, but of another home's bundle (it cannot hold this bin): untouched
-    { pid: 6004, startedAtMs: T0 - 60_000, id: '7' }, // the pid now belongs to a person's PowerShell: untouched
-    { pid: 6005, startedAtMs: T0 - 5 * MIN, id: '8' }, // the same command, but a later process took the pid: untouched
-    { pid: 6006, startedAtMs: T0 - 60_000, id: '9' }, // gone: nothing to do
-  ]
-  const table = [
-    proc(4242, 1, 'node hoai-core.mjs'),
-    proc(6001, 1, viewerCommand(4242, '912')),
-    // Another home's viewer (its own bundle path), even of the same shape.
-    proc(6002, 1, `powershell.exe -NoProfile -File "D:\\Other\\.bgos-agent\\watcher\\bin\\${VIEWER_SCRIPT_FILE_NAME}" -ConsolePid 4242 -AssistantId 912`),
-    proc(6003, 1, 'powershell.exe -NoProfile'),
-    proc(6004, 1, 'powershell.exe -NoProfile -Command Get-Date'),
-    proc(6005, 1, viewerCommand(4343, '8')),
-  ]
-  const fx = winEffects(table)
-  const memory = { ...emptyViewerMemory(), lastShow: true, scanned: true, opened: { '912': 'pid:4242', '8': 'pid:4343', '5': 'pid:5050' }, lastOpenAt: { '912': T0 - MIN, '5': T0 - MIN }, viewerPids: known }
-  const logs: string[] = []
-  const out = await closeViewersForSwap({ platform: 'win32', env: {}, exec: fx.exec, kill: fx.kill, log: (l: string) => logs.push(l), viewerDir: VIEWER_DIR, memory } as any)
-  assert.deepEqual(fx.kills, [[6001, 'SIGTERM']], 'only the known viewer of this bundle')
-  assert.deepEqual(out.closed, [{ pid: 6001, id: '912' }])
-  assert.equal(fx.spawns.length, 0)
-  assert.equal(fx.execs.some((c) => /taskkill|Stop-Process/i.test([c.file, ...c.args].join(' '))), false, 'never a kill by name')
-  // Forgotten, so the successor does not read it as a viewer the owner closed, and no cool-down holds it back.
-  assert.equal(out.memory.opened['912'], undefined)
-  assert.equal(out.memory.lastOpenAt['912'], undefined)
-  assert.equal(out.memory.opened['5'], 'pid:5050', 'other agents keep their memory')
-  assert.equal(out.memory.lastOpenAt['5'], T0 - MIN)
-  assert.deepEqual((out.memory as any).viewerPids, [], 'closed, reused and gone pids are not kept')
-  assert.ok(logs.some((l) => l.includes('6001')), logs.join('\n'))
-})
-
-test('viewercwd: the successor reopens the viewers closed for the swap; a viewer the OWNER closed still stays closed', async () => {
-  const fs = winMachine({ '912': 4242 })
-  const rows = [winRow('912', 'C:\\Users\\sample\\hoai-agents\\agent-a')]
-  const memory = { ...emptyViewerMemory(), lastShow: true, scanned: true, opened: { '912': 'pid:4242' }, lastOpenAt: { '912': T0 - MIN }, viewerPids: [{ pid: 6001, startedAtMs: T0 - 60_000, id: '912' }] }
-  const before = winEffects([proc(4242, 1, 'node hoai-core.mjs'), proc(6001, 1, viewerCommand(4242, '912'))])
-  const released = await closeViewersForSwap({ platform: 'win32', env: {}, exec: before.exec, kill: before.kill, log: () => {}, viewerDir: VIEWER_DIR, memory } as any)
-  assert.deepEqual(before.kills, [[6001, 'SIGTERM']])
-  // The successor is a new process: it starts from state.json, and the viewer is gone from the table.
-  const successorMemory = viewerMemoryFromState(JSON.parse(JSON.stringify(viewerMemoryForState(released.memory))))
-  const after = winEffects([proc(4242, 1, 'node hoai-core.mjs')])
-  await runWindowsPass(winCtx(after, fs, rows, true, { ...successorMemory, scanned: true }, T0 + MIN) as any)
-  assert.deepEqual(after.spawns.map((s) => s.args.slice(2)), [['-ConsolePid', '4242', '-AssistantId', '912']], 'reopened by the successor')
-  // Control: the same viewer gone without the swap's release reads as the owner's close, and stays closed.
-  const owner = winEffects([proc(4242, 1, 'node hoai-core.mjs')])
-  await runWindowsPass(winCtx(owner, fs, rows, true, { ...viewerMemoryFromState(JSON.parse(JSON.stringify(viewerMemoryForState(memory as any)))), scanned: true }, T0 + MIN) as any)
-  assert.deepEqual(owner.spawns, [])
-})
-
-test('viewercwd: off Windows, or with no viewer known, the swap closes nothing and lists nothing', async () => {
-  const fx = winEffects([proc(6001, 1, viewerCommand(4242, '912'))])
-  const memory = { ...emptyViewerMemory(), viewerPids: [{ pid: 6001, startedAtMs: T0 - 60_000, id: '912' }] }
-  for (const platform of ['darwin', 'linux']) {
-    const out = await closeViewersForSwap({ platform, env: {}, exec: fx.exec, kill: fx.kill, log: () => {}, viewerDir: VIEWER_DIR, memory } as any)
-    assert.deepEqual(out.closed, [], platform)
-  }
-  const none = await closeViewersForSwap({ platform: 'win32', env: {}, exec: fx.exec, kill: fx.kill, log: () => {}, viewerDir: VIEWER_DIR, memory: emptyViewerMemory() } as any)
-  assert.deepEqual(none.closed, [])
-  assert.deepEqual(fx.execs, [], 'no process listing')
+test('a swap refuses a reused viewer PID with a different start time', async () => {
+  const { fx, viewer, ctx } = await launchedViewer()
+  viewer.CreationDate++
+  const out = await closeViewersForSwap(ctx)
+  assert.deepEqual(out.closed, [])
   assert.deepEqual(fx.kills, [])
-  // An unreadable table closes nothing (a pid cannot be checked, so it is not touched).
-  const broken = winEffects([])
-  broken.exec = async (file: string, args: readonly string[]) => {
-    broken.execs.push({ file, args: [...args] })
-    return { code: 1, stdout: '', stderr: 'Access denied', error: null, timedOut: false }
+  await runWindowsPass(ctx as any)
+  assert.deepEqual(fx.kills, [])
+})
+
+test('a swap requires the exact viewer script as the File argument', async () => {
+  const { fx, viewer, ctx } = await launchedViewer()
+  const original = viewer.CommandLine
+  for (const path of [PS1 + '.other', 'other/' + PS1, 'other/' + VIEWER_SCRIPT_FILE_NAME]) {
+    viewer.CommandLine = original.replace(PS1, path)
+    assert.deepEqual((await closeViewersForSwap(ctx)).closed, [])
   }
-  const unread = await closeViewersForSwap({ platform: 'win32', env: {}, exec: broken.exec, kill: broken.kill, log: () => {}, viewerDir: VIEWER_DIR, memory } as any)
-  assert.deepEqual(unread.closed, [])
-  assert.deepEqual(broken.kills, [])
+  viewer.CommandLine = original + ' -Mode hide'
+  assert.deepEqual((await closeViewersForSwap(ctx)).closed, [])
+  assert.deepEqual(fx.kills, [])
+  viewer.CommandLine = original.replace(PS1, PS1.replaceAll('\\', '/').toUpperCase())
+  assert.deepEqual((await closeViewersForSwap(ctx)).closed, [{ pid: 43, id: '1' }])
+})
+
+test('a matching command still needs the recorded launcher, launch value and console', async () => {
+  const { fx, viewer, ctx, table } = await launchedViewer()
+  const original = viewer.CommandLine
+  viewer.ParentProcessId++
+  assert.deepEqual((await closeViewersForSwap(ctx)).closed, [])
+  viewer.ParentProcessId--
+  for (const command of [
+    original.replace(/\d{39}$/, '0'.repeat(39)),
+    original.replace('-ConsolePid 42', '-ConsolePid 41'),
+    original.replace('-AssistantId 1', '-AssistantId 2'),
+    original.replace('powershell.exe', 'other.exe'),
+  ]) {
+    viewer.CommandLine = command
+    assert.deepEqual((await closeViewersForSwap(ctx)).closed, [])
+  }
+  viewer.CommandLine = original
+  table.push(proc(44, viewer.ParentProcessId, original))
+  assert.deepEqual(fx.kills, [])
+  await runWindowsPass(ctx as any)
+  assert.deepEqual(fx.kills, [[43, 'SIGTERM']], 'only the recorded viewer closes when switched off')
+})
+
+test('a successful swap lets the successor open the released viewer', async () => {
+  const { fx, fs, rows, ctx } = await launchedViewer()
+  const out = await closeViewersForSwap(ctx)
+  assert.deepEqual(fx.kills, [[43, 'SIGTERM']])
+  const restored = viewerMemoryFromState(viewerMemoryForState(out.memory))
+  const successor = winEffects([proc(42, 1, 'node')])
+  await runWindowsPass(winCtx(successor, fs, rows, true, restored) as any)
+  assert.equal(successor.spawns.length, 1)
+  assert.equal(successor.spawns[0]!.opts.cwd, HOME)
+  assert.notEqual(successor.spawns[0]!.args[7], fx.spawns[0]!.args[7])
+})
+
+test('a second row for the same PID or a failed final check leaves the viewer alone', async () => {
+  const { ctx, fx, viewer, table } = await launchedViewer()
+  table.unshift(proc(viewer.ProcessId, 1, 'other'))
+  assert.deepEqual((await closeViewersForSwap(ctx)).closed, [])
+  assert.deepEqual(fx.kills, [])
+  table.shift()
+  let checked = false
+  const exec = async (file: string, args: readonly string[], opts: any) => {
+    if (!args.includes(CLOSE_VIEWER_SCRIPT)) return fx.exec(file, args, opts)
+    assert.equal(opts.env.HOAI_VIEWER_PID, String(viewer.ProcessId))
+    assert.equal(opts.env.HOAI_VIEWER_PARENT, String(viewer.ParentProcessId))
+    assert.equal(opts.env.HOAI_VIEWER_START, String(viewer.CreationDate))
+    assert.equal(opts.env.HOAI_VIEWER_COMMAND, viewer.CommandLine)
+    checked = true
+    return { code: 1 }
+  }
+  const out = await closeViewersForSwap({ ...ctx, exec })
+  assert.ok(checked)
+  assert.deepEqual(out.closed, [])
+  assert.deepEqual(out.memory.opened, ctx.memory.opened)
+  assert.deepEqual(out.memory.lastOpenAt, ctx.memory.lastOpenAt)
+})
+
+test('missing or invalid launch records, other platforms and unreadable tables cannot close a viewer', async () => {
+  const { fx, ctx } = await launchedViewer()
+  const entry = ctx.memory.viewerLaunches![0]!
+  const broken = [null, { ...entry, pid: -1 }, { ...entry, startedAtMs: null }, { ...entry, launch: '' }]
+  const memory = viewerMemoryFromState({ viewerLaunches: broken })
+  const before = fx.execs.length
+  await closeViewersForSwap({ ...ctx, memory })
+  await closeViewersForSwap({ ...ctx, platform: 'darwin' })
+  assert.equal(fx.execs.length, before)
+  const result = await closeViewersForSwap({ ...ctx, exec: async () => ({ code: 1, stdout: '' }) })
+  assert.deepEqual(result.closed, [])
+  assert.deepEqual(result.memory, ctx.memory)
+  assert.deepEqual(fx.kills, [])
 })
 
 // -- runWindowsPass, Mac and Linux --------------------------------------------------------------

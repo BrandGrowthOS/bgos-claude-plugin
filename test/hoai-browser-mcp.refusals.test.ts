@@ -46,19 +46,23 @@ const FALSE_OFFLINE = /not running|not signed in/
 
 // The words, pinned. Changing one is a decision, not a refactor: the agent repeats them to a person.
 const SENTENCES: Record<string, string> = {
-  browser_profile_setup_required: 'Your owner has not set up your browser yet; a Set up card is in your chat.',
-  browser_profile_restart_review_required: 'Your browser is closed and your owner needs to open it once in HOAI before you can use it again.',
+  browser_profile_setup_required: 'Ask your owner to open your browser card on the computer they are using and press Use it here for an unused browser set up elsewhere, or Set up for a new browser.',
+  // BGOS lane browserpolish2, case 5: the closed browser's way back is the owner's one tap, so the sentence names it.
+  // Lane browserpolish3, item 3: and that Open brings its pages back, said plainly.
+  browser_profile_restart_review_required: 'Your browser is closed, so nothing ran; ask your owner to press Open on your last browser card in their chat with you, and the pages you had open come back as you left them, or to open your browser in HOAI, then try again; if they stopped you, that card has no Open, so wait until they let you browse again, and only their own open of your browser in the browser panel of their app brings your pages back.',
   browser_profile_recovery_required: 'Your browser needs your owner to look at it in HOAI before it can open again, so nothing ran.',
   browser_profile_outcome_unknown: "HOAI could not confirm your browser's last change, so your owner needs to check your browser in HOAI before you use it again.",
   browser_profile_return_pending: 'Your browser is still moving back from another computer, so try again in a few minutes.',
   browser_profile_active_elsewhere: 'Your browser is open on another computer right now, so it can only be used there until it is closed.',
   browser_profile_stopped_local_only: 'Your browser closed but HOAI has not confirmed its last save yet, so your owner needs to open HOAI on that computer before you can use it.',
   browser_profile_closing: 'Your browser is closing and saving right now, so try again in a minute.',
+  browser_profile_owner_away: 'Ask your owner to unlock the computer and bring Home of Agents to the front before you reopen your browser.',
   browser_profile_authority_required: "Your browser's managed profile refused this call on the route it came by, and it may still have run; check the page with browser_snapshot before you repeat it, and ask your owner to open your browser in HOAI if this keeps happening.",
   browser_profile_managed: "Your browser's managed profile refused this call on the route it came by, and it may still have run; check the page with browser_snapshot before you repeat it, and ask your owner to open your browser in HOAI if this keeps happening.",
   browser_profile_unavailable: 'Your browser could not be reached through HOAI just now, so nothing ran; try again in a moment, and if it repeats ask your owner to open your browser in HOAI.',
   browser_profile_unconfirmed: 'Your browser did not confirm this action, so it may have run; check the page with browser_snapshot before you repeat it.',
-  browser_profile_storage_full: "Your browser's storage in HOAI is full, so nothing new was saved or opened; ask your owner to free space for it in HOAI.",
+  // BGOS fix/browser-profile-retention (profprune round 2): opening the browser in Home of Agents now clears old saves, so the sentence asks for that.
+  browser_profile_storage_full: "Your browser's storage in HOAI is full, so nothing new was saved or opened: ask your owner to open this browser in Home of Agents; that clears old saves.",
   browser_profile_close_blocked: 'Your browser could not close cleanly yet, so it is still open; try closing it again in a moment.',
   browser_profile_transition_absent: "HOAI could not find your browser's move between computers, so your owner needs to open your browser in HOAI to finish it.",
   // Said only while the host probe says a desktop app is online: a relaunch after a crash, or another computer, holds
@@ -228,6 +232,95 @@ async function rig(t: TestContext, options: { actor?: string; profileSync?: bool
 
 const textOf = (result: Json) => (result?.content ?? []).filter((item: Json) => item.type === 'text').map((item: Json) => item.text).join('\n')
 
+// These wire messages come from the owner and recipient tables in BGOS
+// profile-sync-legacy-fence.ts. Keep the inputs independent of the shim.
+const LEGACY_MESSAGES = {
+  not_open: "This agent's browser profile is set up in Home of Agents but is not open on a connected computer, so the call was refused. This does not mean the desktop app is closed. Ask your owner to open this agent's browser in Home of Agents, then try again",
+  recipient_not_open: "The browser profile of the person you are acting for is set up in Home of Agents but is not open on a connected computer of theirs, so the call was refused. This does not mean the desktop app is closed. Ask them to open this agent's browser in Home of Agents, then try again",
+  result_withheld: "This agent's browser profile changed in Home of Agents after this call was sent (it was opened, closed or turned off), so its result was withheld. The call may or may not have run: check the page before you repeat anything",
+  turned_off: "Your owner turned off this browser profile's access in Home of Agents, so the call was refused. This does not mean the desktop app is closed. Ask your owner before trying again",
+}
+const OWNER_NOT_READY = "browser_profile_authority_required: Your owner's computer is not ready to reopen your browser. Ask your owner to open it in Home of Agents on that computer."
+
+test('after an idle close, a managed reopen requires the owner and sends no command to the stopped writer', async t => {
+  const f = await rig(t, { setup: backend => { backend.resolve = 'active' } })
+  const open = () => f.call('hoai_browser_open_session', { purpose: 'Resume the two pages' })
+  assert.notEqual((await open()).isError, true)
+  f.backend.resolve = 'stopped'
+  const before = f.frames.length
+  const result = await open()
+  assert.equal(result.isError, true)
+  assert.equal(textOf(result), line('browser_profile_restart_review_required'))
+  const frames = f.frames.slice(before)
+  assert.ok(frames.some(frame => frame.path.endsWith('/resolve')))
+  assert.ok(frames.every(frame => frame.path.endsWith('/resolve') || frame.path.startsWith('/api/v1/integrations/browser/host?')))
+})
+
+test("after an idle close, a legacy reopen names the owner's computer on the existing connection and on initialize", async t => {
+  const f = await rig(t, { profileSync: false })
+  const open = () => f.call('hoai_browser_open_session', { purpose: 'Resume the two pages' })
+  assert.notEqual((await open()).isError, true)
+  const refusal = refuse(423, { code: 'browser_profile_authority_required', message: LEGACY_MESSAGES.not_open })
+  f.backend.call = refusal
+  f.backend.init = refusal
+  const before = f.frames.length
+  for (const result of [await open(), await open()]) {
+    assert.equal(result.isError, true)
+    assert.equal(textOf(result), OWNER_NOT_READY)
+  }
+  const frames = f.frames.slice(before)
+  assert.deepEqual(frames.filter(frame => frame.body?.message).map(frame => frame.body?.message.method), ['tools/call', 'initialize'])
+  assert.ok(frames.every(frame => frame.path.startsWith('/api/v1/integrations/browser/')))
+})
+
+test('a closed legacy profile on a share names the computer of the person the agent acts for', async t => {
+  const f = await rig(t, { profileSync: false, actor: RECIPIENT })
+  f.backend.call = refuse(423, { code: 'browser_profile_authority_required', message: LEGACY_MESSAGES.recipient_not_open })
+  const result = await f.call('hoai_browser_open_session', { purpose: 'Resume work' })
+  assert.equal(result.isError, true)
+  assert.equal(textOf(result), 'browser_profile_authority_required: The computer of the person you act for is not ready to reopen your browser. Ask them to open it in Home of Agents on that computer.')
+})
+
+for (const reason of ['result_withheld', 'turned_off'] as const) {
+  test(`a first-response 423 for ${reason} keeps the authority-required warning`, async t => {
+    const f = await rig(t, { profileSync: false })
+    assert.notEqual((await f.call()).isError, true)
+    f.backend.call = refuse(423, { code: 'browser_profile_authority_required', message: LEGACY_MESSAGES[reason] })
+    const before = f.frames.length
+    const result = await f.call('browser_click', { target: 'e12', element: 'Continue' })
+    assert.equal(result.isError, true)
+    assert.equal(textOf(result), line('browser_profile_authority_required'))
+    const relay = f.frames.slice(before).filter(frame => frame.path.includes('/browser/mcp'))
+    assert.deepEqual(relay.map(frame => frame.body?.message.method), ['tools/call'])
+  })
+}
+
+test('the same not_open 423 names the unavailable computer on first response and keeps the sent-call warning on collect', async t => {
+  const refusal = refuse(423, { statusCode: 423, code: 'browser_profile_authority_required', message: LEGACY_MESSAGES.not_open })
+  const initial = await rig(t, { profileSync: false })
+  initial.backend.call = refusal
+  const first = await initial.call('browser_click', { target: 'e12', element: 'Continue' })
+  assert.equal(first.isError, true)
+  assert.equal(textOf(first), OWNER_NOT_READY)
+
+  const f = await rig(t, { profileSync: false })
+  const rpcId = randomUUID()
+  f.backend.call = () => ({ status: 201, body: { status: 'pending', rpcId, pollAfterMs: 250 } })
+  f.backend.collect = refusal
+  const result = await f.call('browser_click', { target: 'e12', element: 'Continue' })
+  assert.equal(result.isError, true)
+  assert.equal(textOf(result), line('browser_profile_authority_required'))
+  assert.ok(f.frames.some(frame => frame.path === `/api/v1/integrations/browser/mcp/${rpcId}`))
+})
+
+test('a reopen refused for owner absence gives fixed words without page details', async t => {
+  const f = await rig(t)
+  f.backend.call = toolError('### Error\nbrowser_profile_owner_away: private.example, private tab title, private form value')
+  const result = await f.call('hoai_browser_open_session', { purpose: 'Continue' })
+  assert.equal(result.isError, true)
+  assert.equal(textOf(result), line('browser_profile_owner_away'))
+})
+
 // ─── The words themselves ─────────────────────────────────────────────────────
 
 test('the shim knows exactly the codes this suite pins, each with its sentence word for word', () => {
@@ -250,17 +343,24 @@ test('each sentence is one plain sentence: no dashes, no second sentence, no des
 
 // ─── One test per code, each reached the way it arrives ───────────────────────
 
-test('browser_profile_setup_required: a managed profile that was never set up, and the desktop refusing an agent with no profile', async t => {
+test('browser_profile_setup_required: an idle managed profile gives the owner both setup choices', async t => {
   const f = await rig(t, { setup: backend => { backend.resolve = 'idle' } })
   const result = await f.call()
   assert.equal(result.isError, true)
   assert.equal(textOf(result), line('browser_profile_setup_required'))
   // The host probe (a status check, asked once because the profile is not active) is the only other request.
   assert.ok(!f.frames.some(frame => frame.path.startsWith('/api/v1/integrations/browser/mcp') || frame.path.endsWith('/call')), 'nothing was sent to any browser')
-  // The 5.21 desktop's admission, through the legacy relay, as the plain tool_error it sends today (RC4, "Moss").
-  const g = await rig(t)
-  g.backend.call = toolError('### Error\ntool_error: browser_profile_setup_required')
-  assert.equal(textOf(await g.call()), line('browser_profile_setup_required'))
+})
+
+test('a keyless desktop setup refusal keeps its code and explains Use it here', async t => {
+  const f = await rig(t)
+  f.backend.call = toolError('### Error\ntool_error: browser_profile_setup_required')
+  const result = await f.call()
+  assert.equal(result.isError, true)
+  const words = textOf(result)
+  assert.equal(words, line('browser_profile_setup_required'))
+  assert.match(words, /Use it here/)
+  assert.doesNotMatch(words, /has not set up/)
 })
 
 test('browser_profile_restart_review_required: a stopped or staged managed profile', async t => {
@@ -377,7 +477,7 @@ test('a browser_profile_* code this copy does not know keeps its code and gets t
 test("on a share recipient's turn the sentence names the person the agent acts for, not the owner", async t => {
   const f = await rig(t, { actor: RECIPIENT })
   f.backend.resolve = 'idle'
-  assert.equal(textOf(await f.call()), 'browser_profile_setup_required: The person you act for has not set up your browser yet; a Set up card is in your chat.')
+  assert.equal(textOf(await f.call()), 'browser_profile_setup_required: The browser for the person you act for needs setup before you can open it.')
 })
 
 // ─── A 409 is host_offline only when the relay says so ────────────────────────

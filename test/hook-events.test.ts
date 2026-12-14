@@ -43,7 +43,9 @@ import { REACT_TOOL } from '../lib/react-tool.ts'
 import { BOARDS_TOOL_DECLS } from '../lib/boards-tools.ts'
 import { ARTIFACT_TOOL_DECLS } from '../lib/artifacts-tools.ts'
 import { VAULT_TOOL_DECLS } from '../lib/vault-tools.ts'
-import { EMAIL_TOOL_DECLS } from '../lib/agent-email-tools.ts'
+import { VAULT_KEY_TOOL_DECLS } from '../lib/vault-key/tool.mjs'
+import { APPS_TOOL_DECLS } from '../lib/apps-tools.ts'
+import { EMAIL_KEEP_UNREAD_TOOL_DECLS, EMAIL_TOOL_DECLS } from '../lib/agent-email-tools.ts'
 
 import {
   CARD_OUTPUT_BUDGET,
@@ -355,7 +357,8 @@ function assertToolDrift(server: string, skipped: readonly string[], extraBindin
   assert.ok(ts.isObjectLiteralExpression(body))
   const tools = body.properties.find(property => ts.isPropertyAssignment(property) && property.name.getText(ast) === 'tools')
   assert.ok(tools && ts.isPropertyAssignment(tools) && ts.isArrayLiteralExpression(tools.initializer))
-  const bindings: Record<string, unknown> = { REACT_TOOL, BOARDS_TOOL_DECLS, ARTIFACT_TOOL_DECLS, VAULT_TOOL_DECLS, EMAIL_TOOL_DECLS, ...extraBindings }
+  // The switched tool list is read whole (its switch on), so the guard sees the tool either way.
+  const bindings: Record<string, unknown> = { REACT_TOOL, BOARDS_TOOL_DECLS, ARTIFACT_TOOL_DECLS, VAULT_TOOL_DECLS, VAULT_KEY_TOOLS_LISTED: VAULT_KEY_TOOL_DECLS, APPS_TOOL_DECLS, EMAIL_TOOL_DECLS, EMAIL_KEEP_UNREAD_TOOL_DECLS, ...extraBindings }
   const declared = new Set<string>()
   const add = (value: unknown) => {
     assert.ok(value && typeof value === 'object' && !Array.isArray(value), 'each tool must be an object')
@@ -577,6 +580,29 @@ test('a Stop with background tasks posts the turn_continues marker exactly once'
   assert.equal(markers[0]!.payload.what, 'yarn build --watch keeps running')
   assert.ok(markers[0]!.text.includes('yarn build'), 'an old client reads the text, not the payload')
   assert.equal(out.effects[out.effects.length - 1]!.kind, 'turn_end')
+})
+
+test('the same background jobs at the next turn end post no second marker; a new job does', () => {
+  // 2026-12-02 chat 1048: one watcher alive for two hours posted its bubble 69 times, one per turn end.
+  const stop = (tasks: unknown[]) => base('Stop', { background_tasks: tasks, session_crons: [] })
+  const watch = { id: 'bg1', description: 'watch lanes' }
+  const first = feed(emptyTurn(), stop([watch]))
+  assert.equal(markersOf(first.effects).length, 1)
+  const again = feed(first.next, stop([watch]))
+  assert.equal(markersOf(again.effects).length, 0, 'the same job still running is not news')
+  const added = feed(again.next, stop([watch, { id: 'bg2', description: 'timer' }]))
+  assert.equal(markersOf(added.effects).length, 1, 'a new job is news')
+  assert.equal(markersOf(added.effects)[0]!.payload.what, 'timer', 'the row names the NEW job, not the one already announced')
+  const ended = feed(added.next, stop([watch]))
+  assert.equal(markersOf(ended.effects).length, 0, 'a job ending while another runs is not news')
+  const helper = feed(ended.next, stop([{ id: 'bg3', description: 'helper' }, watch]))
+  assert.equal(markersOf(helper.effects)[0]!.payload.what, 'helper')
+  const helperDone = feed(helper.next, stop([watch]))
+  assert.equal(markersOf(helperDone.effects).length, 0, 'a short helper coming and going repeats nothing')
+  const cleared = feed(helperDone.next, stop([]))
+  assert.equal(markersOf(cleared.effects).length, 0)
+  const back = feed(cleared.next, stop([watch]))
+  assert.equal(markersOf(back.effects).length, 1, 'after the jobs ended, a job is news again')
 })
 
 test('an empty background_tasks list posts no marker', () => {
