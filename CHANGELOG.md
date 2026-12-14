@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.21
+
+An interrupted request now comes back once with its latest words, short ones too.
+
 ## 0.92.20
 
 If the drive cannot identify the temporary file or folder for a website upload, the agent stops before sending the file. It now explains why and tells you who to ask for help.
