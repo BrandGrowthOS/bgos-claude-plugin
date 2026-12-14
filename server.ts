@@ -7305,9 +7305,10 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       if (!lockHeld) throw new Error('This private action did not start because this daemon does not hold the active agent connection.')
       // A boards call in a granted scheduled run carries its grant, and is admitted on it alone after another
       // person's message reached the turn (lib/schedule-grant-run.mjs). Every other private tool is as before.
+      // The tool's name rides along: a consult on a call the agent placed runs lookups only (2026-12-14).
       privateCall = req.params.name.startsWith('boards_')
-        ? requireBoardsTurn({ requirePrivateTurn, tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID, runs: scheduleGrantRuns })
-        : requirePrivateTurn(privateTurns, PRIVATE_MARKER_PATHS, USER_ID)
+        ? requireBoardsTurn({ requirePrivateTurn, tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID, runs: scheduleGrantRuns, toolName: req.params.name })
+        : requirePrivateTurn(privateTurns, PRIVATE_MARKER_PATHS, USER_ID, req.params.name)
     }
     catch (err) {
       // A refused call on a PEER agent's turn is counted (ids and the tool's name only, no content), so the
@@ -7336,7 +7337,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         if (req.params.name === 'reply' && req.params.arguments?._hoai_reply_helper !== undefined) {
           privateTurns.requireReplyHelper(req.params.arguments._hoai_reply_helper)
         }
-        privateCall = turnAwarePrivateTurn({ tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID })
+        privateCall = turnAwarePrivateTurn({ tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID, toolName: req.params.name })
       }
     } catch (err) {
       try { log(`private turn: refused ${req.params.name}: ${(err as Error).message}`) } catch { /* A diagnostic line never changes the refusal. */ }
@@ -16901,7 +16902,7 @@ const voiceRpc = new VoiceRpcHandler({
             content,
             actingUserId: consult.actor?.actingUserId ?? null,
             chatId: consult.chatId,
-            consult: { consultId: consult.consultId, deadline: consult.actor?.deadline ?? null },
+            consult: { consultId: consult.consultId, deadline: consult.actor?.deadline ?? null, scope: consult.actor?.scope },
           })
           : dispatch?.actor
             ? privateTurns.deliver({
