@@ -934,11 +934,33 @@ export function readServerSenderMeta(record: unknown): Record<string, string> {
   return out
 }
 
-/**
- * Only a positive sender stamp can make this someone else's turn. The envelope's
- * userId names the receiving account. A peer's assistant id says nothing about
- * its owner, and an unstamped turn never acquires private authority here.
- */
+/** An unreadable directory cannot establish absence. A loaded empty one can. */
+export function readOwnerPeerIds(response: unknown): ReadonlySet<string> | null {
+  const peers = Array.isArray(response) ? response : plainObject(response)?.peers
+  if (!Array.isArray(peers)) return null
+  const own = new Set<string>()
+  const external = new Set<string>()
+  for (const entry of peers) {
+    const peer = plainObject(entry)
+    if (!peer || (peer.external != null && typeof peer.external !== 'boolean')) return null
+    const id = statedAssistantId(peer.assistantId)
+    if (!id) return null
+    // Introduction controls permission to send in one direction. It says nothing about ownership.
+    if (peer.external === true) external.add(id)
+    else own.add(id)
+  }
+  for (const id of external) own.delete(id)
+  return own
+}
+
+/** A bridged peer can have no author stamp. Compare its source at delivery,
+ * since the owner's directory may have loaded while the card waited. */
+export function isOtherProviderPeer(sourceAssistantId: unknown, ownerPeerIds: ReadonlySet<string> | null): boolean {
+  const source = statedAssistantId(sourceAssistantId)
+  return source !== null && ownerPeerIds !== null && !ownerPeerIds.has(source)
+}
+
+/** Capture explicit author stamps at intake. The envelope's userId names the receiving account. */
 export function otherProviderSender(
   message: { payload: unknown; fromHuman: boolean; agentOrigin?: AgentOriginLike | null },
   ownerUserId: string,

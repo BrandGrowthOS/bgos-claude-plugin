@@ -58,6 +58,8 @@ test('every peer and meeting request has a turn example or a named exception', (
     'server.ts reply meetings/:id/messages',
     // Background discovery refreshes the inbox, active meetings and seats.
     'server.ts discoverChats peers/inbox', 'server.ts discoverChats meetings', 'server.ts discoverSeatChats peers/seats',
+    // Provider checks read the owner's directory without a turn's acting user.
+    'server.ts discoverProviderPeers peers',
     // The lane notifier looks up the chat where it delivers its notice.
     'server.ts drainLaneEventsOnce.notifyPerson peers/inbox',
     // The separate person and group sessions reply to their delivered chat.

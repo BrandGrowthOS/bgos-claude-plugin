@@ -12,7 +12,7 @@ import {
   scheduleGrantOf,
 } from '../lib/schedule-grant-run.mjs'
 import * as brain from '../lib/claude-code-brain.mjs'
-import { otherProviderSender, readTapperUserId } from '../lib/inbound-channel.ts'
+import { isOtherProviderPeer, otherProviderSender, readOwnerPeerIds, readTapperUserId } from '../lib/inbound-channel.ts'
 import { quietCardOf, voiceQuietCard } from '../lib/quiet-turn.mjs'
 import { PRIVATE_TURN_REFUSAL, privateActor, privateSenderUserId } from '../lib/private-turn.mjs'
 import { holdChannelCardsWhileBusy } from '../lib/model-effort-control.ts'
@@ -333,14 +333,17 @@ test('server: the real channelNotify hands a granted wake\'s grant to the hold, 
   assert.deepEqual(sent, [`wake ${tag(TOKEN)}`, 'member'])
 })
 
-function providerRig() {
+function providerRig(bgosPeerGet = async (): Promise<unknown> => ({ peers: [{ assistantId: 42 }] })) {
   const { runs, notify, sent } = rig()
   const fn = source.slice(source.indexOf('function channelNotify('), source.indexOf('\n}\n', source.indexOf('function channelNotify(')) + 3)
+  const start = source.indexOf('async function discoverProviderPeers(')
+  const discover = source.slice(start, source.indexOf('\n}\n', start) + 3)
   const replies: string[] = []
   const settled: number[] = []
   const env: Record<string, string> = {}
-  const channelNotify = execute(fn + '\nreturn channelNotify;', {
-    ...brain, otherProviderSender, process: { env }, USER_ID: OWNER, mcp: { notification: notify },
+  const { channelNotify, discoverProviderPeers } = execute(fn + discover + '\nreturn { channelNotify, discoverProviderPeers };', {
+    ...brain, isOtherProviderPeer, otherProviderSender, readOwnerPeerIds, bgosPeerGet, providerPeerIds: null,
+    process: { env }, USER_ID: OWNER, mcp: { notification: notify },
     sendDaemonText: async (chat: string, text: string, replyToId?: number) => {
       replies.push(`${chat} ${text}` + (replyToId ? ` (reply to ${replyToId})` : ''))
     },
@@ -350,10 +353,37 @@ function providerRig() {
   const switchToProvider = () => brain.applyBrainEnv(env, { source: 'provider', modelId: 'model' }, {
     local: { baseUrl: 'http://127.0.0.1:42000', authToken: 'hoai-local-test' },
   })
-  return { env, runs, sent, replies, settled, channelNotify, switchToProvider }
+  return { env, runs, sent, replies, settled, channelNotify, switchToProvider, discoverProviderPeers }
 }
 
 const message = (messageId: number, payload: unknown, fromHuman = true) => ({ messageId, chatId: '900', payload, fromHuman })
+const peer = (sourceAssistantId = 42) => ({
+  ...message(2, { userId: OWNER, senderType: 'agent', senderUserId: null }, false),
+  agentOrigin: { sourceAssistantId, sourceName: 'Peer', targetAssistantId: 7, peerConversationId: 123, messageId: 2 },
+})
+
+test('a held peer uses the latest loaded provider directory, even after a failed refresh', async () => {
+  let reads = 0
+  const { channelNotify, discoverProviderPeers, runs, switchToProvider, sent, replies, settled } = providerRig(async () => {
+    if (++reads === 1) return { peers: [{ assistantId: 42, external: true }] }
+    throw new Error('unavailable')
+  })
+  await discoverProviderPeers()
+  assert.equal(reads, 0, 'account sessions do not fetch the provider directory')
+  await channelNotify(() => ({ content: `wake ${tag(TOKEN)}` }), { scheduleGrant: grantAt(FIRED + 60_000) })
+  const held = channelNotify(() => assert.fail('the peer must never reach the tracker'), { message: peer() })
+  await flush()
+  switchToProvider()
+  await discoverProviderPeers()
+  await discoverProviderPeers()
+  assert.equal(reads, 2)
+  runs.end('turn ended')
+  await held
+  assert.equal(sent.length, 1)
+  assert.deepEqual(settled, [2])
+  assert.equal(replies.length, 1)
+  assert.match(replies[0]!, /reply to 2/)
+})
 
 test('a guest queued on the account is refused before building a card when the provider takes over', async () => {
   const { env, runs, sent, replies, settled, channelNotify, switchToProvider } = providerRig()
@@ -405,19 +435,16 @@ test('provider gate: every channel builder delivers its card or sends one refusa
     ts.forEachChild(node, collect)
   }
   collect(file)
-  const { channelNotify, sent, replies, switchToProvider } = providerRig()
+  const { channelNotify, sent, replies, switchToProvider, discoverProviderPeers } = providerRig()
   switchToProvider()
+  await discoverProviderPeers()
   const chatId = '900'
   const system = message(1, { senderType: 'system', eventMeta: wakeMeta(), userId: MEMBER }, false)
-  const peer = (owner?: string) => ({
-    ...message(2, { userId: MEMBER }, false),
-    agentOrigin: { sourceAssistantId: 42, sourceName: 'Peer', sourceOwnerUserId: owner },
-  })
   const bindings = {
     USER_ID: OWNER, chatId, messageId: 1, senderId: null, payload: {}, p: { ownerInbound: false },
     pollMessage: system, pollActor: null, pollGrant: null, pollSenderType: 'system',
     streamMessage: peer(), streamActor: null, streamGrant: null, view: { senderKind: 'agent' }, isSystem: false,
-    wsMessage: peer(OWNER), wsActor: null, wsGrant: null, wsSenderType: 'agent',
+    wsMessage: peer(), wsActor: null, wsGrant: null, wsSenderType: 'agent',
     editMessage: message(4, {}), edited: { chatId, raw: {} }, steerPlan: null,
     answer: { tapperUserId: null }, readTapperUserId,
     ask: { chatId }, askTracker: { otherAnswerer: () => null }, ownerAnswered: false,
@@ -442,7 +469,7 @@ test('provider gate: every channel builder delivers its card or sends one refusa
     ...bindings,
     payload: { answeredByUserId: MEMBER, senderUserId: MEMBER },
     answer: { tapperUserId: MEMBER }, askTracker: { otherAnswerer: () => MEMBER },
-    pollMessage: guest, pollSenderType: 'user', streamMessage: peer(MEMBER), wsMessage: guest, editMessage: guest,
+    pollMessage: guest, pollSenderType: 'user', streamMessage: peer(43), wsMessage: guest, editMessage: guest,
   }
   for (const call of calls) {
     const line = file.getLineAndCharacterOfPosition(call.getStart()).line + 1
@@ -456,10 +483,11 @@ test('provider gate: every channel builder delivers its card or sends one refusa
   await check('transport user only', { message: message(5, { userId: MEMBER }) })
   await check('shared recipient', { message: message(6, { sender: { relationship: 'shared_recipient' } }) }, true)
   await check('unstamped voice task', { quiet: voiceQuietCard({ ownerUserId: OWNER, dispatch: { chatId, actor: null } }) })
-  await check('other owner peer', { message: peer(MEMBER), quiet: null }, true)
+  await check('unlisted peer', { message: peer(43), quiet: null }, true)
+  await check('other owner stamp', { message: { ...peer(), agentOrigin: { ...peer().agentOrigin, sourceOwnerUserId: MEMBER } } }, true)
   await check('peer author on the row', { message: message(7, { senderType: 'agent', senderUserId: MEMBER }, false) }, true)
   assert.match(replies.at(-1)!, /reply to 7/)
-  await check('peer with no owner stamp', { message: peer(), quiet: null })
+  await check('listed owner peer', { message: peer(), quiet: null })
   await check('peer with a snake case stamp', { message: { ...peer(), agentOrigin: { source_owner_user_id: MEMBER } } }, true)
   await check('system message naming another person', { message: message(8, { senderType: 'system', senderUserId: MEMBER }, false) })
   assert.ok(calls.length >= 31)

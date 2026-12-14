@@ -58,9 +58,11 @@ import {
   isAgentInbound,
   isExternalEmailInbound,
   isExternalEmailSenderType,
+  isOtherProviderPeer,
   isOwnRoomAgentMessage,
   isSelfAuthoredAgentOrigin,
   otherProviderSender,
+  readOwnerPeerIds,
   readPlanPolicyField,
   readRoomAgentSender,
   readTapperUserId,
@@ -3047,6 +3049,8 @@ type ChannelMessage = {
   refused?: boolean
 }
 
+let providerPeerIds: ReadonlySet<string> | null = null
+
 /**
  * THE ONLY WAY A CHANNEL CARD IS SENT (0.86.20, the scheduled run hold). The card is a builder: it runs only once the
  * card passes every hold (lib/schedule-grant-run.mjs holdChannelCardsDuringGrantedRun, the model and effort lock),
@@ -3068,13 +3072,16 @@ function channelNotify(
   // Capture attribution at intake. Quiet turn and private tool checks decide
   // their own permissions. Neither can identify a guest by a missing stamp.
   const { message, action } = options
-  const otherSender = message && otherProviderSender(message, USER_ID)
+  const stampedSender = message && otherProviderSender(message, USER_ID)
+  const sourceAssistantId = message?.agentOrigin?.sourceAssistantId
   const otherAction = action?.userId && action.userId !== USER_ID
-  const refuseChat = otherSender ? message?.chatId : otherAction && action.chatId
   let refusal: Promise<void> | undefined
   const build = () => {
-    // Check the running brain AFTER every hold, before even recording a private turn.
-    if (!refuseChat || !hasProviderBridge(process.env)) return makeCard()
+    // Check the running brain and the current peer list after every hold.
+    if (!hasProviderBridge(process.env)) return makeCard()
+    const otherSender = stampedSender ?? (isOtherProviderPeer(sourceAssistantId, providerPeerIds) ? 'peer' : null)
+    const refuseChat = otherSender ? message?.chatId : otherAction && action.chatId
+    if (!refuseChat) return makeCard()
     if (message) {
       message.refused = true
       deliveryProof.noteSettled(message.messageId)
@@ -12995,7 +13002,23 @@ async function discoverChats(): Promise<void> {
   } catch (err) {
     log(`Failed to discover chats: ${err}`)
   }
-  await discoverSeatChats()
+  await Promise.all([discoverSeatChats(), discoverProviderPeers()])
+}
+
+/** Refresh before the boot sweep and on subsequent chat discovery. This is
+ * the owner's directory, independent of whoever last called list_peers. */
+async function discoverProviderPeers(): Promise<void> {
+  if (!hasProviderBridge(process.env)) return
+  try {
+    const ids = readOwnerPeerIds(await bgosPeerGet('peers', {}))
+    if (ids !== null) {
+      providerPeerIds = ids
+      return
+    }
+  } catch {
+    // Keep the last successful list across a failed refresh.
+  }
+  log('provider: could not refresh the owner peer list')
 }
 
 /**

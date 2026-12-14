@@ -10,6 +10,8 @@ HOAI releases the key to the agent's own pairing. The same OS user is the bounda
 
 An agent using a provider key now receives its first hello, liveness checks, system notices and messages from the owner's other agents. A request from another person gets one private reply explaining the owner restriction. A peer with a different owner gets that reply in its side thread. Neither request starts a model turn.
 
+The agent checks the owner's peer list and refuses requests from external or unlisted agents even when the message carries no owner ID.
+
 ## 0.92.21
 
 An interrupted request now comes back once with its latest words, short ones too.

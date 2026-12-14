@@ -83,7 +83,7 @@ interface Backend {
   close: () => Promise<void>
 }
 
-async function startBackend(sideThreads: number[] = []): Promise<Backend> {
+async function startBackend(sideThreads: number[] = [], peers: { assistantId: number; external?: boolean; introduced: boolean }[] = []): Promise<Backend> {
   const rows: Row[] = []
   const replies: Backend['replies'] = []
   const reads: Backend['reads'] = []
@@ -102,6 +102,12 @@ async function startBackend(sideThreads: number[] = []): Promise<Backend> {
       return json(reply.replyToId ? { peerDelivery: { state: 'forwarded' } } : {})
     }
     req.resume()
+    if (req.method === 'GET' && path === 'peers') {
+      if (req.headers['x-caller-assistant-id'] !== String(ASSISTANT_ID) || req.headers['x-bgos-acting-user'] !== undefined) {
+        return json({}, 403)
+      }
+      return json({ peers })
+    }
     if (req.method === 'GET' && path === 'peers/inbox') return json({ chats: [
       { id: MAIN, assistantId: ASSISTANT_ID, kind: 'main', userId: USER_ID },
       ...sideThreads.map((id) => ({ id, assistantId: ASSISTANT_ID, kind: 'a2a' })),
@@ -396,32 +402,35 @@ test('provider daemon delivers the first boot hello and the watcher probe so the
   }
 })
 
-test('provider daemon delivers same owner peers and replies to other owner peers in their side threads', OPTS, async () => {
-  const backend = await startBackend([601, 602])
+test('provider daemon delivers own peers and system cards, refusing external and unlisted peers in their side threads', OPTS, async () => {
+  const backend = await startBackend([601, 602], [
+    { assistantId: 201, introduced: false },
+    { assistantId: 202, introduced: true, external: true },
+  ])
   const rig = makeRig(backend.url, [])
   let daemon: Daemon | undefined
   try {
-    const peer = (id: number, chatId: number, sourceOwnerUserId: string, live = false) => {
-      const agentOrigin = { sourceAssistantId: id + 100, sourceName: 'Peer', peerConversationId: id + 200, sourceOwnerUserId }
+    const peer = (id: number, chatId: number, sourceAssistantId: number, live = false) => {
+      const agentOrigin = { sourceAssistantId, sourceName: 'Peer', targetAssistantId: ASSISTANT_ID, peerConversationId: id + 200, messageId: id }
       const sender = { senderType: 'agent', agentOrigin, senderUserId: null }
       const row = ownerRow(id, { chatId, text: 'peer question', ...sender })
-      if (live) backend.pushLive(row, sender)
+      if (live) backend.pushLive(row, { ...sender, sender: null })
       else backend.rows.push(row)
     }
-    peer(101, 601, USER_ID)
-    peer(102, 602, 'user_other')
+    peer(101, 601, 201)
+    peer(102, 602, 202)
     daemon = await startDaemon(rig, providerEnv())
     await waitFor(() => backend.connected() > 0, 'socket')
-    peer(103, 603, USER_ID, true)
-    peer(104, 604, 'user_other', true)
+    peer(103, 603, 201, true)
+    peer(104, 604, 204, true)
     backend.pushLive(ownerRow(105), { senderUserId: USER_ID })
-    await waitFor(() => !!daemon?.cardIds.includes(105), 'owner message after the peers')
-    assert.deepEqual(daemon.cardIds, [101, 103, 105])
-    await waitFor(() => backend.replies.length >= 2, 'both peer refusals', 5_000)
-    assert.deepEqual(backend.replies.map(r => [r.chatId, r.replyToId]), [[602, 102], [604, 104]])
+    backend.pushLive({ ...emptyWakeRow(106), text: 'system notice' }, { senderType: 'system', senderUserId: null })
+    await waitFor(() => [101, 102, 103, 104, 105, 106].every(id =>
+      daemon?.cardIds.includes(id) || backend.replies.some(r => r.replyToId === id)), 'each turn delivered or refused')
+    assert.deepEqual([...daemon.cardIds].sort(), [101, 103, 105, 106])
+    assert.deepEqual(backend.replies.map(r => [r.chatId, r.replyToId]).sort(), [[602, 102], [604, 104]])
     for (const reply of backend.replies) {
-      assert.match(reply.text, /only the owner/i)
-      assert.doesNotMatch(reply.text, /peer question|[\r\n]/)
+      assert.equal(reply.text, "This agent is using its owner's provider key. Only the owner can send requests right now.")
     }
   } finally {
     await daemon?.stop()
