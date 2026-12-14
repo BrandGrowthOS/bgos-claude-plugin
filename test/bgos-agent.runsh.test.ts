@@ -605,3 +605,116 @@ test('WEDGED: the third fast lap is named with the measured reason, and the back
   assert.ok(box.calls().some((c) => c[0] === 'sleep' && c[1] === '60'))
   assert.doesNotMatch(box.agentLog(), /syntax error|command not found|unbound variable|bad substitution/)
 })
+
+test('gatefix1: after hoai says gate-held (3 unanswered startup screens in a row) run.sh STOPS relaunching, says why in one plain line naming the screen, and a stop still ends it', async (t) => {
+  if (!ready(t)) return
+  const box = sandbox()
+  t.after(box.cleanup)
+  writeFileSync(join(box.fake, 'run-pane'), '')
+  writeFileSync(join(box.state, 'gate-unanswered'), '3\n')
+  writeFileSync(
+    join(box.fake, 'node-status'),
+    '2026-12-10 19:12:08 outcome=gate-held:channels why=gate-unreadable:channels answered=[] screen="WARNING: Loading development channels 2. Exit enter to confirm esc to cancel" tries=3 killed=4242 compact=on\n',
+  )
+  const run = runAsync(box, box.generate('clone'))
+  t.after(() => run.child.kill('SIGKILL'))
+  await untilFile(join(box.state, 'agent.log'), /STOPPED/, 'the stop line')
+  // Still running, and holding: the OS service would relaunch a run.sh that exits.
+  await new Promise((r) => setTimeout(r, 500))
+  assert.equal(run.child.exitCode, null, 'run.sh holds instead of exiting into another launch')
+  const launches = box.calls().filter(isTmux('new-session')).length
+  assert.equal(launches, 1, 'one launch, no relaunch')
+  const stopLines = box.agentLog().split('\n').filter((l) => /STOPPED/.test(l))
+  assert.equal(stopLines.length, 1, 'ONE plain line')
+  assert.match(stopLines[0]!, /STOPPED: agent 42 is not started again\. Claude Code showed a start up screen HOAI could not read on 3 launches in a row, and nothing was pressed on it: "WARNING: Loading development channels 2\. Exit enter to confirm esc to cancel"\. To try again: hoai-agent restart --assistant 42/)
+  assert.equal(existsSync(join(box.state, 'gate-unanswered')), false, 'a restart starts the count again')
+  assert.match(box.status(), /outcome=gate-held:channels/, 'launch-status keeps the reason for status and the watcher')
+  run.term()
+  const { code } = await run.exited
+  assert.equal(code, 0)
+  assert.doesNotMatch(box.agentLog(), /syntax error|command not found|unbound variable|bad substitution/)
+})
+
+/** run.sh with hoai's gate-held status line given, until its one STOPPED line; that line. */
+async function stoppedLineFor(t: TestContext, status: string): Promise<{ line: string; box: Box }> {
+  const box = sandbox()
+  t.after(box.cleanup)
+  writeFileSync(join(box.fake, 'run-pane'), '')
+  writeFileSync(join(box.state, 'gate-unanswered'), '3\n')
+  writeFileSync(join(box.fake, 'node-status'), status)
+  const run = runAsync(box, box.generate('clone'))
+  t.after(() => run.child.kill('SIGKILL'))
+  await untilFile(join(box.state, 'agent.log'), /STOPPED/, 'the stop line')
+  await new Promise((r) => setTimeout(r, 300))
+  assert.equal(run.child.exitCode, null, 'run.sh holds instead of exiting into another launch')
+  const stopLines = box.agentLog().split('\n').filter((l) => /STOPPED/.test(l))
+  assert.equal(stopLines.length, 1, 'ONE plain line')
+  run.term()
+  await run.exited
+  assert.doesNotMatch(box.agentLog(), /syntax error|command not found|unbound variable|bad substitution/)
+  return { line: stopLines[0]!, box }
+}
+
+test('gatefix2: the "Started as another account" hold says what it is, that HOAI never chooses it, and how the owner chooses', async (t) => {
+  if (!ready(t)) return
+  // Review rvgatefix1 finding 4: this hold said "a start up screen HOAI could not read on 3
+  // launches in a row", which is wrong twice: it was read, on the FIRST launch, and refused by rule.
+  const { line, box } = await stoppedLineFor(
+    t,
+    '2026-12-11 09:00:00 outcome=gate-held:account why=gate-refused:account answered=[] screen="Started as another account Logged in as owner-b@example.com 1. Exit Claude Code 2. Change login 3. Copy to owner-b@example.com and continue" tries=3 killed=4242 compact=on\n',
+  )
+  assert.match(line, /STOPPED: agent 42 is not started again\. Claude Code asks which account to continue this session as \("Started as another account"\), and HOAI never chooses that for the owner\./)
+  assert.ok(line.includes(`Open the folder with hoai and choose there: cd "${box.realWorkdir}" && hoai.`), line)
+  assert.match(line, /Then restart the agent: hoai-agent restart --assistant 42$/)
+  assert.doesNotMatch(line, /could not read|3 launches/)
+})
+
+test('gatefix2: a hold whose key was pressed and ignored does not say "nothing was pressed"', async (t) => {
+  if (!ready(t)) return
+  // why=key-ignored:<gate> (gatefix3; gatefix2 said no-live-marker): the block read the gate and
+  // pressed the option it read, and claude painted nothing after it (review rvgatefix1 finding 1).
+  // Saying "nothing was pressed on it" would be false.
+  const { line } = await stoppedLineFor(
+    t,
+    '2026-12-11 09:00:00 outcome=gate-held:channels why=key-ignored:channels answered=[channels] screen="is for local channel development only. 1. I am using this for local development 2. Exit" tries=3 killed=4242 compact=on\n',
+  )
+  assert.match(line, /STOPPED: agent 42 is not started again\. Claude Code stayed on a start up screen after HOAI pressed the option it read there, on 3 launches in a row: "is for local channel development only\. 1\. I am using this for local development 2\. Exit"\. To try again: hoai-agent restart --assistant 42$/)
+  assert.doesNotMatch(line, /nothing was pressed/)
+})
+
+test('gatefix3: why=no-live-marker alone never says HOAI pressed: a key went out only when the verdict is key-ignored', async (t) => {
+  if (!ready(t)) return
+  // Review rvgatefix2 finding 5: the "pressed" line was chosen from why=no-live-marker, which also
+  // holds for a start up screen found in the supervised wait that no key ever went to (an update
+  // notice painted after the dev channels key, a screen painted late). Its own words, and the truth.
+  const { line } = await stoppedLineFor(
+    t,
+    '2026-12-12 09:00:00 outcome=gate-held:unknown why=no-live-marker answered=[channels] screen="Claude Code has been updated to 2.2.0 What\'s new: faster start up Press Enter to continue" tries=3 killed=4242 compact=on\n',
+  )
+  assert.match(line, /STOPPED: agent 42 is not started again\. Claude Code showed a start up screen HOAI could not read on 3 launches in a row, and nothing was pressed on it: "Claude Code has been updated to 2\.2\.0 What's new: faster start up Press Enter to continue"\. To try again: hoai-agent restart --assistant 42$/)
+  assert.doesNotMatch(line, /HOAI pressed/)
+})
+
+test('gatefix3: a signed out Claude Code ("Select login method") and its first run setup ("Choose the text style") are each held with what the owner does', async (t) => {
+  if (!ready(t)) return
+  // Recorded on real Claude Code 2.1.346 with a config that never finished first run setup: the
+  // theme picker, then the login method screen. HOAI answers neither: signing in is the owner's.
+  const login = await stoppedLineFor(
+    t,
+    '2026-12-12 09:00:00 outcome=gate-held:login why=gate-refused:login answered=[] screen="Select login method: 1. Claude account with subscription 2. Anthropic Console account" tries=3 killed=4242 compact=on\n',
+  )
+  assert.match(login.line, /STOPPED: agent 42 is not started again\. Claude Code asks how to log in \("Select login method"\): it is not signed in on this machine, and HOAI never signs in for the owner\./)
+  assert.ok(login.line.includes(`cd "${login.box.realWorkdir}" && hoai.`), login.line)
+  assert.match(login.line, /Then restart the agent: hoai-agent restart --assistant 42$/)
+  assert.doesNotMatch(login.line, /could not read|3 launches|HOAI pressed/)
+  const theme = await stoppedLineFor(
+    t,
+    '2026-12-12 09:00:00 outcome=gate-held:theme why=gate-refused:theme answered=[] screen="Choose the text style that looks best with your terminal To change this later, run /theme" tries=3 killed=4242 compact=on\n',
+  )
+  // Review rvgatefix3 nit 3: the block knows only that the theme picker is up. A config folder that
+  // was never set up shows the same picker, so the line says nothing about settings being reset.
+  assert.match(theme.line, /STOPPED: agent 42 is not started again\. Claude Code is showing its first run setup \("Choose the text style"\) and HOAI never finishes setup for the owner\. Finish it once in the folder with hoai: /)
+  assert.doesNotMatch(theme.line, /reset/)
+  assert.ok(theme.line.includes(`cd "${theme.box.realWorkdir}" && hoai.`), theme.line)
+  assert.doesNotMatch(theme.line, /could not read|3 launches|HOAI pressed/)
+})
