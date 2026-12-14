@@ -12,6 +12,8 @@ An agent using a provider key now receives its first hello, liveness checks, sys
 
 The agent checks the owner's peer list and refuses requests from external or unlisted agents even when the message carries no owner ID.
 
+An agent using a provider key refuses peer requests until it loads the owner's agent list.
+
 ## 0.92.21
 
 An interrupted request now comes back once with its latest words, short ones too.

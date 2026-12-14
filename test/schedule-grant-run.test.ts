@@ -357,9 +357,40 @@ function providerRig(bgosPeerGet = async (): Promise<unknown> => ({ peers: [{ as
 }
 
 const message = (messageId: number, payload: unknown, fromHuman = true) => ({ messageId, chatId: '900', payload, fromHuman })
-const peer = (sourceAssistantId = 42) => ({
-  ...message(2, { userId: OWNER, senderType: 'agent', senderUserId: null }, false),
-  agentOrigin: { sourceAssistantId, sourceName: 'Peer', targetAssistantId: 7, peerConversationId: 123, messageId: 2 },
+const peer = (sourceAssistantId = 42, messageId = 2) => ({
+  ...message(messageId, { userId: OWNER, senderType: 'agent', senderUserId: null }, false),
+  agentOrigin: { sourceAssistantId, sourceName: 'Peer', targetAssistantId: 7, peerConversationId: 123, messageId },
+})
+
+test('a provider refuses a peer after the first lookup fails and admits its next turn once listed as the owner\'s', async () => {
+  let reads = 0
+  const { channelNotify, discoverProviderPeers, switchToProvider, sent, replies, settled } = providerRig(async () => {
+    if (++reads === 1) throw new Error('unavailable')
+    return { peers: [{ assistantId: 42, external: false }] }
+  })
+  switchToProvider()
+  await discoverProviderPeers()
+  await channelNotify(() => assert.fail('the unverified peer must not start a turn'), { message: peer(42, 2) })
+  assert.deepEqual(sent, [])
+  assert.deepEqual(replies, ["900 This agent is using its owner's provider key. Only the owner can send requests right now. (reply to 2)"])
+  assert.deepEqual(settled, [2])
+
+  await discoverProviderPeers()
+  await channelNotify(() => ({ content: 'own peer' }), { message: peer(42, 3) })
+  assert.deepEqual(sent, ['own peer'])
+  assert.equal(replies.length, 1)
+  assert.deepEqual(settled, [2])
+})
+
+test('a provider delivers system cards and group room messages before the peer list loads', async () => {
+  const { channelNotify, switchToProvider, sent, replies } = providerRig()
+  switchToProvider()
+  const system = message(1, { senderType: 'system', eventMeta: wakeMeta() }, false)
+  const room = message(2, { senderType: 'room_agent', senderAssistantId: 42 }, false)
+  await channelNotify(() => ({ content: 'system' }), { message: system })
+  await channelNotify(() => ({ content: 'room' }), { message: room })
+  assert.deepEqual(sent, ['system', 'room'])
+  assert.deepEqual(replies, [])
 })
 
 test('a held peer uses the latest loaded provider directory, even after a failed refresh', async () => {

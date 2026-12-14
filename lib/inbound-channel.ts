@@ -934,7 +934,7 @@ export function readServerSenderMeta(record: unknown): Record<string, string> {
   return out
 }
 
-/** An unreadable directory cannot establish absence. A loaded empty one can. */
+/** Return null for an unreadable directory so discovery can keep the last successful list. */
 export function readOwnerPeerIds(response: unknown): ReadonlySet<string> | null {
   const peers = Array.isArray(response) ? response : plainObject(response)?.peers
   if (!Array.isArray(peers)) return null
@@ -953,11 +953,11 @@ export function readOwnerPeerIds(response: unknown): ReadonlySet<string> | null 
   return own
 }
 
-/** A bridged peer can have no author stamp. Compare its source at delivery,
- * since the owner's directory may have loaded while the card waited. */
+/** A bridged peer can have no author stamp. Require its source in the owner's
+ * directory at delivery, since the list may have loaded while the card waited. */
 export function isOtherProviderPeer(sourceAssistantId: unknown, ownerPeerIds: ReadonlySet<string> | null): boolean {
   const source = statedAssistantId(sourceAssistantId)
-  return source !== null && ownerPeerIds !== null && !ownerPeerIds.has(source)
+  return source !== null && (ownerPeerIds === null || !ownerPeerIds.has(source))
 }
 
 /** Capture explicit author stamps at intake. The envelope's userId names the receiving account. */

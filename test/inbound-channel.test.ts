@@ -48,11 +48,12 @@ test('provider peer ownership comes from the source id, independent of introduct
   assert.equal(isOtherProviderPeer(903, peers), true)
 })
 
-test('only a loaded provider peer list can establish absence', () => {
+test('an unavailable or empty provider peer list refuses peers but not messages without a source', () => {
   for (const response of [null, {}, { peers: null }, { peers: [{ name: 'unreadable' }] }]) {
     const peers = readOwnerPeerIds(response)
     assert.equal(peers, null)
-    assert.equal(isOtherProviderPeer(900, peers), false)
+    assert.equal(isOtherProviderPeer(900, peers), true)
+    assert.equal(isOtherProviderPeer(undefined, peers), false)
   }
   const empty = readOwnerPeerIds({ peers: [] })
   assert.equal(isOtherProviderPeer(900, empty), true)
