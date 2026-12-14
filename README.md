@@ -562,6 +562,17 @@ installer. If your shell cannot find it, run `hoai install-cli` once (or
 `npx --yes --package github:BrandGrowthOS/bgos-claude-plugin hoai install-cli`
 if you have no `hoai` at all), then open a new terminal.
 
+Pairing makes the folder it runs in the agent's folder, so it refuses your home
+folder. `hoai setup` started there (a new terminal opens there) does what the
+one-click installer does instead: it makes `~/hoai-agents/<name>`, pairs inside
+it, and prints the line that starts the agent from a new terminal
+(`cd ~/hoai-agents/<name> && hoai`; in PowerShell `cd ~\hoai-agents\<name>`,
+then `hoai.cmd`). `<name>` is `--agent-name <name>` as a folder name, else
+`agent-<id>` from `--assistant-id`, else `my-agent`, and a folder already pinned
+to another agent is left alone for `<name>-2`, `<name>-3` and so on. From any
+other folder setup pairs right there, as before. `--allow-home` still pairs in
+the home folder itself.
+
 <details>
 <summary>What <code>hoai</code> runs for you, and why you should not hardcode it</summary>
 

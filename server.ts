@@ -304,6 +304,7 @@ import {
   standingLimitSignal,
 } from './lib/stuck-limit.js'
 import { heldLimitFilePath, openHeldLimitStore } from './lib/held-limit-store.js'
+import { handedEmailFilePath, noteHandedEmail, openHandedEmailStore } from './lib/handed-email-store.js'
 import {
   ClaudeLoginWatcher,
   LOGIN_OK,
@@ -7361,9 +7362,10 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       if (!lockHeld) throw new Error('This private action did not start because this daemon does not hold the active agent connection.')
       // A boards call in a granted scheduled run carries its grant, and is admitted on it alone after another
       // person's message reached the turn (lib/schedule-grant-run.mjs). Every other private tool is as before.
+      // The tool's name rides along: a consult on a call the agent placed runs lookups only (2026-12-14).
       privateCall = req.params.name.startsWith('boards_')
-        ? requireBoardsTurn({ requirePrivateTurn, tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID, runs: scheduleGrantRuns })
-        : requirePrivateTurn(privateTurns, PRIVATE_MARKER_PATHS, USER_ID)
+        ? requireBoardsTurn({ requirePrivateTurn, tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID, runs: scheduleGrantRuns, toolName: req.params.name })
+        : requirePrivateTurn(privateTurns, PRIVATE_MARKER_PATHS, USER_ID, req.params.name)
     }
     catch (err) {
       // A refused call on a PEER agent's turn is counted (ids and the tool's name only, no content), so the
@@ -7392,7 +7394,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         if (req.params.name === 'reply' && req.params.arguments?._hoai_reply_helper !== undefined) {
           privateTurns.requireReplyHelper(req.params.arguments._hoai_reply_helper)
         }
-        privateCall = turnAwarePrivateTurn({ tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID })
+        privateCall = turnAwarePrivateTurn({ tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID, toolName: req.params.name })
       }
     } catch (err) {
       try { log(`private turn: refused ${req.params.name}: ${(err as Error).message}`) } catch { /* A diagnostic line never changes the refusal. */ }
@@ -10210,6 +10212,8 @@ const CURSOR_FILE_PATH = resolveCursorFilePath({
   assistantId: ASSISTANT_ID,
   cwd: process.cwd(),
 })
+// The email this agent's sessions were handed, per chat, beside the cursor file (lib/handed-email-store.ts).
+const handedEmails = openHandedEmailStore(handedEmailFilePath(CURSOR_FILE_PATH))
 const recordHelperAccountAnswer = createHelperAnswerRecorder({
   env: process.env, home: homedir(), assistantId: ASSISTANT_ID, stateDir: pathDirname(CURSOR_FILE_PATH),
   projectDir: sessionBinder.projectDirectory, cwd: LAUNCH_CWD,
@@ -13678,6 +13682,7 @@ async function pollChat(chatId: string): Promise<void> {
               sender: pollStoredSenderOf(m),
               pendingEmptySystem: isPendingEmptySystem(m),
               sentDateMs: sentDateToMs(m.message.sentDate),
+              emailHanded: isExternalEmailSenderType(pollSenderTypeOf(m)) && handedEmails.has(chatId, m.message.id),
             })),
             lastSeen,
             maxForward: MAX_RESTART_RECOVERY_FORWARD,
@@ -16976,7 +16981,7 @@ const voiceRpc = new VoiceRpcHandler({
             content,
             actingUserId: consult.actor?.actingUserId ?? null,
             chatId: consult.chatId,
-            consult: { consultId: consult.consultId, deadline: consult.actor?.deadline ?? null },
+            consult: { consultId: consult.consultId, deadline: consult.actor?.deadline ?? null, scope: consult.actor?.scope },
           })
           : dispatch?.actor
             ? privateTurns.deliver({
@@ -21706,6 +21711,8 @@ async function main(): Promise<void> {
       if (handed) deliveryProof.noteHanded(handed.chatId, handed.messageId)
       // An email card now in the session turns read for the owner. Never waited on, never throws into the send.
       void emailReadAck.handed(args[0])
+      // And is saved as handed, so restart recovery skips it and only it (lib/handed-email-store.ts).
+      noteHandedEmail(handedEmails, args[0])
     })
   await mcp.connect(transport)
   log('MCP server connected over stdio')

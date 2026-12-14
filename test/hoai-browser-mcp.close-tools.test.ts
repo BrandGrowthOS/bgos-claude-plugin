@@ -43,6 +43,7 @@ interface FixtureState {
   online: boolean
   closeAnswer: string
   resolveFail: number
+  resolveDelayMs?: number
   initAnswer: string | null
 }
 
@@ -74,6 +75,7 @@ async function rig(t: TestContext) {
     frames.push({ path: pathname, actor, body, at: Date.now() })
     const answer = (value: unknown, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)) }
     if (pathname === '/api/v1/browser/profile-sync/rpc/resolve') {
+      if (state.resolveDelayMs) await wait(state.resolveDelayMs)
       if (state.resolveFail) return answer({ message: 'fixture resolve failure' }, state.resolveFail)
       return answer({ managed: true, actingUserId: actor, assistantId: 42, profileId, state: writerOf(actor), ...(writerOf(actor) === 'active' ? { authority: authority(actor) } : {}) })
     }
@@ -130,6 +132,158 @@ async function rig(t: TestContext) {
 const resolves = (frames: Frame[], since: number) => frames.filter(frame => frame.path.endsWith('/resolve') && frame.at >= since).length
 // Calls of a tool that reached the browser (the managed /call route) since a moment.
 const browserCalls = (frames: Frame[], name: string, since: number) => frames.filter(frame => frame.path.endsWith('/call') && frame.at >= since && frame.body?.message?.params?.name === name).length
+
+const senderRefusal = 'This browser action was not sent because its current sender could not be verified. Send a new message in your HOAI chat and try again. Nothing ran.'
+
+test('a sender refusal keeps the browser tools until the next live call without a refresh', async t => {
+  const f = await rig(t)
+  assert.deepEqual(await f.clientTools(), ALL_NAMES)
+  const changes = f.listChanged(), before = f.frames.length
+  f.turn(false)
+  for (const name of ['browser_snapshot', 'hoai_browser_open_session', 'hoai_browser_status']) {
+    const call = await f.request('tools/call', { name, arguments: {} })
+    assert.equal(text(call), senderRefusal)
+    assert.equal(call.result?.isError, name !== 'hoai_browser_status')
+  }
+  assert.equal(f.listChanged(), changes, 'refusing a sender must not announce a host change')
+  assert.deepEqual(await f.clientTools(), ALL_NAMES)
+  assert.deepEqual(await f.listNow(), ALL_NAMES, 'an explicit list keeps the same tools between turns')
+  assert.equal(f.frames.length, before, 'neither a refused call nor a list contacts the host')
+  f.turn(true)
+  const next = await f.request('tools/call', { name: 'browser_snapshot', arguments: {} })
+  assert.equal(text(next), 'exact profile result')
+  assert.equal(browserCalls(f.frames.slice(before), 'browser_snapshot', 0), 1)
+  assert.equal(f.listChanged(), changes)
+})
+
+test('a sender refusal preserves only what this connection was shown', async t => {
+  const f = await rig(t)
+  f.turn(false)
+  assert.deepEqual(await f.listNow(), ['hoai_browser_status'], 'no tools have been listed yet')
+  f.turn(true)
+  assert.deepEqual(await f.listNow(), ALL_NAMES)
+  f.turn(true, { actingUserId: GUEST })
+  assert.deepEqual(await f.listNow(), GUEST_NAMES)
+  f.turn(false, { actingUserId: GUEST })
+  assert.deepEqual(await f.listNow(), GUEST_NAMES)
+  const call = await f.request('tools/call', { name: 'browser_type', arguments: { submit: true } })
+  assert.equal(text(call), senderRefusal)
+  assert.equal(call.result?.isError, true)
+})
+
+test('a refused guest sees the same tool descriptors as the owner but cannot call them', async t => {
+  const f = await rig(t)
+  const tools = (await f.request('tools/list')).result?.tools
+  assert.deepEqual(tools?.map(tool => tool.name), ALL_NAMES)
+  const before = f.frames.length
+  f.turn(false, { actingUserId: GUEST })
+  assert.deepEqual((await f.request('tools/list')).result?.tools, tools)
+  const call = await f.request('tools/call', { name: 'browser_snapshot', arguments: {} })
+  assert.equal(call.result?.isError, true)
+  assert.equal(text(call), senderRefusal)
+  assert.equal(f.frames.length, before)
+})
+
+async function reconnectBetweenTurns(t: TestContext) {
+  const f = await rig(t)
+  assert.deepEqual(await f.clientTools(), ALL_NAMES)
+  await f.request('tools/call', { name: 'hoai_browser_close_session', arguments: {} })
+  f.state.online = false
+  await f.request('tools/call', { name: 'hoai_browser_status', arguments: {} })
+  assert.deepEqual(await f.clientTools(), ['hoai_browser_status'])
+
+  const offline = f.listChanged()
+  f.state.online = true
+  f.state.writer = 'active'
+  assert.equal(text(await f.request('tools/call', { name: 'browser_snapshot', arguments: {} })), 'exact profile result')
+  assert.equal(f.listChanged(), offline + 1)
+  // The client answers the reconnect notification after the turn has ended.
+  f.turn(false)
+  const before = f.frames.length
+  assert.deepEqual(await f.clientTools(), ['hoai_browser_status'])
+  assert.equal(f.frames.length, before)
+  assert.equal(f.listChanged(), offline + 1)
+  return f
+}
+
+test('a reconnect listed between turns announces the browser tools once on the next live resolve', async t => {
+  const f = await reconnectBetweenTurns(t)
+  const changes = f.listChanged()
+  f.turn(true)
+  assert.equal(text(await f.request('tools/call', { name: 'hoai_browser_status', arguments: {} })), 'exact profile result')
+  assert.deepEqual(await f.clientTools(), ALL_NAMES, 'the client recovers without a manual list or restart')
+  assert.equal(f.listChanged(), changes + 1, 'only one recovery notification')
+})
+
+test('an idle live turn recovers a missed reconnect once without a client request', async t => {
+  const f = await reconnectBetweenTurns(t)
+  const changes = f.listChanged(), before = f.frames.length
+  await wait(PROBE_MS + 300)
+  assert.equal(f.frames.length, before, 'no probe traffic while the sender is unverified')
+  assert.equal(f.listChanged(), changes)
+
+  f.turn(true)
+  await wait(2 * PROBE_MS + 500)
+  assert.equal(f.listChanged(), changes + 1, 'the probe announces once without a live request')
+  assert.deepEqual(f.frames.slice(before).map(frame => frame.path), ['/api/v1/browser/profile-sync/rpc/resolve'])
+  assert.deepEqual(await f.clientTools(), ALL_NAMES)
+  assert.equal(f.listChanged(), changes + 1)
+})
+
+test('a refused guest never reuses the sender from an earlier owner probe', async t => {
+  const f = await rig(t)
+  assert.deepEqual(await f.clientTools(), ALL_NAMES)
+  f.state.writer = 'stopped'
+  f.state.online = false
+  assert.deepEqual(await f.listNow(), ['hoai_browser_status'])
+  const offline = f.listChanged(), start = f.frames.length
+  f.state.writer = 'active'
+  f.state.online = true
+  await until(() => f.listChanged() > offline)
+  assert.ok(f.frames.slice(start).some(frame => frame.path.endsWith('/resolve') && frame.actor === f.frames[0].actor))
+
+  f.turn(false, { actingUserId: GUEST })
+  const before = f.frames.length, changes = f.listChanged()
+  assert.deepEqual(await f.clientTools(), ['hoai_browser_status'])
+  await wait(2 * PROBE_MS + 500)
+  assert.equal(f.frames.length, before, 'no probe traffic for the refused guest')
+  assert.equal(f.listChanged(), changes, 'the reconnect notice stays pending')
+})
+
+test('a live request racing the reconnect probe shares one resolve and one notification', async t => {
+  const f = await reconnectBetweenTurns(t)
+  const changes = f.listChanged(), before = f.frames.length
+  // Keep discovery in flight until the request can join it, within the profile timeout.
+  f.state.resolveDelayMs = 400
+  f.turn(true)
+  await until(() => f.frames.length > before, 2 * PROBE_MS + 500)
+  assert.ok(f.frames[before].path.endsWith('/resolve'))
+  assert.equal(f.listChanged(), changes)
+  const call = await f.request('tools/call', { name: 'browser_snapshot', arguments: {} })
+  f.state.resolveDelayMs = 0
+  assert.equal(text(call), 'exact profile result')
+  const frames = f.frames.slice(before)
+  assert.equal(resolves(frames, 0), 1, 'the request joined the active probe')
+  assert.equal(browserCalls(frames, 'browser_snapshot', 0), 1)
+  assert.equal(f.listChanged(), changes + 1)
+  assert.deepEqual(await f.clientTools(), ALL_NAMES)
+  assert.equal(f.listChanged(), changes + 1)
+})
+
+test('an offline change listed after the turn ends clears the previous browser tools', async t => {
+  const f = await rig(t)
+  assert.deepEqual(await f.clientTools(), ALL_NAMES)
+  await f.request('tools/call', { name: 'hoai_browser_close_session', arguments: {} })
+  const changes = f.listChanged()
+  f.state.online = false
+  await f.request('tools/call', { name: 'hoai_browser_status', arguments: {} })
+  assert.equal(f.listChanged(), changes + 1)
+  f.turn(false)
+  const before = f.frames.length
+  assert.deepEqual(await f.clientTools(), ['hoai_browser_status'])
+  assert.equal(f.frames.length, before)
+  assert.equal(f.listChanged(), changes + 1)
+})
 
 test('after the agent\'s close, its tools stay listed, and are there at the first search of the next turn without a status call', async t => {
   const f = await rig(t)
@@ -208,12 +362,17 @@ test('a call on the closed browser still resolves fresh: refused with the state\
 
 test('with the desktop app closed the list is still the status tool alone: only a closed browser on a reachable desktop keeps the tools', async t => {
   const f = await rig(t)
-  await f.clientTools()
+  assert.deepEqual(await f.clientTools(), ALL_NAMES)
+  const changes = f.listChanged()
   await f.request('tools/call', { name: 'hoai_browser_close_session', arguments: {} })
   f.state.online = false
   const status = await f.request('tools/call', { name: 'hoai_browser_status', arguments: {} })
+  assert.match(text(status), /desktop app is not running or not signed in/)
+  assert.equal(f.listChanged(), changes + 1, 'losing the desktop still announces the change')
   assert.doesNotMatch(text(status), /^browser_profile_/, 'a closed desktop app is said as not running, not as a browser state')
   assert.deepEqual(await f.clientTools(), ['hoai_browser_status'])
+  f.turn(false)
+  assert.deepEqual(await f.listNow(), ['hoai_browser_status'])
 })
 
 test('a client that never held the browser\'s tools gets the status tool alone while its browser is closed', async t => {
