@@ -2,9 +2,13 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.92.27
+## 0.92.29
 
-On Windows, watch-only agent windows now start in your home folder so the Helper can update while they are open. The Helper reopens windows it closes for an update, even if the update fails. If a window from an older Helper is still open after a reinstall, close it by hand. The Helper will try again automatically.
+On Windows, watch-only agent windows now start in your home folder so the Helper can update while they are open. The Helper reopens windows it closes for an update, even if the update fails. If an older Helper is still running and the update is stuck, close the agent windows or turn off **Show agent windows**. Keep them closed until the update finishes, which can take up to an hour. After a reinstall, close any windows left open by the older Helper by hand. The setting can no longer close them.
+
+## 0.92.28
+
+An agent you switched off is no longer started again from an old list. When the computer cannot read from the server which agents to keep running, it uses the last list it got: for 15 minutes it may start a stopped agent from it, and for 1 hour it may restart one that is running. After that it starts and restarts nothing until the server answers, and says why once in its log. It used to act on that list for up to 24 hours.
 
 ## 0.92.26
 

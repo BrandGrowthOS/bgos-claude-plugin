@@ -280,6 +280,24 @@ test('busy swap retries EBUSY and EPERM three times at three-second intervals', 
   }
 })
 
+test('only a busy move of the live bin can point to an older window', async () => {
+  const live = watcherHome(HOME)
+  for (const entry of ['bin', 'lib', 'next/bin']) {
+    const m = await busyBin('EBUSY', 0)
+    const fs = {
+      ...m.fs,
+      rename(from: string, to: string) {
+        if (from === live + '/' + entry) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+        m.fs.rename(from, to)
+      },
+    }
+    const result = await swapStagedBundle({ home: HOME, fs, sleep: m.sleep })
+    assert.equal(result.ok, false, entry)
+    assert.deepEqual(m.sleeps, [3000, 3000, 3000], entry)
+    assert.equal(result.busyBin, entry === 'bin', entry)
+  }
+})
+
 test('rollback retries both busy moves and restores the live and staged bundles', async () => {
   const m = await busyBin('EBUSY', 0)
   const live = watcherHome(HOME)

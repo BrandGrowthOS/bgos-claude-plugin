@@ -430,7 +430,7 @@ test('a swap uses the same viewer folder spelling as the pass', async () => {
   assert.equal(stateOf(WINDOWS, m.fs).bundleRefresh.ok, true)
 })
 
-const olderWindowMessage = 'An agent window opened by the older Helper is still open. Close it and the update will finish.'
+const olderWindowCode = 'watcher_refresh_failed:older_window_open'
 
 function olderWindow(fs: ReturnType<typeof memoryFs>) {
   const bin = at(WINDOWS, watcherDir(WINDOWS), 'bin')
@@ -452,7 +452,7 @@ function olderWindow(fs: ReturnType<typeof memoryFs>) {
   return { host, older, get moves() { return moves } }
 }
 
-test('an older unrecorded viewer blocks bin until the owner closes it and the next retry finishes', async () => {
+test('the hourly refresh reports the older window code and succeeds after the owner closes it', async () => {
   const { fs } = await staleMachine(WINDOWS)
   const held = olderWindow(fs)
   const { host, older } = held
@@ -476,10 +476,10 @@ test('an older unrecorded viewer blocks bin until the owner closes it and the ne
   assert.equal(stateOf(WINDOWS, fs).bundleRefresh.ok, true)
   assert.equal(fs.readFile(liveEntry(WINDOWS)), '// bin/hoai-watcher.mjs 0.63.2\n')
   assert.deepEqual(host.kills, [])
-  assert.equal(waiting.backend.beats()[0].env.watcherHealth.bundle.lastRefresh.outcome, olderWindowMessage)
+  assert.equal(waiting.backend.beats()[0].env.watcherHealth.bundle.lastRefresh.outcome, olderWindowCode)
 })
 
-test('the update step tells the owner which older window to close', async () => {
+test('the update step reports the older window code under the known refresh failure prefix', async () => {
   const { fs } = await staleMachine(WINDOWS)
   const { host } = olderWindow(fs)
   // Keep the automatic attempt on cooldown so only the requested update runs.
@@ -490,7 +490,7 @@ test('the update step tells the owner which older window to close', async () => 
   assert.equal(progress?.state, 'done')
   const refresh = progress.steps.find((step: { kind: string }) => step.kind === 'refresh_watcher')
   assert.equal(refresh?.state, 'skipped')
-  assert.equal(refresh?.message, olderWindowMessage)
+  assert.equal(refresh?.message, olderWindowCode)
   assert.deepEqual(host.kills, [])
 })
 

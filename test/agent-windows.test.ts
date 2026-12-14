@@ -44,6 +44,7 @@ import {
   CLOSE_VIEWER_SCRIPT,
   closeViewersForSwap,
   findTool,
+  hasOlderViewer,
   hasUtf8Locale,
   runWindowsPass,
   splitTmuxFields,
@@ -599,6 +600,25 @@ test('ambiguous children grant no close and preserve the pending launch until th
   table.pop()
   await runWindowsPass(winCtx(fx, fs, rows, false, restored, T0 + 2 * MIN) as any)
   assert.deepEqual(fx.kills, [[43, 'SIGTERM']])
+})
+
+test('a viewer carrying a launch value is not an older window', async () => {
+  const { ctx, viewer, fx } = await launchedViewer()
+  assert.equal(await hasOlderViewer(ctx), false)
+  viewer.CommandLine = viewerCommand(42, '1')
+  assert.equal(await hasOlderViewer(ctx), true, 'the same command without the launch value is from an older Helper')
+  assert.deepEqual(fx.kills, [])
+})
+
+test('duplicate PID rows stop the windows pass without losing a pending launch', async () => {
+  const { fx, fs, rows, table, opened, viewer } = await pendingViewer()
+  table.push(viewer, proc(viewer.ProcessId, 1, 'other'))
+  const off = await runWindowsPass(winCtx(fx, fs, rows, false, opened.memory, T0 + MIN) as any)
+  assert.equal(fx.execs.some(({ args }) => args.includes(CLOSE_VIEWER_SCRIPT)), false)
+  assert.deepEqual(off.memory.viewerLaunches, opened.memory.viewerLaunches)
+  table.pop()
+  await runWindowsPass(winCtx(fx, fs, rows, false, off.memory, T0 + 2 * MIN) as any)
+  assert.deepEqual(fx.kills, [[viewer.ProcessId, 'SIGTERM']])
 })
 
 test('duplicate PIDs and a missing row cannot erase a bound viewer or prevent reopening after release', async () => {

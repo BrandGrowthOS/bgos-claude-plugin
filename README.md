@@ -179,10 +179,14 @@ launchd / systemd --user
   if the update fails. If Windows reports a busy file or denies the move, the
   Helper retries three times at three-second intervals.
 
-  **If an update is stuck after a reinstall**, close any watch-only agent
-  windows left open by the older Helper. Turning off Show agent windows cannot
-  close those windows. The Helper tries again automatically within an hour.
-  To bring the windows back after the update, turn the setting off and on.
+  **If an older Helper is still running and the update is stuck**, close the
+  agent windows or turn off **Show agent windows**. Keep the windows closed
+  until the update finishes, which can take up to an hour.
+
+  **After a reinstall**, close any agent windows left open by the older Helper
+  by hand. Turning off **Show agent windows** cannot close those windows.
+  The Helper retries automatically within an hour. To bring the windows back
+  after the update, turn the setting off and on.
 - **The installed plugin, at every launch.** `run.sh` resolves the plugin root
   each time it starts hoai: a marketplace agent reads its install record
   (`<config dir>/plugins/installed_plugins.json`, honouring `CLAUDE_CONFIG_DIR`),
