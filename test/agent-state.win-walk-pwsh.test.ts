@@ -21,6 +21,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import * as agentState from '../lib/agent-state.ts'
+import { WIN32_PROCESS_SCRIPT } from '../lib/process-tree.mjs'
 
 const PWSH = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], { timeout: 60_000 }).status === 0
 const skip = PWSH ? false : 'pwsh is not installed'
@@ -126,14 +127,39 @@ test('pwsh: the walk prints the chain up to the first claude, opening each hop o
   const rows = JSON.parse(run.stdout)
   assert.deepEqual(rows[0], { ProcessId: DAEMON.pid, ParentProcessId: DAEMON.ppid, Name: 'bun.exe', CreationDate: DAEMON.created, CommandLine: null }, 'round 1 JSON')
   assert.equal(rows[1].CommandLine, LAUNCH.command)
-  assert.deepEqual(reading(DAEMON.pid, run), { readable: true, pid: CLAUDE.pid })
+  assert.deepEqual(reading(DAEMON.pid, run), { readable: true, pid: CLAUDE.pid, startedAtMs: CLAUDE.created })
 })
 
 test('pwsh: an npm claude (node running cli.js) stops the walk by its command line', { skip }, async () => {
   const run = await runs.npm
   assert.equal(run.code, 0, run.stderr)
   assert.deepEqual(printed(run), [DAEMON.pid, LAUNCH.pid, NPM.pid])
-  assert.deepEqual(reading(DAEMON.pid, run), { readable: true, pid: NPM.pid })
+  assert.deepEqual(reading(DAEMON.pid, run), { readable: true, pid: NPM.pid, startedAtMs: NPM.created })
+})
+
+// The claude stamp (lib/claude-stamp.mjs) matches on pid AND start, exactly. On Windows the daemon's side
+// is the walk's FILETIME, the watcher's side is the listing's CreationDate: a start the two cut differently
+// would leave every claude unstamped. Both product expressions run here on the same creation times.
+test("pwsh: the walk's start and the watcher's listing start are the same ms for one creation time", { skip }, async () => {
+  const toMs = /long ms = [^;]+;/.exec(agentState.win32AncestryCommand(DAEMON.pid)!.args[3]!)?.[0]
+  const listed = /CreationDate = (\$\(if .*? else \{ \$null \}\));/.exec(WIN32_PROCESS_SCRIPT)?.[1]
+  assert.ok(toMs && listed, 'both product expressions are found')
+  // FILETIMEs (100 ns ticks) just above, just below and between whole ms: rounding either side would show.
+  const base = (BigInt(T0) + 11_644_473_600_000n) * 10_000n
+  const ticks = [0n, 1n, 4_999n, 5_000n, 5_001n, 9_994n, 9_995n, 9_999n].map((t) => base + t)
+  const run = await pwsh(
+    [
+      "$ErrorActionPreference = 'Stop';",
+      `Add-Type -TypeDefinition 'public static class HoaiMs { public static long Of(long created) { ${toMs} return ms; } }';`,
+      `$out = foreach ($ft in ${ticks.map((t) => `[int64]${t}`).join(',')}) {`,
+      // A CIM date carries whole microseconds, in local time.
+      '[pscustomobject]@{ CreationDate = [datetime]::FromFileTime($ft - ($ft % 10)) } | ForEach-Object {',
+      `[pscustomobject]@{ walk = [HoaiMs]::Of($ft); listed = ${listed} } } };`,
+      'ConvertTo-Json -Compress -InputObject @($out)',
+    ].join(' '),
+  )
+  assert.equal(run.code, 0, run.stderr)
+  assert.deepEqual(JSON.parse(run.stdout), ticks.map(() => ({ walk: T0, listed: T0 })))
 })
 
 test('pwsh: a pid gone mid walk ends the chain and the call still answers', { skip }, async () => {
