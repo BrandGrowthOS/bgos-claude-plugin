@@ -31,7 +31,13 @@ import {
 } from '../lib/private-turn.mjs'
 import { floorKey, markFloorAttached } from '../lib/floor-state.mjs'
 import { recordPrivateBoundary } from '../bin/hoai-private-turn-hook.mjs'
+import { VoiceRpcHandler, normalizeVoiceRpc } from '../lib/voice-rpc.ts'
 import type { VoiceRpcFrame } from '../lib/voice-rpc.ts'
+import { readFileSync } from 'node:fs'
+import ts from 'typescript'
+import { channelNotifyFor } from './helpers/channel-notify.ts'
+import { createScheduleGrantRuns, requireBoardsTurn } from '../lib/schedule-grant-run.mjs'
+import { voiceQuietCard } from '../lib/quiet-turn.mjs'
 
 const OWNER = 'user_owner'
 const T0 = Date.parse('2026-12-14T07:05:00.000Z')
@@ -151,4 +157,58 @@ test('the browser context is not live for a read-only turn', (t) => {
 test('a full turn keeps every tool, as before', () => {
   assert.doesNotThrow(() => assertTurnScope({ actingUserId: OWNER }, 'boards_update'))
   assert.doesNotThrow(() => assertTurnScope(null, 'schedule'))
+})
+
+// The whole path, nothing restated: the read stamped socket payload -> normalizeVoiceRpc -> VoiceRpcHandler.consult
+// (its delivery actor) -> server.ts notify, executed (privateTurns.deliver) -> the private turn hook -> the tracker ->
+// server.ts tool admission, executed, with the real gates. Dropping the scope at either hop turns this consult into a
+// full private turn, and the write below is then admitted.
+const serverSource = readFileSync('server.ts', 'utf8')
+const notifyStart = serverSource.indexOf('  notify: (content, meta, consult, dispatch) =>')
+const notifySource = serverSource.slice(notifyStart, serverSource.indexOf('  getIdentity: getVoiceIdentity,', notifyStart))
+const admissionStart = serverSource.indexOf('  // Freeze private authority at request admission')
+const admissionSource = serverSource.slice(admissionStart, serverSource.indexOf('  return trackMessageOperation(async () => {', admissionStart))
+function execute(body: string, bindings: Record<string, unknown>) {
+  const js = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText
+  return new Function(...Object.keys(bindings), js)(...Object.values(bindings))
+}
+
+test('a read stamped consult, through the real handler and the real server wiring, admits a read and refuses a write', async (t) => {
+  assert.ok(notifyStart > 0 && admissionStart > 0, 'the server.ts sections this test executes are found')
+  t.mock.timers.enable({ apis: ['Date'], now: T0 })
+  const f = fixture(t)
+  const cards: string[] = []
+  const wiring = execute(`return ({ ${notifySource} })`, {
+    get channelNotify(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
+    mcp: { notification: async (n: { params: { content: string } }) => { cards.push(n.params.content) } },
+    privateTurns: f.tracker, voiceQuietCard, USER_ID: OWNER,
+  })
+  const admit = (name: string) => execute(admissionSource + '\nreturn privateCall;', {
+    req: { params: { name, arguments: {} } }, lockHeld: true, privateTurns: f.tracker, PRIVATE_MARKER_PATHS: f.markerPaths, USER_ID: OWNER,
+    PRIVATE_HOOK: { registered: true }, PRIVATE_HOOK_MISSING_REFUSAL: 'hook missing', requirePrivateTurn, requireBoardsTurn,
+    turnAwarePrivateTurn, scheduleGrantRuns: createScheduleGrantRuns(),
+    log: () => {}, recordPeerRefusal: () => ({ line: '' }), pathDirname: () => f.root, CURSOR_FILE_PATH: join(f.root, 'cursor.json'), ASSISTANT_ID: '1299',
+  })
+  const handler = new VoiceRpcHandler({
+    config: { openaiApiKey: '', model: '', voice: '', persona: '', assistantId: '1299', userId: OWNER },
+    postAck: async () => {}, postResult: async () => {}, getIdentity: async () => null, log: () => {},
+    notify: wiring.notify, onConsultEnded: wiring.onConsultEnded,
+    timing: { consultTimeoutMs: 30_000 },
+  })
+
+  const done = handler.handle(normalizeVoiceRpc(JSON.parse(JSON.stringify(readStamped())))!)
+  await new Promise((r) => setImmediate(r))
+  await new Promise((r) => setImmediate(r))
+  assert.equal(cards.length, 1)
+  f.submit(cards[0]!)
+
+  const read = await admit('boards_query')
+  assert.notEqual(read?.isError, true, JSON.stringify(read))
+  assert.equal(read.actingUserId, OWNER, 'the read runs as the owner on the call')
+  const write = await admit('boards_update')
+  assert.equal(write?.isError, true, 'a write on a read consult is refused')
+  assert.equal(write.content[0].text, PRIVATE_TURN_READ_ONLY_REFUSAL)
+
+  assert.equal(handler.resolveConsult(RPC, 'It raised 412 meals this week.'), 'resolved')
+  await done
 })

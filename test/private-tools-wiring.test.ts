@@ -177,9 +177,10 @@ test('a read-only voice turn admits lookups and refuses every write at admission
     req: { params: { name, arguments: args } }, lockHeld: true, privateTurns: {}, PRIVATE_MARKER_PATHS: [], PRIVATE_HOOK: { registered: true },
     PRIVATE_HOOK_MISSING_REFUSAL: 'hook missing', USER_ID: 'user_owner', log: () => {},
     // The real scope check, as the real gates run it, on the tool name the admission passes them.
-    requirePrivateTurn: (_tracker: unknown, _paths: unknown, _owner: unknown, tool?: string) => { privateTurnModule.assertTurnScope(readTurn, tool ?? ''); return readTurn },
+    // A stub that lets a missing tool name through, so the test fails if the admission ever stops passing the name.
+    requirePrivateTurn: (_tracker: unknown, _paths: unknown, _owner: unknown, tool?: string) => { if (tool) privateTurnModule.assertTurnScope(readTurn, tool); return readTurn },
     requireBoardsTurn, scheduleGrantRuns: createScheduleGrantRuns(),
-    turnAwarePrivateTurn: ({ toolName }: { toolName?: string }) => { privateTurnModule.assertTurnScope(readTurn, toolName ?? ''); return readTurn },
+    turnAwarePrivateTurn: ({ toolName }: { toolName?: string }) => { if (toolName) privateTurnModule.assertTurnScope(readTurn, toolName); return readTurn },
     resolveAuthorizedChat: () => ({ ok: false }), mainChatIds: [], groupChatIds: new Set(), peerSideThreadChats: new Set(),
     peerConvByChat: new Map(), closedPeerChats: new Set(), meetingChatIds: new Set(), meetingIdByChatId: new Map(),
   })
