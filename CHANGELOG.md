@@ -4,7 +4,7 @@ Notable changes to the HOAI Claude Code plugin.
 
 ## 0.92.24
 
-After a restart, your agent is no longer handed email it already received as if it were new. Mail that came in while it was down still reaches it.
+After a restart, your agent is no longer handed email it already received as if it were new. Mail that came in while it was down still reaches it, and so does an email that was held back and never shown to the agent before it stopped. The plugin keeps a small list of the emails each chat was actually given, beside its read position.
 
 ## 0.92.23
 

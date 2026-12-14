@@ -226,30 +226,56 @@ test('the recovery runs on the BOOT poll only, and its result is framed as backl
 // restart offered it again as backlog (Ava 871, chat 20396, message 382428).
 // Mail that came in while the agent was down sits ABOVE the cursor and is the
 // delta path's row; it still arrives.
+//
+// ONLY MAIL THE SESSION WAS HANDED (Data's review of #479): socket delivery
+// moves the cursor before the card is written, and a card held for an owner
+// turn can be dropped on exit. That mail sits below the cursor and was never
+// handed, so it must come back. `emailHanded` is true only for an id in the
+// saved list (lib/handed-email-store.ts), filled where emailReadAck fires.
 
-const mail = (id: number) => ({ ...row(id, 'user'), email: true })
+const handedMail = (id: number) => ({ ...row(id, 'user'), emailHanded: true })
 
 test('a mail the previous session was already handed is not offered again', () => {
-  assert.deepEqual(recover([row(10, 'assistant'), mail(11)], 11), [])
+  assert.deepEqual(recover([row(10, 'assistant'), handedMail(11)], 11), [])
 })
 
 test('an unanswered person behind an old mail still comes back, the mail does not', () => {
-  assert.deepEqual(recover([row(10, 'assistant'), row(11, 'user'), mail(12)], 12), [11])
+  assert.deepEqual(recover([row(10, 'assistant'), row(11, 'user'), handedMail(12)], 12), [11])
 })
 
 test('a mail above the cursor is left to the delta path, which still delivers it', () => {
   // Green before and after: it pins that the email rule reaches no further
   // than the rows below the cursor.
-  assert.deepEqual(recover([row(10, 'assistant'), mail(11)], 10), [])
+  assert.deepEqual(recover([row(10, 'assistant'), handedMail(11)], 10), [])
 })
 
-test('server.ts tells the recovery which rows are email, by the same sender type the poll labels', () => {
+test('a mail held for an owner turn and dropped on exit, never handed, comes back after a restart', () => {
+  // The cursor moved past 11 when the socket delivered it; the card was held
+  // and the session exited before it was written. Not in the saved list, so
+  // it is an unanswered row like any other.
+  const heldThenDropped = { ...row(11, 'user') }
+  assert.deepEqual(recover([row(10, 'assistant'), heldThenDropped], 11), [11])
+  assert.deepEqual(recover([row(10, 'assistant'), heldThenDropped, handedMail(12)], 12), [11])
+})
+
+test('server.ts skips only mail this session was handed, by the same sender type the poll labels', () => {
   const at = server.indexOf('selectRestartRecoveryIds({')
   assert.ok(at > 0)
   const call = server.slice(at, server.indexOf('nowMs: Date.now()', at))
   assert.match(
     call,
-    /email: isExternalEmailSenderType\(pollSenderTypeOf\(m\)\)/,
-    'the recovery rows must carry the email flag, or every restart re-offers old mail',
+    /emailHanded:\s*isExternalEmailSenderType\(pollSenderTypeOf\(m\)\)\s*&&\s*handedEmails\.has\(chatId, m\.message\.id\)/,
+    'the recovery rows must say which mail was handed, or a held and dropped mail is lost on restart',
+  )
+})
+
+test('server.ts fills the saved list at the one place a card counts as handed, beside the read ack', () => {
+  const at = server.indexOf('transport.send = (')
+  assert.ok(at > 0)
+  const wrapper = server.slice(at, server.indexOf('await mcp.connect(transport)', at))
+  assert.match(wrapper, /noteHandedEmail\(handedEmails, args\[0\]\)/)
+  assert.ok(
+    wrapper.indexOf('noteHandedEmail(') > wrapper.indexOf('writeToClaudeCode(...args).then('),
+    'noted only once the write to Claude Code resolved, never before',
   )
 })
