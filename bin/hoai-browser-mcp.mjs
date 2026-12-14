@@ -1008,8 +1008,9 @@ async function doResolveMode(context) {
 }
 
 // While a host is missing, look for it so the tools appear without a request.
+// Also retry a missed reconnect notice on the next live tick if the client stays idle.
 const probe = setInterval(() => {
-  if (mode !== "offline" || !clientInfo) return;
+  if ((mode !== "offline" && !retryListChange) || !clientInfo) return;
   if (!RELAY && !readDiscovery()) return;
   resolveMode().catch(() => {});
 }, RELAY_PROBE_MS);

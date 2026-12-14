@@ -43,6 +43,7 @@ interface FixtureState {
   online: boolean
   closeAnswer: string
   resolveFail: number
+  resolveDelayMs?: number
   initAnswer: string | null
 }
 
@@ -74,6 +75,7 @@ async function rig(t: TestContext) {
     frames.push({ path: pathname, actor, body, at: Date.now() })
     const answer = (value: unknown, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)) }
     if (pathname === '/api/v1/browser/profile-sync/rpc/resolve') {
+      if (state.resolveDelayMs) await wait(state.resolveDelayMs)
       if (state.resolveFail) return answer({ message: 'fixture resolve failure' }, state.resolveFail)
       return answer({ managed: true, actingUserId: actor, assistantId: 42, profileId, state: writerOf(actor), ...(writerOf(actor) === 'active' ? { authority: authority(actor) } : {}) })
     }
@@ -182,7 +184,7 @@ test('a refused guest sees the same tool descriptors as the owner but cannot cal
   assert.equal(f.frames.length, before)
 })
 
-test('a reconnect listed between turns announces the browser tools once on the next live resolve', async t => {
+async function reconnectBetweenTurns(t: TestContext) {
   const f = await rig(t)
   assert.deepEqual(await f.clientTools(), ALL_NAMES)
   await f.request('tools/call', { name: 'hoai_browser_close_session', arguments: {} })
@@ -201,12 +203,51 @@ test('a reconnect listed between turns announces the browser tools once on the n
   assert.deepEqual(await f.clientTools(), ['hoai_browser_status'])
   assert.equal(f.frames.length, before)
   assert.equal(f.listChanged(), offline + 1)
+  return f
+}
+
+test('a reconnect listed between turns announces the browser tools once on the next live resolve', async t => {
+  const f = await reconnectBetweenTurns(t)
+  const changes = f.listChanged()
+  f.turn(true)
+  assert.equal(text(await f.request('tools/call', { name: 'hoai_browser_status', arguments: {} })), 'exact profile result')
+  assert.deepEqual(await f.clientTools(), ALL_NAMES, 'the client recovers without a manual list or restart')
+  assert.equal(f.listChanged(), changes + 1, 'only one recovery notification')
+})
+
+test('an idle live turn recovers a missed reconnect once without a client request', async t => {
+  const f = await reconnectBetweenTurns(t)
+  const changes = f.listChanged(), before = f.frames.length
+  await wait(PROBE_MS + 300)
+  assert.equal(f.frames.length, before, 'no probe traffic while the sender is unverified')
+  assert.equal(f.listChanged(), changes)
 
   f.turn(true)
   await wait(2 * PROBE_MS + 500)
-  assert.equal(text(await f.request('tools/call', { name: 'hoai_browser_status', arguments: {} })), 'exact profile result')
-  assert.deepEqual(await f.clientTools(), ALL_NAMES, 'the client recovers without a manual list or restart')
-  assert.equal(f.listChanged(), offline + 2, 'only one recovery notification')
+  assert.equal(f.listChanged(), changes + 1, 'the probe announces once without a live request')
+  assert.deepEqual(f.frames.slice(before).map(frame => frame.path), ['/api/v1/browser/profile-sync/rpc/resolve'])
+  assert.deepEqual(await f.clientTools(), ALL_NAMES)
+  assert.equal(f.listChanged(), changes + 1)
+})
+
+test('a live request racing the reconnect probe shares one resolve and one notification', async t => {
+  const f = await reconnectBetweenTurns(t)
+  const changes = f.listChanged(), before = f.frames.length
+  // Keep discovery in flight until the request can join it, within the profile timeout.
+  f.state.resolveDelayMs = 400
+  f.turn(true)
+  await until(() => f.frames.length > before, 2 * PROBE_MS + 500)
+  assert.ok(f.frames[before].path.endsWith('/resolve'))
+  assert.equal(f.listChanged(), changes)
+  const call = await f.request('tools/call', { name: 'browser_snapshot', arguments: {} })
+  f.state.resolveDelayMs = 0
+  assert.equal(text(call), 'exact profile result')
+  const frames = f.frames.slice(before)
+  assert.equal(resolves(frames, 0), 1, 'the request joined the active probe')
+  assert.equal(browserCalls(frames, 'browser_snapshot', 0), 1)
+  assert.equal(f.listChanged(), changes + 1)
+  assert.deepEqual(await f.clientTools(), ALL_NAMES)
+  assert.equal(f.listChanged(), changes + 1)
 })
 
 test('an offline change listed after the turn ends clears the previous browser tools', async t => {

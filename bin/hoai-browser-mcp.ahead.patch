@@ -21,7 +21,14 @@
 +  // Refuse this request without changing the host mode or triggering a probe.
 +  if (context?.valid === false) return Promise.resolve({ mode: "offline", refusal: context });
    const key = relayClientId(context);
-@@ -1092,3 +1099,7 @@ async function handle(msg, entry) {
+@@ -1003,4 +1010,5 @@ async function doResolveMode(context) {
+ // While a host is missing, look for it so the tools appear without a request.
++// Also retry a missed reconnect notice on the next live tick if the client stays idle.
+ const probe = setInterval(() => {
+-  if (mode !== "offline" || !clientInfo) return;
++  if ((mode !== "offline" && !retryListChange) || !clientInfo) return;
+   if (!RELAY && !readDiscovery()) return;
+@@ -1092,3 +1100,7 @@ async function handle(msg, entry) {
    const { id, method, params } = msg;
 -  const send = response => { if (!entry?.cancelled) write(response); };
 +  const send = response => {
@@ -30,7 +37,7 @@
 +    write(response);
 +  };
    const reply = (result) => send({ jsonrpc: "2.0", id, result });
-@@ -1135,2 +1146,8 @@ async function handle(msg, entry) {
+@@ -1135,2 +1147,8 @@ async function handle(msg, entry) {
      const r = await resolveRequestMode();
 +    if (r.refusal === CONTEXT_REFUSAL) {
 +      // A reconnect can finish after the turn ends. If the client missed the new
@@ -39,7 +46,7 @@
 +      return reply({ tools: advertisedTools ?? [OFFLINE_TOOL] });
 +    }
      // Offline only because of the managed browser's own state on a browser that was reached (refusal.held: the host
-@@ -1168,3 +1185,3 @@ async function handle(msg, entry) {
+@@ -1168,3 +1186,3 @@ async function handle(msg, entry) {
    if (method === "tools/call") {
 -    if (refusesCompositeAction(params?.name, params?.arguments || {})) return reply({ content: [{ type: "text", text: FORM_CLICK_REQUIRED }], isError: true });
 +    if (context?.valid !== false && refusesCompositeAction(params?.name, params?.arguments || {})) return reply({ content: [{ type: "text", text: FORM_CLICK_REQUIRED }], isError: true });
