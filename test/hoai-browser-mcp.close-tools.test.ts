@@ -230,6 +230,26 @@ test('an idle live turn recovers a missed reconnect once without a client reques
   assert.equal(f.listChanged(), changes + 1)
 })
 
+test('a refused guest never reuses the sender from an earlier owner probe', async t => {
+  const f = await rig(t)
+  assert.deepEqual(await f.clientTools(), ALL_NAMES)
+  f.state.writer = 'stopped'
+  f.state.online = false
+  assert.deepEqual(await f.listNow(), ['hoai_browser_status'])
+  const offline = f.listChanged(), start = f.frames.length
+  f.state.writer = 'active'
+  f.state.online = true
+  await until(() => f.listChanged() > offline)
+  assert.ok(f.frames.slice(start).some(frame => frame.path.endsWith('/resolve') && frame.actor === f.frames[0].actor))
+
+  f.turn(false, { actingUserId: GUEST })
+  const before = f.frames.length, changes = f.listChanged()
+  assert.deepEqual(await f.clientTools(), ['hoai_browser_status'])
+  await wait(2 * PROBE_MS + 500)
+  assert.equal(f.frames.length, before, 'no probe traffic for the refused guest')
+  assert.equal(f.listChanged(), changes, 'the reconnect notice stays pending')
+})
+
 test('a live request racing the reconnect probe shares one resolve and one notification', async t => {
   const f = await reconnectBetweenTurns(t)
   const changes = f.listChanged(), before = f.frames.length
