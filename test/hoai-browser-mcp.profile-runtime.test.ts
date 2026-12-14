@@ -43,6 +43,7 @@ interface RequestBody {
 }
 interface Response {
   id?: RpcId
+  error?: { code: number; message: string }
   result: { content: { type: string; text: string }[]; isError?: boolean }
 }
 interface Frame {
@@ -62,7 +63,7 @@ interface Resolution {
 }
 interface FixtureState {
   busyOnce?: boolean
-  refuseAction?: boolean
+  actionReply?: { result?: Response['result']; error?: { code: number; message?: string } }
   managed: boolean
   writer: string
   invalid: ((value: Resolution) => Resolution) | null
@@ -115,8 +116,8 @@ async function rig(t: TestContext, owner = 'user_owner') {
     if (pathname.endsWith('/poll')) return answer({ status: 'pending', rpcId: pathname.split('/').at(-2), pollAfterMs: 25 })
     if (pathname === '/local') return answer({ jsonrpc: '2.0', id: body?.id, result: { tools: [{ name: 'local_trap' }] } })
     const message = body?.message
-    if (state.refuseAction && message?.method === 'tools/call') {
-      return answer({ status: 'done', message: { jsonrpc: '2.0', id: message.id, result: { isError: true, content: [{ type: 'text', text: 'Action refused' }] } } })
+    if (state.actionReply && message?.method === 'tools/call') {
+      return answer({ status: 'done', message: { jsonrpc: '2.0', id: message.id, ...state.actionReply } })
     }
     if (state.busyOnce && message?.method === 'tools/call') {
       state.busyOnce = false
@@ -156,6 +157,17 @@ async function rig(t: TestContext, owner = 'user_owner') {
   return { frames, state, request, send, publish, contextFile, responses, authority, pending, lastFrame, stderr: () => stderr }
 }
 
+async function mixedRig(t: TestContext, managed: boolean) {
+  const f = await rig(t, OWNER)
+  f.state.managed = managed
+  const host = agentHost(t)
+  submitMixed(host, outsideCards.reaction)
+  const turn = host.tracker.current({ markerPaths: host.markerPaths })
+  assert.equal(turn?.mixedTurn, true)
+  publishPrivateContext({ path: f.contextFile, secret, assistantId: f.authority(OWNER).assistantId, ownerUserId: OWNER, claudePid: process.pid, turn })
+  return f
+}
+
 for (const managed of [false, true]) {
   for (const [kind, outside] of Object.entries(outsideCards)) {
     test(`${managed ? 'profile' : 'relay'} browser explains a mixed turn with ${kind} only in its answer`, async t => {
@@ -193,18 +205,38 @@ for (const managed of [false, true]) {
   }
 
   test(`${managed ? 'profile' : 'relay'} keeps a refusal and the mixed turn notice together`, async t => {
-    const f = await rig(t, OWNER)
-    f.state.managed = managed
-    f.state.refuseAction = true
-    const host = agentHost(t)
-    submitMixed(host, outsideCards.reaction)
-    const turn = host.tracker.current({ markerPaths: host.markerPaths })
-    publishPrivateContext({ path: f.contextFile, secret, assistantId: f.authority(OWNER).assistantId, ownerUserId: OWNER, claudePid: process.pid, turn })
+    const f = await mixedRig(t, managed)
+    f.state.actionReply = { result: { isError: true, content: [{ type: 'text', text: 'Action refused' }] } }
     const { result } = await f.request()
     assert.deepEqual(result, { isError: true, content: [
       { type: 'text', text: 'Action refused' }, { type: 'text', text: mixedTurnNotice },
     ] })
+    const code = -32042
+    f.state.actionReply = { error: { code, message: 'host said no' } }
+    assert.deepEqual((await f.request()).error, { code, message: 'host said no\n' + mixedTurnNotice })
     assert.ok(!JSON.stringify(await f.request('tools/list', {})).includes(mixedTurnNotice))
+  })
+
+  test(`${managed ? 'profile' : 'relay'} keeps a local refusal free of the mixed turn notice`, async t => {
+    const f = await mixedRig(t, managed)
+    const count = f.frames.length
+    const answer = await f.request('tools/call', { name: 'browser_press_sequentially', arguments: {} })
+    assert.equal(answer.result.isError, true)
+    assert.ok(!JSON.stringify(answer).includes(mixedTurnNotice))
+    assert.equal(f.frames.length, count)
+  })
+
+  test(`${managed ? 'profile' : 'relay'} explains a mixed turn even if the host supplies no error message or result`, async t => {
+    const f = await mixedRig(t, managed)
+    const code = -32042
+    f.state.actionReply = { error: { code } }
+    const missingText = await f.request()
+    f.state.actionReply = {}
+    const empty = await f.request()
+    assert.deepEqual([missingText.error, empty.result], [
+      { code, message: mixedTurnNotice },
+      { isError: true, content: [{ type: 'text', text: mixedTurnNotice }] },
+    ])
   })
 
   test(`${managed ? 'profile' : 'relay'} browser calls carry the wake basis outside the unchanged MCP message`, async t => {

@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.27
+
+When someone else's message reaches your turn, a browser action or vault fill may need your approval. If the action fails, your agent now knows to end the turn and ask you to send the request on its own.
+
 ## 0.92.26
 
 If a browser request arrives after your turn ends, your agent still refuses it and keeps its browser tools for your next turn. If the desktop reconnects between turns, the tools come back on the next active turn without a restart. Your agent never retries the refused request.

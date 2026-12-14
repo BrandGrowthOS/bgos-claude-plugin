@@ -64,9 +64,9 @@
 +
 +function withTurnNotice(response) {
 +  const text = "This turn also carried someone else's message. If this does not go through, end your turn and ask your owner to send the request again on its own.";
-+  if (response.error) return { ...response, error: { ...response.error, message: response.error.message + "\n" + text } };
++  if (response.error) return { ...response, error: { ...response.error, message: response.error.message ? response.error.message + "\n" + text : text } };
 +  const result = response.result;
-+  if (!result) return response;
++  if (!result) return { ...response, result: { isError: true, content: [{ type: "text", text }] } };
 +  const content = Array.isArray(result.content) ? result.content : [];
 +  return { ...response, result: { ...result, content: [...content, { type: "text", text }] } };
 +}

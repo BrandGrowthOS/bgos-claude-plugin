@@ -15,19 +15,24 @@ const scheduled = { kind: 'owner_task', id: String(task) }
 const message = (frame: { messageId?: number }) => ({ kind: 'owner_message', id: String(frame.messageId) })
 const published = (host: Host) => readPrivateJson(privateContextPath(host.root, AGENT)).context
 
-async function check(host: Host, expected: unknown, actor = 'owner') {
+async function check(host: Host, expected: unknown, actor = 'owner', mixedTurn?: true) {
   assert.equal(host.browser(), actor)
-  const signed = published(host).basis
+  const context = published(host)
+  const signed = context.basis
+  assert.equal(context.mixedTurn, mixedTurn, 'signed browser context')
   const call = await admitCall(host, 'vault_fill_prepare')
   if (actor === 'nobody') {
     assert.deepEqual(signed, expected, 'signed browser context')
     assert.ok('refused' in call)
   } else {
     assert.ok('privateCall' in call)
-    const vault = (call.privateCall as { basis: unknown }).basis
+    const { basis: vault, mixedTurn: vaultMixed } = call.privateCall as { basis: unknown; mixedTurn?: boolean }
     assert.deepEqual({ signed, vault }, { signed: expected, vault: expected })
+    assert.equal(vaultMixed, mixedTurn, 'vault admission')
   }
 }
+
+const checkMixed = (host: Host) => check(host, null, 'owner', true)
 
 test('the opening owner message names itself even when its text looks like a wake', async t => {
   const host = agentHost(t)
@@ -73,7 +78,7 @@ test('a wake after outside content cannot use an email reason that needs approva
   const host = agentHost(t)
   host.card(emailFrame('Check this page'))
   host.submit(host.card(wake()))
-  await check(host, null)
+  await checkMixed(host)
 })
 
 for (const [source, prompt] of Object.entries({
@@ -87,7 +92,8 @@ for (const [source, prompt] of Object.entries({
     host.submit(prompt(host))
     await check(host, null, 'nobody')
     host.submit(host.card(wake()))
-    await check(host, null)
+    if (source === 'paste') await check(host, null)
+    else await checkMixed(host)
   })
 }
 
@@ -207,7 +213,7 @@ test('a wake joining a running email turn without a restart names null', async t
   const host = agentHost(t)
   host.submit(host.card(emailFrame('Open the page in this email')))
   host.submit(host.card(wake()))
-  await check(host, null)
+  await checkMixed(host)
 })
 
 for (const hook of [false, true]) {
@@ -281,19 +287,49 @@ test('a later owner prompt cannot name the owner in a turn opened by email', asy
   const host = agentHost(t)
   host.submit(host.card(emailFrame('Check the page')))
   host.submit(host.card(ownerFrame('Continue')))
-  await check(host, null)
+  await checkMixed(host)
   host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER }))
-  await check(host, null)
+  await checkMixed(host)
 })
 
 for (const [kind, outside] of Object.entries(outsideCards)) {
+  test(`a second owner prompt after an injected card explains the mixed turn (${kind})`, async t => {
+    const host = agentHost(t)
+    host.submit(host.card(ownerFrame('First request')))
+    outside(host)
+    host.submit(host.card(ownerFrame('Second request')))
+    await checkMixed(host)
+  })
+
+  test(`a scheduled wake just after an outside card explains the mixed turn (${kind})`, async t => {
+    const host = agentHost(t)
+    outside(host)
+    host.submit(host.card(wake()))
+    await checkMixed(host)
+  })
+
+  test(`the marker for an outside card explains the mixed turn before the forwarder line arrives (${kind})`, async t => {
+    const host = agentHost(t)
+    host.prompt(outside(host)).mark()
+    host.submit(host.card(ownerFrame('Continue')))
+    await checkMixed(host)
+  })
+
+  test(`an outside card before Stop leaves no notice on an unnamed owner turn (${kind})`, async t => {
+    const host = agentHost(t)
+    host.submit(outside(host))
+    host.stop()
+    host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER }))
+    await check(host, null)
+  })
+
   test(`mixed turn with ${kind} stays unnamed until Stop in either display order`, async t => {
     for (const ownerFirst of [false, true]) {
       const host = agentHost(t)
       submitMixed(host, outside, ownerFirst)
-      await check(host, null)
+      await checkMixed(host)
       host.submit(host.card(ownerFrame('Please sign in again')))
-      await check(host, null)
+      await checkMixed(host)
       host.stop()
       const next = ownerFrame('Sign in on its own')
       host.submit(host.card(next))
@@ -332,7 +368,7 @@ test('an email prompt with a killed hook prevents a later owner message naming t
   const host = agentHost(t)
   const owner = ownerAfterUnmarkedEmail(host)
   assert.deepEqual(await sendAdmitted(host), { ...message(owner), askOwner: true })
-  await check(host, null)
+  await checkMixed(host)
   host.stop()
   assert.equal(await sendAdmitted(host), `refused: ${PRIVATE_TURN_REFUSAL}`)
   const next = ownerFrame('New request')
@@ -464,6 +500,7 @@ for (const mismatch of ['different card', 'different chat', 'posted elsewhere', 
       host.stop()
     }
     host.submit(tap())
-    await check(host, null, mismatch === 'replay' ? 'nobody' : 'owner')
+    if (mismatch === 'email opener') await checkMixed(host)
+    else await check(host, null, mismatch === 'replay' ? 'nobody' : 'owner')
   })
 }
