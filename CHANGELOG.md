@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.23
+
+On a call your agent placed, what you ask aloud is a lookup only turn: the agent can read boards, schedules and artifacts for you, and anything that changes, sends or approves, the vault and the browser are refused. The browser privacy file is refreshed from the desktop app.
+
 ## 0.92.22
 
 After an install, update or relaunch, one prompt reaches the agent once. The launcher removes duplicate entries it wrote and reuses hooks already supplied by an enabled plugin or your settings.
