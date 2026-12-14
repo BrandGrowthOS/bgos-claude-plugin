@@ -2,9 +2,13 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.92.27
+## 0.92.29
 
 When someone else's message reaches your turn, a browser action or vault fill may need your approval. If the action fails, your agent now knows to end the turn and ask you to send the request on its own.
+
+## 0.92.28
+
+An agent you switched off is no longer started again from an old list. When the computer cannot read from the server which agents to keep running, it uses the last list it got: for 15 minutes it may start a stopped agent from it, and for 1 hour it may restart one that is running. After that it starts and restarts nothing until the server answers, and says why once in its log. It used to act on that list for up to 24 hours.
 
 ## 0.92.26
 
