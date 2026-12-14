@@ -113,6 +113,7 @@ import {
 } from '../lib/plugin-cli.mjs'
 import {
   ensureHookEntries,
+  retireCloneHooks,
   ensureMarketplaceAutoUpdate,
   preseedClaudeTrust,
 } from '../lib/claude-preseed.mjs'
@@ -2860,6 +2861,8 @@ export async function superviseClaude(args, opts = {}) {
     const relaunch = spawnsSoFar > 0
     spawnsSoFar += 1
     const method = relaunchInstallMethod({ scriptDir, env, home })
+    // The login (and its enabled plugins) can change between two children.
+    opts.prepareHooks?.(method, relaunch)
     // Built at every spawn: main() adds the plan's env before the first one.
     const childEnv = childEnvWithoutSupervision(env, platform)
     // Supervised, the gate is handled whatever detection says: every launch
@@ -4599,13 +4602,24 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
   // The attach scope is the one entry an inherited value must NOT win: it says
   // which agent THIS launch is for (lib/attach-scope.mjs).
   applyAttachScope(env, plan.attachScope, plan.attachScopeDir)
-  if (plan.hooks) {
-    const register = opts.registerHooks ?? ensureHookEntries
+  // Recheck the selected profile just before every child reads its settings.
+  // Marketplace launches may retire stale clone entries but never add any.
+  const prepareHooks = (method, relaunch) => {
     try {
-      // Best effort, every launch: a folder scaffolded before the rail existed,
-      // or one whose settings file a concurrent claude rewrote, gets it back
-      // here or never.
-      register(plan.hooks)
+      const configDir = claudeConfigDir({ env, home })
+      if (method === 'marketplace') {
+        retireCloneHooks({ settingsPath: joinDir(joinDir(cwd, '.claude'), 'settings.local.json'), configDir })
+        return
+      }
+      const hooks = relaunch ? hookRegistrationFor({
+        cwd, method,
+        scriptDir: hookScriptDirFor({
+          cwd, scriptDir, readFile, exists: existsSync,
+          serverName: resolveChannelSpec({ cwd, env, home, readFile, scriptDir }).serverName,
+        }),
+      }) : plan.hooks
+      const register = opts.registerHooks ?? ensureHookEntries
+      if (hooks) register({ ...hooks, configDir })
     } catch (err) {
       console.error(`[hoai] could not register the activity hooks: ${err?.message ?? err}`)
     }
@@ -4668,6 +4682,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
   }
   try {
     return await superviseClaude(plan.args, {
+      prepareHooks,
       platform,
       env,
       home,
