@@ -6,6 +6,10 @@ Notable changes to the HOAI Claude Code plugin.
 
 If one of your agents stops, it can be brought back on its own even while your other agents keep running, as long as it is Always on and this computer keeps your agents running; an agent you switched off stays off until you press Fix.
 
+## 0.92.28
+
+An agent you switched off is no longer started again from an old list. When the computer cannot read from the server which agents to keep running, it uses the last list it got: for 15 minutes it may start a stopped agent from it, and for 1 hour it may restart one that is running. After that it starts and restarts nothing until the server answers, and says why once in its log. It used to act on that list for up to 24 hours.
+
 ## 0.92.26
 
 If a browser request arrives after your turn ends, your agent still refuses it and keeps its browser tools for your next turn. If the desktop reconnects between turns, the tools come back on the next active turn without a restart. Your agent never retries the refused request.
