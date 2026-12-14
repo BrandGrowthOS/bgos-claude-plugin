@@ -259,6 +259,20 @@ test('from home: every name up to the limit pinned to others is refused before a
   assert.match(err, /NOT spent/)
 })
 
+test('from home: the last name, -SETUP_FOLDER_SUFFIX_LIMIT, is still taken when every name before it is pinned', async () => {
+  // Data's review of #480: the refusal test pins every name, so a loop that
+  // stops one short (n < limit) refused it too and survived. Here the last
+  // name is free, so only a loop that reaches it takes it.
+  const h = harness()
+  pin(h.home, 'agent-1313', '7')
+  for (let n = 2; n < SETUP_FOLDER_SUFFIX_LIMIT; n++) pin(h.home, `agent-1313-${n}`, '7')
+  const last = `agent-1313-${SETUP_FOLDER_SUFFIX_LIMIT}`
+  const code = await h.run(['BGOS-EKAG-AG', '--assistant-id', '1313'])
+  assert.equal(code, 0)
+  assert.deepEqual(h.mkdirs, [agentDir(h.home, last)])
+  assert.equal(h.spawns[0]!.options.cwd, agentDir(h.home, last))
+})
+
 test('from home: a folder that cannot be made stops setup with nothing installed or paired', async () => {
   const h = harness({ mkdirFails: true })
   const code = await h.run(['BGOS-EKAG-AG', '--assistant-id', '1313'])
