@@ -401,6 +401,13 @@ export interface FirstPollRow {
   /** True for a system wake card still in its empty write-1 state. */
   pendingEmptySystem: boolean
   sentDateMs: number | null
+  /**
+   * True for an inbound email this agent's session was HANDED (its id is in
+   * lib/handed-email-store.ts): read, never answered, so restart recovery
+   * never re-offers it. An email below the cursor that was never handed (held
+   * for an owner turn and dropped on exit) leaves this false and comes back.
+   */
+  emailHanded?: boolean
 }
 
 /**
@@ -569,6 +576,12 @@ export function selectRestartRecoveryIds(opts: {
   for (let i = rows.length - 1; i >= 0; i--) {
     const m = rows[i]!
     if (m.pendingEmptySystem) continue
+    // An email a session was handed is read and never answered, so it would
+    // come back on every boot. Only one in the saved handed list is skipped:
+    // the cursor moves before the card is written, so an email held and dropped
+    // sits below it unhanded and must come back. Mail that came in while the
+    // agent was down sits above the cursor: the delta path's row.
+    if (m.emailHanded) continue
     if (m.sender === 'user' || m.sender === 'system') {
       // Above the cursor is the delta path's row, not ours. Keep scanning:
       // the unanswered row we want can sit below a newer one.

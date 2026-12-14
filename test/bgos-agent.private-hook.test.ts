@@ -187,7 +187,8 @@ test('presence: KC\'s case, a clone folder with a bgos-send-gate hook and nothin
 test('the daemon logs the line at boot and keeps the gate closed: the refusal path is not a fallback', () => {
   const server = readFileSync(join(repoRoot, 'server.ts'), 'utf8')
   assert.match(server, /log\(privateHookBootLine\(PRIVATE_HOOK\)\)/)
-  assert.match(server, /requirePrivateTurn\(privateTurns, PRIVATE_MARKER_PATHS, USER_ID\)/)
+  // The tool's name rides along since the read-only voice turn (2026-12-14); the gate is still the same call.
+  assert.match(server, /requirePrivateTurn\(privateTurns, PRIVATE_MARKER_PATHS, USER_ID, req\.params\.name\)/)
   const catchAt = server.indexOf('PRIVATE_HOOK_MISSING_REFUSAL', server.indexOf('requirePrivateTurn(privateTurns'))
   assert.ok(catchAt > 0, 'the missing hook text is used where the call is refused')
   const around = server.slice(catchAt - 200, catchAt + 300)

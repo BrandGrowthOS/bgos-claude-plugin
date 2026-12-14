@@ -1,6 +1,13 @@
 --- a/frontend/electron-app/agent-browser/shim/hoai-browser-mcp.mjs
 +++ b/frontend/electron-app/agent-browser/shim/hoai-browser-mcp.mjs
-@@ -348,3 +348,9 @@ function readManagedContext() {
+@@ -271,2 +271,6 @@ const managedNamespaces = new Set();
+ const relayToolLists = new Map();
++// Between turns this stdio connection can repeat only the list it already showed.
++// This snapshot carries no sender context and is never used to route a call.
++let advertisedTools = [OFFLINE_TOOL];
++let retryListChange = false;
+ let clientInfo = null;
+@@ -348,3 +352,9 @@ function readManagedContext() {
      const headers = recipient ? { "X-BGOS-Acting-User": context.actingUserId } : {};
 -    return Object.freeze({ valid: true, clientId, actingUserId: context.actingUserId, headers: Object.freeze(headers), recipient });
 +    // Only the signed context at admission can name the calling turn.
@@ -11,26 +18,47 @@
 +    const mixedTurn = !recipient && named === null && context.mixedTurn === true;
 +    return Object.freeze({ valid: true, clientId, actingUserId: context.actingUserId, headers: Object.freeze(headers), recipient, basis, mixedTurn });
    } catch { return CONTEXT_REFUSAL; }
-@@ -554,2 +560,3 @@ async function profileSendInTurn(message, signal, context, authority, pending) {
+@@ -374,4 +384,6 @@ function offlineText(refusal, context) {
+ function setMode(next) {
+-  if (next === mode) return;
++  if (next === mode && !retryListChange) return;
+   mode = next;
++  advertisedTools = null;
++  retryListChange = false;
+   write({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+@@ -554,2 +566,3 @@ async function profileSendInTurn(message, signal, context, authority, pending) {
    const clientId = relayClientId(context), scope = { assistantId: authority.assistantId, clientId, authority, waitMs: 0 };
 +  const call = { ...scope, message, basis: context?.basis ?? null };
    let sent = false, dispatched = false, busySince = null, busyWait = BUSY_FIRST_WAIT_MS;
-@@ -558,3 +565,3 @@ async function profileSendInTurn(message, signal, context, authority, pending) {
+@@ -558,3 +571,3 @@ async function profileSendInTurn(message, signal, context, authority, pending) {
      const started = Date.now(); sent = true;
 -    let response = await profileFetch("/call", { ...scope, message }, signal, context, 8 * 1024 * 1024 + 64 * 1024);
 +    let response = await profileFetch("/call", call, signal, context, 8 * 1024 * 1024 + 64 * 1024);
      for (;;) {
-@@ -577,3 +584,3 @@ async function profileSendInTurn(message, signal, context, authority, pending) {
+@@ -577,3 +590,3 @@ async function profileSendInTurn(message, signal, context, authority, pending) {
            busyWait = Math.min(BUSY_LONGEST_WAIT_MS, busyWait * 2);
 -          response = await profileFetch("/call", { ...scope, message }, signal, context, 8 * 1024 * 1024 + 64 * 1024); continue;
 +          response = await profileFetch("/call", call, signal, context, 8 * 1024 * 1024 + 64 * 1024); continue;
          }
-@@ -717,3 +724,3 @@ async function relaySend(message, signal, context, pending) {
+@@ -717,3 +730,3 @@ async function relaySend(message, signal, context, pending) {
    if (authority) return profileSend(message, signal, context, authority, pending);
 -  const body = { clientId: relayClientId(context), message, waitMs: RELAY_WAIT_MS };
 +  const body = { clientId: relayClientId(context), message, waitMs: RELAY_WAIT_MS, basis: context?.basis ?? null };
    if (RELAY.assistantId) body.assistantId = RELAY.assistantId;
-@@ -1089,6 +1096,22 @@ async function cancelRequest(notification) {
+@@ -972,3 +985,4 @@ const resolving = new Map();
+ function resolveMode(context = readManagedContext()) {
+-  if (context?.valid === false) { setMode("offline"); return Promise.resolve({ mode: "offline", refusal: context }); }
++  // Refuse this request without changing the host mode or triggering a probe.
++  if (context?.valid === false) return Promise.resolve({ mode: "offline", refusal: context });
+   const key = relayClientId(context);
+@@ -1003,4 +1017,5 @@ async function doResolveMode(context) {
+ // While a host is missing, look for it so the tools appear without a request.
++// Also retry a missed reconnect notice on the next live tick if the client stays idle.
+ const probe = setInterval(() => {
+-  if (mode !== "offline" || !clientInfo) return;
++  if ((mode !== "offline" && !retryListChange) || !clientInfo) return;
+   if (!RELAY && !readDiscovery()) return;
+@@ -1089,6 +1104,23 @@ async function cancelRequest(notification) {
  }
 -
 +
@@ -49,13 +77,28 @@
 +  const context = entry?.context ?? readManagedContext();
 +  const send = response => {
 +    if (entry?.cancelled) return;
++    if (method === "tools/list" && Array.isArray(response.result?.tools)) advertisedTools = response.result.tools;
 +    // Only a dispatched tool call carries the basis. Add advice once, after any retries.
 +    const mode = entry?.destination?.mode;
 +    const advise = method === "tools/call" && context?.mixedTurn && (mode === "profile" || mode === "relay");
 +    write(advise ? withTurnNotice(response) : response);
 +  };
    const reply = (result) => send({ jsonrpc: "2.0", id, result });
-@@ -1096,3 +1119,2 @@ async function handle(msg, entry) {
+@@ -1096,3 +1128,2 @@ async function handle(msg, entry) {
    const signal = entry?.controller.signal;
 -  const context = entry?.context ?? readManagedContext();
    const resolveRequestMode = async () => {
+@@ -1135,2 +1166,8 @@ async function handle(msg, entry) {
+     const r = await resolveRequestMode();
++    if (r.refusal === CONTEXT_REFUSAL) {
++      // A reconnect can finish after the turn ends. If the client missed the new
++      // list, announce it once more on the next verified resolve.
++      if (advertisedTools === null && mode !== "offline") retryListChange = true;
++      return reply({ tools: advertisedTools ?? [OFFLINE_TOOL] });
++    }
+     // Offline only because of the managed browser's own state on a browser that was reached (refusal.held: the host
+@@ -1168,3 +1205,3 @@ async function handle(msg, entry) {
+   if (method === "tools/call") {
+-    if (refusesCompositeAction(params?.name, params?.arguments || {})) return reply({ content: [{ type: "text", text: FORM_CLICK_REQUIRED }], isError: true });
++    if (context?.valid !== false && refusesCompositeAction(params?.name, params?.arguments || {})) return reply({ content: [{ type: "text", text: FORM_CLICK_REQUIRED }], isError: true });
+     const r = await resolveRequestMode();
