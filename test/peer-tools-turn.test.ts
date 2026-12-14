@@ -122,6 +122,7 @@ async function request(host: Host, name: Tool, afterAdmission?: () => void, opti
   const sent: Request[] = []
   const args = input ?? (name === 'reply' ? { ...examples.reply.args, chat_id: chat } : examples[name].args)
   const bindings = {
+    lockHeld: false,
     privateTurns: host.tracker, PRIVATE_MARKER_PATHS: host.markerPaths, USER_ID: OWNER, ASSISTANT_ID: AGENT,
     turnAwarePrivateTurn, channelLiveness: { live: true, markToolCall() {} },
     // make_assigned_image's switch is off by default, so its tool is null here.
