@@ -131,6 +131,44 @@ const resolves = (frames: Frame[], since: number) => frames.filter(frame => fram
 // Calls of a tool that reached the browser (the managed /call route) since a moment.
 const browserCalls = (frames: Frame[], name: string, since: number) => frames.filter(frame => frame.path.endsWith('/call') && frame.at >= since && frame.body?.message?.params?.name === name).length
 
+const senderRefusal = 'This browser action was not sent because its current sender could not be verified. Send a new message in your HOAI chat and try again. Nothing ran.'
+
+test('a sender refusal keeps the browser tools until the next live call without a refresh', async t => {
+  const f = await rig(t)
+  assert.deepEqual(await f.clientTools(), ALL_NAMES)
+  const changes = f.listChanged(), before = f.frames.length
+  f.turn(false)
+  for (const name of ['browser_snapshot', 'hoai_browser_open_session', 'hoai_browser_status']) {
+    const call = await f.request('tools/call', { name, arguments: {} })
+    assert.equal(text(call), senderRefusal)
+    assert.equal(call.result?.isError, name !== 'hoai_browser_status')
+  }
+  assert.equal(f.listChanged(), changes, 'refusing a sender must not announce a host change')
+  assert.deepEqual(await f.clientTools(), ALL_NAMES)
+  assert.deepEqual(await f.listNow(), ALL_NAMES, 'an explicit list keeps the same tools between turns')
+  assert.equal(f.frames.length, before, 'neither a refused call nor a list contacts the host')
+  f.turn(true)
+  const next = await f.request('tools/call', { name: 'browser_snapshot', arguments: {} })
+  assert.equal(text(next), 'exact profile result')
+  assert.equal(browserCalls(f.frames.slice(before), 'browser_snapshot', 0), 1)
+  assert.equal(f.listChanged(), changes)
+})
+
+test('a sender refusal preserves only what this connection was shown', async t => {
+  const f = await rig(t)
+  f.turn(false)
+  assert.deepEqual(await f.listNow(), ['hoai_browser_status'], 'no tools have been listed yet')
+  f.turn(true)
+  assert.deepEqual(await f.listNow(), ALL_NAMES)
+  f.turn(true, { actingUserId: GUEST })
+  assert.deepEqual(await f.listNow(), GUEST_NAMES)
+  f.turn(false, { actingUserId: GUEST })
+  assert.deepEqual(await f.listNow(), GUEST_NAMES)
+  const call = await f.request('tools/call', { name: 'browser_type', arguments: { submit: true } })
+  assert.equal(text(call), senderRefusal)
+  assert.equal(call.result?.isError, true)
+})
+
 test('after the agent\'s close, its tools stay listed, and are there at the first search of the next turn without a status call', async t => {
   const f = await rig(t)
   assert.ok((await f.clientTools()).includes('hoai_browser_close_session'), 'the browser tools are listed before the close')
@@ -208,12 +246,17 @@ test('a call on the closed browser still resolves fresh: refused with the state\
 
 test('with the desktop app closed the list is still the status tool alone: only a closed browser on a reachable desktop keeps the tools', async t => {
   const f = await rig(t)
-  await f.clientTools()
+  assert.deepEqual(await f.clientTools(), ALL_NAMES)
+  const changes = f.listChanged()
   await f.request('tools/call', { name: 'hoai_browser_close_session', arguments: {} })
   f.state.online = false
   const status = await f.request('tools/call', { name: 'hoai_browser_status', arguments: {} })
+  assert.match(text(status), /desktop app is not running or not signed in/)
+  assert.equal(f.listChanged(), changes + 1, 'losing the desktop still announces the change')
   assert.doesNotMatch(text(status), /^browser_profile_/, 'a closed desktop app is said as not running, not as a browser state')
   assert.deepEqual(await f.clientTools(), ['hoai_browser_status'])
+  f.turn(false)
+  assert.deepEqual(await f.listNow(), ['hoai_browser_status'])
 })
 
 test('a client that never held the browser\'s tools gets the status tool alone while its browser is closed', async t => {

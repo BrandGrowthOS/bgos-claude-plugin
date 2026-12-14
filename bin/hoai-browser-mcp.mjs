@@ -269,6 +269,9 @@ const managedNamespaces = new Set(); // No fallback after this process saw a nam
 // is reachable, tools/list answers this list (mission 450 goal 2): the agent's own close no longer takes its tools away
 // until a status call, and every call still resolves fresh, so a call on the closed browser is refused as before.
 const relayToolLists = new Map();
+// Between turns this stdio connection can repeat only the list it already showed.
+// This snapshot carries no sender context and is never used to route a call.
+let advertisedTools = [OFFLINE_TOOL];
 let clientInfo = null;
 let clientProtocol = PROTOCOL_VERSION;
 let initSeq = 0;
@@ -374,6 +377,7 @@ function offlineText(refusal, context) {
 function setMode(next) {
   if (next === mode) return;
   mode = next;
+  if (mode === "offline") advertisedTools = [OFFLINE_TOOL];
   write({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
 }
 
@@ -970,7 +974,8 @@ function withProfileRefusal(message, context) {
 
 const resolving = new Map();
 function resolveMode(context = readManagedContext()) {
-  if (context?.valid === false) { setMode("offline"); return Promise.resolve({ mode: "offline", refusal: context }); }
+  // Refuse this request without changing the host mode or triggering a probe.
+  if (context?.valid === false) return Promise.resolve({ mode: "offline", refusal: context });
   const key = relayClientId(context);
   if (!resolving.has(key)) resolving.set(key, doResolveMode(context).finally(() => resolving.delete(key)));
   return resolving.get(key);
@@ -1090,7 +1095,11 @@ async function cancelRequest(notification) {
 
 async function handle(msg, entry) {
   const { id, method, params } = msg;
-  const send = response => { if (!entry?.cancelled) write(response); };
+  const send = response => {
+    if (entry?.cancelled) return;
+    if (method === "tools/list" && Array.isArray(response.result?.tools)) advertisedTools = response.result.tools;
+    write(response);
+  };
   const reply = (result) => send({ jsonrpc: "2.0", id, result });
   const fail = (code, message) => send({ jsonrpc: "2.0", id, error: { code, message } });
   const signal = entry?.controller.signal;
@@ -1133,6 +1142,7 @@ async function handle(msg, entry) {
   if (method === "ping") return reply({});
   if (method === "tools/list") {
     const r = await resolveRequestMode();
+    if (r.refusal === CONTEXT_REFUSAL) return reply({ tools: advertisedTools });
     // Offline only because of the managed browser's own state on a browser that was reached (refusal.held: the host
     // probe said online, or the host answered the initialize; a desktop app the probe says is not running gave no
     // refusal) keeps the tools this client last held, so a reopened browser needs no list change. Any other profile
@@ -1166,7 +1176,7 @@ async function handle(msg, entry) {
     return send({ ...served, id });
   }
   if (method === "tools/call") {
-    if (refusesCompositeAction(params?.name, params?.arguments || {})) return reply({ content: [{ type: "text", text: FORM_CLICK_REQUIRED }], isError: true });
+    if (context?.valid !== false && refusesCompositeAction(params?.name, params?.arguments || {})) return reply({ content: [{ type: "text", text: FORM_CLICK_REQUIRED }], isError: true });
     const r = await resolveRequestMode();
     if (r.mode === "offline") return reply({ content: [{ type: "text", text: offlineText(r.refusal, context) }], isError: params?.name !== "hoai_browser_status" });
     // Ask once and wait: the wait the agent asked for, held across the desktop's attach windows.

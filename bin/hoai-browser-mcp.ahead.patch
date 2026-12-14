@@ -1,0 +1,36 @@
+--- a/frontend/electron-app/agent-browser/shim/hoai-browser-mcp.mjs
++++ b/frontend/electron-app/agent-browser/shim/hoai-browser-mcp.mjs
+@@ -271,2 +271,5 @@ const managedNamespaces = new Set(); // No fallback after this process saw a nam
+ const relayToolLists = new Map();
++// Between turns this stdio connection can repeat only the list it already showed.
++// This snapshot carries no sender context and is never used to route a call.
++let advertisedTools = [OFFLINE_TOOL];
+ let clientInfo = null;
+@@ -376,2 +379,3 @@ function setMode(next) {
+   mode = next;
++  if (mode === "offline") advertisedTools = [OFFLINE_TOOL];
+   write({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+@@ -972,3 +976,4 @@ const resolving = new Map();
+ function resolveMode(context = readManagedContext()) {
+-  if (context?.valid === false) { setMode("offline"); return Promise.resolve({ mode: "offline", refusal: context }); }
++  // Refuse this request without changing the host mode or triggering a probe.
++  if (context?.valid === false) return Promise.resolve({ mode: "offline", refusal: context });
+   const key = relayClientId(context);
+@@ -1092,3 +1097,7 @@ async function handle(msg, entry) {
+   const { id, method, params } = msg;
+-  const send = response => { if (!entry?.cancelled) write(response); };
++  const send = response => {
++    if (entry?.cancelled) return;
++    if (method === "tools/list" && Array.isArray(response.result?.tools)) advertisedTools = response.result.tools;
++    write(response);
++  };
+   const reply = (result) => send({ jsonrpc: "2.0", id, result });
+@@ -1135,2 +1144,3 @@ async function handle(msg, entry) {
+     const r = await resolveRequestMode();
++    if (r.refusal === CONTEXT_REFUSAL) return reply({ tools: advertisedTools });
+     // Offline only because of the managed browser's own state on a browser that was reached (refusal.held: the host
+@@ -1168,3 +1178,3 @@ async function handle(msg, entry) {
+   if (method === "tools/call") {
+-    if (refusesCompositeAction(params?.name, params?.arguments || {})) return reply({ content: [{ type: "text", text: FORM_CLICK_REQUIRED }], isError: true });
++    if (context?.valid !== false && refusesCompositeAction(params?.name, params?.arguments || {})) return reply({ content: [{ type: "text", text: FORM_CLICK_REQUIRED }], isError: true });
+     const r = await resolveRequestMode();
