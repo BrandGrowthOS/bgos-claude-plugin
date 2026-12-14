@@ -2,7 +2,7 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.92.22-hookonce
+## 0.92.22
 
 After an install, update or relaunch, one prompt reaches the agent once. The launcher removes duplicate entries it wrote and reuses hooks already supplied by an enabled plugin or your settings.
 
