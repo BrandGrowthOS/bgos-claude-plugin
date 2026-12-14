@@ -19,10 +19,11 @@
  *
  * Fire and forget: nothing here blocks or throws into the send. One post per
  * message id in this process once the server took it; a failed post is tried
- * again a few times, then left for the next delivery of the same email (the
- * backlog after a restart), which the server takes as the same read. A
- * failure is logged with the message id and the status only, never a word of
- * the email.
+ * again a few times, then given up. A restart does not deliver that email
+ * again (it is in the handed list, lib/handed-email-store.ts, and restart
+ * recovery skips it), so after every retry fails it stays unread for the owner
+ * until they open it. A failure is logged with the message id and the status
+ * only, never a word of the email.
  */
 import { cardMessage } from './delivery-proof.ts'
 import { EXTERNAL_EMAIL_SENDER_TYPE, EXTERNAL_EMAIL_USER_ID } from './inbound-channel.ts'

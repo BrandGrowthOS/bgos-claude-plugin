@@ -2,6 +2,14 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.25
+
+`hoai setup` pasted into a new terminal, which opens in your home folder, now works: it makes the agent a folder of its own, `~/hoai-agents/<name>`, pairs inside it and prints the line that starts the agent from there (`cd ~/hoai-agents/<name> && hoai`; in PowerShell `cd ~\hoai-agents\<name>`, then `hoai.cmd`). It used to stop at pairing's refusal of the home folder. The folder is picked as the one-click installer picks it: `--agent-name <name>` (a new setup option) as a folder name, else `agent-<id>`, else `my-agent`, moving on to `-2`, `-3` when a folder belongs to another agent. From any other folder nothing changes.
+
+## 0.92.24
+
+After a restart, your agent is no longer handed email it already received as if it were new. Mail that came in while it was down still reaches it, and so does an email that was held back and never shown to the agent before it stopped. The plugin keeps a small list of the emails each chat was actually given, beside its read position.
+
 ## 0.92.23
 
 On a call your agent placed, what you ask aloud is a lookup only turn: the agent can read boards, schedules and artifacts for you, and anything that changes, sends or approves, the vault and the browser are refused. The browser privacy file is refreshed from the desktop app.

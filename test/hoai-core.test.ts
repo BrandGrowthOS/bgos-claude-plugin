@@ -613,6 +613,11 @@ function setupHarness(claudeCodes: number[]) {
         platform: 'linux',
         env: {},
         home: POSIX_HOME,
+        // Not the home folder, so setup pairs where it was started; and nothing here may make a folder.
+        cwd: '/nonexistent-terminal-folder',
+        mkdirImpl: () => {
+          throw new Error('setup must not make a folder in this harness')
+        },
         scriptDir: CLONE_SCRIPT_DIR,
         spawnImpl: ((file: string, args: readonly string[]) => {
           order.push('pair')
