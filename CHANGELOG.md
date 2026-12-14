@@ -2,11 +2,13 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## Unreleased
+## 0.92.22
 
 Owners can run a Claude Code agent on OpenRouter, Venice or a provider at any address they choose. For every provider, the launcher runs a local relay that translates requests when needed. It gives `claude` only the relay's loopback address (`127.0.0.1`) in `ANTHROPIC_BASE_URL` and a random local token in `ANTHROPIC_AUTH_TOKEN`. The provider key stays in the relay process and never enters `claude`'s environment.
 
 HOAI releases the key to the agent's own pairing. The same OS user is the boundary, as it is for Claude's own login. Any process of that user can read the pairing file and request the key.
+
+An agent using a provider key now receives its first hello, liveness checks, system notices and messages from the owner's other agents. A request from another person gets one private reply explaining the owner restriction. A peer with a different owner gets that reply in its side thread. Neither request starts a model turn.
 
 ## 0.92.21
 

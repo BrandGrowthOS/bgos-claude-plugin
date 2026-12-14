@@ -60,6 +60,7 @@ import {
   isExternalEmailSenderType,
   isOwnRoomAgentMessage,
   isSelfAuthoredAgentOrigin,
+  otherProviderSender,
   readPlanPolicyField,
   readRoomAgentSender,
   readTapperUserId,
@@ -276,7 +277,6 @@ import {
 import {
   LatestSerialRunner,
   catalogForCapabilities,
-  isOwnerSlashTurn,
   isSlashCommandPayload,
   mergeSlashCommandCatalog,
   parseSlashCommandMarkdown,
@@ -2602,11 +2602,10 @@ function fmtPct(pct: number | null): string {
   return pct == null ? 'unknown' : `${Math.round(pct)}%`
 }
 
-/** Direct daemon text to a chat (no model involvement, no reply tool). An
- *  ANSWER to the owner's own command (/status, /login, /compact): unmarked,
- *  because it answers a row the owner wrote (sendConnectionNotice's note). */
-async function sendDaemonText(chatId: string, text: string): Promise<void> {
-  await bgosPost('send-message', {
+/** A direct answer without model involvement. In a peer side thread, reply
+ * to the original message so the backend can resolve the peer's wait. */
+async function sendDaemonText(chatId: string, text: string, replyToId?: number): Promise<void> {
+  const result = await bgosPost('send-message', {
     chatId: Number(chatId),
     assistantId: Number(ASSISTANT_ID),
     text,
@@ -2614,7 +2613,11 @@ async function sendDaemonText(chatId: string, text: string): Promise<void> {
     sentDate: new Date().toISOString(),
     hasAttachment: false,
     files: [],
+    ...(replyToId === undefined ? {} : { replyToId }),
   })
+  if (replyToId !== undefined && peerDeliveryOf(result) !== 'forwarded') {
+    log('provider: peer refusal forwarding was not confirmed')
+  }
 }
 
 /** A text this daemon posts UNPROMPTED, as itself (the deaf warning, the goal
@@ -3035,7 +3038,14 @@ function deliverInbound(
 
 /** A channel card's params, built when the card really goes out (channelNotify). */
 type ChannelCardParams = { content: string; meta?: unknown } & Record<string, unknown>
-type ChannelMessage = { chatId: string; messageId: number; payload: unknown; fromHuman: boolean; refused?: boolean }
+type ChannelMessage = {
+  chatId: string
+  messageId: number
+  payload: unknown
+  fromHuman: boolean
+  agentOrigin?: AgentOriginLike | null
+  refused?: boolean
+}
 
 /**
  * THE ONLY WAY A CHANNEL CARD IS SENT (0.86.20, the scheduled run hold). The card is a builder: it runs only once the
@@ -3052,31 +3062,30 @@ function channelNotify(
     scheduleGrant?: ReturnType<typeof scheduleGrantOf>
     quiet?: ReturnType<typeof quietCardOf> | { carried: true } | { stop: true } | { within: number } | null
     message?: ChannelMessage
-    action?: { chatId: string; byOwner: boolean }
+    action?: { chatId: string; userId: string | null }
   } = {},
 ): Promise<void> {
-  // Capture the backend's author at intake. A lane stamp or the transport's user_id
-  // alone cannot prove who wrote a message in the shared session. Only a stamped
-  // scheduler wake or voice ask has an owner without a human message or action.
-  const { message, action, quiet } = options
-  const ownerTurn = message?.fromHuman
-    ? isOwnerSlashTurn(message.payload, { ownerUserId: USER_ID, fromHuman: message.fromHuman })
-    : action?.byOwner || (quiet && 'opens' in quiet && (quiet.opens === 'wake' || quiet.opens === 'ask'))
+  // Capture attribution at intake. Quiet turn and private tool checks decide
+  // their own permissions. Neither can identify a guest by a missing stamp.
+  const { message, action } = options
+  const otherSender = message && otherProviderSender(message, USER_ID)
+  const otherAction = action?.userId && action.userId !== USER_ID
+  const refuseChat = otherSender ? message?.chatId : otherAction && action.chatId
   let refusal: Promise<void> | undefined
   const build = () => {
     // Check the running brain AFTER every hold, before even recording a private turn.
-    if (!hasProviderBridge(process.env) || ownerTurn) return makeCard()
+    if (!refuseChat || !hasProviderBridge(process.env)) return makeCard()
     if (message) {
       message.refused = true
       deliveryProof.noteSettled(message.messageId)
       // The socket may already have armed its reminder while this card waited.
       if (pendingInbounds.get(message.chatId)?.messageId === message.messageId) clearInbound(message.chatId)
     }
-    const chatId = message?.fromHuman ? message.chatId : action?.chatId
-    if (chatId) {
-      refusal = sendDaemonText(chatId, "This agent is using its owner's provider key. Only the owner can send requests right now.")
-        .catch(() => log('provider: could not deliver the owner-only notice'))
-    }
+    refusal = sendDaemonText(
+      refuseChat,
+      "This agent is using its owner's provider key. Only the owner can send requests right now.",
+      otherSender === 'peer' ? message?.messageId : undefined,
+    ).catch(() => log('provider: could not deliver the owner-only notice'))
     return null
   }
   return mcp.notification({
@@ -11116,7 +11125,7 @@ function checkReplyOverdue(): void {
           ts: new Date(now).toISOString(),
           ...(p.ownerInbound ? { owner_inbound: 'true' } : {}),
         },
-      }), { action: { chatId, byOwner: p.ownerInbound }, quiet: p.ownerInbound ? { carried: true } : null })).catch((err) => log(`Failed to deliver reply-overdue: ${err}`))
+      }), { quiet: p.ownerInbound ? { carried: true } : null })).catch((err) => log(`Failed to deliver reply-overdue: ${err}`))
   }
 }
 /**
@@ -11616,7 +11625,7 @@ async function announceMissedPlanAnswers(): Promise<void> {
               assistantId: ASSISTANT_ID,
               ts: mm.answeredAt ?? '',
             }),
-          }), { action: { chatId: String(chatId), byOwner: readTapperUserId(payload) === USER_ID }, quiet: readTapperUserId(payload) === USER_ID ? { carried: true } : null }),
+          }), { action: { chatId: String(chatId), userId: readTapperUserId(payload) }, quiet: readTapperUserId(payload) === USER_ID ? { carried: true } : null }),
       ).catch((err) => {
         log(`Plan boot sweep: failed to deliver the answer to Claude: ${err}`)
       })
@@ -13338,7 +13347,7 @@ function announcePostedButtonAnswer(chatId: string, m: ChatMessage): void {
   void trackMessageOperation(() => channelNotify(() => ({
       content: privateTapCardNoting({ tracker: privateTurns, lane: 'poll', ownerUserId: USER_ID, chatId: String(chatId), messageId: mm.id, tapperUserId: readTapperUserId(payload), humanPrincipal: isHumanClick(mm), answeredAt: mm.answeredAt, receivedAt: Date.now(), callbackData: agentCallbackData, customText: customText, posted: postedButton, content: contentLines.join('\n') }),
       meta: buildButtonClickedMeta({ chatId, messageId: mm.id, callbackData: planAnswer.callbackData ?? agentCallbackData, buttonText, customText, tapperUserId: readTapperUserId(payload), assistantId: ASSISTANT_ID, ts: mm.answeredAt, card: cardAnswer }),
-    }), { action: { chatId: String(chatId), byOwner: readTapperUserId(payload) === USER_ID }, quiet: readTapperUserId(payload) === USER_ID ? { carried: true } : null })).catch((err) => log(`Failed to deliver button_clicked to Claude: ${err}`))
+    }), { action: { chatId: String(chatId), userId: readTapperUserId(payload) }, quiet: readTapperUserId(payload) === USER_ID ? { carried: true } : null })).catch((err) => log(`Failed to deliver button_clicked to Claude: ${err}`))
 }
 
 async function pollChat(chatId: string): Promise<void> {
@@ -13954,7 +13963,7 @@ async function pollChat(chatId: string): Promise<void> {
             ts: mm.answeredAt,
             card: cardAnswer,
           }),
-        }), { action: { chatId: String(chatId), byOwner: readTapperUserId(payload) === USER_ID }, quiet: readTapperUserId(payload) === USER_ID ? { carried: true } : null })).catch((err) => {
+        }), { action: { chatId: String(chatId), userId: readTapperUserId(payload) }, quiet: readTapperUserId(payload) === USER_ID ? { carried: true } : null })).catch((err) => {
         log(`Failed to deliver button_clicked to Claude: ${err}`)
       })
     }
@@ -14135,7 +14144,7 @@ async function pollChat(chatId: string): Promise<void> {
       }
 
       const pollMessage: ChannelMessage = {
-        chatId, messageId: msg.message.id, payload: msg.message, fromHuman: pollFromHuman && pollSenderType === 'user',
+        chatId, messageId: msg.message.id, payload: msg.message, fromHuman: pollFromHuman && pollSenderType === 'user', agentOrigin: pollAgentOrigin,
       }
       // An email is never a person's meeting turn, whatever chat it sits in.
       const meetingId = pollIsEmail ? undefined : meetingIdByChatId.get(chatId)
@@ -14757,7 +14766,7 @@ function announceCompleteAsks(via: string): void {
           // Any other answer is noted like any other untracked card, as before.
           content: privateTapCardNoting({ tracker: privateTurns, lane: 'ask', ownerUserId: USER_ID, chatId: ask.chatId, messageId: ask.questions[0]?.messageId, tapperUserId: null, humanPrincipal: isHumanClick(null), answeredAt: null, receivedAt: Date.now(), callbackData: '', customText: null, posted: false, askId: ask.askId, ownerAnswered, content: event.content }),
           meta: event.meta,
-        }), { action: { chatId: ask.chatId, byOwner: ownerAnswered } }),
+        }), { action: { chatId: ask.chatId, userId: askTracker.otherAnswerer(ask.askId, USER_ID) } }),
     )
       .then(() => {
         askTracker.delivered(ask.askId)
@@ -18655,7 +18664,7 @@ async function forwardStreamInbound(
     }
     log(`Stream replay message in chat ${chatId}: "${content.slice(0, 100)}${content.length > 100 ? '...' : ''}"`)
     try {
-      const streamMessage: ChannelMessage = { chatId, messageId: view.messageId, payload: view.raw, fromHuman: streamFromHuman }
+      const streamMessage: ChannelMessage = { chatId, messageId: view.messageId, payload: view.raw, fromHuman: streamFromHuman, agentOrigin: view.agentOrigin }
       const streamActor = privateActor({ senderType: isSystem ? 'system' : view.senderKind, senderUserId: privateSenderUserId(view.raw), agentOrigin: view.agentOrigin, eventMeta: view.eventMetaRaw })
       const streamGrant = scheduleGrantOf({ senderType: isSystem ? 'system' : view.senderKind, eventMeta: view.eventMetaRaw, actingUserId: streamActor, chatId })
       const humanHandoff = trackMessageOperation(() =>
@@ -18999,7 +19008,7 @@ function applyStreamButtonsAnswered(update: StreamUpdate, rowUnread = false): vo
           assistantId: String(ASSISTANT_ID),
           card: cardAnswer,
         }),
-      }), { action: { chatId: String(chatId), byOwner: answer.tapperUserId === USER_ID }, quiet: answer.tapperUserId === USER_ID ? { carried: true } : null }),
+      }), { action: { chatId: String(chatId), userId: answer.tapperUserId }, quiet: answer.tapperUserId === USER_ID ? { carried: true } : null }),
   )
     .then(() =>
       // Handoff to the MCP transport, NOT the moment the agent's turn applies
@@ -20055,7 +20064,7 @@ function connectWebsocket(): void {
       // Keep the transport's provenance tags on the same line as this short answer.
       const content = privateTurns.tagRawCard(card.content + marker).replace(/\n/g, ' ')
       return { content, meta: card.meta }
-    }, { action: { chatId: card.meta.chat_id, byOwner: card.meta.user_id === USER_ID && card.meta.sender_relationship === 'owner' } })).catch((err) => log(`reaction delivery failed: ${String(err)}`))
+    }, { action: { chatId: card.meta.chat_id, userId: card.meta.user_id } })).catch((err) => log(`reaction delivery failed: ${String(err)}`))
   }))
 
   realtimeSocket.on('inbound_message', whenArmed('inbound_message', (payload: any) => {
@@ -20309,7 +20318,7 @@ function connectWebsocket(): void {
         fromHuman: wsFromHuman,
         via: 'ws',
       })) return
-      const wsMessage: ChannelMessage = { chatId, messageId, payload, fromHuman: wsFromHuman && wsSenderType === 'user' }
+      const wsMessage: ChannelMessage = { chatId, messageId, payload, fromHuman: wsFromHuman && wsSenderType === 'user', agentOrigin: wsAgentOrigin }
       const wsSenderUserId = wsRoomAgent ? roomAgentUserId(wsRoomAgent) : senderUserIdOf(payload)
       // An email has no human sender, nor has another agent's message, and the
       // owner fallback must not stand in.
