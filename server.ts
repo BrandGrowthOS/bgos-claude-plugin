@@ -13945,6 +13945,9 @@ async function pollChat(chatId: string): Promise<void> {
       })
     // Group threads: the backlog rows of a group this read finds, handed to its lane as ONE turn after the loop.
     const groupPollBacklog: GroupDelivery[] = []
+    const lastReply = isBootPoll
+      ? ordered.reduce((id, row) => pollStoredSenderOf(row) === 'assistant' ? row.message.id : id, 0)
+      : 0
     for (const { row: msg, edit } of deliveries) {
       if (humanMessageEdits.isDeleted({ chatId, messageId: msg.message.id })) continue
       if (edit) {
@@ -14011,6 +14014,12 @@ async function pollChat(chatId: string): Promise<void> {
       // A person wrote it: the sign-in code gate and the owner only slash
       // commands (routeSlashCommand's speaker) read this one value.
       const pollFromHuman = !isPollAgent && pollSenderType !== 'system'
+      // A prior admission alone does not prove an interruption. Only retry an
+      // unfinished owner turn when history still has no later reply.
+      const recovery = isBootPoll && pollSenderType === 'user' && !pollAgentOrigin && !isSlashCommand && msg.message.id > lastReply
+        ? privateTurns.recoveryState?.(`owner:${msg.message.id}`, chatId, privateSenderUserId(msg.message))
+        : null
+      if (recovery === 'recovered') continue
 
       // The owner's sign-in code, when one is awaited (lib/auth-login.ts).
       // Here, before the permission parse, the meeting card and every log
@@ -14050,7 +14059,9 @@ async function pollChat(chatId: string): Promise<void> {
       // An edit may have arrived while preparation yielded. Resolve it at
       // the last synchronous stretch before constructing the delivered card.
       const preparedView = viewStreamMessage({ seq: 0, kind: 'message_new', chatId: Number(chatId), messageId: msg.message.id, payload: msg as unknown as Record<string, unknown> }, ASSISTANT_ID)
-      const latestPrepared = preparedView ? await Promise.resolve(humanMessageEdits.resolveOriginal(preparedView, readHumanEdit)).catch((err) => {
+      // A claim records identity only. Read the exact message again after
+      // preparation so an edit since the history snapshot wins on recovery.
+      const latestPrepared = preparedView ? await Promise.resolve(humanMessageEdits.resolveOriginal(preparedView, readHumanEdit, recovery === 'interrupted')).catch((err) => {
         forwardedMessageIds.delete(msg.message.id)
         throw err
       }) : undefined
@@ -14320,7 +14331,7 @@ async function pollChat(chatId: string): Promise<void> {
       const pollActor = privateActor({ senderType: pollSenderType, senderUserId: privateSenderUserId(msg.message), agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta })
       const pollGrant = scheduleGrantOf({ senderType: pollSenderType, eventMeta: msg.message.eventMeta, actingUserId: pollActor, chatId })
       const humanHandoff = trackMessageOperation(() => deliverInbound(steerPlan, (interrupted) => humanMessageEdits.isDeleted({ chatId, messageId: msg.message.id }) ? Promise.resolve() : channelNotify(() => ({
-          content: privateTurns.deliver({ content, chatId, peerSourceAssistantId: pollAgentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: pollSenderType, agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta, messageId: msg.message.id, backlog: isBacklog }), fireKey: privateFireKey({ senderType: pollSenderType, eventMeta: msg.message.eventMeta, messageId: msg.message.id }), actingUserId: privateActor({ senderType: pollSenderType, senderUserId: privateSenderUserId(msg.message), agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta }) }),
+          content: privateTurns.deliver({ content, chatId, recoveryWithoutReply: recovery === 'interrupted', peerSourceAssistantId: pollAgentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: pollSenderType, agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta, messageId: msg.message.id, backlog: isBacklog }), fireKey: privateFireKey({ senderType: pollSenderType, eventMeta: msg.message.eventMeta, messageId: msg.message.id }), actingUserId: privateActor({ senderType: pollSenderType, senderUserId: privateSenderUserId(msg.message), agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta }) }),
           meta: finalInboundMeta(
             pollChannel.meta,
             slashDelivery ? slashDelivery.meta : null,
@@ -21284,17 +21295,17 @@ async function reconcileAlwaysOn(): Promise<void> {
     // the real state). So: stand down ONCE, and say the true thing. Since
     // mission 104 (design G7) the true thing is WHO does it instead: the
     // per-machine watcher's keep-alive sweep registers this agent's logon
-    // Scheduled Task when Keep agents running is on for this computer, so
+    // Scheduled Task when Start with Windows is on for this computer, so
     // the line points there rather than at a Windows port of this script.
     reconcileDisabledReason = 'the daemon does not install the Windows supervisor'
     log(
       `always-on reconcile DISABLED on this Windows host: this daemon does not ` +
         `install a per-agent supervisor here. The per-machine watcher installs ` +
-        `the Windows supervisor (a logon Scheduled Task) when Keep agents ` +
-        `running is on for this computer in HOAI (Settings, Computers). ` +
+        `the Windows supervisor (a logon Scheduled Task) when Start with Windows ` +
+        `is on for this computer in HOAI (Settings, Computers). ` +
         `Logged once.`,
     )
-    // The stand-down report says so only when Keep agents running is known to
+    // The stand-down report says so only when Start with Windows is known to
     // be ON for this agent (Data, PR #203): sent whatever the setting, it came
     // from every Windows box once per boot. The switch is the row the reconcile
     // reads below (the computer's switch marks every Claude Code agent on it
