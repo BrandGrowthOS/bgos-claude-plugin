@@ -365,6 +365,10 @@ test('parseLaunchStatusOutcome: the outcome word of the one-line launch-status (
     ['run.sh singleton wait', '2026-10-06 19:00:00 outcome=waiting-for-incumbent pids=5912 6001 \n', 'waiting-for-incumbent'],
     ['hoai-core with fields', '2026-10-06 19:00:00 outcome=starting compact=on', 'starting'],
     ['a quoted field', '2026-10-06 19:00:00 outcome=plugin-root-missing topology=marketplace root="none"', 'plugin-root-missing'],
+    // gatefix1: the gate outcomes carry the gate after a colon. The old word pattern stopped at the
+    // colon and read NO outcome, so a supervisor stuck on a startup screen was never reported failed.
+    ['a gate outcome names its gate', '2026-12-10 19:09:08 outcome=gate-unreadable:channels why=gate-unrecognised answered=[] screen="2. Exit"', 'gate-unreadable:channels'],
+    ['a held supervisor', '2026-12-10 19:12:08 outcome=gate-held:channels why=no-live-marker tries=3', 'gate-held:channels'],
     ['only the first line counts', 'junk\n2026-10-06 19:00:00 outcome=waiting-for-incumbent', null],
     ['no outcome', '2026-10-06 19:00:00 starting', null],
     ['an outcome inside another key is not one', '2026-10-06 19:00:00 lastoutcome=waiting-for-incumbent', null],
@@ -852,6 +856,25 @@ test('decideHeldFailure: a crash loop is failed even with no failed record yet, 
     decideHeldFailure({ prevState: 'supervised', prevReason: 'canonical', fresh: false, claudeRunning: null, launchOutcome: 'live', failCount: 0, statusAgeMs: 1000 }),
     null,
   )
+})
+
+test('decideHeldFailure: a supervisor that STOPPED on an unreadable startup screen (gate-held) is failed with the gate, however old its status (gatefix1)', () => {
+  const base = { prevState: 'supervised', prevReason: 'canonical', fresh: false, claudeRunning: false, failCount: 0 }
+  // A loop in progress is judged by a fresh status; a held supervisor writes its status once and
+  // then waits for a person, so an hour later it is just as stopped.
+  for (const statusAgeMs of [5_000, 3 * 60 * 60_000]) {
+    assert.deepEqual(
+      decideHeldFailure({ ...base, launchOutcome: 'gate-held:channels', statusAgeMs }),
+      { state: 'failed', reason: 'launch_failing:gate-held:channels' },
+      String(statusAgeMs),
+    )
+  }
+  assert.deepEqual(
+    decideHeldFailure({ ...base, launchOutcome: 'gate-unreadable:channels', statusAgeMs: 5_000 }),
+    { state: 'failed', reason: 'launch_failing:gate-unreadable:channels' },
+  )
+  // A claude that runs again (the owner restarted it) ends the hold as before.
+  assert.equal(decideHeldFailure({ ...base, claudeRunning: true, launchOutcome: 'gate-held:channels', statusAgeMs: 5_000 }), null)
 })
 
 test('decideHeldFailure: an old launch-status is not a loop in progress, and a healthy agent is untouched', () => {

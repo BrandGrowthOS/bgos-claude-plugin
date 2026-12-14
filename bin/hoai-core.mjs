@@ -1938,10 +1938,13 @@ export function readGateBlock(read = (p) => readFileSync(p, 'utf8')) {
  * is none (no tmux, stdin is /dev/null): interact would read EOF there at once
  * and end the agent the moment it came up.
  * @param {{ claudePath: string, args: readonly string[], gateBlock?: string,
- *   supervised?: { stateDir: string, interactive: boolean, compact: string, denyPermissionPrompts?: boolean } | null }} params
+ *   supervised?: { stateDir: string, interactive: boolean, compact: string, denyPermissionPrompts?: boolean,
+ *     gateWaitSeconds?: number } | null }} params
  * @returns {string}
  */
 export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGateBlock(), supervised = null }) {
+  // supervised.gateWaitSeconds: how long an unanswered startup screen is given before
+  // that claude is ended (gatefix1). 60 unless a whole number says otherwise; 0 is off.
   const quoted = (args ?? []).map((a) => `{${a}}`).join(' ')
   const spawnLine = quoted ? `spawn ${claudePath} ${quoted}` : `spawn ${claudePath}`
   if (supervised) {
@@ -1956,10 +1959,57 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       '    set hoai_extra_settle [expr {$hoai_fails >= 5 ? 10 : 2 * $hoai_fails}]',
       '  }',
       '}',
+      // gatefix1: launches in a row whose startup screen stayed unanswered. Each one settles
+      // 5 s longer before its first key (a launch that lost the paint race wins on a later one),
+      // and the third stops the agent (gate-held, run.sh holds).
+      'set hoai_gate_tries 0',
+      'catch {',
+      '  set hoai_fh [open "$hoai_statedir/gate-unanswered"]',
+      '  set hoai_gate_tries [string trim [read $hoai_fh]]',
+      '  close $hoai_fh',
+      '}',
+      'if {![string is integer -strict $hoai_gate_tries] || $hoai_gate_tries < 0} { set hoai_gate_tries 0 }',
+      'if {5 * $hoai_gate_tries > $hoai_extra_settle} { set hoai_extra_settle [expr {min(15, 5 * $hoai_gate_tries)}] }',
+      `set hoai_gate_wait ${gateWaitSecondsOf(supervised)}`,
+      'set hoai_why ""',
+      // Defaults for a gate block that does not set them (a caller's own block, as lanes and
+      // their tests may pass): the tail reads them whatever block ran.
+      'set hoai_dropped 0',
       spawnLine,
+      // The pid of THIS launch's claude: the only process an unanswered gate may end.
+      'set hoai_claude_pid [exp_pid]',
       // Kill the spawned claude on SIGTERM so a supervisor kill never orphans it.
       'trap {catch {exec kill [exp_pid]}; exit 143} SIGTERM',
       gateBlock,
+      // Never hang silently on a startup screen (gatefix1). A gate the block did not answer, or
+      // a launch that never showed a live footer, gets hoai_gate_wait seconds to go live.
+      // hoai_gate_wait 0 (lanes: they have their own watcher) keeps the old tail: a gate exits
+      // at once, uncounted, and no-live-marker goes on.
+      'if {$hoai_gate_wait > 0 && [llength [info procs hoai_wait_unanswered]] && ([string match "gate-*" $hoai_outcome] || $hoai_outcome eq "no-live-marker")} { hoai_wait_unanswered $hoai_gate_wait }',
+      'set hoai_killed ""',
+      'if {$hoai_gate_wait == 0 && [string match "gate-*" $hoai_outcome]} {',
+      '  catch {close}',
+      '} elseif {[string match "gate-*" $hoai_outcome]} {',
+      // A screen the block refuses by rule (the other-account screen) comes back on every
+      // relaunch of the same session: it stops the agent on the first sighting.
+      '  if {[string match "gate-refused:*" $hoai_why] && $hoai_gate_tries < 2} { set hoai_gate_tries 2 }',
+      '  incr hoai_gate_tries',
+      '  if {$hoai_gate_tries >= 3} { regsub {^gate-[a-z-]+:} $hoai_outcome {gate-held:} hoai_outcome }',
+      '  catch { set hoai_fh [open "$hoai_statedir/gate-unanswered" w]; puts $hoai_fh $hoai_gate_tries; close $hoai_fh }',
+      // End that claude only: TERM to its recorded pid, KILL if it is still there 3 s later.
+      '  catch {exec kill $hoai_claude_pid}',
+      '  expect {',
+      '    -timeout 3',
+      '    -re {.+} { exp_continue -continue_timer }',
+      '    eof {}',
+      '    timeout { catch {exec kill -KILL $hoai_claude_pid} }',
+      '  }',
+      '  catch {close}',
+      '  catch {wait}',
+      '  set hoai_killed $hoai_claude_pid',
+      '} elseif {[string match "live*" $hoai_outcome]} {',
+      '  catch { set hoai_fh [open "$hoai_statedir/gate-unanswered" w]; puts $hoai_fh 0; close $hoai_fh }',
+      '}',
       // A claude that exited during startup: its exit code and its last words go to hoai.err
       // (the file run.sh reads back and prints) and to the status line, so a CLI too old for
       // the launch flag says so instead of crash looping in silence (board row 84296679).
@@ -1973,9 +2023,14 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       '    close $hoai_ef',
       '  }',
       '}',
-      'set hoai_line "outcome=$hoai_outcome answered=\\[$hoai_answered\\]"',
+      'set hoai_line "outcome=$hoai_outcome"',
+      'if {$hoai_why ne "" && $hoai_why ne $hoai_outcome} { append hoai_line " why=$hoai_why" }',
+      'append hoai_line " answered=\\[$hoai_answered\\]"',
       'if {$hoai_rc ne ""} { append hoai_line " rc=$hoai_rc" }',
-      'if {$hoai_screen ne ""} { append hoai_line " screen=\\"$hoai_screen\\"" }',
+      // A double quote inside the words would end the field early for every reader of it.
+      'if {$hoai_screen ne ""} { append hoai_line " screen=\\"[string map {\\" {\'}} $hoai_screen]\\"" }',
+      'if {$hoai_killed ne ""} { append hoai_line " tries=$hoai_gate_tries killed=$hoai_killed" }',
+      'if {$hoai_dropped > 0} { append hoai_line " dropped=$hoai_dropped" }',
       // Static text from this launcher, brace-quoted: compact=on | compact=off reason=no-tmux.
       `append hoai_line { ${String(supervised.compact ?? '').replace(/[{}\\]/g, '')}}`,
       'catch {',
@@ -1988,7 +2043,7 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       // model picker can no longer find the box (seen on 2026-11-12). launch-status
       // above records every outcome, live included.
       'if {$hoai_outcome ne "live"} { puts "\\n\\[hoai\\] launch: $hoai_line" }',
-      `if {[string match "gate-*" $hoai_outcome]} { catch {close}; exit ${EXIT_SUPERVISED_GATE} }`,
+      `if {[string match "gate-*" $hoai_outcome]} { exit ${EXIT_SUPERVISED_GATE} }`,
       `if {$hoai_outcome eq "exited-during-startup"} { exit ${EXIT_SUPERVISED_STARTUP_EXIT} }`,
       `if {$hoai_outcome eq "live-but-not-signed-in"} { catch {close}; exit ${EXIT_SUPERVISED_SIGNED_OUT} }`,
       'set timeout -1',
@@ -2025,6 +2080,14 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
     'set timeout -1',
     'interact',
   ].join('\n')
+}
+
+/** Seconds an unanswered startup screen is given under the supervisor (gatefix1). 0 turns the
+ *  wait, the count and the hold off (a lane, which has its own watcher). */
+export const SUPERVISED_GATE_WAIT_SECONDS = 60
+function gateWaitSecondsOf(supervised) {
+  const n = supervised?.gateWaitSeconds
+  return Number.isSafeInteger(n) && n >= 0 ? n : SUPERVISED_GATE_WAIT_SECONDS
 }
 
 /** A Tcl double-quoted word whose every special character is escaped, so a
