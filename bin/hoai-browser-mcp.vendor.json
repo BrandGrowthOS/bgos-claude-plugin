@@ -7,7 +7,7 @@
   "sourceCommit": "7910f060a8f28c546d303818f38e1baee9ba2244",
   "why": "A sender refusal keeps the current browser tools. After a missed reconnect notice, a verified request or the next live probe restores the list even if the client stays idle.",
   "howToUpdate": "docs/vendoring-the-hoai-browser-shim.md",
-  "crossTreeCheck": "Run node scripts/check-browser-shim-source.mjs to verify the recorded source hash and patch in both directions. A trusted run with --live checks the pinned source before applying the patch. Set HOAI_BROWSER_SHIM_SOURCE to the desktop shim for the vendor suite to check direct byte parity after the desktop takes the patch.",
+  "crossTreeCheck": "Offline CI: node scripts/check-browser-shim-source.mjs verifies the vendored bytes against sourceSha256 recorded with sourceCommit, without network or credentials. Trusted pushes and scheduled runs: node scripts/check-browser-shim-source.mjs --live fetches the pinned source when BGOS_SOURCE_READ_TOKEN is available, verifies both hashes and byte parity, then runs the vendor suite with HOAI_BROWSER_SHIM_SOURCE set. An unavailable token emits a skip notice; fetch failures or mismatches fail. With aheadOfSource, the source checker verifies the patch and the local audit requires the supplied shim to match the patched bytes exactly. Local checkout audit: HOAI_BROWSER_SHIM_SOURCE=<path to the pinned BGOS shim> node --import tsx --test --test-concurrency=4 test/hoai-browser-mcp.vendor.test.ts",
   "aheadOfSource": {
     "patch": "bin/hoai-browser-mcp.ahead.patch",
     "bgosFollowUp": "Apply the sender refusal and reconnect patch to the desktop shim, update its pin and port the tool list tests."
