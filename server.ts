@@ -7412,6 +7412,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       ownerId: USER_ID,
       actingUserId: privateCall!.actingUserId,
       basis: privateCall!.basis,
+      mixedTurn: privateCall!.mixedTurn,
       apiBase: API_BASE,
       pairingToken: AUTH.mode === 'pairing' ? AUTH.pairingToken : '',
       stateDir: vaultHostDir(stateDir),

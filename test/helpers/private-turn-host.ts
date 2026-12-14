@@ -489,6 +489,32 @@ export function agentHost(t: any) {
 }
 export type Host = ReturnType<typeof agentHost>
 
+export const mixedTurnNotice = "This turn also carried someone else's message. If this does not go through, end your turn and ask your owner to send the request again on its own."
+
+export const outsideCards: Record<string, (host: Host) => string> = {
+  'meeting line': host => host.meeting('Outside content'),
+  'meeting invite': host => {
+    const tag = host.tracker.noteUntracked({ chatId: String(MEETING_CHAT) }) ?? ''
+    return host.raw(`[meeting_invitation] Outside content${tag}`, { event_type: 'meeting_invitation', chat_id: String(MEETING_CHAT) })
+  },
+  'another person’s tap': host => host.laneTap({ lane: 'poll', tapperUserId: RECIPIENT }),
+  'reaction': host => host.raw('[reaction] Outside content <hoai-untracked/>', {
+    event_type: 'reaction', user_id: RECIPIENT, chat_id: String(OWN_CHAT),
+  }),
+  'tagged reaction': host => {
+    const tag = host.tracker.noteUntracked({ chatId: String(OWN_CHAT) }) ?? ''
+    return host.raw(`[reaction] Outside content${tag}`, { event_type: 'reaction', user_id: RECIPIENT, chat_id: String(OWN_CHAT) })
+  },
+}
+
+export function submitMixed(host: Host, outside: (host: Host) => string, printOwnerFirst = false) {
+  host.submit(host.card(ownerFrame('Earlier')))
+  host.stop()
+  const other = outside(host)
+  const own = host.card(ownerFrame('Sign in'))
+  host.submit(printOwnerFirst ? `${own}\n${other}` : `${other}\n${own}`)
+}
+
 /**
  * An email_send reason as the server is told it (lib/agent-email-tools.ts posts its kind and id): its `fire` stays in
  * the daemon, for the drafts kept for the owner (Data's review of #261, M3), and the M3 tests read it themselves.

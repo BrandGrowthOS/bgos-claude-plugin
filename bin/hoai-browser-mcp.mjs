@@ -351,7 +351,8 @@ function readManagedContext() {
     const basis = !recipient && named && Object.keys(named).length === 2 &&
       (named.kind === "owner_message" || named.kind === "owner_task") &&
       typeof named.id === "string" && /^[1-9][0-9]{0,14}$/.test(named.id) ? Object.freeze(named) : null;
-    return Object.freeze({ valid: true, clientId, actingUserId: context.actingUserId, headers: Object.freeze(headers), recipient, basis });
+    const mixedTurn = !recipient && named === null && context.mixedTurn === true;
+    return Object.freeze({ valid: true, clientId, actingUserId: context.actingUserId, headers: Object.freeze(headers), recipient, basis, mixedTurn });
   } catch { return CONTEXT_REFUSAL; }
 }
 const relayClientId = context => context?.clientId || CLIENT_ID;
@@ -1094,13 +1095,28 @@ async function cancelRequest(notification) {
   }
 }
 
+function withTurnNotice(response) {
+  const text = "This turn also carried someone else's message. If this does not go through, end your turn and ask your owner to send the request again on its own.";
+  if (response.error) return { ...response, error: { ...response.error, message: response.error.message + "\n" + text } };
+  const result = response.result;
+  if (!result) return response;
+  const content = Array.isArray(result.content) ? result.content : [];
+  return { ...response, result: { ...result, content: [...content, { type: "text", text }] } };
+}
+
 async function handle(msg, entry) {
   const { id, method, params } = msg;
-  const send = response => { if (!entry?.cancelled) write(response); };
+  const context = entry?.context ?? readManagedContext();
+  const send = response => {
+    if (entry?.cancelled) return;
+    // Only a dispatched tool call carries the basis. Add advice once, after any retries.
+    const mode = entry?.destination?.mode;
+    const advise = method === "tools/call" && context?.mixedTurn && (mode === "profile" || mode === "relay");
+    write(advise ? withTurnNotice(response) : response);
+  };
   const reply = (result) => send({ jsonrpc: "2.0", id, result });
   const fail = (code, message) => send({ jsonrpc: "2.0", id, error: { code, message } });
   const signal = entry?.controller.signal;
-  const context = entry?.context ?? readManagedContext();
   const resolveRequestMode = async () => {
     signal?.throwIfAborted();
     const resolved = await resolveMode(context);

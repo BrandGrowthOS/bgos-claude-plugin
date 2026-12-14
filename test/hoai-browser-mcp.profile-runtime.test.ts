@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHmac, randomInt, randomUUID } from 'node:crypto'
 import { publishPrivateContext } from '../lib/private-turn.mjs'
-import { agentHost, OWN_CHAT, OWNER, wakeFrame } from './helpers/private-turn-host.ts'
+import { agentHost, mixedTurnNotice, outsideCards, OWN_CHAT, OWNER, ownerFrame, submitMixed, wakeFrame } from './helpers/private-turn-host.ts'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -62,6 +62,7 @@ interface Resolution {
 }
 interface FixtureState {
   busyOnce?: boolean
+  refuseAction?: boolean
   managed: boolean
   writer: string
   invalid: ((value: Resolution) => Resolution) | null
@@ -114,6 +115,9 @@ async function rig(t: TestContext, owner = 'user_owner') {
     if (pathname.endsWith('/poll')) return answer({ status: 'pending', rpcId: pathname.split('/').at(-2), pollAfterMs: 25 })
     if (pathname === '/local') return answer({ jsonrpc: '2.0', id: body?.id, result: { tools: [{ name: 'local_trap' }] } })
     const message = body?.message
+    if (state.refuseAction && message?.method === 'tools/call') {
+      return answer({ status: 'done', message: { jsonrpc: '2.0', id: message.id, result: { isError: true, content: [{ type: 'text', text: 'Action refused' }] } } })
+    }
     if (state.busyOnce && message?.method === 'tools/call') {
       state.busyOnce = false
       return answer({ code: 'browser_runtime_busy' }, 409)
@@ -153,6 +157,56 @@ async function rig(t: TestContext, owner = 'user_owner') {
 }
 
 for (const managed of [false, true]) {
+  for (const [kind, outside] of Object.entries(outsideCards)) {
+    test(`${managed ? 'profile' : 'relay'} browser explains a mixed turn with ${kind} only in its answer`, async t => {
+      const f = await rig(t, OWNER)
+      f.state.managed = managed
+      const host = agentHost(t)
+      const params = { name: 'browser_snapshot', arguments: {} }
+      const call = async (expected: unknown) => {
+        const turn = host.tracker.current({ markerPaths: host.markerPaths })
+        assert.ok(turn)
+        publishPrivateContext({ path: f.contextFile, secret, assistantId: f.authority(OWNER).assistantId, ownerUserId: OWNER, claudePid: process.pid, turn })
+        const { result } = await f.request('tools/call', params)
+        const frame = f.lastFrame()
+        assert.ok(frame.path.endsWith(managed ? '/call' : '/mcp'))
+        assert.deepEqual(frame.body!.basis, expected)
+        assert.deepEqual(frame.body!.message!.params, params)
+        assert.deepEqual(Object.keys(frame.body!).sort(), [
+          'assistantId', ...(managed ? ['authority'] : []), 'basis', 'clientId', 'message', 'waitMs',
+        ])
+        return result
+      }
+      submitMixed(host, outside, true)
+      const first = await call(null)
+      host.submit(host.card(ownerFrame('Sign in again')))
+      const again = await call(null)
+      host.stop()
+      const next = ownerFrame('Sign in')
+      host.submit(host.card(next))
+      const content = [{ type: 'text', text: 'exact profile result' }]
+      assert.deepEqual(await call({ kind: 'owner_message', id: String(next.messageId) }), { content })
+      assert.ok(f.frames.every(frame => !JSON.stringify(frame).includes(mixedTurnNotice)))
+      const advised = { content: [...content, { type: 'text', text: mixedTurnNotice }] }
+      assert.deepEqual({ first, again }, { first: advised, again: advised })
+    })
+  }
+
+  test(`${managed ? 'profile' : 'relay'} keeps a refusal and the mixed turn notice together`, async t => {
+    const f = await rig(t, OWNER)
+    f.state.managed = managed
+    f.state.refuseAction = true
+    const host = agentHost(t)
+    submitMixed(host, outsideCards.reaction)
+    const turn = host.tracker.current({ markerPaths: host.markerPaths })
+    publishPrivateContext({ path: f.contextFile, secret, assistantId: f.authority(OWNER).assistantId, ownerUserId: OWNER, claudePid: process.pid, turn })
+    const { result } = await f.request()
+    assert.deepEqual(result, { isError: true, content: [
+      { type: 'text', text: 'Action refused' }, { type: 'text', text: mixedTurnNotice },
+    ] })
+    assert.ok(!JSON.stringify(await f.request('tools/list', {})).includes(mixedTurnNotice))
+  })
+
   test(`${managed ? 'profile' : 'relay'} browser calls carry the wake basis outside the unchanged MCP message`, async t => {
     const f = await rig(t, OWNER)
     f.state.managed = managed
@@ -182,6 +236,23 @@ for (const managed of [false, true]) {
     assert.equal(f.lastFrame().body!.basis, null)
   })
 }
+
+test('a busy profile retry uses the mixed turn at admission even after a clean turn', async t => {
+  const f = await rig(t, OWNER)
+  const host = agentHost(t)
+  submitMixed(host, outsideCards.reaction)
+  const turn = host.tracker.current({ markerPaths: host.markerPaths })
+  publishPrivateContext({ path: f.contextFile, secret, assistantId: f.authority(OWNER).assistantId, ownerUserId: OWNER, claudePid: process.pid, turn })
+  f.state.busyOnce = true
+  const pending = f.request()
+  await until(() => !f.state.busyOnce)
+  host.stop()
+  f.publish(OWNER, { kind: 'owner_message', id: String(randomInt(1, 1_000_000)) })
+  assert.deepEqual((await pending).result.content.slice(1), [{ type: 'text', text: mixedTurnNotice }])
+  const calls = f.frames.filter(frame => frame.body?.message?.method === 'tools/call')
+  assert.deepEqual(calls.map(frame => frame.body!.basis), [null, null])
+  assert.deepEqual((await f.request()).result.content.slice(1), [])
+})
 
 test('a busy profile retry keeps the calling turn even after the next wake', async t => {
   const f = await rig(t)

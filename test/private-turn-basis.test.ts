@@ -6,7 +6,7 @@ import {
 } from '../lib/private-turn.mjs'
 import {
   AGENT, OWN_CHAT, OTHER_CHAT, OWNER, RECIPIENT, admitCall, agentHost, emailFrame,
-  ownerFrame, peerFrame, questionPosted, sendAdmitted, wakeFrame, type Host,
+  outsideCards, ownerFrame, peerFrame, questionPosted, sendAdmitted, submitMixed, wakeFrame, type Host,
 } from './helpers/private-turn-host.ts'
 
 const task = randomInt(1, 1_000_000)
@@ -285,6 +285,36 @@ test('a later owner prompt cannot name the owner in a turn opened by email', asy
   host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER }))
   await check(host, null)
 })
+
+for (const [kind, outside] of Object.entries(outsideCards)) {
+  test(`mixed turn with ${kind} stays unnamed until Stop in either display order`, async t => {
+    for (const ownerFirst of [false, true]) {
+      const host = agentHost(t)
+      submitMixed(host, outside, ownerFirst)
+      await check(host, null)
+      host.submit(host.card(ownerFrame('Please sign in again')))
+      await check(host, null)
+      host.stop()
+      const next = ownerFrame('Sign in on its own')
+      host.submit(host.card(next))
+      await check(host, message(next))
+    }
+  })
+
+  test(`an owner delivery before a ${kind} keeps the original refusal`, async t => {
+    const host = agentHost(t)
+    host.submit(host.card(ownerFrame('Earlier')))
+    host.stop()
+    const owner = host.card(ownerFrame('Sign in'))
+    host.submit(`${owner}\n${outside(host)}`)
+    await check(host, null, 'nobody')
+    assert.deepEqual(await admitCall(host, 'vault_fill_prepare'), { refused: PRIVATE_TURN_REFUSAL })
+    host.stop()
+    const next = ownerFrame('Try again')
+    host.submit(host.card(next))
+    await check(host, message(next))
+  })
+}
 
 function ownerAfterUnmarkedEmail(host: Host) {
   host.submit(host.card(ownerFrame('Earlier')))
