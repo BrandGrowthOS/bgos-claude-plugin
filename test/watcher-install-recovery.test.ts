@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { bundleFingerprint, watcherHome } from '../lib/watcher-bundle.mjs'
-import { lastWatcherInstallation, runWatcherActivation, watcherInstallTrial, watcherServiceSpec } from '../lib/watcher-service.mjs'
+import { lastWatcherInstallation, reconcileWatcherSubmission, runWatcherActivation, watcherInstallTrial, watcherServiceSpec } from '../lib/watcher-service.mjs'
 import { fakeServiceHost } from './helpers/fake-service-host.ts'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 
@@ -36,6 +36,33 @@ for (const phase of ['trial', 'restoring']) {
     assert.deepEqual(lastWatcherInstallation(dir, fs), decision)
   })
 }
+
+test('Linux redelivers an interrupted restore without a worker start limit', async () => {
+  const fs = memoryFs()
+  const spec = watcherServiceSpec({ home, platform: 'linux', uid, nodePath: '/fixture/node' })
+  fs.writeFile(join(stage, 'activation.json'), JSON.stringify(spec.activation))
+  fs.writeFile(join(dir, 'install-transaction.json'), JSON.stringify({ id, phase: 'restoring', original: spec.files[0]!.content, mode: 0o644 }))
+  fs.writeFile(join(stage, 'publication.json'), JSON.stringify({ prior: [entry], next: [entry] }))
+  fs.writeFile(join(stage, 'previous', entry), '// original')
+  const label = 'hoai-helper-install-' + id.slice(9)
+  for (const loaded of [true, false]) {
+    const calls: string[][] = []
+    const exec = async (cmd: string, args: readonly string[]) => {
+      calls.push([cmd, ...args])
+      const stdout = loaded ? 'LoadState=loaded\nActiveState=inactive' : 'LoadState=not-found'
+      return { code: args.includes('show') && !loaded ? 4 : 0, stdout, stderr: '', error: null, timedOut: false }
+    }
+    const result = await reconcileWatcherSubmission(home, 'linux', id, { fs, exec })
+    assert.equal(result.pending, true)
+    assert.deepEqual(calls[0], ['systemctl', '--user', 'show', '--property=LoadState,ActiveState', label + '.service'])
+    if (loaded) assert.deepEqual(calls[1], ['systemctl', '--user', 'restart', label + '.service'])
+    else {
+      assert.equal(calls[1]![0], 'systemd-run')
+      assert.ok(calls[1]!.includes('--unit=' + label))
+      assert.ok(calls[1]!.includes('--property=StartLimitIntervalSec=0'))
+    }
+  }
+})
 
 for (const platform of ['linux', 'darwin'] as const) {
   for (const rejectStart of [false, true]) {

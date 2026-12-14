@@ -384,11 +384,18 @@ async function commandUninstall({ m, flags, home, env, platform, fs, exec, out, 
   return EXIT.OK
 }
 
-async function commandStatus({ m, flags, home, env, platform, fs, exec, out }) {
+async function commandStatus({ m, flags, home, env, platform, fs, exec, out, err }) {
   const { readBundleManifest, watcherHome, watcherLogPath, watcherStatePath } = m.bundle
   const { readWatcherCredentials, watcherCredentialsPath, watcherServiceSpec, watcherServiceStatus } = m.service
   const { defaultPidAlive, listAgents } = m.inventory
   const { buildWatcherHealth, readBoots, readCrash } = m.health
+  const installations = []
+  if (platform === 'darwin' || platform === 'linux') {
+    await m.core.reconcileWatcherInstallations({ home, platform, fs, exec }, decision => {
+      installations.push(decision)
+      if (decision.recoveryRequired) err(`[hoai-watcher] Helper installation ${decision.id}: ${decision.message}`)
+    })
+  }
   const manifest = readBundleManifest(home, fs)
   const credentials = readWatcherCredentials(home, fs)
   let stateJson = null
@@ -433,6 +440,7 @@ async function commandStatus({ m, flags, home, env, platform, fs, exec, out }) {
   const status = {
     bundleDir: watcherHome(home),
     installation: m.service.lastWatcherInstallation(watcherHome(home), fs),
+    ...(installations.length ? { installations } : {}),
     manifest: manifest ? { version: manifest.version, fingerprint: manifest.fingerprint, installedAt: manifest.installedAt, pluginRoot: manifest.pluginRoot } : null,
     service: { kind: service.kind ?? null, label: service.label ?? null, active: service.active, output: service.output, legacy: service.legacy ?? null },
     credentials: credentials
@@ -455,6 +463,10 @@ async function commandStatus({ m, flags, home, env, platform, fs, exec, out }) {
   out(`[hoai-watcher] bundle     : ${manifest ? `${manifest.version} (${manifest.fingerprint.slice(0, 12)}) installed ${manifest.installedAt ?? '?'} from ${manifest.pluginRoot ?? '?'}` : 'not installed'}`)
   out(`[hoai-watcher] service    : ${status.service.kind ?? '-'} ${status.service.label ?? ''} ${status.service.active ? 'active' : 'inactive'}${status.service.output ? ` (${status.service.output.split(/\r?\n/)[0]})` : ''}`)
   if (status.installation) out(`[hoai-watcher] installation: ${status.installation.id ?? '-'} ${status.installation.message ?? ''}`)
+  for (const decision of installations) {
+    if (!decision.recoveryRequired && decision.id !== status.installation?.id)
+      out(`[hoai-watcher] installation: ${decision.id} ${decision.pending ? 'pending' : decision.message ?? ''}`)
+  }
   const oldName = status.service.legacy
   if (oldName && oldName.state !== 'absent') {
     out(`[hoai-watcher] old name   : ${oldName.label} ${oldName.state === 'own' ? 'installed from this HOME (the next install renames it)' : `left alone (${oldName.home ? `installed from ${oldName.home}` : 'its HOME could not be read'})`}`)
@@ -1224,10 +1236,6 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
           out(flags.json ? JSON.stringify(result) : result.message)
           return result.ok || result.pending ? EXIT.OK : EXIT.FAILED
         } catch (error) { err(error.message); return EXIT.FAILED }
-      }
-      if (platform === 'darwin' || platform === 'linux') {
-        for (const id of m.service.watcherInstallationsToReconcile(m.bundle.watcherHome(home), fs))
-          await withInstallationLock(common, () => m.service.reconcileWatcherSubmission(home, platform, id, { fs, exec }))
       }
       return commandStatus(common)
     case 'enroll':

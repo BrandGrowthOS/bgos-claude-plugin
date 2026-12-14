@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
+import { main as watcherMain } from '../bin/hoai-watcher.mjs'
 import { stageWatcherBundle } from '../lib/watcher-bundle.mjs'
 import { autoRefreshWatcher, AUTO_REFRESH_RETRY_MS } from '../lib/watcher-core.mjs'
 import { adoptWatcherActivation, lastWatcherInstallation, runWatcherActivation, submitWatcherRefresh, watcherInstallationById, watcherServiceSpec } from '../lib/watcher-service.mjs'
@@ -88,6 +89,39 @@ for (const platform of ['darwin', 'linux'] as const) {
     assert.equal(checks, 2)
   })
 }
+
+test('Linux cancels a repaired submission after collection without restarting the worker', async () => {
+  const h = installation('linux'), bundle = await h.stage(), id = basename(bundle.stage)
+  const journal = join(h.spec.bundleDir, 'install-records', id + '.json')
+  const calls: string[] = []
+  h.onSubmit(() => { calls.push('systemd-run'); return ok })
+  await h.dispatch(bundle)
+  const saved = h.fs.readFile(journal)!
+  h.fs.writeFile(journal, '{')
+  const errors: string[] = []
+  const code = await watcherMain(['activate-staged'], {
+    home: h.spec.home, platform: 'linux', fs: h.fs, exec: h.exec,
+    scriptPath: join(bundle.stage, 'owner', entry), err: line => errors.push(line),
+  })
+  assert.equal(code, 0)
+  assert.match(errors.join('\n'), /restore a verified copy/)
+  h.fs.writeFile(journal, saved)
+
+  // A submission only needs LoadState. Even extra inactive state before
+  // collection must not turn this into an active rollback's restart.
+  let collected = false
+  h.onLookup(args => {
+    calls.push(args[1]!)
+    return collected ? h.absent : { ...ok, stdout: 'LoadState=loaded\nActiveState=inactive' }
+  })
+  await h.beat()
+  assert.equal(watcherInstallationById(h.spec.bundleDir, id, h.fs).pending, true)
+  collected = true
+  h.advance(AUTO_REFRESH_RETRY_MS)
+  await h.beat()
+  assert.equal(watcherInstallationById(h.spec.bundleDir, id, h.fs).canceled, true)
+  assert.deepEqual(calls.filter(call => call !== 'show'), ['systemd-run'])
+})
 
 test('a canceled launchd bootstrap first read later uses an OS executable', async () => {
   const h = installation('darwin'), bundle = await h.stage()
@@ -337,6 +371,29 @@ test('a legacy admission fence survives a cut before either bootstrap input chan
   assert.match(h.fs.readFile(join(bundle.stage, 'owner.plist'))!, /\/usr\/bin\/true/)
   assert.equal(lastWatcherInstallation(h.spec.bundleDir, h.fs)?.id, id)
   assert.ok(h.fs.exists(journal), 'the suspended legacy caller still needs its marker')
+})
+
+test('status lists pending IDs alongside a damaged journal in both output formats', async () => {
+  const h = installation('linux')
+  const bad = await h.stage(), good = await h.stage()
+  await h.dispatch(bad)
+  await h.dispatch(good)
+  const id = basename(bad.stage), next = basename(good.stage)
+  h.fs.writeFile(join(h.spec.bundleDir, 'install-records', id + '.json'), '{')
+  for (const json of [true, false]) {
+    const output: string[] = [], errors: string[] = []
+    await watcherMain(json ? ['status', '--json'] : ['status'], {
+      home: h.spec.home, platform: 'linux', fs: h.fs, exec: h.exec,
+      out: line => output.push(line), err: line => errors.push(line),
+    })
+    assert.equal(errors.length, 1)
+    assert.ok(errors[0]!.includes(id))
+    assert.match(errors[0]!, /restore a verified copy/)
+    if (json) {
+      const state = JSON.parse(output.join('\n'))
+      assert.ok(state.installations.some((item: any) => item.id === next && item.pending))
+    } else assert.ok(output.some(line => line.includes(next) && line.includes('pending')))
+  }
 })
 
 test('status diagnoses a damaged latest pointer and a later decision can replace it', async () => {

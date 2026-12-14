@@ -139,17 +139,42 @@ async function testInterruptions(root: string) {
       await restartAtLogin()
     })
   }
-  await check('a bad worker directory logs its ID and the heartbeat cancels the next submission', async () => {
+  async function submitTwo() {
     await reset()
     await run('submit', '2.0.0')
     await run('submit', '3.0.0')
     const [bad, good] = readdirSync(bundle).filter(name => name.startsWith('.install-')).sort()
-    const path = join(bundle, bad!, 'owner/bin')
+    assert.ok(bad && good)
+    return { bad, good }
+  }
+  function damageWorkerDirectory(id: string) {
+    const path = join(bundle, id, 'owner/bin')
     rmSync(path, { recursive: true })
     writeFileSync(path, 'regular file')
+    return path
+  }
+  await check('a bad worker directory logs its ID and the heartbeat cancels the next submission', async () => {
+    const { bad, good } = await submitTwo()
+    damageWorkerDirectory(bad)
     const { stderr } = await run('minutes', '120,121')
-    assert.equal(stderr.split('\n').filter(line => line.includes(bad!) && /EEXIST|ENOTDIR/.test(line)).length, 1)
+    assert.equal(stderr.split('\n').filter(line => line.includes(bad) && /EEXIST|ENOTDIR/.test(line)).length, 1)
     assert.equal(read(join(bundle, 'install-records', good + '.json')).decision.canceled, true)
+  })
+  await check('status names a damaged worker and completes the next cancellation', async () => {
+    const { bad, good } = await submitTwo()
+    // Interrupt both cancellations after the hourly check, then repair just the second directory.
+    damageWorkerDirectory(bad)
+    const second = damageWorkerDirectory(good)
+    await run('beat', '2')
+    rmSync(second)
+    const { stdout, stderr } = await run('status', '', '', [78])
+    assert.equal(stderr.trim().split('\n').length, 1, stderr)
+    assert.ok(stderr.includes(bad), stderr)
+    assert.match(stderr, /EEXIST|ENOTDIR/)
+    const state = JSON.parse(stdout)
+    assert.equal(state.installation.id, good)
+    assert.equal(state.installation.canceled, true)
+    await assertRunning('1.0.0', state)
   })
   await check('a damaged record reports once per hour on the same Helper', async () => {
     await reset()
