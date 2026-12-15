@@ -6,7 +6,8 @@ import { readFileSync } from 'node:fs'
  * this suite pins: normal exits stay exactly as before (no relaunch), a
  * restart marker SIGTERMs the child and relaunches resuming the agent's OWN
  * pinned session (identity-safe, never --continue), marker contents are never
- * read, the 3-per-hour budget, the stale-marker sweep at start, the singleton
+ * read beyond whether the owner asked, the 3-per-hour budget (which the owner's
+ * Restart passes and resets), the stale-marker sweep at start, the singleton
  * guard, never-leave-dead recovery, the dev-channels gate auto-accept, and
  * supervisor.json lifecycle.
  *
@@ -517,6 +518,59 @@ test('superviseClaude: the relaunch budget stops the loop, the session runs on',
     true,
   )
   last.exit(0)
+  assert.equal(await done, 0)
+})
+
+// RESTARTFIX1: agent Cho's launcher had used its three relaunches, so it ignored the owner's Restart
+// three times. The cap is for a self update loop; a person who presses Restart is never held by it.
+const OWNER_MARKER = JSON.stringify({ requestedBy: 'owner', requestedAt: '2026-12-15T19:48:00.000Z' })
+
+test("superviseClaude: the owner's Restart passes a spent cap and gives self updates their three back", async () => {
+  const h = loopHarness()
+  const done = h.run(BASE_ARGS)
+  const relaunchBy = async (body: string, what: string) => {
+    const before = h.spawns.length
+    h.files.set(MARKER_PATH, body)
+    await waitUntil(() => h.spawns.length === before + 1, what)
+  }
+  await waitUntil(() => h.spawns.length === 1, 'first spawn')
+  for (let n = 1; n <= MAX_RELAUNCHES_PER_WINDOW; n += 1) await relaunchBy('{}', `self update ${n}`)
+  // The fourth self update is ignored, and the launcher stops reading self update markers.
+  h.files.set(MARKER_PATH, '{}')
+  await waitUntil(() => !h.files.has(MARKER_PATH), 'the fourth marker consumed')
+  h.files.set(MARKER_PATH, '{}')
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.equal(h.spawns.length, MAX_RELAUNCHES_PER_WINDOW + 1, 'a self update stays held by the cap')
+  // The owner presses Restart.
+  await relaunchBy(OWNER_MARKER, "the owner's Restart past the cap")
+  assert.equal(h.spawns.at(-2)!.killedWith, 'SIGTERM')
+  // The count starts again: three self updates go through, the next one is held.
+  for (let n = 1; n <= MAX_RELAUNCHES_PER_WINDOW; n += 1) await relaunchBy('{}', `self update ${n} after the owner's Restart`)
+  const spawned = h.spawns.length
+  h.files.set(MARKER_PATH, '{}')
+  await waitUntil(() => !h.files.has(MARKER_PATH), 'the marker over the new cap consumed')
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.equal(h.spawns.length, spawned, 'self updates keep their cap')
+  h.spawns.at(-1)!.exit(0)
+  assert.equal(await done, 0)
+})
+
+test('superviseClaude: only a marker that says the owner asked passes the cap; any other content is a self update', async () => {
+  const h = loopHarness()
+  const done = h.run(BASE_ARGS)
+  for (let round = 0; round < MAX_RELAUNCHES_PER_WINDOW; round += 1) {
+    await waitUntil(() => h.spawns.length === round + 1, `spawn ${round + 1}`)
+    h.files.set(MARKER_PATH, '{}')
+    await waitUntil(() => h.spawns.length === round + 2, `relaunch ${round + 1}`)
+  }
+  h.files.set(MARKER_PATH, '{}')
+  await waitUntil(() => !h.files.has(MARKER_PATH), 'the cap reached')
+  for (const body of ['', 'owner', '"owner"', 'null', '["owner"]', '{"requestedBy":"helper"}', '{"requestedBy":["owner"]}', '{"requestedBy":"owner"']) {
+    h.files.set(MARKER_PATH, body)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal(h.spawns.length, MAX_RELAUNCHES_PER_WINDOW + 1, body)
+  }
+  h.spawns.at(-1)!.exit(0)
   assert.equal(await done, 0)
 })
 

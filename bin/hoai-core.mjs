@@ -1011,7 +1011,8 @@ export const TAKEOVER_LOCK_STALE_MS = 2 * 60_000
 export const RELAUNCH_DEADLINE_SLACK_MS = 30_000
 
 /** Marker-triggered relaunch budget: 3 per rolling hour. A daemon stuck in
- *  an update-crash loop must not bounce the session forever. */
+ *  an update-crash loop must not bounce the session forever. The owner's
+ *  Restart (isOwnerRestartMarker) is not held by it and resets it. */
 export const MAX_RELAUNCHES_PER_WINDOW = 3
 /** Health relaunches (an unproven gate, no channel heartbeat) have a budget of their own, 3 per
  *  rolling hour too: a gate that keeps failing must never use up the update restarts, nor an update
@@ -1220,6 +1221,24 @@ export function decideMarkerRelaunch(relaunchesAt, now, max = MAX_RELAUNCHES_PER
     (at) => Number.isFinite(at) && now - at < RELAUNCH_WINDOW_MS,
   )
   return { allow: recent.length < max, recent }
+}
+
+/** The restart marker's `requestedBy` for a Restart the owner pressed (lib/agent-restart.mjs writes it). */
+export const OWNER_RESTART_REQUEST = 'owner'
+
+/**
+ * Did the owner's Restart write this marker? The one thing ever read from a marker: it only says whose
+ * request it is, so the cap that stops a self update loop does not hold a person's press. Anything
+ * else in the file, junk included, is an ordinary marker.
+ * @param {string | null | undefined} raw
+ * @returns {boolean}
+ */
+export function isOwnerRestartMarker(raw) {
+  try {
+    return JSON.parse(String(raw ?? ''))?.requestedBy === OWNER_RESTART_REQUEST
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -2347,14 +2366,15 @@ export function hostHasExpect({ platform, env = process.env, exists = existsSync
  * service exists.
  *
  * Guarantees:
- *   - marker CONTENTS are ignored, existence only, so the marker can never
- *     carry commands (and a stale marker from a previous run is consumed
- *     before the first spawn, never acted on);
+ *   - marker CONTENTS carry no commands: all that is ever read is whether the
+ *     OWNER asked (isOwnerRestartMarker), and everything else is existence
+ *     only (a stale marker from a previous run is consumed before the first
+ *     spawn, never acted on);
  *   - a child exit WITHOUT a marker is a normal exit, no relaunch, exactly
  *     today's behavior;
  *   - at most MAX_RELAUNCHES_PER_WINDOW marker relaunches per rolling hour,
  *     then supervision stops (printed) and the session runs on to a normal
- *     exit;
+ *     exit. The owner's Restart is not held by that cap and resets it;
  *   - supervisor.json is written at start and removed on the way out, and
  *     carries this launcher's pid so the daemon can verify liveness.
  * @param {readonly string[]} args
@@ -3651,23 +3671,36 @@ export async function superviseClaude(args, opts = {}) {
         if (pinTimer && typeof pinTimer === 'object' && typeof pinTimer.unref === 'function') pinTimer.unref()
       }
       const poller = setInterval(() => {
-        if (exhausted || restartRequested || !childRef) return
+        if (restartRequested || !childRef) return
         if (!exists(markerPath)) return
+        // The owner pressed Restart: never held by the cap, and the count starts again. Past the cap
+        // a self update's marker is still left where it is.
+        const byOwner = isOwnerRestartMarker(readFile(markerPath))
+        if (exhausted && !byOwner) return
         removeFile(markerPath)
-        const decision = decideMarkerRelaunch(relaunchesAt, now())
-        relaunchesAt = decision.recent
-        if (!decision.allow) {
-          exhausted = true
-          print(
-            `[hoai] restart marker ignored: ${MAX_RELAUNCHES_PER_WINDOW} relaunches in the ` +
-              'last hour. Not relaunching again; exit and run hoai to pick up the update.',
-          )
-          return
+        if (byOwner) {
+          relaunchesAt = []
+          exhausted = false
+        } else {
+          const decision = decideMarkerRelaunch(relaunchesAt, now())
+          relaunchesAt = decision.recent
+          if (!decision.allow) {
+            exhausted = true
+            print(
+              `[hoai] restart marker ignored: ${MAX_RELAUNCHES_PER_WINDOW} relaunches in the ` +
+                'last hour. Not relaunching again; exit and run hoai to pick up the update.',
+            )
+            return
+          }
+          relaunchesAt.push(now())
         }
-        relaunchesAt.push(now())
         restartRequested = true
         markerRestart = true
-        print('[hoai] restart requested by the daemon; restarting claude to pick up the update...')
+        print(
+          byOwner
+            ? '[hoai] the owner asked for a restart; restarting claude...'
+            : '[hoai] restart requested by the daemon; restarting claude to pick up the update...',
+        )
         try {
           endClaude(childRef)
         } catch {

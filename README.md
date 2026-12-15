@@ -288,7 +288,8 @@ CLI signs in through): no relaunch fixes that, so hoai records
 every 3 minutes; once the login is back after the failure (a sign-in, or some
 agent's answer), a launch still without a heartbeat gets its one relaunch. Each relaunch records `health-relaunch` with its reason
 (`gate-accept-unproven` or `no-channel-heartbeat`) and counts against a budget
-of its own, 3 health relaunches per hour, apart from the restart markers' 3;
+of its own, 3 health relaunches per hour, apart from the restart markers' 3
+(which the owner's Restart in the app is not held by, and resets);
 past that it records `health-relaunch-refused`. A person's own `hoai` at a
 terminal is never relaunched this way.
 

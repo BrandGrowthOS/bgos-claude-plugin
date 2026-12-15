@@ -287,7 +287,9 @@ no known marker appears within 12s (same as `run.expect`).
 Daemon <-> supervisor communicate through existence-only files in
 `~/.bgos-agent/<id>/`: `supervisor.json` (supervisor -> daemon: `{pid,
 capabilities:['relaunch'], startedAt}`) and `restart-requested.json` (daemon ->
-supervisor). NEW alongside them: `session-id` (the agent's pinned resume identity).
+supervisor). One thing is read from the marker: `{"requestedBy":"owner"}`, which the
+Helper writes for the owner's own Restart, passes the supervisor's cap of three marker
+relaunches an hour and resets it; any other content is a self update, under the cap. NEW alongside them: `session-id` (the agent's pinned resume identity).
 Another channel host adopts the contract by supplying a supervisor that resolves the
 same state dir, writes `supervisor.json`, polls the marker, and relaunches with ITS
 own launch command resumed by the pinned id (the only channel-specific piece). The

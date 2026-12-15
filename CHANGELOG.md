@@ -2,6 +2,14 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## Unreleased
+
+Pressing **Restart** in the app now really restarts an agent. If the agent was started by an older copy of hoai that ignores the request, or comes back on an old version of the plugin, the Helper closes the old session and starts the agent again from the plugin on the computer, in the same conversation. It only closes programs it is sure belong to that agent, and only when it can start the agent again.
+
+Your own press of **Restart** is no longer held back by the limit of three restarts an hour. That limit still applies when an agent restarts itself to update.
+
+When a restart does not bring the agent back, it now ends as failed and says why in plain words.
+
 ## 0.92.31
 
 Keeping an agent alive never mistakes another program for it when the computer reuses its process number, and removing a deleted agent on Windows keeps its folder until its session is really stopped, so a retry can finish the job.

@@ -27,6 +27,7 @@ import {
   shellQuote,
   envForRecipe,
 } from '../lib/agent-restart.mjs'
+import { isOwnerRestartMarker } from '../bin/hoai-core.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 import { fakeAgentTasks } from './helpers/fake-agent-tasks.ts'
 
@@ -335,6 +336,25 @@ test('restartAgent: launcher-live writes the restart marker ({}) and nothing els
   assert.equal(fs.files.get('/home/kc/.bgos-agent/912/restart-requested.json'), '{}')
   assert.equal(spawns.length, 0)
   assert.equal(calls.length, 0)
+})
+
+test("restartAgent: the owner's Restart writes a marker that says so, whole at once, and the launcher reads it as the owner's", async () => {
+  const fs = memoryFs()
+  const path = '/home/kc/.bgos-agent/912/restart-requested.json'
+  // The launcher polls this path: it must never see a half written marker, which reads as a self update.
+  const written: string[] = []
+  const write = fs.writeFile
+  fs.writeFile = (p, text, opts) => {
+    written.push(p)
+    write(p, text, opts)
+  }
+  const now = () => Date.parse('2026-12-15T19:48:00.000Z')
+  const result = await restartAgent(agentRow({ supervisor: 'launcher-live', running: true }), { ...BASE_DEPS, platform: 'linux', fs, now, exec: recordingExec().exec, spawnDetached: recordingSpawn().spawnDetached, requestedBy: 'owner' })
+  assert.equal(result.ok, true)
+  assert.equal(result.how, 'marker')
+  assert.equal(isOwnerRestartMarker(fs.files.get(path)), true)
+  assert.equal(written.includes(path), false, 'written beside it, then renamed onto it')
+  assert.deepEqual([...fs.files.keys()].filter((p) => p.includes('restart-requested')), [path], 'nothing left beside it')
 })
 
 test('restartAgent: a marker write failure is reported, not thrown', async () => {

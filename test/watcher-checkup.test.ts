@@ -31,7 +31,7 @@ import { agentServiceNamesFor, buildLaunchRecipe, listAgents } from '../lib/agen
 import { bundleFingerprint } from '../lib/watcher-bundle.mjs'
 import { CHANNEL_CORE_FILES, buildKeepAliveCache } from '../lib/keepalive-plan.mjs'
 import { keepAliveCachePath } from '../lib/watcher-keepalive.mjs'
-import { supervisorFileBody } from '../bin/hoai-core.mjs'
+import { isOwnerRestartMarker, supervisorFileBody } from '../bin/hoai-core.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 import { seatToken } from './helpers/claude-auth-status.ts'
 
@@ -1744,6 +1744,188 @@ test('item 5: a restart nothing here can carry out leaves the session as it was 
   assert.deepEqual(run.kills, [[5912, 'SIGCONT']], 'woken, never ended')
   assert.deepEqual(run.spawns, [])
   assertDtoShape(backend.progress('rst-1'))
+})
+
+// -- RESTARTFIX1: the Restart really restarts, and says when it could not ----------------------------
+//
+// Agent Cho, 15 Dec 2026. The plugin on disk was new, its launcher an old copy that no longer reads
+// restart markers, and the old daemon stayed up. The same shape with real processes is in
+// test/owner-restart.real.test.ts; here the variants, over a fake process table.
+
+const OLD_ROOT = `${CONFIG}/plugins/cache/hoai/hoai/0.37.0`
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+/** `ps -o lstart=` of that instant, local time, to the second. */
+function lstart(ms: number) {
+  const d = new Date(ms)
+  const two = (n: number) => String(n).padStart(2, '0')
+  return `${DAYS[d.getDay()]} ${MONTH_NAMES[d.getMonth()]} ${d.getDate()} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())} ${d.getFullYear()}`
+}
+/** `ps -o etime=` of a process that has run that long. */
+function etime(ms: number) {
+  const s = Math.floor(ms / 1000)
+  const two = (n: number) => String(n).padStart(2, '0')
+  return `${Math.floor(s / 86_400)}-${two(Math.floor(s / 3600) % 24)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`
+}
+
+/**
+ * 912 under an old launcher (4242, started a day ago) that never reads a marker and brings its claude
+ * back on the old plugin whenever it ends. `answers`: the old daemon answers the Helper's question.
+ * `service`: ending the launcher makes the agent's own service start the current one by itself.
+ */
+function oldLauncherWorld(opts: { answers?: boolean; recipe?: boolean; service?: boolean; comesBack?: boolean } = {}) {
+  const clock = fakeClock()
+  const fs = agentFs({ [`${STATE_DIR}/supervisor.json`]: supervisorFileBody(4242, new Date(T0 - 23 * 60 * MIN).toISOString()) })
+  if (opts.recipe === false) fs.rm(`${STATE_DIR}/launch.json`)
+  const procs = new Map<number, { ppid: number; cmd: string; at: number }>()
+  let next = 7000
+  let daemon: { pid: number; claudePid: number; version: string; answers: boolean } | null = null
+  const startSession = (launcher: number, root: string, version: string, answers: boolean, at: number) => {
+    const claude = next++
+    const server = next++
+    procs.set(claude, { ppid: launcher, cmd: `claude --resume ${SID}`, at })
+    procs.set(server, { ppid: claude, cmd: `node ${root}/server.ts`, at })
+    daemon = { pid: server, claudePid: claude, version, answers }
+  }
+  const startLauncher = (root: string, version: string, answers: boolean, at: number, pid = next++) => {
+    procs.set(pid, { ppid: 1, cmd: `node ${root}/bin/hoai-core.mjs`, at })
+    fs.writeFile(`${STATE_DIR}/supervisor.json`, supervisorFileBody(pid, new Date(at + 1_000).toISOString()))
+    fs.rm(`${STATE_DIR}/restart-requested.json`)
+    startSession(pid, root, version, answers, at)
+  }
+  startLauncher(OLD_ROOT, '0.37.0', opts.answers === true, T0 - 24 * 60 * MIN, 4242)
+  const publish = () => {
+    if (!daemon || !procs.has(daemon.pid)) return
+    fs.writeFile(`${PLUGIN_STATE}/agent-state.json`, agentState({ pid: daemon.pid, claudePid: daemon.claudePid, runningVersion: daemon.version, updatedAt: new Date(clock.now()).toISOString() }))
+    if (!daemon.answers || !fs.files.has(`${STATE_DIR}/probe-requested.json`)) return
+    fs.rm(`${STATE_DIR}/probe-requested.json`)
+    const at = new Date(clock.now()).toISOString()
+    fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: at, lastLiveAt: at, bootedAt: new Date(procs.get(daemon.pid)!.at).toISOString() }))
+  }
+  publish()
+  clock.onSleep(publish)
+  const endTree = (pid: number) => {
+    for (const [child, p] of [...procs]) if (p.ppid === pid) endTree(child)
+    procs.delete(pid)
+  }
+  const kills: Array<[number, string]> = []
+  const spawns: string[] = []
+  const backend = fakeBackend(ownerRestartJob())
+  const run = rig(fs, backend, clock, '', {
+    pidAlive: (pid: number) => procs.has(pid),
+    exec: async (file: string) =>
+      file === 'ps'
+        ? { code: 0, stdout: `${[psLine(1, 0, '/sbin/init'), ...[...procs].map(([pid, p]) => psLine(pid, p.ppid, p.cmd, lstart(p.at)))].join('\n')}\n`, stderr: '', error: null, timedOut: false }
+        : { code: 1, stdout: '', stderr: '', error: null, timedOut: false },
+    execSync: (file: string, args: string[]) => {
+      const asked = file === 'ps' && args.includes('-p') ? args.at(-1)!.split(',').map(Number).filter((pid) => procs.has(pid)) : []
+      return { code: asked.length ? 0 : 1, stdout: asked.map((pid) => ` ${pid} ${etime(clock.now() - procs.get(pid)!.at)} ${procs.get(pid)!.cmd}`).join('\n') }
+    },
+    kill: (pid: number, signal: string) => {
+      kills.push([pid, signal])
+      const p = procs.get(pid)
+      if (!p || signal === 'SIGCONT') return
+      const launcher = p.ppid
+      endTree(pid)
+      // The old launcher brings back a claude that ended under it.
+      if (p.cmd.startsWith('claude') && procs.has(launcher)) startSession(launcher, OLD_ROOT, '0.37.0', opts.answers === true, clock.now())
+      if (pid === 4242 && opts.service) startLauncher(ROOT, '0.38.4', true, clock.now() + 1_000)
+    },
+    spawnDetached: (file: string, args: readonly string[]) => {
+      spawns.push(`${file} ${args.join(' ')}`)
+      if (opts.comesBack !== false) startLauncher(ROOT, '0.38.4', true, clock.now() + 1_000)
+      return { pid: 4343 }
+    },
+  })
+  const running = () => [...procs.values()].map((p) => p.cmd)
+  const go = async () => {
+    await runWatcher(run.deps as any)
+    const terminal = terminalOf(backend, 'rst-1')
+    assertDtoShape(backend.progress('rst-1'))
+    return terminal
+  }
+  return { fs, clock, kills, spawns, running, go, logs: run.logs }
+}
+
+test("RESTARTFIX1: the owner's Restart tells the launcher it is the owner's; a check up's restart does not", async () => {
+  const bodyOf = async (backend: ReturnType<typeof fakeBackend>, fs: MemoryFs) => {
+    const clock = fakeClock()
+    const live = liveSet(fs, clock, { launcherEndsClaude: true })
+    daemonAnswersProbe(fs, clock)
+    await runWatcher(rig(fs, backend, clock, PS_912, { pidAlive: (pid: number) => live.has(pid) }).deps as any)
+    return fs.files.get(`${STATE_DIR}/restart-requested.json`)
+  }
+  const healthy = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
+  assert.equal(isOwnerRestartMarker(await bodyOf(fakeBackend(ownerRestartJob()), healthy)), true)
+  assert.equal(await bodyOf(fakeBackend(checkupJob()), runCFs()), '{}', 'a Helper restart stays under the cap')
+})
+
+test('RESTARTFIX1: an old launcher that ignored the marker is ended and the agent started from the current plugin', async () => {
+  const w = oldLauncherWorld()
+  const terminal = await w.go()
+  assert.equal(terminal.state, 'done', `${JSON.stringify(terminal)}\n${w.logs.join('\n')}`)
+  assert.match(terminal.message, /^restarted 912: started again via recipe-tmux; it answered at /)
+  assert.equal(w.kills.some(([pid, signal]) => pid === 4242 && signal === 'SIGTERM'), true, JSON.stringify(w.kills))
+  assert.equal(w.spawns.length, 1)
+  assert.ok(w.spawns[0]!.includes(`${ROOT}/bin/hoai-core.mjs`), w.spawns[0])
+  assert.equal(w.running().some((cmd) => cmd.includes(OLD_ROOT)), false, w.running().join('\n'))
+  assert.equal(w.running().filter((cmd) => cmd.startsWith('claude')).length, 1)
+  assert.ok(w.clock.now() - T0 <= 180_000, `took ${w.clock.now() - T0} ms`)
+})
+
+test('RESTARTFIX1: an agent that answers but came back on the old plugin is restarted on the one on disk', async () => {
+  const w = oldLauncherWorld({ answers: true })
+  const terminal = await w.go()
+  assert.equal(terminal.state, 'done', `${JSON.stringify(terminal)}\n${w.logs.join('\n')}`)
+  assert.equal(w.spawns.length, 1, 'started again, from the current plugin')
+  assert.equal(JSON.parse(w.fs.readFile(`${PLUGIN_STATE}/agent-state.json`)!).runningVersion, '0.38.4')
+  assert.equal(w.running().some((cmd) => cmd.includes(OLD_ROOT)), false)
+})
+
+test('RESTARTFIX1: an agent whose own service brings it back is not started a second time', async () => {
+  const w = oldLauncherWorld({ service: true })
+  const terminal = await w.go()
+  assert.equal(terminal.state, 'done', `${JSON.stringify(terminal)}\n${w.logs.join('\n')}`)
+  assert.deepEqual(w.spawns, [])
+  assert.equal(w.running().filter((cmd) => cmd.startsWith('claude')).length, 1)
+})
+
+test('RESTARTFIX1: with no way to start it again the old session is left running, and the owner is told why', async () => {
+  const w = oldLauncherWorld({ recipe: false })
+  const terminal = await w.go()
+  assert.equal(terminal.state, 'failed')
+  assert.equal(w.kills.some(([pid]) => pid === 4242), false, 'its launcher is never ended with nothing to bring it back')
+  assert.equal(w.running().some((cmd) => cmd.startsWith('claude')), true)
+  assert.match(terminal.message, /^not back: restarted via marker, but .*no record of how to start it/)
+})
+
+test('RESTARTFIX1: a Restart that did not bring the agent back ends as failed, with the step and a plain reason, and is not left as restarted', async () => {
+  // Two ways not to come back: the launcher relaunched it and it stayed silent; the Helper's own start did.
+  const silent = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
+  const backend = fakeBackend(ownerRestartJob())
+  const clock = fakeClock()
+  const live = liveSet(silent, clock, { launcherEndsClaude: true })
+  clock.onSleep(() => silent.rm(`${STATE_DIR}/restart-requested.json`))
+  await runWatcher(rig(silent, backend, clock, PS_912, { pidAlive: (pid: number) => live.has(pid) || pid === 5912 }).deps as any)
+  const world = oldLauncherWorld({ comesBack: false })
+  const rows: Array<[any, MemoryFs, string, RegExp]> = [
+    [terminalOf(backend, 'rst-1'), silent, 'verify', /^not back: restarted via marker, but it did not answer/],
+    [await world.go(), world.fs, 'verify-start', /^not back: started again via recipe-tmux, but it did not answer/],
+  ]
+  for (const [terminal, fs, step, message] of rows) {
+    assert.equal(terminal.state, 'failed')
+    assert.match(terminal.message, message)
+    assert.doesNotMatch(terminal.message, /[a-z]+_[a-z]+/, 'words, not a code')
+    assert.deepEqual(terminal.failedStep, { id: step, kind: 'verify_agent', target: '912', message: terminal.message })
+    // What the next heartbeat carries for the agent: never only "restarted".
+    assert.deepEqual([keepAliveRecord(fs).state, keepAliveRecord(fs).reason], ['failed', 'agent_deaf_after_restart'])
+  }
+})
+
+test('RESTARTFIX1: a Restart refused before it starts names the step too', async () => {
+  const backend = fakeBackend(ownerRestartJob('rst-1', { requestedBy: 'helper' }))
+  await runWatcher(rig(agentFs(), backend, fakeClock(), PS_912).deps as any)
+  assert.deepEqual(terminalOf(backend, 'rst-1').failedStep, { id: 'observe', kind: 'observe', message: 'restart_needs_owner' })
 })
 
 test('review F1: an owed reply with no readable transcript or spool is never a wedge restart (scenario A, the real job)', async () => {

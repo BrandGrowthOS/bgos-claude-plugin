@@ -90,6 +90,8 @@ test('WATCHER_BUNDLE_FILES is exactly the design 7.5 list (order and names)', ()
     // A lost login file named as such (board row 23415823): watcher-core imports it, so a bundle
     // without it is an import error at the watcher's first check up.
     'lib/lost-login.mjs',
+    // The owner's Restart when the launcher did not carry it out: watcher-core imports it.
+    'lib/launcher-takeover.mjs',
     // The limit watch (Kc 2026-11-01): the pass, its key module, its pure rules, the Windows helper.
     'lib/watcher-limit.mjs',
     'lib/limit-keys.mjs',
