@@ -240,3 +240,13 @@ test('a refusal from a turn no named person reached carries no attribution', (t)
   assert.equal(err.message, privateTurn.TURN_AWARE_UNVERIFIED_REFUSAL)
   assert.equal(err.attribution, undefined)
 })
+
+test('a delivery with no chat id is named as chat unknown, never chat undefined', (t) => {
+  const s = session(t)
+  s.prompt(s.deliver(OWNER, '10'))
+  s.tracker.deliver({ content: 'no chat', actingUserId: RECIPIENT, chatId: undefined })
+  let err: any = null
+  try { turnAwarePrivateTurn({ tracker: s.tracker, markerPaths: s.markerPaths, ownerUserId: OWNER }) } catch (e) { err = e }
+  assert.match(String(err?.attribution), /chat unknown/)
+  assert.doesNotMatch(String(err?.attribution), /undefined|null/)
+})
