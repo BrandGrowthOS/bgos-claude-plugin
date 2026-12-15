@@ -32,7 +32,7 @@ async function assertClosed(host: Host) {
   for (const name of [...GATED, 'boards_query', 'cancel_schedule']) {
     assert.equal(await actsFor(host, name), `refused: ${PRIVATE_TURN_REFUSAL}`)
   }
-  for (const name of TURN_AWARE) assert.equal(await actsFor(host, name), `refused: ${TURN_AWARE_REFUSAL}`)
+  for (const name of TURN_AWARE) assert.ok(String(await actsFor(host, name)).startsWith(`refused: ${TURN_AWARE_REFUSAL} This turn counts as user_`), name)
   assert.equal(host.browser(), 'nobody')
 }
 
