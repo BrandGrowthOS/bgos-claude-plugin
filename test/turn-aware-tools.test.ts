@@ -244,7 +244,8 @@ test('a refusal from a turn no named person reached carries no attribution', (t)
 test('a delivery with no chat id is named as chat unknown, never chat undefined', (t) => {
   const s = session(t)
   s.prompt(s.deliver(OWNER, '10'))
-  s.tracker.deliver({ content: 'no chat', actingUserId: RECIPIENT, chatId: undefined })
+  // A lane that hands over no chat id (the type says it always does; a wire frame may not).
+  s.tracker.deliver({ content: 'no chat', actingUserId: RECIPIENT, chatId: undefined as unknown as string })
   let err: any = null
   try { turnAwarePrivateTurn({ tracker: s.tracker, markerPaths: s.markerPaths, ownerUserId: OWNER }) } catch (e) { err = e }
   assert.match(String(err?.attribution), /chat unknown/)
