@@ -323,6 +323,7 @@ function harness(opts: {
   const known: Record<string, unknown> = {
     ...shapes,
     ...peerClosedReply,
+    questionTurn: null,
     Date: FakeDate,
     log: (line: string) => logs.push(line),
     ASSISTANT_ID: '947',

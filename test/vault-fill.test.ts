@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createHash, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, randomUUID } from 'node:crypto'
+import { createHash, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, randomInt, randomUUID } from 'node:crypto'
 import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -21,7 +21,11 @@ import {
   verifyFillIntent,
 } from './helpers/vault-host.mjs'
 import { testSecurity } from './helpers/vault-host.mjs'
-import { VAULT_TOOL_DECLS, handleVaultTool } from '../lib/vault-tools.ts'
+import { VAULT_TOOL_DECLS, handleVaultTool, type VaultToolDeps } from '../lib/vault-tools.ts'
+import {
+  agentHost, admitCall, mixedTurnNotice, outsideCards, OWN_CHAT, OWNER as TURN_OWNER,
+  ownerFrame, questionPosted, RECIPIENT, submitMixed, wakeFrame,
+} from './helpers/private-turn-host.ts'
 import { PRIVATE_TOOL_MATCHER } from '../lib/private-turn.mjs'
 import { checkFillIntent, checkHostKeyProof, checkSignedRequest, referenceFingerprint } from './fixtures/vault-server-contract.ts'
 
@@ -123,8 +127,7 @@ function fakeBackend(identityPublic: string, opts: { failWith?: number; failBody
 }
 
 /** A provisioned, registered and owner-confirmed host in a fresh folder. */
-async function pinnedHost() {
-  const dir = tempDir()
+async function pinnedHost(dir = tempDir()) {
   const key = agentSigningKey()
   await loadOrCreateHostKey(dir, ASSISTANT)
   await provisionSigningIdentity(dir, ASSISTANT, key.secret)
@@ -368,6 +371,112 @@ test('vault_fill_prepare: builds, signs and requests a ticket, returning the unc
     assertClean(result.content[0].text, forbidden(record), 'fill result')
     assertClean(logs.join('\n'), forbidden(record, [out.ticket, out.request.signature]), 'logs')
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('vault_fill_prepare sends the admitted wake basis beside the unchanged signed request', async t => {
+  const host = agentHost(t)
+  const task = randomInt(1, 1_000_000)
+  const args = { itemId: LOGIN, sessionId: 'session', tabId: 'tab', origin: 'https://login.example.test' }
+  const { dir, backend } = await pinnedHost(join(host.root, 'vault'))
+  const withoutTurn = await handleVaultTool('vault_fill_prepare', args, deps(dir, backend.fetch, []))
+  assert.equal(withoutTurn.isError, undefined)
+  assert.equal(withoutTurn.content.length, 1)
+  assert.equal(JSON.parse(backend.calls.at(-1)!.body).basis, null)
+  for (const backlog of [false, true]) {
+    host.submit(host.card(wakeFrame(OWN_CHAT, task), { backlog }))
+    const admission = await admitCall(host, 'vault_fill_prepare', args)
+    assert.ok('privateCall' in admission)
+    const { basis } = admission.privateCall as { basis: { kind: 'owner_task'; id: string } | null }
+    const options = { ...deps(dir, backend.fetch, []), basis }
+    const pending = handleVaultTool('vault_fill_prepare', args, options)
+    host.stop()
+    const result = await pending
+    assert.equal(result.isError, undefined)
+    assert.equal(result.content.length, 1)
+    const out = parse(result)
+    assert.equal(out.ticket, parse(withoutTurn).ticket)
+    assert.deepEqual(Object.keys(out.request).sort(), ['intent', 'signature'])
+    assert.equal(Object.hasOwn(out, 'basis'), false)
+    const { itemId, ...scope } = args
+    const sent = backend.calls.at(-1)!
+    assert.ok(sent.url.endsWith(`/items/${itemId}/fill`))
+    assert.deepEqual(JSON.parse(sent.body), { ...scope, ...out.request, basis: backlog ? null : { kind: 'owner_task', id: String(task) } })
+    const refused = await handleVaultTool('vault_fill_prepare', { ...args, origin: 'https://other.example.test' }, options)
+    assert.equal(refused.isError, true)
+    assert.equal(parse(refused).message, SITE_REFUSAL)
+  }
+  const dispatch = readFileSync(join(ROOT, 'server.ts'), 'utf8').split('return handleVaultTool(')[1]!.split('})')[0]!
+  assert.match(dispatch, /basis: privateCall!\.basis\b/)
+  assert.match(dispatch, /mixedTurn: privateCall!\.mixedTurn\b/)
+})
+
+for (const [kind, outside] of Object.entries(outsideCards)) {
+  test(`vault_fill_prepare explains a mixed turn with ${kind} only in its answer`, async t => {
+    const host = agentHost(t)
+    const { dir, backend } = await pinnedHost(join(host.root, 'vault'))
+    const args = { itemId: LOGIN, sessionId: 'session', tabId: 'tab', origin: 'https://login.example.test' }
+    const prepare = async (expected: unknown, refuse = false) => {
+      const input = refuse ? { ...args, origin: 'https://other.example.test' } : args
+      const admission = await admitCall(host, 'vault_fill_prepare', input)
+      assert.ok('privateCall' in admission)
+      const turn = admission.privateCall as Pick<VaultToolDeps, 'basis' | 'mixedTurn'>
+      const options = { ...deps(dir, backend.fetch, []), basis: turn.basis, mixedTurn: turn.mixedTurn }
+      const result = await handleVaultTool('vault_fill_prepare', input, options)
+      const body = JSON.parse(backend.calls.at(-1)!.body)
+      const { itemId, ...scope } = input
+      assert.deepEqual(body, { ...scope, intent: body.intent, signature: body.signature, basis: expected })
+      assert.equal(result.isError === true, refuse)
+      if (refuse) assert.equal(parse(result).message, SITE_REFUSAL)
+      else assert.deepEqual(parse(result).request, { intent: body.intent, signature: body.signature })
+      assertClean(JSON.stringify(result), ['Outside content', RECIPIENT], 'fill answer')
+      return result.content.slice(1)
+    }
+    submitMixed(host, outside)
+    const first = await prepare(null)
+    host.submit(host.card(ownerFrame('Please sign in again')))
+    const again = await prepare(null)
+    const refused = await prepare(null, true)
+    host.stop()
+    const next = ownerFrame('Sign in')
+    host.submit(host.card(next))
+    assert.deepEqual(await prepare({ kind: 'owner_message', id: String(next.messageId) }), [])
+    const notice = [{ type: 'text', text: mixedTurnNotice }]
+    assert.deepEqual({ first, again, refused }, { first: notice, again: notice, refused: notice })
+  })
+}
+
+test('other vault tools and a fill refused before its request carry no mixed turn notice', async t => {
+  const host = agentHost(t)
+  const { dir, backend } = await pinnedHost(join(host.root, 'vault'))
+  const options = { ...deps(dir, backend.fetch, []), basis: null, mixedTurn: true }
+  for (const name of ['vault_items', 'vault_fill_prepare']) {
+    const result = await handleVaultTool(name, {}, options)
+    assert.equal(result.isError === true, name === 'vault_fill_prepare')
+    assert.equal(result.content.length, 1)
+    assert.ok(!JSON.stringify(result).includes(mixedTurnNotice))
+  }
+  assert.ok(!backend.calls.some(c => c.url.endsWith('/fill')))
+})
+
+test('vault_fill_prepare posts the owner message behind a Yes tap, never the button card id', async t => {
+  const host = agentHost(t)
+  const first = ownerFrame('Open my account')
+  host.submit(host.card(first))
+  const post = await admitCall(host, 'reply', { buttons: [{ label: 'Yes', value: 'yes' }] })
+  assert.ok('questionTurn' in post)
+  const card = randomInt(1_000_000, 2_000_000)
+  questionPosted(host, post.questionTurn, 'reply', card)
+  host.stop()
+  host.submit(host.laneTap({ lane: 'poll', tapperUserId: TURN_OWNER, messageId: card, text: 'Yes' }))
+  const args = { itemId: LOGIN, sessionId: 'session', tabId: 'tab', origin: 'https://login.example.test' }
+  const { dir, backend } = await pinnedHost(join(host.root, 'vault'))
+  const admission = await admitCall(host, 'vault_fill_prepare', args)
+  assert.ok('privateCall' in admission)
+  const { basis } = admission.privateCall as { basis: { kind: 'owner_message'; id: string } | null }
+  const result = await handleVaultTool('vault_fill_prepare', args, { ...deps(dir, backend.fetch, []), basis })
+  assert.equal(result.isError, undefined)
+  const sent = JSON.parse(backend.calls.at(-1)!.body)
+  assert.deepEqual(sent.basis, { kind: 'owner_message', id: String(first.messageId) })
 })
 
 test('vault_fill_prepare: refuses before any fill call when the owner has not pinned this host', async () => {

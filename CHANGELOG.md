@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.33
+
+When someone else's message reaches your turn, a browser action or vault fill may need your approval. If the action fails, your agent now knows to end the turn and ask you to send the request on its own.
+
 ## 0.92.32
 
 **Release order** Publish only after the matching server change is live. Until then, agents start on the owner's Claude account as before. If the server change is rolled back, the same holds. An agent that last ran on a provider waits instead.

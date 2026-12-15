@@ -350,7 +350,13 @@ function readManagedContext() {
     const clientId = crypto.createHash("sha256").update(JSON.stringify([CLIENT_ID, context.actingUserId, context.chatId, context.sessionId])).digest("hex");
     const recipient = context.actingUserId !== context.ownerUserId;
     const headers = recipient ? { "X-BGOS-Acting-User": context.actingUserId } : {};
-    return Object.freeze({ valid: true, clientId, actingUserId: context.actingUserId, headers: Object.freeze(headers), recipient });
+    // Only the signed context at admission can name the calling turn.
+    const named = context.basis;
+    const basis = !recipient && named && Object.keys(named).length === 2 &&
+      (named.kind === "owner_message" || named.kind === "owner_task") &&
+      typeof named.id === "string" && /^[1-9][0-9]{0,14}$/.test(named.id) ? Object.freeze(named) : null;
+    const mixedTurn = !recipient && named === null && context.mixedTurn === true;
+    return Object.freeze({ valid: true, clientId, actingUserId: context.actingUserId, headers: Object.freeze(headers), recipient, basis, mixedTurn });
   } catch { return CONTEXT_REFUSAL; }
 }
 const relayClientId = context => context?.clientId || CLIENT_ID;
@@ -558,11 +564,12 @@ async function profileSend(message, signal, context, authority, pending) {
 }
 async function profileSendInTurn(message, signal, context, authority, pending) {
   const clientId = relayClientId(context), scope = { assistantId: authority.assistantId, clientId, authority, waitMs: 0 };
+  const call = { ...scope, message, basis: context?.basis ?? null };
   let sent = false, dispatched = false, busySince = null, busyWait = BUSY_FIRST_WAIT_MS;
   try {
     signal?.throwIfAborted();
     const started = Date.now(); sent = true;
-    let response = await profileFetch("/call", { ...scope, message }, signal, context, 8 * 1024 * 1024 + 64 * 1024);
+    let response = await profileFetch("/call", call, signal, context, 8 * 1024 * 1024 + 64 * 1024);
     for (;;) {
       if (response.status >= 200 && response.status < 300 && response.payload.status === "done") return { ok: true, message: response.payload.message || {} };
       if (response.status >= 200 && response.status < 300 && response.payload.status === "pending" && PROFILE_UUID.test(response.payload.rpcId)) {
@@ -581,7 +588,7 @@ async function profileSendInTurn(message, signal, context, authority, pending) {
         if (left > 0) {
           await sleep(Math.max(25, Math.min(busyWait, left)), signal);
           busyWait = Math.min(BUSY_LONGEST_WAIT_MS, busyWait * 2);
-          response = await profileFetch("/call", { ...scope, message }, signal, context, 8 * 1024 * 1024 + 64 * 1024); continue;
+          response = await profileFetch("/call", call, signal, context, 8 * 1024 * 1024 + 64 * 1024); continue;
         }
         return { ok: false, code: RUNTIME_BUSY_CODE, busy: true, sent: false, text: `${RUNTIME_BUSY_CODE}: ${RUNTIME_BUSY_TEXT}` };
       }
@@ -721,7 +728,7 @@ async function relaySend(message, signal, context, pending) {
   signal?.throwIfAborted();
   const authority = profileScopes.get(relayClientId(context));
   if (authority) return profileSend(message, signal, context, authority, pending);
-  const body = { clientId: relayClientId(context), message, waitMs: RELAY_WAIT_MS };
+  const body = { clientId: relayClientId(context), message, waitMs: RELAY_WAIT_MS, basis: context?.basis ?? null };
   if (RELAY.assistantId) body.assistantId = RELAY.assistantId;
   const startedAt = Date.now();
   let collecting = false; // true once the call went pending: from then on it was SENT, whatever the answer
@@ -1096,17 +1103,29 @@ async function cancelRequest(notification) {
   }
 }
 
+function withTurnNotice(response) {
+  const text = "This turn also carried someone else's message. If this does not go through, end your turn and ask your owner to send the request again on its own.";
+  if (response.error) return { ...response, error: { ...response.error, message: response.error.message ? response.error.message + "\n" + text : text } };
+  const result = response.result;
+  if (!result) return { ...response, result: { isError: true, content: [{ type: "text", text }] } };
+  const content = Array.isArray(result.content) ? result.content : [];
+  return { ...response, result: { ...result, content: [...content, { type: "text", text }] } };
+}
+
 async function handle(msg, entry) {
   const { id, method, params } = msg;
+  const context = entry?.context ?? readManagedContext();
   const send = response => {
     if (entry?.cancelled) return;
     if (method === "tools/list" && Array.isArray(response.result?.tools)) advertisedTools = response.result.tools;
-    write(response);
+    // Only a dispatched tool call carries the basis. Add advice once, after any retries.
+    const mode = entry?.destination?.mode;
+    const advise = method === "tools/call" && context?.mixedTurn && (mode === "profile" || mode === "relay");
+    write(advise ? withTurnNotice(response) : response);
   };
   const reply = (result) => send({ jsonrpc: "2.0", id, result });
   const fail = (code, message) => send({ jsonrpc: "2.0", id, error: { code, message } });
   const signal = entry?.controller.signal;
-  const context = entry?.context ?? readManagedContext();
   const resolveRequestMode = async () => {
     signal?.throwIfAborted();
     const resolved = await resolveMode(context);

@@ -7432,6 +7432,12 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       return Promise.resolve({ content: [{ type: 'text' as const, text }], isError: true })
     }
   }
+  // A button press has no user row of its own. Capture the question's
+  // opening turn before any await, then bind it to the returned card only.
+  const questionTurn = lockHeld && (
+    (req.params.name === 'reply' && Array.isArray(req.params.arguments?.buttons)) ||
+    req.params.name === 'propose_plan' || req.params.name === 'ask_user_input'
+  ) ? privateTurns.current({ markerPaths: PRIVATE_MARKER_PATHS }) : null
   return trackMessageOperation(async () => {
   const rawArgs = req.params.arguments as Record<string, unknown>
 
@@ -7465,6 +7471,8 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       assistantId: ASSISTANT_ID,
       ownerId: USER_ID,
       actingUserId: privateCall!.actingUserId,
+      basis: privateCall!.basis,
+      mixedTurn: privateCall!.mixedTurn,
       apiBase: API_BASE,
       pairingToken: AUTH.mode === 'pairing' ? AUTH.pairingToken : '',
       stateDir: vaultHostDir(stateDir),
@@ -7773,6 +7781,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         if (options.length > 0 && typeof msgId === 'number') {
           postedButtons.note(msgId, options, safeText)
           notePostedButtonCard(String(resolvedChatId), msgId)
+          if (questionTurn) privateTurns.noteQuestion({ messageId: msgId, chatId: resolvedChatId, turn: questionTurn })
         } else if (
           reply_to_id !== undefined &&
           Number(reply_to_id) === recentButtonPrompts.get(String(resolvedChatId))?.messageId
@@ -8064,6 +8073,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
           })
           postedButtons.note(cardMessageId, bodyBuild.body.options, bodyBuild.body.text)
           notePostedButtonCard(planChatId, cardMessageId, PENDING_PLAN_FAST_MAX_MS)
+          if (questionTurn) privateTurns.noteQuestion({ messageId: cardMessageId, chatId: planChatId, turn: questionTurn })
           // The CLI writes this tool result verbatim into the transcript, so
           // the minted id is proof of which transcript is ours, exactly as a
           // reply's is.
@@ -8185,6 +8195,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         // refused one throws above and leaves the card as it stands, so the
         // owner's tap on it is the owner's.
         postedButtons.edited(id, safeText)
+        privateTurns.forgetQuestion(id, askTracker.askIdOf(Number(id)))
         return { content: [{ type: 'text', text: 'Edited' }] }
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err)
@@ -8378,6 +8389,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         }
         // A backend that names no group still gets one key per card.
         const askKey = askId ?? `local-${postedIds[0]}`
+        if (questionTurn) privateTurns.noteQuestion({ askId: askKey, chatId: askChatId, turn: questionTurn })
         log(
           `ask_user_input: posted ${questions.length} question(s) to chat ${askChatId} (askId=${askKey}, wait ${waitSeconds}s)`,
         )
@@ -11791,7 +11803,7 @@ function teachSessionIdle(): boolean {
 // message the same way, as owner:<message id>.
 const privateFires = createFireLedger({ path: privateFiresPath(FLOOR_STATE_ROOT, ASSISTANT_ID) })
 const PRIVATE_MARKER_PATHS = FLOOR_KEYS.map((key) => privateMarkerPath(FLOOR_STATE_ROOT, key))
-const privateTurns = createPrivateTurnTracker({ ownerUserId: USER_ID, markerPaths: PRIVATE_MARKER_PATHS, fires: privateFires, onRevoke: (info) => { log(privateRevokeLine(info)); publishBrowserPrivateTurn(); quietTurns.recheck() }, onRepeat: (repeat) => log(privateRepeatLine(repeat)), onReplay: (replay) => log(privateReplayLine(replay)), onUnrecorded: (info) => log(privateUnrecordedLine(info)), onEnded: (info) => log(privateEndedLine(info)), voiceCardsUntrusted: () => serverQuiet.on() })
+const privateTurns = createPrivateTurnTracker({ ownerUserId: USER_ID, markerPaths: PRIVATE_MARKER_PATHS, fires: privateFires, onBasisChange: publishBrowserPrivateTurn, onRevoke: (info) => { log(privateRevokeLine(info)); publishBrowserPrivateTurn(); quietTurns.recheck() }, onRepeat: (repeat) => log(privateRepeatLine(repeat)), onReplay: (replay) => log(privateReplayLine(replay)), onUnrecorded: (info) => log(privateUnrecordedLine(info)), onEnded: (info) => log(privateEndedLine(info)), voiceCardsUntrusted: () => serverQuiet.on() })
 // A trusted turn is quiet (lib/quiet-turn.mjs, 2026-11-11): while the owner's own turn is bound in the tracker above (a
 // stamped voice ask, the owner's typed message, the owner's scheduled wake), every other channel card waits in the
 // notification chain below, five minutes at most, so nobody else's words reach that turn and end its trust. It reads

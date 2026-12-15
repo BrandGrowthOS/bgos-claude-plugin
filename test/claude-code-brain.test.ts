@@ -180,7 +180,9 @@ test('the S1 claim says the same OS user is the boundary, in the README and the 
   assert.ok(start >= 0, "the README has its brain section")
   const section = readme.slice(start, readme.indexOf('\n## ', start + 5))
   const changelog = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8')
-  const heading = `## ${JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version}`
+  // The claim belongs to the release that shipped provider brains, 0.92.32. A later
+  // release gets its own entry, so the test names that release, not the current version.
+  const heading = '## 0.92.32'
   assert.ok(changelog.includes(heading), `the changelog has ${heading}`)
   const entry = changelog.slice(changelog.indexOf(heading), changelog.indexOf('\n## ', changelog.indexOf(heading) + 5))
   for (const [where, text] of [['README', section], [`CHANGELOG ${heading}`, entry]] as const) {
