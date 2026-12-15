@@ -355,7 +355,7 @@ class FakeChild extends EventEmitter {
   }
 }
 
-function loopHarness(opts: { markerBudgetUsed?: number[] } = {}) {
+function loopHarness(opts: { markerBudgetUsed?: number[]; now?: () => number } = {}) {
   const files = new Map<string, string>()
   const spawns: FakeChild[] = []
   const prints: string[] = []
@@ -398,6 +398,7 @@ function loopHarness(opts: { markerBudgetUsed?: number[] } = {}) {
       // tests can assert claude args (the expect wrapper has its own test).
       generateId: () => UUIDS[idIdx++] ?? UUIDS[UUIDS.length - 1]!,
       hasExpect: false,
+      ...(opts.now ? { now: opts.now } : {}),
     })
   void opts
   return { files, spawns, prints, run }
@@ -429,6 +430,21 @@ test('superviseClaude: a normal exit relaunches nothing and cleans up supervisor
   assert.equal(await done, 7)
   assert.equal(h.spawns.length, 1)
   assert.equal(h.files.has(SUPERVISOR_PATH), false)
+})
+
+// Review rvproviderfix3 F2: an overlapping restart. A newer launcher (another
+// pid) claimed the agent while this one's claude was still exiting; this one's
+// way out must not delete the newer one's record.
+test('superviseClaude: on the way out supervisor.json is removed only while it still names this launcher', async () => {
+  const h = loopHarness()
+  const done = h.run(BASE_ARGS)
+  await waitUntil(() => h.spawns.length === 1, 'first spawn')
+  assert.equal(JSON.parse(h.files.get(SUPERVISOR_PATH)!).pid, process.pid)
+  const newer = supervisorFileBody(process.pid + 7777, new Date().toISOString())
+  h.files.set(SUPERVISOR_PATH, newer)
+  h.spawns[0]!.exit(0)
+  assert.equal(await done, 0)
+  assert.equal(h.files.get(SUPERVISOR_PATH), newer, "the newer launcher's record is still there")
 })
 
 test('superviseClaude: the first launch creates the agents OWN session by id (never --continue)', async () => {
@@ -517,6 +533,30 @@ test('superviseClaude: the relaunch budget stops the loop, the session runs on',
     true,
   )
   last.exit(0)
+  assert.equal(await done, 0)
+})
+
+// Review rvproviderfix3 F1: the cap is per rolling hour, so once the hour
+// frees a marker relaunches again. `exhausted` used to stay set until hoai
+// itself restarted.
+test('superviseClaude: a spent relaunch budget comes back when the hour frees', async () => {
+  let clock = Date.parse('2026-12-08T10:00:00Z')
+  const h = loopHarness({ now: () => clock })
+  const done = h.run(BASE_ARGS)
+  for (let round = 0; round < MAX_RELAUNCHES_PER_WINDOW; round += 1) {
+    await waitUntil(() => h.spawns.length === round + 1, `spawn ${round + 1}`)
+    h.files.set(MARKER_PATH, '{}')
+    await waitUntil(() => h.spawns.length === round + 2, `relaunch ${round + 1}`)
+  }
+  h.files.set(MARKER_PATH, '{}')
+  await waitUntil(() => h.prints.some((line) => line.includes('Not relaunching again')), 'the cap')
+  assert.equal(h.spawns.length, MAX_RELAUNCHES_PER_WINDOW + 1)
+  // An hour and a minute later the window is free again.
+  clock += 61 * 60 * 1000
+  h.files.set(MARKER_PATH, '{}')
+  await waitUntil(() => h.spawns.length === MAX_RELAUNCHES_PER_WINDOW + 2, 'a relaunch once the hour freed')
+  assert.equal(h.files.has(MARKER_PATH), false)
+  h.spawns[h.spawns.length - 1]!.exit(0)
   assert.equal(await done, 0)
 })
 
