@@ -12,13 +12,16 @@
 
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
+  agentDir,
   FOLDER_PIN_FILE,
   RESTART_MARKER_FILE_NAME,
   SESSION_ID_FILE_NAME,
@@ -100,6 +103,10 @@ function fakeBackend(brains: Record<string, unknown>, calls: string[] = []) {
   }
 }
 
+function testPairing(id: string) {
+  return JSON.stringify({ assistantId: id, pairingToken: `pair-${id}`, backendUrl: 'https://api.test.invalid' })
+}
+
 function launchAgent(
   id: string,
   files: Map<string, string>,
@@ -114,7 +121,7 @@ function launchAgent(
   files.set(`${cwd}/${FOLDER_PIN_FILE}`, id)
   files.set(
     `${HOME}/.bgos-agent/credentials-${id}.json`,
-    JSON.stringify({ assistantId: id, pairingToken: `pair-${id}`, backendUrl: 'https://api.test.invalid' }),
+    testPairing(id),
   )
   const done = superviseClaude(['--dangerously-skip-permissions'], {
     platform: 'linux',
@@ -299,6 +306,74 @@ test('a response without a usable brain is never a successful lookup', async () 
     assert.equal(read.ok, false)
   }
 })
+
+// Exercise the launcher's default file reader and writer. Only a missing
+// record permits an offline account launch.
+for (const [label, record] of [
+  ['directory', null],
+  ['empty file', ''],
+  ['truncated JSON', '{'],
+  ['provider fingerprint without a source', '{"fingerprint":"provider:example"}'],
+  ['byte order mark', '\uFEFF{"source":"account","fingerprint":"account"}'],
+  ['missing file', undefined],
+] as const) {
+  test(`offline launch reads the saved choice from disk: ${label}`, async (t) => {
+    const home = mkdtempSync(join(tmpdir(), 'launch-'))
+    t.after(() => rmSync(home, { recursive: true, force: true }))
+    const id = String(process.pid)
+    const root = agentDir(home)
+    const state = join(root, id)
+    const cwd = join(home, 'agents', id)
+    mkdirSync(state, { recursive: true })
+    mkdirSync(cwd, { recursive: true })
+    writeFileSync(join(cwd, FOLDER_PIN_FILE), id)
+    writeFileSync(join(root, `credentials-${id}.json`), testPairing(id))
+    const path = join(state, BRAIN_RECORD_FILE_NAME)
+    if (record === null) mkdirSync(path)
+    else if (record !== undefined) writeFileSync(path, record)
+
+    const children: string[] = []
+    let attempts = 0
+    const code = await superviseClaude([], {
+      platform: 'linux',
+      env: { HOME: home },
+      home,
+      cwd,
+      scriptDir: join(home, 'bin'),
+      listDir: () => [],
+      listProcesses: () => [],
+      pidProcess: () => null,
+      hasExpect: false,
+      stdinIsTTY: false,
+      writeErr: () => {},
+      print: () => {},
+      spawnGateHelper: () => ({ pid: 1 }),
+      spawnImpl: (file: string) => {
+        children.push(file)
+        return exitingChild(Promise.resolve())
+      },
+      fetchImpl: async () => {
+        attempts++
+        throw new Error('offline')
+      },
+      brainRetryMs: 1,
+      pollMs: 5,
+    } as never)
+
+    if (record === undefined) {
+      assert.equal(code, 0)
+      assert.ok(attempts > 0)
+      assert.equal(children.filter((file) => file === 'claude').length, 1)
+      assert.equal(JSON.parse(readFileSync(path, 'utf8')).source, 'account')
+    } else {
+      assert.equal(code, EXIT_BRAIN_UNREADABLE)
+      assert.equal(attempts, 0)
+      assert.deepEqual(children, [])
+      if (record === null) assert.ok(statSync(path).isDirectory())
+      else assert.deepEqual(readFileSync(path), Buffer.from(record))
+    }
+  })
+}
 
 for (const [failure, response] of [
   ['an outage', () => { throw new Error('offline') }],
