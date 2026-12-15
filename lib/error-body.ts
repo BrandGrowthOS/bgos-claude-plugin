@@ -13,6 +13,13 @@ export const ERROR_MESSAGE_MAX = 600
 /** The bound on a body that carries no usable message (HTML, a proxy page, a JSON dump). */
 const RAW_BODY_MAX = 200
 
+export function capErrorMessage(message: string, max: number): string {
+  if (message.length <= max) return message
+  // A cut through an emoji leaves a lone high surrogate, which a later JSON request can reject.
+  const cut = message.slice(0, max)
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut
+}
+
 export function errorBodyText(text: string): string {
   const raw = text.slice(0, RAW_BODY_MAX)
   let message: unknown
@@ -29,7 +36,5 @@ export function errorBodyText(text: string): string {
       ? message
       : ''
   if (joined.trim() === '') return raw
-  const cut = joined.slice(0, ERROR_MESSAGE_MAX)
-  // A cut through an emoji leaves a lone high surrogate, which a later JSON request can reject.
-  return /[\uD800-\uDBFF]$/.test(cut) && joined.length > cut.length ? cut.slice(0, -1) : cut
+  return capErrorMessage(joined, ERROR_MESSAGE_MAX)
 }

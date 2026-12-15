@@ -5,7 +5,9 @@
  * fake clock, and a fake backend answer for the keep-alive list. What it pins:
  *
  *   consent     disabled (or no answer and no fresh cache) => NO effect at all;
- *               a failed fetch acts on a cache younger than 24 h
+ *               a failed fetch restarts a running agent from a cache younger than 1 h,
+ *               starts a stopped one only from a cache younger than 15 min, and past
+ *               1 h holds everything, said once in the log
  *   supervise   a cleared agent with no supervisor => exactly one
  *               `bash <CURRENT root>/bin/bgos-agent install ... --always-on --no-clone`;
  *               an uncleared one, one with no folder, a bespoke keepalive => none
@@ -419,7 +421,141 @@ test('disabled: the switch off means NO act at all (no install, no restart, no k
   assert.deepEqual(agentWrites(fs).sort(), before)
 })
 
-test('consent: a failed fetch with no cache is OFF; with a cache younger than 24 h the cached list is acted on', async () => {
+/** The saved list as it was `ageMs` before T0, naming agent 912 (the fetch that follows fails). */
+function saveList(fs: MemoryFs, ageMs: number, extra: Record<string, unknown> = {}, home = HOME) {
+  fs.writeFile(keepAliveCachePath(home), buildKeepAliveCache({ enabled: true, enabledAt: 'e', assistantIds: ['912'], switchState: 'on', ...extra }, T0 - ageMs))
+}
+/** The server fails the way an outage does: an answer that is neither good nor a refusal. */
+const serverDown = () => consent({ message: 'Internal Server Error' }, false, 500).fetchKeepAlive
+const rowsOf = (report: any) => report.agents.map((a: any) => [a.id, a.state, a.reason])
+/** What a held agent's row says: the saved list is too old for what the sweep would do. */
+const LIST_OLD = 'keep_alive_list_old'
+
+test('saved list, 15 min limit: a stopped agent with no supervisor is installed (and so started) from a 14 min old list, never from a 16 min old one', async () => {
+  for (const [age, installs, row] of [
+    [14, 1, ['912', 'installing', 'installed']],
+    [16, 0, ['912', 'installing', LIST_OLD]],
+  ] as const) {
+    const fs = machine([{ id: '912', cwd: AVA, service: 'none' }])
+    saveList(fs, age * MIN)
+    const rec = recorder({ ps: psLine(1, 0, '/sbin/launchd') })
+    const report = await runKeepAliveSweep(ctxFor(fs, rec, fakeClock(), { fetchKeepAlive: serverDown() }).ctx as any)
+    assert.equal(report.source, 'cache', `${age} min`)
+    assert.equal(rec.calls.filter((c) => c.file === 'bash').length, installs, `${age} min`)
+    assert.deepEqual(rowsOf(report), [row], `${age} min`)
+  }
+})
+
+test('saved list, 15 min limit: a generation 1 supervisor whose agent is stopped is reinstalled (and so started) from a 14 min old list, never from a 16 min old one, and the hold spends no attempt', async () => {
+  for (const [age, installs, row] of [
+    [14, 1, ['912', 'restarted', 'reinstall']],
+    [16, 0, ['912', 'upgrade_pending', LIST_OLD]],
+  ] as const) {
+    const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', generation: null, state: null }])
+    saveList(fs, age * MIN)
+    const rec = recorder({ ps: psLine(1, 0, '/sbin/launchd') })
+    const clock = fakeClock()
+    answerProbes(fs, clock, ['912'])
+    const report = await runKeepAliveSweep(ctxFor(fs, rec, clock, { fetchKeepAlive: serverDown() }).ctx as any)
+    assert.equal(rec.calls.filter((c) => c.file === 'bash').length, installs, `${age} min`)
+    assert.deepEqual(rowsOf(report), [row], `${age} min`)
+    const record = JSON.parse(fs.files.get(keepAliveStatePath(HOME))!).agents['912']
+    assert.equal(record.attempts, installs, `${age} min`)
+    assert.equal('lastRestartAt' in record, installs === 1, `${age} min`)
+  }
+})
+
+test('saved list, 1 h limit: an agent that RUNS is restarted from a 59 min old list, never from a 61 min old one', async () => {
+  for (const [age, source, launchctl, rows] of [
+    [16, 'cache', KICKSTART_912, [['912', 'restarted', 'service']]],
+    [59, 'cache', KICKSTART_912, [['912', 'restarted', 'service']]],
+    [61, 'none', [], []],
+  ] as const) {
+    const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
+    saveList(fs, age * MIN)
+    const rec = recorder({ ps: IDLE_PS })
+    const clock = fakeClock()
+    answerProbes(fs, clock, ['912'])
+    const report = await runKeepAliveSweep(ctxFor(fs, rec, clock, { fetchKeepAlive: serverDown() }).ctx as any)
+    assert.equal(report.source, source, `${age} min`)
+    assert.deepEqual(rec.calls.filter((c) => c.file === 'launchctl').map((c) => c.args), launchctl, `${age} min`)
+    assert.deepEqual(rowsOf(report), rows, `${age} min`)
+  }
+})
+
+test('saved list: its age is read again right before each act, so a sweep that runs long never acts past a limit', async () => {
+  // 14 min old when the sweep starts; agent 7's install takes 5 min, so stopped agent 912 is not started after it.
+  const starts = machine([{ id: '912', cwd: AVA, service: 'canonical', generation: null, state: null }, { id: '7', cwd: GURU, service: 'none' }])
+  saveList(starts, 14 * MIN, { assistantIds: ['7', '912'] })
+  const rec = recorder({ ps: psLine(1, 0, '/sbin/launchd') })
+  const clock = fakeClock()
+  const slowInstall = async (file: string, args: readonly string[], o: any) => {
+    if (file === 'bash') clock.advance(5 * MIN)
+    return rec.exec(file, args, o)
+  }
+  const first = await runKeepAliveSweep(ctxFor(starts, rec, clock, { exec: slowInstall, fetchKeepAlive: serverDown() }).ctx as any)
+  assert.deepEqual(rowsOf(first), [['7', 'installing', 'installed'], ['912', 'upgrade_pending', LIST_OLD]])
+  assert.equal(rec.calls.filter((c) => c.file === 'bash').length, 1)
+  // 59.5 min old when the sweep starts; the process listing takes 1 min, so running agent 912 is not restarted after it.
+  const restarts = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
+  saveList(restarts, 59.5 * MIN)
+  const rec2 = recorder({ ps: IDLE_PS })
+  const clock2 = fakeClock()
+  const slowListing = async (file: string, args: readonly string[], o: any) => {
+    if (file === 'ps') clock2.advance(MIN)
+    return rec2.exec(file, args, o)
+  }
+  const second = await runKeepAliveSweep(ctxFor(restarts, rec2, clock2, { exec: slowListing, fetchKeepAlive: serverDown() }).ctx as any)
+  assert.deepEqual(rowsOf(second), [['912', 'update_pending', LIST_OLD]])
+  assert.equal(rec2.calls.some((c) => c.file === 'launchctl'), false)
+})
+
+test('saved list: after 1 h with no good answer the sweep holds and its log says why, once, until a good answer ends the hold', async () => {
+  const fs = machine([{ id: '912', cwd: AVA, service: 'none' }])
+  saveList(fs, 59 * MIN)
+  const rec = recorder({ ps: psLine(1, 0, '/sbin/launchd') })
+  const clock = fakeClock()
+  let answer: any = { ok: false, status: 500, json: null }
+  const { ctx, logs } = ctxFor(fs, rec, clock, { fetchKeepAlive: async () => answer })
+  const holds = () => logs.filter((l) => l.startsWith('keep-alive: HOLDING'))
+  await runKeepAliveSweep(ctx as any)
+  assert.deepEqual(holds(), [], '59 min: not held yet')
+  for (let sweep = 0; sweep < 3; sweep++) {
+    clock.advance(2 * MIN)
+    const report = await runKeepAliveSweep(ctx as any)
+    assert.deepEqual([report.enabled, report.source, report.agents], [false, 'none', []])
+  }
+  assert.deepEqual(holds(), ['keep-alive: HOLDING (status 500): no good answer from the server for 61 min, so no agent is started or restarted from the saved list until one arrives'])
+  assert.deepEqual(rec.calls.filter((c) => c.file !== 'ps'), [])
+  // A good answer ends the hold, and the agent it clears is installed at once.
+  answer = { ok: true, status: 200, json: { enabled: true, enabledAt: 'e', assistantIds: [912] } }
+  clock.advance(MIN)
+  assert.deepEqual(rowsOf(await runKeepAliveSweep(ctx as any)), [['912', 'installing', 'installed']])
+  // The next outage that lasts that long is a hold of its own, and is said again.
+  answer = { ok: false, status: 0, json: null }
+  clock.advance(61 * MIN)
+  await runKeepAliveSweep(ctx as any)
+  assert.deepEqual(holds().slice(1), ['keep-alive: HOLDING (no reply): no good answer from the server for 61 min, so no agent is started or restarted from the saved list until one arrives'])
+})
+
+test('saved list: a watcher that never had a good answer says that, not an age', async () => {
+  const { ctx, logs } = ctxFor(machine([]), recorder({ ps: IDLE_PS }), fakeClock(), { fetchKeepAlive: serverDown() })
+  await runKeepAliveSweep(ctx as any)
+  await runKeepAliveSweep(ctx as any)
+  assert.deepEqual(logs, ['keep-alive: HOLDING (status 500): no good answer from the server yet, so no agent is started or restarted until one arrives'])
+})
+
+test('saved list: the owner window settings outlive the hold for as long as they did before (24 h), because a window starts no agent', async () => {
+  for (const [age, show] of [[61, true], [23 * 60, true], [25 * 60, false]] as const) {
+    const fs = machine([])
+    saveList(fs, age * MIN, { showAgentWindows: true, agentWindows: { '912': true } })
+    const report = await runKeepAliveSweep(ctxFor(fs, recorder({ ps: IDLE_PS }), fakeClock(), { fetchKeepAlive: serverDown() }).ctx as any)
+    assert.deepEqual([report.enabled, report.source, report.showAgentWindows], [false, 'none', show], `${age} min`)
+    assert.deepEqual(report.agentWindows, show ? { '912': true } : undefined, `${age} min`)
+  }
+})
+
+test('consent: a failed fetch with no cache is OFF; with a young enough cache the cached list is acted on', async () => {
   const fs = machine([{ id: '912', cwd: AVA, service: 'none' }])
   const rec = recorder({ ps: IDLE_PS })
   const clock = fakeClock()
@@ -429,7 +565,7 @@ test('consent: a failed fetch with no cache is OFF; with a cache younger than 24
   // Nothing but the deaf watch's read only process listing.
   assert.deepEqual(rec.calls.filter((c) => c.file !== 'ps'), [])
   // A 404 (backend not deployed yet) is the same: off, unless a fresh cache exists.
-  fs.writeFile(keepAliveCachePath(HOME), buildKeepAliveCache({ enabled: true, enabledAt: 'e', assistantIds: ['912'] }, T0 - 23 * 60 * MIN))
+  saveList(fs, 5 * MIN)
   const notFound = consent({ message: 'Not Found' }, false, 404)
   const second = ctxFor(fs, rec, clock, { fetchKeepAlive: notFound.fetchKeepAlive })
   const report = await runKeepAliveSweep(second.ctx as any)
@@ -441,7 +577,7 @@ test('consent: a failed fetch with no cache is OFF; with a cache younger than 24
 test('consent: a 401 or 403 (the pairing was revoked) is a definitive OFF, never the cache; the cache is overwritten so a later outage cannot revive it', async () => {
   for (const status of [401, 403]) {
     const fs = machine([{ id: '912', cwd: AVA, service: 'none' }])
-    fs.writeFile(keepAliveCachePath(HOME), buildKeepAliveCache({ enabled: true, enabledAt: 'e', assistantIds: ['912'] }, T0 - 2 * 60 * MIN))
+    saveList(fs, 5 * MIN)
     const rec = recorder({ ps: IDLE_PS })
     const clock = fakeClock()
     const refused = consent({ message: 'Invalid pairing token' }, false, status)
@@ -1731,6 +1867,31 @@ test('win32: a canonical task whose launcher is dead and agent stopped is starte
   assert.equal(quiet.calls.some((c) => c.file === 'schtasks.exe'), false)
 })
 
+test('saved list, 15 min limit (win32): a stopped agent\'s task is started from a 14 min old list, never from a 16 min old one, and the hold spends no start', async () => {
+  for (const [age, runs, row] of [
+    [14, 1, ['912', 'supervised', 'task_started']],
+    [16, 0, ['912', 'waiting_idle', LIST_OLD]],
+  ] as const) {
+    const fs = windowsMachine({ [`${WSTATE}\\run-agent.vbs`]: 'x', [`${WSTATE}\\supervisor-generation`]: '2\n' })
+    saveList(fs, age * MIN, {}, WHOME)
+    const rec = recorder()
+    const report = await runKeepAliveSweep(windowsCtx(fs, rec, { fetchKeepAlive: serverDown() }) as any)
+    assert.equal(rec.calls.filter((c) => c.file === 'schtasks.exe').length, runs, `${age} min`)
+    assert.deepEqual(rowsOf(report), [row], `${age} min`)
+    assert.equal(JSON.parse(fs.files.get(keepAliveStatePath(WHOME))!).agents['912'].taskStarts, runs, `${age} min`)
+  }
+})
+
+test('saved list, 15 min limit (win32): a logon task that is gone is registered again from a 14 min old list, never from a 16 min old one (it would start the agent at the next logon)', async () => {
+  for (const [age, registered] of [[14, 1], [16, 0]] as const) {
+    const fs = windowsMachine({ [`${WSTATE}\\run-agent.vbs`]: 'x', [`${WSTATE}\\supervisor-generation`]: '2\n', [`${WSTATE}\\supervisor.json`]: JSON.stringify({ pid: 777, capabilities: ['relaunch'] }) })
+    saveList(fs, age * MIN, {}, WHOME)
+    const rec = recorder({ win32Task: 'absent' })
+    await runKeepAliveSweep(windowsCtx(fs, rec, { fetchKeepAlive: serverDown(), pidAlive: (pid: number) => pid === 777 }) as any)
+    assert.equal(rec.calls.filter((c) => c.file === 'powershell.exe' && c.args[c.args.length - 1] === 'install').length, registered, `${age} min`)
+  }
+})
+
 test('online (F8, win32): a task start is kept online through its read backs and its command like a service restart', async () => {
   const fs = windowsMachine({ [`${WSTATE}\\run-agent.vbs`]: "' launcher\r\n", [`${WSTATE}\\supervisor-generation`]: '2\n' })
   // This HOME's task under its OLD name (an agent 0.69.2 installed, not renamed yet). The sweep's
@@ -2245,6 +2406,29 @@ test('board row 69337efa (win32): an update for an agent whose launcher died wai
   assert.equal(JSON.parse(fs.files.get(keepAliveStatePath(WHOME))!).agents['912'].attempts, 0, 'no attempt spent')
 })
 
+// A process of record whose start cannot be read is held, never waited out: the claude its last state
+// names, or its hung daemon (the lock holder, under a claude), still runs, but the listing cannot read
+// its CreationDate, so the start rule cannot tell it from a reused pid. Read as "maybe running", the
+// task would start after 30 quiet minutes: a second session on the same pin. It waits for that session.
+test('win32: a process of record whose start cannot be read holds the task start, even after 30 quiet minutes: never a second session on the pin', async () => {
+  const quietAt = T0 - 40 * MIN
+  const claude = [{ ProcessId: 5912, ParentProcessId: 4100, CreationDate: null, CommandLine: '"C:\\Users\\user\\.local\\bin\\claude.exe"' }]
+  const fs = crashedMachine({ [`${WPLUGIN_STATE}\\agent-state.json`]: stateBody('912', quietAt + 10_000, { lastActivityAt: new Date(quietAt).toISOString(), sessionId: PIN, claudePid: 5912, runningVersion: '0.62.1' }) }, { activityAt: quietAt })
+  const rec = recorder({ win32Ps: listed(claude) })
+  const report = await runKeepAliveSweep(windowsCtx(fs, rec, { pidAlive: aliveIn(claude) }) as any)
+  assert.deepEqual(starts(rec), [], 'the claude its state named, start unreadable')
+  assert.deepEqual(report.agents.map((a: any) => [a.state, a.reason]), [['waiting_idle', 'session_without_launcher']])
+  const hungDaemon = [
+    { ProcessId: 5914, ParentProcessId: 4100, CreationDate: quietAt - 60 * MIN, CommandLine: '"C:\\Users\\user\\.local\\bin\\claude.exe"' },
+    { ProcessId: 4912, ParentProcessId: 5914, CreationDate: null, CommandLine: 'bun C:\\x\\server.ts' },
+  ]
+  const hungFs = crashedMachine({}, { activityAt: quietAt })
+  const hungRec = recorder({ win32Ps: listed(hungDaemon) })
+  const hungReport = await runKeepAliveSweep(windowsCtx(hungFs, hungRec, { pidAlive: aliveIn(hungDaemon) }) as any)
+  assert.deepEqual(starts(hungRec), [], 'the hung daemon its lock names, start unreadable')
+  assert.deepEqual(hungReport.agents.map((a: any) => [a.state, a.reason]), [['waiting_idle', 'session_without_launcher']])
+})
+
 // Review: an agent whose folder is the home folder (the pairing default before 2026-09-21) holds
 // every claude installed under it on a command line; none of them is a session run in it.
 test('board row 69337efa (win32): an agent whose folder holds the claude install (a home folder agent) is still started at once', async () => {
@@ -2508,6 +2692,45 @@ test('fix 4 (kc-server 871, 10:42:33 failed then 10:42:59 supervised): the sweep
   const clock = fakeClock()
   const report = await runKeepAliveSweep(ctxFor(fs, rec, clock).ctx as any)
   assert.deepEqual(report.agents.map((a: any) => [a.id, a.state, a.reason]), [['912', 'failed', 'agent_deaf_after_restart']])
+})
+
+// Review follow-up 5: agent 912 is dead and failed. Its last agent-state.json, two days old, names claude
+// 5300. After a reboot ANOTHER agent's claude holds pid 5300, started after that state was written. The
+// sweep counted any claude on the state's pid as 912's and cleared failed to supervised. The pid is 912's
+// only while it is still the same process (started no later than the state) or a claude on 912's own
+// pinned session; another claude on the pid keeps the agent failed.
+const ITEM5_PIN = '8c1f0000-0000-4000-8000-000000000912'
+function staleStateOnReusedPid(claudeStart: string, claudeCommand: string) {
+  const fs = machine([
+    {
+      id: '912',
+      cwd: AVA,
+      service: 'canonical',
+      state: { pid: 4999, claudePid: 5300, sessionId: ITEM5_PIN, updatedAt: new Date(T0 - 2 * 24 * 60 * MIN).toISOString(), lastActivityAt: new Date(T0 - 2 * 24 * 60 * MIN).toISOString(), runningVersion: '0.62.1' },
+    },
+  ], { installedVersion: '0.62.1', lastUpdated: '2026-10-01T00:00:00.000Z' })
+  seedFailed(fs, '912', 'agent_deaf_after_restart')
+  const ps = [psLine(1, 0, '/sbin/launchd'), psLine(5300, 1, claudeCommand, claudeStart)].join('\n')
+  // The other claude works in its own folder.
+  const rec = recorder({ ps, lsof: `p5300\nfcwd\nn${HOME}/hoai-agents/other\n` })
+  return { fs, rec }
+}
+
+test('item 5: a stale state\'s claude pid that ANOTHER claude now holds (started later) never clears a failed agent', async () => {
+  const { fs, rec } = staleStateOnReusedPid('Tue Oct  6 18:00:00 2026', `claude --resume ${OTHER_PIN}`)
+  const report = await runKeepAliveSweep(ctxFor(fs, rec, fakeClock(), { pidAlive: (pid: number) => pid === 5300 }).ctx as any)
+  assert.deepEqual(report.agents.map((a: any) => [a.id, a.state, a.reason]), [['912', 'failed', 'agent_deaf_after_restart']])
+})
+
+test('item 5 controls: the same process (started before the state) or a claude on the agent\'s own pin still proves it up', async () => {
+  // Started before the state was written: the claude the state named, still running.
+  const same = staleStateOnReusedPid('Sat Oct  3 08:00:00 2026', `claude --resume ${OTHER_PIN}`)
+  const kept = await runKeepAliveSweep(ctxFor(same.fs, same.rec, fakeClock(), { pidAlive: (pid: number) => pid === 5300 }).ctx as any)
+  assert.deepEqual(kept.agents.map((a: any) => [a.id, a.state]), [['912', 'supervised']])
+  // Started later, but on 912's own pinned session: its own claude.
+  const pinned = staleStateOnReusedPid('Tue Oct  6 18:00:00 2026', `claude --resume ${ITEM5_PIN}`)
+  const own = await runKeepAliveSweep(ctxFor(pinned.fs, pinned.rec, fakeClock(), { pidAlive: (pid: number) => pid === 5300 }).ctx as any)
+  assert.deepEqual(own.agents.map((a: any) => [a.id, a.state]), [['912', 'supervised']])
 })
 
 test('fix 4: a launch that is itself failing is failed with no earlier record, and a live daemon ends the hold', async () => {
@@ -3264,6 +3487,103 @@ test('deafwatch for every agent: only a look that saw the agent fine names it in
   const report: any = await runKeepAliveSweep(ctxFor(fs, recorder({ ps: retestPs() }), fakeClock(), { fetchKeepAlive: onlyOneKept(), pidAlive: retestAlive }).ctx as any)
   // 301 is not sure either (see the retest above): nobody is named.
   assert.deepEqual(report.looked ?? [], [])
+})
+
+/** The stamp an agent's daemon writes for its claude (lib/claude-stamp.mjs), as the file on disk. */
+function stampClaude(fs: MemoryFs, folderId: string, pid: number, startedAtMs: number, over: Record<string, unknown> = {}) {
+  fs.writeFile(
+    `${HOME}/.bgos-plugin-state/${folderId}/claude-stamp.json`,
+    JSON.stringify({ schemaVersion: 1, assistantId: folderId, claudePid: pid, claudeStartedAtMs: startedAtMs, stampedAt: new Date(T0).toISOString(), ...over }),
+  )
+}
+/** The retest scene's claudes, each stamped by its own agent: 7's (pid 57), 300's (5300), 913's (5913). */
+const RETEST_UP = T0 - 3 * 60 * MIN
+function stampRetest(fs: MemoryFs, skip: string[] = []) {
+  for (const [id, pid] of [['7', 57], ['300', 5300], ['913', 5913]] as const) if (!skip.includes(id)) stampClaude(fs, id, pid, RETEST_UP)
+}
+function retestWithStamps() {
+  const fs = retestScene()
+  stampRetest(fs)
+  return fs
+}
+
+test('lone repair (red first): several agents of one person, every claude stamped by its own agent: the stopped one is named in `looked`, and nothing is touched', async () => {
+  const fs = retestScene()
+  stampRetest(fs)
+  const before = agentWrites(fs).sort()
+  const rec = recorder({ ps: retestPs() })
+  const { ctx, logs } = ctxFor(fs, rec, fakeClock(), { fetchKeepAlive: onlyOneKept(), pidAlive: retestAlive })
+  const report: any = await runKeepAliveSweep(ctx as any)
+  // 301 runs no claude: every claude here is another agent's, by its stamp. 300 beats fresh. 913 is deaf, 7 is kept.
+  assert.deepEqual(report.looked, ['300', '301'])
+  // The watcher only looks: the Helper decides, and it checks up 301 alone. No act here, no extra command.
+  assert.deepEqual(notPs(rec), [])
+  assert.deepEqual(rec.kills, [])
+  assert.deepEqual(rec.spawns, [])
+  assert.deepEqual(agentWrites(fs).sort(), before)
+  assert.deepEqual(linesFor(logs, '301'), [])
+  // With the switch off nothing is kept, and the stopped agent is named the same way.
+  const off: any = await runKeepAliveSweep(ctxFor(fs, recorder({ ps: retestPs() }), fakeClock(), { fetchKeepAlive: switchOff(), pidAlive: retestAlive }).ctx as any)
+  assert.deepEqual(off.looked, ['7', '300', '301'])
+})
+
+test('lone repair: a look alike claude, with no stamp, another agent\'s stamp from an older process, a copied stamp, two stamps, or the stopped agent\'s own, keeps the stopped agent out of `looked`; an older plugin with no stamps keeps today\'s answer', async () => {
+  const cases: Array<{ name: string; setup: (fs: MemoryFs) => void; ps?: string }> = [
+    { name: 'an older plugin: no stamps at all', setup: () => {} },
+    { name: 'one claude nobody stamped', setup: (fs) => stampRetest(fs, ['300']) },
+    { name: 'a stamp of an older process with that pid', setup: (fs) => { stampRetest(fs, ['300']); stampClaude(fs, '300', 5300, RETEST_UP - 1_000) } },
+    { name: 'a stamp copied into another agent\'s folder', setup: (fs) => { stampRetest(fs, ['300']); stampClaude(fs, '300', 5300, RETEST_UP, { assistantId: '7' }) } },
+    { name: 'two agents claim one claude', setup: (fs) => { stampRetest(fs); stampClaude(fs, '7', 5300, RETEST_UP) } },
+    { name: 'the stopped agent\'s own stamp on a live claude', setup: (fs) => { stampRetest(fs, ['300']); stampClaude(fs, '301', 5300, RETEST_UP) } },
+    {
+      name: 'a person\'s claude session beside the agents',
+      setup: (fs) => stampRetest(fs),
+      ps: [retestPs(), psLine(7000, 1, 'claude', lstartOf(T0 - 10 * MIN))].join('\n'),
+    },
+    {
+      name: 'a claude whose start the listing cannot read',
+      setup: (fs) => stampRetest(fs),
+      ps: retestPs().replace(` 5300 1 501 ${lstartOf(RETEST_UP)}`, ' 5300 1 501 Tue Okt  6 16:00:00 2026'),
+    },
+  ]
+  for (const c of cases) {
+    const fs = retestScene()
+    c.setup(fs)
+    const rec = recorder({ ps: c.ps ?? retestPs() })
+    const report: any = await runKeepAliveSweep(ctxFor(fs, rec, fakeClock(), { fetchKeepAlive: onlyOneKept(), pidAlive: (pid: number) => retestAlive(pid) || pid === 7000 }).ctx as any)
+    assert.ok(!(report.looked ?? []).includes('301'), `${c.name}: ${JSON.stringify(report.looked)}`)
+    assert.deepEqual(rec.kills, [], c.name)
+    assert.deepEqual(rec.spawns, [], c.name)
+  }
+})
+
+test('lone repair: a stamp does not lift the other holds. A claude naming the stopped agent\'s folder and a hidden command line still keep it out of `looked`', async () => {
+  // Every agent claude stamped, plus a claude that names 301's folder (a look alike started there by hand).
+  const fs = retestScene()
+  stampRetest(fs)
+  const rec = recorder({ ps: [retestPs(), psLine(800, 1, `claude --add-dir ${THIRD}`, lstartOf(T0 - 10 * MIN))].join('\n') })
+  const report: any = await runKeepAliveSweep(ctxFor(fs, rec, fakeClock(), { fetchKeepAlive: onlyOneKept(), pidAlive: (pid: number) => retestAlive(pid) || pid === 800 }).ctx as any)
+  assert.ok(!(report.looked ?? []).includes('301'), JSON.stringify(report.looked))
+  // And stamped as another agent's, it is still the folder's look alike: never named.
+  stampClaude(fs, '913', 800, T0 - 10 * MIN)
+  const again: any = await runKeepAliveSweep(ctxFor(fs, recorder({ ps: [retestPs(), psLine(800, 1, `claude --add-dir ${THIRD}`, lstartOf(T0 - 10 * MIN))].join('\n') }), fakeClock(), { fetchKeepAlive: onlyOneKept(), pidAlive: (pid: number) => retestAlive(pid) || pid === 800 }).ctx as any)
+  assert.ok(!(again.looked ?? []).includes('301'), JSON.stringify(again.looked))
+  // A process whose command line cannot be read may be a claude of 301's: stamps prove nothing about it.
+  const hidden: any = await runKeepAliveSweep(ctxFor(retestWithStamps(), recorder({ ps: [retestPs(), ' 9100 1 501 ' + lstartOf(T0 - 10 * MIN)].join('\n') }), fakeClock(), { fetchKeepAlive: onlyOneKept(), pidAlive: retestAlive }).ctx as any)
+  assert.ok(!(hidden.looked ?? []).includes('301'), JSON.stringify(hidden.looked))
+  // A stamp file the watcher cannot read is no stamp: never a throw that stops the other agents' looks.
+  const broken = retestScene()
+  stampRetest(broken)
+  const read = broken.readFile.bind(broken)
+  broken.readFile = ((path: string) => {
+    if (path === `${HOME}/.bgos-plugin-state/300/claude-stamp.json`) throw new Error('EIO: read failed')
+    return read(path)
+  }) as typeof broken.readFile
+  const brokenRun = ctxFor(broken, recorder({ ps: retestPs() }), fakeClock(), { fetchKeepAlive: onlyOneKept(), pidAlive: retestAlive })
+  const report2: any = await runKeepAliveSweep(brokenRun.ctx as any)
+  assert.deepEqual(report2.looked, ['300'])
+  // 301's look ran to its end (not sure: 300's claude is nobody's now), it did not fail on the file.
+  assert.deepEqual(linesFor(brokenRun.logs, '301'), [])
 })
 
 test('deafwatch for every agent: on Windows a command line the watcher cannot read (an elevated claude.exe shows none) may be the agent\'s, so the agent is not named in `looked`', async () => {

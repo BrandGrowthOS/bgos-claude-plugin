@@ -570,6 +570,7 @@ describe('declared capabilities on the heartbeat', () => {
       'email_label',
       'email_send',
       'email_files',
+      'email_keep_unread',
       'hard_floor',
       'hard_floor_rules_2',
       'mission_goal_loop',
@@ -602,6 +603,7 @@ describe('declared capabilities on the heartbeat', () => {
       'email_label',
       'email_send',
       'email_files',
+      'email_keep_unread',
       'hard_floor',
       'hard_floor_rules_2',
     ])

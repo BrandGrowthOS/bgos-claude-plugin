@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync,
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { unescapeAgentButtonValue } from './message-text.ts'
-import { SKILL_NAME_RE, type IdentFs, type SkillItem, type SkillsList } from './skills-inventory.ts'
+import { SKILL_NAME_RE, parseFrontmatter, readSkillHead, type IdentFs, type SkillItem, type SkillsList } from './skills-inventory.ts'
 import { OWN_MCP_TOOLS } from './hook-events.ts'
 import { deliveredNeedle, promptCarriesDelivered, type TurnChatNote } from './turn-chat.ts'
 
@@ -304,14 +304,29 @@ function stampOf(value: unknown): OriginStamp | null {
 }
 
 /** Every entry under a skill name whose value is an object, as written: what a stamp keeps when it rewrites the file. */
-function rawEntries(file: string): Record<string, unknown> {
+function rawEntries(file: string, strict = false): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   const parsed = JSON.parse(readFileSync(file, 'utf8'))
   if (parsed?.v !== 1 || !parsed.skills || typeof parsed.skills !== 'object' || Array.isArray(parsed.skills)) throw new Error('invalid origins')
   for (const [folder, value] of Object.entries(parsed.skills)) {
+    if (strict && (!SKILL_NAME_RE.test(folder) || !stampOf(value))) throw new Error('unknown origin')
     if (SKILL_NAME_RE.test(folder) && value !== null && typeof value === 'object' && !Array.isArray(value)) out[folder] = value
   }
   return out
+}
+
+/** A saved note needs a readable provenance store. A matching stamp survives a directory rename. */
+export function mayReportMadeFolder(file: string, folder: string): boolean {
+  try {
+    const ident = originIdentOf(folder)
+    if (ident === null) return false
+    return Object.values(rawEntries(file, true)).every(value => {
+      const stamp = stampOf(value)
+      return stamp !== null && (stamp.ident !== ident || stamp.origin === 'made')
+    })
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT'
+  }
 }
 
 /** The marks this build can read. One bad entry is skipped; only a file that is not a marks file at all reads empty. */
@@ -366,6 +381,7 @@ export function stampTaughtWrite(input: {
   agentDir: string | null
   file: string
   windows: Pick<TeachWindows, 'take'>
+  onTaughtWindow?: () => void
   chatId: string
   assistantId: string
   writtenAt: number
@@ -377,7 +393,9 @@ export function stampTaughtWrite(input: {
     const ident = originIdentOf(join(input.agentDir, '.claude', 'skills', folder), input.identFs)
     // Any write into the skills folder uses the window, a stamped folder's or one of unknown identity included.
     const window = input.windows.take(input.chatId, input.assistantId, input.writtenAt)
-    if (!window || ident === null) return false
+    if (!window) return false
+    input.onTaughtWindow?.()
+    if (ident === null) return false
     if (readOrigins(input.file).skills[folder]?.ident === ident) return false
     stampOrigin(input.file, folder, { origin: 'taught', ident })
     return true
@@ -433,6 +451,7 @@ export function noteSkillToolUse(input: {
   agentDir: string | null
   file: string
   windows: Pick<TeachWindows, 'take' | 'closeAll'>
+  onTaughtWindow?: () => void
   chatId: string
   assistantId: string
   writtenAt: number
@@ -463,12 +482,36 @@ export function noteSkillToolUse(input: {
   }
 }
 
-export function originForRow(row: Pick<SkillItem, 'scope'>, stamp: OriginStamp | undefined, identNow: string | null): SkillOrigin | undefined {
+/**
+ * The origin a skill's own front matter claims, as far as this daemon takes it: `made` and nothing else.
+ *
+ * The served canon's rule 3 tells an agent to "Put origin: made in its front matter" of a skill it saves itself,
+ * and no other writer marks such a skill, so before the kit check (2026-11-25, finding 3) a made skill listed with
+ * no origin at all. A file is the agent's own words, so it may never claim what only this daemon can see (taught,
+ * after the owner's Approve) or what the scope already says (installed, repo, synced, shared): any other value
+ * reads as no claim. Read from the leading `---` block only, through the inventory's bounded head read and its
+ * front matter parser (a byte order mark, CRLF, quotes and a trailing comment are handled there). Never throws.
+ */
+export function frontMatterOrigin(skillFolder: string): 'made' | undefined {
+  try {
+    const value = parseFrontmatter(readSkillHead(join(skillFolder, 'SKILL.md')))?.fields.origin
+    return typeof value === 'string' && value.trim().toLowerCase() === 'made' ? 'made' : undefined
+  } catch { return undefined }
+}
+
+/**
+ * A row's origin. The scope decides for installed, repo and synced skills. For the agent's own skills a mark of
+ * this daemon wins when it still names this very folder; else the skill's front matter `origin: made`
+ * (frontMatterOrigin), so a taught skill stays taught whatever its file says. Other scopes (the computer's skills
+ * folder) never take a front matter claim.
+ */
+export function originForRow(row: Pick<SkillItem, 'scope'>, stamp: OriginStamp | undefined, identNow: string | null, frontOrigin?: unknown): SkillOrigin | undefined {
   try {
     if (row.scope === 'plugin' || row.scope === 'managed') return 'installed'
     if (row.scope === 'repo') return 'repo'
     if (row.scope === 'synced') return 'synced'
     if (row.scope === 'agent' && identNow !== null && stamp?.ident === identNow) return stamp.origin
+    if (row.scope === 'agent' && frontOrigin === 'made') return 'made'
   } catch { failed() }
   return undefined
 }
@@ -478,7 +521,12 @@ export function applyOrigins(list: SkillsList, file: string, fs?: IdentFs): Skil
     const stamps = readOrigins(file)
     return { ...list, skills: list.skills.map((row) => {
       const path = row.path.startsWith('~/') || row.path.startsWith('~\\') ? join(homedir(), row.path.slice(2)) : row.path
-      const origin = originForRow(row, stamps.skills[basename(path)], row.scope === 'agent' ? originIdentOf(path, fs) : null)
+      const stamp = stamps.skills[basename(path)]
+      const identNow = row.scope === 'agent' ? originIdentOf(path, fs) : null
+      // The front matter is read only when no current mark of this daemon decides the row.
+      const marked = identNow !== null && stamp?.ident === identNow
+      const front = row.scope === 'agent' && !marked ? frontMatterOrigin(path) : undefined
+      const origin = originForRow(row, stamp, identNow, front)
       return origin === undefined ? row : { ...row, origin }
     }) }
   } catch { failed(); return list }

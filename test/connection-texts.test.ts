@@ -85,7 +85,7 @@ test('an answer to the owner own command is never marked as the connection (revi
 
 test('exactly the two unprompted senders mark, and the session reply never does', () => {
   assert.equal((server.match(/markConnectionText\(/g) ?? []).length, 2)
-  const replyAt = server.indexOf("const result = await bgosPost('send-message', body)")
+  const replyAt = server.indexOf("const result = await bgosPost('send-message', body")
   assert.ok(replyAt >= 0, 'the reply tool send moved')
   assert.doesNotMatch(server.slice(replyAt - 2000, replyAt + 60), /markConnectionText|postedBy/)
 })
@@ -120,6 +120,7 @@ test('the command answer mark goes nowhere else: never the unprompted notices, n
   for (const signature of ['async function sendConnectionNotice(', 'function postPlanVerifierLine(']) {
     assert.doesNotMatch(functionBody(signature), /markCommandAnswer/)
   }
-  const replyAt = server.indexOf("const result = await bgosPost('send-message', body)")
+  const replyAt = server.indexOf("const result = await bgosPost('send-message', body")
+  assert.ok(replyAt >= 0, 'the reply tool send moved')
   assert.doesNotMatch(server.slice(replyAt - 2000, replyAt + 60), /markCommandAnswer|command_answer/)
 })

@@ -619,23 +619,26 @@ node "$PRESEED_JS" "$CONFIG_DIR" "$WORKDIR" \
 # nothing would ever read its hooks file and the activity rail would simply
 # never appear, with no error to notice. The workspace settings file IS read, so
 # the same entries go there with this checkout's absolute forwarder path.
-# A marketplace install already has the rail and is skipped, so no event ever
-# fires twice. Idempotent, and best effort: a failure costs the tool detail.
-if [ "$RESOLVED_METHOD" != "marketplace" ]; then
+# A marketplace install can retire stale clone entries only. It must never
+# add commands pointing into the versioned cache.
+if [ "$RESOLVED_METHOD" != "marketplace" ] || [ -f "$WORKDIR/.claude/settings.local.json" ]; then
     mkdir -p "$WORKDIR/.claude"
+    HOAI_HOOK_MODE="$RESOLVED_METHOD" \
     HOAI_PRESEED="$PLUGIN_ROOT/lib/claude-preseed.mjs" \
     HOAI_SETTINGS="$WORKDIR/.claude/settings.local.json" \
     HOAI_FORWARDER="$PLUGIN_ROOT/bin/hoai-hook.mjs" \
     node -e '
         const { pathToFileURL } = require("node:url");
         import(pathToFileURL(process.env.HOAI_PRESEED).href)
-          .then((m) => m.ensureHookEntries({
-            settingsPath: process.env.HOAI_SETTINGS,
-            forwarderPath: process.env.HOAI_FORWARDER,
-          }))
+          .then((m) => process.env.HOAI_HOOK_MODE === "marketplace"
+            ? m.retireCloneHooks({ settingsPath: process.env.HOAI_SETTINGS })
+            : m.ensureHookEntries({
+              settingsPath: process.env.HOAI_SETTINGS,
+              forwarderPath: process.env.HOAI_FORWARDER,
+            }))
           .catch((err) => { process.stderr.write(String(err) + "\n"); process.exitCode = 1; });
     ' \
-        && say "[hoai] activity hooks registered in $WORKDIR/.claude/settings.local.json" \
+        && say "[hoai] activity hooks checked in $WORKDIR/.claude/settings.local.json" \
         || say '[hoai] warning: could not register the activity hooks; the agent works, tool detail will not show.'
 fi
 
