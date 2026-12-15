@@ -1285,8 +1285,10 @@ and its goal and plan notices now carry `postedBy: 'connection'` on
 `/send-message`, so the server no longer reads them as the agent answering (the
 warning used to reset the hourly stall sweep behind a frozen session). Its
 answers to the owner's own commands (/status, /login, /compact, "Asked to
-stop.") stay unmarked: they answer a row the owner wrote. The session's own
-replies never carry it.
+stop.") never carry that mark: they answer a row the owner wrote. They carry
+`postedBy: 'command_answer'` instead, so a /login typed after a usage limit
+report no longer reads as the agent being back. The session's own replies
+carry neither.
 
 **Release order.** The backend that reads these fields ships first. An older
 backend ignores both fields today, but only while its validation stays in its
