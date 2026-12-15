@@ -492,6 +492,20 @@ for (const [name, later, why] of [
   })
 }
 
+test('Windows unbind (RV412): a launcher whose start cannot be read keeps the folder and credentials, so a replay retries', async () => {
+  const { report, notes } = await unbindWithLauncherNow({ pid: 5912, supervisor: 'service', startedAtMs: null })
+  assert.equal(report.ok, false)
+  assert.equal(report.archivedTo, null, 'the folder is not archived while its session may still run')
+  assert.deepEqual(report.credentialsRemoved, [], 'the credentials stay for the replay')
+  assert.ok(notes.some((l) => /next replay of the notice tries again/.test(l)), notes.join('\n'))
+})
+
+test('Windows unbind (RV412 control): a reused pid is not ours, so the cleanup still archives the folder', async () => {
+  const { report } = await unbindWithLauncherNow({ pid: 5912, supervisor: 'service', startedAtMs: LAUNCHER_STARTED + 240_000 })
+  assert.equal(report.ok, false)
+  assert.notEqual(report.archivedTo, null, 'a launcher proved not ours does not hold the cleanup back')
+})
+
 test('Windows unbind (follow-up 3): a launcher gone by then is not ended (nothing to end), and nothing else is', async () => {
   const { w, notes } = await unbindWithLauncherNow(null)
   assert.deepEqual(w.killed, [])
