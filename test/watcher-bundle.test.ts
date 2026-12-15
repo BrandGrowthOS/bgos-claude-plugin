@@ -96,6 +96,8 @@ test('WATCHER_BUNDLE_FILES is exactly the design 7.5 list (order and names)', ()
     'lib/limit-screen.mjs',
     'bin/win32-limit-screen.ps1',
     'lib/process-tree.mjs',
+    // Lone repair: each agent's claude stamp, read by the keep-alive sweep (watcher-keepalive.mjs imports it).
+    'lib/claude-stamp.mjs',
     'lib/agent-task-win32.mjs',
     // The read-back of an agent's own service before the sweep or a restart acts on it
     // (board row d6198bb6): agent-task-win32 and agent-restart import it, so a bundle
@@ -208,7 +210,7 @@ test('swapStagedBundle: next/ replaces bin/, lib/ and the manifest; credentials,
   fs.files.set('/home/person/.bgos-agent/watcher/state.json', '{}')
   fs.files.set('/home/person/.bgos-agent/watcher/logs/watcher.log', 'line\n')
   const staged = await installWatcherBundle({ pluginRoot: '/new-root', home: HOME, fs, targetDir: '/home/person/.bgos-agent/watcher/next' })
-  const result = swapStagedBundle({ home: HOME, fs })
+  const result = await swapStagedBundle({ home: HOME, fs })
   assert.deepEqual(result, { ok: true, swapped: ['bin', 'lib', 'manifest.json'], message: 'swapped' })
   for (const rel of WATCHER_BUNDLE_FILES) {
     assert.equal(fs.files.get(`/home/person/.bgos-agent/watcher/${rel}`), `// ${rel} v2\n`)
@@ -224,7 +226,7 @@ test('swapStagedBundle: next/ replaces bin/, lib/ and the manifest; credentials,
 test('swapStagedBundle: nothing staged is a named no-op; a failed rename restores the previous bundle', async () => {
   const fs = memoryFs(pluginRootFiles(ROOT))
   await installWatcherBundle({ pluginRoot: ROOT, home: HOME, fs })
-  assert.deepEqual(swapStagedBundle({ home: HOME, fs }), { ok: false, swapped: [], message: 'nothing_staged' })
+  assert.deepEqual(await swapStagedBundle({ home: HOME, fs }), { ok: false, swapped: [], message: 'nothing_staged' })
   const staged = memoryFs({ ...pluginRootFiles(ROOT), ...pluginRootFiles('/new-root', 'v2') })
   await installWatcherBundle({ pluginRoot: ROOT, home: HOME, fs: staged })
   await installWatcherBundle({ pluginRoot: '/new-root', home: HOME, fs: staged, targetDir: '/home/person/.bgos-agent/watcher/next' })
@@ -239,12 +241,96 @@ test('swapStagedBundle: nothing staged is a named no-op; a failed rename restore
       staged.rename(from, to)
     },
   }
-  const result = swapStagedBundle({ home: HOME, fs: flaky })
+  const result = await swapStagedBundle({ home: HOME, fs: flaky, sleep: async () => assert.fail('EACCES is never retried') })
   assert.equal(result.ok, false)
   assert.match(result.message, /EACCES/)
   // Restored: every live bundle file is the v1 copy again.
   for (const rel of WATCHER_BUNDLE_FILES) {
     assert.equal(staged.files.get(`/home/person/.bgos-agent/watcher/${rel}`), before.get(`/home/person/.bgos-agent/watcher/${rel}`))
+  }
+})
+
+/** A live bundle with v2 staged in next/, and a rename that throws `code` for the first `times` moves of the live bin/. */
+async function busyBin(code: string, times: number) {
+  const fs = memoryFs({ ...pluginRootFiles(ROOT), ...pluginRootFiles('/new-root', 'v2') })
+  await installWatcherBundle({ pluginRoot: ROOT, home: HOME, fs })
+  await installWatcherBundle({ pluginRoot: '/new-root', home: HOME, fs, targetDir: '/home/person/.bgos-agent/watcher/next' })
+  const before = new Map(fs.files)
+  const binMoves: string[] = []
+  const sleeps: number[] = []
+  const busy = {
+    ...fs,
+    rename: (from: string, to: string) => {
+      if (from === '/home/person/.bgos-agent/watcher/bin') {
+        binMoves.push(to)
+        if (binMoves.length <= times) throw Object.assign(new Error(`${code}: resource busy or locked, rename '${from}' -> '${to}'`), { code })
+      }
+      fs.rename(from, to)
+    },
+  }
+  return { fs, busy, before, binMoves, sleeps, sleep: async (ms: number) => void sleeps.push(ms) }
+}
+
+test('busy swap retries EBUSY and EPERM three times at three-second intervals', async () => {
+  for (const code of ['EBUSY', 'EPERM']) {
+    const m = await busyBin(code, 3)
+    const result = await swapStagedBundle({ home: HOME, fs: m.busy, sleep: m.sleep })
+    assert.deepEqual(result, { ok: true, swapped: ['bin', 'lib', 'manifest.json'], message: 'swapped' }, code)
+    assert.equal(m.binMoves.length, 4, `${code}: one try and three retries`)
+    assert.deepEqual(m.sleeps, [3000, 3000, 3000], code)
+    for (const rel of WATCHER_BUNDLE_FILES) assert.equal(m.fs.files.get(`/home/person/.bgos-agent/watcher/${rel}`), `// ${rel} v2\n`, `${code} ${rel}`)
+  }
+})
+
+test('only a busy move of the live bin can point to an older window', async () => {
+  const live = watcherHome(HOME)
+  for (const entry of ['bin', 'lib', 'next/bin']) {
+    const m = await busyBin('EBUSY', 0)
+    const fs = {
+      ...m.fs,
+      rename(from: string, to: string) {
+        if (from === live + '/' + entry) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+        m.fs.rename(from, to)
+      },
+    }
+    const result = await swapStagedBundle({ home: HOME, fs, sleep: m.sleep })
+    assert.equal(result.ok, false, entry)
+    assert.deepEqual(m.sleeps, [3000, 3000, 3000], entry)
+    assert.equal(result.busyBin, entry === 'bin', entry)
+  }
+})
+
+test('rollback retries both busy moves and restores the live and staged bundles', async () => {
+  const m = await busyBin('EBUSY', 0)
+  const live = watcherHome(HOME)
+  let aside = 0
+  let restore = 0
+  const fs = {
+    ...m.fs,
+    rename(from: string, to: string) {
+      if (from === live + '/lib') throw Object.assign(new Error('lib unavailable'), { code: 'EACCES' })
+      if (to === live + '/next/bin' && ++aside <= 3) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+      if (from === live + '/prev/bin' && ++restore <= 3) throw Object.assign(new Error('busy'), { code: 'EPERM' })
+      m.fs.rename(from, to)
+    },
+  }
+  const result = await swapStagedBundle({ home: HOME, fs, sleep: m.sleep })
+  assert.equal(result.ok, false)
+  assert.match(result.message, /lib unavailable/)
+  assert.deepEqual([aside, restore], [4, 4])
+  assert.deepEqual(m.sleeps, Array(6).fill(3000))
+  assert.deepEqual(m.fs.files, m.before)
+})
+
+test('still busy after three retries, the swap fails by name with the live bundle intact (the hour wait follows)', async () => {
+  const m = await busyBin('EBUSY', 99)
+  const result = await swapStagedBundle({ home: HOME, fs: m.busy, sleep: m.sleep })
+  assert.equal(result.ok, false)
+  assert.match(result.message, /^swap_failed: EBUSY/)
+  assert.equal(m.binMoves.length, 4, 'one try and three retries, no more')
+  assert.deepEqual(m.sleeps, [3000, 3000, 3000])
+  for (const rel of WATCHER_BUNDLE_FILES) {
+    assert.equal(m.fs.files.get(`/home/person/.bgos-agent/watcher/${rel}`), m.before.get(`/home/person/.bgos-agent/watcher/${rel}`), rel)
   }
 })
 

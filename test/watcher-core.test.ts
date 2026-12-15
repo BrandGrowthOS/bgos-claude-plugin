@@ -1120,7 +1120,9 @@ async function twoCycles(opts: { platform: 'win32' | 'linux'; keepAlive?: Record
   })
   await assert.rejects(runWatcher(deps as any), /stop/)
   const beats = backend.calls.filter((c) => c.path.endsWith('/integrations/heartbeat')).map((c) => c.body.env.watcherHealth)
-  return { beats, spawns: recorder.spawns, kills, fs }
+  const root = HOME + '/.bgos-agent'
+  const liveId = fs.listDir(root).find((id) => fs.exists(root + '/' + id + '/supervisor.json'))
+  return { beats, spawns: recorder.spawns, kills, fs, liveId }
 }
 
 test('runWatcher win32: with Show agent windows ON a watch only viewer is opened for the running agent after the sweep (wscript, viewer vbs, digits only), and the next heartbeat says viewer/showing; the agent is never restarted or killed', async () => {
@@ -1131,7 +1133,9 @@ test('runWatcher win32: with Show agent windows ON a watch only viewer is opened
   assert.equal(viewer.file, 'wscript.exe')
   assert.equal(viewer.args[0], '//B')
   assert.match(viewer.args[1]!, /[\\/]bin[\\/]hoai-agent-viewer\.vbs$/)
-  assert.deepEqual(viewer.args.slice(2), ['-ConsolePid', '4242', '-AssistantId', '912'])
+  assert.deepEqual(viewer.args.slice(2, 7), ['-ConsolePid', '4242', '-AssistantId', run.liveId, '-ViewerLaunch'])
+  assert.match(viewer.args[7]!, /^\d{39}$/)
+  assert.equal(viewer.opts.cwd, HOME)
   assert.equal(viewer.opts.env.HOAI_VIEWER_NAME, 'ava')
   assert.equal(viewer.opts.windowsHide, true)
   assert.deepEqual(run.kills, [], 'nothing killed')
@@ -1148,7 +1152,7 @@ test('runWatcher win32: with Show agent windows OFF (or a backend without the fi
 
 test('runWatcher win32: agentWindows in the keep-alive answer reaches the windows pass; the agent its own value decides, not showAgentWindows', async () => {
   const on = await twoCycles({ platform: 'win32', keepAlive: { enabled: false, enabledAt: null, assistantIds: [], showAgentWindows: false, agentWindows: { '912': true } } })
-  assert.deepEqual(on.spawns.map((s) => s.args.slice(2)), [['-ConsolePid', '4242', '-AssistantId', '912']])
+  assert.deepEqual(on.spawns.map((s) => s.args.slice(2, 6)), [['-ConsolePid', '4242', '-AssistantId', on.liveId]])
   assert.deepEqual(on.beats[1]!.windows, { mode: 'viewer', reason: 'showing' })
   const off = await twoCycles({ platform: 'win32', keepAlive: { enabled: false, enabledAt: null, assistantIds: [], showAgentWindows: true, agentWindows: { '912': false } } })
   assert.deepEqual(off.spawns, [])
