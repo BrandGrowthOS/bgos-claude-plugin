@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.31
+
+Keeping an agent alive never mistakes another program for it when the computer reuses its process number, and removing a deleted agent on Windows keeps its folder until its session is really stopped, so a retry can finish the job.
+
 ## 0.92.30
 
 On Windows, watch-only agent windows now start in your home folder so the Helper can update while they are open. The Helper reopens windows it closes for an update, even if the update fails. If an older Helper is still running and the update is stuck, close the agent windows or turn off **Show agent windows**. Keep them closed until the update finishes, which can take up to an hour. After a reinstall, close any windows left open by the older Helper by hand. The setting can no longer close them.
