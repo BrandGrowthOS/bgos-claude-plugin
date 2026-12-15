@@ -2,6 +2,22 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.32
+
+**Release order** Publish only after the matching server change is live. Until then, agents start on the owner's Claude account as before. If the server change is rolled back, the same holds. An agent that last ran on a provider waits instead.
+
+Owners can run a Claude Code agent on OpenRouter, Venice or a provider at any address they choose. For every provider, the launcher runs a local relay that translates requests when needed. It gives `claude` only the relay's loopback address (`127.0.0.1`) in `ANTHROPIC_BASE_URL` and a random local token in `ANTHROPIC_AUTH_TOKEN`. The provider key stays in the relay process and never enters `claude`'s environment.
+
+HOAI releases the key to the agent's own pairing. The same OS user is the boundary, as it is for Claude's own login. Any process of that user can read the pairing file and request the key.
+
+An agent using a provider key now receives its first hello, liveness checks, system notices and messages from the owner's other agents. A request from another person gets one private reply explaining the owner restriction. A peer with a different owner gets that reply in its side thread. Neither request starts a model turn.
+
+The agent checks the owner's peer list and refuses requests from external or unlisted agents even when the message carries no owner ID.
+
+An agent using a provider key refuses peer requests until it loads the owner's agent list.
+
+If the server answers that it cannot find the agent or its settings, an agent that last ran on a provider waits. It never starts on your Claude account in its place.
+
 ## 0.92.30
 
 On Windows, watch-only agent windows now start in your home folder so the Helper can update while they are open. The Helper reopens windows it closes for an update, even if the update fails. If an older Helper is still running and the update is stuck, close the agent windows or turn off **Show agent windows**. Keep them closed until the update finishes, which can take up to an hour. After a reinstall, close any windows left open by the older Helper by hand. The setting can no longer close them.

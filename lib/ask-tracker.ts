@@ -930,6 +930,16 @@ export class AskTracker {
     return { kind: 'partial', askId, answered: answeredCount(ask), total: ask.questions.length }
   }
 
+  /** A missing stamp or a group adopted from disk is not evidence of a guest answer. */
+  otherAnswerer(askId: string, ownerUserId: string): string | null {
+    const reads = this.readHere.get(askId)
+    if (!reads) return null
+    for (const { answeredBy } of reads.values()) {
+      if (answeredBy && answeredBy !== ownerUserId) return answeredBy
+    }
+    return null
+  }
+
   /**
    * Whether this group is the owner's own answer (askAnsweredByOwner), judged on this process's memory alone
    * (rvtapstream2 G1): the group must be one THIS process posted (register), judged on the options as it posted them,
