@@ -10,8 +10,9 @@
  *   decidePendingRestart                  upgrade_pending / update_pending / the legacy time rule
  *   decideSupervise / decideTaskStart     who gets a supervisor, and when a Windows task is started
  *   decideRestartGate / decideInstallGate the rate limits (30 min, 3 attempts, 1 per sweep, 1 h retry)
- *   parseKeepAliveResponse / decideKeepAliveConsent   the backend list and its 24 h cache, the computer's
+ *   parseKeepAliveResponse / decideKeepAliveConsent   the backend list and its saved copy, the computer's
  *                                         switch and the owner's Show agent windows (fixed values)
+ *   cachedListHold                        what a saved list may still do: start 15 min, restart 1 h
  *   decideCreateLaunch                    a new agent: supervised (on, never set) or a hidden one shot
  *   parseInstalledPluginRecord            the installed version and when it landed
  *   advanceAgentRecord / reportEntry      since, waitingSince after 24 h, pending (update or upgrade), the 120 char bound
@@ -45,6 +46,10 @@ import {
   KEEPALIVE_AGENT_WINDOWS_MAX,
   INSTALL_RETRY_MS,
   KEEPALIVE_CACHE_MAX_AGE_MS,
+  KEEPALIVE_CACHE_START_MAX_AGE_MS,
+  KEEPALIVE_CACHE_WINDOWS_MAX_AGE_MS,
+  KEEPALIVE_LIST_OLD_HOLD,
+  cachedListHold,
   LAUNCHER_STABLE_MS,
   LAUNCH_STATUS_FRESH_MS,
   LEGACY_QUIET_WINDOW_MS,
@@ -119,7 +124,9 @@ test('the windows and limits are the design numbers', () => {
   assert.equal(MAX_ATTEMPTS_PER_TARGET, 3)
   assert.equal(INSTALL_RETRY_MS, 60 * MIN)
   assert.equal(WAITING_ASK_AFTER_MS, 24 * 60 * MIN)
-  assert.equal(KEEPALIVE_CACHE_MAX_AGE_MS, 24 * 60 * MIN)
+  assert.equal(KEEPALIVE_CACHE_MAX_AGE_MS, 60 * MIN)
+  assert.equal(KEEPALIVE_CACHE_START_MAX_AGE_MS, 15 * MIN)
+  assert.equal(KEEPALIVE_CACHE_WINDOWS_MAX_AGE_MS, 24 * 60 * MIN)
 })
 
 // -- agent-state.json ----------------------------------------------------------------------
@@ -365,6 +372,10 @@ test('parseLaunchStatusOutcome: the outcome word of the one-line launch-status (
     ['run.sh singleton wait', '2026-10-06 19:00:00 outcome=waiting-for-incumbent pids=5912 6001 \n', 'waiting-for-incumbent'],
     ['hoai-core with fields', '2026-10-06 19:00:00 outcome=starting compact=on', 'starting'],
     ['a quoted field', '2026-10-06 19:00:00 outcome=plugin-root-missing topology=marketplace root="none"', 'plugin-root-missing'],
+    // gatefix1: the gate outcomes carry the gate after a colon. The old word pattern stopped at the
+    // colon and read NO outcome, so a supervisor stuck on a startup screen was never reported failed.
+    ['a gate outcome names its gate', '2026-12-10 19:09:08 outcome=gate-unreadable:channels why=gate-unrecognised answered=[] screen="2. Exit"', 'gate-unreadable:channels'],
+    ['a held supervisor', '2026-12-10 19:12:08 outcome=gate-held:channels why=no-live-marker tries=3', 'gate-held:channels'],
     ['only the first line counts', 'junk\n2026-10-06 19:00:00 outcome=waiting-for-incumbent', null],
     ['no outcome', '2026-10-06 19:00:00 starting', null],
     ['an outcome inside another key is not one', '2026-10-06 19:00:00 lastoutcome=waiting-for-incumbent', null],
@@ -611,7 +622,7 @@ test('parseKeepAliveResponse: agentWindows, one On or Off per agent, is kept bes
 
 test('agentWindows rides the live answer, the cache and the decision; a refusal or no answer carries none (windows off as today); a cache without it reads as an older server', () => {
   const live = { enabled: true, enabledAt: 'x', assistantIds: ['912'], switchState: 'on' as const, showAgentWindows: false, agentWindows: { '912': true } }
-  const body = buildKeepAliveCache(live, NOW - 60 * MIN)
+  const body = buildKeepAliveCache(live, NOW - 5 * MIN)
   assert.deepEqual(JSON.parse(body).agentWindows, { '912': true })
   const cache = parseKeepAliveCache(body)
   assert.deepEqual(cache!.agentWindows, { '912': true })
@@ -623,9 +634,12 @@ test('agentWindows rides the live answer, the cache and the decision; a refusal 
   assert.equal(buildKeepAliveCache(plain, NOW), `${JSON.stringify({ schemaVersion: 1, enabled: true, enabledAt: 'x', assistantIds: ['912'], switchState: 'on', showAgentWindows: true, fetchedAt: new Date(NOW).toISOString() }, null, 2)}\n`, 'no field, the same bytes as before')
 })
 
-test('decideKeepAliveConsent: live answer wins; a failure falls back to a cache younger than 24 h; otherwise OFF', () => {
+test('decideKeepAliveConsent: live answer wins; a failure falls back to a cache younger than 1 h (59 min yes, 61 min no); otherwise OFF', () => {
   const live = { enabled: true, enabledAt: 'x', assistantIds: ['912'], switchState: 'on' as const, showAgentWindows: true }
-  const cache = parseKeepAliveCache(buildKeepAliveCache(live, NOW - 23 * 60 * MIN))
+  const cache = parseKeepAliveCache(buildKeepAliveCache(live, NOW - 59 * MIN))
+  // Past 1 h nobody is cleared; only the window setting, which starts nothing, is still read from it.
+  const held = parseKeepAliveCache(buildKeepAliveCache(live, NOW - 61 * MIN))
+  assert.deepEqual(decideKeepAliveConsent({ live: null, cache: held, now: NOW }), { enabled: false, enabledAt: null, assistantIds: [], switchState: 'off', showAgentWindows: true, source: 'none' })
   assert.deepEqual(decideKeepAliveConsent({ live, cache: null, now: NOW }), { ...live, source: 'live' })
   assert.deepEqual(decideKeepAliveConsent({ live: null, cache, now: NOW }), { ...live, source: 'cache' })
   const old = parseKeepAliveCache(buildKeepAliveCache(live, NOW - 25 * 60 * MIN))
@@ -635,9 +649,30 @@ test('decideKeepAliveConsent: live answer wins; a failure falls back to a cache 
   assert.deepEqual(decideKeepAliveConsent({ live: null, cache: null, now: NOW }).source, 'none')
 })
 
+test('cachedListHold: a saved list may start a stopped agent for 15 min and restart a running one for 1 h; a live answer holds nothing; a list with no age, or one from the future, holds', () => {
+  const at = (ageMin: number | null, starting: boolean, source = 'cache') =>
+    cachedListHold({ source, fetchedAtMs: ageMin === null ? null : NOW - ageMin * MIN, now: NOW, starting })
+  assert.equal(KEEPALIVE_LIST_OLD_HOLD, 'keep_alive_list_old')
+  for (const [ageMin, starting, held] of [
+    [0, true, false],
+    [14, true, false],
+    [15, true, true],
+    [16, true, true],
+    [16, false, false],
+    [59, false, false],
+    [60, false, true],
+    [61, false, true],
+    [-1, false, true],
+    [null, false, true],
+  ] as const) {
+    assert.equal(at(ageMin, starting), held ? KEEPALIVE_LIST_OLD_HOLD : null, `${ageMin} min, ${starting ? 'start' : 'restart'}`)
+  }
+  assert.equal(at(null, true, 'live'), null)
+})
+
 test('decideKeepAliveConsent: a refusal of the watcher pairing (401, 403) is OFF even with a fresh cache; an outage, a 5xx or a 404 is not a refusal', () => {
   const live = { enabled: true, enabledAt: 'x', assistantIds: ['912'], switchState: 'on' as const, showAgentWindows: true }
-  const cache = parseKeepAliveCache(buildKeepAliveCache(live, NOW - 60 * MIN))
+  const cache = parseKeepAliveCache(buildKeepAliveCache(live, NOW - 5 * MIN))
   assert.deepEqual(decideKeepAliveConsent({ live: null, cache, now: NOW, refused: true }), { enabled: false, enabledAt: null, assistantIds: [], switchState: 'off', showAgentWindows: false, source: 'refused' })
   for (const status of [401, 403]) assert.equal(isConsentRefusal(status), true, String(status))
   for (const status of [0, null, 404, 500, 502, 503, 200]) assert.equal(isConsentRefusal(status as any), false, String(status))
@@ -852,6 +887,25 @@ test('decideHeldFailure: a crash loop is failed even with no failed record yet, 
     decideHeldFailure({ prevState: 'supervised', prevReason: 'canonical', fresh: false, claudeRunning: null, launchOutcome: 'live', failCount: 0, statusAgeMs: 1000 }),
     null,
   )
+})
+
+test('decideHeldFailure: a supervisor that STOPPED on an unreadable startup screen (gate-held) is failed with the gate, however old its status (gatefix1)', () => {
+  const base = { prevState: 'supervised', prevReason: 'canonical', fresh: false, claudeRunning: false, failCount: 0 }
+  // A loop in progress is judged by a fresh status; a held supervisor writes its status once and
+  // then waits for a person, so an hour later it is just as stopped.
+  for (const statusAgeMs of [5_000, 3 * 60 * 60_000]) {
+    assert.deepEqual(
+      decideHeldFailure({ ...base, launchOutcome: 'gate-held:channels', statusAgeMs }),
+      { state: 'failed', reason: 'launch_failing:gate-held:channels' },
+      String(statusAgeMs),
+    )
+  }
+  assert.deepEqual(
+    decideHeldFailure({ ...base, launchOutcome: 'gate-unreadable:channels', statusAgeMs: 5_000 }),
+    { state: 'failed', reason: 'launch_failing:gate-unreadable:channels' },
+  )
+  // A claude that runs again (the owner restarted it) ends the hold as before.
+  assert.equal(decideHeldFailure({ ...base, claudeRunning: true, launchOutcome: 'gate-held:channels', statusAgeMs: 5_000 }), null)
 })
 
 test('decideHeldFailure: an old launch-status is not a loop in progress, and a healthy agent is untouched', () => {

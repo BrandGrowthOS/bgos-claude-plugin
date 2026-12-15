@@ -1,15 +1,15 @@
 {
   "file": "bin/hoai-browser-mcp.mjs",
   "source": "BGOS: frontend/electron-app/agent-browser/shim/hoai-browser-mcp.mjs",
-  "sha256": "28b9fc680ddef334ff49958d605b27658e1ceb57a6f83d3bd20ffd7a2a4f02d6",
-  "sourceSha256": "2fd50404ff330d65f5f38017ffb7dd0a5df2f1c560b694c1f329b1bbe88f71ef",
-  "vendoredAt": "2026-11-07",
-  "sourceCommit": "aed69c93bd191ce8de678b4f5cac4761f7130680",
-  "why": "Plugin 0.86.12 copy, ahead of BGOS. It is the BGOS blob at sourceCommit (sourceSha256, measured from that committed blob and still the shim on BGOS main) plus exactly bin/hoai-browser-mcp.ahead.patch: fill-only tool schemas, browser_fill_form limited to textbox fields, composite submission and sequential typing refused before forwarding, whole key chords validated (only Alt, Control, ControlOrMeta, Meta and Shift may precede the final key, and Enter, Return and Space are refused in every position), and the separate approved browser_click rule added to served instructions. The portable host carries the same rules and the filled-field barrier.",
+  "sha256": "4a4df7d7f26cc9177961b7f951110d30639b28ff10d2697557e56baf7552b8b5",
+  "sourceSha256": "94985d4c2492805a5b277cf3e72bfa4ca89c6c54e03eccf3720e2ba9c341333f",
+  "vendoredAt": "2026-12-14",
+  "sourceCommit": "7910f060a8f28c546d303818f38e1baee9ba2244",
+  "why": "A sender refusal keeps the current browser tools. After a missed reconnect notice, a verified request or the next live probe restores the list even if the client stays idle.",
   "howToUpdate": "docs/vendoring-the-hoai-browser-shim.md",
-  "crossTreeCheck": "Offline CI: node scripts/check-browser-shim-source.mjs verifies the vendored bytes against sourceSha256 recorded with sourceCommit, without network or credentials. Trusted pushes and scheduled runs: node scripts/check-browser-shim-source.mjs --live fetches the pinned source when BGOS_SOURCE_READ_TOKEN is available, verifies both hashes and byte parity, then runs the vendor suite with HOAI_BROWSER_SHIM_SOURCE set. An unavailable token emits a skip notice; fetch failures or mismatches fail. Local checkout audit: HOAI_BROWSER_SHIM_SOURCE=<path to the pinned BGOS shim> node --import tsx --test --test-concurrency=4 test/hoai-browser-mcp.vendor.test.ts",
+  "crossTreeCheck": "Offline CI: node scripts/check-browser-shim-source.mjs verifies the vendored bytes against sourceSha256 recorded with sourceCommit, without network or credentials. Trusted pushes and scheduled runs: node scripts/check-browser-shim-source.mjs --live fetches the pinned source when BGOS_SOURCE_READ_TOKEN is available, verifies both hashes and byte parity, then runs the vendor suite with HOAI_BROWSER_SHIM_SOURCE set. An unavailable token emits a skip notice; fetch failures or mismatches fail. With aheadOfSource, the source checker verifies the patch and the local audit requires the supplied shim to match the patched bytes exactly. Local checkout audit: HOAI_BROWSER_SHIM_SOURCE=<path to the pinned BGOS shim> node --import tsx --test --test-concurrency=4 test/hoai-browser-mcp.vendor.test.ts",
   "aheadOfSource": {
     "patch": "bin/hoai-browser-mcp.ahead.patch",
-    "bgosFollowUp": "Apply bin/hoai-browser-mcp.ahead.patch to frontend/electron-app/agent-browser/shim/hoai-browser-mcp.mjs (git apply, byte for byte), set hoai-browser-mcp.pin.json sha256 to this sha256, add shim tests for the refusals and fill-only schemas, re-vendor codex-channel-bgos, then re-pin this copy at parity and delete the patch."
+    "bgosFollowUp": "Apply the sender refusal and reconnect patch to the desktop shim, update its pin and port the tool list tests."
   }
 }

@@ -34,7 +34,7 @@
 1. **Nothing restarts an idle staged agent today unless the per-machine watcher is installed and switched on.**
    - A marketplace install has no self updater. Claude Code's own startup auto-update rewrites `installed_plugins.json`, the daemon reports the difference as `pendingRestartVersion` (`lib/pending-restart.ts`), and nothing asks for a restart.
    - A clone's scheduled update asks the ladder ONCE, right after it installs (`lib/self-update.ts finishScheduledUpdate`). If it is refused it stages, and it never asks again.
-   - The watcher's keep-alive sweep (`lib/watcher-keepalive.mjs`) does restart staged agents at a safe moment, but it is opt-in: an owner click installs it, and the computer's "Keep agents running" switch must be on.
+   - The watcher's keep-alive sweep (`lib/watcher-keepalive.mjs`) restarts staged agents at a safe moment. The owner must install the watcher and turn on "Start with Windows" on Windows or "The Helper keeps your agents running" on macOS and Linux.
 2. **Even when asked, a gen-2 launchd or systemd agent stages.**
    - `resolveSupervision` (`lib/update-readiness.ts`) returns the canonical service before the live launcher, and the ladder requires the job's main pid to be an ancestor of the daemon (`serviceOwnsUs`).
    - In gen-2, run.sh starts hoai in `tmux new-session -d`, and the tmux server daemonizes away from run.sh. So the ladder logs "staging instead of restarting through a job that does not own this process".

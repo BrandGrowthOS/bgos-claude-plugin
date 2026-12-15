@@ -63,6 +63,8 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process'
+import { applyHelperAccount, isManagedProfile, profileEnvOf } from '../lib/helper-account-launch.mjs'
+import { probeClaudeSignedIn } from '../lib/claude-subscription-status.mjs'
 import { randomUUID } from 'node:crypto'
 import {
   closeSync,
@@ -103,6 +105,7 @@ import {
   writeLaunchRecipe,
 } from '../lib/agent-inventory.mjs'
 import { readChildProcesses, startLauncherWatchdog } from '../lib/launcher-liveness.mjs'
+import { WIN32_PROCESS_ROWS_SCRIPT, parseWin32ProcessRows, win32ShimTargets } from '../lib/process-tree.mjs'
 export { decideWatchdogAction, startLauncherWatchdog } from '../lib/launcher-liveness.mjs'
 import {
   HOAI_MARKETPLACE as HOAI_MARKETPLACE_NAME,
@@ -110,6 +113,7 @@ import {
 } from '../lib/plugin-cli.mjs'
 import {
   ensureHookEntries,
+  retireCloneHooks,
   ensureMarketplaceAutoUpdate,
   preseedClaudeTrust,
 } from '../lib/claude-preseed.mjs'
@@ -1820,48 +1824,7 @@ export function claudeSignedInSince({ configDir, since, mtimeMs }) {
   return written != null && written > since
 }
 
-/** A non interactive status probe of this launch's credential store. No credential file or Keychain
- *  item is opened here, and neither CLI output nor account details escape this boolean probe.
- *  A failed command, unknown format or non subscription login cannot lift a held login failure.
- *  Keep CLAUDE_CONFIG_DIR exactly as launched: setting it only for the probe could select another
- *  account file or Keychain store, even when the supplied directory is the default one.
- *  Only stable CLI releases >= 2.1.317 may run auth status: older releases can abandon an OAuth
- *  refresh before saving its replacement and invalidate the shared login. Recheck on every probe
- *  so an update or downgrade takes effect without restarting the supervisor.
- *  @param {{ env?: Record<string, string | undefined>, run?: typeof spawnSync,
- *    onUnsupportedVersion?: () => void }} input */
-export function probeClaudeSignedIn({ env = process.env, run = spawnSync, onUnsupportedVersion = () => {} }) {
-  try {
-    const options = {
-      env: { ...env },
-      encoding: 'utf8', timeout: 5000, maxBuffer: 16 * 1024,
-      stdio: ['ignore', 'pipe', 'ignore'], shell: false, windowsHide: true,
-    }
-    let version
-    try {
-      version = run('claude', ['--version'], options)
-    } catch {
-      // Missing CLI and failed version reads leave the hold in place, with update guidance.
-    }
-    const match = !version?.error && version?.status === 0
-      ? /^(\d+)\.(\d+)\.(\d+)(?: \(Claude Code\))?$/.exec(String(version.stdout ?? '').trim())
-      : null
-    const parts = match ? match.slice(1).map(Number) : []
-    const [major, minor, patch] = parts
-    const safe = parts.length === 3 && parts.every(Number.isSafeInteger) &&
-      (major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= 317))))
-    if (!safe) {
-      onUnsupportedVersion()
-      return false
-    }
-    const result = run('claude', ['auth', 'status', '--json'], options)
-    if (result?.error || result?.status !== 0) return false
-    const status = JSON.parse(String(result.stdout ?? ''))
-    return status?.loggedIn === true && status?.authMethod === 'claude.ai'
-  } catch {
-    return false
-  }
-}
+export { probeClaudeSignedIn } from '../lib/claude-subscription-status.mjs'
 
 /** At most one macOS status command per three minutes, only while a login failure is held.
  *  Never cache success: a later failure needs a new proof. Other platforms keep the stat-only path.
@@ -1976,10 +1939,13 @@ export function readGateBlock(read = (p) => readFileSync(p, 'utf8')) {
  * is none (no tmux, stdin is /dev/null): interact would read EOF there at once
  * and end the agent the moment it came up.
  * @param {{ claudePath: string, args: readonly string[], gateBlock?: string,
- *   supervised?: { stateDir: string, interactive: boolean, compact: string, denyPermissionPrompts?: boolean } | null }} params
+ *   supervised?: { stateDir: string, interactive: boolean, compact: string, denyPermissionPrompts?: boolean,
+ *     gateWaitSeconds?: number } | null }} params
  * @returns {string}
  */
 export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGateBlock(), supervised = null }) {
+  // supervised.gateWaitSeconds: how long an unanswered startup screen is given before
+  // that claude is ended (gatefix1). 60 unless a whole number says otherwise; 0 is off.
   const quoted = (args ?? []).map((a) => `{${a}}`).join(' ')
   const spawnLine = quoted ? `spawn ${claudePath} ${quoted}` : `spawn ${claudePath}`
   if (supervised) {
@@ -1994,10 +1960,57 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       '    set hoai_extra_settle [expr {$hoai_fails >= 5 ? 10 : 2 * $hoai_fails}]',
       '  }',
       '}',
+      // gatefix1: launches in a row whose startup screen stayed unanswered. Each one settles
+      // 5 s longer before its first key (a launch that lost the paint race wins on a later one),
+      // and the third stops the agent (gate-held, run.sh holds).
+      'set hoai_gate_tries 0',
+      'catch {',
+      '  set hoai_fh [open "$hoai_statedir/gate-unanswered"]',
+      '  set hoai_gate_tries [string trim [read $hoai_fh]]',
+      '  close $hoai_fh',
+      '}',
+      'if {![string is integer -strict $hoai_gate_tries] || $hoai_gate_tries < 0} { set hoai_gate_tries 0 }',
+      'if {5 * $hoai_gate_tries > $hoai_extra_settle} { set hoai_extra_settle [expr {min(15, 5 * $hoai_gate_tries)}] }',
+      `set hoai_gate_wait ${gateWaitSecondsOf(supervised)}`,
+      'set hoai_why ""',
+      // Defaults for a gate block that does not set them (a caller's own block, as lanes and
+      // their tests may pass): the tail reads them whatever block ran.
+      'set hoai_dropped 0',
       spawnLine,
+      // The pid of THIS launch's claude: the only process an unanswered gate may end.
+      'set hoai_claude_pid [exp_pid]',
       // Kill the spawned claude on SIGTERM so a supervisor kill never orphans it.
       'trap {catch {exec kill [exp_pid]}; exit 143} SIGTERM',
       gateBlock,
+      // Never hang silently on a startup screen (gatefix1). A gate the block did not answer, or
+      // a launch that never showed a live footer, gets hoai_gate_wait seconds to go live.
+      // hoai_gate_wait 0 (lanes: they have their own watcher) keeps the old tail: a gate exits
+      // at once, uncounted, and no-live-marker goes on.
+      'if {$hoai_gate_wait > 0 && [llength [info procs hoai_wait_unanswered]] && ([string match "gate-*" $hoai_outcome] || $hoai_outcome eq "no-live-marker")} { hoai_wait_unanswered $hoai_gate_wait }',
+      'set hoai_killed ""',
+      'if {$hoai_gate_wait == 0 && [string match "gate-*" $hoai_outcome]} {',
+      '  catch {close}',
+      '} elseif {[string match "gate-*" $hoai_outcome]} {',
+      // A screen the block refuses by rule (the other-account screen) comes back on every
+      // relaunch of the same session: it stops the agent on the first sighting.
+      '  if {[string match "gate-refused:*" $hoai_why] && $hoai_gate_tries < 2} { set hoai_gate_tries 2 }',
+      '  incr hoai_gate_tries',
+      '  if {$hoai_gate_tries >= 3} { regsub {^gate-[a-z-]+:} $hoai_outcome {gate-held:} hoai_outcome }',
+      '  catch { set hoai_fh [open "$hoai_statedir/gate-unanswered" w]; puts $hoai_fh $hoai_gate_tries; close $hoai_fh }',
+      // End that claude only: TERM to its recorded pid, KILL if it is still there 3 s later.
+      '  catch {exec kill $hoai_claude_pid}',
+      '  expect {',
+      '    -timeout 3',
+      '    -re {.+} { exp_continue -continue_timer }',
+      '    eof {}',
+      '    timeout { catch {exec kill -KILL $hoai_claude_pid} }',
+      '  }',
+      '  catch {close}',
+      '  catch {wait}',
+      '  set hoai_killed $hoai_claude_pid',
+      '} elseif {[string match "live*" $hoai_outcome]} {',
+      '  catch { set hoai_fh [open "$hoai_statedir/gate-unanswered" w]; puts $hoai_fh 0; close $hoai_fh }',
+      '}',
       // A claude that exited during startup: its exit code and its last words go to hoai.err
       // (the file run.sh reads back and prints) and to the status line, so a CLI too old for
       // the launch flag says so instead of crash looping in silence (board row 84296679).
@@ -2011,9 +2024,14 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       '    close $hoai_ef',
       '  }',
       '}',
-      'set hoai_line "outcome=$hoai_outcome answered=\\[$hoai_answered\\]"',
+      'set hoai_line "outcome=$hoai_outcome"',
+      'if {$hoai_why ne "" && $hoai_why ne $hoai_outcome} { append hoai_line " why=$hoai_why" }',
+      'append hoai_line " answered=\\[$hoai_answered\\]"',
       'if {$hoai_rc ne ""} { append hoai_line " rc=$hoai_rc" }',
-      'if {$hoai_screen ne ""} { append hoai_line " screen=\\"$hoai_screen\\"" }',
+      // A double quote inside the words would end the field early for every reader of it.
+      'if {$hoai_screen ne ""} { append hoai_line " screen=\\"[string map {\\" {\'}} $hoai_screen]\\"" }',
+      'if {$hoai_killed ne ""} { append hoai_line " tries=$hoai_gate_tries killed=$hoai_killed" }',
+      'if {$hoai_dropped > 0} { append hoai_line " dropped=$hoai_dropped" }',
       // Static text from this launcher, brace-quoted: compact=on | compact=off reason=no-tmux.
       `append hoai_line { ${String(supervised.compact ?? '').replace(/[{}\\]/g, '')}}`,
       'catch {',
@@ -2026,7 +2044,7 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       // model picker can no longer find the box (seen on 2026-11-12). launch-status
       // above records every outcome, live included.
       'if {$hoai_outcome ne "live"} { puts "\\n\\[hoai\\] launch: $hoai_line" }',
-      `if {[string match "gate-*" $hoai_outcome]} { catch {close}; exit ${EXIT_SUPERVISED_GATE} }`,
+      `if {[string match "gate-*" $hoai_outcome]} { exit ${EXIT_SUPERVISED_GATE} }`,
       `if {$hoai_outcome eq "exited-during-startup"} { exit ${EXIT_SUPERVISED_STARTUP_EXIT} }`,
       `if {$hoai_outcome eq "live-but-not-signed-in"} { catch {close}; exit ${EXIT_SUPERVISED_SIGNED_OUT} }`,
       'set timeout -1',
@@ -2063,6 +2081,14 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
     'set timeout -1',
     'interact',
   ].join('\n')
+}
+
+/** Seconds an unanswered startup screen is given under the supervisor (gatefix1). 0 turns the
+ *  wait, the count and the hold off (a lane, which has its own watcher). */
+export const SUPERVISED_GATE_WAIT_SECONDS = 60
+function gateWaitSecondsOf(supervised) {
+  const n = supervised?.gateWaitSeconds
+  return Number.isSafeInteger(n) && n >= 0 ? n : SUPERVISED_GATE_WAIT_SECONDS
 }
 
 /** A Tcl double-quoted word whose every special character is escaped, so a
@@ -2234,22 +2260,7 @@ export function clearWin32Console(stream) {
   }
 }
 
-/** Every Windows process as `<pid> <parent pid> <start ms or -> <name>` lines: Win32_Process through
- *  the System32 powershell, never a command line. */
-const WIN32_PROCESS_ROWS_SCRIPT =
-  "Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, " +
-  "$(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { '-' }), $_.Name }"
-
-/** WIN32_PROCESS_ROWS_SCRIPT's lines as `{ pid, ppid, startedAtMs, name }` (a name may hold spaces;
- *  an unknown start is null). Lines of any other shape are skipped. */
-export function parseWin32ProcessRows(stdout) {
-  const out = []
-  for (const line of String(stdout ?? '').split(/\r?\n/)) {
-    const m = line.trim().match(/^(\d+) (\d+) (\d+|-) (.+)$/)
-    if (m) out.push({ pid: Number(m[1]), ppid: Number(m[2]), startedAtMs: m[3] === '-' ? null : Number(m[3]), name: m[4] })
-  }
-  return out
-}
+export { parseWin32ProcessRows, win32ShimTargets }
 
 /** Every process on this Windows computer (pid, parent pid, start, name), or null when it could not be
  *  listed. Fails closed: with no SystemRoot there is no System32 powershell to name, and a bare
@@ -2270,41 +2281,6 @@ export function listWin32Processes({ spawnSyncImpl = spawnSync, env = process.en
   } catch {
     return null
   }
-}
-
-/** What ending a claude started through a shim takes, besides the shim (`rootPid`) itself: the
- *  processes the shim started, and theirs through any further cmd.exe layer (a .cmd that runs another
- *  with cmd /c); never deeper. Claude's own children (its MCP servers) are in claude's kill-on-close
- *  job and end with it, as under a native claude.exe; what the daemon started DETACHED to outlive
- *  claude (its browser host, which closes Chrome cleanly once the daemon is gone; a person lane's
- *  supervisor) must live on, and `taskkill /T` would end it: a detached process still names its parent.
- *  A process that started before its named parent is no child (a pid Windows reused), and neither is
- *  one whose start is unknown.
- *  @param {{ pid: number, ppid: number, startedAtMs: number | null, name: string }[]} processes
- *  @param {number} rootPid
- *  @returns {number[]} */
-export function win32ShimTargets(processes, rootPid) {
-  const root = processes.find((p) => p.pid === rootPid)
-  // Only a shim hides claude: a native claude.exe's children are its MCP servers and tools, in its own
-  // kill-on-close job, ended with it as on main.
-  if (!root || !/^cmd\.exe$/i.test(root.name)) return []
-  const targets = []
-  const seen = new Set([rootPid])
-  let layer = [root]
-  while (layer.length > 0) {
-    const next = []
-    for (const parent of layer) {
-      for (const p of processes) {
-        if (p.ppid !== parent.pid || seen.has(p.pid)) continue
-        if (p.startedAtMs == null || parent.startedAtMs == null || p.startedAtMs < parent.startedAtMs) continue
-        seen.add(p.pid)
-        targets.push(p.pid)
-        if (/^cmd\.exe$/i.test(p.name)) next.push(p)
-      }
-    }
-    layer = next
-  }
-  return targets
 }
 
 /** End a claude hoai started through a shim: the processes the shim started (win32ShimTargets), then
@@ -2812,13 +2788,14 @@ export async function superviseClaude(args, opts = {}) {
   // with no channel heartbeat: the CLI's own records, in the store it signs in through.
   const loginStore = { configDir: claudeConfigDir({ env, home }), listDir, mtimeMs: fileMtimeMs, readTail: (path) => readFileTail(path, LOGIN_TAIL_BYTES) }
   const claudeLoginFailure = opts.claudeLoginFailure ?? (() => fleetClaudeLoginFailure({ ...loginStore, now: now() }))
-  const signedInSince = createClaudeSignInCheck({
+  const createLoginCheck = () => createClaudeSignInCheck({
     platform, configDir: loginStore.configDir, env, now, run: opts.spawnSyncImpl, probe: opts.probeClaudeSignedIn,
     onUnsupportedVersion: () => print(
       '[hoai] Automatic login status checks require Claude Code 2.1.317 or newer. Update Claude Code to 2.1.317 or newer ' +
       'to enable them. The login failure stays held until a safe status check succeeds or an agent answers after the failure.',
     ),
   })
+  let signedInSince = createLoginCheck()
   // Has the login come back since a failure: a sign-in after it, or an agent's answer after it.
   const claudeLoginBackSince =
     opts.claudeLoginBackSince ??
@@ -2884,6 +2861,8 @@ export async function superviseClaude(args, opts = {}) {
     const relaunch = spawnsSoFar > 0
     spawnsSoFar += 1
     const method = relaunchInstallMethod({ scriptDir, env, home })
+    // The login (and its enabled plugins) can change between two children.
+    opts.prepareHooks?.(method, relaunch)
     // Built at every spawn: main() adds the plan's env before the first one.
     const childEnv = childEnvWithoutSupervision(env, platform)
     // Supervised, the gate is handled whatever detection says: every launch
@@ -3392,6 +3371,40 @@ export async function superviseClaude(args, opts = {}) {
       }),
     })
   }
+  // Every launch authority ultimately hands the child to this supervisor.
+  // Read the owner's selection at a new start and after a marker handoff,
+  // when the preceding child has exited and its transcript is complete.
+  let helperSelected = false
+  // The login and provider settings this supervisor was launched with. A saved login
+  // replaces them only while it is assigned; every other start gets them back.
+  const launchEnv = profileEnvOf(env)
+  let helperApplied = false
+  const readSelection = (sessionId, previousConfigDir) => {
+    // Finding F6: only applyHelperAccount sets this, for the one child of an open move. An inherited
+    // value (hoai run from the agent's own Bash tool) never rides past an early return below.
+    delete env.HOAI_HELPER_ACCOUNT_RESTART
+    if (env.HOAI_HELPER_ACCOUNTS === 'false') return
+    const registry = joinDir(joinDir(agentDir(home), 'helper-accounts'), 'registry.json')
+    if (!helperApplied && !exists(registry) && !isManagedProfile(home, env.CLAUDE_CONFIG_DIR)) return
+    const before = env.CLAUDE_CONFIG_DIR
+    helperSelected = applyHelperAccount({
+      home, cwd, env, assistantId: id, sessionId, sessionTranscriptPath, previousConfigDir, scriptDir, launchEnv,
+    })
+    helperApplied = true
+    if (env.CLAUDE_CONFIG_DIR !== before) {
+      loginStore.configDir = claudeConfigDir({ env, home })
+      signedInSince = createLoginCheck()
+      loginFailure = null
+      preseedClaudeTrust({ configDir: loginStore.configDir, cwd, env, home })
+    }
+  }
+  let previousDir
+  try {
+    const prior = JSON.parse(readFile(joinDir(stateDir, 'launch.json')) || 'null')
+    if (prior?.cwd === cwd && String(prior.assistantId) === id) previousDir = prior.claudeConfigDir ?? null
+  } catch { /* No previous validated identity for this folder. */ }
+  const incomingPin = String(readFile(joinDir(stateDir, SESSION_ID_FILE_NAME)) ?? '').trim()
+  readSelection(freshSession || !isSessionIdLike(incomingPin) ? null : incomingPin, previousDir)
   recordRecipe(args)
 
   // GAP 1: pin a per-agent session id and resume THIS agent's OWN session on
@@ -3712,6 +3725,7 @@ export async function superviseClaude(args, opts = {}) {
         // session, so it is the one relaunched, and its window starts again (board row 978da5db).
         // A pin the daemon rewrote meanwhile names the live session and wins, as everywhere.
         const carried = windowPin && pinnedId === pinBefore ? windowPin : null
+        readSelection(carried || pinnedId, env.CLAUDE_CONFIG_DIR || null)
         const sessionArgs = carried
           ? sessionArgsFor(carried, exists(sessionTranscriptPath(home, cwd, carried, env.CLAUDE_CONFIG_DIR)))
           : sessionArgsFor(pinnedId, sessionExistsNow())
@@ -3746,7 +3760,7 @@ export async function superviseClaude(args, opts = {}) {
             isResumeAttempt: currentArgs.includes('--resume') || lastLaunchWasRelaunch,
             exitCode: code,
             elapsedMs,
-            freshTried,
+            freshTried: freshTried || helperSelected === 'switching',
             healthyMs,
           })
       // A launch that carried the identity flag and died at once may have
@@ -3879,6 +3893,7 @@ export async function superviseClaude(args, opts = {}) {
       // The channel is re-resolved, and the session args are the identity-safe
       // pair: --resume <pin> when its transcript exists, else --session-id <pin>.
       rereadPin()
+      readSelection(pinnedId, env.CLAUDE_CONFIG_DIR || null)
       await refreshIdentityFile()
       if (stopSignal?.aborted) return code
       const keepArgs = relaunchClaudeArgs({
@@ -4072,6 +4087,23 @@ export const HOAI_PLUGIN_REF = 'hoai@hoai'
 /** `hoai setup` ran with no pair code (nothing to pair, nothing to do). */
 export const EXIT_SETUP_NO_CODE = 2
 
+/** `hoai setup` could not give the agent a folder of its own (every name taken,
+ *  the folder could not be made, or an id that cannot name one). Nothing ran
+ *  and the code is unspent. Its own number: 4 is EXIT_CHANNEL_UNRESOLVED here. */
+export const EXIT_SETUP_FOLDER = 12
+
+/** The setup flag that names the agent's folder. Setup's own: pairing does not
+ *  accept it, so it is taken out of the argv before pairing runs. */
+export const SETUP_AGENT_NAME_FLAG = '--agent-name'
+
+/** Folder names tried per agent: <base>, then <base>-2 up to <base>-99. The
+ *  served installers' FOLDER_SUFFIX_LIMIT. */
+export const SETUP_FOLDER_SUFFIX_LIMIT = 99
+
+/** Mirror of bin/bgos-pair.mjs AGENT_FOLDERS_DIR, which is lazily imported
+ *  only by setup (see loadPairGuards), so the help text can name it. */
+const SETUP_AGENT_FOLDERS_DIR = 'hoai-agents'
+
 /**
  * Split `setup <CODE> [...]` into the pair code and the argv that goes on to
  * bgos-pair.
@@ -4083,8 +4115,15 @@ export const EXIT_SETUP_NO_CODE = 2
  * lets a value containing a space or a shell metacharacter survive verbatim on
  * macOS, Linux and Windows alike.
  *
+ * The one exception is `--agent-name <name>` (or `--agent-name=<name>`), which
+ * is setup's own: it names the folder setup makes when it was started from the
+ * home folder (see runSetup), and pairing would refuse it as an unknown flag.
+ * It is taken out wherever it stands after the code and returned as
+ * `agentName`. A missing name, or a name that is the next `--` flag, is
+ * refused, as the served installer refuses it.
+ *
  * @param {readonly string[]} rest argv after the `setup` token
- * @returns {{ ok: true, code: string, pairArgs: string[] }
+ * @returns {{ ok: true, code: string, pairArgs: string[], agentName?: string }
  *          | { ok: false, reason: string }}
  */
 export function parseSetupArgs(rest) {
@@ -4097,7 +4136,146 @@ export function parseSetupArgs(rest) {
         'hoai setup needs the one time pair code from the app, e.g. hoai setup BGOS-7F3A-2K',
     }
   }
-  return { ok: true, code, pairArgs: [...args] }
+  const pairArgs = [code]
+  /** @type {string | undefined} */
+  let agentName
+  const needsName = `${SETUP_AGENT_NAME_FLAG} needs the agent's name after it`
+  for (let i = 1; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === SETUP_AGENT_NAME_FLAG) {
+      const value = args[i + 1]
+      if (value === undefined || value === '' || value.startsWith('--')) {
+        return { ok: false, reason: value ? `${needsName} (got '${value}')` : needsName }
+      }
+      agentName = value
+      i++
+    } else if (arg.startsWith(`${SETUP_AGENT_NAME_FLAG}=`)) {
+      const value = arg.slice(SETUP_AGENT_NAME_FLAG.length + 1)
+      if (value === '') return { ok: false, reason: needsName }
+      agentName = value
+    } else {
+      pairArgs.push(arg)
+    }
+  }
+  return agentName === undefined ? { ok: true, code, pairArgs } : { ok: true, code, pairArgs, agentName }
+}
+
+/**
+ * "Mini B" -> mini-b: the served installer's folder_slug, byte for byte.
+ * Lowercase ASCII letters and digits, one hyphen for each run of anything
+ * else, the leading hyphen dropped before the cut to 64, the trailing one
+ * after it. ASCII only on purpose: the script lowers with `LC_ALL=C tr`, so a
+ * letter outside ASCII (the Kelvin sign, which JavaScript lowers to k) is a
+ * hyphen there and must be one here. Empty when nothing is left.
+ * @param {string} name
+ */
+export function setupFolderSlug(name) {
+  return String(name ?? '')
+    .replace(/[A-Z]/g, (letter) => letter.toLowerCase())
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-/, '')
+    .slice(0, 64)
+    .replace(/-$/, '')
+}
+
+/**
+ * Where a `hoai setup` started from the home folder pairs: the served
+ * installers' ensure_agent_dir, rule for rule.
+ *   base: the slug of the agent name, else agent-<id>, else my-agent.
+ *   then the first of <base>, <base>-2 ... <base>-99 whose .bgos-agent-id is
+ *   absent or empty, or holds exactly this agent's id. Any other text in a pin
+ *   (a number or not) is another agent's folder and is left alone; with no id
+ *   every pinned folder is. A folder that holds other files but no pin is
+ *   taken, as the installers take it. Reads pins only; creates nothing.
+ * @param {{ home: string, agentName?: string, assistantId?: string,
+ *           readFile?: (path: string) => string | null }} opts
+ * @returns {{ ok: true, dir: string, name: string, base: string }
+ *          | { ok: false, base: string }}
+ */
+export function resolveSetupAgentFolder({ home, agentName = '', assistantId = '', readFile = defaultReadText }) {
+  const id = String(assistantId ?? '').trim()
+  const base = setupFolderSlug(agentName) || (id ? `agent-${id}` : 'my-agent')
+  const parent = joinDir(home, SETUP_AGENT_FOLDERS_DIR)
+  for (let n = 1; n <= SETUP_FOLDER_SUFFIX_LIMIT; n++) {
+    const name = n === 1 ? base : `${base}-${n}`
+    const dir = joinDir(parent, name)
+    const raw = readFile(joinDir(dir, FOLDER_PIN_FILE))
+    const pin = raw == null ? '' : String(raw).replace(/\s+/g, '')
+    if (!pin || (id && pin === id)) return { ok: true, dir, name, base }
+  }
+  return { ok: false, base }
+}
+
+/**
+ * The lines that start the agent from a fresh terminal, which opens in the
+ * home folder: `cd ~/hoai-agents/<name> && hoai` on macOS and Linux; on
+ * Windows two lines for PowerShell, `cd ~\hoai-agents\<name>` then `hoai.cmd`
+ * (PowerShell 5.1 has no &&, and a bare hoai there is hoai.ps1, which the
+ * default policy refuses). The same lines the app shows (claudeStartCommand).
+ * @param {string} name the folder name under hoai-agents
+ * @param {string} platform
+ * @returns {string[]}
+ */
+export function setupStartLines(name, platform) {
+  if (platform === 'win32') return [`cd ~\\${SETUP_AGENT_FOLDERS_DIR}\\${name}`, 'hoai.cmd']
+  return [`cd ~/${SETUP_AGENT_FOLDERS_DIR}/${name} && hoai`]
+}
+
+/** bgos-pair's own folder guard and argument parser, loaded only when setup
+ *  needs them. Lazily, because bgos-pair imports this file: a static import
+ *  either way round is a cycle, and it would load pairing's whole module
+ *  graph on every `hoai` launch. */
+async function loadPairGuards() {
+  const pair = await import('./bgos-pair.mjs')
+  return { classifyPairCwd: pair.classifyPairCwd, parsePairArgs: pair.parsePairArgs }
+}
+
+/**
+ * Decide where the pair step of `hoai setup` runs, before anything else runs.
+ *
+ * Pairing refuses the home folder on purpose (bgos-pair classifyPairCwd), and
+ * a terminal opens there, so the app's `hoai setup` line pasted into a fresh
+ * terminal used to end in that refusal. From the home folder setup now does
+ * what the served installers do: it gives the agent ~/hoai-agents/<name>
+ * (resolveSetupAgentFolder) and pairs inside it. The home test is pairing's
+ * own classifyPairCwd, not a second one.
+ *
+ * Everything else is exactly as before ({ kind: 'here' }, the pair step runs
+ * where setup was started): any other folder, a filesystem root (pairing
+ * refuses it itself, as today), --allow-home (the owner said they mean it),
+ * --help, and an argv pairing will reject anyway (it says why, unspent).
+ * @returns {Promise<{ kind: 'here' }
+ *   | { kind: 'agent-folder', dir: string, name: string }
+ *   | { kind: 'refuse', lines: string[] }>}
+ */
+export async function planSetupFolder({ pairArgs, agentName = '', cwd, home, platform, readFile = defaultReadText }) {
+  const { classifyPairCwd, parsePairArgs } = await loadPairGuards()
+  const verdict = classifyPairCwd({ cwd, home, platform })
+  if (verdict.case !== 'home') return { kind: 'here' }
+  const { args, errors } = parsePairArgs(pairArgs)
+  if (errors.length > 0 || args.help || args.allowHome) return { kind: 'here' }
+  const unspent = 'Nothing was installed and your pair code was NOT spent: it is still good for 10 minutes.'
+  const id = String(args.assistantId ?? '').trim()
+  if (id && !/^\d+$/.test(id)) {
+    // The installers refuse it too. Never build a path from it: ../x would leave hoai-agents.
+    return {
+      kind: 'refuse',
+      lines: [`--assistant-id must be a number (got '${id}'). Copy the line from the app as it is.`, unspent],
+    }
+  }
+  const folder = resolveSetupAgentFolder({ home, agentName, assistantId: id, readFile })
+  if (!folder.ok) {
+    const sep = platform === 'win32' ? '\\' : '/'
+    return {
+      kind: 'refuse',
+      lines: [
+        `every folder from ${folder.base} to ${folder.base}-${SETUP_FOLDER_SUFFIX_LIMIT} under ~${sep}${SETUP_AGENT_FOLDERS_DIR} ` +
+          `is pinned to another agent. Remove one you no longer use, or pass a different ${SETUP_AGENT_NAME_FLAG}.`,
+        unspent,
+      ],
+    }
+  }
+  return { kind: 'agent-folder', dir: folder.dir, name: folder.name }
 }
 
 /**
@@ -4120,7 +4298,15 @@ export function parseSetupArgs(rest) {
  * runs BEFORE pairing so that the pairing step's own closing instruction ("run
  * hoai from this folder") is true by the time the user reads it.
  *
- * @param {readonly string[]} pairArgs argv for bgos-pair (code first)
+ * Started from the home folder (planSetupFolder), setup first makes the agent
+ * ~/hoai-agents/<name>, before step 1, and step 4 runs pairing inside it. So a
+ * folder that cannot be made, or names all taken, stop setup with nothing
+ * installed and the code unspent. Pairing's closing "run hoai from this same
+ * folder" then means the agent's folder while the terminal is still in home,
+ * so after a pairing that succeeded setup repeats the start line as its last
+ * words. From any other folder nothing here changes.
+ *
+ * @param {readonly string[]} pairArgs argv for bgos-pair (code first, without --agent-name)
  * @returns {Promise<number>} exit code (0 only when the fatal steps passed)
  */
 export async function runSetup(
@@ -4129,16 +4315,53 @@ export async function runSetup(
     platform = process.platform,
     env = process.env,
     home = homedir(),
+    cwd = process.cwd(),
+    agentName = '',
     scriptDir = defaultScriptDir(),
     spawnImpl = spawn,
     spawnClaudeImpl = spawnClaude,
     installCliImpl = installHoaiCli,
     ensureAutoUpdateImpl = ensureMarketplaceAutoUpdate,
+    readFile = defaultReadText,
+    mkdirImpl = (path) => mkdirSync(path, { recursive: true }),
     print = (text) => console.log(text),
     writeErr = (text) => process.stderr.write(text),
   } = {},
 ) {
   const claudeOpts = { platform, env, spawnImpl, writeErr }
+
+  // Where pairing runs, decided before anything is installed (see planSetupFolder).
+  const place = await planSetupFolder({ pairArgs, agentName, cwd, home, platform, readFile })
+  if (place.kind === 'refuse') {
+    for (const line of place.lines) writeErr(`[hoai] ${line}\n`)
+    return EXIT_SETUP_FOLDER
+  }
+  /** @type {string[]} */
+  let startLines = []
+  let agentFolder = ''
+  if (place.kind === 'agent-folder') {
+    agentFolder = place.dir
+    let made
+    try {
+      made = mkdirImpl(place.dir)
+    } catch (err) {
+      writeErr(
+        `[hoai] could not create the agent's folder ${place.dir} (${err?.message ?? err}).\n` +
+          '[hoai] Nothing was installed and your pair code was NOT spent: it is still good for 10 minutes.\n' +
+          "[hoai] Make a folder for the agent yourself, go into it, and run this command again there.\n",
+      )
+      return EXIT_SETUP_FOLDER
+    }
+    startLines = setupStartLines(place.name, platform)
+    print(
+      made === undefined
+        ? `[hoai] this terminal is in your home folder, so setup pairs in the agent's own folder, already there: ${place.dir}`
+        : `[hoai] this terminal is in your home folder, so setup made the agent a folder of its own: ${place.dir}`,
+    )
+    print('[hoai] pairing runs inside it, never in your home folder. When setup is done, start the agent with')
+    print(platform === 'win32' ? '[hoai] these two lines in PowerShell:' : '[hoai] this line:')
+    for (const line of startLines) print(`[hoai]   ${line}`)
+  }
 
   print(`[hoai] 1/4 adding the HOAI marketplace (${HOAI_MARKETPLACE})`)
   const added = await spawnClaudeImpl(
@@ -4188,7 +4411,18 @@ export async function runSetup(
   await installCliImpl({ platform, env, home, scriptDir, print })
 
   print('[hoai] 4/4 pairing this machine with the code from the app')
-  return runSiblingScript(joinDir(scriptDir, 'bgos-pair.mjs'), pairArgs, spawnImpl)
+  const paired = await runSiblingScript(
+    joinDir(scriptDir, 'bgos-pair.mjs'),
+    pairArgs,
+    spawnImpl,
+    agentFolder ? { cwd: agentFolder } : {},
+  )
+  if (paired === 0 && startLines.length > 0) {
+    print(`[hoai] your agent's folder is ${agentFolder}. This terminal is still in your home folder, so start the agent with`)
+    print(platform === 'win32' ? '[hoai] these two lines in PowerShell:' : '[hoai] this line:')
+    for (const line of startLines) print(`[hoai]   ${line}`)
+  }
+  return paired
 }
 
 // NOTE (2026-08-30): a watcher install ran here briefly and was removed before it shipped.
@@ -4386,12 +4620,15 @@ export function spawnExpectScript(
   })
 }
 
-/** Run a sibling bin/ script under this same node, forwarding the exit code. */
-function runSiblingScript(scriptPath, args, spawnImpl = spawn) {
+/** Run a sibling bin/ script under this same node, forwarding the exit code.
+ *  `cwd` is set only when given (hoai setup's agent folder); otherwise the
+ *  child inherits this process's folder, exactly as before. */
+function runSiblingScript(scriptPath, args, spawnImpl = spawn, { cwd } = {}) {
   return new Promise((resolve) => {
     const child = spawnImpl(process.execPath, [scriptPath, ...args], {
       stdio: 'inherit',
       shell: false,
+      ...(cwd ? { cwd } : {}),
     })
     child.on('error', (err) => {
       console.error(`[hoai] could not start ${scriptPath}: ${err?.message ?? err}`)
@@ -4426,7 +4663,13 @@ Usage:
   hoai setup <CODE>    first run: add the marketplace, install HOAI, put the
                        hoai command on your PATH, then pair (this is the line
                        the app hands you; it works the same in bash, zsh and
-                       Windows PowerShell)
+                       Windows PowerShell). Started from your home folder,
+                       where a new terminal opens, it first makes the agent a
+                       folder of its own, ~/hoai-agents/<name>, pairs inside
+                       it and prints the line that starts the agent there.
+                       <name> is --agent-name <name> as a folder name, else
+                       agent-<id> from --assistant-id, else my-agent; a folder
+                       pinned to another agent is left alone (-2, -3, ...)
   hoai pair <CODE>     pair this folder with a one time code from the HOAI app
   hoai <CODE>          shorthand for hoai pair <CODE> (BGOS-... / OC-... codes)
   hoai install-cli     put the hoai command on your PATH (or repair it)
@@ -4471,6 +4714,7 @@ function defaultScriptDir() {
  *   readFile?: (path: string) => string | null,
  *   listDir?: (path: string) => string[],
  *   spawnImpl?: typeof spawn,
+ *   runSetupImpl?: typeof runSetup,
  *   print?: (line: string) => void,
  *   pollMs?: number,
  *   listProcesses?: () => Array<{ pid: number, uid?: number | null, comm: string, cwd: string | null }>,
@@ -4527,7 +4771,9 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
       console.error(`[hoai] ${parsed.reason}`)
       return EXIT_SETUP_NO_CODE
     }
-    return runSetup(parsed.pairArgs, { platform, env, home, scriptDir, spawnImpl })
+    // Injectable so a test can check what setup is handed without running it.
+    const setup = opts.runSetupImpl ?? runSetup
+    return setup(parsed.pairArgs, { platform, env, home, cwd, agentName: parsed.agentName, scriptDir, spawnImpl })
   }
 
   if (action === 'install-cli') {
@@ -4587,13 +4833,24 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
   // The attach scope is the one entry an inherited value must NOT win: it says
   // which agent THIS launch is for (lib/attach-scope.mjs).
   applyAttachScope(env, plan.attachScope, plan.attachScopeDir)
-  if (plan.hooks) {
-    const register = opts.registerHooks ?? ensureHookEntries
+  // Recheck the selected profile just before every child reads its settings.
+  // Marketplace launches may retire stale clone entries but never add any.
+  const prepareHooks = (method, relaunch) => {
     try {
-      // Best effort, every launch: a folder scaffolded before the rail existed,
-      // or one whose settings file a concurrent claude rewrote, gets it back
-      // here or never.
-      register(plan.hooks)
+      const configDir = claudeConfigDir({ env, home })
+      if (method === 'marketplace') {
+        retireCloneHooks({ settingsPath: joinDir(joinDir(cwd, '.claude'), 'settings.local.json'), configDir })
+        return
+      }
+      const hooks = relaunch ? hookRegistrationFor({
+        cwd, method,
+        scriptDir: hookScriptDirFor({
+          cwd, scriptDir, readFile, exists: existsSync,
+          serverName: resolveChannelSpec({ cwd, env, home, readFile, scriptDir }).serverName,
+        }),
+      }) : plan.hooks
+      const register = opts.registerHooks ?? ensureHookEntries
+      if (hooks) register({ ...hooks, configDir })
     } catch (err) {
       console.error(`[hoai] could not register the activity hooks: ${err?.message ?? err}`)
     }
@@ -4656,6 +4913,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
   }
   try {
     return await superviseClaude(plan.args, {
+      prepareHooks,
       platform,
       env,
       home,

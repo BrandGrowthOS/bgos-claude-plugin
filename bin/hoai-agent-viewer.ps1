@@ -20,7 +20,8 @@
 param(
   [Parameter(Mandatory = $true)][ValidatePattern('^\d+$')][string]$ConsolePid,
   [Parameter(Mandatory = $true)][ValidatePattern('^\d+$')][string]$AssistantId,
-  [ValidateSet('view', 'hide')][string]$Mode = 'view'
+  [ValidateSet('view', 'hide')][string]$Mode = 'view',
+  [ValidatePattern('^\d{39}$')][string]$ViewerLaunch
 )
 $ErrorActionPreference = 'Stop'
 

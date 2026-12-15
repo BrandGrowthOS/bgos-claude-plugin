@@ -308,12 +308,7 @@ test('the mission tools accept an optional chat, and it stays optional', () => {
   assert.match(server, /required: \['title', 'mini_goals'\]/)
 })
 
-test('the create_mission description says one open mission per CHAT, because that is now true', () => {
-  // The rule the model reads has to match the rule the server enforces. While
-  // this said "one active mission per agent" an agent with two chats would
-  // believe that starting a mission in chat B killed chat A's, which is the
-  // opposite of what per-chat scope does, and it would refuse to start the
-  // second one at all.
+test('create_mission offers an optional boolean to keep other missions open in this chat', () => {
   const at = server.indexOf("name: 'create_mission',")
   assert.ok(at > 0)
   const decl = server.slice(at, server.indexOf("    {\n      name: '", at))
@@ -321,7 +316,11 @@ test('the create_mission description says one open mission per CHAT, because tha
     !/active mission per agent/.test(decl),
     'create_mission must not tell the model a mission is one per agent',
   )
-  assert.match(decl, /open mission per CHAT/)
+  const schema = decl.slice(decl.indexOf('inputSchema:'))
+  assert.match(schema, /^          alongside: \{\s*type: 'boolean',/m)
+  assert.match(schema, /^        required: \['title', 'mini_goals'\],/m)
+  assert.match(decl.slice(0, decl.indexOf('inputSchema:')), /alongside: true/)
+  assert.match(decl, /up to 5 open missions/i)
 })
 
 test('the active-mission read is scoped to a chat, or a tick lands on another chat card', () => {
@@ -459,16 +458,28 @@ test('the owner Pause reaches the mission this lane REPORTS on, not only one it 
     'reading the arm record here would rebuild the defect',
   )
 
-  // Both branches of the attach remember it: the goal the owner armed, and
-  // the derived or adopted mission a typed goal lands on.
+  // Every branch of the attach remembers it: the goal the owner armed, a
+  // goal this lane typed whose sentinel came after a newer arm (two open
+  // missions, test/goal-loop.test.ts), and the derived or adopted mission a
+  // typed goal lands on.
   const attach = server.indexOf('async function attachGoalToMission(')
   assert.ok(attach > 0)
   const attachBody = server.slice(attach, server.indexOf('\n}', attach))
   assert.equal(
-    [...attachBody.matchAll(/goalHeld = /g)].length,
-    2,
-    'a goal the owner armed and a goal a person typed are both attached',
+    [...attachBody.matchAll(/goalHeld = (?!null\b)/g)].length,
+    3,
+    'a goal the owner armed, an earlier arm of this lane and a goal a person typed are all attached',
   )
+  // A line withheld from a mission that closed or was paused mid arm attaches nothing: it only lets go of a closed
+  // mission's record (0.91.9).
+  const withheld = attachBody.slice(
+    attachBody.indexOf("if (binding.kind === 'withheld') {"),
+    attachBody.indexOf("if (binding.kind === 'armed' && goalArm !== null) {"),
+  )
+  assert.ok(withheld.length > 0, 'the attach has a withheld branch before the armed one')
+  assert.doesNotMatch(withheld, /goalHeld = (?!null\b)/)
+  assert.doesNotMatch(withheld, /resolveGoalMission\(/)
+  assert.match(withheld, /goalMissionId = null/)
 
   // And the two identities move together at the arm, or a frame landing
   // before the set sentinel reads an attachment to the previous mission.
@@ -603,7 +614,8 @@ test('the stall stop hears whether the owner armed the goal, from every place a 
   )
   assert.match(
     server,
-    /void armNativeGoal\(command, missionChatId\(event\.mission\), event\.mission\.keepWorking === true\)/,
+    // The fourth argument (ownCreate, the goal line rule) is pinned in test/private-turn-trusted-events.test.ts.
+    /void armNativeGoal\(command, missionChatId\(event\.mission\), event\.mission\.keepWorking === true(,\s*event\.frame === 'mission_created' && event\.mission\.createdByAssistant === true)?\)/,
     'the owner arm carries the switch as the frame states it',
   )
   const arm = server.slice(server.indexOf('async function armNativeGoal'))

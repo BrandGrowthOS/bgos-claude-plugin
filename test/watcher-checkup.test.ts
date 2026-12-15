@@ -25,13 +25,15 @@ import './helpers/real-os-sentinel.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { freeLimitResult, runWatcher } from '../lib/watcher-core.mjs'
+import { REQUEST_TIMEOUT_MS, freeLimitResult, runWatcher } from '../lib/watcher-core.mjs'
 import { checkupTarget, endOldClaudes, isOwnerChannelText, observeAgentForCheckup, parseTranscriptTail } from '../lib/watcher-checkup.mjs'
 import { agentServiceNamesFor, buildLaunchRecipe, listAgents } from '../lib/agent-inventory.mjs'
 import { bundleFingerprint } from '../lib/watcher-bundle.mjs'
-import { CHANNEL_CORE_FILES } from '../lib/keepalive-plan.mjs'
+import { CHANNEL_CORE_FILES, buildKeepAliveCache } from '../lib/keepalive-plan.mjs'
+import { keepAliveCachePath } from '../lib/watcher-keepalive.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
+import { seatToken } from './helpers/claude-auth-status.ts'
 
 const HOME = '/home/person'
 const USER = 'person'
@@ -79,7 +81,7 @@ function fakeClock(start = T0) {
 type Call = { method: string; path: string; body: any }
 
 /** An in-process fake backend: serves the given frames once, the job bodies, records every call. */
-function fakeBackend(opts: { frames?: any[]; jobs?: Record<string, any>; keepAlive?: any } = {}) {
+function fakeBackend(opts: { frames?: any[]; jobs?: Record<string, any>; keepAlive?: any; keepAliveFault?: (init: any) => any } = {}) {
   const calls: Call[] = []
   let served = false
   const respond = (status: number, json: any) => ({ ok: status < 400, status, text: async () => JSON.stringify(json) })
@@ -92,7 +94,8 @@ function fakeBackend(opts: { frames?: any[]; jobs?: Record<string, any>; keepAli
       served = true
       return respond(200, { frames: opts.frames ?? [] })
     }
-    // The keep-alive answer (GET integrations/watchers/keep-alive), only when a test gives one.
+    // The keep-alive answer (GET integrations/watchers/keep-alive), or how it fails, only when a test gives one.
+    if (opts.keepAliveFault && u.pathname.endsWith('/integrations/watchers/keep-alive')) return opts.keepAliveFault(init)
     if (opts.keepAlive !== undefined && u.pathname.endsWith('/integrations/watchers/keep-alive')) return respond(200, opts.keepAlive)
     const m = /\/machine-rpc\/([^/]+)$/.exec(u.pathname)
     if (m && init?.method === 'GET') return respond(200, opts.jobs?.[decodeURIComponent(m[1]!)] ?? {})
@@ -226,6 +229,8 @@ function rig(fs: MemoryFs, backend: ReturnType<typeof fakeBackend>, clock: Retur
     // The sweep and the windows pass are other packets; here they never act.
     keepAliveSweep: async () => ({ enabled: false, agents: [] }),
     windowsPass: async () => ({ memory: {}, report: { mode: 'none', reason: 'unsupported' } }),
+    // A fake `claude auth status --json`: the owner's account B is signed in now. The CLI never runs.
+    readClaudeAccount: () => ({ ok: true, token: ACCOUNT_B, readAt: clock.now() }),
     ...overrides,
   }
   delete (deps as any).alive
@@ -468,6 +473,15 @@ const LIMIT_SCREEN = [
 ].join('\n')
 const SOCKET = agentServiceNamesFor('912', HOME, 'linux')!.current.tmuxSocket
 
+// Two seats of one Team organization, in the CLI's real key set (orgId and email).
+const ACCOUNT_A = seatToken('a')
+const ACCOUNT_B = seatToken('b')
+/** What the limit watch's first look at a limit writes: the account signed in at it, as a token. */
+function seenAtLimit(fs: MemoryFs, limitAtMs: number, token: string) {
+  const limitAccount = { limitAt: new Date(limitAtMs).toISOString(), token }
+  fs.writeFile(`${HOME}/.bgos-agent/watcher/limit-watch.json`, `${JSON.stringify({ schemaVersion: 1, agents: { 912: { limitAccount } } })}\n`)
+}
+
 /** ps for the live claude and daemon of agent 912, and a fake tmux on its socket whose pane is the limit screen until ONE Enter. */
 function limitExec(ps: string) {
   const tmux: string[][] = []
@@ -491,9 +505,9 @@ function limitExec(ps: string) {
 test('a usage limit with usage back (the login changed after it): the checkup presses ONE Enter on the limit screen, verified by a fresh turn', async () => {
   const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
   writeTranscript(fs, [assistantTurn(T0 - 40 * MIN), ownerMessage(T0 - 31 * MIN), limitEnvelope(T0 - 30 * MIN, T0 + 3 * 60 * MIN), ownerMessage(T0 - 15 * MIN)], T0 - 15 * MIN)
-  // The owner switched the Claude account 10 minutes ago: the credential file moved (its mtime only; never opened).
-  fs.writeFile(`${CONFIG}/.credentials.json`, 'NEVER-READ')
-  fs.touch(`${CONFIG}/.credentials.json`, T0 - 10 * MIN)
+  // The owner switched the Claude account 10 minutes ago: account A was signed in at the limit (the
+  // watcher's first look recorded it), account B is signed in now.
+  seenAtLimit(fs, T0 - 30 * MIN, ACCOUNT_A)
   const ps = [psLine(1, 0, '/sbin/init'), psLine(3000, 4242, `node ${ROOT}/bin/hoai-core.mjs`), psLine(5912, 3000, `claude --resume ${SID}`), psLine(4912, 5912, `node ${ROOT}/server.ts`)].join('\n')
   const fake = limitExec(ps)
   const backend = fakeBackend(checkupJob())
@@ -524,9 +538,9 @@ test('a usage limit with usage back (the login changed after it): the checkup pr
 
 test('a usage limit with usage back but a corrupt Enter record: the checkup reads and presses nothing for the hour, and keeps the bad copy', async () => {
   const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
-  writeTranscript(fs, [assistantTurn(T0 - 40 * MIN), ownerMessage(T0 - 31 * MIN), limitEnvelope(T0 - 30 * MIN, T0 + 3 * 60 * MIN), ownerMessage(T0 - 15 * MIN)], T0 - 15 * MIN)
-  fs.writeFile(`${CONFIG}/.credentials.json`, 'NEVER-READ')
-  fs.touch(`${CONFIG}/.credentials.json`, T0 - 10 * MIN)
+  // Usage back on the reset time (5 minutes ago): a torn watch record also loses the account seen at the
+  // limit, so the reset is the proof this hold is tested on.
+  writeTranscript(fs, [assistantTurn(T0 - 40 * MIN), ownerMessage(T0 - 31 * MIN), limitEnvelope(T0 - 30 * MIN, T0 - 5 * MIN), ownerMessage(T0 - 15 * MIN)], T0 - 15 * MIN)
   // A torn write: the record may have held an Enter a minute ago, so it counts as one just now.
   const watchFile = `${HOME}/.bgos-agent/watcher/limit-watch.json`
   const torn = '{"schemaVersion":1,"agents":{"912":{"lastEnterAt":"'
@@ -550,9 +564,10 @@ test('a usage limit with usage back but a corrupt Enter record: the checkup read
 test('a usage limit still in force: the checkup reports it and never reads or presses the screen', async () => {
   const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
   writeTranscript(fs, [assistantTurn(T0 - 40 * MIN), limitEnvelope(T0 - 30 * MIN, T0 + 3 * 60 * MIN)], T0 - 30 * MIN)
-  // The login did not change since the limit.
+  // The account did not change since the limit: the first look records B, and B is signed in now. A
+  // credential file touched since (a token refresh) proves nothing.
   fs.writeFile(`${CONFIG}/.credentials.json`, 'NEVER-READ')
-  fs.touch(`${CONFIG}/.credentials.json`, T0 - 5 * 60 * MIN)
+  fs.touch(`${CONFIG}/.credentials.json`, T0 - 5 * MIN)
   const ps = [psLine(1, 0, '/sbin/init'), psLine(3000, 4242, `node ${ROOT}/bin/hoai-core.mjs`), psLine(5912, 3000, `claude --resume ${SID}`), psLine(4912, 5912, `node ${ROOT}/server.ts`)].join('\n')
   const fake = limitExec(ps)
   const backend = fakeBackend(checkupJob())
@@ -662,13 +677,13 @@ test('board row 23415823, round 2: the same records with the pairing moved to an
 // (`alone`); the watcher asks the server's keep-alive list itself and never starts or restarts an agent not on it.
 const keptList = (ids: string[]) => ({ enabled: true, enabledAt: '2026-08-25T00:00:00.000Z', assistantIds: ids, switchState: 'on', showAgentWindows: false })
 const switchOff = { enabled: false, enabledAt: null, assistantIds: [], switchState: 'off', showAgentWindows: false }
-function aloneCheckup(keepAlive: any, alone: unknown = true) {
+function aloneCheckup(keepAlive: any, alone: unknown = true, keepAliveFault?: (init: any) => any) {
   const job = checkupJob()
   job.jobs['chk-1'] = { ...job.jobs['chk-1'], ...(alone === null ? {} : { alone }) }
-  return fakeBackend({ ...job, ...(keepAlive === undefined ? {} : { keepAlive }) })
+  return fakeBackend({ ...job, ...(keepAlive === undefined ? {} : { keepAlive }), ...(keepAliveFault ? { keepAliveFault } : {}) })
 }
-async function stoppedAgentCheckup(backend: ReturnType<typeof fakeBackend>) {
-  const fs = agentFs({ [`${STATE_DIR}/supervisor.json`]: '' })
+async function stoppedAgentCheckup(backend: ReturnType<typeof fakeBackend>, extra: Record<string, string> = {}) {
+  const fs = agentFs({ [`${STATE_DIR}/supervisor.json`]: '', ...extra })
   writeTranscript(fs, [ownerMessage(T0 - 50 * MIN), assistantTurn(T0 - 49 * MIN)], T0 - 49 * MIN)
   const clock = fakeClock()
   daemonAnswersProbe(fs, clock)
@@ -701,6 +716,32 @@ test("alone, the computer's keep-alive switch off: the stopped agent is not star
 test('alone, with no keep-alive answer and no cache: nobody is known kept, so nothing is started', async () => {
   const backend = aloneCheckup(undefined)
   assertHeldNotKept(await stoppedAgentCheckup(backend), backend, 'no answer')
+})
+
+test('alone, an error, no connection, a body that is no list or a slow reply: held, even when a list saved a minute ago names the agent', async (t) => {
+  // The saved list bridges an outage for the sweep, whatever its age rule. It cannot say the owner did not
+  // switch the agent off since, so a check up nobody pressed starts an agent on the server's answer only.
+  const saved = { [keepAliveCachePath(HOME)]: buildKeepAliveCache(keptList(['912']) as any, T0 - MIN) }
+  const faults: Record<string, (init: any) => any> = {
+    'an error': () => ({ ok: false, status: 500, text: async () => 'oops' }),
+    'no route': () => ({ ok: false, status: 404, text: async () => '{}' }),
+    'no connection': () => { throw new TypeError('fetch failed') },
+    'a body that is no list': () => ({ ok: true, status: 200, text: async () => '{"enabled":true}' }),
+    // The reply never comes: the client's own timer ends the request (REQUEST_TIMEOUT_MS).
+    'a slow reply': (init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))
+      t.mock.timers.tick(REQUEST_TIMEOUT_MS)
+    }),
+  }
+  for (const [label, keepAliveFault] of Object.entries(faults)) {
+    await t.test(label, async () => {
+      if (label === 'a slow reply') t.mock.timers.enable({ apis: ['setTimeout'] })
+      const backend = aloneCheckup(undefined, true, keepAliveFault)
+      const out = await stoppedAgentCheckup(backend, saved)
+      assertHeldNotKept(out, backend, label)
+      assert.equal(out.fs.readFile(keepAliveCachePath(HOME)), saved[keepAliveCachePath(HOME)], `${label}: the saved list was there`)
+    })
+  }
 })
 
 test('alone, a kept agent stopped past 15 minutes IS started (the guard is not vacuous), as a step check up too', async () => {
