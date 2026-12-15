@@ -5,7 +5,7 @@
  * runWatcher goes on to its windows pass (lib/agent-windows.mjs runWindowsPass) whenever a
  * heartbeat's self refresh does not end the process. On win32 that pass lists every process through
  * PowerShell (lib/process-tree.mjs listProcesses, through the deps' exec) and, with Show agent
- * windows off, ends every HOAI viewer it lists (deps.kill, whose default is process.kill).
+ * windows off, can close verified viewers through the injected process layer.
  * test/watcher-self-refresh.test.ts ran its real files case with the real exec and no kill, so a
  * self refresh that failed there on a Windows PC listed the owner's real processes and closed all
  * their open viewer windows. Every worker skipped that file from 2026-10-15 for that reason.
@@ -20,7 +20,7 @@
  *  3. the self refresh harness itself (test/helpers/watcher-self-refresh-harness.ts, the very deps
  *     test/watcher-self-refresh.test.ts runs), driven through a FAILED self refresh, reaches the
  *     windows pass through the fake layer (test/helpers/fake-window-host.ts) only: the fake answers
- *     the listing, the fake's viewer is the one closed, and the sentinel saw nothing.
+ *     the listing, the unowned viewer stays open, and the sentinel saw nothing.
  * And one real OS case (posix only, through the sentinel's start time door): the start the daemon
  * stamps (lib/claude-stamp.mjs readClaudeStartMs, its `ps -o lstart=` of one pid) equals, exactly,
  * the start the watcher's real listing (lib/process-tree.mjs listProcesses) gives the same process,
@@ -138,8 +138,8 @@ test('the self refresh harness, its refresh failed on Windows, reaches the windo
   assert.equal(stateOf(WINDOWS, fs).bundleRefresh?.outcome, 'watcher_refresh_failed:staged_bundle_unloadable', 'the self refresh failed')
   assert.equal(fs.readFile(liveEntry(WINDOWS)), '// bin/hoai-watcher.mjs 0.61.1\n', 'nothing was swapped')
   assert.deepEqual(host.listings, ['win32'], 'the windows pass listed processes, and the fake layer answered')
-  // Show agent windows is off, so the pass closes every viewer it lists: here, only the fake one.
-  assert.deepEqual(host.kills, [{ pid: 7001, signal: 'SIGTERM' }])
+  // A viewer that only appeared in the listing stays open even when the setting is off.
+  assert.deepEqual(host.kills, [])
   assert.deepEqual(host.refused, [])
 })
 
@@ -153,7 +153,7 @@ test('the real files run, its refresh failed, reaches the windows pass through t
     assert.equal(readFileSync(join(run.live, 'bin', 'hoai-watcher.mjs'), 'utf8'), '// an old entry\n', 'nothing was swapped')
     assert.deepEqual(probesOf(run.execs.map(([file, ...args]) => ({ file, args }))), [{ file: process.execPath, args: [join(run.live, 'next', 'bin', 'hoai-watcher.mjs'), 'help'] }])
     assert.deepEqual(host.listings, ['win32'], 'the windows pass listed processes, and the fake layer answered')
-    assert.deepEqual(host.kills, [{ pid: 7002, signal: 'SIGTERM' }])
+    assert.deepEqual(host.kills, [])
     assert.deepEqual(host.refused, [])
     assert.deepEqual(run.spawns, [], 'no successor, no viewer')
   } finally {

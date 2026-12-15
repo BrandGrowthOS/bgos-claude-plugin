@@ -240,8 +240,24 @@ launchd / systemd --user
   watcher opens a viewer beside every running agent within a minute: a read only
   Terminal on its tmux session on a Mac or Linux desktop, a watch only window on
   Windows that mirrors the agent's hidden console and cannot type into it.
-  Closing a viewer, or turning the setting off, closes only the viewer; nothing
-  restarts. A closed viewer stays closed until the agent's next start.
+  Closing a viewer or turning the setting off leaves the agent running.
+  Turning the setting off closes the viewers the Helper opened and can still
+  verify. A viewer you close yourself stays closed until the agent restarts or
+  you turn the setting off and on.
+
+  On Windows, viewers run from your home folder so the Helper can replace its
+  files during an update. It reopens the viewers it closes for the update, even
+  if the update fails. If Windows reports a busy file or denies the move, the
+  Helper retries three times at three-second intervals.
+
+  **If an older Helper is still running and the update is stuck**, close the
+  agent windows or turn off **Show agent windows**. Keep the windows closed
+  until the update finishes, which can take up to an hour.
+
+  **After a reinstall**, close any agent windows left open by the older Helper
+  by hand. Turning off **Show agent windows** cannot close those windows.
+  The Helper retries automatically within an hour. To bring the windows back
+  after the update, turn the setting off and on.
 - **The installed plugin, at every launch.** `run.sh` resolves the plugin root
   each time it starts hoai: a marketplace agent reads its install record
   (`<config dir>/plugins/installed_plugins.json`, honouring `CLAUDE_CONFIG_DIR`),

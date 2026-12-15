@@ -16,6 +16,10 @@ An agent using a provider key refuses peer requests until it loads the owner's a
 
 If the server answers that it cannot find the agent or its settings, an agent that last ran on a provider waits. It never starts on your Claude account in its place.
 
+## 0.92.30
+
+On Windows, watch-only agent windows now start in your home folder so the Helper can update while they are open. The Helper reopens windows it closes for an update, even if the update fails. If an older Helper is still running and the update is stuck, close the agent windows or turn off **Show agent windows**. Keep them closed until the update finishes, which can take up to an hour. After a reinstall, close any windows left open by the older Helper by hand. The setting can no longer close them.
+
 ## 0.92.29
 
 If one of your agents stops, it can be brought back on its own even while your other agents keep running, as long as it is Always on and this computer keeps your agents running; an agent you switched off stays off until you press Fix.
