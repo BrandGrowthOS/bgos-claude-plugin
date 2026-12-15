@@ -108,6 +108,7 @@ function launchAgent(
   runClaude?: (env: Record<string, string | undefined>) => Promise<void>,
 ) {
   const spawns: Spawned[] = []
+  const lines: string[] = []
   let work = Promise.resolve()
   const cwd = `/agents/${id}`
   files.set(`${cwd}/${FOLDER_PIN_FILE}`, id)
@@ -137,7 +138,7 @@ function launchAgent(
       return true
     },
     removeFile: (p: string) => files.delete(p),
-    print: () => {},
+    print: (line: string) => lines.push(line),
     hasExpect: false,
     stdinIsTTY: false,
     listProcesses: () => [],
@@ -150,7 +151,7 @@ function launchAgent(
     await work
     return code
   })
-  return { spawns, done }
+  return { spawns, lines, done }
 }
 
 const claudeOf = (spawns: Spawned[]) => {
@@ -452,6 +453,54 @@ test('a brain that changed since the last start starts a fresh Claude Code sessi
   assert.ok(claudeOf(again.spawns).args.includes(newPin))
 })
 
+test('a restart after a save cannot reuse the live account when the next read fails', async () => {
+  const files = new Map<string, string>()
+  const marker = `${STATE('871')}/${RESTART_MARKER_FILE_NAME}`
+  let reads = 0
+  const fetchImpl = (url: string) => {
+    if (!url.includes('/integrations/claude-code-brain?')) return new Response('{}', { status: 404 })
+    return ++reads === 1
+      ? new Response('{"source":"account","version":0}')
+      : new Response('{}', { status: 503 })
+  }
+  let started = 0
+  const run = launchAgent('871', files, fetchImpl, undefined, async () => {
+    if (++started !== 1) return
+    files.set(marker, JSON.stringify({ reason: 'brain_changed', requestedAt: new Date().toISOString() }))
+    const deadline = Date.now() + 3000
+    while (files.has(marker) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5))
+  })
+  assert.equal(await run.done, EXIT_BRAIN_UNREADABLE)
+  assert.equal(started, 1)
+  assert.equal(reads, 2)
+})
+
+// A save while the computer was away changes the server before the local
+// record. The last account launch cannot vouch for today's choice.
+for (const [failure, answer] of [
+  ['404', () => new Response('{}', { status: 404 })],
+  ['503', () => new Response('{}', { status: 503 })],
+  ['502', () => new Response('{}', { status: 502 })],
+  ['timeout', (_: string, init: { signal: AbortSignal }) =>
+    new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }))],
+  ['HTML', () => new Response('<html>Unavailable</html>')],
+  ['no answer', () => undefined],
+  ['network failure', () => { throw new Error('offline') }],
+  ['incomplete body', () => new Response('{"source":"provider"}')],
+  ['paused', () => new Response('{"code":"provider_brains_disabled"}', { status: 403 })],
+] as const) {
+  test(`after a provider save with an old account record, ${failure} never starts Claude on the account`, async () => {
+    const path = `${STATE('871')}/${BRAIN_RECORD_FILE_NAME}`
+    const old = JSON.stringify({ source: 'account', fingerprint: 'account', version: 1 })
+    const files = new Map([[path, old]])
+    const run = launchAgent('871', files, answer)
+    assert.equal(await run.done, EXIT_BRAIN_UNREADABLE)
+    assert.equal(run.spawns.length, 0)
+    assert.equal(files.get(path), old)
+    assert.ok(run.lines.some(line => line.includes('could not confirm')))
+  })
+}
+
 test('the brain cannot be read at a cold start after a provider start: claude is not started on the Claude account by accident', async () => {
   const files = new Map<string, string>()
   files.set(
@@ -465,9 +514,9 @@ test('the brain cannot be read at a cold start after a provider start: claude is
 })
 
 // A server without this route, or one that does not know the agent, answers
-// 404. That says nothing about the owner's choice, so an agent last started on
-// a provider waits. An agent on the account starts as it always did.
-test('not found (404) at a cold start: an agent last started on a provider waits, an agent on the account starts', async () => {
+// 404. Only the paired server response for an ordinary disabled agent says
+// it is safe to use the account.
+test('a plain 404 holds the launch, the disabled account response starts an ordinary agent', async () => {
   const path = `${STATE('871')}/${BRAIN_RECORD_FILE_NAME}`
   const provider = JSON.stringify({ fingerprint: brainFingerprint(parseClaudeCodeBrain(OPENROUTER_BRAIN)!), source: 'provider' })
   const files = new Map([[path, provider]])
@@ -476,8 +525,17 @@ test('not found (404) at a cold start: an agent last started on a provider waits
   assert.equal(held.spawns.length, 0, 'never on the Claude account in its place')
   assert.equal(files.get(path), provider, 'the choice is not written over')
 
+  const unknown = launchAgent('871', new Map(), fakeBackend({}))
+  assert.equal(await unknown.done, EXIT_BRAIN_UNREADABLE)
+  assert.equal(unknown.spawns.length, 0)
+
+  const disabled = () => new Response('{"code":"provider_brains_disabled"}', { status: 404 })
+  const paused = launchAgent('871', files, disabled)
+  assert.equal(await paused.done, EXIT_BRAIN_UNREADABLE)
+  assert.equal(paused.spawns.length, 0)
+
   const plain = new Map<string, string>()
-  const run = launchAgent('871', plain, fakeBackend({}))
+  const run = launchAgent('871', plain, disabled)
   assert.equal(await run.done, 0)
   assert.equal(claudeOf(run.spawns).opts.env?.HOAI_PROVIDER_BRIDGE, undefined)
   assert.equal(JSON.parse(plain.get(path)!).source, 'account')

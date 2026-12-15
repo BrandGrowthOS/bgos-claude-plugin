@@ -3451,10 +3451,10 @@ export async function superviseClaude(args, opts = {}) {
   // a local token, never the key (review rvprovider1 S1). The one thing kept
   // on disk is the brain's fingerprint (no key, no address): a start on a
   // different brain than the last one starts a fresh Claude Code session in
-  // the same chat (`fresh`). A temporary outage keeps the current brain.
+  // the same chat (`fresh`). A temporary outage can keep a live provider bridge.
   // Losing the pairing or vault key stops the bridge and prevents relaunch.
-  // A cold start after a provider start needs a new answer, so the person's
-  // Claude account is never used by accident in its place.
+  // A save while the computer was away can make an account record stale.
+  // Only a confirmed account may start a paired agent on that account.
   const brainRecordPath = joinDir(stateDir, BRAIN_RECORD_FILE_NAME)
   const brainRetryMs = opts.brainRetryMs ?? 5_000
   const startTranslator = opts.startBrainTranslator ?? startBrainTranslator
@@ -3470,7 +3470,6 @@ export async function superviseClaude(args, opts = {}) {
           pairingFromCredentials(readFile(joinDir(agentDir(home), 'credentials.json')), id, env))
   }
   const applyBrain = async () => {
-    if (String(env.HOAI_BRAIN ?? '').trim().toLowerCase() === 'off') return { ok: true, fresh: false }
     const before = readBrainRecord(readFile(brainRecordPath))
     let pairing = null
     try {
@@ -3481,14 +3480,14 @@ export async function superviseClaude(args, opts = {}) {
     const wasProvider = brainNow?.source === 'provider' || before.source === 'provider'
     const readOnce = () =>
       pairing ? fetchClaudeCodeBrain({ ...pairing, assistantId: id, fetchImpl }) : Promise.resolve({ ok: false, reason: 'no-pairing', denied: true })
-    let read = pairing || wasProvider ? await readOnce() : { ok: true, brain: { source: 'account' } }
+    const needsAnswer = pairing || wasProvider || before.version != null
+    let read = needsAnswer ? await readOnce() : { ok: true, brain: { source: 'account' } }
     // Waiting is worth it only when the agent runs on a provider: an account start goes on at once, as before.
     for (let attempt = 1; !read.ok && !read.denied && wasProvider && !brainNow && attempt < 3 && !stopSignal?.aborted; attempt += 1) {
       await sleep(brainRetryMs)
       read = await readOnce()
     }
-    // Not found is the account for an agent that never ran on a provider, as before this feature.
-    if (read.missing && !wasProvider) read = { ok: true, brain: { source: 'account' } }
+    if (read.disabled && !wasProvider) read = { ok: true, brain: { source: 'account' } }
     if (!read.ok) {
       if (read.denied && wasProvider) {
         // Keep the provider fingerprint so a subsequent offline start cannot fall back to the account.
@@ -3499,19 +3498,12 @@ export async function superviseClaude(args, opts = {}) {
         print(`[hoai] brain: provider access lost (${read.reason}). Check the pairing and vault key before restarting.`)
         return { ok: false, fresh: false }
       }
-      if (brainNow) {
+      if (brainNow?.source === 'provider') {
         print(`[hoai] brain: could not read it again (${read.reason}); staying on ${brainLogLine(brainNow)}`)
         return { ok: true, fresh: false }
       }
-      if (before.source === 'provider') {
-        print(
-          `[hoai] brain: this agent runs on a provider and its settings could not be read (${read.reason}). ` +
-            'Not starting it on the Claude account in its place; it starts once HOAI can be reached.',
-        )
-        return { ok: false, fresh: false }
-      }
-      print(`[hoai] brain: could not read it (${read.reason}); starting on the Claude account as before`)
-      return { ok: true, fresh: false }
+      print('[hoai] I could not confirm which service this agent uses. Please try again before starting it.')
+      return { ok: false, fresh: false }
     }
     const brain = read.brain
     const fingerprint = brainFingerprint(brain)
