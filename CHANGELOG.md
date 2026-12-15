@@ -17,6 +17,9 @@ The agent checks the owner's peer list and refuses requests from external or unl
 An agent using a provider key refuses peer requests until it loads the owner's agent list.
 
 If the server answers that it cannot find the agent or its settings, an agent that last ran on a provider waits. It never starts on your Claude account in its place.
+## 0.92.31
+
+Keeping an agent alive never mistakes another program for it when the computer reuses its process number, and removing a deleted agent on Windows keeps its folder until its session is really stopped, so a retry can finish the job.
 
 ## 0.92.30
 
@@ -491,6 +494,8 @@ Running commands is not available for people you share with yet. Your own tools 
 ## 0.90.18 (2026-11-25)
 
 **fix(vault): the server decides which site a login may fill.** The plugin no longer refuses a fill on its own when a saved login's website differs from the open tab; the server decides, and its refusal reaches the agent word for word (a plain string of at most 500 characters with no control characters; anything else falls back to the fixed text). No password, code or secret reaches the agent's context, logs or chat. Pairs with BGOS #6057.
+
+A process number that came back is never taken for the agent's own. Windows keeps a dead parent's number on its children and hands that number out again, so the walk up from an agent's daemon to its Claude now stops at a parent that started after its child, and at a link whose start cannot be read. Before a check up stops a keep-alive's Claude, it reads the keep-alive again, its script and its Claude, number and start time, and sends nothing if either changed while the update ran. Removing a deleted agent on Windows reads its launcher again, number and start time, right before ending its process tree, and ends nothing that changed. The keep-alive sweep no longer clears a failed agent because some other Claude now holds the number its last state named: the number counts only while it is the same process or a Claude on that agent's own session. Guards: the follow-up cases in `test/process-tree.test.ts`, `test/watcher-checkup.test.ts` (with a pinned case for two sessions of one agent), `test/agent-unbound.test.ts` and `test/watcher-keepalive.test.ts`.
 
 ## 0.90.17 (2026-11-21)
 
