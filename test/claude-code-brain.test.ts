@@ -286,6 +286,31 @@ test('fetchClaudeCodeBrain: its own pairing in one header, no redirect, and not 
   assert.equal(refused.ok, false)
 })
 
+test('a response without a usable brain is never a successful lookup', async () => {
+  for (const [status, body] of [
+    [404, { Code: 'agent_not_found' }], [404, { error: 'agent_not_found' }],
+    [404, { error: { code: 'agent_not_found' } }], [404, 'Agent not found'], [404, 7],
+    [410, { message: 'Gone' }], [405, {}], [400, {}], [429, {}], [200, {}], [204, null],
+  ] as const) {
+    const read = await fetchClaudeCodeBrain({
+      apiBase: 'https://api.test.invalid', token: 'fixture', assistantId: '871',
+      fetchImpl: async () => new Response(status === 204 ? null : JSON.stringify(body), { status }),
+    })
+    assert.equal(read.ok, false)
+  }
+})
+
+test('a partial record does not identify a provider when the route is missing', async () => {
+  const path = `${STATE('871')}/${BRAIN_RECORD_FILE_NAME}`
+  for (const text of ['', '{', '{"source":"provider"}', '{"source":"provider","fingerprint":""}']) {
+    const files = new Map([[path, text]])
+    const run = launchAgent('871', files, () => new Response('{}', { status: 404 }))
+    assert.equal(await run.done, 0)
+    assert.equal(claudeOf(run.spawns).opts.env?.HOAI_PROVIDER_BRIDGE, undefined)
+    assert.equal(JSON.parse(files.get(path)!).source, 'account')
+  }
+})
+
 test('key fetch refuses unsafe backend URLs before sending the pairing, with HTTP only on loopback', async () => {
   const calls: string[] = []
   const fetchImpl = fakeBackend({ '871': OPENROUTER_BRAIN }, calls)
@@ -453,7 +478,7 @@ test('a brain that changed since the last start starts a fresh Claude Code sessi
   assert.ok(claudeOf(again.spawns).args.includes(newPin))
 })
 
-test('a restart after a save cannot reuse the live account when the next read fails', async () => {
+test('a restart on the account retries a failed read and keeps the account', async () => {
   const files = new Map<string, string>()
   const marker = `${STATE('871')}/${RESTART_MARKER_FILE_NAME}`
   let reads = 0
@@ -470,13 +495,11 @@ test('a restart after a save cannot reuse the live account when the next read fa
     const deadline = Date.now() + 3000
     while (files.has(marker) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5))
   })
-  assert.equal(await run.done, EXIT_BRAIN_UNREADABLE)
-  assert.equal(started, 1)
-  assert.equal(reads, 2)
+  assert.equal(await run.done, 0)
+  assert.equal(started, 2)
+  assert.equal(reads, 4)
 })
 
-// A save while the computer was away changes the server before the local
-// record. The last account launch cannot vouch for today's choice.
 for (const [failure, answer] of [
   ['missing agent', () => new Response('{"code":"agent_not_found","message":"Agent not found."}', { status: 404 })],
   ['other typed refusal', () => new Response('{"code":"unknown"}', { status: 404 })],
@@ -498,15 +521,81 @@ for (const [failure, answer] of [
   ['incomplete body', () => new Response('{"source":"provider"}')],
   ['paused', () => new Response('{"code":"provider_brains_disabled"}', { status: 403 })],
 ] as const) {
-  test(`after a provider save with an old account record, ${failure} never starts Claude on the account`, async () => {
-    const path = `${STATE('871')}/${BRAIN_RECORD_FILE_NAME}`
-    const old = JSON.stringify({ source: 'account', fingerprint: 'account', version: 1 })
-    const files = new Map([[path, old]])
-    const run = launchAgent('871', files, answer)
-    assert.equal(await run.done, EXIT_BRAIN_UNREADABLE)
-    assert.equal(run.spawns.length, 0)
-    assert.equal(files.get(path), old)
-    assert.ok(run.lines.some(line => line.includes('could not confirm')))
+  for (const prior of ['none', 'account', 'provider'] as const) {
+    test(`${prior} record after ${failure} keeps the last service`, async () => {
+      const path = `${STATE('871')}/${BRAIN_RECORD_FILE_NAME}`
+      const old = JSON.stringify({ source: prior, fingerprint: prior, version: 1 })
+      const files = new Map<string, string>()
+      if (prior !== 'none') files.set(path, old)
+      let reads = 0
+      const fetchImpl = (url: string, init: { signal: AbortSignal }) => {
+        if (!url.includes('/integrations/claude-code-brain?')) return new Response('{}', { status: 404 })
+        reads++
+        return answer(url, init)
+      }
+      const run = launchAgent('871', files, fetchImpl)
+      if (prior === 'provider') {
+        assert.equal(await run.done, EXIT_BRAIN_UNREADABLE)
+        assert.equal(run.spawns.length, 0)
+        assert.equal(files.get(path), old)
+        assert.ok(run.lines.some(line => /provider access lost|could not confirm/.test(line)))
+      } else {
+        assert.equal(await run.done, 0)
+        assert.equal(reads, 3)
+        assert.equal(claudeOf(run.spawns).opts.env?.HOAI_PROVIDER_BRIDGE, undefined)
+        assert.equal(JSON.parse(files.get(path)!).source, 'account')
+      }
+    })
+  }
+}
+
+test('a successful retry uses the newly confirmed provider', async () => {
+  let reads = 0
+  const online = fakeBackend({ '871': OPENROUTER_BRAIN })
+  const run = launchAgent('871', new Map(), (url: string, init: never) => {
+    if (url.includes('/integrations/claude-code-brain?') && ++reads === 1) return new Response('{}', { status: 503 })
+    return online(url, init)
+  })
+  assert.equal(await run.done, 0)
+  assert.equal(reads, 2)
+  assert.equal(claudeOf(run.spawns).opts.env?.HOAI_PROVIDER_BRIDGE, '1')
+})
+
+for (const [mode, response] of [
+  ['account', () => new Response('{"source":"account"}')],
+  ['disabled', () => new Response('{"code":"provider_brains_disabled"}', { status: 404 })],
+  ['missing route', () => new Response('{}', { status: 404 })],
+] as const) {
+  for (const [kind, settings] of [
+    ['own key', { ANTHROPIC_API_KEY: 'own' }],
+    ['Bedrock', { CLAUDE_CODE_USE_BEDROCK: '1', AWS_REGION: 'region', ANTHROPIC_MODEL: 'mine' }],
+    ['Vertex', { CLAUDE_CODE_USE_VERTEX: '1', ANTHROPIC_VERTEX_PROJECT_ID: 'project' }],
+    ['gateway', { ANTHROPIC_BASE_URL: 'https://gateway.invalid', ANTHROPIC_AUTH_TOKEN: 'gateway',
+      ANTHROPIC_CUSTOM_HEADERS: 'custom', ANTHROPIC_MODEL: 'local' }],
+  ] as const) {
+    test(`${mode} preserves the launcher's ${kind} settings`, async () => {
+      const run = launchAgent('871', new Map(), response, { PATH: '/usr/bin', ...settings })
+      assert.equal(await run.done, 0)
+      const env = claudeOf(run.spawns).opts.env!
+      for (const [name, value] of Object.entries(settings)) assert.equal(env[name], value, name)
+    })
+  }
+
+  test(`${mode} drops an inherited bridge only`, async () => {
+    const run = launchAgent('871', new Map(), response, {
+      PATH: '/usr/bin', HOAI_PROVIDER_BRIDGE: '1', ANTHROPIC_BASE_URL: 'http://127.0.0.1:9',
+      ANTHROPIC_AUTH_TOKEN: 'hoai-local-example', ANTHROPIC_API_KEY: 'own', ANTHROPIC_CUSTOM_HEADERS: 'custom',
+      ANTHROPIC_MODEL: 'parent', CLAUDE_CODE_SUBAGENT_MODEL: 'parent',
+    })
+    assert.equal(await run.done, 0)
+    const env = claudeOf(run.spawns).opts.env!
+    assert.equal(env.HOAI_PROVIDER_BRIDGE, undefined)
+    assert.equal(env.ANTHROPIC_BASE_URL, undefined)
+    assert.equal(env.ANTHROPIC_AUTH_TOKEN, undefined)
+    assert.equal(env.ANTHROPIC_MODEL, undefined)
+    assert.equal(env.CLAUDE_CODE_SUBAGENT_MODEL, undefined)
+    assert.equal(env.ANTHROPIC_API_KEY, 'own')
+    assert.equal(env.ANTHROPIC_CUSTOM_HEADERS, 'custom')
   })
 }
 
@@ -539,7 +628,9 @@ for (const [state, body] of [
     assert.equal(await run.done, 0)
     const child = claudeOf(run.spawns).opts.env!
     assert.equal(child.CLAUDE_CODE_OAUTH_TOKEN, 'signed-in')
-    for (const name of ['HOAI_PROVIDER_BRIDGE', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_CUSTOM_HEADERS']) {
+    assert.equal(child.ANTHROPIC_API_KEY, 'inherited')
+    assert.equal(child.ANTHROPIC_CUSTOM_HEADERS, 'inherited')
+    for (const name of ['HOAI_PROVIDER_BRIDGE', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN']) {
       assert.equal(child[name], undefined, name)
     }
     assert.equal(JSON.parse(files.get(path)!).source, 'account')

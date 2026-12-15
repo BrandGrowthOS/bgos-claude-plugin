@@ -65,7 +65,6 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { applyHelperAccount, isManagedProfile, profileEnvOf } from '../lib/helper-account-launch.mjs'
 import {
-  BRAIN_ENV_KEYS,
   BRAIN_RECORD_FILE_NAME,
   EXIT_BRAIN_UNREADABLE,
   applyBrainEnv,
@@ -3454,10 +3453,9 @@ export async function superviseClaude(args, opts = {}) {
   // different brain than the last one starts a fresh Claude Code session in
   // the same chat (`fresh`). A temporary outage can keep a live provider bridge.
   // Losing the pairing or vault key stops the bridge and prevents relaunch.
-  // A save while the computer was away can make an account record stale.
-  // Only a server without the route can use the predeployment account default.
+  // A failed lookup keeps the last service. Only a saved or running provider
+  // prevents an account launch when the server cannot be reached.
   const brainRecordPath = joinDir(stateDir, BRAIN_RECORD_FILE_NAME)
-  const brainRetryMs = opts.brainRetryMs ?? 5_000
   const startTranslator = opts.startBrainTranslator ?? startBrainTranslator
   const startRelay = opts.startBrainRelay ?? startBrainRelay
   let brainLeft = {}
@@ -3483,20 +3481,17 @@ export async function superviseClaude(args, opts = {}) {
       pairing ? fetchClaudeCodeBrain({ ...pairing, assistantId: id, fetchImpl }) : Promise.resolve({ ok: false, reason: 'no-pairing', denied: true })
     const needsAnswer = pairing || wasProvider || before.version != null
     let read = needsAnswer ? await readOnce() : { ok: true, brain: { source: 'account' } }
-    // Waiting is worth it only when the agent runs on a provider: an account start goes on at once, as before.
-    for (let attempt = 1; !read.ok && !read.denied && wasProvider && !brainNow && attempt < 3 && !stopSignal?.aborted; attempt += 1) {
-      await sleep(brainRetryMs)
+    // Give an account a short chance to pick up a newly saved choice.
+    // A disabled account reply already confirms the choice. A provider
+    // keeps the longer cold start retry and never retries a denial.
+    const retryMs = opts.brainRetryMs ?? (wasProvider ? 5_000 : 250)
+    for (let attempt = 1; !read.ok && pairing && attempt < 3 && !stopSignal?.aborted; attempt += 1) {
+      if (read.disabled || (wasProvider && (read.denied || brainNow))) break
+      await sleep(retryMs)
       read = await readOnce()
     }
-    if (!wasProvider && (read.disabled || read.missing)) {
-      // Before deployment or after rollback use the signed in account.
-      // A parent process may have supplied a different provider or relay.
-      if (read.missing) {
-        for (const key of BRAIN_ENV_KEYS) {
-          if (key !== 'CLAUDE_CODE_OAUTH_TOKEN' && key !== 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR') delete env[key]
-        }
-      }
-      read = { ok: true, brain: { source: 'account' } }
+    if (!read.ok && !wasProvider) {
+      read = { ok: true, brain: { source: 'account', version: before.version } }
     }
     if (!read.ok) {
       if (read.denied && wasProvider) {
