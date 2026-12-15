@@ -243,9 +243,23 @@ agent comes back by itself once the cause is fixed.
 | 6 | `identity-conflict` (and, with no service id to fall back on, `identity-ambiguous` or no identity at all) | The folder does not say which ONE agent it is: its `.bgos-agent-id` pin and `.mcp.json` name different agents, or nothing names one on a host with several. Make them agree, or pair the folder (`hoai pair <CODE>` from inside it). |
 | 7 | `identity-mismatch` | The folder belongs to another agent than the one the service was installed for. Reinstall the service from this agent's own folder. |
 | 8 | `expect-missing` | No `expect` on the service PATH, so claude would sit on its first screen. Install expect (`apt install expect`; macOS ships it). |
-| 9 | `gate-unrecognised`, `gate-unreadable:<gate>`, `gate-repeated:<gate>`, `gate-selection-stuck:<gate>`, `gate-refused:account`, `gate-refused:login`, `gate-refused:theme`, `gate-held:<gate>` | A Claude Code startup screen hoai will not answer for anyone, or one that stayed up after the key hoai read off it (`why=key-ignored:<gate>`); its words are in the status line. After 60 s unanswered, that launch's claude is ended (by its recorded pid) and the next launch waits longer; the third in a row (or the first "Started as another account", "Select login method" or "Choose the text style" screen, which are never answered) is `gate-held:<gate>`, and run.sh stops relaunching and says why in `agent.log`. Answer it once by hand (`hoai` in the folder), then `hoai-agent restart`. |
+| 9 | `gate-unrecognised`, `gate-unreadable:<gate>`, `gate-repeated:<gate>`, `gate-selection-stuck:<gate>`, `gate-refused:account`, `gate-refused:login`, `gate-refused:theme`, `gate-held:<gate>` | A Claude Code startup screen hoai will not answer for anyone, or one that stayed up after the key hoai read off it (`why=key-ignored:<gate>`); its words are in the status line. After 60 s unanswered, that launch's claude is ended (by its recorded pid) and the next launch waits longer; the third in a row (or the first "Select login method" or "Choose the text style" screen, which are never answered) is `gate-held:<gate>`, and run.sh stops relaunching and says why in `agent.log`. Answer it once by hand (`hoai` in the folder), then `hoai-agent restart`. The account screens ("Started as another account", "This session belongs to another account") are never answered either; see "After a Claude account switch" below. |
 | 10 | `exited-during-startup` | claude exited before its session was up (the screens it answered first are listed). A resume gets one fresh retry. Run `hoai doctor` in the folder. |
 | 11 | `live-but-not-signed-in` | claude came up signed out. Run `claude` in a terminal, sign in with the subscription account, then restart. |
+
+**After a Claude account switch.** Claude Code keeps a conversation with the
+account it began on. On another account it refuses every message in it ("This
+session belongs to another account, so nothing was sent. ..."), and restarting
+the same session changes nothing. An unattended hoai (the always-on service, or
+`--keep-alive`) reads that refusal, in the session or on the start up screen, and
+starts ONE new session on the account signed in now. Nothing is copied: the old
+conversation stays on disk and with the other account. The agent's chat says so
+once. If the new session is refused too, hoai stops there, tells the owner once,
+and writes `account-refused` (the session stays up) or `gate-held:account ...
+fresh=refused` (it never came up) to `launch-status`. Sign in with the account
+the agent should use, then restart the agent. `~/.bgos-agent/<id>/account-switch.json`
+remembers the new session, so the rule holds across restarts. A hoai you run
+yourself in a terminal leaves the choice to you.
 
 `run.sh` writes its own outcomes before hoai runs: `plugin-root-missing` and
 `node-missing` (exit 2: reinstall the plugin, or install Node.js),

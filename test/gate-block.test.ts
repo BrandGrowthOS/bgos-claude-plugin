@@ -163,7 +163,7 @@ const [mode, keyFile, paintFile, pidFile] = process.argv.slice(2)
 if (pidFile) fs.writeFileSync(pidFile, String(process.pid))
 // A RECORDED paint (test/fixtures/gate-paints.json): written as it was, and each key acted on as
 // the fixture says the real CLI does (a digit picks and confirms its numbered option at once).
-const PAINT = String(mode).startsWith('paint:') ? JSON.parse(fs.readFileSync(paintFile, 'utf8')).paints[mode.slice(6)] : null
+let PAINT = String(mode).startsWith('paint:') ? JSON.parse(fs.readFileSync(paintFile, 'utf8')).paints[mode.slice(6)] : null
 const M = '\\u276f'
 const GATES = {
   'trust-no-first':   { head: 'Accessing workspace:\\r\\n Quick safety check: Is this a project you trust?', opts: ['No, exit', 'Yes, I trust this folder'], want: 1 },
@@ -223,6 +223,21 @@ if (gate) process.stdout.write(gate.head + '\\r\\n' + lines() + '\\r\\n' + (gate
 if (mode === 'resumed-transcript') { process.stdout.write('> Can you confirm the booking for Friday? Press Enter to confirm it.\\r\\n'); setTimeout(() => process.stdout.write(LIVE), 400) }
 // signed IN, with a tip line that merely mentions /login
 if (mode === 'login-tip') setTimeout(() => process.stdout.write(LIVE + ' Tip: run /login to switch accounts\\r\\n'), 200)
+// ACCTLOOP1: the account refusals of Claude Code 2.1.347 as a start up screen (no footer, no choices): it stays, or claude goes
+const REFUSED = {
+  switched: 'This session belongs to another account, so nothing was sent. Send a message to choose which account to use.',
+  options: 'This session belongs to another account. Send a message to see your options.',
+  finish: 'Restart Claude Code to finish signing in.',
+  signin: "Nothing was sent: this session can't continue on your current sign-in. To continue it here, sign in again with the account or API key it began with.",
+}
+const refusedAs = /^refused-(exits-)?(.+)$/.exec(mode)
+if (refusedAs) {
+  // painted as the TUI paints words: a cursor move where a space would be
+  process.stdout.write('\\x1b[2J\\x1b[H' + REFUSED[refusedAs[2]].split(' ').join('\\x1b[1C') + '\\r\\n')
+  if (refusedAs[1]) setTimeout(() => process.exit(1), 300)
+}
+// a healthy session whose old conversation shows the refusal, its live footer torn across two writes
+if (mode === 'quotes-refusal') { process.stdout.write('  ' + REFUSED.switched + '\\r\\n'); setTimeout(() => process.stdout.write('\\x1b[6Gbypass\\x1b[13Gpermi'), 300); setTimeout(() => process.stdout.write('ssions\\x1b[25Gon\\r\\n'), 900) }
 if (mode === 'signed-out') setTimeout(() => process.stdout.write(LIVE + '\\x1b[53GNot\\x1b[57Glogged\\x1b[64Gin\\x1b[69GRun\\x1b[73G/login\\r\\n'), 200)
 // a screen the block will not answer: say what was SENT (nothing, if the rule holds) once it has had its chance
 let paintDone = false
@@ -231,6 +246,8 @@ function paintKeys(text) {
     const what = /[0-9]/.test(ch) ? PAINT.digits[ch] : ch === '\\r' ? PAINT.enter : null
     if (!what || paintDone) continue
     // 'typed' is a key that reached a live REPL as text: recorded, nothing happens on screen
+    // this screen is answered and the CLI paints the next one: keys from here on are sent to THAT screen
+    if (what === 'next') { PAINT = JSON.parse(fs.readFileSync(paintFile, 'utf8')).paints[PAINT.next]; setTimeout(() => process.stdout.write(PAINT.screen), 200); return }
     if (what === 'live') { paintDone = true; setTimeout(() => process.stdout.write(LIVE), 200) }
     if (what === 'exit') { paintDone = true; setTimeout(() => process.exit(0), 100) }
   }
@@ -247,7 +264,7 @@ setTimeout(() => process.exit(0), gate?.lifeMs ?? 20000)
 function runBlock(
   mode: string,
   { recordsKeys = true }: { recordsKeys?: boolean } = {},
-): Promise<{ outcome: string; answered: string; screen: string; keys: string }> {
+): Promise<{ outcome: string; answered: string; screen: string; keys: string; why: string }> {
   const dir = scratchDir('hoai-gate-')
   const sim = join(dir, 'sim.cjs')
   const keyFile = join(dir, 'keys.hex')
@@ -267,6 +284,9 @@ function runBlock(
       `set f [open {${statusFile}} w]`,
       'puts $f "$hoai_outcome|$hoai_answered|$hoai_screen"',
       'close $f',
+      `set f [open {${statusFile}.why} w]`,
+      'catch { puts $f $hoai_why }',
+      'close $f',
       // The simulator writes what it was SENT 2.5 s after painting a screen the
       // block will not answer. Outlive that, or "nothing was sent" is vacuous.
       'sleep 3',
@@ -284,7 +304,8 @@ function runBlock(
         const [outcome = '', answered = '', ...rest] = readFileSync(statusFile, 'utf8').trim().split('|')
         const screen = rest.join('|')
         if (recordsKeys) assert.ok(existsSync(keyFile), `the simulator never recorded its input for ${mode}`)
-        resolve({ outcome, answered, screen, keys: recordsKeys ? readFileSync(keyFile, 'utf8') : '' })
+        const why = readFileSync(`${statusFile}.why`, 'utf8').trim()
+        resolve({ outcome, answered, screen, why, keys: recordsKeys ? readFileSync(keyFile, 'utf8') : '' })
       } catch (err) {
         reject(err)
       }
@@ -491,6 +512,45 @@ test('recorded words: the "Started as another account" screen is NEVER answered,
     assert.equal(run.keys, NOTHING)
     assert.match(run.screen, /Started as another account Logged in as owner-b@example\.com .*Copy to owner-b@example\.com and continue/)
   }
+})
+
+// -- ACCTLOOP1: the account refusals of Claude Code 2.1.347 ---------------------------------------
+
+test('the 2.1.347 words: "This session belongs to another account" and its neighbours are the account case, and NOT ONE byte is sent', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  const screens = { switched: /^This session belongs to another account, so nothing was sent\./, options: /^This session belongs to another account\. Send/, finish: /^Restart Claude Code to finish signing in\./, signin: /^Nothing was sent: this session can't continue on your current sign-in\./ }
+  const runs = await Promise.all(Object.entries(screens).map(async ([name, words]) => ({ name, words, run: await runBlock(`refused-${name}`) })))
+  for (const { name, words, run } of runs) {
+    assert.deepEqual([run.outcome, run.answered, run.keys], ['gate-refused:account', '', NOTHING], name)
+    assert.match(run.screen, words, name)
+  }
+})
+
+test('the real 2.1.348 screen, right after the development channels gate: the gate gets its one Enter, the account screen gets nothing, and it is named with its words', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  // A live agent's agent.log said gate-unrecognised (answered=[channels]) here, so nothing knew it was the account.
+  const run = await runBlock('paint:channels-then-account-2.1.348')
+  assert.equal(run.outcome, 'gate-refused:account')
+  assert.equal(run.answered, 'channels')
+  assert.equal(run.keys, '0d', 'the Enter of the channels gate and not one byte more')
+  assert.match(
+    run.screen,
+    /This session belongs to another account Started as owner-a@example\.com Logged in as owner-b@example\.com .*Exit Claude Code Change login Copy to owner-b@example\.com and continue Continue, and don't ask again for owner-a@example\.com/,
+  )
+})
+
+test('the 2.1.347 words, and then claude exits: the launch says it exited, with the words, and why', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  const run = await runBlock('refused-exits-switched', { recordsKeys: false })
+  assert.equal(run.outcome, 'exited-during-startup')
+  assert.match(run.screen, /^This session belongs to another account, so nothing was sent\./)
+  assert.equal(run.why, 'gate-refused:account')
+})
+
+test('a healthy session whose old conversation shows the refusal is live, even when its footer comes in two pieces', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  const run = await runBlock('quotes-refusal')
+  assert.deepEqual([run.outcome, run.answered, run.keys], ['live', '', NOTHING])
 })
 
 // -- gatefix3: start up screens with no "enter to confirm" footer --------------------------------

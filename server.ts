@@ -537,6 +537,7 @@ import {
   LIVENESS_PROBE_POLL_MS,
 } from './lib/boot-hello.js'
 import { LIMIT_NOTICE_FILE_NAME, LIMIT_NOTICE_POLL_MS, createLimitNoticeIntake } from './lib/limit-notice.js'
+import { ACCOUNT_NOTICE_FILE_NAME, createAccountNoticeIntake } from './lib/account-notice.js'
 import {
   LOCK_HEARTBEAT_INTERVAL_MS,
   acquirePairingLock,
@@ -22560,22 +22561,34 @@ async function main(): Promise<void> {
     // known yet: the file stays and the next tick tries again, at most once a minute.
     const limitNoticeDir = agentStateDir(homedir(), ASSISTANT_ID)
     if (limitNoticeDir) {
+      const readNotice = (path: string) => {
+        try {
+          return readFileSync(path, 'utf8')
+        } catch {
+          return null
+        }
+      }
+      const postOwnerNotice = async (text: string) => {
+        const chat = deafNoticeChat({ pendingChatId: '', mainChatIds, ownership: chatOwnership })
+        if (!chat) return false
+        await sendConnectionNotice(chat, text)
+        return true
+      }
       const limitNotices = createLimitNoticeIntake({
         path: pathJoin(limitNoticeDir, LIMIT_NOTICE_FILE_NAME),
-        readFile: (path) => {
-          try {
-            return readFileSync(path, 'utf8')
-          } catch {
-            return null
-          }
-        },
+        readFile: readNotice,
         removeFile: (path) => unlinkSync(path),
-        post: async (text) => {
-          const chat = deafNoticeChat({ pendingChatId: '', mainChatIds, ownership: chatOwnership })
-          if (!chat) return false
-          await sendConnectionNotice(chat, text)
-          return true
-        },
+        post: postOwnerNotice,
+        now: () => Date.now(),
+        log,
+      })
+      // The launcher's notice, the same way: it started a new session after a Claude account switch,
+      // or stopped because that one is refused too (lib/account-refusal.mjs).
+      const accountNotices = createAccountNoticeIntake({
+        path: pathJoin(limitNoticeDir, ACCOUNT_NOTICE_FILE_NAME),
+        readFile: readNotice,
+        removeFile: (path) => unlinkSync(path),
+        post: postOwnerNotice,
         now: () => Date.now(),
         log,
       })
@@ -22585,7 +22598,8 @@ async function main(): Promise<void> {
         limitNoticeBusy = true
         void limitNotices
           .tick()
-          .catch((err) => log(`limit notice failed: ${err}`))
+          .then(() => accountNotices.tick())
+          .catch((err) => log(`owner notice failed: ${err}`))
           .finally(() => {
             limitNoticeBusy = false
           })

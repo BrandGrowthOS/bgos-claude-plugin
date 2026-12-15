@@ -27,14 +27,24 @@ export const LIMIT_NOTICE_RETRY_MS = 60_000
 
 export type LimitNoticeTick = { reason: 'none' | 'invalid' | 'duplicate' | 'posted' | 'post_failed' | 'retry_later' }
 
-export function createLimitNoticeIntake(deps: {
+export interface NoticeIntakeDeps {
   path: string
   readFile: (path: string) => string | null
   removeFile: (path: string) => void
   post: (text: string) => Promise<boolean>
   now: () => number
   log: (line: string) => void
-}): { tick: () => Promise<LimitNoticeTick> } {
+}
+
+export function createLimitNoticeIntake(deps: NoticeIntakeDeps): { tick: () => Promise<LimitNoticeTick> } {
+  return createNoticeIntake(deps, { name: 'limit notice', parse: parseLimitNotice, text: limitNoticeText })
+}
+
+/** The same intake for any notice file of tokens: lib/account-notice.ts is the other one. */
+export function createNoticeIntake<T extends { key: string; outcome: string; why?: string | null }>(
+  deps: NoticeIntakeDeps,
+  { name, parse, text }: { name: string; parse: (raw: unknown) => T | null; text: (notice: T) => string },
+): { tick: () => Promise<LimitNoticeTick> } {
   let lastKey: string | null = null
   let lastFailAtMs: number | null = null
   const take = () => {
@@ -53,10 +63,10 @@ export function createLimitNoticeIntake(deps: {
         raw = null
       }
       if (raw == null) return { reason: 'none' }
-      const notice = parseLimitNotice(raw)
+      const notice = parse(raw)
       if (!notice) {
         take()
-        deps.log('limit notice: dropped a file that is not a limit notice')
+        deps.log(`${name}: dropped a file that is not a ${name}`)
         return { reason: 'invalid' }
       }
       if (notice.key === lastKey) {
@@ -66,19 +76,19 @@ export function createLimitNoticeIntake(deps: {
       if (lastFailAtMs !== null && deps.now() - lastFailAtMs < LIMIT_NOTICE_RETRY_MS) return { reason: 'retry_later' }
       let ok = false
       try {
-        ok = await deps.post(limitNoticeText(notice))
+        ok = await deps.post(text(notice))
       } catch {
         ok = false
       }
       if (!ok) {
         lastFailAtMs = deps.now()
-        deps.log(`limit notice: the post failed (${notice.outcome}); trying again in a minute`)
+        deps.log(`${name}: the post failed (${notice.outcome}); trying again in a minute`)
         return { reason: 'post_failed' }
       }
       lastFailAtMs = null
       lastKey = notice.key
       take()
-      deps.log(`limit notice: told the owner (${notice.outcome}${notice.why ? `:${notice.why}` : ''})`)
+      deps.log(`${name}: told the owner (${notice.outcome}${notice.why ? `:${notice.why}` : ''})`)
       return { reason: 'posted' }
     },
   }

@@ -1119,7 +1119,11 @@ case "$(cat "$sd/launch-status" 2>/dev/null)" in
     held_screen="$(sed -n 's/.* screen="\([^"]*\)".*/\1/p' "$sd/launch-status" 2>/dev/null | head -n 1)"
     # hoai's own verdict, from before the screen's words (which could say anything).
     held_why="$(sed -n 's/^[^"]* why=\([^ ]*\).*/\1/p' "$sd/launch-status" 2>/dev/null | head -n 1)"
+    # hoai started one new session on the current login after an account switch, and that was refused too.
+    case "$(sed 's/ screen=.*//' "$sd/launch-status" 2>/dev/null)" in *" fresh=refused"*) held_why="$held_why+fresh" ;; esac
     case "$held_why" in
+      gate-refused:account+fresh)
+        echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code refuses it on the account this computer is signed in to now, in a new session too: \"${held_screen:-no words were read}\". Sign in with the account this agent should use (run claude, then /login). Then restart the agent: hoai-agent restart --assistant $id" ;;
       gate-refused:account)
         # Held on the FIRST sighting, by rule: which login a session continues as is the owner's choice.
         echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code asks which account to continue this session as (\"Started as another account\"), and HOAI never chooses that for the owner. Open the folder with hoai and choose there: cd \"$workdir\" && hoai. Then restart the agent: hoai-agent restart --assistant $id" ;;

@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## Unreleased
+
+After you switch Claude accounts on a computer, an always-on agent no longer restarts over and over without answering. Claude keeps a conversation with the account it began on, so the agent now starts one new session on the account you are signed in to and says so once in its chat. The old conversation stays on the other account, and nothing is copied from it. If the new session is refused too, the agent stops there and tells you once what to do. If you start an agent yourself in a terminal, Claude still lets you choose the account.
+
 ## 0.92.31
 
 Keeping an agent alive never mistakes another program for it when the computer reuses its process number, and removing a deleted agent on Windows keeps its folder until its session is really stopped, so a retry can finish the job.

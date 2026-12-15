@@ -66,6 +66,8 @@ test('every peer and meeting request has a turn example or a named exception', (
     'server.ts sendDaemonText send-message', 'server.ts sendConnectionNotice send-message',
     'server.ts sendLoginText send-message', 'server.ts modelEffortPicker.sendNote send-message',
     'server.ts postPlanVerifierLine send-message',
+    // The launcher finds the owner's main chat and says there once that it stopped, when no daemon runs.
+    'lib/account-refusal.mjs postAccountNotice peers/inbox', 'lib/account-refusal.mjs postAccountNotice send-message',
     // The voice session posts its own confirmation. Lane notices go to the associated person's chat.
     'server.ts voiceRpc.sendChatMessage send-message', 'server.ts drainLaneEventsOnce.notifyPerson send-message',
     'server.ts drainLaneEventsOnce.notifyOwner send-message', 'server.ts drainLaneEventsOnce.notify send-message',

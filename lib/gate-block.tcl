@@ -217,7 +217,13 @@ set hoai_press "(?:\[Pp\]ress${hoai_gap}\[Ee\]nter|\[Ee\]nter${hoai_gap}to${hoai
 # setup: the theme picker, then the login method screen, neither with a footer).
 set hoai_login_words "Select${hoai_gap}login${hoai_gap}method"
 set hoai_theme_words "Choose${hoai_gap}the${hoai_gap}text${hoai_gap}style"
-set hoai_account_words "Started${hoai_gap}as${hoai_gap}another${hoai_gap}account.*?Logged${hoai_gap}in${hoai_gap}as"
+# The account case. "Started as another account ... Logged in as" is the screen an owner reported on
+# 10 Dec 2026. What a live agent on 2.1.348 showed, right after the development channels gate, is
+# "This session belongs to another account / Started as <A> / Logged in as <B> / Exit Claude Code ..."
+# (ACCTLOOP1): the old words never match it, so it was gate-unrecognised. The same heading starts the
+# refusal of a turn in 2.1.347 ("..., so nothing was sent. ..."); its two neighbours follow.
+# lib/account-refusal.mjs has the same words for a refused turn's transcript.
+set hoai_account_words "(?:Started${hoai_gap}as${hoai_gap}another${hoai_gap}account.*?Logged${hoai_gap}in${hoai_gap}as|This${hoai_gap}session${hoai_gap}belongs${hoai_gap}to${hoai_gap}another${hoai_gap}account|Nothing${hoai_gap}was${hoai_gap}sent:${hoai_gap}this${hoai_gap}session${hoai_gap}can't${hoai_gap}continue${hoai_gap}on${hoai_gap}your${hoai_gap}current${hoai_gap}sign-in|Restart${hoai_gap}Claude${hoai_gap}Code${hoai_gap}to${hoai_gap}finish${hoai_gap}signing${hoai_gap}in)"
 
 # The words of a raw paint, for a status line a person can read: the last 400
 # characters, or with `from` start the first 400 (a screen whose heading comes
@@ -611,19 +617,23 @@ proc hoai_unrecognised {body} {
   set hoai_screen $screen
 }
 
-# A screen the block recognises and REFUSES to answer, whatever it shows. Today one:
-# "Started as another account / Logged in as <email>" on a resumed session, with
-# "Exit Claude Code", "Change login" and "Copy to <email> and continue", then a
-# "Continue / Go Back" confirm. Copy shares this session's history with the other
+# A screen the block recognises and REFUSES to answer, whatever it shows. The first:
+# the other-account screen on a resumed session, with "Exit Claude Code", "Change
+# login", "Copy to <email> and continue" and "Continue, and don't ask again for
+# <email>". Copy shares this session's history with the other
 # login. THE ACCOUNT RULE (gatefix1, 2026-12-10): never answered by the block, not
-# even when both logins are the same owner's, because (1) no paint of the screen
-# has been recorded, so no key could come from a read screen, and (2) the screen
+# even when both logins are the same owner's, because (1) only its words have been
+# recorded, not where its options and marker sit, and (2) the screen
 # names logins, not owners: one person's work and personal accounts differ in
 # exactly what Copy moves, and only the owner can say it may move. It is named
-# with its words (outcome gate-refused:account); the supervisor stops on it at
-# once, since a relaunch on the same session shows it again. Recognised by its
-# own words with or without the footer, after the same five seconds a live
-# marker gets to show it was a quoted transcript instead.
+# with its words (outcome gate-refused:account). A relaunch on the same session
+# shows it again, so the launcher starts ONE new session on the current login
+# instead, copying nothing, and stops when that one is refused too (ACCTLOOP1,
+# lib/account-refusal.mjs). Recognised by its own words with or without the
+# footer, after the same five seconds a live marker gets to show it was a quoted
+# transcript instead. The marker is looked for in everything painted meanwhile,
+# because a footer can come in two pieces. A claude that exits on the screen
+# keeps the verdict in hoai_why: its exit is this refusal, not a crash.
 #
 # THE SAME RULE for first run setup (gatefix3): "Choose the text style ..." (the
 # theme picker, gate theme) and "Select login method:" (gate login), recorded on
@@ -633,18 +643,28 @@ proc hoai_unrecognised {body} {
 # in is the owner's. The theme picker's words are named from its heading, since a
 # long code sample follows it.
 proc hoai_refuse {gate body} {
-  global hoai_outcome hoai_screen hoai_gap
+  global hoai_outcome hoai_screen hoai_gap hoai_why
+  set from [expr {$gate eq "theme" ? "start" : "end"}]
   expect {
     -timeout 5
     -nocase -re {experimental}                       { set hoai_outcome live; return }
     -nocase -re {connecting}                         { set hoai_outcome live; return }
     -re "bypass${hoai_gap}permissions${hoai_gap}on"  { set hoai_outcome live; return }
-    -re {.+}                                         { append body $expect_out(0,string); exp_continue -continue_timer }
+    -re {.+} {
+      append body $expect_out(0,string)
+      if {[hoai_is_live $body]} { set hoai_outcome live; return }
+      exp_continue -continue_timer
+    }
     timeout {}
-    eof { set hoai_outcome "exited-during-startup"; return }
+    eof {
+      set hoai_outcome "exited-during-startup"
+      set hoai_why "gate-refused:$gate"
+      set hoai_screen [hoai_plain $body $from]
+      return
+    }
   }
   set hoai_outcome "gate-refused:$gate"
-  set hoai_screen [hoai_plain $body [expr {$gate eq "theme" ? "start" : "end"}]]
+  set hoai_screen [hoai_plain $body $from]
 }
 
 # SUPERVISED ONLY (bin/hoai-core.mjs's unattended tail calls it; a person at a

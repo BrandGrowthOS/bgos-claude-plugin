@@ -669,6 +669,17 @@ test('gatefix2: the "Started as another account" hold says what it is, that HOAI
   assert.doesNotMatch(line, /could not read|3 launches/)
 })
 
+test('ACCTLOOP1: held after the one new session was refused too, the line says that and what the owner does', async (t) => {
+  if (!ready(t)) return
+  const { line } = await stoppedLineFor(
+    t,
+    '2026-12-15 09:00:00 outcome=gate-held:account why=gate-refused:account fresh=refused screen="This session belongs to another account, so nothing was sent. Send a message to choose which account to use."\n',
+  )
+  assert.match(line, /STOPPED: agent 42 is not started again\. Claude Code refuses it on the account this computer is signed in to now, in a new session too: "This session belongs to another account, so nothing was sent\. Send a message to choose which account to use\."\./)
+  assert.match(line, /Sign in with the account this agent should use \(run claude, then \/login\)\. Then restart the agent: hoai-agent restart --assistant 42$/)
+  assert.doesNotMatch(line, /Started as another account/)
+})
+
 test('gatefix2: a hold whose key was pressed and ignored does not say "nothing was pressed"', async (t) => {
   if (!ready(t)) return
   // why=key-ignored:<gate> (gatefix3; gatefix2 said no-live-marker): the block read the gate and

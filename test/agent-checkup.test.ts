@@ -702,6 +702,18 @@ test('C8 (deafwatch review F2): the launcher found the shared Claude login faile
   assert.equal(plannedRestart(older.actions), true)
 })
 
+test('C8 (ACCTLOOP1): the launcher stopped because this account is refused in a new session too, so an unanswered message is the sign in, never a wedge to restart', () => {
+  // bin/hoai-core.mjs leaves that claude up and writes account-refused: every restart would meet the same refusal.
+  const refused = { claudeStartedAtMs: NOW - 90 * MIN, messagesDeliveredAtMs: NOW - 60 * MIN, lastTranscriptActivityAtMs: null, launchStatus: { outcome: 'account-refused', atMs: NOW - 59 * MIN } }
+  const pass = checkupPass(obs(refused))
+  assert.deepEqual(causes(pass.findings), ['C8'])
+  assert.match(pass.findings[0].evidence, /account-refused/)
+  assert.equal(plannedRestart(pass.actions), false)
+  // Written under an earlier claude, it says nothing about this one: the wedge is restarted as before.
+  const older = checkupPass(obs({ ...refused, launchStatus: { outcome: 'account-refused', atMs: NOW - 100 * MIN } }))
+  assert.deepEqual(causes(older.findings), ['C5'])
+})
+
 test('a restart gate that says no is a skipped step with its reason and state', () => {
   const rateLimited = checkupPass(obs({ daemonAlive: false, lastRestartAtMs: NOW - RESTART_MIN_INTERVAL_MS + MIN }))
   assert.deepEqual(steps(rateLimited.actions), ['restart:skipped'])

@@ -64,6 +64,22 @@
 
 import { spawn, spawnSync } from 'node:child_process'
 import { applyHelperAccount, isManagedProfile, profileEnvOf } from '../lib/helper-account-launch.mjs'
+import { readAccountRegistry } from '../lib/helper-accounts.mjs'
+import {
+  ACCOUNT_NOTICE_FILE_NAME,
+  ACCOUNT_RECHECK_MS,
+  ACCOUNT_SWITCH_FILE_NAME,
+  ACCOUNT_TAIL_BYTES,
+  accountNoticeBody,
+  accountNoticeText,
+  accountRefusalIn,
+  accountSwitchBody,
+  decideAccountRefusal,
+  isAccountRefusedLaunch,
+  loginKeyOf,
+  parseAccountSwitch,
+  postAccountNotice,
+} from '../lib/account-refusal.mjs'
 import { probeClaudeSignedIn } from '../lib/claude-subscription-status.mjs'
 import { randomUUID } from 'node:crypto'
 import {
@@ -201,7 +217,8 @@ export const EXIT_SUPERVISED_SIGNED_OUT = 11
 
 /** Exits that are not a rejected resume, so the one-shot fresh fallback must
  *  not spend itself on them: a fresh session meets the same screen, the same
- *  signed-out account. */
+ *  signed-out account. The one screen a fresh session does get past, "this
+ *  session belongs to another account", has its own rule (refusedAtStart). */
 const SUPERVISED_NO_FRESH_RETRY = new Set([EXIT_SUPERVISED_GATE, EXIT_SUPERVISED_SIGNED_OUT])
 
 /** HOAI_SUPERVISED=1: set by bin/bgos-agent's run.sh (supervisor generation 2)
@@ -2899,7 +2916,7 @@ export async function superviseClaude(args, opts = {}) {
           args: spawnArgs,
           supervised:
             supervised && supervisedStateDir
-              ? { stateDir: supervisedStateDir, interactive: stdinIsTTY, compact: compactStatus(env) }
+              ? { stateDir: supervisedStateDir, interactive: stdinIsTTY, compact: compactStatus(env), gateWaitSeconds: opts.gateWaitSeconds }
               : null,
         })
         return spawnExpectScript(script, { spawnImpl, writeErr, onSpawn, childEnv })
@@ -3304,14 +3321,22 @@ export async function superviseClaude(args, opts = {}) {
   const fetchImpl = opts.fetchImpl ?? globalThis.fetch
   const identityRefreshTimeoutMs = opts.identityRefreshTimeoutMs ?? IDENTITY_REFRESH_TIMEOUT_MS
   const writePrivate = opts.writeFile ? writeFile : (path, content) => writePrivateText(path, content)
+  const ownPairing = () => {
+    const credentialsPath = String(env.BGOS_CREDENTIALS_PATH ?? '').trim()
+    const paths = credentialsPath
+      ? [credentialsPath]
+      : [joinDir(agentDir(home), `credentials-${id}.json`), joinDir(agentDir(home), 'credentials.json')]
+    for (const path of paths) {
+      const text = readFile(path)
+      const pairing = pairingFromCredentials(text, id, env)
+      if (pairing) return { ...pairing, ownerUserId: String(JSON.parse(text).userId ?? '').trim() }
+    }
+    return null
+  }
   const refreshIdentityFile = async () => {
     if (personChoseIdentity || identityOff) return
     try {
-      const credentialsPath = String(env.BGOS_CREDENTIALS_PATH ?? '').trim()
-      const pairing = credentialsPath
-        ? pairingFromCredentials(readFile(credentialsPath), id, env)
-        : (pairingFromCredentials(readFile(joinDir(agentDir(home), `credentials-${id}.json`)), id, env) ??
-          pairingFromCredentials(readFile(joinDir(agentDir(home), 'credentials.json')), id, env))
+      const pairing = ownPairing()
       if (!pairing) return
       const me = await fetchAgentIdentity({ ...pairing, assistantId: id, fetchImpl, timeoutMs: identityRefreshTimeoutMs })
       const text = me ? agentIdentityText(me) : null
@@ -3459,6 +3484,62 @@ export async function superviseClaude(args, opts = {}) {
     const onDisk = String(readFile(sessionIdPath) ?? '').trim()
     if (isSessionIdLike(onDisk) && onDisk !== abandonedPin) pinnedId = onDisk
   }
+
+  // -- The session belongs to another Claude account (lib/account-refusal.mjs) --
+  // After an account switch the pinned session refuses every turn while its claude
+  // stays up, so every relaunch of it met the same refusal (ACCTLOOP1). An
+  // unattended launch starts ONE new session on the current login instead, and
+  // stops when that one is refused too. Never --resume, never a copy: the old
+  // conversation stays on disk with the account it belongs to.
+  const accountSwitchPath = joinDir(stateDir, ACCOUNT_SWITCH_FILE_NAME)
+  const accountNoticePath = joinDir(stateDir, ACCOUNT_NOTICE_FILE_NAME)
+  const readTail = opts.readTail ?? readFileTail
+  const transcriptOf = (sessionId) => sessionTranscriptPath(home, cwd, sessionId, env.CLAUDE_CONFIG_DIR)
+  const accountLogin = () => {
+    const configDir = String(env.CLAUDE_CONFIG_DIR ?? '').trim()
+    return loginKeyOf(readFile(joinDir(configDir || home, '.claude.json')))
+  }
+  // HOAI's own account move of this agent is open: it proves the same session on the new
+  // login or puts the old login back, so the session is not changed under it.
+  const accountMoveOpen =
+    opts.accountMoveOpen ??
+    (() => {
+      if (env.HOAI_HELPER_ACCOUNTS === 'false') return false
+      try {
+        return Boolean(readAccountRegistry(home)?.targets?.[id]?.transition)
+      } catch {
+        return false
+      }
+    })
+  // The id of the one new session, pinned for every later launch, or '' when this refusal is a
+  // stop. The record is written first: a switch that cannot be remembered would start another
+  // new session on every lap, so then none is started.
+  const pinAccountSession = (fromSession, answered) => {
+    const login = accountLogin()
+    const record = parseAccountSwitch(readFile(accountSwitchPath))
+    if (decideAccountRefusal({ sessionId: fromSession, record, answered, login }) === 'stop') return ''
+    const freshSession = String(generateId()).trim()
+    if (!isSessionIdLike(freshSession)) return ''
+    if (!writeFile(accountSwitchPath, accountSwitchBody({ fromSession, freshSession, login }))) return ''
+    return writeFile(sessionIdPath, freshSession) ? freshSession : ''
+  }
+  // Remember the stop; true the first time, when the owner is still to be told.
+  const noteAccountStop = (sessionId) => {
+    const record = parseAccountSwitch(readFile(accountSwitchPath))
+    if (record?.stopped && record.freshSession === sessionId) return false
+    writeFile(
+      accountSwitchPath,
+      accountSwitchBody({
+        fromSession: record?.fromSession ?? null,
+        freshSession: sessionId,
+        login: record?.login ?? accountLogin(),
+        stopped: true,
+      }),
+    )
+    return true
+  }
+  const writeAccountNotice = (freshSession, outcome) =>
+    writeFile(accountNoticePath, accountNoticeBody({ freshSession, outcome, at: now() }))
 
   let relaunchesAt = []
   let healthRelaunchesAt = []
@@ -3650,8 +3731,55 @@ export async function superviseClaude(args, opts = {}) {
         // Never let the pending pin hold the process open past the child.
         if (pinTimer && typeof pinTimer === 'object' && typeof pinTimer.unref === 'function') pinTimer.unref()
       }
+      // The session this launch runs, and what the looks at its transcript found.
+      const sessionFlagAt = currentArgs.findIndex((arg) => arg === '--resume' || arg === '--session-id')
+      const launchSession = sessionFlagAt >= 0 && isSessionIdLike(currentArgs[sessionFlagAt + 1]) ? currentArgs[sessionFlagAt + 1] : ''
+      let accountFresh = ''
+      let accountStopped = false
+      let accountLookAt = 0
+      const accountSeen = new Map()
+      const lookAtAccount = () => {
+        if (!unattended || restartRequested || accountFresh || !childRef) return
+        if (accountStopped && now() < accountLookAt) return
+        // The daemon repins a live session that moved on (a /clear), so the pin is read too.
+        const sessions = new Set([launchSession, String(readFile(sessionIdPath) ?? '').trim()].filter(isSessionIdLike))
+        for (const sessionId of sessions) {
+          const at = mtimeMs(transcriptOf(sessionId))
+          if (at === null || (!accountStopped && accountSeen.get(sessionId) === at)) continue
+          const { refused, answered } = accountRefusalIn(readTail(transcriptOf(sessionId), ACCOUNT_TAIL_BYTES), startedAt)
+          // Not remembered as seen: looked at again once the move has ended.
+          if (refused && accountMoveOpen()) return
+          accountSeen.set(sessionId, at)
+          if (!refused) continue
+          accountFresh = pinAccountSession(sessionId, answered)
+          if (accountFresh) {
+            print('[hoai] this session belongs to another Claude account, so it answers nothing here; ending it to start one new session on the current login')
+            try {
+              endClaude(childRef)
+            } catch {
+              // Already gone; its exit resolves the loop below.
+            }
+            return
+          }
+          // The new session is refused too. It is left up (a relaunch meets the same words), and the
+          // login is looked at again now and then: another sign in is another switch.
+          accountLookAt = now() + ACCOUNT_RECHECK_MS
+          if (accountStopped) return
+          accountStopped = true
+          noteStatus('account-refused', { session: sessionId })
+          if (noteAccountStop(sessionId)) writeAccountNotice(sessionId, 'fresh_refused')
+          print(`[hoai] STOPPED (account-refused): ${accountNoticeText({ outcome: 'fresh_refused' })}`)
+          return
+        }
+        // It answers again: the owner signed back in to its account.
+        if (accountStopped) {
+          accountStopped = false
+          noteStatus('live', { after: 'account-refused' })
+        }
+      }
       const poller = setInterval(() => {
-        if (exhausted || restartRequested || !childRef) return
+        lookAtAccount()
+        if (exhausted || restartRequested || accountFresh || !childRef) return
         if (!exists(markerPath)) return
         removeFile(markerPath)
         const decision = decideMarkerRelaunch(relaunchesAt, now())
@@ -3702,6 +3830,68 @@ export async function superviseClaude(args, opts = {}) {
       // by a marker relaunch, and two deaths days apart say nothing about
       // the flag (plugin review 2).
       if (elapsedMs >= healthyMs) identityFastDeaths = 0
+      // The same refusal as a start up screen: the gate block named it (and ended that claude, or
+      // claude went by itself), so no daemon is up and the transcript says nothing.
+      const refusedAtStart =
+        supervised &&
+        !restartRequested &&
+        !accountFresh &&
+        (code === EXIT_SUPERVISED_GATE || code === EXIT_SUPERVISED_STARTUP_EXIT) &&
+        isAccountRefusedLaunch(readFile(joinDir(stateDir, LAUNCH_STATUS_FILE_NAME))) &&
+        helperSelected !== 'switching' &&
+        !accountMoveOpen()
+          ? launchSession || pinnedId
+          : ''
+      if (refusedAtStart) {
+        const { answered } = accountRefusalIn(readTail(transcriptOf(refusedAtStart), ACCOUNT_TAIL_BYTES), startedAt)
+        accountFresh = pinAccountSession(refusedAtStart, answered)
+        if (!accountFresh) {
+          // Held: run.sh starts nothing more on gate-held, and says why once.
+          const screen = /screen="([^"]*)"/.exec(readFile(joinDir(stateDir, LAUNCH_STATUS_FILE_NAME)) ?? '')?.[1] ?? ''
+          noteStatus('gate-held:account', { why: 'gate-refused:account', fresh: 'refused', screen })
+          if (noteAccountStop(refusedAtStart)) {
+            const pairing = ownPairing()
+            const told =
+              pairing !== null &&
+              (await postAccountNotice({ ...pairing, assistantId: id, text: accountNoticeText({ outcome: 'fresh_refused' }), fetchImpl, now: now() }))
+            // Not told: the note waits for the next daemon of this agent.
+            if (told) removeFile(accountNoticePath)
+            else writeAccountNotice(refusedAtStart, 'fresh_refused')
+          }
+          print(`[hoai] STOPPED (account-refused): ${accountNoticeText({ outcome: 'fresh_refused' })}`)
+          return EXIT_SUPERVISED_GATE
+        }
+      }
+      if (accountFresh) {
+        // Pinned again now that the old claude and its daemon are gone: either may have written
+        // the pin since. No health window: the session it replaces can never answer here.
+        pinnedId = accountFresh
+        pendingPin = null
+        writeFile(sessionIdPath, accountFresh)
+        if (exists(pendingPinPath)) removeFile(pendingPinPath)
+        // The screens counted there were the old session's (the supervised expect tail).
+        removeFile(joinDir(stateDir, 'gate-unanswered'))
+        writeAccountNotice(accountFresh, 'fresh_started')
+        readSelection(null, env.CLAUDE_CONFIG_DIR || null)
+        await refreshIdentityFile()
+        if (stopSignal?.aborted) return code
+        const accountArgs = relaunchClaudeArgs({
+          scriptDir,
+          env,
+          home,
+          cwd,
+          readFile,
+          sessionArgs: sessionArgsFor(accountFresh, false),
+          extraArgs: relaunchIdentityArgs(),
+        })
+        if (!accountArgs) return stopUnresolved()
+        currentArgs = accountArgs
+        freshTried = true
+        lastLaunchWasRelaunch = false
+        recordRecipe(currentArgs)
+        print(`[hoai] ${accountNoticeText({ outcome: 'fresh_started' })}`)
+        continue
+      }
       if (restartRequested) {
         // A restart someone asked for (the app, a plugin update) gives back
         // an identity this launcher dropped, and asks again a CLI that did
@@ -4936,6 +5126,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
       incumbentTimeoutMs: opts.incumbentTimeoutMs,
       now: opts.now,
       healthyMs: opts.healthyMs,
+      gateWaitSeconds: opts.gateWaitSeconds,
       setTimer: opts.setTimer,
       clearTimer: opts.clearTimer,
       hasExpect: opts.hasExpect,
