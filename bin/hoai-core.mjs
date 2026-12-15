@@ -3468,8 +3468,24 @@ export async function superviseClaude(args, opts = {}) {
       : (pairingFromCredentials(readFile(joinDir(agentDir(home), `credentials-${id}.json`)), id, env) ??
           pairingFromCredentials(readFile(joinDir(agentDir(home), 'credentials.json')), id, env))
   }
+  // Only a missing file means this agent has no saved choice. The shared
+  // text reader also returns null for permission and other read errors.
+  const lastBrain = () => {
+    try {
+      if (readFile === defaultReadText) return readBrainRecord(readFileSync(brainRecordPath, 'utf8'))
+      const text = readFile(brainRecordPath)
+      if (text == null && exists(brainRecordPath)) return null
+      return readBrainRecord(text)
+    } catch (error) {
+      return error?.code === 'ENOENT' ? readBrainRecord(null) : null
+    }
+  }
   const applyBrain = async () => {
-    const before = readBrainRecord(readFile(brainRecordPath))
+    const before = lastBrain()
+    if (!before) {
+      print('[hoai] I could not read the saved service for this agent. Check the file and try again.')
+      return { ok: false, fresh: false }
+    }
     let pairing = null
     try {
       pairing = ownPairing()

@@ -300,16 +300,38 @@ test('a response without a usable brain is never a successful lookup', async () 
   }
 })
 
-test('a partial record does not identify a provider when the route is missing', async () => {
-  const path = `${STATE('871')}/${BRAIN_RECORD_FILE_NAME}`
-  for (const text of ['', '{', '{"source":"provider"}', '{"source":"provider","fingerprint":""}']) {
-    const files = new Map([[path, text]])
-    const run = launchAgent('871', files, () => new Response('{}', { status: 404 }))
-    assert.equal(await run.done, 0)
-    assert.equal(claudeOf(run.spawns).opts.env?.HOAI_PROVIDER_BRIDGE, undefined)
-    assert.equal(JSON.parse(files.get(path)!).source, 'account')
-  }
-})
+for (const [failure, response] of [
+  ['an outage', () => { throw new Error('offline') }],
+  ['an unavailable service', () => new Response('{}', { status: 503 })],
+  ['a missing route', () => new Response('{}', { status: 404 })],
+] as const) {
+  test(`an unreadable provider record survives ${failure} without an account launch`, async () => {
+    const path = `${STATE('871')}/${BRAIN_RECORD_FILE_NAME}`
+    const saved = JSON.stringify({ source: 'provider', fingerprint: 'provider' })
+    class Unreadable extends Map<string, string> {
+      override get(name: string) {
+        return name === path ? undefined : super.get(name)
+      }
+    }
+    const files = new Unreadable([[path, saved]])
+    const run = launchAgent('871', files, response)
+    assert.equal(await run.done, EXIT_BRAIN_UNREADABLE)
+    assert.equal(run.spawns.length, 0)
+    assert.equal(Map.prototype.get.call(files, path), saved)
+  })
+
+  test(`an incomplete record survives ${failure} without an account launch`, async () => {
+    const path = `${STATE('871')}/${BRAIN_RECORD_FILE_NAME}`
+    for (const text of ['', '{', '{"source":"provider"}', '{"source":"provider","fingerprint":""}',
+      '{"fingerprint":"provider"}', '{"source":"account","fingerprint":"provider"}']) {
+      const files = new Map([[path, text]])
+      const run = launchAgent('871', files, response)
+      assert.equal(await run.done, EXIT_BRAIN_UNREADABLE)
+      assert.equal(run.spawns.length, 0)
+      assert.equal(files.get(path), text)
+    }
+  })
+}
 
 test('key fetch refuses unsafe backend URLs before sending the pairing, with HTTP only on loopback', async () => {
   const calls: string[] = []
