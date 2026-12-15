@@ -478,7 +478,16 @@ test('a restart after a save cannot reuse the live account when the next read fa
 // A save while the computer was away changes the server before the local
 // record. The last account launch cannot vouch for today's choice.
 for (const [failure, answer] of [
-  ['404', () => new Response('{}', { status: 404 })],
+  ['missing agent', () => new Response('{"code":"agent_not_found","message":"Agent not found."}', { status: 404 })],
+  ['other typed refusal', () => new Response('{"code":"unknown"}', { status: 404 })],
+  ['invalid reason', () => new Response('{"code":null}', { status: 404 })],
+  ['empty 404', () => new Response('', { status: 404 })],
+  ['HTML 404', () => new Response('<html>Unavailable</html>', { status: 404 })],
+  ['malformed 404', () => new Response('{', { status: 404 })],
+  ['array 404', () => new Response('[]', { status: 404 })],
+  ['null 404', () => new Response('null', { status: 404 })],
+  ['401', () => new Response('{}', { status: 401 })],
+  ['409', () => new Response('{}', { status: 409 })],
   ['503', () => new Response('{}', { status: 503 })],
   ['502', () => new Response('{}', { status: 502 })],
   ['timeout', (_: string, init: { signal: AbortSignal }) =>
@@ -513,10 +522,31 @@ test('the brain cannot be read at a cold start after a provider start: claude is
   assert.equal(run.spawns.length, 0)
 })
 
-// A server without this route, or one that does not know the agent, answers
-// 404. Only the paired server response for an ordinary disabled agent says
-// it is safe to use the account.
-test('a plain 404 holds the launch, the disabled account response starts an ordinary agent', async () => {
+for (const [state, body] of [
+  ['before deployment', '{"message":"Not Found"}'],
+  ['after rollback', '{"statusCode":404,"message":"Cannot GET /integrations/claude-code-brain"}'],
+  ['without a reason', '{}'],
+] as const) {
+  test(`an untyped 404 ${state} starts on the signed in account without inherited provider settings`, async () => {
+    const path = `${STATE('871')}/${BRAIN_RECORD_FILE_NAME}`
+    const files = new Map<string, string>()
+    if (state === 'after rollback') files.set(path, JSON.stringify({ source: 'account', fingerprint: 'account', version: 1 }))
+    const run = launchAgent('871', files, () => new Response(body, { status: 404 }), {
+      PATH: '/usr/bin', CLAUDE_CODE_OAUTH_TOKEN: 'signed-in',
+      HOAI_PROVIDER_BRIDGE: '1', ANTHROPIC_BASE_URL: 'https://provider.invalid',
+      ANTHROPIC_AUTH_TOKEN: 'inherited', ANTHROPIC_API_KEY: 'inherited', ANTHROPIC_CUSTOM_HEADERS: 'inherited',
+    })
+    assert.equal(await run.done, 0)
+    const child = claudeOf(run.spawns).opts.env!
+    assert.equal(child.CLAUDE_CODE_OAUTH_TOKEN, 'signed-in')
+    for (const name of ['HOAI_PROVIDER_BRIDGE', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_CUSTOM_HEADERS']) {
+      assert.equal(child[name], undefined, name)
+    }
+    assert.equal(JSON.parse(files.get(path)!).source, 'account')
+  })
+}
+
+test('neither a missing route nor a disabled reply overrides a saved provider', async () => {
   const path = `${STATE('871')}/${BRAIN_RECORD_FILE_NAME}`
   const provider = JSON.stringify({ fingerprint: brainFingerprint(parseClaudeCodeBrain(OPENROUTER_BRAIN)!), source: 'provider' })
   const files = new Map([[path, provider]])
@@ -525,14 +555,16 @@ test('a plain 404 holds the launch, the disabled account response starts an ordi
   assert.equal(held.spawns.length, 0, 'never on the Claude account in its place')
   assert.equal(files.get(path), provider, 'the choice is not written over')
 
-  const unknown = launchAgent('871', new Map(), fakeBackend({}))
-  assert.equal(await unknown.done, EXIT_BRAIN_UNREADABLE)
-  assert.equal(unknown.spawns.length, 0)
+  const refused = launchAgent('871', files, () => new Response('{"code":"agent_not_found"}', { status: 404 }))
+  assert.equal(await refused.done, EXIT_BRAIN_UNREADABLE)
+  assert.equal(refused.spawns.length, 0)
+  assert.equal(files.get(path), provider)
 
   const disabled = () => new Response('{"code":"provider_brains_disabled"}', { status: 404 })
   const paused = launchAgent('871', files, disabled)
   assert.equal(await paused.done, EXIT_BRAIN_UNREADABLE)
   assert.equal(paused.spawns.length, 0)
+  assert.equal(files.get(path), provider)
 
   const plain = new Map<string, string>()
   const run = launchAgent('871', plain, disabled)

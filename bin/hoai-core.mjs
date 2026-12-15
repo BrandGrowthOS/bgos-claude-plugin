@@ -65,6 +65,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { applyHelperAccount, isManagedProfile, profileEnvOf } from '../lib/helper-account-launch.mjs'
 import {
+  BRAIN_ENV_KEYS,
   BRAIN_RECORD_FILE_NAME,
   EXIT_BRAIN_UNREADABLE,
   applyBrainEnv,
@@ -3454,7 +3455,7 @@ export async function superviseClaude(args, opts = {}) {
   // the same chat (`fresh`). A temporary outage can keep a live provider bridge.
   // Losing the pairing or vault key stops the bridge and prevents relaunch.
   // A save while the computer was away can make an account record stale.
-  // Only a confirmed account may start a paired agent on that account.
+  // Only a server without the route can use the predeployment account default.
   const brainRecordPath = joinDir(stateDir, BRAIN_RECORD_FILE_NAME)
   const brainRetryMs = opts.brainRetryMs ?? 5_000
   const startTranslator = opts.startBrainTranslator ?? startBrainTranslator
@@ -3487,7 +3488,16 @@ export async function superviseClaude(args, opts = {}) {
       await sleep(brainRetryMs)
       read = await readOnce()
     }
-    if (read.disabled && !wasProvider) read = { ok: true, brain: { source: 'account' } }
+    if (!wasProvider && (read.disabled || read.missing)) {
+      // Before deployment or after rollback use the signed in account.
+      // A parent process may have supplied a different provider or relay.
+      if (read.missing) {
+        for (const key of BRAIN_ENV_KEYS) {
+          if (key !== 'CLAUDE_CODE_OAUTH_TOKEN' && key !== 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR') delete env[key]
+        }
+      }
+      read = { ok: true, brain: { source: 'account' } }
+    }
     if (!read.ok) {
       if (read.denied && wasProvider) {
         // Keep the provider fingerprint so a subsequent offline start cannot fall back to the account.

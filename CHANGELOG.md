@@ -4,7 +4,7 @@ Notable changes to the HOAI Claude Code plugin.
 
 ## 0.92.32
 
-**Release order** Publish this version only after the matching server change is live. An older server returns a plain 404, so paired agents that need the provider check will not start. Rolling the server back has the same effect.
+**Release order** Publish only after the matching server change is live. Until then, agents start on the owner's Claude account as before. If the server change is rolled back, the same holds. An agent that last ran on a provider waits instead.
 
 Owners can run a Claude Code agent on OpenRouter, Venice or a provider at any address they choose. For every provider, the launcher runs a local relay that translates requests when needed. It gives `claude` only the relay's loopback address (`127.0.0.1`) in `ANTHROPIC_BASE_URL` and a random local token in `ANTHROPIC_AUTH_TOKEN`. The provider key stays in the relay process and never enters `claude`'s environment.
 
