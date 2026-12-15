@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.34
+
+When your agent refuses an action because someone other than you reached its current turn, the refusal now says who and through which message, for example "their message in chat 20". The refusal itself is unchanged; this makes each one checkable against the messages that reached the turn.
+
 ## 0.92.30
 
 On Windows, watch-only agent windows now start in your home folder so the Helper can update while they are open. The Helper reopens windows it closes for an update, even if the update fails. If an older Helper is still running and the update is stuck, close the agent windows or turn off **Show agent windows**. Keep them closed until the update finishes, which can take up to an hour. After a reinstall, close any windows left open by the older Helper by hand. The setting can no longer close them.
