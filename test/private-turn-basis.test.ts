@@ -1,8 +1,8 @@
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomInt, randomUUID } from 'node:crypto'
 import {
-  createPrivateTurnTracker, PRIVATE_TURN_PROMPTS_MAX, PRIVATE_TURN_REFUSAL, privateContextPath, privateTapCard, readPrivateJson,
+  createPrivateTurnTracker, PRIVATE_TAP_WINDOW_MS, PRIVATE_TURN_PROMPTS_MAX, PRIVATE_TURN_REFUSAL, privateContextPath, privateTapCard, readPrivateJson,
 } from '../lib/private-turn.mjs'
 import {
   AGENT, OWN_CHAT, OTHER_CHAT, OWNER, RECIPIENT, admitCall, agentHost, emailFrame,
@@ -274,13 +274,113 @@ test('an opening owner backlog message names itself without enabling email send'
   await check(host, null)
 })
 
-test('an opening owner message still names itself when email needs to ask the owner', async t => {
+// Someone other than the owner reached the turn before the owner's message, without running here as a prompt.
+const strangersBefore = {
+  email: (host: Host) => host.card(emailFrame('Outside content')),
+  peer: (host: Host) => host.card(peerFrame('Outside content')),
+}
+
+for (const [source, stranger] of Object.entries(strangersBefore)) {
+  test(`an owner message after ${source === 'email' ? 'an email' : 'a peer'} makes the browser ask the owner, as email_send does`, async t => {
+    const host = agentHost(t)
+    stranger(host)
+    const first = ownerFrame('Check the page')
+    host.submit(host.card(first))
+    assert.deepEqual(await sendAdmitted(host), { ...message(first), askOwner: true })
+    assert.equal(host.browser(), 'owner')
+    const context = published(host)
+    assert.deepEqual({ basis: context.basis, mixedTurn: context.mixedTurn }, { basis: null, mixedTurn: true })
+  })
+
+  test(`an owner message after ${source === 'email' ? 'an email' : 'a peer'} makes vault_fill_prepare ask the owner, as email_send does`, async t => {
+    const host = agentHost(t)
+    stranger(host)
+    const first = ownerFrame('Check the page')
+    host.submit(host.card(first))
+    assert.deepEqual(await sendAdmitted(host), { ...message(first), askOwner: true })
+    const call = await admitCall(host, 'vault_fill_prepare')
+    assert.ok('privateCall' in call)
+    const { actingUserId, basis, mixedTurn } = call.privateCall as { actingUserId: string; basis: unknown; mixedTurn?: boolean }
+    assert.deepEqual({ actingUserId, basis, mixedTurn }, { actingUserId: OWNER, basis: null, mixedTurn: true })
+  })
+}
+
+test('a wake after an email still names no task and asks the owner on every hop', async t => {
   const host = agentHost(t)
   host.card(emailFrame('Outside content'))
+  host.submit(host.card(wake()))
+  assert.deepEqual(await sendAdmitted(host), { ...scheduled, askOwner: true })
+  await checkMixed(host)
+})
+
+test('a pure owner turn and a pure wake turn keep their basis as before, with no mixed flag and no tap limit', async t => {
+  const host = agentHost(t)
   const first = ownerFrame('Check the page')
   host.submit(host.card(first))
   await check(host, message(first))
-  assert.deepEqual(await sendAdmitted(host), { ...message(first), askOwner: true })
+  assert.deepEqual(await sendAdmitted(host), message(first))
+  assert.equal(Object.hasOwn(published(host), 'basisUntil'), false)
+  host.stop()
+  host.submit(host.card(wake()))
+  await check(host, scheduled)
+  assert.deepEqual(await sendAdmitted(host), scheduled)
+  assert.equal(Object.hasOwn(published(host), 'basisUntil'), false)
+})
+
+/** An owner's Yes tap on a card the owner's message asked, on a host whose tracker clock the test can stop. */
+async function tapOnOwnCard(t: TestContext) {
+  let stopped: number | null = null
+  const real = Date.now.bind(Date)
+  const clock = t.mock.method(Date, 'now', () => stopped ?? real())
+  const host = agentHost(t)
+  // The tracker keeps the clock it was built with. The hook and file clocks run on the real one.
+  clock.mock.restore()
+  const first = ownerFrame('Open my account')
+  host.submit(host.card(first))
+  const post = await admitCall(host, 'reply', yes)
+  assert.ok('questionTurn' in post)
+  const card = randomInt(1_000_000, 2_000_000)
+  questionPosted(host, post.questionTurn, 'reply', card)
+  host.stop()
+  const tappedAt = Date.now()
+  host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER, messageId: card, text: 'Yes', answeredAt: new Date(tappedAt).toISOString(), receivedAt: tappedAt }))
+  return { host, first, tappedAt, at(ms: number) { stopped = tappedAt + ms } }
+}
+
+test('an owner tap names its message one second before its window ends, on every hop', async t => {
+  const { host, first, tappedAt, at } = await tapOnOwnCard(t)
+  at(PRIVATE_TAP_WINDOW_MS - 1000)
+  await check(host, message(first))
+  assert.equal(published(host).basisUntil, tappedAt + PRIVATE_TAP_WINDOW_MS)
+})
+
+test('an owner tap names nothing one second after its window ends, on every hop, yet its turn stays the owner\'s', async t => {
+  const { host, at } = await tapOnOwnCard(t)
+  at(PRIVATE_TAP_WINDOW_MS + 1000)
+  await check(host, null)
+  assert.equal(Object.hasOwn(published(host), 'basisUntil'), false)
+})
+
+test('an owner tap announced late counts from the moment it was tapped, not from when it arrived', async t => {
+  let stopped: number | null = null
+  const real = Date.now.bind(Date)
+  const clock = t.mock.method(Date, 'now', () => stopped ?? real())
+  const host = agentHost(t)
+  clock.mock.restore()
+  const first = ownerFrame('Open my account')
+  host.submit(host.card(first))
+  const post = await admitCall(host, 'reply', yes)
+  assert.ok('questionTurn' in post)
+  const card = randomInt(1_000_000, 2_000_000)
+  questionPosted(host, post.questionTurn, 'reply', card)
+  host.stop()
+  const receivedAt = Date.now()
+  const tappedAt = receivedAt - 60_000
+  host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER, messageId: card, text: 'Yes', answeredAt: new Date(tappedAt).toISOString(), receivedAt }))
+  stopped = tappedAt + PRIVATE_TAP_WINDOW_MS - 1000
+  await check(host, message(first))
+  stopped = tappedAt + PRIVATE_TAP_WINDOW_MS + 1000
+  await check(host, null)
 })
 
 test('a later owner prompt cannot name the owner in a turn opened by email', async t => {
@@ -479,6 +579,31 @@ test('a verified answer to a grouped question names the message behind that ques
   })
   host.submit(host.raw(answer, { event_type: 'ask_answered', ask_id: askId }))
   await check(host, message(first))
+})
+
+test('a verified answer to a grouped question names its message only inside the tap window', async t => {
+  let stopped: number | null = null
+  const real = Date.now.bind(Date)
+  const clock = t.mock.method(Date, 'now', () => stopped ?? real())
+  const host = agentHost(t)
+  clock.mock.restore()
+  const first = ownerFrame('Open my account')
+  host.submit(host.card(first))
+  const post = await admitCall(host, 'ask_user_input')
+  assert.ok('questionTurn' in post)
+  const askId = randomUUID()
+  questionPosted(host, post.questionTurn, 'ask_user_input', askId)
+  host.stop()
+  const receivedAt = Date.now()
+  const answer = privateTapCard({
+    tracker: host.tracker, lane: 'ask', ownerUserId: OWNER, chatId: String(OWN_CHAT), messageId: task,
+    tapperUserId: null, answeredAt: null, receivedAt, askId, ownerAnswered: true, content: 'Yes',
+  })
+  host.submit(host.raw(answer, { event_type: 'ask_answered', ask_id: askId }))
+  stopped = receivedAt + PRIVATE_TAP_WINDOW_MS - 1000
+  await check(host, message(first))
+  stopped = receivedAt + PRIVATE_TAP_WINDOW_MS + 1000
+  await check(host, null)
 })
 
 for (const mismatch of ['different card', 'different chat', 'posted elsewhere', 'wake', 'email opener', 'replay'] as const) {

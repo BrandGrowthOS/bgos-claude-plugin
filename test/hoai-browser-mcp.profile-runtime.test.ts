@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHmac, randomInt, randomUUID } from 'node:crypto'
 import { publishPrivateContext } from '../lib/private-turn.mjs'
-import { agentHost, mixedTurnNotice, outsideCards, OWN_CHAT, OWNER, ownerFrame, submitMixed, wakeFrame } from './helpers/private-turn-host.ts'
+import { agentHost, emailFrame, mixedTurnNotice, outsideCards, OWN_CHAT, OWNER, ownerFrame, submitMixed, wakeFrame } from './helpers/private-turn-host.ts'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -63,6 +63,8 @@ interface Resolution {
 }
 interface FixtureState {
   busyOnce?: boolean
+  /** Hold the busy answer until this moment, so the retry goes after it. */
+  busyAnswerAt?: number
   actionReply?: { result?: Response['result']; error?: { code: number; message?: string } }
   managed: boolean
   writer: string
@@ -121,6 +123,7 @@ async function rig(t: TestContext, owner = 'user_owner') {
     }
     if (state.busyOnce && message?.method === 'tools/call') {
       state.busyOnce = false
+      if (state.busyAnswerAt !== undefined) await wait(Math.max(0, state.busyAnswerAt - Date.now()))
       return answer({ code: 'browser_runtime_busy' }, 409)
     }
     if (message?.params?.name === 'held') { const rpcId = randomUUID(); pending.set(message.id, rpcId); return answer({ status: 'pending', rpcId, pollAfterMs: 25 }) }
@@ -131,10 +134,10 @@ async function rig(t: TestContext, owner = 'user_owner') {
   const origin = `http://127.0.0.1:${address.port}`
   mkdirSync(join(home, '.hoai'))
   writeFileSync(join(home, '.hoai', 'agent-browser.json'), JSON.stringify({ url: origin + '/local', token: 'synthetic-local-trap' }))
-  function publish(actor = 'user_recipient_a', basis?: unknown) {
+  function publish(actor = 'user_recipient_a', basis?: unknown, extra: Record<string, unknown> = {}) {
     const context = { schemaVersion: 1, assistantId: '42', ownerUserId: 'user_owner', actingUserId: actor, chatId: '11', turnId: randomUUID(), sessionId: 'claude-fixture', claudePid: process.pid, pid: process.pid, updatedAt: Date.now(), live: true, markerPath, promptHash: 'b'.repeat(64) }
     writeFileSync(markerPath, JSON.stringify({ schemaVersion: 1, turnId: context.turnId, sessionId: context.sessionId, promptHash: context.promptHash, live: true }))
-    Object.assign(context, { ownerUserId: owner, basis })
+    Object.assign(context, { ownerUserId: owner, basis }, extra)
     writeFileSync(contextFile, JSON.stringify({ context, signature: createHmac('sha256', secret).update(JSON.stringify(context)).digest('hex') }))
   }
   publish()
@@ -157,11 +160,11 @@ async function rig(t: TestContext, owner = 'user_owner') {
   return { frames, state, request, send, publish, contextFile, responses, authority, pending, lastFrame, stderr: () => stderr }
 }
 
-async function mixedRig(t: TestContext, managed: boolean) {
+async function mixedRig(t: TestContext, managed: boolean, setup = (host: ReturnType<typeof agentHost>) => submitMixed(host, outsideCards.reaction)) {
   const f = await rig(t, OWNER)
   f.state.managed = managed
   const host = agentHost(t)
-  submitMixed(host, outsideCards.reaction)
+  setup(host)
   const turn = host.tracker.current({ markerPaths: host.markerPaths })
   assert.equal(turn?.mixedTurn, true)
   publishPrivateContext({ path: f.contextFile, secret, assistantId: f.authority(OWNER).assistantId, ownerUserId: OWNER, claudePid: process.pid, turn })
@@ -297,6 +300,50 @@ test('a busy profile retry keeps the calling turn even after the next wake', asy
   assert.equal((await pending).result.content[0].text, 'exact profile result')
   const calls = f.frames.filter(frame => frame.body?.message?.method === 'tools/call')
   assert.deepEqual(calls.map(frame => frame.body!.basis), [basis, basis])
+})
+
+for (const managed of [false, true]) {
+  test(`${managed ? 'profile' : 'relay'} browser asks the owner when an email reached the turn before the owner's message`, async t => {
+    const f = await mixedRig(t, managed, host => {
+      host.card(emailFrame('Outside content'))
+      host.submit(host.card(ownerFrame('Check the page')))
+    })
+    const { result } = await f.request()
+    assert.deepEqual(result.content.slice(1), [{ type: 'text', text: mixedTurnNotice }])
+    const calls = f.frames.filter(frame => frame.body?.message?.method === 'tools/call')
+    assert.deepEqual(calls.map(frame => frame.body!.basis), [null])
+  })
+
+  test(`${managed ? 'profile' : 'relay'} browser sends a tap basis only until the tap window ends`, async t => {
+    const f = await rig(t)
+    f.state.managed = managed
+    const basis = { kind: 'owner_message', id: String(randomInt(1, 1_000_000)) }
+    const sent = async (extra: Record<string, unknown>) => {
+      f.publish('user_owner', basis, extra)
+      const { result } = await f.request()
+      assert.deepEqual(result.content.slice(1), [], 'a tap past its window is not a mixed turn')
+      return f.lastFrame().body!.basis
+    }
+    assert.deepEqual(await sent({ basisUntil: Date.now() + 60_000 }), basis)
+    assert.equal(await sent({ basisUntil: Date.now() - 1000 }), null)
+    assert.equal(await sent({ basisUntil: 'later' }), null)
+    assert.deepEqual(await sent({}), basis, 'a basis with no tap limit is sent as before')
+  })
+}
+
+test('a busy profile retry after the tap window ends sends no basis', async t => {
+  const f = await rig(t)
+  const basis = { kind: 'owner_message', id: String(randomInt(1, 1_000_000)) }
+  // A warm shim, so the first send of the call below lands well inside the window.
+  f.publish('user_owner', basis)
+  await f.request()
+  const basisUntil = Date.now() + 1500
+  f.publish('user_owner', basis, { basisUntil })
+  f.state.busyOnce = true
+  f.state.busyAnswerAt = basisUntil + 100
+  assert.equal((await f.request()).result.content[0].text, 'exact profile result')
+  const calls = f.frames.filter(frame => frame.body?.message?.method === 'tools/call')
+  assert.deepEqual(calls.slice(1).map(frame => frame.body!.basis), [basis, null])
 })
 
 test('a recipient or malformed signed basis yields null and tool arguments cannot supply it', async t => {

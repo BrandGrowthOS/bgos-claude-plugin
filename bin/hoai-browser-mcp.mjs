@@ -356,10 +356,13 @@ function readManagedContext() {
       (named.kind === "owner_message" || named.kind === "owner_task") &&
       typeof named.id === "string" && /^[1-9][0-9]{0,14}$/.test(named.id) ? Object.freeze(named) : null;
     const mixedTurn = !recipient && named === null && context.mixedTurn === true;
-    return Object.freeze({ valid: true, clientId, actingUserId: context.actingUserId, headers: Object.freeze(headers), recipient, basis, mixedTurn });
+    // An owner's tap names its message only until its window ends (basisUntil), on every send of this call.
+    const basisUntil = Object.hasOwn(context, "basisUntil") ? (Number.isFinite(context.basisUntil) ? context.basisUntil : -Infinity) : null;
+    return Object.freeze({ valid: true, clientId, actingUserId: context.actingUserId, headers: Object.freeze(headers), recipient, basis, basisUntil, mixedTurn });
   } catch { return CONTEXT_REFUSAL; }
 }
 const relayClientId = context => context?.clientId || CLIENT_ID;
+const turnBasis = context => context?.basis && !(typeof context.basisUntil === "number" && Date.now() > context.basisUntil) ? context.basis : null;
 
 function readDiscovery() {
   try {
@@ -564,12 +567,12 @@ async function profileSend(message, signal, context, authority, pending) {
 }
 async function profileSendInTurn(message, signal, context, authority, pending) {
   const clientId = relayClientId(context), scope = { assistantId: authority.assistantId, clientId, authority, waitMs: 0 };
-  const call = { ...scope, message, basis: context?.basis ?? null };
+  const call = () => ({ ...scope, message, basis: turnBasis(context) });
   let sent = false, dispatched = false, busySince = null, busyWait = BUSY_FIRST_WAIT_MS;
   try {
     signal?.throwIfAborted();
     const started = Date.now(); sent = true;
-    let response = await profileFetch("/call", call, signal, context, 8 * 1024 * 1024 + 64 * 1024);
+    let response = await profileFetch("/call", call(), signal, context, 8 * 1024 * 1024 + 64 * 1024);
     for (;;) {
       if (response.status >= 200 && response.status < 300 && response.payload.status === "done") return { ok: true, message: response.payload.message || {} };
       if (response.status >= 200 && response.status < 300 && response.payload.status === "pending" && PROFILE_UUID.test(response.payload.rpcId)) {
@@ -588,7 +591,7 @@ async function profileSendInTurn(message, signal, context, authority, pending) {
         if (left > 0) {
           await sleep(Math.max(25, Math.min(busyWait, left)), signal);
           busyWait = Math.min(BUSY_LONGEST_WAIT_MS, busyWait * 2);
-          response = await profileFetch("/call", call, signal, context, 8 * 1024 * 1024 + 64 * 1024); continue;
+          response = await profileFetch("/call", call(), signal, context, 8 * 1024 * 1024 + 64 * 1024); continue;
         }
         return { ok: false, code: RUNTIME_BUSY_CODE, busy: true, sent: false, text: `${RUNTIME_BUSY_CODE}: ${RUNTIME_BUSY_TEXT}` };
       }
@@ -728,7 +731,7 @@ async function relaySend(message, signal, context, pending) {
   signal?.throwIfAborted();
   const authority = profileScopes.get(relayClientId(context));
   if (authority) return profileSend(message, signal, context, authority, pending);
-  const body = { clientId: relayClientId(context), message, waitMs: RELAY_WAIT_MS, basis: context?.basis ?? null };
+  const body = { clientId: relayClientId(context), message, waitMs: RELAY_WAIT_MS, basis: turnBasis(context) };
   if (RELAY.assistantId) body.assistantId = RELAY.assistantId;
   const startedAt = Date.now();
   let collecting = false; // true once the call went pending: from then on it was SENT, whatever the answer
