@@ -232,6 +232,7 @@ import { ensureAutoHost } from './lib/vault-host-auto.mjs'
 import { createScheduleGrantRuns, holdChannelCardsDuringGrantedRun, requireBoardsTurn, scheduleGrantOf } from './lib/schedule-grant-run.mjs'
 import { createQuietTurns, createServerQuietSwitch, holdChannelCardsDuringQuietTurn, quietCardOf, quietTurnEnabled, voiceQuietCard } from './lib/quiet-turn.mjs'
 import { createPrivateTurnTracker, emailSendBasis, PRIVATE_TURN_REFUSAL, PRIVATE_UNTRACKED_TAG, privateActor, privateBeginLine, privateSenderUserId, privateContextPath, privateMarkerPath, privateRepeatLine, privateRevokeLine, publishPrivateContext, requireEmailSendTurn, requirePrivateTurn, turnAwarePrivateTurn, voiceDispatchActor } from './lib/private-turn.mjs'
+import { createBlockedPromptNotices } from './lib/private-turn-failure.mjs'
 import { createFireLedger, createPostedButtons, privateFireKey, privateFiresPath, privateEndedLine, privateReplayLine, privateTapCard, privateUnrecordedLine } from './lib/private-turn.mjs'
 import {
   AGENT_EMAIL_OUTBOUND_FILES_PATH,
@@ -11808,6 +11809,17 @@ function teachSessionIdle(): boolean {
 const privateFires = createFireLedger({ path: privateFiresPath(FLOOR_STATE_ROOT, ASSISTANT_ID) })
 const PRIVATE_MARKER_PATHS = FLOOR_KEYS.map((key) => privateMarkerPath(FLOOR_STATE_ROOT, key))
 const privateTurns = createPrivateTurnTracker({ ownerUserId: USER_ID, markerPaths: PRIVATE_MARKER_PATHS, fires: privateFires, onBasisChange: publishBrowserPrivateTurn, onRevoke: (info) => { log(privateRevokeLine(info)); publishBrowserPrivateTurn(); quietTurns.recheck() }, onRepeat: (repeat) => log(privateRepeatLine(repeat)), onReplay: (replay) => log(privateReplayLine(replay)), onUnrecorded: (info) => log(privateUnrecordedLine(info)), onEnded: (info) => log(privateEndedLine(info)), voiceCardsUntrusted: () => serverQuiet.on() })
+// A message the private turn hook had to block never reached the agent: its sender is told in the chat it came from
+// (board row 01a28032). Posted as the agent's answer, since that message is over: the sender sends it again.
+const blockedPromptNotices = createBlockedPromptNotices({
+  root: FLOOR_STATE_ROOT,
+  deliveryOfTag: privateTurns.deliveryOfTag,
+  post: async (chatId, text, messageId) => {
+    await sendDaemonText(chatId, text)
+    if (messageId !== null && pendingInbounds.get(chatId)?.messageId === messageId) clearInbound(chatId)
+  },
+  log,
+})
 // A trusted turn is quiet (lib/quiet-turn.mjs, 2026-11-11): while the owner's own turn is bound in the tracker above (a
 // stamped voice ask, the owner's typed message, the owner's scheduled wake), every other channel card waits in the
 // notification chain below, five minutes at most, so nobody else's words reach that turn and end its trust. It reads
@@ -21917,6 +21929,8 @@ async function main(): Promise<void> {
   // agent-state.json (design section 7): ticks from here on; it writes only
   // while this daemon holds the pairing lock, so a passive daemon never does.
   setInterval(() => { agentStatePublisher.tick(); claudeStamper.tick(); publishBrowserPrivateTurn() }, AGENT_STATE_TICK_MS).unref()
+  // A message the private turn hook blocked: only the lock holder delivered it, so only it tells the sender.
+  setInterval(() => { if (lockHeld) void blockedPromptNotices.tick() }, 1_000).unref()
   // Threads phase 1: the worktree of a thread closed more than 7 days ago goes.
   setInterval(() => {
     void threadLanes

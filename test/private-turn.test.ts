@@ -178,12 +178,13 @@ test('fresh installed real hooks and intake publish usable signed context before
   assert.equal(admittedEvents, 2)
 })
 
-test('marker write failure blocks prompt and missing marker refuses private work', (t) => {
+test('marker write failure lets the prompt run with no marker and private work refuses', (t) => {
   const f = fixture(t)
   writeFileSync(join(f.root, 'private-turn'), 'a file blocks the marker directory')
   const prompt = f.tracker.deliver({ content: 'test', actingUserId: 'user_alice', chatId: '21' })
   const result = spawnSync(process.execPath, ['bin/hoai-private-turn-hook.mjs'], { env: f.env, input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's', cwd: f.cwd, prompt }), encoding: 'utf8' })
-  assert.equal(result.status, 2)
+  // Exit 1, not 2: exit 2 dropped the owner's message with no word to them (board row 01a28032). No marker can be there.
+  assert.equal(result.status, 1)
   f.tracker.begin({ prompt, sessionId: 's' })
   assert.throws(() => requirePrivateTurn(f.tracker, f.markerPaths, 'user_owner'), /did not start/)
 })

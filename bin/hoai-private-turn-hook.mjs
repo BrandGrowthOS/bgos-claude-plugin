@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // A synchronous boundary for private tools. The existing telemetry hook stays async.
 import { randomUUID } from 'node:crypto'
-import { existsSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { findOwnAttachedKey, floorKey, floorStateRoot, pidIsAlive, sessionFolders } from '../lib/floor-state.mjs'
 import { GROUP_LANE_ENV, PRIVATE_TOOL_MATCHER, helperStartedInTurn, privateAgentsPath, privateMarkerPath, privateOwnTurnPath, privatePromptHash, privateRawCardPrompt, privateTurnRecord, privateUnservedPath, readPrivateJson, writePrivateJson } from '../lib/private-turn.mjs'
+import { describeHookError, logHookFailure, noteBlockedPrompt } from '../lib/private-turn-failure.mjs'
 
 const envText = (env, name) => (env && typeof env[name] === 'string' ? env[name].trim() : '')
 
@@ -18,6 +19,8 @@ export const PRIVATE_TURN_READY_WAIT_MS = 2500
  * deadline for what the process cannot see of itself, its creation and its exit.
  */
 export const PRIVATE_TURN_HOOK_DEADLINE_MS = 3000
+/** How long the hook waits before its one more try at a prompt's marker (board row 01a28032). */
+export const PRIVATE_TURN_RETRY_WAIT_MS = 100
 /** When the wait for the receipt ends, given the ms since this process started when the marker was written. */
 export function readyWaitEnd(sinceStartMs) {
   return Math.min(sinceStartMs + PRIVATE_TURN_READY_WAIT_MS, PRIVATE_TURN_HOOK_DEADLINE_MS)
@@ -102,7 +105,10 @@ function closeMarkers(paths, sessionId, { hold = false } = {}) {
         held.staleTurn = sessionId
       }
       const closed = { schemaVersion: 1, turnId: randomUUID(), sessionId: '', promptHash: '', live: false, ...held, writtenAt: Date.now() }
-      writePrivateJson(path, closed)
+      // The file where it stands, when it cannot be replaced (its folder is read only, another program holds it): a
+      // reader that catches it half written finds no live marker either. Removed only when that fails too, since the
+      // removal loses the turn it holds.
+      try { writePrivateJson(path, closed) } catch { writeFileSync(path, JSON.stringify(closed), { mode: 0o600 }) }
       keepOwnCopy(path, sessionId, closed)
     } catch {
       try { rmSync(path, { force: true }) } catch { /* Nothing more can be done from a hook. */ }
@@ -278,6 +284,41 @@ export function invalidatePrivateBoundary(payload, env = process.env) {
   } catch { /* An unreadable payload has no folders to close. */ }
 }
 
+/** Is there provably no live marker at `path`: none at all, or one that reads as closed? Unreadable is no proof. */
+function markerIsClosed(path) {
+  const marker = readPrivateJson(path, 2048)
+  if (marker !== null) return marker.live !== true
+  try { statSync(path); return false } catch (error) { return error?.code === 'ENOENT' || error?.code === 'ENOTDIR' }
+}
+
+/**
+ * A prompt whose marker could not be written: may it run with no private turn? Only when no marker from before it is
+ * live, so nothing in it can act as an earlier sender. A live one is closed first, holding its CLI turn as a prompt with
+ * no daemon attached does (closeMarkers). One already closed is left as it is: the next prompt of this CLI turn names it
+ * as the gap it followed, which is how the daemon sees that this prompt's sender reached that turn too.
+ */
+export function closeBeforeUnmarkedPrompt(payload, env = process.env) {
+  try {
+    const target = managedMarker(payload, env)
+    const paths = target.path ? [target.path] : target.stale
+    closeMarkers(paths.filter((path) => !markerIsClosed(path)), String(payload?.session_id ?? '').trim(), { hold: true })
+    return paths.every(markerIsClosed)
+  } catch { return false }
+}
+
+/** recordPrivateBoundary, tried once more for a prompt after a short wait, while the hook's deadline leaves room. */
+async function recordWithRetry(payload, report) {
+  try {
+    return recordPrivateBoundary(payload, process.env, report)
+  } catch (error) {
+    if (payload?.hook_event_name !== 'UserPromptSubmit' || performance.now() + PRIVATE_TURN_RETRY_WAIT_MS >= PRIVATE_TURN_HOOK_DEADLINE_MS) throw error
+    await new Promise((resolve) => setTimeout(resolve, PRIVATE_TURN_RETRY_WAIT_MS))
+    const recorded = recordPrivateBoundary(payload, process.env, report)
+    logHookFailure(floorStateRoot(process.env), { event: 'UserPromptSubmit', error, result: 'worked on the second try' })
+    return recorded
+  }
+}
+
 export async function main() {
   let payload = null
   try {
@@ -304,7 +345,7 @@ export async function main() {
       return
     }
     let unserved = ''
-    const recorded = recordPrivateBoundary(payload, process.env, (why) => { unserved = why })
+    const recorded = await recordWithRetry(payload, (why) => { unserved = why })
     if (unserved) {
       // Exit 1: a non blocking error the CLI records with the prompt. The prompt runs; its private tools refuse.
       process.stderr.write(`HOAI wrote no private turn marker: ${unserved}. Private tools refuse this turn.\n`)
@@ -325,11 +366,16 @@ export async function main() {
         await new Promise((resolve) => setTimeout(resolve, Math.max(1, Math.min(25, until - performance.now()))))
       }
     }
-  } catch {
+  } catch (error) {
     const event = payload?.hook_event_name
+    // Why, for whoever looks into it: every failure leaves a line beside the marker (lib/private-turn-failure.mjs).
+    const root = floorStateRoot(process.env)
+    const logged = (result) => logHookFailure(root, { event, error, result })
     if (event === 'PreToolUse' || event === 'SubagentStart') {
       // A helper whose turn cannot be checked is refused; the main agent is not.
-      if (event === 'PreToolUse' && String(payload?.agent_id ?? '').trim() !== '') {
+      const refused = event === 'PreToolUse' && String(payload?.agent_id ?? '').trim() !== ''
+      logged(refused ? 'helper tool refused' : 'let through')
+      if (refused) {
         process.stderr.write('HOAI refused this private tool: the turn that started this helper agent could not be checked.\n')
         process.exitCode = 2
       }
@@ -339,11 +385,24 @@ export async function main() {
       // Exit 2 on Stop would block stopping and loop. Close the marker instead,
       // so private tools refuse until the next prompt, and let the turn end.
       invalidatePrivateBoundary(payload)
+      logged('end of turn not recorded')
       process.stderr.write('HOAI could not record the end of the private tool turn. Private tools stay refused until the next prompt.\n')
       return
     }
-    // Letting the next prompt run with the old marker would expose another person's profile.
-    process.stderr.write('HOAI could not establish the private tool turn. Check the local agent state directory, then retry the prompt.\n')
+    const { code, message } = describeHookError(error)
+    const why = code && !message.startsWith(code) ? `${code}: ${message}` : message
+    if (event === 'UserPromptSubmit' && closeBeforeUnmarkedPrompt(payload)) {
+      // Exit 1, as for a prompt with no daemon attached: the prompt runs, and with no live marker its private tools refuse.
+      logged('delivered with private tools refused')
+      process.stderr.write(`HOAI could not record this private turn (${why}). The message was still delivered. Private tools refuse this turn.\n`)
+      process.exitCode = 1
+      return
+    }
+    // Letting the next prompt run with the old marker would expose another person's profile. Exit 2 drops the prompt, so
+    // the daemon is left a note and tells its sender in the chat (createBlockedPromptNotices).
+    const noted = event === 'UserPromptSubmit' && noteBlockedPrompt(root, payload)
+    logged(noted ? 'blocked, note left so the sender is told' : 'blocked')
+    process.stderr.write(`HOAI could not establish the private tool turn (${why}). Check the local agent state directory, then retry the prompt.\n`)
     process.exitCode = 2
   }
 }

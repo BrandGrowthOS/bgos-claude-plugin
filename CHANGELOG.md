@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.35
+
+Your message is no longer lost when the plugin cannot record whose turn it is. It tries once more, and if that fails too your agent still gets the message, with its private tools (browser, schedules, vault and the like) refused for that turn. Only when an earlier turn cannot be closed safely is the message held back, and then your agent's chat says "I could not open your message safely; please send it again." Each failure leaves one line saying why, never your words, in `~/.bgos-plugin-state/private-turn/hook-errors.log`, readable only by you.
+
 ## 0.92.34
 
 When your agent refuses an action because someone other than you reached its current turn, the refusal now says who and through which message, for example "their message in chat 20". The refusal itself is unchanged; this makes each one checkable against the messages that reached the turn.
