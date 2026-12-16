@@ -33,6 +33,7 @@ import { CHANNEL_CORE_FILES, buildKeepAliveCache } from '../lib/keepalive-plan.m
 import { keepAliveCachePath } from '../lib/watcher-keepalive.mjs'
 import { isOwnerRestartMarker, supervisorFileBody } from '../bin/hoai-core.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
+import { fakeAgentTasks } from './helpers/fake-agent-tasks.ts'
 import { seatToken } from './helpers/claude-auth-status.ts'
 
 const HOME = '/home/person'
@@ -1772,11 +1773,60 @@ function etime(ms: number) {
  * 912 under an old launcher (4242, started a day ago) that never reads a marker and brings its claude
  * back on the old plugin whenever it ends. `answers`: the old daemon answers the Helper's question.
  * `service`: ending the launcher makes the agent's own service start the current one by itself.
+ * `installed`: its own service (a launchd job) or, with `windows`, its own task is installed, and:
+ *   own         the computer reads it as this HOME's and it starts the agent (`serviceRoot`: from there)
+ *   absent      only its file is left, as `hoai-agent stop` leaves it
+ *   foreign     it belongs to another HOME
+ *   unreadable  the computer does not say
+ *   refuses     it reads as this HOME's, and then does not start
+ *   miscounts   it starts the agent, and the command that asked it to still reports a failure
+ *   disabled    (Windows) its owner switched the task off
+ * `quits`: the launcher ends with its claude and starts nothing again. `stuck`: it never ends.
+ * `reused`: once the old session has ended, another program holds the number of its daemon or launcher.
  */
-function oldLauncherWorld(opts: { answers?: boolean; recipe?: boolean; service?: boolean; comesBack?: boolean } = {}) {
+function oldLauncherWorld(
+  opts: {
+    answers?: boolean
+    recipe?: boolean
+    service?: boolean
+    comesBack?: boolean
+    installed?: 'own' | 'absent' | 'foreign' | 'unreadable' | 'refuses' | 'miscounts' | 'disabled'
+    serviceRoot?: string
+    windows?: boolean
+    quits?: boolean
+    stuck?: boolean
+    reused?: 'daemon' | 'launcher'
+  } = {},
+) {
   const clock = fakeClock()
   const fs = agentFs({ [`${STATE_DIR}/supervisor.json`]: supervisorFileBody(4242, new Date(T0 - 23 * 60 * MIN).toISOString()) })
   if (opts.recipe === false) fs.rm(`${STATE_DIR}/launch.json`)
+  const platform = opts.windows ? 'win32' : opts.installed ? 'darwin' : 'linux'
+  const names = agentServiceNamesFor('912', HOME, platform)!.current
+  const serviceCalls: string[] = []
+  const tasks = fakeAgentTasks({ fs, fail: opts.installed === 'refuses' ? [{ match: 'schtasks.exe /Run', stderr: 'ERROR: Access is denied.' }] : opts.installed === 'unreadable' ? [{ match: '-Action probe' }] : [] })
+  if (opts.installed && opts.windows) {
+    const vbs = `${STATE_DIR}/run-agent.vbs`
+    fs.writeFile(vbs, 'x')
+    if (opts.installed === 'foreign') tasks.seed.task(names.taskName, '/home/other/.bgos-agent/912/run-agent.vbs', { description: 'HOAI agent 912, installed from home=/home/other' })
+    else if (opts.installed !== 'absent') tasks.seed.task(names.taskName, vbs, { description: `HOAI agent 912, installed from home=${HOME}`, disabled: opts.installed === 'disabled' })
+  } else if (opts.installed) fs.writeFile(`${HOME}/Library/LaunchAgents/${names.launchdLabel}.plist`, '<plist/>')
+  const startedByService = () => startLauncher(opts.serviceRoot ?? ROOT, opts.serviceRoot === OLD_ROOT ? '0.37.0' : '0.38.4', true, clock.now() + 1_000)
+  const answer = (code: number, stdout = '', stderr = '') => ({ code, stdout, stderr, error: null, timedOut: false })
+  /** What launchctl answers about the agent's own job; a `kickstart` of one that is loaded starts the agent. */
+  const launchctl = (args: string[]) => {
+    const home = opts.installed === 'foreign' ? '/home/other' : HOME
+    if (opts.installed === 'absent') return answer(113, '', 'Could not find service in domain for user gui: 501')
+    if (args[0] === 'print') {
+      if (opts.installed === 'unreadable') return answer(1, '', 'the domain does not answer')
+      return answer(0, `x = {\n\tpath = ${home}/Library/LaunchAgents/${names.launchdLabel}.plist\n\targuments = {\n\t\t/bin/bash\n\t\t${home}/.bgos-agent/912/run.sh\n\t}\n\tenvironment = {\n\t\tHOME => ${home}\n\t}\n}\n`)
+    }
+    if (opts.installed === 'refuses') return answer(37, '', 'Operation already in progress')
+    startedByService()
+    return answer(opts.installed === 'miscounts' ? 1 : 0)
+  }
+  const winRows = (pids?: number[]) =>
+    JSON.stringify([...procs].filter(([pid]) => !pids || pids.includes(pid)).map(([pid, p]) => ({ ProcessId: pid, ParentProcessId: p.ppid, CreationDate: p.at, StartedAtMs: p.at, CommandLine: p.cmd })))
   const procs = new Map<number, { ppid: number; cmd: string; at: number }>()
   let next = 7000
   let daemon: { pid: number; claudePid: number; version: string; answers: boolean } | null = null
@@ -1811,24 +1861,47 @@ function oldLauncherWorld(opts: { answers?: boolean; recipe?: boolean; service?:
   const kills: Array<[number, string]> = []
   const spawns: string[] = []
   const backend = fakeBackend(ownerRestartJob())
+  // Another program on a number of the old session. It names no launcher and its command line cannot be read.
+  const REUSED = { ppid: 1, cmd: '', at: 0 }
   const run = rig(fs, backend, clock, '', {
+    platform,
     pidAlive: (pid: number) => procs.has(pid),
-    exec: async (file: string) =>
-      file === 'ps'
-        ? { code: 0, stdout: `${[psLine(1, 0, '/sbin/init'), ...[...procs].map(([pid, p]) => psLine(pid, p.ppid, p.cmd, lstart(p.at)))].join('\n')}\n`, stderr: '', error: null, timedOut: false }
-        : { code: 1, stdout: '', stderr: '', error: null, timedOut: false },
+    exec: async (file: string, args: string[]) => {
+      if (file === 'ps') return answer(0, `${[psLine(1, 0, '/sbin/init'), ...[...procs].map(([pid, p]) => psLine(pid, p.ppid, p.cmd || '?', lstart(p.at)))].join('\n')}\n`)
+      if (file === 'powershell.exe' && args.includes('-Command')) return answer(0, winRows())
+      serviceCalls.push(`${file} ${args.join(' ')}`)
+      if (file === 'launchctl') return launchctl(args)
+      if (!opts.windows) return answer(1)
+      const out = await tasks.exec(file, args)
+      if (file === 'schtasks.exe' && out.code === 0) startedByService()
+      return out
+    },
     execSync: (file: string, args: string[]) => {
-      const asked = file === 'ps' && args.includes('-p') ? args.at(-1)!.split(',').map(Number).filter((pid) => procs.has(pid)) : []
+      const seen = [...procs].filter(([, p]) => p.cmd).map(([pid]) => pid)
+      if (file === 'powershell.exe') return { code: 0, stdout: winRows([...args.at(-1)!.matchAll(/ProcessId=(\d+)/g)].map((m) => Number(m[1])).filter((pid) => seen.includes(pid))) }
+      const asked = file === 'ps' && args.includes('-p') ? args.at(-1)!.split(',').map(Number).filter((pid) => seen.includes(pid)) : []
       return { code: asked.length ? 0 : 1, stdout: asked.map((pid) => ` ${pid} ${etime(clock.now() - procs.get(pid)!.at)} ${procs.get(pid)!.cmd}`).join('\n') }
     },
     kill: (pid: number, signal: string) => {
       kills.push([pid, signal])
+      const old = daemon
+      if (opts.reused && old && pid === old.pid && signal === 'SIGTERM' && !procs.has(4242)) {
+        daemon = null
+        procs.delete(pid)
+        procs.set(opts.reused === 'daemon' ? pid : 4242, { ...REUSED, at: clock.now() })
+        return
+      }
       const p = procs.get(pid)
-      if (!p || signal === 'SIGCONT') return
+      if (!p || signal === 'SIGCONT' || (opts.stuck && pid === 4242)) return
       const launcher = p.ppid
       endTree(pid)
       // The old launcher brings back a claude that ended under it.
-      if (p.cmd.startsWith('claude') && procs.has(launcher)) startSession(launcher, OLD_ROOT, '0.37.0', opts.answers === true, clock.now())
+      if (p.cmd.startsWith('claude') && procs.has(launcher)) {
+        if (opts.quits) {
+          procs.delete(launcher)
+          fs.rm(`${STATE_DIR}/restart-requested.json`)
+        } else startSession(launcher, OLD_ROOT, '0.37.0', opts.answers === true, clock.now())
+      }
       if (pid === 4242 && opts.service) startLauncher(ROOT, '0.38.4', true, clock.now() + 1_000)
     },
     spawnDetached: (file: string, args: readonly string[]) => {
@@ -1844,8 +1917,115 @@ function oldLauncherWorld(opts: { answers?: boolean; recipe?: boolean; service?:
     assertDtoShape(backend.progress('rst-1'))
     return terminal
   }
-  return { fs, clock, kills, spawns, running, go, logs: run.logs }
+  /** The commands that start the agent's own service or task; reading it back is not one. */
+  const serviceStarts = () => serviceCalls.filter((line) => /^launchctl kickstart|^schtasks\.exe \/Run/.test(line))
+  return { fs, clock, kills, spawns, running, go, serviceStarts, logs: run.logs, steps: () => terminalOf(backend, 'rst-1').steps as any[] }
 }
+
+/** The old session is gone and exactly one new one runs, from the plugin on disk. */
+function assertBackOnce(w: ReturnType<typeof oldLauncherWorld>, terminal: any, name: string) {
+  const all = `${name}: ${JSON.stringify(terminal)}\n${w.logs.join('\n')}`
+  assert.equal(terminal.state, 'done', all)
+  assert.equal(w.running().some((cmd) => cmd.includes(OLD_ROOT)), false, all)
+  assert.equal(w.running().filter((cmd) => cmd.startsWith('claude')).length, 1, all)
+}
+
+test('RESTARTFIX2 finding 1: an agent whose own service or task cannot start it is started from its launch record, never left dead', async () => {
+  // The service's file is there, its job is not loaded (`hoai-agent stop`), and the agent was started by hand.
+  for (const windows of [false, true]) {
+    for (const answers of [true, false]) {
+      for (const installed of ['absent', 'foreign', 'unreadable', ...(windows ? ['disabled' as const] : [])] as const) {
+        const name = `${windows ? 'task' : 'service'} ${installed}, the agent ${answers ? 'answers' : 'is silent'}`
+        const w = oldLauncherWorld({ windows, answers, installed })
+        const terminal = await w.go()
+        assertBackOnce(w, terminal, name)
+        assert.equal(w.spawns.length, 1, name)
+        assert.deepEqual(w.serviceStarts(), [], `${name}: what cannot start it is not asked to`)
+      }
+      const own = oldLauncherWorld({ windows, answers, installed: 'own' })
+      assertBackOnce(own, await own.go(), 'control: one that can start it')
+      assert.equal(own.serviceStarts().length, 1)
+      assert.deepEqual(own.spawns, [], 'control: through the service, not beside it')
+    }
+  }
+})
+
+test('RESTARTFIX2 finding 1: a service that reads well and then does not start the agent: its launch record does', async () => {
+  for (const over of [{ windows: false }, { windows: true }, { windows: false, quits: true }]) {
+    const w = oldLauncherWorld({ ...over, installed: 'refuses' })
+    assertBackOnce(w, await w.go(), JSON.stringify(over))
+    assert.equal(w.serviceStarts().length, 1)
+    assert.equal(w.spawns.length, 1)
+  }
+  // It did start, whatever the command said: never a second session beside it.
+  const up = oldLauncherWorld({ installed: 'miscounts' })
+  assertBackOnce(up, await up.go(), 'miscounts')
+  assert.deepEqual(up.spawns, [])
+})
+
+test('RESTARTFIX2 finding 1: with a service that cannot start it and no launch record, the old session is left running and the owner is told why', async () => {
+  for (const [installed, why] of [
+    ['absent', /its own service is not loaded, and this computer has no record of how to start it/],
+    ['foreign', /its own service belongs to another home folder/],
+    ['unreadable', /its own service could not be read/],
+  ] as const) {
+    const w = oldLauncherWorld({ installed, recipe: false })
+    const terminal = await w.go()
+    assert.equal(terminal.state, 'failed', installed)
+    assert.match(terminal.message, why)
+    assert.equal(w.kills.some(([pid]) => pid === 4242), false, installed)
+    assert.equal(w.running().some((cmd) => cmd.startsWith('claude')), true, installed)
+    const answers = oldLauncherWorld({ installed, recipe: false, answers: true })
+    const done = await answers.go()
+    assert.equal(done.state, 'done')
+    assert.match(done.message, /still on plugin 0\.37\.0, not 0\.38\.4$/)
+    assert.equal(answers.kills.some(([pid]) => pid === 4242), false, installed)
+  }
+})
+
+test("RESTARTFIX2 finding 2: another program on a number the old session just had does not pass for the agent's new session", async () => {
+  // `windows`: the start itself asks the same question there, and must not be held by that number either.
+  for (const windows of [false, true]) {
+    for (const installed of [undefined, 'own'] as const) {
+      for (const reused of ['daemon', 'launcher'] as const) {
+        const name = `${windows ? 'windows' : 'posix'}, ${installed ?? 'no service'}, the ${reused}'s number`
+        const w = oldLauncherWorld({ windows, installed, reused })
+        assertBackOnce(w, await w.go(), name)
+        assert.deepEqual([w.serviceStarts().length, w.spawns.length], installed ? [1, 0] : [0, 1], `${name}: one start, through its own service when it has one`)
+      }
+    }
+  }
+})
+
+test('RESTARTFIX2 finding 3: an old session that would not end is the reason on record, not the check that passed', async () => {
+  const w = oldLauncherWorld({ answers: true, stuck: true })
+  const terminal = await w.go()
+  assert.equal(terminal.state, 'failed', `${JSON.stringify(terminal)}\n${w.logs.join('\n')}`)
+  assert.match(terminal.message, /its old session would not end/)
+  const verify = w.steps().find((s) => s.id === 'verify')
+  assert.deepEqual([verify.state, verify.message], ['failed', 'its old session would not end'])
+  assert.deepEqual([keepAliveRecord(w.fs).state, keepAliveRecord(w.fs).reason], ['failed', 'its old session would not end'])
+})
+
+test('RESTARTFIX2 note 5: an agent that came back on an old version after the takeover says so', async () => {
+  const w = oldLauncherWorld({ installed: 'own', serviceRoot: OLD_ROOT })
+  const terminal = await w.go()
+  assert.equal(terminal.state, 'done', JSON.stringify(terminal))
+  assert.match(terminal.message, /^restarted 912: started again via service; it answered at .*; still on plugin 0\.37\.0, not 0\.38\.4$/)
+})
+
+test('RESTARTFIX2 note 5: a start that failed is told in plain words; the command stays in the log', async () => {
+  for (const [windows, plain, command] of [
+    [false, 'its own service did not start it', 'launchctl kickstart'],
+    [true, 'its own Windows task did not start it', 'schtasks.exe /Run'],
+  ] as const) {
+    const w = oldLauncherWorld({ windows, installed: 'refuses', recipe: false })
+    const terminal = await w.go()
+    assert.equal(terminal.message, `not back: the start failed (${plain})`)
+    assert.equal(terminal.failedStep.message, terminal.message)
+    assert.equal(w.logs.some((line) => line.includes(command)), true, w.logs.join('\n'))
+  }
+})
 
 test("RESTARTFIX1: the owner's Restart tells the launcher it is the owner's; a check up's restart does not", async () => {
   const bodyOf = async (backend: ReturnType<typeof fakeBackend>, fs: MemoryFs) => {
@@ -1888,6 +2068,8 @@ test('RESTARTFIX1: an agent whose own service brings it back is not started a se
   assert.equal(terminal.state, 'done', `${JSON.stringify(terminal)}\n${w.logs.join('\n')}`)
   assert.deepEqual(w.spawns, [])
   assert.equal(w.running().filter((cmd) => cmd.startsWith('claude')).length, 1)
+  // RESTARTFIX2 finding 4: nor restarted once more, which a marker for the new launcher would do.
+  assert.equal(restartRequested(w.fs), false)
 })
 
 test('RESTARTFIX1: with no way to start it again the old session is left running, and the owner is told why', async () => {
