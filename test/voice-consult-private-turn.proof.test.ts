@@ -210,7 +210,7 @@ test('the backend stamped dispatch event allows schedule and boards only inside 
   const cards: string[] = []
   const chain: { notify?: (n: unknown) => unknown } = {}
   const record = async (n: { params: { content: string; meta?: unknown } }) => {
-    n.params.content = privateTurns.tagRawCard(n.params.content)
+    n.params.content = privateTurns.tagRawCard(n.params.content, n.params.meta)
     privateTurns.rawCard(n.params.content, n.params.meta)
     cards.push(n.params.content)
   }
