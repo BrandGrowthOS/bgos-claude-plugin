@@ -165,7 +165,11 @@ export interface Submission { mark: () => void; spool: () => void }
  */
 const lineAt = (line: SpoolLine & { startedAt?: number }) => line.startedAt ?? line.receivedAt
 
-export function agentHost(t: any) {
+/**
+ * `rivals`: that many daemons of the same claude start with the first one and stay passive (host.rivals, host.promote).
+ * `firstTick`: false when the first daemon dies before its first 1 s tick.
+ */
+export function agentHost(t: any, { rivals: rivalCount = 0, firstTick = true }: { rivals?: number, firstTick?: boolean } = {}) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'hoai-privturn-')))
   t.after(() => rmSync(base, { recursive: true, force: true }))
   const root = join(base, 'home', '.bgos-plugin-state')
@@ -212,12 +216,11 @@ export function agentHost(t: any) {
     attachedSession = entrySession()
     return markFloorAttached({ root, folders, projectDir, sessionId: attachedSession, ...(lifeAt === undefined ? {} : { now: lifeAt }) })
   }
+  /**
+   * One daemon process as server.ts builds it at module load: its tracker, and what it read of the lives before it then
+   * (`seen`). It delivers nothing and drains nothing until it holds the lock (arm).
+   */
   function daemon() {
-    // Each daemon life attaches anew, as server.ts does at its start: a new process, a new `at`, bound to nothing yet.
-    if (lives++ > 0) lifeAt = Date.now() + lives
-    liveSession = null
-    endedSession = null
-    attach()
     const ledger = createFireLedger({ path: firesPath })
     let publish = () => {}
     // Built as server.ts:9146 builds it; the callbacks log as server.ts logs, and a revoke republishes the context.
@@ -229,11 +232,12 @@ export function agentHost(t: any) {
       onReplay: (replay: any) => lines.push((privateTurn as any).privateReplayLine(replay)),
     }
     if (typeof (privateTurn as any).privateEndedLine === 'function') options.onEnded = (info: any) => lines.push((privateTurn as any).privateEndedLine(info))
-    // As server.ts: what the life before this one published, read before this life publishes.
+    // As server.ts: what the lives before this one published, read at module load, before this process publishes.
+    const seen: { prior: unknown } = { prior: null }
     if (typeof (privateTurn as any).privatePriorLife === 'function') {
-      const prior = (privateTurn as any).privatePriorLife(contextPath)
+      seen.prior = (privateTurn as any).privatePriorLife(contextPath)
       const startedAt = claudeStartedAt
-      options.inheritsTurn = () => (privateTurn as any).privateLifeInherits(prior, startedAt)
+      options.inheritsTurn = () => (privateTurn as any).privateLifeInherits(seen.prior, startedAt)
     }
     const tracker = createPrivateTurnTracker(options as any)
     const turnChat = createTurnChatTracker()
@@ -243,6 +247,36 @@ export function agentHost(t: any) {
         claudePid, turn: tracker.current({ markerPaths }),
       })
     }
+    // `at`: the floor `at` this process attaches with, fixed at its first spell (FLOOR_DAEMON_LIFE_AT); `armed` once it had one.
+    return { tracker, turnChat, publish, seen, intake: null as null | ReturnType<typeof startHookIntake>, at: undefined as number | undefined, armed: false }
+  }
+  type Life = ReturnType<typeof daemon>
+
+  // Whether a life that holds the lock has run its first 1 s tick (server.ts AGENT_STATE_TICK_MS) before anything else.
+  let ticked = firstTick
+  /** The process takes the lock (server.ts lockHeld = true): it attaches, publishes, and drains the hook spool. */
+  function arm(life: Life) {
+    // Each spell attaches anew, as server.ts does. A new process: a new `at`, bound to nothing yet. The same process
+    // taking the lock back (a reclaim): its own `at` and binding, as before.
+    if (!life.armed) {
+      if (lives++ > 0) life.at = Date.now() + lives
+      liveSession = null
+      endedSession = null
+      life.armed = true
+    }
+    lifeAt = life.at
+    attach()
+    if (typeof (life.tracker as any).lockGained === 'function') {
+      // server.ts privateLockGained: the lives before this spell read again, the doubt restarted, then one publish.
+      life.seen.prior = (privateTurn as any).privatePriorLife(contextPath)
+      ;(life.tracker as any).lockGained()
+      life.publish()
+    } else if (ticked) {
+      // Before it: only the 1 s tick published, so a life that ran a second had published once.
+      life.publish()
+    }
+    ticked = true
+    const { tracker, turnChat } = life
     const intake = startHookIntake({
       stateRoot: root, projectDir, baseDir: folder, isArmed: () => true,
       // server.ts onHookPayload's private turn statements, then the publish it ends with.
@@ -259,20 +293,20 @@ export function agentHost(t: any) {
           if (began !== 'repeat' && began !== 'replayed' && (began !== 'no-token' || matched !== null)) lines.push(privateBeginLine(began, hookSessionId))
         }
         if (payload.hook_event_name === 'Stop') tracker.end({ at: lineAt(line), startedAt: line?.startedAt })
-        publish()
+        life.publish()
       },
       provesDelivery: (prompt) => turnChat.matchDelivered(prompt) !== null,
       provenTranscript: () => transcript,
       watch: () => null, setIntervalFn: () => ({}), clearIntervalFn: () => {},
     })
     t.after(() => intake.stop())
-    // server.ts republishes the context every second while it holds the lock (AGENT_STATE_TICK_MS): a life that ran
-    // has always published once, so the life after it finds it.
-    publish()
-    return { tracker, turnChat, intake, publish }
+    life.intake = intake
+    return life
   }
 
-  let life = daemon()
+  // Rival daemons of the same claude (the plugin registered twice), started with the first: passive until promoted.
+  const rivals = Array.from({ length: rivalCount }, () => daemon())
+  let life = arm(daemon())
   const notify = (content: string, meta: Record<string, string>): string => {
     const mcp = { notification: (notification: any) => String(notification.params.content) }
     // The notification chain as server.ts builds it: group threads' step (summaries, lane verdicts) passes every card
@@ -472,18 +506,34 @@ export function agentHost(t: any) {
     },
     /** server.ts arms delivery again in the SAME daemon process (each armDelivery, a reclaim): the entry written anew. */
     rearm() { attach() },
-    pump() { life.intake.pump() },
+    pump() { life.intake!.pump() },
     /** The 1 s tick and every hook line republish the signed context (server.ts:15816, :9822). */
     tick() { life.publish() },
     /** A new daemon process; the CLI resumes the same session, in the same claude or (`newClaude`) a new one. */
     restart({ newClaude = false }: { newClaude?: boolean } = {}) {
-      life.intake.stop()
+      life.intake!.stop()
       if (newClaude) {
         claudePid = 1_000_000 + lives
         claudeStartedAt = readPrivateJson(contextPath, 8192).context.updatedAt + 1
       }
-      life = daemon()
+      life = arm(daemon())
       appendEvent(payloadOf('SessionStart', { source: 'resume' }), { env: hookEnv })
+      host.pump()
+    },
+    /** The rival daemons of the same claude that started with the first one (agentHost `rivals`), passive. */
+    rivals,
+    /** The daemon process that holds the lock now. */
+    holder(): Life { return life },
+    /** Another daemon process of the same claude, started now and passive (the plugin registered twice). */
+    rival(): Life { return daemon() },
+    /**
+     * The holder loses the lock (it died or stood down) and `next`, a passive daemon of the same claude, takes it: a
+     * promotion, or a reclaim when `next` held it before. The same CLI session goes on; no SessionStart.
+     */
+    promote(next: Life) {
+      life.intake?.stop()
+      life.intake = null
+      life = arm(next)
       host.pump()
     },
     /** The signed context the Agent Browser verifies: who it acts for, if live. */

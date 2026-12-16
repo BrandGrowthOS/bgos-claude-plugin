@@ -11807,10 +11807,11 @@ function teachSessionIdle(): boolean {
 // message the same way, as owner:<message id>.
 const privateFires = createFireLedger({ path: privateFiresPath(FLOOR_STATE_ROOT, ASSISTANT_ID) })
 const PRIVATE_MARKER_PATHS = FLOOR_KEYS.map((key) => privateMarkerPath(FLOOR_STATE_ROOT, key))
-// The lives before this one, read before this life's first publish replaces it: whether the claude may still hold what
-// one of them pushed (privateLifeInherits). The claude's start is read once per pid it is known by, and only while the
-// first turn of this life is open (the tracker asks no more after it).
-const PRIVATE_PRIOR_LIFE = privatePriorLife(privateContextPath(FLOOR_STATE_ROOT, ASSISTANT_ID))
+// The lives before this one, read before this process publishes: whether the claude may still hold what one of them
+// pushed (privateLifeInherits). Read again each time this process takes the lock (privateLockGained), since another
+// daemon of the same claude may have held it since. The claude's start is read once per pid it is known by, and only
+// while the doubt is open (the tracker asks no more after it).
+let privatePriorLifeSeen = privatePriorLife(privateContextPath(FLOOR_STATE_ROOT, ASSISTANT_ID))
 let privateClaudeStart: { pid: number; ms: number | null } | null = null
 function privateClaudeStartMs(): number | null {
   const pid = agentClaudePid()
@@ -11820,7 +11821,7 @@ function privateClaudeStartMs(): number | null {
   }
   return privateClaudeStart.ms
 }
-const privateTurns = createPrivateTurnTracker({ ownerUserId: USER_ID, markerPaths: PRIVATE_MARKER_PATHS, fires: privateFires, onBasisChange: publishBrowserPrivateTurn, onRevoke: (info) => { log(privateRevokeLine(info)); publishBrowserPrivateTurn(); quietTurns.recheck() }, onRepeat: (repeat) => log(privateRepeatLine(repeat)), onReplay: (replay) => log(privateReplayLine(replay)), onUnrecorded: (info) => log(privateUnrecordedLine(info)), onEnded: (info) => log(privateEndedLine(info)), voiceCardsUntrusted: () => serverQuiet.on(), inheritsTurn: () => privateLifeInherits(PRIVATE_PRIOR_LIFE, privateClaudeStartMs()) })
+const privateTurns = createPrivateTurnTracker({ ownerUserId: USER_ID, markerPaths: PRIVATE_MARKER_PATHS, fires: privateFires, onBasisChange: publishBrowserPrivateTurn, onRevoke: (info) => { log(privateRevokeLine(info)); publishBrowserPrivateTurn(); quietTurns.recheck() }, onRepeat: (repeat) => log(privateRepeatLine(repeat)), onReplay: (replay) => log(privateReplayLine(replay)), onUnrecorded: (info) => log(privateUnrecordedLine(info)), onEnded: (info) => log(privateEndedLine(info)), voiceCardsUntrusted: () => serverQuiet.on(), inheritsTurn: () => privateLifeInherits(privatePriorLifeSeen, privateClaudeStartMs()) })
 // A trusted turn is quiet (lib/quiet-turn.mjs, 2026-11-11): while the owner's own turn is bound in the tracker above (a
 // stamped voice ask, the owner's typed message, the owner's scheduled wake), every other channel card waits in the
 // notification chain below, five minutes at most, so nobody else's words reach that turn and end its trust. It reads
@@ -11946,6 +11947,16 @@ mcp.notification = holdChannelCardsDuringQuietTurn(quietTurns, mcp.notification.
 mcp.notification = holdChannelCardsWhileBusy(modelEffortControl, mcp.notification.bind(mcp), () => {
   lastChannelCardAtMs = Date.now()
 })
+/**
+ * This process just took the pairing lock (lockHeld = true, at boot or on promotion, a reclaim included). Before its own
+ * first write of the spell: what the lives before it wrote, read again; the doubt about what they pushed to the CLI
+ * restarted from now; then one publish, so a daemon that dies before its first tick has still left its mark.
+ */
+function privateLockGained(): void {
+  privatePriorLifeSeen = privatePriorLife(privateContextPath(FLOOR_STATE_ROOT, ASSISTANT_ID))
+  privateTurns.lockGained()
+  publishBrowserPrivateTurn()
+}
 function publishBrowserPrivateTurn(): void {
   if (!lockHeld) return
   try {
@@ -23362,6 +23373,7 @@ async function main(): Promise<void> {
         // Who the pending cards belong to, seen now: the arm below can take a
         // while (fourth review of #282, Important 2).
         refreshAskTracker('promotion')
+        privateLockGained()
         armIdleUpdate()
         startLaneChecks()
         if (res.reason === 'channel-takeover') {
@@ -23430,6 +23442,7 @@ async function main(): Promise<void> {
     // while the (slow) arm runs.
     lockHeld = true
     connectedSince = Date.now()
+    privateLockGained()
     armIdleUpdate()
     startLaneChecks()
     log(

@@ -772,7 +772,7 @@ test('the daemon reads the life before it ahead of its first publish and hands i
   const read = server.indexOf('privatePriorLife(privateContextPath(FLOOR_STATE_ROOT, ASSISTANT_ID))')
   const built = server.indexOf('const privateTurns = createPrivateTurnTracker(')
   assert.ok(read > 0 && read < built, 'read before the tracker is built, so before any publish')
-  assert.match(server.slice(built, server.indexOf('\n', built)), /inheritsTurn: \(\) => privateLifeInherits\(PRIVATE_PRIOR_LIFE, privateClaudeStartMs\(\)\)/)
+  assert.match(server.slice(built, server.indexOf('\n', built)), /inheritsTurn: \(\) => privateLifeInherits\(privatePriorLifeSeen, privateClaudeStartMs\(\)\)/)
   // The claude's start, read for the pid the daemon knows its claude by.
   assert.match(server, /readClaudeStartMs\(\{ platform: process\.platform, pid, execSync: defaultExecSync, win32StartedAtMs: claudeAncestorStartedAtMs \}\)/)
 })
@@ -788,4 +788,116 @@ test('a Stop line the life before a restart left unread does not end the new lif
   const owner = ownerFrame('Check the page')
   host.submit(host.card(owner))
   await asksEverywhere(host, owner)
+})
+
+// A rival daemon of the same claude (the plugin registered twice) starts with the holder and reads the lives before it
+// then, before the holder wrote anything. What the holder pushed is judged again whenever a daemon takes the lock.
+const holderPushes: Record<string, (host: Host) => void> = {
+  'delivered and not run': (host) => { host.card(emailFrame('Outside content')) },
+  'run as a prompt': (host) => { host.submit(host.card(emailFrame('Outside content'))) },
+  'delivered into a running owner turn': (host) => {
+    host.submit(host.card(ownerFrame('Good morning')))
+    host.card(emailFrame('Outside content'))
+  },
+}
+
+for (const [form, push] of Object.entries(holderPushes)) {
+  test(`a rival of the same claude that takes the lock after the holder asks the owner on every hop, an email ${form}`, async t => {
+    const host = agentHost(t, { rivals: 1 })
+    push(host)
+    host.promote(host.rivals[0])
+    const owner = ownerFrame('Check the page')
+    host.submit(host.card(owner))
+    await asksEverywhere(host, owner)
+  })
+}
+
+test('a daemon that takes the lock back after a rival of the same claude held it asks the owner first again', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(ownerFrame('Good morning')))
+  host.stop()
+  const first = host.holder()
+  host.promote(host.rival())
+  host.card(emailFrame('Outside content'))
+  host.promote(first)
+  const owner = ownerFrame('Check the page')
+  host.submit(host.card(owner))
+  await asksEverywhere(host, owner)
+  host.stop()
+  const next = ownerFrame('Check it again')
+  host.submit(host.card(next))
+  assert.deepEqual(await sendAdmitted(host), message(next))
+})
+
+test('a daemon that takes the lock back while the owner\'s turn is still open asks when a rival pushed an email meanwhile', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(ownerFrame('Good morning')))
+  const first = host.holder()
+  host.promote(host.rival())
+  host.card(emailFrame('Outside content'))
+  host.promote(first)
+  const owner = ownerFrame('Check the page')
+  host.submit(host.card(owner))
+  await asksEverywhere(host, owner)
+})
+
+test('a Stop the holder left unread does not end the doubt of a rival of the same claude that takes the lock after it', async t => {
+  const host = agentHost(t)
+  const rival = host.rival()
+  host.submit(host.card(ownerFrame('Good morning')))
+  const stop = host.stopping()
+  stop.mark()
+  stop.spool()
+  host.card(emailFrame('Outside content'))
+  host.promote(rival)
+  const owner = ownerFrame('Check the page')
+  host.submit(host.card(owner))
+  await asksEverywhere(host, owner)
+})
+
+test('a first daemon that dies before its first tick still leaves its doubt to the next one', async t => {
+  const host = agentHost(t, { firstTick: false })
+  host.card(emailFrame('Outside content'))
+  host.restart()
+  const owner = ownerFrame('Check the page')
+  host.submit(host.card(owner))
+  await asksEverywhere(host, owner)
+})
+
+test('a Stop line with no start of its own, landing after a restart, does not end the new daemon\'s doubt', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(ownerFrame('Good morning')))
+  host.unstamped = true
+  const stop = host.stopping()
+  stop.mark()
+  host.card(emailFrame('Outside content'))
+  host.restart()
+  stop.spool()
+  host.pump()
+  const owner = ownerFrame('Check the page')
+  host.submit(host.card(owner))
+  await asksEverywhere(host, owner)
+})
+
+test('every time the daemon takes the lock, it reads the lives before it again, restarts the doubt, then publishes', () => {
+  const server = readFileSync(join(process.cwd(), 'server.ts'), 'utf8')
+  const lines = server.split('\n')
+  const gained = lines.map((line, n) => ({ line, n })).filter(({ line }) => /^\s*lockHeld = true\s*$/.test(line))
+  assert.ok(gained.length >= 2, 'the boot and the promotion')
+  // After the lock is taken and before anything that can start delivering: the lane checks, the idle update, the arm.
+  for (const { n } of gained) {
+    const next = lines.slice(n + 1).findIndex((line) => /armIdleUpdate\(\)|startLaneChecks\(\)|armDelivery\(/.test(line))
+    assert.ok(next > 0, `something starts delivering after lockHeld = true at line ${n + 1}`)
+    assert.ok(lines.slice(n + 1, n + 1 + next).some((line) => /^\s*privateLockGained\(\)\s*$/.test(line)),
+      `privateLockGained() between lockHeld = true at line ${n + 1} and the first thing that can deliver`)
+  }
+  const body = server.slice(server.indexOf('function privateLockGained(): void {'))
+  const end = body.indexOf('\n}\n')
+  assert.ok(end > 0, 'privateLockGained')
+  // Kept where inheritsTurn reads it, not in a name of its own.
+  assert.match(body.slice(0, end), /^  privatePriorLifeSeen = privatePriorLife\(privateContextPath\(FLOOR_STATE_ROOT, ASSISTANT_ID\)\)$/m)
+  const steps = ['privatePriorLife(privateContextPath(FLOOR_STATE_ROOT, ASSISTANT_ID))', 'privateTurns.lockGained()', 'publishBrowserPrivateTurn()']
+  const at = steps.map((step) => body.slice(0, end).indexOf(step))
+  assert.ok(at.every((i) => i > 0) && at[0]! < at[1]! && at[1]! < at[2]!, `in that order: ${steps.join(', ')}`)
+  assert.match(server, /inheritsTurn: \(\) => privateLifeInherits\(privatePriorLifeSeen, privateClaudeStartMs\(\)\)/)
 })
