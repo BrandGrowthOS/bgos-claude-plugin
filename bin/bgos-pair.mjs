@@ -48,6 +48,7 @@
 
 import { execFile } from 'node:child_process'
 import { mkdir, writeFile, chmod, rm } from 'node:fs/promises'
+import * as nodeFs from 'node:fs'
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { join, dirname, resolve as resolvePath, win32 as win32Path } from 'node:path'
@@ -62,7 +63,8 @@ import { installHoaiCli } from './hoai-core.mjs'
 import { preseedClaudeTrust } from '../lib/claude-preseed.mjs'
 import { identityFilePath, identityFromMe, writeAgentIdentity } from '../lib/agent-identity.mjs'
 import { agentStateDir } from '../lib/agent-inventory.mjs'
-import { proveHostDirWritable, provisionSigningIdentity, readHostRecord, vaultHostDir } from '../lib/vault-host.mjs'
+import { provisionSigningIdentity, readHostRecord, readPendingIdentities, vaultHostDir, writePendingIdentities } from '../lib/vault-host.mjs'
+import { withSetupLock } from '../lib/vault-host-auto.mjs'
 import { createPrivateKey, createPublicKey, generateKeyPairSync } from 'node:crypto'
 import { refreshInstalledPlugin, refreshReportLines } from '../lib/installed-plugin-refresh.mjs'
 import { runClaudeCli } from '../lib/plugin-cli.mjs'
@@ -244,34 +246,36 @@ export function buildExchangeBody({ code, deviceLabel, version, intendedAssistan
  * identity the server knows, and a freshly paired agent used to have none.
  *
  * The identity is made HERE, on this computer, and never leaves it:
- *   1. before the exchange: the identity already in this agent's vault host
- *      file when the agent is pinned (--assistant-id) and the file has one, so
- *      pairing again keeps the key the owner may have pinned; otherwise a new
- *      Ed25519 key, held in memory only;
+ *   1. before the exchange, when the agent is pinned (--assistant-id): the
+ *      identity an earlier pairing offered and never got an answer for, else
+ *      the one already in this agent's vault host file, so pairing again
+ *      keeps the key the owner may have pinned; otherwise a new Ed25519 key,
+ *      held in memory only;
  *   2. the exchange carries its PUBLIC half (signing_public_key), so the
  *      server records it with the one time code that makes this pairing;
  *   3. once the agent is known, installAgentIdentity writes the private half
- *      into the agent's owner only vault host file (lib/vault-host.mjs, ACL
- *      checked on Windows) and only then asks the server, with this pairing's
- *      own token, to install exactly that public key for the agent. When that
- *      file already holds another identity, the order is reversed: the file
- *      is replaced only after the server installed the new key, so a 404 or a
- *      refusal leaves the computer holding the key the server trusts.
+ *      into an owner only file beside the agent's vault host file
+ *      (lib/vault-host.mjs, ACL checked on Windows) and only then asks the
+ *      server, with this pairing's own token, to install exactly that public
+ *      key for the agent. It becomes this computer's identity for the agent
+ *      only after the server installed it, so a 404 or a refusal leaves the
+ *      computer holding the key the server trusts, and no key it does not.
  * The private key is never printed, logged, sent or put in an environment
  * variable. Nothing here is ever fatal to pairing.
  */
 export async function agentIdentityForPairing({ home, requestedId, makeKey = () => generateKeyPairSync('ed25519') }) {
   const id = validAssistantIdText(requestedId)
   if (id) {
-    try {
-      const record = await readHostRecord(vaultHostDir(agentStateDir(home, id)))
-      if (record && String(record.assistantId) === id && record.signingSecret && record.identityPublic) {
-        return { secret: record.signingSecret, identityPublic: record.identityPublic }
-      }
-    } catch {
-      // A key file that cannot be used: pairing makes a new identity, and the
-      // write below replaces it only through the vault host module's own rules.
-    }
+    const dir = vaultHostDir(agentStateDir(home, id))
+    // A file that cannot be used here makes a new identity, and
+    // installAgentIdentity decides what may be replaced by it.
+    const waiting = await readPendingIdentities(dir, id).catch(() => [])
+    const record = await readHostRecord(dir).catch(() => null)
+    const stored = record && String(record.assistantId) === id
+      ? [{ secret: record.signingSecret, identityPublic: record.identityPublic }]
+      : []
+    const usable = [...waiting, ...stored].find(identityHalvesMatch)
+    if (usable) return usable
   }
   const pair = makeKey()
   return {
@@ -285,19 +289,25 @@ const validAssistantIdText = (value) => {
   return /^[1-9]\d*$/.test(text) ? text : null
 }
 
+/** How often one step is tried: a key file check that could not run, an install with no clear answer. */
+const IDENTITY_TRIES = 3
+const INSTALL_TIMEOUT_MS = 15_000
+/** Longer than a lock a dead run left behind lasts (lib/vault-host-auto.mjs), so that one is always taken over. */
+const IDENTITY_LOCK_WAIT_MS = 75_000
+
+const holdsIdentity = (record, identity) =>
+  record?.identityPublic === identity.identityPublic && record?.signingSecret === identity.secret
+
 /** Store the identity in the agent's vault host file and read it back; true when the file now holds it. */
-async function storeAgentIdentity(dir, id, identity) {
-  try {
-    let record = null
-    try { record = await readHostRecord(dir) } catch {}
-    if (record?.identityPublic !== identity.identityPublic) {
-      await provisionSigningIdentity(dir, id, identity.secret)
-    }
-    const stored = await readHostRecord(dir)
-    return stored?.identityPublic === identity.identityPublic
-  } catch {
-    return false
+async function storeAgentIdentity(dir, id, identity, security, pauseMs) {
+  for (let attempt = 1; attempt <= IDENTITY_TRIES; attempt++) {
+    try {
+      await provisionSigningIdentity(dir, id, identity.secret, undefined, security)
+      if (holdsIdentity(await readHostRecord(dir, undefined, security), identity)) return true
+    } catch {}
+    if (attempt < IDENTITY_TRIES) await sleep(pauseMs * attempt)
   }
+  return false
 }
 
 /** True when the private half really is the public half's key, checked before anything is sent. */
@@ -312,72 +322,132 @@ function identityHalvesMatch(identity) {
 }
 
 /**
- * Step 3 of agentIdentityForPairing. Returns what happened, as one of:
- * 'installed' | 'not_offered' (an older server) | 'refused' | 'store_failed' | 'unreachable',
- * with `kept: true` when this computer kept the agent's earlier identity.
- *
- * appsidentfix1 F3: when the agent's vault host file already holds ANOTHER
- * identity (pairing again without --assistant-id makes a new key), that file
- * is the key the server may trust and the owner may have pinned. It is never
- * replaced on the strength of a pairing alone: the new key is offered first,
- * held in memory, and written only after the server answers installed. On a
- * 404, a refusal or no answer the file, its registration and its pin are
- * exactly as they were. A home with no identity yet stores first, as before,
- * so a key the computer cannot keep is never installed.
- *
- * appsidentfix2: the record is read once, here, and the kept path never
- * writes it back. The write proof is a temporary file of the same atomic
- * owner only write (proveHostDirWritable), so a pin another process wrote
- * after this read is never put back to the older record. When the server
- * installed the key and this computer still could not store it, the result
- * says so (`installed: true`): only the owner changing the key helps then.
+ * Ask the server to install the key this pairing presented. 'unclear' is an
+ * answer that does not say whether it did: none at all, a busy or failing
+ * server, or a success cut off before its body. The server answers the same
+ * key again with installed, so an unclear answer is asked again. After one,
+ * only a 409 (the server read the agent's key and it is not this one) counts
+ * as a refusal.
  */
-export async function installAgentIdentity({ home, assistantId, identity, apiBase, pairingId, pairingToken, fetchImpl = fetch }) {
+async function askInstall({ id, identity, apiBase, pairingId, pairingToken, fetchImpl, pauseMs }) {
+  for (let attempt = 1; ; attempt++) {
+    let answer = null
+    try {
+      answer = await postJson(
+        `${apiBase}/integrations/pairings/${encodeURIComponent(String(pairingId))}/signing-key`,
+        { assistant_id: Number(id), signing_public_key: identity.identityPublic },
+        { 'X-BGOS-Pairing': pairingToken },
+        (url, init) => fetchImpl(url, { ...init, signal: AbortSignal.timeout(INSTALL_TIMEOUT_MS) }),
+      )
+    } catch {}
+    if (answer?.ok && answer.body?.installed === true) return { kind: 'installed' }
+    const clear = answer && answer.status < 500 && ![408, 425, 429].includes(answer.status) && !(answer.ok && answer.body === null)
+    if (clear && (attempt === 1 || answer.status === 409)) {
+      if (answer.status === 404) return { kind: 'not_offered' }
+      // Printed on the person's terminal, so one plain line or none of it.
+      const text = answer.body?.message
+      const plain = typeof text === 'string' && text.length <= 300 && !/[\u0000-\u001f\u007f-\u009f]/.test(text)
+      return { kind: 'refused', message: plain ? text : `HTTP ${answer.status}` }
+    }
+    if (attempt === IDENTITY_TRIES) return { kind: 'unclear' }
+    await sleep(pauseMs * attempt)
+  }
+}
+
+/**
+ * Step 3 of agentIdentityForPairing. Returns what happened, as one of:
+ *   'installed'     the server and this computer hold the same key;
+ *   'not_offered'   an older server without the route;
+ *   'refused'       with the server's sentence;
+ *   'unreachable'   no clear answer, so the key may or may not be installed;
+ *   'store_failed'  this computer could not store the key (`installed: true`
+ *                   when the server had already installed it);
+ *   'unreadable'    the agent's key file is there and could not be used;
+ *   'busy'          another set up of this agent's keys held the lock.
+ * `kept: true` means this computer still holds the identity it had before.
+ *
+ * The agent's vault host file may hold the key the server trusts and the owner
+ * pinned, so a pairing alone never replaces it:
+ *   - it is all done under the vault's own set up lock, so the daemon's zero
+ *     setup or a second pairing never writes between the read and the store;
+ *   - a file that is there and cannot be read (on Windows a slow PowerShell is
+ *     enough) is not a missing one: after a few tries nothing is asked or
+ *     written;
+ *   - the new key waits in a file beside the record (readPendingIdentities)
+ *     before the server is asked, and the record changes only after the server
+ *     installed it. A 404 or a refusal drops the waiting key and leaves the
+ *     record, its registration and its pin exactly as they were;
+ *   - with no clear answer the waiting key stays, and the next pairing with
+ *     --assistant-id offers it again, which settles it either way. An agent
+ *     with no earlier identity uses it at once: there is nothing to lose.
+ *
+ * @param {{ home: string, assistantId: unknown, identity: { secret: string, identityPublic: string },
+ *   apiBase: string, pairingId: unknown, pairingToken: string, fetchImpl?: typeof fetch,
+ *   security?: import('../lib/vault-host.mjs').VaultSecurity, pauseMs?: number,
+ *   lock?: { staleMs?: number, waitMs?: number, beatMs?: number } }} input
+ * @returns {Promise<{ kind: string, kept?: boolean, installed?: boolean, message?: string }>}
+ */
+export async function installAgentIdentity({ home, assistantId, identity, security, pauseMs = 300, lock, fetchImpl = fetch, ...server }) {
   const id = validAssistantIdText(assistantId)
-  if (!id || !identity?.secret || !identity?.identityPublic) return { kind: 'store_failed' }
+  if (!id || !identityHalvesMatch(identity)) return { kind: 'store_failed' }
   const dir = vaultHostDir(agentStateDir(home, id))
-  let existing = null
-  try { existing = await readHostRecord(dir) } catch {}
-  const kept = Boolean(existing?.signingSecret && existing?.identityPublic && existing.identityPublic !== identity.identityPublic)
-  if (kept) {
-    if (!identityHalvesMatch(identity)) return { kind: 'store_failed', kept }
-    // Prove the folder takes the atomic write before the server is asked, so
-    // a folder that cannot take the new key never gets a key installed on the
-    // server. Only a temporary file is written: the record stays as it is.
-    try { await proveHostDirWritable(dir) } catch { return { kind: 'store_failed', kept } }
-  } else if (!(await storeAgentIdentity(dir, id, identity))) {
+  const waitOn = (identities) => writePendingIdentities(dir, id, identities, undefined, security)
+
+  const work = async () => {
+    let existing
+    for (let attempt = 1; ; attempt++) {
+      try {
+        existing = await readHostRecord(dir, undefined, security)
+        break
+      } catch (error) {
+        // A damaged file stays damaged; a check that could not run may work next time.
+        if (error?.code !== 'VAULT_HOST_KEY_EXPOSED' || attempt === IDENTITY_TRIES) return { kind: 'unreadable' }
+        await sleep(pauseMs * attempt)
+      }
+    }
+    if (existing && String(existing.assistantId) !== id) return { kind: 'unreadable' }
+    const kept = Boolean(existing?.signingSecret || existing?.identityPublic)
+    const stored = holdsIdentity(existing, identity)
+
+    let others = []
+    if (!stored) {
+      try {
+        others = (await readPendingIdentities(dir, id, undefined, security)).filter((i) => i.identityPublic !== identity.identityPublic)
+        await waitOn([...others, identity])
+      } catch {
+        return { kind: 'store_failed', kept }
+      }
+    }
+    const store = () => storeAgentIdentity(dir, id, identity, security, pauseMs)
+    const answer = await askInstall({ ...server, id, identity, fetchImpl, pauseMs })
+    if (answer.kind === 'installed') {
+      if (!stored && !(await store())) return { kind: 'store_failed', installed: true }
+      await waitOn([]).catch(() => {})
+      return { kind: 'installed' }
+    }
+    if (answer.kind === 'unclear') {
+      if (!kept && (await store())) await waitOn(others).catch(() => {})
+      return { kind: 'unreachable', kept }
+    }
+    if (!stored) await waitOn(others).catch(() => {})
+    return { ...answer, kept }
+  }
+
+  try {
+    return (await withSetupLock(dir, nodeFs, work, { waitMs: IDENTITY_LOCK_WAIT_MS, ...lock })) ?? { kind: 'busy' }
+  } catch {
     return { kind: 'store_failed' }
   }
-  let answer
-  try {
-    answer = await postJson(
-      `${apiBase}/integrations/pairings/${encodeURIComponent(String(pairingId))}/signing-key`,
-      { assistant_id: Number(id), signing_public_key: identity.identityPublic },
-      { 'X-BGOS-Pairing': pairingToken },
-      fetchImpl,
-    )
-  } catch {
-    return { kind: 'unreachable', kept }
-  }
-  if (answer.ok && answer.body?.installed === true) {
-    // Confirmed: only now does the new identity replace the earlier one (and
-    // the earlier registration and pin, which described the earlier key).
-    if (kept && !(await storeAgentIdentity(dir, id, identity))) return { kind: 'store_failed', installed: true }
-    return { kind: 'installed' }
-  }
-  if (answer.status === 404) return { kind: 'not_offered', kept }
-  const message = typeof answer.body?.message === 'string' && answer.body.message.length <= 300 && !/[\r\n]/.test(answer.body.message)
-    ? answer.body.message
-    : `HTTP ${answer.status}`
-  return { kind: 'refused', message, kept }
 }
 
 /**
  * What helps an agent left without a working key. Not a pair again: once the
  * server holds a key for the agent a pair again is refused (agentHasKey), and
  * a plain code pinned to an existing agent installs no key (appsidentfix2 B).
+ * A key HOAI mints for the owner is shown once and has to be stored here.
  */
-const OWNER_CHANGES_KEY = 'ask the owner to change this agent\'s key in HOAI'
+const ownerChangesKey = (assistantId) =>
+  `ask the owner to change this agent's key in HOAI (if HOAI shows a new key, store it here with \`hoai vault-host --assistant ${assistantId} --new-signing-key\`)`
 
 /**
  * The one line pairing prints for installAgentIdentity's result. Never a key.
@@ -387,32 +457,42 @@ const OWNER_CHANGES_KEY = 'ask the owner to change this agent\'s key in HOAI'
  * only when the server already holds that same key, so nothing needed doing;
  * after an owner rotation it is refused again (agentHasKey), and on a plain
  * code it is refused with notNamedByCode. Only the owner's key change helps.
+ * Pairing again is named in one case only: an answer that never came, where
+ * the offered key waits on this computer and offering it again settles it.
+ *
+ * @param {{ kind?: string, kept?: boolean, installed?: boolean, message?: string } | null | undefined} result
+ * @param {string} [assistantId]
  */
-export function agentIdentityLine(result) {
-  if (result?.kept && result.kind === 'refused') {
-    return `note: the server did not install a new signing key (${result.message}), so this computer keeps the agent's current signing key. If connected apps refuse this agent, ${OWNER_CHANGES_KEY}.`
-  }
-  if (result?.kept && result.kind !== 'installed') {
-    const why = result.kind === 'not_offered'
-      ? 'this HOAI server does not take an agent key at pairing yet'
-      : result.kind === 'unreachable'
-        ? 'could not reach the server to install a new signing key'
-        : 'the new signing key could not be used'
-    return `note: ${why}, so this computer keeps the agent's current signing key. Pair with --assistant-id to offer that key again.`
-  }
+export function agentIdentityLine(result, assistantId = '<id>') {
+  const owner = ownerChangesKey(assistantId)
+  const keeps = 'so this computer keeps the agent\'s current signing key'
+  const ifRefused = `If connected apps refuse this agent, ${owner}.`
   switch (result?.kind) {
     case 'installed':
       return 'this agent has its own signing key on this computer, so it can use connected apps.'
     case 'not_offered':
-      return 'note: this HOAI server does not take an agent key at pairing yet, so connected apps wait for the vault set up.'
+      return result.kept
+        ? `note: this HOAI server does not take an agent key at pairing yet, ${keeps}.`
+        : 'note: this HOAI server does not take an agent key at pairing yet, so connected apps wait for the vault set up.'
     case 'refused':
-      return `note: the server did not install this agent's signing key (${result.message}), so connected apps will refuse this agent; ${OWNER_CHANGES_KEY}.`
+      return result.kept
+        ? `note: the server did not install a new signing key (${result.message}), ${keeps}. ${ifRefused}`
+        : `note: the server did not install this agent's signing key (${result.message}), so connected apps will refuse this agent; ${owner}.`
     case 'unreachable':
-      return `note: could not reach the server to install this agent's signing key, so connected apps will refuse this agent; ${OWNER_CHANGES_KEY}.`
+      return result.kept
+        ? `note: the server did not confirm this agent's signing key, ${keeps}. If connected apps refuse this agent, pair again with --assistant-id ${assistantId} to settle which key it has.`
+        : `note: the server did not confirm this agent's signing key, so connected apps may refuse this agent. If they do, ${owner}.`
+    case 'unreadable':
+      return `note: this computer could not use the agent's key file, so pairing left it as it is and installed no new signing key. ${ifRefused}`
+    case 'busy':
+      return `note: another set up of this agent's keys did not finish on this computer, so pairing left them as they are. ${ifRefused}`
     default:
-      return result?.installed
-        ? `note: the server installed this agent's new signing key but this computer could not store it, so connected apps will refuse this agent; ${OWNER_CHANGES_KEY}.`
-        : `note: could not store this agent's signing key on this computer, so connected apps will refuse this agent; ${OWNER_CHANGES_KEY}.`
+      if (result?.installed) {
+        return `note: the server installed this agent's new signing key but this computer could not store it, so connected apps will refuse this agent; ${owner}.`
+      }
+      return result?.kept
+        ? `note: this computer could not store a new signing key, ${keeps}. ${ifRefused}`
+        : `note: could not store this agent's signing key on this computer, so connected apps will refuse this agent; ${owner}.`
   }
 }
 
@@ -2099,14 +2179,14 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
       '[bgos-pair] and one shared file cannot hold more than one identity. Each daemon pins BGOS_ASSISTANT_ID instead.',
     )
   }
-  // The agent's signing key (agentIdentityForPairing): stored on this computer
+  // The agent's signing key (agentIdentityForPairing): kept on this computer
   // first, then installed by this pairing's own token. Only for a known agent;
   // with none bound yet the identity is dropped and nothing is installed.
   if (assistantId != null) {
     const installed = await installAgentIdentity({
       home, assistantId, identity: agentIdentity, apiBase, pairingId, pairingToken, fetchImpl,
     })
-    const line = `[bgos-pair] ${agentIdentityLine(installed)}`
+    const line = `[bgos-pair] ${agentIdentityLine(installed, String(assistantId))}`
     if (installed.kind === 'installed') console.log(line)
     else console.error(line)
   } else {

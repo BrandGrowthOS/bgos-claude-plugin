@@ -52,26 +52,37 @@ for the owner.
 Pairing (`bin/bgos-pair.mjs`) makes the agent's Ed25519 identity on this
 computer, or keeps the one already in this file when the agent is pinned. The
 pair code carries only its public half (`signing_public_key` on
-`/integrations/pair-exchange`), the private half goes into this owner only
-file, and then this pairing's own token asks HOAI to install exactly that key
-(`POST /integrations/pairings/<id>/signing-key`). HOAI installs only the key
-the pair code carried, only for the one agent the pairing serves, only on an
-agent that has no signing key yet (or already has this very key), and only
-once per pairing. An agent that existed before the pairing takes a key only
-from a code the owner made for that agent: a plain "Add an agent" code pinned
-to it with `--assistant-id` carries no key onto it. So a freshly paired agent signs its own requests, and the
-connected apps tools work, with no vault step. The zero setup offer below
-then offers this same identity, so the vault adds a host key and nothing else.
+`/integrations/pair-exchange`), the private half goes into
+`vault-host.pending.json` beside this file, with the same owner only
+protection, and then this pairing's own token asks HOAI to install exactly
+that key (`POST /integrations/pairings/<id>/signing-key`). Once HOAI installed
+it, the key moves into this file and the waiting one is removed. HOAI installs
+only the key the pair code carried, only for the one agent the pairing serves,
+only on an agent that has no signing key yet (or already has this very key),
+and only once per pairing. An agent that existed before the pairing takes a
+key only from a code the owner made for that agent: a plain "Add an agent"
+code pinned to it with `--assistant-id` carries no key onto it. So a freshly
+paired agent signs its own requests, and the connected apps tools work, with
+no vault step. The zero setup offer below then offers this same identity, so
+the vault adds a host key and nothing else.
 
 An agent that already has a key keeps it: a pair code never moves it, and the
-owner changes it from HOAI (the rotation, or the zero setup accept). When this
-file already holds another identity and the agent pairs again without
-`--assistant-id`, the new key is offered to HOAI first and written here only
-after HOAI installed it, so a refusal or an older server leaves this file, its
-registration and the owner's pin exactly as they were. When pairing ends with
-the agent holding no working key (HOAI refused, no answer, or this computer
-could not store the key), pairing again does not help: pairing says to ask the
-owner to change this agent's key in HOAI.
+owner changes it from HOAI (the rotation, or the zero setup accept). A refusal
+or an older server leaves this file, its registration and the owner's pin
+exactly as they were, and leaves no key here that HOAI does not know. The same
+holds when this computer cannot read the file: pairing then asks for nothing
+and changes nothing. Pairing and the zero setup take turns on one lock, so
+neither replaces the key the other just put in place.
+
+HOAI answers an install of the same key twice with the same answer, so pairing
+asks up to three times when an answer is lost. If none comes, the offered key
+stays in `vault-host.pending.json` and this file keeps the earlier one; pair
+again with `--assistant-id <id>` and the waiting key is offered first, which
+settles which key the agent has. In every other case that leaves the agent with
+no working key (HOAI refused, or this computer could not store the key),
+pairing says to ask the owner to change this agent's key in HOAI. A key HOAI
+shows the owner is stored with
+`hoai vault-host --assistant <id> --new-signing-key`.
 
 ## Setting up the host: nothing to do (0.90.0)
 

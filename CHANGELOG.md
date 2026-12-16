@@ -6,6 +6,8 @@ Notable changes to the HOAI Claude Code plugin.
 
 Pairing now gives a new agent a signing identity for connected apps. Only its public key travels with the pair code. The private key stays in the agent's vault on this computer. When pairing an existing agent, the plugin keeps its current identity and pin until the server accepts the replacement. If the agent has no working key or the server refuses the offered key, pairing directs the owner to change the agent's key in HOAI.
 
+Pairing asks again when an answer is lost. If none comes, the offered key waits in the vault until you pair again with `--assistant-id`. If the computer cannot read the agent's key file, or another setup is using it, pairing leaves the key alone and says so.
+
 ## 0.92.34
 
 When your agent refuses an action because someone other than you reached its current turn, the refusal now says who and through which message, for example "their message in chat 20". The refusal itself is unchanged; this makes each one checkable against the messages that reached the turn.

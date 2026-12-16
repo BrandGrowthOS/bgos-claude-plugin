@@ -21,16 +21,18 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { mkdtemp, mkdir, readdir, readFile, rm } from 'node:fs/promises'
+import { chmod, mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { generateKeyPairSync } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { text } from 'node:stream/consumers'
 
-import { agentIdentityLine, main, PAIR_EXIT_CODES } from '../bin/bgos-pair.mjs'
+import { agentIdentityForPairing, agentIdentityLine, installAgentIdentity, main, PAIR_EXIT_CODES } from '../bin/bgos-pair.mjs'
 import { authHeaders, loadCredentialsFile, resolveAuth, resolveCredentialsPath } from '../lib/agent-credentials.ts'
 import { agentSigningSecret, handleAppsTool } from '../lib/apps-tools.ts'
 import { boundedFetch } from '../lib/bounded-fetch.ts'
-import { hostPinStatus, readHostRecord, writeHostRecord } from '../lib/vault-host.mjs'
+import { hostPinStatus, provisionSigningIdentity, readHostRecord, writeHostRecord } from '../lib/vault-host.mjs'
+import { ensureAutoHost } from '../lib/vault-host-auto.mjs'
 import { a2aKeyId, checkSignedRequest } from './fixtures/vault-server-contract.ts'
 
 const BACKEND = 'https://rig.test'
@@ -290,7 +292,7 @@ test('an older backend that installs no key: pairing still succeeds and says so 
   const { home, code, output } = await pairFresh(server.fetchImpl as typeof fetch)
   try {
     assert.equal(code, PAIR_EXIT_CODES.DONE)
-    assert.match(output, /connected apps/i)
+    assert.match(output, /does not take an agent key at pairing yet, so connected apps wait for the vault set up/)
     const { result } = await appsList(home, server.state)
     assert.equal(result.isError, true)
   } finally {
@@ -445,9 +447,12 @@ test('the server installed the new key but this computer could not store it: the
     }
     assert.equal(code, PAIR_EXIT_CODES.DONE, output)
     assert.ok(second.state.installedKey, 'the server did install the new key')
+    assert.match(output, /the server installed this agent's new signing key but this computer could not store it/)
     assert.match(output, OWNER_REMEDY)
     assert.doesNotMatch(output, /pair(ed)? again/i)
     assert.ok(!output.includes(second.state.installedKey!), 'no key is printed')
+    const waiting = await agentIdentityForPairing({ home, requestedId: String(AGENT) })
+    assert.equal(waiting.identityPublic, second.state.installedKey, 'the installed key is not lost: it waits beside the record')
   } finally {
     await rm(home, { recursive: true, force: true })
   }
@@ -515,4 +520,274 @@ test('pairing again that keeps the pinned identity never rewrites the record it 
   } finally {
     await rm(home, { recursive: true, force: true })
   }
+})
+
+/**
+ * The review of the merged change (0.92.36). Each case below is one way
+ * pairing could lose a key that worked, hold another key than the server, or
+ * say something that cannot help. They call the two pairing steps directly,
+ * against a server that holds one key and keeps the real route's rules: the
+ * same key is answered installed again, another key is refused.
+ */
+const PENDING = 'vault-host.pending.json'
+
+function newIdentity() {
+  const pair = generateKeyPairSync('ed25519')
+  return {
+    secret: pair.privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url'),
+    identityPublic: pair.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url'),
+  }
+}
+
+type Answer = (offered: string, state: { key: string | null, calls: number }) => Response | Promise<Response>
+
+function keyServer(key: string | null = null, answer?: Answer) {
+  const state = { key, calls: 0 }
+  const rules: Answer = (offered) => {
+    if (state.key && state.key !== offered) return Response.json({ message: SERVER_REFUSALS.agentHasKey }, { status: 409 })
+    state.key = offered
+    return Response.json({ installed: true })
+  }
+  const fetchImpl = (async (_input: string | URL | Request, init?: RequestInit) => {
+    state.calls++
+    const offered = JSON.parse(String(init?.body)).signing_public_key
+    return answer ? answer(offered, state) : rules(offered, state)
+  }) as typeof fetch
+  return { state, fetchImpl, rules }
+}
+
+const install = (home: string, identity: ReturnType<typeof newIdentity>, fetchImpl: typeof fetch, more: Record<string, unknown> = {}) =>
+  installAgentIdentity({ home, assistantId: AGENT, identity, apiBase: API, pairingId: PAIRING, pairingToken: TOKEN, fetchImpl, pauseMs: 1, ...more })
+
+/** A home whose agent already has a registered and pinned identity. */
+async function homeWithIdentity(t: { after: (fn: () => unknown) => void }, pinned = true) {
+  const home = await mkdtemp(join(tmpdir(), 'signing-identity-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const dir = join(home, '.bgos-agent', String(AGENT), 'vault')
+  const identity = newIdentity()
+  await provisionSigningIdentity(dir, AGENT, identity.secret)
+  if (pinned) {
+    const record = await readHostRecord(dir)
+    const keys = { publicKey: record.publicKey, identityPublic: record.identityPublic }
+    await writeHostRecord(dir, { ...record, registration: keys, pin: keys })
+  }
+  return { home, dir, identity }
+}
+
+async function emptyHome(t: { after: (fn: () => unknown) => void }) {
+  const home = await mkdtemp(join(tmpdir(), 'signing-identity-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  return { home, dir: join(home, '.bgos-agent', String(AGENT), 'vault') }
+}
+
+/** Windows access lists that are always private, with `fails` reads that could not run and a pause per check. */
+function windowsSecurity({ fails = 0, pauseMs = 0 } = {}) {
+  const acl = { ownerSid: 'S-1-5-21-1', userSid: 'S-1-5-21-1', protected: true, entries: [{ sid: 'S-1-5-21-1', type: 'Allow', rights: 2032127 }] }
+  const state = { fails }
+  const check = async () => {
+    if (pauseMs) await new Promise((done) => setTimeout(done, pauseMs))
+    return acl
+  }
+  return {
+    platform: 'win32',
+    readWindowsAcl: async () => {
+      if (state.fails > 0) { state.fails--; throw new Error('powershell timed out') }
+      return check()
+    },
+    restrictWindowsAcl: check,
+  }
+}
+
+for (const [name, fails, kind] of [
+  ['once', 1, 'refused'],
+  ['every time', Infinity, 'unreadable'],
+] as const) {
+  test(`a key file check that fails ${name} never makes pairing replace the working key`, async (t) => {
+    const { home, dir, identity } = await homeWithIdentity(t)
+    const before = await readFile(join(dir, 'vault-host.json'), 'utf8')
+    const server = keyServer(identity.identityPublic)
+    const result = await install(home, newIdentity(), server.fetchImpl, { security: windowsSecurity({ fails }) })
+    assert.equal(result.kind, kind)
+    assert.equal(await readFile(join(dir, 'vault-host.json'), 'utf8'), before, 'the key the server trusts and its pin are untouched')
+    assert.equal(server.state.key, identity.identityPublic)
+    if (kind === 'unreadable') assert.equal(server.state.calls, 0, 'nothing is asked for a file this computer cannot read')
+  })
+}
+
+test('a key file that holds another agent\'s keys is left alone and no key is installed', async (t) => {
+  const { home, dir } = await emptyHome(t)
+  const other = newIdentity()
+  await provisionSigningIdentity(dir, AGENT + 1, other.secret)
+  const server = keyServer()
+  const result = await install(home, newIdentity(), server.fetchImpl)
+  assert.equal(result.kind, 'unreadable')
+  assert.equal(server.state.calls, 0)
+  assert.equal((await readHostRecord(dir)).identityPublic, other.identityPublic)
+  assert.equal(await agentSigningSecret(home, String(AGENT)), undefined, 'and the apps tools never sign with it')
+})
+
+test('two pairings at once leave this computer holding the key the server holds', async (t) => {
+  const { home, dir } = await emptyHome(t)
+  const server = keyServer()
+  const results = await Promise.all([newIdentity(), newIdentity()].map((identity, i) =>
+    install(home, identity, server.fetchImpl, { security: windowsSecurity({ pauseMs: 3 + i * 4 }) })))
+  assert.deepEqual(results.map((r) => r.kind).sort(), ['installed', 'refused'])
+  assert.equal((await readHostRecord(dir)).identityPublic, server.state.key)
+})
+
+test('the daemon setting up its vault during a pairing never replaces the key pairing installed', async (t) => {
+  const { home, dir } = await emptyHome(t)
+  const server = keyServer()
+  const offers = (async () => Response.json({ status: 'offered' })) as unknown as typeof fetch
+  const [result] = await Promise.all([
+    install(home, newIdentity(), server.fetchImpl, { security: windowsSecurity({ pauseMs: 5 }) }),
+    ensureAutoHost({
+      stateDir: dir, assistantId: AGENT, ownerId: OWNER, apiBase: API, pairingToken: TOKEN,
+      fetch: offers, env: {}, security: windowsSecurity({ pauseMs: 8 }),
+    }),
+  ])
+  assert.equal(result.kind, 'installed')
+  assert.equal((await readHostRecord(dir)).identityPublic, server.state.key)
+})
+
+test('a set up that never lets go: pairing changes nothing and says so', async (t) => {
+  const { home, dir, identity } = await homeWithIdentity(t)
+  await writeFile(`${dir}.setup.lock`, '')
+  const server = keyServer(identity.identityPublic)
+  const result = await install(home, newIdentity(), server.fetchImpl, { lock: { waitMs: 60 } })
+  assert.equal(result.kind, 'busy')
+  assert.equal(server.state.calls, 0)
+  assert.match(agentIdentityLine(result), OWNER_REMEDY)
+})
+
+for (const [name, lose] of [
+  ['a lost answer', () => { throw new Error('socket hang up') }],
+  ['a 502 after the server installed', () => Response.json({ message: 'Bad Gateway' }, { status: 502 })],
+  ['an answer cut off after its status', () => new Response('{"instal', { status: 200 })],
+] as const) {
+  test(`${name} is asked again, and the same key is confirmed`, async (t) => {
+    const { home, dir } = await homeWithIdentity(t, false)
+    const offered = newIdentity()
+    const server = keyServer(null, async (key, state) => {
+      const answer = await server.rules(key, state)
+      return state.calls === 1 ? lose() : answer
+    })
+    const result = await install(home, offered, server.fetchImpl)
+    assert.equal(result.kind, 'installed')
+    assert.equal(server.state.calls, 2)
+    assert.equal((await readHostRecord(dir)).identityPublic, offered.identityPublic)
+    assert.deepEqual(await readdir(dir), ['vault-host.json'])
+  })
+}
+
+test('a key the server installed but never confirmed is kept on this computer, and pairing again with --assistant-id puts it in place', async (t) => {
+  const { home, dir, identity } = await homeWithIdentity(t, false)
+  const offered = newIdentity()
+  const server = keyServer(null, async (key, state) => {
+    await server.rules(key, state)
+    throw new Error('socket hang up')
+  })
+  const lost = await install(home, offered, server.fetchImpl)
+  assert.equal(lost.kind, 'unreachable')
+  assert.equal(server.state.key, offered.identityPublic, 'the server did install it')
+  assert.equal((await readHostRecord(dir)).identityPublic, identity.identityPublic, 'the earlier key is not replaced on a guess')
+  if (process.platform !== 'win32') assert.equal((await stat(join(dir, PENDING))).mode & 0o077, 0, 'the waiting key is owner only')
+  assert.match(agentIdentityLine(lost, String(AGENT)), /--assistant-id 5/)
+
+  // A pairing with no id in between offers another key, is refused, and must not forget the waiting one.
+  const again = keyServer(server.state.key)
+  assert.equal((await install(home, newIdentity(), again.fetchImpl)).kind, 'refused')
+
+  const next = await agentIdentityForPairing({ home, requestedId: String(AGENT) })
+  assert.equal(next.identityPublic, offered.identityPublic, 'the key that waits is the one offered again')
+  assert.equal((await install(home, next, again.fetchImpl)).kind, 'installed')
+  assert.equal((await readHostRecord(dir)).identityPublic, server.state.key)
+  assert.deepEqual(await readdir(dir), ['vault-host.json'], 'nothing waits any more')
+})
+
+test('a waiting key the server refuses is dropped and the working key is offered next time', async (t) => {
+  const { home, dir, identity } = await homeWithIdentity(t)
+  const down = keyServer(identity.identityPublic, () => { throw new Error('connect refused') })
+  assert.equal((await install(home, newIdentity(), down.fetchImpl)).kind, 'unreachable')
+  const up = keyServer(identity.identityPublic)
+  const waiting = await agentIdentityForPairing({ home, requestedId: String(AGENT) })
+  assert.notEqual(waiting.identityPublic, identity.identityPublic)
+  assert.equal((await install(home, waiting, up.fetchImpl)).kind, 'refused')
+  const record = await readHostRecord(dir)
+  assert.equal(record.identityPublic, identity.identityPublic)
+  assert.equal(hostPinStatus(record), 'pinned')
+  assert.equal((await agentIdentityForPairing({ home, requestedId: String(AGENT) })).identityPublic, identity.identityPublic)
+})
+
+test('the new key is already on this computer while the server decides', async (t) => {
+  const { home, dir } = await emptyHome(t)
+  let held = ''
+  const server = keyServer(null, async (key, state) => {
+    held = await readFile(join(dir, PENDING), 'utf8')
+    return server.rules(key, state)
+  })
+  const offered = newIdentity()
+  assert.equal((await install(home, offered, server.fetchImpl)).kind, 'installed')
+  assert.ok(held.includes(offered.secret), 'a crash right after the install cannot lose the key')
+  assert.deepEqual(await readdir(dir), ['vault-host.json'])
+})
+
+test('a new agent whose key this computer cannot store asks the server for nothing', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const { home, dir } = await emptyHome(t)
+  await mkdir(dir, { recursive: true, mode: 0o700 })
+  await chmod(dir, 0o500)
+  const server = keyServer()
+  try {
+    assert.equal((await install(home, newIdentity(), server.fetchImpl)).kind, 'store_failed')
+  } finally {
+    await chmod(dir, 0o700)
+  }
+  assert.equal(server.state.calls, 0)
+})
+
+for (const [name, status, kind] of [['has no install route', 404, 'not_offered'], ['refuses the key', 409, 'refused']] as const) {
+  test(`a server that ${name}: no uninstalled key is left as this agent's identity`, async (t) => {
+    const { home, dir } = await emptyHome(t)
+    const server = keyServer(null, () => Response.json({ message: 'no' }, { status }))
+    const result = await install(home, newIdentity(), server.fetchImpl)
+    assert.equal(result.kind, kind)
+    assert.equal(server.state.calls, 1, 'a plain answer is not asked again')
+    // hoai vault-host asks for the owner's key only while no identity is stored.
+    assert.equal(hostPinStatus(await readHostRecord(dir)), 'no_identity')
+    assert.deepEqual(await readdir(dir), [])
+  })
+}
+
+test('a stored identity whose halves do not belong together is never offered', async (t) => {
+  const { home, dir } = await homeWithIdentity(t, false)
+  const record = await readHostRecord(dir)
+  for (const identityPublic of [newIdentity().identityPublic, 'not a key']) {
+    await writeHostRecord(dir, { ...record, identityPublic })
+    const offered = await agentIdentityForPairing({ home, requestedId: String(AGENT) })
+    assert.notEqual(offered.identityPublic, identityPublic)
+    assert.notEqual(offered.secret, record.signingSecret)
+  }
+  const other = newIdentity()
+  await writeHostRecord(dir, { ...record, assistantId: AGENT + 1, signingSecret: other.secret, identityPublic: other.identityPublic })
+  assert.notEqual((await agentIdentityForPairing({ home, requestedId: String(AGENT) })).identityPublic, other.identityPublic)
+})
+
+test('a refusal that carries terminal control characters is not printed', async (t) => {
+  const { home } = await homeWithIdentity(t)
+  for (const message of ['\u001b[2Jcleared', '\u001b]0;title\u0007', 'two\nlines', '\u009b2J']) {
+    const server = keyServer(null, () => Response.json({ message }, { status: 409 }))
+    const line = agentIdentityLine(await install(home, newIdentity(), server.fetchImpl))
+    assert.doesNotMatch(line, /[\u0000-\u001f\u007f-\u009f]/)
+    assert.match(line, /HTTP 409/)
+  }
+})
+
+test('each line says what happened and where the owner\'s new key goes', () => {
+  assert.match(agentIdentityLine({ kind: 'store_failed', installed: true }), /the server installed this agent's new signing key but this computer could not store it/)
+  assert.match(agentIdentityLine({ kind: 'not_offered', kept: true }), /keeps the agent's current signing key/)
+  for (const result of [{ kind: 'refused', message: 'no' }, { kind: 'store_failed' }, { kind: 'unreachable' }, { kind: 'unreadable' }, { kind: 'busy' }]) {
+    assert.match(agentIdentityLine(result, '5'), /hoai vault-host --assistant 5 --new-signing-key/, result.kind)
+  }
+  // An answer that never came is not a refusal: the key may well work.
+  assert.doesNotMatch(agentIdentityLine({ kind: 'unreachable' }), /will refuse/)
 })
