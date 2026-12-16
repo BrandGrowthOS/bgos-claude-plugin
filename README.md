@@ -147,6 +147,18 @@ launchd / systemd --user
   transcript does not exist yet, never `--continue`. A resume that is rejected
   gets one fresh session, kept only once it stays up. `hoai-agent uninstall`
   keeps the pin, so the conversation survives a reinstall.
+- **The agent records its own start.** At every start of its claude, hoai
+  writes `~/.bgos-agent/<id>/start-record.json` (for its owner only): the
+  command it was started with, the folder, the node and claude it runs, and
+  the Claude account it runs with, as the config folder and the name and a
+  hash of each key, never a key itself. **Restart** in the app uses only this
+  record. It checks first that the record still works on this computer and
+  that it can start the agent as the same account, and it counts the restart
+  as done only when the agent that came back recorded the same folder and
+  account. An agent started before this record existed is left alone, and the
+  app says "This agent started before the Helper could record how; restart it
+  once by hand": start it once yourself (`hoai`, or `hoai-agent restart
+  --assistant <id>`) and Restart works from then on.
 - **The agent is told its own name.** `~/.bgos-agent/<id>/identity.md` (written
   at pairing, refreshed by the daemon at boot) rides every launch and relaunch
   as `--append-system-prompt-file`, so a global `~/.claude/CLAUDE.md` that names
