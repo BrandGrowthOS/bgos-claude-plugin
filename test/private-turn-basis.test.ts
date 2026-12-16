@@ -993,3 +993,28 @@ test('a card with no delivery behind it, run as a prompt whose forwarder line ne
   assert.deepEqual(await sendAdmitted(host), { ...message(first), askOwner: true })
   await checkMixed(host)
 })
+
+test('an owner message that takes a group summary while the CLI is busy, run as the first prompt of the next CLI turn, asks the owner', async t => {
+  const host = agentHost(t, { groups: true })
+  host.submit(host.card(ownerFrame('Earlier')))
+  host.groupSummary(steered)
+  const first = ownerFrame('Check the page')
+  // It goes out while the earlier turn still runs; the CLI queues it, and it runs after that turn's Stop.
+  const card = host.card(first)
+  host.stop()
+  host.submit(card)
+  assert.deepEqual(await sendAdmitted(host), { ...message(first), askOwner: true })
+  await checkMixed(host)
+})
+
+test('with the voice stamp on, an unstamped voice task pushed while the CLI is busy and run in the next CLI turn makes the owner\'s message there ask', async t => {
+  const host = agentHost(t, { voiceStamp: true })
+  host.submit(host.card(emailFrame('Outside content')))
+  const task = unstampedTask(host)
+  host.stop()
+  host.submit(task)
+  const first = ownerFrame('Check the page')
+  host.submit(host.card(first))
+  assert.deepEqual(await sendAdmitted(host), { ...message(first), askOwner: true })
+  await checkMixed(host)
+})
