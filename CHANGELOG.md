@@ -4,9 +4,9 @@ Notable changes to the HOAI Claude Code plugin.
 
 ## 0.92.37
 
-When someone else's words reach your agent's turn before your own message, browser actions and vault fills now ask you first, as email already did. Such words include an email, another agent's message, an outside reaction, a group chat summary placed in front of your message, and, when the server marks your own voice requests, a voice task it did not mark as yours. A tap on a button your agent posted counts as your go-ahead for 90 seconds after you tap it.
+When someone else's words reach your agent's turn before your own message, your agent now asks you first before it uses the browser, fills from your vault or sends email. Such words include an email, another agent's message, an outside reaction, a group chat summary placed in front of your message, and, when the server marks your own voice requests, a voice task it did not mark as yours. Before, only email asked, and only after some of these. A tap on a button your agent posted counts as your go-ahead for 90 seconds after you tap it.
 
-When the agent's background process restarts while the agent itself keeps running, or takes over from another such process, it cannot know what was passed to the agent before. Until the agent's current turn ends, browser actions, vault fills and email ask you first. An agent that starts fresh is not affected.
+If HOAI restarts in the background while your agent is working, your agent checks with you before using the browser, your vault or email until it finishes the task it is on. A freshly started agent is not affected.
 
 ## 0.92.34
 
