@@ -696,6 +696,13 @@ test('ACCTLOOP3: held because claude kept exiting after a refusal, the line says
   assert.doesNotMatch(line, /does not accept|new session/)
 })
 
+test('ACCTLOOP4: held because the new session after a switch kept exiting, the line says that and claims no refusal of it', async (t) => {
+  if (!ready(t)) return
+  const { line } = await stoppedLineFor(t, '2026-12-16 09:00:00 outcome=gate-held:account why=gate-refused:account fresh=refused exits=3 screen="Segmentation fault"\n')
+  assert.match(line, /STOPPED: agent 42 is not started again\. After a Claude account switch it got a new session, and Claude Code exited on 3 launches of that one: "Segmentation fault"\. The old conversation stays on the other account\. Sign in with the account this agent should use \(run claude, then \/login\)\. Then restart the agent: hoai-agent restart --assistant 42$/)
+  assert.doesNotMatch(line, /refuses it/)
+})
+
 test('gatefix2: a hold whose key was pressed and ignored does not say "nothing was pressed"', async (t) => {
   if (!ready(t)) return
   // why=key-ignored:<gate> (gatefix3; gatefix2 said no-live-marker): the block read the gate and

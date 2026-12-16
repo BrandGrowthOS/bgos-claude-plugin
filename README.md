@@ -265,18 +265,24 @@ the one signed in now:
   when that is refused too. The conversation is never replaced for this. For that
   sentence, signing in to another account gets one more restart.
 - One of them cannot be read: only Claude's own words that the session belongs to
-  another account count as a difference.
+  another account count as a difference, and not when they may be an old line of
+  the conversation that Claude paints again.
 
-After a refusal, a claude that exits at once is no reason for a new session
-either: hoai starts the same session again, and stops after three such exits in
-five minutes. Once the session has answered again, exit 10 above applies as usual.
+A refusal stands until the session gives a real answer again. While it stands, a
+claude that exits by itself, at once or later, is no reason for a new session, and
+the agent keeps its identity: hoai starts the same session again, and stops after
+three such exits within an hour. (Only when the two accounts are known to differ
+does the third exit lead to the new session instead.) Once the session has
+answered, the old refusal is history: exit 10 above applies as usual, and its
+words, painted again, mean nothing.
 
 The agent's chat says once when the conversation changed. If the session is
-refused again after that, hoai stops there, tells the owner once, and writes
-`account-refused` (the session stays up) or `gate-held:account ...` with
+refused again after that, hoai stops there, tells the owner once for each stop,
+and writes `account-refused` (the session stays up) or `gate-held:account ...` with
 `fresh=refused` or `restarted=refused` (it never came up; `exits=3` when claude
 kept exiting) to `launch-status`. Sign in with the account the agent should use,
-then restart the agent.
+and with the organization its conversation began in if the account has more than
+one, then restart the agent.
 `~/.bgos-agent/<id>/account-switch.json` remembers the sessions and what was done,
 so the rule holds across restarts. While HOAI's own move to a saved account is
 open, that move decides; when it fails, the agent goes back to its own login and
@@ -306,8 +312,8 @@ launch-status. Ending the task (TERM or HUP) stops it without a relaunch. It
 works the same on macOS and Linux, for an agent you keep running by hand, with or
 without a terminal. There it also stops, instead of relaunching, when the account
 signed in refuses the agent on its start up screen (exit 9, see above). On every
-system it stops when claude exits at once three times in five minutes after such a
-refusal.
+system it stops when claude exits by itself three times within an hour after such a
+refusal, with no answer in between.
 
 **A start that is not proven healthy is relaunched once.** On Windows every
 launch shows the dev-channels gate, and a hidden helper

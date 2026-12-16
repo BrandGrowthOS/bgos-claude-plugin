@@ -15,18 +15,22 @@ import {
   accountNoticeText,
   accountRefusalIn,
   accountRefusalWords,
+  accountRule,
   accountScreenIn,
   accountSwitchBody,
   decideAccountRefusal,
+  learnLogin,
   loginKeyOf,
   ownerMainChat,
   parseAccountNotice,
   parseAccountSwitch,
   postAccountNotice,
   quotesAccountRefusal,
+  refusalPaintedIn,
   refusalStands,
   rememberSession,
   sameLogin,
+  screenRefusal,
   sessionOwnerKey,
 } from '../lib/account-refusal.mjs'
 import { accountNoticeChat, createAccountNoticeIntake } from '../lib/account-notice.ts'
@@ -190,6 +194,109 @@ test("a conversation that quotes a refusal anywhere is known, however the words 
   // Counted as a quote, it hid the same refusal on the start up screen of the restart (ACCTLOOP3).
   for (const words of WORDS) assert.equal(quotesAccountRefusal([answer(1), refusal(2, words)].join('\n')), false, words)
   assert.equal(quotesAccountRefusal([refusal(1), owner(2, WORDS[0]!)].join('\n')), true, 'a quote beside it still counts')
+  // Once the session has answered, that refusal is history that claude paints again (ACCTLOOP4).
+  for (const words of WORDS) assert.equal(quotesAccountRefusal([refusal(1, words), answer(2)].join('\n')), true, words)
+  assert.equal(quotesAccountRefusal([refusal(1), answer(2), refusal(3)].join('\n')), false, 'refused again: it stands again')
+})
+
+// -- ACCTLOOP4: the one rule ------------------------------------------------------------------------------
+
+/** One event put to the rule, and what it says, as `decide` above. */
+const rule = (over: Record<string, unknown>): any =>
+  accountRule({ event: 'exited', sessionId: OLD, words: null, record: NONE, owner: A, login: A, answeredAt: null, now: 10 * HOUR, newId: () => FRESH, ...over } as any)
+
+test('the rule, no refusal standing: an exit is none of its business, whatever happened before', () => {
+  assert.deepEqual(rule({}), { action: 'none' })
+  const settled = { ...NONE, stopped: OLD, relaunched: { sessionId: OLD, at: 5 * HOUR, exits: [5 * HOUR, 5 * HOUR] } }
+  assert.deepEqual(rule({ record: settled, answeredAt: 6 * HOUR }), { action: 'none' })
+  assert.deepEqual(rule({ record: settled, answeredAt: 6 * HOUR, moved: true }), { action: 'none' })
+})
+
+test("the rule, a refusal standing: every exit counts within the hour, the third is the stop, and a person's restart has three of its own", () => {
+  let record: any = NONE
+  const exit = (now: number, over = {}) => {
+    const out = rule({ record, refused: 'sign_in', now, ...over })
+    record = out.record
+    return out.action === 'stop' ? `stop ${out.outcome} ${out.exits} ${out.tell}` : out.action
+  }
+  assert.deepEqual([exit(HOUR), exit(1.4 * HOUR), exit(1.8 * HOUR)], ['again', 'again', 'stop keeps_exiting 3 true'])
+  assert.deepEqual([exit(1.9 * HOUR), exit(2 * HOUR), exit(2.1 * HOUR)], ['again', 'again', 'stop keeps_exiting 3 false'], 'told once')
+  assert.deepEqual([exit(4 * HOUR), exit(5 * HOUR), exit(6 * HOUR), exit(7 * HOUR)], ['again', 'again', 'again', 'again'], 'an hour apart each')
+  // It answered, and is refused again: another refusal, with its own count and its own notice.
+  const answered = { answeredAt: 7.5 * HOUR }
+  assert.deepEqual([exit(8 * HOUR, answered), exit(8.1 * HOUR, answered), exit(8.2 * HOUR, answered)], ['again', 'again', 'stop keeps_exiting 3 true'])
+})
+
+test('the rule, the third exit: the one new session when the login is known to differ, else the conversation is kept', () => {
+  const twice = { ...NONE, relaunched: { sessionId: OLD, at: 9 * HOUR, exits: [9.8 * HOUR, 9.9 * HOUR] } }
+  const third = (over: Record<string, unknown>) => {
+    const out = rule({ record: twice, words: 'account', ...over })
+    return out.action === 'stop' ? out.outcome : `${out.action} ${out.sessionId === OLD ? 'old' : 'fresh'}`
+  }
+  assert.equal(third({ login: B }), 'fresh fresh')
+  assert.equal(third({ login: B, words: null, refused: 'account' }), 'fresh fresh')
+  assert.equal(third({ login: B, words: 'sign_in', refused: 'account' }), 'keeps_exiting', 'the last words outrank the older ones')
+  assert.equal(third({ login: B, words: null }), 'keeps_exiting', 'nothing names another account')
+  for (const login of [A, null]) assert.equal(third({ login }), 'keeps_exiting', String(login))
+  assert.equal(third({ login: B, moved: true }), 'moved old', "HOAI's own move comes first")
+  const fresh = { ...NONE, freshSession: OLD, at: 9 * HOUR, sessions: [{ sessionId: OLD, login: B }], relaunched: twice.relaunched }
+  assert.equal(third({ record: fresh, login: B }), 'fresh_exits', 'the new session itself: never another one for the same login')
+})
+
+test('the rule, a refused session: what is done is in the record, and no id for a new session is a stop', () => {
+  const fresh = rule({ event: 'refused', words: 'account', login: B })
+  assert.deepEqual(fresh, {
+    action: 'fresh', sessionId: FRESH,
+    record: { freshSession: FRESH, at: 10 * HOUR, sessions: [{ sessionId: OLD, login: A }, { sessionId: FRESH, login: B }], restarted: null, relaunched: { sessionId: FRESH, at: 10 * HOUR, exits: [] }, stopped: null },
+  })
+  assert.deepEqual(rule({ event: 'refused', words: 'account' }).record.restarted, { sessionId: OLD, at: 10 * HOUR, login: A })
+  assert.equal(rule({ event: 'refused', words: 'account', login: B, newId: () => 'x' }).outcome, 'fresh_refused')
+  const twice = rule({ event: 'refused', words: 'account', sessionId: FRESH, record: fresh.record, owner: B, login: B, now: 11 * HOUR })
+  assert.deepEqual([twice.action, twice.outcome, twice.tell, twice.record.stopped], ['stop', 'fresh_refused', true, FRESH])
+  assert.equal(rule({ event: 'refused', words: 'account', sessionId: FRESH, record: twice.record, owner: B, login: B, now: 12 * HOUR }).tell, false)
+})
+
+test('words that may be an old line painted again: they prove another account only when the logins are known to differ', () => {
+  assert.equal(decide({ certain: false }), 'fresh', 'known to differ')
+  assert.equal(decide({ certain: false, login: null }), 'restart')
+  assert.equal(decide({ certain: false, owner: null }), 'restart')
+  const screen = (over: Record<string, unknown>) => screenRefusal({ named: 'account', screen: WORDS[0]!, lastWord: null, answeredAt: null, startedAt: 5, ...over } as any)
+  const worth = (certain: boolean, answered = false) => ({ words: 'account', answered, certain })
+  assert.deepEqual(screen({}), worth(true), 'the conversation holds no such words')
+  assert.deepEqual(screen({ lastWord: 'account' }), worth(false))
+  assert.deepEqual(screen({ lastWord: 'sign_in' }), worth(true), 'other words than the ones in it')
+  assert.deepEqual(screen({ lastWord: 'account', screen: 'Started as a Logged in as b' }), worth(true), 'the whole screen')
+  assert.deepEqual(screen({ answeredAt: 5 }), worth(true, true), 'it answered in this launch')
+  assert.deepEqual(screen({ answeredAt: 4 }), worth(true))
+  assert.deepEqual(screen({ answeredAt: 5, lastWord: 'account' }), worth(false), 'and was refused after that')
+})
+
+test('the rule, a session that had answered when its claude was ended over an old line: started again whatever the login is, the third time within the hour is the stop', () => {
+  let record: any = NONE
+  const mistaken = (now: number) => {
+    const out = rule({ event: 'refused', words: 'account', answered: true, login: B, record, answeredAt: now - 1, now })
+    record = out.record
+    return out.outcome ?? `${out.action} ${out.sessionId === OLD ? 'old' : 'fresh'}`
+  }
+  assert.deepEqual([mistaken(HOUR), mistaken(1.1 * HOUR), mistaken(1.2 * HOUR)], ['mistaken old', 'mistaken old', 'keeps_exiting'])
+  record = NONE
+  assert.deepEqual([mistaken(HOUR), mistaken(2 * HOUR), mistaken(3 * HOUR)], ['mistaken old', 'mistaken old', 'mistaken old'])
+})
+
+test('the last words of a claude that exits: which refusal they hold, if any', () => {
+  for (const words of WORDS) assert.equal(refusalPaintedIn(`Claude Code v2 > ${words} more`), accountRefusalWords(words), words)
+  for (const words of ['', null, 'Segmentation fault']) assert.equal(refusalPaintedIn(words), null)
+})
+
+test('the login a session answered on fills in what its transcript does not name, and changes nothing that is known', () => {
+  const learn = (owner: string | null, login: string | null, sessions: object[] = []) =>
+    learnLogin({ record: { ...NONE, sessions } as any, sessionId: OLD, owner, login })?.sessions ?? null
+  assert.deepEqual(learn(null, A), [{ sessionId: OLD, login: A }])
+  assert.deepEqual(learn('aaa.', A), [{ sessionId: OLD, login: A }])
+  assert.deepEqual(learn('aaa.', A, [{ sessionId: OLD, login: 'aaa.' }, { sessionId: FRESH, login: B }]), [{ sessionId: FRESH, login: B }, { sessionId: OLD, login: A }])
+  assert.equal(learn(A, B), null)
+  assert.equal(learn('aaa.', B), null, 'another account')
+  for (const login of [null, 'aaa.']) assert.equal(learn(null, login), null, String(login))
 })
 
 test("the launch status: refused for the account is the block's own verdict, never the words on the screen", () => {
@@ -218,7 +325,11 @@ test("the owner's words: the sentence from the brief, and one that says where it
   const exits = accountNoticeText({ outcome: 'keeps_exiting' })
   assert.match(exits, /^Claude refused this agent's session, and now Claude closes again each time it starts, so it stopped there\. Its conversation is kept\. /)
   assert.doesNotMatch(exits, /new session|account switch/)
-  for (const outcome of ['fresh_started', 'earlier_resumed', 'fresh_refused', 'restart_refused', 'keeps_exiting']) {
+  // ACCTLOOP4: the owner may not have heard of the new session yet; and the way out when only the organization differs.
+  const freshExits = accountNoticeText({ outcome: 'fresh_exits' })
+  assert.match(freshExits, /^Started a new session after the account switch, but Claude closes again each time it starts, so it stopped there\. The old conversation stays on the other account\. /)
+  assert.match(kept, /more than one organization, sign in to the one this conversation began in\./)
+  for (const outcome of ['fresh_started', 'earlier_resumed', 'fresh_refused', 'restart_refused', 'keeps_exiting', 'fresh_exits']) {
     assert.equal(parseAccountNotice(accountNoticeBody({ sessionId: FRESH, outcome, at: 0 }))?.outcome, outcome)
   }
   // Going back to the same session a second time is news again, not a duplicate the daemon drops.

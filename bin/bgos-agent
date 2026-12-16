@@ -1120,7 +1120,7 @@ case "$(cat "$sd/launch-status" 2>/dev/null)" in
     # hoai's own verdict, from before the screen's words (which could say anything).
     held_why="$(sed -n 's/^[^"]* why=\([^ ]*\).*/\1/p' "$sd/launch-status" 2>/dev/null | head -n 1)"
     # hoai started one new session on the current login after an account switch, and that was refused too.
-    case "$(sed 's/ screen=.*//' "$sd/launch-status" 2>/dev/null)" in *" fresh=refused"*) held_why="$held_why+fresh" ;; *" exits="*) held_why="$held_why+exits" ;; *" restarted=refused"*) held_why="$held_why+restarted" ;; esac
+    case "$(sed 's/ screen=.*//' "$sd/launch-status" 2>/dev/null)" in *" fresh=refused exits="*) held_why="$held_why+fresh+exits" ;; *" fresh=refused"*) held_why="$held_why+fresh" ;; *" exits="*) held_why="$held_why+exits" ;; *" restarted=refused"*) held_why="$held_why+restarted" ;; esac
     case "$held_why" in
       gate-refused:account+restarted|gate-refused:unfinished*)
         # Nothing shows that the login changed, so hoai restarted the same session once and replaced nothing.
@@ -1128,6 +1128,9 @@ case "$(cat "$sd/launch-status" 2>/dev/null)" in
       gate-refused:account+exits)
         # The claude started again after a refusal died at once each time: hoai replaced nothing for that.
         echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code refused this agent's session, and then exited at once on 3 launches in a row: \"${held_screen:-no words were read}\". Its conversation is kept. Sign in with the account this agent should use (run claude, then /login). Then restart the agent: hoai-agent restart --assistant $id" ;;
+      gate-refused:account+fresh+exits)
+        # The new session was started, and its claude ended each time: nothing says that it was refused.
+        echo "[$(ts)] STOPPED: agent $id is not started again. After a Claude account switch it got a new session, and Claude Code exited on 3 launches of that one: \"${held_screen:-no words were read}\". The old conversation stays on the other account. Sign in with the account this agent should use (run claude, then /login). Then restart the agent: hoai-agent restart --assistant $id" ;;
       gate-refused:account+fresh)
         echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code refuses it on the account this computer is signed in to now, in a new session too: \"${held_screen:-no words were read}\". Sign in with the account this agent should use (run claude, then /login). Then restart the agent: hoai-agent restart --assistant $id" ;;
       gate-refused:account)

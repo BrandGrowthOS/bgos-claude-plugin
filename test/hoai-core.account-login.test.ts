@@ -14,7 +14,7 @@ import { dirname, join } from 'node:path'
 import { test as nodeTest, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { EXIT_SUPERVISED_GATE, sessionTranscriptPath, superviseClaude } from '../bin/hoai-core.mjs'
+import { EXIT_SUPERVISED_GATE, EXIT_SUPERVISED_STARTUP_EXIT, sessionTranscriptPath, superviseClaude } from '../bin/hoai-core.mjs'
 import { scratchDir } from './helpers/scratch-dirs'
 
 const OLD = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -49,7 +49,7 @@ class Child extends EventEmitter {
 
 /** `run`: --keep-alive (one launcher that relaunches), the service (a launcher that ends with its claude,
  *  started again by run.sh) or a person at the terminal. */
-function rig(t: TestContext, { owner = 'A' as string | null, organization = 'o' as string | null, env = {} as Record<string, string>, run = 'keep-alive' as 'keep-alive' | 'service' | 'person' } = {}) {
+function rig(t: TestContext, { owner = 'A' as string | null, organization = 'o' as string | null, env = {} as Record<string, string>, run = 'keep-alive' as 'keep-alive' | 'service' | 'person', identity = false } = {}) {
   const home = realpathSync(scratchDir('hoai-login-'))
   const cwd = join(home, 'work')
   const state = join(home, '.bgos-agent', '41')
@@ -58,7 +58,7 @@ function rig(t: TestContext, { owner = 'A' as string | null, organization = 'o' 
     writeFileSync(path, text)
   }
   const json = (file: string) => (existsSync(join(state, file)) ? JSON.parse(readFileSync(join(state, file), 'utf8')) : null)
-  const login = (who: string, dir = home) => put(join(dir, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: who, organizationUuid: 'o' } }))
+  const login = (who: string, dir = home, org = 'o') => put(join(dir, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: who, organizationUuid: org } }))
   const clock = { ahead: 0 }
   const now = () => Date.now() + clock.ahead
   const line = (id: string, dir: string | null, entry: Record<string, unknown>) => {
@@ -74,6 +74,7 @@ function rig(t: TestContext, { owner = 'A' as string | null, organization = 'o' 
 
   put(join(cwd, '.bgos-agent-id'), '41')
   put(join(state, 'session-id'), OLD)
+  if (identity) put(join(state, 'identity.md'), 'You are Fixture, an agent.\n')
   login('A')
   if (owner) owned(OLD, owner)
   line(OLD, null, { type: 'assistant', timestamp: '2026-12-01T00:00:00Z', message: { model: 'claude-opus-5-5', content: 'months of work' } })
@@ -93,7 +94,7 @@ function rig(t: TestContext, { owner = 'A' as string | null, organization = 'o' 
       env: { BGOS_ASSISTANT_ID: '41', ...(run === 'service' ? { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: '41' } : {}), ...env },
       // The service does not start without one; nothing here runs it.
       hasExpect: run === 'service',
-      probeIdentityFlag: () => null,
+      probeIdentityFlag: () => (identity ? 'supported' : null),
       pidAlive: () => false,
       pidProcess: () => null,
       listProcesses: () => [],
@@ -131,6 +132,14 @@ function rig(t: TestContext, { owner = 'A' as string | null, organization = 'o' 
     answer: (id: string, dir: string | null = null) => said(id, dir, {}, { model: 'claude-opus-5-5', content: 'ok' }),
     /** The claude running now goes by itself, at once. */
     dies: (code = 1) => void spawns.at(-1)!.emit('exit', code, null),
+    /** The same while it was starting, with the words it had on screen (the gate block named no screen). */
+    diesSaying: (words: string) => {
+      put(join(state, 'launch-status'), `2026-12-15 20:00:00 outcome=exited-during-startup answered=[] rc=1 screen="${words}"\n`)
+      spawns.at(-1)!.emit('exit', EXIT_SUPERVISED_STARTUP_EXIT, null)
+    },
+    /** Which launches carried the agent's identity. */
+    identities: () => spawns.map((c) => c.args.includes('--append-system-prompt-file')),
+    noticeKey: () => json('account-notice.json')?.key ?? null,
     /** The refusal as a start up screen: the gate block names it in launch-status and ends that claude. */
     screen: (words = BELONGS) => {
       const why = words === FINISH ? 'unfinished' : 'account'
@@ -412,6 +421,248 @@ test('once the session has answered again, a quick death is an ordinary crash: t
   r.dies()
   await r.launched(3, 'the fresh retry')
   assert.deepEqual(r.shape(), ['resume old', 'resume old', 'create new1'])
+})
+
+// -- ACCTLOOP4: one rule, "a refusal stands until the session answers again" -----------------------------
+
+/** The claude running now goes by itself until hoai stops, `most` times at most, `ranMs` into each launch. */
+async function diesUntilHeld(r: ReturnType<typeof rig>, { most = 8, ranMs = 0, service = false } = {}): Promise<number> {
+  for (let n = 1; n <= most; n++) {
+    const before = { launches: r.spawns.length, ends: r.ends.length }
+    r.clock.ahead += ranMs
+    r.dies()
+    await until(() => r.spawns.length > before.launches || r.ends.length > before.ends, 'what follows the exit', r.shape)
+    if (r.ends.at(-1) === EXIT_SUPERVISED_GATE) return n
+    if (service) {
+      r.start()
+      await r.launched(before.launches + 1, 'the next launcher')
+    }
+  }
+  return assert.fail(`still started again after ${most} exits: ${JSON.stringify(r.shape())}`)
+}
+
+for (const run of ['keep-alive', 'service'] as const) {
+  test(`${run}: after a real switch the NEW session is the one that exits, before it wrote a transcript: the third exit is the stop`, async (t) => {
+    const r = rig(t, { run })
+    r.start()
+    await r.launched(1, 'the first launch')
+    r.login('B')
+    r.refuse(OLD)
+    await r.launched(2, 'the new session')
+    assert.equal(await diesUntilHeld(r, { service: run === 'service' }), 3)
+    assert.deepEqual(r.shape(), ['resume old', 'create new1', 'create new1', 'create new1'])
+    assert.equal(r.notice(), 'fresh_exits', 'the owner hears of the new session and of the stop')
+    assert.match(r.status(), / outcome=gate-held:account why=gate-refused:account fresh=refused exits=3 /)
+  })
+
+  test(`${run}: after a real switch the new session is refused too and then exits each time: the third exit is the stop, and the owner was told once`, async (t) => {
+    const r = rig(t, { run })
+    r.start()
+    await r.launched(1, 'the first launch')
+    r.login('B')
+    r.refuse(OLD)
+    await r.launched(2, 'the new session')
+    r.owned(IDS[0]!, 'B')
+    r.refuse(IDS[0]!)
+    await until(() => r.notice() === 'fresh_refused', 'the stop inside the session', r.shape)
+    const told = r.noticeKey()
+    assert.equal(await diesUntilHeld(r, { service: run === 'service' }), 3)
+    assert.deepEqual(r.shape(), ['resume old', 'create new1', 'resume new1', 'resume new1'])
+    assert.equal(r.noticeKey(), told)
+  })
+
+  test(`${run}: a claude that runs 26 s and then exits, every time after a refusal, is counted like one that exits at once`, async (t) => {
+    const r = rig(t, { run })
+    r.start()
+    await r.launched(1, 'the first launch')
+    r.refuse(OLD, FINISH)
+    await r.launched(2, 'the one restart')
+    assert.equal(await diesUntilHeld(r, { ranMs: 26_000, service: run === 'service' }), 3)
+    assert.deepEqual(r.shape(), ['resume old', 'resume old', 'resume old', 'resume old'])
+    assert.equal(r.notice(), 'keeps_exiting')
+  })
+
+  test(`${run}: exits after a refusal never take the agent's identity`, async (t) => {
+    const r = rig(t, { run, identity: true })
+    r.start()
+    await r.launched(1, 'the first launch')
+    r.refuse(OLD, FINISH)
+    await r.launched(2, 'the one restart')
+    assert.equal(await diesUntilHeld(r, { service: run === 'service' }), 3)
+    assert.deepEqual(r.identities(), [true, true, true, true])
+    assert.equal(r.pin(), 'old')
+  })
+}
+
+test('three exits far apart are no loop: a session that has had nothing to answer since its restart is not held for them', async (t) => {
+  const r = rig(t)
+  r.start()
+  await r.launched(1, 'the first launch')
+  r.refuse(OLD, FINISH)
+  await r.launched(2, 'the one restart')
+  for (const n of [3, 4, 5, 6]) {
+    r.clock.ahead += HOUR
+    r.dies()
+    await r.launched(n, `launch ${n}`)
+  }
+  assert.deepEqual(r.ends, [])
+  assert.equal(r.pin(), 'old')
+})
+
+test('a real switch in a conversation that quotes the words, claude exiting on the screen: the third exit leads to the one new session, not to a hold', async (t) => {
+  const r = rig(t, { run: 'service' })
+  r.login('B')
+  r.start()
+  await r.launched(1, 'the first launch')
+  for (const n of [1, 2]) {
+    r.diesSaying(BELONGS)
+    await r.ended(n, `launcher ${n}`)
+    r.start()
+    await r.launched(n + 1, `launch ${n + 1}`)
+  }
+  r.diesSaying(BELONGS)
+  await r.launched(4, 'the new session')
+  assert.deepEqual(r.shape(), ['resume old', 'resume old', 'resume old', 'create new1'])
+  assert.equal(r.notice(), 'fresh_started')
+})
+
+test('the same account in another organization, the transcript naming none: the organization the session answered in is remembered, so the switch is known', async (t) => {
+  const r = rig(t, { organization: null })
+  r.start()
+  await r.launched(1, 'the first launch')
+  r.answer(OLD)
+  await looks()
+  r.login('A', r.home, 'o2')
+  r.refuse(OLD)
+  await r.launched(2, 'the new session')
+  assert.deepEqual(r.shape(), ['resume old', 'create new1'])
+  // And back again: the old conversation is known by its organization now.
+  r.answer(IDS[0]!)
+  await looks()
+  r.login('A')
+  r.refuse(IDS[0]!)
+  await r.launched(3, 'the old conversation')
+  assert.equal(r.shape()[2], 'resume old')
+})
+
+test('a login that changed while claude ran is not what its answer is remembered by', async (t) => {
+  const r = rig(t, { organization: null })
+  r.start()
+  await r.launched(1, 'the first launch')
+  r.login('A', r.home, 'o2')
+  r.answer(OLD)
+  await looks()
+  assert.equal(r.record(), null)
+})
+
+test('a stop, fixed by the owner, and refused again half an hour after it answered: the owner is told again, also when the launcher never saw the answer', async (t) => {
+  const r = rig(t, { run: 'service' })
+  r.start()
+  await r.launched(1, 'the first launch')
+  r.refuse(OLD, FINISH)
+  await r.launched(2, 'the one restart')
+  r.refuse(OLD, FINISH)
+  await until(() => r.notice() === 'restart_refused', 'the first stop', r.shape)
+  const first = r.noticeKey()
+  r.refuse(OLD, FINISH)
+  r.clock.ahead += 61_000
+  await looks()
+  assert.equal(r.noticeKey(), first, 'while it stands it is one stop')
+  r.dies()
+  await r.ended(1, 'the launcher')
+  // The owner opens the session by hand, signs in, and it answers.
+  r.clock.ahead += 60_000
+  r.answer(OLD)
+  r.clock.ahead += 28 * 60_000
+  r.start()
+  await r.launched(3, 'the service again')
+  r.refuse(OLD, FINISH)
+  await until(() => r.noticeKey() !== first, 'the second notice', () => ({ shape: r.shape(), status: r.status() }))
+  assert.equal(r.notice(), 'restart_refused')
+})
+
+test('the same inside one launch: stopped, it answers, refused again half an hour later; the owner is told of both stops, and of each once', async (t) => {
+  const r = rig(t)
+  r.start()
+  await r.launched(1, 'the first launch')
+  r.refuse(OLD, FINISH)
+  await r.launched(2, 'the one restart')
+  r.refuse(OLD, FINISH)
+  await until(() => r.notice() === 'restart_refused', 'the first stop', r.shape)
+  const first = r.noticeKey()
+  r.answer(OLD)
+  await looks()
+  r.clock.ahead += 30 * 60_000
+  r.refuse(OLD, FINISH)
+  await until(() => r.noticeKey() !== first, 'the second notice', r.status)
+  const second = r.noticeKey()
+  r.clock.ahead += 61_000
+  r.refuse(OLD, FINISH)
+  await looks()
+  assert.equal(r.noticeKey(), second)
+  assert.deepEqual(r.shape(), ['resume old', 'resume old'])
+})
+
+test('the one restart helped and the session answered, but its screen was taken for the refusal: started again, not stopped, and only a third time within the hour is the stop', async (t) => {
+  const r = rig(t, { run: 'service' })
+  r.start()
+  await r.launched(1, 'the first launch')
+  r.refuse(OLD)
+  for (const n of [2, 3]) {
+    await r.launched(n, `launch ${n}`)
+    r.answer(OLD)
+    await wait(10)
+    r.screen()
+  }
+  await r.launched(4, 'launch 4')
+  assert.equal(r.notice(), null)
+  r.answer(OLD)
+  await wait(10)
+  r.screen()
+  await r.ended(1, 'the stop')
+  assert.deepEqual(r.shape(), ['resume old', 'resume old', 'resume old', 'resume old'])
+  assert.equal(r.pin(), 'old')
+})
+
+test('the account screen named over a session that answered in that very launch is an old line painted again: the same session, whatever the login is', async (t) => {
+  const r = rig(t, { run: 'service' })
+  r.login('B')
+  r.start()
+  await r.launched(1, 'the first launch')
+  r.answer(OLD)
+  await wait(10)
+  r.screen()
+  await r.launched(2, 'the restart')
+  assert.deepEqual(r.shape(), ['resume old', 'resume old'])
+  assert.equal(r.pin(), 'old')
+})
+
+test('a refusal that is the last word of the conversation may be what claude painted again: with no login to compare it costs no conversation', async (t) => {
+  const r = rig(t, { run: 'service' })
+  r.put(join(r.home, '.claude.json'), '{}')
+  r.refuse(OLD)
+  await wait(10)
+  r.start()
+  await r.launched(1, 'the first launch')
+  r.screen()
+  await r.launched(2, 'the restart')
+  r.screen()
+  await r.ended(1, 'the hold')
+  assert.deepEqual(r.shape(), ['resume old', 'resume old'])
+  assert.equal(r.pin(), 'old')
+  assert.equal(r.notice(), 'restart_refused')
+})
+
+test('the same with the whole account screen, both logins on it: that is no old line, so one new session is started', async (t) => {
+  const r = rig(t, { run: 'service' })
+  r.put(join(r.home, '.claude.json'), '{}')
+  r.refuse(OLD)
+  await wait(10)
+  r.start()
+  await r.launched(1, 'the first launch')
+  r.screen('This session belongs to another account Started as a@example.com Logged in as b@example.com')
+  await r.launched(2, 'the new session')
+  assert.deepEqual(r.shape(), ['resume old', 'create new1'])
 })
 
 test('"belongs to another account" while the login IS the session\'s own account: restarted once, then stopped, the conversation kept', async (t) => {
