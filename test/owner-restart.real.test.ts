@@ -23,6 +23,7 @@ import assert from 'node:assert/strict'
 
 import { runOwnerRestartJob } from '../lib/watcher-core.mjs'
 import { buildLaunchRecipe, readBootClock } from '../lib/agent-inventory.mjs'
+import { recordedTmuxTarget } from '../lib/agent-restart.mjs'
 import { nodeExec, nodeFs, nodeSpawnDetached } from '../lib/watcher-bundle.mjs'
 import { defaultExecSync } from '../lib/service-supervision.mjs'
 
@@ -68,6 +69,8 @@ import { fileURLToPath } from 'node:url'
 import { readBootClock } from ${JSON.stringify(new URL('../lib/agent-inventory.mjs', import.meta.url).href)}
 const here = dirname(fileURLToPath(import.meta.url))
 const boot = readBootClock()
+// What it was started with, for the tests on whose account a new session runs.
+writeFileSync(${JSON.stringify(s.startedWith)}, JSON.stringify(process.env))
 writeFileSync(${JSON.stringify(s.claim)}, JSON.stringify({ pid: process.pid, capabilities: ['relaunch'], startedAt: new Date().toISOString(), ...(boot ? { boot } : {}) }))
 const start = () => {
   const child = spawn(process.execPath, [here + '/claude.mjs', here + '/server.mjs', ${JSON.stringify(s.stateDir)}, ${JSON.stringify(s.pluginState)}, ${JSON.stringify(version)}, ${JSON.stringify(answers)}, '--resume', '${SID}'], { argv0: 'claude', stdio: 'ignore' })
@@ -84,7 +87,7 @@ function scratch(t: TestContext) {
   const folder = join(home, 'hoai-agents', 'cho')
   const stateDir = join(home, '.bgos-agent', ID)
   const pluginRoot = (version: string) => join(home, '.claude', 'plugins', 'cache', 'hoai', 'hoai', version)
-  const s = { root, home, folder, stateDir, pluginRoot, pluginState: join(home, '.bgos-plugin-state', ID), claim: join(stateDir, 'supervisor.json'), marker: join(stateDir, 'restart-requested.json') }
+  const s = { root, home, folder, stateDir, pluginRoot, pluginState: join(home, '.bgos-plugin-state', ID), claim: join(stateDir, 'supervisor.json'), marker: join(stateDir, 'restart-requested.json'), startedWith: join(root, 'started-with.json') }
   for (const dir of [folder, stateDir]) mkdirSync(dir, { recursive: true })
   writeFileSync(join(folder, '.bgos-agent-id'), `${ID}\n`)
   writeFileSync(join(home, '.bgos-agent', `credentials-${ID}.json`), '{}')
@@ -267,13 +270,15 @@ function realTmux(t: TestContext, s: Scratch, conf = '') {
   return { ...run, tmux, startOld: (core: string) => tmux('new-session', '-d', '-s', `hoai-${ID}`, '-c', s.folder, `'${process.execPath}' '${core}'`) }
 }
 
-/** Exactly one session of the agent runs, on the current plugin, in the tmux session its viewer looks for. */
+/** Exactly one session of the agent runs, on the current plugin, in the tmux session its viewer looks for (lib/agent-windows.mjs). */
 function assertBackInTmux(s: Scratch, run: ReturnType<typeof realTmux>, newCore: string) {
+  const target = recordedTmuxTarget({ assistantId: ID, stateDir: s.stateDir }, nodeFs())!
+  assert.equal(target?.session, `hoai-${ID}`)
   const terminal = run.posts.at(-1)
   assert.equal(terminal.state, 'done', `${JSON.stringify(terminal)}\n${run.logs.join('\n')}`)
   assert.equal(json(join(s.pluginState, 'agent-state.json')).runningVersion, CURRENT)
   assert.equal(ours(s.root).filter((p) => p.command.startsWith('claude ')).length, 1, 'one session, never two')
-  assert.ok(run.tmux('list-panes', '-s', '-t', `=hoai-${ID}`, '-F', '#{pane_start_command}').join('\n').includes(newCore))
+  assert.ok(run.tmux('-L', target.socket, 'list-panes', '-s', '-t', `=${target.session}`, '-F', '#{pane_start_command}').join('\n').includes(newCore))
   assert.deepEqual(run.stray, [])
 }
 
@@ -291,10 +296,10 @@ test('RESTARTFIX3 finding 2: what else runs in the old tmux session does not blo
 
   assertBackInTmux(s, run, newCore)
   assert.equal(alive(job), true, 'the other window is a job of the agent, or a person')
-  assert.deepEqual(run.tmux('list-sessions', '-F', '#{session_name}').sort(), [`hoai-${ID}`, `hoai-${ID}-old`])
+  assert.deepEqual(run.tmux('list-sessions', '-F', '#{session_name}'), [`hoai-${ID}`], 'where it was, under the name it had')
 })
 
-test('RESTARTFIX3 finding 2: an old tmux session that only holds its dead pane (remain-on-exit) is cleared', { skip: !HAS_TMUX, timeout: 90_000 }, async (t) => {
+test('RESTARTFIX3 finding 2: an old tmux session that only holds its dead pane (remain-on-exit) does not block the start',{ skip: !HAS_TMUX, timeout: 90_000 }, async (t) => {
   const s = scratch(t)
   const oldCore = pluginAt(s, OLD, 'no')
   const newCore = pluginAt(s, CURRENT, 'yes')
@@ -305,7 +310,66 @@ test('RESTARTFIX3 finding 2: an old tmux session that only holds its dead pane (
   await runOwnerRestartJob(run.ctx as any, 'rst-1', JOB)
 
   assertBackInTmux(s, run, newCore)
-  assert.deepEqual(run.tmux('list-sessions', '-F', '#{session_name}'), [`hoai-${ID}`])
+})
+
+const ACCOUNT_KEYS = ['CLAUDE_CONFIG_DIR', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL'] as const
+
+test("RESTARTFIX4 finding 1: the agent comes back under its own account and key, never those of a tmux server that already runs or of the Helper", { skip: !HAS_TMUX, timeout: 180_000 }, async (t) => {
+  const rows: Array<{ name: string; record: string | null; own: Record<string, string>; leftover: boolean }> = [
+    { name: 'it has neither', record: null, own: {}, leftover: false },
+    { name: 'it has neither, and its old tmux session is left over', record: null, own: {}, leftover: true },
+    { name: 'it has both', record: '/accounts/own', own: { CLAUDE_CONFIG_DIR: '/accounts/own', ANTHROPIC_API_KEY: 'key-of-the-agent', ANTHROPIC_BASE_URL: 'https://gateway.example.test/a b' }, leftover: false },
+  ]
+  for (const row of rows) {
+    await t.test(row.name, async (t) => {
+      const s = scratch(t)
+      const oldCore = pluginAt(s, OLD, 'no')
+      pluginAt(s, CURRENT, 'yes')
+      const launch = join(s.stateDir, 'launch.json')
+      writeFileSync(launch, JSON.stringify({ ...json(launch), claudeConfigDir: row.record }))
+      const run = realTmux(t, s)
+      // Somebody else's tmux server, started with their account and key, is there first.
+      const theirs = { CLAUDE_CONFIG_DIR: '/accounts/B', ANTHROPIC_API_KEY: 'key-of-B', ANTHROPIC_AUTH_TOKEN: 'token-of-B' }
+      assert.equal(spawnSync('tmux', ['new-session', '-d', '-s', 'theirs', 'sleep 300'], { env: { ...run.ctx.env, ...theirs } }).status, 0)
+      if (row.leftover) {
+        run.tmux('new-session', '-d', '-s', `hoai-${ID}`, '-c', s.folder, `env -u CLAUDE_CONFIG_DIR -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN '${process.execPath}' '${oldCore}'`)
+        run.tmux('new-window', '-d', '-t', `=hoai-${ID}:`, 'sleep 300')
+      } else spawn(process.execPath, [oldCore], { cwd: s.folder, stdio: 'ignore', env: { PATH: process.env.PATH, HOME: s.home, ...row.own } })
+      await until(() => json(join(s.pluginState, 'agent-state.json'))?.runningVersion === OLD, 'the old daemon')
+      const pick = () => Object.fromEntries(ACCOUNT_KEYS.map((key) => [key, json(s.startedWith)?.[key] ?? null]))
+      const before = pick()
+      assert.equal(before.ANTHROPIC_API_KEY, row.own.ANTHROPIC_API_KEY ?? null, 'control: what the old session ran with')
+      // The Helper itself runs with a third account.
+      Object.assign(run.ctx.env, { CLAUDE_CONFIG_DIR: join(s.home, '.claude'), ANTHROPIC_API_KEY: 'key-of-the-helper' })
+
+      await runOwnerRestartJob(run.ctx as any, 'rst-1', JOB)
+
+      assert.equal(run.posts.at(-1).state, 'done', `${JSON.stringify(run.posts.at(-1))}\n${run.logs.join('\n')}`)
+      assert.equal(json(join(s.pluginState, 'agent-state.json')).runningVersion, CURRENT)
+      assert.deepEqual(pick(), before)
+      assert.equal(ours(s.root).filter((p) => p.command.startsWith('claude ')).length, 1, 'one session, never two')
+      // A key is handed over in memory only: not on a command line, in a log line or in what the app is sent.
+      const told = [...run.starts, ...run.logs, JSON.stringify(run.posts), ...ours(s.root).map((p) => p.command)].join('\n')
+      for (const key of ['key-of-the-agent', 'key-of-B', 'key-of-the-helper']) assert.equal(told.includes(key), false, key)
+      assert.deepEqual(run.stray, [])
+    })
+  }
+})
+
+test('RESTARTFIX4 finding 4: a second tmux window that only mentions hoai-core.mjs does not stop the new start', { skip: !HAS_TMUX, timeout: 90_000 }, async (t) => {
+  const s = scratch(t)
+  const oldCore = pluginAt(s, OLD, 'no')
+  const newCore = pluginAt(s, CURRENT, 'yes')
+  const run = realTmux(t, s)
+  run.startOld(oldCore)
+  run.tmux('new-window', '-d', '-t', `=hoai-${ID}:`, `tail -f '${newCore}'`)
+  const job = Number(run.tmux('list-panes', '-s', '-t', `=hoai-${ID}`, '-F', '#{pane_pid} #{pane_start_command}').find((line) => line.includes('tail'))!.split(' ')[0])
+  await until(() => json(join(s.pluginState, 'agent-state.json'))?.runningVersion === OLD, 'the old daemon')
+
+  await runOwnerRestartJob(run.ctx as any, 'rst-1', JOB)
+
+  assertBackInTmux(s, run, newCore)
+  assert.equal(alive(job), true, 'the other window is left running')
 })
 
 test("another agent's launcher on this agent's old process number is never signalled, and the owner is told why nothing came back", { skip: !POSIX, timeout: 90_000 }, async (t) => {

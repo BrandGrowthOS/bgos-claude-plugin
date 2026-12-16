@@ -28,6 +28,7 @@ import assert from 'node:assert/strict'
 import { REQUEST_TIMEOUT_MS, freeLimitResult, runWatcher } from '../lib/watcher-core.mjs'
 import { checkupTarget, endOldClaudes, isOwnerChannelText, observeAgentForCheckup, parseTranscriptTail } from '../lib/watcher-checkup.mjs'
 import { agentServiceNamesFor, buildLaunchRecipe, listAgents } from '../lib/agent-inventory.mjs'
+import { agentTaskSpec } from '../lib/agent-task-win32.mjs'
 import { bundleFingerprint } from '../lib/watcher-bundle.mjs'
 import { CHANNEL_CORE_FILES, buildKeepAliveCache } from '../lib/keepalive-plan.mjs'
 import { keepAliveCachePath } from '../lib/watcher-keepalive.mjs'
@@ -122,6 +123,9 @@ function agentFs(extra: Record<string, string> = {}): MemoryFs {
       [`${AVA}/.bgos-agent-id`]: '912\n',
       // A whole plugin root: every file the channel starts from is there (deafwatch names a missing one).
       ...Object.fromEntries(CHANNEL_CORE_FILES.map((rel) => [`${ROOT}/${rel}`, rel.endsWith('.json') ? '{"name":"hoai"}' : '// x\n'])),
+      // The two nodes it can start on: the Helper's own, and the one its launch record names.
+      '/usr/local/bin/node': 'x',
+      '/usr/bin/node': 'x',
       ...extra,
     },
     [AVA],
@@ -1792,6 +1796,9 @@ function etime(ms: number) {
  * `spawnFails`: the start from the launch record cannot be made.
  * `noDaemon`: the old claude has lost its connector, and its launcher takes the marker and does nothing.
  * `slow`: this computer takes 10 s to list its processes and 19 s to read a service back.
+ * `child`: the old launcher is its own service's, so a Restart goes through that service, which ends the
+ *   old session first; `stopMs` is how long that takes.
+ * `gone`: the plugin (for its service, its task and its launch record alike) or every node is off the disk.
  */
 function oldLauncherWorld(
   opts: {
@@ -1809,6 +1816,9 @@ function oldLauncherWorld(
     quits?: boolean
     stuck?: boolean
     reused?: 'daemon' | 'launcher'
+    child?: boolean
+    stopMs?: number
+    gone?: 'plugin' | 'node'
   } = {},
 ) {
   const clock = fakeClock()
@@ -1819,9 +1829,17 @@ function oldLauncherWorld(
   const names = agentServiceNamesFor('912', HOME, platform)!.current
   const serviceCalls: string[] = []
   const tasks = fakeAgentTasks({ fs, fail: opts.installed === 'refuses' ? [{ match: 'schtasks.exe /Run', stderr: 'ERROR: Access is denied.' }] : opts.installed === 'unreadable' ? [{ match: '-Action probe' }] : [] })
+  // What the service or task starts from, as the installer writes it: the node and the plugin.
+  fs.writeFile(`${CONFIG}/plugins/installed_plugins.json`, JSON.stringify({ version: 2, plugins: { 'hoai@hoai': [{ scope: 'user', version: '0.38.4', installPath: ROOT }] } }))
+  if (opts.installed && !opts.windows) {
+    fs.writeFile(`${STATE_DIR}/run.sh`, `#!/usr/bin/env bash\nsd=${STATE_DIR}\nid=912\nnode_bin=/usr/bin/node\ntopology=marketplace\nplugin_key=hoai@hoai\nclone_root=''\nsock=x\n`)
+    fs.writeFile(`${STATE_DIR}/supervisor-generation`, '2\n')
+  }
+  if (opts.gone === 'plugin') for (const path of [...fs.files.keys()].filter((p) => p.startsWith(`${ROOT}/`))) fs.rm(path)
+  if (opts.gone === 'node') for (const path of ['/usr/local/bin/node', '/usr/bin/node']) fs.rm(path)
   if (opts.installed && opts.windows) {
     const vbs = `${STATE_DIR}/run-agent.vbs`
-    fs.writeFile(vbs, 'x')
+    fs.writeFile(vbs, agentTaskSpec({ assistantId: '912', home: HOME, nodePath: '/usr/bin/node', pluginRoot: ROOT, cwd: AVA }).files.find((f) => f.path.endsWith('run-agent.vbs'))!.content)
     if (opts.installed === 'foreign') tasks.seed.task(names.taskName, '/home/other/.bgos-agent/912/run-agent.vbs', { description: 'HOAI agent 912, installed from home=/home/other' })
     else if (opts.installed !== 'absent') tasks.seed.task(names.taskName, vbs, { description: `HOAI agent 912, installed from home=${HOME}`, disabled: opts.installed === 'disabled' })
   } else if (opts.installed) fs.writeFile(`${HOME}/Library/LaunchAgents/${names.launchdLabel}.plist`, '<plist/>')
@@ -1854,6 +1872,16 @@ function oldLauncherWorld(
       clock.advance(timeoutMs)
       return { ...answer(0), code: null, timedOut: true }
     }
+    if (opts.child && procs.has(4242)) {
+      const stopMs = opts.stopMs ?? 1_000
+      if (timeoutMs > 0 && stopMs > timeoutMs) {
+        clock.advance(timeoutMs)
+        return { ...answer(0), code: null, timedOut: true }
+      }
+      clock.advance(stopMs)
+      endTree(4242)
+      fs.rm(`${STATE_DIR}/supervisor.json`)
+    }
     startedByService()
     return answer(opts.installed === 'miscounts' ? 1 : 0)
   }
@@ -1877,7 +1905,8 @@ function oldLauncherWorld(
     startSession(pid, root, version, answers, at)
   }
   startLauncher(OLD_ROOT, '0.37.0', opts.answers === true, T0 - 24 * 60 * MIN, 4242)
-  if (!opts.quits) procs.get(4242)!.cmd += ' --keep-alive'
+  if (opts.child) fs.writeFile(`${STATE_DIR}/supervisor.json`, JSON.stringify({ ...JSON.parse(fs.readFile(`${STATE_DIR}/supervisor.json`)!), supervised: true }))
+  else if (!opts.quits) procs.get(4242)!.cmd += ' --keep-alive'
   if (opts.noDaemon) {
     procs.delete(daemon!.pid)
     clock.onSleep(() => fs.rm(`${STATE_DIR}/restart-requested.json`))
@@ -2186,6 +2215,78 @@ test('RESTARTFIX3 finding 3: the old claude is not ended when nothing can start 
     assertBackOnce(w, await w.go(), JSON.stringify(over))
     assert.equal(w.kills.some(([, signal]) => signal === 'SIGKILL'), true)
   }
+})
+
+test('RESTARTFIX4 finding 2: with the plugin or node gone nothing can start the agent, so nothing of it is ended, and the owner is told why', async () => {
+  // While a session started by hand runs, the service waits behind it and its note says only that.
+  const waiting = 'waiting-for-incumbent pids=7000'
+  const rows: Array<[string, NonNullable<Parameters<typeof oldLauncherWorld>[0]>]> = [
+    ['by hand, its service waits behind it', { installed: 'idle', quits: true, lastStart: waiting }],
+    ['by hand, its service waits behind it, its launcher brings claude back', { installed: 'idle', lastStart: waiting }],
+    ['by hand, with its Windows task', { windows: true, installed: 'idle', quits: true }],
+    ['by hand, no service', { quits: true }],
+    ['by its own service', { installed: 'idle', child: true, lastStart: 'live' }],
+  ]
+  for (const [name, over] of rows) {
+    for (const gone of ['plugin', 'node'] as const) {
+      for (const recipe of [true, false]) {
+        const w = oldLauncherWorld({ ...over, answers: true, gone, recipe })
+        // A live launcher starts its own claude again without a node of its own: only the plugin stops that.
+        if (gone === 'node' && !over.quits && !over.child) continue
+        const before = w.running()
+        const terminal = await w.go()
+        const all = `${name}, no ${gone}, launch record ${recipe}: ${JSON.stringify(terminal)}\n${w.logs.join('\n')}`
+        assert.equal(terminal.state, 'failed', all)
+        assert.deepEqual(w.running(), before, `what ran still runs: ${all}`)
+        assert.deepEqual(w.kills.filter(([, signal]) => signal !== 'SIGCONT'), [], all)
+        assert.deepEqual([w.serviceStarts(), w.spawns], [[], []], `nothing was asked to start: ${all}`)
+        assert.match(terminal.message, /^not back: /, all)
+        assert.match(terminal.message, /left as it is/, all)
+        assert.match(terminal.message, gone === 'plugin' ? /plugin/ : recipe ? /node/ : /node|no record/, all)
+        assert.doesNotMatch(terminal.message, CODE_RE, all)
+      }
+    }
+  }
+})
+
+test('RESTARTFIX4 finding 2: an agent its own service runs is ended only once that service, or the launch record, can start it', async () => {
+  // Its service can: restarted through it, as before, and not beside it.
+  const own = oldLauncherWorld({ installed: 'own', child: true, answers: true })
+  assertBackOnce(own, await own.go(), 'its own service')
+  assert.deepEqual([own.serviceStarts().length, own.spawns.length], [1, 0])
+  assert.deepEqual(own.kills.filter(([, signal]) => signal !== 'SIGCONT'), [], 'the service ends what it runs')
+  // Its service cannot (no node for it), the launch record can: never asked, and started from the record.
+  const record = oldLauncherWorld({ installed: 'idle', child: true, answers: true })
+  record.fs.rm('/usr/bin/node')
+  assertBackOnce(record, await record.go(), 'its launch record')
+  assert.deepEqual([record.serviceStarts().length, record.spawns.length], [0, 1])
+  // Its service refuses the restart and its old session runs on: that is ended before the second start.
+  const refuses = oldLauncherWorld({ installed: 'refuses', child: true, answers: true })
+  assertBackOnce(refuses, await refuses.go(), 'its service refuses')
+  assert.deepEqual([refuses.serviceStarts().length, refuses.spawns.length], [1, 1])
+  // With no launch record beside a service that refuses, the session it left running is not ended.
+  const alone = oldLauncherWorld({ installed: 'refuses', child: true, answers: true, recipe: false })
+  const before = alone.running()
+  const terminal = await alone.go()
+  assert.equal(terminal.message, 'not back: the restart failed (its own service did not start it)')
+  assert.deepEqual(alone.running(), before)
+})
+
+test('RESTARTFIX4 finding 3: however long its service takes to stop the old session, the launch record still has its time', async () => {
+  // The last one never ends on its own: the whole job is 170 s.
+  for (const stopMs of [1_000, 60_000, 76_000, 80_000, 90_000, 110_000, 130_000, 600_000]) {
+    const w = oldLauncherWorld({ installed: 'idle', child: true, answers: true, stopMs })
+    const terminal = await w.go()
+    assertBackOnce(w, terminal, `stops in ${stopMs} ms`)
+    assert.match(terminal.message, /started again via recipe-/)
+    assert.equal(w.spawns.length, 1, `${stopMs}`)
+    assert.ok(w.leftAtSpawnMs() >= 15_000, `${stopMs}: time to come up, ${w.leftAtSpawnMs()} ms`)
+    assert.ok(w.clock.now() - T0 <= 170_000, `${stopMs}: took ${w.clock.now() - T0} ms`)
+  }
+  // Slow to stop, and then it does bring the agent up: never a second start.
+  const slow = oldLauncherWorld({ installed: 'own', child: true, answers: true, stopMs: 90_000 })
+  assertBackOnce(slow, await slow.go(), 'slow, and fine')
+  assert.deepEqual([slow.serviceStarts().length, slow.spawns.length], [1, 0])
 })
 
 test("RESTARTFIX1: the owner's Restart tells the launcher it is the owner's; a check up's restart does not", async () => {

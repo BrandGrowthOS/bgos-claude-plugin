@@ -879,6 +879,22 @@ test('runWindowsPass darwin per agent: with the computer value off, only the age
   NO_TMUX_KILL(fx)
 })
 
+test('RESTARTFIX4: an agent a Restart started from its launch record is watched on the tmux server that start made for it', async () => {
+  const fs = memoryFs()
+  const rows = [posixRow('55', '/Users/person/hoai-agents/Nova', { supervisor: 'launcher-live' })]
+  const socket = 'hoai-55-home-0a1b-mj2'
+  fs.writeFile(`${PHOME}/.bgos-agent/55/tmux-socket`, `${socket}\n`)
+  // Its old session is still there, with a person's job in it.
+  const fx = tmuxEffects({ [socket]: { sessions: [['hoai-55', 2000]], clients: [] }, '': { sessions: [['hoai-55', 900]], clients: [] } })
+  await runWindowsPass(posixCtx('darwin', fx, fs, rows, true) as any)
+  assert.match(fs.files.get(`${PHOME}/.bgos-agent/55/${POSIX_VIEWER_FILE_NAME}`)!, /-L 'hoai-55-home-0a1b-mj2' attach-session -r -t '=hoai-55'/)
+  // That server is gone again: the agent is looked for where it was before.
+  const later = memoryFs({ [`${PHOME}/.bgos-agent/55/tmux-socket`]: socket })
+  const gone = tmuxEffects({ '': { sessions: [['hoai-55', 900]], clients: [] } })
+  await runWindowsPass(posixCtx('darwin', gone, later, rows, true) as any)
+  assert.match(later.files.get(`${PHOME}/.bgos-agent/55/${POSIX_VIEWER_FILE_NAME}`)!, /tmux' attach-session -r -t '=hoai-55'/)
+})
+
 test('runWindowsPass darwin: Terminal could not be opened is said as open_failed; a Mac without tmux opens nothing and says no_tmux', async () => {
   const rows = [posixRow('912', '/Users/person/hoai-agents/Wolf')]
   const failing = tmuxEffects({ 'hoai-912': { sessions: [['hoai-912', 1000]], clients: [] } }, { openCode: 1 })

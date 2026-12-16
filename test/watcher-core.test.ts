@@ -517,8 +517,10 @@ test('runWatcher reconcile: ack, job, planning, per-step progress, marker + reci
   // Agent 7 (recipe-only, ascending first) relaunched via tmux in its cwd with the CURRENT root; 912 via the marker.
   assert.equal(recorder.spawns.length, 1)
   assert.equal(recorder.spawns[0]!.file, 'tmux')
-  assert.deepEqual(recorder.spawns[0]!.args.slice(0, 6), ['new-session', '-d', '-s', 'hoai-7', '-c', `${HOME}/hoai-agents/old`])
-  assert.equal(recorder.spawns[0]!.args[6], `'/usr/local/bin/node' '${ROOT}/bin/hoai-core.mjs'`)
+  // On a tmux server of its own (RESTARTFIX4): `-f /dev/null -L <socket>` first.
+  assert.match(recorder.spawns[0]!.args[3]!, /^hoai-7-home-/)
+  assert.deepEqual(recorder.spawns[0]!.args.slice(4, 10), ['new-session', '-d', '-s', 'hoai-7', '-c', `${HOME}/hoai-agents/old`])
+  assert.equal(recorder.spawns[0]!.args[10], `'/usr/local/bin/node' '${ROOT}/bin/hoai-core.mjs'`)
   assert.equal(fs.files.get(`${HOME}/.bgos-agent/912/restart-requested.json`), '{}')
   assert.equal(fs.files.has(`${HOME}/.bgos-agent/7/restart-requested.json`), false)
   assert.equal(terminal.steps.find((s: any) => s.id === 's07-restart_agent:912')!.message, 'restarted;how:marker')
@@ -827,7 +829,8 @@ test('runWatcher create_agent: folder, preseed, pair (exact argv, cwd = folder),
   assert.equal(JSON.stringify(recipe).includes('--resume'), false)
   // launched via tmux in the folder.
   assert.equal(recorder.spawns.length, 1)
-  assert.deepEqual(recorder.spawns[0]!.args.slice(0, 6), ['new-session', '-d', '-s', 'hoai-55', '-c', folder])
+  assert.match(recorder.spawns[0]!.args[3]!, /^hoai-55-home-/)
+  assert.deepEqual(recorder.spawns[0]!.args.slice(4, 10), ['new-session', '-d', '-s', 'hoai-55', '-c', folder])
   const progress = backend.progress('c1')
   const terminal = progress.at(-1)!
   assert.equal(terminal.state, 'done')
@@ -1076,7 +1079,7 @@ test('create_agent linux, "The Helper keeps your agents running" off: the hidden
   const run = await createAgentRun({ platform: 'linux', keepAlive: { enabled: false, enabledAt: 'x', assistantIds: [], switchState: 'off' } })
   assert.equal(run.terminal.state, 'done', JSON.stringify(run.terminal))
   assert.deepEqual(run.launches, [])
-  assert.deepEqual(run.spawns.map((s) => s.args.slice(0, 4)), [['new-session', '-d', '-s', 'hoai-55']])
+  assert.deepEqual(run.spawns.map((s) => s.args.slice(4, 8)), [['new-session', '-d', '-s', 'hoai-55']])
   assert.equal(run.terminal.steps[3]!.message, 'launched via recipe-tmux (The Helper keeps your agents running: switch_off)')
 })
 
