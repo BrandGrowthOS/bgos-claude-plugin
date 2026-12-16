@@ -192,6 +192,36 @@ test('the log says what failed and when, is the owner\'s alone, and never holds 
   if (process.platform !== 'win32') assert.equal(statSync(path).mode & 0o777, 0o600)
 })
 
+test('a prompt whose payload arrives cut short is still delivered, and blocked with a note only over a live marker that cannot be closed', () => {
+  const a = agent()
+  a.turn(a.deliver(ALICE, '20'))
+  const { prompt, ...rest } = a.deliver(OWNER, '10', 'my secret plan')
+  // The CLI writes the event before the prompt, so what is lost is the end of the prompt.
+  const cut = JSON.stringify({ ...rest, prompt }).slice(0, -2)
+  assert.throws(() => JSON.parse(cut))
+  const stuck = a.hook(cut, { writes: 'always', inPlace: true, remove: true })
+  assert.equal(stuck.status, 2)
+  assert.equal(a.notes().length, 1)
+  assert.equal(JSON.parse(readFileSync(join(privateBlockedDir(a.root), a.notes()[0]), 'utf8')).tags.length, 1, 'the note names the delivery')
+  const passed = a.hook(cut)
+  assert.equal(passed.status, 1, passed.stderr)
+  assert.notEqual(readPrivateJson(a.marker)?.live, true)
+  assert.equal(a.acting(), null)
+  assert.doesNotMatch(readFileSync(join(a.root, 'private-turn', 'hook-errors.log'), 'utf8'), /secret/)
+})
+
+test('a cut payload of any other event, or one that only quotes a prompt event, is refused as before', () => {
+  const a = agent()
+  const head = { session_id: SESSION, cwd: a.cwd }
+  for (const payload of [
+    { ...head, hook_event_name: 'PreToolUse', tool_name: 'x', tool_input: { hook_event_name: 'UserPromptSubmit' } },
+    { ...head, tool_input: { hook_event_name: 'UserPromptSubmit' } },
+    { ...head, note: '"hook_event_name":"UserPromptSubmit"' },
+  ]) assert.equal(a.hook(JSON.stringify(payload).slice(0, -1)).status, 2)
+  assert.equal(a.hook('').status, 2)
+  assert.deepEqual(a.notes(), [])
+})
+
 test('the log stays small, and is kept one folder up when the marker folder itself is what is broken', () => {
   const a = agent()
   writeFileSync(join(a.root, 'private-turn'), 'a file where the folder goes')

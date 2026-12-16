@@ -319,10 +319,22 @@ async function recordWithRetry(payload, report) {
   }
 }
 
+/**
+ * What a payload that is not whole JSON still says when it is a prompt: the CLI writes the event and the session before
+ * the prompt's text, so one cut short (or too large to read) names them. Null for any other event, which stays refused,
+ * and for one whose event is not among its own leading plain fields (a tool input can quote one). `prompt` is the rest as
+ * it came, for the delivery tags only.
+ */
+function cutPrompt(raw) {
+  const head = /^\{(?:"[^"\\]*":(?:"(?:[^"\\]|\\.)*"|[\w.+-]+),)*"hook_event_name":"UserPromptSubmit"/.exec(raw.slice(0, 64 * 1024))?.[0]
+  if (!head) return null
+  try { return { ...JSON.parse(`${head}}`), prompt: raw.slice(head.length).replaceAll('\\"', '"') } } catch { return null }
+}
+
 export async function main() {
   let payload = null
+  const chunks = []
   try {
-    const chunks = []
     let size = 0
     for await (const chunk of process.stdin) {
       size += chunk.length
@@ -367,6 +379,7 @@ export async function main() {
       }
     }
   } catch (error) {
+    payload ??= cutPrompt(Buffer.concat(chunks).toString('utf8'))
     const event = payload?.hook_event_name
     // Why, for whoever looks into it: every failure leaves a line beside the marker (lib/private-turn-failure.mjs).
     const root = floorStateRoot(process.env)
