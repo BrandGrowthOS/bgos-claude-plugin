@@ -323,6 +323,7 @@ function harness(opts: {
   const known: Record<string, unknown> = {
     ...shapes,
     ...peerClosedReply,
+    questionTurn: null,
     Date: FakeDate,
     log: (line: string) => logs.push(line),
     ASSISTANT_ID: '947',
@@ -344,6 +345,7 @@ function harness(opts: {
     chatLastSeen,
     deafProbeSentAt: null,
     deafEscalationDone: false,
+    currentAccountError: () => null,
     trackMessageOperation: (op: () => Promise<unknown>) => op(),
     channelNotify: channelNotifyFor(() => mcp),
     mcp: (mcp = {

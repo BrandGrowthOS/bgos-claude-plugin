@@ -63,6 +63,77 @@ You **must** have all of the following installed before setting up the plugin:
 > Verify with `claude /status` — the "Auth" line should say `Claude subscription`,
 > not `API key`. Only then will the channel deliver inbound messages to your
 > session.
+>
+> **An agent on a provider brain still needs this.** An agent whose brain is a
+> provider (OpenRouter, Venice or another address, chosen in HOAI; see
+> [An agent's brain](#an-agents-brain-your-claude-account-or-a-provider)) sends
+> every model call to that provider, but Claude Code delivers the channel only
+> when Claude Code itself is signed in on that computer. Keep it signed in; the
+> provider brain changes where that one agent thinks, not how it is reached.
+
+## An agent's brain: your Claude account or a provider
+
+Each Claude Code agent thinks with your Claude account (the default, as before) or with a provider: OpenRouter,
+Venice, or any other address, with a key from your HOAI Agent Vault and a model from that provider's live list. It
+is chosen in HOAI (Add an agent, then Brain, Key and Model; later, Runs on and Model in the agent's settings), never
+in a file you edit.
+
+How the launcher applies it, before every start of that agent:
+
+- `hoai` reads the agent's brain from HOAI with **this agent's own pairing** (`GET /api/v1/integrations/claude-code-brain`;
+  the server answers only the agent the calling pairing serves).
+- **No `claude` process ever holds the provider's key.** Every provider runs through a small bridge that this agent's
+  launcher starts on `127.0.0.1`, for this agent only, and stops with it: a relay for a provider that speaks Claude
+  Code's own format (OpenRouter, a Claude format address), which passes each call to the provider as it came and adds
+  the key, and a translator for one that speaks the OpenAI format (Venice, an OpenAI style address). The key stays in
+  the launcher's memory. Another process on the computer, another agent included, that reads this agent's environment
+  (`ps eww`) finds no key and no hash of it.
+- **No bridge passes the provider's answer on.** The relay and the translator read the provider's whole answer into
+  one strict model of a message (its content blocks in order: text, thinking and tool calls with their arguments
+  parsed; its stop reason; its usage), check that model, and send claude only events and JSON they write themselves
+  from it, with their own message and tool ids.
+- **Normalise, then match: an answer that holds the key in any form is refused whole** (round 10). The bridge does
+  not list the forms a key can take. It turns every string of the model, and all of its words, its text and its
+  thinking joined, into a normalised view: compatibility forms folded; every zero width, format, control and space
+  character removed; `\u`, `\x`, other backslash escapes, `%XX` and HTML references decoded again and again until
+  nothing changes; every base64, base64url and hex run decoded at every offset, wrapped or not, and normalised the
+  same way. When any view, case folded, holds any 8 characters in a row of the key, claude gets the bridge's plain
+  error and none of the provider's words; nothing is ever cleaned. A string that will not settle is refused too.
+  Because `sk-or-v1` is itself 8 characters of every OpenRouter key, an answer that quotes that prefix is refused.
+  Anything off that schema (an unknown or unnamed event, an array where words belong, an index out of order, a piece
+  after the message stopped) is left out or the whole answer is refused with a plain error; it is never passed on.
+  An error keeps its status and is written again in Claude's error shape, without the provider's words when they
+  hold the key, and no provider header reaches claude but Retry-After, as a number. While it reads a streamed answer, the bridge sends its
+  own keep alive pings, so claude waits as it would for a model that thinks before it writes (round 9).
+- **The same OS user is the boundary**, as it already is for Claude's own sign in. HOAI hands the key only to this
+  agent's own pairing (the server answers no other agent and no other person), and the provider call stays on this
+  computer. But any process of that user can read that pairing file and ask HOAI for the key, just as any process of
+  that user can read Claude's own login. Keep agents you do not trust under another OS user.
+- The bridge is set on the environment of **this agent's one `claude` process only**: `ANTHROPIC_BASE_URL` (the
+  bridge's local address), `ANTHROPIC_AUTH_TOKEN` (a random local token the bridge alone accepts), `ANTHROPIC_MODEL`
+  and the model names Claude Code uses for its smaller calls. `ANTHROPIC_API_KEY` and any Claude sign in variable the
+  launch carried are cleared for that process. Nothing is written to `~/.claude`, to the folder's settings or to any
+  file another agent reads, so the other Claude Code agents on the same computer are not touched (each keeps its own
+  account or provider).
+- The one thing kept on disk is a fingerprint of the brain (`~/.bgos-agent/<id>/brain-applied.json`: source,
+  provider and model id, never a key or an address). A start on a different brain than the last one starts a fresh
+  Claude Code session in the same HOAI chat: no session is carried between models.
+- A Claude account brain removes every provider variable the launch did not itself carry.
+- When the brain cannot be read at a start after a provider start, the agent is **not** started (it never falls
+  back to your Claude account by accident); a read that fails while it runs keeps the brain it has.
+
+Changing the brain in HOAI restarts that agent on its computer: the server sends `claude_code_brain_changed` (ids and
+a version, never a key) to the agent's own daemon, which restarts its claude through whatever holds it (its service
+when the service really holds it, else the `hoai` launcher it runs under). A brain saved while the agent's computer was
+away (asleep, offline, the daemon restarting) applies when it comes back: on each connect the daemon reads the saved
+version alone (`GET /api/v1/integrations/claude-code-brain/version`, no key), compares it with the version the
+launcher recorded in `brain-applied.json`, and restarts the agent the same way when the saved one is newer. It tries
+each version once (`~/.bgos-agent/<id>/brain-catchup.json`), so a launcher that cannot read its brain is not
+restarted on every connect. A saved brain always applies: its restart is a person's Save, so it never counts against
+the launcher's limit of three update restarts an hour, and that limit itself frees again once its hour has passed.
+
+Claude Code is tuned for Claude models, so another model may be weaker with tools. HOAI offers only models the
+provider reports as able to use tools.
 
 ## One-command setup: `hoai-agent` (recommended)
 
@@ -169,8 +240,24 @@ launchd / systemd --user
   watcher opens a viewer beside every running agent within a minute: a read only
   Terminal on its tmux session on a Mac or Linux desktop, a watch only window on
   Windows that mirrors the agent's hidden console and cannot type into it.
-  Closing a viewer, or turning the setting off, closes only the viewer; nothing
-  restarts. A closed viewer stays closed until the agent's next start.
+  Closing a viewer or turning the setting off leaves the agent running.
+  Turning the setting off closes the viewers the Helper opened and can still
+  verify. A viewer you close yourself stays closed until the agent restarts or
+  you turn the setting off and on.
+
+  On Windows, viewers run from your home folder so the Helper can replace its
+  files during an update. It reopens the viewers it closes for the update, even
+  if the update fails. If Windows reports a busy file or denies the move, the
+  Helper retries three times at three-second intervals.
+
+  **If an older Helper is still running and the update is stuck**, close the
+  agent windows or turn off **Show agent windows**. Keep the windows closed
+  until the update finishes, which can take up to an hour.
+
+  **After a reinstall**, close any agent windows left open by the older Helper
+  by hand. Turning off **Show agent windows** cannot close those windows.
+  The Helper retries automatically within an hour. To bring the windows back
+  after the update, turn the setting off and on.
 - **The installed plugin, at every launch.** `run.sh` resolves the plugin root
   each time it starts hoai: a marketplace agent reads its install record
   (`<config dir>/plugins/installed_plugins.json`, honouring `CLAUDE_CONFIG_DIR`),
@@ -227,7 +314,7 @@ agent comes back by itself once the cause is fixed.
 | 6 | `identity-conflict` (and, with no service id to fall back on, `identity-ambiguous` or no identity at all) | The folder does not say which ONE agent it is: its `.bgos-agent-id` pin and `.mcp.json` name different agents, or nothing names one on a host with several. Make them agree, or pair the folder (`hoai pair <CODE>` from inside it). |
 | 7 | `identity-mismatch` | The folder belongs to another agent than the one the service was installed for. Reinstall the service from this agent's own folder. |
 | 8 | `expect-missing` | No `expect` on the service PATH, so claude would sit on its first screen. Install expect (`apt install expect`; macOS ships it). |
-| 9 | `gate-unrecognised`, `gate-unreadable:<gate>`, `gate-repeated:<gate>`, `gate-selection-stuck:<gate>` | A Claude Code startup screen hoai will not answer for anyone; its words are in the status line. Answer it once by hand (`hoai-agent attach`, or `hoai` in the folder), then restart. |
+| 9 | `gate-unrecognised`, `gate-unreadable:<gate>`, `gate-repeated:<gate>`, `gate-selection-stuck:<gate>`, `gate-refused:account`, `gate-refused:login`, `gate-refused:theme`, `gate-held:<gate>` | A Claude Code startup screen hoai will not answer for anyone, or one that stayed up after the key hoai read off it (`why=key-ignored:<gate>`); its words are in the status line. After 60 s unanswered, that launch's claude is ended (by its recorded pid) and the next launch waits longer; the third in a row (or the first "Started as another account", "Select login method" or "Choose the text style" screen, which are never answered) is `gate-held:<gate>`, and run.sh stops relaunching and says why in `agent.log`. Answer it once by hand (`hoai` in the folder), then `hoai-agent restart`. |
 | 10 | `exited-during-startup` | claude exited before its session was up (the screens it answered first are listed). A resume gets one fresh retry. Run `hoai doctor` in the folder. |
 | 11 | `live-but-not-signed-in` | claude came up signed out. Run `claude` in a terminal, sign in with the subscription account, then restart. |
 
@@ -491,6 +578,17 @@ installer. If your shell cannot find it, run `hoai install-cli` once (or
 `npx --yes --package github:BrandGrowthOS/bgos-claude-plugin hoai install-cli`
 if you have no `hoai` at all), then open a new terminal.
 
+Pairing makes the folder it runs in the agent's folder, so it refuses your home
+folder. `hoai setup` started there (a new terminal opens there) does what the
+one-click installer does instead: it makes `~/hoai-agents/<name>`, pairs inside
+it, and prints the line that starts the agent from a new terminal
+(`cd ~/hoai-agents/<name> && hoai`; in PowerShell `cd ~\hoai-agents\<name>`,
+then `hoai.cmd`). `<name>` is `--agent-name <name>` as a folder name, else
+`agent-<id>` from `--assistant-id`, else `my-agent`, and a folder already pinned
+to another agent is left alone for `<name>-2`, `<name>-3` and so on. From any
+other folder setup pairs right there, as before. `--allow-home` still pairs in
+the home folder itself.
+
 <details>
 <summary>What <code>hoai</code> runs for you, and why you should not hardcode it</summary>
 
@@ -736,6 +834,10 @@ Each project gets its own `.mcp.json` with a unique `BGOS_ASSISTANT_ID`:
 ```
 
 All share the same plugin installation at `~/bgos-claude-plugin/`.
+
+Each agent's brain is its own: on one computer, one agent can run on your Claude account and another on OpenRouter;
+the provider's address and key reach only that agent's `claude` process (see
+[An agent's brain](#an-agents-brain-your-claude-account-or-a-provider)).
 
 ## Tools
 

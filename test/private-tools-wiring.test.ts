@@ -85,7 +85,7 @@ test('all admitted message lanes use opaque private delivery identity and author
   // A second record of the same prompt keeps the turn and is logged (test/private-turn-duplicate-boundary.test.ts).
   // The fires this agent opened a turn for persist in its own state folder (0.68.4): a replay after a restart opens none.
   assert.match(source, /const privateFires = createFireLedger\(\{ path: privateFiresPath\(FLOOR_STATE_ROOT, ASSISTANT_ID\) \}\)/)
-  assert.match(source, /const privateTurns = createPrivateTurnTracker\(\{ ownerUserId: USER_ID, markerPaths: PRIVATE_MARKER_PATHS, fires: privateFires, onRevoke: \(info\) => \{ log\(privateRevokeLine\(info\)\); publishBrowserPrivateTurn\(\); quietTurns\.recheck\(\) \}, onRepeat: \(repeat\) => log\(privateRepeatLine\(repeat\)\), onReplay: \(replay\) => log\(privateReplayLine\(replay\)\), onUnrecorded: \(info\) => log\(privateUnrecordedLine\(info\)\), onEnded: \(info\) => log\(privateEndedLine\(info\)\), voiceCardsUntrusted: \(\) => serverQuiet\.on\(\) \}\)/)
+  assert.match(source, /const privateTurns = createPrivateTurnTracker\(\{ ownerUserId: USER_ID, markerPaths: PRIVATE_MARKER_PATHS, fires: privateFires, onBasisChange: publishBrowserPrivateTurn, onRevoke: \(info\) => \{ log\(privateRevokeLine\(info\)\); publishBrowserPrivateTurn\(\); quietTurns\.recheck\(\) \}, onRepeat: \(repeat\) => log\(privateRepeatLine\(repeat\)\), onReplay: \(replay\) => log\(privateReplayLine\(replay\)\), onUnrecorded: \(info\) => log\(privateUnrecordedLine\(info\)\), onEnded: \(info\) => log\(privateEndedLine\(info\)\), voiceCardsUntrusted: \(\) => serverQuiet\.on\(\) \}\)/)
   // A prompt that ends an open private turn is logged (c09e214e); a card's meta reaches rawCard, which carries the
   // owner's tap, a peer conversation close and a reply reminder through a prompt of the owner's turn.
   assert.match(source, /privateTurns\.rawCard\(String\(params\?\.content \?\? ''\), params\?\.meta\)/)
@@ -167,4 +167,28 @@ test('a refused private call on a peer turn is counted with the tool name and th
   const human = await run(null)
   assert.equal(human.isError, true)
   assert.deepEqual(recorded, [])
+})
+
+// 2026-12-14: a voice consult on a call the agent placed runs lookups only. The real admission statements read
+// the turn's scope after admitting it, for the private tools and the turn aware ones alike.
+test('a read-only voice turn admits lookups and refuses every write at admission, before any private work', async () => {
+  const readTurn = { actingUserId: 'user_owner', chatId: '24785', scope: 'read', headers: {} }
+  const admit = (name: string, args: Record<string, unknown> = {}) => execute(admissionSource + '\nreturn privateCall;', {
+    req: { params: { name, arguments: args } }, lockHeld: true, privateTurns: {}, PRIVATE_MARKER_PATHS: [], PRIVATE_HOOK: { registered: true },
+    PRIVATE_HOOK_MISSING_REFUSAL: 'hook missing', USER_ID: 'user_owner', log: () => {},
+    // The real scope check, as the real gates run it, on the tool name the admission passes them.
+    // A stub that lets a missing tool name through, so the test fails if the admission ever stops passing the name.
+    requirePrivateTurn: (_tracker: unknown, _paths: unknown, _owner: unknown, tool?: string) => { if (tool) privateTurnModule.assertTurnScope(readTurn, tool); return readTurn },
+    requireBoardsTurn, scheduleGrantRuns: createScheduleGrantRuns(),
+    turnAwarePrivateTurn: ({ toolName }: { toolName?: string }) => { if (toolName) privateTurnModule.assertTurnScope(readTurn, toolName); return readTurn },
+    resolveAuthorizedChat: () => ({ ok: false }), mainChatIds: [], groupChatIds: new Set(), peerSideThreadChats: new Set(),
+    peerConvByChat: new Map(), closedPeerChats: new Set(), meetingChatIds: new Set(), meetingIdByChatId: new Map(),
+  })
+  for (const read of ['boards_query', 'boards_list', 'list_schedules', 'artifact_read'])
+    assert.equal(await admit(read), readTurn, `${read} is admitted on the read-only turn`)
+  for (const write of ['boards_update', 'boards_insert', 'schedule', 'cancel_schedule', 'artifact_update', 'vault_items', 'send_to_peer', 'create_mission']) {
+    const result = await admit(write)
+    assert.equal(result?.isError, true, `${write} is refused`)
+    assert.equal(result.content[0].text, privateTurnModule.PRIVATE_TURN_READ_ONLY_REFUSAL, write)
+  }
 })

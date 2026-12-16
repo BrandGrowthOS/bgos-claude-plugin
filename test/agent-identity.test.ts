@@ -296,7 +296,25 @@ function personaHome(identity: string | null) {
   return files
 }
 
-function launch(files: Map<string, string>, probeAnswer = 'supported', args: readonly string[] = BASE_ARGS, extra: Record<string, unknown> = {}) {
+/**
+ * The launcher also reads the agent's brain before a start (lib/claude-code-brain.mjs).
+ * These backends predate that route: it answers 404 (the Claude account), and the
+ * fake under test sees only the identity reads it was written for.
+ */
+function olderBackend(extra: Record<string, unknown>): Record<string, unknown> {
+  const inner = extra.fetchImpl as ((input: unknown, init?: RequestInit) => Promise<Response>) | undefined
+  if (typeof inner !== 'function') return extra
+  return {
+    ...extra,
+    fetchImpl: (input: unknown, init?: RequestInit) =>
+      String(input).includes('/integrations/claude-code-brain')
+        ? Promise.resolve(new Response('{"message":"Not Found"}', { status: 404 }))
+        : inner(input, init),
+  }
+}
+
+function launch(files: Map<string, string>, probeAnswer = 'supported', args: readonly string[] = BASE_ARGS, extraIn: Record<string, unknown> = {}) {
+  const extra = olderBackend(extraIn)
   const spawns: FakeChild[] = []
   const prints: string[] = []
   // The identity file as claude found it at each start.
@@ -873,7 +891,7 @@ function launchAnswering(files: Map<string, string>, answers: string[], clock = 
     claudeLoginFailure: () => null,
     keepAlive: more.keepAlive === true,
     signal: stop.signal,
-    ...(more.fetchImpl ? { fetchImpl: more.fetchImpl } : {}),
+    ...(more.fetchImpl ? olderBackend({ fetchImpl: more.fetchImpl }) : {}),
   } as never)
   return { done, spawns, prints, stop, probes: () => probes }
 }

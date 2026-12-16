@@ -64,6 +64,17 @@
 
 import { spawn, spawnSync } from 'node:child_process'
 import { applyHelperAccount, isManagedProfile, profileEnvOf } from '../lib/helper-account-launch.mjs'
+import {
+  BRAIN_RECORD_FILE_NAME,
+  EXIT_BRAIN_UNREADABLE,
+  applyBrainEnv,
+  brainFingerprint,
+  brainLogLine,
+  brainRecordBody,
+  fetchClaudeCodeBrain,
+  readBrainRecord,
+} from '../lib/claude-code-brain.mjs'
+import { startBrainRelay, startBrainTranslator } from '../lib/brain-translator.mjs'
 import { probeClaudeSignedIn } from '../lib/claude-subscription-status.mjs'
 import { randomUUID } from 'node:crypto'
 import {
@@ -113,6 +124,7 @@ import {
 } from '../lib/plugin-cli.mjs'
 import {
   ensureHookEntries,
+  retireCloneHooks,
   ensureMarketplaceAutoUpdate,
   preseedClaudeTrust,
 } from '../lib/claude-preseed.mjs'
@@ -1222,6 +1234,23 @@ export function decideMarkerRelaunch(relaunchesAt, now, max = MAX_RELAUNCHES_PER
 }
 
 /**
+ * Whether a restart marker was written for a saved brain (server.ts
+ * actOnBrainFrame writes `reason: 'brain_changed'`). Such a relaunch is a
+ * person's Save, not an update, so it is outside the marker budget (review
+ * rvproviderfix3 F1): the daemon writes one per saved version only. Any other
+ * body, junk included, is an ordinary marker.
+ * @param {string | null | undefined} raw
+ * @returns {boolean}
+ */
+export function isBrainRestartMarker(raw) {
+  try {
+    return JSON.parse(String(raw ?? ''))?.reason === 'brain_changed'
+  } catch {
+    return false
+  }
+}
+
+/**
  * The singleton guard's decision: given the CURRENT supervisor.json body (raw,
  * or null when absent), our own pid, and a pid-liveness probe, decide whether
  * this launch may arm as the restart authority for the agent.
@@ -1938,10 +1967,13 @@ export function readGateBlock(read = (p) => readFileSync(p, 'utf8')) {
  * is none (no tmux, stdin is /dev/null): interact would read EOF there at once
  * and end the agent the moment it came up.
  * @param {{ claudePath: string, args: readonly string[], gateBlock?: string,
- *   supervised?: { stateDir: string, interactive: boolean, compact: string, denyPermissionPrompts?: boolean } | null }} params
+ *   supervised?: { stateDir: string, interactive: boolean, compact: string, denyPermissionPrompts?: boolean,
+ *     gateWaitSeconds?: number } | null }} params
  * @returns {string}
  */
 export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGateBlock(), supervised = null }) {
+  // supervised.gateWaitSeconds: how long an unanswered startup screen is given before
+  // that claude is ended (gatefix1). 60 unless a whole number says otherwise; 0 is off.
   const quoted = (args ?? []).map((a) => `{${a}}`).join(' ')
   const spawnLine = quoted ? `spawn ${claudePath} ${quoted}` : `spawn ${claudePath}`
   if (supervised) {
@@ -1956,10 +1988,57 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       '    set hoai_extra_settle [expr {$hoai_fails >= 5 ? 10 : 2 * $hoai_fails}]',
       '  }',
       '}',
+      // gatefix1: launches in a row whose startup screen stayed unanswered. Each one settles
+      // 5 s longer before its first key (a launch that lost the paint race wins on a later one),
+      // and the third stops the agent (gate-held, run.sh holds).
+      'set hoai_gate_tries 0',
+      'catch {',
+      '  set hoai_fh [open "$hoai_statedir/gate-unanswered"]',
+      '  set hoai_gate_tries [string trim [read $hoai_fh]]',
+      '  close $hoai_fh',
+      '}',
+      'if {![string is integer -strict $hoai_gate_tries] || $hoai_gate_tries < 0} { set hoai_gate_tries 0 }',
+      'if {5 * $hoai_gate_tries > $hoai_extra_settle} { set hoai_extra_settle [expr {min(15, 5 * $hoai_gate_tries)}] }',
+      `set hoai_gate_wait ${gateWaitSecondsOf(supervised)}`,
+      'set hoai_why ""',
+      // Defaults for a gate block that does not set them (a caller's own block, as lanes and
+      // their tests may pass): the tail reads them whatever block ran.
+      'set hoai_dropped 0',
       spawnLine,
+      // The pid of THIS launch's claude: the only process an unanswered gate may end.
+      'set hoai_claude_pid [exp_pid]',
       // Kill the spawned claude on SIGTERM so a supervisor kill never orphans it.
       'trap {catch {exec kill [exp_pid]}; exit 143} SIGTERM',
       gateBlock,
+      // Never hang silently on a startup screen (gatefix1). A gate the block did not answer, or
+      // a launch that never showed a live footer, gets hoai_gate_wait seconds to go live.
+      // hoai_gate_wait 0 (lanes: they have their own watcher) keeps the old tail: a gate exits
+      // at once, uncounted, and no-live-marker goes on.
+      'if {$hoai_gate_wait > 0 && [llength [info procs hoai_wait_unanswered]] && ([string match "gate-*" $hoai_outcome] || $hoai_outcome eq "no-live-marker")} { hoai_wait_unanswered $hoai_gate_wait }',
+      'set hoai_killed ""',
+      'if {$hoai_gate_wait == 0 && [string match "gate-*" $hoai_outcome]} {',
+      '  catch {close}',
+      '} elseif {[string match "gate-*" $hoai_outcome]} {',
+      // A screen the block refuses by rule (the other-account screen) comes back on every
+      // relaunch of the same session: it stops the agent on the first sighting.
+      '  if {[string match "gate-refused:*" $hoai_why] && $hoai_gate_tries < 2} { set hoai_gate_tries 2 }',
+      '  incr hoai_gate_tries',
+      '  if {$hoai_gate_tries >= 3} { regsub {^gate-[a-z-]+:} $hoai_outcome {gate-held:} hoai_outcome }',
+      '  catch { set hoai_fh [open "$hoai_statedir/gate-unanswered" w]; puts $hoai_fh $hoai_gate_tries; close $hoai_fh }',
+      // End that claude only: TERM to its recorded pid, KILL if it is still there 3 s later.
+      '  catch {exec kill $hoai_claude_pid}',
+      '  expect {',
+      '    -timeout 3',
+      '    -re {.+} { exp_continue -continue_timer }',
+      '    eof {}',
+      '    timeout { catch {exec kill -KILL $hoai_claude_pid} }',
+      '  }',
+      '  catch {close}',
+      '  catch {wait}',
+      '  set hoai_killed $hoai_claude_pid',
+      '} elseif {[string match "live*" $hoai_outcome]} {',
+      '  catch { set hoai_fh [open "$hoai_statedir/gate-unanswered" w]; puts $hoai_fh 0; close $hoai_fh }',
+      '}',
       // A claude that exited during startup: its exit code and its last words go to hoai.err
       // (the file run.sh reads back and prints) and to the status line, so a CLI too old for
       // the launch flag says so instead of crash looping in silence (board row 84296679).
@@ -1973,9 +2052,14 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       '    close $hoai_ef',
       '  }',
       '}',
-      'set hoai_line "outcome=$hoai_outcome answered=\\[$hoai_answered\\]"',
+      'set hoai_line "outcome=$hoai_outcome"',
+      'if {$hoai_why ne "" && $hoai_why ne $hoai_outcome} { append hoai_line " why=$hoai_why" }',
+      'append hoai_line " answered=\\[$hoai_answered\\]"',
       'if {$hoai_rc ne ""} { append hoai_line " rc=$hoai_rc" }',
-      'if {$hoai_screen ne ""} { append hoai_line " screen=\\"$hoai_screen\\"" }',
+      // A double quote inside the words would end the field early for every reader of it.
+      'if {$hoai_screen ne ""} { append hoai_line " screen=\\"[string map {\\" {\'}} $hoai_screen]\\"" }',
+      'if {$hoai_killed ne ""} { append hoai_line " tries=$hoai_gate_tries killed=$hoai_killed" }',
+      'if {$hoai_dropped > 0} { append hoai_line " dropped=$hoai_dropped" }',
       // Static text from this launcher, brace-quoted: compact=on | compact=off reason=no-tmux.
       `append hoai_line { ${String(supervised.compact ?? '').replace(/[{}\\]/g, '')}}`,
       'catch {',
@@ -1988,7 +2072,7 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       // model picker can no longer find the box (seen on 2026-11-12). launch-status
       // above records every outcome, live included.
       'if {$hoai_outcome ne "live"} { puts "\\n\\[hoai\\] launch: $hoai_line" }',
-      `if {[string match "gate-*" $hoai_outcome]} { catch {close}; exit ${EXIT_SUPERVISED_GATE} }`,
+      `if {[string match "gate-*" $hoai_outcome]} { exit ${EXIT_SUPERVISED_GATE} }`,
       `if {$hoai_outcome eq "exited-during-startup"} { exit ${EXIT_SUPERVISED_STARTUP_EXIT} }`,
       `if {$hoai_outcome eq "live-but-not-signed-in"} { catch {close}; exit ${EXIT_SUPERVISED_SIGNED_OUT} }`,
       'set timeout -1',
@@ -2025,6 +2109,14 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
     'set timeout -1',
     'interact',
   ].join('\n')
+}
+
+/** Seconds an unanswered startup screen is given under the supervisor (gatefix1). 0 turns the
+ *  wait, the count and the hold off (a lane, which has its own watcher). */
+export const SUPERVISED_GATE_WAIT_SECONDS = 60
+function gateWaitSecondsOf(supervised) {
+  const n = supervised?.gateWaitSeconds
+  return Number.isSafeInteger(n) && n >= 0 ? n : SUPERVISED_GATE_WAIT_SECONDS
 }
 
 /** A Tcl double-quoted word whose every special character is escaped, so a
@@ -2797,6 +2889,8 @@ export async function superviseClaude(args, opts = {}) {
     const relaunch = spawnsSoFar > 0
     spawnsSoFar += 1
     const method = relaunchInstallMethod({ scriptDir, env, home })
+    // The login (and its enabled plugins) can change between two children.
+    opts.prepareHooks?.(method, relaunch)
     // Built at every spawn: main() adds the plan's env before the first one.
     const childEnv = childEnvWithoutSupervision(env, platform)
     // Supervised, the gate is handled whatever detection says: every launch
@@ -2885,6 +2979,20 @@ export async function superviseClaude(args, opts = {}) {
   }
   const stateDir = joinDir(agentDir(home), id)
   const supervisorPath = joinDir(stateDir, SUPERVISOR_FILE_NAME)
+  // On the way out the claim goes only while it is still this launcher's own
+  // (review rvproviderfix3 F2): read, compare, remove. An overlapping restart
+  // may already have written a newer launcher's record there; deleting it left
+  // that live launcher unclaimed. A record that cannot be read is not proven
+  // ours and is left; the next arming reclaims a malformed one as stale.
+  const releaseOwnClaim = () => {
+    let holder = null
+    try {
+      holder = JSON.parse(String(readFile(supervisorPath) ?? 'null'))?.pid ?? null
+    } catch {
+      holder = null
+    }
+    if (Number(holder) === process.pid) removeFile(supervisorPath)
+  }
   const markerPath = joinDir(stateDir, RESTART_MARKER_FILE_NAME)
   // How this agent's most recent launch went, for `hoai-agent status`, the
   // WEDGED line and the watcher. Only an unattended launch writes it: a person
@@ -3332,6 +3440,125 @@ export async function superviseClaude(args, opts = {}) {
       preseedClaudeTrust({ configDir: loginStore.configDir, cwd, env, home })
     }
   }
+  // This agent's brain (lib/claude-code-brain.mjs, BGOS mission 562): its
+  // Claude account, or a provider with a key from the person's vault and a
+  // model. Read before every start with THIS agent's own pairing, after the
+  // Helper's account above, and set on the environment of the one claude this
+  // launcher starts: never a file, never ~/.claude, never another agent. Every
+  // provider gets a bridge in this process, on this computer only, that
+  // answers only this agent's claude: a translator for the OpenAI format, a
+  // relay for Claude's own (OpenRouter). claude holds a loopback address and
+  // a local token, never the key (review rvprovider1 S1). The one thing kept
+  // on disk is the brain's fingerprint (no key, no address): a start on a
+  // different brain than the last one starts a fresh Claude Code session in
+  // the same chat (`fresh`). A temporary outage can keep a live provider bridge.
+  // Losing the pairing or vault key stops the bridge and prevents relaunch.
+  // A failed lookup keeps the last service. Only a saved or running provider
+  // prevents an account launch when the server cannot be reached.
+  const brainRecordPath = joinDir(stateDir, BRAIN_RECORD_FILE_NAME)
+  const startTranslator = opts.startBrainTranslator ?? startBrainTranslator
+  const startRelay = opts.startBrainRelay ?? startBrainRelay
+  let brainLeft = {}
+  let brainNow = null
+  let translator = null
+  const ownPairing = () => {
+    const credentialsPath = String(env.BGOS_CREDENTIALS_PATH ?? '').trim()
+    return credentialsPath
+      ? pairingFromCredentials(readFile(credentialsPath), id, env)
+      : (pairingFromCredentials(readFile(joinDir(agentDir(home), `credentials-${id}.json`)), id, env) ??
+          pairingFromCredentials(readFile(joinDir(agentDir(home), 'credentials.json')), id, env))
+  }
+  // Only a missing file means this agent has no saved choice. The shared
+  // text reader also returns null for permission and other read errors.
+  const lastBrain = () => {
+    try {
+      if (readFile === defaultReadText) return readBrainRecord(readFileSync(brainRecordPath, 'utf8'))
+      const text = readFile(brainRecordPath)
+      if (text == null && exists(brainRecordPath)) return null
+      return readBrainRecord(text)
+    } catch (error) {
+      return error?.code === 'ENOENT' ? readBrainRecord(null) : null
+    }
+  }
+  const applyBrain = async () => {
+    const before = lastBrain()
+    if (!before) {
+      print('[hoai] I could not read the saved service for this agent. Check the file and try again.')
+      return { ok: false, fresh: false }
+    }
+    let pairing = null
+    try {
+      pairing = ownPairing()
+    } catch {
+      pairing = null
+    }
+    const wasProvider = brainNow?.source === 'provider' || before.source === 'provider'
+    const readOnce = () =>
+      pairing ? fetchClaudeCodeBrain({ ...pairing, assistantId: id, fetchImpl }) : Promise.resolve({ ok: false, reason: 'no-pairing', denied: true })
+    const needsAnswer = pairing || wasProvider || before.version != null
+    let read = needsAnswer ? await readOnce() : { ok: true, brain: { source: 'account' } }
+    // Give an account a short chance to pick up a newly saved choice.
+    // A disabled account reply already confirms the choice. A provider
+    // keeps the longer cold start retry and never retries a denial.
+    const retryMs = opts.brainRetryMs ?? (wasProvider ? 5_000 : 250)
+    for (let attempt = 1; !read.ok && pairing && attempt < 3 && !stopSignal?.aborted; attempt += 1) {
+      if (read.disabled || (wasProvider && (read.denied || brainNow))) break
+      await sleep(retryMs)
+      read = await readOnce()
+    }
+    if (!read.ok && !wasProvider) {
+      read = { ok: true, brain: { source: 'account', version: before.version } }
+    }
+    if (!read.ok) {
+      if (read.denied && wasProvider) {
+        // Keep the provider fingerprint so a subsequent offline start cannot fall back to the account.
+        brainNow = null
+        brainLeft = applyBrainEnv(env, { source: 'account' }, { launchEnv, previous: brainLeft })
+        await translator?.close()
+        translator = null
+        print(`[hoai] brain: provider access lost (${read.reason}). Check the pairing and vault key before restarting.`)
+        return { ok: false, fresh: false }
+      }
+      if (brainNow?.source === 'provider') {
+        print(`[hoai] brain: could not read it again (${read.reason}); staying on ${brainLogLine(brainNow)}`)
+        return { ok: true, fresh: false }
+      }
+      print('[hoai] I could not confirm which service this agent uses. Please try again before starting it.')
+      return { ok: false, fresh: false }
+    }
+    const brain = read.brain
+    const fingerprint = brainFingerprint(brain)
+    let local = null
+    if (brain.source === 'provider') {
+      // Every provider runs through a bridge in THIS process (review
+      // rvprovider1 S1): the translator for the OpenAI format, the relay for
+      // Claude's own format (OpenRouter). claude gets a loopback address and a
+      // local token; the key stays here, never in claude's environment.
+      if (!translator || translator.fingerprint !== fingerprint || translator.key !== brain.key) {
+        await translator?.close()
+        translator = null
+        const start = brain.format === 'openai' ? startTranslator : startRelay
+        try {
+          const started = await start({ upstreamBase: brain.baseUrl, upstreamKey: brain.key, log: print })
+          translator = { ...started, fingerprint, key: brain.key }
+        } catch (err) {
+          print(`[hoai] brain: the local ${brain.format === 'openai' ? 'translator' : 'relay'} did not start (${err?.message ?? err}); not starting claude`)
+          return { ok: false, fresh: false }
+        }
+      }
+      local = { baseUrl: translator.url, authToken: translator.localToken }
+    } else if (translator) {
+      await translator.close()
+      translator = null
+    }
+    brainLeft = applyBrainEnv(env, brain, { launchEnv, local, previous: brainLeft })
+    brainNow = brain
+    writeFile(brainRecordPath, brainRecordBody(brain, new Date(now()).toISOString()))
+    const fresh = before.fingerprint !== fingerprint
+    print(`[hoai] brain: ${brainLogLine(brain)}${fresh ? ', a fresh session (the brain changed)' : ''}`)
+    return { ok: true, fresh }
+  }
+
   let previousDir
   try {
     const prior = JSON.parse(readFile(joinDir(stateDir, 'launch.json')) || 'null')
@@ -3339,6 +3566,15 @@ export async function superviseClaude(args, opts = {}) {
   } catch { /* No previous validated identity for this folder. */ }
   const incomingPin = String(readFile(joinDir(stateDir, SESSION_ID_FILE_NAME)) ?? '').trim()
   readSelection(freshSession || !isSessionIdLike(incomingPin) ? null : incomingPin, previousDir)
+  const brainStart = await applyBrain()
+  if (!brainStart.ok) {
+    noteStatus('brain-unreadable')
+    watchdog?.stop()
+    releaseOwnClaim()
+    return EXIT_BRAIN_UNREADABLE
+  }
+  // A new brain is a new conversation: no session is carried between models.
+  const startFresh = freshSession || brainStart.fresh
   recordRecipe(args)
 
   // GAP 1: pin a per-agent session id and resume THIS agent's OWN session on
@@ -3346,7 +3582,7 @@ export async function superviseClaude(args, opts = {}) {
   // `hoai --new` repins to a BRAND NEW id first, so this launch creates a
   // clean session and later bare `hoai` runs resume that one.
   const sessionIdPath = joinDir(stateDir, SESSION_ID_FILE_NAME)
-  let pinnedId = freshSession
+  let pinnedId = startFresh
     ? freshPinnedSessionId({ path: sessionIdPath, writeFile, generateId })
     : ensurePinnedSessionId({ path: sessionIdPath, readFile, writeFile, generateId })
   // A fresh session an earlier launcher started and never got to pin (it died,
@@ -3354,7 +3590,7 @@ export async function superviseClaude(args, opts = {}) {
   // on): pinned now when its transcript proves it, or dropped (decidePendingPin).
   // `--new` asked for a new conversation, so whatever was pending goes.
   const pendingPinPath = joinDir(stateDir, PENDING_PIN_FILE_NAME)
-  const pending = freshSession
+  const pending = startFresh
     ? { action: 'drop' }
     : decidePendingPin({
         pendingRaw: readFile(pendingPinPath),
@@ -3388,7 +3624,7 @@ export async function superviseClaude(args, opts = {}) {
   // abandoned pin on disk: that one id is never taken back, because resuming
   // it is the one thing --new must not do. The deferred fresh-retry pin is
   // untouched: until it commits, the file still names the previous session.
-  const abandonedPin = freshSession && !pinnedId ? String(readFile(sessionIdPath) ?? '').trim() : ''
+  const abandonedPin = startFresh && !pinnedId ? String(readFile(sessionIdPath) ?? '').trim() : ''
   const rereadPin = () => {
     const onDisk = String(readFile(sessionIdPath) ?? '').trim()
     if (isSessionIdLike(onDisk) && onDisk !== abandonedPin) pinnedId = onDisk
@@ -3585,23 +3821,37 @@ export async function superviseClaude(args, opts = {}) {
         if (pinTimer && typeof pinTimer === 'object' && typeof pinTimer.unref === 'function') pinTimer.unref()
       }
       const poller = setInterval(() => {
-        if (exhausted || restartRequested || !childRef) return
+        if (restartRequested || !childRef) return
         if (!exists(markerPath)) return
-        removeFile(markerPath)
-        const decision = decideMarkerRelaunch(relaunchesAt, now())
-        relaunchesAt = decision.recent
-        if (!decision.allow) {
-          exhausted = true
-          print(
-            `[hoai] restart marker ignored: ${MAX_RELAUNCHES_PER_WINDOW} relaunches in the ` +
-              'last hour. Not relaunching again; exit and run hoai to pick up the update.',
-          )
-          return
+        // A person pressed Save on a new brain: never counted against the cap,
+        // and never held back by it (review rvproviderfix3 F1).
+        const brainSaved = isBrainRestartMarker(readFile(markerPath))
+        if (exhausted && !brainSaved) {
+          // The cap is per rolling hour: the marker waits until the hour frees.
+          if (!decideMarkerRelaunch(relaunchesAt, now()).allow) return
+          exhausted = false
         }
-        relaunchesAt.push(now())
+        removeFile(markerPath)
+        if (!brainSaved) {
+          const decision = decideMarkerRelaunch(relaunchesAt, now())
+          relaunchesAt = decision.recent
+          if (!decision.allow) {
+            exhausted = true
+            print(
+              `[hoai] restart marker ignored: ${MAX_RELAUNCHES_PER_WINDOW} relaunches in the ` +
+                'last hour. Not relaunching again within the hour; exit and run hoai to pick up the update sooner.',
+            )
+            return
+          }
+          relaunchesAt.push(now())
+        }
         restartRequested = true
         markerRestart = true
-        print('[hoai] restart requested by the daemon; restarting claude to pick up the update...')
+        print(
+          brainSaved
+            ? '[hoai] restart requested by the daemon; restarting claude on the brain that was just saved...'
+            : '[hoai] restart requested by the daemon; restarting claude to pick up the update...',
+        )
         try {
           endClaude(childRef)
         } catch {
@@ -3658,8 +3908,16 @@ export async function superviseClaude(args, opts = {}) {
         // rejected. An update, an unproven gate or a missing heartbeat is no verdict on the fresh
         // session, so it is the one relaunched, and its window starts again (board row 978da5db).
         // A pin the daemon rewrote meanwhile names the live session and wins, as everywhere.
-        const carried = windowPin && pinnedId === pinBefore ? windowPin : null
+        let carried = windowPin && pinnedId === pinBefore ? windowPin : null
         readSelection(carried || pinnedId, env.CLAUDE_CONFIG_DIR || null)
+        // The app's "Runs on" change arrives as this restart: a new brain is a new conversation.
+        const brainAgain = await applyBrain()
+        if (!brainAgain.ok) return EXIT_BRAIN_UNREADABLE
+        if (brainAgain.fresh) {
+          pinnedId = freshPinnedSessionId({ path: sessionIdPath, writeFile, generateId }) || pinnedId
+          carried = null
+          pendingPin = null
+        }
         const sessionArgs = carried
           ? sessionArgsFor(carried, exists(sessionTranscriptPath(home, cwd, carried, env.CLAUDE_CONFIG_DIR)))
           : sessionArgsFor(pinnedId, sessionExistsNow())
@@ -3828,6 +4086,9 @@ export async function superviseClaude(args, opts = {}) {
       // pair: --resume <pin> when its transcript exists, else --session-id <pin>.
       rereadPin()
       readSelection(pinnedId, env.CLAUDE_CONFIG_DIR || null)
+      const brainKeep = await applyBrain()
+      if (!brainKeep.ok) return EXIT_BRAIN_UNREADABLE
+      if (brainKeep.fresh) pinnedId = freshPinnedSessionId({ path: sessionIdPath, writeFile, generateId }) || pinnedId
       await refreshIdentityFile()
       if (stopSignal?.aborted) return code
       const keepArgs = relaunchClaudeArgs({
@@ -3853,7 +4114,9 @@ export async function superviseClaude(args, opts = {}) {
     }
   } finally {
     watchdog?.stop()
-    removeFile(supervisorPath)
+    releaseOwnClaim()
+    // The translator lives only as long as its agent's launcher.
+    void translator?.close()
   }
 }
 
@@ -4021,6 +4284,23 @@ export const HOAI_PLUGIN_REF = 'hoai@hoai'
 /** `hoai setup` ran with no pair code (nothing to pair, nothing to do). */
 export const EXIT_SETUP_NO_CODE = 2
 
+/** `hoai setup` could not give the agent a folder of its own (every name taken,
+ *  the folder could not be made, or an id that cannot name one). Nothing ran
+ *  and the code is unspent. Its own number: 4 is EXIT_CHANNEL_UNRESOLVED here. */
+export const EXIT_SETUP_FOLDER = 12
+
+/** The setup flag that names the agent's folder. Setup's own: pairing does not
+ *  accept it, so it is taken out of the argv before pairing runs. */
+export const SETUP_AGENT_NAME_FLAG = '--agent-name'
+
+/** Folder names tried per agent: <base>, then <base>-2 up to <base>-99. The
+ *  served installers' FOLDER_SUFFIX_LIMIT. */
+export const SETUP_FOLDER_SUFFIX_LIMIT = 99
+
+/** Mirror of bin/bgos-pair.mjs AGENT_FOLDERS_DIR, which is lazily imported
+ *  only by setup (see loadPairGuards), so the help text can name it. */
+const SETUP_AGENT_FOLDERS_DIR = 'hoai-agents'
+
 /**
  * Split `setup <CODE> [...]` into the pair code and the argv that goes on to
  * bgos-pair.
@@ -4032,8 +4312,15 @@ export const EXIT_SETUP_NO_CODE = 2
  * lets a value containing a space or a shell metacharacter survive verbatim on
  * macOS, Linux and Windows alike.
  *
+ * The one exception is `--agent-name <name>` (or `--agent-name=<name>`), which
+ * is setup's own: it names the folder setup makes when it was started from the
+ * home folder (see runSetup), and pairing would refuse it as an unknown flag.
+ * It is taken out wherever it stands after the code and returned as
+ * `agentName`. A missing name, or a name that is the next `--` flag, is
+ * refused, as the served installer refuses it.
+ *
  * @param {readonly string[]} rest argv after the `setup` token
- * @returns {{ ok: true, code: string, pairArgs: string[] }
+ * @returns {{ ok: true, code: string, pairArgs: string[], agentName?: string }
  *          | { ok: false, reason: string }}
  */
 export function parseSetupArgs(rest) {
@@ -4046,7 +4333,146 @@ export function parseSetupArgs(rest) {
         'hoai setup needs the one time pair code from the app, e.g. hoai setup BGOS-7F3A-2K',
     }
   }
-  return { ok: true, code, pairArgs: [...args] }
+  const pairArgs = [code]
+  /** @type {string | undefined} */
+  let agentName
+  const needsName = `${SETUP_AGENT_NAME_FLAG} needs the agent's name after it`
+  for (let i = 1; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === SETUP_AGENT_NAME_FLAG) {
+      const value = args[i + 1]
+      if (value === undefined || value === '' || value.startsWith('--')) {
+        return { ok: false, reason: value ? `${needsName} (got '${value}')` : needsName }
+      }
+      agentName = value
+      i++
+    } else if (arg.startsWith(`${SETUP_AGENT_NAME_FLAG}=`)) {
+      const value = arg.slice(SETUP_AGENT_NAME_FLAG.length + 1)
+      if (value === '') return { ok: false, reason: needsName }
+      agentName = value
+    } else {
+      pairArgs.push(arg)
+    }
+  }
+  return agentName === undefined ? { ok: true, code, pairArgs } : { ok: true, code, pairArgs, agentName }
+}
+
+/**
+ * "Mini B" -> mini-b: the served installer's folder_slug, byte for byte.
+ * Lowercase ASCII letters and digits, one hyphen for each run of anything
+ * else, the leading hyphen dropped before the cut to 64, the trailing one
+ * after it. ASCII only on purpose: the script lowers with `LC_ALL=C tr`, so a
+ * letter outside ASCII (the Kelvin sign, which JavaScript lowers to k) is a
+ * hyphen there and must be one here. Empty when nothing is left.
+ * @param {string} name
+ */
+export function setupFolderSlug(name) {
+  return String(name ?? '')
+    .replace(/[A-Z]/g, (letter) => letter.toLowerCase())
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-/, '')
+    .slice(0, 64)
+    .replace(/-$/, '')
+}
+
+/**
+ * Where a `hoai setup` started from the home folder pairs: the served
+ * installers' ensure_agent_dir, rule for rule.
+ *   base: the slug of the agent name, else agent-<id>, else my-agent.
+ *   then the first of <base>, <base>-2 ... <base>-99 whose .bgos-agent-id is
+ *   absent or empty, or holds exactly this agent's id. Any other text in a pin
+ *   (a number or not) is another agent's folder and is left alone; with no id
+ *   every pinned folder is. A folder that holds other files but no pin is
+ *   taken, as the installers take it. Reads pins only; creates nothing.
+ * @param {{ home: string, agentName?: string, assistantId?: string,
+ *           readFile?: (path: string) => string | null }} opts
+ * @returns {{ ok: true, dir: string, name: string, base: string }
+ *          | { ok: false, base: string }}
+ */
+export function resolveSetupAgentFolder({ home, agentName = '', assistantId = '', readFile = defaultReadText }) {
+  const id = String(assistantId ?? '').trim()
+  const base = setupFolderSlug(agentName) || (id ? `agent-${id}` : 'my-agent')
+  const parent = joinDir(home, SETUP_AGENT_FOLDERS_DIR)
+  for (let n = 1; n <= SETUP_FOLDER_SUFFIX_LIMIT; n++) {
+    const name = n === 1 ? base : `${base}-${n}`
+    const dir = joinDir(parent, name)
+    const raw = readFile(joinDir(dir, FOLDER_PIN_FILE))
+    const pin = raw == null ? '' : String(raw).replace(/\s+/g, '')
+    if (!pin || (id && pin === id)) return { ok: true, dir, name, base }
+  }
+  return { ok: false, base }
+}
+
+/**
+ * The lines that start the agent from a fresh terminal, which opens in the
+ * home folder: `cd ~/hoai-agents/<name> && hoai` on macOS and Linux; on
+ * Windows two lines for PowerShell, `cd ~\hoai-agents\<name>` then `hoai.cmd`
+ * (PowerShell 5.1 has no &&, and a bare hoai there is hoai.ps1, which the
+ * default policy refuses). The same lines the app shows (claudeStartCommand).
+ * @param {string} name the folder name under hoai-agents
+ * @param {string} platform
+ * @returns {string[]}
+ */
+export function setupStartLines(name, platform) {
+  if (platform === 'win32') return [`cd ~\\${SETUP_AGENT_FOLDERS_DIR}\\${name}`, 'hoai.cmd']
+  return [`cd ~/${SETUP_AGENT_FOLDERS_DIR}/${name} && hoai`]
+}
+
+/** bgos-pair's own folder guard and argument parser, loaded only when setup
+ *  needs them. Lazily, because bgos-pair imports this file: a static import
+ *  either way round is a cycle, and it would load pairing's whole module
+ *  graph on every `hoai` launch. */
+async function loadPairGuards() {
+  const pair = await import('./bgos-pair.mjs')
+  return { classifyPairCwd: pair.classifyPairCwd, parsePairArgs: pair.parsePairArgs }
+}
+
+/**
+ * Decide where the pair step of `hoai setup` runs, before anything else runs.
+ *
+ * Pairing refuses the home folder on purpose (bgos-pair classifyPairCwd), and
+ * a terminal opens there, so the app's `hoai setup` line pasted into a fresh
+ * terminal used to end in that refusal. From the home folder setup now does
+ * what the served installers do: it gives the agent ~/hoai-agents/<name>
+ * (resolveSetupAgentFolder) and pairs inside it. The home test is pairing's
+ * own classifyPairCwd, not a second one.
+ *
+ * Everything else is exactly as before ({ kind: 'here' }, the pair step runs
+ * where setup was started): any other folder, a filesystem root (pairing
+ * refuses it itself, as today), --allow-home (the owner said they mean it),
+ * --help, and an argv pairing will reject anyway (it says why, unspent).
+ * @returns {Promise<{ kind: 'here' }
+ *   | { kind: 'agent-folder', dir: string, name: string }
+ *   | { kind: 'refuse', lines: string[] }>}
+ */
+export async function planSetupFolder({ pairArgs, agentName = '', cwd, home, platform, readFile = defaultReadText }) {
+  const { classifyPairCwd, parsePairArgs } = await loadPairGuards()
+  const verdict = classifyPairCwd({ cwd, home, platform })
+  if (verdict.case !== 'home') return { kind: 'here' }
+  const { args, errors } = parsePairArgs(pairArgs)
+  if (errors.length > 0 || args.help || args.allowHome) return { kind: 'here' }
+  const unspent = 'Nothing was installed and your pair code was NOT spent: it is still good for 10 minutes.'
+  const id = String(args.assistantId ?? '').trim()
+  if (id && !/^\d+$/.test(id)) {
+    // The installers refuse it too. Never build a path from it: ../x would leave hoai-agents.
+    return {
+      kind: 'refuse',
+      lines: [`--assistant-id must be a number (got '${id}'). Copy the line from the app as it is.`, unspent],
+    }
+  }
+  const folder = resolveSetupAgentFolder({ home, agentName, assistantId: id, readFile })
+  if (!folder.ok) {
+    const sep = platform === 'win32' ? '\\' : '/'
+    return {
+      kind: 'refuse',
+      lines: [
+        `every folder from ${folder.base} to ${folder.base}-${SETUP_FOLDER_SUFFIX_LIMIT} under ~${sep}${SETUP_AGENT_FOLDERS_DIR} ` +
+          `is pinned to another agent. Remove one you no longer use, or pass a different ${SETUP_AGENT_NAME_FLAG}.`,
+        unspent,
+      ],
+    }
+  }
+  return { kind: 'agent-folder', dir: folder.dir, name: folder.name }
 }
 
 /**
@@ -4069,7 +4495,15 @@ export function parseSetupArgs(rest) {
  * runs BEFORE pairing so that the pairing step's own closing instruction ("run
  * hoai from this folder") is true by the time the user reads it.
  *
- * @param {readonly string[]} pairArgs argv for bgos-pair (code first)
+ * Started from the home folder (planSetupFolder), setup first makes the agent
+ * ~/hoai-agents/<name>, before step 1, and step 4 runs pairing inside it. So a
+ * folder that cannot be made, or names all taken, stop setup with nothing
+ * installed and the code unspent. Pairing's closing "run hoai from this same
+ * folder" then means the agent's folder while the terminal is still in home,
+ * so after a pairing that succeeded setup repeats the start line as its last
+ * words. From any other folder nothing here changes.
+ *
+ * @param {readonly string[]} pairArgs argv for bgos-pair (code first, without --agent-name)
  * @returns {Promise<number>} exit code (0 only when the fatal steps passed)
  */
 export async function runSetup(
@@ -4078,16 +4512,53 @@ export async function runSetup(
     platform = process.platform,
     env = process.env,
     home = homedir(),
+    cwd = process.cwd(),
+    agentName = '',
     scriptDir = defaultScriptDir(),
     spawnImpl = spawn,
     spawnClaudeImpl = spawnClaude,
     installCliImpl = installHoaiCli,
     ensureAutoUpdateImpl = ensureMarketplaceAutoUpdate,
+    readFile = defaultReadText,
+    mkdirImpl = (path) => mkdirSync(path, { recursive: true }),
     print = (text) => console.log(text),
     writeErr = (text) => process.stderr.write(text),
   } = {},
 ) {
   const claudeOpts = { platform, env, spawnImpl, writeErr }
+
+  // Where pairing runs, decided before anything is installed (see planSetupFolder).
+  const place = await planSetupFolder({ pairArgs, agentName, cwd, home, platform, readFile })
+  if (place.kind === 'refuse') {
+    for (const line of place.lines) writeErr(`[hoai] ${line}\n`)
+    return EXIT_SETUP_FOLDER
+  }
+  /** @type {string[]} */
+  let startLines = []
+  let agentFolder = ''
+  if (place.kind === 'agent-folder') {
+    agentFolder = place.dir
+    let made
+    try {
+      made = mkdirImpl(place.dir)
+    } catch (err) {
+      writeErr(
+        `[hoai] could not create the agent's folder ${place.dir} (${err?.message ?? err}).\n` +
+          '[hoai] Nothing was installed and your pair code was NOT spent: it is still good for 10 minutes.\n' +
+          "[hoai] Make a folder for the agent yourself, go into it, and run this command again there.\n",
+      )
+      return EXIT_SETUP_FOLDER
+    }
+    startLines = setupStartLines(place.name, platform)
+    print(
+      made === undefined
+        ? `[hoai] this terminal is in your home folder, so setup pairs in the agent's own folder, already there: ${place.dir}`
+        : `[hoai] this terminal is in your home folder, so setup made the agent a folder of its own: ${place.dir}`,
+    )
+    print('[hoai] pairing runs inside it, never in your home folder. When setup is done, start the agent with')
+    print(platform === 'win32' ? '[hoai] these two lines in PowerShell:' : '[hoai] this line:')
+    for (const line of startLines) print(`[hoai]   ${line}`)
+  }
 
   print(`[hoai] 1/4 adding the HOAI marketplace (${HOAI_MARKETPLACE})`)
   const added = await spawnClaudeImpl(
@@ -4137,7 +4608,18 @@ export async function runSetup(
   await installCliImpl({ platform, env, home, scriptDir, print })
 
   print('[hoai] 4/4 pairing this machine with the code from the app')
-  return runSiblingScript(joinDir(scriptDir, 'bgos-pair.mjs'), pairArgs, spawnImpl)
+  const paired = await runSiblingScript(
+    joinDir(scriptDir, 'bgos-pair.mjs'),
+    pairArgs,
+    spawnImpl,
+    agentFolder ? { cwd: agentFolder } : {},
+  )
+  if (paired === 0 && startLines.length > 0) {
+    print(`[hoai] your agent's folder is ${agentFolder}. This terminal is still in your home folder, so start the agent with`)
+    print(platform === 'win32' ? '[hoai] these two lines in PowerShell:' : '[hoai] this line:')
+    for (const line of startLines) print(`[hoai]   ${line}`)
+  }
+  return paired
 }
 
 // NOTE (2026-08-30): a watcher install ran here briefly and was removed before it shipped.
@@ -4335,12 +4817,15 @@ export function spawnExpectScript(
   })
 }
 
-/** Run a sibling bin/ script under this same node, forwarding the exit code. */
-function runSiblingScript(scriptPath, args, spawnImpl = spawn) {
+/** Run a sibling bin/ script under this same node, forwarding the exit code.
+ *  `cwd` is set only when given (hoai setup's agent folder); otherwise the
+ *  child inherits this process's folder, exactly as before. */
+function runSiblingScript(scriptPath, args, spawnImpl = spawn, { cwd } = {}) {
   return new Promise((resolve) => {
     const child = spawnImpl(process.execPath, [scriptPath, ...args], {
       stdio: 'inherit',
       shell: false,
+      ...(cwd ? { cwd } : {}),
     })
     child.on('error', (err) => {
       console.error(`[hoai] could not start ${scriptPath}: ${err?.message ?? err}`)
@@ -4375,7 +4860,13 @@ Usage:
   hoai setup <CODE>    first run: add the marketplace, install HOAI, put the
                        hoai command on your PATH, then pair (this is the line
                        the app hands you; it works the same in bash, zsh and
-                       Windows PowerShell)
+                       Windows PowerShell). Started from your home folder,
+                       where a new terminal opens, it first makes the agent a
+                       folder of its own, ~/hoai-agents/<name>, pairs inside
+                       it and prints the line that starts the agent there.
+                       <name> is --agent-name <name> as a folder name, else
+                       agent-<id> from --assistant-id, else my-agent; a folder
+                       pinned to another agent is left alone (-2, -3, ...)
   hoai pair <CODE>     pair this folder with a one time code from the HOAI app
   hoai <CODE>          shorthand for hoai pair <CODE> (BGOS-... / OC-... codes)
   hoai install-cli     put the hoai command on your PATH (or repair it)
@@ -4420,6 +4911,7 @@ function defaultScriptDir() {
  *   readFile?: (path: string) => string | null,
  *   listDir?: (path: string) => string[],
  *   spawnImpl?: typeof spawn,
+ *   runSetupImpl?: typeof runSetup,
  *   print?: (line: string) => void,
  *   pollMs?: number,
  *   listProcesses?: () => Array<{ pid: number, uid?: number | null, comm: string, cwd: string | null }>,
@@ -4476,7 +4968,9 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
       console.error(`[hoai] ${parsed.reason}`)
       return EXIT_SETUP_NO_CODE
     }
-    return runSetup(parsed.pairArgs, { platform, env, home, scriptDir, spawnImpl })
+    // Injectable so a test can check what setup is handed without running it.
+    const setup = opts.runSetupImpl ?? runSetup
+    return setup(parsed.pairArgs, { platform, env, home, cwd, agentName: parsed.agentName, scriptDir, spawnImpl })
   }
 
   if (action === 'install-cli') {
@@ -4536,13 +5030,24 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
   // The attach scope is the one entry an inherited value must NOT win: it says
   // which agent THIS launch is for (lib/attach-scope.mjs).
   applyAttachScope(env, plan.attachScope, plan.attachScopeDir)
-  if (plan.hooks) {
-    const register = opts.registerHooks ?? ensureHookEntries
+  // Recheck the selected profile just before every child reads its settings.
+  // Marketplace launches may retire stale clone entries but never add any.
+  const prepareHooks = (method, relaunch) => {
     try {
-      // Best effort, every launch: a folder scaffolded before the rail existed,
-      // or one whose settings file a concurrent claude rewrote, gets it back
-      // here or never.
-      register(plan.hooks)
+      const configDir = claudeConfigDir({ env, home })
+      if (method === 'marketplace') {
+        retireCloneHooks({ settingsPath: joinDir(joinDir(cwd, '.claude'), 'settings.local.json'), configDir })
+        return
+      }
+      const hooks = relaunch ? hookRegistrationFor({
+        cwd, method,
+        scriptDir: hookScriptDirFor({
+          cwd, scriptDir, readFile, exists: existsSync,
+          serverName: resolveChannelSpec({ cwd, env, home, readFile, scriptDir }).serverName,
+        }),
+      }) : plan.hooks
+      const register = opts.registerHooks ?? ensureHookEntries
+      if (hooks) register({ ...hooks, configDir })
     } catch (err) {
       console.error(`[hoai] could not register the activity hooks: ${err?.message ?? err}`)
     }
@@ -4605,6 +5110,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
   }
   try {
     return await superviseClaude(plan.args, {
+      prepareHooks,
       platform,
       env,
       home,

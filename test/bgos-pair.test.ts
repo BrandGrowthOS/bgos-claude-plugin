@@ -1118,7 +1118,7 @@ test('main reaches the post-success pin check without a home ReferenceError', as
     // resolves it; exit 3 for this shape is what broke onboarding on a
     // ten-agent host while the server side had paired fine.
     assert.equal(code, PAIR_EXIT_CODES.DONE)
-    // Exchange, catalog, bind, me, and (0.91.26, appsident1) the install of
+    // Exchange, catalog, bind, me, and (0.92.36) the install of
     // the agent's signing key by this pairing's own token.
     assert.equal(requests.length, 5)
     assert.ok(requests[4].endsWith('/integrations/pairings/77/signing-key'))
@@ -2019,6 +2019,11 @@ test('hoai setup puts the hoai command on PATH BEFORE it pairs', async () => {
     platform: 'linux',
     env: {},
     home: '/tmp/not-a-real-home',
+    // Not the home folder, so setup pairs where it was started; and nothing here may make a folder.
+    cwd: '/tmp/not-a-real-home/project',
+    mkdirImpl: () => {
+      throw new Error('setup must not make a folder in this test')
+    },
     scriptDir: '/tmp/not-a-real-plugin/bin',
     spawnImpl: spawnImpl as never,
     spawnClaudeImpl: async () => 0,

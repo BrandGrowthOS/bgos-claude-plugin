@@ -214,6 +214,7 @@ function rig(opts: { lockHeld?: boolean; live?: number[]; handedOn?: number[]; c
     // The click row reader every tap site calls; an ask answer passes none (lib/skill-origins.ts).
     isHumanClick,
     privateTurns: {},
+    questionTurn: null,
     tellRetiredOwnOnTick,
     retiredOwnNotes,
     // This session's channel, as lib/channel-presence.ts reads it off the claude command line.

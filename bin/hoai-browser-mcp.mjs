@@ -137,7 +137,7 @@ const PROFILE_CODE = /^browser_profile_[a-z0-9_]{1,80}$/;
 // done), so its words are true either way and never invite a blind repeat.
 const PROFILE_OLDER_ROUTE = "Your browser's managed profile refused this call on the route it came by, and it may still have run; check the page with browser_snapshot before you repeat it, and ask your owner to open your browser in HOAI if this keeps happening.";
 const PROFILE_REFUSAL_TEXT = {
-  browser_profile_setup_required: "Your owner has not set up your browser yet; a Set up card is in your chat.",
+  browser_profile_setup_required: "Ask your owner to open your browser card on the computer they are using and press Use it here for an unused browser set up elsewhere, or Set up for a new browser.",
   // BGOS lane browserpolish2, case 5: no agent route reopens a stopped browser, so the words name the owner's one tap
   // (Open on the last browser card) and keep round 1's hold (an owner's Stop is waited out, never asked around).
   // Lane browserpolish3, item 3: that Open brings the agent's pages back (desktop-host.js _bringPagesBackForOwner).
@@ -148,6 +148,7 @@ const PROFILE_REFUSAL_TEXT = {
   browser_profile_active_elsewhere: "Your browser is open on another computer right now, so it can only be used there until it is closed.",
   browser_profile_stopped_local_only: "Your browser closed but HOAI has not confirmed its last save yet, so your owner needs to open HOAI on that computer before you can use it.",
   browser_profile_closing: "Your browser is closing and saving right now, so try again in a minute.",
+  browser_profile_owner_away: "Ask your owner to unlock the computer and bring Home of Agents to the front before you reopen your browser.",
   browser_profile_authority_required: PROFILE_OLDER_ROUTE,
   browser_profile_managed: PROFILE_OLDER_ROUTE,
   browser_profile_unavailable: "Your browser could not be reached through HOAI just now, so nothing ran; try again in a moment, and if it repeats ask your owner to open your browser in HOAI.",
@@ -210,6 +211,9 @@ function profileCodeOf(payload) {
 
 /** "<code>: <sentence>". On a share recipient's turn the browser is theirs, so the sentence names them, not the owner. */
 function profileLine(code, context) {
+  if (context?.recipient && code === "browser_profile_setup_required") {
+    return `${code}: The browser for the person you act for needs setup before you can open it.`;
+  }
   const sentence = Object.hasOwn(PROFILE_REFUSAL_TEXT, code) ? PROFILE_REFUSAL_TEXT[code] : PROFILE_UNKNOWN_TEXT;
   const words = context?.recipient ? sentence.replace(/\bYour owner\b/g, "The person you act for").replace(/\byour owner\b/g, "the person you act for") : sentence;
   return `${code}: ${words}`;
@@ -265,6 +269,10 @@ const managedNamespaces = new Set(); // No fallback after this process saw a nam
 // is reachable, tools/list answers this list (mission 450 goal 2): the agent's own close no longer takes its tools away
 // until a status call, and every call still resolves fresh, so a call on the closed browser is refused as before.
 const relayToolLists = new Map();
+// Between turns this stdio connection can repeat only the list it already showed.
+// This snapshot carries no sender context and is never used to route a call.
+let advertisedTools = [OFFLINE_TOOL];
+let retryListChange = false;
 let clientInfo = null;
 let clientProtocol = PROTOCOL_VERSION;
 let initSeq = 0;
@@ -342,7 +350,13 @@ function readManagedContext() {
     const clientId = crypto.createHash("sha256").update(JSON.stringify([CLIENT_ID, context.actingUserId, context.chatId, context.sessionId])).digest("hex");
     const recipient = context.actingUserId !== context.ownerUserId;
     const headers = recipient ? { "X-BGOS-Acting-User": context.actingUserId } : {};
-    return Object.freeze({ valid: true, clientId, actingUserId: context.actingUserId, headers: Object.freeze(headers), recipient });
+    // Only the signed context at admission can name the calling turn.
+    const named = context.basis;
+    const basis = !recipient && named && Object.keys(named).length === 2 &&
+      (named.kind === "owner_message" || named.kind === "owner_task") &&
+      typeof named.id === "string" && /^[1-9][0-9]{0,14}$/.test(named.id) ? Object.freeze(named) : null;
+    const mixedTurn = !recipient && named === null && context.mixedTurn === true;
+    return Object.freeze({ valid: true, clientId, actingUserId: context.actingUserId, headers: Object.freeze(headers), recipient, basis, mixedTurn });
   } catch { return CONTEXT_REFUSAL; }
 }
 const relayClientId = context => context?.clientId || CLIENT_ID;
@@ -368,8 +382,10 @@ function offlineText(refusal, context) {
 }
 
 function setMode(next) {
-  if (next === mode) return;
+  if (next === mode && !retryListChange) return;
   mode = next;
+  advertisedTools = null;
+  retryListChange = false;
   write({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
 }
 
@@ -548,11 +564,12 @@ async function profileSend(message, signal, context, authority, pending) {
 }
 async function profileSendInTurn(message, signal, context, authority, pending) {
   const clientId = relayClientId(context), scope = { assistantId: authority.assistantId, clientId, authority, waitMs: 0 };
+  const call = { ...scope, message, basis: context?.basis ?? null };
   let sent = false, dispatched = false, busySince = null, busyWait = BUSY_FIRST_WAIT_MS;
   try {
     signal?.throwIfAborted();
     const started = Date.now(); sent = true;
-    let response = await profileFetch("/call", { ...scope, message }, signal, context, 8 * 1024 * 1024 + 64 * 1024);
+    let response = await profileFetch("/call", call, signal, context, 8 * 1024 * 1024 + 64 * 1024);
     for (;;) {
       if (response.status >= 200 && response.status < 300 && response.payload.status === "done") return { ok: true, message: response.payload.message || {} };
       if (response.status >= 200 && response.status < 300 && response.payload.status === "pending" && PROFILE_UUID.test(response.payload.rpcId)) {
@@ -571,7 +588,7 @@ async function profileSendInTurn(message, signal, context, authority, pending) {
         if (left > 0) {
           await sleep(Math.max(25, Math.min(busyWait, left)), signal);
           busyWait = Math.min(BUSY_LONGEST_WAIT_MS, busyWait * 2);
-          response = await profileFetch("/call", { ...scope, message }, signal, context, 8 * 1024 * 1024 + 64 * 1024); continue;
+          response = await profileFetch("/call", call, signal, context, 8 * 1024 * 1024 + 64 * 1024); continue;
         }
         return { ok: false, code: RUNTIME_BUSY_CODE, busy: true, sent: false, text: `${RUNTIME_BUSY_CODE}: ${RUNTIME_BUSY_TEXT}` };
       }
@@ -640,7 +657,23 @@ function relaySuffix(code, payload, retryAfter, saidAbout = "") {
   return text;
 }
 
-function relayErrorText(code, status, payload, retryAfter, context) {
+// This standalone shim also ships in two plugins. The refusal tests send the
+// backend's actual owner and recipient sentences through its stdio entry point.
+const LEGACY_NOT_OPEN_SENTENCES = new Set([
+  "This agent's browser profile is set up in Home of Agents but is not open on a connected computer, so the call was refused. This does not mean the desktop app is closed. Ask your owner to open this agent's browser in Home of Agents, then try again",
+  "The browser profile of the person you are acting for is set up in Home of Agents but is not open on a connected computer of theirs, so the call was refused. This does not mean the desktop app is closed. Ask them to open this agent's browser in Home of Agents, then try again",
+]);
+
+function relayErrorText(code, status, payload, retryAfter, context, collecting) {
+  // The legacy fence shares one code across several reasons. Only its not_open
+  // sentence describes a stopped writer. A withheld result keeps its uncertainty.
+  if (!collecting && status === 423 && code === "browser_profile_authority_required" &&
+      LEGACY_NOT_OPEN_SENTENCES.has(payload?.message)) {
+    const words = context?.recipient
+      ? "The computer of the person you act for is not ready to reopen your browser. Ask them to open it in Home of Agents on that computer."
+      : "Your owner's computer is not ready to reopen your browser. Ask your owner to open it in Home of Agents on that computer.";
+    return `${code}: ${words}`;
+  }
   if (PROFILE_CODE.test(code)) return profileLine(code, context);
   if (RELAY_ERROR_TEXT[code]) return RELAY_ERROR_TEXT[code] + relaySuffix(code, payload, retryAfter);
   const detail = relayDetail(payload);
@@ -695,7 +728,7 @@ async function relaySend(message, signal, context, pending) {
   signal?.throwIfAborted();
   const authority = profileScopes.get(relayClientId(context));
   if (authority) return profileSend(message, signal, context, authority, pending);
-  const body = { clientId: relayClientId(context), message, waitMs: RELAY_WAIT_MS };
+  const body = { clientId: relayClientId(context), message, waitMs: RELAY_WAIT_MS, basis: context?.basis ?? null };
   if (RELAY.assistantId) body.assistantId = RELAY.assistantId;
   const startedAt = Date.now();
   let collecting = false; // true once the call went pending: from then on it was SENT, whatever the answer
@@ -735,7 +768,7 @@ async function relaySend(message, signal, context, pending) {
     }
     // Any 429 on the collect is a limit on COLLECTING, never the relay refusing to send: the call already went.
     const code = collecting && r.status === 429 ? "collect_throttled" : relayErrorCode(r.status, r.payload);
-    const text = collecting && SENT_CALL_CODES.has(code) ? sentCallText(code, r.status, relayDetail(r.payload), "") : relayErrorText(code, r.status, r.payload, r.retryAfter, context);
+    const text = collecting && SENT_CALL_CODES.has(code) ? sentCallText(code, r.status, relayDetail(r.payload), "") : relayErrorText(code, r.status, r.payload, r.retryAfter, context, collecting);
     return { ok: false, code, ...(PROFILE_CODE.test(code) ? { profile: true } : {}), sent: collecting, text, status: r.status, payload: r.payload, retryAfter: r.retryAfter };
   }
 }
@@ -950,7 +983,8 @@ function withProfileRefusal(message, context) {
 
 const resolving = new Map();
 function resolveMode(context = readManagedContext()) {
-  if (context?.valid === false) { setMode("offline"); return Promise.resolve({ mode: "offline", refusal: context }); }
+  // Refuse this request without changing the host mode or triggering a probe.
+  if (context?.valid === false) return Promise.resolve({ mode: "offline", refusal: context });
   const key = relayClientId(context);
   if (!resolving.has(key)) resolving.set(key, doResolveMode(context).finally(() => resolving.delete(key)));
   return resolving.get(key);
@@ -981,8 +1015,9 @@ async function doResolveMode(context) {
 }
 
 // While a host is missing, look for it so the tools appear without a request.
+// Also retry a missed reconnect notice on the next live tick if the client stays idle.
 const probe = setInterval(() => {
-  if (mode !== "offline" || !clientInfo) return;
+  if ((mode !== "offline" && !retryListChange) || !clientInfo) return;
   if (!RELAY && !readDiscovery()) return;
   resolveMode().catch(() => {});
 }, RELAY_PROBE_MS);
@@ -1068,13 +1103,29 @@ async function cancelRequest(notification) {
   }
 }
 
+function withTurnNotice(response) {
+  const text = "This turn also carried someone else's message. If this does not go through, end your turn and ask your owner to send the request again on its own.";
+  if (response.error) return { ...response, error: { ...response.error, message: response.error.message ? response.error.message + "\n" + text : text } };
+  const result = response.result;
+  if (!result) return { ...response, result: { isError: true, content: [{ type: "text", text }] } };
+  const content = Array.isArray(result.content) ? result.content : [];
+  return { ...response, result: { ...result, content: [...content, { type: "text", text }] } };
+}
+
 async function handle(msg, entry) {
   const { id, method, params } = msg;
-  const send = response => { if (!entry?.cancelled) write(response); };
+  const context = entry?.context ?? readManagedContext();
+  const send = response => {
+    if (entry?.cancelled) return;
+    if (method === "tools/list" && Array.isArray(response.result?.tools)) advertisedTools = response.result.tools;
+    // Only a dispatched tool call carries the basis. Add advice once, after any retries.
+    const mode = entry?.destination?.mode;
+    const advise = method === "tools/call" && context?.mixedTurn && (mode === "profile" || mode === "relay");
+    write(advise ? withTurnNotice(response) : response);
+  };
   const reply = (result) => send({ jsonrpc: "2.0", id, result });
   const fail = (code, message) => send({ jsonrpc: "2.0", id, error: { code, message } });
   const signal = entry?.controller.signal;
-  const context = entry?.context ?? readManagedContext();
   const resolveRequestMode = async () => {
     signal?.throwIfAborted();
     const resolved = await resolveMode(context);
@@ -1113,6 +1164,12 @@ async function handle(msg, entry) {
   if (method === "ping") return reply({});
   if (method === "tools/list") {
     const r = await resolveRequestMode();
+    if (r.refusal === CONTEXT_REFUSAL) {
+      // A reconnect can finish after the turn ends. If the client missed the new
+      // list, announce it once more on the next verified resolve.
+      if (advertisedTools === null && mode !== "offline") retryListChange = true;
+      return reply({ tools: advertisedTools ?? [OFFLINE_TOOL] });
+    }
     // Offline only because of the managed browser's own state on a browser that was reached (refusal.held: the host
     // probe said online, or the host answered the initialize; a desktop app the probe says is not running gave no
     // refusal) keeps the tools this client last held, so a reopened browser needs no list change. Any other profile
@@ -1146,7 +1203,7 @@ async function handle(msg, entry) {
     return send({ ...served, id });
   }
   if (method === "tools/call") {
-    if (refusesCompositeAction(params?.name, params?.arguments || {})) return reply({ content: [{ type: "text", text: FORM_CLICK_REQUIRED }], isError: true });
+    if (context?.valid !== false && refusesCompositeAction(params?.name, params?.arguments || {})) return reply({ content: [{ type: "text", text: FORM_CLICK_REQUIRED }], isError: true });
     const r = await resolveRequestMode();
     if (r.mode === "offline") return reply({ content: [{ type: "text", text: offlineText(r.refusal, context) }], isError: params?.name !== "hoai_browser_status" });
     // Ask once and wait: the wait the agent asked for, held across the desktop's attach windows.

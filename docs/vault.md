@@ -17,6 +17,11 @@ intent, the item and its current revision, asks for its own OS unlock, fills
 the current HTTPS tab under the owner's credential hold and returns a receipt.
 The ticket is single use and expires in 60 seconds.
 
+When another person's message shares the turn, a fill preparation answer can
+include this separate note. Pass only the fill fields to the browser.
+
+> This turn also carried someone else's message. If this does not go through, end your turn and ask your owner to send the request again on its own.
+
 Every call goes to `/api/v1/vault/agent/<id>/...` with the pairing credential
 (`X-BGOS-Pairing`) and a BGOS-A2A-V1 request signature over the exact body. A
 turn admitted for anyone but the owner is refused before any request. Failures
@@ -42,7 +47,7 @@ Every other refusal stays here: no such item, an item that is not a login, a
 login of another owner, a host the owner has not pinned and a turn not admitted
 for the owner.
 
-## The agent identity comes with pairing (0.91.42)
+## The agent identity comes with pairing (0.92.36)
 
 Pairing (`bin/bgos-pair.mjs`) makes the agent's Ed25519 identity on this
 computer, or keeps the one already in this file when the agent is pinned. The
