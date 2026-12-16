@@ -11904,8 +11904,10 @@ function groupNotificationStep(notification: { method?: string; params?: unknown
   if (!taken) return null
   const before = params.content
   params.content = withGroupSummaries(before, taken.items)
-  // The same delivery: its private turn still finds it by its text.
+  // The same delivery: its private turn still finds it by its text. The summaries are the group members' words, in
+  // front of the owner's: the turn it reaches counts them as a stranger's and asks the owner first (mixCard).
   privateTurns.rekeyCard(before, params.content as string)
+  params.content = privateTurns.mixCard(params.content, (params.meta as { chat_id?: unknown } | undefined)?.chat_id)
   log(`groups: ${taken.items.length} group summary(ies) handed to the main session with its next card`)
   return { restore: () => taken.restore() }
 }

@@ -931,6 +931,15 @@ test('the owner\'s own reaction that takes a group summary inside the owner\'s t
   assert.equal('privateCall' in call ? (call.privateCall as { basis: unknown }).basis : null, null, 'nor does the vault')
 })
 
+test('the owner\'s next message that takes a group summary inside the owner\'s turn withdraws the signed context before it lands', async t => {
+  const host = agentHost(t, { groups: true })
+  host.submit(host.card(ownerFrame('Check the page')))
+  assert.equal(host.browser(), 'owner')
+  host.groupSummary(steered)
+  host.card(ownerFrame('And the next one'))
+  assert.equal(host.published(), 'nobody', 'republished as the card went out, not at the next tick')
+})
+
 test('control: with group lanes on and no summary waiting, the owner\'s message keeps its basis', async t => {
   const host = agentHost(t, { groups: true })
   const first = ownerFrame('Check the page')
