@@ -291,9 +291,14 @@ const validAssistantIdText = (value) => {
 
 /** How often one step is tried: a key file check that could not run, an install with no clear answer. */
 const IDENTITY_TRIES = 3
-const INSTALL_TIMEOUT_MS = 15_000
-/** Longer than a lock a dead run left behind lasts (lib/vault-host-auto.mjs), so that one is always taken over. */
-const IDENTITY_LOCK_WAIT_MS = 75_000
+const INSTALL_TIMEOUT_MS = 10_000
+/**
+ * Longer than a lock lasts that a dead run left behind (lib/vault-host-auto.mjs), so pairing takes that one over.
+ * With the 60 s bind wait and the install tries it stays inside the Helper's 180 s for one pairing (PAIR_TIMEOUT_MS).
+ */
+const IDENTITY_LOCK_WAIT_MS = 65_000
+/** The server's words for "the agent holds a key, and not the one you offered" (SIGNING_KEY_REFUSALS.agentHasKey). */
+const AGENT_HAS_ANOTHER_KEY = /already has a signing key/i
 
 const holdsIdentity = (record, identity) =>
   record?.identityPublic === identity.identityPublic && record?.signingSecret === identity.secret
@@ -325,11 +330,15 @@ function identityHalvesMatch(identity) {
  * Ask the server to install the key this pairing presented. 'unclear' is an
  * answer that does not say whether it did: none at all, a busy or failing
  * server, or a success cut off before its body. The server answers the same
- * key again with installed, so an unclear answer is asked again. After one,
- * only a 409 (the server read the agent's key and it is not this one) counts
- * as a refusal.
+ * key again with installed, so an unclear answer is asked again.
+ *
+ * `doubt` is true once the server may already hold this key: it waited here
+ * from an earlier pairing, or an answer in this run was unclear. From then on
+ * a 404, a 403 or most 409s prove nothing (an older server image, a pairing
+ * that serves several agents: both are answered before the keys are compared),
+ * and only "this agent already has another key" settles it.
  */
-async function askInstall({ id, identity, apiBase, pairingId, pairingToken, fetchImpl, pauseMs }) {
+async function askInstall({ id, identity, apiBase, pairingId, pairingToken, fetchImpl, pauseMs, doubt }) {
   for (let attempt = 1; ; attempt++) {
     let answer = null
     try {
@@ -342,14 +351,15 @@ async function askInstall({ id, identity, apiBase, pairingId, pairingToken, fetc
     } catch {}
     if (answer?.ok && answer.body?.installed === true) return { kind: 'installed' }
     const clear = answer && answer.status < 500 && ![408, 425, 429].includes(answer.status) && !(answer.ok && answer.body === null)
-    if (clear && (attempt === 1 || answer.status === 409)) {
-      if (answer.status === 404) return { kind: 'not_offered' }
-      // Printed on the person's terminal, so one plain line or none of it.
-      const text = answer.body?.message
-      const plain = typeof text === 'string' && text.length <= 300 && !/[\u0000-\u001f\u007f-\u009f]/.test(text)
-      return { kind: 'refused', message: plain ? text : `HTTP ${answer.status}` }
+    // Printed on the person's terminal, so one plain line or none of it.
+    const text = answer?.body?.message
+    const plain = typeof text === 'string' && text.length <= 300 && !/[\u0000-\u001f\u007f-\u009f]/.test(text)
+    const message = plain ? text : answer ? `HTTP ${answer.status}` : undefined
+    if (!clear) doubt = true
+    else if (!doubt || (answer.status === 409 && AGENT_HAS_ANOTHER_KEY.test(message))) {
+      return answer.status === 404 ? { kind: 'not_offered' } : { kind: 'refused', message }
     }
-    if (attempt === IDENTITY_TRIES) return { kind: 'unclear' }
+    if (attempt === IDENTITY_TRIES) return { kind: 'unclear', message }
     await sleep(pauseMs * attempt)
   }
 }
@@ -363,8 +373,10 @@ async function askInstall({ id, identity, apiBase, pairingId, pairingToken, fetc
  *   'store_failed'  this computer could not store the key (`installed: true`
  *                   when the server had already installed it);
  *   'unreadable'    the agent's key file is there and could not be used;
- *   'busy'          another set up of this agent's keys held the lock.
- * `kept: true` means this computer still holds the identity it had before.
+ *   'busy'          the lock was not to be had: another set up of this agent's
+ *                   keys holds it, or the agent's folder takes no files.
+ * `kept: true` means this computer still holds the identity it had before, and
+ * `waiting: true` that a key from an earlier pairing still waits for an answer.
  *
  * The agent's vault host file may hold the key the server trusts and the owner
  * pinned, so a pairing alone never replaces it:
@@ -375,17 +387,18 @@ async function askInstall({ id, identity, apiBase, pairingId, pairingToken, fetc
  *     written;
  *   - the new key waits in a file beside the record (readPendingIdentities)
  *     before the server is asked, and the record changes only after the server
- *     installed it. A 404 or a refusal drops the waiting key and leaves the
+ *     installed it. A 404 or a refusal drops the new key and leaves the
  *     record, its registration and its pin exactly as they were;
- *   - with no clear answer the waiting key stays, and the next pairing with
- *     --assistant-id offers it again, which settles it either way. An agent
- *     with no earlier identity uses it at once: there is nothing to lose.
+ *   - with no clear answer the new key stays waiting, and the next pairing with
+ *     --assistant-id offers it again. It is dropped only when the server says
+ *     the agent holds another key (askInstall, `doubt`). An agent with no
+ *     earlier identity uses it at once: there is nothing to lose.
  *
  * @param {{ home: string, assistantId: unknown, identity: { secret: string, identityPublic: string },
  *   apiBase: string, pairingId: unknown, pairingToken: string, fetchImpl?: typeof fetch,
  *   security?: import('../lib/vault-host.mjs').VaultSecurity, pauseMs?: number,
  *   lock?: { staleMs?: number, waitMs?: number, beatMs?: number } }} input
- * @returns {Promise<{ kind: string, kept?: boolean, installed?: boolean, message?: string }>}
+ * @returns {Promise<{ kind: string, kept?: boolean, installed?: boolean, waiting?: boolean, message?: string }>}
  */
 export async function installAgentIdentity({ home, assistantId, identity, security, pauseMs = 300, lock, fetchImpl = fetch, ...server }) {
   const id = validAssistantIdText(assistantId)
@@ -410,16 +423,17 @@ export async function installAgentIdentity({ home, assistantId, identity, securi
     const stored = holdsIdentity(existing, identity)
 
     let others = []
-    if (!stored) {
-      try {
-        others = (await readPendingIdentities(dir, id, undefined, security)).filter((i) => i.identityPublic !== identity.identityPublic)
-        await waitOn([...others, identity])
-      } catch {
-        return { kind: 'store_failed', kept }
-      }
+    let doubt = false
+    try {
+      const pending = await readPendingIdentities(dir, id, undefined, security)
+      others = pending.filter((i) => i.identityPublic !== identity.identityPublic)
+      doubt = others.length < pending.length
+      if (!stored) await waitOn([...others, identity])
+    } catch {
+      if (!stored) return { kind: 'store_failed', kept }
     }
     const store = () => storeAgentIdentity(dir, id, identity, security, pauseMs)
-    const answer = await askInstall({ ...server, id, identity, fetchImpl, pauseMs })
+    const answer = await askInstall({ ...server, id, identity, fetchImpl, pauseMs, doubt })
     if (answer.kind === 'installed') {
       if (!stored && !(await store())) return { kind: 'store_failed', installed: true }
       await waitOn([]).catch(() => {})
@@ -427,10 +441,10 @@ export async function installAgentIdentity({ home, assistantId, identity, securi
     }
     if (answer.kind === 'unclear') {
       if (!kept && (await store())) await waitOn(others).catch(() => {})
-      return { kind: 'unreachable', kept }
+      return { kind: 'unreachable', kept, message: answer.message }
     }
     if (!stored) await waitOn(others).catch(() => {})
-    return { ...answer, kept }
+    return { ...answer, kept, waiting: others.length > 0 }
   }
 
   try {
@@ -444,7 +458,9 @@ export async function installAgentIdentity({ home, assistantId, identity, securi
  * What helps an agent left without a working key. Not a pair again: once the
  * server holds a key for the agent a pair again is refused (agentHasKey), and
  * a plain code pinned to an existing agent installs no key (appsidentfix2 B).
- * A key HOAI mints for the owner is shown once and has to be stored here.
+ * The one exception is a key on this computer that the server may hold already
+ * (agentIdentityLine). A key HOAI mints for the owner is shown once and has to
+ * be stored here.
  */
 const ownerChangesKey = (assistantId) =>
   `ask the owner to change this agent's key in HOAI (if HOAI shows a new key, store it here with \`hoai vault-host --assistant ${assistantId} --new-signing-key\`)`
@@ -457,16 +473,19 @@ const ownerChangesKey = (assistantId) =>
  * only when the server already holds that same key, so nothing needed doing;
  * after an owner rotation it is refused again (agentHasKey), and on a plain
  * code it is refused with notNamedByCode. Only the owner's key change helps.
- * Pairing again is named in one case only: an answer that never came, where
- * the offered key waits on this computer and offering it again settles it.
+ * Pairing again is named only where this computer holds a key the server may
+ * have installed (no clear answer, installed but not stored here, or a key
+ * still waiting from an earlier pairing): the server answers that same key
+ * again with installed, whatever the code, so offering it again settles it.
  *
- * @param {{ kind?: string, kept?: boolean, installed?: boolean, message?: string } | null | undefined} result
+ * @param {{ kind?: string, kept?: boolean, installed?: boolean, waiting?: boolean, message?: string } | null | undefined} result
  * @param {string} [assistantId]
  */
 export function agentIdentityLine(result, assistantId = '<id>') {
   const owner = ownerChangesKey(assistantId)
+  const again = `pair again with --assistant-id ${assistantId}, or ${owner}`
   const keeps = 'so this computer keeps the agent\'s current signing key'
-  const ifRefused = `If connected apps refuse this agent, ${owner}.`
+  const ifRefused = `If connected apps refuse this agent, ${result?.waiting ? again : owner}.`
   switch (result?.kind) {
     case 'installed':
       return 'this agent has its own signing key on this computer, so it can use connected apps.'
@@ -477,18 +496,20 @@ export function agentIdentityLine(result, assistantId = '<id>') {
     case 'refused':
       return result.kept
         ? `note: the server did not install a new signing key (${result.message}), ${keeps}. ${ifRefused}`
-        : `note: the server did not install this agent's signing key (${result.message}), so connected apps will refuse this agent; ${owner}.`
-    case 'unreachable':
+        : `note: the server did not install this agent's signing key (${result.message}), so connected apps will refuse this agent; ${result.waiting ? again : owner}.`
+    case 'unreachable': {
+      const why = `note: the server did not confirm this agent's signing key${result.message ? ` (${result.message})` : ''}`
       return result.kept
-        ? `note: the server did not confirm this agent's signing key, ${keeps}. If connected apps refuse this agent, pair again with --assistant-id ${assistantId} to settle which key it has.`
-        : `note: the server did not confirm this agent's signing key, so connected apps may refuse this agent. If they do, ${owner}.`
+        ? `${why}, ${keeps}. If connected apps refuse this agent, ${again}.`
+        : `${why}, so connected apps may refuse this agent. If they do, ${again}.`
+    }
     case 'unreadable':
       return `note: this computer could not use the agent's key file, so pairing left it as it is and installed no new signing key. ${ifRefused}`
     case 'busy':
-      return `note: another set up of this agent's keys did not finish on this computer, so pairing left them as they are. ${ifRefused}`
+      return `note: pairing could not start on this agent's keys (another set up may be using them, or the agent's folder takes no files), so it left them as they are. ${ifRefused}`
     default:
       if (result?.installed) {
-        return `note: the server installed this agent's new signing key but this computer could not store it, so connected apps will refuse this agent; ${owner}.`
+        return `note: the server installed this agent's new signing key but this computer could not store it, so connected apps will refuse this agent; ${again}.`
       }
       return result?.kept
         ? `note: this computer could not store a new signing key, ${keeps}. ${ifRefused}`

@@ -76,12 +76,13 @@ neither replaces the key the other just put in place.
 
 HOAI answers an install of the same key twice with the same answer, so pairing
 asks up to three times when an answer is lost. If none comes, the offered key
-stays in `vault-host.pending.json` and this file keeps the earlier one; pair
-again with `--assistant-id <id>` and the waiting key is offered first, which
-settles which key the agent has. In every other case that leaves the agent with
-no working key (HOAI refused, or this computer could not store the key),
-pairing says to ask the owner to change this agent's key in HOAI. A key HOAI
-shows the owner is stored with
+stays in `vault-host.pending.json` and this file keeps the earlier one. The
+same holds when HOAI installed the key and this computer could not store it.
+Pair again with `--assistant-id <id>` and the waiting key is offered first: if
+HOAI holds it, it moves into place. It is dropped only when HOAI says the agent
+already has another key. In every other case that leaves the agent with no
+working key, pairing again does not help, and pairing says to ask the owner to
+change this agent's key in HOAI. A key HOAI shows the owner is stored with
 `hoai vault-host --assistant <id> --new-signing-key`.
 
 ## Setting up the host: nothing to do (0.90.0)
