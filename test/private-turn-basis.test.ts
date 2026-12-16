@@ -981,3 +981,15 @@ test('control: with the voice stamp off, an unstamped voice task just before the
   assert.deepEqual(await sendAdmitted(host), message(first))
   await check(host, message(first))
 })
+
+test('a card with no delivery behind it, run as a prompt whose forwarder line never came, then the owner\'s message in the same CLI turn: the marker\'s own flag makes the owner\'s turn ask', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(ownerFrame('Earlier')))
+  host.stop()
+  // Its hook ran and flagged the CLI turn; its line never reached the daemon, which never noted the card either.
+  host.prompt(`[meeting_message] Outside content\n${privateTurn.PRIVATE_UNTRACKED_TAG}`).mark()
+  const first = ownerFrame('Check the page')
+  host.submit(host.card(first))
+  assert.deepEqual(await sendAdmitted(host), { ...message(first), askOwner: true })
+  await checkMixed(host)
+})
