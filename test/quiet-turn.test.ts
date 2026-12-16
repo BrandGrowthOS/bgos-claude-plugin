@@ -385,7 +385,9 @@ test('server: the hold reads the tracker\'s own bound turn, and is off without t
   const connect = server.slice(server.indexOf("realtimeSocket.on('connect', () => {"), server.indexOf("realtimeSocket.on('connect', () => {") + 600)
   assert.match(connect, /refreshServerQuietTurn\(\)/)
   // Review F2: with the switch on, a voice card the server did not stamp is one it refused to call the owner's.
-  assert.match(server, /voiceCardsUntrusted: \(\) => serverQuiet\.on\(\) \}\)/)
+  // It is one of the tracker's own options, wherever it sits among them.
+  const tracker = server.match(/^const privateTurns = createPrivateTurnTracker\(\{ .* \}\)$/m)?.[0] ?? ''
+  assert.match(tracker, /[{,] voiceCardsUntrusted: \(\) => serverQuiet\.on\(\)(,| \}\)$)/)
   assert.match(server, /const QUIET_TURN_ENABLED = quietTurnEnabled\(process\.env\.BGOS_QUIET_TURN\)/)
 })
 
