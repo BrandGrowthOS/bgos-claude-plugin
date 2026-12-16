@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.37
+
+When someone else's words reach your agent's turn before your own message, browser actions and vault fills now ask you first, as email already did. Such words include an email, another agent's message, an outside reaction, a group chat summary placed in front of your message, and, when the server marks your own voice requests, a voice task it did not mark as yours. A tap on a button your agent posted counts as your go-ahead for 90 seconds after you tap it.
+
+When the agent's background process restarts while the agent itself keeps running, or takes over from another such process, it cannot know what was passed to the agent before. Until the agent's current turn ends, browser actions, vault fills and email ask you first. An agent that starts fresh is not affected.
+
 ## 0.92.34
 
 When your agent refuses an action because someone other than you reached its current turn, the refusal now says who and through which message, for example "their message in chat 20". The refusal itself is unchanged; this makes each one checkable against the messages that reached the turn.
