@@ -1018,3 +1018,18 @@ test('with the voice stamp on, an unstamped voice task pushed while the CLI is b
   assert.deepEqual(await sendAdmitted(host), { ...message(first), askOwner: true })
   await checkMixed(host)
 })
+
+test('control: with the voice stamp off, an unstamped voice task run in the next CLI turn leaves the owner\'s message there with its basis, as before', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(emailFrame('Outside content')))
+  const task = unstampedTask(host)
+  assert.doesNotMatch(task, new RegExp(privateTurn.PRIVATE_UNTRACKED_TAG), 'no stamp exists, so the card is not marked')
+  host.stop()
+  host.submit(task)
+  const first = ownerFrame('Check the page')
+  host.submit(host.card(first))
+  // email_send keeps its reason with no ask; the browser and the vault name nothing for a later prompt of a CLI turn, as
+  // always, and the turn is not marked mixed.
+  assert.deepEqual(await sendAdmitted(host), message(first))
+  await check(host, null)
+})

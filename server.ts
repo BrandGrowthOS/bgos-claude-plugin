@@ -11919,7 +11919,7 @@ mcp.notification = ((notification: Parameters<typeof mcp.notification>[0]) => {
     const params = notification.params as { content?: unknown; meta?: unknown } | undefined
     // At delivery, after every hold: any card but the owner's own tap card closes the teach windows.
     teachCards.delivered(params?.content)
-    if (params) params.content = privateTurns.tagRawCard(params.content ?? '')
+    if (params) params.content = privateTurns.tagRawCard(params.content ?? '', params.meta)
     privateTurns.rawCard(String(params?.content ?? ''), params?.meta)
   }
   const sent = sendMcpNotification(notification)
