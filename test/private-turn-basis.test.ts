@@ -1,6 +1,10 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomInt, randomUUID } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import * as privateTurn from '../lib/private-turn.mjs'
 import {
   createPrivateTurnTracker, PRIVATE_TAP_WINDOW_MS, PRIVATE_TURN_PROMPTS_MAX, PRIVATE_TURN_REFUSAL, privateContextPath, privateTapCard, readPrivateJson,
 } from '../lib/private-turn.mjs'
@@ -15,10 +19,18 @@ const scheduled = { kind: 'owner_task', id: String(task) }
 const message = (frame: { messageId?: number }) => ({ kind: 'owner_message', id: String(frame.messageId) })
 const published = (host: Host) => readPrivateJson(privateContextPath(host.root, AGENT)).context
 
+/** A basis as the receiver gets it: an owner tap's window end (`until`) travels with it but is checked, never sent. */
+const named = (basis: any) => {
+  if (!basis || typeof basis !== 'object' || !('until' in basis)) return basis
+  const { until, ...rest } = basis
+  assert.ok(Number.isFinite(until), 'a window end is a time')
+  return rest
+}
+
 async function check(host: Host, expected: unknown, actor = 'owner', mixedTurn?: true) {
   assert.equal(host.browser(), actor)
   const context = published(host)
-  const signed = context.basis
+  const signed = named(context.basis)
   assert.equal(context.mixedTurn, mixedTurn, 'signed browser context')
   const call = await admitCall(host, 'vault_fill_prepare')
   if (actor === 'nobody') {
@@ -26,7 +38,9 @@ async function check(host: Host, expected: unknown, actor = 'owner', mixedTurn?:
     assert.ok('refused' in call)
   } else {
     assert.ok('privateCall' in call)
-    const { basis: vault, mixedTurn: vaultMixed } = call.privateCall as { basis: unknown; mixedTurn?: boolean }
+    const { basis: admitted, mixedTurn: vaultMixed } = call.privateCall as { basis: any; mixedTurn?: boolean }
+    assert.equal(admitted?.until, context.basis?.until, 'the same window end on both hops')
+    const vault = named(admitted)
     assert.deepEqual({ signed, vault }, { signed: expected, vault: expected })
     assert.equal(vaultMixed, mixedTurn, 'vault admission')
   }
@@ -180,30 +194,30 @@ test('a wake past the delivery lookback window names nothing', async t => {
 })
 
 for (const [source, opener] of Object.entries({ email: emailFrame, owner: ownerFrame })) {
-  test(`a wake joining a running ${source} turn after a daemon restart names null`, async t => {
+  test(`a wake joining a running ${source} turn after a daemon restart names null and asks the owner`, async t => {
     const host = agentHost(t)
     host.submit(host.card(opener('Check the page')))
     assert.equal(host.browser(), source === 'email' ? 'nobody' : 'owner')
     host.restart()
     host.submit(host.card(wake()))
-    await check(host, null)
+    await checkMixed(host)
   })
 }
 
-test('after a daemon restart under a running turn, every later call in that turn names null', async t => {
+test('after a daemon restart under a running turn, every later call in that turn names null and asks the owner', async t => {
   const host = agentHost(t)
   host.submit(host.card(wake()))
   await check(host, scheduled)
   host.restart()
   await check(host, null, 'nobody')
   host.submit(host.card(ownerFrame('Continue')))
-  await check(host, null)
+  await checkMixed(host)
   host.submit(host.peerClose())
-  await check(host, null)
+  await checkMixed(host)
   host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER }))
-  await check(host, null)
+  await checkMixed(host)
   host.submit(host.card(wake()))
-  await check(host, null)
+  await checkMixed(host)
   host.stop()
   host.submit(host.card(wake()))
   await check(host, scheduled)
@@ -319,12 +333,12 @@ test('a pure owner turn and a pure wake turn keep their basis as before, with no
   host.submit(host.card(first))
   await check(host, message(first))
   assert.deepEqual(await sendAdmitted(host), message(first))
-  assert.equal(Object.hasOwn(published(host), 'basisUntil'), false)
+  assert.deepEqual(Object.keys(published(host).basis), ['kind', 'id'])
   host.stop()
   host.submit(host.card(wake()))
   await check(host, scheduled)
   assert.deepEqual(await sendAdmitted(host), scheduled)
-  assert.equal(Object.hasOwn(published(host), 'basisUntil'), false)
+  assert.deepEqual(Object.keys(published(host).basis), ['kind', 'id'])
 })
 
 /** An owner's Yes tap on a card the owner's message asked, on a host whose tracker clock the test can stop. */
@@ -351,14 +365,13 @@ test('an owner tap names its message one second before its window ends, on every
   const { host, first, tappedAt, at } = await tapOnOwnCard(t)
   at(PRIVATE_TAP_WINDOW_MS - 1000)
   await check(host, message(first))
-  assert.equal(published(host).basisUntil, tappedAt + PRIVATE_TAP_WINDOW_MS)
+  assert.equal(published(host).basis.until, tappedAt + PRIVATE_TAP_WINDOW_MS)
 })
 
 test('an owner tap names nothing one second after its window ends, on every hop, yet its turn stays the owner\'s', async t => {
   const { host, at } = await tapOnOwnCard(t)
   at(PRIVATE_TAP_WINDOW_MS + 1000)
   await check(host, null)
-  assert.equal(Object.hasOwn(published(host), 'basisUntil'), false)
 })
 
 test('an owner tap announced late counts from the moment it was tapped, not from when it arrived', async t => {
@@ -629,3 +642,150 @@ for (const mismatch of ['different card', 'different chat', 'posted elsewhere', 
     else await check(host, null, mismatch === 'replay' ? 'nobody' : 'owner')
   })
 }
+
+// The basis check of the 0.92.34 browser shim, as that release shipped it (readManagedContext): only a basis of exactly
+// two keys is sent. A daemon of this release beside that shim must give it nothing it would send past a tap's window.
+function basisSeenByShim092_34(context: any) {
+  const recipient = context.actingUserId !== context.ownerUserId
+  const named = context.basis
+  return !recipient && named && Object.keys(named).length === 2 &&
+    (named.kind === 'owner_message' || named.kind === 'owner_task') &&
+    typeof named.id === 'string' && /^[1-9][0-9]{0,14}$/.test(named.id) ? Object.freeze(named) : null
+}
+
+test('a 0.92.34 browser shim reads no basis from an owner tap, so it cannot send one past the tap window', async t => {
+  const { host, first, tappedAt, at } = await tapOnOwnCard(t)
+  at(PRIVATE_TAP_WINDOW_MS - 1000)
+  host.browser()
+  const context = published(host)
+  assert.deepEqual(context.basis, { ...message(first), until: tappedAt + PRIVATE_TAP_WINDOW_MS }, 'the window end is inside the signed basis')
+  assert.equal(Object.hasOwn(context, 'basisUntil'), false)
+  assert.equal(basisSeenByShim092_34(context), null)
+  host.stop()
+  const next = ownerFrame('Check the page')
+  host.submit(host.card(next))
+  host.browser()
+  assert.deepEqual(basisSeenByShim092_34(published(host)), message(next), 'an owner message still reaches that shim as before')
+})
+
+for (const [source, stranger] of Object.entries(strangersBefore)) {
+  test(`an owner tap after ${source === 'email' ? 'an email' : 'a peer'} asks the owner on the browser and on the vault`, async t => {
+    const host = agentHost(t)
+    host.submit(host.card(ownerFrame('Open my account')))
+    const post = await admitCall(host, 'reply', yes)
+    assert.ok('questionTurn' in post)
+    const card = randomInt(1_000_000, 2_000_000)
+    questionPosted(host, post.questionTurn, 'reply', card)
+    host.stop()
+    stranger(host)
+    tapYes(host, card)
+    await checkMixed(host)
+  })
+}
+
+// A daemon life cannot know what the life before it pushed to a CLI that has not run it yet.
+const asksEverywhere = async (host: Host, owner: { messageId?: number }) => {
+  assert.deepEqual(await sendAdmitted(host), { ...message(owner), askOwner: true })
+  await checkMixed(host)
+}
+
+test('an email delivered before a daemon restart makes the owner\'s next message ask the owner on every hop', async t => {
+  const host = agentHost(t)
+  host.card(emailFrame('Outside content'))
+  host.restart()
+  const owner = ownerFrame('Check the page')
+  host.submit(host.card(owner))
+  await asksEverywhere(host, owner)
+})
+
+test('an email delivered after a Stop and before a daemon restart makes the owner\'s next message ask on every hop', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(ownerFrame('Good morning')))
+  host.stop()
+  host.card(emailFrame('Outside content'))
+  host.restart()
+  const owner = ownerFrame('Check the page')
+  host.submit(host.card(owner))
+  await asksEverywhere(host, owner)
+})
+
+test('an email delivered after a daemon restart makes the owner\'s next message ask on every hop', async t => {
+  const host = agentHost(t)
+  host.restart()
+  host.card(emailFrame('Outside content'))
+  const owner = ownerFrame('Check the page')
+  host.submit(host.card(owner))
+  await asksEverywhere(host, owner)
+})
+
+test('an email delivered into a running owner turn before a daemon restart makes email_send ask too', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(ownerFrame('Good morning')))
+  host.card(emailFrame('Outside content'))
+  host.restart()
+  const owner = ownerFrame('Check the page')
+  host.submit(host.card(owner))
+  await asksEverywhere(host, owner)
+})
+
+test('after a daemon restart with nothing pending, only the first turn asks, and the turn after its Stop names itself', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(ownerFrame('Good morning')))
+  host.stop()
+  host.restart()
+  const first = ownerFrame('Check the page')
+  host.submit(host.card(first))
+  await asksEverywhere(host, first)
+  host.stop()
+  const next = ownerFrame('Check it again')
+  host.submit(host.card(next))
+  assert.deepEqual(await sendAdmitted(host), message(next))
+  await check(host, message(next))
+  host.stop()
+  host.submit(host.card(wake()))
+  await check(host, scheduled)
+})
+
+test('only a claude started after every earlier life last held the lock inherits no turn; any doubt inherits', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'prior-life-'))
+  try {
+    const path = join(dir, 'browser-turn.json')
+    const prior = () => (privateTurn as any).privatePriorLife(path)
+    const inherits = (startedAt: unknown) => (privateTurn as any).privateLifeInherits(prior(), startedAt)
+    const lastAt = Date.now() - 60_000
+    assert.equal(inherits(lastAt - 1000), false, 'no life before this one')
+    writeFileSync(path, JSON.stringify({ context: { claudePid: 4242, updatedAt: lastAt }, signature: 'x' }))
+    assert.equal(inherits(lastAt + 1), false, 'a claude started after the last write')
+    assert.equal(inherits(lastAt), true, 'a claude started at the last write')
+    assert.equal(inherits(lastAt - 1000), true, 'a claude an earlier life may have served')
+    assert.equal(inherits(null), true, 'a start not known')
+    assert.equal(inherits(Number.NaN), true, 'a start not known')
+    writeFileSync(path, JSON.stringify({ context: { claudePid: 4242 }, signature: 'x' }))
+    assert.equal(inherits(lastAt + 1), true, 'a last write not known')
+    writeFileSync(path, '{ torn')
+    assert.equal(inherits(lastAt + 1), true, 'unreadable')
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('the daemon reads the life before it ahead of its first publish and hands it to the turn tracker', () => {
+  const server = readFileSync(join(process.cwd(), 'server.ts'), 'utf8')
+  const read = server.indexOf('privatePriorLife(privateContextPath(FLOOR_STATE_ROOT, ASSISTANT_ID))')
+  const built = server.indexOf('const privateTurns = createPrivateTurnTracker(')
+  assert.ok(read > 0 && read < built, 'read before the tracker is built, so before any publish')
+  assert.match(server.slice(built, server.indexOf('\n', built)), /inheritsTurn: \(\) => privateLifeInherits\(PRIVATE_PRIOR_LIFE, privateClaudeStartMs\(\)\)/)
+  // The claude's start, read for the pid the daemon knows its claude by.
+  assert.match(server, /readClaudeStartMs\(\{ platform: process\.platform, pid, execSync: defaultExecSync, win32StartedAtMs: claudeAncestorStartedAtMs \}\)/)
+})
+
+test('a Stop line the life before a restart left unread does not end the new life\'s doubt', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(ownerFrame('Good morning')))
+  host.card(emailFrame('Outside content'))
+  const stop = host.stopping()
+  stop.mark()
+  stop.spool()
+  host.restart()
+  const owner = ownerFrame('Check the page')
+  host.submit(host.card(owner))
+  await asksEverywhere(host, owner)
+})

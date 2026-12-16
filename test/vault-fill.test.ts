@@ -408,7 +408,6 @@ test('vault_fill_prepare sends the admitted wake basis beside the unchanged sign
   const dispatch = readFileSync(join(ROOT, 'server.ts'), 'utf8').split('return handleVaultTool(')[1]!.split('})')[0]!
   assert.match(dispatch, /basis: privateCall!\.basis\b/)
   assert.match(dispatch, /mixedTurn: privateCall!\.mixedTurn\b/)
-  assert.match(dispatch, /basisUntil: privateCall!\.basisUntil\b/)
 })
 
 test('vault_fill_prepare asks the owner when an email reached the turn before the owner message', async t => {
@@ -419,8 +418,8 @@ test('vault_fill_prepare asks the owner when an email reached the turn before th
   host.submit(host.card(ownerFrame('Sign in')))
   const admission = await admitCall(host, 'vault_fill_prepare', args)
   assert.ok('privateCall' in admission)
-  const turn = admission.privateCall as Pick<VaultToolDeps, 'basis' | 'mixedTurn' | 'basisUntil'>
-  const result = await handleVaultTool('vault_fill_prepare', args, { ...deps(dir, backend.fetch, []), basis: turn.basis, mixedTurn: turn.mixedTurn, basisUntil: turn.basisUntil })
+  const turn = admission.privateCall as Pick<VaultToolDeps, 'basis' | 'mixedTurn'>
+  const result = await handleVaultTool('vault_fill_prepare', args, { ...deps(dir, backend.fetch, []), basis: turn.basis, mixedTurn: turn.mixedTurn })
   assert.equal(result.isError, undefined)
   assert.equal(JSON.parse(backend.calls.at(-1)!.body).basis, null)
   assert.deepEqual(result.content.slice(1), [{ type: 'text', text: mixedTurnNotice }])
@@ -431,14 +430,17 @@ test('vault_fill_prepare sends a tap basis only until the tap window ends', asyn
   const { dir, backend } = await pinnedHost(join(host.root, 'vault'))
   const args = { itemId: LOGIN, sessionId: 'session', tabId: 'tab', origin: 'https://login.example.test' }
   const basis = { kind: 'owner_message' as const, id: String(randomInt(1, 1_000_000)) }
-  const sent = async (basisUntil?: number) => {
-    const result = await handleVaultTool('vault_fill_prepare', args, { ...deps(dir, backend.fetch, []), basis, basisUntil })
+  const sent = async (until?: unknown) => {
+    const admitted = until === undefined ? basis : { ...basis, until }
+    const result = await handleVaultTool('vault_fill_prepare', args, { ...deps(dir, backend.fetch, []), basis: admitted as VaultToolDeps['basis'] })
     assert.equal(result.isError, undefined)
     assert.deepEqual(result.content.slice(1), [], 'a tap past its window is not a mixed turn')
     return JSON.parse(backend.calls.at(-1)!.body).basis
   }
-  assert.deepEqual(await sent(Date.now() + 60_000), basis)
+  assert.deepEqual(await sent(Date.now() + 60_000), basis, 'inside the window: the message, without its window end')
   assert.equal(await sent(Date.now() - 1000), null)
+  assert.equal(await sent(Number.NaN), null, 'a window end that is not a time closes')
+  assert.equal(await sent('later'), null, 'a window end that is not a number closes')
   assert.deepEqual(await sent(), basis, 'a basis with no tap limit is sent as before')
 })
 

@@ -188,6 +188,10 @@ export function agentHost(t: any) {
   const recorded: string[] = []
 
   let lives = 0
+  // The claude this daemon life serves: this test process, started before the first life, until a restart names a new
+  // claude process, started after the last life's last publish.
+  let claudePid = process.pid
+  let claudeStartedAt = Date.now() - 1000
   // The `at` the current daemon life attached with: none for the first, which attaches exactly as server.ts does (no
   // `now`, markFloorAttachedIfHolder); a fixed one for each later life, another daemon process (restart).
   let lifeAt: number | undefined
@@ -225,12 +229,18 @@ export function agentHost(t: any) {
       onReplay: (replay: any) => lines.push((privateTurn as any).privateReplayLine(replay)),
     }
     if (typeof (privateTurn as any).privateEndedLine === 'function') options.onEnded = (info: any) => lines.push((privateTurn as any).privateEndedLine(info))
+    // As server.ts: what the life before this one published, read before this life publishes.
+    if (typeof (privateTurn as any).privatePriorLife === 'function') {
+      const prior = (privateTurn as any).privatePriorLife(contextPath)
+      const startedAt = claudeStartedAt
+      options.inheritsTurn = () => (privateTurn as any).privateLifeInherits(prior, startedAt)
+    }
     const tracker = createPrivateTurnTracker(options as any)
     const turnChat = createTurnChatTracker()
     publish = () => {
       publishPrivateContext({
         path: contextPath, secret: `pair_${AGENT}`, assistantId: AGENT, ownerUserId: OWNER,
-        claudePid: process.pid, turn: tracker.current({ markerPaths }),
+        claudePid, turn: tracker.current({ markerPaths }),
       })
     }
     const intake = startHookIntake({
@@ -256,6 +266,9 @@ export function agentHost(t: any) {
       watch: () => null, setIntervalFn: () => ({}), clearIntervalFn: () => {},
     })
     t.after(() => intake.stop())
+    // server.ts republishes the context every second while it holds the lock (AGENT_STATE_TICK_MS): a life that ran
+    // has always published once, so the life after it finds it.
+    publish()
     return { tracker, turnChat, intake, publish }
   }
 
@@ -462,9 +475,13 @@ export function agentHost(t: any) {
     pump() { life.intake.pump() },
     /** The 1 s tick and every hook line republish the signed context (server.ts:15816, :9822). */
     tick() { life.publish() },
-    /** A new daemon process; the CLI resumes the same session. */
-    restart() {
+    /** A new daemon process; the CLI resumes the same session, in the same claude or (`newClaude`) a new one. */
+    restart({ newClaude = false }: { newClaude?: boolean } = {}) {
       life.intake.stop()
+      if (newClaude) {
+        claudePid = 1_000_000 + lives
+        claudeStartedAt = readPrivateJson(contextPath, 8192).context.updatedAt + 1
+      }
       life = daemon()
       appendEvent(payloadOf('SessionStart', { source: 'resume' }), { env: hookEnv })
       host.pump()

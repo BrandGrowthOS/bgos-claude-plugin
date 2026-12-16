@@ -352,12 +352,13 @@ function readManagedContext() {
     const headers = recipient ? { "X-BGOS-Acting-User": context.actingUserId } : {};
     // Only the signed context at admission can name the calling turn.
     const named = context.basis;
-    const basis = !recipient && named && Object.keys(named).length === 2 &&
+    // An owner's tap names its message only until its window ends (`until`, signed inside the basis), on every send.
+    const tap = named && Object.keys(named).length === 3 && Object.hasOwn(named, "until");
+    const basis = !recipient && named && (Object.keys(named).length === 2 || tap) &&
       (named.kind === "owner_message" || named.kind === "owner_task") &&
-      typeof named.id === "string" && /^[1-9][0-9]{0,14}$/.test(named.id) ? Object.freeze(named) : null;
+      typeof named.id === "string" && /^[1-9][0-9]{0,14}$/.test(named.id) ? Object.freeze({ kind: named.kind, id: named.id }) : null;
     const mixedTurn = !recipient && named === null && context.mixedTurn === true;
-    // An owner's tap names its message only until its window ends (basisUntil), on every send of this call.
-    const basisUntil = Object.hasOwn(context, "basisUntil") ? (Number.isFinite(context.basisUntil) ? context.basisUntil : -Infinity) : null;
+    const basisUntil = basis && tap ? (Number.isFinite(named.until) ? named.until : -Infinity) : null;
     return Object.freeze({ valid: true, clientId, actingUserId: context.actingUserId, headers: Object.freeze(headers), recipient, basis, basisUntil, mixedTurn });
   } catch { return CONTEXT_REFUSAL; }
 }

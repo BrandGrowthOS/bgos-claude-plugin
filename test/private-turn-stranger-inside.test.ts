@@ -236,7 +236,19 @@ test('review (Medium) control: a stale live marker, the owner\'s delivery and ma
   host.restart()
   const owner = ownerFrame('Send Dana the venue confirmation.')
   host.submit(host.card(owner))
-  await assertOwnerTurn(host, 'the first prompt after a restart with no Stop', reasonOf(owner))
+  // The same claude: the new daemon life cannot know what the life before it pushed, so the first send asks.
+  await assertOwnerTurn(host, 'the first prompt after a restart with no Stop', { ...reasonOf(owner), askOwner: true })
+  host.stop()
+  const next = ownerFrame('Send the agenda too.')
+  host.submit(host.card(next))
+  await assertOwnerTurn(host, 'the prompt after the first Stop of the new life', reasonOf(next))
+  // A new claude process holds nothing an earlier daemon life pushed: its first prompt sends directly.
+  const fresh = agentHost(t)
+  fresh.submit(fresh.card(ownerFrame('Good morning.')))
+  fresh.restart({ newClaude: true })
+  const first = ownerFrame('Send the venue confirmation.')
+  fresh.submit(fresh.card(first))
+  await assertOwnerTurn(fresh, 'the first prompt in a new claude', reasonOf(first))
 })
 
 test('review (Low): a wake whose turn is never usable (an email after it, before its line) is not recorded as handled', async (t) => {

@@ -134,10 +134,10 @@ async function rig(t: TestContext, owner = 'user_owner') {
   const origin = `http://127.0.0.1:${address.port}`
   mkdirSync(join(home, '.hoai'))
   writeFileSync(join(home, '.hoai', 'agent-browser.json'), JSON.stringify({ url: origin + '/local', token: 'synthetic-local-trap' }))
-  function publish(actor = 'user_recipient_a', basis?: unknown, extra: Record<string, unknown> = {}) {
+  function publish(actor = 'user_recipient_a', basis?: unknown) {
     const context = { schemaVersion: 1, assistantId: '42', ownerUserId: 'user_owner', actingUserId: actor, chatId: '11', turnId: randomUUID(), sessionId: 'claude-fixture', claudePid: process.pid, pid: process.pid, updatedAt: Date.now(), live: true, markerPath, promptHash: 'b'.repeat(64) }
     writeFileSync(markerPath, JSON.stringify({ schemaVersion: 1, turnId: context.turnId, sessionId: context.sessionId, promptHash: context.promptHash, live: true }))
-    Object.assign(context, { ownerUserId: owner, basis }, extra)
+    Object.assign(context, { ownerUserId: owner, basis })
     writeFileSync(contextFile, JSON.stringify({ context, signature: createHmac('sha256', secret).update(JSON.stringify(context)).digest('hex') }))
   }
   publish()
@@ -318,16 +318,18 @@ for (const managed of [false, true]) {
     const f = await rig(t)
     f.state.managed = managed
     const basis = { kind: 'owner_message', id: String(randomInt(1, 1_000_000)) }
-    const sent = async (extra: Record<string, unknown>) => {
-      f.publish('user_owner', basis, extra)
+    const sent = async (signed: Record<string, unknown>) => {
+      f.publish('user_owner', signed)
       const { result } = await f.request()
       assert.deepEqual(result.content.slice(1), [], 'a tap past its window is not a mixed turn')
       return f.lastFrame().body!.basis
     }
-    assert.deepEqual(await sent({ basisUntil: Date.now() + 60_000 }), basis)
-    assert.equal(await sent({ basisUntil: Date.now() - 1000 }), null)
-    assert.equal(await sent({ basisUntil: 'later' }), null)
-    assert.deepEqual(await sent({}), basis, 'a basis with no tap limit is sent as before')
+    assert.deepEqual(await sent({ ...basis, until: Date.now() + 60_000 }), basis, 'inside the window: sent without its window end')
+    assert.equal(await sent({ ...basis, until: Date.now() - 1000 }), null)
+    assert.equal(await sent({ ...basis, until: 'later' }), null)
+    assert.equal(await sent({ ...basis, until: null }), null)
+    assert.equal(await sent({ ...basis, until: Date.now() + 60_000, extra: true }), null)
+    assert.deepEqual(await sent(basis), basis, 'a basis with no tap limit is sent as before')
   })
 }
 
@@ -337,10 +339,10 @@ test('a busy profile retry after the tap window ends sends no basis', async t =>
   // A warm shim, so the first send of the call below lands well inside the window.
   f.publish('user_owner', basis)
   await f.request()
-  const basisUntil = Date.now() + 1500
-  f.publish('user_owner', basis, { basisUntil })
+  const until = Date.now() + 1500
+  f.publish('user_owner', { ...basis, until })
   f.state.busyOnce = true
-  f.state.busyAnswerAt = basisUntil + 100
+  f.state.busyAnswerAt = until + 100
   assert.equal((await f.request()).result.content[0].text, 'exact profile result')
   const calls = f.frames.filter(frame => frame.body?.message?.method === 'tools/call')
   assert.deepEqual(calls.slice(1).map(frame => frame.body!.basis), [basis, null])

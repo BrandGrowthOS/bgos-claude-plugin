@@ -90,10 +90,11 @@ export interface VaultToolDeps {
   ownerId: string
   /** Who the current turn was admitted for. Only the owner may use the vault. */
   actingUserId: string
-  /** Captured at admission. Only fill preparation names the calling turn. */
-  basis?: Readonly<{ kind: 'owner_message' | 'owner_task'; id: string }> | null
-  /** When the basis came from the owner's tap: the end of that tap's window. Past it, the fill names no basis. */
-  basisUntil?: number | null
+  /**
+   * Captured at admission. Only fill preparation names the calling turn. `until`: the basis came from the owner's tap,
+   * and this is the end of its window. Past it the fill names no basis; it is never sent itself.
+   */
+  basis?: Readonly<{ kind: 'owner_message' | 'owner_task'; id: string; until?: number }> | null
   /** Local advice for the tool answer only. */
   mixedTurn?: boolean
   apiBase: string
@@ -258,9 +259,11 @@ export async function handleVaultTool(name: string, args: unknown, deps: VaultTo
     // The same check the server and desktop make, before anything leaves here.
     if (!verifyFillIntent(intent, signature, host.identityPublic)) throw new ToolRefusal('VAULT_UNAVAILABLE')
     sentMixedFill = deps.mixedTurn === true && deps.basis === null
-    const tapOver = typeof deps.basisUntil === 'number' && !(Date.now() <= deps.basisUntil)
+    const named = deps.basis ?? null
+    const tapOver = named !== null && Object.hasOwn(named, 'until') && !(typeof named.until === 'number' && Date.now() <= named.until)
+    const basis = named === null || tapOver ? null : { kind: named.kind, id: named.id }
     const answer = await call('POST', `items/${input.itemId}/fill`, {
-      body: { sessionId: input.sessionId, tabId: input.tabId, origin: input.origin, intent, signature, basis: tapOver ? null : deps.basis ?? null },
+      body: { sessionId: input.sessionId, tabId: input.tabId, origin: input.origin, intent, signature, basis },
     })
     const ticket = isRow(answer) ? str(answer.ticket) : null
     if (!ticket || !/^[A-Za-z0-9_-]{43}$/.test(ticket)) throw new ToolRefusal('VAULT_UNAVAILABLE')

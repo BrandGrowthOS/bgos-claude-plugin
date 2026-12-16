@@ -231,7 +231,7 @@ import { readHostRecord, vaultHostDir } from './lib/vault-host.mjs'
 import { ensureAutoHost } from './lib/vault-host-auto.mjs'
 import { createScheduleGrantRuns, holdChannelCardsDuringGrantedRun, requireBoardsTurn, scheduleGrantOf } from './lib/schedule-grant-run.mjs'
 import { createQuietTurns, createServerQuietSwitch, holdChannelCardsDuringQuietTurn, quietCardOf, quietTurnEnabled, voiceQuietCard } from './lib/quiet-turn.mjs'
-import { createPrivateTurnTracker, emailSendBasis, PRIVATE_TURN_REFUSAL, PRIVATE_UNTRACKED_TAG, privateActor, privateBeginLine, privateSenderUserId, privateContextPath, privateMarkerPath, privateRepeatLine, privateRevokeLine, publishPrivateContext, requireEmailSendTurn, requirePrivateTurn, turnAwarePrivateTurn, voiceDispatchActor } from './lib/private-turn.mjs'
+import { createPrivateTurnTracker, emailSendBasis, PRIVATE_TURN_REFUSAL, PRIVATE_UNTRACKED_TAG, privateActor, privateBeginLine, privateSenderUserId, privateContextPath, privateLifeInherits, privateMarkerPath, privatePriorLife, privateRepeatLine, privateRevokeLine, publishPrivateContext, requireEmailSendTurn, requirePrivateTurn, turnAwarePrivateTurn, voiceDispatchActor } from './lib/private-turn.mjs'
 import { createFireLedger, createPostedButtons, privateFireKey, privateFiresPath, privateEndedLine, privateReplayLine, privateTapCard, privateUnrecordedLine } from './lib/private-turn.mjs'
 import {
   AGENT_EMAIL_OUTBOUND_FILES_PATH,
@@ -828,7 +828,7 @@ import {
   readSessionTranscript,
   writeTextAtomic,
 } from './lib/agent-state.js'
-import { CLAUDE_STAMP_FILE_NAME, createClaudeStamper } from './lib/claude-stamp.mjs'
+import { CLAUDE_STAMP_FILE_NAME, createClaudeStamper, readClaudeStartMs } from './lib/claude-stamp.mjs'
 import {
   SESSION_PIN_CHECK_MS,
   SessionPinKeeper,
@@ -7476,7 +7476,6 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       ownerId: USER_ID,
       actingUserId: privateCall!.actingUserId,
       basis: privateCall!.basis,
-      basisUntil: privateCall!.basisUntil,
       mixedTurn: privateCall!.mixedTurn,
       apiBase: API_BASE,
       pairingToken: AUTH.mode === 'pairing' ? AUTH.pairingToken : '',
@@ -11808,7 +11807,20 @@ function teachSessionIdle(): boolean {
 // message the same way, as owner:<message id>.
 const privateFires = createFireLedger({ path: privateFiresPath(FLOOR_STATE_ROOT, ASSISTANT_ID) })
 const PRIVATE_MARKER_PATHS = FLOOR_KEYS.map((key) => privateMarkerPath(FLOOR_STATE_ROOT, key))
-const privateTurns = createPrivateTurnTracker({ ownerUserId: USER_ID, markerPaths: PRIVATE_MARKER_PATHS, fires: privateFires, onBasisChange: publishBrowserPrivateTurn, onRevoke: (info) => { log(privateRevokeLine(info)); publishBrowserPrivateTurn(); quietTurns.recheck() }, onRepeat: (repeat) => log(privateRepeatLine(repeat)), onReplay: (replay) => log(privateReplayLine(replay)), onUnrecorded: (info) => log(privateUnrecordedLine(info)), onEnded: (info) => log(privateEndedLine(info)), voiceCardsUntrusted: () => serverQuiet.on() })
+// The lives before this one, read before this life's first publish replaces it: whether the claude may still hold what
+// one of them pushed (privateLifeInherits). The claude's start is read once per pid it is known by, and only while the
+// first turn of this life is open (the tracker asks no more after it).
+const PRIVATE_PRIOR_LIFE = privatePriorLife(privateContextPath(FLOOR_STATE_ROOT, ASSISTANT_ID))
+let privateClaudeStart: { pid: number; ms: number | null } | null = null
+function privateClaudeStartMs(): number | null {
+  const pid = agentClaudePid()
+  if (pid === null) return null
+  if (privateClaudeStart?.pid !== pid) {
+    privateClaudeStart = { pid, ms: readClaudeStartMs({ platform: process.platform, pid, execSync: defaultExecSync, win32StartedAtMs: claudeAncestorStartedAtMs }) }
+  }
+  return privateClaudeStart.ms
+}
+const privateTurns = createPrivateTurnTracker({ ownerUserId: USER_ID, markerPaths: PRIVATE_MARKER_PATHS, fires: privateFires, onBasisChange: publishBrowserPrivateTurn, onRevoke: (info) => { log(privateRevokeLine(info)); publishBrowserPrivateTurn(); quietTurns.recheck() }, onRepeat: (repeat) => log(privateRepeatLine(repeat)), onReplay: (replay) => log(privateReplayLine(replay)), onUnrecorded: (info) => log(privateUnrecordedLine(info)), onEnded: (info) => log(privateEndedLine(info)), voiceCardsUntrusted: () => serverQuiet.on(), inheritsTurn: () => privateLifeInherits(PRIVATE_PRIOR_LIFE, privateClaudeStartMs()) })
 // A trusted turn is quiet (lib/quiet-turn.mjs, 2026-11-11): while the owner's own turn is bound in the tracker above (a
 // stamped voice ask, the owner's typed message, the owner's scheduled wake), every other channel card waits in the
 // notification chain below, five minutes at most, so nobody else's words reach that turn and end its trust. It reads
