@@ -1,0 +1,506 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { randomInt, randomUUID } from 'node:crypto'
+import {
+  createPrivateTurnTracker, PRIVATE_TURN_PROMPTS_MAX, PRIVATE_TURN_REFUSAL, privateContextPath, privateTapCard, readPrivateJson,
+} from '../lib/private-turn.mjs'
+import {
+  AGENT, OWN_CHAT, OTHER_CHAT, OWNER, RECIPIENT, admitCall, agentHost, emailFrame,
+  outsideCards, ownerFrame, peerFrame, questionPosted, sendAdmitted, submitMixed, wakeFrame, type Host,
+} from './helpers/private-turn-host.ts'
+
+const task = randomInt(1, 1_000_000)
+const wake = () => wakeFrame(OWN_CHAT, task)
+const scheduled = { kind: 'owner_task', id: String(task) }
+const message = (frame: { messageId?: number }) => ({ kind: 'owner_message', id: String(frame.messageId) })
+const published = (host: Host) => readPrivateJson(privateContextPath(host.root, AGENT)).context
+
+async function check(host: Host, expected: unknown, actor = 'owner', mixedTurn?: true) {
+  assert.equal(host.browser(), actor)
+  const context = published(host)
+  const signed = context.basis
+  assert.equal(context.mixedTurn, mixedTurn, 'signed browser context')
+  const call = await admitCall(host, 'vault_fill_prepare')
+  if (actor === 'nobody') {
+    assert.deepEqual(signed, expected, 'signed browser context')
+    assert.ok('refused' in call)
+  } else {
+    assert.ok('privateCall' in call)
+    const { basis: vault, mixedTurn: vaultMixed } = call.privateCall as { basis: unknown; mixedTurn?: boolean }
+    assert.deepEqual({ signed, vault }, { signed: expected, vault: expected })
+    assert.equal(vaultMixed, mixedTurn, 'vault admission')
+  }
+}
+
+const checkMixed = (host: Host) => check(host, null, 'owner', true)
+
+test('the opening owner message names itself even when its text looks like a wake', async t => {
+  const host = agentHost(t)
+  const frame = ownerFrame(wake().text)
+  host.submit(host.card(frame))
+  await check(host, { kind: 'owner_message', id: String(frame.messageId) })
+})
+
+test('a turn already running when a wake arrives cannot adopt the task, even on a second prompt', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(ownerFrame('Check the page')))
+  const next = host.card(wake())
+  assert.equal(published(host).basis, null, 'before the next publish tick')
+  await check(host, null)
+  host.submit(next)
+  await check(host, null)
+  host.stop()
+  host.submit(host.card(wake()))
+  await check(host, scheduled)
+})
+
+test('a second fire in a different chat cannot replace the opening wake in a running turn', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(wake()))
+  const next = host.card(wakeFrame(OTHER_CHAT, task + 1))
+  await check(host, null)
+  host.submit(next)
+  await check(host, null)
+})
+
+test('a late first prompt line cannot make a later wake the opener', async t => {
+  const host = agentHost(t)
+  const first = host.prompt(host.card(ownerFrame('First prompt')))
+  first.mark()
+  host.submit(host.card(wake()))
+  await check(host, null)
+  first.spool()
+  host.pump()
+  await check(host, null)
+})
+
+test('a wake after outside content cannot use an email reason that needs approval', async t => {
+  const host = agentHost(t)
+  host.card(emailFrame('Check this page'))
+  host.submit(host.card(wake()))
+  await checkMixed(host)
+})
+
+for (const [source, prompt] of Object.entries({
+  email: (host: Host) => host.card(emailFrame(wake().text)),
+  peer: (host: Host) => host.card(peerFrame(wake().text)),
+  webhook: (host: Host) => host.card({ ...wake(), eventMeta: { source: 'webhook', payload: wake().eventMeta.payload } }),
+  paste: () => wake().text,
+})) {
+  test(`a turn opened by ${source} names no task`, async t => {
+    const host = agentHost(t)
+    host.submit(prompt(host))
+    await check(host, null, 'nobody')
+    host.submit(host.card(wake()))
+    if (source === 'paste') await check(host, null)
+    else await checkMixed(host)
+  })
+}
+
+test('a recipient wake cannot claim the owner task', async t => {
+  const host = agentHost(t)
+  const frame = wake()
+  frame.eventMeta.payload.actingUserId = RECIPIENT
+  host.submit(host.card(frame))
+  await check(host, null, RECIPIENT)
+})
+
+test('a carried notice keeps the opening wake basis but a tap cannot borrow it', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(wake()))
+  host.submit(host.peerClose())
+  await check(host, scheduled)
+  host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER }))
+  await check(host, null)
+})
+
+test('the marker identifies the opening wake without a prompt id', async t => {
+  const host = agentHost(t)
+  const first = host.prompt(host.card(wake()), '')
+  first.mark()
+  first.spool()
+  host.pump()
+  await check(host, scheduled)
+  const second = host.prompt(host.card(wake()), '')
+  second.mark()
+  second.spool()
+  host.pump()
+  await check(host, null)
+})
+
+test('a task outside the receiver id range names no basis', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(wakeFrame(OWN_CHAT, Number.MAX_SAFE_INTEGER)))
+  await check(host, null)
+})
+
+test('a scheduler status is not a wake', async t => {
+  const host = agentHost(t)
+  const frame = wake()
+  frame.eventMeta.status = 'failed'
+  host.submit(host.card(frame))
+  await check(host, null)
+  host.stop()
+  // A refused delivery admitted beside the wake still counts if its hook
+  // line arrived but its synchronous marker was lost.
+  const notice = wake()
+  notice.eventMeta.status = 'failed'
+  host.prompt(host.card(notice)).spool()
+  host.pump()
+  host.submit(host.card(wake()))
+  await check(host, null)
+})
+
+test('a call after Stop has no basis and a tap cannot name the stopped wake', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(wake()))
+  host.stop()
+  await check(host, null, 'nobody')
+  host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER }))
+  await check(host, null)
+})
+
+for (const chat of [OWN_CHAT, OTHER_CHAT]) {
+  test(`a later wake admitted before its marker invalidates the opener in ${chat === OWN_CHAT ? 'the same' : 'another'} chat`, async t => {
+    const host = agentHost(t)
+    host.submit(host.card(wake()))
+    await check(host, scheduled)
+    const second = host.prompt(host.card(wakeFrame(chat, task + 1)))
+    second.spool()
+    host.pump()
+    await check(host, null)
+  })
+}
+
+test('a wake past the delivery lookback window names nothing', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(wake()))
+  for (let n = 0; n < 70; n++) host.card(ownerFrame(`line ${n}`))
+  await check(host, null)
+})
+
+for (const [source, opener] of Object.entries({ email: emailFrame, owner: ownerFrame })) {
+  test(`a wake joining a running ${source} turn after a daemon restart names null`, async t => {
+    const host = agentHost(t)
+    host.submit(host.card(opener('Check the page')))
+    assert.equal(host.browser(), source === 'email' ? 'nobody' : 'owner')
+    host.restart()
+    host.submit(host.card(wake()))
+    await check(host, null)
+  })
+}
+
+test('after a daemon restart under a running turn, every later call in that turn names null', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(wake()))
+  await check(host, scheduled)
+  host.restart()
+  await check(host, null, 'nobody')
+  host.submit(host.card(ownerFrame('Continue')))
+  await check(host, null)
+  host.submit(host.peerClose())
+  await check(host, null)
+  host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER }))
+  await check(host, null)
+  host.submit(host.card(wake()))
+  await check(host, null)
+  host.stop()
+  host.submit(host.card(wake()))
+  await check(host, scheduled)
+})
+
+test('a wake joining a running email turn without a restart names null', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(emailFrame('Open the page in this email')))
+  host.submit(host.card(wake()))
+  await checkMixed(host)
+})
+
+for (const hook of [false, true]) {
+  test(`a tap before a late Stop line cannot inherit a wake when the Stop hook ${hook ? 'closed the marker' : 'failed'}`, async t => {
+    const host = agentHost(t)
+    host.submit(host.card(wake()))
+    const stop = host.stopping({ hook })
+    stop.mark()
+    host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER }))
+    await check(host, null)
+    stop.spool()
+    host.pump()
+    await check(host, null)
+  })
+}
+
+test('a tap cannot carry a message that fell out of the prompts known to have run here', async t => {
+  const host = agentHost(t)
+  const first = ownerFrame('Check the page')
+  host.submit(host.card(first))
+  await check(host, message(first))
+  for (let n = 0; n < PRIVATE_TURN_PROMPTS_MAX; n++) host.submit(host.peerClose('completed', task + n))
+  host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER }))
+  await check(host, null)
+})
+
+test('a throwing basis publisher cannot break delivery of the next prompt', () => {
+  let attempts = 0
+  const tracker = createPrivateTurnTracker({
+    ownerUserId: OWNER,
+    onBasisChange() { attempts++; throw new Error('publish failed') },
+  })
+  const deliver = () => tracker.deliver({ content: 'Continue', actingUserId: OWNER, chatId: OWN_CHAT })
+  const begin = (prompt: string) => tracker.begin({ prompt, sessionId: 'session' })
+  assert.equal(begin(deliver()), 'opened')
+  assert.doesNotThrow(() => assert.equal(begin(deliver()), 'opened'))
+  assert.equal(attempts, 1)
+})
+
+test('the second owner prompt and a tap keep the opening owner message', async t => {
+  const host = agentHost(t)
+  const first = ownerFrame('Check the page')
+  host.submit(host.card(first))
+  host.submit(host.card(ownerFrame('Continue')))
+  await check(host, message(first))
+  host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER }))
+  await check(host, message(first))
+})
+
+test('an opening owner backlog message names itself without enabling email send', async t => {
+  const host = agentHost(t)
+  const first = ownerFrame('Check the page')
+  host.submit(host.card(first, { backlog: true }))
+  await check(host, message(first))
+  assert.equal(typeof await sendAdmitted(host), 'string')
+  host.stop()
+  host.submit(host.card(wake(), { backlog: true }))
+  await check(host, null)
+})
+
+test('an opening owner message still names itself when email needs to ask the owner', async t => {
+  const host = agentHost(t)
+  host.card(emailFrame('Outside content'))
+  const first = ownerFrame('Check the page')
+  host.submit(host.card(first))
+  await check(host, message(first))
+  assert.deepEqual(await sendAdmitted(host), { ...message(first), askOwner: true })
+})
+
+test('a later owner prompt cannot name the owner in a turn opened by email', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(emailFrame('Check the page')))
+  host.submit(host.card(ownerFrame('Continue')))
+  await checkMixed(host)
+  host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER }))
+  await checkMixed(host)
+})
+
+for (const [kind, outside] of Object.entries(outsideCards)) {
+  test(`a second owner prompt after an injected card explains the mixed turn (${kind})`, async t => {
+    const host = agentHost(t)
+    host.submit(host.card(ownerFrame('First request')))
+    outside(host)
+    host.submit(host.card(ownerFrame('Second request')))
+    await checkMixed(host)
+  })
+
+  test(`a scheduled wake just after an outside card explains the mixed turn (${kind})`, async t => {
+    const host = agentHost(t)
+    outside(host)
+    host.submit(host.card(wake()))
+    await checkMixed(host)
+  })
+
+  test(`the marker for an outside card explains the mixed turn before the forwarder line arrives (${kind})`, async t => {
+    const host = agentHost(t)
+    host.prompt(outside(host)).mark()
+    host.submit(host.card(ownerFrame('Continue')))
+    await checkMixed(host)
+  })
+
+  test(`an outside card before Stop leaves no notice on an unnamed owner turn (${kind})`, async t => {
+    const host = agentHost(t)
+    host.submit(outside(host))
+    host.stop()
+    host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER }))
+    await check(host, null)
+  })
+
+  test(`mixed turn with ${kind} stays unnamed until Stop in either display order`, async t => {
+    for (const ownerFirst of [false, true]) {
+      const host = agentHost(t)
+      submitMixed(host, outside, ownerFirst)
+      await checkMixed(host)
+      host.submit(host.card(ownerFrame('Please sign in again')))
+      await checkMixed(host)
+      host.stop()
+      const next = ownerFrame('Sign in on its own')
+      host.submit(host.card(next))
+      await check(host, message(next))
+    }
+  })
+
+  test(`an owner delivery before a ${kind} keeps the original refusal`, async t => {
+    const host = agentHost(t)
+    host.submit(host.card(ownerFrame('Earlier')))
+    host.stop()
+    const owner = host.card(ownerFrame('Sign in'))
+    host.submit(`${owner}\n${outside(host)}`)
+    await check(host, null, 'nobody')
+    assert.deepEqual(await admitCall(host, 'vault_fill_prepare'), { refused: PRIVATE_TURN_REFUSAL })
+    host.stop()
+    const next = ownerFrame('Try again')
+    host.submit(host.card(next))
+    await check(host, message(next))
+  })
+}
+
+function ownerAfterUnmarkedEmail(host: Host) {
+  host.submit(host.card(ownerFrame('Earlier')))
+  host.stop()
+  const email = host.prompt(host.card(emailFrame('Sign in at this link')))
+  // Only the forwarder ran. The prompt hook never wrote its marker.
+  email.spool()
+  host.pump()
+  const owner = ownerFrame('Ok')
+  host.submit(host.card(owner))
+  return owner
+}
+
+test('an email prompt with a killed hook prevents a later owner message naming the turn', async t => {
+  const host = agentHost(t)
+  const owner = ownerAfterUnmarkedEmail(host)
+  assert.deepEqual(await sendAdmitted(host), { ...message(owner), askOwner: true })
+  await checkMixed(host)
+  host.stop()
+  assert.equal(await sendAdmitted(host), `refused: ${PRIVATE_TURN_REFUSAL}`)
+  const next = ownerFrame('New request')
+  host.submit(host.card(next))
+  await check(host, message(next))
+})
+
+test('a late email prompt line from before Stop does not bar the next owner turn', async t => {
+  const host = agentHost(t)
+  const email = host.prompt(host.card(emailFrame('Outside content')))
+  email.mark()
+  host.stop()
+  email.spool()
+  host.pump()
+  const next = ownerFrame('New request')
+  host.submit(host.card(next))
+  await check(host, message(next))
+})
+
+test('an email in the previous marker cannot bar a new owner turn before the Stop line arrives', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(emailFrame('Outside content')))
+  const stop = host.stopping()
+  stop.mark()
+  const next = ownerFrame('New request')
+  host.submit(host.card(next))
+  await check(host, message(next))
+  stop.spool()
+  host.pump()
+  await check(host, message(next))
+})
+
+const yes = { buttons: [{ label: 'Yes', value: 'yes' }] }
+const tapYes = (host: Host, messageId: number) =>
+  host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER, messageId, text: 'Yes' }))
+
+test('an email prompt with a killed hook cannot pass a later owner message through a Yes card past Stop', async t => {
+  const host = agentHost(t)
+  ownerAfterUnmarkedEmail(host)
+  const post = await admitCall(host, 'reply', yes)
+  assert.ok('questionTurn' in post)
+  const card = randomInt(1_000_000, 2_000_000)
+  questionPosted(host, post.questionTurn, 'reply', card)
+  host.stop()
+  tapYes(host, card)
+  await check(host, null)
+})
+
+test('a reply card posted to another chat cannot bind the opening message from this chat', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(ownerFrame('Open my account')))
+  const post = await admitCall(host, 'reply', yes)
+  assert.ok('questionTurn' in post)
+  const card = randomInt(1_000_000, 2_000_000)
+  questionPosted(host, post.questionTurn, 'reply', card, OTHER_CHAT)
+  host.stop()
+  // A mismatched notification must not find a registration under the original chat.
+  tapYes(host, card)
+  await check(host, null)
+})
+
+test('posting a 65th question evicts only the oldest of the previous 64 associations', async t => {
+  const host = agentHost(t)
+  const owner = ownerFrame('Open my account')
+  host.submit(host.card(owner))
+  const post = await admitCall(host, 'reply', yes)
+  assert.ok('questionTurn' in post)
+  const first = randomInt(1_000_000, 2_000_000)
+  for (let i = 0; i < 65; i++) questionPosted(host, post.questionTurn, 'reply', first + i)
+  for (const offset of [0, 1, 64]) {
+    host.stop()
+    tapYes(host, first + offset)
+    await check(host, offset === 0 ? null : message(owner))
+  }
+})
+
+for (const lane of ['poll', 'stream'] as const) {
+  test(`an opening Yes tap from the ${lane} names the owner message behind its own card`, async t => {
+    const host = agentHost(t)
+    const first = ownerFrame('Open my account')
+    host.submit(host.card(first))
+    const tool = lane === 'poll' ? 'reply' : 'propose_plan'
+    const post = await admitCall(host, tool, yes)
+    assert.ok('questionTurn' in post)
+    host.stop()
+    const card = randomInt(1_000_000, 2_000_000)
+    questionPosted(host, post.questionTurn, tool, card)
+    host.submit(host.laneTap({ lane, tapperUserId: OWNER, messageId: card, text: 'Yes' }))
+    await check(host, message(first))
+    assert.equal(typeof await sendAdmitted(host), 'string')
+    host.submit(host.card(ownerFrame('Continue')))
+    await check(host, message(first))
+  })
+}
+
+test('a verified answer to a grouped question names the message behind that question', async t => {
+  const host = agentHost(t)
+  const first = ownerFrame('Open my account')
+  host.submit(host.card(first))
+  const post = await admitCall(host, 'ask_user_input')
+  assert.ok('questionTurn' in post)
+  const askId = randomUUID()
+  questionPosted(host, post.questionTurn, 'ask_user_input', askId)
+  host.stop()
+  const answer = privateTapCard({
+    tracker: host.tracker, lane: 'ask', ownerUserId: OWNER, chatId: String(OWN_CHAT), messageId: task,
+    tapperUserId: null, answeredAt: null, receivedAt: Date.now(), askId, ownerAnswered: true, content: 'Yes',
+  })
+  host.submit(host.raw(answer, { event_type: 'ask_answered', ask_id: askId }))
+  await check(host, message(first))
+})
+
+for (const mismatch of ['different card', 'different chat', 'posted elsewhere', 'wake', 'email opener', 'replay'] as const) {
+  test(`a Yes tap has no owner message in this case (${mismatch})`, async t => {
+    const host = agentHost(t)
+    host.submit(host.card(mismatch === 'wake' ? wake() : ownerFrame('Open my account')))
+    const card = randomInt(1_000_000, 2_000_000)
+    const turn = host.tracker.current({ markerPaths: host.markerPaths })
+    host.tracker.noteQuestion({ messageId: card, chatId: mismatch === 'posted elsewhere' ? OTHER_CHAT : OWN_CHAT, turn })
+    host.stop()
+    if (mismatch === 'email opener') host.submit(host.card(emailFrame('Follow this link')))
+    const tap = () => host.laneTap({
+      lane: 'poll', tapperUserId: OWNER, messageId: mismatch === 'different card' ? card + 1 : card,
+      chatId: mismatch === 'different chat' ? OTHER_CHAT : OWN_CHAT,
+    })
+    if (mismatch === 'replay') {
+      host.submit(tap())
+      await check(host, turn.basis)
+      host.stop()
+    }
+    host.submit(tap())
+    if (mismatch === 'email opener') await checkMixed(host)
+    else await check(host, null, mismatch === 'replay' ? 'nobody' : 'owner')
+  })
+}

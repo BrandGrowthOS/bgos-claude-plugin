@@ -118,9 +118,23 @@ const source = readFileSync('server.ts', 'utf8')
 const admissionStart = source.indexOf('  // Freeze private authority at request admission')
 const admissionSource = source.slice(admissionStart, source.indexOf('  return trackMessageOperation(async () => {', admissionStart))
 assert.ok(admissionStart > 0 && admissionSource.includes('requireEmailSendTurn'), 'the admission block of server.ts was found')
-const admissionJs = ts.transpileModule(`${admissionSource}\nreturn { privateCall, emailSendReason };`, {
+const admissionJs = ts.transpileModule(`${admissionSource}\nreturn { privateCall, emailSendReason, questionTurn };`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
 }).outputText
+
+/** Run the tool's registration when the server returns the posted card or question group. */
+export function questionPosted(host: Host, turn: unknown, tool: 'reply' | 'propose_plan' | 'ask_user_input', id: number | string, chatId = OWN_CHAT) {
+  const [key, chat] = ({
+    reply: ['msgId', 'resolvedChatId'],
+    propose_plan: ['cardMessageId', 'planChatId'],
+    ask_user_input: ['askKey', 'askChatId'],
+  } as const)[tool]
+  const start = source.indexOf(`    case '${tool}': {`, admissionStart)
+  const body = source.slice(start, source.indexOf('\n    case ', start + 1))
+  const line = body.split('\n').find(line => line.includes('privateTurns.noteQuestion('))
+  assert.ok(start > 0 && line, `${tool} registers its question`)
+  new Function('privateTurns', 'questionTurn', key, chat, line)(host.tracker, turn, id, chatId)
+}
 
 // Exercise the production notification boundary with a local transport sink.
 const notificationStart = source.indexOf('const sendMcpNotification = mcp.notification.bind(mcp)')
@@ -207,6 +221,7 @@ export function agentHost(t: any) {
       ownerUserId: OWNER, markerPaths,
       fires: { handledAt: (key: string) => ledger.handledAt(key), record: (key: string) => { recorded.push(key); return ledger.record(key) } },
       onRevoke: (info: any) => { lines.push(privateRevokeLine(info)); publish() },
+      onBasisChange: () => publish(),
       onReplay: (replay: any) => lines.push((privateTurn as any).privateReplayLine(replay)),
     }
     if (typeof (privateTurn as any).privateEndedLine === 'function') options.onEnded = (info: any) => lines.push((privateTurn as any).privateEndedLine(info))
@@ -474,6 +489,32 @@ export function agentHost(t: any) {
 }
 export type Host = ReturnType<typeof agentHost>
 
+export const mixedTurnNotice = "This turn also carried someone else's message. If this does not go through, end your turn and ask your owner to send the request again on its own."
+
+export const outsideCards: Record<string, (host: Host) => string> = {
+  'meeting line': host => host.meeting('Outside content'),
+  'meeting invite': host => {
+    const tag = host.tracker.noteUntracked({ chatId: String(MEETING_CHAT) }) ?? ''
+    return host.raw(`[meeting_invitation] Outside content${tag}`, { event_type: 'meeting_invitation', chat_id: String(MEETING_CHAT) })
+  },
+  'another person’s tap': host => host.laneTap({ lane: 'poll', tapperUserId: RECIPIENT }),
+  'reaction': host => host.raw('[reaction] Outside content <hoai-untracked/>', {
+    event_type: 'reaction', user_id: RECIPIENT, chat_id: String(OWN_CHAT),
+  }),
+  'tagged reaction': host => {
+    const tag = host.tracker.noteUntracked({ chatId: String(OWN_CHAT) }) ?? ''
+    return host.raw(`[reaction] Outside content${tag}`, { event_type: 'reaction', user_id: RECIPIENT, chat_id: String(OWN_CHAT) })
+  },
+}
+
+export function submitMixed(host: Host, outside: (host: Host) => string, printOwnerFirst = false) {
+  host.submit(host.card(ownerFrame('Earlier')))
+  host.stop()
+  const other = outside(host)
+  const own = host.card(ownerFrame('Sign in'))
+  host.submit(printOwnerFirst ? `${own}\n${other}` : `${other}\n${own}`)
+}
+
 /**
  * An email_send reason as the server is told it (lib/agent-email-tools.ts posts its kind and id): its `fire` stays in
  * the daemon, for the drafts kept for the owner (Data's review of #261, M3), and the M3 tests read it themselves.
@@ -501,7 +542,7 @@ export async function admit(host: Host, name: string): Promise<{ refused: string
  * the email_send turn check only when it carries files). A refusal comes back as its words, an admitted call as what
  * the block froze for it, a call the block does not gate as two nulls.
  */
-export async function admitCall(host: Host, name: string, args?: Record<string, unknown>): Promise<{ refused: string } | { privateCall: unknown; emailSendReason: unknown }> {
+export async function admitCall(host: Host, name: string, args?: Record<string, unknown>): Promise<{ refused: string } | { privateCall: unknown; emailSendReason: unknown; questionTurn?: unknown }> {
   const result = new Function(
     'req', 'lockHeld', 'privateTurns', 'PRIVATE_MARKER_PATHS', 'PRIVATE_HOOK', 'PRIVATE_HOOK_MISSING_REFUSAL', 'USER_ID', 'log',
     'requirePrivateTurn', 'turnAwarePrivateTurn', 'requireEmailSendTurn', 'PRIVATE_TURN_REFUSAL', 'recordPeerRefusal', 'pathDirname',
@@ -516,7 +557,10 @@ export async function admitCall(host: Host, name: string, args?: Record<string, 
     assert.equal(settled?.isError, true, `${name}: a refusal`)
     return { refused: String(settled.content[0].text) }
   }
-  return { privateCall: result.privateCall ?? null, emailSendReason: result.emailSendReason ?? null }
+  return {
+    privateCall: result.privateCall ?? null, emailSendReason: result.emailSendReason ?? null,
+    ...(result.questionTurn ? { questionTurn: result.questionTurn } : {}),
+  }
 }
 
 /** Who a private tool acts for: 'owner' (no acting user header), the header's person, or 'refused: <text>'. */

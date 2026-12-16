@@ -58,6 +58,8 @@ test('every peer and meeting request has a turn example or a named exception', (
     'server.ts reply meetings/:id/messages',
     // Background discovery refreshes the inbox, active meetings and seats.
     'server.ts discoverChats peers/inbox', 'server.ts discoverChats meetings', 'server.ts discoverSeatChats peers/seats',
+    // Provider checks read the owner's directory without a turn's acting user.
+    'server.ts discoverProviderPeers peers',
     // The lane notifier looks up the chat where it delivers its notice.
     'server.ts drainLaneEventsOnce.notifyPerson peers/inbox',
     // The separate person and group sessions reply to their delivered chat.
@@ -122,6 +124,7 @@ async function request(host: Host, name: Tool, afterAdmission?: () => void, opti
   const sent: Request[] = []
   const args = input ?? (name === 'reply' ? { ...examples.reply.args, chat_id: chat } : examples[name].args)
   const bindings = {
+    lockHeld: false,
     privateTurns: host.tracker, PRIVATE_MARKER_PATHS: host.markerPaths, USER_ID: OWNER, ASSISTANT_ID: AGENT,
     turnAwarePrivateTurn, channelLiveness: { live: true, markToolCall() {} },
     // make_assigned_image's switch is off by default, so its tool is null here.

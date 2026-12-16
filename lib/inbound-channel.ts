@@ -13,6 +13,12 @@ import {
 export interface AgentOriginLike {
   sourceAssistantId: string | number
   sourceName: string
+  sourceOwnerUserId?: string | null
+  source_owner_user_id?: string | null
+  sourceUserId?: string | null
+  source_user_id?: string | null
+  ownerUserId?: string | null
+  owner_user_id?: string | null
   targetAssistantId?: string | number
   peerConversationId?: string | number
   messageId?: string | number
@@ -926,6 +932,54 @@ export function readServerSenderMeta(record: unknown): Record<string, string> {
   const shareOwner = agreed([r.shareOwnerUserId, r.share_owner_user_id], statedString)
   if (shareOwner !== null) out.share_owner_user_id = shareOwner
   return out
+}
+
+/** Return null for an unreadable directory so discovery can keep the last successful list. */
+export function readOwnerPeerIds(response: unknown): ReadonlySet<string> | null {
+  const peers = Array.isArray(response) ? response : plainObject(response)?.peers
+  if (!Array.isArray(peers)) return null
+  const own = new Set<string>()
+  const external = new Set<string>()
+  for (const entry of peers) {
+    const peer = plainObject(entry)
+    if (!peer || (peer.external != null && typeof peer.external !== 'boolean')) return null
+    const id = statedAssistantId(peer.assistantId)
+    if (!id) return null
+    // Introduction controls permission to send in one direction. It says nothing about ownership.
+    if (peer.external === true) external.add(id)
+    else own.add(id)
+  }
+  for (const id of external) own.delete(id)
+  return own
+}
+
+/** A bridged peer can have no author stamp. Require its source in the owner's
+ * directory at delivery, since the list may have loaded while the card waited. */
+export function isOtherProviderPeer(sourceAssistantId: unknown, ownerPeerIds: ReadonlySet<string> | null): boolean {
+  const source = statedAssistantId(sourceAssistantId)
+  return source !== null && (ownerPeerIds === null || !ownerPeerIds.has(source))
+}
+
+/** Capture explicit author stamps at intake. The envelope's userId names the receiving account. */
+export function otherProviderSender(
+  message: { payload: unknown; fromHuman: boolean; agentOrigin?: AgentOriginLike | null },
+  ownerUserId: string,
+): 'human' | 'peer' | null {
+  const { payload, fromHuman, agentOrigin } = message
+  const row = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {}
+  const sender = row.sender && typeof row.sender === 'object' ? row.sender as Record<string, unknown> : {}
+  const other = (id: unknown) => typeof id === 'string' && !!id.trim() && id.trim() !== ownerUserId
+  // Check each author field so a conflicting owner label cannot hide a guest.
+  const otherAuthor = [sender.userId, sender.user_id, row.senderUserId, row.sender_user_id].some(other)
+  if (agentOrigin || row.senderType === 'agent' || row.sender_type === 'agent') {
+    const owner = agentOrigin?.sourceOwnerUserId ?? agentOrigin?.source_owner_user_id ??
+      agentOrigin?.sourceUserId ?? agentOrigin?.source_user_id ?? agentOrigin?.ownerUserId ?? agentOrigin?.owner_user_id
+    return (owner == null ? otherAuthor : other(owner)) ? 'peer' : null
+  }
+  if (!fromHuman) return null
+  const meta = readServerSenderMeta(row)
+  return otherAuthor || meta.sender_relationship === 'shared_recipient' || meta.is_shared_recipient === 'true'
+    ? 'human' : null
 }
 
 /**

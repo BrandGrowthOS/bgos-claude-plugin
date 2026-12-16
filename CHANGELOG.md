@@ -6,6 +6,29 @@ Notable changes to the HOAI Claude Code plugin.
 
 When your agent refuses an action because someone other than you reached its current turn, the refusal now says who and through which message, for example "their message in chat 20". The refusal itself is unchanged; this makes each one checkable against the messages that reached the turn.
 
+## 0.92.33
+
+When someone else's message reaches your turn, a browser action or vault fill may need your approval. If the action fails, your agent now knows to end the turn and ask you to send the request on its own.
+
+## 0.92.32
+
+**Release order** Publish only after the matching server change is live. Until then, agents start on the owner's Claude account as before. If the server change is rolled back, the same holds. An agent that last ran on a provider waits instead.
+
+Owners can run a Claude Code agent on OpenRouter, Venice or a provider at any address they choose. For every provider, the launcher runs a local relay that translates requests when needed. It gives `claude` only the relay's loopback address (`127.0.0.1`) in `ANTHROPIC_BASE_URL` and a random local token in `ANTHROPIC_AUTH_TOKEN`. The provider key stays in the relay process and never enters `claude`'s environment.
+
+HOAI releases the key to the agent's own pairing. The same OS user is the boundary, as it is for Claude's own login. Any process of that user can read the pairing file and request the key.
+
+An agent using a provider key now receives its first hello, liveness checks, system notices and messages from the owner's other agents. A request from another person gets one private reply explaining the owner restriction. A peer with a different owner gets that reply in its side thread. Neither request starts a model turn.
+
+The agent checks the owner's peer list and refuses requests from external or unlisted agents even when the message carries no owner ID.
+
+An agent using a provider key refuses peer requests until it loads the owner's agent list.
+
+If the server answers that it cannot find the agent or its settings, an agent that last ran on a provider waits. It never starts on your Claude account in its place.
+## 0.92.31
+
+Keeping an agent alive never mistakes another program for it when the computer reuses its process number, and removing a deleted agent on Windows keeps its folder until its session is really stopped, so a retry can finish the job.
+
 ## 0.92.30
 
 On Windows, watch-only agent windows now start in your home folder so the Helper can update while they are open. The Helper reopens windows it closes for an update, even if the update fails. If an older Helper is still running and the update is stuck, close the agent windows or turn off **Show agent windows**. Keep them closed until the update finishes, which can take up to an hour. After a reinstall, close any windows left open by the older Helper by hand. The setting can no longer close them.
@@ -479,6 +502,8 @@ Running commands is not available for people you share with yet. Your own tools 
 ## 0.90.18 (2026-11-25)
 
 **fix(vault): the server decides which site a login may fill.** The plugin no longer refuses a fill on its own when a saved login's website differs from the open tab; the server decides, and its refusal reaches the agent word for word (a plain string of at most 500 characters with no control characters; anything else falls back to the fixed text). No password, code or secret reaches the agent's context, logs or chat. Pairs with BGOS #6057.
+
+A process number that came back is never taken for the agent's own. Windows keeps a dead parent's number on its children and hands that number out again, so the walk up from an agent's daemon to its Claude now stops at a parent that started after its child, and at a link whose start cannot be read. Before a check up stops a keep-alive's Claude, it reads the keep-alive again, its script and its Claude, number and start time, and sends nothing if either changed while the update ran. Removing a deleted agent on Windows reads its launcher again, number and start time, right before ending its process tree, and ends nothing that changed. The keep-alive sweep no longer clears a failed agent because some other Claude now holds the number its last state named: the number counts only while it is the same process or a Claude on that agent's own session. Guards: the follow-up cases in `test/process-tree.test.ts`, `test/watcher-checkup.test.ts` (with a pinned case for two sessions of one agent), `test/agent-unbound.test.ts` and `test/watcher-keepalive.test.ts`.
 
 ## 0.90.17 (2026-11-21)
 

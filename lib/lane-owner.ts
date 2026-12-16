@@ -43,6 +43,7 @@ import {
   peopleDirOf,
 } from './lane-core.mjs'
 import { liveLaneSupervisor } from './lane-registry.mjs'
+import { stripProviderBridge } from './claude-code-brain.mjs'
 import { readRefusalReceipts } from './lane-notices.mjs'
 
 /** A lane wake as the backend sends it (BGOS LaneWakeFrame). */
@@ -362,6 +363,7 @@ export function supervisorEnv(ownerEnv: Record<string, string | undefined>, back
     const value = ownerEnv[name]
     if (typeof value === 'string') env[name] = value
   }
+  stripProviderBridge(ownerEnv, env)
   env.BGOS_BACKEND_URL = backendUrl
   return env
 }

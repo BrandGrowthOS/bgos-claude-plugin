@@ -90,6 +90,10 @@ export interface VaultToolDeps {
   ownerId: string
   /** Who the current turn was admitted for. Only the owner may use the vault. */
   actingUserId: string
+  /** Captured at admission. Only fill preparation names the calling turn. */
+  basis?: Readonly<{ kind: 'owner_message' | 'owner_task'; id: string }> | null
+  /** Local advice for the tool answer only. */
+  mixedTurn?: boolean
   apiBase: string
   pairingToken: string
   /** The agent's vault host folder (lib/vault-host.mjs vaultHostDir). */
@@ -168,6 +172,11 @@ function rows(answer: unknown): Row[] {
 type VaultToolResult = { content: Array<{ type: 'text'; text: string }>; isError?: true }
 
 export async function handleVaultTool(name: string, args: unknown, deps: VaultToolDeps): Promise<VaultToolResult> {
+  let sentMixedFill = false
+  const withTurnNotice = (result: VaultToolResult) => {
+    if (sentMixedFill) result.content.push({ type: 'text', text: "This turn also carried someone else's message. If this does not go through, end your turn and ask your owner to send the request again on its own." })
+    return result
+  }
   const log = (line: string) => { try { deps.log?.(`vault: ${line}`) } catch {} }
   // Host secrets, known once the host key is loaded: a server sentence that
   // carries one is never passed on.
@@ -246,13 +255,14 @@ export async function handleVaultTool(name: string, args: unknown, deps: VaultTo
     const signature = signFillIntent(intent, host.signingSecret)
     // The same check the server and desktop make, before anything leaves here.
     if (!verifyFillIntent(intent, signature, host.identityPublic)) throw new ToolRefusal('VAULT_UNAVAILABLE')
+    sentMixedFill = deps.mixedTurn === true && deps.basis === null
     const answer = await call('POST', `items/${input.itemId}/fill`, {
-      body: { sessionId: input.sessionId, tabId: input.tabId, origin: input.origin, intent, signature },
+      body: { sessionId: input.sessionId, tabId: input.tabId, origin: input.origin, intent, signature, basis: deps.basis ?? null },
     })
     const ticket = isRow(answer) ? str(answer.ticket) : null
     if (!ticket || !/^[A-Za-z0-9_-]{43}$/.test(ticket)) throw new ToolRefusal('VAULT_UNAVAILABLE')
     log(`fill ticket issued for item ${input.itemId}`)
-    return ok({
+    return withTurnNotice(ok({
       ticket,
       sessionId: input.sessionId,
       tabId: input.tabId,
@@ -260,7 +270,7 @@ export async function handleVaultTool(name: string, args: unknown, deps: VaultTo
       request: { intent, signature },
       expiresIn: posInt(isRow(answer) ? answer.expiresIn : null) ?? 60,
       next: 'Call hoai_vault_fill on the HOAI desktop browser now with ticket, sessionId, tabId, origin and request exactly as given. It returns a receipt only.',
-    })
+    }))
   } catch (error) {
     const code = error instanceof ToolRefusal || error instanceof VaultError
       ? (error as { code: string }).code
@@ -277,6 +287,6 @@ export async function handleVaultTool(name: string, args: unknown, deps: VaultTo
     const passOn = typeof serverText === 'string' && !secrets.some((s) => serverText.includes(s)) && !FINGERPRINT_SHAPE.test(serverText)
       ? serverText
       : undefined
-    return refusal(code, passOn)
+    return withTurnNotice(refusal(code, passOn))
   }
 }
