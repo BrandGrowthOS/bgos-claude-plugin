@@ -82,6 +82,7 @@ import {
   parseAccountSwitch,
   postAccountNotice,
   quotesAccountRefusal,
+  refusalStands,
   rememberSession,
   sessionOwnerKey,
 } from '../lib/account-refusal.mjs'
@@ -1974,10 +1975,12 @@ export function readGateBlock(read = (p) => readFileSync(p, 'utf8')) {
  * person-facing tail with two differences (ACCTLOOP2). The account screens end
  * that claude and leave as EXIT_SUPERVISED_GATE with launch-status written, as
  * under the service, so the launcher can act on them; waiting there resumed the
- * same refused session for ever. And with no terminal (`interactive` false) a
- * live session is held with `expect eof`: interact read EOF there at once and
- * ended every session, a healthy one too. `accountQuoted`: the conversation
- * being resumed holds the account screens' words itself (lib/gate-block.tcl).
+ * same refused session for ever. A claude that exits while starting leaves its
+ * last words there too, as EXIT_SUPERVISED_STARTUP_EXIT (ACCTLOOP3). And with no
+ * terminal (`interactive` false) a live session is held with `expect eof`:
+ * interact read EOF there at once and ended every session, a healthy one too.
+ * `accountQuoted`: a person or an agent quoted the account screens' words in the
+ * conversation being resumed (lib/gate-block.tcl).
  * @param {{ claudePath: string, args: readonly string[], gateBlock?: string,
  *   supervised?: { stateDir: string, interactive: boolean, compact: string, denyPermissionPrompts?: boolean,
  *     gateWaitSeconds?: number } | null,
@@ -2099,6 +2102,13 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       ] : [supervised.interactive ? 'interact' : 'expect eof']),
     ].join('\n')
   }
+  const keepAliveStatus = (outcome) => [
+    '  catch {',
+    `    set hoai_f [open ${tclQuote(joinDir(keepAlive.stateDir, LAUNCH_STATUS_FILE_NAME))} w]`,
+    `    puts $hoai_f "[clock format [clock seconds] -format {%Y-%m-%d %H:%M:%S}] outcome=${outcome} answered=\\[$hoai_answered\\] screen=\\"[string map {\\" {'}} $hoai_screen]\\""`,
+    '    close $hoai_f',
+    '  }',
+  ]
   return [
     ...quotedLine,
     spawnLine,
@@ -2111,18 +2121,15 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
           'if {[regexp {^gate-refused:(account|unfinished)$} $hoai_outcome]} { set hoai_why $hoai_outcome }',
           'if {[regexp {^gate-refused:(?:account|unfinished)$} $hoai_why]} {',
           ...END_CLAUDE_TCL,
-          '  catch {',
-          `    set hoai_f [open ${tclQuote(joinDir(keepAlive.stateDir, LAUNCH_STATUS_FILE_NAME))} w]`,
-          '    puts $hoai_f "[clock format [clock seconds] -format {%Y-%m-%d %H:%M:%S}] outcome=gate-held:account why=$hoai_why answered=\\[$hoai_answered\\] screen=\\"[string map {\\" {\'}} $hoai_screen]\\""',
-          '    close $hoai_f',
-          '  }',
+          ...keepAliveStatus('gate-held:account why=$hoai_why'),
           `  exit ${EXIT_SUPERVISED_GATE}`,
           '}',
         ]
       : []),
     'if {$hoai_outcome eq "exited-during-startup"} {',
     '  puts stderr "\\n\\[hoai\\] Claude Code exited during startup, before its session was up. Gates answered first: \\[$hoai_answered\\]. Run: hoai doctor"',
-    '  exit 1',
+    // Its last words are the launcher's to judge (diedRefused, ACCTLOOP3).
+    ...(keepAlive ? [...keepAliveStatus('exited-during-startup'), `  exit ${EXIT_SUPERVISED_STARTUP_EXIT}`] : ['  exit 1']),
     '}',
     'if {[string match "gate-*" $hoai_outcome]} {',
     '  puts stderr "\\n\\[hoai\\] Claude Code is showing a screen hoai will not answer for you ($hoai_outcome): $hoai_screen"',
@@ -3548,7 +3555,8 @@ export async function superviseClaude(args, opts = {}) {
   // unattended launch starts ONE new session on the current login instead, and
   // stops when that one is refused too. Never a copy: the old conversation stays
   // on disk with the account it belongs to, and is resumed when its login returns.
-  // Only for a login that differs (ACCTLOOP2, decideAccountRefusal).
+  // Only for a login that differs (ACCTLOOP2, decideAccountRefusal), and while a
+  // refusal stands the crash rule starts none either (ACCTLOOP3, diedRefused).
   const accountSwitchPath = joinDir(stateDir, ACCOUNT_SWITCH_FILE_NAME)
   const accountNoticePath = joinDir(stateDir, ACCOUNT_NOTICE_FILE_NAME)
   const transcriptOf = (sessionId) => sessionTranscriptPath(home, cwd, sessionId, env.CLAUDE_CONFIG_DIR)
@@ -3586,20 +3594,29 @@ export async function superviseClaude(args, opts = {}) {
   const answerAccountRefusal = (sessionId, words, answeredAt) => {
     const moved = loginMoved()
     if (moved === null) return null
-    if (moved) return { action: 'moved', sessionId }
-    const login = accountLogin()
-    const owner = accountOwner(sessionId)
     const record = parseAccountSwitch(readFile(accountSwitchPath))
     const at = now()
+    if (moved) {
+      writeFile(accountSwitchPath, accountSwitchBody({ ...record, relaunched: { sessionId, at, exits: [] } }))
+      return { action: 'moved', sessionId }
+    }
+    const login = accountLogin()
+    const owner = accountOwner(sessionId)
     const next = decideAccountRefusal({ sessionId, words, record, owner, login, answeredAt, now: at, resumable: (other) => exists(transcriptOf(other)) })
     if (next.action === 'stop') return next
     const unremembered = { action: 'stop', outcome: 'fresh_refused' }
-    const known = { ...record, sessions: rememberSession(record.sessions, sessionId, owner), restarted: null, stopped: null }
     const target = next.action === 'fresh' ? String(generateId()).trim() : next.action === 'resume' ? next.sessionId : sessionId
     if (!isSessionIdLike(target)) return unremembered
+    const known = {
+      ...record,
+      sessions: rememberSession(record.sessions, sessionId, owner),
+      restarted: null,
+      relaunched: { sessionId: target, at, exits: [] },
+      stopped: null,
+    }
     const body =
       next.action === 'restart'
-        ? { ...known, restarted: { sessionId, at } }
+        ? { ...known, restarted: { sessionId, at, login } }
         : { ...known, sessions: rememberSession(known.sessions, target, login), ...(next.action === 'fresh' ? { freshSession: target, at } : {}) }
     if (!writeFile(accountSwitchPath, accountSwitchBody(body)) || !writeFile(sessionIdPath, target)) return unremembered
     return { action: next.action, sessionId: target }
@@ -3613,6 +3630,44 @@ export async function superviseClaude(args, opts = {}) {
   }
   const writeAccountNotice = (sessionId, outcome) =>
     writeFile(accountNoticePath, accountNoticeBody({ sessionId, outcome, at: now() }))
+  // The words of the start up screen launch-status names, '' when it names none.
+  const startScreen = () => /screen="([^"]*)"/.exec(readFile(joinDir(stateDir, LAUNCH_STATUS_FILE_NAME)) ?? '')?.[1] ?? ''
+  // Nothing more helps, and no claude is up to say so: launch-status holds the agent (run.sh starts
+  // nothing more on gate-held and says why once), and the owner is told from here. The exit code.
+  const holdRefusedAgent = async (sessionId, outcome, fields) => {
+    noteStatus('gate-held:account', { why: 'gate-refused:account', ...fields })
+    if (noteAccountStop(sessionId)) {
+      const pairing = ownPairing()
+      const told =
+        pairing !== null && (await postAccountNotice({ ...pairing, assistantId: id, text: accountNoticeText({ outcome }), fetchImpl, now: now() }))
+      // Not told: the note waits for the next daemon of this agent.
+      if (told) removeFile(accountNoticePath)
+      else writeAccountNotice(sessionId, outcome)
+    }
+    print(`[hoai] STOPPED (account-refused): ${accountNoticeText({ outcome })}`)
+    return EXIT_SUPERVISED_GATE
+  }
+  // A claude that died at once: is that about a refusal, and not the rejected resume the crash rule
+  // replaces with a new session (ACCTLOOP3)? `screen`: its last words, when it died while starting. A
+  // conversation that quotes a refusal hides the same words on that screen from the gate block, and
+  // they are enough here: the same session once more costs nothing.
+  const diedRefused = (sessionId, screen) =>
+    quotesAccountRefusal(screen) ||
+    refusalStands({
+      sessionId,
+      record: parseAccountSwitch(readFile(accountSwitchPath)),
+      ...accountRefusalIn(readTail(transcriptOf(sessionId), ACCOUNT_TAIL_BYTES), 0),
+    })
+  // Remember one such death, across launcher processes; how many are enough to stop, or 0 for not yet.
+  // A hold starts the count again, so the person who restarts the agent gets as many tries.
+  const noteRefusedDeath = (sessionId) => {
+    const record = parseAccountSwitch(readFile(accountSwitchPath))
+    const at = now()
+    const last = record.relaunched?.sessionId === sessionId ? record.relaunched : { sessionId, at, exits: [] }
+    const { crashLoop, recent } = decideCrashLoop({ exitsAt: [...last.exits, at], now: at })
+    writeFile(accountSwitchPath, accountSwitchBody({ ...record, relaunched: { ...last, exits: crashLoop ? [] : recent } }))
+    return crashLoop ? recent.length : 0
+  }
   const ACCOUNT_STEPS = {
     moved: "Claude refused this session on this login, and this agent's next start is on another one; restarting the same session there",
     restart: 'Claude refused this session, and nothing shows that the login changed; restarting the same session once',
@@ -3923,20 +3978,8 @@ export async function superviseClaude(args, opts = {}) {
         const { answeredAt } = accountRefusalIn(readTail(transcriptOf(refusedAtStart), ACCOUNT_TAIL_BYTES), startedAt)
         const next = answerAccountRefusal(refusedAtStart, accountScreen, answeredAt)
         if (next?.action === 'stop') {
-          // Held: run.sh starts nothing more on gate-held, and says why once.
-          const screen = /screen="([^"]*)"/.exec(readFile(joinDir(stateDir, LAUNCH_STATUS_FILE_NAME)) ?? '')?.[1] ?? ''
           const refusedToo = next.outcome === 'restart_refused' ? { restarted: 'refused' } : { fresh: 'refused' }
-          noteStatus('gate-held:account', { why: 'gate-refused:account', ...refusedToo, screen })
-          if (noteAccountStop(refusedAtStart)) {
-            const pairing = ownPairing()
-            const told =
-              pairing !== null && (await postAccountNotice({ ...pairing, assistantId: id, text: accountNoticeText(next), fetchImpl, now: now() }))
-            // Not told: the note waits for the next daemon of this agent.
-            if (told) removeFile(accountNoticePath)
-            else writeAccountNotice(refusedAtStart, next.outcome)
-          }
-          print(`[hoai] STOPPED (account-refused): ${accountNoticeText(next)}`)
-          return EXIT_SUPERVISED_GATE
+          return await holdRefusedAgent(refusedAtStart, next.outcome, { ...refusedToo, screen: startScreen() })
         }
         accountNext = next
         if (next) print(`[hoai] ${ACCOUNT_STEPS[next.action]}...`)
@@ -4027,7 +4070,7 @@ export async function superviseClaude(args, opts = {}) {
       // the one-shot fallback (and overwrite launch-status) for nothing.
       // So is an account screen while HOAI's own move is open: that move decides about the session.
       const namedSupervisedExit = (supervised && SUPERVISED_NO_FRESH_RETRY.has(code)) || accountScreen !== null
-      const recovery = namedSupervisedExit
+      let recovery = namedSupervisedExit
         ? { action: 'return' }
         : decideRelaunchRecovery({
             isResumeAttempt: currentArgs.includes('--resume') || lastLaunchWasRelaunch,
@@ -4036,6 +4079,17 @@ export async function superviseClaude(args, opts = {}) {
             freshTried: freshTried || helperSelected === 'switching',
             healthyMs,
           })
+      // Nor is a quick death while a refusal of this session stands: it proves no other account, so it
+      // costs the agent no conversation (ACCTLOOP3). Unattended, the same session is started again as
+      // after any exit, and the third such death in five minutes is the stop.
+      const diedSession = launchSession || pinnedId
+      const lastWords = unattended && code === EXIT_SUPERVISED_STARTUP_EXIT ? startScreen() : ''
+      if (recovery.action === 'retry-fresh' && diedRefused(diedSession, lastWords)) {
+        recovery = { action: 'return' }
+        print('[hoai] claude exited at once on a session Claude refuses here; no new session is started for that, so the agent keeps its conversation')
+        const deaths = unattended ? noteRefusedDeath(diedSession) : 0
+        if (deaths > 0) return await holdRefusedAgent(diedSession, 'keeps_exiting', { restarted: 'refused', exits: deaths, screen: lastWords })
+      }
       // A launch that carried the identity flag and died at once may have
       // died OF it: the CLI under a long lived launcher can change (a
       // reinstall, an old binary back on PATH), and one can parse the flag and

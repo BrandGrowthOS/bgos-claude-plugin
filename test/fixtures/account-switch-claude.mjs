@@ -96,14 +96,19 @@ function begin() {
 }
 
 function live() {
-  process.stdout.write(
-    mode === 'quotes' && resumed
-      ? `\x1b[2J\x1b[H Claude Code\r\n\r\n  ${WORDS}\r\n\r\n all permissions granted\r\n`
-      : '\x1b[2J\x1b[H Claude Code\r\n\r\n\x1b[6Gbypass\x1b[13Gpermissions\x1b[25Gon (shift+tab to cycle)\r\n',
-  )
   const dir = join(process.env.CLAUDE_CONFIG_DIR || join(process.env.HOME, '.claude'), 'projects', process.cwd().replace(/[^a-zA-Z0-9]/g, '-'))
   mkdirSync(dir, { recursive: true })
   const transcript = join(dir, `${sessionId}.jsonl`)
+  const footer = '\x1b[6Gbypass\x1b[13Gpermissions\x1b[25Gon (shift+tab to cycle)\r\n'
+  if (mode === 'quotes' && resumed) {
+    process.stdout.write(`\x1b[2J\x1b[H Claude Code\r\n\r\n  ${WORDS}\r\n\r\n all permissions granted\r\n`)
+  } else if (resumed && existsSync(transcript) && readFileSync(transcript, 'utf8').includes('"isApiErrorMessage":true')) {
+    // The old conversation is painted again, the refusal in it too, and the footer only after it.
+    process.stdout.write(`\x1b[2J\x1b[H Claude Code\r\n\r\n  ${WORDS}\r\n\r\n`)
+    setTimeout(() => process.stdout.write(footer), 1_000)
+  } else {
+    process.stdout.write(`\x1b[2J\x1b[H Claude Code\r\n\r\n${footer}`)
+  }
   // Whose conversation it is, as the real CLI writes it into a new one (2.1.329 on).
   if (!existsSync(transcript)) append(transcript, { type: 'session-owner', accountUuid: `uuid-${login}`, organizationUuid: `org-${login}`, sessionId })
   const record = (type, extra, message) =>

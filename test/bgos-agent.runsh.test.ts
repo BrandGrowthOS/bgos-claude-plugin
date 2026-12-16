@@ -689,6 +689,13 @@ for (const why of ['gate-refused:account restarted=refused', 'gate-refused:unfin
   })
 }
 
+test('ACCTLOOP3: held because claude kept exiting after a refusal, the line says that and does not call its last words a sign in refusal', async (t) => {
+  if (!ready(t)) return
+  const { line } = await stoppedLineFor(t, '2026-12-16 09:00:00 outcome=gate-held:account why=gate-refused:account restarted=refused exits=3 screen="Segmentation fault"\n')
+  assert.match(line, /STOPPED: agent 42 is not started again\. Claude Code refused this agent's session, and then exited at once on 3 launches in a row: "Segmentation fault"\. Its conversation is kept\. Sign in with the account this agent should use \(run claude, then \/login\)\. Then restart the agent: hoai-agent restart --assistant 42$/)
+  assert.doesNotMatch(line, /does not accept|new session/)
+})
+
 test('gatefix2: a hold whose key was pressed and ignored does not say "nothing was pressed"', async (t) => {
   if (!ready(t)) return
   // why=key-ignored:<gate> (gatefix3; gatefix2 said no-live-marker): the block read the gate and

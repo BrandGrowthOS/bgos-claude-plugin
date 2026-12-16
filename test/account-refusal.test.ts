@@ -24,6 +24,7 @@ import {
   parseAccountSwitch,
   postAccountNotice,
   quotesAccountRefusal,
+  refusalStands,
   rememberSession,
   sameLogin,
   sessionOwnerKey,
@@ -101,15 +102,34 @@ test('a new session only for a login that differs: what the transcript and .clau
   assert.equal(decide({ login: A, record: { ...NONE, restarted: { sessionId: OLD, at: 1 } } }), 'stop restart_refused')
   assert.equal(decide({ login: null }), 'fresh', "nothing to compare: Claude's own words say it is another account")
   assert.equal(decide({ owner: null }), 'fresh')
-  assert.equal(decide({ owner: 'aaa.', login: A }), 'fresh', 'an owner with no organization is not known to be the same login')
-  // The sentence that asks for a restart gets one, and is never proof by itself.
-  for (const login of [A, B, null]) assert.equal(decide({ words: 'sign_in', login }), 'restart', String(login))
-  const restarted = { ...NONE, restarted: { sessionId: OLD, at: 5 * HOUR } }
-  assert.equal(decide({ words: 'sign_in', login: A, record: restarted }), 'stop restart_refused')
-  assert.equal(decide({ words: 'sign_in', login: null, record: restarted }), 'stop restart_refused')
-  assert.equal(decide({ words: 'sign_in', record: restarted }), 'fresh', 'restarted already, and the login really differs')
-  assert.equal(decide({ words: 'sign_in', login: A, record: restarted, answeredAt: 6 * HOUR }), 'restart', 'it answered since, hours ago')
-  assert.equal(decide({ words: 'sign_in', login: A, record: restarted, answeredAt: 5.5 * HOUR, now: 5.6 * HOUR }), 'stop restart_refused', 'not twice in an hour')
+  assert.equal(decide({ owner: 'aaa.', login: A }), 'restart', 'the same account, its organization not named: nothing shows another login')
+  assert.equal(decide({ owner: 'bbb.', login: A }), 'fresh', 'another account, whatever its organization')
+})
+
+test('"Restart Claude Code ..." never ends in another session, whatever the login is: one restart, then the stop', () => {
+  const restarted = (login: string | null) => ({ ...NONE, sessions: [{ sessionId: FRESH, login: B }], restarted: { sessionId: OLD, at: 5 * HOUR, login } })
+  const finish = (over: Record<string, unknown>) => decide({ words: 'sign_in', ...over })
+  for (const login of [A, B, null]) {
+    assert.equal(finish({ login }), 'restart', String(login))
+    assert.equal(finish({ login, record: restarted(login) }), 'stop restart_refused', String(login))
+    assert.equal(finish({ login, record: restarted(login), answeredAt: 6 * HOUR }), 'restart', 'it answered since, hours ago')
+    assert.equal(finish({ login, record: restarted(login), answeredAt: 5.5 * HOUR, now: 5.6 * HOUR }), 'stop restart_refused', 'not twice in an hour')
+  }
+  // Signing in to another account is what the sentence asks a restart for, however recent the last one was.
+  assert.equal(finish({ login: B, record: restarted(A), now: 5.1 * HOUR }), 'restart')
+  assert.equal(finish({ login: B, record: restarted(null), now: 5.1 * HOUR }), 'stop restart_refused', 'a login nobody could read is no proof of a change')
+})
+
+test('a quick death proves nothing while a refusal stands: the last word of the session, or a start made for one that has not answered', () => {
+  const relaunched = { ...NONE, relaunched: { sessionId: OLD, at: 5, exits: [] } }
+  const stands = (record: object, end: object) => refusalStands({ sessionId: OLD, record: record as any, refused: null, answeredAt: null, ...end })
+  assert.equal(stands(NONE, {}), false)
+  assert.equal(stands(NONE, { refused: 'account' }), true)
+  assert.equal(stands(relaunched, {}), true)
+  assert.equal(stands(relaunched, { answeredAt: 4 }), true, 'answered before it only')
+  assert.equal(stands(relaunched, { answeredAt: 6 }), false)
+  assert.equal(stands(relaunched, { refused: 'sign_in', answeredAt: 6 }), true, 'refused again after that answer')
+  assert.equal(stands({ ...NONE, relaunched: { ...relaunched.relaunched, sessionId: FRESH } }, {}), false, 'another session')
 })
 
 test('one new session per account switch: the new one refused before it ever answered is the end, unless the login changed again', () => {
@@ -133,10 +153,11 @@ test('a login this agent had a session on before gets that session back, when it
 })
 
 test('the record: what the launcher wrote comes back, anything else is left out, and it never grows without end', () => {
-  const record = { freshSession: FRESH, at: 5, sessions: [{ sessionId: OLD, login: A }, { sessionId: FRESH, login: null }], restarted: { sessionId: OLD, at: 4 }, stopped: FRESH }
+  const record = { freshSession: FRESH, at: 5, sessions: [{ sessionId: OLD, login: A }, { sessionId: FRESH, login: null }], restarted: { sessionId: OLD, at: 4, login: A }, relaunched: { sessionId: OLD, at: 4, exits: [5, 6] }, stopped: FRESH }
   assert.deepEqual(parseAccountSwitch(accountSwitchBody(record)), record)
+  assert.deepEqual(parseAccountSwitch(accountSwitchBody({ ...record, relaunched: { sessionId: OLD, at: 4, exits: 'x' } } as any)).relaunched, { sessionId: OLD, at: 4, exits: [] })
   for (const raw of [null, '', '{', '[]', '{}', JSON.stringify({ ...record, schemaVersion: 2 })]) assert.deepEqual(parseAccountSwitch(raw), NONE, String(raw))
-  assert.deepEqual(parseAccountSwitch(JSON.stringify({ schemaVersion: 1, freshSession: 'x', at: 'y', sessions: [1, { sessionId: 'z' }], restarted: { sessionId: OLD }, stopped: {} })), NONE)
+  assert.deepEqual(parseAccountSwitch(JSON.stringify({ schemaVersion: 1, freshSession: 'x', at: 'y', sessions: [1, { sessionId: 'z' }], restarted: { sessionId: OLD }, relaunched: { at: 4 }, stopped: {} })), NONE)
   let sessions = rememberSession([], OLD, null)
   sessions = rememberSession(sessions, FRESH, B)
   assert.deepEqual(rememberSession(sessions, OLD, A), [{ sessionId: FRESH, login: B }, { sessionId: OLD, login: A }])
@@ -154,16 +175,21 @@ test("the login is a short mark of the account and organization, never the owner
   assert.equal(sameLogin(ownedBy('u1', 'o1'), loginKeyOf(file('u1'))), true)
   assert.equal(sameLogin(ownedBy('u2', 'o1'), loginKeyOf(file('u1'))), false)
   assert.equal(sameLogin(ownedBy('u1', 'o2'), loginKeyOf(file('u1'))), false, 'the same person in another organization')
-  assert.equal(sameLogin(ownedBy('u1'), loginKeyOf(file('u1'))), null, 'no organization named: not known')
+  assert.equal(sameLogin(ownedBy('u1'), loginKeyOf(file('u1'))), true, 'no organization named: the same account, and nothing that says otherwise')
+  assert.equal(sameLogin(ownedBy('u2'), loginKeyOf(file('u1'))), false)
   assert.equal(sameLogin(null, loginKeyOf(file('u1'))), null)
   // Only Claude Code's own line counts, not a message that quotes one.
   assert.equal(sessionOwnerKey(owner(1, ownerLine('u1', 'o1'))), null)
   assert.equal(sessionOwnerKey(null), null)
 })
 
-test('a conversation that quotes a refusal anywhere is known, however the words are broken over lines', () => {
-  for (const raw of [owner(1, WORDS[0]!), answer(1, 'It said "Restart Claude Code\nto finish signing in."'), refusal(1, WORDS[3])]) assert.equal(quotesAccountRefusal(raw), true, raw)
+test("a conversation that quotes a refusal anywhere is known, however the words are broken over lines; Claude's own refusal is no quote", () => {
+  const quotes = [owner(1, WORDS[0]!), answer(1, 'It said "Restart Claude Code\nto finish signing in."'), owner(1, refusal(1)), refusal(1, `Another error: ${WORDS[3]}`)]
+  for (const raw of quotes) assert.equal(quotesAccountRefusal(raw), true, raw)
   for (const raw of [null, '', owner(1, 'the session and the account'), answer(1)]) assert.equal(quotesAccountRefusal(raw), false, String(raw))
+  // Counted as a quote, it hid the same refusal on the start up screen of the restart (ACCTLOOP3).
+  for (const words of WORDS) assert.equal(quotesAccountRefusal([answer(1), refusal(2, words)].join('\n')), false, words)
+  assert.equal(quotesAccountRefusal([refusal(1), owner(2, WORDS[0]!)].join('\n')), true, 'a quote beside it still counts')
 })
 
 test("the launch status: refused for the account is the block's own verdict, never the words on the screen", () => {
@@ -188,7 +214,11 @@ test("the owner's words: the sentence from the brief, and one that says where it
   assert.match(kept, /a restart did not help, so it stopped there\. Its conversation is kept\. .*restart the agent and send your last message again\.$/)
   assert.doesNotMatch(kept, /new session|account switch/)
   assert.match(accountNoticeText({ outcome: 'earlier_resumed' }), /^Went back to the conversation this agent had on the account signed in now/)
-  for (const outcome of ['fresh_started', 'earlier_resumed', 'fresh_refused', 'restart_refused']) {
+  // ACCTLOOP3: claude closed, and that is all that is known.
+  const exits = accountNoticeText({ outcome: 'keeps_exiting' })
+  assert.match(exits, /^Claude refused this agent's session, and now Claude closes again each time it starts, so it stopped there\. Its conversation is kept\. /)
+  assert.doesNotMatch(exits, /new session|account switch/)
+  for (const outcome of ['fresh_started', 'earlier_resumed', 'fresh_refused', 'restart_refused', 'keeps_exiting']) {
     assert.equal(parseAccountNotice(accountNoticeBody({ sessionId: FRESH, outcome, at: 0 }))?.outcome, outcome)
   }
   // Going back to the same session a second time is news again, not a duplicate the daemon drops.

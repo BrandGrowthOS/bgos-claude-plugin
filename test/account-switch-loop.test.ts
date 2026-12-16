@@ -14,7 +14,7 @@
  *
  * Run: npx tsx --test test/account-switch-loop.test.ts
  */
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
@@ -201,3 +201,108 @@ test('a healthy session whose old conversation quotes the words, under a live fo
   assert.equal(rig.pin(), OLD_SESSION)
   assert.equal(rig.notice(), null)
 })
+
+// -- ACCTLOOP3 --------------------------------------------------------------------------------------
+
+const BELONGS = 'This session belongs to another account, so nothing was sent. Send a message to choose which account to use.'
+const FINISH = 'Restart Claude Code to finish signing in.'
+
+/** Claude refuses the old session although both files name its own account as the login. */
+const refuseOld = (rig: Rig) => writeFileSync(join(rig.rig, 'owners', OLD_SESSION), 'somebody-else')
+const held = (rig: Rig) => until(() => / outcome=gate-held:account /.test(rig.status()) && !rig.childRunning(), 'the hold', 60_000, detail(rig))
+
+// Refused in the session first, so Claude's own refusal is in the transcript; then at start up.
+for (const [what, words, mode, refuseAll] of [
+  ['"Restart Claude Code ...", claude exits on it, a new session would work', FINISH, 'startup-exit', false],
+  ['"Restart Claude Code ...", claude exits on it, a new session is refused too', FINISH, 'startup-exit', true],
+  ['"Restart Claude Code ...", claude stays on it', FINISH, 'startup', false],
+  ['"belongs to another account", claude exits on it, a new session would work', BELONGS, 'startup-exit', false],
+  ['"belongs to another account", claude exits on it, a new session is refused too', BELONGS, 'startup-exit', true],
+] as const) {
+  test(`the login unchanged, refused in the session and then at start up: ${what}; the same session is restarted once and then held, never replaced`, SLOW, async (t) => {
+    if (!ready(t)) return
+    const rig = accountRig({ words, signedIn: 'one', refuseAll })
+    refuseOld(rig)
+    t.after(rig.stop)
+    rig.start()
+    await until(() => / outcome=live /.test(rig.status()), 'the first launch', 20_000, detail(rig))
+    writeFileSync(join(rig.rig, 'mode'), mode)
+    rig.message()
+    await held(rig)
+    await new Promise((resolve) => setTimeout(resolve, 1_500))
+    assert.deepEqual(shape(rig), ['resume old refused', 'resume old refused'], detail(rig)())
+    assert.match(rig.status(), / restarted=refused screen="/)
+    assert.equal(rig.pin(), OLD_SESSION)
+    assert.equal(rig.notice()?.outcome, 'restart_refused', 'and the owner is told, once')
+    assert.equal(rig.keys(), '')
+  })
+}
+
+test('refused in the session, and the one restart helps: the refusal claude paints again is no start up screen, and the agent answers', SLOW, async (t) => {
+  if (!ready(t)) return
+  const rig = accountRig({ words: FINISH, signedIn: 'one' })
+  refuseOld(rig)
+  t.after(rig.stop)
+  rig.start()
+  await until(() => / outcome=live /.test(rig.status()), 'the first launch', 20_000, detail(rig))
+  writeFileSync(join(rig.rig, 'owners', OLD_SESSION), 'one')
+  rig.message()
+  await until(() => rig.answers().length === 1, 'the answer', 20_000, detail(rig))
+  // Past the block's own five seconds for a screen it refuses.
+  await new Promise((resolve) => setTimeout(resolve, 8_000))
+  assert.deepEqual(shape(rig), ['resume old refused', 'resume old works'], detail(rig)())
+  assert.match(rig.status(), / outcome=live /)
+  assert.equal(rig.notice(), null)
+})
+
+test('a HOAI account move fails and the agent\'s own login refuses the session too, claude exiting on the words: held with its own conversation', SLOW, async (t) => {
+  if (!ready(t)) return
+  const rig = accountRig({ words: BELONGS, signedIn: 'one' })
+  refuseOld(rig)
+  t.after(rig.stop)
+  const profile = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+  const agents = join(rig.home, '.bgos-agent')
+  const accounts = join(agents, 'helper-accounts')
+  const backendUrl = 'http://127.0.0.1:1'
+  for (const dir of [join(agents, 'watcher'), join(accounts, profile)]) mkdirSync(dir, { recursive: true })
+  writeFileSync(join(agents, 'watcher', 'credentials.json'), JSON.stringify({ machineId: 'machine-12345', pairingId: 23, backendUrl }))
+  writeFileSync(join(agents, 'credentials-900.json'), JSON.stringify({ assistantId: 900, userId: 'owner', pairingId: 13, backendUrl }))
+  writeFileSync(join(accounts, profile, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: 'uuid-two', organizationUuid: 'org-two' } }))
+  const target = (value: Record<string, unknown>) =>
+    writeFileSync(
+      join(accounts, 'registry.json'),
+      JSON.stringify({
+        version: 1, machineId: 'machine-12345', pairingId: 23, backendUrl, ownerUserId: 'owner',
+        accounts: [{ id: profile, label: 'Fixture B' }],
+        targets: { 900: { assistantId: 900, pairingId: 13, ...value } },
+      }),
+    )
+  target({ choice: profile, transition: { desired: profile, previous: null, pin: OLD_SESSION } })
+  rig.start()
+  await until(() => / outcome=live /.test(rig.status()), 'the start on the saved login', 20_000, detail(rig))
+  rig.message()
+  await new Promise((resolve) => setTimeout(resolve, 1_500))
+  assert.equal(rig.launches().length, 1, 'the open move is waited for')
+  writeFileSync(join(rig.rig, 'mode'), 'startup-exit')
+  target({ choice: null })
+  await held(rig)
+  assert.deepEqual(shape(rig), ['resume old refused', 'resume old refused', 'resume old refused'], detail(rig)())
+  assert.equal(rig.pin(), OLD_SESSION)
+  assert.equal(rig.notice()?.outcome, 'restart_refused')
+})
+
+for (const keepAlive of [false, true]) {
+  test(`the owner has quoted the words in the conversation, so they are no screen; claude exits on them all the same (${keepAlive ? '--keep-alive' : 'the service'}): no new session, and the hold after three launches`, SLOW, async (t) => {
+    if (!ready(t)) return
+    const quote = JSON.stringify({ type: 'user', timestamp: '2026-12-15T10:00:00Z', message: { role: 'user', content: `It says: ${BELONGS}` } })
+    const rig = accountRig({ words: BELONGS, signedIn: 'one', mode: 'startup-exit', history: [quote], keepAlive })
+    refuseOld(rig)
+    t.after(rig.stop)
+    rig.start()
+    await held(rig)
+    assert.deepEqual(shape(rig), ['resume old refused', 'resume old refused', 'resume old refused'], detail(rig)())
+    assert.match(rig.status(), / outcome=gate-held:account why=gate-refused:account restarted=refused exits=3 screen="[^"]*belongs to another account/)
+    assert.equal(rig.pin(), OLD_SESSION)
+    assert.equal(rig.notice()?.outcome, 'keeps_exiting')
+  })
+}

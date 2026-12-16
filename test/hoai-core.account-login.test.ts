@@ -14,7 +14,7 @@ import { dirname, join } from 'node:path'
 import { test as nodeTest, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { sessionTranscriptPath, superviseClaude } from '../bin/hoai-core.mjs'
+import { EXIT_SUPERVISED_GATE, sessionTranscriptPath, superviseClaude } from '../bin/hoai-core.mjs'
 import { scratchDir } from './helpers/scratch-dirs'
 
 const OLD = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -47,7 +47,9 @@ class Child extends EventEmitter {
   }
 }
 
-function rig(t: TestContext, { owner = 'A' as string | null, env = {} as Record<string, string> } = {}) {
+/** `run`: --keep-alive (one launcher that relaunches), the service (a launcher that ends with its claude,
+ *  started again by run.sh) or a person at the terminal. */
+function rig(t: TestContext, { owner = 'A' as string | null, organization = 'o' as string | null, env = {} as Record<string, string>, run = 'keep-alive' as 'keep-alive' | 'service' | 'person' } = {}) {
   const home = realpathSync(scratchDir('hoai-login-'))
   const cwd = join(home, 'work')
   const state = join(home, '.bgos-agent', '41')
@@ -68,7 +70,7 @@ function rig(t: TestContext, { owner = 'A' as string | null, env = {} as Record<
     line(id, dir, { type: 'assistant', timestamp: new Date(now() + 2).toISOString(), ...over, message })
   /** Claude Code's own record of whose conversation it is, the first line it writes. */
   const owned = (id: string, who: string, dir: string | null = null) =>
-    line(id, dir, { type: 'session-owner', accountUuid: who, organizationUuid: 'o', sessionId: id })
+    line(id, dir, { type: 'session-owner', accountUuid: who, organizationUuid: organization, sessionId: id })
 
   put(join(cwd, '.bgos-agent-id'), '41')
   put(join(state, 'session-id'), OLD)
@@ -81,14 +83,16 @@ function rig(t: TestContext, { owner = 'A' as string | null, env = {} as Record<
   const ids = [...IDS]
   const stop = new AbortController()
   t.after(() => stop.abort())
+  const ends: number[] = []
   const start = () =>
     void superviseClaude(['--dangerously-load-development-channels', 'server:bgos'], {
       platform: 'linux',
       home,
       cwd,
       scriptDir: join(home, 'bin'),
-      env: { BGOS_ASSISTANT_ID: '41', ...env },
-      hasExpect: false,
+      env: { BGOS_ASSISTANT_ID: '41', ...(run === 'service' ? { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: '41' } : {}), ...env },
+      // The service does not start without one; nothing here runs it.
+      hasExpect: run === 'service',
       probeIdentityFlag: () => null,
       pidAlive: () => false,
       pidProcess: () => null,
@@ -98,18 +102,20 @@ function rig(t: TestContext, { owner = 'A' as string | null, env = {} as Record<
       },
       print: (l: string) => prints.push(l),
       writeErr: () => {},
-      spawnImpl: (_file: string, args: string[], o: any) => {
-        const child = new Child(args, o.env.CLAUDE_CONFIG_DIR ?? null)
+      spawnImpl: (file: string, args: string[], o: any) => {
+        // Under expect the claude line is in the script: `spawn claude {--flag} {value}`.
+        const line = file === 'expect' ? /^spawn claude (.*)$/m.exec(args[1]!)![1]! : null
+        const child = new Child(line ? [...line.matchAll(/\{([^}]*)\}/g)].map((m) => m[1]!) : args, o.env.CLAUDE_CONFIG_DIR ?? null)
         spawns.push(child)
         return child
       },
       generateId: () => ids.shift()!,
       pollMs: 5,
-      keepAlive: true,
+      keepAlive: run === 'keep-alive',
       sleep: async () => {},
       now,
       signal: stop.signal,
-    } as any)
+    } as any).then((code: number) => ends.push(code))
   const shape = () => spawns.map((c) => `${c.args.includes('--resume') ? 'resume' : 'create'} ${name(c.args.at(-1)!)}${c.dir ? ' on B' : ''}`)
   return {
     home,
@@ -123,6 +129,17 @@ function rig(t: TestContext, { owner = 'A' as string | null, env = {} as Record<
     refuse: (id: string, words = BELONGS, dir: string | null = null) =>
       said(id, dir, { isApiErrorMessage: true, error: 'invalid_request' }, { model: '<synthetic>', content: [{ type: 'text', text: words }] }),
     answer: (id: string, dir: string | null = null) => said(id, dir, {}, { model: 'claude-opus-5-5', content: 'ok' }),
+    /** The claude running now goes by itself, at once. */
+    dies: (code = 1) => void spawns.at(-1)!.emit('exit', code, null),
+    /** The refusal as a start up screen: the gate block names it in launch-status and ends that claude. */
+    screen: (words = BELONGS) => {
+      const why = words === FINISH ? 'unfinished' : 'account'
+      put(join(state, 'launch-status'), `2026-12-15 20:00:00 outcome=gate-held:${why} why=gate-refused:${why} answered=[] screen="${words}" tries=3\n`)
+      spawns.at(-1)!.emit('exit', EXIT_SUPERVISED_GATE, null)
+    },
+    /** The exit codes of the launchers that ended. */
+    ends,
+    ended: (n: number, what: string) => until(() => ends.length === n, what, () => ({ shape: shape(), prints: prints.slice(-5) })),
     launched: (n: number, what: string) => until(() => spawns.length === n, what, () => ({ shape: shape(), prints: prints.slice(-5) })),
     pin: () => name(readFileSync(join(state, 'session-id'), 'utf8').trim()),
     record: () => json('account-switch.json'),
@@ -132,8 +149,8 @@ function rig(t: TestContext, { owner = 'A' as string | null, env = {} as Record<
 }
 
 /** The same agent, with HOAI's registry on disk: a saved login B, and this agent's target in it. */
-function moving(t: TestContext) {
-  const r = rig(t)
+function moving(t: TestContext, options: Parameters<typeof rig>[1] = {}) {
+  const r = rig(t, options)
   const root = join(r.home, '.bgos-agent', 'helper-accounts')
   const B = join(root, PROFILE)
   const backendUrl = 'http://127.0.0.1:1'
@@ -245,7 +262,7 @@ test('"Restart Claude Code ..." again and again in a session that answers in bet
   assert.deepEqual(r.shape(), ['resume old', 'resume old', 'resume old'])
 })
 
-test('"Restart Claude Code ..." after a real switch: the restart first, and one new session only when that is refused too', async (t) => {
+test('"Restart Claude Code ..." after a real switch: the restart and then the stop, never a new session; only the words that name another account start one', async (t) => {
   const r = rig(t)
   r.start()
   await r.launched(1, 'the first launch')
@@ -253,9 +270,148 @@ test('"Restart Claude Code ..." after a real switch: the restart first, and one 
   r.refuse(OLD, FINISH)
   await r.launched(2, 'the restart')
   r.refuse(OLD, FINISH)
+  await until(() => r.notice() === 'restart_refused', 'the stop', r.shape)
+  r.clock.ahead += 2 * HOUR
+  r.refuse(OLD, FINISH)
+  await looks()
+  assert.deepEqual(r.shape(), ['resume old', 'resume old'])
+  assert.equal(r.pin(), 'old')
+  r.refuse(OLD, BELONGS)
+  r.clock.ahead += 61_000
   await r.launched(3, 'the new session')
+  assert.equal(r.shape()[2], 'create new1')
+})
+
+test('"Restart Claude Code ..." again ten minutes after a restart that helped, the login changed in between: restarted again at once, never replaced', async (t) => {
+  const r = rig(t)
+  r.start()
+  await r.launched(1, 'the first launch')
+  r.refuse(OLD, FINISH)
+  await r.launched(2, 'the first restart')
+  r.answer(OLD)
+  await looks()
+  r.clock.ahead += 10 * 60_000
+  r.login('B')
+  r.refuse(OLD, FINISH)
+  await r.launched(3, 'the restart for the new login')
+  assert.deepEqual(r.shape(), ['resume old', 'resume old', 'resume old'])
+  r.refuse(OLD, FINISH)
+  await until(() => r.notice() === 'restart_refused', 'the stop', r.shape)
+  assert.equal(r.spawns.length, 3)
+})
+
+test('the same account, but the transcript names no organization: restarted once, then stopped, the conversation kept', async (t) => {
+  const r = rig(t, { organization: null })
+  r.start()
+  await r.launched(1, 'the first launch')
+  r.refuse(OLD)
+  await r.launched(2, 'the restart')
+  r.refuse(OLD)
+  await until(() => r.notice() === 'restart_refused', 'the stop', r.shape)
+  assert.deepEqual(r.shape(), ['resume old', 'resume old'])
+})
+
+// -- ACCTLOOP3: a claude that dies at once after a refusal proves nothing about the account --------------
+
+for (const words of [FINISH, BELONGS]) {
+  test(`the restart made for "${words.slice(0, 27)}..." dies at once, again and again: always the same session, then the stop, and the owner is told`, async (t) => {
+    const r = rig(t)
+    r.start()
+    await r.launched(1, 'the first launch')
+    r.refuse(OLD, words)
+    for (const n of [2, 3, 4]) {
+      await r.launched(n, `launch ${n}`)
+      r.dies()
+    }
+    await r.ended(1, 'the stop')
+    assert.deepEqual(r.ends, [EXIT_SUPERVISED_GATE])
+    assert.deepEqual(r.shape(), ['resume old', 'resume old', 'resume old', 'resume old'])
+    assert.equal(r.pin(), 'old')
+    assert.equal(r.notice(), 'keeps_exiting')
+    assert.match(r.status(), / outcome=gate-held:account why=gate-refused:account restarted=refused exits=3 /)
+  })
+}
+
+test('the same under the service, where every launch is another launcher process, refused on the start up screen only', async (t) => {
+  const r = rig(t, { run: 'service' })
+  r.start()
+  await r.launched(1, 'the first launch')
+  r.screen()
+  await r.launched(2, 'the one restart')
+  r.dies()
+  await r.ended(1, 'the first launcher')
+  for (const n of [3, 4]) {
+    r.start()
+    await r.launched(n, `launch ${n}`)
+    r.dies()
+    await r.ended(n - 1, `launcher ${n - 1}`)
+  }
+  assert.deepEqual(r.shape(), ['resume old', 'resume old', 'resume old', 'resume old'])
+  assert.deepEqual(r.ends, [1, 1, EXIT_SUPERVISED_GATE], 'held by the third')
+  assert.equal(r.notice(), 'keeps_exiting')
+  // A person starts it again: three tries of its own, not a hold on the first one.
+  r.start()
+  await r.launched(5, 'the restart by hand')
+  r.dies()
+  await r.ended(4, 'its launcher')
+  assert.equal(r.ends[3], 1)
+  assert.equal(r.shape()[4], 'resume old')
+})
+
+test('a refused session whose claude dies at once under the next launcher, which never restarted it: no new session', async (t) => {
+  const r = rig(t, { run: 'person' })
+  r.refuse(OLD)
+  r.start()
+  await r.launched(1, 'the launch')
+  r.dies()
+  await r.ended(1, 'the end')
+  assert.deepEqual(r.shape(), ['resume old'])
+  assert.deepEqual(r.ends, [1], 'a person at the terminal gets the exit as it is')
+  assert.equal(r.notice(), null)
+})
+
+test('the start back on its own login, after a move refused on its start up screen, dies at once: no new session', async (t) => {
+  const { r, target } = moving(t, { run: 'service' })
+  target({ choice: PROFILE, transition: { desired: PROFILE, previous: null, pin: OLD } })
+  r.start()
+  await r.launched(1, 'the start on login B')
+  target({ choice: null })
+  r.screen()
+  await r.launched(2, 'the start on its own login')
+  r.dies()
+  await r.ended(1, 'the launcher')
+  assert.deepEqual(r.shape(), ['resume old on B', 'resume old'])
+  assert.equal(r.pin(), 'old')
+})
+
+test('a new session started for a switch that dies at once under the next launcher is not replaced by another one', async (t) => {
+  const r = rig(t, { run: 'service' })
+  r.login('B')
+  r.start()
+  await r.launched(1, 'the first launch')
+  r.screen()
+  await r.launched(2, 'the new session')
+  r.owned(IDS[0]!, 'B')
+  r.dies()
+  await r.ended(1, 'the first launcher')
+  r.start()
+  await r.launched(3, 'the next launcher')
+  r.dies()
+  await r.ended(2, 'the next launcher')
+  assert.deepEqual(r.shape(), ['resume old', 'create new1', 'resume new1'])
+})
+
+test('once the session has answered again, a quick death is an ordinary crash: the one fresh retry, as ever', async (t) => {
+  const r = rig(t)
+  r.start()
+  await r.launched(1, 'the first launch')
+  r.refuse(OLD, FINISH)
+  await r.launched(2, 'the restart')
+  r.answer(OLD)
+  await looks()
+  r.dies()
+  await r.launched(3, 'the fresh retry')
   assert.deepEqual(r.shape(), ['resume old', 'resume old', 'create new1'])
-  assert.equal(r.notice(), 'fresh_started')
 })
 
 test('"belongs to another account" while the login IS the session\'s own account: restarted once, then stopped, the conversation kept', async (t) => {
