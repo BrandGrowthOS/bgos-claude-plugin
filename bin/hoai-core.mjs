@@ -94,7 +94,9 @@ import {
   marketplaceNameFromPluginPath,
 } from './bgos-install-method.mjs'
 import {
+  AGENT_TASK_LAUNCHER_FILE_NAME,
   BEACON_HEARTBEAT_FILE_NAME,
+  agentServiceNamesFor,
   buildLaunchRecipe,
   isSupervisorWriter,
   parseSupervisorRecord,
@@ -102,8 +104,10 @@ import {
   readBootClock,
   readLauncherProcesses,
   runsHoaiLauncher,
+  serviceFilePath,
   writeLaunchRecipe,
 } from '../lib/agent-inventory.mjs'
+import { STARTED_FROM_RECORD_ENV, START_RECORD_FILE_NAME, buildStartRecord, fingerprintFiles, startedByOf } from '../lib/start-record.mjs'
 import { readChildProcesses, startLauncherWatchdog } from '../lib/launcher-liveness.mjs'
 import { WIN32_PROCESS_ROWS_SCRIPT, parseWin32ProcessRows, win32ShimTargets } from '../lib/process-tree.mjs'
 export { decideWatchdogAction, startLauncherWatchdog } from '../lib/launcher-liveness.mjs'
@@ -225,12 +229,14 @@ export function isSupervisedLaunch(env) {
  * both overwrote this agent's launch-status. hoai's own env keeps them (a
  * relaunch resolves the service identity from them). Names are case
  * insensitive on win32, as Windows treats them. Never mutates `env`.
+ * The mark of a start the Helper made from this agent's start record goes the
+ * same way: it says who started THIS launcher, and nobody else's.
  * @param {Record<string, string | undefined> | undefined} env
  * @param {string} [platform]
  * @returns {Record<string, string>}
  */
 export function childEnvWithoutSupervision(env, platform = process.platform) {
-  const drop = new Set([SUPERVISED_ENV, SUPERVISED_ASSISTANT_ID_ENV])
+  const drop = new Set([SUPERVISED_ENV, SUPERVISED_ASSISTANT_ID_ENV, STARTED_FROM_RECORD_ENV])
   const out = {}
   for (const [key, value] of Object.entries(env ?? {})) {
     if (value === undefined) continue
@@ -2729,6 +2735,9 @@ export function defaultListProcesses(platform = process.platform, opts = {}) {
 export async function superviseClaude(args, opts = {}) {
   const platform = opts.platform ?? process.platform
   const env = opts.env ?? process.env
+  // The environment this launcher was started with, as it is now: a saved login changes `env` later,
+  // and the start record names the launcher's own account beside the one its claude gets.
+  const ownStartEnv = { ...env }
   const home = opts.home ?? homedir()
   const cwd = opts.cwd ?? process.cwd()
   const scriptDir = opts.scriptDir ?? ''
@@ -3390,6 +3399,63 @@ export async function superviseClaude(args, opts = {}) {
         pid: process.pid,
       }),
     })
+    recordStart()
+  }
+  // The start record (lib/start-record.mjs): how THIS start was made, written from inside the process
+  // that made it, at every start of its claude and before that claude runs. The Helper's Restart
+  // starts the agent from this and nothing else, so nothing in it is a guess: the exact argv, the
+  // folder, the node this runs on, the claude its PATH finds, and the account, as its folder and the
+  // names and hashes of its keys, never a value. For its owner only. Best effort like the recipe: a
+  // failed write changes nothing about this launch, and a Restart then says it has no record.
+  const startRecordPath = joinDir(stateDir, START_RECORD_FILE_NAME)
+  const startedBy = startedByOf(ownStartEnv)
+  const serviceFilesNow = () => {
+    if (startedBy !== 'service') return undefined
+    const names = agentServiceNamesFor(id, home, platform)
+    return fingerprintFiles(
+      [
+        joinDir(stateDir, 'run.sh'),
+        joinDir(stateDir, AGENT_TASK_LAUNCHER_FILE_NAME),
+        ...(names ? [serviceFilePath(platform, home, id, names.current.homeId), serviceFilePath(platform, home, id, '')] : []),
+      ].filter((path, i, all) => path && all.indexOf(path) === i),
+      readFile,
+    )
+  }
+  let startRecord = null
+  const writeStartRecord = () => {
+    try {
+      writePrivate(startRecordPath, `${JSON.stringify(startRecord, null, 2)}\n`)
+    } catch {
+      // no record: the Helper's Restart then leaves this agent alone and says why
+    }
+  }
+  function recordStart() {
+    startRecord = buildStartRecord({
+      assistantId: id,
+      pid: process.pid,
+      writtenAt: new Date(now()).toISOString(),
+      argv: opts.launcherArgv ?? process.argv,
+      // What follows the launcher file when it is started again: never --new, --resume or --force.
+      again: keepAlive ? [...RUN_KEEP_ALIVE_FLAGS] : [],
+      cwd,
+      node: process.execPath,
+      claude: resolveClaudePath({ env, platform, exists }),
+      path: platform === 'win32' ? Object.entries(env).find(([key]) => key.toUpperCase() === 'PATH')?.[1] : env.PATH,
+      home,
+      supervised,
+      startedBy,
+      serviceFiles: serviceFilesNow(),
+      ownEnv: ownStartEnv,
+      sessionEnv: env,
+    })
+    writeStartRecord()
+  }
+  // The process this start made (claude, or the expect or shim that holds it): with the launcher gone,
+  // it is what proves that the claude still running is the one this record started.
+  const noteStartedChild = (child) => {
+    if (!startRecord || !Number.isInteger(child?.pid) || child.pid <= 1) return
+    startRecord = { ...startRecord, childPid: child.pid }
+    writeStartRecord()
   }
   // Every launch authority ultimately hands the child to this supervisor.
   // Read the owner's selection at a new start and after a marker handoff,
@@ -3550,6 +3616,7 @@ export async function superviseClaude(args, opts = {}) {
         currentArgs,
         (child) => {
           childRef = child
+          noteStartedChild(child)
         },
         (code) => {
           if (!unattended || code !== WIN32_GATE_EXIT_UNPROVEN) return
@@ -4015,6 +4082,30 @@ export function claudeSpawnCandidates(args, platform, env = {}) {
     { file: comspec, args: ['/c', 'claude.cmd', ...args], notFoundExitCodes: [9009] },
     { file: 'claude.exe', args: [...args], notFoundExitCodes: [] },
   ]
+}
+
+/**
+ * The claude file this launcher's start finds, for its start record: the first one on its PATH under
+ * the names claudeSpawnCandidates tries, in that order (on Windows `claude` is claude.exe, then the
+ * npm shim claude.cmd). Null when none is there: a record that names no claude proves nothing later.
+ * @param {{ env?: Record<string, string | undefined>, platform?: string, exists?: (path: string) => boolean }} [opts]
+ * @returns {string | null}
+ */
+export function resolveClaudePath({ env = process.env, platform = process.platform, exists = existsSync } = {}) {
+  const win = platform === 'win32'
+  const path = win ? Object.entries(env ?? {}).find(([key]) => key.toUpperCase() === 'PATH')?.[1] : env?.PATH
+  const dirs = String(path ?? '').split(win ? ';' : ':').filter(Boolean)
+  for (const name of win ? ['claude.exe', 'claude.cmd'] : ['claude']) {
+    for (const dir of dirs) {
+      const file = `${dir.replace(/[\\/]+$/, '')}${win ? '\\' : '/'}${name}`
+      try {
+        if (exists(file)) return file
+      } catch {
+        // a folder that cannot be read holds no claude
+      }
+    }
+  }
+  return null
 }
 
 /**

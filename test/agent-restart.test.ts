@@ -28,7 +28,6 @@ import {
   envForRecipe,
   agentTmuxSockets,
   recordedTmuxTarget,
-  startEnvFor,
 } from '../lib/agent-restart.mjs'
 import { isOwnerRestartMarker } from '../bin/hoai-core.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
@@ -226,12 +225,13 @@ test('serviceRestartCommand: immediate kickstart -k (darwin) / systemctl --user 
   assert.equal(serviceRestartCommand({ platform: 'linux', assistantId: 'x; rm', uid: null }), null)
 })
 
-test('recipeLaunchCommand posix: tmux when available (detached session named hoai-<id>, -c cwd, one shell-quoted command)', () => {
+test('recipeLaunchCommand posix: tmux when available (detached session named hoai-<id>, -c cwd, the launcher as words of its own, so no shell runs it)', () => {
   const cmd = recipeLaunchCommand({ platform: 'linux', assistantId: '912', cwd: '/home/kc/hoai-agents/ava', nodePath: '/usr/local/bin/node', pluginRoot: ROOT, hasTmux: true, hasScript: true })
   assert.deepEqual(cmd, {
     how: 'recipe-tmux',
     file: 'tmux',
-    args: ['new-session', '-d', '-s', 'hoai-912', '-c', '/home/kc/hoai-agents/ava', `'/usr/local/bin/node' '${ROOT}/bin/hoai-core.mjs'`],
+    // RESTARTFIX5 finding 1: one text would go through the person's shell, whose start file can set another account.
+    args: ['new-session', '-d', '-s', 'hoai-912', '-c', '/home/kc/hoai-agents/ava', '/usr/local/bin/node', `${ROOT}/bin/hoai-core.mjs`],
     spawnOpts: { cwd: '/home/kc/hoai-agents/ava', windowsHide: true },
   })
   assertNoSessionArgs(cmd!.args)
@@ -247,13 +247,16 @@ test('recipeLaunchCommand darwin: script -q /dev/null node core when no tmux', (
   })
 })
 
-test('recipeLaunchCommand linux: script -qc "<node> <core>" /dev/null when no tmux', () => {
+test('recipeLaunchCommand linux: script -qc "<node> <core>" /dev/null when no tmux, run by /bin/sh, which reads no start file', () => {
   const cmd = recipeLaunchCommand({ platform: 'linux', assistantId: '912', cwd: '/home/kc/ava', nodePath: '/usr/bin/node', pluginRoot: ROOT, hasTmux: false, hasScript: true })
   assert.deepEqual(cmd, {
     how: 'recipe-script',
     file: 'script',
-    args: ['-qc', `'/usr/bin/node' '${ROOT}/bin/hoai-core.mjs'`, '/dev/null'],
+    // util-linux script hands its text to $SHELL: /bin/sh for that one step, and the launcher gets the
+    // SHELL the start was given back (none here).
+    args: ['-qc', `unset SHELL; exec '/usr/bin/node' '${ROOT}/bin/hoai-core.mjs'`, '/dev/null'],
     spawnOpts: { cwd: '/home/kc/ava', windowsHide: true },
+    env: { SHELL: '/bin/sh' },
   })
 })
 
@@ -405,7 +408,7 @@ test('restartAgent: recipe-only on linux launches node <CURRENT pluginRoot>/bin/
   assert.equal(spawns[0]!.file, 'tmux')
   const socket = spawns[0]!.args[3]!
   assert.match(socket, /^hoai-912-[a-z0-9-]+$/, 'a tmux server of its own')
-  assert.deepEqual(spawns[0]!.args, ['-f', '/dev/null', '-L', socket, 'new-session', '-d', '-s', 'hoai-912', '-c', '/home/kc/hoai-agents/ava', `'/usr/local/bin/node' '${ROOT}/bin/hoai-core.mjs'`])
+  assert.deepEqual(spawns[0]!.args, ['-f', '/dev/null', '-L', socket, 'new-session', '-d', '-s', 'hoai-912', '-c', '/home/kc/hoai-agents/ava', '/usr/local/bin/node', `${ROOT}/bin/hoai-core.mjs`])
   assert.equal(spawns[0]!.opts.cwd, '/home/kc/hoai-agents/ava')
   assert.equal(spawns[0]!.args.join(' ').includes('0.38.2'), false, 'the recipe plugin root (old version) must not be used')
   assertNoSessionArgs(spawns[0]!.args)
@@ -516,27 +519,19 @@ test('RESTARTFIX4: the server a start makes is never one run.sh ends, nor the on
 })
 
 const HELPER_ENV = { HOME: '/home/kc', PATH: '/usr/bin', LANG: 'C', CLAUDE_CONFIG_DIR: '/accounts/helper', ANTHROPIC_API_KEY: 'key-of-the-helper', CLAUDE_CODE_OAUTH_TOKEN: 'token-of-the-helper', TMUX_TMPDIR: '/tmp/h' }
-const OWN_ENV = { HOME: '/home/kc', PATH: '/opt/own/bin:/usr/bin', LANG: 'en_US.UTF-8', CLAUDE_CONFIG_DIR: '/accounts/old', ANTHROPIC_API_KEY: 'key-of-the-agent', MY_OWN: '1', TMUX: '/tmp/x,1,0', TMUX_PANE: '%1', TMUX_TMPDIR: '/tmp/o', HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: '912', BGOS_TMUX_SESSION: 'hoai-912', CLAUDECODE: '1' }
 
-test("startEnvFor: the agent's own account and keys, whoever asks for the start", () => {
-  const ask = (dir: string | null, own: any) => startEnvFor({ env: HELPER_ENV, recipe: { claudeConfigDir: dir }, own, home: '/home/kc' })
-  const rest = { HOME: '/home/kc', PATH: '/opt/own/bin:/usr/bin', LANG: 'en_US.UTF-8', MY_OWN: '1', TMUX_TMPDIR: '/tmp/h' }
-  assert.deepEqual(ask('/accounts/own', OWN_ENV), { ...rest, CLAUDE_CONFIG_DIR: '/accounts/own', ANTHROPIC_API_KEY: 'key-of-the-agent' })
-  assert.deepEqual(ask(null, OWN_ENV), { ...rest, ANTHROPIC_API_KEY: 'key-of-the-agent' }, 'a record that names no folder')
-  // A saved login is its folder alone.
-  const saved = '/home/kc/.bgos-agent/helper-accounts/a1'
-  assert.deepEqual(ask(saved, OWN_ENV), { ...rest, CLAUDE_CONFIG_DIR: saved })
-  // With no session to read, the Helper's own, without its account.
-  assert.deepEqual(ask('/accounts/own', null), { HOME: '/home/kc', PATH: '/usr/bin', LANG: 'C', TMUX_TMPDIR: '/tmp/h', CLAUDE_CONFIG_DIR: '/accounts/own' })
-})
-
-test("RESTARTFIX4 finding 1: a start from the launch record is given the agent's keys in its environment, never on its command line or in what it says", async () => {
+// RESTARTFIX5: nothing reads an agent's environment from outside any more. The sweep's start of an agent
+// that is DOWN, from its launch recipe, gets the Helper's environment without the Helper's own account;
+// the owner's Restart starts from the agent's own record instead (test/record-restart.test.ts).
+test("a start from the launch recipe never carries the Helper's own account or keys, in its environment, on its command line or in what it says", async () => {
   for (const over of [{}, { broken: true }]) {
     const tmux = fakeTmux([], over)
-    const out = await startIn(tmux, { env: HELPER_ENV, ownEnv: OWN_ENV, hasScript: true })
+    const out = await startIn(tmux, { env: HELPER_ENV, hasScript: true })
     assert.equal(out.ok, true)
+    assert.ok(tmux.spawns.length > 0)
     for (const { args, env } of tmux.spawns) {
-      assert.equal(env.ANTHROPIC_API_KEY, 'key-of-the-agent')
+      assert.deepEqual([env.ANTHROPIC_API_KEY, env.CLAUDE_CODE_OAUTH_TOKEN], [undefined, undefined])
+      assert.notEqual(env.CLAUDE_CONFIG_DIR, '/accounts/helper')
       assert.equal(/key-of|token-of/.test(args.join(' ')), false)
     }
     assert.equal(/key-of|token-of/.test(JSON.stringify(out)), false)

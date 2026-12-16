@@ -4,10 +4,13 @@
  * copy that stops reading restart markers after three in an hour, and the old daemon stayed alive, so
  * three presses of Restart wrote three markers and restarted nothing.
  *
+ * RESTARTFIX5: the Restart works from the agent's own start record, so the launcher stand in writes one
+ * as bin/hoai-core.mjs does, and one test runs a launcher that writes none.
+ *
  * Every process here is a stand in, a small node script under a scratch folder: a launcher that claims
  * the agent and never reads a marker, a "claude" (node under that argv[0]) and its daemon. No real
- * claude, no real agent, and in the first two tests no tmux: the start the watcher asks tmux for runs
- * there through `sh -c`, the command tmux would run. The RESTARTFIX3 ones run a real tmux, on a server
+ * claude, no real agent, and in the tests without tmux the start the watcher asks tmux for is run
+ * directly, as the words tmux would run. The RESTARTFIX3 ones run a real tmux, on a server
  * of their own (TMUX_TMPDIR), never the one of this computer's user. A signal is delivered only to a
  * process of the scratch folder; any other one is recorded, not sent, and fails the test.
  *
@@ -24,6 +27,7 @@ import assert from 'node:assert/strict'
 import { runOwnerRestartJob } from '../lib/watcher-core.mjs'
 import { buildLaunchRecipe, readBootClock } from '../lib/agent-inventory.mjs'
 import { recordedTmuxTarget } from '../lib/agent-restart.mjs'
+import { buildStartRecord } from '../lib/start-record.mjs'
 import { nodeExec, nodeFs, nodeSpawnDetached } from '../lib/watcher-bundle.mjs'
 import { defaultExecSync } from '../lib/service-supervision.mjs'
 
@@ -60,20 +64,36 @@ spawn(process.execPath, [daemon, stateDir, pluginState, version, answers], { std
 setInterval(() => {}, 1000)
 `
 
-/** The launcher stand in: claims the agent, starts claude from its OWN folder, brings it back when it ends, never reads a marker. */
-const launcherSource = (s: Scratch, version: string, answers: string) => `
+/**
+ * The launcher stand in: claims the agent, starts claude from its OWN folder, brings it back when it
+ * ends, never reads a marker. `records`: it records its own start as bin/hoai-core.mjs does
+ * (RESTARTFIX5), at its start and again with the number of each claude it starts; an older hoai does not.
+ */
+const launcherSource = (s: Scratch, version: string, answers: string, records: boolean) => `
 import { spawn } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readBootClock } from ${JSON.stringify(new URL('../lib/agent-inventory.mjs', import.meta.url).href)}
+import { buildStartRecord, startedByOf } from ${JSON.stringify(new URL('../lib/start-record.mjs', import.meta.url).href)}
 const here = dirname(fileURLToPath(import.meta.url))
 const boot = readBootClock()
 // What it was started with, for the tests on whose account a new session runs.
 writeFileSync(${JSON.stringify(s.startedWith)}, JSON.stringify(process.env))
 writeFileSync(${JSON.stringify(s.claim)}, JSON.stringify({ pid: process.pid, capabilities: ['relaunch'], startedAt: new Date().toISOString(), ...(boot ? { boot } : {}) }))
+const note = (childPid) => {
+  if (!${JSON.stringify(records)}) return
+  const record = buildStartRecord({
+    assistantId: '${ID}', pid: process.pid, childPid, writtenAt: new Date().toISOString(), argv: process.argv, again: [], cwd: process.cwd(),
+    node: process.execPath, claude: ${JSON.stringify(s.claude)}, path: process.env.PATH, home: process.env.HOME, supervised: false,
+    startedBy: startedByOf(process.env), ownEnv: process.env, sessionEnv: process.env,
+  })
+  writeFileSync(${JSON.stringify(s.record)}, JSON.stringify(record), { mode: 0o600 })
+}
+note(null)
 const start = () => {
   const child = spawn(process.execPath, [here + '/claude.mjs', here + '/server.mjs', ${JSON.stringify(s.stateDir)}, ${JSON.stringify(s.pluginState)}, ${JSON.stringify(version)}, ${JSON.stringify(answers)}, '--resume', '${SID}'], { argv0: 'claude', stdio: 'ignore' })
+  note(child.pid)
   child.on('exit', () => setTimeout(start, 200))
 }
 start()
@@ -87,8 +107,16 @@ function scratch(t: TestContext) {
   const folder = join(home, 'hoai-agents', 'cho')
   const stateDir = join(home, '.bgos-agent', ID)
   const pluginRoot = (version: string) => join(home, '.claude', 'plugins', 'cache', 'hoai', 'hoai', version)
-  const s = { root, home, folder, stateDir, pluginRoot, pluginState: join(home, '.bgos-plugin-state', ID), claim: join(stateDir, 'supervisor.json'), marker: join(stateDir, 'restart-requested.json'), startedWith: join(root, 'started-with.json') }
-  for (const dir of [folder, stateDir]) mkdirSync(dir, { recursive: true })
+  const s = {
+    root, home, folder, stateDir, pluginRoot, pluginState: join(home, '.bgos-plugin-state', ID), claim: join(stateDir, 'supervisor.json'),
+    marker: join(stateDir, 'restart-requested.json'), startedWith: join(root, 'started-with.json'),
+    record: join(stateDir, 'start-record.json'), claude: join(root, 'bin', 'claude'),
+    /** What a launcher started by hand gets: this scratch home, and none of the account this test runs under. */
+    env: { PATH: process.env.PATH, HOME: home } as Record<string, string | undefined>,
+  }
+  for (const dir of [folder, stateDir, dirname(s.claude)]) mkdirSync(dir, { recursive: true })
+  // The Claude Code its start record names: the Restart runs it (--version) before it ends anything.
+  writeFileSync(s.claude, '#!/bin/sh\necho "2.1.330 (Claude Code)"\n', { mode: 0o755 })
   writeFileSync(join(folder, '.bgos-agent-id'), `${ID}\n`)
   writeFileSync(join(home, '.bgos-agent', `credentials-${ID}.json`), '{}')
   writeFileSync(join(stateDir, 'session-id'), `${SID}\n`)
@@ -156,11 +184,11 @@ const json = (path: string) => {
 }
 
 /** A plugin root whose launcher, claude and daemon are the stand ins. */
-function pluginAt(s: Scratch, version: string, answers: 'yes' | 'no') {
+function pluginAt(s: Scratch, version: string, answers: 'yes' | 'no', records = true) {
   const bin = join(s.pluginRoot(version), 'bin')
   mkdirSync(bin, { recursive: true })
   writeFileSync(join(dirname(bin), 'package.json'), JSON.stringify({ name: 'claude-channel-bgos', version }))
-  writeFileSync(join(bin, 'hoai-core.mjs'), launcherSource(s, version, answers))
+  writeFileSync(join(bin, 'hoai-core.mjs'), launcherSource(s, version, answers, records))
   writeFileSync(join(bin, 'claude.mjs'), CLAUDE)
   writeFileSync(join(bin, 'server.mjs'), DAEMON)
   return join(bin, 'hoai-core.mjs')
@@ -181,7 +209,7 @@ function context(s: Scratch) {
     exec: nodeExec(),
     // Only ps: no launchctl or systemctl question about the computer this runs on.
     execSync: (file: string, args: string[]) => (file === 'ps' ? defaultExecSync(file, args) : { code: 1, stdout: '' }),
-    env: { PATH: process.env.PATH, HOME: s.home },
+    env: { ...s.env },
     home: s.home,
     platform: process.platform,
     uid: process.getuid!(),
@@ -199,9 +227,10 @@ function context(s: Scratch) {
     },
     spawnDetached: (file: string, args: readonly string[], opts: any) => {
       assert.equal(file, 'tmux')
-      const command = args.at(-1)!
-      starts.push(command)
-      const child = spawn('/bin/sh', ['-c', command], { cwd: opts.cwd, detached: true, stdio: 'ignore' })
+      // What tmux would run: the words after the folder, as they are, with the environment it was given.
+      const [program, ...words] = args.slice(args.indexOf('-c') + 2)
+      starts.push([program, ...words].join(' '))
+      const child = spawn(program!, words, { cwd: opts.cwd, env: opts.env, detached: true, stdio: 'ignore' })
       child.unref()
       return { pid: child.pid ?? null }
     },
@@ -223,8 +252,9 @@ test('an old launcher that ignores the marker and keeps the old version up is en
   const s = scratch(t)
   const oldCore = pluginAt(s, OLD, 'no')
   const newCore = pluginAt(s, CURRENT, 'yes')
-  const oldLauncher = spawn(process.execPath, [oldCore], { cwd: s.folder, stdio: 'ignore' })
+  const oldLauncher = spawn(process.execPath, [oldCore], { cwd: s.folder, stdio: 'ignore', env: s.env })
   await until(() => json(join(s.pluginState, 'agent-state.json'))?.runningVersion === OLD, 'the old daemon')
+  await until(() => json(s.record)?.childPid, 'its start record')
 
   const run = context(s)
   const outcome = await runOwnerRestartJob(run.ctx as any, 'rst-1', JOB)
@@ -239,6 +269,37 @@ test('an old launcher that ignores the marker and keeps the old version up is en
   assert.equal(json(join(s.pluginState, 'agent-state.json')).runningVersion, CURRENT)
   assert.equal(ours(s.root).filter((p) => p.command.startsWith('claude ')).length, 1, 'one session, never two')
   assert.equal(existsSync(s.marker), false, 'no marker left for the new launcher')
+  // Rule 4: what came back recorded its own start, by the Helper, in the same folder.
+  assert.deepEqual([json(s.record).startedBy, json(s.record).cwd], ['helper', s.folder])
+  assert.deepEqual(run.stray, [])
+})
+
+test('RESTARTFIX5: an agent whose launcher recorded no start is left running, exactly as it was, and the owner is told why', { skip: !POSIX, timeout: 90_000 }, async (t) => {
+  const s = scratch(t)
+  // An older hoai: it runs the agent and writes no start record.
+  const oldCore = pluginAt(s, OLD, 'no', false)
+  pluginAt(s, CURRENT, 'yes')
+  const oldLauncher = spawn(process.execPath, [oldCore], { cwd: s.folder, stdio: 'ignore', env: s.env })
+  await until(() => json(join(s.pluginState, 'agent-state.json'))?.runningVersion === OLD, 'the old daemon')
+  const before = ours(s.root).map((p) => p.pid).sort()
+
+  const run = context(s)
+  const sent: string[] = []
+  const kill = run.ctx.kill
+  run.ctx.kill = (pid: number, signal: string) => {
+    sent.push(`${signal} ${pid}`)
+    return kill(pid, signal)
+  }
+  await runOwnerRestartJob(run.ctx as any, 'rst-1', JOB)
+
+  const terminal = run.posts.at(-1)
+  assert.equal(terminal.state, 'failed', `${JSON.stringify(terminal)}\n${run.logs.join('\n')}`)
+  assert.equal(terminal.message, 'This agent started before the Helper could record how; restart it once by hand')
+  assert.deepEqual(sent, [], 'no signal, not even a wake')
+  assert.deepEqual(run.starts, [])
+  assert.equal(existsSync(s.marker), false, 'its launcher was not asked')
+  assert.deepEqual(ours(s.root).map((p) => p.pid).sort(), before, 'what ran still runs')
+  assert.equal(oldLauncher.exitCode === null && oldLauncher.signalCode === null, true)
   assert.deepEqual(run.stray, [])
 })
 
@@ -314,19 +375,21 @@ test('RESTARTFIX3 finding 2: an old tmux session that only holds its dead pane (
 
 const ACCOUNT_KEYS = ['CLAUDE_CONFIG_DIR', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL'] as const
 
-test("RESTARTFIX4 finding 1: the agent comes back under its own account and key, never those of a tmux server that already runs or of the Helper", { skip: !HAS_TMUX, timeout: 180_000 }, async (t) => {
-  const rows: Array<{ name: string; record: string | null; own: Record<string, string>; leftover: boolean }> = [
-    { name: 'it has neither', record: null, own: {}, leftover: false },
-    { name: 'it has neither, and its old tmux session is left over', record: null, own: {}, leftover: true },
-    { name: 'it has both', record: '/accounts/own', own: { CLAUDE_CONFIG_DIR: '/accounts/own', ANTHROPIC_API_KEY: 'key-of-the-agent', ANTHROPIC_BASE_URL: 'https://gateway.example.test/a b' }, leftover: false },
+test("RESTARTFIX4 finding 1, under the start record: the agent comes back under its own account and key, never those of a tmux server that already runs or of the Helper", { skip: !HAS_TMUX, timeout: 180_000 }, async (t) => {
+  const both = { CLAUDE_CONFIG_DIR: '/accounts/own', ANTHROPIC_API_KEY: 'key-of-the-agent', ANTHROPIC_BASE_URL: 'https://gateway.example.test/a b' }
+  // `holds`: what the Helper's own environment holds of the agent's keys (its service was given them).
+  const rows: Array<{ name: string; own: Record<string, string>; leftover: boolean; holds: Record<string, string>; back: boolean }> = [
+    { name: 'it has neither', own: {}, leftover: false, holds: {}, back: true },
+    { name: 'it has neither, and its old tmux session is left over', own: {}, leftover: true, holds: {}, back: true },
+    { name: 'it has both, and the Helper holds the very same key and gateway', own: both, leftover: false, holds: { ANTHROPIC_BASE_URL: both.ANTHROPIC_BASE_URL, ANTHROPIC_API_KEY: both.ANTHROPIC_API_KEY }, back: true },
+    // RESTARTFIX5 finding 2: a key is never read out of the process list, so this one cannot be handed on.
+    { name: 'it has both, and the Helper holds another key: it is left as it is', own: both, leftover: false, holds: {}, back: false },
   ]
   for (const row of rows) {
     await t.test(row.name, async (t) => {
       const s = scratch(t)
       const oldCore = pluginAt(s, OLD, 'no')
       pluginAt(s, CURRENT, 'yes')
-      const launch = join(s.stateDir, 'launch.json')
-      writeFileSync(launch, JSON.stringify({ ...json(launch), claudeConfigDir: row.record }))
       const run = realTmux(t, s)
       // Somebody else's tmux server, started with their account and key, is there first.
       const theirs = { CLAUDE_CONFIG_DIR: '/accounts/B', ANTHROPIC_API_KEY: 'key-of-B', ANTHROPIC_AUTH_TOKEN: 'token-of-B' }
@@ -334,18 +397,30 @@ test("RESTARTFIX4 finding 1: the agent comes back under its own account and key,
       if (row.leftover) {
         run.tmux('new-session', '-d', '-s', `hoai-${ID}`, '-c', s.folder, `env -u CLAUDE_CONFIG_DIR -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN '${process.execPath}' '${oldCore}'`)
         run.tmux('new-window', '-d', '-t', `=hoai-${ID}:`, 'sleep 300')
-      } else spawn(process.execPath, [oldCore], { cwd: s.folder, stdio: 'ignore', env: { PATH: process.env.PATH, HOME: s.home, ...row.own } })
+      } else spawn(process.execPath, [oldCore], { cwd: s.folder, stdio: 'ignore', env: { ...s.env, ...row.own } })
       await until(() => json(join(s.pluginState, 'agent-state.json'))?.runningVersion === OLD, 'the old daemon')
+      await until(() => json(s.record)?.childPid, 'its start record')
       const pick = () => Object.fromEntries(ACCOUNT_KEYS.map((key) => [key, json(s.startedWith)?.[key] ?? null]))
       const before = pick()
       assert.equal(before.ANTHROPIC_API_KEY, row.own.ANTHROPIC_API_KEY ?? null, 'control: what the old session ran with')
+      const ran = ours(s.root).map((p) => p.pid).sort()
       // The Helper itself runs with a third account.
-      Object.assign(run.ctx.env, { CLAUDE_CONFIG_DIR: join(s.home, '.claude'), ANTHROPIC_API_KEY: 'key-of-the-helper' })
+      Object.assign(run.ctx.env, { CLAUDE_CONFIG_DIR: join(s.home, '.claude'), ANTHROPIC_API_KEY: 'key-of-the-helper', ...row.holds })
 
       await runOwnerRestartJob(run.ctx as any, 'rst-1', JOB)
 
-      assert.equal(run.posts.at(-1).state, 'done', `${JSON.stringify(run.posts.at(-1))}\n${run.logs.join('\n')}`)
-      assert.equal(json(join(s.pluginState, 'agent-state.json')).runningVersion, CURRENT)
+      const terminal = run.posts.at(-1)
+      const all = `${JSON.stringify(terminal)}\n${run.logs.join('\n')}`
+      if (row.back) {
+        assert.equal(terminal.state, 'done', all)
+        assert.equal(json(join(s.pluginState, 'agent-state.json')).runningVersion, CURRENT)
+        assert.equal(run.starts.length, 1, all)
+      } else {
+        assert.equal(terminal.state, 'failed', all)
+        assert.match(terminal.message, /the Helper cannot start it as the account it runs as \(.*ANTHROPIC_API_KEY is missing.*\), so its old session was left as it is$/, all)
+        assert.deepEqual(run.starts, [], all)
+        assert.deepEqual(ours(s.root).map((p) => p.pid).sort(), ran, `what ran still runs: ${all}`)
+      }
       assert.deepEqual(pick(), before)
       assert.equal(ours(s.root).filter((p) => p.command.startsWith('claude ')).length, 1, 'one session, never two')
       // A key is handed over in memory only: not on a command line, in a log line or in what the app is sent.
@@ -384,7 +459,13 @@ test("another agent's launcher on this agent's old process number is never signa
   const bystander = spawn(process.execPath, [other], { cwd: s.root, stdio: 'ignore' })
   await until(() => ours(s.root).some((p) => p.pid === bystander.pid), 'the other launcher')
   const boot = readBootClock()
-  writeFileSync(s.claim, JSON.stringify({ pid: bystander.pid, capabilities: ['relaunch'], startedAt: new Date(Date.now() - 20_000).toISOString(), ...(boot ? { boot: { ...boot, uptimeMs: boot.uptimeMs - 20_000 } } : {}) }))
+  const stamped = new Date(Date.now() - 20_000).toISOString()
+  writeFileSync(s.claim, JSON.stringify({ pid: bystander.pid, capabilities: ['relaunch'], startedAt: stamped, ...(boot ? { boot: { ...boot, uptimeMs: boot.uptimeMs - 20_000 } } : {}) }))
+  // And the start record this agent's own launcher wrote under that number, before the restart.
+  writeFileSync(s.record, JSON.stringify(buildStartRecord({
+    assistantId: ID, pid: bystander.pid, childPid: null, writtenAt: stamped, argv: [process.execPath, join(s.pluginRoot(CURRENT), 'bin', 'hoai-core.mjs')], again: [],
+    cwd: s.folder, node: process.execPath, claude: s.claude, path: s.env.PATH, home: s.home, supervised: false, startedBy: 'person', ownEnv: s.env, sessionEnv: s.env,
+  })))
 
   const run = context(s)
   await runOwnerRestartJob(run.ctx as any, 'rst-1', JOB)
@@ -393,7 +474,9 @@ test("another agent's launcher on this agent's old process number is never signa
   assert.equal(run.logs.some((line) => line.includes(`SIGTERM to launcher ${bystander.pid}`)), false)
   assert.deepEqual(run.starts, [], 'nothing started beside a launcher that could not be proven')
   const terminal = run.posts.at(-1)
-  assert.equal(terminal.state, 'failed')
-  assert.match(terminal.message, /^not back: restarted via marker, /)
-  assert.match(terminal.message, /could not be sure/)
+  assert.equal(terminal.state, 'failed', `${JSON.stringify(terminal)}\n${run.logs.join('\n')}`)
+  // That process is not proven to be this agent's launcher: unknown is not yes, so nothing is done.
+  assert.equal(terminal.message, 'the Helper could not be sure which program is its launcher, so it did nothing')
+  assert.equal(existsSync(s.marker), false, 'and the other launcher was not asked to restart either')
+  assert.deepEqual(run.stray, [])
 })

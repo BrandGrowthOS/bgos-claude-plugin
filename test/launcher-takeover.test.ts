@@ -11,15 +11,15 @@ import { execFileSync } from 'node:child_process'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { HANDOFF_LOCK_FILE_NAME, HANDOFF_LOCK_STALE_MS, endOldSession, launcherKeepsAlive, ownEnvOf, restartNotCarriedOut } from '../lib/launcher-takeover.mjs'
-import { agentTaskSpec } from '../lib/agent-task-win32.mjs'
+import { HANDOFF_LOCK_FILE_NAME, HANDOFF_LOCK_STALE_MS, endOldSession, readLauncher, restartNotCarriedOut } from '../lib/launcher-takeover.mjs'
+import * as agentRestart from '../lib/agent-restart.mjs'
+import * as launcherTakeover from '../lib/launcher-takeover.mjs'
 import { readVbsString, vbsString } from '../lib/win32-script-text.mjs'
 import * as markerTakeover from '../lib/marker-takeover.mjs'
 import { isProvenHoaiLauncher, isSupervisorWriter, parseSupervisorRecord } from '../lib/agent-inventory.mjs'
-import { liveAgentDaemonPid, planStoppedStart } from '../lib/agent-restart.mjs'
+import { liveAgentDaemonPid } from '../lib/agent-restart.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { memoryFs } from './helpers/memory-fs.ts'
-import { fakeAgentTasks } from './helpers/fake-agent-tasks.ts'
 
 const T0 = Date.parse('2026-12-15T20:00:00.000Z')
 const MIN = 60_000
@@ -140,10 +140,10 @@ test('endOldSession: the launcher first, then its claude and daemon; nothing els
   assert.equal(w.fs.files.has(`${STATE}/restart-requested.json`), false)
 })
 
-test('launcherKeepsAlive: only a proven launcher started with --keep-alive brings its claude back by itself', () => {
+test('readLauncher: the live process its supervisor.json names, whether it is proven to be its launcher, and when it started', () => {
   const files = { [`${STATE}/supervisor.json`]: supervisorFileBody(10, new Date(T0 - 60 * MIN).toISOString()) }
   const ask = (command: string, over: { ranMs?: number; alive?: boolean; files?: Record<string, string> } = {}) =>
-    launcherKeepsAlive({
+    readLauncher({
       row: ROW,
       platform: 'darwin',
       fs: memoryFs(over.files ?? files),
@@ -151,16 +151,12 @@ test('launcherKeepsAlive: only a proven launcher started with --keep-alive bring
       now: T0,
       pidAlive: () => over.alive !== false,
     })
-  assert.equal(ask(`${CORE} --keep-alive`), true)
-  assert.equal(ask(`${CORE} --new --keep-alive`), true)
-  for (const [name, got] of [
-    ['typed by hand', ask(CORE)],
-    ['a longer word', ask(`${CORE} --keep-alive-not`)],
-    ['another program', ask('node /x/other.mjs --keep-alive')],
-    ['a later process on its number', ask(`${CORE} --keep-alive`, { ranMs: 10 * MIN })],
-    ['dead', ask(`${CORE} --keep-alive`, { alive: false })],
-    ['no record', ask(`${CORE} --keep-alive`, { files: {} })],
-  ] as const) assert.equal(got, false, name)
+  // What the start record's gate holds a record to (lib/start-record.mjs startRecordGate).
+  assert.deepEqual(ask(`${CORE} --keep-alive`), { pid: 10, proven: true, command: `${CORE} --keep-alive`, startedAtMs: T0 - 61 * MIN })
+  assert.equal(ask('node /x/other.mjs --keep-alive')?.proven, false, 'another program')
+  assert.equal(ask(`${CORE} --keep-alive`, { ranMs: 10 * MIN })?.proven, false, 'a later process on its number')
+  assert.equal(ask(`${CORE} --keep-alive`, { alive: false }), null, 'dead')
+  assert.equal(ask(`${CORE} --keep-alive`, { files: {} }), null, 'no record')
 })
 
 test('endOldSession: a process that is not proven to be this agent\'s ends it before any signal', async () => {
@@ -241,198 +237,15 @@ test('the Windows restart helper\'s lock is the one lib/marker-takeover.mjs writ
   assert.equal(HANDOFF_LOCK_STALE_MS, markerTakeover.HANDOFF_LOCK_STALE_MS)
 })
 
-test('planStoppedStart: what starts the agent again without its launcher, or why nothing can', async () => {
-  const root = '/home/kc/plugin'
-  const recipe = { cwd: '/home/kc/agents/ava', pluginRoot: root, node: 'node' }
-  const fs = memoryFs({ [`${root}/bin/hoai-core.mjs`]: 'x' })
-  const asked: string[] = []
-  const deps = { platform: 'linux', fs, exec: async (file: string, args: readonly string[]) => (asked.push(`${file} ${args.join(' ')}`), answer(1)), uid: 501, pluginRoot: root, nodePath: 'node', hasTmux: true, hasScript: false }
-  const agent = { assistantId: '912', home: '/home/kc', stateDir: STATE, supervisor: 'launcher-live', launcherLive: true, service: null, keepalive: null, cwd: recipe.cwd, recipe }
-  assert.deepEqual(await planStoppedStart(agent, deps), { via: 'recipe', why: null })
-  const why = async (a: any, d: any) => {
-    const plan = await planStoppedStart(a, d)
-    assert.equal(plan.via, null)
-    return String(plan.why)
-  }
-  assert.match(await why({ ...agent, recipe: null }, deps), /no record of how to start it/)
-  assert.match(await why(agent, { ...deps, pluginRoot: '/gone' }), /not on disk/)
-  assert.match(await why(agent, { ...deps, hasTmux: false }), /without a window/)
-  assert.match(await why({ ...agent, keepalive: { pid: 5, claudePid: 6 } }, deps), /keep-alive script/)
-  assert.deepEqual(asked, [], 'no service, nothing to read back')
+test('RESTARTFIX5: nothing is left that works out, from outside, how an agent was started', () => {
+  // Rounds 1 to 4 read a service back, cut up what `ps -E` prints and judged a launch record, to plan a
+  // start. The owner's Restart now works from the agent's own start record alone (lib/start-record.mjs).
+  for (const name of ['planStoppedStart', 'recipeStartBlocker', 'recipeOnly', 'pluginBlocker', 'startEnvFor']) assert.equal(name in agentRestart, false, name)
+  for (const name of ['ownEnvOf', 'launcherKeepsAlive']) assert.equal(name in launcherTakeover, false, name)
 })
 
-/** The head of a run.sh, quoted as bin/bgos-agent write_run_sh does it. */
-const runSh = (over: Record<string, string> = {}) =>
-  ['#!/bin/bash', ...Object.entries({ sd: STATE, id: '912', node_bin: '/usr/bin/node', topology: 'clone', plugin_key: '', clone_root: '', ...over }).map(([name, value]) => `${name}=${value || "''"}`), ''].join('\n')
-
-const CANONICAL = (platform: string) => (platform === 'darwin' ? { kind: 'launchd', handle: 'ai.bgos.agent.912', via: 'canonical-file', file: 'x' } : { kind: 'systemd', handle: 'bgos-agent-912', via: 'canonical-file', file: 'x' })
-
-/** What `launchctl print` or `systemctl --user show` says of this HOME's loaded service, with this in its environment. */
-function loadedService(platform: string, env: Record<string, string>) {
-  const pairs = Object.entries({ HOME: '/home/kc', ...env })
-  if (platform === 'darwin') {
-    return ['gui/501/ai.bgos.agent.912 = {', '\tpath = /home/kc/Library/LaunchAgents/ai.bgos.agent.912.plist', '\targuments = {', '\t\t/bin/bash', `\t\t${STATE}/run.sh`, '\t}', '', '\tinherited environment = {', '\t\tPATH => /inherited/bin', '\t}', '', '\tenvironment = {', ...pairs.map(([k, v]) => `\t\t${k} => ${v}`), '\t}', '}', ''].join('\n')
-  }
-  const quoted = pairs.map(([k, v]) => (/\s/.test(v) ? `"${k}=${v}"` : `${k}=${v}`)).join(' ')
-  return `LoadState=loaded\nActiveState=active\nFragmentPath=/home/kc/.config/systemd/user/bgos-agent-912.service\nEnvironment=${quoted}\n`
-}
-
-test('RESTARTFIX4 finding 2: a service is a way back only when the node and the plugin its run.sh would look for are there now', async () => {
-  const plugin = '/home/kc/My Plugins/hoai/1'
-  const core = { [`${plugin}/bin/hoai-core.mjs`]: 'x' }
-  const node = { '/usr/bin/node': 'x' }
-  const record = (dir: string, keys: Record<string, unknown>) => ({ [`${dir}/plugins/installed_plugins.json`]: JSON.stringify({ version: 2, plugins: keys }) })
-  const installed = { 'hoai@hoai': [{ scope: 'project', installPath: '/gone' }, { scope: 'user', installPath: plugin }] }
-  const market = runSh({ topology: 'marketplace', plugin_key: 'hoai@hoai' })
-  const clone = runSh({ clone_root: "/home/kc/My\\ Plugins/hoai/1" })
-  type Row = [string, Record<string, string>, Record<string, string>, RegExp | null]
-  const rows: Row[] = [
-    ['marketplace', { ...core, ...node, ...record('/home/kc/.claude', installed), [`${STATE}/run.sh`]: market }, {}, null],
-    ['marketplace, recorded in its own Claude folder', { ...core, ...node, ...record('/home/kc/acc b', installed), [`${STATE}/run.sh`]: market }, { CLAUDE_CONFIG_DIR: '/home/kc/acc b' }, null],
-    ["another folder's record is not its own", { ...core, ...node, ...record('/home/kc/.claude', installed), [`${STATE}/run.sh`]: market }, { CLAUDE_CONFIG_DIR: '/home/kc/acc b' }, /plugin its own service starts from is not on disk/],
-    ['the recorded plugin was removed', { ...node, ...record('/home/kc/.claude', installed), [`${STATE}/run.sh`]: market }, {}, /plugin its own service starts from/],
-    ['not recorded any more', { ...core, ...node, ...record('/home/kc/.claude', {}), [`${STATE}/run.sh`]: market }, {}, /plugin its own service starts from/],
-    ['a record that cannot be read', { ...core, ...node, '/home/kc/.claude/plugins/installed_plugins.json': '{', [`${STATE}/run.sh`]: market }, {}, /plugin its own service starts from/],
-    ['clone', { ...core, ...node, [`${STATE}/run.sh`]: clone }, {}, null],
-    ['a clone that moved, with one plugin installed', { ...core, ...node, ...record('/home/kc/.claude', installed), [`${STATE}/run.sh`]: runSh({ clone_root: '/moved' }) }, {}, null],
-    ['a clone that moved, with two', { ...core, ...node, ...record('/home/kc/.claude', { ...installed, 'hoai@other': installed['hoai@hoai'] }), [`${STATE}/run.sh`]: runSh({ clone_root: '/moved' }) }, {}, /plugin its own service starts from/],
-    ['its node was upgraded, another is on its PATH', { ...core, '/opt/n/node': 'x', [`${STATE}/run.sh`]: clone }, { PATH: '/usr/bin:/opt/n' }, null],
-    ['its node is gone', { ...core, '/inherited/bin/node': 'x', [`${STATE}/run.sh`]: clone }, { PATH: '/usr/bin' }, /node its own service runs on is not on disk/],
-    ['its script is gone', { ...core, ...node }, {}, /script its own service starts is not on disk/],
-    ['a script too old to name either is not asked', { [`${STATE}/run.sh`]: '#!/bin/bash\nexec hoai\n' }, {}, null],
-  ]
-  for (const platform of ['darwin', 'linux']) {
-    for (const [name, files, env, reason] of rows) {
-      const exec = async () => answer(0, loadedService(platform, env))
-      const agent = { assistantId: '912', home: '/home/kc', stateDir: STATE, supervisor: 'service', launcherLive: false, service: CANONICAL(platform), keepalive: null, recipe: null }
-      const plan = await planStoppedStart(agent, { platform, fs: memoryFs(files), exec, uid: 501 })
-      assert.equal(plan.via, reason ? null : 'service', `${platform}, ${name}: ${plan.why}`)
-      if (reason) assert.match(String(plan.why), reason, `${platform}, ${name}`)
-    }
-  }
-})
-
-test('RESTARTFIX4 finding 2: a path is read back from run.sh as bash itself quotes it', { skip: process.platform === 'win32' }, async () => {
-  for (const root of ['/home/kc/plain', "/home/kc/It's a (test) & $more", '/home/kc/a"b','/home/kc/Müller/日本', '/home/kc/tab\there']) {
-    for (const LC_ALL of ['C', 'en_US.UTF-8']) {
-      const quoted = execFileSync('bash', ['-c', "printf '%q' \"$1\"", '-', root], { encoding: 'utf8', env: { PATH: process.env.PATH, LC_ALL } })
-      const files = { [`${root}/bin/hoai-core.mjs`]: 'x', '/usr/bin/node': 'x', [`${STATE}/run.sh`]: runSh({ clone_root: quoted }) }
-      const agent = { assistantId: '912', home: '/home/kc', stateDir: STATE, supervisor: 'service', launcherLive: false, service: CANONICAL('linux'), keepalive: null, recipe: null }
-      const plan = await planStoppedStart(agent, { platform: 'linux', fs: memoryFs(files), exec: async () => answer(0, loadedService('linux', {})), uid: 501 })
-      assert.equal(plan.via, 'service', `${LC_ALL} ${quoted}: ${plan.why}`)
-    }
-  }
-})
-
-test('RESTARTFIX4 finding 2: a Windows task is a way back only when the node and the plugin its launcher names are there now', async () => {
-  const home = 'C:\\Users\\Jürgen "J"'
-  const root = `${home}\\plugin`
-  const nodePath = 'C:\\Program Files\\nodejs\\node.exe'
-  const spec = agentTaskSpec({ assistantId: '912', home: 'C:\\Users\\Jürgen', nodePath, pluginRoot: 'C:\\Users\\Jürgen\\plugin', cwd: 'C:\\a' })
-  const core = 'C:\\Users\\Jürgen\\plugin\\bin\\hoai-core.mjs'
-  assert.equal(readVbsString(vbsString(`"${nodePath}" "${root}"`)), `"${nodePath}" "${root}"`, 'both ways')
+test('a text is read back from a .vbs string as it was written', () => {
+  const line = '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\Jürgen "J"\\plugin"'
+  assert.equal(readVbsString(vbsString(line)), line, 'both ways')
   assert.equal(readVbsString('shell'), null)
-  const all = { ...Object.fromEntries(spec.files.map((f) => [f.path, f.content])), [core]: 'x', [nodePath]: 'x' }
-  const without = (path: string) => Object.fromEntries(Object.entries(all).filter(([p]) => p !== path))
-  const rows: Array<[string, Record<string, string>, RegExp | null]> = [
-    ['all there', all, null],
-    ['the plugin is gone', without(core), /plugin its own Windows task starts from is not on disk/],
-    ['the node is gone', without(nodePath), /node its own Windows task runs on is not on disk/],
-    ['its script is gone', without(spec.launcherPath), /script its own Windows task starts is not on disk/],
-    ['its script is not the one we write', { ...all, [spec.launcherPath]: 'WScript.Quit 0' }, /could not be read/],
-  ]
-  for (const [name, files, reason] of rows) {
-    const fs = memoryFs(files)
-    const tasks = fakeAgentTasks({ fs })
-    tasks.seed.task(spec.taskName, spec.launcherPath, { description: 'HOAI agent 912, installed from home=C:\\Users\\Jürgen' })
-    const agent = { assistantId: '912', home: 'C:\\Users\\Jürgen', stateDir: spec.stateDir, supervisor: 'service', launcherLive: false, service: { kind: 'schtasks', handle: spec.taskName, via: 'canonical-file', file: null }, keepalive: null, recipe: null }
-    const plan = await planStoppedStart(agent, { platform: 'win32', fs, exec: tasks.exec as any, uid: null })
-    assert.equal(plan.via, reason ? null : 'task', `${name}: ${plan.why}`)
-    if (reason) assert.match(String(plan.why), reason, name)
-  }
-})
-
-test('RESTARTFIX4 finding 2: a launch record is a way back only when its node and Claude Code can be found', async () => {
-  const root = '/home/kc/plugin'
-  const agent = { assistantId: '912', home: '/home/kc', stateDir: STATE, supervisor: 'launcher-live', launcherLive: true, service: null, keepalive: null, cwd: '/a', recipe: { cwd: '/a', pluginRoot: root, node: '/old/node' } }
-  const core = { [`${root}/bin/hoai-core.mjs`]: 'x' }
-  const ask = async (files: Record<string, string>, over: any = {}) =>
-    (await planStoppedStart(agent, { platform: 'linux', fs: memoryFs({ ...core, ...files }), exec: async () => answer(1), uid: 501, pluginRoot: root, nodePath: '/new/node', hasTmux: true, hasScript: false, env: {}, ...over })).why
-  assert.equal(await ask({ '/new/node': 'x' }), null)
-  assert.equal(await ask({ '/old/node': 'x' }), null, "the record's own node, when the Helper's was upgraded away")
-  assert.match(String(await ask({})), /node it would run on is not on disk/)
-  const node = { '/new/node': 'x' }
-  assert.match(String(await ask(node, { env: { PATH: '/usr/bin:/b' } })), /Claude Code could not be found/)
-  assert.equal(await ask({ ...node, '/b/claude': 'x' }, { env: { PATH: '/usr/bin:/b' } }), null)
-  assert.equal(await ask(node, { env: { PATH: '/usr/bin' }, ownEnv: { PATH: '/own' } }), null, 'it runs with that environment now')
-})
-
-test("ownEnvOf: the environment of the agent's proven launcher, and never anyone else's", () => {
-  const CLAIM = { [`${STATE}/supervisor.json`]: supervisorFileBody(10, new Date(T0 - MIN).toISOString()) }
-  const row = { ...ROW, home: '/home/kc' }
-  type Over = { command?: string; env?: string; home?: string; claudes?: Array<{ pid: number }>; files?: Record<string, string>; full?: string }
-  const ask = (platform: string, over: Over = {}) => {
-    const command = over.command ?? CORE
-    const env = over.env ?? `PATH=/a b:/c HOME=${over.home ?? '/home/kc'} ANTHROPIC_API_KEY=k=1 EMPTY= NOTE=one two\\012three NAME=MM-CM-<ller`
-    const asked: string[] = []
-    const execSync = (file: string, args: string[]) => {
-      asked.push(`${file} ${args.join(' ')}`)
-      if (args.some((a) => a.includes('etime='))) return { code: 0, stdout: ` 10 ${etime(MIN)} ${command}\n` }
-      return { code: 0, stdout: args.includes('-E') ? (over.full ?? `${command} ${env}\n`) : `${command}\n` }
-    }
-    const nul = env.replace('\\012', '\n').split(/ (?=[A-Z_]+=)/).join('\0')
-    const fs = memoryFs({ ...(over.files ?? CLAIM), '/proc/10/environ': nul, '/proc/20/environ': nul, '/proc/10/cmdline': command.split(' ').join('\0') })
-    return { got: ownEnvOf({ row, claudes: over.claudes, platform, fs, execSync, now: T0, pidAlive: (pid: number) => pid === 10 || pid === 20 } as any), asked }
-  }
-  const expected = { PATH: '/a b:/c', HOME: '/home/kc', ANTHROPIC_API_KEY: 'k=1', EMPTY: '', NOTE: 'one two\nthree' }
-  const mac = ask('darwin')
-  assert.deepEqual(mac.got, expected, `what ps mangled is left out; ${mac.asked}`)
-  for (const platform of ['darwin', 'linux']) {
-    assert.equal(ask(platform).got?.ANTHROPIC_API_KEY, 'k=1', platform)
-    assert.equal(ask(platform, { home: '/home/other' }).got, null, `${platform}: another home`)
-    assert.equal(ask(platform, { files: {} }).got, null, `${platform}: no launcher, no claude`)
-    assert.equal(ask(platform, { files: {}, claudes: [{ pid: 20 }] }).got?.ANTHROPIC_API_KEY, 'k=1', `${platform}: its proven claude`)
-    assert.equal(ask(platform, { command: 'vim notes.txt' }).got, null, `${platform}: the number was handed out again`)
-  }
-  assert.equal(ask('darwin', { full: 'something else HOME=/home/kc PATH=/x\n' }).got, null, 'another process between the two reads')
-  assert.equal(ask('win32').got, null)
-})
-
-test('planStoppedStart: a service or task is read back first, and only one that can start the agent counts', async () => {
-  const root = '/home/kc/plugin'
-  const unit = 'bgos-agent-912'
-  const canonical = { kind: 'systemd', handle: unit, via: 'canonical-file', file: 'x' }
-  // A job some other tool installed, found by its folder: it records no HOME this reader knows.
-  const found = { kind: 'systemd', handle: 'my-agent', via: 'working-directory', file: 'x' }
-  const show = (load: string, home = '/home/kc') => answer(0, `LoadState=${load}\nActiveState=inactive\nFragmentPath=${home}/.config/systemd/user/${unit}.service\nEnvironment=HOME=${home}\n`)
-  const bespoke = (load: string) => answer(0, `LoadState=${load}\nActiveState=active\nFragmentPath=/etc/x\n`)
-  const rows: Array<[string, any, ReturnType<typeof answer>, RegExp | null]> = [
-    ["this HOME's", canonical, show('loaded'), null],
-    ['not loaded', canonical, show('not-found'), /not loaded/],
-    ['a unit file systemd refuses', canonical, show('bad-setting'), /not loaded/],
-    ["another HOME's", canonical, show('loaded', '/home/other'), /another home folder/],
-    ['no answer', canonical, answer(1), /could not be read/],
-    ['another tool\'s, loaded', found, bespoke('loaded'), null],
-    ['another tool\'s, gone', found, bespoke('not-found'), /not loaded/],
-    ['another tool\'s, no answer', found, answer(1), /could not be read/],
-  ]
-  for (const [name, service, read, reason] of rows) {
-    const opts: any[] = []
-    const deps = { platform: 'linux', fs: memoryFs({ [`${root}/bin/hoai-core.mjs`]: 'x', [`${STATE}/run.sh`]: runSh({ clone_root: root }), '/usr/bin/node': 'x' }), exec: async (_f: string, args: readonly string[], o: any) => (opts.push([args[1], o?.timeoutMs]), read), uid: 501, pluginRoot: root, hasTmux: true, hasScript: false }
-    const agent = { assistantId: '912', home: '/home/kc', stateDir: STATE, supervisor: 'service', launcherLive: true, service, keepalive: null, recipe: { cwd: '/a', pluginRoot: root, node: 'node' } }
-    const plan = await planStoppedStart(agent, deps)
-    const without = await planStoppedStart({ ...agent, recipe: null }, deps)
-    if (!reason) {
-      assert.deepEqual([plan, without], [{ via: 'service', why: null }, { via: 'service', why: null }], name)
-    } else {
-      assert.equal(plan.via, 'recipe', name)
-      assert.match(String(plan.why), reason, name)
-      assert.equal(without.via, null, name)
-      assert.match(String(without.why), reason, name)
-      assert.match(String(without.why), /no record of how to start it/, name)
-    }
-    // Only read, and never waited for past the job's own time.
-    assert.deepEqual(opts.map(([action]) => action), ['show', 'show'], name)
-    assert.ok(opts.every(([, timeoutMs]) => timeoutMs > 0 && timeoutMs <= 30_000), name)
-  }
 })

@@ -289,7 +289,11 @@ Daemon <-> supervisor communicate through existence-only files in
 capabilities:['relaunch'], startedAt}`) and `restart-requested.json` (daemon ->
 supervisor). One thing is read from the marker: `{"requestedBy":"owner"}`, which the
 Helper writes for the owner's own Restart, passes the supervisor's cap of three marker
-relaunches an hour and resets it; any other content is a self update, under the cap. NEW alongside them: `session-id` (the agent's pinned resume identity).
+relaunches an hour and resets it; any other content is a self update, under the cap. NEW alongside them: `session-id` (the agent's pinned resume identity), and
+`start-record.json` (mode 0600), the supervisor's own record of its start, rewritten at
+every boot and relaunch: argv, folder, node and claude paths, and the account it runs
+with by name and hash, never a value. The owner's Restart uses only that record
+(`docs/checkup/helperwedge.md` section 5); with none it does nothing and says so.
 Another channel host adopts the contract by supplying a supervisor that resolves the
 same state dir, writes `supervisor.json`, polls the marker, and relaunches with ITS
 own launch command resumed by the pinned id (the only channel-specific piece). The

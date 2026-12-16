@@ -520,7 +520,8 @@ test('runWatcher reconcile: ack, job, planning, per-step progress, marker + reci
   // On a tmux server of its own (RESTARTFIX4): `-f /dev/null -L <socket>` first.
   assert.match(recorder.spawns[0]!.args[3]!, /^hoai-7-home-/)
   assert.deepEqual(recorder.spawns[0]!.args.slice(4, 10), ['new-session', '-d', '-s', 'hoai-7', '-c', `${HOME}/hoai-agents/old`])
-  assert.equal(recorder.spawns[0]!.args[10], `'/usr/local/bin/node' '${ROOT}/bin/hoai-core.mjs'`)
+  // The launcher as words of its own: one text would go through the person's shell (RESTARTFIX5 finding 1).
+  assert.deepEqual(recorder.spawns[0]!.args.slice(10), ['/usr/local/bin/node', `${ROOT}/bin/hoai-core.mjs`])
   assert.equal(fs.files.get(`${HOME}/.bgos-agent/912/restart-requested.json`), '{}')
   assert.equal(fs.files.has(`${HOME}/.bgos-agent/7/restart-requested.json`), false)
   assert.equal(terminal.steps.find((s: any) => s.id === 's07-restart_agent:912')!.message, 'restarted;how:marker')
