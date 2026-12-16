@@ -7399,8 +7399,12 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         privateCall = turnAwarePrivateTurn({ tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID, toolName: req.params.name })
       }
     } catch (err) {
-      try { log(`private turn: refused ${req.params.name}: ${(err as Error).message}`) } catch { /* A diagnostic line never changes the refusal. */ }
-      return Promise.resolve({ content: [{ type: 'text' as const, text: String((err as Error).message) }], isError: true })
+      // The refusal names who made the turn not the owner's, and through which delivery, when the tracker knows
+      // (turnAwarePrivateTurn's `attribution`, Kc 15 Dec 2026): to the model and in the log line alike.
+      const attribution = typeof (err as { attribution?: unknown }).attribution === 'string' ? ` ${(err as { attribution: string }).attribution}` : ''
+      const refusal = `${String((err as Error).message)}${attribution}`
+      try { log(`private turn: refused ${req.params.name}: ${refusal}`) } catch { /* A diagnostic line never changes the refusal. */ }
+      return Promise.resolve({ content: [{ type: 'text' as const, text: refusal }], isError: true })
     }
   }
   // email_send names its reason from the turn admitted HERE, before any

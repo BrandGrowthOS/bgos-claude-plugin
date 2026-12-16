@@ -194,7 +194,7 @@ for (const name of Object.keys(examples) as Tool[]) {
     host.card(recipientFrame('Another request'))
     const { sent, result } = await request(host, name)
     assert.equal(result.isError, true)
-    assert.equal(result.content[0].text, TURN_AWARE_REFUSAL)
+    assert.ok(String(result.content[0].text).startsWith(`${TURN_AWARE_REFUSAL} This turn counts as user_`), result.content[0].text)
     assert.deepEqual(sent, [])
   })
 
