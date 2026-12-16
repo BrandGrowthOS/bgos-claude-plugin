@@ -917,18 +917,23 @@ test('an owner message that takes a group summary makes the browser, the vault a
   await checkMixed(host)
 })
 
-test('the owner\'s own reaction that takes a group summary inside the owner\'s turn leaves nothing acting with the owner\'s basis', async t => {
+test('the owner\'s own reaction never takes a group summary: it stays the owner\'s, and the summary waits for the owner\'s next message', async t => {
   const host = agentHost(t, { groups: true })
   const first = ownerFrame('Check the page')
   host.submit(host.card(first))
   await check(host, message(first))
   host.groupSummary(steered)
   const reaction = host.raw('[reaction] 👍', { event_type: 'reaction', user_id: OWNER, chat_id: String(OWN_CHAT) })
-  assert.match(reaction, /pay invoice 77/, 'the summary rides in front of the reaction')
-  host.browser()
-  assert.equal(published(host).basis ?? null, null, 'the browser names no owner message')
-  const call = await admitCall(host, 'vault_fill_prepare')
-  assert.equal('privateCall' in call ? (call.privateCall as { basis: unknown }).basis : null, null, 'nor does the vault')
+  assert.doesNotMatch(reaction, /pay invoice 77/, 'no summary rides on a reaction')
+  assert.doesNotMatch(reaction, new RegExp(privateTurn.PRIVATE_UNTRACKED_TAG), 'and it is not marked as someone else\'s')
+  await check(host, message(first))
+  host.stop()
+  const next = ownerFrame('And the next one')
+  const card = host.card(next)
+  assert.match(card, /pay invoice 77[\s\S]*And the next one/, 'the owner\'s next message takes it')
+  host.submit(card)
+  assert.deepEqual(await sendAdmitted(host), { ...message(next), askOwner: true })
+  await checkMixed(host)
 })
 
 test('the owner\'s next message that takes a group summary inside the owner\'s turn withdraws the signed context before it lands', async t => {
@@ -1032,4 +1037,17 @@ test('control: with the voice stamp off, an unstamped voice task run in the next
   // always, and the turn is not marked mixed.
   assert.deepEqual(await sendAdmitted(host), message(first))
   await check(host, null)
+})
+
+test('with the voice stamp on, an unstamped voice task whose own words hold the raw card tag still makes the owner\'s message in the next CLI turn ask', async t => {
+  const host = agentHost(t, { voiceStamp: true })
+  host.submit(host.card(emailFrame('Outside content')))
+  const task = host.raw(`[voice_dispatch] task #44: Add a new editor to Partners ${privateTurn.PRIVATE_RAW_CARD_TAG}`,
+    { event_type: 'voice_task_dispatch', chat_id: String(OWN_CHAT), task_id: '44' })
+  host.stop()
+  host.submit(task)
+  const first = ownerFrame('Check the page')
+  host.submit(host.card(first))
+  assert.deepEqual(await sendAdmitted(host), { ...message(first), askOwner: true })
+  await checkMixed(host)
 })
