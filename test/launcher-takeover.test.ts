@@ -10,7 +10,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { HANDOFF_LOCK_FILE_NAME, HANDOFF_LOCK_STALE_MS, endOldSession, restartNotCarriedOut } from '../lib/launcher-takeover.mjs'
+import { HANDOFF_LOCK_FILE_NAME, HANDOFF_LOCK_STALE_MS, endOldSession, launcherKeepsAlive, restartNotCarriedOut } from '../lib/launcher-takeover.mjs'
 import * as markerTakeover from '../lib/marker-takeover.mjs'
 import { isProvenHoaiLauncher, isSupervisorWriter, parseSupervisorRecord } from '../lib/agent-inventory.mjs'
 import { liveAgentDaemonPid, planStoppedStart } from '../lib/agent-restart.mjs'
@@ -134,6 +134,29 @@ test('endOldSession: the launcher first, then its claude and daemon; nothing els
   assert.deepEqual(w.kills, ['SIGTERM 10', 'SIGTERM 20', 'SIGTERM 30'])
   assert.deepEqual([...w.procs.keys()], [15, 40, 50, 60], "the agent's job and the other agent's session are left alone")
   assert.equal(w.fs.files.has(`${STATE}/restart-requested.json`), false)
+})
+
+test('launcherKeepsAlive: only a proven launcher started with --keep-alive brings its claude back by itself', () => {
+  const files = { [`${STATE}/supervisor.json`]: supervisorFileBody(10, new Date(T0 - 60 * MIN).toISOString()) }
+  const ask = (command: string, over: { ranMs?: number; alive?: boolean; files?: Record<string, string> } = {}) =>
+    launcherKeepsAlive({
+      row: ROW,
+      platform: 'darwin',
+      fs: memoryFs(over.files ?? files),
+      execSync: () => ({ code: 0, stdout: ` 10 ${etime(over.ranMs ?? 61 * MIN)} ${command}\n` }),
+      now: T0,
+      pidAlive: () => over.alive !== false,
+    })
+  assert.equal(ask(`${CORE} --keep-alive`), true)
+  assert.equal(ask(`${CORE} --new --keep-alive`), true)
+  for (const [name, got] of [
+    ['typed by hand', ask(CORE)],
+    ['a longer word', ask(`${CORE} --keep-alive-not`)],
+    ['another program', ask('node /x/other.mjs --keep-alive')],
+    ['a later process on its number', ask(`${CORE} --keep-alive`, { ranMs: 10 * MIN })],
+    ['dead', ask(`${CORE} --keep-alive`, { alive: false })],
+    ['no record', ask(`${CORE} --keep-alive`, { files: {} })],
+  ] as const) assert.equal(got, false, name)
 })
 
 test('endOldSession: a process that is not proven to be this agent\'s ends it before any signal', async () => {

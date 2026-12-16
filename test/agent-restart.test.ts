@@ -458,6 +458,104 @@ test('restartAgent: a spawn failure is a named failure; no pty or terminal is a 
   assert.deepEqual(nothing, { ok: false, how: 'none', message: 'no_pty_available: install tmux (preferred) or script, or start the agent by hand: cd /home/kc/hoai-agents/ava && hoai' })
 })
 
+type Pane = { pid: number; dead?: boolean; command: string }
+type TmuxSession = { id: string; name: string; path: string; panes: Pane[] }
+
+/** A tmux that holds these sessions: `new-session` answers as tmux does, a name in use is refused (exit 1). */
+function fakeTmux(sessions: TmuxSession[], over: { missing?: boolean; broken?: boolean } = {}) {
+  const calls: string[] = []
+  const spawns: Array<{ file: string; args: string[] }> = []
+  const answer = (code: number, stdout = '') => ({ code, stdout, stderr: '', error: null, timedOut: false })
+  const lines = (rows: string[]) => answer(0, `${rows.join('\n')}\n`)
+  const exec = async (file: string, argv: readonly string[]) => {
+    const args = argv.filter((a) => a !== '-u')
+    calls.push(`${file} ${args[0]}`)
+    const target = args[args.indexOf('-t') + 1]
+    const at = sessions.findIndex((s) => s.id === target)
+    if (args[0] === 'list-sessions') return sessions.length ? lines(sessions.map((s) => `${s.id}:${s.name}:${s.path}`)) : answer(1)
+    if (args[0] === 'list-panes') return at < 0 ? answer(1) : lines(sessions[at]!.panes.map((p) => `${p.dead ? '' : p.pid}:${p.dead ? 1 : 0}:"${p.command}"`))
+    if (args[0] === 'kill-session') return at < 0 ? answer(1) : (sessions.splice(at, 1), answer(0))
+    if (args[0] === 'rename-session') return at < 0 ? answer(1) : ((sessions[at]!.name = args.at(-1)!), answer(0))
+    return answer(1)
+  }
+  const spawnDetached = (file: string, args: readonly string[]) => {
+    spawns.push({ file, args: [...args] })
+    if (file !== 'tmux') return { pid: 9, exited: new Promise<never>(() => {}) }
+    if (over.missing) return { pid: null, exited: Promise.resolve(null) }
+    const name = args[args.indexOf('-s') + 1]!
+    if (over.broken || sessions.some((s) => s.name === name)) return { pid: 9, exited: Promise.resolve(1) }
+    sessions.push({ id: '$99', name, path: '/home/kc/hoai-agents/ava', panes: [{ pid: 99, command: args.at(-1)! }] })
+    return { pid: 9, exited: Promise.resolve(0) }
+  }
+  return { sessions, calls, spawns, exec, spawnDetached, names: () => sessions.map((s) => s.name).sort() }
+}
+
+const AVA_FOLDER = '/home/kc/hoai-agents/ava'
+const OLD_LAUNCHER = "'/usr/local/bin/node' '/old/bin/hoai-core.mjs'"
+const startIn = (tmux: ReturnType<typeof fakeTmux>, over: Record<string, unknown> = {}) =>
+  restartAgent(agentRow(), { ...BASE_DEPS, platform: 'linux', fs: memoryFs(), exec: tmux.exec, spawnDetached: tmux.spawnDetached, hasTmux: true, hasScript: false, pidAlive: () => true, ...over } as any)
+
+test('RESTARTFIX3 finding 2: a start tmux accepts asks tmux nothing else', async () => {
+  const tmux = fakeTmux([{ id: '$1', name: 'hoai-913', path: '/home/kc/hoai-agents/bob', panes: [{ pid: 5, command: 'x' }] }])
+  assert.equal((await startIn(tmux)).ok, true)
+  assert.deepEqual([tmux.calls, tmux.spawns.length, tmux.names()], [[], 1, ['hoai-912', 'hoai-913']])
+})
+
+test("RESTARTFIX3 finding 2: the agent's own leftover tmux session is cleared or put aside, and the agent starts under its usual name", async () => {
+  const other = { id: '$7', name: 'hoai-913', path: '/home/kc/hoai-agents/bob', panes: [{ pid: 5, dead: true, command: OLD_LAUNCHER }] }
+  const rows: Array<[string, Pane[], string[]]> = [
+    ['only dead panes: cleared', [{ pid: 10, dead: true, command: OLD_LAUNCHER }], ['hoai-912', 'hoai-913']],
+    ['a job still runs in it: kept, under another name', [{ pid: 10, dead: true, command: OLD_LAUNCHER }, { pid: 11, command: 'npm run dev' }], ['hoai-912', 'hoai-912-old', 'hoai-913']],
+    // tmux still shows the pane of a launcher that has just ended while something it started holds the terminal.
+    ["its launcher's number is one that was just ended", [{ pid: 40, command: OLD_LAUNCHER }], ['hoai-912', 'hoai-912-old', 'hoai-913']],
+  ]
+  for (const [name, panes, names] of rows) {
+    const tmux = fakeTmux([structuredClone(other), { id: '$1', name: 'hoai-912', path: AVA_FOLDER, panes }])
+    const out = await startIn(tmux, { gone: { pids: [40], atMs: 0 } })
+    assert.equal(out.ok, true, `${name}: ${out.message}`)
+    assert.deepEqual(tmux.names(), names, name)
+    assert.equal(tmux.sessions.find((s) => s.name === 'hoai-912')!.id, '$99', `${name}: the new one has the name`)
+  }
+  // The name it would be put aside under is taken by an earlier one.
+  const again = fakeTmux([
+    { id: '$1', name: 'hoai-912', path: AVA_FOLDER, panes: [{ pid: 11, command: 'npm run dev' }] },
+    { id: '$2', name: 'hoai-912-old', path: AVA_FOLDER, panes: [{ pid: 12, command: 'vim' }] },
+  ])
+  assert.equal((await startIn(again)).ok, true)
+  assert.deepEqual(again.names(), ['hoai-912', 'hoai-912-old', 'hoai-912-old-2'])
+})
+
+test('RESTARTFIX3 finding 2: a session of that name in another folder is not this agent\'s: untouched, and the agent starts beside it', async () => {
+  for (const path of ['/home/kc/other', '']) {
+    const theirs = { id: '$1', name: 'hoai-912', path, panes: [{ pid: 10, dead: true, command: 'x' }] }
+    const tmux = fakeTmux([theirs])
+    const out = await startIn(tmux)
+    assert.equal(out.ok, true, out.message)
+    assert.deepEqual(tmux.names(), ['hoai-912', 'hoai-912-2'])
+    assert.equal(tmux.sessions.find((s) => s.name === 'hoai-912')!.id, '$1')
+  }
+})
+
+test("RESTARTFIX3 finding 2: a session whose hoai still runs is never put aside: no second one, and it is said plainly", async () => {
+  const tmux = fakeTmux([{ id: '$1', name: 'hoai-912', path: AVA_FOLDER, panes: [{ pid: 10, command: OLD_LAUNCHER }] }])
+  const out = await startIn(tmux, { hasScript: true })
+  assert.deepEqual([out.ok, out.how, out.plain], [false, 'recipe-tmux', 'its old session still runs in tmux'])
+  assert.deepEqual(tmux.names(), ['hoai-912'])
+  assert.deepEqual(tmux.spawns.map((s) => s.file), ['tmux'])
+})
+
+test('RESTARTFIX3 finding 2: a tmux that cannot start anything is never taken for a start: script is used, else it is a failure', async () => {
+  for (const over of [{ missing: true }, { broken: true }]) {
+    const alone = fakeTmux([], over)
+    const failed = await startIn(alone)
+    assert.deepEqual([failed.ok, failed.how, failed.plain], [false, 'recipe-tmux', 'tmux did not start it'], JSON.stringify(over))
+    const second = fakeTmux([], over)
+    const out = await startIn(second, { hasScript: true })
+    assert.deepEqual([out.ok, out.how], [true, 'recipe-script'], JSON.stringify(over))
+    assert.equal(second.spawns.at(-1)!.file, 'script')
+  }
+})
+
 test('restartAgent: no supervisor and no usable recipe is manual_restart_required, nothing spawned', async () => {
   const { spawns, spawnDetached } = recordingSpawn()
   const result = await restartAgent(agentRow({ recipe: null, cwd: null, notes: ['recipe_cwd_missing:/gone'] }), { ...BASE_DEPS, platform: 'linux', fs: memoryFs(), exec: recordingExec().exec, spawnDetached, hasTmux: true })

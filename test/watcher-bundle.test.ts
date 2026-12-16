@@ -24,6 +24,7 @@ import {
   bundleFingerprint,
   installWatcherBundle,
   nodeFs,
+  nodeSpawnDetached,
   readBundleManifest,
   relativeImportSpecifiers,
   swapStagedBundle,
@@ -347,6 +348,13 @@ test('readBundleManifest: null for absent or junk or a non-semver version', () =
     readBundleManifest(HOME, memoryFs({ '/home/person/.bgos-agent/watcher/manifest.json': JSON.stringify({ version: '0.38.3-e2e.1', fingerprint: 'abc', claudeConfigDir: null }) })),
     { version: '0.38.3-e2e.1', fingerprint: 'abc', installedAt: null, pluginRoot: null, claudeConfigDir: null, files: [] },
   )
+})
+
+test('nodeSpawnDetached: exited is the exit code, and null for a program that is not there', async () => {
+  const start = nodeSpawnDetached()
+  for (const code of [0, 3]) assert.equal(await start(process.execPath, ['-e', `process.exit(${code})`]).exited, code)
+  const missing = start('hoai-no-such-program', [])
+  assert.deepEqual([missing.pid, await missing.exited], [null, null])
 })
 
 test('nodeFs: the real adapter round trips a bundle install in a temp dir (mode, copy, rename, rm, stat)', async () => {

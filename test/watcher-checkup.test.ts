@@ -1781,8 +1781,17 @@ function etime(ms: number) {
  *   refuses     it reads as this HOME's, and then does not start
  *   miscounts   it starts the agent, and the command that asked it to still reports a failure
  *   disabled    (Windows) its owner switched the task off
- * `quits`: the launcher ends with its claude and starts nothing again. `stuck`: it never ends.
+ *   idle        it accepts the start, and nothing of the agent ever comes up
+ *   crashes     it accepts the start, and what comes up has gone again 30 s later
+ *   late        it starts the agent, which answers only 40 s after that
+ *   hangs       the command that asks it to start never returns
+ * `lastStart`: how that service's last start ended, as its run.sh notes it in launch-status.
+ * `quits`: the launcher ends with its claude and starts nothing again, as `hoai` typed by hand does; the
+ *   one that does bring it back is `hoai --keep-alive`. `stuck`: it never ends.
  * `reused`: once the old session has ended, another program holds the number of its daemon or launcher.
+ * `spawnFails`: the start from the launch record cannot be made.
+ * `noDaemon`: the old claude has lost its connector, and its launcher takes the marker and does nothing.
+ * `slow`: this computer takes 10 s to list its processes and 19 s to read a service back.
  */
 function oldLauncherWorld(
   opts: {
@@ -1790,7 +1799,11 @@ function oldLauncherWorld(
     recipe?: boolean
     service?: boolean
     comesBack?: boolean
-    installed?: 'own' | 'absent' | 'foreign' | 'unreadable' | 'refuses' | 'miscounts' | 'disabled'
+    installed?: 'own' | 'absent' | 'foreign' | 'unreadable' | 'refuses' | 'miscounts' | 'disabled' | 'idle' | 'crashes' | 'late' | 'hangs'
+    lastStart?: string
+    spawnFails?: boolean
+    noDaemon?: boolean
+    slow?: boolean
     serviceRoot?: string
     windows?: boolean
     quits?: boolean
@@ -1801,6 +1814,7 @@ function oldLauncherWorld(
   const clock = fakeClock()
   const fs = agentFs({ [`${STATE_DIR}/supervisor.json`]: supervisorFileBody(4242, new Date(T0 - 23 * 60 * MIN).toISOString()) })
   if (opts.recipe === false) fs.rm(`${STATE_DIR}/launch.json`)
+  if (opts.lastStart) fs.writeFile(`${STATE_DIR}/launch-status`, `2026-12-15 19:00:00 outcome=${opts.lastStart}\n`)
   const platform = opts.windows ? 'win32' : opts.installed ? 'darwin' : 'linux'
   const names = agentServiceNamesFor('912', HOME, platform)!.current
   const serviceCalls: string[] = []
@@ -1811,10 +1825,24 @@ function oldLauncherWorld(
     if (opts.installed === 'foreign') tasks.seed.task(names.taskName, '/home/other/.bgos-agent/912/run-agent.vbs', { description: 'HOAI agent 912, installed from home=/home/other' })
     else if (opts.installed !== 'absent') tasks.seed.task(names.taskName, vbs, { description: `HOAI agent 912, installed from home=${HOME}`, disabled: opts.installed === 'disabled' })
   } else if (opts.installed) fs.writeFile(`${HOME}/Library/LaunchAgents/${names.launchdLabel}.plist`, '<plist/>')
-  const startedByService = () => startLauncher(opts.serviceRoot ?? ROOT, opts.serviceRoot === OLD_ROOT ? '0.37.0' : '0.38.4', true, clock.now() + 1_000)
-  const answer = (code: number, stdout = '', stderr = '') => ({ code, stdout, stderr, error: null, timedOut: false })
+  const startedByService = () => {
+    if (opts.installed === 'idle') return
+    const pid = next
+    const at = clock.now()
+    startLauncher(opts.serviceRoot ?? ROOT, opts.serviceRoot === OLD_ROOT ? '0.37.0' : '0.38.4', opts.installed !== 'late' && opts.installed !== 'crashes', at + 1_000)
+    let done = false
+    clock.onSleep((_ms, nowMs) => {
+      if (done) return
+      if (opts.installed === 'late' && nowMs >= at + 40_000) daemon!.answers = done = true
+      if (opts.installed !== 'crashes' || nowMs < at + 30_000) return
+      done = true
+      endTree(pid)
+      fs.rm(`${STATE_DIR}/supervisor.json`)
+    })
+  }
+  const answer =(code: number, stdout = '', stderr = '') => ({ code, stdout, stderr, error: null, timedOut: false })
   /** What launchctl answers about the agent's own job; a `kickstart` of one that is loaded starts the agent. */
-  const launchctl = (args: string[]) => {
+  const launchctl = (args: string[], timeoutMs = 0) => {
     const home = opts.installed === 'foreign' ? '/home/other' : HOME
     if (opts.installed === 'absent') return answer(113, '', 'Could not find service in domain for user gui: 501')
     if (args[0] === 'print') {
@@ -1822,11 +1850,16 @@ function oldLauncherWorld(
       return answer(0, `x = {\n\tpath = ${home}/Library/LaunchAgents/${names.launchdLabel}.plist\n\targuments = {\n\t\t/bin/bash\n\t\t${home}/.bgos-agent/912/run.sh\n\t}\n\tenvironment = {\n\t\tHOME => ${home}\n\t}\n}\n`)
     }
     if (opts.installed === 'refuses') return answer(37, '', 'Operation already in progress')
+    if (opts.installed === 'hangs') {
+      clock.advance(timeoutMs)
+      return { ...answer(0), code: null, timedOut: true }
+    }
     startedByService()
     return answer(opts.installed === 'miscounts' ? 1 : 0)
   }
   const winRows = (pids?: number[]) =>
-    JSON.stringify([...procs].filter(([pid]) => !pids || pids.includes(pid)).map(([pid, p]) => ({ ProcessId: pid, ParentProcessId: p.ppid, CreationDate: p.at, StartedAtMs: p.at, CommandLine: p.cmd })))
+    // Never an empty list: a computer always runs something of its own, and none at all reads as unreadable.
+    JSON.stringify([...(pids ? [] : [[4, { ppid: 0, cmd: 'System', at: 0 }] as const]), ...procs].filter(([pid]) => !pids || pids.includes(pid)).map(([pid, p]) => ({ ProcessId: pid, ParentProcessId: p.ppid, CreationDate: p.at, StartedAtMs: p.at, CommandLine: p.cmd })))
   const procs = new Map<number, { ppid: number; cmd: string; at: number }>()
   let next = 7000
   let daemon: { pid: number; claudePid: number; version: string; answers: boolean } | null = null
@@ -1844,6 +1877,11 @@ function oldLauncherWorld(
     startSession(pid, root, version, answers, at)
   }
   startLauncher(OLD_ROOT, '0.37.0', opts.answers === true, T0 - 24 * 60 * MIN, 4242)
+  if (!opts.quits) procs.get(4242)!.cmd += ' --keep-alive'
+  if (opts.noDaemon) {
+    procs.delete(daemon!.pid)
+    clock.onSleep(() => fs.rm(`${STATE_DIR}/restart-requested.json`))
+  }
   const publish = () => {
     if (!daemon || !procs.has(daemon.pid)) return
     fs.writeFile(`${PLUGIN_STATE}/agent-state.json`, agentState({ pid: daemon.pid, claudePid: daemon.claudePid, runningVersion: daemon.version, updatedAt: new Date(clock.now()).toISOString() }))
@@ -1860,17 +1898,19 @@ function oldLauncherWorld(
   }
   const kills: Array<[number, string]> = []
   const spawns: string[] = []
+  let spawnedAtMs = Infinity
   const backend = fakeBackend(ownerRestartJob())
   // Another program on a number of the old session. It names no launcher and its command line cannot be read.
   const REUSED = { ppid: 1, cmd: '', at: 0 }
   const run = rig(fs, backend, clock, '', {
     platform,
     pidAlive: (pid: number) => procs.has(pid),
-    exec: async (file: string, args: string[]) => {
+    exec: async (file: string, args: string[], o?: { timeoutMs?: number }) => {
+      if (opts.slow) clock.advance(file === 'ps' ? 10_000 : args[0] === 'print' ? 19_000 : 0)
       if (file === 'ps') return answer(0, `${[psLine(1, 0, '/sbin/init'), ...[...procs].map(([pid, p]) => psLine(pid, p.ppid, p.cmd || '?', lstart(p.at)))].join('\n')}\n`)
       if (file === 'powershell.exe' && args.includes('-Command')) return answer(0, winRows())
       serviceCalls.push(`${file} ${args.join(' ')}`)
-      if (file === 'launchctl') return launchctl(args)
+      if (file === 'launchctl') return launchctl(args, o?.timeoutMs)
       if (!opts.windows) return answer(1)
       const out = await tasks.exec(file, args)
       if (file === 'schtasks.exe' && out.code === 0) startedByService()
@@ -1906,6 +1946,8 @@ function oldLauncherWorld(
     },
     spawnDetached: (file: string, args: readonly string[]) => {
       spawns.push(`${file} ${args.join(' ')}`)
+      spawnedAtMs = clock.now()
+      if (opts.spawnFails) throw new Error(`spawn ${file} EAGAIN`)
       if (opts.comesBack !== false) startLauncher(ROOT, '0.38.4', true, clock.now() + 1_000)
       return { pid: 4343 }
     },
@@ -1919,7 +1961,9 @@ function oldLauncherWorld(
   }
   /** The commands that start the agent's own service or task; reading it back is not one. */
   const serviceStarts = () => serviceCalls.filter((line) => /^launchctl kickstart|^schtasks\.exe \/Run/.test(line))
-  return { fs, clock, kills, spawns, running, go, serviceStarts, logs: run.logs, steps: () => terminalOf(backend, 'rst-1').steps as any[] }
+  /** What was left of the job's 170 s when the agent was started from its launch record. */
+  const leftAtSpawnMs = () => T0 + 170_000 - spawnedAtMs
+  return { fs, clock, kills, spawns, running, go, serviceStarts, leftAtSpawnMs, logs: run.logs, steps: () => terminalOf(backend, 'rst-1').steps as any[] }
 }
 
 /** The old session is gone and exactly one new one runs, from the plugin on disk. */
@@ -2024,6 +2068,123 @@ test('RESTARTFIX2 note 5: a start that failed is told in plain words; the comman
     assert.equal(terminal.message, `not back: the start failed (${plain})`)
     assert.equal(terminal.failedStep.message, terminal.message)
     assert.equal(w.logs.some((line) => line.includes(command)), true, w.logs.join('\n'))
+  }
+})
+
+/** Words for a person, never a code. */
+const CODE_RE = /[a-z]+_[a-z]+/
+
+test('RESTARTFIX3 finding 1: a service or task that accepts the start and does not bring the agent up: its launch record does', async () => {
+  for (const windows of [false, true]) {
+    for (const over of [{ answers: true }, { answers: false }, { answers: true, quits: true }]) {
+      for (const installed of ['idle', 'crashes'] as const) {
+        const name = `${windows ? 'task' : 'service'} ${installed}, ${JSON.stringify(over)}`
+        const w = oldLauncherWorld({ windows, installed, ...over })
+        const terminal = await w.go()
+        assertBackOnce(w, terminal, name)
+        assert.match(terminal.message, /started again via recipe-/, name)
+        assert.equal(w.spawns.length, 1, name)
+        assert.ok(w.serviceStarts().length >= 1, `${name}: asked first`)
+        assert.ok(w.leftAtSpawnMs() >= 15_000, `${name}: time to come up, ${w.leftAtSpawnMs()} ms`)
+      }
+    }
+  }
+})
+
+test('RESTARTFIX3 finding 1: an agent its service did bring up, slow to answer, is waited for and never started a second time', async () => {
+  for (const windows of [false, true]) {
+    const w = oldLauncherWorld({ windows, answers: true, installed: 'late' })
+    const terminal = await w.go()
+    assertBackOnce(w, terminal, `windows ${windows}`)
+    assert.match(terminal.message, /started again via (service|task);/)
+    assert.deepEqual([w.serviceStarts().length, w.spawns.length], [1, 0])
+  }
+})
+
+test("RESTARTFIX3 finding 1: a start command that never returns leaves time for the launch record", async () => {
+  for (const answers of [true, false]) {
+    const w = oldLauncherWorld({ answers, installed: 'hangs' })
+    assertBackOnce(w, await w.go(), `answers ${answers}`)
+    assert.deepEqual([w.serviceStarts().length, w.spawns.length], [1, 1])
+    assert.ok(w.leftAtSpawnMs() >= 15_000, `time to come up, ${w.leftAtSpawnMs()} ms`)
+  }
+})
+
+test('RESTARTFIX3 finding 1: with no time left for the launch record after the service, the old session is not ended', async () => {
+  const w = oldLauncherWorld({ installed: 'idle', slow: true })
+  const terminal = await w.go()
+  assert.match(terminal.message, /there was no time left to start it again$/, `${JSON.stringify(terminal)}\n${w.logs.join('\n')}`)
+  assert.equal(w.kills.some(([pid]) => pid === 4242), false, JSON.stringify(w.kills))
+  assert.equal(w.running().some((cmd) => cmd.startsWith('claude')), true)
+})
+
+test('RESTARTFIX3 finding 1: when the launch record does not bring it back either, the owner is told both, in words', async () => {
+  for (const [windows, what] of [[false, 'its own service'], [true, 'its own Windows task']] as const) {
+    const rows: Array<[Parameters<typeof oldLauncherWorld>[0], string, RegExp]> = [
+      [{ recipe: false }, 'verify-start', new RegExp(`^not back: ${what} did not bring it up, and this computer has no record of how to start it$`)],
+      [{ comesBack: false }, 'verify-start', new RegExp(`^not back: ${what} did not bring it up; started from its launch record, but it did not answer$`)],
+      [{ spawnFails: true }, 'start', new RegExp(`^not back: ${what} did not bring it up, and the start from its launch record failed`)],
+    ]
+    for (const [over, step, message] of rows) {
+      const w = oldLauncherWorld({ windows, installed: 'idle', ...over })
+      const terminal = await w.go()
+      const all = `${JSON.stringify(over)} ${JSON.stringify(terminal)}\n${w.logs.join('\n')}`
+      assert.equal(terminal.state, 'failed', all)
+      assert.match(terminal.message, message, all)
+      assert.doesNotMatch(terminal.message, CODE_RE)
+      assert.equal(terminal.failedStep.id, step, all)
+      assert.equal(keepAliveRecord(w.fs).state, 'failed', all)
+      assert.ok(w.clock.now() - T0 <= 180_000, `took ${w.clock.now() - T0} ms`)
+    }
+  }
+})
+
+test('RESTARTFIX3 finding 1: a service whose last start found no node or no plugin is no way back', async () => {
+  for (const lastStart of ['node-missing baked="/gone/node"', 'plugin-root-missing topology=marketplace']) {
+    const w = oldLauncherWorld({ answers: true, installed: 'idle', lastStart })
+    assertBackOnce(w, await w.go(), lastStart)
+    assert.deepEqual([w.serviceStarts().length, w.spawns.length], [0, 1], `${lastStart}: what cannot start it is not asked to`)
+    // Nothing else can start it: it is left running.
+    const alone = oldLauncherWorld({ installed: 'idle', lastStart, recipe: false })
+    const terminal = await alone.go()
+    assert.equal(terminal.state, 'failed')
+    assert.match(terminal.message, /its own service could not start it the last time it tried, and this computer has no record of how to start it/)
+    assert.equal(alone.kills.some(([pid]) => pid === 4242), false)
+    assert.equal(alone.running().some((cmd) => cmd.startsWith('claude')), true)
+  }
+})
+
+test('RESTARTFIX3 finding 3: the old claude is not ended when nothing can start the agent again, and the owner is told why', async () => {
+  const rows: Array<[Parameters<typeof oldLauncherWorld>[0], RegExp]> = [
+    [{}, /this computer has no record of how to start it/],
+    [{ installed: 'absent' }, /its own service is not loaded, and this computer has no record/],
+    [{ installed: 'idle', lastStart: 'node-missing' }, /its own service could not start it the last time it tried/],
+    [{ windows: true, installed: 'disabled' }, /its own Windows task is switched off, and this computer has no record/],
+  ]
+  for (const [over, why] of rows) {
+    for (const answers of [true, false]) {
+      const w = oldLauncherWorld({ ...over, answers, quits: true, recipe: false })
+      const before = w.running()
+      const terminal = await w.go()
+      const all = `${JSON.stringify(over)} ${JSON.stringify(terminal)}\n${w.logs.join('\n')}`
+      assert.equal(terminal.state, 'failed', all)
+      assert.match(terminal.message, /^not back: restarted via marker, but /, all)
+      assert.match(terminal.message, why, all)
+      assert.doesNotMatch(terminal.message, CODE_RE)
+      assert.deepEqual(w.running(), before, `the session that ran still runs: ${all}`)
+      assert.deepEqual(w.kills.filter(([, signal]) => signal !== 'SIGCONT'), [], all)
+    }
+  }
+  // With no connector there is no old version and no old daemon to tell it by: its claude alone says so.
+  const alone = oldLauncherWorld({ quits: true, recipe: false, noDaemon: true })
+  const left = await alone.go()
+  assert.match(left.message, /^not back: restarted via marker, but its old session still runs, and this computer has no record of how to start it, so its old session was left as it is$/)
+  assert.equal(alone.running().some((cmd) => cmd.startsWith('claude')), true)
+  // With a way back it is ended, and started again, as before.
+  for (const over of [{}, { installed: 'absent' }, { windows: true, installed: 'disabled' }] as const) {
+    const w = oldLauncherWorld({ ...over, answers: true, quits: true })
+    assertBackOnce(w, await w.go(), JSON.stringify(over))
+    assert.equal(w.kills.some(([, signal]) => signal === 'SIGKILL'), true)
   }
 })
 

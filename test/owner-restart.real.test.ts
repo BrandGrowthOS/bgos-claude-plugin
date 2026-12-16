@@ -6,14 +6,15 @@
  *
  * Every process here is a stand in, a small node script under a scratch folder: a launcher that claims
  * the agent and never reads a marker, a "claude" (node under that argv[0]) and its daemon. No real
- * claude, no real agent, no tmux: the start the watcher asks tmux for runs here through `sh -c`, the
- * command tmux would run. A signal is delivered only to a process of the scratch folder; any other one
- * is recorded, not sent, and fails the test.
+ * claude, no real agent, and in the first two tests no tmux: the start the watcher asks tmux for runs
+ * there through `sh -c`, the command tmux would run. The RESTARTFIX3 ones run a real tmux, on a server
+ * of their own (TMUX_TMPDIR), never the one of this computer's user. A signal is delivered only to a
+ * process of the scratch folder; any other one is recorded, not sent, and fails the test.
  *
  * Run: npx tsx --test test/owner-restart.real.test.ts
  */
 
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -22,7 +23,7 @@ import assert from 'node:assert/strict'
 
 import { runOwnerRestartJob } from '../lib/watcher-core.mjs'
 import { buildLaunchRecipe, readBootClock } from '../lib/agent-inventory.mjs'
-import { nodeExec, nodeFs } from '../lib/watcher-bundle.mjs'
+import { nodeExec, nodeFs, nodeSpawnDetached } from '../lib/watcher-bundle.mjs'
 import { defaultExecSync } from '../lib/service-supervision.mjs'
 
 const POSIX = process.platform !== 'win32'
@@ -236,6 +237,75 @@ test('an old launcher that ignores the marker and keeps the old version up is en
   assert.equal(ours(s.root).filter((p) => p.command.startsWith('claude ')).length, 1, 'one session, never two')
   assert.equal(existsSync(s.marker), false, 'no marker left for the new launcher')
   assert.deepEqual(run.stray, [])
+})
+
+const HAS_TMUX = POSIX && spawnSync('tmux', ['-V']).status === 0
+
+/** A tmux server of this test's own, with the scratch home's ~/.tmux.conf, and the context that starts through it. */
+function realTmux(t: TestContext, s: Scratch, conf = '') {
+  // Short: a socket path has about 100 characters.
+  const dir = mkdtempSync('/tmp/hoai-tmux-')
+  writeFileSync(join(s.home, '.tmux.conf'), conf)
+  const run = context(s)
+  const env = { ...run.ctx.env, TMUX_TMPDIR: dir }
+  const tmux = (...args: string[]) => {
+    const out = spawnSync('tmux', args, { env, cwd: s.folder, encoding: 'utf8' })
+    return out.status === 0 ? out.stdout.trim().split('\n').filter(Boolean) : []
+  }
+  t.after(() => {
+    tmux('kill-server')
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const spawnReal = nodeSpawnDetached()
+  Object.assign(run.ctx, {
+    env,
+    spawnDetached: (file: string, args: readonly string[], opts: any) => {
+      run.starts.push(`${file} ${args.join(' ')}`)
+      return spawnReal(file, args, opts)
+    },
+  })
+  return { ...run, tmux, startOld: (core: string) => tmux('new-session', '-d', '-s', `hoai-${ID}`, '-c', s.folder, `'${process.execPath}' '${core}'`) }
+}
+
+/** Exactly one session of the agent runs, on the current plugin, in the tmux session its viewer looks for. */
+function assertBackInTmux(s: Scratch, run: ReturnType<typeof realTmux>, newCore: string) {
+  const terminal = run.posts.at(-1)
+  assert.equal(terminal.state, 'done', `${JSON.stringify(terminal)}\n${run.logs.join('\n')}`)
+  assert.equal(json(join(s.pluginState, 'agent-state.json')).runningVersion, CURRENT)
+  assert.equal(ours(s.root).filter((p) => p.command.startsWith('claude ')).length, 1, 'one session, never two')
+  assert.ok(run.tmux('list-panes', '-s', '-t', `=hoai-${ID}`, '-F', '#{pane_start_command}').join('\n').includes(newCore))
+  assert.deepEqual(run.stray, [])
+}
+
+test('RESTARTFIX3 finding 2: what else runs in the old tmux session does not block the start, and is left running', { skip: !HAS_TMUX, timeout: 90_000 }, async (t) => {
+  const s = scratch(t)
+  const oldCore = pluginAt(s, OLD, 'no')
+  const newCore = pluginAt(s, CURRENT, 'yes')
+  const run = realTmux(t, s)
+  run.startOld(oldCore)
+  run.tmux('new-window', '-d', '-t', `=hoai-${ID}:`, 'sleep 300')
+  const job = Number(run.tmux('list-panes', '-s', '-t', `=hoai-${ID}`, '-F', '#{pane_pid} #{pane_start_command}').find((line) => line.includes('sleep'))!.split(' ')[0])
+  await until(() => json(join(s.pluginState, 'agent-state.json'))?.runningVersion === OLD, 'the old daemon')
+
+  await runOwnerRestartJob(run.ctx as any, 'rst-1', JOB)
+
+  assertBackInTmux(s, run, newCore)
+  assert.equal(alive(job), true, 'the other window is a job of the agent, or a person')
+  assert.deepEqual(run.tmux('list-sessions', '-F', '#{session_name}').sort(), [`hoai-${ID}`, `hoai-${ID}-old`])
+})
+
+test('RESTARTFIX3 finding 2: an old tmux session that only holds its dead pane (remain-on-exit) is cleared', { skip: !HAS_TMUX, timeout: 90_000 }, async (t) => {
+  const s = scratch(t)
+  const oldCore = pluginAt(s, OLD, 'no')
+  const newCore = pluginAt(s, CURRENT, 'yes')
+  const run = realTmux(t, s, 'set -g remain-on-exit on\n')
+  run.startOld(oldCore)
+  await until(() => json(join(s.pluginState, 'agent-state.json'))?.runningVersion === OLD, 'the old daemon')
+
+  await runOwnerRestartJob(run.ctx as any, 'rst-1', JOB)
+
+  assertBackInTmux(s, run, newCore)
+  assert.deepEqual(run.tmux('list-sessions', '-F', '#{session_name}'), [`hoai-${ID}`])
 })
 
 test("another agent's launcher on this agent's old process number is never signalled, and the owner is told why nothing came back", { skip: !POSIX, timeout: 90_000 }, async (t) => {
