@@ -1051,3 +1051,14 @@ test('with the voice stamp on, an unstamped voice task whose own words hold the 
   assert.deepEqual(await sendAdmitted(host), { ...message(first), askOwner: true })
   await checkMixed(host)
 })
+
+test('the owner\'s own tap never takes a group summary, even one delivered as a turn of its own: it stays the owner\'s, and the summary waits', async t => {
+  const host = agentHost(t, { groups: true })
+  host.groupSummary(steered)
+  const tap = host.laneTap({ lane: 'stream', tapperUserId: OWNER })
+  assert.match(tap, /<hoai-private-turn id="/, 'the tap is delivered as a turn of its own')
+  assert.doesNotMatch(tap, /pay invoice 77/, 'no summary rides on a tap')
+  assert.doesNotMatch(tap, new RegExp(privateTurn.PRIVATE_UNTRACKED_TAG), 'and it is not marked as someone else\'s')
+  const next = ownerFrame('And the next one')
+  assert.match(host.card(next), /pay invoice 77[\s\S]*And the next one/, 'the owner\'s next message takes it')
+})
