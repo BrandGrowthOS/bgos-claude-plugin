@@ -708,6 +708,12 @@ test('C8 (ACCTLOOP1): the launcher stopped because this account is refused in a 
   const pass = checkupPass(obs(refused))
   assert.deepEqual(causes(pass.findings), ['C8'])
   assert.match(pass.findings[0].evidence, /account-refused/)
+  // ACCTLOOP2: the computer IS signed in, and the other agents on that login work; only this agent is refused.
+  const advice = pass.actions[0].ownerAction
+  assert.equal(advice?.kind, 'login')
+  assert.match(advice!.text, /^Claude refuses this agent on the account this computer is signed in to\. .*the account this agent should use.*restart the agent/)
+  assert.doesNotMatch(advice!.text, /signed out|every agent/)
+  assert.ok(advice!.text.length <= 240)
   assert.equal(plannedRestart(pass.actions), false)
   // Written under an earlier claude, it says nothing about this one: the wedge is restarted as before.
   const older = checkupPass(obs({ ...refused, launchStatus: { outcome: 'account-refused', atMs: NOW - 100 * MIN } }))

@@ -7,7 +7,7 @@
 #
 #   hoai_outcome   live | live-but-not-signed-in | no-live-marker |
 #                  gate-unrecognised | gate-unreadable:<gate> | gate-repeated:<gate> |
-#                  gate-selection-stuck:<gate> | gate-refused:<account|login|theme> |
+#                  gate-selection-stuck:<gate> | gate-refused:<account|unfinished|login|theme> |
 #                  exited-during-startup
 #                  (the supervised tail in bin/hoai-core.mjs turns an unanswered one,
 #                  a gate whose key claude ignored and a start up screen found in its
@@ -221,9 +221,20 @@ set hoai_theme_words "Choose${hoai_gap}the${hoai_gap}text${hoai_gap}style"
 # 10 Dec 2026. What a live agent on 2.1.348 showed, right after the development channels gate, is
 # "This session belongs to another account / Started as <A> / Logged in as <B> / Exit Claude Code ..."
 # (ACCTLOOP1): the old words never match it, so it was gate-unrecognised. The same heading starts the
-# refusal of a turn in 2.1.347 ("..., so nothing was sent. ..."); its two neighbours follow.
+# refusal of a turn in 2.1.347 ("..., so nothing was sent. ..."); its neighbour follows.
 # lib/account-refusal.mjs has the same words for a refused turn's transcript.
-set hoai_account_words "(?:Started${hoai_gap}as${hoai_gap}another${hoai_gap}account.*?Logged${hoai_gap}in${hoai_gap}as|This${hoai_gap}session${hoai_gap}belongs${hoai_gap}to${hoai_gap}another${hoai_gap}account|Nothing${hoai_gap}was${hoai_gap}sent:${hoai_gap}this${hoai_gap}session${hoai_gap}can't${hoai_gap}continue${hoai_gap}on${hoai_gap}your${hoai_gap}current${hoai_gap}sign-in|Restart${hoai_gap}Claude${hoai_gap}Code${hoai_gap}to${hoai_gap}finish${hoai_gap}signing${hoai_gap}in)"
+set hoai_account_words "(?:Started${hoai_gap}as${hoai_gap}another${hoai_gap}account.*?Logged${hoai_gap}in${hoai_gap}as|This${hoai_gap}session${hoai_gap}belongs${hoai_gap}to${hoai_gap}another${hoai_gap}account|Nothing${hoai_gap}was${hoai_gap}sent:${hoai_gap}this${hoai_gap}session${hoai_gap}can't${hoai_gap}continue${hoai_gap}on${hoai_gap}your${hoai_gap}current${hoai_gap}sign-in)"
+# Its other neighbour only asks for a restart and does not say whose session it is, so it has a name of
+# its own, and the launcher restarts the same session for it instead of replacing it (ACCTLOOP2).
+set hoai_unfinished_words "Restart${hoai_gap}Claude${hoai_gap}Code${hoai_gap}to${hoai_gap}finish${hoai_gap}signing${hoai_gap}in"
+# The launcher sets hoai_account_quoted when the conversation it resumes holds these words itself: claude
+# paints it again, and under a live footer this block does not know, the quote looked like the screen and
+# a healthy claude was ended (ACCTLOOP2). Then only the whole screen counts, both logins on it, and the
+# restart sentence, which is all its screen says, is never read ((?=a)b matches nothing).
+if {[info exists hoai_account_quoted] && $hoai_account_quoted} {
+  set hoai_account_words "(?:Started${hoai_gap}as${hoai_gap}another${hoai_gap}account|This${hoai_gap}session${hoai_gap}belongs${hoai_gap}to${hoai_gap}another${hoai_gap}account.*?Started${hoai_gap}as).*?Logged${hoai_gap}in${hoai_gap}as"
+  set hoai_unfinished_words {(?=a)b}
+}
 
 # The words of a raw paint, for a status line a person can read: the last 400
 # characters, or with `from` start the first 400 (a screen whose heading comes
@@ -333,8 +344,9 @@ proc hoai_has_words {raw} {
 # with colons, `ESC [2 q`, a charset choice, `ESC 7` or an OSC 8 link between the
 # marker and the number, and the menu was not one.
 proc hoai_prompt_name {text} {
-  global hoai_gap hoai_footer hoai_press hoai_login_words hoai_theme_words hoai_account_words hoai_mark
+  global hoai_gap hoai_footer hoai_press hoai_login_words hoai_theme_words hoai_account_words hoai_unfinished_words hoai_mark
   if {[regexp -- $hoai_account_words $text]} { return account }
+  if {[regexp -- $hoai_unfinished_words $text]} { return unfinished }
   if {[regexp -- $hoai_login_words $text]} { return login }
   if {[regexp -- $hoai_theme_words $text]} { return theme }
   set flat [hoai_unescape $text]
@@ -627,9 +639,9 @@ proc hoai_unrecognised {body} {
 # names logins, not owners: one person's work and personal accounts differ in
 # exactly what Copy moves, and only the owner can say it may move. It is named
 # with its words (outcome gate-refused:account). A relaunch on the same session
-# shows it again, so the launcher starts ONE new session on the current login
-# instead, copying nothing, and stops when that one is refused too (ACCTLOOP1,
-# lib/account-refusal.mjs). Recognised by its own words with or without the
+# shows it again, so when the login really differs the launcher starts ONE new
+# session on it instead, copying nothing, and stops when that one is refused too
+# (ACCTLOOP1 and ACCTLOOP2, lib/account-refusal.mjs). Recognised by its own words with or without the
 # footer, after the same five seconds a live marker gets to show it was a quoted
 # transcript instead. The marker is looked for in everything painted meanwhile,
 # because a footer can come in two pieces. A claude that exits on the screen
@@ -740,7 +752,7 @@ proc hoai_watch_unanswered {seconds} {
   if {$gate eq ""} { return }
   set hoai_outcome "gate-unreadable:$gate"
   set hoai_screen [hoai_plain $all]
-  if {[lsearch -exact {account login theme} $gate] >= 0} {
+  if {[lsearch -exact {account unfinished login theme} $gate] >= 0} {
     set hoai_why "gate-refused:$gate"
     # Named from its own heading on: what claude painted before it (the banner) is not the screen.
     global hoai_${gate}_words
@@ -759,6 +771,7 @@ while {$hoai_outcome eq ""} {
     -nocase -re {connecting}                          { set hoai_outcome live }
     -re "bypass${hoai_gap}permissions${hoai_gap}on"   { set hoai_outcome live }
     -re "${hoai_account_words}.*"                     { hoai_refuse account $expect_out(0,string) }
+    -re "${hoai_unfinished_words}.*"                  { hoai_refuse unfinished $expect_out(0,string) }
     -re "${hoai_login_words}.*"                       { hoai_refuse login   $expect_out(0,string) }
     -re "${hoai_theme_words}.*"                       { hoai_refuse theme   $expect_out(0,string) }
     -re "safety(.*?)${hoai_footer}"                  { hoai_answer trust    $expect_out(1,string) "Yes"         "exit" }

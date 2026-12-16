@@ -537,7 +537,7 @@ import {
   LIVENESS_PROBE_POLL_MS,
 } from './lib/boot-hello.js'
 import { LIMIT_NOTICE_FILE_NAME, LIMIT_NOTICE_POLL_MS, createLimitNoticeIntake } from './lib/limit-notice.js'
-import { ACCOUNT_NOTICE_FILE_NAME, createAccountNoticeIntake } from './lib/account-notice.js'
+import { ACCOUNT_NOTICE_FILE_NAME, accountNoticeChat, createAccountNoticeIntake } from './lib/account-notice.js'
 import {
   LOCK_HEARTBEAT_INTERVAL_MS,
   acquirePairingLock,
@@ -22568,8 +22568,7 @@ async function main(): Promise<void> {
           return null
         }
       }
-      const postOwnerNotice = async (text: string) => {
-        const chat = deafNoticeChat({ pendingChatId: '', mainChatIds, ownership: chatOwnership })
+      const postOwnerNotice = async (text: string, chat = deafNoticeChat({ pendingChatId: '', mainChatIds, ownership: chatOwnership })) => {
         if (!chat) return false
         await sendConnectionNotice(chat, text)
         return true
@@ -22578,17 +22577,17 @@ async function main(): Promise<void> {
         path: pathJoin(limitNoticeDir, LIMIT_NOTICE_FILE_NAME),
         readFile: readNotice,
         removeFile: (path) => unlinkSync(path),
-        post: postOwnerNotice,
+        post: (text) => postOwnerNotice(text),
         now: () => Date.now(),
         log,
       })
-      // The launcher's notice, the same way: it started a new session after a Claude account switch,
-      // or stopped because that one is refused too (lib/account-refusal.mjs).
+      // The launcher's notice: what it did about a session Claude refuses on the account signed in
+      // (lib/account-refusal.mjs). Its chat is never a guess between two (accountNoticeChat).
       const accountNotices = createAccountNoticeIntake({
         path: pathJoin(limitNoticeDir, ACCOUNT_NOTICE_FILE_NAME),
         readFile: readNotice,
         removeFile: (path) => unlinkSync(path),
-        post: postOwnerNotice,
+        post: (text) => postOwnerNotice(text, accountNoticeChat({ mainChatIds, ownership: chatOwnership })),
         now: () => Date.now(),
         log,
       })

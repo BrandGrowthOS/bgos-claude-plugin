@@ -680,6 +680,15 @@ test('ACCTLOOP1: held after the one new session was refused too, the line says t
   assert.doesNotMatch(line, /Started as another account/)
 })
 
+for (const why of ['gate-refused:account restarted=refused', 'gate-refused:unfinished']) {
+  test(`ACCTLOOP2: held with the conversation kept (${why}), the line claims no new session and no unread screen`, async (t) => {
+    if (!ready(t)) return
+    const { line } = await stoppedLineFor(t, `2026-12-16 09:00:00 outcome=gate-held:account why=${why} screen="Restart Claude Code to finish signing in."\n`)
+    assert.match(line, /STOPPED: agent 42 is not started again\. Claude Code does not accept this agent's sign in: "Restart Claude Code to finish signing in\."\. Its conversation is kept\. Sign in with the account this agent should use \(run claude, then \/login\)\. Then restart the agent: hoai-agent restart --assistant 42$/)
+    assert.doesNotMatch(line, /new session|could not read|3 launches/)
+  })
+}
+
 test('gatefix2: a hold whose key was pressed and ignored does not say "nothing was pressed"', async (t) => {
   if (!ready(t)) return
   // why=key-ignored:<gate> (gatefix3; gatefix2 said no-live-marker): the block read the gate and

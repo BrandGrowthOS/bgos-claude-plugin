@@ -263,7 +263,7 @@ setTimeout(() => process.exit(0), gate?.lifeMs ?? 20000)
 
 function runBlock(
   mode: string,
-  { recordsKeys = true }: { recordsKeys?: boolean } = {},
+  { recordsKeys = true, quoted = false }: { recordsKeys?: boolean; quoted?: boolean } = {},
 ): Promise<{ outcome: string; answered: string; screen: string; keys: string; why: string }> {
   const dir = scratchDir('hoai-gate-')
   const sim = join(dir, 'sim.cjs')
@@ -279,6 +279,7 @@ function runBlock(
     harness,
     [
       'log_user 0',
+      ...(quoted ? ['set hoai_account_quoted 1'] : []),
       `spawn {${process.execPath}} {${sim}} {${mode}} {${keyFile}} {${paintsPath}}`,
       `source {${blockCopy}}`,
       `set f [open {${statusFile}} w]`,
@@ -521,7 +522,8 @@ test('the 2.1.347 words: "This session belongs to another account" and its neigh
   const screens = { switched: /^This session belongs to another account, so nothing was sent\./, options: /^This session belongs to another account\. Send/, finish: /^Restart Claude Code to finish signing in\./, signin: /^Nothing was sent: this session can't continue on your current sign-in\./ }
   const runs = await Promise.all(Object.entries(screens).map(async ([name, words]) => ({ name, words, run: await runBlock(`refused-${name}`) })))
   for (const { name, words, run } of runs) {
-    assert.deepEqual([run.outcome, run.answered, run.keys], ['gate-refused:account', '', NOTHING], name)
+    // ACCTLOOP2: "Restart Claude Code to finish signing in." does not say whose session it is, so it has its own name.
+    assert.deepEqual([run.outcome, run.answered, run.keys], [`gate-refused:${name === 'finish' ? 'unfinished' : 'account'}`, '', NOTHING], name)
     assert.match(run.screen, words, name)
   }
 })
@@ -553,6 +555,21 @@ test('a healthy session whose old conversation shows the refusal is live, even w
   assert.deepEqual([run.outcome, run.answered, run.keys], ['live', '', NOTHING])
 })
 
+test('ACCTLOOP2: when the resumed conversation quotes the refusals, the words alone are no screen, and the real 2.1.348 screen still is', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  // No live footer follows here, as under a Claude Code whose footer the block does not know: that claude was ended.
+  const [switched, finish, real, older] = await Promise.all([
+    runBlock('refused-switched', { quoted: true }),
+    runBlock('refused-finish', { quoted: true }),
+    runBlock('paint:channels-then-account-2.1.348', { quoted: true }),
+    runBlock('paint:account-gate', { quoted: true }),
+  ])
+  assert.deepEqual([switched.outcome, switched.keys], ['no-live-marker', NOTHING])
+  assert.deepEqual([finish.outcome, finish.keys], ['no-live-marker', NOTHING])
+  assert.deepEqual([real.outcome, real.keys], ['gate-refused:account', ENTER], 'the Enter of the channels gate only')
+  assert.deepEqual([older.outcome, older.keys], ['gate-refused:account', NOTHING])
+})
+
 // -- gatefix3: start up screens with no "enter to confirm" footer --------------------------------
 
 test('recorded: the theme picker and the login screen of a never set up Claude Code (2.1.346, no footer) are REFUSED with their words, and NOT ONE byte is sent', SLOW, async () => {
@@ -577,7 +594,7 @@ test('behaviour: a screen that says "Press Enter to continue" and no rule knows 
 })
 
 test('gate block: the refused screens are matched by their own words, footer or not, and no send reaches them', () => {
-  for (const [gate, words] of [['account', 'hoai_account_words'], ['login', 'hoai_login_words'], ['theme', 'hoai_theme_words']]) {
+  for (const [gate, words] of [['account', 'hoai_account_words'], ['unfinished', 'hoai_unfinished_words'], ['login', 'hoai_login_words'], ['theme', 'hoai_theme_words']]) {
     assert.match(code, new RegExp(`-re "\\$\\{${words}\\}\\.\\*"\\s+\\{ hoai_refuse ${gate}\\s+\\$expect_out\\(0,string\\) \\}`), gate)
   }
   assert.match(code, /set hoai_login_words "Select\$\{hoai_gap\}login\$\{hoai_gap\}method"/)

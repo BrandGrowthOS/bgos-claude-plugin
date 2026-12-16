@@ -24,7 +24,19 @@ export interface Launch {
   refused: boolean
 }
 
-export function accountRig({ mode = 'live', words = '', refuseAll = false }: { mode?: string; words?: string; refuseAll?: boolean } = {}) {
+export interface RigOptions {
+  mode?: string
+  words?: string
+  refuseAll?: boolean
+  /** `hoai --keep-alive` with no terminal, started once, instead of the service. */
+  keepAlive?: boolean
+  /** The account the computer is signed in to; the old session belongs to account one. */
+  signedIn?: string
+  /** More of the old conversation, as transcript lines. */
+  history?: string[]
+}
+
+export function accountRig({ mode = 'live', words = '', refuseAll = false, keepAlive = false, signedIn = 'two', history = [] }: RigOptions = {}) {
   // The physical path: a session's transcript folder is named after it (macOS links its temp folder).
   const root = realpathSync(scratchDir('hoai-acct-'))
   const home = join(root, 'home')
@@ -37,7 +49,8 @@ export function accountRig({ mode = 'live', words = '', refuseAll = false }: { m
   writeFileSync(join(cwd, '.bgos-agent-id'), `${AGENT}\n`)
   // The agent's own conversation, made while the computer was on account one.
   writeFileSync(join(state, 'session-id'), OLD_SESSION)
-  writeFileSync(join(transcripts, `${OLD_SESSION}.jsonl`), '{"type":"summary","summary":"made on account one"}\n')
+  const owner = { type: 'session-owner', accountUuid: 'uuid-one', organizationUuid: 'org-one', sessionId: OLD_SESSION }
+  writeFileSync(join(transcripts, `${OLD_SESSION}.jsonl`), [JSON.stringify(owner), '{"type":"summary","summary":"made on account one"}', ...history, ''].join('\n'))
   writeFileSync(join(rig, 'owners', OLD_SESSION), 'one')
   writeFileSync(join(rig, 'mode'), mode)
   writeFileSync(join(rig, 'words'), words)
@@ -47,7 +60,7 @@ export function accountRig({ mode = 'live', words = '', refuseAll = false }: { m
     writeFileSync(join(home, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: `uuid-${account}`, organizationUuid: `org-${account}` } }))
   }
   // The switch: the owner signed this computer in to account two.
-  setLogin('two')
+  setLogin(signedIn)
 
   const claude = join(bin, 'claude')
   writeFileSync(claude, `#!/bin/sh\nexec "${process.execPath}" "${join(REPO, 'test', 'fixtures', 'account-switch-claude.mjs')}" "$@"\n`)
@@ -56,7 +69,7 @@ export function accountRig({ mode = 'live', words = '', refuseAll = false }: { m
   writeFileSync(
     runner,
     `import { main } from ${JSON.stringify(pathToFileURL(join(REPO, 'bin', 'hoai-core.mjs')).href)}\n` +
-      `process.exitCode = await main([], { scriptDir: ${JSON.stringify(join(REPO, 'bin'))}, home: ${JSON.stringify(home)}, listProcesses: () => [], prepareHooks: () => {}, pollMs: 200, healthyMs: 8000, gateWaitSeconds: 1 })\n`,
+      `process.exitCode = await main(${keepAlive ? "['--keep-alive']" : '[]'}, { scriptDir: ${JSON.stringify(join(REPO, 'bin'))}, home: ${JSON.stringify(home)}, listProcesses: () => [], prepareHooks: () => {}, pollMs: 200, healthyMs: 8000, gateWaitSeconds: 1 })\n`,
   )
 
   const read = (path: string) => (existsSync(path) ? readFileSync(path, 'utf8') : '')
@@ -76,8 +89,7 @@ export function accountRig({ mode = 'live', words = '', refuseAll = false }: { m
         HOME: home,
         PATH: `${bin}:${dirname(expectBin!)}:${dirname(process.execPath)}:/usr/bin:/bin`,
         TERM: 'xterm-256color',
-        HOAI_SUPERVISED: '1',
-        HOAI_SUPERVISED_ASSISTANT_ID: AGENT,
+        ...(keepAlive ? {} : { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: AGENT }),
         HOAI_ACCT_RIG: rig,
       },
     })
@@ -85,7 +97,7 @@ export function accountRig({ mode = 'live', words = '', refuseAll = false }: { m
     child.stderr!.on('data', (chunk) => (out += String(chunk)))
     child.on('exit', () => {
       // run.sh: held means wait for a person, anything else is launched again.
-      if (!stopped && !/ outcome=gate-held:/.test(status())) setTimeout(() => !stopped && start(), 200)
+      if (!stopped && !keepAlive && !/ outcome=gate-held:/.test(status())) setTimeout(() => !stopped && start(), 200)
     })
   }
   const stop = async () => {

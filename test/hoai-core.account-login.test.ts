@@ -1,0 +1,335 @@
+/**
+ * An agent keeps its conversation unless its login really changed (ACCTLOOP2, the review of ACCTLOOP1).
+ *
+ * The launcher may start a new session only when the login differs from the account the session
+ * belongs to. Here that is judged on real files: a scratch home, the real launcher, the real account
+ * move code (lib/helper-account-launch.mjs reading a registry on disk) and transcripts with the
+ * session-owner line Claude Code writes. Only claude is a stand-in, and no real login is read.
+ *
+ * Run: npx tsx --test test/hoai-core.account-login.test.ts
+ */
+import { EventEmitter } from 'node:events'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { test as nodeTest, type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+
+import { sessionTranscriptPath, superviseClaude } from '../bin/hoai-core.mjs'
+import { scratchDir } from './helpers/scratch-dirs'
+
+const OLD = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const IDS = ['b', 'c', 'd', 'e', 'f'].map((c) => `${c.repeat(8)}-${c.repeat(4)}-4${c.repeat(3)}-8${c.repeat(3)}-${c.repeat(12)}`)
+const name = (id: string) => (id === OLD ? 'old' : `new${IDS.indexOf(id) + 1}`)
+const BELONGS = 'This session belongs to another account, so nothing was sent. Send a message to choose which account to use.'
+const FINISH = 'Restart Claude Code to finish signing in.'
+const PROFILE = '12345678-1234-4234-8234-123456789012'
+const HOUR = 3_600_000
+
+const test = (what: string, fn: (t: TestContext) => Promise<void>) => nodeTest(what, { timeout: 30_000 }, fn)
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+/** Long enough for many looks at the transcript. */
+const looks = () => wait(120)
+async function until(check: () => boolean, what: string, detail: () => unknown = () => ''): Promise<void> {
+  const deadline = Date.now() + 4_000
+  while (!check()) {
+    if (Date.now() > deadline) assert.fail(`timed out waiting for ${what}: ${JSON.stringify(detail())}`)
+    await wait(3)
+  }
+}
+
+class Child extends EventEmitter {
+  constructor(readonly args: string[], readonly dir: string | null) {
+    super()
+  }
+  kill() {
+    setTimeout(() => this.emit('exit', null, 'SIGTERM'), 1)
+    return true
+  }
+}
+
+function rig(t: TestContext, { owner = 'A' as string | null, env = {} as Record<string, string> } = {}) {
+  const home = realpathSync(scratchDir('hoai-login-'))
+  const cwd = join(home, 'work')
+  const state = join(home, '.bgos-agent', '41')
+  const put = (path: string, text: string) => {
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, text)
+  }
+  const json = (file: string) => (existsSync(join(state, file)) ? JSON.parse(readFileSync(join(state, file), 'utf8')) : null)
+  const login = (who: string, dir = home) => put(join(dir, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: who, organizationUuid: 'o' } }))
+  const clock = { ahead: 0 }
+  const now = () => Date.now() + clock.ahead
+  const line = (id: string, dir: string | null, entry: Record<string, unknown>) => {
+    const path = sessionTranscriptPath(home, cwd, id, dir ?? undefined)
+    mkdirSync(dirname(path), { recursive: true })
+    appendFileSync(path, `${JSON.stringify(entry)}\n`)
+  }
+  const said = (id: string, dir: string | null, over: Record<string, unknown>, message: Record<string, unknown>) =>
+    line(id, dir, { type: 'assistant', timestamp: new Date(now() + 2).toISOString(), ...over, message })
+  /** Claude Code's own record of whose conversation it is, the first line it writes. */
+  const owned = (id: string, who: string, dir: string | null = null) =>
+    line(id, dir, { type: 'session-owner', accountUuid: who, organizationUuid: 'o', sessionId: id })
+
+  put(join(cwd, '.bgos-agent-id'), '41')
+  put(join(state, 'session-id'), OLD)
+  login('A')
+  if (owner) owned(OLD, owner)
+  line(OLD, null, { type: 'assistant', timestamp: '2026-12-01T00:00:00Z', message: { model: 'claude-opus-5-5', content: 'months of work' } })
+
+  const spawns: Child[] = []
+  const prints: string[] = []
+  const ids = [...IDS]
+  const stop = new AbortController()
+  t.after(() => stop.abort())
+  const start = () =>
+    void superviseClaude(['--dangerously-load-development-channels', 'server:bgos'], {
+      platform: 'linux',
+      home,
+      cwd,
+      scriptDir: join(home, 'bin'),
+      env: { BGOS_ASSISTANT_ID: '41', ...env },
+      hasExpect: false,
+      probeIdentityFlag: () => null,
+      pidAlive: () => false,
+      pidProcess: () => null,
+      listProcesses: () => [],
+      fetchImpl: async () => {
+        throw new Error('offline')
+      },
+      print: (l: string) => prints.push(l),
+      writeErr: () => {},
+      spawnImpl: (_file: string, args: string[], o: any) => {
+        const child = new Child(args, o.env.CLAUDE_CONFIG_DIR ?? null)
+        spawns.push(child)
+        return child
+      },
+      generateId: () => ids.shift()!,
+      pollMs: 5,
+      keepAlive: true,
+      sleep: async () => {},
+      now,
+      signal: stop.signal,
+    } as any)
+  const shape = () => spawns.map((c) => `${c.args.includes('--resume') ? 'resume' : 'create'} ${name(c.args.at(-1)!)}${c.dir ? ' on B' : ''}`)
+  return {
+    home,
+    put,
+    login,
+    owned,
+    clock,
+    spawns,
+    start,
+    shape,
+    refuse: (id: string, words = BELONGS, dir: string | null = null) =>
+      said(id, dir, { isApiErrorMessage: true, error: 'invalid_request' }, { model: '<synthetic>', content: [{ type: 'text', text: words }] }),
+    answer: (id: string, dir: string | null = null) => said(id, dir, {}, { model: 'claude-opus-5-5', content: 'ok' }),
+    launched: (n: number, what: string) => until(() => spawns.length === n, what, () => ({ shape: shape(), prints: prints.slice(-5) })),
+    pin: () => name(readFileSync(join(state, 'session-id'), 'utf8').trim()),
+    record: () => json('account-switch.json'),
+    notice: () => json('account-notice.json')?.outcome ?? null,
+    status: () => readFileSync(join(state, 'launch-status'), 'utf8'),
+  }
+}
+
+/** The same agent, with HOAI's registry on disk: a saved login B, and this agent's target in it. */
+function moving(t: TestContext) {
+  const r = rig(t)
+  const root = join(r.home, '.bgos-agent', 'helper-accounts')
+  const B = join(root, PROFILE)
+  const backendUrl = 'http://127.0.0.1:1'
+  r.put(join(r.home, '.bgos-agent', 'watcher', 'credentials.json'), JSON.stringify({ machineId: 'machine-12345', pairingId: 23, backendUrl }))
+  r.put(join(r.home, '.bgos-agent', 'credentials-41.json'), JSON.stringify({ assistantId: 41, userId: 'owner', pairingId: 13, backendUrl }))
+  mkdirSync(B, { recursive: true })
+  r.login('B', B)
+  const target = (value: Record<string, unknown>) =>
+    r.put(
+      join(root, 'registry.json'),
+      JSON.stringify({
+        version: 1, machineId: 'machine-12345', pairingId: 23, backendUrl, ownerUserId: 'owner',
+        accounts: [{ id: PROFILE, label: 'Fixture B' }],
+        targets: { 41: { assistantId: 41, pairingId: 13, ...value } },
+      }),
+    )
+  return { r, B, target }
+}
+
+// -- Finding 1: HOAI's own account move ----------------------------------------------------------------
+
+test('a HOAI account move that ends as failed: the agent goes back to its own login with the SAME conversation, and nothing moves while the move is open', async (t) => {
+  const { r, B, target } = moving(t)
+  target({ choice: PROFILE, transition: { desired: PROFILE, previous: null, pin: OLD } })
+  r.start()
+  await r.launched(1, 'the start on login B')
+  assert.deepEqual(r.shape(), ['resume old on B'])
+  r.refuse(OLD, BELONGS, B)
+  await looks()
+  assert.deepEqual(r.shape(), ['resume old on B'], 'the open move in the registry on disk is waited for')
+  // lib/helper-accounts.mjs finish(), done('failed'): the previous login is the next start's again.
+  target({ choice: null })
+  await r.launched(2, 'the start on its own login')
+  assert.deepEqual(r.shape(), ['resume old on B', 'resume old'])
+  assert.equal(r.pin(), 'old')
+  assert.equal(r.notice(), null, 'nothing was replaced, so the owner is told of no new session')
+  r.answer(OLD)
+  await looks()
+  assert.equal(r.spawns.length, 2)
+})
+
+test('a failed move whose own login is refused as well: one new session, recorded on the login it really runs on, and then the stop', async (t) => {
+  const { r, B, target } = moving(t)
+  target({ choice: PROFILE, transition: { desired: PROFILE, previous: null, pin: OLD } })
+  r.start()
+  await r.launched(1, 'the start on login B')
+  r.refuse(OLD, BELONGS, B)
+  r.login('C')
+  target({ choice: null })
+  await r.launched(2, 'the start on its own login')
+  r.refuse(OLD)
+  await r.launched(3, 'the one new session')
+  assert.deepEqual(r.shape(), ['resume old on B', 'resume old', 'create new1'])
+  r.refuse(IDS[0]!)
+  await until(() => r.notice() === 'fresh_refused', 'the stop')
+  r.clock.ahead += 2 * HOUR
+  await looks()
+  assert.equal(r.spawns.length, 3, 'never a third session')
+})
+
+// -- Finding 2: only a login that differs costs the conversation ---------------------------------------
+
+test('"Restart Claude Code to finish signing in." with the login unchanged: the same session is restarted once, then the agent stops, and no new session is ever started', async (t) => {
+  const r = rig(t)
+  r.start()
+  await r.launched(1, 'the first launch')
+  r.refuse(OLD, FINISH)
+  await r.launched(2, 'the restart Claude asked for')
+  assert.deepEqual(r.shape(), ['resume old', 'resume old'])
+  assert.equal(r.notice(), null)
+  r.refuse(OLD, FINISH)
+  await until(() => r.notice() === 'restart_refused', 'the stop', r.shape)
+  assert.match(r.status(), / outcome=account-refused /)
+  r.clock.ahead += 2 * HOUR
+  r.refuse(OLD, FINISH)
+  await looks()
+  assert.deepEqual(r.shape(), ['resume old', 'resume old'])
+  assert.equal(r.pin(), 'old')
+})
+
+test('"Restart Claude Code ..." with a login nobody can read: still no new session', async (t) => {
+  const r = rig(t, { owner: null })
+  r.put(join(r.home, '.claude.json'), '{}')
+  r.start()
+  await r.launched(1, 'the first launch')
+  r.refuse(OLD, FINISH)
+  await r.launched(2, 'the restart')
+  r.refuse(OLD, FINISH)
+  await until(() => r.notice() === 'restart_refused', 'the stop', r.shape)
+  assert.deepEqual(r.shape(), ['resume old', 'resume old'])
+})
+
+test('"Restart Claude Code ..." again and again in a session that answers in between: at most one restart an hour, always the same session', async (t) => {
+  const r = rig(t)
+  r.start()
+  await r.launched(1, 'the first launch')
+  r.refuse(OLD, FINISH)
+  await r.launched(2, 'the first restart')
+  r.answer(OLD)
+  await looks()
+  r.refuse(OLD, FINISH)
+  await looks()
+  assert.equal(r.spawns.length, 2, 'a second one inside the hour is not restarted')
+  r.answer(OLD)
+  await looks()
+  r.clock.ahead += HOUR
+  r.refuse(OLD, FINISH)
+  await r.launched(3, 'the restart an hour later')
+  assert.deepEqual(r.shape(), ['resume old', 'resume old', 'resume old'])
+})
+
+test('"Restart Claude Code ..." after a real switch: the restart first, and one new session only when that is refused too', async (t) => {
+  const r = rig(t)
+  r.start()
+  await r.launched(1, 'the first launch')
+  r.login('B')
+  r.refuse(OLD, FINISH)
+  await r.launched(2, 'the restart')
+  r.refuse(OLD, FINISH)
+  await r.launched(3, 'the new session')
+  assert.deepEqual(r.shape(), ['resume old', 'resume old', 'create new1'])
+  assert.equal(r.notice(), 'fresh_started')
+})
+
+test('"belongs to another account" while the login IS the session\'s own account: restarted once, then stopped, the conversation kept', async (t) => {
+  const r = rig(t)
+  r.start()
+  await r.launched(1, 'the first launch')
+  r.refuse(OLD)
+  await r.launched(2, 'the restart')
+  r.refuse(OLD)
+  await until(() => r.notice() === 'restart_refused', 'the stop', r.shape)
+  assert.deepEqual(r.shape(), ['resume old', 'resume old'])
+  // The login changes after all: that is proof, and the agent comes back by itself.
+  r.login('B')
+  r.clock.ahead += 61_000
+  await r.launched(3, 'the new session')
+  assert.equal(r.shape()[2], 'create new1')
+})
+
+test('a sign in token in the environment is the login, not the account in .claude.json: the words on the screen decide', async (t) => {
+  const r = rig(t, { env: { CLAUDE_CODE_OAUTH_TOKEN: 'fixture' } })
+  r.start()
+  await r.launched(1, 'the first launch')
+  r.refuse(OLD)
+  await r.launched(2, 'the new session')
+  assert.deepEqual(r.shape(), ['resume old', 'create new1'])
+  // With no login to compare, a session that answered is replaced at most once an hour.
+  r.answer(IDS[0]!)
+  await looks()
+  r.refuse(IDS[0]!)
+  await looks()
+  assert.equal(r.spawns.length, 2)
+  r.clock.ahead += HOUR
+  await r.launched(3, 'the next one, an hour later')
+  assert.equal(r.shape()[2], 'create new2')
+})
+
+// -- Finding 3: back to the first account --------------------------------------------------------------
+
+test('account A, then B, then A again: the old conversation comes back, and B\'s own one after another switch to B', async (t) => {
+  const r = rig(t)
+  r.start()
+  await r.launched(1, 'the first launch')
+  r.login('B')
+  r.refuse(OLD)
+  await r.launched(2, 'the new session on B')
+  r.owned(IDS[0]!, 'B')
+  r.answer(IDS[0]!)
+  await looks()
+  r.login('A')
+  r.refuse(IDS[0]!)
+  await r.launched(3, 'the old conversation')
+  assert.deepEqual(r.shape(), ['resume old', 'create new1', 'resume old'])
+  assert.equal(r.pin(), 'old')
+  assert.equal(r.notice(), 'earlier_resumed')
+  r.answer(OLD)
+  await looks()
+  r.login('B')
+  r.refuse(OLD)
+  await r.launched(4, "B's conversation")
+  assert.equal(r.shape()[3], 'resume new1')
+})
+
+test('a first session that names no owner is never guessed back, but the record still leads to it', async (t) => {
+  const r = rig(t, { owner: null })
+  r.start()
+  await r.launched(1, 'the first launch')
+  r.login('B')
+  r.refuse(OLD)
+  await r.launched(2, 'the new session on B')
+  r.answer(IDS[0]!)
+  await looks()
+  r.login('A')
+  r.refuse(IDS[0]!)
+  await r.launched(3, 'a new session on A')
+  assert.deepEqual(r.shape(), ['resume old', 'create new1', 'create new2'])
+  assert.deepEqual(r.record().sessions.map((s: any) => name(s.sessionId)), ['old', 'new1', 'new2'])
+})

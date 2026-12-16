@@ -14,7 +14,7 @@
  *
  * Run: npx tsx --test test/account-switch-loop.test.ts
  */
-import { readFileSync, readdirSync } from 'node:fs'
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
@@ -127,3 +127,77 @@ for (const [mode, what] of [['dialog', 'is the real 2.1.348 screen, after the de
     assert.equal(rig.keys(), '')
   })
 }
+
+// -- ACCTLOOP2 --------------------------------------------------------------------------------------
+
+test('start up: "Restart Claude Code to finish signing in.", with no login to compare; the same session is restarted once and then held, never replaced', SLOW, async (t) => {
+  if (!ready(t)) return
+  const rig = accountRig({ mode: 'startup', words: 'Restart Claude Code to finish signing in.', signedIn: 'one', refuseAll: true })
+  writeFileSync(join(rig.home, '.claude.json'), '{}')
+  t.after(rig.stop)
+  rig.start()
+  await until(() => / outcome=gate-held:account /.test(rig.status()) && !rig.childRunning(), 'the hold', 60_000, detail(rig))
+  assert.deepEqual(shape(rig), ['resume old refused', 'resume old refused'], detail(rig)())
+  assert.match(rig.status(), / why=gate-refused:account restarted=refused screen="Restart Claude Code to finish signing in\./)
+  assert.equal(rig.pin(), OLD_SESSION)
+  assert.equal(rig.notice()?.outcome, 'restart_refused')
+  assert.equal(rig.keys(), '')
+})
+
+test('start up: switched back to the first account, the real 2.1.348 screen in the new session; the old conversation comes back', SLOW, async (t) => {
+  if (!ready(t)) return
+  const rig = accountRig({ mode: 'dialog' })
+  t.after(rig.stop)
+  rig.start()
+  await until(() => rig.launches().length === 2, 'the new session', 40_000, detail(rig))
+  rig.message()
+  await until(() => rig.answers().length === 1, 'an answer from it', 20_000, detail(rig))
+  rig.setLogin('one')
+  rig.askRestart()
+  await until(() => rig.launches().length === 4, 'the old conversation', 40_000, detail(rig))
+  assert.deepEqual(shape(rig), ['resume old refused', 'create new works', 'resume new refused', 'resume old works'])
+  assert.equal(rig.pin(), OLD_SESSION)
+  assert.equal(rig.notice()?.outcome, 'earlier_resumed')
+  assert.equal(rig.keys(), '')
+})
+
+test('--keep-alive with no terminal, the real 2.1.348 screen: one new session, which stays up and answers', SLOW, async (t) => {
+  if (!ready(t)) return
+  const rig = accountRig({ mode: 'dialog', keepAlive: true })
+  t.after(rig.stop)
+  rig.message()
+  rig.start()
+  await until(() => rig.answers().length > 0, 'an answer', 60_000, detail(rig))
+  await new Promise((resolve) => setTimeout(resolve, 6_000))
+  assert.deepEqual(shape(rig), ['resume old refused', 'create new works'], detail(rig)())
+  assert.equal(rig.childRunning(), true)
+  assert.equal(rig.notice()?.outcome, 'fresh_started')
+  assert.equal(rig.keys(), '', 'the account screen got no key')
+})
+
+test('--keep-alive, the new session refused too: hoai stops there and says why, instead of relaunching for ever', SLOW, async (t) => {
+  if (!ready(t)) return
+  const rig = accountRig({ mode: 'dialog', keepAlive: true, refuseAll: true })
+  t.after(rig.stop)
+  rig.start()
+  await until(() => !rig.childRunning(), 'the stop', 60_000, detail(rig))
+  assert.deepEqual(shape(rig), ['resume old refused', 'create new refused'], detail(rig)())
+  assert.match(rig.status(), / outcome=gate-held:account why=gate-refused:account fresh=refused screen="[^"]*Logged in as /)
+  assert.equal(rig.notice()?.outcome, 'fresh_refused')
+  assert.equal(rig.keys(), '')
+})
+
+test('a healthy session whose old conversation quotes the words, under a live footer the gate block does not know, is left running', SLOW, async (t) => {
+  if (!ready(t)) return
+  const quote = JSON.stringify({ type: 'user', timestamp: '2026-12-15T10:00:00Z', message: { role: 'user', content: 'It says: This session belongs to another account, so nothing was sent.' } })
+  const rig = accountRig({ mode: 'quotes', signedIn: 'one', history: [quote] })
+  t.after(rig.stop)
+  rig.start()
+  await until(() => rig.launches().length === 1, 'the launch', 20_000, detail(rig))
+  // Past the block's own 12 s and the supervised wait.
+  await new Promise((resolve) => setTimeout(resolve, 18_000))
+  assert.deepEqual(shape(rig), ['resume old works'], detail(rig)())
+  assert.match(rig.status(), / outcome=no-live-marker /)
+  assert.equal(rig.pin(), OLD_SESSION)
+  assert.equal(rig.notice(), null)
+})

@@ -19,7 +19,9 @@
  *                     dialog         what a live agent on 2.1.348 showed: the development channels gate, and once
  *                                    that is answered the account screen (test/fixtures/gate-paints.json), where
  *                                    Enter is Exit Claude Code
- *   words             the refusal to use (default: the 2.1.347 sentence)
+ *                     quotes         nothing is refused: the old conversation, painted again, quotes the words, and
+ *                                    the live footer is one the gate block does not know
+ *   words            the refusal to use (default: the 2.1.347 sentence)
  *   messages.jsonl    the owner's messages; one not answered yet is delivered again to every new
  *                     launch, as the daemon does
  * It writes launches.jsonl (one line per session launch), answers.jsonl and keys (the bytes it was sent,
@@ -94,10 +96,16 @@ function begin() {
 }
 
 function live() {
-  process.stdout.write('\x1b[2J\x1b[H Claude Code\r\n\r\n\x1b[6Gbypass\x1b[13Gpermissions\x1b[25Gon (shift+tab to cycle)\r\n')
+  process.stdout.write(
+    mode === 'quotes' && resumed
+      ? `\x1b[2J\x1b[H Claude Code\r\n\r\n  ${WORDS}\r\n\r\n all permissions granted\r\n`
+      : '\x1b[2J\x1b[H Claude Code\r\n\r\n\x1b[6Gbypass\x1b[13Gpermissions\x1b[25Gon (shift+tab to cycle)\r\n',
+  )
   const dir = join(process.env.CLAUDE_CONFIG_DIR || join(process.env.HOME, '.claude'), 'projects', process.cwd().replace(/[^a-zA-Z0-9]/g, '-'))
   mkdirSync(dir, { recursive: true })
   const transcript = join(dir, `${sessionId}.jsonl`)
+  // Whose conversation it is, as the real CLI writes it into a new one (2.1.329 on).
+  if (!existsSync(transcript)) append(transcript, { type: 'session-owner', accountUuid: `uuid-${login}`, organizationUuid: `org-${login}`, sessionId })
   const record = (type, extra, message) =>
     append(transcript, { isSidechain: false, type, uuid: randomUUID(), timestamp: new Date().toISOString(), ...extra, message: { role: type, ...message }, sessionId, cwd: process.cwd() })
   const seen = new Set()

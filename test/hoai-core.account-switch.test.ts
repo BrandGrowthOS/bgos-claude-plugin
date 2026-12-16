@@ -191,6 +191,7 @@ test('a later switch, after the new session worked, gets its own new session', a
   h.refuse(OLD)
   await until(() => h.spawns.length === 2, 'the new session')
   h.answer(NEW)
+  h.files.set(CLAUDE_JSON, login('three'))
   h.refuse(NEW)
   await until(() => h.spawns.length === 3, 'the second new session')
   assert.deepEqual(h.session(2), ['--session-id', THIRD])

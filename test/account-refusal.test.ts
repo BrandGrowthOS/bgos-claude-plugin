@@ -11,18 +11,25 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
+  accountNoticeBody,
   accountNoticeText,
   accountRefusalIn,
+  accountRefusalWords,
+  accountScreenIn,
+  accountSwitchBody,
   decideAccountRefusal,
-  isAccountRefusalText,
-  isAccountRefusedLaunch,
   loginKeyOf,
   ownerMainChat,
   parseAccountNotice,
   parseAccountSwitch,
   postAccountNotice,
+  quotesAccountRefusal,
+  rememberSession,
+  sameLogin,
+  sessionOwnerKey,
 } from '../lib/account-refusal.mjs'
-import { createAccountNoticeIntake } from '../lib/account-notice.ts'
+import { accountNoticeChat, createAccountNoticeIntake } from '../lib/account-notice.ts'
+import { createChatOwnership } from '../lib/chat-ownership.ts'
 import { POSTED_BY_CONNECTION, POSTED_BY_FIELD } from '../lib/session-status-contract.ts'
 
 const OLD = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -46,71 +53,126 @@ const answer = (s: number, text = 'done') => line(s, {}, { model: 'claude-opus-5
 const owner = (s: number, text: string) => JSON.stringify({ type: 'user', timestamp: at(s), message: { role: 'user', content: text } })
 const since = (s: number) => Date.parse(at(s))
 
-test('the words: the 2.1.347 sentence, its variant and the two neighbours are the account case; other refusals are not', () => {
-  for (const words of WORDS) assert.equal(isAccountRefusalText(words), true, words)
+test('the words: which ones say the account is another one, which only asks for a restart, and that other refusals are neither', () => {
+  for (const words of WORDS) assert.equal(accountRefusalWords(words), words.startsWith('Restart') ? 'sign_in' : 'account', words)
   for (const words of [
     '',
     'Please run /login',
     'Nothing was sent: the computer running this session is offline.',
+    "Nothing was sent: this session's sign-in couldn't be confirmed. Try again. If this continues, start a new session.",
     'The owner wrote: This session belongs to another account, so nothing was sent.',
   ]) {
-    assert.equal(isAccountRefusalText(words), false, words)
+    assert.equal(accountRefusalWords(words), null, words)
   }
 })
 
 test('the transcript: refused only while the newest word of the session itself, since this launch, is the refusal', () => {
-  const table: Array<[string, string[], number, { refused: boolean; answered: boolean }]> = [
-    ['a refused first message', [owner(1, 'hi'), refusal(2)], 0, { refused: true, answered: false }],
-    ['refused in the middle of its life', [answer(1), owner(2, 'hi'), refusal(3)], 0, { refused: true, answered: true }],
-    ['an answer after it ends it', [refusal(1), owner(2, 'hi'), answer(3)], 0, { refused: false, answered: true }],
-    ['a refusal from before this launch', [refusal(1)], 5, { refused: false, answered: false }],
-    ["a subagent's refusal", [refusal(1, WORDS[0], { isSidechain: true })], 0, { refused: false, answered: false }],
-    ['the owner quoting it', [owner(1, WORDS[0]!)], 0, { refused: false, answered: false }],
-    ['the agent quoting it', [answer(1, WORDS[0])], 0, { refused: false, answered: true }],
-    ['another refused request', [refusal(1, 'Prompt is too long')], 0, { refused: false, answered: false }],
-    ['a torn line', ['{"type":"assis', refusal(2)], 0, { refused: true, answered: false }],
-    ['nothing at all', [], 0, { refused: false, answered: false }],
+  const table: Array<[string, string[], number, { refused: string | null; answeredAt: number | null }]> = [
+    ['a refused first message', [owner(1, 'hi'), refusal(2)], 0, { refused: 'account', answeredAt: null }],
+    ['refused in the middle of its life', [answer(1), owner(2, 'hi'), refusal(3)], 0, { refused: 'account', answeredAt: since(1) }],
+    ['an answer after it ends it', [refusal(1), owner(2, 'hi'), answer(3)], 0, { refused: null, answeredAt: since(3) }],
+    ['a refusal from before this launch', [refusal(1)], 5, { refused: null, answeredAt: null }],
+    ["a subagent's refusal", [refusal(1, WORDS[0], { isSidechain: true })], 0, { refused: null, answeredAt: null }],
+    ['the owner quoting it', [owner(1, WORDS[0]!)], 0, { refused: null, answeredAt: null }],
+    ['the agent quoting it', [answer(1, WORDS[0])], 0, { refused: null, answeredAt: since(1) }],
+    ['another refused request', [refusal(1, 'Prompt is too long')], 0, { refused: null, answeredAt: null }],
+    ['a torn line', ['{"type":"assis', refusal(2)], 0, { refused: 'account', answeredAt: null }],
+    ['an answer with no time', [line(1, { timestamp: undefined }, { model: 'm', content: 'x' })], 0, { refused: null, answeredAt: 0 }],
+    ['nothing at all', [], 0, { refused: null, answeredAt: null }],
   ]
   for (const [what, lines, from, want] of table) assert.deepEqual(accountRefusalIn(lines.join('\n'), since(from)), want, what)
-  for (const words of WORDS) assert.equal(accountRefusalIn(refusal(1, words), since(0)).refused, true, words)
-  assert.deepEqual(accountRefusalIn(null, 0), { refused: false, answered: false })
+  for (const words of WORDS) assert.equal(accountRefusalIn(refusal(1, words), since(0)).refused, accountRefusalWords(words), words)
+  assert.deepEqual(accountRefusalIn(null, 0), { refused: null, answeredAt: null })
+})
+
+const A = 'aaa.o1'
+const B = 'bbb.o1'
+const HOUR = 3_600_000
+const NONE = parseAccountSwitch(null)
+/** What the launcher does about a refused session, as one word (and the session, when it goes back to one). */
+const decide = (over: Record<string, unknown>) => {
+  const out: any = decideAccountRefusal({ sessionId: OLD, words: 'account', record: NONE, owner: A, login: B, answeredAt: null, now: 10 * HOUR, ...over } as any)
+  return out.action === 'resume' ? `resume ${out.sessionId === OLD ? 'old' : 'fresh'}` : out.action === 'stop' ? `stop ${out.outcome}` : out.action
+}
+
+test('a new session only for a login that differs: what the transcript and .claude.json say outranks the words', () => {
+  assert.equal(decide({}), 'fresh')
+  assert.equal(decide({ login: A }), 'restart', 'the same login, whatever the words say')
+  assert.equal(decide({ login: A, record: { ...NONE, restarted: { sessionId: OLD, at: 1 } } }), 'stop restart_refused')
+  assert.equal(decide({ login: null }), 'fresh', "nothing to compare: Claude's own words say it is another account")
+  assert.equal(decide({ owner: null }), 'fresh')
+  assert.equal(decide({ owner: 'aaa.', login: A }), 'fresh', 'an owner with no organization is not known to be the same login')
+  // The sentence that asks for a restart gets one, and is never proof by itself.
+  for (const login of [A, B, null]) assert.equal(decide({ words: 'sign_in', login }), 'restart', String(login))
+  const restarted = { ...NONE, restarted: { sessionId: OLD, at: 5 * HOUR } }
+  assert.equal(decide({ words: 'sign_in', login: A, record: restarted }), 'stop restart_refused')
+  assert.equal(decide({ words: 'sign_in', login: null, record: restarted }), 'stop restart_refused')
+  assert.equal(decide({ words: 'sign_in', record: restarted }), 'fresh', 'restarted already, and the login really differs')
+  assert.equal(decide({ words: 'sign_in', login: A, record: restarted, answeredAt: 6 * HOUR }), 'restart', 'it answered since, hours ago')
+  assert.equal(decide({ words: 'sign_in', login: A, record: restarted, answeredAt: 5.5 * HOUR, now: 5.6 * HOUR }), 'stop restart_refused', 'not twice in an hour')
 })
 
 test('one new session per account switch: the new one refused before it ever answered is the end, unless the login changed again', () => {
-  const record = { fromSession: OLD, freshSession: FRESH, login: 'aaa', stopped: false }
-  const decide = (over: Record<string, unknown>) => decideAccountRefusal({ sessionId: FRESH, record, answered: false, login: 'aaa', ...over })
-  assert.equal(decide({ sessionId: OLD, record: null }), 'fresh', 'the first refusal')
-  assert.equal(decide({ sessionId: OLD }), 'fresh', 'an older session, put back by hand')
-  assert.equal(decide({}), 'stop', 'the new session is refused too')
-  assert.equal(decide({ login: null }), 'stop', 'a login that cannot be read is no proof of another switch')
-  assert.equal(decide({ record: { ...record, login: null } }), 'stop')
-  assert.equal(decide({ login: 'bbb' }), 'fresh', 'the owner signed in to yet another account')
-  assert.equal(decide({ answered: true }), 'fresh', 'it worked, so this is a later switch')
+  const record = { ...NONE, freshSession: FRESH, at: 9.5 * HOUR, sessions: [{ sessionId: OLD, login: A }, { sessionId: FRESH, login: B }] }
+  const fresh = (over: Record<string, unknown>) => decide({ sessionId: FRESH, record, owner: null, ...over })
+  assert.equal(fresh({}), 'stop fresh_refused', 'the new session is refused too')
+  assert.equal(fresh({ owner: A }), 'stop fresh_refused', 'the login it was started on outranks the owner line, or this would never end')
+  assert.equal(fresh({ login: null }), 'stop fresh_refused', 'a login that cannot be read is no proof of another switch')
+  assert.equal(fresh({ login: 'ccc.o1' }), 'fresh', 'the owner signed in to yet another account')
+  assert.equal(fresh({ answeredAt: HOUR }), 'restart', 'it worked, and the login is still the same')
+  assert.equal(fresh({ answeredAt: HOUR, login: null }), 'stop fresh_refused', 'no login to compare: not again inside the hour')
+  assert.equal(fresh({ answeredAt: HOUR, login: null, now: 10.5 * HOUR }), 'fresh')
 })
 
-test('the record of the switch is read back whole or not at all', () => {
-  const record = { schemaVersion: 1, fromSession: OLD, freshSession: FRESH, login: 'aaa', stopped: true }
-  assert.deepEqual(parseAccountSwitch(JSON.stringify(record)), { fromSession: OLD, freshSession: FRESH, login: 'aaa', stopped: true })
-  for (const raw of [null, '', '{', '[]', '{}', JSON.stringify({ ...record, freshSession: 'x' }), JSON.stringify({ ...record, schemaVersion: 2 })]) {
-    assert.equal(parseAccountSwitch(raw), null, String(raw))
-  }
+test('a login this agent had a session on before gets that session back, when it can be resumed there', () => {
+  const record = { ...NONE, freshSession: FRESH, at: 1, sessions: [{ sessionId: OLD, login: A }, { sessionId: FRESH, login: B }] }
+  assert.equal(decide({ sessionId: FRESH, record, login: A, answeredAt: 2 }), 'resume old')
+  assert.equal(decide({ sessionId: OLD, record, login: B, answeredAt: 2 }), 'resume fresh')
+  assert.equal(decide({ sessionId: FRESH, record, login: A, answeredAt: 2, resumable: () => false }), 'fresh', 'no transcript on this login')
+  assert.equal(decide({ sessionId: FRESH, record: { ...record, sessions: [{ sessionId: OLD, login: null }, record.sessions[1]] }, login: A, answeredAt: 2 }), 'fresh', 'a session nobody knows the owner of is never guessed')
 })
 
-test("the login is a short mark of the account and organization, never the owner's own details", () => {
-  const file = (account: string, org = 'o1') => JSON.stringify({ oauthAccount: { accountUuid: account, organizationUuid: org, emailAddress: 'owner@example.com' } })
-  assert.match(loginKeyOf(file('u1'))!, /^[0-9a-f]{12}$/)
-  assert.equal(loginKeyOf(file('u1')), loginKeyOf(file('u1')))
-  assert.notEqual(loginKeyOf(file('u1')), loginKeyOf(file('u2')))
-  assert.notEqual(loginKeyOf(file('u1')), loginKeyOf(file('u1', 'o2')))
+test('the record: what the launcher wrote comes back, anything else is left out, and it never grows without end', () => {
+  const record = { freshSession: FRESH, at: 5, sessions: [{ sessionId: OLD, login: A }, { sessionId: FRESH, login: null }], restarted: { sessionId: OLD, at: 4 }, stopped: FRESH }
+  assert.deepEqual(parseAccountSwitch(accountSwitchBody(record)), record)
+  for (const raw of [null, '', '{', '[]', '{}', JSON.stringify({ ...record, schemaVersion: 2 })]) assert.deepEqual(parseAccountSwitch(raw), NONE, String(raw))
+  assert.deepEqual(parseAccountSwitch(JSON.stringify({ schemaVersion: 1, freshSession: 'x', at: 'y', sessions: [1, { sessionId: 'z' }], restarted: { sessionId: OLD }, stopped: {} })), NONE)
+  let sessions = rememberSession([], OLD, null)
+  sessions = rememberSession(sessions, FRESH, B)
+  assert.deepEqual(rememberSession(sessions, OLD, A), [{ sessionId: FRESH, login: B }, { sessionId: OLD, login: A }])
+  assert.deepEqual(rememberSession(sessions, FRESH, A).at(-1), { sessionId: FRESH, login: B }, 'the login it was known by stays')
+  for (let i = 0; i < 40; i++) sessions = rememberSession(sessions, `s${i}`, null)
+  assert.equal(sessions.length, 16)
+})
+
+test("the login is a short mark of the account and organization, never the owner's own details, and a transcript's owner reads the same", () => {
+  const file = (account: string, org: string | undefined = 'o1') => JSON.stringify({ oauthAccount: { accountUuid: account, organizationUuid: org, emailAddress: 'owner@example.com' } })
+  const ownerLine = (account: string, org?: string) => JSON.stringify({ type: 'session-owner', accountUuid: account, organizationUuid: org, sessionId: OLD })
+  assert.match(loginKeyOf(file('u1'))!, /^[0-9a-f]{12}\.[0-9a-f]{12}$/)
   for (const raw of [null, '', '{', '{}', '{"oauthAccount":{}}']) assert.equal(loginKeyOf(raw), null)
+  const ownedBy = (account: string, org?: string) => sessionOwnerKey(`{"type":"mode"}\n${ownerLine(account, org)}\n{"torn`)
+  assert.equal(sameLogin(ownedBy('u1', 'o1'), loginKeyOf(file('u1'))), true)
+  assert.equal(sameLogin(ownedBy('u2', 'o1'), loginKeyOf(file('u1'))), false)
+  assert.equal(sameLogin(ownedBy('u1', 'o2'), loginKeyOf(file('u1'))), false, 'the same person in another organization')
+  assert.equal(sameLogin(ownedBy('u1'), loginKeyOf(file('u1'))), null, 'no organization named: not known')
+  assert.equal(sameLogin(null, loginKeyOf(file('u1'))), null)
+  // Only Claude Code's own line counts, not a message that quotes one.
+  assert.equal(sessionOwnerKey(owner(1, ownerLine('u1', 'o1'))), null)
+  assert.equal(sessionOwnerKey(null), null)
+})
+
+test('a conversation that quotes a refusal anywhere is known, however the words are broken over lines', () => {
+  for (const raw of [owner(1, WORDS[0]!), answer(1, 'It said "Restart Claude Code\nto finish signing in."'), refusal(1, WORDS[3])]) assert.equal(quotesAccountRefusal(raw), true, raw)
+  for (const raw of [null, '', owner(1, 'the session and the account'), answer(1)]) assert.equal(quotesAccountRefusal(raw), false, String(raw))
 })
 
 test("the launch status: refused for the account is the block's own verdict, never the words on the screen", () => {
   const at = '2026-12-15 20:00:00 '
-  assert.equal(isAccountRefusedLaunch(`${at}outcome=gate-held:account why=gate-refused:account answered=[] screen="x" tries=3`), true)
-  assert.equal(isAccountRefusedLaunch(`${at}outcome=exited-during-startup why=gate-refused:account answered=[] rc=1`), true)
-  assert.equal(isAccountRefusedLaunch(`${at}outcome=gate-held:login why=gate-refused:login answered=[] screen=" why=gate-refused:account "`), false)
-  assert.equal(isAccountRefusedLaunch(null), false)
+  assert.equal(accountScreenIn(`${at}outcome=gate-held:account why=gate-refused:account answered=[] screen="x" tries=3`), 'account')
+  assert.equal(accountScreenIn(`${at}outcome=exited-during-startup why=gate-refused:account answered=[] rc=1`), 'account')
+  assert.equal(accountScreenIn(`${at}outcome=gate-held:unfinished why=gate-refused:unfinished answered=[] screen="x" tries=3`), 'sign_in')
+  assert.equal(accountScreenIn(`${at}outcome=gate-held:login why=gate-refused:login answered=[] screen=" why=gate-refused:account "`), null)
+  assert.equal(accountScreenIn(null), null)
 })
 
 const notice = (over: Record<string, unknown> = {}) =>
@@ -121,6 +183,17 @@ test("the owner's words: the sentence from the brief, and one that says where it
   const stopped = accountNoticeText(parseAccountNotice(notice({ key: `${FRESH}:fresh_refused`, outcome: 'fresh_refused' }))!)
   assert.match(stopped, /^Claude refuses this agent on the account this computer is signed in to now, in a new session too, so it stopped there\. /)
   assert.match(stopped, /sign in to Claude .* with the account this agent should use, then restart the agent and send your last message again\.$/)
+  // ACCTLOOP2: no new session was started here, so none is claimed.
+  const kept = accountNoticeText({ outcome: 'restart_refused' })
+  assert.match(kept, /a restart did not help, so it stopped there\. Its conversation is kept\. .*restart the agent and send your last message again\.$/)
+  assert.doesNotMatch(kept, /new session|account switch/)
+  assert.match(accountNoticeText({ outcome: 'earlier_resumed' }), /^Went back to the conversation this agent had on the account signed in now/)
+  for (const outcome of ['fresh_started', 'earlier_resumed', 'fresh_refused', 'restart_refused']) {
+    assert.equal(parseAccountNotice(accountNoticeBody({ sessionId: FRESH, outcome, at: 0 }))?.outcome, outcome)
+  }
+  // Going back to the same session a second time is news again, not a duplicate the daemon drops.
+  const key = (at: number) => parseAccountNotice(accountNoticeBody({ sessionId: OLD, outcome: 'earlier_resumed', at }))?.key
+  assert.notEqual(key(0), key(1_000))
 })
 
 test('a notice file is taken only when every field is one the launcher writes', () => {
@@ -172,6 +245,24 @@ test("the launcher's own post goes to the owner's main chat with this agent, nev
   assert.equal(ownerMainChat('nonsense', 900, 'kc'), null)
 })
 
+test("the daemon's half picks the owner's chat the same way: with nobody named and two main chats, it posts nowhere", () => {
+  const pick = (rows: Array<{ id: number; kind?: string; userId?: string }>) => {
+    const ownership = createChatOwnership('kc')
+    for (const { id, kind = 'main', userId } of rows) ownership.noteRow({ chatId: id, kind, userId })
+    return accountNoticeChat({ mainChatIds: rows.filter((r) => (r.kind ?? 'main') === 'main').map((r) => String(r.id)), ownership })
+  }
+  assert.equal(pick([{ id: 2 }, { id: 4 }]), null, 'no guess')
+  assert.equal(pick([{ id: 4 }]), '4')
+  assert.equal(pick([{ id: 2, userId: 'guest' }, { id: 4, userId: 'kc' }]), '4')
+  assert.equal(pick([{ id: 2, userId: 'guest' }]), null)
+  assert.equal(pick([{ id: 2, userId: 'guest' }, { id: 4 }]), null, 'one of them may still be somebody else again')
+  assert.equal(pick([{ id: 9, kind: 'group', userId: 'kc' }]), null)
+  // A chat the owner was seen writing in is the owner's, whatever the rows leave out.
+  const seen = createChatOwnership('kc')
+  seen.noteAuthor('4', 'kc')
+  assert.equal(accountNoticeChat({ mainChatIds: ['2', '4'], ownership: seen }), '4')
+})
+
 test("the launcher posts with the agent's own pairing, marked as the connection's words, and any failure is a plain false", async () => {
   const calls: Array<{ url: string; init: any }> = []
   const server = (over: { inbox?: unknown; status?: number } = {}) => async (url: string, init: any) => {
@@ -203,5 +294,5 @@ test('server.ts posts the notice from the agent folder the launcher writes to, t
   const source = readFileSync(join(import.meta.dirname, '..', 'server.ts'), 'utf8')
   const wiring = source.slice(source.indexOf('createAccountNoticeIntake({'))
   assert.match(wiring.slice(0, 400), /pathJoin\(limitNoticeDir, ACCOUNT_NOTICE_FILE_NAME\)/)
-  assert.match(wiring.slice(0, 400), /post: postOwnerNotice/)
+  assert.match(wiring.slice(0, 400), /post: \(text\) => postOwnerNotice\(text, accountNoticeChat\(\{ mainChatIds, ownership: chatOwnership \}\)\)/)
 })

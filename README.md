@@ -243,7 +243,7 @@ agent comes back by itself once the cause is fixed.
 | 6 | `identity-conflict` (and, with no service id to fall back on, `identity-ambiguous` or no identity at all) | The folder does not say which ONE agent it is: its `.bgos-agent-id` pin and `.mcp.json` name different agents, or nothing names one on a host with several. Make them agree, or pair the folder (`hoai pair <CODE>` from inside it). |
 | 7 | `identity-mismatch` | The folder belongs to another agent than the one the service was installed for. Reinstall the service from this agent's own folder. |
 | 8 | `expect-missing` | No `expect` on the service PATH, so claude would sit on its first screen. Install expect (`apt install expect`; macOS ships it). |
-| 9 | `gate-unrecognised`, `gate-unreadable:<gate>`, `gate-repeated:<gate>`, `gate-selection-stuck:<gate>`, `gate-refused:account`, `gate-refused:login`, `gate-refused:theme`, `gate-held:<gate>` | A Claude Code startup screen hoai will not answer for anyone, or one that stayed up after the key hoai read off it (`why=key-ignored:<gate>`); its words are in the status line. After 60 s unanswered, that launch's claude is ended (by its recorded pid) and the next launch waits longer; the third in a row (or the first "Select login method" or "Choose the text style" screen, which are never answered) is `gate-held:<gate>`, and run.sh stops relaunching and says why in `agent.log`. Answer it once by hand (`hoai` in the folder), then `hoai-agent restart`. The account screens ("Started as another account", "This session belongs to another account") are never answered either; see "After a Claude account switch" below. |
+| 9 | `gate-unrecognised`, `gate-unreadable:<gate>`, `gate-repeated:<gate>`, `gate-selection-stuck:<gate>`, `gate-refused:account`, `gate-refused:unfinished`, `gate-refused:login`, `gate-refused:theme`, `gate-held:<gate>` | A Claude Code startup screen hoai will not answer for anyone, or one that stayed up after the key hoai read off it (`why=key-ignored:<gate>`); its words are in the status line. After 60 s unanswered, that launch's claude is ended (by its recorded pid) and the next launch waits longer; the third in a row (or the first "Select login method" or "Choose the text style" screen, which are never answered) is `gate-held:<gate>`, and run.sh stops relaunching and says why in `agent.log`. Answer it once by hand (`hoai` in the folder), then `hoai-agent restart`. The account screens ("Started as another account", "This session belongs to another account", "Restart Claude Code to finish signing in") are never answered either; see "After a Claude account switch" below. |
 | 10 | `exited-during-startup` | claude exited before its session was up (the screens it answered first are listed). A resume gets one fresh retry. Run `hoai doctor` in the folder. |
 | 11 | `live-but-not-signed-in` | claude came up signed out. Run `claude` in a terminal, sign in with the subscription account, then restart. |
 
@@ -252,14 +252,32 @@ account it began on. On another account it refuses every message in it ("This
 session belongs to another account, so nothing was sent. ..."), and restarting
 the same session changes nothing. An unattended hoai (the always-on service, or
 `--keep-alive`) reads that refusal, in the session or on the start up screen, and
-starts ONE new session on the account signed in now. Nothing is copied: the old
-conversation stays on disk and with the other account. The agent's chat says so
-once. If the new session is refused too, hoai stops there, tells the owner once,
-and writes `account-refused` (the session stays up) or `gate-held:account ...
-fresh=refused` (it never came up) to `launch-status`. Sign in with the account
-the agent should use, then restart the agent. `~/.bgos-agent/<id>/account-switch.json`
-remembers the new session, so the rule holds across restarts. A hoai you run
-yourself in a terminal leaves the choice to you.
+compares the account the conversation belongs to (its transcript names it) with
+the one signed in now:
+
+- They differ: hoai starts ONE new session on the account signed in now. Nothing
+  is copied: the old conversation stays on disk and with the other account. Sign
+  in to that account again, and hoai goes back to the old conversation the next
+  time Claude refuses the newer one.
+- They are the same, or Claude only says "Restart Claude Code to finish signing
+  in.": hoai restarts the same session once. The conversation is never replaced
+  for this.
+- One of them cannot be read: only Claude's own words that the session belongs to
+  another account count as a difference.
+
+The agent's chat says once when the conversation changed. If the session is
+refused again after that, hoai stops there, tells the owner once, and writes
+`account-refused` (the session stays up) or `gate-held:account ...` with
+`fresh=refused` or `restarted=refused` (it never came up) to `launch-status`. Sign
+in with the account the agent should use, then restart the agent.
+`~/.bgos-agent/<id>/account-switch.json` remembers the sessions and what was done,
+so the rule holds across restarts. While HOAI's own move to a saved account is
+open, that move decides; when it fails, the agent goes back to its own login and
+its own conversation. A hoai you run yourself in a terminal leaves the choice to
+you. On Windows there is no `expect` to read the start up screen, so there only a
+refusal inside the session is seen: for an agent that stops on the account screen
+itself, hoai starts no new session, and it answers again once you answer that
+screen.
 
 `run.sh` writes its own outcomes before hoai runs: `plugin-root-missing` and
 `node-missing` (exit 2: reinstall the plugin, or install Node.js),
@@ -278,7 +296,9 @@ own session, after 5 s, 10 s, 20 s, 40 s and then 60 s for every further quick
 exit (back to 5 s once a session has stayed up), and records
 `keep-alive-relaunch`, or `crash-loop` for three exits inside five minutes, in
 launch-status. Ending the task (TERM or HUP) stops it without a relaunch. It
-works the same on macOS and Linux, for an agent you keep running by hand.
+works the same on macOS and Linux, for an agent you keep running by hand, with or
+without a terminal. There it also stops, instead of relaunching, when the account
+signed in refuses the agent on its start up screen (exit 9, see above).
 
 **A start that is not proven healthy is relaunched once.** On Windows every
 launch shows the dev-channels gate, and a hidden helper
