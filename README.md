@@ -233,12 +233,29 @@ launchd / systemd --user
   what the agent is meant to run on now: after you choose another Claude
   login for it, the login you chose; for an agent on a provider key, that
   provider. A Restart also leaves the agent alone, and says why, when its
-  folder does not say which agent it is and more than one agent is paired
+  folder does not say which agent it is and it is not the only agent paired
   here (put a `.bgos-agent-id` file with its number into the folder), and
-  when another Claude Code is open in its folder (close it first). When the
+  when another Claude Code is open in its folder (close it first). A second
+  Claude Code that the agent itself started is the agent's own: on Mac and
+  Linux it is closed with the agent's session, found by the process number and
+  start time noted before anything was ended. When the
   node it was started with is gone after an upgrade, the node its PATH finds
   now is run and used. When a Restart does not go through, the agent says the
-  reason in your chat with it: names of settings, never a value.
+  reason in your chat with it: names of settings, never a value. A start by
+  hand drops such a message that was not said yet.
+  The record also notes two things the launcher read about saved logins:
+  whether they were switched off for it (`HOAI_HELPER_ACCOUNTS=false`) and the
+  pairing file it was pointed at (`BGOS_CREDENTIALS_PATH`). A start by the
+  Helper sets both from the record, never from the Helper's own environment,
+  so the agent comes back on the same Claude login. If the saved login you
+  chose for the agent is gone from this computer, Restart leaves the agent
+  alone and asks you to choose one. Cloud settings such as `AWS_REGION`,
+  `AWS_PROFILE` or `GOOGLE_CLOUD_PROJECT` are part of the account only while
+  that provider's switch (`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`,
+  `CLAUDE_CODE_USE_FOUNDRY`) is on for the agent. For an agent on a provider
+  key, the Helper asks the server which provider is chosen for it now, with
+  the agent's own pairing; if the server cannot say, a new start would stop,
+  so the agent is left running.
 - **The agent is told its own name.** `~/.bgos-agent/<id>/identity.md` (written
   at pairing, refreshed by the daemon at boot) rides every launch and relaunch
   as `--append-system-prompt-file`, so a global `~/.claude/CLAUDE.md` that names
