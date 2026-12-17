@@ -156,6 +156,8 @@ export type WorldOptions = {
   slow?: boolean
   /** One question where a program runs takes this computer that long. */
   foldersTakeMs?: number
+  /** RESTARTFIX10: only that many of those questions, from the first one on; the later ones take no time. */
+  foldersSlowFor?: number
   /** RESTARTFIX9: that many questions of the Helper where a program runs are not answered, from the first
    *  one on, or from the `foldersFailFrom`th. Whatever starts the agent does get its answers. */
   foldersFail?: number
@@ -853,14 +855,15 @@ export function restartWorld(opts: WorldOptions = {}) {
     exec: async (file: string, args: string[], eo?: { timeoutMs?: number }) => {
       if (o.slow) clock.advance(file === 'ps' ? 10_000 : args[0] === 'print' ? 19_000 : 0)
       const asksFolders = (file === 'lsof' && args.includes('cwd')) || file === 'readlink'
-      if (asksFolders) clock.advance(Math.min(o.foldersTakeMs ?? 0, eo?.timeoutMs ?? Infinity))
+      const foldersTakeMs = folderAsks < (o.foldersSlowFor ?? Infinity) ? (o.foldersTakeMs ?? 0) : 0
+      if (asksFolders) clock.advance(Math.min(foldersTakeMs, eo?.timeoutMs ?? Infinity))
       if (file === 'ps' && listFails) return answer(1, '', 'ps: busy')
       if (file === 'ps') return answer(0,`${[psLine(1, 0, '/sbin/init', lstart(0)), ...[...procs].map(([pid, p]) => psLine(pid, p.ppid, p.cmd || '?', lstart(p.at)))].join('\n')}\n`)
       if (file === 'powershell.exe' && args.includes('-Command')) return answer(0, winRows())
       // The folder a program runs in: lsof on a Mac, /proc on Linux. Windows has no such question.
       if (asksFolders) {
         folderAsks += 1
-        if ((o.foldersTakeMs ?? 0) > (eo?.timeoutMs ?? Infinity)) return { ...answer(null), timedOut: true }
+        if (foldersTakeMs > (eo?.timeoutMs ?? Infinity)) return { ...answer(null), timedOut: true }
         const from = o.foldersFailFrom ?? 1
         if (folderAsks >= from && folderAsks < from + (o.foldersFail ?? 0)) return answer(1)
       }
