@@ -18,6 +18,7 @@
  */
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -33,7 +34,10 @@ import { defaultExecSync } from '../lib/service-supervision.mjs'
 
 const POSIX = process.platform !== 'win32'
 const ID = '912'
-const SID = '8c1f0000-0000-4000-8000-0000000000c0'
+// Its own in every run. The Helper knows an agent's claude by its session id, on the whole computer: with
+// one fixed id, two copies of this file running at once (two lanes, or a reviewer beside the suite) each
+// took the other's claude for its own agent's and ended it (the review of round 5, open point 8).
+const SID = randomUUID()
 const OLD = '0.91.7'
 const CURRENT = '0.92.30'
 
