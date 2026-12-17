@@ -215,6 +215,13 @@ test('RESTARTFIX9: readFoldersTwice asks once more for the folders it was not to
     assert.deepEqual(await ask([{ 5: '/a' }, { 6: '/b' }]), { cwds: { 5: '/a', 6: '/b' }, untold: [] }, platform)
     assert.deepEqual(calls.at(-1), { pids: [6], timeoutMs: FOLDERS_AGAIN_TIMEOUT_MS }, platform)
     assert.deepEqual(await ask([{ 5: '/a' }]), { cwds: { 5: '/a' }, untold: [6] }, platform)
+    // The second question takes what the caller can spare, read after the first, and none at all without it.
+    for (const [spare, asked] of [[4_000, 4_000], [60_000, FOLDERS_AGAIN_TIMEOUT_MS], [999, null], [-5, null]] as Array<[number, number | null]>) {
+      const res = await readFoldersTwice({ platform, exec: computer([{ 5: '/a' }, { 6: '/b' }]) as any, pids: [5, 6], pidAlive: () => true, spareMs: () => spare })
+      assert.deepEqual(res.untold, asked === null ? [6] : [], `${platform}, ${spare} ms to spare`)
+      assert.equal(calls.length, once + (asked === null ? 0 : 1), `${platform}, ${spare} ms to spare`)
+      if (asked !== null) assert.equal(calls.at(-1)!.timeoutMs, asked, `${platform}, ${spare} ms to spare`)
+    }
     assert.deepEqual(await ask([{ 5: '/a' }], [5]), { cwds: { 5: '/a' }, untold: [] }, `${platform}: ended since, it runs nowhere`)
   }
 })

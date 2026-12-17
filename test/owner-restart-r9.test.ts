@@ -20,6 +20,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { AVA, ELSEWHERE_CLAUDE_PID, SECOND_CLAUDE_PID, assertNoSecrets, restartWorld, type RestartWorld, type WorldOptions } from './helpers/restart-world.ts'
+import { JOB_MS, RUNNING, SERVICES } from './helpers/restart-sweep.ts'
 import { buildRestartNotice, parseRestartNotice, restartNoticeText } from '../lib/restart-notice.mjs'
 
 type Terminal = Awaited<ReturnType<RestartWorld['go']>>
@@ -138,6 +139,33 @@ test('RESTARTFIX9 finding 2: with its old claude ended already, a folder nobody 
   const terminal = await w.go()
   assertBack(w, terminal, 'hung')
   assert.ok(w.kills.some(([pid]) => pid === ELSEWHERE_CLAUDE_PID), 'the case: it was started while the Restart ran')
+})
+
+test('RESTARTFIX9 finding 2: asking again takes only time the job has to spare, however slow the question is', async () => {
+  function* slowQuestions(): Generator<WorldOptions> {
+    for (const running of RUNNING) {
+      for (const service of SERVICES) {
+        // On a Mac one question is about all the programs, on Linux each is a question of its own.
+        for (const beside of [{ ownSecondClaude: 'started-later' }, { otherAgent: true, ownSecondClaude: 'started-later', platform: 'darwin' }, { stranger: true }] as WorldOptions[]) {
+          for (const also of [{}, { slow: true }, { slow: true, stuck: true }, { slow: true, daemonOutlives: true }, { slow: true, comesBack: false }] as WorldOptions[]) {
+            // Ten seconds is as long as the second question may take, fifteen is more than that.
+            for (const foldersTakeMs of [10_000, 15_000]) {
+              for (const foldersFail of [0, 1, ALWAYS]) yield { ...running, ...service, ...beside, ...also, foldersTakeMs, foldersFail }
+            }
+          }
+        }
+      }
+    }
+  }
+  let runs = 0
+  for (const opts of slowQuestions()) {
+    const w = restartWorld(opts)
+    const all = told(w, await w.go(), JSON.stringify(opts))
+    assert.ok(w.tookMs() <= JOB_MS, `took ${w.tookMs()} ms: ${all}`)
+    assert.ok(w.sessions() <= 1, `two sessions: ${all}`)
+    runs += 1
+  }
+  assert.ok(runs >= 9_360, `${runs} combinations`)
 })
 
 test('RESTARTFIX9 finding 2: the owner reads what it is and what to do, and the Helper says so once', () => {
