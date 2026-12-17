@@ -14,6 +14,7 @@ import assert from 'node:assert/strict'
 import {
   ACCOUNT_KEY_NAMES,
   BRAIN_APPLIED_FILE_NAME,
+  BRIDGE_MODEL_NAMES,
   NO_START_RECORD,
   PROVIDER_SETTING_NAMES,
   STARTED_FROM_RECORD_ENV,
@@ -282,6 +283,16 @@ test("a launcher's own bridge to a provider is nobody's account: its address and
   // And the Helper never hands a bridge on to the start it makes.
   const next = startEnvFromRecord({ record, env: { ...bridgeEnv(5), BGOS_ASSISTANT_ID: '913' } })
   assert.deepEqual([next.HOAI_PROVIDER_BRIDGE, next.ANTHROPIC_AUTH_TOKEN, next.ANTHROPIC_BASE_URL, next.BGOS_ASSISTANT_ID], [undefined, undefined, undefined, undefined])
+  // Nor the model names that bridge set: they are its provider's, and without the bridge they would
+  // start this agent asking its own account for a model it does not have.
+  const models = Object.fromEntries(BRIDGE_MODEL_NAMES.map((name) => [name, 'vendor/model-x']))
+  const fromBridged = startEnvFromRecord({ record, env: { ...bridgeEnv(5), ...models } })
+  assert.deepEqual(BRIDGE_MODEL_NAMES.filter((name) => fromBridged[name] !== undefined), [])
+  const tokenOnly = startEnvFromRecord({ record, env: { PATH: own.PATH, HOME: own.HOME, ANTHROPIC_AUTH_TOKEN: 'hoai-local-9', ...models } })
+  assert.deepEqual(BRIDGE_MODEL_NAMES.filter((name) => tokenOnly[name] !== undefined), [], 'an older launcher marks its bridge by the token alone')
+  // With no bridge in the Helper's environment a model name is the person's own choice, and stays.
+  const plain = startEnvFromRecord({ record, env: { PATH: own.PATH, HOME: own.HOME, ANTHROPIC_MODEL: 'claude-of-my-choice' } })
+  assert.equal(plain.ANTHROPIC_MODEL, 'claude-of-my-choice')
 })
 
 test('after the start: a provider agent is held to the provider its launcher names, and to no Claude login', () => {
