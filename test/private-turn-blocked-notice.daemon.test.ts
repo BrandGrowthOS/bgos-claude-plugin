@@ -11,7 +11,7 @@ import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
@@ -24,6 +24,7 @@ import { appendEvent } from '../bin/hoai-hook.mjs'
 import { recordPrivateBoundary } from '../bin/hoai-private-turn-hook.mjs'
 import { attachedMarkerPath, floorKey } from '../lib/floor-state.mjs'
 import { privateMarkerPath, privateUnmarkedPath } from '../lib/private-turn.mjs'
+import { PRIVATE_HELD_BACK_NOTICE, privateStateFolderNotice } from '../lib/private-turn-failure.mjs'
 import { SessionTranscriptBinder } from '../lib/session-binding.ts'
 import { renderChannel } from './helpers/private-turn-host.ts'
 
@@ -78,6 +79,10 @@ test('a message the hook had to block is answered in its chat with one line aski
       mkdirSync(dirname(trace), { recursive: true })
       writeFileSync(trace, '')
     }
+    // Round 6, ruling 1: at first this daemon cannot write there.
+    const traces = join(home, '.bgos-plugin-state', 'private-turn-unmarked')
+    const shut = named && process.getuid?.() !== 0
+    if (shut) chmodSync(traces, 0o500)
     const transport = new StdioClientTransport({
       ...(named ? { command: claude, args: ['-c', '"$0" "$@"; exit $?', bun, join(PLUGIN, 'server.ts')] } : { command: bun, args: [join(PLUGIN, 'server.ts')] }),
       cwd: folder, stderr: 'pipe',
@@ -101,6 +106,15 @@ test('a message the hook had to block is answered in its chat with one line aski
     const refused = /could not be verified/
     assert.doesNotMatch(await listChats(), refused, 'the trace of a claude that is gone bars nothing')
 
+    if (shut) {
+      const warned = () => posts.filter((post) => post.text === privateStateFolderNotice(join(home, '.bgos-plugin-state'), 'EACCES'))
+      await until(() => warned().length > 0, 'the owner was told that the state folder cannot be written')
+      await pause(6000)
+      chmodSync(traces, 0o700)
+      await until(() => log.includes('the state folder can be written again'), 'the daemon saw that it can be written again')
+      assert.deepEqual(warned().map((post) => post.chatId), [CHAT], 'once, in the owner\'s chat')
+    }
+
     const state = join(home, '.bgos-plugin-state')
     const session = randomUUID()
     const project = new SessionTranscriptBinder(folder, { claudeHome: join(home, '.claude') }).projectDirectory
@@ -117,7 +131,7 @@ test('a message the hook had to block is answered in its chat with one line aski
       text: 'Check the list.', messageType: 'standard', files: [], lane: 'owner',
     })
     await until(() => cards.length === 1, 'the message reached Claude Code')
-    const block = (input: string) => spawnSync(process.execPath, ['--import', pathToFileURL(join(PLUGIN, 'test/helpers/marker-fault.mjs')).href, join(PLUGIN, 'bin/hoai-private-turn-hook.mjs')], {
+    const block = (input: string) => spawnSync(process.execPath, ['--import', pathToFileURL(join(PLUGIN, 'test/helpers/marker-fault.mjs')).href, join(PLUGIN, 'bin/hoai-private-turn-hook.mjs'), 'UserPromptSubmit'], {
       env: {
         PATH: process.env.PATH, HOME: home, USERPROFILE: home, SystemRoot: process.env.SystemRoot, ...hookEnv,
         HOAI_TEST_MARKER_FAULT: JSON.stringify({ marker: privateMarkerPath(state, floorKey(folder)), writes: 'always', inPlace: true, remove: true }),
@@ -142,6 +156,13 @@ test('a message the hook had to block is answered in its chat with one line aski
     assert.equal(block(whole.slice(0, whole.indexOf('the second one'))).status, 2)
     await until(() => told().length > 1, 'the owner was told again')
     assert.deepEqual(told().map((post) => post.chatId), [CHAT, CHAT])
+
+    // Round 6, ruling 2: one that arrives empty names nobody, so the owner is told.
+    assert.equal(block('').status, 2)
+    const heldBack = () => posts.filter((post) => post.text === PRIVATE_HELD_BACK_NOTICE)
+    await until(() => heldBack().length > 0, 'the owner was told that a message was held back')
+    assert.deepEqual(heldBack().map((post) => post.chatId), [CHAT])
+    assert.equal(told().length, 2)
 
     // The review's F1, through the daemon's own tool gate. A shared person's message reaches the owner's turn, the turn
     // stops, and their prompt then runs with no marker and no forwarder line.
@@ -190,6 +211,19 @@ test('a message the hook had to block is answered in its chat with one line aski
     await pause(1500)
     assert.match(await listChats(), refused, 'nor once the daemon read the line of the typed prompt')
     await stopped('the Stop ended it')
+
+    // The review of 62ac1484, F1: her cut card in the same session, whose transcript is no longer in the folder that the
+    // attached entry of this very folder names.
+    const moved = { ...submission(renderChannel(cards[3]!.content, cards[3]!.meta)), transcript_path: join(dirname(project), 'moved', `${session}.jsonl`) }
+    assert.equal(spawnSync(process.execPath, [join(PLUGIN, 'bin/hoai-private-turn-hook.mjs'), 'UserPromptSubmit'], {
+      env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, SystemRoot: process.env.SystemRoot, ...hookEnv }, input: JSON.stringify(moved).slice(0, -2), encoding: 'utf8',
+    }).status, 1)
+    const said = await listChats()
+    assert.match(said, refused, 'she is not the owner')
+    assert.match(said, /Claude session in this agent's folder|in this session/, 'and the refusal says why')
+    await pause(2500)
+    assert.match(await listChats(), refused, 'nor once the daemon looked again')
+    await stopped('the Stop of that session ended it')
 
     // The review of 223e583e, H1: after a /clear her cut card is the first prompt of a session this daemon has read nothing
     // of, and another claude in the folder runs a turn at the same marker.

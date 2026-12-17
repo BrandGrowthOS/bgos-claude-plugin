@@ -865,22 +865,23 @@ for (const [how, cut] of [
   })
 }
 
-test('a blocked prompt that names no message tells nobody, and the log says so and why', () => {
+test('a blocked prompt that names no message tells nobody in a chat, or the owner when it came cut, and the log says so and why', () => {
   const a = agent()
   a.turn(a.deliver(ALICE, '20'))
   const owner = a.deliver(OWNER, '10', 'my secret plan')
   const card = JSON.stringify(asChannel(owner, '10', 102))
-  const nobody = 'blocked, nobody told in a chat: the prompt names no message'
-  for (const payload of [
-    JSON.stringify({ ...owner, prompt: 'typed in the terminal, quoting <channel chat_id="10" message_id="102">' }),
-    card.slice(0, card.indexOf('message_id')),
-  ]) {
+  const blocked = (payload: string) => {
     const result = a.hook(payload, STUCK)
     assert.equal(result.status, 2)
     assert.match(result.stderr, /could not establish the private tool turn/, 'the terminal shows it')
-    assert.equal(a.logLines().at(-1).result, nobody)
+    return a.logLines().at(-1).result
   }
+  assert.equal(blocked(JSON.stringify({ ...owner, prompt: 'typed in the terminal, quoting <channel chat_id="10" message_id="102">' })), 'blocked, nobody told in a chat: the prompt names no message')
   assert.deepEqual(a.notes(), [], 'no note is left that no daemon could ever act on')
+  // Round 6, ruling 2: one that is cut may be anybody's message, so the folder's daemon tells the owner.
+  assert.equal(blocked(card.slice(0, card.indexOf('message_id'))), 'blocked, the prompt did not run and names no message; note left for the daemon of its folder to tell the owner')
+  assert.equal(a.notes().length, 1)
+  rmSync(privateBlockedDir(a.root), { recursive: true })
 
   writeFileSync(privateBlockedDir(a.root), 'a file where the folder goes')
   assert.equal(a.hook(owner, STUCK).status, 2)

@@ -231,8 +231,8 @@ import { readHostRecord, vaultHostDir } from './lib/vault-host.mjs'
 import { ensureAutoHost } from './lib/vault-host-auto.mjs'
 import { createScheduleGrantRuns, holdChannelCardsDuringGrantedRun, requireBoardsTurn, scheduleGrantOf } from './lib/schedule-grant-run.mjs'
 import { createQuietTurns, createServerQuietSwitch, holdChannelCardsDuringQuietTurn, quietCardOf, quietTurnEnabled, voiceQuietCard } from './lib/quiet-turn.mjs'
-import { createPrivateTurnTracker, emailSendBasis, PRIVATE_TURN_REFUSAL, PRIVATE_UNTRACKED_TAG, privateActor, privateBeginLine, privateSenderUserId, privateContextPath, privateMarkerPath, privateRepeatLine, privateRevokeLine, publishPrivateContext, requireEmailSendTurn, requirePrivateTurn, turnAwarePrivateTurn, voiceDispatchActor } from './lib/private-turn.mjs'
-import { createBlockedPromptNotices } from './lib/private-turn-failure.mjs'
+import { createPrivateTurnTracker, emailSendBasis, PRIVATE_TURN_REFUSAL, PRIVATE_UNTRACKED_TAG, privateActor, privateBeginLine, privateSenderUserId, privateContextPath, privateMarkerPath, privateRepeatLine, privateRevokeLine, probePrivateUnmarked, publishPrivateContext, requireEmailSendTurn, requirePrivateTurn, turnAwarePrivateTurn, voiceDispatchActor } from './lib/private-turn.mjs'
+import { createBlockedPromptNotices, createStateFolderWatch } from './lib/private-turn-failure.mjs'
 import { createFireLedger, createPostedButtons, privateFireKey, privateFiresPath, privateEndedLine, privateReplayLine, privateTapCard, privateUnrecordedLine } from './lib/private-turn.mjs'
 import {
   AGENT_EMAIL_OUTBOUND_FILES_PATH,
@@ -11817,8 +11817,19 @@ function privateCliStartedAt(): number | null {
 }
 // A message the private turn hook had to block never reached the agent: its sender is told in the chat it came from
 // (board row 01a28032). Posted as the agent's answer, since that message is over: the sender sends it again.
+// One that came so damaged that it names no message is told to the owner, and so is a state folder that cannot be written,
+// which holds messages back without a trace (Data's rulings, round 6): in the owner's own chat, as the deaf warning is.
+const tellOwnerPrivateTurn = async (text: string): Promise<boolean> => {
+  const chat = deafNoticeChat({ pendingChatId: '', mainChatIds, ownership: chatOwnership })
+  if (!chat) return false
+  await sendConnectionNotice(chat, text)
+  return true
+}
+const stateFolderWatch = createStateFolderWatch({ root: FLOOR_STATE_ROOT, probe: () => probePrivateUnmarked(FLOOR_STATE_ROOT), tellOwner: tellOwnerPrivateTurn, log })
 const blockedPromptNotices = createBlockedPromptNotices({
   root: FLOOR_STATE_ROOT,
+  keys: FLOOR_KEYS,
+  tellOwner: tellOwnerPrivateTurn,
   deliveryOfTag: privateTurns.deliveryOfTag,
   tagOfMessage: privateTurns.tagOfMessage,
   post: async (chatId, text, messageId) => {
@@ -11962,6 +11973,7 @@ function publishBrowserPrivateTurn(): void {
       path: privateContextPath(FLOOR_STATE_ROOT, ASSISTANT_ID),
       secret: AUTH.mode === 'pairing' ? AUTH.pairingToken : AUTH.apiKey,
       assistantId: ASSISTANT_ID, ownerUserId: USER_ID, claudePid: agentClaudePid(),
+      held: turn ? '' : privateTurns.unmarked({ markerPaths: PRIVATE_MARKER_PATHS })?.refusal ?? '',
       turn,
     })
   } catch { /* An absent or expired context refuses private tools. */ }
@@ -21937,7 +21949,7 @@ async function main(): Promise<void> {
   // while this daemon holds the pairing lock, so a passive daemon never does.
   setInterval(() => { agentStatePublisher.tick(); claudeStamper.tick(); publishBrowserPrivateTurn() }, AGENT_STATE_TICK_MS).unref()
   // A message the private turn hook blocked: only the lock holder delivered it, so only it tells the sender.
-  setInterval(() => { if (lockHeld) void blockedPromptNotices.tick() }, 1_000).unref()
+  setInterval(() => { if (lockHeld) { void blockedPromptNotices.tick(); void stateFolderWatch.tick() } }, 1_000).unref()
   // Threads phase 1: the worktree of a thread closed more than 7 days ago goes.
   setInterval(() => {
     void threadLanes

@@ -35,6 +35,9 @@ function describeEntry({ key, state, pid, projectDir }) {
   return `${key}: unreadable`
 }
 
+/** The session's own folder: the CLI's project folder, else the one it works in, or ''. */
+const ownFolder = (payload, env) => envText(env, 'CLAUDE_PROJECT_DIR') || (typeof payload?.cwd === 'string' ? payload.cwd : '')
+
 /**
  * This session's marker: { path } under the key whose live daemon serves this session, else { path: null, why, stale },
  * `why` null when there is nothing to say (a standalone CLI session: nothing attached, no marker, no managed tools).
@@ -51,27 +54,31 @@ function describeEntry({ key, state, pid, projectDir }) {
  * daemon reads that SessionEnd line, and each says the entry it took names the ended session (the final review).
  * `own`: every marker of this session at such keys, live or closed, which a prompt that runs unmarked must find closed.
  * `near`: every key its daemon may read, so where such a prompt leaves its trace: a session a /clear just started has
- * written no marker yet (the review of 76d9ba92, G2). A key in use (an attached entry, a marker, `own` among them) or of
- * a folder the session was started in, unless its entry says it is another agent's: never a transcript's word when the
- * payload named none. With a `path`, that one is both.
+ * written no marker yet (the review of 76d9ba92, G2). The key of the session's own folder (`home`: the CLI's project
+ * folder, else its working one) always, whatever the entry there says or where its daemon was found: that entry can name
+ * other transcripts while the daemon still serves this session, and a prompt then ran with no trace anybody read (the
+ * review of 62ac1484, F1). Any other key in use (an attached entry, a marker) or of a folder the session was started in,
+ * unless its entry says it is another agent's: never a transcript's word when the payload named none.
  */
 function managedMarker(payload, env) {
   const root = floorStateRoot(env)
   const folders = sessionFolders(payload, env)
   const projectFolder = envText(env, 'CLAUDE_PROJECT_DIR')
   const transcriptPath = typeof payload?.transcript_path === 'string' ? payload.transcript_path : ''
-  const base = projectFolder || (typeof payload?.cwd === 'string' ? payload.cwd : '')
+  const base = ownFolder(payload, env)
   const sessionId = String(payload?.session_id ?? '').trim()
   const endedSession = (candidate) => {
     const marker = readPrivateJson(privateMarkerPath(root, candidate), 2048)
     return typeof marker?.ended === 'string' ? marker.ended : ''
   }
+  const home = floorKey(base)
   const { key, seen, daemon, ended } = findOwnAttachedKey({ root, folders, transcriptPath, projectFolder, base, sessionId, endedSession })
   if (key) {
     const path = privateMarkerPath(root, key)
-    return { root, path, stale: [], holding: [], own: [path], near: [path], daemon, ended }
+    return { root, path, stale: [], holding: [], own: [path], near: [...new Set([key, home || key])].map((each) => privateMarkerPath(root, each)), daemon, ended }
   }
-  const held = new Set(seen.filter((entry) => ['other-project', 'older-daemon', 'other-session'].includes(entry.state)).map((entry) => entry.key))
+  // At `home` an entry that names other transcripts keeps this session from its own marker there no more than from its trace.
+  const held = new Set(seen.filter((entry) => ['older-daemon', 'other-session'].includes(entry.state) || (entry.state === 'other-project' && entry.key !== home)).map((entry) => entry.key))
   const keys = folders.map(floorKey).filter(Boolean)
   const markers = keys
     .map((candidate) => ({ key: candidate, path: privateMarkerPath(root, candidate), marker: readPrivateJson(privateMarkerPath(root, candidate), 2048) }))
@@ -81,7 +88,7 @@ function managedMarker(payload, env) {
   const own = markers.filter((entry) => sessionId && (entry.marker.sessionId === sessionId || entry.marker.staleTurn === sessionId) && !held.has(entry.key)).map((entry) => entry.path)
   const foreign = new Set(seen.filter((entry) => entry.state === 'older-daemon' || (entry.state === 'other-project' && transcriptPath)).map((entry) => entry.key))
   const inUse = new Set([...seen.map((entry) => entry.key), ...[projectFolder, envText(env, 'BGOS_LAUNCH_CWD'), String(payload?.cwd ?? '')].map(floorKey)])
-  const near = keys.filter((candidate) => !foreign.has(candidate) && (inUse.has(candidate) || existsSync(privateMarkerPath(root, candidate))))
+  const near = keys.filter((candidate) => candidate === home || (!foreign.has(candidate) && (inUse.has(candidate) || existsSync(privateMarkerPath(root, candidate)))))
     .map((candidate) => privateMarkerPath(root, candidate))
   if (seen.length === 0 && markers.length === 0) return { root, path: null, why: null, stale, holding, own, near }
   const found = seen.length > 0 ? seen.map(describeEntry).join('; ') : 'none of them has a daemon attached'
@@ -147,8 +154,8 @@ function markerIsClosed(path) {
  * take the turn for the owner's, since the prompt's forwarder line can be late or, for a payload cut short, never written
  * (the review of 74fa7b15, F1). Every live marker of the session is closed first, holding its CLI turn (closeMarkers); one
  * already closed is left as it is, since the next prompt of this CLI turn names it as the gap it followed. Throws when a
- * marker stays live, when the trace cannot be written, and when the prompt does not say whose session it is in, so that no
- * Stop could be told to be its own: the prompt must not run then.
+ * marker stays live, when the trace cannot be written or has no folder to be left for, and when the prompt does not say
+ * whose session it is in, so that no Stop could be told to be its own: the prompt must not run then.
  *
  * `typed` is the one exception: the payload is whole, nothing failed, and the prompt is plainly nobody else's words, so it
  * keeps the owner's tools while the daemon is still starting, as it does once the daemon runs. The turn it was typed into
@@ -159,7 +166,9 @@ function runUnmarked({ own, near, path }, sessionId, env, typed = false) {
   if (!own.every(markerIsClosed)) throw new Error('The private tool turn before this prompt could not be closed.')
   if (typed && held) return
   if (!sessionId) throw new Error('The prompt does not say whose session it is in.')
-  leavePrivateUnmarked(!path && isGroupLaneSession(env) ? own : near, sessionId)
+  const lane = !path && isGroupLaneSession(env)
+  if (!lane && near.length === 0) throw new Error('The prompt does not say which folder its session is in.')
+  leavePrivateUnmarked(lane ? own : near, sessionId)
 }
 
 /** Is this whole prompt plainly typed: no channel card, or anything else this plugin puts on one, in it? */
@@ -363,25 +372,45 @@ async function recordWithRetry(payload, report) {
 /** The plain fields a payload starts with (strings whole, anything bare up to its comma), as far as they go. */
 const LEADING_FIELDS = /^\{(?:,?"[^"\\]*":(?:"(?:[^"\\]|\\.)*"|[\w.+-]+(?=,)))*/
 
+/** The events this hook is registered for. */
+const EVENTS = ['UserPromptSubmit', 'Stop', 'SessionEnd', 'PreToolUse', 'SubagentStart']
+
 /**
- * What a payload that is not whole JSON still says when it is a prompt: the CLI writes the event and the session before
- * the prompt's text, so one cut short (or too large to read) names them. Null for any other event, which stays refused,
- * and for one whose event is not among its own leading plain fields (a tool input can quote one). `prompt` is what came
- * of it, for the delivery tags and the card's opening tag of a blocked one only (noteBlockedPrompt): it decides nothing.
+ * A whole payload as the event this process was started for (`registered`: hooks.json gives it as the argument), else as
+ * the one it names itself (an older registration), or null when neither says; and what is wrong with it, or ''. One that
+ * does not name its event may be a prompt, so it must not pass as if nothing was wrong (the review of 62ac1484, F2).
  */
-function cutPrompt(raw) {
-  const head = LEADING_FIELDS.exec(raw.slice(0, 64 * 1024))?.[0]
-  if (!head) return null
-  try {
-    const fields = JSON.parse(`${head}}`)
-    if (fields.hook_event_name !== 'UserPromptSubmit') return null
-    const rest = raw.slice(head.length).replace(/^,"prompt":"/, '').replaceAll('\\"', '"')
-    return { ...fields, prompt: typeof fields.prompt === 'string' ? fields.prompt : rest }
-  } catch { return null }
+function heardAs(registered, whole) {
+  const fields = whole && typeof whole === 'object' && !Array.isArray(whole) ? whole : {}
+  const event = registered || fields.hook_event_name
+  if (!EVENTS.includes(event)) return { payload: null, wrong: 'The hook payload names no event.' }
+  const wrong = fields.hook_event_name !== event ? 'The hook payload does not name the event the hook was started for.'
+    : event === 'UserPromptSubmit' && typeof fields.prompt !== 'string' ? 'The hook payload holds no prompt.'
+    : event === 'PreToolUse' && typeof fields.tool_name !== 'string' ? 'The hook payload names no tool.' : ''
+  return { payload: { ...fields, hook_event_name: event }, wrong }
+}
+
+/**
+ * What a payload that is not whole JSON still says: the CLI writes the session and the event before the prompt's text, so
+ * one cut short (or too large to read) names them. Which event it is, `registered` says. Without that, null for anything
+ * but a prompt, which stays refused, and for one whose event is not among its own leading plain fields (a tool input can
+ * quote one). `prompt` is what came of it, for the delivery tags and the card's opening tag of a blocked one only
+ * (noteBlockedPrompt): it decides nothing.
+ */
+function cutPayload(registered, raw) {
+  const head = LEADING_FIELDS.exec(raw.slice(0, 64 * 1024))?.[0] ?? ''
+  let fields = {}
+  try { fields = JSON.parse(`${head || '{'}}`) } catch { /* Nothing in it can be read. */ }
+  if (!registered && fields.hook_event_name !== 'UserPromptSubmit') return null
+  const rest = raw.slice(head.length).replace(/^,"prompt":"/, '').replaceAll('\\"', '"')
+  return { ...fields, hook_event_name: registered || fields.hook_event_name, prompt: typeof fields.prompt === 'string' ? fields.prompt : rest }
 }
 
 export async function main() {
+  const registered = EVENTS.includes(process.argv[2]) ? process.argv[2] : ''
   let payload = null
+  // Whether the payload came whole and says what its event says. One that did not proves nothing about who is calling.
+  let sound = false
   const chunks = []
   try {
     let size = 0
@@ -390,8 +419,13 @@ export async function main() {
       if (size > 16 * 1024 * 1024) throw new Error('Private tool turn payload is too large.')
       chunks.push(chunk)
     }
-    payload = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-    if (payload?.hook_event_name === 'PreToolUse') {
+    const raw = Buffer.concat(chunks).toString('utf8')
+    if (raw.trim() === '') throw new Error('The hook payload was empty.')
+    const heard = heardAs(registered, JSON.parse(raw))
+    payload = heard.payload
+    if (heard.wrong) throw new Error(heard.wrong)
+    sound = true
+    if (payload.hook_event_name === 'PreToolUse') {
       const refusal = privateToolRefusal(payload, process.env, (updatedInput) => {
         process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput } }))
       })
@@ -428,14 +462,14 @@ export async function main() {
       }
     }
   } catch (error) {
-    payload ??= cutPrompt(Buffer.concat(chunks).toString('utf8'))
+    payload ??= cutPayload(registered, Buffer.concat(chunks).toString('utf8'))
     const event = payload?.hook_event_name
     // Why, for whoever looks into it: every failure leaves a line beside the marker (lib/private-turn-failure.mjs).
     const root = floorStateRoot(process.env)
     const logged = (result) => logHookFailure(root, { event, error, result })
     if (event === 'PreToolUse' || event === 'SubagentStart') {
-      // A helper whose turn cannot be checked is refused; the main agent is not.
-      const refused = event === 'PreToolUse' && String(payload?.agent_id ?? '').trim() !== ''
+      // A helper whose turn cannot be checked is refused; the main agent is not. A payload that is not sound may be a helper's.
+      const refused = event === 'PreToolUse' && (!sound || String(payload?.agent_id ?? '').trim() !== '')
       logged(refused ? 'helper tool refused' : 'let through')
       if (refused) {
         process.stderr.write('HOAI refused this private tool: the turn that started this helper agent could not be checked.\n')
@@ -462,8 +496,9 @@ export async function main() {
     }
     // Letting the next prompt run with the old marker would expose another person's profile. Exit 2 drops the prompt, so
     // the daemon is left a note and tells its sender in the chat (createBlockedPromptNotices), or the log says why nobody
-    // can be told.
-    logged(event === 'UserPromptSubmit' ? `blocked, ${noteBlockedPrompt(root, payload)}` : 'blocked')
+    // can be told. One that did not come whole may be anybody's message, so without a name it is told to the agent's owner.
+    const note = event === 'UserPromptSubmit' ? noteBlockedPrompt(root, payload, sound ? '' : floorKey(ownFolder(payload, process.env))) : ''
+    logged(note === '' ? 'blocked' : `blocked, ${note}`)
     process.stderr.write(`HOAI could not establish the private tool turn (${why}). Check the local agent state directory, then retry the prompt.\n`)
     process.exitCode = 2
   }

@@ -200,7 +200,7 @@ test('the daemon\'s refusal line quotes why the hook wrote no marker, and a late
   assert.equal(runHook(payload, vera.env()).status, 1)
   assert.equal(tracker.begin({ prompt, sessionId: vera.session, promptId: payload.prompt_id }), 'opened')
   const why = tracker.explain({ markerPaths: [vera.markerPath] })
-  assert.match(why, /waiting for its marker/)
+  assert.match(why, /^a prompt ran with no marker in this agent's folder/)
   assert.match(why, new RegExp(`; the private turn hook of session ${vera.session} wrote no marker at \\d\\d:\\d\\d:\\d\\dZ: no live daemon attached`))
   assert.ok(!why.includes('\n'))
   assert.equal(readPrivateJson(privateUnservedPath(root, vera.session), 2048)?.promptId, payload.prompt_id, 'the note names its own submission')

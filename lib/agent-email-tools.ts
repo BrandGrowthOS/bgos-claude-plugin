@@ -45,7 +45,7 @@
 //
 // No em or en dashes anywhere in this file (project copy rule).
 
-import { EMAIL_SEND_REFUSAL } from './private-turn.mjs'
+import { EMAIL_SEND_REFUSAL, PRIVATE_UNMARKED_REFUSAL_LEAD } from './private-turn.mjs'
 import { AGENT_EMAIL_OUTBOUND_MAX_FILES, emailFilesCountWords, outboundFileLexicalRefusal, readOutboundFiles, type OutboundFileCtx, type OutboundReadAll } from './email-outbound-files.ts'
 import { scanText } from './secret-scan.ts'
 import { isOwnSendingTool } from './hard-floor.ts'
@@ -548,9 +548,10 @@ export function emailToolNeedsTurn(name: string, rawArgs: unknown): boolean {
   return name === EMAIL_SEND_TOOL || (name === EMAIL_DRAFT_TOOL && emailCallNamesFiles(rawArgs))
 }
 
-/** The words for a call the turn check refused: a files call hears rule 2 in plain words, any other the check's own. */
+/** The words for a call the turn check refused: a files call hears rule 2 in plain words, any other the check's own.
+ *  One refused because a prompt ran with no marker hears that in either case, since nothing else helps it. */
 export function emailTurnRefusalText(name: string, rawArgs: unknown, message: string): string {
-  return emailCallNamesFiles(rawArgs) ? emailFilesTurnRefusal(name) : message
+  return emailCallNamesFiles(rawArgs) && !message.startsWith(PRIVATE_UNMARKED_REFUSAL_LEAD) ? emailFilesTurnRefusal(name) : message
 }
 
 /**

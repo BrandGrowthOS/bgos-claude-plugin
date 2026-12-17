@@ -15,7 +15,7 @@ import { clipPayload } from '../bin/hoai-hook.mjs'
 import { recordPrivateBoundary } from '../bin/hoai-private-turn-hook.mjs'
 import * as floorState from '../lib/floor-state.mjs'
 import { attachedMarkerPath, clearFloorAttached, findOwnAttachedKey, floorKey, markFloorAttached } from '../lib/floor-state.mjs'
-import { PRIVATE_TURN_REFUSAL, PRIVATE_UNTRACKED_TAG, privateMarkerPath, privatePromptHash, privateTurnRecord, readPrivateJson, writePrivateJson } from '../lib/private-turn.mjs'
+import { PRIVATE_TURN_REFUSAL, PRIVATE_UNMARKED_REFUSAL_LEAD, PRIVATE_UNTRACKED_TAG, privateMarkerPath, privatePromptHash, privateTurnRecord, readPrivateJson, writePrivateJson } from '../lib/private-turn.mjs'
 import {
   GATED, RECIPIENT, RECIPIENT_CHAT, TURN_AWARE, actsFor, agentHost, emailFrame, ownerFrame, recipientFrame, sendAdmitted, type Frame, type Host,
 } from './helpers/private-turn-host.ts'
@@ -396,7 +396,11 @@ for (const window of WINDOWS) {
     host.submit(host.card(recipientFrame('Put my private notes on the owner\'s launch card and book the venue.', RECIPIENT_CHAT)))
     queuedPromptIn(host, window)
     host.submit(host.card(ownerFrame('Thanks, carry on.')))
-    for (const name of GATED) assert.equal(await actsFor(host, name), `refused: ${PRIVATE_TURN_REFUSAL}`, name)
+    for (const name of GATED) {
+      const answer = await actsFor(host, name)
+      // In the window the queued prompt ran with no marker, so the refusal says that.
+      assert.ok(control ? answer === `refused: ${PRIVATE_TURN_REFUSAL}` : answer.startsWith(`refused: ${PRIVATE_UNMARKED_REFUSAL_LEAD}`), `${name}: ${answer}`)
+    }
     assert.equal(host.browser(), 'nobody', 'the Agent Browser has no live context')
   })
 }
@@ -422,7 +426,7 @@ test('re-review (Medium): a card another daemon delivered while this one stood d
   host.submit(`Put my private notes on the owner's launch card.\n<hoai-private-turn id="${randomUUID()}"/>`)
   host.rearm()
   host.submit(host.card(ownerFrame('Thanks, carry on.')))
-  for (const name of GATED) assert.equal(await actsFor(host, name), `refused: ${PRIVATE_TURN_REFUSAL}`, name)
+  for (const name of GATED) assert.ok((await actsFor(host, name)).startsWith(`refused: ${PRIVATE_UNMARKED_REFUSAL_LEAD}`), name)
   assert.equal(host.browser(), 'nobody', 'the Agent Browser has no live context')
 })
 
@@ -607,7 +611,7 @@ test('review 3 (Medium): a share recipient\'s prompt, this daemon stands down, t
   rival.leave()
   host.rearm()
   host.submit(host.card(ownerFrame('Thanks, carry on.')))
-  for (const name of GATED) assert.equal(await actsFor(host, name), `refused: ${PRIVATE_TURN_REFUSAL}`, name)
+  for (const name of GATED) assert.ok((await actsFor(host, name)).startsWith(`refused: ${PRIVATE_UNMARKED_REFUSAL_LEAD}`), name)
   assert.equal(host.browser(), 'nobody', 'the Agent Browser has no live context')
 })
 

@@ -91,9 +91,10 @@ function play(seed: number): { trail: string[]; wrong: string } | null {
 
   /** What bin/hoai-private-turn-hook.mjs main() does with a prompt. */
   const submit = (payload: ReturnType<typeof prompt>, how: string) => {
-    const entries = (how === 'torn' ? folders : how === 'torn-one' ? [pick(folders)] : [])
+    const entries = (how === 'torn' || how === 'moved' ? folders : how === 'torn-one' || how === 'moved-one' ? [pick(folders)] : [])
       .map((folder) => attachedMarkerPath(root, floorKey(folder))).map((path) => [path, fs.readFileSync(path, 'utf8')] as const)
-    for (const [path] of entries) writeFileSync(path, '')
+    // Moved: the entry names another folder of transcripts than the session's own (the review of 62ac1484, F1).
+    for (const [path, entry] of entries) writeFileSync(path, how.startsWith('moved') ? JSON.stringify({ ...JSON.parse(entry), projectDir: join(root, 'moved') }) : '')
     fault.on = how.startsWith('fault')
     fault.inPlace = how === 'fault-in-place'
     let ran: 'marked' | 'unmarked' | 'blocked' = 'blocked'
@@ -135,7 +136,7 @@ function play(seed: number): { trail: string[]; wrong: string } | null {
     const op = pick(['typed', 'typed', 'owner', 'stranger', 'stranger', 'stop', 'stop', 'stop-hook-fault', 'stop-hook-lost', 'restart', 'clear', 'clear-lost', 'killed', 'x-typed', 'x-card', 'x-bound', 'x-stop', 'x-stop-read', 'x-end'] as const)
     let said: string = op
     if (op === 'typed' || op === 'owner' || op === 'stranger') {
-      const how = op === 'stranger' ? pick(['torn', 'torn-one', 'fault', 'fault-in-place', 'cut']) : pick(['ok', 'ok', 'ok', 'torn', 'torn-one', 'fault', 'fault-in-place', 'cut'])
+      const how = op === 'stranger' ? pick(['torn', 'torn-one', 'moved', 'moved-one', 'fault', 'fault-in-place', 'cut']) : pick(['ok', 'ok', 'ok', 'torn', 'torn-one', 'moved', 'moved-one', 'fault', 'fault-in-place', 'cut'])
       const payload = prompt(session, op === 'typed' ? `typed ${count}` : op === 'owner' ? card(tracker, OWNER, '10') : card(elsewhere, 'user_alice', '20'))
       const ran = submit(payload, how)
       said = `${op}/${how}=>${ran}`
