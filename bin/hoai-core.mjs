@@ -107,7 +107,15 @@ import {
   serviceFilePath,
   writeLaunchRecipe,
 } from '../lib/agent-inventory.mjs'
-import { STARTED_FROM_RECORD_ENV, START_RECORD_FILE_NAME, buildStartRecord, fingerprintFiles, startedByOf } from '../lib/start-record.mjs'
+import {
+  BRAIN_APPLIED_FILE_NAME,
+  STARTED_FROM_RECORD_ENV,
+  START_RECORD_FILE_NAME,
+  buildStartRecord,
+  fingerprintFiles,
+  providerOfBrainRecord,
+  startedByOf,
+} from '../lib/start-record.mjs'
 import { readChildProcesses, startLauncherWatchdog } from '../lib/launcher-liveness.mjs'
 import { WIN32_PROCESS_ROWS_SCRIPT, parseWin32ProcessRows, win32ShimTargets } from '../lib/process-tree.mjs'
 export { decideWatchdogAction, startLauncherWatchdog } from '../lib/launcher-liveness.mjs'
@@ -3409,7 +3417,10 @@ export async function superviseClaude(args, opts = {}) {
   // failed write changes nothing about this launch, and a Restart then says it has no record.
   const startRecordPath = joinDir(stateDir, START_RECORD_FILE_NAME)
   const startedBy = startedByOf(ownStartEnv)
-  const serviceFilesNow = () => {
+  // What its service starts from, read ONCE, now: this launcher is what those files started. Read again
+  // at a later start of its claude, a run.sh or service file rewritten in between (another account in
+  // it) would be recorded as the one that made this start, and a Restart would hand the agent to it.
+  const serviceFilesAtBoot = (() => {
     if (startedBy !== 'service') return undefined
     const names = agentServiceNamesFor(id, home, platform)
     return fingerprintFiles(
@@ -3420,7 +3431,12 @@ export async function superviseClaude(args, opts = {}) {
       ].filter((path, i, all) => path && all.indexOf(path) === i),
       readFile,
     )
-  }
+  })()
+  // What the saved logins of this computer need to know of this launcher to say which login its next
+  // start takes (lib/helper-account-launch.mjs nextAccountConfigDir): the two things readSelection
+  // below reads off its environment. The Helper's Restart holds the claude that comes back to that
+  // answer, not to the login it ran on before.
+  const loginsNow = () => ({ off: env.HOAI_HELPER_ACCOUNTS === 'false', credentialsPath: String(env.BGOS_CREDENTIALS_PATH ?? '').trim() || null })
   let startRecord = null
   const writeStartRecord = () => {
     try {
@@ -3439,14 +3455,23 @@ export async function superviseClaude(args, opts = {}) {
       again: keepAlive ? [...RUN_KEEP_ALIVE_FLAGS] : [],
       cwd,
       node: process.execPath,
+      // The file above is gone with the next upgrade of node; another node stands in only if it runs the plugin.
+      nodeVersion: process.version,
       claude: resolveClaudePath({ env, platform, exists }),
       path: platform === 'win32' ? Object.entries(env).find(([key]) => key.toUpperCase() === 'PATH')?.[1] : env.PATH,
       home,
       supervised,
       startedBy,
-      serviceFiles: serviceFilesNow(),
+      serviceFiles: serviceFilesAtBoot,
+      // Linux: the clock that setting the time does not move, so the record can be held to what runs.
+      boot: bootClock(),
+      logins: loginsNow(),
       ownEnv: ownStartEnv,
       sessionEnv: env,
+      // The provider its claude runs on, when this launcher bridges to one: its own note of it, a
+      // fingerprint with no key and no address. The bridge's address and token are left out of the
+      // account (lib/start-record.mjs PROVIDER_BRIDGE_ENV says why).
+      provider: providerOfBrainRecord(readFile(joinDir(stateDir, BRAIN_APPLIED_FILE_NAME))) ?? null,
     })
     writeStartRecord()
   }

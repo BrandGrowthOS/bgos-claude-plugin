@@ -13,15 +13,20 @@ import assert from 'node:assert/strict'
 
 import {
   ACCOUNT_KEY_NAMES,
+  BRAIN_APPLIED_FILE_NAME,
   NO_START_RECORD,
+  PROVIDER_SETTING_NAMES,
   STARTED_FROM_RECORD_ENV,
   START_RECORD_FILE_NAME,
   accountDifferences,
   accountIdentityOf,
   afterStartDifferences,
+  afterStartFindings,
   buildStartRecord,
   fingerprintFiles,
+  hasProviderBridge,
   parseStartRecord,
+  providerOfBrainRecord,
   startEnvFromRecord,
   startRecordGate,
   startedByOf,
@@ -32,6 +37,8 @@ const KEY = 'sk-ant-key-of-the-agent-0123456789'
 const OTHER = 'sk-ant-key-of-B-9876543210'
 
 const own = { CLAUDE_CONFIG_DIR: '/accounts/own', ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: 'https://own.example.test', PATH: '/usr/bin:/bin', HOME: '/home/kc' }
+/** The default account: no folder, no key, no provider. `covers` says how much of an environment was looked at. */
+const NO_ACCOUNT = { configDir: null, keys: [], provider: null, covers: 2 }
 
 function recordOf(over: Record<string, unknown> = {}, env: Record<string, string> = own) {
   return buildStartRecord({
@@ -70,8 +77,8 @@ test('the record names the account by its folder and by a hash of each key, neve
 })
 
 test('an account with no folder and no key is an account too: the default one', () => {
-  assert.deepEqual(accountIdentityOf({ PATH: '/usr/bin' }), { configDir: null, keys: [] })
-  assert.deepEqual(accountIdentityOf({ CLAUDE_CONFIG_DIR: '  ', ANTHROPIC_API_KEY: '' }), { configDir: null, keys: [] })
+  assert.deepEqual(accountIdentityOf({ PATH: '/usr/bin' }), NO_ACCOUNT)
+  assert.deepEqual(accountIdentityOf({ CLAUDE_CONFIG_DIR: '  ', ANTHROPIC_API_KEY: '' }), NO_ACCOUNT)
 })
 
 test('a record is read back whole, and anything else is no record', () => {
@@ -175,7 +182,7 @@ test('a key the Helper does not hold, or holds another one of, is never handed o
   assert.deepEqual(accountDifferences(record.own, accountIdentityOf(wrong)), ['ANTHROPIC_API_KEY is missing'])
   // The Helper's own keys never ride along to an agent whose record names none.
   const bare = startEnvFromRecord({ record: recordOf({}, { PATH: '/usr/bin', HOME: '/home/kc' }), env: { PATH: '/helper/bin', ANTHROPIC_API_KEY: OTHER, CLAUDE_CONFIG_DIR: '/accounts/helper', CLAUDE_CODE_OAUTH_TOKEN: 'tok' } })
-  assert.deepEqual(accountIdentityOf(bare), { configDir: null, keys: [] })
+  assert.deepEqual(accountIdentityOf(bare), NO_ACCOUNT)
 })
 
 test('what differs between two accounts is said in words, with folders and names and never a value', () => {
@@ -202,9 +209,181 @@ test('after the start: the same folder and account, reported by a start made sin
   assert.deepEqual(afterStartDifferences({ before, after: { ...after, cwd: '/agents/other' }, sinceMs: T0 }), ['its folder is /agents/other, not /agents/ava'])
   const moved = recordOf({ pid: 7000, writtenAt: new Date(T0 + 30_000).toISOString() }, { ...own, CLAUDE_CONFIG_DIR: '/accounts/B', ANTHROPIC_API_KEY: OTHER })
   assert.deepEqual(afterStartDifferences({ before, after: moved, sinceMs: T0 }), ['its Claude folder is /accounts/B, not /accounts/own', 'ANTHROPIC_API_KEY is another one'])
-  // Its own account kept, its claude signed in to something else (a saved login that was not there before).
-  const session = recordOf({ pid: 7000, writtenAt: new Date(T0 + 30_000).toISOString(), sessionEnv: { CLAUDE_CONFIG_DIR: '/home/kc/.bgos-agent/helper-accounts/p1' } })
-  assert.deepEqual(afterStartDifferences({ before, after: session, sinceMs: T0 }), ['its claude runs with: its Claude folder is /home/kc/.bgos-agent/helper-accounts/p1, not /accounts/own; ANTHROPIC_API_KEY is missing; ANTHROPIC_BASE_URL is missing'])
+  // Its own account kept, its claude signed in to something else, and nobody can say that was chosen.
+  const session = recordOf({ pid: 7000, writtenAt: new Date(T0 + 30_000).toISOString(), sessionEnv: { CLAUDE_CONFIG_DIR: P1 } })
+  assert.deepEqual(afterStartDifferences({ before, after: session, sinceMs: T0 }), [`its claude runs in the Claude folder ${P1}, not /accounts/own`])
+})
+
+// -- RESTARTFIX6, finding 1: the login it is MEANT to use now, not the one it had -------------------
+
+const P1 = '/home/kc/.bgos-agent/helper-accounts/p1'
+const LATER = { pid: 7000, writtenAt: new Date(T0 + 30_000).toISOString(), logins: { off: false, credentialsPath: null } }
+
+test('after the start: its claude is held to the login chosen for it now, whatever it ran on before', () => {
+  const onOwn = recordOf()
+  const onSaved = recordOf({ sessionEnv: { CLAUDE_CONFIG_DIR: P1, PATH: own.PATH, HOME: own.HOME } })
+  const toSaved = recordOf({ ...LATER, sessionEnv: { CLAUDE_CONFIG_DIR: P1, PATH: own.PATH, HOME: own.HOME } })
+  const toOwn = recordOf(LATER)
+  // The owner chose a saved login, and it came back on it: done. So is the way back to its own.
+  assert.deepEqual(afterStartDifferences({ before: onOwn, after: toSaved, sinceMs: T0, meant: { configDir: P1 } }), [])
+  assert.deepEqual(afterStartDifferences({ before: onSaved, after: toOwn, sinceMs: T0, meant: { configDir: '/accounts/own' } }), [])
+  // It came back on the login it had, and another one is chosen: not done, either way round.
+  assert.deepEqual(afterStartDifferences({ before: onOwn, after: toOwn, sinceMs: T0, meant: { configDir: P1 } }), [`its claude runs in the Claude folder /accounts/own, not ${P1}, the login chosen for it`])
+  assert.deepEqual(afterStartDifferences({ before: onSaved, after: toSaved, sinceMs: T0, meant: { configDir: '/accounts/own' } }), [`its claude runs in the Claude folder ${P1}, not /accounts/own, the login chosen for it`])
+  // What is chosen cannot be read: it is held to what it had.
+  assert.deepEqual(afterStartDifferences({ before: onOwn, after: toOwn, sinceMs: T0, meant: {} }), [])
+  assert.deepEqual(afterStartDifferences({ before: onOwn, after: toSaved, sinceMs: T0, meant: {} }), [`its claude runs in the Claude folder ${P1}, not /accounts/own`])
+  // A launcher older than RESTARTFIX6 does not say what the saved logins need of it: either passes.
+  const old = { pid: 7000, writtenAt: new Date(T0 + 30_000).toISOString() }
+  assert.deepEqual(afterStartDifferences({ before: onOwn, after: recordOf(old), sinceMs: T0, meant: { configDir: P1 } }), [])
+  assert.deepEqual(afterStartDifferences({ before: onOwn, after: recordOf({ ...old, sessionEnv: { CLAUDE_CONFIG_DIR: P1 } }), sinceMs: T0, meant: { configDir: P1 } }), [])
+  assert.deepEqual(afterStartDifferences({ before: onOwn, after: recordOf({ ...old, sessionEnv: { CLAUDE_CONFIG_DIR: '/accounts/B' } }), sinceMs: T0, meant: { configDir: P1 } }).length, 1)
+})
+
+test('after the start: a key its launcher does not have is never its claude\'s, on any login', () => {
+  const before = recordOf()
+  // On its own login its claude has every key its launcher has, and no other.
+  const lost = recordOf({ ...LATER, sessionEnv: { CLAUDE_CONFIG_DIR: '/accounts/own', ANTHROPIC_BASE_URL: 'https://own.example.test' } })
+  assert.deepEqual(afterStartDifferences({ before, after: lost, sinceMs: T0, meant: { configDir: '/accounts/own' } }), ['its claude runs with: ANTHROPIC_API_KEY is missing'])
+  // On a saved login the launcher's keys are taken out, and one from somewhere else is a difference.
+  const foreign = recordOf({ ...LATER, sessionEnv: { CLAUDE_CONFIG_DIR: P1, ANTHROPIC_API_KEY: OTHER } })
+  assert.deepEqual(afterStartDifferences({ before, after: foreign, sinceMs: T0, meant: { configDir: P1 } }), ["its claude runs with: ANTHROPIC_API_KEY is not its launcher's"])
+  const what = afterStartFindings({ before, after: foreign, sinceMs: T0, meant: { configDir: P1 } })
+  assert.deepEqual(what.map((f: any) => [f.what, f.names]), [['keys', ['ANTHROPIC_API_KEY']]])
+})
+
+// -- RESTARTFIX6, finding 2: a provider agent ---------------------------------------------------------
+
+const FP = 'provider:0123456789abcdef0123456789abcdef'
+const bridgeEnv = (n: number) => ({ CLAUDE_CONFIG_DIR: '/accounts/own', PATH: own.PATH, HOME: own.HOME, HOAI_PROVIDER_BRIDGE: '1', ANTHROPIC_BASE_URL: `http://127.0.0.1:${4000 + n}`, ANTHROPIC_AUTH_TOKEN: `hoai-local-${n}` })
+
+test("a launcher's own bridge to a provider is nobody's account: its address and token are left out, its provider is what is compared", () => {
+  const a = accountIdentityOf(bridgeEnv(1), { provider: FP })
+  const b = accountIdentityOf(bridgeEnv(2), { provider: FP })
+  assert.deepEqual(a, { configDir: '/accounts/own', keys: [], provider: FP, covers: 2 })
+  assert.deepEqual(accountDifferences(a, b), [], 'two launchers, two bridges, one provider: the same account')
+  assert.equal(hasProviderBridge(bridgeEnv(1)), true)
+  // An older launcher sets the token alone; a host can filter the mark out.
+  assert.equal(hasProviderBridge({ ANTHROPIC_AUTH_TOKEN: 'hoai-local-x' }), true)
+  assert.equal(hasProviderBridge({ ANTHROPIC_AUTH_TOKEN: 'sk-ant-x', ANTHROPIC_BASE_URL: 'https://gateway.example.test' }), false)
+  // A gateway of the person's own is an account: address and token are compared as ever.
+  assert.deepEqual(accountIdentityOf({ ANTHROPIC_AUTH_TOKEN: 'sk-ant-x', ANTHROPIC_BASE_URL: 'https://gateway.example.test' }).keys.map((k: any) => k.name), ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL'])
+  // Another provider, or none, is another account. One the launcher could not name is not the named one.
+  assert.deepEqual(accountDifferences(a, accountIdentityOf(bridgeEnv(2), { provider: 'provider:ffff' })), ['its provider is another one'])
+  assert.deepEqual(accountDifferences(a, accountIdentityOf({ CLAUDE_CONFIG_DIR: '/accounts/own' })), ['it does not run on its provider any more'])
+  assert.deepEqual(accountDifferences(accountIdentityOf({ CLAUDE_CONFIG_DIR: '/accounts/own' }), a), ['it runs on a provider, which it did not before'])
+  assert.equal(accountIdentityOf(bridgeEnv(1), { provider: null }).provider, 'provider:unnamed')
+  // A launcher's OWN account never has a provider, whatever bridge it inherited: that is its claude's.
+  assert.equal(accountIdentityOf(bridgeEnv(1)).provider, null)
+  const record = recordOf({ provider: FP, sessionEnv: bridgeEnv(1) }, bridgeEnv(9) as any)
+  assert.equal(record.own.provider, null)
+  assert.equal(record.session.provider, FP)
+  assert.equal(JSON.stringify(record).includes('hoai-local-'), false)
+  // And the Helper never hands a bridge on to the start it makes.
+  const next = startEnvFromRecord({ record, env: { ...bridgeEnv(5), BGOS_ASSISTANT_ID: '913' } })
+  assert.deepEqual([next.HOAI_PROVIDER_BRIDGE, next.ANTHROPIC_AUTH_TOKEN, next.ANTHROPIC_BASE_URL, next.BGOS_ASSISTANT_ID], [undefined, undefined, undefined, undefined])
+})
+
+test('after the start: a provider agent is held to the provider its launcher names, and to no Claude login', () => {
+  const before = recordOf({ provider: FP, sessionEnv: bridgeEnv(1) }, { CLAUDE_CONFIG_DIR: '/accounts/own', PATH: own.PATH, HOME: own.HOME })
+  const after = recordOf({ ...LATER, provider: FP, sessionEnv: bridgeEnv(2) }, { CLAUDE_CONFIG_DIR: '/accounts/own', PATH: own.PATH, HOME: own.HOME })
+  assert.deepEqual(afterStartDifferences({ before, after, sinceMs: T0, meant: { provider: FP, configDir: '/accounts/own' } }), [])
+  // No Claude login is compared for it: the folder its launcher happens to run it in decides nothing.
+  assert.deepEqual(afterStartDifferences({ before, after, sinceMs: T0, meant: { provider: FP, configDir: P1 } }), [])
+  // The owner chose another provider, and it came back on that one.
+  const other = recordOf({ ...LATER, provider: 'provider:ffff', sessionEnv: bridgeEnv(2) }, { CLAUDE_CONFIG_DIR: '/accounts/own', PATH: own.PATH, HOME: own.HOME })
+  assert.deepEqual(afterStartDifferences({ before, after: other, sinceMs: T0, meant: { provider: 'provider:ffff' } }), [])
+  assert.deepEqual(afterStartDifferences({ before, after: other, sinceMs: T0, meant: { provider: FP } }), ['its claude runs on another provider than the one chosen for it'])
+  assert.deepEqual(afterStartDifferences({ before, after: other, sinceMs: T0, meant: { provider: null } }), ['its claude runs on a provider, and none is chosen for it'])
+  const onAccount = recordOf(LATER, { CLAUDE_CONFIG_DIR: '/accounts/own', PATH: own.PATH, HOME: own.HOME })
+  assert.deepEqual(afterStartDifferences({ before, after: onAccount, sinceMs: T0, meant: { provider: FP } }), ['its claude does not run on the provider chosen for it'])
+  // Back to the person's Claude account: then its login is compared again.
+  assert.deepEqual(afterStartDifferences({ before, after: onAccount, sinceMs: T0, meant: { provider: null, configDir: '/accounts/own' } }), [])
+  // What its launcher names cannot be read: it is held to the provider it had.
+  assert.deepEqual(afterStartDifferences({ before, after, sinceMs: T0, meant: {} }), [])
+  assert.deepEqual(afterStartDifferences({ before, after: other, sinceMs: T0, meant: {} }).length, 1)
+})
+
+test("the launcher's note of its provider is read as a fingerprint, the account, or not at all", () => {
+  assert.equal(providerOfBrainRecord(null), null, 'no note: a launcher that keeps none runs on the account')
+  assert.equal(providerOfBrainRecord(JSON.stringify({ fingerprint: 'account', source: 'account' })), null)
+  assert.equal(providerOfBrainRecord(JSON.stringify({ fingerprint: 'account' })), null)
+  assert.equal(providerOfBrainRecord(JSON.stringify({ fingerprint: FP, source: 'provider', provider: 'x', modelId: 'y' })), FP)
+  for (const junk of ['{', '[]', JSON.stringify({ fingerprint: FP }), JSON.stringify({ fingerprint: 'account', source: 'provider' }), JSON.stringify({ fingerprint: 'sk-secret', source: 'provider' })]) {
+    assert.equal(providerOfBrainRecord(junk), undefined, junk)
+  }
+  assert.equal(BRAIN_APPLIED_FILE_NAME, 'brain-applied.json')
+})
+
+// -- RESTARTFIX6, finding 6: provider settings, records of the round before, and the clock ------------
+
+test('the settings that pick the account of a cloud provider are part of the account, by name and hash', () => {
+  const a = { CLAUDE_CODE_USE_BEDROCK: '1', AWS_PROFILE: 'client-a', AWS_REGION: 'us-east-1' }
+  const b = { ...a, AWS_PROFILE: 'client-b' }
+  assert.deepEqual(accountDifferences(accountIdentityOf(a), accountIdentityOf(b)), ['AWS_PROFILE is another one'])
+  assert.equal(JSON.stringify(accountIdentityOf(a)).includes('client-a'), false)
+  for (const name of ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_BEARER_TOKEN_BEDROCK', 'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_VERTEX_PROJECT_ID', 'CLOUD_ML_REGION', 'GOOGLE_APPLICATION_CREDENTIALS']) {
+    assert.ok(PROVIDER_SETTING_NAMES.includes(name), name)
+    assert.deepEqual(accountDifferences(accountIdentityOf({}), accountIdentityOf({ [name]: 'x' })), [`${name} was not there before`])
+  }
+  assert.deepEqual(PROVIDER_SETTING_NAMES.filter((name: string) => ACCOUNT_KEY_NAMES.includes(name)), [])
+  // Handed on by the rule of the keys: only one the Helper itself holds, and never the Helper's own.
+  const record = recordOf({}, { ...a, PATH: '/usr/bin', HOME: '/home/kc' })
+  assert.equal(startEnvFromRecord({ record, env: { ...b, PATH: '/helper/bin' } }).AWS_PROFILE, undefined)
+  assert.equal(startEnvFromRecord({ record, env: { ...a, PATH: '/helper/bin' } }).AWS_PROFILE, 'client-a')
+  assert.deepEqual(accountDifferences(record.own, accountIdentityOf(startEnvFromRecord({ record, env: { ...b, PATH: '/helper/bin' } }))), ['AWS_PROFILE is missing'])
+})
+
+test('a record of the round before knows nothing of those settings: it is compared on the keys alone, and started as then', () => {
+  const now = recordOf({ ...LATER }, { ...own, AWS_PROFILE: 'client-a' })
+  const r5 = JSON.parse(JSON.stringify(recordOf()))
+  for (const side of [r5.own, r5.session]) {
+    delete side.provider
+    delete side.covers
+  }
+  for (const field of ['nodeVersion', 'boot', 'logins']) delete r5[field]
+  const old = parseStartRecord(JSON.stringify(r5), '912')!
+  assert.ok(old, 'a record RESTARTFIX5 wrote is still a record')
+  assert.deepEqual([old.own.covers, old.own.provider, old.session.provider, old.logins, old.boot, old.nodeVersion], [1, null, null, null, null, null])
+  assert.deepEqual(accountDifferences(old.own, now.own), [], 'a setting the old record could not name is no difference')
+  assert.deepEqual(accountDifferences(now.own, old.own), [])
+  assert.deepEqual(accountDifferences(old.own, accountIdentityOf({ ...own, ANTHROPIC_API_KEY: OTHER })), ['ANTHROPIC_API_KEY is another one'])
+  // The Helper's own settings rode along then, and still do for such a record.
+  assert.equal(startEnvFromRecord({ record: old, env: { PATH: '/helper/bin', AWS_PROFILE: 'helper' } }).AWS_PROFILE, 'helper')
+  assert.equal(startEnvFromRecord({ record: now, env: { PATH: '/helper/bin', AWS_PROFILE: 'helper' } }).AWS_PROFILE, undefined)
+})
+
+test('the gate on Linux: a clock set after the agent started does not make its own record older than it', () => {
+  const BOOT = 'b0b0b0b0-0000-4000-8000-000000000001'
+  const HOUR = 3_600_000
+  // Written an hour after boot; the clock is then set three hours forward; it is asked two hours after the writing.
+  const record = recordOf({ boot: { id: BOOT, uptimeMs: HOUR } })
+  const nowMs = T0 + 2 * HOUR + 3 * HOUR
+  const clock = { nowMs, boot: { id: BOOT, uptimeMs: 3 * HOUR } }
+  // Every start reads off the clock of now: the launcher's is its true start plus the three hours.
+  const launcher = { pid: 4242, proven: true, startedAtMs: T0 - 1_000 + 3 * HOUR }
+  const base = { claudes: [], daemonAlive: false, listed: true, recipe: null }
+  assert.equal(startRecordGate({ record, launcher, ...base }), NO_START_RECORD, 'without the boot clock this is the refusal the review met')
+  assert.equal(startRecordGate({ record, launcher, ...base, clock }), null)
+  // A launcher that really started after the record is still refused, on that same clock.
+  assert.equal(startRecordGate({ record, launcher: { ...launcher, startedAtMs: T0 + 60_000 + 3 * HOUR }, ...base, clock }), NO_START_RECORD)
+  // Its claude, with the launcher gone: the same.
+  const child = { pid: 4300, ppid: 1, startedAtMs: T0 + 1_000 + 3 * HOUR }
+  const withChild = recordOf({ boot: { id: BOOT, uptimeMs: HOUR }, childPid: 4300 })
+  assert.equal(startRecordGate({ record: withChild, launcher: null, ...base, claudes: [child], clock }), null)
+  // Set BACK three hours: without the boot clock its claude reads older than the record that started it.
+  const back = { nowMs: T0 + 2 * HOUR - 3 * HOUR, boot: { id: BOOT, uptimeMs: 3 * HOUR } }
+  const childBack = { ...child, startedAtMs: T0 + 1_000 - 3 * HOUR }
+  assert.equal(startRecordGate({ record: withChild, launcher: null, ...base, claudes: [childBack] }), NO_START_RECORD)
+  assert.equal(startRecordGate({ record: withChild, launcher: null, ...base, claudes: [childBack], clock: back }), null)
+  // A record of another start of the computer describes nothing that runs now.
+  const rebooted = { nowMs, boot: { id: 'another-boot', uptimeMs: 60_000 } }
+  assert.equal(startRecordGate({ record, launcher: { ...launcher, startedAtMs: T0 - 5 * HOUR }, ...base, clock: rebooted }), NO_START_RECORD)
+  assert.equal(startRecordGate({ record: withChild, launcher: null, ...base, claudes: [{ ...child, startedAtMs: T0 + 5 * HOUR }], clock: rebooted }), NO_START_RECORD)
+  assert.equal(startRecordGate({ record, launcher: null, ...base, clock: rebooted }), null, 'nothing runs: its last record is what it is started from')
+  // No boot clock on either side (a Mac, Windows, a record of the round before): the time of day, as before.
+  assert.equal(startRecordGate({ record: recordOf(), launcher: { pid: 4242, proven: true, startedAtMs: T0 - 1_000 }, ...base, clock }), null)
+  assert.equal(startRecordGate({ record, launcher: { pid: 4242, proven: true, startedAtMs: T0 - 1_000 }, ...base, clock: { nowMs, boot: null } }), null)
 })
 
 test('a service is the same one only while the files it starts from read the same', () => {

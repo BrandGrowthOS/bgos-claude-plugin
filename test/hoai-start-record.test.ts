@@ -15,6 +15,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { RESTART_MARKER_FILE_NAME, childEnvWithoutSupervision, resolveClaudePath, superviseClaude } from '../bin/hoai-core.mjs'
+import { serviceMadeStart } from '../lib/agent-restart.mjs'
 import { STARTED_FROM_RECORD_ENV, START_RECORD_FILE_NAME, accountIdentityOf, parseStartRecord } from '../lib/start-record.mjs'
 
 const HOME = '/home/kc'
@@ -133,8 +134,80 @@ test('the record is written again at every start of claude, with the account tha
   const second = parseStartRecord(h.atSpawn[1], '871')!
   assert.ok(Date.parse(second.writtenAt) > Date.parse(first.writtenAt), 'the relaunch did not write a new record')
   assert.deepEqual(second.own, first.own)
-  assert.deepEqual(second.session, { configDir: '/accounts/other', keys: [] })
+  assert.deepEqual(second.session, accountIdentityOf({ CLAUDE_CONFIG_DIR: '/accounts/other' }))
+  assert.deepEqual(second.session.keys, [])
   assert.equal(second.childPid, null, 'the child of the start before is not this one')
+  controller.abort()
+  await done
+})
+
+// -- RESTARTFIX6 --------------------------------------------------------------------------------------
+
+test('RESTARTFIX6: the record says what a Restart needs beside the path of its node: its version, the boot clock, and what the saved logins read', async () => {
+  const BOOT = '5b1f6c0e-0000-4000-8000-00000000b007'
+  const env = { PATH: '/usr/local/bin', HOME, CLAUDE_CONFIG_DIR: '/accounts/own' }
+  const controller = new AbortController()
+  const h = harness(env, { signal: controller.signal })
+  h.files.set('/proc/sys/kernel/random/boot_id', `${BOOT}\n`)
+  h.files.set('/proc/uptime', '3600.25 7000.00\n')
+  const done = h.run()
+  await until(() => h.spawns.length === 1, 'the first claude')
+  const record = h.record()!
+  assert.equal(record.nodeVersion, process.version)
+  assert.deepEqual(record.boot, { id: BOOT, uptimeMs: 3_600_250 })
+  assert.deepEqual(record.logins, { off: false, credentialsPath: null })
+  controller.abort()
+  await done
+
+  // Saved logins switched off for this launcher, and a pairing file it was pointed at: both are said.
+  const stop = new AbortController()
+  const off = harness({ ...env, HOAI_HELPER_ACCOUNTS: 'false', BGOS_CREDENTIALS_PATH: '/pairings/871.json', BGOS_ASSISTANT_ID: '871' }, { signal: stop.signal, platform: 'darwin' })
+  off.files.set('/pairings/871.json', JSON.stringify({ assistantId: 871, pairingToken: 'p', backendUrl: 'https://x.example.test' }))
+  const again = off.run()
+  await until(() => off.spawns.length === 1, 'the first claude')
+  assert.deepEqual(off.record()!.logins, { off: true, credentialsPath: '/pairings/871.json' })
+  assert.equal(off.record()!.boot, null, 'only Linux has that clock')
+  stop.abort()
+  await again
+})
+
+test('RESTARTFIX6: what its service starts from is read once, when the launcher starts: a file rewritten later is seen as changed', async () => {
+  const env = { PATH: '/usr/local/bin', HOME, HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: '871' }
+  const controller = new AbortController()
+  const h = harness(env, { hasExpect: true, keepAlive: true, signal: controller.signal })
+  h.files.set(`${STATE}/run.sh`, '#!/usr/bin/env bash\nnode_bin=/usr/bin/node\n')
+  const done = h.run()
+  await until(() => h.spawns.length === 1, 'the first claude')
+  const first = h.record()!
+  const fs = { readFile: (p: string) => h.files.get(p) ?? null }
+  const row = { service: { kind: 'launchd' } }
+  assert.equal(serviceMadeStart(row, first, { fs }), true)
+  // Its service is installed again as another account while it runs, and its claude is started again.
+  h.files.set(`${STATE}/run.sh`, '#!/usr/bin/env bash\nexport CLAUDE_CONFIG_DIR=/accounts/B\nnode_bin=/usr/bin/node\n')
+  h.files.set(MARKER, '{}')
+  await until(() => h.spawns.length === 2, 'the relaunch')
+  const second = parseStartRecord(h.atSpawn[1], '871')!
+  assert.ok(Date.parse(second.writtenAt) > Date.parse(first.writtenAt))
+  assert.deepEqual(second.service, first.service, 'the fingerprint of the service that made THIS launcher is not read again')
+  assert.equal(serviceMadeStart(row, second, { fs }), false, 'the rewritten service passed for the one that made this start')
+  controller.abort()
+  await done
+})
+
+test("RESTARTFIX6: a launcher's own bridge to a provider is not recorded as an account; the provider it notes is", async () => {
+  const FP = 'provider:0123456789abcdef0123456789abcdef'
+  // A launcher that runs its claude on a provider hands it a mark, a loopback address and a token of its own.
+  const env = { PATH: '/usr/local/bin', HOME, CLAUDE_CONFIG_DIR: '/accounts/own', HOAI_PROVIDER_BRIDGE: '1', ANTHROPIC_BASE_URL: 'http://127.0.0.1:41001', ANTHROPIC_AUTH_TOKEN: 'hoai-local-0123456789' }
+  const controller = new AbortController()
+  const h = harness(env, { signal: controller.signal })
+  h.files.set(`${STATE}/brain-applied.json`, `${JSON.stringify({ fingerprint: FP, source: 'provider', provider: 'vendor', modelId: 'vendor/model-x', at: '2026-12-16T20:00:00.000Z' })}\n`)
+  const done = h.run()
+  await until(() => h.spawns.length === 1, 'the first claude')
+  const record = h.record()!
+  assert.deepEqual(record.session, { configDir: '/accounts/own', keys: [], provider: FP, covers: 2 })
+  assert.equal(record.own.provider, null)
+  assert.equal(h.files.get(RECORD)!.includes('hoai-local-'), false, 'the token of the bridge is in the record')
+  assert.equal(h.files.get(RECORD)!.includes('41001'), false, 'the address of the bridge is in the record')
   controller.abort()
   await done
 })

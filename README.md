@@ -158,7 +158,16 @@ launchd / systemd --user
   account. An agent started before this record existed is left alone, and the
   app says "This agent started before the Helper could record how; restart it
   once by hand": start it once yourself (`hoai`, or `hoai-agent restart
-  --assistant <id>`) and Restart works from then on.
+  --assistant <id>`) and Restart works from then on. "The same account" means
+  what the agent is meant to run on now: after you choose another Claude
+  login for it, the login you chose; for an agent on a provider key, that
+  provider. A Restart also leaves the agent alone, and says why, when its
+  folder does not say which agent it is and more than one agent is paired
+  here (put a `.bgos-agent-id` file with its number into the folder), and
+  when another Claude Code is open in its folder (close it first). When the
+  node it was started with is gone after an upgrade, the node its PATH finds
+  now is run and used. When a Restart does not go through, the agent says the
+  reason in your chat with it: names of settings, never a value.
 - **The agent is told its own name.** `~/.bgos-agent/<id>/identity.md` (written
   at pairing, refreshed by the daemon at boot) rides every launch and relaunch
   as `--append-system-prompt-file`, so a global `~/.claude/CLAUDE.md` that names

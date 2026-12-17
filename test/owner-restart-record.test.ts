@@ -345,7 +345,7 @@ test('RESTARTFIX5 finding 5: with its folder, its claude, its node or the plugin
     folder: /^not back: the restart failed \(its folder \/hoai-fake-home\/person\/hoai-agents\/ava is not there any more, so its old session was left as it is\)$/,
     pin: /its folder \/hoai-fake-home\/person\/hoai-agents\/ava belongs to agent 913 now, so its old session was left as it is/,
     claude: /Claude Code \(\/agent\/bin\/claude\) does not run any more, so its old session was left as it is/,
-    node: /the node it runs on \(\/usr\/bin\/node\) does not run any more, so its old session was left as it is/,
+    node: /the node it runs on \(\/usr\/bin\/node\) does not run any more, and no other node on this computer runs in its place, so its old session was left as it is/,
     plugin: /the plugin it would start from is not on disk, so its old session was left as it is/,
   }
   const setups: Array<[string, WorldOptions]> = [

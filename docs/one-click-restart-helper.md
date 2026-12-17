@@ -294,6 +294,10 @@ relaunches an hour and resets it; any other content is a self update, under the 
 every boot and relaunch: argv, folder, node and claude paths, and the account it runs
 with by name and hash, never a value. The owner's Restart uses only that record
 (`docs/checkup/helperwedge.md` section 5); with none it does nothing and says so.
+One more file goes the other way, Helper -> daemon: `restart-notice.json` (mode 0600,
+`lib/restart-notice.mjs`), the reason a Restart did not go through, as tokens and the
+names of settings only. The daemon says it once in the owner's own chat, from fixed
+words, and removes it; a note older than 30 minutes is dropped unsaid.
 Another channel host adopts the contract by supplying a supervisor that resolves the
 same state dir, writes `supervisor.json`, polls the marker, and relaunches with ITS
 own launch command resumed by the pinned id (the only channel-specific piece). The

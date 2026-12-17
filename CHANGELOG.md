@@ -8,6 +8,17 @@ Pressing **Restart** in the app now really restarts an agent, and it no longer g
 
 An agent that was started before this update has no such note. Restart leaves it alone and says "This agent started before the Helper could record how; restart it once by hand". Start it once yourself and Restart works from then on.
 
+Restart now also gets these right:
+
+- **After you choose another Claude login for an agent.** The restart counts as done when the agent comes back on the login you chose, not the one it ran on before. If it comes back on the old one, it ends as failed and says so.
+- **Agents that run on a provider key.** They are compared by the provider they report, not by a Claude login they do not have, so a restart that worked is reported as done.
+- **A folder that does not say which agent it is.** When more than one agent is paired on the computer and the agent's folder has no `.bgos-agent-id`, a new start there could not tell which agent it is. Restart now sees that first and leaves the running agent alone. Put a file named `.bgos-agent-id` with the agent's number into the folder.
+- **After a Node.js upgrade.** If the Node.js the agent was started with is gone, Restart uses the Node.js the agent's own PATH finds now, or the Helper's, after running it and checking its version. Only when none runs is the agent left alone.
+- **Another Claude Code open in the agent's folder.** A new start would wait for that one and give up, so Restart now leaves the agent running and asks you to close it first. It never closes a Claude Code that is not the agent's.
+- **You are told why.** When a Restart does not go through, the agent says the reason in your chat with it, in one short message, for example which setting the Helper does not hold. It names settings, never their values.
+- **Cloud provider settings are part of the account.** An agent on Amazon Bedrock, Google Vertex or Microsoft Foundry is only started again with the same profile, region and project it was started with.
+- A background service file that was rewritten after the agent started is now seen as changed. On Linux, setting the computer's clock no longer makes Restart refuse. On a very slow computer a Restart still ends inside its time limit.
+
 If the agent was started by an older copy of hoai that ignores the request, or comes back on an old version of the plugin, the Helper closes the old session and starts the agent again from its note, in the same conversation. It only closes programs it is sure belong to that agent. The agent's own background service is used only when it is the one that made the noted start and has not been changed since. On Mac and Linux a start by the Helper runs in a tmux server of its own (**Show agent windows** still finds it), and it no longer runs through your shell's start files, so nothing in them can change the agent's account. Anything else still running in an old tmux session keeps running.
 
 Your own press of **Restart** is no longer held back by the limit of three restarts an hour. That limit still applies when an agent restarts itself to update.

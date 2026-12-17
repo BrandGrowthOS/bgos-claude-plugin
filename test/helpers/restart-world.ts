@@ -61,8 +61,18 @@ export const SERVICE_DIR = '/accounts/A'
 export const SAVED_LOGIN_DIR = `${accountsRoot(HOME)}/seat-b`
 const AGENT_PATH = '/agent/bin:/usr/bin'
 const NODE = '/usr/bin/node'
+/** Where a package manager keeps the node of one version: gone with the next upgrade. */
+export const VERSIONED_NODE = '/opt/pkg/Cellar/node/26.0.0/bin/node'
 const CLAUDE = '/agent/bin/claude'
-const SECRETS = [AGENT_KEY, OTHER_KEY, HELPER_KEY, TOKEN, 'agent-secret-912']
+/** What a launcher records of the provider its claude runs on: a fingerprint, no key and no address. */
+export const PROVIDER = 'provider:0123456789abcdef0123456789abcdef'
+export const OTHER_PROVIDER = 'provider:fedcba9876543210fedcba9876543210'
+/** The token a launcher's own bridge hands its claude starts like this (lib/claude-code-brain.mjs on main). */
+const BRIDGE_TOKEN = 'hoai-local-bridge-token-'
+/** A person's own claude in the agent's folder, and the shell it was typed into. */
+export const STRANGER_PID = 9101
+const BOOT_ID = '5b1f6c0e-0000-4000-8000-00000000b007'
+const SECRETS = [AGENT_KEY, OTHER_KEY, HELPER_KEY, TOKEN, 'agent-secret-912', BRIDGE_TOKEN]
 
 export type WorldOptions = {
   /** What there is of the agent's own record of its start: its launcher's own, none (an older hoai
@@ -79,10 +89,12 @@ export type WorldOptions = {
   oldPlugin?: boolean
   /** The connector of the session that runs now answers the Helper's question. */
   answers?: boolean
-  /** The account the agent was started as: its own Claude folder, that and an API key, or neither. */
-  account?: 'folder' | 'key' | 'default'
-  /** The Helper's own environment: none of the agent's, the agent's key too, or a key of its own. */
-  helper?: 'plain' | 'holds' | 'other'
+  /** The account the agent was started as: its own Claude folder, that and an API key, or neither.
+   *  `bedrock`: its folder, and Amazon Bedrock as the AWS profile client-a. */
+  account?: 'folder' | 'key' | 'default' | 'bedrock'
+  /** The Helper's own environment: none of the agent's, the agent's key too, or a key of its own.
+   *  `bedrock-same`: Bedrock as the agent's own AWS profile; `bedrock-other`: as another customer's. */
+  helper?: 'plain' | 'holds' | 'other' | 'bedrock-same' | 'bedrock-other'
   /** Its claude runs in a saved login the owner chose, while its launcher keeps the agent's own account. */
   savedLogin?: boolean
   /** The person's shell start file (~/.zshenv) sets another account. `shell` is their login shell. */
@@ -132,10 +144,36 @@ export type WorldOptions = {
   recordFails?: boolean
   /** A tmux that runs even separate words through the person's shell: what rule 4 is there to catch. */
   tmuxRunsShell?: boolean
+  // -- RESTARTFIX6: what the review of round 5 met ----------------------------------------------------
+  /** Just before this Restart the owner chose another Claude login for the agent: a saved one, or its
+   *  own again (with `savedLogin`). A launcher takes the choice at the next start of its claude. */
+  choosesLater?: 'saved' | 'own'
+  /** Its launcher does not take a login chosen since: its claude comes back on the one it had. */
+  launcherKeepsLogin?: boolean
+  /** It runs on a provider the owner chose: its launcher hands its claude a local address and a token of
+   *  the launcher's own, new with every launcher (main, 0.92.32). `'changed'`: the owner chose another
+   *  provider just before this Restart. */
+  provider?: boolean | 'changed'
+  /** Its folder does not say which agent it is: its launcher was told in its environment, and this
+   *  computer has a second paired agent, so a launcher that is not told cannot tell and quits. */
+  unnamed?: boolean
+  /** Node was upgraded since the agent started: the file it runs on is gone, and `node` on its PATH is
+   *  the new one. */
+  nodeUpgraded?: boolean
+  /** A person's own claude is open in the agent's folder. A new launcher waits for it and gives up. */
+  stranger?: boolean
+  /** Linux: the clock was set forward by this much after the agent started (no clock battery). */
+  clockSetForward?: number
+  /** Asked to restart, its launcher ends its claude and then itself, and brings nothing back. */
+  launcherDiesAsked?: boolean
+  /** Its service is taken off this computer the moment the old session has ended. */
+  serviceVanishes?: boolean
 }
 
-type Proc = { ppid: number; cmd: string; at: number; env: Record<string, string>; cwd: string }
-type Launcher = { root: string; version: string; env: Record<string, string>; keepAlive: boolean; writes: boolean; mode: 'acts' | 'capped' | 'hung'; answers: boolean; cwd: string; node: string }
+type Proc = { ppid: number; cmd: string; at: number; env: Record<string, string>; cwd: string; provider?: string | null }
+/** What every node of this computer answers to `--version`. */
+const NODE_VERSION = 'v22.12.0'
+type Launcher = { root: string; version: string; env: Record<string, string>; keepAlive: boolean; writes: boolean; mode: 'acts' | 'capped' | 'hung'; answers: boolean; cwd: string; node: string; bridge: number; serviceFiles: Array<{ path: string; hash: string }> }
 
 function fakeClock(start = T0) {
   let nowMs = start
@@ -209,10 +247,17 @@ export function restartWorld(opts: WorldOptions = {}) {
   const names = agentServiceNamesFor('912', HOME, platform)!.current
 
   // -- the accounts ---------------------------------------------------------------------------------
-  const ownAccount: Record<string, string> = o.account === 'default' ? {} : o.account === 'key' ? { CLAUDE_CONFIG_DIR: OWN_DIR, ANTHROPIC_API_KEY: AGENT_KEY } : { CLAUDE_CONFIG_DIR: OWN_DIR }
+  const bedrock = (profile: string) => ({ CLAUDE_CODE_USE_BEDROCK: '1', AWS_PROFILE: profile, AWS_REGION: 'us-east-1' })
+  const ownAccount: Record<string, string> =
+    o.account === 'default' ? {}
+    : o.account === 'key' ? { CLAUDE_CONFIG_DIR: OWN_DIR, ANTHROPIC_API_KEY: AGENT_KEY }
+    : o.account === 'bedrock' ? { CLAUDE_CONFIG_DIR: OWN_DIR, ...bedrock('client-a') }
+    : { CLAUDE_CONFIG_DIR: OWN_DIR }
   const shellPath = o.shell === 'bash' ? '/bin/bash' : '/bin/zsh'
   const agentEnv: Record<string, string> = {
     HOME, USER, PATH: AGENT_PATH, SHELL: shellPath, ...ownAccount,
+    // The one thing that tells a launcher in a folder with no pin which agent it is.
+    ...(o.unnamed ? { BGOS_ASSISTANT_ID: '912' } : {}),
     ...(o.noisyEnv ? { GREETING: `cd /x && ANTHROPIC_API_KEY=${OTHER_KEY} claude` } : {}),
   }
   const helperEnv: Record<string, string> = {
@@ -220,17 +265,40 @@ export function restartWorld(opts: WorldOptions = {}) {
     USER, HOME, PATH: '/usr/bin:/bin', LOGNAME: USER, HOAI_HELPER_ACCOUNTS: 'false',
     ...(o.helper === 'holds' && ownAccount.ANTHROPIC_API_KEY ? { ANTHROPIC_API_KEY: AGENT_KEY } : {}),
     ...(o.helper === 'other' ? { ANTHROPIC_API_KEY: HELPER_KEY } : {}),
+    ...(o.helper === 'bedrock-same' ? bedrock('client-a') : o.helper === 'bedrock-other' ? bedrock('client-b') : {}),
   }
   const serviceBase: Record<string, string> = { HOME, USER, PATH: AGENT_PATH, HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: '912' }
   /** What its service starts it with from now on. */
   const serviceEnv: Record<string, string> = { ...serviceBase, ...(o.serviceAccount === 'other' ? { CLAUDE_CONFIG_DIR: SERVICE_DIR } : ownAccount) }
-  /** What a launcher gives its claude: the saved login the owner chose, in place of its own account. */
-  const sessionEnvOf = (env: Record<string, string>) => {
-    if (!o.savedLogin) return env
-    const next = { ...env }
-    for (const name of Object.keys(next)) if (/^(ANTHROPIC_|CLAUDE_CODE_OAUTH|CLAUDE_CODE_USE_|CLAUDE_CODE_GATEWAY)/.test(name)) delete next[name]
-    return { ...next, CLAUDE_CONFIG_DIR: SAVED_LOGIN_DIR }
+  /** What the owner chose for the agent, as it is NOW: a saved login or its own, and a provider or none.
+   *  A launcher reads both at every start of its claude, never before. */
+  let savedChosen = o.savedLogin === true
+  let providerNow: string | null = o.provider ? PROVIDER : null
+  /**
+   * What a launcher gives its claude: the saved login the owner chose, in place of its own account, and
+   * for a provider the address and token of that launcher's own bridge (`bridge`: which launcher's) in
+   * place of every login. The provider's key stays in the launcher's memory.
+   */
+  const sessionEnvOf = (env: Record<string, string>, bridge = 0, saved = savedChosen) => {
+    let next = { ...env }
+    if (saved) {
+      for (const name of Object.keys(next)) if (/^(ANTHROPIC_|CLAUDE_CODE_OAUTH|CLAUDE_CODE_USE_|CLAUDE_CODE_GATEWAY)/.test(name)) delete next[name]
+      next = { ...next, CLAUDE_CONFIG_DIR: SAVED_LOGIN_DIR }
+    }
+    if (providerNow) {
+      for (const name of Object.keys(next)) if (/^(ANTHROPIC_|CLAUDE_CODE_OAUTH|CLAUDE_CODE_USE_)/.test(name)) delete next[name]
+      next = { ...next, HOAI_PROVIDER_BRIDGE: '1', ANTHROPIC_BASE_URL: `http://127.0.0.1:${41_000 + bridge}`, ANTHROPIC_AUTH_TOKEN: `${BRIDGE_TOKEN}${bridge}`, ANTHROPIC_MODEL: 'vendor/model-x' }
+    }
+    return next
   }
+  /** The account an environment runs claude as, on the provider the owner's choice names now. */
+  const identityOf = (env: Record<string, string>) => (accountIdentityOf as any)(env, { provider: providerNow }) as ReturnType<typeof accountIdentityOf>
+  /** The clock of this computer was set forward after the agent started: what it wrote before says the old time. */
+  const step = o.clockSetForward ?? 0
+  const wrote = (at: number) => iso(at < T0 ? at - step : at)
+  /** Linux counts a second clock from its start, which setting the time does not move. */
+  const BOOT_AT = T0 - 30 * DAY
+  const bootAt = (at: number) => (platform === 'linux' ? { id: BOOT_ID, uptimeMs: at - BOOT_AT } : null)
 
   // -- the disk -------------------------------------------------------------------------------------
   const fs: MemoryFs = memoryFs(
@@ -242,11 +310,15 @@ export function restartWorld(opts: WorldOptions = {}) {
       ...Object.fromEntries([ROOT, OLD_ROOT].flatMap((root) => CHANNEL_CORE_FILES.map((rel) => [`${root}/${rel}`, rel.endsWith('.json') ? '{"name":"hoai"}' : '// x\n']))),
       '/usr/local/bin/node': 'x',
       [NODE]: 'x',
+      [VERSIONED_NODE]: 'x',
       [CLAUDE]: 'x',
+      // A second agent paired on this computer: a launcher that is not told which one it is cannot tell.
+      ...(o.unnamed ? { [`${HOME}/.bgos-agent/credentials-913.json`]: JSON.stringify({ pairingToken: 'pairing-of-913', backendUrl: 'x' }) } : {}),
       [`${CONFIG}/plugins/installed_plugins.json`]: JSON.stringify({ version: 2, plugins: { 'hoai@hoai': [{ scope: 'user', version: '0.38.4', installPath: ROOT }] } }),
     },
     [AVA],
   )
+  if (o.unnamed) fs.rm(`${AVA}/.bgos-agent-id`)
   fs.writeFile(`${HOME}/.bgos-agent/watcher/manifest.json`, JSON.stringify({ version: '0.38.4', fingerprint: bundleFingerprint(ROOT, fs), installedAt: 'x', pluginRoot: ROOT, files: [] }))
   /** What the service or task starts from, as the launcher fingerprints it (bin/hoai-core.mjs). */
   const serviceFiles = [
@@ -277,19 +349,23 @@ export function restartWorld(opts: WorldOptions = {}) {
   const claudeFor = (env: Record<string, string>) => String(env.PATH ?? '').split(':').map((dir) => `${dir}/claude`).find((path) => fs.exists(path)) ?? null
   const startSession = (launcherPid: number, at: number) => {
     const l = launchers.get(launcherPid)!
-    const sessionEnv = sessionEnvOf(l.env)
+    const sessionEnv = sessionEnvOf(l.env, l.bridge, o.launcherKeepsLogin ? o.savedLogin === true : savedChosen)
+    // A launcher that runs its claude on a provider keeps a note of which one: a fingerprint, no key.
+    if (o.provider) fs.writeFile(`${STATE_DIR}/brain-applied.json`, `${JSON.stringify({ fingerprint: providerNow, source: 'provider', provider: 'vendor', modelId: 'vendor/model-x', at: wrote(at) })}\n`)
     // The launcher notes its launch record, and its own start, before it starts its claude.
     fs.writeFile(`${STATE_DIR}/launch.json`, JSON.stringify(buildLaunchRecipe({
       assistantId: '912', cwd: l.cwd, argv: l.keepAlive ? ['--keep-alive'] : [], installMethod: 'marketplace', pluginRoot: l.root, node: l.node,
-      startedAt: iso(at), pid: launcherPid, ...(sessionEnv.CLAUDE_CONFIG_DIR ? { claudeConfigDir: sessionEnv.CLAUDE_CONFIG_DIR } : {}),
+      startedAt: wrote(at), pid: launcherPid, ...(sessionEnv.CLAUDE_CONFIG_DIR ? { claudeConfigDir: sessionEnv.CLAUDE_CONFIG_DIR } : {}),
     })))
     const claudePath = claudeFor(l.env)
     const record = () =>
-      buildStartRecord({
-        assistantId: '912', pid: launcherPid, childPid: claudePath ? next : null, writtenAt: iso(at),
+      (buildStartRecord as any)({
+        assistantId: '912', pid: launcherPid, childPid: claudePath ? next : null, writtenAt: wrote(at),
         argv: [l.node, `${l.root}/bin/hoai-core.mjs`, ...(l.keepAlive ? ['--keep-alive'] : [])], again: l.keepAlive ? ['--keep-alive'] : [],
-        cwd: l.cwd, node: l.node, claude: claudePath, path: l.env.PATH, home: HOME, supervised: l.env.HOAI_SUPERVISED === '1',
-        startedBy: startedByOf(l.env), serviceFiles: fingerprintFiles(serviceFiles, fs.readFile), ownEnv: l.env, sessionEnv,
+        cwd: l.cwd, node: l.node, nodeVersion: NODE_VERSION, claude: claudePath, path: l.env.PATH, home: HOME, supervised: l.env.HOAI_SUPERVISED === '1',
+        // What its service starts from, as it read when this launcher started: never read again later.
+        startedBy: startedByOf(l.env), serviceFiles: l.serviceFiles, ownEnv: l.env, sessionEnv,
+        provider: providerNow, boot: bootAt(at), logins: { off: false, credentialsPath: null },
       })
     if (l.writes && canRecord) fs.writeFile(START_RECORD, `${JSON.stringify(record(), null, 2)}\n`)
     if (!claudePath) {
@@ -300,19 +376,36 @@ export function restartWorld(opts: WorldOptions = {}) {
     }
     const claude = next++
     const server = next++
-    procs.set(claude, { ppid: launcherPid, cmd: `claude --resume ${SID}`, at, env: sessionEnv, cwd: l.cwd })
+    procs.set(claude, { ppid: launcherPid, cmd: `claude --resume ${SID}`, at, env: sessionEnv, cwd: l.cwd, provider: providerNow })
     procs.set(server, { ppid: claude, cmd: `node ${l.root}/server.ts`, at, env: sessionEnv, cwd: l.cwd })
     daemon = { pid: server, claudePid: claude, version: l.version, answers: l.answers }
   }
+  /** The agents paired on this computer. */
+  const paired = () => [...fs.files.keys()].filter((path) => /\/\.bgos-agent\/credentials-\d+\.json$/.test(path)).length
+  /** Does a launcher started in this folder with this environment know that it is agent 912? Its folder
+   *  says so, else its environment, else it is the only agent paired here (bin/hoai-core.mjs buildRunPlan). */
+  const knowsItself = (cwd: string, env: Record<string, string>) => {
+    const pin = fs.readFile(`${cwd}/.bgos-agent-id`)
+    if (pin != null) return pin.trim() === '912'
+    if (env.BGOS_ASSISTANT_ID) return env.BGOS_ASSISTANT_ID === '912'
+    if (env.HOAI_SUPERVISED === '1' && env.HOAI_SUPERVISED_ASSISTANT_ID) return env.HOAI_SUPERVISED_ASSISTANT_ID === '912'
+    return paired() <= 1
+  }
+  let bridges = 0
   const launch = (p: Partial<Launcher> & { env: Record<string, string>; at: number; pid?: number }) => {
     const pid = p.pid ?? next++
     const l: Launcher = {
       root: p.root ?? ROOT, version: (p.root ?? ROOT) === OLD_ROOT ? '0.37.0' : '0.38.4', env: p.env, keepAlive: p.keepAlive ?? true,
       writes: p.writes ?? true, mode: p.mode ?? 'acts', answers: p.answers ?? true, cwd: p.cwd ?? AVA, node: p.node ?? NODE,
+      // Its bridge to a provider is its own: another launcher has another address and another token.
+      bridge: ++bridges, serviceFiles: fingerprintFiles(serviceFiles, fs.readFile),
     }
+    // A claude that is already in its folder, its own or a person's: a launcher that starts waits for it
+    // to go, and gives up (bin/hoai-core.mjs waitForIncumbent; Windows has no such wait).
+    if (!windows && [...procs.values()].some((other) => other.cmd.startsWith('claude') && other.cwd === l.cwd)) return pid
     procs.set(pid, { ppid: 1, cmd: `node ${l.root}/bin/hoai-core.mjs${l.keepAlive ? ' --keep-alive' : ''}`, at: p.at, env: l.env, cwd: l.cwd })
     launchers.set(pid, l)
-    const body = supervisorFileBody(pid, iso(p.at + 1_000))
+    const body = supervisorFileBody(pid, wrote(p.at + 1_000), bootAt(p.at + 1_000))
     fs.writeFile(SUPERVISOR, l.env.HOAI_SUPERVISED === '1' && l.env.HOAI_STARTED_FROM_RECORD !== '1' ? JSON.stringify({ ...JSON.parse(body), supervised: true }) : body)
     fs.rm(MARKER)
     startSession(pid, p.at)
@@ -336,6 +429,8 @@ export function restartWorld(opts: WorldOptions = {}) {
   launch({
     root: o.oldPlugin ? OLD_ROOT : ROOT, env: firstEnv, at: T0 - DAY, pid: 4242, keepAlive: o.keepAlive, mode: o.launcher,
     writes: o.record === 'own' || o.record === 'unreadable', answers: o.answers,
+    // Started from the folder a package manager keeps one version of node in.
+    ...(o.nodeUpgraded ? { node: VERSIONED_NODE } : {}),
   })
   if (o.record === 'unreadable') fs.writeFile(START_RECORD, '{"schemaVersion":1,"assistantId":"912","pid":')
   // The service's files may have been rewritten since: it is then no longer what made this start.
@@ -354,14 +449,27 @@ export function restartWorld(opts: WorldOptions = {}) {
   if (o.gone === 'claude') fs.rm(CLAUDE)
   if (o.gone === 'plugin') for (const path of [...fs.files.keys()].filter((p) => p.startsWith(`${ROOT}/`) || p.startsWith(`${OLD_ROOT}/`))) fs.rm(path)
   const nodeRuns = (path: string) => fs.exists(path) && o.gone !== 'node'
+  // The upgrade took the old version's folder away. What its PATH finds is the new node.
+  fs.rm(VERSIONED_NODE)
   if (o.recordFails) canRecord = false
+  // A person opened a claude of their own in the agent's folder, from a shell of theirs.
+  if (o.stranger) {
+    procs.set(STRANGER_PID - 1, { ppid: 1, cmd: '-zsh', at: T0 - 2 * 60 * MIN, env: {}, cwd: AVA })
+    procs.set(STRANGER_PID, { ppid: STRANGER_PID - 1, cmd: 'claude', at: T0 - 60 * MIN, env: { HOME, USER, PATH: '/usr/bin:/bin' }, cwd: AVA })
+  }
 
   const before = {
     pids: [...procs.keys()].sort(),
     record: fs.readFile(START_RECORD),
     own: accountIdentityOf(firstEnv),
-    session: accountIdentityOf(sessionEnvOf(firstEnv)),
+    session: identityOf(sessionEnvOf(firstEnv)),
   }
+  // The owner chooses another login, or another provider, and presses Restart.
+  if (o.choosesLater) savedChosen = o.choosesLater === 'saved'
+  if (o.provider === 'changed') providerNow = OTHER_PROVIDER
+  /** What the agent is meant to run as from its next start on: its launcher's own account, and for its
+   *  claude the login and the provider the owner's choice names NOW. */
+  const meant = { own: before.own, session: identityOf(sessionEnvOf(firstEnv)) }
 
   // -- the connector publishes its state and answers the Helper's question --------------------------
   const publish = () => {
@@ -381,6 +489,12 @@ export function restartWorld(opts: WorldOptions = {}) {
     for (const [pid, l] of launchers) {
       if (!procs.has(pid) || l.mode !== 'acts' || !fs.files.has(MARKER)) continue
       fs.rm(MARKER)
+      if (o.launcherDiesAsked) {
+        // It ends its claude for the request, and ends itself before it started it again.
+        endTree(pid)
+        fs.rm(SUPERVISOR)
+        continue
+      }
       for (const [child, p] of [...procs]) if (p.ppid === pid) endTree(child)
       startSession(pid, clock.now())
     }
@@ -395,10 +509,10 @@ export function restartWorld(opts: WorldOptions = {}) {
   // that was asked to start it wants to from then on. Its run.sh waits for a session that still runs.
   let serviceWants = o.service === 'waiting' && !windows
   /** A launcher comes up only where it can: its folder is there and its own, its node starts, its file is on disk. */
-  const canComeUp = (cwd: string, node: string, core: string) => fs.exists(cwd) && (fs.readFile(`${cwd}/.bgos-agent-id`) ?? '912').trim() === '912' && nodeRuns(node) && fs.exists(core)
+  const canComeUp = (cwd: string, node: string, core: string, env: Record<string, string>) => fs.exists(cwd) && knowsItself(cwd, env) && nodeRuns(node) && fs.exists(core)
   const startedByService = () => {
     serviceStarted += 1
-    if (o.serviceStart === 'idle' || !canComeUp(AVA, NODE, `${ROOT}/bin/hoai-core.mjs`)) return
+    if (o.serviceStart === 'idle' || !canComeUp(AVA, NODE, `${ROOT}/bin/hoai-core.mjs`, serviceEnv)) return
     const at = clock.now()
     const slow = o.serviceStart === 'late' || o.serviceStart === 'crashes'
     const pid = launch({ env: serviceEnv, at: at + 1_000, keepAlive: false, answers: !slow })
@@ -417,6 +531,12 @@ export function restartWorld(opts: WorldOptions = {}) {
         fs.rm(SUPERVISOR)
       }
     })
+  }
+  /** `hoai-agent uninstall`: nothing of its service is left on this computer. */
+  const serviceTakenAway = () => {
+    serviceWants = false
+    for (const path of serviceFiles) fs.rm(path)
+    fs.rm(`${STATE_DIR}/supervisor-generation`)
   }
   const serviceNotices = () => {
     if (!serviceWants || launcherRuns() || [...procs.values()].some((p) => p.cmd.startsWith('claude'))) return
@@ -523,6 +643,9 @@ export function restartWorld(opts: WorldOptions = {}) {
           const p = procs.get(Number(path.split('/')[2]))
           return p ? Object.entries(p.env).map(([k, v]) => `${k}=${v}`).join('\0') : null
         }
+        // Linux: which start of the computer this is, and how long ago that was.
+        if (platform === 'linux' && path === '/proc/sys/kernel/random/boot_id') return `${BOOT_ID}\n`
+        if (platform === 'linux' && path === '/proc/uptime') return `${((clock.now() - BOOT_AT) / 1000).toFixed(2)} 0.00\n`
         return fs.readFile(path)
       },
     },
@@ -531,9 +654,18 @@ export function restartWorld(opts: WorldOptions = {}) {
       if (file === 'ps' && listFails) return answer(1, '', 'ps: busy')
       if (file === 'ps') return answer(0,`${[psLine(1, 0, '/sbin/init', lstart(0)), ...[...procs].map(([pid, p]) => psLine(pid, p.ppid, p.cmd || '?', lstart(p.at)))].join('\n')}\n`)
       if (file === 'powershell.exe' && args.includes('-Command')) return answer(0, winRows())
+      // The folder a program runs in: lsof on a Mac, /proc on Linux. Windows has no such question.
+      if (file === 'lsof' && args.includes('cwd')) {
+        const asked = String(args[args.indexOf('-p') + 1] ?? '').split(',').map(Number).filter((pid) => procs.has(pid))
+        return answer(asked.length ? 0 : 1, asked.map((pid) => `p${pid}\nfcwd\nn${procs.get(pid)!.cwd}\n`).join(''))
+      }
+      if (file === 'readlink') {
+        const p = procs.get(Number(/^\/proc\/(\d+)\/cwd$/.exec(args[0] ?? '')?.[1] ?? -1))
+        return p ? answer(0, `${p.cwd}\n`) : answer(1)
+      }
       ran.push(`${file} ${args.join(' ')}`)
       if (args[0] === '--version') {
-        if (/node$/.test(file)) return nodeRuns(file) ? answer(0, 'v22.12.0\n') : answer(fs.exists(file) ? 134 : null, '', 'dyld: Library not loaded')
+        if (/node$/.test(file)) return nodeRuns(file) ? answer(0, `${NODE_VERSION}\n`) : answer(fs.exists(file) ? 134 : null, '', 'dyld: Library not loaded')
         return fs.exists(file) ? answer(0, '2.1.330 (Claude Code)\n') : { ...answer(null), error: 'spawn ENOENT' }
       }
       serviceCalls.push(`${file} ${args.join(' ')}`)
@@ -567,7 +699,7 @@ export function restartWorld(opts: WorldOptions = {}) {
       const [node, core, ...rest] = s.words
       // Whatever was asked for is what this computer does: a node that does not start, a launcher file
       // that is not there or a folder that is gone bring nothing up.
-      const comes = o.comesBack && node !== undefined && core !== undefined && canComeUp(s.cwd, node, core) && !launcherRuns()
+      const comes = o.comesBack && node !== undefined && core !== undefined && canComeUp(s.cwd, node, core, s.env) && !launcherRuns()
       if (comes) launch({ root: core!.replace(/\/bin\/hoai-core\.mjs$/, ''), env: s.env, at: clock.now() + 1_000, keepAlive: rest.includes('--keep-alive'), cwd: s.cwd, node })
       return { pid: 4343, exited: Promise.resolve(0) }
     },
@@ -591,6 +723,8 @@ export function restartWorld(opts: WorldOptions = {}) {
         return
       }
       const p = procs.get(pid)
+      // The Helper has looked at the agent's service by now: it is taken away before the Helper uses it.
+      if (o.serviceVanishes && signal === 'SIGCONT') serviceTakenAway()
       if (!p || signal === 'SIGCONT') return
       if (o.daemonOutlives && daemon && pid === daemon.pid) return
       if (launchers.has(pid)) {
@@ -643,16 +777,20 @@ export function restartWorld(opts: WorldOptions = {}) {
     keepAliveSweep: async () => ({ enabled: false, agents: [] }),
     windowsPass: async () => ({ memory: {}, report: { mode: 'none', reason: 'unsupported' } }),
     readClaudeAccount: () => ({ ok: true, token: seatToken('b'), readAt: clock.now() }),
+    // Which Claude folder the owner's choice gives the next start of an agent (the saved logins of this
+    // computer, lib/helper-account-launch.mjs nextAccountConfigDir): the one chosen, else the launcher's own.
+    nextAccountConfigDir: ({ env }: { env: Record<string, string | undefined> }) => (savedChosen ? SAVED_LOGIN_DIR : env.CLAUDE_CONFIG_DIR || null),
   }
 
   // -- what a test reads off the computer afterwards ------------------------------------------------
-  const sessions = () => [...procs.values()].filter((p) => p.cmd.startsWith('claude')).length
+  /** The agent's own sessions: a person's own claude in its folder is not one. */
+  const sessions = () => [...procs.values()].filter((p) => p.cmd.startsWith('claude --resume')).length
   /** The account the agent runs as now: of its launcher, and of its claude. Null when neither runs. */
   const accountNow = () => {
     const launcher = [...launchers].find(([pid]) => procs.has(pid))
-    const claude = [...procs.values()].find((p) => p.cmd.startsWith('claude'))
+    const claude = [...procs.values()].find((p) => p.cmd.startsWith('claude --resume'))
     if (!claude) return null
-    return { own: launcher ? accountIdentityOf(launcher[1].env) : null, session: accountIdentityOf(claude.env), cwd: claude.cwd }
+    return { own: launcher ? accountIdentityOf(launcher[1].env) : null, session: (accountIdentityOf as any)(claude.env, { provider: claude.provider ?? null }) as ReturnType<typeof accountIdentityOf>, cwd: claude.cwd }
   }
   const go = async () => {
     await runWatcher(deps as any)
@@ -666,7 +804,19 @@ export function restartWorld(opts: WorldOptions = {}) {
     return terminal as { state: string; message: string; steps: any[]; failedStep?: { id: string; kind: string; message: string } }
   }
   return {
-    o, fs, clock, kills, spawns, ran, logs, envReads, before, go, sessions, accountNow, platform,
+    o, fs, clock, kills, spawns, ran, logs, envReads, before, meant, go, sessions, accountNow, platform,
+    /** Does the launcher that ran before the Restart still run (the very one, not its number)? */
+    oldLauncherRuns: () => before.pids.includes(4242) && launchers.has(4242) && procs.has(4242),
+    /** Is the person's own claude in the agent's folder still open? */
+    strangerRuns: () => procs.has(STRANGER_PID),
+    /** What the Helper left for the agent to tell its owner (lib/restart-notice.mjs), or null. */
+    notice: () => {
+      try {
+        return JSON.parse(fs.readFile(`${STATE_DIR}/restart-notice.json`) ?? 'null') as Record<string, any> | null
+      } catch {
+        return null
+      }
+    },
     /** Everything that left the Helper as text: what it told the server, its log, and every command line. */
     said: () => [...backend.calls.map((c) => JSON.stringify(c.body ?? {})), ...logs, ...ran, ...spawns.map((s) => `${s.file} ${s.args.join(' ')}`)],
     /** Every file as it is now. */
