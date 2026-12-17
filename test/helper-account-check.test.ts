@@ -276,6 +276,29 @@ test('RESTARTFIX9 finding 1: an agent that goes back to its own login is asked t
   assert.equal(unassigned.check(), undefined)
 })
 
+test('RESTARTFIX10 finding 2: back on its own login, a Claude folder that cannot be written is refused, by the check as by the launcher', { skip: !RIGHTS_COUNT }, (t) => {
+  // There its .claude.json sits in the home folder, which can be written: only the Claude folder itself
+  // cannot, where the launcher marks the agent's folder as trusted (settings.json).
+  const m = machine(t, { chosen: 'own' })
+  chmodSync(m.own, 0o500)
+  try {
+    const before = snapshot(m.home)
+    for (const [who, run] of [
+      ['the check', () => m.check({ previousConfigDir: m.login })],
+      ['the launcher', () => m.start({ CLAUDE_CONFIG_DIR: m.login }, { previousConfigDir: m.login })],
+    ] as Array<[string, () => unknown]>) {
+      const said = refusal(run, who)
+      assert.deepEqual([said.part, said.words], ['login_files', `${m.own} cannot be written`], who)
+    }
+    assert.deepEqual(snapshot(m.home), before, 'nothing was changed')
+    // One that stays on its own login moves nowhere, and is asked nothing about it.
+    assert.equal(m.check({ previousConfigDir: null }), undefined)
+  } finally {
+    // The scratch home is removed afterwards, which needs the right to write here back.
+    chmodSync(m.own, 0o700)
+  }
+})
+
 test('RESTARTFIX9 finding 1: that the login is there at all is part of the same one question', { skip: !POSIX }, async (t) => {
   for (const [name, breakIt] of [
     ['its folder is gone', (m) => rmSync(m.login, { recursive: true })],
