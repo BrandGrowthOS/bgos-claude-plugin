@@ -240,7 +240,9 @@ launchd / systemd --user
   own: on Mac and Linux it is closed with the agent's session, found by the
   process number and start time noted before anything was ended. The session of
   another person who uses the agent, another agent it started, and a Claude
-  Code it started in another folder are not closed. When the
+  Code it started in another folder are not closed by the Helper. (On Linux an
+  always-on agent is restarted by its systemd service, and systemd ends
+  everything that service started, those included.) When the
   node it was started with is gone after an upgrade, the node its PATH finds
   now is run and used. When a Restart does not go through, the agent says the
   reason in your chat with it: names of settings, never a value. A start by
