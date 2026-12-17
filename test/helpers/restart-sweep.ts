@@ -20,6 +20,8 @@
  *     signalled and run on, whatever becomes of the agent (RESTARTFIX8);
  *   - a login chosen for the agent whose files cannot be carried: nothing at all is touched, and the owner
  *     is told (RESTARTFIX8);
+ *   - a second claude of its own whose folder this computer does not tell: nothing at all is touched, and
+ *     the owner is told (RESTARTFIX9);
  *   - no environment is read from outside, no start goes through the person's shell;
  *   - no key and no pairing secret in anything the Helper said or wrote;
  *   - the job ends inside its own time.
@@ -126,6 +128,10 @@ export const ALSO: WorldOptions[] = [
   { otherAgent: 'in-its-folder' },
   { savedLogin: true, helperLogins: 'unset', loginBlocked: 'login_instructions' },
   { provider: true, providerChangesDuring: true },
+  // RESTARTFIX9: what the review of round 8 met. The question in which folder a program runs is not
+  // answered, at all or the first time.
+  { ownSecondClaude: true, foldersFail: 1_000 },
+  { ownSecondClaude: true, foldersFail: 1 },
 ]
 
 /** The job's own time (lib/watcher-core.mjs OWNER_RESTART_DEADLINE_MS), which no combination may pass. */
@@ -235,6 +241,15 @@ export async function sweep(t: TestContext, combinations: Iterable<WorldOptions>
       assert.ok(untouched && w.kills.length === 0, `the files of the login chosen for it cannot be carried, and something was touched: ${all}`)
       assert.deepEqual([w.notice()?.reason, w.notice()?.what], ['not_started', [opts.loginBlocked]], `the owner is not told which file: ${all}`)
       count('refused: the files of the login chosen for it cannot be carried, nothing touched')
+      continue
+    }
+    // RESTARTFIX9 finding 2: that claude may hold up every new start, so the agent is not ended for one.
+    // (Windows has no such question, and no start there waits for another claude.)
+    if (opts.ownSecondClaude === true && opts.foldersFail === 1_000 && !opts.windows && w.before.pids.includes(SECOND_CLAUDE_PID)) {
+      assert.equal(terminal.state, 'failed', all)
+      assert.ok(untouched && w.kills.length === 0, `a claude of its own runs in a folder nobody tells, and something was touched: ${all}`)
+      assert.equal(w.notice()?.reason, 'not_started', `a claude of its own runs in a folder nobody tells, and the owner is not told why: ${all}`)
+      count('refused: the folder of a claude of its own is not told, nothing touched')
       continue
     }
     if (terminal.state === 'done') {

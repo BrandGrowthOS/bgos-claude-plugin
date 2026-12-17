@@ -201,7 +201,7 @@ test('RESTARTFIX6 finding 3: a folder that names no agent passes only where a la
   // neither the record's, nor one the Helper has itself.
   const pointed = recordOf({ logins: { off: false, pairingPath: '/pairings/912.json' } })
   /** The saved logins give its own login: this test is about the folder. */
-  const ownLogin = { nextAccountConfigDir: () => '/accounts/own' }
+  const ownLogin = { checkAccountStart: () => {} }
   const byRecord = noOf(await proveStartRecord(AGENT, pointed, { ...two.deps, ...ownLogin }), 'pointed at a pairing file by its record')
   assert.deepEqual([byRecord.failed, byRecord.base], ['unnamed', true])
   const byHelper = noOf(await proveStartRecord(AGENT, recordOf(), { ...two.deps, env: { ...HELPER, BGOS_CREDENTIALS_PATH: '/pairings/helper.json' } }), 'the Helper is pointed at one')
@@ -296,38 +296,37 @@ test("RESTARTFIX6 finding 5: a claude in the agent's folder that is not its own 
 // -- RESTARTFIX7 ----------------------------------------------------------------------------------------
 
 test('RESTARTFIX7 finding 3: the proof asks the saved logins what the next start would take, as a launcher started from the record would', async () => {
+  // RESTARTFIX9: one question, whether that start can use its login at all (lib/helper-account-launch.mjs
+  // checkAccountStart). That the login is there was a question of its own before.
   const asked: Array<Record<string, unknown>> = []
-  const answers = (configDir: string | null) => (q: any) => {
-    asked.push(q)
-    return configDir
-  }
-  const refuses = (q: any): string | null => {
-    asked.push(q)
-    throw new Error('account_profile_unavailable')
+  const note = ({ home, env, assistantId, launchEnv }: any) => void asked.push({ home, env, assistantId, launchEnv })
+  const refuses = (q: any) => {
+    note(q)
+    throw Object.assign(new Error('account_profile_unavailable'), { part: 'login', words: 'it is gone' })
   }
   const said = { off: false, pairingPath: null }
   // A login that can be used: proven, and the question is the launcher's own, about this agent.
-  startOf(await proveStartRecord(AGENT, recordOf({ logins: said }), { ...world().deps, home: HOME, nextAccountConfigDir: answers('/saved/p1') }))
+  startOf(await proveStartRecord(AGENT, recordOf({ logins: said }), { ...world().deps, home: HOME, checkAccountStart: note }))
   assert.deepEqual(asked, [{ home: HOME, env: { CLAUDE_CONFIG_DIR: '/accounts/own' }, assistantId: '912', launchEnv: { CLAUDE_CONFIG_DIR: '/accounts/own' } }])
   // The pairing file it was pointed at is part of the question: a choice is for one pairing.
   asked.length = 0
-  startOf(await proveStartRecord(AGENT, recordOf({ logins: { off: false, pairingPath: '/pairings/912.json' } }), { ...world().deps, home: HOME, nextAccountConfigDir: answers(null) }))
+  startOf(await proveStartRecord(AGENT, recordOf({ logins: { off: false, pairingPath: '/pairings/912.json' } }), { ...world().deps, home: HOME, checkAccountStart: note }))
   assert.deepEqual(asked.map((q) => q.env), [{ CLAUDE_CONFIG_DIR: '/accounts/own', BGOS_CREDENTIALS_PATH: '/pairings/912.json' }])
   // The chosen login is gone: a no, and no launcher is asked either, as every start of its claude would refuse.
   const w = world()
-  const proof = noOf(await proveStartRecord(AGENT, recordOf({ logins: said }), { ...w.deps, home: HOME, nextAccountConfigDir: refuses }), 'the login is gone')
+  const proof = noOf(await proveStartRecord(AGENT, recordOf({ logins: said }), { ...w.deps, home: HOME, checkAccountStart: refuses }), 'the login is gone')
   assert.deepEqual([proof.failed, proof.base, proof.names], ['login', false, []])
   assert.equal(proof.why, 'the Claude login chosen for it is not on this computer any more, so every new start of it would stop; choose a login for it in the app, then press Restart again')
   assert.deepEqual(w.spawns, [])
   // A launcher with the saved logins switched off never looks at them, and neither does its proof. Nor
   // for a record that says nothing of them (RESTARTFIX5).
   asked.length = 0
-  startOf(await proveStartRecord(AGENT, recordOf({ logins: { off: true, pairingPath: null } }), { ...world().deps, home: HOME, nextAccountConfigDir: refuses }))
-  startOf(await proveStartRecord(AGENT, recordOf(), { ...world().deps, home: HOME, nextAccountConfigDir: refuses }))
+  startOf(await proveStartRecord(AGENT, recordOf({ logins: { off: true, pairingPath: null } }), { ...world().deps, home: HOME, checkAccountStart: refuses }))
+  startOf(await proveStartRecord(AGENT, recordOf(), { ...world().deps, home: HOME, checkAccountStart: refuses }))
   assert.deepEqual(asked, [])
   // A no that a start by anybody meets comes before one that only the Helper's own start meets: with the
   // login gone AND a key the Helper does not hold, the launcher is not asked.
-  const both = noOf(await proveStartRecord(AGENT, recordOf({ logins: said }), { ...world().deps, env: { PATH: '/usr/bin', HOME }, home: HOME, nextAccountConfigDir: refuses }), 'both')
+  const both = noOf(await proveStartRecord(AGENT, recordOf({ logins: said }), { ...world().deps, env: { PATH: '/usr/bin', HOME }, home: HOME, checkAccountStart: refuses }), 'both')
   assert.deepEqual([both.failed, both.base], ['login', false])
 })
 

@@ -12,7 +12,8 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import fs, { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
+import fs, { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
@@ -25,9 +26,11 @@ import { buildLaunchRecipe } from '../lib/agent-inventory.mjs'
 import { buildRestartNotice, parseRestartNotice, restartNoticeText } from '../lib/restart-notice.mjs'
 import { buildStartRecord } from '../lib/start-record.mjs'
 import { nodeFs } from '../lib/watcher-bundle.mjs'
-import { sessionTranscriptPath } from '../bin/hoai-core.mjs'
+import { sessionTranscriptPath, superviseClaude } from '../bin/hoai-core.mjs'
 
 const POSIX = process.platform !== 'win32'
+/** To root every file can be read and every folder written, whatever its rights say. */
+const RIGHTS_COUNT = POSIX && process.getuid?.() !== 0
 const ID = '41'
 
 function write(file: string, content: string) {
@@ -43,9 +46,17 @@ function snapshot(dir: string): Record<string, string> {
     const entry = lstatSync(path)
     if (entry.isSymbolicLink()) out[path] = `link ${readlinkSync(path)}`
     else if (entry.isDirectory()) Object.assign(out, { [path]: 'folder' }, snapshot(path))
-    else out[path] = `${entry.ino} ${entry.mtimeMs} ${readFileSync(path, 'utf8')}`
+    else out[path] = `${entry.ino} ${entry.mtimeMs} ${textOf(path)}`
   }
   return out
+}
+
+function textOf(path: string) {
+  try {
+    return readFileSync(path, 'utf8')
+  } catch {
+    return 'cannot be read'
+  }
 }
 
 type Machine = ReturnType<typeof machine>
@@ -53,9 +64,13 @@ type Machine = ReturnType<typeof machine>
 /** A home with one saved login, chosen for agent 41, whose launcher runs on the computer's own login. */
 function machine(t: TestContext, over: { chosen?: 'agent' | 'computer' | 'own'; transition?: object } = {}) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'acct-check-')))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
   const a = randomUUID()
   const login = join(home, '.bgos-agent', 'helper-accounts', a)
+  t.after(() => {
+    // A test may have taken the right to write there away.
+    for (const dir of [login, home]) if (existsSync(dir)) chmodSync(dir, 0o700)
+    rmSync(home, { recursive: true, force: true })
+  })
   mkdirSync(login, { recursive: true, mode: 0o700 })
   const choice = over.chosen === 'own' ? null : a
   const targets = over.chosen === 'computer' ? { computer: { choice } } : { [ID]: { pairingId: 13, choice, ...over.transition } }
@@ -78,6 +93,28 @@ function machine(t: TestContext, over: { chosen?: 'agent' | 'computer' | 'own'; 
     check: (extra: object = {}) => checkAccountStart({ ...ask, env: {}, ...extra } as any),
     /** What the launcher does at its next start (bin/hoai-core.mjs readSelection). */
     start: (env: Record<string, string> = {}, extra: object = {}) => applyHelperAccount({ ...ask, env, ...extra } as any),
+    /** The launcher itself (bin/hoai-core.mjs superviseClaude) up to the claude it would start: the Claude folder that one got. */
+    launch: async () => {
+      write(join(cwd, '.bgos-agent-id'), ID)
+      write(join(home, '.bgos-agent', ID, 'session-id'), sessionId)
+      const ran: Array<string | null> = []
+      await superviseClaude([], {
+        platform: 'darwin', home, cwd, scriptDir: join(plugin, 'bin'), env: { BGOS_ASSISTANT_ID: ID }, hasExpect: false,
+        probeIdentityFlag: () => null, pidAlive: () => false, pidProcess: () => null, listProcesses: () => [],
+        fetchImpl: async () => {
+          throw new Error('no network in this test')
+        },
+        print: () => {}, writeErr: () => {},
+        spawnImpl: (_name: string, _args: string[], opts: any) => {
+          ran.push(opts.env.CLAUDE_CONFIG_DIR ?? null)
+          const child = new EventEmitter()
+          setImmediate(() => child.emit('exit', 0, null))
+          return child
+        },
+      } as any)
+      assert.equal(ran.length, 1, 'one claude')
+      return ran[0]!
+    },
   }
 }
 
@@ -120,6 +157,25 @@ const REFUSED: Array<[string, (m: Machine) => void, string, (m: Machine) => stri
     write(sessionTranscriptPath('', m.cwd, m.sessionId, join(m.home, 'elsewhere')), 'first turn\n')
     symlinkSync(join(m.home, 'elsewhere', 'projects'), join(m.own, 'projects'))
   }, 'login_conversation', () => 'its conversation cannot be carried over'],
+  // RESTARTFIX9, the review's finding 1: the file Claude Code keeps its account and its projects in. The
+  // launcher reads it after the rest, and quit there with the old session already ended.
+  ["the saved login's .claude.json is cut short", (m) => write(join(m.login, '.claude.json'), '{ "oauthAccount": { "emailAddress": '), 'login_files', (m) => `${join(m.login, '.claude.json')} cannot be read`],
+  ["the saved login's .claude.json is empty", (m) => write(join(m.login, '.claude.json'), ''), 'login_files', (m) => `${join(m.login, '.claude.json')} cannot be read`],
+  ["the saved login's .claude.json is a list", (m) => write(join(m.login, '.claude.json'), '[]'), 'login_files', (m) => `${join(m.login, '.claude.json')} cannot be read`],
+  ["a file sits where the saved login's list of plugins goes", (m) => {
+    rmSync(join(m.login, 'plugins'), { recursive: true, force: true })
+    write(join(m.login, 'plugins'), 'x')
+  }, 'login_files', (m) => `${join(m.login, 'plugins')} is not a folder`],
+  ...(RIGHTS_COUNT
+    ? ([
+        ['its CLAUDE.md cannot be read', (m) => chmodSync(join(m.own, 'CLAUDE.md'), 0), 'login_instructions', (m) => `${join(m.own, 'CLAUDE.md')} cannot be read`],
+        ["the saved login's .claude.json may not be read", (m) => {
+          write(join(m.login, '.claude.json'), '{}')
+          chmodSync(join(m.login, '.claude.json'), 0)
+        }, 'login_files', (m) => `${join(m.login, '.claude.json')} cannot be read`],
+        ["the saved login's folder cannot be written", (m) => chmodSync(m.login, 0o500), 'login_files', (m) => `${m.login} cannot be written`],
+      ] as Array<[string, (m: Machine) => void, string, (m: Machine) => string]>)
+    : []),
 ]
 
 test('RESTARTFIX8 finding 2: what the next start of a chosen login would refuse is told before, by name, and the check changes nothing', { skip: !POSIX }, (t) => {
@@ -137,9 +193,112 @@ test('RESTARTFIX8 finding 2: what the next start of a chosen login would refuse 
   }
 })
 
+test('RESTARTFIX9 finding 1: the launcher itself stops for exactly what the check names, and for nothing else about the login', { skip: !POSIX }, async (t) => {
+  // Round 8 held the check to applyHelperAccount, and the launcher read one more file after that. So this
+  // runs the launcher, up to the claude it would start.
+  for (const [name, breakIt, part, words] of REFUSED) {
+    const m = machine(t)
+    breakIt(m)
+    let said: any = null
+    await m.launch().catch((err) => {
+      said = err
+    })
+    assert.ok(said, `${name}: the launcher started its claude`)
+    assert.deepEqual([said.part, said.words], [part, words(m)], name)
+  }
+  const fine = machine(t)
+  assert.equal(fine.check(), undefined)
+  assert.equal(await fine.launch(), fine.login)
+  // The folder it starts in is trusted there, so nothing asks a question nobody can see.
+  const config = JSON.parse(readFileSync(join(fine.login, '.claude.json'), 'utf8'))
+  assert.equal(config.projects[fine.cwd].hasTrustDialogAccepted, true)
+  assert.equal(JSON.parse(readFileSync(join(fine.login, 'settings.json'), 'utf8')).skipDangerousModePermissionPrompt, true)
+})
+
+/** `next(n)`: the next n reads of this file show it half written, as while another program writes it. */
+function torn(t: TestContext, path: string) {
+  const real = fs.readFileSync
+  const put = (readFileSync: typeof fs.readFileSync) => {
+    Object.assign(fs, { readFileSync })
+    syncBuiltinESMExports()
+  }
+  let left = 0
+  put(((file: any, opts: any) => {
+    const body = real(file, opts) as any
+    if (String(file) !== path || left <= 0) return body
+    left -= 1
+    return body.slice(0, Math.floor(body.length / 2))
+  }) as typeof fs.readFileSync)
+  t.after(() => put(real))
+  return { next: (times: number) => { left = times }, left: () => left }
+}
+
+test('RESTARTFIX9 finding 1: a .claude.json read while it was being written is read again, by the check and by the launcher', { skip: !POSIX }, async (t) => {
+  // Every claude on that login writes this file all the time. One half read of it must neither refuse a
+  // Restart nor, with the old session ended, stop the launcher.
+  const m = machine(t)
+  const path = join(m.login, '.claude.json')
+  write(path, JSON.stringify({ oauthAccount: { accountUuid: 'x' }, projects: { '/elsewhere': { allowedTools: ['Bash'] } } }))
+  const half = torn(t, path)
+  half.next(2)
+  assert.equal(m.check(), undefined)
+  assert.equal(half.left(), 0, 'the case: the check met both half reads')
+  half.next(2)
+  assert.equal(await m.launch(), m.login)
+  assert.equal(half.left(), 0, 'the case: the launcher met both half reads')
+  const config = JSON.parse(readFileSync(path, 'utf8'))
+  assert.deepEqual([config.oauthAccount, config.projects['/elsewhere']], [{ accountUuid: 'x' }, { allowedTools: ['Bash'] }], 'and nothing in it was lost')
+})
+
+test('RESTARTFIX9 finding 1: an agent that goes back to its own login is asked the same, and one that stays there is not', { skip: !POSIX }, (t) => {
+  // The launcher reads the .claude.json of the folder it moves to: for the computer's own login that is
+  // the one in the home folder. One that does not move reads none.
+  const m = machine(t, { chosen: 'own' })
+  write(join(m.home, '.claude.json'), '{ "projects": ')
+  const before = snapshot(m.home)
+  for (const run of [() => m.check({ previousConfigDir: m.login }), () => m.start({ CLAUDE_CONFIG_DIR: m.login }, { previousConfigDir: m.login })]) {
+    const said = refusal(run, 'back to its own login')
+    assert.deepEqual([said.part, said.words], ['login_files', `${join(m.home, '.claude.json')} cannot be read`])
+  }
+  assert.deepEqual(snapshot(m.home), before, 'the damaged file is left as it is')
+  assert.equal(m.check({ previousConfigDir: null }), undefined)
+  assert.equal(m.start({}, { previousConfigDir: null }), true)
+  // The same for one whose saved login is not assigned to it any more: no choice is left to read.
+  const unassigned = machine(t)
+  write(join(dirname(unassigned.login), 'registry.json'), JSON.stringify({ ...JSON.parse(readFileSync(join(dirname(unassigned.login), 'registry.json'), 'utf8')), targets: {} }))
+  write(join(unassigned.home, '.claude.json'), '{ "projects": ')
+  for (const run of [() => unassigned.check({ previousConfigDir: unassigned.login }), () => unassigned.start({ CLAUDE_CONFIG_DIR: unassigned.login }, { previousConfigDir: unassigned.login })]) {
+    assert.equal(refusal(run, 'not assigned any more').words, `${join(unassigned.home, '.claude.json')} cannot be read`)
+  }
+  assert.equal(unassigned.check(), undefined)
+})
+
+test('RESTARTFIX9 finding 1: that the login is there at all is part of the same one question', { skip: !POSIX }, async (t) => {
+  for (const [name, breakIt] of [
+    ['its folder is gone', (m) => rmSync(m.login, { recursive: true })],
+    ['its settings.json is a link', (m) => symlinkSync(join(m.own, 'settings.json'), join(m.login, 'settings.json'))],
+  ] as Array<[string, (m: Machine) => void]>) {
+    const m = machine(t)
+    breakIt(m)
+    const said = refusal(() => m.check(), name)
+    assert.deepEqual([said.message, said.part], ['account_profile_unavailable', 'login'], name)
+    assert.equal(refusal(() => m.start(), name).part, 'login', name)
+    const proof = await prove(m)
+    assert.deepEqual(proof.ok ? 'ok' : [proof.failed, proof.base], ['login', false], name)
+  }
+})
+
 test('finding 2: a login that a start can use passes the check, which changes nothing, and then the start goes through', { skip: !POSIX }, (t) => {
   const cases: Array<[string, (m: Machine) => void]> = [
     ['plain files', () => {}],
+    ['a .claude.json that is whole', (m) => write(join(m.login, '.claude.json'), JSON.stringify({ oauthAccount: {}, projects: {} }))],
+    ["a list in the login's own settings.json, which the owner's rules replace", (m) => write(join(m.login, 'settings.json'), '[]')],
+    ...(RIGHTS_COUNT
+      ? ([["a CLAUDE.md in the saved login that may not be read: it is the owner's copy, and is made again", (m) => {
+          write(join(m.login, 'CLAUDE.md'), 'old\n')
+          chmodSync(join(m.login, 'CLAUDE.md'), 0)
+        }]] as Array<[string, (m: Machine) => void]>)
+      : []),
     ['no CLAUDE.md and no settings.json', (m) => { rmSync(join(m.own, 'CLAUDE.md')); rmSync(join(m.own, 'settings.json')) }],
     ['a CLAUDE.md of exactly 1 MB', (m) => write(join(m.own, 'CLAUDE.md'), 'x'.repeat(1024 * 1024))],
     ['a usage line that goes along', (m) => {

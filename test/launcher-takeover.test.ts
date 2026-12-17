@@ -254,26 +254,49 @@ test("RESTARTFIX8 finding 1: ownClaudesInFolder names the agent's own claudes in
   const cwds: Record<number, string> = { 20: HERE, 21: HERE, 41: `${HERE}/`, 22: '/home/kc/notes', 60: HERE, 72: '/lanes/7/work', 81: '/agents/bea' }
   const roots = [10, 20, 30].map((pid) => ({ pid, startedAtMs: procs.find((p) => p.pid === pid)!.startedAtMs }))
   const ask = async (over: Record<string, unknown> = {}, list: Proc[] = procs, where = cwds, asked: string[] = []) =>
-    (await ownClaudesInFolder({ processes: list, roots, cwd: HERE, platform: 'darwin', exec: runsIn(where, asked) as any, realpath: (p: string) => p, ...over })).map((p) => p.pid).sort((a, b) => a - b)
+    (await ownClaudesInFolder({ processes: list, roots, cwd: HERE, platform: 'darwin', exec: runsIn(where, asked) as any, realpath: (p: string) => p, pidAlive: () => true, ...over }))?.map((p) => p.pid).sort((a, b) => a - b) ?? null
   const asked: string[] = []
   assert.deepEqual(await ask({}, procs, cwds, asked), [21, 41])
   assert.deepEqual(asked.map((line) => line.replace(/-p (\S+)/, (_, pids) => `-p ${pids.split(',').sort().join(',')}`)), ['lsof -a -d cwd -p 21,22,41 -Fn'], 'one question, about its own claudes alone')
   assert.deepEqual(await ask({ platform: 'linux' }), [21, 41])
-  assert.deepEqual(await ownClaudesInFolder({ processes: procs, roots: [roots[1]!], cwd: HERE, platform: 'darwin', exec: runsIn({ 21: HERE }) as any }), [{ pid: 21, command: SECOND.command, startedAtMs: SECOND.startedAtMs }])
+  assert.deepEqual(await ownClaudesInFolder({ processes: procs, roots: [roots[1]!], cwd: HERE, platform: 'darwin', exec: runsIn({ 21: HERE, 22: '/home/kc/notes', 41: '/home/kc/notes' }) as any, pidAlive: () => true }), [{ pid: 21, command: SECOND.command, startedAtMs: SECOND.startedAtMs }])
   // The session of another supervisor is that supervisor's, also in this very folder.
   assert.deepEqual(await ask({}, procs, { ...cwds, 72: HERE, 81: HERE }), [21, 41])
   // Only a supervisor that RUNS one of the two scripts: a shell or a claude whose text names it is not.
   for (const command of ["/bin/zsh -c 'claude -p \"read bin/hoai-core.mjs\"'", 'bash -lc node /p/bin/hoai-lane.mjs', 'claude -p look at hoai-lane.mjs']) {
     const list = procs.map((p) => (p.pid === 40 ? { ...p, command } : p)).filter((p) => p.pid !== 80)
-    assert.deepEqual(await ask({}, list), [21, 41], command)
+    assert.deepEqual(await ask({}, list, { ...cwds, 40: '/home/kc/notes' }), [21, 41], command)
   }
   // The folder through a link: by its real path too.
   assert.deepEqual(await ask({ cwd: '/link/ava', realpath: (p: string) => (p === '/link/ava' ? HERE : p) }), [21, 41])
-  // A folder that cannot be read is no proof that it is the agent's, and then nothing is ended for it.
-  assert.deepEqual(await ask({}, procs, { 21: HERE }), [21])
-  assert.deepEqual(await ask({ exec: (async () => ({ ...answer(1), code: null })) as any }), [])
+  // RESTARTFIX9: a folder nobody tells, asked twice, is not known. It is no proof that the claude is
+  // elsewhere, so the caller may not end the agent on it (round 8 answered "none of them" here).
+  const failed = async () => ({ ...answer(1), code: null })
+  for (const platform of ['darwin', 'linux']) {
+    assert.equal(await ask({ platform }, procs, { 21: HERE }), null, `${platform}: two of three not told`)
+    assert.equal(await ask({ platform, exec: failed as any }), null, `${platform}: no answer at all`)
+    // One that has ended since runs nowhere, and holds up nothing.
+    assert.deepEqual(await ask({ platform, pidAlive: (pid: number) => pid === 21 }, procs, { 21: HERE }), [21], `${platform}: the others have ended`)
+    // One an earlier look was told of is not asked about again, unless its number was handed out since.
+    const known = [22, 41].map((pid) => ({ pid, startedAtMs: procs.find((p) => p.pid === pid)!.startedAtMs! }))
+    assert.deepEqual(await ask({ platform, known }, procs, { 21: HERE }), [21], `${platform}: the others are known`)
+    assert.equal(await ask({ platform, known: known.map((k) => ({ ...k, startedAtMs: k.startedAtMs - 1 })) }, procs, { 21: HERE }), null, `${platform}: the number of another program`)
+  }
+  // The second question is only about the ones the first did not tell.
+  asked.length = 0
+  let first = true
+  const halfThenAll = async (file: string, args: string[]) => {
+    const where = first ? { 21: HERE, 22: cwds[22]! } : cwds
+    first = false
+    return (runsIn(where, asked) as any)(file, args)
+  }
+  assert.deepEqual(await ask({ exec: halfThenAll as any }), [21, 41])
+  assert.equal(asked.length, 2)
+  assert.equal(asked[1], 'lsof -a -d cwd -p 41 -Fn')
   // Windows says of no process where it runs, and no start there waits for another claude.
-  assert.deepEqual(await ask({ platform: 'win32' }), [])
+  asked.length = 0
+  assert.deepEqual(await ask({ platform: 'win32' }, procs, cwds, asked), [])
+  assert.deepEqual(asked, [])
   // Nothing below it, or no listing: nothing is asked.
   asked.length = 0
   assert.deepEqual(await ask({}, [...world().procs.values()], cwds, asked), [])

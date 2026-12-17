@@ -106,7 +106,8 @@ start()
 
 type Scratch = ReturnType<typeof scratch>
 
-function scratch(t: TestContext) {
+/** `configDir`: the Claude folder its launcher ran with, which a launcher notes in launch.json. */
+function scratch(t: TestContext, configDir: string | null = null) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'hoai-owner-restart-')))
   const home = join(root, 'home')
   const folder = join(home, 'hoai-agents', 'cho')
@@ -127,7 +128,7 @@ function scratch(t: TestContext) {
   writeFileSync(join(stateDir, 'session-id'), `${SID}\n`)
   writeFileSync(
     join(stateDir, 'launch.json'),
-    JSON.stringify(buildLaunchRecipe({ assistantId: ID, cwd: folder, argv: ['--x'], installMethod: 'marketplace', pluginRoot: pluginRoot(OLD), node: process.execPath, startedAt: new Date().toISOString(), pid: 1 })),
+    JSON.stringify(buildLaunchRecipe({ assistantId: ID, cwd: folder, argv: ['--x'], installMethod: 'marketplace', pluginRoot: pluginRoot(OLD), node: process.execPath, claudeConfigDir: configDir, startedAt: new Date().toISOString(), pid: 1 })),
   )
   t.after(async () => {
     // Only this scratch folder's own processes, launchers first (they bring claude back).
@@ -318,9 +319,11 @@ test("RESTARTFIX8 finding 1: another person's lane and another agent it started 
   assert.deepEqual(run.stray, [])
 })
 
-test('RESTARTFIX8 finding 2: a login is chosen whose files cannot go along (CLAUDE.md is a link, settings.json is broken), and the agent runs on untouched', { skip: !POSIX, timeout: 180_000 }, async (t) => {
+test('RESTARTFIX8 finding 2, RESTARTFIX9 finding 1: a login is chosen that a start cannot use (CLAUDE.md is a link, settings.json is broken, its .claude.json is damaged), and the agent runs on untouched', { skip: !POSIX, timeout: 180_000 }, async (t) => {
   // The real check on the real disk, through the whole job: nothing of it is handed in here.
-  const breaks: Array<[string, (own: string) => void, RegExp, string]> = [
+  const breaks: Array<[string, (own: string, login: string) => void, RegExp, string]> = [
+    ['.claude.json is cut short', (_own, login) => writeFileSync(join(login, '.claude.json'), '{ "oauthAccount": { "emailAddress": '), /^not back: the restart failed \(\S+\/helper-accounts\/\S+\/\.claude\.json cannot be read, so every new start/, 'login_files'],
+    ['.claude.json is empty', (_own, login) => writeFileSync(join(login, '.claude.json'), ''), /^not back: the restart failed \(\S+\/helper-accounts\/\S+\/\.claude\.json cannot be read, so every new start/, 'login_files'],
     ['CLAUDE.md is a link', (own) => {
       writeFileSync(join(own, '..', 'dotfiles-CLAUDE.md'), '# my rules\n')
       symlinkSync(join(own, '..', 'dotfiles-CLAUDE.md'), join(own, 'CLAUDE.md'))
@@ -339,7 +342,9 @@ test('RESTARTFIX8 finding 2: a login is chosen whose files cannot go along (CLAU
     writeFileSync(join(s.home, '.bgos-agent', 'watcher', 'credentials.json'), JSON.stringify(machine))
     writeFileSync(join(s.home, '.bgos-agent', `credentials-${ID}.json`), JSON.stringify({ assistantId: Number(ID), userId: 'owner', pairingId: 13, backendUrl: machine.backendUrl }))
     writeFileSync(join(accounts, 'registry.json'), JSON.stringify({ version: 1, ...machine, ownerUserId: 'owner', accounts: [{ id, label: 'Account A' }], targets: { [ID]: { pairingId: 13, choice: id } } }))
-    breakIt(own)
+    breakIt(own, join(accounts, id))
+    const login = () => readdirSync(join(accounts, id)).map((name) => [name, readFileSync(join(accounts, id, name), 'utf8')])
+    const asItWas = login()
     const launcher = spawn(process.execPath, [core], { cwd: s.folder, stdio: 'ignore', env: s.env })
     await until(() => json(join(s.pluginState, 'agent-state.json'))?.runningVersion === CURRENT, 'the daemon')
     await until(() => json(s.record)?.childPid, 'its start record')
@@ -354,7 +359,7 @@ test('RESTARTFIX8 finding 2: a login is chosen whose files cannot go along (CLAU
     assert.match(terminal.message, message, all)
     assert.deepEqual(ours(s.root).map((p) => p.pid).sort(), before, `what ran still runs: ${all}`)
     assert.equal(launcher.exitCode === null && launcher.signalCode === null, true, all)
-    assert.deepEqual([run.starts, existsSync(s.marker), readdirSync(join(accounts, id))], [[], false, []], `nobody was asked, and nothing was written to the login: ${all}`)
+    assert.deepEqual([run.starts, existsSync(s.marker), login()], [[], false, asItWas], `nobody was asked, and nothing was written to the login: ${all}`)
     const notice = parseRestartNotice(readFileSync(join(s.stateDir, RESTART_NOTICE_FILE_NAME), 'utf8'))
     assert.deepEqual([notice?.reason, notice?.what], ['not_started', [what]], all)
     assert.deepEqual(run.stray, [])
@@ -474,7 +479,7 @@ test("RESTARTFIX4 finding 1, under the start record: the agent comes back under 
   ]
   for (const row of rows) {
     await t.test(row.name, async (t) => {
-      const s = scratch(t)
+      const s = scratch(t, row.own.CLAUDE_CONFIG_DIR ?? null)
       const oldCore = pluginAt(s, OLD, 'no')
       pluginAt(s, CURRENT, 'yes')
       const run = realTmux(t, s)

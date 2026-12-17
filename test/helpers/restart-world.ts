@@ -156,6 +156,10 @@ export type WorldOptions = {
   slow?: boolean
   /** One question where a program runs takes this computer that long. */
   foldersTakeMs?: number
+  /** RESTARTFIX9: that many questions of the Helper where a program runs are not answered, from the first
+   *  one on, or from the `foldersFailFrom`th. Whatever starts the agent does get its answers. */
+  foldersFail?: number
+  foldersFailFrom?: number
   /** Its launcher never ends. */
   stuck?: boolean
   /** A start by the Helper brings the agent up; false: nothing comes of it. */
@@ -228,8 +232,9 @@ export type WorldOptions = {
   /** The agent started another agent from its Bash tool. `'in-its-folder'`: and that one's claude runs
    *  in THIS agent's folder, where every new start of this agent waits for it. */
   otherAgent?: boolean | 'in-its-folder'
-  /** The agent started a claude in another folder than its own. */
-  claudeElsewhere?: boolean
+  /** The agent started a claude in another folder than its own. `'under-launcher-later'`: its launcher
+   *  starts one there while the Restart runs, after the Helper's first look. */
+  claudeElsewhere?: boolean | 'under-launcher-later'
   /** With `provider`: the owner chooses the other provider while the Restart runs, after the Helper
    *  asked the server which one it is and before the launcher that comes up asks. */
   providerChangesDuring?: boolean
@@ -623,9 +628,9 @@ export function restartWorld(opts: WorldOptions = {}) {
     procs.set(OTHER_AGENT_PID, { ppid: daemonUp ? daemon!.claudePid : 1, cmd: `node ${ROOT}/bin/hoai-core.mjs --keep-alive`, at: T0 - 30 * MIN, env: { HOME, USER, PATH: AGENT_PATH }, cwd: `${HOME}/hoai-agents/bea`, outlives: true })
     procs.set(OTHER_AGENT_CLAUDE_PID, { ppid: OTHER_AGENT_PID, cmd: 'claude --session-id of-agent-913', at: T0 - 29 * MIN, env: { HOME, USER, PATH: AGENT_PATH }, cwd: o.otherAgent === 'in-its-folder' ? AVA : `${HOME}/hoai-agents/bea` })
   }
-  if (o.claudeElsewhere && daemonUp) {
-    procs.set(ELSEWHERE_CLAUDE_PID, { ppid: daemon!.claudePid, cmd: "claude -p 'tidy the notes'", at: T0 - 8 * MIN, env: { HOME, USER, PATH: AGENT_PATH }, cwd: `${HOME}/notes`, outlives: true })
-  }
+  const elsewhere = (ppid: number, at: number) => procs.set(ELSEWHERE_CLAUDE_PID, { ppid, cmd: "claude -p 'tidy the notes'", at, env: { HOME, USER, PATH: AGENT_PATH }, cwd: `${HOME}/notes`, outlives: true })
+  if (o.claudeElsewhere === true && daemonUp) elsewhere(daemon!.claudePid, T0 - 8 * MIN)
+  let elsewhereComes = o.claudeElsewhere === 'under-launcher-later'
   // What was true when the agent started and is not any more.
   if (o.chosenLoginGone === true) loginGone = true
   if (o.loginBlocked) loginBlocked = true
@@ -759,6 +764,7 @@ export function restartWorld(opts: WorldOptions = {}) {
   let markers = 0
   const markerBodies: string[] = []
   let planned = 0
+  let folderAsks = 0
   let listFails = false
   let spawnedAtMs = Infinity
   /** Who asked the server which service the agent runs on, by the pairing they showed. */
@@ -851,6 +857,11 @@ export function restartWorld(opts: WorldOptions = {}) {
       if (file === 'ps') return answer(0,`${[psLine(1, 0, '/sbin/init', lstart(0)), ...[...procs].map(([pid, p]) => psLine(pid, p.ppid, p.cmd || '?', lstart(p.at)))].join('\n')}\n`)
       if (file === 'powershell.exe' && args.includes('-Command')) return answer(0, winRows())
       // The folder a program runs in: lsof on a Mac, /proc on Linux. Windows has no such question.
+      if ((file === 'lsof' && args.includes('cwd')) || file === 'readlink') {
+        folderAsks += 1
+        const from = o.foldersFailFrom ?? 1
+        if (folderAsks >= from && folderAsks < from + (o.foldersFail ?? 0)) return answer(1)
+      }
       if (file === 'lsof' && args.includes('cwd')) {
         const asked = String(args[args.indexOf('-p') + 1] ?? '').split(',').map(Number).filter((pid) => procs.has(pid))
         return answer(asked.length ? 0 : 1, asked.map((pid) => `p${pid}\nfcwd\nn${procs.get(pid)!.cwd}\n`).join(''))
@@ -862,6 +873,10 @@ export function restartWorld(opts: WorldOptions = {}) {
       ran.push(`${file} ${args.join(' ')}`)
       if (args[0] === '--version') {
         startSecondNow()
+        if (elsewhereComes && procs.has(4242)) {
+          elsewhereComes = false
+          elsewhere(4242, clock.now())
+        }
         if (/node$/.test(file)) return nodeRuns(file) ? answer(0, `${NODE_VERSION}\n`) : answer(fs.exists(file) ? 134 : null, '', 'dyld: Library not loaded')
         return fs.exists(file) ? answer(0, '2.1.330 (Claude Code)\n') : { ...answer(null), error: 'spawn ENOENT' }
       }
@@ -985,10 +1000,14 @@ export function restartWorld(opts: WorldOptions = {}) {
       if (applies && (loginGone || (o.chosenLoginGone === 'unreadable-later' && loginQuestions > 1))) throw new Error('account_profile_unavailable')
       return applies ? SAVED_LOGIN_DIR : env.CLAUDE_CONFIG_DIR || null
     },
-    // Would a launcher that starts now refuse what has to go with that login (the same module's
-    // checkAccountStart)? The real one reads the disk, and has its own tests on a real one.
+    // Would a launcher that starts now refuse that login (the same module's checkAccountStart): because it
+    // is gone, or because of what has to go with it? The real one reads the disk, and has its own tests
+    // on a real one.
     checkAccountStart: ({ env }: { env: Record<string, string | undefined> }) => {
-      if (loginBlocked && savedChosen && !env.BGOS_CREDENTIALS_PATH) {
+      const applies = savedChosen && !env.BGOS_CREDENTIALS_PATH
+      loginQuestions += 1
+      if (applies && loginGone) throw Object.assign(new Error('account_profile_unavailable'), { part: 'login', words: 'it is gone' })
+      if (applies && loginBlocked) {
         throw Object.assign(new Error('account_profile_unavailable'), { part: o.loginBlocked, words: 'a file that goes with it cannot be carried' })
       }
     },

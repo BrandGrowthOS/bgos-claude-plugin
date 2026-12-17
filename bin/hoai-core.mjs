@@ -3555,6 +3555,9 @@ export async function superviseClaude(args, opts = {}) {
     const registry = joinDir(joinDir(agentDir(home), 'helper-accounts'), 'registry.json')
     if (!helperApplied && !exists(registry) && !isManagedProfile(home, env.CLAUDE_CONFIG_DIR)) return
     const before = env.CLAUDE_CONFIG_DIR
+    // Everything that can refuse a start because of its login is in there, the trust of a folder it
+    // moves to included, and nothing of it is asked here: the Helper's Restart asks the same steps
+    // first (checkAccountStart), and ends the running session only when they all hold.
     helperSelected = applyHelperAccount({
       home, cwd, env, assistantId: id, sessionId, sessionTranscriptPath, previousConfigDir, scriptDir, launchEnv,
     })
@@ -3563,7 +3566,6 @@ export async function superviseClaude(args, opts = {}) {
       loginStore.configDir = claudeConfigDir({ env, home })
       signedInSince = createLoginCheck()
       loginFailure = null
-      preseedClaudeTrust({ configDir: loginStore.configDir, cwd, env, home })
     }
   }
   // This agent's brain (lib/claude-code-brain.mjs, BGOS mission 562): its
