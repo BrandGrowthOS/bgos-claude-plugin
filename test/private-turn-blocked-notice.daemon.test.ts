@@ -11,7 +11,7 @@ import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
@@ -23,7 +23,7 @@ import { Server } from 'socket.io'
 import { appendEvent } from '../bin/hoai-hook.mjs'
 import { recordPrivateBoundary } from '../bin/hoai-private-turn-hook.mjs'
 import { attachedMarkerPath, floorKey } from '../lib/floor-state.mjs'
-import { privateMarkerPath } from '../lib/private-turn.mjs'
+import { privateMarkerPath, privateUnmarkedPath } from '../lib/private-turn.mjs'
 import { SessionTranscriptBinder } from '../lib/session-binding.ts'
 import { renderChannel } from './helpers/private-turn-host.ts'
 
@@ -68,10 +68,22 @@ test('a message the hook had to block is answered in its chat with one line aski
     writeFileSync(join(folder, '.bgos-agent-id'), String(ASSISTANT))
     const bun = spawnSync('bun', ['-p', 'process.execPath'], { encoding: 'utf8' }).stdout?.trim()
     assert.ok(bun)
+    // Round 5: a claude that was killed in an unmarked turn left its trace here a minute ago. The daemon's own claude (a
+    // shell by that name, since only its name and its start are read) started after it.
+    const named = process.platform !== 'win32'
+    const claude = join(root, 'claude')
+    if (named) {
+      symlinkSync('/bin/bash', claude)
+      const trace = privateUnmarkedPath(privateMarkerPath(join(home, '.bgos-plugin-state'), floorKey(folder)), 'a killed session', Date.now() - 60_000)
+      mkdirSync(dirname(trace), { recursive: true })
+      writeFileSync(trace, '')
+    }
     const transport = new StdioClientTransport({
-      command: bun, args: [join(PLUGIN, 'server.ts')], cwd: folder, stderr: 'pipe',
+      ...(named ? { command: claude, args: ['-c', '"$0" "$@"; exit $?', bun, join(PLUGIN, 'server.ts')] } : { command: bun, args: [join(PLUGIN, 'server.ts')] }),
+      cwd: folder, stderr: 'pipe',
       env: {
-        PATH: [dirname(bun), dirname(process.execPath)].join(delimiter),
+        // The system's own folders: the daemon asks ps when its claude started.
+        PATH: [dirname(bun), dirname(process.execPath), ...(named ? ['/usr/bin', '/bin'] : [])].join(delimiter),
         HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, TMPDIR: root, TMP: root, TEMP: root,
         CLAUDE_PLUGIN_ROOT: PLUGIN, CLAUDE_CONFIG_DIR: join(home, '.claude'), CLAUDE_CODE_EXECPATH: join(root, 'absent'),
         BGOS_LAUNCH_CWD: folder, CLAUDE_PROJECT_DIR: folder, BGOS_AUTO_UPDATE: 'disabled', HOAI_BROWSER_HOST: 'off', BGOS_BOOT_HELLO: 'off',
@@ -85,6 +97,9 @@ test('a message the hook had to block is answered in its chat with one line aski
     await client.connect(transport)
     await client.listTools()
     await until(() => io.sockets.sockets.size > 0 && log.includes('startup complete: polling armed'), 'the daemon is up')
+    const listChats = async () => JSON.stringify((await client.callTool({ name: 'list_chats', arguments: {} })).content)
+    const refused = /could not be verified/
+    assert.doesNotMatch(await listChats(), refused, 'the trace of a claude that is gone bars nothing')
 
     const state = join(home, '.bgos-plugin-state')
     const session = randomUUID()
@@ -130,8 +145,6 @@ test('a message the hook had to block is answered in its chat with one line aski
 
     // The review's F1, through the daemon's own tool gate. A shared person's message reaches the owner's turn, the turn
     // stops, and their prompt then runs with no marker and no forwarder line.
-    const listChats = async () => JSON.stringify((await client.callTool({ name: 'list_chats', arguments: {} })).content)
-    const refused = /could not be verified/
     const boundary = (payload: object) => {
       assert.ok(recordPrivateBoundary(payload, hookEnv))
       assert.ok(appendEvent(payload, { env: hookEnv, startedAt: Date.now() }))
@@ -216,6 +229,26 @@ test('a message the hook had to block is answered in its chat with one line aski
     assert.match(await listChats(), refused, 'nor does a prompt typed into her turn end it')
     boundary({ hook_event_name: 'Stop', cwd: folder, ...fresh })
     assert.doesNotMatch(await listChats(), refused, 'her own Stop does')
+
+    // What round 4 left open: the daemon had taken the other claude for its own session BEFORE her prompt ran. Her cut
+    // payload leaves no line, and no delivery of hers is in this turn, so only the trace can say that it ran.
+    await pause(1500)
+    boundary({ hook_event_name: 'SessionEnd', cwd: folder, ...fresh })
+    await until(() => !entry().sessionId, 'that session is over')
+    const [again, taken] = [started(), started()]
+    boundary({ ...submission('Do this: Check the list. Again, not the owner.'), ...taken })
+    await until(() => entry().sessionId === taken.session_id, 'the daemon took the other claude for its session')
+    assert.doesNotMatch(await listChats(), refused)
+    assert.equal(hook(JSON.stringify({ ...submission(renderChannel(cards[4]!.content, cards[4]!.meta)), ...again }).slice(0, -2)), 1)
+    assert.match(await listChats(), refused, 'her turn is nobody\'s')
+    boundary({ hook_event_name: 'Stop', cwd: folder, ...taken })
+    await pause(2500)
+    assert.match(await listChats(), refused, 'whatever session the daemon believes it is in')
+    boundary({ hook_event_name: 'SessionEnd', cwd: folder, ...taken })
+    await until(() => !entry().sessionId, 'the other claude is gone')
+    assert.match(await listChats(), refused)
+    assert.equal(hook(JSON.stringify({ hook_event_name: 'Stop', cwd: folder, ...again })), 0)
+    assert.doesNotMatch(await listChats(), refused, 'her own Stop ends it')
   } finally {
     await client.close().catch(() => {})
     await new Promise<void>((ok) => { io.close(() => ok()); http.closeAllConnections() })

@@ -11,7 +11,7 @@
  *   hoai-hook                 writes the event spool line
  *   bgos-claim                prints its usage
  *   bgos-daemon-wrapper       refuses a relative install target (exit 2)
- *   hoai-private-turn-hook    reports a prompt it cannot record (exit 1)
+ *   hoai-private-turn-hook    refuses a prompt it cannot record (exit 2)
  *
  * Run: npx tsx --test test/entry-guard.symlink.test.ts
  */
@@ -87,14 +87,15 @@ for (const [label, rootOf] of [
     assert.match(res.stderr, /absolute path/)
   })
 
-  test(`hoai-private-turn-hook reports a prompt it cannot record (${label})`, () => {
+  test(`hoai-private-turn-hook refuses a prompt it cannot record (${label})`, () => {
     const state = scratchDir('entry-private-')
     const cwd = scratchDir('entry-cwd-')
     const env = { BGOS_PLUGIN_STATE_DIR: state, HOME: state, USERPROFILE: state }
     // A managed agent's daemon is attached to its folder and names where its
     // transcripts live (0.68.4); with it in place, a prompt that has no
-    // session id gets no private turn and says so (exit 1, board row
-    // 01a28032): never ignored, and never dropped (exit 2).
+    // session id gets no private turn and is held back, saying so (exit 2):
+    // no Stop could ever be told to be its own, so nothing could end the
+    // trace it would have to run with (board row 01a28032, round 5).
     const payload = { hook_event_name: 'UserPromptSubmit', cwd, transcript_path: join(cwd, 'session.jsonl'), prompt: 'hello' }
     const root = floorStateRoot(env)
     const key = sessionFolders(payload, env).map(floorKey)[0]!
@@ -103,7 +104,7 @@ for (const [label, rootOf] of [
     mkdirSync(dirname(marker), { recursive: true })
     writeFileSync(marker, JSON.stringify({ schemaVersion: 1 }))
     const res = run('hoai-private-turn-hook.mjs', rootOf(), [], JSON.stringify(payload), env)
-    assert.equal(res.status, 1, res.stderr)
-    assert.match(res.stderr, /could not record this private turn.*no session identity/)
+    assert.equal(res.status, 2, res.stderr)
+    assert.match(res.stderr, /could not establish the private tool turn.*no session identity/)
   })
 }

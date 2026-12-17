@@ -11808,7 +11808,13 @@ function teachSessionIdle(): boolean {
 // message the same way, as owner:<message id>.
 const privateFires = createFireLedger({ path: privateFiresPath(FLOOR_STATE_ROOT, ASSISTANT_ID) })
 const PRIVATE_MARKER_PATHS = FLOOR_KEYS.map((key) => privateMarkerPath(FLOOR_STATE_ROOT, key))
-const privateTurns = createPrivateTurnTracker({ ownerUserId: USER_ID, markerPaths: PRIVATE_MARKER_PATHS, fires: privateFires, onBasisChange: publishBrowserPrivateTurn, onRevoke: (info) => { log(privateRevokeLine(info)); publishBrowserPrivateTurn(); quietTurns.recheck() }, onRepeat: (repeat) => log(privateRepeatLine(repeat)), onReplay: (replay) => log(privateReplayLine(replay)), onUnrecorded: (info) => log(privateUnrecordedLine(info)), onEnded: (info) => log(privateEndedLine(info)), voiceCardsUntrusted: () => serverQuiet.on() })
+const privateTurns = createPrivateTurnTracker({ ownerUserId: USER_ID, markerPaths: PRIVATE_MARKER_PATHS, fires: privateFires, onBasisChange: publishBrowserPrivateTurn, onRevoke: (info) => { log(privateRevokeLine(info)); publishBrowserPrivateTurn(); quietTurns.recheck() }, onRepeat: (repeat) => log(privateRepeatLine(repeat)), onReplay: (replay) => log(privateReplayLine(replay)), onUnrecorded: (info) => log(privateUnrecordedLine(info)), onEnded: (info) => log(privateEndedLine(info)), voiceCardsUntrusted: () => serverQuiet.on(), cliStartedAt: privateCliStartedAt })
+// When the claude this daemon serves started: an unmarked prompt from before it ran in a claude that is gone (lib/private-turn.mjs
+// ranUnmarked). Windows reads it with the pid, posix asks ps. Null while it is not known, and then nothing is taken as gone.
+function privateCliStartedAt(): number | null {
+  if (process.platform !== 'win32') return agentClaudeStartedAtMs(Date.now())
+  return agentClaudePid() === null ? null : claudeAncestorStartedAtMs
+}
 // A message the private turn hook had to block never reached the agent: its sender is told in the chat it came from
 // (board row 01a28032). Posted as the agent's answer, since that message is over: the sender sends it again.
 const blockedPromptNotices = createBlockedPromptNotices({
