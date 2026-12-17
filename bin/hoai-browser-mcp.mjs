@@ -352,10 +352,11 @@ function readManagedContext() {
     const headers = recipient ? { "X-BGOS-Acting-User": context.actingUserId } : {};
     // Only the signed context at admission can name the calling turn.
     const named = context.basis;
-    // An owner's tap names its message only until its window ends (`until`, signed inside the basis), on every send.
+    // An owner's tap names its message, or its own card (owner_tap, never without a window end), only until its
+    // window ends (`until`, signed inside the basis), on every send.
     const tap = named && Object.keys(named).length === 3 && Object.hasOwn(named, "until");
     const basis = !recipient && named && (Object.keys(named).length === 2 || tap) &&
-      (named.kind === "owner_message" || named.kind === "owner_task") &&
+      (named.kind === "owner_message" || named.kind === "owner_task" || (named.kind === "owner_tap" && tap)) &&
       typeof named.id === "string" && /^[1-9][0-9]{0,14}$/.test(named.id) ? Object.freeze({ kind: named.kind, id: named.id }) : null;
     const mixedTurn = !recipient && named === null && context.mixedTurn === true;
     const basisUntil = basis && tap ? (Number.isFinite(named.until) ? named.until : -Infinity) : null;

@@ -8,8 +8,9 @@ import * as privateTurn from '../lib/private-turn.mjs'
 import {
   createPrivateTurnTracker, PRIVATE_TAP_WINDOW_MS, PRIVATE_TURN_PROMPTS_MAX, PRIVATE_TURN_REFUSAL, privateContextPath, privateTapCard, readPrivateJson,
 } from '../lib/private-turn.mjs'
+import { OWNER_TAP_WINDOW_MS } from '../lib/tap-basis.mjs'
 import {
-  AGENT, OWN_CHAT, OTHER_CHAT, OWNER, RECIPIENT, admitCall, agentHost, emailFrame,
+  AGENT, OWN_CHAT, OTHER_CHAT, OWNER, RECIPIENT, admitCall, agentHost, emailFrame, lastMessageId,
   outsideCards, ownerFrame, peerFrame, questionPosted, sendAdmitted, submitMixed, wakeFrame, type Host,
 } from './helpers/private-turn-host.ts'
 
@@ -17,6 +18,10 @@ const task = randomInt(1, 1_000_000)
 const wake = () => wakeFrame(OWN_CHAT, task)
 const scheduled = { kind: 'owner_task', id: String(task) }
 const message = (frame: { messageId?: number }) => ({ kind: 'owner_message', id: String(frame.messageId) })
+/** What the owner's ordinary button tap names: its own card, which the server judges (lib/tap-basis.mjs). */
+const cardTap = (card: number) => ({ kind: 'owner_tap', id: String(card) })
+/** The card the latest host.laneTap with no messageId of its own tapped. */
+const lastTapped = () => cardTap(lastMessageId())
 const published = (host: Host) => readPrivateJson(privateContextPath(host.root, AGENT)).context
 
 /** A basis as the receiver gets it: an owner tap's window end (`until`) travels with it but is checked, never sent. */
@@ -171,7 +176,8 @@ test('a call after Stop has no basis and a tap cannot name the stopped wake', as
   host.stop()
   await check(host, null, 'nobody')
   host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER }))
-  await check(host, null)
+  // The tap names its own card, never the stopped wake.
+  await check(host, lastTapped())
 })
 
 for (const chat of [OWN_CHAT, OTHER_CHAT]) {
@@ -237,10 +243,12 @@ for (const hook of [false, true]) {
     const stop = host.stopping({ hook })
     stop.mark()
     host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER }))
-    await check(host, null)
+    // A closed marker lets the tap open its own turn, which names its own card; never the wake either way.
+    const expected = hook ? lastTapped() : null
+    await check(host, expected)
     stop.spool()
     host.pump()
-    await check(host, null)
+    await check(host, expected)
   })
 }
 
@@ -358,19 +366,19 @@ async function tapOnOwnCard(t: TestContext) {
   host.stop()
   const tappedAt = Date.now()
   host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER, messageId: card, text: 'Yes', answeredAt: new Date(tappedAt).toISOString(), receivedAt: tappedAt }))
-  return { host, first, tappedAt, at(ms: number) { stopped = tappedAt + ms } }
+  return { host, first, card, tappedAt, at(ms: number) { stopped = tappedAt + ms } }
 }
 
-test('an owner tap names its message one second before its window ends, on every hop', async t => {
-  const { host, first, tappedAt, at } = await tapOnOwnCard(t)
-  at(PRIVATE_TAP_WINDOW_MS - 1000)
-  await check(host, message(first))
-  assert.equal(published(host).basis.until, tappedAt + PRIVATE_TAP_WINDOW_MS)
+test('an owner tap names its card one second before its window ends, on every hop', async t => {
+  const { host, card, tappedAt, at } = await tapOnOwnCard(t)
+  at(OWNER_TAP_WINDOW_MS - 1000)
+  await check(host, cardTap(card))
+  assert.equal(published(host).basis.until, tappedAt + OWNER_TAP_WINDOW_MS)
 })
 
 test('an owner tap names nothing one second after its window ends, on every hop, yet its turn stays the owner\'s', async t => {
   const { host, at } = await tapOnOwnCard(t)
-  at(PRIVATE_TAP_WINDOW_MS + 1000)
+  at(OWNER_TAP_WINDOW_MS + 1000)
   await check(host, null)
 })
 
@@ -390,9 +398,9 @@ test('an owner tap announced late counts from the moment it was tapped, not from
   const receivedAt = Date.now()
   const tappedAt = receivedAt - 60_000
   host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER, messageId: card, text: 'Yes', answeredAt: new Date(tappedAt).toISOString(), receivedAt }))
-  stopped = tappedAt + PRIVATE_TAP_WINDOW_MS - 1000
-  await check(host, message(first))
-  stopped = tappedAt + PRIVATE_TAP_WINDOW_MS + 1000
+  stopped = tappedAt + OWNER_TAP_WINDOW_MS - 1000
+  await check(host, cardTap(card))
+  stopped = tappedAt + OWNER_TAP_WINDOW_MS + 1000
   await check(host, null)
 })
 
@@ -428,12 +436,12 @@ for (const [kind, outside] of Object.entries(outsideCards)) {
     await checkMixed(host)
   })
 
-  test(`an outside card before Stop leaves no notice on an unnamed owner turn (${kind})`, async t => {
+  test(`an outside card before Stop leaves no notice on the owner's tap turn, which names its own card (${kind})`, async t => {
     const host = agentHost(t)
     host.submit(outside(host))
     host.stop()
     host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER }))
-    await check(host, null)
+    await check(host, lastTapped())
   })
 
   test(`mixed turn with ${kind} stays unnamed until Stop in either display order`, async t => {
@@ -517,6 +525,17 @@ test('an email in the previous marker cannot bar a new owner turn before the Sto
 const yes = { buttons: [{ label: 'Yes', value: 'yes' }] }
 const tapYes = (host: Host, messageId: number) =>
   host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER, messageId, text: 'Yes' }))
+/**
+ * The owner's verified answer to a question card (ask_user_input), delivered as the production ask lane does. Unlike an
+ * ordinary tap it names no card of its own, so it still names the owner message the question was posted in, if any.
+ */
+const answerAsk = (host: Host, askId: string, chatId = OWN_CHAT) => {
+  const answer = privateTapCard({
+    tracker: host.tracker, lane: 'ask', ownerUserId: OWNER, chatId: String(chatId), messageId: task,
+    tapperUserId: null, answeredAt: null, receivedAt: Date.now(), askId, ownerAnswered: true, content: 'Yes',
+  })
+  host.submit(host.raw(answer, { event_type: 'ask_answered', ask_id: askId }))
+}
 
 test('an email prompt with a killed hook cannot pass a later owner message through a Yes card past Stop', async t => {
   const host = agentHost(t)
@@ -525,8 +544,17 @@ test('an email prompt with a killed hook cannot pass a later owner message throu
   assert.ok('questionTurn' in post)
   const card = randomInt(1_000_000, 2_000_000)
   questionPosted(host, post.questionTurn, 'reply', card)
+  const ask = await admitCall(host, 'ask_user_input')
+  assert.ok('questionTurn' in ask)
+  const askId = randomUUID()
+  questionPosted(host, ask.questionTurn, 'ask_user_input', askId)
   host.stop()
+  // The tap names its own card, never the owner message of that mixed turn; the server judges the card row.
   tapYes(host, card)
+  await check(host, cardTap(card))
+  host.stop()
+  // A question card answer still names the message behind it, and here there is none to name.
+  answerAsk(host, askId)
   await check(host, null)
 })
 
@@ -537,29 +565,38 @@ test('a reply card posted to another chat cannot bind the opening message from t
   assert.ok('questionTurn' in post)
   const card = randomInt(1_000_000, 2_000_000)
   questionPosted(host, post.questionTurn, 'reply', card, OTHER_CHAT)
+  const ask = await admitCall(host, 'ask_user_input')
+  assert.ok('questionTurn' in ask)
+  const askId = randomUUID()
+  questionPosted(host, ask.questionTurn, 'ask_user_input', askId, OTHER_CHAT)
   host.stop()
-  // A mismatched notification must not find a registration under the original chat.
+  // The tap binds no message at all: it names its own card, and the server checks the card's chat.
   tapYes(host, card)
+  await check(host, cardTap(card))
+  host.stop()
+  // A mismatched question answer must not find a registration under the original chat.
+  answerAsk(host, askId)
   await check(host, null)
 })
 
 test('posting a 65th question evicts only the oldest of the previous 64 associations', async t => {
+  // Only a question card answer still reads these associations; an ordinary tap names its own card (lib/tap-basis.mjs).
   const host = agentHost(t)
   const owner = ownerFrame('Open my account')
   host.submit(host.card(owner))
-  const post = await admitCall(host, 'reply', yes)
+  const post = await admitCall(host, 'ask_user_input')
   assert.ok('questionTurn' in post)
-  const first = randomInt(1_000_000, 2_000_000)
-  for (let i = 0; i < 65; i++) questionPosted(host, post.questionTurn, 'reply', first + i)
+  const asks = Array.from({ length: 65 }, () => randomUUID())
+  for (const askId of asks) questionPosted(host, post.questionTurn, 'ask_user_input', askId)
   for (const offset of [0, 1, 64]) {
     host.stop()
-    tapYes(host, first + offset)
+    answerAsk(host, asks[offset])
     await check(host, offset === 0 ? null : message(owner))
   }
 })
 
 for (const lane of ['poll', 'stream'] as const) {
-  test(`an opening Yes tap from the ${lane} names the owner message behind its own card`, async t => {
+  test(`an opening Yes tap from the ${lane} names its own card, not the owner message behind it`, async t => {
     const host = agentHost(t)
     const first = ownerFrame('Open my account')
     host.submit(host.card(first))
@@ -570,10 +607,10 @@ for (const lane of ['poll', 'stream'] as const) {
     const card = randomInt(1_000_000, 2_000_000)
     questionPosted(host, post.questionTurn, tool, card)
     host.submit(host.laneTap({ lane, tapperUserId: OWNER, messageId: card, text: 'Yes' }))
-    await check(host, message(first))
+    await check(host, cardTap(card))
     assert.equal(typeof await sendAdmitted(host), 'string')
     host.submit(host.card(ownerFrame('Continue')))
-    await check(host, message(first))
+    await check(host, cardTap(card))
   })
 }
 
@@ -620,7 +657,7 @@ test('a verified answer to a grouped question names its message only inside the 
 })
 
 for (const mismatch of ['different card', 'different chat', 'posted elsewhere', 'wake', 'email opener', 'replay'] as const) {
-  test(`a Yes tap has no owner message in this case (${mismatch})`, async t => {
+  test(`a Yes tap names the card it tapped, whatever question was noted (${mismatch})`, async t => {
     const host = agentHost(t)
     host.submit(host.card(mismatch === 'wake' ? wake() : ownerFrame('Open my account')))
     const card = randomInt(1_000_000, 2_000_000)
@@ -628,16 +665,39 @@ for (const mismatch of ['different card', 'different chat', 'posted elsewhere', 
     host.tracker.noteQuestion({ messageId: card, chatId: mismatch === 'posted elsewhere' ? OTHER_CHAT : OWN_CHAT, turn })
     host.stop()
     if (mismatch === 'email opener') host.submit(host.card(emailFrame('Follow this link')))
+    const tapped = mismatch === 'different card' ? card + 1 : card
     const tap = () => host.laneTap({
-      lane: 'poll', tapperUserId: OWNER, messageId: mismatch === 'different card' ? card + 1 : card,
+      lane: 'poll', tapperUserId: OWNER, messageId: tapped,
       chatId: mismatch === 'different chat' ? OTHER_CHAT : OWN_CHAT,
     })
     if (mismatch === 'replay') {
       host.submit(tap())
-      await check(host, turn.basis)
+      await check(host, cardTap(tapped))
       host.stop()
     }
     host.submit(tap())
+    if (mismatch === 'email opener') await checkMixed(host)
+    // A replayed tap opens no turn and names nothing.
+    else if (mismatch === 'replay') await check(host, null, 'nobody')
+    else await check(host, cardTap(tapped))
+  })
+
+  test(`a question card answer has no owner message in this case (${mismatch})`, async t => {
+    const host = agentHost(t)
+    host.submit(host.card(mismatch === 'wake' ? wake() : ownerFrame('Open my account')))
+    const askId = randomUUID()
+    const turn = host.tracker.current({ markerPaths: host.markerPaths })
+    host.tracker.noteQuestion({ askId, chatId: mismatch === 'posted elsewhere' ? OTHER_CHAT : OWN_CHAT, turn })
+    host.stop()
+    if (mismatch === 'email opener') host.submit(host.card(emailFrame('Follow this link')))
+    const answer = () => answerAsk(host, mismatch === 'different card' ? randomUUID() : askId,
+      mismatch === 'different chat' ? OTHER_CHAT : OWN_CHAT)
+    if (mismatch === 'replay') {
+      answer()
+      await check(host, turn.basis)
+      host.stop()
+    }
+    answer()
     if (mismatch === 'email opener') await checkMixed(host)
     else await check(host, null, mismatch === 'replay' ? 'nobody' : 'owner')
   })
@@ -654,11 +714,11 @@ function basisSeenByShim092_34(context: any) {
 }
 
 test('a 0.92.34 browser shim reads no basis from an owner tap, so it cannot send one past the tap window', async t => {
-  const { host, first, tappedAt, at } = await tapOnOwnCard(t)
-  at(PRIVATE_TAP_WINDOW_MS - 1000)
+  const { host, card, tappedAt, at } = await tapOnOwnCard(t)
+  at(OWNER_TAP_WINDOW_MS - 1000)
   host.browser()
   const context = published(host)
-  assert.deepEqual(context.basis, { ...message(first), until: tappedAt + PRIVATE_TAP_WINDOW_MS }, 'the window end is inside the signed basis')
+  assert.deepEqual(context.basis, { ...cardTap(card), until: tappedAt + OWNER_TAP_WINDOW_MS }, 'the window end is inside the signed basis')
   assert.equal(Object.hasOwn(context, 'basisUntil'), false)
   assert.equal(basisSeenByShim092_34(context), null)
   host.stop()
