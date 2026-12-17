@@ -253,16 +253,19 @@ test('RESTARTFIX9 finding 1: a .claude.json read while it was being written is r
 test('RESTARTFIX9 finding 1: an agent that goes back to its own login is asked the same, and one that stays there is not', { skip: !POSIX }, (t) => {
   // The launcher reads the .claude.json of the folder it moves to: for the computer's own login that is
   // the one in the home folder. One that does not move reads none.
-  const m = machine(t, { chosen: 'own' })
-  write(join(m.home, '.claude.json'), '{ "projects": ')
-  const before = snapshot(m.home)
-  for (const run of [() => m.check({ previousConfigDir: m.login }), () => m.start({ CLAUDE_CONFIG_DIR: m.login }, { previousConfigDir: m.login })]) {
-    const said = refusal(run, 'back to its own login')
-    assert.deepEqual([said.part, said.words], ['login_files', `${join(m.home, '.claude.json')} cannot be read`])
+  // Its settings.json too: nothing is carried to its own login, so nothing mends that one on the way.
+  for (const file of ['.claude.json', '.claude/settings.json']) {
+    const m = machine(t, { chosen: 'own' })
+    write(join(m.home, file), '{ "projects": ')
+    const before = snapshot(m.home)
+    for (const run of [() => m.check({ previousConfigDir: m.login }), () => m.start({ CLAUDE_CONFIG_DIR: m.login }, { previousConfigDir: m.login })]) {
+      const said = refusal(run, `back to its own login, ${file}`)
+      assert.deepEqual([said.part, said.words], ['login_files', `${join(m.home, file)} cannot be read`])
+    }
+    assert.deepEqual(snapshot(m.home), before, 'the damaged file is left as it is')
+    assert.equal(m.check({ previousConfigDir: null }), undefined)
+    assert.equal(m.start({}, { previousConfigDir: null }), true)
   }
-  assert.deepEqual(snapshot(m.home), before, 'the damaged file is left as it is')
-  assert.equal(m.check({ previousConfigDir: null }), undefined)
-  assert.equal(m.start({}, { previousConfigDir: null }), true)
   // The same for one whose saved login is not assigned to it any more: no choice is left to read.
   const unassigned = machine(t)
   write(join(dirname(unassigned.login), 'registry.json'), JSON.stringify({ ...JSON.parse(readFileSync(join(dirname(unassigned.login), 'registry.json'), 'utf8')), targets: {} }))
