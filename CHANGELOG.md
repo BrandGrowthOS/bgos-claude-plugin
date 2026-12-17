@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.37
+
+Your agent now asks you first before it uses the browser, fills from your vault or sends email when someone else's words came in just before your message: an email, another agent's message, someone else's reaction, a summary from one of your group chats, or, when the server checks voice requests, a voice task it could not confirm came from you. A tap on a button your agent posted lets it use the browser or your vault for 90 seconds after you tap it. A tap alone never lets it send email.
+
+After HOAI restarts in the background, your agent asks you first on its current or next task. A freshly started agent is not affected.
+
 ## 0.92.34
 
 When your agent refuses an action because someone other than you reached its current turn, the refusal now says who and through which message, for example "their message in chat 20". The refusal itself is unchanged; this makes each one checkable against the messages that reached the turn.

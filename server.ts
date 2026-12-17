@@ -231,7 +231,7 @@ import { readHostRecord, vaultHostDir } from './lib/vault-host.mjs'
 import { ensureAutoHost } from './lib/vault-host-auto.mjs'
 import { createScheduleGrantRuns, holdChannelCardsDuringGrantedRun, requireBoardsTurn, scheduleGrantOf } from './lib/schedule-grant-run.mjs'
 import { createQuietTurns, createServerQuietSwitch, holdChannelCardsDuringQuietTurn, quietCardOf, quietTurnEnabled, voiceQuietCard } from './lib/quiet-turn.mjs'
-import { createPrivateTurnTracker, emailSendBasis, PRIVATE_TURN_REFUSAL, PRIVATE_UNTRACKED_TAG, privateActor, privateBeginLine, privateSenderUserId, privateContextPath, privateMarkerPath, privateRepeatLine, privateRevokeLine, publishPrivateContext, requireEmailSendTurn, requirePrivateTurn, turnAwarePrivateTurn, voiceDispatchActor } from './lib/private-turn.mjs'
+import { createPrivateTurnTracker, emailSendBasis, PRIVATE_TURN_REFUSAL, PRIVATE_UNTRACKED_TAG, privateActor, privateBeginLine, privateSenderUserId, privateContextPath, privateLifeInherits, privateMarkerPath, privatePriorLife, privateRepeatLine, privateRevokeLine, publishPrivateContext, requireEmailSendTurn, requirePrivateTurn, turnAwarePrivateTurn, voiceDispatchActor } from './lib/private-turn.mjs'
 import { createFireLedger, createPostedButtons, privateFireKey, privateFiresPath, privateEndedLine, privateReplayLine, privateTapCard, privateUnrecordedLine } from './lib/private-turn.mjs'
 import {
   AGENT_EMAIL_OUTBOUND_FILES_PATH,
@@ -828,7 +828,7 @@ import {
   readSessionTranscript,
   writeTextAtomic,
 } from './lib/agent-state.js'
-import { CLAUDE_STAMP_FILE_NAME, createClaudeStamper } from './lib/claude-stamp.mjs'
+import { CLAUDE_STAMP_FILE_NAME, createClaudeStamper, readClaudeStartMs } from './lib/claude-stamp.mjs'
 import {
   SESSION_PIN_CHECK_MS,
   SessionPinKeeper,
@@ -11807,7 +11807,21 @@ function teachSessionIdle(): boolean {
 // message the same way, as owner:<message id>.
 const privateFires = createFireLedger({ path: privateFiresPath(FLOOR_STATE_ROOT, ASSISTANT_ID) })
 const PRIVATE_MARKER_PATHS = FLOOR_KEYS.map((key) => privateMarkerPath(FLOOR_STATE_ROOT, key))
-const privateTurns = createPrivateTurnTracker({ ownerUserId: USER_ID, markerPaths: PRIVATE_MARKER_PATHS, fires: privateFires, onBasisChange: publishBrowserPrivateTurn, onRevoke: (info) => { log(privateRevokeLine(info)); publishBrowserPrivateTurn(); quietTurns.recheck() }, onRepeat: (repeat) => log(privateRepeatLine(repeat)), onReplay: (replay) => log(privateReplayLine(replay)), onUnrecorded: (info) => log(privateUnrecordedLine(info)), onEnded: (info) => log(privateEndedLine(info)), voiceCardsUntrusted: () => serverQuiet.on() })
+// The lives before this one, read before this process publishes: whether the claude may still hold what one of them
+// pushed (privateLifeInherits). Read again each time this process takes the lock (privateLockGained), since another
+// daemon of the same claude may have held it since. The claude's start is read once per pid it is known by, and only
+// while the doubt is open (the tracker asks no more after it).
+let privatePriorLifeSeen = privatePriorLife(privateContextPath(FLOOR_STATE_ROOT, ASSISTANT_ID))
+let privateClaudeStart: { pid: number; ms: number | null } | null = null
+function privateClaudeStartMs(): number | null {
+  const pid = agentClaudePid()
+  if (pid === null) return null
+  if (privateClaudeStart?.pid !== pid) {
+    privateClaudeStart = { pid, ms: readClaudeStartMs({ platform: process.platform, pid, execSync: defaultExecSync, win32StartedAtMs: claudeAncestorStartedAtMs }) }
+  }
+  return privateClaudeStart.ms
+}
+const privateTurns = createPrivateTurnTracker({ ownerUserId: USER_ID, markerPaths: PRIVATE_MARKER_PATHS, fires: privateFires, onBasisChange: publishBrowserPrivateTurn, onRevoke: (info) => { log(privateRevokeLine(info)); publishBrowserPrivateTurn(); quietTurns.recheck() }, onRepeat: (repeat) => log(privateRepeatLine(repeat)), onReplay: (replay) => log(privateReplayLine(replay)), onUnrecorded: (info) => log(privateUnrecordedLine(info)), onEnded: (info) => log(privateEndedLine(info)), voiceCardsUntrusted: () => serverQuiet.on(), inheritsTurn: () => privateLifeInherits(privatePriorLifeSeen, privateClaudeStartMs()) })
 // A trusted turn is quiet (lib/quiet-turn.mjs, 2026-11-11): while the owner's own turn is bound in the tracker above (a
 // stamped voice ask, the owner's typed message, the owner's scheduled wake), every other channel card waits in the
 // notification chain below, five minutes at most, so nobody else's words reach that turn and end its trust. It reads
@@ -11890,8 +11904,16 @@ function groupNotificationStep(notification: { method?: string; params?: unknown
   if (!taken) return null
   const before = params.content
   params.content = withGroupSummaries(before, taken.items)
-  // The same delivery: its private turn still finds it by its text.
-  privateTurns.rekeyCard(before, params.content as string)
+  // The same delivery: its private turn still finds it by its text. Only a delivered card takes them: one with no
+  // delivery behind it (the owner's own reaction) goes out as it was and leaves them for the owner's next message. The
+  // summaries are the group members' words, in front of the owner's: the turn it reaches counts them as a stranger's
+  // and asks the owner first (mixCard).
+  if (!privateTurns.rekeyCard(before, params.content as string)) {
+    params.content = before
+    taken.restore()
+    return null
+  }
+  params.content = privateTurns.mixCard(params.content, (params.meta as { chat_id?: unknown } | undefined)?.chat_id)
   log(`groups: ${taken.items.length} group summary(ies) handed to the main session with its next card`)
   return { restore: () => taken.restore() }
 }
@@ -11903,7 +11925,7 @@ mcp.notification = ((notification: Parameters<typeof mcp.notification>[0]) => {
     const params = notification.params as { content?: unknown; meta?: unknown } | undefined
     // At delivery, after every hold: any card but the owner's own tap card closes the teach windows.
     teachCards.delivered(params?.content)
-    if (params) params.content = privateTurns.tagRawCard(params.content ?? '')
+    if (params) params.content = privateTurns.tagRawCard(params.content ?? '', params.meta)
     privateTurns.rawCard(String(params?.content ?? ''), params?.meta)
   }
   const sent = sendMcpNotification(notification)
@@ -11933,6 +11955,16 @@ mcp.notification = holdChannelCardsDuringQuietTurn(quietTurns, mcp.notification.
 mcp.notification = holdChannelCardsWhileBusy(modelEffortControl, mcp.notification.bind(mcp), () => {
   lastChannelCardAtMs = Date.now()
 })
+/**
+ * This process just took the pairing lock (lockHeld = true, at boot or on promotion, a reclaim included). Before its own
+ * first write of the spell: what the lives before it wrote, read again; the doubt about what they pushed to the CLI
+ * restarted from now; then one publish, so a daemon that dies before its first tick has still left its mark.
+ */
+function privateLockGained(): void {
+  privatePriorLifeSeen = privatePriorLife(privateContextPath(FLOOR_STATE_ROOT, ASSISTANT_ID))
+  privateTurns.lockGained()
+  publishBrowserPrivateTurn()
+}
 function publishBrowserPrivateTurn(): void {
   if (!lockHeld) return
   try {
@@ -23349,6 +23381,7 @@ async function main(): Promise<void> {
         // Who the pending cards belong to, seen now: the arm below can take a
         // while (fourth review of #282, Important 2).
         refreshAskTracker('promotion')
+        privateLockGained()
         armIdleUpdate()
         startLaneChecks()
         if (res.reason === 'channel-takeover') {
@@ -23417,6 +23450,7 @@ async function main(): Promise<void> {
     // while the (slow) arm runs.
     lockHeld = true
     connectedSince = Date.now()
+    privateLockGained()
     armIdleUpdate()
     startLaneChecks()
     log(
