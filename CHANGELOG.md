@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.38
+
+Two code comments now describe a past problem without naming a person, an agent number or a date. Nothing about how the plugin works has changed.
+
 ## 0.92.37
 
 Your agent now asks you first before it uses the browser, fills from your vault or sends email when someone else's words came in just before your message: an email, another agent's message, someone else's reaction, a summary from one of your group chats, or, when the server checks voice requests, a voice task it could not confirm came from you. A tap on a button your agent posted lets it use the browser or your vault for 90 seconds after you tap it. A tap alone never lets it send email.
