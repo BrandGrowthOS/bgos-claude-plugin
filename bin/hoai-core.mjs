@@ -3436,7 +3436,7 @@ export async function superviseClaude(args, opts = {}) {
   // start takes (lib/helper-account-launch.mjs nextAccountConfigDir): the two things readSelection
   // below reads off its environment. The Helper's Restart holds the claude that comes back to that
   // answer, not to the login it ran on before.
-  const loginsNow = () => ({ off: env.HOAI_HELPER_ACCOUNTS === 'false', credentialsPath: String(env.BGOS_CREDENTIALS_PATH ?? '').trim() || null })
+  const loginsNow = () => ({ off: env.HOAI_HELPER_ACCOUNTS === 'false', pairingPath: String(env.BGOS_CREDENTIALS_PATH ?? '').trim() || null })
   let startRecord = null
   const writeStartRecord = () => {
     try {

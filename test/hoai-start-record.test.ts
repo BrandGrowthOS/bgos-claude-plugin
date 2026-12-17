@@ -8,10 +8,11 @@
  */
 
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 
 import { RESTART_MARKER_FILE_NAME, childEnvWithoutSupervision, resolveClaudePath, superviseClaude } from '../bin/hoai-core.mjs'
@@ -155,7 +156,7 @@ test('RESTARTFIX6: the record says what a Restart needs beside the path of its n
   const record = h.record()!
   assert.equal(record.nodeVersion, process.version)
   assert.deepEqual(record.boot, { id: BOOT, uptimeMs: 3_600_250 })
-  assert.deepEqual(record.logins, { off: false, credentialsPath: null })
+  assert.deepEqual(record.logins, { off: false, pairingPath: null })
   controller.abort()
   await done
 
@@ -165,7 +166,7 @@ test('RESTARTFIX6: the record says what a Restart needs beside the path of its n
   off.files.set('/pairings/871.json', JSON.stringify({ assistantId: 871, pairingToken: 'p', backendUrl: 'https://x.example.test' }))
   const again = off.run()
   await until(() => off.spawns.length === 1, 'the first claude')
-  assert.deepEqual(off.record()!.logins, { off: true, credentialsPath: '/pairings/871.json' })
+  assert.deepEqual(off.record()!.logins, { off: true, pairingPath: '/pairings/871.json' })
   assert.equal(off.record()!.boot, null, 'only Linux has that clock')
   stop.abort()
   await again
@@ -194,7 +195,14 @@ test('RESTARTFIX6: what its service starts from is read once, when the launcher 
   await done
 })
 
-test("RESTARTFIX6: a launcher's own bridge to a provider is not recorded as an account; the provider it notes is", async () => {
+// A launcher that knows nothing of providers is handed a bridge here, the only way it can have one. On
+// a tree with the provider brain (main's lib/claude-code-brain.mjs) the launcher makes its own bridge
+// after asking its server, and never takes one it was handed: there this is held with the launcher's
+// own relay, by test/restart-provider-brain.test.ts. Exactly one of the two runs on any tree.
+const makesItsOwnBridge = existsSync(fileURLToPath(new URL('../lib/claude-code-brain.mjs', import.meta.url)))
+const bridgeSkip = makesItsOwnBridge ? 'held by test/restart-provider-brain.test.ts on a tree with the provider brain' : false
+
+test("RESTARTFIX6: a launcher's own bridge to a provider is not recorded as an account; the provider it notes is", { skip: bridgeSkip }, async () => {
   const FP = 'provider:0123456789abcdef0123456789abcdef'
   // A launcher that runs its claude on a provider hands it a mark, a loopback address and a token of its own.
   const env = { PATH: '/usr/local/bin', HOME, CLAUDE_CONFIG_DIR: '/accounts/own', HOAI_PROVIDER_BRIDGE: '1', ANTHROPIC_BASE_URL: 'http://127.0.0.1:41001', ANTHROPIC_AUTH_TOKEN: 'hoai-local-0123456789' }

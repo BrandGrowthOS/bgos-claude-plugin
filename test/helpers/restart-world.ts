@@ -365,7 +365,7 @@ export function restartWorld(opts: WorldOptions = {}) {
         cwd: l.cwd, node: l.node, nodeVersion: NODE_VERSION, claude: claudePath, path: l.env.PATH, home: HOME, supervised: l.env.HOAI_SUPERVISED === '1',
         // What its service starts from, as it read when this launcher started: never read again later.
         startedBy: startedByOf(l.env), serviceFiles: l.serviceFiles, ownEnv: l.env, sessionEnv,
-        provider: providerNow, boot: bootAt(at), logins: { off: false, credentialsPath: null },
+        provider: providerNow, boot: bootAt(at), logins: { off: false, pairingPath: null },
       })
     if (l.writes && canRecord) fs.writeFile(START_RECORD, `${JSON.stringify(record(), null, 2)}\n`)
     if (!claudePath) {

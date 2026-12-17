@@ -84,7 +84,7 @@ function recordOf(sessionEnv: Record<string, string>, which: unknown, at = T0) {
     home: HOME,
     supervised: false,
     startedBy: 'person',
-    logins: { off: false, credentialsPath: null },
+    logins: { off: false, pairingPath: null },
     ownEnv: LAUNCH,
     sessionEnv,
     provider: noted ?? null,

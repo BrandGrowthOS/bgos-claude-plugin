@@ -218,7 +218,7 @@ test('after the start: the same folder and account, reported by a start made sin
 // -- RESTARTFIX6, finding 1: the login it is MEANT to use now, not the one it had -------------------
 
 const P1 = '/home/kc/.bgos-agent/helper-accounts/p1'
-const LATER = { pid: 7000, writtenAt: new Date(T0 + 30_000).toISOString(), logins: { off: false, credentialsPath: null } }
+const LATER = { pid: 7000, writtenAt: new Date(T0 + 30_000).toISOString(), logins: { off: false, pairingPath: null } }
 
 test('after the start: its claude is held to the login chosen for it now, whatever it ran on before', () => {
   const onOwn = recordOf()
