@@ -13,11 +13,15 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { randomInt, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { errorBodyText } from '../lib/error-body'
 import { protectBackslashesForMarkdown } from '../lib/message-text'
 import * as privateTurn from '../lib/private-turn.mjs'
 import { OwnMessages, ownMessageRefusal } from '../lib/own-messages'
+import {
+  AGENT, OWN_CHAT, OWNER, admitCall, agentHost, emailFrame, ownerFrame, peerFrame, questionPosted, wakeFrame, type Host,
+} from './helpers/private-turn-host.ts'
 
 const SERVER = readFileSync('server.ts', 'utf8').replace(/\r\n/g, '\n')
 const API_BASE = 'https://backend.invalid/api/v1'
@@ -53,6 +57,8 @@ const ownReply = (id: number) => ({ message: { id, chatId: 1, sender: 'assistant
 async function editTool(
   answer: () => Response,
   { created = [901, 7, 4211].map(ownReply) as unknown[], fail }: { created?: unknown[]; fail?: () => Error } = {},
+  privateTurns: Host['tracker'] = privateTurn.createPrivateTurnTracker(),
+  askId: string | null = null,
 ) {
   const ts = (await import('typescript')).default
   const source = [
@@ -77,6 +83,8 @@ async function editTool(
     HTTP_TIMEOUT_MS: 1000,
     USER_ID: 'user_owner',
     postedButtons,
+    privateTurns,
+    askTracker: { askIdOf: (id: number) => ownMessages.has(String(id)) ? askId : null },
     protectBackslashesForMarkdown,
     errorBodyText,
     authHeaders: () => ({ Authorization: 'Bearer pairing-token' }),
@@ -103,6 +111,49 @@ const json = (status: number, body: unknown) =>
 
 /** What the backend answers a refused edit (ServiceException, http-exception.advicer.ts). */
 const REFUSED = { statusCode: 400, message: 'Message not found or access denied.', error: 'Bad Request' }
+
+for (const source of ['email', 'peer', 'wake', 'grouped question', 'refused edit'] as const) {
+  test(`a later edit of a Yes card drops its owner message only on success (${source})`, async t => {
+    const host = agentHost(t)
+    const owner = ownerFrame('Open my account')
+    host.submit(host.card(owner))
+    const card = randomInt(1_000_000, 2_000_000)
+    const askId = source === 'grouped question' ? randomUUID() : null
+    const toolName = askId ? 'ask_user_input' : 'reply'
+    const post = await admitCall(host, toolName, { buttons: [{ label: 'Yes', value: 'yes' }] })
+    assert.ok('questionTurn' in post)
+    questionPosted(host, post.questionTurn, toolName, askId ?? card)
+    host.stop()
+    const frame = source === 'peer' ? peerFrame('Change the question')
+      : source === 'wake' ? wakeFrame(OWN_CHAT, randomInt(1, 1_000_000)) : emailFrame('Change the question')
+    host.submit(host.card(frame))
+    const refused = source === 'refused edit'
+    const tool = await editTool(() => refused ? json(403, REFUSED) : json(200, { id: card }),
+      { created: [ownReply(card)] }, host.tracker, askId)
+    tool.postedButtons.note(card, [{ text: 'Yes', callbackData: 'yes' }], 'Sign in?')
+    const result = await tool.run({ message_id: String(card), text: 'Change the account?' })
+    assert.equal(result.isError === true, refused)
+    assert.equal(tool.calls.length, 1)
+    host.stop()
+    if (askId) {
+      const answer = privateTurn.privateTapCard({
+        tracker: host.tracker, lane: 'ask', ownerUserId: OWNER, chatId: String(OWN_CHAT), messageId: card,
+        tapperUserId: null, answeredAt: null, receivedAt: Date.now(), askId, ownerAnswered: true, content: 'Yes',
+      })
+      host.submit(host.raw(answer, { event_type: 'ask_answered', ask_id: askId }))
+    } else {
+      const posted = tool.postedButtons.posted(card, 'yes', 'Yes', refused ? 'Sign in?' : 'Change the account?')
+      host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER, messageId: card, text: 'Yes', posted }))
+    }
+    assert.equal(host.browser(), 'owner')
+    const signed = privateTurn.readPrivateJson(privateTurn.privateContextPath(host.root, AGENT)).context.basis
+    const call = await admitCall(host, 'vault_fill_prepare')
+    assert.ok('privateCall' in call)
+    const vault = (call.privateCall as { basis: unknown }).basis
+    const expected = refused ? { kind: 'owner_message', id: String(owner.messageId) } : null
+    assert.deepEqual({ signed, vault }, { signed: expected, vault: expected })
+  })
+}
 
 test('edit_message no longer names the webhook bridge, and edits through PATCH messages/:id with { text }', () => {
   const body = editCase()

@@ -11,7 +11,10 @@ import {
   requireBoardsTurn,
   scheduleGrantOf,
 } from '../lib/schedule-grant-run.mjs'
-import { PRIVATE_TURN_REFUSAL } from '../lib/private-turn.mjs'
+import * as brain from '../lib/claude-code-brain.mjs'
+import { isOtherProviderPeer, otherProviderSender, readOwnerPeerIds, readTapperUserId } from '../lib/inbound-channel.ts'
+import { quietCardOf, voiceQuietCard } from '../lib/quiet-turn.mjs'
+import { PRIVATE_TURN_REFUSAL, privateActor, privateSenderUserId } from '../lib/private-turn.mjs'
 import { holdChannelCardsWhileBusy } from '../lib/model-effort-control.ts'
 import { buildScheduleCreateBody } from '../lib/schedule.js'
 
@@ -316,7 +319,7 @@ test('server: the real channelNotify hands a granted wake\'s grant to the hold, 
   const fn = source.slice(source.indexOf('function channelNotify('), source.indexOf('\n}\n', source.indexOf('function channelNotify(')) + 3)
   const sent: string[] = []
   const mcp = { notification: holdChannelCardsDuringGrantedRun(runs, async (n: { params: { content: string } }) => { sent.push(n.params.content) }) }
-  const channelNotify = execute(fn + '\nreturn channelNotify;', { mcp })
+  const channelNotify = execute(fn + '\nreturn channelNotify;', { mcp, ...brain, process: { env: {} } })
   const grant = grantAt(FIRED + 60_000)
   await channelNotify(() => ({ content: `wake ${tag(TOKEN)}` }), { scheduleGrant: grant })
   assert.equal(runs.live()?.fireId, grant!.fireId, 'the wake opened its run')
@@ -328,6 +331,198 @@ test('server: the real channelNotify hands a granted wake\'s grant to the hold, 
   runs.end('turn ended')
   await held
   assert.deepEqual(sent, [`wake ${tag(TOKEN)}`, 'member'])
+})
+
+function providerRig(bgosPeerGet = async (): Promise<unknown> => ({ peers: [{ assistantId: 42 }] })) {
+  const { runs, notify, sent } = rig()
+  const fn = source.slice(source.indexOf('function channelNotify('), source.indexOf('\n}\n', source.indexOf('function channelNotify(')) + 3)
+  const start = source.indexOf('async function discoverProviderPeers(')
+  const discover = source.slice(start, source.indexOf('\n}\n', start) + 3)
+  const replies: string[] = []
+  const settled: number[] = []
+  const env: Record<string, string> = {}
+  const { channelNotify, discoverProviderPeers } = execute(fn + discover + '\nreturn { channelNotify, discoverProviderPeers };', {
+    ...brain, isOtherProviderPeer, otherProviderSender, readOwnerPeerIds, bgosPeerGet, providerPeerIds: null,
+    process: { env }, USER_ID: OWNER, mcp: { notification: notify },
+    sendDaemonText: async (chat: string, text: string, replyToId?: number) => {
+      replies.push(`${chat} ${text}` + (replyToId ? ` (reply to ${replyToId})` : ''))
+    },
+    deliveryProof: { noteSettled: (id: number) => settled.push(id) },
+    pendingInbounds: new Map(), log: () => {},
+  })
+  const switchToProvider = () => brain.applyBrainEnv(env, { source: 'provider', modelId: 'model' }, {
+    local: { baseUrl: 'http://127.0.0.1:42000', authToken: 'hoai-local-test' },
+  })
+  return { env, runs, sent, replies, settled, channelNotify, switchToProvider, discoverProviderPeers }
+}
+
+const message = (messageId: number, payload: unknown, fromHuman = true) => ({ messageId, chatId: '900', payload, fromHuman })
+const peer = (sourceAssistantId = 42, messageId = 2) => ({
+  ...message(messageId, { userId: OWNER, senderType: 'agent', senderUserId: null }, false),
+  agentOrigin: { sourceAssistantId, sourceName: 'Peer', targetAssistantId: 7, peerConversationId: 123, messageId },
+})
+
+test('a provider refuses a peer after the first lookup fails and admits its next turn once listed as the owner\'s', async () => {
+  let reads = 0
+  const { channelNotify, discoverProviderPeers, switchToProvider, sent, replies, settled } = providerRig(async () => {
+    if (++reads === 1) throw new Error('unavailable')
+    return { peers: [{ assistantId: 42, external: false }] }
+  })
+  switchToProvider()
+  await discoverProviderPeers()
+  await channelNotify(() => assert.fail('the unverified peer must not start a turn'), { message: peer(42, 2) })
+  assert.deepEqual(sent, [])
+  assert.deepEqual(replies, ["900 This agent is using its owner's provider key. Only the owner can send requests right now. (reply to 2)"])
+  assert.deepEqual(settled, [2])
+
+  await discoverProviderPeers()
+  await channelNotify(() => ({ content: 'own peer' }), { message: peer(42, 3) })
+  assert.deepEqual(sent, ['own peer'])
+  assert.equal(replies.length, 1)
+  assert.deepEqual(settled, [2])
+})
+
+test('a provider delivers system cards and group room messages before the peer list loads', async () => {
+  const { channelNotify, switchToProvider, sent, replies } = providerRig()
+  switchToProvider()
+  const system = message(1, { senderType: 'system', eventMeta: wakeMeta() }, false)
+  const room = message(2, { senderType: 'room_agent', senderAssistantId: 42 }, false)
+  await channelNotify(() => ({ content: 'system' }), { message: system })
+  await channelNotify(() => ({ content: 'room' }), { message: room })
+  assert.deepEqual(sent, ['system', 'room'])
+  assert.deepEqual(replies, [])
+})
+
+test('a held peer uses the latest loaded provider directory, even after a failed refresh', async () => {
+  let reads = 0
+  const { channelNotify, discoverProviderPeers, runs, switchToProvider, sent, replies, settled } = providerRig(async () => {
+    if (++reads === 1) return { peers: [{ assistantId: 42, external: true }] }
+    throw new Error('unavailable')
+  })
+  await discoverProviderPeers()
+  assert.equal(reads, 0, 'account sessions do not fetch the provider directory')
+  await channelNotify(() => ({ content: `wake ${tag(TOKEN)}` }), { scheduleGrant: grantAt(FIRED + 60_000) })
+  const held = channelNotify(() => assert.fail('the peer must never reach the tracker'), { message: peer() })
+  await flush()
+  switchToProvider()
+  await discoverProviderPeers()
+  await discoverProviderPeers()
+  assert.equal(reads, 2)
+  runs.end('turn ended')
+  await held
+  assert.equal(sent.length, 1)
+  assert.deepEqual(settled, [2])
+  assert.equal(replies.length, 1)
+  assert.match(replies[0]!, /reply to 2/)
+})
+
+test('a guest queued on the account is refused before building a card when the provider takes over', async () => {
+  const { env, runs, sent, replies, settled, channelNotify, switchToProvider } = providerRig()
+  const guest = { userId: OWNER, senderUserId: MEMBER }
+  const owner = { sender: { userId: OWNER, relationship: 'owner' } }
+  await channelNotify(() => ({ content: 'account guest' }), { message: message(1, guest) })
+  await channelNotify(() => ({ content: `wake ${tag(TOKEN)}` }), { scheduleGrant: grantAt(FIRED + 60_000) })
+  const built: string[] = []
+  const held = channelNotify(() => { built.push('guest'); return { content: 'guest' } }, { message: message(2, guest) })
+  await flush()
+  assert.deepEqual(built, [])
+  assert.deepEqual(replies, [])
+  switchToProvider()
+  runs.end('turn ended')
+  await held
+  assert.deepEqual(built, [], 'the queued guest must never reach the private turn tracker')
+  assert.deepEqual(settled, [2])
+  assert.match(replies[0]!, /^900 .*only.*owner/i)
+  await channelNotify(() => ({ content: 'owner' }), { message: message(3, owner) })
+  await channelNotify(() => ({ content: 'no author' }), { message: message(4, { userId: OWNER }) })
+  await channelNotify(() => ({ content: 'contradiction' }), { message: message(5, { ...owner, sender_user_id: MEMBER }) })
+  await channelNotify(() => ({ content: 'peer' }), { message: message(6, owner, false) })
+  await channelNotify(() => ({ content: 'unattributed' }))
+  await channelNotify(() => ({ content: 'guest steer' }), { message: message(7, guest), quiet: { stop: true } })
+  assert.deepEqual(sent, ['account guest', `wake ${tag(TOKEN)}`, 'owner', 'no author', 'peer', 'unattributed'])
+  assert.deepEqual(settled, [2, 5, 7])
+  assert.equal(replies.length, 3)
+
+  // The marker alone still protects against a guest tap. A missing stamp is not a guest.
+  delete env.ANTHROPIC_AUTH_TOKEN
+  await channelNotify(() => ({ content: 'guest tap' }), { action: { chatId: '901', userId: MEMBER } })
+  assert.match(replies.at(-1)!, /^901 .*only.*owner/i)
+  await channelNotify(() => ({ content: 'owner tap' }), { action: { chatId: '901', userId: OWNER } })
+  await channelNotify(() => ({ content: 'unknown tap' }), { action: { chatId: '901', userId: null } })
+  await channelNotify(() => ({ content: 'owner wake' }), { quiet: { opens: 'wake', chatId: '900' } })
+  await channelNotify(() => ({ content: 'owner voice' }), { quiet: { opens: 'ask', chatId: '900' } })
+  await channelNotify(() => ({ content: 'unverified' }), { quiet: { within: 0 } })
+  assert.equal(replies.length, 4)
+  assert.deepEqual(sent.slice(6), ['owner tap', 'unknown tap', 'owner wake', 'owner voice', 'unverified'])
+})
+
+test('provider gate: every channel builder delivers its card or sends one refusal before building', async () => {
+  // Run the actual options of every channelNotify call. A recording builder lets us
+  // distinguish delivery, refusal before the private tracker, and a silent drop.
+  const file = ts.createSourceFile('server.ts', source, ts.ScriptTarget.ES2022, true)
+  const calls: ts.CallExpression[] = []
+  function collect(node: ts.Node) {
+    if (ts.isCallExpression(node) && node.expression.getText() === 'channelNotify') calls.push(node)
+    ts.forEachChild(node, collect)
+  }
+  collect(file)
+  const { channelNotify, sent, replies, switchToProvider, discoverProviderPeers } = providerRig()
+  switchToProvider()
+  await discoverProviderPeers()
+  const chatId = '900'
+  const system = message(1, { senderType: 'system', eventMeta: wakeMeta(), userId: MEMBER }, false)
+  const bindings = {
+    USER_ID: OWNER, chatId, messageId: 1, senderId: null, payload: {}, p: { ownerInbound: false },
+    pollMessage: system, pollActor: null, pollGrant: null, pollSenderType: 'system',
+    streamMessage: peer(), streamActor: null, streamGrant: null, view: { senderKind: 'agent' }, isSystem: false,
+    wsMessage: peer(), wsActor: null, wsGrant: null, wsSenderType: 'agent',
+    editMessage: message(4, {}), edited: { chatId, raw: {} }, steerPlan: null,
+    answer: { tapperUserId: null }, readTapperUserId,
+    ask: { chatId }, askTracker: { otherAnswerer: () => null }, ownerAnswered: false,
+    card: { meta: { chat_id: chatId, user_id: OWNER, sender_relationship: 'owner' } },
+    consult: { chatId, actor: null }, dispatch: null, dispatchActor: null, meta: {},
+    quietCardOf, voiceQuietCard, privateActor, privateSenderUserId,
+  }
+  const failures: string[] = []
+  async function check(name: string, options: unknown, refuse = false) {
+    const before = replies.length
+    let built = 0
+    await channelNotify(() => { built++; return { content: name } }, options)
+    const lines = replies.slice(before)
+    const delivered = sent.at(-1) === name
+    if (refuse
+      ? built !== 0 || delivered || lines.length !== 1 || !/^900 .*only the owner/i.test(lines[0])
+      : built !== 1 || !delivered || lines.length !== 0
+    ) failures.push(`${name} built=${built} delivered=${delivered} replies=${lines.length}`)
+  }
+  const guest = message(3, { sender_user_id: MEMBER })
+  const otherSender = {
+    ...bindings,
+    payload: { answeredByUserId: MEMBER, senderUserId: MEMBER },
+    answer: { tapperUserId: MEMBER }, askTracker: { otherAnswerer: () => MEMBER },
+    pollMessage: guest, pollSenderType: 'user', streamMessage: peer(43), wsMessage: guest, editMessage: guest,
+  }
+  for (const call of calls) {
+    const line = file.getLineAndCharacterOfPosition(call.getStart()).line + 1
+    const options = call.arguments[1]?.getText() ?? '{}'
+    await check(`server.ts:${line}`, execute(`return (${options})`, bindings))
+    // The same tap, answer, message or edit, this time with someone else's stamp.
+    if (call.getText().includes('privateTapCardNoting(') || options.includes('message:')) {
+      await check(`guest at server.ts:${line}`, execute(`return (${options})`, otherSender), true)
+    }
+  }
+  await check('transport user only', { message: message(5, { userId: MEMBER }) })
+  await check('shared recipient', { message: message(6, { sender: { relationship: 'shared_recipient' } }) }, true)
+  await check('unstamped voice task', { quiet: voiceQuietCard({ ownerUserId: OWNER, dispatch: { chatId, actor: null } }) })
+  await check('unlisted peer', { message: peer(43), quiet: null }, true)
+  await check('other owner stamp', { message: { ...peer(), agentOrigin: { ...peer().agentOrigin, sourceOwnerUserId: MEMBER } } }, true)
+  await check('peer author on the row', { message: message(7, { senderType: 'agent', senderUserId: MEMBER }, false) }, true)
+  assert.match(replies.at(-1)!, /reply to 7/)
+  await check('listed owner peer', { message: peer(), quiet: null })
+  await check('peer with a snake case stamp', { message: { ...peer(), agentOrigin: { source_owner_user_id: MEMBER } } }, true)
+  await check('system message naming another person', { message: message(8, { senderType: 'system', senderUserId: MEMBER }, false) })
+  assert.ok(calls.length >= 31)
+  assert.deepEqual(failures, [])
 })
 
 test('server: every private turn tracker call of a card is inside that card\'s channelNotify builder (F4 B)', () => {

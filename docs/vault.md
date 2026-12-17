@@ -17,6 +17,11 @@ intent, the item and its current revision, asks for its own OS unlock, fills
 the current HTTPS tab under the owner's credential hold and returns a receipt.
 The ticket is single use and expires in 60 seconds.
 
+When another person's message shares the turn, a fill preparation answer can
+include this separate note. Pass only the fill fields to the browser.
+
+> This turn also carried someone else's message. If this does not go through, end your turn and ask your owner to send the request again on its own.
+
 Every call goes to `/api/v1/vault/agent/<id>/...` with the pairing credential
 (`X-BGOS-Pairing`) and a BGOS-A2A-V1 request signature over the exact body. A
 turn admitted for anyone but the owner is refused before any request. Failures

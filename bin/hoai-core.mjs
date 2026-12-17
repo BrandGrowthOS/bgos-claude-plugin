@@ -64,6 +64,17 @@
 
 import { spawn, spawnSync } from 'node:child_process'
 import { applyHelperAccount, isManagedProfile, profileEnvOf } from '../lib/helper-account-launch.mjs'
+import {
+  BRAIN_RECORD_FILE_NAME,
+  EXIT_BRAIN_UNREADABLE,
+  applyBrainEnv,
+  brainFingerprint,
+  brainLogLine,
+  brainRecordBody,
+  fetchClaudeCodeBrain,
+  readBrainRecord,
+} from '../lib/claude-code-brain.mjs'
+import { startBrainRelay, startBrainTranslator } from '../lib/brain-translator.mjs'
 import { probeClaudeSignedIn } from '../lib/claude-subscription-status.mjs'
 import { randomUUID } from 'node:crypto'
 import {
@@ -1250,6 +1261,23 @@ export const OWNER_RESTART_REQUEST = 'owner'
 export function isOwnerRestartMarker(raw) {
   try {
     return JSON.parse(String(raw ?? ''))?.requestedBy === OWNER_RESTART_REQUEST
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Whether a restart marker was written for a saved brain (server.ts
+ * actOnBrainFrame writes `reason: 'brain_changed'`). Such a relaunch is a
+ * person's Save, not an update, so it is outside the marker budget (review
+ * rvproviderfix3 F1): the daemon writes one per saved version only. Any other
+ * body, junk included, is an ordinary marker.
+ * @param {string | null | undefined} raw
+ * @returns {boolean}
+ */
+export function isBrainRestartMarker(raw) {
+  try {
+    return JSON.parse(String(raw ?? ''))?.reason === 'brain_changed'
   } catch {
     return false
   }
@@ -2988,6 +3016,20 @@ export async function superviseClaude(args, opts = {}) {
   }
   const stateDir = joinDir(agentDir(home), id)
   const supervisorPath = joinDir(stateDir, SUPERVISOR_FILE_NAME)
+  // On the way out the claim goes only while it is still this launcher's own
+  // (review rvproviderfix3 F2): read, compare, remove. An overlapping restart
+  // may already have written a newer launcher's record there; deleting it left
+  // that live launcher unclaimed. A record that cannot be read is not proven
+  // ours and is left; the next arming reclaims a malformed one as stale.
+  const releaseOwnClaim = () => {
+    let holder = null
+    try {
+      holder = JSON.parse(String(readFile(supervisorPath) ?? 'null'))?.pid ?? null
+    } catch {
+      holder = null
+    }
+    if (Number(holder) === process.pid) removeFile(supervisorPath)
+  }
   const markerPath = joinDir(stateDir, RESTART_MARKER_FILE_NAME)
   // How this agent's most recent launch went, for `hoai-agent status`, the
   // WEDGED line and the watcher. Only an unattended launch writes it: a person
@@ -3509,6 +3551,125 @@ export async function superviseClaude(args, opts = {}) {
       preseedClaudeTrust({ configDir: loginStore.configDir, cwd, env, home })
     }
   }
+  // This agent's brain (lib/claude-code-brain.mjs, BGOS mission 562): its
+  // Claude account, or a provider with a key from the person's vault and a
+  // model. Read before every start with THIS agent's own pairing, after the
+  // Helper's account above, and set on the environment of the one claude this
+  // launcher starts: never a file, never ~/.claude, never another agent. Every
+  // provider gets a bridge in this process, on this computer only, that
+  // answers only this agent's claude: a translator for the OpenAI format, a
+  // relay for Claude's own (OpenRouter). claude holds a loopback address and
+  // a local token, never the key (review rvprovider1 S1). The one thing kept
+  // on disk is the brain's fingerprint (no key, no address): a start on a
+  // different brain than the last one starts a fresh Claude Code session in
+  // the same chat (`fresh`). A temporary outage can keep a live provider bridge.
+  // Losing the pairing or vault key stops the bridge and prevents relaunch.
+  // A failed lookup keeps the last service. Only a saved or running provider
+  // prevents an account launch when the server cannot be reached.
+  const brainRecordPath = joinDir(stateDir, BRAIN_RECORD_FILE_NAME)
+  const startTranslator = opts.startBrainTranslator ?? startBrainTranslator
+  const startRelay = opts.startBrainRelay ?? startBrainRelay
+  let brainLeft = {}
+  let brainNow = null
+  let translator = null
+  const ownPairing = () => {
+    const credentialsPath = String(env.BGOS_CREDENTIALS_PATH ?? '').trim()
+    return credentialsPath
+      ? pairingFromCredentials(readFile(credentialsPath), id, env)
+      : (pairingFromCredentials(readFile(joinDir(agentDir(home), `credentials-${id}.json`)), id, env) ??
+          pairingFromCredentials(readFile(joinDir(agentDir(home), 'credentials.json')), id, env))
+  }
+  // Only a missing file means this agent has no saved choice. The shared
+  // text reader also returns null for permission and other read errors.
+  const lastBrain = () => {
+    try {
+      if (readFile === defaultReadText) return readBrainRecord(readFileSync(brainRecordPath, 'utf8'))
+      const text = readFile(brainRecordPath)
+      if (text == null && exists(brainRecordPath)) return null
+      return readBrainRecord(text)
+    } catch (error) {
+      return error?.code === 'ENOENT' ? readBrainRecord(null) : null
+    }
+  }
+  const applyBrain = async () => {
+    const before = lastBrain()
+    if (!before) {
+      print('[hoai] I could not read the saved service for this agent. Check the file and try again.')
+      return { ok: false, fresh: false }
+    }
+    let pairing = null
+    try {
+      pairing = ownPairing()
+    } catch {
+      pairing = null
+    }
+    const wasProvider = brainNow?.source === 'provider' || before.source === 'provider'
+    const readOnce = () =>
+      pairing ? fetchClaudeCodeBrain({ ...pairing, assistantId: id, fetchImpl }) : Promise.resolve({ ok: false, reason: 'no-pairing', denied: true })
+    const needsAnswer = pairing || wasProvider || before.version != null
+    let read = needsAnswer ? await readOnce() : { ok: true, brain: { source: 'account' } }
+    // Give an account a short chance to pick up a newly saved choice.
+    // A disabled account reply already confirms the choice. A provider
+    // keeps the longer cold start retry and never retries a denial.
+    const retryMs = opts.brainRetryMs ?? (wasProvider ? 5_000 : 250)
+    for (let attempt = 1; !read.ok && pairing && attempt < 3 && !stopSignal?.aborted; attempt += 1) {
+      if (read.disabled || (wasProvider && (read.denied || brainNow))) break
+      await sleep(retryMs)
+      read = await readOnce()
+    }
+    if (!read.ok && !wasProvider) {
+      read = { ok: true, brain: { source: 'account', version: before.version } }
+    }
+    if (!read.ok) {
+      if (read.denied && wasProvider) {
+        // Keep the provider fingerprint so a subsequent offline start cannot fall back to the account.
+        brainNow = null
+        brainLeft = applyBrainEnv(env, { source: 'account' }, { launchEnv, previous: brainLeft })
+        await translator?.close()
+        translator = null
+        print(`[hoai] brain: provider access lost (${read.reason}). Check the pairing and vault key before restarting.`)
+        return { ok: false, fresh: false }
+      }
+      if (brainNow?.source === 'provider') {
+        print(`[hoai] brain: could not read it again (${read.reason}); staying on ${brainLogLine(brainNow)}`)
+        return { ok: true, fresh: false }
+      }
+      print('[hoai] I could not confirm which service this agent uses. Please try again before starting it.')
+      return { ok: false, fresh: false }
+    }
+    const brain = read.brain
+    const fingerprint = brainFingerprint(brain)
+    let local = null
+    if (brain.source === 'provider') {
+      // Every provider runs through a bridge in THIS process (review
+      // rvprovider1 S1): the translator for the OpenAI format, the relay for
+      // Claude's own format (OpenRouter). claude gets a loopback address and a
+      // local token; the key stays here, never in claude's environment.
+      if (!translator || translator.fingerprint !== fingerprint || translator.key !== brain.key) {
+        await translator?.close()
+        translator = null
+        const start = brain.format === 'openai' ? startTranslator : startRelay
+        try {
+          const started = await start({ upstreamBase: brain.baseUrl, upstreamKey: brain.key, log: print })
+          translator = { ...started, fingerprint, key: brain.key }
+        } catch (err) {
+          print(`[hoai] brain: the local ${brain.format === 'openai' ? 'translator' : 'relay'} did not start (${err?.message ?? err}); not starting claude`)
+          return { ok: false, fresh: false }
+        }
+      }
+      local = { baseUrl: translator.url, authToken: translator.localToken }
+    } else if (translator) {
+      await translator.close()
+      translator = null
+    }
+    brainLeft = applyBrainEnv(env, brain, { launchEnv, local, previous: brainLeft })
+    brainNow = brain
+    writeFile(brainRecordPath, brainRecordBody(brain, new Date(now()).toISOString()))
+    const fresh = before.fingerprint !== fingerprint
+    print(`[hoai] brain: ${brainLogLine(brain)}${fresh ? ', a fresh session (the brain changed)' : ''}`)
+    return { ok: true, fresh }
+  }
+
   let previousDir
   try {
     const prior = JSON.parse(readFile(joinDir(stateDir, 'launch.json')) || 'null')
@@ -3516,6 +3677,15 @@ export async function superviseClaude(args, opts = {}) {
   } catch { /* No previous validated identity for this folder. */ }
   const incomingPin = String(readFile(joinDir(stateDir, SESSION_ID_FILE_NAME)) ?? '').trim()
   readSelection(freshSession || !isSessionIdLike(incomingPin) ? null : incomingPin, previousDir)
+  const brainStart = await applyBrain()
+  if (!brainStart.ok) {
+    noteStatus('brain-unreadable')
+    watchdog?.stop()
+    releaseOwnClaim()
+    return EXIT_BRAIN_UNREADABLE
+  }
+  // A new brain is a new conversation: no session is carried between models.
+  const startFresh = freshSession || brainStart.fresh
   recordRecipe(args)
 
   // GAP 1: pin a per-agent session id and resume THIS agent's OWN session on
@@ -3523,7 +3693,7 @@ export async function superviseClaude(args, opts = {}) {
   // `hoai --new` repins to a BRAND NEW id first, so this launch creates a
   // clean session and later bare `hoai` runs resume that one.
   const sessionIdPath = joinDir(stateDir, SESSION_ID_FILE_NAME)
-  let pinnedId = freshSession
+  let pinnedId = startFresh
     ? freshPinnedSessionId({ path: sessionIdPath, writeFile, generateId })
     : ensurePinnedSessionId({ path: sessionIdPath, readFile, writeFile, generateId })
   // A fresh session an earlier launcher started and never got to pin (it died,
@@ -3531,7 +3701,7 @@ export async function superviseClaude(args, opts = {}) {
   // on): pinned now when its transcript proves it, or dropped (decidePendingPin).
   // `--new` asked for a new conversation, so whatever was pending goes.
   const pendingPinPath = joinDir(stateDir, PENDING_PIN_FILE_NAME)
-  const pending = freshSession
+  const pending = startFresh
     ? { action: 'drop' }
     : decidePendingPin({
         pendingRaw: readFile(pendingPinPath),
@@ -3565,7 +3735,7 @@ export async function superviseClaude(args, opts = {}) {
   // abandoned pin on disk: that one id is never taken back, because resuming
   // it is the one thing --new must not do. The deferred fresh-retry pin is
   // untouched: until it commits, the file still names the previous session.
-  const abandonedPin = freshSession && !pinnedId ? String(readFile(sessionIdPath) ?? '').trim() : ''
+  const abandonedPin = startFresh && !pinnedId ? String(readFile(sessionIdPath) ?? '').trim() : ''
   const rereadPin = () => {
     const onDisk = String(readFile(sessionIdPath) ?? '').trim()
     if (isSessionIdLike(onDisk) && onDisk !== abandonedPin) pinnedId = onDisk
@@ -3765,22 +3935,31 @@ export async function superviseClaude(args, opts = {}) {
       const poller = setInterval(() => {
         if (restartRequested || !childRef) return
         if (!exists(markerPath)) return
-        // The owner pressed Restart: never held by the cap, and the count starts again. Past the cap
-        // a self update's marker is still left where it is.
-        const byOwner = isOwnerRestartMarker(readFile(markerPath))
-        if (exhausted && !byOwner) return
+        // Two markers are a person's own press and no self update, so neither is held by the cap
+        // nor counted against it. They live side by side:
+        //   the owner pressed Restart (RESTARTFIX1): the count starts again as well;
+        //   a person pressed Save on a new brain (review rvproviderfix3 F1).
+        // Past the cap any other marker is left where it is until the hour frees.
+        const markerBody = readFile(markerPath)
+        const byOwner = isOwnerRestartMarker(markerBody)
+        const brainSaved = !byOwner && isBrainRestartMarker(markerBody)
+        if (exhausted && !byOwner && !brainSaved) {
+          // The cap is per rolling hour: the marker waits until the hour frees.
+          if (!decideMarkerRelaunch(relaunchesAt, now()).allow) return
+          exhausted = false
+        }
         removeFile(markerPath)
         if (byOwner) {
           relaunchesAt = []
           exhausted = false
-        } else {
+        } else if (!brainSaved) {
           const decision = decideMarkerRelaunch(relaunchesAt, now())
           relaunchesAt = decision.recent
           if (!decision.allow) {
             exhausted = true
             print(
               `[hoai] restart marker ignored: ${MAX_RELAUNCHES_PER_WINDOW} relaunches in the ` +
-                'last hour. Not relaunching again; exit and run hoai to pick up the update.',
+                'last hour. Not relaunching again within the hour; exit and run hoai to pick up the update sooner.',
             )
             return
           }
@@ -3791,7 +3970,9 @@ export async function superviseClaude(args, opts = {}) {
         print(
           byOwner
             ? '[hoai] the owner asked for a restart; restarting claude...'
-            : '[hoai] restart requested by the daemon; restarting claude to pick up the update...',
+            : brainSaved
+              ? '[hoai] restart requested by the daemon; restarting claude on the brain that was just saved...'
+              : '[hoai] restart requested by the daemon; restarting claude to pick up the update...',
         )
         try {
           endClaude(childRef)
@@ -3849,8 +4030,16 @@ export async function superviseClaude(args, opts = {}) {
         // rejected. An update, an unproven gate or a missing heartbeat is no verdict on the fresh
         // session, so it is the one relaunched, and its window starts again (board row 978da5db).
         // A pin the daemon rewrote meanwhile names the live session and wins, as everywhere.
-        const carried = windowPin && pinnedId === pinBefore ? windowPin : null
+        let carried = windowPin && pinnedId === pinBefore ? windowPin : null
         readSelection(carried || pinnedId, env.CLAUDE_CONFIG_DIR || null)
+        // The app's "Runs on" change arrives as this restart: a new brain is a new conversation.
+        const brainAgain = await applyBrain()
+        if (!brainAgain.ok) return EXIT_BRAIN_UNREADABLE
+        if (brainAgain.fresh) {
+          pinnedId = freshPinnedSessionId({ path: sessionIdPath, writeFile, generateId }) || pinnedId
+          carried = null
+          pendingPin = null
+        }
         const sessionArgs = carried
           ? sessionArgsFor(carried, exists(sessionTranscriptPath(home, cwd, carried, env.CLAUDE_CONFIG_DIR)))
           : sessionArgsFor(pinnedId, sessionExistsNow())
@@ -4019,6 +4208,9 @@ export async function superviseClaude(args, opts = {}) {
       // pair: --resume <pin> when its transcript exists, else --session-id <pin>.
       rereadPin()
       readSelection(pinnedId, env.CLAUDE_CONFIG_DIR || null)
+      const brainKeep = await applyBrain()
+      if (!brainKeep.ok) return EXIT_BRAIN_UNREADABLE
+      if (brainKeep.fresh) pinnedId = freshPinnedSessionId({ path: sessionIdPath, writeFile, generateId }) || pinnedId
       await refreshIdentityFile()
       if (stopSignal?.aborted) return code
       const keepArgs = relaunchClaudeArgs({
@@ -4044,7 +4236,9 @@ export async function superviseClaude(args, opts = {}) {
     }
   } finally {
     watchdog?.stop()
-    removeFile(supervisorPath)
+    releaseOwnClaim()
+    // The translator lives only as long as its agent's launcher.
+    void translator?.close()
   }
 }
 
