@@ -20,9 +20,9 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { recordPrivateBoundary } from '../bin/hoai-private-turn-hook.mjs'
+import { closeBeforeUnmarkedPrompt, recordPrivateBoundary } from '../bin/hoai-private-turn-hook.mjs'
 import { attachedMarkerPath, floorKey, markFloorAttached } from '../lib/floor-state.mjs'
-import { createPrivateTurnTracker, privateMarkerPath, privatePromptTags, privateUnmarkedPath, readPrivateJson, requirePrivateTurn, turnAwarePrivateTurn } from '../lib/private-turn.mjs'
+import { createPrivateTurnTracker, privateMarkerPath, privatePromptTags, privateUnmarkedPath, readPrivateJson, readPrivateUnmarked, requirePrivateTurn, turnAwarePrivateTurn } from '../lib/private-turn.mjs'
 import { PRIVATE_BLOCKED_NOTICE, createBlockedPromptNotices, privateBlockedDir } from '../lib/private-turn-failure.mjs'
 import { renderChannel } from './helpers/private-turn-host.ts'
 import { scratchDir } from './helpers/scratch-dirs'
@@ -46,10 +46,10 @@ function agent() {
   const marker = privateMarkerPath(root, floorKey(cwd))
   const tracker = createPrivateTurnTracker({ ownerUserId: OWNER, markerPaths: [marker] })
   let message = 100
-  const deliver = (actor: string, chatId: string, text = 'what is on my calendar') => {
-    const prompt = tracker.deliver({ content: text, actingUserId: actor, chatId, fireKey: `owner:${++message}` })
-    return { hook_event_name: 'UserPromptSubmit', session_id: SESSION, cwd, prompt, prompt_id: `submission-${message}` }
-  }
+  let session = SESSION
+  const submission = (prompt: string) => ({ hook_event_name: 'UserPromptSubmit', session_id: session, cwd, prompt, prompt_id: `submission-${++message}` })
+  const deliver = (actor: string, chatId: string, text = 'what is on my calendar') =>
+    submission(tracker.deliver({ content: text, actingUserId: actor, chatId, fireKey: `owner:${message + 1}` }))
   /** The CLI submitting a prompt: the real hook process, its marker writes failing as `fault` says. */
   const hook = (payload: unknown, fault: Fault | null = null) => spawnSync(process.execPath, [...(fault ? ['--import', FAULT] : []), HOOK], {
     env: { ...env, ...(fault ? { HOAI_TEST_MARKER_FAULT: JSON.stringify({ marker, ...fault }) } : {}) },
@@ -58,11 +58,24 @@ function agent() {
   /** A turn that ran with no trouble, its marker live until a Stop. */
   const turn = (payload: ReturnType<typeof deliver>) => {
     recordPrivateBoundary(payload, env)
-    tracker.begin({ prompt: payload.prompt, sessionId: SESSION, promptId: payload.prompt_id })
+    tracker.begin({ prompt: payload.prompt, sessionId: session, promptId: payload.prompt_id })
   }
   const stop = () => {
-    recordPrivateBoundary({ hook_event_name: 'Stop', session_id: SESSION, cwd }, env)
+    recordPrivateBoundary({ hook_event_name: 'Stop', session_id: session, cwd }, env)
     tracker.end()
+  }
+  /** /clear: the session ends and the next one starts. `recorded` false: its SessionEnd hook could not record it. */
+  const clear = (recorded = true) => {
+    if (recorded) recordPrivateBoundary({ hook_event_name: 'SessionEnd', session_id: session, cwd }, env)
+    tracker.end()
+    session = 'session-b'
+  }
+  /** Run `run` while the daemon's attached entry cannot be read. */
+  const torn = <T,>(run: () => T) => {
+    const path = attachedMarkerPath(root, floorKey(cwd))
+    const entry = readFileSync(path, 'utf8')
+    writeFileSync(path, '')
+    try { return run() } finally { writeFileSync(path, entry) }
   }
   const acting = () => {
     try { return requirePrivateTurn(tracker, [marker], OWNER).actingUserId } catch { return null }
@@ -73,7 +86,7 @@ function agent() {
   }
   const logLines = (path = join(root, 'private-turn', 'hook-errors.log')) => readFileSync(path, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
   const notes = () => (existsSync(privateBlockedDir(root)) ? readdirSync(privateBlockedDir(root)) : [])
-  return { root, cwd, env, marker, tracker, deliver, hook, turn, stop, acting, aware, logLines, notes }
+  return { root, cwd, env, marker, tracker, submission, deliver, hook, turn, stop, clear, torn, acting, aware, logLines, notes }
 }
 
 test('a marker write that fails once is tried again, and the owner keeps their private turn', () => {
@@ -137,12 +150,7 @@ const UNMARKED: Array<[string, (a: ReturnType<typeof agent>, payload: ReturnType
     assert.equal(forwarder.status, 0, forwarder.stderr)
     assert.equal(a.hook(cut).status, 1)
   }],
-  ['the daemon\'s attached entry cannot be read for a moment', (a, payload) => {
-    const path = attachedMarkerPath(a.root, floorKey(a.cwd))
-    const entry = readFileSync(path, 'utf8')
-    writeFileSync(path, '')
-    try { assert.equal(a.hook(payload).status, 1) } finally { writeFileSync(path, entry) }
-  }],
+  ['the daemon\'s attached entry cannot be read for a moment', (a, payload) => assert.equal(a.torn(() => a.hook(payload)).status, 1)],
 ]
 for (const [how, run] of UNMARKED) {
   test(`a queued message that runs with no marker never acts as the owner, alone or with the owner's next prompt in its turn: ${how}`, () => {
@@ -162,6 +170,290 @@ for (const [how, run] of UNMARKED) {
     assert.equal(a.aware(), OWNER)
   })
 }
+
+// The review of 76d9ba92, G1. Her prompt runs over a LIVE marker: the next prompt continues that marker's CLI turn, under
+// a marker that no longer names the close before her prompt. The trace must stand until the Stop all the same.
+const overLive: typeof UNMARKED = [...UNMARKED,
+  ['the live marker could only be removed', (a, payload) => assert.equal(a.hook(payload, { writes: 'always', inPlace: true }).status, 1)],
+]
+for (const [how, run] of overLive) {
+  test(`an unmarked message over a live marker bars the owner's tools until the Stop, whatever is typed after it: ${how}`, () => {
+    const a = agent()
+    a.turn(a.deliver(OWNER, '10'))
+    const alice = a.deliver(ALICE, '20')
+    a.stop()
+    a.turn(a.submission('typed one'))
+    assert.equal(a.aware(), OWNER, 'a typed turn is the owner\'s')
+    run(a, alice)
+    assert.equal(a.aware(), null)
+    for (const words of ['typed two', 'typed three']) {
+      const typed = a.submission(words)
+      recordPrivateBoundary(typed, a.env)
+      assert.equal(a.aware(), null, `${words}, its forwarder line not read yet: no Stop came, so her words are still in this turn`)
+      a.tracker.begin({ prompt: typed.prompt, sessionId: SESSION, promptId: typed.prompt_id })
+      assert.equal(a.aware(), null, words)
+    }
+    a.turn(a.deliver(OWNER, '10'))
+    assert.deepEqual([a.acting(), a.aware()], [null, null], 'nor with a chat message of the owner\'s')
+    a.stop()
+    assert.equal(a.aware(), OWNER)
+    a.turn(a.deliver(OWNER, '10'))
+    assert.deepEqual([a.acting(), a.aware()], [OWNER, OWNER], 'the turn the owner starts after the Stop is the owner\'s')
+  })
+}
+
+test('a second unmarked prompt of the turn does not hide the trace of the first', () => {
+  const a = agent()
+  a.turn(a.deliver(OWNER, '10'))
+  const alice = a.deliver(ALICE, '20')
+  a.stop()
+  assert.equal(a.hook(JSON.stringify(alice).slice(0, -2)).status, 1)
+  a.turn(a.submission('typed one'))
+  assert.equal(a.aware(), null)
+  assert.equal(a.hook(a.submission('typed two'), { writes: 'always' }).status, 1)
+  a.turn(a.submission('typed three'))
+  assert.equal(a.aware(), null)
+  // One typed while no daemon is attached leaves no trace of its own, and hides hers no more than a marked one does.
+  assert.equal(a.torn(() => a.hook(a.submission('typed four'))).status, 1)
+  assert.equal(a.aware(), null)
+  a.turn(a.submission('typed five'))
+  assert.equal(a.aware(), null)
+})
+
+test('the trace stands when the turn it was left in followed a marker nobody could read', () => {
+  const a = agent()
+  const alice = a.deliver(ALICE, '20')
+  a.stop()
+  writeFileSync(a.marker, '{')
+  a.turn(a.submission('typed one'))
+  assert.equal(readPrivateJson(a.marker).after, undefined, 'the marker names nothing before its turn')
+  assert.equal(a.hook(alice, { writes: 'always' }).status, 1)
+  a.turn(a.submission('typed two'))
+  assert.equal(a.aware(), null)
+})
+
+test('the trace stands when a prompt typed with no daemon attached has to remove the marker it was left at', () => {
+  const a = agent()
+  a.turn(a.deliver(OWNER, '10'))
+  const alice = a.deliver(ALICE, '20')
+  a.stop()
+  assert.equal(a.hook(alice, { writes: 'always' }).status, 1)
+  a.turn(a.submission('typed one'))
+  assert.equal(a.torn(() => a.hook(a.submission('typed two'), { writes: 'always', inPlace: true })).status, 1)
+  assert.equal(existsSync(a.marker), false)
+  assert.equal(a.aware(), null)
+  a.turn(a.submission('typed three'))
+  assert.equal(a.aware(), null)
+})
+
+test('the trace stands across a daemon that starts again in the middle of the turn', () => {
+  const a = agent()
+  a.turn(a.deliver(OWNER, '10'))
+  const alice = a.deliver(ALICE, '20')
+  a.stop()
+  assert.equal(a.hook(alice, { writes: 'always' }).status, 1)
+  a.turn(a.submission('typed one'))
+  // The same CLI, still in the same turn, with a new daemon: its first prompt is a new turn to the marker.
+  markFloorAttached({ root: a.root, folders: [a.cwd], now: Date.now() + 1 })
+  a.turn(a.submission('typed two'))
+  const restarted = createPrivateTurnTracker({ ownerUserId: OWNER, markerPaths: [a.marker] })
+  const aware = () => { try { return turnAwarePrivateTurn({ tracker: restarted, markerPaths: [a.marker], ownerUserId: OWNER }).actingUserId } catch { return null } }
+  assert.equal(aware(), null)
+  a.turn(a.submission('typed three'))
+  assert.equal(aware(), null)
+  a.stop()
+  assert.equal(aware(), OWNER)
+})
+
+test('the Stop of another claude session at the same marker does not end the trace', () => {
+  const a = agent()
+  a.turn(a.deliver(OWNER, '10'))
+  const alice = a.deliver(ALICE, '20')
+  a.stop()
+  assert.equal(a.hook(alice, { writes: 'always' }).status, 1)
+  const other = { session_id: 'session-x', cwd: a.cwd }
+  recordPrivateBoundary({ ...other, hook_event_name: 'UserPromptSubmit', prompt: 'typed in the other one', prompt_id: 'x-1' }, a.env)
+  assert.equal(a.aware(), null)
+  recordPrivateBoundary({ ...other, hook_event_name: 'Stop' }, a.env)
+  assert.equal(a.aware(), null, 'her turn still runs')
+  a.stop()
+  assert.equal(a.aware(), OWNER)
+})
+
+test('a trace at one of the agent\'s folders bars the turn whose marker is at another', () => {
+  const root = scratchDir('hoai-two-folders-')
+  const [launch, project] = ['launch', 'project'].map((name) => join(root, name))
+  for (const folder of [launch, project]) mkdirSync(folder)
+  const env = { BGOS_PLUGIN_STATE_DIR: root, CLAUDE_PROJECT_DIR: project, BGOS_LAUNCH_CWD: launch }
+  const transcripts = join(root, 'transcripts')
+  markFloorAttached({ root, folders: [launch, project], projectDir: transcripts })
+  const markers = [launch, project].map((folder) => privateMarkerPath(root, floorKey(folder)))
+  const tracker = createPrivateTurnTracker({ ownerUserId: OWNER, markerPaths: markers })
+  const submit = (prompt: string, id: string) => ({ hook_event_name: 'UserPromptSubmit', session_id: SESSION, cwd: project, transcript_path: join(transcripts, 'a.jsonl'), prompt, prompt_id: id })
+  // Delivered by the daemon before this one, so nothing but the trace says her words are here.
+  const alice = submit(createPrivateTurnTracker({ ownerUserId: OWNER }).deliver({ content: 'hi', actingUserId: ALICE, chatId: '20' }), 'a-1')
+  const fault = { HOAI_TEST_MARKER_FAULT: JSON.stringify({ marker: markers[1], writes: 'always' }) }
+  assert.equal(spawnSync(process.execPath, ['--import', FAULT, HOOK], { env: { ...process.env, ...env, ...fault }, input: JSON.stringify(alice), encoding: 'utf8' }).status, 1)
+  // The entry at the project folder is torn for the owner's prompt, so its marker goes to the launch folder's key.
+  writeFileSync(attachedMarkerPath(root, floorKey(project)), '')
+  const owner = submit(tracker.deliver({ content: 'go on', actingUserId: OWNER, chatId: '10' }), 'o-1')
+  const recorded = recordPrivateBoundary(owner, env)
+  assert.equal(recorded && recorded.path, markers[0])
+  tracker.begin({ prompt: owner.prompt, sessionId: SESSION, promptId: 'o-1' })
+  assert.throws(() => requirePrivateTurn(tracker, markers, OWNER))
+  recordPrivateBoundary({ hook_event_name: 'Stop', session_id: SESSION, cwd: project, transcript_path: join(transcripts, 'a.jsonl') }, env)
+  tracker.end()
+  const next = submit(tracker.deliver({ content: 'and now', actingUserId: OWNER, chatId: '10' }), 'o-2')
+  recordPrivateBoundary(next, env)
+  tracker.begin({ prompt: next.prompt, sessionId: SESSION, promptId: 'o-2' })
+  assert.equal(requirePrivateTurn(tracker, markers, OWNER).actingUserId, OWNER, 'the Stop ended the trace at every folder of the session')
+})
+
+test('a Stop removes what would bar the agent for good: a trace nobody can read at any of its folders, and one a killed session left a day ago', () => {
+  const root = scratchDir('hoai-stale-traces-')
+  const [launch, project, neighbour] = ['launch', 'project', ''].map((name) => join(root, name))
+  for (const folder of [launch, project]) mkdirSync(folder)
+  const env = { BGOS_PLUGIN_STATE_DIR: root, CLAUDE_PROJECT_DIR: project, BGOS_LAUNCH_CWD: launch }
+  const projectDir = join(root, 'transcripts')
+  markFloorAttached({ root, folders: [launch, project], projectDir })
+  // The folder above is another agent's.
+  markFloorAttached({ root, folders: [neighbour], projectDir: join(root, 'theirs'), now: 1 })
+  const [atLaunch, atProject, atNeighbour] = [launch, project, neighbour].map((folder) => privateUnmarkedPath(privateMarkerPath(root, floorKey(folder))))
+  const stop = () => recordPrivateBoundary({ hook_event_name: 'Stop', session_id: SESSION, cwd: project, transcript_path: join(projectDir, 'a.jsonl') }, env)
+  mkdirSync(join(atLaunch, '..'), { recursive: true })
+  for (const path of [atLaunch, atProject, atNeighbour]) writeFileSync(path, '{')
+  stop()
+  assert.deepEqual([atLaunch, atProject, atNeighbour].map((path) => existsSync(path)), [false, false, true], 'and nothing of another agent\'s')
+  const left = (hours: number) => ({ sessionId: `killed-${hours}`, at: Date.now() - hours * 3600_000, places: ['none'] })
+  writeFileSync(atLaunch, JSON.stringify({ schemaVersion: 1, traces: [left(25), left(1)] }))
+  stop()
+  assert.deepEqual(readPrivateUnmarked(privateMarkerPath(root, floorKey(launch))).traces.map((trace) => trace.sessionId), ['killed-1'])
+})
+
+test('other sessions\' traces at the key do not push this one\'s out', () => {
+  const a = agent()
+  a.turn(a.deliver(OWNER, '10'))
+  const alice = a.deliver(ALICE, '20')
+  a.stop()
+  assert.equal(a.hook(alice, { writes: 'always' }).status, 1)
+  markFloorAttached({ root: a.root, folders: [a.cwd], sessionId: SESSION })
+  for (let n = 0; n < 12; n++) recordPrivateBoundary({ ...a.submission(renderChannel('hello', { chat_id: '40' })), session_id: `other-${n}`, prompt_id: 'p'.repeat(128) }, a.env)
+  const { traces, unreadable } = readPrivateUnmarked(a.marker)
+  assert.deepEqual([unreadable, traces.length, traces.some((trace) => trace.sessionId === SESSION)], [false, 13, true])
+})
+
+// The review of 76d9ba92, G2. The session a /clear starts has written no marker yet, so with no daemon key found there
+// was nowhere its first prompt left a trace.
+const FRESH: Array<[string, (a: ReturnType<typeof agent>, payload: ReturnType<ReturnType<typeof agent>['deliver']>) => void, boolean]> = [
+  ['the daemon\'s attached entry cannot be read for a moment', (a, payload) => assert.equal(a.torn(() => a.hook(payload)).status, 1), true],
+  ['its payload is cut short as well', (a, payload) => assert.equal(a.torn(() => a.hook(JSON.stringify(payload).slice(0, -2))).status, 1), true],
+  ['its payload is cut before its words', (a, payload) => {
+    const whole = JSON.stringify(payload)
+    assert.equal(a.torn(() => a.hook(whole.slice(0, whole.indexOf('"prompt":"') + '"prompt":"<chan'.length))).status, 1)
+  }, true],
+  ['the entry still names the session that ended, whose end was not recorded', (a, payload) => {
+    markFloorAttached({ root: a.root, folders: [a.cwd], sessionId: SESSION })
+    assert.equal(a.hook(payload).status, 1)
+    markFloorAttached({ root: a.root, folders: [a.cwd] })
+  }, false],
+]
+for (const [how, run, recorded] of FRESH) {
+  for (const before of ['closed', 'missing'] as const) {
+    test(`the first prompt after a /clear that runs with no marker never acts as the owner: ${how}, the old marker ${before}`, () => {
+      const a = agent()
+      a.turn(a.deliver(OWNER, '10'))
+      const queued = a.deliver(ALICE, '20')
+      a.stop()
+      a.clear(recorded)
+      if (before === 'missing') rmSync(a.marker)
+      const alice = { ...queued, session_id: 'session-b', prompt: renderChannel(queued.prompt, { chat_id: '20', message_id: '7' }) }
+      assert.equal(a.aware(), OWNER)
+      run(a, alice)
+      assert.equal(a.aware(), null, 'list_chats in her turn does not run as the owner')
+      a.turn(a.deliver(OWNER, '10'))
+      assert.deepEqual([a.acting(), a.aware()], [null, null], 'nor does the owner act over her words')
+      a.turn(a.submission('typed'))
+      assert.equal(a.aware(), null)
+      a.stop()
+      assert.equal(a.aware(), OWNER)
+      a.turn(a.deliver(OWNER, '10'))
+      assert.deepEqual([a.acting(), a.aware()], [OWNER, OWNER])
+    })
+  }
+}
+
+test('a fresh session\'s card leaves its trace where only a marker shows the agent\'s folder, and where the entry cannot be told from another agent\'s', () => {
+  for (const how of ['no entry, and the project folder lost', 'a payload that names no transcript'] as const) {
+    const a = agent()
+    a.turn(a.deliver(OWNER, '10'))
+    const queued = a.deliver(ALICE, '20')
+    a.stop()
+    a.clear()
+    const inner = join(a.cwd, 'inner')
+    mkdirSync(inner)
+    const alice = { ...queued, session_id: 'session-b', cwd: inner }
+    if (how === 'a payload that names no transcript') {
+      markFloorAttached({ root: a.root, folders: [a.cwd], projectDir: join(a.root, 'transcripts') })
+      recordPrivateBoundary(alice, a.env)
+    } else {
+      rmSync(attachedMarkerPath(a.root, floorKey(a.cwd)))
+      recordPrivateBoundary(alice, { BGOS_PLUGIN_STATE_DIR: a.root })
+    }
+    assert.equal(a.aware(), null, how)
+  }
+})
+
+test('the owner\'s turn a /clear left open acts no more once the next session runs a prompt with no marker', () => {
+  const a = agent()
+  a.turn(a.deliver(OWNER, '10'))
+  // Interrupted (no Stop), then a /clear whose end neither hook recorded: the old marker is live, and the entry names it.
+  markFloorAttached({ root: a.root, folders: [a.cwd], sessionId: SESSION })
+  assert.deepEqual([a.acting(), a.aware()], [OWNER, OWNER])
+  assert.equal(a.hook({ ...a.submission(renderChannel('a card from before this daemon', { chat_id: '20' })), session_id: 'session-b' }).status, 1)
+  assert.deepEqual([a.acting(), a.aware()], [null, null])
+})
+
+test('a prompt of nobody this agent serves leaves no trace at its key: a person\'s own claude, a group lane, another agent\'s session', () => {
+  const card = renderChannel('hello', { chat_id: '40' })
+  const a = agent()
+  a.turn(a.deliver(OWNER, '10'))
+  markFloorAttached({ root: a.root, folders: [a.cwd], sessionId: SESSION })
+  const other = { ...a.submission('what does this repository do'), session_id: 'session-x' }
+  assert.equal(a.hook(other).status, 1)
+  assert.equal(closeBeforeUnmarkedPrompt(other, a.env), true)
+  assert.equal(a.acting(), OWNER, 'a person\'s own claude in the folder carries no card')
+  recordPrivateBoundary({ ...other, prompt: card }, { ...a.env, HOAI_GROUP_LANE: '40' })
+  assert.equal(a.acting(), OWNER, 'a group lane has no private tools and no Stop of this session')
+  assert.equal(closeBeforeUnmarkedPrompt({ ...other, prompt: card }, { ...a.env, HOAI_GROUP_LANE: '40' }), true)
+  assert.equal(a.acting(), OWNER)
+  // The folder above is another agent's, whose daemon serves its own transcripts.
+  markFloorAttached({ root: a.root, folders: [a.cwd], projectDir: join(a.root, 'their-transcripts') })
+  const inner = join(a.cwd, 'inner')
+  mkdirSync(inner)
+  const theirs = { ...other, cwd: inner, transcript_path: join(a.root, 'mine', 'x.jsonl'), prompt: card }
+  recordPrivateBoundary(theirs, { ...a.env, CLAUDE_PROJECT_DIR: inner })
+  assert.equal(existsSync(privateUnmarkedPath(a.marker)), false)
+  assert.equal(existsSync(privateUnmarkedPath(privateMarkerPath(a.root, floorKey(inner)))), true)
+  assert.equal(a.acting(), OWNER)
+})
+
+test('a trace another session leaves at the key does not replace this one\'s, and its Stop does not remove it', () => {
+  const a = agent()
+  a.turn(a.deliver(OWNER, '10'))
+  const alice = a.deliver(ALICE, '20')
+  a.stop()
+  a.turn(a.submission('typed one'))
+  assert.equal(a.hook(alice, { writes: 'always' }).status, 1)
+  markFloorAttached({ root: a.root, folders: [a.cwd], sessionId: SESSION })
+  const x = { session_id: 'session-x', cwd: a.cwd }
+  assert.equal(a.hook({ ...x, hook_event_name: 'UserPromptSubmit', prompt: renderChannel('hello', { chat_id: '40' }) }).status, 1)
+  recordPrivateBoundary({ ...x, hook_event_name: 'Stop' }, a.env)
+  a.turn(a.submission('typed two'))
+  assert.equal(a.aware(), null)
+  a.stop()
+  assert.equal(a.aware(), OWNER)
+  assert.equal(existsSync(privateUnmarkedPath(a.marker)), false)
+})
 
 test('a prompt typed while the daemon is still starting carries nobody else\'s words, so it keeps the owner\'s tools as it did', () => {
   const a = agent()
@@ -357,7 +649,7 @@ test('a cut payload never runs over a live marker it could not look for: its ses
   const { prompt, ...rest } = owner
   assert.equal(a.hook(JSON.stringify({ ...rest, transcript_path, prompt }).slice(0, -2)).status, 1)
   assert.equal(readPrivateJson(a.marker).live, false)
-  assert.equal(readPrivateJson(privateUnmarkedPath(a.marker)).sessionId, SESSION)
+  assert.deepEqual(readPrivateUnmarked(a.marker).traces.map((trace) => trace.sessionId), [SESSION])
 })
 
 // The review of 74fa7b15, F2. The delivery token is the card's last line, so a payload cut inside the words has lost it.

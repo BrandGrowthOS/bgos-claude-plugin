@@ -3,8 +3,8 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { findOwnAttachedKey, floorKey, floorStateRoot, pidIsAlive, sessionFolders } from '../lib/floor-state.mjs'
-import { GROUP_LANE_ENV, PRIVATE_TOOL_MATCHER, PRIVATE_TURN_AFTER_NONE, helperStartedInTurn, privateAgentsPath, privateMarkerPath, privateOwnTurnPath, privatePromptHash, privateRawCardPrompt, privateTurnRecord, privateUnmarkedPath, privateUnservedPath, readPrivateJson, writePrivateJson } from '../lib/private-turn.mjs'
+import { attachedMarkerPath, findOwnAttachedKey, floorKey, floorStateRoot, pidIsAlive, sessionFolders } from '../lib/floor-state.mjs'
+import { GROUP_LANE_ENV, PRIVATE_TOOL_MATCHER, PRIVATE_UNMARKED_KEEP_MS, PRIVATE_UNMARKED_PLACES_MAX, PRIVATE_UNMARKED_TRACES_MAX, helperStartedInTurn, privateAgentsPath, privateMarkerPath, privateOwnTurnPath, privatePromptHash, privateRawCardPrompt, privateTurnPlaceNames, privateTurnRecord, privateUnmarkedPath, privateUnservedPath, readPrivateJson, readPrivateUnmarked, writePrivateJson } from '../lib/private-turn.mjs'
 import { describeHookError, logHookFailure, noteBlockedPrompt } from '../lib/private-turn-failure.mjs'
 
 const envText = (env, name) => (env && typeof env[name] === 'string' ? env[name].trim() : '')
@@ -50,6 +50,11 @@ function describeEntry({ key, state, pid, projectDir }) {
  * session ended (`ended`, its SessionEnd hook's close): the session a /clear starts writes its own markers before the
  * daemon reads that SessionEnd line, and each says the entry it took names the ended session (the final review).
  * `own`: every marker of this session at such keys, live or closed, for the trace of a prompt that runs unmarked.
+ * `others`: with no key found, the rest of the session's keys its daemon may read, for the trace of a channel card: a
+ * session a /clear just started has written no marker yet (the review of 76d9ba92, G2). A key in use (an attached entry, a
+ * marker) or of a folder the session was started in, unless its entry says it is another agent's: never a transcript's
+ * word when the payload named none. `all`: every key of the session's folders, where its Stop ends its own traces;
+ * `served`: those of them its own daemon is attached at, which it reads.
  */
 function managedMarker(payload, env) {
   const root = floorStateRoot(env)
@@ -63,17 +68,30 @@ function managedMarker(payload, env) {
     return typeof marker?.ended === 'string' ? marker.ended : ''
   }
   const { key, seen, daemon, ended } = findOwnAttachedKey({ root, folders, transcriptPath, projectFolder, base, sessionId, endedSession })
-  if (key) return { root, path: privateMarkerPath(root, key), stale: [], holding: [], own: [], daemon, ended }
+  const keys = folders.map(floorKey).filter(Boolean)
+  const all = keys.map((candidate) => privateMarkerPath(root, candidate))
+  if (key) {
+    const sameDaemon = (candidate) => {
+      const entry = readPrivateJson(attachedMarkerPath(root, candidate))
+      return Number(entry?.pid) === daemon.pid && Number(entry?.at) === daemon.at
+    }
+    const path = privateMarkerPath(root, key)
+    return { root, path, stale: [], holding: [], own: [], others: [], all, served: [path, ...keys.filter(sameDaemon).map((candidate) => privateMarkerPath(root, candidate))], daemon, ended }
+  }
   const held = new Set(seen.filter((entry) => ['other-project', 'older-daemon', 'other-session'].includes(entry.state)).map((entry) => entry.key))
-  const markers = folders.map(floorKey).filter(Boolean)
+  const markers = keys
     .map((candidate) => ({ key: candidate, path: privateMarkerPath(root, candidate), marker: readPrivateJson(privateMarkerPath(root, candidate), 2048) }))
     .filter((entry) => entry.marker)
   const stale = markers.filter((entry) => sessionId && entry.marker.sessionId === sessionId && entry.marker.live === true && !held.has(entry.key)).map((entry) => entry.path)
   const holding = markers.filter((entry) => sessionId && entry.marker.live === false && entry.marker.staleTurn === sessionId && !held.has(entry.key)).map((entry) => entry.path)
   const own = markers.filter((entry) => sessionId && (entry.marker.sessionId === sessionId || entry.marker.staleTurn === sessionId) && !held.has(entry.key)).map((entry) => entry.path)
-  if (seen.length === 0 && markers.length === 0) return { root, path: null, why: null, stale, holding, own }
+  const foreign = new Set(seen.filter((entry) => entry.state === 'older-daemon' || (entry.state === 'other-project' && transcriptPath)).map((entry) => entry.key))
+  const inUse = new Set([...seen.map((entry) => entry.key), ...[projectFolder, envText(env, 'BGOS_LAUNCH_CWD'), String(payload?.cwd ?? '')].map(floorKey)])
+  const others = keys.filter((candidate) => !foreign.has(candidate) && (inUse.has(candidate) || existsSync(privateMarkerPath(root, candidate))))
+    .map((candidate) => privateMarkerPath(root, candidate)).filter((path) => !own.includes(path))
+  if (seen.length === 0 && markers.length === 0) return { root, path: null, why: null, stale, holding, own, others, all }
   const found = seen.length > 0 ? seen.map(describeEntry).join('; ') : 'none of them has a daemon attached'
-  return { root, path: null, why: `no live daemon attached to this session's folders serves its transcript ${transcriptPath || '(none named)'} (${found})`, stale, holding, own }
+  return { root, path: null, why: `no live daemon attached to this session's folders serves its transcript ${transcriptPath || '(none named)'} (${found})`, stale, holding, own, others, all }
 }
 
 /** What a stale close keeps of the live marker it closes: the record of its CLI turn (privateTurnRecord). */
@@ -120,9 +138,10 @@ function closeMarkers(paths, sessionId, { hold = false } = {}) {
 
 /**
  * Could this prompt be a channel card or carry one (its tag, or one this plugin puts on it)? One typed in the terminal is
- * not: while the daemon is still starting it keeps the owner's tools, as it does once the daemon runs.
+ * not: while the daemon is still starting it keeps the owner's tools, as it does once the daemon runs. One cut before its
+ * first words could be anything.
  */
-const carriesCard = (prompt) => /<(?:channel\b|hoai-)/.test(String(prompt ?? ''))
+const carriesCard = (prompt) => /<(?:channel\b|hoai-)/.test(String(prompt ?? '')) || '<channel'.startsWith(String(prompt ?? ''))
 
 /** Is there provably no live marker at `path`: none at all, or one that reads as closed? Unreadable is no proof. */
 function markerIsClosed(path) {
@@ -131,31 +150,63 @@ function markerIsClosed(path) {
   try { statSync(path); return false } catch (error) { return error?.code === 'ENOENT' || error?.code === 'ENOTDIR' }
 }
 
+/** `places` with `now` as the latest of them. */
+const withPlaces = (places, now) => [...places.filter((place) => !now.includes(place)), ...now].slice(-PRIVATE_UNMARKED_PLACES_MAX)
+
+/**
+ * The traces at `path` as the CLI goes on from the places `from` to the places `to` with no Stop: each that stood there
+ * stands on (the review of 76d9ba92, G1). A later marker of the turn can name none of the places the trace was left at (a
+ * close the next prompt took back, a daemon that started again), and then nothing would say that the prompt ran.
+ */
+function followedTraces(path, from, to) {
+  const { traces } = readPrivateUnmarked(path)
+  return traces.map((trace) => (trace.places.some((place) => from.includes(place)) ? { ...trace, places: withPlaces(trace.places, to) } : trace))
+}
+
+const writeTraces = (path, traces) => writePrivateJson(privateUnmarkedPath(path), { schemaVersion: 1, traces: traces.slice(-PRIVATE_UNMARKED_TRACES_MAX) })
+
 /**
  * A prompt is about to run with no marker of its own: make sure nobody acts in it. Every live marker at `paths` is closed
  * first, holding its CLI turn (closeMarkers); one already closed is left as it is, since the next prompt of this CLI turn
  * names it as the gap it followed. Then a trace at each says that a prompt ran there (privateUnmarkedPath): its message may
  * have reached the daemon in the turn before, and its forwarder line can be late or, for a payload cut short, never
- * written, so without it the daemon would take the turn for the owner's (the review of 74fa7b15, F1). Throws when a
+ * written, so without it the daemon would take the turn for the owner's (the review of 74fa7b15, F1). It names where the
+ * CLI is now and the turn the session's next prompt goes on with (previousAt), which is the closed one's while that is
+ * held, or lost with its file. At `others`, which are not this session's to close, it names what is there. Throws when a
  * marker stays live or a trace cannot be written: the prompt must not run then. `trace` false: the prompt is nobody
- * else's words (carriesCard), and no fault, so it only closes.
+ * else's words (carriesCard), and no fault, so it leaves no trace of its own.
  */
-function prepareUnmarked(paths, sessionId, trace = true) {
+function prepareUnmarked(paths, others, sessionId, trace = true) {
+  const before = new Map(paths.map((path) => [path, privateTurnPlaceNames(readPrivateJson(path, 2048))]))
   closeMarkers(paths.filter((path) => !markerIsClosed(path)), sessionId, { hold: true })
   if (!paths.every(markerIsClosed)) throw new Error('The private tool turn before this prompt could not be closed.')
-  for (const path of trace ? paths : []) {
-    const turnId = readPrivateJson(path, 2048)?.turnId
-    const after = typeof turnId === 'string' && turnId ? turnId : PRIVATE_TURN_AFTER_NONE
-    writePrivateJson(privateUnmarkedPath(path), { schemaVersion: 1, at: Date.now(), sessionId, after })
+  for (const path of trace ? [...paths, ...others] : paths) {
+    const now = [...new Set([previousAt(path, sessionId).previous, readPrivateJson(path, 2048)].flatMap(privateTurnPlaceNames))]
+    const traces = followedTraces(path, before.get(path) ?? [], now)
+    if (!trace) {
+      if (traces.length > 0) writeTraces(path, traces)
+      continue
+    }
+    const own = traces.find((each) => each.sessionId === sessionId)
+    writeTraces(path, [...traces.filter((each) => each !== own), { sessionId, at: Date.now(), places: withPlaces(own?.places ?? [], now) }])
   }
 }
 
-/** Best effort, at this session's Stop or end: its unmarked prompts are over. A trace nobody can read goes too. */
-function clearUnmarked(paths, sessionId) {
-  for (const path of paths) {
-    const trace = readPrivateJson(privateUnmarkedPath(path), 2048)
-    if (typeof trace?.sessionId === 'string' && trace.sessionId !== sessionId) continue
-    try { rmSync(privateUnmarkedPath(path), { force: true }) } catch { /* It names the marker before this Stop, so it bars nothing after it. */ }
+/**
+ * Best effort, at this session's Stop or end: its unmarked prompts are over, at every key it may have left a trace at
+ * (`all`). Traces nobody can read go too at `own`, its own keys, since they bar every turn there. What another session left
+ * stays, until it is too old to stand in a turn (PRIVATE_UNMARKED_KEEP_MS).
+ */
+function clearUnmarked(own, all, sessionId) {
+  const oldest = Date.now() - PRIVATE_UNMARKED_KEEP_MS
+  for (const path of new Set([...own, ...all])) {
+    const { traces, unreadable } = readPrivateUnmarked(path)
+    const left = traces.filter((trace) => trace.sessionId !== sessionId && trace.at > oldest)
+    if (unreadable ? !own.includes(path) : left.length === traces.length) continue
+    try {
+      if (left.length > 0) writeTraces(path, left)
+      else rmSync(privateUnmarkedPath(path), { force: true })
+    } catch { /* It names the turn before this Stop, so it bars nothing after it. */ }
   }
 }
 
@@ -199,9 +250,9 @@ export function recordPrivateBoundary(payload, env = process.env, report = () =>
   const target = managedMarker(payload, env)
   const sessionId = String(payload?.session_id ?? '').trim()
   const notePath = fileSafeSession(sessionId) ? privateUnservedPath(target.root, sessionId) : ''
-  if (event !== 'UserPromptSubmit') clearUnmarked(target.path ? [target.path] : target.own, sessionId)
+  if (event !== 'UserPromptSubmit') clearUnmarked(target.path ? target.served : target.own, target.all, sessionId)
   if (!target.path) {
-    if (event === 'UserPromptSubmit') prepareUnmarked(target.own, sessionId, carriesCard(payload.prompt))
+    if (event === 'UserPromptSubmit') prepareUnmarked(target.own, isGroupLaneSession(env) ? [] : target.others, sessionId, carriesCard(payload.prompt))
     else closeMarkers([...target.stale, ...target.holding], sessionId)
     // A standalone CLI session has no managed private tools; any other session's prompt says why it has no turn,
     // here and in a note its own daemon's refusal line quotes (lib/private-turn.mjs explain).
@@ -242,6 +293,12 @@ export function recordPrivateBoundary(payload, env = process.env, report = () =>
     // never by the file's modification time, which a file clock ahead of the real one moves (lib/private-turn.mjs
     // privateMarkerWrittenAt, board row 495d73c1). Taken last, right before the write.
     writtenAt: Date.now(),
+  }
+  if (before) {
+    // First, so a trace that cannot follow the turn stops this marker too: the prompt then runs unmarked, or not at all.
+    const places = privateTurnPlaceNames(marker)
+    const traces = followedTraces(path, places, places)
+    if (traces.length > 0) writeTraces(path, traces)
   }
   writePrivateJson(path, marker)
   if (event === 'SessionEnd') {
@@ -339,7 +396,8 @@ export function closeBeforeUnmarkedPrompt(payload, env = process.env) {
     const sessionId = String(payload?.session_id ?? '').trim()
     const target = managedMarker(payload, env)
     if (!target.path && target.why && !sessionId) return false
-    prepareUnmarked(target.path ? [target.path] : target.own, sessionId)
+    const others = carriesCard(payload?.prompt) && !isGroupLaneSession(env) ? target.others : []
+    prepareUnmarked(target.path ? [target.path] : target.own, others, sessionId)
     return true
   } catch { return false }
 }

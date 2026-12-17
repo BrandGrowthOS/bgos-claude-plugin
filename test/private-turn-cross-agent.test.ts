@@ -208,8 +208,11 @@ test('the daemon\'s refusal line quotes why the hook wrote no marker, and a late
   const other = tracker.deliver({ content: 'Owner: once more', actingUserId: 'user_owner909', chatId: '1132' })
   assert.equal(tracker.begin({ prompt: other, sessionId: vera.session, promptId: randomUUID() }), 'opened')
   assert.doesNotMatch(tracker.explain({ markerPaths: [vera.markerPath] }), /wrote no marker/)
-  // Vera's daemon attaches; the next prompt's marker lands under her key and the note goes.
+  // Vera's daemon attaches; the next prompt's marker lands under her key and the note goes. After a Stop: in the same CLI
+  // turn the card that ran with no marker still bars it (test/private-turn-no-silent-drop.test.ts, G2).
   vera.attach()
+  assert.equal(runHook(vera.payload('Stop'), vera.env()).status, 0)
+  tracker.end()
   const next = tracker.deliver({ content: 'Owner: again', actingUserId: 'user_owner909', chatId: '1132' })
   const second = vera.payload('UserPromptSubmit', { prompt: next })
   assert.equal(runHook(second, vera.env()).status, 0)

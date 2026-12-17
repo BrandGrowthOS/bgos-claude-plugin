@@ -155,6 +155,28 @@ test('a message the hook had to block is answered in its chat with one line aski
     assert.doesNotMatch(between, refused, 'between turns the owner\'s tools run: the daemon read the Stop')
     assert.equal(block(JSON.stringify(submission(renderChannel(cards[3]!.content, cards[3]!.meta)))).status, 1, 'the marker before it is closed, so it is delivered')
     assert.match(await listChats(), refused, 'and nothing in it runs as the owner')
+
+    // The review of 76d9ba92, G1: the same over the live marker of a typed prompt, with another typed after it.
+    const stopped = async (what: string) => {
+      boundary({ hook_event_name: 'Stop', session_id: session, cwd: folder, transcript_path: transcript })
+      let now = await listChats()
+      for (const deadline = Date.now() + 25_000; refused.test(now) && Date.now() < deadline; now = await listChats()) await pause(100)
+      assert.doesNotMatch(now, refused, what)
+    }
+    await stopped('her turn is over')
+    boundary(submission('typed one'))
+    assert.doesNotMatch(await listChats(), refused, 'a typed turn is the owner\'s')
+    const cut = JSON.stringify(submission(renderChannel(cards[3]!.content, cards[3]!.meta))).slice(0, -2)
+    const ran = spawnSync(process.execPath, [join(PLUGIN, 'bin/hoai-private-turn-hook.mjs')], {
+      env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, SystemRoot: process.env.SystemRoot, ...hookEnv }, input: cut, encoding: 'utf8',
+    })
+    assert.equal(ran.status, 1, ran.stderr)
+    assert.match(await listChats(), refused)
+    boundary(submission('typed two'))
+    assert.match(await listChats(), refused, 'no Stop came: her words are still in this turn')
+    await pause(1500)
+    assert.match(await listChats(), refused, 'nor once the daemon read the line of the typed prompt')
+    await stopped('the Stop ended it')
   } finally {
     await client.close().catch(() => {})
     await new Promise<void>((ok) => { io.close(() => ok()); http.closeAllConnections() })
