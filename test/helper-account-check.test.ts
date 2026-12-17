@@ -12,7 +12,8 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs, { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -187,6 +188,39 @@ test('finding 2: a saved login is on another disk only when both disk numbers ar
     assert.equal(onOtherDisks({ dev: unknown } as any, { dev: 16777230n }), false, String(unknown))
     assert.equal(onOtherDisks({ dev: 16777230n }, { dev: unknown } as any), false, String(unknown))
   }
+})
+
+test('RESTARTFIX8 finding 2: a saved login on another disk is refused before, as the link the launcher makes would fail', { skip: !POSIX }, (t) => {
+  // No second disk is needed: for this test the file system says the saved login is on one, and a link
+  // to it fails as the system's own would. Everything else is the real disk.
+  const m = machine(t)
+  const real = { statSync: fs.statSync, linkSync: fs.linkSync }
+  const there = (path: unknown) => String(path).startsWith(m.login)
+  t.after(() => {
+    Object.assign(fs, real)
+    syncBuiltinESMExports()
+  })
+  Object.assign(fs, {
+    statSync: (path: string, opts?: any) => {
+      const stat: any = real.statSync(path, opts)
+      if (stat && there(path)) stat.dev = typeof stat.dev === 'bigint' ? stat.dev + 1n : stat.dev + 1
+      return stat
+    },
+    linkSync: (from: string, to: string) => {
+      if (there(to) !== there(from)) throw Object.assign(new Error('EXDEV: cross-device link not permitted'), { code: 'EXDEV' })
+      return real.linkSync(from, to)
+    },
+  })
+  syncBuiltinESMExports()
+  const before = snapshot(m.home)
+  const said = refusal(() => m.check(), 'another disk')
+  assert.deepEqual([said.part, said.words], ['login_conversation', 'its conversation cannot be carried over'])
+  assert.deepEqual(snapshot(m.home), before, 'the check changed the disk')
+  assert.equal(refusal(() => m.start(), 'the start itself').part, 'login_conversation')
+  // With no conversation to link, another disk is in nobody's way.
+  rmSync(join(m.own, 'projects'), { recursive: true })
+  assert.equal(m.check(), undefined)
+  assert.equal(m.start(), true)
 })
 
 test("the Helper names a conversation's file as the launcher does", () => {
