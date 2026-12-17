@@ -18,7 +18,7 @@ import { dirname, join, sep } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { accountTranscriptPath, applyHelperAccount, checkAccountStart } from '../lib/helper-account-launch.mjs'
+import { accountTranscriptPath, applyHelperAccount, checkAccountStart, onOtherDisks } from '../lib/helper-account-launch.mjs'
 import { proveStartRecord } from '../lib/agent-restart.mjs'
 import { buildLaunchRecipe } from '../lib/agent-inventory.mjs'
 import { buildRestartNotice, parseRestartNotice, restartNoticeText } from '../lib/restart-notice.mjs'
@@ -175,6 +175,18 @@ test('finding 2: an agent that runs on its own login carries nothing, so nothing
   const env = { CLAUDE_CONFIG_DIR: '/somewhere', HOAI_HELPER_ACCOUNT_RESTART: 'x' }
   machine(t).check({ env })
   assert.deepEqual(env, { CLAUDE_CONFIG_DIR: '/somewhere', HOAI_HELPER_ACCOUNT_RESTART: 'x' })
+})
+
+test('finding 2: a saved login is on another disk only when both disk numbers are known and differ', () => {
+  // A link cannot reach another disk, so the launcher would stop. A drive that gives no number (0 on
+  // some of Windows') says nothing, and then nothing is refused for it.
+  assert.equal(onOtherDisks({ dev: 16777230n }, { dev: 16777231n }), true)
+  assert.equal(onOtherDisks({ dev: 16777230n }, { dev: 16777230n }), false)
+  assert.equal(onOtherDisks({ dev: 9007199254740992n }, { dev: 9007199254740993n }), true, 'numbers a plain number would round')
+  for (const unknown of [0n, 0, undefined, null, 16777231]) {
+    assert.equal(onOtherDisks({ dev: unknown } as any, { dev: 16777230n }), false, String(unknown))
+    assert.equal(onOtherDisks({ dev: 16777230n }, { dev: unknown } as any), false, String(unknown))
+  }
 })
 
 test("the Helper names a conversation's file as the launcher does", () => {
