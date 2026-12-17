@@ -24,6 +24,7 @@ import { agentTaskSpec } from '../../lib/agent-task-win32.mjs'
 import { bundleFingerprint } from '../../lib/watcher-bundle.mjs'
 import { CHANNEL_CORE_FILES } from '../../lib/keepalive-plan.mjs'
 import { accountsRoot } from '../../lib/helper-accounts.mjs'
+import { brainFingerprint } from '../../lib/claude-code-brain.mjs'
 import { supervisorFileBody } from '../../bin/hoai-core.mjs'
 import { accountIdentityOf, buildStartRecord, fingerprintFiles, startedByOf } from '../../lib/start-record.mjs'
 import { memoryFs, type MemoryFs } from './memory-fs.ts'
@@ -64,15 +65,25 @@ const NODE = '/usr/bin/node'
 /** Where a package manager keeps the node of one version: gone with the next upgrade. */
 export const VERSIONED_NODE = '/opt/pkg/Cellar/node/26.0.0/bin/node'
 const CLAUDE = '/agent/bin/claude'
+/** The key of the owner's provider, from their vault: the server hands it to whoever asks with the agent's pairing. */
+const BRAIN_KEY = 'sk-or-v1-made-up-key-of-the-provider-0000000000'
+/** What the server answers when asked which service this agent runs on (lib/claude-code-brain.mjs). */
+const BRAIN = { source: 'provider', provider: 'openrouter', providerName: 'OpenRouter', baseUrl: 'https://openrouter.ai/api', format: 'anthropic', key: BRAIN_KEY, modelId: 'vendor/model-x', modelName: 'Model X', version: 3 }
+const OTHER_BRAIN = { ...BRAIN, modelId: 'vendor/model-y', modelName: 'Model Y', version: 4 }
 /** What a launcher records of the provider its claude runs on: a fingerprint, no key and no address. */
-export const PROVIDER = 'provider:0123456789abcdef0123456789abcdef'
-export const OTHER_PROVIDER = 'provider:fedcba9876543210fedcba9876543210'
+export const PROVIDER = brainFingerprint(BRAIN)
+export const OTHER_PROVIDER = brainFingerprint(OTHER_BRAIN)
 /** The token a launcher's own bridge hands its claude starts like this (lib/claude-code-brain.mjs on main). */
 const BRIDGE_TOKEN = 'hoai-local-bridge-token-'
 /** A person's own claude in the agent's folder, and the shell it was typed into. */
 export const STRANGER_PID = 9101
+/** A second claude the agent's own claude started in its folder (its Bash tool ran `claude -p`). */
+export const SECOND_CLAUDE_PID = 9201
+/** A pairing file of its own that the agent was pointed at when it was started (BGOS_CREDENTIALS_PATH). */
+export const OWN_PAIRING_PATH = `${HOME}/pairings/agent-912-of-another-owner.json`
+const OWN_PAIRING_TOKEN = 'pairing-secret-of-another-owner-912'
 const BOOT_ID = '5b1f6c0e-0000-4000-8000-00000000b007'
-const SECRETS = [AGENT_KEY, OTHER_KEY, HELPER_KEY, TOKEN, 'agent-secret-912', BRIDGE_TOKEN]
+const SECRETS = [AGENT_KEY, OTHER_KEY, HELPER_KEY, TOKEN, 'agent-secret-912', BRIDGE_TOKEN, BRAIN_KEY, OWN_PAIRING_TOKEN]
 
 export type WorldOptions = {
   /** What there is of the agent's own record of its start: its launcher's own, none (an older hoai
@@ -168,12 +179,45 @@ export type WorldOptions = {
   launcherDiesAsked?: boolean
   /** Its service is taken off this computer the moment the old session has ended. */
   serviceVanishes?: boolean
+  // -- RESTARTFIX7: what the review of round 6 met ----------------------------------------------------
+  /** The shell the agent was started from sets cloud settings for other tools (AWS_REGION, AWS_PROFILE,
+   *  GOOGLE_CLOUD_PROJECT and the like), with no provider switch on: a normal Claude account.
+   *  `'switch-off'`: with CLAUDE_CODE_USE_BEDROCK=0 beside them, which switches nothing on. */
+  shellCloud?: boolean | 'switch-off'
+  /** What the Helper's own environment says of the saved logins: switched off for itself (as a Helper
+   *  started for a test is), or nothing at all (as one started in the background is). */
+  helperLogins?: 'off' | 'unset'
+  /** The agent was started with the saved logins switched off for it (HOAI_HELPER_ACCOUNTS=false), or
+   *  pointed at a pairing file of its own (BGOS_CREDENTIALS_PATH, another owner's pairing): either way
+   *  a saved login that is this computer's default (`savedLogin`) is not its login. */
+  startedWith?: 'logins-off' | 'own-pairing'
+  /** What starts the launcher for the Helper gives it an environment without those two settings
+   *  (something on the way cleans it): the launcher that comes up is not the start that was recorded. */
+  startLosesLogins?: boolean
+  /** The saved login the owner chose for this agent is not on this computer any more: every new start
+   *  of its claude refuses (lib/helper-account-launch.mjs, account_profile_unavailable).
+   *  `'unreadable-later'`: the login is there and the launcher starts on it, and the saved logins
+   *  cannot be asked any more once the Restart is under way (from the second question on). */
+  chosenLoginGone?: boolean | 'unreadable-later'
+  /** Its own claude started a second claude in its folder, which lives on when its parent ends.
+   *  `'detached'`: that one already sits under the computer's first process, so nothing says whose it is. */
+  ownSecondClaude?: boolean | 'detached'
+  /** The server that says which service the agent runs on does not answer any more: nobody (`'down'`),
+   *  or only the launcher's own question (`'launcher-down'`), which then stays on what it has.
+   *  `'late'`: it does not answer the first question, the Helper's before anything is ended, and answers
+   *  everybody from then on (an outage that is over a moment later). */
+  brainServer?: 'ok' | 'down' | 'launcher-down' | 'late'
 }
 
-type Proc = { ppid: number; cmd: string; at: number; env: Record<string, string>; cwd: string; provider?: string | null }
+type Proc = { ppid: number; cmd: string; at: number; env: Record<string, string>; cwd: string; provider?: string | null; outlives?: boolean }
 /** What every node of this computer answers to `--version`. */
 const NODE_VERSION = 'v22.12.0'
-type Launcher = { root: string; version: string; env: Record<string, string>; keepAlive: boolean; writes: boolean; mode: 'acts' | 'capped' | 'hung'; answers: boolean; cwd: string; node: string; bridge: number; serviceFiles: Array<{ path: string; hash: string }> }
+type Launcher = {
+  root: string; version: string; env: Record<string, string>; keepAlive: boolean; writes: boolean; mode: 'acts' | 'capped' | 'hung'; answers: boolean; cwd: string; node: string; bridge: number
+  serviceFiles: Array<{ path: string; hash: string }>
+  /** The provider this launcher holds a bridge to, in its own memory: null for the account, undefined before its first read. */
+  brain?: string | null
+}
 
 function fakeClock(start = T0) {
   let nowMs = start
@@ -191,15 +235,20 @@ function fakeClock(start = T0) {
   }
 }
 
-function fakeBackend(rpcId: string) {
+function fakeBackend(rpcId: string, brain: (pairing: string) => { status: number; json: any }) {
   const calls: Array<{ method: string; path: string; body: any }> = []
   let served = false
-  const respond = (status: number, json: any) => ({ ok: status < 400, status, text: async () => JSON.stringify(json) })
+  const respond = (status: number, json: any) => ({ ok: status < 400, status, text: async () => JSON.stringify(json), json: async () => json })
   const job = { rpcId, op: 'restart_agent', intent: 'restart_agent', machineId: MACHINE_ID, requestedBy: 'owner', targets: [{ pairingId: 3, assistantId: 912 }] }
   const fetch = async (url: string, init: any) => {
     const u = new URL(url)
     const path = u.pathname + u.search
     calls.push({ method: init?.method ?? 'GET', path, body: init?.body ? JSON.parse(init.body) : undefined })
+    // Which service agent 912 runs on, asked with that agent's own pairing (lib/claude-code-brain.mjs).
+    if (u.pathname.endsWith('/integrations/claude-code-brain')) {
+      const answer = brain(String(init?.headers?.['X-BGOS-Pairing'] ?? ''))
+      return respond(answer.status, answer.json)
+    }
     if (path.includes('/machine-rpc/pending')) {
       if (served) return respond(200, { frames: [] })
       served = true
@@ -254,15 +303,27 @@ export function restartWorld(opts: WorldOptions = {}) {
     : o.account === 'bedrock' ? { CLAUDE_CONFIG_DIR: OWN_DIR, ...bedrock('client-a') }
     : { CLAUDE_CONFIG_DIR: OWN_DIR }
   const shellPath = o.shell === 'bash' ? '/bin/bash' : '/bin/zsh'
+  /** What a person's shell sets for other tools. None of it picks a Claude account while no provider switch is on. */
+  const shellCloud: Record<string, string> = o.shellCloud
+    ? {
+        AWS_REGION: 'eu-west-1', AWS_PROFILE: 'work', GOOGLE_CLOUD_PROJECT: 'my-project', GOOGLE_APPLICATION_CREDENTIALS: `${HOME}/.gcp/key.json`, AZURE_TENANT_ID: 'tenant-1',
+        ...(o.shellCloud === 'switch-off' ? { CLAUDE_CODE_USE_BEDROCK: '0' } : {}),
+      }
+    : {}
   const agentEnv: Record<string, string> = {
-    HOME, USER, PATH: AGENT_PATH, SHELL: shellPath, ...ownAccount,
+    HOME, USER, PATH: AGENT_PATH, SHELL: shellPath, ...ownAccount, ...shellCloud,
     // The one thing that tells a launcher in a folder with no pin which agent it is.
     ...(o.unnamed ? { BGOS_ASSISTANT_ID: '912' } : {}),
     ...(o.noisyEnv ? { GREETING: `cd /x && ANTHROPIC_API_KEY=${OTHER_KEY} claude` } : {}),
+    // What its launcher reads of the saved logins, off its own environment (bin/hoai-core.mjs readSelection).
+    ...(o.startedWith === 'logins-off' ? { HOAI_HELPER_ACCOUNTS: 'false' } : {}),
+    ...(o.startedWith === 'own-pairing' ? { BGOS_CREDENTIALS_PATH: OWN_PAIRING_PATH } : {}),
   }
   const helperEnv: Record<string, string> = {
-    // Its saved logins watcher is another packet, and waits in real time at every heartbeat: off here.
-    USER, HOME, PATH: '/usr/bin:/bin', LOGNAME: USER, HOAI_HELPER_ACCOUNTS: 'false',
+    USER, HOME, PATH: '/usr/bin:/bin', LOGNAME: USER,
+    // Its saved logins watcher is another packet, and waits in real time at every heartbeat: off here,
+    // unless a test is about a Helper that says nothing of them (then that watcher is given nothing to do).
+    ...(o.helperLogins === 'unset' ? {} : { HOAI_HELPER_ACCOUNTS: 'false' }),
     ...(o.helper === 'holds' && ownAccount.ANTHROPIC_API_KEY ? { ANTHROPIC_API_KEY: AGENT_KEY } : {}),
     ...(o.helper === 'other' ? { ANTHROPIC_API_KEY: HELPER_KEY } : {}),
     ...(o.helper === 'bedrock-same' ? bedrock('client-a') : o.helper === 'bedrock-other' ? bedrock('client-b') : {}),
@@ -274,18 +335,29 @@ export function restartWorld(opts: WorldOptions = {}) {
    *  A launcher reads both at every start of its claude, never before. */
   let savedChosen = o.savedLogin === true
   let providerNow: string | null = o.provider ? PROVIDER : null
+  /** The saved login the owner chose is gone from this computer (set once the agent runs: it was there then). */
+  let loginGone = false
+  let loginQuestions = 0
+  /** Who the server no longer tells which service the agent runs on (set once the agent runs). */
+  let brainDown: 'nobody' | 'launcher' | 'all' = 'nobody'
+  /**
+   * Does a saved login the owner chose apply to a launcher with this environment? Not with the saved
+   * logins switched off for it, and not when it is pointed at another owner's pairing: the choice is
+   * this owner's, for this pairing (lib/helper-account-launch.mjs selectedLogin).
+   */
+  const savedApplies = (env: Record<string, string>) => savedChosen && env.HOAI_HELPER_ACCOUNTS !== 'false' && !env.BGOS_CREDENTIALS_PATH
   /**
    * What a launcher gives its claude: the saved login the owner chose, in place of its own account, and
    * for a provider the address and token of that launcher's own bridge (`bridge`: which launcher's) in
    * place of every login. The provider's key stays in the launcher's memory.
    */
-  const sessionEnvOf = (env: Record<string, string>, bridge = 0, saved = savedChosen) => {
+  const sessionEnvOf = (env: Record<string, string>, bridge = 0, saved = savedApplies(env), provider: string | null = providerNow) => {
     let next = { ...env }
     if (saved) {
       for (const name of Object.keys(next)) if (/^(ANTHROPIC_|CLAUDE_CODE_OAUTH|CLAUDE_CODE_USE_|CLAUDE_CODE_GATEWAY)/.test(name)) delete next[name]
       next = { ...next, CLAUDE_CONFIG_DIR: SAVED_LOGIN_DIR }
     }
-    if (providerNow) {
+    if (provider) {
       for (const name of Object.keys(next)) if (/^(ANTHROPIC_|CLAUDE_CODE_OAUTH|CLAUDE_CODE_USE_)/.test(name)) delete next[name]
       next = { ...next, HOAI_PROVIDER_BRIDGE: '1', ANTHROPIC_BASE_URL: `http://127.0.0.1:${41_000 + bridge}`, ANTHROPIC_AUTH_TOKEN: `${BRIDGE_TOKEN}${bridge}`, ANTHROPIC_MODEL: 'vendor/model-x' }
     }
@@ -304,7 +376,9 @@ export function restartWorld(opts: WorldOptions = {}) {
   const fs: MemoryFs = memoryFs(
     {
       [`${HOME}/.bgos-agent/watcher/credentials.json`]: JSON.stringify({ pairingId: 77, token: TOKEN, backendUrl: 'https://api.example.test', machineId: MACHINE_ID }),
-      [`${HOME}/.bgos-agent/credentials-912.json`]: JSON.stringify({ pairingToken: 'agent-secret-912', backendUrl: 'x' }),
+      [`${HOME}/.bgos-agent/credentials-912.json`]: JSON.stringify({ assistantId: 912, pairingToken: 'agent-secret-912', backendUrl: 'https://api.example.test' }),
+      // The pairing file an agent can be pointed at instead (BGOS_CREDENTIALS_PATH): another owner's pairing of it.
+      ...(o.startedWith === 'own-pairing' ? { [OWN_PAIRING_PATH]: JSON.stringify({ assistantId: 912, pairingToken: OWN_PAIRING_TOKEN, backendUrl: 'https://api.example.test' }) } : {}),
       [`${STATE_DIR}/session-id`]: `${SID}\n`,
       [`${AVA}/.bgos-agent-id`]: '912\n',
       ...Object.fromEntries([ROOT, OLD_ROOT].flatMap((root) => CHANNEL_CORE_FILES.map((rel) => [`${root}/${rel}`, rel.endsWith('.json') ? '{"name":"hoai"}' : '// x\n']))),
@@ -347,11 +421,37 @@ export function restartWorld(opts: WorldOptions = {}) {
   let daemon = null as { pid: number; claudePid: number; version: string; answers: boolean } | null
   /** Where a launcher finds claude: by name, in its own PATH (bin/hoai-core.mjs resolveClaudePath). */
   const claudeFor = (env: Record<string, string>) => String(env.PATH ?? '').split(':').map((dir) => `${dir}/claude`).find((path) => fs.exists(path)) ?? null
+  /** Does the launcher's own note of its last start say a provider (bin/hoai-core.mjs lastBrain)? */
+  const notedProvider = () => {
+    try {
+      return JSON.parse(fs.readFile(`${STATE_DIR}/brain-applied.json`) ?? 'null')?.source === 'provider'
+    } catch {
+      return false
+    }
+  }
   const startSession = (launcherPid: number, at: number) => {
     const l = launchers.get(launcherPid)!
-    const sessionEnv = sessionEnvOf(l.env, l.bridge, o.launcherKeepsLogin ? o.savedLogin === true : savedChosen)
+    /** A launcher that may not start its claude ends, with nothing started. */
+    const givesUp = () => {
+      procs.delete(launcherPid)
+      fs.rm(SUPERVISOR)
+    }
+    // The saved login chosen for it is gone: its start refuses (lib/helper-account-launch.mjs applyHelperAccount).
+    if (loginGone && savedApplies(l.env)) return givesUp()
+    // Which service it runs on is asked of the server before every start (bin/hoai-core.mjs applyBrain).
+    if (brainDown === 'nobody') l.brain = providerNow
+    else if (typeof l.brain !== 'string') {
+      // It holds no bridge of its own. One whose last start ran on a provider cannot confirm that, and
+      // starts nothing; any other runs on its Claude account.
+      if (notedProvider()) return givesUp()
+      l.brain = null
+    }
+    // Else it stays on the provider it holds a bridge to.
+    const provider = l.brain ?? null
+    const sessionEnv = sessionEnvOf(l.env, l.bridge, o.launcherKeepsLogin ? o.savedLogin === true : savedApplies(l.env), provider)
     // A launcher that runs its claude on a provider keeps a note of which one: a fingerprint, no key.
-    if (o.provider) fs.writeFile(`${STATE_DIR}/brain-applied.json`, `${JSON.stringify({ fingerprint: providerNow, source: 'provider', provider: 'vendor', modelId: 'vendor/model-x', at: wrote(at) })}\n`)
+    // It writes it when the server answered; one that stays on what it has leaves the note as it is.
+    if (o.provider && brainDown === 'nobody') fs.writeFile(`${STATE_DIR}/brain-applied.json`, `${JSON.stringify({ fingerprint: provider, source: 'provider', provider: 'vendor', modelId: 'vendor/model-x', at: wrote(at) })}\n`)
     // The launcher notes its launch record, and its own start, before it starts its claude.
     fs.writeFile(`${STATE_DIR}/launch.json`, JSON.stringify(buildLaunchRecipe({
       assistantId: '912', cwd: l.cwd, argv: l.keepAlive ? ['--keep-alive'] : [], installMethod: 'marketplace', pluginRoot: l.root, node: l.node,
@@ -362,10 +462,12 @@ export function restartWorld(opts: WorldOptions = {}) {
       (buildStartRecord as any)({
         assistantId: '912', pid: launcherPid, childPid: claudePath ? next : null, writtenAt: wrote(at),
         argv: [l.node, `${l.root}/bin/hoai-core.mjs`, ...(l.keepAlive ? ['--keep-alive'] : [])], again: l.keepAlive ? ['--keep-alive'] : [],
-        cwd: l.cwd, node: l.node, nodeVersion: NODE_VERSION, claude: claudePath, path: l.env.PATH, home: HOME, supervised: l.env.HOAI_SUPERVISED === '1',
+        cwd: l.cwd, node: l.node, claude: claudePath, path: l.env.PATH, home: HOME, supervised: l.env.HOAI_SUPERVISED === '1',
         // What its service starts from, as it read when this launcher started: never read again later.
         startedBy: startedByOf(l.env), serviceFiles: l.serviceFiles, ownEnv: l.env, sessionEnv,
-        provider: providerNow, boot: bootAt(at), logins: { off: false, pairingPath: null },
+        provider, boot: bootAt(at),
+        // What it read of the saved logins off its own environment (bin/hoai-core.mjs loginsNow).
+        logins: { off: l.env.HOAI_HELPER_ACCOUNTS === 'false', pairingPath: l.env.BGOS_CREDENTIALS_PATH || null },
       })
     if (l.writes && canRecord) fs.writeFile(START_RECORD, `${JSON.stringify(record(), null, 2)}\n`)
     if (!claudePath) {
@@ -376,7 +478,7 @@ export function restartWorld(opts: WorldOptions = {}) {
     }
     const claude = next++
     const server = next++
-    procs.set(claude, { ppid: launcherPid, cmd: `claude --resume ${SID}`, at, env: sessionEnv, cwd: l.cwd, provider: providerNow })
+    procs.set(claude, { ppid: launcherPid, cmd: `claude --resume ${SID}`, at, env: sessionEnv, cwd: l.cwd, provider })
     procs.set(server, { ppid: claude, cmd: `node ${l.root}/server.ts`, at, env: sessionEnv, cwd: l.cwd })
     daemon = { pid: server, claudePid: claude, version: l.version, answers: l.answers }
   }
@@ -412,7 +514,12 @@ export function restartWorld(opts: WorldOptions = {}) {
     return pid
   }
   const endTree = (pid: number) => {
-    for (const [child, p] of [...procs]) if (p.ppid === pid) endTree(child)
+    for (const [child, p] of [...procs]) {
+      if (p.ppid !== pid) continue
+      // What outlives its parent is left under the computer's first process.
+      if (p.outlives) p.ppid = 1
+      else endTree(child)
+    }
     procs.delete(pid)
   }
   const launcherRuns = () => [...launchers.keys()].some((pid) => procs.has(pid))
@@ -457,6 +564,18 @@ export function restartWorld(opts: WorldOptions = {}) {
     procs.set(STRANGER_PID - 1, { ppid: 1, cmd: '-zsh', at: T0 - 2 * 60 * MIN, env: {}, cwd: AVA })
     procs.set(STRANGER_PID, { ppid: STRANGER_PID - 1, cmd: 'claude', at: T0 - 60 * MIN, env: { HOME, USER, PATH: '/usr/bin:/bin' }, cwd: AVA })
   }
+  // The agent's own claude started a second claude in its folder (its Bash tool ran `claude -p`), which
+  // lives on when its parent ends. Detached, it sits under the computer's first process already.
+  if (o.ownSecondClaude && daemon && procs.has(daemon.claudePid)) {
+    procs.set(SECOND_CLAUDE_PID, {
+      ppid: o.ownSecondClaude === 'detached' ? 1 : daemon.claudePid, cmd: "claude -p 'summarise the notes'", at: T0 - 10 * MIN,
+      env: { HOME, USER, PATH: AGENT_PATH }, cwd: AVA, outlives: true,
+    })
+  }
+  // What was true when the agent started and is not any more.
+  if (o.chosenLoginGone === true) loginGone = true
+  if (o.brainServer === 'down') brainDown = 'all'
+  if (o.brainServer === 'launcher-down') brainDown = 'launcher'
 
   const before = {
     pids: [...procs.keys()].sort(),
@@ -585,7 +704,15 @@ export function restartWorld(opts: WorldOptions = {}) {
   let planned = 0
   let listFails = false
   let spawnedAtMs = Infinity
-  const backend = fakeBackend('rst-1')
+  /** Who asked the server which service the agent runs on, by the pairing they showed. */
+  const brainAsks: string[] = []
+  const backend = fakeBackend('rst-1', (pairing) => {
+    brainAsks.push(pairing)
+    if (brainDown === 'all' || (o.brainServer === 'late' && brainAsks.length === 1)) return { status: 500, json: { message: 'Internal Server Error' } }
+    // Only the pairing the agent itself runs with is answered.
+    if (pairing !== (o.startedWith === 'own-pairing' ? OWN_PAIRING_TOKEN : 'agent-secret-912')) return { status: 401, json: { code: 'pairing_invalid' } }
+    return { status: 200, json: providerNow === OTHER_PROVIDER ? OTHER_BRAIN : providerNow ? BRAIN : { source: 'account', version: 1 } }
+  })
   /** A start the Helper made: the words it gave, and whether a shell of the person's ran them. */
   const started = (file: string, args: readonly string[], env: Record<string, string>, dir: string | undefined) => {
     const base = file.slice(file.lastIndexOf('/') + 1)
@@ -618,6 +745,11 @@ export function restartWorld(opts: WorldOptions = {}) {
     }
     // zsh reads ~/.zshenv for every start, a text included; bash reads nothing for a text.
     if (throughShell && o.zshenv && o.shell === 'zsh') env = { ...env, CLAUDE_CONFIG_DIR: OTHER_DIR, ANTHROPIC_API_KEY: OTHER_KEY }
+    if (o.startLosesLogins) {
+      env = { ...env }
+      delete env.HOAI_HELPER_ACCOUNTS
+      delete env.BGOS_CREDENTIALS_PATH
+    }
     return { words, cwd, env, throughShell }
   }
   const deps = {
@@ -779,7 +911,16 @@ export function restartWorld(opts: WorldOptions = {}) {
     readClaudeAccount: () => ({ ok: true, token: seatToken('b'), readAt: clock.now() }),
     // Which Claude folder the owner's choice gives the next start of an agent (the saved logins of this
     // computer, lib/helper-account-launch.mjs nextAccountConfigDir): the one chosen, else the launcher's own.
-    nextAccountConfigDir: ({ env }: { env: Record<string, string | undefined> }) => (savedChosen ? SAVED_LOGIN_DIR : env.CLAUDE_CONFIG_DIR || null),
+    // A choice is this owner's, for this pairing: a launcher pointed at another owner's pairing keeps its
+    // own login. A chosen login that is gone refuses the start, and this says so by throwing.
+    nextAccountConfigDir: ({ env }: { env: Record<string, string | undefined> }) => {
+      const applies = savedChosen && !env.BGOS_CREDENTIALS_PATH
+      loginQuestions += 1
+      if (applies && (loginGone || (o.chosenLoginGone === 'unreadable-later' && loginQuestions > 1))) throw new Error('account_profile_unavailable')
+      return applies ? SAVED_LOGIN_DIR : env.CLAUDE_CONFIG_DIR || null
+    },
+    // A Helper that says nothing of the saved logins runs their watcher: here it has nothing to look at.
+    ...(o.helperLogins === 'unset' ? { accountPorts: { list: () => [], probe: async () => true } } : {}),
   }
 
   // -- what a test reads off the computer afterwards ------------------------------------------------
@@ -809,6 +950,12 @@ export function restartWorld(opts: WorldOptions = {}) {
     oldLauncherRuns: () => before.pids.includes(4242) && launchers.has(4242) && procs.has(4242),
     /** Is the person's own claude in the agent's folder still open? */
     strangerRuns: () => procs.has(STRANGER_PID),
+    /** Does the second claude the agent's own claude started still run? */
+    secondClaudeRuns: () => procs.has(SECOND_CLAUDE_PID),
+    /** The environment the agent's launcher runs with now, or null. */
+    launcherEnv: () => [...launchers].find(([pid]) => procs.has(pid))?.[1].env ?? null,
+    /** The pairings shown to the server when it was asked which service the agent runs on. */
+    brainAsks: () => [...brainAsks],
     /** What the Helper left for the agent to tell its owner (lib/restart-notice.mjs), or null. */
     notice: () => {
       try {
@@ -850,7 +997,7 @@ export function assertNoSecrets(w: RestartWorld, name: string) {
   for (const text of [...w.said(), ...w.written()]) {
     for (const secret of SECRETS) {
       // The agent's own credentials file and the Helper's hold their pairing secrets by design.
-      if (text.startsWith(`${HOME}/.bgos-agent/credentials-912.json`) || text.startsWith(`${HOME}/.bgos-agent/watcher/credentials.json`)) continue
+      if (text.startsWith(`${HOME}/.bgos-agent/credentials-912.json`) || text.startsWith(`${HOME}/.bgos-agent/watcher/credentials.json`) || text.startsWith(OWN_PAIRING_PATH)) continue
       assert.equal(text.includes(secret), false, `${name}: a secret is in: ${text.slice(0, 160)}`)
     }
   }

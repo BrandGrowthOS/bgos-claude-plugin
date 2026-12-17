@@ -95,6 +95,10 @@ test('WATCHER_BUNDLE_FILES is exactly the design 7.5 list (order and names)', ()
     'lib/launcher-takeover.mjs',
     // RESTARTFIX5: the agent's own record of its start, which the owner's Restart reads and proves.
     'lib/start-record.mjs',
+    // RESTARTFIX7: the launcher's own question of which service an agent runs on, and the reader of the
+    // agent's own pairing file, which the proof of a Restart asks before it ends anything.
+    'lib/claude-code-brain.mjs',
+    'lib/agent-identity.mjs',
     // RESTARTFIX6: why a Restart did not restart, left for the agent's daemon to tell its owner.
     'lib/restart-notice.mjs',
     // The limit watch (Kc 2026-11-01): the pass, its key module, its pure rules, the Windows helper.

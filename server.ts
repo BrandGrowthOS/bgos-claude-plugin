@@ -556,7 +556,7 @@ import {
   parseLockRecord,
   BEACON_HEARTBEAT_FILE,
 } from './lib/pairing-lock.js'
-import { RESTART_NOTICE_FILE_NAME, RESTART_NOTICE_POLL_MS, createRestartNoticeIntake, restartNoticeChat } from './lib/restart-notice-intake.js'
+import { watchRestartNotices } from './lib/restart-notice-intake.js'
 import { probeChannelLoaded, probeSessionChannelSpecs, specMatches, type ChannelPresence } from './lib/channel-presence.js'
 import { decideDuplicateCopy, findSiblingClone } from './lib/duplicate-copy.mjs'
 import { startBrowserHostSupervisor, type BrowserHostSupervisor } from './lib/browser-host-supervisor.js'
@@ -22786,39 +22786,18 @@ async function main(): Promise<void> {
     // in ~/.bgos-agent/<id>/restart-notice.json, as tokens and the names of settings only. Here it is
     // said once, in the owner's own main chat and never a guess between two (restartNoticeChat). No
     // such chat known yet: the file stays for a later tick, and a note too old to matter is dropped.
-    const restartNoticeDir = agentStateDir(homedir(), ASSISTANT_ID)
-    if (restartNoticeDir) {
-      const restartNotices = createRestartNoticeIntake({
-        path: pathJoin(restartNoticeDir, RESTART_NOTICE_FILE_NAME),
-        readFile: (path) => {
-          try {
-            return readFileSync(path, 'utf8')
-          } catch {
-            return null
-          }
-        },
-        removeFile: (path) => unlinkSync(path),
-        post: async (text) => {
-          const chat = restartNoticeChat({ mainChatIds, ownership: chatOwnership })
-          if (!chat) return false
-          await sendConnectionNotice(chat, text)
-          return true
-        },
-        now: () => Date.now(),
-        log,
-      })
-      let restartNoticeBusy = false
-      setInterval(() => {
-        if (restartNoticeBusy) return
-        restartNoticeBusy = true
-        void restartNotices
-          .tick()
-          .catch((err) => log(`restart notice failed: ${err}`))
-          .finally(() => {
-            restartNoticeBusy = false
-          })
-      }, RESTART_NOTICE_POLL_MS).unref()
-    }
+    // The watch itself is lib/restart-notice-intake.ts watchRestartNotices, where it is tested
+    // (test/restart-notice.test.ts, which also holds this call in place).
+    watchRestartNotices({
+      stateDir: agentStateDir(homedir(), ASSISTANT_ID),
+      join: pathJoin,
+      readFile: (path) => readFileSync(path, 'utf8'),
+      removeFile: (path) => unlinkSync(path),
+      mainChatIds: () => mainChatIds,
+      ownership: chatOwnership,
+      send: sendConnectionNotice,
+      log,
+    })
 
     // Step 2.7: Agent Update Stream (flag-gated; STRICT default OFF). Mint a
     // session and build the consumer; on 404 or any failure the stream stays

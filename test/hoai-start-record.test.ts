@@ -17,6 +17,7 @@ import assert from 'node:assert/strict'
 
 import { RESTART_MARKER_FILE_NAME, childEnvWithoutSupervision, resolveClaudePath, superviseClaude } from '../bin/hoai-core.mjs'
 import { serviceMadeStart } from '../lib/agent-restart.mjs'
+import { RESTART_NOTICE_FILE_NAME, buildRestartNotice } from '../lib/restart-notice.mjs'
 import { STARTED_FROM_RECORD_ENV, START_RECORD_FILE_NAME, accountIdentityOf, parseStartRecord } from '../lib/start-record.mjs'
 
 const HOME = '/home/kc'
@@ -144,7 +145,7 @@ test('the record is written again at every start of claude, with the account tha
 
 // -- RESTARTFIX6 --------------------------------------------------------------------------------------
 
-test('RESTARTFIX6: the record says what a Restart needs beside the path of its node: its version, the boot clock, and what the saved logins read', async () => {
+test('RESTARTFIX6: the record says what a Restart needs beside the path of its node: the boot clock, and what the saved logins read', async () => {
   const BOOT = '5b1f6c0e-0000-4000-8000-00000000b007'
   const env = { PATH: '/usr/local/bin', HOME, CLAUDE_CONFIG_DIR: '/accounts/own' }
   const controller = new AbortController()
@@ -154,7 +155,10 @@ test('RESTARTFIX6: the record says what a Restart needs beside the path of its n
   const done = h.run()
   await until(() => h.spawns.length === 1, 'the first claude')
   const record = h.record()!
-  assert.equal(record.nodeVersion, process.version)
+  // RESTARTFIX7: the version of its node is not noted. Nothing ever read it: a node that stands in is
+  // held to the oldest the plugin runs on, not to the one that ran here.
+  assert.equal(Object.hasOwn(record, 'nodeVersion'), false)
+  assert.equal(JSON.parse(h.files.get(RECORD)!).nodeVersion, undefined, 'nor is it in the file')
   assert.deepEqual(record.boot, { id: BOOT, uptimeMs: 3_600_250 })
   assert.deepEqual(record.logins, { off: false, pairingPath: null })
   controller.abort()
@@ -212,7 +216,7 @@ test("RESTARTFIX6: a launcher's own bridge to a provider is not recorded as an a
   const done = h.run()
   await until(() => h.spawns.length === 1, 'the first claude')
   const record = h.record()!
-  assert.deepEqual(record.session, { configDir: '/accounts/own', keys: [], provider: FP, covers: 2 })
+  assert.deepEqual(record.session, { configDir: '/accounts/own', keys: [], provider: FP, covers: 3 })
   assert.equal(record.own.provider, null)
   assert.equal(h.files.get(RECORD)!.includes('hoai-local-'), false, 'the token of the bridge is in the record')
   assert.equal(h.files.get(RECORD)!.includes('41001'), false, 'the address of the bridge is in the record')
@@ -242,6 +246,43 @@ test('a start by its service says so, with what that service starts from; one by
   assert.equal(byHelper.record()!.service, null)
   stop.abort()
   await again
+})
+
+// -- RESTARTFIX7, the review's point 7: a start by hand answers the note of a Restart that failed ------
+
+test('RESTARTFIX7 point 7: a start by hand takes the note of a failed Restart away before its daemon can say it', async () => {
+  const NOTE = `${STATE}/${RESTART_NOTICE_FILE_NAME}`
+  const at = Date.parse('2026-12-16T19:50:00.000Z')
+  const noteOf = (reason: string, what: string[] = []) => `${JSON.stringify(buildRestartNotice({ key: 'rst-1', at, reason, what }))}\n`
+  /** Is the note still there when the first claude of this start is started? */
+  const startWith = async (env: Record<string, string>, note: string) => {
+    const controller = new AbortController()
+    // A launcher under a service runs its claude through a terminal of its own, as the tests above do.
+    const h = harness({ PATH: '/usr/local/bin', HOME, ...env }, { signal: controller.signal, ...(env.HOAI_SUPERVISED ? { hasExpect: true } : {}) })
+    h.files.set(NOTE, note)
+    let there: boolean | null = null
+    const done = h.run()
+    await until(() => h.spawns.length === 1, 'the first claude')
+    there = h.files.has(NOTE)
+    controller.abort()
+    await done
+    return there
+  }
+  const BY_HELPER = { [STARTED_FROM_RECORD_ENV]: '1' }
+  const BY_SERVICE = { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: '871' }
+  // By hand: whatever the note says, this start is the answer to it. The owner did as told.
+  for (const note of [noteOf('no_record'), noteOf('unsure'), noteOf('not_started', ['other_claude']), noteOf('not_as_started', ['login']), 'not a note at all']) {
+    assert.equal(await startWith({}, note), false, `by hand: ${note.slice(0, 60)}`)
+  }
+  // "There is no record of my start" is answered by any start: each one writes a record.
+  assert.equal(await startWith(BY_SERVICE, noteOf('no_record')), false)
+  assert.equal(await startWith(BY_HELPER, noteOf('no_record')), false)
+  // Any other note of a start the Helper or a service made may be about that very start: it stays, and is said.
+  for (const by of [BY_HELPER, BY_SERVICE]) {
+    assert.equal(await startWith(by, noteOf('not_started', ['account'])), true)
+    assert.equal(await startWith(by, noteOf('not_as_started', ['login'])), true)
+    assert.equal(await startWith(by, noteOf('unsure')), true)
+  }
 })
 
 test('the mark of a start by the Helper stays with the launcher: its claude, and a hoai run inside it, never get it', () => {

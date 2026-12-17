@@ -11,7 +11,8 @@ import { execFileSync } from 'node:child_process'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { HANDOFF_LOCK_FILE_NAME, HANDOFF_LOCK_STALE_MS, endOldSession, readLauncher, restartNotCarriedOut } from '../lib/launcher-takeover.mjs'
+import { HANDOFF_LOCK_FILE_NAME, HANDOFF_LOCK_STALE_MS, askOwnClaudesToEnd, endOldSession, ownClaudesStillThere, readLauncher, restartNotCarriedOut } from '../lib/launcher-takeover.mjs'
+import { ownClaudesBelow } from '../lib/process-tree.mjs'
 import * as agentRestart from '../lib/agent-restart.mjs'
 import * as launcherTakeover from '../lib/launcher-takeover.mjs'
 import { readVbsString, vbsString } from '../lib/win32-script-text.mjs'
@@ -85,7 +86,7 @@ test('isProvenHoaiLauncher: everything read, running when the file was stamped, 
 type Proc = { pid: number; ppid: number; command: string; startedAtMs: number | null }
 
 /** The agent's session: launcher 10, claude 20 below an expect 15, daemon 30. Processes end at SIGTERM unless `deaf`. */
-function world(over: { procs?: Proc[]; files?: Record<string, string>; deaf?: number[]; onTerm?: (procs: Map<number, Proc>) => void; listed?: boolean } = {}) {
+function world(over: { procs?: Proc[]; files?: Record<string, string>; deaf?: number[]; onTerm?: (procs: Map<number, Proc>) => void; listed?: boolean; platform?: string } = {}) {
   let now = T0
   const procs = new Map<number, Proc>(
     (over.procs ?? [
@@ -106,11 +107,12 @@ function world(over: { procs?: Proc[]; files?: Record<string, string>; deaf?: nu
     ...over.files,
   })
   const kills: string[] = []
-  const run = (claudes: Array<{ pid: number; command: string; startedAtMs: number | null }> = []) =>
+  const run = (claudes: Array<{ pid: number; command: string; startedAtMs: number | null }> = [], ownBelow: Array<{ pid: number; command: string; startedAtMs: number | null }> = []) =>
     endOldSession({
       row: ROW,
       claudes,
-      platform: 'darwin',
+      ownBelow,
+      platform: over.platform ?? 'darwin',
       fs,
       relist: async () => (over.listed === false ? null : [...procs.values()].map((p) => ({ ...p }))),
       execSync: (_file: string, args: string[]) => {
@@ -202,6 +204,131 @@ test('endOldSession: a claude proven earlier whose number has changed hands sinc
   const control = world()
   await control.run([{ ...theirs }])
   assert.equal(control.kills.includes('SIGTERM 60'), true, 'control: the same process is the one that was proven')
+})
+
+// -- RESTARTFIX7, the review's finding 4: a second claude the agent itself started ----------------------
+
+const SECOND = { pid: 21, ppid: 20, command: "claude -p 'summarise the notes'", startedAtMs: T0 - 10 * MIN }
+/** One more, started from a job of the agent's claude: below a shell, two levels down. */
+const THIRD = { pid: 41, ppid: 40, command: '/usr/local/bin/claude --print x', startedAtMs: T0 - 5 * MIN }
+
+test('RESTARTFIX7 finding 4: every claude below one of the agent\'s own is ended with its session, and nothing else below it', async () => {
+  const w = world({ procs: [...world().procs.values(), SECOND, THIRD] })
+  assert.deepEqual(await w.run(), { ended: true, gone: { pids: [10, 20, 30, 21, 41], atMs: T0 } })
+  assert.deepEqual(w.kills, ['SIGTERM 10', 'SIGTERM 20', 'SIGTERM 30', 'SIGTERM 21', 'SIGTERM 41'])
+  assert.deepEqual([...w.procs.keys()], [15, 40, 50, 60], "its job, and the other agent's session, are left alone")
+
+  // Its launcher gone: what is proven is its claude alone, and the second one is found below that.
+  const noLauncher = [...world().procs.values()].filter((p) => p.pid !== 10 && p.pid !== 15).map((p) => (p.pid === 20 ? { ...p, ppid: 1 } : p))
+  const own = { pid: 20, command: 'claude --resume x', startedAtMs: T0 - 60 * MIN }
+  const gone = world({ procs: [...noLauncher, SECOND, THIRD] })
+  assert.equal((await gone.run([own])).ended, true)
+  assert.deepEqual(gone.kills, ['SIGTERM 20', 'SIGTERM 30', 'SIGTERM 21', 'SIGTERM 41'])
+  // What is not provably its own is never signalled: a number handed out again (older than the claude it
+  // sits under), a start that cannot be read, and a claude under the computer's first process.
+  for (const [name, second] of [
+    ['older than its parent', { ...SECOND, startedAtMs: T0 - 90 * MIN }],
+    ['its start was not read', { ...SECOND, startedAtMs: null }],
+    ["under the computer's first process", { ...SECOND, ppid: 1 }],
+    ["below another agent's claude", { ...SECOND, ppid: 60 }],
+  ] as Array<[string, Proc]>) {
+    const other = world({ procs: [...noLauncher, second] })
+    assert.equal((await other.run([own])).ended, true, name)
+    assert.deepEqual(other.kills, ['SIGTERM 20', 'SIGTERM 30'], name)
+    assert.equal(other.procs.has(21), true, name)
+  }
+})
+
+test('finding 4: a second claude noted at the first look is ended after its parent is gone, only while it is the same process', async () => {
+  // The agent's claude went down when its launcher was asked: the second one sits under the first
+  // process by now, and nothing in this listing ties it to the agent. What was noted before does.
+  const after = [...world().procs.values()].filter((p) => p.pid === 50 || p.pid === 60)
+  const noted = { pid: SECOND.pid, command: SECOND.command, startedAtMs: SECOND.startedAtMs }
+  const w = world({ procs: [...after, { ...SECOND, ppid: 1 }] })
+  assert.deepEqual(await w.run([], [noted]), { ended: true, gone: { pids: [21], atMs: T0 } })
+  assert.deepEqual(w.kills, ['SIGTERM 21'])
+  for (const [name, now] of [
+    ['another command line on its number', { ...SECOND, ppid: 1, command: 'claude' }],
+    ['another start on its number', { ...SECOND, ppid: 1, startedAtMs: T0 - MIN }],
+    ['a start that cannot be read', { ...SECOND, ppid: 1, startedAtMs: null }],
+  ] as Array<[string, Proc]>) {
+    const other = world({ procs: [...after, now] })
+    assert.equal((await other.run([], [noted])).ended, true, name)
+    assert.deepEqual(other.kills, [], name)
+  }
+  // One that ignores SIGTERM is ended with SIGKILL, as the rest of the session is.
+  const deaf = world({ procs: [...after, { ...SECOND, ppid: 1 }], deaf: [21] })
+  assert.equal((await deaf.run([], [noted])).ended, true)
+  assert.deepEqual(deaf.kills, ['SIGTERM 21', 'SIGKILL 21'])
+})
+
+test('finding 4: askOwnClaudesToEnd asks the noted ones that are the same process still, and no other', async () => {
+  const procs: Proc[] = [{ ...SECOND, ppid: 1 }, { pid: 22, ppid: 1, command: 'claude -p other', startedAtMs: T0 - MIN }, { pid: 60, ppid: 50, command: 'claude --resume y', startedAtMs: T0 - 61 * MIN }]
+  const kills: string[] = []
+  const logs: string[] = []
+  const ask = (recorded: unknown, listed: Proc[] | null = procs) =>
+    askOwnClaudesToEnd({ recorded: recorded as any, relist: async () => listed, kill: (pid: number, signal: string) => void (signal === 'SIGCONT' || kills.push(`${signal} ${pid}`)), log: (line: string) => logs.push(line), id: '912', platform: 'darwin' })
+  const noted = [{ pid: 21, command: SECOND.command, startedAtMs: SECOND.startedAtMs }, { pid: 22, command: 'claude -p other', startedAtMs: T0 - 2 * MIN }, { pid: 23, command: 'claude -p gone', startedAtMs: T0 - MIN }]
+  assert.deepEqual(await ask(noted), [{ what: 'claude below its own', pid: 21, command: SECOND.command, startedAtMs: SECOND.startedAtMs }])
+  assert.deepEqual(kills, ['SIGTERM 21'])
+  assert.match(logs.join('\n'), /restart 912: SIGTERM to claude below its own 21/)
+  // Nothing noted, or a listing that cannot be read: nothing is asked, and nothing is listed for nothing.
+  kills.length = 0
+  let listings = 0
+  assert.deepEqual(await askOwnClaudesToEnd({ recorded: [], relist: async () => (listings += 1, procs), kill: () => {}, id: '912' }), [])
+  assert.equal(listings, 0)
+  assert.deepEqual(await ask(noted, null), [])
+  assert.deepEqual(kills, [])
+})
+
+test('finding 4: ownClaudesStillThere names the noted ones that are the same process still, by pid, command and start', () => {
+  const noted = [{ pid: 21, command: SECOND.command, startedAtMs: SECOND.startedAtMs }, { pid: 41, command: THIRD.command, startedAtMs: THIRD.startedAtMs }]
+  const there = (list: unknown, recorded: unknown = noted) => ownClaudesStillThere(recorded as any, list as any).map((p: any) => p.pid)
+  assert.deepEqual(there([{ ...SECOND, ppid: 1 }, THIRD]), [21, 41], 'whoever its parent is by now')
+  assert.deepEqual(ownClaudesStillThere(noted, [{ ...SECOND, ppid: 1 }]), [{ pid: 21, command: SECOND.command, startedAtMs: SECOND.startedAtMs }])
+  assert.deepEqual(there([{ ...SECOND, command: 'claude' }, { ...THIRD, startedAtMs: T0 }]), [], 'a number that changed hands')
+  assert.deepEqual(there([{ ...SECOND, startedAtMs: null }]), [], 'a start that was not read')
+  assert.deepEqual(there([]), [])
+  // A listing that could not be read, or nothing noted: none, and nothing throws.
+  assert.deepEqual(there(null), [])
+  assert.deepEqual(there([SECOND], null), [])
+  assert.deepEqual(there([SECOND], []), [])
+  // Never the first process of the computer, and never the Helper itself.
+  assert.deepEqual(there([{ pid: 1, command: 'claude', startedAtMs: 5 }, { pid: process.pid, command: 'claude', startedAtMs: 5 }], [{ pid: 1, command: 'claude', startedAtMs: 5 }, { pid: process.pid, command: 'claude', startedAtMs: 5 }]), [])
+})
+
+test('finding 4: on Windows nothing waits for another claude in the folder, so none below its own is ended there', async () => {
+  const noted = [{ pid: 21, command: SECOND.command, startedAtMs: SECOND.startedAtMs }]
+  const own = { pid: 20, command: 'claude --resume x', startedAtMs: T0 - 60 * MIN }
+  // Its launcher gone, so that only its claude and its connector are named: the same listing on both.
+  const noLauncher = [...world().procs.values()].filter((p) => p.pid !== 10 && p.pid !== 15).map((p) => (p.pid === 20 ? { ...p, ppid: 1 } : p))
+  const win = world({ procs: [...noLauncher, SECOND, THIRD], platform: 'win32' })
+  const out = await win.run([own], noted)
+  assert.equal(win.kills.some((k) => / (21|41)$/.test(k)), false, `a claude below its own was signalled: ${win.kills.join(', ')}, ${JSON.stringify(out)}`)
+  assert.deepEqual([win.procs.has(21), win.procs.has(41)], [true, true])
+  // Control: the same on a Mac ends both with the session.
+  const mac = world({ procs: [...noLauncher, SECOND, THIRD] })
+  await mac.run([own], noted)
+  assert.deepEqual([mac.kills.includes('SIGTERM 21'), mac.kills.includes('SIGTERM 41')], [true, true])
+})
+
+test('finding 4: ownClaudesBelow is every claude below a proven process, link by link, and never the proven ones themselves', () => {
+  const procs = [...world().procs.values(), SECOND, THIRD, { pid: 42, ppid: 41, command: 'claude -p deeper', startedAtMs: T0 - 4 * MIN }]
+  const root = (pid: number) => ({ pid, startedAtMs: procs.find((p) => p.pid === pid)!.startedAtMs })
+  const pids = (roots: Array<{ pid: number; startedAtMs: number | null }>, list: unknown = procs) => ownClaudesBelow(list as any, roots).map((p: any) => p.pid).sort((a: number, b: number) => a - b)
+  assert.deepEqual(pids([root(20)]), [21, 41, 42])
+  assert.deepEqual(pids([root(10)]), [20, 21, 41, 42], 'below its launcher: its claude too, which the caller has named already')
+  assert.deepEqual(pids([root(10), root(20), root(30)]), [21, 41, 42], 'a root is never in the answer, whichever other root it sits under')
+  assert.deepEqual(pids([root(50)]), [60], "another agent's launcher has its own")
+  // A root is its pid AND its start: another process on that number has no children here.
+  assert.deepEqual(pids([{ pid: 20, startedAtMs: T0 }]), [])
+  assert.deepEqual(pids([{ pid: 20, startedAtMs: null }]), [])
+  assert.deepEqual(pids([]), [])
+  assert.deepEqual(pids([root(20)], null), [])
+  // A link whose start is older than its parent's, or unread, ends the walk there: 42 is not reached through it.
+  assert.deepEqual(pids([root(20)], procs.map((p) => (p.pid === 41 ? { ...p, startedAtMs: T0 - 50 * MIN } : p))), [21, 41, 42], 'the same second as its parent is not older')
+  assert.deepEqual(pids([root(20)], procs.map((p) => (p.pid === 41 ? { ...p, startedAtMs: T0 - 55 * MIN } : p))), [21], '41 is older than the job it sits under')
+  assert.deepEqual(pids([root(20)], procs.map((p) => (p.pid === 40 ? { ...p, startedAtMs: null } : p))), [21])
 })
 
 test('liveAgentDaemonPid: a number the old session gave up is not its daemon, unless a record written since says so (RESTARTFIX2 finding 2)', () => {

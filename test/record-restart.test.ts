@@ -13,7 +13,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-import { NODE_FLOOR, nodeVersionRuns, otherClaudeInFolder, proveStartRecord, recipeLaunchCommand, startFromRecord } from '../lib/agent-restart.mjs'
+import { CHOSEN_BRAIN_ASK_MS, NODE_FLOOR, chosenBrainNow, nodeVersionRuns, otherClaudeInFolder, proveStartRecord, recipeLaunchCommand, startFromRecord } from '../lib/agent-restart.mjs'
+import { brainFingerprint } from '../lib/claude-code-brain.mjs'
 import { STARTED_FROM_RECORD_ENV, accountIdentityOf, buildStartRecord } from '../lib/start-record.mjs'
 import { memoryFs } from './helpers/memory-fs.ts'
 
@@ -194,6 +195,26 @@ test('RESTARTFIX6 finding 3: a folder that names no agent passes only where a la
   // The Helper's own BGOS_ASSISTANT_ID is never what names it: it is not handed on at all.
   const helperNamed = noOf(await proveStartRecord(AGENT, recordOf(), { ...two.deps, env: { ...HELPER, BGOS_ASSISTANT_ID: '912' } }), 'named by the Helper')
   assert.equal(helperNamed.failed, 'unnamed')
+  // RESTARTFIX7: a pairing file the agent is pointed at names nobody to the launcher that keeps it
+  // running (bin/hoai-core.mjs superviseAssistantId counts the pairing files of this computer, whatever
+  // BGOS_CREDENTIALS_PATH says). The record hands that path on now, and it must not pass for a name:
+  // neither the record's, nor one the Helper has itself.
+  const pointed = recordOf({ logins: { off: false, pairingPath: '/pairings/912.json' } })
+  /** The saved logins give its own login: this test is about the folder. */
+  const ownLogin = { nextAccountConfigDir: () => '/accounts/own' }
+  const byRecord = noOf(await proveStartRecord(AGENT, pointed, { ...two.deps, ...ownLogin }), 'pointed at a pairing file by its record')
+  assert.deepEqual([byRecord.failed, byRecord.base], ['unnamed', true])
+  const byHelper = noOf(await proveStartRecord(AGENT, recordOf(), { ...two.deps, env: { ...HELPER, BGOS_CREDENTIALS_PATH: '/pairings/helper.json' } }), 'the Helper is pointed at one')
+  assert.equal(byHelper.failed, 'unnamed')
+  startOf(await proveStartRecord(AGENT, pointed, { ...world({ files: unnamed }).deps, ...ownLogin }))
+  // The one agent paired here has to be this one: with none, or only another, what a launcher started
+  // there takes itself for is not this agent.
+  const none = noOf(await proveStartRecord(AGENT, pointed, { ...world({ files: { ...unnamed, [`${HOME}/.bgos-agent/credentials-912.json`]: null } }).deps, ...ownLogin }), 'no pairing file of its own')
+  assert.deepEqual([none.failed, none.base], ['unnamed', true])
+  assert.equal(none.why, 'its folder /agents/ava does not say which agent it is, and no agent has a pairing file of its own on this computer, so a new start there would not know it is this agent')
+  const another = noOf(await proveStartRecord(AGENT, recordOf(), world({ files: { ...unnamed, [`${HOME}/.bgos-agent/credentials-912.json`]: null, [`${HOME}/.bgos-agent/credentials-913.json`]: '{}' } }).deps), 'only another agent is paired')
+  assert.equal(another.failed, 'unnamed')
+  assert.equal(another.why, 'its folder /agents/ava does not say which agent it is, and the one agent paired on this computer is another one (913), so a new start there would not know it is this agent')
   // Its .mcp.json names it as well as a pin does (a launcher reads both).
   const mcp = (id: string) => JSON.stringify({ mcpServers: { bgos: { command: 'node', args: ['server.ts'], env: { BGOS_ASSISTANT_ID: id } } } })
   startOf(await proveStartRecord(AGENT, recordOf(), world({ files: { ...unnamed, [`${HOME}/.bgos-agent/credentials-913.json`]: '{}', '/agents/ava/.mcp.json': mcp('912') } }).deps))
@@ -209,14 +230,14 @@ test('RESTARTFIX6 finding 3: a folder that names no agent passes only where a la
 
 test("RESTARTFIX6 finding 5: a claude in the agent's folder that is not its own is a no, and its own never is", async () => {
   const cwds: Record<number, string> = { 500: '/agents/ava', 501: '/agents/ava', 600: '/agents/ava', 700: '/somewhere/else', 800: '/agents/ava', 900: '/agents/ava' }
-  const processes = [
-    { pid: 400, ppid: 1, command: 'node /plugins/hoai/0.92.32/bin/hoai-core.mjs --keep-alive' },
-    { pid: 500, ppid: 400, command: 'claude --resume 11111111-2222-4333-8444-555555555555' },
-    { pid: 501, ppid: 500, command: 'claude --print sub' },
-    { pid: 600, ppid: 1, command: 'claude' },
-    { pid: 700, ppid: 1, command: '/usr/local/bin/claude --resume x' },
-    { pid: 800, ppid: 1, command: 'tail -f /agents/ava/claude.log' },
-    { pid: 900, ppid: 1, command: 'node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js' },
+  const processes: Array<{ pid: number; ppid: number; command: string; startedAtMs: number | null; uid?: number }> = [
+    { pid: 400, ppid: 1, command: 'node /plugins/hoai/0.92.32/bin/hoai-core.mjs --keep-alive', startedAtMs: 1_000 },
+    { pid: 500, ppid: 400, command: 'claude --resume 11111111-2222-4333-8444-555555555555', startedAtMs: 2_000 },
+    { pid: 501, ppid: 500, command: 'claude --print sub', startedAtMs: 3_000 },
+    { pid: 600, ppid: 1, command: 'claude', startedAtMs: 2_500 },
+    { pid: 700, ppid: 1, command: '/usr/local/bin/claude --resume x', startedAtMs: 2_500 },
+    { pid: 800, ppid: 1, command: 'tail -f /agents/ava/claude.log', startedAtMs: 2_500 },
+    { pid: 900, ppid: 1, command: 'node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js', startedAtMs: 2_500 },
   ]
   const asked: string[] = []
   const exec = async (file: string, args: readonly string[]) => {
@@ -239,6 +260,18 @@ test("RESTARTFIX6 finding 5: a claude in the agent's folder that is not its own 
   assert.equal(await ask({ processes: processes.filter((p) => p.pid !== 600) }), null)
   assert.equal(await ask({ ownPids: [400], processes: processes.filter((p) => p.pid !== 600) }), null)
   assert.equal(await ask({ ownPids: [], processes: processes.filter((p) => p.pid !== 600) }), 500, 'nothing named as its own: its claude is a stranger too')
+  // RESTARTFIX7 finding 4: "its own" is what the ending of its session would end, by the same rule
+  // (ownClaudesBelow): a claude below its own that is older than its "parent" was not started by it
+  // (the computer handed the number out again), and one whose start cannot be read proves nothing.
+  // Either would be left running by the Restart, so either is a no.
+  const without600 = processes.filter((p) => p.pid !== 600)
+  assert.equal(await ask({ processes: without600.map((p) => (p.pid === 501 ? { ...p, startedAtMs: 1_500 } : p)) }), 501, 'older than the claude it sits under')
+  assert.equal(await ask({ processes: without600.map((p) => (p.pid === 501 ? { ...p, startedAtMs: null } : p)) }), 501, 'its start was not read')
+  // One level further down, through a shell: still its own.
+  const deeper = [...without600, { pid: 510, ppid: 501, command: '/bin/zsh -c claude -p x', startedAtMs: 3_500 }, { pid: 511, ppid: 510, command: 'claude -p x', startedAtMs: 3_600 }]
+  cwds[511] = '/agents/ava'
+  assert.equal(await ask({ processes: deeper }), null)
+  delete cwds[511]
   // A claude somewhere else is nobody's business; one of another user is not looked at.
   assert.equal(await ask({ cwd: '/agents/bea' }), null)
   assert.equal(await ask({ uid: 501, processes: processes.map((p) => (p.pid === 600 ? { ...p, uid: 502 } : { ...p, uid: 501 })) }), null)
@@ -254,6 +287,129 @@ test("RESTARTFIX6 finding 5: a claude in the agent's folder that is not its own 
   const proof = noOf(await proveStartRecord(AGENT, recordOf(), { ...w.deps, exec: (async (file: string, args: readonly string[], opts: any) => (file === 'lsof' ? exec(file, args) : w.deps.exec(file, args, opts))) as any, processes, ownPids: [400, 500], realpath: (p: string) => p }), 'another claude')
   assert.deepEqual([proof.failed, proof.base], ['other_claude', true])
   assert.match(proof.why, /^another Claude Code is open in its folder, and a new start would wait for that one \(process 600\); close it and press Restart again$/)
+})
+
+// -- RESTARTFIX7 ----------------------------------------------------------------------------------------
+
+test('RESTARTFIX7 finding 3: the proof asks the saved logins what the next start would take, as a launcher started from the record would', async () => {
+  const asked: Array<Record<string, unknown>> = []
+  const answers = (configDir: string | null) => (q: any) => {
+    asked.push(q)
+    return configDir
+  }
+  const refuses = (q: any): string | null => {
+    asked.push(q)
+    throw new Error('account_profile_unavailable')
+  }
+  const said = { off: false, pairingPath: null }
+  // A login that can be used: proven, and the question is the launcher's own, about this agent.
+  startOf(await proveStartRecord(AGENT, recordOf({ logins: said }), { ...world().deps, home: HOME, nextAccountConfigDir: answers('/saved/p1') }))
+  assert.deepEqual(asked, [{ home: HOME, env: { CLAUDE_CONFIG_DIR: '/accounts/own' }, assistantId: '912', launchEnv: { CLAUDE_CONFIG_DIR: '/accounts/own' } }])
+  // The pairing file it was pointed at is part of the question: a choice is for one pairing.
+  asked.length = 0
+  startOf(await proveStartRecord(AGENT, recordOf({ logins: { off: false, pairingPath: '/pairings/912.json' } }), { ...world().deps, home: HOME, nextAccountConfigDir: answers(null) }))
+  assert.deepEqual(asked.map((q) => q.env), [{ CLAUDE_CONFIG_DIR: '/accounts/own', BGOS_CREDENTIALS_PATH: '/pairings/912.json' }])
+  // The chosen login is gone: a no, and no launcher is asked either, as every start of its claude would refuse.
+  const w = world()
+  const proof = noOf(await proveStartRecord(AGENT, recordOf({ logins: said }), { ...w.deps, home: HOME, nextAccountConfigDir: refuses }), 'the login is gone')
+  assert.deepEqual([proof.failed, proof.base, proof.names], ['login', false, []])
+  assert.equal(proof.why, 'the Claude login chosen for it is not on this computer any more, so every new start of it would stop; choose a login for it in the app, then press Restart again')
+  assert.deepEqual(w.spawns, [])
+  // A launcher with the saved logins switched off never looks at them, and neither does its proof. Nor
+  // for a record that says nothing of them (RESTARTFIX5).
+  asked.length = 0
+  startOf(await proveStartRecord(AGENT, recordOf({ logins: { off: true, pairingPath: null } }), { ...world().deps, home: HOME, nextAccountConfigDir: refuses }))
+  startOf(await proveStartRecord(AGENT, recordOf(), { ...world().deps, home: HOME, nextAccountConfigDir: refuses }))
+  assert.deepEqual(asked, [])
+  // A no that a start by anybody meets comes before one that only the Helper's own start meets: with the
+  // login gone AND a key the Helper does not hold, the launcher is not asked.
+  const both = noOf(await proveStartRecord(AGENT, recordOf({ logins: said }), { ...world().deps, env: { PATH: '/usr/bin', HOME }, home: HOME, nextAccountConfigDir: refuses }), 'both')
+  assert.deepEqual([both.failed, both.base], ['login', false])
+})
+
+test('RESTARTFIX7 points 5 and 6: an agent on a provider is proven only when the server says which service it runs on', async () => {
+  const FP = 'provider:0123456789abcdef0123456789abcdef'
+  const NOTE = `${STATE}/brain-applied.json`
+  const provider = `${JSON.stringify({ fingerprint: FP, source: 'provider', version: 3 })}\n`
+  const account = `${JSON.stringify({ fingerprint: 'account', source: 'account', version: 1 })}\n`
+  const down = { ok: false as const, reason: 'status-500', denied: false }
+  const refused = { ok: false as const, reason: 'status-401', denied: true }
+  const prove = (files: Record<string, string | null>, chosenBrain: unknown, recordOver: Record<string, unknown> = {}) => proveStartRecord(AGENT, recordOf(recordOver), { ...world({ files }).deps, chosenBrain: chosenBrain as any })
+  // The server answers: proven, whichever service it names (which one is held to after the start).
+  startOf(await prove({ [NOTE]: provider }, { ok: true, provider: FP }))
+  startOf(await prove({ [NOTE]: provider }, { ok: true, provider: null }))
+  // It does not: a launcher started now would start nothing. Its own live launcher holds its bridge and may still be asked.
+  const silent = noOf(await prove({ [NOTE]: provider }, down), 'the server is down')
+  assert.deepEqual([silent.failed, silent.base], ['provider', true])
+  assert.equal(silent.why, 'the server did not say which service it runs on, and without that a new start of it would stop; press Restart again in a minute')
+  // It refuses: that ends a live launcher's bridge as well, so nobody is asked.
+  const no = noOf(await prove({ [NOTE]: provider }, refused), 'the server refuses')
+  assert.deepEqual([no.failed, no.base], ['provider', false])
+  assert.match(no.why, /^the server refuses to say which service it runs on/)
+  // What makes it a provider agent: its launcher's note of the last start, or the record of the claude that runs.
+  noOf(await prove({ [NOTE]: account }, down, { provider: FP, sessionEnv: { ...OWN, HOAI_PROVIDER_BRIDGE: '1', ANTHROPIC_AUTH_TOKEN: 'hoai-local-1', ANTHROPIC_BASE_URL: 'http://127.0.0.1:4001' } }), 'its claude runs on a provider')
+  // An agent on its Claude account starts on that account whatever the server says, or does not say.
+  for (const answer of [down, refused, null, undefined]) {
+    startOf(await prove({ [NOTE]: account }, answer))
+    startOf(await prove({}, answer))
+  }
+  // A note that is there and cannot be read stops every launcher, a live one too.
+  for (const junk of ['{', JSON.stringify({ fingerprint: FP }), '']) {
+    const unread = noOf(await prove({ [NOTE]: junk }, { ok: true, provider: FP }), `note ${junk}`)
+    assert.deepEqual([unread.failed, unread.base], ['service_note', false], junk)
+    assert.match(unread.why, /brain-applied\.json in its state folder\) cannot be read/)
+  }
+})
+
+test("RESTARTFIX7 point 5: the question is the launcher's own, with the agent's own pairing, and only a fingerprint is kept of the answer", async () => {
+  const KEY_OF_PROVIDER = 'sk-or-v1-the-key-of-the-provider-0123456789'
+  const TOKEN = 'pairing-secret-of-agent-912'
+  const brain = { source: 'provider', provider: 'openrouter', providerName: 'OpenRouter', baseUrl: 'https://openrouter.ai/api', format: 'anthropic', key: KEY_OF_PROVIDER, modelId: 'vendor/model-x', modelName: 'Model X', version: 3 }
+  const creds = (id: number, token = TOKEN) => JSON.stringify({ assistantId: id, pairingToken: token, backendUrl: 'https://api.example.test' })
+  const calls: Array<{ url: string; headers: Record<string, string>; redirect?: string }> = []
+  const server = (status: number, body: unknown) => (async (url: string, init: any) => {
+    calls.push({ url: String(url), headers: init.headers, redirect: init.redirect })
+    return { status, ok: status >= 200 && status < 300, json: async () => body }
+  }) as any
+  const ask = (files: Record<string, string>, fetch: unknown, over: Record<string, unknown> = {}) => chosenBrainNow({ assistantId: '912', home: HOME, fs: memoryFs(files), fetch: fetch as any, env: {}, ...over })
+  const own = { [`${HOME}/.bgos-agent/credentials-912.json`]: creds(912) }
+
+  const named = await ask(own, server(200, brain))
+  assert.deepEqual(named, { ok: true, provider: brainFingerprint(brain as any) })
+  assert.match((named as any).provider, /^provider:[0-9a-f]{32}$/)
+  assert.equal(JSON.stringify(named).includes(KEY_OF_PROVIDER), false, 'the key of the provider is kept nowhere')
+  assert.deepEqual(calls, [{ url: 'https://api.example.test/api/v1/integrations/claude-code-brain?assistantId=912', headers: { 'X-BGOS-Pairing': TOKEN, Accept: 'application/json' }, redirect: 'error' }])
+  // Its Claude account is an answer too.
+  assert.deepEqual(await ask(own, server(200, { source: 'account', version: 1 })), { ok: true, provider: null })
+
+  // Which pairing: the file its record says it was pointed at, and no other; else its own file, else the old shared one.
+  calls.length = 0
+  await ask({ ...own, '/pairings/912.json': creds(912, 'the-other-owners-pairing') }, server(200, brain), { pairingPath: '/pairings/912.json' })
+  assert.equal(calls[0]!.headers['X-BGOS-Pairing'], 'the-other-owners-pairing')
+  assert.deepEqual(await ask(own, server(200, brain), { pairingPath: '/pairings/gone.json' }), { ok: false, reason: 'no-pairing', denied: true }, 'never another pairing than the one it was started with')
+  calls.length = 0
+  await ask({ [`${HOME}/.bgos-agent/credentials.json`]: creds(912, 'the-shared-one') }, server(200, brain))
+  assert.equal(calls[0]!.headers['X-BGOS-Pairing'], 'the-shared-one')
+  // A pairing of another agent is nobody's to ask with.
+  calls.length = 0
+  assert.deepEqual(await ask({ [`${HOME}/.bgos-agent/credentials-912.json`]: creds(913) }, server(200, brain)), { ok: false, reason: 'no-pairing', denied: true })
+  assert.deepEqual(calls, [])
+
+  // No answer is no answer: a refusal is told apart from a server that is down, and nothing throws.
+  assert.deepEqual(await ask(own, server(500, {})), { ok: false, reason: 'status-500', denied: false })
+  assert.deepEqual(await ask(own, server(401, {})), { ok: false, reason: 'status-401', denied: true })
+  assert.deepEqual(await ask(own, server(200, { source: 'provider' })), { ok: false, reason: 'malformed', denied: false })
+  assert.deepEqual(await ask(own, async () => { throw new Error('offline') }), { ok: false, reason: 'unreachable', denied: false })
+  assert.deepEqual(await ask(own, undefined, { fetch: null }), { ok: false, reason: 'no-fetch', denied: false })
+  const throwing = { readFile: () => { throw new Error('EACCES') } }
+  assert.deepEqual(await chosenBrainNow({ assistantId: '912', home: HOME, fs: throwing as any, fetch: server(200, brain), env: {} }), { ok: false, reason: 'no-pairing', denied: true })
+  // The answer may take only as long as the caller has: a question asked late in a job is cut off in
+  // time, and by default it gets the launcher's own wait.
+  assert.equal(CHOSEN_BRAIN_ASK_MS, 5_000)
+  const never = ((_url: string, init: any) => new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted'))))) as any
+  const before = Date.now()
+  assert.deepEqual(await ask(own, never, { timeoutMs: 30 }), { ok: false, reason: 'unreachable', denied: false })
+  assert.ok(Date.now() - before < 2_000, `cut off after ${Date.now() - before} ms`)
 })
 
 test('RESTARTFIX6 finding 6: a provider setting the Helper does not hold is a difference, named, and nothing is started as another customer', async () => {

@@ -127,6 +127,7 @@ import {
   providerOfBrainRecord,
   startedByOf,
 } from '../lib/start-record.mjs'
+import { RESTART_NOTICE_FILE_NAME, parseRestartNotice } from '../lib/restart-notice.mjs'
 import { readChildProcesses, startLauncherWatchdog } from '../lib/launcher-liveness.mjs'
 import { WIN32_PROCESS_ROWS_SCRIPT, parseWin32ProcessRows, win32ShimTargets } from '../lib/process-tree.mjs'
 export { decideWatchdogAction, startLauncherWatchdog } from '../lib/launcher-liveness.mjs'
@@ -3459,6 +3460,19 @@ export async function superviseClaude(args, opts = {}) {
   // failed write changes nothing about this launch, and a Restart then says it has no record.
   const startRecordPath = joinDir(stateDir, START_RECORD_FILE_NAME)
   const startedBy = startedByOf(ownStartEnv)
+  // A Restart from the app that could not restart leaves a note for the agent to tell its owner why
+  // (lib/restart-notice.mjs), and what it tells an owner to do is this: start the agent once by hand.
+  // A start by hand answers the note, so it is taken away before the daemon of this start can say it
+  // (RESTARTFIX7, the review's point 7: the owner did as told and was then told "Restart me once by
+  // hand" by the agent just started). "There is no record of my start" is answered by ANY start, which
+  // writes one. Every other note of a start the Helper or a service made stays: it may be about this start.
+  try {
+    const noticePath = joinDir(stateDir, RESTART_NOTICE_FILE_NAME)
+    const notice = exists(noticePath) ? parseRestartNotice(readFile(noticePath)) : null
+    if (exists(noticePath) && (startedBy === 'person' || notice?.reason === 'no_record')) removeFile(noticePath)
+  } catch {
+    // a note that stays is said once, late: never a reason not to start
+  }
   // What its service starts from, read ONCE, now: this launcher is what those files started. Read again
   // at a later start of its claude, a run.sh or service file rewritten in between (another account in
   // it) would be recorded as the one that made this start, and a Restart would hand the agent to it.
@@ -3496,9 +3510,10 @@ export async function superviseClaude(args, opts = {}) {
       // What follows the launcher file when it is started again: never --new, --resume or --force.
       again: keepAlive ? [...RUN_KEEP_ALIVE_FLAGS] : [],
       cwd,
+      // This file is gone with the next upgrade of node. Another node then stands in only if it runs and
+      // is no older than the oldest the plugin starts on (lib/agent-restart.mjs nodeThatRuns): that floor
+      // is the test, not the version that ran here, so that is not noted (RESTARTFIX7).
       node: process.execPath,
-      // The file above is gone with the next upgrade of node; another node stands in only if it runs the plugin.
-      nodeVersion: process.version,
       claude: resolveClaudePath({ env, platform, exists }),
       path: platform === 'win32' ? Object.entries(env).find(([key]) => key.toUpperCase() === 'PATH')?.[1] : env.PATH,
       home,

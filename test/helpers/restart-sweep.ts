@@ -14,6 +14,8 @@
  *   - a start by the Helper itself never brings the agent up as another account;
  *   - an agent that ran is left down only after a start that was proven was made and brought nothing up;
  *   - a person's own claude in its folder is never signalled;
+ *   - a login chosen for the agent that is gone: nothing at all is touched, and the owner is told (RESTARTFIX7);
+ *   - a second claude in its folder that nothing ties to the agent is never signalled (RESTARTFIX7);
  *   - no environment is read from outside, no start goes through the person's shell;
  *   - no key and no pairing secret in anything the Helper said or wrote;
  *   - the job ends inside its own time.
@@ -25,7 +27,7 @@ import assert from 'node:assert/strict'
 import type { TestContext } from 'node:test'
 
 import { NO_START_RECORD } from '../../lib/start-record.mjs'
-import { AVA, STRANGER_PID, assertNoSecrets, restartWorld, type WorldOptions } from './restart-world.ts'
+import { AVA, SECOND_CLAUDE_PID, STRANGER_PID, assertNoSecrets, restartWorld, type WorldOptions } from './restart-world.ts'
 
 /** What runs, and how its launcher takes a request. */
 export const RUNNING: WorldOptions[] = [
@@ -100,6 +102,19 @@ export const ALSO: WorldOptions[] = [
   { account: 'bedrock' },
   { account: 'bedrock', helper: 'bedrock-same' },
   { account: 'bedrock', helper: 'bedrock-other' },
+  // RESTARTFIX7: what the review of round 6 met.
+  { shellCloud: true },
+  { startedWith: 'logins-off', savedLogin: true, helperLogins: 'unset' },
+  { startedWith: 'own-pairing', savedLogin: true, helperLogins: 'unset' },
+  { savedLogin: true, helperLogins: 'unset' },
+  { savedLogin: true, helperLogins: 'unset', chosenLoginGone: true },
+  { ownSecondClaude: true },
+  { ownSecondClaude: 'detached' },
+  { provider: true, brainServer: 'down' },
+  { provider: 'changed', brainServer: 'launcher-down' },
+  { brainServer: 'down' },
+  { provider: true, brainServer: 'late' },
+  { provider: 'changed', brainServer: 'late' },
 ]
 
 /** The job's own time (lib/watcher-core.mjs OWNER_RESTART_DEADLINE_MS), which no combination may pass. */
@@ -142,15 +157,25 @@ export async function sweep(t: TestContext, combinations: Iterable<WorldOptions>
     const now = w.accountNow()
     const untouched = w.ended().length === 0 && w.spawns.length === 0 && w.serviceStarts().length === 0 && w.asked() === 0 && JSON.stringify(w.pids()) === JSON.stringify(w.before.pids)
     const strangers = [STRANGER_PID, STRANGER_PID - 1]
-    /** The very claude and connector that ran before still run. */
-    const sameSession = w.before.pids.filter((pid) => pid !== 4242 && !strangers.includes(pid)).every((pid) => w.pids().includes(pid)) && ranBefore === 1
+    /** The very claude and connector that ran before still run. (A second claude its claude started is
+     *  not the session: it may be ended for a start that then is not made.) */
+    const sameSession = w.before.pids.filter((pid) => pid !== 4242 && !strangers.includes(pid) && pid !== SECOND_CLAUDE_PID).every((pid) => w.pids().includes(pid)) && ranBefore === 1
     const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
     /** Its launcher as the account it was started with, in its folder. */
     const ownAsMeant = now !== null && same([now.own, now.cwd], [w.meant.own, AVA])
     /** That, and its claude on the login or provider the owner's choice names now. A claude on a
      *  provider has no Claude login: the provider is its whole account, and all that is compared. */
     const onProvider = typeof w.meant.session.provider === 'string'
-    const asMeant = ownAsMeant && (onProvider ? now!.session.provider === w.meant.session.provider : same(now!.session, w.meant.session))
+    /**
+     * RESTARTFIX7: the owner chose another provider, and the server that holds the choice answers
+     * nobody. Nothing on this computer can read what was chosen since, so the agent is held to the
+     * provider it ran on, never to a guess: a Restart with nothing chosen since looks exactly the same
+     * from here, and is done. (A launcher started now could not confirm its provider and starts
+     * nothing, so only its own live launcher is ever asked in this state.)
+     */
+    const choiceUnreadable = opts.provider === 'changed' && opts.brainServer === 'down'
+    const meantProvider = choiceUnreadable ? w.before.session.provider : w.meant.session.provider
+    const asMeant = ownAsMeant && (onProvider ? now!.session.provider === meantProvider : same(now!.session, w.meant.session))
     longestMs = Math.max(longestMs, w.tookMs())
 
     assert.ok(after <= 1, `two sessions: ${all}`)
@@ -159,6 +184,8 @@ export async function sweep(t: TestContext, combinations: Iterable<WorldOptions>
     assert.equal(w.spawns.some((s) => s.throughShell && !opts.tmuxRunsShell), false, `a start went through the person's shell: ${all}`)
     assert.equal(w.kills.some(([pid]) => strangers.includes(pid)), false, `a person's own claude was signalled: ${all}`)
     if (opts.stranger) assert.equal(w.strangerRuns(), true, `a person's own claude was ended: ${all}`)
+    // A claude in its folder under the computer's first process could be anybody's.
+    if (opts.ownSecondClaude === 'detached') assert.equal(w.kills.some(([pid]) => pid === SECOND_CLAUDE_PID), false, `a claude nothing ties to the agent was signalled: ${all}`)
     // Rule 3: the Helper's own start is compared with the record before anything is ended, so what it
     // starts never comes up as another account. Which login its claude then takes is its launcher's to
     // read (a launcher that does not is caught after, by rule 4; so is what a service brings up).
@@ -180,10 +207,22 @@ export async function sweep(t: TestContext, combinations: Iterable<WorldOptions>
       count('refused: what a start needs is gone, nothing touched')
       continue
     }
+    // RESTARTFIX7 finding 3: every new start of its claude would refuse that login, its own launcher's
+    // too. Only for an agent the saved logins are for: not one with them switched off, or pointed at a
+    // pairing of its own.
+    if (opts.chosenLoginGone === true && opts.savedLogin && !opts.startedWith) {
+      assert.equal(terminal.state, 'failed', all)
+      assert.ok(untouched && w.kills.length === 0, `the login chosen for it is gone, and something was touched: ${all}`)
+      assert.equal(w.notice()?.reason, 'not_started', `the login chosen for it is gone, and the owner is not told why: ${all}`)
+      count('refused: the login chosen for it is gone, nothing touched')
+      continue
+    }
     if (terminal.state === 'done') {
       assert.ok(after === 1 && asMeant, `done, and not as it is meant to run: ${all}`)
       assert.equal(w.notice(), null, `done, and a note of a failure is left: ${all}`)
-      count(`done: ${/via (marker|service|task|record)/.exec(terminal.message)?.[1] ?? 'other'}`)
+      // Only its own live launcher, which holds its provider in memory, brings it back in that state.
+      if (choiceUnreadable) assert.match(terminal.message, /via marker/, `the server names no provider, and a new launcher was started: ${all}`)
+      count(choiceUnreadable ? 'done: marker, on the provider it had (the server did not say what was chosen since)' : `done: ${/via (marker|service|task|record)/.exec(terminal.message)?.[1] ?? 'other'}`)
       continue
     }
     assert.equal(terminal.state, 'failed', all)
@@ -217,6 +256,10 @@ export async function sweep(t: TestContext, combinations: Iterable<WorldOptions>
       // was left of it could not be ended or seen, which leaves no room for a start beside it, or
       // because its own launcher went down on being asked and the Helper could not start it.
       const nothingUp = opts.comesBack === false || ['idle', 'refuses', 'hangs', 'crashes'].includes(opts.serviceStart ?? '')
+      // RESTARTFIX7: the server told the Helper which service the agent runs on, so its start was
+      // proven, and then did not tell the launcher that was started: that one cannot confirm its
+      // provider and starts nothing. The proof held when it was asked; the computer brought nothing up.
+      const launcherUnanswered = Boolean(opts.provider) && opts.brainServer === 'launcher-down'
       const cause = opts.stuck
         ? 'its launcher would not end, even for SIGKILL'
         : opts.daemonOutlives
@@ -229,7 +272,9 @@ export async function sweep(t: TestContext, combinations: Iterable<WorldOptions>
                 ? `other: no start was made ${name}`
                 : nothingUp
                   ? 'a start that was proven was made, and the computer brought nothing up'
-                  : `other ${name}`
+                  : launcherUnanswered
+                    ? 'a start that was proven was made, and the server did not tell its new launcher which service it runs on'
+                    : `other ${name}`
       deadEnds[cause] = (deadEnds[cause] ?? 0) + 1
       count('failed: it ran and is down now')
     }

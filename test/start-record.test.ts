@@ -10,13 +10,18 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 
 import {
   ACCOUNT_KEY_NAMES,
   BRAIN_APPLIED_FILE_NAME,
   BRIDGE_MODEL_NAMES,
+  LOGINS_OFF_ENV,
   NO_START_RECORD,
+  PAIRING_PATH_ENV,
   PROVIDER_SETTING_NAMES,
+  PROVIDER_SWITCH_SETTINGS,
+  providerSwitchOn,
   STARTED_FROM_RECORD_ENV,
   START_RECORD_FILE_NAME,
   accountDifferences,
@@ -39,7 +44,7 @@ const OTHER = 'sk-ant-key-of-B-9876543210'
 
 const own = { CLAUDE_CONFIG_DIR: '/accounts/own', ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: 'https://own.example.test', PATH: '/usr/bin:/bin', HOME: '/home/kc' }
 /** The default account: no folder, no key, no provider. `covers` says how much of an environment was looked at. */
-const NO_ACCOUNT = { configDir: null, keys: [], provider: null, covers: 2 }
+const NO_ACCOUNT = { configDir: null, keys: [], provider: null, covers: 3 }
 
 function recordOf(over: Record<string, unknown> = {}, env: Record<string, string> = own) {
   return buildStartRecord({
@@ -261,7 +266,7 @@ const bridgeEnv = (n: number) => ({ CLAUDE_CONFIG_DIR: '/accounts/own', PATH: ow
 test("a launcher's own bridge to a provider is nobody's account: its address and token are left out, its provider is what is compared", () => {
   const a = accountIdentityOf(bridgeEnv(1), { provider: FP })
   const b = accountIdentityOf(bridgeEnv(2), { provider: FP })
-  assert.deepEqual(a, { configDir: '/accounts/own', keys: [], provider: FP, covers: 2 })
+  assert.deepEqual(a, { configDir: '/accounts/own', keys: [], provider: FP, covers: 3 })
   assert.deepEqual(accountDifferences(a, b), [], 'two launchers, two bridges, one provider: the same account')
   assert.equal(hasProviderBridge(bridgeEnv(1)), true)
   // An older launcher sets the token alone; a host can filter the mark out.
@@ -333,11 +338,23 @@ test('the settings that pick the account of a cloud provider are part of the acc
   const b = { ...a, AWS_PROFILE: 'client-b' }
   assert.deepEqual(accountDifferences(accountIdentityOf(a), accountIdentityOf(b)), ['AWS_PROFILE is another one'])
   assert.equal(JSON.stringify(accountIdentityOf(a)).includes('client-a'), false)
-  for (const name of ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_BEARER_TOKEN_BEDROCK', 'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_VERTEX_PROJECT_ID', 'CLOUD_ML_REGION', 'GOOGLE_APPLICATION_CREDENTIALS']) {
+  // Each setting under the switch of its own provider, and under that one alone.
+  const SWITCH_OF: Record<string, string> = {
+    AWS_ACCESS_KEY_ID: 'CLAUDE_CODE_USE_BEDROCK', AWS_SECRET_ACCESS_KEY: 'CLAUDE_CODE_USE_BEDROCK', AWS_SESSION_TOKEN: 'CLAUDE_CODE_USE_BEDROCK',
+    AWS_BEARER_TOKEN_BEDROCK: 'CLAUDE_CODE_USE_BEDROCK', AWS_REGION: 'CLAUDE_CODE_USE_BEDROCK', AWS_PROFILE: 'CLAUDE_CODE_USE_BEDROCK',
+    ANTHROPIC_FOUNDRY_API_KEY: 'CLAUDE_CODE_USE_FOUNDRY', AZURE_TENANT_ID: 'CLAUDE_CODE_USE_FOUNDRY',
+    ANTHROPIC_VERTEX_PROJECT_ID: 'CLAUDE_CODE_USE_VERTEX', CLOUD_ML_REGION: 'CLAUDE_CODE_USE_VERTEX', GOOGLE_APPLICATION_CREDENTIALS: 'CLAUDE_CODE_USE_VERTEX', GOOGLE_CLOUD_PROJECT: 'CLAUDE_CODE_USE_VERTEX',
+  }
+  for (const [name, flag] of Object.entries(SWITCH_OF)) {
     assert.ok(PROVIDER_SETTING_NAMES.includes(name), name)
-    assert.deepEqual(accountDifferences(accountIdentityOf({}), accountIdentityOf({ [name]: 'x' })), [`${name} was not there before`])
+    assert.ok((PROVIDER_SWITCH_SETTINGS as Record<string, readonly string[]>)[flag]!.includes(name), `${name} under ${flag}`)
+    assert.deepEqual(accountDifferences(accountIdentityOf({ [flag]: '1' }), accountIdentityOf({ [flag]: '1', [name]: 'x' })), [`${name} was not there before`])
+    for (const other of Object.keys(PROVIDER_SWITCH_SETTINGS).filter((f) => f !== flag)) {
+      assert.deepEqual(accountDifferences(accountIdentityOf({ [other]: '1' }), accountIdentityOf({ [other]: '1', [name]: 'x' })), [], `${name} under ${other}`)
+    }
   }
   assert.deepEqual(PROVIDER_SETTING_NAMES.filter((name: string) => ACCOUNT_KEY_NAMES.includes(name)), [])
+  assert.equal(new Set(PROVIDER_SETTING_NAMES).size, PROVIDER_SETTING_NAMES.length, 'no setting under two switches')
   // Handed on by the rule of the keys: only one the Helper itself holds, and never the Helper's own.
   const record = recordOf({}, { ...a, PATH: '/usr/bin', HOME: '/home/kc' })
   assert.equal(startEnvFromRecord({ record, env: { ...b, PATH: '/helper/bin' } }).AWS_PROFILE, undefined)
@@ -345,23 +362,151 @@ test('the settings that pick the account of a cloud provider are part of the acc
   assert.deepEqual(accountDifferences(record.own, accountIdentityOf(startEnvFromRecord({ record, env: { ...b, PATH: '/helper/bin' } }))), ['AWS_PROFILE is missing'])
 })
 
-test('a record of the round before knows nothing of those settings: it is compared on the keys alone, and started as then', () => {
-  const now = recordOf({ ...LATER }, { ...own, AWS_PROFILE: 'client-a' })
+// -- RESTARTFIX7, finding 1: a cloud setting picks an account only with its provider switched on ------
+
+test('RESTARTFIX7 finding 1: with no provider switched on, no cloud setting is part of the account', () => {
+  const shell = { AWS_REGION: 'eu-west-1', AWS_PROFILE: 'work', GOOGLE_CLOUD_PROJECT: 'my-project', GOOGLE_APPLICATION_CREDENTIALS: '/home/kc/gcp.json', AZURE_TENANT_ID: 'tenant' }
+  // What the review met: every one of these was "missing" for a Helper that runs without them.
+  assert.deepEqual(accountIdentityOf({ ...own, ...shell }), accountIdentityOf(own))
+  for (const name of PROVIDER_SETTING_NAMES) {
+    assert.deepEqual(accountDifferences(accountIdentityOf({}), accountIdentityOf({ [name]: 'x' })), [], name)
+    assert.deepEqual(accountDifferences(accountIdentityOf({ [name]: 'x' }), accountIdentityOf({})), [], name)
+  }
+  // A switch that is set to off is no switch: the same account as without it, and its settings count for nothing.
+  for (const off of ['', '0', 'false', 'FALSE', 'no', 'off', ' 0 ']) {
+    assert.equal(providerSwitchOn({ CLAUDE_CODE_USE_BEDROCK: off }, 'CLAUDE_CODE_USE_BEDROCK'), false, JSON.stringify(off))
+    assert.deepEqual(accountIdentityOf({ ...own, ...shell, CLAUDE_CODE_USE_BEDROCK: off }), accountIdentityOf(own), JSON.stringify(off))
+  }
+  for (const on of ['1', 'true', 'yes', 'on', 'anything']) assert.equal(providerSwitchOn({ CLAUDE_CODE_USE_BEDROCK: on }, 'CLAUDE_CODE_USE_BEDROCK'), true, on)
+  assert.equal(providerSwitchOn({}, 'CLAUDE_CODE_USE_BEDROCK'), false)
+  // Switched on, the settings of THAT provider are the account, and the others of the same shell are not.
+  const bedrock = accountIdentityOf({ ...shell, CLAUDE_CODE_USE_BEDROCK: '1' })
+  assert.deepEqual(bedrock.keys.map((k: any) => k.name).sort(), ['AWS_PROFILE', 'AWS_REGION', 'CLAUDE_CODE_USE_BEDROCK'])
+  const vertex = accountIdentityOf({ ...shell, CLAUDE_CODE_USE_VERTEX: 'true' })
+  assert.deepEqual(vertex.keys.map((k: any) => k.name).sort(), ['CLAUDE_CODE_USE_VERTEX', 'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_CLOUD_PROJECT'])
+  // Switching a provider on, or off, is another account.
+  assert.deepEqual(accountDifferences(accountIdentityOf(shell), bedrock).sort(), ['AWS_PROFILE was not there before', 'AWS_REGION was not there before', 'CLAUDE_CODE_USE_BEDROCK was not there before'])
+})
+
+test("RESTARTFIX7 finding 1: a start from the record of a normal Claude account leaves the Helper's cloud settings alone, and never needs the agent's", () => {
+  const shell = { AWS_REGION: 'eu-west-1', AWS_PROFILE: 'work', GOOGLE_CLOUD_PROJECT: 'my-project' }
+  const record = recordOf({}, { ...own, ...shell })
+  // A Helper in the background has none of them: the start it would make is the same account.
+  const bare = startEnvFromRecord({ record, env: { PATH: '/helper/bin', HOME: '/home/kc', ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: 'https://own.example.test' } })
+  assert.deepEqual(accountDifferences(record.own, accountIdentityOf(bare)), [])
+  // And one that has other ones keeps its own, as any other setting of its environment: they pick no account.
+  const other = startEnvFromRecord({ record, env: { PATH: '/helper/bin', ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: 'https://own.example.test', AWS_REGION: 'us-east-1' } })
+  assert.equal(other.AWS_REGION, 'us-east-1')
+  assert.deepEqual(accountDifferences(record.own, accountIdentityOf(other)), [])
+  // The Helper's own provider switch never rides along to an agent whose record has none.
+  const switched = startEnvFromRecord({ record, env: { PATH: '/helper/bin', ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: 'https://own.example.test', CLAUDE_CODE_USE_BEDROCK: '1', AWS_PROFILE: 'helper' } })
+  assert.equal(switched.CLAUDE_CODE_USE_BEDROCK, undefined)
+  assert.deepEqual(accountDifferences(record.own, accountIdentityOf(switched)), [])
+  // On Bedrock the AWS settings go by the rule of the keys, and the Google ones stay ordinary.
+  const onBedrock = recordOf({}, { PATH: '/usr/bin', HOME: '/home/kc', CLAUDE_CODE_USE_BEDROCK: '1', AWS_PROFILE: 'client-a' })
+  const next = startEnvFromRecord({ record: onBedrock, env: { PATH: '/helper/bin', CLAUDE_CODE_USE_BEDROCK: '1', AWS_PROFILE: 'client-b', AWS_REGION: 'us-east-1', GOOGLE_CLOUD_PROJECT: 'helper-project' } })
+  assert.deepEqual([next.AWS_PROFILE, next.AWS_REGION, next.GOOGLE_CLOUD_PROJECT], [undefined, undefined, 'helper-project'])
+})
+
+// -- RESTARTFIX7, finding 2: the saved logins switch and the pairing file path are handed on -----------
+
+test('RESTARTFIX7 finding 2: a start from the record sets the saved logins switch and the pairing file from the record, never from the Helper', () => {
+  const off = recordOf({ logins: { off: true, pairingPath: null } })
+  const pointed = recordOf({ logins: { off: false, pairingPath: '/pairings/912.json' } })
+  const plain = recordOf({ logins: { off: false, pairingPath: null } })
+  const bare = { PATH: '/helper/bin', HOME: '/home/kc' }
+  assert.equal(LOGINS_OFF_ENV, 'HOAI_HELPER_ACCOUNTS')
+  assert.equal(PAIRING_PATH_ENV, 'BGOS_CREDENTIALS_PATH')
+  // Recorded: handed on, whatever the Helper has.
+  assert.equal(startEnvFromRecord({ record: off, env: bare }).HOAI_HELPER_ACCOUNTS, 'false')
+  assert.equal(startEnvFromRecord({ record: pointed, env: bare }).BGOS_CREDENTIALS_PATH, '/pairings/912.json')
+  assert.equal(startEnvFromRecord({ record: pointed, env: { ...bare, BGOS_CREDENTIALS_PATH: '/pairings/helper.json' } }).BGOS_CREDENTIALS_PATH, '/pairings/912.json')
+  // Not recorded: the Helper's own are never the agent's.
+  const fromHelper = startEnvFromRecord({ record: plain, env: { ...bare, HOAI_HELPER_ACCOUNTS: 'false', BGOS_CREDENTIALS_PATH: '/pairings/helper.json' } })
+  assert.deepEqual([fromHelper.HOAI_HELPER_ACCOUNTS, fromHelper.BGOS_CREDENTIALS_PATH], [undefined, undefined])
+  const lower = startEnvFromRecord({ record: plain, env: { ...bare, hoai_helper_accounts: 'false' } })
+  assert.equal(Object.keys(lower).some((k) => k.toUpperCase() === 'HOAI_HELPER_ACCOUNTS'), false, 'Windows spells a name any way')
+  // A record that says nothing of them (RESTARTFIX5) sets neither, and takes neither from the Helper.
   const r5 = JSON.parse(JSON.stringify(recordOf()))
+  delete r5.logins
+  const old = startEnvFromRecord({ record: parseStartRecord(JSON.stringify(r5), '912')!, env: { ...bare, HOAI_HELPER_ACCOUNTS: 'false' } })
+  assert.deepEqual([old.HOAI_HELPER_ACCOUNTS, old.BGOS_CREDENTIALS_PATH], [undefined, undefined])
+})
+
+test('RESTARTFIX7 finding 2: after the start, a launcher that came back with another switch or another pairing file is not as it was started', () => {
+  const was = (logins: unknown) => recordOf({ logins })
+  const is = (logins: unknown) => recordOf({ ...LATER, logins })
+  const ask = (before: unknown, after: unknown) => afterStartFindings({ before: was(before), after: is(after), sinceMs: T0, meant: { configDir: '/accounts/own' } }).map((f: any) => [f.what, f.words, f.names])
+  const same = { off: false, pairingPath: null }
+  assert.deepEqual(ask(same, same), [])
+  assert.deepEqual(ask({ off: true, pairingPath: '/p/912.json' }, { off: true, pairingPath: '/p/912.json' }), [])
+  assert.deepEqual(ask({ off: true, pairingPath: null }, same), [['logins', 'the saved logins are not switched off for it any more', ['HOAI_HELPER_ACCOUNTS']]])
+  assert.deepEqual(ask(same, { off: true, pairingPath: null }), [['logins', 'the saved logins are switched off for it, which they were not before', ['HOAI_HELPER_ACCOUNTS']]])
+  assert.deepEqual(ask({ off: false, pairingPath: '/p/912.json' }, same), [['logins', 'it is not pointed at its own pairing file any more', ['BGOS_CREDENTIALS_PATH']]])
+  assert.deepEqual(ask({ off: false, pairingPath: '/p/912.json' }, { off: false, pairingPath: '/p/other.json' }), [['logins', 'it is pointed at another pairing file than before', ['BGOS_CREDENTIALS_PATH']]])
+  assert.deepEqual(ask(same, { off: false, pairingPath: '/p/other.json' }), [['logins', 'it is pointed at a pairing file, which it was not before', ['BGOS_CREDENTIALS_PATH']]])
+  // A side that says nothing of them (a launcher of RESTARTFIX5) is not compared.
+  const silent = recordOf({ pid: 7000, writtenAt: new Date(T0 + 30_000).toISOString() })
+  assert.deepEqual(afterStartFindings({ before: was({ off: true, pairingPath: null }), after: silent, sinceMs: T0, meant: {} }).filter((f: any) => f.what === 'logins'), [])
+})
+
+test('a record of the round before knows nothing of those settings: it is compared on the keys alone, and started as then', () => {
+  // On Bedrock both times. Round 5 noted the switch, a key name of its own, and none of the AWS settings.
+  const bedrock = { ...own, CLAUDE_CODE_USE_BEDROCK: '1', AWS_PROFILE: 'client-a' }
+  const now = recordOf({ ...LATER }, bedrock)
+  const r5 = JSON.parse(JSON.stringify(recordOf({}, { ...own, CLAUDE_CODE_USE_BEDROCK: '1' })))
   for (const side of [r5.own, r5.session]) {
     delete side.provider
     delete side.covers
   }
-  for (const field of ['nodeVersion', 'boot', 'logins']) delete r5[field]
+  for (const field of ['boot', 'logins']) delete r5[field]
   const old = parseStartRecord(JSON.stringify(r5), '912')!
   assert.ok(old, 'a record RESTARTFIX5 wrote is still a record')
-  assert.deepEqual([old.own.covers, old.own.provider, old.session.provider, old.logins, old.boot, old.nodeVersion], [1, null, null, null, null, null])
+  assert.deepEqual([old.own.covers, old.own.provider, old.session.provider, old.logins, old.boot], [1, null, null, null, null])
   assert.deepEqual(accountDifferences(old.own, now.own), [], 'a setting the old record could not name is no difference')
   assert.deepEqual(accountDifferences(now.own, old.own), [])
-  assert.deepEqual(accountDifferences(old.own, accountIdentityOf({ ...own, ANTHROPIC_API_KEY: OTHER })), ['ANTHROPIC_API_KEY is another one'])
+  assert.deepEqual(accountDifferences(old.own, accountIdentityOf({ ...bedrock, ANTHROPIC_API_KEY: OTHER })), ['ANTHROPIC_API_KEY is another one'])
   // The Helper's own settings rode along then, and still do for such a record.
   assert.equal(startEnvFromRecord({ record: old, env: { PATH: '/helper/bin', AWS_PROFILE: 'helper' } }).AWS_PROFILE, 'helper')
   assert.equal(startEnvFromRecord({ record: now, env: { PATH: '/helper/bin', AWS_PROFILE: 'helper' } }).AWS_PROFILE, undefined)
+
+})
+
+test('RESTARTFIX7: a record of round 6, which noted every cloud setting, is read by the rule of now', () => {
+  const hashOf = (name: string, value: string) => createHash('sha256').update(`${name}\n${value}`).digest('hex')
+  /** The record round 6 wrote for this environment: every cloud setting in it, switch or no switch. */
+  const round6 = (env: Record<string, string>) => {
+    const raw = JSON.parse(JSON.stringify(recordOf({}, env)))
+    for (const side of [raw.own, raw.session]) {
+      side.covers = 2
+      const names = new Set(side.keys.map((k: any) => k.name))
+      for (const name of [...PROVIDER_SETTING_NAMES, ...Object.keys(PROVIDER_SWITCH_SETTINGS)]) {
+        if (env[name] && !names.has(name)) side.keys.push({ name, hash: hashOf(name, env[name]!) })
+      }
+    }
+    raw.nodeVersion = 'v22.20.0'
+    return parseStartRecord(JSON.stringify(raw), '912')!
+  }
+  /** An identity with its keys in one order: which key comes first says nothing. */
+  const inOrder = (identity: any) => ({ ...identity, keys: [...identity.keys].sort((x: any, y: any) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0)) })
+  const helper = { PATH: '/helper/bin', HOME: '/home/kc', ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: 'https://own.example.test' }
+  // The agent the review met: a normal Claude account, cloud settings in its shell, no switch.
+  const plain = round6({ ...own, AWS_REGION: 'eu-west-1', AWS_PROFILE: 'work', GOOGLE_CLOUD_PROJECT: 'my-project' })
+  assert.ok(plain, 'a record RESTARTFIX6 wrote is still a record')
+  assert.equal(Object.hasOwn(plain, 'nodeVersion'), false, 'the version of its node is read no more')
+  assert.deepEqual(inOrder(plain.own), inOrder(accountIdentityOf(own)), 'read as this round would have written it')
+  assert.deepEqual(accountDifferences(plain.own, accountIdentityOf(startEnvFromRecord({ record: plain, env: helper }))), [], 'restarted without a start by hand first')
+  // The same with a switch that was set to off, spelled any of the ways that mean off.
+  for (const off of ['0', 'false', 'False', 'NO', 'off']) {
+    assert.deepEqual(inOrder(round6({ ...own, AWS_REGION: 'eu-west-1', CLAUDE_CODE_USE_BEDROCK: off }).own), inOrder(accountIdentityOf(own)), off)
+  }
+  // One on Bedrock keeps its AWS settings, and is still never started as another customer.
+  const bedrockEnv = { PATH: '/usr/bin', HOME: '/home/kc', CLAUDE_CODE_USE_BEDROCK: '1', AWS_PROFILE: 'client-a', GOOGLE_CLOUD_PROJECT: 'my-project' }
+  const bedrock = round6(bedrockEnv)
+  assert.deepEqual(inOrder(bedrock.own), inOrder(accountIdentityOf(bedrockEnv)))
+  assert.deepEqual(bedrock.own.keys.map((k: any) => k.name).sort(), ['AWS_PROFILE', 'CLAUDE_CODE_USE_BEDROCK'])
+  const asOther = startEnvFromRecord({ record: bedrock, env: { PATH: '/helper/bin', CLAUDE_CODE_USE_BEDROCK: '1', AWS_PROFILE: 'client-b' } })
+  assert.deepEqual(accountDifferences(bedrock.own, accountIdentityOf(asOther)), ['AWS_PROFILE is missing'])
 })
 
 test('the gate on Linux: a clock set after the agent started does not make its own record older than it', () => {

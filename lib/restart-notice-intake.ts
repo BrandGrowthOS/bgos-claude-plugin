@@ -41,6 +41,69 @@ export function restartNoticeChat({ mainChatIds, ownership }: { mainChatIds: rea
   return only !== undefined && more.length === 0 && !ownership.isOthers(only) ? only : null
 }
 
+/**
+ * The daemon's watch for the note, whole: where the file is, who reads and takes it, which chat it is
+ * said in, and the look every RESTART_NOTICE_POLL_MS. server.ts starts it once and holds nothing of it
+ * but this call, so that what it does can be tested here: round 6 had these lines inside server.ts,
+ * where no test reached them, and a daemon that never looked for the note passed every test
+ * (RESTARTFIX7, the review's point 9).
+ *   no state folder   nothing is watched (null)
+ *   a look still running when the next is due   that one is skipped, never a second beside it
+ *   no chat known to be the owner's   nothing is said, and the file stays for a later look
+ *   a look that throws   logged, and the next one comes as ever
+ * `every` is setInterval by default; the timer never keeps the daemon alive.
+ */
+export function watchRestartNotices(deps: {
+  stateDir: string | null | undefined
+  join: (dir: string, name: string) => string
+  /** Throws, or gives null, for a file that is not there. */
+  readFile: (path: string) => string | null
+  removeFile: (path: string) => void
+  mainChatIds: () => readonly string[]
+  ownership: Pick<ChatOwnership, 'ownerChats' | 'isOthers'>
+  send: (chatId: string, text: string) => Promise<unknown>
+  now?: () => number
+  log: (line: string) => void
+  every?: (look: () => void, ms: number) => unknown
+}): { look: () => Promise<RestartNoticeTick | null> } | null {
+  if (!deps.stateDir) return null
+  const intake = createRestartNoticeIntake({
+    path: deps.join(deps.stateDir, RESTART_NOTICE_FILE_NAME),
+    readFile: deps.readFile,
+    removeFile: deps.removeFile,
+    post: async (text) => {
+      const chat = restartNoticeChat({ mainChatIds: deps.mainChatIds(), ownership: deps.ownership })
+      if (!chat) return false
+      await deps.send(chat, text)
+      return true
+    },
+    now: deps.now ?? (() => Date.now()),
+    log: deps.log,
+  })
+  let busy = false
+  const look = async (): Promise<RestartNoticeTick | null> => {
+    if (busy) return null
+    busy = true
+    try {
+      return await intake.tick()
+    } catch (err) {
+      deps.log(`restart notice failed: ${err}`)
+      return null
+    } finally {
+      busy = false
+    }
+  }
+  const every =
+    deps.every ??
+    ((fn: () => void, ms: number) => {
+      const timer = setInterval(fn, ms)
+      timer.unref?.()
+      return timer
+    })
+  every(() => void look(), RESTART_NOTICE_POLL_MS)
+  return { look }
+}
+
 export function createRestartNoticeIntake(deps: {
   path: string
   readFile: (path: string) => string | null
