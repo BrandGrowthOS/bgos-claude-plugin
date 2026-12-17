@@ -153,17 +153,20 @@ function markerIsClosed(path) {
 /** `places` with `now` as the latest of them. */
 const withPlaces = (places, now) => [...places.filter((place) => !now.includes(place)), ...now].slice(-PRIVATE_UNMARKED_PLACES_MAX)
 
-/**
- * The traces at `path` as the CLI goes on from the places `from` to the places `to` with no Stop: each that stood there
- * stands on (the review of 76d9ba92, G1). A later marker of the turn can name none of the places the trace was left at (a
- * close the next prompt took back, a daemon that started again), and then nothing would say that the prompt ran.
- */
-function followedTraces(path, from, to) {
-  const { traces } = readPrivateUnmarked(path)
-  return traces.map((trace) => (trace.places.some((place) => from.includes(place)) ? { ...trace, places: withPlaces(trace.places, to) } : trace))
-}
-
 const writeTraces = (path, traces) => writePrivateJson(privateUnmarkedPath(path), { schemaVersion: 1, traces: traces.slice(-PRIVATE_UNMARKED_TRACES_MAX) })
+
+/**
+ * This session goes on to the places `now` with no Stop: its own trace at `path` stands there too (the review of 76d9ba92,
+ * G1). A later marker of the turn can name none of the places the trace was left at (a close the next prompt took back, a
+ * daemon that started again, another claude's marker or one nobody could read in between: the review of 223e583e, H1), and
+ * then nothing would say that the prompt ran. Only its Stop ends it, and removes it (clearUnmarked). Another session's trace
+ * needs none of this: a marker that session did not write never ends it (lib/private-turn.mjs unmarkedRan).
+ */
+function carryTrace(path, now, sessionId) {
+  const { traces } = readPrivateUnmarked(path)
+  if (!traces.some((trace) => trace.sessionId === sessionId)) return
+  writeTraces(path, traces.map((trace) => (trace.sessionId === sessionId ? { ...trace, places: withPlaces(trace.places, now) } : trace)))
+}
 
 /**
  * A prompt is about to run with no marker of its own: make sure nobody acts in it. Every live marker at `paths` is closed
@@ -174,21 +177,17 @@ const writeTraces = (path, traces) => writePrivateJson(privateUnmarkedPath(path)
  * CLI is now and the turn the session's next prompt goes on with (previousAt), which is the closed one's while that is
  * held, or lost with its file. At `others`, which are not this session's to close, it names what is there. Throws when a
  * marker stays live or a trace cannot be written: the prompt must not run then. `trace` false: the prompt is nobody
- * else's words (carriesCard), and no fault, so it leaves no trace of its own.
+ * else's words (carriesCard), and no fault, so it leaves no trace of its own; one already there stands, since the close
+ * holds the turn it names.
  */
 function prepareUnmarked(paths, others, sessionId, trace = true) {
-  const before = new Map(paths.map((path) => [path, privateTurnPlaceNames(readPrivateJson(path, 2048))]))
   closeMarkers(paths.filter((path) => !markerIsClosed(path)), sessionId, { hold: true })
   if (!paths.every(markerIsClosed)) throw new Error('The private tool turn before this prompt could not be closed.')
-  for (const path of trace ? [...paths, ...others] : paths) {
+  for (const path of trace ? [...paths, ...others] : []) {
     const now = [...new Set([previousAt(path, sessionId).previous, readPrivateJson(path, 2048)].flatMap(privateTurnPlaceNames))]
-    const traces = followedTraces(path, before.get(path) ?? [], now)
-    if (!trace) {
-      if (traces.length > 0) writeTraces(path, traces)
-      continue
-    }
+    const { traces } = readPrivateUnmarked(path)
     const own = traces.find((each) => each.sessionId === sessionId)
-    writeTraces(path, [...traces.filter((each) => each !== own), { sessionId, at: Date.now(), places: withPlaces(own?.places ?? [], now) }])
+    writeTraces(path, [...traces.filter((each) => each !== own), { sessionId, since: own?.since ?? Date.now(), at: Date.now(), places: withPlaces(own?.places ?? [], now) }])
   }
 }
 
@@ -294,12 +293,8 @@ export function recordPrivateBoundary(payload, env = process.env, report = () =>
     // privateMarkerWrittenAt, board row 495d73c1). Taken last, right before the write.
     writtenAt: Date.now(),
   }
-  if (before) {
-    // First, so a trace that cannot follow the turn stops this marker too: the prompt then runs unmarked, or not at all.
-    const places = privateTurnPlaceNames(marker)
-    const traces = followedTraces(path, places, places)
-    if (traces.length > 0) writeTraces(path, traces)
-  }
+  // First, so a trace that cannot follow the turn stops this marker too: the prompt then runs unmarked, or not at all.
+  if (before) carryTrace(path, privateTurnPlaceNames(marker), sessionId)
   writePrivateJson(path, marker)
   if (event === 'SessionEnd') {
     if (fileSafeSession(sessionId)) {
@@ -422,7 +417,9 @@ const LEADING_FIELDS = /^\{(?:,?"[^"\\]*":(?:"(?:[^"\\]|\\.)*"|[\w.+-]+(?=,)))*/
  * What a payload that is not whole JSON still says when it is a prompt: the CLI writes the event and the session before
  * the prompt's text, so one cut short (or too large to read) names them. Null for any other event, which stays refused,
  * and for one whose event is not among its own leading plain fields (a tool input can quote one). `prompt` is what came
- * of it, for the delivery tags and the card's opening tag only (noteBlockedPrompt).
+ * of it, for the delivery tags and the card's opening tag only (noteBlockedPrompt): nothing when the cut came before its
+ * first word, and what is left is another field or a piece of one, the prompt's own name included (the review of 223e583e,
+ * H2).
  */
 function cutPrompt(raw) {
   const head = LEADING_FIELDS.exec(raw.slice(0, 64 * 1024))?.[0]
@@ -430,7 +427,8 @@ function cutPrompt(raw) {
   try {
     const fields = JSON.parse(`${head}}`)
     if (fields.hook_event_name !== 'UserPromptSubmit') return null
-    const rest = raw.slice(head.length).replace(/^,"prompt":"/, '').replaceAll('\\"', '"')
+    const left = raw.slice(head.length)
+    const rest = left.includes('"prompt":"') ? left.replace(/^,"prompt":"/, '').replaceAll('\\"', '"') : ''
     return { ...fields, prompt: typeof fields.prompt === 'string' ? fields.prompt : rest }
   } catch { return null }
 }

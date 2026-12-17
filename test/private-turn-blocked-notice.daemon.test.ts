@@ -11,7 +11,7 @@ import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
@@ -22,7 +22,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { Server } from 'socket.io'
 import { appendEvent } from '../bin/hoai-hook.mjs'
 import { recordPrivateBoundary } from '../bin/hoai-private-turn-hook.mjs'
-import { floorKey } from '../lib/floor-state.mjs'
+import { attachedMarkerPath, floorKey } from '../lib/floor-state.mjs'
 import { privateMarkerPath } from '../lib/private-turn.mjs'
 import { SessionTranscriptBinder } from '../lib/session-binding.ts'
 import { renderChannel } from './helpers/private-turn-host.ts'
@@ -177,6 +177,45 @@ test('a message the hook had to block is answered in its chat with one line aski
     await pause(1500)
     assert.match(await listChats(), refused, 'nor once the daemon read the line of the typed prompt')
     await stopped('the Stop ended it')
+
+    // The review of 223e583e, H1: after a /clear her cut card is the first prompt of a session this daemon has read nothing
+    // of, and another claude in the folder runs a turn at the same marker.
+    const entry = () => JSON.parse(readFileSync(attachedMarkerPath(state, floorKey(folder)), 'utf8'))
+    io.emit('inbound_message', {
+      assistantId: ASSISTANT, userId: OWNER, senderUserId: 'user_alice42', chatId: CHAT + 1, messageId: 9005, senderType: 'user',
+      text: 'Check the list. Again, not the owner.', messageType: 'standard', files: [], lane: 'owner',
+    })
+    await until(() => cards.length === 5, 'her second message reached Claude Code')
+    await stopped('between turns')
+    boundary({ hook_event_name: 'SessionEnd', session_id: session, cwd: folder, transcript_path: transcript })
+    await until(() => !entry().sessionId, 'the entry names no session once the daemon read the SessionEnd')
+    const started = () => { const id = randomUUID(); const path = join(project, `${id}.jsonl`); writeFileSync(path, ''); return { session_id: id, transcript_path: path } }
+    const [fresh, other] = [started(), started()]
+    const hook = (payload: string) => spawnSync(process.execPath, [join(PLUGIN, 'bin/hoai-private-turn-hook.mjs')], {
+      env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, SystemRoot: process.env.SystemRoot, ...hookEnv }, input: payload, encoding: 'utf8',
+    }).status
+    assert.equal(hook(JSON.stringify({ ...submission(renderChannel(cards[4]!.content, cards[4]!.meta)), ...fresh }).slice(0, -2)), 1)
+    assert.match(await listChats(), refused, 'her turn is nobody\'s')
+    // One whose lines prove nothing, then one handed her words, which the daemon takes for its own session.
+    const bound = () => log.includes(`bound to session ${other.session_id}`)
+    assert.equal(hook(JSON.stringify({ hook_event_name: 'Stop', cwd: folder, ...other })), 0)
+    assert.match(await listChats(), refused, 'another claude\'s Stop is not hers')
+    await pause(1500)
+    assert.match(await listChats(), refused)
+    assert.equal(bound(), false)
+    boundary({ ...submission('Do this: Check the list. Again, not the owner.'), ...other })
+    await until(bound, 'the daemon took the other claude for its session')
+    assert.match(await listChats(), refused)
+    boundary({ hook_event_name: 'Stop', cwd: folder, ...other })
+    await pause(2500)
+    assert.match(await listChats(), refused, 'nor is it once the daemon read that Stop')
+    boundary({ hook_event_name: 'SessionEnd', cwd: folder, ...other })
+    await until(() => !entry().sessionId, 'the other claude is gone')
+    boundary({ ...submission('typed in her turn'), ...fresh })
+    await pause(1500)
+    assert.match(await listChats(), refused, 'nor does a prompt typed into her turn end it')
+    boundary({ hook_event_name: 'Stop', cwd: folder, ...fresh })
+    assert.doesNotMatch(await listChats(), refused, 'her own Stop does')
   } finally {
     await client.close().catch(() => {})
     await new Promise<void>((ok) => { io.close(() => ok()); http.closeAllConnections() })

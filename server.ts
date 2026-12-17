@@ -12505,8 +12505,8 @@ function endHookTurn(keepCard: boolean): void {
   stopHookStepsHeartbeat()
   turnChat.end(Date.now())
   // The Stop line's stamp, when a hook line ended the turn: a live marker written before it is the turn that stopped,
-  // and a prompt submitted before its forwarder's start ran in that turn (startedAt).
-  privateTurns.end(hookLineAt === null ? {} : { at: hookLineAt, startedAt: hookLineStartedAt })
+  // and a prompt submitted before its forwarder's start ran in that turn (startedAt). Whose Stop it is: that line's session.
+  privateTurns.end(hookLineAt === null ? {} : { at: hookLineAt, startedAt: hookLineStartedAt, sessionId: liveSessionId ?? '' })
   // A granted scheduled run whose turn began ends with it, and what waited is delivered.
   scheduleGrantRuns.noteStop()
   // The owner's trusted turn ended with the CLI turn: what waited outside it goes out (lib/quiet-turn.mjs).
@@ -12667,7 +12667,7 @@ function onHookPayload(payload: Record<string, unknown>, line?: SpoolLine): void
   // writes the agent's private turn marker (lib/floor-state.mjs findOwnAttachedKey, the third review of c69224fe), and
   // none once that session ended, so the first prompt of the session a /clear starts writes its own (the fourth).
   if (floorEntrySession(liveSessionId, hookEndedSessionId) !== floorEntrySessionWritten) markFloorAttachedIfHolder()
-  if (event.name === 'SessionEnd') privateTurns.end({ at: lineAt, startedAt: line?.startedAt })
+  if (event.name === 'SessionEnd') privateTurns.end({ at: lineAt, startedAt: line?.startedAt, sessionId: hookSessionId })
   // The session that ran a granted scheduled run is gone: the run is over, and what waited is delivered.
   if (event.name === 'SessionEnd') scheduleGrantRuns.end('session ended')
   if (event.name === 'SessionEnd') quietTurns.recheck()

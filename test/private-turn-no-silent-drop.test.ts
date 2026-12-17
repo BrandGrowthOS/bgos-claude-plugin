@@ -259,10 +259,36 @@ test('the trace stands across a daemon that starts again in the middle of the tu
   const restarted = createPrivateTurnTracker({ ownerUserId: OWNER, markerPaths: [a.marker] })
   const aware = () => { try { return turnAwarePrivateTurn({ tracker: restarted, markerPaths: [a.marker], ownerUserId: OWNER }).actingUserId } catch { return null } }
   assert.equal(aware(), null)
-  a.turn(a.submission('typed three'))
+  const typed = a.submission('typed three')
+  a.turn(typed)
   assert.equal(aware(), null)
+  restarted.begin({ prompt: typed.prompt, sessionId: SESSION, promptId: typed.prompt_id, startedAt: Date.now() })
+  assert.equal(aware(), null, 'the new daemon read a prompt of the very session, so the trace is no killed one\'s')
   a.stop()
   assert.equal(aware(), OWNER)
+})
+
+test('a trace that names no session stands until a Stop line after it, whatever else the daemon reads', () => {
+  const a = agent()
+  const clock = () => { const now = Date.now(); while (Date.now() <= now) { /* each step of the CLI is later */ } return Date.now() }
+  const typed = (words: string) => {
+    const payload = a.submission(words)
+    recordPrivateBoundary(payload, a.env)
+    a.tracker.begin({ prompt: payload.prompt, sessionId: SESSION, promptId: payload.prompt_id, startedAt: clock() })
+  }
+  typed('typed one')
+  clock()
+  assert.equal(a.hook(`{"hook_event_name":"UserPromptSubmit","cwd":${JSON.stringify(a.cwd)},"pro`).status, 1)
+  assert.deepEqual(readPrivateUnmarked(a.marker).traces.map((trace) => trace.sessionId), [''])
+  assert.equal(a.aware(), null)
+  typed('typed two')
+  assert.equal(a.aware(), null)
+  recordPrivateBoundary({ hook_event_name: 'Stop', session_id: SESSION, cwd: a.cwd }, a.env)
+  const stop = clock()
+  a.tracker.end({ at: stop, startedAt: stop, sessionId: SESSION })
+  assert.equal(a.aware(), OWNER)
+  a.turn(a.deliver(OWNER, '10'))
+  assert.deepEqual([a.acting(), a.aware()], [OWNER, OWNER])
 })
 
 test('the Stop of another claude session at the same marker does not end the trace', () => {
@@ -382,6 +408,184 @@ for (const [how, run, recorded] of FRESH) {
   }
 }
 
+// The review of 223e583e, H1. The daemon has read no line of the session a /clear started, and the entry names none, so
+// another claude in the folder (a person's own, a `claude -p` the agent started) writes the agent's marker. It knows
+// nothing of her turn: only that session's own Stop ends it.
+const X = 'session-x'
+/** Her message as the first prompt of the session a /clear started, run with no marker. */
+function herFreshTurn() {
+  const a = agent()
+  a.turn(a.deliver(OWNER, '10'))
+  const queued = a.deliver(ALICE, '20')
+  a.stop()
+  a.clear()
+  assert.equal(a.aware(), OWNER)
+  assert.equal(a.hook(JSON.stringify({ ...queued, session_id: 'session-b' }).slice(0, -2)).status, 1)
+  assert.equal(a.aware(), null, 'list_chats in her turn does not run as the owner')
+  return a
+}
+const OTHERS: Array<[string, (a: ReturnType<typeof agent>) => void]> = [
+  ['its Stop', (a) => assert.equal(a.hook({ hook_event_name: 'Stop', session_id: X, cwd: a.cwd }).status, 0)],
+  ['a whole turn of it', (a) => {
+    assert.equal(a.hook({ ...a.submission('typed elsewhere'), session_id: X }).status, 0)
+    assert.equal(a.aware(), null)
+    assert.equal(a.hook({ hook_event_name: 'Stop', session_id: X, cwd: a.cwd }).status, 0)
+  }],
+  ['its end', (a) => assert.equal(a.hook({ hook_event_name: 'SessionEnd', session_id: X, cwd: a.cwd }).status, 0)],
+  ['its Stop, which can only rewrite the marker where it stands', (a) => {
+    assert.equal(a.hook({ hook_event_name: 'Stop', session_id: X, cwd: a.cwd }, { writes: 'always' }).status, 0)
+    assert.equal(readPrivateJson(a.marker).live, false)
+  }],
+  ['its Stop, which can only remove the marker', (a) => {
+    assert.equal(a.hook({ hook_event_name: 'Stop', session_id: X, cwd: a.cwd }, { writes: 'always', inPlace: true }).status, 0)
+    assert.equal(existsSync(a.marker), false)
+  }],
+]
+for (const [how, run] of OTHERS) {
+  test(`another claude in the folder does not end the trace of a session the daemon has not met: ${how}`, () => {
+    const a = herFreshTurn()
+    run(a)
+    assert.equal(a.aware(), null, 'her turn still runs')
+    const typed = a.submission('typed')
+    recordPrivateBoundary(typed, a.env)
+    assert.equal(a.aware(), null, 'a prompt typed into it, its forwarder line not read yet')
+    a.tracker.begin({ prompt: typed.prompt, sessionId: 'session-b', promptId: typed.prompt_id, startedAt: Date.now() })
+    assert.equal(a.aware(), null, 'nor once it is')
+    a.turn(a.deliver(OWNER, '10'))
+    assert.deepEqual([a.acting(), a.aware()], [null, null], 'nor with a chat message of the owner\'s')
+    run(a)
+    assert.equal(a.aware(), null)
+    a.stop()
+    assert.equal(a.aware(), OWNER, 'her own Stop ends it')
+    a.turn(a.deliver(OWNER, '10'))
+    assert.deepEqual([a.acting(), a.aware()], [OWNER, OWNER])
+  })
+}
+
+test('nor does it when the daemon takes that claude for its own session and reads its Stop', () => {
+  const a = herFreshTurn()
+  const typed = { ...a.submission('what she wrote, handed to a claude -p'), session_id: X }
+  for (let turn = 0; turn < 2; turn++) {
+    recordPrivateBoundary(typed, a.env)
+    a.tracker.begin({ prompt: typed.prompt, sessionId: X, promptId: `x-${turn}`, startedAt: Date.now() + 1 })
+    assert.equal(a.aware(), null)
+    recordPrivateBoundary({ hook_event_name: 'Stop', session_id: X, cwd: a.cwd }, a.env)
+    a.tracker.end({ at: Date.now() + 2, startedAt: Date.now() + 2, sessionId: X })
+    assert.equal(a.aware(), null, 'her turn still runs')
+  }
+  a.stop()
+  assert.equal(a.aware(), OWNER)
+})
+
+test('nor when a second prompt of her turn runs with no marker after the daemon took that claude for its own', () => {
+  const a = herFreshTurn()
+  const later = () => { const now = Date.now(); while (Date.now() <= now) { /* each step is later */ } return Date.now() }
+  a.tracker.begin({ prompt: 'handed to a claude -p', sessionId: X, promptId: 'x-1', startedAt: later() })
+  later()
+  assert.equal(a.hook(a.submission('typed'), { writes: 'always' }).status, 1)
+  const stop = later()
+  recordPrivateBoundary({ hook_event_name: 'Stop', session_id: X, cwd: a.cwd }, a.env)
+  a.tracker.end({ at: stop, startedAt: stop, sessionId: X })
+  assert.equal(a.aware(), null, 'her turn still runs')
+  a.stop()
+  assert.equal(a.aware(), OWNER)
+})
+
+test('the trace follows its own session\'s next marker when the marker before it could not be read', () => {
+  const a = agent()
+  a.turn(a.deliver(OWNER, '10'))
+  const queued = a.deliver(ALICE, '20')
+  a.stop()
+  a.clear()
+  writeFileSync(a.marker, '{')
+  // With no entry to read either, that marker is not this session's to close.
+  assert.equal(a.torn(() => a.hook({ ...queued, session_id: 'session-b', prompt: renderChannel(queued.prompt, { chat_id: '20' }) })).status, 1)
+  assert.equal(readFileSync(a.marker, 'utf8'), '{')
+  assert.equal(a.aware(), null)
+  a.turn(a.submission('typed'))
+  assert.equal(a.aware(), null)
+  a.stop()
+  assert.equal(a.aware(), OWNER)
+})
+
+test('a later unmarked prompt of a session whose Stop could not remove the trace stands past that Stop', () => {
+  const a = agent()
+  a.turn(a.deliver(OWNER, '10'))
+  const [one, two] = [a.deliver(ALICE, '20'), a.deliver(ALICE, '20')]
+  a.stop()
+  assert.equal(a.hook(one, { writes: 'always' }).status, 1)
+  // The Stop's private turn hook was killed: only its forwarder line came.
+  const stop = Date.now() + 1
+  a.tracker.end({ at: stop, startedAt: stop, sessionId: SESSION })
+  assert.equal(a.aware(), OWNER)
+  while (Date.now() <= stop) { /* the CLI runs the next prompt after the Stop */ }
+  assert.equal(a.hook(two, { writes: 'always' }).status, 1)
+  assert.equal(a.aware(), null)
+})
+
+test('the trace of a session that was killed bars no turn of the next one, at one folder of the agent or two', () => {
+  for (const names of [['project'], ['launch', 'project']]) {
+    const root = scratchDir('hoai-killed-cli-')
+    const folders = names.map((name) => join(root, name))
+    for (const folder of folders) mkdirSync(folder)
+    const env = { BGOS_PLUGIN_STATE_DIR: root, CLAUDE_PROJECT_DIR: folders.at(-1)!, ...(folders.length > 1 ? { BGOS_LAUNCH_CWD: folders[0]! } : {}) }
+    const markers = folders.map((folder) => privateMarkerPath(root, floorKey(folder)))
+    const submit = (session: string, prompt: string) => ({ hook_event_name: 'UserPromptSubmit', session_id: session, cwd: folders.at(-1)!, prompt, prompt_id: `${session}-${prompt.length}` })
+    // No entry can be read, so her card leaves its trace at every folder. Then the CLI is killed, and its daemon with it.
+    for (const folder of folders) {
+      markFloorAttached({ root, folders: [folder] })
+      writeFileSync(attachedMarkerPath(root, floorKey(folder)), '')
+    }
+    recordPrivateBoundary(submit('killed', renderChannel('hello', { chat_id: '20' })), env)
+    assert.deepEqual(markers.map((marker) => readPrivateUnmarked(marker).traces.length), markers.map(() => 1))
+    const killedAt = Date.now()
+    while (Date.now() <= killedAt) { /* the next CLI starts later */ }
+    markFloorAttached({ root, folders })
+    const tracker = createPrivateTurnTracker({ ownerUserId: OWNER, markerPaths: markers })
+    const owner = submit('next', tracker.deliver({ content: 'go on', actingUserId: OWNER, chatId: '10' }))
+    assert.ok(recordPrivateBoundary(owner, env))
+    tracker.begin({ prompt: owner.prompt, sessionId: 'next', promptId: owner.prompt_id, startedAt: Date.now() })
+    assert.equal(requirePrivateTurn(tracker, markers, OWNER).actingUserId, OWNER, names.join(' and '))
+  }
+})
+
+test('the trace a person\'s own claude leaves at the agent\'s key ends with the agent\'s turn, whether or not that claude stops', () => {
+  const a = agent()
+  a.turn(a.deliver(OWNER, '10'))
+  markFloorAttached({ root: a.root, folders: [a.cwd], sessionId: SESSION })
+  const left = Date.now()
+  while (Date.now() <= left) { /* after the agent's prompt */ }
+  assert.equal(a.hook({ ...a.submission(renderChannel('pasted', { chat_id: '40' })), session_id: X }).status, 1)
+  assert.equal(a.aware(), null, 'whose words ran is not known')
+  recordPrivateBoundary({ hook_event_name: 'Stop', session_id: SESSION, cwd: a.cwd }, a.env)
+  a.tracker.end({ at: Date.now() + 1, startedAt: Date.now() + 1, sessionId: SESSION })
+  assert.equal(a.aware(), OWNER, 'the agent\'s own session went on past it, so it was not this one\'s')
+  a.turn(a.deliver(OWNER, '10'))
+  assert.deepEqual([a.acting(), a.aware()], [OWNER, OWNER])
+})
+
+// The review of 223e583e, H2, with the fields in the CLI's own order: session, folder, event, then the prompt.
+test('a payload cut anywhere before the prompt\'s words leaves a trace in a fresh session too', () => {
+  const a = agent()
+  a.turn(a.deliver(OWNER, '10'))
+  const { prompt } = a.deliver(ALICE, '20')
+  a.stop()
+  a.clear()
+  const whole = JSON.stringify({ session_id: 'session-b', cwd: a.cwd, hook_event_name: 'UserPromptSubmit', permission_mode: 'default', prompt: renderChannel(prompt, { chat_id: '20' }) })
+  const trace = privateUnmarkedPath(a.marker)
+  const words = whole.indexOf('"prompt":"') + '"prompt":"'.length
+  for (let cut = whole.indexOf(',"permission_mode"'); cut <= words + 3; cut++) {
+    assert.equal(a.aware(), OWNER)
+    assert.equal(a.torn(() => a.hook(whole.slice(0, cut))).status, 1)
+    assert.equal(a.aware(), null, `cut after ${whole.slice(0, cut).slice(-24)}`)
+    rmSync(trace)
+  }
+  // What is left of a typed prompt shows that it is one: it keeps the owner's tools, as a whole one does.
+  const typed = JSON.stringify({ session_id: 'session-b', cwd: a.cwd, hook_event_name: 'UserPromptSubmit', prompt: 'continue where you left off' })
+  assert.equal(a.torn(() => a.hook(typed.slice(0, typed.indexOf('where')))).status, 1)
+  assert.equal(a.aware(), OWNER)
+})
+
 test('a fresh session\'s card leaves its trace where only a marker shows the agent\'s folder, and where the entry cannot be told from another agent\'s', () => {
   for (const how of ['no entry, and the project folder lost', 'a payload that names no transcript'] as const) {
     const a = agent()
@@ -475,10 +679,10 @@ test('the trace of an unmarked prompt ends with the Stop after it, even when tha
   recordPrivateBoundary({ hook_event_name: 'Stop', session_id: SESSION, cwd: a.cwd }, a.env)
   const firstStop = Date.now()
   assert.equal(a.hook(alice, { writes: 'always' }).status, 1)
-  a.tracker.end({ at: firstStop, startedAt: firstStop })
+  a.tracker.end({ at: firstStop, startedAt: firstStop, sessionId: SESSION })
   assert.equal(a.aware(), null, 'the Stop before her prompt says nothing of it')
   const secondStop = Date.now() + 1
-  a.tracker.end({ at: secondStop, startedAt: secondStop })
+  a.tracker.end({ at: secondStop, startedAt: secondStop, sessionId: SESSION })
   assert.equal(a.aware(), OWNER)
   a.turn(a.deliver(OWNER, '10'))
   assert.equal(a.acting(), OWNER)
