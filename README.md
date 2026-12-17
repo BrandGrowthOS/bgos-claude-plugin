@@ -236,9 +236,11 @@ launchd / systemd --user
   folder does not say which agent it is and it is not the only agent paired
   here (put a `.bgos-agent-id` file with its number into the folder), and
   when another Claude Code is open in its folder (close it first). A second
-  Claude Code that the agent itself started is the agent's own: on Mac and
-  Linux it is closed with the agent's session, found by the process number and
-  start time noted before anything was ended. When the
+  Claude Code that the agent itself started in its own folder is the agent's
+  own: on Mac and Linux it is closed with the agent's session, found by the
+  process number and start time noted before anything was ended. The session of
+  another person who uses the agent, another agent it started, and a Claude
+  Code it started in another folder are not closed. When the
   node it was started with is gone after an upgrade, the node its PATH finds
   now is run and used. When a Restart does not go through, the agent says the
   reason in your chat with it: names of settings, never a value. A start by
@@ -249,7 +251,10 @@ launchd / systemd --user
   Helper sets both from the record, never from the Helper's own environment,
   so the agent comes back on the same Claude login. If the saved login you
   chose for the agent is gone from this computer, Restart leaves the agent
-  alone and asks you to choose one. Cloud settings such as `AWS_REGION`,
+  alone and asks you to choose one. It does the same when that login is there
+  but your `settings.json`, your `CLAUDE.md` or the conversation cannot be
+  carried to it (a `CLAUDE.md` that is a link or over 1 MB, a `settings.json`
+  that is broken), and it tells you which one. Cloud settings such as `AWS_REGION`,
   `AWS_PROFILE` or `GOOGLE_CLOUD_PROJECT` are part of the account only while
   that provider's switch (`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`,
   `CLAUDE_CODE_USE_FOUNDRY`) is on for the agent. For an agent on a provider

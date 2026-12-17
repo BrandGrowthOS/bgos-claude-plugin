@@ -79,6 +79,17 @@ const BRIDGE_TOKEN = 'hoai-local-bridge-token-'
 export const STRANGER_PID = 9101
 /** A second claude the agent's own claude started in its folder (its Bash tool ran `claude -p`). */
 export const SECOND_CLAUDE_PID = 9201
+/** The lane of another person who uses the agent: its supervisor (bin/hoai-lane.mjs), which the agent's
+ *  connector starts detached, and that person's claude in a folder of its own. */
+export const LANE_PID = 9301
+export const LANE_CLAUDE_PID = 9302
+/** Another agent, started from this one's Bash tool: its launcher, and its claude. */
+export const OTHER_AGENT_PID = 9401
+export const OTHER_AGENT_CLAUDE_PID = 9402
+/** A claude the agent started in some other folder: no start of the agent waits for it. */
+export const ELSEWHERE_CLAUDE_PID = 9501
+/** What a Restart of the agent never touches, whoever started it. */
+export const NOT_ITS_OWN_PIDS = [LANE_PID, LANE_CLAUDE_PID, OTHER_AGENT_PID, OTHER_AGENT_CLAUDE_PID, ELSEWHERE_CLAUDE_PID]
 /** A pairing file of its own that the agent was pointed at when it was started (BGOS_CREDENTIALS_PATH). */
 export const OWN_PAIRING_PATH = `${HOME}/pairings/agent-912-of-another-owner.json`
 const OWN_PAIRING_TOKEN = 'pairing-secret-of-another-owner-912'
@@ -143,6 +154,8 @@ export type WorldOptions = {
   gone?: 'folder' | 'pin' | 'claude' | 'node' | 'plugin'
   /** This computer takes 10 s to list its processes and 19 s to read a service back. */
   slow?: boolean
+  /** One question where a program runs takes this computer that long. */
+  foldersTakeMs?: number
   /** Its launcher never ends. */
   stuck?: boolean
   /** A start by the Helper brings the agent up; false: nothing comes of it. */
@@ -200,13 +213,30 @@ export type WorldOptions = {
    *  cannot be asked any more once the Restart is under way (from the second question on). */
   chosenLoginGone?: boolean | 'unreadable-later'
   /** Its own claude started a second claude in its folder, which lives on when its parent ends.
-   *  `'detached'`: that one already sits under the computer's first process, so nothing says whose it is. */
-  ownSecondClaude?: boolean | 'detached'
+   *  `'detached'`: that one already sits under the computer's first process, so nothing says whose it is.
+   *  `'under-launcher'`: its launcher started it, beside its claude.
+   *  `'started-later'`: it is started while the Restart runs, after the Helper's first look. */
+  ownSecondClaude?: boolean | 'detached' | 'under-launcher' | 'started-later'
   /** The server that says which service the agent runs on does not answer any more: nobody (`'down'`),
    *  or only the launcher's own question (`'launcher-down'`), which then stays on what it has.
    *  `'late'`: it does not answer the first question, the Helper's before anything is ended, and answers
    *  everybody from then on (an outage that is over a moment later). */
   brainServer?: 'ok' | 'down' | 'launcher-down' | 'late'
+  // -- RESTARTFIX8: what the review of round 7 met ----------------------------------------------------
+  /** Another person uses the agent: their lane runs, below the agent's connector, in its own folder. */
+  lane?: boolean
+  /** The agent started another agent from its Bash tool. `'in-its-folder'`: and that one's claude runs
+   *  in THIS agent's folder, where every new start of this agent waits for it. */
+  otherAgent?: boolean | 'in-its-folder'
+  /** The agent started a claude in another folder than its own. */
+  claudeElsewhere?: boolean
+  /** With `provider`: the owner chooses the other provider while the Restart runs, after the Helper
+   *  asked the server which one it is and before the launcher that comes up asks. */
+  providerChangesDuring?: boolean
+  /** The saved login chosen for it (`savedLogin`) is there, and a file that has to go with it cannot be
+   *  carried: every new start of its claude refuses, its own launcher's too (the parts that
+   *  lib/helper-account-launch.mjs names). It was all right when the agent started. */
+  loginBlocked?: 'login_settings' | 'login_instructions' | 'login_files' | 'login_conversation'
 }
 
 type Proc = { ppid: number; cmd: string; at: number; env: Record<string, string>; cwd: string; provider?: string | null; outlives?: boolean }
@@ -338,6 +368,8 @@ export function restartWorld(opts: WorldOptions = {}) {
   /** The saved login the owner chose is gone from this computer (set once the agent runs: it was there then). */
   let loginGone = false
   let loginQuestions = 0
+  /** A file that goes with the chosen login cannot be carried any more (set once the agent runs). */
+  let loginBlocked = false
   /** Who the server no longer tells which service the agent runs on (set once the agent runs). */
   let brainDown: 'nobody' | 'launcher' | 'all' = 'nobody'
   /**
@@ -437,7 +469,8 @@ export function restartWorld(opts: WorldOptions = {}) {
       fs.rm(SUPERVISOR)
     }
     // The saved login chosen for it is gone: its start refuses (lib/helper-account-launch.mjs applyHelperAccount).
-    if (loginGone && savedApplies(l.env)) return givesUp()
+    // So it does when a file that has to go with that login cannot be carried (carryGuardrails).
+    if ((loginGone || loginBlocked) && savedApplies(l.env)) return givesUp()
     // Which service it runs on is asked of the server before every start (bin/hoai-core.mjs applyBrain).
     if (brainDown === 'nobody') l.brain = providerNow
     else if (typeof l.brain !== 'string') {
@@ -568,12 +601,34 @@ export function restartWorld(opts: WorldOptions = {}) {
   // lives on when its parent ends. Detached, it sits under the computer's first process already.
   if (o.ownSecondClaude && daemon && procs.has(daemon.claudePid)) {
     procs.set(SECOND_CLAUDE_PID, {
-      ppid: o.ownSecondClaude === 'detached' ? 1 : daemon.claudePid, cmd: "claude -p 'summarise the notes'", at: T0 - 10 * MIN,
+      ppid: o.ownSecondClaude === 'detached' ? 1 : o.ownSecondClaude === 'under-launcher' ? ([...launchers.keys()].find((pid) => procs.has(pid)) ?? 1) : daemon.claudePid, cmd: "claude -p 'summarise the notes'", at: T0 - 10 * MIN,
       env: { HOME, USER, PATH: AGENT_PATH }, cwd: AVA, outlives: true,
     })
   }
+  /** Set while that second claude has still to be started: while the Helper tries the programs of the proof. */
+  let secondComes = o.ownSecondClaude === 'started-later' && procs.delete(SECOND_CLAUDE_PID)
+  const startSecondNow = () => {
+    if (!secondComes || !daemon || !procs.has(daemon.claudePid)) return
+    secondComes = false
+    procs.set(SECOND_CLAUDE_PID, { ppid: daemon.claudePid, cmd: "claude -p 'summarise the notes'", at: clock.now(), env: { HOME, USER, PATH: AGENT_PATH }, cwd: AVA, outlives: true })
+  }
+  // What the agent started that is not part of its own session. Each is detached: it lives on when what
+  // started it ends, under the computer's first process. With the agent down it sits there already.
+  const daemonUp = daemon !== null && procs.has(daemon.pid)
+  if (o.lane) {
+    procs.set(LANE_PID, { ppid: daemonUp ? daemon!.pid : 1, cmd: `node ${ROOT}/bin/hoai-lane.mjs run --assistant 912 --lane person-7`, at: T0 - 40 * MIN, env: { HOME, USER, PATH: AGENT_PATH }, cwd: AVA, outlives: true })
+    procs.set(LANE_CLAUDE_PID, { ppid: LANE_PID, cmd: 'claude --strict-mcp-config --session-id of-person-7', at: T0 - 39 * MIN, env: { HOME, USER, PATH: AGENT_PATH }, cwd: `${HOME}/.bgos-agent/912/people/person-7/work` })
+  }
+  if (o.otherAgent) {
+    procs.set(OTHER_AGENT_PID, { ppid: daemonUp ? daemon!.claudePid : 1, cmd: `node ${ROOT}/bin/hoai-core.mjs --keep-alive`, at: T0 - 30 * MIN, env: { HOME, USER, PATH: AGENT_PATH }, cwd: `${HOME}/hoai-agents/bea`, outlives: true })
+    procs.set(OTHER_AGENT_CLAUDE_PID, { ppid: OTHER_AGENT_PID, cmd: 'claude --session-id of-agent-913', at: T0 - 29 * MIN, env: { HOME, USER, PATH: AGENT_PATH }, cwd: o.otherAgent === 'in-its-folder' ? AVA : `${HOME}/hoai-agents/bea` })
+  }
+  if (o.claudeElsewhere && daemonUp) {
+    procs.set(ELSEWHERE_CLAUDE_PID, { ppid: daemon!.claudePid, cmd: "claude -p 'tidy the notes'", at: T0 - 8 * MIN, env: { HOME, USER, PATH: AGENT_PATH }, cwd: `${HOME}/notes`, outlives: true })
+  }
   // What was true when the agent started and is not any more.
   if (o.chosenLoginGone === true) loginGone = true
+  if (o.loginBlocked) loginBlocked = true
   if (o.brainServer === 'down') brainDown = 'all'
   if (o.brainServer === 'launcher-down') brainDown = 'launcher'
 
@@ -614,7 +669,8 @@ export function restartWorld(opts: WorldOptions = {}) {
         fs.rm(SUPERVISOR)
         continue
       }
-      for (const [child, p] of [...procs]) if (p.ppid === pid) endTree(child)
+      // Its claude alone: what else it started lives on.
+      for (const [child, p] of [...procs]) if (p.ppid === pid && !p.outlives) endTree(child)
       startSession(pid, clock.now())
     }
   })
@@ -658,7 +714,8 @@ export function restartWorld(opts: WorldOptions = {}) {
     fs.rm(`${STATE_DIR}/supervisor-generation`)
   }
   const serviceNotices = () => {
-    if (!serviceWants || launcherRuns() || [...procs.values()].some((p) => p.cmd.startsWith('claude'))) return
+    // Its run.sh waits for a claude in the agent's own folder, and for no other (bin/bgos-agent).
+    if (!serviceWants || launcherRuns() || [...procs.values()].some((p) => p.cmd.startsWith('claude') && p.cwd === AVA)) return
     serviceWants = false
     startedByService()
   }
@@ -711,7 +768,13 @@ export function restartWorld(opts: WorldOptions = {}) {
     if (brainDown === 'all' || (o.brainServer === 'late' && brainAsks.length === 1)) return { status: 500, json: { message: 'Internal Server Error' } }
     // Only the pairing the agent itself runs with is answered.
     if (pairing !== (o.startedWith === 'own-pairing' ? OWN_PAIRING_TOKEN : 'agent-secret-912')) return { status: 401, json: { code: 'pairing_invalid' } }
-    return { status: 200, json: providerNow === OTHER_PROVIDER ? OTHER_BRAIN : providerNow ? BRAIN : { source: 'account', version: 1 } }
+    const said = { status: 200, json: providerNow === OTHER_PROVIDER ? OTHER_BRAIN : providerNow ? BRAIN : { source: 'account', version: 1 } }
+    if (o.providerChangesDuring && providerNow !== OTHER_PROVIDER) {
+      // The Helper has its answer. A moment later the owner chooses another one, before any start.
+      providerNow = OTHER_PROVIDER
+      meant.session = identityOf(sessionEnvOf(firstEnv))
+    }
+    return said
   })
   /** A start the Helper made: the words it gave, and whether a shell of the person's ran them. */
   const started = (file: string, args: readonly string[], env: Record<string, string>, dir: string | undefined) => {
@@ -783,6 +846,7 @@ export function restartWorld(opts: WorldOptions = {}) {
     },
     exec: async (file: string, args: string[], eo?: { timeoutMs?: number }) => {
       if (o.slow) clock.advance(file === 'ps' ? 10_000 : args[0] === 'print' ? 19_000 : 0)
+      if (o.foldersTakeMs && ((file === 'lsof' && args.includes('cwd')) || file === 'readlink')) clock.advance(o.foldersTakeMs)
       if (file === 'ps' && listFails) return answer(1, '', 'ps: busy')
       if (file === 'ps') return answer(0,`${[psLine(1, 0, '/sbin/init', lstart(0)), ...[...procs].map(([pid, p]) => psLine(pid, p.ppid, p.cmd || '?', lstart(p.at)))].join('\n')}\n`)
       if (file === 'powershell.exe' && args.includes('-Command')) return answer(0, winRows())
@@ -797,6 +861,7 @@ export function restartWorld(opts: WorldOptions = {}) {
       }
       ran.push(`${file} ${args.join(' ')}`)
       if (args[0] === '--version') {
+        startSecondNow()
         if (/node$/.test(file)) return nodeRuns(file) ? answer(0, `${NODE_VERSION}\n`) : answer(fs.exists(file) ? 134 : null, '', 'dyld: Library not loaded')
         return fs.exists(file) ? answer(0, '2.1.330 (Claude Code)\n') : { ...answer(null), error: 'spawn ENOENT' }
       }
@@ -873,7 +938,8 @@ export function restartWorld(opts: WorldOptions = {}) {
       } else endTree(pid)
       if (claude && o.listFailsAfterEnd) listFails = true
       const l = launchers.get(parent)
-      if (!p.cmd.startsWith('claude') || !l || !procs.has(parent)) return serviceNotices()
+      // A launcher waits for the claude of its session alone, not for another one it started.
+      if (!p.cmd.startsWith('claude --resume') || !l || !procs.has(parent)) return serviceNotices()
       if (l.mode === 'hung') return
       const asked = l.mode === 'acts' && fs.files.has(MARKER)
       if (l.keepAlive || asked) {
@@ -919,6 +985,13 @@ export function restartWorld(opts: WorldOptions = {}) {
       if (applies && (loginGone || (o.chosenLoginGone === 'unreadable-later' && loginQuestions > 1))) throw new Error('account_profile_unavailable')
       return applies ? SAVED_LOGIN_DIR : env.CLAUDE_CONFIG_DIR || null
     },
+    // Would a launcher that starts now refuse what has to go with that login (the same module's
+    // checkAccountStart)? The real one reads the disk, and has its own tests on a real one.
+    checkAccountStart: ({ env }: { env: Record<string, string | undefined> }) => {
+      if (loginBlocked && savedChosen && !env.BGOS_CREDENTIALS_PATH) {
+        throw Object.assign(new Error('account_profile_unavailable'), { part: o.loginBlocked, words: 'a file that goes with it cannot be carried' })
+      }
+    },
     // A Helper that says nothing of the saved logins runs their watcher: here it has nothing to look at.
     ...(o.helperLogins === 'unset' ? { accountPorts: { list: () => [], probe: async () => true } } : {}),
   }
@@ -952,6 +1025,10 @@ export function restartWorld(opts: WorldOptions = {}) {
     strangerRuns: () => procs.has(STRANGER_PID),
     /** Does the second claude the agent's own claude started still run? */
     secondClaudeRuns: () => procs.has(SECOND_CLAUDE_PID),
+    /** What ran before the Restart and is not part of the agent's own session, of other people and agents. */
+    notItsOwn: () => before.pids.filter((pid) => NOT_ITS_OWN_PIDS.includes(pid)),
+    /** Those of them that are gone, or that the Helper sent any signal at all. */
+    disturbed: () => before.pids.filter((pid) => NOT_ITS_OWN_PIDS.includes(pid) && (!procs.has(pid) || kills.some(([to]) => to === pid))),
     /** The environment the agent's launcher runs with now, or null. */
     launcherEnv: () => [...launchers].find(([pid]) => procs.has(pid))?.[1].env ?? null,
     /** The pairings shown to the server when it was asked which service the agent runs on. */

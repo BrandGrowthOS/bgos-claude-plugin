@@ -271,6 +271,10 @@ test("RESTARTFIX6 finding 5: a claude in the agent's folder that is not its own 
   const deeper = [...without600, { pid: 510, ppid: 501, command: '/bin/zsh -c claude -p x', startedAtMs: 3_500 }, { pid: 511, ppid: 510, command: 'claude -p x', startedAtMs: 3_600 }]
   cwds[511] = '/agents/ava'
   assert.equal(await ask({ processes: deeper }), null)
+  // RESTARTFIX8: through another supervisor it is that one's session, which no Restart of this agent ends.
+  for (const script of ['hoai-core.mjs --keep-alive', 'hoai-lane.mjs run']) {
+    assert.equal(await ask({ processes: deeper.map((p) => (p.pid === 510 ? { ...p, command: `node /plugins/hoai/0.92.38/bin/${script}` } : p)) }), 511, script)
+  }
   delete cwds[511]
   // A claude somewhere else is nobody's business; one of another user is not looked at.
   assert.equal(await ask({ cwd: '/agents/bea' }), null)

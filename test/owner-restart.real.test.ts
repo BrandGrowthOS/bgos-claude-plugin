@@ -278,6 +278,45 @@ test('an old launcher that ignores the marker and keeps the old version up is en
   assert.deepEqual(run.stray, [])
 })
 
+test("RESTARTFIX8 finding 1: another person's lane and another agent it started run on through a Restart, and a second claude of its own in its folder is ended", { skip: !POSIX, timeout: 90_000 }, async (t) => {
+  const s = scratch(t)
+  const oldCore = pluginAt(s, OLD, 'no')
+  pluginAt(s, CURRENT, 'yes')
+  const bin = dirname(oldCore)
+  const [lane, other] = [join(s.home, '.bgos-agent', 'people', '7', 'work'), join(s.home, 'hoai-agents', 'bea')]
+  for (const dir of [lane, other]) mkdirSync(dir, { recursive: true })
+  const idle = join(bin, 'idle.mjs')
+  writeFileSync(idle, 'setInterval(() => {}, 1000)\n')
+  // A supervisor of its own, as hoai-lane.mjs and hoai-core.mjs are: it runs one claude where it is started.
+  const supervisor = `import { spawn } from 'node:child_process'\nspawn(process.execPath, [${JSON.stringify(idle)}], { argv0: 'claude', stdio: 'ignore' })\nsetInterval(() => {}, 1000)\n`
+  const [laneScript, otherScript] = [join(bin, 'hoai-lane.mjs'), join(s.root, 'bea-plugin', 'bin', 'hoai-core.mjs')]
+  mkdirSync(dirname(otherScript), { recursive: true })
+  writeFileSync(laneScript, supervisor)
+  writeFileSync(otherScript, supervisor)
+  // The connector starts the lane (server.ts); the agent's claude starts the other agent and a claude beside itself.
+  writeFileSync(join(bin, 'server.mjs'), `import { spawn } from 'node:child_process'\n${DAEMON}\nspawn(process.execPath, [${JSON.stringify(laneScript)}], { cwd: ${JSON.stringify(lane)}, detached: true, stdio: 'ignore' }).unref()\n`)
+  writeFileSync(join(bin, 'claude.mjs'), `${CLAUDE}\nspawn(process.execPath, [${JSON.stringify(otherScript)}], { cwd: ${JSON.stringify(other)}, detached: true, stdio: 'ignore' })\nspawn(process.execPath, [${JSON.stringify(idle)}, 'beside'], { argv0: 'claude', stdio: 'ignore' })\n`)
+  spawn(process.execPath, [oldCore], { cwd: s.folder, stdio: 'ignore', env: s.env })
+  await until(() => json(join(s.pluginState, 'agent-state.json'))?.runningVersion === OLD, 'the old daemon')
+  await until(() => json(s.record)?.childPid, 'its start record')
+  const pidsOf = (words: (command: string) => boolean) => ours(s.root).filter((p) => words(p.command)).map((p) => p.pid).sort()
+  const beside = (command: string) => command.startsWith('claude ') && command.endsWith(' beside')
+  const theirs = (command: string) => command.includes(laneScript) || command.includes(otherScript) || (command.startsWith('claude ') && command.endsWith(idle))
+  const before = await until(() => { const pids = pidsOf(theirs); return pids.length === 4 && pidsOf(beside).length === 1 ? pids : null }, 'the lane, the other agent and the second claude')
+
+  const run = context(s)
+  await runOwnerRestartJob(run.ctx as any, 'rst-1', JOB)
+
+  const terminal = run.posts.at(-1)
+  assert.equal(terminal.state, 'done', `${JSON.stringify(terminal)}\n${run.logs.join('\n')}`)
+  assert.equal(json(join(s.pluginState, 'agent-state.json')).runningVersion, CURRENT)
+  // The old launcher brings its claude back once before it is ended, and that one starts its own set beside these.
+  const after = pidsOf(theirs)
+  assert.deepEqual(before.filter((pid) => !after.includes(pid)), [], `the lane and the other agent are the same processes still\n${run.logs.join('\n')}`)
+  assert.deepEqual(pidsOf(beside), [], 'the second claude of its own in its folder is ended')
+  assert.deepEqual(run.stray, [])
+})
+
 test('RESTARTFIX5: an agent whose launcher recorded no start is left running, exactly as it was, and the owner is told why', { skip: !POSIX, timeout: 90_000 }, async (t) => {
   const s = scratch(t)
   // An older hoai: it runs the agent and writes no start record.

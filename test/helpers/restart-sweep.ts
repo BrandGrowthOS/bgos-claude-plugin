@@ -16,6 +16,10 @@
  *   - a person's own claude in its folder is never signalled;
  *   - a login chosen for the agent that is gone: nothing at all is touched, and the owner is told (RESTARTFIX7);
  *   - a second claude in its folder that nothing ties to the agent is never signalled (RESTARTFIX7);
+ *   - another person's lane, another agent it started and a claude of its own in another folder are never
+ *     signalled and run on, whatever becomes of the agent (RESTARTFIX8);
+ *   - a login chosen for the agent whose files cannot be carried: nothing at all is touched, and the owner
+ *     is told (RESTARTFIX8);
  *   - no environment is read from outside, no start goes through the person's shell;
  *   - no key and no pairing secret in anything the Helper said or wrote;
  *   - the job ends inside its own time.
@@ -27,7 +31,7 @@ import assert from 'node:assert/strict'
 import type { TestContext } from 'node:test'
 
 import { NO_START_RECORD } from '../../lib/start-record.mjs'
-import { AVA, SECOND_CLAUDE_PID, STRANGER_PID, assertNoSecrets, restartWorld, type WorldOptions } from './restart-world.ts'
+import { AVA, NOT_ITS_OWN_PIDS, SECOND_CLAUDE_PID, STRANGER_PID, assertNoSecrets, restartWorld, type WorldOptions } from './restart-world.ts'
 
 /** What runs, and how its launcher takes a request. */
 export const RUNNING: WorldOptions[] = [
@@ -115,6 +119,13 @@ export const ALSO: WorldOptions[] = [
   { brainServer: 'down' },
   { provider: true, brainServer: 'late' },
   { provider: 'changed', brainServer: 'late' },
+  // RESTARTFIX8: what the review of round 7 met.
+  { lane: true },
+  { ownSecondClaude: 'under-launcher', lane: true },
+  { otherAgent: true, claudeElsewhere: true },
+  { otherAgent: 'in-its-folder' },
+  { savedLogin: true, helperLogins: 'unset', loginBlocked: 'login_instructions' },
+  { provider: true, providerChangesDuring: true },
 ]
 
 /** The job's own time (lib/watcher-core.mjs OWNER_RESTART_DEADLINE_MS), which no combination may pass. */
@@ -156,7 +167,7 @@ export async function sweep(t: TestContext, combinations: Iterable<WorldOptions>
     const after = w.sessions()
     const now = w.accountNow()
     const untouched = w.ended().length === 0 && w.spawns.length === 0 && w.serviceStarts().length === 0 && w.asked() === 0 && JSON.stringify(w.pids()) === JSON.stringify(w.before.pids)
-    const strangers = [STRANGER_PID, STRANGER_PID - 1]
+    const strangers = [STRANGER_PID, STRANGER_PID - 1, ...NOT_ITS_OWN_PIDS]
     /** The very claude and connector that ran before still run. (A second claude its claude started is
      *  not the session: it may be ended for a start that then is not made.) */
     const sameSession = w.before.pids.filter((pid) => pid !== 4242 && !strangers.includes(pid) && pid !== SECOND_CLAUDE_PID).every((pid) => w.pids().includes(pid)) && ranBefore === 1
@@ -184,6 +195,7 @@ export async function sweep(t: TestContext, combinations: Iterable<WorldOptions>
     assert.equal(w.spawns.some((s) => s.throughShell && !opts.tmuxRunsShell), false, `a start went through the person's shell: ${all}`)
     assert.equal(w.kills.some(([pid]) => strangers.includes(pid)), false, `a person's own claude was signalled: ${all}`)
     if (opts.stranger) assert.equal(w.strangerRuns(), true, `a person's own claude was ended: ${all}`)
+    assert.deepEqual(w.disturbed(), [], `another person's lane, another agent or a claude elsewhere was touched: ${all}`)
     // A claude in its folder under the computer's first process could be anybody's.
     if (opts.ownSecondClaude === 'detached') assert.equal(w.kills.some(([pid]) => pid === SECOND_CLAUDE_PID), false, `a claude nothing ties to the agent was signalled: ${all}`)
     // Rule 3: the Helper's own start is compared with the record before anything is ended, so what it
@@ -215,6 +227,14 @@ export async function sweep(t: TestContext, combinations: Iterable<WorldOptions>
       assert.ok(untouched && w.kills.length === 0, `the login chosen for it is gone, and something was touched: ${all}`)
       assert.equal(w.notice()?.reason, 'not_started', `the login chosen for it is gone, and the owner is not told why: ${all}`)
       count('refused: the login chosen for it is gone, nothing touched')
+      continue
+    }
+    // RESTARTFIX8 finding 2: the same, for a login that is there and whose files cannot be carried.
+    if (opts.loginBlocked && opts.savedLogin && !opts.startedWith && opts.choosesLater !== 'own') {
+      assert.equal(terminal.state, 'failed', all)
+      assert.ok(untouched && w.kills.length === 0, `the files of the login chosen for it cannot be carried, and something was touched: ${all}`)
+      assert.deepEqual([w.notice()?.reason, w.notice()?.what], ['not_started', [opts.loginBlocked]], `the owner is not told which file: ${all}`)
+      count('refused: the files of the login chosen for it cannot be carried, nothing touched')
       continue
     }
     if (terminal.state === 'done') {

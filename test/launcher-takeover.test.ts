@@ -12,7 +12,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { HANDOFF_LOCK_FILE_NAME, HANDOFF_LOCK_STALE_MS, askOwnClaudesToEnd, endOldSession, ownClaudesStillThere, readLauncher, restartNotCarriedOut } from '../lib/launcher-takeover.mjs'
-import { ownClaudesBelow } from '../lib/process-tree.mjs'
+import { ownClaudesBelow, ownClaudesInFolder } from '../lib/process-tree.mjs'
 import * as agentRestart from '../lib/agent-restart.mjs'
 import * as launcherTakeover from '../lib/launcher-takeover.mjs'
 import { readVbsString, vbsString } from '../lib/win32-script-text.mjs'
@@ -212,31 +212,81 @@ const SECOND = { pid: 21, ppid: 20, command: "claude -p 'summarise the notes'", 
 /** One more, started from a job of the agent's claude: below a shell, two levels down. */
 const THIRD = { pid: 41, ppid: 40, command: '/usr/local/bin/claude --print x', startedAtMs: T0 - 5 * MIN }
 
-test('RESTARTFIX7 finding 4: every claude below one of the agent\'s own is ended with its session, and nothing else below it', async () => {
-  const w = world({ procs: [...world().procs.values(), SECOND, THIRD] })
-  assert.deepEqual(await w.run(), { ended: true, gone: { pids: [10, 20, 30, 21, 41], atMs: T0 } })
-  assert.deepEqual(w.kills, ['SIGTERM 10', 'SIGTERM 20', 'SIGTERM 30', 'SIGTERM 21', 'SIGTERM 41'])
-  assert.deepEqual([...w.procs.keys()], [15, 40, 50, 60], "its job, and the other agent's session, are left alone")
+/** Where each claude runs, as `lsof` says it; the rest of the question is nobody's here. */
+const runsIn = (cwds: Record<number, string>, asked: string[] = []) => async (file: string, args: readonly string[]) => {
+  asked.push(`${file} ${args.join(' ')}`)
+  if (file === 'readlink') {
+    const cwd = cwds[Number(/^\/proc\/(\d+)\/cwd$/.exec(args[0] ?? '')?.[1])]
+    return answer(cwd ? 0 : 1, cwd ? `${cwd}\n` : '')
+  }
+  const pids = String(args[args.indexOf('-p') + 1]).split(',').map(Number).filter((pid) => cwds[pid])
+  return answer(pids.length > 0 ? 0 : 1, pids.map((pid) => `p${pid}\nfcwd\nn${cwds[pid]}\n`).join(''))
+}
 
-  // Its launcher gone: what is proven is its claude alone, and the second one is found below that.
-  const noLauncher = [...world().procs.values()].filter((p) => p.pid !== 10 && p.pid !== 15).map((p) => (p.pid === 20 ? { ...p, ppid: 1 } : p))
-  const own = { pid: 20, command: 'claude --resume x', startedAtMs: T0 - 60 * MIN }
-  const gone = world({ procs: [...noLauncher, SECOND, THIRD] })
-  assert.equal((await gone.run([own])).ended, true)
-  assert.deepEqual(gone.kills, ['SIGTERM 20', 'SIGTERM 30', 'SIGTERM 21', 'SIGTERM 41'])
-  // What is not provably its own is never signalled: a number handed out again (older than the claude it
-  // sits under), a start that cannot be read, and a claude under the computer's first process.
+test('RESTARTFIX8 finding 1: the old session ends with the claudes its caller names, and nothing else that runs below it', async () => {
+  // Which of those a Restart may end takes a look at the folder each runs in (ownClaudesInFolder), so it
+  // is the caller's to say. Round 7 ended every claude below: a lane, another agent.
+  const w = world({ procs: [...world().procs.values(), SECOND, THIRD] })
+  const noted = { pid: SECOND.pid, command: SECOND.command, startedAtMs: SECOND.startedAtMs }
+  assert.deepEqual(await w.run([], [noted]), { ended: true, gone: { pids: [10, 20, 30, 21], atMs: T0 } })
+  assert.deepEqual(w.kills, ['SIGTERM 10', 'SIGTERM 20', 'SIGTERM 30', 'SIGTERM 21'])
+  assert.deepEqual([...w.procs.keys()], [15, 40, 50, 60, 41], "its job, the claude nobody named and the other agent's session are left alone")
+  const none = world({ procs: [...world().procs.values(), SECOND, THIRD] })
+  assert.equal((await none.run()).ended, true)
+  assert.deepEqual(none.kills, ['SIGTERM 10', 'SIGTERM 20', 'SIGTERM 30'])
+})
+
+test("RESTARTFIX8 finding 1: ownClaudesInFolder names the agent's own claudes in its own folder, and no lane, no other agent, nothing elsewhere", async () => {
+  const HERE = '/agents/ava'
+  const at = (min: number) => T0 - min * MIN
+  const procs: Proc[] = [
+    ...world().procs.values(), SECOND, THIRD,
+    // Started by its own claude, in another folder.
+    { pid: 22, ppid: 20, command: 'claude -p notes', startedAtMs: at(9) },
+    // A person's lane: the agent's connector starts its supervisor, that one starts their claude.
+    { pid: 70, ppid: 30, command: 'node /home/kc/plugin/bin/hoai-lane.mjs run --assistant 912 --lane 7', startedAtMs: at(40) },
+    { pid: 71, ppid: 70, command: 'expect -c y', startedAtMs: at(40) },
+    { pid: 72, ppid: 71, command: 'claude --session-id z', startedAtMs: at(40) },
+    // Another agent, started from its own claude's shell.
+    { pid: 80, ppid: 40, command: '/opt/node/bin/node "/home/kc/plugin/bin/hoai-core.mjs" --keep-alive', startedAtMs: at(30) },
+    { pid: 81, ppid: 80, command: 'claude --session-id w', startedAtMs: at(30) },
+  ]
+  const cwds: Record<number, string> = { 20: HERE, 21: HERE, 41: `${HERE}/`, 22: '/home/kc/notes', 60: HERE, 72: '/lanes/7/work', 81: '/agents/bea' }
+  const roots = [10, 20, 30].map((pid) => ({ pid, startedAtMs: procs.find((p) => p.pid === pid)!.startedAtMs }))
+  const ask = async (over: Record<string, unknown> = {}, list: Proc[] = procs, where = cwds, asked: string[] = []) =>
+    (await ownClaudesInFolder({ processes: list, roots, cwd: HERE, platform: 'darwin', exec: runsIn(where, asked) as any, realpath: (p: string) => p, ...over })).map((p) => p.pid).sort((a, b) => a - b)
+  const asked: string[] = []
+  assert.deepEqual(await ask({}, procs, cwds, asked), [21, 41])
+  assert.deepEqual(asked.map((line) => line.replace(/-p (\S+)/, (_, pids) => `-p ${pids.split(',').sort().join(',')}`)), ['lsof -a -d cwd -p 21,22,41 -Fn'], 'one question, about its own claudes alone')
+  assert.deepEqual(await ask({ platform: 'linux' }), [21, 41])
+  assert.deepEqual(await ownClaudesInFolder({ processes: procs, roots: [roots[1]!], cwd: HERE, platform: 'darwin', exec: runsIn({ 21: HERE }) as any }), [{ pid: 21, command: SECOND.command, startedAtMs: SECOND.startedAtMs }])
+  // The session of another supervisor is that supervisor's, also in this very folder.
+  assert.deepEqual(await ask({}, procs, { ...cwds, 72: HERE, 81: HERE }), [21, 41])
+  // Only a supervisor that RUNS one of the two scripts: a shell or a claude whose text names it is not.
+  for (const command of ["/bin/zsh -c 'claude -p \"read bin/hoai-core.mjs\"'", 'bash -lc node /p/bin/hoai-lane.mjs', 'claude -p look at hoai-lane.mjs']) {
+    const list = procs.map((p) => (p.pid === 40 ? { ...p, command } : p)).filter((p) => p.pid !== 80)
+    assert.deepEqual(await ask({}, list), [21, 41], command)
+  }
+  // The folder through a link: by its real path too.
+  assert.deepEqual(await ask({ cwd: '/link/ava', realpath: (p: string) => (p === '/link/ava' ? HERE : p) }), [21, 41])
+  // A folder that cannot be read is no proof that it is the agent's, and then nothing is ended for it.
+  assert.deepEqual(await ask({}, procs, { 21: HERE }), [21])
+  assert.deepEqual(await ask({ exec: (async () => ({ ...answer(1), code: null })) as any }), [])
+  // Windows says of no process where it runs, and no start there waits for another claude.
+  assert.deepEqual(await ask({ platform: 'win32' }), [])
+  // Nothing below it, or no listing: nothing is asked.
+  asked.length = 0
+  assert.deepEqual(await ask({}, [...world().procs.values()], cwds, asked), [])
+  assert.deepEqual(await ask({ processes: null }, procs, cwds, asked), [])
+  assert.deepEqual(asked, [])
+  // Not provably its own: a number handed out again (older than the claude it sits under), a start that
+  // cannot be read, one under the computer's first process, one below another agent's claude.
   for (const [name, second] of [
     ['older than its parent', { ...SECOND, startedAtMs: T0 - 90 * MIN }],
     ['its start was not read', { ...SECOND, startedAtMs: null }],
     ["under the computer's first process", { ...SECOND, ppid: 1 }],
     ["below another agent's claude", { ...SECOND, ppid: 60 }],
-  ] as Array<[string, Proc]>) {
-    const other = world({ procs: [...noLauncher, second] })
-    assert.equal((await other.run([own])).ended, true, name)
-    assert.deepEqual(other.kills, ['SIGTERM 20', 'SIGTERM 30'], name)
-    assert.equal(other.procs.has(21), true, name)
-  }
+  ] as Array<[string, Proc]>) assert.deepEqual(await ask({}, [...world().procs.values(), second]), [], name)
 })
 
 test('finding 4: a second claude noted at the first look is ended after its parent is gone, only while it is the same process', async () => {
@@ -302,14 +352,14 @@ test('finding 4: on Windows nothing waits for another claude in the folder, so n
   const own = { pid: 20, command: 'claude --resume x', startedAtMs: T0 - 60 * MIN }
   // Its launcher gone, so that only its claude and its connector are named: the same listing on both.
   const noLauncher = [...world().procs.values()].filter((p) => p.pid !== 10 && p.pid !== 15).map((p) => (p.pid === 20 ? { ...p, ppid: 1 } : p))
-  const win = world({ procs: [...noLauncher, SECOND, THIRD], platform: 'win32' })
+  const win = world({ procs: [...noLauncher, SECOND], platform: 'win32' })
   const out = await win.run([own], noted)
-  assert.equal(win.kills.some((k) => / (21|41)$/.test(k)), false, `a claude below its own was signalled: ${win.kills.join(', ')}, ${JSON.stringify(out)}`)
-  assert.deepEqual([win.procs.has(21), win.procs.has(41)], [true, true])
-  // Control: the same on a Mac ends both with the session.
-  const mac = world({ procs: [...noLauncher, SECOND, THIRD] })
+  assert.equal(win.kills.some((k) => / 21$/.test(k)), false, `a claude below its own was signalled: ${win.kills.join(', ')}, ${JSON.stringify(out)}`)
+  assert.equal(win.procs.has(21), true)
+  // Control: the same on a Mac ends it with the session.
+  const mac = world({ procs: [...noLauncher, SECOND] })
   await mac.run([own], noted)
-  assert.deepEqual([mac.kills.includes('SIGTERM 21'), mac.kills.includes('SIGTERM 41')], [true, true])
+  assert.equal(mac.kills.includes('SIGTERM 21'), true)
 })
 
 test('finding 4: ownClaudesBelow is every claude below a proven process, link by link, and never the proven ones themselves', () => {

@@ -5326,7 +5326,8 @@ if (isRunAsMain()) {
       process.exitCode = code
     })
     .catch((err) => {
-      console.error(`[hoai] fatal: ${err?.message ?? err}`)
+      // `words`: which file stopped a start on a saved login (lib/helper-account-launch.mjs).
+      console.error(`[hoai] fatal: ${err?.message ?? err}${err?.words ? ` (${err.words})` : ''}`)
       process.exitCode = 1
     })
 }
