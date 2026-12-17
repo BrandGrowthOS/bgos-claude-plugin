@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { findOwnAttachedKey, floorKey, floorStateRoot, pidIsAlive, sessionFolders } from '../lib/floor-state.mjs'
-import { GROUP_LANE_ENV, PRIVATE_TOOL_MATCHER, helperStartedInTurn, privateAgentsPath, privateMarkerPath, privateOwnTurnPath, privatePromptHash, privateRawCardPrompt, privateTurnRecord, privateUnservedPath, readPrivateJson, writePrivateJson } from '../lib/private-turn.mjs'
+import { GROUP_LANE_ENV, PRIVATE_TOOL_MATCHER, PRIVATE_TURN_AFTER_NONE, helperStartedInTurn, privateAgentsPath, privateMarkerPath, privateOwnTurnPath, privatePromptHash, privateRawCardPrompt, privateTurnRecord, privateUnmarkedPath, privateUnservedPath, readPrivateJson, writePrivateJson } from '../lib/private-turn.mjs'
 import { describeHookError, logHookFailure, noteBlockedPrompt } from '../lib/private-turn-failure.mjs'
 
 const envText = (env, name) => (env && typeof env[name] === 'string' ? env[name].trim() : '')
@@ -49,6 +49,7 @@ function describeEntry({ key, state, pid, projectDir }) {
  * agent's folder) never writes the agent's marker (the third review of c69224fe). Unless the marker there says that
  * session ended (`ended`, its SessionEnd hook's close): the session a /clear starts writes its own markers before the
  * daemon reads that SessionEnd line, and each says the entry it took names the ended session (the final review).
+ * `own`: every marker of this session at such keys, live or closed, for the trace of a prompt that runs unmarked.
  */
 function managedMarker(payload, env) {
   const root = floorStateRoot(env)
@@ -62,16 +63,17 @@ function managedMarker(payload, env) {
     return typeof marker?.ended === 'string' ? marker.ended : ''
   }
   const { key, seen, daemon, ended } = findOwnAttachedKey({ root, folders, transcriptPath, projectFolder, base, sessionId, endedSession })
-  if (key) return { root, path: privateMarkerPath(root, key), stale: [], holding: [], daemon, ended }
+  if (key) return { root, path: privateMarkerPath(root, key), stale: [], holding: [], own: [], daemon, ended }
   const held = new Set(seen.filter((entry) => ['other-project', 'older-daemon', 'other-session'].includes(entry.state)).map((entry) => entry.key))
   const markers = folders.map(floorKey).filter(Boolean)
     .map((candidate) => ({ key: candidate, path: privateMarkerPath(root, candidate), marker: readPrivateJson(privateMarkerPath(root, candidate), 2048) }))
     .filter((entry) => entry.marker)
   const stale = markers.filter((entry) => sessionId && entry.marker.sessionId === sessionId && entry.marker.live === true && !held.has(entry.key)).map((entry) => entry.path)
   const holding = markers.filter((entry) => sessionId && entry.marker.live === false && entry.marker.staleTurn === sessionId && !held.has(entry.key)).map((entry) => entry.path)
-  if (seen.length === 0 && markers.length === 0) return { root, path: null, why: null, stale, holding }
+  const own = markers.filter((entry) => sessionId && (entry.marker.sessionId === sessionId || entry.marker.staleTurn === sessionId) && !held.has(entry.key)).map((entry) => entry.path)
+  if (seen.length === 0 && markers.length === 0) return { root, path: null, why: null, stale, holding, own }
   const found = seen.length > 0 ? seen.map(describeEntry).join('; ') : 'none of them has a daemon attached'
-  return { root, path: null, why: `no live daemon attached to this session's folders serves its transcript ${transcriptPath || '(none named)'} (${found})`, stale, holding }
+  return { root, path: null, why: `no live daemon attached to this session's folders serves its transcript ${transcriptPath || '(none named)'} (${found})`, stale, holding, own }
 }
 
 /** What a stale close keeps of the live marker it closes: the record of its CLI turn (privateTurnRecord). */
@@ -117,6 +119,47 @@ function closeMarkers(paths, sessionId, { hold = false } = {}) {
 }
 
 /**
+ * Could this prompt be a channel card or carry one (its tag, or one this plugin puts on it)? One typed in the terminal is
+ * not: while the daemon is still starting it keeps the owner's tools, as it does once the daemon runs.
+ */
+const carriesCard = (prompt) => /<(?:channel\b|hoai-)/.test(String(prompt ?? ''))
+
+/** Is there provably no live marker at `path`: none at all, or one that reads as closed? Unreadable is no proof. */
+function markerIsClosed(path) {
+  const marker = readPrivateJson(path, 2048)
+  if (marker !== null) return marker.live !== true
+  try { statSync(path); return false } catch (error) { return error?.code === 'ENOENT' || error?.code === 'ENOTDIR' }
+}
+
+/**
+ * A prompt is about to run with no marker of its own: make sure nobody acts in it. Every live marker at `paths` is closed
+ * first, holding its CLI turn (closeMarkers); one already closed is left as it is, since the next prompt of this CLI turn
+ * names it as the gap it followed. Then a trace at each says that a prompt ran there (privateUnmarkedPath): its message may
+ * have reached the daemon in the turn before, and its forwarder line can be late or, for a payload cut short, never
+ * written, so without it the daemon would take the turn for the owner's (the review of 74fa7b15, F1). Throws when a
+ * marker stays live or a trace cannot be written: the prompt must not run then. `trace` false: the prompt is nobody
+ * else's words (carriesCard), and no fault, so it only closes.
+ */
+function prepareUnmarked(paths, sessionId, trace = true) {
+  closeMarkers(paths.filter((path) => !markerIsClosed(path)), sessionId, { hold: true })
+  if (!paths.every(markerIsClosed)) throw new Error('The private tool turn before this prompt could not be closed.')
+  for (const path of trace ? paths : []) {
+    const turnId = readPrivateJson(path, 2048)?.turnId
+    const after = typeof turnId === 'string' && turnId ? turnId : PRIVATE_TURN_AFTER_NONE
+    writePrivateJson(privateUnmarkedPath(path), { schemaVersion: 1, at: Date.now(), sessionId, after })
+  }
+}
+
+/** Best effort, at this session's Stop or end: its unmarked prompts are over. A trace nobody can read goes too. */
+function clearUnmarked(paths, sessionId) {
+  for (const path of paths) {
+    const trace = readPrivateJson(privateUnmarkedPath(path), 2048)
+    if (typeof trace?.sessionId === 'string' && trace.sessionId !== sessionId) continue
+    try { rmSync(privateUnmarkedPath(path), { force: true }) } catch { /* It names the marker before this Stop, so it bars nothing after it. */ }
+  }
+}
+
+/**
  * The marker before a prompt at `path`, for privateTurnRecord: the one there when this session wrote it (or closed it
  * holding its turn), else this session's own copy of the last one it wrote there, `interloped`: another claude session
  * of the folder, or a rival daemon's, wrote the path since (the third review of c69224fe), or it is gone or unreadable
@@ -156,8 +199,9 @@ export function recordPrivateBoundary(payload, env = process.env, report = () =>
   const target = managedMarker(payload, env)
   const sessionId = String(payload?.session_id ?? '').trim()
   const notePath = fileSafeSession(sessionId) ? privateUnservedPath(target.root, sessionId) : ''
+  if (event !== 'UserPromptSubmit') clearUnmarked(target.path ? [target.path] : target.own, sessionId)
   if (!target.path) {
-    if (event === 'UserPromptSubmit') closeMarkers(target.stale, sessionId, { hold: true })
+    if (event === 'UserPromptSubmit') prepareUnmarked(target.own, sessionId, carriesCard(payload.prompt))
     else closeMarkers([...target.stale, ...target.holding], sessionId)
     // A standalone CLI session has no managed private tools; any other session's prompt says why it has no turn,
     // here and in a note its own daemon's refusal line quotes (lib/private-turn.mjs explain).
@@ -284,25 +328,19 @@ export function invalidatePrivateBoundary(payload, env = process.env) {
   } catch { /* An unreadable payload has no folders to close. */ }
 }
 
-/** Is there provably no live marker at `path`: none at all, or one that reads as closed? Unreadable is no proof. */
-function markerIsClosed(path) {
-  const marker = readPrivateJson(path, 2048)
-  if (marker !== null) return marker.live !== true
-  try { statSync(path); return false } catch (error) { return error?.code === 'ENOENT' || error?.code === 'ENOTDIR' }
-}
-
 /**
  * A prompt whose marker could not be written: may it run with no private turn? Only when no marker from before it is
- * live, so nothing in it can act as an earlier sender. A live one is closed first, holding its CLI turn as a prompt with
- * no daemon attached does (closeMarkers). One already closed is left as it is: the next prompt of this CLI turn names it
- * as the gap it followed, which is how the daemon sees that this prompt's sender reached that turn too.
+ * live and the daemon can see that it ran (prepareUnmarked), so nothing in it can act as anyone. Never for a payload cut
+ * before it named its session when no marker of its own daemon is found: there are markers or daemons here, and which
+ * are its own cannot be told.
  */
 export function closeBeforeUnmarkedPrompt(payload, env = process.env) {
   try {
+    const sessionId = String(payload?.session_id ?? '').trim()
     const target = managedMarker(payload, env)
-    const paths = target.path ? [target.path] : target.stale
-    closeMarkers(paths.filter((path) => !markerIsClosed(path)), String(payload?.session_id ?? '').trim(), { hold: true })
-    return paths.every(markerIsClosed)
+    if (!target.path && target.why && !sessionId) return false
+    prepareUnmarked(target.path ? [target.path] : target.own, sessionId)
+    return true
   } catch { return false }
 }
 
@@ -319,16 +357,24 @@ async function recordWithRetry(payload, report) {
   }
 }
 
+/** The plain fields a payload starts with (strings whole, anything bare up to its comma), as far as they go. */
+const LEADING_FIELDS = /^\{(?:,?"[^"\\]*":(?:"(?:[^"\\]|\\.)*"|[\w.+-]+(?=,)))*/
+
 /**
  * What a payload that is not whole JSON still says when it is a prompt: the CLI writes the event and the session before
  * the prompt's text, so one cut short (or too large to read) names them. Null for any other event, which stays refused,
- * and for one whose event is not among its own leading plain fields (a tool input can quote one). `prompt` is the rest as
- * it came, for the delivery tags only.
+ * and for one whose event is not among its own leading plain fields (a tool input can quote one). `prompt` is what came
+ * of it, for the delivery tags and the card's opening tag only (noteBlockedPrompt).
  */
 function cutPrompt(raw) {
-  const head = /^\{(?:"[^"\\]*":(?:"(?:[^"\\]|\\.)*"|[\w.+-]+),)*"hook_event_name":"UserPromptSubmit"/.exec(raw.slice(0, 64 * 1024))?.[0]
+  const head = LEADING_FIELDS.exec(raw.slice(0, 64 * 1024))?.[0]
   if (!head) return null
-  try { return { ...JSON.parse(`${head}}`), prompt: raw.slice(head.length).replaceAll('\\"', '"') } } catch { return null }
+  try {
+    const fields = JSON.parse(`${head}}`)
+    if (fields.hook_event_name !== 'UserPromptSubmit') return null
+    const rest = raw.slice(head.length).replace(/^,"prompt":"/, '').replaceAll('\\"', '"')
+    return { ...fields, prompt: typeof fields.prompt === 'string' ? fields.prompt : rest }
+  } catch { return null }
 }
 
 export async function main() {
@@ -412,9 +458,9 @@ export async function main() {
       return
     }
     // Letting the next prompt run with the old marker would expose another person's profile. Exit 2 drops the prompt, so
-    // the daemon is left a note and tells its sender in the chat (createBlockedPromptNotices).
-    const noted = event === 'UserPromptSubmit' && noteBlockedPrompt(root, payload)
-    logged(noted ? 'blocked, note left so the sender is told' : 'blocked')
+    // the daemon is left a note and tells its sender in the chat (createBlockedPromptNotices), or the log says why nobody
+    // can be told.
+    logged(event === 'UserPromptSubmit' ? `blocked, ${noteBlockedPrompt(root, payload)}` : 'blocked')
     process.stderr.write(`HOAI could not establish the private tool turn (${why}). Check the local agent state directory, then retry the prompt.\n`)
     process.exitCode = 2
   }

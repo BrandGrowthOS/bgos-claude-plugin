@@ -11814,6 +11814,7 @@ const privateTurns = createPrivateTurnTracker({ ownerUserId: USER_ID, markerPath
 const blockedPromptNotices = createBlockedPromptNotices({
   root: FLOOR_STATE_ROOT,
   deliveryOfTag: privateTurns.deliveryOfTag,
+  tagOfMessage: privateTurns.tagOfMessage,
   post: async (chatId, text, messageId) => {
     await sendDaemonText(chatId, text)
     if (messageId !== null && pendingInbounds.get(chatId)?.messageId === messageId) clearInbound(chatId)

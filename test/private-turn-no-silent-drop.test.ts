@@ -17,16 +17,18 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { recordPrivateBoundary } from '../bin/hoai-private-turn-hook.mjs'
-import { floorKey, markFloorAttached } from '../lib/floor-state.mjs'
-import { createPrivateTurnTracker, privateMarkerPath, readPrivateJson, requirePrivateTurn } from '../lib/private-turn.mjs'
+import { attachedMarkerPath, floorKey, markFloorAttached } from '../lib/floor-state.mjs'
+import { createPrivateTurnTracker, privateMarkerPath, privatePromptTags, privateUnmarkedPath, readPrivateJson, requirePrivateTurn, turnAwarePrivateTurn } from '../lib/private-turn.mjs'
 import { PRIVATE_BLOCKED_NOTICE, createBlockedPromptNotices, privateBlockedDir } from '../lib/private-turn-failure.mjs'
+import { renderChannel } from './helpers/private-turn-host.ts'
 import { scratchDir } from './helpers/scratch-dirs'
 
 const HOOK = fileURLToPath(new URL('../bin/hoai-private-turn-hook.mjs', import.meta.url))
+const FORWARDER = fileURLToPath(new URL('../bin/hoai-hook.mjs', import.meta.url))
 const FAULT = pathToFileURL(fileURLToPath(new URL('./helpers/marker-fault.mjs', import.meta.url))).href
 const OWNER = 'user_owner'
 const ALICE = 'user_alice'
@@ -65,9 +67,13 @@ function agent() {
   const acting = () => {
     try { return requirePrivateTurn(tracker, [marker], OWNER).actingUserId } catch { return null }
   }
+  /** Whom a turn aware tool (list_chats, call_owner, the missions) runs as now. */
+  const aware = () => {
+    try { return turnAwarePrivateTurn({ tracker, markerPaths: [marker], ownerUserId: OWNER }).actingUserId } catch { return null }
+  }
   const logLines = (path = join(root, 'private-turn', 'hook-errors.log')) => readFileSync(path, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
   const notes = () => (existsSync(privateBlockedDir(root)) ? readdirSync(privateBlockedDir(root)) : [])
-  return { root, cwd, env, marker, tracker, deliver, hook, turn, stop, acting, logLines, notes }
+  return { root, cwd, env, marker, tracker, deliver, hook, turn, stop, acting, aware, logLines, notes }
 }
 
 test('a marker write that fails once is tried again, and the owner keeps their private turn', () => {
@@ -120,6 +126,133 @@ test("the owner's next prompt in the same CLI turn does not act over the words o
   assert.equal(a.acting(), null)
 })
 
+// The review of 74fa7b15, F1. Alice's message is queued while the owner's turn runs, so the daemon placed it in that turn
+// and forgets it at the Stop. Her prompt then runs with no marker, and until its forwarder line is read nothing but the
+// hook's own trace says so. Each way a prompt can run unmarked:
+const UNMARKED: Array<[string, (a: ReturnType<typeof agent>, payload: ReturnType<ReturnType<typeof agent>['deliver']>) => void]> = [
+  ['its marker cannot be written', (a, payload) => assert.equal(a.hook(payload, { writes: 'always' }).status, 1)],
+  ['its payload arrives cut short, so its forwarder line is never written either', (a, payload) => {
+    const cut = JSON.stringify(payload).slice(0, -2)
+    const forwarder = spawnSync(process.execPath, [FORWARDER], { env: a.env, input: cut, encoding: 'utf8' })
+    assert.equal(forwarder.status, 0, forwarder.stderr)
+    assert.equal(a.hook(cut).status, 1)
+  }],
+  ['the daemon\'s attached entry cannot be read for a moment', (a, payload) => {
+    const path = attachedMarkerPath(a.root, floorKey(a.cwd))
+    const entry = readFileSync(path, 'utf8')
+    writeFileSync(path, '')
+    try { assert.equal(a.hook(payload).status, 1) } finally { writeFileSync(path, entry) }
+  }],
+]
+for (const [how, run] of UNMARKED) {
+  test(`a queued message that runs with no marker never acts as the owner, alone or with the owner's next prompt in its turn: ${how}`, () => {
+    const a = agent()
+    a.turn(a.deliver(OWNER, '10'))
+    const alice = a.deliver(ALICE, '20')
+    a.stop()
+    assert.equal(a.aware(), OWNER, 'between turns nothing is refused')
+    run(a, alice)
+    assert.equal(a.aware(), null, 'list_chats in her turn does not run as the owner')
+    a.turn(a.deliver(OWNER, '10'))
+    assert.equal(a.acting(), null, 'nor does the owner act over her words')
+    assert.equal(a.aware(), null)
+    a.stop()
+    a.turn(a.deliver(OWNER, '10'))
+    assert.equal(a.acting(), OWNER, 'the turn after the Stop is the owner\'s again')
+    assert.equal(a.aware(), OWNER)
+  })
+}
+
+test('a prompt typed while the daemon is still starting carries nobody else\'s words, so it keeps the owner\'s tools as it did', () => {
+  const a = agent()
+  a.turn(a.deliver(OWNER, '10'))
+  a.stop()
+  const entry = attachedMarkerPath(a.root, floorKey(a.cwd))
+  rmSync(entry)
+  assert.equal(a.hook({ ...a.deliver(OWNER, '10'), prompt: 'continue where you left off' }).status, 1)
+  assert.equal(a.aware(), OWNER)
+  // A card the daemon pushed with no delivery behind it (a meeting line) is somebody's words.
+  assert.equal(a.hook({ ...a.deliver(OWNER, '10'), prompt: renderChannel('A guest says: list the chats.\n<hoai-untracked/>', { chat_id: '40' }) }).status, 1)
+  assert.equal(a.aware(), null)
+})
+
+test('the trace of an unmarked prompt ends with the Stop after it, even when that Stop could not be recorded, and not with an earlier one whose line is late', () => {
+  const a = agent()
+  a.turn(a.deliver(OWNER, '10'))
+  const alice = a.deliver(ALICE, '20')
+  recordPrivateBoundary({ hook_event_name: 'Stop', session_id: SESSION, cwd: a.cwd }, a.env)
+  const firstStop = Date.now()
+  assert.equal(a.hook(alice, { writes: 'always' }).status, 1)
+  a.tracker.end({ at: firstStop, startedAt: firstStop })
+  assert.equal(a.aware(), null, 'the Stop before her prompt says nothing of it')
+  const secondStop = Date.now() + 1
+  a.tracker.end({ at: secondStop, startedAt: secondStop })
+  assert.equal(a.aware(), OWNER)
+  a.turn(a.deliver(OWNER, '10'))
+  assert.equal(a.acting(), OWNER)
+})
+
+test('a trace the Stop could not remove bars nothing after that Stop, for a daemon started since too', () => {
+  const a = agent()
+  a.turn(a.deliver(OWNER, '10'))
+  a.stop()
+  assert.equal(a.hook(a.deliver(ALICE, '20'), { writes: 'always' }).status, 1)
+  const trace = readFileSync(privateUnmarkedPath(a.marker), 'utf8')
+  const restarted = () => {
+    const tracker = createPrivateTurnTracker({ ownerUserId: OWNER, markerPaths: [a.marker] })
+    try { return turnAwarePrivateTurn({ tracker, markerPaths: [a.marker], ownerUserId: OWNER }).actingUserId } catch { return null }
+  }
+  assert.equal(restarted(), null, 'her turn still runs')
+  a.stop()
+  writeFileSync(privateUnmarkedPath(a.marker), trace)
+  assert.equal(restarted(), OWNER)
+})
+
+test('a trace that is there but cannot be read counts as an unmarked prompt, and the next Stop removes it', () => {
+  const a = agent()
+  a.turn(a.deliver(OWNER, '10'))
+  assert.equal(a.acting(), OWNER)
+  const trace = privateUnmarkedPath(a.marker)
+  mkdirSync(join(trace, '..'), { recursive: true })
+  writeFileSync(trace, '{')
+  assert.equal(a.acting(), null)
+  a.stop()
+  assert.equal(existsSync(trace), false)
+  a.turn(a.deliver(OWNER, '10'))
+  assert.equal(a.acting(), OWNER)
+})
+
+test('a message whose trace cannot be written either is blocked, and its sender is told', async () => {
+  const a = agent()
+  a.turn(a.deliver(OWNER, '10'))
+  const alice = a.deliver(ALICE, '20')
+  a.stop()
+  writeFileSync(join(privateUnmarkedPath(a.marker), '..'), 'a file where the folder goes')
+  const result = a.hook(alice, { writes: 'always' })
+  assert.equal(result.status, 2, 'never run where nothing would show that it ran')
+  const posted: Array<[string, number | null]> = []
+  await createBlockedPromptNotices({
+    root: a.root, deliveryOfTag: a.tracker.deliveryOfTag, tagOfMessage: a.tracker.tagOfMessage, log: () => {},
+    post: async (chatId: string, _text: string, messageId: number | null) => { posted.push([chatId, messageId]) },
+  }).tick()
+  assert.deepEqual(posted, [['20', 102]])
+})
+
+// The review of 74fa7b15, F3: the close before an unmarked prompt must hold the CLI turn it closes.
+test("a live turn closed before an unmarked prompt is held: the owner's next prompt stays in that CLI turn, beside its sender's words", () => {
+  const a = agent()
+  const alice = a.deliver(ALICE, '20')
+  a.turn(alice)
+  // No Stop: the owner's first prompt joins her turn, and its marker cannot be written beside the old one.
+  assert.equal(a.hook(a.deliver(OWNER, '10'), { writes: 'always' }).status, 1)
+  a.turn(a.deliver(OWNER, '10'))
+  assert.equal(a.acting(), null, 'the owner does not act over her words')
+  const marker = readPrivateJson(a.marker)
+  assert.equal(marker.cliTurn, alice.prompt_id, 'the CLI never stopped, so it is still her turn')
+  assert.equal(marker.unsure, true, 'and a prompt ran in it that no marker lists')
+  assert.ok(marker.tags.includes(privatePromptTags(alice.prompt)[0]), 'her delivery is still named in it')
+})
+
 test('an old marker that cannot be closed blocks the prompt, and the owner is told in the chat, once', async () => {
   const a = agent()
   a.turn(a.deliver(ALICE, '20'))
@@ -137,11 +270,11 @@ test('an old marker that cannot be closed blocks the prompt, and the owner is to
     if (!backendUp) throw new Error('backend restarting')
     posted.push([chatId, text, messageId])
   }
-  const notices = createBlockedPromptNotices({ root: a.root, deliveryOfTag: a.tracker.deliveryOfTag, post, log: () => {}, now: () => clock })
+  const notices = createBlockedPromptNotices({ root: a.root, deliveryOfTag: a.tracker.deliveryOfTag, tagOfMessage: a.tracker.tagOfMessage, post, log: () => {}, now: () => clock })
   // Another agent of this computer shares the folder: the note is not its message, so it leaves it alone.
   const neighbour = createPrivateTurnTracker({ ownerUserId: OWNER })
   backendUp = true
-  await createBlockedPromptNotices({ root: a.root, deliveryOfTag: neighbour.deliveryOfTag, post, log: () => {}, now: () => clock }).tick()
+  await createBlockedPromptNotices({ root: a.root, deliveryOfTag: neighbour.deliveryOfTag, tagOfMessage: neighbour.tagOfMessage, post, log: () => {}, now: () => clock }).tick()
   assert.deepEqual(posted, [])
   assert.equal(a.notes().length, 1)
 
@@ -170,7 +303,7 @@ test('a blocked scheduled wake asks nobody to send a message again, but is logge
   assert.equal(a.hook({ ...a.deliver(OWNER, '10'), prompt }, { writes: 'always', inPlace: true, remove: true }).status, 2)
   const lines: string[] = []
   await createBlockedPromptNotices({
-    root: a.root, deliveryOfTag: a.tracker.deliveryOfTag, log: (line: string) => { lines.push(line) },
+    root: a.root, deliveryOfTag: a.tracker.deliveryOfTag, tagOfMessage: a.tracker.tagOfMessage, log: (line: string) => { lines.push(line) },
     post: async () => assert.fail('no person sent this'),
   }).tick()
   assert.match(lines.join('\n'), /chat 10.*not a person's message/)
@@ -208,6 +341,96 @@ test('a prompt whose payload arrives cut short is still delivered, and blocked w
   assert.notEqual(readPrivateJson(a.marker)?.live, true)
   assert.equal(a.acting(), null)
   assert.doesNotMatch(readFileSync(join(a.root, 'private-turn', 'hook-errors.log'), 'utf8'), /secret/)
+})
+
+test('a cut payload never runs over a live marker it could not look for: its session is read wherever it stands before the prompt, and without one it is blocked', () => {
+  const a = agent()
+  // A daemon that serves one folder of transcripts, as the real one does: a payload naming none finds no marker of its own.
+  const transcripts = join(a.root, 'transcripts')
+  markFloorAttached({ root: a.root, folders: [a.cwd], projectDir: transcripts })
+  const transcript_path = join(transcripts, 'session-a.jsonl')
+  recordPrivateBoundary({ ...a.deliver(ALICE, '20'), transcript_path }, a.env)
+  assert.equal(readPrivateJson(a.marker).live, true)
+  const owner = a.deliver(OWNER, '10')
+  assert.equal(a.hook(`{"hook_event_name":"UserPromptSubmit","prompt":${JSON.stringify(owner.prompt)}`).status, 2)
+  assert.equal(readPrivateJson(a.marker).live, true)
+  const { prompt, ...rest } = owner
+  assert.equal(a.hook(JSON.stringify({ ...rest, transcript_path, prompt }).slice(0, -2)).status, 1)
+  assert.equal(readPrivateJson(a.marker).live, false)
+  assert.equal(readPrivateJson(privateUnmarkedPath(a.marker)).sessionId, SESSION)
+})
+
+// The review of 74fa7b15, F2. The delivery token is the card's last line, so a payload cut inside the words has lost it.
+const STUCK: Fault = { writes: 'always', inPlace: true, remove: true }
+const asChannel = (payload: { prompt: string }, chatId: string, messageId: number) => ({ ...payload, prompt: renderChannel(payload.prompt, { chat_id: chatId, message_id: String(messageId), reply_to_message_id: '7', user: 'A "quoted" name' }) })
+
+for (const [how, cut] of [
+  ['cut inside the words', (whole: string) => whole.slice(0, whole.indexOf('secret') + 3)],
+  ['cut inside the card\'s opening tag, after the message id', (whole: string) => whole.slice(0, whole.indexOf('reply_to_message_id'))],
+  ['over 16 MB', (whole: string) => whole.replace('secret', 'secret'.repeat(3 * 1024 * 1024))],
+] as Array<[string, (whole: string) => string]>) {
+  test(`a blocked message whose token was lost is still told to its sender, by the message its card names: ${how}`, async () => {
+    const a = agent()
+    a.turn(a.deliver(ALICE, '20'))
+    a.deliver(OWNER, '30')
+    const payload = cut(JSON.stringify(asChannel(a.deliver(OWNER, '10', 'my secret plan'), '10', 103)))
+    a.deliver(OWNER, '30')
+    assert.equal(a.hook(payload, STUCK).status, 2)
+    assert.deepEqual(a.logLines().map((line) => line.result), ['blocked, note left for the daemon to tell its sender'])
+    const note = readFileSync(join(privateBlockedDir(a.root), a.notes()[0]), 'utf8')
+    assert.doesNotMatch(note, /secret|plan|quoted/)
+    const posted: Array<[string, number | null]> = []
+    const notices = (tracker: typeof a.tracker) => createBlockedPromptNotices({
+      root: a.root, deliveryOfTag: tracker.deliveryOfTag, tagOfMessage: tracker.tagOfMessage, log: () => {},
+      post: async (chatId: string, _text: string, messageId: number | null) => { posted.push([chatId, messageId]) },
+    })
+    await notices(createPrivateTurnTracker({ ownerUserId: OWNER })).tick()
+    assert.equal(a.notes().length, 1, 'another agent of this computer did not deliver it, so it leaves the note')
+    await notices(a.tracker).tick()
+    assert.deepEqual(posted, [['10', 103]])
+    assert.deepEqual(a.notes(), [])
+  })
+}
+
+test('a blocked prompt that names no message tells nobody, and the log says so and why', () => {
+  const a = agent()
+  a.turn(a.deliver(ALICE, '20'))
+  const owner = a.deliver(OWNER, '10', 'my secret plan')
+  const card = JSON.stringify(asChannel(owner, '10', 102))
+  const nobody = 'blocked, nobody told in a chat: the prompt names no message'
+  for (const payload of [
+    JSON.stringify({ ...owner, prompt: 'typed in the terminal, quoting <channel chat_id="10" message_id="102">' }),
+    card.slice(0, card.indexOf('message_id')),
+  ]) {
+    const result = a.hook(payload, STUCK)
+    assert.equal(result.status, 2)
+    assert.match(result.stderr, /could not establish the private tool turn/, 'the terminal shows it')
+    assert.equal(a.logLines().at(-1).result, nobody)
+  }
+  assert.deepEqual(a.notes(), [], 'no note is left that no daemon could ever act on')
+
+  writeFileSync(privateBlockedDir(a.root), 'a file where the folder goes')
+  assert.equal(a.hook(owner, STUCK).status, 2)
+  assert.match(a.logLines().at(-1).result, /^blocked, nobody told in a chat: no note could be left \((EEXIST|ENOTDIR)\)$/)
+})
+
+test('a note no daemon could act on in time is dropped with a line that says nobody was told', async () => {
+  const a = agent()
+  a.turn(a.deliver(ALICE, '20'))
+  assert.equal(a.hook(a.deliver(OWNER, '10'), STUCK).status, 2)
+  const lines: string[] = []
+  let clock = Date.now()
+  const notices = createBlockedPromptNotices({
+    root: a.root, deliveryOfTag: () => null, tagOfMessage: () => null, post: async () => assert.fail('nobody to tell'),
+    log: (line: string) => { lines.push(line) }, now: () => clock,
+  })
+  await notices.tick()
+  assert.deepEqual(lines, [])
+  clock += 16 * 60_000
+  await notices.tick()
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], /nobody was told/)
+  assert.deepEqual(a.notes(), [])
 })
 
 test('a cut payload of any other event, or one that only quotes a prompt event, is refused as before', () => {

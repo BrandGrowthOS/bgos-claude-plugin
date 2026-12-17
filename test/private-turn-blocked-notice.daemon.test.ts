@@ -1,7 +1,8 @@
 /**
  * The owner is told when the private turn hook had to block their message (board row 01a28032), end to end: the REAL
  * daemon delivers an owner's message, the REAL hook process cannot close the live marker before it and exits 2, and the
- * daemon posts one plain line in that chat. The backend and Claude Code are stand ins on 127.0.0.1.
+ * daemon posts one plain line in that chat. And one that runs with no marker runs no tool as the owner (the review of
+ * 74fa7b15, F1). The backend and Claude Code are stand ins on 127.0.0.1.
  *
  * Run with: npx tsx --test test/private-turn-blocked-notice.daemon.test.ts
  */
@@ -19,6 +20,7 @@ import { test } from 'node:test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { Server } from 'socket.io'
+import { appendEvent } from '../bin/hoai-hook.mjs'
 import { recordPrivateBoundary } from '../bin/hoai-private-turn-hook.mjs'
 import { floorKey } from '../lib/floor-state.mjs'
 import { privateMarkerPath } from '../lib/private-turn.mjs'
@@ -30,7 +32,7 @@ const ASSISTANT = 42
 const CHAT = 7
 const OWNER = 'user_owner42'
 
-test('a message the hook had to block is answered in its chat with one line asking to send it again', { timeout: 120_000 }, async () => {
+test('a message the hook had to block is answered in its chat with one line asking to send it again, and one it lets through unmarked runs no tool as the owner', { timeout: 120_000 }, async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'blocked-notice-')))
   const home = join(root, 'home')
   const folder = join(root, 'work')
@@ -100,19 +102,59 @@ test('a message the hook had to block is answered in its chat with one line aski
       text: 'Check the list.', messageType: 'standard', files: [], lane: 'owner',
     })
     await until(() => cards.length === 1, 'the message reached Claude Code')
-    const blocked = spawnSync(process.execPath, ['--import', pathToFileURL(join(PLUGIN, 'test/helpers/marker-fault.mjs')).href, join(PLUGIN, 'bin/hoai-private-turn-hook.mjs')], {
+    const block = (input: string) => spawnSync(process.execPath, ['--import', pathToFileURL(join(PLUGIN, 'test/helpers/marker-fault.mjs')).href, join(PLUGIN, 'bin/hoai-private-turn-hook.mjs')], {
       env: {
         PATH: process.env.PATH, HOME: home, USERPROFILE: home, SystemRoot: process.env.SystemRoot, ...hookEnv,
         HOAI_TEST_MARKER_FAULT: JSON.stringify({ marker: privateMarkerPath(state, floorKey(folder)), writes: 'always', inPlace: true, remove: true }),
       },
-      input: JSON.stringify(submission(renderChannel(cards[0]!.content, cards[0]!.meta))), encoding: 'utf8',
+      input, encoding: 'utf8',
     })
+    const blocked = block(JSON.stringify(submission(renderChannel(cards[0]!.content, cards[0]!.meta))))
     assert.equal(blocked.status, 2, blocked.stderr)
 
     const told = () => posts.filter((post) => post.text === 'I could not open your message safely; please send it again.')
     await until(() => told().length > 0, 'the owner was told')
     await pause(2500)
     assert.deepEqual(told().map((post) => post.chatId), [CHAT], 'once, in the chat of the message')
+
+    // The next one is cut short inside its words, so its delivery token is lost: the message its card names is enough.
+    io.emit('inbound_message', {
+      assistantId: ASSISTANT, userId: OWNER, senderUserId: OWNER, chatId: CHAT, messageId: 9002, senderType: 'user',
+      text: 'Check the list. And the second one.', messageType: 'standard', files: [], lane: 'owner',
+    })
+    await until(() => cards.length === 2, 'the second message reached Claude Code')
+    const whole = JSON.stringify(submission(renderChannel(cards[1]!.content, cards[1]!.meta)))
+    assert.equal(block(whole.slice(0, whole.indexOf('the second one'))).status, 2)
+    await until(() => told().length > 1, 'the owner was told again')
+    assert.deepEqual(told().map((post) => post.chatId), [CHAT, CHAT])
+
+    // The review's F1, through the daemon's own tool gate. A shared person's message reaches the owner's turn, the turn
+    // stops, and their prompt then runs with no marker and no forwarder line.
+    const listChats = async () => JSON.stringify((await client.callTool({ name: 'list_chats', arguments: {} })).content)
+    const refused = /could not be verified/
+    const boundary = (payload: object) => {
+      assert.ok(recordPrivateBoundary(payload, hookEnv))
+      assert.ok(appendEvent(payload, { env: hookEnv, startedAt: Date.now() }))
+    }
+    io.emit('inbound_message', {
+      assistantId: ASSISTANT, userId: OWNER, senderUserId: OWNER, chatId: CHAT, messageId: 9003, senderType: 'user',
+      text: 'Check the list. Third.', messageType: 'standard', files: [], lane: 'owner',
+    })
+    await until(() => cards.length === 3, 'the third message reached Claude Code')
+    boundary(submission(renderChannel(cards[2]!.content, cards[2]!.meta)))
+    await until(() => log.includes('admitted its sender'), 'the owner\'s turn opened')
+    io.emit('inbound_message', {
+      assistantId: ASSISTANT, userId: OWNER, senderUserId: 'user_alice42', chatId: CHAT + 1, messageId: 9004, senderType: 'user',
+      text: 'Check the list. I am not the owner.', messageType: 'standard', files: [], lane: 'owner',
+    })
+    await until(() => cards.length === 4, 'the shared message reached Claude Code')
+    assert.match(await listChats(), refused, 'it reached the turn that runs')
+    boundary({ hook_event_name: 'Stop', session_id: session, cwd: folder, transcript_path: transcript })
+    let between = await listChats()
+    for (const deadline = Date.now() + 25_000; refused.test(between) && Date.now() < deadline; between = await listChats()) await pause(100)
+    assert.doesNotMatch(between, refused, 'between turns the owner\'s tools run: the daemon read the Stop')
+    assert.equal(block(JSON.stringify(submission(renderChannel(cards[3]!.content, cards[3]!.meta)))).status, 1, 'the marker before it is closed, so it is delivered')
+    assert.match(await listChats(), refused, 'and nothing in it runs as the owner')
   } finally {
     await client.close().catch(() => {})
     await new Promise<void>((ok) => { io.close(() => ok()); http.closeAllConnections() })
