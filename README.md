@@ -238,7 +238,9 @@ launchd / systemd --user
   when another Claude Code is open in its folder (close it first). A second
   Claude Code that the agent itself started in its own folder is the agent's
   own: on Mac and Linux it is closed with the agent's session, found by the
-  process number and start time noted before anything was ended. The session of
+  process number and start time noted before anything was ended. When this
+  computer does not say in which folder such a second one runs, asked twice,
+  the agent is left running and you are told. The session of
   another person who uses the agent, another agent it started, and a Claude
   Code it started in another folder are not closed by the Helper. (On Linux an
   always-on agent is restarted by its systemd service, and systemd ends
@@ -256,7 +258,8 @@ launchd / systemd --user
   alone and asks you to choose one. It does the same when that login is there
   but your `settings.json`, your `CLAUDE.md` or the conversation cannot be
   carried to it (a `CLAUDE.md` that is a link or over 1 MB, a `settings.json`
-  that is broken), and it tells you which one. Cloud settings such as `AWS_REGION`,
+  that is broken), or when that login's own `.claude.json` is damaged or its
+  folder cannot be written, and it tells you which one. Cloud settings such as `AWS_REGION`,
   `AWS_PROFILE` or `GOOGLE_CLOUD_PROJECT` are part of the account only while
   that provider's switch (`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`,
   `CLAUDE_CODE_USE_FOUNDRY`) is on for the agent. For an agent on a provider
