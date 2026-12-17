@@ -80,6 +80,8 @@ export function withGroupSummaries(content: string, items: readonly QueuedGroupS
  * someone else. Read off the card's own meta, all of it required:
  *  - user_id is the owner, and sender_relationship, when stated, is owner;
  *  - no sender_type (a system, agent or room agent card) and no peer conversation;
+ *  - no event_type: the owner's own typed message. A tap, a reaction, a voice
+ *    ask or any other event card keeps its own meaning and leaves them queued;
  *  - the chat is one of the owner's main chats with this agent, and not one
  *    known to belong to someone else.
  */
@@ -93,6 +95,7 @@ export function isOwnerCard(
   if (owner === '' || m.user_id !== owner) return false
   if (m.sender_relationship !== undefined && m.sender_relationship !== 'owner') return false
   if (m.sender_type !== undefined || m.system !== undefined || m.peer_conversation_id !== undefined) return false
+  if (m.event_type !== undefined) return false
   const chatId = typeof m.chat_id === 'string' ? m.chat_id : ''
   if (chatId === '' || !ctx.mainChatIds.includes(chatId)) return false
   return !ctx.isOthers(chatId)
