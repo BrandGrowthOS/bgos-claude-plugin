@@ -375,31 +375,36 @@ test('spoof: an environment that claims it, another config folder, the saved fol
 })
 
 test('each start is told by its own answer: a person\'s hoai never, the app\'s restart onto the saved account yes, the next one, back on its own login, no', async () => {
-  const sb = sandbox()
-  try {
-    const folder = saveAccount(sb, { choice: SAVED_ID })
-    const launches: Spawn[] = []
-    const restart = () => writeFileSync(join(sb.home, '.bgos-agent', '900', RESTART_MARKER_FILE_NAME), '{}')
-    const r = await runMain(sb, {
-      env: {},
-      extra: {
-        stdinIsTTY: true,
-        pollMs: 5,
-        spawnImpl: ((file: string, args: readonly string[], opts?: { env?: Record<string, string | undefined> }) => {
-          launches.push({ file, args: [...args], env: opts?.env })
-          const child = new EventEmitter() as EventEmitter & { kill: () => void }
-          child.kill = () => setImmediate(() => child.emit('exit', null, 'SIGTERM'))
-          if (launches.length === 1) setImmediate(restart)
-          else if (launches.length === 2) setImmediate(() => (saveAccount(sb, { choice: null }), restart()))
-          else setImmediate(() => child.emit('exit', 0, null))
-          return child
-        }) as never,
-      },
-    })
-    assert.equal(r.code, 0, r.prints.join('\n'))
-    assert.deepEqual(launches.map((l) => [l.env?.CLAUDE_CONFIG_DIR, saysSaved(l)]), [[folder, false], [folder, true], [undefined, false]])
-  } finally {
-    sb.cleanup()
+  // Its own login with no folder named, and one in a folder set by hand: that one signs in with the
+  // folder's account too, so only this start's own answer can say that HOAI did not choose it.
+  for (const ownFolder of [false, true]) {
+    const sb = sandbox()
+    try {
+      const own = ownFolder ? join(sb.home, 'own-claude') : undefined
+      const folder = saveAccount(sb, { choice: SAVED_ID })
+      const launches: Spawn[] = []
+      const restart = () => writeFileSync(join(sb.home, '.bgos-agent', '900', RESTART_MARKER_FILE_NAME), '{}')
+      const r = await runMain(sb, {
+        env: own ? { CLAUDE_CONFIG_DIR: own } : {},
+        extra: {
+          stdinIsTTY: true,
+          pollMs: 5,
+          spawnImpl: ((file: string, args: readonly string[], opts?: { env?: Record<string, string | undefined> }) => {
+            launches.push({ file, args: [...args], env: opts?.env })
+            const child = new EventEmitter() as EventEmitter & { kill: () => void }
+            child.kill = () => setImmediate(() => child.emit('exit', null, 'SIGTERM'))
+            if (launches.length === 1) setImmediate(restart)
+            else if (launches.length === 2) setImmediate(() => (saveAccount(sb, { choice: null }), restart()))
+            else setImmediate(() => child.emit('exit', 0, null))
+            return child
+          }) as never,
+        },
+      })
+      assert.equal(r.code, 0, r.prints.join('\n'))
+      assert.deepEqual(launches.map((l) => [l.env?.CLAUDE_CONFIG_DIR, saysSaved(l)]), [[folder, false], [folder, true], [own, false]], own ? 'own folder' : 'no folder')
+    } finally {
+      sb.cleanup()
+    }
   }
 })
 
