@@ -2,6 +2,22 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## Unreleased
+
+A newly paired agent can use your connected apps right away. Before, it was refused until the vault was set up separately. Pairing now makes the agent's own signing key on your computer. The private half never leaves it; HOAI gets only the public half.
+
+An agent that already has a key keeps it until HOAI accepts a new one. If HOAI's answer is lost, pairing asks again, and if none comes the new key waits on your computer until you pair again with `--assistant-id`. If the agent's key file cannot be used, pairing leaves it alone and names the file and what is wrong with it. When an agent is left without a working key, pairing tells you to change that agent's key in HOAI.
+
+Pairing no longer waits without end for a server that does not answer. Agents that were already paired do not get a key from this update alone.
+
+When HOAI answers slowly, pairing now waits long enough for the answer, so a working agent is not cut off because of it. If the answer still does not come, pairing says what that means: the code may already be used, and the agent may be offline until you pair it again with a fresh code. It no longer tells you to check your internet connection then. The same words come when the code was used and a later step failed, where pairing used to tell you to run it again with a code that no longer works.
+
+After a slow start, pairing now asks for the agent until the end of its wait. Before, it could stop asking in the last 10 seconds and end as failed although the agent was there.
+
+If an agent cannot be paired again because it was active in the last 10 minutes, pairing says when the old pairing is this computer's own, and that the same code still works once you end it in HOAI.
+
+A file of waiting keys that is damaged or that other users can read is moved aside and named, and never written over. The HOAI Helper writes that line to its log when it does the pairing. Old temporary key files that a stopped run left behind are removed. `hoai vault-host auto` says so when another pairing of the agent is running.
+
 ## 0.92.48
 
 The automatic updates switch in the HOAI app, under Settings, Updates, now reaches your agents. Turn it off and your agents stop updating by themselves, while Update now keeps working. Turn it on and they update by themselves again. It takes effect without a restart, and nothing changes for you until you press it.

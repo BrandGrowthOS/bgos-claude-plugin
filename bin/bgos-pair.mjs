@@ -48,6 +48,7 @@
 
 import { execFile } from 'node:child_process'
 import { mkdir, writeFile, chmod, rm } from 'node:fs/promises'
+import * as nodeFs from 'node:fs'
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { join, dirname, resolve as resolvePath, win32 as win32Path } from 'node:path'
@@ -60,10 +61,25 @@ import {
 } from './bgos-install-method.mjs'
 import { installHoaiCli } from './hoai-core.mjs'
 import { preseedClaudeTrust } from '../lib/claude-preseed.mjs'
-import { identityFilePath, identityFromMe, writeAgentIdentity } from '../lib/agent-identity.mjs'
+import { cleanIdentityName, identityFilePath, identityFromMe, writeAgentIdentity } from '../lib/agent-identity.mjs'
 import { agentStateDir } from '../lib/agent-inventory.mjs'
+import {
+  provisionSigningIdentity,
+  readHostRecord,
+  readPendingIdentities,
+  removeLeftoverKeyFiles,
+  takePendingIdentities,
+  VAULT_HOST_FILE_NAME,
+  VAULT_PENDING_FILE_NAME,
+  vaultHostDir,
+  vaultSecurityWithin,
+  writePendingIdentities,
+} from '../lib/vault-host.mjs'
+import { setupLockPath, withSetupLock } from '../lib/vault-host-auto.mjs'
+import { createPrivateKey, createPublicKey, generateKeyPairSync } from 'node:crypto'
 import { refreshInstalledPlugin, refreshReportLines } from '../lib/installed-plugin-refresh.mjs'
 import { runClaudeCli } from '../lib/plugin-cli.mjs'
+import { childLimit, pause as sleep, timeLimit, wholeMs } from '../lib/whole-ms.mjs'
 
 export const DEFAULT_API_BASE = 'https://api.brandgrowthos.ai/api/v1'
 export const CLAUDE_INTEGRATION = 'claude-code'
@@ -209,7 +225,7 @@ export function claudeCatalogEntry() {
  *   intendedAssistantId?: string | number | null,
  * }} input
  */
-export function buildExchangeBody({ code, deviceLabel, version, intendedAssistantId }) {
+export function buildExchangeBody({ code, deviceLabel, version, intendedAssistantId, signingPublicKey }) {
   /** @type {{
    *   code: string,
    *   deviceLabel: string,
@@ -217,6 +233,7 @@ export function buildExchangeBody({ code, deviceLabel, version, intendedAssistan
    *   agentCatalog: Array<{ agent_route: string, name: string }>,
    *   daemonVersion: string,
    *   intended_assistant_id?: number,
+   *   signing_public_key?: string,
    * }} */
   const body = {
     code,
@@ -229,7 +246,466 @@ export function buildExchangeBody({ code, deviceLabel, version, intendedAssistan
   if (Number.isInteger(pinned) && pinned > 0 && /^\d+$/.test(String(intendedAssistantId).trim())) {
     body.intended_assistant_id = pinned
   }
+  // The PUBLIC half of this computer's identity for the agent (see
+  // agentIdentityForPairing). An older backend strips the unknown field.
+  if (typeof signingPublicKey === 'string' && signingPublicKey) body.signing_public_key = signingPublicKey
   return body
+}
+
+/**
+ * THE AGENT'S SIGNING IDENTITY, MADE AT PAIRING. Connected apps
+ * (and every route that wants a signed agent) refuse an agent with no Ed25519
+ * identity the server knows, and a freshly paired agent used to have none.
+ *
+ * The identity is made HERE, on this computer, and never leaves it:
+ *   1. before the exchange, when the agent is pinned (--assistant-id): the
+ *      identity an earlier pairing offered and never got an answer for, else
+ *      the one already in this agent's vault host file, so pairing again
+ *      keeps the key the owner may have pinned; otherwise a new Ed25519 key,
+ *      held in memory only;
+ *   2. the exchange carries its PUBLIC half (signing_public_key), so the
+ *      server records it with the one time code that makes this pairing;
+ *   3. once the agent is known, installAgentIdentity writes the private half
+ *      into an owner only file beside the agent's vault host file
+ *      (lib/vault-host.mjs, ACL checked on Windows) and only then asks the
+ *      server, with this pairing's own token, to install exactly that public
+ *      key for the agent. It becomes this computer's identity for the agent
+ *      only after the server installed it, so a 404 or a refusal leaves the
+ *      computer holding the key the server trusts, and no key it does not.
+ * The private key is never printed, logged, sent or put in an environment
+ * variable. Nothing here is ever fatal to pairing.
+ *
+ * @param {{ home: string, requestedId: unknown, security?: import('../lib/vault-host.mjs').VaultSecurity,
+ *   makeKey?: () => any }} input
+ * @returns {Promise<{ secret: string, identityPublic: string }>}
+ */
+export async function agentIdentityForPairing({ home, requestedId, security, makeKey = () => generateKeyPairSync('ed25519') }) {
+  const id = validAssistantIdText(requestedId)
+  if (id) {
+    const dir = vaultHostDir(agentStateDir(home, id))
+    // A file that cannot be used here makes a new identity, and
+    // installAgentIdentity decides what may be replaced by it.
+    const waiting = await readPendingIdentities(dir, id, undefined, security).catch(() => [])
+    const record = await readHostRecord(dir, undefined, security).catch(() => null)
+    const stored = record && String(record.assistantId) === id
+      ? [{ secret: record.signingSecret, identityPublic: record.identityPublic }]
+      : []
+    const usable = [...waiting, ...stored].find(identityHalvesMatch)
+    if (usable) return usable
+  }
+  const pair = makeKey()
+  return {
+    secret: pair.privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url'),
+    identityPublic: pair.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url'),
+  }
+}
+
+const validAssistantIdText = (value) => {
+  const text = String(value ?? '').trim()
+  return /^[1-9]\d*$/.test(text) ? text : null
+}
+
+/** How often one step is tried: a key file check that could not run, an install with no clear answer. */
+const IDENTITY_TRIES = 3
+/** The pause after the first of those tries; the second waits twice as long. */
+const IDENTITY_PAUSE_MS = 300
+const REQUEST_MS = 10_000
+
+/**
+ * How long each part of a pairing may take. The Helper stops a pairing after
+ * 180 s and calls it failed (lib/watcher-core.mjs PAIR_TIMEOUT_MS), so every
+ * step has a limit and the whole stays inside TOTAL_MS. A late exchange is the
+ * one that does harm (the code is spent and the agent's old token is dead), so
+ * it gets the longest, and the waits after it give way. At worst, in seconds:
+ *
+ *   one exchange    85 + catalog 10 + bind 10 + polls 34 + install 31 = 170
+ *   two exchanges   39 + own pairing 20 + 30 + 10 + 10 + 30 + 31      = 170
+ *   slow Windows    15 + 74 + 10 + 10 + 30 + 31                       = 170
+ *
+ * The 15 s are the access list checks before the exchange. Those of the key
+ * step run in what is left, like its wait for the lock (keyLockWaitMs). On
+ * Windows the command that protects the credentials file has what is left too;
+ * with nothing left it still gets ACL_MIN_MS, which comes out of the 10 s
+ * between TOTAL_MS and the Helper's limit (aclLimitMs).
+ */
+export const PAIR_LIMITS = Object.freeze({
+  /** Windows access list checks before the exchange; with none in time, pairing offers a new key. */
+  KEY_READ_MS: 15_000,
+  /** The exchange spends the one time code. */
+  EXCHANGE_MS: 85_000,
+  /** A second exchange is tried only when it can have this much (mayExchangeAgain). */
+  EXCHANGE_MIN_MS: 30_000,
+  /** Every other request. */
+  REQUEST_MS,
+  /** Waiting for the agent to be bound, all polls together, and what stays of it after a slow exchange. */
+  BIND_WAIT_MS: 60_000,
+  BIND_WAIT_MIN_MS: 30_000,
+  /** Longer than a lock lasts that a dead run left behind (lib/vault-host-auto.mjs), so pairing takes that one over. */
+  KEY_LOCK_WAIT_MS: 65_000,
+  /** Every try of the install, and the pauses between them. */
+  INSTALL_MS: IDENTITY_TRIES * REQUEST_MS + IDENTITY_PAUSE_MS * (IDENTITY_TRIES * (IDENTITY_TRIES - 1)) / 2,
+  TOTAL_MS: 170_000,
+  /** One icacls run on the credentials file, and what it gets when the pairing has no time left. */
+  ACL_MS: 15_000,
+  ACL_MIN_MS: 5_000,
+})
+
+/** What has to fit after an exchange: the catalog, the bind, the shortest wait for the agent and the install. */
+const AFTER_EXCHANGE_MS = 2 * REQUEST_MS + PAIR_LIMITS.BIND_WAIT_MIN_MS + PAIR_LIMITS.INSTALL_MS
+
+// Each takes how long the pairing has run, which holds a part of a millisecond, and gives whole ones (lib/whole-ms.mjs).
+// The floors are for a computer that slept in between.
+
+/** The limit of an exchange that starts now. @param {number} elapsedMs */
+export const exchangeLimitMs = (elapsedMs) => wholeMs(
+  Math.max(PAIR_LIMITS.EXCHANGE_MIN_MS, Math.min(PAIR_LIMITS.EXCHANGE_MS, PAIR_LIMITS.TOTAL_MS - AFTER_EXCHANGE_MS - elapsedMs)))
+
+/** Is there time to replace this computer's own pairing (two requests) and exchange the code again? @param {number} elapsedMs */
+export const mayExchangeAgain = (elapsedMs) =>
+  elapsedMs + 2 * REQUEST_MS + PAIR_LIMITS.EXCHANGE_MIN_MS + AFTER_EXCHANGE_MS <= PAIR_LIMITS.TOTAL_MS
+
+/** How long to wait for the agent to be bound. @param {number} elapsedMs */
+export const bindWaitMs = (elapsedMs) => wholeMs(
+  Math.max(PAIR_LIMITS.BIND_WAIT_MIN_MS, Math.min(PAIR_LIMITS.BIND_WAIT_MS, PAIR_LIMITS.TOTAL_MS - PAIR_LIMITS.INSTALL_MS - elapsedMs)))
+
+/** How long the command that protects the credentials file on Windows may take. @param {number} elapsedMs */
+export const aclLimitMs = (elapsedMs) => wholeMs(
+  Math.max(PAIR_LIMITS.ACL_MIN_MS, Math.min(PAIR_LIMITS.ACL_MS, PAIR_LIMITS.TOTAL_MS - PAIR_LIMITS.INSTALL_MS - elapsedMs)))
+
+/** How long the key step may wait for its lock when the pairing has run for `elapsedMs`. @param {number} elapsedMs */
+export const keyLockWaitMs = (elapsedMs) => wholeMs(
+  Math.min(PAIR_LIMITS.KEY_LOCK_WAIT_MS, PAIR_LIMITS.TOTAL_MS - PAIR_LIMITS.INSTALL_MS - elapsedMs))
+
+/**
+ * A message of the server for the person's terminal, or null when it is not
+ * one plain line of at most `max` characters. Invisible and direction
+ * characters are dropped: they can make a line read as another one. A control
+ * character or a line separator is no plain line.
+ * @param {unknown} text
+ * @param {number} [max]
+ */
+function plainServerText(text, max = 300) {
+  if (typeof text !== 'string') return null
+  const seen = text.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '')
+  return seen.trim() && seen.length <= max && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(seen) ? seen : null
+}
+
+/** The server's words for "the agent holds a key, and not the one you offered" (SIGNING_KEY_REFUSALS.agentHasKey). */
+const AGENT_HAS_ANOTHER_KEY = /already has a signing key/i
+
+const holdsIdentity = (record, identity) =>
+  record?.identityPublic === identity.identityPublic && record?.signingSecret === identity.secret
+
+/** Where the agent's keys live and how they are read: the disk and the access check the vault module uses. */
+const keyStore = (dir, fs, security) => ({ dir, fs, security, win32: (security?.platform ?? process.platform) === 'win32' })
+
+/** A link, or something that is no folder, where `path` should be one of our own; null when neither. */
+function shapeProblem(path, kind, { fs }) {
+  let st
+  try { st = fs.lstatSync(path) } catch { return null }
+  if (st.isSymbolicLink()) return `${path} is a link, not a ${kind} of its own`
+  return kind === 'folder' && !st.isDirectory() ? `${path} is not a folder` : null
+}
+
+/**
+ * What is wrong with the agent's key file or its folder, for the line pairing
+ * prints: the path, then what is wrong with it. Read from the vault module's
+ * error code and the path itself (lstat), never from the file's content.
+ */
+function keyProblem(store, error) {
+  const { dir, fs, win32 } = store
+  const file = join(dir, VAULT_HOST_FILE_NAME)
+  for (const [path, kind] of [[dir, 'folder'], [file, 'file'], [join(dir, VAULT_PENDING_FILE_NAME), 'file']]) {
+    const shape = shapeProblem(path, kind, store)
+    if (shape) return shape
+    if (win32) continue
+    try { if ((fs.lstatSync(path).mode & 0o077) !== 0) return `${path} can be read by other users` } catch {}
+  }
+  const code = error?.code
+  if (code === 'VAULT_HOST_KEY_EXPOSED') return `this computer could not confirm that ${file} is private to this account`
+  if (code === 'VAULT_HOST_KEY_INVALID') return /another agent/.test(String(error.message)) ? `${file} holds another agent's key` : `${file} is damaged`
+  if (code === 'VAULT_HOST_KEY_UNAVAILABLE') return `something at ${file} cannot be read as a key file`
+  if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') return `${dir} does not take writes`
+  return typeof code === 'string' && /^E[A-Z0-9]+$/.test(code) ? `${dir} could not be written (${code})` : `${file} could not be written`
+}
+
+/** Why the set up lock was not to be had. */
+function lockProblem(store) {
+  const folder = dirname(store.dir)
+  const shape = shapeProblem(folder, 'folder', store) ?? shapeProblem(setupLockPath(store.dir), 'file', store)
+  if (shape) return shape
+  try { store.fs.accessSync(folder, store.fs.constants.W_OK) } catch { return `${folder} does not take writes` }
+  return 'another set up of this agent is using them'
+}
+
+/** Store the identity in the agent's vault host file and read it back; null when the file now holds it, else the problem. */
+async function storeAgentIdentity(store, id, identity, pauseMs) {
+  const { dir, fs, security } = store
+  let problem = null
+  for (let attempt = 1; attempt <= IDENTITY_TRIES; attempt++) {
+    try {
+      await provisionSigningIdentity(dir, id, identity.secret, fs, security)
+      if (holdsIdentity(await readHostRecord(dir, fs, security), identity)) return null
+      problem = `${join(dir, VAULT_HOST_FILE_NAME)} was changed by another program while the key was written`
+    } catch (error) {
+      problem = keyProblem(store, error)
+    }
+    if (attempt < IDENTITY_TRIES) await sleep(pauseMs * attempt)
+  }
+  return problem
+}
+
+/** True when the private half really is the public half's key, checked before anything is sent. */
+function identityHalvesMatch(identity) {
+  try {
+    const key = createPrivateKey({ key: Buffer.from(identity.secret, 'base64url'), format: 'der', type: 'pkcs8' })
+    if (key.asymmetricKeyType !== 'ed25519') return false
+    return createPublicKey(key).export({ format: 'der', type: 'spki' }).toString('base64url') === identity.identityPublic
+  } catch {
+    return false
+  }
+}
+
+/**
+ * An answer that does not say whether the key was installed: a busy or failing
+ * server, or a body that is not JSON (a gateway's or a sign in page, an answer
+ * cut off after its status). A 404 is an older server whatever its body says.
+ */
+const saysNothing = ({ status, body }) =>
+  status >= 500 || [408, 425, 429].includes(status) || (body === null && status !== 404)
+
+/**
+ * Ask the server to install the key this pairing presented. 'unclear' is no
+ * answer at all or one that says nothing (saysNothing). The server answers the
+ * same key again with installed, so an unclear answer is asked again.
+ *
+ * `doubt` is true once the server may already hold this key: it waited here
+ * from an earlier pairing, or an answer in this run was unclear. From then on
+ * a 404, a 403 or most 409s prove nothing (an older server image, a pairing
+ * that serves several agents: both are answered before the keys are compared),
+ * and only "this agent already has another key" settles it.
+ */
+async function askInstall({ id, identity, apiBase, pairingId, pairingToken, fetchImpl, timeoutMs, pauseMs, doubt }) {
+  for (let attempt = 1; ; attempt++) {
+    let answer = null
+    try {
+      answer = await postJson(
+        `${apiBase}/integrations/pairings/${encodeURIComponent(String(pairingId))}/signing-key`,
+        { assistant_id: Number(id), signing_public_key: identity.identityPublic },
+        { 'X-BGOS-Pairing': pairingToken },
+        fetchImpl,
+        timeoutMs,
+      )
+    } catch {}
+    if (answer?.ok && answer.body?.installed === true) return { kind: 'installed' }
+    const clear = answer !== null && !saysNothing(answer)
+    // Printed on the person's terminal, so one plain line or none of it, and only words that are about the key.
+    const message = (clear && plainServerText(answer.body?.message)) || (answer ? `HTTP ${answer.status}` : undefined)
+    if (!clear) doubt = true
+    else if (!doubt || (answer.status === 409 && AGENT_HAS_ANOTHER_KEY.test(message))) {
+      return answer.status === 404 ? { kind: 'not_offered' } : { kind: 'refused', message }
+    }
+    if (attempt === IDENTITY_TRIES) return { kind: 'unclear', message }
+    await sleep(pauseMs * attempt)
+  }
+}
+
+/**
+ * Step 3 of agentIdentityForPairing. Returns what happened, as one of:
+ *   'installed'     the server and this computer hold the same key;
+ *   'not_offered'   an older server without the route;
+ *   'refused'       with the server's sentence;
+ *   'unreachable'   no clear answer, so the key may or may not be installed;
+ *   'store_failed'  this computer could not store the key (`installed: true`
+ *                   when the server had already installed it);
+ *   'unreadable'    the agent's key file is there and could not be used;
+ *   'busy'          the lock was not to be had: another set up of this agent's
+ *                   keys holds it, or the agent's folder takes no files.
+ * `kept: true` means this computer still holds the identity it had before,
+ * `waiting: true` that a key from an earlier pairing still waits for an answer,
+ * and `problem` names the file or folder in the way and what is wrong with it.
+ * `aside` beside any of them names a file of waiting keys that could not be
+ * used and was moved out of the way (asideLine).
+ *
+ * The agent's vault host file may hold the key the server trusts and the owner
+ * pinned, so a pairing alone never replaces it:
+ *   - it is all done under the vault's own set up lock, so the daemon's zero
+ *     setup or a second pairing never writes between the read and the store;
+ *   - a file that is there and cannot be read (on Windows a slow PowerShell is
+ *     enough) is not a missing one: after a few tries nothing is asked or
+ *     written;
+ *   - the new key waits in a file beside the record (readPendingIdentities)
+ *     before the server is asked, and the record changes only after the server
+ *     installed it. A 404 or a refusal drops the new key and leaves the
+ *     record, its registration and its pin exactly as they were;
+ *   - with no clear answer the new key stays waiting, and the next pairing with
+ *     --assistant-id offers it again. It is dropped only when the server says
+ *     the agent holds another key (askInstall, `doubt`). An agent with no
+ *     earlier identity uses it at once: there is nothing to lose.
+ *
+ * @param {{ home: string, assistantId: unknown, identity: { secret: string, identityPublic: string },
+ *   apiBase: string, pairingId: unknown, pairingToken: string, fetchImpl?: typeof fetch,
+ *   fs?: typeof import('node:fs'), security?: import('../lib/vault-host.mjs').VaultSecurity,
+ *   pauseMs?: number, timeoutMs?: number,
+ *   lock?: { staleMs?: number, waitMs?: number, beatMs?: number },
+ *   onAsk?: () => void }} input `fs` is another disk, for a test only. `onAsk` is called right before the server is asked.
+ * @returns {Promise<{ kind: string, kept?: boolean, installed?: boolean, waiting?: boolean, message?: string, problem?: string,
+ *   aside?: { from: string, to: string, problem: string, open?: boolean } }>}
+ */
+export async function installAgentIdentity({
+  home, assistantId, identity, fs = nodeFs, security, pauseMs = IDENTITY_PAUSE_MS, lock, fetchImpl = fetch, onAsk = () => {}, ...server
+}) {
+  const id = validAssistantIdText(assistantId)
+  if (!id || !identityHalvesMatch(identity)) return { kind: 'store_failed' }
+  const dir = vaultHostDir(agentStateDir(home, id))
+  const disk = keyStore(dir, fs, security)
+  let aside
+  // False while a file of waiting keys stands there that could not be read: it is not written over or removed.
+  let mayWrite = false
+  const waitOn = async (identities) => { if (mayWrite) await writePendingIdentities(dir, id, identities, fs, security) }
+
+  const work = async () => {
+    let existing
+    for (let attempt = 1; ; attempt++) {
+      try {
+        existing = await readHostRecord(dir, fs, security)
+        break
+      } catch (error) {
+        // A damaged file stays damaged; a check that could not run may work next time.
+        if (error?.code !== 'VAULT_HOST_KEY_EXPOSED' || attempt === IDENTITY_TRIES) {
+          return { kind: 'unreadable', problem: keyProblem(disk, error) }
+        }
+        await sleep(pauseMs * attempt)
+      }
+    }
+    if (existing && String(existing.assistantId) !== id) {
+      return { kind: 'unreadable', problem: `${join(dir, VAULT_HOST_FILE_NAME)} holds another agent's key` }
+    }
+    const kept = Boolean(existing?.signingSecret || existing?.identityPublic)
+    const stored = holdsIdentity(existing, identity)
+
+    let others = []
+    let doubt = false
+    try {
+      const pending = await takePendingIdentities(dir, id, fs, security)
+      aside = pending.aside
+      mayWrite = true
+      others = pending.identities.filter((i) => i.identityPublic !== identity.identityPublic)
+      doubt = others.length < pending.identities.length
+      if (!stored) await waitOn([...others, identity])
+    } catch (error) {
+      if (!stored) return { kind: 'store_failed', kept, problem: keyProblem(disk, error) }
+    }
+    const store = () => storeAgentIdentity(disk, id, identity, pauseMs)
+    onAsk()
+    const answer = await askInstall({ ...server, id, identity, fetchImpl, pauseMs, doubt })
+    if (answer.kind === 'installed') {
+      const problem = stored ? null : await store()
+      if (problem) return { kind: 'store_failed', installed: true, problem }
+      await waitOn([]).catch(() => {})
+      return { kind: 'installed' }
+    }
+    if (answer.kind === 'unclear') {
+      if (!kept && (await store()) === null) await waitOn(others).catch(() => {})
+      return { kind: 'unreachable', kept, message: answer.message }
+    }
+    if (!stored) await waitOn(others).catch(() => {})
+    return { ...answer, kept, waiting: others.length > 0 }
+  }
+
+  let result
+  try {
+    result = (await withSetupLock(dir, fs, work, { waitMs: PAIR_LIMITS.KEY_LOCK_WAIT_MS, ...lock })) ??
+      { kind: 'busy', problem: lockProblem(disk) }
+  } catch (error) {
+    result = { kind: 'store_failed', problem: keyProblem(disk, error) }
+  }
+  return aside ? { ...result, aside } : result
+}
+
+/**
+ * The line for a file of waiting keys that could not be used. It may hold the
+ * only copy of a key HOAI installed, so it is kept, and named. The Helper
+ * finds this line by its words (lib/watcher-core.mjs movedAsideNote).
+ * @param {{ from: string, to: string, problem: string, open?: boolean }} aside
+ * @param {string} assistantId
+ */
+export const asideLine = ({ from, to, problem, open }, assistantId) =>
+  `note: ${from} ${problem}, so pairing did not use the keys in it and moved it to ${to}. ` +
+  (open ? 'This computer could not make the moved file private, so other users may still read it. ' : '') +
+  `If connected apps refuse agent ${assistantId}, ${OWNER_CHANGES_KEY}.`
+
+/**
+ * What helps an agent left without a working key. Not a pair again: once the
+ * server holds a key for the agent a pair again is refused (agentHasKey), and
+ * a plain code pinned to an existing agent installs no key (notNamedByCode).
+ * The one exception is a key on this computer that the server may hold already
+ * (agentIdentityLine). A key HOAI mints for the owner is shown once and has to
+ * be stored here.
+ */
+const OWNER_CHANGES_KEY = 'ask the owner to change this agent\'s key in HOAI'
+
+/**
+ * The one line pairing prints for installAgentIdentity's result. Never a key.
+ * What happened, the file or folder in the way when there is one, then the
+ * advice, once: some of the server's own refusals already give it.
+ *
+ * A kept key the server refused is never followed by pair again advice.
+ * Offering the kept key again installs only when the server already holds that
+ * same key, so nothing needed doing;
+ * after an owner rotation it is refused again (agentHasKey), and on a plain
+ * code it is refused with notNamedByCode. Only the owner's key change helps.
+ * Pairing again is named only where this computer holds a key the server may
+ * have installed (no clear answer, installed but not stored here, or a key
+ * still waiting from an earlier pairing): the server answers that same key
+ * again with installed, whatever the code, so offering it again settles it. If
+ * the server never got that key, only a code the owner made for this agent can
+ * still install it, so that is the code the line asks for.
+ *
+ * @param {{ kind?: string, kept?: boolean, installed?: boolean, waiting?: boolean, message?: string, problem?: string } | null | undefined} result
+ * @param {string} [assistantId]
+ */
+export function agentIdentityLine(result, assistantId = '<id>') {
+  const keepNewKey = `store it here with \`hoai vault-host --assistant ${assistantId} --new-signing-key\``
+  const owner = `${OWNER_CHANGES_KEY} (if HOAI shows a new key, ${keepNewKey})`
+  const pairAgain = `pair again with --assistant-id ${assistantId} and a code the owner made for this agent in HOAI`
+  const again = `${pairAgain}, or ${owner}`
+  const keeps = 'so this computer keeps the agent\'s current signing key'
+  const ifRefused = `If connected apps refuse this agent, ${result?.waiting ? again : owner}.`
+  const problem = result?.problem ? ` (${result.problem})` : ''
+  switch (result?.kind) {
+    case 'installed':
+      return 'this agent has its own signing key on this computer, so it can use connected apps.'
+    case 'not_offered':
+      return result.kept
+        ? `note: this HOAI server does not take an agent key at pairing yet, ${keeps}.`
+        : 'note: this HOAI server does not take an agent key at pairing yet, so connected apps wait for the vault set up.'
+    case 'refused': {
+      const advised = String(result.message).toLowerCase().includes(OWNER_CHANGES_KEY.toLowerCase())
+      const advice = result.waiting ? (advised ? pairAgain : again) : (advised ? '' : owner)
+      const line = result.kept
+        ? `note: the server did not install a new signing key (${result.message}), ${keeps}.${advice && ` If connected apps refuse this agent, ${advice}.`}`
+        : `note: the server did not install this agent's signing key (${result.message}), so connected apps will refuse this agent${advice && `; ${advice}`}.`
+      return advised ? `${line} If HOAI shows a new key, ${keepNewKey}.` : line
+    }
+    case 'unreachable': {
+      const said = result.message ?? 'no answer'
+      return result.kept
+        ? `note: could not confirm that the server installed a new signing key (${said}), ${keeps}. If connected apps refuse this agent, ${again}.`
+        : `note: could not confirm that the server installed this agent's signing key (${said}), so connected apps may refuse this agent. If they do, ${again}.`
+    }
+    case 'unreadable':
+      return `note: this computer could not use the agent's key file${problem}, so pairing left it as it is and installed no new signing key. ${ifRefused}`
+    case 'busy':
+      return `note: pairing could not start on this agent's keys${problem}, so it left them as they are. ${ifRefused}`
+    default:
+      if (result?.installed) {
+        return `note: the server installed this agent's new signing key but this computer could not store it${problem}, so connected apps will refuse this agent; ${again}.`
+      }
+      return result?.kept
+        ? `note: this computer could not store a new signing key${problem}, ${keeps}. ${ifRefused}`
+        : `note: could not store this agent's signing key on this computer${problem}, so connected apps will refuse this agent; ${owner}.`
+  }
 }
 
 /** POST /integrations/pairings/:id/agent-catalog body (fires pair_ready). */
@@ -257,10 +733,43 @@ export function classifyExchangeResponse(status, body) {
   if (rfc === 'slow_down') return { kind: 'slow_down' }
   if (rfc === 'access_denied') return { kind: 'denied' }
   if (rfc === 'expired_token') return { kind: 'expired' }
-  const message =
-    b.message || b.code || (status ? `HTTP ${status}` : 'pair exchange failed')
-  return { kind: 'error', message: String(message) }
+  // Long enough for the refusal that names every live pairing of the agent (parseLivePairingRefusal).
+  const message = plainServerText(String(b.message || b.code || ''), 2_000)
+  return { kind: 'error', message: message ?? (status ? `HTTP ${status}` : 'pair exchange failed') }
 }
+
+/**
+ * An exchange answer after which the code may be used: a gateway that stopped
+ * waiting, a server that failed part way, or a success whose body never came
+ * or holds no pairing. Any other answer is the server's own and settles it.
+ * @param {number} status
+ * @param {string} kind what classifyExchangeResponse made of it
+ */
+const exchangeInDoubt = (status, kind) => kind === 'error' && (status >= 500 || status === 408 || status < 300)
+
+/** Failures that come before a request is sent: no address, no connection, or a certificate that is not accepted. */
+const NEVER_SENT = /^(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EHOSTDOWN|ENETDOWN|EADDRNOTAVAIL|UND_ERR_CONNECT_TIMEOUT|CERT_\w+|ERR_TLS_CERT_\w+|UNABLE_TO_\w+|SELF_SIGNED_CERT_IN_CHAIN|DEPTH_ZERO_SELF_SIGNED_CERT)$/
+
+/** True only when it is certain that the server never got the request. @param {any} error what fetch threw */
+function neverSent(error) {
+  const cause = error?.cause ?? error
+  return NEVER_SENT.test(String(cause?.code ?? '')) || cause?.syscall === 'connect' || cause?.syscall === 'getaddrinfo'
+}
+
+/**
+ * An exchange with no clear answer may have worked. The server then moved the
+ * agent to a pairing whose token never reached this computer, and the old
+ * token is dead: the same code does not work again, and a fresh one repairs it
+ * at once. After an exchange that did work the same is true of every pairing
+ * that ends before its credentials are saved. The first line says so by
+ * itself, because the Helper shows only the first error line.
+ * @param {string} what one sentence part: what happened
+ * @param {string} [next] what to do, when a fresh code alone does not help
+ */
+const codeUsedLines = (what, next = 'get a fresh code in HOAI and run the same line with the new code.') => [
+  `${what}. The code may already be used, and the agent may be offline until it is paired again.`,
+  next,
+]
 
 /** The unsubstituted plugin userConfig placeholder is not a real assistant id. */
 const ASSISTANT_ID_PLACEHOLDER = '${user_config.assistant_id}'
@@ -408,34 +917,64 @@ export function readOwnPairing({ home, assistantId, apiBase, read = readTextOrNu
 }
 
 /**
+ * This computer's own pairing, when it is the only one a live-pairing refusal
+ * names and the refusal is about the agent that was asked for; else null.
+ * @param {{ status: number, body: unknown, requestedId: string, home: string, apiBase: string }} input
+ * @returns {{ agentId: string, path: string, pairingId: number, pairingToken: string } | null}
+ */
+function ownPairingInTheWay({ status, body, requestedId, home, apiBase }) {
+  const refusal = parseLivePairingRefusal(status, body)
+  if (!refusal || (requestedId && requestedId !== refusal.agentId)) return null
+  const own = readOwnPairing({ home, assistantId: refusal.agentId, apiBase })
+  if (!own || refusal.pairingIds.length === 0 || !refusal.pairingIds.every((id) => id === own.pairingId)) return null
+  return { agentId: refusal.agentId, ...own }
+}
+
+/**
+ * The line of a refused exchange. A refusal over a pairing the agent already
+ * has gives the code back, so the same one still works once that pairing is
+ * ended; a 409 whose words were lost is most likely this same one. The next
+ * step stands before the server's long sentence: the Helper cuts the line
+ * (lib/watcher-core.mjs PROGRESS_MAX_MESSAGE).
+ * @param {string} message
+ * @param {{ pairingId: number } | null} own this computer's own pairing, when the refusal names it
+ */
+function refusedLine(message, own) {
+  const again = 'in HOAI and run the same line again: the same code still works'
+  if (own) {
+    return `pairing failed: this agent already has pairing ${own.pairingId}, which is this computer's own. ` +
+      `To pair it again, end that one ${again}. HOAI said: ${message}`
+  }
+  return `pairing failed: ${message}` +
+    (message === 'HTTP 409' ? `. If this agent has a pairing already, end that one ${again}.` : '')
+}
+
+/**
  * After a live-pairing refusal: when the pairing it names is this computer's
  * own for the same agent, revoke it with its own token. Never throws.
  * @param {{ status: number, body: unknown, requestedId: string, home: string, apiBase: string,
- *           fetchImpl: typeof fetch }} input
+ *           fetchImpl: typeof fetch, timeoutMs?: number }} input
  * @returns {Promise<{ replaced: true, pairingId: number, agentId: string, path: string } | { replaced: false }>}
  */
-export async function replaceOwnLivePairing({ status, body, requestedId, home, apiBase, fetchImpl }) {
+export async function replaceOwnLivePairing({ status, body, requestedId, home, apiBase, fetchImpl, timeoutMs = PAIR_LIMITS.REQUEST_MS }) {
   const no = /** @type {{ replaced: false }} */ ({ replaced: false })
-  const refusal = parseLivePairingRefusal(status, body)
-  if (!refusal) return no
-  if (requestedId && requestedId !== refusal.agentId) return no
-  const own = readOwnPairing({ home, assistantId: refusal.agentId, apiBase })
+  const own = ownPairingInTheWay({ status, body, requestedId, home, apiBase })
   if (!own) return no
-  if (refusal.pairingIds.length === 0 || !refusal.pairingIds.every((id) => id === own.pairingId)) return no
   try {
     // Proof, not a guess: the token on disk still answers as a pairing that
     // serves this agent. A dead or foreign token revokes nothing.
-    const me = await getJson(`${apiBase}/integrations/me`, { 'X-BGOS-Pairing': own.pairingToken }, fetchImpl)
-    if (!me.ok || selectAssistantBinding(me.body, refusal.agentId).kind !== 'ok') return no
+    const me = await getJson(`${apiBase}/integrations/me`, { 'X-BGOS-Pairing': own.pairingToken }, fetchImpl, timeoutMs)
+    if (!me.ok || selectAssistantBinding(me.body, own.agentId).kind !== 'ok') return no
     const res = await fetchImpl(`${apiBase}/integrations/pairings/${encodeURIComponent(String(own.pairingId))}`, {
       method: 'DELETE',
       headers: { Accept: 'application/json', 'X-BGOS-Pairing': own.pairingToken },
+      signal: timeLimit(timeoutMs),
     })
     if (!res.ok) return no
   } catch {
     return no
   }
-  return { replaced: true, pairingId: own.pairingId, agentId: refusal.agentId, path: own.path }
+  return { replaced: true, pairingId: own.pairingId, agentId: own.agentId, path: own.path }
 }
 
 /**
@@ -795,9 +1334,10 @@ export function legacyWriteBlocked(existingCreds) {
  * result resolves for the intended assistant. Composed here (not inline in
  * main) so tests can drive the real flow against a temp HOME.
  * @param {{ creds: { pairingToken: string, assistantId?: string | number | null },
- *           env?: Record<string, string | undefined>, home?: string }} opts
+ *           env?: Record<string, string | undefined>, home?: string, aclTimeoutMs?: number }} opts
+ *   `aclTimeoutMs` is how long the Windows command that protects the file may take.
  */
-export async function writeAndVerifyCredentials({ creds, env = {}, home = homedir() }) {
+export async function writeAndVerifyCredentials({ creds, env = {}, home = homedir(), aclTimeoutMs = PAIR_LIMITS.ACL_MS }) {
   const assistantId = creds.assistantId
   const boundId = String(assistantId ?? '').trim()
   const path = credentialsWritePath({ home, assistantId, env })
@@ -812,13 +1352,13 @@ export async function writeAndVerifyCredentials({ creds, env = {}, home = homedi
         legacyKeptForOtherAgent: null,
         reason:
           `refusing to overwrite ${path}: it holds a live pairing for ` +
-          `assistant ${existing.assistantId}. Rerun with --assistant-id <id> ` +
-          `or set BGOS_CREDENTIALS_PATH to a fresh file.`,
+          `assistant ${existing.assistantId}; name this agent with --assistant-id <id> ` +
+          `or set BGOS_CREDENTIALS_PATH to a fresh file`,
       }
     }
   }
 
-  const protection = await writeCredentialsFile(path, creds)
+  const protection = await writeCredentialsFile(path, creds, { timeoutMs: aclTimeoutMs })
 
   // Dedupe the legacy single-slot file AFTER the per-assistant write landed
   // (never before: an early delete followed by a failed write would leave the
@@ -1515,8 +2055,10 @@ export async function lockFileToWindowsUser(path, opts = {}) {
     }
   }
   const run = opts.run ?? defaultRunCommand
+  // With no limit an icacls that hangs would hold the pairing, or the daemon's restore of the file, for good.
+  const limits = { timeoutMs: opts.timeoutMs ?? PAIR_LIMITS.ACL_MS }
   try {
-    await run(command.file, command.args)
+    await run(command.file, command.args, limits)
     return { platform, aclApplied: true }
   } catch (error) {
     const firstFailure = commandFailure(command, error)
@@ -1543,7 +2085,7 @@ export async function lockFileToWindowsUser(path, opts = {}) {
       win32Path.join(systemRoot, 'System32', 'icacls.exe'),
     )
     try {
-      await run(fallback.file, fallback.args)
+      await run(fallback.file, fallback.args, limits)
       return { platform, aclApplied: true }
     } catch (fallbackError) {
       return {
@@ -1555,26 +2097,33 @@ export async function lockFileToWindowsUser(path, opts = {}) {
   }
 }
 
-function defaultRunCommand(file, args) {
+/** @param {string} file @param {string[]} args @param {{ timeoutMs: number }} limits */
+function defaultRunCommand(file, args, { timeoutMs }) {
   return new Promise((resolve, reject) => {
-    execFile(file, args, { windowsHide: true }, (error) => {
-      if (error) reject(error)
+    execFile(file, args, { windowsHide: true, timeout: childLimit(timeoutMs) }, (error) => {
+      if (error?.killed) reject(new Error(`it did not finish in ${Math.round(timeoutMs / 1000)} s`))
+      else if (error) reject(error)
       else resolve(undefined)
     })
   })
 }
 
-async function postJson(url, body, headers = {}, fetchImpl = fetch) {
+/** A request with no answer (its body included) inside `timeoutMs` fails like one with no connection. */
+async function postJson(url, body, headers = {}, fetchImpl = fetch, timeoutMs = PAIR_LIMITS.REQUEST_MS) {
   const res = await fetchImpl(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...headers },
     body: JSON.stringify(body),
+    signal: timeLimit(timeoutMs),
   })
   return readBody(res)
 }
 
-async function getJson(url, headers = {}, fetchImpl = fetch) {
-  const res = await fetchImpl(url, { headers: { Accept: 'application/json', ...headers } })
+async function getJson(url, headers = {}, fetchImpl = fetch, timeoutMs = PAIR_LIMITS.REQUEST_MS) {
+  const res = await fetchImpl(url, {
+    headers: { Accept: 'application/json', ...headers },
+    signal: timeLimit(timeoutMs),
+  })
   return readBody(res)
 }
 
@@ -1586,8 +2135,6 @@ async function readBody(res) {
   } catch {}
   return { status: res.status, ok: res.ok, body }
 }
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 /** This file's own path on disk, or '' when it cannot be expressed as one (a
  *  bundled or data: URL). Callers must treat '' as "unknown", never as cwd. */
@@ -1613,6 +2160,8 @@ function thisScriptPath() {
  *     Promise<{ ok: boolean, binDir: string, kept?: unknown[] }>,
  *   isInteractive?: () => boolean,
  *   bindTimeoutMs?: number,
+ *   requestTimeoutMs?: number,
+ *   vaultSecurity?: (leftMs: () => number) => import('../lib/vault-host.mjs').VaultSecurity,
  *   claudeRunner?: (args: string[], opts: { timeoutMs: number, env: Record<string, string | undefined> }) => Promise<unknown>,
  * }} [opts]
  *   `claudeRunner` replaces the real claude CLI for the installed-plugin
@@ -1622,6 +2171,11 @@ function thisScriptPath() {
  *   caller without one, rather than the behaviour resting on discipline.
  */
 export async function main(argv = process.argv.slice(2), opts = {}) {
+  const startedAt = performance.now()
+  const elapsed = () => performance.now() - startedAt
+  const vaultSecurity = opts.vaultSecurity ?? vaultSecurityWithin
+  // The limits of PAIR_LIMITS, or one short one for every request of a test.
+  const limit = (ms) => opts.requestTimeoutMs ?? ms
   const shellEnv = opts.env ?? process.env
   // Finding E: an inherited BGOS_ASSISTANT_ID decides nothing here. Every step
   // below (the request, the write, the live-safe verdicts) reads this env.
@@ -1690,39 +2244,67 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
     console.log(`[bgos-pair] pairing as assistant ${requestedId} (explicitly requested)`)
   }
 
+  // The agent's own signing identity, made (or kept) on this computer before
+  // the code is spent: its public half travels in the exchange.
+  const security = vaultSecurity(() => PAIR_LIMITS.KEY_READ_MS - elapsed())
+  const leftovers = await removeLeftoverKeyFiles(dirname(credentialsPath(home)), undefined, security)
+  if (leftovers > 0) {
+    console.log(`[bgos-pair] removed ${leftovers} old temporary key file(s) that a stopped run left behind.`)
+  }
+  const agentIdentity = await agentIdentityForPairing({ home, requestedId, security })
+
   console.log('[bgos-pair] pairing this computer with your HOAI account...')
-  const exchangeOnce = () =>
-    postJson(
-      `${apiBase}/integrations/pair-exchange`,
-      buildExchangeBody({
-        code: args.code,
-        deviceLabel,
-        intendedAssistantId: requestedId,
-      }),
-      {},
-      fetchImpl,
-    )
-  let exchange
-  try {
-    exchange = await exchangeOnce()
-  } catch (err) {
-    console.error(`[bgos-pair] could not reach the backend: ${err?.message ?? err}`)
+  const exchangeOnce = async () => {
+    const limitMs = limit(exchangeLimitMs(elapsed()))
+    let answer
+    try {
+      answer = await postJson(
+        `${apiBase}/integrations/pair-exchange`,
+        buildExchangeBody({
+          code: args.code,
+          deviceLabel,
+          intendedAssistantId: requestedId,
+          signingPublicKey: agentIdentity.identityPublic,
+        }),
+        {},
+        fetchImpl,
+        limitMs,
+      )
+    } catch (err) {
+      const message = err?.message ?? err
+      if (neverSent(err)) return { kind: 'not_sent', message: `could not reach the backend: ${message}` }
+      const why = err?.name === 'TimeoutError'
+        ? `no answer in ${Math.round(limitMs / 1000)} seconds`
+        : `the connection ended before its answer: ${err?.cause?.message ?? message}`
+      return { kind: 'in_doubt', message: why }
+    }
+    const result = classifyExchangeResponse(answer.status, answer.body)
+    if (exchangeInDoubt(answer.status, result.kind)) return { kind: 'in_doubt', message: `HTTP ${answer.status} and no usable answer` }
+    return { ...result, answer }
+  }
+  let classified = await exchangeOnce()
+  let earlierIsRevoked = false
+  if (classified.kind === 'not_sent') {
+    console.error(`[bgos-pair] ${classified.message}`)
     console.error('[bgos-pair] check this computer\'s internet connection and try again.')
     return PAIR_EXIT_CODES.UNEXPECTED_ERROR
   }
-  let classified = classifyExchangeResponse(exchange.status, exchange.body)
-  if (classified.kind !== 'ok') {
+  if (classified.answer && classified.kind !== 'ok' && mayExchangeAgain(elapsed())) {
     // Finding C: a Retry refused by THIS computer's own pairing for the same
-    // agent replaces it and tries the same code once more, never twice.
+    // agent replaces it and tries the same code once more, never twice. Not
+    // when the first answer took so long that the second could not be waited
+    // for: the pairing it has still works, so it is not given up for that.
     const replaced = await replaceOwnLivePairing({
-      status: exchange.status,
-      body: exchange.body,
+      status: classified.answer.status,
+      body: classified.answer.body,
       requestedId,
       home,
       apiBase,
       fetchImpl,
+      timeoutMs: limit(PAIR_LIMITS.REQUEST_MS),
     })
     if (replaced.replaced) {
+      earlierIsRevoked = true
       console.log(
         `[bgos-pair] pairing ${replaced.pairingId} is this computer's own pairing for agent ${replaced.agentId} ` +
           `(from an earlier attempt, in ${replaced.path}); revoked it with its own token and trying the same code again.`,
@@ -1735,26 +2317,31 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
         `[bgos-pair] if agent ${replaced.agentId} is running on this computer, it stays cut off until it restarts ` +
           `(hoai-agent restart --assistant ${replaced.agentId}); one click Connect restarts it for you.`,
       )
-      try {
-        exchange = await exchangeOnce()
-        classified = classifyExchangeResponse(exchange.status, exchange.body)
-      } catch (err) {
-        classified = { kind: 'error', message: `could not reach the backend: ${err?.message ?? err}` }
-      }
-      if (classified.kind !== 'ok') {
+      classified = await exchangeOnce()
+      if (classified.kind !== 'ok' && classified.kind !== 'in_doubt') {
         console.error(
           `[bgos-pair] the earlier pairing ${replaced.pairingId} is revoked, and the new one was not made. Press Retry in the app for a fresh code.`,
         )
       }
     }
   }
+  /** Every end of a pairing that may have used its code and saved nothing (codeUsedLines). */
+  const endWithCodeUsed = (what, next) => {
+    for (const line of codeUsedLines(what, next)) console.error(`[bgos-pair] ${line}`)
+    return PAIR_EXIT_CODES.UNEXPECTED_ERROR
+  }
+  if (classified.kind === 'in_doubt') return endWithCodeUsed(`HOAI did not confirm this pairing (${classified.message})`)
   if (classified.kind !== 'ok') {
     if (classified.kind === 'expired') {
       console.error('[bgos-pair] that code has expired. Codes last 10 minutes. Get a new one in the HOAI app.')
     } else if (classified.kind === 'denied') {
       console.error('[bgos-pair] the pairing request was denied.')
     } else {
-      console.error(`[bgos-pair] pairing failed: ${classified.message ?? classified.kind}`)
+      const message = classified.message ?? classified.kind
+      const { status, body } = classified.answer ?? {}
+      console.error(`[bgos-pair] ${earlierIsRevoked
+        ? `pairing failed: ${message}`
+        : refusedLine(message, ownPairingInTheWay({ status, body, requestedId, home, apiBase }))}`)
     }
     return PAIR_EXIT_CODES.SERVER_REFUSED
   }
@@ -1770,6 +2357,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
       buildCatalogBody(),
       { 'X-BGOS-Pairing': pairingToken },
       fetchImpl,
+      limit(PAIR_LIMITS.REQUEST_MS),
     )
   } catch {
     // non-fatal: the exchange catalog is enough to bind below.
@@ -1787,11 +2375,14 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
       buildCatalogBody(),
       { 'X-BGOS-Pairing': pairingToken },
       fetchImpl,
+      limit(PAIR_LIMITS.REQUEST_MS),
     )
   } catch (err) {
     // If binding fails (for example the app already bound), fall through to the
-    // poll below, which finds whatever assistant ended up bound.
-    console.error(`[bgos-pair] note: could not bind the agent automatically (${err?.message ?? err}); checking the app...`)
+    // poll below, which finds whatever assistant ended up bound. Ordinary
+    // output: the first ERROR line is the one the Helper shows, and it has to
+    // be the reason when this pairing fails.
+    console.log(`[bgos-pair] note: could not bind the agent automatically (${err?.message ?? err}); checking the app...`)
   }
 
   console.log('[bgos-pair] paired. Adding your agent...')
@@ -1805,7 +2396,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
   // behind a wall-clock MINUTE of polling, which is why it had no test at all
   // and why the install-cli step could silently skip it. Production never
   // passes this; the default is the value it always had.
-  const bindTimeoutMs = Number.isFinite(opts.bindTimeoutMs) ? Number(opts.bindTimeoutMs) : 60_000
+  const bindTimeoutMs = Number.isFinite(opts.bindTimeoutMs) ? Number(opts.bindTimeoutMs) : bindWaitMs(elapsed())
   const deadline = Date.now() + bindTimeoutMs
   while (Date.now() < deadline) {
     let me
@@ -1814,6 +2405,8 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
         `${apiBase}/integrations/me`,
         { 'X-BGOS-Pairing': pairingToken },
         fetchImpl,
+        // The last poll ends with the wait, not a whole request later.
+        Math.min(limit(PAIR_LIMITS.REQUEST_MS), Math.max(1, deadline - Date.now())),
       )
     } catch {
       me = { ok: false }
@@ -1829,35 +2422,32 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
     await sleep(1500)
   }
 
+  // From here to the saved credentials the code is used and an agent that was
+  // paired before has lost its old token. So no end says that the same line can
+  // be run again: it needs a fresh code (endWithCodeUsed).
   if (binding.kind === 'mismatch') {
-    console.error(
-      `[bgos-pair] REFUSING to write credentials: you asked to pair assistant ${binding.requestedId}, ` +
-        `but this pairing resolved to assistant ${binding.boundIds.join(', ')}.`,
-    )
-    console.error('[bgos-pair] nothing was written. Check the id in the HOAI app and rerun with --assistant-id <id>.')
-    return PAIR_EXIT_CODES.UNEXPECTED_ERROR
+    const bound = binding.boundIds.map(cleanIdentityName).join(', ')
+    return endWithCodeUsed(
+      `this pairing was not saved: you asked to pair agent ${binding.requestedId}, but this pairing is for agent ${bound}`,
+      'check the id of the agent in the HOAI app, then get a fresh code in HOAI and run the same line with the new code and the right --assistant-id.')
   }
   if (binding.kind === 'ambiguous') {
-    console.error('[bgos-pair] this account has several bound agents; refusing to guess which one this session is:')
+    const code = endWithCodeUsed(
+      'this pairing was not saved: it serves several agents, and none was named',
+      'get a fresh code in HOAI and run the same line with the new code and one of these:')
     for (const c of binding.candidates) {
-      console.error(`[bgos-pair]   --assistant-id ${c.assistant_id}  ${c.name || c.agent_route}`.trimEnd())
+      // Names are typed by people: one plain line of each, by the rule of the agent's identity.
+      const name = (typeof c.name === 'string' && cleanIdentityName(c.name)) || cleanIdentityName(c.agent_route)
+      console.error(`[bgos-pair]   --assistant-id ${cleanIdentityName(c.assistant_id)}  ${name}`.trimEnd())
     }
-    console.error('[bgos-pair] nothing was written. Rerun with --assistant-id <id>.')
-    return PAIR_EXIT_CODES.UNEXPECTED_ERROR
+    return code
   }
   if (binding.kind === 'none' && requestedId) {
-    if (okPolls === 0) {
-      console.error(
-        `[bgos-pair] could not confirm assistant ${requestedId}: every status poll failed (backend unreachable).`,
-      )
-      console.error('[bgos-pair] nothing was written. Check this computer\'s connection and rerun.')
-    } else {
-      console.error(
-        `[bgos-pair] REFUSING to write credentials: assistant ${requestedId} was requested but did not appear bound within 60s.`,
-      )
-      console.error('[bgos-pair] nothing was written. Finish "Add agent" in the HOAI app, then rerun.')
-    }
-    return PAIR_EXIT_CODES.UNEXPECTED_ERROR
+    return okPolls === 0
+      ? endWithCodeUsed(`this pairing was not saved: HOAI did not answer when asked for agent ${requestedId}`)
+      : endWithCodeUsed(
+        `this pairing was not saved: agent ${requestedId} did not appear in HOAI within ${Math.round(bindTimeoutMs / 1000)} s`,
+        'finish "Add agent" in the HOAI app, then get a fresh code in HOAI and run the same line with the new code.')
   }
 
   const assistantId = binding.kind === 'ok' ? binding.assistantId : null
@@ -1877,10 +2467,12 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
   // this same agent's stale copy, never another agent's live pairing), then
   // verify the result actually resolves for the intended assistant. Never
   // report success on an unverified or refused write.
-  const result = await writeAndVerifyCredentials({ creds, env, home })
+  const result = await writeAndVerifyCredentials({ creds, env, home, aclTimeoutMs: aclLimitMs(elapsed()) })
+    .catch((err) => ({ ok: false, reason: String(err?.message ?? err) }))
   if (!result.ok) {
-    console.error(`[bgos-pair] pairing NOT saved: ${result.reason}`)
-    return PAIR_EXIT_CODES.UNEXPECTED_ERROR
+    return endWithCodeUsed(
+      'this pairing could not be saved on this computer',
+      `the reason: ${result.reason}. Put that right, then get a fresh code in HOAI and run the same line with the new code.`)
   }
 
   // Report what the file ACTUALLY got, not what was intended. On win32 chmod
@@ -1909,6 +2501,27 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
     console.log(
       '[bgos-pair] and one shared file cannot hold more than one identity. Each daemon pins BGOS_ASSISTANT_ID instead.',
     )
+  }
+  // The agent's signing key (agentIdentityForPairing): kept on this computer
+  // first, then installed by this pairing's own token. Only for a known agent;
+  // with none bound yet the identity is dropped and nothing is installed.
+  if (assistantId != null) {
+    // Windows access list checks end in time for the install; those after it have the rest. One that runs out
+    // before the server was asked changes nothing, and after it the key waits here for the next pairing.
+    let keepFree = PAIR_LIMITS.INSTALL_MS
+    const installed = await installAgentIdentity({
+      home, assistantId, identity: agentIdentity, apiBase, pairingId, pairingToken, fetchImpl,
+      timeoutMs: limit(PAIR_LIMITS.REQUEST_MS),
+      lock: { waitMs: keyLockWaitMs(elapsed()) },
+      security: vaultSecurity(() => PAIR_LIMITS.TOTAL_MS - keepFree - elapsed()),
+      onAsk: () => { keepFree = 0 },
+    })
+    if (installed.aside) console.error(`[bgos-pair] ${asideLine(installed.aside, String(assistantId))}`)
+    const line = `[bgos-pair] ${agentIdentityLine(installed, String(assistantId))}`
+    if (installed.kind === 'installed') console.log(line)
+    else console.error(line)
+  } else {
+    console.error('[bgos-pair] note: no agent is bound yet, so no signing key was installed; for connected apps, once the agent exists, ask the owner to change its key in HOAI.')
   }
   // Finding A (board row 05893eed): the one click Connect script's `claude
   // plugin install hoai@hoai` answers "already installed" for ANY installed
@@ -2162,8 +2775,8 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
       console.error(
         `[bgos-pair] NOT DONE: this host serves ${otherAgentCount} other agent(s) and this ` +
           `pairing is not pinned, so the daemon would read ${result.realEnvPath} instead of the ` +
-          `file just written. Set the environment variable above and rerun, or pass ` +
-          `--allow-unpinned if you are setting it yourself afterwards.`,
+          `file just written. The pairing itself is saved, so do not pair again: set the environment ` +
+          `variable above, then start the agent. (--allow-unpinned skips this check when you set it yourself.)`,
       )
       return code
     }

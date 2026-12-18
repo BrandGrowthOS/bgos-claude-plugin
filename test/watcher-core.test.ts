@@ -43,6 +43,7 @@ import {
 import { WATCHER_BUNDLE_FILES, bundleFingerprint, installWatcherBundle, readBundleManifest } from '../lib/watcher-bundle.mjs'
 import { buildLaunchRecipe } from '../lib/agent-inventory.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
+import { asideLine } from '../bin/bgos-pair.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 
 const HOME = '/home/kc'
@@ -883,6 +884,39 @@ test('runWatcher create_agent: a folder pinned to another agent fails at folder;
   assert.equal(fs.files.has(`${HOME}/.bgos-agent/56/launch.json`), false, 'no recipe without a pairing')
 })
 
+test('create_agent: the note about a waiting key file that pairing moved aside reaches the step and the Helper\'s log, and no other line does', async () => {
+  const vault = `${HOME}/.bgos-agent/55/vault`
+  const aside = { from: `${vault}/vault-host.pending.json`, to: `${vault}/vault-host.pending.json.1700000000000.aside`, problem: 'is damaged' }
+  // The line as pairing really prints it, so a change of its words there turns this red.
+  const note = `[bgos-pair] ${asideLine(aside, '55')}`
+  const others = '[bgos-pair] note: could not do something else\nExperimentalWarning: made up'
+  for (const [code, stderr, told] of [
+    [0, `${others}\n${note}\n${others}`, true], [3, `${note}\r\n`, true], [0, others, false], [1, note, false],
+  ] as const) {
+    const { terminal, logs, backend } = await createAgentRun({ platform: 'linux', pairResult: { code, stderr } })
+    const step = terminal.steps.find((s: any) => s.id === 'pair')
+    if (code === 1) {
+      assert.equal(step.state, 'failed')
+      continue
+    }
+    assert.equal(terminal.state, 'done')
+    assert.equal(step.state, 'ok')
+    const paired = code === 3 ? 'paired (folder pin resolves the identity)' : 'paired'
+    const seen = told ? logs.filter((line) => line.includes('.aside')) : []
+    if (!told) {
+      assert.equal(step.message, paired)
+      assert.ok(!logs.some((line) => line.includes('something else')))
+      continue
+    }
+    assert.ok(step.message.startsWith(`${paired}; note: ~/.bgos-agent/55/vault/vault-host.pending.json is damaged`), step.message)
+    assert.ok(step.message.includes('1700000000000.aside'), step.message)
+    assert.doesNotMatch(step.message, /something else|made up/)
+    assert.equal(seen.length, 1)
+    assert.match(seen[0]!, /create_agent: pairing agent 55: note: .* moved it to .*\.aside\. .*ask the owner to change this agent's key in HOAI/)
+    assertNoSecrets(backend.calls.map((c) => JSON.stringify(c.body ?? {})), 'request body')
+  }
+})
+
 // -- create_agent: hidden, and supervised when the computer keeps agents running (board row d133ddb2) ----------
 
 // The new agent's task under this HOME's name (board row d6198bb6). 238eaec6 = watcherHomeId('/home/kc', 'win32')
@@ -901,6 +935,7 @@ async function createAgentRun(opts: {
   execCode?: (file: string, args: string[]) => number
   extraFs?: Record<string, string>
   onExec?: (file: string, args: string[], fs: MemoryFs) => void
+  pairResult?: { code: number, stderr: string }
 }) {
   const fs = machineFs({
     [`${ROOT}/bin/bgos-agent`]: '#!/usr/bin/env bash\n# writes supervisor-generation\n',
@@ -919,7 +954,7 @@ async function createAgentRun(opts: {
     if (String(args[0]).endsWith('bgos-pair.mjs')) {
       fs.writeFile(`${HOME}/.bgos-agent/credentials-55.json`, JSON.stringify({ pairingToken: 'agent-secret-55' }))
       fs.writeFile(`${execOpts.cwd}/.bgos-agent-id`, '55\n')
-      return { code: 3, stdout: '[bgos-pair] paired\n', stderr: '', error: null, timedOut: false }
+      return { code: 3, stdout: '[bgos-pair] paired\n', stderr: '', error: null, timedOut: false, ...opts.pairResult }
     }
     opts.onExec?.(file, [...args], fs)
     const code = opts.execCode ? opts.execCode(file, [...args]) : 0
