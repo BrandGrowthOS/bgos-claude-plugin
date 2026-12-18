@@ -314,9 +314,31 @@ agent comes back by itself once the cause is fixed.
 | 6 | `identity-conflict` (and, with no service id to fall back on, `identity-ambiguous` or no identity at all) | The folder does not say which ONE agent it is: its `.bgos-agent-id` pin and `.mcp.json` name different agents, or nothing names one on a host with several. Make them agree, or pair the folder (`hoai pair <CODE>` from inside it). |
 | 7 | `identity-mismatch` | The folder belongs to another agent than the one the service was installed for. Reinstall the service from this agent's own folder. |
 | 8 | `expect-missing` | No `expect` on the service PATH, so claude would sit on its first screen. Install expect (`apt install expect`; macOS ships it). |
-| 9 | `gate-unrecognised`, `gate-unreadable:<gate>`, `gate-repeated:<gate>`, `gate-selection-stuck:<gate>`, `gate-refused:account`, `gate-refused:login`, `gate-refused:theme`, `gate-held:<gate>` | A Claude Code startup screen hoai will not answer for anyone, or one that stayed up after the key hoai read off it (`why=key-ignored:<gate>`); its words are in the status line. After 60 s unanswered, that launch's claude is ended (by its recorded pid) and the next launch waits longer; the third in a row (or the first "Started as another account", "Select login method" or "Choose the text style" screen, which are never answered) is `gate-held:<gate>`, and run.sh stops relaunching and says why in `agent.log`. Answer it once by hand (`hoai` in the folder), then `hoai-agent restart`. |
+| 9 | `gate-unrecognised`, `gate-unreadable:<gate>`, `gate-repeated:<gate>`, `gate-selection-stuck:<gate>`, `gate-refused:account`, `gate-refused:copy`, `gate-refused:login`, `gate-refused:theme`, `gate-held:<gate>` | A Claude Code startup screen hoai will not answer for anyone, or one that stayed up after the key hoai read off it (`why=key-ignored:<gate>`); its words are in the status line. After 60 s unanswered, that launch's claude is ended (by its recorded pid) and the next launch waits longer; the third in a row (or the first "Select login method" or "Choose the text style" screen, which are never answered, or an account screen hoai did not answer, `gate-refused:account` or `gate-refused:copy`: see below) is `gate-held:<gate>`, and run.sh stops relaunching and says why in `agent.log`. Answer it once by hand (`hoai` in the folder), then `hoai-agent restart`. |
 | 10 | `exited-during-startup` | claude exited before its session was up (the screens it answered first are listed). A resume gets one fresh retry. Run `hoai doctor` in the folder. |
 | 11 | `live-but-not-signed-in` | claude came up signed out. Run `claude` in a terminal, sign in with the subscription account, then restart. |
+
+**After the Claude login on this computer changes.** A resumed agent then shows
+Claude Code's "This session belongs to another account" screen. When HOAI brought
+the agent back (its service, or a restart the app or an update asked a running
+hoai for), hoai answers it with "Copy to <login> and continue", then "Continue" on
+the screen after it, only when "Logged in as" and "Copy to" name the login this
+computer's Claude Code uses now for that agent, read from the agent's own
+`.claude.json` (never from a credentials file, a token or a key), and the screen
+reads, from its heading down, as the one recorded from Claude Code. It moves the
+marker one row at a time and presses Enter only once it has read the marker on the
+row it wants. It never picks "Exit Claude Code", "Change login" or "Continue, and
+don't ask again". The agent comes back on the new login with its chat,
+`launch-status` (for a `hoai` you started, `account-launch` beside it) lists
+`account` and `copy` among the answered screens, and the agent tells you so in its
+chat. Anything else under that heading (another login, a key or token in the
+agent's environment, other words) is `gate-refused:account`, another screen after
+Copy is `gate-refused:copy`, and the agent stops on the first sighting; a screen
+with another heading is `gate-unrecognised`, as any screen hoai does not know. In a `hoai` you
+typed yourself the question is yours: nothing is pressed. On Windows, in an agent
+that shows this screen while it is already running, in a lane, and in an agent
+without the service that was started again from its launch record, nothing answers
+it yet: open the agent's window and choose there.
 
 `run.sh` writes its own outcomes before hoai runs: `plugin-root-missing` and
 `node-missing` (exit 2: reinstall the plugin, or install Node.js),
@@ -1412,7 +1434,7 @@ What the flag turns on, when the backend serves the feature:
 | `BGOS_USER_ID` | Yes | Your BGOS user ID |
 | `BGOS_ASSISTANT_ID` | Yes | Numeric ID of the assistant to respond through |
 | `BGOS_AUTO_APPROVE` | No | `"true"` to auto-approve all tool permissions (default: interactive) |
-| `BGOS_AUTO_UPDATE` | No | Same-major self-updates are ON by default (unset or empty counts as on). Exact value `"off"` is the hard kill switch; any other value also disables. |
+| `BGOS_AUTO_UPDATE` | No | Same-major self-updates are ON by default (unset or empty counts as on). `"off"`, or any other value, turns them off until the owner presses the automatic updates switch in the HOAI app; on a clone it stays off whatever the app says. |
 | `BGOS_AUTO_UPDATE_INTERVAL_MS` | No | Clone release check interval in ms (default: `14400000`, four hours). Positive integer, at most `2147483647`; invalid values use the default. |
 | `BGOS_AUTO_UPDATE_JITTER_MS` | No | Maximum random delay added to each clone release check (default: `3600000`, one hour). Nonnegative integer; `0` disables jitter. Must fit with the interval within `2147483647` ms; invalid values use the default, capped to the remaining timer range. |
 | `BGOS_POLL_INTERVAL_MS` | No | Polling interval in ms (default: `2000`) |
@@ -1483,6 +1505,14 @@ The stable wrapper records boot safety before the mutable server is imported,
 passes MCP stdin and stdout through unchanged, and refreshes its installed copy
 atomically after a successful update.
 
+The owner can also turn automatic updates on or off in the HOAI app, under
+Settings, Updates. The choice is kept in `auto-update-owner.json` beside the
+daemon's other state, and works without a restart. Turning them off there never
+takes Update now away. On a plugin installed from the marketplace, the owner's
+press decides even when `BGOS_AUTO_UPDATE` is `off`. On a clone, an `off` there
+stands and the app says so, because the wrapper does not watch for crashes or
+roll back while it is off.
+
 Set `BGOS_AUTO_UPDATE=off` to stop all checks and pulls. If a new revision
 crashes within 60 seconds of boot twice, the plugin checks out the recorded
 previous commit without reset or force and disables automatic updates. To
@@ -1498,7 +1528,8 @@ A brake nobody can confirm the shape of is a brake nobody reaches for under
 pressure. There are three levers; pick by what you actually need.
 
 **1. `BGOS_AUTO_UPDATE=off` (per daemon, needs a restart to apply).** The
-documented kill switch. It stops every check and pull for that daemon. It only
+documented kill switch. It stops every check and pull for that daemon, unless
+the owner turns updates on in the app (marketplace installs only). It only
 takes effect when the daemon next starts, so it cannot stop an update on a
 process that is already running: use it when you are restarting anyway.
 

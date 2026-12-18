@@ -1059,6 +1059,10 @@ export interface SelfUpdaterOptions {
    *  staged target is not handed to a click's ladder while this is held bad (heldBadCheckoutVersion). Optional:
    *  absent holds nothing. */
   readCheckoutVersion?: () => string | null
+  /** The owner's choice from the app's Updates card (lib/auto-update-owner.ts), read at
+   *  each scheduled check: false means the check still looks but never applies. Absent
+   *  means allowed. A click (update_rpc) is gated in lib/update-rpc.ts, not here. */
+  ownerAllows?: () => boolean
   rootDir: string
   stateFilePath: string
   env: Record<string, string | undefined>
@@ -1305,6 +1309,10 @@ export class SelfUpdater {
         this.opts.log(
           `Auto-update skipped because the checkout cannot fast-forward to the published release ${inspection.releaseTag}.`,
         )
+        return
+      }
+      if (this.opts.ownerAllows && !this.opts.ownerAllows()) {
+        this.opts.log('Auto-update skipped: the owner turned automatic updates off in the app.')
         return
       }
       const applied = await this.applyUpdate(inspection)

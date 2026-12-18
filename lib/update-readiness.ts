@@ -118,9 +118,14 @@ export function wireSupervisedKind(kind: SupervisedKind): SupervisedKind {
 
 export interface UpdateReadiness {
   supervised: SupervisedKind
+  /** Whether the one click Update now works here (lib/auto-update-owner.ts updateNowAllowedWith). */
   autoUpdateEnabled: boolean
   rollbackLatched: boolean
   pendingRestartVersion: string | null
+  /** This daemon answers the app's automatic updates switch (lib/auto-update-owner.ts). */
+  ownerSwitch?: true
+  /** The owner's choice from the app (never set reads on); automatic updates run when this AND autoUpdateEnabled. */
+  ownerAutoUpdate?: boolean
 }
 
 /** Assistant ids are digits-only everywhere (bin/bgos-agent valid_id).
