@@ -237,7 +237,7 @@ function rig(read: (path: string, opts: unknown) => Promise<unknown>) {
     chatUnansweredButtons: new Map(), postedButtons, openPlansByChat: new Map(),
     bgosGet: read, updateDrainMode: false, lockHeld: true,
     humanMessageEdits: { isChatDeleted: () => false },
-    lanesOnForThisAgent: false, chatOwnership: { isOthers: () => false },
+    lanesOnForThisAgent: false, chatOwnership: { isOthers: () => false }, groupChatIds: new Set<string>(), meetingChatIds: new Set<string>(),
     ownerAnnounceRefused, ownerLaneVerdict, noteLaneMisroute: () => {},
     routeGroupStreamTap: () => false, routeGroupPollTaps: () => undefined,
     log: () => {}, trackMessageOperation: (op: () => Promise<void>) => op(),
@@ -261,7 +261,7 @@ function rig(read: (path: string, opts: unknown) => Promise<unknown>) {
   const js = ts.transpileModule([
     'notePostedButtonCard', 'settlePostedButtonCard', 'hasPendingPostedButtonCard',
     'readPostedButtonCard', 'announcePostedButtonAnswer', 'rememberAnnouncedClick',
-    'foreignPlanTap', 'applyPlanAnswer', 'applyStreamButtonsAnswered',
+    'foreignPlanTap', 'applyPlanAnswer', 'applyStreamButtonsAnswered', 'tapRefusedHere',
   ].map(declaration).join('\n') + `\nfunction pollPage(data) { const chatId = '${CHAT}'; const lastSeen = 102;\n${source.slice(pageStart, pageEnd)}\n}`,
   { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText
   const api = new Function(...Object.keys(scope), `${js}\nreturn { notePostedButtonCard, announcePostedButtonAnswer, pollPage }`)(...Object.values(scope))

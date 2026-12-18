@@ -1459,7 +1459,7 @@ What the flag turns on, when the backend serves the feature:
 | `BGOS_USER_ID` | Yes | Your BGOS user ID |
 | `BGOS_ASSISTANT_ID` | Yes | Numeric ID of the assistant to respond through |
 | `BGOS_AUTO_APPROVE` | No | `"true"` to auto-approve all tool permissions (default: interactive) |
-| `BGOS_AUTO_UPDATE` | No | Same-major self-updates are ON by default (unset or empty counts as on). Exact value `"off"` is the hard kill switch; any other value also disables. |
+| `BGOS_AUTO_UPDATE` | No | Same-major self-updates are ON by default (unset or empty counts as on). `"off"`, or any other value, turns them off until the owner presses the automatic updates switch in the HOAI app; on a clone it stays off whatever the app says. |
 | `BGOS_AUTO_UPDATE_INTERVAL_MS` | No | Clone release check interval in ms (default: `14400000`, four hours). Positive integer, at most `2147483647`; invalid values use the default. |
 | `BGOS_AUTO_UPDATE_JITTER_MS` | No | Maximum random delay added to each clone release check (default: `3600000`, one hour). Nonnegative integer; `0` disables jitter. Must fit with the interval within `2147483647` ms; invalid values use the default, capped to the remaining timer range. |
 | `BGOS_POLL_INTERVAL_MS` | No | Polling interval in ms (default: `2000`) |
@@ -1530,6 +1530,14 @@ The stable wrapper records boot safety before the mutable server is imported,
 passes MCP stdin and stdout through unchanged, and refreshes its installed copy
 atomically after a successful update.
 
+The owner can also turn automatic updates on or off in the HOAI app, under
+Settings, Updates. The choice is kept in `auto-update-owner.json` beside the
+daemon's other state, and works without a restart. Turning them off there never
+takes Update now away. On a plugin installed from the marketplace, the owner's
+press decides even when `BGOS_AUTO_UPDATE` is `off`. On a clone, an `off` there
+stands and the app says so, because the wrapper does not watch for crashes or
+roll back while it is off.
+
 Set `BGOS_AUTO_UPDATE=off` to stop all checks and pulls. If a new revision
 crashes within 60 seconds of boot twice, the plugin checks out the recorded
 previous commit without reset or force and disables automatic updates. To
@@ -1545,7 +1553,8 @@ A brake nobody can confirm the shape of is a brake nobody reaches for under
 pressure. There are three levers; pick by what you actually need.
 
 **1. `BGOS_AUTO_UPDATE=off` (per daemon, needs a restart to apply).** The
-documented kill switch. It stops every check and pull for that daemon. It only
+documented kill switch. It stops every check and pull for that daemon, unless
+the owner turns updates on in the app (marketplace installs only). It only
 takes effect when the daemon next starts, so it cannot stop an update on a
 process that is already running: use it when you are restarting anyway.
 
