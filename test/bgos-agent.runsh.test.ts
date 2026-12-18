@@ -657,8 +657,8 @@ async function stoppedLineFor(t: TestContext, status: string): Promise<{ line: s
 
 test('account rule: an account screen HOAI did not answer, and a confirm screen it stopped on, each say what happened and how the owner chooses', async (t) => {
   if (!ready(t)) return
-  // HOAI answers Claude Code's account screen when it names the login this computer uses now for
-  // the agent, in the recorded words (lib/gate-block.tcl, the account rule). A hold on it means it
+  // HOAI answers Claude Code's account screen when it can tell that the account on it is the one the
+  // agent uses now, in the words it knows (lib/gate-block.tcl, the account rule). A hold on it means it
   // did not; a hold on the confirm screen means Copy was chosen and the next screen was not the one
   // HOAI knows. Both are read on the FIRST launch and refused by rule, so never "could not read on
   // 3 launches", and neither claims a reason HOAI did not check.
@@ -667,13 +667,13 @@ test('account rule: an account screen HOAI did not answer, and a confirm screen 
       why: 'gate-refused:account',
       answered: '',
       screen: 'This session belongs to another account Started as owner-a@example.com Logged in as owner-c@example.com Exit Claude Code Change login Copy to owner-c@example.com and continue',
-      says: /STOPPED: agent 42 is not started again\. Claude Code asks which login to continue this session on \("This session belongs to another account"\)\. HOAI answers that by itself only when the screen names the login this computer uses now for this agent, in the words HOAI knows, and HOAI could not confirm that here\./,
+      says: /STOPPED: agent 42 is not started again\. Claude Code asks which login to continue this session on \("This session belongs to another account"\)\. HOAI answers that by itself only when it can tell that the account on the screen is the one this agent uses now, and it could not tell that here\./,
     },
     {
       why: 'gate-refused:copy',
       answered: 'account',
       screen: 'Copy this session to owner-c@example.com Continue Go back',
-      says: /STOPPED: agent 42 is not started again\. Claude Code asked which login to continue this session on, and HOAI chose to copy it to the login this computer uses now, but the screen after that did not show the words HOAI knows, so HOAI pressed nothing there\./,
+      says: /STOPPED: agent 42 is not started again\. Claude Code asked which login to continue this session on, and HOAI chose to copy it to the login this agent uses now, but the screen after that did not show the words HOAI knows, so HOAI pressed nothing there\./,
     },
   ]
   for (const { why, answered, screen, says } of cases) {
@@ -696,7 +696,7 @@ test('a hold on an arrow whose marker never moved says so, never that the screen
   const account = await stuck('account', '', 'This session belongs to another account')
   assert.match(account, /STOPPED: agent 42 is not started again\. Claude Code showed a start up screen on 3 launches in a row, and HOAI could not see its arrow key move the marker there, so it pressed no Enter on it: "This session belongs to another account"\./)
   const copy = await stuck('copy', 'account', 'Copy this session to')
-  assert.match(copy, /on 3 launches in a row, after HOAI chose to copy this session to the login this computer uses now, and HOAI could not see its arrow key move the marker there/)
+  assert.match(copy, /on 3 launches in a row, after HOAI chose to copy this session to the login this agent uses now, and HOAI could not see its arrow key move the marker there/)
   for (const line of [account, copy]) assert.doesNotMatch(line, /could not read|nothing was pressed/)
 })
 

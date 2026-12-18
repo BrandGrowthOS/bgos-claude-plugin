@@ -128,7 +128,7 @@ import {
   ensureMarketplaceAutoUpdate,
   preseedClaudeTrust,
 } from '../lib/claude-preseed.mjs'
-import { agentLoginEmail } from '../lib/claude-login-email.mjs'
+import { agentLoginEmail, signsInWithFolderAccount } from '../lib/claude-login-email.mjs'
 import { declaredCheckout } from '../lib/clone-hooks.mjs'
 import { ATTACH_SCOPE_DIR_ENV, ATTACH_SCOPE_ENV } from '../lib/attach-scope.mjs'
 import {
@@ -1980,15 +1980,18 @@ export function readGateBlock(read = (p) => readFileSync(p, 'utf8')) {
  * and end the agent the moment it came up.
  * THE LOGIN (the account rule, lib/gate-block.tcl): the login this computer's Claude Code uses now
  * for the agent reaches the block through the environment (GATE_LOGIN_ENV), so no address is in this
- * script. Without it the block answers no account screen. `copiedDir`: where a hoai a person started
+ * script. Without it the block answers no account screen that names a login. `savedAccount`: HOAI itself
+ * chose the config folder of this start (a saved account, applyHelperAccount), so the block
+ * answers the form that says "your current account" too. It is a line of this script and no variable of
+ * the environment, so nothing a person or an agent sets there can say it. `copiedDir`: where a hoai a person started
  * records that its gate copied the chat (ACCOUNT_LAUNCH_FILE_NAME), since only a supervised launch writes
  * launch-status; the agent's daemon tells the owner from either.
- * @param {{ claudePath: string, args: readonly string[], gateBlock?: string, copiedDir?: string,
+ * @param {{ claudePath: string, args: readonly string[], gateBlock?: string, copiedDir?: string, savedAccount?: boolean,
  *   supervised?: { stateDir: string, interactive: boolean, compact: string, denyPermissionPrompts?: boolean,
  *     gateWaitSeconds?: number } | null }} params
  * @returns {string}
  */
-export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGateBlock(), supervised = null, copiedDir = '' }) {
+export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGateBlock(), supervised = null, copiedDir = '', savedAccount = false }) {
   // supervised.gateWaitSeconds: how long an unanswered startup screen is given before
   // that claude is ended (gatefix1). 60 unless a whole number says otherwise; 0 is off.
   const quoted = (args ?? []).map((a) => `{${a}}`).join(' ')
@@ -1998,6 +2001,7 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
     `  set hoai_login_email $env(${GATE_LOGIN_ENV})`,
     `  unset env(${GATE_LOGIN_ENV})`,
     '}',
+    ...(savedAccount === true ? ['set hoai_saved_account 1'] : []),
   ]
   if (supervised) {
     return [
@@ -2932,6 +2936,9 @@ export async function superviseClaude(args, opts = {}) {
   let helperStarted = supervised
   // Where a launch that is not supervised records a copied chat, for the owner's notice.
   let copiedDir = ''
+  // HOAI itself chose a saved account's folder for the coming start: written only by readSelection, from
+  // applyHelperAccount's answer.
+  let savedAccountChosen = false
   const spawnSupervised = (spawnArgs, onSpawn, onGateHelperExit) => {
     const relaunch = spawnsSoFar > 0
     spawnsSoFar += 1
@@ -2977,6 +2984,8 @@ export async function superviseClaude(args, opts = {}) {
               ? { stateDir: supervisedStateDir, interactive: stdinIsTTY, compact: compactStatus(env) }
               : null,
           copiedDir,
+          // Its account is taken for the folder's only when nothing known signs claude in otherwise.
+          savedAccount: helperStarted && savedAccountChosen && signsInWithFolderAccount({ env: childEnv, home, cwd, read: readFile, exists }),
         })
         // The login claude will run as (its env, so its config folder), for the account rule.
         const login = helperStarted ? agentLoginEmail({ env: childEnv, home, read: readFile }) : null
@@ -3477,6 +3486,7 @@ export async function superviseClaude(args, opts = {}) {
     // Finding F6: only applyHelperAccount sets this, for the one child of an open move. An inherited
     // value (hoai run from the agent's own Bash tool) never rides past an early return below.
     delete env.HOAI_HELPER_ACCOUNT_RESTART
+    savedAccountChosen = false
     if (env.HOAI_HELPER_ACCOUNTS === 'false') return
     const registry = joinDir(joinDir(agentDir(home), 'helper-accounts'), 'registry.json')
     if (!helperApplied && !exists(registry) && !isManagedProfile(home, env.CLAUDE_CONFIG_DIR)) return
@@ -3485,6 +3495,9 @@ export async function superviseClaude(args, opts = {}) {
       home, cwd, env, assistantId: id, sessionId, sessionTranscriptPath, previousConfigDir, scriptDir, launchEnv,
     })
     helperApplied = true
+    // It also answers for an agent HOAI put back on its own login (a move that did not work): that folder
+    // is no saved account's.
+    savedAccountChosen = Boolean(helperSelected) && isManagedProfile(home, env.CLAUDE_CONFIG_DIR)
     if (env.CLAUDE_CONFIG_DIR !== before) {
       loginStore.configDir = claudeConfigDir({ env, home })
       signedInSince = createLoginCheck()

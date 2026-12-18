@@ -332,13 +332,38 @@ don't ask again". The agent comes back on the new login with its chat,
 `launch-status` (for a `hoai` you started, `account-launch` beside it) lists
 `account` and `copy` among the answered screens, and the agent tells you so in its
 chat. Anything else under that heading (another login, a key or token in the
-agent's environment, other words) is `gate-refused:account`, another screen after
-Copy is `gate-refused:copy`, and the agent stops on the first sighting; a screen
-with another heading is `gate-unrecognised`, as any screen hoai does not know. In a `hoai` you
-typed yourself the question is yours: nothing is pressed. On Windows, in an agent
-that shows this screen while it is already running, in a lane, and in an agent
-without the service that was started again from its launch record, nothing answers
-it yet: open the agent's window and choose there.
+agent's environment, other words) is `gate-refused:account`, and the agent stops on
+the first sighting; a screen with another heading is `gate-unrecognised`, as any screen
+hoai does not know. After Copy, hoai waits up to 75 seconds for the confirm screen,
+whatever else stands there first, and answers it. If something else still stands there
+then, that is `gate-refused:copy` (`gate-refused:login` or `gate-refused:theme` for the
+sign in and first run screens), also held on the first sighting.
+
+Claude Code has a second form of that screen, with "your current account" where the
+login stands. What brings it up is not known; it was never seen at a start. There is
+no login to compare on it, so if it comes hoai answers it only when HOAI itself
+chose the config folder of that very start (a saved account from Settings > Devices >
+Accounts in the app) and HOAI finds no other way for Claude Code to sign in. HOAI
+then takes the current account to be the one of that folder. The screen after Copy
+was never captured in this form: it must say "your current account" again, anything
+else is `gate-refused:copy`. hoai passes the folder's choice to the screen reader in
+its own script, never through the environment, so nothing set there can claim it.
+
+This form stays `gate-refused:account` with a `CLAUDE_CONFIG_DIR` of your own, on the
+agent's own login, with `HOAI_HELPER_ACCOUNTS=false`, and when the chat was "Started
+as" the login that folder names. It also stays refused when hoai finds a provider, a
+key, a token or a profile it does not take out of the environment for a saved
+account, one in a Claude Code settings file (its `env` or `apiKeyHelper`), a stored
+profile (`~/.config/anthropic`), or managed settings it does not read
+(`managed-settings.d`, a Mac's managed preferences).
+
+For an agent on a saved account the message in its chat names that account by its
+name in the app, never by a login.
+
+In a `hoai` you typed yourself the question is yours: nothing is pressed. On
+Windows, in an agent that shows this screen while it is already running, in a lane,
+and in an agent without the service that was started again from its launch record,
+nothing answers it yet: open the agent's window and choose there.
 
 `run.sh` writes its own outcomes before hoai runs: `plugin-root-missing` and
 `node-missing` (exit 2: reinstall the plugin, or install Node.js),
