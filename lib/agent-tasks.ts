@@ -29,9 +29,6 @@ import { errorBodyText } from './error-body.ts'
 
 export const PREPARE_TASK = 'prepare_task'
 export const UPDATE_TASK = 'update_task'
-export function isTaskTool(name: string): boolean {
-  return name === PREPARE_TASK || name === UPDATE_TASK
-}
 
 // ── The server's limits, in characters after trimming ────────────────────────
 

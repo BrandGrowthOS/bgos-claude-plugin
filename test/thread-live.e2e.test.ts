@@ -98,7 +98,7 @@ test('a thread on the real CLI finishes by updating its task, with the one tool 
   const offered: string[][] = []
   const h = await startDaemonHarness({
     claude: CLAUDE,
-    answerBackend: (post) => (post.method === 'PATCH'
+    answerBackend: (post) => (post.method === 'PATCH' && post.path.includes('/tasks')
       ? { ok: true, line: 'Task 41 is updated.', offered: false, task: { id: 41, state: 'done', revision: 5 } }
       : undefined),
     answerModel: (body) => {
@@ -115,7 +115,8 @@ test('a thread on the real CLI finishes by updating its task, with the one tool 
     await waitFor(() => replies(h).length > 0 || h.exited !== null, 120_000)
     assert.equal(h.exited, null, `the daemon went away${h.tail()}`)
     assert.equal(replies(h)[0]?.text, 'THREAD-ANSWER-TASK-DONE', `the thread read the tool's answer${h.tail()}`)
-    const patches = h.posts.filter((p) => p.method === 'PATCH')
+    // Not the daemon's own PATCH of its status.
+    const patches = h.posts.filter((p) => p.method === 'PATCH' && p.path.includes('/tasks'))
     assert.deepEqual(patches.map((p) => [p.path, p.body]), [['integrations/assistants/42/tasks/41', { state: 'done', closedNote: 'Done. The visit is booked.' }]])
     assert.equal(patches[0]!.headers!['x-bgos-pairing'], 'TESTTOKEN', 'the daemon makes the request with its own pairing')
     assert.ok(offered.length > 0)

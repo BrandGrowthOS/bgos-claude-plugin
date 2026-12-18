@@ -96,7 +96,7 @@ test('a helper of an earlier turn is stopped by the same hook, in every install'
 test('server.ts lists both tools and routes both through the tool with the turn the gate froze', () => {
   const source = readFileSync('server.ts', 'utf8')
   assert.equal(source.split('    ...TASK_TOOL_DECLS,').length, 2, 'in tools/list once')
-  const at = source.indexOf('  if (isTaskTool(req.params.name)) {')
+  const at = source.indexOf("  if (req.params.name === 'prepare_task' || req.params.name === 'update_task') {")
   assert.ok(at > source.indexOf('  return trackMessageOperation(async () => {'), 'after the gate')
   assert.match(source.slice(at, at + 400), /handleTaskTool\(req\.params\.name, rawArgs \?\? \{\}, taskToolDeps\(privateCall!\.actingUserId\)\)/)
 })

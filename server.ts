@@ -227,7 +227,7 @@ import { ARTIFACT_TOOL_DECLS, handleArtifactTool } from './lib/artifacts-tools.j
 import { VAULT_TOOL_DECLS, handleVaultTool } from './lib/vault-tools.js'
 import { MAKE_ASSIGNED_IMAGE, VAULT_KEY_TOOL_DECLS, admitAssignedImageTurn, createAssignedImageTool, vaultKeyUseEnabled } from './lib/vault-key/tool.mjs'
 import { APPS_TOOL_DECLS, handleAppsTool } from './lib/apps-tools.js'
-import { TASK_TOOL_DECLS, UPDATE_TASK, handleTaskTool, isTaskTool, type TaskToolDeps } from './lib/agent-tasks.js'
+import { TASK_TOOL_DECLS, UPDATE_TASK, handleTaskTool, type TaskToolDeps } from './lib/agent-tasks.js'
 import { readHostRecord, vaultHostDir } from './lib/vault-host.mjs'
 import { ensureAutoHost } from './lib/vault-host-auto.mjs'
 import { createScheduleGrantRuns, holdChannelCardsDuringGrantedRun, requireBoardsTurn, scheduleGrantOf } from './lib/schedule-grant-run.mjs'
@@ -7478,7 +7478,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
     return assignedImageTool.call(rawArgs, assignedImageTurn!)
   }
 
-  if (isTaskTool(req.params.name)) {
+  if (req.params.name === 'prepare_task' || req.params.name === 'update_task') {
     return handleTaskTool(req.params.name, rawArgs ?? {}, taskToolDeps(privateCall!.actingUserId))
   }
 
