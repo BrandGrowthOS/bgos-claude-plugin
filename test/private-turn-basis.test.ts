@@ -691,6 +691,45 @@ for (const [after, kept] of [[60_000, true], [PRIVATE_TAP_WINDOW_MS + 1000, fals
   })
 }
 
+// What the tapped card was noted with is copied at the tap and judged when the question's turn is read (server.ts reads
+// it before any await), so neither an edit of the tapped card (which forgets its question) nor the tool's own requests
+// running past the window take it away from a question asked inside the window.
+for (const late of ['the tapped card edited first', 'noted after the window, asked inside it'] as const) {
+  test(`a question asked in a tap turn is still noted against the owner message (${late})`, async t => {
+    let stopped: number | null = null
+    const real = Date.now.bind(Date)
+    const clock = t.mock.method(Date, 'now', () => stopped ?? real())
+    const host = agentHost(t)
+    clock.mock.restore()
+    const first = ownerFrame('Open my account')
+    host.submit(host.card(first))
+    const post = await admitCall(host, 'reply', yes)
+    assert.ok('questionTurn' in post)
+    const card = randomInt(1_000_000, 2_000_000)
+    questionPosted(host, post.questionTurn, 'reply', card)
+    host.stop()
+    const tappedAt = real()
+    stopped = tappedAt
+    tapYes(host, card)
+    await check(host, cardTap(card))
+    // server.ts edit_message: an accepted edit of the agent's own card forgets the question it asked.
+    if (late === 'the tapped card edited first') host.tracker.forgetQuestion(card, null)
+    stopped = tappedAt + (late === 'the tapped card edited first' ? 60_000 : PRIVATE_TAP_WINDOW_MS - 2000)
+    const ask = await admitCall(host, 'ask_user_input')
+    assert.ok('questionTurn' in ask)
+    if (late !== 'the tapped card edited first') stopped = tappedAt + PRIVATE_TAP_WINDOW_MS + 1000
+    const askId = randomUUID()
+    questionPosted(host, ask.questionTurn, 'ask_user_input', askId)
+    host.stop()
+    const answer = privateTapCard({
+      tracker: host.tracker, lane: 'ask', ownerUserId: OWNER, chatId: String(OWN_CHAT), messageId: task,
+      tapperUserId: null, answeredAt: null, receivedAt: stopped, askId, ownerAnswered: true, content: 'Yes',
+    })
+    host.submit(host.raw(answer, { event_type: 'ask_answered', ask_id: askId }))
+    await check(host, message(first))
+  })
+}
+
 test('a question asked in a tap turn on a card noted with no owner message notes nothing', async t => {
   const host = agentHost(t)
   const post = await admitCall(host, 'reply', yes)
