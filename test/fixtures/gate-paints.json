@@ -46,6 +46,23 @@
       "digits": { "1": "exit", "2": "typed", "3": "typed" },
       "enter": "exit"
     },
+    "account-2.1.352": {
+      "_note": "RECORDED on real Claude Code 2.1.352, on a 120 by 29 screen: the whole account screen from the line above its heading, byte for byte, then what each of two Down keys repainted. The logins are masked at equal length. The first two moves (home, then down to the row the recording painted it on) are added here: the recording painted the end of the old chat above it, in the same frame, and no line of that is kept. The marker starts on Exit Claude Code.",
+      "screen": "\u001b[H\u001b[16B▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\r\u001b[2C\u001b[1B\u001b[1mThis session belongs to another account\r\u001b[2C\u001b[2B\u001b[22m\u001b[38;5;248mStarted as    \u001b[39mowner-a@one.test\r\u001b[2C\u001b[1B\u001b[38;5;248mLogged in as  \u001b[39mowner-b-long@example.com\r\u001b[2C\u001b[2B\u001b[38;5;153m❯\u001b[5GExit Claude Code\r\u001b[4C\u001b[1B\u001b[39mChange\u001b[12Glogin\r\u001b[4C\u001b[1BCopy\u001b[10Gto\u001b[13Gowner-b-long@example.com\u001b[38Gand\u001b[42Gcontinue\r\u001b[4C\u001b[1BContinue,\u001b[15Gand\u001b[19Gdon't\u001b[25Gask\u001b[29Gagain\u001b[35Gfor\u001b[39Gowner-a@one.test\u001b[56G→\u001b[58Gowner-b-long@example.com\r\u001b[2C\u001b[3B\u001b[38;5;248menter to confirm · esc to exit\u001b[39m\u001b[29;1H\u001b[23;3H",
+      "down": [
+        "\u001b(B\u000f\u001b[?2004h\u001b[<u\u001b[>5u\u001b[>4;2m\u001b[?1000h\u001b[?1002h\u001b[?1003h\u001b[?1006h\u001b[H\r\u001b[2C\u001b[22B \u001b[5GExit Claude Code\r\u001b[2C\u001b[1B\u001b[38;5;153m❯\u001b[5GChange login\u001b[39m\u001b[29;1H\u001b[24;3H",
+        "\u001b[H\r\u001b[2C\u001b[23B \u001b[5GChange login\r\u001b[2C\u001b[1B\u001b[38;5;153m❯\u001b[5GCopy to owner-b-long@example.com and continue\u001b[39m\u001b[29;1H\u001b[25;3H"
+      ],
+      "enter": "typed"
+    },
+    "copy-confirm-2.1.352": {
+      "_note": "RECORDED on real Claude Code 2.1.352, the same session: what Enter on Copy to <login> and continue painted OVER account-2.1.352 as its two Downs left it, then what one Up key repainted. Only the cells that change are written (its footer is the one word cancel), so it reads as a screen only after that one. The first two moves are added, as there, and the words of the one row of the old chat it painted over the first heading are taken out (that row is erased instead). The marker starts on Go Back.",
+      "screen": "\u001b[H\u001b[17B\u001b[K\r\u001b[1B\u001b[38;5;220m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\r\u001b[2C\u001b[1B\u001b[1mCopy this session to owner-b-long@example.com?\r\u001b[2C\u001b[1B\u001b[22m\u001b[39m\u001b[K\r\u001b[2C\u001b[1BContinuing\u001b[14Gthis\u001b[19Gconversation\u001b[32Gin\u001b[35Ga\u001b[37Gnew\u001b[41Gaccount\u001b[49Gshares\u001b[56Gits\u001b[60Ghistory,\u001b[69Gincluding\u001b[79Gthe\u001b[83Gfiles\u001b[89Gthat\u001b[94GClaude\u001b[101Gread,\u001b[107Gwith\u001b[112Gthat\r\u001b[2C\u001b[1Baccount.\u001b[K\r\u001b[4C\u001b[1B\u001b[K\r\u001b[2C\u001b[1B \u001b[5GContinue\u001b[K\r\u001b[2C\u001b[1B\u001b[38;5;153m❯\u001b[5GGo Back\u001b[39m\u001b[K\r\u001b[28C\u001b[3B\u001b[38;5;248mcancel\u001b[39m\u001b[29;1H\u001b[26;3H",
+      "up": [
+        "\u001b[H\r\u001b[2C\u001b[24B\u001b[38;5;153m❯\u001b[5GContinue\r\u001b[2C\u001b[1B\u001b[39m \u001b[5GGo Back\u001b[29;1H\u001b[25;3H"
+      ],
+      "enter": "typed"
+    },
     "transcript-lowercase-footer": {
       "screen": "\u001b[2G> can you check the booking? the form says enter to confirm · esc to cancel\r\r\n",
       "digits": { "1": "typed", "2": "typed" },
