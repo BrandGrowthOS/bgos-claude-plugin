@@ -1758,6 +1758,7 @@ describe('the lock loser takes the same restart decision as the winner', () => {
     env?: Record<string, string | undefined>
     requestRestart?: (targetVersion: string | null) => Promise<boolean>
     heldBad?: (version: string) => boolean
+    ownerAllows?: () => boolean
   }) {
     const rootDir = tempDir('self-update-loser-ladder-root-')
     mkdirSync(join(rootDir, '.git'))
@@ -1802,6 +1803,7 @@ describe('the lock loser takes the same restart decision as the winner', () => {
         schedule: () => setTimeout(() => {}, 60_000),
         now: () => 1_001,
         heldBad: opts.heldBad,
+        ownerAllows: opts.ownerAllows,
         requestRestart: opts.requestRestart
           ? async (target) => {
               lockHeldAtRestart.push(existsSync(lockPath))
@@ -1837,6 +1839,28 @@ describe('the lock loser takes the same restart decision as the winner', () => {
     const state = loadAutoUpdateState(h.stateFilePath)
     expect(state.validationPending).toBe(true)
     expect(state.targetCommit).toBe(COMMIT_B)
+  })
+
+  // The app's Updates card switch (auto-update-owner.json): with the owner's
+  // automatic updates off, the scheduled check still LOOKS (the heartbeat
+  // keeps reporting the latest version) but never drains, pulls or restarts.
+  test('owner turned automatic updates off in the app: looks, then skips without draining or restarting', async () => {
+    const asked: Array<string | null> = []
+    const h = loserHarness({
+      ownerAllows: () => false,
+      requestRestart: async (target) => {
+        asked.push(target)
+        return true
+      },
+    })
+    const updater = (await h.build())!
+    await updater.checkNow()
+    expect(asked).toEqual([])
+    expect(h.exits).toEqual([])
+    expect(h.drainModes).toEqual([])
+    expect(h.logs).toContain('Auto-update skipped: the owner turned automatic updates off in the app.')
+    expect(h.calls.some((call) => call.args[0] === 'merge')).toBe(false)
+    expect(loadAutoUpdateState(h.stateFilePath).validationPending).toBe(false)
   })
 
   test('loser plus a ladder that stages: stays up, un-drains, and logs that the update is staged', async () => {
