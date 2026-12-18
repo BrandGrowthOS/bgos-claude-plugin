@@ -29,6 +29,10 @@ Your own press of **Restart** is no longer held back by the limit of three resta
 
 When a restart does not bring the agent back, it now ends as failed and says why in plain words.
 
+## 0.92.39
+
+After your agent had handled 200 question cards, it could receive the same answered card again every few seconds and never stop. That is fixed. An agent already stuck this way receives the card one last time after it updates and restarts, then stops. Nothing needs to be edited by hand.
+
 ## 0.92.38
 
 Two code comments now describe a past problem without naming a person, an agent number or a date. Nothing about how the plugin works has changed.
