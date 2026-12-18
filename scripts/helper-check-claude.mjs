@@ -9,22 +9,31 @@
  *
  * Only a program this check started is ever read, pressed or stopped, and only while it still is that
  * program: before every read, key and stop it is asked for again (runSteps). One that is gone is reported as
- * "claude exited at start" with its exit code and is not touched again.
+ * "claude exited at start" with its exit code and is not touched again. After the stop it must be gone, with all it
+ * started: a stop that leaves it running, or that nobody can confirm, is said (runSteps `left`), never silent. A
+ * program run to its end (execCollect) is waited for, or ended, with all it started too.
  *
  * Screens are painted the way the Helper reads them on each platform:
  *   macOS, Linux  claude under `script` (posixProc), so it has a terminal, and the raw bytes it writes are what
  *                 the start up gate block (lib/gate-block.tcl, run under expect) reads.
- *   Windows       claude.exe in a hidden console of its own, started and held by a keeper (startKept) that keeps
- *                 its process handle, so Windows gives its number to no other program while the check uses it.
- *                 It is read and pressed through the Helper's own Windows reader (bin/win32-limit-screen.ps1,
- *                 via lib/limit-keys.mjs), as the limit watch reads an agent's console.
+ *   Windows       claude.exe in a hidden console of its own, started and held by the keeper (startKept, the
+ *                 fixed file bin/helper-check-keeper.ps1, never written at run time) that keeps its process
+ *                 handle, so Windows gives its number to no other program while the check uses it. It is read
+ *                 and pressed through the Helper's own Windows reader (bin/win32-limit-screen.ps1, via
+ *                 lib/limit-keys.mjs), as the limit watch reads an agent's console, but run inside the keeper:
+ *                 one PowerShell for the whole paint. The weekly run on Windows paints nothing (antivirus
+ *                 software stops a hidden PowerShell that types into a hidden console); the tests prove this
+ *                 path in CI, and on Windows run only with HELPER_CHECK_WINDOWS_TESTS=1.
  */
 
 import { spawn, spawnSync } from 'node:child_process'
+import { createServer } from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, delimiter, dirname, join, resolve } from 'node:path'
-import { pressEnterOnce, readAgentScreen, WIN32_LIMIT_HELPER_FILE_NAME } from '../lib/limit-keys.mjs'
+import { basename, delimiter, dirname, join, resolve, win32 } from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
+import { fileURLToPath } from 'node:url'
+import { defaultLimitHelperDir, pressEnterOnce, readAgentScreen, SCREEN_EXEC_TIMEOUT_MS, WIN32_LIMIT_HELPER_FILE_NAME, win32LimitHelperArgs } from '../lib/limit-keys.mjs'
 
 /** A screen counts as painted once nothing new came for this long. */
 const QUIET_MS = 2_500
@@ -36,6 +45,11 @@ const PRINT_TIMEOUT_MS = 120_000
 const TCL_TIMEOUT_MS = 60_000
 /** The keeper answers "check" in well under a second; past this it counts as gone. */
 const KEEPER_ANSWER_MS = 20_000
+/** How long a stopped program gets to end, before the stop is made sure of (SIGKILL) and then said to have failed. */
+const STOP_WAIT_MS = 5_000
+
+/** How processes are started and signalled: the real ones unless a test passes its own. */
+const REAL_SYS = { spawn, spawnSync, kill: (pid, sig) => process.kill(pid, sig) }
 
 // -- where things are ---------------------------------------------------------------------------------
 
@@ -172,36 +186,88 @@ export function cleanEnv({ t, claudeDir, platform = process.platform, from = pro
 }
 
 /**
- * Run a program to its end and return its output and exit code. Past `timeoutMs` it is stopped through the
- * handle node holds on its own child (never by a process number), and only while it still runs.
+ * Run a program to its end and return its output and exit code, waiting for all it started: the answer comes once
+ * every program holding its output has let go. Past `timeoutMs`, and once it is done, what is left of it is ended
+ * with it, so nothing it started outlives the check:
+ *   Mac, Linux  it runs as a process group of its own, which is ended as one, and only while a member is left (no
+ *               other program is given a group's number while one is).
+ *   Windows     past its time, taskkill ends it with its tree, by its own process number, only while node still holds
+ *               it (so the number is still its own); never by name.
  */
-export function execCollect(file, args, { env, cwd, timeoutMs = 30_000 } = {}) {
+export function execCollect(file, args, { env, cwd, timeoutMs = 30_000, platform = process.platform, sys = REAL_SYS } = {}) {
+  const win = platform === 'win32'
   return new Promise((resolvePromise) => {
     let out = ''
     let err = ''
     let timedOut = false
     let exited = false
+    let done = false
+    let letGo = null
     let child
     try {
-      child = spawn(file, args, { env, cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+      // Not detached on Windows: there that gives it a console window of its own.
+      child = sys.spawn(file, args, { env, cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: !win })
     } catch (error) {
       resolvePromise({ code: -1, stdout: '', stderr: String(error?.message ?? error), timedOut: false })
       return
     }
-    const timer = setTimeout(() => {
+    const finish = (result) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      clearTimeout(letGo)
+      resolvePromise(result)
+    }
+    /** Is a member of its group left? Not when the number answers for another user's group. */
+    const groupLeft = () => {
+      if (win || !child.pid) return false
+      try {
+        sys.kill(-child.pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const endGroup = async () => {
+      if (!groupLeft()) return
+      try {
+        sys.kill(-child.pid, 'SIGTERM')
+      } catch {
+        // gone meanwhile
+      }
+      for (let waited = 0; waited < 2_000 && groupLeft(); waited += 100) await sleep(100)
+      if (!groupLeft()) return
+      try {
+        sys.kill(-child.pid, 'SIGKILL')
+      } catch {
+        // gone meanwhile
+      }
+    }
+    const timer = setTimeout(async () => {
       timedOut = true
-      if (!exited) child.kill()
+      if (!win) await endGroup()
+      else if (!exited) {
+        try {
+          sys.spawnSync(join(env?.SystemRoot ?? process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+        } catch {
+          // nothing more to do
+        }
+      }
+      // Whatever still holds its output after that is let go of: the answer does not wait on it.
+      letGo = setTimeout(() => {
+        child.stdout?.destroy?.()
+        child.stderr?.destroy?.()
+        finish({ code: -1, stdout: out, stderr: err, timedOut })
+      }, 5_000)
     }, timeoutMs)
     child.stdout.on('data', (d) => (out += d.toString('utf8')))
     child.stderr.on('data', (d) => (err += d.toString('utf8')))
     child.on('exit', () => (exited = true))
-    child.on('error', (error) => {
-      clearTimeout(timer)
-      resolvePromise({ code: -1, stdout: out, stderr: `${err}${String(error?.message ?? error)}`, timedOut })
-    })
-    child.on('close', (code) => {
-      clearTimeout(timer)
-      resolvePromise({ code: code ?? -1, stdout: out, stderr: err, timedOut })
+    child.on('error', (error) => finish({ code: -1, stdout: out, stderr: `${err}${String(error?.message ?? error)}`, timedOut }))
+    child.on('close', async (code) => {
+      // What it left running with no output to hold, it started: ended with it.
+      if (!win) await endGroup()
+      finish({ code: code ?? -1, stdout: out, stderr: err, timedOut })
     })
   })
 }
@@ -219,6 +285,97 @@ export async function claudeVersion(command, env) {
 export async function printTurn({ command, args, t, env }) {
   const out = await execCollect(command, [...args, '-p', 'Reply with the word ok.'], { env, cwd: t.project, timeoutMs: PRINT_TIMEOUT_MS })
   return { out: `${out.stdout}${out.stderr}`, code: out.code, timedOut: out.timedOut }
+}
+
+// -- the stand in for Claude's API ------------------------------------------------------------------
+
+/** What Claude's API answers, measured: an expired login, and a used up five hour limit (with its reset time). */
+function standInAnswer(kind, nowMs) {
+  if (kind === 'expired') {
+    return { status: 401, headers: {}, body: { type: 'error', error: { type: 'authentication_error', message: 'OAuth token has expired. Please obtain a new token or refresh your existing token.' } }, resetsAtMs: null }
+  }
+  const reset = Math.floor(nowMs / 1000) + 3600
+  return {
+    status: 429,
+    headers: {
+      'anthropic-ratelimit-unified-status': 'rejected',
+      'anthropic-ratelimit-unified-reset': String(reset),
+      'anthropic-ratelimit-unified-representative-claim': 'five_hour',
+      'anthropic-ratelimit-unified-5h-reset': String(reset),
+      'anthropic-ratelimit-unified-5h-utilization': '1.0',
+      'anthropic-ratelimit-unified-overage-status': 'rejected',
+      'anthropic-ratelimit-unified-overage-disabled-reason': 'org_level_disabled',
+    },
+    body: { type: 'error', error: { type: 'rate_limit_error', message: "This request would exceed your account's rate limit. Please try again later." } },
+    resetsAtMs: reset * 1000,
+  }
+}
+
+/** Listen on this computer only, on a port the system picks; the address it really listens on, as a URL. */
+function listenLocal(server) {
+  return new Promise((resolvePromise, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const { address, port } = server.address()
+      resolvePromise(`http://${address}:${port}`)
+    })
+  })
+}
+
+/**
+ * A stand in for Claude's API, on this computer only, for one print turn with a login the check made up: every
+ * request for a model's answer gets what Claude's API answers an expired login (`kind` 'expired') or a used up
+ * five hour limit ('limit'); anything else gets 404. And a proxy that refuses every connection it is asked for,
+ * so whatever Claude Code would send elsewhere with that login does not leave this computer through it. Both
+ * keep what they were asked (method and path; host and port), never what was sent.
+ * @param {'expired' | 'limit'} kind
+ * @returns {Promise<{ url: string, proxy: string, asked: string[], refused: string[], resetsAtMs: number | null, close: () => Promise<void> }>}
+ */
+export async function standIn(kind, { now = Date.now } = {}) {
+  const answer = standInAnswer(kind, now())
+  const asked = []
+  const refused = []
+  const api = createServer((req, res) => {
+    const path = String(req.url ?? '').split('?')[0]
+    asked.push(`${req.method} ${path}`)
+    req.resume()
+    const hit = req.method === 'POST' && path === '/v1/messages'
+    const body = JSON.stringify(hit ? answer.body : { type: 'error', error: { type: 'not_found_error', message: 'not here' } })
+    res.writeHead(hit ? answer.status : 404, { ...(hit ? answer.headers : {}), 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) })
+    res.end(body)
+  })
+  const proxy = createServer((req, res) => {
+    refused.push(String(req.headers.host ?? req.url ?? ''))
+    req.resume()
+    res.writeHead(403, { 'content-length': 0 })
+    res.end()
+  })
+  proxy.on('connect', (req, socket) => {
+    refused.push(String(req.url ?? ''))
+    socket.on('error', () => {})
+    socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n')
+  })
+  const sockets = new Set()
+  for (const server of [api, proxy]) server.on('connection', (socket) => (sockets.add(socket), socket.on('close', () => sockets.delete(socket))))
+  const url = await listenLocal(api)
+  let proxyUrl
+  try {
+    proxyUrl = await listenLocal(proxy)
+  } catch (error) {
+    api.close()
+    throw error
+  }
+  return {
+    url,
+    proxy: proxyUrl,
+    asked,
+    refused,
+    resetsAtMs: answer.resetsAtMs,
+    close() {
+      for (const socket of sockets) socket.destroy()
+      return Promise.all([api, proxy].map((server) => new Promise((resolvePromise) => server.close(() => resolvePromise())))).then(() => {})
+    },
+  }
 }
 
 /** The conversation file of session `id` in the throwaway config folder, as text, or ''. */
@@ -294,14 +451,19 @@ class Gone extends Error {
  *
  * Before every step, key and stop the program is asked who it is (`proc.who()`): still the one this check
  * started, or gone. Once it is gone nothing reads, presses or stops it again. At the end it is stopped, only
- * while it is still ours.
- * @param {{ steps: string[], approve?: (screen: string) => Promise<{ ok: boolean, why: string }>, proc: any }} p
- * @returns {Promise<{ screens: string[], stop: string | null, started: { pid: number, start: string } | null }>}
+ * while it is still ours, and then it must be gone: `left` says, in words, when it still runs or nobody can say
+ * (a stop that does nothing is never silent). `timeline` is all the program wrote, as it came, where the platform
+ * keeps that (proc.timeline), taken before the stop.
+ * @param {{ steps: string[], approve?: (screen: string) => Promise<{ ok: boolean, why: string }>, proc: any, stopWaitMs?: number }} p
+ * @returns {Promise<{ screens: string[], stop: string | null, started: { pid: number, start: string } | null,
+ *   timeline: { pieces: { t: number, text: string }[], spanMs: number, lagMs: number } | null, left: string | null }>}
  */
-export async function runSteps({ steps, approve, proc }) {
+export async function runSteps({ steps, approve, proc, stopWaitMs = STOP_WAIT_MS }) {
   const screens = []
   let last = null
   let stop = null
+  let timeline = null
+  let left = null
   const guard = async () => {
     const who = await proc.who()
     if (who?.state !== 'ours') throw new Gone(who)
@@ -338,19 +500,47 @@ export async function runSteps({ steps, approve, proc }) {
     if (!(error instanceof Gone)) throw error
     stop = error.message
   } finally {
-    let who = null
     try {
-      who = await proc.who()
-    } catch {
-      who = null
-    }
-    try {
-      if (who?.state === 'ours') await proc.stop()
+      timeline = typeof proc.timeline === 'function' ? proc.timeline() : null
+      left = await endIt(proc, stopWaitMs)
     } finally {
       await proc.close?.()
     }
   }
-  return { screens, stop, started: proc.started ?? null }
+  return { screens, stop, started: proc.started ?? null, timeline, left }
+}
+
+/**
+ * Stop the program, only while it is ours, and make sure it is gone. What is left, in words, or null: it still runs,
+ * or nobody can say whether it does.
+ */
+async function endIt(proc, waitMs) {
+  const ask = async () => {
+    try {
+      return await proc.who()
+    } catch (error) {
+      return { state: 'unknown', why: String(error?.message ?? error) }
+    }
+  }
+  let who = await ask()
+  if (who?.state === 'ours') {
+    let answer = null
+    try {
+      answer = await proc.stop()
+    } catch (error) {
+      answer = { stopped: false, why: String(error?.message ?? error) }
+    }
+    who = await ask()
+    for (let waited = 0; who?.state === 'ours' && waited < waitMs; waited += 250) {
+      await sleep(250)
+      who = await ask()
+    }
+    // A keeper ends once it has stopped its program, so it can say no more: its own answer has the last word.
+    if (who?.state === 'unknown' && answer?.stopped === true) return null
+  }
+  if (who?.state === 'ours') return 'it still runs after the check stopped it'
+  if (who?.state === 'unknown') return `the check could not make sure the program it started has ended (${who.why ?? 'no answer'})`
+  return null
 }
 
 /**
@@ -368,18 +558,27 @@ export async function paint(p) {
  * macOS and Linux: claude under `script`, this check's own child. `sys` is how processes are started and
  * signalled (the real ones unless a test passes its own).
  */
-export function posixProc({ platform, command, args, t, env, sys = { spawn, spawnSync, kill: (pid, sig) => process.kill(pid, sig) }, quietMs = QUIET_MS }) {
+export function posixProc({ platform, command, args, t, env, sys = REAL_SYS, quietMs = QUIET_MS, stopWaitMs = STOP_WAIT_MS }) {
   const argv = scriptArgv({ platform, claude: command, args })
   const child = sys.spawn(argv[0], argv.slice(1), { cwd: t.project, env, stdio: ['pipe', 'pipe', 'pipe'] })
   const started = Date.now()
   const chunks = []
+  // What claude wrote as it came, in whole characters, each piece with when it came (ms after the start).
+  const decoder = new StringDecoder('utf8')
+  const pieces = []
+  // The latest a timer of this check came: on a computer that busy, every time it keeps is that much less sure.
+  let lagMs = 0
   let buf = Buffer.alloc(0)
   let lastAt = Date.now()
   let exit = null
+  // The claude under script, once the stop has asked script for it.
+  let kids = []
   child.stdout.on('data', (d) => {
     buf = Buffer.concat([buf, d])
     lastAt = Date.now()
     chunks.push({ t: lastAt - started, end: buf.length })
+    const text = decoder.write(d)
+    if (text) pieces.push({ t: lastAt - started, text })
   })
   // A claude that is gone before its key has closed its input: an answer (EPIPE), never a crash.
   child.stdin.on('error', () => {})
@@ -387,23 +586,44 @@ export function posixProc({ platform, command, args, t, env, sys = { spawn, spaw
   child.on('error', () => (exit = exit ?? { code: null }))
   let from = 0
   let read = null
+  const nap = async (ms) => {
+    const before = Date.now()
+    await sleep(ms)
+    lagMs = Math.max(lagMs, Date.now() - before - ms)
+  }
+  /** Is this process still there? Not when its number answers for another user's program. */
+  const alive = (pid) => {
+    try {
+      sys.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+  // Gone once script has gone and nothing is left of claude's group (all it started stays in it), nor claude itself
+  // if it leads none: script may end claude by its number alone and leave the rest of its group running.
+  const gone = () => exit !== null && !kids.some((pid) => alive(-pid) || alive(pid))
   /** All the stream held `atMs` after the start, since the read began, as the gate block's expect has it. */
   const heldAt = async (atMs, guard) => {
     while (Date.now() - started < atMs + 250) {
       await guard()
-      await sleep(250)
+      await nap(250)
     }
     return { text: buf.subarray(read.from, Math.max(read.from, streamEnd(chunks, atMs))).toString('utf8') }
   }
   return {
     started: { pid: child.pid, start: String(started) },
+    // Ours while script runs, or the claude it ran does.
     async who() {
-      return exit ? { state: 'exited', code: exit.code } : { state: 'ours' }
+      return gone() ? { state: 'exited', code: exit.code } : { state: 'ours' }
+    },
+    timeline() {
+      return { pieces: pieces.map((p) => ({ ...p })), spanMs: Date.now() - started, lagMs }
     },
     async read(guard) {
       const until = Date.now() + PAINT_MAX_MS
       while (Date.now() < until) {
-        await sleep(Math.min(250, quietMs))
+        await nap(Math.min(250, quietMs))
         await guard()
         if (hasWords(buf.subarray(from).toString('utf8')) && Date.now() - lastAt >= quietMs) break
       }
@@ -430,18 +650,34 @@ export function posixProc({ platform, command, args, t, env, sys = { spawn, spaw
         }
       })
     },
-    // claude runs under script, and both are this check's own: script's own children first, then script.
+    // claude runs under script, and both are this check's own. script runs claude as the leader of a session of its
+    // own, so claude's group is claude and all it started: that group first, then script. One that ignores the stop
+    // is ended with SIGKILL; { stopped } says whether all of it is gone.
     async stop() {
-      if (exit) return
-      const kids = sys.spawnSync('pgrep', ['-P', String(child.pid)], { encoding: 'utf8' })
-      for (const pid of String(kids?.stdout ?? '').split(/\s+/).map(Number).filter((n) => Number.isInteger(n) && n > 0)) {
-        try {
-          sys.kill(pid, 'SIGTERM')
-        } catch {
-          // already gone
-        }
+      if (!exit) {
+        const listed = sys.spawnSync('pgrep', ['-P', String(child.pid)], { encoding: 'utf8' })
+        kids = String(listed?.stdout ?? '').split(/\s+/).map(Number).filter((n) => Number.isInteger(n) && n > 0)
       }
-      child.kill('SIGTERM')
+      const signal = (sig) => {
+        for (const pid of kids) {
+          try {
+            sys.kill(-pid, sig)
+          } catch {
+            try {
+              sys.kill(pid, sig)
+            } catch {
+              // already gone
+            }
+          }
+        }
+        if (!exit) child.kill(sig)
+      }
+      for (const sig of ['SIGTERM', 'SIGKILL']) {
+        if (gone()) break
+        signal(sig)
+        for (let waited = 0; waited < stopWaitMs && !gone(); waited += 50) await sleep(50)
+      }
+      return { stopped: gone() }
     },
   }
 }
@@ -451,60 +687,6 @@ function winArg(a) {
   const s = String(a)
   if (s && !/[\s"]/.test(s)) return s
   return `"${s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`
-}
-
-/** PowerShell single quote. */
-function psq(s) {
-  return `'${String(s).replace(/'/g, "''")}'`
-}
-
-/**
- * The keeper's PowerShell: it starts ONE program in a hidden console of its own and holds its process
- * handle, so Windows gives that program's number to no other process while the keeper runs. Asked "check",
- * it says whether the program still runs under the name it was launched as and the start time it started
- * with. Asked "stop", or when the check stops talking to it, it ends the program by that handle, and only
- * while it still is that program.
- */
-export function keeperScript({ command, args, cwd, expectName }) {
-  const argList = args.length ? ` -ArgumentList ${psq(args.map(winArg).join(' '))}` : ''
-  return [
-    '# helper-check keeper: one program, held by its handle; see keeperScript in scripts/helper-check-claude.mjs.',
-    "$ErrorActionPreference = 'Stop'",
-    '$out = [Console]::Out',
-    'function Say([string]$line) { $out.WriteLine($line); $out.Flush() }',
-    `try { $p = Start-Process -FilePath ${psq(command)}${argList} -WorkingDirectory ${psq(cwd)} -WindowStyle Hidden -PassThru } catch { Say ('HOAI-NOSTART ' + $_.Exception.Message); exit 0 }`,
-    'try { $null = $p.Handle } catch { }',
-    `$expect = ${psq(expectName)}`,
-    '$start = $null',
-    'try { $start = $p.StartTime.ToFileTimeUtc() } catch { }',
-    'function Code { try { if ($p.HasExited) { return [string]$p.ExitCode } } catch { }; return "-" }',
-    'function State {',
-    '  try {',
-    '    if ($p.HasExited) { return "HOAI-EXITED " + (Code) }',
-    '    $now = Get-Process -Id $p.Id -ErrorAction SilentlyContinue',
-    '    if (-not $now) { return "HOAI-EXITED " + (Code) }',
-    '    $nowStart = $null',
-    '    try { $nowStart = $now.StartTime.ToFileTimeUtc() } catch { }',
-    '    if ($now.ProcessName -ne $expect -or $null -eq $start -or $nowStart -ne $start) { return "HOAI-OTHER " + $now.ProcessName }',
-    '    return "HOAI-OURS"',
-    '  } catch { return "HOAI-EXITED -" }',
-    '}',
-    'Say ("HOAI-STARTED " + $p.Id + " " + $start)',
-    'for (;;) {',
-    '  $line = [Console]::In.ReadLine()',
-    '  if ($null -eq $line -or $line -eq "stop") {',
-    '    $state = State',
-    '    if ($state -eq "HOAI-OURS") {',
-    '      try { $p.Kill() } catch { }',
-    '      try { $null = $p.WaitForExit(10000) } catch { }',
-    '      Say ("HOAI-STOPPED " + (Code))',
-    '    } else { Say ("HOAI-LEFT " + $state) }',
-    '    exit 0',
-    '  }',
-    '  if ($line -eq "check") { Say (State) }',
-    '}',
-    '',
-  ].join('\r\n')
 }
 
 /** Lines from a stream, one at a time; next() gives null when the stream ended or no line came in time. */
@@ -558,17 +740,24 @@ function parseWho(line) {
   return { state: 'unknown', why: line === undefined ? 'the keeper did not answer in time' : line === null ? 'the keeper ended' : s.slice(0, 80) }
 }
 
+/** The keeper: a fixed file shipped with the plugin, never written at run time (see its own header). */
+const KEEPER_FILE = fileURLToPath(new URL('../bin/helper-check-keeper.ps1', import.meta.url))
+const KEEPER_SYS = { spawn, spawnSync }
+
 /**
- * Start `command` hidden on Windows, held by a keeper (keeperScript) for as long as the check uses it.
+ * Start `command` hidden on Windows, held by the keeper (bin/helper-check-keeper.ps1) for as long as the check
+ * uses it. The keeper is the one PowerShell this starts: it gets its settings on its input, and reads and presses
+ * through the Helper's own reader (`reader`, bin/win32-limit-screen.ps1) inside itself.
  *   who()    { state: 'ours' } | { state: 'exited', code } | { state: 'other', name } | { state: 'unknown', why }
+ *   run()    the `exec` the Helper's readAgentScreen and pressEnterOnce are given: their own read or press of
+ *            this program, answered by the keeper; anything else is refused (code -1) and never reaches it
  *   stop()   end it by its handle, only while it is ours: { stopped, line }
- *   close()  let the keeper go; it ends the program on its way out, again only while it is ours
+ *   close()  let the keeper go; it ends the program on its way out, again only while it is ours. A keeper that
+ *            has not ended `closeWaitMs` later is ended with all it started, by its own number
  * `expectName` is the name the program runs under, by default the launched file's own.
  */
-export async function startKept({ command, args, cwd, env, dir, expectName = basename(command).replace(/\.[^.\\/]+$/, '') }) {
-  const file = join(dir, `keeper-${process.pid}-${Date.now()}.ps1`)
-  writeFileSync(file, `\uFEFF${keeperScript({ command, args, cwd, expectName })}`)
-  const keeper = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+export async function startKept({ command, args, cwd, env, dir, expectName = win32.basename(command).replace(/\.[^.\\/]+$/, ''), reader = join(defaultLimitHelperDir(), WIN32_LIMIT_HELPER_FILE_NAME), closeWaitMs = 15_000, sys = KEEPER_SYS }) {
+  const keeper = sys.spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', KEEPER_FILE], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
   const lines = lineQueue()
   let err = ''
   let ended = false
@@ -585,12 +774,14 @@ export async function startKept({ command, args, cwd, env, dir, expectName = bas
     ended = true
     lines.end()
   })
+  keeper.stdin.write(`${JSON.stringify({ program: command, argLine: args.map(winArg).join(' '), workDir: cwd, expectName, reader })}\n`)
   const first = await lines.next(PAINT_MAX_MS)
   const m = /^HOAI-STARTED (\d+) (\d*)$/.exec(first ?? '')
   if (!m) {
     if (!ended) keeper.kill()
     throw new Error(`claude.exe did not start in a hidden console: ${String(first ?? err).trim().slice(0, 200)}`)
   }
+  const pid = Number(m[1])
   /** One question to the keeper. After one it did not answer in time, it is asked nothing more. */
   const ask = async (word) => {
     if (ended || lost) return null
@@ -599,11 +790,33 @@ export async function startKept({ command, args, cwd, env, dir, expectName = bas
     if (line === undefined) lost = true
     return line
   }
+  const same = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => x === b[i])
   return {
-    pid: Number(m[1]),
+    pid,
     start: m[2],
     async who() {
       return parseWho(await ask('check'))
+    },
+    async run(file, argv) {
+      const hash = argv?.[argv.length - 1]
+      const press = win32LimitHelperArgs({ helper: reader, consolePid: pid, mode: 'press', expectHash: hash })
+      const word =
+        file !== 'powershell.exe' ? null :
+        same(argv, win32LimitHelperArgs({ helper: reader, consolePid: pid, mode: 'read' })) ? 'read' :
+        press && same(argv, press) ? `press ${hash}` : null
+      if (!word) return { code: -1, stdout: '', stderr: 'not the Helper\'s own read or press of the program the keeper holds', timedOut: false }
+      if (ended || lost) return { code: null, stdout: '', stderr: 'the keeper is gone', timedOut: false }
+      keeper.stdin.write(`${word}\n`)
+      const done = word === 'read' ? 'HOAI-READ' : 'HOAI-PRESS'
+      let stdout = ''
+      for (;;) {
+        const line = await lines.next(SCREEN_EXEC_TIMEOUT_MS)
+        if (line === undefined) lost = true
+        if (line === undefined || line === null) return { code: null, stdout, stderr: '', timedOut: line === undefined }
+        const end = new RegExp(`^${done} (-?\\d+|-)$`).exec(line)
+        if (end) return { code: end[1] === '-' ? null : Number(end[1]), stdout, stderr: '', timedOut: false }
+        stdout += `${line}\n`
+      }
     },
     async stop() {
       const line = await ask('stop')
@@ -611,27 +824,32 @@ export async function startKept({ command, args, cwd, env, dir, expectName = bas
     },
     async close() {
       if (!ended) keeper.stdin.end()
-      const until = Date.now() + 15_000
+      const until = Date.now() + closeWaitMs
       while (!ended && Date.now() < until) await sleep(100)
-      // The keeper is this check's own child: stopped through node's handle on it.
+      if (ended) return
+      // Still there: the keeper and what it started (the program, a reader stuck in its console), by the keeper's
+      // own number, which cannot pass on while node holds it. Then node's own handle on it.
+      sys.spawnSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(keeper.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
       if (!ended) keeper.kill()
     },
   }
 }
 
 /**
- * Windows: claude.exe held by a keeper, read and pressed through the Helper's own reader. Every read is a
- * process of its own and takes a second or more, much more on a busy computer, so each one is kept with when
- * it began and ended, and 'by' and 'after' count only what those times make sure (see runSteps). `sys` is the
+ * Windows: claude.exe held by a keeper, read and pressed through the Helper's own reader inside it. Every read
+ * attaches to a console and takes a moment, much more on a busy computer, so each one is kept with when it
+ * began and ended, and 'by' and 'after' count only what those times make sure (see runSteps). `sys` is the
  * keeper, the reader and the clock (the real ones unless a test passes its own).
  */
 export async function windowsProc({ command, args, t, env, pluginRoot, sys = { start: startKept, look: readAgentScreen, press: pressEnterOnce, now: Date.now, sleep } }) {
   // Before the program starts, so no screen can have shown earlier.
   let blankAt = sys.now()
-  const kept = await sys.start({ command, args, cwd: t.project, env, dir: t.root })
-  // The Helper's own key path to an agent's console, with this claude.exe as the console.
-  const keyPath = { kind: 'console', consolePid: kept.pid, helper: join(pluginRoot, 'bin', WIN32_LIMIT_HELPER_FILE_NAME) }
-  const exec = (file, a, o) => execCollect(file, a, { env, timeoutMs: o?.timeoutMs ?? 20_000 })
+  const helper = join(pluginRoot, 'bin', WIN32_LIMIT_HELPER_FILE_NAME)
+  const kept = await sys.start({ command, args, cwd: t.project, env, dir: t.root, reader: helper })
+  // The Helper's own key path to an agent's console, with this claude.exe as the console. Its read and press run
+  // inside the keeper (kept.run): one PowerShell for the whole paint, not one per read.
+  const keyPath = { kind: 'console', consolePid: kept.pid, helper }
+  const exec = (file, a, o) => kept.run(file, a, o)
   const seen = []
   let settled = null
   /** One read, only while the program is still ours; null when the console could not be read. */

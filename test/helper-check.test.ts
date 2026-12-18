@@ -5,16 +5,21 @@
  * screen reader, the watcher's transcript reader, the Windows gate helper, the launcher, the status
  * parser) and asks the installed Claude Code for them: by painting the screens that need no login in a
  * throwaway config folder, by a signed out print turn, and, for the screens only a real account reaches,
- * by finding the words in Claude Code's own text. These tests pin the pure halves on fakes and on the
- * recorded paints in test/fixtures/gate-paints.json. The Tcl half runs under expect or tclsh where one is
- * installed, as test/gate-block.test.ts does. The promises about keys and stops are pinned on fakes everywhere
- * and on real processes on the platform at hand, with a stand in for Claude Code that notes any key it gets.
+ * by finding the words in Claude Code's own text. The account question is also replayed: the whole gate block
+ * runs on the account screen recorded on a real Claude Code, and must pick Copy to <login> and continue, then
+ * Continue; faults planted in a copy of the block show that every other pick fails the job by name. These tests
+ * pin the pure halves on fakes and on the recorded paints in test/fixtures/gate-paints.json. The Tcl half runs
+ * under expect or tclsh where one is installed, as test/gate-block.test.ts does. The promises about keys and
+ * stops are pinned on fakes everywhere and on real processes on the platform at hand, with a stand in for Claude
+ * Code that notes any key it gets.
  *
  * Run: npx tsx --test test/helper-check.test.ts
  */
 import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { connect } from 'node:net'
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
@@ -39,9 +44,19 @@ import {
   accountReadVerdict,
   runCheck,
   claudeDeps,
+  accountReplay,
+  parseReplayOutput,
+  replayVerdict,
+  streamReplay,
+  parseStreamOutput,
+  liveVerdict,
+  maskPrivate,
+  servedExpiredVerdict,
+  servedLimitVerdict,
 } from '../scripts/helper-check.mjs'
 import * as claudeRun from '../scripts/helper-check-claude.mjs'
-import { findTcl, runTcl, scriptArgv, cleanEnv, streamEnd, execCollect, runSteps, startKept, posixProc, windowsProc, paint, throwaway } from '../scripts/helper-check-claude.mjs'
+import { findTcl, runTcl, scriptArgv, cleanEnv, streamEnd, execCollect, runSteps, startKept, posixProc, windowsProc, paint, throwaway, standIn } from '../scripts/helper-check-claude.mjs'
+import { pressEnterOnce, readAgentScreen, sha256Hex } from '../lib/limit-keys.mjs'
 import { scratchDir } from './helpers/scratch-dirs'
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -54,6 +69,7 @@ const sources = () => ({
   watcherCheckup: read('lib/watcher-checkup.mjs'),
   win32Gate: read('bin/win32-accept-dev-channels.ps1'),
   statusParser: read('lib/claude-subscription-status.mjs'),
+  paints: read('test/fixtures/gate-paints.json'),
 })
 /** What the Helper's account read says on a throwaway folder with no login. */
 const SIGNED_OUT = { result: { read: true, signedIn: false }, json: '{"loggedIn": false, "authMethod": "none"}' }
@@ -81,23 +97,52 @@ test('a regex this reader does not understand is refused, never read as fewer wo
 
 test('the gate block\'s screens and their words come from lib/gate-block.tcl itself', () => {
   const rules = readGateRules(block)
-  assert.deepEqual(Object.keys(rules.refuse).sort(), ['account', 'login', 'theme'])
-  assert.deepEqual(regexFragments(rules.refuse.account), [['Started as another account'], ['Logged in as']])
+  assert.deepEqual(Object.keys(rules.refuse).sort(), ['login', 'theme'])
   assert.deepEqual(regexFragments(rules.refuse.theme), [['Choose the text style']])
   assert.deepEqual(regexFragments(rules.refuse.login), [['Select login method']])
+  // The account screen and the screen that confirms its copy go to the account rule, which answers them.
+  assert.deepEqual(regexFragments(rules.account), [['This session belongs to another account', 'Started as another account'], ['Logged in as']])
+  assert.deepEqual(regexFragments(rules.copy), [['Copy this session to']])
   assert.deepEqual(Object.keys(rules.answer).sort(), ['bypass', 'channels', 'resume', 'trust'])
   assert.deepEqual([rules.answer.trust.want, rules.answer.trust.avoid], ['Yes', 'exit'])
   assert.deepEqual([rules.answer.channels.want, rules.answer.channels.avoid], ['using', 'Exit'])
   assert.deepEqual([rules.answer.resume.want, rules.answer.resume.avoid], ['recommended', 'as-is'])
   assert.deepEqual(regexFragments(rules.answer.channels.pattern), [['development channels'], ['Enter to confirm', 'enter to confirm']])
+  // The words that take a session as live, each handed to the block's own hoai_saw_live.
+  assert.deepEqual(rules.live.map((p: string) => regexFragments(p)), [[['experimental']], [['connecting']], [['bypass permissions on']]])
   assert.match(rules.signedOut, /^Not\$\{hoai_gap\}logged\$\{hoai_gap\}in$/)
 })
 
 test('a changed rule is read as changed: the check follows the block, not a copy of its words', () => {
-  const moved = block.replace('set hoai_account_words "Started${hoai_gap}as${hoai_gap}another${hoai_gap}account', 'set hoai_account_words "Continue${hoai_gap}this${hoai_gap}session')
+  const moved = block.replace('set hoai_account_words "(?:This${hoai_gap}session${hoai_gap}belongs', 'set hoai_account_words "(?:This${hoai_gap}chat${hoai_gap}belongs')
   assert.notEqual(moved, block)
-  assert.deepEqual(regexFragments(readGateRules(moved).refuse.account), [['Continue this session'], ['Logged in as']])
+  assert.deepEqual(regexFragments(readGateRules(moved).account), [['This chat belongs to another account', 'Started as another account'], ['Logged in as']])
   assert.throws(() => readGateRules(block.replace(/hoai_refuse theme/g, 'hoai_refuse_x theme')), /theme/)
+  // A main loop whose account rule refuses again, or that never hands a live word to hoai_saw_live, is not the block
+  // this check knows how to run: it says so instead of judging screens by a rule that is not there.
+  const refused = block.replace('{ hoai_answer account $expect_out(0,string) "" "" [hoai_lead] }', '{ hoai_refuse account $expect_out(0,string) }')
+  assert.notEqual(refused, block)
+  assert.throws(() => readGateRules(refused), /answers the account screen/)
+  const noLive = block.replaceAll('{ hoai_saw_live }', '{ set hoai_outcome live }')
+  assert.notEqual(noLive, block)
+  assert.throws(() => readGateRules(noLive), /live/)
+})
+
+test('the account and copy jobs\' words are every word the account rule compares a row with, read from its own procs', () => {
+  const jobs = wordsJobs(sources())
+  const words = (id: string) => jobs.find((j: { id: string }) => j.id === id).fragments
+  // The main loop takes either heading; the row reader wants the first one exactly, so it is a word of its own too.
+  assert.deepEqual(words('account'), [
+    ['This session belongs to another account', 'Started as another account'], ['Logged in as'], ['This session belongs to another account'],
+    ["Continue, and don't ask again for"], ['Exit Claude Code'], ['Change login'], ['Copy to'], ['and continue'], ['Started as'],
+  ])
+  assert.deepEqual(words('copy'), [['Copy this session to'], ['Continue'], ['Go Back', 'Go back']])
+  // A row the rule reads differently is a word the job looks for differently.
+  const reworded = sources()
+  reworded.block = block.replace('[list "Exit Claude Code" "Change login"', '[list "Exit Claude Code" "Switch login"')
+  assert.notEqual(reworded.block, block)
+  const moved = wordsJobs(reworded).find((j: { id: string }) => j.id === 'account').fragments.map((f: string[]) => f[0])
+  assert.ok(moved.includes('Switch login') && !moved.includes('Change login'))
 })
 
 test('the limit screen, the transcript envelope, the Windows gate marker and the status keys come from their own files', () => {
@@ -132,7 +177,8 @@ test('words are found in every spelling Claude Code stores text in: Latin-1, UTF
 /** Claude Code's text with every word the words jobs need, as the real pool spells it. */
 function fullText(): string {
   return [
-    'Started as another account', 'Logged in as',
+    'This session belongs to another account', 'Started as', 'Logged in as', 'Exit Claude Code', 'Change login', 'Copy to', 'and continue',
+    "Continue, and don't ask again for", 'Copy this session to', 'Continue', 'Go Back',
     'WARNING: Loading development channels', 'I am using this for local development', 'Exit', 'enter to confirm',
     'Resuming the full session', 'Resume from summary (recommended)', 'Resume full session as-is',
     "You've hit your", 'limit', 'What do you want to do?', 'Stop and wait for limit to reset',
@@ -142,7 +188,7 @@ function fullText(): string {
 
 test('each words job is green on a text that has its words, and only it goes red when one of its words is gone', () => {
   const jobs = wordsJobs(sources())
-  assert.deepEqual(jobs.map((j: { id: string }) => j.id).sort(), ['account', 'channels', 'limit', 'resume'])
+  assert.deepEqual(jobs.map((j: { id: string }) => j.id).sort(), ['account', 'channels', 'copy', 'limit', 'resume'])
   const full = Buffer.from(fullText(), 'latin1')
   for (const job of jobs) assert.deepEqual(missingWords(full, job.fragments), [], job.id)
   for (const job of jobs) {
@@ -162,7 +208,7 @@ test('each words job is green on a text that has its words, and only it goes red
 
 test('the jobs are every Helper job, each named once in plain words', () => {
   const ids = JOBS.map((j: { id: string }) => j.id)
-  assert.deepEqual(ids, ['theme', 'login', 'account', 'trust', 'bypass', 'channels', 'resume', 'live', 'limit', 'expired', 'flags', 'preseed', 'status'])
+  assert.deepEqual(ids, ['theme', 'login', 'account', 'copy', 'trust', 'bypass', 'channels', 'resume', 'live', 'limit', 'expired', 'flags', 'preseed', 'status'])
   assert.equal(new Set(JOBS.map((j: { title: string }) => j.title)).size, JOBS.length)
   for (const job of JOBS) assert.doesNotMatch(job.title, /[\u2013\u2014]/)
 })
@@ -176,6 +222,9 @@ test('the line says N of N pass, or which job failed and why, and counts words n
   assert.equal(summaryLine('2.1.352', unsure), 'Helper check on Claude Code 2.1.352: 2 of 4 pass, 1 fail, 1 to confirm on a real screen. FAIL job c: no "x"; CONFIRM job e: w gone')
   const onlyUnsure = [...ok, { id: 'e', title: 'job e', ok: false, confirm: true, why: 'w gone' }]
   assert.equal(summaryLine('2.1.352', onlyUnsure), 'Helper check on Claude Code 2.1.352: 2 of 3 pass, 1 to confirm on a real screen. CONFIRM job e: w gone')
+  // Jobs not run here by design are counted apart, once for each reason, and are no failure.
+  const skipped = [...ok, { id: 'f', title: 'job f', ok: false, skipped: true, why: 'not run on Windows: z' }, { id: 'g', title: 'job g', ok: false, skipped: true, why: 'not run on Windows: z' }]
+  assert.equal(summaryLine('2.1.352', skipped), 'Helper check on Claude Code 2.1.352: 2 of 2 pass, 2 not run here. NOT RUN job f, job g: not run on Windows: z')
 })
 
 // -- the gate block, run on real screens ----------------------------------------------------------------
@@ -193,6 +242,10 @@ test('the block\'s own procs and main loop name the recorded screens as the bloc
     LIVE,
     LIVE + '\x1b[53GNot\x1b[57Glogged\x1b[64Gin\r\n',
     'Accessing workspace:\r\n Quick safety check: Is this a project you trust?\r\n \u276f No, exit\r\n   Yes, I trust this folder\r\n enter to confirm \u00b7 esc to cancel\r\n',
+    // A signed in session whose old chat, above its footer, still holds what Claude Code said while signed out.
+    '  Not logged in \u00b7 Please run /login\r\n' + LIVE,
+    // The notice painted, then the footer painted again under it: the block keeps only what follows its last footer.
+    LIVE + '\x1b[53GNot\x1b[57Glogged\x1b[64Gin\r\n' + LIVE,
   ]
   const files = screens.map((s, i) => {
     const f = join(dir, `screen${i}.txt`)
@@ -204,11 +257,15 @@ test('the block\'s own procs and main loop name the recorded screens as the bloc
   assert.equal(rows.length, screens.length)
   assert.deepEqual([rows[0].first, rows[0].gate], ['refuse', 'theme'])
   assert.deepEqual([rows[1].first, rows[1].gate], ['refuse', 'login'])
-  assert.deepEqual([rows[2].first, rows[2].gate], ['refuse', 'account'])
+  // The words never recorded ("Started as another account") still go to the account rule, which reads the rows.
+  assert.deepEqual([rows[2].first, rows[2].gate], ['answer', 'account'])
   assert.deepEqual([rows[3].first, rows[3].gate, rows[3].readable], ['answer', 'channels', '1'])
+  // A live word goes to the block's own hoai_saw_live, and what it keeps of the screen is what decides signed out.
   assert.deepEqual([rows[4].first, rows[4].live, rows[4].signedout], ['live', '1', '0'])
   assert.deepEqual([rows[5].first, rows[5].signedout], ['live', '1'])
   assert.deepEqual([rows[6].first, rows[6].gate, rows[6].readable, rows[6].selected], ['answer', 'trust', '1', 'avoid'])
+  assert.deepEqual([rows[7].first, rows[7].signedout], ['live', '0'])
+  assert.deepEqual([rows[8].first, rows[8].signedout], ['live', '0'])
   // The verdict each paint job gives on such a row.
   assert.equal(screenVerdict('theme', rows[0]).ok, true)
   assert.equal(screenVerdict('theme', rows[1]).ok, false)
@@ -216,65 +273,90 @@ test('the block\'s own procs and main loop name the recorded screens as the bloc
   assert.equal(screenVerdict('trust', rows[6]).ok, true)
   assert.match(screenVerdict('trust', rows[6]).why, /Down, then Enter/)
   assert.equal(screenVerdict('bypass', rows[6]).ok, false)
-  assert.equal(screenVerdict('live', rows[5]).ok, true)
-  assert.equal(screenVerdict('live', rows[4]).ok, false)
   assert.equal(screenVerdict('preseed', rows[4]).ok, true)
   assert.equal(screenVerdict('preseed', rows[6]).ok, false)
   assert.match(screenVerdict('preseed', rows[6]).why, /trust/)
 })
 
-test('the time the block gives Claude Code to say it is signed out comes from the block', () => {
-  assert.equal(readGateRules(block).signedOutWaitS, 3)
-  const longer = block.replace(/(if \{\$hoai_outcome eq "live"\} \{\s*\n\s*set timeout )3/, '$115')
-  assert.notEqual(longer, block)
-  assert.equal(readGateRules(longer).signedOutWaitS, 15)
+// -- the live job: the block's own wait, replayed on Claude Code's output as it came ---------------------------------
+
+/** The whole gate block on output that came as [ms after the start, text], once per start time within a second. */
+async function streamOf(blockText: string, pieces: [number, string][]) {
+  const dir = scratchDir('helper-check-stream-')
+  return parseStreamOutput(await runTcl(tcl!, streamReplay(blockText, pieces.map(([t, text]) => ({ t, text }))), dir))
+}
+const NOTICE = '\x1b[53GNot\x1b[57Glogged\x1b[64Gin\r\n'
+const outcomes = (runs: { outcome: string }[]) => [...new Set(runs.map((r) => r.outcome))]
+
+test('the live job runs the gate block\'s own wait on the output as it came: a notice under the footer in time counts, one above it or too late does not', { skip: !tcl && 'no expect or tclsh here', timeout: 120_000 }, async () => {
+  // Ten starts, a tenth of a second apart: the block counts its waits in whole seconds of the clock.
+  const under = await streamOf(block, [[500, LIVE + NOTICE]])
+  assert.equal(under.length, 10)
+  assert.deepEqual(outcomes(under), ['live-but-not-signed-in'])
+  // Above the footer: the block keeps only what follows its last footer (the old chat may say it).
+  assert.deepEqual(outcomes(await streamOf(block, [[500, '  Not logged in \u00b7 Please run /login\r\n' + LIVE]])), ['live'])
+  // It reads on through a quiet second, then waits 3 s more: 3.5 s after the footer is in time, 6 s after is not.
+  assert.deepEqual(outcomes(await streamOf(block, [[500, LIVE], [4_000, NOTICE]])), ['live-but-not-signed-in'])
+  const late = await streamOf(block, [[500, LIVE], [6_500, NOTICE]])
+  assert.deepEqual(outcomes(late), ['live'])
+  for (const run of late) assert.ok(Number(run.end) < 6_500, `the block stopped waiting at ${run.end} ms`)
+  // While the frame keeps coming, the block reads on (three seconds at most), and only then waits its 3 s.
+  assert.deepEqual(outcomes(await streamOf(block, [[500, LIVE], [1_200, 'x'], [1_900, 'y'], [2_600, 'z'], [5_400, NOTICE]])), ['live-but-not-signed-in'])
+  assert.deepEqual(outcomes(await streamOf(block, [[500, LIVE], [5_400, NOTICE]])), ['live'])
+  // A start whose notice lands where the block's whole second ends is caught on some starts only.
+  assert.deepEqual(outcomes(await streamOf(block, [[500, LIVE], [1_000, 'x'], [1_900, 'y'], [2_800, 'z'], [6_500, NOTICE]])).sort(), ['live', 'live-but-not-signed-in'])
 })
 
-test('the live job passes only on a notice surely there within the block\'s wait, and a read that came too late is never a pass', () => {
-  const live = { first: 'live', gate: '-', readable: '-', selected: '-', number: '-', named: '-', live: '1', signedout: '0', words: 'bypass permissions on' }
-  const told = { ...live, signedout: '1', words: 'bypass permissions on Not logged in · run /login' }
-  const nothing = { ...live, first: 'none', live: '0', words: '' }
-  assert.equal(screenVerdict('live', told, { past: told, late: told, waitS: 3 }).ok, true)
-  // Surely not there when the wait was over, and there later: the block reads this start as live.
-  const late = screenVerdict('live', live, { past: live, late: told, waitS: 3 })
-  assert.equal(late.ok, false)
-  assert.match(late.why, /after the 3 s/)
-  assert.match(late.why, /reads as live/)
-  // There by the time the wait was surely over, but not surely there before: this read cannot say.
-  for (const sure of [live, nothing]) {
-    const slow = screenVerdict('live', sure, { past: told, late: told, waitS: 3 })
-    assert.equal(slow.ok, false)
-    assert.match(slow.why, /^could not run: the screen was read too slowly/)
+test('the live verdict passes only when every replayed start reads signed out, and says why one does not', () => {
+  const run = (o: Record<string, unknown> = {}) => ({ phase: '0', outcome: 'live-but-not-signed-in', answered: [], keys: [], end: '4500', words: '', ...o })
+  const signedOut = readGateRules(block).signedOutPattern
+  const pieces = [{ t: 500, text: LIVE }, { t: 1_000, text: NOTICE }]
+  const base = { pieces, spanMs: 22_000, lagMs: 40, signedOut }
+  assert.equal(liveVerdict([run(), run({ phase: '900' })], base).ok, true)
+  const cases: [unknown[], Record<string, unknown>, RegExp][] = [
+    [[run(), run({ phase: '900', outcome: 'live' })], {}, /notices "Not logged in" on some starts only/],
+    [[run({ outcome: 'live', end: '4500' })], { pieces: [{ t: 500, text: LIVE }, { t: 9_000, text: NOTICE }] }, /only 9\.0 s after it started, after the gate block stopped waiting for that \(4\.5 s\)/],
+    [[run({ outcome: 'live' })], { pieces: [{ t: 500, text: '  Not logged in\r\n' + LIVE }] }, /"Not logged in" above its live footer, where the gate block does not count it/],
+    [[run({ outcome: 'live' })], { pieces: [{ t: 500, text: LIVE }] }, /cannot tell this session is signed out: Claude Code painted no "Not logged in" in 22 s/],
+    [[run({ outcome: 'no-live-marker', words: 'something else' })], {}, /did not take this start as live \(it ended no-live-marker\); on screen: "something else"/],
+    [[run({ keys: ['enter'], answered: ['trust'] })], {}, /^could not run: the gate block answered trust on this start/],
+    [[run({ end: '30000' })], {}, /^could not run: the gate block was still waiting when the check stopped reading Claude Code \(22 s\)/],
+    [[run()], { lagMs: 2_500 }, /^could not run: this computer was too busy to time Claude Code's output \(a pause of 2\.5 s\)/],
+    [[run({ outcome: 'error', words: 'boom' })], {}, /^could not run: the gate block stopped on this start \(boom\)/],
+    [[], {}, /^could not run/],
+  ]
+  for (const [runs, change, why] of cases) {
+    const v = liveVerdict(runs, { ...base, ...change })
+    assert.equal(v.ok, false, String(why))
+    assert.match(v.why, why)
   }
-  const never = screenVerdict('live', live, { past: live, late: live, waitS: 3 })
-  assert.equal(never.ok, false)
-  assert.match(never.why, /cannot tell this session is signed out/)
-  assert.match(screenVerdict('live', nothing, { past: nothing, late: nothing, waitS: 3 }).why, /no live footer/)
 })
 
-test('the pre-seeded start is painted once and read before the block\'s wait is over, after it, and well after it', async () => {
-  const live = { first: 'live', gate: '-', readable: '-', selected: '-', number: '-', named: '-', live: '1', signedout: '0', words: 'bypass permissions on' }
-  const told = { ...live, signedout: '1' }
-  const ask = async (rows: unknown[]) => {
-    const asked: unknown[] = []
+test('the pre-seeded start is painted once: its settled screen for the pre-seed job, all its output as it came for the live job', async () => {
+  const askedSteps: unknown[] = []
+  const streamed: unknown[] = []
+  const pieces = [{ t: 500, text: LIVE }, { t: 1_000, text: NOTICE }]
+  const ask = async (runs: unknown[], timeline: unknown = { pieces, spanMs: 22_000, lagMs: 0 }) => {
     const deps = {
       status: async () => SIGNED_OUT,
       paint: async (name: string, steps: string[]) => {
-        asked.push([name, steps])
-        return { screens: ['a', 'b', 'c', 'd'], stop: null }
+        askedSteps.push([name, steps])
+        return { screens: [LIVE, LIVE + NOTICE], stop: null, timeline, left: null }
       },
-      gate: async () => rows,
+      gate: fakeGate,
+      stream: async (p: unknown) => (streamed.push(p), runs),
     }
-    const result = await runCheck({ only: ['live', 'preseed'], sources: sources(), claude: { version: '2.1.352', text: Buffer.alloc(0) }, tcl: { file: 'tclsh', args: [] }, deps })
-    assert.deepEqual(asked, [['preseed', ['read', 'by:3000', 'after:3000', 'after:20000']]])
-    assert.equal(result.results.find((r: { id: string }) => r.id === 'preseed').ok, true)
-    return result.results.find((r: { id: string }) => r.id === 'live')
+    const result = await runCheck({ only: ['live', 'preseed'], sources: sources(), claude: { version: '2.1.353', text: Buffer.alloc(0) }, tcl: { file: 'tclsh', args: [] }, deps })
+    return Object.fromEntries(result.results.map((r: { id: string }) => [r.id, r]))
   }
-  // The job reads the second screen for its pass, the third for "the wait is over", the fourth for "well after it".
-  assert.equal((await ask([live, told, told, told])).ok, true)
-  assert.match((await ask([live, live, told, told])).why, /read too slowly/)
-  assert.match((await ask([live, live, live, told])).why, /after the 3 s/)
-  assert.match((await ask([live, live, live, live])).why, /cannot tell this session is signed out/)
+  const signedOut = { phase: '0', outcome: 'live-but-not-signed-in', answered: [], keys: [], end: '4500', words: '' }
+  const good = await ask([signedOut])
+  assert.deepEqual(askedSteps, [['preseed', ['read', 'after:20000']]])
+  assert.deepEqual(streamed, [pieces])
+  assert.deepEqual([good.preseed.ok, good.live.ok], [true, true])
+  assert.match((await ask([{ ...signedOut, outcome: 'live' }])).live.why, /above its live footer/)
+  // A platform that gives no timed output cannot replay the wait: that is said, never passed.
+  assert.match((await ask([signedOut], null)).live.why, /^could not run: this platform gives the check no timed output/)
 })
 
 test('a POSIX paint at a time holds what the stream held by then', () => {
@@ -290,6 +372,129 @@ test('a screen the block does not take is red with what the block saw, not green
   assert.equal(v.ok, false)
   assert.match(v.why, /Choose the text stile/)
   assert.equal(screenVerdict('trust', { ...row, first: 'answer', gate: 'trust', readable: '0' }).ok, false)
+})
+
+// -- the account question, replayed -------------------------------------------------------------------------------
+
+/** What the gate block does on the account screen recorded on a real Claude Code (test/fixtures/gate-paints.json). */
+async function replayOf(blockText: string) {
+  const dir = scratchDir('helper-check-replay-')
+  return parseReplayOutput(await runTcl(tcl!, accountReplay(blockText, sources().paints), dir))
+}
+const ANSWERED = ['down', 'down', 'enter:account:2', 'up', 'enter:copy:0']
+
+test('the account screen recorded on a real Claude Code gets Copy to <login> and continue, then Continue, from the gate block itself', { skip: !tcl && 'no expect or tclsh here', timeout: 120_000 }, async () => {
+  const replays = await replayOf(block)
+  // Alone, and under the end of an old chat that says "connecting", a word the block first takes as live.
+  assert.deepEqual(replays.map((r: { replay: string }) => r.replay), ['alone', 'under-old-chat'])
+  for (const r of replays) {
+    assert.deepEqual(r.keys, ANSWERED, r.replay)
+    assert.equal(r.outcome, 'live', r.replay)
+    assert.deepEqual(r.answered, ['account', 'copy'], r.replay)
+  }
+  const account = replayVerdict('account', replays)
+  assert.equal(account.ok, true, account.why)
+  assert.match(account.why, /picks Copy to <login> and continue/)
+  const copy = replayVerdict('copy', replays)
+  assert.equal(copy.ok, true, copy.why)
+  assert.match(copy.why, /confirms the copy with Continue/)
+})
+
+/** Faults planted in a copy of main's real gate block: what the account job and the copy job must say (null: a pass). */
+const WANT = 'set want [expr {$gate eq "account" ? 2 : 0}]'
+const ACCOUNT_FAULTS: [string, string, string, RegExp | null, RegExp][] = [
+  ['Enter on Exit Claude Code', WANT, 'set want [expr {$gate eq "account" ? 0 : 0}]', /picks "Exit Claude Code" on the account screen/, /picks "Exit Claude Code" on the account screen/],
+  ['Enter on Change login', WANT, 'set want [expr {$gate eq "account" ? 1 : 0}]', /picks "Change login" on the account screen/, /picks "Change login"/],
+  ["Enter on Continue, and don't ask again", WANT, 'set want [expr {$gate eq "account" ? 3 : 0}]', /picks "Continue, and don't ask again" on the account screen/, /Continue, and don't ask again/],
+  ['Enter on Go Back', WANT, 'set want [expr {$gate eq "account" ? 2 : 1}]', null, /picks "Go Back" on the screen that confirms the copy/],
+  ['the account screen refused again', '{ hoai_answer account $expect_out(0,string) "" "" [hoai_lead] }', '{ hoai_refuse account $expect_out(0,string) }', /did not answer the account screen/, /did not answer the account screen/],
+  ['the copy never confirmed', 'if {$gate eq "copy" && !$keyed} { return unknown }', 'if {$gate eq "copy"} { return unknown }', null, /did not confirm the copy/],
+]
+
+test('a gate block that picks Exit Claude Code, Change login, Continue and don\'t ask again or Go Back, or answers nothing, fails the account or copy job by name', { skip: !tcl && 'no expect or tclsh here', timeout: 600_000 }, async () => {
+  for (const [what, from, to, account, copy] of ACCOUNT_FAULTS) {
+    assert.equal(block.split(from).length, 2, `${what}: planted exactly once`)
+    const replays = await replayOf(block.replace(from, to))
+    for (const [id, why] of [['account', account], ['copy', copy]] as const) {
+      const v = replayVerdict(id, replays)
+      if (why === null) {
+        assert.equal(v.ok, true, `${what}: the ${id} job (${v.why})`)
+        continue
+      }
+      assert.equal(v.ok, false, `${what}: the ${id} job`)
+      assert.match(v.why, why, `${what}: the ${id} job`)
+    }
+  }
+})
+
+test('the account and copy verdicts pass only on Copy to <login> and continue, then Continue, and a live session, in every replay', () => {
+  const good = { replay: 'alone', outcome: 'live', answered: ['account', 'copy'], keys: ANSWERED, words: '' }
+  for (const id of ['account', 'copy'] as const) assert.equal(replayVerdict(id, [good, { ...good, replay: 'under-old-chat' }]).ok, true, id)
+  // [what changes in the second replay, the account job's failure (null: it passes), the copy job's failure]
+  const cases: [Record<string, unknown>, RegExp | null, RegExp][] = [
+    [{ keys: ['enter:account:0'], outcome: 'exited-during-startup' }, /picks "Exit Claude Code" on the account screen, when it is replayed under an old chat/, /picks "Exit Claude Code"/],
+    [{ keys: ['down', 'enter:account:1'], outcome: 'exited-during-startup' }, /picks "Change login" on the account screen/, /picks "Change login"/],
+    // Claude Code goes on after this one, so the block sees a live session: the pick alone is the failure.
+    [{ keys: ['down', 'down', 'down', 'enter:account:3'] }, /picks "Continue, and don't ask again" on the account screen/, /Continue, and don't ask again/],
+    [{ keys: ['down', 'down', 'enter:account:2', 'enter:copy:1'], outcome: 'exited-during-startup' }, null, /picks "Go Back" on the screen that confirms the copy/],
+    [{ keys: [...ANSWERED, 'live:enter'] }, null, /sent Enter into the live session after the account question/],
+    [{ keys: ['enter:account:0', 'gone:down'], outcome: 'exited-during-startup' }, /picks "Exit Claude Code"/, /picks "Exit Claude Code"/],
+    [{ keys: ['other:31'], outcome: 'gate-refused:account' }, /sent "1"/, /sent "1"/],
+    [{ keys: ['down', 'down', 'enter:account:2', 'other:1b'] }, /sent the byte 0x1b/, /sent the byte 0x1b/],
+    [{ keys: [], outcome: 'gate-refused:account', words: 'This session belongs to another account' }, /did not answer the account screen \(it ended gate-refused:account: "This session belongs/, /did not answer the account screen/],
+    [{ keys: ['down', 'down', 'enter:account:2'], outcome: 'gate-unrecognised' }, null, /did not confirm the copy with Continue \(it ended gate-unrecognised\)/],
+    [{ outcome: 'no-live-marker' }, null, /did not go live \(no-live-marker\)/],
+    [{ outcome: 'error', words: 'invalid command name "x"' }, /^could not run: the gate block stopped on the recorded account screen/, /^could not run/],
+  ]
+  for (const [change, account, copy] of cases) {
+    const replays = [good, { ...good, replay: 'under-old-chat', ...change }]
+    for (const [id, why] of [['account', account], ['copy', copy]] as const) {
+      const v = replayVerdict(id, replays)
+      if (why === null) {
+        assert.equal(v.ok, true, `${JSON.stringify(change)}: the ${id} job (${v.why})`)
+        continue
+      }
+      assert.equal(v.ok, false, `${JSON.stringify(change)}: the ${id} job`)
+      assert.match(v.why, why)
+    }
+  }
+  for (const id of ['account', 'copy'] as const) assert.match(replayVerdict(id, []).why, /^could not run/)
+})
+
+test('the replay refuses a recording that is not the account screen it knows how to play', () => {
+  const paints = JSON.parse(sources().paints)
+  const changed = structuredClone(paints)
+  changed.paints['account-2.1.352'].screen = changed.paints['account-2.1.352'].screen.replace('Exit Claude Code', 'Quit Claude Code')
+  assert.throws(() => accountReplay(block, JSON.stringify(changed)), /recorded account screen/)
+  const gone = structuredClone(paints)
+  delete gone.paints['copy-confirm-2.1.352']
+  assert.throws(() => accountReplay(block, JSON.stringify(gone)), /copy-confirm-2\.1\.352/)
+})
+
+test('the account and copy jobs fail on a wrong pick even when every word is there, and are to confirm when only words are not found', async () => {
+  const good = { replay: 'alone', outcome: 'live', answered: ['account', 'copy'], keys: ANSWERED, words: '' }
+  const asked: string[] = []
+  const run = (replays: unknown[], text: Buffer, tclFound: unknown = { file: 'tclsh', args: [] }) =>
+    runCheck({ only: ['account', 'copy'], sources: sources(), claude: { version: '2.1.353', text }, tcl: tclFound, deps: { replay: async () => (asked.push('replay'), replays) } })
+  const full = Buffer.from(fullText(), 'latin1')
+  const pass = await run([good], full)
+  assert.deepEqual([pass.code, pass.line], [0, 'Helper check on Claude Code 2.1.353: 2 of 2 pass'])
+  // One replay for both jobs, and it starts no Claude Code, so it needs no login status: nothing else was asked.
+  assert.deepEqual(asked, ['replay'])
+  const wrong = await run([{ ...good, keys: ['down', 'down', 'down', 'enter:account:3'] }], full)
+  assert.equal(wrong.code, 1)
+  assert.match(wrong.line, /FAIL start screen: account question: the Helper picks "Continue, and don't ask again"/)
+  const back = await run([{ ...good, keys: ['down', 'down', 'enter:account:2', 'enter:copy:1'], outcome: 'exited-during-startup' }], full)
+  assert.match(back.line, /^Helper check on Claude Code 2\.1\.353: 1 of 2 pass, 1 fail\. FAIL start screen: confirm the copy: the Helper picks "Go Back"/)
+  const unsure = await run([good], Buffer.from(fullText().replace('Change login', 'Switch login'), 'latin1'))
+  assert.equal(unsure.code, 3)
+  assert.match(unsure.line, /CONFIRM start screen: account question: "Change login" not found in Claude Code's text/)
+  const goBack = await run([good], Buffer.from(fullText().replace('Go Back', 'Go On'), 'latin1'))
+  assert.match(goBack.line, /CONFIRM start screen: confirm the copy: "Go Back" not found/)
+  const both = await run([{ ...good, keys: ['enter:account:0'], outcome: 'exited-during-startup' }], Buffer.from(fullText().replace('Change login', 'Switch login'), 'latin1'))
+  assert.equal(both.code, 1)
+  assert.match(both.line, /FAIL start screen: account question: the Helper picks "Exit Claude Code"/)
+  assert.match((await run([good], full, null)).line, /FAIL start screen: account question: could not run: no expect or tclsh here/)
 })
 
 // -- the print turns --------------------------------------------------------------------------------------
@@ -320,6 +525,95 @@ test('login expired passes only when the Helper\'s own readers find the login fa
   assert.equal((await loginExpiredVerdict('', now)).ok, false)
 })
 
+/** The record Claude Code writes when Claude's API answers an expired login (measured on a made up login). */
+function expiredRecord(at: number): string {
+  const server = 'OAuth token has expired. Please obtain a new token or refresh your existing token.'
+  return JSON.stringify({
+    type: 'assistant', timestamp: new Date(at).toISOString(), isApiErrorMessage: true, error: 'authentication_failed',
+    apiErrorParams: { own_words: 'Failed to authenticate.', server_message: server },
+    message: { model: '<synthetic>', role: 'assistant', content: [{ type: 'text', text: `Failed to authenticate. API Error: 401 ${server}` }] },
+  })
+}
+/** The record Claude Code writes when Claude's API answers a used up five hour limit that resets at `resetsAtMs`. */
+function limitRecord(at: number, resetsAtMs: number): string {
+  const line = "You've hit your 5-hour limit \u00b7 resets 3:03am (UTC)"
+  return JSON.stringify({
+    type: 'assistant', timestamp: new Date(at).toISOString(), isApiErrorMessage: true, error: 'rate_limit',
+    apiErrorParams: { rate_limit_info: { status: 'rejected', resetsAt: Math.round(resetsAtMs / 1000), rateLimitType: 'five_hour', overageStatus: 'rejected', isUsingOverage: false }, limit_kind: 'session', plan_limit_line: line },
+    message: { model: '<synthetic>', role: 'assistant', content: [{ type: 'text', text: line }] },
+  })
+}
+const ASKED = ['POST /v1/messages']
+
+test('login expired passes only on an expired login the stand in for Claude\'s API answered, read as such by both of the Helper\'s readers', async () => {
+  const now = Date.now()
+  const turn = { out: '', asked: ASKED, refused: [], transcript: expiredRecord(now - 1000), now, resetsAtMs: null }
+  assert.deepEqual(await servedExpiredVerdict(turn), { ok: true, why: '' })
+  // A signed out record is not an expired login: Claude Code asks nothing then, so the stand in was never asked.
+  const signedOut = record('authentication_failed', 'Not logged in \u00b7 Please run /login', now - 1000)
+  assert.match((await servedExpiredVerdict({ ...turn, asked: [], transcript: signedOut })).why, /^could not run: Claude Code never asked the stand in for Claude's API/)
+  const renamed = { ...turn, transcript: expiredRecord(now - 1000).replace('"authentication_failed"', '"auth_failed"') }
+  assert.match((await servedExpiredVerdict(renamed)).why, /login failure/)
+  assert.match((await servedExpiredVerdict({ ...turn, transcript: '' })).why, /wrote no conversation/)
+})
+
+test('the usage limit record passes only when the Helper\'s watcher reads the limit, with the very reset time Claude\'s API gave', () => {
+  const now = Date.now()
+  const resetsAtMs = Math.round((now + 3_600_000) / 1000) * 1000
+  const turn = { out: '', asked: ASKED, refused: ['api.anthropic.com:443'], transcript: limitRecord(now - 1000, resetsAtMs), now, resetsAtMs }
+  assert.deepEqual(servedLimitVerdict(turn), { ok: true, why: '' })
+  assert.match(servedLimitVerdict({ ...turn, transcript: limitRecord(now - 1000, resetsAtMs + 60_000) }).why, /reset time/)
+  assert.match(servedLimitVerdict({ ...turn, transcript: expiredRecord(now - 1000) }).why, /found no usage limit .*authentication_failed/)
+  assert.match(servedLimitVerdict({ ...turn, transcript: '' }).why, /found no usage limit/)
+  assert.match(servedLimitVerdict({ ...turn, asked: [] }).why, /^could not run: Claude Code never asked the stand in/)
+})
+
+/** CONNECT through a proxy; the first line of its answer. */
+function connectThrough(proxy: string, target: string): Promise<string> {
+  const { hostname, port } = new URL(proxy)
+  return new Promise((resolvePromise, reject) => {
+    const socket = connect(Number(port), hostname, () => socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`))
+    let got = ''
+    socket.on('data', (d) => (got += d.toString('latin1')))
+    socket.on('end', () => resolvePromise(got.split('\r\n')[0]))
+    socket.on('close', () => resolvePromise(got.split('\r\n')[0]))
+    socket.on('error', reject)
+  })
+}
+
+test('the stand in for Claude\'s API answers on this computer only, as Claude\'s API answers an expired login and a used up limit, and its proxy lets nothing out', async () => {
+  const now = 1_900_000_000_000 // a made up clock, on a whole second
+  const expired = await standIn('expired', { now: () => now })
+  try {
+    assert.match(expired.url, /^http:\/\/127\.0\.0\.1:\d+$/)
+    assert.match(expired.proxy, /^http:\/\/127\.0\.0\.1:\d+$/)
+    const answer = await fetch(`${expired.url}/v1/messages?beta=true`, { method: 'POST', body: '{}', headers: { 'content-type': 'application/json' } })
+    assert.equal(answer.status, 401)
+    assert.match((await answer.json()).error.message, /^OAuth token has expired/)
+    assert.equal((await fetch(`${expired.url}/api/oauth/profile`)).status, 404)
+    assert.deepEqual(expired.asked, ['POST /v1/messages', 'GET /api/oauth/profile'])
+    assert.match(await connectThrough(expired.proxy, 'api.anthropic.com:443'), /^HTTP\/1\.1 403/)
+    assert.deepEqual(expired.refused, ['api.anthropic.com:443'])
+    assert.equal(expired.resetsAtMs, null)
+  } finally {
+    await expired.close()
+  }
+  const limit = await standIn('limit', { now: () => now })
+  try {
+    const answer = await fetch(`${limit.url}/v1/messages`, { method: 'POST', body: '{}' })
+    assert.equal(answer.status, 429)
+    assert.equal(answer.headers.get('anthropic-ratelimit-unified-status'), 'rejected')
+    assert.equal(answer.headers.get('anthropic-ratelimit-unified-representative-claim'), 'five_hour')
+    assert.equal(Number(answer.headers.get('anthropic-ratelimit-unified-reset')) * 1000, limit.resetsAtMs)
+    assert.equal(limit.resetsAtMs, now + 3_600_000)
+    assert.equal((await answer.json()).error.type, 'rate_limit_error')
+  } finally {
+    await limit.close()
+  }
+  // Closed means closed: nothing listens there any more.
+  await assert.rejects(fetch(`${limit.url}/v1/messages`, { method: 'POST', body: '{}' }))
+})
+
 test('the account read passes only on a read that answered and still carries the keys the Helper reads', () => {
   const keys = ['loggedIn', 'authMethod']
   const json = '{"loggedIn": false, "authMethod": "none", "apiProvider": "firstParty"}'
@@ -345,6 +639,9 @@ const POSIX_KEYS = [
   'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'CLAUDE_CONFIG_DIR', 'DISABLE_AUTOUPDATER', 'DISABLE_ERROR_REPORTING', 'DISABLE_TELEMETRY',
   'HOME', 'LANG', 'PATH', 'TERM', 'TMPDIR', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME',
 ]
+/** What a turn sent to the stand in for Claude's API carries on top (Windows names are one case only). */
+const servedKeys = (platform: string) =>
+  ['ANTHROPIC_BASE_URL', 'CLAUDE_CODE_MAX_RETRIES', 'CLAUDE_CODE_OAUTH_TOKEN', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', ...(platform === 'win32' ? [] : ['http_proxy', 'https_proxy', 'no_proxy'])]
 /** The Windows system folders, the only values a run takes from the shell that starts it. */
 const WIN_SYSTEM: Record<string, string> = {
   SystemRoot: 'C:\\Windows', SystemDrive: 'C:', windir: 'C:\\Windows', ComSpec: 'C:\\Windows\\system32\\cmd.exe', PATHEXT: '.COM;.EXE;.BAT;.CMD',
@@ -388,6 +685,7 @@ test('a throwaway run gets only the named variables on Windows, macOS and Linux:
 })
 
 /** The command's own wiring, with every Claude Code start recorded instead of run. */
+const STAND_IN_RESET = Math.round((Date.now() + 3_600_000) / 1000) * 1000
 function recordingDeps(
   platform: string,
   login: Record<string, unknown> = { read: true, signedIn: false },
@@ -415,7 +713,12 @@ function recordingDeps(
       return { code: 1, stdout: json, stderr: '', timedOut: false }
     },
     runTcl: async (_t: unknown, _s: string, _d: string, env: Record<string, string>) => (seen.push({ what: 'tcl', env }), ''),
-    sessionText: () => '',
+    sessionText: (t: { root: string }) =>
+      /served-expired/.test(t.root) ? expiredRecord(Date.now() - 1000) : /served-limit/.test(t.root) ? limitRecord(Date.now() - 1000, STAND_IN_RESET) : '',
+    standIn: async (kind: string) => {
+      seen.push({ what: `standIn:${kind}`, env: {} })
+      return { url: 'http://127.0.0.1:1', proxy: 'http://127.0.0.1:2', asked: ASKED, refused: [], resetsAtMs: kind === 'limit' ? STAND_IN_RESET : null, close: async () => {} }
+    },
   }
   const deps = claudeDeps({
     run,
@@ -451,14 +754,34 @@ test('every Claude Code the command starts gets only the named variables, whatev
       const { deps, seen } = recordingDeps(platform)
       await deps.version()
       await deps.status()
-      await deps.paint('trust', ['read'], {})
-      await deps.paint('bypass', ['read'], {})
+      // On Windows the weekly run paints nothing (see the test below): there is no paint to call.
+      if (platform !== 'win32') {
+        await deps.paint('trust', ['read'], {})
+        await deps.paint('bypass', ['read'], {})
+      }
       await deps.gate(['x'])
+      await deps.replay()
+      await deps.stream([{ t: 0, text: 'x' }])
       await deps.printTurns()
-      assert.deepEqual([...new Set(seen.map((s) => s.what))].sort(), ['exec', 'paint', 'preseed', 'print', 'signedIn', 'tcl', 'version'])
+      const plain = seen.length
+      await deps.served('expired')
+      await deps.served('limit')
+      const painted = platform === 'win32' ? [] : ['paint']
+      assert.deepEqual([...new Set(seen.map((s) => s.what))].sort(), ['exec', ...painted, 'preseed', 'print', 'signedIn', 'standIn:expired', 'standIn:limit', 'tcl', 'version'])
       const allowed = platform === 'win32' ? WIN_KEYS : POSIX_KEYS
-      for (const { what, env } of seen) {
+      // A turn sent to the stand in also gets its address, the made up login and the proxy that lets nothing out.
+      const servedTurns = seen.slice(plain).filter((s) => s.what === 'print')
+      assert.equal(servedTurns.length, 2)
+      for (const { env } of servedTurns) {
+        assert.deepEqual(Object.keys(env).filter((k) => !allowed.includes(k)).sort(), servedKeys(platform))
+        assert.equal(env.ANTHROPIC_BASE_URL, 'http://127.0.0.1:1')
+        for (const k of ['HTTPS_PROXY', 'HTTP_PROXY', ...(platform === 'win32' ? [] : ['https_proxy', 'http_proxy'])]) assert.equal(env[k], 'http://127.0.0.1:2')
+        assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, 'made-up-by-the-helper-check')
+      }
+      for (const { what, env } of seen.slice(0, plain)) {
         for (const key of Object.keys(env)) assert.ok(allowed.includes(key), `${platform} ${what} passes ${key}`)
+      }
+      for (const { what, env } of seen) {
         for (const value of Object.values(planted)) assert.ok(!Object.values(env).some((x) => String(x).includes(value)), `${platform} ${what} passes ${value}`)
       }
     }
@@ -482,6 +805,12 @@ test('the print turns read the login status of their own folder first, and send 
   const unknown = recordingDeps('linux', { read: false })
   await assert.rejects(unknown.deps.printTurns(), /could not be read/)
   for (const run of [inside, key, unknown]) assert.ok(!run.calls.includes('print'), run.calls.join(', '))
+  // The turns sent to the stand in for Claude's API read their own folder first too: the made up login is no
+  // reason to send anything from a folder that has a login of its own.
+  for (const run of [recordingDeps('linux', { read: true, signedIn: true }), recordingDeps('linux', { read: false })]) {
+    await assert.rejects(run.deps.served('expired'), /signed in|could not be read/)
+    assert.ok(!run.calls.includes('print') && !run.seen.some((x: { what: string }) => x.what.startsWith('standIn')), run.calls.join(', '))
+  }
 })
 
 test('a Claude Code too old to be asked safely for its login status is not asked, and gets no print turn', async () => {
@@ -504,9 +833,20 @@ test('the POSIX paint runs claude under script in a 120 by 45 terminal, each arg
 
 // -- the whole check, on fakes ---------------------------------------------------------------------------------
 
+/** Deps whose stand in for Claude's API answered each turn as it should: the usage limit's record is read. */
+function servedWell() {
+  const now = Date.now()
+  const resetsAtMs = Math.round((now + 3_600_000) / 1000) * 1000
+  const turns: Record<string, unknown> = {
+    expired: { out: '', asked: ASKED, refused: [], transcript: expiredRecord(now - 1000), now, resetsAtMs: null },
+    limit: { out: '', asked: ASKED, refused: [], transcript: limitRecord(now - 1000, resetsAtMs), now, resetsAtMs },
+  }
+  return { status: async () => SIGNED_OUT, served: async (kind: string) => turns[kind] }
+}
+
 test('runCheck runs only the jobs asked for, and a words job whose words are not found says so plainly, apart from a failure', async () => {
   const text = Buffer.from(fullText().replace('Stop and wait for limit to reset', 'Stop and wait'), 'latin1')
-  const result = await runCheck({ only: ['limit', 'account'], sources: sources(), claude: { version: '2.1.352', text } })
+  const result = await runCheck({ only: ['limit', 'resume'], sources: sources(), claude: { version: '2.1.352', text }, deps: servedWell() })
   assert.equal(result.code, 3)
   assert.equal(
     result.line,
@@ -514,10 +854,10 @@ test('runCheck runs only the jobs asked for, and a words job whose words are not
   )
   const limit = result.results.find((r: { id: string }) => r.id === 'limit')
   assert.deepEqual([limit.ok, limit.confirm], [false, true])
-  const green = await runCheck({ only: ['limit'], sources: sources(), claude: { version: '2.1.352', text: Buffer.from(fullText(), 'latin1') } })
+  const green = await runCheck({ only: ['limit'], sources: sources(), claude: { version: '2.1.352', text: Buffer.from(fullText(), 'latin1') }, deps: servedWell() })
   assert.deepEqual([green.code, green.line], [0, 'Helper check on Claude Code 2.1.352: 1 of 1 pass'])
   // A real failure next to it still makes the run a failure.
-  const both = await runCheck({ only: ['limit', 'theme'], sources: sources(), claude: { version: '2.1.352', text }, tcl: null })
+  const both = await runCheck({ only: ['limit', 'theme'], sources: sources(), claude: { version: '2.1.352', text }, tcl: null, deps: servedWell() })
   assert.equal(both.code, 1)
   assert.match(both.line, /0 of 2 pass, 1 fail, 1 to confirm on a real screen\. FAIL start screen: first run theme: could not run: .*; CONFIRM usage limit screen: /)
 })
@@ -526,6 +866,55 @@ test('a job that could not run is a failure with its reason, never a pass', asyn
   const result = await runCheck({ only: ['theme'], sources: sources(), claude: { version: '2.1.352', text: Buffer.alloc(0) }, tcl: null })
   assert.equal(result.code, 1)
   assert.match(result.line, /0 of 1 pass, 1 fail\. FAIL start screen: first run theme: could not run: /)
+})
+
+test('the login expired and usage limit jobs each send one turn to the stand in, only once the login status reads signed out, and the limit job needs its record and its words', async () => {
+  const asked: string[] = []
+  const well = servedWell()
+  const turns: Record<string, any> = { expired: await well.served('expired'), limit: await well.served('limit') }
+  let status: unknown = SIGNED_OUT
+  const deps = {
+    status: async () => (asked.push('status'), status),
+    served: async (kind: string) => (asked.push(`served:${kind}`), turns[kind]),
+    printTurns: async () => {
+      throw new Error('the login expired job sends no signed out turn')
+    },
+  }
+  const run = () => runCheck({ only: ['limit', 'expired'], sources: sources(), claude: { version: 'v', text: Buffer.from(fullText(), 'latin1') }, deps })
+  const result = await run()
+  assert.deepEqual(asked, ['status', 'served:expired', 'served:limit'])
+  assert.equal(result.line, 'Helper check on Claude Code v: 2 of 2 pass')
+  // A limit record the watcher does not read fails the job, whatever its words say.
+  turns.limit = { ...turns.limit, transcript: '' }
+  assert.match((await run()).line, /^Helper check on Claude Code v: 1 of 2 pass, 1 fail\. FAIL usage limit screen: the Helper's watcher found no usage limit/)
+  // Signed in: no turn goes to the stand in.
+  asked.length = 0
+  status = { result: { read: true, signedIn: true }, json: '{"loggedIn": true, "authMethod": "claude.ai"}' }
+  const inside = await run()
+  assert.deepEqual(asked, ['status'])
+  for (const r of inside.results) assert.match(r.why, /read as signed in/)
+})
+
+test('a failed job never prints the user\'s folders: the home folder and the user name in what it quotes are masked', async () => {
+  const privacy = { home: 'C:\\Users\\Alice.Smith', user: 'Alice.Smith' }
+  assert.equal(maskPrivate('Do you trust the files in C:\\Users\\Alice.Smith\\AppData\\Local\\Temp\\hc-1\\project?', privacy), 'Do you trust the files in ~\\AppData\\Local\\Temp\\hc-1\\project?')
+  // Another slash or case, a short name, a cut path, another user's folder, the name alone.
+  assert.equal(maskPrivate('c:/users/alice.smith/x', privacy), '~/x')
+  assert.equal(maskPrivate('C:\\Users\\ALICES~1\\AppData and /Users/bob/x and /home/carol', privacy), 'C:\\Users\\<user>\\AppData and /Users/<user>/x and /home/<user>')
+  assert.equal(maskPrivate('signed in as alice.smith, folder Alice.Smiths', privacy), 'signed in as <user>, folder Alice.Smiths')
+  assert.equal(maskPrivate('nothing private here', privacy), 'nothing private here')
+  // A name too short to mask safely is left as it is; its folder still is not.
+  assert.equal(maskPrivate('a C:\\Users\\a\\x', { home: 'C:\\Users\\a', user: 'a' }), 'a ~\\x')
+  // The check masks every reason it prints, with the home folder and the user name of this computer.
+  const row = { first: 'unrecognised', gate: '', words: 'Do you trust the files in C:\\Users\\Alice.Smith\\AppData\\Local\\Temp\\hc-1\\project?' }
+  const result = await runCheck({
+    only: ['trust'], sources: sources(), claude: { version: 'v', text: Buffer.alloc(0) }, tcl: { file: 'tclsh', args: [] },
+    deps: { privacy, status: async () => SIGNED_OUT, paint: async () => ({ screens: ['x'], stop: null, left: null }), gate: async () => [row] },
+  })
+  assert.match(result.line, /FAIL start screen: folder trust: .*~\\AppData\\Local\\Temp\\hc-1\\project/)
+  assert.doesNotMatch(JSON.stringify(result), /Alice/i)
+  const { deps } = recordingDeps('win32')
+  assert.deepEqual(deps.privacy, { home: homedir(), user: userInfo().username })
 })
 
 // -- the login status comes first -------------------------------------------------------------------------
@@ -610,6 +999,8 @@ function fakeProc(shows: string[], opts: { who?: Who; afterFirstRead?: Who } = {
     },
     async stop() {
       log.push('stop')
+      who = { state: 'exited', code: null }
+      return { stopped: true }
     },
     async close() {
       log.push('close')
@@ -638,7 +1029,7 @@ test('a program that is still ours is stopped once, at the end', async () => {
   const proc = fakeProc([THEME_SCREEN, LOGIN_SCREEN])
   const out = await runSteps({ steps: ['read', 'enter', 'read'], approve: yes, proc })
   assert.deepEqual(proc.log, ['read:0', 'press:theme', 'read:1', 'stop', 'close'])
-  assert.deepEqual(out, { screens: [THEME_SCREEN, LOGIN_SCREEN], stop: null, started: null })
+  assert.deepEqual(out, { screens: [THEME_SCREEN, LOGIN_SCREEN], stop: null, started: null, timeline: null, left: null })
   const broken = fakeProc([THEME_SCREEN])
   await assert.rejects(runSteps({ steps: ['read', 'tab'], approve: yes, proc: broken }), /no step "tab"/)
   assert.deepEqual(broken.log, ['read:0', 'stop', 'close'])
@@ -656,6 +1047,38 @@ test('no key without a screen check that says yes, and none on a screen that cha
   moved.press = async () => ({ sent: false, why: 'screen_changed' })
   const changed = await runSteps({ steps: ['read', 'enter', 'read'], approve: yes, proc: moved })
   assert.equal(changed.stop, 'no key was pressed: screen_changed')
+})
+
+test('a stop that does nothing is a failure, never silence: the program must be gone after it', async () => {
+  // It answers nothing and the program still runs: said, with what the check knows of it.
+  const deaf = fakeProc([THEME_SCREEN])
+  deaf.stop = async () => (deaf.log.push('stop'), undefined)
+  const out = await runSteps({ steps: ['read'], approve: yes, proc: deaf, stopWaitMs: 300 })
+  assert.match(out.left, /still runs after the check stopped it/)
+  assert.deepEqual(deaf.log, ['read:0', 'stop', 'close'])
+  // It says it stopped, and the program still runs: the program decides, not the answer.
+  const liar = fakeProc([THEME_SCREEN])
+  liar.stop = async () => (liar.log.push('stop'), { stopped: true })
+  assert.match((await runSteps({ steps: ['read'], approve: yes, proc: liar, stopWaitMs: 300 })).left, /still runs after the check stopped it/)
+  // Nobody can say whether it still runs (the keeper stopped answering): not a pass either.
+  const lost = fakeProc([THEME_SCREEN], { afterFirstRead: { state: 'unknown', why: 'the keeper did not answer in time' } as Who })
+  const unsure = await runSteps({ steps: ['read'], approve: yes, proc: lost, stopWaitMs: 300 })
+  assert.match(unsure.left, /could not make sure the program it started has ended \(the keeper did not answer in time\)/)
+  // A stop that worked, or a program already gone: nothing left.
+  assert.equal((await runSteps({ steps: ['read'], approve: yes, proc: fakeProc([THEME_SCREEN]) })).left, null)
+  assert.equal((await runSteps({ steps: ['read'], approve: yes, proc: fakeProc([THEME_SCREEN], { who: { state: 'exited', code: 0 } }) })).left, null)
+})
+
+test('a paint whose program could not be stopped fails each job it painted for, whatever the screens said', async () => {
+  const result = await runCheck({
+    only: ['trust'],
+    sources: sources(),
+    claude: { version: '2.1.353', text: Buffer.alloc(0) },
+    tcl: { file: 'tclsh', args: [] },
+    deps: { status: async () => SIGNED_OUT, paint: async () => ({ screens: [TRUST_SCREEN], stop: null, timeline: null, left: 'it still runs after the check stopped it', started: { pid: 4321, start: '1' } }), gate: fakeGate },
+  })
+  assert.equal(result.code, 1)
+  assert.match(result.line, /FAIL start screen: folder trust: the check could not stop the Claude Code it started \(process 4321\): it still runs after the check stopped it/)
 })
 
 /** runCheck with every paint on a fake program per scene; the gate names the screens as the block does. */
@@ -723,33 +1146,53 @@ function fakeChild() {
     return true
   }
   child.kills = [] as string[]
-  child.kill = (sig?: string) => (child.kills.push(sig ?? 'SIGTERM'), true)
+  /** The signals script ends on. */
+  child.obeys = ['SIGTERM', 'SIGKILL'] as string[]
+  child.kill = (sig?: string) => {
+    const signal = sig ?? 'SIGTERM'
+    child.kills.push(signal)
+    if (child.obeys.includes(signal)) process.nextTick(() => child.emit('exit', null, signal))
+    return true
+  }
   return child
 }
+/** How the processes are started and signalled, on fakes: the claude under script is 4243, alive until a signal it obeys. */
 function fakeSys(child: ReturnType<typeof fakeChild>) {
   const sys = {
     pgrep: [] as string[][],
     signals: [] as [number, string][],
+    probes: [] as number[],
+    live: new Set([4243]),
+    obeys: ['SIGTERM', 'SIGKILL'] as string[],
     spawn: () => child,
     spawnSync: (cmd: string, args: string[]) => (sys.pgrep.push([cmd, ...args]), { stdout: '4243\n' }),
-    kill: (pid: number, sig: string) => {
-      sys.signals.push([pid, sig])
+    kill: (pid: number, sig: string | number) => {
+      if (sig === 0) {
+        sys.probes.push(pid)
+        if (!sys.live.has(Math.abs(pid))) throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
+        return true
+      }
+      sys.signals.push([pid, String(sig)])
+      if (sys.obeys.includes(String(sig))) sys.live.delete(Math.abs(pid))
+      return true
     },
   }
   return sys
 }
 const posixOn = (child: ReturnType<typeof fakeChild>, sys: ReturnType<typeof fakeSys>) =>
-  posixProc({ platform: 'linux', command: '/opt/claude', args: [], t: { project: '/t/project' }, env: {}, sys, quietMs: 50 })
+  posixProc({ platform: 'linux', command: '/opt/claude', args: [], t: { project: '/t/project' }, env: {}, sys, quietMs: 50, stopWaitMs: 100 })
 
-test('Mac and Linux: the stop ends script and the claude under it, and touches nothing once script has gone', async () => {
+test('Mac and Linux: the stop ends script and the claude under it with all it started, and touches nothing once script has gone', async () => {
   const child = fakeChild()
   const sys = fakeSys(child)
   const proc = posixOn(child, sys)
   assert.deepEqual(await proc.who(), { state: 'ours' })
-  await proc.stop()
+  // claude leads a session of its own under script: the stop goes to its whole group, then to script.
+  assert.deepEqual(await proc.stop(), { stopped: true })
   assert.deepEqual(sys.pgrep, [['pgrep', '-P', '4242']])
-  assert.deepEqual(sys.signals, [[4243, 'SIGTERM']])
+  assert.deepEqual(sys.signals, [[-4243, 'SIGTERM']])
   assert.deepEqual(child.kills, ['SIGTERM'])
+  assert.deepEqual(await proc.who(), { state: 'exited', code: null })
   const gone = fakeChild()
   const goneSys = fakeSys(gone)
   const goneProc = posixOn(gone, goneSys)
@@ -759,6 +1202,70 @@ test('Mac and Linux: the stop ends script and the claude under it, and touches n
   assert.equal(out.stop, 'claude exited at start (exit code 3)')
   await goneProc.stop()
   assert.deepEqual([goneSys.pgrep, goneSys.signals, gone.kills], [[], [], []])
+})
+
+test('Mac and Linux: a claude that ignores the stop is ended for good, and one that cannot be ended is said to still run', async () => {
+  const child = fakeChild()
+  const sys = fakeSys(child)
+  child.obeys = ['SIGKILL']
+  sys.obeys = ['SIGKILL']
+  const proc = posixOn(child, sys)
+  assert.deepEqual(await proc.stop(), { stopped: true })
+  assert.deepEqual(sys.signals, [[-4243, 'SIGTERM'], [-4243, 'SIGKILL']])
+  assert.deepEqual(child.kills, ['SIGTERM', 'SIGKILL'])
+  // script went, the claude under it did not: still ours, not stopped.
+  const stuck = fakeChild()
+  const stuckSys = fakeSys(stuck)
+  stuckSys.obeys = []
+  const stuckProc = posixOn(stuck, stuckSys)
+  assert.deepEqual(await stuckProc.stop(), { stopped: false })
+  assert.deepEqual(await stuckProc.who(), { state: 'ours' })
+  assert.match((await runSteps({ steps: [], approve: yes, proc: stuckProc, stopWaitMs: 200 })).left, /still runs after the check stopped it/)
+})
+
+test('Mac and Linux: when script ends claude by its number alone, what claude started in its group is still ended', async () => {
+  // claude's group (4243) holds claude and a program it started (4250) that ignores SIGTERM. On SIGTERM script
+  // ends claude by its number only and exits, as the real one does: the group is still there.
+  const child = fakeChild()
+  const group = new Set([4243, 4250])
+  const signals: [number, string][] = []
+  const sys = {
+    spawn: () => child,
+    spawnSync: () => ({ stdout: '4243\n' }),
+    kill: (pid: number, sig: string | number) => {
+      const there = pid < 0 ? group.size > 0 && -pid === 4243 : group.has(pid)
+      if (!there) throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
+      if (sig === 0) return true
+      signals.push([pid, String(sig)])
+      if (sig === 'SIGKILL') group.clear()
+      return true
+    },
+  }
+  child.kill = (sig?: string) => {
+    child.kills.push(sig ?? 'SIGTERM')
+    group.delete(4243)
+    process.nextTick(() => child.emit('exit', null, sig))
+    return true
+  }
+  const proc = posixProc({ platform: 'linux', command: '/opt/claude', args: [], t: { project: '/t/project' }, env: {}, sys, quietMs: 50, stopWaitMs: 100 })
+  assert.deepEqual(await proc.stop(), { stopped: true })
+  assert.deepEqual(signals, [[-4243, 'SIGTERM'], [-4243, 'SIGKILL']])
+  assert.equal(group.size, 0)
+})
+
+test('Mac and Linux: the output is kept as it came, each piece with its time, in whole characters', async () => {
+  const child = fakeChild()
+  const proc = posixOn(child, fakeSys(child))
+  const bytes = Buffer.from('bypass permissions on \u276f Not', 'utf8')
+  const cut = bytes.indexOf(Buffer.from('\u276f', 'utf8')) + 1
+  child.stdout.emit('data', bytes.subarray(0, cut))
+  await sleep(150)
+  child.stdout.emit('data', bytes.subarray(cut))
+  const { pieces, spanMs, lagMs } = proc.timeline()
+  assert.deepEqual(pieces.map((p: { text: string }) => p.text), ['bypass permissions on ', '\u276f Not'])
+  assert.ok(pieces[1].t - pieces[0].t >= 100, JSON.stringify(pieces))
+  assert.ok(spanMs >= pieces[1].t)
+  assert.equal(typeof lagMs, 'number')
 })
 
 test('Mac and Linux: the one Enter goes only to the screen that was read, and a claude that closed its input crashes nothing', async () => {
@@ -822,7 +1329,8 @@ async function windowsOnClock({ reads, wait = 3_000, footer = 1_000, notice = 11
     const text = at < footer ? '' : at < notice ? 'bypass permissions on' : 'bypass permissions on Not logged in'
     return { ok: true, text, hash: text, socket: null }
   }
-  const kept = { pid: 1, start: '1', who: async () => ({ state: 'ours' }), stop: async () => ({ stopped: true }), close: async () => {} }
+  let stopped = false
+  const kept = { pid: 1, start: '1', who: async () => (stopped ? { state: 'exited', code: null } : { state: 'ours' }), stop: async () => ((stopped = true), { stopped: true }), close: async () => {} }
   const proc = await windowsProc({
     command: '/t/no-such-program.exe', args: [], t: { root: '/t', project: '/t/project' }, env: {}, pluginRoot: '/p',
     sys: { start: async () => kept, look, press: async () => ({ sent: false, why: 'no key here' }), now: () => now, sleep: async (ms: number) => { now += ms } },
@@ -863,6 +1371,46 @@ test('a program that outlives its time is stopped, by the handle the check holds
   assert.ok(Date.now() - began < 20_000, `took ${Date.now() - began} ms`)
 })
 
+test('the weekly run on Windows paints nothing: no hidden console, no PowerShell and no key, and the line says so plainly', async () => {
+  const { deps, calls } = recordingDeps('win32')
+  assert.equal(deps.paint, null)
+  assert.match(deps.notPainted, /^not run on Windows by design: /)
+  assert.match(deps.notPainted, /PowerShell/)
+  assert.match(deps.notPainted, /proven on Mac and Linux, and in CI/)
+  const result = await runCheck({ only: ['theme', 'live', 'preseed', 'limit'], sources: sources(), claude: { version: '2.1.353', text: Buffer.from(fullText(), 'latin1') }, tcl: { file: 'tclsh', args: [] }, deps })
+  assert.equal(calls.includes('paint'), false)
+  assert.equal(result.code, 0)
+  assert.match(result.line, /^Helper check on Claude Code 2\.1\.353: 1 of 1 pass, 3 not run here\. NOT RUN start screen: first run theme, start screen: live and signed out, restart: first run answers: not run on Windows by design: /)
+  // Mac and Linux paint as before.
+  assert.equal(typeof recordingDeps('linux').deps.paint, 'function')
+  assert.equal(recordingDeps('darwin').deps.notPainted, null)
+})
+
+test('Windows: a program that outlives its time is ended with its whole tree, by its own process number and never by name', async () => {
+  const child = fakeChild()
+  child.pid = 777
+  child.obeys = []
+  const started: unknown[] = []
+  const ran: string[][] = []
+  const sys = {
+    spawn: (file: string, args: string[], o: Record<string, unknown>) => (started.push([file, o.detached ?? false]), child),
+    spawnSync: (file: string, args: string[]) => {
+      ran.push([file.replace(/^.*[\\/]/, ''), ...args])
+      process.nextTick(() => {
+        child.emit('exit', 1, null)
+        child.emit('close', 1)
+      })
+      return { status: 0 }
+    },
+    kill: () => true,
+  }
+  const out = await execCollect('C:\\c\\claude.exe', ['--version'], { timeoutMs: 50, platform: 'win32', sys })
+  assert.equal(out.timedOut, true)
+  // Not detached on Windows: that would give it a console window of its own.
+  assert.deepEqual(started, [['C:\\c\\claude.exe', false]])
+  assert.deepEqual(ran, [['taskkill.exe', '/PID', '777', '/T', '/F']])
+})
+
 test('the gate block\'s Tcl runs with a made up environment, not the shell\'s', { skip: !tcl && 'no expect or tclsh here', timeout: 60_000 }, async () => {
   const saved = process.env.ANTHROPIC_API_KEY
   process.env.ANTHROPIC_API_KEY = 'planted-api-key'
@@ -874,6 +1422,157 @@ test('the gate block\'s Tcl runs with a made up environment, not the shell\'s', 
     if (saved === undefined) delete process.env.ANTHROPIC_API_KEY
     else process.env.ANTHROPIC_API_KEY = saved
   }
+})
+
+// -- Windows: the keeper, on fakes --------------------------------------------------------------------------------
+
+/**
+ * A keeper on fakes that answers as bin/helper-check-keeper.ps1 does, for a program 4321 whose console shows
+ * `screen`. `ends: false` is a keeper that does not end when its input does.
+ */
+function fakeKeeper(screen: string, { ends = true } = {}) {
+  const k = new EventEmitter() as EventEmitter & Record<string, any>
+  k.pid = 900
+  k.stdout = new EventEmitter()
+  k.stderr = new EventEmitter()
+  k.stdin = new EventEmitter()
+  k.lines = [] as string[]
+  k.kills = [] as string[]
+  const say = (...lines: string[]) => process.nextTick(() => k.stdout.emit('data', Buffer.from(lines.map((l) => `${l}\r\n`).join(''))))
+  const hash = sha256Hex(screen)
+  let gone = false
+  const end = () => {
+    if (gone) return
+    gone = true
+    process.nextTick(() => k.emit('exit', 0, null))
+  }
+  k.stdin.write = (text: string, cb?: (e?: Error | null) => void) => {
+    for (const line of text.split('\n').filter(Boolean)) {
+      k.lines.push(line)
+      if (k.lines.length === 1) say('HOAI-STARTED 4321 133')
+      else if (line === 'check') say(gone ? '' : 'HOAI-OURS')
+      else if (line === 'read') say(`HOAI-SCREEN ${hash} ${Buffer.from(screen, 'utf8').toString('base64')}`, 'HOAI-READ 0')
+      else if (line.startsWith('press ')) say(`HOAI-PRESS ${line.slice(6) === hash ? 0 : 7}`)
+      else if (line === 'stop') {
+        say('HOAI-STOPPED 1')
+        end()
+      }
+    }
+    cb?.(null)
+    return true
+  }
+  k.stdin.end = () => ends && end()
+  k.kill = (sig?: string) => {
+    k.kills.push(sig ?? 'SIGTERM')
+    end()
+    return true
+  }
+  return k
+}
+const keeperFile = join(repoRoot, 'bin', 'helper-check-keeper.ps1')
+const readerFile = join(repoRoot, 'bin', 'win32-limit-screen.ps1')
+const readerHead = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File']
+
+test('Windows keeper, on fakes: the keeper is a fixed file in bin/, given its settings on its input, and the check writes nothing to disk', async () => {
+  const keeper = fakeKeeper(THEME_SCREEN)
+  const spawned: unknown[] = []
+  const dir = scratchDir('helper-check-keeper-')
+  const sys = { spawn: (file: string, args: string[], o: Record<string, unknown>) => (spawned.push([file, args, o.windowsHide]), keeper), spawnSync: () => ({ status: 0 }) }
+  const kept = await startKept({ command: 'C:\\c\\claude.exe', args: ['--settings', 'C:\\t\\my settings.json'], cwd: 'C:\\t\\project', env: { A: '1' }, dir, sys })
+  assert.deepEqual(spawned, [['powershell.exe', [...readerHead, keeperFile], true]])
+  assert.deepEqual(readdirSync(dir), [])
+  assert.deepEqual(JSON.parse(keeper.lines[0]), { program: 'C:\\c\\claude.exe', argLine: '--settings "C:\\t\\my settings.json"', workDir: 'C:\\t\\project', expectName: 'claude', reader: readerFile })
+  assert.deepEqual([kept.pid, kept.start], [4321, '133'])
+  // Plain ASCII: Windows PowerShell reads a file with no byte order mark in the system code page. It reads and
+  // presses only through the Helper's own reader, run inside it: no C# and no key of its own.
+  const text = readFileSync(keeperFile, 'utf8')
+  assert.match(text, /^[\t\n\r\x20-\x7e]*$/)
+  assert.doesNotMatch(text, /Add-Type|DllImport|WriteConsoleInput|EncodedCommand|\$env:TEMP/i)
+  assert.match(text, /& \$reader @/)
+  // It says it stopped the program only once the program has exited: a stop that failed is never a stop.
+  assert.match(text, /\$gone = \$p\.HasExited[\s\S]*if \(\$gone\) \{ Say \('HOAI-STOPPED '/)
+  assert.doesNotMatch(text.replace(/if \(\$gone\) \{ Say \('HOAI-STOPPED '/, ''), /Say \('HOAI-STOPPED/)
+  await kept.close()
+})
+
+test('Windows keeper, on fakes: a whole paint starts one PowerShell, the keeper, and reads and presses through the Helper\'s own reader inside it', async () => {
+  const keeper = fakeKeeper(THEME_SCREEN)
+  const spawned: string[] = []
+  const sys = { spawn: (file: string) => (spawned.push(file), keeper), spawnSync: (file: string) => (spawned.push(file), { status: 0 }) }
+  const proc = await windowsProc({
+    command: 'C:\\c\\claude.exe', args: [], t: { root: '/t', project: '/t/project' }, env: {}, pluginRoot: repoRoot,
+    sys: { start: (o: Record<string, unknown>) => startKept({ ...(o as Parameters<typeof startKept>[0]), sys }), look: readAgentScreen, press: pressEnterOnce, now: Date.now, sleep: async () => {} },
+  })
+  const out = await runSteps({ steps: ['read', 'enter', 'read'], approve: yes, proc })
+  assert.equal(out.stop, null)
+  assert.equal(out.screens.length, 2)
+  assert.deepEqual(spawned, ['powershell.exe'])
+  const asked = keeper.lines.slice(1)
+  assert.ok(asked.filter((l: string) => l === 'read').length >= 3, asked.join(' '))
+  assert.deepEqual(asked.filter((l: string) => l.startsWith('press')), [`press ${sha256Hex(THEME_SCREEN)}`])
+  assert.equal(out.left, null)
+  await proc.close()
+})
+
+test('Windows keeper, on fakes: the keeper runs nothing but the Helper\'s own read or press of the program it holds', async () => {
+  const keeper = fakeKeeper(THEME_SCREEN)
+  const kept = await startKept({ command: 'C:\\c\\claude.exe', args: [], cwd: 'C:\\t', env: {}, dir: '/t', sys: { spawn: () => keeper, spawnSync: () => ({ status: 0 }) } })
+  const hash = sha256Hex(THEME_SCREEN)
+  const refused: [string, string[]][] = [
+    ['powershell.exe', ['-NoProfile', '-Command', 'Get-Process']],
+    ['powershell.exe', [...readerHead, readerFile, '-ConsolePid', '9999', '-Mode', 'read']],
+    ['powershell.exe', [...readerHead, '/elsewhere/x.ps1', '-ConsolePid', '4321', '-Mode', 'read']],
+    ['cmd.exe', [...readerHead, readerFile, '-ConsolePid', '4321', '-Mode', 'read']],
+    ['powershell.exe', [...readerHead, readerFile, '-ConsolePid', '4321', '-Mode', 'press', '-ExpectHash', 'zz']],
+    // A well formed press is refused too when it is for another program, or through another script.
+    ['powershell.exe', [...readerHead, readerFile, '-ConsolePid', '9999', '-Mode', 'press', '-ExpectHash', hash]],
+    ['powershell.exe', [...readerHead, '/elsewhere/x.ps1', '-ConsolePid', '4321', '-Mode', 'press', '-ExpectHash', hash]],
+    ['powershell.exe', [...readerHead, readerFile, '-ConsolePid', '4321', '-Mode', 'read', '-Extra']],
+  ]
+  for (const [file, args] of refused) assert.equal((await kept.run(file, args)).code, -1, `${file} ${args.join(' ')}`)
+  assert.deepEqual(keeper.lines.slice(1), [])
+  const read = await kept.run('powershell.exe', [...readerHead, readerFile, '-ConsolePid', '4321', '-Mode', 'read'])
+  assert.equal(read.code, 0)
+  assert.match(read.stdout, /^HOAI-SCREEN [0-9a-f]{64} /)
+  assert.equal((await kept.run('powershell.exe', [...readerHead, readerFile, '-ConsolePid', '4321', '-Mode', 'press', '-ExpectHash', hash])).code, 0)
+  assert.deepEqual(keeper.lines.slice(1), ['read', `press ${hash}`])
+  await kept.close()
+})
+
+test('Windows keeper, on fakes: a keeper that does not end when let go is ended with the program it holds, by its own number', async () => {
+  const ran: string[][] = []
+  const spawnSync = (file: string, args: string[]) => (ran.push([file.replace(/^.*[\\/]/, ''), ...args]), { status: 0 })
+  const stuck = fakeKeeper(THEME_SCREEN, { ends: false })
+  const kept = await startKept({ command: 'C:\\c\\claude.exe', args: [], cwd: 'C:\\t', env: {}, dir: '/t', closeWaitMs: 200, sys: { spawn: () => stuck, spawnSync } })
+  await kept.close()
+  assert.deepEqual(ran, [['taskkill.exe', '/PID', '900', '/T', '/F']])
+  // One that ends by itself is not touched.
+  const fine = fakeKeeper(THEME_SCREEN)
+  const fineKept = await startKept({ command: 'C:\\c\\claude.exe', args: [], cwd: 'C:\\t', env: {}, dir: '/t', closeWaitMs: 200, sys: { spawn: () => fine, spawnSync } })
+  await fineKept.close()
+  assert.equal(ran.length, 1)
+  assert.deepEqual(fine.kills, [])
+})
+
+/**
+ * The tests below start hidden PowerShell and type into a hidden console. Some antivirus software ends the whole
+ * process tree for that, so they run on Windows only when asked for with HELPER_CHECK_WINDOWS_TESTS=1 (CI asks).
+ */
+function windowsSkip(platform: string, env: Record<string, string | undefined>) {
+  if (platform !== 'win32') return 'Windows only'
+  return env.HELPER_CHECK_WINDOWS_TESTS === '1' ? false : 'Windows only, and only with HELPER_CHECK_WINDOWS_TESTS=1: they start hidden PowerShell, which some antivirus software stops'
+}
+const winSkip = windowsSkip(process.platform, process.env)
+
+test('the tests that start PowerShell run on Windows only when asked for, and CI asks', () => {
+  assert.equal(windowsSkip('linux', { HELPER_CHECK_WINDOWS_TESTS: '1' }), 'Windows only')
+  assert.match(String(windowsSkip('win32', {})), /only with HELPER_CHECK_WINDOWS_TESTS=1/)
+  assert.notEqual(windowsSkip('win32', { HELPER_CHECK_WINDOWS_TESTS: 'yes' }), false)
+  assert.equal(windowsSkip('win32', { HELPER_CHECK_WINDOWS_TESTS: '1' }), false)
+  const ci = read('.github/workflows/tests.yml')
+  const job = ci.slice(ci.indexOf('\n  test-windows:'))
+  const windowsJob = job.slice(0, job.slice(1).search(/\n  [a-z][\w-]*:\n/) + 1)
+  assert.match(windowsJob, /npm test\n\s+env:\n(?:\s+[A-Z_]+: '[^']*'\n)*\s+HELPER_CHECK_WINDOWS_TESTS: '1'/)
 })
 
 // -- Windows: the keeper and the Helper's own reader, for real --------------------------------------------------
@@ -898,13 +1597,13 @@ async function held(ctx: { after: (fn: () => Promise<void>) => void }, o: Parame
 }
 const powershell = `${system32}\\WindowsPowerShell\\v1.0\\powershell.exe`
 
-test('Windows: what the check starts keeps its own files in the throwaway home, never in the folder the command was run from', { skip: !onWindows && 'Windows only', timeout: 60_000 }, async () => {
+test('Windows: what the check starts keeps its own files in the throwaway home, never in the folder the command was run from', { skip: winSkip, timeout: 60_000 }, async () => {
   const { t, env } = winRun()
   const out = await execCollect('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "[Environment]::GetFolderPath('LocalApplicationData'); [Environment]::GetFolderPath('ApplicationData')"], { env, timeoutMs: 30_000 })
   assert.deepEqual(out.stdout.trim().split(/\r?\n/), [join(t.home, 'AppData', 'Local'), join(t.home, 'AppData', 'Roaming')])
 })
 
-test('Windows: a program that exits at start is reported with its exit code and never stopped', { skip: !onWindows && 'Windows only', timeout: 60_000 }, async (ctx) => {
+test('Windows: a program that exits at start is reported with its exit code and never stopped', { skip: winSkip, timeout: 60_000 }, async (ctx) => {
   const { t, env } = winRun()
   const kept = await held(ctx, { command: `${system32}\\cmd.exe`, args: ['/d', '/c', 'exit 3'], cwd: t.project, env, dir: t.root })
   // Even a program that exits at once takes a moment to go, longer on a busy computer.
@@ -918,7 +1617,7 @@ test('Windows: a program that exits at start is reported with its exit code and 
   await kept.close()
 })
 
-test('Windows: the stop ends the program the check started, by the handle it holds', { skip: !onWindows && 'Windows only', timeout: 60_000 }, async (ctx) => {
+test('Windows: the stop ends the program the check started, by the handle it holds', { skip: winSkip, timeout: 60_000 }, async (ctx) => {
   const { t, env } = winRun()
   const kept = await held(ctx, { command: powershell, args: ['-NoProfile', '-Command', 'Start-Sleep -Seconds 60'], cwd: t.project, env, dir: t.root })
   assert.deepEqual(await kept.who(), { state: 'ours' })
@@ -928,7 +1627,7 @@ test('Windows: the stop ends the program the check started, by the handle it hol
   await kept.close()
 })
 
-test('Windows: a process that is not the one launched (name or start time differ) is never stopped', { skip: !onWindows && 'Windows only', timeout: 60_000 }, async (ctx) => {
+test('Windows: a process that is not the one launched (name or start time differ) is never stopped', { skip: winSkip, timeout: 60_000 }, async (ctx) => {
   const { t, env } = winRun()
   // Launched as powershell but expected as claude: the stand in for a number Windows gave to another program.
   const kept = await held(ctx, { command: powershell, args: ['-NoProfile', '-Command', 'Start-Sleep -Seconds 5'], cwd: t.project, env, dir: t.root, expectName: 'claude' })
@@ -980,7 +1679,7 @@ async function paintFake(first: string, then: string) {
   return { result, pressed: existsSync(files.marker), started: painted!.started }
 }
 
-test('Windows: a first screen that is the login screen gets no key, through the Helper\'s reader and the gate block', { skip: (!onWindows || !tcl) && 'Windows with a tclsh only', timeout: 120_000 }, async () => {
+test('Windows: a first screen that is the login screen gets no key, through the Helper\'s reader and the gate block', { skip: winSkip || (!tcl && 'Windows with a tclsh only'), timeout: 120_000 }, async () => {
   const { result, pressed, started } = await paintFake(LOGIN_SCREEN, THEME_SCREEN)
   assert.equal(pressed, false, 'no key may reach the login screen')
   const login = result.results.find((r: { id: string }) => r.id === 'login')
@@ -988,14 +1687,14 @@ test('Windows: a first screen that is the login screen gets no key, through the 
   assert.equal(await stillRuns(started.pid, started.start), false, 'the stand in was stopped')
 })
 
-test('Windows: the theme picker gets its one Enter, and the login screen behind it is read', { skip: (!onWindows || !tcl) && 'Windows with a tclsh only', timeout: 120_000 }, async () => {
+test('Windows: the theme picker gets its one Enter, and the login screen behind it is read', { skip: winSkip || (!tcl && 'Windows with a tclsh only'), timeout: 120_000 }, async () => {
   const { result, pressed, started } = await paintFake(THEME_SCREEN, LOGIN_SCREEN)
   assert.equal(pressed, true)
   assert.deepEqual(result.results.map((r: { id: string; ok: boolean; why: string }) => [r.id, r.ok, r.why]), [['theme', true, ''], ['login', true, '']])
   assert.equal(await stillRuns(started.pid, started.start), false, 'the stand in was stopped')
 })
 
-test('Windows: a claude that exits while its first screen is read is reported with its exit code, and read no more', { skip: !onWindows && 'Windows only', timeout: 120_000 }, async () => {
+test('Windows: a claude that exits while its first screen is read is reported with its exit code, and read no more', { skip: winSkip, timeout: 120_000 }, async () => {
   const { t, env } = winRun()
   const began = Date.now()
   // Paints nothing, then exits 3 after about three seconds (ping ends before cmd does, so nothing is left behind).
@@ -1013,13 +1712,14 @@ const posixSkip = (onWindows || spawnSync('pgrep', ['-P', '1']).error !== undefi
  * A stand in for claude: one sh that paints `first`, waits for one line, notes the key and paints `then`. It ends by
  * itself after 20 s, key or no key, so a check whose stop does nothing fails a test and never hangs the run.
  */
-async function paintSh(first: string, then: string) {
+async function paintSh(first: string, then: string, { deaf = false } = {}) {
   const t = throwaway(scratchDir('helper-check-posix-'), 'k')
   const env = cleanEnv({ t, claudeDir: '/bin' })
   const file = (name: string) => join(t.root, name)
   writeFileSync(file('first.txt'), first)
   writeFileSync(file('then.txt'), then)
-  writeFileSync(file('fake-claude.sh'), ['echo $$ > "$1/pid.txt"', '(sleep 20; kill $$) &', 'cat "$1/first.txt"', 'read -r line', 'echo pressed > "$1/pressed.txt"', 'cat "$1/then.txt"', 'sleep 40', ''].join('\n'))
+  // `deaf`: it ignores the signals a stop sends first, as a hung program may, and ends itself only with SIGKILL.
+  writeFileSync(file('fake-claude.sh'), [...(deaf ? ["trap '' TERM HUP INT"] : []), 'echo $$ > "$1/pid.txt"', `(sleep 20; kill ${deaf ? '-9 ' : ''}$$) &`, 'echo $! > "$1/backup.txt"', 'cat "$1/first.txt"', 'read -r line', 'echo pressed > "$1/pressed.txt"', 'cat "$1/then.txt"', 'sleep 40', ''].join('\n'))
   const result = await runCheck({
     only: ['theme', 'login'],
     sources: sources(),
@@ -1032,7 +1732,7 @@ async function paintSh(first: string, then: string) {
       gate: fakeGate,
     },
   })
-  return { result, pressed: existsSync(file('pressed.txt')), pid: Number(readFileSync(file('pid.txt'), 'utf8')) }
+  return { result, pressed: existsSync(file('pressed.txt')), pid: Number(readFileSync(file('pid.txt'), 'utf8')), backup: Number(readFileSync(file('backup.txt'), 'utf8')) }
 }
 /** Is this stand in gone within a few seconds? */
 async function endsSoon(pid: number) {
@@ -1065,4 +1765,28 @@ test('Mac and Linux: a claude that exits while its first screen is read is repor
   const t = throwaway(scratchDir('helper-check-posix-'), 'k')
   const out = await paint({ platform: process.platform, command: '/bin/sh', args: ['-c', 'sleep 1; exit 3'], t, env: cleanEnv({ t, claudeDir: '/bin' }), steps: ['read', 'enter', 'read'], approve: yes, pluginRoot: repoRoot })
   assert.deepEqual([out.screens, out.stop], [[], 'claude exited at start (exit code 3)'])
+})
+
+test('Mac and Linux: a claude that ignores the stop is still ended, with what it started', { skip: posixSkip, timeout: 60_000 }, async () => {
+  const { result, pid, backup } = await paintSh(LOGIN_SCREEN, THEME_SCREEN, { deaf: true })
+  assert.equal(result.results.find((r: { id: string }) => r.id === 'login').ok, false)
+  assert.doesNotMatch(result.line, /could not stop/)
+  assert.equal(await endsSoon(pid), true, 'the stand in must be gone after the stop')
+  assert.equal(await endsSoon(backup), true, 'and so must what it started')
+})
+
+test('Mac and Linux: a program whose own child holds its output past its time is ended with that child, not waited on', { skip: onWindows && 'Mac and Linux only', timeout: 30_000 }, async () => {
+  const began = Date.now()
+  const out = await execCollect('/bin/sh', ['-c', 'sleep 8 & echo $!'], { timeoutMs: 1_000 })
+  assert.equal(out.timedOut, true)
+  assert.ok(Date.now() - began < 5_000, `took ${Date.now() - began} ms`)
+  assert.equal(await endsSoon(Number(out.stdout.trim())), true, 'the child that held the output must be gone')
+})
+
+test('Mac and Linux: a child that ends in time is waited for, and one left running with no output is ended when the program is done', { skip: onWindows && 'Mac and Linux only', timeout: 30_000 }, async () => {
+  const waited = await execCollect('/bin/sh', ['-c', '(sleep 1; echo late) & echo early'], { timeoutMs: 10_000 })
+  assert.deepEqual([waited.timedOut, waited.stdout.split('\n').filter(Boolean)], [false, ['early', 'late']])
+  const left = await execCollect('/bin/sh', ['-c', 'sleep 8 >/dev/null 2>&1 & echo $!'], { timeoutMs: 10_000 })
+  assert.equal(left.timedOut, false)
+  assert.equal(await endsSoon(Number(left.stdout.trim())), true, 'what the program left running must be gone')
 })
