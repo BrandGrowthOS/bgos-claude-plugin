@@ -186,7 +186,7 @@ test('a read-only voice turn admits lookups and refuses every write at admission
   })
   for (const read of ['boards_query', 'boards_list', 'list_schedules', 'artifact_read'])
     assert.equal(await admit(read), readTurn, `${read} is admitted on the read-only turn`)
-  for (const write of ['boards_update', 'boards_insert', 'schedule', 'cancel_schedule', 'artifact_update', 'vault_items', 'send_to_peer', 'create_mission']) {
+  for (const write of ['boards_update', 'boards_insert', 'schedule', 'cancel_schedule', 'artifact_update', 'vault_items', 'send_to_peer', 'create_mission', 'prepare_task', 'update_task']) {
     const result = await admit(write)
     assert.equal(result?.isError, true, `${write} is refused`)
     assert.equal(result.content[0].text, privateTurnModule.PRIVATE_TURN_READ_ONLY_REFUSAL, write)
