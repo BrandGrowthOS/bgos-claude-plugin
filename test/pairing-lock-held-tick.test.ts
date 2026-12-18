@@ -7,8 +7,9 @@
  * the same agent (a scheduled run's) read the lock as stale and took it, with
  * the folder and the hook spool. The lock now has its own beat beside the tick,
  * which refreshes only when the tick has not: in normal running every refresh
- * stays the tick's, and the beacon, which only a delivering tick may touch,
- * follows each one.
+ * stays the tick's. The beacon, which only a delivering tick may touch, keeps a
+ * rhythm of its own, so neither the lock's beat nor a refresh that falls on a
+ * tick with nothing to poll can leave a healthy channel's beacon old.
  *
  * These cases RUN the daemon's own code. The lock refresh and what is set up
  * beside it, the poll tick, the lock recheck and shutdown are lifted out of
@@ -25,7 +26,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import ts from 'typescript'
 
+import { DEFAULT_DURATIONS } from '../lib/idle-update.mjs'
+import { CHANNEL_BEACON_FRESH_MS } from '../lib/keepalive-plan.mjs'
 import * as pairingLock from '../lib/pairing-lock.ts'
+import { planPollCycle } from '../lib/poll-core.ts'
 
 const SERVER = readFileSync(new URL('../server.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const SF = ts.createSourceFile('server.ts', SERVER, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS)
@@ -142,6 +146,7 @@ function holder() {
   const clock = { now: 50_000_000 }
   const timers = fakeTimers(clock)
   const refreshes: number[] = []
+  const beatRefreshes: number[] = []
   const beacons: number[] = []
   const logs: string[] = []
   const exits: number[] = []
@@ -170,6 +175,13 @@ function holder() {
     createLockHeartbeat: (options: Parameters<typeof pairingLock.createLockHeartbeat>[0]) =>
       pairingLock.createLockHeartbeat({
         ...options,
+        // Noted apart: the refreshes the beat made, not the tick.
+        beat: (now: number) => {
+          const before = refreshes.length
+          const answer = options.beat(now)
+          beatRefreshes.push(...refreshes.slice(before))
+          return answer
+        },
         now: () => clock.now,
         setTimer: (fire: () => void, ms: number) => timers.setInterval(fire, ms),
         clearTimer: (handle: unknown) => timers.clearInterval(handle),
@@ -266,6 +278,7 @@ function holder() {
     timers,
     scope,
     refreshes,
+    beatRefreshes,
     beacons,
     logs,
     exits,
@@ -336,20 +349,78 @@ test('a poll tick held for 20 s: the holder\u2019s heartbeat keeps advancing, so
   }
 })
 
-test('in normal running every refresh is the tick\u2019s, so the beacon follows each one', async () => {
+test('in normal running every refresh is the tick\u2019s, and the beacon keeps its own rhythm', async () => {
   const h = holder()
   try {
     h.start()
+    const firstTick = h.clock.now + 2_000
     await h.timers.advance(120_000)
-    const firstBeacon = h.beacons[0]
-    assert.ok(firstBeacon !== undefined, 'the tick touched the beacon')
-    const fromFirstBeacon = h.refreshes.filter((at) => at >= firstBeacon)
-    assert.ok(fromFirstBeacon.length >= 15, `about one refresh every 6 s (${fromFirstBeacon.length})`)
-    assert.deepEqual(h.beacons, fromFirstBeacon, 'a refresh with no beacon was taken from the tick')
+    const fromFirstTick = h.refreshes.filter((at) => at >= firstTick)
+    assert.ok(fromFirstTick.length >= 15, `about one refresh every 6 s (${fromFirstTick.length})`)
+    assert.deepEqual(h.beatRefreshes.filter((at) => at >= firstTick), [], 'once the tick runs, the beat never takes a refresh from it')
     assert.ok(h.heartbeatAge() < pairingLock.LOCK_HEARTBEAT_INTERVAL_MS + 2_000)
+    // The beacon: from the first tick on, once an interval, as soon as a tick comes by.
+    assert.equal(h.beacons[0], firstTick, 'the first delivering tick touches the beacon')
+    const gaps = [...h.beacons.slice(1), h.clock.now].map((at, i) => at - h.beacons[i])
+    assert.ok(Math.max(...gaps) < pairingLock.LOCK_HEARTBEAT_INTERVAL_MS + 2_000, `beacon gaps: ${gaps}`)
+    assert.ok(Math.min(...gaps.slice(0, -1)) >= pairingLock.LOCK_HEARTBEAT_INTERVAL_MS, `beacon gaps: ${gaps}`)
     h.assertNoErrors()
   } finally {
     h.close()
+  }
+})
+
+// With the live socket down, polling is the delivery, and the agent is healthy
+// for as long as its sweeps go on. Two things read the beacon's age: the
+// watcher, which restarts an agent it takes for deaf, and a new build's check,
+// which rolls the build back. 18.1 s is 18 s without the beat and the tick ever
+// falling on the same instant.
+const BEACON_LIMIT_MS = Math.min(CHANNEL_BEACON_FRESH_MS, DEFAULT_DURATIONS.beaconFreshMs)
+for (const sweepMs of [6_000, 18_000, 18_100]) {
+  test(`socket down, chat sweeps of ${sweepMs / 1000} s: the beacon is never older than its limit`, async () => {
+    const h = holder()
+    try {
+      const sweeps: number[] = []
+      h.scope.isWsHealthy = () => false
+      h.scope.planPollCycle = planPollCycle
+      h.scope.pollAllChats = () => {
+        sweeps.push(h.clock.now)
+        return new Promise<void>((resolve) => h.timers.setTimeout(resolve, sweepMs))
+      }
+      h.start()
+      const started = h.clock.now
+      let oldest = 0
+      const look = () => {
+        oldest = Math.max(oldest, h.clock.now - (h.beacons.at(-1) ?? started))
+      }
+      await h.timers.advance(30 * 60_000, look)
+      look()
+      assert.ok(sweeps.length >= 80, `the sweeps went on for the whole half hour (${sweeps.length})`)
+      assert.ok(oldest <= BEACON_LIMIT_MS, `the beacon reached ${oldest} ms old, its limit is ${BEACON_LIMIT_MS}`)
+      assert.deepEqual(h.beacons.filter((at) => !sweeps.includes(at)), [], 'a tick that polled nothing with the socket down never touches it')
+      h.assertNoErrors()
+    } finally {
+      h.close()
+    }
+  })
+}
+
+test('the beat alone never keeps the process running', () => {
+  // Node lists only the timers that hold the process open.
+  const holding = () => process.getActiveResourcesInfo().filter((kind) => kind === 'Timeout').length
+  const before = holding()
+  const beat = pairingLock.createLockHeartbeat({ beat: () => {}, lastAt: () => Date.now() })
+  beat.start()
+  try {
+    assert.equal(holding(), before, 'a daemon with nothing else left to do can end')
+  } finally {
+    beat.stop()
+  }
+  const plain = setInterval(() => {}, 1_000)
+  try {
+    assert.equal(holding(), before + 1, 'control: a plain interval is listed')
+  } finally {
+    clearInterval(plain)
   }
 })
 

@@ -22969,14 +22969,17 @@ async function main(): Promise<void> {
         // Stood down during this cycle (the email download keepalive refreshes
         // the lock while a download holds the tick): no beacon, no home step.
         if (!channelArmed) return
-        // Beacon heartbeat, on the same throttle as the lock refresh at the top
-        // of this tick: when the channel is actually delivering (WS up, or a
-        // poll cycle ran this tick), touch the file whose mtime an external
+        // Beacon heartbeat: when the channel is actually delivering (WS up, or
+        // a poll cycle ran this tick), touch the file whose mtime an external
         // supervisor watches to catch a dead channel behind a live process. It
+        // goes by its own age, not by whether this tick refreshed the lock: the
+        // lock's beat may have just done that, or the refresh may fall on ticks
+        // that poll nothing, and a healthy channel would then look dead. It
         // sits here rather than beside the lock refresh because it needs the
         // cycle plan, and it is unreachable while stood down, which is right:
         // a passive daemon is not delivering and must not claim it is.
-        if (heartbeatThisTick && (isWsHealthy() || plan.kind === 'full' || plan.kind === 'fast')) {
+        const beaconDue = shouldHeartbeatNow({ lastAt: beaconTouchedAtMs, now: hbNow, intervalMs: LOCK_HEARTBEAT_INTERVAL_MS })
+        if (beaconDue && (isWsHealthy() || plan.kind === 'full' || plan.kind === 'fast')) {
           const beaconWritten = touchBeaconHeartbeat({
             path: BEACON_HEARTBEAT_PATH,
             now: hbNow,
@@ -22987,7 +22990,7 @@ async function main(): Promise<void> {
         }
         // The home step, once, by the channel holder. Reached only past the
         // `if (!channelArmed) return` above, so a passive daemon never writes,
-        // and on the same heartbeat throttle as the beacon. A start from the
+        // and only on a tick that refreshed the lock. A start from the
         // agent's pinned folder confirms that folder as its home when the file
         // holds no confirmed one; a daemon that found its identity by
         // elimination never writes the home, however long it holds the channel.

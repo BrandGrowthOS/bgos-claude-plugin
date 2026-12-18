@@ -358,9 +358,9 @@ export interface LockHeartbeat {
  * This looks every LOCK_BEAT_CHECK_MS and calls `beat` (the daemon passes the
  * tick's own refresh, with its throttle and its stand down) only once the last
  * refresh, `lastAt`, is LOCK_BEAT_OVERDUE_MS old, or there has been none. So in
- * normal running every refresh stays the tick's, and with it the beacon, which
- * only a delivering tick may touch: a held tick keeps its lock here, never the
- * beacon. A beat that throws is swallowed; the lock code logs its own trouble.
+ * normal running every refresh stays the tick's. The beacon is never touched
+ * here: only a delivering tick may do that, when the beacon itself is due. A
+ * beat that throws is swallowed; the lock code logs its own trouble.
  */
 export function createLockHeartbeat(opts: {
   beat: (now: number) => unknown
@@ -719,7 +719,8 @@ export function releasePairingLock(input: {
 // an external watcher). Different directories, different consumers, different
 // lifecycles (the lock is deleted on release; the beacon persists as a record).
 // Folding them into one file would couple mutual-exclusion to observability.
-// They share the ONE throttle above so their cadence can never drift.
+// They share the throttle rule above (shouldHeartbeatNow), each with its own
+// last time: a lock refresh never stands in for a beacon.
 
 /** File name inside the plugin state dir, beside channel-live.json. */
 export const BEACON_HEARTBEAT_FILE = 'channel-beacon.json'
