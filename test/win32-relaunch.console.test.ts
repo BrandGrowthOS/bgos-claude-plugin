@@ -21,7 +21,7 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
@@ -111,7 +111,21 @@ function shimEnv(dir: string): Record<string, string> {
   return env
 }
 
+/** The pid a fake wrote, or 0 while the file is missing, still empty or no pid. A fake creates its file before it
+ *  fills it, so a file that exists can still read as ''. */
+const pidIn = (file: string): number => {
+  let text = ''
+  try {
+    text = readFileSync(file, 'utf8').trim()
+  } catch {
+    return 0
+  }
+  return /^[1-9][0-9]*$/.test(text) && Number(text) > 1 ? Number(text) : 0
+}
+
+/** Never true for 0 or 1: signalling pid 0 reaches this test run itself. */
 const alive = (pid: number) => {
+  if (!(pid > 1)) return false
   try {
     process.kill(pid, 0)
     return true
@@ -154,8 +168,8 @@ async function launchThroughShim(): Promise<Launch> {
     },
   } as never) as Promise<number>
   const files = [env.FAKE_CLAUDE_PID_FILE!, env.FAKE_MCP_PID_FILE!, env.FAKE_DETACHED_PID_FILE!]
-  assert.equal(await until(() => files.every((f) => existsSync(f)), 30_000), true, 'the fake claude, its MCP server and the detached process started')
-  const [claudePid, mcpPid, detachedPid] = files.map((f) => Number(readFileSync(f, 'utf8')))
+  assert.equal(await until(() => files.every((f) => pidIn(f) > 0), 30_000), true, 'the fake claude, its MCP server and the detached process started')
+  const [claudePid, mcpPid, detachedPid] = files.map(pidIn)
   assert.ok(cmd, 'spawnClaude handed back the child it started')
   return { cmd: cmd!, claudePid: claudePid!, mcpPid: mcpPid!, detachedPid: detachedPid!, exited }
 }
@@ -164,6 +178,19 @@ async function launchThroughShim(): Promise<Launch> {
 function cleanUp(launch: Launch) {
   for (const pid of [launch.claudePid, launch.mcpPid, launch.detachedPid]) if (alive(pid)) process.kill(pid)
 }
+
+test('a pid file that is missing, empty or half written is no pid yet, and no pid is never alive', () => {
+  const file = join(scratchDir('hoai-pid-'), 'fake.pid')
+  assert.equal(pidIn(file), 0)
+  for (const text of ['', ' ', '0', '1', '-5', '12a']) {
+    writeFileSync(file, text)
+    assert.equal(pidIn(file), 0, JSON.stringify(text))
+  }
+  writeFileSync(file, `${process.pid}\n`)
+  assert.equal(pidIn(file), process.pid)
+  for (const pid of [0, 1, -1, NaN]) assert.equal(alive(pid), false, String(pid))
+  assert.equal(alive(process.pid), true)
+})
 
 test('the npm shim shape for real: hoai s child is cmd.exe, and the fake claude is a different process under it', { skip, timeout: 120_000 }, async () => {
   const launch = await launchThroughShim()
@@ -260,8 +287,8 @@ async function startHost(mode: 'clear' | 'none', screen: 'alt' | 'main'): Promis
   )
   const started = Number(String(ps.stdout).trim())
   assert.ok(Number.isInteger(started) && started > 0, `the host started (${ps.stderr})`)
-  assert.equal(await until(() => existsSync(ready), 30_000), true, 'the host drew, killed and (maybe) cleared')
-  return { pid: Number(readFileSync(ready, 'utf8')), dir }
+  assert.equal(await until(() => pidIn(ready) > 0, 30_000), true, 'the host drew, killed and (maybe) cleared')
+  return { pid: pidIn(ready), dir }
 }
 
 function runHelper(consolePid: number, logFile: string, timeoutSeconds: number): Promise<number | null> {
