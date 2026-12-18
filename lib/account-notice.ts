@@ -3,26 +3,32 @@
  *
  * When the Claude login on this computer changes, a resumed agent stops on "This session belongs to
  * another account". The gate (lib/gate-block.tcl, the account rule) answers it with Copy to <the
- * login this computer uses now> and continue, then Continue, only when the screen names that login,
- * and records "account" among the gates it answered in the launch status line
- * (~/.bgos-agent/<id>/launch-status: `<stamp> outcome=live answered=[channels account copy] ...`).
+ * login this computer uses now> and continue, then Continue, only when the screens name that login,
+ * and the launch records the gates an Enter went to: `<stamp> outcome=live answered=[channels account
+ * copy] ...`, in ~/.bgos-agent/<id>/launch-status, or in account-launch beside it for a hoai a person
+ * started (the newer of the two is this launch).
  *
- * This daemon reads that line every few seconds, as tokens only: outcome=live and "account" among
- * the answered gates. Once per launch (its stamp, kept in account-notice-posted so a restarted
- * daemon says nothing twice) it posts fixed words into the owner's own chat, the deaf warning's
- * way. No word of the file, the screen or the login ever reaches the owner, and a line older than
- * ACCOUNT_NOTICE_MAX_AGE_MS is an old launch, never announced late.
+ * This daemon reads that line every few seconds, as tokens only. A chat was copied when BOTH were
+ * answered, account (Copy) and copy (Continue), and the session then came up: outcome=live, or
+ * no-live-marker, words on the screen and no start up screen among them, when its footer came too
+ * late to be read. It posts fixed words into the owner's own chat, the deaf warning's way, once: one
+ * daemon is one launch (claude starts it and ends it), and the launch's stamp, kept in
+ * account-notice-posted, tells a daemon started again on it. No word of the file, the screen or the
+ * login ever reaches the owner, and a line older than ACCOUNT_NOTICE_MAX_AGE_MS is an old launch,
+ * never announced late.
  *
  *   posted        the words went out; the launch is marked
- *   duplicate     this launch was already told
+ *   duplicate     this launch was already told, or this daemon has spoken
  *   stale         the status line is too old to be this launch
  *   post_failed   the post failed or threw; tried again in a minute
  *   retry_later   inside a minute of a failed post
- *   none          no file, or a launch that did not answer the account screen
+ *   none          no file, or a launch that did not copy the chat
  */
 
 /** The supervised launch's status file (bin/hoai-core.mjs LAUNCH_STATUS_FILE_NAME). */
 export const LAUNCH_STATUS_FILE = 'launch-status'
+/** What a hoai a person started records instead (bin/hoai-core.mjs ACCOUNT_LAUNCH_FILE_NAME). */
+export const ACCOUNT_LAUNCH_FILE = 'account-launch'
 /** The stamp of the last launch the owner was told about. */
 export const ACCOUNT_NOTICE_POSTED_FILE_NAME = 'account-notice-posted'
 export const ACCOUNT_NOTICE_POLL_MS = 3_000
@@ -32,17 +38,22 @@ export const ACCOUNT_NOTICE_MAX_AGE_MS = 15 * 60_000
 export const ACCOUNT_NOTICE_TEXT =
   'Your agent is back on the new Claude login on this computer, with its chat. When it started again, Claude Code asked which login to continue this chat on, and HOAI chose the one this computer uses now, so the chat was copied to that login.'
 
-/** The stamp of a launch that went live after the gate answered the account screen, else null. */
+/** A launch's own line: it lists the gates it answered. Other lines of launch-status are no launch,
+ *  like the wait run.sh rewrites every 5 s while a person's hoai runs the agent. */
+const LAUNCH_LINE = /^\S+ \S+ outcome=\S+(?: why=\S+)? answered=\[/
+
+/** The stamp of a launch that copied the chat to the new login and came up with it, else null. */
 export function answeredAccountLaunch(line: string): string | null {
-  const m = /^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) outcome=live(?: why=[a-z:-]+)? answered=\[([a-z ]*)\](?: |$)/.exec(String(line ?? '').trim())
+  const m = /^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) outcome=(?:live|no-live-marker)(?: why=[a-z:-]+)? answered=\[([a-z ]*)\](?: |$)/.exec(String(line ?? '').trim())
   if (!m) return null
-  return m[2]!.split(' ').includes('account') ? m[1]! : null
+  const answered = m[2]!.split(' ')
+  return answered.includes('account') && answered.includes('copy') ? m[1]! : null
 }
 
 export type AccountNoticeTick = { reason: 'none' | 'duplicate' | 'stale' | 'posted' | 'post_failed' | 'retry_later' }
 
 export function createAccountNoticeIntake(deps: {
-  statusPath: string
+  statusPaths: readonly string[]
   postedPath: string
   readFile: (path: string) => string | null
   mtimeMs: (path: string) => number | null
@@ -52,6 +63,8 @@ export function createAccountNoticeIntake(deps: {
   log: (line: string) => void
 }): { tick: () => Promise<AccountNoticeTick> } {
   let lastFailAtMs: number | null = null
+  // Kept here as well as in the file, which a full disk may refuse.
+  let told = false
   const read = (path: string): string | null => {
     try {
       return deps.readFile(path)
@@ -59,19 +72,24 @@ export function createAccountNoticeIntake(deps: {
       return null
     }
   }
+  const mtimeMs = (path: string): number | null => {
+    try {
+      return deps.mtimeMs(path)
+    } catch {
+      return null
+    }
+  }
   return {
     async tick() {
-      const raw = read(deps.statusPath)
-      const stamp = raw == null ? null : answeredAccountLaunch(raw)
-      if (!stamp) return { reason: 'none' }
+      if (told) return { reason: 'duplicate' }
+      const newest = deps.statusPaths
+        .map((path) => ({ line: read(path) ?? '', mtime: mtimeMs(path) }))
+        .filter((file): file is { line: string; mtime: number } => file.mtime !== null && LAUNCH_LINE.test(file.line))
+        .sort((a, b) => b.mtime - a.mtime)[0]
+      const stamp = newest ? answeredAccountLaunch(newest.line) : null
+      if (!newest || !stamp) return { reason: 'none' }
       if ((read(deps.postedPath) ?? '').trim() === stamp) return { reason: 'duplicate' }
-      let mtime: number | null = null
-      try {
-        mtime = deps.mtimeMs(deps.statusPath)
-      } catch {
-        mtime = null
-      }
-      if (mtime === null || deps.now() - mtime > ACCOUNT_NOTICE_MAX_AGE_MS) return { reason: 'stale' }
+      if (deps.now() - newest.mtime > ACCOUNT_NOTICE_MAX_AGE_MS) return { reason: 'stale' }
       if (lastFailAtMs !== null && deps.now() - lastFailAtMs < ACCOUNT_NOTICE_RETRY_MS) return { reason: 'retry_later' }
       let ok = false
       try {
@@ -84,7 +102,7 @@ export function createAccountNoticeIntake(deps: {
         deps.log('account notice: the post failed; trying again in a minute')
         return { reason: 'post_failed' }
       }
-      lastFailAtMs = null
+      told = true
       try {
         deps.writeFile(deps.postedPath, stamp)
       } catch {

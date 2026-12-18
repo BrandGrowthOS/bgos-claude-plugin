@@ -4,9 +4,10 @@
  * daemon tells the owner once, in the owner's own chat, in fixed plain words: the agent came back on
  * the new Claude login with its chat.
  *
- * The only input is the launch status line the supervised launch writes (~/.bgos-agent/<id>/
- * launch-status), read as tokens: outcome=live and "account" among the answered gates. No word of
- * that file, the screen or the login ever reaches the owner.
+ * The only input is the launch's own line in ~/.bgos-agent/<id>/, launch-status for a supervised
+ * launch and account-launch for a hoai a person started, read as tokens: "account" (Copy) and "copy"
+ * (Continue) both answered, and the session up. No word of those files, the screen or the login ever
+ * reaches the owner.
  *
  * Run: npx tsx --test test/account-notice.test.ts
  */
@@ -15,6 +16,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   ACCOUNT_NOTICE_MAX_AGE_MS,
+  ACCOUNT_LAUNCH_FILE,
   ACCOUNT_NOTICE_POSTED_FILE_NAME,
   ACCOUNT_NOTICE_RETRY_MS,
   ACCOUNT_NOTICE_TEXT,
@@ -22,13 +24,20 @@ import {
   answeredAccountLaunch,
   createAccountNoticeIntake,
 } from '../lib/account-notice'
-import { LAUNCH_STATUS_FILE_NAME } from '../bin/hoai-core.mjs'
+import { ACCOUNT_LAUNCH_FILE_NAME, LAUNCH_STATUS_FILE_NAME } from '../bin/hoai-core.mjs'
 
 const LIVE = '2026-01-02 03:04:05 outcome=live answered=[channels account copy] compact=on'
 
-test('the launch whose gate answered the account screen is read from tokens only: outcome=live and "account" among the answered gates', () => {
+test('a launch is read as copied only when the gate pressed both Copy and Continue and the session then came up, its live footer read or not', () => {
   assert.equal(answeredAccountLaunch(LIVE), '2026-01-02 03:04:05')
-  assert.equal(answeredAccountLaunch('2026-01-02 03:04:05 outcome=live answered=[account] compact=off reason=no-tmux'), '2026-01-02 03:04:05')
+  // a footer that came too late to be read: words were up after Continue, and no start up screen
+  assert.equal(answeredAccountLaunch('2026-01-02 03:04:05 outcome=no-live-marker answered=[channels account copy] compact=on'), '2026-01-02 03:04:05')
+  // Copy with no Continue after it, or Continue alone: nothing says a chat was copied
+  assert.equal(answeredAccountLaunch('2026-01-02 03:04:05 outcome=live answered=[account] compact=off reason=no-tmux'), null)
+  assert.equal(answeredAccountLaunch('2026-01-02 03:04:05 outcome=live answered=[channels copy] compact=on'), null)
+  assert.equal(answeredAccountLaunch('2026-01-02 03:04:05 outcome=live why=gate-selection-stuck:copy answered=[account] compact=on'), null)
+  // Continue pressed and the confirm screen still up
+  assert.equal(answeredAccountLaunch('2026-01-02 03:04:05 outcome=gate-unreadable:copy why=key-ignored:copy answered=[account copy] screen="x" tries=1 killed=9 compact=on'), null)
   // live after the supervised wait carries why=
   assert.equal(answeredAccountLaunch('2026-01-02 03:04:05 outcome=live why=no-live-marker answered=[channels account copy] compact=on'), '2026-01-02 03:04:05')
   // not live, or no account answered: nothing to say
@@ -36,28 +45,31 @@ test('the launch whose gate answered the account screen is read from tokens only
   assert.equal(answeredAccountLaunch('2026-01-02 03:04:05 outcome=gate-held:account why=gate-refused:account answered=[] screen="This session belongs to another account" tries=3 killed=9 compact=on'), null)
   assert.equal(answeredAccountLaunch('2026-01-02 03:04:05 outcome=gate-selection-stuck:account answered=[channels account] screen="x" compact=on'), null)
   // the word in screen text is not a token
-  assert.equal(answeredAccountLaunch('2026-01-02 03:04:05 outcome=live answered=[channels] screen="answered=[account]" compact=on'), null)
-  assert.equal(answeredAccountLaunch('2026-01-02 03:04:05 outcome=live answered=[accounts] compact=on'), null)
+  assert.equal(answeredAccountLaunch('2026-01-02 03:04:05 outcome=live answered=[channels] screen="answered=[account copy]" compact=on'), null)
+  assert.equal(answeredAccountLaunch('2026-01-02 03:04:05 outcome=live answered=[accounts copy] compact=on'), null)
   assert.equal(answeredAccountLaunch(''), null)
-  assert.equal(answeredAccountLaunch('outcome=live answered=[account]'), null)
+  assert.equal(answeredAccountLaunch('outcome=live answered=[account copy]'), null)
 })
 
-test('the launch status file is the one the supervised launch writes', () => {
+test('the files read are the ones the launches write: launch-status, and account-launch for a hoai a person started', () => {
   assert.equal(LAUNCH_STATUS_FILE, LAUNCH_STATUS_FILE_NAME)
+  assert.equal(ACCOUNT_LAUNCH_FILE, ACCOUNT_LAUNCH_FILE_NAME)
 })
 
-function harness(status: string | null, opts: { mtime?: number; post?: (text: string) => Promise<boolean> } = {}) {
+function harness(status: string | null, opts: { mtime?: number; writeFails?: boolean; post?: (text: string) => Promise<boolean> } = {}) {
   const files = new Map<string, string>()
   if (status !== null) files.set('/s/launch-status', status)
   const posts: string[] = []
   const logs: string[] = []
   const clock = { now: 1_000_000_000 }
+  const times = new Map<string, number>()
   const intake = createAccountNoticeIntake({
-    statusPath: '/s/launch-status',
+    statusPaths: ['/s/launch-status', '/s/account-launch'],
     postedPath: `/s/${ACCOUNT_NOTICE_POSTED_FILE_NAME}`,
     readFile: (p) => files.get(p) ?? null,
-    mtimeMs: (p) => (files.has(p) ? (opts.mtime ?? clock.now - 5_000) : null),
+    mtimeMs: (p) => (files.has(p) ? (times.get(p) ?? opts.mtime ?? clock.now - 5_000) : null),
     writeFile: (p, text) => {
+      if (opts.writeFails) throw new Error('no space left')
       files.set(p, text)
     },
     post:
@@ -69,10 +81,10 @@ function harness(status: string | null, opts: { mtime?: number; post?: (text: st
     now: () => clock.now,
     log: (l) => logs.push(l),
   })
-  return { intake, files, posts, logs, clock }
+  return { intake, files, times, posts, logs, clock }
 }
 
-test('the owner is told once per launch: posted, then the same launch is a duplicate, and a later launch is told again', async () => {
+test('the owner is told once: posted, then the same launch is a duplicate, and a daemon started on a later launch tells it', async () => {
   const h = harness(LIVE)
   assert.deepEqual(await h.intake.tick(), { reason: 'posted' })
   assert.deepEqual(h.posts, [ACCOUNT_NOTICE_TEXT])
@@ -83,9 +95,42 @@ test('the owner is told once per launch: posted, then the same launch is a dupli
   again.files.set(`/s/${ACCOUNT_NOTICE_POSTED_FILE_NAME}`, '2026-01-02 03:04:05\n')
   assert.deepEqual(await again.intake.tick(), { reason: 'duplicate' })
   assert.deepEqual(again.posts, [])
-  h.files.set('/s/launch-status', LIVE.replace('03:04:05', '03:09:00'))
+  // a claude started again starts its own daemon: that one tells its own launch
+  const later = harness(LIVE.replace('03:04:05', '03:09:00'))
+  later.files.set(`/s/${ACCOUNT_NOTICE_POSTED_FILE_NAME}`, '2026-01-02 03:04:05')
+  assert.deepEqual(await later.intake.tick(), { reason: 'posted' })
+  assert.equal(later.posts.length, 1)
+})
+
+test('one daemon says it once, whatever happens to the files: a mark that cannot be written, or a status line given new times', async () => {
+  const full = harness(LIVE, { writeFails: true })
+  assert.deepEqual(await full.intake.tick(), { reason: 'posted' })
+  for (let i = 0; i < 5; i++) assert.deepEqual(await full.intake.tick(), { reason: 'duplicate' })
+  for (let i = 10; i < 15; i++) {
+    full.files.set('/s/launch-status', LIVE.replace('03:04:05', `03:04:${i}`))
+    assert.deepEqual(await full.intake.tick(), { reason: 'duplicate' })
+  }
+  assert.equal(full.posts.length, 1)
+})
+
+test('the newer of the two files is this launch: a restart of a hoai a person started is told from its own file, and an older copy never again', async () => {
+  const h = harness('2026-01-01 00:00:00 outcome=live answered=[channels] compact=on')
+  h.files.set('/s/account-launch', '2026-01-02 03:04:05 outcome=live answered=[channels account copy]')
+  h.times.set('/s/launch-status', h.clock.now - 60_000)
+  h.times.set('/s/account-launch', h.clock.now - 5_000)
   assert.deepEqual(await h.intake.tick(), { reason: 'posted' })
-  assert.equal(h.posts.length, 2)
+  const later = harness('2026-01-02 03:09:00 outcome=live answered=[channels] compact=on')
+  later.files.set('/s/account-launch', '2026-01-02 03:04:05 outcome=live answered=[channels account copy]')
+  later.times.set('/s/account-launch', later.clock.now - 60_000)
+  assert.deepEqual(await later.intake.tick(), { reason: 'none' })
+})
+
+test('a launch-status line that is no launch hides nothing: run.sh rewrites its wait every 5 s while a hoai a person started runs the agent', async () => {
+  const h = harness('2026-01-02 03:04:40 outcome=waiting-for-incumbent pids=4242')
+  h.files.set('/s/account-launch', '2026-01-02 03:04:05 outcome=live answered=[channels account copy]')
+  h.times.set('/s/launch-status', h.clock.now)
+  h.times.set('/s/account-launch', h.clock.now - 35_000)
+  assert.deepEqual(await h.intake.tick(), { reason: 'posted' })
 })
 
 test('nothing is said for a launch that did not answer it, for no file, or for a status line older than the bound', async () => {
@@ -122,8 +167,10 @@ test('server.ts reads the launch status next to the agent\'s other notices and p
   const at = server.indexOf('createAccountNoticeIntake({')
   assert.ok(at > 0, 'server.ts wires the intake')
   const block = server.slice(at, server.indexOf('ACCOUNT_NOTICE_POLL_MS', at) + 40)
-  assert.match(block, /statusPath: pathJoin\(\w+, LAUNCH_STATUS_FILE\)/)
+  assert.match(block, /statusPaths: \[pathJoin\(\w+, LAUNCH_STATUS_FILE\), pathJoin\(\w+, ACCOUNT_LAUNCH_FILE\)\]/)
   assert.match(block, /postedPath: pathJoin\(\w+, ACCOUNT_NOTICE_POSTED_FILE_NAME\)/)
   assert.match(block, /deafNoticeChat\(/)
-  assert.match(block, /sendConnectionNotice\(chat, text\)/)
+  // no chat to post in is a failed post (tried again), never a told owner
+  assert.match(block, /if \(!chat\) return false\n\s*await sendConnectionNotice\(chat, text\)\n\s*return true/)
+  assert.match(block, /setInterval\(\(\) => \{[\s\S]*accountNotices\s*\.tick\(\)/)
 })

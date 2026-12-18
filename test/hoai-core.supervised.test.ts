@@ -21,6 +21,7 @@
  * Run: npx tsx --test test/hoai-core.supervised.test.ts
  */
 
+import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -28,7 +29,9 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
+import { expectBin, tclshBin } from './helpers/gate-expect'
 import {
+  ACCOUNT_LAUNCH_FILE_NAME,
   EXIT_ALREADY_SUPERVISED,
   EXIT_CHANNEL_UNRESOLVED,
   EXIT_SUPERVISED_GATE,
@@ -38,7 +41,9 @@ import {
   EXIT_SUPERVISED_STARTUP_EXIT,
   EXIT_UNATTENDED_NEEDS_PERSON,
   FOLDER_PIN_FILE,
+  GATE_LOGIN_ENV,
   LAUNCH_STATUS_FILE_NAME,
+  RESTART_MARKER_FILE_NAME,
   SESSION_ID_FILE_NAME,
   SUPERVISOR_FILE_NAME,
   buildGateAutoAcceptExpect,
@@ -124,33 +129,52 @@ test('the person-facing script is unchanged: no launch-status, no supervised exi
   assert.ok(script.trimEnd().endsWith('interact'))
 })
 
-test('person script: after arrows hoai could not read back, it says the selection moved and no Enter went out; every other screen it will not answer, that nothing was pressed', () => {
+test('person script: after arrows hoai could not read back, it says the selection moved and no Enter went out; every other screen it will not answer, that nothing was pressed on it (Copy may have been, on the one before)', () => {
   const block = readGateBlock()
   const tail = buildGateAutoAcceptExpect({ claudePath: 'claude', args: [] }).split(block)[1]!
   const stuck = tail.indexOf('if {[string match "gate-selection-stuck:*" $hoai_outcome]} {')
   assert.ok(stuck > 0, tail)
-  const moved = tail.indexOf('hoai moved the selection with the arrow keys and pressed no Enter: check which line is marked before you press Enter.')
-  const nothing = tail.indexOf('Nothing was pressed.')
+  const moved = tail.indexOf('hoai moved the selection with the arrow keys and pressed no Enter on this screen: check which line is marked before you press Enter.')
+  const nothing = tail.indexOf('Nothing was pressed on this screen.')
   const other = tail.indexOf('} else {', stuck)
   assert.ok(stuck < moved && moved < other && other < nothing, tail)
   assert.ok(nothing < tail.indexOf('interact'), tail)
 })
 
-test('expect script: the login this computer uses now for the agent goes to the block as data, before it runs, and only a plain address', () => {
+test('expect script: the login reaches the block through the environment, taken out of it before claude starts, so no address is in the script', () => {
   const block = readGateBlock()
   for (const supervised of [{ stateDir: '/s', interactive: false, compact: 'compact=on' }, null]) {
-    const script = buildGateAutoAcceptExpect({ claudePath: 'claude', args: [], supervised, loginEmail: 'owner-b@example.com' })
-    const at = script.indexOf('set hoai_login_email "owner-b@example.com"')
-    assert.ok(at >= 0, script.slice(0, 400))
-    assert.ok(at < script.indexOf(block), 'set before the block reads it')
+    const script = buildGateAutoAcceptExpect({ claudePath: 'claude', args: [], supervised })
+    const take = script.indexOf(`if {[info exists env(${GATE_LOGIN_ENV})]} {`)
+    assert.ok(take >= 0, script.slice(0, 400))
+    const lines = script.slice(take, script.indexOf('\nspawn claude'))
+    assert.match(lines, new RegExp(`set hoai_login_email \\$env\\(${GATE_LOGIN_ENV}\\)`))
+    assert.match(lines, new RegExp(`unset env\\(${GATE_LOGIN_ENV}\\)`), 'claude never inherits it')
+    assert.ok(take < script.indexOf('\nspawn claude') && script.indexOf('\nspawn claude') < script.indexOf(block))
   }
-  // Tcl specials in an address are quoted, never evaluated
-  const quoted = buildGateAutoAcceptExpect({ claudePath: 'claude', args: [], gateBlock: '# block', loginEmail: 'a$b@[x].com' })
-  assert.ok(quoted.includes('set hoai_login_email "a\\$b@\\[x\\].com"'), quoted)
-  // no login known, or not one plain address: nothing is set, so the block answers nothing
-  for (const loginEmail of [undefined, null, '', 'owner b@example.com', 'not-an-address', 'owner-b@example.com\n']) {
-    const script = buildGateAutoAcceptExpect({ claudePath: 'claude', args: [], gateBlock: '# block', loginEmail } as never)
-    assert.doesNotMatch(script, /hoai_login_email/, String(loginEmail))
+})
+
+test('expect script: run for real, its first lines take the login from the environment as data and leave none there', (t) => {
+  const tcl = expectBin ?? tclshBin
+  if (!tcl) {
+    assert.notEqual(process.env.HOAI_REQUIRE_EXPECT, '1', 'HOAI_REQUIRE_EXPECT=1 but expect is not installed')
+    return t.skip('no expect and no tclsh on this machine')
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'hoai-login-env-'))
+  try {
+    const script = buildGateAutoAcceptExpect({ claudePath: 'claude', args: [] })
+    const file = join(dir, 'login.tcl')
+    writeFileSync(file, script.slice(0, script.indexOf('\nspawn claude')) + `\nputs "[expr {[info exists hoai_login_email] ? $hoai_login_email : "none"}] [info exists env(${GATE_LOGIN_ENV})]"\n`)
+    const run = (login?: string) => {
+      const env = { ...process.env, ...(login === undefined ? {} : { [GATE_LOGIN_ENV]: login }) }
+      return spawnSync(tcl, expectBin ? ['-f', file] : [file], { encoding: 'utf8', env }).stdout.trim()
+    }
+    assert.equal(run('owner-b@example.com'), 'owner-b@example.com 0')
+    // Tcl specials in an address are words, never code
+    assert.equal(run('a$b@[exit].com'), 'a$b@[exit].com 0')
+    assert.equal(run(), 'none 0')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })
 
@@ -159,6 +183,7 @@ test('expect script: the login this computer uses now for the agent goes to the 
 interface Spawn {
   file: string
   args: string[]
+  env?: Record<string, string | undefined>
 }
 
 function childExiting(code: number) {
@@ -204,8 +229,8 @@ async function runMain(
     // This pretend Linux host has expect. Left to the real one, the answer was the HOST's:
     // yes on macOS and Ubuntu, no on a Windows runner, where every launch stopped with exit 8.
     hasExpect: true,
-    spawnImpl: ((file: string, args: readonly string[]) => {
-      spawns.push({ file, args: [...args] })
+    spawnImpl: ((file: string, args: readonly string[], opts?: { env?: Record<string, string | undefined> }) => {
+      spawns.push({ file, args: [...args], env: opts?.env })
       return childExiting(codes[n++] ?? 0)
     }) as never,
     ...extra,
@@ -236,7 +261,11 @@ test('supervised: a pinless folder on a MULTI-agent host launches as the SERVICE
   }
 })
 
-test('supervised: the launch reads the agent\'s login from its own .claude.json and hands it to the gate block, and not when a key is in its environment', async () => {
+/** What a process list shows: the started command, every argument of it. */
+const commandLine = (spawned: Spawn) => [spawned.file, ...spawned.args].join(' ')
+const ADDRESS = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]/
+
+test('supervised: the launch hands the agent\'s login, from its own .claude.json, to the gate through the environment, never in the started command, and not when a key is in its environment', async () => {
   const sb = sandbox()
   try {
     mkdirSync(join(sb.home, '.bgos-agent'), { recursive: true })
@@ -245,13 +274,126 @@ test('supervised: the launch reads the agent\'s login from its own .claude.json 
     const r = await runMain(sb)
     assert.equal(r.code, 0, r.prints.join('\n'))
     assert.equal(r.spawns[0]!.file, 'expect')
-    assert.match(r.spawns[0]!.args[1] ?? '', /\nset hoai_login_email "owner-b@example\.com"\n/)
-    const keyed = await runMain(sb, { env: { ...SUPERVISED, ANTHROPIC_API_KEY: 'sk-test-not-a-key' } })
+    assert.equal(r.spawns[0]!.env?.[GATE_LOGIN_ENV], 'owner-b@example.com')
+    assert.doesNotMatch(commandLine(r.spawns[0]!), ADDRESS)
+    assert.doesNotMatch(commandLine(r.spawns[0]!), /owner-b|example\.com/)
+    // a key signs claude in, so the file's login is not its login: and one left in the environment is not passed on
+    const keyed = await runMain(sb, { env: { ...SUPERVISED, ANTHROPIC_API_KEY: 'sk-test-not-a-key', [GATE_LOGIN_ENV]: 'owner-c@example.com' } })
     assert.equal(keyed.code, 0, keyed.prints.join('\n'))
-    assert.doesNotMatch(keyed.spawns[0]!.args[1] ?? '', /\nset hoai_login_email /, 'a key in the environment: the login is not that file\'s')
+    assert.equal(keyed.spawns[0]!.env?.[GATE_LOGIN_ENV], undefined)
   } finally {
     sb.cleanup()
   }
+})
+
+test('a person who types hoai in a terminal gets no login for the gate, so the account question is left to them', async () => {
+  const sb = sandbox()
+  try {
+    mkdirSync(join(sb.home, '.bgos-agent'), { recursive: true })
+    writeFileSync(join(sb.home, '.bgos-agent', 'credentials-900.json'), '{}')
+    writeFileSync(join(sb.home, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'owner-b@example.com' } }))
+    const r = await runMain(sb, { env: {}, extra: { stdinIsTTY: true } })
+    assert.equal(r.code, 0, r.prints.join('\n'))
+    assert.equal(r.spawns[0]!.file, 'expect', 'the gates are still answered for them')
+    assert.equal(r.spawns[0]!.env?.[GATE_LOGIN_ENV], undefined)
+    assert.doesNotMatch(commandLine(r.spawns[0]!), ADDRESS)
+  } finally {
+    sb.cleanup()
+  }
+})
+
+test('a hoai a person typed answers the account question only for the restarts asked for through it: the app or an update wrote the marker', async () => {
+  const sb = sandbox()
+  try {
+    mkdirSync(join(sb.home, '.bgos-agent'), { recursive: true })
+    writeFileSync(join(sb.home, '.bgos-agent', 'credentials-900.json'), '{}')
+    writeFileSync(join(sb.home, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'owner-b@example.com' } }))
+    const launches: Spawn[] = []
+    const r = await runMain(sb, {
+      env: {},
+      extra: {
+        stdinIsTTY: true,
+        pollMs: 5,
+        spawnImpl: ((file: string, args: readonly string[], opts?: { env?: Record<string, string | undefined> }) => {
+          launches.push({ file, args: [...args], env: opts?.env })
+          const child = new EventEmitter() as EventEmitter & { kill: () => void }
+          child.kill = () => setImmediate(() => child.emit('exit', null, 'SIGTERM'))
+          // the first claude stays up until the marker ends it; the second exits
+          if (launches.length === 1) setImmediate(() => writeFileSync(join(sb.home, '.bgos-agent', '900', RESTART_MARKER_FILE_NAME), '{}'))
+          else setImmediate(() => child.emit('exit', 0, null))
+          return child
+        }) as never,
+      },
+    })
+    assert.equal(r.code, 0, r.prints.join('\n'))
+    assert.deepEqual(launches.map((l) => [l.file, l.env?.[GATE_LOGIN_ENV]]), [['expect', undefined], ['expect', 'owner-b@example.com']])
+    for (const launch of launches) assert.doesNotMatch(commandLine(launch), ADDRESS)
+    // such a launch writes no launch-status, so it records the answered screen for the owner's notice itself
+    assert.ok(launches[1]!.args[1]!.includes(`${ACCOUNT_LAUNCH_FILE_NAME}" w]`), launches[1]!.args[1]!.slice(-900))
+    assert.equal(sb.statusOf('900'), '')
+  } finally {
+    sb.cleanup()
+  }
+})
+
+test('a hoai a person typed that starts claude again by itself, with no marker, still leaves the account question to them', async () => {
+  const sb = sandbox()
+  try {
+    writeFileSync(join(sb.cwd, FOLDER_PIN_FILE), '900\n')
+    writeFileSync(join(sb.home, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'owner-b@example.com' } }))
+    const pin = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    mkdirSync(join(sb.home, '.bgos-agent', '900'), { recursive: true })
+    writeFileSync(join(sb.home, '.bgos-agent', '900', SESSION_ID_FILE_NAME), pin)
+    const projects = join(sb.home, '.claude', 'projects', sb.cwd.replace(/[^a-zA-Z0-9]/g, '-'))
+    mkdirSync(projects, { recursive: true })
+    writeFileSync(join(projects, `${pin}.jsonl`), '{}\n')
+    const r = await runMain(sb, { env: {}, codes: [1, 0], extra: { stdinIsTTY: true } })
+    assert.deepEqual(r.spawns.map((s) => [s.file, s.env?.[GATE_LOGIN_ENV]]), [['expect', undefined], ['expect', undefined]])
+  } finally {
+    sb.cleanup()
+  }
+})
+
+test('person script: run for real, a copied chat is recorded only when Continue was pressed and the session came up, and a supervised launch never writes that file', (t) => {
+  const tcl = expectBin ?? tclshBin
+  if (!tcl) {
+    assert.notEqual(process.env.HOAI_REQUIRE_EXPECT, '1', 'HOAI_REQUIRE_EXPECT=1 but expect is not installed')
+    return t.skip('no expect and no tclsh on this machine')
+  }
+  const block = readGateBlock()
+  const dir = mkdtempSync(join(tmpdir(), 'hoai [exit] $x '))
+  try {
+    const tail = buildGateAutoAcceptExpect({ claudePath: 'claude', args: [], copiedDir: dir.replace(/\\/g, '/') }).split(block)[1]!
+    const record = tail.slice(tail.indexOf('if {[lsearch -exact $hoai_answered copy] >= 0'), tail.lastIndexOf('set timeout -1'))
+    assert.ok(tail.indexOf(record) + record.length < tail.lastIndexOf('interact'), tail)
+    const procs = block.slice(block.indexOf('set hoai_gap '), block.indexOf('\nhoai_quiet_tty\n'))
+    const path = join(dir, ACCOUNT_LAUNCH_FILE_NAME)
+    // As escapes: Tcl reads a script's own CR LF as one LF, and its other bytes in the system's encoding.
+    const word = (s: string) => `[subst -nocommands -novariables {${s.replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)}}]`
+    const recorded = (outcome: string, answered: string, pending: string, screen = '') => {
+      rmSync(path, { force: true })
+      const file = join(dir, 'record.tcl')
+      writeFileSync(file, `${procs}\nset hoai_outcome ${outcome}\nset hoai_answered {${answered}}\nset hoai_pending ${word(pending)}\nset hoai_account_raw ${word(screen)}\n${record}`)
+      const run = spawnSync(tcl, expectBin ? ['-f', file] : [file], { encoding: 'utf8' })
+      assert.equal(run.status, 0, run.stderr)
+      return existsSync(path) ? readFileSync(path, 'utf8').trim().replace(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d /, '') : ''
+    }
+    assert.equal(recorded('live', 'channels account copy', ''), 'outcome=live answered=[channels account copy]')
+    assert.equal(recorded('no-live-marker', 'account copy', 'shift+tab to cycle'), 'outcome=no-live-marker answered=[account copy]')
+    // claude drew nothing after Continue, or a question: the chat may not be copied
+    assert.equal(recorded('no-live-marker', 'account copy', ''), '')
+    assert.equal(recorded('no-live-marker', 'account copy', 'Copy this session to owner-b@example.com? Enter to confirm'), '')
+    // only the rows of a confirm screen still up
+    const confirm = 'Copy this session to owner-b@example.com?\r\n  \u276f Continue\r\n    Go Back\r\n'
+    assert.equal(recorded('no-live-marker', 'account copy', '\u001b[2;1H  \u276f Continue', confirm), '')
+    assert.equal(recorded('gate-selection-stuck:copy', 'account', 'x'), '')
+    assert.equal(recorded('live', 'account', ''), '')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+  assert.doesNotMatch(buildGateAutoAcceptExpect({ claudePath: 'claude', args: [] }), new RegExp(ACCOUNT_LAUNCH_FILE_NAME))
+  const supervised = buildGateAutoAcceptExpect({ claudePath: 'claude', args: [], supervised: { stateDir: '/s', interactive: false, compact: 'compact=on' } })
+  assert.doesNotMatch(supervised, new RegExp(ACCOUNT_LAUNCH_FILE_NAME))
 })
 
 test('unattended with NO service id (two paired agents and nothing saying which) still stops with exit 6 instead of guessing', async () => {

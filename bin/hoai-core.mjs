@@ -128,7 +128,7 @@ import {
   ensureMarketplaceAutoUpdate,
   preseedClaudeTrust,
 } from '../lib/claude-preseed.mjs'
-import { agentLoginEmail, isPlainLoginAddress } from '../lib/claude-login-email.mjs'
+import { agentLoginEmail } from '../lib/claude-login-email.mjs'
 import { declaredCheckout } from '../lib/clone-hooks.mjs'
 import { ATTACH_SCOPE_DIR_ENV, ATTACH_SCOPE_ENV } from '../lib/attach-scope.mjs'
 import {
@@ -223,6 +223,16 @@ const SUPERVISED_NO_FRESH_RETRY = new Set([EXIT_SUPERVISED_GATE, EXIT_SUPERVISED
 export const SUPERVISED_ENV = 'HOAI_SUPERVISED'
 export const SUPERVISED_ASSISTANT_ID_ENV = 'HOAI_SUPERVISED_ASSISTANT_ID'
 
+/** The agent's Claude login, from hoai to the expect script it starts (the account rule,
+ *  lib/gate-block.tcl): through the environment and never in the script, which is an argument of
+ *  expect that any user of the computer can read in a process list. The script takes it out of the
+ *  environment before it starts claude. */
+export const GATE_LOGIN_ENV = 'HOAI_GATE_LOGIN'
+/** In the agent's state dir: what a hoai a person started records when its gate copied the chat to the
+ *  new login (Copy and Continue pressed, and the session came up). It never writes launch-status
+ *  (lib/agent-restart.mjs tells the two kinds by that). */
+export const ACCOUNT_LAUNCH_FILE_NAME = 'account-launch'
+
 /** @param {Record<string, string | undefined> | undefined} env */
 export function isSupervisedLaunch(env) {
   return String(env?.[SUPERVISED_ENV] ?? '') === '1'
@@ -230,7 +240,8 @@ export function isSupervisedLaunch(env) {
 
 /**
  * The environment claude (and expect, which starts it) is spawned with: hoai's
- * own, without SUPERVISED_ENV and SUPERVISED_ASSISTANT_ID_ENV. hoai is their
+ * own, without SUPERVISED_ENV and SUPERVISED_ASSISTANT_ID_ENV (and GATE_LOGIN_ENV,
+ * which only the launch itself may set). hoai is their
  * only reader, and inherited they made every `hoai` an agent's Bash tool ran
  * act as THIS agent's service: in another agent's folder it stopped with
  * identity-mismatch (7), in a pinless one with already-supervised (3), and
@@ -242,7 +253,7 @@ export function isSupervisedLaunch(env) {
  * @returns {Record<string, string>}
  */
 export function childEnvWithoutSupervision(env, platform = process.platform) {
-  const drop = new Set([SUPERVISED_ENV, SUPERVISED_ASSISTANT_ID_ENV])
+  const drop = new Set([SUPERVISED_ENV, SUPERVISED_ASSISTANT_ID_ENV, GATE_LOGIN_ENV])
   const out = {}
   for (const [key, value] of Object.entries(env ?? {})) {
     if (value === undefined) continue
@@ -1967,21 +1978,27 @@ export function readGateBlock(read = (p) => readFileSync(p, 'utf8')) {
  * where /compact is typed in, finding 8) and HELD with `expect eof` when there
  * is none (no tmux, stdin is /dev/null): interact would read EOF there at once
  * and end the agent the moment it came up.
- * THE LOGIN (the account rule, lib/gate-block.tcl): `loginEmail` is the login this computer's
- * Claude Code uses now for the agent (lib/claude-login-email.mjs, from its own .claude.json). It
- * goes to the block as a Tcl word, never code, and only as one plain address; without it the block
- * answers no account screen.
- * @param {{ claudePath: string, args: readonly string[], gateBlock?: string, loginEmail?: string | null,
+ * THE LOGIN (the account rule, lib/gate-block.tcl): the login this computer's Claude Code uses now
+ * for the agent reaches the block through the environment (GATE_LOGIN_ENV), so no address is in this
+ * script. Without it the block answers no account screen. `copiedDir`: where a hoai a person started
+ * records that its gate copied the chat (ACCOUNT_LAUNCH_FILE_NAME), since only a supervised launch writes
+ * launch-status; the agent's daemon tells the owner from either.
+ * @param {{ claudePath: string, args: readonly string[], gateBlock?: string, copiedDir?: string,
  *   supervised?: { stateDir: string, interactive: boolean, compact: string, denyPermissionPrompts?: boolean,
  *     gateWaitSeconds?: number } | null }} params
  * @returns {string}
  */
-export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGateBlock(), supervised = null, loginEmail = null }) {
+export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGateBlock(), supervised = null, copiedDir = '' }) {
   // supervised.gateWaitSeconds: how long an unanswered startup screen is given before
   // that claude is ended (gatefix1). 60 unless a whole number says otherwise; 0 is off.
   const quoted = (args ?? []).map((a) => `{${a}}`).join(' ')
   const spawnLine = quoted ? `spawn ${claudePath} ${quoted}` : `spawn ${claudePath}`
-  const loginLines = isPlainLoginAddress(loginEmail) ? [`set hoai_login_email ${tclQuote(loginEmail)}`] : []
+  const loginLines = [
+    `if {[info exists env(${GATE_LOGIN_ENV})]} {`,
+    `  set hoai_login_email $env(${GATE_LOGIN_ENV})`,
+    `  unset env(${GATE_LOGIN_ENV})`,
+    '}',
+  ]
   if (supervised) {
     return [
       `set hoai_statedir ${tclQuote(supervised.stateDir)}`,
@@ -2114,11 +2131,22 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
     '  puts stderr "\\n\\[hoai\\] Claude Code is showing a screen hoai will not answer for you ($hoai_outcome): $hoai_screen"',
     // After arrows (a selection hoai could not read back), the marker may have moved: say so.
     '  if {[string match "gate-selection-stuck:*" $hoai_outcome]} {',
-    '    puts stderr "\\[hoai\\] It is waiting for an answer in this window. hoai moved the selection with the arrow keys and pressed no Enter: check which line is marked before you press Enter."',
+    '    puts stderr "\\[hoai\\] It is waiting for an answer in this window. hoai moved the selection with the arrow keys and pressed no Enter on this screen: check which line is marked before you press Enter."',
     '  } else {',
-    '    puts stderr "\\[hoai\\] It is waiting for an answer in this window. Nothing was pressed."',
+    '    puts stderr "\\[hoai\\] It is waiting for an answer in this window. Nothing was pressed on this screen."',
     '  }',
     '}',
+    ...(copiedDir ? [
+      // Copied: Continue was pressed, and the session is up, or words are and no start up screen.
+      'if {[lsearch -exact $hoai_answered copy] >= 0 && ($hoai_outcome eq "live" || ($hoai_outcome eq "no-live-marker"' +
+        ' && [hoai_has_words $hoai_pending] && ![hoai_still_asked ""] && [hoai_prompt_name $hoai_pending] eq ""))} {',
+      '  catch {',
+      `    set hoai_f [open ${tclQuote(joinDir(copiedDir, ACCOUNT_LAUNCH_FILE_NAME))} w]`,
+      '    puts $hoai_f "[clock format [clock seconds] -format {%Y-%m-%d %H:%M:%S}] outcome=$hoai_outcome answered=\\[$hoai_answered\\]"',
+      '    close $hoai_f',
+      '  }',
+      '}',
+    ] : []),
     'set timeout -1',
     'interact',
   ].join('\n')
@@ -2898,6 +2926,12 @@ export async function superviseClaude(args, opts = {}) {
   const spawnGateHelper = opts.spawnGateHelper ?? defaultSpawnGateHelper
   const clearConsole = opts.clearConsole ?? (() => clearWin32Console(process.stdout))
   let spawnsSoFar = 0
+  // THE ACCOUNT QUESTION (lib/gate-block.tcl) is answered for an agent HOAI itself brings back: its
+  // service started it, or a restart was asked for (the app, an update: the restart marker). A person
+  // who types hoai is there to answer it, so their launch gets no login and the block presses nothing.
+  let helperStarted = supervised
+  // Where a launch that is not supervised records a copied chat, for the owner's notice.
+  let copiedDir = ''
   const spawnSupervised = (spawnArgs, onSpawn, onGateHelperExit) => {
     const relaunch = spawnsSoFar > 0
     spawnsSoFar += 1
@@ -2942,9 +2976,11 @@ export async function superviseClaude(args, opts = {}) {
             supervised && supervisedStateDir
               ? { stateDir: supervisedStateDir, interactive: stdinIsTTY, compact: compactStatus(env) }
               : null,
-          // The login claude will run as (its env, so its config folder), for the account rule.
-          loginEmail: agentLoginEmail({ env: childEnv, home, read: readFile }),
+          copiedDir,
         })
+        // The login claude will run as (its env, so its config folder), for the account rule.
+        const login = helperStarted ? agentLoginEmail({ env: childEnv, home, read: readFile }) : null
+        if (login) childEnv[GATE_LOGIN_ENV] = login
         return spawnExpectScript(script, { spawnImpl, writeErr, onSpawn, childEnv })
       }
       if (!warnedGate) {
@@ -3020,6 +3056,7 @@ export async function superviseClaude(args, opts = {}) {
     )
   }
   if (supervised) supervisedStateDir = stateDir
+  else copiedDir = stateDir
   // Nobody at the terminal: the launches noteStatus reports on, and the only ones hoai relaunches
   // for a gate that is not proven answered or a channel that never sent a heartbeat (board row
   // d806c69f). A person at the terminal sees the screen and is never relaunched under.
@@ -3908,6 +3945,7 @@ export async function superviseClaude(args, opts = {}) {
         // marker: a health relaunch hoai makes itself keeps both as they are.
         const identityWasOff = markerRestart && identityOff
         if (markerRestart) {
+          helperStarted = true
           if (identityOff) {
             identityOff = false
             identityFastDeaths = 0

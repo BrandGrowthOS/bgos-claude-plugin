@@ -540,7 +540,7 @@ import {
   LIVENESS_PROBE_POLL_MS,
 } from './lib/boot-hello.js'
 import { LIMIT_NOTICE_FILE_NAME, LIMIT_NOTICE_POLL_MS, createLimitNoticeIntake } from './lib/limit-notice.js'
-import { ACCOUNT_NOTICE_POLL_MS, ACCOUNT_NOTICE_POSTED_FILE_NAME, LAUNCH_STATUS_FILE, createAccountNoticeIntake } from './lib/account-notice.js'
+import { ACCOUNT_LAUNCH_FILE, ACCOUNT_NOTICE_POLL_MS, ACCOUNT_NOTICE_POSTED_FILE_NAME, LAUNCH_STATUS_FILE, createAccountNoticeIntake } from './lib/account-notice.js'
 import {
   LOCK_HEARTBEAT_INTERVAL_MS,
   acquirePairingLock,
@@ -22775,13 +22775,13 @@ async function main(): Promise<void> {
 
     // Step 2.64: the account screen's notice (lib/account-notice.ts). After the Claude login on this
     // computer changed, the start up gate answered "This session belongs to another account" with Copy
-    // to <the login this computer uses now> and continue (lib/gate-block.tcl, the account rule), and
-    // the launch status line lists "account" among the answered screens. Read here as tokens only,
-    // and said once per launch, in fixed words, in the owner's own chat (the limit notice's way).
+    // to <the login this computer uses now> and continue, then Continue (lib/gate-block.tcl, the
+    // account rule), and the launch's line lists both among the answered screens. Read here as tokens
+    // only, and said once per launch, in fixed words, in the owner's own chat (the limit notice's way).
     const accountNoticeDir = agentStateDir(homedir(), ASSISTANT_ID)
     if (accountNoticeDir) {
       const accountNotices = createAccountNoticeIntake({
-        statusPath: pathJoin(accountNoticeDir, LAUNCH_STATUS_FILE),
+        statusPaths: [pathJoin(accountNoticeDir, LAUNCH_STATUS_FILE), pathJoin(accountNoticeDir, ACCOUNT_LAUNCH_FILE)],
         postedPath: pathJoin(accountNoticeDir, ACCOUNT_NOTICE_POSTED_FILE_NAME),
         readFile: (path) => {
           try {

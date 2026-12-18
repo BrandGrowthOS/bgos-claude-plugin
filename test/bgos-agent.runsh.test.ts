@@ -667,7 +667,7 @@ test('account rule: an account screen HOAI did not answer, and a confirm screen 
       why: 'gate-refused:account',
       answered: '',
       screen: 'This session belongs to another account Started as owner-a@example.com Logged in as owner-c@example.com Exit Claude Code Change login Copy to owner-c@example.com and continue',
-      says: /STOPPED: agent 42 is not started again\. Claude Code asks which login to continue this session on \("This session belongs to another account"\)\. HOAI answers that by itself only when the screen names the login this computer uses now for this agent, in the words HOAI knows, and this one did not\./,
+      says: /STOPPED: agent 42 is not started again\. Claude Code asks which login to continue this session on \("This session belongs to another account"\)\. HOAI answers that by itself only when the screen names the login this computer uses now for this agent, in the words HOAI knows, and HOAI could not confirm that here\./,
     },
     {
       why: 'gate-refused:copy',
@@ -687,6 +687,17 @@ test('account rule: an account screen HOAI did not answer, and a confirm screen 
     assert.doesNotMatch(line, /could not read|3 launches|never chooses/)
     assert.doesNotMatch(line, /@/, 'the line names no login')
   }
+})
+
+test('a hold on an arrow whose marker never moved says so, never that the screen could not be read or that nothing was pressed', async (t) => {
+  if (!ready(t)) return
+  const stuck = async (gate: string, answered: string, screen: string) =>
+    (await stoppedLineFor(t, `2026-01-02 03:04:05 outcome=gate-held:${gate} why=gate-selection-stuck:${gate} answered=[${answered}] screen="${screen}" tries=3 killed=4242 compact=on\n`)).line
+  const account = await stuck('account', '', 'This session belongs to another account')
+  assert.match(account, /STOPPED: agent 42 is not started again\. Claude Code showed a start up screen on 3 launches in a row, and HOAI could not see its arrow key move the marker there, so it pressed no Enter on it: "This session belongs to another account"\./)
+  const copy = await stuck('copy', 'account', 'Copy this session to')
+  assert.match(copy, /on 3 launches in a row, after HOAI chose to copy this session to the login this computer uses now, and HOAI could not see its arrow key move the marker there/)
+  for (const line of [account, copy]) assert.doesNotMatch(line, /could not read|nothing was pressed/)
 })
 
 test('gatefix2: a hold whose key was pressed and ignored does not say "nothing was pressed"', async (t) => {
