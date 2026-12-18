@@ -157,8 +157,11 @@ export const ASIDE_INSTRUCTION =
 export const SUMMARY_INSTRUCTION =
   '[Write a short summary of this thread for the main chat: what was asked, what you did, the outcome and any open point. Markdown bullets, at most 8 lines. Reply with the summary only.]'
 
-/** One line of a thread's first turn, when the lane has update_task (lib/lane-task-tool.ts). */
+/** One line of a thread's first turn, when the lane has update_task (lib/lane-task-tool.ts) and the server named no task. */
 export const THREAD_TASK_SENTENCE = 'If this thread is about a task you prepared, finish by updating it with update_task.'
+/** The same line in a thread the server opened for a task. */
+export const threadOwnTaskSentence = (taskId: string): string =>
+  `This thread is your task ${taskId}. Finish by updating it with update_task. You may leave taskId out: it then means this task.`
 
 export type ThreadTurnMode = 'start' | 'reply' | 'summary'
 
@@ -501,6 +504,8 @@ export function threadTurnPrompt(input: {
   agentFolder?: string
   /** The lane has update_task. */
   taskTool?: boolean
+  /** The task this thread is, when the server named it. */
+  taskId?: string
 }): string {
   if (input.mode === 'summary') return SUMMARY_INSTRUCTION
   if (input.mode === 'reply') return input.text
@@ -512,12 +517,13 @@ export function threadTurnPrompt(input: {
   // The root's own full stop is kept, never doubled.
   const root = input.rootText.trim()
   const rootSentence = /[.!?]$/.test(root) ? root : `${root}.`
+  const taskSentence = input.taskTool ? `${input.taskId ? threadOwnTaskSentence(input.taskId) : THREAD_TASK_SENTENCE} ` : ''
   return (
     `[You are now working in a thread of this chat titled "${input.title}". ` +
     `It is a separate conversation about this message: ${rootSentence} ` +
     `${folderInstruction} The main conversation continues without you. ` +
     'Any goal (/goal) set in the main conversation does not apply in this thread. ' +
-    `${input.taskTool ? `${THREAD_TASK_SENTENCE} ` : ''}Answer only this thread's message.]\n\n` +
+    `${taskSentence}Answer only this thread's message.]\n\n` +
     input.text
   )
 }

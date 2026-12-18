@@ -75,7 +75,7 @@ import {
   type ThreadLaneConfinement,
   type ThreadTurnMode,
 } from './thread-lane-args.ts'
-import { LANE_TASK_SERVER, answerLaneMcp } from './lane-task-tool.ts'
+import { LANE_TASK_SERVER, answerLaneMcp, ownTaskArgs, threadTaskId } from './lane-task-tool.ts'
 import type { TaskToolResult } from './agent-tasks.ts'
 import { readStreamFrames, userMessageLine, type SpawnStreamJson, type StreamJsonChild } from './stream-json-child.ts'
 import { sessionTranscriptPath } from '../bin/hoai-core.mjs'
@@ -160,6 +160,8 @@ export interface ThreadTurnInput {
   text: string
   title: string
   rootText: string
+  /** The prepared task this thread is: on its first turn only, from a server that names it. */
+  taskId?: string
 }
 
 export interface ThreadLaneFs {
@@ -196,10 +198,13 @@ export interface ThreadLaneDeps {
   emptyMcpConfigPath(): string
   /**
    * update_task for a thread's own session (lib/lane-task-tool.ts), run by the
-   * daemon as the owner. Called only while that thread's own turn runs. Absent:
-   * a lane has no MCP tool at all.
+   * daemon as the owner. Called only while that thread's own turn runs;
+   * `stillRuns` says whether it still does, for a call that has to wait.
+   * Absent: a lane has no MCP tool at all.
    */
-  taskTool?(args: Record<string, unknown>): Promise<TaskToolResult>
+  taskTool?(args: Record<string, unknown>, stillRuns: () => boolean): Promise<TaskToolResult>
+  /** Whether the server has tasks now, asked when a lane's process starts. Absent: it has. */
+  taskToolOn?(): boolean
   /** This agent's email files (~/.bgos-agent/email-files/<id>): a lane's Bash may read them. */
   emailFilesDir?: string | null
   /** BGOS_PLUGIN_STATE_DIR when set: refused to a lane's Bash like ~/.bgos-plugin-state. */
@@ -270,6 +275,8 @@ export interface ThreadLaneState {
   lastReplyId: string
   /** That turn's post is settled: its answer, summary or failure reply landed, or the server refused it. False until then (and in a state saved before this field). */
   lastDelivered: boolean
+  /** The prepared task this thread is, kept from its first turn. Absent for every other thread. */
+  taskId?: string
   /**
    * The lane's process while it runs, and its start stamp (finding 3): a
    * daemon that crashed leaves it finishing its turn, and the next start stops
@@ -282,6 +289,8 @@ export interface ThreadLaneState {
 interface Lane {
   state: ThreadLaneState
   child: StreamJsonChild | null
+  /** The current child was started with update_task. */
+  hasTaskTool: boolean
   stopping: boolean
   exited: Promise<void>
   graceTimer: unknown
@@ -394,6 +403,10 @@ export class ThreadLaneManager {
     }
     lane.closed = false
     if (lane.state.title === '' && input.title) lane.state.title = input.title
+    if (input.taskId !== undefined && input.taskId !== lane.state.taskId) {
+      lane.state.taskId = input.taskId
+      if (lane.state.folder) this.persist(lane)
+    }
     const duplicate =
       input.replyId !== '' &&
       (lane.current?.replyId === input.replyId || lane.queue.some((t) => t.replyId === input.replyId))
@@ -529,6 +542,7 @@ export class ThreadLaneManager {
       if (!row || typeof row !== 'object') continue
       const r = row as Record<string, unknown>
       if (served && str(r.assistantId) !== '' && !served.has(str(r.assistantId))) continue
+      const taskId = threadTaskId(r.taskId)
       const input: ThreadTurnInput = {
         chatId: str(r.chatId),
         rootId: str(r.rootId),
@@ -537,6 +551,7 @@ export class ThreadLaneManager {
         text: str(r.text),
         title: str(r.title),
         rootText: str(r.rootText),
+        ...(taskId === undefined ? {} : { taskId }),
       }
       const lane = this.lanes.get(input.rootId)
       if (lane && (lane.current || lane.queue.length > 0)) continue
@@ -650,6 +665,7 @@ export class ThreadLaneManager {
     return {
       state,
       child: null,
+      hasTaskTool: false,
       stopping: false,
       exited: Promise.resolve(),
       graceTimer: null,
@@ -695,7 +711,7 @@ export class ThreadLaneManager {
       lane.turnSawAssistant = false
       lane.failedTurn = null
       this.armTurnTimer(lane, turn)
-      lane.child.write(userMessageLine(threadTurnPrompt({ ...turn, readOnly: lane.state.readOnly, agentFolder: this.deps.agentFolder, taskTool: this.deps.taskTool !== undefined })))
+      lane.child.write(userMessageLine(threadTurnPrompt({ ...turn, readOnly: lane.state.readOnly, agentFolder: this.deps.agentFolder, taskTool: lane.hasTaskTool, taskId: lane.state.taskId })))
     } catch (err) {
       // Nothing on a thread's start may reach the daemon's fault handlers: every
       // error ends here, as one plain log line and one reply in the thread.
@@ -934,7 +950,8 @@ export class ThreadLaneManager {
     if (lane.closed || lane.child) return
     await this.prepareFolder(lane)
     if (lane.closed) return
-    const confinement: ThreadLaneConfinement = { ...(await this.confinement(lane)), ...(this.deps.taskTool ? { taskTool: true } : {}) }
+    const hasTaskTool = this.deps.taskTool !== undefined && this.deps.taskToolOn?.() !== false
+    const confinement: ThreadLaneConfinement = { ...(await this.confinement(lane)), ...(hasTaskTool ? { taskTool: true } : {}) }
     // Closed while the worktree or its confinement was being made: no copy of
     // the main transcript, no process (close removes or keeps the folder).
     if (lane.closed) return
@@ -975,6 +992,7 @@ export class ThreadLaneManager {
       throw new ThreadLaneError('spawn_failed', couldNotOpen(`Claude Code could not be started for it (${errorName(err)}). Send your reply again to retry.`))
     }
     lane.child = child
+    lane.hasTaskTool = hasTaskTool
     lane.stopping = false
     lane.sawInit = false
     this.recordPid(lane, child)
@@ -1211,12 +1229,12 @@ export class ThreadLaneManager {
       child.write(`${JSON.stringify({ type: 'control_response', response: { ...response, request_id: requestId } })}\n`)
     }
     const message = request.message
-    if (!this.deps.taskTool || request.subtype !== 'mcp_message' || request.server_name !== LANE_TASK_SERVER || !message || typeof message !== 'object') {
+    if (!lane.hasTaskTool || request.subtype !== 'mcp_message' || request.server_name !== LANE_TASK_SERVER || !message || typeof message !== 'object') {
       reply({ subtype: 'error', error: 'not supported by this host' })
       return
     }
     this.track(
-      answerLaneMcp(message as Record<string, unknown>, (args) => this.runTaskTool(lane, args))
+      answerLaneMcp(message as Record<string, unknown>, (args) => this.runTaskTool(lane, args), lane.state.taskId)
         .then((answer) => reply({ subtype: 'success', response: { mcp_response: answer } })),
     )
   }
@@ -1224,12 +1242,16 @@ export class ThreadLaneManager {
   /**
    * The owner's own words start every turn of a thread, so a call belongs to the
    * owner exactly while this lane runs one. Between turns (a notice of a
-   * background task the fork inherited) and in a summary, nothing runs.
+   * background task the fork inherited) and in a summary, nothing runs. A thread
+   * the server opened for a task updates that task and no other.
    */
   private async runTaskTool(lane: Lane, args: Record<string, unknown>): Promise<TaskToolResult> {
+    const refuse = (text: string): TaskToolResult => ({ content: [{ type: 'text', text }], isError: true })
     const turn = lane.childTurn
-    if (!turn || lane.current !== turn || turn.mode === 'summary') return { content: [{ type: 'text', text: THREAD_TASK_NO_TURN }], isError: true }
-    return this.deps.taskTool!(args)
+    const stillRuns = () => turn !== null && lane.childTurn === turn && lane.current === turn && !lane.stopping && !lane.closed
+    if (!stillRuns() || turn?.mode === 'summary') return refuse(THREAD_TASK_NO_TURN)
+    const own = ownTaskArgs(lane.state.taskId, args)
+    return 'refused' in own ? refuse(own.refused) : this.deps.taskTool!(own.args, stillRuns)
   }
 
   /**
@@ -1599,8 +1621,10 @@ export class ThreadLaneManager {
     }
     if (!raw || typeof raw !== 'object') return null
     const r = raw as Record<string, unknown>
+    const taskId = threadTaskId(r.taskId)
     return {
       rootId,
+      ...(taskId === undefined ? {} : { taskId }),
       chatId: str(r.chatId),
       title: str(r.title),
       forkSessionId: isSessionId(r.forkSessionId) ? r.forkSessionId : null,

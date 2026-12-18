@@ -14,6 +14,9 @@
  * and the private tool guard already matches (lib/private-turn.mjs
  * PRIVATE_TOOL_MATCHER).
  *
+ * A thread the server opened for a task knows that task's id (thread_turn
+ * taskId): there the tool needs no id, and takes no other (ownTaskArgs).
+ *
  * This file speaks the protocol. Whether a call may run is the lane manager's
  * (lib/thread-lanes.ts): only while that thread's own turn runs.
  */
@@ -28,10 +31,40 @@ export const LANE_TASK_MCP_CONFIG = JSON.stringify({ mcpServers: { [LANE_TASK_SE
 
 const FAILED = 'The task was not updated: something went wrong on this computer.'
 
+/** The id of the task a thread is, as the server names it on the thread's first turn, or undefined. */
+export function threadTaskId(value: unknown): string | undefined {
+  const id = typeof value === 'number' ? String(value) : value
+  return typeof id === 'string' && /^[1-9]\d{0,15}$/.test(id) && Number.isSafeInteger(Number(id)) ? id : undefined
+}
+
+/** update_task as this thread is offered it: with a task of its own, taskId may be left out. */
+function laneToolDecl(taskId: string | undefined) {
+  if (taskId === undefined) return UPDATE_TASK_DECL
+  const schema = UPDATE_TASK_DECL.inputSchema
+  return {
+    ...UPDATE_TASK_DECL,
+    inputSchema: {
+      ...schema,
+      properties: { ...schema.properties, taskId: { ...schema.properties.taskId, description: `Leave it out: this thread is your task ${taskId}.` } },
+      required: [],
+    },
+  }
+}
+
+/** The call's arguments with the thread's own task filled in, or the refusal of a call that names another. */
+export function ownTaskArgs(taskId: string | undefined, args: Record<string, unknown>): { args: Record<string, unknown> } | { refused: string } {
+  if (taskId === undefined) return { args }
+  const given = args.taskId
+  const named = typeof given === 'string' || typeof given === 'number' ? String(given).trim() : given
+  if (named !== undefined && named !== null && named !== taskId) return { refused: `Nothing was sent: this thread is your task ${taskId}, so only that one can be updated here.` }
+  return { args: { ...args, taskId: Number(taskId) } }
+}
+
 /** Answer one MCP message of the lane. A notification gets an empty result: the CLI waits for one on this pipe. */
 export async function answerLaneMcp(
   message: Record<string, unknown>,
   call: (args: Record<string, unknown>) => Promise<TaskToolResult>,
+  taskId?: string,
 ): Promise<Record<string, unknown>> {
   const id = message.id ?? 0
   const result = (value: unknown) => ({ jsonrpc: '2.0', id, result: value })
@@ -46,7 +79,7 @@ export async function answerLaneMcp(
         serverInfo: { name: LANE_TASK_SERVER, version: '1' },
       })
     case 'tools/list':
-      return result({ tools: [UPDATE_TASK_DECL] })
+      return result({ tools: [laneToolDecl(taskId)] })
     case 'tools/call': {
       if (params.name !== UPDATE_TASK) return error(-32602, 'This thread has no such tool.')
       const args = params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments) ? params.arguments : {}

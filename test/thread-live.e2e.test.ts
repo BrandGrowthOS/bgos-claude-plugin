@@ -26,6 +26,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 import { BUN, realClaude, startDaemonHarness, waitFor, sleep, type DaemonHarness } from './helpers/thread-daemon-harness.ts'
+import { updateAnswer } from './helpers/task-thread-server.ts'
 
 const REQUIRED = process.env.HOAI_LIVE_THREAD === '1'
 const CLAUDE = realClaude()
@@ -98,20 +99,22 @@ test('a thread on the real CLI finishes by updating its task, with the one tool 
   const offered: string[][] = []
   const h = await startDaemonHarness({
     claude: CLAUDE,
+    agentTasks: true,
     answerBackend: (post) => (post.method === 'PATCH' && post.path.includes('/tasks')
-      ? { ok: true, line: 'Task 41 is updated.', offered: false, task: { id: 41, state: 'done', revision: 5 } }
+      ? updateAnswer({ state: 'done', closedBy: 'agent', closedNote: 'Done. The visit is booked.' }, { offered: false, link: undefined })
       : undefined),
     answerModel: (body) => {
       const said = JSON.stringify(body.messages ?? '')
       if (!said.includes('THREAD-QUESTION')) return undefined
       offered.push((Array.isArray(body.tools) ? body.tools : []).map((tool) => String((tool as { name?: unknown }).name)))
       if (said.includes('Task 41 is updated.')) return 'THREAD-ANSWER-TASK-DONE'
-      return { toolUse: { name: TOOL, input: { taskId: 41, state: 'done', closedNote: 'Done. The visit is booked.' } } }
+      // No taskId: the thread is the task's own, so the call means that task.
+      return { toolUse: { name: TOOL, input: { state: 'done', closedNote: 'Done. The visit is booked.' } } }
     },
   })
   try {
     assert.deepEqual(h.tools.filter((name) => name.endsWith('_task')).sort(), ['complete_voice_task', 'prepare_task', 'update_task'], 'the main session lists both')
-    h.threadTurn({ rpcId: 'rpc-live-task', chatId: '7', rootId: 'R41', replyId: 'p41', text: 'THREAD-QUESTION book the visit' })
+    h.threadTurn({ rpcId: 'rpc-live-task', chatId: '7', rootId: 'R41', replyId: 'p41', text: 'THREAD-QUESTION book the visit', taskId: '41' })
     await waitFor(() => replies(h).length > 0 || h.exited !== null, 120_000)
     assert.equal(h.exited, null, `the daemon went away${h.tail()}`)
     assert.equal(replies(h)[0]?.text, 'THREAD-ANSWER-TASK-DONE', `the thread read the tool's answer${h.tail()}`)
@@ -122,7 +125,23 @@ test('a thread on the real CLI finishes by updating its task, with the one tool 
     assert.ok(offered.length > 0)
     for (const names of offered) assert.deepEqual(names.filter((name) => name.startsWith('mcp__')), [TOOL], 'one HOAI tool, and no other')
     const told = h.api.requests.map((r) => JSON.stringify(r.messages ?? '')).find((said) => said.includes('THREAD-QUESTION'))!
-    assert.ok(told.includes('finish by updating it with update_task'), 'the thread is told to finish that way')
+    assert.ok(told.includes('This thread is your task 41. Finish by updating it with update_task.'), 'the thread is told which task it is, and to finish that way')
+  } finally {
+    await h.close()
+  }
+})
+
+test('with a server that has no tasks the same thread has no HOAI tool and hears of none', OPTS, async () => {
+  const h = await startDaemonHarness({ claude: CLAUDE })
+  try {
+    assert.deepEqual(h.tools.filter((name) => name.endsWith('_task')), ['complete_voice_task'])
+    assert.equal(/prepare_task|update_task/.test(h.instructions), false)
+    h.threadTurn({ rpcId: 'rpc-live-none', chatId: '7', rootId: 'R42', replyId: 'p42', text: 'THREAD-QUESTION book the visit' })
+    await waitFor(() => replies(h).length > 0 || h.exited !== null, 120_000)
+    assert.match(String(replies(h)[0]?.text), /^THREAD-ANSWER/, h.tail())
+    const asked = h.api.requests.filter((r) => JSON.stringify(r.messages ?? '').includes('THREAD-QUESTION'))
+    assert.ok(asked.length > 0)
+    for (const r of asked) assert.equal(JSON.stringify(r).includes('update_task'), false, 'no tool, no line')
   } finally {
     await h.close()
   }

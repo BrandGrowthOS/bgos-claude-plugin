@@ -9,7 +9,9 @@
  * CLI 2.1.301 and 2.1.352; test/thread-live.e2e.test.ts runs it for real.
  *
  * Held here: the tool is listed and nothing else; a call runs only while that
- * thread's own turn runs; without the dependency a lane is what it was.
+ * thread's own turn runs; a thread that is a task knows which one, in every turn
+ * and after a restart, and updates no other; without the dependency, and while
+ * the server has no tasks, a lane is what it was.
  *
  * Run: npx tsx --test test/thread-task-tool.test.ts
  */
@@ -20,7 +22,8 @@ import { dirname, join, resolve } from 'node:path'
 import { UPDATE_TASK_DECL } from '../lib/agent-tasks.ts'
 import { LANE_TASK_MCP_CONFIG, LANE_TASK_TOOL, answerLaneMcp } from '../lib/lane-task-tool.ts'
 import { THREAD_TASK_SENTENCE, threadLaneArgs, threadLaneSettings, threadTurnPrompt } from '../lib/thread-lane-args.ts'
-import { THREAD_TASK_NO_TURN, ThreadLaneManager, type ThreadLaneDeps } from '../lib/thread-lanes.ts'
+import { THREAD_TASK_NO_TURN, ThreadLaneManager, type ThreadLaneDeps, type ThreadTurnInput } from '../lib/thread-lanes.ts'
+import { threadTurnPayload } from '../lib/thread-rpc.ts'
 import type { StreamJsonChild } from '../lib/stream-json-child.ts'
 import { PRIVATE_TOOL_MATCHER } from '../lib/private-turn.mjs'
 import { sessionTranscriptPath } from '../bin/hoai-core.mjs'
@@ -54,13 +57,15 @@ class FakeChild implements StreamJsonChild {
 
 type TaskCall = NonNullable<ThreadLaneDeps['taskTool']>
 
-function rig(taskTool?: TaskCall) {
-  const files = new Map([[sessionTranscriptPath(HOME, AGENT, MAIN, ''), '{"main":true}\n']])
-  const dirs = new Set<string>()
+/** What outlives a daemon. `restarted`: the processes of the one before are gone. */
+interface Disk { files: Map<string, string>; dirs: Set<string>; restarted?: boolean }
+const disk = (): Disk => ({ files: new Map([[sessionTranscriptPath(HOME, AGENT, MAIN, ''), '{"main":true}\n']]), dirs: new Set() })
+
+function rig(taskTool?: TaskCall, { files, dirs, restarted }: Disk = disk(), on?: () => boolean) {
   const spawned: Array<{ args: string[]; child: FakeChild }> = []
   const deps: ThreadLaneDeps = {
     spawn: (_command, args) => { const child = new FakeChild(); spawned.push({ args, child }); return child },
-    processes: { stamp: async () => 'S', runsIn: async () => false, kill: () => {} },
+    processes: { stamp: async () => (restarted ? null : 'S'), runsIn: async () => false, kill: () => {} },
     claudeBin: () => '/bin/claude', cliProblem: () => null, mainSessionId: () => MAIN,
     agentFolder: AGENT, stateDir: STATE, home: HOME, configDir: '', emptyMcpConfigPath: () => MCP,
     shellSandbox: () => false, platform: 'darwin',
@@ -74,6 +79,7 @@ function rig(taskTool?: TaskCall) {
     },
     post: async () => {}, now: () => 1, setTimer: () => 0, clearTimer: () => {}, log: () => {},
     ...(taskTool ? { taskTool } : {}),
+    ...(on ? { taskToolOn: on } : {}),
   }
   return { manager: new ThreadLaneManager(deps), spawned }
 }
@@ -104,6 +110,164 @@ test('a thread\'s first turn is told, in one line, to finish by updating the tas
   assert.equal(told.replace(`${THREAD_TASK_SENTENCE} `, ''), threadTurnPrompt(start))
   assert.equal(threadTurnPrompt({ ...start, mode: 'reply', taskTool: true }), 'Go')
   assert.equal(threadTurnPrompt({ ...start, mode: 'summary', taskTool: true }).includes('update_task'), false)
+})
+
+// ── a thread that is a task ──────────────────────────────────────────────────
+
+const OWN_TASK = 'This thread is your task 41. Finish by updating it with update_task. You may leave taskId out: it then means this task.'
+const ok = { content: [{ type: 'text' as const, text: 'Task 41 is updated.' }] }
+const callWith = (args: Record<string, unknown>) => ({ ...CALL, params: { name: 'update_task', arguments: args } })
+const textOf = (child: FakeChild, id: string) => child.answer(id)?.response.mcp_response.result.content[0].text
+const listOf = (child: FakeChild, id: string) => child.answer(id).response.mcp_response.result.tools[0]
+
+test('the turn\'s task id is read from the socket and from the pending list, and anything that is none is no task', () => {
+  const payload = { chatId: '55', rootId: '101', replyId: 'p1', mode: 'start', text: 'x', title: 't', rootText: 'r' }
+  assert.equal(threadTurnPayload({ ...payload, taskId: '41' }, null).taskId, '41')
+  assert.equal(threadTurnPayload({ ...payload, taskId: 41 }, null).taskId, '41')
+  for (const taskId of [undefined, null, '', '0', '-1', '41/../9', '41 now', 'x', 1.5, {}, '1'.repeat(40)]) {
+    assert.equal('taskId' in threadTurnPayload({ ...payload, ...(taskId === undefined ? {} : { taskId }) }, null), false, String(taskId))
+  }
+})
+
+test('a task\'s thread is told which task it is, and update_task there needs no taskId and takes no other', async () => {
+  const calls: unknown[] = []
+  const r = rig(async (args) => { calls.push(args); return ok })
+  r.manager.turn({ ...turn(), taskId: '41' } as ThreadTurnInput)
+  await flush()
+  const { child } = r.spawned[0]!
+  assert.ok(child.stdin[0]!.includes(OWN_TASK), child.stdin[0])
+  assert.equal(child.stdin[0]!.includes(THREAD_TASK_SENTENCE), false, 'one line, not both')
+  child.ask('list', { jsonrpc: '2.0', id: 1, method: 'tools/list' })
+  child.frame({ type: 'system', subtype: 'init', session_id: FORK })
+  const asked: Array<[string, Record<string, unknown>]> = [
+    ['none', { state: 'done' }], ['null', { taskId: null, state: 'done' }], ['number', { taskId: 41, state: 'done' }], ['text', { taskId: ' 41 ', state: 'done' }],
+    ['other', { taskId: 42, state: 'done' }], ['path', { taskId: '41/../42', state: 'done' }], ['list2', { taskId: [41], state: 'done' }],
+  ]
+  for (const [id, args] of asked) child.ask(id, callWith(args))
+  await flush()
+  const schema = listOf(child, 'list').inputSchema
+  assert.deepEqual(schema.required, [], 'the model may leave taskId out')
+  assert.equal(schema.properties.taskId.description, 'Leave it out: this thread is your task 41.')
+  assert.deepEqual(calls, Array.from({ length: 4 }, () => ({ taskId: 41, state: 'done' })))
+  for (const id of ['other', 'path', 'list2']) assert.equal(textOf(child, id), 'Nothing was sent: this thread is your task 41, so only that one can be updated here.', id)
+})
+
+test('the thread still knows its task in a later turn, and after the daemon started again', async () => {
+  const at = disk()
+  const calls: unknown[] = []
+  const tool: TaskCall = async (args) => { calls.push(args); return ok }
+  const first = rig(tool, at)
+  first.manager.turn({ ...turn(), taskId: '41' } as ThreadTurnInput)
+  await flush()
+  const one = first.spawned[0]!.child
+  one.frame({ type: 'system', subtype: 'init', session_id: FORK })
+  one.frame({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Booked.' }] } })
+  one.frame({ type: 'result', subtype: 'success', is_error: false, result: 'Booked.' })
+  await flush()
+  first.manager.turn(turn('reply', 'p2'))
+  await flush()
+  one.ask('later', callWith({ state: 'done' }))
+  await flush()
+  assert.deepEqual(calls, [{ taskId: 41, state: 'done' }])
+
+  const again = rig(tool, { ...at, restarted: true })
+  again.manager.turn(turn('reply', 'p3'))
+  await flush()
+  const two = again.spawned[0]!.child
+  two.ask('restarted', callWith({ statusWord: 'On hold' }))
+  two.ask('other', callWith({ taskId: 42, state: 'done' }))
+  await flush()
+  assert.deepEqual(calls[1], { taskId: 41, statusWord: 'On hold' })
+  assert.match(textOf(two, 'other'), /only that one can be updated here/)
+})
+
+test('a pending turn carries its task too', async () => {
+  const calls: unknown[] = []
+  const r = rig(async (args) => { calls.push(args); return ok })
+  assert.equal(await r.manager.reconcile(async () => ({ turns: [{ ...turn(), taskId: '41' }] })), 1)
+  await flush()
+  const { child } = r.spawned[0]!
+  assert.ok(child.stdin[0]!.includes(OWN_TASK))
+  child.ask('call', callWith({ state: 'done' }))
+  await flush()
+  assert.deepEqual(calls, [{ taskId: 41, state: 'done' }])
+})
+
+test('from a server that sends no task id everything is as it was: the old line, the old schema, any task, no new field on disk', async () => {
+  const at = disk()
+  const calls: unknown[] = []
+  const r = rig(async (args) => { calls.push(args); return ok }, at)
+  r.manager.turn(turn())
+  await flush()
+  const { child } = r.spawned[0]!
+  assert.ok(child.stdin[0]!.includes(THREAD_TASK_SENTENCE))
+  child.ask('list', { jsonrpc: '2.0', id: 1, method: 'tools/list' })
+  child.frame({ type: 'system', subtype: 'init', session_id: FORK })
+  for (const args of [{ taskId: 41, state: 'done' }, { taskId: 42, state: 'done' }, { state: 'done' }]) child.ask(JSON.stringify(args), callWith(args))
+  await flush()
+  assert.deepEqual(listOf(child, 'list'), JSON.parse(JSON.stringify(UPDATE_TASK_DECL)))
+  assert.deepEqual(calls, [{ taskId: 41, state: 'done' }, { taskId: 42, state: 'done' }, { state: 'done' }])
+  assert.equal('taskId' in JSON.parse(at.files.get(join(STATE, '101.json'))!), false)
+})
+
+test('while the server has no tasks a thread is what it was before them: no tool, no line, the empty config', async () => {
+  const off = rig(async () => { throw new Error('never called') }, disk(), () => false)
+  const before = rig()
+  for (const r of [off, before]) r.manager.turn({ ...turn(), taskId: '41' } as ThreadTurnInput)
+  await flush()
+  const [a, b] = [off.spawned[0]!, before.spawned[0]!]
+  assert.deepEqual([a.args, a.child.stdin], [b.args, b.child.stdin])
+  a.child.ask('call', CALL)
+  await flush()
+  assert.deepEqual(a.child.answer('call'), { subtype: 'error', request_id: 'call', error: 'not supported by this host' })
+})
+
+test('a thread process that started without the tool is not told about it when the server switches tasks on', async () => {
+  let on = false
+  const r = rig(async () => ok, disk(), () => on)
+  r.manager.turn(turn())
+  await flush()
+  const { child } = r.spawned[0]!
+  child.frame({ type: 'system', subtype: 'init', session_id: FORK })
+  child.frame({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Hi.' }] } })
+  child.frame({ type: 'result', subtype: 'success', is_error: false, result: 'Hi.' })
+  on = true
+  r.manager.turn(turn('start', 'p2'))
+  await flush()
+  assert.equal(r.spawned.length, 1)
+  assert.equal(child.stdin.some((line) => line.includes('update_task')), false)
+})
+
+test('a call is over with its turn: the tool is told, so a wait does not outlive it', async () => {
+  let still: (() => boolean) | undefined
+  const r = rig(async (_args, stillRuns) => { still = stillRuns; return ok })
+  r.manager.turn(turn())
+  await flush()
+  const { child } = r.spawned[0]!
+  child.frame({ type: 'system', subtype: 'init', session_id: FORK })
+  child.ask('call', CALL)
+  await flush()
+  assert.equal(still!(), true)
+  child.frame({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Booked.' }] } })
+  child.frame({ type: 'result', subtype: 'success', is_error: false, result: 'Booked.' })
+  assert.equal(still!(), false, 'the turn ended')
+
+  const closed = rig(async (_args, stillRuns) => { still = stillRuns; return ok })
+  closed.manager.turn(turn())
+  await flush()
+  closed.spawned[0]!.child.ask('call', CALL)
+  await flush()
+  assert.equal(still!(), true)
+  void closed.manager.close({ rootId: '101', removeWorktree: true })
+  assert.equal(still!(), false, 'the thread was deleted')
+
+  const stopped = rig(async (_args, stillRuns) => { still = stillRuns; return ok })
+  stopped.manager.turn(turn())
+  await flush()
+  stopped.spawned[0]!.child.ask('call', CALL)
+  await flush()
+  void stopped.manager.stopAll()
+  assert.equal(still!(), false, 'the daemon is stopping')
 })
 
 test('the lane lists update_task and nothing else, and cannot prepare a task', async () => {

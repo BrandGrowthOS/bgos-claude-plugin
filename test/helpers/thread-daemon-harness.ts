@@ -71,15 +71,16 @@ export interface DaemonHarness {
   /** Pending threads the fake backend lists (GET integrations/threads/pending). */
   pending: Array<Record<string, unknown>>
   emit(event: string, payload: unknown): void
-  threadTurn(input: { rpcId: string; chatId: string; rootId: string; replyId: string; text: string; mode?: string }): void
+  threadTurn(input: { rpcId: string; chatId: string; rootId: string; replyId: string; text: string; mode?: string; taskId?: string }): void
   /** The owner writes in the main chat: stored, and pushed on the socket like the backend does. Answers its id. */
   pushChatMessage(text: string): number
   /** The channel notifications the daemon sent Claude Code (main chat messages handed to the session). */
   channelCards: Array<{ messageId: number; content: string; at: number }>
   /** The daemon's process id. */
   pid: number | null
-  /** The tools the daemon listed to the main session. */
+  /** The tools the daemon listed to the main session, and the instructions it gave it. */
   tools: string[]
+  instructions: string
   tail(): string
   close(): Promise<void>
 }
@@ -98,6 +99,8 @@ export interface HarnessOptions {
   execPath?: string
   /** The main session starts a background `sleep` and keeps running, so a thread forks a session with a live background task. */
   mainBackgroundTask?: boolean
+  /** The stand in backend's capabilities reply says `agentTasks: true`. */
+  agentTasks?: boolean
   /** What the stand in backend answers a write with, undefined for its usual `{}`. */
   answerBackend?: (post: Post) => unknown
   /** What the stand in model says, undefined for its usual text. */
@@ -207,6 +210,7 @@ export async function startDaemonHarness(opts: HarnessOptions): Promise<DaemonHa
         return res.end(JSON.stringify({ chats: [{ id: MAIN_CHAT, assistantId: ASSISTANT_ID, kind: 'main', userId: USER_ID }] }))
       }
       if (req.method === 'GET' && path === 'meetings') return res.end('[]')
+      if (req.method === 'GET' && path === 'integrations/capabilities' && opts.agentTasks) return res.end('{"agentTasks":true}')
       if (req.method === 'GET' && path === 'integrations/threads/pending') return res.end(JSON.stringify({ turns: pending }))
       const history = /^chats\/(\d+)\/messages$/.exec(path)
       if (req.method === 'GET' && history) {
@@ -357,7 +361,7 @@ export async function startDaemonHarness(opts: HarnessOptions): Promise<DaemonHa
         op: 'thread_turn',
         assistantId: ASSISTANT_ID,
         chatId: t.chatId,
-        payload: { chatId: t.chatId, rootId: t.rootId, replyId: t.replyId, mode: t.mode ?? 'start', text: t.text, title: 'A thread', rootText: 'The root message' },
+        payload: { chatId: t.chatId, rootId: t.rootId, replyId: t.replyId, mode: t.mode ?? 'start', text: t.text, title: 'A thread', rootText: 'The root message', ...(t.taskId === undefined ? {} : { taskId: t.taskId }) },
       })
     },
     pushChatMessage: (text) => {
@@ -368,6 +372,7 @@ export async function startDaemonHarness(opts: HarnessOptions): Promise<DaemonHa
     },
     pid: null,
     tools: [],
+    instructions: '',
     tail: () => `\nposts: ${JSON.stringify(posts.map((p) => ({ path: p.path, body: p.body })).slice(-12))}\nstderr tail:\n${stderr.slice(-25).join('\n')}`,
     close: async () => {
       await client.close().catch(() => {})
@@ -384,6 +389,7 @@ export async function startDaemonHarness(opts: HarnessOptions): Promise<DaemonHa
   await client.connect(transport)
   harness.pid = transport.pid
   harness.tools = (await client.listTools()).tools.map((tool) => tool.name)
+  harness.instructions = client.getInstructions() ?? ''
   await waitFor(() => connected && stderr.some((l) => l.includes('startup complete: polling armed')), 60_000)
   if (!connected) {
     await harness.close()

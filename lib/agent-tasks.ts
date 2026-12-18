@@ -6,7 +6,12 @@
  * it in the app. This file checks the server's limits before the network, sends
  * the two calls and reads the answer back as the server's own words: its line,
  * then its link, then the id. It never builds a link, and it never repeats what
- * the model wrote, so a secret the server masked stays masked.
+ * the model wrote, so a secret the server masked stays masked. What the server
+ * says is bounded too: one short line with nothing hidden in it, and one link,
+ * to this task in the owner's own chat, or none.
+ *
+ * Nothing here is listed, told or served until the server says it has tasks
+ * (createServerTasksSwitch: `agentTasks: true` in its capabilities reply).
  *
  *   prepare_task  POST  integrations/assistants/:assistantId/tasks
  *   update_task   PATCH integrations/assistants/:assistantId/tasks/:taskId
@@ -19,7 +24,8 @@
  * only the owner has tasks.
  *
  * Both calls answer 200 with {ok, line, ...}. A 404 is a server from before
- * tasks. A 429 is waited out once, for as long as the answer says.
+ * tasks. A 429 is waited out once, for as long as the answer says, and the call
+ * goes out again only while the turn it belongs to still runs.
  *
  * Erasable TypeScript only (no enums, no parameter properties).
  */
@@ -55,14 +61,36 @@ export const TASK_WAIT_MAX_SECONDS = 90
 // ── What the model reads ─────────────────────────────────────────────────────
 
 export const TASK_OWNER_ONLY = 'Only your owner has tasks, and this turn is not your owner\'s, so nothing was sent. Answer the person in words instead.'
-const UNAVAILABLE = 'Tasks are not available yet on this server, so nothing was saved. Offer your owner the suggestion in plain words instead, with no link, and do not call this tool again in this turn.'
+const UNAVAILABLE_CREATE = 'Tasks are not available yet on this server, so nothing was saved. Offer your owner the suggestion in plain words instead, with no link, and do not call this tool again in this turn.'
+/** An update comes from an agent that did the work: there is nothing to offer, only to tell. */
+const UNAVAILABLE_UPDATE = 'Tasks are not available on this server now, so the update was not saved. Say in your answer how the work stands, and do not call this tool again in this turn.'
 const BUSY = 'The server is taking no more task calls from you right now, so nothing was saved. Go on with your work and do not call this tool again in this turn.'
 const NOT_ACCEPTED = 'The server did not accept this agent\'s connection for tasks, so nothing was saved. Do not call this tool again in this turn.'
-/** Added to the server's own sentence when it refuses. The switch being off arrives as one of these too. */
-const REFUSED_CREATE = 'Nothing was prepared: if it matters, offer it to your owner in plain words instead, with no link, and do not call this tool again in this turn.'
+const TURN_ENDED = 'The turn this call belonged to ended while the server made it wait, so nothing was saved.'
+
+/** Added to the server's own sentence when it refuses. */
 const REFUSED_UPDATE = 'Do not send the same update again.'
-const LOST_CREATE = 'The server\'s answer did not arrive, so the task may exist already. Call prepare_task once more with the same key: the same key never makes a second task.'
-const LOST_UPDATE = 'The server\'s answer did not arrive, so the update may be saved already. Send the same update once more.'
+const REFUSED_CREATE = 'Correct it and call once more with the same key, or offer it in plain words with no link.'
+const REFUSED_CREATE_TWICE = 'Offer it in plain words with no link, and do not call prepare_task for it again in this turn.'
+const STOP_CREATE = 'Offer it in plain words with no link, and do not call this tool again in this turn.'
+const STOP_UPDATE = 'Do not call this tool again in this turn.'
+const STOP_DAY = 'Do not call prepare_task again in this turn.'
+/**
+ * A refusal is `{ok: false, line}` with no code, so the two that no correction
+ * helps are known by the server's own words (backend/src/task-threads:
+ * TASKS_OFF, assertMayWrite and the day's limit in create). Should the server
+ * reword one, it reads as a refusal to correct, once.
+ */
+const SWITCHED_OFF = /^(?:Tasks are not switched on here\.|Your owner has Personal assistant switched off,)/
+const DAY_LIMIT = /^You made \d+ tasks today, the most in one day\./
+
+/** No answer to read. The request may have arrived, so the same one may go out again: it changes nothing twice. */
+const lost = (why: string, create: boolean): string => create
+  ? `${why}, so the task may exist already. Call prepare_task once more with the same key: the same key never makes a second task.`
+  : `${why}, so the update may be saved already. Send the same update once more.`
+const NO_ANSWER = 'The server\'s answer did not arrive'
+const SERVER_ERROR = 'The server answered with an error'
+const UNREADABLE = 'The server\'s answer could not be read'
 
 const text = (description: string, maxLength: number, minLength = 1) => ({ type: 'string', minLength, maxLength, description })
 const orNull = (description: string, maxLength: number) => ({ type: ['string', 'null'], maxLength, description })
@@ -187,6 +215,49 @@ export const UPDATE_TASK_DECL = {
 
 export const TASK_TOOL_DECLS = [PREPARE_TASK_DECL, UPDATE_TASK_DECL]
 
+/** The section of the session's instructions about tasks. It ends on an empty line, as each of them does. */
+export const TASKS_INSTRUCTIONS = `## Tasks for your owner (prepare_task / update_task)
+
+A task is a real decision, or a piece of work you already did the
+groundwork for, that your owner can open and follow on its own. Never a
+list item or a reminder, and at most three in a morning. Prepare it with
+\`prepare_task\`, then put the link it answers in your message. The words
+between the brackets are yours; never build the link yourself, and write
+none when the answer gives none. After you did the work, finish with
+\`update_task\`. When tasks are not available, offer the suggestion in
+plain words and do not call the tool again in that turn.
+`
+
+/** The instructions with that section in its place, before the goal loop's. */
+export function withTaskInstructions(instructions: string): string {
+  const at = instructions.indexOf('## Keep working (the goal loop)')
+  return at < 0 ? `${instructions}\n\n${TASKS_INSTRUCTIONS}` : `${instructions.slice(0, at)}${TASKS_INSTRUCTIONS}\n${instructions.slice(at)}`
+}
+
+// ── The server's switch ──────────────────────────────────────────────────────
+
+/** Whether a capabilities reply says this agent has tasks: `agentTasks: true`, and nothing else is a yes. */
+export function serverAgentTasksOf(body: unknown): boolean {
+  return body !== null && typeof body === 'object' && !Array.isArray(body) && (body as { agentTasks?: unknown }).agentTasks === true
+}
+
+/**
+ * The switch as the daemon keeps it: off until a capabilities reply says on. A
+ * read that failed (null) is no answer and changes nothing. Says each change once.
+ */
+export function createServerTasksSwitch({ log = () => {} }: { log?: (line: string) => void } = {}) {
+  let on = false
+  return {
+    on: () => on,
+    note(body: unknown): void {
+      if (body === null || body === undefined) return
+      const next = serverAgentTasksOf(body)
+      if (next !== on) log(`agent tasks: the server says ${next ? 'on' : 'off'}`)
+      on = next
+    },
+  }
+}
+
 // ── The body: checked, trimmed, in the contract's order ──────────────────────
 
 type Row = Record<string, unknown>
@@ -224,13 +295,13 @@ function optional(faults: Faults, name: string, value: unknown, max: number, at 
 function noOtherFields(faults: Faults, row: Row, known: readonly string[], at = ''): void {
   for (const name of Object.keys(row)) {
     if (known.includes(name)) continue
-    // A name that does not look like one is not repeated.
-    const said = /^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(name) ? `here is no field named ${name}.` : 'here is a field this tool does not have.'
+    // Only a short name of plain letters is repeated: a token has digits, dashes or length.
+    const said = /^[A-Za-z][A-Za-z_]{0,23}$/.test(name) ? `here is no field named ${name}.` : 'here is a field this tool does not have.'
     faults.add(`${at ? 't' : 'T'}${said}`, at)
   }
 }
 
-const INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/
+const INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,6})?)?(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/
 
 /** A real calendar day and clock time, with its time zone. */
 function isInstant(value: string): boolean {
@@ -379,18 +450,90 @@ export function buildUpdateTask(args: Row): { taskId: string; body: Row; faults:
   return { taskId: String(taskId), body: out, faults: faults.list }
 }
 
+// ── What the server says, before the model reads it ──────────────────────────
+
+const SENTENCE_MAX = 300
+const ESCAPE_CODES = /\u001B\[[0-?]*[ -/]*[@-~]/g
+const HIDDEN = /[\p{Cf}\p{Co}\p{Cs}\p{Default_Ignorable_Code_Point}]/gu
+const BLANK = /[\p{Cc}\p{Z}\s]+/gu
+
+/** One line of at most SENTENCE_MAX characters, with no control and no hidden character in it. */
+function plain(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  // Cut first: an answer may be very long. Four times the limit leaves room for what is taken out.
+  // Hidden ones go before the blanks: \s counts U+FEFF as one.
+  const line = value.slice(0, SENTENCE_MAX * 4).replace(HIDDEN, '').replace(ESCAPE_CODES, '').replace(BLANK, ' ').trim()
+  const characters = [...line]
+  return characters.length <= SENTENCE_MAX ? line : `${characters.slice(0, SENTENCE_MAX - 3).join('').trimEnd()}...`
+}
+
+/** A sentence of the server, or '' when it carries a link: the only link is the task's own, on its own line. */
+function sentence(value: unknown): string {
+  const line = plain(value)
+  return /:\/\/|\]\(|\bwww\./i.test(line) ? '' : line
+}
+
+/** Words that stay inside the brackets of a link: no link, address, escape or lone backtick, and every bracket closes. */
+function staysInBrackets(words: string): boolean {
+  if (/\\|:\/\/|\]\(|<[a-z][a-z0-9+.-]*:|<[^<>\s]*@|\bwww\./i.test(words)) return false
+  if ((words.match(/`/g) ?? []).length % 2 !== 0) return false
+  let open = 0
+  for (const c of words) {
+    if (c === '[') open++
+    else if (c === ']' && --open < 0) return false
+  }
+  return open === 0
+}
+
+/** The answer's link when it is one link to this task, in the task's own chat and the owner's, else ''. */
+function linkOf(json: Row, task: Row, taskId: number | null, isOwnChat: (chatId: string) => boolean): string {
+  if (json.offered !== true || taskId === null) return ''
+  const link = plain(json.link)
+  const parts = /^\[([^\r\n]+)\]\(bgos:\/\/task\/([1-9]\d{0,15})\/([1-9]\d{0,15})\)$/.exec(link)
+  if (!parts || parts[1]!.trim() === '' || !staysInBrackets(parts[1]!) || Number(parts[3]) !== taskId) return ''
+  if (!isOwnChat(parts[2]!) || (task.chatId !== undefined && String(task.chatId) !== parts[2])) return ''
+  return link
+}
+
 // ── The call and its answer ──────────────────────────────────────────────────
 
 export type TaskToolResult = { content: Array<{ type: 'text'; text: string }>; isError?: boolean }
+
+/** How often the server refused each key in the turn that runs now. */
+export class TaskRefusals {
+  private turnId = ''
+  private readonly keys = new Map<string, number>()
+
+  count(turnId: string, key: string): number {
+    if (turnId !== this.turnId) {
+      this.turnId = turnId
+      this.keys.clear()
+    }
+    return this.keys.get(key) ?? 0
+  }
+
+  note(turnId: string, key: string): number {
+    const times = this.count(turnId, key) + 1
+    this.keys.set(key, times)
+    return times
+  }
+}
 
 export interface TaskToolDeps {
   assistantId: string
   ownerId: string
   /** Who the gate says this turn acts for. */
   actingUserId: string
+  /** The owner's own chat with this agent: the only chat a task's link may lead to. */
+  isOwnChat(chatId: string): boolean
+  /** The turn the gate admitted, for `refusals`. */
+  turnId: string
+  refusals: TaskRefusals
+  /** False once that turn, the thread or the daemon is over: a call that waited is not sent then. */
+  stillRuns(): boolean
   /** The API base, as server.ts keeps it. */
   apiBase: string
-  /** The pairing credential, as every mission tool sends it. */
+  /** The pairing credential and, on a turn that is not the owner's, who it acts for, as every mission tool sends them. */
   authHeaders: Record<string, string>
   timeoutMs: number
   /** server.ts bgosCall: one bounded request. */
@@ -401,7 +544,6 @@ export interface TaskToolDeps {
 }
 
 const said = (words: string, isError = false): TaskToolResult => ({ content: [{ type: 'text', text: words }], ...(isError ? { isError: true } : {}) })
-const words = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
 
 interface Answer { status: number; retryAfter: string | null; raw: string; json: Row | null }
 
@@ -414,16 +556,58 @@ function waitSeconds(answer: Answer): number | null {
   return null
 }
 
-/** The server's line, then its link when it offered the task, then the id, then the option the owner picked. */
-function readAnswer(json: Row): string {
-  const task = isRow(json.task) ? json.task : {}
-  const picked = isRow(task.answer) ? words(task.answer.title) : ''
+/** The option the owner picked, as the server keeps it: the answer of the task's question. */
+function pickedOption(task: Row): string {
+  const answer = isRow(task.question) && isRow(task.question.answer) ? task.question.answer : null
+  if (answer === null) return ''
+  const title = sentence(answer.title)
+  if (title !== '') return title
+  // A title that holds a link is not repeated: the option is named by its place.
+  const place = ['a', 'b', 'c', 'd'].indexOf(String(answer.optionId))
+  return place < 0 ? '' : `option ${place + 1} of your question`
+}
+
+/** Words the agent sent that the server does not keep in the state the task is in, and drops without saying so. */
+function notKept(sent: Row, task: Row): string[] {
+  const dropped = (name: string) => typeof sent[name] === 'string' && sent[name] !== '' && task[name] === null
   return [
-    words(json.line),
-    json.offered === true ? words(json.link) : '',
-    isWholeNumber(task.id) ? `Task id: ${task.id}` : '',
+    dropped('statusWord') ? 'The statusWord was not kept: only a task in state working has one.' : '',
+    dropped('closedNote') ? 'The closedNote was not kept: only a closed task has one. Send it with state done.' : '',
+  ]
+}
+
+/** The server's line, then its link when it offered the task, then the id, then what else the agent has to know. */
+function readAnswer(json: Row, create: boolean, updated: number | null, sent: Row, isOwnChat: (chatId: string) => boolean): string {
+  const task = isRow(json.task) ? json.task : {}
+  // An update is about the task it named, whatever the answer says.
+  const id = updated ?? (isWholeNumber(task.id) ? task.id : null)
+  const name = id === null ? 'The task' : `Task ${id}`
+  let line = sentence(json.line) || `${name} is saved.`
+  let link = linkOf(json, task, id, isOwnChat)
+  if (create && (task.state === 'done' || task.state === 'done_elsewhere')) {
+    const closed = `${name} is closed already${task.closedBy === 'owner' ? ': your owner marked it done' : ''}.`
+    line = `${closed} It needs no link, so write none. New work is a new task, with a key of its own.`
+    link = ''
+  } else if (json.offered === true && link === '') {
+    line = `${name} is saved, but there is no link for it that you can use. Write none: name the task in plain words and say it waits in your owner's list.`
+  }
+  const picked = pickedOption(task)
+  return [
+    line,
+    link,
+    id === null ? '' : `Task id: ${id}`,
     picked ? `Your owner picked: ${picked}` : '',
+    ...notKept(sent, task),
   ].filter((part) => part !== '').join('\n')
+}
+
+/** The server's refusal, then what to do: correct it once, or stop where no correction helps. */
+function refusal(line: string, create: boolean, key: string, deps: TaskToolDeps): string {
+  const words = /[.!?]$/.test(line) ? line : `${line}.`
+  if (SWITCHED_OFF.test(words)) return `${words} ${create ? STOP_CREATE : STOP_UPDATE}`
+  if (!create) return `${words} ${REFUSED_UPDATE}`
+  if (DAY_LIMIT.test(words)) return `${words} ${STOP_DAY}`
+  return `${words} ${deps.refusals.note(deps.turnId, key) === 1 ? REFUSED_CREATE : REFUSED_CREATE_TWICE}`
 }
 
 export async function handleTaskTool(name: string, args: Record<string, unknown>, deps: TaskToolDeps): Promise<TaskToolResult> {
@@ -431,6 +615,8 @@ export async function handleTaskTool(name: string, args: Record<string, unknown>
   const create = name === PREPARE_TASK
   const built = create ? { taskId: '', ...buildPrepareTask(args) } : buildUpdateTask(args)
   if (built.faults.length > 0) return said(`Nothing was sent. ${built.faults.join(' ')}`, true)
+  const key = String(built.body.key ?? '')
+  if (create && deps.refusals.count(deps.turnId, key) >= 2) return said(`Nothing was sent: the server refused this task twice in this turn. ${REFUSED_CREATE_TWICE}`, true)
 
   const method = create ? 'POST' : 'PATCH'
   const path = `integrations/assistants/${encodeURIComponent(deps.assistantId)}/tasks${create ? '' : `/${built.taskId}`}`
@@ -457,22 +643,27 @@ export async function handleTaskTool(name: string, args: Record<string, unknown>
     if (wait !== null) {
       deps.log?.(`${name}: the server asked to wait ${wait} s, then one more try`)
       await deps.sleep(wait * 1_000)
+      if (!deps.stillRuns()) return said(TURN_ENDED, true)
       answer = await send()
     }
   } catch {
     // No answer, or none in time. The request may have arrived, so nothing is sent again from here.
     deps.log?.(`${name}: the server's answer did not arrive`)
-    return said(create ? LOST_CREATE : LOST_UPDATE, true)
+    return said(lost(NO_ANSWER, create), true)
   }
 
   const { status, json } = answer
   if (status !== 200) deps.log?.(`${name}: the server answered ${status}`)
-  if (status === 404) return said(UNAVAILABLE, true)
+  if (status === 404) return said(create ? UNAVAILABLE_CREATE : UNAVAILABLE_UPDATE, true)
   if (status === 429) return said(BUSY, true)
   if (status === 401 || status === 403) return said(NOT_ACCEPTED, true)
-  if (status >= 400 && status < 500) return said(`The server refused this and nothing was saved: ${errorBodyText(answer.raw)}`, true)
-  if (status >= 300 || json === null || words(json.line) === '') return said(create ? LOST_CREATE : LOST_UPDATE, true)
-  if (json.ok !== true) return said(`${words(json.line)} ${create ? REFUSED_CREATE : REFUSED_UPDATE}`, true)
-  deps.log?.(`${name}: task #${String((json.task as Row | undefined)?.id ?? '?')}${json.offered === true ? ', offered' : ''}`)
-  return said(readAnswer(json))
+  if (status >= 500) return said(lost(SERVER_ERROR, create), true)
+  if (status >= 400) {
+    const why = sentence(errorBodyText(answer.raw))
+    return said(refusal(`The server refused this and nothing was saved${why ? `: ${why}` : ''}`, create, key, deps), true)
+  }
+  if (status >= 300 || json === null || plain(json.line) === '') return said(lost(UNREADABLE, create), true)
+  if (json.ok !== true) return said(refusal(sentence(json.line) || 'The server refused this.', create, key, deps), true)
+  deps.log?.(`${name}: task #${isRow(json.task) && isWholeNumber(json.task.id) ? json.task.id : '?'}${json.offered === true ? ', offered' : ''}`)
+  return said(readAnswer(json, create, create ? null : Number(built.taskId), built.body, deps.isOwnChat))
 }

@@ -227,7 +227,7 @@ import { ARTIFACT_TOOL_DECLS, handleArtifactTool } from './lib/artifacts-tools.j
 import { VAULT_TOOL_DECLS, handleVaultTool } from './lib/vault-tools.js'
 import { MAKE_ASSIGNED_IMAGE, VAULT_KEY_TOOL_DECLS, admitAssignedImageTurn, createAssignedImageTool, vaultKeyUseEnabled } from './lib/vault-key/tool.mjs'
 import { APPS_TOOL_DECLS, handleAppsTool } from './lib/apps-tools.js'
-import { TASK_TOOL_DECLS, UPDATE_TASK, handleTaskTool, type TaskToolDeps } from './lib/agent-tasks.js'
+import { TASK_TOOL_DECLS, TaskRefusals, UPDATE_TASK, createServerTasksSwitch, handleTaskTool, withTaskInstructions, type TaskToolDeps, type TaskToolResult } from './lib/agent-tasks.js'
 import { readHostRecord, vaultHostDir } from './lib/vault-host.mjs'
 import { ensureAutoHost } from './lib/vault-host-auto.mjs'
 import { createScheduleGrantRuns, holdChannelCardsDuringGrantedRun, requireBoardsTurn, scheduleGrantOf } from './lib/schedule-grant-run.mjs'
@@ -1862,6 +1862,13 @@ let cachedCapabilities: ServedCapabilities | null = null
 // owner's turn and treats an unstamped voice card as it always did. Off at boot, off when the fetch fails, and read
 // again on every socket connect, since the switch only changes with a backend restart.
 const serverQuiet = createServerQuietSwitch({ log })
+// Task Threads (lib/agent-tasks.ts): the same reply says `agentTasks: true` while this agent has tasks. Until it does,
+// nothing here names one. A thread asks this when its process starts. What the main session is told is settled once,
+// before it connects (taskToolsListed): its instructions and its tool list go out once, so a later yes is the next start's.
+const serverTasks = createServerTasksSwitch({ log })
+let taskToolsListed: typeof TASK_TOOL_DECLS = []
+/** The longest a start waits for that answer. The request itself goes on (STARTUP_WARMUP_TIMEOUT_MS). */
+const TASKS_ANSWER_WAIT_MS = 5_000
 /** Read the switch again, off on any failure. Never throws, never holds the caller. */
 let capabilityRead = 0
 function refreshServerQuietTurn(): void {
@@ -1873,6 +1880,7 @@ function refreshServerQuietTurn(): void {
       data = await bgosGetCapped(capabilitiesFetchPath(RUNNING_VERSION ?? '0.0.0', []), CAPABILITIES_FETCH_MAX_BYTES, STARTUP_WARMUP_TIMEOUT_MS)
     } catch { /* Off: a server that cannot be asked has not said on. */ }
     serverQuiet.note(data)
+    serverTasks.note(data)
     if (read === capabilityRead && connectionId && connectionId === realtimeSocket?.id) skillSaves.advertise(data)
   })()
 }
@@ -2131,6 +2139,7 @@ async function loadServedCapabilities(): Promise<ServedCapabilities> {
     }
     cachedCapabilities = pickCapabilities(data, declared)
     serverQuiet.note(data)
+    serverTasks.note(data)
     log(
       `Capability canon ready: v${cachedCapabilities.version} ` +
         `(${cachedCapabilities.text.length} chars) [source=${cachedCapabilities.source}]`,
@@ -3945,17 +3954,6 @@ const mcp = new Server(
       'Mini-goals are OUTCOMES, not keystrokes: "Landing page live", not',
       '"open the editor". Never claim progress in prose that you have not',
       'ticked; the card is the source of truth.',
-      '',
-      '## Tasks for your owner (prepare_task / update_task)',
-      '',
-      'A task is a real decision, or a piece of work you already did the',
-      'groundwork for, that your owner can open and follow on its own. Never a',
-      'list item or a reminder, and at most three in a morning. Prepare it with',
-      '`prepare_task`, then put the link it answers in your message. The words',
-      'between the brackets are yours; never build the link yourself, and write',
-      'none when the answer gives none. After you did the work, finish with',
-      '`update_task`. When tasks are not available, offer the suggestion in',
-      'plain words and do not call the tool again in that turn.',
       '',
       '## Keep working (the goal loop)',
       '',
@@ -7180,8 +7178,9 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     // make_assigned_image, listed only while its switch is on (empty otherwise).
     ...VAULT_KEY_TOOLS_LISTED,
     ...APPS_TOOL_DECLS,
-    // Task Threads (lib/agent-tasks.ts): prepare one task for the owner, and update it. Owner turns only.
-    ...TASK_TOOL_DECLS,
+    // Task Threads (lib/agent-tasks.ts): prepare one task for the owner, and update it. Owner turns only, and listed
+    // only when the server said it has tasks (empty otherwise).
+    ...taskToolsListed,
     // Agent email (outgoing email modes, HOAI board row 2dd04488): save a
     // draft for the owner, or send on the owner's own instruction
     // (lib/agent-email-tools.ts). Both always listed; the backend answers
@@ -7315,19 +7314,40 @@ async function handleShowComponent(opts: {
   }
 }
 
-/** What prepare_task and update_task need (lib/agent-tasks.ts), here and in a thread's own session (threadLanes). */
-function taskToolDeps(actingUserId: string): TaskToolDeps {
+const taskRefusals = new TaskRefusals()
+
+/**
+ * What prepare_task and update_task need (lib/agent-tasks.ts), here and in a thread's own session (threadTaskTool).
+ * `turn` is the verified turn: the tool refuses one that is not the owner's, and the headers name its person, as every
+ * mission tool's do, so the server refuses it too.
+ */
+function taskToolDeps(turn: { actingUserId: string; turnId: string; headers: Record<string, string> }, stillRuns: () => boolean): TaskToolDeps {
   return {
     assistantId: ASSISTANT_ID,
     ownerId: USER_ID,
-    actingUserId,
+    actingUserId: turn.actingUserId,
+    isOwnChat: (chatId) => mainChatIds.includes(chatId) && !chatOwnership.isOthers(chatId),
+    turnId: turn.turnId,
+    refusals: taskRefusals,
+    stillRuns: () => lockHeld && !daemonStopping && stillRuns(),
     apiBase: API_BASE,
-    authHeaders: authHeaders(AUTH),
+    authHeaders: { ...authHeaders(AUTH), ...turn.headers },
     timeoutMs: HTTP_TIMEOUT_MS,
     call: bgosCall,
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     log,
   }
+}
+
+/**
+ * update_task from a thread's own session. A thread is the owner's alone, and the lane manager lets a call through only
+ * while that thread's own turn runs (lib/thread-lanes.ts), so it is the owner's here.
+ */
+async function threadTaskTool(args: Record<string, unknown>, stillRuns: () => boolean): Promise<TaskToolResult> {
+  if (!lockHeld) {
+    return { content: [{ type: 'text', text: 'This private action did not start because this daemon does not hold the active agent connection.' }], isError: true }
+  }
+  return trackMessageOperation(() => handleTaskTool(UPDATE_TASK, args, taskToolDeps({ actingUserId: USER_ID, turnId: '', headers: {} }, stillRuns)))
 }
 
 mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
@@ -7480,7 +7500,9 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
   }
 
   if (req.params.name === 'prepare_task' || req.params.name === 'update_task') {
-    return handleTaskTool(req.params.name, rawArgs ?? {}, taskToolDeps(privateCall!.actingUserId))
+    const turn = privateCall!
+    const stillRuns = () => privateTurns.current({ markerPaths: PRIVATE_MARKER_PATHS })?.turnId === turn.turnId
+    return handleTaskTool(req.params.name, rawArgs ?? {}, taskToolDeps(turn, stillRuns))
   }
 
   if (req.params.name.startsWith('apps_')) {
@@ -10351,6 +10373,8 @@ function reportStandDownBeforeExit(reason: StandDownReason): void {
 // until the next tick's refresh noticed. Heartbeat on lockHeld, delivery on
 // channelArmed: the lock stays fresh from the moment it is ours.
 let lockHeld = false
+/** This process began to end (main's shutdown): a call that waits sends nothing more. */
+let daemonStopping = false
 /**
  * When this daemon last took the connection (lockHeld or channelArmed turned
  * on): a retire counts how long a card has been seen aside from no earlier
@@ -16613,13 +16637,8 @@ const threadLanes = new ThreadLaneManager({
   home: homedir(),
   configDir: CLAUDE_CONFIG_DIR,
   emptyMcpConfigPath: threadsEmptyMcpConfig,
-  // A thread is the owner's alone, and the manager lets a call through only while that thread's own turn runs.
-  taskTool: async (args) => {
-    if (!lockHeld) {
-      return { content: [{ type: 'text', text: 'This private action did not start because this daemon does not hold the active agent connection.' }], isError: true }
-    }
-    return trackMessageOperation(() => handleTaskTool(UPDATE_TASK, args, taskToolDeps(USER_ID)))
-  },
+  taskTool: threadTaskTool,
+  taskToolOn: () => serverTasks.on(),
   // A lane's Bash reads none of ~/.bgos-agent but this agent's own email files.
   emailFilesDir: pathJoin(EMAIL_FILES_ROOT, String(ASSISTANT_ID)),
   pluginStateDir: process.env.BGOS_PLUGIN_STATE_DIR?.trim() || undefined,
@@ -21813,6 +21832,22 @@ async function main(): Promise<void> {
   // daemon polls forever. Latching costs one boolean and cannot interfere with the real handlers.
   const sawStdinEofDuringStartup = watchStdinEof(process.stdin)
 
+  // Whether this agent has tasks decides what the session is told (taskToolsListed), and that goes out with the first
+  // answer to Claude Code. So the guide's one request starts here, not after the connect, and its answer is waited for,
+  // never past TASKS_ANSWER_WAIT_MS: the warm-up below joins the same request. Nothing Claude Code writes meanwhile is
+  // lost: it waits in stdin.
+  const settled = await Promise.race([
+    loadServedCapabilities().then(() => true, () => true),
+    new Promise<false>((resolve) => setTimeout(() => resolve(false), TASKS_ANSWER_WAIT_MS)),
+  ])
+  if (!settled) log('agent tasks: the server has not said in time whether it has them; this session starts without them')
+  if (serverTasks.on()) {
+    taskToolsListed = TASK_TOOL_DECLS
+    // The SDK takes the instructions at construction only, and this process had no answer then.
+    const told = mcp as unknown as { _instructions?: string }
+    told._instructions = withTaskInstructions(told._instructions ?? '')
+  }
+
   const transport = new StdioServerTransport()
   // The one place a card counts as handed to the session: the write to Claude Code itself, behind every hold and gate,
   // once it resolved (lib/delivery-proof.ts). A card held, dropped on the way or failed never gets here.
@@ -21925,6 +21960,7 @@ async function main(): Promise<void> {
   const shutdown = (cause: ShutdownCause | string, code: number): void => {
     if (shuttingDown) return
     shuttingDown = true
+    daemonStopping = true
     log(describeShutdownCause(cause))
     selfUpdater?.markGracefulStop()
     const workingStopped = stopHookIntake()
