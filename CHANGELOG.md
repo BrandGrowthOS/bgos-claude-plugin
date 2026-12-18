@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.41
+
+When the Claude login on a computer changes, an agent that restarts there stops on Claude Code's "This session belongs to another account" screen. HOAI now answers that screen for you after a Restart or a reboot: it picks "Copy to <the new login> and continue", then "Continue", so your agent comes back on the new Claude login with its chat, and it tells you so in its chat. HOAI does this only when the screen names the login this computer's Claude Code uses now for that agent, which it reads from the agent's own Claude Code settings file, never from a password, token or key file. It never picks Exit, Change login or "don't ask again". If the screen names another login, or its words are not the ones recorded from Claude Code, nothing is pressed and the agent stops with a plain line, as before. If the screen after Copy is not the one HOAI knows, HOAI presses nothing there and the agent stops with a line that says so.
+
+This works for agents on a Mac or on Linux. On Windows, and for an agent that shows this screen while it is already running, HOAI cannot answer it yet: open the agent's window and choose there.
+
 ## 0.92.39
 
 After your agent had handled 200 question cards, it could receive the same answered card again every few seconds and never stop. That is fixed. An agent already stuck this way receives the card one last time after it updates and restarts, then stops. Nothing needs to be edited by hand.

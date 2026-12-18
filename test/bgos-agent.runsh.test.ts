@@ -655,18 +655,38 @@ async function stoppedLineFor(t: TestContext, status: string): Promise<{ line: s
   return { line: stopLines[0]!, box }
 }
 
-test('gatefix2: the "Started as another account" hold says what it is, that HOAI never chooses it, and how the owner chooses', async (t) => {
+test('account rule: an account screen HOAI did not answer, and a confirm screen it stopped on, each say what happened and how the owner chooses', async (t) => {
   if (!ready(t)) return
-  // Review rvgatefix1 finding 4: this hold said "a start up screen HOAI could not read on 3
-  // launches in a row", which is wrong twice: it was read, on the FIRST launch, and refused by rule.
-  const { line, box } = await stoppedLineFor(
-    t,
-    '2026-12-11 09:00:00 outcome=gate-held:account why=gate-refused:account answered=[] screen="Started as another account Logged in as owner-b@example.com 1. Exit Claude Code 2. Change login 3. Copy to owner-b@example.com and continue" tries=3 killed=4242 compact=on\n',
-  )
-  assert.match(line, /STOPPED: agent 42 is not started again\. Claude Code asks which account to continue this session as \("Started as another account"\), and HOAI never chooses that for the owner\./)
-  assert.ok(line.includes(`Open the folder with hoai and choose there: cd "${box.realWorkdir}" && hoai.`), line)
-  assert.match(line, /Then restart the agent: hoai-agent restart --assistant 42$/)
-  assert.doesNotMatch(line, /could not read|3 launches/)
+  // HOAI answers Claude Code's account screen when it names the login this computer uses now for
+  // the agent, in the recorded words (lib/gate-block.tcl, the account rule). A hold on it means it
+  // did not; a hold on the confirm screen means Copy was chosen and the next screen was not the one
+  // HOAI knows. Both are read on the FIRST launch and refused by rule, so never "could not read on
+  // 3 launches", and neither claims a reason HOAI did not check.
+  const cases = [
+    {
+      why: 'gate-refused:account',
+      answered: '',
+      screen: 'This session belongs to another account Started as owner-a@example.com Logged in as owner-c@example.com Exit Claude Code Change login Copy to owner-c@example.com and continue',
+      says: /STOPPED: agent 42 is not started again\. Claude Code asks which login to continue this session on \("This session belongs to another account"\)\. HOAI answers that by itself only when the screen names the login this computer uses now for this agent, in the words HOAI knows, and this one did not\./,
+    },
+    {
+      why: 'gate-refused:copy',
+      answered: 'account',
+      screen: 'Copy this session to owner-c@example.com Continue Go back',
+      says: /STOPPED: agent 42 is not started again\. Claude Code asked which login to continue this session on, and HOAI chose to copy it to the login this computer uses now, but the screen after that did not show the words HOAI knows, so HOAI pressed nothing there\./,
+    },
+  ]
+  for (const { why, answered, screen, says } of cases) {
+    const { line, box } = await stoppedLineFor(
+      t,
+      `2026-01-02 03:04:05 outcome=gate-held:${why.split(':')[1]} why=${why} answered=[${answered}] screen="${screen}" tries=3 killed=4242 compact=on\n`,
+    )
+    assert.match(line, says, why)
+    assert.ok(line.includes(`Open the folder with hoai and choose there: cd "${box.realWorkdir}" && hoai.`), line)
+    assert.match(line, /Then restart the agent: hoai-agent restart --assistant 42$/)
+    assert.doesNotMatch(line, /could not read|3 launches|never chooses/)
+    assert.doesNotMatch(line, /@/, 'the line names no login')
+  }
 })
 
 test('gatefix2: a hold whose key was pressed and ignored does not say "nothing was pressed"', async (t) => {

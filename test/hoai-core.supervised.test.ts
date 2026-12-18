@@ -124,6 +124,36 @@ test('the person-facing script is unchanged: no launch-status, no supervised exi
   assert.ok(script.trimEnd().endsWith('interact'))
 })
 
+test('person script: after arrows hoai could not read back, it says the selection moved and no Enter went out; every other screen it will not answer, that nothing was pressed', () => {
+  const block = readGateBlock()
+  const tail = buildGateAutoAcceptExpect({ claudePath: 'claude', args: [] }).split(block)[1]!
+  const stuck = tail.indexOf('if {[string match "gate-selection-stuck:*" $hoai_outcome]} {')
+  assert.ok(stuck > 0, tail)
+  const moved = tail.indexOf('hoai moved the selection with the arrow keys and pressed no Enter: check which line is marked before you press Enter.')
+  const nothing = tail.indexOf('Nothing was pressed.')
+  const other = tail.indexOf('} else {', stuck)
+  assert.ok(stuck < moved && moved < other && other < nothing, tail)
+  assert.ok(nothing < tail.indexOf('interact'), tail)
+})
+
+test('expect script: the login this computer uses now for the agent goes to the block as data, before it runs, and only a plain address', () => {
+  const block = readGateBlock()
+  for (const supervised of [{ stateDir: '/s', interactive: false, compact: 'compact=on' }, null]) {
+    const script = buildGateAutoAcceptExpect({ claudePath: 'claude', args: [], supervised, loginEmail: 'owner-b@example.com' })
+    const at = script.indexOf('set hoai_login_email "owner-b@example.com"')
+    assert.ok(at >= 0, script.slice(0, 400))
+    assert.ok(at < script.indexOf(block), 'set before the block reads it')
+  }
+  // Tcl specials in an address are quoted, never evaluated
+  const quoted = buildGateAutoAcceptExpect({ claudePath: 'claude', args: [], gateBlock: '# block', loginEmail: 'a$b@[x].com' })
+  assert.ok(quoted.includes('set hoai_login_email "a\\$b@\\[x\\].com"'), quoted)
+  // no login known, or not one plain address: nothing is set, so the block answers nothing
+  for (const loginEmail of [undefined, null, '', 'owner b@example.com', 'not-an-address', 'owner-b@example.com\n']) {
+    const script = buildGateAutoAcceptExpect({ claudePath: 'claude', args: [], gateBlock: '# block', loginEmail } as never)
+    assert.doesNotMatch(script, /hoai_login_email/, String(loginEmail))
+  }
+})
+
 // -- main() and the loop under HOAI_SUPERVISED ---------------------------------
 
 interface Spawn {
@@ -201,6 +231,24 @@ test('supervised: a pinless folder on a MULTI-agent host launches as the SERVICE
     assert.match(r.spawns[0]!.args[1] ?? '', new RegExp(`\\{--session-id\\} \\{${pin}\\}`), 'the SERVICE agent\'s pin')
     assert.equal(existsSync(join(sb.home, '.bgos-agent', '7', SESSION_ID_FILE_NAME)), false, 'never the other agent\'s')
     assert.doesNotMatch(sb.statusOf('900'), /identity-ambiguous/)
+  } finally {
+    sb.cleanup()
+  }
+})
+
+test('supervised: the launch reads the agent\'s login from its own .claude.json and hands it to the gate block, and not when a key is in its environment', async () => {
+  const sb = sandbox()
+  try {
+    mkdirSync(join(sb.home, '.bgos-agent'), { recursive: true })
+    writeFileSync(join(sb.home, '.bgos-agent', 'credentials-900.json'), '{}')
+    writeFileSync(join(sb.home, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'owner-b@example.com' } }))
+    const r = await runMain(sb)
+    assert.equal(r.code, 0, r.prints.join('\n'))
+    assert.equal(r.spawns[0]!.file, 'expect')
+    assert.match(r.spawns[0]!.args[1] ?? '', /\nset hoai_login_email "owner-b@example\.com"\n/)
+    const keyed = await runMain(sb, { env: { ...SUPERVISED, ANTHROPIC_API_KEY: 'sk-test-not-a-key' } })
+    assert.equal(keyed.code, 0, keyed.prints.join('\n'))
+    assert.doesNotMatch(keyed.spawns[0]!.args[1] ?? '', /\nset hoai_login_email /, 'a key in the environment: the login is not that file\'s')
   } finally {
     sb.cleanup()
   }
