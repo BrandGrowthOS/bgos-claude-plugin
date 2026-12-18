@@ -95,8 +95,9 @@ function isPinnedRoute(route: IdentityRoute | null | undefined): boolean {
 
 /**
  * How often the holder refreshes its heartbeat. Tied to the daemon's existing
- * poll tick (2s) rather than a timer of its own; the throttle below means the
- * refresh actually lands roughly this often regardless of tick cadence.
+ * poll tick (2s); the throttle below means the refresh actually lands roughly
+ * this often regardless of tick cadence. A tick held by a long await is
+ * covered by the lock's own beat (createLockHeartbeat).
  */
 export const LOCK_HEARTBEAT_INTERVAL_MS = 5_000
 
@@ -215,6 +216,10 @@ export function serializeLockRecord(record: LockRecord): string {
  *
  *   - No record on disk           -> acquire ('unlocked').
  *   - Record is our own pid       -> acquire ('own'); a re-acquire refreshes.
+ *   - Our channel proven NOT
+ *     loaded, holder recorded
+ *     channelLoaded true, holder
+ *     pid alive                   -> passive, however old the heartbeat.
  *   - Heartbeat older than window -> acquire ('stale'); the holder stopped
  *                                    refreshing (backstop, survives pid reuse).
  *   - Heartbeat fresh, holder pid
@@ -254,7 +259,13 @@ export function serializeLockRecord(record: LockRecord): string {
  * Staleness is checked BEFORE pid-liveness on purpose: a stale record whose
  * pid was recycled by some unrelated process would look "alive" to a pid probe
  * and wrongly pin us passive, so the timestamp gets the first and final say on
- * the backstop path.
+ * the backstop path. With one exception: a daemon whose channel is proven not
+ * loaded asks the pid first when the holder recorded its channel loaded. A
+ * holder's heartbeat also stops while it is alive and delivering (its poll
+ * tick held by one long await), and a scheduled `claude -p` in the agent's
+ * folder took the lock then, with the folder and the hook spool. A recycled
+ * pid can now keep such a daemon passive, which costs nothing: it could not
+ * deliver anyway.
  */
 export function decideLockAction(input: {
   existing: LockRecord | null
@@ -271,7 +282,12 @@ export function decideLockAction(input: {
   const { existing, now, selfPid, stalenessMs, isHolderAlive } = input
   if (!existing) return { action: 'acquire', reason: 'unlocked' }
   if (existing.pid === selfPid) return { action: 'acquire', reason: 'own' }
-  if (now - existing.heartbeatAt >= stalenessMs) {
+  // A daemon proven unable to deliver never takes a live channel, not even on
+  // an old heartbeat: a holder's tick held by one long await stops its
+  // heartbeat while it still delivers. Asked before the stale rule (see below).
+  const cannotTakeLiveChannel =
+    input.selfChannelLoaded === false && existing.channelLoaded === true && isHolderAlive(existing.pid)
+  if (!cannotTakeLiveChannel && now - existing.heartbeatAt >= stalenessMs) {
     return { action: 'acquire', reason: 'stale' }
   }
   if (!isHolderAlive(existing.pid)) {
@@ -316,6 +332,77 @@ export function shouldHeartbeatNow(input: {
 }): boolean {
   if (input.lastAt === null) return true
   return input.now - input.lastAt >= input.intervalMs
+}
+
+/** How often the lock's own beat looks (createLockHeartbeat). */
+export const LOCK_BEAT_CHECK_MS = 1_000
+
+/** How long the tick may go without a refresh before the beat makes one: two
+ *  heartbeat intervals. A running tick refreshes about every 6 s, so it never
+ *  gets here; a held tick's lock is refreshed by 11 s, inside the 15 s window. */
+export const LOCK_BEAT_OVERDUE_MS = 2 * LOCK_HEARTBEAT_INTERVAL_MS
+
+export interface LockHeartbeat {
+  /** Start looking. A second start while running does nothing. */
+  start(): void
+  /** Stop looking. Safe when not running. */
+  stop(): void
+}
+
+/**
+ * The lock's own beat, beside the poll tick. The tick refreshes the lock as its
+ * first step and is rescheduled only once its awaits finish, so one long await
+ * (a delivery waiting on a busy session) stopped the refresh, and at the
+ * staleness window a rival read a live holder as gone and took its lock.
+ *
+ * This looks every LOCK_BEAT_CHECK_MS and calls `beat` (the daemon passes the
+ * tick's own refresh, with its throttle and its stand down) only once the last
+ * refresh, `lastAt`, is LOCK_BEAT_OVERDUE_MS old, or there has been none. So in
+ * normal running every refresh stays the tick's, and with it the beacon, which
+ * only a delivering tick may touch: a held tick keeps its lock here, never the
+ * beacon. A beat that throws is swallowed; the lock code logs its own trouble.
+ */
+export function createLockHeartbeat(opts: {
+  beat: (now: number) => unknown
+  lastAt: () => number | null
+  now?: () => number
+  everyMs?: number
+  overdueMs?: number
+  setTimer?: (fire: () => void, ms: number) => unknown
+  clearTimer?: (handle: unknown) => void
+}): LockHeartbeat {
+  const now = opts.now ?? (() => Date.now())
+  const everyMs = opts.everyMs ?? LOCK_BEAT_CHECK_MS
+  const overdueMs = opts.overdueMs ?? LOCK_BEAT_OVERDUE_MS
+  const setTimer =
+    opts.setTimer ??
+    ((fire: () => void, ms: number) => {
+      const handle = setInterval(fire, ms)
+      handle.unref?.()
+      return handle
+    })
+  const clearTimer = opts.clearTimer ?? ((handle: unknown) => clearInterval(handle as ReturnType<typeof setInterval>))
+  let handle: unknown = null
+  const look = () => {
+    const at = now()
+    const last = opts.lastAt()
+    if (last !== null && at - last < overdueMs) return
+    try {
+      opts.beat(at)
+    } catch {
+      /* the lock code logs its own trouble */
+    }
+  }
+  return {
+    start() {
+      if (handle === null) handle = setTimer(look, everyMs)
+    },
+    stop() {
+      if (handle === null) return
+      clearTimer(handle)
+      handle = null
+    },
+  }
 }
 
 /** The lock file path for a resolved credentials file. */
@@ -749,8 +836,7 @@ export function formatPassiveBanner(holderPid: number | undefined, yieldReason =
   return (
     `passive: the pairing is already held by ${who} on this host, so this ` +
     `daemon will NOT connect the pairing channel (its MCP tools stay available). ` +
-    (yieldReason
-      ? `${yieldReason[0].toUpperCase()}${yieldReason.slice(1)}. It takes over only if that holder exits or stops heartbeating.`
-      : `It will take over automatically if that holder exits.`)
+    (yieldReason ? `${yieldReason[0].toUpperCase()}${yieldReason.slice(1)}. ` : '') +
+    `It will take over automatically if that holder exits.`
   )
 }
