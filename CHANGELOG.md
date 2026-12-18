@@ -10,6 +10,16 @@ A thread can now update its task when the work is done. When the server says whi
 
 This needs a server with tasks switched on for your agent. Until the server says so, nothing changes: your agent has no new tool and is told nothing about tasks. When they are switched on later, your agent has them after its next restart at the latest. An agent now waits up to 5 seconds at its start for the server to say whether it has tasks; if no answer comes in that time, it starts without them.
 
+## 0.92.48
+
+The automatic updates switch in the HOAI app, under Settings, Updates, now reaches your agents. Turn it off and your agents stop updating by themselves, while Update now keeps working. Turn it on and they update by themselves again. It takes effect without a restart, and nothing changes for you until you press it.
+
+If updates were turned off on a computer itself, they stay off there until you press the switch. An agent that runs from a copy of the plugin's code, not from the normal install, keeps that computer's own setting, and the app tells you so.
+
+## 0.92.47
+
+On an agent you share with other people, a press on its buttons in a group or a meeting could show as chosen in the app while the agent never heard it. It happened once another person had written in the group, or had started it. The press now reaches the agent. A press in the private chat of a person you share the agent with still stays out of your own session.
+
 ## 0.92.41
 
 When the Claude login on a computer changes, an agent that restarts there stops on Claude Code's "This session belongs to another account" screen. When HOAI itself brings the agent back (its service after a Restart or a reboot, or a restart asked for from the app or by an update), HOAI now answers that screen for you: it picks "Copy to <the new login> and continue", then "Continue", so your agent comes back on the new Claude login with its chat, and it tells you so in its chat. HOAI does this only when the screen names the login this computer's Claude Code uses now for that agent, which it reads from the agent's own Claude Code settings file, never from a password, token or key file. It never picks Exit, Change login or "don't ask again". If the screen names another login, or does not read as the screen HOAI knows, nothing is pressed and the agent stops with a plain line, as before. If the screen after Copy is not the one HOAI knows, HOAI presses nothing there and the agent stops with a line that says so.
