@@ -83,13 +83,13 @@ test('the order the model gives the fields in does not change the bytes', async 
 test('the contract example of the answer reads as its line, then its link, then the id', async (t) => {
   const r = await rig(t)
   assert.deepEqual(await r.run('prepare_task', EXAMPLE), {
-    text: "Task 41 is ready. Put the link in your message.\n[Nadia's visit](bgos://task/1048/41)\nTask id: 41",
+    text: "Task 41 is ready. Put the link in your message.\n[Sam's visit](bgos://task/500/41)\nTask id: 41",
     isError: false,
   })
 })
 
 test('update_task sends only the fields it was given, in one PATCH, and null clears a field', async (t) => {
-  const r = await rig(t, () => ({ body: { ok: true, line: 'Task 41 is updated.', offered: true, link: '[Visit](bgos://task/1048/41)', task: { id: 41, state: 'working', revision: 4 } } }))
+  const r = await rig(t, () => ({ body: { ok: true, line: 'Task 41 is updated.', offered: true, link: '[Visit](bgos://task/500/41)', task: { id: 41, state: 'working', revision: 4 } } }))
   const answer = await r.run('update_task', { taskId: 41, boardRow: null, statusWord: 'Waits for Thursday', steps: [{ title: 'Pick a time', done: true }, { title: 'Book it', goalId: 2 }], state: 'working' })
   assert.equal(answer.isError, false)
   const [sent] = r.server.requests
@@ -198,7 +198,7 @@ test('limits count characters after trimming, and an emoji is one character', as
 
 test('no place left today: the line and the id, and no link even when one is in the answer', async (t) => {
   const line = 'Task 44 waits in your owner\'s list. Say so in words, for example "I added one more to your list".'
-  const r = await rig(t, (_, n) => ({ body: { ok: true, line, offered: false, ...(n === 2 ? { link: '[x](bgos://task/1048/44)' } : {}), task: { id: 44, state: 'needs_you', revision: 1 } } }))
+  const r = await rig(t, (_, n) => ({ body: { ok: true, line, offered: false, ...(n === 2 ? { link: '[x](bgos://task/500/44)' } : {}), task: { id: 44, state: 'needs_you', revision: 1 } } }))
   for (let i = 0; i < 2; i++) assert.deepEqual(await r.run('prepare_task', EXAMPLE), { text: `${line}\nTask id: 44`, isError: false })
 })
 
@@ -211,9 +211,9 @@ test('an offered task with no link in the answer gets none made up', async (t) =
 
 test('a secret the server masked stays masked: the answer is the server\'s own words, never the model\'s', async (t) => {
   const secret = 'sk-test-made-up-value-0000000000'
-  const r = await rig(t, () => ({ body: { ok: true, line: 'Task 41 is ready. Put the link in your message.', offered: true, link: '[Rotate sk-****](bgos://task/1048/41)', task: { id: 41, title: 'Rotate sk-****' } } }))
+  const r = await rig(t, () => ({ body: { ok: true, line: 'Task 41 is ready. Put the link in your message.', offered: true, link: '[Rotate sk-****](bgos://task/500/41)', task: { id: 41, title: 'Rotate sk-****' } } }))
   const { text } = await r.run('prepare_task', { ...EXAMPLE, title: `Rotate ${secret}` })
-  assert.equal(text, 'Task 41 is ready. Put the link in your message.\n[Rotate sk-****](bgos://task/1048/41)\nTask id: 41')
+  assert.equal(text, 'Task 41 is ready. Put the link in your message.\n[Rotate sk-****](bgos://task/500/41)\nTask id: 41')
   assert.equal(text.includes(secret), false)
   assert.equal(r.logs.join('\n').includes(secret), false, 'the log names no words of a task')
 })

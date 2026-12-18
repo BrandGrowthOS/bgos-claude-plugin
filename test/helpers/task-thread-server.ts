@@ -16,7 +16,7 @@ import type { AddressInfo } from 'node:net'
 /** The contract's example of a create, as it is printed there. */
 export const CREATE_REQUEST = `{
   "key": "nadia-visit-2026-12-18",
-  "title": "Nadia's visit",
+  "title": "Sam's visit",
   "line": "The lake house holds Thursday at 10:00 until noon.",
   "state": "needs_you",
   "dueAt": "2026-12-18T12:00:00+04:00",
@@ -33,7 +33,7 @@ export const CREATE_REQUEST = `{
 
 /** The contract's example of the answer, as it is printed there. */
 export const CREATE_ANSWER = `{"ok": true, "line": "Task 41 is ready. Put the link in your message.", "offered": true,
- "link": "[Nadia's visit](bgos://task/1048/41)", "task": {"id": 41, "state": "needs_you", "revision": 1}}`
+ "link": "[Sam's visit](bgos://task/500/41)", "task": {"id": 41, "state": "needs_you", "revision": 1}}`
 
 export interface TaskRequest {
   method: string
