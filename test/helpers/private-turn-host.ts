@@ -30,6 +30,9 @@ import * as floorState from '../../lib/floor-state.mjs'
 import { daemonFloorFolders, floorKey, markFloorAttached } from '../../lib/floor-state.mjs'
 import * as privateTurn from '../../lib/private-turn.mjs'
 import { createCardDeliveries, createTeachWindows } from '../../lib/skill-origins.ts'
+import { createGroupSummaryQueue, isOwnerCard, withGroupSummaries } from '../../lib/group-summary-queue.ts'
+import { createChatOwnership } from '../../lib/chat-ownership.ts'
+import { createPermissionRequestIds } from '../../lib/permission-request-ids.ts'
 import {
   PRIVATE_TURN_REFUSAL,
   createFireLedger,
@@ -143,6 +146,13 @@ assert.ok(notificationStart > 0 && notificationSource.includes('privateTurns.raw
 const notificationJs = ts.transpileModule(`${notificationSource}\nreturn mcp.notification;`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
 }).outputText
+// server.ts groupNotificationStep, run as it is: the group summaries queued for the owner's next card ride in front of it.
+const groupStepStart = source.indexOf('function groupNotificationStep(')
+const groupStepSource = source.slice(groupStepStart, notificationStart)
+assert.ok(groupStepStart > 0 && groupStepSource.includes('withGroupSummaries(before, taken.items)'), 'the group step of server.ts was found')
+const groupStepJs = ts.transpileModule(`${groupStepSource}\nreturn groupNotificationStep;`, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+}).outputText
 
 /**
  * The clock moves on past this instant, so a marker written before it and a time stamped after it never share one
@@ -165,7 +175,16 @@ export interface Submission { mark: () => void; spool: () => void }
  */
 const lineAt = (line: SpoolLine & { startedAt?: number }) => line.startedAt ?? line.receivedAt
 
-export function agentHost(t: any) {
+/**
+ * `rivals`: that many daemons of the same claude start with the first one and stay passive (host.rivals, host.promote).
+ * `firstTick`: false when the first daemon dies before its first 1 s tick.
+ */
+/**
+ * `voiceStamp`: the server stamps the owner's own voice asks (its VOICE_ASK_STAMP switch on), as server.ts tells the
+ * tracker (voiceCardsUntrusted). `groups`: the main session takes the group lanes' summaries in front of the owner's next
+ * card, through server.ts's own groupNotificationStep (host.groupSummary queues one).
+ */
+export function agentHost(t: any, { rivals: rivalCount = 0, firstTick = true, voiceStamp = false, groups = false }: { rivals?: number, firstTick?: boolean, voiceStamp?: boolean, groups?: boolean } = {}) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'hoai-privturn-')))
   t.after(() => rmSync(base, { recursive: true, force: true }))
   const root = join(base, 'home', '.bgos-plugin-state')
@@ -188,6 +207,10 @@ export function agentHost(t: any) {
   const recorded: string[] = []
 
   let lives = 0
+  // The claude this daemon life serves: this test process, started before the first life, until a restart names a new
+  // claude process, started after the last life's last publish.
+  let claudePid = process.pid
+  let claudeStartedAt = Date.now() - 1000
   // The `at` the current daemon life attached with: none for the first, which attaches exactly as server.ts does (no
   // `now`, markFloorAttachedIfHolder); a fixed one for each later life, another daemon process (restart).
   let lifeAt: number | undefined
@@ -208,12 +231,11 @@ export function agentHost(t: any) {
     attachedSession = entrySession()
     return markFloorAttached({ root, folders, projectDir, sessionId: attachedSession, ...(lifeAt === undefined ? {} : { now: lifeAt }) })
   }
+  /**
+   * One daemon process as server.ts builds it at module load: its tracker, and what it read of the lives before it then
+   * (`seen`). It delivers nothing and drains nothing until it holds the lock (arm).
+   */
   function daemon() {
-    // Each daemon life attaches anew, as server.ts does at its start: a new process, a new `at`, bound to nothing yet.
-    if (lives++ > 0) lifeAt = Date.now() + lives
-    liveSession = null
-    endedSession = null
-    attach()
     const ledger = createFireLedger({ path: firesPath })
     let publish = () => {}
     // Built as server.ts:9146 builds it; the callbacks log as server.ts logs, and a revoke republishes the context.
@@ -224,15 +246,53 @@ export function agentHost(t: any) {
       onBasisChange: () => publish(),
       onReplay: (replay: any) => lines.push((privateTurn as any).privateReplayLine(replay)),
     }
+    if (voiceStamp) options.voiceCardsUntrusted = () => true
     if (typeof (privateTurn as any).privateEndedLine === 'function') options.onEnded = (info: any) => lines.push((privateTurn as any).privateEndedLine(info))
+    // As server.ts: what the lives before this one published, read at module load, before this process publishes.
+    const seen: { prior: unknown } = { prior: null }
+    if (typeof (privateTurn as any).privatePriorLife === 'function') {
+      seen.prior = (privateTurn as any).privatePriorLife(contextPath)
+      const startedAt = claudeStartedAt
+      options.inheritsTurn = () => (privateTurn as any).privateLifeInherits(seen.prior, startedAt)
+    }
     const tracker = createPrivateTurnTracker(options as any)
     const turnChat = createTurnChatTracker()
     publish = () => {
       publishPrivateContext({
         path: contextPath, secret: `pair_${AGENT}`, assistantId: AGENT, ownerUserId: OWNER,
-        claudePid: process.pid, turn: tracker.current({ markerPaths }),
+        claudePid, turn: tracker.current({ markerPaths }),
       })
     }
+    // `at`: the floor `at` this process attaches with, fixed at its first spell (FLOOR_DAEMON_LIFE_AT); `armed` once it had one.
+    return { tracker, turnChat, publish, seen, intake: null as null | ReturnType<typeof startHookIntake>, at: undefined as number | undefined, armed: false }
+  }
+  type Life = ReturnType<typeof daemon>
+
+  // Whether a life that holds the lock has run its first 1 s tick (server.ts AGENT_STATE_TICK_MS) before anything else.
+  let ticked = firstTick
+  /** The process takes the lock (server.ts lockHeld = true): it attaches, publishes, and drains the hook spool. */
+  function arm(life: Life) {
+    // Each spell attaches anew, as server.ts does. A new process: a new `at`, bound to nothing yet. The same process
+    // taking the lock back (a reclaim): its own `at` and binding, as before.
+    if (!life.armed) {
+      if (lives++ > 0) life.at = Date.now() + lives
+      liveSession = null
+      endedSession = null
+      life.armed = true
+    }
+    lifeAt = life.at
+    attach()
+    if (typeof (life.tracker as any).lockGained === 'function') {
+      // server.ts privateLockGained: the lives before this spell read again, the doubt restarted, then one publish.
+      life.seen.prior = (privateTurn as any).privatePriorLife(contextPath)
+      ;(life.tracker as any).lockGained()
+      life.publish()
+    } else if (ticked) {
+      // Before it: only the 1 s tick published, so a life that ran a second had published once.
+      life.publish()
+    }
+    ticked = true
+    const { tracker, turnChat } = life
     const intake = startHookIntake({
       stateRoot: root, projectDir, baseDir: folder, isArmed: () => true,
       // server.ts onHookPayload's private turn statements, then the publish it ends with.
@@ -249,27 +309,48 @@ export function agentHost(t: any) {
           if (began !== 'repeat' && began !== 'replayed' && (began !== 'no-token' || matched !== null)) lines.push(privateBeginLine(began, hookSessionId))
         }
         if (payload.hook_event_name === 'Stop') tracker.end({ at: lineAt(line), startedAt: line?.startedAt, sessionId: hookSessionId })
-        publish()
+        life.publish()
       },
       provesDelivery: (prompt) => turnChat.matchDelivered(prompt) !== null,
       provenTranscript: () => transcript,
       watch: () => null, setIntervalFn: () => ({}), clearIntervalFn: () => {},
     })
     t.after(() => intake.stop())
-    return { tracker, turnChat, intake, publish }
+    life.intake = intake
+    return life
   }
 
-  let life = daemon()
+  // Rival daemons of the same claude (the plugin registered twice), started with the first: passive until promoted.
+  const rivals = Array.from({ length: rivalCount }, () => daemon())
+  let life = arm(daemon())
+  // The group lanes' summaries queued for the main session, kept as server.ts keeps them (in memory here).
+  const groupFiles = new Map<string, string>()
+  const groupSummaries = createGroupSummaryQueue({
+    path: '/groups/main-summaries.json', dir: '/groups',
+    fs: {
+      readFile: (path: string) => { const data = groupFiles.get(path); if (data === undefined) throw new Error('ENOENT'); return data },
+      writeFile: (path: string, data: string) => { groupFiles.set(path, data) },
+      mkdir: () => {},
+      unlink: (path: string) => { groupFiles.delete(path) },
+    },
+  })
+  const groupStep = (tracker: unknown) => new Function(
+    'permissionRequestIds', 'log', 'groupPermissionVerdicts', 'groupSummaries', 'isOwnerCard', 'USER_ID', 'mainChatIds', 'chatOwnership',
+    'withGroupSummaries', 'privateTurns', groupStepJs,
+  )(createPermissionRequestIds(), () => {}, new Map(), groupSummaries, isOwnerCard, OWNER, [String(OWN_CHAT)], createChatOwnership(OWNER), withGroupSummaries, tracker)
   const notify = (content: string, meta: Record<string, string>): string => {
-    const mcp = { notification: (notification: any) => String(notification.params.content) }
+    // The transport resolves as the MCP SDK's does; the card it was handed is what the CLI gets.
+    let sent: string | undefined
+    const mcp = { notification: (notification: any) => { sent = String(notification.params.content); return Promise.resolve() } }
     // The notification chain as server.ts builds it: group threads' step (summaries, lane verdicts) passes every card
     // through with no group lane here, and the scheduled run hold (0.86.20) passes every card unchanged with no run open.
     // The quiet turn hold (2026-11-11) is switched off in this host: its cards are built before they are handed over and
     // these tests pin what the tracker does with a card that DOES reach a turn (a card let in after its five minutes).
     // The hold itself is tested over the real tracker in test/quiet-turn-threats.test.ts.
     const quietTurns = createQuietTurns({ trusted: () => null, deliveryOf: () => null, ownerUserId: OWNER, enabled: () => false })
-    const notification = new Function('mcp', 'groupNotificationStep', 'privateTurns', 'holdChannelCardsDuringGrantedRun', 'scheduleGrantRuns', 'log', 'holdChannelCardsDuringQuietTurn', 'quietTurns', 'teachCards', notificationJs)(mcp, () => null, life.tracker, holdChannelCardsDuringGrantedRun, createScheduleGrantRuns(), () => {}, holdChannelCardsDuringQuietTurn, quietTurns, createCardDeliveries(createTeachWindows()))
-    return notification({ method: 'notifications/claude/channel', params: { content, meta } })
+    const notification = new Function('mcp', 'groupNotificationStep', 'privateTurns', 'holdChannelCardsDuringGrantedRun', 'scheduleGrantRuns', 'log', 'holdChannelCardsDuringQuietTurn', 'quietTurns', 'teachCards', notificationJs)(mcp, groups ? groupStep(life.tracker) : () => null, life.tracker, holdChannelCardsDuringGrantedRun, createScheduleGrantRuns(), () => {}, holdChannelCardsDuringQuietTurn, quietTurns, createCardDeliveries(createTeachWindows()))
+    const result = notification({ method: 'notifications/claude/channel', params: { content, meta } })
+    return sent ?? String(result)
   }
   const payloadOf = (event: string, extra: Record<string, unknown> = {}) =>
     ({ session_id: session, transcript_path: transcript, cwd: folder, hook_event_name: event, permission_mode: 'bypassPermissions', ...extra })
@@ -294,6 +375,8 @@ export function agentHost(t: any) {
     unstamped: false,
     session, markerPaths, lines, recorded, firesPath, root, folder, folders, projectDir,
     get tracker(): any { return life.tracker },
+    /** A group lane paused: its summary waits for the owner's next card in the main session (agentHost `groups`). */
+    groupSummary(summary: string, title = 'Launch team', chatId = '7301') { groupSummaries.add({ chatId, title, summary }) },
     /** A lane delivers a frame (server.ts deliverWsInbound): actor, reason to send, fire key. The card the CLI gets. */
     card(frame: Frame, opts: { backlog?: boolean } = {}): string {
       const senderType = String(frame.senderType ?? 'user')
@@ -459,14 +542,34 @@ export function agentHost(t: any) {
     },
     /** server.ts arms delivery again in the SAME daemon process (each armDelivery, a reclaim): the entry written anew. */
     rearm() { attach() },
-    pump() { life.intake.pump() },
+    pump() { life.intake!.pump() },
     /** The 1 s tick and every hook line republish the signed context (server.ts:15816, :9822). */
     tick() { life.publish() },
-    /** A new daemon process; the CLI resumes the same session. */
-    restart() {
-      life.intake.stop()
-      life = daemon()
+    /** A new daemon process; the CLI resumes the same session, in the same claude or (`newClaude`) a new one. */
+    restart({ newClaude = false }: { newClaude?: boolean } = {}) {
+      life.intake!.stop()
+      if (newClaude) {
+        claudePid = 1_000_000 + lives
+        claudeStartedAt = readPrivateJson(contextPath, 8192).context.updatedAt + 1
+      }
+      life = arm(daemon())
       appendEvent(payloadOf('SessionStart', { source: 'resume' }), { env: hookEnv })
+      host.pump()
+    },
+    /** The rival daemons of the same claude that started with the first one (agentHost `rivals`), passive. */
+    rivals,
+    /** The daemon process that holds the lock now. */
+    holder(): Life { return life },
+    /** Another daemon process of the same claude, started now and passive (the plugin registered twice). */
+    rival(): Life { return daemon() },
+    /**
+     * The holder loses the lock (it died or stood down) and `next`, a passive daemon of the same claude, takes it: a
+     * promotion, or a reclaim when `next` held it before. The same CLI session goes on; no SessionStart.
+     */
+    promote(next: Life) {
+      life.intake?.stop()
+      life.intake = null
+      life = arm(next)
       host.pump()
     },
     /** The signed context the Agent Browser verifies: who it acts for, if live. */

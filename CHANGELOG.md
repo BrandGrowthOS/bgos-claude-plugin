@@ -2,9 +2,23 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.41
+
+Your message is no longer lost when the plugin cannot record whose turn it is. It tries once more, and if that fails too your agent still gets the message, with its private tools (browser, schedules, vault and the like) refused for that turn. Nothing in such a turn runs as you either, also when somebody else sent the message, until the turn is over, whatever you type into it or another Claude session in the same folder does meanwhile, and also when it is the first message after a `/clear`. Only when that cannot be made sure (an earlier turn that cannot be closed, for example) is the message held back, and then your agent's chat says "I could not open your message safely; please send it again." A message that names no chat to say so in is noted in the log instead. If you paste one of your agent's chat cards into a Claude session of your own in that folder, your agent holds back in the same way until that session finishes its turn or ends, and its refusals now say that this is why, since when, and what ends it. A worker whose instructions quote a chat message does the same. A message that arrives on this computer empty or cut short is held back or runs as nobody, and when it cannot be told whose it was your agent asks you in the chat to send it again. An agent still running with the hooks an older version registered holds such an empty message back with only a line in the log, not a word in the chat, until its next launch. If the folder where your agent keeps its state cannot be written (its permissions changed, for example), it tells you so in the chat, once while it lasts. Each failure leaves one line saying why, never your words, in `~/.bgos-plugin-state/private-turn/hook-errors.log`, readable only by you.
+
 ## 0.92.39
 
-Your message is no longer lost when the plugin cannot record whose turn it is. It tries once more, and if that fails too your agent still gets the message, with its private tools (browser, schedules, vault and the like) refused for that turn. Nothing in such a turn runs as you either, also when somebody else sent the message, until the turn is over, whatever you type into it or another Claude session in the same folder does meanwhile, and also when it is the first message after a `/clear`. Only when that cannot be made sure (an earlier turn that cannot be closed, for example) is the message held back, and then your agent's chat says "I could not open your message safely; please send it again." A message that names no chat to say so in is noted in the log instead. If you paste one of your agent's chat cards into a Claude session of your own in that folder, your agent holds back in the same way until that session finishes its turn or ends, and its refusals now say that this is why, since when, and what ends it. A worker whose instructions quote a chat message does the same. A message that arrives on this computer empty or cut short is held back or runs as nobody, and when it cannot be told whose it was your agent asks you in the chat to send it again. If the folder where your agent keeps its state cannot be written (its permissions changed, for example), it tells you so in the chat, once while it lasts. Each failure leaves one line saying why, never your words, in `~/.bgos-plugin-state/private-turn/hook-errors.log`, readable only by you.
+After your agent had handled 200 question cards, it could receive the same answered card again every few seconds and never stop. That is fixed. An agent already stuck this way receives the card one last time after it updates and restarts, then stops. Nothing needs to be edited by hand.
+
+## 0.92.38
+
+Two code comments now describe a past problem without naming a person, an agent number or a date. Nothing about how the plugin works has changed.
+
+## 0.92.37
+
+Your agent now asks you first before it uses the browser, fills from your vault or sends email when someone else's words came in just before your message: an email, another agent's message, someone else's reaction, a summary from one of your group chats, or, when the server checks voice requests, a voice task it could not confirm came from you. A tap on a button your agent posted lets it use the browser or your vault for 90 seconds after you tap it. A tap alone never lets it send email.
+
+After HOAI restarts in the background, your agent asks you first on its current or next task. A freshly started agent is not affected.
 
 ## 0.92.34
 

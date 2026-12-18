@@ -149,9 +149,18 @@ for (const source of ['email', 'peer', 'wake', 'grouped question', 'refused edit
     const signed = privateTurn.readPrivateJson(privateTurn.privateContextPath(host.root, AGENT)).context.basis
     const call = await admitCall(host, 'vault_fill_prepare')
     assert.ok('privateCall' in call)
-    const vault = (call.privateCall as { basis: unknown }).basis
+    const vault = (call.privateCall as { basis: any }).basis
+    // A tap's basis carries the end of its window inside it, signed: the same on both hops, inside the window, and
+    // checked by the receivers, never sent on. What it names is the rest.
+    const tapped = (basis: any) => {
+      if (basis === null) return null
+      const { until, ...named } = basis
+      assert.ok(typeof until === 'number' && Date.now() <= until && until <= Date.now() + privateTurn.PRIVATE_TAP_WINDOW_MS, 'inside the tap window')
+      return named
+    }
+    assert.equal(vault?.until, signed?.until, 'the same window end on both hops')
     const expected = refused ? { kind: 'owner_message', id: String(owner.messageId) } : null
-    assert.deepEqual({ signed, vault }, { signed: expected, vault: expected })
+    assert.deepEqual({ signed: tapped(signed), vault: tapped(vault) }, { signed: expected, vault: expected })
   })
 }
 

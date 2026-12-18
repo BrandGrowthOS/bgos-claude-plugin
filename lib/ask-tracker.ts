@@ -731,6 +731,25 @@ export function askIsOurs(
   return self.startedAt > ask.postedAt
 }
 
+/**
+ * The delivered ids of the file and of memory as one list, oldest first, capped
+ * only once both are in. Each list runs oldest to newest, so an id is as new as
+ * its nearest place to the newest end of either one, and at the same place
+ * memory is newer. The id this process just delivered therefore comes last and
+ * is never evicted, and one another daemon just wrote is kept too.
+ */
+function mergeDelivered(onFile: readonly string[], inMemory: readonly string[]): string[] {
+  /** By id, how far from the newest end (lower is newer): memory takes the even places, the file the odd. */
+  const age = new Map<string, number>()
+  ;[inMemory, onFile].forEach((list, odd) => {
+    list.forEach((id, i) => {
+      const place = 2 * (list.length - 1 - i) + odd
+      if (place < (age.get(id) ?? Number.POSITIVE_INFINITY)) age.set(id, place)
+    })
+  })
+  return [...age.keys()].sort((a, b) => age.get(b)! - age.get(a)!).slice(-MAX_DELIVERED_REMEMBERED)
+}
+
 function isComplete(ask: PendingAsk): boolean {
   return ask.questions.every((q) => ask.answers[String(q.messageId)] !== undefined)
 }
@@ -1292,7 +1311,8 @@ export class AskTracker {
     let rewrite = false
     for (const r of disk.retired) if (!this.retired_.some((m) => m.ask.askId === r.ask.askId)) this.retired_.push(r)
     this.retired_ = this.retired_.filter((r) => this.now() - r.at <= ASK_ORPHAN_GRACE_MS).slice(-MAX_PENDING_ASKS)
-    for (const id of disk.done) this.tombstone(id)
+    // Never one tombstone() at a time: each would evict the next, down to the id just delivered.
+    this.delivered_ = mergeDelivered(disk.done, this.delivered_)
     for (const id of this.delivered_) if (this.asks.has(id)) this.forget(id)
     const cutoff = this.now() - MAX_PENDING_AGE_MS
     for (const raw of disk.pending) {
