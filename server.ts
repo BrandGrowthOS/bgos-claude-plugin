@@ -13209,6 +13209,20 @@ function pendingLoginMethodCard(chatId: string): LoginMethodCard | null {
   return card
 }
 
+/**
+ * The second lock (person lanes) for taps and question answers: once lanes
+ * run, one given in a share recipient's own chat never reaches the owner's
+ * session. A group or a meeting is nobody's own chat, though chatOwnership
+ * calls it somebody else's once another member writes in the group or started
+ * it (right for permission cards). The server gives both the owner's lane, so
+ * a tap there goes where their messages go, or the app shows the choice and
+ * the agent that asked never hears it.
+ */
+function tapRefusedHere(chatId: string): boolean {
+  const sharedByMany = groupChatIds.has(chatId) || meetingChatIds.has(chatId)
+  return ownerAnnounceRefused({ lanesOn: lanesOnForThisAgent, chatIsOthers: chatOwnership.isOthers(chatId) && !sharedByMany })
+}
+
 /** Shared sign-in claim for direct, history and stream delivery. */
 function deliverLoginMethodAnswer(
   chatId: string, messageId: number, raw: unknown,
@@ -13393,7 +13407,7 @@ function announcePostedButtonAnswer(chatId: string, m: ChatMessage): void {
   if (!card || card.chatId !== chatId || String(mm.chatId) !== chatId || card.settled || mm.sender !== 'assistant') return
   if (updateDrainMode || !lockHeld || humanMessageEdits.isChatDeleted(chatId)) return
   const lane = ownerLaneVerdict(mm)
-  if (!lane.deliver || ownerAnnounceRefused({ lanesOn: lanesOnForThisAgent, chatIsOthers: chatOwnership.isOthers(chatId) })) {
+  if (!lane.deliver || tapRefusedHere(chatId)) {
     noteLaneMisroute('card answer', mm.id, lane.deliver ? 'a recipient chat' : lane.stamp)
     return
   }
@@ -13856,7 +13870,7 @@ async function pollChat(chatId: string): Promise<void> {
     // The second lock (person lanes) for taps: once lanes run for this agent,
     // a tap in a share recipient's chat is that person's turn, never the
     // owner's (lib/lane-core.mjs ownerAnnounceRefused).
-    if (announced.size > 0 && ownerAnnounceRefused({ lanesOn: lanesOnForThisAgent, chatIsOthers: chatOwnership.isOthers(chatId) })) {
+    if (announced.size > 0 && tapRefusedHere(chatId)) {
       noteLaneMisroute('poll tap', [...announced].join(','), 'a recipient chat')
       announced.clear()
     }
@@ -13874,7 +13888,7 @@ async function pollChat(chatId: string): Promise<void> {
     // row itself names the option, so it is recorded straight off it, and a
     // group it completes is announced once (announceCompleteAsks). The same
     // second lock as a tap.
-    if (askAnswered.length > 0 && ownerAnnounceRefused({ lanesOn: lanesOnForThisAgent, chatIsOthers: chatOwnership.isOthers(chatId) })) {
+    if (askAnswered.length > 0 && tapRefusedHere(chatId)) {
       noteLaneMisroute('poll ask answer', askAnswered.join(','), 'a recipient chat')
     } else if (askAnswered.length > 0) {
       for (const id of askAnswered) {
@@ -14828,7 +14842,7 @@ function announceCompleteAsks(via: string): void {
     if (askDelivering.has(ask.askId)) continue
     // The second lock (person lanes), on every door: once lanes run, a card
     // in a share recipient's chat is that person's, never the owner's session.
-    if (ownerAnnounceRefused({ lanesOn: lanesOnForThisAgent, chatIsOthers: chatOwnership.isOthers(ask.chatId) })) {
+    if (tapRefusedHere(ask.chatId)) {
       noteLaneMisroute('ask answer', ask.questions.map((q) => q.messageId).join(','), 'a recipient chat')
       askTracker.withdraw(ask.askId)
       continue
@@ -14988,7 +15002,7 @@ async function retireOrphanedAsks(via: string): Promise<void> {
     refreshAskTracker('retire')
     // This daemon's lane verdict, fresh while it holds the connection, also
     // decides whether the asker is told (fresh review of the follow-up, Important 2).
-    const refused = ownerAnnounceRefused({ lanesOn: lanesOnForThisAgent, chatIsOthers: chatOwnership.isOthers(ask.chatId) })
+    const refused = tapRefusedHere(ask.chatId)
     // Why, for this session's event, read before the retire forgets the
     // group, from the asker's lease (Data's gaps after #284, gap 2, and its
     // fresh reviews, Important 1).
@@ -15067,7 +15081,7 @@ function askWithdrawnContent(
   withdrawn: number,
   opts: { toAsker: boolean; retiredBecause?: AskRetiredBecause },
 ): { content: string; meta: Record<string, string> } | null {
-  if (ownerAnnounceRefused({ lanesOn: lanesOnForThisAgent, chatIsOthers: chatOwnership.isOthers(ask.chatId) })) {
+  if (tapRefusedHere(ask.chatId)) {
     noteLaneMisroute('ask withdrawn', ask.questions.map((q) => q.messageId).join(','), 'a recipient chat')
     return null
   }
@@ -18924,7 +18938,7 @@ function applyStreamButtonsAnswered(update: StreamUpdate, rowUnread = false): vo
     return
   }
   const tapLaneVerdict = ownerLaneVerdict(view.raw)
-  if (!tapLaneVerdict.deliver || ownerAnnounceRefused({ lanesOn: lanesOnForThisAgent, chatIsOthers: chatOwnership.isOthers(chatId) })) {
+  if (!tapLaneVerdict.deliver || tapRefusedHere(chatId)) {
     noteLaneMisroute('stream tap', view.messageId, tapLaneVerdict.deliver ? 'a recipient chat' : tapLaneVerdict.stamp)
     return
   }
