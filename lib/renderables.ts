@@ -165,6 +165,26 @@ export function isHostPostedKind(entry: RenderableWireEntry | undefined | null):
   return String(entry.category ?? '').trim().toLowerCase() === HOST_POSTED_CATEGORY
 }
 
+/**
+ * The kinds that show the owner's own health data. The numbers travel in the
+ * card, so everyone in a group or a channel would read them. The reply tool has
+ * no rule for such data, so the card tools refuse these kinds there themselves.
+ */
+export const OWNER_HEALTH_CATEGORY = 'health'
+
+/** The one sentence that refusal says. */
+export const OWNER_HEALTH_ROOM_REFUSAL =
+  "The health tracker shows your owner's own health data, so it is not posted in a group or a channel; show it in your owner's own chat."
+
+/** Does this manifest entry show the owner's own health data? */
+export function isOwnerHealthKind(entry: RenderableWireEntry | undefined | null): boolean {
+  if (!entry) return false
+  return (
+    entry.kind === 'health_tracker_card' ||
+    String(entry.category ?? '').trim().toLowerCase() === OWNER_HEALTH_CATEGORY
+  )
+}
+
 /** Normalize the tool's optional `payload` argument to a plain object. */
 export function normalizeComponentPayloadArg(
   value: unknown,

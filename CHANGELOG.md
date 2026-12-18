@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## Unreleased
+
+Your agent can now show a card in a group or a channel too, where it had to write plain text before; only the health tracker stays in your own chat, because it shows your own health data.
+
 ## 0.92.48
 
 The automatic updates switch in the HOAI app, under Settings, Updates, now reaches your agents. Turn it off and your agents stop updating by themselves, while Update now keeps working. Turn it on and they update by themselves again. It takes effect without a restart, and nothing changes for you until you press it.
