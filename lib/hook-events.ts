@@ -378,6 +378,8 @@ export const OWN_MCP_TOOLS = [
   'set_goal_working',
   'set_goal_waiting',
   'complete_mission',
+  'prepare_task',
+  'update_task',
   'log_health_event',
   'list_health_events',
   'undo_health_event',

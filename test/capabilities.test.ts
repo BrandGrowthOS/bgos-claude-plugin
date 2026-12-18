@@ -17,6 +17,7 @@ import {
   CLAUDE_HARD_FLOOR_FALLBACK_SENTENCE,
   capabilitiesFallbackFor,
   MAX_CAPABILITIES_BYTES,
+  TASKS_FALLBACK_BULLET,
 } from '../lib/capabilities.ts'
 import { declaredCapabilities } from '../lib/declared-capabilities.ts'
 
@@ -60,6 +61,19 @@ test('the offline copy tells the hook sentence only to a daemon that declares ha
     assert.ok(text.includes('never split, rename or wrap the action to step around the list.\n'))
   }
   assert.equal(capabilitiesFallbackFor([]).length, BGOS_CAPABILITIES_FALLBACK.length - CLAUDE_HARD_FLOOR_FALLBACK_SENTENCE.length - 1)
+})
+
+test('the offline copy names the task tools only when the server\'s reply says it has tasks; a served guide is never added to', () => {
+  for (const data of [null, {}, { agentTasks: false }, { agentTasks: 'true' }, { agentTasks: 1 }]) {
+    const { text } = pickCapabilities(data)
+    assert.equal(text, capabilitiesFallbackFor([]), JSON.stringify(data))
+    assert.equal(/prepare_task|update_task/.test(text), false)
+  }
+  const on = pickCapabilities({ agentTasks: true })
+  assert.equal(on.source, 'fallback')
+  assert.equal(on.text, `${capabilitiesFallbackFor([])}\n${TASKS_FALLBACK_BULLET}`)
+  assert.match(TASKS_FALLBACK_BULLET, /^- Tasks for your owner: prepare_task [^\u2013\u2014]*update_task[^\u2013\u2014]*$/)
+  assert.equal(pickCapabilities({ text: SERVED_TEXT, agentTasks: true }).text, SERVED_TEXT, 'the server writes its own line')
 })
 
 test('falls back when the served canon exceeds the size cap (DoS/injection guard)', () => {

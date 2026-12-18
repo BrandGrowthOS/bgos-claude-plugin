@@ -45,6 +45,7 @@ import { ARTIFACT_TOOL_DECLS } from '../lib/artifacts-tools.ts'
 import { VAULT_TOOL_DECLS } from '../lib/vault-tools.ts'
 import { VAULT_KEY_TOOL_DECLS } from '../lib/vault-key/tool.mjs'
 import { APPS_TOOL_DECLS } from '../lib/apps-tools.ts'
+import { TASK_TOOL_DECLS } from '../lib/agent-tasks.ts'
 import { EMAIL_KEEP_UNREAD_TOOL_DECLS, EMAIL_TOOL_DECLS } from '../lib/agent-email-tools.ts'
 
 import {
@@ -358,7 +359,7 @@ function assertToolDrift(server: string, skipped: readonly string[], extraBindin
   const tools = body.properties.find(property => ts.isPropertyAssignment(property) && property.name.getText(ast) === 'tools')
   assert.ok(tools && ts.isPropertyAssignment(tools) && ts.isArrayLiteralExpression(tools.initializer))
   // The switched tool list is read whole (its switch on), so the guard sees the tool either way.
-  const bindings: Record<string, unknown> = { REACT_TOOL, BOARDS_TOOL_DECLS, ARTIFACT_TOOL_DECLS, VAULT_TOOL_DECLS, VAULT_KEY_TOOLS_LISTED: VAULT_KEY_TOOL_DECLS, APPS_TOOL_DECLS, EMAIL_TOOL_DECLS, EMAIL_KEEP_UNREAD_TOOL_DECLS, ...extraBindings }
+  const bindings: Record<string, unknown> = { REACT_TOOL, BOARDS_TOOL_DECLS, ARTIFACT_TOOL_DECLS, VAULT_TOOL_DECLS, VAULT_KEY_TOOLS_LISTED: VAULT_KEY_TOOL_DECLS, APPS_TOOL_DECLS, taskToolsListed: TASK_TOOL_DECLS, EMAIL_TOOL_DECLS, EMAIL_KEEP_UNREAD_TOOL_DECLS, ...extraBindings }
   const declared = new Set<string>()
   const add = (value: unknown) => {
     assert.ok(value && typeof value === 'object' && !Array.isArray(value), 'each tool must be an object')
