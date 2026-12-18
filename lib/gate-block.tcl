@@ -483,8 +483,8 @@ proc hoai_option_number {text want avoid} {
 }
 
 # THE ACCOUNT SCREEN. After the Claude login on this computer changes, a resumed session that
-# started on the old login shows (words recorded on real 2.1.348, and read the same way by hand on
-# live agents since; other variants of this screen exist and are refused):
+# started on the old login shows (words recorded on real 2.1.348, not on a later version; the
+# binary also holds other words for this screen, never recorded, and those are refused):
 #
 #   This session belongs to another account
 #   Started as    <old login>
