@@ -11,7 +11,9 @@
  *
  * Run: npx tsx --test test/account-notice.test.ts
  */
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -21,8 +23,10 @@ import {
   ACCOUNT_NOTICE_RETRY_MS,
   ACCOUNT_NOTICE_TEXT,
   LAUNCH_STATUS_FILE,
+  accountNoticeText,
   answeredAccountLaunch,
   createAccountNoticeIntake,
+  savedClaudeAccount,
 } from '../lib/account-notice'
 import { ACCOUNT_LAUNCH_FILE_NAME, LAUNCH_STATUS_FILE_NAME } from '../bin/hoai-core.mjs'
 
@@ -56,7 +60,7 @@ test('the files read are the ones the launches write: launch-status, and account
   assert.equal(ACCOUNT_LAUNCH_FILE, ACCOUNT_LAUNCH_FILE_NAME)
 })
 
-function harness(status: string | null, opts: { mtime?: number; writeFails?: boolean; post?: (text: string) => Promise<boolean> } = {}) {
+function harness(status: string | null, opts: { mtime?: number; writeFails?: boolean; post?: (text: string) => Promise<boolean>; saved?: () => { label: string | null } | null } = {}) {
   const files = new Map<string, string>()
   if (status !== null) files.set('/s/launch-status', status)
   const posts: string[] = []
@@ -78,6 +82,7 @@ function harness(status: string | null, opts: { mtime?: number; writeFails?: boo
         posts.push(text)
         return true
       }),
+    savedAccount: opts.saved,
     now: () => clock.now,
     log: (l) => logs.push(l),
   })
@@ -162,6 +167,52 @@ test('the words are plain, one paragraph, name no login, and say the chat came a
   assert.ok(ACCOUNT_NOTICE_TEXT.length < 400)
 })
 
+test('an agent on a saved account is told by the name the owner gave it in the app, never by a login; with no name to read, as a saved account', async () => {
+  const named = harness(LIVE, { saved: () => ({ label: 'Studio' }) })
+  assert.deepEqual(await named.intake.tick(), { reason: 'posted' })
+  assert.deepEqual(named.posts, [accountNoticeText({ label: 'Studio' })])
+  assert.match(named.posts[0]!, /back on the saved Claude account "Studio", with its chat/)
+  const unnamed = harness(LIVE, { saved: () => ({ label: null }) })
+  await unnamed.intake.tick()
+  assert.match(unnamed.posts[0]!, /back on its saved Claude account, with its chat/)
+  // not on a saved account, or that could not be told: the words as they were
+  for (const saved of [() => null, () => { throw new Error('unreadable') }]) {
+    const other = harness(LIVE, { saved })
+    assert.deepEqual(await other.intake.tick(), { reason: 'posted' })
+    assert.deepEqual(other.posts, [ACCOUNT_NOTICE_TEXT])
+  }
+  for (const text of [...named.posts, ...unnamed.posts]) {
+    assert.doesNotMatch(text, /@|\n|[\u2013\u2014]| - |current account|this computer uses/)
+    // true for a default for new starts and for Auto too: nobody has to have set it for this agent
+    assert.doesNotMatch(text, /set for this agent|you (?:picked|chose)/)
+    assert.match(text, /HOAI chose the one this agent runs on now/)
+    assert.ok(text.length < 400)
+  }
+})
+
+test('the saved account is the one whose folder the agent runs on, by its name in the app; a name that could be a login is never read', () => {
+  const home = mkdtempSync(join(tmpdir(), 'notice-saved-'))
+  try {
+    const root = join(home, '.bgos-agent', 'helper-accounts')
+    const ids = ['0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a', '0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b', '0c0c0c0c-0c0c-4c0c-8c0c-0c0c0c0c0c0c']
+    for (const id of ids) mkdirSync(join(root, id), { recursive: true })
+    const at = (dir?: string) => savedClaudeAccount({ env: dir === undefined ? {} : { CLAUDE_CONFIG_DIR: dir }, home })
+    // no registry that reads: still a saved account, its name not known
+    assert.deepEqual(at(join(root, ids[0]!)), { label: null })
+    writeFileSync(join(root, 'registry.json'), JSON.stringify({ version: 1, accounts: [{ id: ids[0], label: 'Studio' }, { id: ids[1], label: 'Home' }, { id: ids[2], label: 'owner-b@example.com' }], targets: {} }))
+    assert.deepEqual(at(join(root, ids[0]!)), { label: 'Studio' })
+    assert.deepEqual(at(join(root, ids[1]!)), { label: 'Home' })
+    assert.deepEqual(at(join(root, ids[2]!)), { label: null })
+    assert.equal(at(), null)
+    assert.equal(at(join(home, '.claude')), null)
+    assert.equal(at(root), null)
+    writeFileSync(join(root, 'registry.json'), '{')
+    assert.deepEqual(at(join(root, ids[0]!)), { label: null })
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('server.ts reads the launch status next to the agent\'s other notices and posts the fixed words into the owner\'s chat', () => {
   const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
   const at = server.indexOf('createAccountNoticeIntake({')
@@ -170,6 +221,7 @@ test('server.ts reads the launch status next to the agent\'s other notices and p
   assert.match(block, /statusPaths: \[pathJoin\(\w+, LAUNCH_STATUS_FILE\), pathJoin\(\w+, ACCOUNT_LAUNCH_FILE\)\]/)
   assert.match(block, /postedPath: pathJoin\(\w+, ACCOUNT_NOTICE_POSTED_FILE_NAME\)/)
   assert.match(block, /deafNoticeChat\(/)
+  assert.match(block, /savedAccount: \(\) => savedClaudeAccount\(\{ env: process\.env, home: homedir\(\) \}\)/)
   // no chat to post in is a failed post (tried again), never a told owner
   assert.match(block, /if \(!chat\) return false\n\s*await sendConnectionNotice\(chat, text\)\n\s*return true/)
   assert.match(block, /setInterval\(\(\) => \{[\s\S]*accountNotices\s*\.tick\(\)/)
