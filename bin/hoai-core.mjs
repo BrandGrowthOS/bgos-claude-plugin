@@ -128,6 +128,7 @@ import {
   ensureMarketplaceAutoUpdate,
   preseedClaudeTrust,
 } from '../lib/claude-preseed.mjs'
+import { agentLoginEmail, isPlainLoginAddress } from '../lib/claude-login-email.mjs'
 import { declaredCheckout } from '../lib/clone-hooks.mjs'
 import { ATTACH_SCOPE_DIR_ENV, ATTACH_SCOPE_ENV } from '../lib/attach-scope.mjs'
 import {
@@ -1966,16 +1967,21 @@ export function readGateBlock(read = (p) => readFileSync(p, 'utf8')) {
  * where /compact is typed in, finding 8) and HELD with `expect eof` when there
  * is none (no tmux, stdin is /dev/null): interact would read EOF there at once
  * and end the agent the moment it came up.
- * @param {{ claudePath: string, args: readonly string[], gateBlock?: string,
+ * THE LOGIN (the account rule, lib/gate-block.tcl): `loginEmail` is the login this computer's
+ * Claude Code uses now for the agent (lib/claude-login-email.mjs, from its own .claude.json). It
+ * goes to the block as a Tcl word, never code, and only as one plain address; without it the block
+ * answers no account screen.
+ * @param {{ claudePath: string, args: readonly string[], gateBlock?: string, loginEmail?: string | null,
  *   supervised?: { stateDir: string, interactive: boolean, compact: string, denyPermissionPrompts?: boolean,
  *     gateWaitSeconds?: number } | null }} params
  * @returns {string}
  */
-export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGateBlock(), supervised = null }) {
+export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGateBlock(), supervised = null, loginEmail = null }) {
   // supervised.gateWaitSeconds: how long an unanswered startup screen is given before
   // that claude is ended (gatefix1). 60 unless a whole number says otherwise; 0 is off.
   const quoted = (args ?? []).map((a) => `{${a}}`).join(' ')
   const spawnLine = quoted ? `spawn ${claudePath} ${quoted}` : `spawn ${claudePath}`
+  const loginLines = isPlainLoginAddress(loginEmail) ? [`set hoai_login_email ${tclQuote(loginEmail)}`] : []
   if (supervised) {
     return [
       `set hoai_statedir ${tclQuote(supervised.stateDir)}`,
@@ -2004,6 +2010,7 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       // Defaults for a gate block that does not set them (a caller's own block, as lanes and
       // their tests may pass): the tail reads them whatever block ran.
       'set hoai_dropped 0',
+      ...loginLines,
       spawnLine,
       // The pid of THIS launch's claude: the only process an unanswered gate may end.
       'set hoai_claude_pid [exp_pid]',
@@ -2094,6 +2101,7 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
     ].join('\n')
   }
   return [
+    ...loginLines,
     spawnLine,
     // Kill the spawned claude on SIGTERM so a supervisor kill never orphans it.
     'trap {catch {exec kill [exp_pid]}; exit 143} SIGTERM',
@@ -2104,7 +2112,12 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
     '}',
     'if {[string match "gate-*" $hoai_outcome]} {',
     '  puts stderr "\\n\\[hoai\\] Claude Code is showing a screen hoai will not answer for you ($hoai_outcome): $hoai_screen"',
-    '  puts stderr "\\[hoai\\] It is waiting for an answer in this window. Nothing was pressed."',
+    // After arrows (a selection hoai could not read back), the marker may have moved: say so.
+    '  if {[string match "gate-selection-stuck:*" $hoai_outcome]} {',
+    '    puts stderr "\\[hoai\\] It is waiting for an answer in this window. hoai moved the selection with the arrow keys and pressed no Enter: check which line is marked before you press Enter."',
+    '  } else {',
+    '    puts stderr "\\[hoai\\] It is waiting for an answer in this window. Nothing was pressed."',
+    '  }',
     '}',
     'set timeout -1',
     'interact',
@@ -2929,6 +2942,8 @@ export async function superviseClaude(args, opts = {}) {
             supervised && supervisedStateDir
               ? { stateDir: supervisedStateDir, interactive: stdinIsTTY, compact: compactStatus(env) }
               : null,
+          // The login claude will run as (its env, so its config folder), for the account rule.
+          loginEmail: agentLoginEmail({ env: childEnv, home, read: readFile }),
         })
         return spawnExpectScript(script, { spawnImpl, writeErr, onSpawn, childEnv })
       }

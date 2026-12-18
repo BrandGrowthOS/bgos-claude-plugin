@@ -26,7 +26,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { expectBin } from './helpers/gate-expect'
+import { expectBin, tclshBin } from './helpers/gate-expect'
 import { scratchDir } from './helpers/scratch-dirs'
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -47,7 +47,43 @@ test('gate block: every send lives inside hoai_answer, so no key is sent to a sc
   const outside = code.slice(0, procStart) + code.slice(procEnd)
   assert.doesNotMatch(outside, /\bsend\b/, 'a send outside hoai_answer is a key pressed without reading the screen')
   const inside = code.slice(procStart, procEnd)
-  assert.equal((inside.match(/\bsend\b/g) ?? []).length, 3, 'exactly the Down, the Enter and the wanted option\'s number')
+  assert.equal(
+    (inside.match(/\bsend\b/g) ?? []).length,
+    5,
+    'exactly the Down, the Enter and the wanted option\'s number, and on the account screens the arrow toward the wanted row and its Enter',
+  )
+})
+
+test('account rule: on the account screens a key goes only to a planned screen, and Enter only once the row under the marker READ as the wanted one', () => {
+  const answer = code.slice(code.indexOf('proc hoai_answer'), code.indexOf('\n}\n', code.indexOf('proc hoai_answer')))
+  const branch = answer.slice(answer.indexOf('if {$gate eq "account" || $gate eq "copy"} {'))
+  assert.ok(branch.length < answer.length, 'the account branch is in hoai_answer')
+  const body = branch.slice(0, branch.indexOf('\n  }\n') + 1)
+  // the screen is read into the grid of what it shows (from its own lead on, a fresh grid for the
+  // account screen), through a quiet second, then planned; no key before the plan
+  assert.match(body, /if \{\$gate eq "account"\} \{ hoai_grid_reset hoai_account_grid \}\n\s*hoai_grid_feed hoai_account_grid "\$lead\$body"/)
+  assert.ok(body.indexOf('hoai_grid_feed hoai_account_grid "$lead$body"') < body.indexOf('hoai_wait_quiet'))
+  assert.ok(body.indexOf('hoai_wait_quiet') < body.indexOf('hoai_account_plan'))
+  assert.ok(body.indexOf('hoai_account_plan') < body.indexOf('send --'))
+  assert.match(body, /set plan \[hoai_account_plan \$gate \[hoai_grid_rows hoai_account_grid\] \$hoai_login_email \[expr \{\$hoai_keyed_gate eq "account"\}\]\]/)
+  // a screen the plan refuses is named, with no key; a confirm screen it did not lead to is unrecognised
+  assert.match(body, /if \{\[lindex \$plan 0\] eq "unknown"\} \{ hoai_unrecognised \$body; return \}/)
+  assert.match(body, /if \{\[lindex \$plan 0\] ne "answer"\} \{ hoai_refuse \$gate \$body; return \}/)
+  // arrows only while the row read under the marker is not the wanted one, the screen read again
+  // after each; at most four, then a named stop; the Enter only after the loop
+  assert.match(body, /while \{\$at != \$want\} \{/)
+  assert.match(body, /if \{\$moves >= 4\} \{\s*\n\s*set hoai_outcome "gate-selection-stuck:\$gate"/)
+  const read = 'set at [hoai_menu_at [hoai_rows_from [hoai_grid_rows hoai_account_grid] $head] $options]'
+  assert.ok(body.indexOf('hoai_grid_feed hoai_account_grid $painted') >= 0 && body.indexOf('hoai_grid_feed hoai_account_grid $painted') < body.indexOf(read))
+  assert.match(body, /send -- \$key/)
+  assert.ok(body.indexOf('send -- $key') < body.indexOf(read) && body.indexOf(read) < body.lastIndexOf('send -- "\\r"'), 'the Enter comes after the read')
+  assert.equal((body.match(/\bsend\b/g) ?? []).length, 2, 'one arrow and one Enter, nothing else')
+  assert.doesNotMatch(body, /send -- \$number|send -- [0-9]/, 'never a digit: a digit confirms at once')
+  // after Copy, the confirm screen is read here, into the same grid, and planned as gate copy
+  const after = body.slice(body.lastIndexOf('send -- "\\r"'))
+  assert.match(after, /if \{\$gate eq "copy"\} \{ return \}\n\s*set gate copy\n/)
+  assert.match(after, /if \{\[hoai_is_live \$body\]\} \{ set hoai_outcome live; return \}\n\s*hoai_grid_feed hoai_account_grid \$body\n/)
+  assert.match(after, /if \{\[hoai_has_words \$body\]\} \{ hoai_unrecognised \$body \}\n\s*return\n/)
 })
 
 test('gate block: the timeout and the unrecognised-screen branches never send', () => {
@@ -165,6 +201,9 @@ if (pidFile) fs.writeFileSync(pidFile, String(process.pid))
 // the fixture says the real CLI does (a digit picks and confirms its numbered option at once).
 const PAINT = String(mode).startsWith('paint:') ? JSON.parse(fs.readFileSync(paintFile, 'utf8')).paints[mode.slice(6)] : null
 const M = '\\u276f'
+const ACCOUNT_HEAD = 'This session belongs to another account\\r\\n\\r\\n Started as    owner-a@example.com\\r\\n Logged in as  owner-b@example.com\\r\\n'
+const ACCOUNT_OPTS = ['Exit Claude Code', 'Change login', 'Copy to owner-b@example.com and continue', "Continue, and don't ask again for owner-a@example.com"]
+const COPY_HEAD = (login) => 'Copy this session to ' + login + "\\r\\n\\r\\n Continuing this conversation in a new account shares its history, including the files that Claude read, with that account. Its organization's admins may be able to read it.\\r\\n"
 const GATES = {
   'trust-no-first':   { head: 'Accessing workspace:\\r\\n Quick safety check: Is this a project you trust?', opts: ['No, exit', 'Yes, I trust this folder'], want: 1 },
   'trust-yes-first':  { head: 'Accessing workspace:\\r\\n Quick safety check: Is this a project you trust?', opts: ['Yes, I trust this folder', 'No, exit'], want: 0 },
@@ -187,14 +226,28 @@ const GATES = {
   // live footer follows the Enter only after 18 s (past the block's 12 s, inside a supervised wait)
   'update-notice':    { head: 'Claude Code has been updated to 2.2.0', opts: ["What's new: faster start up"], want: -1, foot: ' Press Enter to continue' },
   'channels-slow-live': { head: 'WARNING: Loading development channels\\r\\n is for local channel development only.', opts: ['1. I am using this for local development', '2. Exit'], want: 0, liveMs: 18000, lifeMs: 30000 },
+  // The account screen after the Claude login on this computer changed: words recorded on real
+  // 2.1.348 (test/fixtures/gate-paints.json account-2.1.348), the layout the other gates use. Enter
+  // on Copy to <login> and continue paints the confirm screen (next), whose marker starts below
+  // Continue (sel). Up moves the marker too.
+  'account-copy':       { head: ACCOUNT_HEAD, opts: ACCOUNT_OPTS, want: 2, next: 'copy', grid: true, foot: ' enter to confirm \\u00b7 esc to cancel' },
+  'account-on-dontask': { head: ACCOUNT_HEAD, opts: ACCOUNT_OPTS, want: 2, sel: 3, next: 'copy', grid: true, foot: ' enter to confirm \\u00b7 esc to cancel' },
+  'account-copy-other': { head: ACCOUNT_HEAD, opts: ACCOUNT_OPTS, want: 2, next: 'copy-other', grid: true, foot: ' enter to confirm \\u00b7 esc to cancel' },
+  'copy':               { head: COPY_HEAD('owner-b@example.com'), opts: ['Continue', 'Go back'], want: 0, sel: 1, grid: true, foot: ' enter to confirm \\u00b7 esc to cancel' },
+  'copy-other':         { head: COPY_HEAD('owner-c@example.com'), opts: ['Continue', 'Go back'], want: 0, sel: 1, grid: true, foot: ' enter to confirm \\u00b7 esc to cancel' },
 }
 if (mode === 'dies') process.exit(0)
 // a claude too old for the launch flag: it prints this and exits 1 at once (board row 84296679)
 if (mode === 'rejects-flag') { process.stdout.write("error: unknown option '--dangerously-load-development-channels'\\r\\n"); process.exit(1) }
 const LIVE = '\\r\\n\\x1b[3G\\x1b[6Gbypass\\x1b[13Gpermissions\\x1b[25Gon\\r\\n'
-const gate = GATES[mode]
-let sel = 0, downs = 0, got = Buffer.alloc(0)
+let gate = GATES[mode]
+let sel = gate?.sel ?? 0, downs = 0, got = Buffer.alloc(0)
 const lines = () => gate.opts.map((o, i) => ' ' + (i === sel ? M : ' ') + ' ' + o).join('\\r\\n')
+const up = () => '\\x1b[' + gate.opts.length + 'A'
+const paintGate = () => process.stdout.write(gate.head + '\\r\\n' + lines() + '\\r\\n' + (gate.foot ?? ' Enter to confirm') + '\\r\\n')
+// The account screens are read as a terminal shows them (the grid): their repaint goes back over the
+// options AND the footer under them, and ends where the first paint did, as a terminal would show it.
+const repaint = () => gate.grid ? '\\x1b[' + (gate.opts.length + 1) + 'A' + lines() + '\\r\\n' + gate.foot + '\\r\\n' : up() + lines() + '\\r\\n'
 const save = () => fs.writeFileSync(keyFile, got.toString('hex') || 'none')
 if (process.stdin.isTTY) process.stdin.setRawMode(true)
 let enters = 0
@@ -206,19 +259,25 @@ process.stdin.on('data', (d) => {
   if (gate && text.includes('\\x1b[B')) {
     sel = (sel + 1) % gate.opts.length
     downs += 1
-    if (mode !== 'trust-no-repaint') process.stdout.write('\\x1b[2A' + lines() + '\\r\\n')
+    if (mode !== 'trust-no-repaint') process.stdout.write(repaint())
     // a VISIBLE reset: the marker goes back to the declining option once, with no key pressed
-    if (mode === 'trust-reset' && downs === 1) setTimeout(() => { sel = 0; process.stdout.write('\\x1b[2A' + lines() + '\\r\\n') }, 300)
+    if (mode === 'trust-reset' && downs === 1) setTimeout(() => { sel = 0; process.stdout.write(up() + lines() + '\\r\\n') }, 300)
+  }
+  if (gate && text.includes('\\x1b[A')) {
+    sel = (sel + gate.opts.length - 1) % gate.opts.length
+    process.stdout.write(repaint())
   }
   if (text.includes('\\r')) {
     enters += 1
     // the SAME gate painted again after it was answered: the block must not answer it twice
     if (mode === 'trust-twice' && enters === 1) { sel = 0; setTimeout(() => process.stdout.write(gate.head + '\\r\\n' + lines() + '\\r\\n Enter to confirm\\r\\n'), 200); return }
+    // the wanted option of a screen that leads to another: that screen, painted after the key
+    if (gate && sel === gate.want && gate.next) { setTimeout(() => { gate = GATES[gate.next]; sel = gate.sel ?? 0; paintGate() }, 200); return }
     if (gate && sel === gate.want) setTimeout(() => process.stdout.write(LIVE), gate.liveMs ?? 200)
     else setTimeout(() => process.exit(0), 100)
   }
 })
-if (gate) process.stdout.write(gate.head + '\\r\\n' + lines() + '\\r\\n' + (gate.foot ?? ' Enter to confirm') + '\\r\\n')
+if (gate) paintGate()
 // a resumed transcript that SAYS confirm, then a perfectly healthy live footer a moment later
 if (mode === 'resumed-transcript') { process.stdout.write('> Can you confirm the booking for Friday? Press Enter to confirm it.\\r\\n'); setTimeout(() => process.stdout.write(LIVE), 400) }
 // signed IN, with a tip line that merely mentions /login
@@ -246,7 +305,7 @@ setTimeout(() => process.exit(0), gate?.lifeMs ?? 20000)
 
 function runBlock(
   mode: string,
-  { recordsKeys = true }: { recordsKeys?: boolean } = {},
+  { recordsKeys = true, login }: { recordsKeys?: boolean; login?: string } = {},
 ): Promise<{ outcome: string; answered: string; screen: string; keys: string }> {
   const dir = scratchDir('hoai-gate-')
   const sim = join(dir, 'sim.cjs')
@@ -263,6 +322,8 @@ function runBlock(
     [
       'log_user 0',
       `spawn {${process.execPath}} {${sim}} {${mode}} {${keyFile}} {${paintsPath}}`,
+      // what the supervised launch sets from the agent's own .claude.json (bin/hoai-core.mjs)
+      ...(login === undefined ? [] : [`set hoai_login_email {${login}}`]),
       `source {${blockCopy}}`,
       `set f [open {${statusFile}} w]`,
       'puts $f "$hoai_outcome|$hoai_answered|$hoai_screen"',
@@ -479,12 +540,15 @@ test('recorded: a resumed transcript that QUOTES the gate, "enter to confirm" an
   assert.deepEqual([plain.outcome, plain.answered, plain.keys], ['live', '', NOTHING])
 })
 
-test('recorded words: the "Started as another account" screen is NEVER answered, with or without a footer, and is named with its words', SLOW, async () => {
+test('words never recorded: the old "Started as another account" screen is NOT answered, even for the login this computer uses now, and is named with its words', SLOW, async () => {
   if (!expectBin) return requireExpect()
-  // Choosing "Copy to <email> and continue" shares this session's history with another login,
-  // and no paint of this screen was ever recorded, so no key can be derived from a read screen.
-  // The rule (gatefix1): never answered by the block, not even for the same owner; it is named.
-  const [withFooter, noFooter] = await Promise.all([runBlock('paint:account-gate'), runBlock('paint:account-gate-no-footer')])
+  // The account rule answers only the recorded screen's words (account-2.1.348). This screen was
+  // built from an incident report's words, never painted by a real Claude Code, so it stays refused
+  // and named, as it always was, with the login it names known or not.
+  const [withFooter, noFooter] = await Promise.all([
+    runBlock('paint:account-gate', { login: 'owner-b@example.com' }),
+    runBlock('paint:account-gate-no-footer', { login: 'owner-b@example.com' }),
+  ])
   for (const run of [withFooter, noFooter]) {
     assert.equal(run.outcome, 'gate-refused:account')
     assert.equal(run.answered, '')
@@ -517,9 +581,15 @@ test('behaviour: a screen that says "Press Enter to continue" and no rule knows 
 })
 
 test('gate block: the refused screens are matched by their own words, footer or not, and no send reaches them', () => {
-  for (const [gate, words] of [['account', 'hoai_account_words'], ['login', 'hoai_login_words'], ['theme', 'hoai_theme_words']]) {
+  for (const [gate, words] of [['login', 'hoai_login_words'], ['theme', 'hoai_theme_words']]) {
     assert.match(code, new RegExp(`-re "\\$\\{${words}\\}\\.\\*"\\s+\\{ hoai_refuse ${gate}\\s+\\$expect_out\\(0,string\\) \\}`), gate)
   }
+  // The account screen and its confirm screen go to the account rule, which answers or refuses them
+  // by their words (hoai_account_plan), footer or not.
+  for (const [gate, words] of [['account', 'hoai_account_words'], ['copy', 'hoai_copy_words']]) {
+    assert.match(code, new RegExp(`-re "\\$\\{${words}\\}\\.\\*"\\s+\\{ hoai_answer ${gate}\\s+\\$expect_out\\(0,string\\) "" "" \\[hoai_lead\\] \\}`), gate)
+  }
+  assert.match(code, /set hoai_copy_words "Copy\$\{hoai_gap\}this\$\{hoai_gap\}session\$\{hoai_gap\}to"/)
   assert.match(code, /set hoai_login_words "Select\$\{hoai_gap\}login\$\{hoai_gap\}method"/)
   assert.match(code, /set hoai_theme_words "Choose\$\{hoai_gap\}the\$\{hoai_gap\}text\$\{hoai_gap\}style"/)
   const refuse = code.slice(code.indexOf('proc hoai_refuse'), code.indexOf('\n}\n', code.indexOf('proc hoai_refuse')))
@@ -1097,4 +1167,609 @@ test('pty: a terminal reply written during the SUPERVISED wait is not echoed and
   assert.equal(run.keys, ENTER, 'claude got the Enter for its gate and not one byte of the report')
   assert.ok(Number(dropped) >= FOCUS_IN.length, `the report was read off the terminal and dropped (${dropped})`)
   assert.doesNotMatch(run.screen, /\^\[\[I/, `and never echoed: ${JSON.stringify(run.screen)}`)
+})
+
+// -- the account screen: answered for the login this computer uses now (pure rules, any Tcl) ------
+
+/**
+ * The account rule's own procs (hoai_grid_reset to hoai_menu_key, with the word helpers they use),
+ * cut from the file this test read and run under expect, or under a plain tclsh where there is no
+ * expect (they send nothing and spawn nothing), so the rule is proven on every computer that has
+ * either. Each call is a Tcl command; `raw` is a file read as UTF-8 into $raw first, and $rows is
+ * what it shows on an empty screen (hoai_menu_rows).
+ */
+const tclBin = expectBin ?? tclshBin
+function runAccountProcs(calls: { raw?: string; tcl: string }[]): Promise<string[]> {
+  const dir = scratchDir('hoai-gate-account-')
+  const from = block.indexOf('set hoai_gap ')
+  const procAt = block.indexOf('proc hoai_prompt_name')
+  const to = block.indexOf('\n}\n', procAt) + 3
+  const rulesFrom = block.indexOf('proc hoai_grid_reset')
+  const keyAt = block.indexOf('proc hoai_menu_key')
+  const rulesTo = block.indexOf('\n}\n', keyAt) + 3
+  assert.ok(from >= 0 && procAt > from && to > procAt, 'the word helpers are where this test cuts them')
+  assert.ok(rulesFrom >= 0 && keyAt > rulesFrom && rulesTo > keyAt, 'the account rule procs are where this test cuts them')
+  // -translation lf: a Windows tclsh ends each line with CR LF otherwise
+  const lines = [...(expectBin ? ['log_user 0'] : []), block.slice(from, to), block.slice(rulesFrom, rulesTo), `set out [open {${join(dir, 'out.txt')}} w]`, 'fconfigure $out -encoding utf-8 -translation lf']
+  calls.forEach(({ raw = '', tcl }, i) => {
+    const input = join(dir, `in${i}.txt`)
+    writeFileSync(input, raw)
+    lines.push(`set f [open {${input}}]`, 'fconfigure $f -encoding utf-8 -translation lf', 'set raw [read $f]', 'close $f', 'set rows [hoai_menu_rows $raw]', `puts $out [${tcl}]`)
+  })
+  lines.push('close $out')
+  const script = join(dir, 'account.tcl')
+  writeFileSync(script, lines.join('\n'))
+  return new Promise((resolve, reject) => {
+    const child = spawn(tclBin!, expectBin ? ['-f', script] : [script], { stdio: ['ignore', 'ignore', 'pipe'] })
+    let err = ''
+    child.stderr.on('data', (d) => (err += d))
+    child.on('error', reject)
+    child.on('exit', (status) => {
+      try {
+        assert.equal(status, 0, `${tclBin} exited ${status}: ${err}`)
+        resolve(readFileSync(join(dir, 'out.txt'), 'utf8').split('\n').slice(0, calls.length))
+      } catch (e) {
+        reject(e)
+      }
+    })
+  })
+}
+
+const paintsFile = () => JSON.parse(readFileSync(paintsPath, 'utf8')).paints as Record<string, { screen: string }>
+const LOGIN = 'owner-b@example.com'
+const ACCOUNT_OPTIONS = "{Exit Claude Code} {Change login} {Copy to owner-b@example.com and continue} {Continue, and don't ask again for owner-a@example.com}"
+
+test('account rule: the recorded screen is answered only when its "Logged in as" is the login this computer uses now for the agent', async () => {
+  if (!tclBin) return requireExpect()
+  const recorded = paintsFile()['account-2.1.348']!.screen
+  const out = await runAccountProcs([
+    { raw: recorded, tcl: `hoai_account_plan account $rows ${LOGIN} 0` },
+    // another login on this computer now, or none known: refused, whatever the screen says
+    { raw: recorded, tcl: 'hoai_account_plan account $rows owner-c@example.com 0' },
+    { raw: recorded, tcl: 'hoai_account_plan account $rows {} 0' },
+    // the same login, written in other letters, is not the same words
+    { raw: recorded, tcl: 'hoai_account_plan account $rows OWNER-B@example.com 0' },
+  ])
+  // answer: the wanted option is the third row (Copy to <login> and continue), the marker sits on the first
+  assert.deepEqual(out, [`answer 2 0 ${ACCOUNT_OPTIONS}`, 'refuse', 'refuse', 'refuse'])
+})
+
+test('account rule: "Copy to" must name that same login, and every other word must be the recorded ones, or the screen is refused', async () => {
+  if (!tclBin) return requireExpect()
+  const paints = paintsFile()
+  const recorded = paints['account-2.1.348']!.screen
+  const swap = (from: string, to: string) => {
+    assert.ok(recorded.includes(from), from)
+    return recorded.replace(from, to)
+  }
+  const out = await runAccountProcs([
+    // Copy to another login than the one logged in
+    { raw: swap('\u001b[13Gowner-b@example.com\u001b[33Gand', '\u001b[13Gowner-c@example.com\u001b[33Gand'), tcl: `hoai_account_plan account $rows ${LOGIN} 0` },
+    // "Copy to" names this computer's login, but "Logged in as" names another
+    { raw: swap('\u001b[16Gowner-b@example.com', '\u001b[16Gowner-c@example.com'), tcl: `hoai_account_plan account $rows ${LOGIN} 0` },
+    // the recorded layout under the old heading, which was never recorded
+    { raw: swap('\u001b[1mThis\u001b[8Gsession\u001b[16Gbelongs\u001b[24Gto\u001b[27Ganother\u001b[35Gaccount', '\u001b[1mStarted\u001b[11Gas\u001b[14Ganother\u001b[22Gaccount'), tcl: `hoai_account_plan account $rows ${LOGIN} 0` },
+    // an option reworded
+    { raw: swap('\u001b[5GChange\u001b[12Glogin', '\u001b[5GChange\u001b[12Gaccount'), tcl: `hoai_account_plan account $rows ${LOGIN} 0` },
+    // an option more
+    { raw: swap('\u001b[5GChange\u001b[12Glogin\r\r\n', '\u001b[5GChange\u001b[12Glogin\r\r\n\u001b[5GStart\u001b[11Ganew\r\r\n'), tcl: `hoai_account_plan account $rows ${LOGIN} 0` },
+    // the options in another order
+    { raw: swap('\u001b[5GExit\u001b[10GClaude\u001b[17GCode\u001b[39m\r\r\n\u001b[5GChange\u001b[12Glogin', '\u001b[5GChange\u001b[12Glogin\u001b[39m\r\r\n\u001b[5GExit\u001b[10GClaude\u001b[17GCode'), tcl: `hoai_account_plan account $rows ${LOGIN} 0` },
+    // "don't ask again" names another login than "Started as"
+    { raw: swap("\u001b[39Gowner-a@example.com", '\u001b[39Gowner-d@example.com'), tcl: `hoai_account_plan account $rows ${LOGIN} 0` },
+    // two selection markers on one screen
+    { raw: swap('\u001b[5GChange\u001b[12Glogin', '\u001b[3G\u276f\u001b[5GChange\u001b[12Glogin'), tcl: `hoai_account_plan account $rows ${LOGIN} 0` },
+    // the old screen this block refused, whose words were never recorded, with the same login
+    { raw: paints['account-gate']!.screen, tcl: `hoai_account_plan account $rows ${LOGIN} 0` },
+    { raw: paints['account-gate-no-footer']!.screen, tcl: `hoai_account_plan account $rows ${LOGIN} 0` },
+    // and the recorded screen with no footer at all is still the recorded screen
+    { raw: recorded.slice(0, recorded.indexOf('\u001b[3G\u001b[38;5;246menter')), tcl: `hoai_account_plan account $rows ${LOGIN} 0` },
+  ])
+  assert.deepEqual(out, ['refuse', 'refuse', 'refuse', 'refuse', 'refuse', 'refuse', 'refuse', 'refuse', 'refuse', 'refuse', `answer 2 0 ${ACCOUNT_OPTIONS}`])
+})
+
+test('account rule: the option under the marker is the row the marker sits on as the screen shows it, read whole; none for two markers, other words or no marker', async () => {
+  if (!tclBin) return requireExpect()
+  const opts = `[list ${ACCOUNT_OPTIONS}]`
+  const recorded = paintsFile()['account-2.1.348']!.screen
+  const out = await runAccountProcs([
+    // a Down repaints both rows: the old one without the marker, the new one with it
+    { raw: '\u001b[5A\u001b[3G \u001b[5GExit\u001b[10GClaude\u001b[17GCode\r\r\n\u001b[3G\u001b[38;5;153m\u276f\u001b[5GChange\u001b[12Glogin\u001b[39m\r\r\n', tcl: `hoai_menu_at $rows ${opts}` },
+    { raw: '\u001b[3G\u276f\u001b[5GCopy\u001b[10Gto\u001b[13Gowner-b@example.com\u001b[33Gand\u001b[37Gcontinue', tcl: `hoai_menu_at $rows ${opts}` },
+    { raw: "\u001b[3G\u276f\u001b[5GContinue,\u001b[15Gand\u001b[19Gdon't\u001b[25Gask\u001b[29Gagain\u001b[35Gfor\u001b[39Gowner-a@example.com", tcl: `hoai_menu_at $rows ${opts}` },
+    // the marker as the three raw bytes a launchd job with no LANG reads
+    { raw: '\u001b[3G\u00e2\u009d\u00af\u001b[5GChange\u001b[12Glogin', tcl: `hoai_menu_at $rows ${opts}` },
+    // a Down that repaints the marker cells alone: the row under it is read off the screen
+    { raw: recorded + '\u001b[6;3H \u001b[7;3H\u276f', tcl: `hoai_menu_at $rows ${opts}` },
+    { raw: recorded + '\u001b[6;3H \u001b[7;3H\u276f\u001b[7;3H \u001b[8;3H\u276f', tcl: `hoai_menu_at $rows ${opts}` },
+    // two markers on the screen at once (an old one never wiped): none
+    { raw: '\u001b[3G\u276f\u001b[5GCopy\u001b[10Gto\u001b[13Gowner-b@example.com\u001b[33Gand\u001b[37Gcontinue\r\r\n\u001b[2A\u001b[3G\u276f\u001b[5GChange\u001b[12Glogin', tcl: `hoai_menu_at $rows ${opts}` },
+    // a marker on an empty row, a marker on words that are no option, and no marker: none
+    { raw: '\u001b[2A\u001b[3G\u276f', tcl: `hoai_menu_at $rows ${opts}` },
+    { raw: '\u001b[3G\u276f\u001b[5GCopy\u001b[10Gto\u001b[13Gowner-b@example.com\u001b[33Gand\u001b[37Gcontinue\u001b[46Gnow', tcl: `hoai_menu_at $rows ${opts}` },
+    { raw: '\u001b[5GChange\u001b[12Glogin', tcl: `hoai_menu_at $rows ${opts}` },
+  ])
+  assert.deepEqual(out, ['1', '2', '3', '1', '1', '2', '-1', '-1', '-1', '-1'])
+})
+
+/** Claude Code's way of repainting: only the cells that differ from the screen before, each run
+ *  placed by an absolute cursor move (rows of text, one cell per character). */
+function cellDiff(before: string[], after: string[]): string {
+  let out = ''
+  for (let i = 0; i < Math.max(before.length, after.length); i++) {
+    const old = before[i] ?? ''
+    const now = after[i] ?? ''
+    let run = ''
+    let at = -1
+    for (let j = 0; j <= Math.max(old.length, now.length); j++) {
+      const o = old[j] ?? ' '
+      const w = now[j] ?? ' '
+      if (j < Math.max(old.length, now.length) && o !== w) {
+        if (at < 0) at = j
+        run += w
+      } else if (at >= 0) {
+        out += `\u001b[${i + 1};${at + 1}H${run}`
+        run = ''
+        at = -1
+      }
+    }
+  }
+  return out
+}
+const ACCOUNT_ROWS = (sel: number, started = 'owner-a@example.com', logged = LOGIN, copyTo = LOGIN) => [
+  '  This session belongs to another account',
+  '',
+  `  Started as    ${started}`,
+  `  Logged in as  ${logged}`,
+  '',
+  ...['Exit Claude Code', 'Change login', `Copy to ${copyTo} and continue`, `Continue, and don't ask again for ${started}`].map((o, i) => (i === sel ? '  \u276f ' : '    ') + o),
+  '',
+  '  enter to confirm \u00b7 esc to cancel',
+]
+const COPY_ROWS = (sel: number, to = LOGIN) => [
+  `  Copy this session to ${to}`,
+  '',
+  '  Continuing this conversation in a new account shares its history, including the files that Claude read, with',
+  "  that account. Its organization's admins may be able to read it.",
+  '',
+  ...['Continue', 'Go back'].map((o, i) => (i === sel ? '  \u276f ' : '    ') + o),
+  '',
+  '  enter to confirm \u00b7 esc to cancel',
+]
+const fullPaint = (rows: string[]) => '\u001b[2J\u001b[H' + rows.join('\r\n') + '\r\n'
+
+test('account rule: the confirm screen painted OVER the account screen, only its changed cells written, is read as it shows', async () => {
+  if (!tclBin) return requireExpect()
+  const over = fullPaint(ACCOUNT_ROWS(2)) + cellDiff(ACCOUNT_ROWS(2), COPY_ROWS(1))
+  // the bytes alone never carry the heading as words: a cell the account screen already showed is skipped
+  const words = cellDiff(ACCOUNT_ROWS(2), COPY_ROWS(1)).replace(/\u001b\[[0-9;]*H/g, ' ').replace(/ +/g, ' ')
+  assert.doesNotMatch(words, /Copy this session to/)
+  const other = fullPaint(ACCOUNT_ROWS(2)) + cellDiff(ACCOUNT_ROWS(2), COPY_ROWS(1, 'owner-c@example.com'))
+  const out = await runAccountProcs([
+    { raw: over, tcl: `lrange [hoai_account_plan copy $rows ${LOGIN} 1] 0 2` },
+    { raw: over, tcl: `hoai_rows_from $rows {Copy this session to }` },
+    { raw: other, tcl: `hoai_account_plan copy $rows ${LOGIN} 1` },
+    // an arrow repainted as Claude Code does it, over the screen as shown
+    { raw: over + cellDiff(COPY_ROWS(1), COPY_ROWS(0)), tcl: `lrange [hoai_account_plan copy $rows ${LOGIN} 1] 0 2` },
+    // a screen painted again below an older paint of itself: its own rows are the last heading's
+    { tcl: 'hoai_rows_from {{Copy this session to a} {\u276f Go back} {Copy this session to b} Continue} {Copy this session to }' },
+  ])
+  assert.deepEqual(out, [
+    'answer 3 4',
+    "{Copy this session to owner-b@example.com} {Continuing this conversation in a new account shares its history, including the files that Claude read, with} {that account. Its organization's admins may be able to read it.} Continue {\u276f Go back} {enter to confirm esc to cancel}",
+    'refuse',
+    'answer 3 3',
+    '{Copy this session to b} Continue',
+  ])
+})
+
+test('account rule: the confirm screen is answered only right after the account answer, for the same login, on its one row reading exactly Continue', async () => {
+  if (!tclBin) return requireExpect()
+  const confirm = paintsFile()['copy-confirm']!.screen
+  const swap = (from: string, to: string) => {
+    assert.ok(confirm.includes(from), from)
+    return confirm.replace(from, to)
+  }
+  const out = await runAccountProcs([
+    { raw: confirm, tcl: `lrange [hoai_account_plan copy $rows ${LOGIN} 1] 0 2` },
+    // not right after this block answered the account screen: not a screen this rule knows
+    { raw: confirm, tcl: `hoai_account_plan copy $rows ${LOGIN} 0` },
+    // another login on this computer, or none known
+    { raw: confirm, tcl: 'hoai_account_plan copy $rows owner-c@example.com 1' },
+    { raw: confirm, tcl: 'hoai_account_plan copy $rows {} 1' },
+    // the heading names another login
+    { raw: swap('\u001b[24Gowner-b@example.com', '\u001b[24Gowner-c@example.com'), tcl: `hoai_account_plan copy $rows ${LOGIN} 1` },
+    // no row that reads exactly Continue, or two of them
+    { raw: swap('\u001b[5GContinue\r\r\n', '\u001b[5GContinue\u001b[14Gas\u001b[17Gowner-a@example.com\r\r\n'), tcl: `hoai_account_plan copy $rows ${LOGIN} 1` },
+    { raw: swap('\u001b[5GContinue\r\r\n', '\u001b[5GContinue\r\r\n\u001b[5GContinue\r\r\n'), tcl: `hoai_account_plan copy $rows ${LOGIN} 1` },
+    // the heading as a question is the same heading
+    { raw: swap('\u001b[24Gowner-b@example.com', '\u001b[24Gowner-b@example.com?'), tcl: `lrange [hoai_account_plan copy $rows ${LOGIN} 1] 0 2` },
+  ])
+  // rows: 0 heading, 1 and 2 the warning, 3 Continue, 4 Go back (the marker), 5 the footer
+  assert.deepEqual(out, ['answer 3 4', 'unknown', 'refuse', 'refuse', 'refuse', 'refuse', 'refuse', 'answer 3 4'])
+})
+
+test('account rule: the arrow moves toward the wanted row as read, and an unread marker moves the way each screen opens', async () => {
+  if (!tclBin) return requireExpect()
+  const out = await runAccountProcs([
+    { tcl: 'hoai_menu_key account 0 2' },
+    { tcl: 'hoai_menu_key account 3 2' },
+    { tcl: 'hoai_menu_key account -1 2' },
+    { tcl: 'hoai_menu_key copy 4 3' },
+    { tcl: 'hoai_menu_key copy 2 3' },
+    { tcl: 'hoai_menu_key copy -1 3' },
+  ])
+  // the account screen opens on Exit Claude Code, above Copy; the confirm screen opens below Continue
+  assert.deepEqual(out, ['down', 'up', 'down', 'up', 'down', 'up'])
+})
+
+// -- the account rule's whole flow, on any Tcl: a scripted Claude Code stands in for expect ------
+
+/**
+ * The block from `set timeout 12` to its end (its procs, its main loop and its live check), then the
+ * supervised tail's wait for a screen it did not answer (hoai_wait_unanswered 60), run under a plain
+ * Tcl, or under expect with its own commands set aside. Expect's few commands are stood in for:
+ * `expect` reads what the scripted Claude Code has painted by now, in order, and a read that finds
+ * nothing is a timeout on the script's own clock (so a 60 s wait takes no time); `send` records the
+ * key and lets the script answer it. The script shows rows of cells (the account screen, its confirm
+ * screen, the live session) and repaints them as Claude Code does, only the cells that change
+ * (`diff`), or whole (`full`). The first screen is always painted whole, on a cleared screen.
+ */
+type Flow = {
+  login?: string
+  mode?: 'diff' | 'full'
+  arrows?: boolean
+  started?: string
+  logged?: string
+  copyTo?: string
+  confirmTo?: string
+  first?: 'account' | 'copy' | 'channels' | 'paint'
+  paint?: string
+  late?: number
+  startSel?: number
+}
+type FlowRun = { outcome: string; answered: string; keys: string; pressed: string[]; screen: string; why: string }
+
+const SIM_TCL = String.raw`
+foreach c {expect send exp_continue sleep} { if {[llength [info commands $c]]} { rename $c {} } }
+catch {log_user 0}
+rename clock sim_clock
+set sim_now 0
+proc clock {sub args} {
+  if {$sub eq "seconds"} { return $::sim_now }
+  return [sim_clock $sub {*}$args]
+}
+proc sleep {n} { set ::sim_now [expr {$::sim_now + int(ceil($n))}] }
+set sim_out {}
+set sim_buf ""
+set sim_keys ""
+set sim_pressed {}
+set sim_shown {}
+proc sim_emit {text {after 0}} {
+  set t [expr {$::sim_now + $after}]
+  if {[llength $::sim_out] && [lindex $::sim_out end 0] > $t} { set t [lindex $::sim_out end 0] }
+  lappend ::sim_out [list $t $text]
+}
+proc sim_paint {rows {after 0} {mode ""}} {
+  if {$mode eq ""} { set mode $::sim_mode }
+  if {$mode eq "full"} {
+    set p "\x1b\[2J\x1b\[H[join $rows "\r\n"]\r\n"
+  } else {
+    set p ""
+    set n [llength $rows]
+    if {[llength $::sim_shown] > $n} { set n [llength $::sim_shown] }
+    for {set i 0} {$i < $n} {incr i} {
+      set old [lindex $::sim_shown $i]
+      set new [lindex $rows $i]
+      set len [string length $old]
+      if {[string length $new] > $len} { set len [string length $new] }
+      set run ""
+      set at -1
+      for {set j 0} {$j <= $len} {incr j} {
+        set o [string index $old $j]
+        set w [string index $new $j]
+        if {$o eq ""} { set o " " }
+        if {$w eq ""} { set w " " }
+        if {$j < $len && $o ne $w} {
+          if {$at < 0} { set at $j }
+          append run $w
+        } elseif {$at >= 0} {
+          append p "\x1b\[[expr {$i + 1}];[expr {$at + 1}]H$run"
+          set run ""
+          set at -1
+        }
+      }
+    }
+  }
+  set ::sim_shown $rows
+  sim_emit $p $after
+}
+proc sim_options {} {
+  switch -- $::sim_state {
+    account { return [list "Exit Claude Code" "Change login" "Copy to $::sim_copyto and continue" "Continue, and don't ask again for $::sim_started"] }
+    copy { return {Continue {Go back}} }
+  }
+  return {}
+}
+proc sim_rows {} {
+  if {$::sim_state eq "live"} { return [list "  > " "" "  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)"] }
+  if {$::sim_state eq "account"} {
+    set rows [list "  This session belongs to another account" "" "  Started as    $::sim_started" "  Logged in as  $::sim_logged" ""]
+  } else {
+    set rows [list "  Copy this session to $::sim_confirm_to" "" "  Continuing this conversation in a new account shares its history, including the files that Claude read, with" "  that account. Its organization's admins may be able to read it." ""]
+  }
+  set i 0
+  foreach o [sim_options] {
+    lappend rows [expr {$i == $::sim_sel ? "  \u276f $o" : "    $o"}]
+    incr i
+  }
+  lappend rows "" "  enter to confirm \u00b7 esc to cancel"
+  return $rows
+}
+proc sim_key {k} {
+  if {$::sim_state eq "channels"} {
+    lappend ::sim_pressed channels
+    set ::sim_state account
+    set ::sim_sel $::sim_start_sel
+    sim_paint [sim_rows] $::sim_late full
+    return
+  }
+  set n [llength [sim_options]]
+  if {$k eq "\x1b\[B" || $k eq "\x1b\[A"} {
+    if {!$::sim_arrows || !$n} { return }
+    if {$k eq "\x1b\[B" && $::sim_sel < $n - 1} { incr ::sim_sel }
+    if {$k eq "\x1b\[A" && $::sim_sel > 0} { incr ::sim_sel -1 }
+    sim_paint [sim_rows]
+    return
+  }
+  if {$k ne "\r"} { lappend ::sim_pressed "key $k"; return }
+  set o [lindex [sim_options] $::sim_sel]
+  lappend ::sim_pressed $o
+  if {$::sim_state eq "account" && [string match "Copy to *" $o]} {
+    if {$::sim_confirm_to eq ""} {
+      set ::sim_state live
+      sim_paint [sim_rows] 0 full
+      return
+    }
+    set ::sim_state copy
+    set ::sim_sel 1
+    sim_paint [sim_rows]
+    return
+  }
+  if {$::sim_state eq "copy" && $o eq "Continue"} {
+    set ::sim_state live
+    sim_paint [sim_rows] 0 full
+    return
+  }
+  set ::sim_state ""
+}
+proc exp_continue {args} { return -code continue }
+proc send {args} {
+  set k [lindex $args end]
+  binary scan [encoding convertto utf-8 $k] H* hex
+  append ::sim_keys $hex
+  sim_key $k
+}
+proc expect {args} {
+  if {[llength $args] == 1} { set args [lindex $args 0] }
+  if {[uplevel 1 {info exists timeout}]} { set to [uplevel 1 {set timeout}] } else { set to $::timeout }
+  set pats {}
+  set tact {}
+  set eact {}
+  set nocase 0
+  for {set i 0} {$i < [llength $args]} {incr i} {
+    set a [lindex $args $i]
+    switch -- $a {
+      -timeout { set to [lindex $args [incr i]] }
+      -nocase { set nocase 1 }
+      -re {
+        lappend pats $nocase [uplevel 1 [list subst -nocommands -nobackslashes [lindex $args [incr i]]]] [lindex $args [incr i]]
+        set nocase 0
+      }
+      timeout { set tact [lindex $args [incr i]] }
+      eof { set eact [lindex $args [incr i]] }
+      default { error "the stand-in expect does not know $a" }
+    }
+  }
+  while {1} {
+    set act ""
+    set matched 0
+    foreach {nc re body} $pats {
+      set m [regexp {*}[expr {$nc ? {-nocase} : {}}] -inline -indices -- $re $::sim_buf]
+      if {![llength $m]} { continue }
+      upvar 1 expect_out out
+      set end [lindex $m 0 1]
+      set out(buffer) [string range $::sim_buf 0 $end]
+      set k 0
+      foreach g $m {
+        set out($k,string) [string range $::sim_buf [lindex $g 0] [lindex $g 1]]
+        incr k
+      }
+      set ::sim_buf [string range $::sim_buf [expr {$end + 1}] end]
+      set act $body
+      set matched 1
+      break
+    }
+    if {!$matched} {
+      if {[llength $::sim_out] && [lindex $::sim_out 0 0] <= $::sim_now + $to} {
+        if {[lindex $::sim_out 0 0] > $::sim_now} { set ::sim_now [lindex $::sim_out 0 0] }
+        append ::sim_buf [lindex $::sim_out 0 1]
+        set ::sim_out [lrange $::sim_out 1 end]
+        continue
+      }
+      set ::sim_now [expr {$::sim_now + $to}]
+      set act $tact
+    }
+    set code [catch {uplevel 1 $act} res]
+    if {$code == 4} { continue }
+    if {$code == 2} { return -code return $res }
+    if {$code == 1} { return -code error $res }
+    return $res
+  }
+}
+`
+
+function runFlow(flow: Flow): Promise<FlowRun> {
+  const dir = scratchDir('hoai-gate-flow-')
+  const from = block.indexOf('set timeout 12\n')
+  assert.ok(from > 0, 'the block body is where this test cuts it')
+  const first = flow.first ?? 'account'
+  const paint = join(dir, 'first.txt')
+  writeFileSync(paint, first === 'channels' ? paintsFile()['channels-2.1.341']!.screen : flow.paint ?? '')
+  const word = (v: string) => `{${v}}`
+  const out = join(dir, 'out.txt')
+  const lines = [
+    SIM_TCL,
+    `set sim_mode ${flow.mode ?? 'diff'}`,
+    `set sim_arrows ${flow.arrows === false ? 0 : 1}`,
+    `set sim_started ${word(flow.started ?? 'owner-a@example.com')}`,
+    `set sim_logged ${word(flow.logged ?? LOGIN)}`,
+    `set sim_copyto ${word(flow.copyTo ?? flow.logged ?? LOGIN)}`,
+    `set sim_confirm_to ${word(flow.confirmTo ?? flow.copyTo ?? flow.logged ?? LOGIN)}`,
+    `set sim_start_sel ${flow.startSel ?? 0}`,
+    `set sim_late ${flow.late ?? 0}`,
+    `set sim_state ${first}`,
+    `set f [open {${paint}}]`,
+    'fconfigure $f -encoding utf-8 -translation lf',
+    'set sim_first_paint [read $f]',
+    'close $f',
+    'if {$sim_state eq "channels" || $sim_state eq "paint"} { sim_emit $sim_first_paint } else { set sim_sel [expr {$sim_state eq "copy" ? 1 : $sim_start_sel}]; sim_paint [sim_rows] $sim_late full }',
+    ...(flow.login !== undefined ? [`set hoai_login_email ${word(flow.login)}`] : []),
+    block.slice(from),
+    'if {$hoai_outcome eq "no-live-marker" || [string match "gate-*" $hoai_outcome]} { hoai_wait_unanswered 60 }',
+    `set out [open {${out}} w]`,
+    'fconfigure $out -encoding utf-8 -translation lf',
+    'puts $out $hoai_outcome',
+    'puts $out $hoai_answered',
+    'puts $out $sim_keys',
+    'puts $out [join $sim_pressed |]',
+    'puts $out $hoai_screen',
+    'puts $out [expr {[info exists hoai_why] ? $hoai_why : ""}]',
+    'close $out',
+  ]
+  const script = join(dir, 'flow.tcl')
+  writeFileSync(script, lines.join('\n'))
+  return new Promise((resolve, reject) => {
+    const child = spawn(tclBin!, expectBin ? ['-f', script] : [script], { stdio: ['ignore', 'ignore', 'pipe'] })
+    let err = ''
+    child.stderr.on('data', (d) => (err += d))
+    child.on('error', reject)
+    child.on('exit', (status) => {
+      try {
+        assert.equal(status, 0, `${tclBin} exited ${status}: ${err}`)
+        const [outcome, answered, keys, pressed, screen, why] = readFileSync(out, 'utf8').split('\n')
+        resolve({ outcome: outcome!, answered: answered!, keys: keys!, pressed: pressed ? pressed.split('|') : [], screen: screen!, why: why! })
+      } catch (e) {
+        reject(e)
+      }
+    })
+  })
+}
+
+const D = '1b5b42'
+const U = '1b5b41'
+const E = '0d'
+const COPY_B = 'Copy to owner-b@example.com and continue'
+
+test('account flow: the screen naming the login this computer uses now gets Copy to it, then Continue, read off the screen as shown, and goes live', async () => {
+  if (!tclBin) return requireExpect()
+  const [diff, full, onDontAsk] = await Promise.all([
+    runFlow({ login: LOGIN, mode: 'diff' }),
+    runFlow({ login: LOGIN, mode: 'full' }),
+    runFlow({ login: LOGIN, mode: 'diff', startSel: 3 }),
+  ])
+  for (const run of [diff, full]) {
+    assert.deepEqual([run.outcome, run.answered, run.keys, run.pressed], ['live', 'account copy', D + D + E + U + E, [COPY_B, 'Continue']])
+  }
+  assert.deepEqual([onDontAsk.outcome, onDontAsk.answered, onDontAsk.keys, onDontAsk.pressed], ['live', 'account copy', U + E + U + E, [COPY_B, 'Continue']])
+})
+
+test('account flow: another login on this computer now, or none known, or the old words: not one key, and the screen is named and held', async () => {
+  if (!tclBin) return requireExpect()
+  const runs = await Promise.all([
+    runFlow({ login: 'owner-c@example.com' }),
+    runFlow({}),
+    runFlow({ login: LOGIN, logged: 'owner-c@example.com', copyTo: LOGIN }),
+    runFlow({ login: LOGIN, first: 'paint', paint: paintsFile()['account-gate']!.screen }),
+  ])
+  for (const run of runs) {
+    assert.deepEqual([run.outcome, run.why, run.answered, run.keys, run.pressed], ['gate-unreadable:account', 'gate-refused:account', '', '', []])
+  }
+  assert.match(runs[0]!.screen, /^This session belongs to another account Started as owner-a@example\.com Logged in as owner-b@example\.com /)
+  assert.match(runs[3]!.screen, /^Started as another account /)
+})
+
+test('account flow: a confirm screen naming another login is refused after Copy, named as it shows; one the block did not lead to gets nothing', async () => {
+  if (!tclBin) return requireExpect()
+  const [other, alone] = await Promise.all([runFlow({ login: LOGIN, confirmTo: 'owner-c@example.com' }), runFlow({ login: LOGIN, first: 'copy' })])
+  assert.deepEqual([other.outcome, other.why, other.answered, other.keys, other.pressed], ['gate-unreadable:copy', 'gate-refused:copy', 'account', D + D + E, [COPY_B]])
+  assert.match(other.screen, /^Copy this session to owner-c@example\.com Continuing this conversation /)
+  assert.deepEqual([alone.outcome, alone.why, alone.answered, alone.keys, alone.pressed], ['gate-unreadable:unknown', 'gate-unrecognised', '', '', []])
+})
+
+test('account flow: arrows the screen does not follow get no Enter: four, then a named stop', async () => {
+  if (!tclBin) return requireExpect()
+  const run = await runFlow({ login: LOGIN, arrows: false })
+  assert.deepEqual([run.outcome, run.why, run.answered, run.keys, run.pressed], ['gate-unreadable:account', 'gate-selection-stuck:account', 'account', D + D + D + D, []])
+})
+
+test('account flow: Copy that goes straight to the live session is live, with no confirm screen to answer', async () => {
+  if (!tclBin) return requireExpect()
+  const run = await runFlow({ login: LOGIN, confirmTo: '' })
+  assert.deepEqual([run.outcome, run.answered, run.keys, run.pressed], ['live', 'account', D + D + E, [COPY_B]])
+})
+
+test('account flow: an account screen painted after the block stopped waiting (a slow resume after a reboot) gets the same rule in the supervised wait', async () => {
+  if (!tclBin) return requireExpect()
+  const [mine, other] = await Promise.all([
+    runFlow({ login: LOGIN, first: 'channels', late: 30 }),
+    runFlow({ login: 'owner-c@example.com', first: 'channels', late: 30 }),
+  ])
+  assert.equal(mine.pressed[0], 'channels')
+  assert.equal(mine.outcome, 'live')
+  assert.equal(mine.answered, 'channels account copy')
+  assert.ok(mine.keys.endsWith(D + D + E + U + E), mine.keys)
+  assert.deepEqual(mine.pressed.slice(1), [COPY_B, 'Continue'])
+  assert.deepEqual([other.outcome, other.why, other.answered, other.pressed], ['gate-unreadable:account', 'gate-refused:account', 'channels', ['channels']])
+})
+
+// -- the account screen under a real expect: the keys that go out ------------------------------
+
+const DOWN = '1b5b42'
+const UP = '1b5b41'
+
+test('account rule: the account screen naming the login this computer uses now gets Copy to that login, then Continue on the confirm screen, and the session goes live', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  const [fromExit, fromDontAsk] = await Promise.all([runBlock('account-copy', { login: LOGIN }), runBlock('account-on-dontask', { login: LOGIN })])
+  // the marker starts on Exit Claude Code: Down, Down, Enter; then Up to Continue, Enter
+  assert.deepEqual([fromExit.outcome, fromExit.answered, fromExit.keys], ['live', 'account copy', DOWN + DOWN + ENTER + UP + ENTER])
+  // the marker starts on "don't ask again", below Copy: Up, never Enter there
+  assert.deepEqual([fromDontAsk.outcome, fromDontAsk.answered, fromDontAsk.keys], ['live', 'account copy', UP + ENTER + UP + ENTER])
+})
+
+test('account rule: another login on this computer now, or none known, gets NOT ONE key, and the screen is refused with its words', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  const [other, none] = await Promise.all([runBlock('account-copy', { login: 'owner-c@example.com' }), runBlock('account-copy')])
+  for (const run of [other, none]) {
+    assert.equal(run.outcome, 'gate-refused:account')
+    assert.equal(run.answered, '')
+    assert.equal(run.keys, NOTHING)
+    assert.match(run.screen, /This session belongs to another account Started as owner-a@example\.com Logged in as owner-b@example\.com /)
+  }
+})
+
+test('account rule: a confirm screen the block did not lead to gets nothing, and one naming another login is refused after the account keys', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  const [alone, other] = await Promise.all([runBlock('copy', { login: LOGIN }), runBlock('account-copy-other', { login: LOGIN })])
+  assert.deepEqual([alone.outcome, alone.answered, alone.keys], ['gate-unrecognised', '', NOTHING])
+  assert.deepEqual([other.outcome, other.answered, other.keys], ['gate-refused:copy', 'account', DOWN + DOWN + ENTER])
+  assert.match(other.screen, /Copy this session to owner-c@example\.com /)
+})
+
+test('account rule: on the recorded paint, an arrow whose repaint cannot be read gets no Enter: at most four arrows, then it stops named', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  // The recorded paint's simulator writes nothing after an arrow, so the row under the marker is
+  // never read again: four arrows (which choose nothing), then gate-selection-stuck, and no Enter.
+  const run = await runBlock('paint:account-2.1.348', { login: LOGIN })
+  assert.deepEqual([run.outcome, run.answered, run.keys], ['gate-selection-stuck:account', 'account', DOWN + DOWN + DOWN + DOWN])
 })
