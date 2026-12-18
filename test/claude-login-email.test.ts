@@ -47,8 +47,22 @@ test('no other file is ever opened: not .credentials.json, not anything under th
 })
 
 test('a key, a token or another provider in the agent\'s environment means the login is not that file\'s: no login, and nothing is read', () => {
-  for (const key of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'ANTHROPIC_BASE_URL']) {
-    assert.ok(LOGIN_OVERRIDE_ENV_KEYS.includes(key), key)
+  const keys = [
+    'ANTHROPIC_API_KEY',
+    'ANTHROPIC_AUTH_TOKEN',
+    'ANTHROPIC_BASE_URL',
+    'ANTHROPIC_CUSTOM_HEADERS',
+    'ANTHROPIC_IDENTITY_TOKEN',
+    'CLAUDE_CODE_OAUTH_TOKEN',
+    'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR',
+    'CLAUDE_CODE_OAUTH_REFRESH_TOKEN',
+    'CLAUDE_CODE_GATEWAY_TOKEN',
+    'CLAUDE_CODE_USE_BEDROCK',
+    'CLAUDE_CODE_USE_VERTEX',
+    'CLAUDE_CODE_USE_FOUNDRY',
+  ]
+  assert.deepEqual([...LOGIN_OVERRIDE_ENV_KEYS].sort(), [...keys].sort())
+  for (const key of keys) {
     const r = reader({ '/home/you/.claude.json': CONFIG })
     assert.equal(agentLoginEmail({ env: { [key]: 'x' }, home: '/home/you', read: r.fn }), null, key)
     assert.deepEqual(r.read, [], key)
