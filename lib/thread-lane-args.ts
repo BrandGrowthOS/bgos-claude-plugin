@@ -49,6 +49,7 @@ import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 
 import { permissionRulePath } from './lane-core.mjs'
+import { plain } from './agent-tasks.ts'
 import { LANE_TASK_MCP_CONFIG, LANE_TASK_TOOL } from './lane-task-tool.ts'
 
 const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -494,7 +495,15 @@ export function asidePrompt(question: string, quote: string, history: readonly A
   return parts.join('\n\n')
 }
 
-/** The user message a thread lane gets for one turn. */
+/** The server's line for the option the owner confirmed in a task's thread, alone or between the owner's own messages. */
+const TASK_ANSWER = /^Answer to "/m
+
+/**
+ * The user message a thread lane gets for one turn. In a task's thread the
+ * title, the root (the whole task) and the confirmed option are words the agent
+ * once wrote, perhaps copied from an email, so they go through plain(). What
+ * the owner types stays as it is, and so does every other thread.
+ */
 export function threadTurnPrompt(input: {
   mode: ThreadTurnMode
   text: string
@@ -508,23 +517,25 @@ export function threadTurnPrompt(input: {
   taskId?: string
 }): string {
   if (input.mode === 'summary') return SUMMARY_INSTRUCTION
-  if (input.mode === 'reply') return input.text
+  const ofTask = input.taskId !== undefined
+  const text = ofTask && TASK_ANSWER.test(input.text) ? plain(input.text, { lines: true }) : input.text
+  if (input.mode === 'reply') return text
   const folderInstruction = input.readOnly === true
     ? input.agentFolder
       ? `This thread is read only: read files in the agent folder ${JSON.stringify(input.agentFolder)} and do not edit files.`
       : 'This folder is not a git repository, so this thread is read only: do not edit files.'
     : 'Work on it in this folder only.'
   // The root's own full stop is kept, never doubled.
-  const root = input.rootText.trim()
+  const root = ofTask ? plain(input.rootText, { lines: true }) : input.rootText.trim()
   const rootSentence = /[.!?]$/.test(root) ? root : `${root}.`
   const taskSentence = input.taskTool ? `${input.taskId ? threadOwnTaskSentence(input.taskId) : THREAD_TASK_SENTENCE} ` : ''
   return (
-    `[You are now working in a thread of this chat titled "${input.title}". ` +
+    `[You are now working in a thread of this chat titled "${ofTask ? plain(input.title) : input.title}". ` +
     `It is a separate conversation about this message: ${rootSentence} ` +
     `${folderInstruction} The main conversation continues without you. ` +
     'Any goal (/goal) set in the main conversation does not apply in this thread. ' +
     `${taskSentence}Answer only this thread's message.]\n\n` +
-    input.text
+    text
   )
 }
 

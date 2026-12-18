@@ -199,10 +199,11 @@ export interface ThreadLaneDeps {
   /**
    * update_task for a thread's own session (lib/lane-task-tool.ts), run by the
    * daemon as the owner. Called only while that thread's own turn runs;
-   * `stillRuns` says whether it still does, for a call that has to wait.
+   * `stillRuns` says whether it still does, for a call that has to wait, and
+   * `turn` is the same object for every call of one turn.
    * Absent: a lane has no MCP tool at all.
    */
-  taskTool?(args: Record<string, unknown>, stillRuns: () => boolean): Promise<TaskToolResult>
+  taskTool?(args: Record<string, unknown>, stillRuns: () => boolean, turn: object): Promise<TaskToolResult>
   /** Whether the server has tasks now, asked when a lane's process starts. Absent: it has. */
   taskToolOn?(): boolean
   /** This agent's email files (~/.bgos-agent/email-files/<id>): a lane's Bash may read them. */
@@ -1249,9 +1250,9 @@ export class ThreadLaneManager {
     const refuse = (text: string): TaskToolResult => ({ content: [{ type: 'text', text }], isError: true })
     const turn = lane.childTurn
     const stillRuns = () => turn !== null && lane.childTurn === turn && lane.current === turn && !lane.stopping && !lane.closed
-    if (!stillRuns() || turn?.mode === 'summary') return refuse(THREAD_TASK_NO_TURN)
+    if (turn === null || !stillRuns() || turn.mode === 'summary') return refuse(THREAD_TASK_NO_TURN)
     const own = ownTaskArgs(lane.state.taskId, args)
-    return 'refused' in own ? refuse(own.refused) : this.deps.taskTool!(own.args, stillRuns)
+    return 'refused' in own ? refuse(own.refused) : this.deps.taskTool!(own.args, stillRuns, turn)
   }
 
   /**

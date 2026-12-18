@@ -37,13 +37,15 @@ function slice(from: string, to: string): string {
 }
 const DEPS_SOURCE = slice('function taskToolDeps(', 'mcp.setRequestHandler(CallToolRequestSchema')
 const ROUTE_SOURCE = `${slice("  if (req.params.name === 'prepare_task' || req.params.name === 'update_task') {", '\n  }\n')}\n  }`
+const SHUTDOWN_SOURCE = slice('  let shuttingDown = false\n  const shutdown = (', '  // Sync backstop for any exit')
 const DAEMON = ts.transpileModule(`
   let lockHeld = true, daemonStopping = false
   ${DEPS_SOURCE}
   async function route(req: any, rawArgs: any, privateCall: any) {
     ${ROUTE_SOURCE}
   }
-  return { taskToolDeps, threadTaskTool, route, set: (state: any) => { lockHeld = state.lockHeld ?? lockHeld; daemonStopping = state.daemonStopping ?? daemonStopping } }
+  ${SHUTDOWN_SOURCE}
+  return { taskToolDeps, threadTaskTool, route, shutdown, set: (state: any) => { lockHeld = state.lockHeld ?? lockHeld; daemonStopping = state.daemonStopping ?? daemonStopping } }
 `, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText
 
 interface Sent { method: string; url: string; headers: Record<string, string> }
@@ -51,7 +53,7 @@ interface Sent { method: string; url: string; headers: Record<string, string> }
 function daemon(host: Host, answer: (n: number) => Response = () => Response.json({ ok: true, line: 'Saved.', offered: false, task: { id: 41 } }), onWait: () => void = () => {}) {
   const sent: Sent[] = []
   const bindings: Record<string, unknown> = {
-    ASSISTANT_ID: '900', USER_ID: OWNER, API_BASE: 'http://127.0.0.1:9/api/v1', AUTH: {}, HTTP_TIMEOUT_MS: 1_000, UPDATE_TASK, handleTaskTool,
+    ASSISTANT_ID: '900', USER_ID: OWNER, API_BASE: 'http://127.0.0.1:9/api/v1', AUTH: {}, HTTP_TIMEOUT_MS: 1_000, UPDATE_TASK, TaskRefusals, handleTaskTool,
     authHeaders: () => ({ 'X-BGOS-Pairing': 'TESTTOKEN' }), log: () => {}, taskRefusals: new TaskRefusals(),
     mainChatIds: [String(OWN_CHAT), '9003'], chatOwnership: { isOthers: (id: string) => id === '9003' },
     privateTurns: host.tracker, PRIVATE_MARKER_PATHS: host.markerPaths, trackMessageOperation: (run: () => unknown) => run(),
@@ -60,11 +62,16 @@ function daemon(host: Host, answer: (n: number) => Response = () => Response.jso
       sent.push({ method: request.init.method, url: request.url, headers: request.init.headers })
       return consume(answer(sent.length))
     },
+    // What server.ts's shutdown touches besides: none of it is this test's.
+    describeShutdownCause: String, isCleanEnd: () => true, selfUpdater: null, idleUpdate: null, browserHost: null, stopHookIntake: () => new Promise(() => {}),
+    agentStatePublisher: { shutdown: () => {} }, flushChatCursors: () => {}, releasePairingLock: () => {}, PAIRING_LOCK_PATH: '', loginController: { dispose: () => {} },
+    stopThreadChildren: () => null, process: { pid: 0, exit: () => {} },
   }
   const made = new Function(...Object.keys(bindings), DAEMON)(...Object.values(bindings)) as {
     taskToolDeps(turn: unknown, stillRuns: () => boolean): TaskToolDeps
-    threadTaskTool(args: Record<string, unknown>, stillRuns: () => boolean): Promise<TaskToolResult>
+    threadTaskTool(args: Record<string, unknown>, stillRuns: () => boolean, turn: object): Promise<TaskToolResult>
     route(req: unknown, rawArgs: unknown, privateCall: unknown): Promise<TaskToolResult>
+    shutdown(cause: string, code: number): void
     set(state: { lockHeld?: boolean; daemonStopping?: boolean }): void
   }
   return { ...made, sent }
@@ -121,8 +128,10 @@ test('a call that waits on a 429 goes out again only while its own turn runs, th
   for (const [what, change, outcome] of [
     ['the turn still runs', () => {}, { text: 'Saved.\nTask id: 41', sent: 2 }],
     ['the turn ended', (host: Host) => host.stop(), { text: ended, sent: 1 }],
+    ['the turn ended and the owner\'s next one began', (host: Host) => { host.stop(); host.submit(host.card(ownerFrame('Now something else'))) }, { text: ended, sent: 1 }],
     ['another connection took over', (_: Host, on: ReturnType<typeof daemon>) => on.set({ lockHeld: false }), { text: ended, sent: 1 }],
     ['the daemon is stopping', (_: Host, on: ReturnType<typeof daemon>) => on.set({ daemonStopping: true }), { text: ended, sent: 1 }],
+    ['Claude Code closed, so server.ts shuts down', (_: Host, on: ReturnType<typeof daemon>) => on.shutdown('stdin-end', 0), { text: ended, sent: 1 }],
   ] as const) {
     for (const name of TOOLS) {
       const host = agentHost(t)
@@ -136,7 +145,7 @@ test('a call that waits on a 429 goes out again only while its own turn runs, th
 test('a thread\'s call goes out as the owner\'s, and not at all while this daemon does not hold the agent\'s connection', async (t) => {
   const host = agentHost(t)
   const on = daemon(host)
-  const said = async (stillRuns = () => true) => (await on.threadTaskTool({ taskId: 41, state: 'done' }, stillRuns)).content[0]!.text
+  const said = async (stillRuns = () => true) => (await on.threadTaskTool({ taskId: 41, state: 'done' }, stillRuns, {})).content[0]!.text
   assert.equal(await said(), 'Saved.\nTask id: 41')
   assert.deepEqual(on.sent.map((s) => [s.method, s.url, 'X-BGOS-Acting-User' in s.headers]), [['PATCH', 'http://127.0.0.1:9/api/v1/integrations/assistants/900/tasks/41', false]])
   on.set({ lockHeld: false })
@@ -145,8 +154,45 @@ test('a thread\'s call goes out as the owner\'s, and not at all while this daemo
 
   let runs = true
   const waits = daemon(host, () => new Response('{}', { status: 429, headers: { 'Retry-After': '60' } }), () => { runs = false })
-  assert.match((await waits.threadTaskTool({ taskId: 41, state: 'done' }, () => runs)).content[0]!.text, /^The turn this call belonged to ended/)
+  assert.match((await waits.threadTaskTool({ taskId: 41, state: 'done' }, () => runs, {})).content[0]!.text, /^The turn this call belonged to ended/)
   assert.equal(waits.sent.length, 1)
+})
+
+const off = () => Response.json({ ok: false, code: 'tasks_off', line: 'Not now.' })
+
+test('the server\'s stop holds to the end of the owner\'s turn, also when a card of this daemon runs in the middle of it, and no longer', async (t) => {
+  const host = agentHost(t)
+  host.submit(host.card(ownerFrame('Prepare my morning')))
+  const on = daemon(host, off)
+  const turnId = async () => ((await admitCall(host, 'prepare_task', ARGS.prepare_task)) as { privateCall: { turnId: string } }).privateCall.turnId
+  assert.match((await call(host, 'prepare_task', on)).text, /^Not now\./)
+  const before = await turnId()
+  host.submit(host.replyOverdue())
+  assert.notEqual(await turnId(), before, 'the same turn goes on under another name')
+  for (const name of TOOLS) {
+    const { text, sent } = await call(host, name, on)
+    assert.match(text, /^Nothing was sent: the server takes no tasks from you in this turn\./, name)
+    assert.equal(sent, 1, name)
+  }
+  host.stop()
+  host.submit(host.card(ownerFrame('And now?')))
+  assert.equal((await call(host, 'update_task', on)).sent, 2, 'the next turn asks again')
+})
+
+test('a stop a thread hears holds in that turn of that thread, and stops neither its next turn, another thread nor the main session', async (t) => {
+  const host = agentHost(t)
+  host.submit(host.card(ownerFrame('Prepare my morning')))
+  const on = daemon(host, off)
+  const [one, next, other] = [{}, {}, {}]
+  const update = async (turn: object) => (await on.threadTaskTool(ARGS.update_task!, () => true, turn)).content[0]!.text
+  const counts: number[] = []
+  for (const turn of [one, one, next, other, one, next]) {
+    await update(turn)
+    counts.push(on.sent.length)
+  }
+  assert.deepEqual(counts, [1, 1, 2, 3, 3, 3])
+  assert.match(await update(one), /^Nothing was sent: the server takes no tasks from you in this turn\./)
+  assert.equal((await call(host, 'update_task', on)).sent, 4)
 })
 
 const REFUSED: Record<string, (host: Host) => string> = {

@@ -379,8 +379,9 @@ export async function startDaemonHarness(opts: HarnessOptions): Promise<DaemonHa
       await new Promise<void>((resolve) => io.close(() => resolve()))
       await api.close()
       if (mainProcess) stopTree(mainProcess, root)
-      // A lane worktree is a folder git knows; the temp root goes as a whole.
-      rmSync(root, { recursive: true, force: true })
+      // A lane worktree is a folder git knows; the temp root goes as a whole. Again for a few seconds when a process
+      // that is still ending wrote a file into it meanwhile (ENOTEMPTY).
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     },
   }
   transport.onclose = () => {

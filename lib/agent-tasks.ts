@@ -7,8 +7,9 @@
  * the two calls and reads the answer back as the server's own words: its line,
  * then its link, then the id. It never builds a link, and it never repeats what
  * the model wrote, so a secret the server masked stays masked. What the server
- * says is bounded too: one short line with nothing hidden in it, and one link,
- * to this task in the owner's own chat, or none.
+ * says is bounded too: one short line with nothing hidden and no tag in it, and
+ * one link, to this task in the owner's own chat, or none. Every word of the
+ * server or of a task goes to the model through plain(), a thread's too.
  *
  * Nothing here is listed, told or served until the server says it has tasks
  * (createServerTasksSwitch: `agentTasks: true` in its capabilities reply).
@@ -23,9 +24,11 @@
  * one thing the gate only names: a shared person's verified turn is theirs, and
  * only the owner has tasks.
  *
- * Both calls answer 200 with {ok, line, ...}. A 404 is a server from before
- * tasks. A 429 is waited out once, for as long as the answer says, and the call
- * goes out again only while the turn it belongs to still runs.
+ * Both calls answer 200 with {ok, line, ...}. Beside ok: false a `code` may
+ * say that no correction helps (TaskStop); this file then sends nothing more in
+ * that turn, whatever the model does. A 404 is a server from before tasks. A
+ * 429 is waited out once, for as long as the answer says, and the call goes out
+ * again only while the turn it belongs to still runs.
  *
  * Erasable TypeScript only (no enums, no parameter properties).
  */
@@ -75,14 +78,26 @@ const REFUSED_CREATE_TWICE = 'Offer it in plain words with no link, and do not c
 const STOP_CREATE = 'Offer it in plain words with no link, and do not call this tool again in this turn.'
 const STOP_UPDATE = 'Do not call this tool again in this turn.'
 const STOP_DAY = 'Do not call prepare_task again in this turn.'
+/** A call that is not sent, because the server's stop holds in this turn. */
+const HELD_OFF = 'Nothing was sent: the server takes no tasks from you in this turn.'
+const HELD_DAY = 'Nothing was sent: you made the most tasks one day may have. Offer it in plain words with no link, and do not call prepare_task again in this turn.'
+
+/** A refusal no correction helps: tasks_off stops both tools for the rest of the turn, day_limit stops prepare_task. */
+export type TaskStop = 'tasks_off' | 'day_limit'
 /**
- * A refusal is `{ok: false, line}` with no code, so the two that no correction
- * helps are known by the server's own words (backend/src/task-threads:
- * TASKS_OFF, assertMayWrite and the day's limit in create). Should the server
- * reword one, it reads as a refusal to correct, once.
+ * An older server sends no `code`, so there each stop is known by the server's
+ * own words (backend/src/task-threads: TASKS_OFF, assertMayWrite, assertOpens
+ * and the refusals in create). One it words anew reads as a refusal to correct.
  */
-const SWITCHED_OFF = /^(?:Tasks are not switched on here\.|Your owner has Personal assistant switched off,)/
-const DAY_LIMIT = /^You made \d+ tasks today, the most in one day\./
+const OFF_WORDS = new RegExp(`^(?:${[
+  'Tasks are not switched on here\\.',
+  'Your owner has Personal assistant switched off,',
+  'A task opens in a thread, and your connector does not run threads now\\.',
+  'Tasks are for your owner only,',
+  'Your owner has no chat with you yet\\.',
+  'You no longer work for this owner\\.',
+].join('|')})`)
+const DAY_WORDS = /^You made \d+ tasks today, the most in one day\./
 
 /** No answer to read. The request may have arrived, so the same one may go out again: it changes nothing twice. */
 const lost = (why: string, create: boolean): string => create
@@ -456,15 +471,26 @@ const SENTENCE_MAX = 300
 const ESCAPE_CODES = /\u001B\[[0-?]*[ -/]*[@-~]/g
 const HIDDEN = /[\p{Cf}\p{Co}\p{Cs}\p{Default_Ignorable_Code_Point}]/gu
 const BLANK = /[\p{Cc}\p{Z}\s]+/gu
+/** Control characters, less the two that shape a text of several lines. */
+const CONTROL = /(?![\n\t])\p{Cc}/gu
 
-/** One line of at most SENTENCE_MAX characters, with no control and no hidden character in it. */
-function plain(value: unknown): string {
+/**
+ * The words of the server or of a task, as the model may read them: no control
+ * and no hidden character, and no tag. A title copied from an email may hold a
+ * tag this session reads as a message or a system note, so < and > become the
+ * quotes that look like them. One line of at most SENTENCE_MAX characters, or
+ * with `lines` the whole text, line by line: a thread's turn, which may hold the
+ * owner's own words too.
+ */
+export function plain(value: unknown, { lines = false }: { lines?: boolean } = {}): string {
   if (typeof value !== 'string') return ''
+  const max = lines ? Infinity : SENTENCE_MAX
   // Cut first: an answer may be very long. Four times the limit leaves room for what is taken out.
   // Hidden ones go before the blanks: \s counts U+FEFF as one.
-  const line = value.slice(0, SENTENCE_MAX * 4).replace(HIDDEN, '').replace(ESCAPE_CODES, '').replace(BLANK, ' ').trim()
-  const characters = [...line]
-  return characters.length <= SENTENCE_MAX ? line : `${characters.slice(0, SENTENCE_MAX - 3).join('').trimEnd()}...`
+  const shown = value.slice(0, max * 4).replace(HIDDEN, '').replace(ESCAPE_CODES, '')
+  const words = (lines ? shown.replace(CONTROL, '') : shown.replace(BLANK, ' ')).trim().replace(/</g, '\u2039').replace(/>/g, '\u203A')
+  const characters = [...words]
+  return characters.length <= max ? words : `${characters.slice(0, max - 3).join('').trimEnd()}...`
 }
 
 /** A sentence of the server, or '' when it carries a link: the only link is the task's own, on its own line. */
@@ -473,9 +499,9 @@ function sentence(value: unknown): string {
   return /:\/\/|\]\(|\bwww\./i.test(line) ? '' : line
 }
 
-/** Words that stay inside the brackets of a link: no link, address, escape or lone backtick, and every bracket closes. */
+/** Words of plain() that stay inside the brackets of a link: no link, address, escape or lone backtick, and every bracket closes. */
 function staysInBrackets(words: string): boolean {
-  if (/\\|:\/\/|\]\(|<[a-z][a-z0-9+.-]*:|<[^<>\s]*@|\bwww\./i.test(words)) return false
+  if (/\\|:\/\/|\]\(|\bwww\./i.test(words)) return false
   if ((words.match(/`/g) ?? []).length % 2 !== 0) return false
   let open = 0
   for (const c of words) {
@@ -499,23 +525,40 @@ function linkOf(json: Row, task: Row, taskId: number | null, isOwnChat: (chatId:
 
 export type TaskToolResult = { content: Array<{ type: 'text'; text: string }>; isError?: boolean }
 
-/** How often the server refused each key in the turn that runs now. */
+interface RefusedTurn { keys: Map<string, number>; stops: Set<TaskStop> }
+/** The turns kept: a late answer to a call of an earlier turn must not undo what the running one heard. */
+const TURNS_KEPT = 8
+
+/** What the server refused in each of the last turns: how often each key, and whether it said stop. */
 export class TaskRefusals {
-  private turnId = ''
-  private readonly keys = new Map<string, number>()
+  private readonly turns = new Map<string, RefusedTurn>()
+
+  private turn(turnId: string): RefusedTurn {
+    let turn = this.turns.get(turnId)
+    if (turn === undefined) {
+      turn = { keys: new Map(), stops: new Set() }
+      this.turns.set(turnId, turn)
+      if (this.turns.size > TURNS_KEPT) this.turns.delete(this.turns.keys().next().value!)
+    }
+    return turn
+  }
 
   count(turnId: string, key: string): number {
-    if (turnId !== this.turnId) {
-      this.turnId = turnId
-      this.keys.clear()
-    }
-    return this.keys.get(key) ?? 0
+    return this.turn(turnId).keys.get(key) ?? 0
   }
 
   note(turnId: string, key: string): number {
     const times = this.count(turnId, key) + 1
-    this.keys.set(key, times)
+    this.turn(turnId).keys.set(key, times)
     return times
+  }
+
+  stop(turnId: string, why: TaskStop): void {
+    this.turn(turnId).stops.add(why)
+  }
+
+  stopped(turnId: string, why: TaskStop): boolean {
+    return this.turn(turnId).stops.has(why)
   }
 }
 
@@ -526,7 +569,7 @@ export interface TaskToolDeps {
   actingUserId: string
   /** The owner's own chat with this agent: the only chat a task's link may lead to. */
   isOwnChat(chatId: string): boolean
-  /** The turn the gate admitted, for `refusals`. */
+  /** One name for the whole turn the gate admitted, for `refusals`. */
   turnId: string
   refusals: TaskRefusals
   /** False once that turn, the thread or the daemon is over: a call that waited is not sent then. */
@@ -601,18 +644,37 @@ function readAnswer(json: Row, create: boolean, updated: number | null, sent: Ro
   ].filter((part) => part !== '').join('\n')
 }
 
-/** The server's refusal, then what to do: correct it once, or stop where no correction helps. */
-function refusal(line: string, create: boolean, key: string, deps: TaskToolDeps): string {
+/** The `code` beside ok: false, when it is one this plugin knows. */
+function stopCode(json: Row): TaskStop | null {
+  return json.ok === false && (json.code === 'tasks_off' || json.code === 'day_limit') ? json.code : null
+}
+
+/**
+ * The server's refusal, then what to do: correct it once, or stop where no
+ * correction helps. A stop is also kept for the rest of the turn (held), so it
+ * does not rest on the model doing as it is told.
+ */
+function refusal(line: string, code: TaskStop | null, create: boolean, key: string, deps: TaskToolDeps): string {
   const words = /[.!?]$/.test(line) ? line : `${line}.`
-  if (SWITCHED_OFF.test(words)) return `${words} ${create ? STOP_CREATE : STOP_UPDATE}`
+  const stop = code ?? (OFF_WORDS.test(words) ? 'tasks_off' : DAY_WORDS.test(words) ? 'day_limit' : null)
+  if (stop !== null) deps.refusals.stop(deps.turnId, stop)
+  if (stop === 'tasks_off') return `${words} ${create ? STOP_CREATE : STOP_UPDATE}`
   if (!create) return `${words} ${REFUSED_UPDATE}`
-  if (DAY_LIMIT.test(words)) return `${words} ${STOP_DAY}`
+  if (stop === 'day_limit') return `${words} ${STOP_DAY}`
   return `${words} ${deps.refusals.note(deps.turnId, key) === 1 ? REFUSED_CREATE : REFUSED_CREATE_TWICE}`
+}
+
+/** What a call answers, unsent, while a stop the server said in this turn holds for it, else ''. */
+function held(create: boolean, deps: TaskToolDeps): string {
+  if (deps.refusals.stopped(deps.turnId, 'tasks_off')) return `${HELD_OFF} ${create ? STOP_CREATE : STOP_UPDATE}`
+  return create && deps.refusals.stopped(deps.turnId, 'day_limit') ? HELD_DAY : ''
 }
 
 export async function handleTaskTool(name: string, args: Record<string, unknown>, deps: TaskToolDeps): Promise<TaskToolResult> {
   if (!deps.ownerId || deps.actingUserId !== deps.ownerId) return said(TASK_OWNER_ONLY, true)
   const create = name === PREPARE_TASK
+  const stopped = held(create, deps)
+  if (stopped) return said(stopped, true)
   const built = create ? { taskId: '', ...buildPrepareTask(args) } : buildUpdateTask(args)
   if (built.faults.length > 0) return said(`Nothing was sent. ${built.faults.join(' ')}`, true)
   const key = String(built.body.key ?? '')
@@ -644,6 +706,9 @@ export async function handleTaskTool(name: string, args: Record<string, unknown>
       deps.log?.(`${name}: the server asked to wait ${wait} s, then one more try`)
       await deps.sleep(wait * 1_000)
       if (!deps.stillRuns()) return said(TURN_ENDED, true)
+      // Another call of this turn may have heard the stop meanwhile.
+      const stoppedSince = held(create, deps)
+      if (stoppedSince) return said(stoppedSince, true)
       answer = await send()
     }
   } catch {
@@ -660,10 +725,11 @@ export async function handleTaskTool(name: string, args: Record<string, unknown>
   if (status >= 500) return said(lost(SERVER_ERROR, create), true)
   if (status >= 400) {
     const why = sentence(errorBodyText(answer.raw))
-    return said(refusal(`The server refused this and nothing was saved${why ? `: ${why}` : ''}`, create, key, deps), true)
+    return said(refusal(`The server refused this and nothing was saved${why ? `: ${why}` : ''}`, null, create, key, deps), true)
   }
-  if (status >= 300 || json === null || plain(json.line) === '') return said(lost(UNREADABLE, create), true)
-  if (json.ok !== true) return said(refusal(sentence(json.line) || 'The server refused this.', create, key, deps), true)
+  const code = json === null ? null : stopCode(json)
+  if (status >= 300 || json === null || (code === null && plain(json.line) === '')) return said(lost(UNREADABLE, create), true)
+  if (json.ok !== true) return said(refusal(sentence(json.line) || 'The server refused this.', code, create, key, deps), true)
   deps.log?.(`${name}: task #${isRow(json.task) && isWholeNumber(json.task.id) ? json.task.id : '?'}${json.offered === true ? ', offered' : ''}`)
   return said(readAnswer(json, create, create ? null : Number(built.taskId), built.body, deps.isOwnChat))
 }

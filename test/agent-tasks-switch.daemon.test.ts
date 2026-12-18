@@ -28,8 +28,24 @@ import { TASKS_INSTRUCTIONS, TASK_TOOL_DECLS } from '../lib/agent-tasks.ts'
 
 const CANON = '# BGOS Channel Agent Capabilities\nA guide.'
 
+/** The running daemon, for what a test does while it runs. */
+interface Running {
+  asked: string[]
+  log(): string
+  /** From now on the server answers with this. */
+  answer(next: Record<string, unknown>): void
+  /** The connection drops, as in a deploy. Not io.disconnectSockets(): after that one the daemon would not come back by itself. */
+  drop(): void
+}
+
+async function until(done: () => boolean, what: string, log: () => string): Promise<void> {
+  for (const end = Date.now() + 60_000; !done(); await new Promise((next) => setTimeout(next, 50))) {
+    if (Date.now() > end) assert.fail(`${what}\n${log().slice(-3_000)}`)
+  }
+}
+
 /** One start of the daemon: what it told the session, and what it asked the server for its capabilities. */
-async function start(reply: Record<string, unknown> | 'never') {
+async function start(reply: Record<string, unknown> | 'never', whileItRuns: (daemon: Running) => Promise<void> = async () => {}) {
   const assistantId = randomInt(1, 1_000_000)
   const owner = `user_${randomUUID()}`
   const root = mkdtempSync(join(tmpdir(), 'agent-tasks-switch-'))
@@ -89,7 +105,12 @@ async function start(reply: Record<string, unknown> | 'never') {
     const instructions = client.getInstructions() ?? ''
     const { tools } = await client.listTools()
     // By the first tools/list the daemon has asked once: the one request it always made.
-    return { instructions, tools, asked: [...asked], log: () => log }
+    const askedByThen = [...asked]
+    await whileItRuns({
+      asked, log: () => log, answer: (next) => { reply = next },
+      drop: () => { for (const socket of io.of('/').sockets.values()) socket.conn.close() },
+    })
+    return { instructions, tools, asked: askedByThen, log: () => log }
   } finally {
     try { await client.close() } finally {
       await new Promise<void>((ok) => { io.close(() => ok()); http.closeAllConnections() })
@@ -119,6 +140,20 @@ test('without agentTasks in the reply nothing says task: the tools, the instruct
   assert.equal(on.instructions.split(TASKS_INSTRUCTIONS).length, 2, 'the section stands there once')
   assert.equal(on.instructions.replace(`${TASKS_INSTRUCTIONS}\n`, ''), off.instructions)
   assert.deepEqual(on.asked, off.asked)
+})
+
+test('a reconnect reads the switch again, so a thread started later has what the server says now', { timeout: 150_000 }, async () => {
+  const says = (log: string) => log.match(/agent tasks: the server says (?:on|off)/g) ?? []
+  await start({}, async (daemon) => {
+    // The start asks once and the first connect once more: both were told no.
+    await until(() => daemon.asked.length >= 2, 'the first connect reads the switch', daemon.log)
+    assert.deepEqual(says(daemon.log()), [])
+    for (const [agentTasks, said] of [[true, 'agent tasks: the server says on'], [false, 'agent tasks: the server says off']] as const) {
+      daemon.answer({ agentTasks })
+      daemon.drop()
+      await until(() => says(daemon.log()).at(-1) === said, `after the reconnect: ${said}`, daemon.log)
+    }
+  })
 })
 
 test('only true is on, and a server that never answers holds the start a few seconds at most', { timeout: 90_000 }, async () => {

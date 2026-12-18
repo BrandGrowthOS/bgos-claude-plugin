@@ -7329,16 +7329,17 @@ const taskRefusals = new TaskRefusals()
 /**
  * What prepare_task and update_task need (lib/agent-tasks.ts), here and in a thread's own session (threadTaskTool).
  * `turn` is the verified turn: the tool refuses one that is not the owner's, and the headers name its person, as every
- * mission tool's do, so the server refuses it too.
+ * mission tool's do, so the server refuses it too. A refusal is kept under `cliTurn`: a card that runs in the middle of
+ * a turn gives it another turnId, and a stop must outlive that.
  */
-function taskToolDeps(turn: { actingUserId: string; turnId: string; headers: Record<string, string> }, stillRuns: () => boolean): TaskToolDeps {
+function taskToolDeps(turn: { actingUserId: string; turnId: string; cliTurn?: string; headers: Record<string, string> }, stillRuns: () => boolean, refusals = taskRefusals): TaskToolDeps {
   return {
     assistantId: ASSISTANT_ID,
     ownerId: USER_ID,
     actingUserId: turn.actingUserId,
     isOwnChat: (chatId) => mainChatIds.includes(chatId) && !chatOwnership.isOthers(chatId),
-    turnId: turn.turnId,
-    refusals: taskRefusals,
+    turnId: turn.cliTurn ?? turn.turnId,
+    refusals,
     stillRuns: () => lockHeld && !daemonStopping && stillRuns(),
     apiBase: API_BASE,
     authHeaders: { ...authHeaders(AUTH), ...turn.headers },
@@ -7349,15 +7350,20 @@ function taskToolDeps(turn: { actingUserId: string; turnId: string; headers: Rec
   }
 }
 
+/** What the server refused in each turn of a thread: threads run beside each other and beside the main session. */
+const threadRefusals = new WeakMap<object, TaskRefusals>()
+
 /**
  * update_task from a thread's own session. A thread is the owner's alone, and the lane manager lets a call through only
  * while that thread's own turn runs (lib/thread-lanes.ts), so it is the owner's here.
  */
-async function threadTaskTool(args: Record<string, unknown>, stillRuns: () => boolean): Promise<TaskToolResult> {
+async function threadTaskTool(args: Record<string, unknown>, stillRuns: () => boolean, turn: object): Promise<TaskToolResult> {
   if (!lockHeld) {
     return { content: [{ type: 'text', text: 'This private action did not start because this daemon does not hold the active agent connection.' }], isError: true }
   }
-  return trackMessageOperation(() => handleTaskTool(UPDATE_TASK, args, taskToolDeps({ actingUserId: USER_ID, turnId: '', headers: {} }, stillRuns)))
+  const refusals = threadRefusals.get(turn) ?? new TaskRefusals()
+  threadRefusals.set(turn, refusals)
+  return trackMessageOperation(() => handleTaskTool(UPDATE_TASK, args, taskToolDeps({ actingUserId: USER_ID, turnId: '', headers: {} }, stillRuns, refusals)))
 }
 
 mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
