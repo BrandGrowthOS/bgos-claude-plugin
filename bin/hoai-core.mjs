@@ -105,7 +105,9 @@ import {
   marketplaceNameFromPluginPath,
 } from './bgos-install-method.mjs'
 import {
+  AGENT_TASK_LAUNCHER_FILE_NAME,
   BEACON_HEARTBEAT_FILE_NAME,
+  agentServiceNamesFor,
   buildLaunchRecipe,
   isSupervisorWriter,
   parseSupervisorRecord,
@@ -113,8 +115,19 @@ import {
   readBootClock,
   readLauncherProcesses,
   runsHoaiLauncher,
+  serviceFilePath,
   writeLaunchRecipe,
 } from '../lib/agent-inventory.mjs'
+import {
+  BRAIN_APPLIED_FILE_NAME,
+  STARTED_FROM_RECORD_ENV,
+  START_RECORD_FILE_NAME,
+  buildStartRecord,
+  fingerprintFiles,
+  providerOfBrainRecord,
+  startedByOf,
+} from '../lib/start-record.mjs'
+import { RESTART_NOTICE_FILE_NAME, parseRestartNotice } from '../lib/restart-notice.mjs'
 import { readChildProcesses, startLauncherWatchdog } from '../lib/launcher-liveness.mjs'
 import { WIN32_PROCESS_ROWS_SCRIPT, parseWin32ProcessRows, win32ShimTargets } from '../lib/process-tree.mjs'
 export { decideWatchdogAction, startLauncherWatchdog } from '../lib/launcher-liveness.mjs'
@@ -236,12 +249,14 @@ export function isSupervisedLaunch(env) {
  * both overwrote this agent's launch-status. hoai's own env keeps them (a
  * relaunch resolves the service identity from them). Names are case
  * insensitive on win32, as Windows treats them. Never mutates `env`.
+ * The mark of a start the Helper made from this agent's start record goes the
+ * same way: it says who started THIS launcher, and nobody else's.
  * @param {Record<string, string | undefined> | undefined} env
  * @param {string} [platform]
  * @returns {Record<string, string>}
  */
 export function childEnvWithoutSupervision(env, platform = process.platform) {
-  const drop = new Set([SUPERVISED_ENV, SUPERVISED_ASSISTANT_ID_ENV])
+  const drop = new Set([SUPERVISED_ENV, SUPERVISED_ASSISTANT_ID_ENV, STARTED_FROM_RECORD_ENV])
   const out = {}
   for (const [key, value] of Object.entries(env ?? {})) {
     if (value === undefined) continue
@@ -1022,7 +1037,8 @@ export const TAKEOVER_LOCK_STALE_MS = 2 * 60_000
 export const RELAUNCH_DEADLINE_SLACK_MS = 30_000
 
 /** Marker-triggered relaunch budget: 3 per rolling hour. A daemon stuck in
- *  an update-crash loop must not bounce the session forever. */
+ *  an update-crash loop must not bounce the session forever. The owner's
+ *  Restart (isOwnerRestartMarker) is not held by it and resets it. */
 export const MAX_RELAUNCHES_PER_WINDOW = 3
 /** Health relaunches (an unproven gate, no channel heartbeat) have a budget of their own, 3 per
  *  rolling hour too: a gate that keeps failing must never use up the update restarts, nor an update
@@ -1231,6 +1247,24 @@ export function decideMarkerRelaunch(relaunchesAt, now, max = MAX_RELAUNCHES_PER
     (at) => Number.isFinite(at) && now - at < RELAUNCH_WINDOW_MS,
   )
   return { allow: recent.length < max, recent }
+}
+
+/** The restart marker's `requestedBy` for a Restart the owner pressed (lib/agent-restart.mjs writes it). */
+export const OWNER_RESTART_REQUEST = 'owner'
+
+/**
+ * Did the owner's Restart write this marker? The one thing ever read from a marker: it only says whose
+ * request it is, so the cap that stops a self update loop does not hold a person's press. Anything
+ * else in the file, junk included, is an ordinary marker.
+ * @param {string | null | undefined} raw
+ * @returns {boolean}
+ */
+export function isOwnerRestartMarker(raw) {
+  try {
+    return JSON.parse(String(raw ?? ''))?.requestedBy === OWNER_RESTART_REQUEST
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -2375,14 +2409,15 @@ export function hostHasExpect({ platform, env = process.env, exists = existsSync
  * service exists.
  *
  * Guarantees:
- *   - marker CONTENTS are ignored, existence only, so the marker can never
- *     carry commands (and a stale marker from a previous run is consumed
- *     before the first spawn, never acted on);
+ *   - marker CONTENTS carry no commands: all that is ever read is whether the
+ *     OWNER asked (isOwnerRestartMarker), and everything else is existence
+ *     only (a stale marker from a previous run is consumed before the first
+ *     spawn, never acted on);
  *   - a child exit WITHOUT a marker is a normal exit, no relaunch, exactly
  *     today's behavior;
  *   - at most MAX_RELAUNCHES_PER_WINDOW marker relaunches per rolling hour,
  *     then supervision stops (printed) and the session runs on to a normal
- *     exit;
+ *     exit. The owner's Restart is not held by that cap and resets it;
  *   - supervisor.json is written at start and removed on the way out, and
  *     carries this launcher's pid so the daemon can verify liveness.
  * @param {readonly string[]} args
@@ -2737,6 +2772,9 @@ export function defaultListProcesses(platform = process.platform, opts = {}) {
 export async function superviseClaude(args, opts = {}) {
   const platform = opts.platform ?? process.platform
   const env = opts.env ?? process.env
+  // The environment this launcher was started with, as it is now: a saved login changes `env` later,
+  // and the start record names the launcher's own account beside the one its claude gets.
+  const ownStartEnv = { ...env }
   const home = opts.home ?? homedir()
   const cwd = opts.cwd ?? process.cwd()
   const scriptDir = opts.scriptDir ?? ''
@@ -3412,6 +3450,94 @@ export async function superviseClaude(args, opts = {}) {
         pid: process.pid,
       }),
     })
+    recordStart()
+  }
+  // The start record (lib/start-record.mjs): how THIS start was made, written from inside the process
+  // that made it, at every start of its claude and before that claude runs. The Helper's Restart
+  // starts the agent from this and nothing else, so nothing in it is a guess: the exact argv, the
+  // folder, the node this runs on, the claude its PATH finds, and the account, as its folder and the
+  // names and hashes of its keys, never a value. For its owner only. Best effort like the recipe: a
+  // failed write changes nothing about this launch, and a Restart then says it has no record.
+  const startRecordPath = joinDir(stateDir, START_RECORD_FILE_NAME)
+  const startedBy = startedByOf(ownStartEnv)
+  // A Restart from the app that could not restart leaves a note for the agent to tell its owner why
+  // (lib/restart-notice.mjs), and what it tells an owner to do is this: start the agent once by hand.
+  // A start by hand answers the note, so it is taken away before the daemon of this start can say it
+  // (RESTARTFIX7, the review's point 7: the owner did as told and was then told "Restart me once by
+  // hand" by the agent just started). "There is no record of my start" is answered by ANY start, which
+  // writes one. Every other note of a start the Helper or a service made stays: it may be about this start.
+  try {
+    const noticePath = joinDir(stateDir, RESTART_NOTICE_FILE_NAME)
+    const notice = exists(noticePath) ? parseRestartNotice(readFile(noticePath)) : null
+    if (exists(noticePath) && (startedBy === 'person' || notice?.reason === 'no_record')) removeFile(noticePath)
+  } catch {
+    // a note that stays is said once, late: never a reason not to start
+  }
+  // What its service starts from, read ONCE, now: this launcher is what those files started. Read again
+  // at a later start of its claude, a run.sh or service file rewritten in between (another account in
+  // it) would be recorded as the one that made this start, and a Restart would hand the agent to it.
+  const serviceFilesAtBoot = (() => {
+    if (startedBy !== 'service') return undefined
+    const names = agentServiceNamesFor(id, home, platform)
+    return fingerprintFiles(
+      [
+        joinDir(stateDir, 'run.sh'),
+        joinDir(stateDir, AGENT_TASK_LAUNCHER_FILE_NAME),
+        ...(names ? [serviceFilePath(platform, home, id, names.current.homeId), serviceFilePath(platform, home, id, '')] : []),
+      ].filter((path, i, all) => path && all.indexOf(path) === i),
+      readFile,
+    )
+  })()
+  // What the saved logins of this computer need to know of this launcher to say which login its next
+  // start takes (lib/helper-account-launch.mjs nextAccountConfigDir): the two things readSelection
+  // below reads off its environment. The Helper's Restart holds the claude that comes back to that
+  // answer, not to the login it ran on before.
+  const loginsNow = () => ({ off: env.HOAI_HELPER_ACCOUNTS === 'false', pairingPath: String(env.BGOS_CREDENTIALS_PATH ?? '').trim() || null })
+  let startRecord = null
+  const writeStartRecord = () => {
+    try {
+      writePrivate(startRecordPath, `${JSON.stringify(startRecord, null, 2)}\n`)
+    } catch {
+      // no record: the Helper's Restart then leaves this agent alone and says why
+    }
+  }
+  function recordStart() {
+    startRecord = buildStartRecord({
+      assistantId: id,
+      pid: process.pid,
+      writtenAt: new Date(now()).toISOString(),
+      argv: opts.launcherArgv ?? process.argv,
+      // What follows the launcher file when it is started again: never --new, --resume or --force.
+      again: keepAlive ? [...RUN_KEEP_ALIVE_FLAGS] : [],
+      cwd,
+      // This file is gone with the next upgrade of node. Another node then stands in only if it runs and
+      // is no older than the oldest the plugin starts on (lib/agent-restart.mjs nodeThatRuns): that floor
+      // is the test, not the version that ran here, so that is not noted (RESTARTFIX7).
+      node: process.execPath,
+      claude: resolveClaudePath({ env, platform, exists }),
+      path: platform === 'win32' ? Object.entries(env).find(([key]) => key.toUpperCase() === 'PATH')?.[1] : env.PATH,
+      home,
+      supervised,
+      startedBy,
+      serviceFiles: serviceFilesAtBoot,
+      // Linux: the clock that setting the time does not move, so the record can be held to what runs.
+      boot: bootClock(),
+      logins: loginsNow(),
+      ownEnv: ownStartEnv,
+      sessionEnv: env,
+      // The provider its claude runs on, when this launcher bridges to one: its own note of it, a
+      // fingerprint with no key and no address. The bridge's address and token are left out of the
+      // account (lib/start-record.mjs PROVIDER_BRIDGE_ENV says why).
+      provider: providerOfBrainRecord(readFile(joinDir(stateDir, BRAIN_APPLIED_FILE_NAME))) ?? null,
+    })
+    writeStartRecord()
+  }
+  // The process this start made (claude, or the expect or shim that holds it): with the launcher gone,
+  // it is what proves that the claude still running is the one this record started.
+  const noteStartedChild = (child) => {
+    if (!startRecord || !Number.isInteger(child?.pid) || child.pid <= 1) return
+    startRecord = { ...startRecord, childPid: child.pid }
+    writeStartRecord()
   }
   // Every launch authority ultimately hands the child to this supervisor.
   // Read the owner's selection at a new start and after a marker handoff,
@@ -3429,6 +3555,9 @@ export async function superviseClaude(args, opts = {}) {
     const registry = joinDir(joinDir(agentDir(home), 'helper-accounts'), 'registry.json')
     if (!helperApplied && !exists(registry) && !isManagedProfile(home, env.CLAUDE_CONFIG_DIR)) return
     const before = env.CLAUDE_CONFIG_DIR
+    // Everything that can refuse a start because of its login is in there, the trust of a folder it
+    // moves to included, and nothing of it is asked here: the Helper's Restart asks the same steps
+    // first (checkAccountStart), and ends the running session only when they all hold.
     helperSelected = applyHelperAccount({
       home, cwd, env, assistantId: id, sessionId, sessionTranscriptPath, previousConfigDir, scriptDir, launchEnv,
     })
@@ -3437,7 +3566,6 @@ export async function superviseClaude(args, opts = {}) {
       loginStore.configDir = claudeConfigDir({ env, home })
       signedInSince = createLoginCheck()
       loginFailure = null
-      preseedClaudeTrust({ configDir: loginStore.configDir, cwd, env, home })
     }
   }
   // This agent's brain (lib/claude-code-brain.mjs, BGOS mission 562): its
@@ -3700,6 +3828,7 @@ export async function superviseClaude(args, opts = {}) {
         currentArgs,
         (child) => {
           childRef = child
+          noteStartedChild(child)
         },
         (code) => {
           if (!unattended || code !== WIN32_GATE_EXIT_UNPROVEN) return
@@ -3823,16 +3952,24 @@ export async function superviseClaude(args, opts = {}) {
       const poller = setInterval(() => {
         if (restartRequested || !childRef) return
         if (!exists(markerPath)) return
-        // A person pressed Save on a new brain: never counted against the cap,
-        // and never held back by it (review rvproviderfix3 F1).
-        const brainSaved = isBrainRestartMarker(readFile(markerPath))
-        if (exhausted && !brainSaved) {
+        // Two markers are a person's own press and no self update, so neither is held by the cap
+        // nor counted against it. They live side by side:
+        //   the owner pressed Restart (RESTARTFIX1): the count starts again as well;
+        //   a person pressed Save on a new brain (review rvproviderfix3 F1).
+        // Past the cap any other marker is left where it is until the hour frees.
+        const markerBody = readFile(markerPath)
+        const byOwner = isOwnerRestartMarker(markerBody)
+        const brainSaved = !byOwner && isBrainRestartMarker(markerBody)
+        if (exhausted && !byOwner && !brainSaved) {
           // The cap is per rolling hour: the marker waits until the hour frees.
           if (!decideMarkerRelaunch(relaunchesAt, now()).allow) return
           exhausted = false
         }
         removeFile(markerPath)
-        if (!brainSaved) {
+        if (byOwner) {
+          relaunchesAt = []
+          exhausted = false
+        } else if (!brainSaved) {
           const decision = decideMarkerRelaunch(relaunchesAt, now())
           relaunchesAt = decision.recent
           if (!decision.allow) {
@@ -3848,9 +3985,11 @@ export async function superviseClaude(args, opts = {}) {
         restartRequested = true
         markerRestart = true
         print(
-          brainSaved
-            ? '[hoai] restart requested by the daemon; restarting claude on the brain that was just saved...'
-            : '[hoai] restart requested by the daemon; restarting claude to pick up the update...',
+          byOwner
+            ? '[hoai] the owner asked for a restart; restarting claude...'
+            : brainSaved
+              ? '[hoai] restart requested by the daemon; restarting claude on the brain that was just saved...'
+              : '[hoai] restart requested by the daemon; restarting claude to pick up the update...',
         )
         try {
           endClaude(childRef)
@@ -4179,6 +4318,30 @@ export function claudeSpawnCandidates(args, platform, env = {}) {
     { file: comspec, args: ['/c', 'claude.cmd', ...args], notFoundExitCodes: [9009] },
     { file: 'claude.exe', args: [...args], notFoundExitCodes: [] },
   ]
+}
+
+/**
+ * The claude file this launcher's start finds, for its start record: the first one on its PATH under
+ * the names claudeSpawnCandidates tries, in that order (on Windows `claude` is claude.exe, then the
+ * npm shim claude.cmd). Null when none is there: a record that names no claude proves nothing later.
+ * @param {{ env?: Record<string, string | undefined>, platform?: string, exists?: (path: string) => boolean }} [opts]
+ * @returns {string | null}
+ */
+export function resolveClaudePath({ env = process.env, platform = process.platform, exists = existsSync } = {}) {
+  const win = platform === 'win32'
+  const path = win ? Object.entries(env ?? {}).find(([key]) => key.toUpperCase() === 'PATH')?.[1] : env?.PATH
+  const dirs = String(path ?? '').split(win ? ';' : ':').filter(Boolean)
+  for (const name of win ? ['claude.exe', 'claude.cmd'] : ['claude']) {
+    for (const dir of dirs) {
+      const file = `${dir.replace(/[\\/]+$/, '')}${win ? '\\' : '/'}${name}`
+      try {
+        if (exists(file)) return file
+      } catch {
+        // a folder that cannot be read holds no claude
+      }
+    }
+  }
+  return null
 }
 
 /**
@@ -5165,7 +5328,8 @@ if (isRunAsMain()) {
       process.exitCode = code
     })
     .catch((err) => {
-      console.error(`[hoai] fatal: ${err?.message ?? err}`)
+      // `words`: which file stopped a start on a saved login (lib/helper-account-launch.mjs).
+      console.error(`[hoai] fatal: ${err?.message ?? err}${err?.words ? ` (${err.words})` : ''}`)
       process.exitCode = 1
     })
 }

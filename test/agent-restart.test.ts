@@ -26,7 +26,10 @@ import {
   serviceRestartCommand,
   shellQuote,
   envForRecipe,
+  agentTmuxSockets,
+  recordedTmuxTarget,
 } from '../lib/agent-restart.mjs'
+import { isOwnerRestartMarker } from '../bin/hoai-core.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 import { fakeAgentTasks } from './helpers/fake-agent-tasks.ts'
 
@@ -222,12 +225,13 @@ test('serviceRestartCommand: immediate kickstart -k (darwin) / systemctl --user 
   assert.equal(serviceRestartCommand({ platform: 'linux', assistantId: 'x; rm', uid: null }), null)
 })
 
-test('recipeLaunchCommand posix: tmux when available (detached session named hoai-<id>, -c cwd, one shell-quoted command)', () => {
+test('recipeLaunchCommand posix: tmux when available (detached session named hoai-<id>, -c cwd, the launcher as words of its own, so no shell runs it)', () => {
   const cmd = recipeLaunchCommand({ platform: 'linux', assistantId: '912', cwd: '/home/kc/hoai-agents/ava', nodePath: '/usr/local/bin/node', pluginRoot: ROOT, hasTmux: true, hasScript: true })
   assert.deepEqual(cmd, {
     how: 'recipe-tmux',
     file: 'tmux',
-    args: ['new-session', '-d', '-s', 'hoai-912', '-c', '/home/kc/hoai-agents/ava', `'/usr/local/bin/node' '${ROOT}/bin/hoai-core.mjs'`],
+    // RESTARTFIX5 finding 1: one text would go through the person's shell, whose start file can set another account.
+    args: ['new-session', '-d', '-s', 'hoai-912', '-c', '/home/kc/hoai-agents/ava', '/usr/local/bin/node', `${ROOT}/bin/hoai-core.mjs`],
     spawnOpts: { cwd: '/home/kc/hoai-agents/ava', windowsHide: true },
   })
   assertNoSessionArgs(cmd!.args)
@@ -243,13 +247,16 @@ test('recipeLaunchCommand darwin: script -q /dev/null node core when no tmux', (
   })
 })
 
-test('recipeLaunchCommand linux: script -qc "<node> <core>" /dev/null when no tmux', () => {
+test('recipeLaunchCommand linux: script -qc "<node> <core>" /dev/null when no tmux, run by /bin/sh, which reads no start file', () => {
   const cmd = recipeLaunchCommand({ platform: 'linux', assistantId: '912', cwd: '/home/kc/ava', nodePath: '/usr/bin/node', pluginRoot: ROOT, hasTmux: false, hasScript: true })
   assert.deepEqual(cmd, {
     how: 'recipe-script',
     file: 'script',
-    args: ['-qc', `'/usr/bin/node' '${ROOT}/bin/hoai-core.mjs'`, '/dev/null'],
+    // util-linux script hands its text to $SHELL: /bin/sh for that one step, and the launcher gets the
+    // SHELL the start was given back (none here).
+    args: ['-qc', `unset SHELL; exec '/usr/bin/node' '${ROOT}/bin/hoai-core.mjs'`, '/dev/null'],
     spawnOpts: { cwd: '/home/kc/ava', windowsHide: true },
+    env: { SHELL: '/bin/sh' },
   })
 })
 
@@ -337,6 +344,25 @@ test('restartAgent: launcher-live writes the restart marker ({}) and nothing els
   assert.equal(calls.length, 0)
 })
 
+test("restartAgent: the owner's Restart writes a marker that says so, whole at once, and the launcher reads it as the owner's", async () => {
+  const fs = memoryFs()
+  const path = '/home/kc/.bgos-agent/912/restart-requested.json'
+  // The launcher polls this path: it must never see a half written marker, which reads as a self update.
+  const written: string[] = []
+  const write = fs.writeFile
+  fs.writeFile = (p, text, opts) => {
+    written.push(p)
+    write(p, text, opts)
+  }
+  const now = () => Date.parse('2026-12-15T19:48:00.000Z')
+  const result = await restartAgent(agentRow({ supervisor: 'launcher-live', running: true }), { ...BASE_DEPS, platform: 'linux', fs, now, exec: recordingExec().exec, spawnDetached: recordingSpawn().spawnDetached, requestedBy: 'owner' })
+  assert.equal(result.ok, true)
+  assert.equal(result.how, 'marker')
+  assert.equal(isOwnerRestartMarker(fs.files.get(path)), true)
+  assert.equal(written.includes(path), false, 'written beside it, then renamed onto it')
+  assert.deepEqual([...fs.files.keys()].filter((p) => p.includes('restart-requested')), [path], 'nothing left beside it')
+})
+
 test('restartAgent: a marker write failure is reported, not thrown', async () => {
   const fs = memoryFs()
   fs.writeFile = () => {
@@ -380,7 +406,9 @@ test('restartAgent: recipe-only on linux launches node <CURRENT pluginRoot>/bin/
   assert.equal(result.how, 'recipe-tmux')
   assert.equal(spawns.length, 1)
   assert.equal(spawns[0]!.file, 'tmux')
-  assert.deepEqual(spawns[0]!.args, ['new-session', '-d', '-s', 'hoai-912', '-c', '/home/kc/hoai-agents/ava', `'/usr/local/bin/node' '${ROOT}/bin/hoai-core.mjs'`])
+  const socket = spawns[0]!.args[3]!
+  assert.match(socket, /^hoai-912-[a-z0-9-]+$/, 'a tmux server of its own')
+  assert.deepEqual(spawns[0]!.args, ['-f', '/dev/null', '-L', socket, 'new-session', '-d', '-s', 'hoai-912', '-c', '/home/kc/hoai-agents/ava', '/usr/local/bin/node', `${ROOT}/bin/hoai-core.mjs`])
   assert.equal(spawns[0]!.opts.cwd, '/home/kc/hoai-agents/ava')
   assert.equal(spawns[0]!.args.join(' ').includes('0.38.2'), false, 'the recipe plugin root (old version) must not be used')
   assertNoSessionArgs(spawns[0]!.args)
@@ -436,6 +464,90 @@ test('restartAgent: a spawn failure is a named failure; no pty or terminal is a 
   assert.match(failed.message, /spawn tmux ENOENT/)
   const nothing = await restartAgent(agentRow(), { ...BASE_DEPS, platform: 'linux', fs: memoryFs(), exec: recordingExec().exec, spawnDetached: recordingSpawn().spawnDetached, hasTmux: false, hasScript: false, hasCommand: () => false })
   assert.deepEqual(nothing, { ok: false, how: 'none', message: 'no_pty_available: install tmux (preferred) or script, or start the agent by hand: cd /home/kc/hoai-agents/ava && hoai' })
+})
+
+/** A tmux whose servers hold these sessions (socket and name): `new-session` refuses a name its own server has (exit 1), as tmux does. */
+function fakeTmux(sessions: string[], over: { missing?: boolean; broken?: boolean } = {}) {
+  const calls: string[] = []
+  const spawns: Array<{ file: string; args: string[]; env: Record<string, string> }> = []
+  const exec = async (file: string, args: readonly string[]) => {
+    calls.push(`${file} ${args.join(' ')}`)
+    return { code: 1, stdout: '', stderr: '', error: null, timedOut: false }
+  }
+  const spawnDetached = (file: string, args: readonly string[], opts: any) => {
+    spawns.push({ file, args: [...args], env: opts.env })
+    if (file !== 'tmux') return { pid: 9, exited: new Promise<never>(() => {}) }
+    if (over.missing) return { pid: null, exited: Promise.resolve(null) }
+    const socket = args.includes('-L') ? args[args.indexOf('-L') + 1]! : 'default'
+    const session = `${socket} ${args[args.indexOf('-s') + 1]}`
+    if (over.broken || sessions.includes(session)) return { pid: 9, exited: Promise.resolve(1) }
+    sessions.push(session)
+    return { pid: 9, exited: Promise.resolve(0) }
+  }
+  return { sessions, calls, spawns, exec, spawnDetached }
+}
+
+const startIn = (tmux: ReturnType<typeof fakeTmux>, over: Record<string, unknown> = {}) =>
+  restartAgent(agentRow(), { ...BASE_DEPS, platform: 'linux', fs: memoryFs(), exec: tmux.exec, spawnDetached: tmux.spawnDetached, hasTmux: true, hasScript: false, pidAlive: () => true, ...over } as any)
+
+test('RESTARTFIX4: whatever sessions there are, the agent starts under its usual name on a server of its own, and no other session is asked about, renamed or ended', async () => {
+  for (const there of [[], ['default hoai-912'], ['default hoai-912', 'default hoai-912-old', 'default hoai-913'], ['hoai-912 hoai-912']]) {
+    const tmux = fakeTmux([...there])
+    const out = await startIn(tmux)
+    assert.equal(out.ok, true, `${there}: ${out.message}`)
+    assert.deepEqual([tmux.calls, tmux.spawns.length], [[], 1])
+    assert.deepEqual(tmux.sessions.slice(0, there.length), there)
+    assert.match(tmux.sessions.at(-1)!, /^hoai-912-home-[0-9a-f]+-[0-9a-z]+ hoai-912$/)
+  }
+})
+
+test('RESTARTFIX4: the server a start makes is never one run.sh ends, nor the one of an earlier start, and it is noted for the watch window', async () => {
+  const fs = memoryFs()
+  const tmux = fakeTmux([])
+  const own = agentTmuxSockets(agentRow({ home: '/home/kc' }) as any, 'linux')
+  for (const at of [1_000, 2_000]) {
+    assert.equal((await startIn(tmux, { fs, now: () => at })).ok, true)
+    const socket = tmux.spawns.at(-1)!.args[3]!
+    assert.equal(own.includes(socket), false)
+    assert.deepEqual(recordedTmuxTarget(agentRow() as any, fs), { socket, session: 'hoai-912' })
+  }
+  assert.equal(new Set(tmux.sessions).size, 2)
+  for (const wrong of ['hoai-913-home-ab-1', '../x', '', 'hoai-912-a b']) {
+    fs.writeFile('/home/kc/.bgos-agent/912/tmux-socket', wrong)
+    assert.equal(recordedTmuxTarget(agentRow() as any, fs), null, JSON.stringify(wrong))
+  }
+})
+
+const HELPER_ENV = { HOME: '/home/kc', PATH: '/usr/bin', LANG: 'C', CLAUDE_CONFIG_DIR: '/accounts/helper', ANTHROPIC_API_KEY: 'key-of-the-helper', CLAUDE_CODE_OAUTH_TOKEN: 'token-of-the-helper', TMUX_TMPDIR: '/tmp/h' }
+
+// RESTARTFIX5: nothing reads an agent's environment from outside any more. The sweep's start of an agent
+// that is DOWN, from its launch recipe, gets the Helper's environment without the Helper's own account;
+// the owner's Restart starts from the agent's own record instead (test/record-restart.test.ts).
+test("a start from the launch recipe never carries the Helper's own account or keys, in its environment, on its command line or in what it says", async () => {
+  for (const over of [{}, { broken: true }]) {
+    const tmux = fakeTmux([], over)
+    const out = await startIn(tmux, { env: HELPER_ENV, hasScript: true })
+    assert.equal(out.ok, true)
+    assert.ok(tmux.spawns.length > 0)
+    for (const { args, env } of tmux.spawns) {
+      assert.deepEqual([env.ANTHROPIC_API_KEY, env.CLAUDE_CODE_OAUTH_TOKEN], [undefined, undefined])
+      assert.notEqual(env.CLAUDE_CONFIG_DIR, '/accounts/helper')
+      assert.equal(/key-of|token-of/.test(args.join(' ')), false)
+    }
+    assert.equal(/key-of|token-of/.test(JSON.stringify(out)), false)
+  }
+})
+
+test('RESTARTFIX3 finding 2: a tmux that cannot start anything is never taken for a start: script is used, else it is a failure', async () => {
+  for (const over of [{ missing: true }, { broken: true }]) {
+    const alone = fakeTmux([], over)
+    const failed = await startIn(alone)
+    assert.deepEqual([failed.ok, failed.how, failed.plain], [false, 'recipe-tmux', 'tmux did not start it'], JSON.stringify(over))
+    const second = fakeTmux([], over)
+    const out = await startIn(second, { hasScript: true })
+    assert.deepEqual([out.ok, out.how], [true, 'recipe-script'], JSON.stringify(over))
+    assert.equal(second.spawns.at(-1)!.file, 'script')
+  }
 })
 
 test('restartAgent: no supervisor and no usable recipe is manual_restart_required, nothing spawned', async () => {

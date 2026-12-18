@@ -33,6 +33,8 @@ import {
   parsePsOutput,
   parseWin32ProcessJson,
   psCommand,
+  FOLDERS_AGAIN_TIMEOUT_MS,
+  readFoldersTwice,
   readProcessCwds,
   win32ProcessCommand,
 } from '../lib/process-tree.mjs'
@@ -183,6 +185,45 @@ test('parseLsofCwd: -Fn blocks (p<pid>, fcwd, n<path>) into pid -> cwd', () => {
   assert.equal(map.get(4200), '/Users/kc/hoai-agents/ava')
   assert.equal(map.get(5000), '/Users/kc/projects/other dir')
   assert.equal(parseLsofCwd('').size, 0)
+})
+
+test('RESTARTFIX9: readFoldersTwice asks once more for the folders it was not told, under a shorter limit, and names those that still run and stay untold', async () => {
+  for (const platform of ['darwin', 'linux']) {
+    const calls: Array<{ pids: number[]; timeoutMs: number }> = []
+    /** What each question answers, in turn: on Linux one question is one program. */
+    const computer = (told: Array<Record<number, string>>) => {
+      calls.length = 0
+      const asked = new Map<number, number>()
+      return async (file: string, args: string[], { timeoutMs }: { timeoutMs: number }) => {
+        const pids = file === 'lsof' ? args[args.indexOf('-p') + 1]!.split(',').map(Number) : [Number(args[0]!.split('/')[2])]
+        calls.push({ pids, timeoutMs })
+        const look = told[asked.get(pids[0]!) ?? 0] ?? {}
+        for (const pid of pids) asked.set(pid, (asked.get(pid) ?? 0) + 1)
+        const rows = pids.filter((pid) => look[pid] !== undefined)
+        const stdout = file === 'lsof' ? rows.map((pid) => `p${pid}\nfcwd\nn${look[pid]}\n`).join('') : rows.map((pid) => `${look[pid]}\n`).join('')
+        return { code: rows.length > 0 ? 0 : 1, stdout, stderr: '', timedOut: false, notFound: false }
+      }
+    }
+    const ask = async (told: Array<Record<number, string>>, alive = [5, 6]) => {
+      const res = await readFoldersTwice({ platform, exec: computer(told) as any, pids: [5, 6], pidAlive: (pid: number) => alive.includes(pid) })
+      return { cwds: Object.fromEntries(res.cwds), untold: res.untold }
+    }
+    assert.deepEqual(await ask([{ 5: '/a', 6: '/b' }]), { cwds: { 5: '/a', 6: '/b' }, untold: [] }, platform)
+    const once = calls.length
+    assert.deepEqual(await ask([{}, { 5: '/a', 6: '/b' }]), { cwds: { 5: '/a', 6: '/b' }, untold: [] }, platform)
+    assert.equal(calls.length, once * 2, `${platform}: told at once is not asked again`)
+    assert.deepEqual(await ask([{ 5: '/a' }, { 6: '/b' }]), { cwds: { 5: '/a', 6: '/b' }, untold: [] }, platform)
+    assert.deepEqual(calls.at(-1), { pids: [6], timeoutMs: FOLDERS_AGAIN_TIMEOUT_MS }, platform)
+    assert.deepEqual(await ask([{ 5: '/a' }]), { cwds: { 5: '/a' }, untold: [6] }, platform)
+    // The second question takes what the caller can spare, read after the first, and none at all without it.
+    for (const [spare, asked] of [[4_000, 4_000], [60_000, FOLDERS_AGAIN_TIMEOUT_MS], [999, null], [-5, null]] as Array<[number, number | null]>) {
+      const res = await readFoldersTwice({ platform, exec: computer([{ 5: '/a' }, { 6: '/b' }]) as any, pids: [5, 6], pidAlive: () => true, spareMs: () => spare })
+      assert.deepEqual(res.untold, asked === null ? [6] : [], `${platform}, ${spare} ms to spare`)
+      assert.equal(calls.length, once + (asked === null ? 0 : 1), `${platform}, ${spare} ms to spare`)
+      if (asked !== null) assert.equal(calls.at(-1)!.timeoutMs, asked, `${platform}, ${spare} ms to spare`)
+    }
+    assert.deepEqual(await ask([{ 5: '/a' }], [5]), { cwds: { 5: '/a' }, untold: [] }, `${platform}: ended since, it runs nowhere`)
+  }
 })
 
 test('readProcessCwds: darwin asks lsof once for every pid; linux reads /proc/<pid>/cwd; a lookup that failed says so (never an empty answer that reads as "elsewhere")', async () => {

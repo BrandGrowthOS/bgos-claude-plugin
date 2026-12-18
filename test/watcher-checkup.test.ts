@@ -31,7 +31,7 @@ import { agentServiceNamesFor, buildLaunchRecipe, listAgents } from '../lib/agen
 import { bundleFingerprint } from '../lib/watcher-bundle.mjs'
 import { CHANNEL_CORE_FILES, buildKeepAliveCache } from '../lib/keepalive-plan.mjs'
 import { keepAliveCachePath } from '../lib/watcher-keepalive.mjs'
-import { supervisorFileBody } from '../bin/hoai-core.mjs'
+import { isOwnerRestartMarker, supervisorFileBody } from '../bin/hoai-core.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 import { seatToken } from './helpers/claude-auth-status.ts'
 
@@ -121,6 +121,9 @@ function agentFs(extra: Record<string, string> = {}): MemoryFs {
       [`${AVA}/.bgos-agent-id`]: '912\n',
       // A whole plugin root: every file the channel starts from is there (deafwatch names a missing one).
       ...Object.fromEntries(CHANNEL_CORE_FILES.map((rel) => [`${ROOT}/${rel}`, rel.endsWith('.json') ? '{"name":"hoai"}' : '// x\n'])),
+      // The two nodes it can start on: the Helper's own, and the one its launch record names.
+      '/usr/local/bin/node': 'x',
+      '/usr/bin/node': 'x',
       ...extra,
     },
     [AVA],
@@ -1607,32 +1610,23 @@ function ownerRestartJob(rpcId = 'rst-1', body: Record<string, unknown> = {}) {
   }
 }
 
-test('item 5: the owner Restart restarts an agent that looks healthy and busy: no health gate, no turn hold, same conversation', async () => {
-  // Busy by every signal: a turn in flight, a reply owed, activity a minute ago, a job under claude.
+// What the Restart does once it is accepted is in test/owner-restart-record.test.ts, over a computer
+// whose agent records its own start (RESTARTFIX5): the agents of this file record none, so here only
+// what happens before that, and that an agent with no record is refused with nothing touched.
+
+test('item 5: an agent that recorded no start is refused in words, and nothing of it is touched', async () => {
   const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState({ turnInFlight: true, pendingMessages: 1, lastActivityAt: new Date(T0 - MIN).toISOString() }) })
   writeTranscript(fs, [ownerMessage(T0 - 2 * MIN), assistantTurn(T0 - MIN)], T0 - MIN)
-  const ps = `${PS_912}\n${psLine(6000, 5912, `/bin/zsh -c source ${HOME}/.claude/shell-snapshots/snapshot-zsh-1.sh && eval 'npm run dev'`)}`
   const backend = fakeBackend(ownerRestartJob())
-  const clock = fakeClock()
-  const live = liveSet(fs, clock, { launcherEndsClaude: true })
-  daemonAnswersProbe(fs, clock)
-  let planned = false
-  const run = rig(fs, backend, clock, ps, { pidAlive: (pid: number) => live.has(pid), modules: stubModules({ onPlan: () => (planned = true) }) })
+  const run = rig(fs, backend, fakeClock(), PS_912, { alive: [3000, 5912, 4912] })
   await runWatcher(run.deps as any)
-
   const terminal = terminalOf(backend, 'rst-1')
-  assert.equal(terminal.state, 'done', JSON.stringify(terminal))
-  assert.deepEqual(terminal.steps.map((s: any) => `${s.kind}:${s.state}`), ['observe:ok', 'restart_agent:ok', 'verify_agent:ok'])
-  assert.match(terminal.message, /^restarted 912/)
-  assert.equal(restartRequested(fs), true, 'through the launcher, which resumes the pinned session')
-  assert.deepEqual(run.kills, [[5912, 'SIGCONT']])
-  assert.equal(planned, false, 'never the reconcile planner')
-  // Not a Helper restart: the budget the sweep and the check up share is not spent, but the sweep
-  // sees the restart so it does not add its own on top.
-  const record = keepAliveRecord(fs)
-  assert.equal(record.attempts ?? 0, 0)
-  assert.equal(record.lastRestartAt, new Date(T0).toISOString())
-  assert.equal(record.reason, 'owner_restart')
+  assert.equal(terminal.state, 'failed', JSON.stringify(terminal))
+  assert.equal(terminal.message, 'This agent started before the Helper could record how; restart it once by hand')
+  assert.deepEqual(terminal.steps.map((s: any) => `${s.kind}:${s.state}`), ['observe:ok', 'restart_agent:failed', 'verify_agent:skipped'])
+  assert.deepEqual(terminal.failedStep, { id: 'restart', kind: 'restart_agent', target: '912', message: terminal.message })
+  assert.equal(restartRequested(fs), false)
+  assert.deepEqual([run.kills, run.spawns], [[], []])
   assertDtoShape(backend.progress('rst-1'))
 })
 
@@ -1668,82 +1662,30 @@ test('item 5: a reconcile frame carrying the restart intent is the owner Restart
   assert.equal(planned, false)
 })
 
-test('item 5: a frozen claude is woken and ended, and when the launcher does not bring it back the agent is started again', async () => {
-  // The launcher has used its 3 relaunches this hour and ignores the marker: claude stays frozen.
-  const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState({ turnInFlight: true, pendingMessages: 1 }) })
-  writeTranscript(fs, [assistantTurn(T0 - 30 * MIN), ownerMessage(T0 - 20 * MIN)], T0 - 20 * MIN)
-  const clock = fakeClock()
-  const live = new Set([4242, 3000, 5912, 4912])
-  let ps = PS_912
-  const backend = fakeBackend(ownerRestartJob())
-  const run = rig(fs, backend, clock, ps, {
-    pidAlive: (pid: number) => live.has(pid),
-    exec: async (file: string, args: string[]) => {
-      if (file === 'ps') return { code: 0, stdout: `${ps}\n`, stderr: '', error: null, timedOut: false }
-      return { code: 1, stdout: '', stderr: '', error: null, timedOut: false }
-    },
-    kill: (pid: number, signal: string) => {
-      run.kills.push([pid, signal])
-      if (signal === 'SIGKILL' && pid === 5912) {
-        // claude ends; its daemon with it; the launcher sees a plain exit and stops supervising.
-        for (const gone of [5912, 4912, 3000, 4242]) live.delete(gone)
-        ps = psLine(1, 0, '/sbin/init')
-        fs.rm(`${STATE_DIR}/restart-requested.json`)
-      }
-    },
-  })
-  // Only a session started by the second step answers the probe.
-  clock.onSleep((_ms, nowMs) => {
-    if (run.spawns.length > 0 && fs.files.has(`${STATE_DIR}/probe-requested.json`)) {
-      fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: 'x', lastLiveAt: new Date(nowMs).toISOString(), bootedAt: new Date(nowMs).toISOString() }))
-    }
-  })
-  await runWatcher(run.deps as any)
-  const terminal = terminalOf(backend, 'rst-1')
-  assert.equal(terminal.state, 'done', JSON.stringify(terminal))
-  assert.deepEqual(terminal.steps.map((s: any) => `${s.kind}:${s.state}`), ['observe:ok', 'restart_agent:ok', 'verify_agent:skipped', 'start_agent:ok', 'verify_agent:ok'])
-  assert.deepEqual(run.kills, [
-    [5912, 'SIGCONT'],
-    [5912, 'SIGCONT'],
-    [5912, 'SIGKILL'],
-  ])
-  // Started hidden from its recipe: hoai-core in the agent's folder, which resumes its pinned session.
-  assert.equal(run.spawns.length, 1)
-  assert.equal(run.spawns[0]!.file, 'tmux')
-  assert.ok(run.spawns[0]!.args.join(' ').includes(`${ROOT}/bin/hoai-core.mjs`))
-  assert.ok(run.spawns[0]!.args.includes(AVA))
-  assertDtoShape(backend.progress('rst-1'))
-})
+// -- RESTARTFIX1 to 4: the Restart really restarts, and says when it could not -----------------------
+//
+// Agent Cho, 15 Dec 2026. The plugin on disk was new, its launcher an old copy that no longer reads
+// restart markers, and the old daemon stayed up. Those rounds worked out from outside how an agent had
+// been started; RESTARTFIX5 reads the agent's own record instead, so their variants moved to
+// test/owner-restart-record.test.ts, where the fake computer has such a record. The same shape with
+// real processes is in test/owner-restart.real.test.ts.
 
-test('item 5: an agent that does not come back is reported failed, by name, inside the deadline', async () => {
-  const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
-  writeTranscript(fs, [assistantTurn(T0 - 30 * MIN)], T0 - 30 * MIN)
-  const backend = fakeBackend(ownerRestartJob())
+test("RESTARTFIX1: a check up's restart does not tell the launcher it is the owner's (the owner's Restart does)", async () => {
+  // The owner's half is in test/owner-restart-record.test.ts.
+  const fs = runCFs()
   const clock = fakeClock()
   const live = liveSet(fs, clock, { launcherEndsClaude: true })
-  const run = rig(fs, backend, clock, PS_912, { pidAlive: (pid: number) => live.has(pid) })
-  await runWatcher(run.deps as any)
-  const terminal = terminalOf(backend, 'rst-1')
-  assert.equal(terminal.state, 'failed')
-  assert.match(terminal.message, /^not back: /)
-  assert.ok(clock.now() - T0 <= 180_000, `took ${clock.now() - T0} ms`)
-  assertDtoShape(backend.progress('rst-1'))
+  daemonAnswersProbe(fs, clock)
+  await runWatcher(rig(fs, fakeBackend(checkupJob()), clock, PS_912, { pidAlive: (pid: number) => live.has(pid) }).deps as any)
+  const body = fs.files.get(`${STATE_DIR}/restart-requested.json`)
+  assert.equal(body, '{}', 'a Helper restart stays under the cap')
+  assert.equal(isOwnerRestartMarker(body), false)
 })
 
-test('item 5: a restart nothing here can carry out leaves the session as it was and says so (never killed with nothing to start it)', async () => {
-  // No launcher, no service, no recipe: the restart ladder has no authority for this agent.
-  const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
-  fs.rm(`${STATE_DIR}/launch.json`)
-  fs.rm(`${STATE_DIR}/supervisor.json`)
-  const backend = fakeBackend(ownerRestartJob())
-  const run = rig(fs, backend, fakeClock(), PS_912, { alive: [3000, 5912, 4912] })
-  await runWatcher(run.deps as any)
-  const terminal = terminalOf(backend, 'rst-1')
-  assert.equal(terminal.state, 'failed')
-  assert.match(terminal.message, /^not back: the restart failed \(manual_restart_required/)
-  assert.deepEqual(run.kills, [[5912, 'SIGCONT']], 'woken, never ended')
-  assert.deepEqual(run.spawns, [])
-  assertDtoShape(backend.progress('rst-1'))
+test('RESTARTFIX1: a Restart refused before it starts names the step too', async () => {
+  const backend = fakeBackend(ownerRestartJob('rst-1', { requestedBy: 'helper' }))
+  await runWatcher(rig(agentFs(), backend, fakeClock(), PS_912).deps as any)
+  assert.deepEqual(terminalOf(backend, 'rst-1').failedStep, { id: 'observe', kind: 'observe', message: 'restart_needs_owner' })
 })
 
 test('review F1: an owed reply with no readable transcript or spool is never a wedge restart (scenario A, the real job)', async () => {
@@ -1825,54 +1767,8 @@ test('review F2 (M10): a claude tied to the folder only by a cwd lookup (a perso
   assert.deepEqual(run.kills, [], 'the cwd-only claude is never woken or killed')
 })
 
-/** Owner Restart where claude ends at its SIGKILL, the launcher stands down, and `after` says what is left. */
-async function ownerRestartWhenLeft(after: { daemonLives: boolean; psReadable: boolean }) {
-  const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState({ turnInFlight: true }) })
-  writeTranscript(fs, [assistantTurn(T0 - 30 * MIN)], T0 - 30 * MIN)
-  const clock = fakeClock()
-  const live = new Set([4242, 3000, 5912, 4912])
-  let ps = PS_912
-  let psOk = true
-  const backend = fakeBackend(ownerRestartJob())
-  const run = rig(fs, backend, clock, ps, {
-    pidAlive: (pid: number) => live.has(pid),
-    exec: async (file: string) => {
-      if (file === 'ps') return psOk ? { code: 0, stdout: `${ps}\n`, stderr: '', error: null, timedOut: false } : { code: 1, stdout: '', stderr: 'ps: busy', error: null, timedOut: false }
-      return { code: 1, stdout: '', stderr: '', error: null, timedOut: false }
-    },
-    kill: (pid: number, signal: string) => {
-      run.kills.push([pid, signal])
-      if (signal === 'SIGKILL' && pid === 5912) {
-        for (const gone of [5912, 3000, 4242]) live.delete(gone)
-        fs.rm(`${STATE_DIR}/restart-requested.json`)
-        if (after.daemonLives) {
-          // The daemon outlived its claude (orphaned under init) and keeps its fresh state.
-          ps = [psLine(1, 0, '/sbin/init'), psLine(4912, 1, `node ${ROOT}/server.ts`)].join('\n')
-          clock.onSleep((_ms, nowMs) => fs.writeFile(`${PLUGIN_STATE}/agent-state.json`, agentState({ updatedAt: new Date(nowMs - 1_000).toISOString() })))
-        } else {
-          live.delete(4912)
-          ps = psLine(1, 0, '/sbin/init')
-        }
-        if (!after.psReadable) psOk = false
-      }
-    },
-  })
-  await runWatcher(run.deps as any)
-  return { terminal: terminalOf(backend, 'rst-1'), run }
-}
-
-test('review F2 (M15): the owner Restart never starts a second session beside a live daemon', async () => {
-  const { terminal, run } = await ownerRestartWhenLeft({ daemonLives: true, psReadable: true })
-  assert.equal(terminal.state, 'failed')
-  assert.match(terminal.message, /^not back: /)
-  assert.deepEqual(run.spawns, [], 'no start beside the live daemon')
-})
-
-test('review F2 (M15): the owner Restart never starts a session on a process table it could not read', async () => {
-  const { terminal, run } = await ownerRestartWhenLeft({ daemonLives: false, psReadable: false })
-  assert.equal(terminal.state, 'failed')
-  assert.deepEqual(run.spawns, [], 'unknown is not down')
-})
+// review F2 (M15), the owner Restart never starts a second session beside a live daemon, nor on a
+// process table it could not read: in test/owner-restart-record.test.ts, where the agent has a record.
 
 test('review F2 (M18/M19): ownerWaitingSince from a stale state is no delivery', async () => {
   // The state is 10 minutes old (its daemon gone): what it said it owed proves nothing now.

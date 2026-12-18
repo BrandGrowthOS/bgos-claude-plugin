@@ -556,6 +556,7 @@ import {
   parseLockRecord,
   BEACON_HEARTBEAT_FILE,
 } from './lib/pairing-lock.js'
+import { watchRestartNotices } from './lib/restart-notice-intake.js'
 import { probeChannelLoaded, probeSessionChannelSpecs, specMatches, type ChannelPresence } from './lib/channel-presence.js'
 import { decideDuplicateCopy, findSiblingClone } from './lib/duplicate-copy.mjs'
 import { startBrowserHostSupervisor, type BrowserHostSupervisor } from './lib/browser-host-supervisor.js'
@@ -22811,6 +22812,24 @@ async function main(): Promise<void> {
           })
       }, LIMIT_NOTICE_POLL_MS).unref()
     }
+
+    // Step 2.66: why a Restart from the app did not restart this agent (lib/restart-notice-intake.ts).
+    // The app has one sentence for every Restart that failed; the Helper knows the reason and leaves it
+    // in ~/.bgos-agent/<id>/restart-notice.json, as tokens and the names of settings only. Here it is
+    // said once, in the owner's own main chat and never a guess between two (restartNoticeChat). No
+    // such chat known yet: the file stays for a later tick, and a note too old to matter is dropped.
+    // The watch itself is lib/restart-notice-intake.ts watchRestartNotices, where it is tested
+    // (test/restart-notice.test.ts, which also holds this call in place).
+    watchRestartNotices({
+      stateDir: agentStateDir(homedir(), ASSISTANT_ID),
+      join: pathJoin,
+      readFile: (path) => readFileSync(path, 'utf8'),
+      removeFile: (path) => unlinkSync(path),
+      mainChatIds: () => mainChatIds,
+      ownership: chatOwnership,
+      send: sendConnectionNotice,
+      log,
+    })
 
     // Step 2.7: Agent Update Stream (flag-gated; STRICT default OFF). Mint a
     // session and build the consumer; on 404 or any failure the stream stays

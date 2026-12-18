@@ -24,6 +24,7 @@ import {
   bundleFingerprint,
   installWatcherBundle,
   nodeFs,
+  nodeSpawnDetached,
   readBundleManifest,
   relativeImportSpecifiers,
   swapStagedBundle,
@@ -90,6 +91,16 @@ test('WATCHER_BUNDLE_FILES is exactly the design 7.5 list (order and names)', ()
     // A lost login file named as such (board row 23415823): watcher-core imports it, so a bundle
     // without it is an import error at the watcher's first check up.
     'lib/lost-login.mjs',
+    // The owner's Restart when the launcher did not carry it out: watcher-core imports it.
+    'lib/launcher-takeover.mjs',
+    // RESTARTFIX5: the agent's own record of its start, which the owner's Restart reads and proves.
+    'lib/start-record.mjs',
+    // RESTARTFIX7: the launcher's own question of which service an agent runs on, and the reader of the
+    // agent's own pairing file, which the proof of a Restart asks before it ends anything.
+    'lib/claude-code-brain.mjs',
+    'lib/agent-identity.mjs',
+    // RESTARTFIX6: why a Restart did not restart, left for the agent's daemon to tell its owner.
+    'lib/restart-notice.mjs',
     // The limit watch (Kc 2026-11-01): the pass, its key module, its pure rules, the Windows helper.
     'lib/watcher-limit.mjs',
     'lib/limit-keys.mjs',
@@ -345,6 +356,13 @@ test('readBundleManifest: null for absent or junk or a non-semver version', () =
     readBundleManifest(HOME, memoryFs({ '/home/person/.bgos-agent/watcher/manifest.json': JSON.stringify({ version: '0.38.3-e2e.1', fingerprint: 'abc', claudeConfigDir: null }) })),
     { version: '0.38.3-e2e.1', fingerprint: 'abc', installedAt: null, pluginRoot: null, claudeConfigDir: null, files: [] },
   )
+})
+
+test('nodeSpawnDetached: exited is the exit code, and null for a program that is not there', async () => {
+  const start = nodeSpawnDetached()
+  for (const code of [0, 3]) assert.equal(await start(process.execPath, ['-e', `process.exit(${code})`]).exited, code)
+  const missing = start('hoai-no-such-program', [])
+  assert.deepEqual([missing.pid, await missing.exited], [null, null])
 })
 
 test('nodeFs: the real adapter round trips a bundle install in a temp dir (mode, copy, rename, rm, stat)', async () => {
