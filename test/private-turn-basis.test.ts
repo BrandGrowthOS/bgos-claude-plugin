@@ -366,7 +366,7 @@ async function tapOnOwnCard(t: TestContext) {
   host.stop()
   const tappedAt = Date.now()
   host.submit(host.laneTap({ lane: 'poll', tapperUserId: OWNER, messageId: card, text: 'Yes', answeredAt: new Date(tappedAt).toISOString(), receivedAt: tappedAt }))
-  return { host, first, card, tappedAt, at(ms: number) { stopped = tappedAt + ms } }
+  return { host, first, card, tappedAt, questionTurn: post.questionTurn, at(ms: number) { stopped = tappedAt + ms } }
 }
 
 test('an owner tap names its card one second before its window ends, on every hop', async t => {
@@ -402,6 +402,166 @@ test('an owner tap announced late counts from the moment it was tapped, not from
   await check(host, cardTap(card))
   stopped = tappedAt + OWNER_TAP_WINDOW_MS + 1000
   await check(host, null)
+})
+
+// The owner typed or tapped again in the same chat while a tap turn runs: the server ends a tap at anything newer from
+// the owner, so the turn names the owner's newest line or tap, never the stale card, whether the CLI ran the newer one
+// as a prompt of the running turn or injected it with no prompt (lib/tap-basis.mjs newestOwnerTurn).
+for (const ran of ['run as a prompt of the turn', 'injected with no prompt'] as const) {
+  const reach = (host: Host, prompt: string) => { if (ran === 'run as a prompt of the turn') host.submit(prompt) }
+  /** `tappedAt` is when it was tapped, `receivedAt` when the poll announced it. */
+  const tapAgain = (host: Host, messageId: number, tappedAt = Date.now(), receivedAt = tappedAt) =>
+    reach(host, host.laneTap({ lane: 'poll', tapperUserId: OWNER, messageId, text: 'Yes', answeredAt: new Date(tappedAt).toISOString(), receivedAt }))
+  /** The owner's edit of an earlier line, as server.ts forwardHumanEdit delivers it: the old line's id, no fire key. */
+  const editLine = (host: Host, frame: { messageId?: number }) => reach(host, host.raw(host.tracker.deliver({
+    content: '[Message edited: this replaces the earlier version of this message.]', chatId: OWN_CHAT, fireKey: null, actingUserId: OWNER,
+    emailBasis: privateTurn.emailSendBasis({ senderType: 'user', messageId: frame.messageId, backlog: false }),
+  }), { event_type: 'message_edited' }))
+  /** The owner's verified answer to a question card, as the ask lane delivers it (answerAsk), run or injected. */
+  const answer = (host: Host, askId: string, receivedAt = Date.now()) => reach(host, host.raw(privateTapCard({
+    tracker: host.tracker, lane: 'ask', ownerUserId: OWNER, chatId: String(OWN_CHAT), messageId: task,
+    tapperUserId: null, answeredAt: null, receivedAt, askId, ownerAnswered: true, content: 'Yes',
+  }), { event_type: 'ask_answered', ask_id: askId }))
+  const askQuestion = async (host: Host) => {
+    const ask = await admitCall(host, 'ask_user_input')
+    assert.ok('questionTurn' in ask)
+    const askId = randomUUID()
+    questionPosted(host, ask.questionTurn, 'ask_user_input', askId)
+    return askId
+  }
+
+  test(`a line the owner types while a tap turn runs is named in place of the tapped card (${ran})`, async t => {
+    const { host, card } = await tapOnOwnCard(t)
+    await check(host, cardTap(card))
+    const next = ownerFrame('Use the other account')
+    reach(host, host.card(next))
+    await check(host, message(next))
+  })
+
+  test(`a second tap while a tap turn runs names the newer card (${ran})`, async t => {
+    const { host, card } = await tapOnOwnCard(t)
+    tapAgain(host, card + 1)
+    await check(host, cardTap(card + 1))
+  })
+
+  test(`a tap, a typed line, then a tap name the line for its 30 minutes, then the last tap (${ran})`, async t => {
+    const { host, card, tappedAt, at } = await tapOnOwnCard(t)
+    at(10_000)
+    const typed = ownerFrame('Use the other account')
+    reach(host, host.card(typed))
+    at(20 * 60_000)
+    tapAgain(host, card + 1, tappedAt + 20 * 60_000)
+    await check(host, message(typed))
+    at(OWNER_TAP_WINDOW_MS + 11_000)
+    await check(host, cardTap(card + 1))
+    const last = ownerFrame('And sign in there')
+    reach(host, host.card(last))
+    await check(host, message(last))
+  })
+
+  test(`a tap made before the line but announced after it leaves the line named while a tap turn runs (${ran})`, async t => {
+    // Typed words arrive at once, a tap waits for the poll: the server ended that tap at the line typed after it.
+    const { host, card, tappedAt, at } = await tapOnOwnCard(t)
+    at(10_000)
+    const typed = ownerFrame('Use the other account')
+    reach(host, host.card(typed))
+    at(12_000)
+    tapAgain(host, card + 1, tappedAt + 9_000, tappedAt + 12_000)
+    await check(host, message(typed))
+  })
+
+  test(`of two cards tapped within one poll, the one tapped last stays named while a tap turn runs (${ran})`, async t => {
+    // A poll page lists cards by id, so the card tapped last can open the turn before the other one arrives.
+    const { host, card, tappedAt } = await tapOnOwnCard(t)
+    tapAgain(host, card + 1, tappedAt - 2_000, tappedAt)
+    await check(host, cardTap(card))
+  })
+
+  test(`an earlier line the owner corrects while a tap turn runs never takes the tap's place (${ran})`, async t => {
+    const { host, first, card } = await tapOnOwnCard(t)
+    editLine(host, first)
+    await check(host, cardTap(card))
+    const typed = ownerFrame('Use the other account')
+    reach(host, host.card(typed))
+    editLine(host, first)
+    await check(host, message(typed))
+  })
+
+  for (const chat of [OWN_CHAT, OTHER_CHAT]) {
+    test(`a wake of ${chat === OWN_CHAT ? 'the same' : 'another'} chat that reaches a tap turn still keeps it closed after the owner types (${ran})`, async t => {
+      // A wake beside the tap is judged as before (it ends the tap's basis); a later typed line never undoes that.
+      const { host } = await tapOnOwnCard(t)
+      reach(host, host.card(wakeFrame(chat, task)))
+      await check(host, null)
+      reach(host, host.card(ownerFrame('Use the other account')))
+      await check(host, null)
+    })
+  }
+
+  test(`a question answered after the owner typed names the typed line, past the answer's own window (${ran})`, async t => {
+    const { host, at } = await tapOnOwnCard(t)
+    const typed = ownerFrame('Use the other account')
+    reach(host, host.card(typed))
+    await check(host, message(typed))
+    answer(host, await askQuestion(host))
+    at(PRIVATE_TAP_WINDOW_MS + 60_000)
+    await check(host, message(typed))
+  })
+
+  test(`a question asked after a second tap keeps the message behind the first card, and its answer names it (${ran})`, async t => {
+    // The second card was noted with nothing. The answer is a newer press, so the server ended both card taps.
+    const { host, first, card, at } = await tapOnOwnCard(t)
+    tapAgain(host, card + 1)
+    at(5_000)
+    answer(host, await askQuestion(host))
+    await check(host, message(first))
+  })
+
+  test(`a question asked late in a tap turn is noted with what the second card was noted with (${ran})`, async t => {
+    // 100 seconds after the first tap, 20 after the second: only the second card's note still counts.
+    const { host, first, card, tappedAt, questionTurn, at } = await tapOnOwnCard(t)
+    questionPosted(host, questionTurn, 'reply', card + 1)
+    at(80_000)
+    tapAgain(host, card + 1, tappedAt + 80_000)
+    at(100_000)
+    const askId = await askQuestion(host)
+    at(101_000)
+    answer(host, askId, tappedAt + 101_000)
+    await check(host, message(first))
+  })
+
+  test(`a question asked before a tap never takes the tap's place, for its answer may be older (${ran})`, async t => {
+    const { host, card, questionTurn, at } = await tapOnOwnCard(t)
+    const askId = randomUUID()
+    at(-5_000)
+    questionPosted(host, questionTurn, 'ask_user_input', askId)
+    at(1_000)
+    answer(host, askId)
+    await check(host, cardTap(card))
+  })
+
+  test(`a second tap while a tap turn runs carries its own window end, not the first tap's (${ran})`, async t => {
+    const { host, card, tappedAt, at } = await tapOnOwnCard(t)
+    const secondAt = tappedAt + 20 * 60_000
+    at(20 * 60_000)
+    tapAgain(host, card + 1, secondAt)
+    at(OWNER_TAP_WINDOW_MS + 60_000)
+    await check(host, cardTap(card + 1))
+    assert.equal(published(host).basis.until, secondAt + OWNER_TAP_WINDOW_MS)
+  })
+}
+
+// What a tap turn's card was noted with (tapQuestion) serves a question asked in the daemon only: the signed context
+// every hop reads names exactly the fields it always did, and the basis only its kind, its id and its window end.
+test('a tap turn publishes exactly the context keys it always did, never what its card was noted with', async t => {
+  const { host, card } = await tapOnOwnCard(t)
+  await check(host, cardTap(card))
+  const context = published(host)
+  assert.deepEqual(Object.keys(context).sort(), [
+    'actingUserId', 'assistantId', 'basis', 'chatId', 'claudePid', 'live', 'markerPath', 'ownerUserId', 'pid',
+    'promptHash', 'schemaVersion', 'sessionId', 'turnId', 'updatedAt',
+  ])
+  assert.deepEqual(Object.keys(context.basis).sort(), ['id', 'kind', 'until'])
 })
 
 test('a later owner prompt cannot name the owner in a turn opened by email', async t => {
@@ -609,8 +769,10 @@ for (const lane of ['poll', 'stream'] as const) {
     host.submit(host.laneTap({ lane, tapperUserId: OWNER, messageId: card, text: 'Yes' }))
     await check(host, cardTap(card))
     assert.equal(typeof await sendAdmitted(host), 'string')
-    host.submit(host.card(ownerFrame('Continue')))
-    await check(host, cardTap(card))
+    // The server ends a tap once the owner types after it, so the newer typed line is named in its place.
+    const next = ownerFrame('Continue')
+    host.submit(host.card(next))
+    await check(host, message(next))
   })
 }
 

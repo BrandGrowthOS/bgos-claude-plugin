@@ -525,7 +525,7 @@ test('vault_fill_prepare posts the tapped card itself for a Yes tap (owner_tap),
   const result = await handleVaultTool('vault_fill_prepare', args, { ...deps(dir, backend.fetch, []), basis })
   assert.equal(result.isError, undefined)
   const sent = JSON.parse(backend.calls.at(-1)!.body)
-  // The server judges the card row (vault-owner-turn.ts, tapped): the owner's own press, on this agent's card in his
+  // The server judges the card row (vault-owner-turn.ts, tapped): the owner's own press, on this agent's card in the owner's
   // main chat, one option it offers. The owner message behind it is no longer named, so its age no longer matters.
   assert.deepEqual(sent.basis, { kind: 'owner_tap', id: String(card) })
   assert.notEqual(sent.basis.id, String(first.messageId))
