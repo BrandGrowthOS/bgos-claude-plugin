@@ -107,7 +107,9 @@ function rig(t: any, agents = [41]) {
   const look = async () => {
     const beat = watcher.snapshot()
     const tick = watcher.tick()
-    await settle() // a read that never answers is named here, by the ceiling, and does not hang the file
+    // A read still out here is named by the ceiling of settle(). A tick that never ends, one that waits for
+    // a read it starts itself, ends only at the runner's own time limit.
+    await settle()
     await tick
     await beat
   }
