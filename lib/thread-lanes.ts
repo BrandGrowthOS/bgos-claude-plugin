@@ -75,6 +75,8 @@ import {
   type ThreadLaneConfinement,
   type ThreadTurnMode,
 } from './thread-lane-args.ts'
+import { LANE_TASK_SERVER, answerLaneMcp } from './lane-task-tool.ts'
+import type { TaskToolResult } from './agent-tasks.ts'
 import { readStreamFrames, userMessageLine, type SpawnStreamJson, type StreamJsonChild } from './stream-json-child.ts'
 import { sessionTranscriptPath } from '../bin/hoai-core.mjs'
 
@@ -120,6 +122,9 @@ const ANSWER_REFUSED = 'The server refused this answer, so it did not arrive, an
 const STOP_HOOK_LOOP =
   'This turn was stopped because a Stop hook (such as a /goal set in the main chat) kept blocking it from ending. Send your reply again to retry.'
 const ORPHAN_ALIVE = couldNotOpen('an earlier run of this thread is still stopping. Send your reply again in a minute.')
+
+/** What update_task answers in a lane with no turn of its own running, or in a summary. */
+export const THREAD_TASK_NO_TURN = 'The task was not updated: no turn of your owner is running in this thread.'
 
 /** A synthetic user message a blocking Stop hook added: its text starts with the CLI's feedback prefix. */
 function isStopHookFeedback(frame: Record<string, unknown>): boolean {
@@ -189,6 +194,12 @@ export interface ThreadLaneDeps {
   /** CLAUDE_CONFIG_DIR, '' for ~/.claude. */
   configDir: string
   emptyMcpConfigPath(): string
+  /**
+   * update_task for a thread's own session (lib/lane-task-tool.ts), run by the
+   * daemon as the owner. Called only while that thread's own turn runs. Absent:
+   * a lane has no MCP tool at all.
+   */
+  taskTool?(args: Record<string, unknown>): Promise<TaskToolResult>
   /** This agent's email files (~/.bgos-agent/email-files/<id>): a lane's Bash may read them. */
   emailFilesDir?: string | null
   /** BGOS_PLUGIN_STATE_DIR when set: refused to a lane's Bash like ~/.bgos-plugin-state. */
@@ -684,7 +695,7 @@ export class ThreadLaneManager {
       lane.turnSawAssistant = false
       lane.failedTurn = null
       this.armTurnTimer(lane, turn)
-      lane.child.write(userMessageLine(threadTurnPrompt({ ...turn, readOnly: lane.state.readOnly, agentFolder: this.deps.agentFolder })))
+      lane.child.write(userMessageLine(threadTurnPrompt({ ...turn, readOnly: lane.state.readOnly, agentFolder: this.deps.agentFolder, taskTool: this.deps.taskTool !== undefined })))
     } catch (err) {
       // Nothing on a thread's start may reach the daemon's fault handlers: every
       // error ends here, as one plain log line and one reply in the thread.
@@ -923,7 +934,7 @@ export class ThreadLaneManager {
     if (lane.closed || lane.child) return
     await this.prepareFolder(lane)
     if (lane.closed) return
-    const confinement = await this.confinement(lane)
+    const confinement: ThreadLaneConfinement = { ...(await this.confinement(lane)), ...(this.deps.taskTool ? { taskTool: true } : {}) }
     // Closed while the worktree or its confinement was being made: no copy of
     // the main transcript, no process (close removes or keeps the folder).
     if (lane.closed) return
@@ -1177,9 +1188,48 @@ export class ThreadLaneManager {
       if (lane.state.pidStamp === null) this.readStamp(lane, child)
       return
     }
+    if (frame.type === 'control_request') {
+      this.onControlRequest(lane, child, frame)
+      return
+    }
     if (frame.type === 'assistant') lane.turnSawAssistant = true
     if (frame.type === 'user' && isStopHookFeedback(frame)) this.onStopHookBlock(lane)
     if (frame.type === 'result') this.onResult(lane, frame)
+  }
+
+  /**
+   * A message for the lane's one tool server (lib/lane-task-tool.ts), answered
+   * on the same pipe. Anything else is refused at once: the CLI waits for an
+   * answer to every request.
+   */
+  private onControlRequest(lane: Lane, child: StreamJsonChild, frame: Record<string, unknown>): void {
+    const requestId = str(frame.request_id)
+    if (requestId === '') return
+    const request = (frame.request && typeof frame.request === 'object' ? frame.request : {}) as Record<string, unknown>
+    const reply = (response: Record<string, unknown>): void => {
+      if (lane.child !== child) return
+      child.write(`${JSON.stringify({ type: 'control_response', response: { ...response, request_id: requestId } })}\n`)
+    }
+    const message = request.message
+    if (!this.deps.taskTool || request.subtype !== 'mcp_message' || request.server_name !== LANE_TASK_SERVER || !message || typeof message !== 'object') {
+      reply({ subtype: 'error', error: 'not supported by this host' })
+      return
+    }
+    this.track(
+      answerLaneMcp(message as Record<string, unknown>, (args) => this.runTaskTool(lane, args))
+        .then((answer) => reply({ subtype: 'success', response: { mcp_response: answer } })),
+    )
+  }
+
+  /**
+   * The owner's own words start every turn of a thread, so a call belongs to the
+   * owner exactly while this lane runs one. Between turns (a notice of a
+   * background task the fork inherited) and in a summary, nothing runs.
+   */
+  private async runTaskTool(lane: Lane, args: Record<string, unknown>): Promise<TaskToolResult> {
+    const turn = lane.childTurn
+    if (!turn || lane.current !== turn || turn.mode === 'summary') return { content: [{ type: 'text', text: THREAD_TASK_NO_TURN }], isError: true }
+    return this.deps.taskTool!(args)
   }
 
   /**

@@ -14,9 +14,12 @@
  * assertForksMain refuses to hand out such a command and both builders call
  * it.
  *
- * Both commands load an empty MCP config with --strict-mcp-config, so a lane
- * never starts a second copy of this channel plugin (which would deliver every
- * chat message twice). --mcp-config is variadic, so it stays LAST and the
+ * Both commands run with --strict-mcp-config, so a lane never starts a second
+ * copy of this channel plugin (which would deliver every chat message twice).
+ * A By the way answer loads an empty MCP config. A thread lane loads the one
+ * tool the daemon serves it over its own pipe, update_task
+ * (lib/lane-task-tool.ts), or the empty config without it.
+ * --mcp-config is variadic, so it stays LAST and the
  * prompt always goes on stdin (the spike, docs/thread-lanes-spike.md: a prompt
  * after it was read as a config file name).
  *
@@ -46,6 +49,7 @@ import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 
 import { permissionRulePath } from './lane-core.mjs'
+import { LANE_TASK_MCP_CONFIG, LANE_TASK_TOOL } from './lane-task-tool.ts'
 
 const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -101,6 +105,8 @@ export interface ThreadLaneConfinement {
   readablePaths?: readonly string[]
   /** Folders a read only lane may read (the agent folder). Absolute. */
   readDirs?: readonly string[]
+  /** The daemon serves this lane update_task (lib/lane-task-tool.ts): its config is loaded and the tool runs unasked. */
+  taskTool?: boolean
   platform?: NodeJS.Platform
 }
 
@@ -150,6 +156,9 @@ export const ASIDE_INSTRUCTION =
 
 export const SUMMARY_INSTRUCTION =
   '[Write a short summary of this thread for the main chat: what was asked, what you did, the outcome and any open point. Markdown bullets, at most 8 lines. Reply with the summary only.]'
+
+/** One line of a thread's first turn, when the lane has update_task (lib/lane-task-tool.ts). */
+export const THREAD_TASK_SENTENCE = 'If this thread is about a task you prepared, finish by updating it with update_task.'
 
 export type ThreadTurnMode = 'start' | 'reply' | 'summary'
 
@@ -216,11 +225,13 @@ export function threadLaneSettings(c: ThreadLaneConfinement): Record<string, unk
   const platform = c.platform ?? process.platform
   const root = requireAbsolute(c.root, 'the lane folder')
   const rule = (abs: string) => `${permissionRulePath(abs, platform)}/**`
+  // Nobody answers a `-p` prompt, so the lane's one MCP tool is allowed by name.
+  const taskTool = c.taskTool ? [LANE_TASK_TOOL] : []
   if (c.readOnly) {
     const dirs = (c.readDirs ?? []).map((d) => requireAbsolute(d, 'a folder the lane reads'))
     return {
       permissions: {
-        allow: dirs.map((d) => `Read(${rule(d)})`),
+        allow: [...dirs.map((d) => `Read(${rule(d)})`), ...taskTool],
         deny: [...READ_ONLY_DENIED_TOOLS],
         ...(dirs.length > 0 ? { additionalDirectories: dirs } : {}),
       },
@@ -231,7 +242,7 @@ export function threadLaneSettings(c: ThreadLaneConfinement): Record<string, unk
   const shell = c.shellSandbox
   return {
     permissions: {
-      allow: [`Read(${rule(root)})`, `Edit(${rule(root)})`, ...(shell ? THREAD_LANE_GIT_RULES : [])],
+      allow: [`Read(${rule(root)})`, `Edit(${rule(root)})`, ...(shell ? THREAD_LANE_GIT_RULES : []), ...taskTool],
       deny: shell ? [] : ['Bash'],
       additionalDirectories: [root],
     },
@@ -304,7 +315,7 @@ export function threadLaneArgs(input: {
     '--permission-mode', threadLanePermissionMode(input.confinement),
     '--settings', JSON.stringify(threadLaneSettings(input.confinement)),
   )
-  args.push('--strict-mcp-config', '--mcp-config', mcp)
+  args.push('--strict-mcp-config', '--mcp-config', input.confinement.taskTool ? LANE_TASK_MCP_CONFIG : mcp)
   if (isSessionId(input.mainSessionId)) assertForksMain(args, input.mainSessionId)
   assertConfined(args)
   return args
@@ -488,6 +499,8 @@ export function threadTurnPrompt(input: {
   rootText: string
   readOnly?: boolean
   agentFolder?: string
+  /** The lane has update_task. */
+  taskTool?: boolean
 }): string {
   if (input.mode === 'summary') return SUMMARY_INSTRUCTION
   if (input.mode === 'reply') return input.text
@@ -503,7 +516,8 @@ export function threadTurnPrompt(input: {
     `[You are now working in a thread of this chat titled "${input.title}". ` +
     `It is a separate conversation about this message: ${rootSentence} ` +
     `${folderInstruction} The main conversation continues without you. ` +
-    'Any goal (/goal) set in the main conversation does not apply in this thread. Answer only this thread\'s message.]\n\n' +
+    'Any goal (/goal) set in the main conversation does not apply in this thread. ' +
+    `${input.taskTool ? `${THREAD_TASK_SENTENCE} ` : ''}Answer only this thread's message.]\n\n` +
     input.text
   )
 }

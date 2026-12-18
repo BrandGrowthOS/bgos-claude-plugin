@@ -227,6 +227,7 @@ import { ARTIFACT_TOOL_DECLS, handleArtifactTool } from './lib/artifacts-tools.j
 import { VAULT_TOOL_DECLS, handleVaultTool } from './lib/vault-tools.js'
 import { MAKE_ASSIGNED_IMAGE, VAULT_KEY_TOOL_DECLS, admitAssignedImageTurn, createAssignedImageTool, vaultKeyUseEnabled } from './lib/vault-key/tool.mjs'
 import { APPS_TOOL_DECLS, handleAppsTool } from './lib/apps-tools.js'
+import { TASK_TOOL_DECLS, UPDATE_TASK, handleTaskTool, isTaskTool, type TaskToolDeps } from './lib/agent-tasks.js'
 import { readHostRecord, vaultHostDir } from './lib/vault-host.mjs'
 import { ensureAutoHost } from './lib/vault-host-auto.mjs'
 import { createScheduleGrantRuns, holdChannelCardsDuringGrantedRun, requireBoardsTurn, scheduleGrantOf } from './lib/schedule-grant-run.mjs'
@@ -3944,6 +3945,17 @@ const mcp = new Server(
       '"open the editor". Never claim progress in prose that you have not',
       'ticked; the card is the source of truth.',
       '',
+      '## Tasks for your owner (prepare_task / update_task)',
+      '',
+      'A task is a real decision, or a piece of work you already did the',
+      'groundwork for, that your owner can open and follow on its own. Never a',
+      'list item or a reminder, and at most three in a morning. Prepare it with',
+      '`prepare_task`, then put the link it answers in your message. The words',
+      'between the brackets are yours; never build the link yourself, and write',
+      'none when the answer gives none. After you did the work, finish with',
+      '`update_task`. When tasks are not available, offer the suggestion in',
+      'plain words and do not call the tool again in that turn.',
+      '',
       '## Keep working (the goal loop)',
       '',
       'Your owner can ask you to keep working until a condition holds. When they',
@@ -7167,6 +7179,8 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     // make_assigned_image, listed only while its switch is on (empty otherwise).
     ...VAULT_KEY_TOOLS_LISTED,
     ...APPS_TOOL_DECLS,
+    // Task Threads (lib/agent-tasks.ts): prepare one task for the owner, and update it. Owner turns only.
+    ...TASK_TOOL_DECLS,
     // Agent email (outgoing email modes, HOAI board row 2dd04488): save a
     // draft for the owner, or send on the owner's own instruction
     // (lib/agent-email-tools.ts). Both always listed; the backend answers
@@ -7300,6 +7314,21 @@ async function handleShowComponent(opts: {
   }
 }
 
+/** What prepare_task and update_task need (lib/agent-tasks.ts), here and in a thread's own session (threadLanes). */
+function taskToolDeps(actingUserId: string): TaskToolDeps {
+  return {
+    assistantId: ASSISTANT_ID,
+    ownerId: USER_ID,
+    actingUserId,
+    apiBase: API_BASE,
+    authHeaders: authHeaders(AUTH),
+    timeoutMs: HTTP_TIMEOUT_MS,
+    call: bgosCall,
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    log,
+  }
+}
+
 mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
   // Every bgos tool call flows through this one handler, making it the
   // liveness chokepoint: a session that calls ANY tool can hear us, so mark
@@ -7359,7 +7388,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
   const replyChat = req.params.name === 'reply' ? req.params.arguments?.chat_id : null
   const replyAuth = replyChat ? resolveAuthorizedChat(String(replyChat)) : null
   const replyMeeting = replyAuth?.ok ? meetingIdByChatId.get(replyAuth.chatId) : undefined
-  if (req.params.name.startsWith('boards_') || req.params.name.startsWith('artifact_') || req.params.name.startsWith('vault_') || req.params.name.startsWith('apps_') || ['schedule', 'list_schedules', 'cancel_schedule'].includes(req.params.name)) {
+  if (req.params.name.startsWith('boards_') || req.params.name.startsWith('artifact_') || req.params.name.startsWith('vault_') || req.params.name.startsWith('apps_') || ['schedule', 'list_schedules', 'cancel_schedule', 'prepare_task', 'update_task'].includes(req.params.name)) {
     try {
       if (!lockHeld) throw new Error('This private action did not start because this daemon does not hold the active agent connection.')
       // A boards call in a granted scheduled run carries its grant, and is admitted on it alone after another
@@ -7447,6 +7476,10 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
 
   if (req.params.name === MAKE_ASSIGNED_IMAGE && assignedImageTool) {
     return assignedImageTool.call(rawArgs, assignedImageTurn!)
+  }
+
+  if (isTaskTool(req.params.name)) {
+    return handleTaskTool(req.params.name, rawArgs ?? {}, taskToolDeps(privateCall!.actingUserId))
   }
 
   if (req.params.name.startsWith('apps_')) {
@@ -16560,7 +16593,8 @@ const sessionLibrary = new AgentSessionLibrary({
 const THREADS_STATE_DIR = pathJoin(agentStateDir(homedir(), ASSISTANT_ID) ?? pathJoin(homedir(), '.bgos-agent', 'unknown'), 'threads')
 function threadsEmptyMcpConfig(): string {
   // --strict-mcp-config with no server: a lane never starts a second copy of
-  // this channel plugin, which would deliver every chat message twice.
+  // this channel plugin, which would deliver every chat message twice. A
+  // thread lane loads its one tool inline instead (lib/lane-task-tool.ts).
   const path = pathJoin(THREADS_STATE_DIR, 'empty-mcp.json')
   if (!existsSync(path)) {
     mkdirSync(THREADS_STATE_DIR, { recursive: true })
@@ -16578,6 +16612,13 @@ const threadLanes = new ThreadLaneManager({
   home: homedir(),
   configDir: CLAUDE_CONFIG_DIR,
   emptyMcpConfigPath: threadsEmptyMcpConfig,
+  // A thread is the owner's alone, and the manager lets a call through only while that thread's own turn runs.
+  taskTool: async (args) => {
+    if (!lockHeld) {
+      return { content: [{ type: 'text', text: 'This private action did not start because this daemon does not hold the active agent connection.' }], isError: true }
+    }
+    return trackMessageOperation(() => handleTaskTool(UPDATE_TASK, args, taskToolDeps(USER_ID)))
+  },
   // A lane's Bash reads none of ~/.bgos-agent but this agent's own email files.
   emailFilesDir: pathJoin(EMAIL_FILES_ROOT, String(ASSISTANT_ID)),
   pluginStateDir: process.env.BGOS_PLUGIN_STATE_DIR?.trim() || undefined,

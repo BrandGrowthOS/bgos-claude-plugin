@@ -25,7 +25,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { Server as SocketServer } from 'socket.io'
 
-import { startFakeAnthropicApi, type FakeAnthropicApi } from './fake-anthropic-api.ts'
+import { startFakeAnthropicApi, type FakeAnswer, type FakeAnthropicApi } from './fake-anthropic-api.ts'
 import { KEYED_ASSISTANT_REFUSAL, threadReplyRefused } from './keyed-assistant-rule.ts'
 
 const ROOT = join(import.meta.dirname, '..', '..')
@@ -78,6 +78,8 @@ export interface DaemonHarness {
   channelCards: Array<{ messageId: number; content: string; at: number }>
   /** The daemon's process id. */
   pid: number | null
+  /** The tools the daemon listed to the main session. */
+  tools: string[]
   tail(): string
   close(): Promise<void>
 }
@@ -96,6 +98,10 @@ export interface HarnessOptions {
   execPath?: string
   /** The main session starts a background `sleep` and keeps running, so a thread forks a session with a live background task. */
   mainBackgroundTask?: boolean
+  /** What the stand in backend answers a write with, undefined for its usual `{}`. */
+  answerBackend?: (post: Post) => unknown
+  /** What the stand in model says, undefined for its usual text. */
+  answerModel?: (body: Record<string, unknown>) => FakeAnswer | undefined
 }
 
 /** Long enough to outlive any one test, short enough that a copy the cleanup missed ends by itself. */
@@ -208,7 +214,7 @@ export async function startDaemonHarness(opts: HarnessOptions): Promise<DaemonHa
         const page = rows.filter((r) => r.chatId === Number(history[1]) && r.id > afterId).sort((a, b) => a.id - b.id).slice(-50)
         return res.end(JSON.stringify({ messages: page.map((message) => ({ message, messageFiles: [], messageOptions: [] })) }))
       }
-      res.end('{}')
+      res.end(JSON.stringify((req.method === 'GET' ? undefined : opts.answerBackend?.(post)) ?? {}))
     })
   })
   const io = new SocketServer(http)
@@ -220,6 +226,8 @@ export async function startDaemonHarness(opts: HarnessOptions): Promise<DaemonHa
 
   const api = await startFakeAnthropicApi((body, n) => {
     const text = JSON.stringify(body.messages ?? '')
+    const said = opts.answerModel?.(body)
+    if (said !== undefined) return said
     if (text.includes('THREAD-QUESTION')) return `THREAD-ANSWER-${n}`
     // The main turn asks twice: its first request starts the background task, its second (after the tool result) answers.
     const offersBash = Array.isArray(body.tools) && body.tools.some((t) => (t as { name?: unknown } | null)?.name === 'Bash')
@@ -359,6 +367,7 @@ export async function startDaemonHarness(opts: HarnessOptions): Promise<DaemonHa
       return id
     },
     pid: null,
+    tools: [],
     tail: () => `\nposts: ${JSON.stringify(posts.map((p) => ({ path: p.path, body: p.body })).slice(-12))}\nstderr tail:\n${stderr.slice(-25).join('\n')}`,
     close: async () => {
       await client.close().catch(() => {})
@@ -374,7 +383,7 @@ export async function startDaemonHarness(opts: HarnessOptions): Promise<DaemonHa
   }
   await client.connect(transport)
   harness.pid = transport.pid
-  await client.listTools()
+  harness.tools = (await client.listTools()).tools.map((tool) => tool.name)
   await waitFor(() => connected && stderr.some((l) => l.includes('startup complete: polling armed')), 60_000)
   if (!connected) {
     await harness.close()

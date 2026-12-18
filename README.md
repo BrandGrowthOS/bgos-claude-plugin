@@ -865,6 +865,8 @@ the provider's address and key reach only that agent's `claude` process (see
 | `apps_list` | List the app connections the owner granted this agent (v0.91.19+) |
 | `apps_tools` | Search granted apps for actions and read their input schemas (v0.91.19+) |
 | `apps_run` | Run one action on a granted connection and wait for owner approval when required (v0.91.19+) |
+| `prepare_task` | Prepare one task for the owner (a real decision, or work the agent already did the groundwork for) and get its link for the message. Owner turns only, at most three offered in a morning |
+| `update_task` | Update a prepared task: its step, its status word, its question or done. Also in the thread's own session, as its only HOAI tool |
 | `complete_side_thread` | Legacy: mark a parent message's side-thread complete with a summary (use `complete_peer_thread` for new flows) |
 
 Claude Code retains all its built-in tools: `Bash`, `Read`, `Write`, `Edit`, `Grep`, `Glob`, `WebSearch`, `WebFetch`, etc.
@@ -1003,7 +1005,7 @@ In the agent chat (behind BGOS's thread flag) the owner can ask a private side q
 
 - **By the way** (`aside`): a one shot fork of this agent's current session (`claude -p --resume <session> --fork-session --tools ""`), run in the session's own folder, answers from what the agent already knows, with no tools. The answer streams to the owner only, never becomes a message, a turn or a session, and the fork's session file is deleted when it is in.
 - **Threads** (`thread_turn`, `thread_close`): each thread is its own headless `claude -p` forked from this session, working in a git worktree at `.hoai/threads/<root>` on branch `hoai/thread-<root>` (read only when the agent folder is not a git repository, and read only in place, with no worktree, when the repository holds more than 1 GB or 100,000 tracked files: a thread never copies a large repository; `HOAI_THREAD_COPY_LIMIT_BYTES` sets the byte limit). A thread that cannot open answers in its own thread with `I could not open this thread:` and the reason, and the main chat goes on. `.hoai/` is excluded locally through `.git/info/exclude`. Two threads run at once per agent and a third waits; a thread idle for 20 minutes stops and picks up again by its own session id. Closing keeps the worktree for 7 days; deleting removes it. Lane state lives in `~/.bgos-agent/<id>/threads/`.
-- The main session is never resumed without `--fork-session`, and lanes load no MCP server, so a thread never answers as the chat or delivers a message twice. CLI details: `docs/thread-lanes-spike.md`.
+- The main session is never resumed without `--fork-session`, and lanes never start a copy of this plugin, so a thread never answers as the chat or delivers a message twice. A thread has one HOAI tool, `update_task`: the daemon serves it over the stream json pipe it already holds to the thread, makes the request itself, and refuses a call outside that thread's own running turn. CLI details: `docs/thread-lanes-spike.md`.
 
 ## Group threads (v0.87.0+)
 

@@ -93,6 +93,40 @@ test(`a thread on a real Claude Code agent (${CLAUDE_VERSION || 'no claude'}) ge
   }
 })
 
+test('a thread on the real CLI finishes by updating its task, with the one tool it has and the daemon\'s own request', OPTS, async () => {
+  const TOOL = 'mcp__bgos__update_task'
+  const offered: string[][] = []
+  const h = await startDaemonHarness({
+    claude: CLAUDE,
+    answerBackend: (post) => (post.method === 'PATCH'
+      ? { ok: true, line: 'Task 41 is updated.', offered: false, task: { id: 41, state: 'done', revision: 5 } }
+      : undefined),
+    answerModel: (body) => {
+      const said = JSON.stringify(body.messages ?? '')
+      if (!said.includes('THREAD-QUESTION')) return undefined
+      offered.push((Array.isArray(body.tools) ? body.tools : []).map((tool) => String((tool as { name?: unknown }).name)))
+      if (said.includes('Task 41 is updated.')) return 'THREAD-ANSWER-TASK-DONE'
+      return { toolUse: { name: TOOL, input: { taskId: 41, state: 'done', closedNote: 'Done. The visit is booked.' } } }
+    },
+  })
+  try {
+    assert.deepEqual(h.tools.filter((name) => name.endsWith('_task')).sort(), ['complete_voice_task', 'prepare_task', 'update_task'], 'the main session lists both')
+    h.threadTurn({ rpcId: 'rpc-live-task', chatId: '7', rootId: 'R41', replyId: 'p41', text: 'THREAD-QUESTION book the visit' })
+    await waitFor(() => replies(h).length > 0 || h.exited !== null, 120_000)
+    assert.equal(h.exited, null, `the daemon went away${h.tail()}`)
+    assert.equal(replies(h)[0]?.text, 'THREAD-ANSWER-TASK-DONE', `the thread read the tool's answer${h.tail()}`)
+    const patches = h.posts.filter((p) => p.method === 'PATCH')
+    assert.deepEqual(patches.map((p) => [p.path, p.body]), [['integrations/assistants/42/tasks/41', { state: 'done', closedNote: 'Done. The visit is booked.' }]])
+    assert.equal(patches[0]!.headers!['x-bgos-pairing'], 'TESTTOKEN', 'the daemon makes the request with its own pairing')
+    assert.ok(offered.length > 0)
+    for (const names of offered) assert.deepEqual(names.filter((name) => name.startsWith('mcp__')), [TOOL], 'one HOAI tool, and no other')
+    const told = h.api.requests.map((r) => JSON.stringify(r.messages ?? '')).find((said) => said.includes('THREAD-QUESTION'))!
+    assert.ok(told.includes('finish by updating it with update_task'), 'the thread is told to finish that way')
+  } finally {
+    await h.close()
+  }
+})
+
 test('a thread answer the server refuses is tried once, is saved, and the owner is told in the thread', OPTS, async () => {
   const h = await startDaemonHarness({ claude: CLAUDE, refuseThreadReply: (body) => /^THREAD-ANSWER/.test(String(body?.text)) })
   try {
