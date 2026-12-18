@@ -2,7 +2,7 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.92.49
+## 0.92.47
 
 On an agent you share with other people, a press on its buttons in a group or a meeting could show as chosen in the app while the agent never heard it. It happened once another person had written in the group, or had started it. The press now reaches the agent. A press in the private chat of a person you share the agent with still stays out of your own session.
 
