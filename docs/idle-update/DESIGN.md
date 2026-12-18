@@ -83,7 +83,7 @@ Each rule has its own test and its own mutant.
 
 | # | Gate | Waits (or stops) with | Notes |
 |---|---|---|---|
-| 1 | `BGOS_AUTO_UPDATE` is off (the daemon's own `isAutoUpdateEnabled`) | `off: updates_disabled` | Never arms. |
+| 1 | Automatic updates are off: the owner's press in the app, else `BGOS_AUTO_UPDATE` (`lib/auto-update-owner.ts` `autoUpdateEnabledWith`) | `off: updates_disabled` | Never arms. |
 | 2 | Nothing staged, or the staged version is not strictly NEWER than the running one (numeric X.Y.Z) | `off: nothing_staged` | A rollback elsewhere can never pull an agent backwards. |
 | 3 | Not the pairing lock holder, or shutting down | `wait: passive` | |
 | 4 | The per-machine watcher's keep-alive sweep is active on this HOME (its state file was written in the last 5 min) | `wait: watcher_owns_updates` | One restart authority per computer. |
