@@ -1,0 +1,84 @@
+{
+  "about": "The shared work note contract, pinned. Gobot (gobot-channel-bgos/src/work-notes.ts) and Hermes (hermes-channel-bgos/src/hermes_channel_bgos/work_notes.py) on BGOS main 5f165518b3, 5 Dec 2026, agree on every value under shared. test/work-note-contract.test.ts fails when lib/work-notes.ts drifts from it; a change to the contract moves this file, Gobot and Hermes together. claudeCode lists, by name, what this plugin does on top of the shared contract.",
+  "shared": {
+    "sentences": {
+      "read": "Reading through the files.",
+      "search": "Searching for the relevant parts.",
+      "plan": "Planning the steps.",
+      "run": "Running a command.",
+      "edit": "Writing the changes.",
+      "test": "Running the tests.",
+      "build": "Building the project.",
+      "install": "Installing what the job needs.",
+      "web": "Looking things up on the web.",
+      "browser": "Working in the browser.",
+      "data": "Checking the data.",
+      "delegate": "Handing part of the work to a helper."
+    },
+    "minorSteps": ["read", "search", "plan", "run"],
+    "levels": ["off", "quiet", "detail"],
+    "constants": {
+      "WORK_NOTE_FLOOR_MS": { "quiet": 60000, "detail": 10000 },
+      "WORK_NOTE_NEW_TURN_FLOOR_MS": 10000,
+      "WORK_NOTE_FIRST_NOTE_MS": 8000,
+      "WORK_NOTE_TURN_CAP": 12,
+      "WORK_NOTE_LEVEL_TTL_MS": 300000,
+      "WORK_NOTE_REFUSED_MS": 600000,
+      "WORK_NOTE_UNSUPPORTED_MS": 3600000,
+      "WORK_NOTE_MAX_TURN_ID": 64
+    },
+    "toolSets": {
+      "SHELL_TOOLS": ["bash", "terminal", "shell", "exec", "execute_code", "run_command", "process"],
+      "EDIT_TOOLS": ["edit", "write", "multiedit", "notebookedit", "write_file", "edit_file", "patch", "apply_patch", "str_replace", "str_replace_editor"],
+      "READ_TOOLS": ["read", "read_file", "view", "notebookread", "cat"],
+      "SEARCH_TOOLS": ["grep", "glob", "search", "search_files", "find", "ls", "list_files", "list_directory"],
+      "WEB_TOOLS": ["webfetch", "websearch", "web_fetch", "web_search", "web_extract", "fetch"],
+      "PLAN_TOOLS": ["todowrite", "todo_write", "todo", "exitplanmode"],
+      "DELEGATE_TOOLS": ["task", "agent", "delegate_task"]
+    },
+    "patterns": {
+      "TEST_RE": "^(?:(?:pytest|vitest|jest|mocha|unittest|tox|nox|phpunit|rspec)|(?:npx\\s+(?:vitest|jest|mocha))|(?:python3?\\s+-m\\s+(?:pytest|unittest))|(?:(?:npm|yarn|pnpm|bun)\\s+(?:run\\s+)?test(?::[^\\s]+)?)|(?:(?:go|cargo|dotnet|mix|deno|make)\\s+test))(?:\\s|$)",
+      "INSTALL_RE": "^(?:(?:npm|yarn|pnpm|bun)\\s+(?:install|i|add|ci)|pip3?\\s+install|uv\\s+(?:add|sync|pip\\s+install)|poetry\\s+(?:add|install)|apt(?:-get)?\\s+install|brew\\s+install|cargo\\s+add|go\\s+get)(?:\\s|$)",
+      "BUILD_RE": "^(?:(?:npm|yarn|pnpm|bun)\\s+(?:run\\s+)?build(?::[^\\s]+)?|tsc|(?:cargo|go|docker)\\s+build|(?:\\.\\/)?gradlew?|make)(?:\\s|$)",
+      "DATA_RE": "^(?:psql|mysql|sqlite3|mongosh|redis-cli)(?:\\s|$)",
+      "DATA_TOOL_RE": "(^|_)(sql|psql|postgres|db|database)(_|$)"
+    },
+    "cases": [
+      ["bash", "npm test", "test"],
+      ["bash", "make test", "test"],
+      ["exec_command", "pytest -q", "test"],
+      ["terminal", "pip install requests", "install"],
+      ["shell", "make", "build"],
+      ["process", "psql -c 1", "data"],
+      ["run_command", "ls -la", "run"],
+      ["edit", null, "edit"],
+      ["str_replace_editor", null, "edit"],
+      ["view", null, "read"],
+      ["search_code", null, "search"],
+      ["list_directory", null, "search"],
+      ["web_extract", null, "web"],
+      ["webscrape", null, "web"],
+      ["browser_click", null, "browser"],
+      ["exitplanmode", null, "plan"],
+      ["delegate_task", null, "delegate"],
+      ["postgres_query", null, "data"],
+      ["reply", null, null],
+      ["", null, null]
+    ]
+  },
+  "claudeCode": {
+    "tools": {
+      "SHELL_TOOLS": ["powershell"],
+      "PLAN_TOOLS": ["taskcreate", "taskupdate"]
+    },
+    "constants": {
+      "WORK_NOTE_OFF_TTL_MS": 3600000
+    },
+    "behaviors": [
+      "mcp-prefix-read-off",
+      "held-first-step",
+      "turn-ends-at-reply",
+      "off-kept-an-hour"
+    ]
+  }
+}
