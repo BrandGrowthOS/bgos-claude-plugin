@@ -541,6 +541,7 @@ import {
   LIVENESS_PROBE_POLL_MS,
 } from './lib/boot-hello.js'
 import { LIMIT_NOTICE_FILE_NAME, LIMIT_NOTICE_POLL_MS, createLimitNoticeIntake } from './lib/limit-notice.js'
+import { ACCOUNT_LAUNCH_FILE, ACCOUNT_NOTICE_POLL_MS, ACCOUNT_NOTICE_POSTED_FILE_NAME, LAUNCH_STATUS_FILE, createAccountNoticeIntake } from './lib/account-notice.js'
 import {
   LOCK_HEARTBEAT_INTERVAL_MS,
   acquirePairingLock,
@@ -22811,6 +22812,53 @@ async function main(): Promise<void> {
           channelNotify(() => ({ content: probe.content, meta: probe.meta })),
         ).catch((err) => log(`liveness probe delivery failed: ${err}`))
       }, LIVENESS_PROBE_POLL_MS).unref()
+    }
+
+    // Step 2.64: the account screen's notice (lib/account-notice.ts). After the Claude login on this
+    // computer changed, the start up gate answered "This session belongs to another account" with Copy
+    // to <the login this computer uses now> and continue, then Continue (lib/gate-block.tcl, the
+    // account rule), and the launch's line lists both among the answered screens. Read here as tokens
+    // only, and said once per launch, in fixed words, in the owner's own chat (the limit notice's way).
+    const accountNoticeDir = agentStateDir(homedir(), ASSISTANT_ID)
+    if (accountNoticeDir) {
+      const accountNotices = createAccountNoticeIntake({
+        statusPaths: [pathJoin(accountNoticeDir, LAUNCH_STATUS_FILE), pathJoin(accountNoticeDir, ACCOUNT_LAUNCH_FILE)],
+        postedPath: pathJoin(accountNoticeDir, ACCOUNT_NOTICE_POSTED_FILE_NAME),
+        readFile: (path) => {
+          try {
+            return readFileSync(path, 'utf8')
+          } catch {
+            return null
+          }
+        },
+        mtimeMs: (path) => {
+          try {
+            return statSync(path).mtimeMs
+          } catch {
+            return null
+          }
+        },
+        writeFile: (path, text) => writeFileSync(path, text),
+        post: async (text) => {
+          const chat = deafNoticeChat({ pendingChatId: '', mainChatIds, ownership: chatOwnership })
+          if (!chat) return false
+          await sendConnectionNotice(chat, text)
+          return true
+        },
+        now: () => Date.now(),
+        log,
+      })
+      let accountNoticeBusy = false
+      setInterval(() => {
+        if (accountNoticeBusy) return
+        accountNoticeBusy = true
+        void accountNotices
+          .tick()
+          .catch((err) => log(`account notice failed: ${err}`))
+          .finally(() => {
+            accountNoticeBusy = false
+          })
+      }, ACCOUNT_NOTICE_POLL_MS).unref()
     }
 
     // Step 2.65: the limit watch's notice (lib/limit-notice.ts). When this agent was stuck on Claude

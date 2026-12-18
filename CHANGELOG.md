@@ -10,6 +10,16 @@ A thread can now update its task when the work is done. A thread still runs with
 
 This needs a server with tasks. On an older one your agent says that tasks are not available yet and offers the suggestion in words.
 
+## 0.92.41
+
+When the Claude login on a computer changes, an agent that restarts there stops on Claude Code's "This session belongs to another account" screen. When HOAI itself brings the agent back (its service after a Restart or a reboot, or a restart asked for from the app or by an update), HOAI now answers that screen for you: it picks "Copy to <the new login> and continue", then "Continue", so your agent comes back on the new Claude login with its chat, and it tells you so in its chat. HOAI does this only when the screen names the login this computer's Claude Code uses now for that agent, which it reads from the agent's own Claude Code settings file, never from a password, token or key file. It never picks Exit, Change login or "don't ask again". If the screen names another login, or does not read as the screen HOAI knows, nothing is pressed and the agent stops with a plain line, as before. If the screen after Copy is not the one HOAI knows, HOAI presses nothing there and the agent stops with a line that says so.
+
+If you type `hoai` yourself, the question is left to you.
+
+This works for agents on a Mac or on Linux. HOAI cannot answer the screen yet on Windows, for an agent that shows it while it is already running, or for an agent without the HOAI service that HOAI has to start again after it was closed: open the agent's window and choose there.
+
+An agent with its own Claude config folder can get this question with "your current account" in place of the login. There is no login to compare then, so HOAI presses nothing and the agent still stops and asks.
+
 ## 0.92.39
 
 After your agent had handled 200 question cards, it could receive the same answered card again every few seconds and never stop. That is fixed. An agent already stuck this way receives the card one last time after it updates and restarts, then stops. Nothing needs to be edited by hand.
