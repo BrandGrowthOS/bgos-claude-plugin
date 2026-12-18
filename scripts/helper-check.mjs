@@ -6,8 +6,10 @@
  *
  *   node scripts/helper-check.mjs [--claude <path>] [--only <job,job>] [--scratch <dir>] [--keep] [--verbose]
  *
- * It prints ONE line, "Helper check on Claude Code <version>: N of N pass", or which job failed and why,
- * and exits 0 when every job passed, 1 when one failed, 2 when there is no Claude Code to check.
+ * It prints ONE line, "Helper check on Claude Code <version>: N of N pass", or which job failed and why, with
+ * the words jobs whose words were not found counted apart ("to confirm on a real screen", see words below). It
+ * exits 0 when every job passed, 1 when one failed, 3 when none failed but some words are to confirm, and 2 when
+ * there is no Claude Code to check.
  *
  * WHY. The Helper answers or names Claude Code's start up screens, frees an agent from its usage limit
  * screen, notices an expired login and restarts agents. Every one of those jobs reads Claude Code's own
@@ -28,17 +30,23 @@
  *   words     the screens only a real account reaches (the account question, the dev channels warning,
  *             resume from summary, the usage limit screen) cannot be painted without signing in. For those
  *             the rule's words are looked up in Claude Code's own text, in every encoding it stores text in.
- *             Words being there does not prove the screen is laid out as the rule reads it; words being gone
- *             proves the rule cannot match.
+ *             Neither answer is proof. Words being there does not prove the screen is laid out as the rule
+ *             reads it, and words not found do not prove the screen lost them: a phrase Claude Code puts
+ *             together at run time is not in its text as one piece. So a words job whose words are not found
+ *             is not a failure but "to confirm on a real screen", counted apart in the line.
  *
- * Nothing signs in, answers an account screen or reads a credential. A job that could not run is a failure
- * with its reason, never a pass.
+ * Nothing signs in, answers an account screen or reads a credential. Once Claude Code has said its version, the
+ * login status of a throwaway folder is read FIRST, and no screen is painted and no print turn sent unless it
+ * reads signed out, of any kind of login. The only key the check sends is one Enter on the first run theme
+ * picker, and only when the gate block itself names the screen so. A job that could not run is a failure with
+ * its reason, never a pass.
  */
 
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { supportsSafeAuthStatus } from '../lib/claude-subscription-status.mjs'
 import { parseTranscriptTail } from '../lib/watcher-checkup.mjs'
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -66,21 +74,24 @@ export const JOBS = Object.freeze([
 const LATE_MS = 20_000
 
 /**
- * The paints: which throwaway state, which steps, and which screen each job reads ([screen] or, for the
- * live job, [screen at the block's own wait, screen well after it]). A step 'after:N' is the screen N ms
- * after the read before it first showed.
+ * The paints: which throwaway state, which steps, and which screen each job reads ([screen] or, for the live
+ * job, [screen surely there within the block's own wait, screen once that wait is surely over, screen well
+ * after it]). Reading a console takes time, so 'by:N' is what had surely shown N ms after the first words, and
+ * 'after:N' what showed once N ms had surely passed since the read before it (see runSteps).
  */
 function scenes(waitS) {
   return [
     { name: 'first-run', steps: ['read', 'enter', 'read'], screens: { theme: [0], login: [1] } },
     { name: 'trust', steps: ['read'], screens: { trust: [0] } },
     { name: 'bypass', steps: ['read'], screens: { bypass: [0] } },
-    { name: 'preseed', steps: ['read', `after:${waitS * 1000}`, `after:${LATE_MS}`], screens: { preseed: [0], live: [1, 2] } },
+    { name: 'preseed', steps: ['read', `by:${waitS * 1000}`, `after:${waitS * 1000}`, `after:${LATE_MS}`], screens: { preseed: [0], live: [1, 2, 3] } },
   ]
 }
 
 const ok = (why = '') => ({ ok: true, why })
 const bad = (why) => ({ ok: false, why })
+/** Not a pass and not a failure: only a real screen can tell (a words job whose words were not found). */
+const toConfirm = (why) => ({ ok: false, confirm: true, why })
 const clip = (s, n) => {
   const t = String(s ?? '').replace(/\s+/g, ' ').trim()
   return t.length > n ? `${t.slice(0, n - 3)}...` : t
@@ -576,11 +587,13 @@ function keyText(row) {
 }
 
 /**
- * What a painted screen means for the job that reads it. For the live job, `row` is what the block held
- * when it stopped waiting for the signed out phrase, and `more.late` the same start well after that.
+ * What a painted screen means for the job that reads it. For the live job, `row` is what had surely shown
+ * within the block's wait for the signed out phrase, `more.past` the same start once that wait was surely
+ * over, and `more.late` well after it. The job passes only on `row`: a notice first seen later may have come
+ * too late for the block, however slow this computer was to read it.
  * @param {string} id
  * @param {Record<string, string>} row
- * @param {{ late?: Record<string, string>, waitS?: number }} [more]
+ * @param {{ past?: Record<string, string>, late?: Record<string, string>, waitS?: number }} [more]
  */
 export function screenVerdict(id, row, more = {}) {
   switch (id) {
@@ -593,13 +606,18 @@ export function screenVerdict(id, row, more = {}) {
       if (row.readable !== '1' && !/^[1-9]$/.test(row.number)) return bad(`the gate block cannot read both of its options; on screen: "${clip(row.words, 140)}"`)
       return ok(`the gate block would press ${keyText(row)}`)
     }
-    case 'live':
-      if (row.first !== 'live' || row.live !== '1') return bad(`no live footer the gate block knows; ${sawText(row)}`)
+    case 'live': {
+      const past = more.past ?? row
+      if (past.first !== 'live' || past.live !== '1') return bad(`no live footer the gate block knows; ${sawText(past)}`)
       if (row.signedout === '1') return ok()
+      if (past.signedout === '1') {
+        return bad(`could not run: the screen was read too slowly to say whether Claude Code says it is not logged in within the ${more.waitS} s the gate block waits for that; run it again when this computer is less busy`)
+      }
       if (more.late?.signedout === '1') {
         return bad(`Claude Code says it is not logged in only after the ${more.waitS} s the gate block waits for that (lib/gate-block.tcl), so a signed out start reads as live`)
       }
-      return bad(`the gate block cannot tell this session is signed out; on screen: "${clip(row.words, 140)}"`)
+      return bad(`the gate block cannot tell this session is signed out; on screen: "${clip(past.words, 140)}"`)
+    }
     case 'preseed':
       if (row.first === 'live' || (row.first === 'answer' && row.gate === 'channels')) return ok()
       return bad(`the Helper's first run answers did not stop the ${row.gate !== '-' && row.gate ? row.gate : 'first'} screen; ${sawText(row)}`)
@@ -643,10 +661,28 @@ export async function loginExpiredVerdict(text, now) {
   return bad(`the Helper's readers found no login failure in what Claude Code wrote (daemon: ${signal?.type ?? 'nothing'}, watcher: ${tail.error?.kind ?? 'nothing'})`)
 }
 
+/**
+ * Is a throwaway folder signed out? 'out' only when Claude Code itself says there is no login of ANY kind. The
+ * Helper's own read (`result`) knows subscription logins only and calls an API key, a key helper or another
+ * provider signed out, and each of those can send a request, so the raw answer (`json`) must say so as well.
+ * 'in' for any login, 'unread' when nothing says either.
+ * @returns {'out' | 'in' | 'unread'}
+ */
+function loginState(result, json) {
+  let loggedIn = null
+  try {
+    loggedIn = JSON.parse(String(json ?? ''))?.loggedIn
+  } catch {
+    // no answer to read
+  }
+  if (result?.signedIn === true || loggedIn === true) return 'in'
+  return result?.read === true && result.signedIn === false && loggedIn === false ? 'out' : 'unread'
+}
+
 /** The Helper's account read on a folder with no login: it must answer, say signed out, and keep its keys. */
 export function accountReadVerdict(result, json, keys) {
   if (result?.read !== true) return bad('the Helper could not read the login status (claude auth status --json)')
-  if (result.signedIn === true) return bad('a folder with no login read as signed in')
+  if (loginState(result, json) === 'in') return bad('a folder with no login read as signed in')
   let status
   try {
     status = JSON.parse(String(json ?? ''))
@@ -660,19 +696,26 @@ export function accountReadVerdict(result, json, keys) {
 
 // -- the one line ---------------------------------------------------------------------------------------
 
-/** "Helper check on Claude Code <version>: N of N pass", or which jobs failed and why. */
+/**
+ * "Helper check on Claude Code <version>: N of N pass", or how many failed and how many are to confirm on a
+ * real screen, then each failure and each one to confirm with its reason.
+ */
 export function summaryLine(version, results) {
   const passed = results.filter((r) => r.ok).length
-  const head = `Helper check on Claude Code ${version}: ${passed} of ${results.length} pass`
-  const failed = results.filter((r) => !r.ok)
-  if (failed.length === 0) return head
-  return `${head}. ${failed.map((r) => `FAIL ${r.title}: ${r.why}`).join('; ')}`
+  const failed = results.filter((r) => !r.ok && !r.confirm)
+  const unsure = results.filter((r) => !r.ok && r.confirm)
+  let head = `Helper check on Claude Code ${version}: ${passed} of ${results.length} pass`
+  if (failed.length) head += `, ${failed.length} fail`
+  if (unsure.length) head += `, ${unsure.length} to confirm on a real screen`
+  if (!failed.length && !unsure.length) return head
+  return `${head}. ${[...failed.map((r) => `FAIL ${r.title}: ${r.why}`), ...unsure.map((r) => `CONFIRM ${r.title}: ${r.why}`)].join('; ')}`
 }
 
 /**
  * Run the jobs. Everything that touches Claude Code comes in `claude` (its version and text) and `deps`
- * (paint, gate, printTurns, status), so the rules are tested on fakes and the command passes the real ones.
- * @returns {Promise<{ results: { id: string, title: string, ok: boolean, why: string }[], line: string, code: number }>}
+ * (status, paint, gate, printTurns), so the rules are tested on fakes and the command passes the real ones.
+ * The login status is read first; nothing else that starts Claude Code runs unless it reads signed out.
+ * @returns {Promise<{ results: { id: string, title: string, ok: boolean, confirm?: boolean, why: string }[], line: string, code: number }>}
  */
 export async function runCheck({ only = null, sources, claude, tcl = null, deps = null }) {
   if (only) for (const id of only) if (!JOBS.some((j) => j.id === id)) throw new Error(`there is no job "${id}"; the jobs are ${JOBS.map((j) => j.id).join(', ')}`)
@@ -695,7 +738,50 @@ export async function runCheck({ only = null, sources, claude, tcl = null, deps 
       continue
     }
     const missing = missingWords(claude.text, job.fragments)
-    set(job.id, missing.length ? bad(`Claude Code has no "${missing[0]}"${missing.length > 1 ? ` (nor ${missing.length - 1} more of its words)` : ''}`) : ok())
+    const more = missing.length > 1 ? ` (and ${missing.length - 1} more of its words)` : ''
+    set(job.id, missing.length ? toConfirm(`"${missing[0]}"${more} not found in Claude Code's text; may still be painted, confirm on a real screen`) : ok())
+  }
+
+  // The login status, FIRST: nothing below starts Claude Code unless a throwaway folder reads signed out.
+  let notStarted = null
+  if (jobs.some((j) => j.how !== 'words')) {
+    let login = null
+    if (!deps?.status) notStarted = 'could not run: no way to start Claude Code here'
+    else {
+      try {
+        login = await deps.status()
+      } catch (error) {
+        notStarted = `could not run: the login status could not be read (${clip(error?.message ?? error, 120)})`
+      }
+    }
+    if (want.has('status')) {
+      try {
+        const keys = readStatusKeys(sources.statusParser)
+        set('status', login ? accountReadVerdict(login.result, login.json, keys) : bad(notStarted))
+      } catch (error) {
+        set('status', bad(`could not run: ${clip(error?.message ?? error, 160)}`))
+      }
+    }
+    if (login && !notStarted) {
+      const state = loginState(login.result, login.json)
+      if (state === 'in') {
+        notStarted = 'not run: a throwaway folder with no login read as signed in, so a login on this computer reaches folders it should not; nothing else that starts Claude Code was run'
+      } else if (state !== 'out') {
+        notStarted = 'not run: the login status of a throwaway folder could not be read, so nothing else that starts Claude Code was run'
+      }
+    }
+  }
+
+  // The one key: an Enter only on a screen the gate block itself names the first run theme picker.
+  const themeOnly = async (screen) => {
+    let row = null
+    try {
+      ;[row] = await deps.gate([screen])
+    } catch (error) {
+      return bad(`the check pressed nothing: the gate block could not read the first screen (${clip(error?.message ?? error, 100)})`)
+    }
+    if (row?.first === 'refuse' && row.gate === 'theme') return ok()
+    return bad(`the check pressed nothing: the first screen is not the theme picker (${row ? sawText(row) : 'the gate block read nothing'})`)
   }
 
   // Paints.
@@ -709,19 +795,21 @@ export async function runCheck({ only = null, sources, claude, tcl = null, deps 
     const mine = Object.keys(scene.screens).filter((id) => want.has(id))
     if (mine.length === 0) continue
     const why =
-      !tcl ? 'could not run: no expect or tclsh here to run the gate block (install expect)' :
-      !deps?.paint || !deps?.gate ? 'could not run: no way to start Claude Code here' : null
+      notStarted ??
+      (!tcl ? 'could not run: no expect or tclsh here to run the gate block (install expect)' :
+      !deps?.paint || !deps?.gate ? 'could not run: no way to start Claude Code here' : null)
     if (why) {
       for (const id of mine) set(id, bad(why))
       continue
     }
     try {
-      const screens = await deps.paint(scene.name, scene.steps)
-      const rows = await deps.gate(screens)
+      const painted = await deps.paint(scene.name, scene.steps, { approve: themeOnly })
+      const rows = painted.screens.length ? await deps.gate(painted.screens) : []
+      // A screen not painted: why the paint stopped (claude gone, or no key pressed), else that it was not.
+      const unpainted = painted.stop ?? 'could not run: no screen was painted'
       for (const id of mine) {
-        const [at, late] = scene.screens[id]
-        const row = rows[at]
-        set(id, row ? screenVerdict(id, row, { late: late === undefined ? undefined : rows[late], waitS }) : bad('could not run: no screen was painted'))
+        const [row, past, late] = scene.screens[id].map((at) => rows[at] ?? null)
+        set(id, [row, past, late].includes(null) ? bad(unpainted) : screenVerdict(id, row, { past, late, waitS }))
       }
     } catch (error) {
       for (const id of mine) set(id, bad(`could not run: ${clip(error?.message ?? error, 160)}`))
@@ -730,7 +818,10 @@ export async function runCheck({ only = null, sources, claude, tcl = null, deps 
 
   // Print turns.
   if (want.has('flags') || want.has('expired')) {
-    if (!deps?.printTurns) {
+    if (notStarted) {
+      set('flags', bad(notStarted))
+      set('expired', bad(notStarted))
+    } else if (!deps?.printTurns) {
       set('flags', bad('could not run: no way to start Claude Code here'))
       set('expired', bad('could not run: no way to start Claude Code here'))
     } else {
@@ -745,22 +836,9 @@ export async function runCheck({ only = null, sources, claude, tcl = null, deps 
     }
   }
 
-  // The account read.
-  if (want.has('status')) {
-    try {
-      const keys = readStatusKeys(sources.statusParser)
-      if (!deps?.status) set('status', bad('could not run: no way to start Claude Code here'))
-      else {
-        const { result, json } = await deps.status()
-        set('status', accountReadVerdict(result, json, keys))
-      }
-    } catch (error) {
-      set('status', bad(`could not run: ${clip(error?.message ?? error, 160)}`))
-    }
-  }
-
   const results = jobs.map((j) => ({ id: j.id, title: j.title, ...(verdicts.get(j.id) ?? bad('could not run: nothing checked it')) }))
-  return { results, line: summaryLine(claude?.version ?? 'unknown', results), code: results.every((r) => r.ok) ? 0 : 1 }
+  const code = results.some((r) => !r.ok && !r.confirm) ? 1 : results.some((r) => r.confirm) ? 3 : 0
+  return { results, line: summaryLine(claude?.version ?? 'unknown', results), code }
 }
 
 // -- the command ----------------------------------------------------------------------------------------
@@ -811,6 +889,86 @@ function countUserTurns(text) {
   return n
 }
 
+/**
+ * The command's real dependencies: every Claude Code it starts, each in a throwaway folder of its own with
+ * the made up environment of `run.cleanEnv` and nothing else. `run` is scripts/helper-check-claude.mjs (a
+ * test passes one that records instead of running), `hoai` the launcher (bin/hoai-core.mjs), `preseed` and
+ * `signedIn` the Helper's own first run answers and account read.
+ */
+export function claudeDeps({ run, command, platform, base, made, tcl, sources, hoai, preseed, signedIn, pluginRoot = repoRoot }) {
+  const fresh = (name) => {
+    const t = run.throwaway(base, name)
+    made.push(t.root)
+    return t
+  }
+  const claudeDir = dirname(command)
+  // Every program this command starts gets this environment, and no other.
+  const envFor = (t) => run.cleanEnv({ t, claudeDir, platform })
+  // The launcher's own flags for an agent on the HOAI channel, and its pinned session flags.
+  const launchArgs = hoai.launchArgsFor({ spec: 'server:bgos' })
+  const writeJson = (path, value) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`)
+  // A folder's login status: the Helper's own read, then Claude Code's raw answer. A release too old to be asked
+  // safely (it can break a login it shares) is never asked; the Helper's read does not ask it either.
+  const loginOf = async (t, env) => {
+    const result = await signedIn(env, t.project)
+    const ask = (args) => run.execCollect(command, args, { env, cwd: t.project, timeoutMs: 30_000 })
+    if (!supportsSafeAuthStatus((await ask(['--version'])).stdout)) return { result, json: '' }
+    return { result, json: (await ask(['auth', 'status', '--json'])).stdout }
+  }
+  return {
+    version() {
+      return run.claudeVersion(command, envFor(fresh('version')))
+    },
+    async paint(name, steps, { approve } = {}) {
+      const t = fresh(name)
+      const env = envFor(t)
+      if (name === 'trust') writeJson(join(t.config, '.claude.json'), { hasCompletedOnboarding: true, theme: 'dark' })
+      if (name === 'bypass' || name === 'preseed') preseed({ configDir: t.config, cwd: t.project, env, home: t.home })
+      if (name === 'bypass') {
+        const settings = join(t.config, 'settings.json')
+        const value = JSON.parse(readFileSync(settings, 'utf8'))
+        delete value.skipDangerousModePermissionPrompt
+        writeJson(settings, value)
+      }
+      const args = [...launchArgs, ...hoai.sessionArgsFor(randomUUID(), false)]
+      const painted = await run.paint({ platform, command, args, t, env, steps, approve, pluginRoot })
+      painted.screens.forEach((s, i) => writeFileSync(join(t.root, `screen-${i}.txt`), s))
+      return painted
+    },
+    gate: tcl
+      ? async (screens) => {
+          const t = fresh('gate')
+          const files = screens.map((s, i) => {
+            const f = join(t.root, `screen-${i}.txt`)
+            writeFileSync(f, s)
+            return f
+          })
+          return parseDriverOutput(await run.runTcl(tcl, gateDriver(sources.block, files), t.root, envFor(t)))
+        }
+      : null,
+    async printTurns() {
+      const t = fresh('print')
+      const env = envFor(t)
+      // A print turn sends a request: this folder's own login status first, and none goes out unless signed out.
+      const login = await loginOf(t, env)
+      const state = loginState(login.result, login.json)
+      if (state === 'in') throw new Error('this throwaway folder read as signed in, so no print turn was sent')
+      if (state !== 'out') throw new Error('the login status of this throwaway folder could not be read, so no print turn was sent')
+      preseed({ configDir: t.config, cwd: t.project, env, home: t.home })
+      const id = randomUUID()
+      const created = await run.printTurn({ command, args: [...launchArgs, ...hoai.sessionArgsFor(id, false)], t, env })
+      const afterCreate = run.sessionText(t, id)
+      const resumed = await run.printTurn({ command, args: [...launchArgs, ...hoai.sessionArgsFor(id, true)], t, env })
+      const afterResume = run.sessionText(t, id)
+      return { created, resumed, recordsAfterCreate: countUserTurns(afterCreate), recordsAfterResume: countUserTurns(afterResume), transcript: afterCreate, now: Date.now() }
+    },
+    async status() {
+      const t = fresh('status')
+      return loginOf(t, envFor(t))
+    },
+  }
+}
+
 export async function main(argv = process.argv.slice(2)) {
   const opts = parseArgs(argv)
   if (opts.help) {
@@ -827,80 +985,23 @@ export async function main(argv = process.argv.slice(2)) {
   const sources = readSources()
   const base = opts.scratch ?? run.defaultScratch()
   const made = []
-  const fresh = (name) => {
-    const t = run.throwaway(base, name)
-    made.push(t.root)
-    return t
-  }
-  const claudeDir = dirname(found.command)
-  const envFor = (t) => run.cleanEnv({ t, claudeDir, platform })
   try {
-    const vt = fresh('version')
-    const version = (await run.claudeVersion(found.command, envFor(vt))) ?? 'unknown'
+    const tcl = run.findTcl({ platform, env: process.env })
+    const hoai = await import('../bin/hoai-core.mjs')
+    const { preseedClaudeTrust } = await import('../lib/claude-preseed.mjs')
+    const { signedIn } = await import('../lib/helper-account-watcher.mjs')
+    const deps = claudeDeps({ run, command: found.command, platform, base, made, tcl, sources, hoai, preseed: preseedClaudeTrust, signedIn })
+    const version = (await deps.version()) ?? 'unknown'
     let text = null
     try {
       text = readFileSync(found.binary)
     } catch {
       text = null
     }
-    const tcl = run.findTcl({ platform, env: process.env })
-    const hoai = await import('../bin/hoai-core.mjs')
-    const { preseedClaudeTrust } = await import('../lib/claude-preseed.mjs')
-    const { signedIn } = await import('../lib/helper-account-watcher.mjs')
-    // The launcher's own flags for an agent on the HOAI channel, and its pinned session flags.
-    const launchArgs = hoai.launchArgsFor({ spec: 'server:bgos' })
-    const writeJson = (path, value) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`)
-    const deps = {
-      async paint(name, steps) {
-        const t = fresh(name)
-        const env = envFor(t)
-        if (name === 'trust') writeJson(join(t.config, '.claude.json'), { hasCompletedOnboarding: true, theme: 'dark' })
-        if (name === 'bypass' || name === 'preseed') preseedClaudeTrust({ configDir: t.config, cwd: t.project, env, home: t.home })
-        if (name === 'bypass') {
-          const settings = join(t.config, 'settings.json')
-          const value = JSON.parse(readFileSync(settings, 'utf8'))
-          delete value.skipDangerousModePermissionPrompt
-          writeJson(settings, value)
-        }
-        const args = [...launchArgs, ...hoai.sessionArgsFor(randomUUID(), false)]
-        const screens = await run.paint({ platform, command: found.command, args, t, env, steps, pluginRoot: repoRoot })
-        screens.forEach((s, i) => writeFileSync(join(t.root, `screen-${i}.txt`), s))
-        return screens
-      },
-      gate: tcl
-        ? async (screens) => {
-            const t = fresh('gate')
-            const files = screens.map((s, i) => {
-              const f = join(t.root, `screen-${i}.txt`)
-              writeFileSync(f, s)
-              return f
-            })
-            return parseDriverOutput(await run.runTcl(tcl, gateDriver(sources.block, files), t.root))
-          }
-        : null,
-      async printTurns() {
-        const t = fresh('print')
-        const env = envFor(t)
-        preseedClaudeTrust({ configDir: t.config, cwd: t.project, env, home: t.home })
-        const id = randomUUID()
-        const created = await run.printTurn({ command: found.command, args: [...launchArgs, ...hoai.sessionArgsFor(id, false)], t, env })
-        const afterCreate = run.sessionText(t, id)
-        const resumed = await run.printTurn({ command: found.command, args: [...launchArgs, ...hoai.sessionArgsFor(id, true)], t, env })
-        const afterResume = run.sessionText(t, id)
-        return { created, resumed, recordsAfterCreate: countUserTurns(afterCreate), recordsAfterResume: countUserTurns(afterResume), transcript: afterCreate, now: Date.now() }
-      },
-      async status() {
-        const t = fresh('status')
-        const env = envFor(t)
-        const result = await signedIn(env, t.project)
-        const raw = await run.execCollect(found.command, ['auth', 'status', '--json'], { env, cwd: t.project, timeoutMs: 30_000 })
-        return { result, json: raw.stdout }
-      },
-    }
     const result = await runCheck({ only: opts.only, sources, claude: { version, text }, tcl, deps })
     if (opts.verbose) {
       console.error(`claude: ${found.command}${found.binary !== found.command ? ` (text read from ${found.binary})` : ''}; tcl: ${tcl?.file ?? 'none'}; throwaway folders: ${base}`)
-      for (const r of result.results) console.error(`${r.ok ? 'ok  ' : 'FAIL'} ${r.title}${r.why ? `: ${r.why}` : ''}`)
+      for (const r of result.results) console.error(`${r.ok ? 'ok  ' : r.confirm ? 'CONFIRM' : 'FAIL'} ${r.title}${r.why ? `: ${r.why}` : ''}`)
     }
     console.log(result.line)
     return result.code
