@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.41
+
+Your message is no longer lost when the plugin cannot record whose turn it is. It tries once more, and if that fails too your agent still gets the message, with its private tools (browser, schedules, vault and the like) refused for that turn. Nothing in such a turn runs as you either, also when somebody else sent the message, until the turn is over, whatever you type into it or another Claude session in the same folder does meanwhile, and also when it is the first message after a `/clear`. Only when that cannot be made sure (an earlier turn that cannot be closed, for example) is the message held back, and then your agent's chat says "I could not open your message safely; please send it again." A message that names no chat to say so in is noted in the log instead. If you paste one of your agent's chat cards into a Claude session of your own in that folder, your agent holds back in the same way until that session finishes its turn or ends, and its refusals now say that this is why, since when, and what ends it. A worker whose instructions quote a chat message does the same. A message that arrives on this computer empty or cut short is held back or runs as nobody, and when it cannot be told whose it was your agent asks you in the chat to send it again. An agent still running with the hooks an older version registered holds such an empty message back with only a line in the log, not a word in the chat, until its next launch. If the folder where your agent keeps its state cannot be written (its permissions changed, for example), it tells you so in the chat, once while it lasts. Each failure leaves one line saying why, never your words, in `~/.bgos-plugin-state/private-turn/hook-errors.log`, readable only by you.
+
 ## 0.92.39
 
 After your agent had handled 200 question cards, it could receive the same answered card again every few seconds and never stop. That is fixed. An agent already stuck this way receives the card one last time after it updates and restarts, then stops. Nothing needs to be edited by hand.

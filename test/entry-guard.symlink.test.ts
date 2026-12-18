@@ -93,7 +93,9 @@ for (const [label, rootOf] of [
     const env = { BGOS_PLUGIN_STATE_DIR: state, HOME: state, USERPROFILE: state }
     // A managed agent's daemon is attached to its folder and names where its
     // transcripts live (0.68.4); with it in place, a prompt that has no
-    // session id must be refused, not ignored.
+    // session id gets no private turn and is held back, saying so (exit 2):
+    // no Stop could ever be told to be its own, so nothing could end the
+    // trace it would have to run with (board row 01a28032, round 5).
     const payload = { hook_event_name: 'UserPromptSubmit', cwd, transcript_path: join(cwd, 'session.jsonl'), prompt: 'hello' }
     const root = floorStateRoot(env)
     const key = sessionFolders(payload, env).map(floorKey)[0]!
@@ -103,6 +105,6 @@ for (const [label, rootOf] of [
     writeFileSync(marker, JSON.stringify({ schemaVersion: 1 }))
     const res = run('hoai-private-turn-hook.mjs', rootOf(), [], JSON.stringify(payload), env)
     assert.equal(res.status, 2, res.stderr)
-    assert.match(res.stderr, /could not establish the private tool turn/)
+    assert.match(res.stderr, /could not establish the private tool turn.*no session identity/)
   })
 }

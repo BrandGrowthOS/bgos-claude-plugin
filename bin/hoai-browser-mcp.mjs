@@ -338,6 +338,9 @@ function readManagedContext() {
     const identifier = value => typeof value === "string" && value.length > 0 && value.length <= 256 && !/[\s\x00-\x1f\x7f]/.test(value);
     const pid = value => Number.isSafeInteger(value) && value > 0 && value <= 2147483647;
     const age = Date.now() - context.updatedAt;
+    // The daemon's own words for why nobody may act now, while they are fresh. They grant nothing.
+    if (context.live === false && typeof context.held === "string" && context.held && context.held.length <= 2000 &&
+        String(context.assistantId) === RELAY.assistantId && age >= -5000 && age <= 60000) return Object.freeze({ ...CONTEXT_REFUSAL, text: `${context.held} Nothing ran.` });
     if (context.schemaVersion !== 1 || context.live !== true || String(context.assistantId) !== RELAY.assistantId ||
         !userId(context.ownerUserId) || context.ownerUserId !== process.env.HOAI_RELAY_OWNER_USER_ID || !userId(context.actingUserId) ||
         !identifier(context.chatId) || !/^[1-9][0-9]*$/.test(context.chatId) || !identifier(context.turnId) || !identifier(context.sessionId) ||
@@ -1168,7 +1171,7 @@ async function handle(msg, entry) {
   if (method === "ping") return reply({});
   if (method === "tools/list") {
     const r = await resolveRequestMode();
-    if (r.refusal === CONTEXT_REFUSAL) {
+    if (r.refusal?.code === CONTEXT_REFUSAL.code) {
       // A reconnect can finish after the turn ends. If the client missed the new
       // list, announce it once more on the next verified resolve.
       if (advertisedTools === null && mode !== "offline") retryListChange = true;

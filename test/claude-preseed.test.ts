@@ -824,8 +824,8 @@ test('a moved checkout replaces our old entry instead of stacking a dead one bes
   assert.equal(entries.length, 3, 'exactly one HOAI forwarder, one floor hook and one private helper guard, the live ones')
   assert.deepEqual(entries[0].args, [FORWARDER])
   assert.deepEqual(entries[1].args, [FLOOR_HOOK])
-  assert.deepEqual(entries[2].args, [PRIVATE_HOOK])
-  assert.deepEqual(settingsOf(fs).hooks.SubagentStart.flatMap((m: any) => m.hooks).map((h: any) => h.args), [[PRIVATE_HOOK]])
+  assert.deepEqual(entries[2].args, [PRIVATE_HOOK, 'PreToolUse'])
+  assert.deepEqual(settingsOf(fs).hooks.SubagentStart.flatMap((m: any) => m.hooks).map((h: any) => h.args), [[PRIVATE_HOOK, 'SubagentStart']])
   assert.equal(JSON.stringify(settingsOf(fs)).includes('/old/place/'), false, 'nothing of the old checkout is left')
 })
 
@@ -974,7 +974,7 @@ test('a clone folder written before the helper guard is not already done', () =>
   settings.hooks.PreToolUse = settings.hooks.PreToolUse.slice(0, 2)
   fs.files.set(settingsPath, JSON.stringify(settings))
   assert.deepEqual(ensureHookEntries({ settingsPath, forwarderPath: FORWARDER, fs }), { changed: true, reason: 'set' })
-  assert.deepEqual(settingsOf(fs).hooks.SubagentStart.flatMap((m: any) => m.hooks).map((h: any) => h.args), [[PRIVATE_HOOK]])
+  assert.deepEqual(settingsOf(fs).hooks.SubagentStart.flatMap((m: any) => m.hooks).map((h: any) => h.args), [[PRIVATE_HOOK, 'SubagentStart']])
   assert.equal(settingsOf(fs).hooks.PreToolUse.length, 3)
 })
 

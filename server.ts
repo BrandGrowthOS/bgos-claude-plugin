@@ -231,7 +231,8 @@ import { readHostRecord, vaultHostDir } from './lib/vault-host.mjs'
 import { ensureAutoHost } from './lib/vault-host-auto.mjs'
 import { createScheduleGrantRuns, holdChannelCardsDuringGrantedRun, requireBoardsTurn, scheduleGrantOf } from './lib/schedule-grant-run.mjs'
 import { createQuietTurns, createServerQuietSwitch, holdChannelCardsDuringQuietTurn, quietCardOf, quietTurnEnabled, voiceQuietCard } from './lib/quiet-turn.mjs'
-import { createPrivateTurnTracker, emailSendBasis, PRIVATE_TURN_REFUSAL, PRIVATE_UNTRACKED_TAG, privateActor, privateBeginLine, privateSenderUserId, privateContextPath, privateLifeInherits, privateMarkerPath, privatePriorLife, privateRepeatLine, privateRevokeLine, publishPrivateContext, requireEmailSendTurn, requirePrivateTurn, turnAwarePrivateTurn, voiceDispatchActor } from './lib/private-turn.mjs'
+import { createPrivateTurnTracker, emailSendBasis, PRIVATE_TURN_REFUSAL, PRIVATE_UNTRACKED_TAG, privateActor, privateBeginLine, privateSenderUserId, privateContextPath, privateLifeInherits, privateMarkerPath, privatePriorLife, privateRepeatLine, privateRevokeLine, probePrivateUnmarked, publishPrivateContext, requireEmailSendTurn, requirePrivateTurn, turnAwarePrivateTurn, voiceDispatchActor } from './lib/private-turn.mjs'
+import { createBlockedPromptNotices, createStateFolderWatch } from './lib/private-turn-failure.mjs'
 import { createFireLedger, createPostedButtons, privateFireKey, privateFiresPath, privateEndedLine, privateReplayLine, privateTapCard, privateUnrecordedLine } from './lib/private-turn.mjs'
 import {
   AGENT_EMAIL_OUTBOUND_FILES_PATH,
@@ -11821,7 +11822,36 @@ function privateClaudeStartMs(): number | null {
   }
   return privateClaudeStart.ms
 }
-const privateTurns = createPrivateTurnTracker({ ownerUserId: USER_ID, markerPaths: PRIVATE_MARKER_PATHS, fires: privateFires, onBasisChange: publishBrowserPrivateTurn, onRevoke: (info) => { log(privateRevokeLine(info)); publishBrowserPrivateTurn(); quietTurns.recheck() }, onRepeat: (repeat) => log(privateRepeatLine(repeat)), onReplay: (replay) => log(privateReplayLine(replay)), onUnrecorded: (info) => log(privateUnrecordedLine(info)), onEnded: (info) => log(privateEndedLine(info)), voiceCardsUntrusted: () => serverQuiet.on(), inheritsTurn: () => privateLifeInherits(privatePriorLifeSeen, privateClaudeStartMs()) })
+const privateTurns = createPrivateTurnTracker({ ownerUserId: USER_ID, markerPaths: PRIVATE_MARKER_PATHS, fires: privateFires, onBasisChange: publishBrowserPrivateTurn, onRevoke: (info) => { log(privateRevokeLine(info)); publishBrowserPrivateTurn(); quietTurns.recheck() }, onRepeat: (repeat) => log(privateRepeatLine(repeat)), onReplay: (replay) => log(privateReplayLine(replay)), onUnrecorded: (info) => log(privateUnrecordedLine(info)), onEnded: (info) => log(privateEndedLine(info)), voiceCardsUntrusted: () => serverQuiet.on(), cliStartedAt: privateCliStartedAt, inheritsTurn: () => privateLifeInherits(privatePriorLifeSeen, privateClaudeStartMs()) })
+// When the claude this daemon serves started: an unmarked prompt from before it ran in a claude that is gone (lib/private-turn.mjs
+// ranUnmarked). Windows reads it with the pid, posix asks ps. Null while it is not known, and then nothing is taken as gone.
+function privateCliStartedAt(): number | null {
+  if (process.platform !== 'win32') return agentClaudeStartedAtMs(Date.now())
+  return agentClaudePid() === null ? null : claudeAncestorStartedAtMs
+}
+// A message the private turn hook had to block never reached the agent: its sender is told in the chat it came from
+// (board row 01a28032). Posted as the agent's answer, since that message is over: the sender sends it again.
+// One that came so damaged that it names no message is told to the owner, and so is a state folder that cannot be written,
+// which holds messages back without a trace (Data's rulings, round 6): in the owner's own chat, as the deaf warning is.
+const tellOwnerPrivateTurn = async (text: string): Promise<boolean> => {
+  const chat = deafNoticeChat({ pendingChatId: '', mainChatIds, ownership: chatOwnership })
+  if (!chat) return false
+  await sendConnectionNotice(chat, text)
+  return true
+}
+const stateFolderWatch = createStateFolderWatch({ root: FLOOR_STATE_ROOT, probe: () => probePrivateUnmarked(FLOOR_STATE_ROOT), tellOwner: tellOwnerPrivateTurn, log })
+const blockedPromptNotices = createBlockedPromptNotices({
+  root: FLOOR_STATE_ROOT,
+  keys: FLOOR_KEYS,
+  tellOwner: tellOwnerPrivateTurn,
+  deliveryOfTag: privateTurns.deliveryOfTag,
+  tagOfMessage: privateTurns.tagOfMessage,
+  post: async (chatId, text, messageId) => {
+    await sendDaemonText(chatId, text)
+    if (messageId !== null && pendingInbounds.get(chatId)?.messageId === messageId) clearInbound(chatId)
+  },
+  log,
+})
 // A trusted turn is quiet (lib/quiet-turn.mjs, 2026-11-11): while the owner's own turn is bound in the tracker above (a
 // stamped voice ask, the owner's typed message, the owner's scheduled wake), every other channel card waits in the
 // notification chain below, five minutes at most, so nobody else's words reach that turn and end its trust. It reads
@@ -11975,6 +12005,7 @@ function publishBrowserPrivateTurn(): void {
       path: privateContextPath(FLOOR_STATE_ROOT, ASSISTANT_ID),
       secret: AUTH.mode === 'pairing' ? AUTH.pairingToken : AUTH.apiKey,
       assistantId: ASSISTANT_ID, ownerUserId: USER_ID, claudePid: agentClaudePid(),
+      held: turn ? '' : privateTurns.unmarked({ markerPaths: PRIVATE_MARKER_PATHS })?.refusal ?? '',
       turn,
     })
   } catch { /* An absent or expired context refuses private tools. */ }
@@ -12524,8 +12555,8 @@ function endHookTurn(keepCard: boolean): void {
   stopHookStepsHeartbeat()
   turnChat.end(Date.now())
   // The Stop line's stamp, when a hook line ended the turn: a live marker written before it is the turn that stopped,
-  // and a prompt submitted before its forwarder's start ran in that turn (startedAt).
-  privateTurns.end(hookLineAt === null ? {} : { at: hookLineAt, startedAt: hookLineStartedAt })
+  // and a prompt submitted before its forwarder's start ran in that turn (startedAt). Whose Stop it is: that line's session.
+  privateTurns.end(hookLineAt === null ? {} : { at: hookLineAt, startedAt: hookLineStartedAt, sessionId: liveSessionId ?? '' })
   // A granted scheduled run whose turn began ends with it, and what waited is delivered.
   scheduleGrantRuns.noteStop()
   // The owner's trusted turn ended with the CLI turn: what waited outside it goes out (lib/quiet-turn.mjs).
@@ -12686,7 +12717,7 @@ function onHookPayload(payload: Record<string, unknown>, line?: SpoolLine): void
   // writes the agent's private turn marker (lib/floor-state.mjs findOwnAttachedKey, the third review of c69224fe), and
   // none once that session ended, so the first prompt of the session a /clear starts writes its own (the fourth).
   if (floorEntrySession(liveSessionId, hookEndedSessionId) !== floorEntrySessionWritten) markFloorAttachedIfHolder()
-  if (event.name === 'SessionEnd') privateTurns.end({ at: lineAt, startedAt: line?.startedAt })
+  if (event.name === 'SessionEnd') privateTurns.end({ at: lineAt, startedAt: line?.startedAt, sessionId: hookSessionId })
   // The session that ran a granted scheduled run is gone: the run is over, and what waited is delivered.
   if (event.name === 'SessionEnd') scheduleGrantRuns.end('session ended')
   if (event.name === 'SessionEnd') quietTurns.recheck()
@@ -21949,6 +21980,8 @@ async function main(): Promise<void> {
   // agent-state.json (design section 7): ticks from here on; it writes only
   // while this daemon holds the pairing lock, so a passive daemon never does.
   setInterval(() => { agentStatePublisher.tick(); claudeStamper.tick(); publishBrowserPrivateTurn() }, AGENT_STATE_TICK_MS).unref()
+  // A message the private turn hook blocked: only the lock holder delivered it, so only it tells the sender.
+  setInterval(() => { if (lockHeld) { void blockedPromptNotices.tick(); void stateFolderWatch.tick() } }, 1_000).unref()
   // Threads phase 1: the worktree of a thread closed more than 7 days ago goes.
   setInterval(() => {
     void threadLanes

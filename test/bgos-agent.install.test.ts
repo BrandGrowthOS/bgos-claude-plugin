@@ -569,12 +569,12 @@ test('run from a marketplace plugin\'s VERSIONED cache dir, a clone-style folder
   assert.equal(runShVar(clone, '910', 'plugin_key'), '')
 })
 
-/** Every hook command path in a workspace settings file (the forwarder and the floor hook). */
+/** Every hook script path in a workspace settings file. The private turn hook's event comes after its path. */
 function hookPaths(settingsFile: string): string[] {
   const doc = JSON.parse(readFileSync(settingsFile, 'utf8'))
   const out: string[] = []
   for (const groups of Object.values(doc.hooks ?? {}) as Array<Array<{ hooks?: Array<{ args?: string[] }> }>>) {
-    for (const group of groups) for (const hook of group.hooks ?? []) out.push(...(hook.args ?? []))
+    for (const group of groups) for (const hook of group.hooks ?? []) out.push(...(hook.args ?? []).slice(0, 1))
   }
   return out
 }

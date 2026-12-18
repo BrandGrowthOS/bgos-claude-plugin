@@ -302,13 +302,13 @@ export function agentHost(t: any, { rivals: rivalCount = 0, firstTick = true, vo
         endedSession = payload.hook_event_name === 'SessionEnd' ? hookSessionId || null : null
         if (hookSessionId && hookSessionId !== liveSession) liveSession = hookSessionId
         if (entrySession() !== attachedSession) attach()
-        if (payload.hook_event_name === 'SessionEnd') tracker.end({ at: lineAt(line), startedAt: line?.startedAt })
+        if (payload.hook_event_name === 'SessionEnd') tracker.end({ at: lineAt(line), startedAt: line?.startedAt, sessionId: hookSessionId })
         if (payload.hook_event_name === 'UserPromptSubmit') {
           const began = tracker.beginHook(payload, line?.startedAt)
           const matched = turnChat.matchDelivered(String(payload.prompt ?? ''))
           if (began !== 'repeat' && began !== 'replayed' && (began !== 'no-token' || matched !== null)) lines.push(privateBeginLine(began, hookSessionId))
         }
-        if (payload.hook_event_name === 'Stop') tracker.end({ at: lineAt(line), startedAt: line?.startedAt })
+        if (payload.hook_event_name === 'Stop') tracker.end({ at: lineAt(line), startedAt: line?.startedAt, sessionId: hookSessionId })
         life.publish()
       },
       provesDelivery: (prompt) => turnChat.matchDelivered(prompt) !== null,
