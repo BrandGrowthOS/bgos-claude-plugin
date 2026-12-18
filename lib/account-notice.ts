@@ -17,6 +17,10 @@
  * login ever reaches the owner, and a line older than ACCOUNT_NOTICE_MAX_AGE_MS is an old launch,
  * never announced late.
  *
+ * An agent on a saved account of the app runs on that account's own folder. Its notice
+ * names the account the way the app does, by the name the owner gave it there (savedClaudeAccount),
+ * never by a login.
+ *
  *   posted        the words went out; the launch is marked
  *   duplicate     this launch was already told, or this daemon has spoken
  *   stale         the status line is too old to be this launch
@@ -24,6 +28,10 @@
  *   retry_later   inside a minute of a failed post
  *   none          no file, or a launch that did not copy the chat
  */
+
+import { resolve } from 'node:path'
+import { isManagedProfile } from './helper-account-launch.mjs'
+import { profileDirectory, readAccountRegistry } from './helper-accounts.mjs'
 
 /** The supervised launch's status file (bin/hoai-core.mjs LAUNCH_STATUS_FILE_NAME). */
 export const LAUNCH_STATUS_FILE = 'launch-status'
@@ -37,6 +45,29 @@ export const ACCOUNT_NOTICE_MAX_AGE_MS = 15 * 60_000
 
 export const ACCOUNT_NOTICE_TEXT =
   'Your agent is back on the new Claude login on this computer, with its chat. When it started again, Claude Code asked which login to continue this chat on, and HOAI chose the one this computer uses now, so the chat was copied to that login.'
+
+/** A saved account, by the name its owner gave it in the app; null when that could not be read. */
+export type SavedAccount = { label: string | null }
+
+/** The notice's words, for an agent on a saved account or on the computer's own login (null). */
+export function accountNoticeText(saved: SavedAccount | null): string {
+  if (!saved) return ACCOUNT_NOTICE_TEXT
+  const account = saved.label ? `the saved Claude account "${saved.label}"` : 'its saved Claude account'
+  return `Your agent is back on ${account}, with its chat. When it started again, Claude Code asked which account to continue this chat on, and HOAI chose the one this agent runs on now, so the chat was copied to it.`
+}
+
+/** The saved account whose folder this agent runs on, or null. The app allows no @ in such a name, so it
+ *  is never a login, and the registry's reader drops an entry that breaks that. */
+export function savedClaudeAccount(input: { env: Record<string, string | undefined>; home: string }): SavedAccount | null {
+  const dir = input.env.CLAUDE_CONFIG_DIR
+  if (!dir || !isManagedProfile(input.home, dir)) return null
+  try {
+    const accounts: { id: string; label: string }[] = readAccountRegistry(input.home)?.accounts ?? []
+    return { label: accounts.find((a) => resolve(profileDirectory(input.home, a.id)) === resolve(dir))?.label ?? null }
+  } catch {
+    return { label: null }
+  }
+}
 
 /** A launch's own line: it lists the gates it answered. Other lines of launch-status are no launch,
  *  like the wait run.sh rewrites every 5 s while a person's hoai runs the agent. */
@@ -59,6 +90,8 @@ export function createAccountNoticeIntake(deps: {
   mtimeMs: (path: string) => number | null
   writeFile: (path: string, text: string) => void
   post: (text: string) => Promise<boolean>
+  /** The saved account this agent runs on, if any (savedClaudeAccount). */
+  savedAccount?: () => SavedAccount | null
   now: () => number
   log: (line: string) => void
 }): { tick: () => Promise<AccountNoticeTick> } {
@@ -79,6 +112,13 @@ export function createAccountNoticeIntake(deps: {
       return null
     }
   }
+  const savedAccount = (): SavedAccount | null => {
+    try {
+      return deps.savedAccount?.() ?? null
+    } catch {
+      return null
+    }
+  }
   return {
     async tick() {
       if (told) return { reason: 'duplicate' }
@@ -93,7 +133,7 @@ export function createAccountNoticeIntake(deps: {
       if (lastFailAtMs !== null && deps.now() - lastFailAtMs < ACCOUNT_NOTICE_RETRY_MS) return { reason: 'retry_later' }
       let ok = false
       try {
-        ok = await deps.post(ACCOUNT_NOTICE_TEXT)
+        ok = await deps.post(accountNoticeText(savedAccount()))
       } catch {
         ok = false
       }
