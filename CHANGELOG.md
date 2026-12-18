@@ -2,6 +2,18 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.51
+
+Claude Code's question about which account should continue a chat has a second form. It does not name the login your agent would continue on: it says "your current account" there. What brings that form up is not known. It has been seen once, in a session that had been running for days, not at a start. HOAI now knows what to do if it comes at a start that HOAI made itself on a saved Claude account (Settings > Devices > Accounts): it picks "Copy to your current account and continue", then "Continue". Nobody has seen the screen that follows Copy in this form. HOAI presses Continue only when it says "your current account" again. If it says anything else, nothing is pressed there and the agent stops with a line that says so. Until now HOAI pressed nothing on this form.
+
+In every other case this form is still left to you: a Claude config folder you set yourself, an agent on its own login, an agent that runs on a provider, a computer where HOAI finds another way for Claude Code to sign in (a key, a token or a stored profile), a chat that was started on the same login as that saved account, or a `hoai` you typed. Still not answered at all: an agent on Windows, one that gets the question while it is already running, and one without the HOAI service that HOAI has to start again after it was closed. Open the agent's window and choose there.
+
+After HOAI picks Copy, Claude Code shows one more screen to confirm. If Claude Code ever says something else first and that screen comes 15 seconds or more later, nobody would have answered it, and nothing would have said so. HOAI now waits for that screen for a little over a minute and answers it. If something else still stands there then, the agent stops with a line that says so, and HOAI does not pick Copy again by itself.
+
+A correction to the 0.92.41 notes below: they say an agent with its own Claude config folder can get this form. That was never proven. The one screen seen came from a session on the normal folder.
+
+When HOAI answers the account question for an agent on a saved account, the message in its chat now names that account by the name you gave it in the app. It never shows a login.
+
 ## 0.92.41
 
 When the Claude login on a computer changes, an agent that restarts there stops on Claude Code's "This session belongs to another account" screen. When HOAI itself brings the agent back (its service after a Restart or a reboot, or a restart asked for from the app or by an update), HOAI now answers that screen for you: it picks "Copy to <the new login> and continue", then "Continue", so your agent comes back on the new Claude login with its chat, and it tells you so in its chat. HOAI does this only when the screen names the login this computer's Claude Code uses now for that agent, which it reads from the agent's own Claude Code settings file, never from a password, token or key file. It never picks Exit, Change login or "don't ask again". If the screen names another login, or does not read as the screen HOAI knows, nothing is pressed and the agent stops with a plain line, as before. If the screen after Copy is not the one HOAI knows, HOAI presses nothing there and the agent stops with a line that says so.

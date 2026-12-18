@@ -154,6 +154,41 @@ test('expect script: the login reaches the block through the environment, taken 
   }
 })
 
+test('expect script: the word that HOAI chose the folder is a line of the script, only when the launcher says so', () => {
+  const block = readGateBlock()
+  for (const supervised of [{ stateDir: '/s', interactive: false, compact: 'compact=on' }, null]) {
+    const before = (savedAccount?: unknown) => buildGateAutoAcceptExpect({ claudePath: 'claude', args: [], supervised, savedAccount } as never).split(block)[0]!
+    const chosen = before(true)
+    assert.ok(chosen.indexOf(SAVED_LINE) > 0 && chosen.indexOf(SAVED_LINE) < chosen.indexOf('\nspawn claude'), chosen)
+    for (const not of [undefined, false, '1', 1, 'true']) assert.doesNotMatch(before(not), /hoai_saved_account/, String(not))
+  }
+})
+
+test('expect script: run for real, nothing in the environment can say that HOAI chose the folder', (t) => {
+  const tcl = expectBin ?? tclshBin
+  if (!tcl) {
+    assert.notEqual(process.env.HOAI_REQUIRE_EXPECT, '1', 'HOAI_REQUIRE_EXPECT=1 but expect is not installed')
+    return t.skip('no expect and no tclsh on this machine')
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'hoai-saved-env-'))
+  try {
+    const block = readGateBlock()
+    const defaults = block.split('\n').filter((line) => /^if \{!\[info exists hoai_(?:login_email|saved_account)\]\}/.test(line))
+    assert.equal(defaults.length, 2, 'the block gives both a default')
+    const run = (savedAccount: boolean) => {
+      const file = join(dir, `${savedAccount}.tcl`)
+      const script = buildGateAutoAcceptExpect({ claudePath: 'claude', args: [], savedAccount })
+      writeFileSync(file, [script.slice(0, script.indexOf('\nspawn claude')), ...defaults, 'puts "<$hoai_saved_account>"'].join('\n'))
+      const env = { ...process.env, hoai_saved_account: '1', HOAI_SAVED_ACCOUNT: '1', HOAI_GATE_SAVED_ACCOUNT: '1', [GATE_LOGIN_ENV]: 'x}; set hoai_saved_account 1; #' }
+      return spawnSync(tcl, expectBin ? ['-f', file] : [file], { encoding: 'utf8', env }).stdout.trim()
+    }
+    assert.equal(run(false), '<0>')
+    assert.equal(run(true), '<1>')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('expect script: run for real, its first lines take the login from the environment as data and leave none there', (t) => {
   const tcl = expectBin ?? tclshBin
   if (!tcl) {
@@ -256,6 +291,113 @@ test('supervised: a pinless folder on a MULTI-agent host launches as the SERVICE
     assert.match(r.spawns[0]!.args[1] ?? '', new RegExp(`\\{--session-id\\} \\{${pin}\\}`), 'the SERVICE agent\'s pin')
     assert.equal(existsSync(join(sb.home, '.bgos-agent', '7', SESSION_ID_FILE_NAME)), false, 'never the other agent\'s')
     assert.doesNotMatch(sb.statusOf('900'), /identity-ambiguous/)
+  } finally {
+    sb.cleanup()
+  }
+})
+
+/** The launcher's own line in the expect script: HOAI itself chose the folder of this start. */
+const SAVED_LINE = 'set hoai_saved_account 1'
+const SAVED_ID = '0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a'
+/** Does this launch tell the gate that HOAI chose the folder? */
+const saysSaved = (spawned: Spawn) => spawned.args.join('\n').split(readGateBlock())[0]!.includes(SAVED_LINE)
+/** This computer's saved accounts, as the app's press leaves them: `choice` for agent 900 (a saved
+ *  account, or null: its own login), or `computer`, the default for new starts. Returns its folder. */
+function saveAccount(sb: ReturnType<typeof sandbox>, { choice, computer, login }: { choice?: string | null; computer?: string; login?: string }) {
+  const agents = join(sb.home, '.bgos-agent')
+  const root = join(agents, 'helper-accounts')
+  const folder = join(root, SAVED_ID)
+  mkdirSync(folder, { recursive: true })
+  mkdirSync(join(agents, 'watcher'), { recursive: true })
+  const backendUrl = 'http://127.0.0.1:1'
+  writeFileSync(join(agents, 'credentials-900.json'), JSON.stringify({ assistantId: 900, userId: 'owner', pairingId: 13, backendUrl }))
+  writeFileSync(join(agents, 'watcher', 'credentials.json'), JSON.stringify({ machineId: 'machine-12345', pairingId: 23, backendUrl }))
+  writeFileSync(join(root, 'registry.json'), JSON.stringify({
+    version: 1, machineId: 'machine-12345', pairingId: 23, backendUrl, ownerUserId: 'owner', accounts: [{ id: SAVED_ID, label: 'Studio' }],
+    targets: { ...(choice === undefined ? {} : { 900: { assistantId: 900, pairingId: 13, choice } }), ...(computer ? { computer: { choice: computer } } : {}) },
+  }))
+  if (login) writeFileSync(join(folder, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: login } }))
+  return folder
+}
+
+test('supervised: an agent HOAI starts on the saved account its owner picked tells the gate so, login known or not, for this agent or as the default for new starts', async () => {
+  for (const { pick, login } of [{ pick: { choice: SAVED_ID }, login: undefined }, { pick: { choice: SAVED_ID }, login: 'owner-b@example.com' }, { pick: { computer: SAVED_ID }, login: undefined }]) {
+    const sb = sandbox()
+    try {
+      const folder = saveAccount(sb, { ...pick, login })
+      // a key the service carries is put away for a saved account, so it stays that folder's login
+      const r = await runMain(sb, { env: { ...SUPERVISED, ANTHROPIC_API_KEY: 'sk-test-not-a-key' } })
+      assert.equal(r.code, 0, r.prints.join('\n'))
+      assert.equal(r.spawns[0]!.env?.CLAUDE_CONFIG_DIR, folder)
+      assert.equal(saysSaved(r.spawns[0]!), true)
+      assert.equal(r.spawns[0]!.env?.[GATE_LOGIN_ENV], login)
+      assert.doesNotMatch(commandLine(r.spawns[0]!), ADDRESS)
+      // claude is told nothing of it
+      assert.doesNotMatch(Object.keys(r.spawns[0]!.env ?? {}).join(' '), /saved/i)
+    } finally {
+      sb.cleanup()
+    }
+  }
+})
+
+test('spoof: an environment that claims it, another config folder, the saved folder itself with the accounts turned off, the agent back on its own login, or another way of signing in: the gate is told nothing', async () => {
+  const claims = { hoai_saved_account: '1', HOAI_SAVED_ACCOUNT: '1', HOAI_GATE_SAVED_ACCOUNT: '1' }
+  const token = JSON.stringify({ env: { CLAUDE_CODE_OAUTH_TOKEN: 'not-a-token' } })
+  const cases: { name: string; env: (folder: string, sb: ReturnType<typeof sandbox>) => Record<string, string>; choice?: string | null }[] = [
+    { name: 'claims only', env: () => claims },
+    { name: 'another folder', env: (_folder, sb) => ({ ...claims, CLAUDE_CONFIG_DIR: join(sb.home, 'own') }) },
+    { name: 'the saved folder, accounts off', env: (folder) => ({ ...claims, CLAUDE_CONFIG_DIR: folder, HOAI_HELPER_ACCOUNTS: 'false' }), choice: SAVED_ID },
+    { name: 'back on its own login', env: (_folder, sb) => ({ ...claims, CLAUDE_CONFIG_DIR: join(sb.home, 'own') }), choice: null },
+    // a sign in HOAI does not put away: the folder's login is not the one claude uses
+    { name: 'another sign in', env: () => ({ ...claims, CLAUDE_CODE_GATEWAY_TOKEN: 'not-a-token' }), choice: SAVED_ID },
+    { name: 'a profile', env: () => ({ ...claims, ANTHROPIC_PROFILE: 'work' }), choice: SAVED_ID },
+    { name: 'a stored profile', choice: SAVED_ID, env: (_folder, sb) => (mkdirSync(join(sb.home, '.config', 'anthropic'), { recursive: true }), claims) },
+    // the agent's own settings file, and the saved folder's, carry a token
+    { name: 'a token in the agent folder', choice: SAVED_ID, env: (_folder, sb) => {
+      mkdirSync(join(sb.cwd, '.claude'), { recursive: true })
+      writeFileSync(join(sb.cwd, '.claude', 'settings.local.json'), token)
+      return claims
+    } },
+    { name: 'a token in the saved folder', choice: SAVED_ID, env: (folder) => (writeFileSync(join(folder, 'settings.json'), token), claims) },
+  ]
+  for (const { name, env, choice } of cases) {
+    const sb = sandbox()
+    try {
+      const folder = saveAccount(sb, { choice })
+      const r = await runMain(sb, { env: { ...SUPERVISED, ...env(folder, sb) } })
+      assert.equal(r.code, 0, `${name}: ${r.prints.join('\n')}`)
+      assert.equal(r.spawns[0]!.file, 'expect', name)
+      assert.equal(saysSaved(r.spawns[0]!), false, name)
+    } finally {
+      sb.cleanup()
+    }
+  }
+})
+
+test('each start is told by its own answer: a person\'s hoai never, the app\'s restart onto the saved account yes, the next one, back on its own login, no', async () => {
+  const sb = sandbox()
+  try {
+    const folder = saveAccount(sb, { choice: SAVED_ID })
+    const launches: Spawn[] = []
+    const restart = () => writeFileSync(join(sb.home, '.bgos-agent', '900', RESTART_MARKER_FILE_NAME), '{}')
+    const r = await runMain(sb, {
+      env: {},
+      extra: {
+        stdinIsTTY: true,
+        pollMs: 5,
+        spawnImpl: ((file: string, args: readonly string[], opts?: { env?: Record<string, string | undefined> }) => {
+          launches.push({ file, args: [...args], env: opts?.env })
+          const child = new EventEmitter() as EventEmitter & { kill: () => void }
+          child.kill = () => setImmediate(() => child.emit('exit', null, 'SIGTERM'))
+          if (launches.length === 1) setImmediate(restart)
+          else if (launches.length === 2) setImmediate(() => (saveAccount(sb, { choice: null }), restart()))
+          else setImmediate(() => child.emit('exit', 0, null))
+          return child
+        }) as never,
+      },
+    })
+    assert.equal(r.code, 0, r.prints.join('\n'))
+    assert.deepEqual(launches.map((l) => [l.env?.CLAUDE_CONFIG_DIR, saysSaved(l)]), [[folder, false], [folder, true], [undefined, false]])
   } finally {
     sb.cleanup()
   }
