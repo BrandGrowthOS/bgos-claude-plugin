@@ -2,7 +2,7 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.92.51
+## 0.92.53
 
 Claude Code's question about which account should continue a chat has a second form. It does not name the login your agent would continue on: it says "your current account" there. What brings that form up is not known. It has been seen once, in a session that had been running for days, not at a start. HOAI now knows what to do if it comes at a start that HOAI made itself on a saved Claude account (Settings > Devices > Accounts): it picks "Copy to your current account and continue", then "Continue". Nobody has seen the screen that follows Copy in this form. HOAI presses Continue only when it says "your current account" again. If it says anything else, nothing is pressed there and the agent stops with a line that says so. Until now HOAI pressed nothing on this form.
 
