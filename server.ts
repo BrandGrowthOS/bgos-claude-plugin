@@ -745,7 +745,6 @@ import {
   AUTO_UPDATE_LOCK_FILE,
   AUTO_UPDATE_SAFETY_FILE,
   initializeSelfUpdater,
-  isAutoUpdateEnabled,
   isUpdateLockHeld,
   loadAutoUpdateState,
   decideToolAdmission,
@@ -756,6 +755,17 @@ import {
   type SelfUpdater,
 } from './lib/self-update'
 import { normalizeUpdateRpc, UpdateRpcHandler, type OwnLauncherProof } from './lib/update-rpc.js'
+import {
+  AutoUpdateSwitchHandler,
+  autoUpdateEnabledWith,
+  normalizeAutoUpdateSwitch,
+  ownerReadinessFields,
+  readOwnerChoice,
+  readOwnerRecord,
+  resolveOwnerChoicePath,
+  updateNowAllowedWith,
+  writeOwnerChoice,
+} from './lib/auto-update-owner'
 import { buildStatusAnswer } from './lib/slash-status.js'
 import {
   isOwnerSender,
@@ -17253,6 +17263,26 @@ function writeSupervisorRecordAtBoot(): void {
   }
 }
 
+// Two questions about updates, one reader each (lib/auto-update-owner.ts),
+// read fresh at every use, so a press in the app takes effect with no restart.
+// On a clone the computer's own BGOS_AUTO_UPDATE off is final: its wrapper
+// runs without crash rollback while it is off.
+const ENV_OFF_IS_FINAL = INSTALL_METHOD !== 'marketplace'
+
+function ownerChoicePath(): string {
+  return resolveOwnerChoicePath(cursorStore.filePath)
+}
+
+/** Does anything update by itself here? (the idle updater, the boot enrolment) */
+function autoUpdateEnabledNow(): boolean {
+  return autoUpdateEnabledWith(process.env.BGOS_AUTO_UPDATE, readOwnerChoice(ownerChoicePath()), ENV_OFF_IS_FINAL)
+}
+
+/** May the owner's own click update it? Their Off in the app never takes this away. */
+function updateNowAllowed(): boolean {
+  return updateNowAllowedWith(process.env.BGOS_AUTO_UPDATE, readOwnerRecord(ownerChoicePath()), ENV_OFF_IS_FINAL)
+}
+
 function updateReadinessSnapshot(): UpdateReadiness {
   const state = loadAutoUpdateState(resolveAutoUpdateStatePath(cursorStore.filePath))
   const supervision = resolveSupervision(supervisionProbe())
@@ -17262,7 +17292,11 @@ function updateReadinessSnapshot(): UpdateReadiness {
     // as 'none' there and the app then hides the one-click button entirely
     // (lib/update-readiness.ts wireSupervisedKind explains the mapping).
     supervised: wireSupervisedKind(supervision.supervised),
-    autoUpdateEnabled: isAutoUpdateEnabled(process.env.BGOS_AUTO_UPDATE),
+    // Whether Update now works here: the app reads it to offer that click.
+    // The owner's choice travels beside it (ownerAutoUpdate), with ownerSwitch
+    // saying this daemon answers the switch.
+    autoUpdateEnabled: updateNowAllowed(),
+    ...ownerReadinessFields(ownerChoicePath()),
     // A marketplace install has no git updater (and nothing that would ever
     // clear the git updater's fail-closed latch), so its latch is the
     // lenient read of auto-update.json the watcher uses; disagreeing
@@ -17720,7 +17754,7 @@ const updateRpc = new UpdateRpcHandler({
     bgosPost(`integrations/update-rpc/${encodeURIComponent(rpcId)}/progress`, body),
   log,
   installMethod: () => INSTALL_METHOD,
-  autoUpdateEnabled: () => isAutoUpdateEnabled(process.env.BGOS_AUTO_UPDATE),
+  autoUpdateEnabled: () => updateNowAllowed(),
   updater: () => selfUpdater,
   // E5b: a click restarts onto exactly what the heartbeat reports as pending
   // (a clone moved by git pull included), never the self updater's answer alone.
@@ -17742,7 +17776,7 @@ const updateRpc = new UpdateRpcHandler({
       assistantId: String(ASSISTANT_ID),
       cwd: process.cwd(),
       supervised: detectSupervision(supervisionProbe()),
-      autoUpdateEnabled: isAutoUpdateEnabled(process.env.BGOS_AUTO_UPDATE),
+      autoUpdateEnabled: updateNowAllowed(),
       rollbackLatched: updateReadinessSnapshot().rollbackLatched,
     })
     return runMarketplaceUpdate({
@@ -17805,6 +17839,30 @@ const updateRpc = new UpdateRpcHandler({
     }),
 })
 
+// The app's automatic updates switch rides the update_rpc event with its own
+// two ops (lib/auto-update-owner.ts); answered on its own route.
+const autoUpdateSwitch = new AutoUpdateSwitchHandler({
+  envFlag: () => process.env.BGOS_AUTO_UPDATE,
+  envIsFinal: ENV_OFF_IS_FINAL,
+  choicePath: ownerChoicePath,
+  postResult: (rpcId, body) =>
+    bgosPost(`integrations/update-rpc/${encodeURIComponent(rpcId)}/auto-update`, body),
+  requestHeartbeat: () => versionHeartbeat?.sendNow(),
+  log,
+  // A marketplace install: Claude Code's own plugin update goes off with it.
+  // Never turned back on here (the boot enrolment takes back this hold).
+  ...(INSTALL_METHOD === 'marketplace' && INSTALL_DETECTION?.marketplace
+    ? {
+        holdHostUpdates: () =>
+          ensureMarketplaceAutoUpdate({
+            configDir: CLAUDE_CONFIG_DIR,
+            marketplace: INSTALL_DETECTION!.marketplace!,
+            enabled: false,
+          }).changed,
+      }
+    : {}),
+})
+
 // ── The idle update (lib/idle-update.mjs, docs/idle-update/DESIGN.md) ───────
 // A staged build loads only when the session restarts, and nothing restarted
 // an idle one: Alex's 15 agents ran 0.69.12 to 0.74.0 with 0.74.3 staged. Once
@@ -17815,7 +17873,7 @@ const updateRpc = new UpdateRpcHandler({
 // one is rolled back by the computer's first agent onto it (its canary), or
 // once by any other agent it fails on.
 // Never a busy agent, never a session a person may be typing in, one attempt
-// per version, and BGOS_AUTO_UPDATE off means never. The pairing lock holder
+// per version, and automatic updates off means never. The pairing lock holder
 // only, never once shutdown has begun (active), so the shutdown path needs
 // nothing from it; its poll is unref'd.
 let idleUpdate: ReturnType<typeof createIdleUpdate> | null = null
@@ -20090,6 +20148,14 @@ function connectWebsocket(): void {
   // update or stop the passive daemons first, then the holder.
   realtimeSocket.on('update_rpc', whenArmed('update_rpc', (payload: any) => {
     try {
+      const switchFrame = normalizeAutoUpdateSwitch(payload)
+      if (switchFrame) {
+        log(`update_rpc received (op=${rpcLogOp(switchFrame.op)}, rpc=${rpcLogTag(switchFrame.rpcId)})`)
+        void autoUpdateSwitch.handle(switchFrame).catch((err) => {
+          log(`auto_update switch handler error: ${err}`)
+        })
+        return
+      }
       const frame = normalizeUpdateRpc(payload)
       if (!frame) return
       log(`update_rpc received (op=${rpcLogOp(frame.op)}, rpc=${rpcLogTag(frame.rpcId)})`)
@@ -21712,6 +21778,8 @@ async function main(): Promise<void> {
   selfUpdater = await initializeSelfUpdater({
     heldBad: idleUpdateHeldBad,
     readCheckoutVersion: () => readOwnVersion(RUNNING_ROOT),
+    // The owner's switch in the app: read at every scheduled check.
+    ownerAllows: () => readOwnerChoice(ownerChoicePath()) !== false,
     rootDir: import.meta.dir,
     stateFilePath: resolveAutoUpdateStatePath(cursorStore.filePath),
     env: process.env,
@@ -22123,7 +22191,7 @@ async function main(): Promise<void> {
       now: Date.now,
       random: Math.random,
       nonce: () => crypto.randomUUID(),
-      autoUpdateEnabled: () => isAutoUpdateEnabled(process.env.BGOS_AUTO_UPDATE),
+      autoUpdateEnabled: () => autoUpdateEnabledNow(),
       stagedVersion: () => daemonStagedVersion(),
       active: () => lockHeld && !shuttingDown,
       holdsLock: () => lockHeld,
@@ -23218,16 +23286,24 @@ async function main(): Promise<void> {
         // lenient reader. Two readers of one latch that disagree would enrol a machine the other half
         // of the daemon considers stopped.
         const updatesAllowed =
-          isAutoUpdateEnabled(process.env.BGOS_AUTO_UPDATE) &&
+          autoUpdateEnabledNow() &&
           !readRollbackLatch(pathDirname(resolveAutoUpdateStatePath(cursorStore.filePath)), {
             readFile: readTextOrNull,
           })
+        // The owner's switch in the app turned Claude Code's own update off and recorded it
+        // (lib/auto-update-owner.ts); with updates allowed again, that switch-off is ours to take back.
+        const owner = readOwnerRecord(ownerChoicePath())
+        const ownerHoldTakenBack = owner.marketplaceHeld && owner.enabled !== false
         if (marketplaceName && updatesAllowed && enrolment !== 'hold') {
           const enrolled = ensureMarketplaceAutoUpdate({
             configDir: CLAUDE_CONFIG_DIR,
             marketplace: marketplaceName,
-            reclaim: enrolment === 'reclaim',
+            reclaim: enrolment === 'reclaim' || ownerHoldTakenBack,
           })
+          if (ownerHoldTakenBack && (enrolled.changed || enrolled.reason === 'already')) {
+            writeOwnerChoice(ownerChoicePath(), true, Date.now, false)
+            log(`marketplace auto-update taken back for ${marketplaceName}: the owner turned automatic updates on in the app`)
+          }
           if (enrolment === 'reclaim' && (enrolled.changed || enrolled.reason === 'already')) {
             nodeIdleUpdateFs().remove(holdPath)
             log(`marketplace auto-update taken back for ${marketplaceName}: a version newer than the one held here is published`)
