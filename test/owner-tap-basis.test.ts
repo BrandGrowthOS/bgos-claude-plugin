@@ -2,6 +2,7 @@ import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomInt } from 'node:crypto'
 import { privateContextPath, readPrivateJson } from '../lib/private-turn.mjs'
+import { OWNER_TAP_WINDOW_MS as TAP_WINDOW_MS, questionBasis } from '../lib/tap-basis.mjs'
 import {
   AGENT, OWN_CHAT, OWNER, admitCall, agentHost, ownerFrame, questionPosted, wakeFrame, type Host,
 } from './helpers/private-turn-host.ts'
@@ -85,4 +86,27 @@ test('a tap made with a machine credential opens no turn and names nothing', asy
   assert.notEqual(host.browser(), 'owner')
   const call = await admitCall(host, 'vault_fill_prepare')
   assert.ok('refused' in call, 'no private turn: the vault is refused before any request')
+})
+
+// The basis a question asked in a turn is noted with (lib/tap-basis.mjs questionBasis), on its own: in a tap turn,
+// the owner message behind the tapped card, only within the earlier window from the tap and only from the same chat.
+test('a question in a tap turn takes the tapped card\'s own basis, only in its chat and inside the window', () => {
+  const message = { kind: 'owner_message', id: '501' }
+  const tappedAt = 1_000_000
+  const turn = { chatId: '7', basis: { kind: 'owner_tap', id: '900', until: tappedAt + TAP_WINDOW_MS } }
+  const notedIn = (chatId: string) => (card: string) => (card === '900' ? { chatId, basis: message } : undefined)
+  const window = 90_000
+  assert.deepEqual(questionBasis(turn, notedIn('7'), tappedAt + 60_000, window), message)
+  assert.deepEqual(questionBasis(turn, notedIn('7'), tappedAt + window, window), message)
+  assert.equal(questionBasis(turn, notedIn('7'), tappedAt + window + 1, window), null)
+  // The card noted in another chat is not this turn's card.
+  assert.equal(questionBasis(turn, notedIn('8'), tappedAt + 60_000, window), null)
+  // A card noted with nothing (posted in no owner turn) gives nothing.
+  assert.equal(questionBasis(turn, () => undefined, tappedAt + 60_000, window), null)
+  // A tap whose window end cannot be read gives nothing.
+  assert.equal(questionBasis({ ...turn, basis: { kind: 'owner_tap', id: '900' } }, notedIn('7'), tappedAt, window), null)
+  // Any other turn keeps its own basis, as before.
+  assert.deepEqual(questionBasis({ chatId: '7', basis: message }, notedIn('7'), tappedAt, window), message)
+  assert.equal(questionBasis({ chatId: '7', basis: null }, notedIn('7'), tappedAt, window), null)
+  assert.equal(questionBasis(null, notedIn('7'), tappedAt, window), null)
 })

@@ -656,6 +656,57 @@ test('a verified answer to a grouped question names its message only inside the 
   await check(host, null)
 })
 
+// A question the agent asks inside the owner's tap turn is noted against the owner message the tapped card was noted
+// with, only inside the earlier window from the tap, exactly as before the tap named its own card (lib/tap-basis.mjs).
+for (const [after, kept] of [[60_000, true], [PRIVATE_TAP_WINDOW_MS + 1000, false]] as const) {
+  test(`a question asked ${after / 1000} s into a tap turn ${kept ? 'is noted against the owner message behind the tapped card' : 'is past the earlier window and notes nothing'}`, async t => {
+    let stopped: number | null = null
+    const real = Date.now.bind(Date)
+    const clock = t.mock.method(Date, 'now', () => stopped ?? real())
+    const host = agentHost(t)
+    clock.mock.restore()
+    const first = ownerFrame('Open my account')
+    host.submit(host.card(first))
+    const post = await admitCall(host, 'reply', yes)
+    assert.ok('questionTurn' in post)
+    const card = randomInt(1_000_000, 2_000_000)
+    questionPosted(host, post.questionTurn, 'reply', card)
+    host.stop()
+    const tappedAt = real()
+    stopped = tappedAt
+    tapYes(host, card)
+    await check(host, cardTap(card))
+    stopped = tappedAt + after
+    const ask = await admitCall(host, 'ask_user_input')
+    assert.ok('questionTurn' in ask)
+    const askId = randomUUID()
+    questionPosted(host, ask.questionTurn, 'ask_user_input', askId)
+    host.stop()
+    const answer = privateTapCard({
+      tracker: host.tracker, lane: 'ask', ownerUserId: OWNER, chatId: String(OWN_CHAT), messageId: task,
+      tapperUserId: null, answeredAt: null, receivedAt: stopped, askId, ownerAnswered: true, content: 'Yes',
+    })
+    host.submit(host.raw(answer, { event_type: 'ask_answered', ask_id: askId }))
+    await check(host, kept ? message(first) : null)
+  })
+}
+
+test('a question asked in a tap turn on a card noted with no owner message notes nothing', async t => {
+  const host = agentHost(t)
+  const post = await admitCall(host, 'reply', yes)
+  const card = randomInt(1_000_000, 2_000_000)
+  if ('questionTurn' in post) questionPosted(host, post.questionTurn, 'reply', card)
+  tapYes(host, card)
+  await check(host, cardTap(card))
+  const ask = await admitCall(host, 'ask_user_input')
+  assert.ok('questionTurn' in ask)
+  const askId = randomUUID()
+  questionPosted(host, ask.questionTurn, 'ask_user_input', askId)
+  host.stop()
+  answerAsk(host, askId)
+  await check(host, null)
+})
+
 for (const mismatch of ['different card', 'different chat', 'posted elsewhere', 'wake', 'email opener', 'replay'] as const) {
   test(`a Yes tap names the card it tapped, whatever question was noted (${mismatch})`, async t => {
     const host = agentHost(t)

@@ -2,9 +2,9 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.92.39
+## 0.92.40
 
-When you tap a button on a card your agent posted in your own chat with it, your agent can now use the browser and fill from your vault for 30 minutes after the tap, the same as after a message you type. HOAI checks the tap itself: it must be your own tap on that agent's card in your own chat, on a button the card offered, with nothing newer from you since. A tap made with an API key, a tap in a group, or a tap on another agent's card does not count. A tap alone still never lets it send email or move another agent's plan.
+When you tap a button on a card your agent posted in your own chat with it, your agent can now use the browser and fill from your vault for 30 minutes after the tap, the same as after a message you type. HOAI checks the tap itself: it must be your own tap on a card that agent sent in your own chat, on a button the card offered, with nothing newer from you since. A tap made with an API key, a tap in a group, a tap on another agent's card, and your Allow on a site or approval card do not count. The 30 minutes are never stretched, even on a site you trust it to sign in to. Your answer to a question your agent asked works as before: it counts for 90 seconds, and a question your agent asks right after your tap counts against the message you typed before it. A tap alone still never lets it send email or move another agent's plan.
 
 ## 0.92.38
 
