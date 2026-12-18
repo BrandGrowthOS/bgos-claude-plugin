@@ -282,6 +282,8 @@ if (gate) paintGate()
 if (mode === 'resumed-transcript') { process.stdout.write('> Can you confirm the booking for Friday? Press Enter to confirm it.\\r\\n'); setTimeout(() => process.stdout.write(LIVE), 400) }
 // signed IN, with a tip line that merely mentions /login
 if (mode === 'login-tip') setTimeout(() => process.stdout.write(LIVE + ' Tip: run /login to switch accounts\\r\\n'), 200)
+// signed in, and the old chat above the footer still holds the answer of a signed out time
+if (mode === 'signed-in') setTimeout(() => process.stdout.write('  Not logged in . Please run /login\\r\\n' + LIVE), 200)
 if (mode === 'signed-out') setTimeout(() => process.stdout.write(LIVE + '\\x1b[53GNot\\x1b[57Glogged\\x1b[64Gin\\x1b[69GRun\\x1b[73G/login\\r\\n'), 200)
 // a screen the block will not answer: say what was SENT (nothing, if the rule holds) once it has had its chance
 let paintDone = false
@@ -469,10 +471,11 @@ test('behaviour: a recognised gate whose options cannot be read is not answered 
 
 test('behaviour: a claude that exits during startup is named, and a signed-out TUI is told apart from a working one', SLOW, async () => {
   if (!expectBin) return requireExpect()
-  const [died, signedOut] = await Promise.all([runBlock('dies', { recordsKeys: false }), runBlock('signed-out')])
+  const [died, signedOut, signedIn] = await Promise.all([runBlock('dies', { recordsKeys: false }), runBlock('signed-out'), runBlock('signed-in')])
   assert.equal(died.outcome, 'exited-during-startup')
   assert.equal(signedOut.outcome, 'live-but-not-signed-in')
   assert.equal(signedOut.keys, NOTHING)
+  assert.deepEqual([signedIn.outcome, signedIn.keys], ['live', NOTHING])
 })
 
 test('behaviour: a claude that rejects the launch flag leaves its own words in the status, not a silent exit (board row 84296679)', SLOW, async () => {
@@ -1838,6 +1841,36 @@ test('account flow: old chat above the screen in the same frame decides nothing,
   assert.match(twice.screen, /^This session belongs to another account Started as owner-a@one\.test /)
 })
 
+test('a signed in session whose old chat says "Not logged in" is live, at any start and after Copy and Continue; a footer that says it is named signed out', async () => {
+  if (!tclBin) return requireExpect()
+  const words = '  Not logged in \u00b7 Please run /login'
+  const footer = `\r\n\r\n  > \r\n\r\n  ${LIVE_WORDS}`
+  const signedOut = '    Not logged in \u00b7 Run /login'
+  const start = (paint: string | string[], gap?: number) => runFlow({ first: 'paint', paint, gap })
+  const copied = (paint: string) => runFlow({ login: REC_LOGIN, first: 'recorded', redraw: { 4: '\u001b[2J' + paint } })
+  const healthy = await Promise.all([
+    start(chatAbove([words]) + footer),
+    // the footer 0.5 and 2 s after the chat
+    start([chatAbove([words]), footer], 0.5),
+    start([chatAbove([words]), footer], 2),
+    // the chat holds a live word of its own before them
+    start(chatAbove(['> is it connecting now?', words]) + footer),
+    start(chatAbove(['  it said bypass permissions on', words]) + footer),
+    // no footer to go by: what stood before the live word is not it
+    start(chatAbove([words]) + '\r\n  Connecting'),
+  ])
+  healthy.forEach((run, i) => assert.deepEqual(told(run), ['live', '', ''], `healthy ${i}`))
+  assert.deepEqual(told(await copied(chatAbove([words]) + footer)), answeredRun)
+  const out = await Promise.all([
+    start(chatAbove(['> hello']) + footer + signedOut),
+    start([chatAbove(['> hello']) + footer, signedOut], 2),
+    start(chatAbove([words]) + footer + signedOut),
+    start('  Connecting\r\n' + signedOut),
+    copied(chatAbove(['> hello']) + footer + signedOut),
+  ])
+  out.forEach((run, i) => assert.equal(run.outcome, 'live-but-not-signed-in', `signed out ${i}`))
+})
+
 test('account flow: a frame that comes in pieces, with a pause over a second in it, is the whole frame: answered, the old chat in its first piece deciding nothing', async () => {
   if (!tclBin) return requireExpect()
   const rec = recording()
@@ -2050,7 +2083,7 @@ test('account rule: a confirm screen the block did not lead to gets nothing, and
   const [alone, other] = await Promise.all([runBlock('copy', { login: LOGIN }), runBlock('account-copy-other', { login: LOGIN })])
   assert.deepEqual([alone.outcome, alone.answered, alone.keys], ['gate-unrecognised', '', NOTHING])
   assert.deepEqual([other.outcome, other.answered, other.keys], ['gate-refused:copy', 'account', DOWN + DOWN + ENTER])
-  assert.match(other.screen, /Copy this session to owner-c@example\.com /)
+  assert.match(other.screen, /Copy this session to owner-c@example\.com\? /)
 })
 
 test('account rule: on the recorded paint, an arrow the screen never shows is not sent again and gets no Enter: it stops named', SLOW, async () => {

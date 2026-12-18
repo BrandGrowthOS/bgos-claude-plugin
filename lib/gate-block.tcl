@@ -829,19 +829,29 @@ proc hoai_read_on {} {
 # above the account question in the same frame, so the rest of the frame is read first (some seconds
 # more while a question's heading stands there and neither its rows nor a live footer do): a question
 # below that word is what is up, and gets the account rule; anything else is the live session.
+#
+# Of a live session, only its footer's own part is kept for the signed out check after the main loop:
+# from the last footer on, or with no footer what came after the matched word. The old chat above it
+# may say "Not logged in" (Claude Code's answer while the computer was signed out) in a session that
+# is signed in, and that check ends the agent.
 proc hoai_saw_live {} {
-  global hoai_outcome hoai_seen hoai_screen hoai_account_raw hoai_pending
+  global hoai_outcome hoai_seen hoai_screen hoai_account_raw hoai_pending hoai_gap
   upvar #0 expect_out out
   set raw $out(buffer)
+  set own ""
   set until [expr {[clock seconds] + 8}]
   while {1} {
-    append raw [hoai_read_on]
+    set more [hoai_read_on]
+    append raw $more
+    append own $more
     if {$hoai_outcome ne ""} { set hoai_screen [hoai_plain $raw]; return }
     lassign [hoai_shown "$hoai_account_raw$hoai_pending$raw"] up rows
     if {$up ne "" || ![llength $rows] || [clock seconds] >= $until} { break }
   }
   if {$up eq "account" || $up eq "copy"} { hoai_answer $up $raw "" ""; return }
-  append hoai_seen $raw
+  set foot [regexp -all -inline -indices "bypass${hoai_gap}permissions${hoai_gap}on" $raw]
+  if {[llength $foot]} { set own [string range $raw [lindex $foot end 0] end] }
+  append hoai_seen $own
   set hoai_outcome live
 }
 
