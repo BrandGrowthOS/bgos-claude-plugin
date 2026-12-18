@@ -71,6 +71,8 @@ test('every peer and meeting request has a turn example or a named exception', (
     // The voice session posts its own confirmation. Lane notices go to the associated person's chat.
     'server.ts voiceRpc.sendChatMessage send-message', 'server.ts drainLaneEventsOnce.notifyPerson send-message',
     'server.ts drainLaneEventsOnce.notifyOwner send-message', 'server.ts drainLaneEventsOnce.notify send-message',
+    // A card in a group names no acting user, as an ordinary reply there does not.
+    'server.ts handleShowComponent send-message',
   )
   const found: string[] = []
   const route = /(?:^|\/)((?:peers|meetings|peer-conversations?|send-message)(?:\/[^\s`'"?#]*)?)(?:[?#].*)?$/

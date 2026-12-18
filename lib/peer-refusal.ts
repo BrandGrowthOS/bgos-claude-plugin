@@ -118,7 +118,9 @@ export function classifyPeerRefusal(status: number, bodyText: string): PeerRefus
   }
   if (code === A2A_ROUTE_REQUIRED || code === A2A_WRONG_ROUTE_CODE) return A2A_ROUTE_REQUIRED
   if (message === A2A_ROUTE_REQUIRED_MESSAGE) return A2A_ROUTE_REQUIRED
-  if (code === GROUP_ROUTE_REQUIRED || message === GROUP_ROUTE_REQUIRED_MESSAGE) {
+  // The server ships the lower case code; its name in capitals is read the same.
+  const groupCode = typeof code === 'string' && code.toLowerCase() === GROUP_ROUTE_REQUIRED
+  if (groupCode || message === GROUP_ROUTE_REQUIRED_MESSAGE) {
     return GROUP_ROUTE_REQUIRED
   }
   return null

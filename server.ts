@@ -268,10 +268,12 @@ import {
 import {
   BUNDLED_RENDERABLES_FALLBACK,
   HOST_POSTED_REFUSAL,
+  OWNER_HEALTH_ROOM_REFUSAL,
   buildComponentEventMessage,
   deriveComponentTitle,
   findRenderable,
   isHostPostedKind,
+  isOwnerHealthKind,
   listRenderableKinds,
   normalizeComponentPayloadArg,
   validateComponentPayload,
@@ -1344,6 +1346,7 @@ import {
 import { PendingCards, HOOK_CARD_PENDING_MAX } from './lib/hook-card-pending.js'
 import {
   A2A_ROUTE_REQUIRED,
+  GROUP_ROUTE_REQUIRED,
   PEER_NOT_PARTICIPANT,
   a2aRouteRequiredResult,
   classifyPeerRefusal,
@@ -7057,7 +7060,8 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         'at most one card per occasion; pair it with a short text ' +
         'one-liner. The advice to carry numbers in text applies only to ' +
         'that pairing one-liner, never as a substitute for putting the ' +
-        'numbers in the payload.',
+        'numbers in the payload. It is refused in a group or a channel, ' +
+        'because it shows the owner\'s own health data.',
       inputSchema: {
         type: 'object' as const,
         properties: {
@@ -7123,7 +7127,8 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         'substance. Each kind\'s minAppVersion is advisory: the owner\'s ' +
         'app may not render a new kind yet, in which case (and on any ' +
         'unknown kind or invalid payload) the app degrades gracefully to a ' +
-        'quiet collapsible event card, never an error.',
+        'quiet collapsible event card, never an error. A card also works in ' +
+        'a group or a channel you sit in, except the health tracker.',
       inputSchema: {
         type: 'object' as const,
         properties: {
@@ -7280,20 +7285,61 @@ async function handleShowComponent(opts: {
   if (a2aRouteRefusedChats.has(String(auth.chatId))) {
     return a2aRouteRequiredResult(String(auth.chatId), 'this card')
   }
+  const chatId = String(auth.chatId)
+  const ownerHealth = isOwnerHealthKind(entry)
+  const healthRefused = () => ({
+    content: [{ type: 'text' as const, text: `Error: ${OWNER_HEALTH_ROOM_REFUSAL}` }],
+    isError: true as const,
+  })
+  if (ownerHealth && groupChatIds.has(chatId)) return healthRefused()
   try {
-    await bgosPost('messages', built.body as unknown as Record<string, unknown>)
-    log(`${opts.toolName}: kind ${opts.kind} chat ${auth.chatId}`)
+    const body = built.body as unknown as Record<string, unknown>
+    // A group or a channel takes an agent's row only on send-message, with this same body. A chat not known as one
+    // goes to messages first; only the server's own word that it is one (GROUP_ROUTE_REQUIRED, so nothing was stored)
+    // sends the body on, once. Any other failure, a timeout above all, may have stored it and is not sent again.
+    let inGroup = groupChatIds.has(chatId)
+    if (!inGroup) {
+      try {
+        await bgosPost('messages', body)
+      } catch (err) {
+        if (peerRefusalOf(err) !== GROUP_ROUTE_REQUIRED) throw err
+        groupChatIds.add(chatId)
+        if (ownerHealth) return healthRefused()
+        inGroup = true
+      }
+    }
+    let sent = ''
+    if (inGroup) {
+      // send-message answers { message: row }; a reply there reads its id from the same place.
+      const messageId = createdMessageId(await bgosPost('send-message', body))
+      if (messageId === null) {
+        log(`${opts.toolName}: kind ${opts.kind} group chat ${chatId} returned no stored message id; delivery is unconfirmed`)
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `Delivery unconfirmed: HOAI returned no stored message id for this card to the group chat ${chatId}.`,
+            },
+          ],
+          isError: true,
+        }
+      }
+      sessionBinder.recordReplyMessageId(messageId)
+      sent = `Sent (message_id: ${messageId}) Delivered to the group chat ${chatId}. `
+    }
+    log(`${opts.toolName}: kind ${opts.kind} ${inGroup ? 'group chat' : 'chat'} ${chatId}`)
     const title = deriveComponentTitle(opts.kind, entry.description)
     return {
       content: [
         {
           type: 'text',
           text:
-            opts.successText ??
-            `Component sent: the native "${title}" (${opts.kind}) card now ` +
-              'renders in the chat (an app older than its minAppVersion ' +
-              'shows a quiet event card instead). Pair it with a short ' +
-              'normal reply carrying the substance; one card per occasion.',
+            sent +
+            (opts.successText ??
+              `Component sent: the native "${title}" (${opts.kind}) card now ` +
+                'renders in the chat (an app older than its minAppVersion ' +
+                'shows a quiet event card instead). Pair it with a short ' +
+                'normal reply carrying the substance; one card per occasion.'),
         },
       ],
     }

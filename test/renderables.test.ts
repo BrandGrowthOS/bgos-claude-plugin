@@ -10,6 +10,7 @@ import {
   HOST_POSTED_CATEGORY,
   HOST_POSTED_REFUSAL,
   isHostPostedKind,
+  isOwnerHealthKind,
   type RenderableWireSchema,
 } from '../lib/renderables'
 import { buildHealthTrackerCardMessage } from '../lib/health-log'
@@ -527,5 +528,20 @@ describe('host posted kinds are not summonable', () => {
   test('the refusal is one plain sentence, and the category is the manifest word', () => {
     expect(HOST_POSTED_CATEGORY).toBe('activity')
     expect(HOST_POSTED_REFUSAL).toBe('This kind is posted by the host, not summoned.')
+  })
+})
+
+// The health numbers travel in the card, so a group or a channel would read them.
+describe('the owner\'s health kinds', () => {
+  test('the tracker is one by its name alone, and so is any kind of the health category', () => {
+    expect(isOwnerHealthKind({ kind: 'health_tracker_card' })).toBe(true)
+    expect(isOwnerHealthKind({ kind: 'sleep_card', category: ' Health ' })).toBe(true)
+  })
+
+  test('no other kind is one', () => {
+    expect(isOwnerHealthKind({ kind: 'mission_progress', category: 'missions' })).toBe(false)
+    expect(isOwnerHealthKind({ kind: 'nameless' })).toBe(false)
+    expect(isOwnerHealthKind(undefined)).toBe(false)
+    expect(isOwnerHealthKind(null)).toBe(false)
   })
 })
