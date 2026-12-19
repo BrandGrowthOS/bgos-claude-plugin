@@ -12,6 +12,8 @@ On a Mac and on Linux, an agent moved to a saved account now starts again by its
 
 When a move does not work out, the agent goes back to its earlier account at once. It could stay off for up to half an hour before.
 
+When Claude Code copies a conversation during a move to a saved account, the Helper now recognises the copy and reports the agent back online. The agent keeps using the chosen account the next time it starts.
+
 ## 0.92.68
 
 An agent can no longer stay off in silence after a restart on a Mac or on Linux. Before it starts an agent, HOAI checks that no other session is already running in the agent's folder. If one of those checks hung, the agent stayed off, its log said nothing, and a stop was ignored until the check ended. Now each check has a time limit, the log says which one is slow, and a stop works at once. HOAI also looks up all running sessions in one go instead of one by one.

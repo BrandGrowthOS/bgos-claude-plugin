@@ -484,7 +484,7 @@ test('without the pinned transcript the watcher never asks for a restart', async
 /** Each folder is another seat of one Team organization (the CLI's real key set: orgId and email). */
 const folderAccount = (env: any) => seatToken(`seat-${String(env.CLAUDE_CONFIG_DIR ?? 'own').split(/[\\/]/).pop()}`)
 
-type RigOptions = { ownLogin?: boolean; env?: Record<string, string>; clock?: { skew: number }; exec?: (file: string, args: string[], opts: any) => Promise<any>; statusReader?: any }
+type RigOptions = { copyOnRestart?: boolean; ownLogin?: boolean; env?: Record<string, string>; clock?: { skew: number }; exec?: (file: string, args: string[], opts: any) => Promise<any>; statusReader?: any }
 async function limitSwitchRig(t: any, probe: (env: any) => Promise<any>, opts: RigOptions = {}) {
   const home = mkdtempSync(join(tmpdir(), 'account-limit-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
@@ -520,7 +520,12 @@ async function limitSwitchRig(t: any, probe: (env: any) => Promise<any>, opts: R
     limitEligible: async () => { calls.limitEligible++; return true },
     requestRestart: async () => {
       row.recipe = { ...row.recipe, claudeConfigDir: profileB }
-      state(202)
+      if (opts.copyOnRestart) {
+        row.sessionId = randomUUID()
+        write(transcriptPathFor({ configDir: profileB, cwd, sessionId: row.sessionId }),
+          JSON.stringify({ sessionId: row.sessionId, forkedFrom: { sessionId: pin } }))
+      }
+      state(202, { sessionId: row.sessionId })
       return { ok: true }
     },
     verify: async () => ({ ok: true }),
@@ -558,7 +563,7 @@ async function limitSwitchRig(t: any, probe: (env: any) => Promise<any>, opts: R
     await watcher.tick()
     clock.skew = back
   }
-  return { job, watcher, a, b, calls, transcript, cwd, pin, profileA, profileB, iso, at, clock, beforeLimit, home }
+  return { job, watcher, a, b, calls, transcript, cwd, pin, profileA, profileB, iso, at, clock, beforeLimit, home, row }
 }
 
 /** A folder's answer in the CLI's real key set: the seat (email) of one Team organization it is signed
@@ -640,6 +645,15 @@ test("an agent on its own login is read from the folder its limit is read from (
   await watcher.tick()
   assert.deepEqual((await watcher.snapshot()).agents, [{ assistantId: 11, accountId: null, status: 'waiting_for_room', rule: { mode: 'limit', accountId: b } }])
   assert.deepEqual(calls, { eligible: 0, limitEligible: 0 })
+})
+
+test('the watcher verifies a copied conversation when the fresh daemon and inventory agree', async (t) => {
+  const { job, watcher, b, row, beforeLimit } = await limitSwitchRig(t, async env =>
+    ({ read: true, signedIn: true, account: folderAccount(env) }), { copyOnRestart: true })
+  const { assistantId, pairingId } = JSON.parse(readFileSync(row.credentialsPath, 'utf8'))
+  await beforeLimit()
+  await job({ action: 'assign', mode: 'limit', accountId: b, assistantId }, [{ assistantId, pairingId }])
+  assert.equal(watcher.lastStatus(), 'back_online')
 })
 
 test('the real watcher reads the agent limit line from its transcript and switches at the limit with the conversation', async (t) => {

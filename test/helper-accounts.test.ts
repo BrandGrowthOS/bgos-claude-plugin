@@ -1,11 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
-import { backendRoot, createHelperAccounts, readAccountRegistry } from '../lib/helper-accounts.mjs'
+import { randomUUID, type UUID } from 'node:crypto'
+import * as accounts from '../lib/helper-accounts.mjs'
 import { seatToken } from './helpers/claude-auth-status.ts'
+
+const { backendRoot, createHelperAccounts, forkedFromPin, profileDirectory, readAccountRegistry } = accounts
 
 /** The fake Claude account a status read names, as lib/claude-account-id.mjs tokens it. */
 // Each seed is another seat (email) of one Team organization: the CLI's real key set.
@@ -19,7 +21,7 @@ const usage = (short: number, week: number, model: number) => ({
   readAt: new Date(now).toISOString(),
   resetAt: new Date(now + 86400000).toISOString(),
 })
-function fixture(t: any) {
+function fixture(t: any, sessionAfterRestart?: UUID) {
   const home = mkdtempSync(join(tmpdir(), 'watcher-accounts-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const credentials = { pairingId: 23, machineId: 'machine-12345', backendUrl: 'https://api.fixture.test' }
@@ -53,7 +55,7 @@ function fixture(t: any) {
     home,
     credentials,
     now: () => clockRef.at,
-    inventory: async () => [row],
+    inventory: async () => [{ ...row }],
     // A reading is taken now unless a test says when (readAt).
     measure: (account: any, model?: unknown, opts?: { after?: number }) => port.measure(account, model, opts),
     ownAccount: async () => ({ readAt: clockRef.at, ...own }),
@@ -65,6 +67,7 @@ function fixture(t: any) {
       atLimit.push(opts.atLimit === true)
       restarts.push({ id: r.assistantId, choice, sessionId: r.sessionId })
       if (returns || choice === null) row.accountId = choice
+      if (choice && sessionAfterRestart) row.sessionId = sessionAfterRestart
       return returns || choice === null
     },
   }
@@ -876,6 +879,102 @@ const editRegistry = (f: any, change: (state: any) => void) => {
   change(state)
   writeFileSync(registryOf(f), JSON.stringify(state))
 }
+
+function transcript(dir: string, sessionId: string, ...lines: object[]) {
+  const project = join(dir, 'projects', 'project')
+  mkdirSync(project, { recursive: true })
+  const file = join(project, sessionId + '.jsonl')
+  writeFileSync(file, [{ type: 'session-owner', sessionId }, ...lines].map(line => JSON.stringify(line)).join('\n') + '\n')
+  return file
+}
+
+test('forkedFromPin requires a readable transcript in the account projects folder', (t) => {
+  const { deps: { home }, row: { sessionId } } = fixture(t)
+  const pin = randomUUID()
+  assert.equal(forkedFromPin(home, sessionId, pin), false)
+  const file = transcript(home, sessionId, { forkedFrom: { sessionId: pin } })
+  assert.equal(forkedFromPin(home, randomUUID(), pin), false)
+  assert.equal(forkedFromPin(home, sessionId, pin, { ...fs, readSync() { throw new Error('unreadable') } }), false)
+  const other = randomUUID()
+  symlinkSync(file, join(home, 'projects', 'project', other + '.jsonl'))
+  assert.equal(forkedFromPin(home, other, pin), false)
+  assert.equal(forkedFromPin(home, sessionId, pin), true)
+})
+
+test('forkedFromPin ignores message content, a different pin and evidence past the read limit', (t) => {
+  const { deps: { home }, row: { sessionId } } = fixture(t)
+  const pin = randomUUID()
+  const copied = { forkedFrom: { sessionId: pin } }
+  transcript(home, sessionId)
+  assert.equal(forkedFromPin(home, sessionId, pin), false)
+  transcript(home, sessionId, { message: copied })
+  assert.equal(forkedFromPin(home, sessionId, pin), false)
+  transcript(home, sessionId, { forkedFrom: { sessionId: randomUUID() } })
+  assert.equal(forkedFromPin(home, sessionId, pin), false)
+  transcript(home, sessionId, { message: 'x'.repeat(256 * 1024) }, copied)
+  assert.equal(forkedFromPin(home, sessionId, pin), false)
+})
+
+test('forkedFromPin rejects path characters in either id before touching the filesystem', () => {
+  let touched = false
+  const watched = new Proxy(fs, { get() { touched = true } })
+  const id = randomUUID()
+  assert.equal(forkedFromPin('.', '../' + id, id, watched), false)
+  assert.equal(forkedFromPin('.', id, '../' + id, watched), false)
+  assert.equal(touched, false)
+})
+
+test('a copied conversation comes back online with the saved choice and its new pin', async (t) => {
+  const copy = randomUUID()
+  const f = fixture(t, copy)
+  const id = await f.add('Saved')
+  f.sign(id, 1, 1, 1)
+  transcript(profileDirectory(f.deps.home, id), copy, { forkedFrom: { sessionId: f.row.sessionId } })
+  await f.assign('now', id, f.row.assistantId)
+  assert.equal(f.watcher.lastStatus(), 'back_online')
+  const target = readAccountRegistry(f.deps.home).targets[f.row.assistantId]
+  assert.equal(target.choice, id)
+  assert.equal(target.pin, copy)
+  assert.equal(target.transition, undefined)
+  assert.equal(f.restarts.length, 1)
+})
+
+test('an unrelated conversation after restart fails the move without a rollback restart', async (t) => {
+  const other = randomUUID()
+  const f = fixture(t, other)
+  const id = await f.add('Saved')
+  f.sign(id, 1, 1, 1)
+  transcript(profileDirectory(f.deps.home, id), other, { forkedFrom: { sessionId: randomUUID() } })
+  transcript(join(f.deps.home, '.claude'), other, { forkedFrom: { sessionId: f.row.sessionId } })
+  await f.assign('now', id, f.row.assistantId)
+  await f.watcher.tick()
+  assert.equal(f.restarts.length, 1)
+  assert.equal(f.restarts[0].choice, id)
+  assert.equal(f.watcher.lastStatus(), 'failed')
+  assert.equal(readAccountRegistry(f.deps.home).targets[f.row.assistantId].choice, null)
+})
+
+test('a held rollback follows the copied pin from the running account across recovery', async (t) => {
+  const f = fixture(t)
+  const desired = await f.add('Saved')
+  const { assistantId, pairingId, sessionId: pin } = f.row
+  editRegistry(f, state => {
+    state.targets[assistantId] = { assistantId, pairingId, choice: desired, transition: { desired, previous: null, pin } }
+  })
+  const configDir = join(f.deps.home, 'own')
+  const copy = randomUUID()
+  Object.assign(f.row, { configDir, sessionId: copy })
+  const file = transcript(configDir, copy, { forkedFrom: { sessionId: pin } })
+  f.holds.count = 1
+  await f.watcher.tick()
+  assert.equal(f.watcher.lastStatus(), 'waiting_for_turn')
+  assert.equal(readAccountRegistry(f.deps.home).targets[assistantId].transition.pin, copy)
+  rmSync(file)
+  const recovered = createHelperAccounts(f.deps)
+  await recovered.tick()
+  assert.equal(recovered.lastStatus(), 'restored')
+  assert.deepEqual(f.restarts, [{ id: assistantId, choice: null, sessionId: copy }])
+})
 
 test('review #1: recovery never restarts a conversation the owner opened after the interrupted switch', async (t) => {
   const f = fixture(t)
