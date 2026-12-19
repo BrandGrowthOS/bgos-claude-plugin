@@ -12,6 +12,16 @@ A key goes only to the Claude that showed the screen, known by its process id an
 
 An agent that shows this screen while it is already running is not answered yet, on any computer: open the agent's window and choose there.
 
+## 0.92.64
+
+The Vault now shows usage for each linked Claude plan even when no agent is using it.
+
+The Helper checks who is signed in before sending even a recent usage reading to the Vault. It asks Claude Code for just the plan limits when supported. Idle plans refresh more reliably after a restart or a clock correction. When Claude Code changes how it identifies an account, the Helper keeps reporting usage only if it can match the new name to the same account.
+
+The Helper retries a failed sign-in check once and can still send a recent reading if it cannot save the next check time. Once a version of Claude Code has answered a usage check, an error on one login no longer stops checks for every plan.
+
+If the Helper cannot start a usage check, it logs that and keeps trying, so your other plans stay up to date. A damaged usage file no longer leaves a plan blank, and a wait that began while the clock was wrong ends on time once the clock is right. The Helper also remembers a changed account when you pair the computer again.
+
 ## 0.92.63
 
 Claude Code 2.1.353 asks "Trust this folder?" (or "Trust this repository?", or "Trust this repository and your home folder?") where it used to say "Quick safety check". HOAI did not know these words, so an agent started in a new folder stopped there. HOAI now answers them with "Yes", as it answered the old question. Claude Code's other trust questions (a directory, an added folder, a plugin folder, every worktree in a folder) are still left to you, and the old question is still answered as before.
