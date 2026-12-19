@@ -8,6 +8,10 @@ Moving an agent to a saved Claude account works again. On most computers the Hel
 
 "Switch now" no longer waits for good on an idle agent. The Helper waited for ten quiet minutes, and the agent's own regular checks with the server kept breaking them. It now switches once the agent has finished its turn and has been quiet for half a minute. A running job, a message still to be answered and an open question still hold it.
 
+On a Mac and on Linux, an agent moved to a saved account now starts again by itself. Claude Code asks there "This session belongs to another account", started as "another account", and HOAI knew that question only with the old login's name in it, so the agent stayed off. HOAI answers it the same way as before, and only for the login the agent was moved to.
+
+When a move does not work out, the agent goes back to its earlier account at once. It could stay off for up to half an hour before.
+
 ## 0.92.68
 
 An agent can no longer stay off in silence after a restart on a Mac or on Linux. Before it starts an agent, HOAI checks that no other session is already running in the agent's folder. If one of those checks hung, the agent stayed off, its log said nothing, and a stop was ignored until the check ended. Now each check has a time limit, the log says which one is slow, and a stop works at once. HOAI also looks up all running sessions in one go instead of one by one.
