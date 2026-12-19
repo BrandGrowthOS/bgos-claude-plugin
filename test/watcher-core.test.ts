@@ -1554,6 +1554,46 @@ test('runWatcher: the limit pass runs right after the sweep, for the agents the 
   assert.equal(passes[0].platform, 'linux')
 })
 
+test('runWatcher: the account pass runs once per heartbeat, right after the limit pass and for the same agents; never when the switch is off; one that throws is logged', async () => {
+  const run = async (report: unknown, accountPass: (ctx: any) => Promise<unknown>) => {
+    const fs = machineFs()
+    manifestFor(fs)
+    const order: string[] = []
+    const backend = fakeBackend()
+    const { deps, logs } = baseDeps(fs, backend, fakeClock(), {
+      modules: stubModules(),
+      keepAliveSweep: async () => report,
+      limitPass: async () => {
+        order.push('limit')
+        return { agents: [] }
+      },
+      accountPass: async (ctx: any) => {
+        order.push('account')
+        return accountPass(ctx)
+      },
+      windowsPass: windowsNone,
+    })
+    assert.equal(await runWatcher(deps as any), 0)
+    return { order, logs, backend }
+  }
+  const passes: any[] = []
+  const on = await run({ enabled: true, agents: [{ id: '912' }, { id: 'x; rm -rf' }] }, async (ctx) => {
+    passes.push(ctx)
+    return { agents: [] }
+  })
+  assert.deepEqual(on.order, ['limit', 'account'])
+  assert.deepEqual(passes[0].assistantIds, ['912'])
+  for (const key of ['exec', 'execSync', 'now', 'sleep', 'log', 'keepOnline', 'pidAlive']) assert.equal(typeof passes[0][key], 'function', key)
+  assert.equal(passes[0].home, HOME)
+  assert.ok(passes[0].helperDir, 'where the Windows helper is')
+  assert.deepEqual((await run({ enabled: false, agents: [{ id: '912' }] }, async () => ({}))).order, [])
+  const broken = await run({ enabled: true, agents: [{ id: '912' }] }, async () => {
+    throw new Error('boom')
+  })
+  assert.ok(broken.logs.some((l) => l.includes('account watch failed: boom')))
+  assert.ok(broken.backend.calls.some((c) => c.path.includes('/machine-rpc/pending')))
+})
+
 test('runWatcher: the limit pass never runs when the keep-alive switch is off, or when the sweep cleared no agent', async () => {
   for (const report of [
     { enabled: false, agents: [{ id: '912' }] },

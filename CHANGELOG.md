@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.67
+
+An agent that is already running when you change the Claude login on its computer no longer stays stuck. Claude Code asks "This session belongs to another account" the next time that agent gets a message, and the agent then waits. The HOAI Helper now sees that the login changed, or that a message has waited a minute while the agent did nothing at all, looks at that agent's screen and answers it the way it does at a start: "Copy to <the new login> and continue", then "Continue". The message is not lost: the agent goes on with it, on the new login, with its chat, and once the session is seen to come up it tells you so in its chat. This works on Windows, Mac and Linux, for the agents the Helper keeps running. An agent busy with a long turn is not looked at.
+
+The Helper presses keys at most once for each change of login. It presses only for the claude it found, stops the moment that claude ends or is started again, and never while HOAI is answering the same window at a start. If the screen names another login, says "your current account", or is not the one HOAI knows, it presses nothing, and the question stays in the agent's window for you.
+
 ## 0.92.66
 
 On Windows too, an agent that starts again after the Claude login on the computer changed now comes back by itself. Claude Code stops there on "This session belongs to another account", and HOAI answers it the way it already does on a Mac and on Linux: "Copy to <the new login> and continue", then "Continue", only when the screen names the login this computer's Claude Code uses now for that agent. Once the session is seen to come up, your agent tells you in its chat that it is back on the new login with its chat. HOAI moves the marker one row at a time and presses Enter only once it has read the marker on the right row, so a slow computer cannot make it pick another row. It presses keys only for the claude it started, and stops the moment that claude ends or is started again. If the screen names another login, says "your current account", or is not the one HOAI knows, HOAI presses nothing and leaves the screen for you to answer in the agent's window.
