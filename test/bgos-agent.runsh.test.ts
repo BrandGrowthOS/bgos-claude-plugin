@@ -713,7 +713,8 @@ test('start check: an lsof that was killed is no answer either', (t) => {
   if (!ready(t)) return
   const box = sandbox()
   t.after(box.cleanup)
-  writeFileSync(join(box.fake, 'ps-count'), '99')
+  // The fake sleep returns at once: a list that runs out within the limit would make "nobody is here" true.
+  writeFileSync(join(box.fake, 'ps-count'), '99999')
   writeFileSync(join(box.fake, 'lsof-out'), '')
   writeFileSync(join(box.fake, 'lsof-rc'), '137')
   // 2 s failed 3 of 4 runs alone on a real Mac.
@@ -727,7 +728,7 @@ test('start check: an answer that could not be kept (no write, or a full disk) i
   if (!ready(t)) return
   const box = sandbox()
   t.after(box.cleanup)
-  writeFileSync(join(box.fake, 'ps-count'), '99')
+  writeFileSync(join(box.fake, 'ps-count'), '99999')
   // Where the answers are kept takes no writes: the file of the first version and the folder of this one.
   writeFileSync(join(box.state, 'start-check.out'), '')
   chmodSync(join(box.state, 'start-check.out'), 0o400)
@@ -735,6 +736,20 @@ test('start check: an answer that could not be kept (no write, or a full disk) i
   const r = spawnSync(BASH!, [box.generate('clone')], { cwd: box.workdir, env: box.env(), encoding: 'utf8', timeout: 4_000, killSignal: 'SIGTERM' })
   assert.ok(r.status === 0 || r.signal === 'SIGTERM')
   assert.match(box.agentLog(), /the answer of ps could not be kept.*trying again/)
+  assert.equal(launches(box), 0)
+})
+
+test('start check: when answers cannot be kept, a tmux server on this socket is still ended, as the log says', (t) => {
+  if (!ready(t)) return
+  const box = sandbox()
+  t.after(box.cleanup)
+  writeFileSync(join(box.fake, 'ps-count'), '99999')
+  mkdirSync(join(box.state, 'start-checks'), { mode: 0o500 })
+  const r = spawnSync(BASH!, [box.generate('clone')], { cwd: box.workdir, env: box.env(), encoding: 'utf8', timeout: 4_000, killSignal: 'SIGTERM' })
+  assert.ok(r.status === 0 || r.signal === 'SIGTERM')
+  assert.match(box.agentLog(), /the answer of tmux on socket hoai-42 could not be kept; ending any server there/)
+  // The stop on SIGTERM ends the server once more; the start check must have ended it before that.
+  assert.ok(box.calls().filter(isTmux('kill-server')).length >= 2, 'kill-server ran at the start check, not only its log line')
   assert.equal(launches(box), 0)
 })
 

@@ -931,11 +931,18 @@ answer_end="--hoai-answer-end--"
 # which would hide the child from the trap. A killed child is not waited for:
 # one stuck in the kernel would hold us exactly like the check did.
 bounded() {
-  local name="$1" began="$SECONDS" said=0 took=0
+  local name="$1" began="$SECONDS" said=0 took=0 kept=1
   shift
-  # stderr first, so a file that cannot be opened says nothing in agent.log. The
-  # check itself is the background job, so a cut off kills the check, not a shell.
-  "$@" 2>/dev/null > "$answer" &
+  # The answer file is opened here, and emptied, before the check runs: one open
+  # for the check and its end line, so nothing an earlier check left can count.
+  # A file that cannot be opened holds no answer, but the check still runs (a
+  # kill-server must). The check itself is the background job, so a cut off
+  # kills the check, not a shell.
+  if ! { exec 3> "$answer"; } 2>/dev/null; then
+    kept=0
+    exec 3> /dev/null
+  fi
+  "$@" >&3 3>&- 2>/dev/null &
   probe=$!
   bounded_rc=""
   while kill -0 "$probe" 2>/dev/null; do
@@ -945,6 +952,7 @@ bounded() {
       disown "$probe" 2>/dev/null
       kill -KILL "$probe" 2>/dev/null
       probe=""
+      exec 3>&-
       bounded_rc=late
       return 0
     fi
@@ -957,10 +965,11 @@ bounded() {
   wait "$probe" 2>/dev/null
   bounded_rc=$?
   probe=""
-  # The end line goes where the answer went: a file that took no answer (no
-  # permission, a full disk) takes no end line either.
-  { printf '\n%s\n' "$answer_end" >> "$answer"; } 2>/dev/null
-  [ "$(tail -n 1 "$answer" 2>/dev/null)" = "$answer_end" ] || bounded_rc=unkept
+  # The end line goes where the answer went: a file that took no answer (a full
+  # disk) takes no end line either.
+  { printf '\n%s\n' "$answer_end" >&3; } 2>/dev/null
+  exec 3>&-
+  [ "$kept" = 1 ] && [ "$(tail -n 1 "$answer" 2>/dev/null)" = "$answer_end" ] || bounded_rc=unkept
   took=$((SECONDS - began))
   if [ "$took" -ge 2 ]; then echo "[$(ts)] checked before the start: $name took ${took}s"; fi
   return 0
