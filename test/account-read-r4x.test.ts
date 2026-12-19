@@ -16,7 +16,6 @@ import { createHelperAccounts, profileDirectory, readAccountRegistry } from '../
 import { createStatusReader } from '../lib/claude-account-id.mjs'
 import { seatToken } from './helpers/claude-auth-status.ts'
 
-const TMP = join(tmpdir(), 'account-read-r4x')
 const T0 = Date.UTC(2026, 10, 22, 12)
 const A = seatToken('seat-a')
 const B = seatToken('seat-b')
@@ -26,8 +25,7 @@ const limitAt = (atMs: number) => ({ atMs, resetsAtMs: atMs + 4 * 3600_000, mode
 const settle = () => new Promise((r) => setTimeout(r, 60))
 
 function rig(t: any, agents = [41], { sharedLog = true } = {}) {
-  mkdirSync(TMP, { recursive: true })
-  const home = mkdtempSync(join(TMP, 'rig-'))
+  const home = mkdtempSync(join(tmpdir(), 'account-read-r4x-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const clock = { at: T0 }
   const folders = new Map<string, any>()

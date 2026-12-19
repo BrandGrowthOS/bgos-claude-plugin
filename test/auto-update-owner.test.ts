@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -17,6 +16,7 @@ import {
   writeOwnerChoice,
   type AutoUpdateSwitchDeps,
 } from '../lib/auto-update-owner'
+import { removeScratchDir, scratchDir } from './helpers/scratch-dirs'
 
 // The app's Updates card switch: the owner turns a
 // computer's automatic plugin updates on or off from the app. The choice lives
@@ -26,7 +26,7 @@ import {
 // except on a clone, where the wrapper runs with no crash rollback while it is off.
 
 function tempDir(): string {
-  return mkdtempSync(join(tmpdir(), 'auto-update-owner-'))
+  return scratchDir('auto-update-owner-')
 }
 
 describe('the owner choice file', () => {
@@ -51,7 +51,7 @@ describe('the owner choice file', () => {
       expect(writeOwnerChoice(path, true)).toBe(true)
       expect(readOwnerChoice(path)).toBe(true)
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeScratchDir(dir)
     }
   })
 
@@ -65,7 +65,7 @@ describe('the owner choice file', () => {
       writeFileSync(path, JSON.stringify({ schemaVersion: 1, enabled: 'yes' }))
       expect(readOwnerChoice(path)).toBe(false)
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeScratchDir(dir)
     }
   })
 
@@ -76,7 +76,7 @@ describe('the owner choice file', () => {
       const path = join(dir, 'gone', AUTO_UPDATE_OWNER_FILE)
       expect(writeOwnerChoice(path, false)).toBe(false)
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeScratchDir(dir)
     }
   })
 })
@@ -176,7 +176,7 @@ function harness(
     posted,
     choicePath,
     heartbeats: () => heartbeats,
-    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+    cleanup: () => removeScratchDir(dir),
   }
 }
 
@@ -249,7 +249,7 @@ describe('AutoUpdateSwitchHandler', () => {
       expect(h.posted).toEqual([{ rpcId: 'r1', body: { autoUpdateEnabled: true, refused: 'write_failed' } }])
       expect(h.heartbeats()).toBe(0)
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeScratchDir(dir)
     }
   })
 
@@ -288,7 +288,7 @@ describe('AutoUpdateSwitchHandler', () => {
       await expect(handler.handle({ rpcId: 'r1', op: 'auto_update_off' })).resolves.toBeUndefined()
       expect(logs.some((line) => line.includes('offline'))).toBe(true)
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeScratchDir(dir)
     }
   })
 })
@@ -359,7 +359,7 @@ describe('the marketplace hold', () => {
       expect(readOwnerRecord(path)).toEqual({ enabled: false, chosen: true, marketplaceHeld: false })
       expect(logs.some((line) => line.includes('settings.json is read only'))).toBe(true)
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeScratchDir(dir)
     }
   })
 
@@ -381,7 +381,7 @@ describe('ownerReadinessFields', () => {
       writeOwnerChoice(path, true)
       expect(ownerReadinessFields(path)).toEqual({ ownerSwitch: true, ownerAutoUpdate: true })
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      removeScratchDir(dir)
     }
   })
 })
