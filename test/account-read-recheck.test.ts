@@ -13,7 +13,6 @@ import { createHelperAccounts, profileDirectory, readAccountRegistry } from '../
 import { createStatusReader } from '../lib/claude-account-id.mjs'
 import { seatToken } from './helpers/claude-auth-status.ts'
 
-const TMP = join(tmpdir(), 'account-read-recheck')
 const T0 = Date.UTC(2026, 10, 22, 12)
 const A = seatToken('seat-a')
 const B = seatToken('seat-b')
@@ -31,8 +30,7 @@ const SLOW = 20
 const MAX_TURNS = 1_000
 
 function rig(t: any, agents = [41]) {
-  mkdirSync(TMP, { recursive: true })
-  const home = mkdtempSync(join(TMP, 'rig-'))
+  const home = mkdtempSync(join(tmpdir(), 'account-read-recheck-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const clock = { at: T0 }
   const folders = new Map<string, any>()
