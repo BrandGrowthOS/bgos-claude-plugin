@@ -3792,7 +3792,8 @@ const mcp = new Server(
       'only. Every response to a BGOS message MUST go through the `reply` tool.',
       'If you forget to call `reply`, the user sees nothing. The plugin enforces',
       'this by sending a [reply-overdue] notification 4 minutes after any inbound',
-      'message that has not been answered via the `reply` (or `meeting_reply`) tool.',
+      'message that has not been answered via the `reply` (or `meeting_reply`) tool,',
+      'or, in your chat with your owner, by a reaction that stands in for the reply (core rule 1).',
       '',
       'Once you have a response, use the `reply` tool to send it back.',
       'The reply will appear as a chat bubble in the BGOS desktop/mobile app.',
@@ -10916,10 +10917,15 @@ function clearInbound(chatId: string | undefined): void {
 }
 
 /** A reaction answers the message it is on, so the one still waiting for a reply there waits no longer. A newer
- *  message in the same chat is not answered by a reaction to an older one. */
+ *  message in the same chat is not answered by a reaction to an older one. Only in the owner's own chat (core rule 1):
+ *  a peer never hears an agent's reaction, and a group, a meeting or a shared person's chat still owes the words. The
+ *  owner's own chat is a main chat of this agent from the inbox list, the same on every transport, and not one known
+ *  to be somebody else's; who sent the message is not asked, since a transport can leave the sender out. */
 function reactionAnswered(messageId: number): void {
   for (const [chatId, pending] of pendingInbounds) {
-    if (pending.messageId === messageId) clearInbound(chatId)
+    if (pending.messageId !== messageId) continue
+    if (!mainChatIds.includes(chatId) || chatOwnership.isOthers(chatId)) continue
+    clearInbound(chatId)
   }
 }
 
@@ -11231,7 +11237,9 @@ function checkReplyOverdue(): void {
     p.reminded = true
     const ageSec = Math.round((now - p.ts) / 1000)
     log(`reply-overdue fired for chat ${chatId} message ${p.messageId} (${ageSec}s)`)
-    void trackMessageOperation(() => channelNotify(() => ({
+    // Built when it goes out: one held while the owner's turn ran is dropped if a reply or a reaction answered the
+    // message meanwhile, or a newer message took its place.
+    void trackMessageOperation(() => channelNotify(() => pendingInbounds.get(chatId)?.messageId !== p.messageId ? null : ({
         content:
           `[reply-overdue] Message in chat_id=${chatId} (message_id=${p.messageId}) ` +
           `arrived ${ageSec}s ago and ` +

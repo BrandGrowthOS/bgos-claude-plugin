@@ -203,13 +203,16 @@ test('an unknown, malformed or misleading refusal is never quoted or mistaken fo
 })
 
 test('a transport exception also stays private', async () => {
+  // Counted, not asserted inside: the handler's own catch would swallow a failure thrown from there.
+  let answered = 0
   const result = await handleReactTool({ message_id: '123', emoji: '👍' }, {
     authMode: 'pairing',
     assistantId: '42',
     post: async () => { throw new Error('private fixture\n at hiddenFunction') },
-    answered: () => assert.fail('an unsaved reaction answers nothing'),
+    answered: () => { answered += 1 },
   })
   assert.deepEqual(result, { content: [{ type: 'text', text: 'The reaction could not be saved; try again later.' }], isError: true })
+  assert.equal(answered, 0, 'an unsaved reaction answers nothing')
 })
 
 test('missing arguments return a plain error before HTTP', async () => {

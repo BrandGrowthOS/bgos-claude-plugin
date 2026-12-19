@@ -22,14 +22,19 @@ function slice(open: string, close: string): string {
   return SRC.slice(start, stop + close.length)
 }
 
-function daemon(post: () => Promise<unknown> = async () => ({})) {
+function daemon(post: () => Promise<unknown> = async () => ({}), others: string[] = [], hold = false) {
   const cards: string[] = []
+  // A held card is built only when it is let go, as the quiet turn hold does.
+  const held: Array<() => { meta: Record<string, string> } | null> = []
   const known: Record<string, unknown> = {
     handleReactTool,
     bgosPost: post,
     AUTH: { mode: 'pairing' },
     ASSISTANT_ID: '42',
     pendingInbounds: new Map(),
+    // The owner's own chats as the inbox lists them (kind main), and the ones known to be somebody else's.
+    mainChatIds: ['9001', '9002', '9003'],
+    chatOwnership: { isOthers: (chatId: string) => others.includes(chatId) },
     meetingChatIds: new Set<string>(),
     closedPeerChats: new Set<string>(),
     peerReplyRefusedChats: new Set<string>(),
@@ -47,9 +52,11 @@ function daemon(post: () => Promise<unknown> = async () => ({})) {
     USER_ID: OWNER,
     log: () => undefined,
     trackMessageOperation: (op: () => Promise<unknown>) => op(),
-    channelNotify: channelNotifyFor(() => ({
-      notification: async (n: { params: { meta: Record<string, string> } }) => { cards.push(n.params.meta.chat_id) },
-    }) as never),
+    channelNotify: hold
+      ? (make: () => { meta: Record<string, string> } | null) => { held.push(make); return Promise.resolve() }
+      : channelNotifyFor(() => ({
+          notification: async (n: { params: { meta: Record<string, string> } }) => { cards.push(n.params.meta.chat_id) },
+        }) as never),
   }
   const scope = new Proxy(known, {
     has: (target, key) => key in target || !(key in globalThis),
@@ -67,7 +74,7 @@ function daemon(post: () => Promise<unknown> = async () => ({})) {
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText
   // eslint-disable-next-line no-new-func
   const lifted = new Function('scope', `with (scope) {\n${js}\nreturn { recordInbound, checkReplyOverdue, react }\n}`)(scope) as {
-    recordInbound(chatId: string, messageId: number, turnState?: string, senderKind?: string, actor?: string): void
+    recordInbound(chatId: string, messageId: number, turnState?: string, senderKind?: string, actor?: string | null, addressed?: boolean): void
     checkReplyOverdue(): void
     react(args: Record<string, unknown>): Promise<{ isError?: boolean }>
   }
@@ -75,6 +82,13 @@ function daemon(post: () => Promise<unknown> = async () => ({})) {
     ...lifted,
     arrives: (chatId: string, id: number) => lifted.recordInbound(chatId, id, undefined, 'user', OWNER),
     reminded: () => { lifted.checkReplyOverdue(); return cards },
+    letGo: () => {
+      for (const make of held.splice(0)) {
+        const card = make()
+        if (card) cards.push(card.meta.chat_id)
+      }
+      return cards
+    },
   }
 }
 
@@ -120,4 +134,43 @@ test('taking a reaction away, and one the server refused, answer nothing', async
   refused.arrives('9001', 501)
   assert.equal((await refused.react({ message_id: '501', emoji: '👍' })).isError, true)
   assert.deepEqual(refused.reminded(), ['9001'])
+})
+
+// Core rule 1 holds only in the owner's own chat: elsewhere a reaction is not the answer, and a peer never hears an
+// agent's reaction at all (lib/heard-reaction.ts drops an agent reactor).
+test('in a peer side thread waiting for a reply, a reaction does not end the reminder', async () => {
+  const d = daemon()
+  d.recordInbound('27979', 601, 'expecting_reply', 'agent', null)
+  await d.react({ message_id: '601', emoji: '👍' })
+  assert.deepEqual(d.reminded(), ['27979'])
+})
+
+test('in a group, a message that names the agent stays reminded after a reaction', async () => {
+  const d = daemon()
+  d.recordInbound('3821', 701, undefined, 'user', 'user_member', true)
+  await d.react({ message_id: '701', emoji: '👍' })
+  assert.deepEqual(d.reminded(), ['3821'])
+})
+
+test('in a shared person\'s chat with the agent, a reaction does not end the reminder', async () => {
+  const d = daemon(undefined, ['9003'])
+  d.recordInbound('9003', 801, undefined, 'user', 'user_shared')
+  await d.react({ message_id: '801', emoji: '👍' })
+  assert.deepEqual(d.reminded(), ['9003'])
+})
+
+test('in the owner\'s own chat, a reaction ends the reminder even when the message came without a sender id', async () => {
+  const d = daemon()
+  d.recordInbound('9001', 901, undefined, 'user', null)
+  await d.react({ message_id: '901', emoji: '👍' })
+  assert.deepEqual(d.reminded(), [])
+})
+
+test('a reminder held during the owner\'s turn is not let go once the message was answered meanwhile', async () => {
+  const d = daemon(undefined, [], true)
+  d.arrives('9001', 501)
+  d.arrives('9002', 502)
+  d.reminded()
+  await d.react({ message_id: '501', emoji: '👍' })
+  assert.deepEqual(d.letGo(), ['9002'])
 })
