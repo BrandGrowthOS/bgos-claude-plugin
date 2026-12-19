@@ -417,7 +417,9 @@ const ACCOUNT_FAULTS: [string, string, string, RegExp | null, RegExp][] = [
   ['the copy never confirmed', 'if {$gate eq "copy" && $led eq ""} { return unknown }', 'if {$gate eq "copy"} { return unknown }', null, /did not confirm the copy/],
 ]
 
-test('a gate block that picks Exit Claude Code, Change login, Continue and don\'t ask again or Go Back, or answers nothing, fails the account or copy job by name', { skip: !tcl && 'no expect or tclsh here', timeout: 600_000 }, async () => {
+// Its six replays take under a second on CI. Its bound stays under the runner's file deadline, so a hung replay
+// fails this test by its own name.
+test('a gate block that picks Exit Claude Code, Change login, Continue and don\'t ask again or Go Back, or answers nothing, fails the account or copy job by name', { skip: !tcl && 'no expect or tclsh here', timeout: 120_000 }, async () => {
   for (const [what, from, to, account, copy] of ACCOUNT_FAULTS) {
     assert.equal(block.split(from).length, 2, `${what}: planted exactly once`)
     const replays = await replayOf(block.replace(from, to))
@@ -1437,9 +1439,11 @@ test('the gate block\'s Tcl runs with a made up environment, not the shell\'s', 
 
 /**
  * A keeper on fakes that answers as scripts/helper-check-keeper.ps1 does, for a program 4321 whose console shows
- * `screen`. `ends: false` is a keeper that does not end when its input does.
+ * `screen`. `ends: false` is a keeper that does not end when its input does. `state` is its answer to "check"
+ * (HOAI-OURS, HOAI-EXITED <code> or HOAI-OTHER <name>). As the real keeper does, it reads a program that is not
+ * ours as 2 and answers a stop of it with LEFT. `onStop` runs when it is asked to stop.
  */
-function fakeKeeper(screen: string, { ends = true, stopSays = 'HOAI-STOPPED 1' } = {}) {
+function fakeKeeper(screen: string, { ends = true, stopSays = 'HOAI-STOPPED 1', state = (): string => 'HOAI-OURS', onStop = () => {} } = {}) {
   const k = new EventEmitter() as EventEmitter & Record<string, any>
   k.pid = 900
   k.stdout = new EventEmitter()
@@ -1459,11 +1463,12 @@ function fakeKeeper(screen: string, { ends = true, stopSays = 'HOAI-STOPPED 1' }
     for (const line of text.split('\n').filter(Boolean)) {
       k.lines.push(line)
       if (k.lines.length === 1) say('HOAI-STARTED 4321 133')
-      else if (line === 'check') say(gone ? '' : 'HOAI-OURS')
-      else if (line === 'read') say(`HOAI-SCREEN ${hash} ${Buffer.from(screen, 'utf8').toString('base64')}`, 'HOAI-READ 0')
+      else if (line === 'check') say(gone ? '' : state())
+      else if (line === 'read') say(...(state() === 'HOAI-OURS' ? [`HOAI-SCREEN ${hash} ${Buffer.from(screen, 'utf8').toString('base64')}`, 'HOAI-READ 0'] : ['HOAI-READ 2']))
       else if (line.startsWith('press ')) say(`HOAI-PRESS ${line.slice(6) === hash ? 0 : 7}`)
       else if (line === 'stop') {
-        say(stopSays)
+        onStop()
+        say(state() === 'HOAI-OURS' ? stopSays : `HOAI-LEFT ${state()}`)
         end()
       }
     }
@@ -1642,6 +1647,93 @@ async function held(ctx: { after: (fn: () => Promise<void>) => void }, o: Parame
 }
 const powershell = `${system32}\\WindowsPowerShell\\v1.0\\powershell.exe`
 
+/**
+ * The rule of the real Windows test below, written once so it runs here on fakes too: a program the keeper holds
+ * that is not the one launched gets no stop, from the stop or from letting the keeper go. It keeps running until the
+ * test lets it go (`release`), and then it ends by itself within `endMs`. That last part shows `runs` can see a
+ * program end, so its "still runs" above means something. No fixed wait: how fast a computer starts a program
+ * decides nothing here.
+ */
+async function leavesOtherAlone(kept: any, { runs, release, endMs }: { runs: () => Promise<boolean>; release: () => void; endMs: number }) {
+  assert.deepEqual(await kept.who(), { state: 'other', name: 'powershell' })
+  assert.equal((await kept.stop()).stopped, false)
+  assert.equal(await runs(), true, 'a program the check does not know as its own must keep running')
+  await kept.close()
+  assert.equal(await runs(), true, 'closing the keeper must not stop it either')
+  release()
+  const until = Date.now() + endMs
+  let still = true
+  while (still && Date.now() < until) {
+    await sleep(250)
+    still = await runs()
+  }
+  assert.equal(still, false, `once let go it ends by itself, within ${endMs} ms`)
+}
+
+test('Windows keeper, on fakes: a program that is not the one launched gets no stop, from the stop or the close, and its own end is seen once it is let go', async () => {
+  // `ends` plants a keeper that ends the program when asked to stop it, though it is not ours; `deaf` is a program
+  // that never ends. Any taskkill the check runs ends the program too: it is the keeper's child.
+  const run = async ({ ends = false, deaf = false } = {}) => {
+    const prog = { alive: true }
+    const k = fakeKeeper(THEME_SCREEN, { state: () => (prog.alive ? 'HOAI-OTHER powershell' : 'HOAI-EXITED 0'), onStop: () => void (ends && (prog.alive = false)) })
+    const spawnSync = () => ((prog.alive = false), { status: 0 })
+    const kept = await startKept({ command: 'C:\\c\\claude.exe', args: [], cwd: 'C:\\t', env: {}, dir: '/t', closeWaitMs: 200, sys: { spawn: () => k, spawnSync } })
+    await leavesOtherAlone(kept, { runs: async () => prog.alive, release: () => deaf || setTimeout(() => (prog.alive = false), 50), endMs: 1_000 })
+  }
+  await run()
+  await assert.rejects(run({ ends: true }), /must keep running/)
+  await assert.rejects(run({ deaf: true }), /once let go it ends by itself, within 1000 ms/)
+})
+
+/** windowsProc's parts (the keeper, the Helper's reader and its press), with each use of them noted in order. */
+function noting(sys: any) {
+  const events: string[] = []
+  const start = async (o: unknown) => {
+    const kept = await sys.start(o)
+    events.push('start')
+    const who = async () => {
+      const w = await kept.who()
+      events.push(['who', w?.state, w?.code].filter((x) => x !== undefined).join(' '))
+      return w
+    }
+    return { ...kept, who, stop: () => (events.push('stop'), kept.stop()) }
+  }
+  const look = (...a: unknown[]) => (events.push('read'), sys.look(...a))
+  const press = (...a: unknown[]) => (events.push('press'), sys.press(...a))
+  return { events, sys: { ...sys, start, look, press } }
+}
+
+/**
+ * "Read no more", in the order things happened, so no clock decides it: every read and key comes right after the
+ * program said it is still the one started. Once it said it exited with `code`, nothing reads, presses or stops it,
+ * and it is asked once more only, by the end of the paint, which stops only a program that is still ours.
+ */
+function readNoMore(events: string[], code: number) {
+  const all = events.join(', ')
+  const gone = events.findIndex((e) => e.startsWith('who ') && e !== 'who ours')
+  assert.equal(events[gone], `who exited ${code}`, all)
+  events.forEach((e, i) => {
+    if (e === 'read' || e === 'press') assert.equal(events[i - 1], 'who ours', `a ${e} with no check right before it that the program is still the one started: ${all}`)
+  })
+  assert.deepEqual(events.slice(gone), [`who exited ${code}`, `who exited ${code}`], `after the exit: ${all}`)
+}
+
+test('Windows keeper, on fakes: a claude that exits while its first screen is read is reported with its exit code, and read no more', async () => {
+  // It paints nothing, and is gone by its second read, which the keeper answers as the reader does: 2, no console.
+  const k = fakeKeeper('        ', { state: () => (k.lines.filter((l: string) => l === 'read').length >= 2 ? 'HOAI-EXITED 3' : 'HOAI-OURS') })
+  let clock = 0
+  const { events, sys } = noting({
+    start: (o: Record<string, unknown>) => startKept({ ...o, sys: { spawn: () => k, spawnSync: () => ({ status: 0 }) } }),
+    look: readAgentScreen, press: pressEnterOnce, now: () => clock, sleep: async (ms: number) => void (clock += ms),
+  })
+  const proc = await windowsProc({ command: 'C:\\c\\claude.exe', args: [], t: { root: '/t', project: '/t/project' }, env: {}, pluginRoot: repoRoot, sys })
+  const out = await runSteps({ steps: ['read', 'enter', 'read'], approve: yes, proc })
+  readNoMore(events, 3)
+  assert.equal(out.stop, 'claude exited at start (exit code 3)')
+  assert.deepEqual(out.screens, [])
+  assert.deepEqual(events, ['start', 'who ours', 'who ours', 'read', 'who ours', 'read', 'who exited 3', 'who exited 3'])
+})
+
 test('Windows: what the check starts keeps its own files in the throwaway home, never in the folder the command was run from', { skip: winSkip, timeout: 60_000 }, async () => {
   const { t, env } = winRun()
   const out = await execCollect('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "[Environment]::GetFolderPath('LocalApplicationData'); [Environment]::GetFolderPath('ApplicationData')"], { env, timeoutMs: 30_000 })
@@ -1672,17 +1764,17 @@ test('Windows: the stop ends the program the check started, by the handle it hol
   await kept.close()
 })
 
-test('Windows: a process that is not the one launched (name or start time differ) is never stopped', { skip: winSkip, timeout: 60_000 }, async (ctx) => {
+test('Windows: a process that is not the one launched (name or start time differ) is never stopped', { skip: winSkip, timeout: 120_000 }, async (ctx) => {
   const { t, env } = winRun()
-  // Launched as powershell but expected as claude: the stand in for a number Windows gave to another program.
-  const kept = await held(ctx, { command: powershell, args: ['-NoProfile', '-Command', 'Start-Sleep -Seconds 5'], cwd: t.project, env, dir: t.root, expectName: 'claude' })
-  assert.deepEqual(await kept.who(), { state: 'other', name: 'powershell' })
-  assert.equal((await kept.stop()).stopped, false)
-  assert.equal(await stillRuns(kept.pid, kept.start), true, 'a program the check does not know as its own must keep running')
-  await kept.close()
-  assert.equal(await stillRuns(kept.pid, kept.start), true, 'closing the keeper must not stop it either')
-  await sleep(6_000)
-  assert.equal(await stillRuns(kept.pid, kept.start), false, 'it ends by itself')
+  // Launched as powershell but expected as claude: the stand in for a number Windows gave to another program. It
+  // runs until this test lets it go (a file appears), and 100 s at most, so no guess about how fast PowerShell
+  // starts decides the test. Plain .NET calls, no cmdlet.
+  const go = join(t.root, 'let-go.txt')
+  const script = `$f = '${go.replace(/'/g, "''")}'; $end = [DateTime]::UtcNow.AddSeconds(100); while (-not [IO.File]::Exists($f) -and ([DateTime]::UtcNow -lt $end)) { [Threading.Thread]::Sleep(200) }`
+  const began = Date.now()
+  const kept = await held(ctx, { command: powershell, args: ['-NoProfile', '-Command', script], cwd: t.project, env, dir: t.root, expectName: 'claude' })
+  ctx.diagnostic(`the keeper had the program started after ${Date.now() - began} ms`)
+  await leavesOtherAlone(kept, { runs: () => stillRuns(kept.pid, kept.start), release: () => writeFileSync(go, ''), endMs: 60_000 })
 })
 
 /**
@@ -1739,14 +1831,20 @@ test('Windows: the theme picker gets its one Enter, and the login screen behind 
   assert.equal(await stillRuns(started.pid, started.start), false, 'the stand in was stopped')
 })
 
-test('Windows: a claude that exits while its first screen is read is reported with its exit code, and read no more', { skip: winSkip, timeout: 120_000 }, async () => {
+test('Windows: a claude that exits while its first screen is read is reported with its exit code, and read no more', { skip: winSkip, timeout: 120_000 }, async (ctx) => {
   const { t, env } = winRun()
+  // The real keeper, reader and press, each use of them noted: the order decides, not a clock.
+  const { events, sys } = noting({ start: startKept, look: readAgentScreen, press: pressEnterOnce, now: Date.now, sleep })
   const began = Date.now()
   // Paints nothing, then exits 3 after about three seconds (ping ends before cmd does, so nothing is left behind).
-  const out = await paint({ platform: 'win32', command: `${system32}\\cmd.exe`, args: ['/d', '/c', 'ping -n 4 127.0.0.1 >nul & exit 3'], t, env, steps: ['read', 'enter', 'read'], approve: yes, pluginRoot: repoRoot })
+  const out = await paint({ platform: 'win32', command: `${system32}\\cmd.exe`, args: ['/d', '/c', 'ping -n 4 127.0.0.1 >nul & exit 3'], t, env, steps: ['read', 'enter', 'read'], approve: yes, pluginRoot: repoRoot, sys })
+  // Where the time went, for the log: the program's own start (a Windows file time) splits the keeper's start from
+  // the check's work.
+  const startedAt = Number(out.started.start) / 10_000 - 11_644_473_600_000
+  ctx.diagnostic(`the keeper had the program started after ${Math.round(startedAt - began)} ms; the check let go ${Math.round(Date.now() - startedAt)} ms after it started; ${events.join(', ')}`)
+  readNoMore(events, 3)
   assert.equal(out.stop, 'claude exited at start (exit code 3)')
   assert.deepEqual(out.screens, [])
-  assert.ok(Date.now() - began < 30_000, `noticed after ${Date.now() - began} ms`)
 })
 
 // -- Mac and Linux: script and a stand in, for real ----------------------------------------------------------------

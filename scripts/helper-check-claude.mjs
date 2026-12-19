@@ -740,7 +740,7 @@ function parseWho(line) {
   return { state: 'unknown', why: line === undefined ? 'the keeper did not answer in time' : line === null ? 'the keeper ended' : s.slice(0, 80) }
 }
 
-/** The keeper: a fixed file shipped with the plugin, never written at run time (see its own header). */
+/** The keeper: a fixed file of this check in scripts/, which ships to no user, never written at run time (see its own header). */
 const KEEPER_FILE = fileURLToPath(new URL('./helper-check-keeper.ps1', import.meta.url))
 const KEEPER_SYS = { spawn, spawnSync }
 
