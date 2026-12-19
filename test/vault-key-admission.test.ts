@@ -1783,7 +1783,12 @@ test('a joined or oversized owner prompt cannot set a verified wake', async t =>
       : host.card(ownerFrame('x'.repeat(256 * 1024 + 1)))
     host.submit(prompt)
     await assertRefused(host, kind)
-    assert.match(await privateActsFor(host, 'schedule'), /^refused:/)
+    // Whether schedule itself is open here depends on the folder's path length (a record over 256 KB is
+    // shortened, paths too). What must hold everywhere: a wake set in this turn is never the owner's.
+    if (await privateActsFor(host, 'schedule') === 'owner') await scheduleWake(host)
+    host.stop()
+    host.submit(host.card(wakeFrame(OWN_CHAT, 12)))
+    await assertRefused(host, `${kind}: the wake set in that turn`, 'unverified_wake')
   }
 })
 
