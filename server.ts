@@ -544,7 +544,7 @@ import {
   LIVENESS_PROBE_POLL_MS,
 } from './lib/boot-hello.js'
 import { LIMIT_NOTICE_FILE_NAME, LIMIT_NOTICE_POLL_MS, createLimitNoticeIntake } from './lib/limit-notice.js'
-import { ACCOUNT_LAUNCH_FILE, ACCOUNT_NOTICE_POLL_MS, ACCOUNT_NOTICE_POSTED_FILE_NAME, LAUNCH_STATUS_FILE, createAccountNoticeIntake, savedClaudeAccount } from './lib/account-notice.js'
+import { ACCOUNT_ANSWER_FILE, ACCOUNT_ANSWER_POSTED_FILE_NAME, ACCOUNT_LAUNCH_FILE, ACCOUNT_NOTICE_POLL_MS, ACCOUNT_NOTICE_POSTED_FILE_NAME, LAUNCH_STATUS_FILE, createAccountNoticeIntake, savedClaudeAccount } from './lib/account-notice.js'
 import {
   LOCK_HEARTBEAT_INTERVAL_MS,
   acquirePairingLock,
@@ -22973,11 +22973,13 @@ async function main(): Promise<void> {
     // to <the login this computer uses now> and continue, then Continue (lib/gate-block.tcl, the
     // account rule), and the launch's line lists both among the answered screens. Read here as tokens
     // only, and said once per launch, in fixed words, in the owner's own chat (the limit notice's way).
+    // The same for the watcher's answer to an agent that was running (lib/watcher-account.mjs).
     const accountNoticeDir = agentStateDir(homedir(), ASSISTANT_ID)
     if (accountNoticeDir) {
       const accountNotices = createAccountNoticeIntake({
         statusPaths: [pathJoin(accountNoticeDir, LAUNCH_STATUS_FILE), pathJoin(accountNoticeDir, ACCOUNT_LAUNCH_FILE)],
         postedPath: pathJoin(accountNoticeDir, ACCOUNT_NOTICE_POSTED_FILE_NAME),
+        running: { path: pathJoin(accountNoticeDir, ACCOUNT_ANSWER_FILE), postedPath: pathJoin(accountNoticeDir, ACCOUNT_ANSWER_POSTED_FILE_NAME) },
         readFile: (path) => {
           try {
             return readFileSync(path, 'utf8')

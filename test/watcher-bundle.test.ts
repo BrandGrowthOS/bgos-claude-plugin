@@ -96,6 +96,12 @@ test('WATCHER_BUNDLE_FILES is exactly the design 7.5 list (order and names)', ()
     'lib/limit-keys.mjs',
     'lib/limit-screen.mjs',
     'bin/win32-limit-screen.ps1',
+    // The account watch: a running agent on Claude Code's "This session belongs to another account".
+    'lib/watcher-account.mjs',
+    'lib/account-keys.mjs',
+    'lib/account-screen.mjs',
+    'lib/claude-login-email.mjs',
+    'bin/win32-account-screen.ps1',
     'lib/process-tree.mjs',
     // Lone repair: each agent's claude stamp, read by the keep-alive sweep (watcher-keepalive.mjs imports it).
     'lib/claude-stamp.mjs',
