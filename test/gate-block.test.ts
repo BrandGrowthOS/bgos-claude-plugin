@@ -2562,6 +2562,54 @@ test('trust: no other trust question of 2.1.353 gets a key, nor its heading over
   runs.forEach((run, i) => assert.deepEqual([run.answered, run.keys, run.pressed], ['', '', []], String(i)))
 })
 
+test('trust: an approved 2.1.353 heading over one of 2.1.353\'s other declines gets no key, the decline marked or Yes first and marked: "exit" is the decline word read', async () => {
+  if (!tclBin) return requireExpect()
+  // NOT recorded: the trust-2.1.353 screen with its two options replaced. The declines are Claude Code
+  // 2.1.353's own words, from the same group of its text as "Trust this folder?". Yes on such a screen
+  // grants what the owner never saw (a repository's pre-approved tools, a folder's plugins and hooks).
+  const options = '\u001b[2G\u001b[38;5;153m\u276f\u001b[4GNo,\u001b[8Gexit\u001b[39m\r\r\n\u001b[4GYes,\u001b[9GI\u001b[11Gtrust\u001b[17Gthis\u001b[22Gfolder\r\r\n'
+  assert.ok(recorded('trust-2.1.353').screen.includes(options), 'the recording paints its options so')
+  const row = (marked: boolean, words: string) => (marked ? `\u001b[2G\u001b[38;5;153m\u276f\u001b[4G${words}\u001b[39m` : `\u001b[4G${words}`) + '\r\r\n'
+  const yes = 'Yes, I trust this folder'
+  const declines = ['No, continue without its permissions', 'No, continue without trusting the repository', "No, continue without this folder's plugins and agent hooks"]
+  const layouts = declines.flatMap((no) => [
+    { name: `${no}, marked`, options: row(true, no) + row(false, yes) },
+    { name: `${no}, Yes first and marked`, options: row(true, yes) + row(false, no) },
+  ])
+  const runs = await Promise.all(layouts.map((l) => trustFlow('trust-2.1.353', { edit: (s) => s.replace(options, l.options) })))
+  // all six compared at once, so a red run names every layout that got a key
+  assert.deepEqual(
+    runs.map((run, i) => [layouts[i]!.name, ...told(run), run.pressed]),
+    layouts.map((l) => [l.name, 'gate-unreadable:trust', '', '', []]),
+  )
+})
+
+test('trust: a 2.1.353 heading that goes on past "folder" or "repository" is another question and gets no key', async () => {
+  if (!tclBin) return requireExpect()
+  // NOT recorded: the trust-2.1.353 screen under longer headings. The question ends at its "?".
+  const heading = 'Trust\u001b[8Gthis\u001b[13Gfolder?'
+  assert.ok(recorded('trust-2.1.353').screen.includes(heading), 'the recording paints its heading so')
+  const longer = ["Trust this folder's plugins and agent hooks?", 'Trust this repository for this session only?']
+  const runs = await Promise.all(longer.map((words) => trustFlow('trust-2.1.353', { edit: (s) => s.replace(heading, words) })))
+  assert.deepEqual(
+    runs.map((run, i) => [longer[i], run.answered, run.keys, run.pressed]),
+    longer.map((words) => [words, '', '', []]),
+  )
+})
+
+test('trust: a 2.1.353 trust screen still up is named trust, not unknown, recorded or under words no rule answers', async () => {
+  if (!expectBin) return requireExpect()
+  // hoai_prompt_name names the screen the supervised wait stopped on. Each recorded 2.1.353 trust
+  // screen, and (NOT recorded) each with "Files here can run code" replaced by what 2.1.352's Remote
+  // Control question says, so no rule answers it. None says "safety": only the new heading names it.
+  const files = 'Files\u001b[8Ghere\u001b[13Gcan\u001b[17Grun\u001b[21Gcode'
+  const screens = TRUST_353.map((name) => recorded(name).screen)
+  screens.forEach((s, i) => assert.ok(s.includes(files) && !/safety/i.test(s), `${TRUST_353[i]} paints the sentence so, and no "safety"`))
+  const raws = [...screens, ...screens.map((s) => s.replace(files, 'Sessions started here can read, edit, and execute files'))]
+  const out = await runHelpers(raws.map((raw) => ({ proc: 'hoai_prompt_name', raw })))
+  assert.deepEqual(out, raws.map(() => 'trust'))
+})
+
 test('signed out: Claude Code\'s own notice, recorded about 10 s after the live footer, is read as signed out, decoded or not, at a start and after the trust screen; a person\'s hoai keeps its 3 s', async () => {
   if (!tclBin) return requireExpect()
   const names = ['signed-out-2.1.353', 'signed-out-2.1.352']
