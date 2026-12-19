@@ -226,6 +226,8 @@ import { createActingUserTracker } from './lib/acting-user.js'
 import { ARTIFACT_TOOL_DECLS, handleArtifactTool } from './lib/artifacts-tools.js'
 import { VAULT_TOOL_DECLS, handleVaultTool } from './lib/vault-tools.js'
 import { MAKE_ASSIGNED_IMAGE, VAULT_KEY_TOOL_DECLS, admitAssignedImageTurn, createAssignedImageTool, vaultKeyUseEnabled } from './lib/vault-key/tool.mjs'
+import { LOOP_TOOL_DECLS, handleLoopTool, loopPreviewRefusal } from './lib/open-loops.js'
+import { redactLoopGrants } from './lib/loop-grant.mjs'
 import { APPS_TOOL_DECLS, handleAppsTool } from './lib/apps-tools.js'
 import { readHostRecord, vaultHostDir } from './lib/vault-host.mjs'
 import { ensureAutoHost } from './lib/vault-host-auto.mjs'
@@ -1449,7 +1451,7 @@ const messageActivity = new MessageActivityTracker()
 const channelLiveness = new ChannelLiveness()
 
 function log(msg: string): void {
-  const line = `[bgos] ${msg}\n`
+  const line = `[bgos] ${redactLoopGrants(msg)}\n`
   // The stderr write used to be unguarded while the file append below was wrapped, and that asymmetry
   // was a real loop: when the launching terminal went away this threw EPIPE, which surfaced as an
   // uncaughtException, whose handler called log() again, which threw again. Logging is the one thing
@@ -4431,25 +4433,27 @@ mcp.setNotificationHandler(PermissionRequestSchema, ({ params }) =>
 function handlePermissionRequest(params: PermissionRequestParams): Promise<void> {
   const { request_id, tool_name, description, input_preview } = params
 
-  log(`Permission request: ${tool_name} [${request_id}], ${description}`)
+  const loopWrite = /^mcp__(.*_)?bgos__loop_(?:set|close|open)$/.test(tool_name)
+  log(`Permission request: ${tool_name} [${request_id}], ${loopWrite ? 'loop change' : description}`)
 
   // An email_send the tool itself would refuse (a secret in it, an address that
   // is not plain letters, a key it does not take) never reaches the owner's
   // card, which would carry it into a chat row and a push: denied here, before
   // the floor, and the line says why without repeating it.
   const emailRefusal = emailSendPreflight(tool_name, input_preview, [AUTH.mode === 'pairing' ? AUTH.pairingToken : AUTH.apiKey], outboundFileCtx())
-  if (emailRefusal) {
+  const refusal = emailRefusal ?? (loopWrite ? loopPreviewRefusal(input_preview, Object.values(authHeaders(AUTH))) : null)
+  if (refusal) {
     // Take (delete) the hook's record for this call too, so it can never pair
     // with a later request and lend that card this email's start.
     takeOwnFloorRecord(tool_name, input_preview)
-    log(`Permission request ${tool_name} [${request_id}] denied before any card: ${emailRefusal}`)
+    log(`Permission request ${tool_name} [${request_id}] denied before any card: ${refusal}`)
     return mcp
       .notification({
         method: 'notifications/claude/channel/permission',
         params: { request_id, behavior: 'deny' },
       })
       .catch((err) => {
-        log(`Failed to send the email_send refusal verdict: ${err}`)
+        log(`Failed to send the refusal verdict: ${err}`)
       })
   }
 
@@ -7183,6 +7187,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     // make_assigned_image, listed only while its switch is on (empty otherwise).
     ...VAULT_KEY_TOOLS_LISTED,
     ...APPS_TOOL_DECLS,
+    ...LOOP_TOOL_DECLS,
     // Agent email (outgoing email modes, HOAI board row 2dd04488): save a
     // draft for the owner, or send on the owner's own instruction
     // (lib/agent-email-tools.ts). Both always listed; the backend answers
@@ -7375,7 +7380,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
   const replyChat = req.params.name === 'reply' ? req.params.arguments?.chat_id : null
   const replyAuth = replyChat ? resolveAuthorizedChat(String(replyChat)) : null
   const replyMeeting = replyAuth?.ok ? meetingIdByChatId.get(replyAuth.chatId) : undefined
-  if (req.params.name.startsWith('boards_') || req.params.name.startsWith('artifact_') || req.params.name.startsWith('vault_') || req.params.name.startsWith('apps_') || ['schedule', 'list_schedules', 'cancel_schedule'].includes(req.params.name)) {
+  if (req.params.name.startsWith('boards_') || req.params.name.startsWith('artifact_') || req.params.name.startsWith('vault_') || req.params.name.startsWith('apps_') || ['schedule', 'list_schedules', 'cancel_schedule', 'loops_due', 'loop_set', 'loop_close', 'loop_open'].includes(req.params.name)) {
     try {
       if (!lockHeld) throw new Error('This private action did not start because this daemon does not hold the active agent connection.')
       // A boards call in a granted scheduled run carries its grant, and is admitted on it alone after another
@@ -7383,7 +7388,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       // The tool's name rides along: a consult on a call the agent placed runs lookups only (2026-12-14).
       privateCall = req.params.name.startsWith('boards_')
         ? requireBoardsTurn({ requirePrivateTurn, tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID, runs: scheduleGrantRuns, toolName: req.params.name })
-        : requirePrivateTurn(privateTurns, PRIVATE_MARKER_PATHS, USER_ID, req.params.name)
+        : requirePrivateTurn(privateTurns, PRIVATE_MARKER_PATHS, USER_ID, req.params.name, req.params.arguments?.loop)
     }
     catch (err) {
       // A refused call on a PEER agent's turn is counted (ids and the tool's name only, no content), so the
@@ -9163,6 +9168,20 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
           isError: true,
         }
       }
+    }
+
+    case 'loops_due':
+    case 'loop_set':
+    case 'loop_close':
+    case 'loop_open': {
+      return handleLoopTool(req.params.name, rawArgs ?? {}, {
+        assistantId: ASSISTANT_ID,
+        apiBase: API_BASE,
+        timeoutMs: HTTP_TIMEOUT_MS,
+        authHeaders: authHeaders(AUTH),
+        headers: privateCall!.headers,
+        call: bgosCall,
+      })
     }
 
     case 'schedule': {
@@ -14480,7 +14499,7 @@ async function pollChat(chatId: string): Promise<void> {
       const pollActor = privateActor({ senderType: pollSenderType, senderUserId: privateSenderUserId(msg.message), agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta })
       const pollGrant = scheduleGrantOf({ senderType: pollSenderType, eventMeta: msg.message.eventMeta, actingUserId: pollActor, chatId })
       const humanHandoff = trackMessageOperation(() => deliverInbound(steerPlan, (interrupted) => humanMessageEdits.isDeleted({ chatId, messageId: msg.message.id }) ? Promise.resolve() : channelNotify(() => ({
-          content: privateTurns.deliver({ content, chatId, recoveryWithoutReply: recovery === 'interrupted', peerSourceAssistantId: pollAgentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: pollSenderType, agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta, messageId: msg.message.id, backlog: isBacklog }), fireKey: privateFireKey({ senderType: pollSenderType, eventMeta: msg.message.eventMeta, messageId: msg.message.id }), actingUserId: privateActor({ senderType: pollSenderType, senderUserId: privateSenderUserId(msg.message), agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta }) }),
+          content: privateTurns.deliver({ content, chatId, loopWake: pollSenderType === 'system' && !pollAgentOrigin ? { text, eventMeta: msg.message.eventMeta } : null, recoveryWithoutReply: recovery === 'interrupted', peerSourceAssistantId: pollAgentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: pollSenderType, agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta, messageId: msg.message.id, backlog: isBacklog }), fireKey: privateFireKey({ senderType: pollSenderType, eventMeta: msg.message.eventMeta, messageId: msg.message.id }), actingUserId: privateActor({ senderType: pollSenderType, senderUserId: privateSenderUserId(msg.message), agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta }) }),
           meta: finalInboundMeta(
             pollChannel.meta,
             slashDelivery ? slashDelivery.meta : null,
@@ -18845,7 +18864,7 @@ async function forwardStreamInbound(
       const streamGrant = scheduleGrantOf({ senderType: isSystem ? 'system' : view.senderKind, eventMeta: view.eventMetaRaw, actingUserId: streamActor, chatId })
       const humanHandoff = trackMessageOperation(() =>
         deliverInbound(steerPlan, (interrupted) => humanMessageEdits.isDeleted(view) ? Promise.resolve() : channelNotify(() => ({
-            content: privateTurns.deliver({ content, chatId, peerSourceAssistantId: view.agentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: isSystem && !streamIsEmail ? 'system' : view.senderKind, agentOrigin: view.agentOrigin, eventMeta: view.eventMetaRaw, messageId: view.messageId, backlog: sentBeforeStart(view.sentDate, DAEMON_START_MS) }), fireKey: privateFireKey({ senderType: isSystem ? 'system' : view.senderKind, eventMeta: view.eventMetaRaw, messageId: view.messageId }), actingUserId: privateActor({ senderType: isSystem ? 'system' : view.senderKind, senderUserId: privateSenderUserId(view.raw), agentOrigin: view.agentOrigin, eventMeta: view.eventMetaRaw }) }),
+            content: privateTurns.deliver({ content, chatId, loopWake: isSystem && !streamIsEmail && !view.agentOrigin && !view.roomAgent ? { text: view.text, eventMeta: view.eventMetaRaw } : null, peerSourceAssistantId: view.agentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: isSystem && !streamIsEmail ? 'system' : view.senderKind, agentOrigin: view.agentOrigin, eventMeta: view.eventMetaRaw, messageId: view.messageId, backlog: sentBeforeStart(view.sentDate, DAEMON_START_MS) }), fireKey: privateFireKey({ senderType: isSystem ? 'system' : view.senderKind, eventMeta: view.eventMetaRaw, messageId: view.messageId }), actingUserId: privateActor({ senderType: isSystem ? 'system' : view.senderKind, senderUserId: privateSenderUserId(view.raw), agentOrigin: view.agentOrigin, eventMeta: view.eventMetaRaw }) }),
             meta: finalInboundMeta(
               streamChannel.meta,
               slashDelivery ? slashDelivery.meta : null,
@@ -20519,8 +20538,8 @@ function connectWebsocket(): void {
         chatId,
         messageId: Number(messageId),
         kind: wsIsEmail ? 'email' : wsSenderType === 'agent' || wsRoomAgent ? 'peer' : wsSenderType === 'system' ? 'system' : 'user',
-        // The delivered text (see the poll site): the binding proof reads it.
-        text,
+        // The session proves delivery against the same text the card shows.
+        text: wsSenderType === 'system' ? redactLoopGrants(text) : text,
         now: Date.now(),
       })
       // A meeting turn's inbound twin carries the server's own verdict on
@@ -20680,7 +20699,7 @@ function connectWebsocket(): void {
       const wsActor = privateActor({ senderType: wsSenderType, senderUserId: privateSenderUserId(payload), agentOrigin: wsAgentOrigin, eventMeta: payload?.eventMeta ?? payload?.event_meta })
       const wsGrant = scheduleGrantOf({ senderType: wsSenderType, eventMeta: payload?.eventMeta ?? payload?.event_meta, actingUserId: wsActor, chatId })
       const humanHandoff = trackMessageOperation(() => deliverInbound(steerPlan, (interrupted) => humanMessageEdits.isDeleted({ chatId, messageId }) ? Promise.resolve() : channelNotify(() => ({
-          content: privateTurns.deliver({ content, chatId, peerSourceAssistantId: wsAgentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: wsSenderType, agentOrigin: wsAgentOrigin, eventMeta: payload?.eventMeta ?? payload?.event_meta, messageId, backlog: sentBeforeStart(payload?.sentDate ?? payload?.sent_date, DAEMON_START_MS) }), fireKey: privateFireKey({ senderType: wsSenderType, eventMeta: payload?.eventMeta ?? payload?.event_meta, messageId }), actingUserId: privateActor({ senderType: wsSenderType, senderUserId: privateSenderUserId(payload), agentOrigin: wsAgentOrigin, eventMeta: payload?.eventMeta ?? payload?.event_meta }) }),
+          content: privateTurns.deliver({ content, chatId, loopWake: wsSenderType === 'system' && !wsAgentOrigin ? { text, eventMeta: payload?.eventMeta ?? payload?.event_meta } : null, peerSourceAssistantId: wsAgentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: wsSenderType, agentOrigin: wsAgentOrigin, eventMeta: payload?.eventMeta ?? payload?.event_meta, messageId, backlog: sentBeforeStart(payload?.sentDate ?? payload?.sent_date, DAEMON_START_MS) }), fireKey: privateFireKey({ senderType: wsSenderType, eventMeta: payload?.eventMeta ?? payload?.event_meta, messageId }), actingUserId: privateActor({ senderType: wsSenderType, senderUserId: privateSenderUserId(payload), agentOrigin: wsAgentOrigin, eventMeta: payload?.eventMeta ?? payload?.event_meta }) }),
           meta: finalInboundMeta(
             wsChannel.meta,
             slashDelivery ? slashDelivery.meta : null,
@@ -21863,8 +21882,16 @@ async function main(): Promise<void> {
   // The one place a card counts as handed to the session: the write to Claude Code itself, behind every hold and gate,
   // once it resolved (lib/delivery-proof.ts). A card held, dropped on the way or failed never gets here.
   const writeToClaudeCode = transport.send.bind(transport)
-  transport.send = (...args: Parameters<typeof writeToClaudeCode>) =>
-    writeToClaudeCode(...args).then(() => {
+  transport.send = (...args: Parameters<typeof writeToClaudeCode>) => {
+    // Another tool, such as list_schedules, can return the stored wake objective.
+    // Strip handles on the way out even when no loop turn is active.
+    const message = args[0]
+    if ('result' in message && Array.isArray(message.result.content)) {
+      for (const item of message.result.content) {
+        if (typeof item?.text === 'string' && item.text.includes('loop-grant:')) item.text = redactLoopGrants(item.text)
+      }
+    }
+    return writeToClaudeCode(...args).then(() => {
       const handed = cardMessage(args[0] as { method?: string; params?: unknown })
       if (handed) deliveryProof.noteHanded(handed.chatId, handed.messageId)
       // An email card now in the session turns read for the owner. Never waited on, never throws into the send.
@@ -21872,6 +21899,7 @@ async function main(): Promise<void> {
       // And is saved as handed, so restart recovery skips it and only it (lib/handed-email-store.ts).
       noteHandedEmail(handedEmails, args[0])
     })
+  }
   await mcp.connect(transport)
   log('MCP server connected over stdio')
 
