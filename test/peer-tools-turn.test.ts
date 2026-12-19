@@ -64,6 +64,8 @@ test('every peer and meeting request has a turn example or a named exception', (
     'server.ts drainLaneEventsOnce.notifyPerson peers/inbox',
     // The separate person and group sessions reply to their delivered chat.
     'lane-server.ts callTool send-message', 'server.ts groupLanes.reply send-message',
+    // Vault approval notices use the lane session and the chat captured at the start of this call.
+    'lane-server.ts laneBrowser.tellPerson send-message',
     // The daemon sends its connection, login, settings and plan notices.
     'server.ts sendDaemonText send-message', 'server.ts sendConnectionNotice send-message',
     'server.ts sendLoginText send-message', 'server.ts modelEffortPicker.sendNote send-message',

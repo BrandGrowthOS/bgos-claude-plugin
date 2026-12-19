@@ -2,6 +2,16 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.64
+
+People you share an agent with can continue a conversation in their own threads. Your instructions for each person follow them into those threads. This works where HOAI gives each person their own private session with the agent. Where it does not, nothing changes: the people you share with keep getting answers from your own session, as before.
+
+When you allow it, the agent can use a separate browser for that person and sign in with a login you shared. The agent sees the login name and site. If you ask to approve each sign-in, the agent waits for you. Before the first shared sign-in, run `hoai vault-host` in a terminal on the agent's computer and type the account code shown in HOAI.
+
+The person may see the user name of a login you share. The agent's page text and its screenshots cover it where the page shows it as plain text or in a field, but a site can also show it in a picture, a video, a drawing or a downloaded file, and nothing covers it in a live view. They never get the password from the agent.
+
+When you stop sharing a login while the agent is signing in with it, the sign-in finishes first, then that person's browser is signed out of the site. The same happens to sign-ins from earlier.
+
 ## 0.92.60
 
 A newly paired agent can use your connected apps right away, without a separate vault setup. Pairing creates a signing key on your computer and sends only the public part to the server. If your agent is already paired, you do not need to do anything. An older server can still pair the agent. If the agent has no key, connected apps wait for vault setup as before.

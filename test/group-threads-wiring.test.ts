@@ -125,7 +125,7 @@ test('server.ts answers group_thread_end through the group lanes, and stops them
   // A group lane's prompt meets the owner's gate: approvals always the card, full the owner's whole handler.
   // Full goes through the owner's own handler, under the id the group prompt already holds.
   assert.match(server, /const ownHandler = input\.level === 'full' \? handlePermissionRequest : null/)
-  assert.match(server, /\? ownHandler\(params\)\n\s*: relayPermissionToOwner\(params\)/)
+  assert.match(server, /\? ownHandler\(params\)\n\s*: relayPermissionToOwner\(params, groupRequestTurn\(\)\)/)
 })
 
 // -- the capability -----------------------------------------------------------

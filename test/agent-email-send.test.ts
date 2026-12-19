@@ -1734,7 +1734,7 @@ test('server.ts reads the tap\'s approval on every lane it learns of a tap, thro
   assert.match(wait, /if \(choice === 'once'\) onTapApproval\?\.\(answeredEmailSendApproval\(msg\.message\)\)/)
   assert.equal(/realtimeSocket\.on\(\s*['"]inbound_click['"]/.test(SRC), false)
   const settle = serverSlice('function settleFloorRequest(', '\n}\n')
-  assert.ok(settle.includes('return relayPermissionToOwner(params, match.evidence, true, plan.record)'), 'the hold hands the hook record to the card')
+  assert.ok(settle.includes('return relayPermissionToOwner(params, turn, match.evidence, true, plan.record)'), 'the hold hands the hook record to the card')
 })
 
 /** relayPermissionToOwner, run out of server.ts with a fake card post and the real click resolver. */
@@ -1753,7 +1753,7 @@ async function relayRun(t: any, f: ReturnType<typeof fixture>, over: Record<stri
   const posts: Array<{ path: string; body: Record<string, any> }> = []
   const notes: Array<{ params: unknown; claimed: unknown }> = []
   const logs: string[] = []
-  const relay = compileServer(serverSlice('function relayPermissionToOwner(', '\n}\n'), 'relayPermissionToOwner', {
+  const relayAt = compileServer(serverSlice('function relayPermissionToOwner(', '\n}\n'), 'relayPermissionToOwner', {
     ...relayNs,
     ...m,
     ...a,
@@ -1793,6 +1793,8 @@ async function relayRun(t: any, f: ReturnType<typeof fixture>, over: Record<stri
     log: (line: string) => logs.push(String(line)),
     ...over,
   }) as (...args: unknown[]) => Promise<void>
+  // Person lanes do not run here, so the relay is handed no turn and the email's card reads it.
+  const relay = (params: unknown, ...rest: unknown[]) => relayAt(params, undefined, ...rest)
   // A tap on the card the fake post created (id 501) unless another row is named.
   const tap = async (callbackData: string, emailSendApproval: unknown, cardMessageId: number = 501) => {
     for (let i = 0; i < 50 && posts.length === 0; i++) await new Promise((r) => setImmediate(r))

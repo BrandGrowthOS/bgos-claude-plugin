@@ -483,7 +483,7 @@ test('the floor is asked BEFORE the auto approve branch, from the hook record fi
   const record = handler.indexOf('const floorRecord = takeOwnFloorRecord(tool_name, input_preview)')
   const plan = handler.indexOf('const floorPlan = planFloorRequest({')
   const classify = handler.indexOf('readPermissionRequest(tool_name, input_preview)')
-  const settle = handler.indexOf("if (floorPlan.action === 'consult') return settleFloorRequest(params, floorPlan)")
+  const settle = handler.indexOf("if (floorPlan.action === 'consult') return settleFloorRequest(params, floorPlan, requestTurn)")
   const owner = handler.indexOf("if (floorPlan.action === 'ask_elided') {")
   const auto = handler.indexOf('if (AUTO_APPROVE) {')
   assert.ok(record > 0 && plan > 0 && classify > 0 && settle > 0 && owner > 0 && auto > 0, 'all must be in the handler')
@@ -499,14 +499,14 @@ test('the floor is asked BEFORE the auto approve branch, from the hook record fi
   assert.ok(classify < plan, 'the preview is read before the plan')
   assert.match(handler, /autoApprove: AUTO_APPROVE,/)
   const ownerExit = handler.slice(owner, auto)
-  assert.ok(ownerExit.includes('return settleElidedFloorRequest(params)'), 'a cut preview with no record asks the server')
+  assert.ok(ownerExit.includes('return settleElidedFloorRequest(params, requestTurn)'), 'a cut preview with no record asks the server')
   assert.equal(ownerExit.includes("behavior: 'allow'"), false)
   // The stage 6 backend review: the cut command waits for the owner only when
   // the server says the switch holds it, and then only a tap allows it.
   const elided = bodyOf('function settleElidedFloorRequest(', '\n/**')
   assert.ok(elided.includes('return trackMessageOperation(async () => {'))
   assert.ok(elided.includes('path: floorCheckPath(AUTH.mode, ASSISTANT_ID)'))
-  assert.match(elided, /case 'hold':\s*return relayPermissionToOwner\(params, undefined, true\)/)
+  assert.match(elided, /case 'hold':\s*return relayPermissionToOwner\(params, turn, undefined, true\)/)
   assert.match(elided, /case 'auto_approve':[\s\S]*behavior: 'allow'/)
 })
 
@@ -532,7 +532,7 @@ test('hold takes the whole interactive path; proceed allows; refuse denies', () 
   assert.ok(settle.includes('permissionMode: plan.record?.permissionMode ?? null'))
   const hold = settle.slice(settle.indexOf("case 'hold':"), settle.indexOf("case 'auto_approve':"))
   assert.ok(
-    hold.includes('return relayPermissionToOwner(params, match.evidence)'),
+    hold.includes('return relayPermissionToOwner(params, turn, match.evidence'),
     'a hold is the interactive path itself, carrying the matched command to the card',
   )
   assert.equal(hold.includes("behavior: 'allow'"), false, 'a hold never allows on its own')
@@ -560,11 +560,11 @@ test('the interactive path a hold takes still refuses in a drain and with no cha
   const ordinary = bodyOf('function handlePermissionRequest(', '\n/**')
   assert.ok(ordinary.length > 0)
   const tail = ordinary.slice(ordinary.lastIndexOf('return '))
-  assert.match(tail, /^return relayPermissionToOwner\(params\)/, 'the ordinary request ends on the shared relay')
+  assert.match(tail, /^return relayPermissionToOwner\(params, requestTurn\)/, 'the ordinary request ends on the shared relay')
   const settle = bodyOf('function settleFloorRequest(', '\n/**')
   const route = (name: string) => settle.slice(settle.indexOf(`case '${name}':`), settle.indexOf('case ', settle.indexOf(`case '${name}':`) + 5))
-  assert.match(route('hold'), /\breturn relayPermissionToOwner\(params, /, 'a held floor consult reaches the shared relay')
-  assert.match(route('owner'), /\breturn relayPermissionToOwner\(params, /, "an owner's floor consult reaches the shared relay")
+  assert.match(route('hold'), /\breturn relayPermissionToOwner\(params, turn, /, 'a held floor consult reaches the shared relay')
+  assert.match(route('owner'), /\breturn relayPermissionToOwner\(params, turn, /, "an owner's floor consult reaches the shared relay")
   const posts = SRC.split('buildPermissionRequestBody({').length - 1
   assert.equal(posts, 1, 'one card post, inside the shared relay')
 })

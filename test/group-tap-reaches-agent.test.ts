@@ -14,16 +14,16 @@ const OWNER = 'sample-owner'
 const MEMBER = 'sample-member'
 
 function rig(lanesOn = true) {
-  const start = source.indexOf('\nfunction tapRefusedHere(')
-  assert.ok(start >= 0, 'missing tapRefusedHere')
+  const start = source.indexOf('\nfunction announceRefusedIn(')
+  assert.ok(start >= 0, 'missing announceRefusedIn')
   const js = ts.transpileModule(source.slice(start, source.indexOf('\n}\n', start) + 3), {
     compilerOptions: { target: ts.ScriptTarget.ESNext },
   }).outputText
   const chatOwnership = createChatOwnership(OWNER)
   const groupChatIds = new Set<string>()
   const meetingChatIds = new Set<string>()
-  const refused = new Function('ownerAnnounceRefused', 'lanesOnForThisAgent', 'chatOwnership', 'groupChatIds', 'meetingChatIds', `${js}\nreturn tapRefusedHere`)(
-    ownerAnnounceRefused, lanesOn, chatOwnership, groupChatIds, meetingChatIds,
+  const refused = new Function('ownerAnnounceRefused', 'lanesOnForThisAgent', 'chatOwnership', 'groupChatIds', 'meetingChatIds', 'USER_ID', 'mainChatIds', `${js}\nreturn announceRefusedIn`)(
+    ownerAnnounceRefused, lanesOn, chatOwnership, groupChatIds, meetingChatIds, OWNER, ['20'],
   ) as (chatId: string) => boolean
   return { refused, chatOwnership, groupChatIds, meetingChatIds }
 }
@@ -64,8 +64,9 @@ test('a group stays somebody else\'s for permission cards', () => {
   assert.equal(r.chatOwnership.isOthers('70'), true)
 })
 
-test('every tap and question door asks tapRefusedHere; the sign-in door keeps its own rule', () => {
+test('every tap and question door asks announceRefusedIn; the sign-in door keeps its own rule', () => {
   const direct = source.split('\n').filter((line) => line.includes('ownerAnnounceRefused({'))
   assert.equal(direct.length, 2, 'the helper itself and the sign-in answer')
-  assert.equal(source.split('tapRefusedHere(').length - 1, 8, 'the helper and its seven doors')
+  assert.equal(source.split('announceRefusedIn(').length - 1, 12, 'the helper, seven tap and question doors, sign-in, two poll filters and reactions')
+  assert.match(source, /ownerAnnounceRefused\(\{ lanesOn: lanesOnForThisAgent, chatIsOthers: chatOwnership\.isOthers\(chatId\) \}\) \|\| announceRefusedIn\(chatId, clickerUserId\)/)
 })
