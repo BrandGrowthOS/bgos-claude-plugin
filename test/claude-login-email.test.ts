@@ -11,7 +11,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { agentLoginEmail, LOGIN_OVERRIDE_ENV_KEYS } from '../lib/claude-login-email.mjs'
+import { agentLoginEmail, FOLDER_LOGIN_OVERRIDE_ENV_KEYS, LOGIN_OVERRIDE_ENV_KEYS, signsInWithFolderAccount } from '../lib/claude-login-email.mjs'
 
 const CONFIG = JSON.stringify({ numStartups: 3, oauthAccount: { emailAddress: 'owner-b@example.com', accountUuid: '33333333-3333-4333-8333-333333333333' } })
 
@@ -70,6 +70,61 @@ test('a key, a token or another provider in the agent\'s environment means the l
   // set but empty is not set
   const r = reader({ '/home/you/.claude.json': CONFIG })
   assert.equal(agentLoginEmail({ env: { ANTHROPIC_API_KEY: ' ' }, home: '/home/you', read: r.fn }), 'owner-b@example.com')
+})
+
+test('the account of the folder: not when a variable signs Claude Code in another way, in the environment or in a settings file it reads', () => {
+  const env = { CLAUDE_CONFIG_DIR: '/cfg/agent-7' }
+  const mine = '/cfg/agent-7/settings.json'
+  const project = '/agents/seven/.claude/settings.json'
+  const local = '/agents/seven/.claude/settings.local.json'
+  const managed = ['/etc/claude-code/managed-settings.json', '/Library/Application Support/ClaudeCode/managed-settings.json']
+  const ask = (files: Record<string, string>, more: Record<string, string> = {}, there: string[] = []) => {
+    const r = reader(files)
+    const exists = (path: string) => there.includes(path)
+    return { ok: signsInWithFolderAccount({ env: { ...env, ...more }, home: '/home/you', cwd: '/agents/seven', read: r.fn, exists }), read: r.read }
+  }
+  const plain = JSON.stringify({ env: { EDITOR: 'vi', ANTHROPIC_API_KEY: ' ' }, permissions: { allow: [] }, apiKeyHelper: '' })
+  assert.equal(ask({}).ok, true, 'no settings at all')
+  assert.equal(ask(Object.fromEntries([mine, project, local, ...managed].map((p) => [p, plain]))).ok, true)
+  assert.equal(ask({ [local]: `\uFEFF${plain}` }).ok, true, 'a byte order mark is no setting')
+  const more = [
+    'ANTHROPIC_PROFILE',
+    'ANTHROPIC_CONFIG_DIR',
+    'ANTHROPIC_IDENTITY_TOKEN_FILE',
+    'ANTHROPIC_FEDERATION_RULE_ID',
+    'ANTHROPIC_UNIX_SOCKET',
+    'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR',
+    'CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR',
+    'CLAUDE_CODE_SESSION_ACCESS_TOKEN',
+    'CLAUDE_CODE_SESSION_OWNER',
+    'CLAUDE_CODE_HOST_AUTH_ENV_VAR',
+    'CLAUDE_CODE_HOST_CREDS_FILE',
+    'CLAUDE_CODE_MANAGED_SETTINGS_PATH',
+    'CLAUDE_SECURESTORAGE_CONFIG_DIR',
+    'CLAUDE_CODE_USE_GATEWAY',
+    'CLAUDE_CODE_USE_MANTLE',
+    'CLAUDE_CODE_USE_ANTHROPIC_AWS',
+    'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
+  ]
+  assert.deepEqual([...FOLDER_LOGIN_OVERRIDE_ENV_KEYS].sort(), [...LOGIN_OVERRIDE_ENV_KEYS, ...more].sort())
+  for (const key of FOLDER_LOGIN_OVERRIDE_ENV_KEYS) {
+    assert.equal(ask({}, { [key]: 'x' }).ok, false, key)
+    assert.equal(ask({ [local]: JSON.stringify({ env: { [key]: 'x' } }) }).ok, false, `${key} in a settings file`)
+  }
+  for (const file of [mine, project, local, ...managed]) {
+    assert.equal(ask({ [file]: JSON.stringify({ env: { CLAUDE_CODE_OAUTH_TOKEN: 'x' } }) }).ok, false, file)
+    assert.equal(ask({ [file]: JSON.stringify({ apiKeyHelper: '/bin/key' }) }).ok, false, file)
+    // one that does not read as settings could say anything
+    for (const broken of ['{', 'null', '[]', '"x"']) assert.equal(ask({ [file]: broken }).ok, false, `${file} ${broken}`)
+  }
+  // another folder named there is another account
+  assert.equal(ask({ [local]: JSON.stringify({ env: { CLAUDE_CONFIG_DIR: '/cfg/other' } }) }).ok, false)
+  // a profile Claude Code can sign in with by itself, or settings of the computer kept in another place
+  for (const path of ['/home/you/.config/anthropic', '/etc/claude-code/managed-settings.d', '/Library/Application Support/ClaudeCode/managed-settings.d', '/Library/Managed Preferences/com.anthropic.claudecode.plist'])
+    assert.equal(ask({}, {}, [path]).ok, false, path)
+  // settings files only, never the login or a credentials file
+  for (const path of ask({}).read) assert.match(path, /settings(?:\.local)?\.json$/)
+  assert.equal(signsInWithFolderAccount({ env: {}, home: '/home/you', cwd: '/agents/seven', read: reader({}).fn, exists: () => false }), false, 'no folder was chosen')
 })
 
 test('anything but one plain address is no login: missing, unreadable, not JSON, no account, spaces, control or non ASCII characters', () => {

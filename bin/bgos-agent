@@ -1122,14 +1122,14 @@ case "$(cat "$sd/launch-status" 2>/dev/null)" in
     case "$held_why" in
       gate-refused:account)
         # Held on the FIRST sighting. hoai answers this screen (lib/gate-block.tcl, the account rule)
-        # only when it names the login this computer uses now for the agent, in the words recorded
-        # from Claude Code; this one did not pass (or no login is known here), so which login to
-        # continue on is the owner's choice.
-        echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code asks which login to continue this session on (\"This session belongs to another account\"). HOAI answers that by itself only when the screen names the login this computer uses now for this agent, in the words HOAI knows, and HOAI could not confirm that here. Open the folder with hoai and choose there: cd \"$workdir\" && hoai. Then restart the agent: hoai-agent restart --assistant $id" ;;
+        # only when the account on it is the one the agent uses now (its login, or the saved account's
+        # folder HOAI chose), in the words known from Claude Code; this one did not pass, so which
+        # login to continue on is the owner's choice.
+        echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code asks which login to continue this session on (\"This session belongs to another account\"). HOAI answers that by itself only when it can tell that the account on the screen is the one this agent uses now, and it could not tell that here. Open the folder with hoai and choose there: cd \"$workdir\" && hoai. Then restart the agent: hoai-agent restart --assistant $id" ;;
       gate-refused:copy)
-        # hoai chose Copy on the account screen (its login matched), and the screen after it was not
+        # hoai chose Copy on the account screen (its account matched), and the screen after it was not
         # the confirm screen it knows: nothing was pressed there.
-        echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code asked which login to continue this session on, and HOAI chose to copy it to the login this computer uses now, but the screen after that did not show the words HOAI knows, so HOAI pressed nothing there. Open the folder with hoai and choose there: cd \"$workdir\" && hoai. Then restart the agent: hoai-agent restart --assistant $id" ;;
+        echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code asked which login to continue this session on, and HOAI chose to copy it to the login this agent uses now, but the screen after that did not show the words HOAI knows, so HOAI pressed nothing there. Open the folder with hoai and choose there: cd \"$workdir\" && hoai. Then restart the agent: hoai-agent restart --assistant $id" ;;
       gate-refused:login)
         # Claude Code is signed out on this machine (gatefix3): signing in is the owner's.
         echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code asks how to log in (\"Select login method\"): it is not signed in on this machine, and HOAI never signs in for the owner. Sign in once in the folder with hoai and choose there: cd \"$workdir\" && hoai. Then restart the agent: hoai-agent restart --assistant $id" ;;
@@ -1140,7 +1140,7 @@ case "$(cat "$sd/launch-status" 2>/dev/null)" in
       gate-selection-stuck:*)
         # An arrow went out and the marker was never read on the line it was sent for: no Enter followed.
         held_before=""
-        [ "$held_why" = "gate-selection-stuck:copy" ] && held_before=", after HOAI chose to copy this session to the login this computer uses now"
+        [ "$held_why" = "gate-selection-stuck:copy" ] && held_before=", after HOAI chose to copy this session to the login this agent uses now"
         echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code showed a start up screen on 3 launches in a row$held_before, and HOAI could not see its arrow key move the marker there, so it pressed no Enter on it: \"${held_screen:-no words were read}\". To try again: hoai-agent restart --assistant $id" ;;
       key-ignored:*)
         # A key went to the gate read on screen, and claude painted nothing after it (gatefix2, gatefix3).
