@@ -28,8 +28,10 @@ const ARGS = ['--dangerously-skip-permissions', '--dangerously-load-development-
 const WORDS = 'This session belongs to another account Started as <login> Logged in as <login>'
 
 class FakeClaude extends EventEmitter {
-  constructor(readonly pid: number, readonly args: string[]) {
+  exitCode: number | null = null
+  constructor(readonly pid: number, readonly args: string[], readonly spawnfile = 'claude') {
     super()
+    this.on('exit', (code: number | null) => (this.exitCode = code ?? 1))
   }
   kill() {
     setImmediate(() => this.emit('exit', null, 'SIGTERM'))
@@ -37,9 +39,14 @@ class FakeClaude extends EventEmitter {
   }
 }
 
-type Watch = { opts: any; stopped: boolean; finish: (result: any) => void }
+type Watch = { opts: any; stopped: boolean; finish: (result: any) => void; claudeAtStart: number | null }
 
-function harness({ keepAlive = true, env = {} as Record<string, string>, platform = 'win32', scriptDir = PLUGIN_DIR, watch = true, files: more = {} as Record<string, string> } = {}) {
+/**
+ * `npm`: Claude Code installed by npm, so claude.cmd only. Node reports the bare `claude` missing as its spawn does for
+ * ENOENT: a child with no pid now, its 'error' a moment later; hoai then starts `cmd.exe /c claude.cmd`.
+ * `shimClaude`: hoai's look for the claude under that shim (lib/account-keys.mjs win32ShimClaude).
+ */
+function harness({ keepAlive = true, env = {} as Record<string, string>, platform = 'win32', scriptDir = PLUGIN_DIR, watch = true, files: more = {} as Record<string, string>, npm = false, shimClaude = undefined as undefined | ((pid: number, still: () => boolean) => Promise<number | null>) } = {}) {
   const files = new Map<string, string>([[`${HOME}\\.claude.json`, JSON.stringify({ oauthAccount: { emailAddress: LOGIN } })], ...Object.entries(more)])
   const claudes: FakeClaude[] = []
   const watches: Watch[] = []
@@ -59,16 +66,23 @@ function harness({ keepAlive = true, env = {} as Record<string, string>, platfor
     listDir: () => [],
     spawnImpl: ((file: string, args: readonly string[]) => {
       started.push([file, ...args])
-      const child = new FakeClaude(5000 + claudes.length, [...args])
+      if (npm && file === 'claude') {
+        const missing = new FakeClaude(undefined as never, [...args], file)
+        setImmediate(() => missing.emit('error', Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT' })))
+        return missing
+      }
+      const child = new FakeClaude(5000 + claudes.length, [...args], file)
       claudes.push(child)
       return child
     }) as never,
+    ...(shimClaude ? { shimClaude } : {}),
     spawnGateHelper: () => Object.assign(new EventEmitter(), { pid: 1 }),
     ...(watch
       ? {
           watchAccountScreen: (opts: any) => {
             let finish: (result: any) => void = () => {}
-            const entry: Watch = { opts, stopped: false, finish: (result) => finish(result) }
+            // the real watch reads its claude once, as it is built, for the helper it starts (watchConsoleAccount)
+            const entry: Watch = { opts, stopped: false, finish: (result) => finish(result), claudeAtStart: opts.claude() }
             const result = new Promise((resolve) => (finish = resolve))
             watches.push(entry)
             return { done: result, stop: () => (entry.stopped = true) }
@@ -359,6 +373,49 @@ test('the watch holds the console in the agent\'s own folder, the one the Helper
   lease.release(null)
   assert.equal([...h.files.keys()].filter((path) => path.includes('account-console')).length, 0)
   await h.end()
+})
+
+test('an npm install (claude.cmd only): the watch begins once the claude.cmd child runs, and guards the claude under the shim, not cmd.exe', async () => {
+  const asked: number[] = []
+  const h = harness({ npm: true, shimClaude: async (pid) => (asked.push(pid), 7100) })
+  await until(() => h.watches.length === 1, 'the watch')
+  assert.deepEqual(h.started.map((s) => s.slice(0, 3)), [['claude', ...ARGS.slice(0, 2)], ['cmd.exe', '/c', 'claude.cmd']])
+  assert.deepEqual(asked, [5000], 'looked for under the cmd.exe hoai started')
+  const watch = h.watches[0]!
+  assert.equal(watch.claudeAtStart, 7100, 'the claude the watch is built for: node under the shim')
+  assert.equal(watch.opts.claude(), 7100)
+  await settle()
+  assert.equal(h.watches.length, 1, 'one watch for the launch')
+  // the shim ends with its claude: no key from then on, and the next launch has its own watch
+  h.claudes[0]!.emit('exit', 1, null)
+  assert.equal(watch.opts.claude(), null)
+  await h.end()
+})
+
+test('an npm install whose claude cannot be found under the shim: no watch, no key, and hoai says so', async () => {
+  const h = harness({ npm: true, shimClaude: async () => null })
+  await until(() => h.claudes.length === 1, 'cmd.exe /c claude.cmd')
+  await until(() => h.prints.some((line) => /could not watch this console for Claude Code's account question \(no_claude\)/.test(line)), 'the line')
+  await settle()
+  assert.equal(h.watches.length, 0)
+  await h.end()
+})
+
+test('the claude under the shim is looked for only while its launch runs: none for a launch that ended or was asked to start again, and a native claude asks for no look', async () => {
+  const looks: Array<{ pid: number; still: () => boolean; found: (pid: number | null) => void }> = []
+  const h = harness({ npm: true, shimClaude: (pid, still) => new Promise((found) => looks.push({ pid, still, found })) })
+  await until(() => looks.length === 1, 'the look under cmd.exe /c claude.cmd')
+  assert.equal(looks[0]!.still(), true)
+  h.claudes[0]!.emit('exit', 1, null)
+  assert.equal(looks[0]!.still(), false, 'the look is told its claude ended')
+  looks[0]!.found(7100)
+  await settle()
+  assert.equal(h.watches.length, 0, 'no watch for the claude of an ended launch')
+  await h.end()
+  const native = harness({ shimClaude: async () => assert.fail('a native claude.exe is its own claude') })
+  await until(() => native.watches.length === 1, 'the watch')
+  assert.equal(native.watches[0]!.claudeAtStart, 5000)
+  await native.end()
 })
 
 test('a caller with its own spawn gets no real helper', async () => {

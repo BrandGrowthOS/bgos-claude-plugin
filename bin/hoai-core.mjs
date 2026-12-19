@@ -129,7 +129,7 @@ import {
   preseedClaudeTrust,
 } from '../lib/claude-preseed.mjs'
 import { agentLoginEmail, signsInWithFolderAccount } from '../lib/claude-login-email.mjs'
-import { ACCOUNT_CONSOLE_DIR, consoleLease, watchConsoleAccount } from '../lib/account-keys.mjs'
+import { ACCOUNT_CONSOLE_DIR, consoleLease, watchConsoleAccount, win32ShimClaude } from '../lib/account-keys.mjs'
 import { declaredCheckout } from '../lib/clone-hooks.mjs'
 import { ATTACH_SCOPE_DIR_ENV, ATTACH_SCOPE_ENV } from '../lib/attach-scope.mjs'
 import {
@@ -2961,6 +2961,9 @@ export async function superviseClaude(args, opts = {}) {
   const clearConsole = opts.clearConsole ?? (() => clearWin32Console(process.stdout))
   // As endProcessTree above: a caller with its own spawn (a test) gets no real helper.
   const watchAccountScreen = opts.watchAccountScreen ?? (spawnImpl === spawn ? watchConsoleAccount : null)
+  // The claude under the npm shim, the process the watch guards (win32ShimClaude). Likewise none for a caller with its
+  // own spawn: a shim child of its gets no watch.
+  const shimClaude = opts.shimClaude ?? (spawnImpl === spawn ? (pid, still) => win32ShimClaude(pid, { env, still }) : async () => null)
   let spawnsSoFar = 0
   // THE ACCOUNT QUESTION (lib/gate-block.tcl) is answered for an agent HOAI itself brings back: its
   // service started it, or a restart was asked for (the app, an update: the restart marker). A person
@@ -3798,10 +3801,13 @@ export async function superviseClaude(args, opts = {}) {
       }
       // Read before the spawn: whatever daemon the beacon names now is not this launch's.
       const staleBeaconPid = unattended ? (parseChannelBeacon(readFile(beaconPath))?.pid ?? null) : null
+      // Every candidate claude reaches the account watch below, which is set up once this call has returned.
+      let onChild = null
       const exited = spawnSupervised(
         currentArgs,
         (child) => {
           childRef = child
+          onChild?.(child)
         },
         (code) => {
           if (!unattended || code !== WIN32_GATE_EXIT_UNPROVEN) return
@@ -3815,51 +3821,74 @@ export async function superviseClaude(args, opts = {}) {
       // The account question was left to a person, named in launch-status.
       let accountHeld = false
       let upSince = null
-      const accountWatch = watchesAccount()
-        ? watchAccountScreen({
-            consolePid: process.pid,
-            login: () => agentLoginEmail({ env: childEnvWithoutSupervision(env, platform), home, read: readFile }),
-            // Keys for this launch's claude only: none once it ended, or once hoai was asked to start it again.
-            claude: () => (live && !restartRequested && childRef?.exitCode == null && childRef?.signalCode == null && Number.isInteger(childRef?.pid) ? childRef.pid : null),
-            // The Helper may be walking this console too (lib/watcher-account.mjs): one walk at a time.
-            claim: consoleLease({
-              dir: joinDir(stateDir, ACCOUNT_CONSOLE_DIR),
-              now,
-              pidAlive,
-              fs: {
-                mkdir: () => {},
-                write: (path, text) => {
-                  if (!writeFile(path, text)) throw new Error('not written')
-                },
-                read: readFile,
-                list: listDir,
-                rm: removeFile,
+      /** @type {{ done: Promise<any>, stop: () => void } | null} */
+      let accountWatch = null
+      // Keys for this launch's claude only: none once it ended, or once hoai was asked to start it again.
+      const current = (child) => live && !restartRequested && childRef === child && child.exitCode == null && child.signalCode == null
+      const watchAccount = (child, claudePid) => {
+        accountWatch = watchAccountScreen({
+          consolePid: process.pid,
+          login: () => agentLoginEmail({ env: childEnvWithoutSupervision(env, platform), home, read: readFile }),
+          claude: () => (current(child) ? claudePid : null),
+          // The Helper may be walking this console too (lib/watcher-account.mjs): one walk at a time.
+          claim: consoleLease({
+            dir: joinDir(stateDir, ACCOUNT_CONSOLE_DIR),
+            now,
+            pidAlive,
+            fs: {
+              mkdir: () => {},
+              write: (path, text) => {
+                if (!writeFile(path, text)) throw new Error('not written')
               },
-            }).take,
-            enough: () => {
-              const up = channelHeartbeatSince({ beacon: parseChannelBeacon(readFile(beaconPath)), startedAt, stalePid: staleBeaconPid })
-              upSince = up ? (upSince ?? now()) : null
-              return upSince !== null && now() - upSince >= ACCOUNT_WATCH_AFTER_UP_MS
+              read: readFile,
+              list: listDir,
+              rm: removeFile,
             },
-          })
-        : null
-      accountWatch?.done.then((came) => {
-        if (!live || restartRequested) return
-        const status = accountLaunchStatus(came)
-        if (!status) {
-          if (came.outcome === 'ended') print(`[hoai] could not watch this console for Claude Code's account question (${came.why})`)
-          return
-        }
-        accountHeld = status.outcome !== 'live'
-        noteStatus(status.outcome, status.fields)
-        // Only an unattended launch writes launch-status: a person's hoai records a copied chat beside it.
-        if (!unattended && !accountHeld) writeFile(joinDir(stateDir, ACCOUNT_LAUNCH_FILE_NAME), `${launchStatusLine({ ...status, at: new Date(now()) })}\n`)
-        print(
-          accountHeld
-            ? `[hoai] Claude Code asks which login to go on with, and hoai leaves that to you (${status.outcome}, ${status.fields.why})`
-            : '[hoai] Claude Code asked which login to go on with; hoai chose the one this computer uses now, and the chat was copied to it',
+          }).take,
+          enough: () => {
+            const up = channelHeartbeatSince({ beacon: parseChannelBeacon(readFile(beaconPath)), startedAt, stalePid: staleBeaconPid })
+            upSince = up ? (upSince ?? now()) : null
+            return upSince !== null && now() - upSince >= ACCOUNT_WATCH_AFTER_UP_MS
+          },
+        })
+        accountWatch.done.then((came) => {
+          if (!live || restartRequested) return
+          const status = accountLaunchStatus(came)
+          if (!status) {
+            if (came.outcome === 'ended') print(`[hoai] could not watch this console for Claude Code's account question (${came.why})`)
+            return
+          }
+          accountHeld = status.outcome !== 'live'
+          noteStatus(status.outcome, status.fields)
+          // Only an unattended launch writes launch-status: a person's hoai records a copied chat beside it.
+          if (!unattended && !accountHeld) writeFile(joinDir(stateDir, ACCOUNT_LAUNCH_FILE_NAME), `${launchStatusLine({ ...status, at: new Date(now()) })}\n`)
+          print(
+            accountHeld
+              ? `[hoai] Claude Code asks which login to go on with, and hoai leaves that to you (${status.outcome}, ${status.fields.why})`
+              : '[hoai] Claude Code asked which login to go on with; hoai chose the one this computer uses now, and the chat was copied to it',
+          )
+        })
+      }
+      // The watch is for the first candidate that RUNS. On an npm install (claude.cmd only) the bare `claude` is not
+      // there: Node hands over a child with no pid and says so a moment later, and spawnClaude then starts
+      // `cmd.exe /c claude.cmd`. That shim runs claude as node under it, and the watch guards that node, found once
+      // it runs: cmd.exe outlives a killed claude for a moment, and a key checked against cmd.exe would reach the
+      // next one. One watch per launch.
+      let watchAsked = false
+      onChild = (child) => {
+        if (watchAsked || !watchesAccount() || !Number.isInteger(child?.pid) || !current(child)) return
+        watchAsked = true
+        if (child.spawnfile !== shimFile) return watchAccount(child, child.pid)
+        shimClaude(child.pid, () => current(child)).then(
+          (pid) => {
+            if (!current(child)) return
+            if (Number.isInteger(pid) && pid > 0) return watchAccount(child, pid)
+            print("[hoai] could not watch this console for Claude Code's account question (no_claude)")
+          },
+          () => {},
         )
-      })
+      }
+      onChild(childRef)
       let heartbeatTimer = null
       // Alerted once per launch: the check keeps coming back while the login stays failed, quietly.
       let loginAlerted = false
