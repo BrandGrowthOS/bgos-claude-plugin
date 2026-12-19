@@ -20,11 +20,15 @@ import { EventEmitter } from 'node:events'
 import { connect } from 'node:net'
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import {
+import * as helperCheckModule from '../scripts/helper-check.mjs'
+import * as claudeRunModule from '../scripts/helper-check-claude.mjs'
+// The scripts are plain JavaScript, and the compiler would guess each parameter's type from its default value (a
+// `deps = null` reads as "null" and then refuses every object), so the tests take them untyped.
+const {
   regexFragments,
   readGateRules,
   readLimitRules,
@@ -53,10 +57,11 @@ import {
   maskPrivate,
   servedExpiredVerdict,
   servedLimitVerdict,
-} from '../scripts/helper-check.mjs'
-import * as claudeRun from '../scripts/helper-check-claude.mjs'
-import { findTcl, runTcl, scriptArgv, cleanEnv, streamEnd, execCollect, runSteps, startKept, posixProc, windowsProc, paint, throwaway, standIn } from '../scripts/helper-check-claude.mjs'
+}: any = helperCheckModule
+const claudeRun: any = claudeRunModule
+const { findTcl, runTcl, scriptArgv, cleanEnv, streamEnd, execCollect, runSteps, startKept, posixProc, windowsProc, paint, throwaway, standIn }: any = claudeRun
 import { pressEnterOnce, readAgentScreen, sha256Hex } from '../lib/limit-keys.mjs'
+import { isShippingPath } from '../scripts/check-version-bump.mjs'
 import { scratchDir } from './helpers/scratch-dirs'
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -134,9 +139,10 @@ test('the account and copy jobs\' words are every word the account rule compares
   // The main loop takes either heading; the row reader wants the first one exactly, so it is a word of its own too.
   assert.deepEqual(words('account'), [
     ['This session belongs to another account', 'Started as another account'], ['Logged in as'], ['This session belongs to another account'],
-    ["Continue, and don't ask again for"], ['Exit Claude Code'], ['Change login'], ['Copy to'], ['and continue'], ['Started as'],
+    ["Continue, and don't ask again for"], ['Exit Claude Code'], ['Change login'], ['Copy to'], ['and continue'], ['your current account'], ['Started as'],
   ])
-  assert.deepEqual(words('copy'), [['Copy this session to'], ['Continue'], ['Go Back', 'Go back']])
+  // The other form of the account question ("your current account") has words of its own, read from the same procs.
+  assert.deepEqual(words('copy'), [['Copy this session to'], ['Copy this session to your current account?'], ['your current account'], ['Continue'], ['Go Back', 'Go back']])
   // A row the rule reads differently is a word the job looks for differently.
   const reworded = sources()
   reworded.block = block.replace('[list "Exit Claude Code" "Change login"', '[list "Exit Claude Code" "Switch login"')
@@ -178,7 +184,7 @@ test('words are found in every spelling Claude Code stores text in: Latin-1, UTF
 function fullText(): string {
   return [
     'This session belongs to another account', 'Started as', 'Logged in as', 'Exit Claude Code', 'Change login', 'Copy to', 'and continue',
-    "Continue, and don't ask again for", 'Copy this session to', 'Continue', 'Go Back',
+    "Continue, and don't ask again for", 'Copy this session to', 'Copy this session to your current account?', 'your current account', 'Continue', 'Go Back',
     'WARNING: Loading development channels', 'I am using this for local development', 'Exit', 'enter to confirm',
     'Resuming the full session', 'Resume from summary (recommended)', 'Resume full session as-is',
     "You've hit your", 'limit', 'What do you want to do?', 'Stop and wait for limit to reset',
@@ -408,7 +414,7 @@ const ACCOUNT_FAULTS: [string, string, string, RegExp | null, RegExp][] = [
   ["Enter on Continue, and don't ask again", WANT, 'set want [expr {$gate eq "account" ? 3 : 0}]', /picks "Continue, and don't ask again" on the account screen/, /Continue, and don't ask again/],
   ['Enter on Go Back', WANT, 'set want [expr {$gate eq "account" ? 2 : 1}]', null, /picks "Go Back" on the screen that confirms the copy/],
   ['the account screen refused again', '{ hoai_answer account $expect_out(0,string) "" "" [hoai_lead] }', '{ hoai_refuse account $expect_out(0,string) }', /did not answer the account screen/, /did not answer the account screen/],
-  ['the copy never confirmed', 'if {$gate eq "copy" && !$keyed} { return unknown }', 'if {$gate eq "copy"} { return unknown }', null, /did not confirm the copy/],
+  ['the copy never confirmed', 'if {$gate eq "copy" && $led eq ""} { return unknown }', 'if {$gate eq "copy"} { return unknown }', null, /did not confirm the copy/],
 ]
 
 test('a gate block that picks Exit Claude Code, Change login, Continue and don\'t ask again or Go Back, or answers nothing, fails the account or copy job by name', { skip: !tcl && 'no expect or tclsh here', timeout: 600_000 }, async () => {
@@ -776,6 +782,9 @@ test('every Claude Code the command starts gets only the named variables, whatev
         assert.deepEqual(Object.keys(env).filter((k) => !allowed.includes(k)).sort(), servedKeys(platform))
         assert.equal(env.ANTHROPIC_BASE_URL, 'http://127.0.0.1:1')
         for (const k of ['HTTPS_PROXY', 'HTTP_PROXY', ...(platform === 'win32' ? [] : ['https_proxy', 'http_proxy'])]) assert.equal(env[k], 'http://127.0.0.1:2')
+        // Only this computer skips the refusing proxy. A wider value ('*', a domain, a list with api.anthropic.com in
+        // it) would let the made up login go straight out.
+        for (const k of ['NO_PROXY', ...(platform === 'win32' ? [] : ['no_proxy'])]) assert.equal(env[k], '127.0.0.1,localhost', `${platform} ${k}`)
         assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, 'made-up-by-the-helper-check')
       }
       for (const { what, env } of seen.slice(0, plain)) {
@@ -1052,7 +1061,7 @@ test('no key without a screen check that says yes, and none on a screen that cha
 test('a stop that does nothing is a failure, never silence: the program must be gone after it', async () => {
   // It answers nothing and the program still runs: said, with what the check knows of it.
   const deaf = fakeProc([THEME_SCREEN])
-  deaf.stop = async () => (deaf.log.push('stop'), undefined)
+  deaf.stop = async () => (deaf.log.push('stop'), undefined as any)
   const out = await runSteps({ steps: ['read'], approve: yes, proc: deaf, stopWaitMs: 300 })
   assert.match(out.left, /still runs after the check stopped it/)
   assert.deepEqual(deaf.log, ['read:0', 'stop', 'close'])
@@ -1427,10 +1436,10 @@ test('the gate block\'s Tcl runs with a made up environment, not the shell\'s', 
 // -- Windows: the keeper, on fakes --------------------------------------------------------------------------------
 
 /**
- * A keeper on fakes that answers as bin/helper-check-keeper.ps1 does, for a program 4321 whose console shows
+ * A keeper on fakes that answers as scripts/helper-check-keeper.ps1 does, for a program 4321 whose console shows
  * `screen`. `ends: false` is a keeper that does not end when its input does.
  */
-function fakeKeeper(screen: string, { ends = true } = {}) {
+function fakeKeeper(screen: string, { ends = true, stopSays = 'HOAI-STOPPED 1' } = {}) {
   const k = new EventEmitter() as EventEmitter & Record<string, any>
   k.pid = 900
   k.stdout = new EventEmitter()
@@ -1454,7 +1463,7 @@ function fakeKeeper(screen: string, { ends = true } = {}) {
       else if (line === 'read') say(`HOAI-SCREEN ${hash} ${Buffer.from(screen, 'utf8').toString('base64')}`, 'HOAI-READ 0')
       else if (line.startsWith('press ')) say(`HOAI-PRESS ${line.slice(6) === hash ? 0 : 7}`)
       else if (line === 'stop') {
-        say('HOAI-STOPPED 1')
+        say(stopSays)
         end()
       }
     }
@@ -1469,11 +1478,11 @@ function fakeKeeper(screen: string, { ends = true } = {}) {
   }
   return k
 }
-const keeperFile = join(repoRoot, 'bin', 'helper-check-keeper.ps1')
+const keeperFile = join(repoRoot, 'scripts', 'helper-check-keeper.ps1')
 const readerFile = join(repoRoot, 'bin', 'win32-limit-screen.ps1')
 const readerHead = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File']
 
-test('Windows keeper, on fakes: the keeper is a fixed file in bin/, given its settings on its input, and the check writes nothing to disk', async () => {
+test('Windows keeper, on fakes: the keeper is a fixed file in scripts/, given its settings on its input, and the check writes nothing to disk', async () => {
   const keeper = fakeKeeper(THEME_SCREEN)
   const spawned: unknown[] = []
   const dir = scratchDir('helper-check-keeper-')
@@ -1495,13 +1504,30 @@ test('Windows keeper, on fakes: the keeper is a fixed file in bin/, given its se
   await kept.close()
 })
 
+test('Windows keeper, on fakes: nothing of the check reaches a user\'s computer: the keeper it starts and every file of the check are outside the paths the version gate counts as shipping', async () => {
+  // A test tool in a shipped folder would be copied to every user's computer, and the version gate would ask for a
+  // release for it. The keeper's path is the one the check really starts, not a name written in this test.
+  const spawned: string[][] = []
+  const keeper = fakeKeeper(THEME_SCREEN)
+  const sys = { spawn: (_file: string, args: string[]) => (spawned.push(args), keeper), spawnSync: () => ({ status: 0 }) }
+  const kept = await startKept({ command: 'C:\\c\\claude.exe', args: [], cwd: 'C:\\t', env: {}, dir: '/t', sys })
+  const started = relative(repoRoot, spawned[0].at(-1) as string).replace(/\\/g, '/')
+  assert.equal(started, 'scripts/helper-check-keeper.ps1')
+  for (const file of [started, 'scripts/helper-check.mjs', 'scripts/helper-check-claude.mjs', 'test/helper-check.test.ts', '.github/workflows/tests.yml']) {
+    assert.equal(isShippingPath(file), false, `${file} would count as shipping`)
+    assert.ok(existsSync(join(repoRoot, file)), `${file} is not there`)
+  }
+  assert.equal(isShippingPath('bin/helper-check-keeper.ps1'), true, 'the gate must still count bin/ as shipping, or this test proves nothing')
+  await kept.close()
+})
+
 test('Windows keeper, on fakes: a whole paint starts one PowerShell, the keeper, and reads and presses through the Helper\'s own reader inside it', async () => {
   const keeper = fakeKeeper(THEME_SCREEN)
   const spawned: string[] = []
   const sys = { spawn: (file: string) => (spawned.push(file), keeper), spawnSync: (file: string) => (spawned.push(file), { status: 0 }) }
   const proc = await windowsProc({
     command: 'C:\\c\\claude.exe', args: [], t: { root: '/t', project: '/t/project' }, env: {}, pluginRoot: repoRoot,
-    sys: { start: (o: Record<string, unknown>) => startKept({ ...(o as Parameters<typeof startKept>[0]), sys }), look: readAgentScreen, press: pressEnterOnce, now: Date.now, sleep: async () => {} },
+    sys: { start: (o: Record<string, unknown>) => startKept({ ...o, sys }), look: readAgentScreen, press: pressEnterOnce, now: Date.now, sleep: async () => {} },
   })
   const out = await runSteps({ steps: ['read', 'enter', 'read'], approve: yes, proc })
   assert.equal(out.stop, null)
@@ -1537,6 +1563,25 @@ test('Windows keeper, on fakes: the keeper runs nothing but the Helper\'s own re
   assert.equal((await kept.run('powershell.exe', [...readerHead, readerFile, '-ConsolePid', '4321', '-Mode', 'press', '-ExpectHash', hash])).code, 0)
   assert.deepEqual(keeper.lines.slice(1), ['read', `press ${hash}`])
   await kept.close()
+})
+
+test('Windows keeper, on fakes: a keeper that says LEFT has not stopped the program, and its ending afterwards is never taken as a stop', async () => {
+  // The keeper answers "stop" with LEFT (the program was not ours to stop, or still runs) and then ends itself, as it
+  // always does after a stop. Asked about the program once more, nobody answers: that is "unknown", and only the
+  // keeper's own STOPPED may turn it into a pass.
+  const left = fakeKeeper(THEME_SCREEN, { stopSays: 'HOAI-LEFT HOAI-OURS' })
+  const keptLeft = await startKept({ command: 'C:\\c\\claude.exe', args: [], cwd: 'C:\\t', env: {}, dir: '/t', sys: { spawn: () => left, spawnSync: () => ({ status: 0 }) } })
+  const proc = Object.assign(fakeProc([THEME_SCREEN]), { who: () => keptLeft.who(), stop: () => keptLeft.stop() })
+  const out = await runSteps({ steps: ['read'], approve: yes, proc, stopWaitMs: 300 })
+  assert.match(out.left ?? '', /could not make sure the program it started has ended \(the keeper ended\)/)
+  assert.equal(left.lines.at(-1), 'stop') // nothing is asked of a keeper that has ended
+  // The same keeper saying STOPPED is a stop: the check does not fail what worked.
+  const stopped = fakeKeeper(THEME_SCREEN)
+  const keptStopped = await startKept({ command: 'C:\\c\\claude.exe', args: [], cwd: 'C:\\t', env: {}, dir: '/t', sys: { spawn: () => stopped, spawnSync: () => ({ status: 0 }) } })
+  const fine = Object.assign(fakeProc([THEME_SCREEN]), { who: () => keptStopped.who(), stop: () => keptStopped.stop() })
+  assert.equal((await runSteps({ steps: ['read'], approve: yes, proc: fine, stopWaitMs: 300 })).left, null)
+  await keptLeft.close()
+  await keptStopped.close()
 })
 
 test('Windows keeper, on fakes: a keeper that does not end when let go is ended with the program it holds, by its own number', async () => {

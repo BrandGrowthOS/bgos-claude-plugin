@@ -17,7 +17,7 @@
  *   macOS, Linux  claude under `script` (posixProc), so it has a terminal, and the raw bytes it writes are what
  *                 the start up gate block (lib/gate-block.tcl, run under expect) reads.
  *   Windows       claude.exe in a hidden console of its own, started and held by the keeper (startKept, the
- *                 fixed file bin/helper-check-keeper.ps1, never written at run time) that keeps its process
+ *                 fixed file scripts/helper-check-keeper.ps1, never written at run time) that keeps its process
  *                 handle, so Windows gives its number to no other program while the check uses it. It is read
  *                 and pressed through the Helper's own Windows reader (bin/win32-limit-screen.ps1, via
  *                 lib/limit-keys.mjs), as the limit watch reads an agent's console, but run inside the keeper:
@@ -741,11 +741,11 @@ function parseWho(line) {
 }
 
 /** The keeper: a fixed file shipped with the plugin, never written at run time (see its own header). */
-const KEEPER_FILE = fileURLToPath(new URL('../bin/helper-check-keeper.ps1', import.meta.url))
+const KEEPER_FILE = fileURLToPath(new URL('./helper-check-keeper.ps1', import.meta.url))
 const KEEPER_SYS = { spawn, spawnSync }
 
 /**
- * Start `command` hidden on Windows, held by the keeper (bin/helper-check-keeper.ps1) for as long as the check
+ * Start `command` hidden on Windows, held by the keeper (scripts/helper-check-keeper.ps1) for as long as the check
  * uses it. The keeper is the one PowerShell this starts: it gets its settings on its input, and reads and presses
  * through the Helper's own reader (`reader`, bin/win32-limit-screen.ps1) inside itself.
  *   who()    { state: 'ours' } | { state: 'exited', code } | { state: 'other', name } | { state: 'unknown', why }
