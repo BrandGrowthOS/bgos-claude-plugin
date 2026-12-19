@@ -18,7 +18,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import ts from 'typescript'
 import {
   actsFor as privateActsFor, agentHost, emailFrame, lastMessageId, ownerFrame, peerFrame, recipientFrame, renderChannel, roomAgentFrame, wakeFrame,
@@ -30,6 +30,9 @@ import { privateToolRefusal, recordSubagentTurn } from '../bin/hoai-private-turn
 import { entryFromMission, missionTurnContext } from '../lib/mission-turn.mjs'
 import { MAKE_ASSIGNED_IMAGE, createAssignedImageTool } from '../lib/vault-key/tool.mjs'
 import { admissionBlock, admitted, scheduleWake } from './helpers/image-admission.ts'
+import { agentIdentityForPairing, installAgentIdentity } from '../bin/bgos-pair.mjs'
+import { checkSignedRequest } from './fixtures/vault-server-contract.ts'
+import { testSecurity } from './helpers/vault-host.mjs'
 
 const helpers = privateTurn as Record<string, unknown>
 const source = readFileSync('server.ts', 'utf8').replace(/\r\n/g, '\n')
@@ -1615,6 +1618,46 @@ test('a wake made in the app or before this version gives one sentence the owner
   host.stop()
   host.submit(host.card(ownerFrame('Make the picture')))
   assertOwner(host, 'asking in chat')
+})
+
+test('a fresh pairing signs an owner assignment check but cannot authorize an unrecorded wake', async t => {
+  const host = agentHost(t)
+  const home = dirname(host.root)
+  const agent = {
+    assistantId: Number(AGENT), pairingId: 7, pairingToken: 'fixture-pairing',
+    apiBase: 'https://fixture.invalid/api/v1', security: testSecurity,
+  }
+  const identity = await agentIdentityForPairing({ home, requestedId: AGENT, security: testSecurity })
+  const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const offered = JSON.parse(String(init?.body))
+    return Response.json({ installed: offered.signing_public_key === identity.identityPublic })
+  }) as typeof fetch
+  const installed = await installAgentIdentity({ ...agent, home, identity, fetchImpl })
+  assert.equal(installed.kind, 'installed')
+  const requests: Request[] = []
+  const tool = createAssignedImageTool({
+    ...agent, platform: 'darwin', ownerId: OWNER, workspace: host.folder, hoaiHome: join(home, '.hoai'),
+    stateDir: join(home, '.bgos-agent', AGENT, 'vault'),
+    fetch: async (url: string, init: RequestInit) => {
+      requests.push(new Request(url, init))
+      return Response.json({ code: 'VAULT_KEY_NOT_ASSIGNED' }, { status: 404 })
+    },
+  })
+  const call = async () => JSON.parse((await tool.call({ prompt: 'A landscape' }, admitted(host))).content[0].text)
+
+  host.submit(host.card(wakeFrame(OWN_CHAT, 12)))
+  assert.equal((await call()).code, 'unverified_wake')
+  assert.equal(requests.length, 0)
+  host.stop()
+  host.submit(host.card(ownerFrame('Draw a landscape')))
+  assert.equal((await call()).code, 'no_assigned_key')
+  assert.equal(requests.length, 1)
+  const [request] = requests
+  assert.equal(request.url, agent.apiBase + '/vault/agent/' + AGENT + '/key-assignment')
+  assert.equal(checkSignedRequest({
+    assistantId: agent.assistantId, pairingToken: agent.pairingToken, identityPublic: identity.identityPublic,
+    method: request.method, path: new URL(request.url).pathname, headers: Object.fromEntries(request.headers), body: '',
+  }), null)
 })
 
 test('an owner stamp and a task number on a status card are insufficient, even for a saved schedule', async t => {
