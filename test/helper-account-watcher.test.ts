@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, rmSync, symlinkSyn
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { createAccountWatcher, signedIn } from '../lib/helper-account-watcher.mjs'
+import { createAccountWatcher, PRESSED_QUIET_MS, signedIn, switchSafe } from '../lib/helper-account-watcher.mjs'
 import { handleFrame, runWatcher } from '../lib/watcher-core.mjs'
 import { nodeFs } from '../lib/watcher-bundle.mjs'
 import { applyHelperAccount } from '../lib/helper-account-launch.mjs'
@@ -304,6 +304,31 @@ test('the watcher sees an agent whose saved address carries /api/v1, and never a
     ownerUserId: 'user_fixture', targets: [], accountCommand: { action: 'add', label: 'Spare' },
   })
   assert.deepEqual((await watcher.snapshot()).agents.map((a: any) => a.assistantId), [11, 12])
+})
+
+test('a pressed switch waits for the session to be quiet, not for the daemon to stop polling', () => {
+  const at = Date.now()
+  const state = { turnInFlight: false, turnSignal: 'hooks', pendingMessages: 0, pendingPermissions: 0, activeOperations: 0, threadWork: 0 }
+  // An idle agent: its last turn ended two hours ago, its daemon polled the server 20 seconds ago.
+  const idle = {
+    claudeAlive: true, stateFresh: true, agentState: state, descendants: ['node server.ts'],
+    activityMs: [at - 20_000, null, at - 7_200_000], progressMs: [at - 7_200_000, null],
+  }
+  assert.equal(switchSafe(idle, at, { pressed: true }), true)
+  assert.equal(switchSafe(idle, at), false, 'a rule nobody just pressed keeps the ten quiet minutes')
+  const held: Array<[string, any]> = [
+    ['a turn', { agentState: { ...state, turnInFlight: true } }],
+    ['a message owed', { agentState: { ...state, pendingMessages: 1 } }],
+    ['an open question', { agentState: { ...state, pendingPermissions: 1 } }],
+    ['a task thread', { agentState: { ...state, threadWork: 1 } }],
+    ['a background job', { descendants: ['/bin/zsh -c source /x/shell-snapshots/snapshot-1'] }],
+    ['processes nobody could read', { descendants: null }],
+    ['a daemon that cannot see turns', { agentState: { ...state, turnSignal: 'none' } }],
+    ['an old record', { stateFresh: false }],
+    ['a session that wrote just now', { progressMs: [at - PRESSED_QUIET_MS + 1000, null] }],
+    ['no record of the session', { progressMs: [null, null] }],
+  ]
+  for (const [why, change] of held) assert.equal(switchSafe({ ...idle, ...change }, at, { pressed: true }), false, why)
 })
 
 test('a job that throws in the real frame handler reaches the owner as refused, by its own id', async (t) => {

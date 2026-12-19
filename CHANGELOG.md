@@ -6,6 +6,8 @@ Notable changes to the HOAI Claude Code plugin.
 
 Moving an agent to a saved Claude account works again. On most computers the Helper did not recognise the agents beside it, so the app said "The account change failed" for every agent. The Helper writes the server's address in a short form and an agent writes it in a longer one, and the two were compared letter by letter. They are now compared by the server they name. An agent that belongs to another server is still never touched.
 
+"Switch now" no longer waits for good on an idle agent. The Helper waited for ten quiet minutes, and the agent's own regular checks with the server kept breaking them. It now switches once the agent has finished its turn and has been quiet for half a minute. A running job, a message still to be answered and an open question still hold it.
+
 ## 0.92.68
 
 An agent can no longer stay off in silence after a restart on a Mac or on Linux. Before it starts an agent, HOAI checks that no other session is already running in the agent's folder. If one of those checks hung, the agent stayed off, its log said nothing, and a stop was ignored until the check ended. Now each check has a time limit, the log says which one is slow, and a stop works at once. HOAI also looks up all running sessions in one go instead of one by one.
