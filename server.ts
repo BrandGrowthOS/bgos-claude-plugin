@@ -8223,7 +8223,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
     }
 
     case 'react': {
-      return handleReactTool(rawArgs, { authMode: AUTH.mode, assistantId: ASSISTANT_ID, post: bgosPost })
+      return handleReactTool(rawArgs, { authMode: AUTH.mode, assistantId: ASSISTANT_ID, post: bgosPost, answered: reactionAnswered })
     }
 
     case 'edit_message': {
@@ -10913,6 +10913,14 @@ function recordInbound(
 function clearInbound(chatId: string | undefined): void {
   if (!chatId) return
   pendingInbounds.delete(chatId)
+}
+
+/** A reaction answers the message it is on, so the one still waiting for a reply there waits no longer. A newer
+ *  message in the same chat is not answered by a reaction to an older one. */
+function reactionAnswered(messageId: number): void {
+  for (const [chatId, pending] of pendingInbounds) {
+    if (pending.messageId === messageId) clearInbound(chatId)
+  }
 }
 
 // Agent rows that landed in a chat as NEW messages (a stream message_new, or a row past the poll's cursor), per chat,
