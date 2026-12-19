@@ -2,13 +2,27 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.92.57
+## 0.92.63
 
 Claude Code 2.1.353 asks "Trust this folder?" (or "Trust this repository?", or "Trust this repository and your home folder?") where it used to say "Quick safety check". HOAI did not know these words, so an agent started in a new folder stopped there. HOAI now answers them with "Yes", as it answered the old question. Claude Code's other trust questions (a directory, an added folder, a plugin folder, every worktree in a folder) are still left to you, and the old question is still answered as before.
 
 An agent whose Claude Code was signed out could look as if it was working: Claude Code says "Not logged in" about 10 seconds after it starts, and HOAI stopped looking after 3. When HOAI starts an agent by itself, it now looks for 20 seconds, so a signed out agent stops and says so. What HOAI types into the agent meanwhile still reaches it. A `hoai` you type yourself still hands you the window after 3 seconds, as before.
 
 Nothing changes at the usage limit. Recent versions of Claude Code wait by themselves and carry on when the limit resets, so there is no screen to answer. If you turned that off in Claude Code's settings, it shows the same choice as before, and HOAI handles it as before.
+
+## 0.92.58
+
+Your agent can watch a supported service and tell you when a payment fails or a form arrives. It can check what happened when a notice arrives. It starts, pauses, resumes or stops a watch only when you ask in your own turn.
+
+With saved key use on, your agent can make a scheduled picture only if it recorded the request on this computer in your own turn and the instructions still match. If it cannot use the key, it tells you why. After a restart, the first turn that ends clears the extra checks on earlier messages for email, browser and vault actions. A scheduled picture that arrives late, because the agent was away, also needs you to ask again.
+
+The file that remembers which turn is running now also keeps short fingerprints of the last eight prompts. It never holds their words.
+
+## 0.92.56
+
+When Open loops is on, your agent can track promises and follow up on replies. It can check what is due, move a check or close a settled loop, even when several reminders arrive together. If a loop is missing, your agent now knows to check the list for the right number.
+
+Your agent can keep working on your board, schedule or browser when it gets a reply reminder, a notice that a conversation with another agent ended, your reaction or a delayed button tap from you.
 
 ## 0.92.54
 
