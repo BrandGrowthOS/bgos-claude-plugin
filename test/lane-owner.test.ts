@@ -223,10 +223,10 @@ test('server.ts: the lane frames are handled only by the lock holder, and only w
   const wake = SERVER.slice(SERVER.indexOf("realtimeSocket.on('lane_wake', whenArmed('lane_wake'"), SERVER.indexOf("realtimeSocket.on('lane_revoked'"))
   assert.ok(wake.length > 0)
   assert.match(wake, /if \(!lanesOnForThisAgent\) \{[\s\S]*await refreshLanesState\(\)/, 'a wake that finds lanes off asks the server again')
-  assert.match(wake, /handleLaneWake\(frame, lanesOnForThisAgent, /)
+  assert.match(wake, /handleLaneWake\(frame, lanesOnForThisAgent === true, /)
   assert.match(SERVER, /realtimeSocket\.on\('lane_revoked', whenArmed\('lane_revoked', /)
-  assert.match(SERVER, /let lanesOnForThisAgent = laneLine\.on/, 'restore the last confirmed state')
-  assert.match(SERVER, /if \(on === null\) return[\s\S]*lanesOnForThisAgent = on\n\s*laneLine.confirm\(on\)/)
+  assert.match(SERVER, /let lanesOnForThisAgent: boolean \| null = null/, 'a restart requires fresh confirmation')
+  assert.match(SERVER, /lanesOnForThisAgent = on\n\s*checkLanePositions\(\)/)
   // The drain runs only for the lock holder.
   assert.match(SERVER, /if \(laneDrainBusy \|\| !lockHeld\) return/)
   // The supervisor gets the owner's environment minus the pairing token.
@@ -337,8 +337,8 @@ test('the next owner check retires unmarked supervisors, including locked launch
 })
 
 test('the owner checks legacy launches immediately and on every event drain, with a verified person chat sink', () => {
-  const state = SERVER.slice(SERVER.indexOf('async function onLanesState'), SERVER.indexOf('let laneDrainBusy'))
-  assert.match(state, /await drainLaneEventsOnce\(\)/)
+  const state = SERVER.slice(SERVER.indexOf('function onLanesState'), SERVER.indexOf('let laneDrainBusy'))
+  assert.match(state, /if \(on !== null\) void drainLaneEventsOnce\(\)/)
   const drain = SERVER.slice(SERVER.indexOf('async function drainLaneEventsOnce'), SERVER.indexOf('// AN AGENT DELETED'))
   assert.ok(drain.indexOf('sweepUnsafePersonLanes(LANE_OWNER_DEPS)') < drain.indexOf('await drainLaneEvents('))
   assert.match(drain, /notifyPerson: async \(userId, sentence\) =>/)
@@ -379,9 +379,9 @@ test('legacy lane checks start on both owner lock acquisition paths without wait
   }
   const checks = SERVER.slice(SERVER.indexOf('function startLaneChecks()'), SERVER.indexOf('let laneDrainBusy'))
   assert.match(checks, /if \(!laneDrainTimer\)/)
-  assert.match(checks, /setInterval\(\(\) => void drainLaneEventsOnce\(\), LANE_DRAIN_MS\)/)
+  assert.match(checks, /setInterval\(\(\) => \{[\s\S]*void drainLaneEventsOnce\(\)[\s\S]*\}, LANE_DRAIN_MS\)/)
   assert.match(checks, /void drainLaneEventsOnce\(\)/)
-  assert.doesNotMatch(checks, /lanesOnForThisAgent|laneSupport|bgosGet/)
+  assert.doesNotMatch(checks.slice(0, checks.indexOf('void drainLaneEventsOnce()')), /lanesOnForThisAgent|laneSupport|bgosGet/)
 })
 
 for (const notice of ['shell_refused', 'owner_mcp_refused']) {

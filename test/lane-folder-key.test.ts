@@ -122,7 +122,7 @@ test('a moved lane keeps its conversation: the transcript is found under the new
     for (const cwd of [oldWork, join(oldWork, '.hoai', 'threads', '501')]) {
       const t = sessionTranscriptPath(h.root, cwd, PIN, config)
       mkdirSync(join(t, '..'), { recursive: true })
-      writeFileSync(t, '{"session":"reader"}\n')
+      writeFileSync(t, JSON.stringify({ session: 'reader', cwd }) + '\n')
     }
     // A project of a sibling folder that only shares the prefix is not the lane's.
     const sibling = sessionTranscriptPath(h.root, `${oldWork}2`, PIN, config)
@@ -131,7 +131,7 @@ test('a moved lane keeps its conversation: the transcript is found under the new
     mkdirSync(oldWork, { recursive: true })
     assert.deepEqual(c.openLaneFolders({ paths, userId: READER_UPPER, fs: nodeFs }), { opened: 'migrated' })
     assert.equal(moveLaneTranscripts({ fs: nodeFs, home: h.root, fromWorkDir: oldWork, toWorkDir: paths.workDir, configDirs: [paths.configDir, config] }), 2)
-    assert.equal(readFileSync(sessionTranscriptPath(h.root, paths.workDir, PIN, config), 'utf8'), '{"session":"reader"}\n', 'the supervisor will --resume it')
+    assert.equal(JSON.parse(readFileSync(sessionTranscriptPath(h.root, paths.workDir, PIN, config), 'utf8')).cwd, oldWork, 'the supervisor will --resume it')
     assert.ok(existsSync(sessionTranscriptPath(h.root, join(paths.workDir, '.hoai', 'threads', '501'), PIN, config)))
     assert.ok(existsSync(sibling), 'the sibling project stays')
     // Both callers that open a lane's folders do what a move owes through one helper (the sweep's run is tested below).
@@ -155,7 +155,7 @@ async function legacyLaneOfAna(root: string) {
   for (const cwd of [oldWork, join(oldWork, '.hoai', 'threads', '501')]) {
     const t = sessionTranscriptPath(root, cwd, PIN, config)
     mkdirSync(join(t, '..'), { recursive: true })
-    writeFileSync(t, '{"session":"reader"}\n')
+    writeFileSync(t, JSON.stringify({ session: 'reader', cwd }) + '\n')
   }
   mkdirSync(join(paths.legacyStateDir, 'threads'), { recursive: true })
   writeFileSync(join(paths.legacyStateDir, 'threads', '501.json'), JSON.stringify({ cwd: join(oldWork, '.hoai', 'threads', '501') }))
@@ -172,7 +172,7 @@ test('a lane folder the owner\'s sweep moves under its key keeps its conversatio
     o.sweepUnsafePersonLanes({ assistantId: AGENT, home: h.root, ownerUserId: 'user_owner', ownerConfigDir: reader.config, fs: nodeFs, isSupervised: () => null, log: (l: string) => lines.push(l) })
     assert.equal(existsSync(reader.paths.legacyLaneDir), false, 'the folder moved')
     assert.equal(readFileSync(reader.paths.sessionIdPath, 'utf8'), reader.PIN)
-    assert.equal(readFileSync(reader.at(reader.paths.workDir), 'utf8'), '{"session":"reader"}\n', 'the pinned session is found under the new working folder')
+    assert.equal(JSON.parse(readFileSync(reader.at(reader.paths.workDir), 'utf8')).cwd, reader.oldWork, 'the pinned session is found under the new working folder')
     assert.ok(existsSync(reader.at(join(reader.paths.workDir, '.hoai', 'threads', '501'))), 'and the thread\'s')
     assert.equal(existsSync(reader.at(reader.oldWork)), false)
     assert.equal(existsSync(join(reader.paths.stateDir, 'threads')), false, 'thread state naming the old folders is set aside')
@@ -202,7 +202,7 @@ test('a transcript move that failed after the folder moved is tried again at the
     const again = carry.openLaneFoldersCarried({ paths: reader.paths, userId: READER_UPPER, fs: nodeFs, home: h.root, ownerConfigDir: reader.config })
     assert.equal(again.opened, 'existing')
     assert.equal(again.carried, 2)
-    assert.equal(readFileSync(reader.at(reader.paths.workDir), 'utf8'), '{"session":"reader"}\n')
+    assert.equal(JSON.parse(readFileSync(reader.at(reader.paths.workDir), 'utf8')).cwd, reader.oldWork)
     assert.equal(existsSync(join(reader.paths.stateDir, 'threads')), false)
     // Once done, nothing is owed any more.
     assert.deepEqual(carry.openLaneFoldersCarried({ paths: reader.paths, userId: READER_UPPER, fs: nodeFs, home: h.root, ownerConfigDir: reader.config }), { opened: 'existing', carried: null })

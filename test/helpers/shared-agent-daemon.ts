@@ -78,6 +78,7 @@ export interface PretendServer {
   /** Everything the daemon wrote to the server, in order. */
   sent: Sent[]
   requests: string[]
+  reads: URL[]
   laneRows: Row[]
   stateReply?: (req: IncomingMessage, res: ServerResponse) => void
   ownerOnly: (event: string, payload: Record<string, unknown>) => void
@@ -110,7 +111,7 @@ export async function startPretendServer(init: { inbox: Array<Record<string, unk
   let connections = 0
   let held = false
   const server = {
-    url: '', rows: [], laneRows: [], requests: [], inbox: init.inbox, seats: null, meetings: [], lanesOn: init.lanesOn === true, sent: [], tapCards: null,
+    url: '', rows: [], laneRows: [], requests: [], reads: [], inbox: init.inbox, seats: null, meetings: [], lanesOn: init.lanesOn === true, sent: [], tapCards: null,
   } as unknown as PretendServer
 
   const laneState = () => ({ enabled: true, assistants: [{ assistantId: ASSISTANT, lanesOn: true, activatedAt: null }] })
@@ -125,11 +126,14 @@ export async function startPretendServer(init: { inbox: Array<Record<string, unk
     const body = req.method === 'GET' ? (req.resume(), {}) : await bodyOf(req)
     if (req.method !== 'GET') server.sent.push({ method: String(req.method), path, body, person: !!req.headers['x-bgos-session'] })
     server.requests.push(req.method + ' ' + path)
+    if (req.method === 'GET') server.reads.push(url)
     if (path === 'integrations/lanes/state' && server.stateReply) return server.stateReply(req, res)
     const lane = { actorUserId: FRIEND, assistantId: ASSISTANT, stamp: 'person:' + FRIEND, pairingId: '1' }
     if (path === 'integrations/lanes/session') return json({ sessionToken: 'lsess_standin_person_0001', expiresAt: new Date(Date.now() + 3600000).toISOString(), lane })
     if (path === 'integrations/lanes/me') return json({ ...lane, lane: lane.stamp })
-    if (path === 'integrations/lanes/inbound') return json({ messages: server.laneRows })
+    if (path === 'integrations/lanes/inbound') return json({
+      messages: server.laneRows.filter(row => row.id > Number(url.searchParams.get('since_message_id'))).slice(0, 200),
+    })
     if (path === 'vault/lane/items') return json({ items: [] })
     if (path.endsWith('/fill')) return json({ status: 'waiting', requestId: 'wait1' })
     if (path === 'vault/lane/fills/wait1') return json({ status: 'denied' })

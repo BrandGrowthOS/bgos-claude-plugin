@@ -55,10 +55,10 @@ test('the daemon\'s lane deps carry its CLAUDE_CONFIG_DIR, and the sweep carries
     writeFileSync(join(paths.legacyLaneDir, 'session-id'), PIN)
     const before = sessionTranscriptPath(root, oldWork, PIN, config)
     mkdirSync(join(before, '..'), { recursive: true })
-    writeFileSync(before, '{"session":"reader"}\n')
+    writeFileSync(before, JSON.stringify({ session: 'reader', cwd: oldWork }))
     // The daemon's drain tick, with its own deps (nobody runs this lane).
     o.sweepUnsafePersonLanes({ ...deps, fs: nodeFs, isSupervised: () => null })
-    assert.equal(readFileSync(sessionTranscriptPath(root, paths.workDir, PIN, config), 'utf8'), '{"session":"reader"}\n', 'found under the new working folder')
+    assert.equal(JSON.parse(readFileSync(sessionTranscriptPath(root, paths.workDir, PIN, config), 'utf8')).cwd, oldWork, 'found under the new working folder')
     assert.equal(existsSync(before), false)
     assert.ok(lines.some((l) => /1 transcript folder\(s\) moved/.test(l)), lines.join('\n'))
   } finally { rmSync(root, { recursive: true, force: true }) }

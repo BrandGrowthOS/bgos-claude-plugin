@@ -1,17 +1,13 @@
-/** The owner's lock holder is the only writer of the pending list. A person
- * daemon sees only its own addressed envelopes and acknowledges each after
- * handoff. Both stores live outside the folders available to the model. */
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+/** Waiting messages live on the server. The only retry position is the
+ * chat number (filename) and its lowest skipped id (contents). */
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createHash } from 'node:crypto'
-import { laneUserKey, personLaneVerdict, ownerLaneVerdict } from './lane-core.mjs'
+import { LANE_KEY_RE } from './lane-core.mjs'
 
 export type LaneKind = 'message' | 'edit' | 'reaction' | 'tap'
-export type LaneRow = Record<string, any>
-export type Envelope = { kind: LaneKind; chatId: string; messageId: number; raw: LaneRow }
-// A corrected row may arrive as a history message or a live edit. Both
-// daemons must use the same revision for the queue head and the receipt.
-export function eventKind(kind: LaneKind, raw: LaneRow): LaneKind {
+export type Envelope = { kind: LaneKind; chatId: string; messageId: number; raw: Record<string, any> }
+export function eventKind(kind: LaneKind, raw: Envelope['raw']): LaneKind {
   return kind === 'message' && (raw.editedAt || raw.edited_at) ? 'edit' : kind
 }
 
@@ -22,211 +18,118 @@ export function eventKey({ kind, chatId, messageId, raw }: Envelope): string {
   return JSON.stringify([chatId, kind, messageId, String(revision ?? '')])
 }
 
-function write(path: string, body: unknown) {
+function write(path: string, value: string | number) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   const tmp = path + '.' + process.pid + '.tmp'
-  writeFileSync(tmp, JSON.stringify(body), { mode: 0o600 })
+  writeFileSync(tmp, String(value), { mode: 0o600 })
   renameSync(tmp, path)
 }
 
-const digest = (key: string) => createHash('sha256').update(key).digest('hex')
-
-// A person can also hear the next row directly on its own socket. Only
-// publish digests here. Checking order must not read another chat's content.
-export function behindLaneHead(dir: string, row: Envelope): boolean {
-  const path = join(dir, 'heads.json')
-  if (!existsSync(path)) return false
-  const heads = JSON.parse(readFileSync(path, 'utf8'))
-  const head = heads[digest(row.chatId)]
-  return !!head && head !== digest(eventKey(row))
+export function setAside(path: string, log: (line: string) => void) {
+  try { renameSync(path, path + '.' + Date.now() + '.bad') } catch { /* still start */ }
+  log('Unreadable delivery position. Checking with the server.')
 }
 
-type Pending = Envelope & { since: number; warned?: boolean; person?: string }
-type Deps = {
-  dir: string
-  active: () => boolean
-  route: (row: Envelope) => 'OWNER' | 'PERSON' | 'UNSURE'
-  refresh: () => Promise<unknown>
-  history: (row: Envelope) => Promise<LaneRow | null>
-  deliver: (row: Envelope) => Promise<void>
-  done: (row: Envelope) => void
-  log: (line: string) => void
+// The lane can verify a forward without reading the owner's credentials.
+export const ownerDigest = (user: string) => createHash('sha256').update(user).digest('hex')
+
+export function noteTaken(dir: string, chat: string, id: number) {
+  const path = join(dir, chat + '.taken')
+  if (!existsSync(path) || !(Number(readFileSync(path, 'utf8')) >= id)) write(path, id)
 }
 
-export class LaneDeliveryLine {
-  private queues = new Map<string, Pending[]>()
-  private running = new Set<string>()
-  private wake = new Map<string, () => void>()
-  private seen = new Set<string>()
-  private path: string
-  private deps: Deps
-  on = false
-
-  constructor(deps: Deps) {
-    this.deps = deps
-    this.path = join(deps.dir, 'delivery.json')
-    this.restore()
-  }
+export class LanePositions {
+  readonly skipped = new Map<string, number>()
+  // A stamp is a permanent privacy boundary even if a later history read
+  // omits it. A positive position still needs a switch-off check.
+  readonly stamped = new Map<string, number>()
+  constructor(readonly dir: string, private log: (line: string) => void) {}
 
   restore() {
-    if (!existsSync(this.path)) return
-    const state = JSON.parse(readFileSync(this.path, 'utf8'))
-    if (state.v !== 1 || typeof state.on !== 'boolean' || !Array.isArray(state.rows)) throw new Error('Unreadable lane delivery record')
-    this.on = state.on
-    this.seen = new Set(state.seen)
-    this.queues.clear()
-    for (const row of state.rows) this.add(row)
-  }
-
-  private publishHeads() {
-    const heads = [...this.queues].map(([chat, rows]) => [digest(chat), digest(eventKey(rows[0]!))])
-    write(join(this.deps.dir, 'heads.json'), Object.fromEntries(heads))
-  }
-
-  private save() {
-    write(this.path, { v: 1, on: this.on, rows: [...this.queues.values()].flat(), seen: [...this.seen] })
-  }
-
-  confirm(on: boolean) {
-    if (this.on === on) return
-    this.on = on
-    this.save()
-    for (const wake of this.wake.values()) wake()
-    this.resume()
-  }
-
-  resume() {
-    if (this.deps.active() && existsSync(this.path)) this.publishHeads()
-    for (const chat of this.queues.keys()) this.start(chat)
-  }
-
-  clamp(chat: string, id: number) {
-    for (const row of this.queues.get(chat) ?? []) if (row.kind === 'message') id = Math.min(id, row.messageId - 1)
-    return id
-  }
-
-  private remember(key: string) {
-    this.seen.add(key)
-    if (this.seen.size > 4096) this.seen.delete(this.seen.values().next().value!)
-  }
-
-  private add(row: Pending) {
-    const line = this.queues.get(row.chatId) ?? []
-    line.push(row)
-    this.queues.set(row.chatId, line)
-  }
-
-  /** Synchronous admission, before any transport claims the id or changes a
-   * cursor. Clear owner traffic keeps its normal delivery path. */
-  hold(row: Envelope): boolean {
-    const key = eventKey(row)
-    if (this.seen.has(key)) return true
-    const line = this.queues.get(row.chatId)
-    if (!this.on && !line) return !ownerLaneVerdict(row.raw).deliver
-    const route = this.deps.route(row)
-    if (!line && route === 'OWNER') {
-      if (row.kind === 'reaction') {
-        this.remember(key)
-        if (this.on) this.save()
+    this.skipped.clear()
+    this.stamped.clear()
+    if (!existsSync(this.dir)) return
+    for (const name of readdirSync(this.dir)) {
+      const path = join(this.dir, name)
+      if (/^(delivery|heads)\.json(\.\d+\.tmp)?$/.test(name) || LANE_KEY_RE.test(name)) {
+        try { rmSync(path, { recursive: true, force: true }) } catch { this.log('Could not remove obsolete lane state.') }
+        continue
       }
-      return false
-    }
-    const existing = line?.find(e => eventKey(e) === key)
-    if (!existing) this.add({ ...row, since: Date.now() })
-    else if (!existing.person && route === 'PERSON') existing.raw = row.raw
-    else return true
-    this.save()
-    if (!line) this.publishHeads()
-    if (existing) this.wake.get(row.chatId)?.()
-    this.start(row.chatId)
-    return true
-  }
-
-  private start(chat: string) {
-    if (!this.deps.active() || this.running.has(chat)) return
-    this.running.add(chat)
-    void this.drain(chat).finally(() => {
-      this.running.delete(chat)
-      if (this.queues.has(chat)) this.start(chat)
-    })
-  }
-
-  private async drain(chat: string) {
-    const rows = this.queues.get(chat)!
-    let wait = 250
-    while (rows.length && this.deps.active() && this.queues.get(chat) === rows) {
-      const row = rows[0]!
+      const match = /^([1-9]\d*)\.(wait|stamp)$/.exec(name)
+      if (!match) continue
       try {
-        if (!row.warned && Date.now() - row.since >= 600_000) {
-          row.warned = true
-          this.save()
-          this.deps.log('A chat is waiting for a confirmed destination. Retrying.')
-        }
-        if (await this.place(row)) {
-          rows.shift()
-          if (row.warned && rows[0] && Date.now() - rows[0].since >= 600_000) rows[0].warned = true
-          this.remember(eventKey(row))
-          if (!rows.length) this.queues.delete(chat)
-          this.save()
-          this.publishHeads()
-          this.deps.done(row)
-          wait = 250
-          continue
-        }
-      } catch { /* Keep the head. Neither a failed read nor an interrupted handoff is a receipt. */ }
-      await new Promise<void>(resolve => {
-        const timer = setTimeout(resolve, wait)
-        timer.unref()
-        this.wake.set(chat, () => { clearTimeout(timer); resolve() })
-      })
-      this.wake.delete(chat)
-      wait = Math.min(wait * 2, row.person ? 2000 : 30_000)
+        const id = Number(readFileSync(path, 'utf8'))
+        if (!Number.isSafeInteger(id) || !id || (id < 0 && match[2] !== 'stamp')) throw new Error()
+        if (match[2] === 'wait') this.skipped.set(match[1]!, id)
+        if (match[2] === 'stamp') this.stamped.set(match[1]!, id)
+      } catch { setAside(path, this.log) }
+    }
+    this.refreshTaken()
+  }
+
+  skip(chat: string, id: number) {
+    const before = this.skipped.get(chat)
+    if (before && id >= before) return
+    this.skipped.set(chat, id)
+    const path = join(this.dir, chat + '.wait')
+    const since = before && existsSync(path) ? statSync(path).mtime : null
+    write(path, id)
+    if (since) utimesSync(path, since, since)
+  }
+
+  forget(chat: string) {
+    for (const suffix of ['wait', 'owner', 'person']) rmSync(join(this.dir, chat + '.' + suffix), { force: true })
+    this.skipped.delete(chat)
+  }
+
+  stamp(chat: string, id: number) {
+    if (id <= Math.abs(this.stamped.get(chat) ?? 0)) return
+    this.stamped.set(chat, id)
+    write(join(this.dir, chat + '.stamp'), id)
+  }
+
+  // A private socket or poll may have reached only the person's daemon.
+  refreshTaken() {
+    if (!existsSync(this.dir)) return
+    for (const name of readdirSync(this.dir)) {
+      const chat = /^([1-9]\d*)\.taken$/.exec(name)?.[1]
+      if (chat) this.checkTaken(chat)
     }
   }
 
-  private async place(row: Pending) {
-    const d = this.deps
-    if (!row.person && d.route(row) === 'UNSURE') {
-      await d.refresh()
-      if (d.route(row) === 'UNSURE') {
-        const fresh = await d.history(row)
-        // A reaction belongs to the reactor, never to the author of the
-        // message reacted to. Its destination must come from its own frame.
-        if (fresh && row.kind !== 'reaction' && fresh.lane && !row.raw.lane?.startsWith?.('person:')) {
-          const candidate = { ...row, raw: { ...row.raw, lane: fresh.lane } }
-          if (d.route(candidate) !== 'UNSURE') row.raw = candidate.raw
-        }
-      }
-    }
-    if (!d.active()) return false
-    if (!row.person) {
-      const route = d.route(row)
-      if (route === 'UNSURE') return false
-      if (route === 'OWNER') { await d.deliver(row); return true }
-      row.person = row.raw.lane.slice('person:'.length)
-      this.save()
-    }
-    const path = join(d.dir, laneUserKey(row.person), digest(eventKey(row)) + '.json')
-    if (existsSync(path + '.done')) {
-      unlinkSync(path + '.done')
-      return true
-    }
-    if (!existsSync(path)) write(path, row)
-    return false
+  checkTaken(chat: string) {
+    const path = join(this.dir, chat + '.taken')
+    if (!existsSync(path)) return
+    try {
+      const id = Number(readFileSync(path, 'utf8'))
+      if (!Number.isSafeInteger(id) || id <= 0) throw new Error()
+      if (id >= Math.abs(this.stamped.get(chat) ?? 0)) this.stamped.set(chat, -id)
+    } catch { setAside(path, this.log) }
   }
-}
 
-/** An authenticated person daemon takes a handoff using the same per-chat
- * line and deduplication as its own socket and history poll. */
-export async function pickUpLaneDeliveries(dir: string, lane: { userId: string; assistantId: string }, deliver: (row: Envelope) => Promise<void>) {
-  const folder = join(dir, laneUserKey(lane.userId))
-  if (!existsSync(folder)) return
-  for (const name of readdirSync(folder)) {
-    if (!/^[a-f0-9]{64}\.json$/.test(name)) continue
-    const path = join(folder, name)
-    const row: Envelope = JSON.parse(readFileSync(path, 'utf8'))
-    if (!personLaneVerdict(row.raw, lane).deliver) continue
-    await deliver(row)
-    renameSync(path, path + '.done')
+  async switchedOff(chat: string, id: number, send: (chat: string, text: string) => Promise<void>) {
+    this.checkTaken(chat)
+    if (this.stamped.get(chat) !== id) return
+    await send(chat, 'Your last message did not reach the agent. Please send it again.')
+    if (this.stamped.get(chat) !== id) return
+    write(join(this.dir, chat + '.stamp'), -id)
+    this.stamped.set(chat, -id)
+  }
+
+  async warn(chat: string, owner: string | undefined, send: (chat: string, text: string) => Promise<void>) {
+    const base = join(this.dir, chat)
+    if (Date.now() - statSync(base + '.wait').mtimeMs < 600_000) return
+    if (owner && !existsSync(base + '.owner')) {
+      await send(owner, 'A chat is waiting for sharing to be confirmed. I will keep checking.')
+      if (this.skipped.has(chat)) write(base + '.owner', 1)
+    }
+    if (this.skipped.has(chat) && !existsSync(base + '.person')) {
+      await send(chat, 'I am still checking sharing for this chat. Your message is on the server.')
+      if (this.skipped.has(chat)) write(base + '.person', 1)
+    }
+  }
+
+  publishOwner(user: string) {
+    write(join(this.dir, 'owner'), ownerDigest(user))
   }
 }

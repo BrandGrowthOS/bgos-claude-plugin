@@ -1,51 +1,52 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { LaneDeliveryLine, eventKey, type Envelope } from '../lib/lane-routing.ts'
+import { LanePositions, eventKey, noteTaken } from '../lib/lane-routing.ts'
 
-test('the legacy path writes nothing and a stalled chat warns once without content across restarts', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'lane-line-'))
+test('only the lowest position survives, with one notice per destination despite a partial failure', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'lane-positions-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const file = join(dir, 'delivery.json')
-  let active = false
-  let checks = 0
-  let resolved = false
-  const lines: string[] = [], delivered: number[] = []
-  const make = () => new LaneDeliveryLine({
-    dir, active: () => active, route: () => resolved ? 'OWNER' : 'UNSURE',
-    refresh: async () => { checks++ }, history: async () => null,
-    deliver: async row => { delivered.push(row.messageId) }, done: () => {}, log: line => lines.push(line),
-  })
-  const row: Envelope = { chatId: '9', messageId: 1, kind: 'message', raw: { text: 'private fixture' } }
+  const make = () => new LanePositions(dir, assert.fail)
   const first = make()
-  assert.equal(first.hold(row), false)
-  assert.equal(existsSync(file), false)
-  first.confirm(true)
-  assert.ok(first.hold(row))
-  assert.ok(first.hold({ ...row, messageId: 2 }))
-  assert.equal(first.clamp('9', 5), 0)
-  assert.equal(first.clamp('8', 5), 5)
-  if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o077, 0)
-  const snapshot = JSON.parse(readFileSync(file, 'utf8'))
-  for (const pending of snapshot.rows) pending.since -= 601_000
-  writeFileSync(file, JSON.stringify(snapshot))
-  const after = make()
-  assert.equal(after.on, true)
-  active = true
-  after.resume()
-  await new Promise(resolve => setTimeout(resolve, 400))
-  assert.equal(checks, 2)
-  assert.deepEqual(delivered, [])
-  resolved = true
-  await new Promise(resolve => setTimeout(resolve, 550))
-  assert.deepEqual(delivered, [1, 2])
-  assert.equal(lines.length, 1)
-  assert.doesNotMatch(lines[0]!, /fixture|9/)
-  assert.ok(make().hold(row))
-  assert.equal(readFileSync(file, 'utf8').includes('private fixture'), false)
-  active = false
+  first.skip('9', 3)
+  const path = join(dir, '9.wait')
+  const sent: string[] = []
+  const send = async (chat: string) => { sent.push(chat) }
+  await first.warn('9', '8', send)
+  assert.deepEqual(sent, [])
+  const old = new Date(Date.now() - 601000)
+  utimesSync(path, old, old)
+  first.skip('9', 1)
+  first.skip('9', 2)
+  assert.equal(readFileSync(path, 'utf8'), '1')
+  if (process.platform !== 'win32') assert.equal(statSync(path).mode & 0o077, 0)
+  await assert.rejects(first.warn('9', '8', async chat => {
+    if (chat === '9') throw new Error()
+    await send(chat)
+  }))
+  const next = make()
+  next.restore()
+  assert.equal(next.skipped.get('9'), 1)
+  await next.warn('9', '8', send)
+  await next.warn('9', '8', send)
+  assert.deepEqual(sent, ['8', '9'])
+  next.forget('9')
+  assert.ok(!existsSync(path))
+})
+
+test('a stamp survives removal of the old files and a delivered position suppresses the notice', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'lane-positions-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const positions = new LanePositions(dir, assert.fail)
+  positions.stamp('9', 3)
+  noteTaken(dir, '9', 3)
+  writeFileSync(join(dir, 'heads.json'), '')
+  positions.restore()
+  await positions.switchedOff('9', 3, async () => assert.fail())
+  assert.equal(positions.stamped.get('9'), -3)
+  assert.equal(existsSync(join(dir, 'heads.json')), false)
 })
 
 test('reaction ids and edit times distinguish actions on one message', () => {

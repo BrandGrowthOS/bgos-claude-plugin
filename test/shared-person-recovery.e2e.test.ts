@@ -1,12 +1,12 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { noteBrowserDiscarded } from '../lib/person-access.mjs'
 import { laneDaemonEnv, lanePaths } from '../lib/lane-core.mjs'
-import { ASSISTANT, FRIEND, OWNER, ROOT, LANES_SKIP, startDaemon, startPretendServer, until, liveMessage, storedMessage, react, answerRow, postButtons, type Note, type PretendServer } from './helpers/shared-agent-daemon.ts'
+import { ASSISTANT, FRIEND, MEMBER, OWNER, ROOT, LANES_SKIP, startDaemon, startPretendServer, until, liveMessage, storedMessage, edit, react, answerRow, postButtons, type Note, type PretendServer } from './helpers/shared-agent-daemon.ts'
 
 const lane = 'person:' + FRIEND
 const ownerChat = 501
@@ -32,11 +32,11 @@ async function person(server: PretendServer, root: string) {
   await client.connect(transport)
   await client.listTools()
   await until(() => server.connected() === 2, 'both sockets', 8000)
-  return { client, notes }
+  return { client, notes, paths: p }
 }
 
-async function rig(t: TestContext) {
-  const server = await startPretendServer({ lanesOn: true, inbox: [
+async function rig(t: TestContext, lanesOn = true) {
+  const server = await startPretendServer({ lanesOn, inbox: [
     { id: ownerChat, assistantId: ASSISTANT, kind: 'main', userId: OWNER },
     { id: chatId, assistantId: ASSISTANT, kind: 'main', userId: FRIEND },
   ] })
@@ -44,7 +44,7 @@ async function rig(t: TestContext) {
   server.laneRows.push({ ...storedMessage({ ...row(901), lane }), created_at: new Date().toISOString() })
   const friend = await person(server, owner.root)
   const r = { owner, friend, server }
-  t.after(async () => { await friend.client.close(); await r.owner.stop(); await server.close() })
+  t.after(async () => { await r.friend.client.close(); await r.owner.stop(); await server.close() })
   await until(() => ids(friend.notes).includes(901), 'person poll', 8000)
   return r
 }
@@ -81,99 +81,6 @@ test('a waiting fill with two possible chats sends no notice and errors have fix
   assert.deepEqual([server.sent.filter(s => s.path === 'send-message').map(s => s.body.chatId), JSON.stringify(error).includes('private fixture diagnostic')], [[chatId], false])
 })
 
-test('no answer holds only this chat through restart, then a confirmed destination receives it once', options, async t => {
-  const r = await rig(t)
-  const { server, friend } = r
-  server.stateReply = (_, res) => { res.writeHead(503); res.end() }
-  server.ownerOnly('inbound_message', liveMessage(row(1001)))
-  server.ownerOnly('inbound_message', liveMessage(row(1002)))
-  server.ownerOnly('inbound_message', liveMessage({ ...row(1003, ownerChat), by: OWNER, standing: 'owner' }))
-  await until(() => ids(r.owner.notes).includes(1003), 'independent owner chat')
-  await pause(500)
-  const before = ids(r.owner.notes)
-  const root = r.owner.root
-  await r.owner.stop(true)
-  server.lanesOn = false
-  r.owner = await startDaemon(server, { root })
-  server.ownerOnly('inbound_message', liveMessage(row(1004)))
-  await pause(500)
-  assert.deepEqual([before, ids(r.owner.notes), ids(friend.notes)], [[1003], [], [901]])
-  server.lanesOn = true
-  server.stateReply = undefined
-  for (const id of [1001, 1002, 1004]) server.rows.push(storedMessage({ ...row(id), lane }))
-  await until(() => friend.notes.length >= 4, 'person pickup from corrected history', 15000)
-  assert.deepEqual([ids(r.owner.notes), ids(friend.notes)], [[], [901, 1001, 1002, 1004]])
-})
-
-test('a delayed first state read cannot reverse two messages when switching off', options, async t => {
-  const { owner, server, friend } = await rig(t)
-  let calls = 0
-  server.stateReply = (_, res) => { setTimeout(() => { res.writeHead(404); res.end('{}') }, calls++ ? 0 : 600) }
-  for (const id of [1001, 1002]) server.ownerOnly('inbound_message', liveMessage(row(id)))
-  await until(() => owner.notes.length >= 2, 'ordered legacy messages', 5000)
-  assert.deepEqual([ids(owner.notes), ids(friend.notes)], [[1001, 1002], [901]])
-})
-
-test('a reaction and a card alone discover a switch off', options, async t => {
-  const { owner, server, friend } = await rig(t)
-  const card = await postButtons(server, owner, chatId, 'Continue?')
-  server.lanesOn = false
-  react(server, row(1001))
-  answerRow(card, 0, FRIEND, 'shared_recipient')
-  await pause(4500)
-  assert.deepEqual([ids(owner.notes), ids(friend.notes)], [[1001, card.id], [901]])
-})
-
-test('invalid, unchanged and interrupted state responses never release private rows', options, async t => {
-  const { owner, server, friend } = await rig(t)
-  const replies = [200, 304, 200, 503, 0]
-  server.stateReply = (_, res) => {
-    const status = replies.shift() ?? 503
-    if (!status) { res.destroy(); return }
-    res.writeHead(status, { ETag: '"same"', 'content-type': 'application/json' })
-    res.end(JSON.stringify(replies.length === 4 ? { assistants: [{ assistantId: ASSISTANT, lanesOn: true }] } : {}))
-  }
-  for (let i = 0; i < 6; i++) {
-    server.ownerOnly('inbound_message', liveMessage({ ...row(1010 + i, 610 + i), ...(i === 4 ? { standing: undefined } : {}), ...(i === 5 ? { lane: 'owner' } : {}) }))
-    await pause(100)
-  }
-  // Force a real catch-up. A healthy socket can idle for a full sweep
-  // between history reads, so a fixed sleep never proved this row was held.
-  server.holdConnections(true)
-  server.cut()
-  server.rows.push(storedMessage(row(1020)))
-  const file = join(owner.root, 'home', '.bgos-agent', String(ASSISTANT), 'lane-delivery', 'delivery.json')
-  await until(() => JSON.parse(readFileSync(file, 'utf8')).rows.some((entry: any) => entry.messageId === 1020), 'poll row on the durable line', 14000)
-  server.holdConnections(false)
-  await until(() => server.connected() === 2 && !replies.length, 'both sessions reconnected and fault sequence complete', 12000)
-  assert.deepEqual([ids(owner.notes), ids(friend.notes)], [[], [901]])
-  server.stateReply = undefined
-  server.lanesOn = false
-  await until(() => owner.notes.length >= 7, 'a valid off answer releases all rows', 15000)
-    .catch(() => assert.fail('released ids ' + JSON.stringify(ids(owner.notes))))
-  assert.deepEqual(ids(owner.notes).sort(), [1010, 1011, 1012, 1013, 1014, 1015, 1020])
-})
-
-test('an interrupted state read holds text, edits and reactions together until switch-off', options, async t => {
-  const { owner, server, friend } = await rig(t)
-  server.stateReply = (_, res) => { res.writeHead(503); res.end() }
-  const original = liveMessage(row(1100))
-  const edited = { ...original, editedAt: new Date(Date.now() + 1000).toISOString(), text: 'corrected fixture' }
-  server.ownerOnly('inbound_message', original)
-  server.ownerOnly('message_edited', edited)
-  server.ownerOnly('message_edited', edited)
-  react(server, row(1101))
-  server.ownerOnly('inbound_message', liveMessage(row(1102)))
-  await pause(700)
-  assert.deepEqual([ids(owner.notes), ids(friend.notes)], [[], [901]])
-  server.stateReply = undefined
-  server.lanesOn = false
-  await until(() => ids(owner.notes).includes(1102), 'ordered release', 12000)
-  assert.deepEqual([ids(owner.notes), ids(friend.notes)], [[1100, 1100, 1101, 1102], [901]])
-  assert.equal(owner.notes[1]?.meta.event_type, 'message_edited')
-  assert.match(owner.notes[1]!.content, /corrected fixture/)
-})
-
 test('verified owner thread frames receive one owner answer and a discarded browser gives one person notice', options, async t => {
   const { server, owner, friend } = await rig(t)
   const target = { agentRoot: join(owner.root, 'home', '.bgos-agent'), assistantId: ASSISTANT, userId: FRIEND }
@@ -191,25 +98,273 @@ test('verified owner thread frames receive one owner answer and a discarded brow
   assert.deepEqual([ids(owner.notes), ids(friend.notes)], [[], [901]])
 })
 
-test('a later stamped socket message cannot pass a private row waiting on history', options, async t => {
-  const { server, owner, friend } = await rig(t)
-  server.stateReply = (_, res) => { res.writeHead(503); res.end() }
-  server.ownerOnly('inbound_message', liveMessage(row(1200)))
-  await until(() => server.requests.includes('GET integrations/lanes/state'), 'first retry')
-  server.emit('inbound_message', liveMessage({ ...row(1201), lane }))
+const positions = (root: string) => join(root, 'home', '.bgos-agent', String(ASSISTANT), 'lane-delivery')
+const waitFile = (root: string) => join(positions(root), chatId + '.wait')
+const retry = 'Your last message did not reach the agent. Please send it again.'
+const laneRow = (id: number, by = FRIEND) => ({ ...storedMessage({ ...row(id), by, lane }), created_at: new Date().toISOString() })
+const unavailable: PretendServer['stateReply'] = (_, res) => { res.writeHead(503); res.end() }
+function store(server: PretendServer, id: number) {
+  server.rows.push(storedMessage(row(id)))
+  server.ownerOnly('inbound_message', liveMessage(row(id)))
+}
+
+async function reconnect(server: PretendServer) {
+  const before = server.connections()
+  server.cut()
+  await until(() => server.connections() > before && server.connected() === 2, 'both sockets again', 12000)
+}
+
+for (const deleted of [false, true]) test('a person reads independently after a failed check, deleted=' + deleted, options, async t => {
+  const { owner, friend, server } = await rig(t)
+  server.stateReply = unavailable
+  server.ownerOnly('inbound_message', liveMessage(row(1001)))
+  await pause(350)
+  server.stateReply = undefined
+  if (!deleted) server.laneRows.push(laneRow(1001))
+  else server.emit('message_deleted', { assistantId: ASSISTANT, chatId, messageId: 1001 })
+  if (deleted) await reconnect(server)
+  else await until(() => ids(friend.notes).includes(1001), 'the regular person poll without reconnecting', 38000)
+  for (const id of [1002, 1003]) server.emit('inbound_message', liveMessage({ ...row(id), lane }))
+  await until(() => ids(friend.notes).includes(1003), 'later messages', 5000)
   await pause(400)
-  assert.deepEqual([ids(owner.notes), ids(friend.notes)], [[], [901]])
-  server.rows.push(storedMessage({ ...row(1200), lane }))
-  await until(() => friend.notes.length >= 3, 'both messages placed', 12000)
-  await pause(700)
-  assert.deepEqual([ids(owner.notes), ids(friend.notes)], [[], [901, 1200, 1201]])
+  assert.deepEqual(ids(friend.notes), deleted ? [901, 1002, 1003] : [901, 1001, 1002, 1003])
+  assert.deepEqual(ids(owner.notes), [])
+  assert.ok(!existsSync(waitFile(owner.root)))
+  assert.ok(!existsSync(join(positions(owner.root), 'delivery.json')))
 })
 
-test('a corrected row handed over as a message arrives before the next message', options, async t => {
+test('a stopped person gets one resend notice per switch and the next messages go through', options, async t => {
+  const r = await rig(t)
+  const { server, friend } = r
+  await friend.client.close()
+  const notices = () => server.sent.filter(s => s.body.text === retry).map(s => s.body.chatId)
+  for (const start of [1001, 1011]) {
+    server.lanesOn = true
+    server.emit('lanes_state', { assistants: [{ assistantId: ASSISTANT, lanesOn: true }] })
+    const message = liveMessage({ ...row(start), lane })
+    server.ownerOnly('inbound_message', message)
+    server.ownerOnly('inbound_message', message)
+    await pause(250)
+    // A history read might not carry the live stamp.
+    server.rows.push(storedMessage(row(start)))
+    server.lanesOn = false
+    for (const id of [start + 1, start + 2, start + 3]) store(server, id)
+    await until(() => ids(r.owner.notes).includes(start + 3), 'ordinary messages after switch', 4500)
+    await until(() => notices().length === (start === 1001 ? 1 : 2), 'one notice per switch', 4000)
+    assert.deepEqual(ids(r.owner.notes), [start + 1, start + 2, start + 3])
+    const root = r.owner.root
+    await r.owner.stop(true)
+    r.owner = await startDaemon(server, { root })
+    server.cut()
+    await until(() => server.connected() === 1, 'owner reconnect')
+    await pause(500)
+    assert.ok(!ids(r.owner.notes).includes(start))
+    r.owner.notes.length = 0
+  }
+  assert.deepEqual(notices(), [chatId, chatId])
+})
+
+test('a person who took the private message needs no resend notice', options, async t => {
+  const { server, friend, owner } = await rig(t)
+  server.emit('inbound_message', liveMessage({ ...row(1001), lane }))
+  await until(() => ids(friend.notes).includes(1001), 'delivered')
+  server.lanesOn = false
+  store(server, 1002)
+  await until(() => ids(owner.notes).includes(1002), 'first ordinary message', 5000)
+  await pause(400)
+  assert.deepEqual(ids(owner.notes), [1002])
+  assert.ok(!server.sent.some(s => s.body.text === retry))
+})
+
+test('a forward seen only by the person stays private in unstamped history after reconnect', options, async t => {
   const { server, owner, friend } = await rig(t)
-  server.ownerOnly('inbound_message', { ...liveMessage({ ...row(1300), lane }), editedAt: new Date().toISOString() })
-  server.ownerOnly('inbound_message', liveMessage({ ...row(1301), lane }))
-  await until(() => friend.notes.length >= 3, 'both handoffs', 12000)
+  server.laneRows.push(laneRow(1001, OWNER))
+  await reconnect(server)
+  await until(() => ids(friend.notes).includes(1001), 'forward in the person list', 5000)
+  server.lanesOn = false
+  server.rows.push(storedMessage({ ...row(1001), by: OWNER }), storedMessage(row(1002)))
+  await reconnect(server)
+  await until(() => ids(owner.notes).includes(1002), 'ordinary message on the next connection', 12000)
+  assert.deepEqual(ids(owner.notes), [1002])
+  assert.ok(!server.sent.some(s => s.body.text === retry))
+})
+
+test('replay below a skipped message stays delivered and recovery uses the server copy', options, async t => {
+  const { server, owner } = await rig(t, false)
+  store(server, 1001)
+  await until(() => ids(owner.notes).includes(1001), 'first ordinary row', 4000)
+  server.emit('lanes_state', { assistants: [{ assistantId: ASSISTANT, lanesOn: true }] })
+  server.stateReply = unavailable
+  store(server, 1002)
+  server.ownerOnly('inbound_message', liveMessage(row(1001)))
+  store(server, 1003)
+  await pause(450)
+  assert.deepEqual(ids(owner.notes), [1001])
+  server.rows.find(m => m.id === 1002)!.text = 'fresh from the server'
+  server.stateReply = undefined
+  await until(() => ids(owner.notes).includes(1003), 'in order from the server', 9000)
+  await pause(300)
+  assert.deepEqual(ids(owner.notes), [1001, 1002, 1003])
+  assert.match(owner.notes[1]!.content, /fresh from the server/)
+  assert.ok(server.reads.some(u => u.pathname.endsWith('/messages') && u.searchParams.get('afterId') === '1001'))
+})
+
+test('a delayed off answer reads past a deletion and delivers the remaining rows in order', options, async t => {
+  const { server, owner } = await rig(t)
+  server.stateReply = (_, res) => { setTimeout(() => { res.writeHead(404); res.end('{}') }, 600) }
+  for (const id of [1001, 1002, 1003]) store(server, id)
+  server.rows.splice(server.rows.findIndex(m => m.id === 1001), 1)
+  await until(() => ids(owner.notes).includes(1003), 'the remaining rows', 5000)
+  assert.deepEqual(ids(owner.notes), [1002, 1003])
+})
+
+test('an edit comes from history and a repeated live reaction is heard once after confirmation', options, async t => {
+  const { server, owner } = await rig(t, false)
+  store(server, 1001)
+  await until(() => ids(owner.notes).includes(1001), 'original')
+  server.stateReply = unavailable
+  server.emit('lanes_state', { assistants: [] })
+  edit(server, { ...row(1001), text: 'corrected fixture' })
+  react(server, row(1002))
+  await pause(500)
+  assert.deepEqual(ids(owner.notes), [1001])
+  server.stateReply = undefined
+  server.emit('lanes_state', { assistants: [{ assistantId: ASSISTANT, lanesOn: false }] })
+  await until(() => owner.notes.length >= 2, 'edit from the server', 5000)
+  for (let i = 0; i < 2; i++) react(server, row(1002))
+  await until(() => ids(owner.notes).includes(1002), 'live reaction')
+  await pause(350)
+  assert.deepEqual(ids(owner.notes), [1001, 1001, 1002])
+  assert.equal(owner.notes[1]?.meta.event_type, 'message_edited')
+  assert.match(owner.notes[1]!.content, /corrected fixture/)
+})
+
+test('an unknown destination leaves only the lowest position, warns both chats once and survives restart', options, async t => {
+  const r = await rig(t)
+  const { server } = r
+  const root = r.owner.root
+  server.stateReply = unavailable
+  for (const id of [1002, 1001, 1003]) store(server, id)
+  server.ownerOnly('inbound_message', liveMessage({ ...row(1004, ownerChat), by: OWNER, standing: 'owner' }))
+  await until(() => ids(r.owner.notes).includes(1004), 'unrelated owner chat')
+  await pause(400)
+  assert.deepEqual(ids(r.owner.notes), [1004])
+  assert.equal(Number(readFileSync(waitFile(root), 'utf8')), 1001)
+  for (const f of readdirSync(positions(root), { withFileTypes: true })) {
+    if (f.isFile()) assert.doesNotMatch(readFileSync(join(positions(root), f.name), 'utf8'), /private fixture|Sample Person|user_samplefriend/)
+  }
+  await r.owner.stop(true)
+  const old = new Date(Date.now() - 601000)
+  utimesSync(waitFile(root), old, old)
+  server.lanesOn = false
+  r.owner = await startDaemon(server, { root })
+  const warnings = () => server.sent.filter(s => s.path === 'send-message')
+  await until(() => warnings().length >= 2, 'both fixed notices', 5000)
+  await r.owner.stop(true)
+  r.owner = await startDaemon(server, { root })
+  await pause(700)
+  assert.deepEqual(warnings().map(s => s.body.chatId).sort(), [ownerChat, chatId])
+  for (const s of warnings()) assert.doesNotMatch(s.body.text, /fixture|user_|\d/)
+  assert.deepEqual(ids(r.owner.notes), [])
+  server.stateReply = undefined
+  await until(() => ids(r.owner.notes).includes(1003), 'recovery after warning', 8000)
+  assert.deepEqual(ids(r.owner.notes), [1001, 1002, 1003])
+})
+
+for (const broken of ['', '{', '{"v":1,"rows":[{"raw":{"text":"obsolete"}}],"on":true}']) {
+  test('obsolete handoffs are removed without playback, old file length ' + broken.length, options, async t => {
+    const r = await rig(t)
+    const { server } = r
+    const root = r.owner.root
+    await r.friend.client.close()
+    await r.owner.stop(true)
+    const dir = positions(root)
+    mkdirSync(dir, { recursive: true })
+    for (const name of ['delivery.json', 'heads.json']) writeFileSync(join(dir, name), broken)
+    writeFileSync(join(r.friend.paths.stateDir, 'waiting-for-earlier.json'), broken)
+    writeFileSync(join(r.friend.paths.stateDir, 'delivery-receipts.json'), '{}')
+    writeFileSync(join(r.friend.paths.stateDir, 'cursor.json'), broken)
+    writeFileSync(waitFile(root), broken)
+    server.lanesOn = false
+    server.stateReply = unavailable
+    r.owner = await startDaemon(server, { root })
+    r.friend = await person(server, root)
+    server.emit('inbound_message', liveMessage({ ...row(1002), lane }))
+    store(server, 1003)
+    await until(() => ids(r.friend.notes).includes(1002), 'fresh person message', 4000)
+    await pause(350)
+    assert.deepEqual(ids(r.owner.notes), [])
+    for (const name of ['delivery.json', 'heads.json']) assert.ok(!existsSync(join(dir, name)))
+    assert.ok(!existsSync(join(r.friend.paths.stateDir, 'waiting-for-earlier.json')))
+    for (const file of ['cursor.json', 'delivery-receipts.json']) {
+      assert.ok(readdirSync(r.friend.paths.stateDir).some(name => name.startsWith(file + '.') && name.endsWith('.bad')))
+    }
+    assert.ok(readdirSync(dir).some(name => name.includes('.bad')))
+    assert.match(r.owner.log(), /unreadable.*position/i)
+  })
+}
+
+test('a person accepts the owner as author on live and polled forwards only for their lane', options, async t => {
+  const { server, friend, owner } = await rig(t)
+  server.laneRows.push(laneRow(1001, OWNER), laneRow(1002, MEMBER))
+  await reconnect(server)
+  for (const [i, by] of [OWNER, MEMBER, FRIEND].entries()) {
+    server.emit('inbound_message', liveMessage({ ...row(1003 + i), by, lane }))
+  }
+  await until(() => ids(friend.notes).includes(1005), 'the last turn', 5000)
+  assert.deepEqual([ids(owner.notes), ids(friend.notes)], [[], [901, 1001, 1003, 1005]])
+})
+
+test('a corrected row from the person list arrives before the next message and stale actions stay silent', options, async t => {
+  const { server, owner, friend } = await rig(t)
+  const old = new Date(Date.now() - 40 * 86400000).toISOString()
+  server.laneRows.push({ ...laneRow(1298), created_at: old, editedAt: old },
+    { ...laneRow(1299), created_at: old, answeredAt: old, answerPayload: { answeredByUserId: FRIEND, buttonText: 'old' } },
+    { ...laneRow(1300), editedAt: new Date().toISOString() }, laneRow(1301))
+  await reconnect(server)
+  await until(() => ids(friend.notes).includes(1301), 'person history', 5000)
   assert.deepEqual([ids(owner.notes), ids(friend.notes)], [[], [901, 1300, 1301]])
   assert.equal(friend.notes[1]?.meta.event_type, 'message_edited')
 })
+
+test('a reaction and a card alone discover a switch off', options, async t => {
+  const { owner, server, friend } = await rig(t)
+  const card = await postButtons(server, owner, chatId, 'Continue?')
+  server.lanesOn = false
+  react(server, row(1001))
+  answerRow(card, 0, FRIEND, 'shared_recipient')
+  await pause(4500)
+  assert.deepEqual([ids(owner.notes), ids(friend.notes)], [[1001, card.id], [901]])
+})
+
+for (const fault of ['late', '304', '500', 'cut', 'wrong type', 'empty', 'other agent']) {
+  test('no private delivery before confirmed off across restart with ' + fault, options, async t => {
+    const r = await rig(t)
+    const { server, friend } = r
+    server.stateReply = (_, res) => {
+      if (fault === 'cut') return res.destroy() as any
+      if (fault === 'late') return
+      const status = Number(fault) || 200
+      res.writeHead(status, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ assistants: fault === 'empty' ? [] : [{
+        assistantId: fault === 'other agent' ? ASSISTANT + 1 : ASSISTANT, lanesOn: fault === 'wrong type' ? 'false' : false,
+      }] }))
+    }
+    store(server, 1001)
+    await pause(300)
+    assert.deepEqual(ids(r.owner.notes), [])
+    const root = r.owner.root
+    await r.owner.stop(true)
+    server.lanesOn = false
+    r.owner = await startDaemon(server, { root })
+    store(server, 1002)
+    react(server, row(1002))
+    server.ownerOnly('message_edited', { ...liveMessage(row(1001)), text: 'updated', editedAt: new Date().toISOString() })
+    await pause(400)
+    assert.deepEqual([ids(r.owner.notes), ids(friend.notes)], [[], [901]])
+    server.stateReply = undefined
+    server.emit('lanes_state', { assistants: [{ assistantId: ASSISTANT, lanesOn: false }] })
+    await until(() => ids(r.owner.notes).includes(1002), 'confirmed off', 5000)
+    assert.deepEqual(ids(r.owner.notes), [1001, 1002])
+  })
+}

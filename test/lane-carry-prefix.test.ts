@@ -32,7 +32,7 @@ function home() {
 function project(config: string, cwd: string): string {
   const dir = join(config, 'projects', mungeSessionCwd(cwd))
   mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 's.jsonl'), cwd)
+  writeFileSync(join(dir, 's.jsonl'), JSON.stringify({ cwd }))
   return dir
 }
 
@@ -97,3 +97,22 @@ for (const ids of [['user_A_B', 'user_A-B'], ['user_A-B', 'user_A_B']]) {
     } finally { h.done() }
   })
 }
+
+test('a missing neighbour does not give its history to another project with the same name', async () => {
+  const h = home()
+  try {
+    const { openLaneFoldersCarried } = await import('../lib/lane-carry.mjs')
+    const userId = 'user_A_B'
+    const paths = c.lanePaths({ home: h.root, assistantId: AGENT, userId })
+    const mine = join(paths.legacyLaneDir, 'work')
+    const other = join(paths.peopleDir, 'user_A-B', 'work')
+    const config = join(h.root, 'owner-config')
+    mkdirSync(mine, { recursive: true })
+    const shared = project(config, mine)
+    writeFileSync(join(shared, 'other.jsonl'), JSON.stringify({ cwd: other }) + '\n')
+    const result = openLaneFoldersCarried({ paths, userId, fs: nodeFs, home: h.root, ownerConfigDir: config })
+    assert.equal(result.carried, 0)
+    assert.ok(existsSync(join(shared, 'other.jsonl')))
+    assert.ok(!existsSync(join(config, 'projects', mungeSessionCwd(paths.workDir))))
+  } finally { h.done() }
+})

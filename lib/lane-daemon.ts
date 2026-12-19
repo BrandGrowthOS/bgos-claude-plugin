@@ -10,7 +10,7 @@
  *     token: its only credential is the lane session it mints with the single
  *     use ticket the owner's daemon left in the lane's state folder;
  *   - it never takes the agent's pairing lock, so a recipient's process can
- *     never become the agent's active daemon (design 4.2 step 4);
+ *     never become the agent's active daemon;
  *   - it serves one tool, `reply`, and confines every local path that tool is
  *     handed to the lane's working folder (realpath, so no symlink escapes);
  *   - it delivers a turn ONLY when the backend stamped it for this lane
@@ -157,7 +157,7 @@ export function normaliseLaneDelivery(raw: unknown): LaneDelivery | null {
  */
 export function laneDeliveryGate(
   raw: unknown,
-  lane: { userId: string; assistantId: string },
+  lane: { userId: string; assistantId: string; isOwner?: (author: string) => boolean },
 ): { deliver: true; delivery: LaneDelivery } | { deliver: false; reason: string } {
   const verdict = personLaneVerdict(raw, lane)
   if (!verdict.deliver) return { deliver: false, reason: `lane_misroute ${verdict.reason} stamp=${verdict.stamp ?? 'none'}` }
@@ -266,8 +266,7 @@ export function selectLaneBacklog(
 
 /**
  * The lane's inbox state, persisted in its own state folder
- * (`~/.bgos-plugin-state/<id>/lanes/<laneUserKey>/cursor.json`, design 4.2 "Crash
- * mid turn"). `cursor` only moves on the poll (rows come back in order there;
+ * (`~/.bgos-plugin-state/<id>/lanes/<laneUserKey>/cursor.json`). `cursor` only moves on the poll (rows come back in order there;
  * a socket frame can arrive ahead of an earlier row), `delivered` remembers
  * what Claude was handed so a relaunch never hands it twice, and `pending` is
  * what was handed and not yet answered, which a relaunch re-offers.

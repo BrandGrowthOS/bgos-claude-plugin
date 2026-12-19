@@ -444,12 +444,11 @@ test('openPersonFill hands its entries to one commit', () => {
 })
 
 /**
- * The shared test vector for the account code (the app builder uses the same
- * formula and the same vector): the first 20 hex characters, in groups of 4,
+ * The account code uses the first 20 hex characters, in groups of 4,
  * of sha256(JSON.stringify(["hoai-owner-account-v1", ownerId, accountPublic])).
  */
 test('the account code test vector', () => {
-  assert.equal(ownerAccountCode('user_2xKc0wner', 'dCdN_F83ybX_Kh5E_bt8cmqPb6TKY3Gut1DFn0zX9jM'), 'f0e4 3307 6e27 42b2 ebb7')
+  assert.equal(ownerAccountCode('user_fixtureOwner', 'dCdN_F83ybX_Kh5E_bt8cmqPb6TKY3Gut1DFn0zX9jM'), 'b3ca 2ab6 bfd4 0b74 6255')
 })
 
 test('a fill of a person\'s own login raises the owner\'s revision floor to the owner vault it verified, so an older one cannot come back', async () => {

@@ -167,7 +167,7 @@ import { recordKnownGood } from './lib/known-good-store.mjs'
 import { LANE_MEMORY_RPC_TOKEN, ownerAnnounceRefused, ownerLaneVerdict, ownerToolRefused, laneDestination, readLaneStamp } from './lib/lane-core.mjs'
 import { classifyMemoryFrame, laneMemoryAnswer, LaneMemoryRpcHandler } from './lib/lane-memory-rpc.ts'
 import { laneCliSupport } from './lib/lane-cli-probe.mjs'
-import { LaneDeliveryLine, type Envelope, type LaneKind } from './lib/lane-routing.ts'
+import { LanePositions, eventKey, type Envelope, type LaneKind } from './lib/lane-routing.ts'
 import { drainLaneEvents, handleLaneRevoked, handleLaneWake, lanesOnFor, supervisorEnv, sweepUnsafePersonLanes } from './lib/lane-owner.js'
 import { claudeCandidates } from './lib/claude-binary.mjs'
 import {
@@ -3700,7 +3700,7 @@ function destination({ raw, chatId, kind }: Envelope) {
   const sender = readServerSenderMeta(raw)
   const who = kind === 'tap' ? readTapperUserId(answer) : kind === 'reaction' ? raw.reactorUserId ?? raw.reactor_user_id : privateSenderUserId(raw)
   return laneDestination({
-    lanesOn: lanesOnForThisAgent, stamp: readLaneStamp(raw),
+    lanesOn: true, stamp: readLaneStamp(raw),
     chatIsOwners: chatOwnership.isOwners(chatId),
     chatIsOthers: chatOwnership.isOthers(chatId),
     chatIsMultiParty: groupChatIds.has(chatId) || meetingChatIds.has(chatId) || isGroupChatDelivery(raw) || readMeetingContext(raw) !== null,
@@ -3711,11 +3711,31 @@ function destination({ raw, chatId, kind }: Envelope) {
   })
 }
 
-function holdLaneRow(kind: LaneKind, chatId: string, messageId: number, data: unknown): boolean {
-  if (!chatId || !Number.isSafeInteger(messageId)) return true
+function holdLaneRow(kind: LaneKind, chatId: string, messageId: number, data: unknown, replay = false): boolean {
+  if (!/^[1-9]\d*$/.test(chatId) || !Number.isSafeInteger(messageId) || messageId <= 0) return true
   const raw = data as Record<string, any>
   if ([raw.assistantId, raw.assistant_id].some(id => id != null && String(id) !== String(ASSISTANT_ID))) return true
-  return laneLine.hold({ kind, chatId, messageId, raw })
+  const stamp = readLaneStamp(raw)
+  if (stamp !== null && stamp !== 'owner') {
+    if (kind === 'message' && /^person:[A-Za-z0-9_-]{1,128}$/.test(stamp)) {
+      lanePositions.stamp(chatId, messageId)
+      if (lanesOnForThisAgent !== true) void refreshLanesState()
+    }
+    return true
+  }
+  if (kind === 'message' && forwardedMessageIds.has(messageId)) return true
+  if (messageId <= Math.abs(lanePositions.stamped.get(chatId) ?? 0)) return true
+  if (destination({ kind, chatId, messageId, raw }) === 'OWNER') return false
+  // A full history poll checks known originals for edits. An unchanged
+  // original is not an earlier skipped message.
+  if (kind === 'edit' && lanesOnForThisAgent !== false && humanMessageEdits.sameText(chatId, messageId, raw.text)) return true
+  if (lanesOnForThisAgent === false && (replay || kind !== 'message' || !lanePositions.skipped.has(chatId))) return false
+  // Recheck an unstamped delivery even when the last answer was on. The
+  // server does not send a socket event when it switches off.
+  lanePositions.skip(chatId, messageId)
+  if (recovering.has(chatId)) readAgain.add(chatId)
+  else void refreshLanesState()
+  return true
 }
 
 /**
@@ -3732,7 +3752,7 @@ function holdLaneRow(kind: LaneKind, chatId: string, messageId: number, data: un
 function announceRefusedIn(chatId: string, tapperUserId: string | null = null, tapperStanding: unknown = null): boolean {
   const sharedByMany = groupChatIds.has(chatId) || meetingChatIds.has(chatId)
   return ownerAnnounceRefused({
-    lanesOn: lanesOnForThisAgent,
+    lanesOn: lanesOnForThisAgent !== false,
     chatIsOthers: chatOwnership.isOthers(chatId) && !sharedByMany,
     chatIsMain: mainChatIds.includes(chatId),
     chatIsMultiParty: sharedByMany,
@@ -3749,12 +3769,12 @@ function announceRefusedIn(chatId: string, tapperUserId: string | null = null, t
  * except where the card for an email send reads it for itself.
  */
 function requestTurnNow(): PermissionTurn | null | undefined {
-  return lanesOnForThisAgent ? snapshotPermissionTurn(privateTurns.current({ markerPaths: PRIVATE_MARKER_PATHS })) : undefined
+  return lanesOnForThisAgent !== false ? snapshotPermissionTurn(privateTurns.current({ markerPaths: PRIVATE_MARKER_PATHS })) : undefined
 }
 
 /** The same for a group lane's prompt, which no turn of the owner's session raised. */
 function groupRequestTurn(): null | undefined {
-  return lanesOnForThisAgent ? null : undefined
+  return lanesOnForThisAgent !== false ? null : undefined
 }
 
 /** Pending permission requests waiting for user verdict from BGOS chat. */
@@ -4539,7 +4559,7 @@ function handlePermissionRequest(params: PermissionRequestParams): Promise<void>
   // the owner's turn gets its card in its own chat when that chat can take it.
   const requestTurn = groupPermissionVerdicts.has(request_id) ? groupRequestTurn() : requestTurnNow()
   if (ownerToolRefused({
-    lanesOn: lanesOnForThisAgent,
+    lanesOn: lanesOnForThisAgent !== false,
     chatIsRecipients: !!requestTurn?.chatId && mainChatIds.includes(requestTurn.chatId) && chatOwnership.isOthers(requestTurn.chatId),
     chatIsMultiParty: !!requestTurn?.chatId && (groupChatIds.has(requestTurn.chatId) || meetingChatIds.has(requestTurn.chatId)),
     actingUserId: requestTurn?.actingUserId,
@@ -10715,7 +10735,8 @@ function advanceChatCursor(chatId: string, id: number, adopt = false): void {
   // This daemon's own advance never goes to or past an email whose files are
   // still downloading, or one it let go undelivered (emailFileSavesFor). An
   // adopted value (the shared file, see adoptChatCursor) is never clamped.
-  if (!adopt) id = laneLine.clamp(chatId, emailCursorHolds.clamp(chatId, id))
+  if (!adopt && lanePositions.skipped.has(chatId)) return
+  if (!adopt) id = emailCursorHolds.clamp(chatId, id)
   const seen = chatLastSeen.get(chatId) ?? 0
   if (id <= seen) return
   chatLastSeen.set(chatId, id)
@@ -13370,12 +13391,12 @@ function pendingLoginMethodCard(chatId: string): LoginMethodCard | null {
 /** Shared sign-in claim for direct, history and stream delivery. */
 function deliverLoginMethodAnswer(
   chatId: string, messageId: number, raw: unknown,
-  callbackData: string, clickerUserId: string | null, via: 'poll' | 'stream', placed = false,
+  callbackData: string, clickerUserId: string | null, via: 'poll' | 'stream',
 ): void {
   const card = pendingLoginMethodCard(chatId)
   if (!card || card.messageId !== messageId) return
   if (updateDrainMode || !lockHeld || humanMessageEdits.isChatDeleted(chatId)) return
-  if (!placed && holdLaneRow('tap', chatId, messageId, raw)) return
+  if (holdLaneRow('tap', chatId, messageId, raw)) return
   // Claim synchronously, before any controller effect can notify or start a child.
   settleLoginMethodCard(card)
   rememberAnnouncedClick(messageId)
@@ -13541,12 +13562,12 @@ function watchOpenCards(nowMs: number): void {
 }
 
 /** Direct and history reads share the same claim and nested message lane check. */
-function announcePostedButtonAnswer(chatId: string, m: ChatMessage, placed = false): void {
+function announcePostedButtonAnswer(chatId: string, m: ChatMessage): void {
   const mm = m.message
   const card = postedButtonCards.get(mm.id)
   if (!card || card.chatId !== chatId || String(mm.chatId) !== chatId || card.settled || mm.sender !== 'assistant') return
   if (updateDrainMode || !lockHeld || humanMessageEdits.isChatDeleted(chatId)) return
-  if (mm.answeredAt && !placed && holdLaneRow('tap', chatId, mm.id, mm)) return
+  if (mm.answeredAt && holdLaneRow('tap', chatId, mm.id, mm)) return
   if (!mm.answeredAt) {
     if (!(m.messageOptions ?? []).length) settlePostedButtonCard(mm.id)
     return
@@ -13588,7 +13609,8 @@ function announcePostedButtonAnswer(chatId: string, m: ChatMessage, placed = fal
     }), { action: { chatId: String(chatId), userId: readTapperUserId(payload) }, quiet: readTapperUserId(payload) === USER_ID ? { carried: true } : null })).catch((err) => log(`Failed to deliver button_clicked to Claude: ${err}`))
 }
 
-async function pollChat(chatId: string): Promise<void> {
+async function pollChat(chatId: string, from?: number): Promise<void> {
+  if (from === undefined && recovering.has(chatId)) return
   const loginCard = pendingLoginMethodCard(chatId)
   const pendingButtonCard = hasPendingPostedButtonCard(chatId)
   const freshButtonCard = hasPendingPostedButtonCard(chatId, true)
@@ -13618,7 +13640,7 @@ async function pollChat(chatId: string): Promise<void> {
   // cursor exists: the unanswered-inline-button baseline is in-memory and
   // lost on restart, and a delta window cannot contain the older assistant
   // rows that still have open buttons (see buildChatPollRequest).
-  const isBootPoll = !chatsPolledSinceBoot.has(chatId)
+  const isBootPoll = !from && !chatsPolledSinceBoot.has(chatId)
   // Read ONCE, before the fetch, and used for everything this poll decides
   // about the rows that fetch returns. It used to be read again after the
   // fetch, so a live message that landed while the read was in flight moved
@@ -13630,7 +13652,7 @@ async function pollChat(chatId: string): Promise<void> {
   // branch also looks at the cursor as it stands after the fetch, for
   // owedFrom only.) Under the cursor when a live message moved it past rows no
   // read has returned: see chatReadFloor.
-  const lastSeen = chatReadFloor.get(chatId) ?? chatLastSeen.get(chatId) ?? 0
+  const lastSeen = from !== undefined ? from - 1 : chatReadFloor.get(chatId) ?? chatLastSeen.get(chatId) ?? 0
   // Taken before the fetch for the reason the cursor is: see chatBehindSocket.
   const startedAtEpoch = socketEpoch
   const editReadGeneration = humanMessageEdits.readGeneration
@@ -13643,8 +13665,8 @@ async function pollChat(chatId: string): Promise<void> {
     chatId,
     userId: USER_ID,
     lastSeen,
-    unansweredButtonCount: chatUnansweredButtons.get(chatId)?.size ?? 0,
-    forceFull: isBootPoll || oldestHuman !== undefined || loginCard !== null || pendingButtonCard,
+    unansweredButtonCount: from ? 0 : chatUnansweredButtons.get(chatId)?.size ?? 0,
+    forceFull: isBootPoll || (!from && (oldestHuman !== undefined || loginCard !== null || pendingButtonCard)),
   })
   // The email cursor holds this batch took (emailFileSavesFor), let go when it ends.
   const pollEmailReleases: Array<() => void> = []
@@ -13652,7 +13674,7 @@ async function pollChat(chatId: string): Promise<void> {
     const raw = await bgosGet(req.path, {
       cacheKey: req.cacheKey,
       callerAssistantId: ASSISTANT_ID,
-      ...(loginCard || freshButtonCard ? { conditional: false } : {}),
+      ...(from || loginCard || freshButtonCard ? { conditional: false } : {}),
     })
     // 304: byte-identical to a response we already fully processed.
     if (isNotModified(raw)) {
@@ -13660,7 +13682,9 @@ async function pollChat(chatId: string): Promise<void> {
       return
     }
     const firstPage = raw as ChatHistoryResponse
+    if (from && (!Array.isArray(firstPage.messages) || lanesOnForThisAgent !== false)) return
     if (!firstPage.messages?.length) {
+      if (from) finishLaneRead(chatId, from)
       noteChatReadAtEpoch(chatId, startedAtEpoch)
       // A chat read empty has been read: every row that lands from now on is new.
       // It gets a cursor to say so, and one that survives a restart, so its next
@@ -13752,6 +13776,7 @@ async function pollChat(chatId: string): Promise<void> {
     // the lock during it, or during a read of one page, delivers nothing and moves
     // no cursor. The catch below drops the validator, so whoever reads next gets rows.
     if (updateDrainMode || !lockHeld) throw new Error('stood down during a catch up read')
+    if (from && lanesOnForThisAgent !== false) return
 
     // Messages are returned oldest → newest by message id. Make sure we
     // operate on a stable ordered copy (defensive; the backend already
@@ -14238,7 +14263,7 @@ async function pollChat(chatId: string): Promise<void> {
       // Group threads: a group's message goes to its own lane first; its backlog rows wait for one turn.
       if (routeGroupPollRow(msg, isBacklog ? groupPollBacklog : null)) continue
       // The second lock (person lanes), on the poll as on the socket.
-      if (!forwardedMessageIds.has(msg.message.id) && holdLaneRow('message', chatId, msg.message.id, { ...msg.message, files: msg.messageFiles })) continue
+      if (!forwardedMessageIds.has(msg.message.id) && holdLaneRow('message', chatId, msg.message.id, msg.message, from !== undefined)) continue
       const pollLaneVerdict = ownerLaneVerdict(msg.message)
       if (!pollLaneVerdict.deliver) {
         noteLaneMisroute('poll', msg.message.id, pollLaneVerdict.stamp)
@@ -14717,8 +14742,9 @@ async function pollChat(chatId: string): Promise<void> {
     // this advance treats as handled.
     emailCursorHolds.settle(chatId, maxId)
     const readUpTo = advanceCursor({ lastSeen, maxId, pendingEmptyIds: pendingIds })
+    if (from) finishLaneRead(chatId, from)
     advanceChatCursor(chatId, readUpTo)
-    settleChatReadFloor(chatId, readUpTo)
+    if (!lanePositions.skipped.has(chatId)) settleChatReadFloor(chatId, readUpTo)
 
     // Only now (everything processed without throwing) does this chat's boot
     // poll count as done; an error path retries as a boot poll so offline
@@ -18543,8 +18569,8 @@ async function waitForHumanEditCatchup(chatId: string): Promise<boolean> {
 }
 
 /** Deliver a replacement without executing commands from its quoted words. */
-async function forwardHumanEdit(view: StreamMessageView, transport: 'poll' | 'ws' | 'stream', readGeneration?: number, placed = false): Promise<boolean> {
-  if (!placed && holdLaneRow('edit', view.chatId, view.messageId, view.raw)) return false
+async function forwardHumanEdit(view: StreamMessageView, transport: 'poll' | 'ws' | 'stream', readGeneration?: number): Promise<boolean> {
+  if (holdLaneRow('edit', view.chatId, view.messageId, view.raw)) return false
   if (!channelArmed || updateDrainMode || humanMessageEdits.isDeleted(view) || !ownerLaneVerdict(view.raw).deliver) return false
   if (transport !== 'poll' && !await waitForHumanEditCatchup(view.chatId)) return false
   return humanMessageEdits.deliverEdit(view, async (edited, originalMeta) => {
@@ -18741,12 +18767,12 @@ function noteLiveFloor(chatId: string, messageId: number): void {
 async function forwardStreamInbound(
   view: StreamMessageView,
   isSystem: boolean,
-  transport: 'stream' | 'poll' = 'stream', placed = false,
+  transport: 'stream' | 'poll' = 'stream',
 ): Promise<void> {
   // Group threads: a group's message goes to its own lane first.
   if (routeGroupStreamView(view, transport)) return
   // The second lock (person lanes), on the stream as on the socket and poll.
-  if (!placed && holdLaneRow('message', view.chatId, view.messageId, view.raw)) return
+  if (holdLaneRow('message', view.chatId, view.messageId, view.raw)) return
   const streamLaneVerdict = ownerLaneVerdict(view.raw)
   if (!streamLaneVerdict.deliver) {
     noteLaneMisroute('stream', view.messageId, streamLaneVerdict.stamp)
@@ -19069,7 +19095,7 @@ const roomAgentSettler = createRoomAgentSettler<StreamMessageView & { inboundTra
  * below. `rowUnread` is true only when that row read failed and the tap comes
  * back here to be announced from the stream, never as a private turn.
  */
-function applyStreamButtonsAnswered(update: StreamUpdate, rowUnread = false, placed = false): void {
+function applyStreamButtonsAnswered(update: StreamUpdate, rowUnread = false): void {
   // Stamp receipt before routing so a delayed tap can be traced. Log each reason for dropping it.
   const receivedAtMs = Date.now()
   const authorityAtReceipt = streamAuthority !== null
@@ -19095,7 +19121,7 @@ function applyStreamButtonsAnswered(update: StreamUpdate, rowUnread = false, pla
     log(`button_clicked SKIPPED for the main session: message ${view.messageId} is a group's tap, which only its group lane may take (streamAuthority=${authorityAtReceipt})`)
     return
   }
-  if (!placed && holdLaneRow('tap', chatId, view.messageId, view.raw)) return
+  if (holdLaneRow('tap', chatId, view.messageId, view.raw)) return
   // A question of a pending ask group (lib/ask-tracker.ts), answered however
   // late. Routed BEFORE the button payload check below: an ask answer is
   // { optionId, freeText, skipped } with no button fields, so it used to die
@@ -19139,7 +19165,7 @@ function applyStreamButtonsAnswered(update: StreamUpdate, rowUnread = false, pla
   // its direct read or fresh history will recover it. An older offer's replay
   // must never fall through to the controller while a new card is unbound.
   if ((loginMethodCard?.chatId === chatId && loginMethodCard.messageId === view.messageId) || answer.callbackData.startsWith('login:')) {
-    deliverLoginMethodAnswer(chatId, view.messageId, view.raw, answer.callbackData, answer.clickerUserId, 'stream', placed)
+    deliverLoginMethodAnswer(chatId, view.messageId, view.raw, answer.callbackData, answer.clickerUserId, 'stream')
     return
   }
   const decision = decideButtonsAnswered({
@@ -19752,38 +19778,43 @@ async function initUpdateStream(): Promise<void> {
 
 // ── Person lanes, the owner's side (shared agents Phase 3, P3) ───────────────
 //
-// Only the delivery gate is dormant before the first confirmation. Startup
-// cleanup and connection handling still run.
-const laneLine = new LaneDeliveryLine({
-  dir: pathJoin(homedir(), '.bgos-agent', String(ASSISTANT_ID), 'lane-delivery'),
-  active: () => channelArmed && lockHeld && !updateDrainMode,
-  route: destination, refresh: refreshLanesState, log,
-  history: async ({ chatId, messageId }) => {
-    const page = await bgosGet(`chats/${encodeURIComponent(chatId)}/messages?userId=${USER_ID}&afterId=${messageId - 1}&beforeId=${messageId + 1}&limit=1`, { conditional: false }) as ChatHistoryResponse
-    const row = page?.messages?.[0]?.message
-    return row?.id === messageId && String(row.chatId) === chatId ? row : null
-  },
-  deliver: async ({ kind, chatId, messageId, raw }) => {
-    const update = { seq: 0, chatId: Number(chatId), messageId, payload: raw, kind: kind === 'tap' ? 'buttons_answered' : kind === 'edit' ? 'message_edited' : 'message_new' } as StreamUpdate
-    if (kind === 'reaction') return deliverLaneReaction(raw)
-    if (kind === 'tap') {
-      if (postedButtonCards.has(messageId) && raw.answeredAt) announcePostedButtonAnswer(chatId, { message: raw } as ChatMessage, true)
-      else applyStreamButtonsAnswered(update, true, true)
-      return
+const lanePositions = new LanePositions(pathJoin(homedir(), '.bgos-agent', String(ASSISTANT_ID), 'lane-delivery'), log)
+let lanesOnForThisAgent: boolean | null = null
+const recovering = new Set<string>()
+const readAgain = new Set<string>()
+const notifying = new Set<string>()
+
+function finishLaneRead(chat: string, from: number) {
+  if (lanesOnForThisAgent === false && lanePositions.skipped.get(chat) === from && !readAgain.has(chat)) lanePositions.forget(chat)
+}
+
+function checkLanePositions() {
+  if (!channelArmed || !lockHeld || updateDrainMode) return
+  const on = lanesOnForThisAgent
+  const owner = chatOwnership.ownerChats().find(id => mainChatIds.includes(id))
+  const notify = (chat: string, work: () => Promise<void>) => {
+    if (notifying.has(chat) || chatOwnership.isOwners(chat) || groupChatIds.has(chat) || meetingChatIds.has(chat)) return
+    notifying.add(chat)
+    void work().catch(() => log('A sharing notice will be retried.')).finally(() => notifying.delete(chat))
+  }
+  for (const [chat, from] of lanePositions.skipped) {
+    if (on === true) lanePositions.forget(chat)
+    else if (on === null) notify(chat, () => lanePositions.warn(chat, owner, sendDaemonText))
+    else if (!recovering.has(chat)) {
+      recovering.add(chat)
+      void pollChat(chat, from).finally(() => {
+        recovering.delete(chat)
+        if (readAgain.delete(chat)) checkLanePositions()
+      })
     }
-    const view = viewStreamMessage(update, ASSISTANT_ID)
-    if (!view) throw new Error('No delivery yet')
-    if (kind === 'edit') await forwardHumanEdit(view, 'stream', undefined, true)
-    else await forwardStreamInbound(view, false, 'stream', true)
-  },
-  done: ({ chatId, kind, messageId }) => {
-    if (kind === 'message') {
-      rememberForwarded(messageId)
-      if (chatsPolledSinceBoot.has(chatId) && !chatBehindSocket(chatId)) advanceChatCursor(chatId, messageId)
-    }
-  },
-})
-let lanesOnForThisAgent = laneLine.on
+  }
+  for (const [chat, id] of lanePositions.stamped) {
+    if (id <= 0) continue
+    if (on === false) notify(chat, () => lanePositions.switchedOff(chat, id, sendDaemonText))
+    else lanePositions.checkTaken(chat)
+  }
+}
+
 let laneDrainTimer: ReturnType<typeof setInterval> | null = null
 const LANE_DRAIN_MS = 5_000
 /** The second lock in the owner's lane: refuse, log, never acknowledge. */
@@ -19853,44 +19884,63 @@ function startLaneSupervisor(userId: string): void {
   child.unref()
 }
 
-async function onLanesState(frame: unknown): Promise<void> {
-  const on = lanesOnFor(frame, String(ASSISTANT_ID))
-  if (on === null) return
-  if (on !== lanesOnForThisAgent) log(`person lanes: the server says lanes are ${on ? 'ON' : 'off'} for this agent`)
-  lanesOnForThisAgent = on
-  laneLine.confirm(on)
-  await drainLaneEventsOnce()
+// A newer socket answer always wins over a read from an earlier connection.
+let laneGeneration = 0
+let lastConfirmedLanes: boolean | null = null
+let stateRead: Promise<boolean | null> | null = null
+function forgetLanesState() {
+  laneGeneration++
+  stateRead = null
+  lanesOnForThisAgent = null
 }
 
-/**
- * Ask the server whether lanes run for this agent now. It says so by itself
- * only on a connect, and only while they do, so a switch turned off is learned
- * by asking. Only a 404 or an explicit, valid off row disables the gate.
- */
-let stateRead: Promise<boolean | null> | null = null
+function onLanesState(frame: unknown) {
+  const on = lanesOnFor(frame, String(ASSISTANT_ID))
+  laneGeneration++
+  stateRead = null
+  if (on === false) lanePositions.refreshTaken()
+  if (on !== null && on !== lastConfirmedLanes) {
+    lastConfirmedLanes = on
+    log(`person lanes: the server says lanes are ${on ? 'ON' : 'off'} for this agent`)
+    if (on) lanePositions.publishOwner(USER_ID)
+  }
+  lanesOnForThisAgent = on
+  checkLanePositions()
+  if (on !== null) void drainLaneEventsOnce()
+}
+
 function refreshLanesState(): Promise<boolean | null> {
-  if (!stateRead) stateRead = readLanesState().finally(() => { stateRead = null })
+  if (stateRead) return stateRead
+  const generation = laneGeneration
+  lanesOnForThisAgent = null
+  stateRead = (async () => {
+    let state: unknown = null
+    try {
+      state = await bgosGet('integrations/lanes/state', { conditional: false })
+    } catch (err) {
+      if (/^GET 404: /.test((err as Error)?.message ?? '')) state = { assistants: [{ assistantId: ASSISTANT_ID, lanesOn: false }] }
+    }
+    if (generation === laneGeneration && lockHeld) onLanesState(state)
+    return lanesOnForThisAgent
+  })()
   return stateRead
 }
 
-async function readLanesState(): Promise<boolean | null> {
-  try {
-    const state = await bgosGet('integrations/lanes/state', { conditional: false })
-    if (isNotModified(state)) return lanesOnForThisAgent
-    if (lanesOnFor(state, String(ASSISTANT_ID)) === null) return null
-    await onLanesState(state)
-  } catch (err) {
-    if (!/^GET 404: /.test((err as Error)?.message ?? '')) return null
-    await onLanesState({ assistants: [{ assistantId: ASSISTANT_ID, lanesOn: false }] })
-  }
-  return lanesOnForThisAgent
+function resumeLaneChecks() {
+  checkLanePositions()
+  if (lanesOnForThisAgent === null) void refreshLanesState()
 }
 
 // Old person supervisors must stop even before the backend sends lane state.
 // Every check stays gated on the owner daemon's lock below.
 function startLaneChecks(): void {
   if (!laneDrainTimer) {
-    laneDrainTimer = setInterval(() => void drainLaneEventsOnce(), LANE_DRAIN_MS)
+    laneDrainTimer = setInterval(() => {
+      if (!lockHeld || !channelArmed) return
+      void drainLaneEventsOnce()
+      checkLanePositions()
+      if (lanesOnForThisAgent !== false && (lanePositions.skipped.size || [...lanePositions.stamped.values()].some(id => id > 0))) void refreshLanesState()
+    }, LANE_DRAIN_MS)
     laneDrainTimer.unref?.()
   }
   void drainLaneEventsOnce()
@@ -20010,6 +20060,7 @@ function handleUnboundBeforeArm(): void {
   unboundFrames.onArmed()
 }
 
+const laneReactionIds = new Set<string>()
 async function deliverLaneReaction(frame: unknown): Promise<void> {
   const card = reactionCard(frame, ASSISTANT_ID)
   if (!card) return
@@ -20054,7 +20105,10 @@ function connectWebsocket(): void {
     // run now (also when the channel arms, for the first connect after boot).
     reconcilePendingThreads('ws connect')
     // Lanes switched off while this daemon was away are not announced: ask.
-    if (lanesOnForThisAgent) void refreshLanesState()
+    if (lockHeld) {
+      forgetLanesState()
+      void refreshLanesState()
+    }
     // The browser host compares who may still use the owner's sites with the
     // server after every (re)connect of this daemon.
     try { if (existsSync(pathJoin(homedir(), '.bgos-agent', String(ASSISTANT_ID), 'vault-people-access.json'))) queueAccessReconcile({ agentRoot: joinPath(homedir(), '.bgos-agent'), assistantId: String(ASSISTANT_ID) }) } catch { /* the host's own timer and connect cover it */ }
@@ -20115,6 +20169,7 @@ function connectWebsocket(): void {
   })
 
   realtimeSocket.on('disconnect', (reason: string) => {
+    forgetLanesState()
     skillSaves.advertise(null)
     log(`WS disconnected: ${reason}, polling resumes normal cadence`)
   })
@@ -20416,7 +20471,7 @@ function connectWebsocket(): void {
           log(`person lanes: lanes/state unreadable: ${String(err)}`)
         }
       }
-      handleLaneWake(frame, lanesOnForThisAgent, { ...LANE_OWNER_DEPS, startSupervisor: startLaneSupervisor })
+      handleLaneWake(frame, lanesOnForThisAgent === true, { ...LANE_OWNER_DEPS, startSupervisor: startLaneSupervisor })
     })()
   }))
   realtimeSocket.on('lane_revoked', whenArmed('lane_revoked', (frame: unknown) => {
@@ -20464,8 +20519,21 @@ function connectWebsocket(): void {
     if (routeGroupDelivery([frame], {
       key: groupReactionKey(String(frame.reactionId), card), messageId: frame.messageId, text: groupReactionText(card),
     }, 'socket reaction')) return
-    if (holdLaneRow('reaction', String(frame.chatId), Number(frame.messageId), frame)) return
-    void trackMessageOperation(() => deliverLaneReaction(frame)).catch(() => log('reaction delivery failed'))
+    const chatId = String(frame.chatId), messageId = Number(frame.messageId)
+    const row = { kind: 'reaction' as const, chatId, messageId, raw: frame }
+    void trackMessageOperation(async () => {
+      // Reactions are live events. Check this event once at admission. Only
+      // a fresh off answer can admit an unstamped private reaction.
+      if (!readLaneStamp(frame) && lanesOnForThisAgent !== false && destination(row) !== 'OWNER') {
+        await refreshLanesState()
+      }
+      if (!channelArmed || holdLaneRow('reaction', chatId, messageId, frame, true)) return
+      const key = eventKey(row)
+      if (laneReactionIds.has(key)) return
+      laneReactionIds.add(key)
+      if (laneReactionIds.size > 4096) laneReactionIds.delete(laneReactionIds.values().next().value!)
+      await deliverLaneReaction(frame)
+    }).catch(() => log('reaction delivery failed'))
   }))
 
   realtimeSocket.on('inbound_message', whenArmed('inbound_message', (payload: any) => {
@@ -22759,7 +22827,7 @@ async function main(): Promise<void> {
       socketEpoch++
       channelArmed = true
       connectedSince = Date.now()
-      laneLine.resume()
+      resumeLaneChecks()
       channelEverArmed = true
       resetDeliveryProof()
       startHookIntakeIfHolder()
@@ -23715,7 +23783,7 @@ async function main(): Promise<void> {
     }
     channelArmed = true
     connectedSince = Date.now()
-    laneLine.resume()
+    resumeLaneChecks()
     channelEverArmed = true
     // Last, with the lock proven ours one line above: start draining this
     // session's hook spool. Only the holder consumes (see the guard inside).
@@ -23763,8 +23831,8 @@ async function main(): Promise<void> {
         // Who the pending cards belong to, seen now: the arm below can take a
         // while (fourth review of #282, Important 2).
         refreshAskTracker('promotion')
-        laneLine.restore()
-        lanesOnForThisAgent = laneLine.on
+        lanePositions.restore()
+        forgetLanesState()
         lockHeartbeat?.start()
         privateLockGained()
         armIdleUpdate()
@@ -23835,8 +23903,8 @@ async function main(): Promise<void> {
     // while the (slow) arm runs.
     lockHeld = true
     connectedSince = Date.now()
-    laneLine.restore()
-    lanesOnForThisAgent = laneLine.on
+    lanePositions.restore()
+    forgetLanesState()
     privateLockGained()
     armIdleUpdate()
     startLaneChecks()

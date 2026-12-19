@@ -251,15 +251,21 @@ no password field left. A submission without that confirmation can return
 actually signed you in.
 
 From the first shared fill, screenshots, live pictures, downloads and file
-output are blocked for that browser, including after it reopens. Text reads
-mask the user name across case changes and text breaks, and the password
-while it is in memory. The host withholds reads if a value still matches
-after masking. It keeps user names in a private file for the next browser
-session and does not save passwords in that file. Masking cannot recognize
-every way a site might rewrite a value.
+output are blocked for that browser, including after it reopens. To mask
+the user name and password, the host compares letters and digits across
+case changes, punctuation and neighbouring page items. It withholds a read
+if a match remains. For the next session it saves a keyed digest of each
+value and a separate private key for that browser. The masking record
+contains neither the user name nor the password in plain text.
+
+Masking has limits. The host does not build reversed, base64, hex or
+percent encoded copies of either value to look for. A site that rewrites
+a login in one of those ways may still show it to the agent.
 
 When the host learns that a share ended or shrank, it stops the person's
 browser and removes its profile, saved sign-ins, downloads and page output.
+It records the running browser's process number and working folder so it
+can check both after a host interruption.
 The browser stays closed if cleanup fails. The person gets a short notice
 when their private chat is available. Other sign-ins in that browser are
 lost too. A computer that is offline learns about changes after reconnecting.

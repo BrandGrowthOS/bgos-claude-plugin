@@ -4,11 +4,13 @@ Notable changes to the HOAI Claude Code plugin.
 
 ## 0.92.64
 
-Where HOAI gives each person a private session, they can continue a conversation in their own threads. If the agent cannot tell whose session a message belongs to, that chat waits while the agent checks again. Other chats can continue.
+Where HOAI gives each person a private session, that session reads its messages directly from the server, including messages the owner forwards. If HOAI cannot confirm whether sharing is on, the agent saves only the chat number and where to resume reading. After ten minutes it tells both people once. Other chats can continue.
+
+When sharing turns off, the agent reads ordinary messages again in order. Private messages stay out of the owner's session. If the person's session missed a private message, they get one request to send it again. Older conversations move only when their history identifies the right folder.
 
 To let someone use a login you share, run `hoai vault-host` on the agent's computer and confirm your account. You can require approval each time. The agent can submit the login and report what the page returned. A successful page load alone cannot prove that the person is signed in.
 
-After the first shared fill, that person's browser allows masked text reads and blocks screenshots, live pictures, downloads and file output. These limits remain when the browser reopens. When the host learns that access ended or shrank, it closes and deletes that browser. This removes other sign-ins in the same browser too.
+After the first shared fill, that person's browser masks both the user name and password in text, even after reopening. It blocks screenshots, live pictures, downloads and file output. When the host learns that access ended or shrank, it checks that the browser has stopped and removes its files, even after an interrupted shutdown. This removes other sign-ins in the same browser too.
 
 ## 0.92.60
 

@@ -150,7 +150,7 @@ import {
   type LaneInboxState,
   type StoredLaneSession,
 } from './lib/lane-daemon.ts'
-import { behindLaneHead, eventKey, eventKind, pickUpLaneDeliveries, type Envelope, type LaneKind } from './lib/lane-routing.ts'
+import { eventKey, eventKind, noteTaken, ownerDigest, setAside, type LaneKind } from './lib/lane-routing.ts'
 import { ClaudeLoginWatcher } from './lib/claude-login.ts'
 import { carriesLoginGrant } from './lib/daemon-command-sender.ts'
 import { getFileCategory, guessOutboundMime, unsupportedFileMessage } from './lib/message-text.ts'
@@ -164,7 +164,14 @@ if (!read.ok) {
   process.exit(1)
 }
 const CFG = read.config
-const LANE = { userId: CFG.userId, assistantId: CFG.assistantId }
+const deliveryDir = join(HOME, '.bgos-agent', String(CFG.assistantId), 'lane-delivery')
+const LANE = {
+  userId: CFG.userId, assistantId: CFG.assistantId,
+  isOwner(author: string) {
+    try { return ownerDigest(author) === readFileSync(join(deliveryDir, 'owner'), 'utf8') }
+    catch { return false }
+  },
+}
 // The lane folder says whose it is (lib/lane-core.mjs openLaneFolders): a folder that names anybody else is never run. A
 // keyed folder with no record yet is this person's (the key is of the exact
 // id, and readLaneDaemonConfig checked the folder is that key's).
@@ -472,7 +479,12 @@ function writeLaneState(): void {
   }
 }
 
-const launchNote = readJson(CURSOR_PATH)
+let launchNote = readJson(CURSOR_PATH) as LaneInboxState | null
+if (existsSync(CURSOR_PATH) && (!Number.isSafeInteger(launchNote?.cursor) ||
+    !Array.isArray(launchNote?.delivered) || !Array.isArray(launchNote?.pending))) {
+  setAside(CURSOR_PATH, log)
+  launchNote = null
+}
 let inbox: LaneInboxState = readLaneInbox(launchNote)
 // No note (a first start, or a lane whose folders were deleted): only then
 // does the boot poll ask the server what was already handed over (0.71.2).
@@ -647,15 +659,14 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
   }
 })
 
-// Socket, poll and the owner's verified handoffs share one line per chat.
-// The key of a correction includes its revision. Its quoted words never run
-// as a slash command. Receipts survive reconnects and process restarts.
+// Serialize only this lane's own socket and poll deliveries.
 const lines = new Map<string, Promise<void>>()
-const deliveryDir = join(HOME, '.bgos-agent', String(LANE.assistantId), 'lane-delivery')
-const deferredPath = join(CFG.stateDir, 'waiting-for-earlier.json')
-const deferred = new Map<string, Envelope>((readJson(deferredPath) as [string, Envelope][] | null) ?? [])
+try { rmSync(join(CFG.stateDir, 'waiting-for-earlier.json'), { force: true }) } catch { log('Could not remove obsolete lane state.') }
 const receiptsPath = join(CFG.stateDir, 'delivery-receipts.json')
-const receipts = new Set<string>((readJson(receiptsPath) as string[] | null) ?? [])
+const savedReceipts = readJson(receiptsPath)
+const validReceipts = Array.isArray(savedReceipts) && savedReceipts.every(key => typeof key === 'string')
+if (!validReceipts && existsSync(receiptsPath)) setAside(receiptsPath, log)
+const receipts = new Set<string>(validReceipts ? savedReceipts : [])
 function receive(raw: unknown, transport: 'lane-socket' | 'lane-poll', kind: LaneKind = 'message', opts: { backlog?: boolean; reoffer?: boolean } = {}): Promise<void> {
   const gate = laneDeliveryGate(raw, LANE)
   if (!gate.deliver) return Promise.resolve()
@@ -664,13 +675,6 @@ function receive(raw: unknown, transport: 'lane-socket' | 'lane-poll', kind: Lan
   kind = eventKind(kind, frame)
   const envelope = { chatId: d.chatId, messageId: d.messageId, kind, raw: frame }
   const key = eventKey(envelope)
-  if (behindLaneHead(deliveryDir, envelope)) {
-    if (!deferred.has(key)) {
-      deferred.set(key, envelope)
-      writePrivateJson(deferredPath, [...deferred])
-    }
-    return Promise.resolve()
-  }
   const run = async () => {
     if (ending) throw new Error('Lane stopped')
     // The message path records older rows as handled across a /new boundary.
@@ -701,13 +705,11 @@ function receive(raw: unknown, transport: 'lane-socket' | 'lane-poll', kind: Lan
     writePrivateJson(receiptsPath, [...receipts])
     lastActivityAtMs = Date.now()
     writeLaneState()
-    if (kind === 'edit') await ackDelivery(d.messageId)
+    if (kind === 'edit') await ackDelivery(d.messageId, d.chatId)
   }
   const next = (lines.get(d.chatId) ?? Promise.resolve()).then(run, run)
   lines.set(d.chatId, next)
-  return next.then(() => {
-    if (deferred.delete(key)) writePrivateJson(deferredPath, [...deferred])
-  }).finally(() => { if (lines.get(d.chatId) === next) lines.delete(d.chatId) })
+  return next.finally(() => { if (lines.get(d.chatId) === next) lines.delete(d.chatId) })
 }
 
 let pickingUp = false
@@ -715,22 +717,16 @@ async function pickUp() {
   if (ending || pickingUp || !session) return
   pickingUp = true
   try {
-    try {
-      const notice = browserNoticePath({ agentRoot: join(HOME, '.bgos-agent'), ...LANE })
-      if (deliveredChats.size && existsSync(notice)) {
-        await laneFetch('POST', 'send-message', {
-          chatId: Number([...deliveredChats][0]), assistantId: Number(LANE.assistantId), sender: 'assistant',
-          text: 'Access changed, so this browser was deleted. Its other sign-ins are gone too.',
-          sentDate: new Date().toISOString(), files: [], options: [], hasAttachment: false,
-        })
-        unlinkSync(notice)
-      }
-    } catch { log('A browser removal notice will be retried.') }
-    await pickUpLaneDeliveries(deliveryDir, LANE, row => receive(row.raw, 'lane-poll', row.kind))
-    for (const row of deferred.values()) {
-      if (!behindLaneHead(deliveryDir, row)) await receive(row.raw, 'lane-poll', row.kind)
+    const notice = browserNoticePath({ agentRoot: join(HOME, '.bgos-agent'), ...LANE })
+    if (deliveredChats.size && existsSync(notice)) {
+      await laneFetch('POST', 'send-message', {
+        chatId: Number([...deliveredChats][0]), assistantId: Number(LANE.assistantId), sender: 'assistant',
+        text: 'Access changed, so this browser was deleted. Its other sign-ins are gone too.',
+        sentDate: new Date().toISOString(), files: [], options: [], hasAttachment: false,
+      })
+      unlinkSync(notice)
     }
-  } catch { log('A pending handoff will be retried.') }
+  } catch { log('A browser removal notice will be retried.') }
   finally { pickingUp = false }
 }
 
@@ -776,7 +772,7 @@ async function deliverRaw(raw: unknown, transport: 'lane-socket' | 'lane-poll', 
     }
     saveInbox()
     deliveredChats.add(d.chatId)
-    await ackDelivery(d.messageId)
+    await ackDelivery(d.messageId, d.chatId)
     performLaneCommand(
       { kind: route.kind, commandArgs: route.commandArgs, granted: route.kind === 'login' && carriesLoginGrant(d.raw) },
       d.chatId,
@@ -801,10 +797,11 @@ async function deliverRaw(raw: unknown, transport: 'lane-socket' | 'lane-poll', 
   inFlight = true
   lastActivityAtMs = Date.now()
   writeLaneState()
-  await ackDelivery(d.messageId)
+  await ackDelivery(d.messageId, d.chatId)
 }
 
-async function ackDelivery(messageId: number): Promise<void> {
+async function ackDelivery(messageId: number, chat: string): Promise<void> {
+  try { noteTaken(deliveryDir, chat, messageId) } catch { log('Could not record the delivered position.') }
   try {
     await laneFetch('POST', `integrations/messages/${messageId}/ack`, {})
   } catch (err) {
@@ -1076,9 +1073,12 @@ async function poll(): Promise<void> {
       // this life, is re-offered (LaneDeliveryClaims).
       const reoffer = boot && claims.mayReoffer(r.d.messageId)
       const frame = r.raw as Record<string, unknown>
-      if (frame.answerPayload || frame.answer_payload) {
+      const action = frame.answerPayload || frame.answer_payload || frame.editedAt || frame.edited_at
+      const at = frame.answeredAt ?? frame.answered_at ?? frame.editedAt ?? frame.edited_at ?? r.d.createdAt
+      const stale = action && Date.now() - Date.parse(String(at)) > 24 * 60 * 60_000
+      if (!stale && (frame.answerPayload || frame.answer_payload)) {
         await receive(r.raw, 'lane-poll', 'tap')
-      } else if (fresh.has(r.d.messageId) || reoffer || frame.editedAt || frame.edited_at) {
+      } else if (!stale && (fresh.has(r.d.messageId) || reoffer || frame.editedAt || frame.edited_at)) {
         await receive(r.raw, 'lane-poll', 'message', { backlog: boot, reoffer })
       }
       inbox = inboxAdvanceCursor(inbox, r.d.messageId)

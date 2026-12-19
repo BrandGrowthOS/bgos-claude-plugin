@@ -1,5 +1,7 @@
 // Real Chromium and loopback pages exercise fill, privacy and profile removal.
 import test from 'node:test'
+import { fork } from 'node:child_process'
+import { once } from 'node:events'
 import assert from 'node:assert/strict'
 import { generateKeyPairSync } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
@@ -260,7 +262,7 @@ test('a browser that was closed and opened again still covers the user name, and
   const kept = readdirSync(agentDir, { recursive: true }).map(String).filter((p) => /browser-names.*\.json$/.test(p))
   assert.equal(kept.length, 1)
   const file = join(agentDir, kept[0]!)
-  assert.equal(readFileSync(file, 'utf8').includes(SECRET), false)
+  for (const value of [SECRET, NAME]) assert.equal(readFileSync(file, 'utf8').includes(value), false)
   if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o077, 0, 'readable by this computer\'s user alone')
 })
 
@@ -282,7 +284,7 @@ for (const status of [401, 403]) test(`a ${status} with no new password field fa
 
 for (const restart of [false, true]) test(`shared browser only returns masked text, reopen=${restart}`, { skip }, async (t) => {
   const r = await rig(t, (req, res) => res.end(req.url === '/login' ? html(FORM) :
-    html(`<p>Account</p><p>${NAME.toUpperCase()}</p><b>owner.private</b><i>@example.com</i><p>${restart ? '' : SECRET}</p>`)) as any)
+    html(`<p>Account</p><p>${NAME.toUpperCase()}</p><b>owner.private</b><i>@example.com</i><p>${SECRET}</p>`)) as any)
   let slot = await r.open()
   assert.deepEqual(await r.fill(slot), { filled: true })
   if (restart) { await r.pool.release(CTX); slot = await r.open('/account') }
@@ -333,4 +335,57 @@ for (const scenario of ['late refresh', 'redirect', 'open page']) test(`after a 
   const fresh = await r.pool.acquire(CTX)
   await fresh.engine.selectedPage().goto((scenario === 'redirect' ? other : r.origin) + '/account')
   assert.deepEqual([stopped, gone, await fresh.engine.selectedPage().innerText('body')], [true, true, 'Signed out'])
+})
+
+test('shared reads mask both fields in neighbouring roles, titles and addresses after reopen', { skip, timeout: 60000 }, async t => {
+  const dotted = (s: string) => [...s.replace(/[^a-z0-9]/gi, '')].join('.')
+  const r = await rig(t, (req, res) => {
+    if (req.url === '/login') return void res.end(html(FORM))
+    const roles = ['li', 'button', 'h2', 'a', 'td']
+    const pairs = [NAME, SECRET].map(s => roles.map(tag => {
+      const node = (part: string) => '<' + tag + (tag === 'a' ? ' href="/next"' : '') + '>' + part + '</' + tag + '>'
+      const pair = node(s.slice(0, 8)) + node(s.slice(8))
+      return tag === 'td' ? '<table><tr>' + pair + '</tr></table>' : pair
+    }).join('')).join('')
+    res.end(html('<p>Visible</p>' + pairs + '<p>' + dotted(SECRET) + ' ' + dotted(NAME) + '</p>'))
+  })
+  let slot = await r.open()
+  assert.deepEqual(await r.fill(slot), { filled: true })
+  const core = new BrowserHostCore({ pool: r.pool, browserTools: async () => [{ name: 'browser_snapshot' }, { name: 'browser_tabs' }], deviceLabel: 'fixture', isOwnerPrincipal: () => false } as any)
+  for (const restart of [false, true]) {
+    if (restart) { await r.pool.release(CTX); slot = await r.open('/account') }
+    const title = dotted(NAME) + '/' + dotted(SECRET)
+    await slot.engine.selectedPage().evaluate((title: string) => { document.title = title; history.replaceState(null, '', '/' + title) }, title)
+    for (const tool of ['browser_snapshot', 'browser_tabs', 'hoai_browser_status']) {
+      const reply = await core.callTool(CTX, tool, tool === 'browser_tabs' ? { action: 'list' } : {}, undefined)
+      assert.ok(!reply.isError, tool)
+      const text = JSON.stringify(reply)
+      if (tool === 'browser_snapshot') assert.match(text, /Visible/)
+      for (const s of [NAME, SECRET]) {
+        for (const value of [s, dotted(s), s.slice(0, 8), s.slice(8)]) {
+          assert.ok(!text.toLowerCase().includes(value.toLowerCase()), tool + ' has a readable field, reopen=' + restart)
+        }
+      }
+    }
+  }
+})
+
+test('removal after an interrupted host verifies that its browser and runtime folder are gone', { skip, timeout: 60000 }, async t => {
+  const r = await rig(t, (req, res) => res.end(html(req.method === 'POST' ? '<p>Welcome</p>' : FORM)) as any)
+  assert.deepEqual(await r.fill(await r.open()), { filled: true })
+  await r.pool.release(CTX)
+  const child = fork(join(import.meta.dirname, 'helpers', 'shared-browser-process.mjs'), [r.agentRoot, JSON.stringify(CTX), chrome.path!], { execArgv: [] })
+  t.after(() => { if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL') })
+  const [{ pid, dir }] = await once(child, 'message')
+  const alive = () => { try { process.kill(pid, 0); return true } catch { return false } }
+  t.after(() => {
+    if (alive()) process.kill(pid, 'SIGKILL')
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+  })
+  assert.ok(alive() && existsSync(dir))
+  const exit = once(child, 'exit')
+  child.kill('SIGKILL')
+  await exit
+  assert.equal(await r.revoke(), true)
+  assert.deepEqual([alive(), existsSync(dir), access.readAccessRecord({ agentRoot: r.agentRoot, assistantId: AGENT })], [false, false, {}])
 })

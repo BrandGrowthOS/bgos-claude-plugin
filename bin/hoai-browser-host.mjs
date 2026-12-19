@@ -72,7 +72,7 @@
 
 import { execFile, spawn } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { readdir, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir, hostname, tmpdir } from 'node:os'
@@ -82,7 +82,7 @@ import { EventEmitter } from 'node:events'
 import { AgentBrowserVault, browserVaultScope } from '../lib/agent-browser-vault.mjs'
 import { laneFolderOwner } from '../lib/lane-core.mjs'
 import { deletePersonBrowserProfile, personBrowserDirs, personNamesPath, personShareEnded, principalDirName } from '../lib/person-browser-profile.mjs'
-import { hasAccessRecord, noteBrowserDiscarded, queuedRemoval, drainAccessChanges, fetchPeopleAccess, markProfileDeletePending, profileDeletePending, queueAccessReconcile, reconcilePeopleAccess, readAccessRecord, recordFillOrigin, rememberPersonName, restorePersonNames, settleProfileDelete } from '../lib/person-access.mjs'
+import { hasAccessRecord, noteBrowserDiscarded, queuedRemoval, drainAccessChanges, fetchPeopleAccess, markProfileDeletePending, profileDeletePending, queueAccessReconcile, reconcilePeopleAccess, readAccessRecord, recordFillOrigin, rememberPersonLogin, restorePersonNames, settleProfileDelete } from '../lib/person-access.mjs'
 import { HostFillError, openPersonFill } from '../lib/agent-host-vault-fill.mjs'
 import { fillLoginInPage, forgetPageHistory } from '../lib/agent-host-page-fill.mjs'
 import { commitFillTrust, hostPinStatus, readFillTrust, readHostRecord, readOwnerAnchor, vaultHostDir } from '../lib/vault-host.mjs'
@@ -2136,6 +2136,7 @@ export class ChromiumEngine {
     this._engine.coverName(name)
   }
 
+  restoreSecrets(key, entries) { this._engine._secrets.restore(key, entries) }
   get sharedLogin() { return !!this._engine?.sharedLogin }
   set sharedLogin(value) { if (value) this._engine.sharedLogin = true }
 
@@ -2144,6 +2145,7 @@ export class ChromiumEngine {
     // Capture patterns for that result without retaining secrets after it returns.
     const redactor = new BrowserSecretRedactor()
     redactor.patterns = this._engine?._secrets.patterns || []
+    redactor.saved = this._engine?._secrets.saved
     const engine = this._engine, privacy = engine?._privacy, originalPage = privacy ? engine._currentTab()?.page : null
     // The response is filtered under its own page even if another tab finishes a read after it.
     return (value) => {
@@ -2283,6 +2285,9 @@ export class BrowserPool {
               throw new HostError('browser_cleanup_pending', 'This browser\'s earlier cleanup has not finished, so it was not opened. Try again in a moment.')
             }
           }
+          const userId = /^user-(user_[A-Za-z0-9_-]+)$/.exec(ctx.principal)?.[1]
+          const person = userId && { agentRoot: this._agentRoot, assistantId: ctx.assistantId, userId }
+          if (person) await clearPersonRuntime(person, true)
           const engine = await this._createEngine({ assistantId: ctx.assistantId, principal: ctx.principal, ...paths })
           this.bindEngine?.(engine, slot, ctx)
           engine.onGone = () => {
@@ -2308,6 +2313,7 @@ export class BrowserPool {
           // Restore shared-login restrictions before sign-ins or the first tool.
           try {
             await this.afterStart?.(engine, slot, ctx)
+            if (person && engine.sharedLogin) recordPersonRuntime(person, engine)
           } catch {
             try { await engine.stop() } catch { slot.stopError = true }
             throw new HostError('browser_cleanup_failed', 'This browser could not be cleaned before use, so it was closed. Try again in a moment.')
@@ -2601,8 +2607,9 @@ export async function runPersonVaultFill({ pairing, agentRoot, assistantId, acti
       if (!shared) return { filled: false, reason: 'vault_access_ended' }
       // Persist the restriction even for logins without a user name.
       try {
-        rememberPersonName({ agentRoot, assistantId, userId: actingUserId, name: values.username ?? '' })
+        rememberPersonLogin({ agentRoot, assistantId, userId: actingUserId, name: values.username ?? '', password: values.password })
         if (engine) engine.sharedLogin = true
+        recordPersonRuntime({ agentRoot, assistantId, userId: actingUserId }, engine)
         if (values.username) engine?.coverName?.(values.username)
       } catch {
         return { filled: false, reason: 'vault_name_unrecorded' }
@@ -2643,12 +2650,65 @@ export async function runPersonVaultFill({ pairing, agentRoot, assistantId, acti
   }
 }
 
+// The browser can survive a host crash. Bind its disposable folder to this
+// person before a shared fill and on every reopen. A later host must account
+// for that browser before either reusing or retiring the profile.
+function recordPersonRuntime(target, engine) {
+  if (!(engine instanceof ChromiumEngine)) return
+  const pid = engine._child?.pid, dir = engine._runtimeDir
+  if (!Number.isSafeInteger(pid) || pid <= 1 || !dir) throw new Error('Browser unavailable')
+  const file = personNamesPath(target) + '.runtime'
+  const marker = join(dir, '.hoai-runtime')
+  if (!existsSync(marker)) writeFileSync(marker, randomUUID(), { mode: 0o600, flag: 'wx' })
+  const nonce = readFileSync(marker, 'utf8')
+  const temp = file + '.' + process.pid
+  writeFileSync(temp, JSON.stringify({ pid, dir, nonce, executable: basename(engine._executable) }), { mode: 0o600 })
+  renameSync(temp, file)
+}
+
+async function clearPersonRuntime(target, reopening = false) {
+  const file = personNamesPath(target) + '.runtime'
+  let body
+  try { body = readFileSync(file, 'utf8') } catch (err) {
+    if (err.code === 'ENOENT') return
+    throw err
+  }
+  const { pid, dir, nonce, executable } = JSON.parse(body)
+  const failed = () => { throw new Error('Browser cleanup pending') }
+  const owner = runtimeDirOwner(basename(dir))
+  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid || !owner ||
+      realpathSync(dirname(dir)) !== realpathSync(tmpdir())) failed()
+  let stat
+  try { stat = lstatSync(dir) } catch (err) { if (err.code !== 'ENOENT') throw err }
+  if (!stat && pidAlive(pid)) failed()
+  if (stat) {
+    if (!stat.isDirectory() || (process.getuid && stat.uid !== process.getuid()) ||
+        readFileSync(join(dir, '.hoai-runtime'), 'utf8') !== nonce) failed()
+    if (pidAlive(pid)) {
+      if (reopening && owner.pid !== process.pid && pidAlive(owner.pid)) failed()
+      // A pid can be reused. Require the profile lock and the browser name.
+      if (process.platform === 'win32' || readlinkSync(join(dir, 'SingletonLock')) !== hostname() + '-' + pid) failed()
+      const name = await new Promise(resolve => execFile('ps', ['-p', String(pid), '-o', 'comm='],
+        { timeout: 2000 }, (err, out) => resolve(err ? '' : basename(out.trim()))))
+      if (name !== executable) failed()
+      killChromeProcess(pid, 'SIGKILL')
+      const deadline = Date.now() + BROWSER_KILL_WAIT_MS
+      while (pidAlive(pid) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    if (pidAlive(pid) || runtimeDirBusy(dir)) failed()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+    if (existsSync(dir)) failed()
+  }
+  unlinkSync(file)
+}
+
 /**
  * Close the browser of every person whose share ENDED (the reason the owner's
  * daemon kept in their lane's revoke marker) and delete their folders. The
  * owner is never one. Returns the people swept.
  */
-function removeBrowserFiles(target) {
+async function removeBrowserFiles(target) {
+  await clearPersonRuntime(target)
   const removed = deletePersonBrowserProfile(target)
   if (removed.length) noteBrowserDiscarded(target)
   settleProfileDelete(target)
@@ -2666,7 +2726,7 @@ async function discardBrowser(pool, target) {
     await pool.release(ctx)
     const slot = pool._slots.get(key)
     if (slot && (slot.stopError || slot.stopping || slot.starting || slot.engine)) return false
-    removeBrowserFiles(target)
+    await removeBrowserFiles(target)
     pool._slots.delete(key)
     return true
   } catch {
@@ -4193,7 +4253,7 @@ export class BrowserHost {
     const target = { agentRoot: this.agentRoot, assistantId: ctx.assistantId, userId: m[1], ownerUserId: owner }
     if (queuedRemoval(target) || personShareEnded(target)) throw new Error('Browser removal pending')
     if (!profileDeletePending(target)) return
-    removeBrowserFiles(target)
+    await removeBrowserFiles(target)
     this._log(`a person on agent ${ctx.assistantId}: the deletion of their browser folders, owed since an earlier failure, is done`)
   }
 

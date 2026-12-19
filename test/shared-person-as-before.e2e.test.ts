@@ -228,7 +228,10 @@ test('a long day with nothing shared: the same notes, the same cards and the sam
   try {
     const [now, before] = await Promise.all([day(), day(baseline.root)])
     for (const day of [before, now]) console.log(JSON.stringify({ steps: day.steps, notes: day.heard.length, posts: day.posted.length, answers: day.answers.length, files: day.files, calls: Object.fromEntries([...new Set(day.calls)].map(c => [c, day.calls.filter(v => v === c).length])), cursors: day.cursors }))
-    assert.deepEqual([...new Set(now.calls)].sort(), [...new Set(before.calls)].sort())
+    // The only additional read confirms the switch at startup and reconnect.
+    const routes = new Set(before.calls)
+    routes.add('GET integrations/lanes/state')
+    assert.deepEqual([...new Set(now.calls)].sort(), [...routes].sort())
     assert.deepEqual(now.files, before.files)
     assert.deepEqual(now.cursors, before.cursors)
     assert.deepEqual(now.disk, before.disk)

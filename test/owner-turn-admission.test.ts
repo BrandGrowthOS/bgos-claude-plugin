@@ -27,7 +27,8 @@ test('only a matching person stamp places a private turn, and contrary owner evi
   assert.equal(laneDestination({ ...on, authorUserId: RECIPIENT, chatIsMultiParty: true }), 'OWNER')
   const stamp = 'person:' + RECIPIENT
   assert.equal(laneDestination({ ...on, stamp, authorUserId: RECIPIENT }), 'PERSON')
-  assert.equal(laneDestination({ ...on, stamp, authorUserId: OWNER }), 'UNSURE')
+  assert.equal(laneDestination({ ...on, stamp, authorUserId: OWNER }), 'PERSON')
+  assert.equal(laneDestination({ ...on, stamp, authorUserId: 'user_third' }), 'UNSURE')
 })
 
 test('approval and aggregate decisions inherit the turn and room', () => {
@@ -55,10 +56,10 @@ function cut(from: string, to: string): string {
   return server.slice(start, end)
 }
 
-test('a permission request reads its turn only while lanes run, once, before the floor and auto approve', () => {
+test('a permission request reads its turn until lanes are confirmed off, once, before the floor and auto approve', () => {
   const now = cut('function requestTurnNow(', '\n/** Pending permission requests')
-  assert.match(now, /return lanesOnForThisAgent \? snapshotPermissionTurn\(.*\) : undefined/)
-  assert.match(now, /return lanesOnForThisAgent \? null : undefined/)
+  assert.match(now, /return lanesOnForThisAgent !== false \? snapshotPermissionTurn\(.*\) : undefined/)
+  assert.match(now, /return lanesOnForThisAgent !== false \? null : undefined/)
   const handler = cut('mcp.setNotificationHandler(PermissionRequestSchema', 'function relayPermissionToOwner(')
   const refuse = handler.indexOf('if (ownerToolRefused({')
   assert.ok(refuse > 0 && refuse < handler.indexOf('planFloorRequest(') && refuse < handler.indexOf('if (AUTO_APPROVE) {'))
