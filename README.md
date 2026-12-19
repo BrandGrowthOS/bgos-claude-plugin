@@ -360,10 +360,23 @@ profile (`~/.config/anthropic`), or managed settings it does not read
 For an agent on a saved account the message in its chat names that account by its
 name in the app, never by a login.
 
-In a `hoai` you typed yourself the question is yours: nothing is pressed. On
-Windows, in an agent that shows this screen while it is already running, in a lane,
-and in an agent without the service that was started again from its launch record,
-nothing answers it yet: open the agent's window and choose there.
+In a `hoai` you typed yourself the question is yours: nothing is pressed. In an agent
+that shows this screen while it is already running, in a lane, and in an agent without
+the service that was started again from its launch record, nothing answers it yet:
+open the agent's window and choose there.
+
+On Windows there is no `expect`, so `hoai` starts one hidden helper beside itself
+(`bin/win32-account-screen.ps1`) that reads its own console and answers the same
+screen by the same rules (`lib/account-screen.mjs`), with two stricter ones: it never
+answers the form that says "your current account", and a key that does not show
+within 15 seconds, the confirm screen after Copy included, ends the walk. Either is
+left to you. `launch-status` gets the same words: `live` with `answered=[account copy]`
+once the session is seen to come up, or `gate-refused:`, `gate-selection-stuck:` or
+`gate-unreadable:` with the screen's name. An answer left to you leaves Claude running
+on its question. hoai does not start it again under you, but the HOAI Helper's check up
+counts a Claude standing on a start up screen as stuck and may restart the agent, at
+most once in 30 minutes and 3 times in all; each new start meets the same question. On
+macOS and Linux the start up gate of an unattended agent ends that Claude instead.
 
 `run.sh` writes its own outcomes before hoai runs: `plugin-root-missing` and
 `node-missing` (exit 2: reinstall the plugin, or install Node.js),

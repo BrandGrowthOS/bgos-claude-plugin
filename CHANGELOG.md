@@ -2,6 +2,16 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.66
+
+On Windows too, an agent that starts again after the Claude login on the computer changed now comes back by itself. Claude Code stops there on "This session belongs to another account", and HOAI answers it the way it already does on a Mac and on Linux: "Copy to <the new login> and continue", then "Continue", only when the screen names the login this computer's Claude Code uses now for that agent. Once the session is seen to come up, your agent tells you in its chat that it is back on the new login with its chat. HOAI moves the marker one row at a time and presses Enter only once it has read the marker on the right row, so a slow computer cannot make it pick another row. It presses keys only for the claude it started, and stops the moment that claude ends or is started again. If the screen names another login, says "your current account", or is not the one HOAI knows, HOAI presses nothing and leaves the screen for you to answer in the agent's window.
+
+If you type `hoai` yourself, the question is left to you, as on the other computers.
+
+A key goes only to the Claude that showed the screen, known by its process id and the time it started, checked again right before the key: a Claude that has ended, or another program that has its process id since, gets none, and so does one whose start time cannot be read.
+
+An agent that shows this screen while it is already running is not answered yet, on any computer: open the agent's window and choose there.
+
 ## 0.92.60
 
 A newly paired agent can use your connected apps right away, without a separate vault setup. Pairing creates a signing key on your computer and sends only the public part to the server. If your agent is already paired, you do not need to do anything. An older server can still pair the agent. If the agent has no key, connected apps wait for vault setup as before.

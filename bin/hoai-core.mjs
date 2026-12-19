@@ -129,6 +129,7 @@ import {
   preseedClaudeTrust,
 } from '../lib/claude-preseed.mjs'
 import { agentLoginEmail, signsInWithFolderAccount } from '../lib/claude-login-email.mjs'
+import { ACCOUNT_CONSOLE_DIR, consoleLease, watchConsoleAccount } from '../lib/account-keys.mjs'
 import { declaredCheckout } from '../lib/clone-hooks.mjs'
 import { ATTACH_SCOPE_DIR_ENV, ATTACH_SCOPE_ENV } from '../lib/attach-scope.mjs'
 import {
@@ -1068,18 +1069,47 @@ export function launchStatusStamp(at = new Date()) {
 /**
  * One launch-status line: `<stamp> outcome=<outcome> key=value ...`. A value
  * with a space is double quoted; quotes and line breaks inside it are dropped,
- * because the file is ONE line by contract and a reader splits on spaces.
- * @param {{ outcome: string, fields?: Record<string, string | number>, at?: Date }} input
+ * because the file is ONE line by contract and a reader splits on spaces. A list is written as the
+ * gate writes it: `answered=[account copy]`.
+ * @param {{ outcome: string, fields?: Record<string, string | number | string[]>, at?: Date }} input
  * @returns {string}
  */
 export function launchStatusLine({ outcome, fields = {}, at = new Date() }) {
   const parts = [`outcome=${outcome}`]
   for (const [key, raw] of Object.entries(fields)) {
+    if (Array.isArray(raw)) {
+      parts.push(`${key}=[${raw.join(' ')}]`)
+      continue
+    }
     const value = String(raw ?? '').replace(/["\r\n]+/g, ' ').trim()
     parts.push(/\s/.test(value) ? `${key}="${value}"` : `${key}=${value}`)
   }
   return `${launchStatusStamp(at)} ${parts.join(' ')}`
 }
+
+/**
+ * What launch-status says about the account question at a start on Windows (lib/account-keys.mjs), in
+ * the words the start up gate uses for it on macOS and Linux. Null when that screen never came.
+ * @param {import('../lib/account-keys.mjs').AccountResult} came
+ * @returns {{ outcome: string, fields: Record<string, string | string[]> } | null}
+ */
+export function accountLaunchStatus({ outcome, gate, why, answered, words }) {
+  if (outcome === 'answered') return { outcome: 'live', fields: { answered } }
+  if (gate === null) return null
+  // held: the question is up and nobody here answered it (another walk kept the console).
+  // ON PURPOSE NOT what macOS and Linux do with the same screen. There the supervised tail ends a claude
+  // whose gate went unanswered, and a refused account screen counts as the third try at once (gate-held:),
+  // so the Helper's check up finds no claude and only reports the failed launch. Here claude is left
+  // running on its question, for a person who opens the agent's window, and these words go to
+  // launch-status beside a live claude. The check up reads that as a stuck screen (watcher-checkup
+  // stuckScreen, agent-checkup C5) and may restart the agent: once in 30 minutes, 3 times, then failed,
+  // and each new start meets the same question. hoai itself does not start it again (accountHeld).
+  const named = outcome === 'refused' ? 'gate-refused' : outcome === 'stuck' || outcome === 'held' ? 'gate-selection-stuck' : 'gate-unreadable'
+  return { outcome: `${named}:${gate}`, fields: { why: why.replaceAll('_', '-'), answered, screen: words } }
+}
+
+/** How long the channel must have been up before the Windows watch for the account question may end. */
+const ACCOUNT_WATCH_AFTER_UP_MS = 30_000
 
 /** --keep-alive backoff (design section 4): 5 s, 10 s, 20 s, 40 s, then 60 s
  *  for every further quick exit, back to 5 s once a session has stayed up for
@@ -2929,6 +2959,8 @@ export async function superviseClaude(args, opts = {}) {
   let warnedGate = false
   const spawnGateHelper = opts.spawnGateHelper ?? defaultSpawnGateHelper
   const clearConsole = opts.clearConsole ?? (() => clearWin32Console(process.stdout))
+  // As endProcessTree above: a caller with its own spawn (a test) gets no real helper.
+  const watchAccountScreen = opts.watchAccountScreen ?? (spawnImpl === spawn ? watchConsoleAccount : null)
   let spawnsSoFar = 0
   // THE ACCOUNT QUESTION (lib/gate-block.tcl) is answered for an agent HOAI itself brings back: its
   // service started it, or a restart was asked for (the app, an update: the restart marker). A person
@@ -2939,6 +2971,9 @@ export async function superviseClaude(args, opts = {}) {
   // HOAI itself chose a saved account's folder for the coming start: written only by readSelection, from
   // applyHelperAccount's answer.
   let savedAccountChosen = false
+  // Windows has no expect, so there a helper on this console answers the question (lib/account-keys.mjs),
+  // for the same launches. An agent's own task starts hoai with --keep-alive and nothing else that says so.
+  const watchesAccount = () => platform === 'win32' && watchAccountScreen !== null && (helperStarted || keepAlive)
   const spawnSupervised = (spawnArgs, onSpawn, onGateHelperExit) => {
     const relaunch = spawnsSoFar > 0
     spawnsSoFar += 1
@@ -3001,6 +3036,8 @@ export async function superviseClaude(args, opts = {}) {
         )
       }
     }
+    // The account watch reads this console too, so what a killed claude left on it goes first.
+    if (relaunch && watchesAccount()) clearConsole()
     return spawnClaude(spawnArgs, { platform, env, spawnImpl, writeErr, onSpawn, childEnv })
   }
 
@@ -3775,6 +3812,54 @@ export async function superviseClaude(args, opts = {}) {
           )
         },
       )
+      // The account question was left to a person, named in launch-status.
+      let accountHeld = false
+      let upSince = null
+      const accountWatch = watchesAccount()
+        ? watchAccountScreen({
+            consolePid: process.pid,
+            login: () => agentLoginEmail({ env: childEnvWithoutSupervision(env, platform), home, read: readFile }),
+            // Keys for this launch's claude only: none once it ended, or once hoai was asked to start it again.
+            claude: () => (live && !restartRequested && childRef?.exitCode == null && childRef?.signalCode == null && Number.isInteger(childRef?.pid) ? childRef.pid : null),
+            // The Helper may be walking this console too (lib/watcher-account.mjs): one walk at a time.
+            claim: consoleLease({
+              dir: joinDir(stateDir, ACCOUNT_CONSOLE_DIR),
+              now,
+              pidAlive,
+              fs: {
+                mkdir: () => {},
+                write: (path, text) => {
+                  if (!writeFile(path, text)) throw new Error('not written')
+                },
+                read: readFile,
+                list: listDir,
+                rm: removeFile,
+              },
+            }).take,
+            enough: () => {
+              const up = channelHeartbeatSince({ beacon: parseChannelBeacon(readFile(beaconPath)), startedAt, stalePid: staleBeaconPid })
+              upSince = up ? (upSince ?? now()) : null
+              return upSince !== null && now() - upSince >= ACCOUNT_WATCH_AFTER_UP_MS
+            },
+          })
+        : null
+      accountWatch?.done.then((came) => {
+        if (!live || restartRequested) return
+        const status = accountLaunchStatus(came)
+        if (!status) {
+          if (came.outcome === 'ended') print(`[hoai] could not watch this console for Claude Code's account question (${came.why})`)
+          return
+        }
+        accountHeld = status.outcome !== 'live'
+        noteStatus(status.outcome, status.fields)
+        // Only an unattended launch writes launch-status: a person's hoai records a copied chat beside it.
+        if (!unattended && !accountHeld) writeFile(joinDir(stateDir, ACCOUNT_LAUNCH_FILE_NAME), `${launchStatusLine({ ...status, at: new Date(now()) })}\n`)
+        print(
+          accountHeld
+            ? `[hoai] Claude Code asks which login to go on with, and hoai leaves that to you (${status.outcome}, ${status.fields.why})`
+            : '[hoai] Claude Code asked which login to go on with; hoai chose the one this computer uses now, and the chat was copied to it',
+        )
+      })
       let heartbeatTimer = null
       // Alerted once per launch: the check keeps coming back while the login stays failed, quietly.
       let loginAlerted = false
@@ -3789,6 +3874,11 @@ export async function superviseClaude(args, opts = {}) {
         const beacon = parseChannelBeacon(readFile(beaconPath))
         if (channelHeartbeatSince({ beacon, startedAt, stalePid: staleBeaconPid })) {
           heartbeatRelaunchSpent = false
+          return
+        }
+        // Claude waits on the account question, already named: a relaunched one would ask it again.
+        if (accountHeld) {
+          armHeartbeatCheck()
           return
         }
         const waited = `${Math.round((now() - startedAt) / 1000)}s`
@@ -3931,6 +4021,7 @@ export async function superviseClaude(args, opts = {}) {
       poller.unref?.()
       const code = await exited
       live = false
+      accountWatch?.stop()
       if (heartbeatTimer) {
         clearTimer(heartbeatTimer)
         heartbeatTimer = null
