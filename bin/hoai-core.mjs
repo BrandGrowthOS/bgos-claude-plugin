@@ -3891,9 +3891,9 @@ export async function superviseClaude(args, opts = {}) {
       }
       // The watch is for the first candidate that RUNS. On an npm install (claude.cmd only) the bare `claude` is not
       // there: Node hands over a child with no pid and says so a moment later, and spawnClaude then starts
-      // `cmd.exe /c claude.cmd`. That shim runs claude as node under it, and the watch guards that node, found once
-      // it runs: cmd.exe outlives a killed claude for a moment, and a key checked against cmd.exe would reach the
-      // next one. One watch per launch.
+      // `cmd.exe /c claude.cmd`. That shim runs claude under it (node with cli.js up to Claude Code 2.1.112,
+      // bin\claude.exe from 2.1.113 on), and the watch guards that process, found once it runs: cmd.exe outlives a
+      // killed claude for a moment, and a key checked against cmd.exe would reach the next one. One watch per launch.
       let watchAsked = false
       onChild = (child) => {
         if (watchAsked || !watchesAccount() || !Number.isInteger(child?.pid) || !current(child)) return
