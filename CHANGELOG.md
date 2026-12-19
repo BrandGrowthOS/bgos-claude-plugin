@@ -2,6 +2,16 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.65
+
+The Vault now shows usage for each linked Claude plan even when no agent is using it.
+
+The Helper checks who is signed in before sending even a recent usage reading to the Vault. It asks Claude Code for just the plan limits when supported. Idle plans refresh more reliably after a restart or a clock correction. When Claude Code changes how it identifies an account, the Helper keeps reporting usage only if it can match the new name to the same account.
+
+The Helper retries a failed sign-in check once and can still send a recent reading if it cannot save the next check time. Once a version of Claude Code has answered a usage check, an error on one login no longer stops checks for every plan.
+
+If the Helper cannot start a usage check, it logs that and keeps trying, so your other plans stay up to date. A damaged usage file no longer leaves a plan blank, and a wait that began while the clock was wrong ends on time once the clock is right. The Helper also remembers a changed account when you pair the computer again.
+
 ## 0.92.60
 
 A newly paired agent can use your connected apps right away, without a separate vault setup. Pairing creates a signing key on your computer and sends only the public part to the server. If your agent is already paired, you do not need to do anything. An older server can still pair the agent. If the agent has no key, connected apps wait for vault setup as before.
