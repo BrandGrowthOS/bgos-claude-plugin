@@ -400,6 +400,8 @@ export const OWN_MCP_TOOLS = [
   'apps_list',
   'apps_tools',
   'apps_run',
+  'watch_service',
+  'trigger_event_read',
   'email_draft',
   'email_send',
   'email_keep_unread',
