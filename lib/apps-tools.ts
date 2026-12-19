@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import type { BoundedFetchCall } from './bounded-fetch.js'
 import { capErrorMessage } from './error-body.js'
-import { agentSignatureHeaders, REFUSAL_TEXT_MAX } from './vault-host.mjs'
+import { agentSignatureHeaders, readHostRecord, REFUSAL_TEXT_MAX, vaultHostDir } from './vault-host.mjs'
+import { agentStateDir } from './agent-inventory.mjs'
 
 const schemas = {
   apps_list: z.strictObject({}),
@@ -44,6 +45,18 @@ type AppsDeps = {
   authHeaders: Record<string, string>
   signingKey: () => Promise<string | undefined>
   call: (request: BoundedFetchCall, consume: (response: Response) => Promise<Result>) => Promise<Result>
+}
+
+/**
+ * The agent's own signing identity on this computer: the private key in its
+ * owner only vault host file (<home>/.bgos-agent/<id>/vault/vault-host.json),
+ * only when that file names this agent. Pairing puts it there
+ * (bin/bgos-pair.mjs installAgentIdentity); so do the vault set up paths.
+ */
+export async function agentSigningSecret(home: string, assistantId: string): Promise<string | undefined> {
+  const dir = agentStateDir(home, assistantId)
+  const record = dir ? await readHostRecord(vaultHostDir(dir)) : null
+  return String(record?.assistantId) === assistantId ? record.signingSecret : undefined
 }
 
 export async function handleAppsTool(name: string, args: Record<string, unknown>, deps: AppsDeps): Promise<Result> {

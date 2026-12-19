@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.60
+
+A newly paired agent can use your connected apps right away, without a separate vault setup. Pairing creates a signing key on your computer and sends only the public part to the server. If your agent is already paired, you do not need to do anything. An older server can still pair the agent. If the agent has no key, connected apps wait for vault setup as before.
+
+Pairing now gives a slow server more time to answer and tells you when you may need a fresh code. If the reply about a new key is lost, pairing tries again and saves a copy on your computer in case the server accepted it. Your current key stays in place until the server confirms the change. Pairing tells you if it had to set a file aside or could not use it. Automatic vault setup tells you when another pairing is in progress.
+
 ## 0.92.58
 
 Your agent can watch a supported service and tell you when a payment fails or a form arrives. It can check what happened when a notice arrives. It starts, pauses, resumes or stops a watch only when you ask in your own turn.

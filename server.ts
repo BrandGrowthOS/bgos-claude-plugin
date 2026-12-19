@@ -228,9 +228,9 @@ import { VAULT_TOOL_DECLS, handleVaultTool } from './lib/vault-tools.js'
 import { MAKE_ASSIGNED_IMAGE, VAULT_KEY_TOOL_DECLS, admitAssignedImageTurn, assignedImageSwitchedOff, createAssignedImageTool, vaultKeyUseEnabled } from './lib/vault-key/tool.mjs'
 import { LOOP_TOOL_DECLS, handleLoopTool, loopPreviewRefusal } from './lib/open-loops.js'
 import { redactLoopGrants } from './lib/loop-grant.mjs'
-import { APPS_TOOL_DECLS, handleAppsTool } from './lib/apps-tools.js'
+import { agentSigningSecret, APPS_TOOL_DECLS, handleAppsTool } from './lib/apps-tools.js'
 import { WATCH_TOOL_DECLS, handleWatchTool } from './lib/watch-service.js'
-import { readHostRecord, vaultHostDir } from './lib/vault-host.mjs'
+import { removeLeftoverKeyFiles, vaultHostDir } from './lib/vault-host.mjs'
 import { ensureAutoHost } from './lib/vault-host-auto.mjs'
 import { createScheduleGrantRuns, holdChannelCardsDuringGrantedRun, requireBoardsTurn, scheduleGrantOf } from './lib/schedule-grant-run.mjs'
 import { createQuietTurns, createServerQuietSwitch, holdChannelCardsDuringQuietTurn, quietCardOf, quietTurnEnabled, voiceQuietCard } from './lib/quiet-turn.mjs'
@@ -1977,6 +1977,11 @@ void emailFilesRootLinkProblem(EMAIL_FILES_ROOT)
   .catch(() => {})
 void sweepEmailFiles(EMAIL_FILES_ROOT).catch(() => 0)
 setInterval(() => void sweepEmailFiles(EMAIL_FILES_ROOT).catch(() => 0), EMAIL_FILES_SWEEP_MS).unref()
+
+// A run killed while it wrote a vault key left its temporary file, private half included (lib/vault-host.mjs).
+void removeLeftoverKeyFiles(pathJoin(homedir(), '.bgos-agent')).then((removed) => {
+  if (removed > 0) log(`vault: removed ${removed} old temporary key file(s) a stopped run left behind`)
+})
 
 // While any email download runs, the pairing lock and the beacon are kept
 // fresh by the tick's own refresh: the poll and stream lanes await a download
@@ -7505,11 +7510,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       actingUserId: privateCall!.actingUserId,
       apiBase: API_BASE,
       authHeaders: authHeaders(AUTH),
-      signingKey: async () => {
-        const dir = agentStateDir(homedir(), ASSISTANT_ID)
-        const record = dir && await readHostRecord(vaultHostDir(dir))
-        return String(record?.assistantId) === ASSISTANT_ID ? record.signingSecret : undefined
-      },
+      signingKey: () => agentSigningSecret(homedir(), ASSISTANT_ID),
       call: bgosCall,
     })
   }
