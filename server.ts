@@ -716,6 +716,7 @@ import {
   type SessionMode,
 } from './lib/session-mode.js'
 import {
+  AUTH_RECHECK_MIN_INTERVAL_MS,
   authSnapshot,
   resolveAuthRecheckIntervalMs,
   AuthRecheckMonitor,
@@ -1629,6 +1630,21 @@ function startAuthRecheck(): void {
   }
   setInterval(runAuthRecheck, intervalMs).unref()
   const watching = armCredentialsWatch()
+  // On macOS, deleting the entire directory can silently lose both Bun
+  // watches. Even a watch on its parent can miss the removal. Check only
+  // the boot path's metadata between full rechecks. Schedule the next stat
+  // after this one finishes so a slow filesystem cannot pile up requests.
+  if (credentialsRestorer.eligible && intervalMs > AUTH_RECHECK_MIN_INTERVAL_MS) {
+    const checkMissing = async () => {
+      try {
+        await stat(CREDENTIALS_PATH)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') await runAuthRecheck()
+      }
+      setTimeout(checkMissing, AUTH_RECHECK_MIN_INTERVAL_MS).unref()
+    }
+    setTimeout(checkMissing, AUTH_RECHECK_MIN_INTERVAL_MS).unref()
+  }
   log(
     `auth recheck enabled (every ${Math.round(intervalMs / 1000)}s` +
       (watching ? ' + credentials-file watch)' : ', no file watch)'),

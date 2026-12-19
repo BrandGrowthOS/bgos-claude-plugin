@@ -64,6 +64,7 @@ test('WATCHER_BUNDLE_FILES is exactly the design 7.5 list (order and names)', ()
     'lib/helper-accounts.mjs',
     'lib/subscription-usage.mjs',
     'lib/subscription-usage-store.mjs',
+    'lib/claude-usage.mjs',
     'lib/helper-account-watcher.mjs',
     'lib/helper-account-launch.mjs',
     'lib/helper-account-limits.mjs',
