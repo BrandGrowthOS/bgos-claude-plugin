@@ -17,6 +17,8 @@
 #                  account copy: the account screen and its confirm screen)
 #   hoai_screen    the words of the screen it could not answer, else ""
 #   hoai_dropped   bytes of terminal replies dropped from expect's own terminal
+#   hoai_ended_late set (to 1) when claude ended after the first 3 s of a live session's signed
+#                  out wait: the session was live, and claude is gone already
 #
 # THE RULE: a key is only ever sent to a screen that was READ, and the key is
 # derived from what that screen says. Every line below was run against the real
@@ -177,6 +179,24 @@
 #   * A control string holds no line break, so an unended title, a line break and
 #     a bare BEL or ST no longer swallow the lines between (hoai_unescape).
 
+# CLAUDE CODE 2.1.353 (recorded with a made up HOME and no login, test/fixtures/gate-paints.json trust-*,
+# signed-out-*):
+#   * Folder trust asks "Trust this folder?", "Trust this repository?" (a subfolder of a repository) or
+#     "Trust this repository and your home folder?" (a home that is a repository), with the folder's
+#     path under the heading and "Files here can run code without asking." over "No, exit" and Yes. The
+#     word "safety" is gone, so the trust rule took none of them. Those three are the questions
+#     2.1.352's "Quick safety check" asked, and only they are answered, the same way: Down, then Enter
+#     once the marker is READ on Yes. The options are read from "Files here can run code" on, never
+#     from the heading: the path in between may hold any word ("exit", "Yes"). 2.1.353 still holds the
+#     "Quick safety check" text, so that rule stays as it was, beside the new one. Its other trust
+#     questions (a directory, a plugin directory, an added folder, every worktree) were never answered
+#     and are not now.
+#   * Signed out, Claude Code says "Not logged in . run /login" about 10 s after its live footer (9.7 to
+#     10.7 s in every recording on 2.1.348, 2.1.352 and 2.1.353), long after the 3 s this block gave it.
+#     The block now waits hoai_signed_out_wait seconds in all (20 by default; a person's own hoai sets
+#     3, since keys typed meanwhile are dropped). Past the first 3 s only the notice's own words count
+#     (hoai_signed_out_notice), so an old chat that says "Not logged in . Please run /login" does not.
+
 # The default match buffer is 2000 bytes. A gate paint is 1 to 1.5 KB of escapes today, so the word
 # that identifies the gate could be pushed out before its footer arrives. Measured by review.
 match_max 100000
@@ -212,6 +232,9 @@ if {![info exists hoai_login_email]} { set hoai_login_email "" }
 # 1 only when HOAI itself chose the config folder of this very start, a saved account's, and nothing it
 # knows of signs claude in otherwise (THE ACCOUNT RULE): a line of the launcher's own script, never from the environment.
 if {![info exists hoai_saved_account]} { set hoai_saved_account 0 }
+# Seconds a live start is given to say it is signed out (CLAUDE CODE 2.1.353 above). A person's own
+# hoai sets 3, the wait it always had; the supervisor sets its own (bin/hoai-core.mjs).
+if {![info exists hoai_signed_out_wait]} { set hoai_signed_out_wait 20 }
 # The account the block chose on the account screen, as that screen names it.
 set hoai_account_led ""
 set hoai_gap {(?:\x1b\[[0-9;?]*[A-Za-z]|[ \r\n])+}
@@ -227,6 +250,15 @@ set hoai_footer "\[Ee\]nter${hoai_gap}to${hoai_gap}confirm"
 # update notice's "Press Enter to continue". Never answered: named, like a footer
 # screen no rule knows.
 set hoai_press "(?:\[Pp\]ress${hoai_gap}\[Ee\]nter|\[Ee\]nter${hoai_gap}to${hoai_gap}continue)"
+# Claude Code 2.1.353's folder trust questions (CLAUDE CODE 2.1.353 above), and the sentence over its
+# options. The first gap is LAZY on purpose: a Tcl ARE takes its greed from its first quantifier, and
+# a greedy rule would run on to the LAST footer read, reading a second screen's options as this one's.
+set hoai_lazy_gap "${hoai_gap}?"
+set hoai_trust_words "Trust${hoai_lazy_gap}this${hoai_gap}(?:folder|repository(?:${hoai_gap}and${hoai_gap}your${hoai_gap}home${hoai_gap}folder)?)\\?"
+set hoai_trust_body "Files${hoai_gap}here${hoai_gap}can${hoai_gap}run${hoai_gap}code"
+# Claude Code's own notice that it is signed out, "Not logged in . run /login", its dot decoded or as
+# the two raw bytes a launchd job with no LANG sees. Not "Please run /login": that is an old chat's.
+set hoai_signed_out_notice "Not${hoai_gap}logged${hoai_gap}in${hoai_gap}(?:\u00b7|\u00c2\u00b7)${hoai_gap}\[Rr\]un${hoai_gap}/login"
 # The start up screens no key is ever sent to, by their own words, footer or not
 # (gatefix3, recorded on real 2.1.346 with a config that never finished first run
 # setup: the theme picker, then the login method screen, neither with a footer).
@@ -346,7 +378,7 @@ proc hoai_has_words {raw} {
 # with colons, `ESC [2 q`, a charset choice, `ESC 7` or an OSC 8 link between the
 # marker and the number, and the menu was not one.
 proc hoai_prompt_name {text} {
-  global hoai_gap hoai_footer hoai_press hoai_login_words hoai_theme_words hoai_account_words hoai_mark
+  global hoai_gap hoai_footer hoai_press hoai_login_words hoai_theme_words hoai_account_words hoai_mark hoai_trust_words
   if {[regexp -- $hoai_account_words $text]} { return account }
   if {[regexp -- $hoai_login_words $text]} { return login }
   if {[regexp -- $hoai_theme_words $text]} { return theme }
@@ -370,7 +402,7 @@ proc hoai_prompt_name {text} {
     break
   }
   if {![regexp -- $hoai_footer $text] && ![regexp -- $hoai_press $text] && !$menu} { return "" }
-  foreach {name re} [list channels "development${hoai_gap}channels" trust "safety" bypass "Bypass" resume "Resuming"] {
+  foreach {name re} [list channels "development${hoai_gap}channels" trust "safety|${hoai_trust_words}" bypass "Bypass" resume "Resuming"] {
     if {[regexp -- $re $text]} { return $name }
   }
   return unknown
@@ -1400,6 +1432,7 @@ while {$hoai_outcome eq ""} {
     -re "${hoai_login_words}.*"                       { hoai_refuse login   $expect_out(0,string) }
     -re "${hoai_theme_words}.*"                       { hoai_refuse theme   $expect_out(0,string) }
     -re "safety(.*?)${hoai_footer}"                  { hoai_answer trust    $expect_out(1,string) "Yes"         "exit" }
+    -re "${hoai_trust_words}.*?${hoai_trust_body}(.*?)${hoai_footer}" { hoai_answer trust $expect_out(1,string) "Yes" "exit" }
     -re "Bypass(.*?)${hoai_footer}"                   { hoai_answer bypass   $expect_out(1,string) "Yes"         "exit" }
     -re "development${hoai_gap}channels(.*?)${hoai_footer}" { hoai_answer channels $expect_out(1,string) "using" "Exit" }
     -re "Resuming(.*?)${hoai_footer}"                 { hoai_answer resume   $expect_out(1,string) "recommended" "as-is" }
@@ -1429,6 +1462,8 @@ while {$hoai_outcome eq ""} {
 # beats a five minute wait that ends in a guess. The PHRASE, with gaps, and not
 # the bare "/login": the supervisor exits on this, and a resumed transcript or a
 # tip line may mention /login in a session that is signed in perfectly well.
+# Claude Code's own notice comes about 10 s after the live footer, so after the
+# first 3 s the rest of hoai_signed_out_wait waits for that notice's own words.
 if {$hoai_outcome eq "live"} {
   set timeout 3
   if {[regexp "Not${hoai_gap}logged${hoai_gap}in" $hoai_seen]} {
@@ -1443,3 +1478,16 @@ if {$hoai_outcome eq "live"} {
   }
 }
 hoai_drop_replies
+# The rest of a live session's signed out wait reads claude's output only. The terminal is not read: what is
+# typed into it meanwhile (the HOAI daemon types an owner's command into the pane) stays queued, and interact
+# gives it to claude at the hand over; the block itself sends nothing. A claude that ends now ended a live
+# session, no start that failed: hoai_ended_late tells the caller, whose own wait for that end cannot see it
+# any more (expect closes a spawn at its end).
+if {$hoai_outcome eq "live" && $hoai_signed_out_wait > 3} {
+  set timeout [expr {$hoai_signed_out_wait - 3}]
+  expect {
+    -re $hoai_signed_out_notice { set hoai_outcome "live-but-not-signed-in" }
+    timeout                     {}
+    eof                         { set hoai_ended_late 1 }
+  }
+}
