@@ -45,8 +45,8 @@ type Opts = {
 
 /** When the claude started: field 22 of its /proc stat on Linux, what ps says for lstart on macOS, a FILETIME count
  *  from the console helper on Windows. */
-const STARTED = { linux: '777123', darwin: 'Sat Dec 19 16:18:13 2026', win32: '133790000000007001' }
-const TAKEN = { linux: '901234', darwin: 'Sat Dec 19 16:41:07 2026', win32: '133790000000009999' }
+const STARTED = { linux: '777123', darwin: 'Mon Jan  1 00:00:00 2001', win32: '133790000000007001' }
+const TAKEN = { linux: '901234', darwin: 'Mon Jan  1 00:00:01 2001', win32: '133790000000009999' }
 const procStat = (start: string) => `${CLAUDE} (claude) S 1 ${CLAUDE} ${CLAUDE} 0 -1 4194560 100 0 0 0 5 1 0 0 20 0 9 0 ${start} 1000 50\n`
 
 /** One computer with agent 912 on it, signed in to LOGIN_A. `pass()` is one round of the watcher, a minute later. */
