@@ -544,6 +544,8 @@ import { ACCOUNT_LAUNCH_FILE, ACCOUNT_NOTICE_POLL_MS, ACCOUNT_NOTICE_POSTED_FILE
 import {
   LOCK_HEARTBEAT_INTERVAL_MS,
   acquirePairingLock,
+  createLockHeartbeat,
+  type LockHeartbeat,
   refreshPairingLockDetailed,
   releasePairingLock,
   touchBeaconHeartbeat,
@@ -1978,6 +1980,9 @@ setInterval(() => void sweepEmailFiles(EMAIL_FILES_ROOT).catch(() => 0), EMAIL_F
 // until then there is no lock to keep and the beat does nothing.
 let emailDownloadHeartbeat = (): void => {}
 const emailFilesKeepalive = createEmailFilesKeepalive({ beat: () => emailDownloadHeartbeat() })
+// The pairing lock's own beat beside the tick (lib/pairing-lock.ts createLockHeartbeat): main() makes it once the
+// tick's refresh exists; it runs while this daemon holds the lock and stops on stand down and on shutdown.
+let lockHeartbeat: LockHeartbeat | null = null
 // Per chat, the emails whose files are downloading: advanceChatCursor never
 // moves a cursor to or past one until its download is over (lib/email-files.ts).
 const emailCursorHolds = createEmailCursorHolds()
@@ -21980,6 +21985,8 @@ async function main(): Promise<void> {
       // the watcher never reads a dead daemon's "idle" as a live one's.
       agentStatePublisher.shutdown()
       flushChatCursors()
+      // The lock's beat stops first, so no beat writes the lock back while thread lanes stop below.
+      lockHeartbeat?.stop()
       // No-op unless this daemon still owns the lock.
       releasePairingLock({ lockPath: PAIRING_LOCK_PATH, selfPid: process.pid })
       // Never leave a sign-in child behind (lib/auth-login.ts).
@@ -22629,6 +22636,12 @@ async function main(): Promise<void> {
         })
       }
     }
+    // The lock's own beat: the same refresh, only when the tick has not made one for two intervals, so a tick held by
+    // one long await cannot make this live holder look stale to a rival. Never the beacon. A first arm that runs again
+    // (the last one threw before the tick started) stops the beat it made then, so one beat is ever running.
+    lockHeartbeat?.stop()
+    lockHeartbeat = createLockHeartbeat({ beat: heartbeatPairingLock, lastAt: () => lastDeliveryHeartbeatAt })
+    lockHeartbeat.start()
     // Step 2: Discover and baseline chats.
     //
     // AWAITED, and it stays awaited: this is not a warm-up. It is what decides
@@ -23087,14 +23100,17 @@ async function main(): Promise<void> {
         // Stood down during this cycle (the email download keepalive refreshes
         // the lock while a download holds the tick): no beacon, no home step.
         if (!channelArmed) return
-        // Beacon heartbeat, on the same throttle as the lock refresh at the top
-        // of this tick: when the channel is actually delivering (WS up, or a
-        // poll cycle ran this tick), touch the file whose mtime an external
+        // Beacon heartbeat: when the channel is actually delivering (WS up, or
+        // a poll cycle ran this tick), touch the file whose mtime an external
         // supervisor watches to catch a dead channel behind a live process. It
+        // goes by its own age, not by whether this tick refreshed the lock: the
+        // lock's beat may have just done that, or the refresh may fall on ticks
+        // that poll nothing, and a healthy channel would then look dead. It
         // sits here rather than beside the lock refresh because it needs the
         // cycle plan, and it is unreachable while stood down, which is right:
         // a passive daemon is not delivering and must not claim it is.
-        if (heartbeatThisTick && (isWsHealthy() || plan.kind === 'full' || plan.kind === 'fast')) {
+        const beaconDue = shouldHeartbeatNow({ lastAt: beaconTouchedAtMs, now: hbNow, intervalMs: LOCK_HEARTBEAT_INTERVAL_MS })
+        if (beaconDue && (isWsHealthy() || plan.kind === 'full' || plan.kind === 'fast')) {
           const beaconWritten = touchBeaconHeartbeat({
             path: BEACON_HEARTBEAT_PATH,
             now: hbNow,
@@ -23105,7 +23121,7 @@ async function main(): Promise<void> {
         }
         // The home step, once, by the channel holder. Reached only past the
         // `if (!channelArmed) return` above, so a passive daemon never writes,
-        // and on the same heartbeat throttle as the beacon. A start from the
+        // and only on a tick that refreshed the lock. A start from the
         // agent's pinned folder confirms that folder as its home when the file
         // holds no confirmed one; a daemon that found its identity by
         // elimination never writes the home, however long it holds the channel.
@@ -23497,6 +23513,8 @@ async function main(): Promise<void> {
   // usable throughout.
   let lockRecheck: ReturnType<typeof setInterval> | null = null
   const resumeLockRecheck = (): void => {
+    // Without the lock its own beat stops; a promotion below starts it again.
+    lockHeartbeat?.stop()
     if (lockRecheck) return
     lockRecheck = setInterval(() => {
       // Never while the first arm runs (see firstArmInFlight): try again next interval.
@@ -23520,6 +23538,7 @@ async function main(): Promise<void> {
         // Who the pending cards belong to, seen now: the arm below can take a
         // while (fourth review of #282, Important 2).
         refreshAskTracker('promotion')
+        lockHeartbeat?.start()
         privateLockGained()
         armIdleUpdate()
         startLaneChecks()

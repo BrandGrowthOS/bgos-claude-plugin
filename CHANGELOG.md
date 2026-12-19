@@ -10,6 +10,12 @@ An agent whose Claude Code was signed out could look as if it was working: Claud
 
 Nothing changes at the usage limit. Recent versions of Claude Code wait by themselves and carry on when the limit resets, so there is no screen to answer. If you turned that off in Claude Code's settings, it shows the same choice as before, and HOAI handles it as before.
 
+## 0.92.54
+
+A scheduled job that runs Claude Code in your agent's folder, such as a check in started with `claude -p`, starts a second copy of HOAI there. That copy could take your agent's connection while your agent was busy for more than 15 seconds, and for a few minutes your agent's browser actions were then refused. It no longer can. A copy that cannot deliver messages to its own session now waits while your agent is running, and your agent keeps its connection marked as alive even while one step takes a long time. When your agent really stops, another copy still takes over as before.
+
+While the live connection was down and reading all chats took a while, a healthy agent could also be taken for stuck and restarted. It now keeps showing that it is working for as long as it reads its chats.
+
 ## 0.92.53
 
 Claude Code's question about which account should continue a chat has a second form. It does not name the login your agent would continue on: it says "your current account" there. What brings that form up is not known. It has been seen once, in a session that had been running for days, not at a start. HOAI now knows what to do if it comes at a start that HOAI made itself on a saved Claude account (Settings > Devices > Accounts): it picks "Copy to your current account and continue", then "Continue". Nobody has seen the screen that follows Copy in this form. HOAI presses Continue only when it says "your current account" again. If it says anything else, nothing is pressed there and the agent stops with a line that says so. Until now HOAI pressed nothing on this form.
