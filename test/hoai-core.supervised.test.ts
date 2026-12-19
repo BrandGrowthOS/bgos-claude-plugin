@@ -129,6 +129,20 @@ test('the person-facing script is unchanged: no launch-status, no supervised exi
   assert.ok(script.trimEnd().endsWith('interact'))
 })
 
+test('the signed out wait: a person\'s hoai sets the 3 s it always had before the block; a supervised start waits 20 s by default, or what it is given; the block alone waits 20 s', () => {
+  const block = readGateBlock()
+  const wait = /^set hoai_signed_out_wait (\d+)$/m
+  const person = buildGateAutoAcceptExpect({ claudePath: 'claude', args: [] }).split(block)
+  assert.equal(person.length, 2)
+  assert.equal(wait.exec(person[0]!)?.[1], '3', 'set before the block, which keeps a value it is given')
+  assert.doesNotMatch(person[1]!, wait)
+  const supervised = (more = {}) => buildGateAutoAcceptExpect({ claudePath: 'claude', args: [], supervised: { stateDir: '/s', interactive: false, compact: 'compact=on', ...more } }).split(block)[0]!
+  assert.equal(wait.exec(supervised())?.[1], '20')
+  assert.equal(wait.exec(supervised({ signedOutWaitSeconds: 5 }))?.[1], '5')
+  for (const bad of [-1, 2.5, '9', null]) assert.equal(wait.exec(supervised({ signedOutWaitSeconds: bad }))?.[1], '20', String(bad))
+  assert.match(block, /^if \{!\[info exists hoai_signed_out_wait\]\} \{ set hoai_signed_out_wait 20 \}$/m)
+})
+
 test('person script: after arrows hoai could not read back, it says the selection moved and no Enter went out; every other screen it will not answer, that nothing was pressed on it (Copy may have been, on the one before)', () => {
   const block = readGateBlock()
   const tail = buildGateAutoAcceptExpect({ claudePath: 'claude', args: [] }).split(block)[1]!

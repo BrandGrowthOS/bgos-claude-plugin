@@ -1093,10 +1093,10 @@ test('a process is known by its pid and its start: Linux reads field 22 of /proc
   }
   const ps: Array<[string, string[]]> = []
   // as macOS prints it: the state, then the start, padded
-  const exec: any = async (file: string, args: string[]) => (ps.push([file, args]), { code: 0, stdout: 'Ss   Thu Dec 17 07:21:28 2026    \n', stderr: '' })
-  assert.equal(await processStart(4321, { platform: 'darwin', exec }), 'Thu Dec 17 07:21:28 2026')
+  const exec: any = async (file: string, args: string[]) => (ps.push([file, args]), { code: 0, stdout: 'Ss   Mon Jan  1 00:00:00 2001    \n', stderr: '' })
+  assert.equal(await processStart(4321, { platform: 'darwin', exec }), 'Mon Jan  1 00:00:00 2001')
   assert.deepEqual(ps, [['/bin/ps', ['-o', 'stat=', '-o', 'lstart=', '-p', '4321']]])
-  for (const out of [{ code: 1, stdout: '' }, { code: 0, stdout: '  \n' }, { code: null, stdout: 'Ss   Thu Dec 17 07:21:28 2026' }, { code: 0, stdout: 'Ss a\nSs b\n' }, { code: 0, stdout: 'Ss\n' }]) {
+  for (const out of [{ code: 1, stdout: '' }, { code: 0, stdout: '  \n' }, { code: null, stdout: 'Ss   Mon Jan  1 00:00:00 2001' }, { code: 0, stdout: 'Ss a\nSs b\n' }, { code: 0, stdout: 'Ss\n' }]) {
     assert.equal(await processStart(4321, { platform: 'darwin', exec: async () => out }), null, JSON.stringify(out))
   }
   // on Windows the console helper reads it itself; with no pid nothing is asked
@@ -1111,8 +1111,8 @@ test('a claude that has ended but is not reaped yet (a zombie) has no start: Lin
   // the state is the first field after the last ")": a name that holds " Z " is still a running process
   assert.equal(await processStart(4321, { platform: 'linux', readFile: () => stat('S', 'a Z b') }), '777123')
   assert.equal(await processStart(4321, { platform: 'linux', readFile: () => stat('Z', 'a S b') }), null)
-  const ps = (state: string): any => async () => ({ code: 0, stdout: `${state}   Sat Dec 19 16:18:13 2026    \n`, stderr: '' })
-  for (const state of ['Ss', 'S+', 'R', 'U', 'I', 'SN', 'T']) assert.equal(await processStart(4321, { platform: 'darwin', exec: ps(state) }), 'Sat Dec 19 16:18:13 2026', state)
+  const ps = (state: string): any => async () => ({ code: 0, stdout: `${state}   Tue Jan  2 00:00:00 2001    \n`, stderr: '' })
+  for (const state of ['Ss', 'S+', 'R', 'U', 'I', 'SN', 'T']) assert.equal(await processStart(4321, { platform: 'darwin', exec: ps(state) }), 'Tue Jan  2 00:00:00 2001', state)
   for (const state of ['Z', 'ZN', 'Z+', 'Zs']) assert.equal(await processStart(4321, { platform: 'darwin', exec: ps(state) }), null, state)
 })
 
@@ -1121,7 +1121,7 @@ test('tmux: a claude that has ended but is not reaped yet (a zombie) gets no key
     let state = 'S'
     const sent: string[] = []
     const exec: any = async (file: string, args: string[]) => {
-      if (file === '/bin/ps') return { code: 0, stdout: `${state === 'Z' ? 'Z' : 'Ss'}   Sat Dec 19 16:18:13 2026\n`, stderr: '' }
+      if (file === '/bin/ps') return { code: 0, stdout: `${state === 'Z' ? 'Z' : 'Ss'}   Tue Jan  2 00:00:00 2001\n`, stderr: '' }
       return args.includes('capture-pane') ? { code: 0, stdout: accountScreen({ at: 2 }), stderr: '' } : (sent.push(args.at(-1)!), { code: 0, stdout: '', stderr: '' })
     }
     const readFile = () => `${CLAUDE_PID} (claude) ${state} 1 7 7 0 -1 4194560 100 0 0 0 5 1 0 0 20 0 9 0 777123 1000 50\n`
@@ -1173,6 +1173,10 @@ test('the claude under the npm shim is the one node.exe or claude.exe that cmd.e
   assert.equal(shimClaudePid([shim, row(7100, 5000, null, 'node.exe')], 5000), null, 'no start')
   assert.equal(shimClaudePid([row(5000, 4000, 1_000, 'claude.exe'), row(7100, 5000, 1_050, 'node.exe')], 5000), null, 'not a shim')
   assert.equal(shimClaudePid([node], 5000), null, 'the shim is not in the table')
+  // the whole name, anchored at both ends: a name that only holds node.exe or claude.exe is not it
+  assert.equal(shimClaudePid([shim, node, row(7101, 5000, 1_060, 'xnode.exe'), row(7102, 5000, 1_070, 'myclaude.exe')], 5000), 7100, 'anchored at the start')
+  assert.equal(shimClaudePid([shim, node, row(7103, 5000, 1_080, 'node.exe.bak'), row(7104, 5000, 1_090, 'claude.exe2')], 5000), 7100, 'anchored at the end')
+  assert.equal(shimClaudePid([shim, row(7101, 5000, 1_060, 'xnode.exe')], 5000), null)
 })
 
 test('the claude under the shim is looked for by the System32 PowerShell, names and starts only, until it runs, and not once the shim is gone', async () => {
@@ -1192,6 +1196,9 @@ test('the claude under the shim is looked for by the System32 PowerShell, names 
     assert.deepEqual(call.args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command'])
     assert.match(call.args[3]!, /Win32_Process/)
     assert.doesNotMatch(call.args[3]!, /CommandLine/, 'never a command line')
+    // only the four properties are asked of WMI, so a command line is never loaded either, not only never printed
+    assert.match(call.args[3]!, /^Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate,Name \| /)
+    assert.deepEqual([...new Set([...call.args[3]!.matchAll(/\$_\.(\w+)/g)].map((m) => m[1]))].sort(), ['CreationDate', 'Name', 'ParentProcessId', 'ProcessId'])
     assert.ok(call.opts.timeoutMs > 0, 'a time limit')
   }
   // never there, a listing that fails or throws: a few looks, then none

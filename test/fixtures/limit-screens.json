@@ -1,0 +1,29 @@
+{
+  "_source": "Screens of real Claude Code at its usage limit, recorded with a stand in for its API; paths are written /home/you, the model name \"a model\", the time zone UTC. capture: the rows a tmux capture shows, top to bottom.",
+  "screens": {
+    "auto-2.1.352": {
+      "_note": "RECORDED on real Claude Code 2.1.352, 80 by 24, with --dangerously-skip-permissions, a made up login in the environment only and a stand in for Claude's API on loopback that answers every turn as a used up five hour limit: what a tmux capture shows. No picker: it continues by itself (measured: its next request about 90 s after the reset, no key pressed). The same on 2.1.348.",
+      "capture": " ▐▛███▛█   Claude Code v2.1.352\n▝▜██████▀  a model · Claude subscription\n ▝▝   ▝▝   /home/you/project\n\n\n❯ Reply with the word ok.\n  ⎿  You've hit your 5-hour limit · resets 5:04am (UTC)\n\n∷ Usage limit reached · set to continue automatically at 5:04am\n\n\n\n\n\n\n\n\n────────────────────────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────────────────────────\n  ⚠ Usage limit reached · limit resets 5:04am\n    Continuing automatically at 5:04am · esc to cancel\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"
+    },
+    "picker-near-2.1.352": {
+      "_note": "RECORDED as auto-2.1.352, 100 by 16, with autoContinueAtUsageLimit false in its settings: the picker, opened right under the limit line, only its first option shown.",
+      "capture": " ▐▛███▛█   Claude Code v2.1.352\n▝▜██████▀  a model · Claude subscription\n ▝▝   ▝▝   /home/you/project\n\n\n❯ Reply with the word ok.\n  ⎿  You've hit your 5-hour limit · resets 5:04am (UTC)\n\n\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  What do you want to do?\n\n  ❯ 1. Stop and wait for limit to reset\n\n  enter to confirm · esc to cancel\n"
+    },
+    "picker-far-2.1.352": {
+      "_note": "RECORDED as auto-2.1.352, 80 by 24, with autoContinueAtUsageLimit false in its settings: the same picker as before 2.1.353, opened at the foot of the screen, far under the limit line of a short chat.",
+      "capture": " ▐▛███▛█   Claude Code v2.1.352\n▝▜██████▀  a model · Claude subscription\n ▝▝   ▝▝   /home/you/project\n\n\n❯ Reply with the word ok.\n  ⎿  You've hit your 5-hour limit · resets 5:04am (UTC)\n\n\n\n\n\n\n\n\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  What do you want to do?\n\n  ❯ 1. Stop and wait for limit to reset\n    2. Wait here, then continue automatically at 5:04am\n    3. Upgrade your plan\n\n  enter to confirm · esc to cancel\n"
+    },
+    "auto-2.1.353": {
+      "_note": "RECORDED on real Claude Code 2.1.353, 80 by 24, with --dangerously-skip-permissions, a made up login in the environment only and a stand in for Claude's API on loopback that answers every turn as a used up five hour limit: what a tmux capture shows. No picker: it continues by itself (measured: its next request about 90 s after the reset, no key pressed). The same on 2.1.348.",
+      "capture": " ▐▛███▛█   Claude Code v2.1.353\n▝▜██████▀  a model · Claude subscription\n ▝▝   ▝▝   /home/you/project\n\n\n❯ Reply with the word ok.\n  ⎿  You've hit your 5-hour limit · resets 4:48am (UTC)\n\n∷ Usage limit reached · set to continue automatically at 4:48am\n\n\n\n\n\n\n\n\n────────────────────────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────────────────────────\n  ⚠ Usage limit reached · limit resets 4:48am\n    Continuing automatically at 4:48am · esc to cancel\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"
+    },
+    "picker-near-2.1.353": {
+      "_note": "RECORDED as auto-2.1.353, 100 by 16, with autoContinueAtUsageLimit false in its settings: the picker, opened right under the limit line, only its first option shown.",
+      "capture": " ▐▛███▛█   Claude Code v2.1.353\n▝▜██████▀  a model · Claude subscription\n ▝▝   ▝▝   /home/you/project\n\n\n❯ Reply with the word ok.\n  ⎿  You've hit your 5-hour limit · resets 4:48am (UTC)\n\n\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  What do you want to do?\n\n  ❯ 1. Stop and wait for limit to reset\n\n  enter to confirm · esc to cancel\n"
+    },
+    "picker-far-2.1.353": {
+      "_note": "RECORDED as auto-2.1.353, 80 by 24, with autoContinueAtUsageLimit false in its settings: the same picker as before 2.1.353, opened at the foot of the screen, far under the limit line of a short chat.",
+      "capture": " ▐▛███▛█   Claude Code v2.1.353\n▝▜██████▀  a model · Claude subscription\n ▝▝   ▝▝   /home/you/project\n\n\n❯ Reply with the word ok.\n  ⎿  You've hit your 5-hour limit · resets 4:48am (UTC)\n\n\n\n\n\n\n\n\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  What do you want to do?\n\n  ❯ 1. Stop and wait for limit to reset\n    2. Wait here, then continue automatically at 4:48am\n    3. Upgrade your plan\n\n  enter to confirm · esc to cancel\n"
+    }
+  }
+}

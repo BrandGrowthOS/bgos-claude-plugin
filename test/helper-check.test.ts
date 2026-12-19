@@ -305,7 +305,13 @@ test('the live job runs the gate block\'s own wait on the output as it came: a n
   assert.deepEqual(outcomes(await streamOf(block, [[500, LIVE], [4_000, NOTICE]])), ['live-but-not-signed-in'])
   const late = await streamOf(block, [[500, LIVE], [6_500, NOTICE]])
   assert.deepEqual(outcomes(late), ['live'])
-  for (const run of late) assert.ok(Number(run.end) < 6_500, `the block stopped waiting at ${run.end} ms`)
+  // Past those 3 s it waits on, up to the block's own hoai_signed_out_wait in all, for Claude Code's own notice
+  // only ("Not logged in . Run /login"), and ends when that wait does. The bound moves with the block's default,
+  // so the check keeps running the wait the gate runs (3 s more than the quiet second and the wait, as before).
+  const wait = Number(/\{ set hoai_signed_out_wait (\d+) \}/.exec(block)?.[1] ?? 3)
+  for (const run of late) assert.ok(Number(run.end) < 3_500 + wait * 1_000, `the block stopped waiting at ${run.end} ms (its wait is ${wait} s)`)
+  const OWN_NOTICE = '\x1b[53GNot\x1b[57Glogged\x1b[64Gin\x1b[67G\u00b7\x1b[69GRun\x1b[73G/login\r\n'
+  assert.deepEqual(outcomes(await streamOf(block, [[500, LIVE], [1_500 + (wait - 2) * 1_000, OWN_NOTICE]])), ['live-but-not-signed-in'])
   // While the frame keeps coming, the block reads on (three seconds at most), and only then waits its 3 s.
   assert.deepEqual(outcomes(await streamOf(block, [[500, LIVE], [1_200, 'x'], [1_900, 'y'], [2_600, 'z'], [5_400, NOTICE]])), ['live-but-not-signed-in'])
   assert.deepEqual(outcomes(await streamOf(block, [[500, LIVE], [5_400, NOTICE]])), ['live'])
