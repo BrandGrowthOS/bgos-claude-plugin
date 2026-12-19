@@ -269,6 +269,10 @@ launchd / systemd --user
   recorded at install is checked as well: when it is gone, the node on the
   service PATH is used. A restart therefore always lands on the installed
   version.
+- **The start script follows the plugin.** On macOS and Linux the Helper replaces
+  an agent's `run.sh` in place when it is one HOAI wrote; nothing is restarted and
+  the next start reads it. One changed by hand is left as it is and named in the
+  Helper's log; installing the agent again writes a new one.
 - **Stop means stop.** `run.sh` traps TERM, INT and HUP, so `hoai-agent stop`,
   `restart` and `uninstall`, `launchctl kickstart -k`, `bootout` and
   `systemctl --user restart` end the agent's tmux server (without tmux: hoai's
@@ -401,7 +405,10 @@ started again". The Helper's log names a screen it left alone.
 `run.sh` writes its own outcomes before hoai runs: `plugin-root-missing` and
 `node-missing` (exit 2: reinstall the plugin, or install Node.js),
 `tmux-failed`, and `waiting-for-incumbent` while a claude already running in the
-folder is given the time to finish. In tmux, hoai's own error output goes to
+folder is given the time to finish. `checking-folder` means the check for such a
+claude gave no answer (`step=` names it: ps, lsof); it is tried again and nothing
+is started meanwhile. After about five minutes of that it is `folder-check-stuck`,
+which the Helper reports, and it still keeps trying. In tmux, hoai's own error output goes to
 `~/.bgos-agent/<id>/hoai.err` (copied into `agent.log` when the session ends,
 and shown by `hoai-agent logs` meanwhile); a hoai that ended before it wrote any
 outcome (a Node.js too old to run it, a missing file, a fatal error) is

@@ -889,6 +889,19 @@ test('decideHeldFailure: a crash loop is failed even with no failed record yet, 
   )
 })
 
+test('decideHeldFailure: a start that cannot find out who runs in the folder is failed while run.sh keeps saying so; one still checking is not', () => {
+  const base = { prevState: 'supervised', prevReason: 'canonical', fresh: false, claudeRunning: false, failCount: 0, statusAgeMs: 60_000 }
+  assert.deepEqual(decideHeldFailure({ ...base, launchOutcome: 'folder-check-stuck' }), {
+    state: 'failed',
+    reason: 'launch_failing:folder-check-stuck',
+  })
+  assert.equal(decideHeldFailure({ ...base, launchOutcome: 'checking-folder' }), null)
+  assert.equal(decideHeldFailure({ ...base, launchOutcome: 'folder-check-stuck', statusAgeMs: 3 * 60 * 60_000 }), null)
+  // Not a person's own session: that one is waited for, this one is a fault.
+  for (const statusOutcome of ['checking-folder', 'folder-check-stuck'])
+    assert.equal(decideManualSession({ canonical: true, launcherLive: false, keepaliveVerified: false, statusOutcome, statusAgeMs: 5_000 }), false)
+})
+
 test('decideHeldFailure: a supervisor that STOPPED on an unreadable startup screen (gate-held) is failed with the gate, however old its status (gatefix1)', () => {
   const base = { prevState: 'supervised', prevReason: 'canonical', fresh: false, claudeRunning: false, failCount: 0 }
   // A loop in progress is judged by a fresh status; a held supervisor writes its status once and
