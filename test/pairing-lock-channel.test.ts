@@ -124,12 +124,92 @@ test('decideLockAction: an omitted selfChannelLoaded is unknown, never a takeove
   assert.equal(d.action, 'passive')
 })
 
-test('decideLockAction: stale and dead holders are still reclaimed by anyone, channel or not', () => {
+test('decideLockAction: a dead holder is still reclaimed by anyone, channel or not, fresh or stale', () => {
   const holder: LockRecord = { pid: CLONE, heartbeatAt: NOW - 1_000, channelLoaded: true }
   const dead = decideLockAction({ existing: holder, now: NOW, selfPid: HOAI, stalenessMs: STALE, isHolderAlive: () => false, selfChannelLoaded: false })
   assert.deepEqual(dead, { action: 'acquire', reason: 'holder-dead' })
-  const stale = decideLockAction({ existing: { ...holder, heartbeatAt: NOW - STALE }, now: NOW, selfPid: HOAI, stalenessMs: STALE, isHolderAlive: () => true, selfChannelLoaded: false })
-  assert.deepEqual(stale, { action: 'acquire', reason: 'stale' })
+  const deadAndStale = decideLockAction({ existing: { ...holder, heartbeatAt: NOW - STALE }, now: NOW, selfPid: HOAI, stalenessMs: STALE, isHolderAlive: () => false, selfChannelLoaded: false })
+  assert.deepEqual(deadAndStale, { action: 'acquire', reason: 'stale' })
+})
+
+// ── A live holder whose heartbeat is old: a held poll tick, not a gone holder ─────
+//
+// A scheduled `claude -p` run in the agent's folder (no channel loaded) started a
+// second daemon while the agent's poll tick sat in one long await. The holder's
+// heartbeat was over 15 s old, and the stale rule took the lock before the pid or
+// the channel was looked at; the folder and the hook spool went with it, and the
+// agent's browser turns were refused for four minutes. A daemon proven unable to
+// deliver now stays passive behind a live holder that recorded its channel
+// loaded, however old the heartbeat. Every other old record is reclaimed as before.
+
+const SCHEDULED = 4101 // the scheduled run's daemon: no channel, the folder pin
+const AGENT = 4102 // the agent's daemon: its channel loaded, an env pin
+const STALE_ACQUIRE = { action: 'acquire', reason: 'stale' } as const
+
+const OLD_HEARTBEAT: Array<{ name: string; self: Side; holder: Side; holderAlive: boolean; want: unknown }> = [
+  {
+    name: 'no channel here, the live holder recorded its channel loaded: passive',
+    self: false,
+    holder: true,
+    holderAlive: true,
+    want: { action: 'passive', holderPid: AGENT, holderChannelLoaded: true, holderRoute: 'env' },
+  },
+  { name: 'control: the live holder recorded its channel NOT loaded', self: false, holder: false, holderAlive: true, want: STALE_ACQUIRE },
+  { name: 'the live holder recorded nothing about its channel (an older daemon)', self: false, holder: null, holderAlive: true, want: STALE_ACQUIRE },
+  { name: 'this daemon cannot tell whether its channel is loaded', self: null, holder: true, holderAlive: true, want: STALE_ACQUIRE },
+  { name: 'this daemon has its channel loaded too (the agent started again)', self: true, holder: true, holderAlive: true, want: STALE_ACQUIRE },
+  { name: 'the holder pid is gone', self: false, holder: true, holderAlive: false, want: STALE_ACQUIRE },
+]
+
+for (const row of OLD_HEARTBEAT) {
+  test(`decideLockAction, heartbeat 20 s old: ${row.name}`, () => {
+    const d = decideLockAction({
+      existing: {
+        pid: AGENT,
+        heartbeatAt: NOW - 20_000,
+        ...(row.holder === null ? {} : { channelLoaded: row.holder }),
+        route: 'env',
+      },
+      now: NOW,
+      selfPid: SCHEDULED,
+      stalenessMs: STALE,
+      isHolderAlive: (pid) => row.holderAlive && pid === AGENT,
+      selfChannelLoaded: row.self,
+      selfRoute: 'pin',
+    })
+    assert.deepEqual(d, row.want)
+  })
+}
+
+test('the scheduled run end to end: a held tick, then a channel-less daemon boots and rechecks for four minutes, and never takes the lock', () => {
+  const alive = new Set([AGENT, SCHEDULED])
+  const io = memIo([])
+  io.isProcessAlive = (pid) => alive.has(pid)
+  const agent = new SimDaemon('agent', AGENT, true, io, LOCK)
+  const scheduled = new SimDaemon('scheduled', SCHEDULED, false, io, LOCK)
+  agent.boot(NOW)
+  agent.tick(NOW + 5_000)
+  // The agent's tick now sits in one await: no refresh for four minutes. The
+  // scheduled run starts 20 s in, and its recheck runs every 5 s after that.
+  let now = NOW + 25_000
+  scheduled.boot(now)
+  while (now < NOW + 245_000) {
+    now += 5_000
+    scheduled.tick(now)
+  }
+  assert.deepEqual(scheduled.log, [`passive behind ${AGENT}`])
+  assert.equal(scheduled.held, false)
+  // The held await ends: the agent's next refresh finds the lock still its own.
+  agent.tick(now)
+  assert.equal(agent.held, true)
+  assert.deepEqual(agent.log, ['acquired unlocked'])
+  assert.equal(parseLockRecord(io.files.get(LOCK))?.heartbeatAt, now)
+  // And a gone holder is still taken over as today: the agent exits, the
+  // scheduled daemon's next recheck reclaims.
+  alive.delete(AGENT)
+  scheduled.tick(now + 5_000)
+  assert.equal(scheduled.held, true)
+  assert.deepEqual(scheduled.log, [`passive behind ${AGENT}`, 'acquired holder-dead'])
 })
 
 // ── The shell: acquire / refresh carry the field ────────────────────────────────
@@ -360,7 +440,11 @@ test('the yield clause appears only when a channel-loaded holder is the reason',
   const banner = formatPassiveBanner(CLONE, why)
   assert.match(banner, new RegExp(`held by pid ${CLONE}`))
   assert.match(banner, /Yielding the pairing lock/)
-  assert.match(banner, /takes over only if that holder exits or stops heartbeating/)
+  // A daemon yielding for this reason no longer takes a live holder's lock when
+  // its heartbeat stops (the old heartbeat table above), so the banner promises
+  // only what is true: it takes over when that holder exits.
+  assert.doesNotMatch(banner, /stops heartbeating/)
+  assert.match(banner, /\. It will take over automatically if that holder exits\.$/)
   assert.match(formatPassiveBanner(CLONE), /take over automatically if that holder exits/)
 })
 
