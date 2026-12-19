@@ -895,6 +895,7 @@ probe=""
 on_stop() {
   echo "[$(ts)] stop requested: ending agent $id"
   if [ -n "$probe" ]; then kill -KILL "$probe" >/dev/null 2>&1; fi
+  rm -f "$answer"
   if [ "$have_tmux" = 1 ]; then tmux -L "$sock" kill-server >/dev/null 2>&1; fi
   if [ -n "$child" ]; then
     kill -TERM -- "-$child" >/dev/null 2>&1 || kill -TERM "$child" >/dev/null 2>&1
@@ -915,16 +916,26 @@ trap on_stop TERM INT HUP
 whole() { case "$1" in ''|*[!0-9]*) echo "$2" ;; *) echo "$1" ;; esac; }
 check_limit="$(whole "${HOAI_START_CHECK_LIMIT_S:-}" 145)"
 check_tell="$(whole "${HOAI_START_CHECK_TELL_S:-}" 290)"
-answer="$sd/start-check.out"
+# Each run.sh keeps its answers in its own file ($$), so two of one agent never
+# read each other's. An answer counts only when it ends with the end line: a
+# file that could not be written (no permission, a full disk) holds no answer,
+# and reading it as one would say "nobody is here".
+answers="$sd/start-checks"
+mkdir -p "$answers" 2>/dev/null
+answer="$answers/check.$$.out"
+answer_end="--hoai-answer-end--"
 
 # bounded <name> <command...>: its stdout goes to $answer, its exit code to
-# $bounded_rc, or `late` when it was cut off. Run it plainly, never in $(...),
+# $bounded_rc, `late` when it was cut off, or `unkept` when its answer could not
+# be kept. Run it plainly, never in $(...),
 # which would hide the child from the trap. A killed child is not waited for:
 # one stuck in the kernel would hold us exactly like the check did.
 bounded() {
   local name="$1" began="$SECONDS" said=0 took=0
   shift
-  "$@" > "$answer" 2>/dev/null &
+  # stderr first, so a file that cannot be opened says nothing in agent.log. The
+  # check itself is the background job, so a cut off kills the check, not a shell.
+  "$@" 2>/dev/null > "$answer" &
   probe=$!
   bounded_rc=""
   while kill -0 "$probe" 2>/dev/null; do
@@ -946,6 +957,10 @@ bounded() {
   wait "$probe" 2>/dev/null
   bounded_rc=$?
   probe=""
+  # The end line goes where the answer went: a file that took no answer (no
+  # permission, a full disk) takes no end line either.
+  { printf '\n%s\n' "$answer_end" >> "$answer"; } 2>/dev/null
+  [ "$(tail -n 1 "$answer" 2>/dev/null)" = "$answer_end" ] || bounded_rc=unkept
   took=$((SECONDS - began))
   if [ "$took" -ge 2 ]; then echo "[$(ts)] checked before the start: $name took ${took}s"; fi
   return 0
@@ -961,6 +976,9 @@ if [ "$have_tmux" = 1 ]; then
   bounded tmux tmux -L "$sock" list-sessions
   if [ "$bounded_rc" = late ]; then
     echo "[$(ts)] the tmux server on socket $sock did not answer within ${check_limit}s; ending it before taking over"
+    bounded tmux tmux -L "$sock" kill-server
+  elif [ "$bounded_rc" = unkept ]; then
+    echo "[$(ts)] the answer of tmux on socket $sock could not be kept; ending any server there before taking over"
     bounded tmux tmux -L "$sock" kill-server
   elif [ "$bounded_rc" = 0 ]; then
     echo "[$(ts)] a tmux server from an earlier run is still on socket $sock; ending it before taking over"
@@ -984,6 +1002,11 @@ look_for_others() {
   step=ps
   bounded ps ps -axww -o pid=,comm=
   no_answer ps && return 0
+  # ps always lists itself, so an empty list is an answer that was lost.
+  if ! HOAI_END="$answer_end" awk 'NF && $0 != ENVIRON["HOAI_END"] {found=1} END {exit !found}' "$answer"; then
+    unsure="ps listed nothing, not even itself"
+    return 0
+  fi
   # Match the basename so both a bare-name launch (comm=claude) and an absolute-
   # path launch (comm=/path/claude) are caught. NOTE: a node-hosted claude
   # (comm=node) isn't detected, native + path installs are.
@@ -1005,6 +1028,7 @@ look_for_others() {
 }
 no_answer() { # $1 name; true when the last bounded check gave no answer
   if [ "$bounded_rc" = late ]; then unsure="$1 did not answer within ${check_limit}s"; return 0; fi
+  if [ "$bounded_rc" = unkept ]; then unsure="the answer of $1 could not be kept"; return 0; fi
   if [ "$bounded_rc" -gt 128 ]; then unsure="$1 ended by a signal ($bounded_rc)"; return 0; fi
   return 1
 }
