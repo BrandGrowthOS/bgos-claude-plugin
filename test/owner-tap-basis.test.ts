@@ -116,8 +116,8 @@ test('a question in a tap turn takes the tapped card\'s own basis, only in its c
   assert.deepEqual(questionBasis({ ...tapTurn, tapQuestion: message }), message)
   assert.equal(questionBasis({ ...tapTurn, tapQuestion: null }), null)
   assert.equal(questionBasis(tapTurn), null)
-  assert.deepEqual(questionBasis({ chatId: '7', basis: message, tapQuestion: { kind: 'owner_message', id: '1' } }), message)
-  assert.equal(questionBasis({ chatId: '7', basis: null }), null)
+  assert.deepEqual(questionBasis({ basis: message, tapQuestion: { kind: 'owner_message', id: '1' } }), message)
+  assert.equal(questionBasis({ basis: null }), null)
   assert.equal(questionBasis(null), null)
 })
 
