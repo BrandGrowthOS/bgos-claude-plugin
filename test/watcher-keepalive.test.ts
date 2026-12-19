@@ -971,6 +971,23 @@ test('start script: an agent the owner does not keep running is never touched, a
   assert.equal(fs.readFile(runShPath('913')), runShOf('913', OLD_RUN_SH_BODY))
 })
 
+test('start script: one from an older supervisor, or with no service of ours to start it, is left for the reinstall', async () => {
+  const fs = machine(
+    [
+      { id: '912', cwd: AVA, service: 'canonical', generation: '1', state: { runningVersion: '0.62.1' } },
+      { id: '913', cwd: GURU, service: 'none', state: { runningVersion: '0.62.1' } },
+    ],
+    { bgosAgent: REAL_BGOS_AGENT, scoped: true },
+  )
+  fs.writeFile(`${HOME}/.bgos-agent/913/supervisor-generation`, '2\n')
+  for (const id of ['912', '913']) fs.writeFile(runShPath(id), runShOf(id, OLD_RUN_SH_BODY))
+  const { ctx } = ctxFor(fs, recorder({ ps: IDLE_PS }), fakeClock(), {
+    fetchKeepAlive: consent({ enabled: true, enabledAt: 'e', assistantIds: [912, 913] }).fetchKeepAlive,
+  })
+  await runKeepAliveSweep(ctx as any)
+  for (const id of ['912', '913']) assert.equal(fs.readFile(runShPath(id)), runShOf(id, OLD_RUN_SH_BODY), id)
+})
+
 /** run.sh's singleton wait, as it rewrites launch-status every 5 s (bin/bgos-agent). */
 function waitingBehind(fs: MemoryFs, id: string, at: number, outcome = 'waiting-for-incumbent pids=5912 ') {
   const path = `${HOME}/.bgos-agent/${id}/launch-status`
