@@ -560,7 +560,12 @@ export async function paint(p) {
  */
 export function posixProc({ platform, command, args, t, env, sys = REAL_SYS, quietMs = QUIET_MS, stopWaitMs = STOP_WAIT_MS }) {
   const argv = scriptArgv({ platform, claude: command, args })
-  const child = sys.spawn(argv[0], argv.slice(1), { cwd: t.project, env, stdio: ['pipe', 'pipe', 'pipe'] })
+  // Node supplies a socket for stdin. macOS script requires a pipe or
+  // terminal. Keep script's PID for stop() and pass each argument intact.
+  const launch = platform === 'darwin'
+    ? ['/bin/bash', '-c', 'exec "$@" < <(cat)', 'helper-check', ...argv]
+    : argv
+  const child = sys.spawn(launch[0], launch.slice(1), { cwd: t.project, env, stdio: ['pipe', 'pipe', 'pipe'] })
   const started = Date.now()
   const chunks = []
   // What claude wrote as it came, in whole characters, each piece with when it came (ms after the start).
