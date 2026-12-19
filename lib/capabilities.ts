@@ -51,6 +51,9 @@ fetched from the backend at connect; if you are reading this, that fetch failed.
   questions) and withdraw_ask, set_status, schedule / list_schedules /
   cancel_schedule, call_owner, missions, list_peers / send_to_peer,
   meeting_reply, voice_consult_reply, complete_voice_task.
+- Where open loops are available, use loops_due to see what still needs a
+  reply, loop_set to change a check or note, loop_close to record why a
+  wait ended and loop_open for a promise made in words.
 - Saved Artifacts: ${ARTIFACTS_GUIDANCE}
   Use artifact_create, artifact_update, artifact_read, artifact_list and
   artifact_versions. Call artifact_read without id for GET
@@ -244,7 +247,15 @@ export function pickCapabilities(
     ) {
       const rawVersion = (data as { version?: unknown }).version;
       return {
-        text,
+        // The common guide also serves agents calling REST themselves. Here the
+        // scheduler credential stays in the plugin throughout the turn.
+        text: text.replace(
+          ', and a loop grant: send that grant in the header x-bgos-loop-grant on the loop calls of that turn; it lasts 20 minutes.',
+          '. Use the loop tools directly. The plugin handles permission automatically for this wake.',
+        ).replace(
+          'one wake that names each loop with its own grant, so act on each of them with its own.',
+          'one wake. Follow up on each loop separately using its loop number.',
+        ),
         version: typeof rawVersion === 'string' ? rawVersion : 'unknown',
         source: 'backend',
       };
