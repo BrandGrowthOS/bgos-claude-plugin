@@ -291,7 +291,21 @@ if (mode === 'signed-in') setTimeout(() => process.stdout.write('  Not logged in
 if (mode === 'signed-out') setTimeout(() => process.stdout.write(LIVE + '\\x1b[53GNot\\x1b[57Glogged\\x1b[64Gin\\x1b[69GRun\\x1b[73G/login\\r\\n'), 200)
 // a screen the block will not answer: say what was SENT (nothing, if the rule holds) once it has had its chance
 let paintDone = false
+// A recorded screen with its keys (enterAt): each Down writes the next recorded repaint, and Enter does what
+// it did with the marker on that row; Enter on the wanted row writes what followed it, then the notice
+// that it is signed out, at their recorded times.
+let row = 0
 function paintKeys(text) {
+  if (PAINT.enterAt) {
+    if (paintDone) return
+    if (text.includes('\\x1b[B') && row < PAINT.down.length) process.stdout.write(PAINT.down[row++])
+    if (!text.includes('\\r')) return
+    paintDone = true
+    if (PAINT.enterAt[row] !== 'live') return void setTimeout(() => process.exit(0), 100)
+    setTimeout(() => process.stdout.write(PAINT.live), PAINT.liveAfterEnterMs)
+    setTimeout(() => process.stdout.write(PAINT.notice), PAINT.liveAfterEnterMs + PAINT.noticeAfterLiveMs)
+    return
+  }
   for (const ch of text) {
     const what = /[0-9]/.test(ch) ? PAINT.digits[ch] : ch === '\\r' ? PAINT.enter : null
     if (!what || paintDone) continue
@@ -313,6 +327,8 @@ if (REPLAY) process.stdout.write(CHAT + REPLAY['account-2.1.352'].screen)
 if (PAINT) {
   process.stdout.write(PAINT.screen)
   if (PAINT.liveAfterMs) setTimeout(() => process.stdout.write(LIVE), PAINT.liveAfterMs)
+  // a recorded signed out start: its notice, as long after the live footer as it came
+  if (PAINT.notice && !PAINT.enterAt) setTimeout(() => process.stdout.write(PAINT.notice), PAINT.noticeAfterLiveMs)
 }
 if (!gate || gate.want < 0) setTimeout(save, 2500)
 setTimeout(save, 1500)
@@ -321,7 +337,12 @@ setTimeout(() => process.exit(0), gate?.lifeMs ?? (PAINT || REPLAY ? 40000 : 200
 
 function runBlock(
   mode: string,
-  { recordsKeys = true, login, saved = false }: { recordsKeys?: boolean; login?: string; saved?: boolean } = {},
+  {
+    recordsKeys = true,
+    login,
+    saved = false,
+    signedOutWait = 3,
+  }: { recordsKeys?: boolean; login?: string; saved?: boolean; signedOutWait?: number | null } = {},
 ): Promise<{ outcome: string; answered: string; screen: string; keys: string }> {
   const dir = scratchDir('hoai-gate-')
   const sim = join(dir, 'sim.cjs')
@@ -341,6 +362,8 @@ function runBlock(
       // what the supervised launch sets from the agent's own .claude.json (bin/hoai-core.mjs)
       ...(login === undefined ? [] : [`set hoai_login_email {${login}}`]),
       ...(saved ? ['set hoai_saved_account 1'] : []),
+      // the 3 s a person's own hoai gives the signed out notice (bin/hoai-core.mjs); null: the block's own wait
+      ...(signedOutWait === null ? [] : [`set hoai_signed_out_wait ${signedOutWait}`]),
       `source {${blockCopy}}`,
       `set f [open {${statusFile}} w]`,
       'puts $f "$hoai_outcome|$hoai_answered|$hoai_screen"',
@@ -1038,7 +1061,7 @@ function runInPty(
   mode: string,
   input: string,
   afterMs: number,
-  { afterLive = false, supervisedWait = 0 }: { afterLive?: boolean; supervisedWait?: number } = {},
+  { afterLive = false, supervisedWait = 0, signedOutWait = 3 }: { afterLive?: boolean; supervisedWait?: number; signedOutWait?: number } = {},
 ): Promise<{ status: string; screen: string; keys: string; simPid: number; handedOver: boolean }> {
   const dir = scratchDir('hoai-gate-pty-')
   const sim = join(dir, 'sim.cjs')
@@ -1055,14 +1078,19 @@ function runInPty(
     [
       'log_user 0',
       `spawn {${process.execPath}} {${sim}} {${mode}} {${keyFile}} {${paintsPath}} {${pidFile}}`,
+      // a person's own hoai gives the signed out notice 3 s (bin/hoai-core.mjs); these simulators end at 20 s
+      `set hoai_signed_out_wait ${signedOutWait}`,
       `source {${blockCopy}}`,
       // (a block from before gatefix1 has no drop count; it is 0 there)
       'if {![info exists hoai_dropped]} { set hoai_dropped 0 }',
       ...(supervisedWait > 0
         ? [`if {$hoai_outcome eq "no-live-marker" || [string match "gate-*" $hoai_outcome]} { hoai_wait_unanswered ${supervisedWait} }`]
         : []),
+      // and what claude had been sent when the block ended
+      'set k ""',
+      `catch { set kf [open {${keyFile}}]; set k [read $kf]; close $kf }`,
       `set f [open {${statusFile}} w]`,
-      'puts $f "$hoai_outcome|$hoai_answered|$hoai_dropped"',
+      'puts $f "$hoai_outcome|$hoai_answered|$hoai_dropped|$k"',
       'close $f',
       // A live session is handed over (the launcher and the supervised tail under tmux both do
       // this): whatever is still queued on this terminal now goes to claude. Then say expect lived
@@ -1186,6 +1214,20 @@ test('pty: a terminal reply written during the SUPERVISED wait is not echoed and
   assert.equal(run.keys, ENTER, 'claude got the Enter for its gate and not one byte of the report')
   assert.ok(Number(dropped) >= FOCUS_IN.length, `the report was read off the terminal and dropped (${dropped})`)
   assert.doesNotMatch(run.screen, /\^\[\[I/, `and never echoed: ${JSON.stringify(run.screen)}`)
+})
+
+test('pty: what is typed into the pane during the supervisor\'s longer signed out wait is held, never dropped, and reaches claude at the hand over', SLOW, async (t) => {
+  if (!ptyOrSkip(t)) return
+  // The HOAI daemon types an owner's /goal, /compact or model into the agent's pane. The block drops
+  // what tmux queued on its terminal during the gates, 3 s after the live footer as before, and sends
+  // nothing itself; what is typed after that waits in the terminal for the hand over. Typed 9 s after
+  // start, inside a wait of 12 s.
+  const run = await runInPty('channels', 'hello', 9000, { signedOutWait: 12 })
+  const [outcome, answered, dropped, atEnd] = run.status.split('|')
+  assert.deepEqual([outcome, answered], ['live', 'channels'], `${run.status} ${JSON.stringify(run.screen)}`)
+  assert.equal(atEnd, ENTER, 'the block sent claude nothing but the gate\'s own key')
+  assert.equal(dropped, '0', 'and dropped none of it')
+  assert.equal(run.keys, ENTER + '68656c6c6f', 'claude got the keys at the hand over, once')
 })
 
 // -- the account screen: answered for the login this computer uses now (pure rules, any Tcl) ------
@@ -1574,8 +1616,13 @@ type Flow = {
   redrawGap?: number
   /** The service's wait after the block; false for a `hoai` in a person's own terminal, which has none. */
   wait?: boolean
+  /** first `paint`: the keys its recording answers, in order: the key, what it draws (several paints
+   *  `redrawGap` apart), and the name it is pressed as. Any other key is WRONG. */
+  steps?: [string, string | string[], string][]
+  /** hoai_signed_out_wait as a launcher sets it (3: a person's own hoai); unset, the block's own. */
+  signedOutWait?: number
 }
-type FlowRun = { outcome: string; answered: string; keys: string; pressed: string[]; screen: string; why: string }
+type FlowRun = { outcome: string; answered: string; keys: string; pressed: string[]; screen: string; why: string; endedLate: boolean }
 
 const SIM_TCL = String.raw`
 foreach c {expect send exp_continue sleep} { if {[llength [info commands $c]]} { rename $c {} } }
@@ -1864,15 +1911,17 @@ function runFlow(flow: Flow): Promise<FlowRun> {
     `set sim_gap ${flow.redrawGap ?? 1.5}`,
     `set sim_busy ${word(flow.busy ?? '')}`,
     `set sim_busy_for ${flow.busyFor ?? 0}`,
-    `set sim_state ${first}`,
+    `set sim_state ${flow.steps ? 'recorded' : first}`,
     `set sim_eof ${flow.exitAt ?? '""'}`,
     'set sim_steps {}',
     ...(first === 'recorded' ? steps.map(([key, text, name], i) => `lappend sim_steps [list "${key}" [list ${[flow.redraw?.[i] ?? text].flat().map(read).join(' ')}] {${name}}]`) : []),
+    ...(flow.steps ?? []).map(([key, text, name]) => `lappend sim_steps [list "${key}" [list ${[text].flat().map(read).join(' ')}] {${name}}]`),
     ...(paints.length
       ? paints.map((text, i) => `sim_emit ${read(text)} ${flow.paintAt?.[i] ?? (flow.at ?? 0) + (i ? (flow.gap ?? 0.3) : 0)}`)
       : ['set sim_sel [expr {$sim_state eq "copy" ? 1 : $sim_start_sel}]', 'sim_paint [sim_rows] $sim_late full']),
     ...(flow.login !== undefined ? [`set hoai_login_email ${word(flow.login)}`] : []),
     ...(flow.saved ? ['set hoai_saved_account 1'] : []),
+    ...(flow.signedOutWait === undefined ? [] : [`set hoai_signed_out_wait ${flow.signedOutWait}`]),
     block.slice(from),
     ...(flow.wait === false ? [] : ['if {$hoai_outcome eq "no-live-marker" || [string match "gate-*" $hoai_outcome]} { hoai_wait_unanswered 60 }']),
     `set out [open {${out}} w]`,
@@ -1883,6 +1932,7 @@ function runFlow(flow: Flow): Promise<FlowRun> {
     'puts $out [join $sim_pressed |]',
     'puts $out $hoai_screen',
     'puts $out [expr {[info exists hoai_why] ? $hoai_why : ""}]',
+    'puts $out [info exists hoai_ended_late]',
     'close $out',
   ]
   const script = join(dir, 'flow.tcl')
@@ -1895,8 +1945,8 @@ function runFlow(flow: Flow): Promise<FlowRun> {
     child.on('exit', (status) => {
       try {
         assert.equal(status, 0, `${tclBin} exited ${status}: ${err}`)
-        const [outcome, answered, keys, pressed, screen, why] = readFileSync(out, 'utf8').split('\n')
-        resolve({ outcome: outcome!, answered: answered!, keys: keys!, pressed: pressed ? pressed.split('|') : [], screen: screen!, why: why! })
+        const [outcome, answered, keys, pressed, screen, why, endedLate] = readFileSync(out, 'utf8').split('\n')
+        resolve({ outcome: outcome!, answered: answered!, keys: keys!, pressed: pressed ? pressed.split('|') : [], screen: screen!, why: why!, endedLate: endedLate === '1' })
       } catch (e) {
         reject(e)
       }
@@ -2436,4 +2486,128 @@ test('account rule: the recording, old chat above it, gets Copy then Continue an
   if (!expectBin) return requireExpect()
   const runs = await Promise.all([runBlock('replay:50', { login: REC_LOGIN }), runBlock('replay:1500', { login: REC_LOGIN })])
   for (const run of runs) assert.deepEqual([run.outcome, run.answered, run.keys], ['live', 'account copy', DOWN + DOWN + ENTER + UP + ENTER])
+})
+
+// -- Claude Code 2.1.353's trust screen and its signed out notice, as recorded ------------------------
+//
+// Recorded on real Claude Code with a made up HOME and config folder and no login (gate-paints.json
+// trust-*, signed-out-*). 2.1.353 asks "Trust this folder?", "Trust this repository?" (a subfolder of a
+// repository) or "Trust this repository and your home folder?" (a home that is a repository), with the
+// folder's path under the heading and "Files here can run code without asking." over "No, exit" and Yes.
+// 2.1.352 asked the same three things as "Quick safety check", and its program text is still in 2.1.353, so
+// both are answered: Down, then Enter once the marker is READ on Yes. Its notice "Not logged in · run /login"
+// comes about 10 s after the live footer, on 2.1.348, 2.1.352 and 2.1.353 alike.
+
+type Recorded = Paint & { live?: string; notice?: string; liveAfterEnterMs?: number; noticeAfterLiveMs?: number; liveAtMs?: number }
+const recorded = (name: string) => paintsFile()[name] as Recorded
+const TRUST_353 = ['trust-2.1.353', 'trust-repo-2.1.353', 'trust-home-repo-2.1.353']
+const TRUST_352 = ['trust-2.1.352', 'trust-repo-2.1.352', 'trust-home-repo-2.1.352']
+/** A recorded trust screen answering Down and Enter as it did; `edit` changes what it paints, `notice` adds its signed out notice. */
+function trustFlow(name: string, { edit = (s: string) => s, notice = false, ...flow }: Flow & { edit?: (s: string) => string; notice?: boolean } = {}) {
+  const r = recorded(name)
+  const onYes = notice ? [r.live!, r.notice!] : r.live!
+  return runFlow({ first: 'paint', paint: edit(r.screen), steps: [['\\x1b\\[B', edit(r.down![0]!), ''], ['\\r', onYes, 'Yes']], redrawGap: r.noticeAfterLiveMs! / 1000, ...flow })
+}
+/** A recorded start, painted when it came, its notice as long after the live footer as it came. */
+function signedOutFlow(name: string, flow: Flow = {}, late?: string) {
+  const r = recorded(name)
+  const live = r.liveAtMs! / 1000
+  return runFlow({ first: 'paint', paint: [r.screen, late ?? r.notice!], paintAt: [live, live + (late ? 8 : r.noticeAfterLiveMs! / 1000)], ...flow })
+}
+
+test('trust: the recorded 2.1.353 screens (a folder, a repository, a repository holding the home folder) get Down, then Enter on Yes, and go live, and 2.1.352\'s still do, decoded or not', async () => {
+  if (!tclBin) return requireExpect()
+  const names = [...TRUST_353, ...TRUST_352]
+  const runs = await Promise.all([false, true].flatMap((bytes) => names.map((name) => trustFlow(name, { bytes }))))
+  runs.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['live', 'trust', D + E, ['Yes']], `${names[i % names.length]} ${i}`))
+})
+
+test('trust: the folder\'s path, painted between 2.1.353\'s heading and its options, decides nothing, whatever the folder is called', async () => {
+  if (!tclBin) return requireExpect()
+  const named = (s: string) => s.replaceAll('/home/you', '/home/you/Yes, I trust this folder')
+  // Room for "No, exit" only: no key, though the path says Yes.
+  const narrow = recorded('trust-narrow-2.1.353').screen
+  assert.ok(narrow.includes('/home/you/project') && !narrow.includes('Yes'), 'the recording paints no Yes')
+  const unread = await runFlow({ first: 'paint', paint: named(narrow) })
+  assert.deepEqual([unread.outcome, unread.answered, unread.keys, unread.pressed], ['gate-unreadable:trust', '', '', []])
+  // A marker glyph this block does not know: the options' own order decides (No, exit first: Down first),
+  // not a path that names Yes before them.
+  const unknownMark = (s: string) => named(s).replaceAll('\u276f', '\u25b8')
+  const runs = await Promise.all(TRUST_353.map((name) => trustFlow(name, { edit: unknownMark })))
+  runs.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['live', 'trust', D + E, ['Yes']], TRUST_353[i]))
+})
+
+test('trust: two screens in one read: the options read are the trust screen\'s own, never those of a screen painted after it', async () => {
+  if (!tclBin) return requireExpect()
+  // NOT recorded: a made up next screen whose marker stands on Yes, painted before the block has read the trust screen.
+  const next = '\u001b[2J\u001b[H  WARNING: Claude Code running in Bypass Permissions mode\r\n\r\n  \u276f Yes, I accept\r\n    No, exit\r\n\r\n  enter to confirm \u00b7 esc to cancel\r\n'
+  const runs = await Promise.all(TRUST_353.map((name) => trustFlow(name, { edit: (s) => (s.includes('Trust') ? s + next : s) })))
+  runs.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['live', 'trust', D + E, ['Yes']], TRUST_353[i]))
+})
+
+test('trust: no other trust question of 2.1.353 gets a key, nor its heading over other words: only the three the Helper answered before', async () => {
+  if (!tclBin) return requireExpect()
+  const heading = 'Trust\u001b[8Gthis\u001b[13Gfolder?'
+  const files = 'Files\u001b[8Ghere\u001b[13Gcan\u001b[17Grun\u001b[21Gcode'
+  const screen = recorded('trust-2.1.353').screen
+  assert.ok(screen.includes(heading) && screen.includes(files), 'the recording paints these words so')
+  // Claude Code 2.1.353's other trust questions, by its own text, and the heading in lower case
+  const headings = ['Trust this directory?', 'Trust this plugin directory?', 'Add and trust this folder?', 'Trust every worktree listed in this folder, now or later?', 'trust this folder?']
+  const edits = [
+    ...headings.map((words) => (s: string) => s.replace(heading, words)),
+    // the heading, over what 2.1.352's Remote Control question says instead
+    (s: string) => s.replace(files, 'Sessions started here can read, edit, and execute files'),
+  ]
+  const runs = await Promise.all(edits.map((edit) => trustFlow('trust-2.1.353', { edit })))
+  runs.forEach((run, i) => assert.deepEqual([run.answered, run.keys, run.pressed], ['', '', []], String(i)))
+})
+
+test('signed out: Claude Code\'s own notice, recorded about 10 s after the live footer, is read as signed out, decoded or not, at a start and after the trust screen; a person\'s hoai keeps its 3 s', async () => {
+  if (!tclBin) return requireExpect()
+  const names = ['signed-out-2.1.353', 'signed-out-2.1.352']
+  for (const name of names) assert.ok(recorded(name).noticeAfterLiveMs! > 9000, `${name}: the notice came after the old wait`)
+  // decoded, and as the raw UTF-8 bytes a launchd job with no LANG reads (its dot is two bytes then)
+  const out = await Promise.all([false, true].flatMap((bytes) => names.map((name) => signedOutFlow(name, { bytes }))))
+  out.forEach((run, i) => assert.deepEqual(told(run), ['live-but-not-signed-in', '', ''], `${names[i % 2]} ${i >= 2 ? 'bytes' : 'decoded'}`))
+  const trusted = await Promise.all(TRUST_353.map((name) => trustFlow(name, { notice: true })))
+  trusted.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['live-but-not-signed-in', 'trust', D + E, ['Yes']], TRUST_353[i]))
+  // a person's own hoai hands the terminal over as before: its 3 s
+  const person = await Promise.all(names.map((name) => signedOutFlow(name, { signedOutWait: 3, wait: false })))
+  person.forEach((run, i) => assert.deepEqual(told(run), ['live', '', ''], names[i]))
+})
+
+test('signed out: past the first 3 s only the notice\'s own words count, so an old chat saying "Not logged in" keeps a session live, and a claude that ends meanwhile ended a live session, never a start', async () => {
+  if (!tclBin) return requireExpect()
+  const late = [
+    '\u001b[H\u001b[2K  \u23bf  Not logged in \u00b7 Please run /login',
+    '\u001b[H\u001b[2K  Not logged in',
+    '\u001b[H\u001b[2K  Not logged in \u00b7 Run /status for details',
+  ]
+  const runs = await Promise.all(late.map((words) => signedOutFlow('signed-out-2.1.353', {}, words)))
+  runs.forEach((run, i) => assert.deepEqual([...told(run), run.endedLate], ['live', '', '', false], String(i)))
+  // Before this wait the session was handed over 3 s after its live footer, and an end after that was the
+  // tail's to see (bin/hoai-core.mjs: code 0, never the fresh start a failed resume gets). It stays so.
+  const r = recorded('signed-out-2.1.353')
+  const ends = (at: number) => runFlow({ first: 'paint', paint: r.screen, paintAt: [r.liveAtMs! / 1000], exitAt: r.liveAtMs! / 1000 + at })
+  const [early, after] = await Promise.all([ends(1), ends(8)])
+  assert.deepEqual([early.outcome, early.endedLate], ['exited-during-startup', false], 'inside the first 3 s, as before')
+  assert.deepEqual([after.outcome, after.endedLate], ['live', true], 'after them')
+})
+
+test('trust and signed out under a real expect: the recorded 2.1.353 screens get Down, Enter; the notice is read with the block\'s own wait, and not with a person\'s 3 s', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  const [trusted, repo, older, waited, person, narrow] = await Promise.all([
+    runBlock('paint:trust-2.1.353'),
+    runBlock('paint:trust-repo-2.1.353'),
+    runBlock('paint:trust-2.1.352'),
+    runBlock('paint:trust-home-repo-2.1.353', { signedOutWait: null }),
+    runBlock('paint:signed-out-2.1.353'),
+    runBlock('paint:trust-narrow-2.1.353'),
+  ])
+  for (const run of [trusted, repo, older]) assert.deepEqual([run.outcome, run.answered, run.keys], ['live', 'trust', DOWN + ENTER])
+  assert.deepEqual([waited.outcome, waited.answered, waited.keys], ['live-but-not-signed-in', 'trust', DOWN + ENTER])
+  assert.deepEqual([person.outcome, person.keys], ['live', NOTHING])
+  assert.deepEqual([narrow.outcome, narrow.keys], ['gate-unreadable:trust', NOTHING])
+  const signedOut = await runBlock('paint:signed-out-2.1.353', { signedOutWait: null })
+  assert.deepEqual([signedOut.outcome, signedOut.keys], ['live-but-not-signed-in', NOTHING])
 })
