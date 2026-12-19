@@ -9,8 +9,8 @@
     },
     "test/fixtures/vault-key/vectors.json": {
       "source": "e2e/fixture-rig/vault-key-contract/vectors.json",
-      "sourceCommit": "47291ce855436cee58088c6c0b50dda3ac5f139b",
-      "sha256": "f43019fe31dcd51c40c049954b103f6b5c8849ddb98ccb34ca2a6b3991ef60a9"
+      "sourceCommit": "279eeee5287fad0168edecc0e9ced1f44e3f780c",
+      "sha256": "930402017e1d9ba9006dd8080d66753ff27c6ea99bb6a6a8dc372c790af784d8"
     },
     "test/fixtures/vault-key/check-vectors.cjs": {
       "source": "e2e/fixture-rig/vault-key-contract/check-vectors.cjs",
