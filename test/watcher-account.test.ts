@@ -32,29 +32,30 @@ const DAEMON = 7002
 const LAUNCHER = 4242
 
 type Opts = {
-  platform?: 'linux' | 'win32'
+  platform?: 'linux' | 'darwin' | 'win32'
   claude?: Parameters<typeof pretendClaude>[1]
   /** The launcher's command line as the process table shows it. */
   command?: string
   ids?: string[]
   /** The claude ended and another process has its pid by the first key: alive by pid, with another start. */
   pidTaken?: boolean
-  /** Its start cannot be read: no /proc file on Linux, a watch that says so on Windows. */
+  /** Its start cannot be read: no /proc file on Linux, no answer from ps on macOS, a watch that says so on Windows. */
   startUnreadable?: boolean
 }
 
-/** When the claude started: field 22 of its /proc stat on Linux, a FILETIME count from the console helper on Windows. */
-const STARTED = { linux: '777123', win32: '133790000000007001' }
-const TAKEN = { linux: '901234', win32: '133790000000009999' }
+/** When the claude started: field 22 of its /proc stat on Linux, what ps says for lstart on macOS, a FILETIME count
+ *  from the console helper on Windows. */
+const STARTED = { linux: '777123', darwin: 'Sat Dec 19 16:18:13 2026', win32: '133790000000007001' }
+const TAKEN = { linux: '901234', darwin: 'Sat Dec 19 16:41:07 2026', win32: '133790000000009999' }
 const procStat = (start: string) => `${CLAUDE} (claude) S 1 ${CLAUDE} ${CLAUDE} 0 -1 4194560 100 0 0 0 5 1 0 0 20 0 9 0 ${start} 1000 50\n`
 
 /** One computer with agent 912 on it, signed in to LOGIN_A. `pass()` is one round of the watcher, a minute later. */
 function computer({ platform = 'linux', claude: pretend = { start: 'chat' }, command = '"C:\\node.exe" "C:\\p\\bin\\hoai-core.mjs" --keep-alive', ids = ['912'], pidTaken = false, startUnreadable = false }: Opts = {}) {
   const win = platform === 'win32'
   const sep = win ? '\\' : '/'
-  const home = win ? 'C:\\Users\\owner' : '/home/owner'
+  const home = win ? 'C:\\Users\\owner' : platform === 'darwin' ? '/Users/owner' : '/home/owner'
   const at = (...parts: string[]) => [home, ...parts].join(sep)
-  const cwd = win ? 'C:\\agents\\agent-one' : '/home/owner/agents/agent-one'
+  const cwd = win ? 'C:\\agents\\agent-one' : `${home}/agents/agent-one`
   const clock = pretendClock(T0)
   const claude = pretendClaude(clock, pretend)
   const recipe = buildLaunchRecipe({ assistantId: '912', cwd, argv: ['--x'], installMethod: 'marketplace', pluginRoot: at('.claude', 'plugins', 'cache', 'hoai', 'hoai', '1.0.0'), node: 'node', startedAt: 'x', pid: LAUNCHER })
@@ -73,7 +74,7 @@ function computer({ platform = 'linux', claude: pretend = { start: 'chat' }, com
   fs.readFile = (p: string) => {
     reads.push(p)
     assert.doesNotMatch(p, /credentials\.json$/, 'no credential file is read')
-    if (p === `/proc/${CLAUDE}/stat` && !win) {
+    if (p === `/proc/${CLAUDE}/stat` && platform === 'linux') {
       procReads += 1
       return startUnreadable ? null : procStat(pidTaken && procReads > 1 ? TAKEN.linux : STARTED.linux)
     }
@@ -109,6 +110,14 @@ function computer({ platform = 'linux', claude: pretend = { start: 'chat' }, com
       if (named !== CLAUDE || args[args.indexOf('-ClaudeStart') + 1] !== (pidTaken ? TAKEN.win32 : STARTED.win32)) return out(8)
       press(args[args.indexOf('-Key') + 1] as 'up')
       return out(0)
+    }
+    if (file === '/bin/ps') {
+      // as macOS's ps, the columns asked for, padded: the state and when the claude started
+      procReads += 1
+      if (platform !== 'darwin' || startUnreadable || args.at(-1) !== String(CLAUDE)) return out(1)
+      const start = pidTaken && procReads > 1 ? TAKEN.darwin : STARTED.darwin
+      const columns = args.filter((_arg, i) => args[i - 1] === '-o').map((arg) => (arg === 'stat=' ? 'Ss  ' : arg === 'lstart=' ? `${start}    ` : '?'))
+      return out(0, `${columns.join(' ')}\n`)
     }
     if (args[1] !== socket) return out(1)
     if (args[2] === 'capture-pane') return out(0, `${claude.screen()}\n`)
@@ -323,7 +332,7 @@ test('the window at a start outlasts hoai\'s own watch there: a session met five
 
 // -- answering -------------------------------------------------------------------------------------
 
-for (const platform of ['linux', 'win32'] as const) {
+for (const platform of ['linux', 'darwin', 'win32'] as const) {
   test(`${platform}: a running agent on the question is answered once, Copy then Continue, and the answer is on disk for its owner's line`, async () => {
     const c = computer({ platform, claude: { start: 'account', windows: platform === 'win32' } })
     await c.settle()
@@ -393,7 +402,7 @@ test('right before each walk the same claude must still be there: one started ag
   assert.equal(c.looks(), 0, 'not even a look')
 })
 
-for (const platform of ['linux', 'win32'] as const) {
+for (const platform of ['linux', 'darwin', 'win32'] as const) {
   test(`${platform}: a claude started again during the walk gets no further key: the walk ends at its next look, and the try stands`, async () => {
     const c = computer({ platform, claude: { start: 'account', windows: platform === 'win32' } })
     await c.settle()
@@ -445,7 +454,7 @@ for (const platform of ['linux', 'win32'] as const) {
 }
 
 test('one walk per console: while hoai walks this agent\'s console at a start the Helper presses nothing and makes no try, and walks it next round', async () => {
-  for (const platform of ['linux', 'win32'] as const) {
+  for (const platform of ['linux', 'darwin', 'win32'] as const) {
     const c = computer({ platform, claude: { start: 'account', windows: platform === 'win32' } })
     await c.settle()
     switched(c)
@@ -595,7 +604,7 @@ test('Windows: only the console of this agent\'s own unattended launcher, proven
 })
 
 test('no login and no words reach a command line, on either kind of computer', async () => {
-  for (const platform of ['linux', 'win32'] as const) {
+  for (const platform of ['linux', 'darwin', 'win32'] as const) {
     const c = computer({ platform, claude: { start: 'account' } })
     await c.settle()
     switched(c)
