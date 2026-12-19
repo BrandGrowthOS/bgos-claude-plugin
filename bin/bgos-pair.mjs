@@ -215,14 +215,14 @@ export function claudeCatalogEntry() {
  * the agent catalog, whose entry is identical across every Claude daemon and
  * therefore made every multi-agent account look like a conflict (the
  * 2026-08-04 fleet-wide pairing freeze). Omitted when nothing was pinned:
- * older backends whitelist-strip unknown fields, so sending nothing keeps the
- * legacy single-agent flow byte-identical.
+ * older backends ignore unknown fields such as the optional public key.
  *
  * @param {{
  *   code: string,
  *   deviceLabel: string,
  *   version?: string,
  *   intendedAssistantId?: string | number | null,
+ *   signingPublicKey?: string,
  * }} input
  */
 export function buildExchangeBody({ code, deviceLabel, version, intendedAssistantId, signingPublicKey }) {
@@ -269,9 +269,9 @@ export function buildExchangeBody({ code, deviceLabel, version, intendedAssistan
  *      into an owner only file beside the agent's vault host file
  *      (lib/vault-host.mjs, ACL checked on Windows) and only then asks the
  *      server, with this pairing's own token, to install exactly that public
- *      key for the agent. It becomes this computer's identity for the agent
- *      only after the server installed it, so a 404 or a refusal leaves the
- *      computer holding the key the server trusts, and no key it does not.
+ *      key for the agent. Only a confirmed install replaces an existing
+ *      identity. With no prior key, an uncertain answer can still leave
+ *      this computer able to sign (see installAgentIdentity).
  * The private key is never printed, logged, sent or put in an environment
  * variable. Nothing here is ever fatal to pairing.
  *

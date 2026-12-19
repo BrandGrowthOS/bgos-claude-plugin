@@ -2,21 +2,43 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## Unreleased
+## 0.92.60
 
-A newly paired agent can use your connected apps right away. Before, it was refused until the vault was set up separately. Pairing now makes the agent's own signing key on your computer. The private half never leaves it; HOAI gets only the public half.
+A newly paired agent can use your connected apps right away, without a separate vault setup. Pairing creates a signing key on your computer and sends only the public part to the server. If your agent is already paired, you do not need to do anything. An older server can still pair the agent. If the agent has no key, connected apps wait for vault setup as before.
 
-An agent that already has a key keeps it until HOAI accepts a new one. If HOAI's answer is lost, pairing asks again, and if none comes the new key waits on your computer until you pair again with `--assistant-id`. If the agent's key file cannot be used, pairing leaves it alone and names the file and what is wrong with it. When an agent is left without a working key, pairing tells you to change that agent's key in HOAI.
+Pairing now gives a slow server more time to answer and tells you when you may need a fresh code. If the reply about a new key is lost, pairing tries again and saves a copy on your computer in case the server accepted it. Your current key stays in place until the server confirms the change. Pairing tells you if it had to set a file aside or could not use it. Automatic vault setup tells you when another pairing is in progress.
 
-Pairing no longer waits without end for a server that does not answer. Agents that were already paired do not get a key from this update alone.
+## 0.92.58
 
-When HOAI answers slowly, pairing now waits long enough for the answer, so a working agent is not cut off because of it. If the answer still does not come, pairing says what that means: the code may already be used, and the agent may be offline until you pair it again with a fresh code. It no longer tells you to check your internet connection then. The same words come when the code was used and a later step failed, where pairing used to tell you to run it again with a code that no longer works.
+Your agent can watch a supported service and tell you when a payment fails or a form arrives. It can check what happened when a notice arrives. It starts, pauses, resumes or stops a watch only when you ask in your own turn.
 
-After a slow start, pairing now asks for the agent until the end of its wait. Before, it could stop asking in the last 10 seconds and end as failed although the agent was there.
+With saved key use on, your agent can make a scheduled picture only if it recorded the request on this computer in your own turn and the instructions still match. If it cannot use the key, it tells you why. After a restart, the first turn that ends clears the extra checks on earlier messages for email, browser and vault actions. A scheduled picture that arrives late, because the agent was away, also needs you to ask again.
 
-If an agent cannot be paired again because it was active in the last 10 minutes, pairing says when the old pairing is this computer's own, and that the same code still works once you end it in HOAI.
+The file that remembers which turn is running now also keeps short fingerprints of the last eight prompts. It never holds their words.
 
-A file of waiting keys that is damaged or that other users can read is moved aside and named, and never written over. The HOAI Helper writes that line to its log when it does the pairing. Old temporary key files that a stopped run left behind are removed. `hoai vault-host auto` says so when another pairing of the agent is running.
+## 0.92.56
+
+When Open loops is on, your agent can track promises and follow up on replies. It can check what is due, move a check or close a settled loop, even when several reminders arrive together. If a loop is missing, your agent now knows to check the list for the right number.
+
+Your agent can keep working on your board, schedule or browser when it gets a reply reminder, a notice that a conversation with another agent ended, your reaction or a delayed button tap from you.
+
+## 0.92.54
+
+A scheduled job that runs Claude Code in your agent's folder, such as a check in started with `claude -p`, starts a second copy of HOAI there. That copy could take your agent's connection while your agent was busy for more than 15 seconds, and for a few minutes your agent's browser actions were then refused. It no longer can. A copy that cannot deliver messages to its own session now waits while your agent is running, and your agent keeps its connection marked as alive even while one step takes a long time. When your agent really stops, another copy still takes over as before.
+
+While the live connection was down and reading all chats took a while, a healthy agent could also be taken for stuck and restarted. It now keeps showing that it is working for as long as it reads its chats.
+
+## 0.92.53
+
+Claude Code's question about which account should continue a chat has a second form. It does not name the login your agent would continue on: it says "your current account" there. What brings that form up is not known. It has been seen once, in a session that had been running for days, not at a start. HOAI now knows what to do if it comes at a start that HOAI made itself on a saved Claude account (Settings > Devices > Accounts): it picks "Copy to your current account and continue", then "Continue". Nobody has seen the screen that follows Copy in this form. HOAI presses Continue only when it says "your current account" again. If it says anything else, nothing is pressed there and the agent stops with a line that says so. Until now HOAI pressed nothing on this form.
+
+In every other case this form is still left to you: a Claude config folder you set yourself, an agent on its own login, an agent that runs on a provider, a computer where HOAI finds another way for Claude Code to sign in (a key, a token or a stored profile), a chat that was started on the same login as that saved account, or a `hoai` you typed. Still not answered at all: an agent on Windows, one that gets the question while it is already running, and one without the HOAI service that HOAI has to start again after it was closed. Open the agent's window and choose there.
+
+After HOAI picks Copy, Claude Code shows one more screen to confirm. If Claude Code ever says something else first and that screen comes 15 seconds or more later, nobody would have answered it, and nothing would have said so. HOAI now waits for that screen for a little over a minute and answers it. If something else still stands there then, the agent stops with a line that says so, and HOAI does not pick Copy again by itself.
+
+A correction to the 0.92.41 notes below: they say an agent with its own Claude config folder can get this form. That was never proven. The one screen seen came from a session on the normal folder.
+
+When HOAI answers the account question for an agent on a saved account, the message in its chat now names that account by the name you gave it in the app. It never shows a login.
 
 ## 0.92.48
 

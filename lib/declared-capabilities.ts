@@ -373,6 +373,7 @@ export const DECLARED_CAPABILITIES_BASE: readonly string[] = Object.freeze([
   // multi_select on an ask_user_input question, answered with arrays
   // (lib/ask-tracker.ts). The same typed tool, so the same hosts.
   ASK_MULTI_SELECT_TOKEN,
+  'open_loops',
 ])
 
 /**
