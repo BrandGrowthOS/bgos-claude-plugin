@@ -92,9 +92,10 @@ export interface VaultToolDeps {
   actingUserId: string
   /**
    * Captured at admission. Only fill preparation names the calling turn. `until`: the basis came from the owner's tap,
-   * and this is the end of its window. Past it the fill names no basis; it is never sent itself.
+   * and this is the end of its window. Past it the fill names no basis; it is never sent itself. `owner_tap` names the
+   * tapped card itself (lib/tap-basis.mjs) and always carries `until`: without one it names nothing.
    */
-  basis?: Readonly<{ kind: 'owner_message' | 'owner_task'; id: string; until?: number }> | null
+  basis?: Readonly<{ kind: 'owner_message' | 'owner_task' | 'owner_tap'; id: string; until?: number }> | null
   /** Local advice for the tool answer only. */
   mixedTurn?: boolean
   apiBase: string
@@ -260,7 +261,7 @@ export async function handleVaultTool(name: string, args: unknown, deps: VaultTo
     if (!verifyFillIntent(intent, signature, host.identityPublic)) throw new ToolRefusal('VAULT_UNAVAILABLE')
     sentMixedFill = deps.mixedTurn === true && deps.basis === null
     const named = deps.basis ?? null
-    const tapOver = named !== null && Object.hasOwn(named, 'until') && !(typeof named.until === 'number' && Date.now() <= named.until)
+    const tapOver = named !== null && (Object.hasOwn(named, 'until') || named.kind === 'owner_tap') && !(typeof named.until === 'number' && Date.now() <= named.until)
     const basis = named === null || tapOver ? null : { kind: named.kind, id: named.id }
     const answer = await call('POST', `items/${input.itemId}/fill`, {
       body: { sessionId: input.sessionId, tabId: input.tabId, origin: input.origin, intent, signature, basis },

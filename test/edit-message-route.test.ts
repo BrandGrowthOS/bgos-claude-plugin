@@ -18,6 +18,7 @@ import { readFileSync } from 'node:fs'
 import { errorBodyText } from '../lib/error-body'
 import { protectBackslashesForMarkdown } from '../lib/message-text'
 import * as privateTurn from '../lib/private-turn.mjs'
+import { OWNER_TAP_WINDOW_MS } from '../lib/tap-basis.mjs'
 import { OwnMessages, ownMessageRefusal } from '../lib/own-messages'
 import {
   AGENT, OWN_CHAT, OWNER, admitCall, agentHost, emailFrame, ownerFrame, peerFrame, questionPosted, wakeFrame, type Host,
@@ -113,7 +114,7 @@ const json = (status: number, body: unknown) =>
 const REFUSED = { statusCode: 400, message: 'Message not found or access denied.', error: 'Bad Request' }
 
 for (const source of ['email', 'peer', 'wake', 'grouped question', 'refused edit'] as const) {
-  test(`a later edit of a Yes card drops its owner message only on success (${source})`, async t => {
+  test(`after a later edit of a Yes card a tap names the card itself, an edited question card nothing (${source})`, async t => {
     const host = agentHost(t)
     const owner = ownerFrame('Open my account')
     host.submit(host.card(owner))
@@ -152,14 +153,17 @@ for (const source of ['email', 'peer', 'wake', 'grouped question', 'refused edit
     const vault = (call.privateCall as { basis: any }).basis
     // A tap's basis carries the end of its window inside it, signed: the same on both hops, inside the window, and
     // checked by the receivers, never sent on. What it names is the rest.
+    // An ordinary tap names its own card for a typed line's window (lib/tap-basis.mjs), whatever the card was edited
+    // to: the server judges that card row. Only an answer to a question card still names the owner message behind it.
+    const window = askId ? privateTurn.PRIVATE_TAP_WINDOW_MS : OWNER_TAP_WINDOW_MS
     const tapped = (basis: any) => {
       if (basis === null) return null
       const { until, ...named } = basis
-      assert.ok(typeof until === 'number' && Date.now() <= until && until <= Date.now() + privateTurn.PRIVATE_TAP_WINDOW_MS, 'inside the tap window')
+      assert.ok(typeof until === 'number' && Date.now() <= until && until <= Date.now() + window, 'inside the tap window')
       return named
     }
     assert.equal(vault?.until, signed?.until, 'the same window end on both hops')
-    const expected = refused ? { kind: 'owner_message', id: String(owner.messageId) } : null
+    const expected = askId ? null : { kind: 'owner_tap', id: String(card) }
     assert.deepEqual({ signed: tapped(signed), vault: tapped(vault) }, { signed: expected, vault: expected })
   })
 }
