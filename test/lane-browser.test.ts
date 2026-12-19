@@ -81,7 +81,7 @@ function backend(opts: { hostOnline?: boolean; vault?: 'ok' | 403; fill?: any; p
       if (path === 'integrations/browser/mcp/rpc-1') return { status: 'done', message: { jsonrpc: '2.0', id: 'x', result: { content: [{ type: 'text', text: 'collected' }] } } }
       if (path === 'vault/lane/items') {
         if (opts.vault === 403) throw new HttpError(403, JSON.stringify({ message: 'The owner of this agent has not shared their logins with you.' }))
-        return { items: [{ id: ITEM, name: 'Bank', website: ORIGIN, username: 'leo@example.com', ask: false, own: false, sealed: { ciphertext: 'SECRET' } }] }
+        return { items: [{ id: ITEM, name: 'Bank', website: ORIGIN, username: 'recipient@example.com', ask: false, own: false, sealed: { ciphertext: 'SECRET' } }] }
       }
       if (path === 'vault/lane/fills/req-1') return polls.shift() ?? { status: 'waiting' }
       throw new HttpError(404, '')
@@ -167,7 +167,7 @@ test('vault_items returns just the login handle, name and site, even when the se
   const r = await t.call('vault_items', {})
   const items = JSON.parse(textOf(r)).items
   assert.deepEqual(items, [{ id: ITEM, name: 'Bank', website: ORIGIN }])
-  assert.doesNotMatch(JSON.stringify(r), /username|leo@example|SECRET/)
+  assert.doesNotMatch(JSON.stringify(r), /username|recipient@example|SECRET/)
   assert.doesNotMatch(LANE_VAULT_TOOLS[0]!.description!, /username/i)
 })
 
@@ -358,8 +358,8 @@ test('the waiting notice goes to the chat the call was made in, never a later on
   // lane-server.ts captures the chat before anything awaits, and posts only to the chat it was handed.
   const lane = readFileSync(join(import.meta.dirname, '..', 'lane-server.ts'), 'utf8')
   const handler = lane.slice(lane.indexOf('if (laneBrowser.handles(req.params.name)) {'), lane.indexOf("if (req.params.name !== 'reply') {"))
-  assert.match(handler, /const callChatId = lastTurnChatId\n[\s\S]*laneBrowser\.call\(req\.params\.name, req\.params\.arguments, \{ chatId: callChatId \}\)/)
-  assert.ok(handler.indexOf('const callChatId = lastTurnChatId') < handler.indexOf('await '), 'read before any await')
+  assert.match(handler, /const callChatId = deliveredChats.size === 1.*\n[\s\S]*laneBrowser\.call\(req\.params\.name, req\.params\.arguments, \{ chatId: callChatId \}\)/)
+  assert.ok(handler.indexOf('const callChatId = deliveredChats.size === 1') < handler.indexOf('await '), 'read before any await')
   const tell = lane.slice(lane.indexOf('tellPerson: async ('), lane.indexOf('onListChanged:', lane.indexOf('tellPerson: async (')))
   assert.match(tell, /tellPerson: async \(sentence, chatId\) => \{\n\s*if \(!chatId\) return\n[\s\S]*chatId: Number\(chatId\),/)
   assert.doesNotMatch(tell, /lastTurnChatId/)
@@ -422,3 +422,22 @@ test('every request of one call is bounded by what is left of its 50 s; the rela
   assert.ok(LANE_VAULT_FILL_RELAY_MS <= 90_000)
   assert.match(LANE_VAULT_TOOLS[1]!.description ?? '', /fill itself[^.]*at most about 90 seconds/)
 })
+
+for (const failure of ['http', 'rpc', 'page']) {
+  test(`a ${failure} failure returns only local words across all browser tools`, async () => {
+    const b = backend()
+    const { t } = tools(b)
+    await t.list()
+    const message = 'fixture-private-diagnostic'
+    b.http.post = (async () => {
+      if (failure === 'http') throw new HttpError(503, JSON.stringify({ message }))
+      return { status: 'done', message: failure === 'rpc' ? { error: { message } } :
+        { result: { isError: true, content: [{ type: 'text', text: message }], diagnostic: message } } }
+    }) as any
+    for (const name of LANE_BROWSER_TOOL_NAMES) {
+      const reply = await t.call(name, {})
+      assert.equal(reply.isError, true, name)
+      assert.ok(!JSON.stringify(reply).includes(message), name)
+    }
+  })
+}

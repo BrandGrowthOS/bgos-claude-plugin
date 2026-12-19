@@ -2,7 +2,7 @@
  * NOBODY'S MESSAGE GETS LOST ON A SHARED AGENT.
  *
  * The real server.ts runs as a process against a pretend server, on this build
- * and on 0.92.58, and the same people do the same things. Each row of the
+ * and on 0.92.60, and the same people do the same things. Each row of the
  * table is one thing a person does and whether Claude Code hears it, how many
  * times:
  *
@@ -144,7 +144,9 @@ async function runTable(server: PretendServer, daemon: Daemon, lanes: boolean): 
   }
 
   // A chat nobody has told the agent about, and a writer the server gives no standing for.
-  await row('a person in a chat nobody listed', UNKNOWN_CHAT, said({ chatId: UNKNOWN_CHAT, by: MEMBER, text: 'who is this for', ...owner }))
+  const unknown = said({ chatId: UNKNOWN_CHAT, by: MEMBER, text: 'who is this for', ...owner })
+  if (lanes) rows.push({ name: 'a person in a chat nobody listed', count: () => about(daemon.notes, UNKNOWN_CHAT, unknown).length })
+  else await row('a person in a chat nobody listed', UNKNOWN_CHAT, unknown)
   await barrier(server, daemon, lanes ? 'owner' : undefined)
   return Object.fromEntries(rows.map(({ name, count }) => [name, count()]))
 }
@@ -176,7 +178,7 @@ const EVERYTHING_OFF: Heard = {
 }
 
 const { 'friend message, poll': _poll, 'friend tap': _tap, ...SHARED_ROWS } = EVERYTHING_OFF
-const EVERYTHING_ON: Heard = { ...SHARED_ROWS, 'friend message, live': 0, 'friend edit, live': 0, 'friend reaction': 0 }
+const EVERYTHING_ON: Heard = { ...SHARED_ROWS, 'a person in a chat nobody listed': 0, 'friend message, live': 0, 'friend edit, live': 0, 'friend reaction': 0 }
 
 /** Claude Code asks for a permission in a turn somebody started: which chat gets the owner's card, and what is answered. */
 async function runPermissions(server: PretendServer, daemon: Daemon, lanes: boolean): Promise<Record<string, string>> {
@@ -238,7 +240,7 @@ describe('a shared agent hears everybody', { concurrency: 2 }, () => {
     assert.deepEqual(await withDaemon({ seats: false, namedRows: false }, (s, d) => runTable(s, d, false)), EVERYTHING_OFF)
   })
 
-  test('lanes off: 0.92.58 hears exactly the same', { skip: BASELINE_SKIP, timeout: 200_000 }, async () => {
+  test('lanes off: 0.92.60 hears exactly the same', { skip: BASELINE_SKIP, timeout: 200_000 }, async () => {
     const baseline = unpackBaseline()
     try {
       assert.deepEqual(await withDaemon({ pluginRoot: baseline.root }, (s, d) => runTable(s, d, false)), EVERYTHING_OFF)
@@ -259,7 +261,7 @@ describe("a permission request gives its card in the owner's main chat", { concu
     test(`lanes off: ${name}`, { skip: DAEMON_SKIP, timeout: 120_000 }, async () => {
       assert.deepEqual(await withDaemon({ autoApprove }, (s, d) => runPermissions(s, d, false)), allOf(answer, true))
     })
-    test(`0.92.58: ${name}`, { skip: BASELINE_SKIP, timeout: 120_000 }, async () => {
+    test(`0.92.60: ${name}`, { skip: BASELINE_SKIP, timeout: 120_000 }, async () => {
       const baseline = unpackBaseline()
       try {
         assert.deepEqual(await withDaemon({ autoApprove, pluginRoot: baseline.root }, (s, d) => runPermissions(s, d, false)), allOf(answer, true))
@@ -274,20 +276,6 @@ describe("a permission request gives its card in the owner's main chat", { concu
 })
 
 describe('the stricter rule counts only where lanes really run', { concurrency: 2 }, () => {
-  test("lanes on: an unstamped row in the friend's known private chat stays out, and one nobody can place is delivered and logged", { skip: LANES_SKIP, timeout: 120_000 }, async () => {
-    await withDaemon({ lanesOn: true }, async (server, daemon) => {
-      const friends = server.nextId()
-      const nobodys = server.nextId()
-      server.emit('inbound_message', liveMessage({ id: friends, chatId: FRIEND_CHAT, by: FRIEND, standing: 'shared_recipient', text: 'no stamp' }))
-      server.emit('inbound_message', liveMessage({ id: nobodys, chatId: UNKNOWN_CHAT, by: MEMBER, text: 'nobody knows' }))
-      await barrier(server, daemon, 'owner')
-      assert.equal(about(daemon.notes, FRIEND_CHAT, friends).length, 0)
-      assert.match(daemon.log(), new RegExp(`lane_refused socket message ${friends}`))
-      assert.equal(about(daemon.notes, UNKNOWN_CHAT, nobodys).length, 1)
-      assert.match(daemon.log(), new RegExp(`lane_unsure socket message ${nobodys}`))
-    })
-  })
-
   test('lanes switched off on the server while the daemon runs: the friend is heard again after the next connection', { skip: LANES_SKIP, timeout: 120_000 }, async () => {
     await withDaemon({ lanesOn: true }, async (server, daemon) => {
       server.lanesOn = false

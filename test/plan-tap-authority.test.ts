@@ -312,6 +312,7 @@ function streamHarness(record: { requesterUserId?: string } = { requesterUserId:
     log: (line: string) => logs.push(line),
     // The second lock of person lanes (P3) runs first on a stream tap; lanes
     // are off here, so the tap goes on exactly as before.
+    holdLaneRow: (_kind: string, _chat: string, _id: number, raw: unknown) => !ownerLaneVerdict(raw).deliver,
     ownerLaneVerdict,
     ownerAnnounceRefused,
     // Every announce check goes through announceRefusedIn; these chats are not known private ones.

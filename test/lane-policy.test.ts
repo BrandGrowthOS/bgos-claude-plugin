@@ -57,7 +57,7 @@ import {
 } from '../lib/lane-policy.mjs'
 
 const ALL_ON = { v: 1, webFetch: true, readAgentFolder: true, browser: true, shell: true, ownerMcpServers: true }
-const ANA = { userId: 'user_ana', assistantId: '1076' }
+const READER = { userId: 'user_reader', assistantId: '1076' }
 const AGENT = '/Users/owner/agents/cho'
 
 function only(option: string) {
@@ -82,12 +82,12 @@ test('the heartbeat answer: no policy key means keep the launch flags; a present
 })
 
 test('lanes/me: the policy is read only from an answer naming exactly this lane', () => {
-  const me = { pairingId: 1, assistantId: 1076, actorUserId: 'user_ana', lane: 'person:user_ana', agentName: 'Cho', toolPolicy: { v: 1, webFetch: true } }
-  assert.deepEqual(laneMePolicy(me, ANA), only('webFetch'))
-  assert.equal(laneMePolicy({ ...me, actorUserId: 'user_ben' }, ANA), null)
-  assert.equal(laneMePolicy({ ...me, lane: 'person:user_ben' }, ANA), null)
-  assert.equal(laneMePolicy({ ...me, assistantId: 9 }, ANA), null)
-  assert.deepEqual(laneMePolicy({ ...me, toolPolicy: undefined }, ANA), { ...LOCKED_TOOL_POLICY })
+  const me = { pairingId: 1, assistantId: 1076, actorUserId: 'user_reader', lane: 'person:user_reader', agentName: 'Cho', toolPolicy: { v: 1, webFetch: true } }
+  assert.deepEqual(laneMePolicy(me, READER), only('webFetch'))
+  assert.equal(laneMePolicy({ ...me, actorUserId: 'user_visitor' }, READER), null)
+  assert.equal(laneMePolicy({ ...me, lane: 'person:user_visitor' }, READER), null)
+  assert.equal(laneMePolicy({ ...me, assistantId: 9 }, READER), null)
+  assert.deepEqual(laneMePolicy({ ...me, toolPolicy: undefined }, READER), { ...LOCKED_TOOL_POLICY })
 })
 
 test('DENY, the locked base: no web, no shell, no agent folder, no owner servers', () => {
@@ -171,7 +171,7 @@ test('readAgentFolder is refused for home, for a folder holding the agent state 
     const agentState = join(home, '.bgos-agent')
     const pluginState = join(home, '.bgos-plugin-state')
     const project = join(home, 'agents', 'cho')
-    for (const d of [agentState, join(agentState, '1076', 'people', 'user_ben'), pluginState, project]) mkdirSync(d, { recursive: true })
+    for (const d of [agentState, join(agentState, '1076', 'people', 'user_visitor'), pluginState, project]) mkdirSync(d, { recursive: true })
     symlinkSync(home, join(root, 'home-link'))
     symlinkSync(join(agentState, '1076'), join(project, 'state-link'))
     const deps = { home, stateRoots: [agentState, pluginState], realpath: realpathSync, platform: 'darwin' }

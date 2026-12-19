@@ -98,21 +98,21 @@ const OFFLINE_TOOL: McpTool = {
 }
 
 const NO_SECRET =
-  'It never takes or returns a password or any other saved value: the agent\'s own browser host fills the login into the page, and you never see it.'
+  'This tool never takes or returns a password. The browser host fills the login. Submission alone does not confirm sign-in.'
 
 export const LANE_VAULT_TOOLS: readonly McpTool[] = Object.freeze([
   {
     name: 'vault_items',
     description:
       'List the saved logins you may use for the person you are talking to: the owner\'s logins the owner shared with them, and their own. Each has a name, website and the id used by vault_fill. ' +
-      NO_SECRET.replace('It never takes or returns', 'This tool never takes or returns'),
+      NO_SECRET,
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
     name: 'vault_fill',
     description:
       'Sign in with a saved login from vault_items on the page open in your browser. Give the login id, the sessionId and tabId that hoai_browser_status shows for the tab, and the exact HTTPS origin of that tab, which must be the login\'s website. When the owner asks to approve each use, the person is told and this waits for the owner for up to about 50 seconds; if the owner has not answered by then it answers {filled: false, waiting: true, requestId}: call vault_fill again with the same arguments and that requestId to keep waiting. The fill itself, once a fill may go ahead, takes at most about 90 seconds more. Otherwise it answers {filled: true} or {filled: false, reason}. ' +
-      NO_SECRET.replace('It never takes or returns', 'This tool never takes or returns'),
+      NO_SECRET,
     inputSchema: {
       type: 'object',
       properties: {
@@ -131,23 +131,19 @@ export const LANE_VAULT_TOOLS: readonly McpTool[] = Object.freeze([
 const text = (t: string, isError = false): ToolResult => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError: true } : {}) })
 const json = (value: unknown, isError = false): ToolResult => text(JSON.stringify(value), isError)
 
-/** The status and the server's own sentence of an http failure, never more than 300 characters of it. */
-function failure(err: unknown): { status: number | null; code: string | null; message: string | null } {
+// Upstream diagnostics are never part of a tool answer.
+function failure(err: unknown): { status: number | null; code: string | null } {
   const status = typeof (err as { status?: unknown })?.status === 'number' ? (err as { status: number }).status : null
   let code: string | null = null
-  let message: string | null = null
   const body = (err as { body?: unknown })?.body
   if (typeof body === 'string' && body !== '') {
     try {
       const parsed = JSON.parse(body) as Record<string, unknown>
       if (typeof parsed.code === 'string') code = parsed.code.slice(0, 80)
       else if (typeof parsed.error === 'string') code = parsed.error.slice(0, 80)
-      const m = parsed.message
-      if (typeof m === 'string') message = m.slice(0, 300)
-      else if (Array.isArray(m) && typeof m[0] === 'string') message = String(m[0]).slice(0, 300)
     } catch { /* not JSON */ }
   }
-  return { status, code, message }
+  return { status, code }
 }
 
 // ── The relay, as this lane ─────────────────────────────────────────────────
@@ -189,15 +185,13 @@ export class LaneBrowserRelay {
 
   private refusal(err: unknown): RelayAnswer {
     const f = failure(err)
-    const code = f.code && RELAY_TEXT[f.code] ? f.code
+    const code = f.code && Object.hasOwn(RELAY_TEXT, f.code) ? f.code
       : f.status === 403 ? 'browser_disabled'
         : f.status === 429 ? 'throttled'
           : f.status === 504 ? 'host_timeout'
             : f.status === null ? 'relay_unreachable'
               : 'relay_error'
-    // The relay's own sentence wins: it names what it refused (a fill elected on
-    // the person's desktop, a host that dropped).
-    return { ok: false, code, text: f.message ?? RELAY_TEXT[code]! }
+    return { ok: false, code, text: RELAY_TEXT[code]! }
   }
 
   /** One JSON-RPC message through the relay. Never throws. */
@@ -269,11 +263,8 @@ export class LaneBrowserRelay {
       if (called.code === 'host_offline' || called.code === 'relay_unreachable') this.reset()
       return text(called.text, true)
     }
-    if (called.message.error) {
-      const e = called.message.error as { message?: unknown }
-      return text(typeof e.message === 'string' ? e.message.slice(0, 500) : 'The browser could not run this call.', true)
-    }
     const result = called.message.result as ToolResult | undefined
+    if (called.message.error || result?.isError) return text('The browser could not run this call.', true)
     return result && Array.isArray(result.content) ? result : text('The browser answered nothing.', true)
   }
 }
@@ -381,7 +372,7 @@ export class LaneBrowserTools {
   }
 
   async call(name: string, args: unknown, ctx: { chatId: string | null } = { chatId: null }): Promise<ToolResult> {
-    if (!this.deps.enabled || !this.handles(name)) return text(`Unknown tool: ${name}`, true)
+    if (!this.deps.enabled || !this.handles(name)) return text('This tool is unavailable.', true)
     const a = (args && typeof args === 'object' && !Array.isArray(args) ? args : {}) as Record<string, unknown>
     if (name === 'vault_items') return this.vaultItems()
     if (name === 'vault_fill') return this.vaultFill(a, ctx.chatId)
@@ -390,7 +381,7 @@ export class LaneBrowserTools {
       if (!this.roster) return text(this.offlineText, name !== 'hoai_browser_status')
       this.deps.onListChanged()
     }
-    if (!this.roster.some((t) => t.name === name)) return text(`Unknown tool: ${name}`, true)
+    if (!this.roster.some((t) => t.name === name)) return text('This tool is unavailable.', true)
     return this.deps.relay.callTool(name, a)
   }
 
@@ -446,7 +437,7 @@ export class LaneBrowserTools {
           this.waiting.set(requestId, { itemId, ...target, until })
           // The person is told once per request, here, where it was opened.
           try { await this.deps.tellPerson(LANE_VAULT_WAITING_SENTENCE, turnChatId) } catch { this.deps.log('vault: the person could not be told that the owner was asked') }
-          this.deps.log(`vault: fill ${requestId} waits for the owner`)
+          this.deps.log('vault: a fill waits for the owner')
         } else return json({ filled: false, reason: 'vault_unavailable', message: 'The vault did not give a fill for this login.' })
       }
       if (requestId !== null && ticket === null) {
@@ -473,7 +464,7 @@ export class LaneBrowserTools {
       return json({ filled: true })
     }
     if (receipt && receipt.filled === false) {
-      const reason = typeof receipt.reason === 'string' && /^[a-z_]{1,64}$/.test(receipt.reason) ? receipt.reason : 'not_filled'
+      const reason = typeof receipt.reason === 'string' && (Object.hasOwn(HOST_FILL_SENTENCES, receipt.reason) || ['sign_in_failed', 'submitted_unconfirmed', 'vault_access_ended', 'vault_access_unconfirmed', 'no_login_form', 'page_changed', 'browser_busy', 'history_not_cleared'].includes(receipt.reason)) ? receipt.reason : 'not_filled'
       this.deps.log(`vault: login ${itemId} not filled (${reason})`)
       const sentence = (HOST_FILL_SENTENCES as Record<string, string>)[reason]
       return json({ filled: false, reason, ...(sentence ? { message: sentence } : {}) })

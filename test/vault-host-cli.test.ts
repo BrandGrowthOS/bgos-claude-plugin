@@ -101,7 +101,7 @@ test('terminal setup: simulated TTY registers a provisioned identity and records
     const child = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env, timeout: 15_000 })
     assert.equal(child.status, 0)
     assert.equal(child.stderr, '')
-    assert.deepEqual(JSON.parse(child.stdout), { code: 0, pinned: true, shown: true, leaked: false })
+    assert.deepEqual(JSON.parse(child.stdout), { code: 1, pinned: true, shown: true, leaked: false })
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
@@ -136,6 +136,8 @@ async function terminalRun(opts: { ownerAnswer: 'good' | 'down' | 'other'; lines
     const lines = ${JSON.stringify(lines)};
     // One line per prompt: adding a data listener resumes the stream again, so only the first resume after a pause reads.
     let flowing = false;
+    const modes = [];
+    process.stdin.setRawMode = (value) => modes.push(value);
     process.stdin.resume = () => { if (!flowing) { flowing = true; const line = lines.shift() ?? ''; queueMicrotask(() => process.stdin.emit('data', line + '\\n')); } return process.stdin; };
     process.stdin.pause = () => { flowing = false; return process.stdin; };
     const answer = ${JSON.stringify(answer)};
@@ -149,7 +151,7 @@ async function terminalRun(opts: { ownerAnswer: 'good' | 'down' | 'other'; lines
     const code = await main([...${JSON.stringify(opts.args ?? [])}, '--assistant', '42', '--state-dir', ${JSON.stringify(dir)}], { security: testSecurity });
     const record = await readHostRecord(${JSON.stringify(dir)});
     const accountCode = ownerAccountCode(${JSON.stringify(OWNER_ID)}, ${JSON.stringify(ACCOUNT)});
-    console.log(JSON.stringify({ code, pinned: hostPinStatus(record) === 'pinned', printed: output.includes(accountCode), output, anchored: record.ownerAccount ?? null, fillTrust: record.fillTrust ?? null, keys: !!record.hostSeed && !!record.signingSecret }));
+    console.log(JSON.stringify({ code, pinned: hostPinStatus(record) === 'pinned', modes, printed: output.includes(accountCode), output, anchored: record.ownerAccount ?? null, fillTrust: record.fillTrust ?? null, keys: !!record.hostSeed && !!record.signingSecret }));
   `
   const env: NodeJS.ProcessEnv = { ...process.env, BGOS_CREDENTIALS_PATH: credentialsPath, BGOS_ASSISTANT_ID: '42' }
   delete env.BGOS_PAIRING_TOKEN
@@ -165,6 +167,7 @@ test('the account key is anchored only when the owner types the code HOAI shows,
   assert.equal(exact.code, 0, exact.output)
   assert.equal(exact.pinned, true)
   assert.match(exact.output, /Type the account code shown in HOAI, under This agent's computer/)
+  assert.deepEqual(exact.modes, [true, false])
   assert.equal(exact.printed, false, 'the code is never printed on this side')
   assert.deepEqual({ ownerId: exact.anchored.ownerId, accountPublic: exact.anchored.accountPublic, via: exact.anchored.via }, { ownerId: exact.OWNER_ID, accountPublic: exact.ACCOUNT, via: 'terminal' })
 })
@@ -189,7 +192,8 @@ test('a code that does not match anchors nothing and says so; the host pin stays
 test('no answer from HOAI, or one for another owner: no code asked, nothing anchored', async () => {
   for (const ownerAnswer of ['down', 'other'] as const) {
     const got = await terminalRun({ ownerAnswer, lines: ['PINNED'] })
-    assert.equal(got.code, 0, ownerAnswer)
+    assert.equal(got.code, 1, ownerAnswer)
+    assert.doesNotMatch(got.output, /can prepare vault fills/)
     assert.equal(got.pinned, true, ownerAnswer)
     assert.equal(got.anchored, null, ownerAnswer)
     assert.doesNotMatch(got.output, /Type the account code/, ownerAnswer)

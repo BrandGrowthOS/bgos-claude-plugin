@@ -46,12 +46,11 @@ export function isThreadOp(op: unknown): op is ThreadOp {
  * owner's daemon drops it before anything runs (lib/voice-rpc.ts
  * normalizeVoiceRpc): never acked, never a fork of the owner's session.
  */
-export function isPersonThreadFrame(raw: Record<string, unknown>): boolean {
+export function isPersonThreadFrame(raw: Record<string, unknown>, ownerUserId?: string, assistantIds?: readonly string[]): boolean {
   if (raw.op !== THREAD_TURN && raw.op !== THREAD_CLOSE) return false
   // The one identity rule a replayed row is read by too (lib/lane-core.mjs
-  // threadIdentityVerdict): a person named under
-  // either spelling, or two spellings that disagree, is not the owner's.
-  return !threadIdentityVerdict(raw, { lane: OWNER_LANE_STAMP }).ok
+  // threadIdentityVerdict) accepts an explicit actor only with a verified identity.
+  return !threadIdentityVerdict(raw, { lane: OWNER_LANE_STAMP, ownerUserId, assistantIds }).ok
 }
 
 /** What the voice_rpc handler needs from the lanes and the aside runner. */

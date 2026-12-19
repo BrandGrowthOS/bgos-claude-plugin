@@ -87,6 +87,7 @@ function daemon(dir: string, read: (path: string) => Promise<unknown>, opts: Dae
     updateDrainMode: false, lockHeld: true, __lock: opts.lock ?? { held: true },
     humanMessageEdits: { isChatDeleted: () => false },
     lanesOnForThisAgent: opts.lanesOn ?? false, chatOwnership: { isOthers: () => opts.others ?? false }, groupChatIds: new Set<string>(), meetingChatIds: new Set<string>(),
+    holdLaneRow: (_kind: string, _chat: string, _id: number, raw: unknown) => !ownerLaneVerdict(raw).deliver || !!(opts.lanesOn && opts.others),
     ownerAnnounceRefused, ownerLaneVerdict, noteLaneMisroute: () => {},
     // Every announce check goes through announceRefusedIn; these chats are not known private ones.
     announceRefusedIn: () => ownerAnnounceRefused({ lanesOn: opts.lanesOn ?? false, chatIsOthers: opts.others ?? false }),

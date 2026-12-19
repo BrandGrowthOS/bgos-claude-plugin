@@ -95,18 +95,16 @@ export const THREAD_LANE_IDLE_MS = 20 * 60_000
  * after a reconnect is never looser than the frame it replays:
  *
  *  - the OWNER's daemon (`lane` is the owner's stamp) runs a row with no stamp
- *    or exactly the owner's, and only when it names no person
- *    (lib/thread-rpc.ts isPersonThreadFrame): a person named at the top makes
- *    the row that person's, whatever its stamp says;
+ *    or exactly the owner's and either no actor or the verified owner;
  *  - a PERSON's lane (`lane` is `person:<id>`) runs a row only with exactly its
  *    own stamp AND its own person named (lib/lane-thread-rpc.ts
  *    classifyLaneThreadFrame), as the server writes every lane's row (BGOS
  *    laneFrameStamp). No stamp, another person, or no person named: not ours.
  */
-export function pendingRowIsThisLane(row: Record<string, unknown>, lane: string, assistantIds?: readonly string[]): boolean {
+export function pendingRowIsThisLane(row: Record<string, unknown>, lane: string, assistantIds?: readonly string[], ownerUserId?: string): boolean {
   // The live frame's own function: a person's row
   // must name this lane's agent, and two spellings that disagree are refused.
-  return threadIdentityVerdict(row, { lane, ...(assistantIds ? { assistantIds } : {}) }).ok
+  return threadIdentityVerdict(row, { lane, assistantIds, ownerUserId }).ok
 }
 export const THREAD_LANE_KILL_GRACE_MS = 10_000
 export const THREAD_LANE_KEEP_CLOSED_MS = 7 * 24 * 60 * 60_000
@@ -547,14 +545,14 @@ export class ThreadLaneManager {
    * naming the lane's last finished reply only puts the thread back to Open
    * with a short plain reply when nothing is left to land.
    */
-  reconcile(fetchPending: () => Promise<unknown>, opts: { assistantIds?: readonly string[]; lane?: string } = {}): Promise<number> {
+  reconcile(fetchPending: () => Promise<unknown>, opts: { assistantIds?: readonly string[]; lane?: string; ownerUserId?: string } = {}): Promise<number> {
     // Tracked from its first step: a read still out may start a turn, so a restart waits for it (activeWork).
     const run = this.reconcileNow(fetchPending, opts)
     this.track(run)
     return run
   }
 
-  private async reconcileNow(fetchPending: () => Promise<unknown>, opts: { assistantIds?: readonly string[]; lane?: string }): Promise<number> {
+  private async reconcileNow(fetchPending: () => Promise<unknown>, opts: { assistantIds?: readonly string[]; lane?: string; ownerUserId?: string }): Promise<number> {
     if (this.stopped) return 0
     const raw = await fetchPending()
     // Stopped while the read was out: nothing it lists runs.
@@ -571,7 +569,7 @@ export class ThreadLaneManager {
       // The second lock (shared agents): a row runs only in its own lane, by
       // the live frame's rule (pendingRowIsThisLane). This manager's lane is
       // `opts.lane` (a person's lane daemon names its own) or the owner's.
-      if (!pendingRowIsThisLane(r, opts.lane ?? OWNER_LANE_STAMP, opts.assistantIds?.map(String))) {
+      if (!pendingRowIsThisLane(r, opts.lane ?? OWNER_LANE_STAMP, opts.assistantIds?.map(String), opts.ownerUserId)) {
         this.deps.log('threads: a pending thread for another lane was skipped')
         continue
       }
@@ -584,8 +582,7 @@ export class ThreadLaneManager {
         title: str(r.title),
         rootText: str(r.rootText),
       }
-      // The owner's guardrail for a person rides their replayed turn too (review
-      // F5): read only in a person's lane, never by the owner's daemon.
+      // The owner's guardrail for a person is read only in their own lane.
       const guardrail = opts.lane && opts.lane !== OWNER_LANE_STAMP ? readSenderGuardrailField(r) : null
       if (guardrail) input.senderGuardrail = guardrail
       const lane = this.lanes.get(input.rootId)

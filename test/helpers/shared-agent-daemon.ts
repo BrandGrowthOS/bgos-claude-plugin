@@ -25,14 +25,14 @@ import { SessionTranscriptBinder } from '../../lib/session-binding.ts'
 import { renderChannel } from './private-turn-host.ts'
 
 export const ROOT = join(import.meta.dirname, '..', '..')
-/** 0.92.58: the last release before shared person lanes. */
-export const BASELINE_COMMIT = '6887399371d8a30100faaab97904ec375dbc8b20'
+/** 0.92.60: the last release before shared person lanes. */
+export const BASELINE_COMMIT = '972679f522f4f0079347b5fcc9246f4a2bae3006'
 
 const BUN = spawnSync('bun', ['-e', 'process.stdout.write(process.execPath)'], { encoding: 'utf8' }).stdout ?? ''
 export const DAEMON_SKIP: string | false = process.platform === 'win32' ? 'posix only' : BUN ? false : 'needs bun'
-/** A shallow clone has no 0.92.58 to compare with. */
+/** A shallow clone has no 0.92.60 to compare with. */
 export const BASELINE_SKIP: string | false =
-  DAEMON_SKIP || (spawnSync('git', ['cat-file', '-e', `${BASELINE_COMMIT}^{commit}`], { cwd: ROOT }).status === 0 ? false : 'needs the 0.92.58 commit in this clone')
+  DAEMON_SKIP || (spawnSync('git', ['cat-file', '-e', `${BASELINE_COMMIT}^{commit}`], { cwd: ROOT }).status === 0 ? false : 'needs the 0.92.60 commit in this clone')
 /** Lanes only run where `expect` is, as on a real host. */
 export const LANES_SKIP: string | false =
   DAEMON_SKIP || (['/usr/bin', '/bin', '/usr/local/bin', '/opt/homebrew/bin'].some((dir) => existsSync(join(dir, 'expect'))) ? false : 'needs expect')
@@ -54,7 +54,7 @@ export async function until(done: () => boolean, what: string, ms = 30_000): Pro
 
 /** The last release's files, unpacked once from this clone's own history. */
 export function unpackBaseline(): { root: string; remove: () => void } {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'plugin-09258-')))
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'plugin-09260-')))
   const tar = spawnSync('sh', ['-c', 'git archive "$1" server.ts lib bin package.json tsconfig.json .claude-plugin hooks skills commands | tar -x -C "$2"', 'sh', BASELINE_COMMIT, root], { cwd: ROOT, encoding: 'utf8' })
   assert.equal(tar.status, 0, tar.stderr)
   symlinkSync(join(ROOT, 'node_modules'), join(root, 'node_modules'))
@@ -64,7 +64,7 @@ export function unpackBaseline(): { root: string; remove: () => void } {
 // ── the pretend server ──────────────────────────────────────────────────────
 
 export type Row = Record<string, any> & { id: number; chatId: number }
-export interface Sent { method: string; path: string; body: Record<string, any> }
+export interface Sent { person?: boolean; method: string; path: string; body: Record<string, any> }
 
 export interface PretendServer {
   url: string
@@ -77,6 +77,10 @@ export interface PretendServer {
   lanesOn: boolean
   /** Everything the daemon wrote to the server, in order. */
   sent: Sent[]
+  requests: string[]
+  laneRows: Row[]
+  stateReply?: (req: IncomingMessage, res: ServerResponse) => void
+  ownerOnly: (event: string, payload: Record<string, unknown>) => void
   /** Which button the owner taps on the next permission cards, or null to leave them open. */
   tapCards: number | null
   connected: () => number
@@ -106,7 +110,7 @@ export async function startPretendServer(init: { inbox: Array<Record<string, unk
   let connections = 0
   let held = false
   const server = {
-    url: '', rows: [], inbox: init.inbox, seats: null, meetings: [], lanesOn: init.lanesOn === true, sent: [], tapCards: null,
+    url: '', rows: [], laneRows: [], requests: [], inbox: init.inbox, seats: null, meetings: [], lanesOn: init.lanesOn === true, sent: [], tapCards: null,
   } as unknown as PretendServer
 
   const laneState = () => ({ enabled: true, assistants: [{ assistantId: ASSISTANT, lanesOn: true, activatedAt: null }] })
@@ -119,7 +123,20 @@ export async function startPretendServer(init: { inbox: Array<Record<string, unk
       res.end(JSON.stringify(body))
     }
     const body = req.method === 'GET' ? (req.resume(), {}) : await bodyOf(req)
-    if (req.method !== 'GET') server.sent.push({ method: String(req.method), path, body })
+    if (req.method !== 'GET') server.sent.push({ method: String(req.method), path, body, person: !!req.headers['x-bgos-session'] })
+    server.requests.push(req.method + ' ' + path)
+    if (path === 'integrations/lanes/state' && server.stateReply) return server.stateReply(req, res)
+    const lane = { actorUserId: FRIEND, assistantId: ASSISTANT, stamp: 'person:' + FRIEND, pairingId: '1' }
+    if (path === 'integrations/lanes/session') return json({ sessionToken: 'lsess_standin_person_0001', expiresAt: new Date(Date.now() + 3600000).toISOString(), lane })
+    if (path === 'integrations/lanes/me') return json({ ...lane, lane: lane.stamp })
+    if (path === 'integrations/lanes/inbound') return json({ messages: server.laneRows })
+    if (path === 'vault/lane/items') return json({ items: [] })
+    if (path.endsWith('/fill')) return json({ status: 'waiting', requestId: 'wait1' })
+    if (path === 'vault/lane/fills/wait1') return json({ status: 'denied' })
+    if (path === 'integrations/browser/mcp') {
+      if (body.message.method === 'tools/call') return json({ message: 'private fixture diagnostic' }, 503)
+      return json({ status: 'done', message: { result: { tools: [{ name: 'browser_snapshot', inputSchema: { type: 'object' } }] } } })
+    }
     if (path === 'peers/inbox') return json({ chats: server.inbox })
     if (path === 'peers/seats') return server.seats === null ? json({ message: 'Not Found' }, 404) : json({ chats: server.seats })
     if (path === 'meetings') return json(server.meetings)
@@ -171,6 +188,9 @@ export async function startPretendServer(init: { inbox: Array<Record<string, unk
   server.url = `http://127.0.0.1:${(http.address() as AddressInfo).port}/api/v1`
   server.connected = () => io.of('/').sockets.size
   server.connections = () => connections
+  server.ownerOnly = (event, payload) => {
+    for (const socket of io.of('/').sockets.values()) if (!socket.handshake.auth.laneSession) socket.emit(event, payload)
+  }
   server.emit = (event, payload) => { io.emit(event, payload) }
   // Not disconnectSockets(): the client never comes back by itself from a disconnect the server asked for.
   server.cut = () => { for (const socket of io.of('/').sockets.values()) socket.conn.close() }
@@ -199,6 +219,7 @@ export function answerRow(row: Row, index: number, by: string, standing: string)
 export interface Note { content: string; meta: Record<string, string> }
 
 export interface Daemon {
+  root: string
   notes: Note[]
   verdicts: Array<{ request_id: string; behavior: string }>
   log: () => string
@@ -207,7 +228,7 @@ export interface Daemon {
   beginTurn: (note: Note) => Promise<void>
   /** Claude Code asks for a permission. Answers the request's id. */
   askPermission: (tool: string, input: string) => Promise<string>
-  stop: () => Promise<void>
+  stop: (keep?: boolean) => Promise<void>
 }
 
 /** A stand in for the claude CLI that knows every flag a locked lane needs, so lanes can be declared. */
@@ -227,9 +248,9 @@ function writeStandInClaude(binDir: string): void {
   chmodSync(path, 0o755)
 }
 
-export async function startDaemon(server: PretendServer, opts: { pluginRoot?: string; autoApprove?: boolean; cursors?: Record<string, number> } = {}): Promise<Daemon> {
+export async function startDaemon(server: PretendServer, opts: { root?: string; pluginRoot?: string; autoApprove?: boolean; cursors?: Record<string, number> } = {}): Promise<Daemon> {
   const pluginRoot = opts.pluginRoot ?? ROOT
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'shared-agent-')))
+  const root = opts.root ?? realpathSync(mkdtempSync(join(tmpdir(), 'shared-agent-')))
   const home = join(root, 'home')
   const folder = join(root, 'work')
   const binDir = join(root, 'bin')
@@ -240,7 +261,7 @@ export async function startDaemon(server: PretendServer, opts: { pluginRoot?: st
     backendUrl: server.url, pairingToken: 'MADE-UP-TOKEN', pairingId: 1, userId: OWNER, assistantId: ASSISTANT, homeDir: folder, homeSource: 'pairing',
   }))
   writeFileSync(join(folder, '.bgos-agent-id'), `${ASSISTANT}\n`)
-  writeFileSync(join(stateDir, String(ASSISTANT), 'chat-cursors.json'), JSON.stringify({ v: 1, cursors: opts.cursors ?? {} }))
+  if (!opts.root) writeFileSync(join(stateDir, String(ASSISTANT), 'chat-cursors.json'), JSON.stringify({ v: 1, cursors: opts.cursors ?? {} }))
 
   const transport = new StdioClientTransport({
     command: BUN,
@@ -271,15 +292,15 @@ export async function startDaemon(server: PretendServer, opts: { pluginRoot?: st
     if (n.method === 'notifications/claude/channel') notes.push({ content: String(n.params?.content ?? ''), meta: { ...((n.params?.meta ?? {}) as Record<string, string>) } })
     if (n.method === 'notifications/claude/channel/permission') verdicts.push({ ...(n.params as Daemon['verdicts'][number]) })
   }
-  const stop = async () => {
+  const stop = async (keep = false) => {
     await client.close().catch(() => {})
-    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    if (!keep) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
   try {
     await client.connect(transport)
     await client.listTools()
     await until(() => server.connected() > 0 && log.includes('startup complete: polling armed'), 'the daemon to arm', 60_000)
-    if (server.lanesOn) await until(() => log.includes('lanes are ON for this agent'), 'the daemon to hear that lanes are on')
+    if (server.lanesOn && !opts.root) await until(() => log.includes('lanes are ON for this agent'), 'the daemon to hear that lanes are on')
   } catch (err) {
     await stop()
     throw new Error(`${String(err)}\n${log.split('\n').slice(-25).join('\n')}`)
@@ -296,7 +317,7 @@ export async function startDaemon(server: PretendServer, opts: { pluginRoot?: st
   const { appendEvent } = await import(pathToFileURL(join(pluginRoot, 'bin', 'hoai-hook.mjs')).href)
   let request = 0
   return {
-    notes, verdicts, client, stop,
+    root, notes, verdicts, client, stop,
     log: () => log,
     beginTurn: async (note) => {
       const payload = {

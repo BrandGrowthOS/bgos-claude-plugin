@@ -79,18 +79,17 @@ import { homedir, hostname, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, posix as posixPath, win32 as win32Path } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { EventEmitter } from 'node:events'
-import { AgentBrowserVault, browserVaultScope, forgetSavedSites } from '../lib/agent-browser-vault.mjs'
+import { AgentBrowserVault, browserVaultScope } from '../lib/agent-browser-vault.mjs'
 import { laneFolderOwner } from '../lib/lane-core.mjs'
-import { deletePersonBrowserProfile, personShareEnded, principalDirName } from '../lib/person-browser-profile.mjs'
-import { applyPendingClears, clearPersonOrigins, drainAccessChanges, fetchPeopleAccess, hasPendingClear, markProfileDeletePending, profileDeletePending, queueAccessReconcile, reconcilePeopleAccess, recordFillOrigin, rememberPersonName, restorePersonNames, settleProfileDelete } from '../lib/person-access.mjs'
-import { NAME_IN_PICTURE, withNamesCovered } from '../lib/browser-picture-cover.mjs'
+import { deletePersonBrowserProfile, personBrowserDirs, personNamesPath, personShareEnded, principalDirName } from '../lib/person-browser-profile.mjs'
+import { hasAccessRecord, noteBrowserDiscarded, queuedRemoval, drainAccessChanges, fetchPeopleAccess, markProfileDeletePending, profileDeletePending, queueAccessReconcile, reconcilePeopleAccess, readAccessRecord, recordFillOrigin, rememberPersonName, restorePersonNames, settleProfileDelete } from '../lib/person-access.mjs'
 import { HostFillError, openPersonFill } from '../lib/agent-host-vault-fill.mjs'
 import { fillLoginInPage, forgetPageHistory } from '../lib/agent-host-page-fill.mjs'
 import { commitFillTrust, hostPinStatus, readFillTrust, readHostRecord, readOwnerAnchor, vaultHostDir } from '../lib/vault-host.mjs'
 import { ensureBrowser, bundledChromium, browserBootstrapReadiness, browserInstallActivity, cancelBrowserInstallations, whenBrowserInstallationsDrained } from '../lib/browser-bootstrap.mjs'
 import { terminateBrowserDaemon } from '../lib/browser-profile-daemon-stop.mjs'
 import { launcherProcessQuery, parseLauncherProcesses, readBootClock } from '../lib/agent-inventory.mjs'
-import { BrowserSecretRedactor } from '../lib/browser-secret-redactor.mjs'
+import { BrowserSecretRedactor, blockedOutput, withheld } from '../lib/browser-secret-redactor.mjs'
 import privacy from '../lib/browser-host-core/answer-privacy.js'
 const { AnswerPrivacy, SAFE_TOOLS, DIALOG, validateTool, privateRoute, closesPage, leavesPage } = privacy
 const READS_THE_TREE = new Set(['browser_snapshot', 'browser_find', 'browser_wait_for'])
@@ -1356,8 +1355,6 @@ export class PlaywrightEngine {
     this.onDisconnected = null
     this.onSelectedPage = null
     this._secrets = new BrowserSecretRedactor()
-    /** The owner's user names filled in a person's browser: masked in text like a secret, and covered in pictures. */
-    this._coveredNames = new Set()
     this._privacy = new AnswerPrivacy()
     this._privacyListeners = new Set()
     this._privacy.onReloadRequired = () => { for (const work of this._privacyListeners) work() }
@@ -1421,7 +1418,7 @@ export class PlaywrightEngine {
    */
   _download(download) {
     try {
-      if (typeof this.onDownload === 'function') {
+      if (!this.sharedLogin && typeof this.onDownload === 'function') {
         this.onDownload(download)
         return
       }
@@ -1585,7 +1582,9 @@ export class PlaywrightEngine {
       await backend?._context?.ensureBrowserContext?.()
       this._managedRuntime?.assertCurrent()
       if (this._backend !== backend) throw new HostError('target_changed', 'The browser session changed. Ask again.')
-      return this._privacy.response(this._currentTab()?.page || this.pages()[0], () => this._callProtectedTool(name, args, signal, approved, submitApproval))
+      if (this.sharedLogin && blockedOutput(name, args)) return withheld()
+      const reply = await this._privacy.response(this._currentTab()?.page || this.pages()[0], () => this._callProtectedTool(name, args, signal, approved, submitApproval))
+      return this.sharedLogin ? this._secrets.sharedResult(reply) : reply
     })
     this._toolWork = work.catch(() => {})
     return work
@@ -1636,10 +1635,7 @@ export class PlaywrightEngine {
         // Record before dispatch: a partial fill or error must retain the barrier.
         this._markFilled(page, name, args)
         if (!reload) {
-          const call = () => this._backend.callTool(back ? 'browser_navigate' : name, back ? {url: back} : args || {}, signal)
-          if (name !== 'browser_take_screenshot') return call()
-          const picture = await withNamesCovered(page, [...this._coveredNames], call)
-          return picture.covered ? picture.reply : text(NAME_IN_PICTURE)
+          return this._backend.callTool(back ? 'browser_navigate' : name, back ? {url: back} : args || {}, signal)
         }
         signal?.throwIfAborted()
         await page.reload({waitUntil: 'domcontentloaded'})
@@ -1706,10 +1702,11 @@ export class PlaywrightEngine {
   /** A page's address, as a reply may show it. */
   shownAddress(url, page = this._currentTab()?.page) { return this._privacy.forPage(page, () => this._privacy.page(url)) }
 
+  get sharedLogin() { return !!this._secrets.shared }
+  set sharedLogin(value) { if (value) this._secrets.shared = true }
   registerSecret(secret) { this._secrets.register(secret) }
   coverName(name) {
     this._secrets.register(name)
-    this._coveredNames.add(name)
   }
 
   /** Asks Chrome itself to quit, which writes cookies to disk first. */
@@ -1731,7 +1728,6 @@ export class PlaywrightEngine {
       if (!this._managedRuntime) await browser?.close()
     } catch {}
     this._secrets.clear()
-    this._coveredNames.clear()
   }
 }
 
@@ -2140,6 +2136,9 @@ export class ChromiumEngine {
     this._engine.coverName(name)
   }
 
+  get sharedLogin() { return !!this._engine?.sharedLogin }
+  set sharedLogin(value) { if (value) this._engine.sharedLogin = true }
+
   resultRedactor() {
     // A synthesized session result may finish after close dropped the engine.
     // Capture patterns for that result without retaining secrets after it returns.
@@ -2147,7 +2146,11 @@ export class ChromiumEngine {
     redactor.patterns = this._engine?._secrets.patterns || []
     const engine = this._engine, privacy = engine?._privacy, originalPage = privacy ? engine._currentTab()?.page : null
     // The response is filtered under its own page even if another tab finishes a read after it.
-    return (value) => redactor.value(privacy ? privacy.forPage(engine?._currentTab()?.page || originalPage, () => privacy.host(value)) : value)
+    return (value) => {
+      redactor.shared = engine?.sharedLogin
+      const safe = privacy ? privacy.forPage(engine?._currentTab()?.page || originalPage, () => privacy.host(value)) : value
+      return redactor.shared && safe?.content ? redactor.sharedResult(safe) : redactor.value(safe)
+    }
   }
 
   async stop() {
@@ -2226,9 +2229,9 @@ export class ChromiumEngine {
  * Chrome, and one principal's concurrent first calls share one launch.
  */
 export class BrowserPool {
-  constructor({ agentRoot, createEngine, idleMs = BROWSER_IDLE_MS, log = () => {}, loadSignIns = null, bindEngine = /** @type {((engine: any, slot: any, ctx: any) => void) | null} */ (null), afterStart = /** @type {((engine: any, slot: any, ctx: any) => Promise<unknown> | unknown) | null} */ (null), pendingClear = /** @type {((ctx: any) => boolean) | null} */ (null), beforeStart = /** @type {((ctx: any) => Promise<unknown> | unknown) | null} */ (null) }) {
+  constructor({ agentRoot, createEngine, idleMs = BROWSER_IDLE_MS, log = () => {}, loadSignIns = null, bindEngine = /** @type {((engine: any, slot: any, ctx: any) => void) | null} */ (null), afterStart = /** @type {((engine: any, slot: any, ctx: any) => Promise<unknown> | unknown) | null} */ (null), beforeStart = /** @type {((ctx: any) => Promise<unknown> | unknown) | null} */ (null) }) {
     /** Synchronous: does a startup clear still wait for this context? */
-    this.pendingClear = pendingClear
+    this.discarding = new Set()
     /** Before a browser is made for this context: a deletion that failed is tried again, and a throw keeps it closed. */
     this.beforeStart = beforeStart
     /** Called with each engine once it started, before the call that needed it runs. */
@@ -2248,6 +2251,11 @@ export class BrowserPool {
     return browserPathsFor({ agentRoot: this._agentRoot, assistantId: ctx.assistantId, principal: ctx.principal })
   }
 
+  sharedOnDisk(ctx) {
+    const userId = /^user-(user_[A-Za-z0-9_-]{1,240})$/.exec(ctx.principal)?.[1]
+    return !!userId && existsSync(personNamesPath({ agentRoot: this._agentRoot, assistantId: ctx.assistantId, userId }))
+  }
+
   /** The one key every slot is stored and found under: the profile directory. */
   slotKey(ctx) {
     return this.pathsFor(ctx).profileDir
@@ -2263,6 +2271,7 @@ export class BrowserPool {
       this._slots.set(key, slot)
     }
     while (slot.stopping) await slot.stopping
+    if (this.discarding.has(key) || this._slots.get(key) !== slot) throw new HostError('browser_stopping', 'The browser is closing.')
     if (slot.stopError) throw new HostError('browser_stop_failed', 'The previous browser did not finish closing safely.')
     if (!(slot.engine && slot.engine.alive !== false)) {
       if (!slot.starting) {
@@ -2296,13 +2305,17 @@ export class BrowserPool {
           try {
             engine.onStarted?.()
           } catch {}
-          // The engine is NOT the slot's yet: until
-          // its sign-ins and its startup clear are done, peek() finds no
-          // browser and every other acquire waits on `starting`.
+          // Restore shared-login restrictions before sign-ins or the first tool.
+          try {
+            await this.afterStart?.(engine, slot, ctx)
+          } catch {
+            try { await engine.stop() } catch { slot.stopError = true }
+            throw new HostError('browser_cleanup_failed', 'This browser could not be cleaned before use, so it was closed. Try again in a moment.')
+          }
           // With nobody there: an approved machine opens its own sealed copy. A locked key
           // store or a failed read leaves an ordinary browser with no sign-ins, never a stop.
           slot.signIns = null; slot.signInsApplied = false; slot.signInsRefused = false
-          if (this._loadSignIns) {
+          if (this._loadSignIns && !engine.sharedLogin) {
             try {
               slot.signIns = await this._loadSignIns(ctx)
               slot.signInsRefused = slot.signIns?.refused === true
@@ -2311,24 +2324,6 @@ export class BrowserPool {
             } catch (err) { this._log(`sign-ins: not opened (${err?.code || 'unavailable'})`) }
           }
           slot.openedAt = new Date().toISOString()
-          // The startup clear must finish, and nothing may wait after it, before
-          // the browser is handed out. A clear that fails stops this browser:
-          // it may still hold a site its person lost.
-          // A clear queued while one ran is run too; the last check of the
-          // queue is synchronous with the hand out below, so a clear queued
-          // after it finds the browser open (peek) and clears it live.
-          for (let round = 0; this.afterStart; round++) {
-            try {
-              if (round >= 5) throw new Error('the startup clear did not settle')
-              await this.afterStart(engine, slot, ctx)
-            } catch (err) {
-              this._log(`after start: ${err?.message ?? err}; this browser is closed before use`)
-              try { await engine.stop() } catch {}
-              throw new HostError('browser_cleanup_failed', 'This browser could not be cleaned before use, so it was closed. Try again in a moment.')
-            }
-            // Synchronous, so nothing can queue a clear between this check and the hand out.
-            if (!(this.pendingClear?.(ctx) === true)) break
-          }
           slot.engine = engine
           return engine
         })().finally(() => {
@@ -2337,7 +2332,7 @@ export class BrowserPool {
       }
       await slot.starting
     }
-    if (slot.stopping) throw new HostError('browser_stopping', 'The browser is closing. Try again after it finishes.')
+    if (this.discarding.has(key) || slot.stopping) throw new HostError('browser_stopping', 'The browser is closing. Try again after it finishes.')
     this._touch(slot)
     return slot
   }
@@ -2345,7 +2340,7 @@ export class BrowserPool {
   /** The slot only when its engine is running; never launches. */
   peek(ctx) {
     const slot = this._slots.get(this.slotKey(ctx))
-    return slot && slot.engine && slot.engine.alive !== false ? slot : null
+    return slot && !this.discarding.has(this.slotKey(ctx)) && !slot.stopError && slot.engine && slot.engine.alive !== false ? slot : null
   }
 
   /** Stops this agent and principal's browser. True when one was running. */
@@ -2380,7 +2375,7 @@ export class BrowserPool {
     const holder = slot.signIns
     slot.signIns = null
     if (!holder) return
-    try { await holder.sendBack(slot.engine?.vault?.context) } catch (err) { this._log(`sign-ins: not sent back (${err?.code || 'failed'})`) }
+    try { if (!slot.engine?.sharedLogin && !this.discarding.has(slot.paths.profileDir)) await holder.sendBack(slot.engine?.vault?.context) } catch (err) { this._log(`sign-ins: not sent back (${err?.code || 'failed'})`) }
     try { holder.dispose?.() } catch {}
   }
 
@@ -2390,6 +2385,7 @@ export class BrowserPool {
     // slip between the last owner event and the encrypted profile snapshot.
     const stopping = Promise.resolve().then(async () => {
       await beforeStop?.()
+      if (slot.starting) await slot.starting.catch(() => {})
       await this._sendSignInsBack(slot)
       return this._finishStopSlot(slot)
     })
@@ -2575,12 +2571,22 @@ export async function runPersonVaultFill({ pairing, agentRoot, assistantId, acti
   } catch (err) {
     return { filled: false, reason: typeof err?.code === 'string' && /^[a-z_]{1,64}$/.test(err.code) ? err.code : 'vault_unverified' }
   }
-  // Does the server still list this person for this site? Null when it gives no answer.
+  const discardEnded = async () => {
+    const deleted = await Promise.resolve(clearEnded([origin])).catch(() => false)
+    return { filled: false, reason: 'vault_access_ended', ...(deleted === true ? {} : { private: 'kept' }) }
+  }
+  // Any lost origin invalidates the browser, even if this particular site remains.
+
   const stillShared = async () => {
     const access = await fetchPeopleAccess({ backendUrl: pairing.backendUrl, token: pairing.token, assistantId, fetchImpl })
     if (!access) return null
     const person = access.people.find((p) => p && p.userId === actingUserId)
-    return !!person && Array.isArray(person.origins) && person.origins.includes(origin)
+    const allowed = person?.origins ?? []
+    let observed
+    try { observed = readAccessRecord({ agentRoot, assistantId })[actingUserId] ?? [] }
+    catch { return null }
+    if (observed.some(site => !allowed.includes(site))) return 'smaller'
+    return allowed.includes(origin)
   }
   try {
     // A site may echo either field in its title, URL or page text after sign-in.
@@ -2591,24 +2597,16 @@ export async function runPersonVaultFill({ pairing, agentRoot, assistantId, acti
     if (!values.own) {
       const shared = await stillShared()
       if (shared === null) return { filled: false, reason: 'vault_access_unconfirmed' }
+      if (shared === 'smaller') return discardEnded()
       if (!shared) return { filled: false, reason: 'vault_access_ended' }
-      // The owner's user name stays covered in this browser, in its pictures
-      // too and after it was closed and opened again. Not kept, not filled.
-      if (values.username) {
-        try {
-          rememberPersonName({ agentRoot, assistantId, userId: actingUserId, name: values.username })
-          engine?.coverName?.(values.username)
-        } catch {
-          return { filled: false, reason: 'vault_name_unrecorded' }
-        }
+      // Persist the restriction even for logins without a user name.
+      try {
+        rememberPersonName({ agentRoot, assistantId, userId: actingUserId, name: values.username ?? '' })
+        if (engine) engine.sharedLogin = true
+        if (values.username) engine?.coverName?.(values.username)
+      } catch {
+        return { filled: false, reason: 'vault_name_unrecorded' }
       }
-    }
-    // Which sites a person had the owner's logins filled on (no value), so
-    // losing access later can clear them from that person's browser.
-    // The site is recorded BEFORE anything is typed, or nothing is
-    // typed: a fill the record does not know of could never be
-    // cleared when the person loses the login. A full or unreadable record refuses.
-    if (!values.own) {
       try {
         recordFillOrigin({ agentRoot, assistantId, userId: actingUserId, origin })
       } catch (err) {
@@ -2622,20 +2620,10 @@ export async function runPersonVaultFill({ pairing, agentRoot, assistantId, acti
     // forgotten stays private and counts as not filled.
     let forgot = null
     try { forgot = await forgetHistory(page) } catch { forgot = null }
-    // The site can take seconds to answer a sign in, and the owner may have
-    // stopped sharing the login meanwhile: asked again now, and a person who
-    // lost it is signed out again before the browser is let go. The page goes
-    // first, so nothing on it writes to the site's storage after the clear. A
-    // clear that failed keeps the page private, which closes that browser.
-    // With no answer the record keeps the site, and the host compares again
-    // at its next sweep.
+    // Check again after submission, while the page is still private.
     if (!values.own) {
       const shared = await stillShared()
-      if (shared === false) {
-        await page.goto?.('about:blank', { timeout: 5_000 }).catch(() => {})
-        const cleared = await Promise.resolve(clearEnded([origin])).catch(() => false)
-        return { filled: false, reason: 'vault_access_ended', ...(cleared === true ? {} : { private: 'kept' }) }
-      }
+      if (shared === false || shared === 'smaller') return discardEnded()
       if (shared === null) try { queueAccessReconcile({ agentRoot, assistantId }) } catch { /* the host's own timer compares too */ }
     }
     if (forgot?.ok !== true) return { filled: false, reason: 'history_not_cleared', private: 'kept' }
@@ -2660,37 +2648,56 @@ export async function runPersonVaultFill({ pairing, agentRoot, assistantId, acti
  * daemon kept in their lane's revoke marker) and delete their folders. The
  * owner is never one. Returns the people swept.
  */
+function removeBrowserFiles(target) {
+  const removed = deletePersonBrowserProfile(target)
+  if (removed.length) noteBrowserDiscarded(target)
+  settleProfileDelete(target)
+}
+
+// Only this host can stop a browser. Hold its slot until deletion is verified,
+// even when a fill, launch or idle close was already in progress.
+async function discardBrowser(pool, target) {
+  const ctx = { assistantId: target.assistantId, principal: 'user-' + target.userId }
+  const key = pool.slotKey(ctx)
+  if (pool.discarding.has(key)) return false
+  pool.discarding.add(key)
+  try {
+    try { markProfileDeletePending(target) } catch { /* also marked in memory */ }
+    await pool.release(ctx)
+    const slot = pool._slots.get(key)
+    if (slot && (slot.stopError || slot.stopping || slot.starting || slot.engine)) return false
+    removeBrowserFiles(target)
+    pool._slots.delete(key)
+    return true
+  } catch {
+    return false
+  } finally {
+    pool.discarding.delete(key)
+  }
+}
+
 export async function sweepEndedShares({ pool, agentRoot, isOwnerPrincipal = /** @type {(ctx: any) => boolean} */ (() => false), log = /** @type {(line: string) => void} */ (() => {}), listDir = defaultListDir }) {
   const swept = new Set()
   const ended = (assistantId, userId) => !isOwnerPrincipal({ assistantId, principal: `user-${userId}` }) && personShareEnded({ agentRoot, assistantId, userId })
-  // A browser still open for such a person closes first.
-  for (const slot of [...(pool._slots?.values?.() ?? [])]) {
-    const m = /^user-(user_[A-Za-z0-9_-]{1,240})$/.exec(String(slot.principal ?? ''))
-    if (!m || !slot.assistantId || !ended(slot.assistantId, m[1])) continue
-    const ctx = { assistantId: slot.assistantId, principal: slot.principal }
-    try {
-      await pool.release(ctx)
-    } catch {
-      log('a browser of a person whose share ended did not close cleanly')
-    }
-    pool._slots?.delete?.(pool.slotKey(ctx))
+  const candidates = new Map()
+  for (const slot of pool._slots.values()) {
+    const userId = /^user-(user_[A-Za-z0-9_-]{1,240})$/.exec(String(slot.principal))?.[1]
+    if (userId && ended(slot.assistantId, userId)) candidates.set(slot.paths.profileDir, { agentRoot, assistantId: slot.assistantId, userId })
   }
-  // Then the folders of every person whose share ended, open or not: a close
-  // can write a folder again after the owner's daemon removed it.
   for (const id of listDir(agentRoot).filter((name) => /^[1-9][0-9]{0,15}$/.test(name))) {
     const peopleDir = join(agentRoot, id, 'people')
     for (const name of listDir(peopleDir)) {
       // Legacy folders have the id itself. A keyed folder must prove whose it is.
       const userId = /^user_[A-Za-z0-9_-]{1,240}$/.test(name) ? name : laneFolderOwner({ peopleDir, name, fs: { readFileSync } })
       if (!userId || !ended(Number(id), userId)) continue
-      let removed = []
-      try {
-        removed = deletePersonBrowserProfile({ agentRoot, assistantId: id, userId })
-      } catch {}
-      if (removed.length === 0) continue
-      log(`the share of a person on agent ${id} ended: their browser folders were deleted`)
-      swept.add(userId)
+      const target = { agentRoot, assistantId: id, userId }
+      const dirs = personBrowserDirs(target)
+      if (dirs.some(d => existsSync(d)) || existsSync(personNamesPath(target))) candidates.set(dirs[0], target)
     }
+  }
+  for (const target of candidates.values()) {
+    if (await discardBrowser(pool, target)) swept.add(target.userId)
+    else log('Browser removal is pending.')
   }
   return [...swept]
 }
@@ -2789,7 +2796,10 @@ export class BrowserHostCore {
     engine.onStartFailed = () => downloads.stop()
     engine.downloadGuard = store.guard
     engine.downloadsReady = store.ready
-    engine.onDownload = (download) => downloads.onDownload(download)
+    engine.onDownload = (download) => {
+      if (!engine.sharedLogin && !slot.vaultHold) return downloads.onDownload(download)
+      void Promise.resolve().then(() => download.cancel()).catch(() => {}).then(() => download.delete?.()).catch(() => {})
+    }
     engine.beforeClose = () => downloads.drain('session_closed')
   }
 
@@ -2797,6 +2807,7 @@ export class BrowserHostCore {
   _downloadRows(ctx) {
     try {
       const slot = this.pool.peek?.(ctx)
+      if (slot?.engine?.sharedLogin || this.pool.sharedOnDisk?.(ctx)) return []
       if (slot?.downloads) return slot.downloads.rows()
       const store = typeof this._downloadStore === 'function' ? this._downloadStore(ctx.assistantId) : null
       const key = typeof this.pool.pathsFor === 'function' ? this.pool.pathsFor(ctx).key : null
@@ -2831,6 +2842,7 @@ export class BrowserHostCore {
 
   /** "### Download" for the downloads no reply has named yet: this call's, or one Chrome raised after the last reply went. */
   _withDownloads(slot, result) {
+    if (slot?.engine?.sharedLogin) return result
     if (!result || !Array.isArray(result.content)) return result
     const started = slot?.downloads?.untold?.() ?? []
     const given = this._givenLines(slot?.downloads?.store, slot?.downloads?.key)
@@ -2858,6 +2870,7 @@ export class BrowserHostCore {
   /** The same, for an answer with no session at hand: this agent and person's store. */
   _givenLinesFor(ctx) {
     try {
+      if (this.pool.sharedOnDisk?.(ctx)) return []
       const store = typeof this._downloadStore === 'function' ? this._downloadStore(ctx.assistantId) : null
       const key = typeof this.pool.pathsFor === 'function' ? this.pool.pathsFor(ctx).key : null
       return this._givenLines(store, key)
@@ -3222,7 +3235,11 @@ export class BrowserHostCore {
 
   async callTool(ctx, name, args, signal) {
     // What finally leaves this host, whoever built it. Captured first: a close can drop the engine during this call.
-    const said = this.pool.peek(ctx)?.engine?.resultRedactor?.() || ((value) => value)
+    const initial = this.pool.peek(ctx)?.engine
+    const shared = () => initial?.sharedLogin || this.pool.peek(ctx)?.engine?.sharedLogin || this.pool.sharedOnDisk?.(ctx)
+    if (shared() && blockedOutput(name, args)) return withheld()
+    const captured = initial?.resultRedactor?.()
+    const said = value => (captured ?? this.pool.peek(ctx)?.engine?.resultRedactor?.() ?? (v => v))(value)
     // PAGE SECRECY: while a saved login is typed into this browser,
     // even status would reveal the page title, address and tab ids.
     if (this.pool.peek(ctx)?.vaultHold) return said(errorResult('vault_fill_running', VAULT_FILL_RUNNING))
@@ -3230,7 +3247,9 @@ export class BrowserHostCore {
       const pendingSubmit = name.startsWith('browser_') ? this.pool.peek(ctx)?.engine?.formSubmitRequirement?.(name, args || {}) : null
       if (refusesCompositeAction(name, args || {})) throw pendingSubmit ? submitRequired() : new HostError('not_available', FORM_CLICK_REQUIRED)
       if (name.startsWith('browser_')) new AnswerPrivacy().validate(args)
-      return said(await this._call(ctx, name, args || {}, signal))
+      const result = await this._call(ctx, name, args || {}, signal)
+      if (shared() && blockedOutput(name, args)) return withheld()
+      return said(result)
     } catch (err) {
       if (err instanceof HostError || err?.code === 'privacy_unavailable') return said(errorResult(err.code, err.message))
       return said(errorResult('tool_error', String(err?.message ?? 'Browser command failed')))
@@ -3410,7 +3429,7 @@ export class BrowserHostCore {
           // A person's turn: the ids vault_fill names this tab by.
           ...(this.isOwnerPrincipal?.(ctx) === false ? [fillIdsLine(slot.engine)] : []),
           ...downloadLines(this._downloadRows(ctx)),
-          ...this._givenLines(slot.downloads?.store, slot.downloads?.key),
+          ...(slot.engine.sharedLogin ? [] : this._givenLines(slot.downloads?.store, slot.downloads?.key)),
         ].join('\n'),
       )
     }
@@ -3443,6 +3462,7 @@ export class BrowserHostCore {
     // wait_seconds is the gate's, never the engine's (host.js callTool).
     const { wait_seconds: waitSeconds, ...engineArgs } = args
     const slot = await this.pool.acquire(ctx)
+    if (slot.engine.sharedLogin && blockedOutput(name, args)) return withheld()
     if (slot.ownerInputLease) throw new HostError('owner_control', OWNER_CONTROL_MESSAGE)
     if (ctx.assistantName) slot.agentName = ctx.assistantName
     if (!slot.purpose) slot.purpose = defaultPurposeFor(engineArgs.url)
@@ -3987,15 +4007,7 @@ export class BrowserHost {
     this._lastSweep = 0
     this.pool = new BrowserPool({ agentRoot, createEngine: (input) => createEngine({ ...input, personProfile: isPersonProfile(input, this.connectionFor(input.assistantId)?.pairing.ownerUserId ?? null) }), log, bindEngine: (engine, slot, ctx) => this.core?.bindEngine(engine, slot, ctx),
       loadSignIns: ctx => this._machineSignIns(ctx),
-      // Origins a person lost while their browser was closed are cleared at its next start,
-      // before the browser is handed out; one that cannot be cleared is closed.
-      // The owner's user names this person's browser covered before are covered again first.
-      afterStart: async (engine, _slot, ctx) => {
-        restorePersonNames({ agentRoot, assistantId: ctx.assistantId, principal: ctx.principal, engine })
-        return applyPendingClears({ agentRoot, assistantId: ctx.assistantId, principal: ctx.principal, engine })
-      },
-      pendingClear: (ctx) => hasPendingClear({ agentRoot, assistantId: ctx.assistantId, principal: ctx.principal }),
-      // A person's profile whose deletion failed is deleted before that browser opens again.
+      afterStart: (engine, _slot, ctx) => restorePersonNames({ agentRoot, assistantId: ctx.assistantId, principal: ctx.principal, engine }),
       beforeStart: (ctx) => this._retryProfileDelete(ctx) })
     this.remoteViews = new RemoteBrowserViews({ pool: this.pool })
     this.connections = new Map()
@@ -4030,7 +4042,7 @@ export class BrowserHost {
         const conn = this.connectionFor(input.assistantId)
         if (!conn) return Promise.resolve({ filled: false, reason: 'not_connected' })
         return runPersonVaultFill({ pairing: conn.pairing, agentRoot: this.agentRoot, fetchImpl: this._fetch,
-          clearEnded: (origins) => this._accessEffects(input.assistantId).clearOrigins(input.actingUserId, origins, { insideFill: true }), ...input })
+          clearEnded: () => this._accessEffects(input.assistantId).deleteProfile(input.actingUserId), ...input })
       },
       downloadStore: (id) => this.downloadStore(id), log })
     const version = readPackageVersion()
@@ -4132,6 +4144,7 @@ export class BrowserHost {
   /** A pairing connected: its agents' stores sweep (once) and tell owners nobody could tell. */
   /** What a person lost while this host was away, from the server, on every connect. */
   async _reconcilePeopleAccess(id) {
+    if (!hasAccessRecord({ agentRoot: this.agentRoot, assistantId: id })) return
     const conn = this.connectionFor(id)
     if (!conn) return
     const answer = await fetchPeopleAccess({ backendUrl: conn.pairing.backendUrl, token: conn.pairing.token, assistantId: id, fetchImpl: this._fetch })
@@ -4142,16 +4155,6 @@ export class BrowserHost {
 
   _accessEffects(id) {
     return {
-      clearOrigins: (userId, origins, { insideFill = false } = {}) => clearPersonOrigins({
-        pool: this.pool, agentRoot: this.agentRoot, assistantId: id, userId, origins, insideFill,
-        // The saved, encrypted copy forgets the sites too: now when it is open,
-        // else at its next unlock (lib/agent-browser-vault.mjs).
-        forgetSaved: async (hosts, liveEngine) => {
-          if (typeof liveEngine?.vault?.forgetSites === 'function') return liveEngine.vault.forgetSites(hosts)
-          const { profileDir } = browserPathsFor({ agentRoot: this.agentRoot, assistantId: id, principal: `user-${userId}` })
-          return forgetSavedSites(profileDir, hosts)
-        },
-      }),
       // True only when the browser was closed AND its folders are gone. A
       // close or a deletion that failed is kept (markProfileDeletePending) and
       // answered false, so the record keeps the person and the deletion is
@@ -4178,36 +4181,19 @@ export class BrowserHost {
 
   /** Close a person's browser and delete its folders. True only when both happened. */
   async _deleteProfileNow(id, userId, owner) {
-    const ctx = { assistantId: id, principal: `user-${userId}` }
-    try {
-      await this.pool.release(ctx)
-    } catch {
-      return false
-    }
-    const slot = this.pool._slots?.get?.(this.pool.slotKey(ctx))
-    if (slot && (slot.stopError || slot.stopping || slot.starting || (slot.engine && slot.engine.alive !== false))) return false
-    this.pool._slots?.delete?.(this.pool.slotKey(ctx))
-    try {
-      deletePersonBrowserProfile({ agentRoot: this.agentRoot, assistantId: id, userId, ownerUserId: owner })
-    } catch {
-      return false
-    }
-    settleProfileDelete({ agentRoot: this.agentRoot, assistantId: id, userId })
-    return true
+    return discardBrowser(this.pool, { agentRoot: this.agentRoot, assistantId: id, userId, ownerUserId: owner })
   }
 
   /** BrowserPool beforeStart: a deletion still owed for this person is done first, or the browser is not opened. */
   async _retryProfileDelete(ctx) {
     const m = /^user-(user_[A-Za-z0-9_-]{1,240})$/.exec(String(ctx?.principal ?? ''))
-    if (!m || !profileDeletePending({ agentRoot: this.agentRoot, assistantId: ctx.assistantId, userId: m[1] })) return
+    if (!m) return
     const owner = this.connectionFor(ctx.assistantId)?.pairing.ownerUserId ?? null
     if (m[1] === owner) return
-    try {
-      deletePersonBrowserProfile({ agentRoot: this.agentRoot, assistantId: ctx.assistantId, userId: m[1], ownerUserId: owner })
-    } catch {
-      throw new Error('an owed profile deletion failed again')
-    }
-    settleProfileDelete({ agentRoot: this.agentRoot, assistantId: ctx.assistantId, userId: m[1] })
+    const target = { agentRoot: this.agentRoot, assistantId: ctx.assistantId, userId: m[1], ownerUserId: owner }
+    if (queuedRemoval(target) || personShareEnded(target)) throw new Error('Browser removal pending')
+    if (!profileDeletePending(target)) return
+    removeBrowserFiles(target)
     this._log(`a person on agent ${ctx.assistantId}: the deletion of their browser folders, owed since an earlier failure, is done`)
   }
 

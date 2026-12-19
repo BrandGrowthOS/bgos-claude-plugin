@@ -60,6 +60,7 @@ function rig(read: (path: string, opts: unknown) => Promise<unknown> = async () 
     bgosGet: read, updateDrainMode: false, lockHeld: true,
     humanMessageEdits: { isChatDeleted: () => flags.deleted },
     lanesOnForThisAgent: lanesOn, chatOwnership: { isOthers: () => flags.others }, groupChatIds: new Set<string>(), meetingChatIds: new Set<string>(),
+    holdLaneRow: (_kind: string, _chat: string, _id: number, raw: unknown) => !ownerLaneVerdict(raw).deliver || (lanesOn && flags.others),
     ownerAnnounceRefused, ownerLaneVerdict, noteLaneMisroute: (...args: unknown[]) => refused.push(args),
     // Every announce check goes through announceRefusedIn; these chats are not known private ones.
     announceRefusedIn: () => ownerAnnounceRefused({ lanesOn, chatIsOthers: flags.others }),
@@ -137,7 +138,7 @@ for (const kind of ['reply', 'plan'] as const) {
       assert.equal(h.announced.has(ID), false)
       assert.equal(h.cards.get(ID)?.settled, false)
       assert.equal(h.settlements.length, 0)
-      assert.equal(h.refused.length, 3)
+      assert.equal(h.notes.length, 0, 'a held tap is silent')
       h.history(row(kind, 'owner'))
       assert.equal(h.notes.length, 1, 'refusal did not consume the card receipt')
     })

@@ -93,6 +93,7 @@ function compile(source: string, name: string, extra: Record<string, unknown> = 
   }
   const known: Record<string, unknown> = {
     // The second lock of person lanes (P3) runs first in every delivery lane.
+    holdLaneRow: (_kind: string, _chat: string, _id: number, raw: unknown) => !ownerLaneVerdict(raw).deliver,
     ownerLaneVerdict,
     noteLaneMisroute: () => undefined,
     ...streamApply,
@@ -176,6 +177,7 @@ function compile(source: string, name: string, extra: Record<string, unknown> = 
     chatReadAtEpoch: new Map(),
     DAEMON_START_MS: 0,
     groupChatIds: new Set(),
+    laneLine: { clamp: (_chat: string, id: number) => id },
     emailCursorHolds: { clamp: (_chat: string, id: number) => id, owes: () => false, settle: () => undefined },
     cursorStore: { markDirty: () => undefined },
     chatBehindSocket: () => false,

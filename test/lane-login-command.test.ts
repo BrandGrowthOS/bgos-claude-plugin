@@ -77,7 +77,7 @@ const test = (name: string, fn: () => unknown) => nodeTest(name, { skip: SKIP_ON
 
 const ROOT = join(import.meta.dirname, '..')
 const ASSISTANT_ID = '1076'
-const USER_ID = 'user_ana'
+const USER_ID = 'user_reader'
 const CHAT_ID = 77
 const STAMP = personLaneStamp(USER_ID)
 

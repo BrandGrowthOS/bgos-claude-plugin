@@ -64,9 +64,11 @@ test('a group stays somebody else\'s for permission cards', () => {
   assert.equal(r.chatOwnership.isOthers('70'), true)
 })
 
-test('every tap and question door asks announceRefusedIn; the sign-in door keeps its own rule', () => {
-  const direct = source.split('\n').filter((line) => line.includes('ownerAnnounceRefused({'))
-  assert.equal(direct.length, 2, 'the helper itself and the sign-in answer')
-  assert.equal(source.split('announceRefusedIn(').length - 1, 12, 'the helper, seven tap and question doors, sign-in, two poll filters and reactions')
-  assert.match(source, /ownerAnnounceRefused\(\{ lanesOn: lanesOnForThisAgent, chatIsOthers: chatOwnership\.isOthers\(chatId\) \}\) \|\| announceRefusedIn\(chatId, clickerUserId\)/)
+test('the socket, stream, poll, sign-in and direct reads place answers before claiming', () => {
+  for (const site of ['function deliverLoginMethodAnswer(', 'function announcePostedButtonAnswer(', 'const heldTaps =', 'function applyStreamButtonsAnswered(']) {
+    const start = source.indexOf(site)
+    assert.ok(start > 0 && source.slice(start, start + 2400).includes("holdLaneRow('tap'"), site)
+  }
+  assert.match(source, /holdLaneRow\('reaction'/)
+  assert.match(source, /if \(announceRefusedIn\(ask.chatId\)\)/)
 })

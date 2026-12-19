@@ -134,7 +134,7 @@ export interface VoiceRpcResultBody {
  * error in VoiceRpcHandler.handle instead). Port of the OpenClaw
  * bgos-ws.ts normalizer.
  */
-export function normalizeVoiceRpc(raw: unknown): VoiceRpcFrame | null {
+export function normalizeVoiceRpc(raw: unknown, ownerUserId?: string, assistantIds?: readonly string[]): VoiceRpcFrame | null {
   if (!raw || typeof raw !== 'object') return null
   const r = raw as Record<string, unknown>
   const rpcId = typeof r.rpcId === 'string' ? r.rpcId : ''
@@ -151,7 +151,7 @@ export function normalizeVoiceRpc(raw: unknown): VoiceRpcFrame | null {
       : null
   if (!rpcId || !op) return null
   // A thread op stamped for a person's lane is that lane's (lib/lane-thread-rpc.ts), never this daemon's.
-  if (isPersonThreadFrame(r)) return null
+  if (isPersonThreadFrame(r, ownerUserId, assistantIds)) return null
   return {
     rpcId,
     op,

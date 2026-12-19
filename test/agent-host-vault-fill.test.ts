@@ -28,7 +28,7 @@ import { anchorOwnerAccount, commitFillTrust, loadOrCreateHostKey, ownerAccountC
 
 const AGENT = 901
 const OWNER = 'user_owner1'
-const LEO = 'user_leo1'
+const RECIPIENT = 'user_recipient1'
 const ORIGIN = 'https://bank.example.com'
 const ITEM = '2f1c3a4b-5d6e-4f70-8a9b-0c1d2e3f4a5b'
 const seed = () => generateKeyPairSync('ed25519').privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url')
@@ -41,7 +41,7 @@ function rig(people: any[] | undefined, extra: Record<string, unknown> = {}) {
   const state = signedState({ ownerId: OWNER, assistantId: AGENT, hostSeed, acct, people, items: [{ id: ITEM, website: ORIGIN, username: 'owner@example.com', password: 'made-up-secret-1' }], ...extra })
   // The owner's account key, anchored on this host by a channel the server cannot forge.
   const trust = memoryTrust({ ownerId: OWNER, accountPublic: acct.accountPublic })
-  const ctx = { assistantId: AGENT, ownerUserId: OWNER, actingUserId: LEO, origin: ORIGIN, hostSeed, trust, now: () => Date.parse('2026-11-13T10:00:00.000Z') }
+  const ctx = { assistantId: AGENT, ownerUserId: OWNER, actingUserId: RECIPIENT, origin: ORIGIN, hostSeed, trust, now: () => Date.parse('2026-11-13T10:00:00.000Z') }
   const redeemed = { state, itemId: ITEM, devices: acct.devices, accountPublic: acct.accountPublic }
   return { acct, phone, hostSeed, state, ctx, redeemed, trust, pins: trust.pins }
 }
@@ -69,29 +69,29 @@ function memoryTrust(anchor: { ownerId: string; accountPublic: string } | null =
 const code = async (p: Promise<unknown>) => { try { await p; return 'ok' } catch (e: any) { return e.code ?? e.message } }
 
 test('a never-ask fill opens the login for a listed person, and only for them', async () => {
-  const r = rig([{ userId: LEO, askMode: 'never', items: [{ itemId: ITEM, ask: false }] }])
+  const r = rig([{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: ITEM, ask: false }] }])
   const got = await openPersonFill(r.redeemed, r.ctx)
   assert.deepEqual({ ...got }, { username: 'owner@example.com', password: 'made-up-secret-1', own: false, asked: false })
   assert.equal(await code(openPersonFill(r.redeemed, { ...r.ctx, actingUserId: 'user_other' })), 'vault_not_shared_with_person')
 })
 
 test('an all-logins entry (itemId null) lists the item', async () => {
-  const r = rig([{ userId: LEO, askMode: 'never', items: [{ itemId: null, ask: false }] }])
+  const r = rig([{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: null, ask: false }] }])
   assert.equal(await code(openPersonFill(r.redeemed, r.ctx)), 'ok')
 })
 
 test('no people in the signed state, or the item not listed: refused', async () => {
   const none = rig(undefined)
   assert.equal(await code(openPersonFill(none.redeemed, none.ctx)), 'vault_not_shared_with_person')
-  const r = rig([{ userId: LEO, askMode: 'never', items: [{ itemId: 'another-item', ask: false }] }])
+  const r = rig([{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: 'another-item', ask: false }] }])
   assert.equal(await code(openPersonFill(r.redeemed, r.ctx)), 'vault_not_shared_with_person')
 })
 
 test('step 1: a forged signature, another account key or another agent is refused', async () => {
-  const people = [{ userId: LEO, askMode: 'never', items: [{ itemId: ITEM, ask: false }] }]
+  const people = [{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: ITEM, ask: false }] }]
   const r = rig(people)
   // The server turns Always ask into Never ask, or adds a person: the signature breaks.
-  const tampered = { ...r.redeemed, state: { ...r.state, people: [{ userId: LEO, askMode: 'never', items: [{ itemId: null, ask: false }] }] } }
+  const tampered = { ...r.redeemed, state: { ...r.state, people: [{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: null, ask: false }] }] } }
   assert.equal(await code(openPersonFill(tampered, r.ctx)), 'vault_state_unverified')
   // A whole forged state under another account key, after this host pinned the real one.
   assert.equal(await code(openPersonFill(r.redeemed, r.ctx)), 'ok')
@@ -103,11 +103,11 @@ test('step 1: a forged signature, another account key or another agent is refuse
 })
 
 test('a state of anyone but the owner or the person is refused before any key is pinned', async () => {
-  const r = rig([{ userId: LEO, askMode: 'never', items: [{ itemId: ITEM, ask: false }] }])
+  const r = rig([{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: ITEM, ask: false }] }])
   assert.equal(await code(openPersonFill(r.redeemed, { ...r.ctx, ownerUserId: 'user_someone_else' })), 'vault_state_not_the_owners')
   assert.equal(r.pins.size, 0)
   // Nothing is pinned until every check passed.
-  const asks = rig([{ userId: LEO, askMode: 'always', items: [{ itemId: ITEM, ask: true }] }])
+  const asks = rig([{ userId: RECIPIENT, askMode: 'always', items: [{ itemId: ITEM, ask: true }] }])
   assert.equal(await code(openPersonFill(asks.redeemed, asks.ctx)), 'vault_approval_missing')
   assert.equal(asks.pins.size, 0, 'a refused fill pins nothing')
   // And the owner is never filled for as a person.
@@ -115,7 +115,7 @@ test('a state of anyone but the owner or the person is refused before any key is
 })
 
 test('the item must be a plain login for the exact origin, in an enabled vault', async () => {
-  const people = [{ userId: LEO, askMode: 'never', items: [{ itemId: null, ask: false }] }]
+  const people = [{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: null, ask: false }] }]
   const r = rig(people)
   assert.equal(await code(openPersonFill(r.redeemed, { ...r.ctx, origin: 'https://evil.example.com' })), 'vault_origin_mismatch')
   const op = rig(people, { items: [{ id: ITEM, website: ORIGIN, username: 'u', password: 'op://x/y', source: '1password' }] })
@@ -137,9 +137,9 @@ test('whether a fill waits', () => {
 })
 
 test('step 3: a fill that had to ask needs the owner signed yes over this exact fill', async () => {
-  const r = rig([{ userId: LEO, askMode: 'always', items: [{ itemId: ITEM, ask: true }] }])
+  const r = rig([{ userId: RECIPIENT, askMode: 'always', items: [{ itemId: ITEM, ask: true }] }])
   assert.equal(await code(openPersonFill(r.redeemed, r.ctx)), 'vault_approval_missing')
-  const fields = { requestId: 'req-1', assistantId: AGENT, actingUserId: LEO, itemId: ITEM, origin: ORIGIN, revision: r.state.revision, expiresAt: '2026-11-13T10:10:00.000Z' }
+  const fields = { requestId: 'req-1', assistantId: AGENT, actingUserId: RECIPIENT, itemId: ITEM, origin: ORIGIN, revision: r.state.revision, expiresAt: '2026-11-13T10:10:00.000Z' }
   const phone = r.phone
   const yes = approve(r.acct, phone.id, fields)
   const got = await openPersonFill({ ...r.redeemed, approval: yes }, r.ctx)
@@ -160,8 +160,8 @@ test('step 3: a fill that had to ask needs the owner signed yes over this exact 
 })
 
 test('an approval is used once and only before it expires', async () => {
-  const r = rig([{ userId: LEO, askMode: 'always', items: [{ itemId: ITEM, ask: true }] }])
-  const fields = { requestId: 'req-9', assistantId: AGENT, actingUserId: LEO, itemId: ITEM, origin: ORIGIN, revision: r.state.revision, expiresAt: '2026-11-13T10:10:00.000Z' }
+  const r = rig([{ userId: RECIPIENT, askMode: 'always', items: [{ itemId: ITEM, ask: true }] }])
+  const fields = { requestId: 'req-9', assistantId: AGENT, actingUserId: RECIPIENT, itemId: ITEM, origin: ORIGIN, revision: r.state.revision, expiresAt: '2026-11-13T10:10:00.000Z' }
   const yes = approve(r.acct, r.phone.id, fields)
   assert.equal(await code(openPersonFill({ ...r.redeemed, approval: yes }, r.ctx)), 'ok')
   assert.equal(await code(openPersonFill({ ...r.redeemed, approval: yes }, r.ctx)), 'vault_approval_used', 'a replayed approval')
@@ -177,26 +177,26 @@ test('an approval is used once and only before it expires', async () => {
 })
 
 test('an older signed state is refused (the revision floor), and a retired device cannot approve', async () => {
-  const people = [{ userId: LEO, askMode: 'never', items: [{ itemId: ITEM, ask: false }] }]
+  const people = [{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: ITEM, ask: false }] }]
   const r = rig(people, { revision: 9 })
   assert.equal(await code(openPersonFill(r.redeemed, r.ctx)), 'ok')
   assert.equal(r.trust.floors.get(OWNER), 9)
   // The same owner key signed an older state (before Always ask): the server replays it.
   const older = signedState({ ownerId: OWNER, assistantId: AGENT, hostSeed: r.hostSeed, acct: r.acct, people, revision: 8, items: [{ id: ITEM, website: ORIGIN, username: 'u', password: 'p' }] })
   assert.equal(await code(openPersonFill({ ...r.redeemed, state: older }, r.ctx)), 'vault_state_rolled_back')
-  const retired = rig([{ userId: LEO, askMode: 'always', items: [{ itemId: ITEM, ask: true }] }])
-  const again = signedState({ ownerId: OWNER, assistantId: AGENT, hostSeed: retired.hostSeed, acct: retired.acct, people: [{ userId: LEO, askMode: 'always', items: [{ itemId: ITEM, ask: true }] }], retiredDeviceIds: [retired.phone.id], items: [{ id: ITEM, website: ORIGIN, username: 'u', password: 'p' }] })
-  const fields = { requestId: 'req-r', assistantId: AGENT, actingUserId: LEO, itemId: ITEM, origin: ORIGIN, revision: again.revision, expiresAt: '2026-11-13T10:10:00.000Z' }
+  const retired = rig([{ userId: RECIPIENT, askMode: 'always', items: [{ itemId: ITEM, ask: true }] }])
+  const again = signedState({ ownerId: OWNER, assistantId: AGENT, hostSeed: retired.hostSeed, acct: retired.acct, people: [{ userId: RECIPIENT, askMode: 'always', items: [{ itemId: ITEM, ask: true }] }], retiredDeviceIds: [retired.phone.id], items: [{ id: ITEM, website: ORIGIN, username: 'u', password: 'p' }] })
+  const fields = { requestId: 'req-r', assistantId: AGENT, actingUserId: RECIPIENT, itemId: ITEM, origin: ORIGIN, revision: again.revision, expiresAt: '2026-11-13T10:10:00.000Z' }
   assert.equal(await code(openPersonFill({ ...retired.redeemed, state: again, approval: approve(retired.acct, retired.phone.id, fields) }, retired.ctx)), 'vault_approval_unverified')
 })
 
 test('step 4: only the key wrapped to this host opens the value', async () => {
-  const r = rig([{ userId: LEO, askMode: 'never', items: [{ itemId: ITEM, ask: false }] }])
+  const r = rig([{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: ITEM, ask: false }] }])
   assert.equal(await code(openPersonFill(r.redeemed, { ...r.ctx, hostSeed: seed() })), 'vault_item_not_for_this_host')
 })
 
 /**
- * Section 6, after the review: a person's own logins are NOT trusted on first
+ * A person's own logins are NOT trusted on first
  * use. The redeem of an own login also carries the owner's signed vault
  * (`ownerVault: {state, devices, accountPublic}`), verified against the
  * owner's anchored key; its `people` entry for the person carries the
@@ -207,23 +207,23 @@ test('step 4: only the key wrapped to this host opens the value', async () => {
 function ownRig(personKeyInOwnerState: 'match' | 'missing' | 'other') {
   const hostSeed = seed()
   const owner = account(); owner.addDevice()
-  const leo = account(); leo.addDevice()
+  const recipient = account(); recipient.addDevice()
   const stranger = account(); stranger.addDevice()
-  const personKey = personKeyInOwnerState === 'match' ? leo.accountPublic : personKeyInOwnerState === 'other' ? stranger.accountPublic : undefined
+  const personKey = personKeyInOwnerState === 'match' ? recipient.accountPublic : personKeyInOwnerState === 'other' ? stranger.accountPublic : undefined
   const ownerState = signedState({ ownerId: OWNER, assistantId: AGENT, hostSeed, acct: owner,
-    people: [{ userId: LEO, askMode: 'never', items: [{ itemId: null, ask: false }], ...(personKey ? { accountPublic: personKey } : {}) }],
+    people: [{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: null, ask: false }], ...(personKey ? { accountPublic: personKey } : {}) }],
     items: [{ id: '9f1c3a4b-5d6e-4f70-8a9b-0c1d2e3f4a5b', website: 'https://other.example.com', username: 'o', password: 'owner-secret' }] })
-  const state = signedState({ ownerId: LEO, assistantId: AGENT, hostSeed, acct: leo, items: [{ id: ITEM, website: ORIGIN, username: 'leo@example.com', password: 'leos-own' }] })
+  const state = signedState({ ownerId: RECIPIENT, assistantId: AGENT, hostSeed, acct: recipient, items: [{ id: ITEM, website: ORIGIN, username: 'recipient@example.com', password: 'recipient-own' }] })
   const trust = memoryTrust({ ownerId: OWNER, accountPublic: owner.accountPublic })
-  const ctx = { assistantId: AGENT, ownerUserId: OWNER, actingUserId: LEO, origin: ORIGIN, hostSeed, trust, now: () => Date.now() }
-  const redeemed = { state, itemId: ITEM, devices: leo.devices, accountPublic: leo.accountPublic, ownerVault: { state: ownerState, devices: owner.devices, accountPublic: owner.accountPublic } }
-  return { ctx, trust, redeemed, owner, leo, stranger, ownerState, hostSeed }
+  const ctx = { assistantId: AGENT, ownerUserId: OWNER, actingUserId: RECIPIENT, origin: ORIGIN, hostSeed, trust, now: () => Date.now() }
+  const redeemed = { state, itemId: ITEM, devices: recipient.devices, accountPublic: recipient.accountPublic, ownerVault: { state: ownerState, devices: owner.devices, accountPublic: owner.accountPublic } }
+  return { ctx, trust, redeemed, owner, recipient, stranger, ownerState, hostSeed }
 }
 
 test('a person\'s own login opens only under the key the owner\'s signed, anchored state names for them', async () => {
   const r = ownRig('match')
   const got = await openPersonFill(r.redeemed, r.ctx)
-  assert.deepEqual({ ...got }, { username: 'leo@example.com', password: 'leos-own', own: true, asked: false })
+  assert.deepEqual({ ...got }, { username: 'recipient@example.com', password: 'recipient-own', own: true, asked: false })
   assert.equal(await code(openPersonFill(r.redeemed, { ...r.ctx, actingUserId: 'user_other' })), 'vault_state_not_the_owners')
   // The server's own key for the person, without the owner's word: refused, never pinned.
   const { ownerVault: _gone, ...bare } = r.redeemed
@@ -243,11 +243,11 @@ test('the owner\'s state names no key for the person, or another one: refused wi
 
 test('the owner\'s vault that names the person must itself verify under the anchored owner key', async () => {
   const r = ownRig('match')
-  // A server signs an owner state of its own that names the server's key for Leo.
+  // A server signs an owner state of its own that names the server's key for Recipient.
   const evil = account(); evil.addDevice()
   const forgedOwner = signedState({ ownerId: OWNER, assistantId: AGENT, hostSeed: r.hostSeed, acct: evil,
-    people: [{ userId: LEO, askMode: 'never', items: [{ itemId: null, ask: false }], accountPublic: r.stranger.accountPublic }], items: [] })
-  const forgedOwn = signedState({ ownerId: LEO, assistantId: AGENT, hostSeed: r.hostSeed, acct: r.stranger, items: [{ id: ITEM, website: ORIGIN, username: 'x', password: 'server-chosen' }] })
+    people: [{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: null, ask: false }], accountPublic: r.stranger.accountPublic }], items: [] })
+  const forgedOwn = signedState({ ownerId: RECIPIENT, assistantId: AGENT, hostSeed: r.hostSeed, acct: r.stranger, items: [{ id: ITEM, website: ORIGIN, username: 'x', password: 'server-chosen' }] })
   const answer = { state: forgedOwn, itemId: ITEM, devices: r.stranger.devices, accountPublic: r.stranger.accountPublic, ownerVault: { state: forgedOwner, devices: evil.devices, accountPublic: evil.accountPublic } }
   assert.equal(await code(openPersonFill(answer, r.ctx)), 'vault_owner_account_mismatch')
   // No anchored owner key at all: nothing of the person's own either.
@@ -274,11 +274,11 @@ test('the fill trust file: first use pins, the same key passes, another key is r
     assert.equal((await readFillTrustPlain(dir, OWNER)).revisionFloor, 7, 'the refused commit wrote nothing')
     const kept = JSON.parse(readFileSync(join(dir, 'vault-host.json'), 'utf8')).fillTrust[OWNER].usedApprovals.map((u: any) => u.requestId)
     assert.deepEqual(kept, ['req-1'])
-    await commitFillTrust(dir, { userId: LEO, accountPublic: 'C'.repeat(43), revision: 1 }, undefined, testSecurity)
+    await commitFillTrust(dir, { userId: RECIPIENT, accountPublic: 'C'.repeat(43), revision: 1 }, undefined, testSecurity)
     await assert.rejects(commitFillTrust(dir, { userId: 'bad id', accountPublic: A, revision: 1 }, undefined, testSecurity))
     await assert.rejects(commitFillTrust(dir, { userId: OWNER, accountPublic: 'not a key!', revision: 1 }, undefined, testSecurity))
     const record = JSON.parse(readFileSync(join(dir, 'vault-host.json'), 'utf8'))
-    assert.deepEqual(Object.keys(record.fillTrust).sort(), [LEO, OWNER])
+    assert.deepEqual(Object.keys(record.fillTrust).sort(), [RECIPIENT, OWNER].sort())
   } finally { rmSync(join(dir, '..'), { recursive: true, force: true }) }
 })
 
@@ -301,16 +301,16 @@ test('a server that re-signs the real ciphertext under its own key gets nothing,
   const hostSeed = seed()
   const owner = account(); owner.addDevice()
   const real = signedState({ ownerId: OWNER, assistantId: AGENT, hostSeed, acct: owner,
-    people: [{ userId: LEO, askMode: 'always', items: [{ itemId: ITEM, ask: true }] }],
+    people: [{ userId: RECIPIENT, askMode: 'always', items: [{ itemId: ITEM, ask: true }] }],
     items: [{ id: ITEM, website: ORIGIN, username: 'owner@example.com', password: 'REAL-OWNER-SECRET' }] })
   const evil = account(); const dev = evil.addDevice()
   const { signature: _sig, ...body } = real as any
   const forged: any = { ...body, signerDeviceId: dev.id, devices: [{ deviceId: dev.id, key: {} }],
     items: body.items.map((i: any) => ({ ...i, website: 'https://attacker.example' })),
-    people: [{ userId: 'user_mallory', askMode: 'never', items: [{ itemId: null, ask: false }] }] }
+    people: [{ userId: 'user_outsider', askMode: 'never', items: [{ itemId: null, ask: false }] }] }
   forged.signature = Buffer.from(sign(null, Buffer.from('hoai-vault-state-v2\n' + canonical(forged)), evil.keys.get(dev.id))).toString('base64url')
   const answer = { state: forged, itemId: ITEM, devices: evil.devices, accountPublic: evil.accountPublic }
-  const ctx = { assistantId: AGENT, ownerUserId: OWNER, actingUserId: 'user_mallory', origin: 'https://attacker.example', hostSeed, now: () => Date.now() }
+  const ctx = { assistantId: AGENT, ownerUserId: OWNER, actingUserId: 'user_outsider', origin: 'https://attacker.example', hostSeed, now: () => Date.now() }
   // No anchor on this host: refused, and nothing pinned.
   const bare = memoryTrust(null)
   assert.equal(await code(openPersonFill(answer, { ...ctx, trust: bare })), 'vault_owner_account_unconfirmed')
@@ -321,7 +321,7 @@ test('a server that re-signs the real ciphertext under its own key gets nothing,
   assert.equal(anchored.pins.size, 0)
   // An anchor for another owner is no anchor for this one.
   const other = memoryTrust({ ownerId: 'user_someone', accountPublic: owner.accountPublic })
-  assert.equal(await code(openPersonFill({ state: real, itemId: ITEM, devices: owner.devices, accountPublic: owner.accountPublic }, { ...ctx, actingUserId: LEO, origin: ORIGIN, trust: other })), 'vault_owner_account_unconfirmed')
+  assert.equal(await code(openPersonFill({ state: real, itemId: ITEM, devices: owner.devices, accountPublic: owner.accountPublic }, { ...ctx, actingUserId: RECIPIENT, origin: ORIGIN, trust: other })), 'vault_owner_account_unconfirmed')
 })
 
 test('the sentence for an owner account nobody confirmed names the command that confirms it, and speaks to the person, not the owner', () => {
@@ -332,7 +332,7 @@ test('the sentence for an owner account nobody confirmed names the command that 
 })
 
 test('a state signed by a retired or revoked device is refused', async () => {
-  const people = [{ userId: LEO, askMode: 'never', items: [{ itemId: ITEM, ask: false }] }]
+  const people = [{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: ITEM, ask: false }] }]
   const r = rig(people)
   const signer = r.acct.devices[0]!
   const retired = signedState({ ownerId: OWNER, assistantId: AGENT, hostSeed: r.hostSeed, acct: r.acct, people, retiredDeviceIds: [signer.id], items: [{ id: ITEM, website: ORIGIN, username: 'u', password: 'p' }] })
@@ -342,7 +342,7 @@ test('a state signed by a retired or revoked device is refused', async () => {
 })
 
 test('the redeemed login must be the one the lane asked for', async () => {
-  const r = rig([{ userId: LEO, askMode: 'never', items: [{ itemId: null, ask: false }] }])
+  const r = rig([{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: null, ask: false }] }])
   assert.equal(await code(openPersonFill(r.redeemed, { ...r.ctx, itemId: '3f1c3a4b-5d6e-4f70-8a9b-0c1d2e3f4a5b' })), 'vault_item_mismatch')
   assert.equal(await code(openPersonFill(r.redeemed, { ...r.ctx, itemId: ITEM })), 'ok')
 })
@@ -430,10 +430,10 @@ test('a person\'s own vault and the owner vault it was checked against are commi
     const C = 'C'.repeat(43)
     // The owner's floor rose to 9 meanwhile: the owner vault checked at 8 is now stale, so the person's entry is not written either.
     await commitFillTrust(dir, { userId: OWNER, accountPublic: A, revision: 9 }, undefined, testSecurity)
-    await assert.rejects(commitFillTrust(dir, [{ userId: LEO, accountPublic: C, revision: 3 }, { userId: OWNER, accountPublic: A, revision: 8 }], undefined, testSecurity), (e: any) => e.code === 'vault_state_rolled_back')
-    assert.deepEqual(await readFillTrustPlain(dir, LEO), { accountPublic: null, revisionFloor: 0, used: false })
-    await commitFillTrust(dir, [{ userId: LEO, accountPublic: C, revision: 3 }, { userId: OWNER, accountPublic: A, revision: 9 }], undefined, testSecurity)
-    assert.equal((await readFillTrustPlain(dir, LEO)).revisionFloor, 3)
+    await assert.rejects(commitFillTrust(dir, [{ userId: RECIPIENT, accountPublic: C, revision: 3 }, { userId: OWNER, accountPublic: A, revision: 8 }], undefined, testSecurity), (e: any) => e.code === 'vault_state_rolled_back')
+    assert.deepEqual(await readFillTrustPlain(dir, RECIPIENT), { accountPublic: null, revisionFloor: 0, used: false })
+    await commitFillTrust(dir, [{ userId: RECIPIENT, accountPublic: C, revision: 3 }, { userId: OWNER, accountPublic: A, revision: 9 }], undefined, testSecurity)
+    assert.equal((await readFillTrustPlain(dir, RECIPIENT)).revisionFloor, 3)
   } finally { rmSync(join(dir, '..'), { recursive: true, force: true }) }
 })
 
@@ -457,6 +457,6 @@ test('a fill of a person\'s own login raises the owner\'s revision floor to the 
   assert.equal(await code(openPersonFill(r.redeemed, r.ctx)), 'ok')
   assert.equal(r.trust.floors.get(OWNER), r.ownerState.revision)
   const older = signedState({ ownerId: OWNER, assistantId: AGENT, hostSeed: r.hostSeed, acct: r.owner, revision: r.ownerState.revision - 1,
-    people: [{ userId: LEO, askMode: 'never', items: [{ itemId: null, ask: false }], accountPublic: r.leo.accountPublic }], items: [] })
+    people: [{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: null, ask: false }], accountPublic: r.recipient.accountPublic }], items: [] })
   assert.equal(await code(openPersonFill({ ...r.redeemed, ownerVault: { ...r.redeemed.ownerVault, state: older } }, r.ctx)), 'vault_own_logins_unconfirmed')
 })

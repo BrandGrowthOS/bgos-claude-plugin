@@ -136,7 +136,7 @@ function askLine(prompt) {
 
 /** What each state reads as on a command line. Exported for its test. */
 export const AUTO_TEXT = {
-  installed: 'This computer is set up for the vault. Nothing else to do.',
+  installed: 'The vault host is installed. Run hoai vault-host again to check the pin and confirm your account for shared logins.',
   offered: 'This computer offered its vault key. HOAI finishes the setup by itself when the owner has the app open with this agent\'s vault on. That needs HOAI 5.28.3 or later on the owner\'s side. With an older app nothing will finish it: then run `hoai vault-host --new-signing-key` here for the older setup, with a signing key the owner mints in HOAI.',
   change_offered: 'This computer offered a NEW vault key. In HOAI 5.28.3 or later the owner sees "this computer changed" and taps Use the new computer. With an older app nothing will show: then run `hoai vault-host --new-signing-key` here for the older setup.',
   off: 'This HOAI server does not set vault hosts up by itself yet.',
@@ -158,7 +158,7 @@ const STATUS_TEXT = {
   no_identity: 'No agent signing key is stored yet.',
   unregistered: 'The host key is not registered with HOAI yet.',
   unconfirmed: 'Registered. The owner has not confirmed the pin on this machine yet.',
-  pinned: 'Registered and pinned. The agent can prepare vault fills.',
+  pinned: 'The host is registered and pinned.',
 }
 
 export async function main(argv = process.argv.slice(2), { security = undefined } = {}) {
@@ -194,7 +194,10 @@ export async function main(argv = process.argv.slice(2), { security = undefined 
       const status = hostPinStatus(record)
       process.stderr.write(`${STATUS_TEXT[status]}\n`)
       showFingerprintOnTerminal(record, process.stderr)
-      return status === 'pinned' ? 0 : 1
+      const anchor = await readOwnerAnchor(stateDir, undefined, security)
+      const confirmed = !!anchor && anchor.ownerId === agent.ownerId
+      process.stderr.write(confirmed ? 'Your HOAI account is confirmed on this computer.\n' : 'Your account is unconfirmed. Run hoai vault-host to confirm it before sharing logins.\n')
+      return status === 'pinned' && confirmed ? 0 : 1
     }
     if (args.resetFillTrust) {
       // What this computer trusted for fills (account keys pinned before an
@@ -249,7 +252,12 @@ export async function main(argv = process.argv.slice(2), { security = undefined 
     // (computed there from their own key); it must equal the code of the key
     // the server names here. The code is never printed on this side.
     let owner = null
-    if (!(await readOwnerAnchor(stateDir, undefined, security))) {
+    const anchor = await readOwnerAnchor(stateDir, undefined, security)
+    if (anchor && anchor.ownerId !== agent.ownerId) {
+      process.stderr.write('The confirmed account does not match this pairing. Shared logins are unavailable.\n')
+      return 1
+    }
+    if (!anchor) {
       try {
         owner = await fetchOwnerAccount({ apiBase: agent.apiBase, assistantId: agent.assistantId, signingSecret: record.signingSecret, pairingToken: agent.pairingToken })
       } catch {
@@ -269,7 +277,7 @@ export async function main(argv = process.argv.slice(2), { security = undefined 
     }
     if (owner) {
       process.stderr.write('To let this computer fill your logins for people you share this agent with, confirm your HOAI account.\n')
-      const typed = await askLine('Type the account code shown in HOAI, under This agent\'s computer: ')
+      const typed = await askHidden('Type the account code shown in HOAI, under This agent\'s computer: ')
       const squeeze = (text) => String(text ?? '').replace(/\s+/g, '').toLowerCase()
       if (!typed || squeeze(typed) !== squeeze(ownerAccountCode(owner.ownerId, owner.accountPublic))) {
         process.stderr.write('The code does not match. Do not continue: your HOAI account key on this computer could not be confirmed.\n')
@@ -278,6 +286,7 @@ export async function main(argv = process.argv.slice(2), { security = undefined 
       await anchorOwnerAccount(stateDir, { ...owner, via: 'terminal' }, undefined, security)
       process.stderr.write('Your HOAI account is confirmed on this computer.\n')
     }
+    if (!anchor && !owner) return 1
     process.stderr.write(`${STATUS_TEXT.pinned}\n`)
     return 0
   } catch (error) {

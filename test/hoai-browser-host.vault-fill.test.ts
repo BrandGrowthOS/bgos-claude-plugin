@@ -26,18 +26,17 @@ import { BrowserHostCore, BrowserPool, ChromiumEngine, browserPathsFor, isPerson
 import { fillLoginInPage } from '../lib/agent-host-page-fill.mjs'
 import { RemoteBrowserViews } from '../lib/remote-view.mjs'
 import { lanePaths } from '../lib/lane-core.mjs'
-import { clearPersonOrigins } from '../lib/person-access.mjs'
 import { vaultHostDir } from '../lib/vault-host.mjs'
 import { anchorOwnerAccount, confirmHostPin, loadOrCreateHostKey, provisionSigningIdentity, registerHostKey, testSecurity } from './helpers/vault-host.mjs'
 import { account, signedState } from './helpers/vault-state-fixture.mjs'
 
 const AGENT = 901
 const OWNER = 'user_Owner1'
-const LEO = 'user_Leo1'
+const RECIPIENT = 'user_Recipient1'
 const ORIGIN = 'https://bank.example.com'
 const ITEM = '2f1c3a4b-5d6e-4f70-8a9b-0c1d2e3f4a5b'
 const TICKET = 'K'.repeat(43)
-const PERSON = { assistantId: AGENT, assistantName: 'Atlas', principal: `user-${LEO}` }
+const PERSON = { assistantId: AGENT, assistantName: 'Atlas', principal: `user-${RECIPIENT}` }
 const OWNER_CTX = { assistantId: AGENT, assistantName: 'Atlas', principal: `user-${OWNER}` }
 const textOf = (r: any) => (r?.content || []).map((c: any) => c.text).join('')
 
@@ -108,7 +107,7 @@ test('a person\'s fill runs under page secrecy and answers a receipt with no val
     const { sessionId, tabId } = await idsFor(r.core, PERSON)
     const answer = await r.core.callTool(PERSON, 'hoai_vault_fill', { ticket: TICKET, itemId: ITEM, sessionId, tabId, origin: ORIGIN })
     assert.deepEqual(JSON.parse(textOf(answer)), { filled: true })
-    assert.deepEqual(seen, [{ assistantId: AGENT, actingUserId: LEO, ticket: TICKET, itemId: ITEM, sessionId, tabId, origin: ORIGIN, page: `${ORIGIN}/login`, engine: true }])
+    assert.deepEqual(seen, [{ assistantId: AGENT, actingUserId: RECIPIENT, ticket: TICKET, itemId: ITEM, sessionId, tabId, origin: ORIGIN, page: `${ORIGIN}/login`, engine: true }])
     assert.equal(during.held, true)
     assert.doesNotMatch(during.status, /Sign in|bank\.example|tab_/, 'no tab details while a login is being filled')
     assert.match(during.snapshot, /login is being filled/)
@@ -152,16 +151,16 @@ test('the target is the acting person\'s own browser: the owner\'s or another pe
   try {
     await r.pool.acquire(PERSON)
     const ownerSlot = await r.pool.acquire(OWNER_CTX)
-    const ben = { ...PERSON, principal: 'user-user_Ben1' }
-    const benSlot = await r.pool.acquire(ben)
+    const visitor = { ...PERSON, principal: 'user-user_Visitor1' }
+    const benSlot = await r.pool.acquire(visitor)
     const reason = async (args: any) => JSON.parse(textOf(await r.core.callTool(PERSON, 'hoai_vault_fill', args))).reason
     for (const slot of [ownerSlot, benSlot]) {
       const ids = fillIdsOf(slot.engine)
       const tab = fillTabIdOf(slot.engine, slot.engine.pages()[0])
       assert.equal(await reason({ ticket: TICKET, itemId: ITEM, sessionId: ids.sessionId, tabId: tab, origin: ORIGIN }), 'stale_target')
-      // Leo's own session id with another browser's tab id: refused too.
-      const leo = await idsFor(r.core, PERSON)
-      assert.equal(await reason({ ticket: TICKET, itemId: ITEM, sessionId: leo.sessionId, tabId: tab, origin: ORIGIN }), 'stale_target')
+      // Recipient's own session id with another browser's tab id: refused too.
+      const recipient = await idsFor(r.core, PERSON)
+      assert.equal(await reason({ ticket: TICKET, itemId: ITEM, sessionId: recipient.sessionId, tabId: tab, origin: ORIGIN }), 'stale_target')
     }
     assert.equal(called, 0)
     void ownerPages
@@ -199,6 +198,11 @@ test('the live view sends no frame while a login is being filled', () => {
   assert.equal(sent.length, 0)
   assert.deepEqual(acks, [['Page.screencastFrameAck', { sessionId: 1 }]])
   slot.vaultHold = null
+  engine.sharedLogin = true
+  ;(views as any)._frame(view, { sessionId: 3, data: 'CCCC' })
+  assert.equal(sent.length, 0)
+  assert.equal((views as any)._send(view, { method: 'Page.screencastFrame' }), false)
+  engine.sharedLogin = false
   ;(views as any)._frame(view, { sessionId: 2, data: 'BBBB' })
   assert.equal(sent.length, 1)
 })
@@ -230,7 +234,7 @@ async function hostRig(people: any[], opts: { pinned?: boolean; anchored?: boole
   const accessAsks: string[] = []
   const pairing = { backendUrl: 'https://api.example.com', token: 'pt_secret_pairing', ownerUserId: OWNER, assistantIds: [AGENT] }
   const run = (over: Record<string, unknown> = {}, answer: any = redeemed, status = 200) => runPersonVaultFill({
-    pairing, agentRoot, assistantId: AGENT, actingUserId: LEO, ticket: TICKET, sessionId: 'vs_1', tabId: 'tab_1', origin: ORIGIN,
+    pairing, agentRoot, assistantId: AGENT, actingUserId: RECIPIENT, ticket: TICKET, sessionId: 'vs_1', tabId: 'tab_1', origin: ORIGIN,
     itemId: ITEM,
     page: fakePage(), engine: { registerSecret: (s: string) => secrets.push(s), handBackPrivacy: () => { handBacks.push(1); steps.push('release'); return { ok: true } } }, security: testSecurity,
     forgetHistory: async () => { steps.push('forget history'); return { ok: true } },
@@ -238,7 +242,7 @@ async function hostRig(people: any[], opts: { pinned?: boolean; anchored?: boole
       // Who may still use which of the owner's sites, asked before every person fill.
       if (url.startsWith('https://api.example.com/api/v1/vault/host/people-access')) {
         accessAsks.push(url)
-        const access = 'access' in opts ? opts.access : { assistantId: AGENT, people: [{ userId: LEO, origins: [ORIGIN] }] }
+        const access = 'access' in opts ? opts.access : { assistantId: AGENT, people: [{ userId: RECIPIENT, origins: [ORIGIN] }] }
         return access === null ? new Response('', { status: 404 }) : new Response(JSON.stringify(access), { status: 200 })
       }
       fetches.push({ url, init })
@@ -251,7 +255,7 @@ async function hostRig(people: any[], opts: { pinned?: boolean; anchored?: boole
 }
 
 test('the redeem goes out with the agent\'s own pairing, then the login is opened, registered and typed', async () => {
-  const h = await hostRig([{ userId: LEO, askMode: 'never', items: [{ itemId: ITEM, ask: false }] }])
+  const h = await hostRig([{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: ITEM, ask: false }] }])
   try {
     const receipt = await h.run()
     assert.deepEqual(receipt, { filled: true })
@@ -259,7 +263,7 @@ test('the redeem goes out with the agent\'s own pairing, then the login is opene
     assert.equal(h.fetches[0].url, `https://api.example.com/api/v1/vault/host/fills/${TICKET}/redeem`)
     assert.equal(h.fetches[0].init.method, 'POST')
     assert.equal(h.fetches[0].init.headers['X-BGOS-Pairing'], 'pt_secret_pairing')
-    assert.deepEqual(JSON.parse(h.fetches[0].init.body), { assistantId: AGENT, actingUserId: LEO, sessionId: 'vs_1', tabId: 'tab_1', origin: ORIGIN })
+    assert.deepEqual(JSON.parse(h.fetches[0].init.body), { assistantId: AGENT, actingUserId: RECIPIENT, sessionId: 'vs_1', tabId: 'tab_1', origin: ORIGIN })
     assert.deepEqual(h.typed, [{ username: 'owner@example.com', password: 'made-up-secret-9', origin: ORIGIN }])
     assert.deepEqual(h.secrets, ['made-up-secret-9', 'owner@example.com'], 'browser text also masks the username after a fill')
     assert.equal(h.handBacks.length, 1, 'the page is released once the login document is gone')
@@ -270,11 +274,11 @@ test('the redeem goes out with the agent\'s own pairing, then the login is opene
 })
 
 test('a refused redeem, an unpinned host or a state that does not verify types nothing', async () => {
-  const people = [{ userId: LEO, askMode: 'never', items: [{ itemId: ITEM, ask: false }] }]
+  const people = [{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: ITEM, ask: false }] }]
   const h = await hostRig(people)
   try {
     assert.deepEqual(await h.run({}, { message: 'no' }, 403), { filled: false, reason: 'redeem_refused' })
-    const tampered = { ...h.redeemed, state: { ...h.redeemed.state, people: [{ userId: LEO, askMode: 'never', items: [{ itemId: null, ask: false }] }] } }
+    const tampered = { ...h.redeemed, state: { ...h.redeemed.state, people: [{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: null, ask: false }] }] } }
     assert.deepEqual(await h.run({}, tampered), { filled: false, reason: 'vault_state_unverified' })
     assert.deepEqual(await h.run({ actingUserId: 'user_Other1' }), { filled: false, reason: 'vault_not_shared_with_person' })
     assert.deepEqual(h.typed, [])
@@ -288,7 +292,7 @@ test('a refused redeem, an unpinned host or a state that does not verify types n
 })
 
 test('a failed sign in is passed on as the page fill said, never with the value', async () => {
-  const h = await hostRig([{ userId: LEO, askMode: 'never', items: [{ itemId: ITEM, ask: false }] }])
+  const h = await hostRig([{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: ITEM, ask: false }] }])
   try {
     const receipt = await h.run({ pageFill: async () => ({ filled: false, reason: 'sign_in_failed' }) })
     assert.deepEqual(receipt, { filled: false, reason: 'sign_in_failed' })
@@ -303,19 +307,19 @@ test('a person whose share ended loses an open browser and its folders; others k
   try {
     const agentRoot = join(r.home, '.bgos-agent')
     await r.pool.acquire(PERSON)
-    const ben = { ...PERSON, principal: 'user-user_Ben1' }
-    await r.pool.acquire(ben)
+    const visitor = { ...PERSON, principal: 'user-user_Visitor1' }
+    await r.pool.acquire(visitor)
     const leoPaths = browserPathsFor({ agentRoot, assistantId: AGENT, principal: PERSON.principal })
-    const benPaths = browserPathsFor({ agentRoot, assistantId: AGENT, principal: ben.principal })
+    const benPaths = browserPathsFor({ agentRoot, assistantId: AGENT, principal: visitor.principal })
     for (const d of [leoPaths.profileDir, benPaths.profileDir]) mkdirSync(d, { recursive: true })
-    const marker = join(agentRoot, String(AGENT), 'people', LEO, 'revoked.json')
+    const marker = join(agentRoot, String(AGENT), 'people', RECIPIENT, 'revoked.json')
     mkdirSync(join(marker, '..'), { recursive: true })
     writeFileSync(marker, JSON.stringify({ reason: 'revoked', shareReason: 'share_revoked' }))
     const swept = await sweepEndedShares({ pool: r.pool, agentRoot, isOwnerPrincipal: (ctx: any) => ctx.principal === `user-${OWNER}`, log: () => {} })
-    assert.deepEqual(swept, [LEO])
+    assert.deepEqual(swept, [RECIPIENT])
     assert.equal(r.pool.peek(PERSON), null, 'the browser was closed first')
     assert.ok(!existsSync(leoPaths.profileDir))
-    assert.ok(r.pool.peek(ben), 'another person keeps theirs')
+    assert.ok(r.pool.peek(visitor), 'another person keeps theirs')
     assert.ok(existsSync(benPaths.profileDir))
   } finally { r.done() }
 })
@@ -326,13 +330,13 @@ test('the sweep also removes folders of an ended share with no browser open (one
     const agentRoot = join(r.home, '.bgos-agent')
     const leoPaths = browserPathsFor({ agentRoot, assistantId: AGENT, principal: PERSON.principal })
     mkdirSync(leoPaths.profileDir, { recursive: true })
-    const marker = join(agentRoot, String(AGENT), 'people', LEO, 'revoked.json')
+    const marker = join(agentRoot, String(AGENT), 'people', RECIPIENT, 'revoked.json')
     mkdirSync(join(marker, '..'), { recursive: true })
     writeFileSync(marker, JSON.stringify({ reason: 'revoked', shareReason: 'view_removed' }))
-    const benPaths = browserPathsFor({ agentRoot, assistantId: AGENT, principal: 'user-user_Ben1' })
+    const benPaths = browserPathsFor({ agentRoot, assistantId: AGENT, principal: 'user-user_Visitor1' })
     mkdirSync(benPaths.profileDir, { recursive: true })
-    mkdirSync(join(agentRoot, String(AGENT), 'people', 'user_Ben1'), { recursive: true })
-    assert.deepEqual(await sweepEndedShares({ pool: r.pool, agentRoot, log: () => {} }), [LEO])
+    mkdirSync(join(agentRoot, String(AGENT), 'people', 'user_Visitor1'), { recursive: true })
+    assert.deepEqual(await sweepEndedShares({ pool: r.pool, agentRoot, log: () => {} }), [RECIPIENT])
     assert.ok(!existsSync(leoPaths.profileDir))
     assert.ok(existsSync(benPaths.profileDir), 'no marker, kept')
     assert.deepEqual(await sweepEndedShares({ pool: r.pool, agentRoot, log: () => {} }), [], 'nothing left to do')
@@ -343,22 +347,22 @@ test('the sweep retries deletion in keyed lane folders and checks their identity
   const r = core()
   try {
     const agentRoot = join(r.home, '.bgos-agent')
-    const paths = lanePaths({ home: r.home, assistantId: AGENT, userId: LEO })
+    const paths = lanePaths({ home: r.home, assistantId: AGENT, userId: RECIPIENT })
     const { profileDir } = browserPathsFor({ agentRoot, assistantId: AGENT, principal: PERSON.principal })
     mkdirSync(profileDir, { recursive: true })
     mkdirSync(paths.laneDir, { recursive: true })
     writeFileSync(paths.revokedPath, JSON.stringify({ shareReason: 'share_revoked' }))
-    writeFileSync(paths.identityPath, JSON.stringify({ v: 1, userId: 'user_Ben1' }))
+    writeFileSync(paths.identityPath, JSON.stringify({ v: 1, userId: 'user_Visitor1' }))
     assert.deepEqual(await sweepEndedShares({ pool: r.pool, agentRoot }), [])
     assert.ok(existsSync(profileDir))
-    writeFileSync(paths.identityPath, JSON.stringify({ v: 1, userId: LEO }))
-    assert.deepEqual(await sweepEndedShares({ pool: r.pool, agentRoot }), [LEO])
+    writeFileSync(paths.identityPath, JSON.stringify({ v: 1, userId: RECIPIENT }))
+    assert.deepEqual(await sweepEndedShares({ pool: r.pool, agentRoot }), [RECIPIENT])
     assert.ok(!existsSync(profileDir))
   } finally { r.done() }
 })
 
 test('a page that keeps a password after cleanup never goes back to the person', async () => {
-  const h = await hostRig([{ userId: LEO, askMode: 'never', items: [{ itemId: ITEM, ask: false }] }])
+  const h = await hostRig([{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: ITEM, ask: false }] }])
   try {
     // The document changed, but its password field still reports a value after the clear.
     const page = {
@@ -391,7 +395,7 @@ test('the browser closes before releasing the hold if the host cannot guarantee 
 })
 
 test('after every person\'s fill, success or not, the tab\'s history is forgotten before the page is released', async () => {
-  const h = await hostRig([{ userId: LEO, askMode: 'never', items: [{ itemId: ITEM, ask: false }] }])
+  const h = await hostRig([{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: ITEM, ask: false }] }])
   try {
     assert.deepEqual(await h.run(), { filled: true })
     assert.deepEqual(h.steps, ['fill', 'forget history', 'release'])
@@ -407,7 +411,7 @@ test('after every person\'s fill, success or not, the tab\'s history is forgotte
 })
 
 test('no anchored owner account on this host, no fill of the owner\'s login; another login than asked is refused', async () => {
-  const people = [{ userId: LEO, askMode: 'never', items: [{ itemId: null, ask: false }] }]
+  const people = [{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: null, ask: false }] }]
   const u = await hostRig(people, { anchored: false })
   try {
     assert.deepEqual(await u.run(), { filled: false, reason: 'vault_owner_account_unconfirmed' })
@@ -505,7 +509,7 @@ test('the live view takes no command while a login is being filled, and frames c
 })
 
 test('before every person fill of an owner login the host asks who may still use which site, and again after it; not listed, nothing is typed', async () => {
-  const people = [{ userId: LEO, askMode: 'never', items: [{ itemId: null, ask: false }] }]
+  const people = [{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: null, ask: false }] }]
   const ok = await hostRig(people)
   try {
     assert.deepEqual(await ok.run(), { filled: true })
@@ -514,8 +518,10 @@ test('before every person fill of an owner login the host asks who may still use
   } finally { ok.done() }
   for (const [why, access, reason] of [
     ['the person is not listed', { assistantId: AGENT, people: [] }, 'vault_access_ended'],
-    ['the site is not listed for them', { assistantId: AGENT, people: [{ userId: LEO, origins: ['https://other.example.com'] }] }, 'vault_access_ended'],
-    ['their owner vault is off (origins [])', { assistantId: AGENT, people: [{ userId: LEO, origins: [] }] }, 'vault_access_ended'],
+    ['the site is not listed for them', { assistantId: AGENT, people: [{ userId: RECIPIENT, origins: ['https://other.example.com'] }] }, 'vault_access_ended'],
+    ['their owner vault is off (origins [])', { assistantId: AGENT, people: [{ userId: RECIPIENT, origins: [] }] }, 'vault_access_ended'],
+    ['a malformed sibling', { assistantId: AGENT, people: [{ userId: RECIPIENT, origins: [ORIGIN] }, null] }, 'vault_access_unconfirmed'],
+    ['a malformed origin', { assistantId: AGENT, people: [{ userId: RECIPIENT, origins: [ORIGIN, 'bad'] }] }, 'vault_access_unconfirmed'],
     ['no answer (404)', null, 'vault_access_unconfirmed'],
   ] as const) {
     const h = await hostRig(people, { access })
@@ -524,26 +530,6 @@ test('before every person fill of an owner login the host asks who may still use
       assert.deepEqual(h.typed, [], why)
     } finally { h.done() }
   }
-})
-
-test('a clear that meets a running fill waits until the host let go of the browser', async () => {
-  let finish!: () => void
-  const r = core({ vaultFill: () => new Promise((ok) => { finish = () => ok({ filled: true }) }) })
-  try {
-    const slot = await r.pool.acquire(PERSON)
-    const { sessionId, tabId } = await idsFor(r.core, PERSON)
-    const fill = r.core.callTool(PERSON, 'hoai_vault_fill', { ticket: TICKET, itemId: ITEM, sessionId, tabId, origin: ORIGIN })
-    while (!finish) await new Promise((ok) => setTimeout(ok, 5))
-    const agentRoot = join(r.home, '.bgos-agent')
-    let held: boolean | null = null
-    const clear = clearPersonOrigins({ pool: r.pool, agentRoot, assistantId: AGENT, userId: LEO, origins: [ORIGIN], forgetSaved: () => { held = !!slot.vaultHold } } as never)
-    assert.equal(await Promise.race([clear, new Promise((ok) => setTimeout(() => ok('waiting'), 50))]), 'waiting')
-    assert.equal(await clearPersonOrigins({ pool: r.pool, agentRoot, assistantId: AGENT, userId: LEO, origins: [ORIGIN], fillWaitMs: 10 } as never), false, 'a fill that does not end in time: not cleared, and the caller asks again')
-    finish()
-    assert.deepEqual(JSON.parse(textOf(await fill)), { filled: true })
-    assert.equal(await clear, true)
-    assert.equal(held, false, 'the fill had let go')
-  } finally { r.done() }
 })
 
 /**
@@ -582,11 +568,11 @@ test('the owner\'s own agent browser is untouched: no preference is written', as
 })
 
 test('who counts as a person: never the owner by either name, never an unknown owner', () => {
-  assert.equal(isPersonProfile({ principal: `user-${LEO}` }, OWNER), true)
+  assert.equal(isPersonProfile({ principal: `user-${RECIPIENT}` }, OWNER), true)
   assert.equal(isPersonProfile({ principal: `user-${OWNER}` }, OWNER), false)
   assert.equal(isPersonProfile({ principal: 'owner' }, OWNER), false)
   assert.equal(isPersonProfile({ principal: 'group-55' }, OWNER), false)
-  assert.equal(isPersonProfile({ principal: `user-${LEO}` }, null), false, 'an owner this host cannot name: left alone')
+  assert.equal(isPersonProfile({ principal: `user-${RECIPIENT}` }, null), false, 'an owner this host cannot name: left alone')
   const host = readFileSync(join(import.meta.dirname, '..', 'bin', 'hoai-browser-host.mjs'), 'utf8')
   assert.match(host, /new ChromiumEngine\(\{ executable, profileDir, outputDir, heldDir, scope, headless, quietPasswords: personProfile === true,/)
   assert.match(host, /createEngine: \(input\) => createEngine\(\{ \.\.\.input, personProfile: isPersonProfile\(input, this\.connectionFor\(input\.assistantId\)\?\.pairing\.ownerUserId \?\? null\) \}\)/)

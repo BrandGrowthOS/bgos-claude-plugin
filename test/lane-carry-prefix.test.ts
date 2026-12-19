@@ -76,3 +76,24 @@ test('a name another person\'s earlier folder makes too is left where it is', as
     assert.ok(existsSync(shared), 'nobody\'s move takes a folder that may be the other person\'s')
   } finally { h.done() }
 })
+
+for (const ids of [['user_A_B', 'user_A-B'], ['user_A-B', 'user_A_B']]) {
+  test(`both old work folders and their ambiguous project stay put, starting with ${ids[0]}`, async () => {
+    const h = home()
+    try {
+      const { openLaneFoldersCarried } = await import('../lib/lane-carry.mjs')
+      const config = join(h.root, 'owner-config')
+      const pair = ids.map(userId => ({ userId, paths: c.lanePaths({ home: h.root, assistantId: AGENT, userId }) }))
+      for (const { paths } of pair) mkdirSync(join(paths.legacyLaneDir, 'work'), { recursive: true })
+      const shared = project(config, join(pair[0]!.paths.legacyLaneDir, 'work'))
+      for (const entry of [...pair, ...pair.slice().reverse()]) {
+        openLaneFoldersCarried({ ...entry, fs: nodeFs, home: h.root, ownerConfigDir: config })
+      }
+      assert.ok(existsSync(shared))
+      for (const { paths } of pair) {
+        assert.ok(existsSync(join(paths.legacyLaneDir, 'work')))
+        assert.ok(!existsSync(join(config, 'projects', mungeSessionCwd(paths.workDir))))
+      }
+    } finally { h.done() }
+  })
+}

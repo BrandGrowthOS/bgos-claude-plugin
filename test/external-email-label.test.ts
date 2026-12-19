@@ -686,6 +686,7 @@ function compile(source: string, name: string, extra: Record<string, unknown> = 
   }
   const known: Record<string, unknown> = {
     // The second lock of person lanes (P3) runs first in every delivery lane.
+    holdLaneRow: (_kind: string, _chat: string, _id: number, raw: unknown) => !ownerLaneVerdict(raw).deliver,
     ownerLaneVerdict,
     noteLaneMisroute: () => undefined,
     ...inboundChannel,
@@ -854,6 +855,7 @@ test('a frame that reaches the socket lane while the chat is behind this connect
       chatBehindSocket: () => behind,
       monitoredChatIds: [CHAT],
       pollChat: async (chatId: string) => void kicked.push(chatId),
+      laneLine: { clamp: (_chat: string, id: number) => id },
       emailCursorHolds: { clamp: (_chat: string, id: number) => id, owes: () => false },
       cursorStore: { markDirty: () => undefined },
       forwardedMessageIds: forwarded,
@@ -903,6 +905,7 @@ test('a cursor taken from the shared file drops the read floor: the holder deliv
   const { fn } = compile(CURSOR_SRC(), 'adoptChatCursor', {
     chatLastSeen,
     chatReadFloor,
+    laneLine: { clamp: (_chat: string, id: number) => id },
     emailCursorHolds: { clamp: (_chat: string, id: number) => id },
     cursorStore: { markDirty: () => undefined },
   })
@@ -1242,6 +1245,7 @@ async function withEmailFiles<T>(fn: (h: { saver: unknown; root: string; fetched
     emailFilesWanted: emailFiles.emailFilesWanted,
     prepareEmailFiles: (o: Parameters<typeof emailFiles.prepareEmailFiles>[0]) => emailFiles.prepareEmailFiles({ ...o, fetchImpl: fetchImpl as never }),
     emailFilesKeepalive: { during: (work: () => Promise<unknown>) => work() },
+    laneLine: { clamp: (_chat: string, id: number) => id },
     emailCursorHolds: { hold: () => undefined, release: () => null },
     lockHeld: true,
   })
@@ -1431,6 +1435,7 @@ async function withLaneState<T>(opts: { slow?: boolean; keepalive?: unknown }, f
   const downloads = new Map<Promise<unknown>, string>()
   const chatLastSeen = new Map([[CHAT, 9000]])
   const shared = {
+    laneLine: { clamp: (_chat: string, id: number) => id },
     emailCursorHolds: ef.createEmailCursorHolds?.() ?? { hold: () => undefined, release: () => null, clamp: (_c: string, id: number) => id },
     chatLastSeen,
     cursorStore: { markDirty: () => undefined },
@@ -1884,6 +1889,7 @@ test('read attachments: the cursor flush adopts the shared file as it is, never 
   const chatLastSeen = new Map([[CHAT, 9000]])
   let flushed: Map<string, number> | null = null
   const { fn } = compile([serverFunction('function flushChatCursors('), CURSOR_SRC()].join('\n'), 'flushChatCursors', {
+    laneLine: { clamp: (_chat: string, id: number) => id },
     emailCursorHolds: holds,
     chatLastSeen,
     channelLiveness: { live: true },

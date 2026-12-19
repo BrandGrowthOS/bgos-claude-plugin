@@ -218,6 +218,7 @@ function streamRig(pending: Map<string, PendingPermissionLike>) {
     OPEN_CARD_STALE_ANSWER_MS: 24 * 60 * 60 * 1000,
     recentButtonPrompts: new Map(),
     updateDrainMode: false, lockHeld: true, humanMessageEdits: { isChatDeleted: () => false },
+    holdLaneRow: (_kind: string, _chat: string, _id: number, raw: unknown) => !ownerLaneVerdict(raw).deliver,
     ownerLaneVerdict, ownerAnnounceRefused, readTapperStanding, lanesOnForThisAgent: false,
     routeGroupStreamTap: () => false,
     chatOwnership: { isOthers: () => false }, mainChatIds: [], groupChatIds: new Set<string>(), meetingChatIds: new Set<string>(), noteLaneMisroute: () => {},

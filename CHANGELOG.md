@@ -4,13 +4,11 @@ Notable changes to the HOAI Claude Code plugin.
 
 ## 0.92.64
 
-People you share an agent with can continue a conversation in their own threads. Your instructions for each person follow them into those threads. This works where HOAI gives each person their own private session with the agent. Where it does not, nothing changes: the people you share with keep getting answers from your own session, as before.
+Where HOAI gives each person a private session, they can continue a conversation in their own threads. If the agent cannot tell whose session a message belongs to, that chat waits while the agent checks again. Other chats can continue.
 
-When you allow it, the agent can use a separate browser for that person and sign in with a login you shared. The agent sees the login name and site. If you ask to approve each sign-in, the agent waits for you. Before the first shared sign-in, run `hoai vault-host` in a terminal on the agent's computer and type the account code shown in HOAI.
+To let someone use a login you share, run `hoai vault-host` on the agent's computer and confirm your account. You can require approval each time. The agent can submit the login and report what the page returned. A successful page load alone cannot prove that the person is signed in.
 
-The person may see the user name of a login you share. The agent's page text and its screenshots cover it where the page shows it as plain text or in a field, but a site can also show it in a picture, a video, a drawing or a downloaded file, and nothing covers it in a live view. They never get the password from the agent.
-
-When you stop sharing a login while the agent is signing in with it, the sign-in finishes first, then that person's browser is signed out of the site. The same happens to sign-ins from earlier.
+After the first shared fill, that person's browser allows masked text reads and blocks screenshots, live pictures, downloads and file output. These limits remain when the browser reopens. When the host learns that access ended or shrank, it closes and deletes that browser. This removes other sign-ins in the same browser too.
 
 ## 0.92.60
 

@@ -225,14 +225,46 @@ key. If a signing key was exposed, rotate it in HOAI before provisioning it
 again. Setup also refuses if Windows ACL inspection or protection fails.
 
 
-## A person the agent is shared with (0.92.64)
+## Using a shared login (0.92.64)
 
-A pairing advertises `lane_vault` when this computer passes the person lane
-probe, runs the agent's browser host and is off Windows. The person's launch
-policy must allow Agent Browser and the lane must have access to the vault.
-The lane uses its own session. It lists login names and websites with opaque
-item handles for `vault_fill`. It drops usernames and all other item fields.
-The agent receives a receipt. The browser host alone opens the login.
+Run `hoai vault-host` in a terminal on the agent's computer. If it installs
+the host, run it again. Check the host fingerprint in HOAI and confirm the
+account code shown there. The terminal hides the code as you type.
+`hoai vault-host status` reports the host pin and account confirmation
+separately. A pinned host still needs a confirmed account for shared logins.
+If HOAI cannot supply the account key, try again later.
+
+Shared fills require a private session, Agent Browser access and vault access.
+The connector advertises `lane_vault` on supported computers with the
+browser host enabled. The agent can list login labels and sites and request
+a fill for the open tab. The host checks the exact site, the signed vault
+and the person's access. When you require approval, the host checks your
+signed answer for that request. A waiting notice goes to the person only
+when their session identifies a single chat.
+
+The host checks current access before typing and again after submission.
+An incomplete access list cannot authorize a fill or remove a profile.
+A 401 or 403 from the main page means the sign-in failed. The host reports
+a successful submission only after a successful main page response with
+no password field left. A submission without that confirmation can return
+`submitted_unconfirmed`. Check the account page to see whether the site
+actually signed you in.
+
+From the first shared fill, screenshots, live pictures, downloads and file
+output are blocked for that browser, including after it reopens. Text reads
+mask the user name across case changes and text breaks, and the password
+while it is in memory. The host withholds reads if a value still matches
+after masking. It keeps user names in a private file for the next browser
+session and does not save passwords in that file. Masking cannot recognize
+every way a site might rewrite a value.
+
+When the host learns that a share ended or shrank, it stops the person's
+browser and removes its profile, saved sign-ins, downloads and page output.
+The browser stays closed if cleanup fails. The person gets a short notice
+when their private chat is available. Other sign-ins in that browser are
+lost too. A computer that is offline learns about changes after reconnecting.
+
+### Requests used by the connector
 
 | Step | Who | Route |
 |---|---|---|
@@ -241,54 +273,6 @@ The agent receives a receipt. The browser host alone opens the login.
 | Wait for approval | Lane | `GET /api/v1/vault/lane/fills/:requestId` every 3 seconds for about 50 seconds per call. Resume a waiting request with the same arguments and `requestId`. |
 | Fill through the relay | Lane | `POST /api/v1/integrations/browser/mcp` using `hoai_vault_fill` with `{ticket, itemId, sessionId, tabId, origin}` |
 | Redeem once | Agent's own browser host and pairing | `POST /api/v1/vault/host/fills/:ticket/redeem` with `{assistantId, actingUserId, sessionId, tabId, origin}` |
-
-The host requires the person's browser, the session and tab shown by
-`hoai_browser_status`, and the exact HTTPS origin of the open tab. It checks
-that the host key is registered and pinned. Shared fills also need the
-owner's account key confirmed independently on this computer. To confirm it
-in a terminal, run `hoai vault-host` and enter the account code shown in
-HOAI. The terminal never prints that code. Automatic host registration alone
-does not confirm the owner's account. A key supplied only by the server
-cannot establish trust.
-
-The host verifies the vault signature against that local account key, the
-signer's device certificate and retirement and revocation status. The vault
-must be enabled for this agent, at least as recent as the last verified
-revision, and contain the requested login for the exact origin, wrapped to
-this host. For a shared login, the owner's signed list must allow this person
-to use this item. For a person's own login, the host verifies `ownerVault`
-first and uses the account key in the owner's signed entry for that person
-to verify their vault.
-
-When approval is required, the owner's signed yes must cover this request,
-agent, person, login, origin, revision and expiry. It must come from a device
-on the owner's signed list, still valid, and can be used once before expiry.
-The host checks revision and approval use again under a lock. Before typing
-an owner's login it also checks current access to the site and records the
-site locally so loss of access can clear it from that person's browser. It
-checks access again after the fill: a person who lost it meanwhile is signed
-out of the site before the browser is let go, and the fill answers
-`vault_access_ended`. A clear that arrives while a fill runs waits for it.
-
-The person may see the user name of a shared login, never the password. The
-host keeps the user names it filled in a file only the owner's computer
-account can read, so they stay covered after the browser is closed and opened
-again. If it cannot keep one, it fills nothing (`vault_name_unrecorded`). In
-the agent's page text the name is masked. In a screenshot it is covered where
-the page shows it as text, in a field, in a placeholder or an alt text. If the
-name is still bare after the picture was taken, or a frame could not be
-checked, no picture is handed out. The name is NOT covered inside an image, a
-canvas, a video, a closed component or a downloaded file, where a site writes
-it in another form, or in a live view of that browser.
-
-The host holds the browser private before redeeming, waits for earlier calls
-to finish and blocks other tools, live frames and input. Success requires a
-new top document with no password field holding a value. Otherwise the host
-empties the password fields. It clears tab history before returning control.
-If history cannot be cleared, the fill throws, or the page takes more than
-75 seconds, it closes that browser. The lane receives `{filled: true}` or a
-failure reason. When a share ends the host closes the person's browser and
-removes their profile.
 
 ## make_assigned_image: one picture with the assigned key
 

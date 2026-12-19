@@ -49,6 +49,7 @@ function rig(read: (path: string, opts: unknown) => Promise<unknown>, post = asy
     OPEN_CARD_STALE_ANSWER_MS: 24 * 60 * 60 * 1000,
     recentButtonPrompts: prompts,
     updateDrainMode: false, lockHeld: true, humanMessageEdits: { isChatDeleted: () => flags.deleted },
+    holdLaneRow: (_kind: string, _chat: string, _id: number, raw: unknown) => !ownerLaneVerdict(raw).deliver,
     ownerLaneVerdict, ownerAnnounceRefused, lanesOnForThisAgent: false,
     // Every announce check goes through announceRefusedIn; these chats are not known private ones.
     announceRefusedIn: () => ownerAnnounceRefused({ lanesOn: false, chatIsOthers: flags.others }),
@@ -121,7 +122,7 @@ for (const lane of ['person:recipient', 'other:foreign']) {
     assert.equal(h.deliveries.length, 0)
     assert.equal(h.announced.has(1002), false)
     assert.equal(h.api.slot?.settled, false, 'refusal happens before claiming')
-    assert.equal(h.refused.length, 1)
+    assert.equal(h.logs.some((line: string) => line.includes('handled via')), false)
   })
 }
 

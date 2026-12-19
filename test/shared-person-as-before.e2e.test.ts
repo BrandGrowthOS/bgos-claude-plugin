@@ -1,5 +1,5 @@
 /**
- * WITH NOTHING SHARED AND EVERY SWITCH OFF, THIS BUILD IS 0.92.58.
+ * WITH NOTHING SHARED AND EVERY SWITCH OFF, THIS BUILD IS 0.92.60.
  *
  * One long made up day, the same on both: messages (live, and read by the
  * poll after a dropped connection), edits, reactions, taps, groups, meetings,
@@ -12,6 +12,8 @@
  * Run with: npx tsx --test test/shared-person-as-before.e2e.test.ts
  */
 import { test } from 'node:test'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
 import assert from 'node:assert/strict'
 
 import {
@@ -57,7 +59,7 @@ const PLACES = [
   { chatId: UNKNOWN, by: MEMBER, standing: undefined },
 ]
 
-interface Day { heard: string[]; posted: string[]; answers: string[]; steps: Record<string, number>; missing: string[] }
+interface Day { files: string[]; disk: { permissions: string[]; cards: unknown }; calls: string[]; cursors: unknown; heard: string[]; posted: string[]; answers: string[]; steps: Record<string, number>; missing: string[] }
 
 async function liveThroughTheDay(server: PretendServer, daemon: Daemon): Promise<Day> {
   const roll = dice(SEED)
@@ -149,12 +151,35 @@ async function liveThroughTheDay(server: PretendServer, daemon: Daemon): Promise
   const last = server.nextId()
   say(server, { id: last, chatId: OWNER_CHAT, by: OWNER, standing: 'owner', text: 'good night' })
   await heard('the last message', OWNER_CHAT, last)
+  // Notification and persistence are independent. Compare both installations
+  // after the periodic flush that includes the last message.
+  await until(() => readCursors(daemon)[OWNER_CHAT] >= last, 'the final cursor flush', 20_000)
   return {
     // Rows read by one poll of several chats have no order between the chats: sort by chat, keep each chat's own order.
+    ...dayFootprint(server, daemon),
     heard: byChat(daemon.notes.map((n) => ({ chat: Number(n.meta.chat_id ?? 0), line: plain(`${JSON.stringify(sorted(n.meta))}\n${n.content}`) }))),
     posted: byChat(server.sent.filter((s) => s.path === 'messages' || s.path === 'send-message').map((s) => ({ chat: Number(s.body.chatId), line: plain(`${s.path} ${JSON.stringify(sorted(s.body))}`) }))),
     answers, steps, missing,
   }
+}
+
+function readCursors(daemon: Daemon) {
+  const path = join(daemon.root, 'home', '.bgos-plugin-state', String(ASSISTANT), 'chat-cursors.json')
+  return JSON.parse(readFileSync(path, 'utf8')).cursors
+}
+
+function dayFootprint(server: PretendServer, daemon: Daemon) {
+  const home = join(daemon.root, 'home')
+  const relative = readdirSync(home, { recursive: true }).map(String)
+    .filter(path => /^\.(bgos-|claude[/\\])/.test(path) && statSync(join(home, path)).isFile())
+  const normalized = (path: string) => plain(path).replace(/shared-agent-[a-zA-Z0-9]+/g, 'shared-agent-home').replace(/\b\d{5,}\b/g, 'n')
+  const files = relative.map(normalized).sort()
+  const permissions = relative.map(path => normalized(path) + ' ' + (statSync(join(home, path)).mode & 0o777).toString(8)).sort()
+  const open = join(home, '.bgos-plugin-state', String(ASSISTANT), 'open-cards.json')
+  const cards = JSON.parse(plain(readFileSync(open, 'utf8')))
+  const cursors = readCursors(daemon)
+  const calls = server.requests.map(path => plain(path).replace(/\/\d+(?=\/|$)/g, '/id'))
+  return { files, calls, cursors, disk: { permissions, cards } }
 }
 
 const sorted = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)))
@@ -184,7 +209,7 @@ function plain(text: string): string {
     .replace(/\b[0-9a-f]{32,}\b/g, '<token>')
 }
 
-test('a long day with nothing shared: the same notes, the same cards and the same answers as 0.92.58', { skip: BASELINE_SKIP, timeout: 900_000 }, async () => {
+test('a long day with nothing shared: the same notes, the same cards and the same answers as 0.92.60', { skip: BASELINE_SKIP, timeout: 240_000 }, async () => {
   const baseline = unpackBaseline()
   const day = async (pluginRoot?: string): Promise<Day> => {
     const server = await startPretendServer({ inbox: INBOX.map((row) => ({ ...row })) })
@@ -202,7 +227,13 @@ test('a long day with nothing shared: the same notes, the same cards and the sam
   }
   try {
     const [now, before] = await Promise.all([day(), day(baseline.root)])
-    assert.deepEqual(before.missing, [], '0.92.58 hears the whole day')
+    for (const day of [before, now]) console.log(JSON.stringify({ steps: day.steps, notes: day.heard.length, posts: day.posted.length, answers: day.answers.length, files: day.files, calls: Object.fromEntries([...new Set(day.calls)].map(c => [c, day.calls.filter(v => v === c).length])), cursors: day.cursors }))
+    assert.deepEqual([...new Set(now.calls)].sort(), [...new Set(before.calls)].sort())
+    assert.deepEqual(now.files, before.files)
+    assert.deepEqual(now.cursors, before.cursors)
+    assert.deepEqual(now.disk, before.disk)
+    assert.deepEqual(now.calls.filter(c => !c.startsWith('GET ')).sort(), before.calls.filter(c => !c.startsWith('GET ')).sort())
+    assert.deepEqual(before.missing, [], '0.92.60 hears the whole day')
     assert.deepEqual(now.missing, [], 'and so does this build')
     // Every step but a permission request gives a note.
     assert.ok(now.heard.length >= STEPS - now.steps.permission!, `${now.heard.length} notes for ${STEPS} steps`)

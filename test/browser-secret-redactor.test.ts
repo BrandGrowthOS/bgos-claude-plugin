@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { BrowserSecretRedactor } from '../lib/browser-secret-redactor.mjs'
-import { BrowserHostCore, ChromiumEngine } from '../bin/hoai-browser-host.mjs'
+import { BrowserHostCore, ChromiumEngine, PlaywrightEngine } from '../bin/hoai-browser-host.mjs'
 
 test('a status response includes passwords registered while its page read waits, even after engine close', async () => {
   const secrets = new BrowserSecretRedactor()
@@ -31,4 +31,25 @@ test('registered secrets and normal JSON, URL and native input serializations re
   for (let i = 1; i < 1000; i++) redactor.register(`bounded-fixture-${i}`)
   assert.throws(() => redactor.register('overflow-fixture'), { code: 'credential_storage' })
   redactor.clear(); redactor.register('fresh-fixture')
+})
+
+test('shared text masks split names, withholds residual matches across blocks and drops non-text output', () => {
+  const redactor = new BrowserSecretRedactor()
+  redactor.shared = true
+  redactor.register('account@example.test')
+  const read = (...parts: string[]) => redactor.sharedResult({ content: parts.map(text => ({ type: 'text', text })) })
+  assert.equal(read('Account@\n- text: EXAMPLE.TEST').content[0]?.text, '[REDACTED]')
+  assert.match(read('account', '@example.test').content[0]!.text, /shared login/)
+  assert.match(redactor.sharedResult({ content: [{ type: 'image', data: 'fixture' }] }).content[0]!.text, /shared login/)
+  assert.equal(JSON.stringify(redactor.sharedResult({ isError: true, content: [{ type: 'text', text: 'fixture' }] })).includes('fixture'), false)
+})
+
+test('a download in a shared browser is cancelled before it can reach the download handler', async () => {
+  const calls: string[] = []
+  const engine = new PlaywrightEngine({ onDownload: () => calls.push('handed out') } as any)
+  const download = { cancel: async () => { calls.push('cancelled') } }
+  engine.sharedLogin = true
+  engine._download(download)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls, ['cancelled'])
 })

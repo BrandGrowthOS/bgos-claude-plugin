@@ -33,8 +33,8 @@ import * as owner from '../lib/lane-owner.ts'
 const c: any = core
 const o: any = owner
 const AGENT = '1076'
-const ANA_UPPER = 'user_Ana'
-const ANA_LOWER = 'user_ana'
+const READER_UPPER = 'user_Reader'
+const READER_LOWER = 'user_reader'
 
 function home() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'lane-key-')))
@@ -42,38 +42,38 @@ function home() {
 }
 
 test('two ids that differ only by case get two folders, both lower case', () => {
-  const a = c.laneUserKey(ANA_UPPER)
-  const b = c.laneUserKey(ANA_LOWER)
+  const a = c.laneUserKey(READER_UPPER)
+  const b = c.laneUserKey(READER_LOWER)
   assert.notEqual(a, b)
   for (const key of [a, b]) {
     assert.match(key, c.LANE_KEY_RE)
     assert.equal(key, key.toLowerCase(), 'a case-insensitive disk cannot merge them')
   }
   assert.notEqual(a.toLowerCase(), b.toLowerCase())
-  const pa = c.lanePaths({ home: '/h', assistantId: AGENT, userId: ANA_UPPER, platform: 'darwin' })
-  const pb = c.lanePaths({ home: '/h', assistantId: AGENT, userId: ANA_LOWER, platform: 'darwin' })
+  const pa = c.lanePaths({ home: '/h', assistantId: AGENT, userId: READER_UPPER, platform: 'darwin' })
+  const pb = c.lanePaths({ home: '/h', assistantId: AGENT, userId: READER_LOWER, platform: 'darwin' })
   assert.notEqual(pa.laneDir.toLowerCase(), pb.laneDir.toLowerCase(), 'work folders')
   assert.notEqual(pa.stateDir.toLowerCase(), pb.stateDir.toLowerCase(), 'state folders')
   assert.ok(pa.laneDir.endsWith(`/people/${a}`))
   assert.ok(pa.stateDir.endsWith(`/lanes/${a}`))
-  assert.ok(personRevokedPath({ agentRoot: '/h/.bgos-agent', assistantId: AGENT, userId: ANA_UPPER }).includes(`/people/${a}/`), 'the revoke marker too')
+  assert.ok(personRevokedPath({ agentRoot: '/h/.bgos-agent', assistantId: AGENT, userId: READER_UPPER }).includes(`/people/${a}/`), 'the revoke marker too')
   assert.throws(() => c.laneUserKey('../x'))
 })
 
 test('a lane folder is opened only for the person its identity names', () => {
   const h = home()
   try {
-    const paths = c.lanePaths({ home: h.root, assistantId: AGENT, userId: ANA_UPPER })
-    assert.deepEqual(c.openLaneFolders({ paths, userId: ANA_UPPER, fs: nodeFs }), { opened: 'new' })
-    assert.deepEqual(JSON.parse(readFileSync(paths.identityPath, 'utf8')), { v: 1, userId: ANA_UPPER })
-    assert.deepEqual(c.openLaneFolders({ paths, userId: ANA_UPPER, fs: nodeFs }), { opened: 'existing' })
+    const paths = c.lanePaths({ home: h.root, assistantId: AGENT, userId: READER_UPPER })
+    assert.deepEqual(c.openLaneFolders({ paths, userId: READER_UPPER, fs: nodeFs }), { opened: 'new' })
+    assert.deepEqual(JSON.parse(readFileSync(paths.identityPath, 'utf8')), { v: 1, userId: READER_UPPER })
+    assert.deepEqual(c.openLaneFolders({ paths, userId: READER_UPPER, fs: nodeFs }), { opened: 'existing' })
     // A folder whose identity names somebody else is refused.
-    writeFileSync(paths.identityPath, JSON.stringify({ v: 1, userId: ANA_LOWER }))
-    assert.throws(() => c.openLaneFolders({ paths, userId: ANA_UPPER, fs: nodeFs }), (e: any) => e.code === 'lane_identity_mismatch')
+    writeFileSync(paths.identityPath, JSON.stringify({ v: 1, userId: READER_LOWER }))
+    assert.throws(() => c.openLaneFolders({ paths, userId: READER_UPPER, fs: nodeFs }), (e: any) => e.code === 'lane_identity_mismatch')
     // The owner's scans read the person from the identity, checked against the name.
-    writeFileSync(paths.identityPath, JSON.stringify({ v: 1, userId: ANA_UPPER }))
-    assert.equal(c.laneFolderOwner({ peopleDir: paths.peopleDir, name: paths.laneKey, fs: nodeFs }), ANA_UPPER)
-    writeFileSync(paths.identityPath, JSON.stringify({ v: 1, userId: ANA_LOWER }))
+    writeFileSync(paths.identityPath, JSON.stringify({ v: 1, userId: READER_UPPER }))
+    assert.equal(c.laneFolderOwner({ peopleDir: paths.peopleDir, name: paths.laneKey, fs: nodeFs }), READER_UPPER)
+    writeFileSync(paths.identityPath, JSON.stringify({ v: 1, userId: READER_LOWER }))
     assert.equal(c.laneFolderOwner({ peopleDir: paths.peopleDir, name: paths.laneKey, fs: nodeFs }), null, 'an identity that does not hash to the name is nobody')
   } finally { h.done() }
 })
@@ -81,13 +81,13 @@ test('a lane folder is opened only for the person its identity names', () => {
 test('an earlier version\'s folder moves under the key when it is unambiguously this person\'s, with its state', () => {
   const h = home()
   try {
-    const paths = c.lanePaths({ home: h.root, assistantId: AGENT, userId: ANA_UPPER })
+    const paths = c.lanePaths({ home: h.root, assistantId: AGENT, userId: READER_UPPER })
     mkdirSync(join(paths.legacyLaneDir, 'work'), { recursive: true })
-    writeFileSync(join(paths.legacyLaneDir, 'session-id'), 'pin-of-ana')
+    writeFileSync(join(paths.legacyLaneDir, 'session-id'), 'pin-of-reader')
     mkdirSync(paths.legacyStateDir, { recursive: true })
     writeFileSync(join(paths.legacyStateDir, 'cursor.json'), '{"c":1}')
-    assert.deepEqual(c.openLaneFolders({ paths, userId: ANA_UPPER, fs: nodeFs }), { opened: 'migrated' })
-    assert.equal(readFileSync(paths.sessionIdPath, 'utf8'), 'pin-of-ana')
+    assert.deepEqual(c.openLaneFolders({ paths, userId: READER_UPPER, fs: nodeFs }), { opened: 'migrated' })
+    assert.equal(readFileSync(paths.sessionIdPath, 'utf8'), 'pin-of-reader')
     assert.equal(readFileSync(paths.cursorPath, 'utf8'), '{"c":1}')
     assert.equal(existsSync(paths.legacyLaneDir), false)
   } finally { h.done() }
@@ -97,15 +97,15 @@ test('a keyed folder made early (the stopped lane\'s memory) still takes in an u
   const h = home()
   try {
     const { resolveLaneMemoryFolder } = await import('../lib/lane-memory-rpc.ts')
-    const paths = c.lanePaths({ home: h.root, assistantId: AGENT, userId: ANA_UPPER })
+    const paths = c.lanePaths({ home: h.root, assistantId: AGENT, userId: READER_UPPER })
     mkdirSync(join(paths.legacyLaneDir, 'work', 'memory'), { recursive: true })
-    writeFileSync(join(paths.legacyLaneDir, 'work', 'memory', 'MEMORY.md'), 'ana remembers')
-    writeFileSync(join(paths.legacyLaneDir, 'session-id'), 'pin-of-ana')
+    writeFileSync(join(paths.legacyLaneDir, 'work', 'memory', 'MEMORY.md'), 'reader remembers')
+    writeFileSync(join(paths.legacyLaneDir, 'session-id'), 'pin-of-reader')
     // The owner's daemon answers a memory frame before the lane ever launched again.
     assert.equal((resolveLaneMemoryFolder(paths) as any).ok, true)
-    assert.deepEqual(c.openLaneFolders({ paths, userId: ANA_UPPER, fs: nodeFs }), { opened: 'migrated' })
-    assert.equal(readFileSync(paths.sessionIdPath, 'utf8'), 'pin-of-ana')
-    assert.equal(readFileSync(join(paths.memoryDir, 'MEMORY.md'), 'utf8'), 'ana remembers')
+    assert.deepEqual(c.openLaneFolders({ paths, userId: READER_UPPER, fs: nodeFs }), { opened: 'migrated' })
+    assert.equal(readFileSync(paths.sessionIdPath, 'utf8'), 'pin-of-reader')
+    assert.equal(readFileSync(join(paths.memoryDir, 'MEMORY.md'), 'utf8'), 'reader remembers')
     assert.equal(existsSync(paths.legacyLaneDir), false)
   } finally { h.done() }
 })
@@ -115,23 +115,23 @@ test('a moved lane keeps its conversation: the transcript is found under the new
   try {
     const { moveLaneTranscripts } = await import('../lib/lane-supervisor.mjs')
     const { sessionTranscriptPath } = await import('../bin/hoai-core.mjs')
-    const paths = c.lanePaths({ home: h.root, assistantId: AGENT, userId: ANA_UPPER })
+    const paths = c.lanePaths({ home: h.root, assistantId: AGENT, userId: READER_UPPER })
     const oldWork = join(paths.legacyLaneDir, 'work')
     const PIN = '0b9e1a52-1111-4c2d-9a3b-3c4d5e6f7a8b'
     const config = join(h.root, 'owner-claude')
     for (const cwd of [oldWork, join(oldWork, '.hoai', 'threads', '501')]) {
       const t = sessionTranscriptPath(h.root, cwd, PIN, config)
       mkdirSync(join(t, '..'), { recursive: true })
-      writeFileSync(t, '{"session":"ana"}\n')
+      writeFileSync(t, '{"session":"reader"}\n')
     }
     // A project of a sibling folder that only shares the prefix is not the lane's.
     const sibling = sessionTranscriptPath(h.root, `${oldWork}2`, PIN, config)
     mkdirSync(join(sibling, '..'), { recursive: true })
     writeFileSync(sibling, 'x')
     mkdirSync(oldWork, { recursive: true })
-    assert.deepEqual(c.openLaneFolders({ paths, userId: ANA_UPPER, fs: nodeFs }), { opened: 'migrated' })
+    assert.deepEqual(c.openLaneFolders({ paths, userId: READER_UPPER, fs: nodeFs }), { opened: 'migrated' })
     assert.equal(moveLaneTranscripts({ fs: nodeFs, home: h.root, fromWorkDir: oldWork, toWorkDir: paths.workDir, configDirs: [paths.configDir, config] }), 2)
-    assert.equal(readFileSync(sessionTranscriptPath(h.root, paths.workDir, PIN, config), 'utf8'), '{"session":"ana"}\n', 'the supervisor will --resume it')
+    assert.equal(readFileSync(sessionTranscriptPath(h.root, paths.workDir, PIN, config), 'utf8'), '{"session":"reader"}\n', 'the supervisor will --resume it')
     assert.ok(existsSync(sessionTranscriptPath(h.root, join(paths.workDir, '.hoai', 'threads', '501'), PIN, config)))
     assert.ok(existsSync(sibling), 'the sibling project stays')
     // Both callers that open a lane's folders do what a move owes through one helper (the sweep's run is tested below).
@@ -143,10 +143,10 @@ test('a moved lane keeps its conversation: the transcript is found under the new
   } finally { h.done() }
 })
 
-/** An earlier version's lane of Ana: its pinned transcript (and a thread's) under the old working folder, and saved thread state. */
+/** An earlier version's lane of Reader: its pinned transcript (and a thread's) under the old working folder, and saved thread state. */
 async function legacyLaneOfAna(root: string) {
   const { sessionTranscriptPath } = await import('../bin/hoai-core.mjs')
-  const paths = c.lanePaths({ home: root, assistantId: AGENT, userId: ANA_UPPER })
+  const paths = c.lanePaths({ home: root, assistantId: AGENT, userId: READER_UPPER })
   const oldWork = join(paths.legacyLaneDir, 'work')
   const PIN = '0b9e1a52-2222-4c2d-9a3b-3c4d5e6f7a8b'
   const config = join(root, 'owner-claude')
@@ -155,7 +155,7 @@ async function legacyLaneOfAna(root: string) {
   for (const cwd of [oldWork, join(oldWork, '.hoai', 'threads', '501')]) {
     const t = sessionTranscriptPath(root, cwd, PIN, config)
     mkdirSync(join(t, '..'), { recursive: true })
-    writeFileSync(t, '{"session":"ana"}\n')
+    writeFileSync(t, '{"session":"reader"}\n')
   }
   mkdirSync(join(paths.legacyStateDir, 'threads'), { recursive: true })
   writeFileSync(join(paths.legacyStateDir, 'threads', '501.json'), JSON.stringify({ cwd: join(oldWork, '.hoai', 'threads', '501') }))
@@ -166,20 +166,20 @@ async function legacyLaneOfAna(root: string) {
 test('a lane folder the owner\'s sweep moves under its key keeps its conversation, and its old thread state is set aside', async () => {
   const h = home()
   try {
-    const ana = await legacyLaneOfAna(h.root)
+    const reader = await legacyLaneOfAna(h.root)
     const lines: string[] = []
     // Nobody runs this lane: the owner's drain tick moves it, as on every upgrade.
-    o.sweepUnsafePersonLanes({ assistantId: AGENT, home: h.root, ownerUserId: 'user_owner', ownerConfigDir: ana.config, fs: nodeFs, isSupervised: () => null, log: (l: string) => lines.push(l) })
-    assert.equal(existsSync(ana.paths.legacyLaneDir), false, 'the folder moved')
-    assert.equal(readFileSync(ana.paths.sessionIdPath, 'utf8'), ana.PIN)
-    assert.equal(readFileSync(ana.at(ana.paths.workDir), 'utf8'), '{"session":"ana"}\n', 'the pinned session is found under the new working folder')
-    assert.ok(existsSync(ana.at(join(ana.paths.workDir, '.hoai', 'threads', '501'))), 'and the thread\'s')
-    assert.equal(existsSync(ana.at(ana.oldWork)), false)
-    assert.equal(existsSync(join(ana.paths.stateDir, 'threads')), false, 'thread state naming the old folders is set aside')
-    assert.equal(nodeFs.readdirSync(join(ana.paths.lanesStateDir, '.quarantine')).filter((n) => n.includes('-threads-')).length, 1)
+    o.sweepUnsafePersonLanes({ assistantId: AGENT, home: h.root, ownerUserId: 'user_owner', ownerConfigDir: reader.config, fs: nodeFs, isSupervised: () => null, log: (l: string) => lines.push(l) })
+    assert.equal(existsSync(reader.paths.legacyLaneDir), false, 'the folder moved')
+    assert.equal(readFileSync(reader.paths.sessionIdPath, 'utf8'), reader.PIN)
+    assert.equal(readFileSync(reader.at(reader.paths.workDir), 'utf8'), '{"session":"reader"}\n', 'the pinned session is found under the new working folder')
+    assert.ok(existsSync(reader.at(join(reader.paths.workDir, '.hoai', 'threads', '501'))), 'and the thread\'s')
+    assert.equal(existsSync(reader.at(reader.oldWork)), false)
+    assert.equal(existsSync(join(reader.paths.stateDir, 'threads')), false, 'thread state naming the old folders is set aside')
+    assert.equal(nodeFs.readdirSync(join(reader.paths.lanesStateDir, '.quarantine')).filter((n) => n.includes('-threads-')).length, 1)
     // The person's next wake: the supervisor's own open has nothing left to do, and nothing is owed.
     const carry: any = await import('../lib/lane-carry.mjs')
-    assert.deepEqual(carry.openLaneFoldersCarried({ paths: ana.paths, userId: ANA_UPPER, fs: nodeFs, home: h.root, ownerConfigDir: ana.config }), { opened: 'existing', carried: null })
+    assert.deepEqual(carry.openLaneFoldersCarried({ paths: reader.paths, userId: READER_UPPER, fs: nodeFs, home: h.root, ownerConfigDir: reader.config }), { opened: 'existing', carried: null })
     assert.ok(lines.some((l) => /migrated/.test(l)), lines.join('\n'))
   } finally { h.done() }
 })
@@ -187,42 +187,42 @@ test('a lane folder the owner\'s sweep moves under its key keeps its conversatio
 test('a transcript move that failed after the folder moved is tried again at the next open', async () => {
   const h = home()
   try {
-    const ana = await legacyLaneOfAna(h.root)
+    const reader = await legacyLaneOfAna(h.root)
     const carry: any = await import('../lib/lane-carry.mjs')
-    const projects = join(ana.config, 'projects')
+    const projects = join(reader.config, 'projects')
     // The disk refuses the project folder's rename the first time only.
     let refuse = true
     const flaky = { ...nodeFs, renameSync: (from: any, to: any) => {
       if (refuse && String(from).startsWith(projects)) { refuse = false; throw Object.assign(new Error('busy'), { code: 'EBUSY' }) }
       return nodeFs.renameSync(from, to)
     } }
-    assert.throws(() => carry.openLaneFoldersCarried({ paths: ana.paths, userId: ANA_UPPER, fs: flaky, home: h.root, ownerConfigDir: ana.config }), /busy/)
-    assert.equal(existsSync(ana.paths.legacyLaneDir), false, 'the folder itself moved and its identity is written')
+    assert.throws(() => carry.openLaneFoldersCarried({ paths: reader.paths, userId: READER_UPPER, fs: flaky, home: h.root, ownerConfigDir: reader.config }), /busy/)
+    assert.equal(existsSync(reader.paths.legacyLaneDir), false, 'the folder itself moved and its identity is written')
     // The next open answers existing, and the move it owed runs now.
-    const again = carry.openLaneFoldersCarried({ paths: ana.paths, userId: ANA_UPPER, fs: nodeFs, home: h.root, ownerConfigDir: ana.config })
+    const again = carry.openLaneFoldersCarried({ paths: reader.paths, userId: READER_UPPER, fs: nodeFs, home: h.root, ownerConfigDir: reader.config })
     assert.equal(again.opened, 'existing')
     assert.equal(again.carried, 2)
-    assert.equal(readFileSync(ana.at(ana.paths.workDir), 'utf8'), '{"session":"ana"}\n')
-    assert.equal(existsSync(join(ana.paths.stateDir, 'threads')), false)
+    assert.equal(readFileSync(reader.at(reader.paths.workDir), 'utf8'), '{"session":"reader"}\n')
+    assert.equal(existsSync(join(reader.paths.stateDir, 'threads')), false)
     // Once done, nothing is owed any more.
-    assert.deepEqual(carry.openLaneFoldersCarried({ paths: ana.paths, userId: ANA_UPPER, fs: nodeFs, home: h.root, ownerConfigDir: ana.config }), { opened: 'existing', carried: null })
+    assert.deepEqual(carry.openLaneFoldersCarried({ paths: reader.paths, userId: READER_UPPER, fs: nodeFs, home: h.root, ownerConfigDir: reader.config }), { opened: 'existing', carried: null })
   } finally { h.done() }
 })
 
 test('an earlier version\'s folder that may be another person\'s is quarantined, never used', () => {
   const h = home()
   try {
-    const paths = c.lanePaths({ home: h.root, assistantId: AGENT, userId: ANA_LOWER })
-    // On a folding disk the folder that opens for user_ana is user_Ana's; modelled here by its spelling on disk.
-    const fakeFs = { ...nodeFs, readdirSync: (dir: any, ...rest: any[]) => (String(dir) === paths.peopleDir ? [ANA_UPPER] : (nodeFs.readdirSync as any)(dir, ...rest)) }
+    const paths = c.lanePaths({ home: h.root, assistantId: AGENT, userId: READER_LOWER })
+    // On a folding disk the folder that opens for user_reader is user_Reader's; modelled here by its spelling on disk.
+    const fakeFs = { ...nodeFs, readdirSync: (dir: any, ...rest: any[]) => (String(dir) === paths.peopleDir ? [READER_UPPER] : (nodeFs.readdirSync as any)(dir, ...rest)) }
     mkdirSync(join(paths.legacyLaneDir, 'work'), { recursive: true })
     writeFileSync(join(paths.legacyLaneDir, 'session-id'), 'pin-of-the-other')
-    assert.deepEqual(c.openLaneFolders({ paths, userId: ANA_LOWER, fs: fakeFs }), { opened: 'quarantined' })
+    assert.deepEqual(c.openLaneFolders({ paths, userId: READER_LOWER, fs: fakeFs }), { opened: 'quarantined' })
     assert.equal(existsSync(paths.sessionIdPath), false, 'the other person\'s pin is not this lane\'s')
     assert.ok(nodeFs.readdirSync(join(paths.peopleDir, '.quarantine')).length === 1)
     // A legacy folder beside an existing keyed lane is quarantined too.
     mkdirSync(join(paths.legacyLaneDir, 'work'), { recursive: true })
-    assert.deepEqual(c.openLaneFolders({ paths, userId: ANA_LOWER, fs: nodeFs }), { opened: 'quarantined' })
+    assert.deepEqual(c.openLaneFolders({ paths, userId: READER_LOWER, fs: nodeFs }), { opened: 'quarantined' })
     assert.equal(existsSync(paths.legacyLaneDir), false)
   } finally { h.done() }
 })
@@ -230,25 +230,25 @@ test('an earlier version\'s folder that may be another person\'s is quarantined,
 test('the owner\'s scans find keyed folders by identity and legacy folders by name; a revoke reaches a legacy folder', () => {
   const h = home()
   try {
-    const keyed = c.lanePaths({ home: h.root, assistantId: AGENT, userId: ANA_UPPER })
-    c.openLaneFolders({ paths: keyed, userId: ANA_UPPER, fs: nodeFs })
-    const ben = c.lanePaths({ home: h.root, assistantId: AGENT, userId: 'user_Ben' })
-    mkdirSync(ben.legacyLaneDir, { recursive: true })
+    const keyed = c.lanePaths({ home: h.root, assistantId: AGENT, userId: READER_UPPER })
+    c.openLaneFolders({ paths: keyed, userId: READER_UPPER, fs: nodeFs })
+    const visitor = c.lanePaths({ home: h.root, assistantId: AGENT, userId: 'user_Visitor' })
+    mkdirSync(visitor.legacyLaneDir, { recursive: true })
     const found = o.laneFoldersIn(keyed.peopleDir, nodeFs).map((f: any) => [f.userId, f.legacy]).sort()
-    assert.deepEqual(found, [[ANA_UPPER, false], ['user_Ben', true]])
-    const handled = o.handleLaneRevoked({ assistantId: AGENT, actorUserId: 'user_Ben', reason: 'paused' }, { assistantId: AGENT, home: h.root, ownerUserId: 'user_owner', log: () => {}, fs: nodeFs })
+    assert.deepEqual(found, [[READER_UPPER, false], ['user_Visitor', true]])
+    const handled = o.handleLaneRevoked({ assistantId: AGENT, actorUserId: 'user_Visitor', reason: 'paused' }, { assistantId: AGENT, home: h.root, ownerUserId: 'user_owner', log: () => {}, fs: nodeFs })
     assert.equal(handled, true)
-    assert.ok(existsSync(join(ben.legacyLaneDir, 'stop-request.json')), 'the old supervisor reads its stop where it runs')
+    assert.ok(existsSync(join(visitor.legacyLaneDir, 'stop-request.json')), 'the old supervisor reads its stop where it runs')
   } finally { h.done() }
 })
 
 test('the file floor: the own key and the exact id are the person\'s own lane; a case variant of the id never is', () => {
-  const key = c.laneUserKey(ANA_LOWER)
-  const own = (p: string) => !lanePathIsSecret(p, { actorUserId: ANA_LOWER })
+  const key = c.laneUserKey(READER_LOWER)
+  const own = (p: string) => !lanePathIsSecret(p, { actorUserId: READER_LOWER })
   assert.equal(own(`/Users/owner/.bgos-agent/1076/people/${key}/work/notes.md`), true, 'the keyed lane')
-  assert.equal(own(`/Users/owner/.bgos-agent/1076/people/${ANA_LOWER}/work/notes.md`), true, 'the exact id (the shared case list)')
-  assert.equal(own(`/Users/owner/.bgos-agent/1076/people/${ANA_UPPER}/work/notes.md`), false, 'another person who differs only by case')
-  assert.equal(own(`/Users/owner/.bgos-agent/1076/people/${c.laneUserKey(ANA_UPPER)}/work/notes.md`), false, 'the other person\'s key')
+  assert.equal(own(`/Users/owner/.bgos-agent/1076/people/${READER_LOWER}/work/notes.md`), true, 'the exact id (the shared case list)')
+  assert.equal(own(`/Users/owner/.bgos-agent/1076/people/${READER_UPPER}/work/notes.md`), false, 'another person who differs only by case')
+  assert.equal(own(`/Users/owner/.bgos-agent/1076/people/${c.laneUserKey(READER_UPPER)}/work/notes.md`), false, 'the other person\'s key')
   assert.equal(own(`/Users/owner/.bgos-agent/1076/people/${key.toUpperCase()}/work/notes.md`), true, 'the key read case folded is still the key (a folding disk opens the same folder)')
 })
 

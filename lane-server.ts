@@ -87,7 +87,8 @@ import {
 import { HEARD_REACTIONS_CAPABILITY, reactionCard, REACTION_GUIDANCE } from './lib/heard-reaction.ts'
 import { heartbeatToolPolicy, laneMePolicy, readLaneChoices, readToolPolicy } from './lib/lane-policy.mjs'
 import { LaneBrowserRelay, LaneBrowserTools, type LaneHttp } from './lib/lane-browser.ts'
-import { laneRevokedProfileCleanup } from './lib/person-browser-profile.mjs'
+import { queueAccessChange, browserNoticePath } from './lib/person-access.mjs'
+import { shareEndedReason } from './lib/person-browser-profile.mjs'
 import {
   laneChoiceQuestionFor,
   launchedFacts,
@@ -149,6 +150,7 @@ import {
   type LaneInboxState,
   type StoredLaneSession,
 } from './lib/lane-daemon.ts'
+import { behindLaneHead, eventKey, eventKind, pickUpLaneDeliveries, type Envelope, type LaneKind } from './lib/lane-routing.ts'
 import { ClaudeLoginWatcher } from './lib/claude-login.ts'
 import { carriesLoginGrant } from './lib/daemon-command-sender.ts'
 import { getFileCategory, guessOutboundMime, unsupportedFileMessage } from './lib/message-text.ts'
@@ -509,9 +511,6 @@ const claudeReady = new LaneClaudeReady({ ping: () => mcp.ping(), setTimer: (fn,
 // tools by name only then, lib/lane-policy.mjs laneBrowserAllowAdditions).
 // Every call goes out with the lane session (laneFetch), never the pairing.
 
-/** The chat of the last turn handed to Claude: where a fill that waits tells the person. */
-let lastTurnChatId: string | null = null
-
 const laneHttp: LaneHttp = {
   get: async (path, timeoutMs) => {
     if (!(await ensureSession())) throw new LaneHttpError(401, 'no lane session')
@@ -560,7 +559,7 @@ const LANE_BROWSER_LIST_WAIT_MS = 15_000
 mcp.setRequestHandler(ListToolsRequestSchema, async () => {
   claudeReady.noteToolsListed()
   const browser = await Promise.race([
-    laneBrowser.list().catch((err) => { log(`browser tools unreadable: ${err instanceof Error ? err.message : String(err)}`); return laneBrowser.current() }),
+    laneBrowser.list().catch((err) => { log(`browser tools unreadable`); return laneBrowser.current() }),
     new Promise<ReturnType<typeof laneBrowser.current>>((resolve) => { setTimeout(() => resolve(laneBrowser.current()), LANE_BROWSER_LIST_WAIT_MS).unref?.() }),
   ])
   return { tools: [...LANE_TOOLS.map((t) => ({ ...t })), ...browser] }
@@ -569,18 +568,20 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => {
 mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
   if (laneBrowser.handles(req.params.name)) {
     // Whose chat this call belongs to, read once, now, before anything awaits.
-    const callChatId = lastTurnChatId
+    const callChatId = deliveredChats.size === 1 ? [...deliveredChats][0]! : null
     lastActivityAtMs = Date.now()
     writeLaneState()
     try {
       return await laneBrowser.call(req.params.name, req.params.arguments, { chatId: callChatId })
+    } catch {
+      return { content: [{ type: 'text' as const, text: 'The browser could not complete this request.' }], isError: true }
     } finally {
       lastActivityAtMs = Date.now()
       writeLaneState()
     }
   }
   if (req.params.name !== 'reply') {
-    return { content: [{ type: 'text' as const, text: `Unknown tool: ${req.params.name}` }], isError: true }
+    return { content: [{ type: 'text' as const, text: 'This tool is unavailable.' }], isError: true }
   }
   const checked = checkLaneReply(req.params.arguments, { workDir: CFG.workDir, realpath: (p) => realpathSync.native(p), deliveredChats, probeCase: true })
   if (!checked.ok) return { content: [{ type: 'text' as const, text: checked.message }], isError: true }
@@ -630,7 +631,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
     lastActivityAtMs = Date.now()
     writeLaneState()
     if (err instanceof LaneHttpError) {
-      log(`reply refused by the backend: ${err.status} ${err.body.slice(0, 200)}`)
+      log(`reply refused by the backend: ${err.status}`)
       const refusedForLanes = err.status === 403
       return {
         content: [{
@@ -642,9 +643,96 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
         isError: true,
       }
     }
-    return { content: [{ type: 'text' as const, text: err instanceof Error ? err.message : String(err) }], isError: true }
+    return { content: [{ type: 'text' as const, text: 'The reply could not be sent. Check the attachment and try again.' }], isError: true }
   }
 })
+
+// Socket, poll and the owner's verified handoffs share one line per chat.
+// The key of a correction includes its revision. Its quoted words never run
+// as a slash command. Receipts survive reconnects and process restarts.
+const lines = new Map<string, Promise<void>>()
+const deliveryDir = join(HOME, '.bgos-agent', String(LANE.assistantId), 'lane-delivery')
+const deferredPath = join(CFG.stateDir, 'waiting-for-earlier.json')
+const deferred = new Map<string, Envelope>((readJson(deferredPath) as [string, Envelope][] | null) ?? [])
+const receiptsPath = join(CFG.stateDir, 'delivery-receipts.json')
+const receipts = new Set<string>((readJson(receiptsPath) as string[] | null) ?? [])
+function receive(raw: unknown, transport: 'lane-socket' | 'lane-poll', kind: LaneKind = 'message', opts: { backlog?: boolean; reoffer?: boolean } = {}): Promise<void> {
+  const gate = laneDeliveryGate(raw, LANE)
+  if (!gate.deliver) return Promise.resolve()
+  const d = gate.delivery
+  const frame = d.raw as Record<string, any>
+  kind = eventKind(kind, frame)
+  const envelope = { chatId: d.chatId, messageId: d.messageId, kind, raw: frame }
+  const key = eventKey(envelope)
+  if (behindLaneHead(deliveryDir, envelope)) {
+    if (!deferred.has(key)) {
+      deferred.set(key, envelope)
+      writePrivateJson(deferredPath, [...deferred])
+    }
+    return Promise.resolve()
+  }
+  const run = async () => {
+    if (ending) throw new Error('Lane stopped')
+    // The message path records older rows as handled across a /new boundary.
+    if (kind === 'message') return deliverRaw(raw, transport, opts)
+    if (d.messageId < (inbox.newFrom ?? 0) || receipts.has(key)) return
+    const card = buildLaneChannelEvent(d, LANE, transport)
+    if (kind === 'reaction') {
+      const reaction = reactionCard(frame, LANE.assistantId)
+      if (!reaction || reaction.meta.user_id !== LANE.userId) return
+      Object.assign(card, reaction)
+    } else if (kind === 'tap') {
+      const answer = frame.answerPayload ?? frame.answer_payload
+      const tapper = answer?.answeredByUserId ?? answer?.answered_by_user_id
+      if (tapper !== LANE.userId) return
+      card.content = 'Button answer: ' + String(answer.buttonText ?? answer.button_text ?? answer.customText ?? answer.callbackData ?? '')
+      card.meta.event_type = 'button_clicked'
+    } else {
+      card.content = '[Message edited. This replaces the earlier text.]\n' + card.content.split('\n').map(line => '> ' + line).join('\n')
+      card.meta.event_type = 'message_edited'
+      card.meta.replaces_message_id = String(d.messageId)
+    }
+    await claudeReady.whenReady()
+    if (ending) throw new Error('Lane stopped')
+    deliveredChats.add(d.chatId)
+    await mcp.notification({ method: 'notifications/claude/channel', params: card })
+    receipts.add(key)
+    if (receipts.size > 4096) receipts.delete(receipts.values().next().value!)
+    writePrivateJson(receiptsPath, [...receipts])
+    lastActivityAtMs = Date.now()
+    writeLaneState()
+    if (kind === 'edit') await ackDelivery(d.messageId)
+  }
+  const next = (lines.get(d.chatId) ?? Promise.resolve()).then(run, run)
+  lines.set(d.chatId, next)
+  return next.then(() => {
+    if (deferred.delete(key)) writePrivateJson(deferredPath, [...deferred])
+  }).finally(() => { if (lines.get(d.chatId) === next) lines.delete(d.chatId) })
+}
+
+let pickingUp = false
+async function pickUp() {
+  if (ending || pickingUp || !session) return
+  pickingUp = true
+  try {
+    try {
+      const notice = browserNoticePath({ agentRoot: join(HOME, '.bgos-agent'), ...LANE })
+      if (deliveredChats.size && existsSync(notice)) {
+        await laneFetch('POST', 'send-message', {
+          chatId: Number([...deliveredChats][0]), assistantId: Number(LANE.assistantId), sender: 'assistant',
+          text: 'Access changed, so this browser was deleted. Its other sign-ins are gone too.',
+          sentDate: new Date().toISOString(), files: [], options: [], hasAttachment: false,
+        })
+        unlinkSync(notice)
+      }
+    } catch { log('A browser removal notice will be retried.') }
+    await pickUpLaneDeliveries(deliveryDir, LANE, row => receive(row.raw, 'lane-poll', row.kind))
+    for (const row of deferred.values()) {
+      if (!behindLaneHead(deliveryDir, row)) await receive(row.raw, 'lane-poll', row.kind)
+    }
+  } catch { log('A pending handoff will be retried.') }
+  finally { pickingUp = false }
+}
 
 async function deliverRaw(raw: unknown, transport: 'lane-socket' | 'lane-poll', opts: { backlog?: boolean; reoffer?: boolean } = {}): Promise<void> {
   const gate = laneDeliveryGate(raw, LANE)
@@ -707,7 +795,6 @@ async function deliverRaw(raw: unknown, transport: 'lane-socket' | 'lane-poll', 
   await claudeReady.whenReady()
   // Only now is the chat one `reply` may write to: the turn is Claude's.
   deliveredChats.add(d.chatId)
-  lastTurnChatId = d.chatId
   await mcp.notification({ method: 'notifications/claude/channel', params: { content: event.content, meta: event.meta } })
   inFlightChats.add(d.chatId)
   if (!inFlight) inFlightSinceMs = Date.now()
@@ -988,8 +1075,11 @@ async function poll(): Promise<void> {
       // Only a turn the inbox held at launch, and not yet handed over in
       // this life, is re-offered (LaneDeliveryClaims).
       const reoffer = boot && claims.mayReoffer(r.d.messageId)
-      if (fresh.has(r.d.messageId) || reoffer) {
-        await deliverRaw(r.raw, 'lane-poll', { backlog: boot, reoffer })
+      const frame = r.raw as Record<string, unknown>
+      if (frame.answerPayload || frame.answer_payload) {
+        await receive(r.raw, 'lane-poll', 'tap')
+      } else if (fresh.has(r.d.messageId) || reoffer || frame.editedAt || frame.edited_at) {
+        await receive(r.raw, 'lane-poll', 'message', { backlog: boot, reoffer })
       }
       inbox = inboxAdvanceCursor(inbox, r.d.messageId)
     }
@@ -1095,31 +1185,20 @@ function connectSocket(): void {
     }
   })
   socket.on('connect_error', (err) => log(`lane socket connect error: ${err?.message ?? String(err)}`))
-  socket.on('inbound_reaction', (frame: unknown) => {
-    const card = reactionCard(frame, LANE.assistantId)
-    if (!card || !personLaneVerdict(frame, LANE).deliver) return
-    void claudeReady.whenReady().then(async () => {
-      if (ending || Number(card.meta.message_id) < (inbox.newFrom ?? 0)) return
-      deliveredChats.add(card.meta.chat_id)
-      await mcp.notification({ method: 'notifications/claude/channel', params: card })
-      lastActivityAtMs = Date.now()
-      writeLaneState()
-    }).catch((err) => log(`reaction delivery failed: ${String(err)}`))
-  })
-  socket.on('inbound_message', (payload: unknown) => {
-    void deliverRaw(payload, 'lane-socket').catch((err) => log(`socket delivery failed: ${String(err)}`))
-  })
+  for (const [event, kind] of [['inbound_message', 'message'], ['message_edited', 'edit'], ['buttons_answered', 'tap'], ['inbound_reaction', 'reaction']] as const) {
+    socket.on(event, (frame: unknown) => {
+      void receive(frame, 'lane-socket', kind).catch(() => log('Lane delivery failed.'))
+    })
+  }
   socket.on('lane_revoked', (frame: unknown) => {
-    if (frameIsMine(frame)) endLane('revoked')
-    // The share itself ended: this person's browser profile on this computer
-    // goes. Any other stop keeps it.
     if (!frameIsMine(frame)) return
-    try {
-      const removed = laneRevokedProfileCleanup(frame, LANE, join(HOME, '.bgos-agent'))
-      if (removed.length > 0) log('the share ended; this person\'s browser profile on this computer was deleted')
-    } catch (err) {
-      log(`the browser profile could not be deleted: ${err instanceof Error ? err.message : String(err)}`)
+    if (shareEndedReason((frame as any).reason)) {
+      try {
+        queueAccessChange({ agentRoot: join(HOME, '.bgos-agent'), assistantId: LANE.assistantId,
+          frame: { assistantId: LANE.assistantId, userId: LANE.userId, all: true, origins: [] } })
+      } catch { log('Browser cleanup could not be queued.') }
     }
+    endLane('revoked')
   })
   socket.on('lane_refresh_ticket', (frame: unknown) => {
     if (!frameIsMine(frame)) return
@@ -1275,6 +1354,7 @@ writeLaneState()
 
 function startLoops(): void {
   connectSocket()
+  timers.push(setInterval(() => void pickUp(), 300))
   timers.push(setInterval(() => void poll(), 30_000))
   timers.push(setInterval(() => void heartbeat(), 60_000))
   timers.push(setInterval(checkLogin, 5_000))

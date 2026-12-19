@@ -339,8 +339,8 @@
  *                       Vault share option only on such an agent.
  *                       lane_threads is kept.
  *
- * Token grammar is the backend's: /^[a-z][a-z0-9_]{0,63}$/, at most 32
- * entries (backend/src/dto/integrations/pair-exchange.dto.ts). The base is
+ * The connector tests enforce /^[a-z][a-z0-9_]{0,63}$/ and at most 64
+ * entries (test/declared-capabilities.test.ts). The base is
  * frozen so no call site can push onto it at runtime, and the answer is a
  * fresh array each call, so a caller that mutates what it was given cannot
  * poison the next beat; test/declared-capabilities.test.ts holds all of it in

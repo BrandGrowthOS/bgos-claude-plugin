@@ -109,6 +109,7 @@ function rig() {
     updateDrainMode: false, lockHeld: true,
     humanMessageEdits: { isChatDeleted: () => false },
     lanesOnForThisAgent: false, chatOwnership: { isOthers: () => false }, mainChatIds: [], groupChatIds: new Set<string>(), meetingChatIds: new Set<string>(),
+    holdLaneRow: (_kind: string, _chat: string, _id: number, raw: unknown) => !ownerLaneVerdict(raw).deliver,
     ownerAnnounceRefused, ownerLaneVerdict, noteLaneMisroute: () => {},
     routeGroupStreamTap: () => false, routeGroupPollTaps: () => undefined,
     log: () => {}, trackMessageOperation: (op: () => Promise<void>) => op(),

@@ -24,7 +24,7 @@ import { sessionTranscriptPath } from '../bin/hoai-core.mjs'
 const c: any = core
 const o: any = owner
 const AGENT = '1076'
-const ANA = 'user_Ana'
+const READER = 'user_Reader'
 const server = readFileSync(join(import.meta.dirname, '..', 'server.ts'), 'utf8')
 
 /** server.ts's LANE_OWNER_DEPS, evaluated with this daemon's environment and home. */
@@ -47,18 +47,18 @@ test('the daemon\'s lane deps carry its CLAUDE_CONFIG_DIR, and the sweep carries
     const lines: string[] = []
     const deps = await daemonDeps({ CLAUDE_CONFIG_DIR: config }, root, lines)
     assert.equal(deps.ownerConfigDir, config)
-    // An earlier version's lane of Ana, its pinned session kept in the owner's config tree.
-    const paths = c.lanePaths({ home: root, assistantId: AGENT, userId: ANA })
+    // An earlier version's lane of Reader, its pinned session kept in the owner's config tree.
+    const paths = c.lanePaths({ home: root, assistantId: AGENT, userId: READER })
     const oldWork = join(paths.legacyLaneDir, 'work')
     const PIN = '0b9e1a52-3333-4c2d-9a3b-3c4d5e6f7a8b'
     mkdirSync(oldWork, { recursive: true })
     writeFileSync(join(paths.legacyLaneDir, 'session-id'), PIN)
     const before = sessionTranscriptPath(root, oldWork, PIN, config)
     mkdirSync(join(before, '..'), { recursive: true })
-    writeFileSync(before, '{"session":"ana"}\n')
+    writeFileSync(before, '{"session":"reader"}\n')
     // The daemon's drain tick, with its own deps (nobody runs this lane).
     o.sweepUnsafePersonLanes({ ...deps, fs: nodeFs, isSupervised: () => null })
-    assert.equal(readFileSync(sessionTranscriptPath(root, paths.workDir, PIN, config), 'utf8'), '{"session":"ana"}\n', 'found under the new working folder')
+    assert.equal(readFileSync(sessionTranscriptPath(root, paths.workDir, PIN, config), 'utf8'), '{"session":"reader"}\n', 'found under the new working folder')
     assert.equal(existsSync(before), false)
     assert.ok(lines.some((l) => /1 transcript folder\(s\) moved/.test(l)), lines.join('\n'))
   } finally { rmSync(root, { recursive: true, force: true }) }

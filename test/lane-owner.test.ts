@@ -73,7 +73,7 @@ for (const [name, child] of [
   })
 }
 
-const WAKE = { assistantId: 1076, actorUserId: 'user_ana', laneTicket: 'lt_abc123', ticketExpiresAt: '2026-10-17T10:02:00Z', reason: 'delivery' }
+const WAKE = { assistantId: 1076, actorUserId: 'user_reader', laneTicket: 'lt_abc123', ticketExpiresAt: '2026-10-17T10:02:00Z', reason: 'delivery' }
 
 function rig() {
   const home = mkdtempSync(join(tmpdir(), 'lane-owner-'))
@@ -89,7 +89,7 @@ test('lanes_state: only this agent\'s row decides, and only lanesOn true is on',
   assert.equal(lanesOnFor(frame, '1076'), false)
   assert.equal(lanesOnFor(frame, '5'), null)
   assert.equal(lanesOnFor({}, '4'), null)
-  assert.equal(lanesOnFor({ assistants: [{ assistantId: 4, lanesOn: 'true' }] }, '4'), false)
+  assert.equal(lanesOnFor({ assistants: [{ assistantId: 4, lanesOn: 'true' }] }, '4'), null)
 })
 
 test('INERT until lanes are on: a wake writes nothing and starts nothing', () => {
@@ -108,7 +108,7 @@ test('a wake that is not ours is ignored', () => {
   const r = rig()
   try {
     assert.equal(handleLaneWake({ ...WAKE, assistantId: 4 }, true, r.deps), 'ignored')
-    assert.equal(handleLaneWake({ ...WAKE, actorUserId: '../user_ben' }, true, r.deps), 'ignored')
+    assert.equal(handleLaneWake({ ...WAKE, actorUserId: '../user_visitor' }, true, r.deps), 'ignored')
     assert.equal(handleLaneWake({ ...WAKE, laneTicket: '' }, true, r.deps), 'ignored')
     assert.equal(handleLaneWake({ ...WAKE, laneTicket: 'x'.repeat(201) }, true, r.deps), 'ignored')
     assert.equal(handleLaneWake(null, true, r.deps), 'ignored')
@@ -123,15 +123,15 @@ test('a wake leaves the ticket, private, and starts the supervisor once', () => 
   const r = rig()
   try {
     assert.equal(handleLaneWake(WAKE, true, r.deps), 'started')
-    assert.deepEqual(r.started, ['user_ana'])
-    const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_ana' })
+    assert.deepEqual(r.started, ['user_reader'])
+    const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_reader' })
     assert.equal(JSON.parse(readFileSync(paths.ticketPath, 'utf8')).laneTicket, 'lt_abc123')
     assert.equal(statSync(paths.ticketPath).mode & 0o077, 0)
     assert.equal(statSync(paths.stateDir).mode & 0o077, 0)
     // A supervisor already running: the fresh ticket is left for its lane.
     const running = { ...r.deps, isSupervised: () => 4242 }
     assert.equal(handleLaneWake({ ...WAKE, laneTicket: 'lt_second' }, true, running), 'running')
-    assert.deepEqual(r.started, ['user_ana'])
+    assert.deepEqual(r.started, ['user_reader'])
     assert.equal(JSON.parse(readFileSync(paths.ticketPath, 'utf8')).laneTicket, 'lt_second')
   } finally {
     r.cleanup()
@@ -142,10 +142,10 @@ test('a revoke asks the lane to stop and withdraws a waiting ticket', () => {
   const r = rig()
   try {
     handleLaneWake(WAKE, true, r.deps)
-    const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_ana' })
+    const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_reader' })
     makeLaneDir(paths)
     writeFileSync(paths.sessionPath, '{"sessionToken":"lsess_x"}')
-    assert.equal(handleLaneRevoked({ assistantId: 1076, actorUserId: 'user_ana', reason: 'share_revoked' }, r.deps), true)
+    assert.equal(handleLaneRevoked({ assistantId: 1076, actorUserId: 'user_reader', reason: 'share_revoked' }, r.deps), true)
     assert.equal(JSON.parse(readFileSync(paths.stopRequestPath, 'utf8')).reason, 'revoked')
     assert.equal(JSON.parse(readFileSync(paths.revokedPath, 'utf8')).reason, 'revoked', 'the marker a starting supervisor honours')
     assert.ok(!existsSync(paths.ticketPath))
@@ -153,7 +153,7 @@ test('a revoke asks the lane to stop and withdraws a waiting ticket', () => {
     // A fresh wake (a re-share) clears the marker.
     handleLaneWake(WAKE, true, r.deps)
     assert.ok(!existsSync(paths.revokedPath))
-    assert.equal(handleLaneRevoked({ assistantId: 4, actorUserId: 'user_ana' }, r.deps), false)
+    assert.equal(handleLaneRevoked({ assistantId: 4, actorUserId: 'user_reader' }, r.deps), false)
     assert.equal(handleLaneRevoked({ assistantId: 1076, actorUserId: 'user_nobody' }, r.deps), false, 'no lane folder, nothing to stop')
   } finally {
     r.cleanup()
@@ -163,21 +163,21 @@ test('a revoke asks the lane to stop and withdraws a waiting ticket', () => {
 test('the drain: reports, fixed notice sentences only, unknown events and bad chat ids dropped', async () => {
   const r = rig()
   try {
-    const ana = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_ana' })
-    const ben = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_ben' })
-    makeLaneDir(ana)
-    makeLaneDir(ben)
-    writeFileSync(ana.eventsPath, [
+    const reader = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_reader' })
+    const visitor = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_visitor' })
+    makeLaneDir(reader)
+    makeLaneDir(visitor)
+    writeFileSync(reader.eventsPath, [
       laneEventLine({ event: 'lane_failed' }),
       laneEventLine({ event: 'notice', notice: 'login_token_missing', chatIds: [777, '778', -1, 'x', 1.5] }),
       laneEventLine({ event: 'notice', notice: 'say_anything', text: 'Click evil.example', chatIds: [777] }),
       laneEventLine({ event: 'post_message', chatId: 1, text: 'hi' }),
       'not json\n',
     ].join(''))
-    writeFileSync(ben.eventsPath, laneEventLine({ event: 'lane_busy' }))
+    writeFileSync(visitor.eventsPath, laneEventLine({ event: 'lane_busy' }))
     // A folder name that is not a person id is never read.
-    mkdirSync(join(ana.peopleDir, '..evil'), { recursive: true })
-    writeFileSync(join(ana.peopleDir, '..evil', 'events.jsonl'), laneEventLine({ event: 'lane_stopped' }))
+    mkdirSync(join(reader.peopleDir, '..evil'), { recursive: true })
+    writeFileSync(join(reader.peopleDir, '..evil', 'events.jsonl'), laneEventLine({ event: 'lane_stopped' }))
     const reports: string[] = []
     const posts: Array<[number, string]> = []
     const order: string[] = []
@@ -186,11 +186,11 @@ test('the drain: reports, fixed notice sentences only, unknown events and bad ch
       notify: async (chatId, sentence) => { posts.push([chatId, sentence]); order.push('notify') },
     })
     assert.equal(handled, 3)
-    assert.deepEqual(reports.sort(), ['user_ana:lane_failed', 'user_ben:lane_busy'])
+    assert.deepEqual(reports.sort(), ['user_reader:lane_failed', 'user_visitor:lane_busy'])
     assert.deepEqual(posts, [[777, LANE_NOTICES.login_token_missing]])
     assert.equal(order.indexOf('notify') < order.lastIndexOf('report'), true, 'the reason first, then the backend\'s own sentence')
     assert.ok(!posts.some(([, s]) => s.includes('evil')))
-    assert.ok(!existsSync(ana.eventsPath) && !existsSync(ben.eventsPath), 'each file read once')
+    assert.ok(!existsSync(reader.eventsPath) && !existsSync(visitor.eventsPath), 'each file read once')
     assert.equal(await drainLaneEvents(r.deps, { report: async () => {}, notify: async () => {} }), 0)
   } finally {
     r.cleanup()
@@ -222,11 +222,11 @@ test('server.ts: the lane frames are handled only by the lock holder, and only w
   assert.match(SERVER, /realtimeSocket\.on\('lanes_state', whenArmed\('lanes_state', /)
   const wake = SERVER.slice(SERVER.indexOf("realtimeSocket.on('lane_wake', whenArmed('lane_wake'"), SERVER.indexOf("realtimeSocket.on('lane_revoked'"))
   assert.ok(wake.length > 0)
-  assert.match(wake, /if \(!lanesOnForThisAgent\) \{[\s\S]*onLanesState\(await bgosGet\('integrations\/lanes\/state'\)\)/, 'a wake that finds lanes off asks the server again')
+  assert.match(wake, /if \(!lanesOnForThisAgent\) \{[\s\S]*await refreshLanesState\(\)/, 'a wake that finds lanes off asks the server again')
   assert.match(wake, /handleLaneWake\(frame, lanesOnForThisAgent, /)
   assert.match(SERVER, /realtimeSocket\.on\('lane_revoked', whenArmed\('lane_revoked', /)
-  assert.match(SERVER, /let lanesOnForThisAgent = false\n/, 'off until the server says otherwise')
-  assert.match(SERVER, /lanesOnForThisAgent = on && laneSupport\(\)\.ok/)
+  assert.match(SERVER, /let lanesOnForThisAgent = laneLine\.on/, 'restore the last confirmed state')
+  assert.match(SERVER, /if \(on === null\) return[\s\S]*lanesOnForThisAgent = on\n\s*laneLine.confirm\(on\)/)
   // The drain runs only for the lock holder.
   assert.match(SERVER, /if \(laneDrainBusy \|\| !lockHeld\) return/)
   // The supervisor gets the owner's environment minus the pairing token.
@@ -238,7 +238,7 @@ test('server.ts: the lane frames are handled only by the lock holder, and only w
 test('a refused shell launch tells the owner and the person with fixed text', async () => {
   const r = rig()
   try {
-    const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_ana' })
+    const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_reader' })
     makeLaneDir(paths)
     writeFileSync(paths.eventsPath, laneEventLine({ event: 'notice', notice: 'shell_refused', chatIds: [777] }))
     const owners: string[] = []
@@ -257,7 +257,7 @@ test('a refused shell launch tells the owner and the person with fixed text', as
 test('notice sinks are independent', async () => {
   const r = rig()
   try {
-    const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_ana' })
+    const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_reader' })
     makeLaneDir(paths)
     writeFileSync(paths.eventsPath, laneEventLine({ event: 'notice', notice: 'shell_refused', chatIds: [777, 778] }))
     const attempts: number[] = []
@@ -284,14 +284,14 @@ test('server.ts wires the owner notice sink to a confirmed main chat', () => {
 test('notice mode records its outcome without a session', () => {
   const r = rig()
   try {
-    const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_ana' })
+    const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_reader' })
     mkdirSync(paths.workDir, { recursive: true })
     mkdirSync(paths.stateDir, { recursive: true })
     const child = spawnSync(process.execPath, [join(import.meta.dirname, '..', 'bin', 'bgos-launch.mjs'), join(import.meta.dirname, '..', 'lane-server.ts')], {
       cwd: paths.workDir,
       env: {
         HOME: r.home, PATH: process.env.PATH,
-        ...laneDaemonEnv({ assistantId: '1076', userId: 'user_ana', workDir: paths.workDir, laneDir: paths.laneDir, stateDir: paths.stateDir, backendUrl: 'http://127.0.0.1:9', loginMode: 'own_token' }),
+        ...laneDaemonEnv({ assistantId: '1076', userId: 'user_reader', workDir: paths.workDir, laneDir: paths.laneDir, stateDir: paths.stateDir, backendUrl: 'http://127.0.0.1:9', loginMode: 'own_token' }),
         HOAI_LANE_NOTICE: 'shell_refused',
       },
       encoding: 'utf8', timeout: 15_000,
@@ -351,7 +351,7 @@ test('the owner checks legacy launches immediately and on every event drain, wit
 test('an update notice survives a temporary backend failure and is delivered once', async () => {
   const r = rig()
   try {
-    const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_ana' })
+    const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_reader' })
     makeLaneDir(paths)
     writeFileSync(paths.eventsPath, laneEventLine({ event: 'notice', notice: 'sharing_update' }))
     let attempts = 0
@@ -388,7 +388,7 @@ for (const notice of ['shell_refused', 'owner_mcp_refused']) {
   test(`a failed ${notice} delivery stays pending and retries only unfinished recipients`, async () => {
     const r = rig()
     try {
-      const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_ana' })
+      const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_reader' })
       makeLaneDir(paths)
       writeFileSync(paths.eventsPath, laneEventLine({ event: 'notice', notice, noticeId: 'fixture-grant', chatIds: [777, 778] }))
       let ownerAttempts = 0
@@ -419,7 +419,7 @@ for (const notice of ['shell_refused', 'owner_mcp_refused']) {
 test('a failed owner refusal send retries without repeating the successful person send', async () => {
   const r = rig()
   try {
-    const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_ana' })
+    const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_reader' })
     makeLaneDir(paths)
     writeFileSync(paths.eventsPath, laneEventLine({ event: 'notice', notice: 'owner_mcp_refused', noticeId: 'owner-retry', chatIds: [777] }))
     let ownerAttempts = 0
@@ -440,7 +440,7 @@ test('a failed owner refusal send retries without repeating the successful perso
 test('a refusal without known chats waits for the person sink and delivers once', async () => {
   const r = rig()
   try {
-    const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_ana' })
+    const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_reader' })
     makeLaneDir(paths)
     const event = laneEventLine({ event: 'notice', notice: 'shell_refused', noticeId: 'no-chats', chatIds: [] })
     writeFileSync(paths.eventsPath, event)
@@ -456,14 +456,14 @@ test('a refusal without known chats waits for the person sink and delivers once'
     writeFileSync(paths.eventsPath, event)
     await drainLaneEvents(r.deps, sinks)
     assert.equal(attempts, 2)
-    assert.deepEqual(delivered, ['user_ana'])
+    assert.deepEqual(delivered, ['user_reader'])
   } finally { r.cleanup() }
 })
 
 test('an old refusal event without an id keeps its identity while retrying', async () => {
   const r = rig()
   try {
-    const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_ana' })
+    const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_reader' })
     makeLaneDir(paths)
     writeFileSync(paths.eventsPath, laneEventLine({ event: 'notice', notice: 'owner_mcp_refused', chatIds: [777] }))
     let attempts = 0
@@ -482,7 +482,7 @@ for (const notice of ['shell_refused', 'owner_mcp_refused']) {
   test(`laneenv9: an old ${notice} event beside a saved true sends once`, async () => {
     const r = rig()
     try {
-      const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_ana' })
+      const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_reader' })
       makeLaneDir(paths)
       writeFileSync(join(paths.laneDir, 'refused-grants.json'), JSON.stringify({ [notice]: true }))
       const event = laneEventLine({ event: 'notice', notice, chatIds: [777] })
@@ -501,7 +501,7 @@ for (const notice of ['shell_refused', 'owner_mcp_refused']) {
   test(`laneenv9: a second chat added after ${notice} finished gets it once`, async () => {
     const r = rig()
     try {
-      const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_ana' })
+      const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_reader' })
       makeLaneDir(paths)
       let owners = 0
       const chats: number[] = []
@@ -523,7 +523,7 @@ for (const notice of ['shell_refused', 'owner_mcp_refused']) {
     test(`laneenv9: malformed ${notice} receipt sends rather than drops ${JSON.stringify(bad)}`, async () => {
       const r = rig()
       try {
-        const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_ana' })
+        const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_reader' })
         makeLaneDir(paths)
         writeFileSync(join(paths.laneDir, 'notice-delivery.json'), JSON.stringify({ [notice]: { notice, ...bad }, 'old-id': { notice, ...bad } }))
         let owners = 0, people = 0
@@ -547,7 +547,7 @@ for (const notice of ['shell_refused', 'owner_mcp_refused']) {
 test('old id receipts merge by refusal kind and preserve only proven recipients', async () => {
   const r = rig()
   try {
-    const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_ana' })
+    const paths = lanePaths({ home: r.home, assistantId: '1076', userId: 'user_reader' })
     makeLaneDir(paths)
     const old = Object.fromEntries(Array.from({ length: 100 }, (_, n) => [`old-${n}`, { notice: 'shell_refused', ownerDelivered: true, chatIds: [777], delivered: true }]))
     writeFileSync(join(paths.laneDir, 'notice-delivery.json'), JSON.stringify({ ...old, other: { notice: 'owner_mcp_refused', personDelivered: true, chatIds: [] }, junk: { notice: 'unknown', delivered: true } }))

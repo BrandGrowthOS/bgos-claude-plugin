@@ -27,7 +27,7 @@ const chrome = resolveChromeExecutable()
 const skip = chrome.path ? false : 'no Chrome or Chromium is installed on this machine'
 const AGENT = 901
 const OWNER = 'user_Owner1'
-const LEO = 'user_Leo1'
+const RECIPIENT = 'user_Recipient1'
 const ITEM = '2f1c3a4b-5d6e-4f70-8a9b-0c1d2e3f4a5b'
 const SECRET = 'made-up-Secret-77'
 const page = (body: string) => `<!doctype html><html><head><meta charset="utf-8"><title>t</title></head><body>${body}</body></html>`
@@ -63,17 +63,17 @@ async function rig(t: any, loginOk: boolean | 'spa') {
   await confirmHostPin(dir)
   const acct = account()
   await anchorOwnerAccount(dir, { ownerId: OWNER, accountPublic: acct.accountPublic, via: 'terminal' }, undefined, testSecurity)
-  const state = signedState({ ownerId: OWNER, assistantId: AGENT, hostSeed: record.hostSeed, acct, people: [{ userId: LEO, askMode: 'never', items: [{ itemId: null, ask: false }] }],
+  const state = signedState({ ownerId: OWNER, assistantId: AGENT, hostSeed: record.hostSeed, acct, people: [{ userId: RECIPIENT, askMode: 'never', items: [{ itemId: null, ask: false }] }],
     items: [{ id: ITEM, website: origin, username: 'owner@example.com', password: SECRET }] })
   const engine: any = new ChromiumEngine({ executable: chrome.path!, profileDir: join(home, 'browser', 'k'), outputDir: join(home, 'output', 'k'), scope: 'fixture' })
   await engine.start()
   t.after(async () => { await engine.stop().catch(() => {}); server.close(); rmSync(home, { recursive: true, force: true }) })
   await engine.callTool('browser_navigate', { url: `${origin}/login` })
   const run = () => runPersonVaultFill({
-    pairing: { backendUrl: 'https://api.example.com', token: 'pt', ownerUserId: OWNER, assistantIds: [AGENT] }, agentRoot, assistantId: AGENT, actingUserId: LEO,
+    pairing: { backendUrl: 'https://api.example.com', token: 'pt', ownerUserId: OWNER, assistantIds: [AGENT] }, agentRoot, assistantId: AGENT, actingUserId: RECIPIENT,
     ticket: 'K'.repeat(43), itemId: ITEM, sessionId: 'vs_1', tabId: 'tab_1', origin, page: engine.selectedPage(), engine, security: testSecurity,
     fetchImpl: (async (url: string) => String(url).includes('/vault/host/people-access')
-      ? new Response(JSON.stringify({ assistantId: AGENT, people: [{ userId: LEO, origins: [origin] }] }), { status: 200 })
+      ? new Response(JSON.stringify({ assistantId: AGENT, people: [{ userId: RECIPIENT, origins: [origin] }] }), { status: 200 })
       : new Response(JSON.stringify({ state, itemId: ITEM, devices: acct.devices, accountPublic: acct.accountPublic }), { status: 200 })) as never,
   } as never)
   // What any frame of the page holds, raw: every input value and the text, never through the agent's masking.

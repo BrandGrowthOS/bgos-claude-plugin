@@ -222,7 +222,7 @@ export class LaneThreadRpcHandler {
     let result: LaneThreadResult
     try {
       if (frame.op === THREAD_TURN) {
-        // The owner's guardrail for this person (review F5), in its own field,
+        // The owner's guardrail for this person, in its own field,
         // put in front of the turn as the main chat's is (threadTurnPrompt).
         const input = threadTurnPayload(frame.payload, frame.chatId)
         const guardrail = readSenderGuardrailField(frame.payload)

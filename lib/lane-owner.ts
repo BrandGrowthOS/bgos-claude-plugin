@@ -69,7 +69,8 @@ export function laneFoldersIn(peopleDir: string, fs: typeof nodeFs): Array<{ use
 import { liveLaneSupervisor } from './lane-registry.mjs'
 import { stripProviderBridge } from './claude-code-brain.mjs'
 import { readRefusalReceipts } from './lane-notices.mjs'
-import { deletePersonBrowserProfile, shareEndedReason } from './person-browser-profile.mjs'
+import { queueAccessChange } from './person-access.mjs'
+import { shareEndedReason } from './person-browser-profile.mjs'
 
 /** A lane wake as the backend sends it (BGOS LaneWakeFrame). */
 export interface LaneWake {
@@ -105,13 +106,15 @@ export function readLaneWake(frame: unknown, assistantId: string): { ok: true; w
  * `GET lanes/state`). Null when the frame says nothing about this agent.
  */
 export function lanesOnFor(frame: unknown, assistantId: string): boolean | null {
-  const assistants = (frame as { assistants?: unknown } | null)?.assistants
-  if (!Array.isArray(assistants)) return null
-  const row = assistants.find((a) => String((a as Record<string, unknown>)?.assistantId) === String(assistantId)) as
-    | Record<string, unknown>
-    | undefined
-  if (!row) return null
-  return row.lanesOn === true
+  const body = frame as { assistants?: unknown; enabled?: unknown } | null
+  if (!Array.isArray(body?.assistants) || (body.enabled !== undefined && typeof body.enabled !== 'boolean')) return null
+  const states = new Map<string, boolean>()
+  for (const row of body.assistants) {
+    if (!row || !['string', 'number'].includes(typeof row.assistantId) || !isSafeAssistantId(row.assistantId) ||
+        typeof row.lanesOn !== 'boolean' || states.has(String(row.assistantId)) || (body.enabled === false && row.lanesOn)) return null
+    states.set(String(row.assistantId), row.lanesOn)
+  }
+  return states.get(assistantId) ?? null
 }
 
 export interface LaneOwnerDeps {
@@ -195,10 +198,10 @@ export function handleLaneRevoked(frame: unknown, deps: Omit<LaneOwnerDeps, 'sta
   const ended = shareEndedReason(f.reason)
   if (ended && fs === nodeFs && f.actorUserId !== deps.ownerUserId) {
     try {
-      const removed = deletePersonBrowserProfile({ agentRoot: join(deps.home, '.bgos-agent'), assistantId: deps.assistantId, userId: f.actorUserId as string, ownerUserId: deps.ownerUserId ?? null })
-      if (removed.length > 0) deps.log(`lane_revoked for ${String(f.actorUserId)}: the share ended; their browser profile on this computer was deleted`)
-    } catch (err) {
-      deps.log(`lane_revoked: the browser profile could not be deleted: ${err instanceof Error ? err.message : String(err)}`)
+      queueAccessChange({ agentRoot: join(deps.home, '.bgos-agent'), assistantId: deps.assistantId,
+        frame: { assistantId: deps.assistantId, userId: f.actorUserId, all: true, origins: [] } })
+    } catch {
+      deps.log('Browser cleanup could not be queued. The host will check the revoke marker.')
     }
   }
   try {

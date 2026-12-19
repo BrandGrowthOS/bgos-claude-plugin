@@ -53,8 +53,8 @@ import type { StreamJsonChild } from '../lib/stream-json-child.ts'
 import { sessionTranscriptPath } from '../bin/hoai-core.mjs'
 
 const AGENT = '1076'
-const ANA = 'user_ana'
-const BEN = 'user_ben'
+const READER = 'user_reader'
+const VISITOR = 'user_visitor'
 const HOME = resolve('/home/owner')
 const PLUGIN = resolve('/opt/hoai-plugin')
 const FLOOR_HOOK = join(PLUGIN, 'bin', 'hoai-lane-floor-hook.mjs')
@@ -64,7 +64,7 @@ const OWNER_SESSION = '435f1f18-2716-4c27-bfd8-e2c48f28b3ac'
 // The LANE's own session (its pin) and the thread's fork.
 const LANE_SESSION = 'dbd3b62b-f099-4f95-be1d-4687b4af9042'
 const FORK = '060f0349-719c-4450-aab2-189517f87a76'
-const PATHS = lanePaths({ home: HOME, assistantId: AGENT, userId: ANA })
+const PATHS = lanePaths({ home: HOME, assistantId: AGENT, userId: READER })
 const LANE_CONFIG = PATHS.configDir
 const THREADS_STATE = join(PATHS.stateDir, 'threads')
 const wt = (root: string) => join(PATHS.workDir, '.hoai', 'threads', root)
@@ -104,13 +104,13 @@ function rig(opts: { policy?: unknown; pin?: string | null; realpath?: (p: strin
   files.set(sessionTranscriptPath(HOME, OWNER_FOLDER, OWNER_SESSION, ''), '{"owner":true}\n')
   let lastPid = 7000
   const facts: LaneThreadFacts = {
-    lane: { userId: ANA, assistantId: AGENT },
+    lane: { userId: READER, assistantId: AGENT },
     home: HOME,
     configDir,
     launchPolicy: opts.policy ?? null,
     floorHookPath: FLOOR_HOOK,
     nodePath: 'node',
-    loginEnv: opts.loginEnv ?? { CLAUDE_CONFIG_DIR: configDir, CLAUDE_CODE_OAUTH_TOKEN: 'tok-ana' },
+    loginEnv: opts.loginEnv ?? { CLAUDE_CONFIG_DIR: configDir, CLAUDE_CODE_OAUTH_TOKEN: 'tok-reader' },
     platform: 'darwin',
   }
   const effects: LaneThreadEffects = {
@@ -168,7 +168,7 @@ function frame(userId: string | null, op: string, payload: Record<string, unknow
 
 const TURN_PAYLOAD = { chatId: '55', rootId: '101', replyId: '202', mode: 'start', text: 'hello', title: 'A thread', rootText: 'the root' }
 
-function handler(lane = { userId: ANA, assistantId: AGENT }) {
+function handler(lane = { userId: READER, assistantId: AGENT }) {
   const acks: string[] = []
   const results: Array<{ rpcId: string; body: Record<string, unknown> }> = []
   const turns: ThreadTurnInput[] = []
@@ -195,48 +195,48 @@ test('the token is the backend\'s spelling (backend/src/common/share-threads.ts 
 })
 
 test('a frame is this lane\'s only when it is for this agent and stamped exactly for this person', () => {
-  const lane = { userId: ANA, assistantId: AGENT }
-  const mine = classifyLaneThreadFrame(frame(ANA, 'thread_turn', TURN_PAYLOAD), lane)
+  const lane = { userId: READER, assistantId: AGENT }
+  const mine = classifyLaneThreadFrame(frame(READER, 'thread_turn', TURN_PAYLOAD), lane)
   assert.equal(mine.kind, 'thread')
-  assert.deepEqual(mine.kind === 'thread' && mine.frame, { rpcId: 'rpc-thread_turn-user_ana', op: 'thread_turn', chatId: '55', payload: TURN_PAYLOAD })
-  assert.equal(classifyLaneThreadFrame(frame(ANA, 'thread_close', { rootId: '101' }), lane).kind, 'thread')
+  assert.deepEqual(mine.kind === 'thread' && mine.frame, { rpcId: 'rpc-thread_turn-user_reader', op: 'thread_turn', chatId: '55', payload: TURN_PAYLOAD })
+  assert.equal(classifyLaneThreadFrame(frame(READER, 'thread_close', { rootId: '101' }), lane).kind, 'thread')
   const dropped: Array<[string, unknown]> = [
     ['the owner\'s own frame (no stamp)', frame(null, 'thread_turn', TURN_PAYLOAD)],
     ['an owner stamp', frame(null, 'thread_turn', TURN_PAYLOAD, { lane: 'owner' })],
-    ['an owner stamp naming this person', frame(null, 'thread_turn', TURN_PAYLOAD, { lane: 'owner', actorUserId: ANA })],
-    ['this person named with no stamp', frame(null, 'thread_turn', TURN_PAYLOAD, { actorUserId: ANA })],
-    ['a stamp with no person named', frame(null, 'thread_turn', TURN_PAYLOAD, { lane: `person:${ANA}` })],
-    ['another person', frame(BEN, 'thread_turn', TURN_PAYLOAD)],
-    ['another person\'s stamp under this person\'s name', frame(ANA, 'thread_turn', TURN_PAYLOAD, { lane: `person:${BEN}` })],
-    ['this person\'s stamp under another name', frame(BEN, 'thread_turn', TURN_PAYLOAD, { lane: `person:${ANA}` })],
-    ['a stamp that is no string', frame(ANA, 'thread_turn', TURN_PAYLOAD, { lane: { person: ANA } })],
-    ['another agent', frame(ANA, 'thread_turn', TURN_PAYLOAD, { assistantId: '9' })],
-    ['no agent named', frame(ANA, 'thread_turn', TURN_PAYLOAD, { assistantId: undefined })],
-    ['no rpcId', frame(ANA, 'thread_turn', TURN_PAYLOAD, { rpcId: '' })],
-    ['a rpcId that is no string', frame(ANA, 'thread_turn', TURN_PAYLOAD, { rpcId: 7 })],
-    ['aside', frame(ANA, 'aside', { question: 'q' })],
-    ['stop_turn', frame(ANA, 'stop_turn')],
-    ['group_thread_end', frame(ANA, 'group_thread_end', { chatId: '55' })],
-    ['consult', frame(ANA, 'consult')],
+    ['an owner stamp naming this person', frame(null, 'thread_turn', TURN_PAYLOAD, { lane: 'owner', actorUserId: READER })],
+    ['this person named with no stamp', frame(null, 'thread_turn', TURN_PAYLOAD, { actorUserId: READER })],
+    ['a stamp with no person named', frame(null, 'thread_turn', TURN_PAYLOAD, { lane: `person:${READER}` })],
+    ['another person', frame(VISITOR, 'thread_turn', TURN_PAYLOAD)],
+    ['another person\'s stamp under this person\'s name', frame(READER, 'thread_turn', TURN_PAYLOAD, { lane: `person:${VISITOR}` })],
+    ['this person\'s stamp under another name', frame(VISITOR, 'thread_turn', TURN_PAYLOAD, { lane: `person:${READER}` })],
+    ['a stamp that is no string', frame(READER, 'thread_turn', TURN_PAYLOAD, { lane: { person: READER } })],
+    ['another agent', frame(READER, 'thread_turn', TURN_PAYLOAD, { assistantId: '9' })],
+    ['no agent named', frame(READER, 'thread_turn', TURN_PAYLOAD, { assistantId: undefined })],
+    ['no rpcId', frame(READER, 'thread_turn', TURN_PAYLOAD, { rpcId: '' })],
+    ['a rpcId that is no string', frame(READER, 'thread_turn', TURN_PAYLOAD, { rpcId: 7 })],
+    ['aside', frame(READER, 'aside', { question: 'q' })],
+    ['stop_turn', frame(READER, 'stop_turn')],
+    ['group_thread_end', frame(READER, 'group_thread_end', { chatId: '55' })],
+    ['consult', frame(READER, 'consult')],
     ['not an object', 'thread_turn'],
     ['null', null],
   ]
   for (const [what, raw] of dropped) assert.equal(classifyLaneThreadFrame(raw, lane).kind, 'drop', what)
   // A numeric agent id is the same agent.
-  assert.equal(classifyLaneThreadFrame(frame(ANA, 'thread_turn', TURN_PAYLOAD, { assistantId: 1076 }), lane).kind, 'thread')
+  assert.equal(classifyLaneThreadFrame(frame(READER, 'thread_turn', TURN_PAYLOAD, { assistantId: 1076 }), lane).kind, 'thread')
 })
 
 test('every answer echoes the stamp: lane at the top, actorUserId and lane in the payload', () => {
-  assert.deepEqual(laneThreadAnswer({ ok: true, payload: { accepted: true, state: 'working' } }, ANA), {
+  assert.deepEqual(laneThreadAnswer({ ok: true, payload: { accepted: true, state: 'working' } }, READER), {
     ok: true,
-    payload: { accepted: true, state: 'working', actorUserId: ANA, lane: `person:${ANA}` },
-    lane: `person:${ANA}`,
+    payload: { accepted: true, state: 'working', actorUserId: READER, lane: `person:${READER}` },
+    lane: `person:${READER}`,
   })
-  assert.deepEqual(laneThreadAnswer({ ok: false, error: { code: 'bad_request', message: 'no' } }, ANA), {
+  assert.deepEqual(laneThreadAnswer({ ok: false, error: { code: 'bad_request', message: 'no' } }, READER), {
     ok: false,
     error: { code: 'bad_request', message: 'no' },
-    payload: { actorUserId: ANA, lane: `person:${ANA}` },
-    lane: `person:${ANA}`,
+    payload: { actorUserId: READER, lane: `person:${READER}` },
+    lane: `person:${READER}`,
   })
 })
 
@@ -244,9 +244,9 @@ test('every answer echoes the stamp: lane at the top, actorUserId and lane in th
 
 test('a frame for another person or another agent gets nothing: no ack, no answer, no turn', async () => {
   const h = handler()
-  await h.handle.handle(frame(BEN, 'thread_turn', TURN_PAYLOAD))
-  await h.handle.handle(frame(ANA, 'thread_turn', TURN_PAYLOAD, { assistantId: '9' }))
-  await h.handle.handle(frame(ANA, 'thread_turn', TURN_PAYLOAD, { lane: `person:${BEN}` }))
+  await h.handle.handle(frame(VISITOR, 'thread_turn', TURN_PAYLOAD))
+  await h.handle.handle(frame(READER, 'thread_turn', TURN_PAYLOAD, { assistantId: '9' }))
+  await h.handle.handle(frame(READER, 'thread_turn', TURN_PAYLOAD, { lane: `person:${VISITOR}` }))
   assert.deepEqual(h.acks, [])
   assert.deepEqual(h.results, [])
   assert.deepEqual(h.turns, [])
@@ -264,46 +264,46 @@ test('an unstamped (owner) frame gets nothing in the lane', async () => {
 test('any other op gets nothing in the lane, also when stamped for it', async () => {
   const h = handler()
   for (const op of ['aside', 'stop_turn', 'consult', 'mint', 'dispatch', 'group_thread_end', 'group_thread_level', 'list_model_effort', 'apply_model_effort', 'list_sessions']) {
-    await h.handle.handle(frame(ANA, op, { chatId: '55' }))
+    await h.handle.handle(frame(READER, op, { chatId: '55' }))
   }
   assert.deepEqual([h.acks, h.results, h.turns, h.closes], [[], [], [], []])
 })
 
 test('thread_turn is acked, handed to the lane\'s threads, and answered accepted at once with the echo', async () => {
   const h = handler()
-  await h.handle.handle(frame(ANA, 'thread_turn', TURN_PAYLOAD))
+  await h.handle.handle(frame(READER, 'thread_turn', TURN_PAYLOAD))
   assert.deepEqual(h.order, ['ack', 'turn', 'result'])
-  assert.deepEqual(h.acks, ['rpc-thread_turn-user_ana'])
+  assert.deepEqual(h.acks, ['rpc-thread_turn-user_reader'])
   assert.deepEqual(h.turns, [{ chatId: '55', rootId: '101', replyId: '202', mode: 'start', text: 'hello', title: 'A thread', rootText: 'the root' }])
   assert.deepEqual(h.results, [{
-    rpcId: 'rpc-thread_turn-user_ana',
-    body: { ok: true, payload: { accepted: true, state: 'working', actorUserId: ANA, lane: `person:${ANA}` }, lane: `person:${ANA}` },
+    rpcId: 'rpc-thread_turn-user_reader',
+    body: { ok: true, payload: { accepted: true, state: 'working', actorUserId: READER, lane: `person:${READER}` }, lane: `person:${READER}` },
   }])
 })
 
 test('thread_close stops the thread and answers stopped with the echo', async () => {
   const h = handler()
-  await h.handle.handle(frame(ANA, 'thread_close', { chatId: '55', rootId: '101', removeWorktree: true }))
+  await h.handle.handle(frame(READER, 'thread_close', { chatId: '55', rootId: '101', removeWorktree: true }))
   assert.deepEqual(h.closes, [{ rootId: '101', removeWorktree: true }])
-  assert.deepEqual(h.results[0]!.body, { ok: true, payload: { stopped: true, actorUserId: ANA, lane: `person:${ANA}` }, lane: `person:${ANA}` })
+  assert.deepEqual(h.results[0]!.body, { ok: true, payload: { stopped: true, actorUserId: READER, lane: `person:${READER}` }, lane: `person:${READER}` })
 })
 
 test('a refusal is answered with its code and the echo, never silence', async () => {
   const h = handler()
-  await h.handle.handle(frame(ANA, 'thread_turn', { ...TURN_PAYLOAD, mode: 'steer' }))
+  await h.handle.handle(frame(READER, 'thread_turn', { ...TURN_PAYLOAD, mode: 'steer' }))
   assert.deepEqual(h.acks.length, 1)
   assert.deepEqual(h.turns, [])
   const body = h.results[0]!.body as { ok: boolean; error: { code: string; message: string }; payload: unknown; lane: string }
   assert.equal(body.ok, false)
   assert.equal(body.error.code, 'bad_request')
-  assert.deepEqual(body.payload, { actorUserId: ANA, lane: `person:${ANA}` })
-  assert.equal(body.lane, `person:${ANA}`)
+  assert.deepEqual(body.payload, { actorUserId: READER, lane: `person:${READER}` })
+  assert.equal(body.lane, `person:${READER}`)
 })
 
 test('a frame sent again (the same rpcId) runs once', async () => {
   const h = handler()
-  await h.handle.handle(frame(ANA, 'thread_turn', TURN_PAYLOAD))
-  await h.handle.handle(frame(ANA, 'thread_turn', TURN_PAYLOAD))
+  await h.handle.handle(frame(READER, 'thread_turn', TURN_PAYLOAD))
+  await h.handle.handle(frame(READER, 'thread_turn', TURN_PAYLOAD))
   assert.equal(h.turns.length, 1)
   assert.equal(h.results.length, 1)
 })
@@ -312,13 +312,13 @@ test('an ack that fails does not stop the turn or its answer', async () => {
   const turns: ThreadTurnInput[] = []
   const results: unknown[] = []
   const handle = new LaneThreadRpcHandler({
-    lane: { userId: ANA, assistantId: AGENT },
+    lane: { userId: READER, assistantId: AGENT },
     threads: { turn: (input) => { turns.push(input); return { accepted: true, state: 'waiting' } }, close: async () => ({ stopped: true }) },
     postAck: async () => { throw new Error('HTTP 502') },
     postResult: async (_rpcId, body) => { results.push(body) },
     log: () => {},
   })
-  await handle.handle(frame(ANA, 'thread_turn', TURN_PAYLOAD))
+  await handle.handle(frame(READER, 'thread_turn', TURN_PAYLOAD))
   assert.equal(turns.length, 1)
   assert.equal((results[0] as { payload: { state: string } }).payload.state, 'waiting')
 })
@@ -373,7 +373,7 @@ test('thread_turn forks the LANE\'s session, in a plain folder under the lane\'s
   // The lane's transcript was copied where the CLI looks the id up from the thread's folder, in the LANE's config dir.
   assert.equal(r.files.get(sessionTranscriptPath(HOME, wt('101'), LANE_SESSION, LANE_CONFIG)), '{"lane":true}\n')
   // The login is the lane's own, handed to the fork alone.
-  assert.deepEqual(s.env, { CLAUDE_CONFIG_DIR: LANE_CONFIG, CLAUDE_CODE_OAUTH_TOKEN: 'tok-ana' })
+  assert.deepEqual(s.env, { CLAUDE_CONFIG_DIR: LANE_CONFIG, CLAUDE_CODE_OAUTH_TOKEN: 'tok-reader' })
   // Lane state under the lane's own state folder.
   const state = JSON.parse(r.files.get(join(THREADS_STATE, '101.json'))!)
   assert.equal(state.folder, wt('101'))
@@ -417,7 +417,7 @@ test('a person\'s thread is confined: read only, no Bash, the lane\'s floor hook
   assert.deepEqual(settings.hooks, {
     PreToolUse: [{
       matcher: '*',
-      hooks: [{ type: 'command', command: `'node' '${FLOOR_HOOK}' --lane ${ANA}`, onFailure: 'block', timeout: 5 }],
+      hooks: [{ type: 'command', command: `'node' '${FLOOR_HOOK}' --lane ${READER}`, onFailure: 'block', timeout: 5 }],
     }],
   })
   assert.doesNotThrow(() => assertConfined(args, settings.hooks))
@@ -518,15 +518,15 @@ test('the pending replay has its own second lock: a row stamped for anyone else 
   // A person's lane: only its own stamp; never the owner's or another person's.
   const mine = rig()
   const started = await mine.manager.reconcile(
-    async () => ({ turns: [row('101', `person:${BEN}`), row('102', 'owner'), row('103', { person: ANA }), row('104', `person:${ANA}`)] }),
-    { assistantIds: [AGENT], lane: `person:${ANA}` },
+    async () => ({ turns: [row('101', `person:${VISITOR}`), row('102', 'owner'), row('103', { person: READER }), row('104', `person:${READER}`)] }),
+    { assistantIds: [AGENT], lane: `person:${READER}` },
   )
   assert.equal(started, 1)
   await mine.manager.idle()
   assert.deepEqual(mine.spawned.map((s) => s.cwd), [wt('104')])
   // The owner's daemon (no lane named): a row stamped for a person is that person's lane's, never the owner's session.
   const owner = rig()
-  assert.equal(await owner.manager.reconcile(async () => ({ turns: [row('201', `person:${ANA}`), row('202', 'owner')] }), { assistantIds: [AGENT] }), 1)
+  assert.equal(await owner.manager.reconcile(async () => ({ turns: [row('201', `person:${READER}`), row('202', 'owner')] }), { assistantIds: [AGENT] }), 1)
   await owner.manager.idle()
   assert.deepEqual(owner.spawned.map((s) => s.cwd), [wt('202')])
 })
@@ -539,9 +539,9 @@ test('the pending replay holds the live frame\'s rule: a row that names a person
   // The owner's daemon: a row naming a person, with no stamp or the owner's, never runs in the owner's session.
   const owner = rig()
   assert.equal(await owner.manager.reconcile(async () => ({ turns: [
-    row('301', { actorUserId: ANA }),
-    row('302', { actor_user_id: ANA }),
-    row('303', { actorUserId: ANA, lane: 'owner' }),
+    row('301', { actorUserId: READER }),
+    row('302', { actor_user_id: READER }),
+    row('303', { actorUserId: READER, lane: 'owner' }),
     row('304'),
   ] }), { assistantIds: [AGENT] }), 1)
   await owner.manager.idle()
@@ -550,11 +550,11 @@ test('the pending replay holds the live frame\'s rule: a row that names a person
   const mine = rig()
   assert.equal(await mine.manager.reconcile(async () => ({ turns: [
     row('401'),
-    row('402', { actorUserId: ANA }),
-    row('403', { actorUserId: BEN, lane: `person:${ANA}` }),
-    row('404', { lane: `person:${ANA}` }),
-    row('405', { actorUserId: ANA, lane: `person:${ANA}` }),
-  ] }), { assistantIds: [AGENT], lane: `person:${ANA}` }), 1)
+    row('402', { actorUserId: READER }),
+    row('403', { actorUserId: VISITOR, lane: `person:${READER}` }),
+    row('404', { lane: `person:${READER}` }),
+    row('405', { actorUserId: READER, lane: `person:${READER}` }),
+  ] }), { assistantIds: [AGENT], lane: `person:${READER}` }), 1)
   await mine.manager.idle()
   assert.deepEqual(mine.spawned.map((s) => s.cwd), [wt('405')])
 })
@@ -564,7 +564,7 @@ test('the pending replay holds the live frame\'s rule: a row that names a person
 test('the fork\'s login is the lane\'s own: its token and its config dir, and nothing else of the environment', () => {
   assert.deepEqual(
     laneThreadLoginEnv({
-      CLAUDE_CODE_OAUTH_TOKEN: 'tok-ana',
+      CLAUDE_CODE_OAUTH_TOKEN: 'tok-reader',
       HOAI_LANE_CLAUDE_CONFIG_DIR: LANE_CONFIG,
       CLAUDE_CONFIG_DIR: '/elsewhere',
       BGOS_PAIRING_TOKEN: 'pair_secret',
@@ -572,7 +572,7 @@ test('the fork\'s login is the lane\'s own: its token and its config dir, and no
       PATH: '/usr/bin',
       HOAI_LANE_LOGIN_MODE: 'own_token',
     }),
-    { CLAUDE_CODE_OAUTH_TOKEN: 'tok-ana', CLAUDE_CONFIG_DIR: LANE_CONFIG },
+    { CLAUDE_CODE_OAUTH_TOKEN: 'tok-reader', CLAUDE_CONFIG_DIR: LANE_CONFIG },
   )
   // The owner's sign in (inherit): whichever login variable the lane's Claude was given, and the default config dir is not forced.
   assert.deepEqual(laneThreadLoginEnv({ ANTHROPIC_API_KEY: 'sk-x', ANTHROPIC_AUTH_TOKEN: '' }), { ANTHROPIC_API_KEY: 'sk-x' })
@@ -583,11 +583,11 @@ test('the fork\'s login is the lane\'s own: its token and its config dir, and no
 // ── The owner's daemon ──────────────────────────────────────────────────────
 
 test('the owner\'s daemon drops a thread_turn or thread_close stamped for a person, and keeps its own', () => {
-  assert.equal(normalizeVoiceRpc(frame(ANA, 'thread_turn', TURN_PAYLOAD)), null)
-  assert.equal(normalizeVoiceRpc(frame(ANA, 'thread_close', { rootId: '101' })), null)
-  assert.equal(normalizeVoiceRpc(frame(null, 'thread_turn', TURN_PAYLOAD, { lane: `person:${ANA}` })), null, 'a stamp alone')
-  assert.equal(normalizeVoiceRpc(frame(null, 'thread_turn', TURN_PAYLOAD, { actorUserId: ANA })), null, 'a person named with no stamp')
-  assert.equal(normalizeVoiceRpc(frame(null, 'thread_turn', TURN_PAYLOAD, { lane: { person: ANA } })), null, 'a stamp that cannot be read')
+  assert.equal(normalizeVoiceRpc(frame(READER, 'thread_turn', TURN_PAYLOAD)), null)
+  assert.equal(normalizeVoiceRpc(frame(READER, 'thread_close', { rootId: '101' })), null)
+  assert.equal(normalizeVoiceRpc(frame(null, 'thread_turn', TURN_PAYLOAD, { lane: `person:${READER}` })), null, 'a stamp alone')
+  assert.equal(normalizeVoiceRpc(frame(null, 'thread_turn', TURN_PAYLOAD, { actorUserId: READER })), null, 'a person named with no stamp')
+  assert.equal(normalizeVoiceRpc(frame(null, 'thread_turn', TURN_PAYLOAD, { lane: { person: READER } })), null, 'a stamp that cannot be read')
   // The owner's own frame: no stamp, or `owner`.
   assert.equal(normalizeVoiceRpc(frame(null, 'thread_turn', TURN_PAYLOAD))?.op, 'thread_turn')
   assert.equal(normalizeVoiceRpc(frame(null, 'thread_close', { rootId: '101' }))?.op, 'thread_close')
@@ -596,7 +596,7 @@ test('the owner\'s daemon drops a thread_turn or thread_close stamped for a pers
 
 test('server.ts runs a voice_rpc frame only after normalizeVoiceRpc, so a dropped frame is never acked or run', () => {
   const server = readFileSync(join(import.meta.dirname, '..', 'server.ts'), 'utf8').replace(/\r\n/g, '\n')
-  assert.match(server, /realtimeSocket\.on\('voice_rpc', whenArmed\('voice_rpc', \(payload: any\) => \{\n\s+if \(updateDrainMode\) return\n\s+try \{\n\s+const frame = normalizeVoiceRpc\(payload\)\n\s+if \(!frame\) return\n/)
+  assert.match(server, /realtimeSocket\.on\('voice_rpc', whenArmed\('voice_rpc', \(payload: any\) => \{\n\s+if \(updateDrainMode\) return\n\s+try \{\n\s+const frame = normalizeVoiceRpc\(payload, USER_ID, \[String\(ASSISTANT_ID\)\]\)\n\s+if \(!frame\) return\n/)
   assert.equal((server.match(/voiceRpc\.handle\(/g) ?? []).length, 1, 'the one place a voice_rpc frame is run')
 })
 
@@ -635,7 +635,7 @@ test('lane-server.ts stops the thread lanes on shutdown and at once on a revoke'
   const down = LANE_SERVER.slice(LANE_SERVER.indexOf('function shutdown(code: number): void {'), LANE_SERVER.indexOf("process.on('SIGTERM'"))
   assert.match(down, /stopLaneThreadChildren\(\)/)
   assert.match(down, /laneThreads\.killAll\(\)/)
-  assert.match(LANE_SERVER, /socket\.on\('lane_revoked', \(frame: unknown\) => \{\n\s+if \(frameIsMine\(frame\)\) endLane\('revoked'\)/)
+  assert.match(LANE_SERVER, /socket\.on\('lane_revoked', \(frame: unknown\) => \{\n\s+if \(!frameIsMine\(frame\)\) return[\s\S]*?queueAccessChange\([\s\S]*?endLane\('revoked'\)/)
 })
 
 test('a thread at work keeps the lane from its idle stop', () => {
@@ -653,16 +653,16 @@ test('the command builder refuses a person\'s confinement that lost its floor ho
   assert.throws(() => build({ PreToolUse: floor, Stop: [] }), /hook/)
 })
 
-// ── The owner's guardrail for this person rides their thread turn (review F5) ──
+// ── The owner's guardrail for this person rides their thread turn ──
 
 const RIDER = "Standing instruction from this agent's owner about the person you are talking to: only finance questions."
 
 test('a thread turn frame\'s senderGuardrail is handed to the lane\'s threads; none, no key', async () => {
   const h = handler()
-  await h.handle.handle(frame(ANA, 'thread_turn', { ...TURN_PAYLOAD, senderGuardrail: `  ${RIDER}  ` }))
+  await h.handle.handle(frame(READER, 'thread_turn', { ...TURN_PAYLOAD, senderGuardrail: `  ${RIDER}  ` }))
   assert.deepEqual(h.turns, [{ chatId: '55', rootId: '101', replyId: '202', mode: 'start', text: 'hello', title: 'A thread', rootText: 'the root', senderGuardrail: RIDER }])
   const plain = handler()
-  await plain.handle.handle(frame(ANA, 'thread_turn', { ...TURN_PAYLOAD, senderGuardrail: '   ' }))
+  await plain.handle.handle(frame(READER, 'thread_turn', { ...TURN_PAYLOAD, senderGuardrail: '   ' }))
   assert.equal('senderGuardrail' in plain.turns[0]!, false)
 })
 
@@ -683,9 +683,9 @@ test('the guardrail is put in front of the person\'s thread turn exactly as the 
 })
 
 test('a replayed turn keeps its guardrail in a person\'s lane, and the owner\'s daemon reads none', async () => {
-  const row = { chatId: '55', rootId: '104', replyId: '1049', mode: 'reply', text: 'hi', title: 'T', rootText: 'root', assistantId: AGENT, actorUserId: ANA, lane: `person:${ANA}`, senderGuardrail: RIDER }
+  const row = { chatId: '55', rootId: '104', replyId: '1049', mode: 'reply', text: 'hi', title: 'T', rootText: 'root', assistantId: AGENT, actorUserId: READER, lane: `person:${READER}`, senderGuardrail: RIDER }
   const mine = rig()
-  assert.equal(await mine.manager.reconcile(async () => ({ turns: [row] }), { assistantIds: [AGENT], lane: `person:${ANA}` }), 1)
+  assert.equal(await mine.manager.reconcile(async () => ({ turns: [row] }), { assistantIds: [AGENT], lane: `person:${READER}` }), 1)
   await mine.manager.idle()
   assert.ok(mine.spawned[0]!.child.stdin.join('').includes(JSON.stringify(buildSenderGuardrailMarker(RIDER)).slice(1, -1)))
   const owner = rig()
@@ -712,29 +712,29 @@ function gate<T = void>() {
 test('a revoke while the pending read is out starts nothing it lists', async () => {
   const r = rig()
   const read = gate<unknown>()
-  const replay = r.manager.reconcile(() => read.promise, { assistantIds: [AGENT], lane: `person:${ANA}` })
+  const replay = r.manager.reconcile(() => read.promise, { assistantIds: [AGENT], lane: `person:${READER}` })
   await r.manager.stopAll()
-  read.open({ turns: [{ chatId: '55', rootId: '301', replyId: '3011', mode: 'start', text: 'hi', title: 'T', rootText: 'r', assistantId: AGENT, actorUserId: ANA, lane: `person:${ANA}` }] })
+  read.open({ turns: [{ chatId: '55', rootId: '301', replyId: '3011', mode: 'start', text: 'hi', title: 'T', rootText: 'r', assistantId: AGENT, actorUserId: READER, lane: `person:${READER}` }] })
   assert.equal(await replay, 0)
   await r.manager.idle()
   assert.equal(r.spawned.length, 0, 'no process started')
   // And a replay asked for after the revoke does not even read.
   let read2 = 0
-  assert.equal(await r.manager.reconcile(async () => { read2++; return { turns: [] } }, { lane: `person:${ANA}` }), 0)
+  assert.equal(await r.manager.reconcile(async () => { read2++; return { turns: [] } }, { lane: `person:${READER}` }), 0)
   assert.equal(read2, 0)
 })
 
 test('a revoke while the pending read is out: nothing the read lists is even looked at', async () => {
   const r = rig()
   const read = gate<unknown>()
-  const replay = r.manager.reconcile(() => read.promise, { assistantIds: [AGENT], lane: `person:${ANA}` })
+  const replay = r.manager.reconcile(() => read.promise, { assistantIds: [AGENT], lane: `person:${READER}` })
   await r.manager.stopAll()
-  read.open({ turns: [{ chatId: '55', rootId: '309', replyId: '3091', mode: 'start', text: 'hi', title: 'T', rootText: 'r', assistantId: AGENT, actorUserId: BEN, lane: `person:${BEN}` }] })
+  read.open({ turns: [{ chatId: '55', rootId: '309', replyId: '3091', mode: 'start', text: 'hi', title: 'T', rootText: 'r', assistantId: AGENT, actorUserId: VISITOR, lane: `person:${VISITOR}` }] })
   assert.equal(await replay, 0)
   assert.deepEqual(r.logs.filter((l) => /pending thread/.test(l)), [], 'no row was judged after the stop')
   // The control: the same read with no stop judges the row (another lane's, so skipped).
   const c = rig()
-  assert.equal(await c.manager.reconcile(async () => ({ turns: [{ chatId: '55', rootId: '309', replyId: '3091', mode: 'start', text: 'hi', title: 'T', rootText: 'r', assistantId: AGENT, actorUserId: BEN, lane: `person:${BEN}` }] }), { assistantIds: [AGENT], lane: `person:${ANA}` }), 0)
+  assert.equal(await c.manager.reconcile(async () => ({ turns: [{ chatId: '55', rootId: '309', replyId: '3091', mode: 'start', text: 'hi', title: 'T', rootText: 'r', assistantId: AGENT, actorUserId: VISITOR, lane: `person:${VISITOR}` }] }), { assistantIds: [AGENT], lane: `person:${READER}` }), 0)
   assert.equal(c.logs.filter((l) => /a pending thread for another lane was skipped/.test(l)).length, 1)
 })
 
@@ -834,7 +834,7 @@ test('a frame whose ack is out when the lane starts ending is not run; a 401 or 
     const turns: ThreadTurnInput[] = []
     const refused: string[] = []
     const handle = new LaneThreadRpcHandler({
-      lane: { userId: ANA, assistantId: AGENT },
+      lane: { userId: READER, assistantId: AGENT },
       threads: { turn: (input) => { turns.push(input); return { accepted: true, state: 'working' } }, close: async () => ({ stopped: true }) },
       postAck: async () => { throw Object.assign(new Error(`HTTP ${status}`), { status }) },
       postResult: async () => {},
@@ -842,7 +842,7 @@ test('a frame whose ack is out when the lane starts ending is not run; a 401 or 
       admitting: () => true,
       sessionRefused: (where) => { refused.push(where) },
     })
-    await handle.handle(frame(ANA, 'thread_turn', TURN_PAYLOAD))
+    await handle.handle(frame(READER, 'thread_turn', TURN_PAYLOAD))
     assert.equal(turns.length, runs ? 1 : 0, `HTTP ${status}`)
     assert.deepEqual(refused, runs ? [] : ['voice_rpc ack'], `HTTP ${status}: the lane daemon hears of a refused session`)
   }
@@ -851,14 +851,14 @@ test('a frame whose ack is out when the lane starts ending is not run; a 401 or 
   const ack = gate()
   const turns: ThreadTurnInput[] = []
   const handle = new LaneThreadRpcHandler({
-    lane: { userId: ANA, assistantId: AGENT },
+    lane: { userId: READER, assistantId: AGENT },
     threads: { turn: (input) => { turns.push(input); return { accepted: true, state: 'working' } }, close: async () => ({ stopped: true }) },
     postAck: () => ack.promise,
     postResult: async () => {},
     log: () => {},
     admitting: () => admitting,
   })
-  const handled = handle.handle(frame(ANA, 'thread_turn', TURN_PAYLOAD))
+  const handled = handle.handle(frame(READER, 'thread_turn', TURN_PAYLOAD))
   admitting = false
   ack.open()
   await handled
@@ -866,14 +866,14 @@ test('a frame whose ack is out when the lane starts ending is not run; a 401 or 
   // An ending lane does not even acknowledge a new frame.
   const acks: string[] = []
   const closed = new LaneThreadRpcHandler({
-    lane: { userId: ANA, assistantId: AGENT },
+    lane: { userId: READER, assistantId: AGENT },
     threads: { turn: () => { throw new Error('ran') }, close: async () => ({ stopped: true }) },
     postAck: async (id) => { acks.push(id) },
     postResult: async () => {},
     log: () => {},
     admitting: () => false,
   })
-  await closed.handle(frame(ANA, 'thread_turn', TURN_PAYLOAD))
+  await closed.handle(frame(READER, 'thread_turn', TURN_PAYLOAD))
   assert.deepEqual(acks, [])
 })
 
@@ -881,15 +881,15 @@ test('a 401 ack forgets the rpcId, so the same frame sent again after a fresh se
   let fail = true
   const turns: ThreadTurnInput[] = []
   const handle = new LaneThreadRpcHandler({
-    lane: { userId: ANA, assistantId: AGENT },
+    lane: { userId: READER, assistantId: AGENT },
     threads: { turn: (input) => { turns.push(input); return { accepted: true, state: 'working' } }, close: async () => ({ stopped: true }) },
     postAck: async () => { if (fail) throw Object.assign(new Error('HTTP 401'), { status: 401 }) },
     postResult: async () => {},
     log: () => {},
   })
-  await handle.handle(frame(ANA, 'thread_turn', TURN_PAYLOAD))
+  await handle.handle(frame(READER, 'thread_turn', TURN_PAYLOAD))
   fail = false
-  await handle.handle(frame(ANA, 'thread_turn', TURN_PAYLOAD))
+  await handle.handle(frame(READER, 'thread_turn', TURN_PAYLOAD))
   assert.equal(turns.length, 1)
 })
 
