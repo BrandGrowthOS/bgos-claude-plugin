@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { createHelperAccounts, readAccountRegistry } from '../lib/helper-accounts.mjs'
+import { backendRoot, createHelperAccounts, readAccountRegistry } from '../lib/helper-accounts.mjs'
 import { seatToken } from './helpers/claude-auth-status.ts'
 
 /** The fake Claude account a status read names, as lib/claude-account-id.mjs tokens it. */
@@ -1275,4 +1275,11 @@ test('m7 (r4): at a second limit on another seat, a login on the FIRST limit\'s 
   await f.hitLimit(now + 90_000)
   await f.watcher.tick()
   assert.deepEqual(f.restarts.map((r: any) => r.choice), [s2, s3], 'the account kept for limit 1 does not stand in for limit 2')
+})
+
+test('a saved address names the same server with or without /api/v1, and never another one', () => {
+  for (const same of ['https://api.fixture.test', 'https://api.fixture.test/', 'https://api.fixture.test/api/v1', 'https://api.fixture.test/api/v1/'])
+    assert.equal(backendRoot(same), 'https://api.fixture.test')
+  assert.notEqual(backendRoot('https://another.fixture.test/api/v1'), 'https://api.fixture.test')
+  for (const none of [undefined, null, '', ' ', 7]) assert.equal(backendRoot(none), null)
 })

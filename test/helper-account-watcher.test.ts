@@ -83,7 +83,7 @@ test('authenticated watcher frame returns only after the selected child resumes 
     recipe: { claudeConfigDir: null, cwd, assistantId: '11' },
     launcherLive: true,
   }
-  write(row.credentialsPath, { userId: 'user_fixture', assistantId: 11, pairingId: 19, backendUrl: credentials.backendUrl })
+  write(row.credentialsPath, { userId: 'user_fixture', assistantId: 11, pairingId: 19, backendUrl: `${credentials.backendUrl}/api/v1` })
   write(join(home, '.bgos-agent', 'watcher', 'credentials.json'), { ...credentials, token: 'fixture-token' })
   write(sessionTranscriptPath(home, cwd, pin), { uuid: pin, message: 'previous fixture turn' })
   const at = Date.now()
@@ -286,6 +286,26 @@ test('authenticated watcher frame returns only after the selected child resumes 
   })
 })
 
+test('the watcher sees an agent whose saved address carries /api/v1, and never an agent of another server', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'account-address-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const credentials = { machineId: 'machine12345', pairingId: 9, backendUrl: 'https://api.fixture.test' }
+  const row = (assistantId: number, backendUrl: string) => {
+    const credentialsPath = join(home, `credentials-${assistantId}.json`)
+    writeFileSync(credentialsPath, JSON.stringify({ userId: 'user_fixture', assistantId, pairingId: assistantId + 100, backendUrl }))
+    return { assistantId, credentialsPath, pluginStateDir: join(home, String(assistantId)), sessionId: null, recipe: null }
+  }
+  const rows = [row(11, 'https://api.fixture.test/api/v1'), row(12, 'https://api.fixture.test'), row(13, 'https://another.fixture.test/api/v1')]
+  const watcher = createAccountWatcher({ home, credentials, now: () => Date.now(), env: {}, fs: nodeFs(), pidAlive: () => false }, {
+    list: () => rows as any, probe: async () => true,
+  })
+  await watcher.run(randomUUID(), {
+    op: 'helper_accounts', requestedBy: 'owner', ...credentials, watcherPairingId: 9,
+    ownerUserId: 'user_fixture', targets: [], accountCommand: { action: 'add', label: 'Spare' },
+  })
+  assert.deepEqual((await watcher.snapshot()).agents.map((a: any) => a.assistantId), [11, 12])
+})
+
 test('a job that throws in the real frame handler reaches the owner as refused, by its own id', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'account-throw-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
@@ -327,7 +347,7 @@ test('a second press refused in the real frame handler never overwrites the chan
     credentialsPath: join(home, '.bgos-agent', 'credentials-11.json'),
     recipe: { claudeConfigDir: null, cwd, assistantId: '11' }, launcherLive: true,
   }
-  write(row.credentialsPath, JSON.stringify({ userId: 'user_fixture', assistantId: 11, pairingId: 19, backendUrl: credentials.backendUrl }))
+  write(row.credentialsPath, JSON.stringify({ userId: 'user_fixture', assistantId: 11, pairingId: 19, backendUrl: `${credentials.backendUrl}/api/v1` }))
   // Mid turn: the first Switch now waits for it.
   write(join(stateDir, 'agent-state.json'), JSON.stringify({
     schemaVersion: 1, assistantId: '11', pid: 101, updatedAt: new Date().toISOString(), sessionId: pin,
@@ -373,7 +393,7 @@ test('the real watcher reads a stopped agent and saves the login for its next st
     recipe: { claudeConfigDir: null, cwd, assistantId: '11' },
     launcherLive: false, keepaliveDeclared: false,
   }
-  write(row.credentialsPath, JSON.stringify({ userId: 'user_fixture', assistantId: 11, pairingId: 19, backendUrl: credentials.backendUrl }))
+  write(row.credentialsPath, JSON.stringify({ userId: 'user_fixture', assistantId: 11, pairingId: 19, backendUrl: `${credentials.backendUrl}/api/v1` }))
   // The daemon's last word is an hour old: nothing runs this agent now.
   write(join(stateDir, 'agent-state.json'), JSON.stringify({
     schemaVersion: 1, assistantId: '11', pid: 101, updatedAt: new Date(Date.now() - 3600000).toISOString(), sessionId: pin,
@@ -413,7 +433,7 @@ test('without the pinned transcript the watcher never asks for a restart', async
     credentialsPath: join(home, '.bgos-agent', 'credentials-11.json'),
     recipe: { claudeConfigDir: null, cwd, assistantId: '11' }, launcherLive: true,
   }
-  write(row.credentialsPath, JSON.stringify({ userId: 'user_fixture', assistantId: 11, pairingId: 19, backendUrl: credentials.backendUrl }))
+  write(row.credentialsPath, JSON.stringify({ userId: 'user_fixture', assistantId: 11, pairingId: 19, backendUrl: `${credentials.backendUrl}/api/v1` }))
   write(join(stateDir, 'agent-state.json'), JSON.stringify({
     schemaVersion: 1, assistantId: '11', pid: 101, updatedAt: new Date().toISOString(), sessionId: pin,
     turnInFlight: false, pendingMessages: 0, pendingPermissions: 0, activeOperations: 0, turnSignal: 'hooks',
@@ -465,7 +485,7 @@ async function limitSwitchRig(t: any, probe: (env: any) => Promise<any>, opts: R
     recipe: { claudeConfigDir: null, cwd, assistantId: '11', startedAt: new Date(at - 3600000).toISOString() },
     launcherLive: true,
   }
-  write(row.credentialsPath, JSON.stringify({ userId: 'user_fixture', assistantId: 11, pairingId: 19, backendUrl: credentials.backendUrl }))
+  write(row.credentialsPath, JSON.stringify({ userId: 'user_fixture', assistantId: 11, pairingId: 19, backendUrl: `${credentials.backendUrl}/api/v1` }))
   write(join(home, '.bgos-agent', 'watcher', 'credentials.json'), JSON.stringify(credentials))
   const calls = { eligible: 0, limitEligible: 0 }
   const watcher = createAccountWatcher({ home, credentials, now: () => Date.now() + clock.skew, env: opts.env ?? {}, fs: nodeFs(), pidAlive: () => true, sleep: async () => {} }, {
