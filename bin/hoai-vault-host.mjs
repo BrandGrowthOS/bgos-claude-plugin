@@ -136,6 +136,7 @@ export const AUTO_TEXT = {
   off: 'This HOAI server does not set vault hosts up by itself yet.',
   disabled: 'Automatic vault host setup is switched off on this machine (HOAI_VAULT_AUTO_HOST).',
   unavailable: 'HOAI could not be reached. Nothing was changed.',
+  busy: 'Another pairing or set up of this agent is running on this computer. Nothing was changed. Run this again in a minute.',
   problem: 'This computer could not keep its vault key file private to this account, so nothing was set up.',
 }
 
@@ -168,7 +169,7 @@ export async function main(argv = process.argv.slice(2), { security = undefined 
       return 1
     }
     const result = await runAuto(agent, args.stateDir || agent.stateDir, security).catch(() => ({ status: 'unavailable' }))
-    process.stderr.write(`${AUTO_TEXT[result.status] ?? AUTO_TEXT.unavailable}\n`)
+    process.stderr.write(`${AUTO_TEXT[result.busy ? 'busy' : result.status] ?? AUTO_TEXT.unavailable}\n`)
     return ['installed', 'offered', 'change_offered'].includes(result.status) ? 0 : 1
   }
   if (!process.stdin.isTTY || !process.stderr.isTTY) {

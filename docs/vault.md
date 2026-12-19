@@ -47,6 +47,98 @@ Every other refusal stays here: no such item, an item that is not a login, a
 login of another owner, a host the owner has not pinned and a turn not admitted
 for the owner.
 
+## The agent identity comes with pairing
+
+If your agent is already paired, you do not need to do anything. Updating
+the plugin leaves its pairing and signing key alone. The update itself
+does not add a key to an agent that never had one.
+
+Pairing (`bin/bgos-pair.mjs`) makes the agent's Ed25519 identity on this
+computer, or reuses the one in `~/.bgos-agent/<id>/vault/vault-host.json`
+when the agent is pinned and there is no waiting key to check first. The
+exchange sends only the public half (`signing_public_key` on
+`/integrations/pair-exchange`). Pairing saves a new key in
+`vault-host.pending.json` beside the host file, with the same owner-only
+protection. It then uses this pairing's own token to ask HOAI to install
+that key (`POST /integrations/pairings/<id>/signing-key`). Once HOAI confirms
+the install, pairing saves the key in `vault-host.json` and removes the
+waiting copy. HOAI installs only the key the pair code carried,
+only for the one agent the pairing serves,
+only on an agent that has no signing key yet (or already has this very key),
+and only once per pairing. An agent that existed before the pairing takes a
+key only from a code the owner made for that agent while signed in to HOAI: a
+plain "Add an agent" code pinned to it with `--assistant-id` carries no key
+onto it, and neither does a code made with an API key or by an agent. So a
+freshly paired agent can use the apps its owner granted without a separate
+vault step. Automatic vault setup offers the same identity. Using an
+assigned image key still requires a verified turn and a valid assignment
+as described below.
+
+Only the owner can change an existing key by rotating it in HOAI or accepting
+a new computer. A refusal or an older server leaves the host file, its
+registration and the owner's pin exactly as they were.
+An older server ignores the public key at exchange
+and answers 404 at installation. Pairing still succeeds. Without a prior
+key, connected apps wait for vault setup as before.
+
+If this computer cannot use the host file, pairing leaves it alone, skips
+the install request and identifies the file or folder and the problem.
+Pairing and automatic vault setup take turns on one lock, so neither
+replaces the key the other just put in place.
+
+HOAI answers an install of the same key twice with the same answer, so pairing
+asks up to three times when an answer is lost or says nothing about the key (a
+5xx, or a body that is not JSON). Each try gives up after 10 seconds, and
+pairing as a whole stays inside the 180 seconds the Helper gives it
+(`PAIR_LIMITS`). If no clear answer comes, pairing says it could not confirm
+the key, because HOAI may have installed it. If this computer already has
+a signing key, it keeps using it and leaves the offered key in
+`vault-host.pending.json`. With no previous signing key, it can use the
+offered key right away in case HOAI accepted it. If the computer cannot
+save the offered key in the host file, it keeps the waiting copy.
+Pair again with `--assistant-id <id>` and the waiting key is offered first: if
+HOAI holds it, it moves into place. It is dropped only when HOAI says the agent
+already has another key. In every other case that leaves the agent with no
+working key, pairing again does not help, and pairing says to ask the owner to
+change this agent's key in HOAI. A key HOAI shows the owner is stored with
+`hoai vault-host --assistant <id> --new-signing-key`.
+
+A waiting file that cannot be used (damaged, readable by other users, or with
+another agent's keys) may hold the only copy of a key HOAI installed. Pairing
+moves it aside in the same folder, as `vault-host.pending.json.<time>.aside`,
+and names both files. It never writes over it, and two moved at the same clock
+time both stay. When the moved file could not be made private, the line says
+that other users may still read it. When the Helper pairs the agent, the line
+goes with its "paired" step and into the Helper's log
+(`~/.bgos-agent/watcher/logs/watcher.log`).
+
+The exchange of the code is the one request that cannot be asked twice. HOAI
+may have moved the agent to the new pairing although its answer is late or
+lost, and the old token is dead from then on. So the exchange may take up to
+85 seconds, and the waits after it are shorter when it was slow. If no usable
+answer comes, pairing says that the code may already be used and the agent may
+be offline until it is paired again, and exits 1: a fresh code and the same
+line repair it. Only a failure before anything was sent (no connection, no
+address, a certificate that is not accepted) is told as a backend that could
+not be reached. The same words end every pairing that exchanged its code and
+then saved nothing (the agent never appeared, HOAI stopped answering, the code
+was for another agent, the credentials file could not be written), as the first
+error line, because the Helper shows only that one.
+
+A refusal is different: HOAI gives the code back. When an agent was seen in the
+last 10 minutes and the refusal came too late to replace its pairing, pairing
+says that the old one is this computer's own, and that the same code still
+works once it is ended in HOAI.
+
+Every limit of a pairing goes through `lib/whole-ms.mjs`, which makes whole
+milliseconds of it: a request or a child refuses a part of one.
+
+A run that was stopped while it wrote a key leaves a temporary file. Pairing
+and the daemon remove those at their start: only this module's own names in
+the vault folders under `~/.bgos-agent`, only files of this user that are older
+than an hour, and never through a link. On Windows the checks of who may read
+these files count in the time pairing has.
+
 ## Setting up the host: nothing to do (0.90.0)
 
 Where the HOAI server takes host offers (`VAULT_ZERO_SETUP_ENABLED`), this
@@ -101,10 +193,11 @@ or chat.
    ACL owned by the current account, with no access granted to other accounts.
    Setup restricts and verifies an empty temporary file before writing keys;
    existing exposed folders or files are refused.
-2. **Agent signing key.** HOAI only trusts an agent signing identity that the
-   owner minted for this agent (`POST /api/v1/assistants/<id>/signing-key/rotate`,
-   which returns the private key once). Paste it when asked; it is not echoed
-   and is stored in the same owner-only file. `--new-signing-key` replaces it
+2. **Agent signing key.** The command uses the agent's stored signing key when
+   available. If it asks for a key, paste the one the owner minted for this agent
+   in HOAI (`POST /api/v1/assistants/<id>/signing-key/rotate` returns it once).
+   The command hides the input and stores the key in the same owner-only file.
+   `--new-signing-key` replaces it
    after a rotation, which also drops the old registration and pin.
 3. **Registration.** It posts `{publicKey, signature}` to `.../host-key`, where
    the signature is the agent identity's Ed25519 signature over
