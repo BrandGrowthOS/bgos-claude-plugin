@@ -331,6 +331,21 @@ for (const managed of [false, true]) {
     assert.equal(await sent({ ...basis, until: Date.now() + 60_000, extra: true }), null)
     assert.deepEqual(await sent(basis), basis, 'a basis with no tap limit is sent as before')
   })
+
+  test(`${managed ? 'profile' : 'relay'} browser sends the owner tap basis (the card) only inside its window, and never without one`, async t => {
+    const f = await rig(t)
+    f.state.managed = managed
+    const basis = { kind: 'owner_tap', id: String(randomInt(1, 1_000_000)) }
+    const sent = async (signed: Record<string, unknown>) => {
+      f.publish('user_owner', signed)
+      const { result } = await f.request()
+      assert.deepEqual(result.content.slice(1), [], 'a tap past its window is not a mixed turn')
+      return f.lastFrame().body!.basis
+    }
+    assert.deepEqual(await sent({ ...basis, until: Date.now() + 25 * 60_000 }), basis, 'inside the window: sent without its window end')
+    assert.equal(await sent({ ...basis, until: Date.now() - 1000 }), null)
+    assert.equal(await sent(basis), null, 'a tap basis with no window end names nothing')
+  })
 }
 
 test('a busy profile retry after the tap window ends sends no basis', async t => {

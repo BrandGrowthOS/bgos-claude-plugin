@@ -1988,12 +1988,14 @@ export function readGateBlock(read = (p) => readFileSync(p, 'utf8')) {
  * launch-status; the agent's daemon tells the owner from either.
  * @param {{ claudePath: string, args: readonly string[], gateBlock?: string, copiedDir?: string, savedAccount?: boolean,
  *   supervised?: { stateDir: string, interactive: boolean, compact: string, denyPermissionPrompts?: boolean,
- *     gateWaitSeconds?: number } | null }} params
+ *     gateWaitSeconds?: number, signedOutWaitSeconds?: number } | null }} params
  * @returns {string}
  */
 export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGateBlock(), supervised = null, copiedDir = '', savedAccount = false }) {
   // supervised.gateWaitSeconds: how long an unanswered startup screen is given before
   // that claude is ended (gatefix1). 60 unless a whole number says otherwise; 0 is off.
+  // supervised.signedOutWaitSeconds: how long a live start is given to say it is signed out. 20 unless a
+  // whole number says otherwise. A person's own hoai always gets 3.
   const quoted = (args ?? []).map((a) => `{${a}}`).join(' ')
   const spawnLine = quoted ? `spawn ${claudePath} ${quoted}` : `spawn ${claudePath}`
   const loginLines = [
@@ -2027,6 +2029,8 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       'if {![string is integer -strict $hoai_gate_tries] || $hoai_gate_tries < 0} { set hoai_gate_tries 0 }',
       'if {5 * $hoai_gate_tries > $hoai_extra_settle} { set hoai_extra_settle [expr {min(15, 5 * $hoai_gate_tries)}] }',
       `set hoai_gate_wait ${gateWaitSecondsOf(supervised)}`,
+      // Claude Code says it is signed out about 10 s after its live footer (lib/gate-block.tcl, CLAUDE CODE 2.1.353).
+      `set hoai_signed_out_wait ${signedOutWaitSecondsOf(supervised)}`,
       'set hoai_why ""',
       // Defaults for a gate block that does not set them (a caller's own block, as lanes and
       // their tests may pass): the tail reads them whatever block ran.
@@ -2103,6 +2107,9 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       `if {[string match "gate-*" $hoai_outcome]} { exit ${EXIT_SUPERVISED_GATE} }`,
       `if {$hoai_outcome eq "exited-during-startup"} { exit ${EXIT_SUPERVISED_STARTUP_EXIT} }`,
       `if {$hoai_outcome eq "live-but-not-signed-in"} { catch {close}; exit ${EXIT_SUPERVISED_SIGNED_OUT} }`,
+      // A live session whose claude ended during the block's signed out wait: the end the wait below is
+      // for came already, so the tail ends here as it always ended after it (code 0).
+      'if {[info exists hoai_ended_late]} { catch {close}; catch {wait}; exit 0 }',
       'set timeout -1',
       ...(supervised.denyPermissionPrompts ? [
         // Only a CLI hook event can stop the unattended tail.
@@ -2126,6 +2133,9 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
     spawnLine,
     // Kill the spawned claude on SIGTERM so a supervisor kill never orphans it.
     'trap {catch {exec kill [exp_pid]}; exit 143} SIGTERM',
+    // A person's terminal is handed over after the 3 s it always waited: what they type meanwhile is dropped,
+    // and nothing here acts on a signed out start.
+    `set hoai_signed_out_wait ${PERSON_SIGNED_OUT_WAIT_SECONDS}`,
     gateBlock,
     'if {$hoai_outcome eq "exited-during-startup"} {',
     '  puts stderr "\\n\\[hoai\\] Claude Code exited during startup, before its session was up. Gates answered first: \\[$hoai_answered\\]. Run: hoai doctor"',
@@ -2162,6 +2172,16 @@ export const SUPERVISED_GATE_WAIT_SECONDS = 60
 function gateWaitSecondsOf(supervised) {
   const n = supervised?.gateWaitSeconds
   return Number.isSafeInteger(n) && n >= 0 ? n : SUPERVISED_GATE_WAIT_SECONDS
+}
+
+/** Seconds a supervised live start is given to say it is signed out (lib/gate-block.tcl, CLAUDE CODE 2.1.353):
+ *  its notice comes about 10 s after the live footer. A person's own hoai keeps the 3 s it always had. The
+ *  block always looks for the first 3 s, so any value up to 3 means those 3 s. */
+export const SUPERVISED_SIGNED_OUT_WAIT_SECONDS = 20
+export const PERSON_SIGNED_OUT_WAIT_SECONDS = 3
+function signedOutWaitSecondsOf(supervised) {
+  const n = supervised?.signedOutWaitSeconds
+  return Number.isSafeInteger(n) && n >= 0 ? n : SUPERVISED_SIGNED_OUT_WAIT_SECONDS
 }
 
 /** A Tcl double-quoted word whose every special character is escaped, so a

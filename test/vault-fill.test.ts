@@ -444,6 +444,21 @@ test('vault_fill_prepare sends a tap basis only until the tap window ends', asyn
   assert.deepEqual(await sent(), basis, 'a basis with no tap limit is sent as before')
 })
 
+test('vault_fill_prepare sends the owner tap basis (the card) only until its window ends, and never without one', async t => {
+  const host = agentHost(t)
+  const { dir, backend } = await pinnedHost(join(host.root, 'vault'))
+  const args = { itemId: LOGIN, sessionId: 'session', tabId: 'tab', origin: 'https://login.example.test' }
+  const basis = { kind: 'owner_tap' as const, id: String(randomInt(1, 1_000_000)) }
+  const sent = async (admitted: unknown) => {
+    const result = await handleVaultTool('vault_fill_prepare', args, { ...deps(dir, backend.fetch, []), basis: admitted as VaultToolDeps['basis'] })
+    assert.equal(result.isError, undefined)
+    return JSON.parse(backend.calls.at(-1)!.body).basis
+  }
+  assert.deepEqual(await sent({ ...basis, until: Date.now() + 25 * 60_000 }), basis, 'inside the window: the card, without its window end')
+  assert.equal(await sent({ ...basis, until: Date.now() - 1000 }), null)
+  assert.equal(await sent(basis), null, 'a tap basis with no window end names nothing')
+})
+
 for (const [kind, outside] of Object.entries(outsideCards)) {
   test(`vault_fill_prepare explains a mixed turn with ${kind} only in its answer`, async t => {
     const host = agentHost(t)
@@ -492,7 +507,7 @@ test('other vault tools and a fill refused before its request carry no mixed tur
   assert.ok(!backend.calls.some(c => c.url.endsWith('/fill')))
 })
 
-test('vault_fill_prepare posts the owner message behind a Yes tap, never the button card id', async t => {
+test('vault_fill_prepare posts the tapped card itself for a Yes tap (owner_tap), never the owner message behind it', async t => {
   const host = agentHost(t)
   const first = ownerFrame('Open my account')
   host.submit(host.card(first))
@@ -506,11 +521,14 @@ test('vault_fill_prepare posts the owner message behind a Yes tap, never the but
   const { dir, backend } = await pinnedHost(join(host.root, 'vault'))
   const admission = await admitCall(host, 'vault_fill_prepare', args)
   assert.ok('privateCall' in admission)
-  const { basis } = admission.privateCall as { basis: { kind: 'owner_message'; id: string } | null }
+  const { basis } = admission.privateCall as { basis: { kind: 'owner_tap'; id: string; until: number } | null }
   const result = await handleVaultTool('vault_fill_prepare', args, { ...deps(dir, backend.fetch, []), basis })
   assert.equal(result.isError, undefined)
   const sent = JSON.parse(backend.calls.at(-1)!.body)
-  assert.deepEqual(sent.basis, { kind: 'owner_message', id: String(first.messageId) })
+  // The server judges the card row (vault-owner-turn.ts, tapped): the owner's own press, on this agent's card in the owner's
+  // main chat, one option it offers. The owner message behind it is no longer named, so its age no longer matters.
+  assert.deepEqual(sent.basis, { kind: 'owner_tap', id: String(card) })
+  assert.notEqual(sent.basis.id, String(first.messageId))
 })
 
 test('vault_fill_prepare: refuses before any fill call when the owner has not pinned this host', async () => {
