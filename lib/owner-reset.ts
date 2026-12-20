@@ -1,44 +1,82 @@
-import { freshPinnedSessionId } from '../bin/hoai-core.mjs'
-import { liveLauncherMarker } from './claude-code-brain-restart.ts'
+import { freshPinnedSessionId, SESSION_ID_FILE_NAME } from '../bin/hoai-core.mjs'
 import { sessionPinPath } from './session-pin.ts'
-import { restartMarkerPath, supervisorFilePath } from './update-readiness.ts'
+import { agentStateDir, parseSupervisorFile, restartMarkerPath, supervisorFilePath } from './update-readiness.ts'
+
+type Read = (path: string) => string | null
+
+// The old numeric .last-reset claim could also mean a failed request or
+// a terminal /clear. Only a launcher handoff establishes a history cutoff,
+// and it applies exclusively to the main chat where the owner asked for it.
+const CLAIM_SUFFIX = '.last-reset'
+const CHAT_ID = /^[1-9]\d*$/
+
+/** Load once per lock acquisition, even if the inbox is unavailable or the
+ * first replay arrives for a chat absent from discovery. */
+export function ownerResetFloors(home: string, assistantId: string | number, list: (dir: string) => string[], read: Read): Map<string, number> {
+  const floors = new Map<string, number>()
+  const dir = agentStateDir(home, assistantId)
+  const pin = sessionPinPath(home, assistantId)
+  if (!dir || !pin) return floors
+  const prefix = SESSION_ID_FILE_NAME + CLAIM_SUFFIX + '.'
+  for (const name of list(dir)) {
+    if (!name.startsWith(prefix)) continue
+    const chatId = name.slice(prefix.length)
+    if (!CHAT_ID.test(chatId)) continue
+    const id = Number(read(pin + CLAIM_SUFFIX + '.' + chatId))
+    if (Number.isSafeInteger(id) && id > 0) floors.set(chatId, id)
+  }
+  return floors
+}
 
 /** The caller has checked the sender and the owner's main chat. An old
  * command must never interrupt a later conversation. In particular the
- * launcher may stop this daemon before its poll or stream cursor flushes.
- * Claim the id on disk before either restarting or typing into a pane. */
+ * launcher may stop this daemon before its poll or stream cursor flushes. */
 export function requestOwnerReset(input: {
   home: string
   assistantId: string | number
+  chatId: string
   messageId: number
   sentDate: unknown
   now: number
   alive(pid: number): boolean
-  read(path: string): string | null
+  read: Read
   write(path: string, body: string): boolean
   remove(path: string): void
-}): 'stale' | 'duplicate' | 'failed' | 'no_launcher' | 'restarting' {
-  const { home, assistantId, messageId, sentDate, now, read, write } = input
+}): 'stale' | 'duplicate' | 'failed' | 'no_launcher' | 'upgrade_launcher' | 'restarting' {
+  const { home, assistantId, chatId, messageId, sentDate, now, read, write } = input
   const sent = typeof sentDate === 'number' ? sentDate : typeof sentDate === 'string' ? Date.parse(sentDate) : NaN
   if (!Number.isFinite(sent) || Math.abs(now - sent) > 120_000) return 'stale'
   const pin = sessionPinPath(home, assistantId)
   const supervisor = supervisorFilePath(home, assistantId)
-  if (!pin || !supervisor || !Number.isSafeInteger(messageId) || messageId <= 0) return 'failed'
-  const claim = pin + '.last-reset'
-  const last = Number(read(claim) ?? 0)
+  const marker = restartMarkerPath(home, assistantId)
+  if (!pin || !supervisor || !marker || !CHAT_ID.test(chatId) || !Number.isSafeInteger(messageId) || messageId <= 0) return 'failed'
+  const claim = pin + CLAIM_SUFFIX
+  const boundary = claim + '.' + chatId
+  const previousBoundary = read(boundary)
+  const last = Math.max(Number(read(claim)), Number(previousBoundary))
   if (!Number.isSafeInteger(last)) return 'failed'
   if (messageId <= last) return 'duplicate'
-  if (!write(claim, String(messageId))) return 'failed'
 
-  const marker = liveLauncherMarker(read(supervisor), input.alive, restartMarkerPath(home, assistantId))
-  if (!marker) return 'no_launcher'
-  // Even a launcher started before this plugin update rereads the pin
-  // after Claude exits. Preserve the old transcript for session history.
+  const launcher = parseSupervisorFile(read(supervisor))
+  if (!launcher?.capabilities.includes('relaunch') || !input.alive(launcher.pid)) {
+    // Claim before attempting a terminal injection, without retiring any history.
+    return write(claim, String(messageId)) ? 'no_launcher' : 'failed'
+  }
+  // A launcher can outlive a plugin upgrade. Older ones spend the update
+  // budget on /new and can silently drop the marker after three restarts.
+  if (!launcher.capabilities.includes('owner_reset')) return 'upgrade_launcher'
+
   const previous = read(pin)
   const fresh = freshPinnedSessionId({ path: pin, writeFile: write })
   if (!fresh) return 'failed'
-  if (write(marker, JSON.stringify({ reason: 'owner_reset', requestedAt: new Date(now).toISOString() }))) {
+  // Publish the marker last. Its reader can end this process immediately.
+  const recorded = write(boundary, String(messageId))
+  if (recorded && write(marker, JSON.stringify({ reason: 'owner_reset', requestedAt: new Date(now).toISOString() }))) {
     return 'restarting'
+  }
+  if (recorded && read(boundary) === String(messageId)) {
+    if (previousBoundary === null) input.remove(boundary)
+    else write(boundary, previousBoundary)
   }
   if (read(pin) === fresh) {
     if (previous === null) input.remove(pin)

@@ -281,6 +281,28 @@ test('an id both transports already delivered only advances (dedup substrate)', 
   )
 })
 
+test('structured slash commands survive the empty-body filter without weakening dedup or the sender check', () => {
+  const opts = { lastSeenInChat: 0, alreadyForwarded: false, held: false }
+  const fields = { message_type: 'slash_command', command_name: 'new', text: '', sender: 'user' }
+  const view = viewStreamMessage(upd({ message: fields }))!
+  for (const decide of [decideMessageNew, decideMessageFinalized]) {
+    assert.deepEqual(decide(view, opts), { action: 'forward', isSystem: false })
+    assert.equal(decide(view, { ...opts, alreadyForwarded: true }).action, 'advance_only')
+    assert.equal(decide({ ...view, senderKind: 'assistant' }, opts).action, 'advance_only')
+    assert.equal(decide(viewStreamMessage(upd({ ...fields, command_name: '' }))!, opts).action, 'advance_only')
+  }
+})
+
+test('epoch milliseconds survive stream normalization as ISO metadata, including on hydrated rows', () => {
+  const now = Date.now()
+  for (const payload of [{ sentDate: now }, { message: { sent_date: now } }]) {
+    assert.equal(viewStreamMessage(upd(payload))!.sentDate, new Date(now).toISOString())
+  }
+  for (const sentDate of [Infinity, NaN, 1e20, null]) {
+    assert.equal(viewStreamMessage(upd({ sentDate }))!.sentDate, undefined)
+  }
+})
+
 test('an empty non-system row has nothing to forward', () => {
   assert.deepEqual(
     decideMessageNew(baseView({ text: '' }), {

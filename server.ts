@@ -295,7 +295,7 @@ import {
   type SlashCommandEntry,
   type SlashCommandRoute,
 } from './lib/slash-catalog.js'
-import { requestOwnerReset } from './lib/owner-reset.js'
+import { ownerResetFloors, requestOwnerReset } from './lib/owner-reset.js'
 import {
   RestingWatcher,
   resolveRestingTick,
@@ -2699,12 +2699,39 @@ async function tmuxTargetAlive(t: TmuxTarget): Promise<boolean> {
 // Leave follow-ups for the new session between the marker write and the
 // launcher's next poll. A stopped launcher must not hold delivery forever.
 let resetPendingUntil = 0
+let resetFloors = new Map<string, number>()
+let deferredReset: { chatId: string; messageId: number; kind: 'owner_reset' | 'reset_refused'; sentDate: unknown } | null = null
 function ownerResetPending(): boolean {
-  return Date.now() < resetPendingUntil
+  return deferredReset !== null || Date.now() < resetPendingUntil
+}
+
+// Both the boot poll and the first stream catch-up precede the final lock
+// refresh. Neither can await the arm it is part of. Resume the command first,
+// synchronously behind that gate, before a live frame can pass it.
+function resumeBootReset(): void {
+  if (!deferredReset || !channelArmed || !lockHeld || updateDrainMode) return
+  const { chatId, messageId, kind, sentDate } = deferredReset
+  deferredReset = null
+  rememberForwarded(messageId)
+  handleOwnerReset(chatId, messageId, kind, sentDate)
+  if (ownerResetPending()) return
+  // Stale, refused or failed: release the rows paused behind the command.
+  noteLiveFloor(chatId, messageId)
+  void pollAllChats().catch(err => log(`/new poll retry failed: ${err}`))
+  if (streamConsumer) {
+    void runStreamCatchup(streamConsumer, 'deferred /new').catch(err => log(`/new catch-up failed: ${err}`))
+  }
 }
 
 function handleOwnerReset(chatId: string, messageId: number, kind: 'owner_reset' | 'reset_refused', sentDate: unknown): void {
-  if (!chatId || !channelArmed || !lockHeld || updateDrainMode) return
+  if (!chatId) return
+  if (!channelArmed || !lockHeld || updateDrainMode) {
+    if (lockHeld && !updateDrainMode) deferredReset ??= { chatId, messageId, kind, sentDate }
+    // Leave both cursors and the in-process claim retryable if the arm
+    // loses the lock. The next holder must see the command as well.
+    forwardedMessageIds.delete(messageId)
+    throw new Error('/new waiting for channel authority')
+  }
   void trackMessageOperation(async () => {
     const reply = (text: string) => sendDaemonText(chatId, text)
     // Chat history can omit the group context. Require a positive main
@@ -2714,13 +2741,15 @@ function handleOwnerReset(chatId: string, messageId: number, kind: 'owner_reset'
       return reply("Only the owner can use /new in this agent's main chat.")
     }
     const result = requestOwnerReset({
-      home: homedir(), assistantId: ASSISTANT_ID, messageId, sentDate, now: Date.now(),
+      home: homedir(), assistantId: ASSISTANT_ID, chatId, messageId, sentDate, now: Date.now(),
       alive: defaultPidAlive, read: readTextOrNull, write: writeTextAtomic,
       remove: (path) => rmSync(path, { force: true }),
     })
     if (result === 'duplicate' || result === 'stale') return
+    if (result === 'upgrade_launcher') return reply('This launcher cannot handle /new yet. Restart hoai to load the update, then send /new again.')
     if (result === 'failed') return reply('I could not save the /new request. Please try again.')
     if (result === 'restarting') {
+      resetFloors.set(chatId, messageId)
       resetPendingUntil = Date.now() + 30_000
       return reply('Starting a fresh session in this chat. Your files and previous conversation are saved.')
     }
@@ -4200,7 +4229,7 @@ const mcp = new Server(
       '`/status`, plus your user/project/plugin commands).',
       'The plugin handles `/new` directly. Only the owner can use it in the',
       'main chat to start a fresh session. You cannot clear your own context.',
-      '`/clear` and `/cost` are terminal commands.',
+      '`/clear` and `/cost` are NOT in that catalog. They run in the terminal.',
       '',
       'A slash-command turn arrives as a `<channel source="bgos">` event with',
       '`meta.event_type = "slash_command"`, the selected command and arguments,',
@@ -13649,7 +13678,10 @@ async function pollChat(chatId: string): Promise<void> {
   // branch also looks at the cursor as it stands after the fetch, for
   // owedFrom only.) Under the cursor when a live message moved it past rows no
   // read has returned: see chatReadFloor.
-  const lastSeen = chatReadFloor.get(chatId) ?? chatLastSeen.get(chatId) ?? 0
+  // A successful /new is durable even when no tool call allowed a cursor
+  // flush. Read every row above it, including a question before the ack.
+  const resetFloor = resetFloors.get(chatId) ?? 0
+  const lastSeen = Math.max(resetFloor, chatReadFloor.get(chatId) ?? chatLastSeen.get(chatId) ?? 0)
   // Taken before the fetch for the reason the cursor is: see chatBehindSocket.
   const startedAtEpoch = socketEpoch
   const editReadGeneration = humanMessageEdits.readGeneration
@@ -13782,7 +13814,7 @@ async function pollChat(chatId: string): Promise<void> {
     // Folding a pending frame here would hide which version the read returned.
     const maxId = ordered[ordered.length - 1]!.message.id
     const pollForwardableRows = ordered.filter((m) =>
-      !humanMessageEdits.isDeleted({ chatId, messageId: m.message.id }) && shouldForwardPollMessage(m.message, ASSISTANT_ID),
+      m.message.id > resetFloor && !humanMessageEdits.isDeleted({ chatId, messageId: m.message.id }) && shouldForwardPollMessage(m.message, ASSISTANT_ID),
     )
 
     let newUserMessages: ChatMessage[]
@@ -14246,6 +14278,7 @@ async function pollChat(chatId: string): Promise<void> {
       : 0
     for (const { row: msg, edit } of deliveries) {
       if (ownerResetPending()) throw new Error('poll paused for /new')
+      if (msg.message.id <= resetFloor) continue
       if (humanMessageEdits.isDeleted({ chatId, messageId: msg.message.id })) continue
       if (edit) {
         const view = viewStreamMessage({ seq: 0, kind: 'message_edited', chatId: Number(chatId), messageId: msg.message.id, payload: msg as unknown as Record<string, unknown> }, ASSISTANT_ID)
@@ -19388,6 +19421,8 @@ async function applyStreamMessage(
 ): Promise<void> {
   const rawView = viewStreamMessage(update, ASSISTANT_ID)
   if (!rawView || !rawView.chatId || humanMessageEdits.isDeleted(rawView)) return
+  if (ownerResetPending()) throw new Error('stream paused for /new')
+  if (rawView.messageId <= (resetFloors.get(rawView.chatId) ?? 0)) return
   const view = rawView
   const chatId = view.chatId
   if (cls !== 'message_new' && humanMessageEdits.has(view)) {
@@ -19545,7 +19580,7 @@ async function streamFullResync(): Promise<{ state: number; epoch: number } | nu
     await discoverChats()
     await pollAllChats()
     await reconcileAlwaysOn()
-    if (!streamClient) return null
+    if (!streamClient || ownerResetPending()) return null
     const probe = await streamClient.fetchUpdates(
       Number(ASSISTANT_ID),
       Number.MAX_SAFE_INTEGER,
@@ -19630,7 +19665,12 @@ function routeStampedInbound(
   void trackMessageOperation(() =>
     consumer.onStampedEvent(
       { seq, streamEpoch },
-      async () => deliver(payload),
+      async () => {
+        // A buffered successor can run immediately after /new. A normal
+        // return from the paused socket handler would commit its sequence.
+        if (ownerResetPending()) throw new Error('stamped delivery paused for /new')
+        return deliver(payload)
+      },
       Date.now(),
     ),
   ).catch((err) => log(`stream stamped inbound error: ${err}`))
@@ -20520,6 +20560,7 @@ function connectWebsocket(): void {
       if (!Number.isFinite(messageId)) return
       if (forwardedMessageIds.has(messageId)) return
       const initialView = viewStreamMessage({ seq: 0, kind: 'message_new', chatId: null, messageId, payload }, ASSISTANT_ID)
+      if (initialView && messageId <= (resetFloors.get(initialView.chatId) ?? 0)) return
       if (initialView && humanMessageEdits.isDeleted(initialView)) return
       if (initialView && humanMessageEdits.requiresOriginalRead(initialView)) {
         void trackMessageOperation(async () => {
@@ -22646,6 +22687,7 @@ async function main(): Promise<void> {
     // under its own daemon's attached entry, and the boot poll delivers backlog before this arm ends: attached only by
     // startHookIntakeIfHolder at the end, the first backlog prompt after a restart found no entry and lost its turn.
     markFloorAttachedIfHolder()
+    resetFloors = ownerResetFloors(homedir(), ASSISTANT_ID, listDirOrEmpty, readTextOrNull)
     if (deliveryLoopsStarted) {
       await phase('re-discover chats', () => discoverChats())
       // Catch the cursor file up BEFORE the first poll of the new spell. While
@@ -22734,6 +22776,7 @@ async function main(): Promise<void> {
       connectedSince = Date.now()
       channelEverArmed = true
       resetDeliveryProof()
+      resumeBootReset()
       startHookIntakeIfHolder()
       handleUnboundBeforeArm()
       reconcilePendingThreads('re-armed')
@@ -23690,6 +23733,7 @@ async function main(): Promise<void> {
     channelArmed = true
     connectedSince = Date.now()
     channelEverArmed = true
+    resumeBootReset()
     // Last, with the lock proven ours one line above: start draining this
     // session's hook spool. Only the holder consumes (see the guard inside).
     startHookIntakeIfHolder()

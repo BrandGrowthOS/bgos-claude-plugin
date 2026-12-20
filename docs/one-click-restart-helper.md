@@ -279,19 +279,23 @@ no known marker appears within 12s (same as `run.expect`).
    warns clearly when it cannot), reaching idle with no human keypress.
 3. Singleton: at most one supervisor per agent id.
 4. Never dead: a failed resume recovers to a fresh owned session within budget.
-5. Bounded: <= 3 marker relaunches per rolling hour + a one-shot fresh fallback.
+5. Ordinary updates have a budget of three relaunches per rolling hour and a one-shot fresh fallback.
 6. Frame carries no code; daemon fails closed to staging; kc-server invariant held.
 
 ## 6. Trigger contract (channel-neutral, for Hermes / Gobot adoption)
 
-Daemon <-> supervisor communicate through existence-only files in
-`~/.bgos-agent/<id>/`: `supervisor.json` (supervisor -> daemon: `{pid,
-capabilities:['relaunch'], startedAt}`) and `restart-requested.json` (daemon ->
-supervisor). NEW alongside them: `session-id` (the agent's pinned resume identity).
-Another channel host adopts the contract by supplying a supervisor that resolves the
-same state dir, writes `supervisor.json`, polls the marker, and relaunches with ITS
-own launch command resumed by the pinned id (the only channel-specific piece). The
-identity-safe and gate-accept decisions here are copy-portable pure functions.
+In `~/.bgos-agent/<id>/`, the launcher writes its pid, start time and capabilities
+to `supervisor.json`. It watches `restart-requested.json` and reads the agent's
+pinned session ID from `session-id`. A live launcher advertising `relaunch` can
+handle ordinary updates. The marker never supplies command arguments.
+
+For the owner's `/new`, the daemon also requires the running launcher to advertise
+`owner_reset`. After a plugin upgrade, an older launcher must restart once to
+pick up this capability. The daemon saves a fresh pin and the command's message
+ID in `session-id.last-reset.<chatId>` before publishing the marker with reason
+`owner_reset`. The next daemon skips rows through that ID in that chat, even
+when the ordinary cursor could not flush. The launcher consumes this marker
+outside the update budget and starts a fresh session with `--session-id`.
 
 ## 7. Fleet recovery (what a human runs to bring an agent back safely)
 

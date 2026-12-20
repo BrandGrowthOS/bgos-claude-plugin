@@ -1214,7 +1214,8 @@ export function folderIdentity(cwd, readFile = defaultReadText) {
 
 /** supervisor.json body: what the daemon validates before trusting this
  *  launcher as a restart authority (the pid must still be alive and the
- *  relaunch capability must be declared). `boot` is the boot clock read with
+ *  relaunch capability must be declared). `owner_reset` promises that /new
+ *  bypasses the update budget and starts fresh. `boot` is the boot clock read with
  *  `startedAt` (lib/agent-inventory.mjs readBootClock, Linux only, review 3
  *  F1): it lets a reader prove this pid is still the writer on the clock ps
  *  measures etime with, which a wall clock step does not move. Written only
@@ -1228,7 +1229,7 @@ export function folderIdentity(cwd, readFile = defaultReadText) {
  * @param {{ relaunchBy?: string }} [extra]
  * @returns {string} */
 export function supervisorFileBody(pid, startedAt, boot = null, { relaunchBy } = {}) {
-  return JSON.stringify({ pid, capabilities: ['relaunch'], startedAt, ...(boot ? { boot } : {}), ...(relaunchBy ? { relaunchBy } : {}) })
+  return JSON.stringify({ pid, capabilities: ['relaunch', 'owner_reset'], startedAt, ...(boot ? { boot } : {}), ...(relaunchBy ? { relaunchBy } : {}) })
 }
 
 /**
@@ -4124,7 +4125,7 @@ export async function superviseClaude(args, opts = {}) {
         const brainAgain = await applyBrain()
         if (!brainAgain.ok) return EXIT_BRAIN_UNREADABLE
         if (ownerReset) {
-          // The daemon already repinned so older launchers also start fresh.
+          // The daemon published the fresh pin before the marker.
           // A pending recovery timer can still write the old id before exit.
           // In that case use --new's rule, even if the pin cannot be written.
           if (!pinnedId || pinnedId === pinBefore || pinnedId === windowPin || sessionExistsNow()) {

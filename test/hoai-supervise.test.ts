@@ -16,6 +16,7 @@ import { readFileSync } from 'node:fs'
 import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { requestOwnerReset } from '../lib/owner-reset.ts'
 
 import {
   EXIT_ALREADY_SUPERVISED,
@@ -317,7 +318,7 @@ test('supervisorFileBody: pid + relaunch capability + startedAt', () => {
   const parsed = JSON.parse(supervisorFileBody(4242, '2026-08-22T00:00:00.000Z'))
   assert.deepEqual(parsed, {
     pid: 4242,
-    capabilities: ['relaunch'],
+    capabilities: ['relaunch', 'owner_reset'],
     startedAt: '2026-08-22T00:00:00.000Z',
   })
 })
@@ -424,7 +425,7 @@ test('superviseClaude: a normal exit relaunches nothing and cleans up supervisor
   await waitUntil(() => h.spawns.length === 1, 'first spawn')
   assert.equal(h.files.has(SUPERVISOR_PATH), true)
   const supervisor = JSON.parse(h.files.get(SUPERVISOR_PATH)!)
-  assert.deepEqual(supervisor.capabilities, ['relaunch'])
+  assert.deepEqual(supervisor.capabilities, ['relaunch', 'owner_reset'])
   assert.equal(typeof supervisor.pid, 'number')
   h.spawns[0]!.exit(7)
   assert.equal(await done, 7)
@@ -494,6 +495,35 @@ test('superviseClaude: a marker relaunch of a session with NO transcript creates
   assert.equal(h.spawns.length, 2)
   h.spawns[1]!.exit(0)
   assert.equal(await done, 0)
+})
+
+test('one ordinary update and three /new requests in an hour start five children on the saved pins', async () => {
+  const h = loopHarness()
+  const done = h.run(BASE_ARGS)
+  await waitUntil(() => h.spawns.length === 1, 'first spawn')
+  try {
+    h.files.set(MARKER_PATH, '{}')
+    await waitUntil(() => h.spawns.length === 2, 'update')
+    for (let i = 0; i < 3; i++) {
+      const previous = h.files.get(SESSION_ID_PATH)
+      const now = Date.now()
+      assert.equal(requestOwnerReset({
+        home: POSIX_HOME, assistantId: '871', chatId: '501', messageId: 1000 + i, sentDate: now, now,
+        alive: pid => pid === process.pid,
+        read: path => h.files.get(path) ?? null,
+        write: (path, body) => !!h.files.set(path, body),
+        remove: path => h.files.delete(path),
+      }), 'restarting')
+      const pin = h.files.get(SESSION_ID_PATH)
+      assert.notEqual(pin, previous)
+      await waitUntil(() => h.spawns.length === i + 3, 'owner reset')
+      assert.deepEqual(h.spawns.at(-1)!.args, [...BASE_ARGS, '--session-id', pin])
+      assert.equal(h.files.get(SESSION_ID_PATH), pin)
+    }
+  } finally {
+    h.spawns.at(-1)!.exit(0)
+    await done
+  }
 })
 
 test('/new cannot loop if its marker cannot be consumed', async () => {

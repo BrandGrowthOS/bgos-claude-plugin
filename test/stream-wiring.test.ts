@@ -82,10 +82,10 @@ test('inbound_message routes stamped events through the consumer, legacy body ot
   assert.ok(legacy !== -1, 'the unstamped path must run the exact legacy delivery')
 })
 
-test('the apply callback IS the legacy delivery function', () => {
+test('the stamped callback rejects a paused handoff before calling the legacy delivery function', () => {
   assert.match(
     serverSource,
-    /consumer\.onStampedEvent\(\s*\{ seq, streamEpoch \},\s*async \(\) => deliver\(payload\),/,
+    /consumer\.onStampedEvent\(\s*\{ seq, streamEpoch \},\s*async \(\) => \{[^}]*if \(ownerResetPending\(\)\) throw [^}]*return deliver\(payload\)\s*\},/,
   )
 })
 

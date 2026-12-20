@@ -2,9 +2,9 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.92.70
+## 0.92.72
 
-Use `/new` in your main chat to start a fresh Claude Code session on the same account or provider. The agent keeps your files and the previous transcript. Only the owner can reset the session. A local command file called `new.md` cannot replace it.
+Use `/new` in your main chat to start a fresh Claude Code session on the same account or provider. The agent keeps your files and the previous transcript. Only the owner can reset the session. A local command file called `new.md` cannot replace it. If you send a question right after `/new`, the fresh session gets the question even when the agent is reconnecting. If an older launcher is running, the agent asks you to restart hoai first.
 
 Private threads and By the way questions now use the same local provider connection and model as the main session. The provider key stays in the launcher. Groups and shared conversations still have no access to that connection.
 
