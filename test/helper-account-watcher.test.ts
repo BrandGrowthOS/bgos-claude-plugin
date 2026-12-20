@@ -15,7 +15,7 @@ import { startHookIntake, sessionSpoolPath } from '../lib/hook-intake.ts'
 import { parseHookEvent } from '../lib/hook-events.ts'
 import { applyHelperAccount } from '../lib/helper-account-launch.mjs'
 import { createHelperAnswerRecorder } from '../lib/helper-account-answer.ts'
-import { ACCOUNT_ANSWER_FILE, readAccountRegistry } from '../lib/helper-accounts.mjs'
+import { ACCOUNT_ANSWER_FILE, forkedFromPin, readAccountRegistry } from '../lib/helper-accounts.mjs'
 import { SessionPinKeeper, SESSION_PIN_CHECK_MS } from '../lib/session-pin.ts'
 import { sessionTranscriptPath, superviseClaude } from '../bin/hoai-core.mjs'
 import { hookSpoolPathFor, transcriptPathFor } from '../lib/watcher-keepalive.mjs'
@@ -691,11 +691,11 @@ function preferProfile(r: MarkerRig, profile = r.profileB) {
   utimesSync(usage, new Date(r.at - 1000), new Date(r.at - 1000))
 }
 
-function hitLimit(r: MarkerRig, at = r.ctx.now() - 30_000) {
+function hitLimit(r: MarkerRig, at = r.ctx.now() - 30_000, scope = 'Opus', uuid?: string) {
   fs.appendFileSync(r.transcript, JSON.stringify({
-    type: 'assistant', timestamp: r.iso(at), isApiErrorMessage: true, error: 'rate_limit',
+    type: 'assistant', uuid, timestamp: r.iso(at), isApiErrorMessage: true, error: 'rate_limit',
     apiErrorParams: { rate_limit_info: { resetsAt: Math.floor((r.at + 3 * 3600_000) / 1000) } },
-    message: { role: 'assistant', content: [{ type: 'text', text: "You've hit your Opus limit" }] },
+    message: { role: 'assistant', content: [{ type: 'text', text: `You've hit your ${scope} limit` }] },
   }) + '\n')
 }
 
@@ -729,7 +729,7 @@ function answerRestart(r: MarkerRig) {
     if (existsSync(r.marker)) {
       starts.push(r.clock.skew)
       fs.unlinkSync(r.marker)
-      r.recipe(r.target().choice === r.a ? r.profileA : r.profileB, r.ctx.now() + 1)
+      r.recipe(join(dirname(r.profileA), r.target().choice), r.ctx.now() + 1)
       r.ps.live++
       idle(r, { sessionId: readFileSync(r.pinPath, 'utf8') })
       r.write(r.row.liveMarkerPath, JSON.stringify({ pid: r.ps.live, bootedAt: r.iso(r.ctx.now() + 2), lastLiveAt: r.iso(r.ctx.now() + ms) }))
@@ -1072,6 +1072,200 @@ test('one shot N8: equal times on different pins cannot transfer proof of the li
   assert.deepEqual(starts, [])
   assert.equal(r.watcher.lastStatus(), 'waiting_for_room')
 })
+
+function atSecond(r: MarkerRig, seconds: number, fields = {}) {
+  r.clock.skew = seconds * 1000
+  idle(r, { sessionId: r.ps.sessionId, ...fields })
+}
+
+async function observeOpusLimit(r: MarkerRig, watcher = r.watcher) {
+  atSecond(r, -120)
+  await watcher.snapshot()
+  atSecond(r, 0)
+  hitLimit(r, r.at - 30_000, 'Opus', randomUUID())
+  await watcher.snapshot()
+  await watcher.tick()
+  assert.deepEqual(r.target().limitAccount, { atMs: r.at - 30_000, token: folderAccount({ CLAUDE_CONFIG_DIR: r.profileA }) })
+}
+
+for (const mode of ['auto', 'limit']) for (const when of ['standing', 'new press']) {
+  test(`one shot N9: ${when} ${mode} cannot interrupt B on returning to A's earlier conversation`, async t => {
+    const r = await markerRig(t)
+    const attempts = refuseMarkers(r, 0)
+    const starts = answerRestart(r)
+    const state = readAccountRegistry(r.home)
+    delete state.targets[11]
+    r.write(join(dirname(r.profileA), 'registry.json'), JSON.stringify(state))
+    const computer = (accountId: string) => r.watcher.run(randomUUID(), {
+      op: 'helper_accounts', requestedBy: 'owner', ...r.credentials, watcherPairingId: 9,
+      ownerUserId: 'user_fixture', targets: [], accountCommand: { action: 'assign', mode: 'now', accountId },
+    })
+    atSecond(r, -120)
+    await r.job({ action: 'add', label: 'Third' })
+    const c = readAccountRegistry(r.home).accounts[2].id
+    await computer(r.a)
+    // Leave the standing rule waiting for another readable login.
+    const watcher = createAccountWatcher(r.ctx, { probe: async (env: NodeJS.ProcessEnv) =>
+      env.CLAUDE_CONFIG_DIR === r.profileA ? r.ports.probe(env) : { read: false } })
+    if (when === 'standing') await r.press(mode, watcher, r.rpcId, c)
+    await observeOpusLimit(r, watcher)
+    const other = randomUUID()
+    const transcript = sessionTranscriptPath(r.home, r.cwd, other, r.profileA)
+    hitLimit({ ...r, transcript }, r.at + 30_000, 'weekly', randomUUID())
+    resumePin(r, other)
+    await watcher.snapshot()
+    await watcher.tick()
+    assert.equal(r.target().limitAccount.atMs, r.at + 30_000)
+    if (when === 'standing') assert.equal(r.target().status, 'waiting_for_room')
+
+    atSecond(r, 120)
+    await computer(r.b)
+    assert.equal(r.target().choice, undefined)
+    preferProfile(r)
+    resumePin(r, r.pin)
+    // At +180 s the launcher independently follows the computer default, carrying P to B.
+    const env: Record<string, string> = {}
+    r.launch(r.pin, env)
+    assert.equal(env.CLAUDE_CONFIG_DIR, r.profileB)
+    r.recipe(r.profileB, r.ctx.now())
+    r.ps.live = 202
+    const list = r.ctx.exec
+    r.ctx.exec = async file => {
+      const result = await list(file)
+      result.stdout = result.stdout.replace('100 1001', '200 1001')
+      return result
+    }
+    fs.appendFileSync(sessionTranscriptPath(r.home, r.cwd, r.pin, r.profileB), JSON.stringify({
+      type: 'user', sessionId: r.pin, timestamp: r.iso(r.at + 238_000),
+      message: { role: 'user', content: '<channel chat_id="1" sender_type="user">new turn on B</channel>' },
+    }) + '\n')
+    const reload = createAccountWatcher(r.ctx, { probe: r.ports.probe })
+    for (const seconds of [240, 300, 360]) {
+      atSecond(r, seconds, { claudePid: 200, turnInFlight: true, pendingMessages: 1, activeOperations: 1, lastActivityAt: r.iso(r.at + 238_000) })
+      if (seconds === 240) {
+        const snap = await reload.snapshot()
+        assert.equal(snap.agents[0].accountId, r.b)
+        assert.equal(snap.accounts[1].limits, undefined)
+        if (when === 'new press') await r.press(mode, reload, r.rpcId, c)
+      }
+      await reload.tick()
+    }
+    assert.deepEqual(starts, [])
+    assert.deepEqual(attempts, [])
+    assert.equal((await reload.snapshot()).agents[0].accountId, r.b)
+    assert.equal(r.target().rule.mode, mode)
+  })
+}
+
+for (const change of ['resume copy', 'keeper case', 'keeper copy', 'keeper chain']) {
+  test(`one shot N10: ${change} cannot replay a refused Auto marker`, async t => {
+    const r = await markerRig(t)
+    const starts = answerRestart(r)
+    const attempts = refuseMarkers(r, change === 'keeper chain' ? Infinity : 1)
+    const keeper = new SessionPinKeeper({
+      home: r.home, cwd: r.cwd, assistantId: 11, configDir: r.profileA, exists: existsSync, readFile: r.ctx.fs.readFile,
+    })
+    atSecond(r, -120)
+    await r.watcher.snapshot()
+    await r.press('auto')
+    atSecond(r, 0, { claudePid: 100 })
+    hitLimit(r, r.at - 30_000, 'Opus', randomUUID())
+    await r.watcher.tick()
+    assert.equal(r.target().status, 'failed')
+    assert.deepEqual(attempts, [r.pin])
+    const records = readFileSync(r.transcript, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    let prior = r.pin
+    for (let i = 1; i <= (change === 'keeper chain' ? 3 : 1); i++) {
+      const pin = change === 'keeper case' ? r.pin.toUpperCase() as typeof r.pin : randomUUID()
+      const path = sessionTranscriptPath(r.home, r.cwd, pin, r.profileA)
+      if (change === 'keeper case') {
+        // On a case-sensitive volume make both spellings name the same file too.
+        if (!existsSync(path)) fs.linkSync(r.transcript, path)
+        assert.equal(fs.statSync(path, { bigint: true }).ino, fs.statSync(r.transcript, { bigint: true }).ino)
+      } else {
+        r.write(path, records.map(row => JSON.stringify({ ...row, sessionId: pin, forkedFrom: { sessionId: prior } })).join('\n') + '\n')
+        assert.ok(forkedFromPin(r.profileA, pin, prior, r.cwd))
+      }
+      if (change === 'resume copy') resumePin(r, pin)
+      else {
+        atSecond(r, 90 * i, { sessionId: pin, claudePid: 100 })
+        const result = keeper.check({ sessionId: pin, holdsChannel: true, homeConfirmed: true, printMode: false,
+          seenAtMs: r.ctx.now() - 75_000 }, r.ctx.now())
+        assert.equal(result.action, 'write')
+      }
+      assert.equal(readFileSync(r.pinPath, 'utf8'), pin)
+      await r.watcher.tick()
+      prior = pin
+    }
+    const reload = createAccountWatcher(r.ctx, { probe: r.ports.probe })
+    for (const seconds of [360, 600, 3600]) {
+      atSecond(r, seconds, { sessionId: prior, claudePid: 100 })
+      await reload.tick()
+    }
+    assert.deepEqual(attempts, [r.pin])
+    assert.deepEqual(starts, [])
+    assert.equal(r.target().choice, r.a)
+  })
+}
+
+// Persist the older writers' on-disk shapes so these tests also run in a shallow checkout.
+for (const writer of ['main', 'round 6']) {
+  test(`one shot N11: ${writer} refusing Auto after a scoped read survives the return to this watcher`, async t => {
+    const r = await markerRig(t)
+    await observeOpusLimit(r)
+    const state = readAccountRegistry(r.home)
+    const target = state.targets[11]
+    assert.equal(target.rule, undefined)
+    assert.equal(target.limitsBySession[r.pin].autoSeenAt, undefined)
+    // Both leave the newer map untouched. Only round 6 reports the refused destination and reason.
+    state.receipts.push(r.rpcId)
+    state.statusRpcId = target.rpcId = r.rpcId
+    state.statusAssistantId = 11
+    state.statusAccountId = writer === 'main' ? r.a : r.b
+    state.status = target.status = 'failed'
+    if (writer === 'round 6') state.statusReason = target.statusReason = 'restart_failed'
+    target.armed = true
+    target.rule = { mode: 'auto', pressedAt: r.at + 60_000 }
+    target.limitSeenAt = target.limitAccount.atMs
+    r.write(join(dirname(r.profileA), 'registry.json'), JSON.stringify(state))
+
+    const starts = answerRestart(r)
+    const attempts = refuseMarkers(r, 0)
+    const reload = createAccountWatcher(r.ctx, { probe: r.ports.probe })
+    for (const seconds of [120, 180, 240, 3600]) {
+      atSecond(r, seconds)
+      await reload.tick()
+    }
+    assert.deepEqual(starts, [])
+    assert.deepEqual(attempts, [])
+    assert.deepEqual([r.target().choice, r.target().rule.mode, r.target().rpcId, r.target().status], [r.a, 'auto', r.rpcId, 'failed'])
+  })
+
+  for (const mode of ['auto', 'limit']) {
+    test(`one shot N12: ${writer} proof survives a direct upgrade and late ${mode} press`, async t => {
+      const r = await markerRig(t)
+      await observeOpusLimit(r)
+      // Both versions kept just the verified limitAccount on this otherwise idle target.
+      const state = readAccountRegistry(r.home)
+      const { assistantId, pairingId, choice, limitAccount } = state.targets[11]
+      state.targets[11] = { assistantId, pairingId, choice, limitAccount }
+      r.write(join(dirname(r.profileA), 'registry.json'), JSON.stringify(state))
+      const starts = answerRestart(r)
+      const reload = createAccountWatcher(r.ctx, { probe: r.ports.probe })
+      atSecond(r, 1200)
+      // Exercise both entry points for the identical legacy format.
+      if (writer === 'round 6') await reload.tick()
+      await r.press(mode, reload)
+      for (const seconds of [1260, 1320, 1380]) {
+        atSecond(r, seconds)
+        await reload.snapshot()
+        await reload.tick()
+      }
+      assert.deepEqual(starts, [1_200_000])
+      assert.equal(r.target().choice, r.b)
+    })
+  }
+}
 
 for (const change of ['unreadable', 'different login']) {
   test(`one shot: Auto cannot repeat a decision when the final read reports ${change}`, async t => {
