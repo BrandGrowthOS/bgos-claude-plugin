@@ -879,6 +879,7 @@ workdir="$(pwd -P)"
 have_tmux=0
 command -v tmux >/dev/null 2>&1 && have_tmux=1
 child=""
+probe=""
 
 # Stopping the service stops the agent. launchctl kickstart -k, bootout,
 # systemctl --user restart and uninstall all send TERM here; the tmux server
@@ -893,6 +894,8 @@ child=""
 # fallback for a group that is already gone.
 on_stop() {
   echo "[$(ts)] stop requested: ending agent $id"
+  if [ -n "$probe" ]; then kill -KILL "$probe" >/dev/null 2>&1; fi
+  rm -f "$answer"
   if [ "$have_tmux" = 1 ]; then tmux -L "$sock" kill-server >/dev/null 2>&1; fi
   if [ -n "$child" ]; then
     kill -TERM -- "-$child" >/dev/null 2>&1 || kill -TERM "$child" >/dev/null 2>&1
@@ -901,38 +904,182 @@ on_stop() {
 }
 trap on_stop TERM INT HUP
 
+# The checks before a start ask other programs (tmux, ps, lsof), and any of them
+# can hang. On one Mac (2026-12-19) this file sat for over 80 s in here,
+# twice, with nothing in agent.log, deaf to TERM because bash runs a trap only
+# once its foreground child is gone. So each one runs in the background with a
+# time limit, says when it is slow, and dies with a stop.
+#
+# The limit is long on purpose: a check that needs 80 s has to be able to finish,
+# and a stop no longer waits for it. Two looks cut off in a row are the 5 minutes
+# after which the owner is told. Seconds; anything that is not a number is the default.
+whole() { case "$1" in ''|*[!0-9]*) echo "$2" ;; *) echo "$1" ;; esac; }
+check_limit="$(whole "${HOAI_START_CHECK_LIMIT_S:-}" 145)"
+check_tell="$(whole "${HOAI_START_CHECK_TELL_S:-}" 290)"
+# Each run.sh keeps its answers in its own file ($$), so two of one agent never
+# read each other's. An answer counts only when it ends with the end line: a
+# file that could not be written (no permission, a full disk) holds no answer,
+# and reading it as one would say "nobody is here".
+answers="$sd/start-checks"
+mkdir -p "$answers" 2>/dev/null
+answer="$answers/check.$$.out"
+answer_end="--hoai-answer-end--"
+
+# bounded <name> <command...>: its stdout goes to $answer, its exit code to
+# $bounded_rc, `late` when it was cut off, or `unkept` when its answer could not
+# be kept. Run it plainly, never in $(...),
+# which would hide the child from the trap. A killed child is not waited for:
+# one stuck in the kernel would hold us exactly like the check did.
+bounded() {
+  local name="$1" began="$SECONDS" said=0 took=0 kept=1
+  shift
+  # The answer file is opened here, and emptied, before the check runs: one open
+  # for the check and its end line, so nothing an earlier check left can count.
+  # A file that cannot be opened holds no answer, but the check still runs (a
+  # kill-server must). The check itself is the background job, so a cut off
+  # kills the check, not a shell.
+  # Made here as well as at the start: a full disk then, or the folder taken away
+  # since, would otherwise leave every check without an answer until a restart.
+  mkdir -p "$answers" 2>/dev/null
+  if ! { exec 3> "$answer"; } 2>/dev/null; then
+    kept=0
+    exec 3> /dev/null
+  fi
+  "$@" >&3 3>&- 2>/dev/null &
+  probe=$!
+  bounded_pid=$probe
+  bounded_rc=""
+  while kill -0 "$probe" 2>/dev/null; do
+    took=$((SECONDS - began))
+    # -gt: SECONDS counts whole seconds, so -ge could cut a check up to 1 s early.
+    if [ "$took" -gt "$check_limit" ]; then
+      disown "$probe" 2>/dev/null
+      kill -KILL "$probe" 2>/dev/null
+      probe=""
+      exec 3>&-
+      bounded_rc=late
+      return 0
+    fi
+    if [ "$took" -ge $((said + 10)) ]; then
+      said="$took"
+      echo "[$(ts)] still checking before the start: $name has not answered for ${took}s"
+    fi
+    sleep 0.1 & wait $!
+  done
+  wait "$probe" 2>/dev/null
+  bounded_rc=$?
+  probe=""
+  # The end line goes where the answer went: a file that took no answer (a full
+  # disk) takes no end line either.
+  { printf '\n%s\n' "$answer_end" >&3; } 2>/dev/null
+  exec 3>&-
+  [ "$kept" = 1 ] && [ "$(tail -n 1 "$answer" 2>/dev/null)" = "$answer_end" ] || bounded_rc=unkept
+  took=$((SECONDS - began))
+  if [ "$took" -ge 2 ]; then echo "[$(ts)] checked before the start: $name took ${took}s"; fi
+  return 0
+}
+
 # A server still on this agent's OWN socket was left by a run.sh that could not
 # trap (SIGKILL). This run.sh supersedes it, so it goes first: left alone, its
 # claude would sit in the folder and the singleton wait below would wait on our
 # own orphan forever. Only this agent's socket is touched, never another server.
-if [ "$have_tmux" = 1 ] && tmux -L "$sock" list-sessions >/dev/null 2>&1; then
-  echo "[$(ts)] a tmux server from an earlier run is still on socket $sock; ending it before taking over"
-  tmux -L "$sock" kill-server >/dev/null 2>&1
+# One that does not answer is ended the same way; a claude it leaves behind is
+# then the incumbent the wait below finds.
+if [ "$have_tmux" = 1 ]; then
+  bounded tmux tmux -L "$sock" list-sessions
+  if [ "$bounded_rc" = late ]; then
+    echo "[$(ts)] the tmux server on socket $sock did not answer within ${check_limit}s; ending it before taking over"
+    bounded tmux tmux -L "$sock" kill-server
+  elif [ "$bounded_rc" = unkept ]; then
+    echo "[$(ts)] the answer of tmux on socket $sock could not be kept; ending any server there before taking over"
+    bounded tmux tmux -L "$sock" kill-server
+  elif [ "$bounded_rc" = 0 ]; then
+    echo "[$(ts)] a tmux server from an earlier run is still on socket $sock; ending it before taking over"
+    bounded tmux tmux -L "$sock" kill-server
+  fi
 fi
 
 # Singleton handoff: wait for any incumbent 'claude' already running in THIS
 # workspace (a manual session started before Always-on was flipped, or the
 # session that just installed this supervisor) to exit, so we never
 # double-connect as the same assistant. Sessions in other dirs are ignored.
-others_in_workdir() {
-  local pid cwd
+#
+# look_for_others sets $others (pids of claudes in this folder) and $unsure (why
+# the question has no answer, else empty). A check that was cut off or killed is
+# NOT "nobody is here": reading it so would start a second session beside a live
+# one. A pid that ended meanwhile is: lsof leaves it out and exits 1.
+look_for_others() {
+  local pid pids
+  others=""
+  unsure=""
+  step=ps
+  bounded ps ps -axww -o pid=,comm=
+  no_answer ps && return 0
+  # A whole list is one ps says it finished (exit 0) and that lists ps itself. A
+  # list cut short (a full disk: what fit was written, then ps failed) is not
+  # "nobody is here", even when space came back in time for the end line.
+  if [ "$bounded_rc" != 0 ]; then
+    unsure="ps stopped before its list was whole (exit $bounded_rc)"
+    return 0
+  fi
+  if ! HOAI_SELF="$bounded_pid" awk '$1 == ENVIRON["HOAI_SELF"] {found=1} END {exit !found}' "$answer"; then
+    unsure="ps did not list itself, so its list is not whole"
+    return 0
+  fi
   # Match the basename so both a bare-name launch (comm=claude) and an absolute-
   # path launch (comm=/path/claude) are caught. NOTE: a node-hosted claude
   # (comm=node) isn't detected, native + path installs are.
-  for pid in $(ps -axww -o pid=,comm= | awk '{n=$2; sub(/.*\//,"",n); if(n=="claude") print $1}'); do
-    if [ "$(uname -s)" = "Darwin" ]; then
-      cwd="$(lsof -a -d cwd -p "$pid" -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)"
-    else
-      cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null)"
-    fi
-    [ "$cwd" = "$workdir" ] && printf '%s ' "$pid"
-  done
+  pids="$(awk '{n=$2; sub(/.*\//,"",n); if(n=="claude") {printf "%s%s", sep, $1; sep=","}}' "$answer")"
+  [ -n "$pids" ] || return 0
+  if [ "$(uname -s)" = "Darwin" ]; then
+    step=lsof
+    # One call for all of them. -b: never ask the kernel anything that can block
+    # (a dead network volume); -n -P: no name lookups.
+    bounded lsof lsof -b -n -P -w -a -d cwd -p "$pids" -Fpn
+    no_answer lsof && return 0
+    others="$(HOAI_LOOK_IN="$workdir" awk '/^p/ {pid=substr($0,2)} /^n/ {if (substr($0,2) == ENVIRON["HOAI_LOOK_IN"]) printf "%s ", pid}' "$answer")"
+  else
+    for pid in ${pids//,/ }; do
+      [ "$(readlink "/proc/$pid/cwd" 2>/dev/null)" = "$workdir" ] && others="$others$pid "
+    done
+  fi
+  return 0
 }
-while [ -n "$(others_in_workdir)" ]; do
-  echo "[$(ts)] waiting for an incumbent claude in $workdir to exit before taking over"
-  note_status "outcome=waiting-for-incumbent pids=$(others_in_workdir)"
+no_answer() { # $1 name; true when the last bounded check gave no answer
+  if [ "$bounded_rc" = late ]; then unsure="$1 did not answer within ${check_limit}s"; return 0; fi
+  if [ "$bounded_rc" = unkept ]; then unsure="the answer of $1 could not be kept"; return 0; fi
+  if [ "$bounded_rc" -gt 128 ]; then unsure="$1 ended by a signal ($bounded_rc)"; return 0; fi
+  return 1
+}
+unsure_since=""
+told=0
+note_status "outcome=checking-folder step=ps"
+while :; do
+  looked_at="$SECONDS"
+  look_for_others
+  if [ -n "$others" ]; then
+    unsure_since=""
+    told=0
+    echo "[$(ts)] waiting for an incumbent claude in $workdir to exit before taking over"
+    note_status "outcome=waiting-for-incumbent pids=$others"
+  elif [ -n "$unsure" ]; then
+    [ -n "$unsure_since" ] || unsure_since="$looked_at"
+    echo "[$(ts)] $unsure, so it is not known whether a claude already runs in $workdir; trying again"
+    if [ $((SECONDS - unsure_since)) -ge "$check_tell" ]; then
+      if [ "$told" = 0 ]; then
+        told=1
+        echo "[$(ts)] agent $id is not started: $step on this computer keeps giving no answer, and starting without it could put another session beside a running one. It keeps trying by itself. If this stays, restart this computer."
+      fi
+      note_status "outcome=folder-check-stuck step=$step"
+    else
+      note_status "outcome=checking-folder step=$step"
+    fi
+  else
+    break
+  fi
   sleep 5 & wait $!
 done
+rm -f "$answer"
 
 fails=$(cat "$sd/failcount" 2>/dev/null || echo 0)
 case "$fails" in ''|*[!0-9]*) fails=0 ;; esac
