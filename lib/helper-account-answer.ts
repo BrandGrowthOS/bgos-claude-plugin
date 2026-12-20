@@ -1,7 +1,7 @@
 import { join, relative, resolve } from 'node:path'
 import { isSessionIdLike } from '../bin/hoai-core.mjs'
 import { writeTextAtomic } from './agent-state.js'
-import { ACCOUNT_ANSWER_FILE, profileDirectory } from './helper-accounts.mjs'
+import { ACCOUNT_ANSWER_FILE, profileDirectory, readAccountRegistry } from './helper-accounts.mjs'
 import { readPrivateJson } from './private-turn.mjs'
 
 type Restart = {
@@ -37,7 +37,17 @@ export function createHelperAnswerRecorder(opts: {
         relative(profileDirectory(opts.home, restart.accountId), opts.env.CLAUDE_CONFIG_DIR) !== '') return ignore
   } catch { return ignore }
 
-  const transcript = join(opts.projectDir, restart.sessionId + '.jsonl')
+  // The child inherits the launch pin before the watcher can verify a copy. Consult
+  // the completed move when the turn ends, including for a prompt spooled during boot.
+  function sessionOfMove(): string {
+    try {
+      const target = readAccountRegistry(opts.home)?.targets[restart.assistantId]
+      if (target?.rpcId === restart.rpcId && target.choice === restart.accountId &&
+          target.switchedAt === restart.switchedAt && !target.transition && target.status === 'back_online' &&
+          isSessionIdLike(target.pin)) return target.pin
+    } catch { /* Only the launch pin is known. */ }
+    return restart.sessionId
+  }
   const file = join(opts.stateDir, ACCOUNT_ANSWER_FILE)
   const prior = readPrivateJson(file, 1024)
   let firstAt = Infinity
@@ -57,10 +67,11 @@ export function createHelperAnswerRecorder(opts: {
       // unregistered), so none is read here. A turn that failed at the API is refused because no
       // Stop fires for it: its prompt stays unmatched, bounded below, and is never an answer.
       if (event !== 'UserPromptSubmit' && event !== 'Stop') return
-      const id = payload.prompt_id
-      if (typeof id !== 'string' || !id || payload.agent_id ||
-          payload.session_id !== restart.sessionId || typeof payload.transcript_path !== 'string' ||
-          relative(transcript, resolve(opts.cwd, payload.transcript_path)) !== '') return
+      const { session_id: session, prompt_id: prompt } = payload
+      if (typeof prompt !== 'string' || !prompt || payload.agent_id ||
+          typeof session !== 'string' || !isSessionIdLike(session) || typeof payload.transcript_path !== 'string' ||
+          relative(join(opts.projectDir, session + '.jsonl'), resolve(opts.cwd, payload.transcript_path)) !== '') return
+      const id = session + ':' + prompt
       if (payload.error || payload.is_interrupt) {
         pending.delete(id)
         return
@@ -70,7 +81,7 @@ export function createHelperAnswerRecorder(opts: {
       else turn.end = at
       pending.set(id, turn)
       if (turn.begin !== undefined && turn.end !== undefined) {
-        if (turn.end >= turn.begin) firstAt = Math.min(firstAt, turn.end)
+        if (turn.end >= turn.begin && session === sessionOfMove()) firstAt = Math.min(firstAt, turn.end)
         pending.delete(id)
       }
       if (pending.size > 32) pending.delete(pending.keys().next().value!)

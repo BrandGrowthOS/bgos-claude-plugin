@@ -33,6 +33,7 @@ function fixture(t: any, sessionAfterRestart?: UUID) {
     userId: 'user_fixture',
     accountId: null as string | null,
     sessionId: randomUUID(),
+    cwd: 'project',
     ready: true,
     stopped: false,
     limit: null as null | { atMs: number; resetsAtMs: number; model: string | null; agentModel: string | null },
@@ -891,14 +892,14 @@ function transcript(dir: string, sessionId: string, ...lines: object[]) {
 test('forkedFromPin requires a readable transcript in the account projects folder', (t) => {
   const { deps: { home }, row: { sessionId } } = fixture(t)
   const pin = randomUUID()
-  assert.equal(forkedFromPin(home, sessionId, pin), false)
+  assert.equal(forkedFromPin(home, sessionId, pin, 'project'), false)
   const file = transcript(home, sessionId, { forkedFrom: { sessionId: pin } })
-  assert.equal(forkedFromPin(home, randomUUID(), pin), false)
-  assert.equal(forkedFromPin(home, sessionId, pin, { ...fs, readSync() { throw new Error('unreadable') } }), false)
+  assert.equal(forkedFromPin(home, randomUUID(), pin, 'project'), false)
+  assert.equal(forkedFromPin(home, sessionId, pin, 'project', { ...fs, readSync() { throw new Error('unreadable') } }), false)
   const other = randomUUID()
   symlinkSync(file, join(home, 'projects', 'project', other + '.jsonl'))
-  assert.equal(forkedFromPin(home, other, pin), false)
-  assert.equal(forkedFromPin(home, sessionId, pin), true)
+  assert.equal(forkedFromPin(home, other, pin, 'project'), false)
+  assert.equal(forkedFromPin(home, sessionId, pin, 'project'), true)
 })
 
 test('forkedFromPin ignores message content, a different pin and evidence past the read limit', (t) => {
@@ -906,21 +907,21 @@ test('forkedFromPin ignores message content, a different pin and evidence past t
   const pin = randomUUID()
   const copied = { forkedFrom: { sessionId: pin } }
   transcript(home, sessionId)
-  assert.equal(forkedFromPin(home, sessionId, pin), false)
+  assert.equal(forkedFromPin(home, sessionId, pin, 'project'), false)
   transcript(home, sessionId, { message: copied })
-  assert.equal(forkedFromPin(home, sessionId, pin), false)
+  assert.equal(forkedFromPin(home, sessionId, pin, 'project'), false)
   transcript(home, sessionId, { forkedFrom: { sessionId: randomUUID() } })
-  assert.equal(forkedFromPin(home, sessionId, pin), false)
+  assert.equal(forkedFromPin(home, sessionId, pin, 'project'), false)
   transcript(home, sessionId, { message: 'x'.repeat(256 * 1024) }, copied)
-  assert.equal(forkedFromPin(home, sessionId, pin), false)
+  assert.equal(forkedFromPin(home, sessionId, pin, 'project'), false)
 })
 
 test('forkedFromPin rejects path characters in either id before touching the filesystem', () => {
   let touched = false
   const watched = new Proxy(fs, { get() { touched = true } })
   const id = randomUUID()
-  assert.equal(forkedFromPin('.', '../' + id, id, watched), false)
-  assert.equal(forkedFromPin('.', id, '../' + id, watched), false)
+  assert.equal(forkedFromPin('.', '../' + id, id, 'project', watched), false)
+  assert.equal(forkedFromPin('.', id, '../' + id, 'project', watched), false)
   assert.equal(touched, false)
 })
 
@@ -974,6 +975,21 @@ test('a held rollback follows the copied pin from the running account across rec
   await recovered.tick()
   assert.equal(recovered.lastStatus(), 'restored')
   assert.deepEqual(f.restarts, [{ id: assistantId, choice: null, sessionId: copy }])
+})
+
+test('recovery refuses an unrelated live session even while the disk pin still matches', async t => {
+  const f = fixture(t)
+  const desired = await f.add('Saved')
+  const { assistantId, pairingId, sessionId: pin } = f.row
+  editRegistry(f, state => {
+    state.targets[assistantId] = { assistantId, pairingId, choice: desired, transition: { desired, previous: null, pin } }
+  })
+  Object.assign(f.row, { accountId: desired, liveSessionId: randomUUID() })
+  const recovered = createHelperAccounts(f.deps)
+  await recovered.tick()
+  assert.deepEqual(f.restarts, [])
+  assert.equal(recovered.lastStatus(), 'failed')
+  assert.equal(readAccountRegistry(f.deps.home).targets[assistantId].choice, null)
 })
 
 test('review #1: recovery never restarts a conversation the owner opened after the interrupted switch', async (t) => {

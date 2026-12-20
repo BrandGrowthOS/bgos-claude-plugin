@@ -1,7 +1,7 @@
 import './helpers/real-os-sentinel.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync } from 'node:fs'
+import fs, { existsSync, mkdtempSync, writeFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -10,8 +10,10 @@ import { handleFrame, runWatcher } from '../lib/watcher-core.mjs'
 import { nodeFs } from '../lib/watcher-bundle.mjs'
 import { applyHelperAccount } from '../lib/helper-account-launch.mjs'
 import { createHelperAnswerRecorder } from '../lib/helper-account-answer.ts'
+import { readAccountRegistry } from '../lib/helper-accounts.mjs'
+import { SessionPinKeeper, SESSION_PIN_CHECK_MS } from '../lib/session-pin.ts'
 import { sessionTranscriptPath } from '../bin/hoai-core.mjs'
-import { transcriptPathFor } from '../lib/watcher-keepalive.mjs'
+import { hookSpoolPathFor, transcriptPathFor } from '../lib/watcher-keepalive.mjs'
 import { accountTokenFrom, createStatusReader, statusInput } from '../lib/claude-account-id.mjs'
 import { seatStatus, seatToken } from './helpers/claude-auth-status.ts'
 import { fakeBackend } from './helpers/watcher-self-refresh-harness.ts'
@@ -563,8 +565,239 @@ async function limitSwitchRig(t: any, probe: (env: any) => Promise<any>, opts: R
     await watcher.tick()
     clock.skew = back
   }
-  return { job, watcher, a, b, calls, transcript, cwd, pin, profileA, profileB, iso, at, clock, beforeLimit, home, row }
+  return { job, watcher, a, b, calls, transcript, cwd, pin, profileA, profileB, iso, at, clock, beforeLimit, home, row, credentials, write, state }
 }
+
+// The supervisor, marker verifier and pin keeper use the same scratch home. Only the
+// clock, process table, sign-in check and restart request are simulated.
+async function pressedSwitchRig(t: any, liveAt: number, gate?: 'held' | 'old' | 'running' | 'newer write') {
+  const rig = await limitSwitchRig(t, async () => true)
+  const { home, row, credentials, cwd, pin, profileB, b, transcript, at, iso, write, state, clock } = rig
+  const { assistantId, pairingId, userId } = JSON.parse(readFileSync(row.credentialsPath, 'utf8'))
+  const pinPath = join(row.stateDir, 'session-id')
+  write(pinPath, pin)
+  row.liveMarkerPath = join(row.pluginStateDir, 'channel-live.json')
+  const now = () => at + clock.skew
+  const child = randomUUID()
+  const childPath = sessionTranscriptPath(home, cwd, child, profileB)
+  const env: Record<string, string> = {}
+  const restarts: number[] = []
+  const fs = nodeFs()
+  const keeper = new SessionPinKeeper({
+    home, cwd, assistantId, configDir: profileB, exists: existsSync, readFile: fs.readFile,
+  })
+  function stamp(sessionId: string, path: string, ms: number) {
+    const hook = hookSpoolPathFor({ home, env: {}, sessionId })
+    write(hook, '')
+    const when = new Date(ms)
+    for (const file of [hook, path]) utimesSync(file, when, when)
+  }
+  write(transcript, JSON.stringify({ type: 'assistant', timestamp: iso(at - 600_000) }) + '\n')
+  stamp(pin, transcript, at - 600_000)
+  state(101, { updatedAt: iso(at - 5000), lastActivityAt: iso(at - 5000) })
+  const advance = async (ms: number) => {
+    clock.skew += ms
+    if (gate && clock.skew === 66_000) {
+      const status = join(row.stateDir, 'launch-status')
+      write(status, 'outcome=gate-held:account\n')
+      const held = new Date(gate === 'old' ? at - 1000 : now())
+      utimesSync(status, held, held)
+      if (gate === 'newer write') stamp(pin, transcript, now() + 1)
+    }
+    if (!gate && clock.skew % SESSION_PIN_CHECK_MS === 0) {
+      keeper.check({ sessionId: child, holdsChannel: true, homeConfirmed: true, printMode: false, seenAtMs: at + 3000 }, now())
+    }
+    if (clock.skew - restarts[0] === liveAt) {
+      if (gate) state(202)
+      write(row.liveMarkerPath, JSON.stringify({ bootedAt: iso(at + restarts[0] + 1), lastLiveAt: iso(now()) }))
+    }
+  }
+  const launch = (sessionId: string, launchEnv: Record<string, string>) => applyHelperAccount({
+    home, cwd, env: launchEnv, assistantId, sessionId, sessionTranscriptPath, previousConfigDir: row.recipe.claudeConfigDir, now,
+  })
+  const ctx = {
+    home, credentials, now, env: {}, fs, pidAlive: (pid: number) => !gate || !restarts.length || pid !== 101,
+    sleep: advance, platform: 'linux', uid: null,
+    exec: async () => {
+      const command = gate && gate !== 'running' && restarts.length ? '/sbin/init' : `claude --resume ${restarts.length && !gate ? child : pin}`
+      return { code: 0, stdout: `100 1 501 Tue Aug 25 08:00:00 2026 ${command}\n`, stderr: '' }
+    },
+  }
+  const ports = {
+    list: () => [{ ...row, sessionId: fs.readFile(pinPath) }],
+    probe: async () => true,
+    requestRestart: async () => {
+      restarts.push(clock.skew)
+      const session = readFileSync(pinPath, 'utf8')
+      launch(session, env)
+      row.recipe.claudeConfigDir = env.CLAUDE_CONFIG_DIR
+      if (restarts.length > 1) {
+        state(303, { sessionId: session })
+        write(row.liveMarkerPath, JSON.stringify({ bootedAt: iso(now() + 1), lastLiveAt: iso(now() + 2) }))
+        return { ok: true }
+      }
+      if (!gate) {
+        stamp(child, childPath, at + 3000)
+        state(202, { sessionId: child, updatedAt: iso(at + 3000), lastActivityAt: iso(at + 3000) })
+      }
+      return { ok: true }
+    },
+  }
+  const watcher = createAccountWatcher(ctx, ports)
+  const rpcId = randomUUID()
+  const press = () => watcher.run(rpcId, {
+    op: 'helper_accounts', requestedBy: 'owner', ...credentials, watcherPairingId: credentials.pairingId,
+    ownerUserId: userId, targets: [{ assistantId, pairingId }],
+    accountCommand: { action: 'assign', mode: 'now', accountId: b, assistantId },
+  })
+  const target = () => readAccountRegistry(home).targets[assistantId]
+  return { ...rig, watcher, press, restarts, target, child, childPath, pinPath, env, launch, advance, rpcId, assistantId }
+}
+
+for (const liveAt of [12_000, 93_000]) {
+  test(`a verified copy keeps its login when the first marker arrives at ${liveAt} ms`, async t => {
+    const r = await pressedSwitchRig(t, liveAt)
+    r.write(r.childPath, JSON.stringify({ sessionId: r.child, forkedFrom: { sessionId: r.pin } }) + '\n')
+    await r.press()
+    while (r.clock.skew < 90_000) await r.advance(3000)
+    assert.equal(readFileSync(r.pinPath, 'utf8'), r.child)
+    await r.watcher.tick()
+    assert.equal(r.watcher.lastStatus(), 'back_online')
+    assert.deepEqual(r.restarts, [0])
+    assert.equal(r.target().choice, r.b)
+    assert.equal(r.target().pin, r.child)
+    const next: Record<string, string> = {}
+    r.launch(r.child, next)
+    assert.equal(next.CLAUDE_CONFIG_DIR, r.profileB)
+  })
+}
+
+test('a quiet unrelated live session at 42 seconds cannot be restarted through the old disk pin', async t => {
+  const r = await pressedSwitchRig(t, 42_000)
+  r.write(r.childPath, JSON.stringify({ sessionId: r.child }) + '\n')
+  await r.press()
+  assert.equal(readFileSync(r.pinPath, 'utf8'), r.pin)
+  await r.watcher.tick()
+  assert.deepEqual(r.restarts, [0])
+  assert.equal(r.watcher.lastStatus(), 'failed')
+  assert.equal(r.target().choice, r.a)
+})
+
+const forkLimit = 256 * 1024
+for (const problem of ['wrong project', 'wrong child', 'conflicting parents', 'malformed line', 'truncated record']) {
+  test(`${problem} cannot prove the move or authorize a rollback`, async t => {
+    const r = await pressedSwitchRig(t, 93_000)
+    const record = (sessionId = r.child, parent = r.pin) => JSON.stringify({ sessionId, forkedFrom: { sessionId: parent } })
+    let content = record()
+    switch (problem) {
+      case 'wrong project':
+        r.write(sessionTranscriptPath(r.home, join(r.cwd, 'other'), r.child, r.profileB), content + '\n')
+        content = record(r.child, randomUUID())
+        break
+      case 'wrong child': content = record(randomUUID()); break
+      case 'conflicting parents': content += '\n' + record(r.child, randomUUID()); break
+      case 'malformed line': content = '{\n' + content; break
+      case 'truncated record': content = content.padStart(forkLimit) + '!'; break
+    }
+    r.write(r.childPath, content + '\n')
+    await r.press()
+    assert.equal(r.watcher.lastStatus(), 'failed')
+    assert.deepEqual(r.restarts, [0])
+    assert.equal(r.target().choice, r.a)
+  })
+}
+
+test('a complete copy record ending at the cap proves the move with one bounded prefix read', async t => {
+  const r = await pressedSwitchRig(t, 93_000)
+  const record = JSON.stringify({ sessionId: r.child, forkedFrom: { sessionId: r.pin } })
+  r.write(r.childPath, record.padStart(forkLimit - 1) + '\n{}\n')
+  const reads = t.mock.method(fs, 'readSync')
+  await r.press()
+  assert.equal(r.watcher.lastStatus(), 'back_online')
+  const prefixes = reads.mock.calls.filter(call => call.arguments.at(4) === 0 && call.arguments[1].byteLength === forkLimit)
+  assert.deepEqual(prefixes.map(call => call.result), [forkLimit])
+})
+
+for (const type of ['queue-operation', 'user']) {
+  test(`a new owner ${type} holds Switch now before the daemon publishes its pending count`, async t => {
+    const r = await pressedSwitchRig(t, 12_000)
+    r.write(r.childPath, JSON.stringify({ sessionId: r.child, forkedFrom: { sessionId: r.pin } }) + '\n')
+    const content = '<channel sender_type="user">next task</channel>'
+    const entry = { type, timestamp: r.iso(r.at - 1000), ...(type === 'user'
+      ? { message: { role: 'user', content } }
+      : { operation: 'enqueue', content }) }
+    const lines = readFileSync(r.transcript, 'utf8') + JSON.stringify(entry) + '\n'
+    r.write(r.transcript, lines)
+    await r.press()
+    assert.deepEqual(r.restarts, [])
+    assert.equal(r.watcher.lastStatus(), 'waiting_for_turn')
+    r.clock.skew = PRESSED_QUIET_MS
+    await r.watcher.tick()
+    assert.deepEqual(r.restarts, [], 'the idle state still predates delivery')
+    r.state(101, { pendingMessages: 1 })
+    await r.watcher.tick()
+    assert.deepEqual(r.restarts, [])
+    r.write(r.transcript, lines + JSON.stringify({ type: 'assistant', timestamp: r.iso(r.at + 1) }) + '\n')
+    r.state(101)
+    await r.watcher.tick()
+    assert.deepEqual(r.restarts, [])
+    r.clock.skew++
+    await r.watcher.tick()
+    assert.deepEqual(r.restarts, [PRESSED_QUIET_MS + 1])
+  })
+}
+
+test('a dead child held by the gate at 66 seconds rolls back on that verification poll', async t => {
+  const r = await pressedSwitchRig(t, Infinity, 'held')
+  await r.press()
+  assert.deepEqual(r.restarts, [0, 66_000])
+  assert.equal(r.watcher.lastStatus(), 'restored')
+  assert.equal(r.target().choice, r.a)
+})
+
+for (const gate of ['old', 'running', 'newer write'] as const) {
+  test(`gate observation (${gate}) keeps waiting for channel proof`, async t => {
+    const r = await pressedSwitchRig(t, 93_000, gate)
+    await r.press()
+    assert.deepEqual(r.restarts, [0])
+    assert.equal(r.clock.skew, 93_000)
+    assert.equal(r.watcher.lastStatus(), 'back_online')
+  })
+}
+
+test('the first successful turn on a verified copy reports its answer on the original move', async t => {
+  // Let the pin settle first to isolate answer reporting from early channel proof.
+  const r = await pressedSwitchRig(t, 93_000)
+  r.write(r.childPath, JSON.stringify({ sessionId: r.child, forkedFrom: { sessionId: r.pin } }) + '\n')
+  await r.press()
+  assert.equal(r.watcher.lastStatus(), 'back_online')
+  const { home, cwd, assistantId, env, row, child, childPath, pin, rpcId, b, at, iso } = r
+  assert.equal(JSON.parse(env.HOAI_HELPER_ACCOUNT_RESTART).sessionId, pin)
+  const record = createHelperAnswerRecorder({ env, home, assistantId, stateDir: row.pluginStateDir, projectDir: dirname(childPath), cwd })
+  const answer = async () => (await r.watcher.snapshot()).agents[0].answer
+  const turn = (sessionId: string, transcript: string) => ({
+    session_id: sessionId, transcript_path: transcript, prompt_id: randomUUID(),
+  })
+  const submit = (event: object) => record({ ...event, hook_event_name: 'UserPromptSubmit' }, at + 94_000)
+  const stop = (event: object) => record({ ...event, hook_event_name: 'Stop' }, at + 95_000)
+  r.clock.skew = 96_000
+  const other = randomUUID()
+  const wrong = turn(other, sessionTranscriptPath(home, cwd, other, r.profileB))
+  r.write(wrong.transcript_path, JSON.stringify({ sessionId: other, forkedFrom: { sessionId: pin } }))
+  submit(wrong)
+  stop(wrong)
+  const old = turn(child, sessionTranscriptPath(home, cwd, child, r.profileA))
+  submit(old)
+  stop(old)
+  const mixed = turn(pin, sessionTranscriptPath(home, cwd, pin, r.profileB))
+  submit(mixed)
+  stop({ ...mixed, session_id: child, transcript_path: childPath })
+  assert.equal(await answer(), undefined)
+  const good = turn(child, childPath)
+  submit(good)
+  stop(good)
+  assert.deepEqual(await answer(), { rpcId, accountId: b, at: iso(at + 95_000) })
+})
 
 /** A folder's answer in the CLI's real key set: the seat (email) of one Team organization it is signed
  *  in to, from a map of folder name to email (null: the CLI printed no email). */
