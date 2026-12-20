@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.69
+
+When a reaction is the whole answer, the agent is no longer reminded four minutes later to write a reply as well. A reaction to the message that is waiting ends its reminder. 👀 does not, because it says the work has started and the result is still owed, and neither does a reaction to an older message, or one to the newest message while an older one still waits for its answer. This works in your own chat with the agent. A reminder that was waiting to be sent is dropped once the message has its answer.
+
 ## 0.92.68
 
 An agent can no longer stay off in silence after a restart on a Mac or on Linux. Before it starts an agent, HOAI checks that no other session is already running in the agent's folder. If one of those checks hung, the agent stayed off, its log said nothing, and a stop was ignored until the check ended. Now each check has a time limit, the log says which one is slow, and a stop works at once. HOAI also looks up all running sessions in one go instead of one by one.
