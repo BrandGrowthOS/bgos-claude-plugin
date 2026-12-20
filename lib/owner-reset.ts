@@ -4,9 +4,9 @@ import { agentStateDir, parseSupervisorFile, restartMarkerPath, supervisorFilePa
 
 type Read = (path: string) => string | null
 
-// The old numeric .last-reset claim could also mean a failed request or
-// a terminal /clear. Only a launcher handoff establishes a history cutoff,
-// and it applies exclusively to the main chat where the owner asked for it.
+// The numeric .last-reset claim covers refusals and legacy terminal resets.
+// Only a launcher handoff establishes a history cutoff, and it applies
+// exclusively to the main chat where the owner asked for it.
 const CLAIM_SUFFIX = '.last-reset'
 const CHAT_ID = /^[1-9]\d*$/
 
@@ -58,13 +58,15 @@ export function requestOwnerReset(input: {
   if (messageId <= last) return 'duplicate'
 
   const launcher = parseSupervisorFile(read(supervisor))
-  if (!launcher?.capabilities.includes('relaunch') || !input.alive(launcher.pid)) {
-    // Claim before attempting a terminal injection, without retiring any history.
-    return write(claim, String(messageId)) ? 'no_launcher' : 'failed'
-  }
+  const canRelaunch = launcher !== null && launcher.capabilities.includes('relaunch') && input.alive(launcher.pid)
   // A launcher can outlive a plugin upgrade. Older ones spend the update
   // budget on /new and can silently drop the marker after three restarts.
-  if (!launcher.capabilities.includes('owner_reset')) return 'upgrade_launcher'
+  if (!canRelaunch || !launcher.capabilities.includes('owner_reset')) {
+    // A restart to load a capable launcher can replay this very command
+    // before the chat cursor flushes. Consume it without retiring history.
+    if (!write(claim, String(messageId))) return 'failed'
+    return canRelaunch ? 'upgrade_launcher' : 'no_launcher'
+  }
 
   const previous = read(pin)
   const fresh = freshPinnedSessionId({ path: pin, writeFile: write })

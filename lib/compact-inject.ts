@@ -56,7 +56,6 @@ export { GOAL_CONDITION_MAX }
 
 export const INJECTABLE_LITERALS = Object.freeze({
   compact: '/compact',
-  reset: '/clear',
   /** Stops a native goal. FIXED, no parameter: clearing is the same keystroke
    *  whatever the goal was, so the cap, the stall rule, a pause and an
    *  abandon all send this one constant. */

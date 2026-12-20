@@ -43,12 +43,25 @@ test('/new persists its claim across restarts and repins before the launcher can
   }
 })
 
-test('an older launcher can spend its relaunch budget, so /new must refuse before changing any file', () => {
-  const { input, files } = rig()
+test('an older launcher claims only the refused /new, even across an immediate upgrade', () => {
+  const { input, files, floors } = rig()
+  const capable = files.get(dir + '/supervisor.json')!
   files.set(dir + '/supervisor.json', JSON.stringify({ pid: 123, capabilities: ['relaunch'] }))
   const before = new Map(files)
   assert.equal(requestOwnerReset(input), 'upgrade_launcher')
-  assert.deepEqual(files, before)
+  assert.deepEqual(files, before.set(pin + '.last-reset', '901'))
+  assert.equal(floors().size, 0)
+  files.set(dir + '/supervisor.json', capable)
+  assert.equal(requestOwnerReset({ ...input, now: now + 1_000 }), 'duplicate')
+  assert.equal(requestOwnerReset({ ...input, messageId: 902 }), 'restarting')
+})
+
+test('a launcher refusal must be saved before it can be reported', () => {
+  const { input, files } = rig()
+  files.set(dir + '/supervisor.json', JSON.stringify({ pid: 123, capabilities: ['relaunch'] }))
+  assert.equal(requestOwnerReset({ ...input, write: () => false }), 'failed')
+  assert.equal(files.get(pin), previous)
+  assert.equal(files.has(marker), false)
 })
 
 test('/new ignores old or undated replays and never repins without a live launcher', () => {
@@ -58,7 +71,7 @@ test('/new ignores old or undated replays and never repins without a live launch
   }
   assert.equal(requestOwnerReset({ ...input, alive: () => false }), 'no_launcher')
   assert.equal(floors().size, 0)
-  assert.equal(requestOwnerReset(input), 'duplicate', 'legacy claims still guard against a second injection')
+  assert.equal(requestOwnerReset(input), 'duplicate', 'a refused reset cannot run when a launcher appears')
   assert.equal(files.get(pin), previous)
   assert.equal(files.has(marker), false)
 })

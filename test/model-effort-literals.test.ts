@@ -51,8 +51,8 @@ test('the effort table is frozen, holds the five ordinary levels and NOT ultraco
   assert.equal(isEffortLevel('ultracode'), false, 'this host cannot confirm Ultra Code, so it has no literal')
 })
 
-test('model and effort commands stay outside the fixed compact, reset and goal table', () => {
-  assert.deepEqual(INJECTABLE_LITERALS, { compact: '/compact', reset: '/clear', goalClear: '/goal clear' })
+test('model and effort commands stay outside the fixed compact and goal table', () => {
+  assert.deepEqual(INJECTABLE_LITERALS, { compact: '/compact', goalClear: '/goal clear' })
 })
 
 test('set_model types its fixed literal then ONE Enter, nothing else', () => {

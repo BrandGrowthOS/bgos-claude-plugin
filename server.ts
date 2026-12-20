@@ -2748,34 +2748,14 @@ function handleOwnerReset(chatId: string, messageId: number, kind: 'owner_reset'
     if (result === 'duplicate' || result === 'stale') return
     if (result === 'upgrade_launcher') return reply('This launcher cannot handle /new yet. Restart hoai to load the update, then send /new again.')
     if (result === 'failed') return reply('I could not save the /new request. Please try again.')
-    if (result === 'restarting') {
-      resetFloors.set(chatId, messageId)
-      resetPendingUntil = Date.now() + 30_000
-      return reply('Starting a fresh session in this chat. Your files and previous conversation are saved.')
+    // tmux can type /clear but cannot tell us when the next session is
+    // ready. A question in this same batch could be cleared with the old one.
+    if (result === 'no_launcher') {
+      return reply('/new needs the hoai launcher. This session is unchanged. Run /clear in Claude Code or start the agent with hoai --new.')
     }
-    // A plain claude running in tmux has no hoai launcher to restart it.
-    // Only the fixed /clear literal can reach the pane, never chat text.
-    const target = compactTarget
-    if (!target) return reply('I cannot reset this terminal remotely. Run /clear in Claude Code or start the agent with hoai --new.')
-    if (compactInFlight || goalInjectionsInFlight || modelEffortControl.busy || pendingPermissions.size) {
-      return reply('The terminal is busy. Try /new again when it is free.')
-    }
-    compactInFlight = true
-    try {
-      await steerGate.pressDone()
-      if (!await tmuxTargetAlive(target) || !channelArmed || !lockHeld) {
-        return reply('I could not reach this session for /new. Please try again.')
-      }
-      for (const step of buildInjectionSteps(target, 'reset')) {
-        if (step.delayMsBefore) await sleepMs(step.delayMsBefore)
-        await execFileAsync(step.argv[0]!, step.argv.slice(1), { timeout: 5_000 })
-      }
-      return reply('I sent /clear to Claude Code to start a fresh session.')
-    } catch {
-      return reply('I could not send /clear to Claude Code. Check the agent terminal before retrying /new.')
-    } finally {
-      compactInFlight = false
-    }
+    resetFloors.set(chatId, messageId)
+    resetPendingUntil = Date.now() + 30_000
+    return reply('Starting a fresh session in this chat. Your files and previous conversation are saved.')
   }).catch(err => log(`/new failed: ${err}`))
 }
 

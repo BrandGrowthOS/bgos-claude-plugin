@@ -25,7 +25,7 @@
 // when the injection capability was detected at boot. BUILTIN_COMMANDS
 // itself still never contains /compact, and the invariant stands for every
 // other host-only command. The daemon handles /new through the agent's
-// launcher or the CLI's own /clear in a tmux pane.
+// launcher and explains how to reset locally when it is unavailable.
 
 import { STEER_COMMAND_NAME, buildSteerDelivery } from './steer.ts'
 import { isOwnerSender, readSlashSender, statesNonMainChat } from './daemon-command-sender.ts'

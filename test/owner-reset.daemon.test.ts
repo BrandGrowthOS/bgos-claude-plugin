@@ -1,5 +1,5 @@
-/** Exercise the real Bun daemon twice against the same HOME, history and stream.
- * Only the backend, the supervisor's child exit and Claude's MCP client are simulated.
+/** Exercise the real Bun daemon across restarts with the same HOME, history and stream.
+ * Simulate the backend, the supervisor's child exit, tmux and Claude's MCP client.
  */
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
@@ -37,7 +37,9 @@ async function fixture(t: TestContext, stream = false) {
   const supervisor = join(dir, 'supervisor.json')
   const lock = join(home, '.bgos-agent', 'credentials-42.json.lock')
   let loseLockAfterPoll = false
-  const cursor = (id: number) => writeFileSync(join(state, 'chat-cursors.json'), JSON.stringify({ v: 1, cursors: { [chatId]: id } }))
+  const cursorFile = join(state, 'chat-cursors.json')
+  const cursor = (id: number) => writeFileSync(cursorFile, JSON.stringify({ v: 1, cursors: { [chatId]: id } }))
+  const savedCursor = () => JSON.parse(readFileSync(cursorFile, 'utf8')).cursors[chatId] as number
   const seq = () => JSON.parse(readFileSync(join(state, 'stream-cursor.json'), 'utf8')).seq as number
   writeFileSync(join(folder, '.bgos-agent-id'), '42\n')
   writeFileSync(pin, oldPin)
@@ -107,15 +109,18 @@ async function fixture(t: TestContext, stream = false) {
     while (!check() && Date.now() < end) await sleep(25)
     assert.ok(check(), String(check) + '\n' + stderr.slice(-1500))
   }
-  async function start({ loseLock = false } = {}) {
+  async function start({ loseLock = false, tmux = false } = {}) {
     await stop()
     loseLockAfterPoll = loseLock
     rmSync(marker, { force: true }) // the launcher consumes the marker between children
     stderr = ''
+    // Record what would reach a live pane without touching the developer's tmux server.
+    if (tmux) writeFileSync(join(home, 'tmux'), '#!/bin/sh\necho "$@" >> "$HOME/tmux.log"\n', { mode: 0o755 })
     const transport = new StdioClientTransport({
       command: bun, args: [join(import.meta.dirname, '..', 'server.ts')], cwd: folder, stderr: 'pipe',
       env: {
-        PATH: [dirname(bun), dirname(process.execPath), '/usr/bin', '/bin'].join(process.platform === 'win32' ? ';' : ':'),
+        PATH: [home, dirname(bun), dirname(process.execPath), '/usr/bin', '/bin'].join(process.platform === 'win32' ? ';' : ':'),
+        ...(tmux && { TMUX: join(home, 'socket') + ',59935,1', TMUX_PANE: '%12' }),
         HOME: home, USERPROFILE: home, TMPDIR: home, CLAUDE_CONFIG_DIR: join(home, '.claude'),
         BGOS_LAUNCH_CWD: folder, BGOS_BOOT_HELLO: 'off', BGOS_AUTO_UPDATE: 'disabled',
         HOAI_BROWSER_HOST: 'off', BGOS_UPDATE_STREAM: String(stream),
@@ -132,6 +137,7 @@ async function fixture(t: TestContext, stream = false) {
     await client.connect(transport)
     await client.listTools()
     await until(() => stderr.includes('startup complete: polling armed') && io.of('/').sockets.size > 0)
+    if (tmux) assert.match(stderr, /tmux target %12 via tmux-pane/)
     if (loseLock) await until(() => stderr.includes('the arm finished without it'))
     return cards
   }
@@ -141,7 +147,8 @@ async function fixture(t: TestContext, stream = false) {
     updates.push({ kind: 'message_new', seq, chatId, messageId: row.id, payload })
     if (push) io.emit('inbound_message', payload)
   }
-  return { rows, posts, io, pin, marker, supervisor, lock, cursor, seq, since, update, start, until, stop }
+  const ack = () => client!.callTool({ name: 'channel_ack', arguments: {} })
+  return { home, rows, posts, io, pin, marker, supervisor, lock, cursor, savedCursor, ack, seq, since, update, start, until, stop }
 }
 
 test('boot waits for authority before /new and leaves the next question for the new daemon', opts, async t => {
@@ -176,7 +183,7 @@ test('a boot that loses the lock after its poll leaves /new and the question to 
   assert.deepEqual(await f.start(), [1001])
 })
 
-test('boot refuses an old launcher explicitly and releases the question without changing the pin', opts, async t => {
+test('boot refuses an old launcher and an immediate upgrade cannot run the refused /new', opts, async t => {
   const f = await fixture(t)
   writeFileSync(f.supervisor, JSON.stringify({ pid: process.pid, capabilities: ['relaunch'] }))
   f.rows.push(message(1000, '/new', command), message(1001, 'still here?'))
@@ -184,6 +191,61 @@ test('boot refuses an old launcher explicitly and releases the question without 
   await f.until(() => f.posts.length > 0 && cards.length > 0)
   assert.match(f.posts[0]!, /restart hoai/i)
   assert.deepEqual(cards, [1001])
+  assert.equal(readFileSync(f.pin, 'utf8'), oldPin)
+  assert.ok(!existsSync(f.marker))
+  await f.stop()
+
+  // No tool call proved this session live. Use a new row to witness the
+  // replay finishing without relying on recovery of the unacknowledged row.
+  assert.equal(f.savedCursor(), 102)
+  writeFileSync(f.supervisor, supervisorFileBody(process.pid, new Date().toISOString()))
+  f.rows.push(message(1003, 'after upgrade'))
+  const resumed = await f.start()
+  await f.until(() => resumed.includes(1003) || existsSync(f.marker))
+  assert.ok(!existsSync(f.marker), 'the refused /new must stay consumed after upgrade')
+  assert.equal(readFileSync(f.pin, 'utf8'), oldPin)
+  assert.equal(f.posts.length, 1)
+
+  // Only a new command can start a fresh session. It gets only the new question.
+  f.rows.push(message(1004, '/new', command), message(1005, 'fresh question'))
+  for (const socket of f.io.of('/').sockets.values()) socket.conn.close()
+  await f.until(() => f.posts.length === 2)
+  assert.match(f.posts[1]!, /fresh session/)
+  assert.ok(existsSync(f.marker))
+  assert.deepEqual(await f.start(), [1005])
+})
+
+test('an acknowledged question after a refused /new is delivered once across upgrade', opts, async t => {
+  const f = await fixture(t)
+  writeFileSync(f.supervisor, JSON.stringify({ pid: process.pid, capabilities: ['relaunch'] }))
+  f.rows.push(message(1000, '/new', command), message(1001, 'still here?'))
+  const cards = await f.start()
+  await f.until(() => f.posts.length > 0 && cards.length > 0)
+  await f.ack()
+  await f.until(() => f.savedCursor() >= 1001)
+  await f.stop()
+  writeFileSync(f.supervisor, supervisorFileBody(process.pid, new Date().toISOString()))
+  f.rows.push(message(1003, 'after upgrade'))
+  const resumed = await f.start()
+  await f.until(() => resumed.includes(1003))
+  assert.deepEqual([...cards, ...resumed], [1001, 1003])
+  assert.equal(readFileSync(f.pin, 'utf8'), oldPin)
+  assert.ok(!existsSync(f.marker))
+  assert.equal(f.posts.length, 1)
+})
+
+test('plain tmux refuses /new without clearing the question that follows it', {
+  ...opts, skip: opts.skip || (process.platform === 'win32' && 'tmux is POSIX only'),
+}, async t => {
+  const f = await fixture(t)
+  rmSync(f.supervisor)
+  f.rows.push(message(1000, '/new', command), message(1001, 'still here?'))
+  const cards = await f.start({ tmux: true })
+  await f.until(() => f.posts.length > 0 && cards.length > 0)
+  const log = join(f.home, 'tmux.log')
+  assert.deepEqual(cards, [1001])
+  assert.doesNotMatch(existsSync(log) ? readFileSync(log, 'utf8') : '', /send-keys/)
+  assert.match(f.posts[0]!, /\/new.*hoai.*\/clear/i)
   assert.equal(readFileSync(f.pin, 'utf8'), oldPin)
   assert.ok(!existsSync(f.marker))
 })

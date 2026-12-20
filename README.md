@@ -1577,7 +1577,9 @@ The plugin syncs its slash commands to the BGOS backend on boot and every 5 minu
 - Project commands from `$PROJECT/.claude/commands/*.md`.
 - Plugin commands from `~/.claude/plugins/marketplaces/*/plugins/*/commands/*.md` and `~/.claude/plugins/cache/*/*/commands/*.md`, namespaced as `/plugin-name:command-name`.
 
-**Start a fresh conversation** with `/new` in the owner's main chat. The launcher restarts Claude Code with a new session ID in the same folder and keeps the old transcript. The command works the same way on a Claude account and a provider. If the launcher was already running when you updated the plugin and the chat asks you to restart it, restart hoai once and send `/new` again. For Claude Code running directly in tmux, the plugin sends the CLI's `/clear`. A standalone terminal without either control needs a local `/clear` or a fresh start with `hoai --new`.
+**Start a fresh conversation** with `/new` in the owner's main chat. The hoai launcher restarts Claude Code with a new session ID in the same folder and keeps the old transcript. The command works the same way on a Claude account and a provider.
+
+If the chat asks you to restart hoai after a plugin update, restart it once and send `/new` again. The refused command will not run on restart. Without the launcher, including when you run Claude Code directly in tmux, `/new` leaves the current conversation open. Run `/clear` in Claude Code or start the agent with `hoai --new` to start fresh.
 
 The daemon handles `/new` itself. A command file cannot override it. For commands the model performs, the plugin delivers instructions in a channel event with `meta.event_type='slash_command'`, `meta.command_name=<name>` and `meta.command_args=<rest>`.
 

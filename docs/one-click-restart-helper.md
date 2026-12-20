@@ -290,8 +290,13 @@ pinned session ID from `session-id`. A live launcher advertising `relaunch` can
 handle ordinary updates. The marker never supplies command arguments.
 
 For the owner's `/new`, the daemon also requires the running launcher to advertise
-`owner_reset`. After a plugin upgrade, an older launcher must restart once to
-pick up this capability. The daemon saves a fresh pin and the command's message
+`owner_reset`. If the launcher is missing or too old, the daemon records the
+refused command's ID in `session-id.last-reset` before replying. This prevents
+replay after a restart and leaves the pin and chat history intact. The daemon
+never types `/clear` into tmux. After restarting hoai with an updated launcher,
+the owner can send a new `/new` request.
+
+For an accepted request, the daemon saves a fresh pin and the command's message
 ID in `session-id.last-reset.<chatId>` before publishing the marker with reason
 `owner_reset`. The next daemon skips rows through that ID in that chat, even
 when the ordinary cursor could not flush. The launcher consumes this marker
