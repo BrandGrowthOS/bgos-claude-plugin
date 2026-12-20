@@ -12,7 +12,8 @@
  *
  * Decisions pinned (Data, from KC's ask that the watcher troubleshoot and fix any reason an agent is
  * offline): the pass auto fixes C3 to C7 (safe restarts and updates only, gated by the safe moment
- * table and the restart budget) and only REPORTS C8 and C9; the wedge window for C5 is 10 minutes of
+ * table and the restart budget) and reports C8, C9 and C10. Only a known limit picker with usage
+ * back permits an automatic Enter. The wedge window for C5 is 10 minutes of
  * owner messages unanswered with no transcript activity.
  *
  * Run: npx tsx --test test/watcher-checkup.test.ts
@@ -34,6 +35,7 @@ import { keepAliveCachePath } from '../lib/watcher-keepalive.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 import { seatToken } from './helpers/claude-auth-status.ts'
+import { accountScreen, confirmScreen, CHAT, LOGIN_B } from './helpers/account-screens.ts'
 
 const HOME = '/home/person'
 const USER = 'person'
@@ -473,6 +475,43 @@ const LIMIT_SCREEN = [
 ].join('\n')
 const SOCKET = agentServiceNamesFor('912', HOME, 'linux')!.current.tmuxSocket
 
+for (const [name, pane, expected] of [
+  ['account menu', accountScreen({ marker: '>' }), /owner-a@\.\.\. to owner-b@\.\.\./],
+  ['history confirmation', confirmScreen(), /owner-b@\.\.\./],
+  ['legacy menu', accountScreen({ head: 'Started as another account', numbered: true }).replace(/.*Started as    owner-a.*\n/, ''), /owner-b@\.\.\./],
+  ['normal chat', CHAT, null],
+  ['quoted menu above the chat', accountScreen({ below: [CHAT] }), null],
+  ['notice about a missed message', 'This session belongs to another account, so nothing was sent.', null],
+] as const) {
+  test(`checkup reads the agent pane without answering it: ${name}`, async () => {
+    const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState(), [`${HOME}/.claude.json`]: JSON.stringify({ oauthAccount: { emailAddress: LOGIN_B } }) })
+    const ps = [psLine(5912, 4242, `claude --resume ${SID}`), psLine(4912, 5912, `node ${ROOT}/server.ts`)].join('\n')
+    const backend = fakeBackend(checkupJob())
+    const run = rig(fs, backend, fakeClock(), ps, { alive: [4912, 5912] })
+    const exec = run.deps.exec
+    const tmux: string[][] = []
+    run.deps.exec = async (file, args) => {
+      if (file !== 'tmux') return exec(file, args)
+      tmux.push(args)
+      return { code: 0, stdout: pane, stderr: '', error: null, timedOut: false }
+    }
+    await runWatcher(run.deps as any)
+    const terminal = terminalOf(backend)
+    assert.deepEqual(terminal.findings.map((f: any) => [f.cause, f.target]), expected ? [['account_screen', '912']] : [])
+    assert.deepEqual(tmux, [['-L', SOCKET, 'capture-pane', '-p', '-t', `=${SOCKET}:`]])
+    assert.equal(fs.files.has(`${STATE_DIR}/account-stop.json`), !!expected)
+    if (expected) {
+      assert.match(terminal.findings[0].detail, expected)
+      assert.deepEqual(terminal.actions.map((a: any) => [a.did, a.outcome]), [['report', 'not_fixed']])
+      assert.match(terminal.findings[0].fix, /account screen/)
+    }
+    assert.doesNotMatch(JSON.stringify([terminal, run.logs]), /example\.com|Next step, yours/)
+    assert.equal(restartRequested(fs), false)
+    assert.deepEqual(run.kills, [])
+    assertDtoShape(backend.progress('chk-1'))
+  })
+}
+
 // Two seats of one Team organization, in the CLI's real key set (orgId and email).
 const ACCOUNT_A = seatToken('a')
 const ACCOUNT_B = seatToken('b')
@@ -536,7 +575,7 @@ test('a usage limit with usage back (the login changed after it): the checkup pr
   assertDtoShape(backend.progress('chk-1'))
 })
 
-test('a usage limit with usage back but a corrupt Enter record: the checkup reads and presses nothing for the hour, and keeps the bad copy', async () => {
+test('a usage limit with usage back but a corrupt Enter record: the checkup never presses for the hour, and keeps the bad copy', async () => {
   const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
   // Usage back on the reset time (5 minutes ago): a torn watch record also loses the account seen at the
   // limit, so the reset is the proof this hold is tested on.
@@ -555,13 +594,13 @@ test('a usage limit with usage back but a corrupt Enter record: the checkup read
   assert.equal(terminal.state, 'done')
   assert.deepEqual(terminal.actions.map((a: any) => [a.cause, a.did, a.outcome]), [['usage_limit', 'free_limit', 'skipped']])
   assert.equal(fake.state.entered, 0, 'no Enter on a record that cannot be read')
-  assert.deepEqual(fake.tmux, [], 'the screen is not even read')
+  assert.deepEqual(fake.tmux, [['-L', SOCKET, 'capture-pane', '-p', '-t', `=${SOCKET}:`]], 'only the read-only check for consent')
   assert.equal(fs.readFile(`${watchFile}.lost`), torn, 'the bad copy is kept for a person')
   assert.equal(restartRequested(fs), false)
   assertDtoShape(backend.progress('chk-1'))
 })
 
-test('a usage limit still in force: the checkup reports it and never reads or presses the screen', async () => {
+test('a usage limit still in force: the checkup reports it without pressing the screen', async () => {
   const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
   writeTranscript(fs, [assistantTurn(T0 - 40 * MIN), limitEnvelope(T0 - 30 * MIN, T0 + 3 * 60 * MIN)], T0 - 30 * MIN)
   // The account did not change since the limit: the first look records B, and B is signed in now. A
@@ -576,7 +615,7 @@ test('a usage limit still in force: the checkup reports it and never reads or pr
   await runWatcher(run.deps as any)
   const terminal = terminalOf(backend)
   assert.deepEqual(terminal.actions.map((a: any) => [a.cause, a.did, a.outcome]), [['usage_limit', 'report', 'not_fixed']])
-  assert.deepEqual(fake.tmux, [], 'nothing read, nothing pressed')
+  assert.deepEqual(fake.tmux, [['-L', SOCKET, 'capture-pane', '-p', '-t', `=${SOCKET}:`]], 'only the read-only check for consent')
   assertDtoShape(backend.progress('chk-1'))
 })
 

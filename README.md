@@ -382,25 +382,18 @@ most once in 30 minutes and 3 times in all; each new start meets the same questi
 macOS and Linux the start up gate of an unattended agent ends that Claude instead.
 
 An agent that was **already running** when the login changed meets the question at its
-next message. The HOAI Helper's loop answers it (`lib/watcher-account.mjs`), for the
-agents it keeps running, in their tmux or Windows console, by the rules of the Windows
-start, the two stricter ones included. It reads an agent's screen only with a reason,
-and never while the session works: the question stops it, so a session that wrote a
-hook event or a line of its transcript in the last minute is not on it, and a busy turn
-is no reason. The reasons: the login in the agent's `.claude.json` is not the one its
-session was first seen on (five looks a minute apart, then one every ten minutes, for a
-day), or a message has waited a minute while the session wrote nothing (one look, then
-one every ten minutes while it stays so). A session is left to the start for its first
-six minutes, longer than hoai watches a start. It presses keys at most once
-for each change of login in a session: the try is in
-`~/.bgos-agent/<id>/account-answer.json` before the first key, and a look that pressed
-nothing is no try. It presses only for the claude it found there, known by its process
-id and the time it started (a Claude whose start cannot be read gets no key), and stops
-the moment that claude ends or is started again. On Windows it never presses while
-another walk has that console; on macOS and Linux the start up gate holds no such lease,
-and the six minute start window keeps the two walks apart. The agent tells you in its
-chat once the session is seen to come up, in the words of a start without "When it
-started again". The Helper's log names a screen it left alone.
+next message. The Helper watches agents it keeps running in tmux or a Windows console.
+After the first six minutes, it checks a quiet session when the login changes or a
+message has waited a minute. On macOS and Linux a checkup also reads the tmux pane.
+It reports `account_screen` and leaves the session running while you decide.
+
+When the screen names the agent's current Claude login, you get one card in your own
+chat with the agent. **Copy and continue** shares the conversation history with that
+account. The agent waits for your tap whether Claude Code is showing the account menu
+or already asking for confirmation. The daemon verifies your tap on that card and
+checks the session, login and selected row before sending keys. If the login or the
+screen cannot be verified, open the agent's window and choose there. Once the agent
+sees that the conversation has resumed, it tells you in the chat.
 
 `run.sh` writes its own outcomes before hoai runs: `plugin-root-missing` and
 `node-missing` (exit 2: reinstall the plugin, or install Node.js),

@@ -1,8 +1,7 @@
 /**
  * The watcher's account pass (lib/watcher-account.mjs): an agent that was RUNNING when the Claude login
  * on its computer changed stops on "This session belongs to another account" at its next message. The
- * pass finds it without reading every agent's screen every minute, answers it once, and leaves the words
- * for the owner to the agent itself.
+ * pass finds the stop for the owner's card. Only a verified tap starts the guarded copy walk.
  *
  * Everything is a fake: an in memory HOME with agent 912, a fake clock, a pretend Claude that takes
  * keys and can repaint late (test/helpers/account-screens.ts), behind a fake tmux or a fake Windows
@@ -17,12 +16,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { agentServiceNamesFor, buildLaunchRecipe } from '../lib/agent-inventory.mjs'
-import { ACCOUNT_ANSWER_FILE_NAME, ACCOUNT_WATCH_FILE_NAME, START_WINDOW_MS, decideAccountLook, loginToken, runAccountPass } from '../lib/watcher-account.mjs'
+import { createAccountCardIntake } from '../lib/account-card.ts'
+import { ACCOUNT_ANSWER_FILE_NAME, ACCOUNT_WATCH_FILE_NAME, START_WINDOW_MS, copyAccountForOwner, decideAccountLook, loginToken, runAccountPass } from '../lib/watcher-account.mjs'
 import { START_WATCH_SECONDS } from '../lib/account-keys.mjs'
 import { sessionUp } from '../lib/account-screen.mjs'
 import { hookSpoolPathFor, transcriptPathFor } from '../lib/watcher-keepalive.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
-import { CHAT, LOGIN_A, LOGIN_B, LOGIN_C, accountScreen, pretendClaude, pretendClock } from './helpers/account-screens'
+import { CHAT, LOGIN_A, LOGIN_B, LOGIN_C, accountScreen, confirmScreen, pretendClaude, pretendClock } from './helpers/account-screens'
 import { memoryFs } from './helpers/memory-fs'
 
 const MIN = 60_000
@@ -139,7 +139,7 @@ function computer({ platform = 'linux', claude: pretend = { start: 'chat' }, com
       child.stdout.emit('data', Buffer.from(named === CLAUDE && !startUnreadable ? `HOAI-CLAUDE ${STARTED.win32}\r\n` : 'HOAI-CLAUDE UNREADABLE\r\n'))
       for (let i = 0; i < 400 && !entry.killed; i++) {
         const text = claude.screen()
-        const up = /This session belongs to another account|Copy this session to /.test(text)
+        const up = /This session belongs to another account|Started as another account|Copy this session to /.test(text)
         // as bin/win32-account-screen.ps1: no word of the chat, only that a session is up
         const clear = sessionUp(text) ? 'HOAI-SCREEN-CLEAR LIVE\r\n' : 'HOAI-SCREEN-CLEAR\r\n'
         child.stdout.emit('data', Buffer.from(up ? `HOAI-SCREEN ${hash(text)} ${Buffer.from(text, 'utf8').toString('base64')}\r\n` : clear))
@@ -160,21 +160,36 @@ function computer({ platform = 'linux', claude: pretend = { start: 'chat' }, com
     }
     return { code: 1, stdout: '' }
   }
+  const context = (over: Record<string, unknown>) => ({
+    home, env: win ? { SystemRoot: 'C:\\Windows' } : {}, platform, fs, exec, execSync, spawnImpl, now: clock.now, sleep: clock.sleep, log: (line: string) => logs.push(line),
+    pidAlive: (pid: number) => [LAUNCHER, DAEMON, CLAUDE].includes(pid), uid: 501, assistantIds: ids, tmuxPath: '/usr/bin/tmux', helperDir: 'C:\\hoai\\bin', ...over,
+  })
   const pass = async (over: Record<string, unknown> = {}, afterMs = MIN) => {
     await clock.sleep(afterMs)
     publish()
-    return runAccountPass({
-      home, env: win ? { SystemRoot: 'C:\\Windows' } : {}, platform, fs, exec, execSync, spawnImpl, now: clock.now, sleep: clock.sleep, log: (line: string) => logs.push(line),
-      pidAlive: (pid: number) => [LAUNCHER, DAEMON, CLAUDE].includes(pid), uid: 501, assistantIds: ids, tmuxPath: '/usr/bin/tmux', helperDir: 'C:\\hoai\\bin', ...over,
-    })
+    return runAccountPass(context(over))
   }
   const json = (path: string) => JSON.parse(fs.files.get(path) ?? 'null')
+  const stateDir = at('.bgos-agent', '912')
+  // The handoff from the daemon after the owner tapped the posted card. The sweep alone never calls it.
+  const copy = (key: string, over: Record<string, unknown> = {}) => copyAccountForOwner(
+    { assistantId: '912', stateDir, launcherLive: true },
+    { ...context(over), login: () => json(at('.claude.json')).oauthAccount.emailAddress,
+      claude: () => JSON.parse(fs.readFile(at('.bgos-plugin-state', '912', 'agent-state.json'))!).claudePid },
+    key,
+  )
+  const tap = async (over: Record<string, unknown> = {}) => {
+    await pass(over)
+    const key = json(at('.bgos-agent', '912', 'account-stop.json')).key
+    return { agents: [{ id: '912', ...await copy(key, over) }] }
+  }
   return {
-    fs, clock, claude, signIn, daemon, pass, execs, watchers, logs, reads, keyOrder, home, at, cwd,
+    fs, clock, claude, signIn, daemon, pass, tap, copy, execs, watchers, logs, reads, keyOrder, home, at, cwd,
     watchPath: at('.bgos-agent', 'watcher', ACCOUNT_WATCH_FILE_NAME),
     answerPath: at('.bgos-agent', '912', ACCOUNT_ANSWER_FILE_NAME),
     watch: () => json(at('.bgos-agent', 'watcher', ACCOUNT_WATCH_FILE_NAME))?.agents?.['912'] ?? null,
     answer: () => json(at('.bgos-agent', '912', ACCOUNT_ANSWER_FILE_NAME)),
+    stop: () => json(at('.bgos-agent', '912', 'account-stop.json')),
     /** Rounds until the start up window of a newly seen session is over. */
     settle: async () => {
       for (let i = 0; i <= START_WINDOW_MS / MIN; i++) await pass()
@@ -330,21 +345,118 @@ test('the window at a start outlasts hoai\'s own watch there: a session met five
   assert.equal(c.looks(), 0)
 })
 
+for (const platform of ['linux', 'darwin', 'win32'] as const) {
+  test(`${platform}: the background sweep never consents and keeps one key through both screens until the stop clears`, async () => {
+    const c = computer({ platform, claude: { start: 'account' } })
+    await c.settle()
+    switched(c)
+    await c.pass()
+    assert.deepEqual(c.keyOrder, [], 'no owner tap')
+    const stop = c.stop()
+    assert.equal(stop.claudePid, CLAUDE)
+    assert.equal(stop.login, loginToken(LOGIN_B))
+    assert.ok(stop.key)
+    assert.doesNotMatch(JSON.stringify(stop), /@|owner-|Next step/)
+    c.claude.screen = () => confirmScreen()
+    for (let i = 0; i < 12; i++) await c.pass()
+    assert.equal(c.stop().key, stop.key)
+    assert.deepEqual(c.keyOrder, [])
+    assert.equal(c.answer(), null)
+    c.claude.screen = () => CHAT
+    await c.pass()
+    assert.equal(c.stop(), null)
+    c.daemon({ pendingMessages: 1, ownerWaitingSince: new Date(c.clock.now()).toISOString() })
+    c.claude.screen = () => accountScreen()
+    await c.pass()
+    assert.ok(c.stop().key)
+    assert.notEqual(c.stop().key, stop.key)
+    assert.deepEqual(c.keyOrder, [])
+  })
+}
+
+test('a failed screen read or temporarily unreadable stop cannot cause another owner card', async () => {
+  const c = computer({ claude: { start: 'account' } })
+  await c.settle()
+  switched(c)
+  await c.pass()
+  const key = c.stop().key
+  await c.pass({ exec: async () => ({ code: 1, stdout: '' }) })
+  assert.equal(c.stop().key, key)
+  const read = c.fs.readFile
+  c.fs.readFile = p => p.endsWith('account-stop.json') ? null : read(p)
+  await c.pass()
+  c.fs.readFile = read
+  assert.equal(c.stop().key, key)
+  assert.deepEqual(c.keyOrder, [])
+})
+
 // -- answering -------------------------------------------------------------------------------------
 
+for (const start of ['account', 'legacy', 'confirm'] as const) {
+  test(`a running Mac agent at ${start}: from pane to one card, then the owner's tap and only the remaining choices`, async () => {
+    const c = computer({ platform: 'darwin', claude: start === 'legacy'
+      ? { start: 'account', account: { head: 'Started as another account', numbered: true } }
+      : { start } })
+    await c.settle()
+    switched(c)
+    const posts: Array<{ text: string; callbackData: string }> = []
+    let tapped = false
+    const card = createAccountCardIntake({
+      dir: c.at('.bgos-agent', '912'), fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12',
+      agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, log: line => c.logs.push(line),
+      post: async (_chat, text, button) => { posts.push({ text, callbackData: button.callbackData }); return 200 },
+      readMessage: async () => tapped ? {
+        id: 200, chatId: 12, sender: 'assistant', text: posts[0]!.text, answeredAt: new Date(c.clock.now()).toISOString(),
+        humanPrincipal: true, answerPayload: { answeredByUserId: '7', callbackData: posts[0]!.callbackData },
+      } : null,
+      copy: async key => { assert.equal((await c.copy(key)).outcome, 'answered') },
+    })
+    for (let i = 0; i < 3; i++) {
+      await c.pass()
+      await card.tick()
+    }
+    assert.equal(posts.length, 1)
+    assert.ok(posts[0]!.text.includes(LOGIN_B))
+    assert.deepEqual(c.keyOrder, [])
+    tapped = true
+    await c.clock.sleep(MIN)
+    await card.tick()
+    await card.tick()
+    assert.equal(posts.length, 1)
+    assert.deepEqual(c.claude.picked, start === 'confirm' ? ['Continue'] : [`Copy to ${LOGIN_B} and continue`, 'Continue'])
+    assert.equal(c.answer().outcome, 'answered')
+  })
+}
+
+test('a changed source account or an earlier stop key cannot authorize any key', async () => {
+  const c = computer({ claude: { start: 'account' } })
+  await c.settle()
+  switched(c)
+  await c.pass()
+  const first = c.stop().key
+  c.claude.screen = () => accountScreen({ from: LOGIN_C })
+  assert.equal((await c.copy(first)).why, 'source_changed')
+  await c.pass()
+  assert.notEqual(c.stop().key, first)
+  assert.equal((await c.copy(first)).why, 'stop_changed')
+  assert.deepEqual(c.keyOrder, [])
+})
+
 for (const platform of ['linux', 'darwin', 'win32'] as const) {
-  test(`${platform}: a running agent on the question is answered once, Copy then Continue, and the answer is on disk for its owner's line`, async () => {
+  test(`${platform}: after the owner taps, the question is answered once, Copy then Continue, and the answer is on disk for its owner's line`, async () => {
     const c = computer({ platform, claude: { start: 'account', windows: platform === 'win32' } })
     await c.settle()
     assert.equal(c.looks(), 0)
     switched(c)
-    const out: any = await c.pass()
+    const out: any = await c.tap()
     assert.deepEqual(c.keyOrder, ['down', 'down', 'enter', 'up', 'enter'])
     assert.deepEqual(c.claude.picked, [`Copy to ${LOGIN_B} and continue`, 'Continue'])
     assert.deepEqual(out.agents.map((a: any) => [a.id, a.outcome]), [['912', 'answered']])
     const answer = c.answer()
     assert.equal(answer.outcome, 'answered')
     assert.ok(Date.parse(answer.answeredAt) > 0)
+    await c.pass() // the sweep observes the live session and clears this stop
+    assert.equal(c.stop(), null)
     const before = c.looks()
     for (let i = 0; i < 30; i++) assert.deepEqual(await c.pass(), { agents: [] }, 'it is on the new login now: no reason to look')
     assert.equal(c.looks(), before)
@@ -363,7 +475,7 @@ for (const platform of ['linux', 'darwin', 'win32'] as const) {
       const c = computer({ platform, claude: { start: 'account', lateMs, windows: platform === 'win32' } })
       await c.settle()
       switched(c)
-      await c.pass()
+      await c.tap()
       assert.deepEqual(c.keyOrder, ['down', 'down', 'enter', 'up', 'enter'])
       assert.deepEqual(c.claude.picked, [`Copy to ${LOGIN_B} and continue`, 'Continue'])
     })
@@ -373,7 +485,7 @@ for (const platform of ['linux', 'darwin', 'win32'] as const) {
     const c = computer({ platform, claude: { start: 'account', deafTo: 1 } })
     await c.settle()
     switched(c)
-    const out: any = await c.pass()
+    const out: any = await c.tap()
     assert.deepEqual(out.agents.map((a: any) => a.outcome), ['stuck'])
     c.daemon({ pendingMessages: 1, ownerWaitingSince: new Date(c.clock.now()).toISOString() })
     for (let i = 0; i < 40; i++) await c.pass()
@@ -419,7 +531,7 @@ for (const platform of ['linux', 'darwin', 'win32'] as const) {
       const text = read(p)
       return p === statePath && text && restarted ? JSON.stringify({ ...JSON.parse(text), claudePid: 7003 }) : text
     }
-    const out: any = await c.pass({ pidAlive: () => true })
+    const out: any = await c.tap({ pidAlive: () => true })
     assert.deepEqual(c.keyOrder, ['down'])
     assert.deepEqual(out.agents.map((a: any) => [a.outcome, a.why]), [['ended', 'account:claude_changed']])
     assert.equal(c.answer().outcome, 'ended')
@@ -430,7 +542,7 @@ for (const platform of ['linux', 'darwin', 'win32'] as const) {
     const c = computer({ platform, claude: { start: 'account', windows: platform === 'win32' }, pidTaken: true })
     await c.settle()
     switched(c)
-    const out: any = await c.pass()
+    const out: any = await c.tap()
     assert.deepEqual(c.keyOrder, [])
     assert.deepEqual(out.agents.map((a: any) => [a.outcome, a.why]), [['ended', 'account:claude_changed']])
     assert.equal(c.answer(), null, 'no key went out: no try')
@@ -445,7 +557,7 @@ for (const platform of ['linux', 'darwin', 'win32'] as const) {
     const c = computer({ platform, claude: { start: 'account', windows: platform === 'win32' }, startUnreadable: true })
     await c.settle()
     switched(c)
-    const out: any = await c.pass()
+    const out: any = await c.tap()
     assert.deepEqual(c.keyOrder, [])
     assert.deepEqual(out.agents.map((a: any) => [a.outcome, a.why]), [['unreadable', 'account:key_not_written']])
     assert.equal(c.answer(), null)
@@ -460,12 +572,12 @@ test('one walk per console: while hoai walks this agent\'s console at a start th
     switched(c)
     const held = c.at('.bgos-agent', '912', 'account-console', 'walk-4242-0123456789ab.json')
     c.fs.writeFile(held, JSON.stringify({ schemaVersion: 1, pid: LAUNCHER, untilMs: c.clock.now() + 10 * MIN, keyAtMs: null }))
-    const out: any = await c.pass()
+    const out: any = await c.tap()
     assert.deepEqual(out.agents.map((a: any) => [a.outcome, a.why]), [['held', 'account:console_busy']], platform)
     assert.deepEqual(c.keyOrder, [])
     assert.equal(c.answer(), null, 'no try')
     c.fs.rm(held)
-    await c.pass()
+    await c.tap()
     assert.deepEqual(c.claude.picked, [`Copy to ${LOGIN_B} and continue`, 'Continue'], platform)
     assert.deepEqual(c.fs.listDir(c.at('.bgos-agent', '912', 'account-console')), [], 'and it let go of it')
   }
@@ -481,7 +593,7 @@ test('an arrow whose screen went away before it showed is a try all the same: wr
     // something else answered it, or its claude ended: the chat stands where the question was
     c.claude.screen = () => CHAT
   }
-  const out: any = await c.pass()
+  const out: any = await c.tap()
   assert.deepEqual(c.keyOrder, ['down'])
   assert.deepEqual(out.agents.map((a: any) => [a.outcome, a.why]), [['none', 'screen_went_away']])
   assert.deepEqual([c.answer().outcome, c.answer().why], ['none', 'screen_went_away'])
@@ -501,7 +613,7 @@ test('the try is on disk before the first key', async () => {
     atFirstKey ??= c.answer()
     key(k)
   }
-  await c.pass()
+  await c.tap()
   assert.equal(atFirstKey?.outcome, 'trying')
   assert.ok(atFirstKey.event && atFirstKey.triedAt)
 })
@@ -516,7 +628,7 @@ test('a try that cannot be written, or does not read back, presses nothing', asy
       if (!to.endsWith(ACCOUNT_ANSWER_FILE_NAME)) return rename(from, to)
       if (break_ === 'throws') throw new Error('no space left')
     }
-    const out: any = await c.pass()
+    const out: any = await c.tap()
     assert.deepEqual(c.keyOrder, [], break_)
     assert.deepEqual(out.agents.map((a: any) => a.outcome), ['held'])
   }
@@ -527,6 +639,7 @@ test('a record of a try that cannot be read counts as a try: no key for that eve
   await c.settle()
   c.fs.writeFile(c.answerPath, '{"event":"cla')
   switched(c)
+  await c.tap()
   for (let i = 0; i < 20; i++) await c.pass()
   assert.deepEqual(c.keyOrder, [])
   assert.equal(c.answer().outcome, 'record_lost')
@@ -538,28 +651,27 @@ test('a record of a try that cannot be read counts as a try: no key for that eve
   const read = locked.fs.readFile
   locked.fs.readFile = (p) => (p === locked.answerPath ? null : read(p))
   switched(locked)
-  await locked.pass()
+  await locked.tap()
   assert.deepEqual(locked.keyOrder, [])
-  assert.equal(locked.looks(), 0)
+  assert.equal(locked.looks(), 1, 'the read-only sweep alone looked')
   locked.fs.readFile = read
   assert.equal(locked.fs.readFile(locked.answerPath), earlier)
-  await locked.pass()
+  await locked.tap()
   assert.equal(locked.keyOrder.length, 5)
 })
 
-test('another login on the screen than this computer uses now: no key, named in the log with the logins masked, and looked at again', async () => {
+test('a tap cannot copy to another login than this computer uses now', async () => {
   const c = computer({ claude: { start: 'account', account: { now: LOGIN_C }, confirm: { to: LOGIN_C } } })
   await c.settle()
   switched(c)
-  const out: any = await c.pass()
-  assert.deepEqual(out.agents.map((a: any) => [a.outcome, a.why]), [['refused', 'account:other_login']])
+  const out: any = await c.tap()
+  assert.deepEqual(out.agents.map((a: any) => [a.outcome, a.why]), [['ended', 'session_changed']])
   assert.deepEqual(c.keyOrder, [])
   assert.equal(c.answer(), null, 'no key went out, so it was no try')
-  assert.ok(c.logs.some((line) => /912: refused account:other_login .*<login>/.test(line)), c.logs.join('\n'))
   assert.doesNotMatch(c.logs.join('\n'), /@/)
   // The owner switches to that login too: now it is the one on the screen.
   switched(c, LOGIN_C)
-  await c.pass()
+  await c.tap()
   assert.deepEqual(c.claude.picked, [`Copy to ${LOGIN_C} and continue`, 'Continue'])
 })
 
@@ -567,7 +679,7 @@ test('a second switch in the same session is a new event', async () => {
   const c = computer({ claude: { start: 'account' } })
   await c.settle()
   switched(c)
-  await c.pass()
+  await c.tap()
   assert.equal(c.answer().outcome, 'answered')
   const first = c.answer().event
   switched(c, LOGIN_C)
@@ -608,7 +720,7 @@ test('no login and no words reach a command line, on either kind of computer', a
     const c = computer({ platform, claude: { start: 'account' } })
     await c.settle()
     switched(c)
-    await c.pass()
+    await c.tap()
     assert.equal(c.claude.picked.length, 2)
     assert.doesNotMatch(JSON.stringify(c.execs), /@|owner-/)
     const files = [...c.fs.files].filter(([path]) => /account-(watch|answer)/.test(path)).map(([, text]) => text).join('\n')
@@ -626,12 +738,12 @@ test('the token of a login is one way and tells two logins apart', () => {
 
 // -- it never stops the watcher --------------------------------------------------------------------
 
-test('the watcher keeps its own heartbeat while a slow screen is answered, and one agent\'s failure is its own', async () => {
+test('a slow consent walk yields between reads, and one agent\'s failure is its own', async () => {
   const c = computer({ claude: { start: 'account', lateMs: 5_000 } })
   await c.settle()
   switched(c)
   let beats = 0
-  await c.pass({ keepOnline: async () => void (beats += 1) })
+  await c.tap({ keepOnline: async () => void (beats += 1) })
   assert.ok(beats >= 10, `${beats} beats`)
   const broken = computer({ claude: { start: 'account' } })
   await broken.settle()
