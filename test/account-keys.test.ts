@@ -1240,3 +1240,24 @@ test('three keys exist in the module, and nothing in it can type text', () => {
   assert.doesNotMatch(source, /'-l'|send-keys', '-l|SendKeys|Escape|BTab|C-c/)
   assert.deepEqual([...source.matchAll(/\b(?:up|down|enter): '(\w+)'/g)].map((m) => m[1]), ['Up', 'Down', 'Enter'])
 })
+
+test('Windows startup watcher sends no key when the menu follows a live channel by eight seconds', async () => {
+  const clock = pretendClock(0)
+  const rig = helperRig()
+  const watch = watchConsoleAccount({
+    consolePid: 42, login: () => LOGIN_B, now: clock.now, helperDir: 'C:\\hoai\\bin',
+    enough: () => clock.now() >= 30_000, ...rig, ...ONE,
+  })
+  const { stdout } = rig.starts[0]!.child
+  stdout.emit('data', Buffer.from(SAID_START))
+  for (let i = 0; i < 100 && !rig.starts[0]!.child.killed; i++) {
+    stdout.emit('data', Buffer.from(clock.now() < 8000 ? 'HOAI-SCREEN-CLEAR LIVE\r\n' : line(accountScreen())))
+    await clock.sleep(LOOK_MS)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  watch.stop()
+  const result = await watch.done
+  assert.equal(rig.presses.length, 0)
+  assert.equal(result.outcome, 'refused')
+  assert.deepEqual(result.answered, [])
+})

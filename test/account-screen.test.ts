@@ -348,3 +348,12 @@ test('the rules touch nothing: no import, no clock, no file, no process', () => 
   const source = readFileSync(new URL('../lib/account-screen.mjs', import.meta.url), 'utf8')
   assert.doesNotMatch(source, /^import |require\(|process\.|Date\.|readFile|fetch\(/m)
 })
+
+test('a matching login and a prior Enter never substitute for owner approval', () => {
+  for (const text of [accountScreen(), accountScreen({ at: 2 }), confirmScreen({ at: 0 })]) {
+    for (const led of [false, true]) {
+      const unapproved = { login: LOGIN_B, led }
+      assert.notEqual(planAccountScreen(text, unapproved).act, 'press')
+    }
+  }
+})

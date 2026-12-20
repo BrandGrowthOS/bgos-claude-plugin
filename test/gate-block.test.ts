@@ -2659,3 +2659,22 @@ test('trust and signed out under a real expect: the recorded 2.1.353 screens get
   const signedOut = await runBlock('paint:signed-out-2.1.353', { signedOutWait: null })
   assert.deepEqual([signedOut.outcome, signedOut.keys], ['live-but-not-signed-in', NOTHING])
 })
+
+test('Unix startup and late resume leave both account screens to the owner even on a saved login', async () => {
+  if (!tclBin) return requireExpect()
+  for (const flow of [
+    { login: REC_LOGIN, first: 'recorded' }, { login: REC_LOGIN, first: 'recorded', at: 75 },
+    { login: LOGIN, first: 'copy' }, { login: LOGIN, saved: true, logged: CURRENT },
+  ] as Flow[]) {
+    const run = await runFlow(flow)
+    assert.deepEqual([run.keys, run.answered, run.pressed], ['', '', []])
+    assert.match(run.why, /^gate-refused:(account|copy)$/)
+  }
+})
+
+test('Unix startup refuses an account prompt without writing pane text to status', async () => {
+  if (!tclBin) return requireExpect()
+  const run = await runFlow({ first: 'recorded', login: 'other' })
+  assert.equal(run.why, 'gate-refused:account')
+  assert.equal(run.screen, '')
+})
