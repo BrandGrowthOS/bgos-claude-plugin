@@ -35,8 +35,8 @@
  * Stop); server.ts also counts a turn whose child agent is still working
  * after its parent's Stop, because restarting then kills that child mid job
  * (finding 9). `lastActivityAt` is the newest of the activity times the
- * daemon knows AND the moment it was last seen going busy or going idle, so
- * the watcher's quiet window starts when the work ended, not when it began.
+ * daemon knows and the moment real work started or ended. An idle poll can
+ * hold a restart while it runs without restarting the watcher's quiet window.
  *
  * `turnSignal` (code review F1) says whether `turnInFlight` means
  * anything: 'hooks' while this daemon's hook rail follows a live session of
@@ -109,7 +109,10 @@ export interface AgentStateSnapshot {
   pendingPermissions: number
   activeOperations: number
   threadWork?: number
-  /** Every activity time the daemon knows (epoch ms; null when never). */
+  /** Activity excludes the daemon's own reads. The published drain counts include them. */
+  workInFlight?: boolean
+  lastWorkEndedAtMs?: number | null
+  /** Boot, inbound, hook and transcript times in epoch milliseconds. */
   activityAtMs: Array<number | null | undefined>
   /** oldestOwnerWaitMs over the pending inbounds: null when no owner message is owed. */
   ownerWaitingSinceMs?: number | null
@@ -886,20 +889,24 @@ export class AgentStatePublisher {
       }
       const now = this.deps.now()
       const snap = this.deps.snapshot()
+      // A snapshot without a separate work signal must still count outstanding operations.
+      const work = snap.workInFlight ?? (count(snap.activeOperations) > 0 || count(snap.threadWork) > 0)
       const busy =
         snap.turnInFlight === true ||
         count(snap.pendingMessages) > 0 ||
         count(snap.pendingPermissions) > 0 ||
-        count(snap.activeOperations) > 0
+        work
       // Stamp the EDGES of busy, not every busy tick: the start and the end
       // are the news (while busy the counts themselves keep the watcher off),
       // and a stamp that moved every second would rewrite the file every
       // second for the whole length of a turn.
       if (busy !== this.wasBusy) this.lastBusyAt = now
       this.wasBusy = busy
-      const times = [...(Array.isArray(snap.activityAtMs) ? snap.activityAtMs : []), this.lastBusyAt].filter(
-        (t): t is number => typeof t === 'number' && Number.isFinite(t),
-      )
+      const times = [
+        ...(Array.isArray(snap.activityAtMs) ? snap.activityAtMs : []),
+        this.lastBusyAt,
+        snap.lastWorkEndedAtMs,
+      ].filter((t): t is number => typeof t === 'number' && Number.isFinite(t))
       const state = buildAgentState({
         ...snap,
         pid: this.deps.pid,

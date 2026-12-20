@@ -313,12 +313,25 @@ export function decideDrainWait(input: {
   return 'wait'
 }
 
-export class MessageActivityTracker {
-  private activeCount = 0
-  private readonly startedAt = new Map<symbol, number>()
+export type MessageOperationKind = 'work' | 'housekeeping'
 
+export class MessageActivityTracker {
+  private readonly startedAt = new Map<symbol, number>()
+  private workCount = 0
+  private lastWorkEnd: number | null = null
+
+  /** A read can still deliver a message. Drain every operation, including housekeeping. */
   get activeOperations(): number {
-    return this.activeCount
+    return this.startedAt.size
+  }
+
+  get workInFlight(): boolean {
+    return this.workCount > 0
+  }
+
+  /** A short delivery or job can start and finish between state publisher ticks. */
+  get lastWorkEndedAtMs(): number | null {
+    return this.lastWorkEnd
   }
 
   /** The in-flight operations that started within `staleAfterMs` of `nowMs`.
@@ -331,15 +344,18 @@ export class MessageActivityTracker {
     return fresh
   }
 
-  async track<T>(operation: () => Promise<T>): Promise<T> {
-    this.activeCount += 1
+  async track<T>(operation: () => Promise<T>, kind: MessageOperationKind = 'work'): Promise<T> {
     const key = Symbol('operation')
     this.startedAt.set(key, Date.now())
+    if (kind === 'work') this.workCount += 1
     try {
       return await operation()
     } finally {
       this.startedAt.delete(key)
-      this.activeCount -= 1
+      if (kind === 'work') {
+        this.workCount -= 1
+        if (this.workCount === 0) this.lastWorkEnd = Date.now()
+      }
     }
   }
 }

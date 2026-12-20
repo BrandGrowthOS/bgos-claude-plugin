@@ -757,6 +757,7 @@ import {
   MessageActivityTracker,
   resolveAutoUpdateStatePath,
   UPDATE_STALE_WORK_MS,
+  type MessageOperationKind,
   type SelfUpdater,
 } from './lib/self-update'
 import { normalizeUpdateRpc, UpdateRpcHandler, type OwnLauncherProof } from './lib/update-rpc.js'
@@ -1660,8 +1661,10 @@ function setUpdateDrainMode(enabled: boolean): void {
   }
 }
 
-async function trackMessageOperation<T>(operation: () => Promise<T>): Promise<T> {
-  return messageActivity.track(operation)
+// A poll and any delivery it discovers are tracked independently. Both must
+// drain before restart, but only the delivery starts a new quiet window.
+async function trackMessageOperation<T>(operation: () => Promise<T>, kind?: MessageOperationKind): Promise<T> {
+  return messageActivity.track(operation, kind)
 }
 
 // ── File Type Helpers ────────────────────────────────────────────────────────
@@ -11161,6 +11164,7 @@ function checkReplyOverdue(): void {
       const probe = buildLivenessProbeNotification({ chatId })
       void trackMessageOperation(() =>
         channelNotify(() => ({ content: probe.content, meta: probe.meta })),
+        'housekeeping',
       ).catch((err) => log(`deaf-session probe delivery failed: ${err}`))
     } else if (deafAction === 'escalate') {
       deafEscalationDone = true
@@ -11238,7 +11242,7 @@ function checkReplyOverdue(): void {
           ts: new Date(now).toISOString(),
           ...(p.ownerInbound ? { owner_inbound: 'true' } : {}),
         },
-      }), { quiet: p.ownerInbound ? { carried: true } : null })).catch((err) => log(`Failed to deliver reply-overdue: ${err}`))
+      }), { quiet: p.ownerInbound ? { carried: true } : null }), 'housekeeping').catch((err) => log(`Failed to deliver reply-overdue: ${err}`))
   }
 }
 /**
@@ -13544,6 +13548,7 @@ async function pollChat(chatId: string): Promise<void> {
   // so the stand-down can now land in the middle of a sweep: the chats after
   // it are left to the holder.
   if (!lockHeld) return
+  // The outer read is housekeeping. The handoffs below track their own work.
   const operation = trackMessageOperation(async () => {
   // Delta polling (SERVERPERF P1a): after the first full fetch for a chat,
   // every poll passes afterId=<last seen id> so an idle chat costs an empty
@@ -14673,7 +14678,7 @@ async function pollChat(chatId: string): Promise<void> {
   } finally {
     for (const release of pollEmailReleases) release()
   }
-  })
+  }, 'housekeeping')
   const pending = chatPollsInFlight.get(chatId) ?? new Set<Promise<void>>()
   pending.add(operation)
   chatPollsInFlight.set(chatId, pending)
@@ -17594,6 +17599,14 @@ const agentStatePublisher = new AgentStatePublisher({
     activeOperations: messageActivity.activeOperations,
     // Apart from the operations: the watcher's update sweep waits for it, and a recovery restart does not.
     threadWork: liveThreadWork(laneWork, asideForks),
+    // A reconnect reads pending threads even on an idle agent. That read
+    // holds the drain above. Only a turn it actually starts counts here.
+    workInFlight:
+      messageActivity.workInFlight ||
+      threadLanes.runningCount() > 0 ||
+      groupLanes.activeWork() > 0 ||
+      asideForks.size() > 0,
+    lastWorkEndedAtMs: messageActivity.lastWorkEndedAtMs,
     // Boot counts as activity: a session that just started may have a person
     // at its keyboard, and the watcher's quiet window should run from there.
     // The transcript the agent is writing counts too, hooks or not.
@@ -19558,14 +19571,14 @@ function streamSchedulerTick(nowMs: number): void {
   if (updateDrainMode) return
   const consumer = streamConsumer
   if (consumer) {
-    void trackMessageOperation(() => consumer.checkDeadlines(nowMs)).catch(
+    void trackMessageOperation(() => consumer.checkDeadlines(nowMs), 'housekeeping').catch(
       (err) => log(`stream deadline check error: ${err}`),
     )
     // Drain the coalesced reconcile once the chain is idle: N membership
     // kinds applied by one chain cost ONE discoverChats, not N.
     if (streamReconcileNeeded && !consumer.inDifference) {
       streamReconcileNeeded = false
-      void trackMessageOperation(() => discoverChats()).catch((err) =>
+      void trackMessageOperation(() => discoverChats(), 'housekeeping').catch((err) =>
         log(`stream reconcile discoverChats failed: ${err}`),
       )
     }
@@ -19614,7 +19627,7 @@ async function streamWsDownCatchup(): Promise<void> {
   await trackMessageOperation(async () => {
     const outcome = await runStreamCatchup(consumer, 'ws_down_poll')
     if (outcome === 'feature_absent') deactivateStream('updates endpoint 404')
-  })
+  }, 'housekeeping')
 }
 
 /**
@@ -19973,7 +19986,7 @@ function connectWebsocket(): void {
         )
         const outcome = await runStreamCatchup(consumer, 'reconnect')
         if (outcome === 'feature_absent') deactivateStream('updates endpoint 404')
-      }).catch((err) => log(`Post-reconnect stream catch-up failed: ${err}`))
+      }, 'housekeeping').catch((err) => log(`Post-reconnect stream catch-up failed: ${err}`))
       return
     }
     // Jittered for the same reason the stream catch-up above is: the FIRST
@@ -21384,6 +21397,7 @@ function connectWebsocket(): void {
         if (!consumer) return
         void trackMessageOperation(() =>
           consumer.onBeacon({ seq, streamEpoch }, Date.now()),
+          'housekeeping',
         ).catch((err) => log(`update_state beacon error: ${err}`))
       } catch (err) {
         log(`update_state handler error: ${err}`)
@@ -22964,6 +22978,7 @@ async function main(): Promise<void> {
         log('liveness probe: probe-requested.json seen, asking the session to call channel_ack')
         void trackMessageOperation(() =>
           channelNotify(() => ({ content: probe.content, meta: probe.meta })),
+          'housekeeping',
         ).catch((err) => log(`liveness probe delivery failed: ${err}`))
       }, LIVENESS_PROBE_POLL_MS).unref()
     }
