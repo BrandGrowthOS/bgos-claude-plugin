@@ -139,7 +139,7 @@ test('the account and copy jobs\' words are every word the account rule compares
   // The main loop takes either heading; the row reader wants the first one exactly, so it is a word of its own too.
   assert.deepEqual(words('account'), [
     ['This session belongs to another account', 'Started as another account'], ['Logged in as'], ['This session belongs to another account'],
-    ["Continue, and don't ask again for"], ['Exit Claude Code'], ['Change login'], ['Copy to'], ['and continue'], ['your current account'], ['Started as'],
+    ["Continue, and don't ask again for"], ['Exit Claude Code'], ['Change login'], ['Copy to'], ['and continue'], ['your current account'], ['another account'], ['Started as'],
   ])
   // The other form of the account question ("your current account") has words of its own, read from the same procs.
   assert.deepEqual(words('copy'), [['Copy this session to'], ['Copy this session to your current account?'], ['your current account'], ['Continue'], ['Go Back', 'Go back']])

@@ -1297,6 +1297,8 @@ function currentForm(at = 0): string {
   if (at) screen = screen.replace('\u276f\u001b[5GExit', ' \u001b[5GExit').replace(options[at]!, options[at]!.replace('\r\u001b[4C\u001b[1B', '\r\u001b[2C\u001b[1B\u276f '))
   return screen
 }
+/** The form an agent moved to a saved account opens on: no old login, no "don't ask again" row. */
+const ANOTHER_LOGIN = 'owner-b-xx@example.com'
 /** The two logins in the recording, masked at equal length. */
 const REC_OLD = 'owner-a@one.test'
 const REC_LOGIN = 'owner-b-long@example.com'
@@ -2480,6 +2482,26 @@ test('account rule: on the recorded paint, an arrow the screen never shows is no
   // further: one arrow (which chooses nothing), then gate-selection-stuck, and no Enter.
   const run = await runBlock('paint:account-2.1.352', { login: REC_LOGIN })
   assert.deepEqual([run.outcome, run.answered, run.keys], ['gate-selection-stuck:account', '', DOWN])
+})
+
+test('account rule: started as "another account" is answered only for the login this agent uses now, and only as recorded', async () => {
+  if (!tclBin) return requireExpect()
+  const screen = paintsFile()['account-another-2.1.353']!.screen
+  const footer = '\u001b[50H'
+  assert.equal(screen.split(footer).length, 2)
+  const answered = [{ raw: screen, tcl: `plan account $raw ${ANOTHER_LOGIN}` }]
+  const refused = [
+    { raw: screen, tcl: 'plan account $raw {}' },
+    { raw: screen, tcl: 'plan account $raw owner-c@example.com' },
+    { raw: screen, tcl: 'plan account $raw {} {} 1' },
+    { raw: screen.replace('another account\r', 'some other account\r'), tcl: `plan account $raw ${ANOTHER_LOGIN}` },
+    // no footer yet: a row may still come
+    { raw: screen.slice(0, screen.indexOf(footer)), tcl: `plan account $raw ${ANOTHER_LOGIN}` },
+    // a row of it names another login
+    { raw: screen.replace(`Copy to ${ANOTHER_LOGIN}`, 'Copy to owner-c-xx@example.com'), tcl: `plan account $raw ${ANOTHER_LOGIN}` },
+  ]
+  const out = await runAccountProcs([...answered, ...refused])
+  assert.deepEqual(out.map((line) => line.split(' ')[0]), [...answered.map(() => 'answer'), ...refused.map(() => 'refuse')])
 })
 
 test('account rule: the recording, old chat above it, gets Copy then Continue and goes live, with repaints 1.5 s late too', SLOW, async () => {

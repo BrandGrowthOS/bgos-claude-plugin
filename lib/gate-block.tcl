@@ -574,6 +574,11 @@ proc hoai_option_number {text want avoid} {
 # row Enter went to, the same words or the same login, and any other words are refused. On any other
 # folder this form is refused.
 #
+# STARTED AS "another account" (gate-paints.json account-another-2.1.353) is what a config folder that
+# never held the old login shows: every agent moved to a saved account opens on it. Claude Code names no
+# old login there and has no "don't ask again" row. The login in use now is named and held to the same
+# rule: which login the chat started on never decided anything.
+#
 # WHICH SCREEN IS UP is read off the screen, from its LAST heading down (hoai_shown). Claude Code
 # paints the end of the old chat above this question in the same frame, and that chat may hold any
 # words: "connecting" or the live footer's own up there do not make the session live. Below the
@@ -736,16 +741,17 @@ proc hoai_option_rows {rows option {more 0}} {
 # The account screen in `rows` (its heading first), as {<account it names> <option under the marker>
 # <login it was started as>},
 # the options counted from Exit Claude Code, 0: or nothing when it is not the recorded screen. The
-# account is a login, or "your current account" (that form has three options and always its footer).
+# account is a login, or "your current account". That form, and the one started as "another account",
+# have three options and always their footer.
 proc hoai_account_read {rows} {
   if {[regexp -all "\u276f" $rows] != 1} { return {} }
   if {[lindex $rows 0] ne "This session belongs to another account"} { return {} }
-  if {![regexp {^Started as ([!-~]+)$} [lindex $rows 1] -> started]} { return {} }
+  if {![regexp {^Started as ([!-~]+|another account)$} [lindex $rows 1] -> started]} { return {} }
   if {![regexp {^Logged in as ([!-~]+|your current account)$} [lindex $rows 2] -> login]} { return {} }
   set again "Continue, and don't ask again for $started"
   set options [list "Exit Claude Code" "Change login" "Copy to $login and continue"]
-  set current [expr {$login eq "your current account"}]
-  if {!$current} { lappend options $again }
+  set short [expr {$login eq "your current account" || $started eq "another account"}]
+  if {!$short} { lappend options $again }
   set rows [lrange $rows 3 end]
   set at -1
   set i 0
@@ -760,9 +766,9 @@ proc hoai_account_read {rows} {
     set rows [lrange $rows $n end]
     incr i
   }
-  # Under the options, the footer row or nothing: one row more is another screen. In the form that says "your current account", a
-  # "don't ask again" row may still be on its way: the footer says there is none.
-  if {$current && ![llength $rows]} { return {} }
+  # Under the options, the footer row or nothing: one row more is another screen. In the two forms without a
+  # "don't ask again" row, one may still be on its way: the footer says there is none.
+  if {$short && ![llength $rows]} { return {} }
   if {[llength $rows] > 1 || ![regexp {^(?:[Ee]nter to confirm(?: .*)?)?$} [lindex $rows 0]]} { return {} }
   if {$at < 0} { return {} }
   return [list $login $at $started]

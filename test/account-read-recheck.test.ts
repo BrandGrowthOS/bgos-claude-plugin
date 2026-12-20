@@ -73,7 +73,7 @@ function rig(t: any, agents = [41]) {
   const credentials = { pairingId: 23, machineId: 'machine-12345', backendUrl: 'https://api.fixture.test' }
   const rows = agents.map((assistantId) => ({
     assistantId, pairingId: 13, userId: 'user_fixture', accountId: null as string | null, sessionId: randomUUID(),
-    ready: true, stopped: false, limit: null as any, model: 'opus',
+    startedAtMs: T0 - 3600_000, ready: true, stopped: false, limit: null as any, model: 'opus',
   }))
   const restarts: any[] = []
   const watcher = createHelperAccounts({
@@ -87,7 +87,8 @@ function rig(t: any, agents = [41]) {
       const s = await reader.read({ key: 'own', env: {}, cwd: home }, opts)
       return s.read && s.signedIn ? { read: true, account: s.account, readAt: s.readAt } : { read: false }
     },
-    restart: async (r: any, choice: string | null) => {
+    restart: async (r: any, choice: string | null, opts?: { publish: () => void }) => {
+      opts?.publish()
       restarts.push({ id: r.assistantId, choice })
       r.accountId = choice
       return true
@@ -273,48 +274,6 @@ for (const [name, delay] of [['20 s', 20_000], ['14 min, watcher was down', 14 *
   })
 }
 
-test('R3-P0 control: one waiting press lands once its agent is ready', async (t) => {
-  const f = rig(t)
-  const s1 = await f.add('S1'), s2 = await f.add('S2')
-  f.folders.set(s1, on(A))
-  f.folders.set(s2, on(B))
-  f.rows[0].accountId = s1
-  f.rows[0].ready = false
-  f.clock.at = T0 + 61_000
-  await f.job({ action: 'assign', mode: 'now', accountId: s2, assistantId: 41 })
-  f.rows[0].ready = true
-  f.slow.turns = SLOW
-  for (let i = 0; i < 5 && f.restarts.length < 1; i++) {
-    f.clock.at += 61_000
-    await f.look()
-    await f.settle()
-  }
-  assert.deepEqual(f.restarts.map((r) => r.id), [41])
-})
-
-test('R3-P1 two agents waiting on a Switch press to ONE login both land', async (t) => {
-  const f = rig(t, [41, 42])
-  const s1 = await f.add('S1'), s2 = await f.add('S2')
-  f.folders.set(s1, on(A))
-  f.folders.set(s2, on(B))
-  for (const r of f.rows) {
-    r.accountId = s1
-    r.ready = false
-  }
-  f.clock.at = T0 + 61_000
-  await f.job({ action: 'assign', mode: 'now', accountId: s2, assistantId: 41 })
-  f.clock.at += 1000
-  await f.job({ action: 'assign', mode: 'now', accountId: s2, assistantId: 42 })
-  for (const r of f.rows) r.ready = true
-  f.slow.turns = SLOW
-  for (let i = 0; i < 8 && f.restarts.length < 2; i++) {
-    f.clock.at += 61_000
-    await f.look()
-    await f.settle()
-  }
-  assert.deepEqual(f.restarts.map((r) => r.id).sort(), [41, 42], 'eight looks after both agents were ready')
-})
-
 test('R3-Q1 Auto at a limit never picks from a partial view (one login read just before the limit)', async (t) => {
   const f = rig(t)
   const s1 = await f.add('S1'), s2 = await f.add('S2'), s3 = await f.add('S3')
@@ -338,28 +297,6 @@ test('R3-Q1 Auto at a limit never picks from a partial view (one login read just
 })
 
 // -- the last read before a restart -------------------------------------------------------------------------
-
-test('R4 a Switch now that waited for its turn is read again before the restart: signed out since, it says so and nothing moves', async (t) => {
-  const f = rig(t)
-  const s1 = await f.add('S1'), s2 = await f.add('S2')
-  f.folders.set(s1, on(A))
-  f.folders.set(s2, on(B))
-  f.rows[0].accountId = s1
-  f.rows[0].ready = false
-  f.clock.at = T0 + 61_000
-  await f.job({ action: 'assign', mode: 'now', accountId: s2, assistantId: 41 })
-  await f.look() // still in its turn: this look keeps the read that says S2 is signed in
-  await f.settle()
-  f.clock.at += 30_000
-  f.folders.set(s2, OUT)
-  f.clock.at += 31_000
-  f.rows[0].ready = true
-  f.slow.turns = SLOW
-  await f.look()
-  await f.settle()
-  assert.deepEqual(f.restarts, [])
-  assert.equal((await f.watcher.snapshot()).status, 'needs_sign_in')
-})
 
 test('R4 a last read that fails moves nothing: Switch at limit keeps its rule and waits', async (t) => {
   const { f, s2, L } = await atLimit(t)

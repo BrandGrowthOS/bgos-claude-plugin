@@ -2,6 +2,20 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.71
+
+Moving an agent to a saved Claude account works again. On most computers the Helper did not recognise the agents beside it, so the app said "The account change failed" for every agent. The Helper writes the server's address in a short form and an agent writes it in a longer one, and the two were compared letter by letter. They are now compared by the server they name. An agent that belongs to another server is still never touched.
+
+"Switch now" no longer waits for good on an idle agent. The Helper waited for ten quiet minutes, and the agent's own regular checks with the server kept breaking them. It now switches once the agent has finished its turn and has been quiet for half a minute. A running job, a message still to be answered and an open question still hold it.
+
+On a Mac and on Linux, an agent moved to a saved account now starts again by itself. Claude Code asks there "This session belongs to another account", started as "another account", and HOAI knew that question only with the old login's name in it, so the agent stayed off. HOAI answers it the same way as before, and only for the login the agent was moved to.
+
+When a move does not work out, the agent goes back to its earlier account at once. It could stay off for up to half an hour before.
+
+When Claude Code copies a conversation during a move to a saved account, the Helper now recognises the copy and reports the agent back online. The agent keeps using the chosen account the next time it starts.
+
+If Claude restarts on the same saved login while at its limit, you can still choose Auto or Switch at limit without waiting for another refusal. The Helper checks that the agent is idle and that the limit belongs to that login. If the launch time is missing or unreadable, the Helper leaves the agent running.
+
 ## 0.92.70
 
 The browser can now open on request and restore available pages without asking you to open the pane first. If you stopped the browser, only you can reopen it from the pane.
