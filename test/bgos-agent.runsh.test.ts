@@ -33,6 +33,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -189,7 +190,11 @@ exit "$(cat "$FAKE/node-rc" 2>/dev/null || echo 0)"`,
     `${RECORD('ps')}
 ${HANG('ps')}
 [ -f "$FAKE/ps-empty" ] && exit 0
-[ -f "$FAKE/ps-list" ] && exec cat "$FAKE/ps-list"
+# A real ps lists itself, so every list here does too.
+[ -f "$FAKE/ps-list" ] && { echo "  $$ ps"; cat "$FAKE/ps-list"; exit 0; }
+# A list cut short by a full disk: what fit, then a failed write (exit 1).
+[ -f "$FAKE/ps-cut" ] && { echo "  $$ ps"; echo "  1 launchd"; exit 1; }
+[ -f "$FAKE/ps-noself" ] && { echo "  1 launchd"; exit 0; }
 echo "  $$ ps"
 n=$(cat "$FAKE/ps-count" 2>/dev/null || echo 0)
 if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$FAKE/ps-count"; echo "  4242 /usr/local/bin/claude"; fi
@@ -760,7 +765,45 @@ test('start check: a ps that lists nothing, not even itself, lost its answer (a 
   writeFileSync(join(box.fake, 'ps-empty'), '')
   const r = spawnSync(BASH!, [box.generate('clone')], { cwd: box.workdir, env: box.env(), encoding: 'utf8', timeout: 4_000, killSignal: 'SIGTERM' })
   assert.ok(r.status === 0 || r.signal === 'SIGTERM')
-  assert.match(box.agentLog(), /ps listed nothing.*trying again/)
+  assert.match(box.agentLog(), /ps did not list itself.*trying again/)
+  assert.equal(launches(box), 0)
+})
+
+for (const [flag, said] of [
+  ['ps-cut', /ps stopped before its list was whole \(exit 1\).*trying again/],
+  ['ps-noself', /ps did not list itself.*trying again/],
+] as const) {
+  test(`start check: a ps list that is not whole (${flag}) is no answer, and nothing starts`, (t) => {
+    if (!ready(t)) return
+    const box = sandbox()
+    t.after(box.cleanup)
+    writeFileSync(join(box.fake, flag), '')
+    const r = spawnSync(BASH!, [box.generate('clone')], { cwd: box.workdir, env: box.env(), encoding: 'utf8', timeout: 4_000, killSignal: 'SIGTERM' })
+    assert.ok(r.status === 0 || r.signal === 'SIGTERM')
+    assert.match(box.agentLog(), said)
+    assert.equal(launches(box), 0)
+  })
+}
+
+test('start check: an answer file that takes no more writes after one look never lets the last answer count again', async (t) => {
+  if (!ready(t)) return
+  if (process.getuid?.() === 0) return t.skip('root writes through 0444')
+  const box = sandbox()
+  t.after(box.cleanup)
+  writeFileSync(join(box.fake, 'ps-count'), '99999')
+  writeFileSync(join(box.fake, 'lsof-out'), `p4242\nfcwd\nn${box.realWorkdir}\n`)
+  writeFileSync(join(box.fake, 'lsof-rc'), '0')
+  const run = runAsync(box, box.generate('clone'), CHECK_FAST)
+  t.after(() => run.child.kill('SIGKILL'))
+  await untilFile(join(box.state, 'agent.log'), /waiting for an incumbent claude/, 'the first look')
+  const checks = join(box.state, 'start-checks')
+  for (const f of readdirSync(checks)) chmodSync(join(checks, f), 0o444)
+  // The claude goes away: a check that still answers would now see nobody and start.
+  writeFileSync(join(box.fake, 'ps-count'), '0')
+  await untilFile(join(box.state, 'agent.log'), /could not be kept.*trying again/, 'the next look')
+  assert.equal(launches(box), 0)
+  run.term()
+  await run.exited
   assert.equal(launches(box), 0)
 })
 

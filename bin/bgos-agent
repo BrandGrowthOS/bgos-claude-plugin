@@ -938,12 +938,16 @@ bounded() {
   # A file that cannot be opened holds no answer, but the check still runs (a
   # kill-server must). The check itself is the background job, so a cut off
   # kills the check, not a shell.
+  # Made here as well as at the start: a full disk then, or the folder taken away
+  # since, would otherwise leave every check without an answer until a restart.
+  mkdir -p "$answers" 2>/dev/null
   if ! { exec 3> "$answer"; } 2>/dev/null; then
     kept=0
     exec 3> /dev/null
   fi
   "$@" >&3 3>&- 2>/dev/null &
   probe=$!
+  bounded_pid=$probe
   bounded_rc=""
   while kill -0 "$probe" 2>/dev/null; do
     took=$((SECONDS - began))
@@ -1011,9 +1015,15 @@ look_for_others() {
   step=ps
   bounded ps ps -axww -o pid=,comm=
   no_answer ps && return 0
-  # ps always lists itself, so an empty list is an answer that was lost.
-  if ! HOAI_END="$answer_end" awk 'NF && $0 != ENVIRON["HOAI_END"] {found=1} END {exit !found}' "$answer"; then
-    unsure="ps listed nothing, not even itself"
+  # A whole list is one ps says it finished (exit 0) and that lists ps itself. A
+  # list cut short (a full disk: what fit was written, then ps failed) is not
+  # "nobody is here", even when space came back in time for the end line.
+  if [ "$bounded_rc" != 0 ]; then
+    unsure="ps stopped before its list was whole (exit $bounded_rc)"
+    return 0
+  fi
+  if ! HOAI_SELF="$bounded_pid" awk '$1 == ENVIRON["HOAI_SELF"] {found=1} END {exit !found}' "$answer"; then
+    unsure="ps did not list itself, so its list is not whole"
     return 0
   fi
   # Match the basename so both a bare-name launch (comm=claude) and an absolute-
