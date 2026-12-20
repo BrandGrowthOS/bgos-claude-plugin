@@ -364,51 +364,6 @@ test('a job that throws in the real frame handler reaches the owner as refused, 
   assert.equal(progress.at(-1).state, 'failed')
 })
 
-test('a second press refused in the real frame handler never overwrites the change still waiting', async (t) => {
-  const home = mkdtempSync(join(tmpdir(), 'account-inflight-'))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
-  const write = (p: string, value: string) => {
-    mkdirSync(dirname(p), { recursive: true })
-    writeFileSync(p, value)
-  }
-  const credentials = { machineId: 'machine12345', pairingId: 9, backendUrl: 'http://127.0.0.1:1' }
-  const stateDir = join(home, '.bgos-agent', '11'),
-    cwd = join(home, 'agent'),
-    pin = randomUUID()
-  const row: any = {
-    assistantId: '11', stateDir, pluginStateDir: stateDir, cwd, sessionId: pin,
-    credentialsPath: join(home, '.bgos-agent', 'credentials-11.json'),
-    recipe: { claudeConfigDir: null, cwd, assistantId: '11' }, launcherLive: true,
-  }
-  write(row.credentialsPath, JSON.stringify({ userId: 'user_fixture', assistantId: 11, pairingId: 19, backendUrl: `${credentials.backendUrl}/api/v1` }))
-  // Mid turn: the first Switch now waits for it.
-  write(join(stateDir, 'agent-state.json'), JSON.stringify({
-    schemaVersion: 1, assistantId: '11', pid: 101, updatedAt: new Date().toISOString(), sessionId: pin,
-    turnInFlight: true, pendingMessages: 0, pendingPermissions: 0, activeOperations: 0, turnSignal: 'hooks',
-  }))
-  let job: any
-  const ctx: any = {
-    home, env: {}, credentials, fs: nodeFs(), now: () => Date.now(), pidAlive: () => true, log: () => {}, writeState: () => {},
-    publishAccounts: async () => {},
-    client: { ack: async () => ({ ok: true }), job: async () => ({ ok: true, json: job }), progress: async () => ({ ok: true }) },
-  }
-  ctx.accounts = createAccountWatcher(ctx, { list: () => [row], probe: async () => true, eligible: async () => true })
-  const send = async (accountCommand: any, targets: any[] = []) => {
-    const rpcId = randomUUID()
-    job = { op: 'helper_accounts', requestedBy: 'owner', ...credentials, watcherPairingId: 9, ownerUserId: 'user_fixture', targets, accountCommand }
-    await handleFrame(ctx, { op: job.op, rpcId })
-    return rpcId
-  }
-  await send({ action: 'add', label: 'Reserve' })
-  const [b] = (await ctx.accounts.snapshot()).accounts.map((x: any) => x.id)
-  const first = await send({ action: 'assign', mode: 'now', accountId: b, assistantId: 11 }, [{ assistantId: 11, pairingId: 19 }])
-  assert.equal((await ctx.accounts.snapshot()).status, 'waiting_for_turn')
-  const second = await send({ action: 'assign', mode: 'now', accountId: b, assistantId: 11 }, [{ assistantId: 11, pairingId: 19 }])
-  const snap = await ctx.accounts.snapshot()
-  assert.deepEqual([snap.status, snap.statusRpcId], ['waiting_for_turn', first])
-  assert.deepEqual(snap.refusedRpcIds, [second])
-})
-
 test('the real watcher reads a stopped agent and saves the login for its next start, without a restart', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'account-stopped-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
@@ -653,12 +608,12 @@ async function pressedSwitchRig(t: any, liveAt: number, gate?: 'held' | 'old' | 
   }
   const watcher = createAccountWatcher(ctx, ports)
   const rpcId = randomUUID()
-  const assign = (mode: string, accountId?: string) => watcher.run(mode === 'now' ? rpcId : randomUUID(), {
+  const assign = (mode: string, accountId?: string, id = randomUUID()) => watcher.run(id, {
     op: 'helper_accounts', requestedBy: 'owner', ...credentials, watcherPairingId: credentials.pairingId,
     ownerUserId: userId, targets: [{ assistantId, pairingId }],
     accountCommand: { action: 'assign', mode, accountId, assistantId },
   })
-  const press = () => assign('now', b)
+  const press = () => assign('now', b, rpcId)
   const target = () => readAccountRegistry(home).targets[assistantId]
   function interrupt() {
     const registry = readAccountRegistry(home)
@@ -720,12 +675,517 @@ async function markerRig(t: any, stopped = false) {
   // Recovery needs no sign-in read. A new owner press uses the rig's two signed-in fixture profiles.
   const recover = () => createAccountWatcher(ctx)
   const watcher = createAccountWatcher(ctx, { probe: r.ports.probe })
-  const press = (mode = 'now') => watcher.run(r.rpcId, {
+  const press = (mode = 'now', owner = watcher, id = r.rpcId, accountId = r.b) => owner.run(id, {
     op: 'helper_accounts', requestedBy: 'owner', ...r.credentials, watcherPairingId: 9,
     ownerUserId: 'user_fixture', targets: [{ assistantId: 11, pairingId: 19 }],
-    accountCommand: { action: 'assign', mode, ...(mode !== 'auto' && { accountId: r.b }), assistantId: 11 },
+    accountCommand: { action: 'assign', mode, ...(mode !== 'auto' && { accountId }), assistantId: 11 },
   })
   return { ...r, marker, probe, recipe, ctx, ps, recover, watcher, press }
+}
+
+type MarkerRig = Awaited<ReturnType<typeof markerRig>>
+
+function preferB(r: MarkerRig) {
+  const usage = join(r.profileB, 'state', 'usage', 'last-status.json')
+  r.write(usage, JSON.stringify({ rate_limits: { seven_day: { used_percentage: 5, resets_at: Math.floor(r.at / 1000) + 86400 } } }))
+  utimesSync(usage, new Date(r.at - 1000), new Date(r.at - 1000))
+}
+
+function hitLimit(r: MarkerRig, at = r.ctx.now() - 30_000) {
+  fs.appendFileSync(r.transcript, JSON.stringify({
+    type: 'assistant', timestamp: r.iso(at), isApiErrorMessage: true, error: 'rate_limit',
+    apiErrorParams: { rate_limit_info: { resetsAt: Math.floor((r.at + 3 * 3600_000) / 1000) } },
+    message: { role: 'assistant', content: [{ type: 'text', text: "You've hit your Opus limit" }] },
+  }) + '\n')
+}
+
+function idle(r: MarkerRig, fields = {}) {
+  r.state(r.ps.live, { lastActivityAt: r.iso(r.at - 610_000), updatedAt: r.iso(r.ctx.now()), ...fields })
+}
+
+function answerRestart(r: MarkerRig) {
+  const starts: number[] = []
+  r.ctx.sleep = async ms => {
+    if (existsSync(r.marker)) {
+      starts.push(r.clock.skew)
+      fs.unlinkSync(r.marker)
+      r.recipe(r.profileB, r.ctx.now() + 1)
+      r.ps.live = 404
+      idle(r, { sessionId: readFileSync(r.pinPath, 'utf8') })
+      r.write(r.row.liveMarkerPath, JSON.stringify({ pid: 404, bootedAt: r.iso(r.ctx.now() + 2), lastLiveAt: r.iso(r.ctx.now() + ms) }))
+    }
+    r.clock.skew += ms
+  }
+  return starts
+}
+
+for (const change of ['conversation', 'daemon', 'source profile', 'stopped agent']) {
+  test(`one shot N1: changing the ${change} during the login read invalidates the press`, async t => {
+    const r = await markerRig(t)
+    const session = change === 'conversation' ? randomUUID() : r.pin
+    const starts = answerRestart(r)
+    const list = r.ctx.exec
+    r.ctx.exec = async file => {
+      const result = await list(file)
+      result.stdout = result.stdout.replace(r.pin, session).replace('100 1001', '200 1001')
+      return result
+    }
+    if (change === 'stopped agent') {
+      r.ps.live = 0
+      fs.unlinkSync(join(r.row.stateDir, 'supervisor.json'))
+      r.recipe(r.profileA, r.at - 3600_000)
+    }
+    let changed = false
+    const watcher = createAccountWatcher(r.ctx, { probe: async (env: NodeJS.ProcessEnv) => {
+      if (!changed && env.CLAUDE_CONFIG_DIR === r.profileB) {
+        await new Promise(resolve => setImmediate(resolve))
+        changed = true
+        if (session !== r.pin) {
+          const path = sessionTranscriptPath(r.home, r.cwd, session, r.profileA)
+          r.write(r.pinPath, session)
+          r.write(path, JSON.stringify({ type: 'assistant', timestamp: r.iso(r.at), sessionId: session }) + '\n')
+          r.stamp(session, path, r.at)
+        }
+        if (change === 'source profile') {
+          r.recipe(r.profileB, r.at - 1000)
+          r.write(sessionTranscriptPath(r.home, r.cwd, session, r.profileB), readFileSync(r.transcript, 'utf8'))
+        } else r.ps.live = 202
+        idle(r, { sessionId: session })
+      }
+      return r.ports.probe(env)
+    } })
+    await r.press('now', watcher)
+    const first = watcher.lastStatus()
+    r.clock.skew = 60_000
+    idle(r, { sessionId: session })
+    await watcher.tick()
+    assert.ok(changed)
+    assert.deepEqual([first, watcher.lastStatus(), starts], ['failed', 'failed', []])
+    assert.equal(r.target().choice, r.a)
+    assert.equal(r.target().rule, undefined)
+    assert.ok(!existsSync(r.marker) && !existsSync(r.probe))
+    if (change !== 'source profile') assert.ok(!existsSync(sessionTranscriptPath(r.home, r.cwd, session, r.profileB)))
+    const snap = await watcher.snapshot()
+    assert.equal(snap.statusRpcId, r.rpcId)
+    assert.match(snap.statusReason!, change === 'conversation' ? /another conversation/ : /changed|started/)
+  })
+}
+
+for (const event of ['first pick', 'limit', 'throwing command']) {
+  test(`one shot N2: Auto issues one service command across watcher reloads (${event})`, async t => {
+    const r = await markerRig(t)
+    r.clock.skew = -120_000
+    await r.watcher.snapshot()
+    await r.watcher.tick()
+    r.clock.skew = 0
+    if (event === 'limit') hitLimit(r)
+    else preferB(r)
+    const ps = r.ctx.exec
+    r.write(join(r.row.stateDir, 'supervisor.json'), JSON.stringify({ pid: 1001, capabilities: ['relaunch'], supervised: true }))
+    const unit = join(r.home, '.config/systemd/user/bgos-agent-11.service')
+    r.write(unit, '[Service]\nEnvironment=HOME=' + r.home + '\nExecStart=' + join(r.row.stateDir, 'run.sh') + '\n')
+    const calls: unknown[] = []
+    r.ctx.exec = async (file, args?: readonly string[]) => {
+      if (file === 'ps') return ps(file)
+      assert.equal(file, 'systemctl')
+      if (args?.[1] === 'show') return { code: 0, stdout: 'LoadState=loaded\nActiveState=active\nFragmentPath=' + unit + '\nEnvironment=HOME=' + r.home + '\n', stderr: '' }
+      calls.push([args?.[1], r.clock.skew, r.target().choice, r.target().status])
+      if (event === 'throwing command') throw new Error('permission denied')
+      return { code: 1, stdout: '', stderr: 'permission denied' }
+    }
+    await r.press('auto')
+    const reload = createAccountWatcher(r.ctx, { probe: r.ports.probe })
+    for (const ms of [60_000, 120_000, 180_000, 3600_000]) {
+      r.clock.skew = ms
+      idle(r)
+      await reload.tick()
+    }
+    assert.deepEqual(calls, [['restart', 0, r.b, 'restarting']])
+    assert.equal(r.target().choice, r.a)
+    assert.equal(r.target().armed, true)
+    assert.equal(r.target().limitSeenAt, event === 'limit' ? r.at - 30_000 : undefined)
+    const snap = await reload.snapshot()
+    assert.deepEqual([snap.status, snap.agents[0].rule], ['failed', { mode: 'auto' }])
+    assert.match(snap.statusReason!, /restart/)
+    assert.doesNotMatch(snap.statusReason!, /permission denied/)
+  })
+}
+
+for (const mode of ['auto', 'limit']) {
+  test(`one shot N3: ${mode} refuses at the permission check, with no expiry during later failed reads`, async t => {
+    const r = await markerRig(t)
+    const watcher = createAccountWatcher(r.ctx, { probe: async (env: NodeJS.ProcessEnv) =>
+      env.CLAUDE_CONFIG_DIR === r.profileB && r.clock.skew >= 60_000 && r.clock.skew < 1_920_000
+        ? { read: false } : r.ports.probe(env) })
+    const starts = answerRestart(r)
+    r.clock.skew = -120_000
+    await watcher.snapshot()
+    await r.press(mode, watcher)
+    assert.equal(watcher.lastStatus(), 'waiting_for_limit')
+    r.clock.skew = 0
+    hitLimit(r)
+    const trace = []
+    for (let i = 0; i <= 32; i++) {
+      r.clock.skew = i * 60_000
+      idle(r, { pendingPermissions: Number(i === 0) })
+      await watcher.tick()
+      const snap = await watcher.snapshot()
+      if (i > 0) assert.equal(snap.accounts.find(a => a.id === r.b)?.signedIn, i === 32)
+      if ([0, 1, 30, 31, 32].includes(i)) trace.push(snap.status)
+    }
+    assert.deepEqual(trace, Array(5).fill('failed'))
+    assert.deepEqual(starts, [])
+    assert.equal(r.target().rule?.mode, mode === 'auto' ? mode : undefined)
+    assert.equal(r.target().rule?.hold, undefined)
+    assert.match((await watcher.snapshot()).statusReason!, /^.*permission.*\.$/)
+    assert.doesNotMatch((await watcher.snapshot()).statusReason!, /30 minutes/)
+  })
+}
+
+test('one shot N4: a permission through minute 31 leaves Auto on for a distinct limit', async t => {
+  const r = await markerRig(t)
+  r.clock.skew = -120_000
+  await r.watcher.snapshot()
+  await r.press('auto')
+  assert.equal(r.target().armed, true)
+  const starts = answerRestart(r)
+  hitLimit(r, r.at - 30_000)
+  for (let i = 0; i <= 31; i++) {
+    r.clock.skew = i * 60_000
+    idle(r, { pendingPermissions: 1 })
+    await r.watcher.tick()
+  }
+  const after = [r.target().rule?.mode, (await r.watcher.snapshot()).agents[0].rule?.mode]
+  r.clock.skew = 1_920_000
+  idle(r)
+  fs.appendFileSync(r.transcript, JSON.stringify({ type: 'assistant', timestamp: r.iso(r.ctx.now()),
+    message: { role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'answered' }] } }) + '\n')
+  await r.watcher.tick()
+  await r.watcher.snapshot()
+  r.clock.skew = 2_040_000
+  hitLimit(r)
+  idle(r, { turnInFlight: true, pendingMessages: 1 })
+  await r.watcher.tick()
+  assert.deepEqual(starts, [2_040_000])
+  assert.deepEqual(after, ['auto', 'auto'])
+  assert.deepEqual([r.watcher.lastStatus(), r.target().rule.mode], ['back_online', 'auto'])
+})
+
+test('one shot N5: a ninth session proven to be a fork cannot evict the launch pin’s earlier answer', async t => {
+  const r = await markerRig(t)
+  const { env, home, assistantId, row, cwd, childPath, child, at, iso, pin } = r
+  const root = join(home, 'hook-rebinding')
+  let stops = 0, delivered = ''
+  let intake: ReturnType<typeof startHookIntake>
+  const secondPrompt = randomUUID()
+  function send(id: string, start: number, events = ['UserPromptSubmit', 'Stop', 'SessionEnd']) {
+    const path = sessionTranscriptPath(home, cwd, id, r.profileB)
+    if (!existsSync(path)) r.write(path, JSON.stringify({ sessionId: id, ...(id === child && { forkedFrom: { sessionId: pin } }) }) + '\n')
+    const ended = events.includes('SessionEnd')
+    const turn = { session_id: id, transcript_path: path, prompt_id: ended ? randomUUID() : secondPrompt }
+    delivered = 'channel ' + turn.prompt_id
+    const lines = events.map((event, i) => JSON.stringify({
+      id: randomUUID(), receivedAt: start + i * 1000 + 5, startedAt: start + i * 1000, event,
+      payload: { ...turn, prompt: delivered, hook_event_name: event },
+    }))
+    const file = sessionSpoolPath(root, id)
+    r.write(file, (r.ctx.fs.readFile(file) ?? '') + lines.join('\n') + '\n')
+    intake.pump()
+    assert.equal(intake.bound(), ended ? null : pin)
+    r.state(202, { sessionId: intake.bound(), turnSignal: ended ? 'none' : 'hooks' })
+  }
+  r.ctx.sleep = async ms => {
+    const elapsed = r.clock.skew += ms
+    if (elapsed === 3000) {
+      fs.unlinkSync(r.marker)
+      r.launch(pin, env)
+      r.recipe(r.profileB, at + 1)
+      r.ps.live = 202
+      const record = createHelperAnswerRecorder({ env, home, assistantId, stateDir: row.pluginStateDir, projectDir: dirname(childPath), cwd })
+      intake = startHookIntake({
+        stateRoot: root, projectDir: dirname(childPath), baseDir: cwd, isArmed: () => true,
+        watch: () => null, provesDelivery: prompt => prompt === delivered, now: r.ctx.now,
+        onEvent(payload, line) {
+          if (!parseHookEvent(payload)) return
+          if (payload.hook_event_name === 'Stop') stops++
+          record(payload, line.startedAt)
+        },
+      })
+      t.after(() => intake.stop())
+    }
+    if (elapsed % 9000 === 0 && elapsed <= 81_000) send(elapsed === 9000 ? pin : elapsed === 81_000 ? child : randomUUID(), at + elapsed - 2500)
+    if (elapsed === 90_000) send(pin, at + 89_500, ['UserPromptSubmit'])
+    if (elapsed === 93_000) r.write(row.liveMarkerPath, JSON.stringify({ pid: 202, bootedAt: iso(at + 3001), lastLiveAt: iso(r.ctx.now()) }))
+  }
+  await r.press()
+  assert.equal(r.watcher.lastStatus(), 'back_online')
+  const answer = async () => (await r.watcher.snapshot()).agents[0].answer?.at
+  const first = await answer()
+  r.clock.skew = 102_000
+  send(pin, at + 101_000, ['Stop'])
+  assert.equal(stops, 10)
+  assert.deepEqual([first, await answer()], [iso(at + 7500), iso(at + 7500)])
+  const receipt = readFileSync(join(row.pluginStateDir, ACCOUNT_ANSWER_FILE))
+  assert.ok(receipt.length <= 1024)
+  const times = JSON.parse(receipt.toString()).firstBySession
+  assert.equal(Object.keys(times).length, 8)
+  assert.equal(times[child], at + 79_500)
+})
+
+for (const change of ['unreadable', 'different login']) {
+  test(`one shot: Auto cannot repeat a decision when the final read reports ${change}`, async t => {
+    const r = await markerRig(t)
+    preferB(r)
+    let reads = 0
+    const watcher = createAccountWatcher(r.ctx, { statusReader: {
+      read: async ({ env }: any) => {
+        const answer = await r.ports.probe(env)
+        if (env.CLAUDE_CONFIG_DIR === r.profileB && ++reads === 2) {
+          return change === 'unreadable' ? { read: false } : { ...answer, account: seatToken('different'), readAt: r.ctx.now() }
+        }
+        return { ...answer, readAt: r.ctx.now() }
+      },
+    } })
+    const starts = answerRestart(r)
+    await r.press('auto', watcher)
+    r.clock.skew = 60_000
+    idle(r)
+    await watcher.tick()
+    assert.equal(reads, 2)
+    assert.deepEqual(starts, [])
+    assert.equal(watcher.lastStatus(), 'failed')
+    assert.equal(r.target().rule.mode, 'auto')
+    assert.equal(r.target().choice, r.a)
+  })
+}
+
+for (const change of ['daemon during checkup', 'Claude PID at publication']) {
+  test(`one shot: a different ${change} invalidates the selected process`, async t => {
+    const r = await markerRig(t)
+    idle(r, { claudePid: 100 })
+    if (change === 'daemon during checkup') {
+      // The other daemon supplies the idle observation, then the original reappears.
+      const observe = r.ctx.modules.observeMarketplaceInstall
+      r.ctx.modules.observeMarketplaceInstall = async (...args) => {
+        r.ps.live = 202
+        idle(r, { claudePid: 100 })
+        return observe(...args)
+      }
+      r.ps.onList = n => {
+        if (n !== 1) return
+        r.ps.live = 101
+        idle(r, { claudePid: 100 })
+      }
+    } else {
+      r.ps.onList = n => { if (n === 2) idle(r, { claudePid: 777 }) }
+    }
+    const starts = answerRestart(r)
+    await r.press()
+    assert.deepEqual(starts, [])
+    assert.equal(r.watcher.lastStatus(), 'failed')
+    assert.equal(r.target().choice, r.a)
+  })
+}
+
+test('one shot: Auto cannot retry the same limit after its own final login check fails', async t => {
+  const r = await markerRig(t)
+  const starts = answerRestart(r)
+  let reads = 0
+  const watcher = createAccountWatcher(r.ctx, { statusReader: {
+    read: async ({ env }: any) => {
+      const answer = await r.ports.probe(env)
+      if (r.clock.skew >= 0 && env.CLAUDE_CONFIG_DIR === r.profileA && ++reads === 2) return { read: false }
+      return { ...answer, readAt: r.ctx.now() }
+    },
+  } })
+  r.clock.skew = -120_000
+  await watcher.snapshot()
+  await r.press('auto', watcher)
+  r.clock.skew = 0
+  hitLimit(r)
+  await watcher.tick()
+  r.clock.skew = 60_000
+  idle(r)
+  await watcher.tick()
+  assert.deepEqual(starts, [])
+  assert.equal(reads, 2)
+  assert.equal(r.target().limitSeenAt, r.at - 30_000)
+  assert.equal(watcher.lastStatus(), 'failed')
+})
+
+test('one shot: enabling Auto again cannot spend the same refused limit twice', async t => {
+  const r = await markerRig(t)
+  r.clock.skew = -120_000
+  await r.watcher.snapshot()
+  await r.press('auto')
+  r.clock.skew = 0
+  hitLimit(r)
+  r.ps.onList = n => { if (n === 2) idle(r, { pendingPermissions: 1 }) }
+  const starts = answerRestart(r)
+  await r.watcher.tick()
+  assert.equal(r.ps.listings, 2)
+  r.clock.skew = 60_000
+  idle(r)
+  await r.press('auto', r.watcher, randomUUID())
+  await r.watcher.tick()
+  assert.deepEqual(starts, [])
+  assert.equal(r.target().limitSeenAt, r.at - 30_000)
+  assert.equal(r.target().rule.mode, 'auto')
+})
+
+test('one shot: even a save of the current login must match the original pin', async t => {
+  const r = await markerRig(t)
+  const other = randomUUID()
+  const watcher = createAccountWatcher(r.ctx, { probe: async (env: NodeJS.ProcessEnv) => {
+    if (env.CLAUDE_CONFIG_DIR === r.profileA) {
+      r.write(r.pinPath, other)
+      idle(r, { sessionId: other })
+    }
+    return r.ports.probe(env)
+  } })
+  await r.press('now', watcher, r.rpcId, r.a)
+  assert.equal(watcher.lastStatus(), 'failed')
+  assert.match((await watcher.snapshot()).statusReason!, /another conversation/)
+  assert.equal(r.ps.listings, 0)
+})
+
+test('one shot: retiring an old Auto hold cannot spend a later limit found on upgrade', async t => {
+  const r = await markerRig(t)
+  const state = readAccountRegistry(r.home)
+  state.targets[11] = {
+    ...r.target(), rpcId: r.rpcId, status: 'waiting_for_turn', armed: true,
+    rule: { mode: 'auto', hold: { accountId: r.b, reason: 'session_changed', deadlineMs: r.at - 1 } },
+    limitAccount: { atMs: r.at - 2_000_000, token: folderAccount({ CLAUDE_CONFIG_DIR: r.profileA }) },
+  }
+  r.write(join(dirname(r.profileA), 'registry.json'), JSON.stringify(state))
+  r.clock.skew = -120_000
+  await r.watcher.snapshot()
+  r.clock.skew = 0
+  hitLimit(r)
+  await r.watcher.snapshot()
+  const starts = answerRestart(r)
+  await r.watcher.tick()
+  await r.watcher.tick()
+  assert.deepEqual(starts, [0])
+  assert.equal(r.target().rule.mode, 'auto')
+})
+
+test('one shot: the watcher frame posts one plain reason for a refused restart', async t => {
+  const r = await markerRig(t)
+  const posted: unknown[] = []
+  const { credentials: { machineId } } = r
+  r.ps.onList = n => { if (n === 2) fs.appendFileSync(r.transcript, '{"unfinished":') }
+  const job = {
+    op: 'helper_accounts', requestedBy: 'owner', machineId, watcherPairingId: 9,
+    ownerUserId: 'user_fixture', targets: [{ assistantId: 11, pairingId: 19 }],
+    accountCommand: { action: 'assign', mode: 'now', accountId: r.b, assistantId: 11 },
+  }
+  await handleFrame({
+    ...r.ctx, accounts: r.watcher, log: () => {}, writeState: () => {},
+    client: { ack: async () => ({ ok: true }), job: async () => ({ ok: true, json: job }), progress: async () => ({ ok: true }) },
+    publishAccounts: async () => {
+      const snap = await r.watcher.snapshot()
+      posted.push([snap.statusRpcId, snap.status, snap.statusReason])
+    },
+  }, { op: job.op, rpcId: r.rpcId })
+  assert.equal(r.ps.listings, 2)
+  assert.deepEqual(posted, [[r.rpcId, 'failed', 'Switch cancelled because the last record cannot be read.']])
+  assert.ok(!existsSync(r.marker) && !existsSync(r.probe))
+})
+
+test('one shot: losing the live pin during an Auto login read invalidates its limit decision', async t => {
+  const r = await markerRig(t)
+  const watcher = createAccountWatcher(r.ctx, { probe: async (env: NodeJS.ProcessEnv) => {
+    if (r.clock.skew === 0 && env.CLAUDE_CONFIG_DIR === r.profileB)
+      idle(r, { sessionId: null, turnSignal: 'none' })
+    return r.ports.probe(env)
+  } })
+  r.clock.skew = -120_000
+  await watcher.snapshot()
+  await r.press('auto', watcher)
+  r.clock.skew = 0
+  hitLimit(r)
+  const starts = answerRestart(r)
+  await watcher.tick()
+  assert.deepEqual(starts, [])
+  assert.equal(watcher.lastStatus(), 'failed')
+  assert.equal(r.target().limitSeenAt, r.at - 30_000)
+})
+
+test('one shot: a replacement limit during the login read cannot authorize the original Auto decision', async t => {
+  const r = await markerRig(t)
+  let replaced = false
+  const watcher = createAccountWatcher(r.ctx, { probe: async (env: NodeJS.ProcessEnv) => {
+    if (!replaced && r.clock.skew === 0 && env.CLAUDE_CONFIG_DIR === r.profileB) {
+      replaced = true
+      hitLimit(r, r.at - 1)
+    }
+    return r.ports.probe(env)
+  } })
+  r.clock.skew = -120_000
+  await watcher.snapshot()
+  await r.press('auto', watcher)
+  r.clock.skew = 0
+  hitLimit(r)
+  const starts = answerRestart(r)
+  await watcher.tick()
+  assert.ok(replaced)
+  assert.deepEqual(starts, [])
+  assert.equal(r.target().limitSeenAt, r.at - 30_000)
+  assert.match((await watcher.snapshot()).statusReason!, /limit changed/)
+})
+
+test('one shot: a refused manual press leaves the existing Auto rule and its receipt alone', async t => {
+  const r = await markerRig(t)
+  await r.press('auto')
+  const original = r.target()
+  r.ps.onList = n => { if (n === 2) idle(r, { pendingPermissions: 1 }) }
+  const rpcId = randomUUID()
+  await r.press('now', r.watcher, rpcId)
+  assert.equal(r.ps.listings, 2)
+  assert.deepEqual(r.target().rule, original.rule)
+  assert.equal(r.target().rpcId, original.rpcId)
+  assert.ok(r.target().armed)
+  const snap = await r.watcher.snapshot()
+  assert.deepEqual([snap.status, snap.statusRpcId, snap.agents[0].rule], ['failed', rpcId, { mode: 'auto' }])
+  const starts = answerRestart(r)
+  r.clock.skew = 60_000
+  idle(r)
+  await r.press('now', r.watcher, rpcId)
+  await r.watcher.tick()
+  assert.deepEqual(starts, [])
+  await r.press('now', r.watcher, randomUUID())
+  assert.deepEqual(starts, [60_000])
+})
+
+for (const mode of ['now', 'auto', 'limit', 'rollback']) {
+  test(`one shot: an older watcher's deferred ${mode} is never restarted after upgrade`, async t => {
+    const r = await markerRig(t)
+    const state = readAccountRegistry(r.home)
+    const target = state.targets[11]
+    target.rpcId = r.rpcId
+    target.status = state.status = 'waiting_for_turn'
+    if (mode === 'rollback') {
+      target.transition = { desired: r.b, previous: r.a, pin: r.pin, rollback: 'pending', heldSince: r.at }
+    } else {
+      if (mode !== 'now') {
+        hitLimit(r)
+        target.limitAccount = { atMs: r.at - 30_000, token: folderAccount({ CLAUDE_CONFIG_DIR: r.profileA }) }
+      }
+      target.rule = { mode, ...(mode !== 'auto' && { accountId: r.b }),
+        hold: { accountId: r.b, reason: 'session_changed', deadlineMs: r.at + 1_800_000 } }
+    }
+    r.write(join(dirname(r.profileA), 'registry.json'), JSON.stringify(state))
+    const starts = answerRestart(r)
+    await r.watcher.tick()
+    await r.watcher.tick()
+    assert.deepEqual(starts, [])
+    assert.equal(r.watcher.lastStatus(), 'failed')
+    assert.equal(r.target().choice, r.a)
+    assert.equal(r.target().transition, undefined)
+    assert.equal(r.target().rule?.mode, mode === 'auto' ? mode : undefined)
+    assert.equal(r.target().rule?.hold, undefined)
+  })
 }
 
 test('account publication: a concurrent launch keeps A when the second listing refuses B', async t => {
@@ -745,34 +1205,39 @@ test('account publication: a concurrent launch keeps A when the second listing r
   r.clock.skew = 60_000
   r.state(202, { sessionId: null, turnSignal: 'none' })
   await r.watcher.tick()
-  assert.equal(r.watcher.lastStatus(), 'waiting_for_turn')
-  assert.equal(r.target().rule.mode, 'now')
+  assert.equal(r.watcher.lastStatus(), 'failed')
+  assert.equal(r.target().rule, undefined)
   assert.equal(r.target().choice, r.a)
   assert.equal(r.target().switchedAt, undefined)
   assert.equal((await r.watcher.snapshot()).agents[0].accountId, r.a)
   assert.ok(!existsSync(r.marker) && !existsSync(r.probe))
 })
 
-test('account publication: Auto retries its first choice and publishes it in the marker turn', async t => {
+test('account publication: refusing the first Auto decision never retries it on a later tick', async t => {
   const r = await markerRig(t)
-  const { ctx, at, ps, iso } = r
-  const usage = join(r.profileB, 'state', 'usage', 'last-status.json')
-  r.write(usage, JSON.stringify({ rate_limits: { seven_day: { used_percentage: 5, resets_at: Math.floor(at / 1000) + 86400 } } }))
-  utimesSync(usage, new Date(at - 1000), new Date(at - 1000))
-  ps.onList = n => { if (n === 2) r.state(101, { pendingPermissions: 1 }) }
+  preferB(r)
+  r.ps.onList = n => { if (n === 2) idle(r, { pendingPermissions: 1 }) }
   await r.press('auto')
-  assert.equal(ps.listings, 2)
-  assert.equal(r.watcher.lastStatus(), 'waiting_for_turn')
+  assert.equal(r.ps.listings, 2)
+  assert.equal(r.watcher.lastStatus(), 'failed')
   assert.equal(r.target().choice, r.a)
-  assert.ok(!existsSync(r.marker) && !existsSync(r.probe))
-  assert.ok(!r.target().armed, 'a hold cannot spend Auto’s initial selection')
+  assert.equal(r.target().armed, true)
   assert.ok(!existsSync(sessionTranscriptPath(r.home, r.cwd, r.pin, r.profileB)), 'a refusal leaves no link in B')
   r.clock.skew = 60_000
-  r.state(101, { lastActivityAt: iso(at - 610_000) })
+  idle(r)
+  await r.watcher.tick()
+  assert.equal(r.ps.listings, 2)
+  assert.ok(!existsSync(r.marker) && !existsSync(r.probe))
+})
+
+test('account publication: Auto publishes only in the marker turn', async t => {
+  const r = await markerRig(t)
+  const { ctx, ps, iso } = r
+  preferB(r)
   const order: string[] = []
   const { readFile, writeFile } = ctx.fs
   ctx.fs.readFile = path => {
-    if (ps.listings === 4 && path === r.pinPath) {
+    if (ps.listings === 2 && path === r.pinPath) {
       order.push(r.target().choice)
       queueMicrotask(() => order.push('microtask'))
     }
@@ -793,14 +1258,14 @@ test('account publication: Auto retries its first choice and publishes it in the
     r.write(r.row.liveMarkerPath, JSON.stringify({ pid: 404, bootedAt: iso(ctx.now() + 2), lastLiveAt: iso(ctx.now() + ms) }))
     r.clock.skew += ms
   }
-  await r.watcher.tick()
+  await r.press('auto')
   assert.deepEqual(order.slice(0, 6), [r.a, r.b, true, r.b, 'restarting', 'microtask'])
   assert.equal(r.watcher.lastStatus(), 'back_online')
   assert.equal(r.target().choice, r.b)
 })
 
 for (const change of ['first child', 'another child', 'replacement', 'reused PID', 'nested job', 'unreadable listing']) {
-  test(`restart activity: the second process listing holds for ${change}`, async t => {
+  test(`restart activity: the second process listing refuses a restart for ${change}`, async t => {
     const stopped = change === 'first child'
     const r = await markerRig(t, stopped)
     const list = r.ctx.exec
@@ -823,13 +1288,13 @@ for (const change of ['first child', 'another child', 'replacement', 'reused PID
     assert.equal(existsSync(r.marker), false)
     assert.equal(existsSync(r.probe), false)
     assert.equal(r.ps.listings, 2)
-    assert.equal(r.watcher.lastStatus(), 'waiting_for_turn')
+    assert.equal(r.watcher.lastStatus(), 'failed')
     assert.equal(r.clock.skew, 0)
   })
 }
 
 for (const event of ['UserPromptSubmit', 'PreToolUse']) {
-  test(`restart activity: a new ${event} on the pinned spool alone holds the marker`, async t => {
+  test(`restart activity: a new ${event} on the pinned spool alone blocks the marker`, async t => {
     const r = await markerRig(t)
     const path = hookSpoolPathFor({ home: r.home, env: r.ctx.env, sessionId: r.pin })
     r.ps.onList = n => {
@@ -842,9 +1307,9 @@ for (const event of ['UserPromptSubmit', 'PreToolUse']) {
     assert.equal(existsSync(r.marker), false)
     assert.equal(existsSync(r.probe), false)
     assert.equal(r.ps.listings, 2)
-    assert.equal(r.watcher.lastStatus(), 'waiting_for_turn')
+    assert.equal(r.watcher.lastStatus(), 'failed')
     assert.equal(r.target().choice, r.a)
-    assert.equal(r.target().rule.mode, 'now')
+    assert.equal(r.target().rule, undefined)
   })
 }
 
@@ -876,7 +1341,7 @@ test('restart activity: another agent’s Claude, job and hook do not block the 
 })
 
 for (const conflict of ['other conversation', 'torn record', 'oversized record', 'permission']) {
-  test(`forward hold: ${conflict} expires just past 30 minutes, even after a watcher reload`, async t => {
+  test(`one shot: ${conflict} gives an immediate reason that survives a watcher reload`, async t => {
     const r = await markerRig(t)
     const other = randomUUID()
     const refresh = () => r.state(101, {
@@ -894,14 +1359,8 @@ for (const conflict of ['other conversation', 'torn record', 'oversized record',
     await r.press()
     assert.equal(r.ps.listings, 2)
     const watcher = createAccountWatcher(r.ctx, { probe: r.ports.probe })
-    for (const elapsed of [60_000, 1_800_000]) {
-      r.clock.skew = elapsed
-      refresh()
-      await watcher.tick()
-      assert.equal(watcher.lastStatus(), 'waiting_for_turn')
-      assert.equal(r.target().rule.mode, 'now')
-    }
-    r.clock.skew++
+    assert.equal(r.watcher.lastStatus(), 'failed')
+    r.clock.skew = 1_800_001
     refresh()
     await watcher.tick()
     assert.equal(watcher.lastStatus(), 'failed')
@@ -914,8 +1373,10 @@ for (const conflict of ['other conversation', 'torn record', 'oversized record',
     assert.equal(snapshot.statusAccountId, r.b)
     assert.equal(snapshot.agents[0].status, 'failed')
     assert.match(snapshot.statusReason!, reason)
+    assert.doesNotMatch(snapshot.statusReason!, /30 minutes/)
     assert.equal(snapshot.agents[0].statusReason, snapshot.statusReason)
     assert.ok(!existsSync(r.marker) && !existsSync(r.probe))
+    idle(r) // A new press after the conflict is gone.
     const { credentials: { machineId, pairingId } } = r
     await watcher.run(randomUUID(), {
       op: 'helper_accounts', requestedBy: 'owner', machineId, watcherPairingId: pairingId,
@@ -926,21 +1387,6 @@ for (const conflict of ['other conversation', 'torn record', 'oversized record',
     assert.equal((await watcher.snapshot()).statusReason, undefined)
   })
 }
-
-test('forward hold: a hold that expires during the final process lookup cannot restart', async t => {
-  const r = await markerRig(t)
-  r.ps.onList = n => {
-    if (n === 2) r.state(101, { pendingPermissions: 1 })
-    if (n === 4) r.clock.skew++
-  }
-  await r.press()
-  r.clock.skew = 1_800_000
-  r.state(101, { lastActivityAt: r.iso(r.at - 610_000) })
-  await r.watcher.tick()
-  assert.ok(!existsSync(r.marker) && !existsSync(r.probe))
-  assert.equal(r.watcher.lastStatus(), 'failed')
-  assert.equal(r.target().rule, undefined)
-})
 
 for (const during of ['first listing', 'checkup read', 'second listing']) {
   for (const change of ['busy 202', 'idle 202', 'live U', 'disk U', 'torn enqueue', 'null tail', 'enqueue after stop']) {
@@ -988,18 +1434,20 @@ for (const during of ['first listing', 'checkup read', 'second listing']) {
       assert.ok(injected)
       assert.equal(existsSync(r.marker), false, 'the launcher must receive no restart request')
       assert.equal(existsSync(r.probe), false, 'verification must not start')
-      assert.equal(recovery.lastStatus(), 'waiting_for_turn')
-      assert.equal(ps.listings, 2, 'the hold came from the real restart after its own listing')
-      assert.equal(r.target().transition.rollback, 'pending')
+      assert.equal(recovery.lastStatus(), 'failed')
+      assert.equal(ps.listings, 2, 'the real restart refused after its own listing')
+      assert.equal(r.target().transition, undefined)
+      await recovery.tick()
+      assert.equal(ps.listings, 2)
       assert.equal(r.clock.skew, 0)
     })
   }
 }
 
 for (const change of ['turnInFlight', 'pendingMessages', 'pendingPermissions', 'complete enqueue', 'replacement', 'disk pin alone', 'live session alone']) {
-  test(`restart guard: Switch now waits for ${change} at the final listing and retries`, async t => {
+  test(`restart guard: Switch now refuses ${change} at the final listing without retrying`, async t => {
     const r = await markerRig(t)
-    const { ps, ctx, at, iso } = r
+    const { ps, at, iso } = r
     ps.onList = n => {
       if (n !== 2) return
       if (change === 'complete enqueue') {
@@ -1018,25 +1466,17 @@ for (const change of ['turnInFlight', 'pendingMessages', 'pendingPermissions', '
     assert.equal(existsSync(r.marker), false)
     assert.equal(existsSync(r.probe), false)
     assert.equal(ps.listings, 2)
-    assert.equal(r.watcher.lastStatus(), 'waiting_for_turn')
+    assert.equal(r.watcher.lastStatus(), 'failed')
     assert.equal(r.target().choice, r.a)
     assert.equal(r.target().transition, undefined)
-    assert.equal(r.target().rule.mode, 'now')
+    assert.equal(r.target().rule, undefined)
     r.clock.skew = 60_000
     r.write(r.pinPath, r.pin)
     r.state(ps.live, { lastActivityAt: iso(at - 600_001) })
-    ctx.sleep = async ms => {
-      r.clock.skew += ms
-      assert.equal(readFileSync(r.marker, 'utf8'), '{}')
-      fs.unlinkSync(r.marker)
-      r.recipe(r.profileB, at + 60_001)
-      ps.live = 404
-      r.state(404)
-      r.write(r.row.liveMarkerPath, JSON.stringify({ bootedAt: iso(at + 60_002), lastLiveAt: iso(ctx.now()) }))
-    }
     await r.watcher.tick()
-    assert.equal(r.watcher.lastStatus(), 'back_online')
-    assert.equal(ps.listings, 4)
+    assert.equal(r.watcher.lastStatus(), 'failed')
+    assert.equal(ps.listings, 2)
+    assert.ok(!existsSync(r.marker) && !existsSync(r.probe))
   })
 }
 
@@ -1155,7 +1595,7 @@ for (const changed of ['pid', 'launch time']) {
     }
     await r.press()
     assert.ok(replaced)
-    assert.equal(r.watcher.lastStatus(), 'waiting_for_turn')
+    assert.equal(r.watcher.lastStatus(), 'failed')
     assert.equal(existsSync(r.marker), false)
   })
 }
@@ -1287,7 +1727,7 @@ test('recovery immediately restores a stopped agent whose last state predates an
 })
 
 for (const scenario of ['limit', 'auto', 'limit with a concurrent pin write']) {
-  test(`${scenario} retries the same limit when the verified copy becomes the disk pin`, async t => {
+  test(`${scenario} cannot resume a refused decision when the verified copy becomes the disk pin`, async t => {
     const mode = scenario === 'auto' ? 'auto' : 'limit'
     const r = await pressedSwitchRig(t, 12_000)
     const copy = JSON.stringify({ sessionId: r.child, forkedFrom: { sessionId: r.pin } }) + '\n'
@@ -1302,27 +1742,23 @@ for (const scenario of ['limit', 'auto', 'limit with a concurrent pin write']) {
       message: { role: 'assistant', content: [{ type: 'text', text: "You've hit your Opus limit" }] },
     }) + '\n')
     if (scenario !== mode) {
-      // The keeper settles between selecting the limited row and checking it for restart.
+      // The keeper settles after the snapshot read and before the login check.
       const read = r.ctx.fs.readFile
-      let reads = 0
       r.ctx.fs.readFile = path => {
-        // The limit scan and currentRow still see P. The restart's own inventory sees the copy.
-        if (path === r.pinPath && r.target().rule?.mode === mode && ++reads === 3) r.write(path, r.child)
-        return read(path)
+        const value = read(path)
+        if (path === r.pinPath) r.write(path, r.child)
+        return value
       }
     }
     await r.assign(mode, mode === 'limit' ? r.a : undefined)
     if (scenario !== mode) assert.equal(readFileSync(r.pinPath, 'utf8'), r.child)
-    assert.equal(r.watcher.lastStatus(), 'waiting_for_turn')
-    assert.equal(r.target().rule.mode, mode)
-    assert.equal(r.target().limitSeenAt, undefined)
+    assert.equal(r.watcher.lastStatus(), 'failed')
     while (r.clock.skew < 90_000) await r.advance(3000)
-    assert.deepEqual(r.restarts, [0])
     assert.equal(readFileSync(r.pinPath, 'utf8'), r.child)
     await r.watcher.tick()
     await r.watcher.tick()
-    assert.deepEqual(r.restarts, [0, 90_000])
-    assert.equal(r.target().choice, r.a)
+    assert.deepEqual(r.restarts, [0])
+    assert.equal(r.target().choice, r.b)
     assert.equal(r.target().limitSeenAt, limit)
     assert.equal(r.target().rule?.mode, mode === 'auto' ? 'auto' : undefined)
   })
@@ -1400,13 +1836,8 @@ for (const during of ['install observation', 'process listing', 'checkup only'])
     await recovered.tick()
     assert.ok(listed)
     assert.equal(existsSync(r.marker), false)
-    if (during === 'process listing') {
-      // A commit-time conflict waits. The next inventory confirms the
-      // unrelated session and ends recovery without ever stopping it.
-      assert.equal(recovered.lastStatus(), 'waiting_for_turn')
-      await recovered.tick()
-      assert.equal(existsSync(r.marker), false)
-    }
+    await recovered.tick()
+    assert.equal(existsSync(r.marker), false)
     assert.equal(recovered.lastStatus(), 'failed')
     assert.equal(r.target().choice, r.a)
   })
@@ -1486,20 +1917,21 @@ for (const issue of ['unreadable', 'partial']) {
     }
     await r.press()
     assert.deepEqual(r.restarts, [])
-    assert.equal(r.watcher.lastStatus(), 'waiting_for_turn')
+    assert.equal(r.watcher.lastStatus(), 'failed')
     fs.readTail = read
     r.write(r.transcript, lines)
     r.clock.skew = PRESSED_QUIET_MS
     await r.watcher.tick()
+    await r.assign('now', r.b)
     assert.deepEqual(r.restarts, [], 'a complete record without a newline still postdates the idle state')
     r.state(101)
-    await r.watcher.tick()
+    await r.assign('now', r.b)
     assert.deepEqual(r.restarts, [PRESSED_QUIET_MS])
   })
 }
 
 for (const type of ['queue-operation', 'user']) {
-  test(`a new owner ${type} holds Switch now before the daemon publishes its pending count`, async t => {
+  test(`a new owner ${type} blocks Switch now before the daemon publishes its pending count`, async t => {
     const r = await pressedSwitchRig(t, 12_000)
     r.write(r.childPath, JSON.stringify({ sessionId: r.child, forkedFrom: { sessionId: r.pin } }) + '\n')
     const content = '<channel sender_type="user">next task</channel>'
@@ -1510,19 +1942,19 @@ for (const type of ['queue-operation', 'user']) {
     r.write(r.transcript, lines)
     await r.press()
     assert.deepEqual(r.restarts, [])
-    assert.equal(r.watcher.lastStatus(), 'waiting_for_turn')
+    assert.equal(r.watcher.lastStatus(), 'failed')
     r.clock.skew = PRESSED_QUIET_MS
-    await r.watcher.tick()
+    await r.assign('now', r.b)
     assert.deepEqual(r.restarts, [], 'the idle state still predates delivery')
     r.state(101, { pendingMessages: 1 })
-    await r.watcher.tick()
+    await r.assign('now', r.b)
     assert.deepEqual(r.restarts, [])
     r.write(r.transcript, lines + JSON.stringify({ type: 'assistant', timestamp: r.iso(r.at + 1) }) + '\n')
     r.state(101)
-    await r.watcher.tick()
+    await r.assign('now', r.b)
     assert.deepEqual(r.restarts, [])
     r.clock.skew++
-    await r.watcher.tick()
+    await r.assign('now', r.b)
     assert.deepEqual(r.restarts, [PRESSED_QUIET_MS + 1])
   })
 }

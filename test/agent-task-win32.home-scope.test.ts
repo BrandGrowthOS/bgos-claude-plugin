@@ -256,9 +256,11 @@ for (const change of ['new session', 'new daemon', 'legacy probe', 'rename retry
       assert.equal(result.ok, true)
       assert.deepEqual(order, ['probe', 'publish', SCRATCH_TASK, 'microtask'])
     } else {
-      assert.equal(result.wait, true)
-      assert.equal(result.message, change === 'new daemon' ? 'daemon_changed' : 'session_changed')
-      assert.deepEqual(order, change === 'rename retry' ? ['probe', 'probe-legacy', 'publish', OLD_TASK, 'microtask', 'probe']
+      assert.equal(result.ok, false)
+      assert.equal('wait' in result, false)
+      if (change !== 'rename retry') assert.equal(result.message, change === 'new daemon' ? 'daemon_changed' : 'session_changed')
+      // A failed /Run already spent the account decision, even if the task was renamed.
+      assert.deepEqual(order, change === 'rename retry' ? ['probe', 'probe-legacy', 'publish', OLD_TASK, 'microtask']
         : change === 'legacy probe' ? ['probe', 'probe-legacy'] : ['probe'])
     }
   })

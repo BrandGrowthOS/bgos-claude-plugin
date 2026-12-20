@@ -55,7 +55,13 @@ export function createHelperAnswerRecorder(opts: {
           if (session !== move.pin && !forkedFromPin(profileDirectory(opts.home, restart.accountId), session, move.pin, opts.cwd)) return false
         } else if (target.pin !== session) return false
       } catch { return false }
-      first.delete(first.keys().next().value!)
+      // A proven fork may answer and then yield the channel back to the
+      // original pin. Keep both candidates until the watcher verifies one.
+      for (const id of first.keys()) {
+        if (id === restart.sessionId) continue
+        first.delete(id)
+        break
+      }
     }
     first.set(session, end)
     return true
