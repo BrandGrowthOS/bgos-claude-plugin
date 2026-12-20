@@ -8,6 +8,10 @@ import { randomUUID } from 'node:crypto'
 import { createAccountWatcher, PRESSED_QUIET_MS, signedIn, switchSafe } from '../lib/helper-account-watcher.mjs'
 import { handleFrame, runWatcher } from '../lib/watcher-core.mjs'
 import { nodeFs } from '../lib/watcher-bundle.mjs'
+import { buildLaunchRecipe } from '../lib/agent-inventory.mjs'
+import { observeMarketplaceInstall } from '../lib/plugin-cli.mjs'
+import { startHookIntake, sessionSpoolPath } from '../lib/hook-intake.ts'
+import { parseHookEvent } from '../lib/hook-events.ts'
 import { applyHelperAccount } from '../lib/helper-account-launch.mjs'
 import { createHelperAnswerRecorder } from '../lib/helper-account-answer.ts'
 import { ACCOUNT_ANSWER_FILE, readAccountRegistry } from '../lib/helper-accounts.mjs'
@@ -568,14 +572,16 @@ async function limitSwitchRig(t: any, probe: (env: any) => Promise<any>, opts: R
   return { job, watcher, a, b, calls, transcript, cwd, pin, profileA, profileB, iso, at, clock, beforeLimit, home, row, credentials, write, state }
 }
 
-// The supervisor, marker verifier and pin keeper use the same scratch home. Only the
-// clock, process table, sign-in check and restart request are simulated.
+// The simulated launcher consumes the real restart marker on the clock's
+// next step. Verification and the pin keeper share its scratch home.
 async function pressedSwitchRig(t: any, liveAt: number, gate?: 'held' | 'old' | 'running' | 'newer write') {
   const rig = await limitSwitchRig(t, async () => true)
   const { home, row, credentials, cwd, pin, profileB, b, transcript, at, iso, write, state, clock } = rig
   const { assistantId, pairingId, userId } = JSON.parse(readFileSync(row.credentialsPath, 'utf8'))
   const pinPath = join(row.stateDir, 'session-id')
   write(pinPath, pin)
+  row.supervisor = 'launcher-live'
+  const marker = join(row.stateDir, 'restart-requested.json')
   row.liveMarkerPath = join(row.pluginStateDir, 'channel-live.json')
   const now = () => at + clock.skew
   const child = randomUUID()
@@ -596,6 +602,21 @@ async function pressedSwitchRig(t: any, liveAt: number, gate?: 'held' | 'old' | 
   stamp(pin, transcript, at - 600_000)
   state(101, { updatedAt: iso(at - 5000), lastActivityAt: iso(at - 5000) })
   const advance = async (ms: number) => {
+    if (existsSync(marker)) {
+      rmSync(marker)
+      restarts.push(clock.skew)
+      const session = readFileSync(pinPath, 'utf8')
+      launch(session, env)
+      row.recipe.claudeConfigDir = env.CLAUDE_CONFIG_DIR
+      row.recipe.startedAt = iso(now())
+      if (row.recipe.claudeConfigDir === rig.profileA) {
+        state(303, { sessionId: session })
+        write(row.liveMarkerPath, JSON.stringify({ bootedAt: iso(now() + 1), lastLiveAt: iso(now() + 2) }))
+      } else if (!gate) {
+        stamp(child, childPath, at + 3000)
+        state(202, { sessionId: child, updatedAt: iso(at + 3000), lastActivityAt: iso(at + 3000) })
+      }
+    }
     clock.skew += ms
     if (gate && clock.skew === 66_000) {
       const status = join(row.stateDir, 'launch-status')
@@ -626,22 +647,6 @@ async function pressedSwitchRig(t: any, liveAt: number, gate?: 'held' | 'old' | 
   const ports = {
     list: () => [{ ...row, sessionId: fs.readFile(pinPath) }],
     probe: async (env: any) => ({ read: true, signedIn: true, account: folderAccount(env) }),
-    requestRestart: async () => {
-      restarts.push(clock.skew)
-      const session = readFileSync(pinPath, 'utf8')
-      launch(session, env)
-      row.recipe.claudeConfigDir = env.CLAUDE_CONFIG_DIR
-      if (row.recipe.claudeConfigDir === rig.profileA) {
-        state(303, { sessionId: session })
-        write(row.liveMarkerPath, JSON.stringify({ bootedAt: iso(now() + 1), lastLiveAt: iso(now() + 2) }))
-        return { ok: true }
-      }
-      if (!gate) {
-        stamp(child, childPath, at + 3000)
-        state(202, { sessionId: child, updatedAt: iso(at + 3000), lastActivityAt: iso(at + 3000) })
-      }
-      return { ok: true }
-    },
   }
   const watcher = createAccountWatcher(ctx, ports)
   const rpcId = randomUUID()
@@ -663,22 +668,318 @@ async function pressedSwitchRig(t: any, liveAt: number, gate?: 'held' | 'old' | 
     ctx, ports, stamp, interrupt, assign }
 }
 
-test('recovery immediately restores a stopped agent whose last state predates an old enqueue', async t => {
+// A person's launcher with a generation 2 service waiting behind it. The real
+// inventory reads the files and restartAgent must list processes a second time
+// to decide who owns this launcher. No restart, eligibility or verify port.
+async function markerRig(t: any, stopped = false) {
   const r = await pressedSwitchRig(t, Infinity)
+  const { row, write, home, cwd, at, iso, pin, transcript } = r
+  mkdirSync(cwd, { recursive: true })
+  const marker = join(row.stateDir, 'restart-requested.json')
+  const probe = join(row.stateDir, 'probe-requested.json')
+  const recipe = (dir: string, start: number) => write(join(row.stateDir, 'launch.json'),
+    JSON.stringify(buildLaunchRecipe({ ...row.recipe, pid: 1001, claudeConfigDir: dir, startedAt: iso(start) })))
+  recipe(r.profileA, at - 3_600_000)
+  write(join(row.stateDir, 'supervisor.json'), JSON.stringify({ pid: 1001, capabilities: ['relaunch'], supervised: false }))
+  write(join(row.stateDir, 'supervisor-generation'), '2')
+  write(join(home, '.config/systemd/user/bgos-agent-11.service'), '[Service]\n')
+  if (stopped) {
+    r.state(101, { updatedAt: iso(at - 3_610_000) })
+    write(transcript, JSON.stringify({
+      type: 'queue-operation', operation: 'enqueue', timestamp: iso(at - 3_600_000),
+      content: '<channel sender_type="user">old task</channel>',
+    }) + '\n')
+    r.stamp(pin, transcript, at - 3_600_000)
+  } else {
+    r.state(101, { lastActivityAt: iso(at - 600_001), updatedAt: iso(at - 5_000) })
+  }
+  const ps = {
+    live: stopped ? 0 : 101, listings: 0,
+    onList: (_n: number) => {},
+  }
+  const ctx = {
+    ...r.ctx, env: { BGOS_PLUGIN_STATE_DIR: dirname(row.stateDir) }, modules: { observeMarketplaceInstall },
+    pidAlive: (pid: number) => pid === 1001 || pid === ps.live,
+    execSync: (file: string) => ({ code: 0, stdout: file === 'ps' ? '1001 01:00:00 node /bin/hoai-core.mjs\n' : '' }),
+    exec: async (file: string) => {
+      assert.equal(file, 'ps')
+      const stdout = '1001 1 501 Tue Aug 25 08:00:00 2026 node /bin/hoai-core.mjs\n' +
+        (ps.live ? `100 1001 501 Tue Aug 25 08:00:00 2026 claude --resume ${pin}\n` : '')
+      ps.onList(++ps.listings)
+      return { code: 0, stdout, stderr: '' }
+    },
+    sleep: async (ms: number) => { r.clock.skew += ms },
+  }
+  // Recovery needs no sign-in read. A new owner press uses the rig's two signed-in fixture profiles.
+  const recover = () => createAccountWatcher(ctx)
+  const watcher = createAccountWatcher(ctx, { probe: r.ports.probe })
+  const press = () => watcher.run(r.rpcId, {
+    op: 'helper_accounts', requestedBy: 'owner', ...r.credentials, watcherPairingId: 9,
+    ownerUserId: 'user_fixture', targets: [{ assistantId: 11, pairingId: 19 }],
+    accountCommand: { action: 'assign', mode: 'now', accountId: r.b, assistantId: 11 },
+  })
+  return { ...r, marker, probe, recipe, ctx, ps, recover, watcher, press }
+}
+
+for (const during of ['first listing', 'checkup read', 'second listing']) {
+  for (const change of ['busy 202', 'idle 202', 'live U', 'disk U', 'torn enqueue', 'null tail', 'enqueue after stop']) {
+    test(`restart guard: ${change} during ${during}`, async t => {
+      const stopped = change === 'busy 202' || change === 'idle 202' || change === 'enqueue after stop'
+      const r = await markerRig(t, stopped)
+      r.interrupt()
+      const recovery = r.recover()
+      const other = randomUUID()
+      const { ps, transcript, ctx, at, iso } = r
+      let injected = false
+      const inject = () => {
+        injected = true
+        if (change === 'busy 202' || change === 'idle 202') {
+          ps.live = 202
+          r.state(202, change === 'idle 202' ? {} :
+            { turnInFlight: true, pendingMessages: 1, pendingPermissions: 1, lastActivityAt: iso(at) })
+        } else if (change === 'live U') {
+          ps.live = 202
+          r.state(202, { sessionId: other, lastActivityAt: iso(at - 600_001) })
+        } else if (change === 'disk U') {
+          r.write(r.pinPath, other)
+          r.state(101, { sessionId: null, turnSignal: 'none' })
+        } else {
+          const enqueue = JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: iso(at),
+            content: '<channel sender_type="user">next task</channel>' })
+          fs.appendFileSync(transcript, change === 'torn enqueue' ? enqueue.slice(0, -1) : enqueue)
+          if (change === 'null tail') fs.renameSync(transcript, transcript + '.moving')
+        }
+      }
+      ps.onList = n => {
+        if (!injected && during === (n === 1 ? 'first listing' : 'second listing')) inject()
+      }
+      const read = ctx.fs.readTail!
+      ctx.fs.readTail = (path, bytes) => {
+        if (path !== transcript || !ps.listings) return read(path, bytes)
+        const checking = during === 'checkup read' && !injected
+        if (checking && change === 'null tail') inject()
+        const tail = read(path, bytes)
+        if (checking && change !== 'null tail') inject()
+        if (change === 'null tail' && tail === null) fs.renameSync(transcript + '.moving', transcript)
+        return tail
+      }
+      await recovery.tick()
+      assert.ok(injected)
+      assert.equal(existsSync(r.marker), false, 'the launcher must receive no restart request')
+      assert.equal(existsSync(r.probe), false, 'verification must not start')
+      assert.equal(recovery.lastStatus(), 'waiting_for_turn')
+      assert.equal(ps.listings, 2, 'the hold came from the real restart after its own listing')
+      assert.equal(r.target().transition.rollback, 'pending')
+      assert.equal(r.clock.skew, 0)
+    })
+  }
+}
+
+for (const change of ['turnInFlight', 'pendingMessages', 'pendingPermissions', 'complete enqueue', 'replacement', 'disk pin alone', 'live session alone']) {
+  test(`restart guard: Switch now waits for ${change} at the final listing and retries`, async t => {
+    const r = await markerRig(t)
+    const { ps, ctx, at, iso } = r
+    ps.onList = n => {
+      if (n !== 2) return
+      if (change === 'complete enqueue') {
+        fs.appendFileSync(r.transcript, JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: iso(at),
+          content: '<channel sender_type="user">next task</channel>' }))
+      } else if (change === 'replacement') {
+        ps.live = 202
+        r.state(202)
+      } else if (change === 'disk pin alone') {
+        r.write(r.pinPath, randomUUID())
+      } else if (change === 'live session alone') {
+        r.state(101, { sessionId: randomUUID() })
+      } else r.state(101, { [change]: change === 'turnInFlight' ? true : 1 })
+    }
+    await r.press()
+    assert.equal(existsSync(r.marker), false)
+    assert.equal(existsSync(r.probe), false)
+    assert.equal(ps.listings, 2)
+    assert.equal(r.watcher.lastStatus(), 'waiting_for_turn')
+    assert.equal(r.target().choice, r.a)
+    assert.equal(r.target().transition, undefined)
+    assert.equal(r.target().rule.mode, 'now')
+    r.clock.skew = 60_000
+    r.write(r.pinPath, r.pin)
+    r.state(ps.live, { lastActivityAt: iso(at - 600_001) })
+    ctx.sleep = async ms => {
+      r.clock.skew += ms
+      assert.equal(readFileSync(r.marker, 'utf8'), '{}')
+      fs.unlinkSync(r.marker)
+      r.recipe(r.profileB, at + 60_001)
+      ps.live = 404
+      r.state(404)
+      r.write(r.row.liveMarkerPath, JSON.stringify({ bootedAt: iso(at + 60_002), lastLiveAt: iso(ctx.now()) }))
+    }
+    await r.watcher.tick()
+    assert.equal(r.watcher.lastStatus(), 'back_online')
+    assert.equal(ps.listings, 4)
+  })
+}
+
+for (const ack of ['at 33s', 'never', 'wrong pid at 30s']) {
+  test(`channel proof: PID 404 cannot inherit PID 202's acknowledgement (${ack})`, async t => {
+    const r = await markerRig(t)
+    const { ctx, at, iso, ps, child } = r
+    r.write(r.childPath, JSON.stringify({ sessionId: child, forkedFrom: { sessionId: r.pin } }) + '\n')
+    ctx.sleep = async ms => {
+      r.clock.skew += ms
+      const elapsed = r.clock.skew
+      if (elapsed === 3000) {
+        assert.equal(readFileSync(r.marker, 'utf8'), '{}')
+        fs.unlinkSync(r.marker)
+        r.recipe(r.profileB, at + 1)
+        ps.live = 202
+        r.state(202, { sessionId: null, turnSignal: 'none' })
+      }
+      // A legacy marker has the daemon's boot time but no writer pid.
+      if (elapsed === 12_000) r.write(r.row.liveMarkerPath, JSON.stringify({ bootedAt: iso(at + 2), lastLiveAt: iso(ctx.now()) }))
+      if (elapsed === 15_000) ps.live = 0
+      if (elapsed === 24_000) r.recipe(r.profileB, ctx.now())
+      if (elapsed === 27_000) {
+        ps.live = 404
+        r.state(404, { sessionId: child })
+        if (ack === 'wrong pid at 30s') rmSync(r.row.liveMarkerPath)
+      }
+      if (elapsed === 30_000 && ack === 'wrong pid at 30s')
+        r.write(r.row.liveMarkerPath, JSON.stringify({ pid: 202, bootedAt: iso(at + 24_001), lastLiveAt: iso(ctx.now()) }))
+      if (elapsed === 33_000 && ack !== 'never')
+        r.write(r.row.liveMarkerPath, JSON.stringify({ pid: 404, bootedAt: iso(at + 24_001), lastLiveAt: iso(ctx.now()) }))
+    }
+    await r.press()
+    if (ack === 'never') {
+      assert.notEqual(r.watcher.lastStatus(), 'back_online')
+      assert.equal(r.clock.skew, 120_000)
+    } else {
+      assert.equal(r.clock.skew, 33_000)
+      assert.equal(r.watcher.lastStatus(), 'back_online')
+      assert.equal(r.target().pin, child)
+      assert.equal(r.target().choice, r.b)
+    }
+    assert.equal(ps.listings, 2)
+  })
+}
+
+for (const changed of ['pid', 'launch time']) {
+  test(`channel proof: a changed ${changed} between verification and completion cannot claim the answer`, async t => {
+    const r = await markerRig(t)
+    const { ctx, at, iso, ps } = r
+    ctx.sleep = async ms => {
+      r.clock.skew += ms
+      if (r.clock.skew !== 3000) return
+      fs.unlinkSync(r.marker)
+      ps.live = 202
+      r.recipe(r.profileB, at + 1)
+      r.state(202)
+      r.write(r.row.liveMarkerPath, JSON.stringify({ pid: 202, bootedAt: iso(at + 2), lastLiveAt: iso(ctx.now()) }))
+    }
+    let replaced = false
+    const read = ctx.fs.readFile
+    ctx.fs.readFile = path => {
+      const text = read(path)
+      if (!replaced && path === r.row.liveMarkerPath && text) {
+        // After this synchronous verification poll and before the watcher's next inventory.
+        queueMicrotask(() => {
+          replaced = true
+          if (changed === 'pid') ps.live = 404
+          else r.recipe(r.profileB, at + 3001)
+          r.state(ps.live, { turnInFlight: true })
+        })
+      }
+      return text
+    }
+    await r.press()
+    assert.ok(replaced)
+    assert.equal(r.watcher.lastStatus(), 'waiting_for_turn')
+    assert.equal(existsSync(r.marker), false)
+  })
+}
+
+test('answer receipt: eight other sessions leave room for both turns on the verified copy', async t => {
+  const r = await markerRig(t)
+  const { home, cwd, row, at, iso, child, childPath, assistantId, env } = r
+  r.write(childPath, JSON.stringify({ sessionId: child, forkedFrom: { sessionId: r.pin } }) + '\n')
+  r.ctx.sleep = async ms => {
+    if (!r.clock.skew) {
+      assert.equal(readFileSync(r.marker, 'utf8'), '{}')
+      fs.unlinkSync(r.marker)
+      r.launch(r.pin, env)
+      r.recipe(r.profileB, at + 1)
+      r.ps.live = 202
+      r.state(202, { sessionId: child })
+    }
+    await r.advance(ms)
+    if (r.clock.skew === 93_000)
+      r.write(row.liveMarkerPath, JSON.stringify({ pid: 202, bootedAt: iso(at + 2), lastLiveAt: iso(r.ctx.now()) }))
+  }
+  await r.press()
+  assert.equal(r.watcher.lastStatus(), 'back_online')
+  assert.equal(r.target().pin, child)
+  const projectDir = dirname(childPath)
+  const record = createHelperAnswerRecorder({ env, home, assistantId, stateDir: row.pluginStateDir, projectDir, cwd })
+  const root = join(home, 'scratch-hooks')
+  let delivered = ''
+  let stops = 0
+  const intake = startHookIntake({
+    stateRoot: root, projectDir, baseDir: cwd, now: r.ctx.now, watch: () => null,
+    isArmed: () => true, provesDelivery: prompt => prompt === delivered,
+    onEvent(payload, line) {
+      if (!parseHookEvent(payload)) return
+      if (payload.hook_event_name === 'Stop') stops++
+      record(payload, line.startedAt)
+    },
+  })
+  t.after(() => intake.stop())
+  function turn(session: string, start: number) {
+    const path = sessionTranscriptPath(home, cwd, session, r.profileB)
+    if (session !== child) r.write(path, JSON.stringify({ sessionId: session }) + '\n')
+    const prompt = randomUUID()
+    delivered = 'channel ' + prompt
+    const lines = ['UserPromptSubmit', 'Stop', 'SessionEnd'].map((event, i) => JSON.stringify({
+      id: randomUUID(), event, startedAt: start + i * 1000, receivedAt: start + i * 1000 + 5,
+      payload: { hook_event_name: event, session_id: session, transcript_path: path, prompt_id: prompt, prompt: delivered },
+    }))
+    r.write(sessionSpoolPath(root, session), lines.join('\n') + '\n')
+    r.clock.skew = start - at + 2500
+    intake.pump()
+    assert.equal(intake.bound(), null)
+  }
+  const answer = async () => (await r.watcher.snapshot()).agents[0].answer
+  for (let i = 0; i < 8; i++) turn(randomUUID(), at + 100_000 + i * 20_000)
+  assert.equal(await answer(), undefined)
+  turn(child, at + 280_000)
+  const first = await answer()
+  turn(child, at + 290_000)
+  assert.equal(stops, 10)
+  const expected = { rpcId: r.rpcId, accountId: r.b, at: iso(at + 281_000) }
+  assert.deepEqual([first, await answer()], [expected, expected])
+  const receipt = readFileSync(join(row.pluginStateDir, ACCOUNT_ANSWER_FILE))
+  assert.ok(receipt.length <= 1024)
+  assert.ok(Object.keys(JSON.parse(receipt.toString()).firstBySession).length <= 8)
+})
+
+test('recovery immediately restores a stopped agent whose last state predates an old enqueue', async t => {
+  const r = await markerRig(t, true)
   r.interrupt()
-  r.state(101, { updatedAt: r.iso(r.at - 3_610_000) })
-  r.write(r.transcript, JSON.stringify({
-    type: 'queue-operation', operation: 'enqueue', timestamp: r.iso(r.at - 3_600_000),
-    content: '<channel sender_type="user">next task</channel>',
-  }) + '\n')
-  r.stamp(r.pin, r.transcript, r.at - 3_600_000)
-  const recovered = createAccountWatcher({
-    ...r.ctx, pidAlive: (pid: number) => pid === 303,
-    exec: async () => ({ code: 0, stdout: '1 0 0 Tue Aug 25 08:00:00 2026 /sbin/init\n', stderr: '' }),
-  }, r.ports)
+  const recovered = r.recover()
+  const restarts: number[] = []
+  r.ctx.sleep = async ms => {
+    if (existsSync(r.marker)) {
+      restarts.push(r.clock.skew)
+      fs.unlinkSync(r.marker)
+      r.recipe(r.profileA, r.at + 1)
+      r.ps.live = 303
+      r.state(303)
+      r.write(r.row.liveMarkerPath, JSON.stringify({ pid: 303, bootedAt: r.iso(r.at + 2), lastLiveAt: r.iso(r.at + ms) }))
+    }
+    r.clock.skew += ms
+  }
   await recovered.tick()
   assert.equal(recovered.lastStatus(), 'restored')
-  assert.deepEqual(r.restarts, [0])
+  assert.deepEqual(restarts, [0])
+  assert.equal(r.ps.listings, 2)
   assert.equal(r.target().transition, undefined)
 })
 
@@ -762,13 +1063,16 @@ test('a live marker before session binding waits for the copy without rolling it
 
 for (const during of ['install observation', 'process listing', 'checkup only']) {
   test(`recovery refuses an unrelated session published during ${during}`, async t => {
-    const r = await pressedSwitchRig(t, Infinity)
+    const r = await markerRig(t)
     r.interrupt()
     const other = randomUUID()
     const transcript = sessionTranscriptPath(r.home, r.cwd, other, r.profileA)
     r.write(transcript, JSON.stringify({ type: 'assistant', timestamp: r.iso(r.at - 600_000) }) + '\n')
     r.stamp(other, transcript, r.at - 600_000)
-    const publish = () => r.state(202, { sessionId: other, lastActivityAt: r.iso(r.at - 600_000) })
+    const publish = () => {
+      r.ps.live = 202
+      r.state(202, { sessionId: other, lastActivityAt: r.iso(r.at - 600_000) })
+    }
     let listed = false
     const recovered = createAccountWatcher({
       ...r.ctx,
@@ -779,14 +1083,24 @@ for (const during of ['install observation', 'process listing', 'checkup only'])
         const session = during === 'process listing' ? r.pin : other
         if (during === 'process listing') publish()
         // A later matching read cannot make the safety decision about the other session valid.
-        if (during === 'checkup only') r.state(101)
+        if (during === 'checkup only') {
+          r.ps.live = 101
+          r.state(101)
+        }
         listed = true
         return { code: 0, stdout: `100 1 501 Tue Aug 25 08:00:00 2026 claude --resume ${session}\n`, stderr: '' }
       },
-    }, r.ports)
+    })
     await recovered.tick()
     assert.ok(listed)
-    assert.deepEqual(r.restarts, [])
+    assert.equal(existsSync(r.marker), false)
+    if (during === 'process listing') {
+      // A commit-time conflict waits. The next inventory confirms the
+      // unrelated session and ends recovery without ever stopping it.
+      assert.equal(recovered.lastStatus(), 'waiting_for_turn')
+      await recovered.tick()
+      assert.equal(existsSync(r.marker), false)
+    }
     assert.equal(recovered.lastStatus(), 'failed')
     assert.equal(r.target().choice, r.a)
   })

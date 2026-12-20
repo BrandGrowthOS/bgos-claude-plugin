@@ -1,7 +1,7 @@
 import { join, relative, resolve } from 'node:path'
 import { isSessionIdLike } from '../bin/hoai-core.mjs'
 import { writeTextAtomic } from './agent-state.js'
-import { ACCOUNT_ANSWER_FILE, profileDirectory } from './helper-accounts.mjs'
+import { ACCOUNT_ANSWER_FILE, profileDirectory, readAccountRegistry } from './helper-accounts.mjs'
 import { readPrivateJson } from './private-turn.mjs'
 
 type Restart = {
@@ -41,7 +41,17 @@ export function createHelperAnswerRecorder(opts: {
   // separately until it can select the verified pin. Stay within the 1 KiB receipt.
   const first = new Map<string, number>()
   const remember = (session: string, end: number) => {
-    if (end >= (first.get(session) ?? Infinity) || (!first.has(session) && first.size >= 8)) return false
+    if (end >= (first.get(session) ?? Infinity)) return false
+    if (!first.has(session) && first.size >= 8) {
+      // SessionEnd allows another binding. Only the verified pin of this
+      // exact move can displace an entry, even after a recorder reload.
+      try {
+        const target = readAccountRegistry(opts.home)?.targets[restart.assistantId]
+        if (!target || target.transition || target.rpcId !== restart.rpcId || target.choice !== restart.accountId ||
+            target.switchedAt !== restart.switchedAt || target.pin !== session) return false
+      } catch { return false }
+      first.delete(first.keys().next().value!)
+    }
     first.set(session, end)
     return true
   }
