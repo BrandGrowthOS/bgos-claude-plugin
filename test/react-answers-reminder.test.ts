@@ -117,6 +117,25 @@ test('a reaction to an older message does not answer the newer one', async () =>
   assert.deepEqual(d.reminded(), ['9001'])
 })
 
+// Core rule 1 in full: the owner asks for work and the agent reacts 👀 (the result is owed), then the owner says
+// thanks and the agent reacts 👍. The thanks needs no words; the work still does, so the reminder still comes.
+test('a reaction to the newest message leaves an older one that still waits reminded (work, then thanks)', async () => {
+  const d = daemon()
+  d.arrives('9001', 501)
+  await d.react({ message_id: '501', emoji: '👀' })
+  d.arrives('9001', 505)
+  await d.react({ message_id: '505', emoji: '👍' })
+  assert.deepEqual(d.reminded(), ['9001'])
+})
+
+test('a reaction to the newest message leaves an unanswered question before it reminded (question, then thanks)', async () => {
+  const d = daemon()
+  d.arrives('9001', 501)
+  d.arrives('9001', 505)
+  await d.react({ message_id: '505', emoji: '👍' })
+  assert.deepEqual(d.reminded(), ['9001'])
+})
+
 test('👀 says the work has started, so the result is still owed', async () => {
   const d = daemon()
   d.arrives('9001', 501)
@@ -140,9 +159,9 @@ test('taking a reaction away, and one the server refused, answer nothing', async
 // agent's reaction at all (lib/heard-reaction.ts drops an agent reactor).
 test('in a peer side thread waiting for a reply, a reaction does not end the reminder', async () => {
   const d = daemon()
-  d.recordInbound('27979', 601, 'expecting_reply', 'agent', null)
+  d.recordInbound('900001', 601, 'expecting_reply', 'agent', null)
   await d.react({ message_id: '601', emoji: '👍' })
-  assert.deepEqual(d.reminded(), ['27979'])
+  assert.deepEqual(d.reminded(), ['900001'])
 })
 
 test('in a group, a message that names the agent stays reminded after a reaction', async () => {

@@ -10707,6 +10707,9 @@ interface PendingInbound {
   ownerInbound: boolean
   // A liveness probe went out for THIS message: the ladder asks once per pending message (deafSessionAction).
   probed: boolean
+  // How many messages of this chat wait for an answer, the newest one included: a reaction answers only the message
+  // it is on, so it ends the reminder only when that message is the one waiting (reactionAnswered).
+  waiting?: number
   // Set when a voice reply to this message timed out (the reply tool): the reminder clock runs from here, so a lost
   // reply is reminded again. `ts` stays the arrival time, which the reminder words and the status read.
   remindFromTs?: number
@@ -10907,7 +10910,8 @@ function recordInbound(
   const existing = pendingInbounds.get(chatId)
   if (existing && existing.messageId >= messageId) return
   const ownerInbound = typeof actingUserId === 'string' && actingUserId !== '' && actingUserId === USER_ID
-  pendingInbounds.set(chatId, { messageId, ts: Date.now(), firstTs: existing?.firstTs ?? Date.now(), reminded: false, ownerInbound, probed: false })
+  const waiting = (existing?.waiting ?? (existing ? 1 : 0)) + 1
+  pendingInbounds.set(chatId, { messageId, ts: Date.now(), firstTs: existing?.firstTs ?? Date.now(), reminded: false, ownerInbound, probed: false, waiting })
 }
 
 function clearInbound(chatId: string | undefined): void {
@@ -10916,13 +10920,16 @@ function clearInbound(chatId: string | undefined): void {
 }
 
 /** A reaction answers the message it is on, so the one still waiting for a reply there waits no longer. A newer
- *  message in the same chat is not answered by a reaction to an older one. Only in the owner's own chat (core rule 1):
+ *  message in the same chat is not answered by a reaction to an older one, nor an older
+ *  one still waiting by a reaction to the newest. Only in the owner's own chat (core rule 1):
  *  a peer never hears an agent's reaction, and a group, a meeting or a shared person's chat still owes the words. The
  *  owner's own chat is a main chat of this agent from the inbox list, the same on every transport, and not one known
  *  to be somebody else's; who sent the message is not asked, since a transport can leave the sender out. */
 function reactionAnswered(messageId: number): void {
   for (const [chatId, pending] of pendingInbounds) {
     if (pending.messageId !== messageId) continue
+    // An older message still waits for its answer (work asked for, then "thanks"): the reaction is not its answer.
+    if ((pending.waiting ?? 1) > 1) continue
     if (!mainChatIds.includes(chatId) || chatOwnership.isOthers(chatId)) continue
     clearInbound(chatId)
   }

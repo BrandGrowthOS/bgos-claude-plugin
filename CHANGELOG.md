@@ -4,7 +4,7 @@ Notable changes to the HOAI Claude Code plugin.
 
 ## 0.92.69
 
-When a reaction is the whole answer, the agent is no longer reminded four minutes later to write a reply as well. A reaction to the message that is waiting ends its reminder. 👀 does not, because it says the work has started and the result is still owed, and neither does a reaction to an older message. This works in your own chat with the agent. A reminder that was waiting to be sent is dropped once the message has its answer.
+When a reaction is the whole answer, the agent is no longer reminded four minutes later to write a reply as well. A reaction to the message that is waiting ends its reminder. 👀 does not, because it says the work has started and the result is still owed, and neither does a reaction to an older message, or one to the newest message while an older one still waits for its answer. This works in your own chat with the agent. A reminder that was waiting to be sent is dropped once the message has its answer.
 
 ## 0.92.68
 
