@@ -1,7 +1,7 @@
 /**
  * The account question at a start on Windows: after the Claude login on this computer changed, an agent
  * that starts again stops on "This session belongs to another account". On macOS and Linux the start up
- * gate answers it under expect; on Windows hoai starts one watch beside the dev-channels helper
+ * gate refuses it under expect; on Windows hoai starts one watch beside the dev-channels helper
  * (lib/account-keys.mjs) and writes what came of it in launch-status, in the gate's own words.
  *
  * Every effect is a fake: claude, both helpers, the files and the clock. The walk itself is
@@ -142,30 +142,18 @@ async function settle() {
 }
 const result = (outcome: string, gate: string | null, why: string, answered: string[] = [], words = WORDS) => ({ outcome, gate, why, answered, words, keySent: answered.length > 0 })
 
-test('an unattended start on Windows gets one watch on its own console; the login is read when asked, and no command line holds it', async () => {
-  const h = harness()
-  await until(() => h.watches.length === 1, 'the watch')
-  assert.equal(h.claudes.length, 1)
-  assert.equal(h.watches[0]!.opts.consolePid, process.pid)
-  assert.equal(h.watches[0]!.opts.login(), LOGIN)
-  h.files.set(`${HOME}\\.claude.json`, JSON.stringify({ oauthAccount: { emailAddress: 'owner-c@example.com' } }))
-  assert.equal(h.watches[0]!.opts.login(), 'owner-c@example.com', 'a second switch is seen')
-  assert.doesNotMatch(JSON.stringify(h.started), /@example/)
-  const { login, enough, ...plain } = h.watches[0]!.opts
-  assert.doesNotMatch(JSON.stringify(plain), /@/)
-  await h.end()
-})
-
-test('the login is the one of this agent: its own config folder, and none when a key signs it in', async () => {
-  const own = harness({ env: { CLAUDE_CONFIG_DIR: 'D:\\work' } })
-  own.files.set('D:\\work\\.claude.json', JSON.stringify({ oauthAccount: { emailAddress: 'work@example.com' } }))
-  await until(() => own.watches.length === 1, 'the watch')
-  assert.equal(own.watches[0]!.opts.login(), 'work@example.com')
-  await own.end()
-  const keyed = harness({ env: { ANTHROPIC_API_KEY: 'not-a-real-key' } })
-  await until(() => keyed.watches.length === 1, 'the watch')
-  assert.equal(keyed.watches[0]!.opts.login(), null)
-  await keyed.end()
+test('the Windows launcher only provides a console and read-only lifecycle checks', async () => {
+  const environments: Record<string, string>[] = [{}, { CLAUDE_CONFIG_DIR: 'D:\\work' }, { ANTHROPIC_API_KEY: 'not-a-real-key' }]
+  for (const env of environments) {
+    const h = harness({ env })
+    await until(() => h.watches.length === 1, 'the watch')
+    assert.equal(h.claudes.length, 1)
+    const opts = h.watches[0]!.opts
+    assert.equal(opts.consolePid, process.pid)
+    assert.deepEqual(Object.keys(opts).sort(), ['claude', 'consolePid', 'enough'])
+    assert.doesNotMatch(JSON.stringify(h.started), /@example/)
+    await h.end()
+  }
 })
 
 test('a person who typed hoai is asked themselves: no watch, also when hoai starts claude again by itself', async () => {
@@ -228,13 +216,13 @@ test('answered: launch-status reads as the gate writes it, so the agent tells it
   await h.end()
 })
 
-test('refused: named with the screen, claude is left up, and the heartbeat check neither restarts it nor writes over the name', async () => {
+test('refused: named without the screen, claude is left up, and the heartbeat check neither restarts it nor writes over the name', async () => {
   const h = harness()
   await until(() => h.watches.length === 1, 'the watch')
   h.watches[0]!.finish(result('refused', 'account', 'other_login'))
   await until(() => h.status() !== '', 'the status')
   const named = h.status()
-  assert.match(named, /outcome=gate-refused:account why=other-login answered=\[\] screen="This session belongs to another account /)
+  assert.match(named, /outcome=gate-refused:account why=other-login answered=\[\]\n$/)
   assert.equal(answeredAccountLaunch(named), null)
   for (let i = 0; i < 3; i++) {
     h.fireHeartbeatCheck()
@@ -263,15 +251,15 @@ test('every end of the watch has one status, in the words of the gate on macOS a
     return s && launchStatusLine({ ...s, at: new Date(2026, 0, 2, 3, 4, 5) }).slice(20)
   }
   assert.equal(status(result('answered', null, 'answered', ['account', 'copy'])), 'outcome=live answered=[account copy]')
-  assert.equal(status(result('refused', 'copy', 'other_login', ['account'], 'x y')), 'outcome=gate-refused:copy why=other-login answered=[account] screen="x y"')
-  assert.equal(status(result('stuck', 'account', 'key_not_seen', [], 'x y')), 'outcome=gate-selection-stuck:account why=key-not-seen answered=[] screen="x y"')
-  assert.equal(status(result('stuck', 'copy', 'no_confirm_screen', ['account'], 'x y')), 'outcome=gate-selection-stuck:copy why=no-confirm-screen answered=[account] screen="x y"')
-  assert.equal(status(result('unreadable', 'account', 'key_not_written', [], 'x y')), 'outcome=gate-unreadable:account why=key-not-written answered=[] screen="x y"')
+  assert.equal(status(result('refused', 'copy', 'other_login', ['account'], 'x y')), 'outcome=gate-refused:copy why=other-login answered=[account]')
+  assert.equal(status(result('stuck', 'account', 'key_not_seen', [], 'x y')), 'outcome=gate-selection-stuck:account why=key-not-seen answered=[]')
+  assert.equal(status(result('stuck', 'copy', 'no_confirm_screen', ['account'], 'x y')), 'outcome=gate-selection-stuck:copy why=no-confirm-screen answered=[account]')
+  assert.equal(status(result('unreadable', 'account', 'key_not_written', [], 'x y')), 'outcome=gate-unreadable:account why=key-not-written answered=[]')
   // Continue went in and no session was seen: not "live"
-  assert.equal(status(result('stuck', 'copy', 'session_not_seen', ['account'], 'x y')), 'outcome=gate-selection-stuck:copy why=session-not-seen answered=[account] screen="x y"')
+  assert.equal(status(result('stuck', 'copy', 'session_not_seen', ['account'], 'x y')), 'outcome=gate-selection-stuck:copy why=session-not-seen answered=[account]')
   // another walk kept the console: the question is up, and nobody here answered it
-  assert.equal(status(result('held', 'account', 'console_busy', [], 'x y')), 'outcome=gate-selection-stuck:account why=console-busy answered=[] screen="x y"')
-  assert.equal(status(result('ended', 'account', 'screen_unreadable', [], 'x y')), 'outcome=gate-unreadable:account why=screen-unreadable answered=[] screen="x y"')
+  assert.equal(status(result('held', 'account', 'console_busy', [], 'x y')), 'outcome=gate-selection-stuck:account why=console-busy answered=[]')
+  assert.equal(status(result('ended', 'account', 'screen_unreadable', [], 'x y')), 'outcome=gate-unreadable:account why=screen-unreadable answered=[]')
   // No account screen was ever seen: the launch is judged as before, by its channel.
   assert.equal(status(result('none', null, 'no_account_screen')), null)
   assert.equal(status(result('ended', null, 'helper_blocked')), null)
@@ -340,7 +328,7 @@ test('a relaunch starts on a clean console whenever a watch will read it: the ol
   }
 })
 
-test('the watch answers only this launch\'s claude: its pid while it runs, none once hoai was asked to start it again or it ended', async () => {
+test('the watch follows only this launch\'s claude: its pid while it runs, none once hoai was asked to start it again or it ended', async () => {
   const h = harness()
   await until(() => h.watches.length === 1, 'the watch')
   const first = h.watches[0]!.opts.claude
@@ -358,20 +346,6 @@ test('the watch answers only this launch\'s claude: its pid while it runs, none 
   h.claudes[1]!.emit('exit', 1, null)
   await until(() => h.watches.length === 3, 'the next launch')
   assert.equal(second(), null, 'ended')
-  await h.end()
-})
-
-test('the watch holds the console in the agent\'s own folder, the one the Helper uses, through hoai\'s own files', async () => {
-  const h = harness()
-  await until(() => h.watches.length === 1, 'the watch')
-  const lease = h.watches[0]!.opts.claim()
-  assert.ok(lease, 'free')
-  const held = [...h.files.keys()].filter((path) => path.includes('account-console'))
-  assert.equal(held.length, 1)
-  assert.match(held[0]!, /^C:\\Users\\owner\\\.bgos-agent\\42\\account-console\\walk-\d+-[0-9a-f]{12}\.json$/)
-  assert.deepEqual(Object.keys(JSON.parse(h.files.get(held[0]!)!)), ['schemaVersion', 'pid', 'untilMs', 'keyAtMs'])
-  lease.release(null)
-  assert.equal([...h.files.keys()].filter((path) => path.includes('account-console')).length, 0)
   await h.end()
 })
 

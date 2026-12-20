@@ -11,14 +11,25 @@ import { readRaw, writeWhole } from './watcher-limit.mjs'
 const RETRY_MS = 60_000
 const POLL_MS = 10_000
 const TAP_MAX_AGE_MS = 90_000
-type Receipt = { key: string; chat: string; id: number; digest: string; settled: boolean }
+type Receipt = { key: string; chat: string; id: number; digest: string; settled: boolean; rejected?: boolean }
 type CardRow = {
   id: number
   chatId: number
   sender: string | null
   text: string | null
   answeredAt?: string | null
-  answerPayload?: { callbackData?: string; callback_data?: string; customText?: string; custom_text?: string; skipped?: boolean } | null
+  answerPayload?: { callbackData?: string; callback_data?: string; customText?: string; custom_text?: string; freeText?: string; free_text?: string; skipped?: boolean } | null
+}
+
+// The options come from the history service. A callback on its own, a quoted
+// message or a choice belonging to a different row cannot identify the post.
+export function findAccountCardRow<T extends CardRow>(
+  rows: { message: T; messageOptions?: { messageId: number; callbackData: string }[] }[],
+  callbackData: string,
+): T | null {
+  const matches = rows.filter(({ message, messageOptions }) => messageOptions?.some(option =>
+    option.messageId === message.id && option.callbackData === callbackData))
+  return matches.length === 1 ? matches[0]!.message : null
 }
 
 export function createAccountCardIntake(deps: {
@@ -30,31 +41,35 @@ export function createAccountCardIntake(deps: {
   agentName: () => string
   login: () => string | null
   claude: () => number | null
-  post: (chat: string, text: string, button: { text: string; callbackData: string }) => Promise<number | null>
+  post: (chat: string, text: string, button: { text: string; callbackData: string }) => Promise<number | null | 'rejected'>
+  findCard: (chat: string, callbackData: string) => Promise<CardRow | null>
   readMessage: (chat: string, id: number) => Promise<CardRow | null>
-  copy: (key: string) => Promise<void>
+  copy: (key: string) => Promise<{ outcome: string }>
+  notify: (chat: string, text: string) => Promise<void>
   log: (line: string) => void
 }) {
   const path = join(deps.dir, 'account-card.json')
-  let card: Receipt | null = null
   let nextTry = 0
+  let pollingKey = ''
   const save = (receipt: Receipt) => {
-    card = receipt
-    writeWhole(deps.fs, path, JSON.stringify(receipt), { mode: 0o600 })
+    const text = JSON.stringify(receipt)
+    writeWhole(deps.fs, path, text, { mode: 0o600 })
+    if (readRaw(deps.fs, path).raw !== text) throw new Error('account card receipt was not saved')
   }
   return {
     async tick() {
-      if (deps.now() < nextTry) return
       const stop = readAccountStop(deps.fs, deps.dir)
-      if (!stop || deps.claude() !== stop.claudePid) return
-      if (!card) {
-        const { raw, unreadable } = readRaw(deps.fs, path)
-        if (unreadable) return
-        try {
-          card = JSON.parse(raw ?? 'null')
-        } catch {
-          deps.log('account screen: discarded an invalid card receipt')
-        }
+      if (!stop?.login || deps.claude() !== stop.claudePid) return
+      if (stop.key === pollingKey && deps.now() < nextTry) return
+      pollingKey = stop.key
+      const { raw, unreadable } = readRaw(deps.fs, path)
+      if (unreadable) return
+      let card: Receipt | null
+      try {
+        card = JSON.parse(raw ?? 'null')
+      } catch {
+        deps.log('account screen: cannot verify card receipt')
+        return
       }
       if (card?.key === stop.key && card.settled) return
       const chat = deps.ownerChat()
@@ -63,23 +78,38 @@ export function createAccountCardIntake(deps: {
       if (!login || loginToken(login) !== stop.login) return
       // login: is reserved for daemon buttons. A generic tap event never reaches the session.
       const callbackData = `login:copy:${stop.key}`
-      if (card?.key !== stop.key) {
-        const text = accountScreenText(deps.agentName() || 'Your agent', login)
+      if (card?.key !== stop.key || card.rejected === true) {
+        if (stop.actionable !== true) return
+        const name = deps.agentName()
+        const text = accountScreenText(name && !name.includes('@') ? name : 'Your agent')
         nextTry = deps.now() + RETRY_MS
+        // Persist intent before handing anything to the network. An id of zero and
+        // no acknowledgement means reconcile, even after a crash or a lost reply.
+        const pending = { key: stop.key, id: 0, chat, digest: sha256Hex(text), settled: false }
+        save(pending)
         try {
           const id = await deps.post(chat, text, { text: 'Copy and continue', callbackData })
-          // A successful POST with no usable id still sent a card. Never send a second
-          // card or act on a tap we cannot bind to the first one.
+          if (id === 'rejected') {
+            save({ ...pending, rejected: true })
+            return
+          }
           const messageId = id && Number.isSafeInteger(id) && id > 0 ? id : 0
-          save({ key: stop.key, id: messageId, chat, digest: sha256Hex(text), settled: !messageId })
+          save({ ...pending, id: messageId, settled: !messageId })
           nextTry = 0
         } catch {
-          deps.log('account screen: could not post or save the owner card')
+          deps.log('account screen: owner card delivery unconfirmed')
         }
         return
       }
-      if (card.chat !== chat || !Number.isSafeInteger(card.id) || card.id <= 0) return
+      if (card.chat !== chat || !Number.isSafeInteger(card.id) || card.id < 0) return
       nextTry = deps.now() + POLL_MS
+      if (card.id === 0) {
+        const found = await deps.findCard(chat, callbackData)
+        if (!found || !Number.isSafeInteger(found.id) || found.id <= 0 || String(found.chatId) !== chat ||
+            found.sender !== 'assistant' || !found.text || sha256Hex(found.text) !== card.digest) return
+        card = { ...card, id: found.id }
+        save(card)
+      }
       const row = await deps.readMessage(chat, card.id)
       if (!row?.answeredAt || row.id !== card.id || String(row.chatId) !== chat || row.sender !== 'assistant') return
       const payload = row.answerPayload
@@ -87,13 +117,21 @@ export function createAccountCardIntake(deps: {
       if (!payload || !isHumanClick(row) || !deps.ownerId || readTapperUserId(payload) !== deps.ownerId ||
           (payload.callbackData ?? payload.callback_data) !== callbackData ||
           (payload.callback_data != null && payload.callback_data !== callbackData) ||
-          payload.skipped || payload.customText || payload.custom_text ||
+          payload.skipped || payload.customText || payload.custom_text || payload.freeText || payload.free_text ||
           !row.text || sha256Hex(row.text) !== card.digest || !Number.isFinite(age) || age < 0 || age > TAP_MAX_AGE_MS) return
       // A login, session, owner chat or lock can change while the request is in flight.
+      const current = readAccountStop(deps.fs, deps.dir)
       if (deps.ownerChat() !== chat || deps.claude() !== stop.claudePid || deps.login() !== login ||
-          readAccountStop(deps.fs, deps.dir)?.key !== stop.key) return
+          current?.key !== stop.key || current.login !== stop.login || current.claudePid !== stop.claudePid) return
       save({ ...card, settled: true })
-      await deps.copy(stop.key)
+      try {
+        if (current.actionable === true && (await deps.copy(stop.key)).outcome === 'answered') return
+      } catch {
+        deps.log('account screen: copy attempt failed')
+      }
+      if (deps.ownerChat() === chat) {
+        await deps.notify(chat, 'I could not confirm that the conversation resumed. Open the agent window to check the account and finish there.')
+      }
     },
   }
 }

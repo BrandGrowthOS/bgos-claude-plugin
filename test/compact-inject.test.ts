@@ -282,3 +282,27 @@ test('automatic goal clear checks the same pane before typing and before each En
     assert.deepEqual(sent, ['/goal clear', 'Enter', 'Enter'].slice(0, blockedAt))
   }
 })
+
+test('all other tmux controls stop on a wrapped heading, blank pane or capture failure', async () => {
+  const controls = await import('../lib/compact-inject.ts')
+  const target: TmuxTarget = { target: '=agent:', socketArgs: ['-L', 'agent'], source: 'env-session' }
+  const steps = [
+    ...controls.buildInjectionSteps(target, 'compact'),
+    ...controls.buildGoalSetInjectionSteps(target, 'ship the page')!,
+    ...controls.buildInterruptSteps(target),
+    ...controls.buildSetModelInjectionSteps(target, 'sonnet')!,
+    ...controls.buildSetEffortInjectionSteps(target, 'high')!,
+  ]
+  for (const { argv } of steps) {
+    if (!argv.includes('send-keys')) continue
+    for (const pane of ['Copy this session\nto your current account?', 'This session belongs to\nanother account', '  ', null]) {
+      const calls: string[][] = []
+      await assert.rejects(controls.guardedTmux(argv, async args => {
+        calls.push(args)
+        if (pane === null) throw new Error('capture failed')
+        return pane
+      }), /account screen|capture failed/)
+      assert.deepEqual(calls, [['tmux', '-L', 'agent', 'capture-pane', '-p', '-t', '=agent:']])
+    }
+  }
+})

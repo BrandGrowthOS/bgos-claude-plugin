@@ -478,9 +478,9 @@ const LIMIT_SCREEN = [
 const SOCKET = agentServiceNamesFor('912', HOME, 'linux')!.current.tmuxSocket
 
 for (const [name, pane, expected] of [
-  ['account menu', accountScreen({ marker: '>' }), /owner-a@\.\.\. to owner-b@\.\.\./],
-  ['history confirmation', confirmScreen(), /owner-b@\.\.\./],
-  ['legacy menu', accountScreen({ head: 'Started as another account', numbered: true }).replace(/.*Started as    owner-a.*\n/, ''), /owner-b@\.\.\./],
+  ['account menu', accountScreen({ marker: '>' }), /account screen/],
+  ['history confirmation', confirmScreen(), /account screen/],
+  ['legacy menu', accountScreen({ head: 'Started as another account', numbered: true }).replace(/.*Started as    owner-a.*\n/, ''), /account screen/],
   ['normal chat', CHAT, null],
   ['quoted menu above the chat', accountScreen({ below: [CHAT] }), null],
   ['notice about a missed message', 'This session belongs to another account, so nothing was sent.', null],
@@ -507,7 +507,7 @@ for (const [name, pane, expected] of [
       assert.deepEqual(terminal.actions.map((a: any) => [a.did, a.outcome]), [['report', 'not_fixed']])
       assert.match(terminal.findings[0].fix, /account screen/)
     }
-    assert.doesNotMatch(JSON.stringify([terminal, run.logs]), /example\.com|Next step, yours/)
+    assert.doesNotMatch(JSON.stringify([terminal, run.logs]), /@|example\.com|Next step, yours/)
     assert.equal(restartRequested(fs), false)
     assert.deepEqual(run.kills, [])
     assertDtoShape(backend.progress('chk-1'))
@@ -2041,8 +2041,12 @@ test('deafwatch: a claude only a cwd lookup finds still gives its start time, so
   assert.deepEqual(terminal.actions.map((a: any) => [a.cause, a.did, a.outcome]), [['daemon_down', 'restart_agent', 'fixed']])
 })
 
-for (const platform of ['win32', 'linux']) {
-  test('account checkup protects a wedged session on ' + (platform === 'win32' ? 'a proven Windows console' : 'a failed pane read'), async () => {
+for (const [platform, scenario, interactive] of [
+  ['win32', 'a proven Windows console', false],
+  ['win32', 'an interactive Windows console', true],
+  ['linux', 'a failed pane read', false],
+] as const) {
+  test('account checkup protects a wedged session on ' + scenario, async () => {
     const fs = agentFs({ [PLUGIN_STATE + '/agent-state.json']: agentState() })
     writeTranscript(fs, [assistantTurn(T0 - 20 * MIN), ownerMessage(T0 - 15 * MIN)], T0 - 15 * MIN)
     const backend = fakeBackend(checkupJob())
@@ -2052,7 +2056,7 @@ for (const platform of ['win32', 'linux']) {
     if (!win) fs.writeFile(STATE_DIR + '/account-stop.json', JSON.stringify({
       schemaVersion: 1, key: 'a'.repeat(32), login: 'login:' + 'b'.repeat(32), claudePid: 5912,
     }))
-    const launcher = '"C:\\node.exe" "C:\\p\\bin\\hoai-core.mjs" --keep-alive'
+    const launcher = '"C:\\node.exe" "C:\\p\\bin\\hoai-core.mjs"' + (interactive ? '' : ' --keep-alive')
     const start = T0 - 60 * MIN
     fs.writeFile(STATE_DIR + '/supervisor.json', supervisorFileBody(4242, new Date(start).toISOString()))
     const run = rig(fs, backend, fakeClock(), ps, {
@@ -2082,6 +2086,8 @@ for (const platform of ['win32', 'linux']) {
     if (win) {
       assert.equal(watches.length, 1)
       assert.ok(watches[0]!.includes('watch') && watches[0]!.includes('5912'))
+      const stop = JSON.parse(fs.readFile(STATE_DIR + '/account-stop.json')!)
+      assert.equal(stop.actionable, !interactive)
     }
   })
 }

@@ -105,14 +105,20 @@ while ((Get-Date) -lt $deadline) {
   $info = New-Object HoaiConsole+CSBI
   if ([HoaiConsole]::GetConsoleScreenBufferInfo($out, [ref]$info)) {
     $w = [int]$info.Size.X
-    $top = [Math]::Max(0, [int]$info.Cursor.Y - 40)
+    $top = [int]$info.Win.T
     $text = New-Object System.Text.StringBuilder
-    for ($y = $top; $y -le [int]$info.Cursor.Y; $y++) {
+    for ($y = $top; $y -le [int]$info.Win.B; $y++) {
       $buf = New-Object System.Text.StringBuilder $w
       $pos = New-Object HoaiConsole+COORD; $pos.X = 0; $pos.Y = [int16]$y
       $read = [uint32]0
-      [HoaiConsole]::ReadConsoleOutputCharacterW($out, $buf, [uint32]$w, $pos, [ref]$read) | Out-Null
+      if (-not [HoaiConsole]::ReadConsoleOutputCharacterW($out, $buf, [uint32]$w, $pos, [ref]$read) -or $read -ne $w) { exit 4 }
       [void]$text.Append($buf.ToString()).Append("`n")
+    }
+    # A stale channel warning must never confirm a newer account choice.
+    $visible = $text.ToString() -replace '\s+', ' '
+    if ($visible -match 'This session belongs to another account|Started as another account|Copy this session to|Copy to .+ and continue') {
+      [void](Note "account question left to owner")
+      exit 4
     }
     if ($text.ToString().Contains($Marker)) {
       $recs = New-Object 'HoaiConsole+INPUT_RECORD[]' 2
