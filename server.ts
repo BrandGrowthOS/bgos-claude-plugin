@@ -10707,9 +10707,9 @@ interface PendingInbound {
   ownerInbound: boolean
   // A liveness probe went out for THIS message: the ladder asks once per pending message (deafSessionAction).
   probed: boolean
-  // How many messages of this chat wait for an answer, the newest one included: a reaction answers only the message
-  // it is on, so it ends the reminder only when that message is the one waiting (reactionAnswered).
-  waiting?: number
+  // The messages of this chat that wait for an answer, the newest one included, each id once: a reaction answers only
+  // the message it is on, so it ends the reminder only when that message is the only one waiting (reactionAnswered).
+  waitingIds?: number[]
   // Set when a voice reply to this message timed out (the reply tool): the reminder clock runs from here, so a lost
   // reply is reminded again. `ts` stays the arrival time, which the reminder words and the status read.
   remindFromTs?: number
@@ -10908,10 +10908,15 @@ function recordInbound(
     return
   }
   const existing = pendingInbounds.get(chatId)
-  if (existing && existing.messageId >= messageId) return
+  const waitingIds = existing?.waitingIds ?? (existing ? [existing.messageId] : [])
+  if (existing && existing.messageId >= messageId) {
+    // An older message that owes a reply, learnt of after a newer one (it came late, or an answered message was
+    // edited into a new ask), waits too; the reminder stays the newest message's.
+    if (!waitingIds.includes(messageId)) existing.waitingIds = [...waitingIds, messageId]
+    return
+  }
   const ownerInbound = typeof actingUserId === 'string' && actingUserId !== '' && actingUserId === USER_ID
-  const waiting = (existing?.waiting ?? (existing ? 1 : 0)) + 1
-  pendingInbounds.set(chatId, { messageId, ts: Date.now(), firstTs: existing?.firstTs ?? Date.now(), reminded: false, ownerInbound, probed: false, waiting })
+  pendingInbounds.set(chatId, { messageId, ts: Date.now(), firstTs: existing?.firstTs ?? Date.now(), reminded: false, ownerInbound, probed: false, waitingIds: [...waitingIds, messageId] })
 }
 
 function clearInbound(chatId: string | undefined): void {
@@ -10929,7 +10934,7 @@ function reactionAnswered(messageId: number): void {
   for (const [chatId, pending] of pendingInbounds) {
     if (pending.messageId !== messageId) continue
     // An older message still waits for its answer (work asked for, then "thanks"): the reaction is not its answer.
-    if ((pending.waiting ?? 1) > 1) continue
+    if ((pending.waitingIds ?? [pending.messageId]).some((id) => id !== messageId)) continue
     if (!mainChatIds.includes(chatId) || chatOwnership.isOthers(chatId)) continue
     clearInbound(chatId)
   }

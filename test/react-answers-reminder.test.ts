@@ -73,8 +73,9 @@ function daemon(post: () => Promise<unknown> = async () => ({}), others: string[
   ].join('\n').replace(/import\.meta\.url/g, 'IMPORT_META_URL')
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText
   // eslint-disable-next-line no-new-func
-  const lifted = new Function('scope', `with (scope) {\n${js}\nreturn { recordInbound, checkReplyOverdue, react }\n}`)(scope) as {
+  const lifted = new Function('scope', `with (scope) {\n${js}\nreturn { recordInbound, clearInbound, checkReplyOverdue, react }\n}`)(scope) as {
     recordInbound(chatId: string, messageId: number, turnState?: string, senderKind?: string, actor?: string | null, addressed?: boolean): void
+    clearInbound(chatId: string): void
     checkReplyOverdue(): void
     react(args: Record<string, unknown>): Promise<{ isError?: boolean }>
   }
@@ -134,6 +135,38 @@ test('a reaction to the newest message leaves an unanswered question before it r
   d.arrives('9001', 505)
   await d.react({ message_id: '505', emoji: '👍' })
   assert.deepEqual(d.reminded(), ['9001'])
+})
+
+// An older message the tracker learns of after a newer one still waits too: it arrived late, or the owner edited an
+// answered message into a new ask (the edit lane records it again).
+test('an older message that arrives after the newest one still waits after a reaction to the newest', async () => {
+  const d = daemon()
+  d.arrives('9001', 505)
+  d.arrives('9001', 501)
+  await d.react({ message_id: '505', emoji: '👍' })
+  assert.deepEqual(d.reminded(), ['9001'])
+})
+
+test('an answered message edited into a new ask still waits after a reaction to the thanks that followed', async () => {
+  const d = daemon()
+  d.arrives('9001', 501)
+  d.clearInbound('9001') // answered with a reply
+  d.arrives('9001', 505)
+  d.arrives('9001', 501) // the owner edits 501 into a new ask
+  await d.react({ message_id: '505', emoji: '👍' })
+  assert.deepEqual(d.reminded(), ['9001'])
+})
+
+test('a message delivered twice is one message waiting, so a reaction to the only one waiting still ends it', async () => {
+  const d = daemon()
+  d.arrives('9001', 505)
+  d.arrives('9001', 505)
+  await d.react({ message_id: '505', emoji: '👍' })
+  assert.deepEqual(d.reminded(), [])
+  const two = daemon()
+  for (const id of [501, 505, 505, 501]) two.arrives('9001', id)
+  await two.react({ message_id: '505', emoji: '👍' })
+  assert.deepEqual(two.reminded(), ['9001'])
 })
 
 test('👀 says the work has started, so the result is still owed', async () => {
