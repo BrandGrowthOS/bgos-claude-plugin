@@ -8,6 +8,12 @@ Use `/new` in your main chat to start a fresh Claude Code session on the same ac
 
 Private threads and By the way questions now use the same local provider connection and model as the main session. The provider key stays in the launcher. Groups and shared conversations still have no access to that connection.
 
+## 0.92.70
+
+The browser can now open on request and restore available pages without asking you to open the pane first. If you stopped the browser, only you can reopen it from the pane.
+
+Browser shim from BGOS `3374dce08b868d3052858b2271ded10c85ba352a` (source SHA-256 `ec879479f0d0f3058a519511e1f8c5f92df21e447de632ff11a5aea88b3e8551`). The existing patch for signed turns and tool availability brings the shipped SHA-256 to `4096596f76720cbbaf47869258c515ff49092395735ce51d73c9fc8467020d7b`.
+
 ## 0.92.69
 
 When a reaction is the whole answer, the agent is no longer reminded four minutes later to write a reply as well. A reaction to the message that is waiting ends its reminder. 👀 does not, because it says the work has started and the result is still owed, and neither does a reaction to an older message, or one to the newest message while an older one still waits for its answer. This works in your own chat with the agent. A reminder that was waiting to be sent is dropped once the message has its answer.

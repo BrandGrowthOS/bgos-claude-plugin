@@ -1,13 +1,13 @@
 --- a/frontend/electron-app/agent-browser/shim/hoai-browser-mcp.mjs
 +++ b/frontend/electron-app/agent-browser/shim/hoai-browser-mcp.mjs
-@@ -271,2 +271,6 @@
+@@ -275,2 +275,6 @@
  const relayToolLists = new Map();
 +// Between turns this stdio connection can repeat only the list it already showed.
 +// This snapshot carries no sender context and is never used to route a call.
 +let advertisedTools = [OFFLINE_TOOL];
 +let retryListChange = false;
  let clientInfo = null;
-@@ -348,3 +352,13 @@
+@@ -352,3 +356,13 @@
      const headers = recipient ? { "X-BGOS-Acting-User": context.actingUserId } : {};
 -    return Object.freeze({ valid: true, clientId, actingUserId: context.actingUserId, headers: Object.freeze(headers), recipient });
 +    // Only the signed context at admission can name the calling turn.
@@ -22,11 +22,11 @@
 +    const basisUntil = basis && tap ? (Number.isFinite(named.until) ? named.until : -Infinity) : null;
 +    return Object.freeze({ valid: true, clientId, actingUserId: context.actingUserId, headers: Object.freeze(headers), recipient, basis, basisUntil, mixedTurn });
    } catch { return CONTEXT_REFUSAL; }
-@@ -352,2 +366,3 @@
+@@ -356,2 +370,3 @@
  const relayClientId = context => context?.clientId || CLIENT_ID;
 +const turnBasis = context => context?.basis && !(typeof context.basisUntil === "number" && Date.now() > context.basisUntil) ? context.basis : null;
  
-@@ -374,4 +389,6 @@
+@@ -378,4 +393,6 @@
  function setMode(next) {
 -  if (next === mode) return;
 +  if (next === mode && !retryListChange) return;
@@ -34,39 +34,39 @@
 +  advertisedTools = null;
 +  retryListChange = false;
    write({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
-@@ -554,2 +571,3 @@
+@@ -558,2 +575,3 @@
    const clientId = relayClientId(context), scope = { assistantId: authority.assistantId, clientId, authority, waitMs: 0 };
 +  const call = () => ({ ...scope, message, basis: turnBasis(context) });
    let sent = false, dispatched = false, busySince = null, busyWait = BUSY_FIRST_WAIT_MS;
-@@ -558,3 +576,3 @@
+@@ -562,3 +580,3 @@
      const started = Date.now(); sent = true;
 -    let response = await profileFetch("/call", { ...scope, message }, signal, context, 8 * 1024 * 1024 + 64 * 1024);
 +    let response = await profileFetch("/call", call(), signal, context, 8 * 1024 * 1024 + 64 * 1024);
      for (;;) {
-@@ -577,3 +595,3 @@
+@@ -582,3 +600,3 @@
            busyWait = Math.min(BUSY_LONGEST_WAIT_MS, busyWait * 2);
 -          response = await profileFetch("/call", { ...scope, message }, signal, context, 8 * 1024 * 1024 + 64 * 1024); continue;
 +          response = await profileFetch("/call", call(), signal, context, 8 * 1024 * 1024 + 64 * 1024); continue;
          }
-@@ -717,3 +735,3 @@
+@@ -722,3 +740,3 @@
    if (authority) return profileSend(message, signal, context, authority, pending);
 -  const body = { clientId: relayClientId(context), message, waitMs: RELAY_WAIT_MS };
 +  const body = { clientId: relayClientId(context), message, waitMs: RELAY_WAIT_MS, basis: turnBasis(context) };
    if (RELAY.assistantId) body.assistantId = RELAY.assistantId;
-@@ -972,3 +990,4 @@
+@@ -981,3 +999,4 @@
  function resolveMode(context = readManagedContext()) {
 -  if (context?.valid === false) { setMode("offline"); return Promise.resolve({ mode: "offline", refusal: context }); }
 +  // Refuse this request without changing the host mode or triggering a probe.
 +  if (context?.valid === false) return Promise.resolve({ mode: "offline", refusal: context });
    const key = relayClientId(context);
-@@ -1003,4 +1022,5 @@
+@@ -1012,4 +1031,5 @@
  // While a host is missing, look for it so the tools appear without a request.
 +// Also retry a missed reconnect notice on the next live tick if the client stays idle.
  const probe = setInterval(() => {
 -  if (mode !== "offline" || !clientInfo) return;
 +  if ((mode !== "offline" && !retryListChange) || !clientInfo) return;
    if (!RELAY && !readDiscovery()) return;
-@@ -1090,5 +1110,22 @@
+@@ -1099,5 +1119,22 @@
  
 +function withTurnNotice(response) {
 +  const text = "This turn also carried someone else's message. If this does not go through, end your turn and ask your owner to send the request again on its own.";
@@ -90,11 +90,11 @@
 +    write(advise ? withTurnNotice(response) : response);
 +  };
    const reply = (result) => send({ jsonrpc: "2.0", id, result });
-@@ -1096,3 +1133,2 @@
+@@ -1105,3 +1142,2 @@
    const signal = entry?.controller.signal;
 -  const context = entry?.context ?? readManagedContext();
    const resolveRequestMode = async () => {
-@@ -1135,2 +1171,8 @@
+@@ -1155,2 +1191,8 @@
      const r = await resolveRequestMode();
 +    if (r.refusal === CONTEXT_REFUSAL) {
 +      // A reconnect can finish after the turn ends. If the client missed the new
@@ -103,7 +103,7 @@
 +      return reply({ tools: advertisedTools ?? [OFFLINE_TOOL] });
 +    }
      // Offline only because of the managed browser's own state on a browser that was reached (refusal.held: the host
-@@ -1168,3 +1210,3 @@
+@@ -1188,3 +1230,3 @@
    if (method === "tools/call") {
 -    if (refusesCompositeAction(params?.name, params?.arguments || {})) return reply({ content: [{ type: "text", text: FORM_CLICK_REQUIRED }], isError: true });
 +    if (context?.valid !== false && refusesCompositeAction(params?.name, params?.arguments || {})) return reply({ content: [{ type: "text", text: FORM_CLICK_REQUIRED }], isError: true });
