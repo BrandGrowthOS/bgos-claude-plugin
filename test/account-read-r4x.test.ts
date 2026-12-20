@@ -76,7 +76,8 @@ function rig(t: any, agents = [41], { sharedLog = true } = {}) {
       const s = await reader.read({ key: 'own', env: {}, cwd: home }, opts)
       return s.read && s.signedIn ? { read: true, account: s.account, readAt: s.readAt } : { read: false }
     },
-    restart: async (r: any, choice: string | null) => {
+    restart: async (r: any, choice: string | null, opts?: { publish: () => void }) => {
+      opts?.publish()
       restarts.push({ id: r.assistantId, choice })
       r.accountId = choice
       return true

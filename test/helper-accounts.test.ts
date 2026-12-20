@@ -65,6 +65,7 @@ function fixture(t: any, sessionAfterRestart?: UUID) {
         holds.count--
         return { started: false, wait: true }
       }
+      opts.publish?.()
       atLimit.push(opts.atLimit === true)
       restarts.push({ id: r.assistantId, choice, sessionId: r.sessionId })
       if (returns || choice === null) row.accountId = choice
@@ -870,6 +871,10 @@ test('a damaged registry cannot send free text in a status, profile id or reques
   state.targets = { computer: { choice: canary }, '41': { status: canary } }
   writeFileSync(path, JSON.stringify(state))
   assert.equal(JSON.stringify(await f.watcher.snapshot()).includes(canary), false)
+  state.status = state.targets[41].status = 'failed'
+  state.statusReason = state.targets[41].statusReason = canary
+  writeFileSync(path, JSON.stringify(state))
+  assert.equal(JSON.stringify(await f.watcher.snapshot()).includes(canary), false)
 })
 
 // ---- REVIEW-rvacctbuild.md, one test per watcher finding, each red on 46df4d1 ----
@@ -1019,7 +1024,8 @@ test('review #3: a safety hold on the rollback waits and rolls back, never aband
   let holdRollback = 1
   const watcher = createHelperAccounts({
     ...f.deps,
-    restart: async (r: any, choice: string | null) => {
+    restart: async (r: any, choice: string | null, opts?: { publish: () => void }) => {
+      opts?.publish()
       calls.push(choice)
       if (choice === b) return false // B starts and its verification fails
       if (holdRollback-- > 0) return { started: false, wait: true } // A must wait for activity to finish
@@ -1134,7 +1140,8 @@ test('verify D: a rollback held by a safety check gives up after its bounded wai
   const watcher = createHelperAccounts({
     ...f.deps,
     now: () => clock,
-    restart: async (_r: any, choice: string | null) => {
+    restart: async (_r: any, choice: string | null, opts?: { publish: () => void }) => {
+      opts?.publish()
       calls.push(choice)
       return choice === b ? false : { started: false, wait: true }
     },

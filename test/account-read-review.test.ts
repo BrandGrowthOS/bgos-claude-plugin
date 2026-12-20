@@ -53,7 +53,8 @@ function rig(t: any, agents = [41]) {
       return { signedIn: s.read && s.signedIn, usage: null, account: s.read ? s.account : null, readFailed: !s.read, readAt: s.readAt }
     },
     ownAccount: async () => ({ read: false }),
-    restart: async (r: any, choice: string | null) => {
+    restart: async (r: any, choice: string | null, opts?: { publish: () => void }) => {
+      opts?.publish()
       restarts.push({ id: r.assistantId, choice })
       r.accountId = choice
       return true

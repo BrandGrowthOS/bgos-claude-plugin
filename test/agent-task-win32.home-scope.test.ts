@@ -20,6 +20,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -204,6 +205,64 @@ test('the restart ladder\'s task tier from a scratch HOME never starts the owner
   assert.equal(host.calls.some((c) => c.startsWith('schtasks.exe')), false, 'nothing was started')
   assert.equal(host.instances.size, 0)
 })
+
+for (const change of ['new session', 'new daemon', 'legacy probe', 'rename retry', 'unchanged']) {
+  test(`account task: recheck after registration before /Run (${change})`, async () => {
+    const { fs, host } = world()
+    const row = {
+      assistantId: ID, home: SCRATCH, supervisor: 'service', launcherLive: false, stateDir: stateDir(SCRATCH),
+      service: { kind: 'schtasks', handle: SCRATCH_TASK, via: 'canonical-file', file: vbsOf(SCRATCH), home: SCRATCH },
+      pluginStateDir: `${SCRATCH}\\.bgos-plugin-state\\${ID}`, credentialsPath: `${SCRATCH}\\.bgos-agent\\credentials-${ID}.json`,
+    }
+    const pin = randomUUID(), other = randomUUID(), at = Date.now()
+    const file = row.stateDir + '\\session-id'
+    fs.writeFile(file, pin)
+    const seed = () => host.seed.task(SCRATCH_TASK, vbsOf(SCRATCH), { description: `HOAI agent ${ID}, installed from home=${SCRATCH}` })
+    if (change === 'legacy probe' || change === 'rename retry') seedOldTask(host, fs, SCRATCH, false)
+    else {
+      fs.writeFile(vbsOf(SCRATCH), "' scratch launcher\r\n")
+      seed()
+    }
+    const order: string[] = []
+    const exec = async (command: string, args: readonly string[]) => {
+      const action = args.at(-1)!
+      order.push(action)
+      if (action === OLD_TASK && change === 'rename retry') {
+        host.tasks.delete(OLD_TASK)
+        seed()
+      }
+      const answer = await host.exec(command, args)
+      if ((action === 'probe' && (change === 'new session' || change === 'new daemon' ||
+          (change === 'rename retry' && host.tasks.has(SCRATCH_TASK)))) ||
+          (action === 'probe-legacy' && change === 'legacy probe')) {
+        if (change !== 'new daemon') fs.writeFile(file, other)
+        fs.writeFile(row.pluginStateDir + '\\agent-state.json', JSON.stringify({
+          schemaVersion: 1, assistantId: ID, pid: 202, sessionId: fs.readFile(file), updatedAt: new Date(at).toISOString(),
+          turnInFlight: true, pendingMessages: 1, pendingPermissions: 1, activeOperations: 0, turnSignal: 'hooks',
+        }))
+      }
+      return answer
+    }
+    const result = await restartAgent(row, {
+      platform: 'win32', fs, exec, now: () => at, pidAlive: pid => pid === 202,
+      accountRestart: {
+        sessionId: pin, stopped: true, state: null, limitAtMs: null, ownerDeliveredAtMs: null,
+        readTranscript: () => ({ lastRecordComplete: true, ownerDeliveredAtMs: null, error: null }),
+        publish: () => { order.push('publish'); queueMicrotask(() => order.push('microtask')) },
+      },
+    })
+    assert.equal(host.startsOf(row.stateDir), change === 'unchanged' ? 1 : 0)
+    if (change === 'unchanged') {
+      assert.equal(result.ok, true)
+      assert.deepEqual(order, ['probe', 'publish', SCRATCH_TASK, 'microtask'])
+    } else {
+      assert.equal(result.wait, true)
+      assert.equal(result.message, change === 'new daemon' ? 'daemon_changed' : 'session_changed')
+      assert.deepEqual(order, change === 'rename retry' ? ['probe', 'probe-legacy', 'publish', OLD_TASK, 'microtask', 'probe']
+        : change === 'legacy probe' ? ['probe', 'probe-legacy'] : ['probe'])
+    }
+  })
+}
 
 test('this HOME\'s own name recording another HOME is refused, never replaced: install, start and uninstall leave it as it is, and no launcher is written', async () => {
   const { fs, host } = world()

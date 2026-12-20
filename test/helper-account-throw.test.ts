@@ -33,7 +33,8 @@ function fixture(t: any) {
     inventory: async () => [row],
     measure: async (account: any) => ({ readAt: clock.at, ...(readings.get(account.id) ?? { signedIn: false, usage: null }) }),
     ownAccount: async () => ({ readAt: clock.at, read: true, account: seatToken('seat-own') }),
-    restart: async (_r: any, choice: string | null) => {
+    restart: async (_r: any, choice: string | null, opts?: { publish: () => void }) => {
+      opts?.publish()
       row.accountId = choice // the agent now runs on the new login
       hooks.afterRestart?.()
       return true
