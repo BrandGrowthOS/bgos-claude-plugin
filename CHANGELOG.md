@@ -18,7 +18,7 @@ When Claude Code copies a conversation during a move to a saved account, the Hel
 
 An agent can no longer stay off in silence after a restart on a Mac or on Linux. Before it starts an agent, HOAI checks that no other session is already running in the agent's folder. If one of those checks hung, the agent stayed off, its log said nothing, and a stop was ignored until the check ended. Now each check has a time limit, the log says which one is slow, and a stop works at once. HOAI also looks up all running sessions in one go instead of one by one.
 
-A check that gave no answer is never taken as "nobody is here", so a second session cannot start beside a running one. After about five minutes HOAI reports that the agent is not started, and it keeps trying.
+A check that gave no answer is never taken as "nobody is here", so a second session cannot start beside a running one. That includes an answer that could not be saved, as on a full disk, and a process list that came back empty. After about five minutes HOAI reports that the agent is not started, and it keeps trying, and the HOAI Helper's checkup names that case instead of calling the agent simply not running.
 
 Until now the start script was written only when an agent was installed, so an update never reached it. The HOAI Helper now replaces it on agents it keeps running, without restarting them: the next start uses the new one. A start script you changed by hand is left as it is, and the Helper's log names it.
 
