@@ -2,6 +2,14 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.68
+
+An agent can no longer stay off in silence after a restart on a Mac or on Linux. Before it starts an agent, HOAI checks that no other session is already running in the agent's folder. If one of those checks hung, the agent stayed off, its log said nothing, and a stop was ignored until the check ended. Now each check has a time limit, the log says which one is slow, and a stop works at once. HOAI also looks up all running sessions in one go instead of one by one.
+
+A check that gave no answer is never taken as "nobody is here", so a second session cannot start beside a running one. That includes an answer that could not be saved, as on a full disk, and a process list that came back empty. After about five minutes HOAI reports that the agent is not started, and it keeps trying, and the HOAI Helper's checkup names that case instead of calling the agent simply not running.
+
+Until now the start script was written only when an agent was installed, so an update never reached it. The HOAI Helper now replaces it on agents it keeps running, without restarting them: the next start uses the new one. A start script you changed by hand is left as it is, and the Helper's log names it.
+
 ## 0.92.67
 
 An agent that is already running when you change the Claude login on its computer no longer stays stuck. Claude Code asks "This session belongs to another account" the next time that agent gets a message, and the agent then waits. The HOAI Helper now sees that the login changed, or that a message has waited a minute while the agent did nothing at all, looks at that agent's screen and answers it the way it does at a start: "Copy to <the new login> and continue", then "Continue". The message is not lost: the agent goes on with it, on the new login, with its chat, and once the session is seen to come up it tells you so in its chat. This works on Windows, Mac and Linux, for the agents the Helper keeps running. An agent busy with a long turn is not looked at.
