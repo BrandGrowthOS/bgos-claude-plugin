@@ -8,6 +8,7 @@ import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 
 import { laneChildEnv, lineSplitter, spawnStreamJson, userMessageLine } from '../lib/stream-json-child.ts'
+import { applyBrainEnv, BRAIN_ENV_KEYS } from '../lib/claude-code-brain.mjs'
 
 const networkEnv = {
   HTTPS_PROXY: 'http://user:fake-proxy-password@secure-proxy.invalid:8080',
@@ -120,6 +121,49 @@ test('a lane child never inherits the daemon BGOS credentials or its terminal', 
     TMUX_PANE: '%1',
   })
   assert.deepEqual(env, { PATH: '/bin', HOME: '/h' })
+})
+
+test('only an owner fork keeps the local provider transport and model choices in a real child', async (t) => {
+  const env: Record<string, string> = {}
+  applyBrainEnv(env, { source: 'provider', modelId: 'test/model' }, {
+    local: { baseUrl: 'http://127.0.0.1:42000', authToken: 'hoai-local-test' },
+  })
+  const parent = process.env
+  const otherLogins = Object.fromEntries(BRAIN_ENV_KEYS.filter(name => !(name in env)).map(name => [name, 'test-account']))
+  for (const ownerFork of [false, true]) {
+    let child: ReturnType<typeof spawnStreamJson>
+    try {
+      process.env = {
+        ...env, ...otherLogins, PATH: parent.PATH, HOME: parent.HOME, BGOS_PAIRING_TOKEN: 'test-pairing',
+      }
+      const options = { cwd: process.cwd(), ownerFork }
+      child = spawnStreamJson(process.execPath, ['-e', 'process.stdout.write(JSON.stringify(process.env))'], options)
+      t.after(() => child.kill('SIGKILL'))
+    } finally {
+      process.env = parent
+    }
+    let output = ''
+    child.onStdout(chunk => { output += chunk })
+    assert.equal(await new Promise(done => child.onExit(done)), 0)
+    const actual = JSON.parse(output)
+    for (const [key, value] of Object.entries(env)) assert.equal(actual[key], ownerFork ? value : undefined, key)
+    assert.equal(actual.BGOS_PAIRING_TOKEN, undefined)
+    if (ownerFork) {
+      for (const name of Object.keys(otherLogins)) assert.equal(actual[name], undefined, name)
+    }
+  }
+})
+
+test('a filtered or nonlocal provider bridge cannot start an owner fork on the account', () => {
+  const local = { HOAI_PROVIDER_BRIDGE: '1', ANTHROPIC_MODEL: 'test/model', ANTHROPIC_BASE_URL: 'http://127.0.0.1:41000', ANTHROPIC_AUTH_TOKEN: 'hoai-local-test' }
+  for (const broken of [
+    { ANTHROPIC_BASE_URL: '' }, { ANTHROPIC_AUTH_TOKEN: '' }, { ANTHROPIC_MODEL: '' },
+    { ANTHROPIC_BASE_URL: 'https://provider.invalid' }, { ANTHROPIC_AUTH_TOKEN: 'other' },
+  ]) {
+    assert.throws(() => laneChildEnv({ ...local, ...broken }, true), /provider/i)
+  }
+  const account = { ANTHROPIC_API_KEY: 'test-account' }
+  assert.deepEqual(laneChildEnv(account, true), account)
 })
 
 test('the child environment allows only runtime and explicit Claude authentication variables', () => {

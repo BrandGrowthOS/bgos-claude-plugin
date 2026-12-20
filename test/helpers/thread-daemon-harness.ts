@@ -27,6 +27,10 @@ import { Server as SocketServer } from 'socket.io'
 
 import { startFakeAnthropicApi, type FakeAnthropicApi } from './fake-anthropic-api.ts'
 import { KEYED_ASSISTANT_REFUSAL, threadReplyRefused } from './keyed-assistant-rule.ts'
+import { startBrainRelay } from '../../lib/brain-translator.mjs'
+import { applyBrainEnv } from '../../lib/claude-code-brain.mjs'
+import { ThreadsCliGate } from '../../lib/threads-cli.ts'
+import { sessionArgsFor } from '../../bin/hoai-core.mjs'
 
 const ROOT = join(import.meta.dirname, '..', '..')
 export const ASSISTANT_ID = 42
@@ -60,6 +64,8 @@ export interface DaemonHarness {
   folder: string
   mainSessionId: string
   mainTranscript: string
+  /** Launch a real turn using the same pin and transcript rule as hoai. */
+  runPinnedTurn(id: string, text: string): Promise<string>
   stateDir: string
   posts: Post[]
   /** Posts the stand in refused with a 403, as the server would. */
@@ -84,6 +90,8 @@ export interface DaemonHarness {
 
 export interface HarnessOptions {
   claude: string
+  /** Advertise on the first heartbeat, with the real CLI probe already cached. */
+  brain?: 'account' | 'provider'
   /** Refuse these thread replies with a 403 even though they pass the server's rule. */
   refuseThreadReply?: (body: Record<string, unknown> | null) => boolean
   /** Bytes of extra history appended to the main transcript (a long lived agent). */
@@ -258,13 +266,29 @@ export async function startDaemonHarness(opts: HarnessOptions): Promise<DaemonHa
   git(['add', '-A'])
   git(['commit', '-q', '-m', 'first'])
 
-  const cliEnv = {
+  const cliEnv: Record<string, string> = {
     PATH: [dirname(opts.claude), dirname(BUN), dirname(process.execPath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
     HOME: home,
     CLAUDE_CONFIG_DIR: configDir,
+    TMPDIR: root,
     ANTHROPIC_API_KEY: 'sk-ant-test-not-a-real-key',
     ANTHROPIC_BASE_URL: api.url,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+  }
+  const relay = opts.brain === 'provider'
+    ? await startBrainRelay({ upstreamBase: api.url, upstreamKey: 'fixture-only-provider-credential' })
+    : null
+  if (relay) {
+    const { url: baseUrl, localToken: authToken } = relay
+    applyBrainEnv(cliEnv, { source: 'provider', modelId: 'example/test-model' }, {
+      local: { baseUrl, authToken },
+    })
+  }
+  if (opts.brain) {
+    await new ThreadsCliGate({
+      claudePath: () => opts.claude,
+      cachePath: join(home, '.bgos-plugin-state', 'threads-cli-probe.json'),
+    }).ready()
   }
 
   // The main session: one real turn in the agent folder.
@@ -332,6 +356,13 @@ export async function startDaemonHarness(opts: HarnessOptions): Promise<DaemonHa
     folder,
     mainSessionId,
     mainTranscript,
+    async runPinnedTurn(id, text) {
+      const args = sessionArgsFor(id, existsSync(join(projectDir, `${id}.jsonl`)))
+      const { stdout } = await promisify(execFile)(opts.claude, ['-p', text, '--output-format', 'json', ...args], {
+        cwd: folder, env: cliEnv, timeout: 60_000, encoding: 'utf8',
+      })
+      return JSON.parse(stdout).session_id
+    },
     stateDir: join(home, '.bgos-agent', String(ASSISTANT_ID), 'threads'),
     posts,
     refused,
@@ -363,6 +394,7 @@ export async function startDaemonHarness(opts: HarnessOptions): Promise<DaemonHa
     close: async () => {
       await client.close().catch(() => {})
       await new Promise<void>((resolve) => io.close(() => resolve()))
+      await relay?.close()
       await api.close()
       if (mainProcess) stopTree(mainProcess, root)
       // A lane worktree is a folder git knows; the temp root goes as a whole.

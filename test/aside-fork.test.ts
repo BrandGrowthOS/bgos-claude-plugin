@@ -43,14 +43,14 @@ const init = (id: string) => ({ type: 'system', subtype: 'init', session_id: id 
 const delta = (text: string) => ({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } })
 
 function rig(over: Partial<AsideDeps> = {}) {
-  const spawned: Array<{ command: string; args: string[]; cwd: string; child: FakeChild }> = []
+  const spawned: Array<{ command: string; args: string[]; cwd: string; ownerFork?: boolean; child: FakeChild }> = []
   const deltas: Array<[number, string]> = []
   const unlinked: string[] = []
   const timers: Array<{ fn: () => void; ms: number; cleared: boolean }> = []
   const deps: AsideDeps = {
     spawn: (command, args, opts) => {
       const child = new FakeChild()
-      spawned.push({ command, args, cwd: opts.cwd, child })
+      spawned.push({ command, args, cwd: opts.cwd, ownerFork: opts.ownerFork, child })
       return child
     },
     claudeBin: () => '/bin/claude',
@@ -114,6 +114,7 @@ test('it forks the main session in the main folder with the aside command and th
   assert.equal(s.command, '/bin/claude')
   assert.deepEqual(s.args, asideArgs({ mainSessionId: MAIN, emptyMcpConfigPath: MCP }))
   assert.equal(s.cwd, FOLDER)
+  assert.equal(s.ownerFork, true, 'a private aside uses the main brain')
   assert.equal(s.child.stdin, asidePrompt(input.question, input.quote, input.history))
   assert.equal(s.child.ended, true)
   s.child.frame(init(FORK))

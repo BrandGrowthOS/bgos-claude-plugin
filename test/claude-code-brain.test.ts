@@ -554,6 +554,36 @@ test('ISOLATION: a key the shell carried is not handed to a provider agent, and 
 
 // ---------------------------------------------------------------- a changed brain
 
+for (const brain of [{ source: 'account' }, OPENROUTER_BRAIN]) {
+  test(`/new on ${brain.source} starts a fresh pinned session every time and keeps the brain`, async () => {
+    const files = new Map<string, string>()
+    const marker = `${STATE('871')}/${RESTART_MARKER_FILE_NAME}`
+    const pin = `${STATE('871')}/${SESSION_ID_FILE_NAME}`
+    const pins: string[] = []
+    const run = launchAgent('871', files, fakeBackend({ '871': brain }), {}, async () => {
+      const id = files.get(pin)!
+      pins.push(id)
+      files.set(`${HOME}/.claude/projects/-agents-871/${id}.jsonl`, 'prior conversation')
+      if (pins.length === 5) return
+      files.set(marker, JSON.stringify({ reason: 'owner_reset' }))
+      const deadline = Date.now() + 3000
+      while (files.has(marker) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5))
+    })
+    assert.equal(await run.done, 0)
+    const starts = run.spawns.filter(s => s.file === 'claude')
+    assert.equal(new Set(pins).size, 5, 'four resets even inside the update restart budget window')
+    assert.equal(starts.length, pins.length)
+    for (const [i, { args, opts }] of starts.entries()) {
+      assert.deepEqual(args.slice(-2), ['--session-id', pins[i]])
+      assert.ok(!args.includes('--resume') && !args.includes('--continue'))
+      assert.equal(files.get(`${HOME}/.claude/projects/-agents-871/${pins[i]}.jsonl`), 'prior conversation')
+      assert.equal(opts.env!.ANTHROPIC_MODEL, brain.source === 'provider' ? OPENROUTER_BRAIN.modelId : undefined)
+      assert.equal(opts.env!.ANTHROPIC_AUTH_TOKEN, starts[0]!.opts.env!.ANTHROPIC_AUTH_TOKEN)
+      assert.equal(opts.env!.ANTHROPIC_BASE_URL, starts[0]!.opts.env!.ANTHROPIC_BASE_URL)
+    }
+  })
+}
+
 test('a brain that changed since the last start starts a fresh Claude Code session in the same folder; the same brain resumes', async () => {
   const files = new Map<string, string>()
   const oldPin = '11111111-1111-4111-8111-111111111111'

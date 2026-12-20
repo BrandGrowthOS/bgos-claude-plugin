@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.70
+
+Use `/new` in your main chat to start a fresh Claude Code session on the same account or provider. The agent keeps your files and the previous transcript. Only the owner can reset the session. A local command file called `new.md` cannot replace it.
+
+Private threads and By the way questions now use the same local provider connection and model as the main session. The provider key stays in the launcher. Groups and shared conversations still have no access to that connection.
+
 ## 0.92.69
 
 When a reaction is the whole answer, the agent is no longer reminded four minutes later to write a reply as well. A reaction to the message that is waiting ends its reminder. 👀 does not, because it says the work has started and the result is still owed, and neither does a reaction to an older message, or one to the newest message while an older one still waits for its answer. This works in your own chat with the agent. A reminder that was waiting to be sent is dropped once the message has its answer.

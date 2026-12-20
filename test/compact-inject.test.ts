@@ -29,6 +29,7 @@ test('allow-list is frozen and contains exactly the known fixed literals', () =>
   assert.ok(Object.isFrozen(INJECTABLE_LITERALS))
   assert.deepEqual(INJECTABLE_LITERALS, {
     compact: '/compact',
+    reset: '/clear',
     goalClear: '/goal clear',
   })
 })

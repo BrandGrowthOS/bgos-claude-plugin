@@ -56,6 +56,7 @@ export { GOAL_CONDITION_MAX }
 
 export const INJECTABLE_LITERALS = Object.freeze({
   compact: '/compact',
+  reset: '/clear',
   /** Stops a native goal. FIXED, no parameter: clearing is the same keystroke
    *  whatever the goal was, so the cap, the stall rule, a pause and an
    *  abandon all send this one constant. */
@@ -277,7 +278,7 @@ export function buildInjectionSteps(
  * The `--` is what makes the text SAFE to parameterise: without it tmux reads
  * a payload beginning with a dash as a flag of send-keys, so a condition like
  * "-r must still be handled" would be swallowed or refused. The fixed literals
- * never hit that (both begin with a slash) and they carry the separator too,
+ * never hit that (they begin with a slash) and they carry the separator too,
  * so there is one argv shape in this file rather than two.
  */
 function typeSteps(t: TmuxTarget, literal: string): InjectionStep[] {

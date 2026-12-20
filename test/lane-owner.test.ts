@@ -46,7 +46,7 @@ for (const [name, child] of [
   ['supervisor', (env: Record<string, string>) => supervisorEnv(env, backendUrl)],
   ['person lane through the supervisor', (env: Record<string, string>) => inherit(supervisorEnv(env, backendUrl))],
   ['person lane with an older supervisor', inherit],
-  ['group or thread lane', streamChildEnv],
+  ['group or other default stream child', streamChildEnv],
 ] as const) {
   test(`${name} excludes the owner bridge and preserves ordinary Claude login settings`, () => {
     const login = { ANTHROPIC_BASE_URL: 'https://proxy.example', ANTHROPIC_AUTH_TOKEN: 'ordinary-login', CLAUDE_CONFIG_DIR: '/profile' }

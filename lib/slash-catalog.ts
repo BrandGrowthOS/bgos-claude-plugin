@@ -24,11 +24,11 @@
 // advertised CONDITIONALLY, per daemon, via catalogForCapabilities: ON only
 // when the injection capability was detected at boot. BUILTIN_COMMANDS
 // itself still never contains /compact, and the invariant stands for every
-// other host-only command (/new stays unadvertised: no injection path for it
-// yet, documented future work).
+// other host-only command. The daemon handles /new through the agent's
+// launcher or the CLI's own /clear in a tmux pane.
 
 import { STEER_COMMAND_NAME, buildSteerDelivery } from './steer.ts'
-import { isOwnerSender, readSlashSender } from './daemon-command-sender.ts'
+import { isOwnerSender, readSlashSender, statesNonMainChat } from './daemon-command-sender.ts'
 
 export interface SlashCommandEntry {
   command: string
@@ -92,6 +92,8 @@ export interface SlashCommandPayload {
 
 export type SlashCommandRoute =
   | { kind: 'not_slash' }
+  | { kind: 'owner_reset' }
+  | { kind: 'reset_refused' }
   | { kind: 'compact'; commandName: string; commandArgs: string }
   | { kind: 'status'; commandName: string; commandArgs: string }
   // `/login` is answered by the daemon, because when the CLI is logged out the
@@ -211,6 +213,10 @@ function commandToken(raw: unknown): string {
 
 export function isReservedHostSlashCommand(raw: unknown): boolean {
   return commandToken(raw).toLowerCase() === 'compact'
+}
+
+export function isNewSlashCommand(raw: unknown): boolean {
+  return commandToken(raw).toLowerCase() === 'new'
 }
 
 /**
@@ -414,6 +420,28 @@ export interface SlashSpeaker {
 export function isOwnerSlashTurn(payload: unknown, speaker: SlashSpeaker | undefined): boolean {
   if (!speaker || speaker.fromHuman !== true) return false
   return isOwnerSender(readSlashSender(payload), speaker.ownerUserId)
+}
+
+// A room can stamp even the owner as its author. Poll rows may omit the
+// chat kind, so the daemon also checks its main chat list before acting.
+function mayResetSession(payload: SlashCommandPayload, speaker?: SlashSpeaker): boolean {
+  if (speaker?.fromHuman !== true || statesNonMainChat(payload)) return false
+  const sender = readSlashSender(payload)
+  if (!isOwnerSender(sender, speaker.ownerUserId)) return false
+  const row = payload as Record<string, unknown>
+  // Check both spellings when present. A nested owner stamp cannot
+  // overrule a conflicting room membership or a peer's identity.
+  const block = row.sender && typeof row.sender === 'object' ? row.sender as Record<string, unknown> : {}
+  const ids = [row.senderUserId, row.sender_user_id, block.userId, block.user_id]
+  const roles = [row.senderRelationship, row.sender_relationship, block.relationship]
+  const types = [row.senderType, row.sender_type, typeof row.sender === 'string' ? row.sender : null]
+  return ids.every(id => id == null || (typeof id === 'string' && id.trim() === sender.userId)) &&
+    roles.every(role => role == null || (typeof role === 'string' && role.trim() === 'owner')) &&
+    types.every(type => type == null || type === 'user' || type === 'human') &&
+    row.senderAssistantId == null && row.sender_assistant_id == null &&
+    row.agentOrigin == null && row.agent_origin == null &&
+    row.peerConversationId == null && row.peer_conversation_id == null &&
+    row.groupContext == null && row.group_context == null
 }
 
 /**
@@ -637,6 +665,11 @@ export function routeSlashCommand(input: {
     ? fallback?.commandArgs ?? ''
     : String(commandArgs)
 
+  // Neither result forwards a command body or its arguments to the model.
+  if (isNewSlashCommand(commandName)) {
+    return mayResetSession(input.payload, input.speaker) ? { kind: 'owner_reset' } : { kind: 'reset_refused' }
+  }
+
   if (isReservedHostSlashCommand(commandName)) {
     return { kind: 'compact', commandName, commandArgs: resolvedArgs }
   }
@@ -688,7 +721,7 @@ export function routeSlashCommand(input: {
 /**
  * Merge discovery tiers while preserving builtin display order. Later tiers
  * win, including a project or user command that intentionally shadows a
- * builtin. Compact always remains reserved for the daemon path.
+ * builtin. The daemon reserves compact, steer and new across all tiers.
  */
 export function mergeSlashCommandCatalog(
   builtins: readonly SlashCommandEntry[],
@@ -709,7 +742,7 @@ export function mergeSlashCommandCatalog(
       // /steer is reserved like /compact: a discovered command of that name
       // would put `steer` in the catalog on an install that cannot interrupt,
       // and the app would offer Steer over a mechanism that only queues.
-      if (!name || isReservedHostSlashCommand(name) || isSteerSlashCommand(name)) continue
+      if (!name || isReservedHostSlashCommand(name) || isSteerSlashCommand(name) || isNewSlashCommand(name)) continue
       byName.set(name, entry)
     }
   }
@@ -834,6 +867,12 @@ export const DAEMON_STATUS_COMMAND: SlashCommandEntry = {
   scope: 'all',
 }
 
+export const DAEMON_NEW_COMMAND: SlashCommandEntry = {
+  command: '/new',
+  description: 'Start a fresh conversation in this chat (owner only)',
+  scope: 'all',
+}
+
 /**
  * The sign-in the daemon performs itself (lib/auth-login.ts). /login was
  * REMOVED from BUILTIN_COMMANDS on 2026-08-30 because a model cannot perform
@@ -864,6 +903,7 @@ export function catalogForCapabilities(opts: {
   return [
     ...BUILTIN_COMMANDS,
     DAEMON_STATUS_COMMAND,
+    DAEMON_NEW_COMMAND,
     ...(opts.daemonLogin ? [DAEMON_LOGIN_COMMAND] : []),
     ...(opts.remoteCompact ? [REMOTE_COMPACT_COMMAND] : []),
     ...(opts.steer ? [DAEMON_STEER_COMMAND] : []),

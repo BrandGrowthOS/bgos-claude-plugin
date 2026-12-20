@@ -5,8 +5,8 @@ import { readFileSync } from 'node:fs'
  * is the restart authority for interactive sessions (Windows included), so
  * this suite pins: normal exits stay exactly as before (no relaunch), a
  * restart marker SIGTERMs the child and relaunches resuming the agent's OWN
- * pinned session (identity-safe, never --continue), marker contents are never
- * read, the 3-per-hour budget, the stale-marker sweep at start, the singleton
+ * pinned session (identity-safe, never --continue), markers cannot supply
+ * commands, the 3-per-hour update budget, the stale-marker sweep at start, the singleton
  * guard, never-leave-dead recovery, the dev-channels gate auto-accept, and
  * supervisor.json lifecycle.
  *
@@ -355,7 +355,7 @@ class FakeChild extends EventEmitter {
   }
 }
 
-function loopHarness(opts: { markerBudgetUsed?: number[]; now?: () => number } = {}) {
+function loopHarness(opts: { markerBudgetUsed?: number[]; now?: () => number; keepMarker?: boolean } = {}) {
   const files = new Map<string, string>()
   const spawns: FakeChild[] = []
   const prints: string[] = []
@@ -382,7 +382,7 @@ function loopHarness(opts: { markerBudgetUsed?: number[]; now?: () => number } =
         files.set(p, content)
         return true
       },
-      removeFile: (p: string) => files.delete(p),
+      removeFile: (p: string) => { if (p !== MARKER_PATH || !opts.keepMarker) files.delete(p) },
       pollMs: 5,
       print: (line: string) => prints.push(line),
       // Deterministic pins; hasExpect:false keeps the direct claude spawn so the
@@ -493,6 +493,36 @@ test('superviseClaude: a marker relaunch of a session with NO transcript creates
   await new Promise((resolve) => setTimeout(resolve, 30))
   assert.equal(h.spawns.length, 2)
   h.spawns[1]!.exit(0)
+  assert.equal(await done, 0)
+})
+
+test('/new cannot loop if its marker cannot be consumed', async () => {
+  const h = loopHarness({ keepMarker: true })
+  const done = h.run(BASE_ARGS)
+  await waitUntil(() => h.spawns.length === 1, 'first spawn')
+  h.files.set(MARKER_PATH, JSON.stringify({ reason: 'owner_reset' }))
+  await new Promise(resolve => setTimeout(resolve, 40))
+  h.files.delete(MARKER_PATH)
+  h.spawns.at(-1)!.exit(0)
+  await done
+  assert.equal(h.spawns.length, 1)
+})
+
+test('/new keeps a fresh daemon pin but never resumes an existing transcript, even after a racing repin', async () => {
+  const h = loopHarness()
+  const done = h.run(BASE_ARGS)
+  await waitUntil(() => h.spawns.length === 1, 'first spawn')
+  const ask = async (pin: string, n: number) => {
+    h.files.set(SESSION_ID_PATH, pin)
+    h.files.set(MARKER_PATH, JSON.stringify({ reason: 'owner_reset', args: ['--resume', UUIDS[0]] }))
+    await waitUntil(() => h.spawns.length === n, 'owner reset')
+    return h.spawns[n - 1]!.args
+  }
+  assert.deepEqual(await ask(UUIDS[3]!, 2), [...BASE_ARGS, '--session-id', UUIDS[3]])
+  h.files.set(sessionTranscriptPath(POSIX_HOME, '/agents/athena', UUIDS[0]!), '{}')
+  assert.deepEqual(await ask(UUIDS[0]!, 3), [...BASE_ARGS, '--session-id', UUIDS[1]])
+  assert.equal(h.files.get(SESSION_ID_PATH), UUIDS[1])
+  h.spawns[2]!.exit(0)
   assert.equal(await done, 0)
 })
 

@@ -154,7 +154,7 @@ function startAside(input: AsideInput, deps: AsideDeps, mainId: string, claude: 
       fn()
     }
 
-    const child = deps.spawn(claude, args, { cwd: deps.mainFolder })
+    const child = deps.spawn(claude, args, { cwd: deps.mainFolder, ownerFork: true })
     const forkFile = (): string | null =>
       forkId ? sessionTranscriptPath(deps.home, deps.mainFolder, forkId, deps.configDir) : null
     let markExited: () => void = () => {}

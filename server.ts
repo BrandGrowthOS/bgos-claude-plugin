@@ -295,6 +295,7 @@ import {
   type SlashCommandEntry,
   type SlashCommandRoute,
 } from './lib/slash-catalog.js'
+import { requestOwnerReset } from './lib/owner-reset.js'
 import {
   RestingWatcher,
   resolveRestingTick,
@@ -2695,6 +2696,60 @@ async function tmuxTargetAlive(t: TmuxTarget): Promise<boolean> {
   }
 }
 
+// Leave follow-ups for the new session between the marker write and the
+// launcher's next poll. A stopped launcher must not hold delivery forever.
+let resetPendingUntil = 0
+function ownerResetPending(): boolean {
+  return Date.now() < resetPendingUntil
+}
+
+function handleOwnerReset(chatId: string, messageId: number, kind: 'owner_reset' | 'reset_refused', sentDate: unknown): void {
+  if (!chatId || !channelArmed || !lockHeld || updateDrainMode) return
+  void trackMessageOperation(async () => {
+    const reply = (text: string) => sendDaemonText(chatId, text)
+    // Chat history can omit the group context. Require a positive main
+    // chat match as well as the route's per-message author proof.
+    if (kind === 'reset_refused' || !mainChatIds.includes(chatId) || chatOwnership.isOthers(chatId) ||
+        groupChatIds.has(chatId) || meetingChatIds.has(chatId) || peerSideThreadChats.has(chatId)) {
+      return reply("Only the owner can use /new in this agent's main chat.")
+    }
+    const result = requestOwnerReset({
+      home: homedir(), assistantId: ASSISTANT_ID, messageId, sentDate, now: Date.now(),
+      alive: defaultPidAlive, read: readTextOrNull, write: writeTextAtomic,
+      remove: (path) => rmSync(path, { force: true }),
+    })
+    if (result === 'duplicate' || result === 'stale') return
+    if (result === 'failed') return reply('I could not save the /new request. Please try again.')
+    if (result === 'restarting') {
+      resetPendingUntil = Date.now() + 30_000
+      return reply('Starting a fresh session in this chat. Your files and previous conversation are saved.')
+    }
+    // A plain claude running in tmux has no hoai launcher to restart it.
+    // Only the fixed /clear literal can reach the pane, never chat text.
+    const target = compactTarget
+    if (!target) return reply('I cannot reset this terminal remotely. Run /clear in Claude Code or start the agent with hoai --new.')
+    if (compactInFlight || goalInjectionsInFlight || modelEffortControl.busy || pendingPermissions.size) {
+      return reply('The terminal is busy. Try /new again when it is free.')
+    }
+    compactInFlight = true
+    try {
+      await steerGate.pressDone()
+      if (!await tmuxTargetAlive(target) || !channelArmed || !lockHeld) {
+        return reply('I could not reach this session for /new. Please try again.')
+      }
+      for (const step of buildInjectionSteps(target, 'reset')) {
+        if (step.delayMsBefore) await sleepMs(step.delayMsBefore)
+        await execFileAsync(step.argv[0]!, step.argv.slice(1), { timeout: 5_000 })
+      }
+      return reply('I sent /clear to Claude Code to start a fresh session.')
+    } catch {
+      return reply('I could not send /clear to Claude Code. Check the agent terminal before retrying /new.')
+    } finally {
+      compactInFlight = false
+    }
+  }).catch(err => log(`/new failed: ${err}`))
+}
+
 // WS and poll can both deliver the same slash_command message; injecting
 // twice would compact twice. Dedupe on message id (bounded).
 const handledCompactMsgIds = new Set<string>()
@@ -4143,11 +4198,9 @@ const mcp = new Server(
       'type `/`, the app shows an autocomplete picker populated from the catalog',
       'this plugin syncs on boot (built-in commands like `/help`, `/plan` and',
       '`/status`, plus your user/project/plugin commands).',
-      '`/clear` and `/cost` are NOT in that catalog and have not been since',
-      '0.31: nothing here can reset a context window or read client-side',
-      'accounting, and both used to produce a confident answer that was false.',
-      'If a user asks for either, say plainly that it is a terminal command you',
-      'cannot run from a chat.',
+      'The plugin handles `/new` directly. Only the owner can use it in the',
+      'main chat to start a fresh session. You cannot clear your own context.',
+      '`/clear` and `/cost` are terminal commands.',
       '',
       'A slash-command turn arrives as a `<channel source="bgos">` event with',
       '`meta.event_type = "slash_command"`, the selected command and arguments,',
@@ -14192,6 +14245,7 @@ async function pollChat(chatId: string): Promise<void> {
       ? ordered.reduce((id, row) => pollStoredSenderOf(row) === 'assistant' ? row.message.id : id, 0)
       : 0
     for (const { row: msg, edit } of deliveries) {
+      if (ownerResetPending()) throw new Error('poll paused for /new')
       if (humanMessageEdits.isDeleted({ chatId, messageId: msg.message.id })) continue
       if (edit) {
         const view = viewStreamMessage({ seq: 0, kind: 'message_edited', chatId: Number(chatId), messageId: msg.message.id, payload: msg as unknown as Record<string, unknown> }, ASSISTANT_ID)
@@ -14449,6 +14503,10 @@ async function pollChat(chatId: string): Promise<void> {
         // Owner only commands (/permissions, /hooks, ...) edit nothing for anyone else.
         speaker: { ownerUserId: USER_ID, fromHuman: pollFromHuman },
       })
+      if (slashRoute.kind === 'owner_reset' || slashRoute.kind === 'reset_refused') {
+        handleOwnerReset(chatId, msg.message.id, slashRoute.kind, msg.message.sentDate)
+        continue
+      }
 
       // Remote /compact is handled by the daemon and never forwarded to the
       // model. The shared route recognizes it from either structured fields or
@@ -17666,6 +17724,7 @@ const sessionPinKeeper = new SessionPinKeeper({
   log,
 })
 function checkSessionPin(): void {
+  if (ownerResetPending()) return
   const holdsChannel = channelArmed && lockHeld
   sessionPinKeeper.check(
     {
@@ -18708,6 +18767,7 @@ async function forwardStreamInbound(
   isSystem: boolean,
   transport: 'stream' | 'poll' = 'stream',
 ): Promise<void> {
+  if (ownerResetPending()) throw new Error('stream paused for /new')
   // Group threads: a group's message goes to its own lane first.
   if (routeGroupStreamView(view, transport)) return
   // The second lock (person lanes), on the stream as on the socket and poll.
@@ -18851,6 +18911,10 @@ async function forwardStreamInbound(
       // Owner only commands (/permissions, /hooks, ...) edit nothing for anyone else.
       speaker: { ownerUserId: USER_ID, fromHuman: streamFromHuman },
     })
+    if (slashRoute.kind === 'owner_reset' || slashRoute.kind === 'reset_refused') {
+      handleOwnerReset(chatId, view.messageId, slashRoute.kind, view.sentDate)
+      return
+    }
     if (slashRoute.kind === 'compact') {
       // A replayed /compact targets a session state that no longer exists;
       // the poll path consumes stale backlog compacts the same way.
@@ -20444,6 +20508,7 @@ function connectWebsocket(): void {
   // above and the stream-stamped apply. Hoisted declaration so the handler
   // registration can precede it.
   function deliverWsInbound(payload: any, emailSaves?: Array<EmailFileSave | null>): void {
+    if (ownerResetPending()) return
     // The other half of the stand-down. The poll tick is gated in main(), but
     // the WebSocket is the primary delivery path while it is healthy and it
     // bumps the same shared cursor, so a daemon that has lost the pairing lock
@@ -20717,6 +20782,10 @@ function connectWebsocket(): void {
         // Owner only commands (/permissions, /hooks, ...) edit nothing for anyone else.
         speaker: { ownerUserId: USER_ID, fromHuman: wsFromHuman },
       })
+      if (slashRoute.kind === 'owner_reset' || slashRoute.kind === 'reset_refused') {
+        handleOwnerReset(chatId, messageId, slashRoute.kind, payload?.sentDate ?? payload?.sent_date ?? Date.now())
+        return
+      }
       // Remote /compact is daemon handled and never forwarded to the model.
       // This check precedes the empty content guard, matching the poll path.
       // Message id dedupe covers dual delivery when the boot poll redelivers
@@ -21607,7 +21676,7 @@ async function discoverSlashCommands(): Promise<SlashCommandEntry[]> {
 
   // Priority from lower to higher is builtin, marketplace, cache, user, then
   // project. The pure merge keeps builtin ordering while retaining the winning
-  // higher priority entry and always reserves compact for the daemon.
+  // higher priority entry and reserves compact, steer and new for the daemon.
   return mergeSlashCommandCatalog(
     builtinCatalog,
     [marketplace, cache, user, project],

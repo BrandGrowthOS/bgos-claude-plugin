@@ -1276,20 +1276,20 @@ export function decideMarkerRelaunch(relaunchesAt, now, max = MAX_RELAUNCHES_PER
 }
 
 /**
- * Whether a restart marker was written for a saved brain (server.ts
- * actOnBrainFrame writes `reason: 'brain_changed'`). Such a relaunch is a
- * person's Save, not an update, so it is outside the marker budget (review
- * rvproviderfix3 F1): the daemon writes one per saved version only. Any other
- * body, junk included, is an ordinary marker.
+ * A saved brain and an owner's /new are explicit actions, outside the
+ * automatic update budget. No marker can supply argv or a session id.
  * @param {string | null | undefined} raw
- * @returns {boolean}
  */
-export function isBrainRestartMarker(raw) {
+function restartReason(raw) {
   try {
-    return JSON.parse(String(raw ?? ''))?.reason === 'brain_changed'
-  } catch {
-    return false
-  }
+    const reason = JSON.parse(String(raw ?? ''))?.reason
+    if (reason === 'brain_changed' || reason === 'owner_reset') return reason
+  } catch {}
+  return 'update'
+}
+
+export function isBrainRestartMarker(raw) {
+  return restartReason(raw) === 'brain_changed'
 }
 
 /**
@@ -2470,12 +2470,11 @@ export function hostHasExpect({ platform, env = process.env, exists = existsSync
  * service exists.
  *
  * Guarantees:
- *   - marker CONTENTS are ignored, existence only, so the marker can never
- *     carry commands (and a stale marker from a previous run is consumed
- *     before the first spawn, never acted on);
+ *   - only the two owner actions above change how a marker is handled.
+ *     A stale marker from a previous run is consumed before the first spawn.
  *   - a child exit WITHOUT a marker is a normal exit, no relaunch, exactly
  *     today's behavior;
- *   - at most MAX_RELAUNCHES_PER_WINDOW marker relaunches per rolling hour,
+ *   - at most MAX_RELAUNCHES_PER_WINDOW update relaunches per rolling hour,
  *     then supervision stops (printed) and the session runs on to a normal
  *     exit;
  *   - supervisor.json is written at start and removed on the way out, and
@@ -3749,7 +3748,7 @@ export async function superviseClaude(args, opts = {}) {
   // abandoned pin on disk: that one id is never taken back, because resuming
   // it is the one thing --new must not do. The deferred fresh-retry pin is
   // untouched: until it commits, the file still names the previous session.
-  const abandonedPin = startFresh && !pinnedId ? String(readFile(sessionIdPath) ?? '').trim() : ''
+  let abandonedPin = startFresh && !pinnedId ? String(readFile(sessionIdPath) ?? '').trim() : ''
   const rereadPin = () => {
     const onDisk = String(readFile(sessionIdPath) ?? '').trim()
     if (isSessionIdLike(onDisk) && onDisk !== abandonedPin) pinnedId = onDisk
@@ -3790,6 +3789,7 @@ export async function superviseClaude(args, opts = {}) {
       // Set only by the restart marker (the app, a plugin update): hoai's own
       // health relaunch is no sign that the CLI underneath changed.
       let markerRestart = false
+      let ownerReset = false
       // False once this launch's claude has exited: a late helper exit or check is not about it.
       let live = true
       const startedAt = now()
@@ -4027,16 +4027,17 @@ export async function superviseClaude(args, opts = {}) {
       const poller = setInterval(() => {
         if (restartRequested || !childRef) return
         if (!exists(markerPath)) return
-        // A person pressed Save on a new brain: never counted against the cap,
-        // and never held back by it (review rvproviderfix3 F1).
-        const brainSaved = isBrainRestartMarker(readFile(markerPath))
-        if (exhausted && !brainSaved) {
+        const reason = restartReason(readFile(markerPath))
+        if (exhausted && reason === 'update') {
           // The cap is per rolling hour: the marker waits until the hour frees.
           if (!decideMarkerRelaunch(relaunchesAt, now()).allow) return
           exhausted = false
         }
         removeFile(markerPath)
-        if (!brainSaved) {
+        // Unbudgeted owner actions must be consumable. A read-only marker
+        // would otherwise kill every successive child on its first poll.
+        if (reason !== 'update' && exists(markerPath)) return
+        if (reason === 'update') {
           const decision = decideMarkerRelaunch(relaunchesAt, now())
           relaunchesAt = decision.recent
           if (!decision.allow) {
@@ -4051,10 +4052,13 @@ export async function superviseClaude(args, opts = {}) {
         }
         restartRequested = true
         markerRestart = true
+        ownerReset = reason === 'owner_reset'
         print(
-          brainSaved
-            ? '[hoai] restart requested by the daemon; restarting claude on the brain that was just saved...'
-            : '[hoai] restart requested by the daemon; restarting claude to pick up the update...',
+          ownerReset
+            ? '[hoai] /new requested by the owner. Starting a fresh conversation...'
+            : reason === 'brain_changed'
+              ? '[hoai] restart requested by the daemon; restarting claude on the brain that was just saved...'
+              : '[hoai] restart requested by the daemon; restarting claude to pick up the update...',
         )
         try {
           endClaude(childRef)
@@ -4114,19 +4118,29 @@ export async function superviseClaude(args, opts = {}) {
         // rejected. An update, an unproven gate or a missing heartbeat is no verdict on the fresh
         // session, so it is the one relaunched, and its window starts again (board row 978da5db).
         // A pin the daemon rewrote meanwhile names the live session and wins, as everywhere.
-        let carried = windowPin && pinnedId === pinBefore ? windowPin : null
-        readSelection(carried || pinnedId, env.CLAUDE_CONFIG_DIR || null)
+        let carried = !ownerReset && windowPin && pinnedId === pinBefore ? windowPin : null
+        readSelection(ownerReset ? null : carried || pinnedId, env.CLAUDE_CONFIG_DIR || null)
         // The app's "Runs on" change arrives as this restart: a new brain is a new conversation.
         const brainAgain = await applyBrain()
         if (!brainAgain.ok) return EXIT_BRAIN_UNREADABLE
-        if (brainAgain.fresh) {
+        if (ownerReset) {
+          // The daemon already repinned so older launchers also start fresh.
+          // A pending recovery timer can still write the old id before exit.
+          // In that case use --new's rule, even if the pin cannot be written.
+          if (!pinnedId || pinnedId === pinBefore || pinnedId === windowPin || sessionExistsNow()) {
+            abandonedPin = pinnedId
+            pinnedId = freshPinnedSessionId({ path: sessionIdPath, writeFile, generateId })
+          }
+          pendingPin = null
+          if (exists(pendingPinPath)) removeFile(pendingPinPath)
+        } else if (brainAgain.fresh) {
           pinnedId = freshPinnedSessionId({ path: sessionIdPath, writeFile, generateId }) || pinnedId
           carried = null
           pendingPin = null
         }
         const sessionArgs = carried
           ? sessionArgsFor(carried, exists(sessionTranscriptPath(home, cwd, carried, env.CLAUDE_CONFIG_DIR)))
-          : sessionArgsFor(pinnedId, sessionExistsNow())
+          : sessionArgsFor(pinnedId, !ownerReset && sessionExistsNow())
         await refreshIdentityFile()
         if (stopSignal?.aborted) return code
         const identityArgs = relaunchIdentityArgs()

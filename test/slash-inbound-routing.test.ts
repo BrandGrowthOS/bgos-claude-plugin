@@ -148,6 +148,22 @@ const wsInbound = sliceBetween(
   "realtimeSocket.on('peer_conversation_closed'",
 )
 
+test('/new is consumed on every rail before a directive or a channel notification', () => {
+  const stream = sliceBetween('async function forwardStreamInbound(', 'const slashDelivery =')
+  for (const [source, id, stop] of [
+    [pollInbound, 'msg.message.id', 'continue'],
+    [wsInbound, 'messageId', 'return'],
+    [stream, 'view.messageId', 'return'],
+  ] as const) {
+    const beforeDelivery = source.split('const slashDelivery =')[0]!
+    assert.ok(beforeDelivery.includes("slashRoute.kind === 'owner_reset'"))
+    assert.ok(beforeDelivery.includes("slashRoute.kind === 'reset_refused'"))
+    const handler = beforeDelivery.indexOf(`handleOwnerReset(chatId, ${id},`)
+    assert.ok(handler > 0, id)
+    assert.ok(beforeDelivery.slice(handler, handler + 300).includes(stop))
+  }
+})
+
 test('both live handlers call the tested route and send its content and metadata', () => {
   for (const [transport, source] of [
     ['poll', pollInbound],

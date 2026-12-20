@@ -10,7 +10,7 @@
 import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
 import { usageEventRecorder } from './subscription-usage-store.mjs'
-import { stripProviderBridge } from './claude-code-brain.mjs'
+import { applyBrainEnv, hasProviderBridge, stripProviderBridge } from './claude-code-brain.mjs'
 
 export interface StreamJsonChild {
   /** The process id (it leads its own process group off Windows), when it started. */
@@ -26,8 +26,10 @@ export interface StreamJsonChild {
   onExit(cb: (code: number | null, signal: string | null) => void): void
 }
 
-/** `env`: names added to the child's allow listed environment (laneChildEnv), never the daemon's whole one. */
-export type SpawnStreamJson = (command: string, args: string[], opts: { cwd: string; env?: Record<string, string> }) => StreamJsonChild
+// Only the two private forks of the main session opt in. A group can add
+// its chat id to the ordinary allow list, but never inherits the bridge.
+type StreamJsonOptions = { cwd: string; env?: Record<string, string>; ownerFork?: boolean }
+export type SpawnStreamJson = (command: string, args: string[], opts: StreamJsonOptions) => StreamJsonChild
 
 /** NDJSON: whole lines only, JSON objects only; anything else is skipped. */
 export function lineSplitter(onFrame: (frame: Record<string, unknown>) => void): (chunk: string) => void {
@@ -88,13 +90,23 @@ export const LANE_CHILD_ENV_VARS: readonly string[] = Object.freeze([
   'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
 ])
 
-export function laneChildEnv(env: Record<string, string | undefined>): Record<string, string> {
+export function laneChildEnv(env: Record<string, string | undefined>, ownerFork = false): Record<string, string> {
   const out: Record<string, string> = {}
   for (const key of LANE_CHILD_ENV_VARS) {
     const value = env[key]
     if (value !== undefined) out[key] = value
   }
-  stripProviderBridge(env, out)
+  if (ownerFork && hasProviderBridge(env)) {
+    const { ANTHROPIC_BASE_URL: baseUrl, ANTHROPIC_AUTH_TOKEN: authToken, ANTHROPIC_MODEL: modelId } = env
+    // A host may filter auth variables. Never silently charge the account
+    // instead or pass a provider credential through to a fork.
+    if (!baseUrl || !/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl) || !authToken?.startsWith('hoai-local-') || !modelId) {
+      throw new Error('The local provider bridge is unavailable for this conversation.')
+    }
+    applyBrainEnv(out, { source: 'provider', modelId }, { local: { baseUrl, authToken } })
+  } else {
+    stripProviderBridge(env, out)
+  }
   return out
 }
 
@@ -105,9 +117,9 @@ export function laneChildEnv(env: Record<string, string | undefined>): Record<st
  * a dev server) stop with it. Its stdin stays a pipe, so a daemon that dies
  * outright still closes it, and `claude -p` ends on that.
  */
-export function spawnStreamJson(command: string, args: string[], opts: { cwd: string; env?: Record<string, string> }): StreamJsonChild {
+export function spawnStreamJson(command: string, args: string[], opts: StreamJsonOptions): StreamJsonChild {
   const ownGroup = process.platform !== 'win32'
-  const env = { ...laneChildEnv(process.env), ...(opts.env ?? {}) }
+  const env = { ...laneChildEnv(process.env, opts.ownerFork), ...(opts.env ?? {}) }
   const child = spawn(command, args, {
     cwd: opts.cwd,
     env,
