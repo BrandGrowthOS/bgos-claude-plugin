@@ -656,7 +656,7 @@ async function markerRig(t: any, stopped = false) {
     r.state(101, { lastActivityAt: iso(at - 600_001), updatedAt: iso(at - 5_000) })
   }
   const ps = {
-    live: stopped ? 0 : 101, listings: 0,
+    live: stopped ? 0 : 101, listings: 0, sessionId: pin,
     onList: (_n: number) => {},
   }
   const ctx = {
@@ -666,7 +666,7 @@ async function markerRig(t: any, stopped = false) {
     exec: async (file: string) => {
       assert.equal(file, 'ps')
       const stdout = '1001 1 501 Tue Aug 25 08:00:00 2026 node /bin/hoai-core.mjs\n' +
-        (ps.live ? `100 1001 501 Tue Aug 25 08:00:00 2026 claude --resume ${pin}\n` : '')
+        (ps.live ? `100 1001 501 Tue Aug 25 08:00:00 2026 claude --resume ${ps.sessionId}\n` : '')
       ps.onList(++ps.listings)
       return { code: 0, stdout, stderr: '' }
     },
@@ -685,8 +685,8 @@ async function markerRig(t: any, stopped = false) {
 
 type MarkerRig = Awaited<ReturnType<typeof markerRig>>
 
-function preferB(r: MarkerRig) {
-  const usage = join(r.profileB, 'state', 'usage', 'last-status.json')
+function preferProfile(r: MarkerRig, profile = r.profileB) {
+  const usage = join(profile, 'state', 'usage', 'last-status.json')
   r.write(usage, JSON.stringify({ rate_limits: { seven_day: { used_percentage: 5, resets_at: Math.floor(r.at / 1000) + 86400 } } }))
   utimesSync(usage, new Date(r.at - 1000), new Date(r.at - 1000))
 }
@@ -703,16 +703,36 @@ function idle(r: MarkerRig, fields = {}) {
   r.state(r.ps.live, { lastActivityAt: r.iso(r.at - 610_000), updatedAt: r.iso(r.ctx.now()), ...fields })
 }
 
+function resumePin(r: MarkerRig, sessionId: typeof r.pin) {
+  r.clock.skew += 60_000
+  r.write(r.pinPath, sessionId)
+  r.ps.sessionId = sessionId
+  idle(r, { sessionId })
+}
+
+function refuseMarkers(r: MarkerRig, count: number) {
+  const attempts: string[] = []
+  const { writeFile } = r.ctx.fs
+  r.ctx.fs.writeFile = (path, text, opts) => {
+    if (path === r.marker) {
+      attempts.push(readFileSync(r.pinPath, 'utf8'))
+      if (attempts.length <= count) throw new Error('marker write refused')
+    }
+    writeFile(path, text, opts)
+  }
+  return attempts
+}
+
 function answerRestart(r: MarkerRig) {
   const starts: number[] = []
   r.ctx.sleep = async ms => {
     if (existsSync(r.marker)) {
       starts.push(r.clock.skew)
       fs.unlinkSync(r.marker)
-      r.recipe(r.profileB, r.ctx.now() + 1)
-      r.ps.live = 404
+      r.recipe(r.target().choice === r.a ? r.profileA : r.profileB, r.ctx.now() + 1)
+      r.ps.live++
       idle(r, { sessionId: readFileSync(r.pinPath, 'utf8') })
-      r.write(r.row.liveMarkerPath, JSON.stringify({ pid: 404, bootedAt: r.iso(r.ctx.now() + 2), lastLiveAt: r.iso(r.ctx.now() + ms) }))
+      r.write(r.row.liveMarkerPath, JSON.stringify({ pid: r.ps.live, bootedAt: r.iso(r.ctx.now() + 2), lastLiveAt: r.iso(r.ctx.now() + ms) }))
     }
     r.clock.skew += ms
   }
@@ -779,7 +799,7 @@ for (const event of ['first pick', 'limit', 'throwing command']) {
     await r.watcher.tick()
     r.clock.skew = 0
     if (event === 'limit') hitLimit(r)
-    else preferB(r)
+    else preferProfile(r)
     const ps = r.ctx.exec
     r.write(join(r.row.stateDir, 'supervisor.json'), JSON.stringify({ pid: 1001, capabilities: ['relaunch'], supervised: true }))
     const unit = join(r.home, '.config/systemd/user/bgos-agent-11.service')
@@ -932,10 +952,131 @@ test('one shot N5: a ninth session proven to be a fork cannot evict the launch p
   assert.equal(times[child], at + 79_500)
 })
 
+test('one shot N6: Switch now records A’s Opus limit before Auto can pick A again', async t => {
+  const r = await markerRig(t)
+  const starts = answerRestart(r)
+  preferProfile(r, r.profileA)
+  hitLimit(r)
+  // The press is the first look at the limit. Both launches have been quiet for ten minutes.
+  r.clock.skew = 660_000
+  idle(r)
+  await r.press('now')
+  assert.deepEqual([r.watcher.lastStatus(), r.target().choice], ['back_online', r.b])
+
+  r.clock.skew = 1_320_000
+  idle(r)
+  const reload = createAccountWatcher(r.ctx, { probe: r.ports.probe })
+  await r.press('auto', reload, randomUUID())
+  await reload.tick()
+  assert.deepEqual(starts, [660_000])
+  assert.equal(r.target().choice, r.b)
+  const { accounts } = await reload.snapshot()
+  assert.deepEqual(accounts.find(a => a.id === r.a)?.limits,
+    [{ model: 'opus', until: r.iso(Math.floor(r.at / 1000) * 1000 + 3 * 3600_000) }])
+  assert.equal(accounts.find(a => a.id === r.b)?.limits, undefined)
+})
+
+test('one shot N7: a failed Switch at limit leaves Auto its first decision for that event', async t => {
+  const r = await markerRig(t)
+  const starts = answerRestart(r)
+  r.clock.skew = -120_000
+  await r.watcher.snapshot()
+  r.clock.skew = 0
+  hitLimit(r)
+  const attempts = refuseMarkers(r, 1)
+  await r.press('limit')
+  assert.deepEqual([attempts.length, r.watcher.lastStatus(), r.target().choice, r.target().rule], [1, 'failed', r.a, undefined])
+
+  r.clock.skew = 60_000
+  idle(r)
+  const reload = createAccountWatcher(r.ctx, { probe: r.ports.probe })
+  await reload.tick()
+  assert.equal(attempts.length, 1, 'the failed press cannot resume')
+  await r.press('auto', reload, randomUUID())
+  await reload.tick()
+  assert.deepEqual(starts, [60_000])
+  assert.deepEqual([attempts.length, reload.lastStatus(), r.target().choice], [2, 'back_online', r.b])
+})
+
+test('one shot N7: a manual refusal cannot restore an Auto decision already spent', async t => {
+  const r = await markerRig(t)
+  const attempts = refuseMarkers(r, 2)
+  const starts = answerRestart(r)
+  r.clock.skew = -120_000
+  await r.watcher.snapshot()
+  r.clock.skew = 0
+  hitLimit(r)
+  await r.press('auto')
+  await r.press('limit', r.watcher, randomUUID())
+  assert.deepEqual(attempts, [r.pin, r.pin])
+  await r.press('auto', r.watcher, randomUUID())
+  await r.watcher.tick()
+  assert.deepEqual(starts, [])
+})
+
+for (const timing of ['earlier', 'equal']) {
+  test(`one shot N8: another pin gets its own Auto decision at an ${timing} limit time`, async t => {
+    const r = await markerRig(t)
+    const starts = answerRestart(r)
+    const attempts = refuseMarkers(r, timing === 'equal' ? 1 : 2)
+    r.clock.skew = -120_000
+    await r.watcher.snapshot()
+    await r.press('auto')
+    r.clock.skew = 0
+    hitLimit(r, r.at - 30_000)
+    await r.watcher.tick()
+    assert.deepEqual(attempts, [r.pin])
+    assert.equal(r.watcher.lastStatus(), 'failed')
+
+    const other = randomUUID()
+    const transcript = sessionTranscriptPath(r.home, r.cwd, other, r.profileA)
+    hitLimit({ ...r, transcript }, r.at - (timing === 'earlier' ? 60_000 : 30_000))
+    resumePin(r, other)
+    await r.watcher.tick()
+    assert.deepEqual(attempts, [r.pin, other])
+    if (timing === 'equal') {
+      assert.deepEqual(starts, [60_000])
+      assert.deepEqual([r.watcher.lastStatus(), r.target().pin, r.target().choice], ['back_online', other, r.b])
+      return
+    }
+
+    // Two refusals. Return with the original login reads available, then reload on the other pin.
+    resumePin(r, r.pin)
+    await r.watcher.tick()
+    resumePin(r, other)
+    await r.watcher.tick()
+    const reload = createAccountWatcher(r.ctx, { probe: r.ports.probe })
+    await r.press('auto', reload, randomUUID())
+    await reload.tick()
+    assert.deepEqual(attempts, [r.pin, other])
+    assert.deepEqual(starts, [])
+  })
+}
+
+test('one shot N8: equal times on different pins cannot transfer proof of the limited login', async t => {
+  const r = await markerRig(t)
+  const attempts = refuseMarkers(r, 1)
+  const starts = answerRestart(r)
+  r.clock.skew = -120_000
+  await r.watcher.snapshot()
+  r.clock.skew = 0
+  hitLimit(r)
+  await r.press('auto')
+  assert.deepEqual(attempts, [r.pin])
+  // The other transcript carries a limit from before this launch. Its login is unknown.
+  const other = randomUUID()
+  hitLimit({ ...r, transcript: sessionTranscriptPath(r.home, r.cwd, other, r.profileA) })
+  r.recipe(r.profileA, r.at - 10_000)
+  resumePin(r, other)
+  await r.watcher.tick()
+  assert.deepEqual(starts, [])
+  assert.equal(r.watcher.lastStatus(), 'waiting_for_room')
+})
+
 for (const change of ['unreadable', 'different login']) {
   test(`one shot: Auto cannot repeat a decision when the final read reports ${change}`, async t => {
     const r = await markerRig(t)
-    preferB(r)
+    preferProfile(r)
     let reads = 0
     const watcher = createAccountWatcher(r.ctx, { statusReader: {
       read: async ({ env }: any) => {
@@ -1215,7 +1356,7 @@ test('account publication: a concurrent launch keeps A when the second listing r
 
 test('account publication: refusing the first Auto decision never retries it on a later tick', async t => {
   const r = await markerRig(t)
-  preferB(r)
+  preferProfile(r)
   r.ps.onList = n => { if (n === 2) idle(r, { pendingPermissions: 1 }) }
   await r.press('auto')
   assert.equal(r.ps.listings, 2)
@@ -1233,7 +1374,7 @@ test('account publication: refusing the first Auto decision never retries it on 
 test('account publication: Auto publishes only in the marker turn', async t => {
   const r = await markerRig(t)
   const { ctx, ps, iso } = r
-  preferB(r)
+  preferProfile(r)
   const order: string[] = []
   const { readFile, writeFile } = ctx.fs
   ctx.fs.readFile = path => {
