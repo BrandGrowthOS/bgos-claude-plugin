@@ -2,7 +2,7 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.92.68
+## 0.92.71
 
 Updates that need ten quiet minutes can now go ahead even when the agent checks for messages every five minutes. Routine checks and heartbeats leave the idle timer alone. A new message, a turn or a job still resets it.
 
