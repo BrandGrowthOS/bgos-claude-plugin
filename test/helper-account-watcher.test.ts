@@ -1096,8 +1096,9 @@ for (const mode of ['auto', 'limit']) for (const when of ['standing', 'new press
     const state = readAccountRegistry(r.home)
     delete state.targets[11]
     r.write(join(dirname(r.profileA), 'registry.json'), JSON.stringify(state))
+    const { credentials: { machineId } } = r
     const computer = (accountId: string) => r.watcher.run(randomUUID(), {
-      op: 'helper_accounts', requestedBy: 'owner', ...r.credentials, watcherPairingId: 9,
+      op: 'helper_accounts', requestedBy: 'owner', machineId, watcherPairingId: 9,
       ownerUserId: 'user_fixture', targets: [], accountCommand: { action: 'assign', mode: 'now', accountId },
     })
     atSecond(r, -120)
@@ -1154,6 +1155,14 @@ for (const mode of ['auto', 'limit']) for (const when of ['standing', 'new press
     assert.deepEqual(attempts, [])
     assert.equal((await reload.snapshot()).agents[0].accountId, r.b)
     assert.equal(r.target().rule.mode, mode)
+
+    // B's own later refusal still authorizes the original rule.
+    const onB = sessionTranscriptPath(r.home, r.cwd, r.pin, r.profileB)
+    hitLimit({ ...r, transcript: onB }, r.at + 390_000, 'Opus', randomUUID())
+    atSecond(r, 420, { claudePid: 200 })
+    await reload.tick()
+    assert.deepEqual(starts, [420_000])
+    assert.equal(r.target().choice, c)
   })
 }
 
@@ -1205,6 +1214,31 @@ for (const change of ['resume copy', 'keeper case', 'keeper copy', 'keeper chain
     assert.deepEqual(attempts, [r.pin])
     assert.deepEqual(starts, [])
     assert.equal(r.target().choice, r.a)
+  })
+}
+
+for (const event of ['copy without a UUID', 'distinct UUID', 'later refusal']) {
+  test(`Auto on a proven fork with a ${event}`, async t => {
+    const r = await markerRig(t)
+    const attempts = refuseMarkers(r, 1)
+    const starts = answerRestart(r)
+    atSecond(r, -120)
+    await r.watcher.snapshot()
+    atSecond(r, 0)
+    const uuid = event === 'copy without a UUID' ? undefined : randomUUID()
+    hitLimit(r, r.at - 30_000, 'Opus', uuid)
+    await r.press('auto')
+    assert.deepEqual(attempts, [r.pin])
+
+    const pin = randomUUID()
+    const transcript = sessionTranscriptPath(r.home, r.cwd, pin, r.profileA)
+    r.write(transcript, JSON.stringify({ sessionId: pin, forkedFrom: { sessionId: r.pin } }) + '\n')
+    hitLimit({ ...r, transcript }, r.at - 30_000, 'Opus', event === 'distinct UUID' ? randomUUID() : uuid)
+    if (event === 'later refusal') hitLimit({ ...r, transcript }, r.at + 30_000, 'Opus', randomUUID())
+    assert.ok(forkedFromPin(r.profileA, pin, r.pin, r.cwd))
+    resumePin(r, pin)
+    await r.watcher.tick()
+    assert.deepEqual(starts, event === 'copy without a UUID' ? [] : [60_000])
   })
 }
 
@@ -1265,6 +1299,96 @@ for (const writer of ['main', 'round 6']) {
       assert.equal(r.target().choice, r.b)
     })
   }
+}
+
+test('a failed Switch now cannot turn a prior manual limit refusal into a spent Auto decision', async t => {
+  const r = await markerRig(t)
+  await observeOpusLimit(r)
+  const attempts = refuseMarkers(r, 1)
+  const starts = answerRestart(r)
+  await r.press('limit')
+  assert.deepEqual(attempts, [r.pin])
+  atSecond(r, 60)
+  const waiting = createAccountWatcher(r.ctx, { probe: async (env: NodeJS.ProcessEnv) =>
+    env.CLAUDE_CONFIG_DIR === r.profileA ? r.ports.probe(env) : { read: false } })
+  await r.press('auto', waiting, randomUUID())
+  assert.equal(r.target().status, 'waiting_for_room')
+  await r.press('now', waiting, randomUUID())
+  assert.deepEqual([r.target().status, r.target().rule.mode], ['failed', 'auto'])
+  atSecond(r, 120)
+  await createAccountWatcher(r.ctx, { probe: r.ports.probe }).tick()
+  assert.deepEqual(starts, [120_000])
+})
+
+test('importing an older Auto refusal leaves a previously observed independent limit at the same time actionable', async t => {
+  const r = await markerRig(t)
+  await observeOpusLimit(r)
+  const other = randomUUID()
+  const transcript = sessionTranscriptPath(r.home, r.cwd, other, r.profileA)
+  hitLimit({ ...r, transcript }, r.at - 30_000, 'weekly', randomUUID())
+  resumePin(r, other)
+  await r.watcher.tick()
+  resumePin(r, r.pin)
+  const state = readAccountRegistry(r.home)
+  const target = state.targets[11]
+  assert.equal(target.limitsBySession[other].atMs, target.limitsBySession[r.pin].atMs)
+  Object.assign(target, { rpcId: r.rpcId, status: 'failed', armed: true, rule: { mode: 'auto', pressedAt: r.ctx.now() },
+    limitSeenAt: r.at - 30_000 })
+  r.write(join(dirname(r.profileA), 'registry.json'), JSON.stringify(state))
+  const starts = answerRestart(r)
+  const reload = createAccountWatcher(r.ctx, { probe: r.ports.probe })
+  await reload.tick()
+  assert.deepEqual(starts, [])
+  resumePin(r, other)
+  await reload.tick()
+  assert.deepEqual(starts, [180_000])
+  assert.equal(r.target().pin, other)
+})
+
+for (const mode of ['auto', 'limit']) {
+  test(`an older watcher's waiting_for_turn without a hold cannot revive ${mode} on upgrade`, async t => {
+    const r = await markerRig(t)
+    await observeOpusLimit(r)
+    const state = readAccountRegistry(r.home)
+    const target = state.targets[11]
+    delete target.limitsBySession
+    target.rpcId = r.rpcId
+    target.status = 'waiting_for_turn'
+    target.rule = { mode, pressedAt: r.at, ...(mode === 'limit' && { accountId: r.b }) }
+    if (mode === 'auto') target.armed = true
+    r.write(join(dirname(r.profileA), 'registry.json'), JSON.stringify(state))
+    const attempts = refuseMarkers(r, 0)
+    const reload = createAccountWatcher(r.ctx, { probe: r.ports.probe })
+    for (const seconds of [60, 120, 3600]) {
+      atSecond(r, seconds)
+      await reload.tick()
+    }
+    assert.deepEqual(attempts, [])
+    assert.equal(r.target().rule?.mode, mode === 'auto' ? 'auto' : undefined)
+  })
+}
+
+for (const conflict of ['launch', 'known pin', 'current seat', 'limit time']) {
+  test(`an older watcher's unscoped proof cannot override a conflicting ${conflict}`, async t => {
+    const r = await markerRig(t)
+    await observeOpusLimit(r)
+    const state = readAccountRegistry(r.home)
+    const target = state.targets[11]
+    delete target.limitsBySession
+    if (conflict === 'known pin') target.pin = randomUUID()
+    if (conflict === 'launch') r.recipe(r.profileA, target.limitAccount.atMs)
+    if (conflict === 'limit time') target.limitAccount.atMs--
+    r.write(join(dirname(r.profileA), 'registry.json'), JSON.stringify(state))
+    const reload = createAccountWatcher(r.ctx, { probe: async (env: NodeJS.ProcessEnv) =>
+      conflict === 'current seat' && env.CLAUDE_CONFIG_DIR === r.profileA
+        ? { read: true, signedIn: true, account: seatToken('other') } : r.ports.probe(env) })
+    const attempts = refuseMarkers(r, 0)
+    atSecond(r, 1200, { turnInFlight: true, activeOperations: 1 })
+    await r.press('limit', reload)
+    await reload.tick()
+    assert.deepEqual(attempts, [])
+    assert.equal(r.target().choice, r.a)
+  })
 }
 
 for (const change of ['unreadable', 'different login']) {
