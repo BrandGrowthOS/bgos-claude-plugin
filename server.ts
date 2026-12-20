@@ -3792,7 +3792,7 @@ const mcp = new Server(
       'only. Every response to a BGOS message MUST go through the `reply` tool.',
       'If you forget to call `reply`, the user sees nothing. The plugin enforces',
       'this by sending a [reply-overdue] notification 4 minutes after any inbound',
-      'message that has not been answered via the `reply` (or `meeting_reply`) tool.',
+      'message that has not been answered via the `reply` (or `meeting_reply`) tool or a reaction (core rule 1).',
       '',
       'Once you have a response, use the `reply` tool to send it back.',
       'The reply will appear as a chat bubble in the BGOS desktop/mobile app.',
@@ -8223,7 +8223,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
     }
 
     case 'react': {
-      return handleReactTool(rawArgs, { authMode: AUTH.mode, assistantId: ASSISTANT_ID, post: bgosPost })
+      return handleReactTool(rawArgs, { authMode: AUTH.mode, assistantId: ASSISTANT_ID, post: bgosPost, answered: reactionAnswered })
     }
 
     case 'edit_message': {
@@ -10707,6 +10707,9 @@ interface PendingInbound {
   ownerInbound: boolean
   // A liveness probe went out for THIS message: the ladder asks once per pending message (deafSessionAction).
   probed: boolean
+  // The messages of this chat that wait for an answer, the newest one included, each id once: a reaction answers only
+  // the message it is on, so it ends the reminder only when that message is the only one waiting (reactionAnswered).
+  waitingIds?: number[]
   // Set when a voice reply to this message timed out (the reply tool): the reminder clock runs from here, so a lost
   // reply is reminded again. `ts` stays the arrival time, which the reminder words and the status read.
   remindFromTs?: number
@@ -10905,14 +10908,36 @@ function recordInbound(
     return
   }
   const existing = pendingInbounds.get(chatId)
-  if (existing && existing.messageId >= messageId) return
+  const waitingIds = existing?.waitingIds ?? (existing ? [existing.messageId] : [])
+  if (existing && existing.messageId >= messageId) {
+    // An older message that owes a reply, learnt of after a newer one (it came late, or an answered message was
+    // edited into a new ask), waits too; the reminder stays the newest message's.
+    if (!waitingIds.includes(messageId)) existing.waitingIds = [...waitingIds, messageId]
+    return
+  }
   const ownerInbound = typeof actingUserId === 'string' && actingUserId !== '' && actingUserId === USER_ID
-  pendingInbounds.set(chatId, { messageId, ts: Date.now(), firstTs: existing?.firstTs ?? Date.now(), reminded: false, ownerInbound, probed: false })
+  pendingInbounds.set(chatId, { messageId, ts: Date.now(), firstTs: existing?.firstTs ?? Date.now(), reminded: false, ownerInbound, probed: false, waitingIds: [...waitingIds, messageId] })
 }
 
 function clearInbound(chatId: string | undefined): void {
   if (!chatId) return
   pendingInbounds.delete(chatId)
+}
+
+/** A reaction answers the message it is on, so the one still waiting for a reply there waits no longer. A newer
+ *  message in the same chat is not answered by a reaction to an older one, nor an older
+ *  one still waiting by a reaction to the newest. Only in the owner's own chat (core rule 1):
+ *  a peer never hears an agent's reaction, and a group, a meeting or a shared person's chat still owes the words. The
+ *  owner's own chat is a main chat of this agent from the inbox list, the same on every transport, and not one known
+ *  to be somebody else's; who sent the message is not asked, since a transport can leave the sender out. */
+function reactionAnswered(messageId: number): void {
+  for (const [chatId, pending] of pendingInbounds) {
+    if (pending.messageId !== messageId) continue
+    // An older message still waits for its answer (work asked for, then "thanks"): the reaction is not its answer.
+    if ((pending.waitingIds ?? [pending.messageId]).some((id) => id !== messageId)) continue
+    if (!mainChatIds.includes(chatId) || chatOwnership.isOthers(chatId)) continue
+    clearInbound(chatId)
+  }
 }
 
 // Agent rows that landed in a chat as NEW messages (a stream message_new, or a row past the poll's cursor), per chat,
@@ -11223,7 +11248,9 @@ function checkReplyOverdue(): void {
     p.reminded = true
     const ageSec = Math.round((now - p.ts) / 1000)
     log(`reply-overdue fired for chat ${chatId} message ${p.messageId} (${ageSec}s)`)
-    void trackMessageOperation(() => channelNotify(() => ({
+    // Built when it goes out: one held while the owner's turn ran is dropped if a reply or a reaction answered the
+    // message meanwhile, or a newer message took its place.
+    void trackMessageOperation(() => channelNotify(() => pendingInbounds.get(chatId)?.messageId !== p.messageId ? null : ({
         content:
           `[reply-overdue] Message in chat_id=${chatId} (message_id=${p.messageId}) ` +
           `arrived ${ageSec}s ago and ` +
