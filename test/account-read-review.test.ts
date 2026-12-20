@@ -42,7 +42,7 @@ function rig(t: any, agents = [41]) {
   const credentials = { pairingId: 23, machineId: 'machine-12345', backendUrl: 'https://api.fixture.test' }
   const rows = agents.map((assistantId) => ({
     assistantId, pairingId: 13, userId: 'user_fixture', accountId: null as string | null, sessionId: randomUUID(),
-    ready: true, stopped: false, limit: null as any, model: 'opus',
+    startedAtMs: T0 - 3600_000, ready: true, stopped: false, limit: null as any, model: 'opus',
   }))
   const restarts: any[] = []
   const deps = {

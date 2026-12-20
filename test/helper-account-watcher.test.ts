@@ -1078,14 +1078,142 @@ function atSecond(r: MarkerRig, seconds: number, fields = {}) {
   idle(r, { sessionId: r.ps.sessionId, ...fields })
 }
 
-async function observeOpusLimit(r: MarkerRig, watcher = r.watcher) {
+async function observeOpusLimit(r: MarkerRig, watcher = r.watcher, withUuid = true) {
   atSecond(r, -120)
   await watcher.snapshot()
   atSecond(r, 0)
-  hitLimit(r, r.at - 30_000, 'Opus', randomUUID())
+  hitLimit(r, r.at - 30_000, 'Opus', withUuid ? randomUUID() : undefined)
   await watcher.snapshot()
   await watcher.tick()
   assert.deepEqual(r.target().limitAccount, { atMs: r.at - 30_000, token: folderAccount({ CLAUDE_CONFIG_DIR: r.profileA }) })
+}
+
+function breakLaunchTime(r: MarkerRig, start: string) {
+  const path = join(r.row.stateDir, 'launch.json')
+  const recipe = JSON.parse(readFileSync(path, 'utf8'))
+  if (start === 'missing') delete recipe.startedAt
+  else recipe.startedAt = 'unknown'
+  r.write(path, JSON.stringify(recipe))
+}
+
+for (const mode of ['auto', 'limit']) {
+  for (const start of ['missing', 'unparseable']) {
+    test(`R1: ${mode} cannot attribute a copied refusal to B when its launch time is ${start}`, async t => {
+      const r = await markerRig(t)
+      await r.job({ action: 'add', label: 'Third' })
+      const c = readAccountRegistry(r.home).accounts[2].id
+      preferProfile(r, join(dirname(r.profileA), c))
+      // Keep the same reader, with reads of B on both sides of A's refusal.
+      await observeOpusLimit(r)
+      const pin = randomUUID()
+      const copy = sessionTranscriptPath(r.home, r.cwd, pin, r.profileB)
+      r.write(copy, readFileSync(r.transcript, 'utf8').trim().split('\n').map(line =>
+        JSON.stringify({ ...JSON.parse(line), sessionId: pin, forkedFrom: { sessionId: r.pin } })).join('\n') + '\n')
+      resumePin(r, pin)
+      r.ps.live = 202
+      r.recipe(r.profileB, r.ctx.now())
+      breakLaunchTime(r, start)
+      const starts = answerRestart(r)
+      const attempts = refuseMarkers(r, 0)
+      for (const seconds of [90, 150]) {
+        atSecond(r, seconds, { turnInFlight: true, pendingMessages: 1, activeOperations: 1 })
+        if (seconds === 90) await r.press(mode, r.watcher, r.rpcId, c)
+        await r.watcher.tick()
+      }
+      assert.deepEqual(starts, [])
+      assert.deepEqual(attempts, [])
+      const snapshot = await r.watcher.snapshot()
+      assert.equal(snapshot.agents[0].accountId, r.b)
+      assert.equal(snapshot.accounts[1].limits, undefined)
+      assert.equal(r.target().limitAccount.token, null)
+      assert.equal(r.target().rule.mode, mode)
+    })
+  }
+
+  test(`R1: ${mode} cannot use even a kept login without a launch time`, async t => {
+    const r = await markerRig(t)
+    await observeOpusLimit(r)
+    const starts = answerRestart(r)
+    breakLaunchTime(r, 'missing')
+    atSecond(r, 120)
+    await r.press(mode)
+    assert.deepEqual(starts, [])
+    assert.equal(r.target().status, 'waiting_for_room')
+  })
+
+  test(`R2: late ${mode} moves an idle agent immediately after restarting on the same login`, async t => {
+    const r = await markerRig(t)
+    await r.job({ action: 'add', label: 'Third' })
+    const c = readAccountRegistry(r.home).accounts[2].id
+    preferProfile(r, join(dirname(r.profileA), c))
+    // Cover a refusal with a UUID and one without, with and without an intervening tick.
+    await observeOpusLimit(r, r.watcher, mode === 'auto')
+    const starts = answerRestart(r)
+    r.ps.live = 202
+    atSecond(r, 60)
+    r.recipe(r.profileA, r.ctx.now())
+    const watcher = createAccountWatcher(r.ctx, { probe: r.ports.probe })
+    if (mode === 'auto') await watcher.tick()
+    atSecond(r, 120)
+    await r.press(mode, watcher, r.rpcId, c)
+    assert.deepEqual(starts, [120_000])
+    assert.equal(r.target().choice, c)
+    assert.equal(r.target().status, 'back_online')
+    atSecond(r, 240)
+    await watcher.tick()
+    assert.deepEqual(starts, [120_000])
+  })
+
+  for (const when of ['at press', 'during login read', 'before marker']) {
+    test(`R2: late ${mode} refuses to interrupt the restarted login when busy ${when}`, async t => {
+      const r = await markerRig(t)
+      await observeOpusLimit(r)
+      r.ps.live = 202
+      r.recipe(r.profileA, r.at + 60_000)
+      atSecond(r, 120)
+      const busy = () => idle(r, { turnInFlight: true, pendingMessages: 1, activeOperations: 1 })
+      if (when === 'at press') busy()
+      const watcher = createAccountWatcher(r.ctx, { probe: async (env: NodeJS.ProcessEnv) => {
+        if (when === 'during login read' && env.CLAUDE_CONFIG_DIR === r.profileB) busy()
+        return r.ports.probe(env)
+      } })
+      r.ps.onList = n => { if (when === 'before marker' && n === 2) busy() }
+      const attempts = refuseMarkers(r, 0)
+      const starts = answerRestart(r)
+      await r.press(mode, watcher)
+      assert.deepEqual(attempts, [])
+      assert.deepEqual(starts, [])
+      assert.equal(r.target().choice, r.a)
+      assert.equal(r.target().statusReason, 'turn_or_message_pending')
+      if (when === 'before marker') assert.equal(r.ps.listings, 2)
+    })
+  }
+}
+
+for (const change of ['unbound record', 'different event', 'changed seat']) {
+  test(`R2: no restart on the same saved profile with a conflict (${change})`, async t => {
+    const r = await markerRig(t)
+    await observeOpusLimit(r, r.watcher, change !== 'unbound record')
+    const starts = answerRestart(r)
+    const state = readAccountRegistry(r.home)
+    if (change === 'unbound record') {
+      // Round 8 knew the token and time, but did not record the source profile.
+      const { atMs, token, until } = state.targets[11].limitsBySession[r.pin]
+      state.targets[11].limitsBySession[r.pin] = { atMs, token, until }
+      r.write(join(dirname(r.profileA), 'registry.json'), JSON.stringify(state))
+    }
+    if (change === 'different event') hitLimit(r, r.at - 30_000, 'Opus', randomUUID())
+    r.ps.live = 202
+    r.recipe(r.profileA, r.at + 60_000)
+    atSecond(r, 120)
+    const watcher = createAccountWatcher(r.ctx, { probe: async (env: NodeJS.ProcessEnv) =>
+      change === 'changed seat' && env.CLAUDE_CONFIG_DIR === r.profileA
+        ? { read: true, signedIn: true, account: seatToken('other') } : r.ports.probe(env) })
+    await r.press('limit', watcher)
+    await watcher.tick()
+    assert.deepEqual(starts, [])
+    assert.equal(r.target().choice, r.a)
+  })
 }
 
 for (const mode of ['auto', 'limit']) for (const when of ['standing', 'new press']) {

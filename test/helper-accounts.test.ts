@@ -33,6 +33,7 @@ function fixture(t: any, sessionAfterRestart?: UUID) {
     userId: 'user_fixture',
     accountId: null as string | null,
     sessionId: randomUUID(),
+    startedAtMs: now - 3600_000,
     cwd: 'project',
     ready: true,
     stopped: false,

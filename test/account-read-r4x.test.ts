@@ -53,7 +53,7 @@ function rig(t: any, agents = [41], { sharedLog = true } = {}) {
   const credentials = { pairingId: 23, machineId: 'machine-12345', backendUrl: 'https://api.fixture.test' }
   const rows = agents.map((assistantId) => ({
     assistantId, pairingId: 13, userId: 'user_fixture', accountId: null as string | null, sessionId: randomUUID(),
-    ready: true, stopped: false, limit: null as any, model: 'opus',
+    startedAtMs: T0 - 3600_000, ready: true, stopped: false, limit: null as any, model: 'opus',
   }))
   const restarts: any[] = []
   let reader = makeReader()
@@ -471,7 +471,7 @@ test('R5-K2 a limit carried over from before the agent was started on its login 
   // transcript still ends on that refusal. S2's reads say seat B before and after it.
   const L = f.clock.at + 1000
   f.rows[0].limit = limitAt(L)
-  ;(f.rows[0] as any).startedAtMs = L + 30_000
+  f.rows[0].startedAtMs = L + 30_000
   for (let i = 0; i < 2; i++) {
     f.clock.at += 61_000
     await f.look()
