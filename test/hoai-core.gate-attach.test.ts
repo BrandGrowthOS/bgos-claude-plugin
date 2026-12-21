@@ -579,7 +579,7 @@ test('Windows helpers handle partial account dialogs before reporting live or pr
   const read = (name: string) => readFileSync(new URL('../bin/' + name + '.ps1', import.meta.url), 'utf8')
   const watch = read('win32-account-screen')
   const gate = read('win32-accept-dev-channels')
-  for (const src of [watch.slice(watch.indexOf('$line = '), watch.indexOf('} elseif ([HoaiAccountConsole]::SessionUp')),
+  for (const src of [watch.slice(watch.indexOf('$line = '), watch.indexOf("$line = 'HOAI-SCREEN-CLEAR LIVE'")),
     gate.slice(gate.indexOf('while ((Get-Date)'), gate.indexOf('if (-not [HoaiConsole]::WriteConsoleInputW'))]) {
     assert.match(src, /-replace '\\s\+'/)
     assert.match(src, /Go Back/)
