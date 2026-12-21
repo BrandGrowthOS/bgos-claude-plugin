@@ -224,7 +224,7 @@ test('the record is asked once, before the first key; when it cannot be written 
 })
 
 test('no account screen within the time given: no key, and the words say so', async () => {
-  const { result, claude, tookMs } = await walk({ start: 'chat', waitForMs: 3_000 })
+  const { result, claude, tookMs } = await walk({ start: 'chat', ownerApproved: false, waitForMs: 3_000 })
   assert.deepEqual(claude.keys, [])
   assert.deepEqual([result.outcome, result.why], ['none', 'no_account_screen'])
   assert.ok(tookMs >= 3_000 && tookMs < 5_000)
@@ -777,6 +777,7 @@ test('a press is one helper call naming the key and the approved screen, and its
   for (const [out, said] of [
     [{ code: 0 }, 'sent'],
     [{ code: 7 }, 'changed'],
+    [{ code: 9 }, 'recovered'],
     [{ code: 2 }, 'not_sent'],
     [{ code: 4 }, 'not_sent'],
     [{ code: 5 }, 'not_sent'],

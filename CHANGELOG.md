@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.74
+
+If the same agent stops again after it resumes, it asks for a fresh answer. Startup checks and automatic commands pause when the screen changes or a question is only partly visible. A checkup leaves the agent running while you decide.
+
+If the Helper cannot confirm delivery of the account card, it tells you how to finish in the agent window. On computers without tmux, the background service keeps the session transcript out of its log.
+
 ## 0.92.73
 
 The launcher leaves account choices to you, including after a restart. If a running agent stops on a verified account prompt, the Helper offers **Copy and continue** once in your own chat. Your tap shares the conversation history with the current Claude account on that computer. The login stays local. If the screen cannot be verified or the copy cannot be confirmed, finish in the agent's window.

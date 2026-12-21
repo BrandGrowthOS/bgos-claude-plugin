@@ -245,23 +245,51 @@ export function buildProbeArgs(t: TmuxTarget): string[] {
   return ['tmux', ...t.socketArgs, 'display-message', '-p', '-t', t.target, 'ok']
 }
 
-/**
- * Recheck the exact target after each delay, including the second paste Enter.
- * Never continue a sequence if capture failed or the terminal is blank.
- * Read-only model control probes go through unchanged.
- */
-export async function guardedTmux(argv: string[], run: (args: string[]) => Promise<string>): Promise<string> {
+// The model control transaction already verifies a styled capture (including
+// its exact switch dialog). The other controls use a plain composer capture.
+type ExpectedPane = { approvedPane: string } | { composer: string; afterSubmit?: boolean }
+
+// Only a complete prompt at the bottom of the pane counts. A box in older
+// output followed by an unknown question or another choice is not active.
+function activeComposer(pane: string): string | null {
+  const rows = pane.trimEnd().split(/\r?\n/)
+  while (rows.length && /^(?:\? for shortcuts|[⏵▶ ]*bypass permissions on(?: \(shift\+tab to cycle\))?)?$/.test(rows.at(-1)!.trim())) rows.pop()
+  const bottom = rows.pop()?.trim() ?? ''
+  const prompt = rows.pop()?.trim() ?? ''
+  const top = rows.pop()?.trim() ?? ''
+  const rule = /^[─━]{8,}$/
+  const boxed = /^╭─{4,}╮?$/.test(top) && /^╰─{4,}╯?$/.test(bottom)
+  if (!boxed && !(rule.test(top) && rule.test(bottom))) return null
+  const line = boxed ? prompt.replace(/^│\s*/, '').replace(/\s*│$/, '') : prompt
+  const match = /^[❯>](?:[ \u00a0](.*))?$/.exec(line)
+  return match ? match[1] ?? '' : null
+}
+
+/** Capture again after every delay. No automatic Enter without the literal
+ * this sequence typed, even if a new dialog has no recognizable heading. */
+export async function guardedTmux(argv: string[], run: (args: string[]) => Promise<string>, expected?: ExpectedPane): Promise<string> {
   const command = argv[1] === '-L' || argv[1] === '-S' ? 3 : 1
-  if (argv[command] === 'send-keys') {
-    if (argv[command + 1] !== '-t' || !argv[command + 2]) throw new Error('missing tmux target')
-    const pane = await run([...argv.slice(0, command), 'capture-pane', '-p', '-t', argv[command + 2]!])
-    if (!pane.trim() || accountPromptVisible(pane)) throw new Error('account screen or unreadable pane')
+  if (argv[command] !== 'send-keys') return run(argv)
+  if (argv[command + 1] !== '-t' || !argv[command + 2]) throw new Error('missing tmux target')
+  const styled = expected && 'approvedPane' in expected
+  const pane = await run([...argv.slice(0, command), 'capture-pane', '-p', ...(styled ? ['-e'] : []), '-t', argv[command + 2]!])
+  const plain = styled ? pane.replace(/\x1b\[[0-9;:]*m/g, '') : pane
+  if (!plain.trim() || accountPromptVisible(plain)) throw new Error('account screen or unreadable pane')
+  if (expected && 'approvedPane' in expected) {
+    if (pane !== expected.approvedPane) throw new Error('model control pane changed')
+  } else {
+    const composer = activeComposer(plain)
+    if (expected?.afterSubmit && composer === '') return ''
+    if (composer !== (expected?.composer ?? '') || (argv.at(-1) === 'Enter' && !expected?.composer)) {
+      throw new Error('expected composer not visible')
+    }
   }
   return run(argv)
 }
 
 export interface InjectionStep {
   argv: string[]
+  expected?: ExpectedPane
   /** Milliseconds to wait BEFORE running this step. */
   delayMsBefore: number
 }
@@ -273,8 +301,8 @@ export interface InjectionStep {
  *   2. Enter to run it (the CLI's slash menu has the fully-typed command as
  *      its top match, so Enter executes it)
  *   3. a second Enter after a beat: if the composer treated the text as a
- *      bracketed paste the first Enter only confirmed the paste; a second
- *      Enter on an already-submitted (empty) composer is a harmless no-op.
+ *      bracketed paste and the literal is still present. Skip it once the
+ *      composer is empty.
  */
 export function buildInjectionSteps(
   t: TmuxTarget,
@@ -300,8 +328,8 @@ function typeSteps(t: TmuxTarget, literal: string): InjectionStep[] {
   const base = ['tmux', ...t.socketArgs, 'send-keys', '-t', t.target]
   return [
     { argv: [...base, '-l', '--', literal], delayMsBefore: 0 },
-    { argv: [...base, 'Enter'], delayMsBefore: 400 },
-    { argv: [...base, 'Enter'], delayMsBefore: 400 },
+    { argv: [...base, 'Enter'], delayMsBefore: 400, expected: { composer: literal } },
+    { argv: [...base, 'Enter'], delayMsBefore: 400, expected: { composer: literal, afterSubmit: true } },
   ]
 }
 

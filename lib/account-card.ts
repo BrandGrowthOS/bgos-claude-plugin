@@ -11,7 +11,19 @@ import { readRaw, writeWhole } from './watcher-limit.mjs'
 const RETRY_MS = 60_000
 const POLL_MS = 10_000
 const TAP_MAX_AGE_MS = 90_000
-type Receipt = { key: string; chat: string; id: number; digest: string; settled: boolean; rejected?: boolean }
+type Receipt = {
+  key: string; chat: string; id: number; digest: string; settled: boolean
+  rejected?: boolean; attemptedAt?: number; manualNotice?: boolean
+}
+
+// Only a failed connection establishment proves the request never arrived.
+// Resets, deadlines, invalid replies and empty history are all inconclusive.
+function neverConnected(error: unknown): boolean {
+  const failure = (error instanceof Error && error.cause ? error.cause : error) as NodeJS.ErrnoException | null
+  return (failure?.syscall === 'connect' && failure.code === 'ECONNREFUSED') ||
+    (failure?.syscall === 'getaddrinfo' && (failure.code === 'ENOTFOUND' || failure.code === 'EAI_AGAIN'))
+}
+
 type CardRow = {
   id: number
   chatId: number
@@ -71,7 +83,9 @@ export function createAccountCardIntake(deps: {
         deps.log('account screen: cannot verify card receipt')
         return
       }
-      if (card?.key === stop.key && card.settled) return
+      // Older installations marked acknowledgements without an id settled.
+      // They have never read an answer and can still reconcile the original.
+      if (card?.key === stop.key && card.id !== 0 && card.settled) return
       const chat = deps.ownerChat()
       if (!chat) return
       const login = deps.login()
@@ -85,18 +99,25 @@ export function createAccountCardIntake(deps: {
         nextTry = deps.now() + RETRY_MS
         // Persist intent before handing anything to the network. An id of zero and
         // no acknowledgement means reconcile, even after a crash or a lost reply.
-        const pending = { key: stop.key, id: 0, chat, digest: sha256Hex(text), settled: false }
+        const pending = { key: stop.key, id: 0, chat, digest: sha256Hex(text), settled: false, attemptedAt: deps.now() }
         save(pending)
+        let id
         try {
-          const id = await deps.post(chat, text, { text: 'Copy and continue', callbackData })
-          if (id === 'rejected') {
-            save({ ...pending, rejected: true })
-            return
-          }
-          const messageId = id && Number.isSafeInteger(id) && id > 0 ? id : 0
-          save({ ...pending, id: messageId, settled: !messageId })
+          id = await deps.post(chat, text, { text: 'Copy and continue', callbackData })
+        } catch (err) {
+          if (neverConnected(err)) save({ ...pending, rejected: true })
+          else deps.log('account screen: owner card delivery unconfirmed')
+          return
+        }
+        if (id === 'rejected') {
+          save({ ...pending, rejected: true })
+          return
+        }
+        try {
+          if (id && Number.isSafeInteger(id) && id > 0) save({ ...pending, id })
           nextTry = 0
         } catch {
+          // The original intent survives even if saving the response failed.
           deps.log('account screen: owner card delivery unconfirmed')
         }
         return
@@ -104,10 +125,21 @@ export function createAccountCardIntake(deps: {
       if (card.chat !== chat || !Number.isSafeInteger(card.id) || card.id < 0) return
       nextTry = deps.now() + POLL_MS
       if (card.id === 0) {
-        const found = await deps.findCard(chat, callbackData)
+        const found = await deps.findCard(chat, callbackData).catch(() => null)
         if (!found || !Number.isSafeInteger(found.id) || found.id <= 0 || String(found.chatId) !== chat ||
-            found.sender !== 'assistant' || !found.text || sha256Hex(found.text) !== card.digest) return
-        card = { ...card, id: found.id }
+            found.sender !== 'assistant' || !found.text || sha256Hex(found.text) !== card.digest) {
+          // Keep looking even after giving the owner a way out. An uncertain
+          // delivery never permits another card or a key.
+          if (!card.manualNotice && deps.now() - (card.attemptedAt ?? 0) >= RETRY_MS &&
+              deps.ownerChat() === chat && deps.claude() === stop.claudePid && deps.login() === login &&
+              readAccountStop(deps.fs, deps.dir)?.key === stop.key) {
+            nextTry = deps.now() + RETRY_MS
+            await deps.notify(chat, 'I could not verify delivery of the account choice. Open the agent window to check the account and choose there.')
+            save({ ...card, manualNotice: true })
+          }
+          return
+        }
+        card = { ...card, id: found.id, settled: false }
         save(card)
       }
       const row = await deps.readMessage(chat, card.id)
@@ -125,7 +157,7 @@ export function createAccountCardIntake(deps: {
           current?.key !== stop.key || current.login !== stop.login || current.claudePid !== stop.claudePid) return
       save({ ...card, settled: true })
       try {
-        if (current.actionable === true && (await deps.copy(stop.key)).outcome === 'answered') return
+        if (current.actionable === true && ['answered', 'recovered'].includes((await deps.copy(stop.key)).outcome)) return
       } catch {
         deps.log('account screen: copy attempt failed')
       }
