@@ -289,3 +289,22 @@ test('wrapped and clipped account frames above or below a composer respect scree
     assert.equal(accountScreenInfo(frame + '\n' + CHAT), null)
   }
 })
+
+test('the first words or a lone marked option under an old chat keep the stop', () => {
+  for (const fragment of ['This session', 'Copy this', 'Started as', '  ❯ Continue', '> 1. Continue', ' ❯ Copy to']) {
+    const pane = CHAT + '\n' + fragment
+    assert.equal(sessionUp(pane), false, fragment)
+    assert.deepEqual(accountScreenInfo(pane), { from: null, to: null })
+    assert.notEqual(plan(pane).act, 'press')
+    assert.equal(sessionUp(fragment + '\n' + CHAT), true)
+  }
+})
+
+test('a later live footer retires a previous question even without the menu footer', () => {
+  for (const footer of [null, 'enter to confirm']) {
+    const pane = accountScreen({ at: 2, footer }) + '\n  ⏵⏵ bypass permissions on (shift+tab to cycle)'
+    assert.equal(sessionUp(pane), true)
+    assert.equal(accountScreenInfo(pane), null)
+    assert.equal(plan(pane).act, 'none')
+  }
+})

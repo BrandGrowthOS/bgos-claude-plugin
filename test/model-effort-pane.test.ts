@@ -143,6 +143,15 @@ test('a screen with no recognisable composer is unknown, never empty', () => {
   assert.equal(readComposer(screen('Do you want to proceed?', '❯ 1. Yes', '  2. No')), 'unknown')
 })
 
+test('a later dialog invalidates even an unchanged styled composer and typed literal', () => {
+  for (const overlay of ['❯ Continue', 'This session', 'New question?\n  ❯ Proceed']) {
+    const pane = (text: string) => screen(RULE, '❯ ' + text + INV + ' ' + UNINV, RULE) + '\n' + overlay
+    assert.equal(readComposer(pane('')), 'unknown', overlay)
+    assert.equal(composerText(pane('/model opus')), null)
+    assert.equal(cursorFollows(pane('/model opus'), '/model opus'), false)
+  }
+})
+
 test('the composer reader looks at the LAST composer on screen, not an old one in scrollback', () => {
   const old = [RULE, '❯ an old prompt that scrolled up', RULE, '● answer']
   assert.equal(readComposer(screen(...old, RULE, `❯ ${INV} ${UNINV}`, RULE)), 'empty')
