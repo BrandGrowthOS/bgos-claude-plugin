@@ -251,7 +251,11 @@ type ExpectedPane = { approvedPane: string } | { composer: string; afterSubmit?:
 
 /** The only rows allowed under an active composer, plain or styled. */
 export function isComposerFooter(row: string): boolean {
-  return /^(?:\? for shortcuts|[⏵▶ ]*(?:bypass permissions|accept edits) on(?: \(shift\+tab to cycle\))?)?$/.test(row.trim())
+  const text = row.trim()
+  if (text === '' || text === '? for shortcuts' || text === 'paste again to expand') return true
+  // Recorded Claude Code 2.1.310 uses the shorter manual mode row while typing.
+  return /^⏸ manual mode on(?: · \? for shortcuts(?: · ← for agents)?)?$/.test(text)
+    || /^[⏵▶ ]*(?:bypass permissions|accept edits) on(?: \(shift\+tab to cycle\))?$/.test(text)
 }
 
 // Only a complete prompt at the bottom of the pane counts. A box in older
