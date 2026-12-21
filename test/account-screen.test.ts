@@ -308,3 +308,22 @@ test('a later live footer retires a previous question even without the menu foot
     assert.equal(plan(pane).act, 'none')
   }
 })
+
+test('round 4 a card requires all visible rows, including every last cell of the recorded menus', async () => {
+  const { canOfferAccountCopy } = await import('../lib/account-screen.mjs')
+  for (const frame of recordedLooks()) {
+    const cells = Array.from(frame.trim())
+    assert.ok(canOfferAccountCopy(frame, RECORDED_LOGIN))
+    for (let i = 1; i < cells.length; ++i) {
+      assert.equal(canOfferAccountCopy(cells.slice(0, i).join(''), RECORDED_LOGIN), false, 'cut ' + i)
+    }
+    for (const bad of ['▔\n' + frame, 'unrecognized\n' + frame, frame + '\n▔', frame + '\n中', frame + '\n' + frame]) {
+      assert.equal(canOfferAccountCopy(bad, RECORDED_LOGIN), false)
+    }
+  }
+  for (const frame of [accountScreen(), confirmScreen()]) {
+    for (const row of frame.split('\n').filter(r => r.trim())) {
+      assert.equal(canOfferAccountCopy(frame.replace(row, 'unrecognized'), LOGIN_B), false, row)
+    }
+  }
+})

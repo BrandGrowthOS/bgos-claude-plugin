@@ -1225,7 +1225,7 @@ function runAccountProcs(calls: { raw?: string; bytes?: boolean; tcl: string }[]
   const procAt = block.indexOf('proc hoai_is_live')
   const to = block.indexOf('\n}\n', procAt) + 3
   const rulesFrom = block.indexOf('proc hoai_grid_reset')
-  const planAt = block.indexOf('proc hoai_shown')
+  const planAt = block.indexOf('proc hoai_gate_frame')
   const rulesTo = block.indexOf('\n}\n', planAt) + 3
   assert.ok(from >= 0 && procAt > from && to > procAt, 'the word helpers are where this test cuts them')
   assert.ok(rulesFrom >= 0 && planAt > rulesFrom && rulesTo > planAt, 'the account rule procs are where this test cuts them')
@@ -2194,4 +2194,55 @@ test('an erased gate cannot authorize a digit, Down or Enter on an unknown dialo
   }
   const afterDown = await runFlow({ first: 'paint', paint: trust, steps: [['\\x1b\\[B', replacement, '']] })
   assert.equal(afterDown.keys, DOWN)
+})
+
+for (const choice of ['Exit', 'Copy', 'Continue']) {
+  test('round 4 startup refuses every new border cell over the warning on ' + choice, async () => {
+    if (!tclBin) return requireExpect()
+    const r = recording()
+    const next = choice === 'Exit' ? r.account : choice === 'Copy' ? r.onCopy : r.confirmPaint + r.up
+    const start = next.indexOf('▔')
+    assert.ok(start > 0)
+    for (const cells of [9, 1, 10, 60, 120]) {
+      const cut = start + cells
+      const run = await runFlow({
+        first: 'paint', paint: [paintsFile()['channels-2.1.341']!.screen, next.slice(0, cut), next.slice(cut)],
+        paintAt: [0, 0.25, 3], steps: [],
+      })
+      assert.equal(run.keys, '', choice + ' at cell ' + cells)
+    }
+  })
+}
+
+test('round 4 startup rejects foreign rows already present on the first read and changes after Down', async () => {
+  if (!tclBin) return requireExpect()
+  const warning = paintsFile()['channels-2.1.341']!.screen
+  for (const row of ['> Continue', '▔', '未知', 'a new question']) {
+    const mixed = warning.replace('WARNING:', row + '\r\nWARNING:')
+    assert.equal((await runFlow({ first: 'paint', paint: mixed, steps: [] })).keys, '', row)
+  }
+  const trust = paintsFile()['trust-2.1.353']!
+  const moved = trust.down![0]!
+  const run = await runFlow({ first: 'paint', paint: trust.screen, steps: [['\\x1b\\[B', moved + '\r\n▔', '']] })
+  assert.equal(run.keys, DOWN)
+})
+
+test('round 4 a seeded cut of every recording and every visible account prefix invalidate startup', async () => {
+  if (!tclBin) return requireExpect()
+  const { recordedLooks } = await import('./helpers/account-screens.ts')
+  const warning = paintsFile()['channels-2.1.341']!.screen
+  let seed = 559
+  const cuts = Object.values(paintsFile()).map(({ screen }) => {
+    seed = (seed * 48271) % 2147483647
+    const start = screen.search(/[A-Za-z▔]/)
+    return screen.slice(0, start + 1 + seed % (screen.length - start - 1))
+  })
+  const cells = Array.from(recordedLooks()[0]!.trim().replaceAll('\n', '\r\n'))
+  // One Tcl process can check the gate predicate at every cell without starting a PTY for each one.
+  const cases = [...cuts, ...cells.map((_, i) => cells.slice(0, i + 1).join(''))]
+  const answers = await runAccountProcs(cases.map(cut => ({
+    raw: warning + '\r\n' + cut,
+    tcl: 'llength [hoai_gate_frame channels $raw]',
+  })))
+  assert.equal(answers.filter(n => n !== '0').length, 0)
 })

@@ -841,3 +841,13 @@ test('server.ts publishes ownerWaitingSince from its pending inbounds, and keeps
   assert.match(wiring, /ownerWaitingSinceMs: oldestOwnerWaitMs\(pendingInbounds\.values\(\)\),/)
   assert.match(server, /pendingInbounds\.set\(chatId, \{ messageId, ts: Date\.now\(\), firstTs: existing\?\.firstTs \?\? Date\.now\(\),/)
 })
+
+test('round 4 publish and parse a generation change even when the conversation ID stays the same', async () => {
+  const { parseAgentState } = await import('../lib/keepalive-plan.mjs')
+  for (const sessionGeneration of ['a'.repeat(32), 'b'.repeat(32)]) {
+    const input = { ...baseSnapshot(), sessionGeneration, pid: 123, lastActivityAtMs: T0, nowMs: T0 }
+    const state = parseAgentState(JSON.stringify(buildAgentState(input)), '123')
+    assert.equal(state?.sessionId, SESSION)
+    assert.equal(state?.sessionGeneration, sessionGeneration)
+  }
+})

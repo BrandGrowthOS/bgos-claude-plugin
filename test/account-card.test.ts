@@ -290,3 +290,18 @@ test('a tap after the same prompt becomes unreadable gets window instructions wi
   assert.equal(h.notices.length, 1)
   assert.match(h.notices[0]!, /window/i)
 })
+
+test('round 4 a session change during the answer lookup invalidates the tap before copy', async () => {
+  const h = rig()
+  const path = '/agent/account-stop.json'
+  const update = (sessionGeneration: string) => h.fs.writeFile(path, JSON.stringify({
+    ...JSON.parse(h.fs.readFile(path)!), sessionId: '0f6a3c2e-1b4d-4e8f-9a7b-5c6d7e8f9a0b', sessionGeneration,
+  }))
+  update('a'.repeat(32))
+  const card = h.intake()
+  await card.tick()
+  h.state.answer = h.answer()
+  h.state.onRead = () => update('b'.repeat(32))
+  await card.tick()
+  assert.deepEqual(h.copies, [])
+})

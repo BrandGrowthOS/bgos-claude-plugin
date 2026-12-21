@@ -595,3 +595,67 @@ test('launcher wording leaves copying to the owner and labels historical notices
   assert.match(read('lib/account-notice.ts').slice(0, 600), /historical|legacy/i)
   assert.match(read('lib/claude-login-email.mjs').slice(0, 600), /owner/i)
 })
+
+test('round 4 early exit keeps child words out of redirected output, status and hoai.err', async t => {
+  const { expectBin } = await import('./helpers/gate-expect.ts')
+  if (!expectBin) return t.skip('requires Expect')
+  const { scratchDir } = await import('./helpers/scratch-dirs.ts')
+  const { spawnSync } = await import('node:child_process')
+  const dir = scratchDir('early-')
+  const marker = 'This session belongs\nsynthetic-token-fake\nsynthetic-api-key-fake'
+  const script = core.buildGateAutoAcceptExpect({
+    claudePath: process.execPath, args: ['-e', 'console.log(' + JSON.stringify(marker) + '); process.exitCode = 2'],
+    supervised: { stateDir: dir, interactive: false, compact: 'off', gateWaitSeconds: 1 },
+  })
+  const run = spawnSync(expectBin, ['-c', script], { encoding: 'utf8', timeout: 15_000 })
+  const status = readFileSync(join(dir, LAUNCH_STATUS_FILE_NAME), 'utf8')
+  const error = readFileSync(join(dir, 'hoai.err'), 'utf8')
+  assert.match(status, /outcome=exited-during-startup.*rc=2/)
+  assert.match(error, /rc=2/)
+  assert.doesNotMatch([run.stdout, run.stderr, status, error].join('\n'), /synthetic-|This session|screen=/)
+})
+
+test('round 4 supervised Expect cannot send Enter at the ninth cell of a repaint', async t => {
+  const { expectBin } = await import('./helpers/gate-expect.ts')
+  if (!expectBin) return t.skip('requires Expect')
+  const { scratchDir } = await import('./helpers/scratch-dirs.ts')
+  const { spawnSync } = await import('node:child_process')
+  const { writeFileSync } = await import('node:fs')
+  const dir = scratchDir('gate-cut-')
+  const paints = JSON.parse(readFileSync(new URL('./fixtures/gate-paints.json', import.meta.url), 'utf8')).paints
+  const next = paints['account-2.1.352'].screen
+  const cut = next.indexOf('▔') + 9
+  const child = join(dir, 'replay.cjs')
+  const keys = join(dir, 'keys')
+  writeFileSync(child, [
+    "const fs = require('node:fs')",
+    "process.stdin.setRawMode(true)",
+    "const path = process.argv[2]",
+    "fs.writeFileSync(path, '')",
+    "process.stdin.on('data', b => fs.appendFileSync(path, b))",
+    "process.stdout.write(" + JSON.stringify(paints['channels-2.1.341'].screen) + ")",
+    "setTimeout(() => process.stdout.write(" + JSON.stringify(next.slice(0, cut)) + "), 250)",
+    "setTimeout(() => process.stdout.write(" + JSON.stringify(next.slice(cut)) + "), 3300)",
+    "setTimeout(() => process.exit(2), 4100)",
+  ].join('\n'))
+  const script = core.buildGateAutoAcceptExpect({
+    claudePath: process.execPath, args: [child, keys],
+    supervised: { stateDir: dir, interactive: false, compact: 'off', gateWaitSeconds: 6 },
+  })
+  const run = spawnSync(expectBin, ['-c', script], { encoding: 'utf8', timeout: 15_000 })
+  assert.equal(run.error, undefined)
+  assert.equal(readFileSync(keys).toString('hex'), '')
+})
+
+test('round 4 Windows accepts the complete channel warning only, never an extra pointer', () => {
+  const src = readFileSync(new URL('../bin/win32-accept-dev-channels.ps1', import.meta.url), 'utf8')
+  const expression = src.match(/\$visible -cmatch '([^']+)'/)![1]!
+  const gate = new RegExp(expression.replace('(?i:enter to confirm)', 'enter to confirm'))
+  const heading = 'WARNING: Loading development channels '
+  const options = '> 1. I am using this for local development 2. Exit enter to confirm · esc to cancel'
+  assert.match(heading + options, gate)
+  for (const extra of ['> Continue ', '▔ ', 'X ', '❯ 1. New ']) {
+    assert.doesNotMatch(heading + extra + options, gate)
+    assert.doesNotMatch(extra + heading + options, gate)
+  }
+})
