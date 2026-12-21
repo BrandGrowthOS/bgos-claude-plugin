@@ -2161,3 +2161,36 @@ test('Unix startup refuses an account prompt without writing pane text to status
   assert.equal(run.why, 'gate-refused:account')
   assert.equal(run.screen, '')
 })
+
+for (const choice of ['Exit', 'Copy', 'Continue']) {
+  test('split repaint across quiet waits never sends the channel key to ' + choice, async () => {
+    if (!tclBin) return requireExpect()
+    const rec = recording()
+    const warning = paintsFile()['channels-2.1.341']!.screen
+    const next = choice === 'Exit' ? rec.account : choice === 'Copy' ? rec.onCopy : rec.confirmPaint + rec.up
+    const cut = next.indexOf(choice === 'Continue' ? 'session' : 'belongs')
+    assert.ok(cut > 0)
+    for (const finish of [0.6, 1.7]) {
+      const run = await runFlow({
+        first: 'paint', paint: [warning, next.slice(0, cut), next.slice(cut)], paintAt: [0, 0.25, finish],
+        steps: [['\\x1b\\[B', rec.downs[0]!, '']],
+      })
+      assert.equal(run.keys, '', 'completion at ' + finish)
+      assert.equal(run.why, choice === 'Continue' ? 'gate-refused:copy' : 'gate-refused:account')
+      assert.equal(run.screen, '')
+    }
+  })
+}
+
+test('an erased gate cannot authorize a digit, Down or Enter on an unknown dialog', async () => {
+  if (!tclBin) return requireExpect()
+  const warning = paintsFile()['channels-2.1.341']!.screen
+  const trust = paintsFile()['trust-2.1.353']!.screen
+  const replacement = fullPaint(['  Choose a destination', '  ❯ Continue', '    Go Back', '  enter to confirm'])
+  for (const gate of [warning.replace('❯', ' '), trust, warning]) {
+    const run = await runFlow({ first: 'paint', paint: [gate, replacement], gap: 0.25 })
+    assert.equal(run.keys, '')
+  }
+  const afterDown = await runFlow({ first: 'paint', paint: trust, steps: [['\\x1b\\[B', replacement, '']] })
+  assert.equal(afterDown.keys, DOWN)
+})

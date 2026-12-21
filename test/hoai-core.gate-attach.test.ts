@@ -535,3 +535,58 @@ test('Windows channel warning helper vetoes a simultaneous account prompt before
     assert.ok(checks.includes(heading))
   }
 })
+
+test('the redirected noninteractive service log never echoes the child PTY', { timeout: 30_000 }, async t => {
+  const { expectBin } = await import('./helpers/gate-expect.ts')
+  if (!expectBin) return t.skip('requires Expect')
+  const { scratchDir } = await import('./helpers/scratch-dirs.ts')
+  const { spawn } = await import('node:child_process')
+  const { openSync, closeSync, writeFileSync } = await import('node:fs')
+  const dir = scratchDir('no-tmux-')
+  const log = join(dir, 'agent.log')
+  const fake = join(dir, 'fake.cjs')
+  const paint = JSON.parse(readFileSync(new URL('./fixtures/gate-paints.json', import.meta.url), 'utf8')).paints['account-2.1.352'].screen
+  writeFileSync(fake, "process.stdout.write(process.env.TEST_MARKER + '\\r\\n' + " + JSON.stringify(paint) + "); setInterval(() => {}, 1000)")
+  const script = core.buildGateAutoAcceptExpect({
+    claudePath: process.execPath, args: [fake],
+    supervised: { stateDir: dir, interactive: false, compact: 'off', gateWaitSeconds: 1 },
+  })
+  const sink = openSync(log, 'w')
+  try {
+    const code = await core.spawnExpectScript(script, {
+      childEnv: { ...process.env, TEST_MARKER: 'fake-private-marker' },
+      spawnImpl: (_bin: string, args: string[], options: any) => spawn(expectBin, args, { ...options, stdio: ['ignore', sink, sink] }),
+    })
+    assert.equal(code, 9)
+  } finally {
+    closeSync(sink)
+  }
+  const status = readFileSync(join(dir, LAUNCH_STATUS_FILE_NAME), 'utf8')
+  assert.match(status, /gate-held:account/)
+  const output = readFileSync(log, 'utf8')
+  assert.match(output, /gate-held:account/)
+  for (const marker of ['fake-private-marker', 'owner-a@one.test', 'owner-b-long@example.com']) {
+    assert.equal(status.includes(marker) || output.includes(marker), false, 'private PTY output reached the service')
+  }
+})
+
+test('Windows helpers handle partial account dialogs before reporting live or pressing Enter', () => {
+  const read = (name: string) => readFileSync(new URL('../bin/' + name + '.ps1', import.meta.url), 'utf8')
+  const watch = read('win32-account-screen')
+  const gate = read('win32-accept-dev-channels')
+  for (const src of [watch.slice(watch.indexOf('$line = '), watch.indexOf('} elseif ([HoaiAccountConsole]::SessionUp')),
+    gate.slice(gate.indexOf('while ((Get-Date)'), gate.indexOf('if (-not [HoaiConsole]::WriteConsoleInputW'))]) {
+    assert.match(src, /-replace '\\s\+'/)
+    assert.match(src, /Go Back/)
+    assert.match(src, /Change login/)
+  }
+  assert.match(gate, /I am using this for local development/)
+  assert.match(gate, /enter to confirm/i)
+})
+
+test('launcher wording leaves copying to the owner and labels historical notices', () => {
+  const read = (name: string) => readFileSync(new URL('../' + name, import.meta.url), 'utf8')
+  assert.doesNotMatch(read('bin/hoai-core.mjs'), /hoai chose the one this computer uses now/)
+  assert.match(read('lib/account-notice.ts').slice(0, 600), /historical|legacy/i)
+  assert.match(read('lib/claude-login-email.mjs').slice(0, 600), /owner/i)
+})
