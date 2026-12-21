@@ -1737,3 +1737,34 @@ for (const platform of ['win32', 'linux']) {
     })
   }
 }
+
+test('round 4 limit recovery rechecks a pending account choice as late as the key writer', async () => {
+  for (const platform of ['linux', 'win32']) {
+    const r = platform === 'win32' ? winRig() : linuxRig()
+    const fs = agentFs(r)
+    writeTranscript(fs, r, [limitRecord()])
+    switchAccount(fs, r, SWAP_AT)
+    const clock = fakeClock(SWAP_AT + MIN)
+    const stop = r.stateDir + (platform === 'win32' ? '\\' : '/') + 'account-stop.json'
+    const helper = platform === 'win32' ? fakeHelper(() => picker()) : fakeTmux(socketOf(r), () => picker())
+    let captures = 0
+    let checked = false
+    const { ctx } = ctxFor(r, fs, clock, async (file: string, args: string[], opts: any) => {
+      if (args.includes('capture-pane') && ++captures === 2) {
+        fs.writeFile(stop, '{}')
+        checked = true
+      }
+      if (args.includes('press')) {
+        assert.equal(opts.env.HOAI_ACCOUNT_STOP_PATH, stop)
+        checked = true
+        return { code: 7, stdout: '' }
+      }
+      return helper.exec(file, args)
+    })
+    await runLimitPass(ctx)
+    assert.equal(checked, true)
+    assert.deepEqual(enters(helper.calls), [])
+  }
+  const ps = readFileSync(new URL('../bin/win32-limit-screen.ps1', import.meta.url), 'utf8')
+  assert.match(ps, /if \(\$hash -cne \$ExpectHash\)[^]*Test-Path -LiteralPath \$env:HOAI_ACCOUNT_STOP_PATH[^]*exit 7[^]*::PressEnter\(\)/)
+})

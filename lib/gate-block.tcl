@@ -14,7 +14,7 @@
 #                  wait into gate-unreadable:<gate> after its wait, and gate-held:<gate>
 #                  on the third launch in a row: hoai_wait_unanswered below)
 #   hoai_answered  the gates it answered, in order (trust bypass channels resume)
-#   hoai_screen    always empty for account screens, otherwise the words of an unanswered screen or ""
+#   hoai_screen    empty under supervision, otherwise a local diagnostic for the standalone reader
 #   hoai_dropped   bytes of terminal replies dropped from expect's own terminal
 #   hoai_ended_late set (to 1) when claude ended after the first 3 s of a live session's signed
 #                  out wait: the session was live, and claude is gone already
@@ -297,6 +297,9 @@ proc hoai_unescape {raw} {
 }
 
 proc hoai_plain {raw {from end}} {
+  # The launcher needs only the presence of words. Never
+  # retain a diagnostic excerpt for its status or error log.
+  if {$from ne "check" && [info exists ::hoai_private_output]} { return "" }
   set s [hoai_unescape $raw]
   regsub -all {[^\x20-\x7e]+} $s " " s
   regsub -all { +} $s " " s
@@ -579,6 +582,8 @@ proc hoai_grid_feed {g raw} {
   regsub -all -- {\u00e2\u009d\u00af} $s "\u276f" s
   regsub -all -- {\u00e2\u0086\u0092} $s "\u2192" s
   regsub -all -- {\u00e2\u0094\u0080} $s "\u2500" s
+  regsub -all -- {\u00c2\u00b7} $s "\u00b7" s
+  regsub -all -- {\u00e2\u0094\u0082} $s "\u2502" s
   regsub -all -- {\u00e2\u0096\u0094} $s "\u2594" s
   set r $grid(r)
   set c $grid(c)
@@ -653,22 +658,20 @@ proc hoai_grid_feed {g raw} {
   set grid(r) $r
   set grid(c) $c
 }
-# The rows the grid shows, top to bottom, as words: the arrow is ->, every run of anything else but
-# printable ASCII and the marker is one space, and an empty row is no row. With `lines`, a row with a long
-# line drawn in it starts with that line's one character, then its words if it has any: U+2594 tops a
-# question of Claude Code's (the recorded account screens), U+2500 stands above and below its message box
-# (the recorded composer).
+# The diagnostic reader uses words. The gate reader keeps every drawn
+# cell, including single strokes and unrecognized glyphs.
 proc hoai_grid_rows {g {lines 0}} {
   upvar #0 $g grid
   set rows {}
   set at {}
   foreach k [array names grid L*] { lappend at [string range $k 1 end] }
   foreach r [lsort -integer $at] {
-    set drawn ""
-    if {$lines && [regexp {\u2594{10}|\u2500{10}} $grid(L$r) drawn]} { set drawn [string index $drawn 0] }
-    regsub -all {[^\x20-\x7e\u276f]+} [string map [list "\u2192" " -> "] $grid(L$r)] " " line
-    regsub -all { +} "$drawn $line" " " line
-    set line [string trim $line]
+    set line [string trim $grid(L$r) " "]
+    if {!$lines} {
+      regsub -all {[^\x20-\x7e\u276f]+} [string map [list "\u2192" " -> "] $line] " " line
+      regsub -all { +} $line " " line
+      set line [string trim $line]
+    }
     if {$line ne ""} { lappend rows $line }
   }
   return $rows
@@ -793,36 +796,98 @@ proc hoai_shown_live {raw new} {
   lassign [hoai_shown $raw] up rows
   return [expr {$up eq "live" || ($up eq "" && ![llength $rows] && [hoai_is_live $new])}]
 }
-# A warning can still be in the buffer when an account question replaces it.
-# Check new paints before any unrelated gate key, including a delayed Enter.
-proc hoai_block_account {raw} {
-  global hoai_screen hoai_outcome hoai_copy_words hoai_gap
-  if {[regexp -- $hoai_copy_words $raw] || [regexp {Copy this|Continue Go Back|shares its history} $raw]} {
-    set gate copy
-  } elseif {[regexp {This session|Started as another|Exit Claude Code|Change login|Logged in as} $raw] || [regexp -- "(?:This${hoai_gap}session${hoai_gap}belongs${hoai_gap}to${hoai_gap}another${hoai_gap}account|Started${hoai_gap}as${hoai_gap}another${hoai_gap}account)" $raw]} {
-    set gate account
-  } else {
-    return 0
+# Each template consumes the entire visible gate. Only the absolute paths
+# and the channel identifier vary within a recorded layout.
+proc hoai_trust_option {rows} {
+  set short "Quick safety check: Is this a project you trust?"
+  if {$rows eq [list $short] || $rows eq [list "Accessing workspace:" $short]} { return "Yes, I trust this folder" }
+  if {![regexp {^\u2500{100}$} [lindex $rows 0]] || ![regexp {^/[^>\u276f]+$} [lindex $rows 2]]} { return "" }
+  set heading [lindex $rows 1]
+  set body [lrange $rows 3 end]
+  set files "Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions"
+  if {$heading eq "Trust this folder?" && $body eq [list $files]} { return "Yes, I trust this folder" }
+  if {$heading eq "Trust this repository?" && $body eq [list $files]} { return "Yes, I trust this repository" }
+  if {$heading eq "Trust this repository and your home folder?" && [llength $body] == 2 &&
+      [regexp {^Opened from /[^>\u276f]+$} [lindex $body 0]] && [lindex $body 1] eq $files} {
+    return "Yes, I trust this repository and my home folder"
   }
-  set hoai_screen ""
-  set hoai_outcome "gate-refused:$gate"
-  return 1
+  if {$heading ne "Accessing workspace:" || [lrange $body 0 5] ne [list \
+      "Quick safety check: Is this a project you created or one you trust? (Like your own code, a" \
+      "well-known open source project, or work from your team). If not, take a moment to review what's in" \
+      "this folder first." "Claude Code'll be able to read, edit, and execute files here." \
+      "Files here can run code and change settings without asking." \
+      "Security guide: https://code.claude.com/docs/en/security"]} { return "" }
+  if {[llength $body] == 6} { return "Yes, I trust this folder" }
+  if {[llength $body] != 10 || [lindex $body 6] ne "This folder is part of the repository at:" ||
+      ![regexp {^(?:\u2502 )?/[^>\u276f]+$} [lindex $body 7]]} { return "" }
+  set rest [lrange $body 8 end]
+  if {$rest eq [list "Saying yes trusts that whole repository, including anything added there later, and its settings" "can run commands."] ||
+      $rest eq [list "This repository holds your home folder. Saying yes trusts every folder in it, including anything" "added later, but not other repositories. This repository's settings can run commands."]} {
+    return "Yes, I trust this folder and its repository"
+  }
+  return ""
 }
 
-# The gate that matched must still occupy the screen. Replay from the original
-# cursor moves, including every quiet wait and diff. Ignore only the moving
-# selection and the suffix of the footer (the initial match ends at confirm).
-proc hoai_gate_frame {gate raw} {
+proc hoai_gate_frame {gate raw {initial 0}} {
+  if {[regexp {\x1b(?:\[[0-9:;<=>?]*[ -/]*)?$} $raw]} { return {} }
   set rows [hoai_menu_rows [string map [list "\u25b8" "\u276f"] $raw] 1]
-  if {[hoai_block_account [join $rows " "]]} { return {} }
-  if {![regexp {^[Ee]nter to confirm(?: esc to (?:cancel|exit))?$} [lindex $rows end]] ||
-      [hoai_prompt_name [join $rows "\n"]] ne $gate} { return {} }
-  return [lrange $rows 0 end-1]
+  if {[llength $rows] < 4} { return {} }
+  set footer [lindex $rows end]
+  # Expect's first match stops at "confirm". A lowercase recorded footer
+  # must be complete by the time the gate can authorize any key.
+  if {$footer ne "Enter to confirm" && $footer ne "enter to confirm \u00b7 esc to cancel" &&
+      !($initial && $footer eq "enter to confirm")} { return {} }
+  set head [lrange $rows 0 end-3]
+  set opts [lrange $rows end-2 end-1]
+  set count [regexp -all {\u276f} $opts]
+  if {$count > 1 || (!$count && $gate ne "channels")} { return {} }
+  set labels {}
+  set number 0
+  foreach option $opts {
+    incr number
+    regsub {^\u276f } $option "" label
+    if {$gate in {channels resume}} {
+      if {[string first "$number. " $label] != 0} { return {} }
+      set label [string range $label 3 end]
+    }
+    lappend labels $label
+  }
+  switch -- $gate {
+    channels {
+      if {[lindex $head 0] ne "WARNING: Loading development channels"} { return {} }
+      if {[lrange $head 1 end] ne [list "is for local channel development only."] &&
+          !([llength $head] == 4 &&
+            [lindex $head 1] eq "--dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet." &&
+            [lindex $head 2] eq "Please use --channels to run a list of approved channels." &&
+            [regexp {^Channels: server:[A-Za-z0-9_.-]+$} [lindex $head 3]])} { return {} }
+      set choices [list "I am using this for local development" "Exit"]
+    }
+    trust {
+      set yes [hoai_trust_option $head]
+      if {$yes eq ""} { return {} }
+      set choices [list "No, exit" $yes]
+    }
+    bypass {
+      if {$head ne [list "WARNING: Claude Code running in Bypass Permissions mode"]} { return {} }
+      set choices [list "No, exit" "Yes, I accept"]
+    }
+    resume {
+      if {$head ne [list "Resuming the full session will consume a substantial portion. We recommend resuming from a summary."]} { return {} }
+      set choices [list "Resume from summary (recommended)" "Resume full session as-is"]
+    }
+    default { return {} }
+  }
+  if {[lsort $labels] ne [lsort $choices]} { return {} }
+  if {$initial && $footer eq "enter to confirm"} {
+    lset rows end "enter to confirm \u00b7 esc to cancel"
+  }
+  return $rows
 }
 
-proc hoai_gate_choice {gate rawVar original want avoid number} {
+proc hoai_gate_choice {gate rawVar original want avoid number downs} {
   upvar 1 $rawVar raw
   global hoai_outcome hoai_screen
+  set before [hoai_gate_frame $gate $raw]
   # Drain bytes already queued, including a repaint during the previous read.
   expect {
     -timeout 0
@@ -832,10 +897,11 @@ proc hoai_gate_choice {gate rawVar original want avoid number} {
   }
   set rows [hoai_gate_frame $gate $raw]
   if {$hoai_outcome ne ""} { return "" }
-  set options [join [lrange $rows end-1 end] "\n"]
+  set options [join [lrange $rows end-2 end-1] "\n"]
   set state [hoai_selected $options $want $avoid]
-  set strip [list "\u276f " ""]
-  if {[llength $rows] >= 3 && [string map $strip [join $rows "\n"]] eq [string map $strip [join $original "\n"]] &&
+  # Only a Down from this walk can explain a selection change.
+  set strip [expr {$downs ? [list "\u276f " ""] : {}}]
+  if {$before eq $rows && [llength $rows] >= 4 && [string map $strip [join $rows "\n"]] eq [string map $strip [join $original "\n"]] &&
       [string first $want $options] >= 0 && [string first $avoid $options] >= 0 &&
       [regexp -all {\u276f} $options] <= 1} {
     if {$state ne "unknown"} { return $state }
@@ -843,6 +909,11 @@ proc hoai_gate_choice {gate rawVar original want avoid number} {
   }
   set hoai_screen ""
   set hoai_outcome "gate-unreadable:$gate"
+  # Diagnosis only. No fragment can authorize a key.
+  global hoai_account_raw
+  set hoai_account_raw $raw
+  set up [lindex [hoai_shown $raw] 0]
+  if {$up in {account copy}} { set hoai_outcome "gate-refused:$up" }
   return ""
 }
 
@@ -985,8 +1056,7 @@ proc hoai_answer {gate body want avoid {lead ""}} {
   }
   upvar #0 expect_out out
   set raw "$hoai_pending$out(buffer)"
-  if {[hoai_block_account $raw]} { return }
-  set original [hoai_gate_frame $gate $raw]
+  set original [hoai_gate_frame $gate $raw 1]
   if {$hoai_outcome ne ""} { return }
   set options [hoai_options $body]
   if {$gate eq "channels"} {
@@ -1009,7 +1079,7 @@ proc hoai_answer {gate body want avoid {lead ""}} {
   append raw [string range $hoai_seen $from end]
   set downs 0
   while {1} {
-    set state [hoai_gate_choice $gate raw $original $want $avoid $number]
+    set state [hoai_gate_choice $gate raw $original $want $avoid $number $downs]
     if {$hoai_outcome ne ""} { return }
     if {$downs == 0} {
       set hoai_keyed_gate $gate
@@ -1037,7 +1107,7 @@ proc hoai_answer {gate body want avoid {lead ""}} {
       eof { set hoai_outcome "exited-during-startup"; return }
     }
     append raw $painted
-    set state [hoai_gate_choice $gate raw $original $want $avoid ""]
+    set state [hoai_gate_choice $gate raw $original $want $avoid "" $downs]
     if {$hoai_outcome ne ""} { return }
     if {$state eq "want"} {
       lappend hoai_answered $gate
@@ -1152,8 +1222,11 @@ proc hoai_watch_unanswered {seconds} {
       if {[hoai_shown_live "$hoai_account_raw$hoai_pending$seen" $seen]} { set hoai_outcome live; return }
     }
     # A slow resume gets exactly the same refusal as an immediate start.
-    if {$hoai_why ne "no-live-marker"} { continue }
     set up [lindex [hoai_shown "$hoai_account_raw$hoai_pending$seen"] 0]
+    if {$hoai_why ne "no-live-marker"} {
+      if {$up in {account copy}} { set hoai_why "gate-refused:$up"; set hoai_screen "" }
+      continue
+    }
     if {$up in {account copy}} {
       set hoai_outcome ""
       hoai_answer $up $seen "" ""
@@ -1219,9 +1292,7 @@ while {$hoai_outcome eq ""} {
     -re "(.*${hoai_press}.*)"                         { hoai_unrecognised $expect_out(1,string) }
     eof {
       set hoai_outcome "exited-during-startup"
-      # What claude printed before it went (an `error: unknown option` from a CLI too old
-      # for the launch flag used to vanish with the pane, board row 84296679): the last
-      # words of its output, in the status line and in hoai.err.
+      # Standalone reader only. A supervised exit reports the exit code.
       catch { set hoai_screen [hoai_plain $expect_out(buffer)] }
     }
     timeout {

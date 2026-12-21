@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.75
+
+Copy and continue now checks the conversation and the full account menu before acting on your answer. A partial redraw pauses the existing card. A new conversation or a return to chat ends the old approval. If the Helper cannot verify the screen, finish in the agent window.
+
+Startup, limit recovery and automatic typing now check the full screen twice before sending keys. Startup logs record the result and exit code without including text from the session.
+
 ## 0.92.74
 
 If the same agent stops again after it resumes, it asks for a fresh answer. Startup checks and automatic commands pause when the screen changes or a question is only partly visible. A checkup leaves the agent running while you decide.

@@ -242,11 +242,11 @@ test('buildGateAutoAcceptExpect: a failed launch is never silent (F6)', () => {
   assert.match(tail, /\$hoai_outcome eq "exited-during-startup"/)
   assert.match(tail, /puts stderr "[^"]*exited during startup[^"]*\$hoai_answered/)
   assert.match(tail, /exit 1/)
-  // A screen the block will not answer: say which and what it says, press
+  // A screen the block will not answer: say which, press
   // nothing, and still reach interact, because in a terminal a person may be
   // right there to answer it.
   assert.match(tail, /string match "gate-\*" \$hoai_outcome/)
-  assert.match(tail, /\$hoai_screen/)
+  assert.doesNotMatch(tail, /\$hoai_screen/)
   assert.match(tail, /Nothing was pressed/)
   assert.ok(tail.indexOf('interact') > tail.indexOf('Nothing was pressed'), tail)
   // Tcl would run [hoai] as a command: every bracket in the messages is escaped.

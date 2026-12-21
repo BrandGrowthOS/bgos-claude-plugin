@@ -213,7 +213,11 @@ function runExpect(state: string, mode: string, simEnv: Record<string, string> =
     child.on('error', reject)
     child.on('exit', (status) => {
       const file = join(state, 'launch-status')
-      resolve({ status, launchStatus: existsSync(file) ? readFileSync(file, 'utf8').trim() : '' })
+      const launchStatus = existsSync(file) ? readFileSync(file, 'utf8').trim() : ''
+      if (/screen=|shiny new telemetry|Choose the text style|Select login method|Press Enter to continue/.test(launchStatus)) {
+        return reject(new Error('child text in the launch status for ' + mode))
+      }
+      resolve({ status, launchStatus })
     })
   })
 }
@@ -274,14 +278,14 @@ test('behaviour: a screen nobody can answer is a failed launch with a reason, ne
   const { dir } = generate()
   const run = await runExpect(dir, 'unknown')
   assert.equal(run.status, EXIT_SUPERVISED_GATE)
-  assert.match(run.launchStatus, /outcome=gate-unreadable:unknown why=gate-unrecognised answered=\[\] screen=".*shiny new telemetry.*" .*compact=off reason=no-tmux/)
+  assert.match(run.launchStatus, /outcome=gate-unreadable:unknown why=gate-unrecognised answered=\[\] .*compact=off reason=no-tmux/)
 })
 
 // -- gatefix1: never hang silently on a startup screen ------------------------------------------
 //
 // An owner's Mac, 10 Dec 2026: an agent sat on the dev channels warning after a reboot until another
 // agent typed 1 by hand. A gate that stays unanswered is now bounded: after the wait (60 s in
-// production, 2 s here) the launch is gate-unreadable with the screen's words, THAT claude is
+// production, 2 s here) the launch is gate-unreadable with a fixed reason, THAT claude is
 // ended by the pid recorded at spawn, and the next launch settles longer. The third such launch
 // in a row is gate-held: run.sh stops relaunching and says why in one plain line.
 
@@ -294,7 +298,7 @@ const pidAlive = (pid: number) => {
   }
 }
 
-test('behaviour: a gate left unanswered for the wait is gate-unreadable with its words, and only ITS claude (the recorded pid) is ended', SLOW, async (t) => {
+test('behaviour: a gate left unanswered for the wait is gate-unreadable with a fixed reason, and only ITS claude (the recorded pid) is ended', SLOW, async (t) => {
   if (!expectOrSkip(t)) return
   const { dir } = generate()
   const started = Date.now()
@@ -327,7 +331,7 @@ test('behaviour: the THIRD unanswered launch in a row is gate-held, so run.sh st
   const { dir } = generate(undefined, { gateTries: 2 })
   const run = await runExpect(dir, 'unknown')
   assert.equal(run.status, EXIT_SUPERVISED_GATE)
-  assert.match(run.launchStatus, /outcome=gate-held:unknown why=gate-unrecognised answered=\[\] screen=".*shiny new telemetry.*" tries=3 killed=\d+/)
+  assert.match(run.launchStatus, /outcome=gate-held:unknown why=gate-unrecognised answered=\[\] tries=3 killed=\d+/)
   assert.equal(readFileSync(join(dir, 'gate-unanswered'), 'utf8').trim(), '3')
 })
 
@@ -348,7 +352,7 @@ test('behaviour: the "Started as another account" screen stops the agent on the 
 // not counted, not ended, nobody told. Now a key sent to a gate with no live footer after it means
 // that gate is still the screen: it gets the wait, then it is gate-unreadable with ITS words.
 
-test('behaviour: a gate whose key claude IGNORES (no repaint, never live) ends gate-unreadable with the gate\'s words, counted, and its claude ended', SLOW, async (t) => {
+test('behaviour: a gate whose key claude IGNORES (no repaint, never live) ends gate-unreadable with the gate name, counted, and its claude ended', SLOW, async (t) => {
   if (!expectOrSkip(t)) return
   // Enter on the marked option, and (no marker painted) the wanted option's own number.
   const enter = generate()
@@ -359,7 +363,7 @@ test('behaviour: a gate whose key claude IGNORES (no repaint, never live) ends g
     assert.equal(run.status, EXIT_SUPERVISED_GATE, run.launchStatus)
     // gatefix3 (review rvgatefix2 finding 5): the ignored key has a verdict of its own, so run.sh's
     // "HOAI pressed" line can never be chosen for a screen no key went to.
-    assert.match(run.launchStatus, /outcome=gate-unreadable:channels why=key-ignored:channels answered=\[channels\] screen="[^"]*1\. I am using this for local development[^"]*2\. Exit[^"]*" tries=1 killed=\d+/)
+    assert.match(run.launchStatus, /outcome=gate-unreadable:channels why=key-ignored:channels answered=\[channels\] tries=1 killed=\d+/)
     const pid = Number(readFileSync(join(dir, 'sim.pid'), 'utf8'))
     assert.equal(Number(/killed=(\d+)/.exec(run.launchStatus)![1]), pid, 'the pid ended is the one spawned for this launch')
     assert.equal(pidAlive(pid), false, 'that claude is gone')
@@ -375,7 +379,7 @@ test('behaviour: the THIRD launch in a row whose key was ignored is gate-held, s
   const { dir } = generate(undefined, { gateTries: 2 })
   const run = await runExpect(dir, 'ignore-key')
   assert.equal(run.status, EXIT_SUPERVISED_GATE, run.launchStatus)
-  assert.match(run.launchStatus, /outcome=gate-held:channels why=key-ignored:channels answered=\[channels\] screen="[^"]*I am using this for local development[^"]*" tries=3 killed=\d+/)
+  assert.match(run.launchStatus, /outcome=gate-held:channels why=key-ignored:channels answered=\[channels\] tries=3 killed=\d+/)
   assert.equal(readFileSync(join(dir, 'gate-unanswered'), 'utf8').trim(), '3')
 })
 
@@ -409,7 +413,7 @@ test('behaviour: a gate painted 15 s after start (a cold start after a reboot) i
   assert.equal(keysOf(dir), '0d', 'Enter on the option it read, once')
 })
 
-test('behaviour: after the key, a live session whose footer words changed is KEPT, and a new screen is named with ITS words, not the gate the key went to', SLOW, async (t) => {
+test('behaviour: after the key, a live session whose footer words changed is KEPT, and a new screen is reported separately, not the gate the key went to', SLOW, async (t) => {
   if (!expectOrSkip(t)) return
   // Review rvgatefix2 finding 3: anything painted after the key with no known live word was taken
   // for the gate still being up. A Claude Code that rewords its live footer got every healthy agent
@@ -423,7 +427,7 @@ test('behaviour: after the key, a live session whose footer words changed is KEP
   assert.doesNotMatch(live.launchStatus, /killed=|gate-/)
   assert.equal(keysOf(kept.dir), '0d')
   assert.equal(other.status, EXIT_SUPERVISED_GATE, other.launchStatus)
-  assert.match(other.launchStatus, /outcome=gate-unreadable:unknown why=gate-unrecognised answered=\[channels\] screen="[^"]*Claude Code has been updated to 2\.2\.0[^"]*Press Enter to continue[^"]*" tries=1 killed=\d+/)
+  assert.match(other.launchStatus, /outcome=gate-unreadable:unknown why=gate-unrecognised answered=\[channels\] tries=1 killed=\d+/)
   assert.doesNotMatch(other.launchStatus, /I am using this for local development|key-ignored/, 'never the words of the gate the key went to')
   assert.equal(keysOf(notice.dir), '0d', 'and nothing was pressed on the new screen')
 })
@@ -437,9 +441,9 @@ test('recorded: the theme picker and the login screen of a Claude Code that neve
   const login = generate()
   const [byTheme, byLogin] = await Promise.all([runExpect(theme.dir, 'paint:theme-2.1.346'), runExpect(login.dir, 'paint:login-2.1.346')])
   assert.equal(byTheme.status, EXIT_SUPERVISED_GATE, byTheme.launchStatus)
-  assert.match(byTheme.launchStatus, /outcome=gate-held:theme why=gate-refused:theme answered=\[\] screen="Choose the text style that looks best with your terminal To change this later, run \/theme [^"]*" tries=3 killed=\d+/)
+  assert.match(byTheme.launchStatus, /outcome=gate-held:theme why=gate-refused:theme answered=\[\] tries=3 killed=\d+/)
   assert.equal(byLogin.status, EXIT_SUPERVISED_GATE, byLogin.launchStatus)
-  assert.match(byLogin.launchStatus, /outcome=gate-held:login why=gate-refused:login answered=\[\] screen="Select login method: [^"]*1\. Claude account with subscription[^"]*" tries=3 killed=\d+/)
+  assert.match(byLogin.launchStatus, /outcome=gate-held:login why=gate-refused:login answered=\[\] tries=3 killed=\d+/)
   assert.equal(keysOf(theme.dir) + keysOf(login.dir), '', 'not one byte to either screen')
 })
 
@@ -450,7 +454,7 @@ test('behaviour: a start up screen painted after the first paint wait is named i
   const { dir } = generate(undefined, { gateWaitSeconds: 8, firstPaintWait: 3 })
   const run = await runExpect(dir, 'late:theme-2.1.346')
   assert.equal(run.status, EXIT_SUPERVISED_GATE, run.launchStatus)
-  assert.match(run.launchStatus, /outcome=gate-held:theme why=gate-refused:theme answered=\[\] screen="Choose the text style that looks best with your terminal[^"]*" tries=3 killed=\d+/)
+  assert.match(run.launchStatus, /outcome=gate-held:theme why=gate-refused:theme answered=\[\] tries=3 killed=\d+/)
   assert.equal(keysOf(dir), '')
 })
 
@@ -470,22 +474,19 @@ test('behaviour: a start up screen with no footer and words no rule knows (numbe
     runExpect(menu.dir, 'made:menu'),
     runExpect(after.dir, 'menu-after-key'),
   ])
-  for (const [run, words] of [
-    [byLogin, /screen="[^"]*Choose how to sign in: [^"]*1\. Claude account with subscription[^"]*"/],
-    [byMenu, /screen="Claude Code needs one choice before it starts [^"]*1\. Keep the old settings 2\. Start from new settings"/],
-  ] as const) {
+  for (const run of [byLogin, byMenu]) {
     assert.equal(run.status, EXIT_SUPERVISED_GATE, run.launchStatus)
-    assert.match(run.launchStatus, /outcome=gate-unreadable:unknown why=no-live-marker answered=\[\] screen="[^"]+" tries=1 killed=\d+/)
-    assert.match(run.launchStatus, words)
+    assert.match(run.launchStatus, /outcome=gate-unreadable:unknown why=no-live-marker answered=\[\] tries=1 killed=\d+/)
+    assert.doesNotMatch(run.launchStatus, /Choose how to sign in|Keep the old settings/)
   }
   assert.equal(keysOf(login.dir) + keysOf(menu.dir), '', 'not one byte to either screen')
   assert.equal(byAfter.status, EXIT_SUPERVISED_GATE, byAfter.launchStatus)
-  assert.match(byAfter.launchStatus, /outcome=gate-unreadable:unknown why=no-live-marker answered=\[channels\] screen="[^"]*1\. Keep the old settings[^"]*" tries=1 killed=\d+/)
-  assert.doesNotMatch(byAfter.launchStatus, /I am using this for local development|key-ignored/, 'named by its own words, not the gate the key went to')
+  assert.match(byAfter.launchStatus, /outcome=gate-unreadable:unknown why=no-live-marker answered=\[channels\] tries=1 killed=\d+/)
+  assert.doesNotMatch(byAfter.launchStatus, /I am using this for local development|key-ignored/, 'classified separately, not the gate the key went to')
   assert.equal(keysOf(after.dir), '0d', 'the dev channels key only, and nothing on the menu')
 })
 
-test('behaviour: a menu painted after the dev channels key inside a tmux passthrough and an ST title is named by its own words (unknown), never as a key the dev channels screen ignored', SLOW, async (t) => {
+test('behaviour: a menu painted after the dev channels key inside a tmux passthrough and an ST title is classified separately (unknown), never as a key the dev channels screen ignored', SLOW, async (t) => {
   if (!expectOrSkip(t)) return
   // Review rvgatefix4 finding 1: the DCS branch of hoai_plain ate from the passthrough's ESC P to the
   // title's ST, menu words and all, so what followed the key read as "no words": the launch was
@@ -494,8 +495,8 @@ test('behaviour: a menu painted after the dev channels key inside a tmux passthr
   const { dir } = generate()
   const run = await runExpect(dir, 'menu-after-key-wrapped')
   assert.equal(run.status, EXIT_SUPERVISED_GATE, run.launchStatus)
-  assert.match(run.launchStatus, /outcome=gate-unreadable:unknown why=no-live-marker answered=\[channels\] screen="Claude Code needs one choice before it starts [^"]*1\. Keep the old settings 2\. Start from new settings" tries=1 killed=\d+/)
-  assert.doesNotMatch(run.launchStatus, /I am using this for local development|key-ignored|gate-unreadable:channels/, 'named by its own words, not the gate the key went to')
+  assert.match(run.launchStatus, /outcome=gate-unreadable:unknown why=no-live-marker answered=\[channels\] tries=1 killed=\d+/)
+  assert.doesNotMatch(run.launchStatus, /I am using this for local development|key-ignored|gate-unreadable:channels/, 'classified separately, not the gate the key went to')
   assert.equal(keysOf(dir), '0d', 'the dev channels key only, and nothing on the menu')
 })
 
@@ -525,14 +526,14 @@ test('after a reboot NO agent waits on a start up screen: trust and dev channels
   const cases = [
     { mode: 'trust', live: true, keys: '1b5b420d' },
     { mode: 'slow-paint', live: true, keys: '0d' },
-    { mode: 'paint:login-2.1.346', outcome: /outcome=gate-held:login why=gate-refused:login .*screen="Select login method: /, keys: '' },
-    { mode: 'paint:theme-2.1.346', outcome: /outcome=gate-held:theme why=gate-refused:theme .*screen="Choose the text style /, keys: '' },
-    { mode: 'update', outcome: /outcome=gate-unreadable:unknown why=gate-unrecognised .*screen="[^"]*Claude Code has been updated to 2\.2\.0[^"]*Press Enter to continue"/, keys: '' },
+    { mode: 'paint:login-2.1.346', outcome: /outcome=gate-held:login why=gate-refused:login answered=/, keys: '' },
+    { mode: 'paint:theme-2.1.346', outcome: /outcome=gate-held:theme why=gate-refused:theme answered=/, keys: '' },
+    { mode: 'update', outcome: /outcome=gate-unreadable:unknown why=gate-unrecognised answered=/, keys: '' },
     { mode: 'account', outcome: /outcome=gate-held:account why=gate-refused:account answered=\[\] tries=3 /, keys: '' },
     // gatefix4 (review rvgatefix3): a late gate after escapes that are not words, and a footerless
     // screen whose words no rule knows
     { mode: 'slow-paint-init', live: true, keys: '0d' },
-    { mode: 'made:login-reworded', outcome: /outcome=gate-unreadable:unknown why=no-live-marker .*screen="[^"]*Choose how to sign in: /, keys: '' },
+    { mode: 'made:login-reworded', outcome: /outcome=gate-unreadable:unknown why=no-live-marker answered=/, keys: '' },
   ]
   const started = Date.now()
   const runs = await Promise.all(cases.map(async (c) => {
@@ -575,7 +576,7 @@ test('behaviour: with the wait off (gateWaitSeconds 0, what a lane passes) a gat
   const { dir } = generate(undefined, { gateWaitSeconds: 0 })
   const run = await runExpect(dir, 'unknown')
   assert.equal(run.status, EXIT_SUPERVISED_GATE)
-  assert.match(run.launchStatus, /outcome=gate-unrecognised answered=\[\] screen=".*shiny new telemetry.*" compact=off reason=no-tmux/)
+  assert.match(run.launchStatus, /outcome=gate-unrecognised answered=\[\] compact=off reason=no-tmux/)
   assert.equal(existsSync(join(dir, 'gate-unanswered')), false)
 })
 

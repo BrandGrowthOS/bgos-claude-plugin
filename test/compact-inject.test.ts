@@ -402,3 +402,34 @@ test('round 4 each injection and retry needs two identical complete reads, inclu
     }
   }
 })
+
+test('round 4 a seeded cut of each recorded composer, picker and gate cannot authorize typing', async () => {
+  const { readdirSync, readFileSync } = await import('node:fs')
+  const { guardedTmux } = await import('../lib/compact-inject.ts')
+  const fixtures = new URL('./fixtures/', import.meta.url)
+  const frames: string[] = []
+  for (const version of ['310', '319']) {
+    const dir = new URL('claude-2.1.' + version + '-composer/', fixtures)
+    for (const name of readdirSync(dir).sort()) {
+      if (name.endsWith('.ansi')) frames.push(readFileSync(new URL(name, dir), 'utf8'))
+    }
+  }
+  const limits = JSON.parse(readFileSync(new URL('limit-screens.json', fixtures), 'utf8')).screens
+  const gates = JSON.parse(readFileSync(new URL('gate-paints.json', fixtures), 'utf8')).paints
+  for (const id of Object.keys(limits)) frames.push(limits[id].capture)
+  for (const id of Object.keys(gates)) frames.push(gates[id].screen)
+  let seed = 559
+  for (const frame of frames) {
+    const cells = Array.from(frame.trimEnd())
+    seed = (seed * 48271) % 2147483647
+    const cut = cells.slice(0, 1 + seed % (cells.length - 1)).join('')
+    for (const { argv, expected } of buildInjectionSteps(GOAL_TARGET, 'goalClear')) {
+      let sent = false
+      await assert.rejects(guardedTmux(argv, async args => {
+        if (!args.includes('capture-pane')) sent = true
+        return cut
+      }, expected))
+      assert.equal(sent, false)
+    }
+  }
+})

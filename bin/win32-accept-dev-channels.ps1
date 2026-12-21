@@ -124,15 +124,11 @@ $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
 while ((Get-Date) -lt $deadline) {
   $raw = Read-GateScreen
   if ($null -ne $raw) {
-    $visible = ($raw -replace '\s+', ' ').Trim()
-    if ($visible -match 'This session belongs to another account|Started as another account|Copy this session to|Copy to .+ and continue|This session|Copy this|Started as another|Go Back|Change login|Exit Claude Code|Logged in as') {
-      [void](Note "account question left to owner")
-      exit 4
-    }
-    # The marker must point at the known first option. The footer must end
-    # the screen, with no later menu or message box under it.
+    $visible = (($raw -split '\r?\n' | ForEach-Object { $_.Trim() }) -join "`n").Trim()
+    # Consume every visible row. Only the known title, warning, numbered
+    # choices and footer can be present. Never search for an option suffix.
     if ($visible.Contains($Marker) -and
-        $visible -cmatch '(?:\u276f|>) 1\. I am using this for local development 2\. Exit (?i:enter to confirm)(?: . esc to cancel)?$') {
+        $visible -cmatch '^WARNING: Loading development channels\n\n(?:--dangerously-load-development-channels is for local channel development only\. Do not use this option to run channels you have downloaded off the internet\.\n\nPlease use --channels to run a list of approved channels\.\n\nChannels: server:[A-Za-z0-9_.-]+\n\n(?:\u276f|>) 1\. I am using this for local development\n2\. Exit\n\nenter to confirm \u00b7 esc to cancel|(?:\u276f|>) 1\. I am using this for local development\n2\. Exit\n(?i:enter to confirm)(?: \u00b7 esc to cancel)?)$') {
       $recs = New-Object 'HoaiConsole+INPUT_RECORD[]' 2
       for ($i = 0; $i -lt 2; $i++) {
         $r = New-Object HoaiConsole+INPUT_RECORD

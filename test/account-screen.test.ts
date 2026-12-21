@@ -69,8 +69,8 @@ test('the arrow goes toward Copy from every row, and Enter is planned only with 
 
 test('the screen after Copy: the arrow goes toward Continue, and Enter is planned only with the marker on it', () => {
   assert.deepEqual([1, 0].map((at) => said(plan(confirmScreen({ at })))), ['up', 'enter'])
-  assert.equal(said(plan(confirmScreen({ options: ['Go back', 'Continue'], at: 0 }))), 'down')
-  assert.equal(said(plan(confirmScreen({ mark: '', at: 0 }))), 'enter', 'with no question mark after the login it is the same heading')
+  assert.equal(said(plan(confirmScreen({ options: ['Go back', 'Continue'], at: 0 }))), 'refuse:copy:incomplete_menu')
+  assert.equal(said(plan(confirmScreen({ mark: '', at: 0 }))), 'refuse:copy:incomplete_menu')
 })
 
 test('the screen after Copy requires the owner even when Continue is selected', () => {
@@ -97,12 +97,12 @@ test('no login known for this agent, or not one plain address: refused, whatever
   }
 })
 
-test('numbered rows and a row this rule has not seen change nothing: the wanted row is found by its own words', () => {
+test('numbered rows are known, an extra option disables every key', () => {
   assert.equal(said(plan(accountScreen({ numbered: true, at: 2 }))), 'enter')
   assert.equal(said(plan(accountScreen({ numbered: true, at: 0 }))), 'down')
   const extra = accountOptions()
   extra.splice(1, 0, 'Something new in a later version')
-  assert.deepEqual([0, 1, 2, 3, 4].map((at) => said(plan(accountScreen({ options: extra, at })))), ['down', 'down', 'down', 'enter', 'up'])
+  assert.deepEqual([0, 1, 2, 3, 4].map((at) => said(plan(accountScreen({ options: extra, at })))), Array(5).fill('refuse:account:incomplete_menu'))
 })
 
 test('a console with no glyph for the marker shows ">" at the start of the row, and it is read as the marker', () => {
@@ -121,10 +121,10 @@ test('a Windows console: ">" is the marker, and the same ">" on the chat and the
   assert.equal(said(plan(`${windowsScreen(accountScreen({ at: 2 }))}\n\n> `)), 'none:quoted', 'a message box under the menu: the menu is a quote')
 })
 
-test('a frame around the screen, CRLF rows and a missing footer are the same screen', () => {
+test('a complete framed menu with CRLF is readable, a missing footer is refused', () => {
   const framed = ['╭───────╮', ...accountScreen({ at: 2 }).split('\n').map((row) => `│${row.padEnd(70)}│`), '╰───────╯'].join('\r\n')
   assert.equal(said(plan(framed)), 'enter')
-  assert.equal(said(plan(accountScreen({ at: 2, footer: null }))), 'enter')
+  assert.equal(said(plan(accountScreen({ at: 2, footer: null }))), 'refuse:account:incomplete_menu')
 })
 
 test('a marker that cannot be read is refused: none on the screen, or two', () => {
@@ -225,9 +225,9 @@ test('"so nothing was sent" is named, and no key is planned: the screen opens on
   assert.equal(said(plan(held)), 'none:nothing_sent')
 })
 
-test('an older account screen above the one that is up does not count: the last heading is read', () => {
-  assert.equal(said(plan(accountScreen({ at: 0, above: accountScreen({ at: 2, footer: null }).split('\n') }))), 'down')
-  assert.equal(said(plan(`${accountScreen({ at: 2 })}\n${confirmScreen({ at: 0 })}`)), 'enter')
+test('two overlapping menus cannot authorize a key, even when the last heading is readable', () => {
+  assert.equal(said(plan(accountScreen({ at: 0, above: accountScreen({ at: 2, footer: null }).split('\n') }))), 'refuse:account:incomplete_menu')
+  assert.equal(said(plan(`${accountScreen({ at: 2 })}\n${confirmScreen({ at: 0 })}`)), 'refuse:copy:incomplete_menu')
   assert.equal(plan(`${accountScreen({ at: 2 })}\n${confirmScreen({ at: 0 })}`).gate, 'copy', 'the screen after Copy painted under the first one')
 })
 
@@ -237,11 +237,13 @@ test('over every marker position on every screen, Enter is planned only on a row
   for (const numbered of [false, true]) {
     for (const marker of ['❯', '>']) {
       for (let at = -1; at < extra.length; at++) {
-        const account = plan(accountScreen({ options: extra, at, numbered, marker }))
+        assert.notEqual(plan(accountScreen({ options: extra, at, numbered, marker })).act, 'press')
+        const account = plan(accountScreen({ at, numbered, marker }))
         assert.equal(account.key === 'enter', at === 2, `account ${at}`)
         const options = ['Go back', "Continue, and don't ask again", 'Exit Claude Code', 'Change login', 'Continue']
-        const confirm = plan(confirmScreen({ options, at: Math.min(at, 4), numbered, marker }))
-        assert.equal(confirm.key === 'enter', Math.min(at, 4) === 4, `confirm ${at}`)
+        assert.notEqual(plan(confirmScreen({ options, at: Math.min(at, 4), numbered, marker })).act, 'press')
+        const confirm = plan(confirmScreen({ at, numbered, marker }))
+        assert.equal(confirm.key === 'enter', at === 0, `confirm ${at}`)
         for (const p of [account, confirm]) assert.ok(p.act !== 'press' || ['up', 'down', 'enter'].includes(p.key), 'never another key')
         enters += Number(account.key === 'enter') + Number(confirm.key === 'enter')
       }
@@ -326,4 +328,12 @@ test('round 4 a card requires all visible rows, including every last cell of the
       assert.equal(canOfferAccountCopy(frame.replace(row, 'unrecognized'), LOGIN_B), false, row)
     }
   }
+})
+
+test('round 4 a clipped rule or a new cell in the context disables a complete menu', () => {
+  for (const frame of recordedLooks()) {
+    assert.notEqual(plan(frame.replace('▔', ''), RECORDED_LOGIN).act, 'press')
+    assert.notEqual(plan(windowsScreen(frame).replace('older', '▔'), RECORDED_LOGIN).act, 'press')
+  }
+  assert.notEqual(plan(accountScreen().replace('▔', '')).act, 'press')
 })
