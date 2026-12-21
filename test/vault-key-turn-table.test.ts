@@ -223,7 +223,7 @@ const KINDS: Kind[] = [
     ['a voice task the server did not stamp', ['voice_task_dispatch'], raw('voice_task_dispatch')],
     ['a Stop pressed in the app', ['stop_turn'], raw('stop_turn')],
     ...['mission_cleared', 'mission_paused', 'mission_resumed', 'mission_started'].map(type => [`a notice: ${type}`, [type], raw(type)]),
-    ...['boot_hello', 'agent_identity', 'liveness_probe', 'auth_rejected'].map(type => [`a notice: ${type}`, [type], raw(type)]),
+    ...['boot_hello', 'agent_identity', 'liveness_probe', 'auth_rejected', 'jobs_stopped'].map(type => [`a notice: ${type}`, [type], raw(type)]),
     ['a card of a type this code does not know', undefined, raw('some_later_type')],
   ] as [string, string[] | undefined, Kind['line']][]).map(([name, types, line]) => ({ name, types, line, cells: 'no no no no no no no | no no no no' })),
   { name: 'a group summary in front of the owner\'s message', groups: true, cells: 'no no no no no no no | no no no no',

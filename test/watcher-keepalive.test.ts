@@ -50,6 +50,7 @@ import { agentTaskSpec } from '../lib/agent-task-win32.mjs'
 import { RESTART_EXEC_TIMEOUT_MS } from '../lib/agent-restart.mjs'
 import { runShTemplate } from '../lib/run-sh-refresh.mjs'
 import { CHANNEL_DEAF_CONFIRM_MS, CHANNEL_DEAF_EPISODE_CLEAR_MS, buildKeepAliveCache } from '../lib/keepalive-plan.mjs'
+import { parseStoppedJobs, stoppedJobsNotice } from '../lib/update-deadline.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 import { fakeAgentTasks, type FakeAgentTaskOptions, type FakeAgentTasks } from './helpers/fake-agent-tasks.ts'
 
@@ -375,6 +376,8 @@ function ctxFor(fs: MemoryFs, rec: ReturnType<typeof recorder>, clock: ReturnTyp
       hasCommand: () => false,
       verifyTimeoutMs: 30_000,
       fetchKeepAlive: consent({ enabled: true, enabledAt: 'e', assistantIds: [912, 7] }).fetchKeepAlive,
+      // Midday on this computer, whatever zone the suite runs in: the update deadline's bound is the day one.
+      localHour: () => 12,
       ...extra,
     },
   }
@@ -793,7 +796,8 @@ test('safe moment: a background job under claude => waiting_idle background_job 
   const rec = recorder({ ps: JOB_PS })
   const { ctx } = ctxFor(fs, rec, fakeClock())
   const report = await runKeepAliveSweep(ctx as any)
-  assert.deepEqual(report.agents, [{ id: '912', state: 'waiting_idle', reason: 'background_job', since: new Date(T0).toISOString(), pending: 'update' }])
+  // The heartbeat also says since when the update has waited (it landed at 18:30) and when its deadline falls.
+  assert.deepEqual(report.agents, [{ id: '912', state: 'waiting_idle', reason: 'background_job', since: new Date(T0).toISOString(), pending: 'update', pendingSince: '2026-10-06T18:30:00.000Z', deadlineAt: '2026-10-07T00:30:00.000Z' }])
   assert.deepEqual(rec.calls.filter((c) => c.file !== 'ps').map((c) => c.file), [], 'no launchctl, no bash')
   assert.deepEqual(rec.kills, [])
 })
@@ -815,7 +819,7 @@ test('safe moment: a turn in flight waits; after 24 h of waiting the entry carri
   const first = await runKeepAliveSweep(ctx as any)
   // `pending: update` (design 6 and 13): the app offers Restart now only for an
   // entry that says the wait is for an update.
-  assert.deepEqual(first.agents[0], { id: '912', state: 'waiting_idle', reason: 'turn_in_flight', since: new Date(T0).toISOString(), pending: 'update' })
+  assert.deepEqual(first.agents[0], { id: '912', state: 'waiting_idle', reason: 'turn_in_flight', since: new Date(T0).toISOString(), pending: 'update', pendingSince: '2026-10-06T18:30:00.000Z', deadlineAt: '2026-10-07T00:30:00.000Z' })
   clock.advance(25 * 60 * MIN)
   fs.writeFile(`${HOME}/.bgos-plugin-state/912/agent-state.json`, stateBody('912', clock.now(), { turnInFlight: true }))
   const later = await runKeepAliveSweep(ctx as any)
@@ -4104,4 +4108,217 @@ test('deafwatch for every agent (F8): the state written BEFORE an act on a clear
   assert.equal(atKick.agents['912'].reason.startsWith('no-channel-heartbeat'), true, 'the act in flight is on disk')
   assert.equal(atKick.watched['913'].state, 'failed', 'and so is the watched finding')
   assert.equal(atKick.watched['913'].reason, NOT_KEPT)
+})
+
+// -- the update deadline: an agent that is never idle still loads its update ----------------------
+//
+// A long background shell (a poller the agent started with run_in_background) keeps `background_job` true for
+// good, and an agent people talk to all day is never quiet for 10 minutes. Without a bound such an agent waits
+// on its staged build forever. Past the bound it restarts at the next moment between turns, the jobs it ends are
+// recorded first, and its first wake names them (test/catch-up-after-deploy.e2e.test.ts, the deadline restart).
+
+const DEADLINE_CMD = 'python3 inbox_poll.py --every 60'
+const DEADLINE_WRAP = `/bin/zsh -c source ${HOME}/.claude/shell-snapshots/snapshot-zsh-1.sh && eval '${DEADLINE_CMD}' \\< /dev/null && pwd -P >| /var/folders/xy/T/claude-1a2b-cwd`
+const DEADLINE_PS = `${IDLE_PS}\n${psLine(6000, 5912, DEADLINE_WRAP)}\n${psLine(6001, 6000, DEADLINE_CMD)}`
+const JOB_DIR = `${AVA}/inbox`
+const stoppedJobsAt = (id = '912') => `${HOME}/.bgos-agent/${id}/stopped-jobs.json`
+const agentStateAt = (id = '912') => `${HOME}/.bgos-plugin-state/${id}/agent-state.json`
+
+/**
+ * Agent 912 as a never idle agent leaves it: the staged build landed at T0, a job runs under its claude, and its
+ * daemon says it was busy 5 minutes ago (no turn in flight, nothing pending). `busy(over)` writes that state again
+ * at the clock's now. `atKick` is what stopped-jobs.json held when the restart command ran.
+ */
+function neverIdle(opts: { exec?: (file: string, args: readonly string[], o: any) => any; extra?: Record<string, unknown> } = {}) {
+  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }], { lastUpdated: new Date(T0).toISOString() })
+  const rec = recorder({ ps: DEADLINE_PS, lsof: `p6000\nfcwd\nn${JOB_DIR}\n` })
+  const clock = fakeClock()
+  answerProbes(fs, clock, ['912'])
+  const busy = (over: Record<string, unknown> = {}) =>
+    fs.writeFile(agentStateAt(), stateBody('912', clock.now(), { lastActivityAt: new Date(clock.now() - 5 * MIN).toISOString(), ...over }))
+  busy()
+  const atKick: Array<string | null> = []
+  const exec = async (file: string, args: readonly string[], o: any) => {
+    if (file === 'launchctl' && args[0] === 'kickstart') atKick.push(fs.files.get(stoppedJobsAt()) ?? null)
+    return opts.exec ? opts.exec(file, args, o) : rec.exec(file, args, o)
+  }
+  const { ctx, logs } = ctxFor(fs, rec, clock, { exec, localHour: () => 12, tmuxPath: '/usr/bin/tmux', ...opts.extra })
+  return { fs, rec, clock, ctx, logs, busy, atKick }
+}
+
+test('update deadline: a never idle agent (a job under its claude, busy minutes ago) restarts onto the staged build once it has waited 6 h, between turns, its job recorded before the restart', async () => {
+  const w = neverIdle()
+  assert.deepEqual(rowsOf(await runKeepAliveSweep(w.ctx as any)), [['912', 'waiting_idle', 'background_job']])
+  // Under the bound it waits exactly as before.
+  w.clock.advance(6 * 60 * MIN - 2 * MIN)
+  w.busy()
+  assert.deepEqual(rowsOf(await runKeepAliveSweep(w.ctx as any)), [['912', 'waiting_idle', 'background_job']])
+  assert.equal(kicks(w.rec), 0)
+  // Past it: busy 5 minutes ago, the job still running, no turn in flight. One restart, through its service.
+  w.clock.advance(3 * MIN)
+  w.busy()
+  const report = await runKeepAliveSweep(w.ctx as any)
+  assert.deepEqual(rowsOf(report), [['912', 'restarted', 'update_deadline:service']])
+  assert.deepEqual(w.rec.calls.filter((c) => c.file === 'launchctl').map((c) => c.args), KICKSTART_912)
+  // The job was written down BEFORE the restart ran, with the folder it ran in.
+  assert.equal(w.atKick.length, 1)
+  const kept = JSON.parse(w.atKick[0] ?? 'null')
+  assert.equal(kept?.reason, 'update_deadline')
+  assert.equal(kept?.assistantId, '912')
+  assert.equal(kept?.from, '0.62.0')
+  assert.equal(kept?.target, '0.62.1')
+  assert.deepEqual(kept?.jobs, [{ command: DEADLINE_CMD, cwd: JOB_DIR }])
+  // What the next session's daemon reads from it and tells its agent in the first wake (server.ts tellStoppedJobs,
+  // run by a real daemon in test/catch-up-after-deploy.e2e.test.ts): the job, its folder, and to start it again.
+  const told = stoppedJobsNotice(parseStoppedJobs(w.atKick[0], { assistantId: '912', now: w.clock.now() + 2 * MIN }))
+  assert.ok(told?.includes(DEADLINE_CMD) && told.includes(JOB_DIR) && /start it again/.test(told), String(told))
+  // And the log says why it went now, and what it ended.
+  assert.ok(
+    w.logs.some((l) => l.startsWith('keep-alive 912: update deadline:') && l.includes('0.62.1') && l.includes('1 background job')),
+    w.logs.filter((l) => l.startsWith('keep-alive 912')).join('\n'),
+  )
+})
+
+test('update deadline: overnight (01:00 to 06:00 on this computer) the bound is 2 h, by day it is 6 h', async () => {
+  for (const [hour, kicked] of [[3, 1], [12, 0], [6, 0]] as const) {
+    const w = neverIdle({ extra: { localHour: () => hour } })
+    await runKeepAliveSweep(w.ctx as any)
+    w.clock.advance(2 * 60 * MIN + MIN)
+    w.busy()
+    await runKeepAliveSweep(w.ctx as any)
+    assert.equal(kicks(w.rec), kicked, `local hour ${hour}`)
+  }
+})
+
+test('update deadline: past the bound it still never restarts mid turn, with a message or a question waiting, inside 2 min of a turn, with updates off, a person attached or a restart already asked for', async () => {
+  const tmuxAttached = (rec: ReturnType<typeof recorder>) => async (file: string, args: readonly string[], o: any) => {
+    if (file === '/usr/bin/tmux' && args.includes('list-clients')) return { code: 0, stdout: '0\n', stderr: '', error: null, timedOut: false }
+    return rec.exec(file, args, o)
+  }
+  const cases: Array<[string, Record<string, unknown>, string, ((w: ReturnType<typeof neverIdle>) => void)?]> = [
+    // A turn in flight covers every subagent the turn started: the daemon keeps the turn open while one is carried.
+    ['a turn in flight', { turnInFlight: true }, 'turn_in_flight'],
+    ['a message taken in and not answered', { pendingMessages: 1 }, 'pending_messages'],
+    ['a delivery running', { activeOperations: 1 }, 'pending_messages'],
+    ['a permission question open', { pendingPermissions: 1 }, 'pending_permission'],
+    ['an open question card', { openAsks: 1 }, 'open_ask'],
+    ['a thread turn running', { threadWork: 1 }, 'thread_work'],
+    ['a turn ended a minute ago', { lastActivityAt: 'one minute ago' }, 'between_turns'],
+    ['no hook signal (a turn cannot be seen)', { turnSignal: 'none' }, 'no_turn_signal'],
+    ['automatic updates off on the daemon', { autoUpdateEnabled: false }, 'updates_disabled'],
+    [
+      'automatic updates off in the app (a daemon too old to say so)',
+      {},
+      'updates_disabled',
+      (w) => w.fs.writeFile(`${HOME}/.bgos-plugin-state/912/auto-update-owner.json`, JSON.stringify({ schemaVersion: 1, enabled: false, changedAt: 'x', marketplaceHeld: false })),
+    ],
+    ['a restart already asked for (the Helper\'s Restart)', {}, 'restart_already_requested', (w) => {
+      w.fs.writeFile(`${HOME}/.bgos-agent/912/restart-requested.json`, '{}')
+      w.fs.touch(`${HOME}/.bgos-agent/912/restart-requested.json`, w.clock.now() - 30_000)
+    }],
+  ]
+  for (const [label, over, reason, before] of cases) {
+    const w = neverIdle()
+    await runKeepAliveSweep(w.ctx as any)
+    w.clock.advance(6 * 60 * MIN + MIN)
+    const state = { ...over }
+    if (state.lastActivityAt === 'one minute ago') state.lastActivityAt = new Date(w.clock.now() - MIN).toISOString()
+    w.busy(state)
+    before?.(w)
+    const report = await runKeepAliveSweep(w.ctx as any)
+    assert.deepEqual(rowsOf(report), [['912', 'waiting_idle', reason]], label)
+    assert.equal(kicks(w.rec), 0, label)
+    assert.equal(w.fs.files.has(stoppedJobsAt()), false, `${label}: nothing recorded`)
+  }
+  // A person attached read-write to the agent's tmux session.
+  const rec = recorder({ ps: DEADLINE_PS, lsof: `p6000\nfcwd\nn${JOB_DIR}\n` })
+  const typing = neverIdle({ exec: tmuxAttached(rec) })
+  await runKeepAliveSweep(typing.ctx as any)
+  typing.clock.advance(6 * 60 * MIN + MIN)
+  typing.busy()
+  assert.deepEqual(rowsOf(await runKeepAliveSweep(typing.ctx as any)), [['912', 'waiting_idle', 'person_attached']])
+  assert.equal(typing.atKick.length, 0)
+})
+
+test('update deadline: a Helper Restart that lands first is the one restart: the new session is a fresh start, not restarted again', async () => {
+  const w = neverIdle()
+  await runKeepAliveSweep(w.ctx as any)
+  w.clock.advance(6 * 60 * MIN + MIN)
+  w.busy()
+  // The person's restart just relaunched claude (hoai rewrites launch.json before every launch).
+  w.fs.writeFile(
+    `${HOME}/.bgos-agent/912/launch.json`,
+    JSON.stringify(buildLaunchRecipe({ assistantId: '912', cwd: AVA, argv: [], installMethod: 'marketplace', pluginRoot: OLD_ROOT, node: '/usr/local/bin/node', startedAt: new Date(w.clock.now() - MIN).toISOString(), pid: null })),
+  )
+  assert.deepEqual(rowsOf(await runKeepAliveSweep(w.ctx as any)), [['912', 'waiting_idle', 'fresh_start']])
+  assert.equal(kicks(w.rec), 0)
+})
+
+test('update deadline: one restart per sweep on a computer, and the heartbeat carries when the deadline falls', async () => {
+  const fs = machine(
+    [
+      { id: '912', cwd: AVA, service: 'canonical', state: {} },
+      { id: '7', cwd: GURU, service: 'canonical', state: {} },
+    ],
+    { lastUpdated: new Date(T0).toISOString() },
+  )
+  const ps = [DEADLINE_PS, psLine(57, 4100, 'claude --dangerously-skip-permissions'), psLine(47, 57, `node ${OLD_ROOT}/server.ts`), psLine(6100, 57, DEADLINE_WRAP)].join('\n')
+  const rec = recorder({ ps, lsof: `p6000\nfcwd\nn${JOB_DIR}\n` })
+  const clock = fakeClock()
+  answerProbes(fs, clock, ['912', '7'])
+  const busy = () => {
+    for (const id of ['912', '7']) fs.writeFile(agentStateAt(id), stateBody(id, clock.now(), { lastActivityAt: new Date(clock.now() - 5 * MIN).toISOString() }))
+  }
+  busy()
+  const { ctx } = ctxFor(fs, rec, clock, { localHour: () => 12, tmuxPath: '/usr/bin/tmux' })
+  const first = await runKeepAliveSweep(ctx as any)
+  const deadlineAt = new Date(T0 + 6 * 60 * MIN).toISOString()
+  for (const entry of first.agents) assert.equal(entry.deadlineAt, deadlineAt, `${entry.id} says when its deadline falls`)
+  clock.advance(6 * 60 * MIN + MIN)
+  busy()
+  const second = await runKeepAliveSweep(ctx as any)
+  assert.equal(kicks(rec), 1, 'one restart per sweep')
+  assert.deepEqual(second.agents.map((a: any) => [a.state, a.reason]).sort(), [['restarted', 'update_deadline:service'], ['update_pending', 'one_restart_per_sweep']])
+})
+
+test('update deadline: a newer release landing while the agent waits does not start its clock again', async () => {
+  const w = neverIdle()
+  assert.deepEqual(rowsOf(await runKeepAliveSweep(w.ctx as any)), [['912', 'waiting_idle', 'background_job']])
+  // Four hours in, 0.62.2 is published and installed: the agent is still behind, now by two builds.
+  w.clock.advance(4 * 60 * MIN)
+  w.fs.writeFile(
+    `${CONFIG}/plugins/installed_plugins.json`,
+    JSON.stringify({ version: 2, plugins: { 'hoai@hoai': [{ scope: 'user', version: '0.62.2', installPath: ROOT, lastUpdated: new Date(w.clock.now()).toISOString() }] } }),
+  )
+  w.busy({ pendingRestartVersion: '0.62.2' })
+  const mid = await runKeepAliveSweep(w.ctx as any)
+  assert.deepEqual(rowsOf(mid), [['912', 'waiting_idle', 'background_job']])
+  assert.equal(mid.agents[0].pendingSince, new Date(T0).toISOString(), 'behind since T0, whichever build is newest')
+  // Six hours after it first fell behind, it goes onto the newest.
+  w.clock.advance(2 * 60 * MIN + MIN)
+  w.busy({ pendingRestartVersion: '0.62.2' })
+  assert.deepEqual(rowsOf(await runKeepAliveSweep(w.ctx as any)), [['912', 'restarted', 'update_deadline:service']])
+  assert.equal(JSON.parse(w.atKick[0] ?? 'null')?.target, '0.62.2')
+})
+
+test('update deadline: the clock starts again once the agent has caught up', async () => {
+  const w = neverIdle()
+  await runKeepAliveSweep(w.ctx as any)
+  w.clock.advance(6 * 60 * MIN + MIN)
+  w.busy()
+  assert.deepEqual(rowsOf(await runKeepAliveSweep(w.ctx as any)), [['912', 'restarted', 'update_deadline:service']])
+  // The new session runs 0.62.1 with nothing pending: settled.
+  w.clock.advance(31 * MIN)
+  w.busy({ runningVersion: '0.62.1', pendingRestartVersion: null })
+  await runKeepAliveSweep(w.ctx as any)
+  // A later release: its wait starts when it landed, not when the last one did.
+  w.clock.advance(MIN)
+  w.fs.writeFile(
+    `${CONFIG}/plugins/installed_plugins.json`,
+    JSON.stringify({ version: 2, plugins: { 'hoai@hoai': [{ scope: 'user', version: '0.62.2', installPath: ROOT, lastUpdated: new Date(w.clock.now()).toISOString() }] } }),
+  )
+  w.busy({ runningVersion: '0.62.1', pendingRestartVersion: '0.62.2' })
+  const fresh = await runKeepAliveSweep(w.ctx as any)
+  assert.deepEqual(rowsOf(fresh), [['912', 'waiting_idle', 'background_job']])
+  assert.equal(fresh.agents[0].pendingSince, new Date(w.clock.now()).toISOString())
 })

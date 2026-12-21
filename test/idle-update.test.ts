@@ -1316,3 +1316,66 @@ test('report: a version held on this computer, and a launcher that stopped takin
   assert.ok(blind.message.length <= 300)
   assert.equal(m.idleUpdateWaitError('recent_activity', { target: '0.81.0', runningVersion: '0.80.0', now: NOW }), null)
 })
+
+// -- The update deadline: a never idle agent still loads its update --------------------------------
+
+const POLLER = "/bin/zsh -c source /Users/a/.claude/shell-snapshots/snapshot-zsh-1.sh && eval 'python3 inbox_poll.py --every 60'"
+
+/** A never idle agent whose build was staged 6 h 1 min ago: a job under its claude, and busy 5 min ago. */
+function overdue(over: Record<string, unknown> = {}): any {
+  return idle({ stagedSinceMs: NOW - 6 * HOUR - MIN, localHour: 12, activityMs: [NOW - 5 * MIN], descendants: [POLLER], ...over })
+}
+
+test('deadline: a build staged over 6 h ago restarts at the next moment between turns, a background job and recent activity notwithstanding', () => {
+  const m = need()
+  const restart = { action: 'restart', reason: 'update_deadline' }
+  assert.deepEqual(m.decideIdleUpdate(overdue()), restart)
+  // Under the bound nothing changes: it waits for the quiet it always waited for.
+  assert.deepEqual(m.decideIdleUpdate(overdue({ stagedSinceMs: NOW - 6 * HOUR + MIN })), { action: 'wait', reason: 'recent_activity' })
+  assert.deepEqual(m.decideIdleUpdate(overdue({ stagedSinceMs: NOW - 6 * HOUR + MIN, activityMs: [NOW - 40 * MIN] })), { action: 'wait', reason: 'background_job' })
+  // A stray in the owning unit's group is a job too: past the bound it ends with the unit.
+  assert.deepEqual(m.decideIdleUpdate(overdue({ descendants: [], serviceStrays: { ok: true, strays: [4242] } })), restart)
+  // An unknown since (a reading this daemon never took) is never overdue.
+  assert.deepEqual(m.decideIdleUpdate(overdue({ stagedSinceMs: null })), { action: 'wait', reason: 'recent_activity' })
+})
+
+test('deadline: overnight (01:00 to 06:00 local) the bound is 2 h', () => {
+  const m = need()
+  const twoHours = { stagedSinceMs: NOW - 2 * HOUR - MIN }
+  assert.deepEqual(m.decideIdleUpdate(overdue({ ...twoHours, localHour: 3 })), { action: 'restart', reason: 'update_deadline' })
+  assert.deepEqual(m.decideIdleUpdate(overdue({ ...twoHours, localHour: 1 })), { action: 'restart', reason: 'update_deadline' })
+  assert.deepEqual(m.decideIdleUpdate(overdue({ ...twoHours, localHour: 6 })), { action: 'wait', reason: 'recent_activity' })
+  assert.deepEqual(m.decideIdleUpdate(overdue({ ...twoHours, localHour: 12 })), { action: 'wait', reason: 'recent_activity' })
+  assert.deepEqual(m.decideIdleUpdate(overdue({ ...twoHours, localHour: null })), { action: 'wait', reason: 'recent_activity' })
+})
+
+test('deadline: past the bound every other hold still holds, and the watcher still owns updates where it sweeps', () => {
+  const m = need()
+  const cases: Array<[Record<string, unknown>, { action: string; reason: string }]> = [
+    [{ safe: { ...idle().safe, turnInFlight: true } }, { action: 'wait', reason: 'turn_in_flight' }],
+    [{ safe: { ...idle().safe, pendingMessages: 1 } }, { action: 'wait', reason: 'pending_messages' }],
+    [{ safe: { ...idle().safe, activeOperations: 1 } }, { action: 'wait', reason: 'pending_messages' }],
+    [{ safe: { ...idle().safe, pendingPermissions: 1 } }, { action: 'wait', reason: 'pending_permission' }],
+    [{ openAsks: 1 }, { action: 'wait', reason: 'open_ask' }],
+    [{ goalRunning: true }, { action: 'wait', reason: 'goal_running' }],
+    [{ threadWork: 1 }, { action: 'wait', reason: 'thread_work' }],
+    [{ sessionWakeAtMs: NOW - 5 * MIN }, { action: 'wait', reason: 'session_wake' }],
+    [{ call: { pendingConsults: 0, openContinuations: 0, lastVoiceAtMs: NOW - 5 * MIN, openMeetings: 0 } }, { action: 'wait', reason: 'call_active' }],
+    [{ lastBrowserToolAtMs: NOW - 5 * MIN }, { action: 'wait', reason: 'browser_in_use' }],
+    [{ personAttached: true }, { action: 'wait', reason: 'person_attached' }],
+    [{ personAttached: null }, { action: 'wait', reason: 'person_attached' }],
+    // Between turns means a turn ended at least 2 min ago.
+    [{ activityMs: [NOW - MIN] }, { action: 'wait', reason: 'recent_activity' }],
+    [{ safe: { ...idle().safe, turnSignal: 'none' }, activityMs: [NOW - 40 * MIN] }, { action: 'wait', reason: 'no_turn_signal' }],
+    [{ watcherSweepActive: true }, { action: 'wait', reason: 'watcher_owns_updates' }],
+    [{ autoUpdateEnabled: false }, { action: 'off', reason: 'updates_disabled' }],
+    [{ heldBad: true }, { action: 'wait', reason: 'version_held_bad' }],
+    [{ authority: { kind: 'launcher', unattended: false } }, { action: 'wait', reason: 'no_unattended_authority' }],
+    [{ machine: { lease: 'theirs', spacingUntilMs: null, canary: 'none' } }, { action: 'wait', reason: 'machine_busy' }],
+    [{ machine: { lease: 'free', spacingUntilMs: null, canary: 'pending' } }, { action: 'wait', reason: 'canary_unconfirmed' }],
+    [{ claudeKnown: false }, { action: 'wait', reason: 'process_tree_unreadable' }],
+    [{ serviceStrays: { ok: false, strays: [] } }, { action: 'wait', reason: 'process_tree_unreadable' }],
+    [{ wake: { known: true, nextDueAtMs: NOW + 3 * MIN } }, { action: 'wait', reason: 'wake_due' }],
+  ]
+  for (const [over, want] of cases) assert.deepEqual(m.decideIdleUpdate(overdue(over)), want, JSON.stringify(over))
+})

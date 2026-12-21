@@ -11,6 +11,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
+import { parseStoppedJobs, stoppedJobsNotice } from '../lib/update-deadline.mjs'
 
 const mod: any = await import('../lib/idle-update.mjs').catch((err) => {
   if (err?.code === 'ERR_MODULE_NOT_FOUND') return null
@@ -92,7 +93,7 @@ type Rig = ReturnType<typeof agent>
 
 function agent(
   disk: ReturnType<typeof memDisk>,
-  o: { id?: number; running?: string; staged?: string | null; random?: number; authority?: string; ownsUs?: boolean; scale?: number; platform?: string; launcher?: any; unattended?: any; installMethod?: string; install?: { version: string }; fromCommit?: string; bootAtMs?: number } = {},
+  o: { id?: number; running?: string; staged?: string | null; random?: number; authority?: string; ownsUs?: boolean; scale?: number; platform?: string; launcher?: any; unattended?: any; installMethod?: string; install?: { version: string }; fromCommit?: string; bootAtMs?: number; deps?: Record<string, unknown> } = {},
 ) {
   const m = need()
   const id = o.id ?? 912
@@ -280,6 +281,8 @@ function agent(
     log: (line: string) => out.logs.push(line),
     setInterval: () => ({ unref() {} }),
     clearInterval: () => {},
+    // What a test adds or replaces, on top of the rig.
+    ...(o.deps ?? {}),
   })
   return out
 }
@@ -3553,4 +3556,156 @@ test('an expired login with a message waiting is not the build: the stamp stays 
   await lives(canary, 2 * MIN)
   assert.equal(aliveAt(disk), new Date(disk.clock.now).toISOString())
   assert.equal(proved(disk), before)
+})
+
+// -- The update deadline: a never idle agent still loads its update --------------------------------
+
+const POLLER_CMD = 'python3 inbox_poll.py --every 60'
+const POLLER_WRAP = `/bin/zsh -c source /Users/a/.claude/shell-snapshots/snapshot-zsh-1.sh && eval '${POLLER_CMD}' \\< /dev/null && pwd -P >| /tmp/claude-9f3e-cwd`
+const POLLER_DIR = '/Users/a/agent/inbox'
+const STOPPED_JOBS = join('/home/a/.bgos-agent', '912', 'stopped-jobs.json')
+
+/**
+ * Agent 912 never idle: a poller under its claude and busy 5 min ago. `asked` holds stopped-jobs.json as it
+ * was when the restart was asked for (null when there was none).
+ */
+function neverIdleAgent(disk: ReturnType<typeof memDisk>, deps: Record<string, unknown> = {}) {
+  const asked: Array<string | null> = []
+  let a: Rig
+  a = agent(disk, {
+    deps: {
+      localHour: () => 12,
+      processCwds: async (pids: number[]) => new Map(pids.map((pid) => [pid, POLLER_DIR])),
+      restart: async (target: string, proof: any) => {
+        asked.push(disk.fs.readFile(STOPPED_JOBS))
+        a.restarts.push({ target, proof })
+        return true
+      },
+      ...deps,
+    },
+  })
+  a.s.listing = { ok: true, processes: table(912, [{ pid: 91260, ppid: 91240, command: POLLER_WRAP }, { pid: 91261, ppid: 91260, command: POLLER_CMD }]) }
+  const busy = () => {
+    a.s.activity = [disk.clock.now - 5 * MIN]
+  }
+  busy()
+  return { a, asked, busy }
+}
+
+test('deadline: a never idle agent restarts onto the staged build once it has waited 6 h, its job recorded before the ask', async () => {
+  const disk = memDisk()
+  const { a, asked, busy } = neverIdleAgent(disk)
+  assert.equal(await a.c.tick(), 'recent_activity')
+  disk.clock.now += 6 * HOUR - 2 * MIN
+  busy()
+  assert.equal(await a.c.tick(), 'recent_activity', 'under the bound it waits as before')
+  assert.equal(a.restarts.length, 0)
+  disk.clock.now += 3 * MIN
+  busy()
+  assert.equal(await a.c.tick(), 'requested')
+  assert.deepEqual(a.restarts.map((r) => r.target), ['0.81.0'])
+  assert.deepEqual(a.drains, [true], 'intake is drained before the ask, so a message sent meanwhile stays for the next daemon')
+  const kept = JSON.parse(asked[0] ?? 'null')
+  assert.equal(kept?.reason, 'update_deadline')
+  assert.equal(kept?.assistantId, '912')
+  assert.equal(kept?.from, '0.80.0')
+  assert.equal(kept?.target, '0.81.0')
+  assert.deepEqual(kept?.jobs, [{ command: POLLER_CMD, cwd: POLLER_DIR }])
+  // What the next session's daemon tells its agent from it in the first wake.
+  const told = stoppedJobsNotice(parseStoppedJobs(asked[0], { assistantId: '912', now: disk.clock.now + MIN }))
+  assert.ok(told?.includes(POLLER_CMD) && told.includes(POLLER_DIR) && /start it again/.test(told), String(told))
+  assert.ok(a.logs.some((l) => l.includes('update deadline') && l.includes('1 background job')), a.logs.join('\n'))
+  // It is canary 1 of this computer, holding the one lease, exactly as an idle restart would be.
+  assert.equal(readJson(disk, join(MACHINE, 'lease.json'))?.assistantId, '912')
+  assert.ok(disk.files.has(join(MACHINE, '0.81.0', 'canary-1')))
+})
+
+test('deadline: the waiting time and the deadline ride the heartbeat, and the reason when it fires', async () => {
+  const disk = memDisk()
+  const { a, busy } = neverIdleAgent(disk)
+  assert.equal(await a.c.tick(), 'recent_activity')
+  assert.deepEqual(a.c.waitState?.(), {
+    target: '0.81.0',
+    since: new Date(T0).toISOString(),
+    deadlineAt: new Date(T0 + 6 * HOUR).toISOString(),
+    reason: 'recent_activity',
+  })
+  disk.clock.now += 6 * HOUR + MIN
+  busy()
+  assert.equal(await a.c.tick(), 'requested')
+  assert.equal(a.c.waitState?.()?.reason, 'update_deadline')
+})
+
+test('deadline: a newer build staged while the agent waits does not start its clock again', async () => {
+  const disk = memDisk()
+  const { a, busy } = neverIdleAgent(disk)
+  assert.equal(await a.c.tick(), 'recent_activity')
+  disk.clock.now += 4 * HOUR
+  a.s.staged = '0.82.0'
+  busy()
+  assert.equal(await a.c.tick(), 'recent_activity')
+  assert.equal(a.c.waitState()?.since, new Date(T0).toISOString(), 'behind since T0, whichever build is newest')
+  assert.equal(a.c.waitState()?.target, '0.82.0')
+  disk.clock.now += 2 * HOUR + MIN
+  busy()
+  assert.equal(await a.c.tick(), 'requested')
+  assert.deepEqual(a.restarts.map((r) => r.target), ['0.82.0'])
+})
+
+test('deadline: past the bound the restart still waits for a person, an open question and a turn', async () => {
+  for (const [label, set, reason] of [
+    ['a person at the session', (s: any) => (s.attached = true), 'person_attached'],
+    ['an open question', (s: any) => (s.openAsks = 1), 'open_ask'],
+    ['a turn in flight', (s: any) => (s.safe = { ...s.safe, turnInFlight: true }), 'turn_in_flight'],
+  ] as const) {
+    const disk = memDisk()
+    const { a, asked, busy } = neverIdleAgent(disk)
+    await a.c.tick()
+    disk.clock.now += 6 * HOUR + MIN
+    busy()
+    set(a.s)
+    assert.equal(await a.c.tick(), reason, label)
+    assert.equal(a.restarts.length, 0, label)
+    assert.equal(asked.length, 0, label)
+    assert.equal(disk.files.has(STOPPED_JOBS), false, `${label}: nothing recorded`)
+  }
+})
+
+/** The disk after a deadline restart onto 0.81.0 was asked for. */
+async function afterDeadlineAsk() {
+  const disk = memDisk()
+  const { a, busy } = neverIdleAgent(disk)
+  assert.equal(await a.c.tick(), 'recent_activity')
+  disk.clock.now += 6 * HOUR + MIN
+  busy()
+  assert.equal(await a.c.tick(), 'requested', 'the deadline restart is asked for')
+  disk.clock.now += 40 * SEC
+  return disk
+}
+
+test('deadline: a new build that fails its first health check goes back to the last good build by itself', async () => {
+  const disk = await afterDeadlineAsk()
+  const a = agent(disk, { running: '0.81.0', staged: null })
+  assert.equal(await a.c.tick(), 'validating')
+  a.s.deaf = true
+  a.s.heartbeatOkAtMs = disk.clock.now
+  a.s.beaconAtMs = disk.clock.now
+  disk.clock.now += 15 * MIN + SEC
+  a.s.activity = [disk.clock.now - 3 * MIN]
+  assert.equal(await a.c.tick(), 'rollback')
+  assert.equal(a.rollbackInstalls[0]?.from, '0.80.0')
+  assert.ok(disk.files.has(join(MACHINE, '0.81.0', 'bad')), 'held bad on this computer')
+  assert.equal(await a.c.tick(), 'rollback_requested')
+  assert.deepEqual(a.rollbackRestarts.map((r) => r.target), ['0.80.0'])
+})
+
+test('deadline: a new build that never completes its startup goes back by itself', async () => {
+  const disk = await afterDeadlineAsk()
+  const a = agent(disk, { running: '0.81.0', staged: null })
+  a.s.startupComplete = false
+  assert.equal(await a.c.tick(), 'validating')
+  disk.clock.now += 15 * MIN + SEC
+  assert.equal(await a.c.tick(), 'rollback')
+  assert.equal(a.rollbackInstalls.length, 1)
+  assert.ok(disk.files.has(join(MACHINE, '0.81.0', 'bad')))
 })

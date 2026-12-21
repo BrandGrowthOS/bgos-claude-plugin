@@ -126,6 +126,12 @@ export interface UpdateReadiness {
   ownerSwitch?: true
   /** The owner's choice from the app (never set reads on); automatic updates run when this AND autoUpdateEnabled. */
   ownerAutoUpdate?: boolean
+  /** Since when the staged build has waited for a restart here (lib/update-deadline.mjs), ISO. */
+  pendingSince?: string | null
+  /** When the update deadline lets that restart go between turns, ISO. */
+  deadlineAt?: string | null
+  /** Why it waits now (the idle update's last reason), or `update_deadline` once the deadline let it go. */
+  waitReason?: string | null
 }
 
 /** Assistant ids are digits-only everywhere (bin/bgos-agent valid_id).
