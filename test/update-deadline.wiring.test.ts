@@ -90,6 +90,16 @@ test('the heartbeat carries how long the newest build has waited, when its deadl
   for (const field of ['pendingSince', 'deadlineAt', 'waitReason']) assert.match(types, new RegExp(`\\n  ${field}\\?: string \\| null\\n`), field)
 })
 
+test('a subagent still working keeps the turn in flight for both authorities, so the deadline never cuts it off', () => {
+  const server = read('server.ts')
+  // The watcher reads agent-state.json, the idle update its own safeState: both fold in the carried subagents.
+  const publisher = server.slice(server.indexOf('const agentStatePublisher = new AgentStatePublisher('))
+  assert.match(publisher.slice(0, publisher.indexOf('\n})\n')), /turnInFlight: hookTurnLive \|\| hookTurn\.carried\.size > 0,/)
+  const arm = server.indexOf('  function armIdleUpdate(): void {')
+  const deps = server.slice(arm, server.indexOf('\n  }\n', arm))
+  assert.match(deps, /safeState: \(\) => \(\{\n\s+turnInFlight: hookTurnLive \|\| hookTurn\.carried\.size > 0,/)
+})
+
 test('the daemon tells its agent which jobs stopped once its message delivery is live, and wires the deadline\'s facts into its idle update', () => {
   const server = read('server.ts')
   const live = server.indexOf("log('startup complete: polling armed, message delivery is live')")
