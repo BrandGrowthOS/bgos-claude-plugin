@@ -118,6 +118,20 @@ esac
 case "$ASSISTANT_ID" in
     ''|*[!0-9]*) say 'The assistant id must be a number (the app supplies it).'; fail 'agent-id-missing' ;;
 esac
+# The pair code may come in HOAI_CODE instead of --pair-code (the one click
+# install from the HOAI site sets it), so it is on no command line. It leaves
+# the environment here, before any child runs, and reaches pairing on its
+# standard input (--code-stdin). --pair-code wins when both are given.
+PAIR_CODE_FROM_ENV=0
+if [ -n "${HOAI_CODE:-}" ]; then
+    if [ -n "$PAIR_CODE" ]; then
+        say '[hoai] a pair code was given as --pair-code and in HOAI_CODE; using --pair-code.'
+    else
+        PAIR_CODE="$HOAI_CODE"
+        PAIR_CODE_FROM_ENV=1
+    fi
+fi
+unset HOAI_CODE
 if [ -z "$PAIR_CODE" ]; then fail 'creds-missing'; fi
 
 # --- resolved locations ------------------------------------------------------
@@ -513,7 +527,13 @@ esac
 step 'pair'
 say "Pairing this computer as assistant $ASSISTANT_ID..."
 [ -n "$TOOLS_ROOT" ] || TOOLS_ROOT="$PLUGIN_ROOT"
-( cd "$WORKDIR" && node "$TOOLS_ROOT/bin/bgos-pair.mjs" "$PAIR_CODE" --assistant-id "$ASSISTANT_ID" --backend "$BACKEND" )
+if [ "$PAIR_CODE_FROM_ENV" -eq 1 ]; then
+    # From HOAI_CODE: printf is a shell builtin, so the code is on no command
+    # line on its way to pairing's standard input.
+    printf '%s\n' "$PAIR_CODE" | ( cd "$WORKDIR" && node "$TOOLS_ROOT/bin/bgos-pair.mjs" --code-stdin --assistant-id "$ASSISTANT_ID" --backend "$BACKEND" )
+else
+    ( cd "$WORKDIR" && node "$TOOLS_ROOT/bin/bgos-pair.mjs" "$PAIR_CODE" --assistant-id "$ASSISTANT_ID" --backend "$BACKEND" )
+fi
 PAIR_EXIT=$?
 if [ "$PAIR_EXIT" -eq 3 ]; then
     # Paired but the mirror probe wants an env pin. Pairing ran from the

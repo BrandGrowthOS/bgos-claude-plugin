@@ -676,6 +676,14 @@ to another agent is left alone for `<name>-2`, `<name>-3` and so on. From any
 other folder setup pairs right there, as before. `--allow-home` still pairs in
 the home folder itself.
 
+The pair code does not have to be on the command line. `hoai setup`, `hoai pair`,
+`bgos-pair` and the one-click bootstraps (`--pair-code` / `-PairCode`) also take
+it from the `HOAI_CODE` environment variable when no code is typed, which is how
+the one click install from the HOAI site hands it over. A typed code wins, with
+one line that says so. `HOAI_CODE` is taken out of the environment before
+anything else runs, so no program started along the way inherits it, and the
+code reaches the pairing step on its standard input (`bgos-pair --code-stdin`).
+
 <details>
 <summary>What <code>hoai</code> runs for you, and why you should not hardcode it</summary>
 

@@ -9,6 +9,13 @@
  * or, after the plugin is installed from the marketplace, as the slash command
  * /hoai:pair BGOS-XXXX-XX, or via the always-on installer: bgos-agent pair CODE.
  *
+ * The code can also arrive with no command line at all: in HOAI_CODE (what the
+ * one click install from the HOAI site sets), or on standard input with
+ * --code-stdin (what `hoai setup` and the bootstraps use to pass on a code they
+ * read from HOAI_CODE). A code argument wins over HOAI_CODE, with one line that
+ * says so. HOAI_CODE is taken out of this process's environment before anything
+ * runs, so no child of a pairing inherits it (lib/pair-code-env.mjs).
+ *
  * Flow (no raw account API key involved):
  *   1. POST <apiBase>/integrations/pair-exchange
  *      { code, deviceLabel, integration:"claude-code",
@@ -80,6 +87,13 @@ import { createPrivateKey, createPublicKey, generateKeyPairSync } from 'node:cry
 import { refreshInstalledPlugin, refreshReportLines } from '../lib/installed-plugin-refresh.mjs'
 import { runClaudeCli } from '../lib/plugin-cli.mjs'
 import { childLimit, pause as sleep, timeLimit, wholeMs } from '../lib/whole-ms.mjs'
+import {
+  BOTH_CODES_NOTE,
+  PAIR_CODE_ENV,
+  PAIR_CODE_STDIN_FLAG,
+  readFirstLine,
+  takePairCodeFromEnv,
+} from '../lib/pair-code-env.mjs'
 
 export const DEFAULT_API_BASE = 'https://api.brandgrowthos.ai/api/v1'
 export const CLAUDE_INTEGRATION = 'claude-code'
@@ -141,7 +155,15 @@ export function extractPairCode(raw) {
   return found
 }
 
-export function parsePairArgs(argv) {
+/**
+ * @param {readonly string[]} argv
+ * @param {{ envCode?: string }} [opts] `envCode`: the text of HOAI_CODE, used as the
+ *   code when argv names none. Its text never appears in an error or a note.
+ * @returns {{ args: Record<string, any>, errors: string[], notes: string[] }}
+ *   `args.codeSource` says where the code came from: 'argument', 'env',
+ *   'stdin' (--code-stdin, read later by main) or '' (none).
+ */
+export function parsePairArgs(argv, { envCode = '' } = {}) {
   const args = {
     code: '',
     apiBase: DEFAULT_API_BASE,
@@ -151,12 +173,19 @@ export function parsePairArgs(argv) {
     noInstallCli: false,
     noPluginUpdate: false,
     allowHome: false,
+    codeStdin: false,
+    codeSource: '',
   }
   const errors = []
+  const notes = []
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '--help' || arg === '-h') {
       args.help = true
+    } else if (arg === PAIR_CODE_STDIN_FLAG) {
+      // A parent that holds the code (hoai setup, the bootstraps) writes it to
+      // standard input, so it is on no command line and in no environment.
+      args.codeStdin = true
     } else if (arg === '--backend' || arg === '--api-base') {
       const value = argv[++i]
       if (!value) errors.push(`${arg} needs a value`)
@@ -192,10 +221,23 @@ export function parsePairArgs(argv) {
       errors.push(`unexpected extra argument: ${arg}`)
     }
   }
-  if (!args.help && !args.code && errors.length === 0) {
+  const fromEnv = String(envCode ?? '').trim()
+  if (args.code) {
+    // The argument wins, as it always did. One line says HOAI_CODE was not used.
+    args.codeSource = 'argument'
+    if (fromEnv) notes.push(BOTH_CODES_NOTE)
+  } else if (args.codeStdin) {
+    args.codeSource = 'stdin'
+  } else if (fromEnv && errors.length === 0) {
+    args.code = extractPairCode(fromEnv)
+    if (args.code) args.codeSource = 'env'
+    // Named, never quoted: what HOAI_CODE holds stays out of every message.
+    else errors.push(`${PAIR_CODE_ENV} does not hold a pair code`)
+  }
+  if (!args.help && !args.code && !args.codeStdin && errors.length === 0) {
     errors.push('missing pair code')
   }
-  return { args, errors }
+  return { args, errors, notes }
 }
 
 /** The single catalog entry for a Claude Code session. */
@@ -1891,6 +1933,10 @@ Usage:
   # A machine running exactly one agent, with no local checkout:
   npx --yes --package github:BrandGrowthOS/bgos-claude-plugin bgos-pair BGOS-XXXX-XX
 
+  # The code in the environment instead of on the command line (what the one
+  # click install from the HOAI site does): leave the code out and set
+  # ${PAIR_CODE_ENV}=BGOS-XXXX-XX for this command. A code argument wins over it.
+
 Options:
   --backend <url>        backend base (default ${DEFAULT_API_BASE})
   --assistant-id <id>    the HOAI assistant this session pairs as; required on
@@ -1920,6 +1966,9 @@ Options:
                          makes the folder it runs in the agent folder, and the
                          agent runs with permissions skipped across all of it.
                          The warning is printed either way.
+  ${PAIR_CODE_STDIN_FLAG}           read the code from standard input (one line)
+                         instead of the command line; for a program that
+                         holds the code and starts this one.
   -h, --help             show this help
 
 Exit codes:
@@ -2176,7 +2225,10 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
   const vaultSecurity = opts.vaultSecurity ?? vaultSecurityWithin
   // The limits of PAIR_LIMITS, or one short one for every request of a test.
   const limit = (ms) => opts.requestTimeoutMs ?? ms
-  const shellEnv = opts.env ?? process.env
+  // FIRST: the code in HOAI_CODE is taken out of the environment before
+  // anything else runs, so no child of this pairing (the claude CLI, the PATH
+  // step, icacls) inherits it. From here on only `envCode` holds it.
+  const { code: envCode, env: shellEnv } = takePairCodeFromEnv(opts.env ?? process.env)
   // Finding E: an inherited BGOS_ASSISTANT_ID decides nothing here. Every step
   // below (the request, the write, the live-safe verdicts) reads this env.
   const inherited = inheritedAssistantId(shellEnv)
@@ -2187,7 +2239,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
   // Injected so no test depends on whether the runner gave it a tty. A pairing
   // with no terminal attached is not the owner watching it happen.
   const isInteractive = opts.isInteractive ?? (() => Boolean(process.stdout?.isTTY))
-  const { args, errors } = parsePairArgs(argv)
+  const { args, errors, notes } = parsePairArgs(argv, { envCode })
   if (args.help) {
     process.stdout.write(USAGE)
     return PAIR_EXIT_CODES.DONE
@@ -2196,6 +2248,20 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
     for (const error of errors) console.error(`[bgos-pair] ${error}`)
     process.stdout.write(USAGE)
     return PAIR_EXIT_CODES.UNEXPECTED_ERROR
+  }
+  for (const note of notes) console.log(`[bgos-pair] ${note}`)
+  if (!args.code && args.codeStdin) {
+    // The parent wrote the code to standard input. Its text is never printed,
+    // not even when it is not a code.
+    const line = await readFirstLine(opts.stdin ?? process.stdin)
+    args.code = extractPairCode(line)
+    if (!args.code) {
+      console.error(`[bgos-pair] ${line
+        ? `what arrived on standard input (${PAIR_CODE_STDIN_FLAG}) is not a pair code`
+        : `no pair code arrived on standard input (${PAIR_CODE_STDIN_FLAG})`}`)
+      process.stdout.write(USAGE)
+      return PAIR_EXIT_CODES.UNEXPECTED_ERROR
+    }
   }
 
   const apiBase = args.apiBase
@@ -2212,7 +2278,14 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
   const cwdVerdict = classifyPairCwd({ cwd: pairCwd, home, platform })
   if (!cwdVerdict.ok) {
     if (!args.allowHome) {
-      const command = pairRerunCommand({ scriptPath: thisScriptPath(), argv, env })
+      // A code that came from HOAI_CODE or standard input is not in argv, so
+      // the line handed back holds no code; --code-stdin is dropped from it,
+      // because pasted into a terminal it would wait for a line.
+      const command = pairRerunCommand({
+        scriptPath: thisScriptPath(),
+        argv: argv.filter((arg) => arg !== PAIR_CODE_STDIN_FLAG),
+        env,
+      })
       for (const line of pairCwdRefusalLines({
         verdict: cwdVerdict.case,
         cwd: pairCwd,
@@ -2221,6 +2294,9 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
         platform,
       })) {
         console.error(`[bgos-pair] ${line}`)
+      }
+      if (args.codeSource !== 'argument') {
+        console.error(`[bgos-pair] the code is not shown in that line: set ${PAIR_CODE_ENV} to it for the command, or add it to the line.`)
       }
       return PAIR_EXIT_CODES.UNSAFE_FOLDER
     }

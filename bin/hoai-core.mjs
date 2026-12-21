@@ -138,6 +138,7 @@ import {
   readFolderIdentity,
 } from '../lib/service-supervision.mjs'
 import { WIN_PATH_HELPER_FILE, installWrapper } from '../lib/hoai-wrapper-install.mjs'
+import { BOTH_CODES_NOTE, PAIR_CODE_ENV, PAIR_CODE_STDIN_FLAG, takePairCodeFromEnv } from '../lib/pair-code-env.mjs'
 import {
   IDENTITY_FLAG,
   IDENTITY_REFRESH_TIMEOUT_MS,
@@ -4531,25 +4532,35 @@ const SETUP_AGENT_FOLDERS_DIR = 'hoai-agents'
  * `agentName`. A missing name, or a name that is the next `--` flag, is
  * refused, as the served installer refuses it.
  *
+ * The code may instead come from HOAI_CODE (`envCode`, see lib/pair-code-env.mjs)
+ * when no code leads the argv. Then pairArgs carry --code-stdin in its place and
+ * `input` is the code, for runSetup to write to the pairing child's standard
+ * input: it is never put in an argv. A code argument wins over HOAI_CODE, and
+ * `note` is the one line that says so.
+ *
  * @param {readonly string[]} rest argv after the `setup` token
- * @returns {{ ok: true, code: string, pairArgs: string[], agentName?: string }
+ * @param {{ envCode?: string }} [opts]
+ * @returns {{ ok: true, code: string, pairArgs: string[], agentName?: string, input?: string, note?: string }
  *          | { ok: false, reason: string }}
  */
-export function parseSetupArgs(rest) {
+export function parseSetupArgs(rest, { envCode = '' } = {}) {
   const args = Array.isArray(rest) ? rest.map((value) => String(value ?? '')) : []
-  const code = args[0] ?? ''
-  if (code === '' || code.startsWith('-')) {
+  const first = args[0] ?? ''
+  const codeFirst = first !== '' && !first.startsWith('-')
+  const fromEnv = String(envCode ?? '').trim()
+  if (!codeFirst && !fromEnv) {
     return {
       ok: false,
       reason:
         'hoai setup needs the one time pair code from the app, e.g. hoai setup BGOS-7F3A-2K',
     }
   }
-  const pairArgs = [code]
+  const code = codeFirst ? first : ''
+  const pairArgs = codeFirst ? [code] : []
   /** @type {string | undefined} */
   let agentName
   const needsName = `${SETUP_AGENT_NAME_FLAG} needs the agent's name after it`
-  for (let i = 1; i < args.length; i++) {
+  for (let i = codeFirst ? 1 : 0; i < args.length; i++) {
     const arg = args[i]
     if (arg === SETUP_AGENT_NAME_FLAG) {
       const value = args[i + 1]
@@ -4566,7 +4577,36 @@ export function parseSetupArgs(rest) {
       pairArgs.push(arg)
     }
   }
-  return agentName === undefined ? { ok: true, code, pairArgs } : { ok: true, code, pairArgs, agentName }
+  /** @type {{ ok: true, code: string, pairArgs: string[], agentName?: string, input?: string, note?: string }} */
+  const parsed = agentName === undefined ? { ok: true, code, pairArgs } : { ok: true, code, pairArgs, agentName }
+  if (!codeFirst) {
+    pairArgs.push(PAIR_CODE_STDIN_FLAG)
+    parsed.input = fromEnv
+  } else if (fromEnv) {
+    parsed.note = BOTH_CODES_NOTE
+  }
+  return parsed
+}
+
+/**
+ * What `hoai pair` hands bgos-pair when the code came in HOAI_CODE: the argv
+ * plus --code-stdin, and the code as the child's standard input. A code in the
+ * argv wins (with `note`), and so does --help; an argv that already asks for
+ * --code-stdin keeps this terminal's input. With no HOAI_CODE the argv goes on
+ * exactly as it came.
+ * @param {readonly string[]} rest argv after the `pair` token
+ * @param {string} envCode the code from HOAI_CODE, '' when none
+ * @returns {Promise<{ args: string[], input?: string, note?: string }>}
+ */
+export async function pairCodeHandOff(rest, envCode) {
+  const args = Array.isArray(rest) ? rest.map((value) => String(value ?? '')) : []
+  const fromEnv = String(envCode ?? '').trim()
+  if (!fromEnv) return { args }
+  const { parsePairArgs } = await loadPairGuards()
+  const parsed = parsePairArgs(args).args
+  if (parsed.code) return { args, note: BOTH_CODES_NOTE }
+  if (parsed.help || parsed.codeStdin) return { args }
+  return { args: [...args, PAIR_CODE_STDIN_FLAG], input: fromEnv }
 }
 
 /**
@@ -4715,6 +4755,11 @@ export async function planSetupFolder({ pairArgs, agentName = '', cwd, home, pla
  * so after a pairing that succeeded setup repeats the start line as its last
  * words. From any other folder nothing here changes.
  *
+ * A code that came in HOAI_CODE (parseSetupArgs) arrives as `codeInput`, with
+ * --code-stdin in pairArgs: step 4 writes it to the pairing child's standard
+ * input. It is in no argv, and HOAI_CODE is already out of `env` and of this
+ * process's environment, so none of the four steps' children inherits it.
+ *
  * @param {readonly string[]} pairArgs argv for bgos-pair (code first, without --agent-name)
  * @returns {Promise<number>} exit code (0 only when the fatal steps passed)
  */
@@ -4726,6 +4771,7 @@ export async function runSetup(
     home = homedir(),
     cwd = process.cwd(),
     agentName = '',
+    codeInput = '',
     scriptDir = defaultScriptDir(),
     spawnImpl = spawn,
     spawnClaudeImpl = spawnClaude,
@@ -4824,7 +4870,7 @@ export async function runSetup(
     joinDir(scriptDir, 'bgos-pair.mjs'),
     pairArgs,
     spawnImpl,
-    agentFolder ? { cwd: agentFolder } : {},
+    { ...(agentFolder ? { cwd: agentFolder } : {}), ...(codeInput ? { input: codeInput } : {}) },
   )
   if (paired === 0 && startLines.length > 0) {
     print(`[hoai] your agent's folder is ${agentFolder}. This terminal is still in your home folder, so start the agent with`)
@@ -5031,14 +5077,23 @@ export function spawnExpectScript(
 
 /** Run a sibling bin/ script under this same node, forwarding the exit code.
  *  `cwd` is set only when given (hoai setup's agent folder); otherwise the
- *  child inherits this process's folder, exactly as before. */
-function runSiblingScript(scriptPath, args, spawnImpl = spawn, { cwd } = {}) {
+ *  child inherits this process's folder, exactly as before. `input` (a pair
+ *  code from HOAI_CODE) is written to the child's standard input, one line,
+ *  so it is in no argv and no environment; without it stdio is inherited as
+ *  before. */
+function runSiblingScript(scriptPath, args, spawnImpl = spawn, { cwd, input } = {}) {
   return new Promise((resolve) => {
+    const handOver = typeof input === 'string' && input !== ''
     const child = spawnImpl(process.execPath, [scriptPath, ...args], {
-      stdio: 'inherit',
+      stdio: handOver ? ['pipe', 'inherit', 'inherit'] : 'inherit',
       shell: false,
       ...(cwd ? { cwd } : {}),
     })
+    if (handOver) {
+      // A child that ends before it reads is reported by its exit code, not by a pipe error.
+      child.stdin?.on?.('error', () => {})
+      child.stdin?.end?.(`${input}\n`)
+    }
     child.on('error', (err) => {
       console.error(`[hoai] could not start ${scriptPath}: ${err?.message ?? err}`)
       resolve(1)
@@ -5081,6 +5136,10 @@ Usage:
                        pinned to another agent is left alone (-2, -3, ...)
   hoai pair <CODE>     pair this folder with a one time code from the HOAI app
   hoai <CODE>          shorthand for hoai pair <CODE> (BGOS-... / OC-... codes)
+                       hoai setup and hoai pair also take the code from
+                       ${PAIR_CODE_ENV} when none is typed after them (the one
+                       click install from the HOAI site sets it); a typed code
+                       wins over it.
   hoai install-cli     put the hoai command on your PATH (or repair it)
   hoai logs            show the last 60 lines of this agent's daemon log
   hoai vault-host      set this machine up as the agent's vault host: register
@@ -5140,7 +5199,10 @@ function defaultScriptDir() {
  * @returns {Promise<number>}
  */
 export async function main(argv = process.argv.slice(2), opts = {}) {
-  const env = opts.env ?? process.env
+  // FIRST: a pair code in HOAI_CODE is taken out of the environment, so no
+  // child of any hoai command inherits it. Only `pair` and `setup` use it, and
+  // they hand it to the pairing child on its standard input.
+  const { code: envCode, env } = takePairCodeFromEnv(opts.env ?? process.env)
   const home = opts.home ?? homedir()
   const platform = opts.platform ?? process.platform
   const cwd = opts.cwd ?? process.cwd()
@@ -5166,7 +5228,14 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
   }
 
   if (action === 'pair') {
-    return runSiblingScript(joinDir(scriptDir, 'bgos-pair.mjs'), rest, spawnImpl)
+    const handOff = await pairCodeHandOff(rest, envCode)
+    if (handOff.note) console.log(`[hoai] ${handOff.note}`)
+    return runSiblingScript(
+      joinDir(scriptDir, 'bgos-pair.mjs'),
+      handOff.args,
+      spawnImpl,
+      handOff.input ? { input: handOff.input } : {},
+    )
   }
 
   if (action === 'vault-host') {
@@ -5175,14 +5244,24 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
   }
 
   if (action === 'setup') {
-    const parsed = parseSetupArgs(rest)
+    const parsed = parseSetupArgs(rest, { envCode })
     if (!parsed.ok) {
       console.error(`[hoai] ${parsed.reason}`)
       return EXIT_SETUP_NO_CODE
     }
+    if (parsed.note) console.log(`[hoai] ${parsed.note}`)
     // Injectable so a test can check what setup is handed without running it.
     const setup = opts.runSetupImpl ?? runSetup
-    return setup(parsed.pairArgs, { platform, env, home, cwd, agentName: parsed.agentName, scriptDir, spawnImpl })
+    return setup(parsed.pairArgs, {
+      platform,
+      env,
+      home,
+      cwd,
+      agentName: parsed.agentName,
+      scriptDir,
+      spawnImpl,
+      ...(parsed.input ? { codeInput: parsed.input } : {}),
+    })
   }
 
   if (action === 'install-cli') {
