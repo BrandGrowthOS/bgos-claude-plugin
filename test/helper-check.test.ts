@@ -57,6 +57,7 @@ const {
   maskPrivate,
   servedExpiredVerdict,
   servedLimitVerdict,
+  swapAfterLimitVerdict,
 }: any = helperCheckModule
 const claudeRun: any = claudeRunModule
 const { findTcl, runTcl, scriptArgv, cleanEnv, streamEnd, execCollect, runSteps, startKept, posixProc, windowsProc, paint, throwaway, standIn }: any = claudeRun
@@ -214,7 +215,7 @@ test('each words job is green on a text that has its words, and only it goes red
 
 test('the jobs are every Helper job, each named once in plain words', () => {
   const ids = JOBS.map((j: { id: string }) => j.id)
-  assert.deepEqual(ids, ['theme', 'login', 'account', 'copy', 'trust', 'bypass', 'channels', 'resume', 'live', 'limit', 'expired', 'flags', 'preseed', 'status'])
+  assert.deepEqual(ids, ['theme', 'login', 'account', 'copy', 'trust', 'bypass', 'channels', 'resume', 'live', 'limit', 'swap', 'expired', 'flags', 'preseed', 'status'])
   assert.equal(new Set(JOBS.map((j: { title: string }) => j.title)).size, JOBS.length)
   for (const job of JOBS) assert.doesNotMatch(job.title, /[\u2013\u2014]/)
 })
@@ -580,6 +581,94 @@ test('the usage limit record passes only when the Helper\'s watcher reads the li
   assert.match(servedLimitVerdict({ ...turn, transcript: expiredRecord(now - 1000) }).why, /found no usage limit .*authentication_failed/)
   assert.match(servedLimitVerdict({ ...turn, transcript: '' }).why, /found no usage limit/)
   assert.match(servedLimitVerdict({ ...turn, asked: [] }).why, /^could not run: Claude Code never asked the stand in/)
+})
+
+/** The prompt Claude Code writes before it asks Claude's API: a turn begins with it. */
+function promptRecord(at: number): string {
+  return JSON.stringify({ type: 'user', timestamp: new Date(at).toISOString(), message: { role: 'user', content: 'Reply with the word ok.' } })
+}
+
+test('a login change after a usage limit passes only when the agent\'s own connector finds the stop in what Claude Code wrote, dated after the prompt it refused', async () => {
+  const now = Date.now()
+  const resetsAtMs = Math.round((now + 3_600_000) / 1000) * 1000
+  const refused = [promptRecord(now - 2000), limitRecord(now - 1000, resetsAtMs)].join('\n')
+  const turn = { out: '', asked: ASKED, refused: [], transcript: refused, now, resetsAtMs }
+  assert.deepEqual(await swapAfterLimitVerdict(turn), { ok: true, why: '' })
+  // The connector knows the limit by its words. A record the watcher still reads (the usage limit job passes on it)
+  // may hold no stop for the connector, and then a new login wakes nobody.
+  const reworded = { ...turn, transcript: refused.replaceAll("You've hit your 5-hour limit", 'Request refused for now') }
+  assert.notEqual(reworded.transcript, refused)
+  assert.deepEqual(servedLimitVerdict(reworded), { ok: true, why: '' })
+  assert.match((await swapAfterLimitVerdict(reworded)).why, /found no usage limit stop in what Claude Code wrote, so a login change after it would wake nobody/)
+  // An answer after the record: the session got past the limit, so no stop is held.
+  const answer = JSON.stringify({ type: 'assistant', timestamp: new Date(now - 500).toISOString(), message: { model: 'a-model', role: 'assistant', content: [{ type: 'text', text: 'ok' }] } })
+  assert.match((await swapAfterLimitVerdict({ ...turn, transcript: [refused, answer].join('\n') })).why, /found no usage limit stop/)
+  // A refusal dated before its own prompt reads as a turn that is still running: nobody would be woken.
+  const backdated = [promptRecord(now - 500), limitRecord(now - 1000, resetsAtMs)].join('\n')
+  assert.match((await swapAfterLimitVerdict({ ...turn, transcript: backdated })).why, /dated the usage limit before the prompt it refused/)
+  // The prompt and its refusal in the same millisecond are still one refused turn.
+  assert.deepEqual(await swapAfterLimitVerdict({ ...turn, transcript: [promptRecord(now - 1000), limitRecord(now - 1000, resetsAtMs)].join('\n') }), { ok: true, why: '' })
+  // The newest prompt is the one the limit refused: an older one before it changes nothing.
+  assert.match((await swapAfterLimitVerdict({ ...turn, transcript: [promptRecord(now - 9000), backdated].join('\n') })).why, /dated the usage limit before the prompt it refused/)
+  // No prompt in what Claude Code wrote, and a turn the stand in was never asked for.
+  assert.match((await swapAfterLimitVerdict({ ...turn, transcript: limitRecord(now - 1000, resetsAtMs) })).why, /wrote no prompt for the turn the usage limit refused/)
+  assert.match((await swapAfterLimitVerdict({ ...turn, asked: [] })).why, /^could not run: Claude Code never asked the stand in/)
+})
+
+test('the newest prompt of the login change job is a prompt: a note of the CLI\'s own, a tool\'s result or a helper\'s task after the refusal is not one', async () => {
+  const now = Date.now()
+  const resetsAtMs = Math.round((now + 3_600_000) / 1000) * 1000
+  const refused = [promptRecord(now - 2000), limitRecord(now - 1000, resetsAtMs)]
+  const turn = { out: '', asked: ASKED, refused: [], transcript: '', now, resetsAtMs }
+  const timestamp = new Date(now - 400).toISOString()
+  const note = JSON.stringify({ type: 'user', isMeta: true, timestamp, message: { role: 'user', content: 'a note of the CLI\'s own' } })
+  const toolResult = JSON.stringify({ type: 'user', timestamp, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'done' }] } })
+  const helperTask = JSON.stringify({ type: 'user', isSidechain: true, timestamp, message: { role: 'user', content: 'a helper\'s task' } })
+  for (const after of [note, toolResult, helperTask]) {
+    assert.deepEqual(await swapAfterLimitVerdict({ ...turn, transcript: [...refused, after].join('\n') }), { ok: true, why: '' }, after)
+  }
+  // A prompt in parts is a prompt, and so is one written after the refusal: the stop then belongs to an older turn.
+  const inParts = JSON.stringify({ type: 'user', timestamp, message: { role: 'user', content: [{ type: 'text', text: 'And now?' }] } })
+  for (const after of [inParts, promptRecord(now - 400)]) {
+    assert.match((await swapAfterLimitVerdict({ ...turn, transcript: [...refused, after].join('\n') })).why, /dated the usage limit before the prompt it refused/, after)
+  }
+})
+
+test('the login change job reads the usage limit job\'s own turn: one refused turn is sent for both, and one that could not be sent fails both', async () => {
+  const asked: string[] = []
+  const now = Date.now()
+  const resetsAtMs = Math.round((now + 3_600_000) / 1000) * 1000
+  let limit: Record<string, unknown> | null = { out: '', asked: ASKED, refused: [], transcript: [promptRecord(now - 2000), limitRecord(now - 1000, resetsAtMs)].join('\n'), now, resetsAtMs }
+  const deps = {
+    status: async () => (asked.push('status'), SIGNED_OUT),
+    served: async (kind: string) => {
+      asked.push(`served:${kind}`)
+      if (limit === null) throw new Error('the stand in did not start')
+      return limit
+    },
+  }
+  const run = (only: string[]) => runCheck({ only, sources: sources(), claude: { version: 'v', text: Buffer.from(fullText(), 'latin1') }, deps })
+  const both = await run(['limit', 'swap'])
+  assert.deepEqual(asked, ['status', 'served:limit'])
+  assert.equal(both.line, 'Helper check on Claude Code v: 2 of 2 pass')
+  // Asked for alone, it sends that one turn itself.
+  asked.length = 0
+  assert.equal((await run(['swap'])).line, 'Helper check on Claude Code v: 1 of 1 pass')
+  assert.deepEqual(asked, ['status', 'served:limit'])
+  // A turn the connector cannot wake after fails this job only: the watcher's read of the limit still passes.
+  limit = { ...limit, transcript: limitRecord(now - 1000, resetsAtMs) }
+  assert.match((await run(['limit', 'swap'])).line, /^Helper check on Claude Code v: 1 of 2 pass, 1 fail\. FAIL login change after a usage limit: Claude Code wrote no prompt/)
+  // A turn that could not be sent is one failure for each job, and Claude Code is not started a second time for it.
+  asked.length = 0
+  limit = null
+  const none = await run(['limit', 'swap'])
+  assert.deepEqual(asked, ['status', 'served:limit'])
+  assert.equal(none.line, 'Helper check on Claude Code v: 0 of 2 pass, 2 fail. FAIL usage limit screen: could not run: the stand in did not start; FAIL login change after a usage limit: could not run: the stand in did not start')
+  // Signed in: no turn is sent for it either.
+  asked.length = 0
+  const inside = await runCheck({ only: ['swap'], sources: sources(), claude: { version: 'v', text: Buffer.from(fullText(), 'latin1') }, deps: { ...deps, status: async () => (asked.push('status'), { result: { read: true, signedIn: true }, json: '{"loggedIn": true, "authMethod": "claude.ai"}' }) } })
+  assert.deepEqual(asked, ['status'])
+  assert.match(inside.results[0].why, /read as signed in/)
 })
 
 /** CONNECT through a proxy; the first line of its answer. */

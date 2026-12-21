@@ -36,6 +36,9 @@
  *             an expired login (the login expired job: both of the Helper's readers must find the login failure)
  *             or a used up five hour limit (the usage limit job: the Helper's watcher must read the limit with
  *             the reset time the stand in gave, and the limit screen's words must be found as for words jobs).
+ *             The login change after a usage limit job reads that same refused turn, sent once for both: the
+ *             agent's own connector must find the stop in it and give the session one turn on another login
+ *             (swapAfterLimitVerdict).
  *             Every other host Claude Code tries goes to a proxy on this computer that refuses it.
  *   read      the Helper's own account read (`claude auth status --json`) on the throwaway folder.
  *   words     the screens only a real account reaches (the dev channels warning, resume from summary, the
@@ -87,6 +90,7 @@ export const JOBS = Object.freeze([
   { id: 'resume', title: 'start screen: resume from summary', how: 'words' },
   { id: 'live', title: 'start screen: live and signed out', how: 'painted' },
   { id: 'limit', title: 'usage limit screen', how: 'served' },
+  { id: 'swap', title: 'login change after a usage limit', how: 'served' },
   { id: 'expired', title: 'login expired', how: 'served' },
   { id: 'flags', title: 'restart: launch flags', how: 'printed' },
   { id: 'preseed', title: 'restart: first run answers', how: 'painted' },
@@ -1311,6 +1315,73 @@ export function servedLimitVerdict(turn) {
 }
 
 /**
+ * When the newest prompt of the check's own turn was written, or null. The check types its prompt, and Claude
+ * Code writes a typed prompt as a plain `user` record. Other `user` records are not it: one marked isMeta (a note
+ * the CLI adds by itself; a channel message of a live session is written that way too, and the check sends
+ * none), a tool's result, a helper's task.
+ */
+function newestPromptMs(text) {
+  let newest = null
+  for (const line of String(text ?? '').split('\n')) {
+    try {
+      const entry = JSON.parse(line)
+      if (entry?.type !== 'user' || entry.isMeta === true || entry.isSidechain === true) continue
+      const content = entry.message?.content
+      if (Array.isArray(content) && content.some((part) => part?.type === 'tool_result')) continue
+      const at = Date.parse(entry.timestamp)
+      if (Number.isFinite(at) && (newest === null || at > newest)) newest = at
+    } catch {
+      // not a record
+    }
+  }
+  return newest
+}
+
+/**
+ * The login change after a usage limit job, on the usage limit job's own turn. After such a stop the agent's own
+ * connector gives the session one turn once the Claude login on the computer is another one, with no window touched
+ * (lib/limit-wake.ts). Two things in that are Claude Code's to change: the connector's own reader must find the stop
+ * in what Claude Code wrote (lib/stuck-limit.ts knows a usage limit by its words, which the watcher's reader of the
+ * usage limit job does not), and the refusal must not be dated before the prompt it refused, or that turn reads as
+ * still running: it is not ended, and nobody is woken for minutes. So the connector's own rules are run on what
+ * Claude Code wrote: the login the limit was hit on wakes nobody, and another login wakes once. The two logins here
+ * are made up names. The prompt's time is the one Claude Code wrote, where the connector reads its hook line's: the
+ * order of the two records is what a new Claude Code can change.
+ */
+export async function swapAfterLimitVerdict(turn) {
+  const asked = neverAsked(turn)
+  if (asked) return asked
+  let nextHeldLimit
+  let nextLimitWake
+  try {
+    ;({ nextHeldLimit } = await import('../lib/stuck-limit.ts'))
+    ;({ nextLimitWake } = await import('../lib/limit-wake.ts'))
+  } catch (error) {
+    return bad(`could not run: this node cannot load lib/limit-wake.ts (${clip(error?.message ?? error, 80)}); use node 22.18 or newer`)
+  }
+  const held = nextHeldLimit({ held: null, tail: String(turn.transcript ?? ''), nowMs: turn.now, claudeStartedAtMs: null })
+  if (!held) return bad("the agent's own connector found no usage limit stop in what Claude Code wrote, so a login change after it would wake nobody")
+  const promptAtMs = newestPromptMs(turn.transcript)
+  if (promptAtMs === null) return bad('Claude Code wrote no prompt for the turn the usage limit refused')
+  const [hitOn, another] = [`login:${'0'.repeat(32)}`, `login:${'1'.repeat(32)}`]
+  // The look right after the refusal: no later failure is known and no time has passed.
+  const look = { held, promptAtMs, loginBefore: hitOn }
+  const same = nextLimitWake({ ...look, record: null, loginNow: hitOn })
+  const changed = nextLimitWake({ ...look, record: same.record, loginNow: another })
+  const again = nextLimitWake({ ...look, record: changed.record, loginNow: another })
+  if (same.wake) return bad('the login the usage limit was hit on would wake the session, with no proof that usage is back')
+  if (!changed.wake) {
+    return bad(
+      promptAtMs > held.atMs
+        ? 'Claude Code dated the usage limit before the prompt it refused, so the refused turn reads as still running: it is not ended, and another login would wake nobody for minutes'
+        : 'another login after the usage limit would wake nobody',
+    )
+  }
+  if (again.wake) return bad('another login after the usage limit would wake the session more than once')
+  return ok()
+}
+
+/**
  * Is a throwaway folder signed out?/**
  * Is a throwaway folder signed out? 'out' only when Claude Code itself says there is no login of ANY kind. The
  * Helper's own read (`result`) knows subscription logins only and calls an API key, a key helper or another
@@ -1542,15 +1613,18 @@ export async function runCheck({ only = null, sources, claude, tcl = null, deps 
 
   // Served turns: one print turn each with a login the check made up, answered by the stand in for Claude's API on
   // this computer. The usage limit job also needs its words, as words jobs do.
-  for (const id of ['expired', 'limit']) {
+  // The login change job reads the usage limit job's own turn: that turn is sent once, whichever of the two asks.
+  const sent = new Map()
+  const servedOnce = (kind) => sent.get(kind) ?? sent.set(kind, deps.served(kind)).get(kind)
+  for (const id of ['expired', 'limit', 'swap']) {
     if (!want.has(id)) continue
     let v
     if (notStarted) v = bad(notStarted)
     else if (!deps?.served) v = bad('could not run: no way to start Claude Code here')
     else {
       try {
-        const turn = await deps.served(id)
-        v = id === 'expired' ? await servedExpiredVerdict(turn) : servedLimitVerdict(turn)
+        const turn = await servedOnce(id === 'swap' ? 'limit' : id)
+        v = id === 'expired' ? await servedExpiredVerdict(turn) : id === 'limit' ? servedLimitVerdict(turn) : await swapAfterLimitVerdict(turn)
       } catch (error) {
         v = bad(`could not run: ${clip(error?.message ?? error, 160)}`)
       }
