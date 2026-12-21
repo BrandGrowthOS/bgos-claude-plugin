@@ -308,6 +308,7 @@ import {
   standingLimitSignal,
 } from './lib/stuck-limit.js'
 import { heldLimitFilePath, openHeldLimitStore } from './lib/held-limit-store.js'
+import { lastFailureMs, limitTurnEnd, limitWakeCard, limitWakeFilePath, loginTokenOf, openLimitWake } from './lib/limit-wake.ts'
 import { handedEmailFilePath, noteHandedEmail, openHandedEmailStore } from './lib/handed-email-store.js'
 import {
   ClaudeLoginWatcher,
@@ -2406,16 +2407,87 @@ function agentClaudeStartedAtMs(now: number): number | null {
 const heldLimitStore = openHeldLimitStore(heldLimitFilePath(homedir(), ASSISTANT_ID))
 function holdLimit(now: number): void {
   try {
+    const tail = sessionBinder.readBoundTail() ?? ''
     const next = nextHeldLimit({
       held: heldLimitStore.current(),
-      tail: sessionBinder.readBoundTail() ?? '',
+      tail,
       nowMs: now,
       claudeStartedAtMs: agentClaudeStartedAtMs(now),
     })
+    lookAfterLimit(next, tail, now)
     if (!heldLimitStore.move(next)) return
     log(next ? `Usage limit stop held (resetAt=${next.resetAt})` : 'Usage limit stop over: the session answered')
   } catch {
     /* a status nicety must never break the server */
+  }
+}
+// THE WAKE AFTER A USAGE LIMIT STOP (lib/limit-wake.ts, 21 Dec 2026). The look that holds the stop also reads which
+// login this computer's Claude Code uses now, from the account file the heartbeat already reads (never the credential
+// file). A stop that began on one login and another login now is the proof that usage may be back: the session, idle
+// at its prompt with no screen to press a key on, is given one card, once for that login. No window is touched, so it
+// is the same on Windows, macOS and Linux.
+const limitWake = openLimitWake(limitWakeFilePath(homedir(), ASSISTANT_ID))
+function lookAfterLimit(stop: { atMs: number } | null, tail: string, now: number): void {
+  try {
+    // Only the agent's own session, by the daemon that holds its channel: one that stood down, or is draining for an
+    // update, gives its session no turn and spends no wake. It forgets what it knew and reads the record again when
+    // it holds the channel: the daemon that held it meanwhile may have spent the wake.
+    if (!channelArmed || !lockHeld || updateDrainMode) {
+      limitWake.standDown()
+      return
+    }
+    let account: string | null = null
+    try {
+      account = readFileSync(claudeAccountFile({ env: process.env, home: homedir(), configDir: CLAUDE_CONFIG_DIR }), 'utf8')
+    } catch {
+      /* no account file: an unknown login, which is never proof */
+    }
+    const seen = limitWake.look({ held: stop, loginNow: loginTokenOf(account), failedAtMs: lastFailureMs(tail), nowMs: now })
+    // Before the wake: a card sent while the owner's dead turn still counts as running waits outside it.
+    if (seen.endedAtMs !== null) endRefusedTurn(seen.endedAtMs, seen.endedAtMs === stop?.atMs)
+    if (!seen.wake) return
+    log('Usage limit stop: the Claude login on this computer changed since, so the session is given one turn')
+    void channelNotify(() => limitWakeCard(now)).catch((err) => log(`Usage limit stop: the wake was not delivered: ${err}`))
+  } catch (err) {
+    // A nicety beside the stop's report: it must never break the sweep. Said, because a wake may be lost with it.
+    log(`Usage limit stop: the look after it failed: ${err}`)
+  }
+}
+/**
+ * A PROMPT THE USAGE LIMIT REFUSED IS A TURN THAT ENDED. Claude Code runs no Stop hook for a turn that fails at the
+ * API, so everything that ends on a Stop stayed open: agent-state.json said a turn was in flight, and the quiet turn
+ * hold kept every other card outside the owner's "running" turn for its full five minutes (21 Dec 2026: the server's
+ * notice of 07:02:04Z reached the session at 07:07:04Z). The mapper is given the Stop the CLI did not send, stamped
+ * with the limit record's own time, so a prompt that began after that record is a later turn and stands
+ * (privateTurns.end). No hook line is invented: nothing here counts as activity or as proof of a session. Never
+ * throws: the wake of the same look still goes out.
+ *
+ * SO IS A PROMPT AFTER THE STOP WHOSE REQUEST FAILED FOR GOOD (`atLimit` false: a signed out CLI, an expired login).
+ * Claude Code runs no Stop hook for that either, and the wake for the next login would wait outside that dead turn.
+ * It is ended the same way, on its failure record's own time, while the stop is held.
+ *
+ * IT IS A JUDGEMENT FROM THE RECORD, AND IT NEVER GIVES TRUST. Where the limit screen offers to carry the same turn
+ * on (wait and continue, usage credits) and somebody takes that, the turn goes on with no trust of its owner's until
+ * the owner writes again, and agent-state.json says no turn is in flight (the Helper's safe moment and the idle
+ * update read that) until that turn's next hook line. The same is the cost if Claude Code ever carries a turn on
+ * after the record of a request that failed for good.
+ */
+function endRefusedTurn(atMs: number, atLimit: boolean): void {
+  try {
+    const ended = limitTurnEnd(hookTurn, liveSessionId, atMs)
+    if (ended === null) return
+    log(`Usage limit stop: ${atLimit ? 'the turn the limit refused is over' : 'a turn that failed after it is over too'} (Claude Code runs no Stop hook for it)`)
+    hookTurn = ended.next
+    hookLineAt = atMs
+    try {
+      runHookEffects(ended.effects)
+    } finally {
+      hookLineAt = null
+    }
+    // A turn ending is what the Helper's safe moment reads, so it is published now.
+    agentStatePublisher.tick()
+  } catch (err) {
+    log(`Usage limit stop: the refused turn was not ended: ${err}`)
   }
 }
 function reportResting(): void {
@@ -12812,6 +12884,8 @@ function onHookPayload(payload: Record<string, unknown>, line?: SpoolLine): void
     // After the tracker's begin: a pending card's own prompt hands over to the tracker's bound turn.
     quietTurns.noteBegin(payload.prompt)
     hookTurnLive = true
+    // When this prompt began: a usage limit record after it is its refusal, and ends its turn (lib/limit-wake.ts).
+    limitWake.notePrompt(lineAt)
     // The turn's chat is decided HERE and held until Stop. The prompt carries
     // the message we delivered, so the delivery it matches names the chat; with
     // no match (a cron wake the agent started itself) the last delivery stands.
