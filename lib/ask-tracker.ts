@@ -245,6 +245,13 @@ export interface PendingAsk {
    * Important 2).
    */
   askerEndedBeside?: number
+  /**
+   * The asker gave its cards to the session the owner's /new started beside it
+   * (handOver), and has no owner any more: whichever daemon holds the
+   * connection announces it, as after a restart. Both ran at once, so no clock
+   * and no lease could tell that.
+   */
+  handedOver?: true
 }
 
 export type AskRecordOutcome =
@@ -726,7 +733,7 @@ export function askIsOurs(
   isAlive: (pid: number) => boolean,
   leaseJudged = true,
 ): boolean {
-  if (sameProcess(ask.owner, self)) return true
+  if (sameProcess(ask.owner, self) || ask.handedOver) return true
   if (askerRuns(ask, self, now, isAlive, leaseJudged)) return false
   return self.startedAt > ask.postedAt
 }
@@ -1128,6 +1135,21 @@ export class AskTracker {
     if (said) this.save({ merge: false })
   }
 
+  /** This session lets go of the connection for the one /new started beside it, and its open cards go with it. */
+  handOver(): void {
+    this.refresh()
+    let given = false
+    for (const ask of this.asks.values()) {
+      if (!sameProcess(ask.owner, this.self)) continue
+      delete ask.owner
+      delete ask.heldUntil
+      ask.handedOver = true
+      this.held.delete(ask.askId)
+      given = true
+    }
+    if (given) this.save({ merge: false })
+  }
+
   /**
    * The groups no daemon may announce, for the daemon holding the connection
    * to retire as withdraw_ask does (server.ts retireOrphanedAsks, its only
@@ -1346,6 +1368,12 @@ export class AskTracker {
         const held = mine.owner.aliveAt ?? 0
         this.latestLease(mine)
         if (theirs !== undefined && (theirs > held || held > this.now())) mine.owner = { ...mine.owner, aliveAt: theirs }
+      }
+      // Given away since this process read it, by the one that posted it.
+      if (raw.handedOver && !mine.handedOver) {
+        mine.handedOver = true
+        delete mine.owner
+        delete mine.askerEndedBeside
       }
       if (raw.askerEndedBeside !== undefined && mine.askerEndedBeside === undefined) mine.askerEndedBeside = raw.askerEndedBeside
       // Another daemon's save wrote over the mark: it cannot be read back from

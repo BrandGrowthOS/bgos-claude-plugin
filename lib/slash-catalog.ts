@@ -638,6 +638,16 @@ export function shouldSkipForwardedSlashCommand(
   return isSlashCommandPayload(payload) && forwardedMessageIds.has(messageId)
 }
 
+function commandNameOf(payload: SlashCommandPayload): string {
+  return commandToken(payload.commandName ?? payload.command_name) ||
+    slashTextParts(typeof payload.text === 'string' ? payload.text : undefined)?.commandName || ''
+}
+
+/** Will routeSlashCommand call this a /compact? It does for every sender, so nobody is named here. */
+export function isCompactCommand(payload: SlashCommandPayload | null | undefined): boolean {
+  return !!payload && isSlashCommandPayload(payload) && isReservedHostSlashCommand(commandNameOf(payload))
+}
+
 /** Shared transport classifier used by both poll and WebSocket delivery. */
 export function routeSlashCommand(input: {
   payload: SlashCommandPayload
@@ -657,9 +667,7 @@ export function routeSlashCommand(input: {
   const fallback = slashTextParts(
     typeof input.payload.text === 'string' ? input.payload.text : undefined,
   )
-  const commandName = commandToken(
-    input.payload.commandName ?? input.payload.command_name,
-  ) || fallback?.commandName || ''
+  const commandName = commandNameOf(input.payload)
   const commandArgs = input.payload.commandArgs ?? input.payload.command_args
   const resolvedArgs = commandArgs == null
     ? fallback?.commandArgs ?? ''

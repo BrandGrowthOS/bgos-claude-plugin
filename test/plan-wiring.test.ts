@@ -683,7 +683,8 @@ test('boot sweeps for plan answers this daemon was not running to hear', () => {
   )
   assert.ok(fn.length > 0, 'the sweep must be declared before noteSlashPlanDelivery')
   assert.match(fn, /missedPlanAnswers\(/)
-  assert.match(fn, /createdBefore: DAEMON_START_MS - SWEEP_CLOCK_SKEW_MARGIN_MS/)
+  // The fresh session of a /new starts beside the old one, whose cards are older than its takeover and not than its boot.
+  assert.match(fn, /createdBefore: \(tookOverAtMs \?\? DAEMON_START_MS\) - SWEEP_CLOCK_SKEW_MARGIN_MS/)
   assert.match(fn, /cacheKey: `plan-sweep:\$\{chatId\}`/)
   // The chips come off BEFORE the announce, which is what makes the sweep
   // idempotent across restarts with nothing persisted: a card with no chips is

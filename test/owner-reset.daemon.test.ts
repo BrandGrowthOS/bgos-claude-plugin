@@ -1,4 +1,8 @@
-/** The owner's /new against the real Bun daemon (test/helpers/reset-daemon.ts), across restarts. */
+/**
+ * The owner's /new against the real Bun daemon (test/helpers/reset-daemon.ts), across restarts, under a launcher that
+ * runs one session at a time: the one that is there answers what it was given, and only then its restart is asked for.
+ * Two sessions at once: reset-overlap.daemon.test.ts.
+ */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -9,30 +13,56 @@ import { STARTING_LINE as LINE } from '../lib/session-gate.ts'
 import { agentRow, assistantId, command, fixture, message, oldPin, opts, streamEpoch } from './helpers/reset-daemon.ts'
 
 type Rig = Awaited<ReturnType<typeof fixture>>
-/** The fresh session gets nothing sent before it ran, and the next question as usual. */
-async function startsFresh(f: Rig, options?: Parameters<Rig['start']>[0]) {
+/** The fresh session gets what the old one left unanswered (`left`), and the next question as usual. Nobody is asked to
+ *  send anything again. */
+async function startsFresh(f: Rig, options?: Parameters<Rig['start']>[0], left: number[] = []) {
   const said = f.posts.length
   const fresh = await f.start(options)
   const next = f.nextId()
   f.live(message(next, 'the next question'))
   await f.until(() => fresh.includes(next))
-  assert.deepEqual(fresh, [next])
+  assert.deepEqual(fresh, [...left, next])
   assert.equal(f.posts.length, said)
+  assert.ok(!f.posts.includes(LINE))
+}
+/** The session that is there answers what it was given, and its restart is asked for after that and not before. */
+async function finishes(f: Rig, ...chats: number[]) {
+  assert.ok(!existsSync(f.marker), 'the restart is asked for while a question waits')
+  for (const chat of chats.length ? chats : [501]) await f.call('reply', { chat_id: String(chat), text: 'Here you are.' })
+  await f.until(() => existsSync(f.marker))
 }
 
-test('boot waits for authority before /new, and what was sent behind it gets the line and no session', opts, async t => {
+test('boot waits for authority before /new, and what was sent behind it is answered before that session ends', opts, async t => {
   const f = await fixture(t)
   f.rows.push(message(1000, '/new', command), message(1001, 'AFTER-question'))
   const old = await f.start()
-  await f.until(() => f.posts.length > 1 || old.length > 0)
-  assert.deepEqual(old, [])
+  await f.until(() => old.length > 0)
+  assert.deepEqual(old, [1001])
   assert.match(f.posts[0]!, /fresh session in this chat/)
-  assert.equal(f.posts[1], LINE)
+  await sleep(2_500)
+  await finishes(f)
   assert.equal(JSON.parse(readFileSync(f.marker, 'utf8')).reason, 'owner_reset')
   const fresh = readFileSync(f.pin, 'utf8')
   assert.notEqual(fresh, oldPin)
   await startsFresh(f)
   assert.equal(readFileSync(f.pin, 'utf8'), fresh)
+})
+
+test('an answer to a question card given behind /new, both waiting when the agent starts, reaches the session that asked', opts, async t => {
+  const f = await fixture(t)
+  await f.start()
+  f.live(message(999, 'ask me'))
+  await f.until(() => f.handed().length > 0)
+  await f.call('ask_user_input', { chat_id: '501', wait_seconds: 0, questions: [{ text: 'Which colour?', options: [{ label: 'Blue', value: 'blue' }, { label: 'Red', value: 'red' }] }] })
+  await sleep(1_000)
+  await f.stop()
+  f.rows.push(message(f.nextId(), '/new', command))
+  f.answer(f.rows.find((row) => row.messageType === 'ask_user_input')!.id, 'what about green instead?')
+  await f.start()
+  await f.until(() => f.handed().some((card) => /green/.test(card.content)))
+  await sleep(2_500)
+  await finishes(f)
+  await startsFresh(f)
 })
 
 test('a boot that loses the lock after its poll leaves /new and the question to the next holder', opts, async t => {
@@ -46,10 +76,10 @@ test('a boot that loses the lock after its poll leaves /new and the question to 
   assert.equal(readFileSync(f.pin, 'utf8'), oldPin)
   assert.ok(!existsSync(f.marker))
   rmSync(f.lock)
-  assert.deepEqual(await f.start(), [])
-  await f.until(() => f.posts.length > 1)
-  assert.equal(f.posts[1], LINE)
-  assert.ok(existsSync(f.marker))
+  const next = await f.start()
+  await f.until(() => next.length > 0)
+  assert.deepEqual(next, [1001])
+  await finishes(f)
   await startsFresh(f)
 })
 
@@ -81,7 +111,7 @@ test('boot refuses an old launcher and an immediate upgrade cannot run the refus
   f.reconnect()
   await f.until(() => f.posts.length === 2)
   assert.match(f.posts[1]!, /fresh session in this chat/)
-  assert.ok(existsSync(f.marker))
+  await finishes(f)
   await startsFresh(f)
 })
 
@@ -141,7 +171,7 @@ test('a chat the last inbox read missed is looked up before its /new is decided'
   f.live(message(1000, '/new', command))
   await f.until(() => f.posts.length > 0)
   assert.match(f.posts[0]!, /fresh session in this chat/)
-  assert.ok(existsSync(f.marker))
+  await f.until(() => existsSync(f.marker)) // it was given nothing, so it has nothing to finish
   await startsFresh(f)
   assert.deepEqual(old, [])
 })
@@ -166,7 +196,7 @@ test('a guest is refused once across restarts, and never in place of a waiting o
   f.rows.unshift(message(1003, '/new', command))
   await f.start()
   await f.until(() => f.posts.some((text) => /fresh session in this chat/.test(text)))
-  assert.ok(existsSync(f.marker))
+  await f.until(() => existsSync(f.marker))
 })
 
 test('a guest who sends /login is refused once across restarts too', opts, async t => {
@@ -182,49 +212,61 @@ test('a guest who sends /login is refused once across restarts too', opts, async
   assert.equal(f.posts.length, 1)
 })
 
-test('the old session gets no question however long the launcher takes', { ...opts, timeout: 90_000 }, async t => {
+test('what is sent once the old session has finished waits for the fresh one, however long the launcher takes', { ...opts, timeout: 90_000 }, async t => {
   const f = await fixture(t)
   const old = await f.start()
   f.live(message(1000, '/new', command), message(1001, 'first question after the reset'))
-  await f.until(() => f.posts.length > 1)
+  await f.until(() => old.length > 0)
+  await finishes(f)
   await sleep(31_000)
-  f.live(message(f.nextId(), 'and now?'))
-  await f.until(() => f.posts.length > 2)
+  const waits = f.nextId()
+  f.live(message(waits, 'and now?'))
   f.reconnect()
   await sleep(3_000)
   await f.ack()
-  assert.deepEqual(old, [], 'the session being replaced took a question')
-  assert.deepEqual(f.posts.slice(1), [LINE, LINE])
+  assert.deepEqual(old, [1001], 'the session being replaced took another question')
+  assert.equal(f.posts.length, 2, 'nothing is lost, so nobody is asked to send it again')
   assert.ok(existsSync(f.marker), 'the launcher has not taken the request yet')
-  await startsFresh(f)
+  await startsFresh(f, undefined, [waits])
 })
 
 test('a restart that never comes is called off once, and the session that stays gets what is sent from then on', opts, async t => {
   const f = await fixture(t)
   const cards = await f.start({ env: { BGOS_NEW_WAIT_SECONDS: '2' } })
   f.live(message(1000, '/new', command), message(1001, 'still here?'))
+  await f.until(() => cards.length > 0)
+  await finishes(f)
+  const meanwhile = f.nextId()
+  f.live(message(meanwhile, 'and now?'))
   await f.until(() => f.posts.length === 3)
   assert.match(f.posts[0]!, /fresh session in this chat/)
-  assert.equal(f.posts[1], LINE)
   assert.match(f.posts[2]!, /this session continues/i)
   assert.ok(!existsSync(f.marker), 'a request called off cannot be taken later')
   assert.equal(readFileSync(f.pin, 'utf8'), oldPin)
-  f.live(message(1005, 'still here?'))
-  await f.until(() => cards.length > 0)
-  assert.deepEqual(cards, [1005])
+  await f.until(() => cards.includes(meanwhile))
+  const after = f.nextId()
+  f.live(message(after, 'still here?'))
+  await f.until(() => cards.includes(after))
+  assert.deepEqual(cards, [1001, meanwhile, after])
   await f.ack()
-  await f.until(() => f.savedCursor() >= 1005)
+  await f.until(() => f.savedCursor() >= after)
   await f.stop()
-  f.rows.push(message(1006, 'Yes.', agentRow), message(1007, 'next'))
+  f.rows.push(message(after + 1, 'Yes.', agentRow), message(after + 2, 'next'))
   const later = await f.start()
-  await f.until(() => later.includes(1007) || f.posts.length > 3)
-  assert.deepEqual(later, [1007])
+  await f.until(() => later.includes(after + 2) || f.posts.length > 3)
+  assert.deepEqual(later, [after + 2])
   assert.equal(f.posts.length, 3)
   assert.ok(!existsSync(f.marker))
   assert.equal(readFileSync(f.pin, 'utf8'), oldPin)
+  // The next /new asks again.
+  f.live(message(f.nextId(), '/new', command))
+  await f.until(() => f.posts.length > 3)
+  assert.match(f.posts[3]!, /fresh session in this chat/)
+  await finishes(f)
+  assert.notEqual(readFileSync(f.pin, 'utf8'), oldPin)
 })
 
-test('a /new that cannot be saved hands over nothing sent behind it, and runs once the disk is back', opts, async t => {
+test('behind a /new that cannot be saved everything waits, and goes its way once the disk is back', opts, async t => {
   const f = await fixture(t)
   const ledger = join(f.home, '.bgos-agent', '42', 'settled.json')
   mkdirSync(ledger) // nothing can be written over a folder
@@ -243,42 +285,41 @@ test('a /new that cannot be saved hands over nothing sent behind it, and runs on
   assert.equal(readFileSync(f.pin, 'utf8'), oldPin)
   assert.ok(!existsSync(f.marker))
   rmSync(ledger, { recursive: true })
-  await f.until(() => f.posts.length > 1)
+  await f.until(() => old.includes(1001))
   assert.match(f.posts[0]!, /fresh session in this chat/)
-  assert.equal(f.posts[1], LINE)
-  assert.ok(existsSync(f.marker))
-  await f.ack()
-  f.rows.push(message(f.nextId(), 'Done.', { ...agentRow, chatId: 777 }))
+  await finishes(f, 501, 777)
   await startsFresh(f)
-  assert.deepEqual(old, [999, 1002])
-  assert.equal(f.posts.length, 2)
+  assert.deepEqual(old, [999, 1002, 1001], 'what waited is answered by the session that is there')
+  assert.equal(f.posts.length, 3)
 })
 
-test('a daemon that comes back inside the session being replaced hands it nothing either', opts, async t => {
+test('a daemon that comes back inside the old session goes on finishing, and then hands it nothing more', opts, async t => {
   const f = await fixture(t)
   const inOld = { env: { CLAUDE_CODE_SESSION_ID: oldPin } }
+  const left: number[] = []
   const askAgain = async () => {
-    const said = f.posts.length
-    f.live(message(f.nextId(), 'AFTER-question'))
-    await f.until(() => f.posts.length > said)
-    assert.equal(f.posts.at(-1), LINE)
+    left.push(f.nextId())
+    f.live(message(left.at(-1)!, 'AFTER-question'))
+    await sleep(2_500)
   }
   const first = await f.start(inOld)
-  f.live(message(1000, '/new', command))
-  await f.until(() => f.posts.length > 0)
-  const waiting = await f.start({ ...inOld, sameSession: true })
-  await askAgain()
-  assert.ok(existsSync(f.marker))
-  // The launcher has the request and is ending claude.
+  f.live(message(1000, '/new', command), message(1001, 'one more'))
+  await f.until(() => first.length > 0)
+  await f.ack()
+  const finishing = await f.start({ ...inOld, sameSession: true })
+  await f.until(() => finishing.length > 0)
+  await finishes(f)
   await f.stop()
-  renameSync(f.marker, f.taken)
-  const ending = await f.start({ sameSession: true })
-  await askAgain()
-  // Both files are gone, yet this is still the session /new is replacing.
-  const dying = await f.start(inOld)
-  await askAgain()
-  assert.deepEqual([first, waiting, ending, dying], [[], [], [], []])
-  await startsFresh(f, { env: { CLAUDE_CODE_SESSION_ID: readFileSync(f.pin, 'utf8') } })
+  // The launcher reads the request, has it and ends claude, and then no file is there: still the session /new replaces.
+  for (const step of [() => {}, () => renameSync(f.marker, f.taken), () => rmSync(f.taken)]) {
+    step()
+    const back = await f.beside(inOld.env)
+    await askAgain()
+    await back.client.close()
+    assert.deepEqual(back.handed, [])
+  }
+  assert.deepEqual([first, finishing], [[1001], [1001]])
+  await startsFresh(f, { env: { CLAUDE_CODE_SESSION_ID: readFileSync(f.pin, 'utf8') } }, left)
 })
 
 test('plain tmux refuses /new without clearing the question that follows it', {
@@ -313,18 +354,22 @@ test('reconnect /new cuts off pre-reset rows despite a stale cursor, restart rec
   const old = await f.start()
   f.rows.push(message(1000, 'BEFORE-reset'), message(1001, '/new', command), message(1002, 'AFTER-reset'))
   f.reconnect()
-  await f.until(() => f.posts.length > 1)
-  assert.deepEqual(old, [1000])
-  assert.equal(f.posts[1], LINE)
+  await f.until(() => old.length > 1)
+  assert.deepEqual(old, [1000, 1002])
+  await finishes(f)
   const fresh = await f.start()
-  for (const row of f.rows.slice(0, 3)) f.io.emit('inbound_message', { ...row, assistantId, messageId: row.id })
+  // The command and what is older. A later row whose frame comes again is handed over again, as after any restart.
+  for (const row of f.rows.slice(0, 2)) f.io.emit('inbound_message', { ...row, assistantId, messageId: row.id })
   f.live(message(1005, 'live'))
   await f.until(() => fresh.includes(1005))
   assert.deepEqual(fresh, [1005])
   await f.stop()
-  f.rows.splice(3, 2) // A restart before the daemon's own answers reached history.
+  f.rows.splice(3, 1) // A restart before the daemon's own answer reached history.
   f.cursor(999)
-  assert.deepEqual(await f.start(), [1005])
+  // A cursor that far back brings an answered row again, with or without a /new. Never one from before it.
+  const again = await f.start()
+  await f.until(() => again.length > 1)
+  assert.deepEqual([...again].sort(), [1002, 1005])
   assert.equal(f.posts.length, 2)
 })
 
@@ -334,13 +379,14 @@ test('a stamped follow-up is answered once and the stream goes past it, without 
   f.io.emit('update_state', { assistantId, streamEpoch, seq: 0 })
   f.rows.push(message(1000, '/new', command), message(1001, 'AFTER-question'))
   for (const row of f.rows) f.update(row, true)
-  await f.until(() => f.posts.length > 1 && f.seq() === 2)
+  await f.until(() => old.length > 0)
+  await finishes(f)
+  await f.until(() => f.seq() === 2)
   await f.stop()
-  assert.deepEqual(old, [])
+  assert.deepEqual(old, [1001])
   f.since.length = 0
   await startsFresh(f)
   assert.ok(f.since.every((from) => from === 2), 'the next daemon asks for nothing older')
-  assert.deepEqual(f.posts.slice(1), [LINE])
 })
 
 test('rows only the stream has yet are answered too, and do not come back at the next boot', opts, async t => {
@@ -350,15 +396,16 @@ test('rows only the stream has yet are answered too, and do not come back at the
   f.update(message(1000, '', command))
   f.update(message(1001, 'stream only'))
   const old = await f.start()
-  await f.until(() => f.posts.length > 1)
-  assert.deepEqual(old, [])
+  await f.until(() => old.length > 0)
+  assert.deepEqual(old, [1001])
+  await finishes(f)
   await f.stop()
-  f.rows.length = 0 // no history projection yet, even for the daemon's own answers
+  f.rows.length = 0 // no history projection yet, even for what was answered
   assert.deepEqual(await f.start(), [])
   await f.until(() => f.seq() === 2)
   await sleep(1_000)
   assert.deepEqual(f.handed(), [])
-  assert.deepEqual(f.posts.slice(1), [LINE])
+  assert.equal(f.posts.length, 2)
 })
 
 for (const format of ['empty body', 'milliseconds', 'ISO timestamp']) {
@@ -370,8 +417,9 @@ for (const format of ['empty body', 'milliseconds', 'ISO timestamp']) {
     }))
     f.io.emit('update_state', { assistantId, streamEpoch, seq: 1 })
     await f.until(() => f.seq() === 1)
-    assert.ok(existsSync(f.marker), 'replay must request a restart before advancing')
-    await f.until(() => f.posts.length > 0)
+    const saved = JSON.parse(readFileSync(join(f.home, '.bgos-agent', '42', 'settled.json'), 'utf8'))
+    assert.equal(saved.handoff?.messageId, 1000, 'replay must save the request before advancing')
+    await f.until(() => f.posts.length > 0 && existsSync(f.marker))
     assert.match(f.posts[0]!, /fresh session/)
     assert.deepEqual(cards, [])
   })

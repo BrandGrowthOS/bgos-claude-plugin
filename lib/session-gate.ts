@@ -2,15 +2,22 @@
  * THE GATE: the one question asked before anything reaches the session.
  *
  *   settled    the daemon dealt with this itself: nobody gets it
- *   starting   the owner's /new was accepted and its fresh session does not run
- *              yet: nobody gets it, and whoever sent it is told so in one line
+ *   starting   this session has let go of the channel for the fresh one the
+ *              owner's /new asked for, which does not have it yet: nobody gets
+ *              it, and whoever sent it is told so in one line
  *   go         hand it over
  *
- * THERE IS NO HOLD. While a fresh session starts, the old one is about to end
- * and the new one is not there yet, so nothing is given to either and nothing
- * is kept for later. The person sends it again. Only what asks the running
- * session to do less goes through (OWNER_STOP): the owner's Stop, and a mission
- * they paused, set aside or closed.
+ * THE LINE IS FOR WHAT WOULD BE LOST. After an accepted /new the session that
+ * is there keeps everything it was sent and answers it (lib/reset-work.ts says
+ * when it is done). Only then does it let go. From there until the fresh one
+ * confirms, a message, a tap or a card answer waits in its chat, and the fresh
+ * session reads it there: this gate never sees it. What comes only once is heard
+ * by the old session's daemon (server.ts hearsBetween) and ends here. What asks
+ * the running session to do less goes through all the time (OWNER_STOP): the
+ * owner's Stop, and a mission they paused, set aside or closed.
+ *
+ * A person gets the line for something they did. What only happened by itself,
+ * like a mission that ticked off a step, is a `notice`, and says nothing.
  *
  * A /new that is not decided yet, or will never run, starts nothing, so it
  * turns nothing away (server.ts ownerResetPending, waitsForReset).

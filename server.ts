@@ -283,6 +283,7 @@ import {
 import {
   LatestSerialRunner,
   catalogForCapabilities,
+  isCompactCommand,
   isSlashCommandPayload,
   mergeSlashCommandCatalog,
   parseSlashCommandMarkdown,
@@ -295,7 +296,8 @@ import {
   type SlashCommandEntry,
   type SlashCommandRoute,
 } from './lib/slash-catalog.js'
-import { ownerResets, RESET_REPLIES, RESET_WAIT_SECONDS, type ResetHandoff, type ResetOutcome } from './lib/owner-reset.js'
+import { ownerResets, RESET_REPLIES, RESET_WAIT_SECONDS, type ResetHandoff, type ResetOutcome, sentAtMs } from './lib/owner-reset.js'
+import { FINISH_SECONDS, QUIET_SECONDS, type SessionWork, stillWorking } from './lib/reset-work.js'
 import { type OwedAnswer, settledStore } from './lib/settled-store.js'
 import { askGate, type GateSubject, OWNER_STOP, ownWords, STARTING_LINE } from './lib/session-gate.js'
 import {
@@ -507,7 +509,7 @@ import {
   resolveCursorFilePath,
   CURSOR_FLUSH_INTERVAL_MS,
 } from './lib/cursor-store.js'
-import { OPEN_CARDS_FILE_NAME, OPEN_CARD_STALE_ANSWER_MS, OpenCardStore, buildUnreadableCardNotice, createOpenCardWatch, readFailureStatus } from './lib/open-cards.js'
+import { OPEN_CARDS_FILE_NAME, OPEN_CARDS_MAX, OPEN_CARD_STALE_ANSWER_MS, OpenCardStore, buildUnreadableCardNotice, createOpenCardWatch, readFailureStatus } from './lib/open-cards.js'
 import {
   ChannelLiveness,
   deafSessionAction,
@@ -550,6 +552,7 @@ import { LIMIT_NOTICE_FILE_NAME, LIMIT_NOTICE_POLL_MS, createLimitNoticeIntake }
 import { ACCOUNT_ANSWER_FILE, ACCOUNT_ANSWER_POSTED_FILE_NAME, ACCOUNT_LAUNCH_FILE, ACCOUNT_NOTICE_POLL_MS, ACCOUNT_NOTICE_POSTED_FILE_NAME, LAUNCH_STATUS_FILE, createAccountNoticeIntake, savedClaudeAccount } from './lib/account-notice.js'
 import {
   LOCK_HEARTBEAT_INTERVAL_MS,
+  lockStalenessMs,
   acquirePairingLock,
   type AcquireResult,
   createLockHeartbeat,
@@ -2727,10 +2730,13 @@ async function tmuxTargetAlive(t: TmuxTarget): Promise<boolean> {
 }
 
 // /new: one saved verdict per command, and a handoff that is confirmed, never
-// assumed (lib/owner-reset.ts has both rules). From the moment it is accepted
-// until its fresh session runs, no session is handed anything and nothing is
-// kept: whoever sends something is told to send it again (lib/session-gate.ts,
-// asked in deliverToSession). Before it is accepted nobody is turned away.
+// assumed (lib/owner-reset.ts has both rules). An accepted /new ends nothing:
+// this session keeps the channel, and answers everything it is sent, until the
+// fresh one is up and nothing is in hand here any more (lib/reset-work.ts). Then
+// it lets go of the channel, as a daemon that lost it does, and the fresh one
+// takes it. What is sent in between waits in its chat for the fresh one, and
+// what no chat holds is answered with one line (lib/session-gate.ts, asked in
+// deliverToSession).
 const ownerReset = ownerResets({
   home: homedir(),
   assistantId: ASSISTANT_ID,
@@ -2748,9 +2754,22 @@ const ownerReset = ownerResets({
       return false
     }
   },
+  rename: (from, to) => {
+    try {
+      renameSync(from, to)
+      return true
+    } catch {
+      return false
+    }
+  },
 })
-/** The variable is for tests, which cannot wait two minutes. */
+/** The variables are for tests, which cannot wait two minutes. */
 const RESET_WAIT_TICKS = Number(process.env.BGOS_NEW_WAIT_SECONDS) || RESET_WAIT_SECONDS
+const RESET_FINISH_TICKS = Number(process.env.BGOS_NEW_FINISH_SECONDS) || FINISH_SECONDS
+const RESET_QUIET_SECONDS = Number(process.env.BGOS_NEW_QUIET_SECONDS) || QUIET_SECONDS
+/** The launcher takes the request away when the fresh session ends before it is up. Not on the first look: another
+ *  restart can clear the same file. */
+const RESET_GONE_TICKS = 3
 /** Inbox reads, a second apart, before a chat it does not list is refused. */
 const RESET_LOOKUPS = 3
 interface ResetCommand {
@@ -2764,18 +2783,54 @@ interface ResetCommand {
 let resetFloors = new Map<string, number>()
 /** The command that waits for the arm, for its chat's inbox read, or for the disk. */
 let deferredReset: ResetCommand | null = null
-/** The accepted command whose fresh session has not started. */
+/** The accepted command whose fresh session does not have the channel yet. */
 let resetHandoff: ResetHandoff | null = null
+/** This session is done, and the channel is the fresh one's. It gets nothing any more. */
+let resetLetGo = false
+/** This is the fresh session of that command: it confirms once it hears everything (the end of armDelivery). */
+let resetConfirming: ResetHandoff | null = null
+/** When it did. A /new sent before that, with nothing handed over since, has what it asked for. */
+let freshSinceMs: number | null = null
+/** When this fresh session took the channel over from the old one, which ran beside it until then: the cards that one
+ *  left are older than this, and not than this process. */
+let tookOverAtMs: number | null = null
+/** Claude Code has connected to this daemon, so this session is up. */
+let sessionConnected = false
+/** Back to the channel, when the fresh session did not come. main() has the lock's watch. */
+let takeChannelBack = (): void => {}
+let tookChannelBack = false
 let resetWait = { stage: '', ticks: 0 }
 let resetTimer: ReturnType<typeof setInterval> | null = null
 let resetTicking = false
 /** Answers being posted, or waiting to be posted again. */
 const resetAnswers = new Map<string, { busy: boolean; failures: number; nextAtMs: number }>()
 
-/** The owner's /new was accepted and its fresh session does not run yet. One nobody has decided may be hours old, or in
- *  a chat where it is refused: it starts nothing, so it turns nothing away. */
+/** Between the two sessions: this one has let go of the channel for the fresh one the owner's /new asked for. Until then
+ *  it is a session like any other, whatever became of the /new. */
 function ownerResetPending(): boolean {
-  return resetHandoff !== null
+  return resetLetGo
+}
+
+/** The fresh session could take over now, so a call that only waits for the owner ends. Its card stays open. */
+function resetWantsEnd(): boolean {
+  return resetHandoff !== null && !resetLetGo && (resetHandoff.finishing === true || ownerReset.stage() === 'ready')
+}
+
+/** Frames that come once and that no chat holds. The fresh session never learns of one that came before it had the
+ *  channel, so this one still hears them until then. All others wait in their chats for the fresh one. */
+const HEARD_BETWEEN = new Set([
+  'voice_rpc', 'voice_task_dispatch', 'message_edited', 'inbound_reaction', 'memory_rpc', 'changes_rpc', 'doctor_rpc', 'skills_rpc',
+  'export_pack', 'export_pack_manifest', 'mission_created', 'mission_ticked', 'mission_paused', 'mission_resumed', 'mission_completed',
+  'mission_abandoned', 'mission_failed', 'mission_updated',
+])
+function hearsBetween(frame: string, payload?: { chatId?: unknown; chat_id?: unknown; text?: unknown } | null): boolean {
+  if (!resetLetGo || resetHandoff === null) return false
+  // A message in a room that only the socket brings: no poll and no stream reads it again. And a /compact, which the next
+  // daemon passes over, because it was meant for the session before.
+  const once = frame === 'inbound_message'
+    ? (!streamConsumer && !monitoredChatIds.includes(String(payload?.chatId ?? payload?.chat_id ?? ''))) || isCompactCommand(payload)
+    : HEARD_BETWEEN.has(frame)
+  return once && !ownerReset.over(resetHandoff)
 }
 
 /** Is this behind a /new of the owner in the same chat that nobody has decided? No one can tell yet which session gets
@@ -2837,9 +2892,8 @@ function turnAway({ message, tap, asked }: Delivery): Promise<void> | void {
   return tellStarting(message, { peer: message.agentOrigin?.sourceAssistantId != null })
 }
 
-/** The owner allows a tool while a fresh session starts: the session that asked
- *  gets a no, so it does not wait, and the owner is told. A group lane that
- *  asked goes on. */
+/** The owner allows a tool of a session that has let go: it gets a no, so it
+ *  does not wait, and the owner is told. A group lane that asked goes on. */
 function allowsTooLate(requestId: string, chatId: string): boolean {
   if (!ownerResetPending() || groupPermissionVerdicts.has(requestId)) return false
   log(`/new: permission [${requestId}] was allowed, but its session is being replaced, so it is denied`)
@@ -2860,22 +2914,22 @@ function resetChatKind(chatId: string): 'main' | 'other' | 'unknown' {
 }
 
 /** Decide the command and save the verdict. 'unsaved': it is still undecided. */
-function judgeReset({ chatId, messageId, kind, sentDate }: ResetCommand): ResetOutcome | 'refused' | 'unknown_chat' | 'starting' {
+function judgeReset({ chatId, messageId, kind, sentDate }: ResetCommand): ResetOutcome | 'refused' | 'unknown_chat' | 'joined' {
   if (ownerReset.settled(chatId, messageId)) return 'duplicate'
   const chat = resetChatKind(chatId)
   if (kind === 'reset_refused' || chat !== 'main') {
     const refusal = kind === 'owner_reset' && chat === 'unknown' ? 'unknown_chat' : 'refused'
     return ownerReset.settle(chatId, messageId, refusal) ? refusal : 'unsaved'
   }
-  if (resetHandoff) {
-    // One restart at a time.
-    ownerReset.settle(chatId, messageId, 'starting', { keep: true })
-    return 'starting'
+  // One restart at a time, and this one's fresh session is on its way, or was not handed anything yet.
+  if (resetHandoff || (freshSinceMs !== null && lastChannelCardAtMs === null && sentAtMs(sentDate) < freshSinceMs)) {
+    ownerReset.settle(chatId, messageId, 'joined', { keep: true })
+    return 'joined'
   }
   const outcome = ownerReset.request({ chatId, messageId, sentDate, now: Date.now() })
   if (outcome === 'restarting') {
     resetHandoff = ownerReset.handoff()
-    for (const turnedAway of [...waitingCards]) turnedAway()
+    resetWait = { stage: '', ticks: 0 }
   }
   return outcome
 }
@@ -2962,13 +3016,14 @@ async function resetTick(): Promise<void> {
     resetTimer = null
     return
   }
-  // Before the arm, and after the lock is lost, all of it is the next holder's.
-  if (resetTicking || !resetAuthority()) return
+  // Before the arm, and after the lock is lost, all of it is the next holder's. A session that let go still answers
+  // what came since, and still waits to hear that the fresh one has the channel.
+  if (resetTicking || !(resetLetGo || resetAuthority())) return
   resetTicking = true
   try {
     for (const owed of settledMessages.owed()) void trackMessageOperation(() => postOwed(owed, true))
     if (deferredReset) await trackMessageOperation(() => decideDeferredReset(deferredReset!))
-    else if (resetHandoff) await trackMessageOperation(() => checkResetHandoff(resetHandoff!))
+    else if (resetHandoff) checkResetHandoff(resetHandoff)
   } catch (err) {
     log(`/new failed: ${err}`)
   } finally {
@@ -3003,8 +3058,13 @@ async function decideDeferredReset(command: ResetCommand): Promise<void> {
   await postOwed({ chatId, messageId, outcome })
   releaseBehindReset()
   noteLiveFloor(chatId, messageId)
-  // No cursor passed the undecided command, so what came in behind it is read now. The stream first: a history that
-  // lags behind it shows the reply above, and would move the chat's cursor past a message only the stream has.
+  // No cursor passed the undecided command, so what came in behind it is read now.
+  readWhatWaited()
+}
+
+/** The stream first: a history that lags behind it shows the daemon's own answer, and would move the chat's cursor past a
+ *  message only the stream has. */
+function readWhatWaited(): void {
   void trackMessageOperation(async () => {
     try {
       if (streamConsumer) await runStreamCatchup(streamConsumer, 'after /new')
@@ -3014,19 +3074,119 @@ async function decideDeferredReset(command: ResetCommand): Promise<void> {
   }).catch((err) => log(`/new catch-up failed: ${err}`))
 }
 
-/** Nothing here decides that the fresh session runs: its own daemon does, when it arms. */
-async function checkResetHandoff(asked: ResetHandoff): Promise<void> {
+/** Nothing here decides that the fresh session runs: its own daemon does, when it has armed. Not a tracked operation: it
+ *  asks whether any runs. */
+function checkResetHandoff(asked: ResetHandoff): void {
   const stage = ownerReset.stage()
   resetWait = { stage, ticks: stage === resetWait.stage ? resetWait.ticks + 1 : 1 }
-  if (callOffLateReset(asked)) await postOwed({ chatId: asked.chatId, messageId: asked.messageId, outcome: 'cancelled' })
+  if (resetLetGo && ownerReset.over(asked)) {
+    log('/new: the fresh session has the channel')
+    resetHandoff = null
+  } else if (resetWantsEnd()) {
+    const late = resetWait.ticks >= RESET_FINISH_TICKS
+    const now = Date.now()
+    if (late || !stillWorking(sessionWork(now), now, RESET_QUIET_SECONDS)) letGoForReset(asked, late)
+  } else if (callOffLateReset(asked)) {
+    void trackMessageOperation(() => postOwed({ chatId: asked.chatId, messageId: asked.messageId, outcome: 'cancelled' }))
+  }
+}
+
+/** What this session still has in hand (lib/reset-work.ts). */
+function sessionWork(now: number): SessionWork {
+  const { activeOperations, pendingMessages, pendingPermissions: permissions } = restartDrainSnapshot()
+  // A sign-in code being checked. One that is still to come is told by the next daemon that no sign-in waits for it.
+  const signingIn = ['starting', 'verifying'].includes(loginController.phase)
+  return {
+    turnLive: hookTurnLive || hookTurn.carried.size > 0,
+    hooks: hookTurnSignal({ lastEventAtMs: lastHookEventAtMs, endedSessionId: hookEndedSessionId }) === 'hooks',
+    looping: !goalStopped && (goalArmRecord()?.live === true || goalReportRecord()?.live === true),
+    operations: activeOperations + goalInjectionsInFlight + (compactInFlight ? 1 : 0) + (modelEffortControl.busy ? 1 : 0) + (signingIn ? 1 : 0),
+    permissions,
+    unanswered: pendingMessages,
+    handedAt: lastChannelCardAtMs,
+    actedAt: Math.max(lastHookEventAtMs ?? 0, channelLiveness.lastToolCallAt ?? 0) || null,
+    turnEndedAt: hookTurnEndedAtMs,
+  }
+}
+
+/** Taps, card answers and questions that went to the session, newest last. No chat offers one again. */
+const handedOnce: Array<{ delivery: Delivery; at: number }> = []
+const HANDED_ONCE_MAX = 50
+
+/** This session is done with what it was given, or its time is up (`late`): from here on the channel is the fresh one's. */
+function letGoForReset(asked: ResetHandoff, late: boolean): void {
+  // Where the fresh one could not start beside this one, its restart is asked for now.
+  if (!ownerReset.release(asked, Date.now())) {
+    log('/new: the restart could not be asked for; this session continues')
+    resetHandoff = null
+    void trackMessageOperation(() => postOwed({ chatId: asked.chatId, messageId: asked.messageId, outcome: 'failed' }))
+    return
+  }
+  log(`/new: this session ${late ? `did not finish in ${resetWait.ticks}s and` : 'is done, and'} lets go of the channel for the fresh one`)
+  resetHandoff = ownerReset.handoff()
+  resetWait = { stage: '', ticks: 0 }
+  // The fresh one reads both again: no cursor passed them.
+  deferredReset = null
+  behindReset.length = 0
+  resetLetGo = true
+  if (late) answerWhatIsInHand(asked)
+  // All before the lock is free: the fresh one reads them as soon as it has it.
+  handOverOpenCards()
+  flushChatCursors()
+  // Alone, this session has the file until it ends, and the next one tells what this one could not.
+  if (asked.beside) settledMessages.leave()
+  askTracker.handOver()
+  channelArmed = false
+  lockHeld = false
+  standDownIgnoredFrames.clear()
+  void stopHookIntake()
+  lockHeartbeat?.stop()
+  releasePairingLock({ lockPath: PAIRING_LOCK_PATH, selfPid: process.pid })
+}
+
+/** The buttons this session saw open and did not post itself. The first read of a chat takes every tap it finds for an
+ *  old one, so the fresh session is told of these, as it is of the ones this daemon posted. A prompt that waits for this
+ *  session's own tool call is nobody else's. */
+function handOverOpenCards(): void {
+  const own = new Set([...pendingPermissions.values()].map((pending) => pending.cardMessageId))
+  const seen = [...chatUnansweredButtons].flatMap(([chatId, open]) => [...open].filter((id) => !own.has(id)).map((id) => ({ id, chatId })))
+  const room = OPEN_CARDS_MAX - openCardStore.list().length
+  for (const card of seen.sort((a, b) => b.id - a.id).slice(0, Math.max(0, room))) openCardStore.add({ ...card, postedAtMs: Date.now() })
+  openCardStore.flushIfDirty()
+}
+
+/** The session did not finish. The fresh one is offered every unanswered message again, except those up to the /new in
+ *  its chat, which it never reads. Those, and what no chat holds, are lost with this session, so their senders are told. */
+function answerWhatIsInHand(asked: ResetHandoff): void {
+  for (const turnedAway of [...waitingCards]) turnedAway()
+  // A tap that came during a turn is read in it, or starts the next one. Which of the two nobody says, so all since the
+  // turn before this one began are told: once too often, and never not at all.
+  const since = hookTurnLive ? hookTurnsBeganAtMs[0] : Date.now() - RESET_FINISH_TICKS * 1_000
+  for (const { delivery, at } of handedOnce.splice(0)) if (at > since) void turnAway(delivery)
+  const pending = pendingInbounds.get(asked.chatId)
+  for (const messageId of pending?.waitingIds ?? (pending ? [pending.messageId] : [])) {
+    if (messageId <= asked.messageId && !isSettled(asked.chatId, messageId)) void tellStarting({ chatId: asked.chatId, messageId })
+  }
 }
 
 /** No fresh session came in all the time it had: this one stays, and the owner is owed the answer. */
 function callOffLateReset(asked: ResetHandoff): boolean {
-  if (resetWait.ticks < RESET_WAIT_TICKS || !ownerReset.cancel(asked)) return false
+  const ticks = asked.beside && resetWait.stage === 'gone' ? Math.min(RESET_GONE_TICKS, RESET_WAIT_TICKS) : RESET_WAIT_TICKS
+  if (resetWait.ticks < ticks) return false
+  // What was decided since is written again, and this answer with it.
+  if (resetLetGo) settledMessages.reload()
+  if (!ownerReset.cancel(asked)) {
+    if (resetLetGo && asked.beside) settledMessages.leave()
+    return false
+  }
   log(`/new: no fresh session after ${resetWait.ticks}s (request ${resetWait.stage}); this session continues`)
   resetWait = { stage: '', ticks: 0 }
   resetHandoff = null
+  if (resetLetGo) {
+    resetLetGo = false
+    tookChannelBack = true
+    takeChannelBack()
+  }
   return true
 }
 
@@ -3041,7 +3201,7 @@ function leavesChannelToReset(seconds: number): boolean {
   }
   const stage = ownerReset.stage()
   resetWait = { stage, ticks: stage === resetWait.stage ? resetWait.ticks + seconds : seconds }
-  return resetWait.ticks < RESET_WAIT_TICKS
+  return resetWait.ticks < RESET_WAIT_TICKS + (stage === 'ready' ? RESET_FINISH_TICKS : 0)
 }
 
 /** What becomes of a command the daemon answers itself: saved before it is done
@@ -3361,6 +3521,12 @@ function planSteerFor(input: {
   }
 }
 
+/** This is the fresh session of a /new, and the old claude still has the terminal: a line typed now ends with that one.
+ *  The launcher clears the file as soon as the terminal is this session's (bin/hoai-core.mjs), seconds after. */
+const TERMINAL_WAIT_MS = 60_000
+const terminalIsOthers = (): boolean =>
+  freshSinceMs !== null && Date.now() - freshSinceMs < TERMINAL_WAIT_MS && ownerReset.stage() === 'confirmed'
+
 /**
  * THE ONE WAY INTO THE TERMINAL for a line or a key the daemon types itself (test/session-gate.census.test.ts). It
  * reaches the session as surely as a card does, so the same gate is asked, right before the first key: a /new can come
@@ -3368,6 +3534,7 @@ function planSteerFor(input: {
  * (The model and effort control types its own fixed steps, and asks through otherInjectionBusy.)
  */
 async function typeIntoSession(steps: InjectionStep[], whose: Delivery): Promise<boolean> {
+  while (terminalIsOthers()) await sleepMs(250)
   if (!mayType(whose)) return false
   for (const step of steps) {
     if (step.delayMsBefore > 0) await sleepMs(step.delayMsBefore)
@@ -3379,7 +3546,7 @@ async function typeIntoSession(steps: InjectionStep[], whose: Delivery): Promise
 /** The gate, for what is about to be typed. Whoever asked for it is answered when it may not be. */
 function mayType(whose: Delivery): boolean {
   if (gateAnswer(whose) === 'go') return true
-  log('/new: nothing is typed into the session that is being replaced')
+  log('/new: nothing is typed into a session that has let go')
   if (whose.only !== 'notice') void turnAway(whose)
   return false
 }
@@ -3416,7 +3583,7 @@ function deliverInbound(
   steer: ArrivingSteer | null,
   deliver: (interrupted: boolean) => Promise<void>,
 ): Promise<void> {
-  // Told to send it again at once: no Escape for the session that is ending, and nothing to wait for.
+  // Told to send it again at once: no Escape for a session that has let go, and nothing to wait for.
   if (ownerResetPending()) return deliver(false)
   // A model or effort command being typed and confirmed holds every delivery
   // until it ends: a message arriving between the checks and the Enter would
@@ -3450,7 +3617,8 @@ type Delivery = CardHolds & GateSubject & { message?: ChannelMessage; action?: {
 
 let providerPeerIds: ReadonlySet<string> | null = null
 
-/** Somebody's words that wait in a hold below. An accepted /new answers them all at once: this process may end first. */
+/** Somebody's words that wait in a hold below. A session that has to let go before they went out answers them all at
+ *  once: this process may end first. */
 const waitingCards = new Set<() => unknown>()
 
 /**
@@ -3459,7 +3627,8 @@ const waitingCards = new Set<() => unknown>()
  *
  *   settled       a message the daemon dealt with itself is not handed over (lib/settled-store.ts)
  *   the owner     on the owner's own provider key, nobody else's words are
- *   /new          until the fresh session runs, nothing is: whoever sent it is told to send it again (lib/session-gate.ts)
+ *   /new          a session that has let go of the channel gets nothing: the sender is told to send it again
+ *                 (lib/session-gate.ts)
  *
  * Asked at once, and again when the card is built, with nothing between that and the send: a card can wait minutes in
  * the holds below, and a /new may come in meanwhile. The card is a builder, which runs only then, and once, so whatever
@@ -3484,7 +3653,14 @@ async function deliverToSession(makeCard: () => ChannelCardParams | null, delive
       (otherAuthor || (isOtherProviderPeer(message?.agentOrigin?.sourceAssistantId, providerPeerIds) ? 'peer' : null))
     const refuseChat = otherSender ? message?.chatId : hasProviderBridge(process.env) && otherAction && action.chatId
     if (!refuseChat) {
-      if (gate === 'go') return makeCard()
+      if (gate === 'go') {
+        const card = makeCard()
+        if (card && (delivery.tap || delivery.asked)) {
+          handedOnce.push({ delivery, at: Date.now() })
+          if (handedOnce.length > HANDED_ONCE_MAX) handedOnce.shift()
+        }
+        return card
+      }
       answer = turnAway(delivery)
       return null
     }
@@ -3581,8 +3757,8 @@ const modelEffortControl: ModelEffortControl = new ModelEffortControl({
       live: hookTurnLive || hookTurn.carried.size > 0,
     }),
   dialogOpen: () => pendingPermissions.size > 0,
-  // Asked again right before each key, so while a fresh session starts nothing is typed into the one it replaces.
-  otherInjectionBusy: (): boolean => compactInFlight || goalInjectionsInFlight > 0 || steerGate.busy || ownerResetPending(),
+  // Asked again right before each key, so nothing is typed into a session that has let go.
+  otherInjectionBusy: (): boolean => compactInFlight || goalInjectionsInFlight > 0 || steerGate.busy || ownerResetPending() || terminalIsOthers(),
   lastCardAtMs: () => lastChannelCardAtMs,
   ancestry: () =>
     processAncestry(process.pid, async (argv) => (await execFileAsync(argv[0]!, argv.slice(1), { timeout: 5_000 })).stdout),
@@ -5952,7 +6128,7 @@ async function retireOrphanedPermissionCards(): Promise<void> {
         // chats, and heldRequestIds cannot see its requests. A minute BEHIND
         // boot rather than on it, because the row's date is the backend's
         // clock and this is the host's (see SWEEP_CLOCK_SKEW_MARGIN_MS).
-        createdBefore: DAEMON_START_MS - SWEEP_CLOCK_SKEW_MARGIN_MS,
+        createdBefore: (tookOverAtMs ?? DAEMON_START_MS) - SWEEP_CLOCK_SKEW_MARGIN_MS,
       },
     )
     for (const card of orphans) {
@@ -5976,6 +6152,7 @@ async function retireOrphanedPermissionCards(): Promise<void> {
 
 // ── Tools ────────────────────────────────────────────────────────────────────
 
+mcp.oninitialized = () => { sessionConnected = true }
 mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: [
     {
@@ -8861,7 +9038,8 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         asksWaiting += 1
         try {
           while (Date.now() < deadline && !askTracker.isComplete(askKey) && !extra.signal.aborted) {
-            if (ownerResetPending()) break
+            // The fresh session is up: this call ends with what is answered by now, and so can this session.
+            if (resetWantsEnd() || ownerResetPending()) break
             await new Promise((r) => setTimeout(r, 1500))
             const ask = askTracker.get(askKey)
             if (!ask) break
@@ -10766,7 +10944,7 @@ const standDownIgnoredFrames = new Set<string>()
 const whenArmed =
   <T>(frame: string, handle: (payload: T) => void) =>
   (payload: T): void => {
-    if (!channelArmed) {
+    if (!channelArmed && !hearsBetween(frame, payload as { chatId?: unknown } | null)) {
       if (!standDownIgnoredFrames.has(frame)) {
         standDownIgnoredFrames.add(frame)
         log(`${frame} ignored: standing down, another daemon holds the pairing lock`)
@@ -11491,7 +11669,7 @@ const sweepUnresponsiveReport = createVerdictSender({
 
 function checkReplyOverdue(): void {
   if (updateDrainMode) return
-  // Nothing is overdue in a session /new is replacing.
+  // Nothing is overdue in a session that has let go for the owner's /new.
   if (ownerResetPending()) return
   const now = Date.now()
   // A probe the session has answered (any tool call since it was sent) is
@@ -12042,7 +12220,7 @@ async function announceMissedPlanAnswers(): Promise<void> {
         hasOptions: (m.messageOptions ?? []).length > 0,
         eventMeta: m.message.eventMeta,
       })),
-      { createdBefore: DAEMON_START_MS - SWEEP_CLOCK_SKEW_MARGIN_MS },
+      { createdBefore: (tookOverAtMs ?? DAEMON_START_MS) - SWEEP_CLOCK_SKEW_MARGIN_MS },
     )
     for (const row of missed) {
       const mm = rowsById.get(row.id)?.message
@@ -12443,6 +12621,9 @@ function publishBrowserPrivateTurn(): void {
 
 let hookTurn: TurnState = emptyTurn()
 let hookTurnLive = false
+/** When the last two turns began, the older one first, and when the last one ended (sessionWork, answerWhatIsInHand). */
+let hookTurnsBeganAtMs: [number, number] = [0, 0]
+let hookTurnEndedAtMs: number | null = null
 /**
  * The live Claude session this daemon serves, as its OWN hook events name it
  * (agent-state.json `sessionId`, and the session pin). Only the
@@ -12967,6 +13148,7 @@ async function finishHookTurn(keepCard: boolean): Promise<void> {
  */
 function endHookTurn(keepCard: boolean): void {
   hookTurnLive = false
+  hookTurnEndedAtMs = Date.now()
   hookTurnCardKey = null
   if (keepCard) adoptCarriedCardIds()
   for (const key of [...hookCardIds.keys()]) {
@@ -13159,6 +13341,7 @@ function onHookPayload(payload: Record<string, unknown>, line?: SpoolLine): void
     scheduleGrantRuns.noteBegin(payload.prompt)
     // After the tracker's begin: a pending card's own prompt hands over to the tracker's bound turn.
     quietTurns.noteBegin(payload.prompt)
+    hookTurnsBeganAtMs = [hookTurnsBeganAtMs[1], Date.now()]
     hookTurnLive = true
     // The turn's chat is decided HERE and held until Stop. The prompt carries
     // the message we delivered, so the delivery it matches names the chat; with
@@ -13809,10 +13992,11 @@ async function readPostedButtonCard(chatId: string, messageId: number): Promise<
  * first run reads nothing back (R5). A re-arm always reads it: while this
  * daemon stood down the holder settled cards and posted new ones (F1).
  */
-const openCardWatch = createOpenCardWatch()
+/** No random wait after a /new: one agent took over, and not a whole fleet that restarted. */
+const openCardWatch = createOpenCardWatch({ random: () => (tookOverAtMs === null ? Math.random() : 0) })
 const openCardRehydrated = new Set<number>()
 function rehydrateOpenCards(reason: 'boot' | 'rearm'): void {
-  if (reason === 'boot' && !cursorBoot.fileExisted) return
+  if (reason === 'boot' && !cursorBoot.fileExisted && tookOverAtMs === null) return
   const onDisk = openCardStore.reload()
   const kept = new Set(onDisk.map((card) => card.id))
   for (const [id, card] of postedButtonCards) if (!card.settled && !kept.has(id)) card.settled = true
@@ -16857,15 +17041,21 @@ function handleMissionEvent(frame: string, payload: unknown): void {
  * Whose words a mission frame is, for the gate (lib/session-gate.ts). It is asked twice for one frame, for the goal
  * that is typed and for the notice, and both are answered by one line.
  *
- *   paused, set aside, closed    asks for less, so it goes through like a Stop, and no Pause is lost
- *   started, resumed, changed    the owner is told once, in the mission's chat, to do it again
- *   written by the agent         nobody asked, so nobody is answered
+ *   paused, set aside, closed         asks for less, so it goes through like a Stop, and no Pause is lost
+ *   Start, Resume, Keep working on    a button the owner pressed: they are told once, in the mission's chat, to press it again
+ *   everything else                   the server and the agent write a mission too, a tick, a title, a working mark, and
+ *                                     nobody pressed anything, so nobody is answered. The server has it, so nothing is lost
+ *
+ * Only Keep working has no frame of its own: the switch was off when this daemon last saw the mission (`before`, asked
+ * before the frame is noted), and now it is on. A mission it never saw says nothing about who changed it.
  */
-function missionWords(event: MissionEventWire, chatId: string | null, selfAuthored: boolean): Delivery {
+function missionWords(event: MissionEventWire, chatId: string | null, selfAuthored: boolean, before = goalOpenMissions.get(event.mission.id)): Delivery {
   const { frame, mission, clearedBy } = event
   if (frame === 'mission_paused' || frame === 'mission_abandoned' || frame === 'mission_completed' || frame === 'mission_failed') return OWNER_STOP
-  const byAgent = selfAuthored || clearedBy === 'agent' || (frame === 'mission_created' && mission.createdByAssistant === true)
-  if (byAgent || chatId === null) return { only: 'notice' }
+  const pressed = frame === 'mission_resumed' ||
+    (frame === 'mission_created' && mission.createdByAssistant === false) ||
+    (frame === 'mission_updated' && mission.keepWorking === true && before?.keepWorking === false)
+  if (!pressed || selfAuthored || clearedBy === 'agent' || chatId === null) return { only: 'notice' }
   let told = false
   return {
     asked: () => {
@@ -18092,7 +18282,8 @@ const sessionPinKeeper = new SessionPinKeeper({
   log,
 })
 function checkSessionPin(): void {
-  if (ownerResetPending()) return
+  // From an accepted /new on the pin names the fresh session, while this one still runs.
+  if (resetHandoff !== null || ownerResetPending()) return
   const holdsChannel = channelArmed && lockHeld
   sessionPinKeeper.check(
     {
@@ -19007,8 +19198,10 @@ async function applyHumanEdit(payload: unknown): Promise<void> {
   if (!raw || (raw.assistantId != null && String(raw.assistantId) !== String(ASSISTANT_ID))) return
   const view = viewStreamMessage({ seq: 0, kind: 'message_edited', chatId: null, messageId: null, payload: raw }, ASSISTANT_ID)
   if (!view || !view.chatId || humanMessageEdits.isDeleted(view) || !ownerLaneVerdict(view.raw).deliver) return
-  if (humanMessageEdits.has(view)) await forwardHumanEdit(view, 'ws')
-  else humanMessageEdits.notePending(view)
+  if (!humanMessageEdits.has(view)) humanMessageEdits.notePending(view)
+  // The session that has the first version gets nothing any more, and the fresh one reads no old row again.
+  else if (ownerResetPending()) await turnAway({ message: { chatId: view.chatId, messageId: view.messageId, payload: view.raw, fromHuman: true, edit: true } })
+  else await forwardHumanEdit(view, 'ws')
 }
 
 function rememberForwarded(id: number): void {
@@ -20892,7 +21085,7 @@ function connectWebsocket(): void {
     // bumps the same shared cursor, so a daemon that has lost the pairing lock
     // must refuse here too. Both the direct handler and the stream-stamped
     // apply funnel through this function, so one gate covers both.
-    if (!channelArmed) return
+    if (!channelArmed && !hearsBetween('inbound_message', payload)) return
     try {
       const messageId = Number(payload?.messageId ?? payload?.message_id)
       if (!Number.isFinite(messageId)) return
@@ -23035,19 +23228,51 @@ async function main(): Promise<void> {
   // a promotion then would run the short re-arm path while the first arm is
   // still building what that path assumes is built.
   let firstArmInFlight = false
+  /**
+   * The last step of the arm of a session /new asked for: it hears everything from here on, so the old one may end.
+   * In the same breath as channelArmed, so whatever comes once is heard by exactly one of the two. False when the
+   * request was called off while this one armed: the channel goes back, and the launcher ends this session.
+   */
+  const confirmFreshSession = (): boolean => {
+    if (!resetConfirming) return true
+    const asked = resetConfirming
+    resetConfirming = null
+    if (ownerReset.confirm(asked)) {
+      freshSinceMs = Date.now()
+      log('/new: this is the fresh session, and it has the channel')
+      return true
+    }
+    log('/new: the fresh session was called off, so this one gives the channel back')
+    channelArmed = false
+    lockHeld = false
+    void stopHookIntake()
+    lockHeartbeat?.stop()
+    releasePairingLock({ lockPath: PAIRING_LOCK_PATH, selfPid: process.pid })
+    return false
+  }
   const armDelivery = async (): Promise<void> => {
     // Attached before anything is delivered (0.68.4). The private turn hook writes a delivered prompt's marker only
     // under its own daemon's attached entry, and the boot poll delivers backlog before this arm ends: attached only by
     // startHookIntakeIfHolder at the end, the first backlog prompt after a restart found no entry and lost its turn.
     markFloorAttachedIfHolder()
-    // Another daemon may have held the channel since this one read the file.
+    // Another daemon may have held the channel since this one read the files.
     settledMessages.reload()
+    handedEmails.reload()
     // The holder in between read those too, and what it left unread is still above the cursor.
     behindReset.length = 0
-    ;({ handoff: resetHandoff, floors: resetFloors } = ownerReset.resume())
+    resetLetGo = false
+    let confirming: ResetHandoff | undefined
+    let fresh: boolean | undefined
+    ;({ handoff: resetHandoff, floors: resetFloors, confirming, fresh } = ownerReset.resume())
+    if (fresh) freshSinceMs = Date.now()
+    resetConfirming = confirming ?? null
+    if (confirming) tookOverAtMs = connectedSince
     // This daemon left the channel to the fresh session until its time was up (leavesChannelToReset): called off
     // before anything is handed over, or all that waited meanwhile would be told of a session that never comes.
     if (resetHandoff) callOffLateReset(resetHandoff)
+    // Read at this process's start, and moved since by the daemon that held the channel until now: a session /new
+    // started beside the old one always comes here so.
+    if (!deliveryLoopsStarted) mergeCursorMaps(chatLastSeen, loadCursorFile(cursorStore.filePath).cursors, adoptChatCursor)
     if (deliveryLoopsStarted) {
       await phase('re-discover chats', () => discoverChats())
       // Catch the cursor file up BEFORE the first poll of the new spell. While
@@ -23130,13 +23355,18 @@ async function main(): Promise<void> {
       // Every frame of the spell was ignored, and the socket never dropped, so this
       // is the one thing that says the chats are behind. The first live message into
       // each reads it first (holdLiveFrame); a chat with no live message is read at
-      // the next sweep. No sweep here, for the same cheap re-arm.
+      // the next sweep. No sweep here, for the same cheap re-arm. Except for the owner, who was just told that this
+      // session continues, and whose messages wait since it let go for the /new.
+      const backFromReset = tookChannelBack
+      tookChannelBack = false
       socketEpoch++
+      if (!confirmFreshSession()) return
       channelArmed = true
       connectedSince = Date.now()
       channelEverArmed = true
       resetDeliveryProof()
       watchReset()
+      if (backFromReset) readWhatWaited()
       startHookIntakeIfHolder()
       handleUnboundBeforeArm()
       reconcilePendingThreads('re-armed')
@@ -24090,6 +24320,7 @@ async function main(): Promise<void> {
       void reportStandDown('lock_lost')
       return
     }
+    if (!confirmFreshSession()) return
     channelArmed = true
     connectedSince = Date.now()
     channelEverArmed = true
@@ -24114,7 +24345,12 @@ async function main(): Promise<void> {
   // transport keeps the process alive meanwhile, so the session's tools stay
   // usable throughout.
   let lockRecheck: ReturnType<typeof setInterval> | null = null
-  const resumeLockRecheck = (): void => {
+  /** Around a /new the channel is free for a moment only, and people write to it: looked at each second. */
+  const RESET_RECHECK_MS = 1_000
+  /** This is the session /new asked for, and the old one still ran when it came up. */
+  let awaitedAtBoot = false
+  takeChannelBack = () => resumeLockRecheck(RESET_RECHECK_MS)
+  const resumeLockRecheck = (everyMs: number = LOCK_HEARTBEAT_INTERVAL_MS): void => {
     // Without the lock its own beat stops; a promotion below starts it again.
     lockHeartbeat?.stop()
     if (lockRecheck) return
@@ -24122,7 +24358,14 @@ async function main(): Promise<void> {
       // Never while the first arm runs (see firstArmInFlight): try again next interval.
       if (firstArmInFlight) return
       try {
-        if (leavesChannelToReset(LOCK_HEARTBEAT_INTERVAL_MS / 1_000)) return
+        // The session /new asked for says that it is up, once its Claude Code is there. The old one lets go when it is
+        // done, and until then nothing about it, a computer that slept included, gives this one a reason to take the
+        // channel away.
+        const beside = ownerReset.awaited()
+        // Called off before it confirmed: the old one goes on, and the launcher ends this one.
+        if (awaitedAtBoot && freshSinceMs === null && !beside) return
+        if (beside && sessionConnected) ownerReset.up()
+        if (leavesChannelToReset(everyMs / 1_000)) return
         const res = acquirePairingLock({
           lockPath: PAIRING_LOCK_PATH,
           selfPid: process.pid,
@@ -24130,6 +24373,7 @@ async function main(): Promise<void> {
           bootedAt: DAEMON_START_MS,
           channelLoaded: channelPresence().loaded,
           route: LOCK_ROUTE,
+          ...(beside && { channelLoaded: null, route: null, stalenessMs: 8 * lockStalenessMs() }),
         })
         if (!res.acquired) return
         if (lockRecheck) clearInterval(lockRecheck)
@@ -24188,7 +24432,7 @@ async function main(): Promise<void> {
         // the next tick.
         log(`pairing lock recheck failed: ${err}`)
       }
-    }, LOCK_HEARTBEAT_INTERVAL_MS)
+    }, everyMs)
     lockRecheck.unref?.()
   }
 
@@ -24199,7 +24443,9 @@ async function main(): Promise<void> {
   )
   const leftToReset = leavesChannelToReset(0)
   if (leftToReset) log('/new: the owner asked for a fresh session and this is not it, so the channel is left to that one')
-  const lockAtBoot: AcquireResult = leftToReset ? { acquired: false } : acquirePairingLock({
+  awaitedAtBoot = ownerReset.awaited()
+  if (awaitedAtBoot) log('/new: this is the fresh session, and it waits until the old one is done')
+  const lockAtBoot: AcquireResult = leftToReset || awaitedAtBoot ? { acquired: false } : acquirePairingLock({
     lockPath: PAIRING_LOCK_PATH,
     selfPid: process.pid,
     now: Date.now(),
@@ -24231,12 +24477,13 @@ async function main(): Promise<void> {
     log(
       `pid ${process.pid}: ${formatPassiveBanner(lockAtBoot.holderPid, lockYieldReason(lockAtBoot.holderChannelLoaded, lockAtBoot.holderRoute))}`,
     )
-    // Not awaited: a report never delays a boot.
-    void reportStandDown('passive_at_boot', 'boot')
+    // Not awaited: a report never delays a boot. The session /new asked for is
+    // passive only until the old one is done, which is nothing to report.
+    if (!awaitedAtBoot) void reportStandDown('passive_at_boot', 'boot')
     // Recheck on the heartbeat cadence: if the holder exits (its lock is
     // released, its pid dies, or its heartbeat goes stale) this passive daemon
     // reclaims and arms delivery.
-    resumeLockRecheck()
+    resumeLockRecheck(awaitedAtBoot ? RESET_RECHECK_MS : undefined)
   }
 }
 

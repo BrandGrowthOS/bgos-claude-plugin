@@ -674,6 +674,8 @@ export interface GoalOpenMission extends Pick<MissionSnapshot, 'ownerOrder' | 's
   condition: string | null
   /** The mission's chat as a string id, or null when the frame named none. */
   chatId: string | null
+  /** The owner's Keep working switch, as last seen. Absent when what named the mission carried no switch. */
+  keepWorking?: boolean
 }
 
 /**
@@ -700,6 +702,7 @@ export function goalOpenMissionOf(
     title: cut(oneLine(mission.title), GOAL_CONDITION_MAX),
     condition: goalConditionFor(mission),
     chatId,
+    ...(typeof mission.keepWorking === 'boolean' && { keepWorking: mission.keepWorking }),
   }
 }
 

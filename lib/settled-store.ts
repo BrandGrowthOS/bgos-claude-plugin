@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { joinDir } from '../bin/hoai-core.mjs'
+import { STARTING_LINE } from './session-gate.ts'
 import { agentStateDir } from './update-readiness.ts'
 
 /**
@@ -36,6 +37,11 @@ export interface ResetHandoff {
   sessionId: string | null
   /** When it was accepted. */
   at: number
+  /** The fresh session starts while the old one still runs. */
+  beside?: true
+  /** The two cannot run at once here, and the old one first finishes what it was given: nothing is asked of the
+   *  launcher yet, and there is no fresh pin. */
+  finishing?: true
 }
 
 export interface OwedAnswer {
@@ -96,14 +102,17 @@ function parse(raw: string | null): SettledFile {
     })
   }
   const asked = body.handoff
-  if (isRecord(asked) && CHAT_ID.test(String(asked.chatId)) && messageIdOf(asked.messageId) && textOf(asked.freshPin)) {
+  const finishing = isRecord(asked) && asked.finishing === true
+  if (isRecord(asked) && CHAT_ID.test(String(asked.chatId)) && messageIdOf(asked.messageId) && (finishing || textOf(asked.freshPin))) {
     file.handoff = {
       chatId: String(asked.chatId),
       messageId: messageIdOf(asked.messageId),
       previousPin: textOf(asked.previousPin),
-      freshPin: String(asked.freshPin),
+      freshPin: finishing ? '' : String(asked.freshPin),
       sessionId: textOf(asked.sessionId),
       at: messageIdOf(asked.at),
+      ...(asked.beside === true && { beside: true }),
+      ...(finishing && { finishing }),
     }
   }
   return file
@@ -142,6 +151,7 @@ export function settledStore(deps: {
   const path = dir && joinDir(dir, FILE_NAME)
   const load = () => parse(path ? deps.read(path) : null)
   let file = load()
+  let left = false
 
   /**
    * One change, one write. `keep`: this process goes by the change even when
@@ -151,7 +161,7 @@ export function settledStore(deps: {
   const update = (change: (next: SettledFile) => void, { keep = false } = {}): boolean => {
     const next = structuredClone(file)
     change(next)
-    const saved = !!path && deps.write(path, JSON.stringify(next))
+    const saved = !!path && !left && deps.write(path, JSON.stringify(next))
     if (saved || keep) file = next
     return saved
   }
@@ -164,8 +174,19 @@ export function settledStore(deps: {
     /** Read the file again: another daemon may have held the channel since. A
      *  file that is gone or broken takes nothing away from this process. */
     reload(): void {
+      const own = left ? file.owed : []
+      left = false
       const saved = load()
       if (Object.keys(saved.chats).length > 0) file = saved
+      for (const owed of own) oweIn(file, owed)
+    },
+    /** The file as it is on the disk now, whatever this process holds. */
+    saved: load,
+    /** The channel goes to another daemon, which writes the file and gives the answers it owes from here on. Each
+     *  write is the whole file, so nothing this process still notes goes to the disk until it reads the file again. */
+    leave(): void {
+      left = true
+      file.owed = []
     },
     /** Did the daemon deal with this message itself? Then nobody else gets it. */
     has: (chatId: string, messageId: number): boolean =>
@@ -201,8 +222,10 @@ export function settledStore(deps: {
         settleIn(next, chatId, messageId, 'said')
       }, { keep: true })
     },
-    /** Is this assistant row one of the daemon's own? */
+    /** Is this assistant row one of the daemon's own? The line that asks for a message again always is: a session
+     *  that has let go of the channel says it too, and that one writes nothing here any more. */
     said: (chatId: string, messageId: number, text: unknown): boolean => {
+      if (text === STARTING_LINE) return true
       const chat = file.chats[chatId]
       return !!chat && (chat.messages[messageId] === 'said' || (typeof text === 'string' && chat.said.includes(hashOf(text))))
     },

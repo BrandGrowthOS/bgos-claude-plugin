@@ -36,6 +36,8 @@ const PLACES = [
   'const writeToClaudeCode = transport.send.bind(transport)',
   'transport.send = (...args: ',
   'await mcp.connect(transport)',
+  // Notes that Claude Code is there, and sends nothing.
+  'mcp.oninitialized = () => { sessionConnected = true }',
 ]
 const DOORS = ['mcp', 'sendMcpNotification', 'writeToClaudeCode', 'StdioServerTransport']
 const DOOR_MEMBERS = ['notification', 'transport', 'sendNotification', 'sendRequest']
@@ -385,8 +387,10 @@ function cut(...names: string[]): string {
 }
 
 function rig() {
-  const names = ['deliverToSession', 'channelNotify', 'turnAway', 'askAnswersResult']
-  const world = { pending: false, provider: false, offline: false, settled: new Set<number>(), deleted: new Set<number>() }
+  const names = ['deliverToSession', 'channelNotify', 'turnAway', 'askAnswersResult', 'typeIntoSession', 'mayType']
+  /** What tmux was given, one entry for each key or line. */
+  const typed: string[] = []
+  const world = { pending: false, provider: false, offline: false, others: 0, settled: new Set<number>(), deleted: new Set<number>() }
   const sent: string[] = []
   const told: Array<[string, number | string]> = []
   /** The holds a card waits in behind the gate: a quiet turn, a scheduled run. */
@@ -407,6 +411,7 @@ function rig() {
     humanMessageEdits: { isDeleted: ({ messageId }: { messageId: number }) => world.deleted.has(messageId) },
     settleMessage: (_chat: string, id: number) => { world.settled.add(id) },
     sendDaemonText: async (chat: string) => { told.push([chat, 'owner only']) },
+    sleepMs: async () => {}, terminalIsOthers: () => world.others-- > 0, execFileAsync: async (_file: string, args: string[]) => { typed.push(args.join(' ')) },
     mcp: { notification: async ({ params }: { params: () => { content: string } | null }) => {
       if (waits) await new Promise<void>((resolve) => { chain.push(resolve) })
       if (world.offline) throw new Error('closed')
@@ -417,8 +422,9 @@ function rig() {
   const run = new Function(...Object.keys(bindings), `${cut(...names)}\nreturn { ${names.join(', ')} }`)(...Object.values(bindings)) as {
     deliverToSession: (card: () => { content: string } | null, delivery: Record<string, unknown>) => Promise<void>
     askAnswersResult: (ask: unknown, answers: string) => { content: Array<{ text: string }> }
+    typeIntoSession: (steps: Array<{ argv: string[]; delayMsBefore: number }>, whose: Record<string, unknown>) => Promise<boolean>
   }
-  return { world, sent, told, chain, waitingCards, deliver: run.deliverToSession, askAnswersResult: run.askAnswersResult, wait: (on: boolean) => { waits = on } }
+  return { ...run, world, sent, typed, told, chain, waitingCards, deliver: run.deliverToSession, wait: (on: boolean) => { waits = on } }
 }
 const message = (messageId: number, over = {}) => ({ message: { chatId: '501', messageId, payload: {}, fromHuman: true, ...over } })
 const card = (content: string) => () => ({ content })
@@ -456,6 +462,34 @@ test('one function applies the settled check, the deletion, the owner check and 
   }
   assert.ok(world.settled.has(6) && world.settled.has(8), 'a refused message is settled, so no restart hands it over')
   assert.equal(sent.length, 2)
+})
+
+test('a line the daemon types asks the gate before its first key: none goes to a session that has let go, but for a Stop', async () => {
+  const { world, typed, told, sent, typeIntoSession } = rig()
+  const line = (words: string) => [{ argv: ['tmux', 'send-keys', words], delayMsBefore: 0 }, { argv: ['tmux', 'send-keys', 'Enter'], delayMsBefore: 1 }]
+  const answers: string[] = []
+  const asked = { asked: (words: string) => { answers.push(words) } }
+  for (const whose of [asked, { only: 'notice' }, { only: 'stop' }]) assert.equal(await typeIntoSession(line('/goal Tidy'), whose), true)
+  assert.equal(typed.length, 6, 'with no fresh session starting all of it is typed')
+  assert.deepEqual(answers, [])
+
+  world.pending = true
+  typed.length = 0
+  assert.equal(await typeIntoSession(line('/goal Tidy'), asked), false)
+  assert.equal(await typeIntoSession(line('/compact'), { tap: { chatId: '501', messageId: 5 } }), false)
+  assert.equal(await typeIntoSession(line('Escape'), { only: 'notice' }), false)
+  assert.deepEqual(typed, [], 'the session that let go was typed into')
+  assert.deepEqual([answers, told], [[STARTING_LINE], [['501', 5]]], 'whoever asked is told once, and the daemon tells nobody of its own')
+  assert.equal(await typeIntoSession(line('/goal clear'), { only: 'stop' }), true)
+  assert.deepEqual(typed, ['send-keys /goal clear', 'send-keys Enter'])
+  assert.deepEqual(sent, [])
+
+  Object.assign(world, { pending: false, others: 3 })
+  typed.length = 0
+  const typing = typeIntoSession(line('/goal Tidy'), asked)
+  assert.deepEqual(typed, [], 'the old session still has the terminal')
+  assert.equal(await typing, true)
+  assert.equal(typed.length, 2)
 })
 
 test('two agents that are both starting do not answer each other, and a prompt is answered once', async () => {
@@ -518,7 +552,7 @@ test('a /new that nobody has decided turns nobody away, and only what is behind 
   }
   const names = ['handleOwnerReset', 'ownerResetPending', 'waitsForReset', 'releaseBehindReset']
   const run = new Function(...Object.keys(bindings),
-    `let deferredReset = null, resetHandoff = null\n${cut(...names)}\nreturn { ${names.join(', ')} }`,
+    `let deferredReset = null, resetHandoff = null, resetLetGo = false\n${cut(...names)}\nreturn { ${names.join(', ')} }`,
   )(...Object.values(bindings)) as {
     handleOwnerReset: (chat: string, id: number, kind: string, sent: number) => void
     ownerResetPending: () => boolean

@@ -5,7 +5,7 @@ import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -37,12 +37,15 @@ export async function fixture(t: TestContext, stream = false) {
   const pin = join(dir, 'session-id')
   const marker = join(dir, 'restart-requested.json')
   const taken = join(dir, 'restart-requested.taken.json')
+  const ready = join(dir, 'restart-requested.ready.json')
+  const confirmed = join(dir, 'restart-requested.confirmed.json')
   const supervisor = join(dir, 'supervisor.json')
   const lock = join(home, '.bgos-agent', 'credentials-42.json.lock')
   let loseLockAfterPoll = false
   const cursorFile = join(state, 'chat-cursors.json')
   const cursor = (id: number) => writeFileSync(cursorFile, JSON.stringify({ v: 1, cursors: { [chatId]: id, 777: id } }))
   const chats = [{ id: chatId, assistantId, kind: 'main', userId: 'u1' }]
+  const meetings: unknown[] = []
   const savedCursor = () => JSON.parse(readFileSync(cursorFile, 'utf8')).cursors[chatId] as number
   const seq = () => JSON.parse(readFileSync(join(state, 'stream-cursor.json'), 'utf8')).seq as number
   writeFileSync(join(folder, '.bgos-agent-id'), '42\n')
@@ -59,7 +62,11 @@ export async function fixture(t: TestContext, stream = false) {
   const nextId = () => (rows.at(-1)?.id ?? 999) + 1
   /** What a send meets: `refused` never lands, `gone` never will, `lost` lands and is answered with an error.
    *  And the status a read of one chat's history gets. */
-  const net = { send: (_text: string): 'ok' | 'refused' | 'gone' | 'lost' => 'ok', read: (_chatId: number) => 200 }
+  const net = {
+    send: (_text: string): 'ok' | 'refused' | 'gone' | 'lost' => 'ok', read: (_chatId: number) => 200,
+    /** A read of a chat's history waits as long as this says so. */
+    wait: (): boolean | Promise<boolean> => false,
+  }
   const updates: Record<string, unknown>[] = []
   const since: number[] = []
   const http = createServer(async (req, res) => {
@@ -76,6 +83,7 @@ export async function fixture(t: TestContext, stream = false) {
     const route = url.pathname.replace('/api/v1/', '')
     const history = /^chats\/(\d+)\/messages$/.exec(route)
     if (history) {
+      while (await net.wait());
       const status = net.read(Number(history[1]))
       if (status !== 200) return fails(status)
       const after = Number(url.searchParams.get('afterId'))
@@ -86,7 +94,7 @@ export async function fixture(t: TestContext, stream = false) {
     if (route.endsWith('/result')) results.push({ route, body })
     switch (route) {
       case 'peers/inbox': return json({ chats })
-      case 'meetings': return json([])
+      case 'meetings': return json(meetings)
       case 'send-message': {
         const meets = net.send(body.text)
         if (meets === 'refused' || meets === 'gone') return fails(meets === 'gone' ? 404 : 503)
@@ -94,6 +102,7 @@ export async function fixture(t: TestContext, stream = false) {
         const row = message(id, body.text, { ...agentRow, chatId: body.chatId })
         rows.push({ ...row, ...(body.replyToId && { replyToId: body.replyToId }) })
         posts.push(row.text)
+        if (body.options?.length) buttons.set(id, body.options.map((option: object, i: number) => ({ id: i + 1, ...option })))
         return meets === 'lost' ? fails(503) : json({ message: row })
       }
       case 'messages': {
@@ -121,7 +130,7 @@ export async function fixture(t: TestContext, stream = false) {
   t.after(async () => {
     await stop()
     await io.close()
-    rmSync(home, { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   })
   await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve))
   const address = http.address()
@@ -138,8 +147,9 @@ export async function fixture(t: TestContext, stream = false) {
   async function until(check: () => boolean) {
     const end = Date.now() + 15_000
     while (!check() && Date.now() < end) await sleep(25)
-    assert.ok(check(), String(check) + '\n' + log().slice(-1500))
+    assert.ok(check(), [String(check), log().slice(-1500), freshLog().slice(-1500)].join('\n----\n'))
   }
+  let freshLog = () => ''
   async function open(env: Record<string, string>, onOpen = (_session: Session) => {}): Promise<Session> {
     const transport = new StdioClientTransport({
       command: bun, args: [join(import.meta.dirname, '..', '..', 'server.ts')], cwd: folder, stderr: 'pipe',
@@ -147,7 +157,7 @@ export async function fixture(t: TestContext, stream = false) {
         PATH: [home, dirname(bun), dirname(process.execPath), '/usr/bin', '/bin'].join(process.platform === 'win32' ? ';' : ':'),
         HOME: home, USERPROFILE: home, TMPDIR: home, CLAUDE_CONFIG_DIR: join(home, '.claude'),
         BGOS_LAUNCH_CWD: folder, BGOS_BOOT_HELLO: 'off', BGOS_AUTO_UPDATE: 'disabled',
-        HOAI_BROWSER_HOST: 'off', BGOS_UPDATE_STREAM: String(stream), ...env,
+        HOAI_BROWSER_HOST: 'off', BGOS_UPDATE_STREAM: String(stream), BGOS_NEW_QUIET_SECONDS: '1', ...env,
       },
     })
     const opened: Session = { client: new Client({ name: 'fixture', version: '1' }), log: '', handed: [], cards: [], verdicts: [] }
@@ -174,13 +184,46 @@ export async function fixture(t: TestContext, stream = false) {
     assert.match(other.log, /passive/)
     return other
   }
+  /**
+   * The launcher that starts the fresh session beside the old one (bin/hoai-core.mjs): it takes the request, starts the
+   * fresh one, and ends the old one only once the fresh one has confirmed. `hold` keeps the fresh one from starting.
+   */
+  async function overlap({ hold = false, env = {} as Record<string, string>, freshEnv = {} as Record<string, string>, start: options = {} as Parameters<typeof start>[0] } = {}) {
+    writeFileSync(supervisor, supervisorFileBody(process.pid, new Date().toISOString(), null, { beside: true }))
+    await start({ ...options, env: { CLAUDE_CODE_SESSION_ID: oldPin, ...env, ...options?.env } })
+    const run = { hold, old: session!, fresh: null as Session | null, ended: false, stopWatching: () => clearInterval(watch) }
+    freshLog = () => run.fresh?.log ?? ''
+    let busy = false
+    const watch = setInterval(async () => {
+      if (busy) return
+      busy = true
+      try {
+        if (existsSync(marker)) renameSync(marker, taken)
+        if (existsSync(taken) && !run.hold && !run.fresh) {
+          await open({ CLAUDE_CODE_SESSION_ID: readFileSync(pin, 'utf8'), ...env, ...freshEnv }, opened => { run.fresh = opened })
+        } else if (existsSync(confirmed) && !run.ended) {
+          session = run.fresh!
+          await run.old.client.close()
+          run.ended = true
+          rmSync(confirmed)
+        }
+      } finally {
+        busy = false
+      }
+    }, 50)
+    t.after(async () => {
+      run.stopWatching()
+      await Promise.all([run.old.client.close(), run.fresh?.client.close()])
+    })
+    return run
+  }
   /** One session. Returns the ids of the messages it is handed, as they come. */
   async function start({ loseLock = false, tmux = false, sameSession = false, env = {} as Record<string, string> } = {}) {
     await stop()
     loseLockAfterPoll = loseLock
     // The launcher consumes the marker between children. A daemon that comes
     // back inside the session it left has had no such handoff.
-    if (!sameSession) for (const file of [marker, taken]) rmSync(file, { force: true })
+    if (!sameSession) for (const file of [marker, taken, ready, confirmed]) rmSync(file, { force: true })
     // Record what would reach a live pane without touching the developer's tmux server.
     if (tmux) writeFileSync(join(home, 'tmux'), '#!/bin/sh\necho "$@" >> "$HOME/tmux.log"\n', { mode: 0o755 })
     const pane = { TMUX: join(home, 'socket') + ',59935,1', TMUX_PANE: '%12' }
@@ -221,8 +264,8 @@ export async function fixture(t: TestContext, stream = false) {
     JSON.stringify(await session!.client.callTool({ name, arguments: args }, undefined, { timeout: 50_000 }))
   const ack = () => call('channel_ack')
   return {
-    home, chats, rows, buttons, posts, results, net, io, pin, marker, taken, supervisor, lock, cursor, savedCursor, ack, call, seq, since,
-    update, answer, live, nextId, reconnect, start, beside, until, stop, log,
+    home, chats, meetings, rows, buttons, posts, results, net, io, pin, marker, taken, ready, confirmed, supervisor, lock, cursor, savedCursor, ack, call, seq, since,
+    update, answer, live, nextId, reconnect, start, overlap, beside, until, stop, log,
     handed: () => session?.handed ?? [], verdicts: () => session?.verdicts ?? [], client: () => session!.client,
   }
 }

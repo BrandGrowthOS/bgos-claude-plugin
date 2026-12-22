@@ -318,7 +318,7 @@ test('server: every channel card goes through the one choke point, built when se
 /** The gate and the send behind it, out of server.ts. No /new is pending here (test/session-gate.test.ts holds that). */
 const deliverStart = source.indexOf('async function deliverToSession(')
 const deliverSource = source.slice(deliverStart, source.indexOf('\n}\n', source.indexOf('function channelNotify(', deliverStart)) + 3)
-const openGate = { gateAnswer: () => 'go', waitingCards: new Set(), humanMessageEdits: { isDeleted: () => false } }
+const openGate = { gateAnswer: () => 'go', waitingCards: new Set(), handedOnce: [], HANDED_ONCE_MAX: 50, humanMessageEdits: { isDeleted: () => false } }
 
 test('server: the real gate hands a granted wake\'s grant to the hold, so the wake opens its run (F4 A)', async () => {
   const { runs } = rig()

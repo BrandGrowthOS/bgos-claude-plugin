@@ -8,6 +8,7 @@ const now = Date.now()
 const dir = '/home/test/.bgos-agent/42'
 const marker = dir + '/restart-requested.json'
 const taken = dir + '/restart-requested.taken.json'
+const ready = dir + '/restart-requested.ready.json'
 const pin = dir + '/session-id'
 const pendingPin = dir + '/session-id.pending'
 const ledger = dir + '/settled.json'
@@ -23,6 +24,10 @@ function rig() {
     read: (path: string) => files.get(path) ?? null,
     write: (path: string, value: string) => !!files.set(path, value),
     remove: (path: string) => files.delete(path),
+    rename: (from: string, to: string) => {
+      const body = files.get(from)
+      return body !== undefined && files.delete(from) && !!files.set(to, body)
+    },
   }
   /** Each daemon reads the files again, as a restarted one does. */
   const daemon = (over: Partial<typeof deps> = {}) => {
@@ -30,8 +35,13 @@ function rig() {
     return ownerResets({ ...all, store: settledStore(all) })
   }
   const owed = () => settledStore(deps).owed()
-  const ask = (messageId = 901, { chatId = '501', sentDate = now as unknown, at = now, ...over }: Partial<typeof deps> & { chatId?: string; sentDate?: unknown; at?: number } = {}) =>
-    daemon(over).request({ chatId, messageId, sentDate, now: at })
+  /** A session with nothing in hand is asked, and lets go at once. */
+  const ask = (messageId = 901, { chatId = '501', sentDate = now as unknown, at = now, ...over }: Partial<typeof deps> & { chatId?: string; sentDate?: unknown; at?: number } = {}) => {
+    const resets = daemon(over)
+    const outcome = resets.request({ chatId, messageId, sentDate, now: at })
+    const asked = resets.handoff()
+    return outcome === 'restarting' && asked && !resets.release(asked, at) ? 'failed' : outcome
+  }
   const untouched = () => {
     assert.equal(files.get(pin), previous)
     assert.equal(files.has(marker), false)
@@ -74,7 +84,7 @@ test('the history cutoff moves when the fresh session arms, and not a step earli
   waits('the daemon that asked re-arms', daemon({ startedAt: () => now - 1 }).resume())
   waits('a new daemon inside the old session', daemon({ sessionId: previous }).resume())
   waits('another session of the agent', daemon({ sessionId: 'another' }).resume())
-  assert.deepEqual(daemon({ sessionId: held.freshPin }).resume(), { handoff: null, floors: new Map([['501', 901]]) })
+  assert.deepEqual(daemon({ sessionId: held.freshPin }).resume(), { handoff: null, floors: new Map([['501', 901]]), fresh: true })
   assert.deepEqual(daemon().resume(), { handoff: null, floors: new Map([['501', 901]]) }, 'and it stays moved')
 })
 
@@ -87,7 +97,7 @@ test('only the session /new asked for confirms it, by its name, and every other 
     return r
   }
   const { files, daemon } = start()
-  assert.deepEqual([own, previous, beside, files.get(pin)!].map((sessionId) => daemon({ sessionId }).awaitsAnother()), [false, false, true, false])
+  assert.deepEqual([own, previous, beside, files.get(pin)!].map((sessionId) => daemon({ sessionId }).awaitsAnother()), [true, true, true, false])
   for (const sessionId of [own!, previous, beside!]) assert.equal(daemon({ sessionId }).resume().handoff?.messageId, 901, sessionId)
 
   // The launcher can start it under another id, and says so in the pin, or in
@@ -175,6 +185,127 @@ test('a reset called off just before a crash is neither a fresh session nor held
     untouched()
     assert.equal(ask(), 'duplicate')
   }
+})
+
+// ── The fresh session beside the old one ─────────────────────────────────────
+
+/** A launcher that can start the fresh session while the old one runs, and the request it has taken. */
+function besideRig() {
+  const r = rig()
+  r.files.set(supervisor, supervisorFileBody(123, new Date(now).toISOString(), null, { beside: true }))
+  assert.equal(r.ask(901, { sessionId: previous }), 'restarting')
+  const freshId = r.files.get(pin)!
+  r.files.set(taken, r.files.get(marker)!)
+  r.files.delete(marker)
+  return { ...r, freshId, old: () => r.daemon({ sessionId: previous }), fresh: () => r.daemon({ sessionId: freshId }) }
+}
+
+test('the fresh session says it is up beside the old one, and nobody else can say it', () => {
+  const { files, daemon, old, fresh } = besideRig()
+  assert.equal(old().handoff()?.beside, true)
+  assert.deepEqual([old().up(), daemon({ sessionId: 'another' }).up(), old().stage()], [false, false, 'taken'])
+  assert.deepEqual([fresh().awaited(), old().awaited(), files.has(ready)], [true, false, false], 'asking whether it is that one says nothing')
+  assert.equal(fresh().up(), true)
+  assert.deepEqual([old().stage(), files.has(taken), files.has(ready)], ['ready', false, true])
+  assert.equal(fresh().up(), true, 'asked again it is still up')
+  assert.equal(old().resume().handoff?.messageId, 901, 'the old session goes on with the request open')
+})
+
+test('the fresh session confirms when it has the channel, and the cutoff moves then and not a step earlier', () => {
+  const { files, daemon, old, fresh } = besideRig()
+  const taking = fresh()
+  taking.up()
+  const { handoff, confirming, floors } = taking.resume()
+  assert.equal(handoff, null, 'nothing is held back from the fresh session')
+  assert.deepEqual(floors, new Map([['501', 901]]), 'it reads nothing from before the /new')
+  assert.deepEqual([old().stage(), daemon({ sessionId: previous }).resume().floors.size], ['ready', 0], 'and nothing is decided yet')
+  const waiting = old()
+  assert.equal(waiting.over(confirming!), false)
+  assert.equal(taking.confirm(confirming!), true)
+  assert.equal(old().stage(), 'confirmed')
+  assert.deepEqual([waiting.over(confirming!), waiting.cancel(confirming!)], [true, false], 'too late to call it off')
+  for (const path of [...files.keys()]) if (path.endsWith('.confirmed.json')) files.delete(path)
+  assert.deepEqual([waiting.over(confirming!), waiting.cancel(confirming!)], [true, false], 'also when the launcher has cleared the file away')
+  assert.notEqual(files.get(pin), previous)
+  assert.deepEqual(fresh().resume(), { handoff: null, floors: new Map([['501', 901]]) })
+})
+
+test('of a confirm and a call off only the first one counts', () => {
+  const { files, old, fresh, untouched } = besideRig()
+  const taking = fresh()
+  taking.up()
+  const { confirming } = taking.resume()
+  assert.equal(old().cancel(old().handoff()!), true)
+  assert.equal(taking.confirm(confirming!), false)
+  assert.equal(files.has(ready), false)
+  untouched()
+  assert.equal(taking.up(), false, 'it is nobody\'s fresh session any more')
+})
+
+test('an update that asks for its restart meanwhile hides nothing of the /new, and keeps its own marker', () => {
+  const { files, old, fresh, untouched } = besideRig()
+  files.set(marker, '{}')
+  assert.equal(old().stage(), 'taken')
+  const taking = fresh()
+  assert.equal(taking.up(), true)
+  assert.equal(old().stage(), 'ready', 'the old session never lets go of a request it cannot see')
+  assert.equal(old().cancel(old().handoff()!), true)
+  assert.deepEqual([files.has(ready), files.get(marker), taking.up()], [false, '{}', false])
+  files.delete(marker)
+  untouched()
+})
+
+test('a fresh session whose old one is gone takes over by itself', () => {
+  const { fresh } = besideRig()
+  const taking = fresh() // the old one ended before the fresh one could say anything
+  const { handoff, confirming } = taking.resume()
+  assert.equal(handoff, null)
+  assert.equal(taking.confirm(confirming!), true)
+  assert.deepEqual(fresh().resume().floors, new Map([['501', 901]]))
+})
+
+test('where two cannot run at once the session finishes first, and only then is its restart asked for', () => {
+  const { files, daemon, untouched } = rig()
+  const old = () => daemon({ sessionId: previous })
+  assert.equal(old().request({ chatId: '501', messageId: 901, sentDate: now, now }), 'restarting')
+  assert.equal(old().settled('501', 901), true)
+  untouched()
+  for (const sessionId of [null, previous, 'another']) {
+    const later = daemon({ sessionId, startedAt: () => now + 5 })
+    assert.equal(later.resume().handoff?.finishing, true, 'a daemon that comes back goes on finishing, and is no fresh session')
+    assert.deepEqual([later.awaitsAnother(), later.up()], [false, false])
+  }
+  assert.equal(old().release(old().handoff()!, now + 60_000), true)
+  assert.equal(JSON.parse(files.get(marker)!).reason, 'owner_reset')
+  assert.notEqual(files.get(pin), previous)
+  assert.equal(old().handoff()?.finishing, undefined)
+  // Both daemons that come back inside the old session and any other one leave the channel to the fresh session.
+  for (const sessionId of [previous, 'another', files.get(pin)!]) assert.equal(daemon({ sessionId }).awaitsAnother(), true, 'the old claude is still there')
+  files.delete(marker)
+  assert.deepEqual([previous, 'another', files.get(pin)!].map((sessionId) => daemon({ sessionId }).awaitsAnother()), [true, true, false])
+  const fresh = daemon({ sessionId: files.get(pin)! })
+  assert.deepEqual(fresh.resume(), { handoff: null, floors: new Map([['501', 901]]), fresh: true })
+  assert.equal(fresh.resume().fresh, undefined, 'once')
+})
+
+test('a restart that cannot be asked for when the session has finished is told, and the session stays', () => {
+  for (const fail of [pin, marker]) {
+    const { deps, daemon, owed, untouched } = rig()
+    daemon().request({ chatId: '501', messageId: 901, sentDate: now, now })
+    const old = daemon({ write: (path, body) => path !== fail && deps.write(path, body) })
+    assert.equal(old.release(old.handoff()!, now), false)
+    assert.equal(old.handoff(), null)
+    untouched()
+    assert.deepEqual(owed(), [{ chatId: '501', messageId: 901, outcome: 'failed' }])
+  }
+})
+
+test('a session that is finishing can still be left as it is', () => {
+  const { daemon, owed, untouched } = rig()
+  daemon().request({ chatId: '501', messageId: 901, sentDate: now, now })
+  assert.equal(daemon().cancel(daemon().handoff()!), true)
+  untouched()
+  assert.deepEqual(owed(), [{ chatId: '501', messageId: 901, outcome: 'cancelled' }])
 })
 
 test('a stored refusal is final, moves nothing, and says nothing about another chat', () => {

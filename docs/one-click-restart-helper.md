@@ -303,40 +303,67 @@ recovery after a restart all skip those messages. A verdict that could not be
 posted stays marked as owed. The daemon that runs then, or the next one, posts
 it again. It reads the chat first, so one verdict is posted once.
 
-For an accepted request, the daemon saves a fresh pin and the handoff in the
-same file, then publishes the marker with reason `owner_reset`. The launcher
-takes it outside the update budget in this order:
+The session that is there works on until the fresh one has confirmed that it
+runs. A launcher that can start the fresh session beside it advertises
+`owner_reset_beside`: any POSIX launcher that finds `expect`. For an accepted
+request, the daemon saves a fresh pin and the handoff in `settled.json`, then
+publishes the marker with reason `owner_reset`. The request then moves on in one
+file, by a rename or a delete that only one side can win:
 
-1. Write `restart-requested.taken.json`.
-2. Delete `restart-requested.json`. If the daemon deleted it first, the request
-   was called off: delete the taken file and leave claude alone.
-3. End claude and wait for it to exit.
-4. Delete `restart-requested.taken.json` and start a fresh session with
-   `--session-id`. If the daemon deleted it first, the request was called off:
-   resume the pinned session instead.
+1. `restart-requested.json`: asked for. The launcher takes it, outside the
+   update budget: it writes `restart-requested.taken.json` and deletes the
+   marker. If the daemon deleted the marker first, the request was called off.
+2. `restart-requested.taken.json`: the launcher starts the fresh session with
+   `--session-id` under an `expect` of its own, which keeps it off the terminal.
+   What it draws goes to `beside.screen`. Its daemon waits, and once Claude Code
+   has connected to it, it renames the file.
+3. `restart-requested.ready.json`: the fresh session is up. The old one gets and
+   answers everything that is sent until nothing is in its hands any more
+   (`lib/reset-work.ts`), for ten minutes at most. Then its daemon lets go of the
+   pairing lock. The fresh one takes it, reads the chats, and renames the file at
+   the end of its arm.
+4. `restart-requested.confirmed.json`: the fresh session hears everything. Only
+   now does the launcher end the old claude. It writes `beside.show`, the waiting
+   `expect` shows what was drawn and takes the terminal, and the launcher deletes
+   the file. Until then the fresh daemon types nothing into the terminal.
 
-From then until the fresh session runs, the daemon hands nothing to its session
-but the owner's Stop and a mission the owner paused or closed, and keeps nothing
-for later. `deliverToSession` in `server.ts` is the one way in for every card,
-and it asks `lib/session-gate.ts` first. So do the tool result of a question card
-and `typeIntoSession`, which types `/goal`, `/compact` and the Escape of a
-`/steer` into the terminal. Whoever sent a message, an edit, a tap, a spoken
-question or a new mission gets one line that asks to send it again. The line
-is owed in `settled.json` like any other verdict. The daemon's own notices are
-dropped, and what another agent only says to a room is not answered.
+When the fresh claude exits before step 4, the launcher deletes the file. It does
+the same when a fresh session is not up after ten minutes and no daemon called
+the request off. The old daemon sees that, takes the channel back when it had let
+go, restores the old pin and tells the owner that the session continues. Any
+other restart request waits until the `/new` is over.
+
+A launcher with `owner_reset` alone (Windows, or no `expect`) runs one session at
+a time. The daemon saves the handoff as `finishing`, and publishes the pin and
+the marker only once the session has answered what it was given. The launcher then
+writes `restart-requested.taken.json`, deletes the marker, ends claude, deletes
+the taken file and starts the fresh session.
+
+Between the moment the old session lets go and the confirmation, a message, a tap
+or a card answer waits in its chat for the fresh session. What comes only once (a
+spoken question, an edit, a reaction, a mission button, a message in a room that
+only the socket brings) is still heard by the old daemon, and its sender gets one
+line that asks to send it again. Only something a person did gets the line, never
+a mission that moved on by itself. The owner's Stop, and a mission the owner
+paused or closed, still reach the old session. `deliverToSession` in `server.ts`
+is the one way in for every card, and it asks `lib/session-gate.ts` first. So do
+the tool result of a question card and `typeIntoSession`, which types `/goal`,
+`/compact` and the Escape of a `/steer` into the terminal. The line is owed in
+`settled.json` like any other verdict.
 
 A `/new` that is not decided yet, because its chat is being looked up or its
 verdict cannot be saved, turns nobody away: it may be old, or refused in the end.
 Only what comes behind it in the same chat waits, unread, until it is decided.
 
-The fresh session confirms the handoff by its name: neither file is left, and
-its ID is the one in `session-id` (or `session-id.pending`). Only then are the
-rows through the command's ID skipped in that chat. A Claude Code that names no
+The fresh session confirms the handoff by its name: its ID is the one in
+`session-id` (or `session-id.pending`). Started by a launcher that runs one
+session at a time, it also finds none of the files left. Only then are the rows
+through the command's ID skipped in that chat. A Claude Code that names no
 session confirms it when its daemon started after the request. Any other session
 of the agent, open before or opened meanwhile, leaves the channel to the fresh
-one. A request that stays at one step for two minutes is called off, also by
-such a session. The daemon deletes the file of that step, restores the old pin
-and tells the owner that the session continues.
+one. A request that stays at one step for two minutes, the old session's last
+work apart, is called off, also by such a session. The daemon deletes the file of
+that step, restores the old pin and tells the owner that the session continues.
 
 ## 7. Fleet recovery (what a human runs to bring an agent back safely)
 

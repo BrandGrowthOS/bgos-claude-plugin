@@ -203,6 +203,8 @@ function holder() {
     DAEMON_START_MS: clock.now,
     LOCK_ROUTE: 'env',
     channelPresence: () => ({ loaded: true, reason: 'server:bgos is on the claude command line' }),
+    // No /new is on its way.
+    ownerReset: { awaited: () => false }, awaitedAtBoot: false, freshSinceMs: null,
     lockYieldReason: () => '',
     standDownIgnoredFrames: new Set<string>(),
     stopHookIntake: () => Promise.resolve(),

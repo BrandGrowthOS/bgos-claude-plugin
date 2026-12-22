@@ -91,7 +91,7 @@ function daemon(dir: string, read: (path: string) => Promise<unknown>, opts: Dae
     routeGroupStreamTap: () => opts.groupTap ?? false, routeGroupPollTaps: () => undefined,
     groupLanesOn: () => opts.groupLanes ?? false,
     monitoredChatIds: opts.monitored ?? [],
-    cursorBoot: { fileExisted: !opts.firstRun },
+    cursorBoot: { fileExisted: !opts.firstRun }, tookOverAtMs: null,
     openCardWatch: createOpenCardWatch({ random: () => 0 }),
     openCardRehydrated: new Set<number>(),
     readFailureStatus, buildUnreadableCardNotice, OPEN_CARD_STALE_ANSWER_MS,
@@ -423,7 +423,7 @@ test('F1: both arm paths read the open cards, the re-arm before delivery resumes
   assert.ok(read > 0, 'the re-arm reads the open cards')
   assert.ok(read < reArm.indexOf('      channelArmed = true\n'), 'before delivery resumes')
   assert.ok(source.includes("    rehydrateOpenCards('boot')\n"), 'the first arm reads them too')
-  assert.match(declaration('rehydrateOpenCards'), /if \(reason === 'boot' && !cursorBoot\.fileExisted\) return/)
+  assert.match(declaration('rehydrateOpenCards'), /if \(reason === 'boot' && !cursorBoot\.fileExisted && tookOverAtMs === null\) return/)
 })
 
 // REVIEW OF #417 ROUND 2, F2, F3 AND F5.

@@ -1,8 +1,8 @@
 /**
- * The gate and the settled store in the real Bun daemon (test/helpers/reset-daemon.ts).
- * While a fresh session starts, whoever sends something is told so in one
- * line, no session is handed anything, and nothing comes back later. And what
- * the daemon dealt with itself is neither replayed nor answered again.
+ * The gate and the settled store in the real Bun daemon (test/helpers/reset-daemon.ts), under a launcher that runs one
+ * session at a time. The session that is there keeps all it was sent and answers it. Once it has let go, what a chat
+ * holds waits there for the fresh session. What comes only once would be lost, so its sender is told so in one line. And
+ * what the daemon dealt with itself is neither replayed nor answered again.
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -26,6 +26,12 @@ async function askNew(f: Rig, id = f.nextId()) {
   await f.until(() => f.posts.length > before)
   assert.match(f.posts[before]!, /fresh session in this chat/)
 }
+/** The same, and the session that is there has nothing left to do, so it lets go. */
+async function letsGo(f: Rig, id = f.nextId()) {
+  await askNew(f, id)
+  await f.until(() => existsSync(f.marker))
+}
+const reply = (f: Rig, chat = chatId) => f.call('reply', { chat_id: String(chat), text: 'Here you are.' })
 /** The rows that carry the line, as [chat, the message it replies to]. */
 const lines = (f: Rig) => f.rows.filter((row) => row.text === LINE && row.sender === 'assistant').map((row) => [row.chatId, row.replyToId ?? null])
 const lineCount = (f: Rig, count: number) => f.until(() => lines(f).length >= count)
@@ -43,28 +49,31 @@ const rpc = (f: Rig, op: string, payload = {}) => f.io.emit('voice_rpc', { rpcId
 
 // ── The rule ─────────────────────────────────────────────────────────────────
 
-test('while a fresh session starts everything sent gets the line, no session gets any of it, and the next question goes through', { ...opts, timeout: 90_000 }, async t => {
+test('once the old session has let go what comes once gets the line, and what a chat holds goes to the fresh one', { ...opts, timeout: 90_000 }, async t => {
   const f = await fixture(t)
   f.cursor(990)
   askColour(f)
   await f.start()
   f.live(message(991, 'the frst draft'))
   await f.until(() => f.handed().length === 1)
-  await askNew(f, 1001)
+  await reply(f)
+  await letsGo(f)
 
-  f.live(message(f.nextId(), 'a question'), message(f.nextId() + 1, 'one in a chat the inbox does not list', { chatId: 888 }))
-  await lineCount(f, 2)
+  const waits = f.nextId()
+  f.live(message(waits, 'a question'), message(waits + 1, 'one in a chat the inbox does not list', { chatId: 888 }))
+  await lineCount(f, 1)
   const draft = f.rows.find((row) => row.id === 991)!
   Object.assign(draft, { text: 'the first draft', editedAt: new Date(Date.now() + 1_000).toISOString() })
   f.io.emit('message_edited', { ...draft, messageId: 991, assistantId })
-  await lineCount(f, 3)
+  await lineCount(f, 2)
+  const back = new Promise((resolve) => f.io.once('connection', resolve))
   f.answer(990, GREEN)
   f.reconnect()
-  await lineCount(f, 4)
-  await f.until(() => f.io.of('/').sockets.size > 0)
+  await back
+  await sleep(500)
   const reaction = { assistantId, chatId, messageId: 991, reactionId: '1', emoji: '👍', senderRelationship: 'owner', reactorUserId: 'u1', name: 'Owner' }
   f.io.emit('inbound_reaction', reaction)
-  await lineCount(f, 5)
+  await lineCount(f, 3)
   f.io.emit('inbound_reaction', { ...reaction, reactionId: '2', emoji: '', removed: true })
 
   rpc(f, 'consult', { callId: 'c1', name: 'claude_agent_consult', args: { question: 'what is on my calendar?' } })
@@ -79,25 +88,26 @@ test('while a fresh session starts everything sent gets the line, no session get
   }
 
   await sleep(1_000)
-  assert.deepEqual(lines(f).map(([chat]) => chat).sort(), [501, 501, 501, 501, 888])
+  assert.deepEqual(lines(f).map(([chat]) => chat).sort(), [501, 501, 888])
   assert.equal(f.handed().length, 1, 'the session being replaced took one of them')
   assert.ok(existsSync(f.marker))
   const answered = f.posts.length
   assert.deepEqual(readdirSync(join(f.pin, '..')).filter((name) => /held|queue|replay/.test(name)), [])
 
   await f.start()
-  await sleep(1_500)
-  assert.deepEqual(f.handed(), [], 'nothing was kept for the fresh session')
-  f.live(message(f.nextId(), 'the question again'))
-  await f.until(() => f.handed().length > 0)
+  await f.until(() => f.handed().length >= 2)
+  f.live(message(f.nextId(), 'the next question'))
+  await f.until(() => /the next question/.test(words(f)))
   await sleep(1_000)
-  assert.equal(f.handed().length, 1)
-  assert.match(words(f), /the question again/)
+  assert.equal(f.handed().length, 3, 'the question and the tap, once each, and nothing its sender was told about')
+  assert.match(words(f), /a question/)
+  assert.ok(words(f).includes(GREEN))
+  assert.doesNotMatch(words(f), /the first draft|the inbox does not list|calendar/)
   assert.equal(f.posts.length, answered)
   assert.equal(f.results.length, 4)
 })
 
-test('with the stream on, a message and a tap behind /new get the line, and the stream goes on past them', opts, async t => {
+test('with the stream on, a message and a tap behind /new are answered by the old session, and the stream goes on past them', opts, async t => {
   const f = await fixture(t, true)
   askColour(f)
   await f.start()
@@ -105,43 +115,50 @@ test('with the stream on, a message and a tap behind /new get the line, and the 
   const sent = [message(1000, '/new', command), message(1001, 'AFTER-question')]
   f.rows.push(...sent)
   for (const row of sent) f.update(row, true)
-  await lineCount(f, 1)
+  await f.until(() => f.handed().length === 1)
   f.answer(990, GREEN)
-  await lineCount(f, 2)
-  await f.until(() => f.seq() === 3)
+  await f.until(() => words(f).includes(GREEN))
+  assert.ok(!existsSync(f.marker), 'the restart is asked for while a question waits')
+  await reply(f)
+  await f.until(() => existsSync(f.marker) && f.seq() === 3)
   await f.start()
   await sleep(1_500)
   assert.deepEqual(f.handed(), [])
-  assert.equal(f.posts.length, 3)
+  assert.equal(f.posts.length, 2)
+  assert.deepEqual(lines(f), [])
 })
 
-test('when the restart never comes, what got the line stays unsent, and the session that stays gets the next message', opts, async t => {
+test('when the restart never comes, what waited is given to the session that stays, and what got the line is not', opts, async t => {
   const f = await fixture(t)
-  f.cursor(1000)
+  f.cursor(990)
   askColour(f)
   await f.start({ env: { BGOS_NEW_WAIT_SECONDS: '4' } })
-  await askNew(f, 1001)
+  await letsGo(f, 1001)
   f.live(message(f.nextId(), 'a question'), message(f.nextId() + 1, 'one in another chat', { chatId: 888 }))
   f.answer(990, GREEN)
   f.reconnect()
-  await lineCount(f, 3)
+  await lineCount(f, 1)
+  assert.deepEqual(f.handed(), [])
   await f.until(() => f.posts.some((text) => /this session continues/.test(text)))
   assert.equal(readFileSync(f.pin, 'utf8'), oldPin)
-  await sleep(1_500)
-  assert.deepEqual(f.handed(), [])
-  f.live(message(f.nextId(), 'a question, again'))
-  await f.until(() => f.handed().length > 0)
-  assert.match(words(f), /a question, again/)
-  assert.equal(f.posts.length, 5)
+  await f.until(() => f.handed().length >= 2)
+  f.live(message(f.nextId(), 'the next question'))
+  await f.until(() => /the next question/.test(words(f)))
+  await sleep(1_000)
+  assert.equal(f.handed().length, 3, 'each of them once')
+  assert.match(words(f), /a question/)
+  assert.ok(words(f).includes(GREEN))
+  assert.deepEqual(lines(f), [[888, null]])
+  assert.equal(f.posts.length, 3)
 })
 
 test('however much is sent meanwhile, the launcher gets all of its time', opts, async t => {
   const f = await fixture(t)
   await f.start({ env: { BGOS_NEW_WAIT_SECONDS: '6' } })
-  await askNew(f, 1000)
+  await letsGo(f, 1000)
   const began = Date.now()
   for (let sent = 1; sent <= 12; sent++) {
-    f.live(message(f.nextId(), `question ${sent}`))
+    f.live(message(f.nextId(), `question ${sent}`, { chatId: 888 }))
     await lineCount(f, sent)
   }
   assert.ok(existsSync(f.marker), `called off after ${Date.now() - began} ms`)
@@ -152,7 +169,7 @@ test('however much is sent meanwhile, the launcher gets all of its time', opts, 
 test('the owner\'s Stop reaches the session that is running', opts, async t => {
   const f = await fixture(t)
   await f.start()
-  await askNew(f, 1000)
+  await letsGo(f, 1000)
   rpc(f, 'stop_turn')
   await f.until(() => f.handed().length > 0)
   assert.deepEqual(f.handed().map((card) => card.event), ['stop_turn'])
@@ -238,29 +255,28 @@ test('a tap, a reaction and an edit in another chat reach the running session wh
   assert.deepEqual(lines(f), [])
 })
 
-test('what the session that boots gets from another chat before a /new is accepted is not lost with that session', { ...opts, timeout: 90_000 }, async t => {
+test('a question in another chat that the old session never answered is not lost with that session', { ...opts, timeout: 90_000 }, async t => {
   const f = await fixture(t)
   otherChat(f)
   f.rows.push(message(1000, '/new', command), message(1001, 'please send the invoice', { chatId: 777 }), message(1002, 'behind it'))
-  await f.start()
+  await f.start({ env: { BGOS_NEW_FINISH_SECONDS: '6' } })
+  await f.until(() => f.handed().length === 2)
+  assert.deepEqual(ids(f).sort(), [1001, 1002])
+  await reply(f)
+  await f.ack() // the other one was seen, and nobody answered it
   await f.until(() => existsSync(f.marker))
-  await lineCount(f, 1)
-  await sleep(1_000)
-  assert.deepEqual(lines(f), [[501, null]], 'only the chat of the /new is told')
-  assert.deepEqual(ids(f), [1001])
-  await f.ack() // it was seen, and nobody answered it
-  await sleep(1_000)
   await f.start()
   await f.until(() => ids(f).includes(1001))
   await sleep(1_000)
   assert.deepEqual(ids(f), [1001], 'the fresh session gets what nobody answered, and nothing else')
+  assert.deepEqual(lines(f), [])
 })
 
 test('when the session that is open takes the channel because no fresh one came, what waited reaches it', { ...opts, timeout: 90_000 }, async t => {
   const f = await fixture(t)
   otherChat(f)
   await f.start(named(ownId!, waitTwo.env))
-  await askNew(f, 1000)
+  await letsGo(f, 1000)
   await f.stop()
   rmSync(f.marker)
   // Hours later somebody opens another session, without the launcher.
@@ -303,7 +319,10 @@ test('with no /new a new goal is typed into the session, and Pause takes it back
 test('while a fresh session starts a new goal and a Resume are typed nowhere, and the owner is told once for each', { ...opts, ...posix }, async t => {
   const f = await fixture(t)
   await f.start({ tmux: true })
-  await askNew(f, 1000)
+  press(f, 'mission_created', { id: 73, title: 'Keep working switched on', keepWorking: false })
+  await f.until(() => events(f).length === 1)
+  await f.ack()
+  await letsGo(f, 1000)
   press(f, 'mission_created')
   await lineCount(f, 1)
   press(f, 'mission_created')
@@ -316,9 +335,39 @@ test('while a fresh session starts a new goal and a Resume are typed nowhere, an
   await sleep(1_500)
   assert.deepEqual(lines(f).map(([chat]) => chat), [501, 501, 777, 501])
   assert.deepEqual(typed(f), [], 'the goal was typed into the session being replaced')
-  assert.deepEqual(events(f), [])
+  assert.deepEqual(events(f), ['mission_started'])
   assert.ok(existsSync(f.marker))
 })
+
+for (const seen of [false, true]) {
+  test(`a mission that only moved on, with nobody pressing anything, is told to nobody while a fresh session starts${seen ? ', also one the old session worked on' : ''}`, { ...opts, ...posix }, async t => {
+    const f = await fixture(t)
+    await f.start({ tmux: true })
+    if (seen) {
+      press(f, 'mission_created')
+      press(f, 'mission_created', { id: 73, title: 'Off', keepWorking: false })
+      await f.until(() => events(f).length === 2 && typed(f).some((line) => /\/goal Tidy/.test(line)))
+      await f.ack()
+    }
+    const before = [typed(f).length, events(f).length]
+    await letsGo(f, 1000)
+    const later = (minute: number) => ({ updatedAt: `2026-12-22T00:0${minute}:00.000Z` })
+    // The server sends these for every open mission: the agent needs somebody, uses a turn, ticks off a step.
+    for (const [id, chat] of [[70, chatId], [99, 777]] as const) {
+      const of = { id, chatId: chat, createdByAssistant: !seen }
+      press(f, 'mission_updated', { ...of, ...later(1) }, { chatId: chat })
+      press(f, 'mission_updated', { ...of, turnsUsed: 2, ...later(2) }, { chatId: chat })
+      press(f, 'mission_ticked', { ...of, miniGoals: [{ id: 1, title: 'one', done: true }], ...later(3) }, { chatId: chat })
+      press(f, 'mission_updated', { ...of, title: 'Tidy it all', ...later(4) }, { chatId: chat })
+    }
+    press(f, 'mission_updated', { id: 73, title: 'Still off', keepWorking: false, ...later(1) })
+    // The agent switches it on for itself.
+    press(f, 'mission_updated', { id: 73, keepWorking: true, ...later(2) }, { cleared_by: 'agent' })
+    await sleep(1_500)
+    assert.deepEqual(lines(f), [])
+    assert.deepEqual([typed(f).length, events(f).length], before)
+  })
+}
 
 for (const [button, frame, event, fields] of [
   ['Pause', 'mission_paused', 'mission_paused', { status: 'paused' }],
@@ -330,7 +379,8 @@ for (const [button, frame, event, fields] of [
     await f.start(waitTwo)
     press(f, 'mission_created', { keepWorking: false })
     await f.until(() => events(f).includes('mission_started'))
-    await askNew(f, 1000)
+    await f.ack()
+    await letsGo(f, 1000)
     press(f, frame, { keepWorking: false, ...fields })
     await f.until(() => events(f).includes(event))
     await f.until(() => f.posts.some((text) => /this session continues/.test(text)))
@@ -342,7 +392,7 @@ for (const [button, frame, event, fields] of [
 test('what the agent did to its own missions, and a mission card that only changed, is told to nobody', opts, async t => {
   const f = await fixture(t)
   await f.start()
-  await askNew(f, 1000)
+  await letsGo(f, 1000)
   press(f, 'mission_created', { createdByAssistant: true, keepWorking: false }, { cleared_by: 'agent' })
   press(f, 'mission_resumed', { id: 71, keepWorking: false }, { cleared_by: 'agent' })
   press(f, 'mission_ticked', { id: 71, keepWorking: false })
@@ -353,39 +403,48 @@ test('what the agent did to its own missions, and a mission card that only chang
   assert.deepEqual(f.handed(), [])
 })
 
-test('while a fresh session starts the commands that type into the terminal type nothing', { ...opts, ...posix }, async t => {
+test('while a fresh session starts /steer and /compact type nothing: one waits for it, the other is meant for no later session', { ...opts, ...posix }, async t => {
   const f = await fixture(t)
   await f.start({ tmux: true })
-  await askNew(f, 1000)
-  f.live(message(f.nextId(), '/compact', { messageType: 'slash_command', commandName: 'compact' }))
-  f.live(message(f.nextId() + 1, '/steer stop there', { messageType: 'slash_command', commandName: 'steer', commandArgs: 'stop there' }))
-  await lineCount(f, 2)
-  await sleep(1_000)
+  await letsGo(f, 1000)
+  const steer = f.nextId()
+  f.live(message(steer, '/steer stop there', { messageType: 'slash_command', commandName: 'steer', commandArgs: 'stop there' }))
+  f.live(message(steer + 1, '/compact', { messageType: 'slash_command', commandName: 'compact' }))
+  await lineCount(f, 1)
+  await sleep(1_500)
   assert.deepEqual(typed(f), [])
+  await f.start({ tmux: true })
+  await f.until(() => ids(f).includes(steer))
+  await sleep(1_000)
+  assert.deepEqual(ids(f), [steer])
+  assert.deepEqual(lines(f), [[501, null]])
 })
 
 // ── A meeting ────────────────────────────────────────────────────────────────
 
-test('in a meeting only a person, or a line that gives this agent the turn, is answered with the line', opts, async t => {
+/** A line in the meeting's room, as the two frames the backend sends for it. */
+const sayIn = (f: Rig, messageId: number, { turn = false, person = false, text = 'I will take the first part.' } = {}) => {
+  const who = person ? { senderAssistantId: null, senderType: 'user', senderName: 'Owner' } : { senderAssistantId: 7, senderType: 'agent', senderName: 'Peer' }
+  const floor = { currentSpeakerId: turn ? assistantId : 7 }
+  f.io.emit('meeting_message', { assistantId, meetingId: 9, chatId: 900, messageId, text, yourTurnFor: turn ? [assistantId] : [], ...floor, ...who })
+  f.io.emit('inbound_message', {
+    assistantId, chatId: 900, messageId, sender: person ? 'user' : 'assistant', text, ...who, ...(person && { senderUserId: 'u1' }),
+    meetingContext: { meetingId: 9, participants: [], yourTurn: turn, ...floor, ...who },
+  })
+}
+
+test('in a meeting only the socket brings, a person or a line that gives this agent the turn is answered with the line, and no other', opts, async t => {
   const f = await fixture(t)
   await f.start()
-  await askNew(f, 1000)
-  const say = (messageId: number, over = {}) => f.io.emit('meeting_message', {
-    assistantId, meetingId: 9, chatId: 900, messageId, senderAssistantId: 7, senderName: 'Peer', senderType: 'agent',
-    text: 'I will take the first part.', yourTurnFor: [], currentSpeakerId: 7, ...over,
-  })
-  for (const id of [5000, 5001, 5002]) say(id)
-  // The same line, as the message of the chat that comes beside it.
-  f.io.emit('inbound_message', {
-    assistantId, chatId: 900, messageId: 5003, sender: 'assistant', senderType: 'agent', senderAssistantId: 7, text: 'And I am done with it.',
-    meetingContext: { meetingId: 9, participants: [], yourTurn: false, senderType: 'agent', senderName: 'Peer', currentSpeakerId: 7 },
-  })
+  await letsGo(f, 1000)
+  for (const id of [5000, 5001, 5002]) sayIn(f, id)
   await sleep(1_500)
   assert.deepEqual(lines(f), [], 'an agent that only listens speaks in the room')
-  say(5010, { yourTurnFor: [assistantId], currentSpeakerId: assistantId })
+  sayIn(f, 5010, { turn: true })
   await lineCount(f, 1)
-  say(5011, { senderAssistantId: null, senderType: 'user', senderName: 'Owner', text: 'Can everyone hear me?' })
+  sayIn(f, 5011, { person: true, text: 'Can everyone hear me?' })
   await lineCount(f, 2)
+  await sleep(1_000)
   assert.deepEqual(lines(f).map(([chat]) => chat), [900, 900])
   assert.deepEqual(f.handed(), [])
   // What was only overheard is dealt with too: nothing of it comes back.
@@ -394,10 +453,26 @@ test('in a meeting only a person, or a line that gives this agent the turn, is a
   assert.deepEqual(f.handed(), [])
 })
 
+test('in a meeting whose room can be read again nobody gets the line, and the fresh session reads on there', opts, async t => {
+  const f = await fixture(t)
+  f.chats.push({ id: 900, assistantId: 7, kind: 'meeting', userId: 'u1' })
+  f.meetings.push({ id: 9, chatId: 900, status: 'open', title: 'Standup', participants: [{ assistantId: 7, name: 'Peer' }, { assistantId, name: 'Me' }] })
+  await f.start()
+  await letsGo(f, 1000)
+  const asked = f.nextId()
+  sayIn(f, asked, { person: true, text: 'Can everyone hear me?' })
+  f.rows.push(message(asked, 'Can everyone hear me?', { chatId: 900 }))
+  await sleep(1_500)
+  assert.deepEqual([lines(f), f.handed()], [[], []])
+  await f.start()
+  await f.until(() => /Can everyone hear me/.test(words(f)))
+  assert.deepEqual(lines(f), [])
+})
+
 test('in a group what another agent says is answered with the line only when it names this agent', opts, async t => {
   const f = await fixture(t)
   await f.start()
-  await askNew(f, 1000)
+  await letsGo(f, 1000)
   const say = (messageId: number, notNamed: string) => f.io.emit('inbound_message', {
     assistantId, chatId: 777, messageId, sender: 'assistant', senderType: 'room_agent', senderAssistantId: 7,
     text: `[BGOS Group "Team"]\nPeer (an agent in this chat) wrote the message below.\n${notNamed}\n\nI will take the first part.`,
@@ -414,7 +489,7 @@ test('in a group what another agent says is answered with the line only when it 
 
 // ── Question cards ───────────────────────────────────────────────────────────
 
-test('an answer to a question card a tool call waits on is not its result, and the owner is told', opts, async t => {
+test('an answer to a question card a tool call waits on is its result, also with /new right behind it', opts, async t => {
   const f = await fixture(t)
   await f.start()
   f.live(message(1000, 'pick one for me'))
@@ -431,19 +506,16 @@ test('an answer to a question card a tool call waits on is not its result, and t
   // The answer lands first and /new right behind it, so the call finds both.
   f.answer(asked(f).id, GREEN)
   f.live(message(f.nextId(), '/new', command))
-  const result = await waiting
-  assert.doesNotMatch(result, /green/)
-  assert.match(result, /fresh session is starting/)
-  await lineCount(f, 1)
-  await sleep(6_000) // the card tracker reads its cards every five seconds
-  assert.equal(lines(f).length, 1)
+  assert.match(await waiting, /green/)
+  await reply(f)
+  await f.until(() => existsSync(f.marker))
   await f.start()
-  await sleep(6_000)
+  await sleep(6_000) // the card tracker reads its cards every five seconds
   assert.deepEqual(f.handed(), [])
-  assert.equal(lines(f).length, 1)
+  assert.deepEqual(lines(f), [])
 })
 
-test('a wait on a question card ends with /new, and an answer given after it gets the line', opts, async t => {
+test('a wait on a question card ends with /new, and an answer given after it still reaches the session that asked', opts, async t => {
   const f = await fixture(t)
   await f.start()
   f.live(message(1000, 'pick one for me'))
@@ -453,17 +525,19 @@ test('a wait on a question card ends with /new, and an answer given after it get
   await askNew(f)
   assert.match(await waiting, /pending/)
   f.answer(asked(f).id, GREEN)
-  await lineCount(f, 1)
-  assert.doesNotMatch(words(f), /green/)
+  await f.until(() => /green/.test(words(f)))
+  assert.ok(!existsSync(f.marker))
+  await reply(f)
+  await f.until(() => existsSync(f.marker))
   await f.start()
   await sleep(6_000)
   assert.deepEqual(f.handed(), [])
-  assert.equal(lines(f).length, 1)
+  assert.deepEqual(lines(f), [])
 })
 
 // ── Permission prompts ───────────────────────────────────────────────────────
 
-test('a yes to a permission prompt becomes a no with the line while a fresh session starts, and a no stays a no', opts, async t => {
+test('a permission prompt is the owner\'s to answer until the old session has let go, which waits for the answer', opts, async t => {
   const f = await fixture(t)
   await f.start()
   const cards = () => f.rows.filter((row) => row.messageType === 'approval_request').length
@@ -477,18 +551,19 @@ test('a yes to a permission prompt becomes a no with the line while a fresh sess
   f.live(message(f.nextId(), 'yes abcde'))
   await f.until(() => f.verdicts().length === 1)
   await askNew(f)
-  const before = f.handed().length
   f.live(message(f.nextId(), 'yes fghjk'))
   await f.until(() => f.verdicts().length === 2)
-  await lineCount(f, 1)
+  await reply(f)
+  await sleep(2_500)
+  assert.ok(!existsSync(f.marker), 'one prompt is still open')
   f.live(message(f.nextId(), 'no mnpqr'))
   await f.until(() => f.verdicts().length === 3)
-  await sleep(1_000)
+  await reply(f)
+  await f.until(() => existsSync(f.marker))
   assert.deepEqual(f.verdicts(), [
-    { request_id: 'abcde', behavior: 'allow' }, { request_id: 'fghjk', behavior: 'deny' }, { request_id: 'mnpqr', behavior: 'deny' },
+    { request_id: 'abcde', behavior: 'allow' }, { request_id: 'fghjk', behavior: 'allow' }, { request_id: 'mnpqr', behavior: 'deny' },
   ])
-  assert.equal(lines(f).length, 1, 'one answer, one line')
-  assert.equal(f.handed().length, before)
+  assert.deepEqual(lines(f), [])
 })
 
 // ── Who is answered, and how often ───────────────────────────────────────────
@@ -496,7 +571,7 @@ test('a yes to a permission prompt becomes a no with the line while a fresh sess
 test('the agent\'s own words are neither answered nor handed over, a peer is answered in its thread, and two starting agents do not answer each other', opts, async t => {
   const f = await fixture(t)
   await f.start()
-  await askNew(f, 1000)
+  await letsGo(f, 1000)
   const own = { senderUserId: null, senderAssistantId: assistantId }
   f.live(
     message(f.nextId(), 'my own last word in the room', { chatId: 888, sender: 'assistant', senderType: 'room_agent', ...own }),
@@ -518,36 +593,45 @@ test('the agent\'s own words are neither answered nor handed over, a peer is ans
   assert.equal(f.posts.length, 2)
 })
 
-test('commands meanwhile: another /new and /compact get the line, /status is answered, and a guest is still refused', opts, async t => {
+test('commands meanwhile: another /new asks for the same fresh session, /status is answered, and a guest is still refused', opts, async t => {
   const f = await fixture(t)
   await f.start()
+  f.live(message(999, 'one more thing'))
+  await f.until(() => f.handed().length === 1)
   await askNew(f, 1000)
-  const pin = readFileSync(f.pin, 'utf8')
   const send = (name: string, over = {}) => f.live(message(f.nextId(), '/' + name, { ...command, commandName: name, ...over }))
   send('new')
-  await lineCount(f, 1)
-  send('compact')
-  await lineCount(f, 2)
+  await f.until(() => f.posts.length === 2)
+  assert.equal(f.posts[1], f.posts[0], 'it has what it asked for')
   send('status')
-  await f.until(() => f.posts.length === 4)
-  assert.notEqual(f.posts[3], LINE)
+  await f.until(() => f.posts.length === 3)
+  assert.match(f.posts[2]!, /0\.\d+\.\d+/)
   send('new', { senderUserId: 'guest' })
-  await f.until(() => f.posts.length === 5)
-  assert.match(f.posts[4]!, /Only the owner/)
-  assert.equal(readFileSync(f.pin, 'utf8'), pin, 'one restart at a time')
-  await f.start()
+  await f.until(() => f.posts.length === 4)
+  assert.match(f.posts[3]!, /Only the owner/)
+  await reply(f)
+  await f.until(() => existsSync(f.marker))
+  const pin = readFileSync(f.pin, 'utf8')
+  // One more, that the fresh session reads: it is new already.
+  send('new')
   await sleep(1_500)
-  assert.deepEqual(f.handed(), [])
   assert.equal(f.posts.length, 5)
+  await f.start()
+  await f.until(() => f.posts.length === 6)
+  assert.equal(f.posts[5], f.posts[0])
+  await sleep(2_500)
+  assert.equal(readFileSync(f.pin, 'utf8'), pin, 'one restart for all of them')
   assert.ok(!existsSync(f.marker))
+  assert.deepEqual(f.handed(), [])
+  assert.deepEqual(lines(f), [])
 })
 
 test('a line that could not be posted is posted by the next daemon, once for each message', opts, async t => {
   const f = await fixture(t)
   await f.start()
-  await askNew(f, 1000)
+  await letsGo(f, 1000)
   f.net.send = () => 'refused'
-  f.live(message(f.nextId(), 'one'), message(f.nextId() + 1, 'two', { chatId: 888 }))
+  f.live(message(f.nextId(), 'one', { chatId: 889 }), message(f.nextId() + 1, 'two', { chatId: 888 }))
   await sleep(1_500)
   assert.deepEqual(lines(f), [])
   await f.stop()
@@ -555,7 +639,7 @@ test('a line that could not be posted is posted by the next daemon, once for eac
   await f.start()
   await lineCount(f, 2)
   await sleep(1_500)
-  assert.deepEqual(lines(f).map(([chat]) => chat).sort(), [501, 888])
+  assert.deepEqual(lines(f).map(([chat]) => chat).sort(), [888, 889])
   assert.deepEqual(f.handed(), [])
   await f.start()
   await sleep(1_500)
@@ -568,7 +652,7 @@ test('a session that was open beside the old one leaves the channel to the fresh
   const f = await fixture(t)
   await f.start(named(ownId!))
   const other = await f.beside(named(besideId!).env)
-  await askNew(f, 1000)
+  await letsGo(f, 1000)
   // The launcher takes the request and ends the old claude. The fresh one takes a while to start.
   rmSync(f.marker, { force: true })
   await f.stop()
@@ -587,7 +671,7 @@ test('a session that was open beside the old one leaves the channel to the fresh
 test('a session opened while the fresh one starts leaves the channel to it too', { ...opts, timeout: 90_000 }, async t => {
   const f = await fixture(t)
   await f.start(named(ownId!))
-  await askNew(f, 1000)
+  await letsGo(f, 1000)
   rmSync(f.marker, { force: true })
   await f.stop()
   const other = await f.beside(named(besideId!).env)
@@ -604,7 +688,7 @@ test('when no fresh session comes the one that is open takes the channel in the 
   const brief = { BGOS_NEW_WAIT_SECONDS: '8' }
   await f.start(named(ownId!, brief))
   const other = await f.beside(named(besideId!, brief).env)
-  await askNew(f, 1000)
+  await letsGo(f, 1000)
   rmSync(f.marker, { force: true })
   await f.stop()
   await f.until(() => /promoting from passive/.test(other.log))
@@ -624,7 +708,9 @@ test('rows the session had before /new are not taken for edits of them', opts, a
   await f.until(() => old.length === 2)
   f.rows.push(message(1002, '/new', command), message(1003, 'AFTER-question'))
   f.reconnect()
-  await lineCount(f, 1)
+  await f.until(() => old.length === 3)
+  await reply(f)
+  await f.until(() => existsSync(f.marker))
   f.reconnect()
   await sleep(3_000)
   assert.deepEqual(await f.start(), [])
@@ -679,6 +765,8 @@ for (const rail of ['socket', 'poll', 'stream'] as const) {
     const f = await fixture(t, rail === 'stream')
     await signIn(f)
     if (rail === 'stream') f.io.emit('update_state', { assistantId, streamEpoch, seq: 0 })
+    f.live(message(f.nextId(), 'something to work on', { chatId: 888 }))
+    await f.until(() => f.handed().length === 1)
     await askNew(f)
     const before = f.posts.length
     const pasted = message(f.nextId(), CODE)
@@ -690,7 +778,7 @@ for (const rail of ['socket', 'poll', 'stream'] as const) {
     }
     await f.until(() => f.posts.length > before)
     assert.match(f.posts[before]!, /Signed in/)
-    assert.deepEqual(f.handed(), [])
+    assert.equal(f.handed().length, 1)
     await f.stop()
     f.rows.push(message(f.nextId(), 'after the restart'))
     const fresh = await f.start()
@@ -700,6 +788,20 @@ for (const rail of ['socket', 'poll', 'stream'] as const) {
     assert.equal(f.posts.length, before + 1, 'the used code was answered again')
   })
 }
+
+test('a code pasted once the old session has let go is kept from the fresh one too, and its owner is told', posix, async t => {
+  const f = await fixture(t)
+  await signIn(f)
+  await letsGo(f)
+  const before = f.posts.length
+  f.live(message(f.nextId(), CODE))
+  await sleep(1_000)
+  await f.start()
+  await f.until(() => f.posts.length > before)
+  assert.match(f.posts[before]!, /did not pass it on/)
+  await sleep(1_000)
+  assert.deepEqual(f.handed(), [])
+})
 
 // ── Commands and what the owner is told ──────────────────────────────────────
 
@@ -751,7 +853,7 @@ test('a cancel nobody was told of before the process ended is told by the next o
   const f = await fixture(t)
   await f.start(waitTwo)
   f.net.send = (text) => (/did not start/.test(text) ? 'refused' : 'ok')
-  await askNew(f, 1000)
+  await letsGo(f, 1000)
   await f.until(() => readFileSync(f.pin, 'utf8') === oldPin)
   await sleep(500)
   await f.stop()

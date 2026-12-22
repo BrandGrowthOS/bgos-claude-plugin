@@ -10,6 +10,7 @@ import assert from 'node:assert/strict'
 
 import {
   BUILTIN_COMMANDS,
+  isCompactCommand,
   prepareSlashCommands,
   routeSlashCommand,
   shouldSkipForwardedSlashCommand,
@@ -93,6 +94,23 @@ test('compact routes to the daemon for both transports and never constructs a di
     })
     assert.equal('delivery' in result, false)
   }
+})
+
+test('isCompactCommand says what the route says, for each way to write it and for what is no /compact', () => {
+  for (const payload of [
+    { messageType: 'slash_command', commandName: 'compact' },
+    { messageType: 'slash_command', commandName: '/Compact' },
+    { message_type: 'slash_command', command_name: 'compact' },
+    { message_type: 'slash_command', text: '/compact now' },
+    { messageType: 'slash_command', commandName: 'new' },
+    { messageType: 'slash_command', commandName: 'help', text: '/compact' },
+    { messageType: 'text', text: '/compact' },
+    {},
+  ]) {
+    assert.equal(isCompactCommand(payload), route(payload).kind === 'compact', JSON.stringify(payload))
+  }
+  assert.equal(isCompactCommand({ message_type: 'slash_command', text: '/compact now' }), true)
+  assert.equal(isCompactCommand(null), false)
 })
 
 test('ordinary channel text never enters slash dispatch', () => {

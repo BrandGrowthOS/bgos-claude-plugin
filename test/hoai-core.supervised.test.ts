@@ -82,7 +82,8 @@ test('supervised expect script: fail-count settle first, then spawn, trap, the s
   assert.match(pre, /set hoai_extra_settle 0/)
   assert.match(pre, /open "\$hoai_statedir\/failcount"/)
   assert.match(pre, /\$hoai_fails >= 5 \? 10 : 2 \* \$hoai_fails/)
-  assert.ok(pre.indexOf('spawn claude') < pre.indexOf('trap '), 'trap after spawn, before the block')
+  const trapAt = pre.indexOf('trap {catch {exec kill [exp_pid]}')
+  assert.ok(trapAt > 0 && pre.indexOf('spawn claude') < trapAt, 'trap after spawn, before the block')
   // The tail presses nothing, writes the measured outcome, and stops on every failure by name.
   assert.doesNotMatch(tail, /\bsend\b/)
   assert.match(tail, /open "\$hoai_statedir\/launch-status" w/)
