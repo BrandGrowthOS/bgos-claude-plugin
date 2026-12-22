@@ -14,6 +14,16 @@ On Windows the setup script no longer requires `-PairCode`: with no code anywher
 
 The plugin's `package.json` now says that it reads the code this way, with `"pairCodeFromEnv": true`. An installer can look for that before it starts the plugin, and put the code on the command line only for a plugin that does not say so.
 
+## 0.92.73
+
+An agent that is never idle now still loads its plugin update. An update that has waited 6 hours (2 hours between 01:00 and 06:00 on that computer) restarts the agent between turns, never in the middle of one, and messages that arrive meanwhile are delivered after it.
+
+An update that has waited past its deadline is now more careful about the moment it restarts an agent. A turn that is still running a long command is never cut, however long it has been quiet. A message that arrives, or a turn that starts, while the update is getting ready now holds it, and so does a Restart someone asked for meanwhile.
+
+On a computer where the Helper keeps agents running, an update restart at the deadline now follows the same steps as the agent's own update: one agent at a time, the first one tries the new version before the others, a version that failed on this computer is never used again, and a version that does not work goes back to the one before by itself. An agent that does not answer within two minutes of such a restart holds the new version back on that computer for a day, then it is tried again; if it does not answer the second time either, the version is held there for good. An agent whose new version starts working meanwhile lets the others follow at once. An update restart no longer uses up the time the Helper needs to restart an agent that stopped answering. An agent on an older version that may still have a question open waits ten quiet minutes, as before.
+
+Pressing Restart for an agent right after an update restart that did not work now restarts it. The app used to say the agent had just been restarted.
+
 ## 0.92.72
 
 After a usage limit, an agent now carries on by itself once the Claude login on its computer changes. It used to sit idle at its prompt until its owner wrote again. About half a minute after the new login, the agent gets one card, once for that login, from the connector that holds its channel. No window is touched, and nothing of the login leaves the agent's own state folder except a one way name.

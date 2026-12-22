@@ -895,7 +895,8 @@ import {
 } from './lib/attach-scope.mjs'
 import { evaluateMarketplaceAttach } from './lib/marketplace-attach.js'
 import { installWatcherBundle, nodeExec } from './lib/watcher-bundle.mjs'
-import { listProcesses } from './lib/process-tree.mjs'
+import { listProcesses, readProcessCwds } from './lib/process-tree.mjs'
+import { STOPPED_JOBS_FILE_NAME, deadlineAtMs, parseStoppedJobs, stoppedJobsNotice } from './lib/update-deadline.mjs'
 import {
   drawCatchupDelayMs,
   drawReconnectBaseDelayMs,
@@ -17505,6 +17506,19 @@ function updateReadinessSnapshot(): UpdateReadiness {
               pathJoin(import.meta.dir, '.git', AUTO_UPDATE_SAFETY_FILE),
             ).disabled)),
     pendingRestartVersion: daemonPendingRestartVersion(state),
+    // How long the newest build has waited here, when the update deadline lets it go, and why it waits now.
+    ...updateWaitReadiness(),
+  }
+}
+
+/** The idle update's wait for the heartbeat (lib/idle-update.mjs waitState); nothing while no build is staged. */
+function updateWaitReadiness(): Pick<UpdateReadiness, 'pendingSince' | 'deadlineAt' | 'waitReason'> {
+  try {
+    const wait = idleUpdate?.waitState() ?? null
+    if (!wait) return {}
+    return { pendingSince: wait.since, deadlineAt: wait.deadlineAt, waitReason: wait.reason }
+  } catch {
+    return {}
   }
 }
 
@@ -17703,6 +17717,10 @@ const agentStatePublisher = new AgentStatePublisher({
     // binding chain proved (a reply marker, the CLI assigned id) does. A
     // session whose SessionEnd was consumed is not live, and is not named.
     sessionId: (hookEndedSessionId === null ? liveSessionId : null) ?? agentTranscript().sessionId,
+    // The watcher's update deadline (lib/update-deadline.mjs) never restarts an agent with updates off, or with a
+    // question of its own still open: the same readers this daemon's idle update uses.
+    autoUpdateEnabled: autoUpdateEnabledNow(),
+    openAsks: idleOpenAsks(Date.now()),
   }),
 })
 
@@ -18156,6 +18174,44 @@ async function catchUpBrain(why: string): Promise<void> {
     actOnBrainFrame(decision.frame, 'brain caught up')
   } catch (err) {
     log(`brain catch up (${why}): not read (${String(err).slice(0, 120)})`)
+  }
+}
+
+/**
+ * After a restart at the update deadline (lib/update-deadline.mjs): the watcher or the idle update wrote down each
+ * background job the restart ended. Its agent is told once, in its first wake, which they were and where they ran,
+ * so it starts the ones it still needs again. Only the pairing lock holder tells, and the record is spent once the
+ * card is sent; one that is not this agent's, malformed or too old is spent unsaid.
+ */
+let stoppedJobsTold = false
+function tellStoppedJobs(): void {
+  try {
+    if (stoppedJobsTold || !lockHeld) return
+    const dir = agentStateDir(homedir(), ASSISTANT_ID)
+    if (!dir) return
+    const path = pathJoin(dir, STOPPED_JOBS_FILE_NAME)
+    const raw = readTextOrNull(path)
+    if (raw === null) return
+    stoppedJobsTold = true
+    const spend = () => {
+      try {
+        rmSync(path, { force: true })
+      } catch {
+        // A record left behind is read again by the next daemon: told twice, never lost.
+      }
+    }
+    const record = parseStoppedJobs(raw, { assistantId: String(ASSISTANT_ID), now: Date.now() })
+    const content = record ? stoppedJobsNotice(record) : null
+    if (!record || !content) {
+      spend()
+      return
+    }
+    log(`update deadline: the restart stopped ${record.jobs.length} background job${record.jobs.length === 1 ? '' : 's'}; telling the agent which`)
+    void channelNotify(() => ({ content, meta: { event_type: 'jobs_stopped', ts: new Date().toISOString() } }))
+      .then(spend)
+      .catch((err) => log(`update deadline: the stopped jobs notice was not delivered: ${err}`))
+  } catch (err) {
+    log(`update deadline: the stopped jobs record was not read: ${String(err).slice(0, 120)}`)
   }
 }
 
@@ -22426,6 +22482,10 @@ async function main(): Promise<void> {
       claudePid: () => agentClaudePid(),
       sessionId: async () => readTextOrNull(pathJoin(stateDir, SESSION_ID_FILE_NAME))?.trim() || null,
       listProcesses: () => listProcesses({ platform: process.platform, exec: nodeExec(), env: process.env }),
+      // The update deadline: the folder each background job runs in (recorded before a deadline restart ends it),
+      // and this computer's hour (the night bound is shorter).
+      processCwds: async (pids: number[]) => (await readProcessCwds({ platform: process.platform, exec: nodeExec(), pids })).cwds,
+      localHour: () => new Date().getHours(),
       launcher: () => readLauncherClaim({ stateDir, fs, alive: defaultPidAlive }),
       unattendedInputs: () => readUnattendedInputs({ platform: process.platform, home: homedir(), assistantId: ASSISTANT_ID, stateDir, fs }),
       personAttached: () => {
@@ -23383,6 +23443,9 @@ async function main(): Promise<void> {
     // and never finished.
     startupCompleteAtMs = Date.now()
     log('startup complete: polling armed, message delivery is live')
+    // A restart at the update deadline ended this agent's background jobs: tell it which, once, now that a card
+    // reaches it.
+    tellStoppedJobs()
 
     // This version started and reached live delivery, so it is the one to name if a later release has
     // to be recalled. A few bytes, deliberately NOT a copy of the payload: one cache generation is
