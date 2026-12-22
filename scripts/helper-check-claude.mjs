@@ -59,6 +59,11 @@ const TCL_TIMEOUT_MS = 60_000
 const KEEPER_ANSWER_MS = 20_000
 /** How long a stopped program gets to end, before the stop is made sure of (SIGKILL) and then said to have failed. */
 const STOP_WAIT_MS = 5_000
+/** The longest one start is walked, keys and waits and all. A start and its keys take well under a minute. Even if
+ *  every walk of a run (six at most) never came to rest, they would end here in nine minutes, leaving the rest of the
+ *  run its time inside the 900 s the weekly run is given: its line says so, instead of the run being ended from
+ *  outside with none. */
+const WALK_MAX_MS = 90_000
 
 /** How processes are started and signalled: the real ones unless a test passes its own. */
 const REAL_SYS = { spawn, spawnSync, kill: (pid, sig) => process.kill(pid, sig) }
@@ -571,14 +576,16 @@ export async function runSteps({ steps, approve, proc, stopWaitMs = STOP_WAIT_MS
  * part before the first key and one after each, proc.parts) and the keys sent, send the key it names, and again until
  * it names none. It may ask to wait for more first (`waitMs`, counted from the last key, or from the start). A key
  * goes only to the program this check started, only while it is still that program, and only on the screen just read:
- * one that changed meanwhile is read again. At the end the program is stopped, as in runSteps.
- * @param {{ proc: any, maxKeys?: number, stopWaitMs?: number,
+ * one that changed meanwhile is read again. The walk ends by itself after `maxMs` (WALK_MAX_MS) and says so. At the
+ * end the program is stopped, as in runSteps.
+ * @param {{ proc: any, maxKeys?: number, stopWaitMs?: number, maxMs?: number, now?: () => number,
  *   next: (parts: { t: number, text: string }[][], keys: string[]) => Promise<{ next: string | null, waitMs?: number }> }} p
  * @returns {Promise<{ keys: string[], parts: { t: number, text: string }[][], said: any, stop: string | null,
  *   started: { pid: number, start: string } | null, left: string | null }>} `said`: what `next` said last; `stop`: why
  *   the walk ended early, or null
  */
-export async function runWalk({ proc, next, maxKeys = MAX_KEYS, stopWaitMs = STOP_WAIT_MS }) {
+export async function runWalk({ proc, next, maxKeys = MAX_KEYS, stopWaitMs = STOP_WAIT_MS, maxMs = WALK_MAX_MS, now = Date.now }) {
+  const until = now() + maxMs
   const keys = []
   let parts = []
   let said = null
@@ -590,6 +597,11 @@ export async function runWalk({ proc, next, maxKeys = MAX_KEYS, stopWaitMs = STO
   const guard = stillOurs(proc)
   try {
     while (stop === null) {
+      // A start that keeps painting, with no key to send, would be read on for ever: the walk has an end of its own.
+      if (now() >= until) {
+        stop = `the start had not come to rest after ${Math.round(maxMs / 1000)} s`
+        break
+      }
       await guard()
       const read = await proc.read(guard, how)
       how = { words: false, maxMs: KEY_MAX_MS }

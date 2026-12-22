@@ -1308,11 +1308,22 @@ function lowestWords(rows) {
  * check could not bring it up.
  * @param {{ job: string, start: string, name: string, shows: RegExp, right: RegExp }} question
  * @param {{ size: readonly number[], keys: string[], parts: { t: number, text: string }[][], unready: string | null,
- *   stop: string | null, started: { pid: number } | null, left: string | null, live: boolean, saw: string }} start
- *   `live`: the Helper's own reader took what stood there at the end for a running session; `saw`: what it said
+ *   stop: string | null, started: { pid: number } | null, left: string | null, live: boolean, saw: string,
+ *   refused?: string[] }} start
+ *   `live`: the Helper's own reader took what stood there at the end for a running session; `saw`: what it said;
+ *   `refused`: the hosts the stand in's proxy turned away during the start
  * @param {string[]} [words] what else the question's screen must say
  */
 export function questionVerdict(question, start, words = []) {
+  const verdict = verdictOn(question, start, words)
+  // For whoever looks after the check (never the one line: these jobs have words of their own there): the hosts this
+  // start tried to reach past the stand in. The refusing proxy turned each away, so nothing reached them.
+  const hosts = [...new Set(start.refused ?? [])]
+  return hosts.length ? { ...verdict, why: `${verdict.why}; the refusing proxy was asked for ${hosts.join(', ')}` } : verdict
+}
+
+/** questionVerdict without what the proxy refused. */
+function verdictOn(question, start, words) {
   if (start.left) return leftRunning(start.started, start.left)
   if (start.unready) return toConfirm(`Claude Code did not get as far as ${question.name} (${start.unready})`)
   const taken = choices(start).find((c) => question.shows.test(c.screen))
@@ -2033,6 +2044,10 @@ export function claudeDeps({ run, command, platform, base, made, tcl, sources, h
   const blockNext = (t, login) => async (parts, keys) => {
     const said = parseWalkOutput(await run.runTcl(tcl, walkReplay(sources.block, { parts, keys, login }), t.root, envFor(t)))
     if (said.outcome === 'error') throw new Error(`the gate block stopped on this start (${clip(said.words, 160)})`)
+    // Walked again on more of the same start, the block went another way on a screen this walk had answered: the
+    // replay did not hold, which is the check's own trouble and says nothing of the Helper. The walk stops there.
+    const other = /^not-as-before:(.*)$/.exec(said.next ?? '')
+    if (other) throw new Error(`the check's replay of the gate block went another way on a screen it had answered (${other[1]} there now)`)
     return { ...said, waitMs: said.since + LOOK_ON_MS }
   }
   // The Helper's limit reader on the rows of the usage limit menu: one Enter where it would press, and no other key.
@@ -2150,7 +2165,7 @@ export function claudeDeps({ run, command, platform, base, made, tcl, sources, h
           walk,
           runs: (file, runEnv) => run.execCollect(file, [], { env: runEnv, cwd: t.project, timeoutMs: 10_000 }),
         })
-        if (stillRuns.left || start.unready) return { ...none, ...stillRuns, unready: start.unready }
+        if (stillRuns.left || start.unready) return { ...none, ...stillRuns, unready: start.unready, asked: [...stand.asked], refused: [...stand.refused] }
         const walked = await walk(start.args, start.env, name === 'limit' ? menuNext(size) : blockNext(t, start.login))
         writeJson(join(t.root, 'walk.json'), { name, size, keys: walked.keys, parts: walked.parts, said: walked.said })
         const said = walked.said ?? {}
@@ -2159,6 +2174,9 @@ export function claudeDeps({ run, command, platform, base, made, tcl, sources, h
           ...none,
           ...walked,
           ...(stillRuns.left ? stillRuns : {}),
+          // What the stand in was asked, and every host its proxy refused: what this start tried to reach elsewhere.
+          asked: [...stand.asked],
+          refused: [...stand.refused],
           live: name === 'limit' || said.outcome === 'live',
           saw: name === 'limit' ? `the Helper's limit reader says ${said.reading?.reason ?? 'nothing'}` : `the gate block ended ${said.outcome ?? 'nothing'}${answered}`,
         }

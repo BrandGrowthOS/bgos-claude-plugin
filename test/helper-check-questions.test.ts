@@ -206,6 +206,20 @@ test('a walk reads again when the screen changed under a key, waits on while its
   assert.match((await runWalk({ proc: busy, next: async () => ({ next: 'enter' }) })).stop, /^no key was sent: the screen changed/)
 })
 
+test('a walk has an end of its own: a start that keeps painting with no key to send is stopped when its time is up, and says so', async () => {
+  let clock = 0
+  const lively = fakeStart(['session'])
+  // Something new after every wait, for good: only the walk's own time can end it. (The fake gives up at last, so a
+  // walk without an end of its own fails below instead of running for ever.)
+  lively.more = async (ms: number) => (lively.log.push(`more:${ms}`), (clock += ms), clock < 100_000_000)
+  const out = await runWalk({ proc: lively, next: async () => ({ next: null, waitMs: 9_000 }), maxMs: 60_000, now: () => clock })
+  assert.equal(out.stop, 'the start had not come to rest after 60 s')
+  assert.equal(lively.log.filter((x) => x === 'more:9000').length, 7)
+  assert.deepEqual(lively.log.slice(-2), ['stop', 'close'])
+  // Its job is not checked, never failed: it says nothing of the Helper.
+  assert.deepEqual(questionVerdict(question('channels'), asked('channels', { stop: out.stop })), { ok: false, unrun: true, why: 'could not run: the start had not come to rest after 60 s', plain: undefined })
+})
+
 test('a walk touches only the program this check started, and says so when it is gone, will not end or closed its input', async () => {
   const gone = fakeStart(['warning', 'question'], { goneAfter: 1 })
   const out = await runWalk({ proc: gone, next: async () => ({ next: 'enter' }) })
@@ -727,9 +741,10 @@ test('a Node too old for the check is said first, with the version it needs, and
 // -- the command's own starts, on recording fakes ----------------------------------------------------------------------
 
 /** claudeDeps on fakes that write down what each start would be given. The gate block's Tcl is a fake too: Enter on
- *  the first screen, then `after` (it ends live unless a test says otherwise). */
+ *  the first screen, then `after` (it ends live unless a test says otherwise). With `realWalk` the walk is the real
+ *  one, on the recorded screens one part each, whose press sends no key that is not one, as a real start's. */
 type LoginRead = { read: boolean; signedIn?: boolean }
-function askingDeps(platform: string, { login = { read: true, signedIn: false } as LoginRead, json = '{"loggedIn": false, "authMethod": "none"}', start = 'channels', binRuns = true, parts = null, after = 'next= outcome=live answered=channels since=2000 words=\n' }: { login?: LoginRead; json?: string; start?: string; binRuns?: boolean; parts?: { t: number; text: string }[][] | null; after?: string } = {}) {
+function askingDeps(platform: string, { login = { read: true, signedIn: false } as LoginRead, json = '{"loggedIn": false, "authMethod": "none"}', start = 'channels', binRuns = true, parts = null, after = 'next= outcome=live answered=channels since=2000 words=\n', traffic = { asked: [] as string[], refused: [] as string[] }, realWalk = false }: { login?: LoginRead; json?: string; start?: string; binRuns?: boolean; parts?: { t: number; text: string }[][] | null; after?: string; traffic?: { asked: string[]; refused: string[] }; realWalk?: boolean } = {}) {
   const calls: string[] = []
   const prints: Record<string, string>[] = []
   const walks: { env: Record<string, string>; size: number[]; args: string[]; said: unknown }[] = []
@@ -744,11 +759,17 @@ function askingDeps(platform: string, { login = { read: true, signedIn: false } 
       if (!binRuns && /[\\/]bin[\\/](?:git|ssh)$/.test(file)) return { code: 126, stdout: '', stderr: 'Permission denied', timedOut: false }
       return { code: 1, stdout: json, stderr: '', timedOut: false }
     },
-    standIn: async (kind: string) => (calls.push(`standIn ${kind}`), { url: 'http://127.0.0.1:1', proxy: 'http://127.0.0.1:2', asked: [], models: ['claude-x'], refused: [], resetsAtMs: null, close: async () => { calls.push('close') } }),
+    standIn: async (kind: string) => (calls.push(`standIn ${kind}`), { url: 'http://127.0.0.1:1', proxy: 'http://127.0.0.1:2', asked: [...traffic.asked], models: ['claude-x'], refused: [...traffic.refused], resetsAtMs: null, close: async () => { calls.push('close') } }),
     printTurn: async (p: { env: Record<string, string> }) => (calls.push('print'), prints.push(p.env), { out: '', code: 0, timedOut: false }),
     walk: async (p: { env: Record<string, string>; size: number[]; args: string[]; next: (parts: unknown, keys: string[]) => Promise<unknown> }) => {
       calls.push('walk')
       const rec = parts ? { keys: [], parts } : recorded[start]
+      if (realWalk) {
+        const proc = fakeStart(texts(rec.parts))
+        const press = proc.press
+        proc.press = async (screen: unknown, key: string) => (['enter', 'up', 'down'].includes(key) ? press(screen, key) : { sent: false, why: `there is no such key here: ${JSON.stringify(key)}` })
+        return runWalk({ proc, next: p.next, stopWaitMs: 100 })
+      }
       const said = await p.next(rec.parts.slice(0, 1), [])
       walks.push({ env: p.env, size: p.size, args: p.args, said })
       return { keys: rec.keys, parts: rec.parts, said: await p.next(rec.parts, rec.keys), stop: null, started: { pid: 9 }, left: null }
@@ -809,6 +830,36 @@ test('a start the Helper answers with the right key fails its job when the gate 
   assert.equal(v('channels').ok, false)
   assert.match(v('channels').why, /^a session is up, and the Helper does not take it for one \(the gate block ended no-live-marker after it answered channels\)/)
   assert.equal(result.code, 1)
+})
+
+test('a question\'s start keeps what the stand in was asked and what its proxy turned away, and its verdict names the hosts turned away', async () => {
+  const traffic = { asked: ['POST /v1/messages', 'GET /api/eval/sdk-x'], refused: ['github.com:443', 'downloads.claude.ai:443', 'github.com:443'] }
+  const { deps } = askingDeps('linux', { traffic })
+  const start = await deps.ask('channels')
+  assert.deepEqual([start.asked, start.refused], [traffic.asked, traffic.refused])
+  const { v } = await checkAsking(['channels'], {}, { ask: deps.ask })
+  assert.equal(v('channels').ok, true)
+  assert.match(v('channels').why, /^the Helper takes "1\. I am using this for local development"; the refusing proxy was asked for github\.com:443, downloads\.claude\.ai:443$/)
+  // A start that tried to reach nothing else says nothing of it.
+  const quiet = await checkAsking(['channels'], {}, { ask: askingDeps('linux').deps.ask })
+  assert.doesNotMatch(quiet.v('channels').why, /refusing proxy/)
+})
+
+test('a replay that goes another way on a screen it had answered is the check\'s own trouble: the walk stops there, and the line names the check, not the Helper', async () => {
+  // Walked again on more of the start, the block now says Down on the warning it had sent Enter on. The real walk, on
+  // the recorded screens, sends no such note as a key, and the job is not checked instead of failed.
+  const { deps } = askingDeps('linux', { realWalk: true, after: 'next=not-as-before:down outcome=waiting answered= since=900 words=\n' })
+  const start = await deps.ask('channels')
+  assert.deepEqual(start.keys, ['enter'])
+  assert.equal(start.stop, "the check could not go on: the check's replay of the gate block went another way on a screen it had answered (down there now)")
+  const { result, v } = await checkAsking(['channels'], {}, { ask: deps.ask })
+  assert.deepEqual([v('channels').ok, v('channels').unrun], [false, true])
+  assert.match(v('channels').why, /^could not run: the check could not go on: the check's replay of the gate block went another way/)
+  assert.match(result.line, /the check itself could not try this here, which says nothing about your agents/)
+  assert.doesNotMatch(result.line, /failed/)
+  // The same real walk with the block's own end, as a start normally goes: one Enter, and a pass.
+  const plain = await askingDeps('linux', { realWalk: true }).deps.ask('channels')
+  assert.deepEqual([plain.keys, plain.stop, plain.live], [['enter'], null, true])
 })
 
 test('the usage limit menu gets its one Enter only where the Helper\'s limit reader would press it', async () => {
