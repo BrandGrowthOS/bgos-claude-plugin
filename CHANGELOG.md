@@ -12,7 +12,7 @@ HOAI also no longer presses Enter after an arrow key when it cannot see on the s
 
 Those questions, and the development channels warning, are now read whole too. HOAI used to look for one word, "safety" or "Bypass", anywhere on the screen. A folder with that word in its name, or an old chat that said it, could make HOAI say Yes to a different question: files from outside the folder, a command it should not ask about again, even paid usage credits. Now HOAI presses a key only when the whole question on the screen is one it knows. It leaves every other question to you.
 
-The weekly Helper check is more careful about its own faults. A start that never settles now ends after a minute and a half with a line that says so, and when the check's own replay of the Helper's answers goes wrong, the line says the check could not try it instead of blaming the Helper.
+The weekly Helper check is more careful about its own faults. A start that never settles now ends after a minute and a half with a line that says so, and when the check's own replay of the Helper's answers goes wrong, the line says the check could not try it instead of blaming the Helper. The Claude Code it starts also no longer fetches its plugin shop from the internet.
 
 ## 0.92.72
 

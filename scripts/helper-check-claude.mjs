@@ -199,6 +199,9 @@ export function cleanEnv({ t, claudeDir, platform = process.platform, from = pro
   env.DISABLE_TELEMETRY = '1'
   env.DISABLE_ERROR_REPORTING = '1'
   env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
+  // Claude Code fetches its own plugin shop at a start past its first run, with git over ssh as well: no proxy sees
+  // that one, and the switch above does not stop it.
+  env.CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL = '1'
   return env
 }
 

@@ -64,6 +64,12 @@
  *             Continue and don't ask again, Go Back) or no answer fails the job; with the right picks, the words the
  *             account rule compares each row with are looked up, and the job stays to confirm.
  *
+ * THE INTERNET. Only the two first run screens (theme, login) need it: a Claude Code that was never set up asks
+ * api.anthropic.com and platform.claude.com first whether they can be reached, and closes when they cannot. Without them
+ * those two jobs read "closed by itself as soon as the check started it" and count as not checked, which says nothing
+ * about the Helper. No other start of this check asks for a host outside this computer: updates, telemetry and Claude
+ * Code's own plugin shop are switched off (cleanEnv).
+ *
  * Nothing here signs in anywhere or reads a credential. Every login a start or a turn carries is made up by this check:
  * it is nobody's and works nowhere, and it stays in the throwaway folder. Its requests go to the stand in, and every
  * other host such a Claude Code tries goes to a proxy on this computer that refuses it.

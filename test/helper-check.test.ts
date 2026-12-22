@@ -782,13 +782,13 @@ test('the account read passes only on a read that answered and still carries the
 
 /** The only variables a throwaway run may carry, per platform. Anything else reaching it is a leak. */
 const WIN_KEYS = [
-  'APPDATA', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'CLAUDE_CONFIG_DIR', 'ComSpec', 'CommonProgramFiles', 'DISABLE_AUTOUPDATER',
+  'APPDATA', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL', 'CLAUDE_CONFIG_DIR', 'ComSpec', 'CommonProgramFiles', 'DISABLE_AUTOUPDATER',
   'DISABLE_ERROR_REPORTING', 'DISABLE_TELEMETRY', 'HOME', 'LOCALAPPDATA', 'NUMBER_OF_PROCESSORS', 'OS', 'PATH', 'PATHEXT',
   'PROCESSOR_ARCHITECTURE', 'PSModulePath', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'SystemDrive',
   'SystemRoot', 'TEMP', 'TMP', 'USERPROFILE', 'windir',
 ]
 const POSIX_KEYS = [
-  'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'CLAUDE_CONFIG_DIR', 'DISABLE_AUTOUPDATER', 'DISABLE_ERROR_REPORTING', 'DISABLE_TELEMETRY',
+  'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL', 'CLAUDE_CONFIG_DIR', 'DISABLE_AUTOUPDATER', 'DISABLE_ERROR_REPORTING', 'DISABLE_TELEMETRY',
   'HOME', 'LANG', 'PATH', 'TERM', 'TMPDIR', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME',
 ]
 /** What a turn sent to the stand in for Claude's API carries on top (Windows names are one case only). */
@@ -893,6 +893,23 @@ function recordingDeps(
   })
   return { deps, seen, calls }
 }
+
+test('no Claude Code this check starts fetches its plugin shop on its own: the switch that stops it is on for every start, the painted ones too', async () => {
+  // Without it a pre-seeded start calls downloads.claude.ai and runs git over ssh to github.com, which no proxy sees.
+  const SWITCH = 'CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL'
+  const t = { root: '/t', home: '/t/home', config: '/t/config', tmp: '/t/tmp', project: '/t/project' }
+  for (const platform of ['win32', 'linux', 'darwin']) assert.equal(cleanEnv({ t, claudeDir: '/opt/claude', platform, from: {} })[SWITCH], '1', platform)
+  const { deps, seen } = recordingDeps('linux')
+  await deps.version()
+  await deps.status()
+  for (const scene of ['first-run', 'trust', 'bypass', 'preseed']) await deps.paint(scene, ['read'], {})
+  await deps.printTurns()
+  await deps.served('expired')
+  await deps.served('limit')
+  const starts = seen.filter(({ what }) => !what.startsWith('standIn'))
+  assert.equal(starts.filter(({ what }) => what === 'paint').length, 4)
+  assert.deepEqual(starts.filter(({ env }) => env[SWITCH] !== '1').map(({ what }) => what), [])
+})
 
 test('every Claude Code the command starts gets only the named variables, whatever the shell running it holds', async () => {
   const planted: Record<string, string> = {
