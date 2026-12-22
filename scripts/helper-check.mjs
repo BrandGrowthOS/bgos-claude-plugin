@@ -672,11 +672,11 @@ export function readEnvelopeWords(src) {
   return { kinds, resetPath: reset.slice(1, 4) }
 }
 
-/** The words bin/win32-accept-dev-channels.ps1 waits for before its one Enter. */
-export function readWin32Marker(src) {
-  const m = /\[string\]\$Marker\s*=\s*'([^']+)'/.exec(src)
-  if (!m) throw new Error('bin/win32-accept-dev-channels.ps1 has no marker')
-  return m[1]
+/** The rows bin/win32-accept-dev-channels.ps1 reads the dev channels warning by: its heading and its two options. */
+export function readWin32Gate(src) {
+  const m = /@\{ name = 'channels'; keep = '([^']+)'; next = '([^']+)'; under = '[^']+'; heading = '([^']+)' \}/.exec(src)
+  if (!m) throw new Error('bin/win32-accept-dev-channels.ps1 does not know the dev channels warning')
+  return [m[3], m[1], m[2]]
 }
 
 /** The keys lib/claude-subscription-status.mjs reads from `claude auth status --json`. */
@@ -711,7 +711,7 @@ export function wordsJobs(sources) {
   return [
     { id: 'account', fragments: accountRuleWords(sources.block, gate, 'account') },
     { id: 'copy', fragments: accountRuleWords(sources.block, gate, 'copy') },
-    { id: 'channels', fragments: [...regexFragments(gate.footer), ...rowsOf('channels'), [readWin32Marker(sources.win32Gate)]] },
+    { id: 'channels', fragments: [...regexFragments(gate.footer), ...rowsOf('channels'), ...bare(readWin32Gate(sources.win32Gate))] },
     { id: 'resume', fragments: [...regexFragments(gate.footer), ...rowsOf('resume'), ...rowsOf('conversation')] },
     {
       id: 'limit',
@@ -1927,7 +1927,7 @@ export async function runCheck({ only = null, sources, claude, tcl = null, deps 
     for (const question of notStarted || !deps?.ask ? [] : QUESTIONS.filter((q) => q.job === job.id)) {
       try {
         if (question.start !== 'limit' && !tcl) said.push(NO_TCL)
-        else said.push(questionVerdict(question, await askOnce(question.start), question.job === 'channels' ? [readWin32Marker(sources.win32Gate)] : []))
+        else said.push(questionVerdict(question, await askOnce(question.start), question.job === 'channels' ? readWin32Gate(sources.win32Gate) : []))
       } catch (error) {
         said.push(couldNot(`could not run: ${clip(error?.message ?? error, 160)}`))
       }

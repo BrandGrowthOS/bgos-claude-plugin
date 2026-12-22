@@ -14,10 +14,15 @@
 # How: hoai-core spawns this helper right after spawning claude, hidden, with
 # the pid of the console they share. The helper attaches to that console,
 # polls the visible screen buffer, and injects a single Enter key event ONLY
-# once the gate's marker text is on screen. It never presses blindly: the
+# once the gate itself is on screen, read whole (QuestionShown): its heading,
+# the marker on "1. I am using this for local development", "2. Exit" under it
+# and the footer last, twice in a row half a second apart. Until 0.92.75 the
+# heading's words were enough, wherever they stood: in an old chat, say, above
+# another question. It never presses blindly: the
 # bypass-permissions warning (default "No, exit") is suppressed by the
-# settings file and this helper does not touch it. If the marker never shows
-# (a newer CLI stopped prompting), it exits quietly after the timeout.
+# settings file and this helper does not touch it. If the gate never shows
+# (a newer CLI stopped prompting, or words it otherwise), it exits quietly
+# after the timeout.
 #
 # THE OLD CHAT QUESTION. An agent that comes back to a long, old chat is asked
 # about it right after the gate. Recorded on Linux with Claude Code 2.1.351 to
@@ -36,8 +41,8 @@
 # a second apart: the last marked row is the row that keeps the chat, those
 # words exactly; the form's other option is the row under it; the footer is the
 # last row, with nothing but the rest of the form's own rows above it (another
-# screen may stand there, under a quote of the question in the old chat); and in
-# the second form "Resume this conversation?" stands above them. Never a digit
+# screen may stand there, under a quote of the question in the old chat); and
+# the form's own heading stands above them. Never a digit
 # and never an arrow: a marker on another row, other words, or no footer under
 # them get nothing, and the question waits for a person as before. The watch ends with no line in the log once the session is up (its
 # last row says "bypass permissions on") or the launcher whose console this is
@@ -59,7 +64,6 @@
 param(
   [Parameter(Mandatory = $true)][int]$ConsolePid,
   [int]$TimeoutSeconds = 120,
-  [string]$Marker = 'Loading development channels',
   [string]$LogFile = '',
   [int]$OldChatSeconds = 60
 )
@@ -125,8 +129,12 @@ $attachedNoted = Note "attached"
 $GENERIC_RW = [uint32]3221225472; $SHARE_RW = [uint32]3; $OPEN_EXISTING = [uint32]3
 $in = [HoaiConsole]::CreateFileW('CONIN$', $GENERIC_RW, $SHARE_RW, [IntPtr]::Zero, $OPEN_EXISTING, 0, [IntPtr]::Zero)
 
-# The visible screen: up to 40 lines above the cursor, each ended by a line feed;
-# "" when it cannot be read. CONOUT$ is opened again on EVERY read: the TUI
+# The screen, from 40 lines above the cursor down to the last visible one, each
+# line ended by a line feed; "" when it cannot be read. Claude Code leaves the
+# cursor on the row its marker is on, so a question's other option and its
+# footer stand BELOW the cursor (on every screen recorded in test/fixtures): a
+# read that stops at the cursor, as this one did until 0.92.75, never sees them.
+# CONOUT$ is opened again on EVERY read: the TUI
 # switches to an alternate screen buffer after start, and a handle opened before
 # that switch keeps reading the old buffer, where the gate never appears.
 function ScreenText {
@@ -136,8 +144,9 @@ function ScreenText {
     if (-not [HoaiConsole]::GetConsoleScreenBufferInfo($out, [ref]$info)) { return '' }
     $w = [int]$info.Size.X
     $top = [Math]::Max(0, [int]$info.Cursor.Y - 40)
+    $bottom = [Math]::Max([int]$info.Cursor.Y, [int]$info.Win.B)
     $text = New-Object System.Text.StringBuilder
-    for ($y = $top; $y -le [int]$info.Cursor.Y; $y++) {
+    for ($y = $top; $y -le $bottom; $y++) {
       $buf = New-Object System.Text.StringBuilder $w
       $pos = New-Object HoaiConsole+COORD; $pos.X = 0; $pos.Y = [int16]$y
       $read = [uint32]0
@@ -176,34 +185,43 @@ function ScreenRows([string]$text) {
   return $rows
 }
 
-# THE OLD CHAT QUESTION's two forms, as recorded: the row that keeps the chat,
-# the start of the other option's row right under it, all the rows from there to
-# the footer when they are more than one (a third option, or the end of the second
-# one's description in a narrow window), and the heading of the form that has one
-# of its own.
-$OldChatForms = @(
-  @{ name = 'summary'; keep = '1. Resume from summary (instant, recommended)'; next = '2. Resume full session as-is'; under = '2. Resume full session as-is 3. Don''t ask again'; heading = '' },
-  @{ name = 'conversation'; keep = '1. Resume'; next = '2. Start a new conversation'; under = '2. Start a new conversation Claude can look this one up if you refer to it later'; heading = 'Resume this conversation?' }
+# The questions this helper answers, the gate and the old chat question's two
+# forms, as recorded: the row Enter goes to, the other option's row right under
+# it, all the rows from there to the footer when they are more than that (a third
+# option, or the second one's description, which a narrow window wraps), and the
+# heading above them.
+$Forms = @(
+  @{ name = 'channels'; keep = '1. I am using this for local development'; next = '2. Exit'; under = '2. Exit'; heading = 'WARNING: Loading development channels' },
+  @{ name = 'summary'; keep = '1. Resume from summary (instant, recommended)'; next = '2. Resume full session as-is'; under = '2. Resume full session as-is 3. Don''t ask again'; heading = 'This session is .+ old and .+ tokens\.' },
+  @{ name = 'conversation'; keep = '1. Resume'; next = '2. Start a new conversation'; under = '2. Start a new conversation Claude can look this one up if you refer to it later'; heading = 'Resume this conversation\?' }
 )
 
-# Which form of the old chat question the rows show, with the marker on the row
-# that keeps the chat, or '' for any other screen. The marker is the figures
-# pointer, or ">" where the console has no glyph for it. The LAST marked row is
-# the one read: the old chat above may hold a past message under the prompt's
-# own marker.
-function OldChatShown($rows) {
+# Which of them the rows show, read whole, or '' for any other screen: the last
+# row is the footer; the LAST marked row is the one Enter goes to, those words
+# exactly (the old chat above may hold a past message under the prompt's own
+# marker); between the two stand the form's own rows and nothing else; and the
+# form's heading stands above, with no other marked row in between. The marker is
+# the figures pointer, or ">" where the console has no glyph for it. An old chat
+# question that speaks of credits or of a charge is none of the recorded ones:
+# its Enter would cost the owner money.
+function QuestionShown($rows) {
   $n = $rows.Count
-  if ($n -lt 3 -or $rows[$n - 1] -cnotmatch '^[Ee]nter to confirm( |$)') { return '' }
+  if ($n -lt 4 -or $rows[$n - 1] -cnotmatch '^[Ee]nter to confirm( |$)') { return '' }
   $at = -1
   for ($i = 0; $i -lt $n; $i++) { if ($rows[$i] -cmatch '^(\u276f|>)( |$)') { $at = $i } }
   if ($at -lt 1 -or $at + 2 -gt $n - 1) { return '' }
   $words = $rows[$at] -creplace '^(\u276f|>) ?', ''
-  foreach ($form in $OldChatForms) {
+  $under = $rows[($at + 1)..($n - 2)] -join ' '
+  foreach ($form in $Forms) {
     if ($words -cne $form.keep) { continue }
-    $next = $rows[$at + 1]
-    if ($next -cne $form.next -and -not $next.StartsWith($form.next + ' ', [System.StringComparison]::Ordinal)) { continue }
-    if ($at + 2 -lt $n - 1 -and ($rows[($at + 1)..($n - 2)] -join ' ') -cne $form.under) { continue }
-    if ($form.heading -and -not ($rows[0..($at - 1)] -ccontains $form.heading)) { continue }
+    if ($under -cne $form.next -and $under -cne $form.under) { continue }
+    $from = -1
+    for ($i = 0; $i -lt $at; $i++) {
+      if ($rows[$i] -cmatch '^(\u276f|>)( |$)') { $from = -1 }
+      if ($rows[$i] -cmatch ('^' + $form.heading + '$')) { $from = $i }
+    }
+    if ($from -lt 0) { continue }
+    if ($form.name -cne 'channels' -and ($rows[$from..$at] -join ' ') -match 'credit|charge') { continue }
     return $form.name
   }
   return ''
@@ -218,14 +236,13 @@ function AnswerOldChat {
   while ((Get-Date) -lt $until) {
     Start-Sleep -Milliseconds 500
     if (-not (Get-Process -Id $ConsolePid -ErrorAction SilentlyContinue)) { return }
-    $text = ScreenText
-    if ($text.Contains($Marker)) {
+    $rows = @(ScreenRows (ScreenText))
+    $form = QuestionShown $rows
+    if ($form -ceq 'channels') {
       if ($gone) { [void](Note "old chat: the gate is on screen again, a relaunch"); return }
       continue
     }
     $gone = $true
-    $rows = @(ScreenRows $text)
-    $form = OldChatShown $rows
     if (-not $form) {
       $seen = ''
       if ($rows.Count -and $rows[$rows.Count - 1].Contains('bypass permissions on')) { return }
@@ -240,8 +257,13 @@ function AnswerOldChat {
 }
 
 $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+$looks = 0
 while ((Get-Date) -lt $deadline) {
-  if ((ScreenText).Contains($Marker)) {
+  # The gate, whole, on two looks in a row half a second apart: a screen still
+  # being drawn may end in a quote of it.
+  $rows = @(ScreenRows (ScreenText))
+  if ((QuestionShown $rows) -ceq 'channels') { $looks++ } else { $looks = 0 }
+  if ($looks -ge 2) {
     if (-not (PressEnter)) { [void](Note ("inject failed err=" + [System.Runtime.InteropServices.Marshal]::GetLastWin32Error())); exit 3 }
     # Success only with both lines on record: the log is what proves the gate
     # was answered on this console. A press the log cannot show is exit 6,
@@ -252,5 +274,7 @@ while ((Get-Date) -lt $deadline) {
   }
   Start-Sleep -Milliseconds 500
 }
-[void](Note "timeout without the gate on screen")
+# The gate's words with other rows under them: a Claude Code that words it otherwise.
+$left = if ((ScreenText).Contains('Loading development channels')) { "timeout: the gate's words are on screen, its rows are not the known ones, nothing pressed" } else { 'timeout without the gate on screen' }
+[void](Note $left)
 exit 4

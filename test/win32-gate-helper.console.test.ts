@@ -2,7 +2,8 @@
  * The real bin/win32-accept-dev-channels.ps1 against a FAKE console (board row d806c69f).
  *
  * The console is a hidden one holding a small node program that prints the dev-channels gate's
- * marker text and waits for one Enter, the way Claude Code's gate does. Never a real claude: that
+ * rows and waits for one Enter, the way Claude Code's gate does, and leaves the cursor where Claude
+ * Code leaves it: on the marked row, above the other option and the footer. Never a real claude: that
  * program is the only thing the helper attaches to. Windows only (console API through PowerShell
  * 5.1); skipped elsewhere.
  *
@@ -15,7 +16,11 @@
  * After the gate, the question about an old chat (test/fixtures/old-chat-questions.json): a fake that
  * clears the screen on the gate's Enter and shows one of its two forms, as recorded, gets ONE more
  * Enter, on the row that keeps the chat, however long it stays up; with other words on that row, or
- * another screen under a quote of the question, it gets none.
+ * another screen under a quote of the question, it gets none. Two of them write what Claude Code
+ * 2.1.354 wrote, byte for byte, in a window of 80 columns.
+ *
+ * And the gate's own words are not enough: another question under them, or the gate with another first
+ * option, gets no Enter, and the helper exits 4 with that in its log.
  *
  * Run: npx tsx --test test/win32-gate-helper.console.test.ts
  */
@@ -33,9 +38,27 @@ import { scratchDir } from './helpers/scratch-dirs'
 const skip = process.platform !== 'win32' ? 'the helper drives the Windows console API' : false
 const BIN_DIR = fileURLToPath(new URL('../bin/', import.meta.url)).replace(/[\\/]+$/, '')
 
+/** Rows as Claude Code leaves them on a screen: the cursor back up on the last marked one. */
+const drawn = (rows: string[]) => `${rows.join('\r\n')}\r\n\u001b[${rows.length - rows.map((row) => /^[\u276f*]/.test(row)).lastIndexOf(true)}A\u001b[2C`
+const GATE = drawn([
+  'WARNING: Loading development channels',
+  '',
+  '--dangerously-load-development-channels is for local channel development only.',
+  '',
+  '\u276f 1. I am using this for local development',
+  '  2. Exit',
+  '',
+  'enter to confirm \u00b7 esc to cancel',
+])
+/** Screens that hold the gate's words and are not the gate: what may stand under an old chat, and the gate with another first option. */
+const NOT_THE_GATE = {
+  quoted: drawn(['Did "WARNING: Loading development channels" stop the agent?', '', 'New MCP server found in .mcp.json: made-up', '', '\u276f 1. Use this and all future MCP servers in this project', '  2. Use this MCP server', '', 'enter to confirm \u00b7 esc to cancel']),
+  reworded: drawn(['WARNING: Loading development channels', '', '\u276f 1. Continue without loading channels', '  2. Exit', '', 'enter to confirm \u00b7 esc to cancel']),
+}
+
 const FAKE_GATE = `import { writeFileSync } from 'node:fs'
-const result = process.argv[2]
-process.stdout.write('WARNING: Loading development channels\\n\\n  1. I am using this for local development\\n  2. Exit\\n')
+const [result, screen] = process.argv.slice(2)
+process.stdout.write(${JSON.stringify({ gate: GATE, ...NOT_THE_GATE })}[screen])
 process.stdin.setRawMode(true)
 process.stdin.resume()
 process.stdin.on('data', (chunk) => {
@@ -94,20 +117,30 @@ const OLD_CHAT: Record<string, string[]> = {
   ],
 }
 
-/** The gate, then on its Enter a cleared screen with the old chat question: the result file counts the Enters. The
- *  question stays on the screen for 3 s after its own Enter, so a helper that went on pressing would be counted. */
+/** What a recorded start wrote before its first key and after it, in a window of 80 by 24: the gate, then the question. */
+const RECORDED = JSON.parse(readFileSync(new URL('./fixtures/old-chat-questions.json', import.meta.url), 'utf8')).starts
+const recorded = (name: string) => [0, 1].map((n) => RECORDED[`${name}-after-warning-2.1.354-80x24`].parts[n].map((piece: { text: string }) => piece.text).join(''))
+/** The gate and what follows its Enter, for each old chat question a fake shows. */
+const ASKED: Record<string, string[]> = {
+  ...Object.fromEntries(Object.entries(OLD_CHAT).map(([form, rows]) => [form, [GATE, `\u001b[2J\u001b[H${drawn(rows)}`]])),
+  'recorded summary': recorded('summary'),
+  'recorded conversation': recorded('conversation'),
+}
+
+/** The gate, then on its Enter the old chat question: the result file counts the Enters. The question stays on the
+ *  screen for 3 s after its own Enter, so a helper that went on pressing would be counted. */
 const FAKE_OLD_CHAT = `import { writeFileSync } from 'node:fs'
 const [result, form] = process.argv.slice(2)
-const QUESTION = ${JSON.stringify(OLD_CHAT)}[form]
+const [gate, question] = ${JSON.stringify(ASKED)}[form]
 let enters = 0
-process.stdout.write('WARNING: Loading development channels\\n\\n  1. I am using this for local development\\n  2. Exit\\n')
+process.stdout.write(gate)
 process.stdin.setRawMode(true)
 process.stdin.resume()
 process.stdin.on('data', (chunk) => {
   if (!chunk.includes(13)) return
   enters += 1
   writeFileSync(result, String(enters))
-  if (enters === 1) process.stdout.write('\\x1b[2J\\x1b[H' + QUESTION.join('\\n') + '\\n')
+  if (enters === 1) process.stdout.write(question)
   if (enters === 2) setTimeout(() => process.exit(0), 3_000)
 })
 setTimeout(() => process.exit(3), 90_000)
@@ -116,11 +149,11 @@ setTimeout(() => process.exit(3), 90_000)
 const psQuote = (value: string) => `'${value.replace(/'/g, "''")}'`
 
 /** A hidden console of its own (Start-Process, as the agent task's wscript gives hoai one), holding the fake gate. */
-function startFakeGate(dir: string, oldChat = ''): { pid: number; result: string } {
+function startFakeGate(dir: string, oldChat = '', screen: 'gate' | keyof typeof NOT_THE_GATE = 'gate'): { pid: number; result: string } {
   const script = join(dir, 'fake-gate.mjs')
   const result = join(dir, 'fake-gate.result')
   writeFileSync(script, oldChat ? FAKE_OLD_CHAT : FAKE_GATE)
-  const argList = [script, result, ...(oldChat ? [oldChat] : [])].map((a) => psQuote(`"${a}"`)).join(',')
+  const argList = [script, result, oldChat || screen].map((a) => psQuote(`"${a}"`)).join(',')
   const ps = spawnSync(
     'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-Command', `$p = Start-Process -FilePath ${psQuote(process.execPath)} -ArgumentList ${argList} -WindowStyle Hidden -PassThru; $p.Id`],
@@ -131,9 +164,9 @@ function startFakeGate(dir: string, oldChat = ''): { pid: number; result: string
   return { pid, result }
 }
 
-function runHelper(consolePid: number, logFile: string, more: string[] = []): Promise<{ code: number | null; stderr: string }> {
+function runHelper(consolePid: number, logFile: string, more: string[] = [], timeoutSeconds = 60): Promise<{ code: number | null; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawn('powershell.exe', [...win32GateHelperArgs({ scriptDir: BIN_DIR, consolePid, timeoutSeconds: 60, logFile }), ...more], {
+    const child = spawn('powershell.exe', [...win32GateHelperArgs({ scriptDir: BIN_DIR, consolePid, timeoutSeconds, logFile }), ...more], {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     })
@@ -229,7 +262,24 @@ test('a log nothing can write (held exclusively): the helper still presses Enter
   assert.equal(readFileSync(logFile, 'utf8'), '')
 })
 
-for (const [form, logged] of [['summary', 'summary'], ['conversation', 'conversation'], ['narrow', 'conversation']] as const) {
+for (const [screen, what] of [['quoted', 'another question under the gate\'s words'], ['reworded', 'the gate with another first option']] as const) {
+  test(`${what}: no Enter, exit 4 once the time is up, and the log says what stood there`, { skip, timeout: 120_000 }, async () => {
+    const dir = scratchDir('hoai-gate-console-')
+    const logFile = join(dir, 'win32-gate-helper.log')
+    const gate = startFakeGate(dir, '', screen)
+    try {
+      const { code, stderr } = await runHelper(gate.pid, logFile, [], 8)
+      assert.equal(code, 4, stderr)
+      assert.equal(existsSync(gate.result), false, 'nothing was pressed')
+      const lines = readFileSync(logFile, 'utf8').split(/\r?\n/).filter(Boolean).map((line) => line.replace(/^\S+ pid=\d+ /, ''))
+      assert.deepEqual(lines.slice(1), ['attached', "timeout: the gate's words are on screen, its rows are not the known ones, nothing pressed"], lines.join('\n'))
+    } finally {
+      stop(gate.pid)
+    }
+  })
+}
+
+for (const [form, logged] of [['summary', 'summary'], ['conversation', 'conversation'], ['narrow', 'conversation'], ['recorded summary', 'summary'], ['recorded conversation', 'conversation']] as const) {
   test(`the old chat question after the gate (${form}): one more Enter, on the row that keeps the chat, logged, and exit 0`, { skip, timeout: 120_000 }, async () => {
     const dir = scratchDir('hoai-gate-console-')
     const logFile = join(dir, 'win32-gate-helper.log')

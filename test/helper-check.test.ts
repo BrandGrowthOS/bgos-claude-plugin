@@ -34,7 +34,7 @@ const {
   readQuestions,
   readLimitRules,
   readEnvelopeWords,
-  readWin32Marker,
+  readWin32Gate,
   readStatusKeys,
   textHas,
   wordsJobs,
@@ -172,8 +172,11 @@ test('the questions answered by their rows come from the gate block\'s own table
   for (const row of ['Resume this conversation?', 'Resume', 'Start a new conversation', 'Claude can look this one up if you refer to it later', 'Resume from summary (instant, recommended)', 'Resume full session as-is']) assert.ok(words('resume', sources()).includes(row))
   // The older words of the summary question are not in today's Claude Code, so nobody looks for them there.
   assert.ok(!words('resume', sources()).includes('Resume from summary (recommended)'))
-  // The channels job's words are the block's rows, and then the Windows helper's marker.
-  assert.deepEqual(words('channels', sources()), ['Enter to confirm', 'WARNING: Loading development channels', 'I am using this for local development', 'Exit', 'Loading development channels'])
+  // The channels job's words are the block's rows, and then the Windows helper's own: one of them that reads otherwise is looked up too.
+  const channels = ['Enter to confirm', 'WARNING: Loading development channels', 'I am using this for local development', 'Exit']
+  assert.deepEqual(words('channels', sources()), [...channels, ...channels.slice(1)])
+  const helper = { ...sources(), win32Gate: sources().win32Gate.replace("next = '2. Exit'", "next = '2. Leave'") }
+  assert.deepEqual(words('channels', helper), [...channels, ...channels.slice(1, 3), 'Leave'])
   // A row the rule reads differently is looked up differently, and a block without the table is not one this check knows.
   const reworded = { ...sources(), block: block.replace('{2. Start a new conversation}', '{2. Begin again}') }
   assert.notEqual(reworded.block, block)
@@ -183,13 +186,14 @@ test('the questions answered by their rows come from the gate block\'s own table
   assert.throws(() => readQuestions(block.replaceAll('\n  bypass  ', '\n  bypas_  ')), /does not know the question bypass/)
 })
 
-test('the limit screen, the transcript envelope, the Windows gate marker and the status keys come from their own files', () => {
+test('the limit screen, the transcript envelope, the Windows gate rows and the status keys come from their own files', () => {
   const s = sources()
   const limit = readLimitRules(s.limitScreen)
   assert.deepEqual(Object.keys(limit).sort(), ['FOOTER_RE', 'LIMIT_LINE_RE', 'SAFE_CHOICE_RE', 'TITLE_RE'])
   assert.deepEqual(regexFragments(limit.SAFE_CHOICE_RE), [['Stop and wait for limit to reset']])
   assert.deepEqual(readEnvelopeWords(s.watcherCheckup), { kinds: ['authentication_failed', 'rate_limit'], resetPath: ['apiErrorParams', 'rate_limit_info', 'resetsAt'] })
-  assert.equal(readWin32Marker(s.win32Gate), 'Loading development channels')
+  assert.deepEqual(readWin32Gate(s.win32Gate), ['WARNING: Loading development channels', '1. I am using this for local development', '2. Exit'])
+  assert.throws(() => readWin32Gate(s.win32Gate.replace("name = 'channels'", "name = 'gate'")), /does not know the dev channels warning/)
   assert.deepEqual(readStatusKeys(s.statusParser), ['loggedIn', 'authMethod'])
   assert.throws(() => readLimitRules(s.limitScreen.replace('const SAFE_CHOICE_RE', 'const SAFE_RE')), /SAFE_CHOICE_RE/)
 })

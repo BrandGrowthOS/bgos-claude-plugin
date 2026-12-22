@@ -1,18 +1,18 @@
 /**
- * The old chat question on Windows: bin/win32-accept-dev-channels.ps1 after the dev channels gate, on FAKES only.
+ * The dev channels gate and the old chat question on Windows: bin/win32-accept-dev-channels.ps1, on FAKES only.
  *
- * An agent that comes back to a long, old chat is asked about it right after the gate: "Resume from summary" on a
- * session that is big, "Resume this conversation?" on one that would use much of the usage limit. Recorded on Linux
- * with Claude Code 2.1.351 to 2.1.354 (test/fixtures/old-chat-questions.json). The helper presses ONE Enter on it, and
- * only on a screen that reads the recorded words whole: the marker on the row that keeps the chat, the other option
- * under it, the footer last.
+ * The helper presses one Enter on the gate, and one more on the question an agent is asked that comes back to a long,
+ * old chat: "Resume from summary" on a session that is big, "Resume this conversation?" on one that would use much of
+ * the usage limit. All three were recorded on Linux with Claude Code 2.1.351 to 2.1.355 (test/fixtures). It presses
+ * only on a screen that reads the recorded words whole: the heading, the marker on the row Enter is for, the other
+ * option under it, the footer last.
  *
  * Nothing here starts PowerShell. The helper's own words and patterns are read out of the .ps1, and the question
  * screens are the recorded paints laid out by the check's terminal model (scripts/helper-check-questions.mjs
- * screenRows), read as the helper reads a console. `oldChatShown` and `answerOldChat` below are copies of the helper's
- * OldChatShown and AnswerOldChat in JavaScript, step for step: those copies, not PowerShell, are what these tests run,
- * and each is held to the helper's own text line for line, so neither function can change without its copy. The real
- * console run is test/win32-gate-helper.console.test.ts, on Windows.
+ * screenRows), read as the helper reads a console. `screenText`, `questionShown`, `answerGate` and `answerOldChat` below
+ * are copies of the helper's ScreenText, QuestionShown, its loop on the gate and AnswerOldChat in JavaScript, step for
+ * step: those copies, not PowerShell, are what these tests run, and each is held to the helper's own text line for line,
+ * so none of them can change without its copy. The real console run is test/win32-gate-helper.console.test.ts, on Windows.
  */
 
 import { readFileSync } from 'node:fs'
@@ -20,7 +20,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import * as questionsModule from '../scripts/helper-check-questions.mjs'
-import { oldChatFrames } from './helpers/old-chat-frames'
+import { hostileFrames } from './helpers/hostile-frames'
+import { oldChatFrames, type Start } from './helpers/old-chat-frames'
 
 type Piece = { t: number; text: string }
 type Walk = { version: string; question: 'summary' | 'conversation'; afterWarning: boolean; asksAt: number; size: number[]; keys: string[]; parts: Piece[][] }
@@ -35,6 +36,7 @@ const code = src
   .join('\n')
 const oldChat: Record<string, Walk> = JSON.parse(readFileSync(new URL('./fixtures/old-chat-questions.json', import.meta.url), 'utf8')).starts
 const checkStarts: Record<string, Walk> = JSON.parse(readFileSync(new URL('./fixtures/helper-check-questions.json', import.meta.url), 'utf8')).starts
+const gateStarts: Record<string, Walk> = JSON.parse(readFileSync(new URL('./fixtures/gate-starts.json', import.meta.url), 'utf8')).starts
 const afterWarning = Object.entries(oldChat).filter(([, walk]) => walk.afterWarning)
 
 /** The body of one function of the helper, up to the brace that closes it at the start of a line. */
@@ -53,9 +55,9 @@ function quoted(text: string, before: string): string {
 }
 
 const ROWS_RE = new RegExp(quoted(body('ScreenRows'), '[regex]::Replace($line, '), 'g')
-const FOOT_RE = new RegExp(quoted(body('OldChatShown'), '-cnotmatch '))
-const MARK_RE = new RegExp(quoted(body('OldChatShown'), '-cmatch '))
-const STRIP_RE = new RegExp(quoted(body('OldChatShown'), '-creplace '))
+const FOOT_RE = new RegExp(quoted(body('QuestionShown'), '-cnotmatch '))
+const MARK_RE = new RegExp(quoted(body('QuestionShown'), '-cmatch '))
+const STRIP_RE = new RegExp(quoted(body('QuestionShown'), '-creplace '))
 const FORMS: Form[] = [...code.matchAll(/@\{ name = '([^']*)'; keep = '([^']*)'; next = '([^']*)'; under = '((?:[^']|'')*)'; heading = '([^']*)' \}/g)].map((m) => ({
   name: m[1]!,
   keep: m[2]!,
@@ -63,13 +65,20 @@ const FORMS: Form[] = [...code.matchAll(/@\{ name = '([^']*)'; keep = '([^']*)';
   under: m[4]!.replaceAll("''", "'"),
   heading: m[5]!,
 }))
-/** The marker words of the gate itself, and how long the helper watches for the question: its own defaults. */
-const GATE_MARKER = quoted(code, '[string]$Marker = ')
+/** How long the helper watches for the old chat question, and how long for the gate: its own defaults. */
 const WATCH_SECONDS = Number(/\[int\]\$OldChatSeconds = (\d+)/.exec(code)?.[1])
+const GATE_SECONDS = Number(/\[int\]\$TimeoutSeconds = (\d+)/.exec(code)?.[1])
 
+/** The helper's ScreenText on a console that shows `raw`: its lines from 40 above the cursor down to the last visible
+ *  one. The cursor stands where a character painted next would. */
+function screenText(raw: string, size: number[], toCursor = false): string[] {
+  const at = screenRows(`${raw}\u2603`, size).findIndex((row: string) => row.includes('\u2603'))
+  const lines: string[] = screenRows(raw, size)
+  return lines.slice(Math.max(0, at - 40), toCursor ? at + 1 : undefined)
+}
 /** The helper's ScreenRows: what a console's rows read as. */
 const consoleRows = (rows: string[]) => rows.map((row) => row.replace(ROWS_RE, ' ').trim()).filter(Boolean)
-/** The last row the marker opens, as OldChatShown finds it, or -1. */
+/** The last row the marker opens, as QuestionShown finds it, or -1. */
 function lastMarked(rows: string[]): number {
   let at = -1
   rows.forEach((row, i) => {
@@ -78,22 +87,37 @@ function lastMarked(rows: string[]): number {
   return at
 }
 
-/** The helper's OldChatShown, step for step. */
-function oldChatShown(rows: string[]): string {
+/** The helper's QuestionShown, step for step. */
+function questionShown(rows: string[]): string {
   const n = rows.length
-  if (n < 3 || !FOOT_RE.test(rows[n - 1]!)) return ''
+  if (n < 4 || !FOOT_RE.test(rows[n - 1]!)) return ''
   const at = lastMarked(rows)
   if (at < 1 || at + 2 > n - 1) return ''
   const words = rows[at]!.replace(STRIP_RE, '')
+  const under = rows.slice(at + 1, n - 1).join(' ')
   for (const form of FORMS) {
     if (words !== form.keep) continue
-    const next = rows[at + 1]!
-    if (next !== form.next && !next.startsWith(`${form.next} `)) continue
-    if (at + 2 < n - 1 && rows.slice(at + 1, n - 1).join(' ') !== form.under) continue
-    if (form.heading && !rows.slice(0, at).includes(form.heading)) continue
+    if (under !== form.next && under !== form.under) continue
+    let from = -1
+    for (let i = 0; i < at; i++) {
+      if (MARK_RE.test(rows[i]!)) from = -1
+      if (new RegExp(`^${form.heading}$`).test(rows[i]!)) from = i
+    }
+    if (from < 0) continue
+    if (form.name !== 'channels' && /credit|charge/i.test(rows.slice(from, at + 1).join(' '))) continue
     return form.name
   }
   return ''
+}
+
+/** The helper's loop on the gate, step for step, on a console that shows `look(ms)`: when it pressed Enter, or null. */
+function answerGate(look: (ms: number) => string[]): number | null {
+  let looks = 0
+  for (let ms = 0; ms < GATE_SECONDS * 1000; ms += 500) {
+    looks = questionShown(consoleRows(look(ms))) === 'channels' ? looks + 1 : 0
+    if (looks >= 2) return ms
+  }
+  return null
 }
 
 type Look = { rows: string[]; running?: boolean }
@@ -111,8 +135,9 @@ function answerOldChat(look: (ms: number, enters: number) => Look): { enters: nu
     ms += 500
     const now = look(ms, enters.length)
     if (now.running === false) return done()
-    const text = now.rows.join('\n')
-    if (text.includes(GATE_MARKER)) {
+    const rows = consoleRows(now.rows)
+    const form = questionShown(rows)
+    if (form === 'channels') {
       if (gone) {
         log.push('old chat: the gate is on screen again, a relaunch')
         return done()
@@ -120,8 +145,6 @@ function answerOldChat(look: (ms: number, enters: number) => Look): { enters: nu
       continue
     }
     gone = true
-    const rows = consoleRows(now.rows)
-    const form = oldChatShown(rows)
     if (!form) {
       seen = ''
       if (rows.length && rows[rows.length - 1]!.includes('bypass permissions on')) return done()
@@ -139,21 +162,25 @@ function answerOldChat(look: (ms: number, enters: number) => Look): { enters: nu
   return done()
 }
 
+/** The console's lines once a whole start is painted, as the helper reads them. */
+const screenOf = (start: Start) => screenText(paintedBy(start.parts), start.size)
 /** The console rows a start shows once part `n` is painted, or a part painted only up to its piece `upTo`. */
 function shown(walk: Walk, n: number, upTo?: number): string[] {
   const parts = upTo === undefined ? walk.parts : [...walk.parts.slice(0, n), walk.parts[n]!.slice(0, upTo)]
-  return consoleRows(screenRows(paintedBy(parts, n), walk.size))
+  return consoleRows(screenText(paintedBy(parts, n), walk.size))
 }
 
-test('the helper reads the two old chat forms of the recordings, and every word it matches is read out of the helper itself', () => {
+test('the helper reads the gate and the two old chat forms of the recordings, and every word it matches is read out of the helper itself', () => {
   assert.deepEqual(FORMS, [
-    { name: 'summary', keep: '1. Resume from summary (instant, recommended)', next: '2. Resume full session as-is', under: "2. Resume full session as-is 3. Don't ask again", heading: '' },
-    { name: 'conversation', keep: '1. Resume', next: '2. Start a new conversation', under: '2. Start a new conversation Claude can look this one up if you refer to it later', heading: 'Resume this conversation?' },
+    { name: 'channels', keep: '1. I am using this for local development', next: '2. Exit', under: '2. Exit', heading: 'WARNING: Loading development channels' },
+    { name: 'summary', keep: '1. Resume from summary (instant, recommended)', next: '2. Resume full session as-is', under: "2. Resume full session as-is 3. Don't ask again", heading: String.raw`This session is .+ old and .+ tokens\.` },
+    { name: 'conversation', keep: '1. Resume', next: '2. Start a new conversation', under: '2. Start a new conversation Claude can look this one up if you refer to it later', heading: String.raw`Resume this conversation\?` },
   ])
   assert.equal(String(FOOT_RE), String(/^[Ee]nter to confirm( |$)/))
   assert.equal(String(MARK_RE), String(/^(\u276f|>)( |$)/))
   for (const [name, walk] of afterWarning) {
-    assert.equal(oldChatShown(shown(walk, walk.asksAt)), walk.question, `${name}: ${shown(walk, walk.asksAt).slice(-5).join(' | ')}`)
+    assert.equal(questionShown(shown(walk, 0)), 'channels', `${name}, the gate: ${shown(walk, 0).slice(-5).join(' | ')}`)
+    assert.equal(questionShown(shown(walk, walk.asksAt)), walk.question, `${name}: ${shown(walk, walk.asksAt).slice(-5).join(' | ')}`)
     // The row it leaves the marker on is the one that keeps the chat (the check's own reading, KEEPS_CHAT in
     // test/gate-block.test.ts), and the gate is gone from the screen by then, as the helper's watch waits for.
     const rows = shown(walk, walk.asksAt)
@@ -167,19 +194,88 @@ test('the helper reads the two old chat forms of the recordings, and every word 
   )
 })
 
-test('nothing but the whole question: not the gate, not a question painted half, not the session after it, not the account or limit screens', () => {
+test('the helper reads to the bottom of the window: Claude Code leaves the cursor on the marked row, so what stands under it is below the cursor on every recorded screen', () => {
+  let questions = 0
+  for (const [name, walk] of [...Object.entries(oldChat), ...Object.entries(gateStarts)]) {
+    for (let n = 0; n < walk.parts.length; n++) {
+      const raw = paintedBy(walk.parts, n)
+      const [whole, cut] = [consoleRows(screenText(raw, walk.size)), consoleRows(screenText(raw, walk.size, true))]
+      assert.ok(cut.length < whole.length, `${name}, part ${n}: the last row is under the cursor`)
+      assert.match(cut.at(-1)!, MARK_RE, `${name}, part ${n}: the cursor is on the marked row`)
+      // A read that stops at the cursor sees no footer, so it answers none of them, and it never sees a session's either.
+      assert.equal(questionShown(cut), '', `${name}, part ${n}`)
+      assert.doesNotMatch(cut.join('\n'), /bypass permissions on/)
+      if (questionShown(whole)) questions += 1
+    }
+  }
+  // The gate of every start that shows it, and the sixteen old chat questions.
+  const gates = [...Object.values(oldChat), ...Object.values(gateStarts)].filter((walk) => walk.parts.some((part) => /Loading\x1b\[\d+Gdevelopment/.test(part.map((piece) => piece.text).join('')))).length
+  assert.equal(questions, gates + 16)
+  assert.ok(gates >= 28, `${gates} gates`)
+  assert.equal(
+    body('ScreenText'),
+    [
+      'function ScreenText {',
+      "  $out = [HoaiConsole]::CreateFileW('CONOUT$', $GENERIC_RW, $SHARE_RW, [IntPtr]::Zero, $OPEN_EXISTING, 0, [IntPtr]::Zero)",
+      '  try {',
+      '    $info = New-Object HoaiConsole+CSBI',
+      "    if (-not [HoaiConsole]::GetConsoleScreenBufferInfo($out, [ref]$info)) { return '' }",
+      '    $w = [int]$info.Size.X',
+      '    $top = [Math]::Max(0, [int]$info.Cursor.Y - 40)',
+      '    $bottom = [Math]::Max([int]$info.Cursor.Y, [int]$info.Win.B)',
+      '    $text = New-Object System.Text.StringBuilder',
+      '    for ($y = $top; $y -le $bottom; $y++) {',
+      '      $buf = New-Object System.Text.StringBuilder $w',
+      '      $pos = New-Object HoaiConsole+COORD; $pos.X = 0; $pos.Y = [int16]$y',
+      '      $read = [uint32]0',
+      '      [HoaiConsole]::ReadConsoleOutputCharacterW($out, $buf, [uint32]$w, $pos, [ref]$read) | Out-Null',
+      '      [void]$text.Append($buf.ToString()).Append("`n")',
+      '    }',
+      '    return $text.ToString()',
+      '  } finally {',
+      '    [HoaiConsole]::CloseHandle($out) | Out-Null',
+      '  }',
+      '}',
+    ].join('\n'),
+  )
+})
+
+test('the gate gets its Enter on the second look at it whole; the same words anywhere else, or any other question, get none however long they stand', () => {
   for (const [name, walk] of afterWarning) {
-    assert.equal(oldChatShown(shown(walk, 0)), '', `${name}: the gate`)
+    const [gate, question] = [0, walk.asksAt].map((n) => screenText(paintedBy(walk.parts, n), walk.size))
+    // nothing for 1 s, then the gate for good
+    assert.equal(answerGate((ms) => (ms < 1000 ? [] : gate!)), 1500, name)
+    assert.equal(answerGate((ms) => (ms === 1000 ? gate! : [])), null, `${name}: seen once, half drawn or a quote`)
+    assert.equal(answerGate(() => question!), null, `${name}: the old chat question is not the gate`)
+  }
+  assert.equal(GATE_SECONDS, 120)
+  const none = [...hostileFrames(), ...oldChatFrames().filter((frame) => frame.key === null && frame.answered.length === 0)]
+  // The words alone were enough until 0.92.75: these screens hold them, and none is the gate.
+  const words = none.filter((frame) => screenOf(frame.start).join('\n').includes('Loading development channels'))
+  assert.ok(words.length >= 8, `${words.length} screens with the gate's words`)
+  for (const frame of none) assert.equal(answerGate(() => screenOf(frame.start)), null, frame.name)
+  assert.match(code, /\$deadline = \(Get-Date\)\.AddSeconds\(\$TimeoutSeconds\)\n\$looks = 0\nwhile \(\(Get-Date\) -lt \$deadline\) \{\n  \$rows = @\(ScreenRows \(ScreenText\)\)\n  if \(\(QuestionShown \$rows\) -ceq 'channels'\) \{ \$looks\+\+ \} else \{ \$looks = 0 \}\n  if \(\$looks -ge 2\) \{\n    if \(-not \(PressEnter\)\) \{[^\n]*exit 3 \}\n    if \(\$attachedNoted -and \(Note "accepted"\)\) \{ AnswerOldChat; exit 0 \}\n[^\n]*\n    exit 6\n  \}\n  Start-Sleep -Milliseconds 500\n\}\n/)
+})
+
+test('nothing but the whole question: not a question painted half, not the session after it, not the account or limit screens', () => {
+  for (const [name, walk] of afterWarning) {
+    for (let upTo = 0; upTo < walk.parts[0]!.length; upTo++) assert.ok(['', 'channels'].includes(questionShown(shown(walk, 0, upTo))), `${name}: the gate, ${upTo} pieces`)
     const pieces = walk.parts[walk.asksAt]!.length
     for (let upTo = 0; upTo < pieces; upTo++) {
-      const form = oldChatShown(shown(walk, walk.asksAt, upTo))
-      assert.ok(form === '' || form === walk.question, `${name}, ${upTo} of ${pieces} pieces: ${form}`)
+      const rows = shown(walk, walk.asksAt, upTo)
+      const form = questionShown(rows)
+      // Until Claude Code takes it off the screen, the gate it was answered on still stands there.
+      const gate = form === 'channels' && rows.includes('WARNING: Loading development channels')
+      assert.ok(form === '' || form === walk.question || gate, `${name}, ${upTo} of ${pieces} pieces: ${form}`)
     }
-    assert.equal(oldChatShown(shown(walk, walk.parts.length - 1)), '', `${name}: the session`)
+    assert.equal(questionShown(shown(walk, walk.parts.length - 1)), '', `${name}: the session`)
   }
   for (const name of ['account', 'channels', 'limit']) {
     const walk = checkStarts[name]!
-    for (let n = 0; n < walk.parts.length; n++) assert.equal(oldChatShown(shown(walk, n)), '', `${name}, part ${n}`)
+    for (let n = 0; n < walk.parts.length; n++) {
+      const gate = shown(walk, n).includes('WARNING: Loading development channels')
+      assert.equal(questionShown(shown(walk, n)), gate ? 'channels' : '', `${name}, part ${n}`)
+    }
   }
 })
 
@@ -191,14 +287,14 @@ test('never a row by its number: other words on the marked row, the rows flipped
     change(copy, lastMarked(copy))
     return copy
   }
-  assert.equal(oldChatShown(conversation), 'conversation')
-  assert.equal(oldChatShown(summary), 'summary')
+  assert.equal(questionShown(conversation), 'conversation')
+  assert.equal(questionShown(summary), 'summary')
   // "1." is there, the words are not: nothing.
-  assert.equal(oldChatShown(edit(conversation, (rows, i) => (rows[i] = '\u276f 1. Continue'))), '')
-  assert.equal(oldChatShown(edit(summary, (rows, i) => (rows[i] = '\u276f 1. Resume full session as-is'))), '')
+  assert.equal(questionShown(edit(conversation, (rows, i) => (rows[i] = '\u276f 1. Continue'))), '')
+  assert.equal(questionShown(edit(summary, (rows, i) => (rows[i] = '\u276f 1. Resume full session as-is'))), '')
   // A later Claude Code that put "Start a new conversation" first: the marker on row 1 drops the chat.
   assert.equal(
-    oldChatShown(
+    questionShown(
       edit(conversation, (rows, i) => {
         rows[i] = '\u276f 1. Start a new conversation Claude can look this one up if you refer to it later'
         rows[i + 1] = '2. Resume'
@@ -208,7 +304,7 @@ test('never a row by its number: other words on the marked row, the rows flipped
   )
   // The marker moved down to the option that drops the chat (or does not keep it whole).
   assert.equal(
-    oldChatShown(
+    questionShown(
       edit(conversation, (rows, i) => {
         rows[i] = '1. Resume'
         rows[i + 1] = `\u276f ${rows[i + 1]}`
@@ -217,7 +313,7 @@ test('never a row by its number: other words on the marked row, the rows flipped
     '',
   )
   assert.equal(
-    oldChatShown(
+    questionShown(
       edit(summary, (rows, i) => {
         rows[i] = '1. Resume from summary (instant, recommended)'
         rows[i + 1] = '\u276f 2. Resume full session as-is'
@@ -225,13 +321,13 @@ test('never a row by its number: other words on the marked row, the rows flipped
     ),
     '',
   )
-  assert.equal(oldChatShown(edit(conversation, (rows) => rows.splice(rows.indexOf('Resume this conversation?'), 1))), '')
-  assert.equal(oldChatShown(conversation.slice(0, -1)), '')
+  assert.equal(questionShown(edit(conversation, (rows) => rows.splice(rows.indexOf('Resume this conversation?'), 1))), '')
+  assert.equal(questionShown(conversation.slice(0, -1)), '')
   // The row under it says "2." and something else: nothing.
-  assert.equal(oldChatShown(edit(conversation, (rows, i) => (rows[i + 1] = '2. Resume later'))), '')
-  assert.equal(oldChatShown(edit(summary, (rows, i) => (rows[i + 1] = '2. Upgrade your plan'))), '')
+  assert.equal(questionShown(edit(conversation, (rows, i) => (rows[i + 1] = '2. Resume later'))), '')
+  assert.equal(questionShown(edit(summary, (rows, i) => (rows[i + 1] = '2. Upgrade your plan'))), '')
   // ">" where the console has no glyph for the marker reads the same.
-  assert.equal(oldChatShown(edit(conversation, (rows, i) => (rows[i] = rows[i]!.replace('\u276f', '>')))), 'conversation')
+  assert.equal(questionShown(edit(conversation, (rows, i) => (rows[i] = rows[i]!.replace('\u276f', '>')))), 'conversation')
 })
 
 test('the helper decides every frame the gate block is tested on as the gate block does: no Enter on another screen under a quote of the question, whatever its marker', () => {
@@ -241,32 +337,38 @@ test('the helper decides every frame the gate block is tested on as the gate blo
     // The one difference: a live footer painted above the question in the same frame. The gate block leaves that question
     // to the session it stands in; this helper reads the screen as it is now, and the question itself is on it.
     const wanted = frame.key !== null || frame.name.startsWith('the question under a session that is up')
-    assert.equal(oldChatShown(rows) !== '', wanted, `${frame.name}: ${rows.slice(-6).join(' | ')}`)
+    assert.equal(questionShown(rows) !== '', wanted, `${frame.name}: ${rows.slice(-6).join(' | ')}`)
   }
+  // The screens no key may go to (test/fixtures/hostile-screens.json): none of them reads as the gate or as an old chat question.
+  const hostile = hostileFrames()
+  assert.ok(hostile.length >= 130, `${hostile.length} screens`)
+  for (const frame of hostile) assert.equal(questionShown(consoleRows(screenOf(frame.start))), '', frame.name)
 })
 
 test('the watch presses one Enter, on the second look in a row, and is over: a question that stays on the screen gets no second one', () => {
   for (const [name, walk] of afterWarning) {
     // The gate for the first second, then the question for good, whatever is pressed.
-    const run = answerOldChat((ms) => ({ rows: screenRows(paintedBy(walk.parts, ms <= 1000 ? 0 : 1), walk.size) }))
+    const run = answerOldChat((ms) => ({ rows: screenText(paintedBy(walk.parts, ms <= 1000 ? 0 : 1), walk.size) }))
     assert.deepEqual(run, { enters: [2000], log: [`old chat answered: ${walk.question}`], ms: 2000 }, name)
   }
 })
 
 test('any other screen once the gate is gone gets no Enter for the whole watch, which ends after a minute with its line in the log', () => {
   assert.equal(WATCH_SECONDS, 60)
-  const others = oldChatFrames().filter((frame) => frame.key === null && !frame.name.startsWith('the question under a session that is up'))
-  assert.ok(others.length > 30)
+  const others = [...hostileFrames(), ...oldChatFrames().filter((frame) => frame.key === null && !frame.name.startsWith('the question under a session that is up'))]
+  assert.ok(others.length > 160)
   for (const frame of others) {
-    const rows = screenRows(paintedBy(frame.start.parts, frame.start.parts.length - 1), frame.start.size)
-    assert.deepEqual(answerOldChat(() => ({ rows })), { enters: [], log: ['old chat: none answered in 60 s'], ms: 60_000 }, frame.name)
+    const rows = screenOf(frame.start)
+    // The one that ends in a running session's own footer: the watch is over at once.
+    const session = /bypass permissions on/.test(consoleRows(rows).at(-1) ?? '')
+    assert.deepEqual(answerOldChat(() => ({ rows })), session ? { enters: [], log: [], ms: 500 } : { enters: [], log: ['old chat: none answered in 60 s'], ms: 60_000 }, frame.name)
   }
   // A blank screen, between the gate and what comes, is no question either.
   assert.deepEqual(answerOldChat(() => ({ rows: [] })), { enters: [], log: ['old chat: none answered in 60 s'], ms: 60_000 })
 })
 
 test('the watch counts two looks in a row on the same form, and stops with no Enter when the session is up, the launcher is gone or the gate is back', () => {
-  const screen = (name: string, part = 1) => screenRows(paintedBy(oldChat[name]!.parts, part), oldChat[name]!.size)
+  const screen = (name: string, part = 1) => screenText(paintedBy(oldChat[name]!.parts, part), oldChat[name]!.size)
   const question = screen('conversation-after-warning-2.1.354')
   const other = screen('summary-after-warning-2.1.354')
   const gate = screen('conversation-after-warning-2.1.354', 0)
@@ -291,14 +393,13 @@ test('the copy is the helper\'s AnswerOldChat line for line, so how often it pre
       '  while ((Get-Date) -lt $until) {',
       '    Start-Sleep -Milliseconds 500',
       '    if (-not (Get-Process -Id $ConsolePid -ErrorAction SilentlyContinue)) { return }',
-      '    $text = ScreenText',
-      '    if ($text.Contains($Marker)) {',
+      '    $rows = @(ScreenRows (ScreenText))',
+      '    $form = QuestionShown $rows',
+      "    if ($form -ceq 'channels') {",
       '      if ($gone) { [void](Note "old chat: the gate is on screen again, a relaunch"); return }',
       '      continue',
       '    }',
       '    $gone = $true',
-      '    $rows = @(ScreenRows $text)',
-      '    $form = OldChatShown $rows',
       '    if (-not $form) {',
       "      $seen = ''",
       "      if ($rows.Count -and $rows[$rows.Count - 1].Contains('bypass permissions on')) { return }",
@@ -318,26 +419,31 @@ test('the copy is the helper\'s AnswerOldChat line for line, so how often it pre
   assert.doesNotMatch(hoai, /-OldChatSeconds/)
 })
 
-test('the copy is the helper\'s OldChatShown line for line, so how the helper picks a row cannot change unseen', () => {
+test('the copy is the helper\'s QuestionShown line for line, so how the helper picks a row cannot change unseen', () => {
   // These tests run the copy, not PowerShell, which nothing here may start: the copy is only as good as this check that
   // the function reads exactly as the copy was made from. A change to it, a row picked by its number say, fails here
   // until the copy above is changed with it.
   assert.equal(
-    body('OldChatShown'),
+    body('QuestionShown'),
     [
-      'function OldChatShown($rows) {',
+      'function QuestionShown($rows) {',
       '  $n = $rows.Count',
-      "  if ($n -lt 3 -or $rows[$n - 1] -cnotmatch '^[Ee]nter to confirm( |$)') { return '' }",
+      "  if ($n -lt 4 -or $rows[$n - 1] -cnotmatch '^[Ee]nter to confirm( |$)') { return '' }",
       '  $at = -1',
       "  for ($i = 0; $i -lt $n; $i++) { if ($rows[$i] -cmatch '^(\\u276f|>)( |$)') { $at = $i } }",
       "  if ($at -lt 1 -or $at + 2 -gt $n - 1) { return '' }",
       "  $words = $rows[$at] -creplace '^(\\u276f|>) ?', ''",
-      '  foreach ($form in $OldChatForms) {',
+      "  $under = $rows[($at + 1)..($n - 2)] -join ' '",
+      '  foreach ($form in $Forms) {',
       '    if ($words -cne $form.keep) { continue }',
-      '    $next = $rows[$at + 1]',
-      "    if ($next -cne $form.next -and -not $next.StartsWith($form.next + ' ', [System.StringComparison]::Ordinal)) { continue }",
-      "    if ($at + 2 -lt $n - 1 -and ($rows[($at + 1)..($n - 2)] -join ' ') -cne $form.under) { continue }",
-      '    if ($form.heading -and -not ($rows[0..($at - 1)] -ccontains $form.heading)) { continue }',
+      '    if ($under -cne $form.next -and $under -cne $form.under) { continue }',
+      '    $from = -1',
+      '    for ($i = 0; $i -lt $at; $i++) {',
+      "      if ($rows[$i] -cmatch '^(\\u276f|>)( |$)') { $from = -1 }",
+      "      if ($rows[$i] -cmatch ('^' + $form.heading + '$')) { $from = $i }",
+      '    }',
+      '    if ($from -lt 0) { continue }',
+      "    if ($form.name -cne 'channels' -and ($rows[$from..$at] -join ' ') -match 'credit|charge') { continue }",
       '    return $form.name',
       '  }',
       "  return ''",

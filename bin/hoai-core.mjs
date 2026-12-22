@@ -1667,8 +1667,8 @@ export function relaunchNeedsGateAutoAccept(installMethod) {
 }
 
 /** The win32 gate helper (bin/win32-accept-dev-channels.ps1): attaches to the
- *  console this launcher shares with claude, waits for the gate's marker text
- *  to be ON SCREEN, then injects exactly one Enter (the gate's default). It
+ *  console this launcher shares with claude, waits until the gate stands ON
+ *  SCREEN, read whole, then injects exactly one Enter (the gate's default). It
  *  never presses blindly, so a prompt with a dangerous default (the bypass
  *  warning, which the settings file suppresses anyway) is never answered by
  *  it. After the gate it presses one more Enter only on Claude Code's question
@@ -2369,7 +2369,7 @@ function defaultSpawnGateHelper({ scriptDir, consolePid, spawnImpl = spawn, writ
 
 /** What hoai writes to the console before a relaunch on Windows: leave an alternate screen buffer a
  *  killed claude left active (conhost discards it), erase the screen and the scrollback, cursor home.
- *  The gate helper reads the active buffer up to 40 lines above the cursor; after this there is
+ *  The gate helper reads the active buffer from 40 lines above the cursor to the window's end; after this there is
  *  nothing of the old claude's there (measured on conhost with the real helper, alternate and main
  *  screen both). */
 export const WIN32_CONSOLE_CLEAR = '\x1b[?1049l\x1b[2J\x1b[3J\x1b[H'

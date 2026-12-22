@@ -250,6 +250,10 @@ test('endWin32ShimTree ends the fake claude under the shim (its MCP server with 
 
 // -- the console a killed claude leaves behind -------------------------------------------------------
 
+/** The gate's rows as a program that writes them, the cursor left on the marked one as Claude Code leaves it. */
+const GATE_ROWS = ['WARNING: Loading development channels', '', '\u276f 1. I am using this for local development', '  2. Exit', '', 'enter to confirm \u00b7 esc to cancel']
+const DRAW_GATE = `process.stdout.write(${JSON.stringify(`${GATE_ROWS.join('\r\n')}\r\n\u001b[4A\u001b[2C`).replace(/[^\x20-\x7e]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)});`
+
 /** A console host: it starts a fake claude that draws the gate (in the alternate screen when asked,
  *  as Claude Code's TUI does), kills it, then clears the console the way hoai does before a relaunch
  *  (or not), and waits there for the gate helper. */
@@ -257,7 +261,7 @@ const HOST = `import { spawn } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 const [coreUrl, ready, mode, screen] = process.argv.slice(2)
 const draw = (screen === 'alt' ? 'process.stdout.write("\\\\x1b[?1049h");' : '') +
-  'process.stdout.write("WARNING: Loading development channels\\\\n\\\\n  1. I am using this for local development\\\\n  2. Exit\\\\n"); setInterval(() => {}, 1000)'
+  ${JSON.stringify(DRAW_GATE)} + ' setInterval(() => {}, 1000)'
 const claude = spawn(process.execPath, ['-e', draw], { stdio: 'inherit' })
 await new Promise((resolve) => setTimeout(resolve, 2000))
 claude.kill()
