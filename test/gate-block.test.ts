@@ -28,10 +28,13 @@ import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { expectBin, tclshBin } from './helpers/gate-expect'
 import { scratchDir } from './helpers/scratch-dirs'
+import * as checkModule from '../scripts/helper-check.mjs'
+import * as questionsModule from '../scripts/helper-check-questions.mjs'
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 const blockPath = join(repoRoot, 'lib', 'gate-block.tcl')
 const paintsPath = join(repoRoot, 'test', 'fixtures', 'gate-paints.json')
+const oldChatPath = join(repoRoot, 'test', 'fixtures', 'old-chat-questions.json')
 const block = readFileSync(blockPath, 'utf8')
 const code = block
   .split('\n')
@@ -200,6 +203,12 @@ const REPLAY = String(mode).startsWith('replay:') ? JSON.parse(fs.readFileSync(p
 // A RECORDED paint (test/fixtures/gate-paints.json): written as it was, and each key acted on as
 // the fixture says the real CLI does (a digit picks and confirms its numbered option at once).
 const PAINT = String(mode).startsWith('paint:') ? JSON.parse(fs.readFileSync(paintFile, 'utf8')).paints[mode.slice(6)] : null
+// A RECORDED START (walk:<name>, test/fixtures/old-chat-questions.json): what Claude Code painted before the first key,
+// and after each key what it painted next, each piece at its recorded time; a key the recording did not have draws nothing.
+const WALK = String(mode).startsWith('walk:') ? JSON.parse(fs.readFileSync(paintFile, 'utf8')).starts[mode.slice(5)] : null
+const WALK_KEYS = { enter: '\\r', down: '\\x1b[B', up: '\\x1b[A' }
+let walkedKeys = 0
+const walkPaint = (i) => { for (const piece of WALK.parts[i]) setTimeout(() => process.stdout.write(piece.text), piece.t) }
 const M = '\\u276f'
 const ACCOUNT_HEAD = 'This session belongs to another account\\r\\n\\r\\n Started as    owner-a@example.com\\r\\n Logged in as  owner-b@example.com\\r\\n'
 const ACCOUNT_OPTS = ['Exit Claude Code', 'Change login', 'Copy to owner-b@example.com and continue', "Continue, and don't ask again for owner-a@example.com \\u2192 owner-b@example.com"]
@@ -257,6 +266,10 @@ let enters = 0
 process.stdin.on('data', (d) => {
   got = Buffer.concat([got, d])
   save()
+  if (WALK) {
+    if (walkedKeys < WALK.keys.length && d.toString('latin1') === WALK_KEYS[WALK.keys[walkedKeys]]) walkPaint(++walkedKeys)
+    return
+  }
   if (PAINT) return paintKeys(d.toString('latin1'))
   if (REPLAY) {
     if (steps.length && d.toString('latin1') === steps[0][0]) setTimeout(() => process.stdout.write(steps.shift()[1]), Number(mode.slice(7)))
@@ -327,6 +340,7 @@ const steps = REPLAY
     ]
   : []
 if (REPLAY) process.stdout.write(CHAT + REPLAY['account-2.1.352'].screen)
+if (WALK) walkPaint(0)
 if (PAINT) {
   process.stdout.write(PAINT.screen)
   if (PAINT.liveAfterMs) setTimeout(() => process.stdout.write(LIVE), PAINT.liveAfterMs)
@@ -335,7 +349,7 @@ if (PAINT) {
 }
 if (!gate || gate.want < 0) setTimeout(save, 2500)
 setTimeout(save, 1500)
-setTimeout(() => process.exit(0), gate?.lifeMs ?? (PAINT || REPLAY ? 40000 : 20000))
+setTimeout(() => process.exit(0), gate?.lifeMs ?? (PAINT || REPLAY || WALK ? 40000 : 20000))
 `
 
 function runBlock(
@@ -345,7 +359,8 @@ function runBlock(
     login,
     saved = false,
     signedOutWait = 3,
-  }: { recordsKeys?: boolean; login?: string; saved?: boolean; signedOutWait?: number | null } = {},
+    paints = paintsPath,
+  }: { recordsKeys?: boolean; login?: string; saved?: boolean; signedOutWait?: number | null; paints?: string } = {},
 ): Promise<{ outcome: string; answered: string; screen: string; keys: string }> {
   const dir = scratchDir('hoai-gate-')
   const sim = join(dir, 'sim.cjs')
@@ -361,7 +376,7 @@ function runBlock(
     harness,
     [
       'log_user 0',
-      `spawn {${process.execPath}} {${sim}} {${mode}} {${keyFile}} {${paintsPath}}`,
+      `spawn {${process.execPath}} {${sim}} {${mode}} {${keyFile}} {${paints}}`,
       // what the supervised launch sets from the agent's own .claude.json (bin/hoai-core.mjs)
       ...(login === undefined ? [] : [`set hoai_login_email {${login}}`]),
       ...(saved ? ['set hoai_saved_account 1'] : []),
@@ -2687,4 +2702,193 @@ test('trust and signed out under a real expect: the recorded 2.1.353 screens get
   assert.deepEqual([narrow.outcome, narrow.keys], ['gate-unreadable:trust', NOTHING])
   const signedOut = await runBlock('paint:signed-out-2.1.353', { signedOutWait: null })
   assert.deepEqual([signedOut.outcome, signedOut.keys], ['live-but-not-signed-in', NOTHING])
+})
+
+// -- the old chat questions, walked on real starts ----------------------------------------------------------------
+
+/**
+ * When an agent comes back to a long, old chat, Claude Code asks about it first: "This session is 3d old and 930k
+ * tokens" with "1. Resume from summary (instant, recommended)", and "Resume this conversation?" with "1. Resume" and
+ * "2. Start a new conversation". After the dev channels warning it paints that question in ONE frame with the channels
+ * notice, "Channels (experimental)": a word the main loop takes for a live session. The block of 0.92.72 ended live
+ * there, sent nothing, and the agent stood at the question for good (the weekly check on 2.1.354: "an agent that comes
+ * back to a long, old chat stops at Claude Code's question about it and waits until you answer in its window").
+ *
+ * test/fixtures/old-chat-questions.json holds real starts of Claude Code 2.1.351 to 2.1.354, recorded with keys the
+ * block chose none of: each part is what Claude Code painted before the first key, or after a key, at its recorded
+ * times. Each start is walked here whole, the main loop and all, on the weekly check's replayed terminal
+ * (scripts/helper-check.mjs walkReplay), which notes every key: what is judged is the key the block sends at each
+ * screen, and how the start ends. A walk that sends a key the recording did not have stops there (next "not-as-before").
+ */
+const { walkReplay, parseWalkOutput }: any = checkModule
+const { screenRows, standing, paintedBy, takenRow }: any = questionsModule
+type Walk = { size: number[]; keys: string[]; parts: { t: number; text: string }[][]; login?: string }
+type OldChat = Walk & { version: string; question: 'summary' | 'conversation'; afterWarning: boolean; asksAt: number; start: string }
+type Walked = { next: string | null; outcome: string; answered: string[]; since: number; words: string }
+const oldChat = JSON.parse(readFileSync(oldChatPath, 'utf8')).starts as Record<string, OldChat>
+const checkStarts = JSON.parse(readFileSync(join(repoRoot, 'test', 'fixtures', 'helper-check-questions.json'), 'utf8')).starts as Record<string, Walk>
+const OLD_CHAT_VERSIONS = ['2.1.351', '2.1.352', '2.1.353', '2.1.354']
+/** The row each question's Enter goes to, as the recording shows it under the marker. */
+const KEEPS_CHAT = { summary: '1. Resume from summary (instant, recommended)', conversation: '1. Resume' } as const
+
+/** The block (this file's, or `text`) on the first `n` parts of a recorded start and the keys between them. */
+function walked(walk: Walk, n = walk.parts.length, text = block): Promise<Walked> {
+  const dir = scratchDir('hoai-gate-walk-')
+  const script = join(dir, 'walk.tcl')
+  writeFileSync(script, walkReplay(text, { parts: walk.parts.slice(0, n), keys: walk.keys.slice(0, n - 1), login: walk.login ?? '' }))
+  return new Promise((resolve, reject) => {
+    const child = spawn(tclBin!, expectBin ? ['-f', script] : [script], { stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = ''
+    let err = ''
+    child.stdout.on('data', (d) => (out += d))
+    child.stderr.on('data', (d) => (err += d))
+    child.on('error', reject)
+    child.on('exit', (status) => {
+      try {
+        assert.equal(status, 0, `${tclBin} exited ${status}: ${err}`)
+        resolve(parseWalkOutput(out) as Walked)
+      } catch (e) {
+        reject(e)
+      }
+    })
+  })
+}
+
+/** The key the block sends at each recorded screen that had one, and how the whole start ends. One walk at a time:
+ *  twelve of Git's tclsh.exe started at once have come back here with no output. */
+async function walkedWhole(walk: Walk, text = block): Promise<{ keys: (string | null)[]; end: Walked }> {
+  const keys: (string | null)[] = []
+  for (let n = 1; n <= walk.keys.length; n++) keys.push((await walked(walk, n, text)).next)
+  return { keys, end: await walked(walk, walk.parts.length, text) }
+}
+
+/** The screen a person sees once the first `n` parts are painted, by the check's own terminal model. */
+const shownAfter = (walk: Walk, n: number): string[] => screenRows(paintedBy(walk.parts, n - 1), walk.size)
+
+/** What the recording itself says, before the block is judged on it: its version, where the question stands, the row
+ *  the marker is on there, and that it ends in a running session after the recorded Enter. */
+function assertRecorded(name: string): OldChat {
+  const walk = oldChat[name]
+  assert.ok(walk, `test/fixtures/old-chat-questions.json has ${name}`)
+  const asked = shownAfter(walk, walk.asksAt + 1)
+  assert.ok(asked.some((row) => row.includes(`Claude Code v${walk.version}`)), `${name}: painted by Claude Code ${walk.version}`)
+  assert.equal(standing(asked), 'question', `${name}: the question stands lowest after part ${walk.asksAt}`)
+  assert.equal(takenRow(asked, 'enter'), KEEPS_CHAT[walk.question], `${name}: the marker is on the row that keeps the chat`)
+  // After the warning, the frame that brings the question holds the word the main loop goes live on.
+  if (walk.afterWarning) assert.match(asked.join('\n'), /Channels \(experimental\)/, `${name}: the channels notice is in the question's frame`)
+  assert.equal(standing(shownAfter(walk, walk.parts.length)), 'session', `${name}: the recorded Enter led to a running session`)
+  return walk
+}
+
+test('recorded: the old chat question in ONE frame with the channels notice after the warning (2.1.351 to 2.1.354) gets Enter on "Resume from summary", and only then is the session live', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  for (const version of OLD_CHAT_VERSIONS) {
+    const walk = assertRecorded(`summary-after-warning-${version}`)
+    const { keys, end } = await walkedWhole(walk)
+    assert.deepEqual(keys, ['enter', 'enter'], `${version}: Enter on the warning, then Enter on the question`)
+    assert.deepEqual([end.next, end.outcome, end.answered], [null, 'live', ['channels', 'resume']], version)
+  }
+})
+
+test('recorded: "Resume this conversation?" in one frame with the channels notice after the warning (2.1.351 to 2.1.354) gets Enter on "1. Resume", the row that keeps the chat, and only then is the session live', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  for (const version of OLD_CHAT_VERSIONS) {
+    const walk = assertRecorded(`conversation-after-warning-${version}`)
+    const { keys, end } = await walkedWhole(walk)
+    assert.deepEqual(keys, ['enter', 'enter'], `${version}: Enter on the warning, then Enter on the question`)
+    assert.deepEqual([end.next, end.outcome, end.answered], [null, 'live', ['channels', 'conversation']], version)
+  }
+})
+
+test('recorded: "Resume this conversation?" alone gets Enter on "1. Resume" too, and the old question alone is answered as before', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  const conversation = await walkedWhole(assertRecorded('conversation-alone-2.1.354'))
+  const summary = await walkedWhole(assertRecorded('summary-alone-2.1.354'))
+  assert.deepEqual([conversation.keys, conversation.end.next, conversation.end.outcome, conversation.end.answered], [['enter'], null, 'live', ['conversation']])
+  assert.deepEqual([summary.keys, summary.end.next, summary.end.outcome, summary.end.answered], [['enter'], null, 'live', ['resume']])
+})
+
+/** A recorded start with the part where its question stands changed by `edit`: its pieces joined into one, at the time
+ *  of its last piece, since a row may come in one piece and the next row in another. */
+function edited(walk: OldChat, edit: (text: string) => string): OldChat {
+  const part = walk.parts[walk.asksAt]!
+  const text = part.map((piece) => piece.text).join('')
+  const changed = edit(text)
+  assert.notEqual(changed, text, 'the edit changed the question')
+  return { ...walk, parts: walk.parts.map((p, i) => (i === walk.asksAt ? [{ t: part.at(-1)!.t, text: changed }] : p)) }
+}
+// The recorded rows of "Resume this conversation?" as Claude Code writes them: the number, a colour, the row's own words.
+const ROW_ONE = /(1\.\x1b\[8G\x1b\[38;5;153m)Resume\x1b\[34G/
+const ROW_TWO = /(2\.\x1b\[8G\x1b\[39m)(Start[^\r]*?)(\x1b\[39m\r)/
+
+test('"Resume this conversation?" is answered by the words of the row Enter goes to, never by its number: a marked row with other words gets no key at all, and rows in the other order get Down first', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  for (const name of ['conversation-alone-2.1.354', 'conversation-after-warning-2.1.354']) {
+    const walk = assertRecorded(name)
+    // "1. Continue": the row under the marker no longer says what it keeps, so nothing may be pressed on it
+    const reworded = edited(walk, (text) => text.replace(ROW_ONE, (_, before) => `${before}Continue\x1b[34G`))
+    assert.equal(takenRow(shownAfter(reworded, walk.asksAt + 1), 'enter'), '1. Continue')
+    const unread = await walked(reworded, walk.asksAt + 1)
+    assert.deepEqual([unread.next, unread.outcome], [null, 'gate-unreadable:conversation'], `${name}, reworded`)
+    // the same two rows the other way round: "1." is the new conversation now, and the marker on it
+    const flipped = edited(walk, (text) => {
+      const two = ROW_TWO.exec(text)
+      if (!ROW_ONE.test(text) || !two) return text
+      return text.replace(ROW_TWO, (_, number, _words, end) => `${number}Resume${end}`).replace(ROW_ONE, (_, before) => `${before}${two[2]}`)
+    })
+    assert.match(takenRow(shownAfter(flipped, walk.asksAt + 1), 'enter'), /^1\. Start a new conversation/)
+    // the walk stops at this screen, so `next` is the key the block sends on it
+    const moved = await walked(flipped, walk.asksAt + 1)
+    assert.equal(moved.next, 'down', `${name}, flipped: Down to "Resume" first, never Enter or a digit on "1."`)
+  }
+})
+
+test('recorded: the account question after the warning and its copy are answered as before, key for key, and a menu in a session already up is still the session\'s own (helper-check-questions.json, 2.1.354)', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  const account = await walkedWhole(checkStarts.account!)
+  assert.deepEqual(account.keys, checkStarts.account!.keys)
+  assert.deepEqual([account.end.next, account.end.outcome, account.end.answered], [null, 'live', ['channels', 'account', 'copy']])
+  const channels = await walkedWhole(checkStarts.channels!)
+  assert.deepEqual([channels.keys, channels.end.next, channels.end.outcome, channels.end.answered], [checkStarts.channels!.keys, null, 'live', ['channels']])
+  // The usage limit menu, "What do you want to do?" with its own "enter to confirm", painted in a session whose live
+  // footer stands in the same frame above it: the session is live, and the menu is the Helper's limit rule's, which
+  // answers it while the session runs. The block sends nothing to it.
+  assert.equal(standing(shownAfter(checkStarts.limit!, 1)), 'question')
+  const limit = await walked(checkStarts.limit!, 1)
+  assert.deepEqual([limit.next, limit.outcome, limit.answered], [null, 'live', []])
+})
+
+test('gate block: "Resume this conversation?" has a rule of its own, tried before "Resuming", and a late one is named by it too', () => {
+  const loop = code.slice(code.indexOf('while {$hoai_outcome eq ""} {'))
+  const own = loop.indexOf('-re "Resume${hoai_gap}this${hoai_gap}conversation(.*?)${hoai_footer}" { hoai_answer conversation $expect_out(1,string) "Resume" "Start" }')
+  const resuming = loop.indexOf('-re "Resuming(.*?)${hoai_footer}"')
+  assert.ok(own > 0, 'the rule, with the words of the row it presses')
+  // Its prose says "Resuming it will use about 21% of your 5-hour usage limit": the rule for the older question would
+  // take it first, and "recommended" and "as-is" are not there to read.
+  assert.ok(own < resuming, 'tried before the older question\'s rule')
+  const named = code.slice(code.indexOf('proc hoai_prompt_name'), code.indexOf('\n}\n', code.indexOf('proc hoai_prompt_name')))
+  assert.match(named, /conversation "Resume\$\{hoai_gap\}this\$\{hoai_gap\}conversation" resume "Resuming"/)
+})
+
+test('account flow: "Resume this conversation?" painted 20 s after the warning\'s Enter, past the block\'s own wait, is named conversation in the supervised wait, and gets no key there', async () => {
+  if (!tclBin) return requireExpect()
+  const walk = oldChat['conversation-after-warning-2.1.354']!
+  const [warning, question] = [0, 1].map((i) => walk.parts[i]!.map((piece) => piece.text).join(''))
+  const run = await runFlow({ first: 'paint', paint: warning, steps: [['\\r', question!, 'channels']], lag: 20 })
+  assert.deepEqual([run.outcome, run.answered, run.keys, run.pressed, run.why], ['gate-unreadable:conversation', 'channels', ENTER, ['channels'], 'no-live-marker'])
+})
+
+test('old chat questions under a real expect: the recorded starts of 2.1.354 get their Enters, on the warning and on the question, and go live', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  const names = ['summary-after-warning-2.1.354', 'conversation-after-warning-2.1.354', 'summary-alone-2.1.354', 'conversation-alone-2.1.354']
+  const runs = await Promise.all(names.map((name) => runBlock(`walk:${name}`, { paints: oldChatPath })))
+  assert.deepEqual(
+    runs.map((run) => [run.outcome, run.answered, run.keys]),
+    [
+      ['live', 'channels resume', ENTER + ENTER],
+      ['live', 'channels conversation', ENTER + ENTER],
+      ['live', 'resume', ENTER],
+      ['live', 'conversation', ENTER],
+    ],
+  )
 })
