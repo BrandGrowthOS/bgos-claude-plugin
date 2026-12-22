@@ -14,7 +14,8 @@
  *
  * After the gate, the question about an old chat (test/fixtures/old-chat-questions.json): a fake that
  * clears the screen on the gate's Enter and shows one of its two forms, as recorded, gets ONE more
- * Enter, on the row that keeps the chat; with other words on that row it gets none.
+ * Enter, on the row that keeps the chat, however long it stays up; with other words on that row, or
+ * another screen under a quote of the question, it gets none.
  *
  * Run: npx tsx --test test/win32-gate-helper.console.test.ts
  */
@@ -46,7 +47,8 @@ process.stdin.on('data', (chunk) => {
 setTimeout(() => process.exit(3), 90_000)
 `
 
-/** The old chat question's two forms as a console shows them (the recorded rows), and one with other words. */
+/** The old chat question's two forms as a console shows them (the recorded rows), the second one also as a window of 80
+ *  columns wraps it; one with other words; and another screen, its marker unknown, under a quote of the question. */
 const OLD_CHAT: Record<string, string[]> = {
   summary: [
     'This session is 3d old and 930k tokens.',
@@ -67,10 +69,33 @@ const OLD_CHAT: Record<string, string[]> = {
     '',
     'enter to confirm \u00b7 esc to resume',
   ],
+  narrow: [
+    'Resume this conversation?',
+    'This conversation has been inactive for 3d and is 21k tokens long. Resuming',
+    'it will use about 21% of your 5-hour usage limit.',
+    '',
+    '\u276f 1. Resume',
+    '  2. Start a new conversation  Claude can look this one up if you refer to',
+    '                               it later',
+    '',
+    'enter to confirm \u00b7 esc to resume',
+  ],
   reworded: ['Resume this conversation?', '', '\u276f 1. Continue', '  2. Start a new conversation', '', 'enter to confirm \u00b7 esc to resume'],
+  quoted: [
+    'Resume this conversation?',
+    '\u276f 1. Resume',
+    '  2. Start a new conversation',
+    '',
+    'New MCP server found in .mcp.json: made-up',
+    '* 1. Use this and all future MCP servers in this project',
+    '  2. Use this MCP server',
+    '',
+    'enter to confirm \u00b7 esc to cancel',
+  ],
 }
 
-/** The gate, then on its Enter a cleared screen with the old chat question: the result file counts the Enters. */
+/** The gate, then on its Enter a cleared screen with the old chat question: the result file counts the Enters. The
+ *  question stays on the screen for 3 s after its own Enter, so a helper that went on pressing would be counted. */
 const FAKE_OLD_CHAT = `import { writeFileSync } from 'node:fs'
 const [result, form] = process.argv.slice(2)
 const QUESTION = ${JSON.stringify(OLD_CHAT)}[form]
@@ -83,7 +108,7 @@ process.stdin.on('data', (chunk) => {
   enters += 1
   writeFileSync(result, String(enters))
   if (enters === 1) process.stdout.write('\\x1b[2J\\x1b[H' + QUESTION.join('\\n') + '\\n')
-  else process.exit(0)
+  if (enters === 2) setTimeout(() => process.exit(0), 3_000)
 })
 setTimeout(() => process.exit(3), 90_000)
 `
@@ -125,6 +150,20 @@ async function waitForFile(path: string, ms: number): Promise<boolean> {
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
   return existsSync(path)
+}
+
+/** Wait until a program has ended, at most `ms`; whether it has. */
+async function waitForEnd(pid: number, ms: number): Promise<boolean> {
+  const deadline = Date.now() + ms
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0)
+    } catch {
+      return true
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  return false
 }
 
 function stop(pid: number) {
@@ -190,7 +229,7 @@ test('a log nothing can write (held exclusively): the helper still presses Enter
   assert.equal(readFileSync(logFile, 'utf8'), '')
 })
 
-for (const form of ['summary', 'conversation']) {
+for (const [form, logged] of [['summary', 'summary'], ['conversation', 'conversation'], ['narrow', 'conversation']] as const) {
   test(`the old chat question after the gate (${form}): one more Enter, on the row that keeps the chat, logged, and exit 0`, { skip, timeout: 120_000 }, async () => {
     const dir = scratchDir('hoai-gate-console-')
     const logFile = join(dir, 'win32-gate-helper.log')
@@ -198,27 +237,29 @@ for (const form of ['summary', 'conversation']) {
     try {
       const { code, stderr } = await runHelper(gate.pid, logFile)
       assert.equal(code, 0, stderr)
-      assert.equal(await waitForFile(gate.result, 10_000), true)
+      assert.equal(await waitForEnd(gate.pid, 20_000), true, 'the question ends 3 s after its Enter')
       assert.equal(readFileSync(gate.result, 'utf8'), '2', 'the gate and the question got one Enter each')
       const lines = readFileSync(logFile, 'utf8').split(/\r?\n/).filter(Boolean).map((line) => line.replace(/^\S+ pid=\d+ /, ''))
-      assert.deepEqual(lines.slice(1), ['attached', 'accepted', `old chat answered: ${form}`], lines.join('\n'))
+      assert.deepEqual(lines.slice(1), ['attached', 'accepted', `old chat answered: ${logged}`], lines.join('\n'))
     } finally {
       stop(gate.pid)
     }
   })
 }
 
-test('the old chat question with other words on the marked row: no Enter for it, and the gate still exits 0 once the watch is over', { skip, timeout: 120_000 }, async () => {
-  const dir = scratchDir('hoai-gate-console-')
-  const logFile = join(dir, 'win32-gate-helper.log')
-  const gate = startFakeGate(dir, 'reworded')
-  try {
-    const { code, stderr } = await runHelper(gate.pid, logFile, ['-OldChatSeconds', '5'])
-    assert.equal(code, 0, stderr)
-    assert.equal(readFileSync(gate.result, 'utf8'), '1', 'the gate got its Enter, the question none')
-    const lines = readFileSync(logFile, 'utf8').split(/\r?\n/).filter(Boolean).map((line) => line.replace(/^\S+ pid=\d+ /, ''))
-    assert.deepEqual(lines.slice(1), ['attached', 'accepted', 'old chat: none answered in 5 s'], lines.join('\n'))
-  } finally {
-    stop(gate.pid)
-  }
-})
+for (const [form, what] of [['reworded', 'the old chat question with other words on the marked row'], ['quoted', 'another screen under a quote of the old chat question']] as const) {
+  test(`${what}: no Enter for it, and the gate still exits 0 once the watch is over`, { skip, timeout: 120_000 }, async () => {
+    const dir = scratchDir('hoai-gate-console-')
+    const logFile = join(dir, 'win32-gate-helper.log')
+    const gate = startFakeGate(dir, form)
+    try {
+      const { code, stderr } = await runHelper(gate.pid, logFile, ['-OldChatSeconds', '5'])
+      assert.equal(code, 0, stderr)
+      assert.equal(readFileSync(gate.result, 'utf8'), '1', 'the gate got its Enter, the question none')
+      const lines = readFileSync(logFile, 'utf8').split(/\r?\n/).filter(Boolean).map((line) => line.replace(/^\S+ pid=\d+ /, ''))
+      assert.deepEqual(lines.slice(1), ['attached', 'accepted', 'old chat: none answered in 5 s'], lines.join('\n'))
+    } finally {
+      stop(gate.pid)
+    }
+  })
+}

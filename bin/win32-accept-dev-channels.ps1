@@ -35,10 +35,11 @@
 # ONE Enter only on a screen that reads one of these whole, twice in a row half
 # a second apart: the last marked row is the row that keeps the chat, those
 # words exactly; the form's other option is the row under it; the footer is the
-# last row; and in the second form "Resume this conversation?" stands above
-# them. Never a digit and never an arrow: a marker on another row, other words,
-# or no footer under them get nothing, and the question waits for a person as
-# before. The watch ends with no line in the log once the session is up (its
+# last row, with nothing but the rest of the form's own rows above it (another
+# screen may stand there, under a quote of the question in the old chat); and in
+# the second form "Resume this conversation?" stands above them. Never a digit
+# and never an arrow: a marker on another row, other words, or no footer under
+# them get nothing, and the question waits for a person as before. The watch ends with no line in the log once the session is up (its
 # last row says "bypass permissions on") or the launcher whose console this is
 # has gone, and with one when the gate is on screen again after it went (a
 # relaunch, whose own helper answers what it shows) or the time is up. The exit
@@ -176,11 +177,13 @@ function ScreenRows([string]$text) {
 }
 
 # THE OLD CHAT QUESTION's two forms, as recorded: the row that keeps the chat,
-# the start of the other option's row right under it, and the heading of the form
-# that has one of its own.
+# the start of the other option's row right under it, all the rows from there to
+# the footer when they are more than one (a third option, or the end of the second
+# one's description in a narrow window), and the heading of the form that has one
+# of its own.
 $OldChatForms = @(
-  @{ name = 'summary'; keep = '1. Resume from summary (instant, recommended)'; next = '2. Resume full session as-is'; heading = '' },
-  @{ name = 'conversation'; keep = '1. Resume'; next = '2. Start a new conversation'; heading = 'Resume this conversation?' }
+  @{ name = 'summary'; keep = '1. Resume from summary (instant, recommended)'; next = '2. Resume full session as-is'; under = '2. Resume full session as-is 3. Don''t ask again'; heading = '' },
+  @{ name = 'conversation'; keep = '1. Resume'; next = '2. Start a new conversation'; under = '2. Start a new conversation Claude can look this one up if you refer to it later'; heading = 'Resume this conversation?' }
 )
 
 # Which form of the old chat question the rows show, with the marker on the row
@@ -199,6 +202,7 @@ function OldChatShown($rows) {
     if ($words -cne $form.keep) { continue }
     $next = $rows[$at + 1]
     if ($next -cne $form.next -and -not $next.StartsWith($form.next + ' ', [System.StringComparison]::Ordinal)) { continue }
+    if ($at + 2 -lt $n - 1 -and ($rows[($at + 1)..($n - 2)] -join ' ') -cne $form.under) { continue }
     if ($form.heading -and -not ($rows[0..($at - 1)] -ccontains $form.heading)) { continue }
     return $form.name
   }
