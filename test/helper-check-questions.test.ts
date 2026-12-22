@@ -726,9 +726,10 @@ test('a Node too old for the check is said first, with the version it needs, and
 
 // -- the command's own starts, on recording fakes ----------------------------------------------------------------------
 
-/** claudeDeps on fakes that write down what each start would be given. */
+/** claudeDeps on fakes that write down what each start would be given. The gate block's Tcl is a fake too: Enter on
+ *  the first screen, then `after` (it ends live unless a test says otherwise). */
 type LoginRead = { read: boolean; signedIn?: boolean }
-function askingDeps(platform: string, { login = { read: true, signedIn: false } as LoginRead, json = '{"loggedIn": false, "authMethod": "none"}', start = 'channels', binRuns = true, parts = null }: { login?: LoginRead; json?: string; start?: string; binRuns?: boolean; parts?: { t: number; text: string }[][] | null } = {}) {
+function askingDeps(platform: string, { login = { read: true, signedIn: false } as LoginRead, json = '{"loggedIn": false, "authMethod": "none"}', start = 'channels', binRuns = true, parts = null, after = 'next= outcome=live answered=channels since=2000 words=\n' }: { login?: LoginRead; json?: string; start?: string; binRuns?: boolean; parts?: { t: number; text: string }[][] | null; after?: string } = {}) {
   const calls: string[] = []
   const prints: Record<string, string>[] = []
   const walks: { env: Record<string, string>; size: number[]; args: string[]; said: unknown }[] = []
@@ -752,7 +753,7 @@ function askingDeps(platform: string, { login = { read: true, signedIn: false } 
       walks.push({ env: p.env, size: p.size, args: p.args, said })
       return { keys: rec.keys, parts: rec.parts, said: await p.next(rec.parts, rec.keys), stop: null, started: { pid: 9 }, left: null }
     },
-    runTcl: async (_t: unknown, script: string) => (tcls.push(script), /hoai_walk_keys \[list \]/.test(script) ? 'next=enter outcome=waiting answered= since=500 words=\n' : 'next= outcome=live answered=channels since=2000 words=\n'),
+    runTcl: async (_t: unknown, script: string) => (tcls.push(script), /hoai_walk_keys \[list \]/.test(script) ? 'next=enter outcome=waiting answered= since=500 words=\n' : after),
   }
   const deps = claudeDeps({
     run, command: '/opt/c/claude', platform, base, made: [], tcl: { file: 'tclsh', args: [] }, sources: sources(),
@@ -795,6 +796,19 @@ test('a question\'s start: its folder reads signed out first, then the stand in,
   assert.equal((limit.walks[0].said as { next: string }).next, 'enter')
   assert.equal(menu.live, true)
   assert.match(menu.saw, /^the Helper's limit reader says /)
+})
+
+test('a start the Helper answers with the right key fails its job when the gate block then ends with no live session: the verdict is the block\'s own outcome', async () => {
+  // Enter on the warning, the row that keeps the agent going, and then the block ends with no live marker, as after a
+  // screen it does not know: a running session stands at the end, so only the block's own outcome can fail the job.
+  const { deps } = askingDeps('linux', { after: 'next= outcome=no-live-marker answered=channels since=12000 words=\n' })
+  const start = await deps.ask('channels')
+  assert.deepEqual([start.keys, start.live, start.saw], [['enter'], false, 'the gate block ended no-live-marker after it answered channels'])
+  assert.equal(standing(screenRows(paintedBy(start.parts), start.size)), 'session')
+  const { result, v } = await checkAsking(['channels'], {}, { ask: deps.ask })
+  assert.equal(v('channels').ok, false)
+  assert.match(v('channels').why, /^a session is up, and the Helper does not take it for one \(the gate block ended no-live-marker after it answered channels\)/)
+  assert.equal(result.code, 1)
 })
 
 test('the usage limit menu gets its one Enter only where the Helper\'s limit reader would press it', async () => {
