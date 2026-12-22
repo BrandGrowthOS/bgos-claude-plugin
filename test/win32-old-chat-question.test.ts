@@ -12,10 +12,11 @@
  * screenRows), read as the helper reads a console. `screenText`, `questionShown`, `answerGate` and `answerOldChat` below
  * are copies of the helper's ScreenText, QuestionShown, its loop on the gate and AnswerOldChat in JavaScript, step for
  * step: those copies, not PowerShell, are what these tests run, and each is held to the helper's own text line for line,
- * so none of them can change without its copy. The real console run is test/win32-gate-helper.console.test.ts, on Windows.
+ * so none of them can change without its copy. A copy shows the helper's rules, never what .NET and a console hand to
+ * them: that is only seen in the real console run, test/win32-gate-helper.console.test.ts, on Windows.
  */
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -248,19 +249,57 @@ test('the helper reads to the bottom of the window: Claude Code leaves the curso
       '    $top = [Math]::Max(0, [int]$info.Cursor.Y - 40)',
       '    $bottom = [Math]::Max([int]$info.Cursor.Y, [int]$info.Win.B)',
       '    $text = New-Object System.Text.StringBuilder',
-      '    for ($y = $top; $y -le $bottom; $y++) {',
-      '      $buf = New-Object System.Text.StringBuilder $w',
-      '      $pos = New-Object HoaiConsole+COORD; $pos.X = 0; $pos.Y = [int16]$y',
-      '      $read = [uint32]0',
-      '      [HoaiConsole]::ReadConsoleOutputCharacterW($out, $buf, [uint32]$w, $pos, [ref]$read) | Out-Null',
-      '      [void]$text.Append($buf.ToString()).Append("`n")',
-      '    }',
+      '    for ($y = $top; $y -le $bottom; $y++) { [void]$text.Append([HoaiConsole]::Row($out, $y, $w)).Append("`n") }',
       '    return $text.ToString()',
       '  } finally {',
       '    [HoaiConsole]::CloseHandle($out) | Out-Null',
       '  }',
       '}',
     ].join('\n'),
+  )
+})
+
+test('a row is the characters the console counted, and nothing behind them: one stray sign there and the question is not read any more', () => {
+  // The console API writes no end mark behind a row's characters, it returns how many there are. A .NET StringBuilder
+  // handed to it is read back up to the first zero, and nobody writes the place right behind its last character: now and
+  // then the row has one sign more, whatever stood in memory. The helper read its rows like that at first. While only
+  // plain letters counted, that sign was a blank; when every sign came to count, the helper on a real console answered
+  // next to no old chat question, and these copies, which read no console, all passed.
+  const walk = oldChat['conversation-after-warning-2.1.354-80x24']!
+  const question = screenText(paintedBy(walk.parts, walk.asksAt), walk.size)
+  const rows = [...question, ...Array(walk.size[1]! - question.length).fill('')].map((row) => row.padEnd(walk.size[0]!))
+  assert.ok(question.length < rows.length, 'an empty row stands under the footer')
+  assert.deepEqual(answerOldChat(() => ({ rows })).log, ['old chat answered: conversation'])
+  // Behind the footer, and behind the empty last row: then the footer is not even the last row, and the log finds no question.
+  for (const [at, says] of [[question.length - 1, OTHER_WORDS], [rows.length - 1, 'old chat: none answered in 60 s']] as const) {
+    const stray = rows.map((row, i) => (i === at ? `${row}\u7ff8` : row))
+    assert.deepEqual(answerOldChat(() => ({ rows: stray })), { enters: [], log: [says], ms: 60_000 }, `behind row ${at}`)
+    assert.deepEqual(consoleRows(stray), consoleRows(rows), 'where only plain letters count, nobody saw it')
+  }
+  // So each script here that reads a console takes an array, and of it the characters that were counted.
+  const bin = new URL('../bin/', import.meta.url)
+  const readers = readdirSync(bin)
+    .filter((name) => name.endsWith('.ps1'))
+    .map((name) => ({ name, text: readFileSync(new URL(name, bin), 'utf8') }))
+    .filter(({ text }) => text.includes('ReadConsoleOutputCharacterW'))
+  assert.ok(readers.length >= 4, `the four that do today were found, not ${readers.map(({ name }) => name).join(', ')}`)
+  for (const { name, text } of readers) {
+    assert.match(text, /extern bool ReadConsoleOutputCharacterW\(IntPtr \w+, \[Out\] char\[\] \w+, uint \w+, \w+ \w+, out uint read\);/, name)
+    assert.match(text, /new string\(row, 0, \(int\)(?:read|Math\.Min\(read, \(uint\)width\))\)/, name)
+    assert.equal(text.match(/ReadConsoleOutputCharacterW\(/g)?.length, 2, `${name}: declared once, called once`)
+  }
+  assert.ok(
+    src.includes(
+      [
+        '  public static string Row(IntPtr h, int y, int width) {',
+        '    char[] row = new char[width];',
+        '    COORD at; at.X = 0; at.Y = (short)y;',
+        '    uint read;',
+        '    if (!ReadConsoleOutputCharacterW(h, row, (uint)width, at, out read)) return "";',
+        '    return new string(row, 0, (int)Math.Min(read, (uint)width));',
+        '  }',
+      ].join('\n'),
+    ),
   )
 })
 

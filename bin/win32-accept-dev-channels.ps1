@@ -99,14 +99,13 @@ function Note([string]$line) {
 $src = @'
 using System;
 using System.Runtime.InteropServices;
-using System.Text;
 public static class HoaiConsole {
   [DllImport("kernel32.dll", SetLastError = true)] public static extern bool FreeConsole();
   [DllImport("kernel32.dll", SetLastError = true)] public static extern bool CloseHandle(IntPtr h);
   [DllImport("kernel32.dll", SetLastError = true)] public static extern bool AttachConsole(uint pid);
   [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr tmpl);
   [DllImport("kernel32.dll", SetLastError = true)] public static extern bool GetConsoleScreenBufferInfo(IntPtr h, out CSBI info);
-  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool ReadConsoleOutputCharacterW(IntPtr h, StringBuilder buf, uint len, COORD pos, out uint read);
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool ReadConsoleOutputCharacterW(IntPtr h, [Out] char[] buf, uint len, COORD pos, out uint read);
   [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool WriteConsoleInputW(IntPtr h, INPUT_RECORD[] recs, uint n, out uint written);
   [StructLayout(LayoutKind.Sequential)] public struct COORD { public short X; public short Y; }
   [StructLayout(LayoutKind.Sequential)] public struct SMALL_RECT { public short L, T, R, B; }
@@ -119,6 +118,17 @@ public static class HoaiConsole {
     [FieldOffset(12)] public ushort VirtualScanCode;
     [FieldOffset(14)] public char UnicodeChar;
     [FieldOffset(16)] public uint ControlKeyState;
+  }
+
+  // One row of a screen: the characters the console counted, as win32-account-screen.ps1 and win32-limit-screen.ps1
+  // read theirs. The API writes no end mark behind them. A StringBuilder, which took them here before, came back with
+  // one sign more now and then: whatever stood in memory behind the row.
+  public static string Row(IntPtr h, int y, int width) {
+    char[] row = new char[width];
+    COORD at; at.X = 0; at.Y = (short)y;
+    uint read;
+    if (!ReadConsoleOutputCharacterW(h, row, (uint)width, at, out read)) return "";
+    return new string(row, 0, (int)Math.Min(read, (uint)width));
   }
 }
 '@
@@ -148,13 +158,7 @@ function ScreenText {
     $top = [Math]::Max(0, [int]$info.Cursor.Y - 40)
     $bottom = [Math]::Max([int]$info.Cursor.Y, [int]$info.Win.B)
     $text = New-Object System.Text.StringBuilder
-    for ($y = $top; $y -le $bottom; $y++) {
-      $buf = New-Object System.Text.StringBuilder $w
-      $pos = New-Object HoaiConsole+COORD; $pos.X = 0; $pos.Y = [int16]$y
-      $read = [uint32]0
-      [HoaiConsole]::ReadConsoleOutputCharacterW($out, $buf, [uint32]$w, $pos, [ref]$read) | Out-Null
-      [void]$text.Append($buf.ToString()).Append("`n")
-    }
+    for ($y = $top; $y -le $bottom; $y++) { [void]$text.Append([HoaiConsole]::Row($out, $y, $w)).Append("`n") }
     return $text.ToString()
   } finally {
     [HoaiConsole]::CloseHandle($out) | Out-Null

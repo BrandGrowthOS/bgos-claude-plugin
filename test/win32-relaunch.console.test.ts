@@ -295,9 +295,9 @@ async function startHost(mode: 'clear' | 'none', screen: 'alt' | 'main'): Promis
   return { pid: pidIn(ready), dir }
 }
 
-function runHelper(consolePid: number, logFile: string, timeoutSeconds: number): Promise<number | null> {
+function runHelper(consolePid: number, logFile: string, timeoutSeconds: number, oldChatSeconds: number): Promise<number | null> {
   return new Promise((resolve) => {
-    const child = spawn('powershell.exe', win32GateHelperArgs({ scriptDir: BIN_DIR, consolePid, timeoutSeconds, logFile }), {
+    const child = spawn('powershell.exe', [...win32GateHelperArgs({ scriptDir: BIN_DIR, consolePid, timeoutSeconds, logFile }), '-OldChatSeconds', String(oldChatSeconds)], {
       stdio: 'ignore',
       windowsHide: true,
     })
@@ -305,19 +305,23 @@ function runHelper(consolePid: number, logFile: string, timeoutSeconds: number):
   })
 }
 
-const words = (logFile: string) =>
+/** The helper's log, each line without its time, its pid and, for the first one, its numbers. */
+const logged = (logFile: string) =>
   readFileSync(logFile, 'utf8')
     .split(/\r?\n/)
     .filter(Boolean)
-    .map((line) => line.replace(/^\S+ pid=\d+ /, '').split(' ')[0])
+    .map((line) => line.replace(/^\S+ pid=\d+ /, '').replace(/^(start) console=\d+ timeout=\d+$/, '$1'))
 
 for (const screen of ['alt', 'main'] as const) {
+  // The helper goes on watching after the gate's Enter, for the question about an old chat (AnswerOldChat). Here the
+  // gate never goes, so that watch reads it on every look until its time is up and presses nothing more. One look that
+  // missed it would end the watch early, with "the gate is on screen again".
   test(`control (${screen} screen): with nothing cleared, the next helper presses Enter on the killed claudes gate`, { skip, timeout: 120_000 }, async () => {
     const host = await startHost('none', screen)
     const log = join(host.dir, 'helper.log')
     try {
-      assert.equal(await runHelper(host.pid, log, 8), 0, words(log).join(','))
-      assert.deepEqual(words(log), ['start', 'attached', 'accepted'], 'an Enter for a prompt no live claude is showing')
+      assert.equal(await runHelper(host.pid, log, 8, 10), 0, logged(log).join('\n'))
+      assert.deepEqual(logged(log), ['start', 'attached', 'accepted', 'old chat: none answered in 10 s'], 'an Enter for a prompt no live claude is showing')
     } finally {
       if (alive(host.pid)) process.kill(host.pid)
     }
@@ -327,8 +331,8 @@ for (const screen of ['alt', 'main'] as const) {
     const host = await startHost('clear', screen)
     const log = join(host.dir, 'helper.log')
     try {
-      assert.equal(await runHelper(host.pid, log, 8), 4, words(log).join(','))
-      assert.deepEqual(words(log), ['start', 'attached', 'timeout'])
+      assert.equal(await runHelper(host.pid, log, 8, 10), 4, logged(log).join('\n'))
+      assert.deepEqual(logged(log), ['start', 'attached', 'timeout without the gate on screen'])
     } finally {
       if (alive(host.pid)) process.kill(host.pid)
     }
