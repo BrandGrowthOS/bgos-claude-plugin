@@ -1671,7 +1671,10 @@ export function relaunchNeedsGateAutoAccept(installMethod) {
  *  to be ON SCREEN, then injects exactly one Enter (the gate's default). It
  *  never presses blindly, so a prompt with a dangerous default (the bypass
  *  warning, which the settings file suppresses anyway) is never answered by
- *  it. Pure argv builder so the spawn is unit-testable. */
+ *  it. After the gate it presses one more Enter only on Claude Code's question
+ *  about an old chat, on the row that keeps the chat, read word for word (the
+ *  helper's THE OLD CHAT QUESTION). Pure argv builder so the spawn is
+ *  unit-testable. */
 export const WIN32_GATE_HELPER_FILE = 'win32-accept-dev-channels.ps1'
 export function win32GateHelperArgs({ scriptDir = '', consolePid, timeoutSeconds = 120, logFile = '' }) {
   return [

@@ -1,6 +1,7 @@
 # win32-accept-dev-channels.ps1: accept Claude Code's "WARNING: Loading
 # development channels" gate on the console a HOAI agent runs in, without a
-# terminal emulator and without a human.
+# terminal emulator and without a human, and the question about an old chat
+# that may come right after it.
 #
 # Why: Claude Code 2.1.241 shows that gate at EVERY launch that carries
 # --dangerously-load-development-channels, for marketplace installs as much
@@ -18,6 +19,31 @@
 # settings file and this helper does not touch it. If the marker never shows
 # (a newer CLI stopped prompting), it exits quietly after the timeout.
 #
+# THE OLD CHAT QUESTION. An agent that comes back to a long, old chat is asked
+# about it right after the gate. Recorded on Linux with Claude Code 2.1.351 to
+# 2.1.354 (test/fixtures/old-chat-questions.json), in one of two forms:
+#
+#   This session is 3d old and 930k tokens.          Resume this conversation?
+#   (its prose)                                      (its prose)
+#   > 1. Resume from summary (instant, recommended)  > 1. Resume
+#     2. Resume full session as-is                     2. Start a new conversation  Claude can ...
+#     3. Don't ask again
+#   enter to confirm . esc to cancel                 enter to confirm . esc to resume
+#
+# Nobody answered it, and the agent stood there for good. So once the gate is
+# accepted, the helper watches the screen up to OldChatSeconds more and presses
+# ONE Enter only on a screen that reads one of these whole, twice in a row half
+# a second apart: the last marked row is the row that keeps the chat, those
+# words exactly; the form's other option is the row under it; the footer is the
+# last row; and in the second form "Resume this conversation?" stands above
+# them. Never a digit and never an arrow: a marker on another row, other words,
+# or no footer under them get nothing, and the question waits for a person as
+# before. The watch ends with no line in the log once the session is up (its
+# last row says "bypass permissions on") or the launcher whose console this is
+# has gone, and with one when the gate is on screen again after it went (a
+# relaunch, whose own helper answers what it shows) or the time is up. The exit
+# code is the gate's, whatever the watch saw.
+#
 # Exit codes: 0 accepted, 2 could not attach, 3 could not inject, 4 timeout, 5 add-type failed, 6 unproven.
 #
 # "accepted" is a claim about the log as much as the console: with -LogFile
@@ -33,7 +59,8 @@ param(
   [Parameter(Mandatory = $true)][int]$ConsolePid,
   [int]$TimeoutSeconds = 120,
   [string]$Marker = 'Loading development channels',
-  [string]$LogFile = ''
+  [string]$LogFile = '',
+  [int]$OldChatSeconds = 60
 )
 # Note appends one line and says whether it did. The log is opened append-only
 # (every write lands at the end) and shares read, write and delete, so the
@@ -96,14 +123,16 @@ $attachedNoted = Note "attached"
 # negative int32 in PowerShell and fails the cast).
 $GENERIC_RW = [uint32]3221225472; $SHARE_RW = [uint32]3; $OPEN_EXISTING = [uint32]3
 $in = [HoaiConsole]::CreateFileW('CONIN$', $GENERIC_RW, $SHARE_RW, [IntPtr]::Zero, $OPEN_EXISTING, 0, [IntPtr]::Zero)
-$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-while ((Get-Date) -lt $deadline) {
-  # Re-open CONOUT$ on EVERY poll: the TUI switches to an alternate screen
-  # buffer after start, and a handle opened before that switch keeps reading
-  # the old buffer, where the gate never appears.
+
+# The visible screen: up to 40 lines above the cursor, each ended by a line feed;
+# "" when it cannot be read. CONOUT$ is opened again on EVERY read: the TUI
+# switches to an alternate screen buffer after start, and a handle opened before
+# that switch keeps reading the old buffer, where the gate never appears.
+function ScreenText {
   $out = [HoaiConsole]::CreateFileW('CONOUT$', $GENERIC_RW, $SHARE_RW, [IntPtr]::Zero, $OPEN_EXISTING, 0, [IntPtr]::Zero)
-  $info = New-Object HoaiConsole+CSBI
-  if ([HoaiConsole]::GetConsoleScreenBufferInfo($out, [ref]$info)) {
+  try {
+    $info = New-Object HoaiConsole+CSBI
+    if (-not [HoaiConsole]::GetConsoleScreenBufferInfo($out, [ref]$info)) { return '' }
     $w = [int]$info.Size.X
     $top = [Math]::Max(0, [int]$info.Cursor.Y - 40)
     $text = New-Object System.Text.StringBuilder
@@ -114,25 +143,109 @@ while ((Get-Date) -lt $deadline) {
       [HoaiConsole]::ReadConsoleOutputCharacterW($out, $buf, [uint32]$w, $pos, [ref]$read) | Out-Null
       [void]$text.Append($buf.ToString()).Append("`n")
     }
-    if ($text.ToString().Contains($Marker)) {
-      $recs = New-Object 'HoaiConsole+INPUT_RECORD[]' 2
-      for ($i = 0; $i -lt 2; $i++) {
-        $r = New-Object HoaiConsole+INPUT_RECORD
-        $r.EventType = 1; $r.KeyDown = $(if ($i -eq 0) { 1 } else { 0 }); $r.RepeatCount = 1
-        $r.VirtualKeyCode = 0x0D; $r.VirtualScanCode = 0x1C; $r.UnicodeChar = [char]13; $r.ControlKeyState = 0
-        $recs[$i] = $r
-      }
-      $written = [uint32]0
-      if (-not [HoaiConsole]::WriteConsoleInputW($in, $recs, 2, [ref]$written)) { [void](Note ("inject failed err=" + [System.Runtime.InteropServices.Marshal]::GetLastWin32Error())); exit 3 }
-      # Success only with both lines on record: the log is what proves the gate
-      # was answered on this console. A press the log cannot show is exit 6,
-      # and its note avoids both words, so a check that looks for them fails.
-      if ($attachedNoted -and (Note "accepted")) { exit 0 }
-      [void](Note ("unproven: the Enter was written but the log does not show it (attach line recorded: " + $attachedNoted + ")"))
-      exit 6
-    }
+    return $text.ToString()
+  } finally {
+    [HoaiConsole]::CloseHandle($out) | Out-Null
   }
-  [HoaiConsole]::CloseHandle($out) | Out-Null
+}
+
+# One Enter, key down and key up, into this console's input; $false when it
+# could not be written (the reason is the last Win32 error).
+function PressEnter {
+  $recs = New-Object 'HoaiConsole+INPUT_RECORD[]' 2
+  for ($i = 0; $i -lt 2; $i++) {
+    $r = New-Object HoaiConsole+INPUT_RECORD
+    $r.EventType = 1; $r.KeyDown = $(if ($i -eq 0) { 1 } else { 0 }); $r.RepeatCount = 1
+    $r.VirtualKeyCode = 0x0D; $r.VirtualScanCode = 0x1C; $r.UnicodeChar = [char]13; $r.ControlKeyState = 0
+    $recs[$i] = $r
+  }
+  $written = [uint32]0
+  return [HoaiConsole]::WriteConsoleInputW($in, $recs, 2, [ref]$written)
+}
+
+# The rows a screen shows, as lib/account-screen.mjs reads a console's: printable
+# ASCII and the marker (U+276F), every run of anything else (a frame, a dot,
+# spaces) one space, and no empty row.
+function ScreenRows([string]$text) {
+  $rows = @()
+  foreach ($line in ($text -split "`n")) {
+    $row = ([regex]::Replace($line, '[^\x21-\x7e\u276f]+', ' ')).Trim()
+    if ($row) { $rows += $row }
+  }
+  return $rows
+}
+
+# THE OLD CHAT QUESTION's two forms, as recorded: the row that keeps the chat,
+# the start of the other option's row right under it, and the heading of the form
+# that has one of its own.
+$OldChatForms = @(
+  @{ name = 'summary'; keep = '1. Resume from summary (instant, recommended)'; next = '2. Resume full session as-is'; heading = '' },
+  @{ name = 'conversation'; keep = '1. Resume'; next = '2. Start a new conversation'; heading = 'Resume this conversation?' }
+)
+
+# Which form of the old chat question the rows show, with the marker on the row
+# that keeps the chat, or '' for any other screen. The marker is the figures
+# pointer, or ">" where the console has no glyph for it. The LAST marked row is
+# the one read: the old chat above may hold a past message under the prompt's
+# own marker.
+function OldChatShown($rows) {
+  $n = $rows.Count
+  if ($n -lt 3 -or $rows[$n - 1] -cnotmatch '^[Ee]nter to confirm( |$)') { return '' }
+  $at = -1
+  for ($i = 0; $i -lt $n; $i++) { if ($rows[$i] -cmatch '^(\u276f|>)( |$)') { $at = $i } }
+  if ($at -lt 1 -or $at + 2 -gt $n - 1) { return '' }
+  $words = $rows[$at] -creplace '^(\u276f|>) ?', ''
+  foreach ($form in $OldChatForms) {
+    if ($words -cne $form.keep) { continue }
+    $next = $rows[$at + 1]
+    if ($next -cne $form.next -and -not $next.StartsWith($form.next + ' ', [System.StringComparison]::Ordinal)) { continue }
+    if ($form.heading -and -not ($rows[0..($at - 1)] -ccontains $form.heading)) { continue }
+    return $form.name
+  }
+  return ''
+}
+
+# After the gate's Enter: the old chat question, if it comes (THE OLD CHAT
+# QUESTION above). One Enter at most, then back to the caller, which exits.
+function AnswerOldChat {
+  $until = (Get-Date).AddSeconds($OldChatSeconds)
+  $gone = $false
+  $seen = ''
+  while ((Get-Date) -lt $until) {
+    Start-Sleep -Milliseconds 500
+    if (-not (Get-Process -Id $ConsolePid -ErrorAction SilentlyContinue)) { return }
+    $text = ScreenText
+    if ($text.Contains($Marker)) {
+      if ($gone) { [void](Note "old chat: the gate is on screen again, a relaunch"); return }
+      continue
+    }
+    $gone = $true
+    $rows = @(ScreenRows $text)
+    $form = OldChatShown $rows
+    if (-not $form) {
+      $seen = ''
+      if ($rows.Count -and $rows[$rows.Count - 1].Contains('bypass permissions on')) { return }
+      continue
+    }
+    if ($form -ne $seen) { $seen = $form; continue }
+    if (-not (PressEnter)) { [void](Note ("old chat: inject failed err=" + [System.Runtime.InteropServices.Marshal]::GetLastWin32Error())); return }
+    [void](Note "old chat answered: $form")
+    return
+  }
+  [void](Note "old chat: none answered in $OldChatSeconds s")
+}
+
+$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+while ((Get-Date) -lt $deadline) {
+  if ((ScreenText).Contains($Marker)) {
+    if (-not (PressEnter)) { [void](Note ("inject failed err=" + [System.Runtime.InteropServices.Marshal]::GetLastWin32Error())); exit 3 }
+    # Success only with both lines on record: the log is what proves the gate
+    # was answered on this console. A press the log cannot show is exit 6,
+    # and its note avoids both words, so a check that looks for them fails.
+    if ($attachedNoted -and (Note "accepted")) { AnswerOldChat; exit 0 }
+    [void](Note ("unproven: the Enter was written but the log does not show it (attach line recorded: " + $attachedNoted + ")"))
+    exit 6
+  }
   Start-Sleep -Milliseconds 500
 }
 [void](Note "timeout without the gate on screen")

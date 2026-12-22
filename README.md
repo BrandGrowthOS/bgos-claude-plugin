@@ -431,7 +431,11 @@ screen, logging `start`, `attached` and `accepted` to
 `~\.bgos-agent\logs\win32-gate-helper.log`. It exits 0 only when both
 `attached` and `accepted` are on record; an Enter the log cannot show is exit 6
 and an `unproven:` line, and an unattended hoai (the task, `HOAI_SUPERVISED`,
-or `--keep-alive`) relaunches claude for it on the agent's own session. The
+or `--keep-alive`) relaunches claude for it on the agent's own session. When
+Claude Code then asks about the agent's old chat ("Resume from summary" or
+"Resume this conversation?"), the helper presses one more Enter, on the row
+that keeps the chat, only when the rows read word for word as recorded, and
+logs `old chat answered:`; any other wording is left for a person. The
 helper appends to that log sharing read, write and delete, so a reader (an
 indexer, a scanner, a tail) never costs it a line. On every platform an
 unattended hoai also checks the channel's heartbeat (the daemon's
