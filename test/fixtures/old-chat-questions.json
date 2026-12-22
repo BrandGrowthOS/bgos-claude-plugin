@@ -1,5 +1,5 @@
 {
- "_source": "Real starts of Claude Code 2.1.351 to 2.1.354, recorded on Linux for the old chat questions (2026-12-22): the weekly Helper check's own starts old-chat and old-chat-usage (scripts/helper-check-questions.mjs bringUp), in throwaway folders, with logins the check made up, its stand in for Claude's API and stand in git and ssh on the same computer, in a network of their own where nothing could leave. Alone: the same start without the dev channels switch, so Claude Code asks the question without the warning first. The keys were scripted (Enter each time a question stood lowest on the screen, read with the check's own screen model), so the gate block chose none of them. Each start: version, question (summary: \"Resume from summary\"; conversation: \"Resume this conversation?\"), afterWarning, size [columns, rows], keys, and parts: what Claude Code wrote before the first key and after each key, t in ms after that key. Word for word as Claude Code wrote it; only the throwaway folder's path reads /tmp/helper-check/asked-<start>, as in helper-check-questions.json.",
+ "_source": "Real starts of Claude Code 2.1.351 to 2.1.354, recorded on Linux for the old chat questions (2026-12-22), in a window of 120 by 45 and, where the name ends so, of 80 by 24 (what tmux gives a window nobody sized) and 200 by 50 (what the service gives an agent): the weekly Helper check's own starts old-chat and old-chat-usage (scripts/helper-check-questions.mjs bringUp), in throwaway folders, with logins the check made up, its stand in for Claude's API and stand in git and ssh on the same computer, in a network of their own where nothing could leave. Alone: the same start without the dev channels switch, so Claude Code asks the question without the warning first. The keys were scripted (Enter each time a question stood lowest on the screen, read with the check's own screen model), so the gate block chose none of them. Each start: version, question (summary: \"Resume from summary\"; conversation: \"Resume this conversation?\"), afterWarning, size [columns, rows], keys, and parts: what Claude Code wrote before the first key and after each key, t in ms after that key. Word for word as Claude Code wrote it; only the throwaway folder's path reads /tmp/helper-check/asked-<start>, as in helper-check-questions.json.",
  "starts": {
   "summary-after-warning-2.1.354": {
    "version": "2.1.354",
@@ -716,6 +716,414 @@
      },
      {
       "t": 7365,
+      "text": "\u001b[2D\u001b[3B\r\u001b[47C\u001b[1A\u001b[K\r\r\n\u001b[2C\u001b[3A"
+     }
+    ]
+   ]
+  },
+  "summary-after-warning-2.1.354-80x24": {
+   "version": "2.1.354",
+   "question": "summary",
+   "afterWarning": true,
+   "asksAt": 1,
+   "start": "old-chat",
+   "size": [
+    80,
+    24
+   ],
+   "keys": [
+    "enter",
+    "enter"
+   ],
+   "parts": [
+    [
+     {
+      "t": 187,
+      "text": "\u001b7\u001b[r\u001b8\u001b[?25h"
+     },
+     {
+      "t": 191,
+      "text": "\u001b[?25l\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 193,
+      "text": "\r\r\n\u001b[38;5;211m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u001b[1mWARNING:\u001b[12GLoading\u001b[20Gdevelopment\u001b[32Gchannels\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3G--dangerously-load-development-channels\u001b[43Gis\u001b[46Gfor\u001b[50Glocal\u001b[56Gchannel\u001b[64Gdevelopment\r\r\n\u001b[3Gonly.\u001b[9GDo\u001b[12Gnot\u001b[16Guse\u001b[20Gthis\u001b[25Goption\u001b[32Gto\u001b[35Grun\u001b[39Gchannels\u001b[48Gyou\u001b[52Ghave\u001b[57Gdownloaded\u001b[68Goff\u001b[72Gthe\r\r\n\u001b[3Ginternet.\r\r\n\r\r\n\u001b[3GPlease\u001b[10Guse\u001b[14G--channels\u001b[25Gto\u001b[28Grun\u001b[32Ga\u001b[34Glist\u001b[39Gof\u001b[42Gapproved\u001b[51Gchannels.\r\r\n\r\r\n\u001b[3G\u001b[38;5;248mChannels:\u001b[13Gserver:bgos\u001b[39m\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m\u276f\u001b[5G\u001b[38;5;248m1.\u001b[8G\u001b[38;5;153mI\u001b[10Gam\u001b[13Gusing\u001b[19Gthis\u001b[24Gfor\u001b[28Glocal\u001b[34Gdevelopment\u001b[39m\r\r\n\u001b[5G\u001b[38;5;248m2.\u001b[8G\u001b[39mExit\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G\u00b7\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     },
+     {
+      "t": 195,
+      "text": "\u001b[>0q\u001b[?u\u001b]7501;?\u0007\u001b[c"
+     }
+    ],
+    [
+     {
+      "t": 2,
+      "text": "\u001b[>4m\u001b[<u\u001b[?1004l\u001b[?2031l\u001b[?2004l"
+     },
+     {
+      "t": 2,
+      "text": "\u001b[2D\u001b[4B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[15A"
+     },
+     {
+      "t": 44,
+      "text": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 48,
+      "text": "\u001b]0;Claude Code\u0007"
+     },
+     {
+      "t": 66,
+      "text": "\u001b[38;5;174m \u2590\u001b[48;5;16m\u259b\u2588\u2588\u2588\u259b\u2588\u001b[12G\u001b[39m\u001b[49m\u001b[1mClaude\u001b[19GCode\u001b[24G\u001b[22m\u001b[38;5;248mv2.1.354\u001b[39m\r\r\n\u001b[38;5;174m\u259d\u259c\u001b[48;5;16m\u2588\u2588\u2588\u2588\u2588\u001b[49m\u2588\u2580\u001b[12G\u001b[38;5;248mSonnet\u001b[19G5.6\u001b[23G\u00b7\u001b[25GClaude\u001b[32Gsubscription\u001b[39m\r\r\n\u001b[38;5;174m \u259d\u259d\u001b[7G\u259d\u259d\u001b[12G\u001b[38;5;248m/\u2026/helper-check/asked-old-chat/project\u001b[39m\r\r\n\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248mChannels\u001b[12G(experimental)\u001b[27Gmessages\u001b[36Gfrom\u001b[41Gserver:bgos\u001b[53Ginject\u001b[60Gdirectly\u001b[69Gin\u001b[72Gthis\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248msession\u001b[11G\u00b7\u001b[13Grestart\u001b[21Gwithout\u001b[29G--dangerously-load-development-channels\u001b[69Gto\u001b[72Gstop\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;220mserver:bgos\u001b[15G\u00b7\u001b[17Gno\u001b[20GMCP\u001b[24Gserver\u001b[31Gconfigured\u001b[42Gwith\u001b[47Gthat\u001b[52Gname\u001b[39m\r\r\n\r\r\n\u001b[48;5;236m\u001b[38;5;248m\u276f \u001b[38;5;231mReply with the word ok.\u001b[39m                                                       \u001b[49m\r\r\n\r\r\n\u001b[38;5;231m\u25cf\u001b[3G\u001b[39mok\r\r\n\r\r\n\u001b[48;5;236m\u001b[38;5;248m\u276f \u001b[38;5;231mReply with the word ok.\u001b[39m                                                       \u001b[49m\r\r\n\r\r\n\u001b[38;5;231m\u25cf\u001b[3G\u001b[39mok\r\r\n\r\r\n\u001b[48;5;236m\u001b[38;5;248m\u276f \u001b[38;5;231mReply with the word ok.\u001b[39m                                                       \u001b[49m\r\r\n\u001b[38;5;248m \u001b[3G\u23bf\u001b[5G\u00a0\u001b[1m1\u001b[22m agent\u001b[14Gtype\u001b[19Gavailable\u001b[39m\r\r\n\r\r\n\u001b[38;5;231m\u25cf\u001b[3G\u001b[39mok\r\r\n\r\r\n\u001b[38;5;248m\u273b\u001b[3GCogitated\u001b[13Gfor\u001b[17G0s\u001b[20G\u00b7\u001b[22Gdone\u001b[27GSaturday\u001b[36G8:55\u001b[41GAM\u001b[39m\r\r\n\r\r\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\r\r\n\u001b[3G\u001b[1mThis\u001b[8Gsession\u001b[16Gis\u001b[19G3d\u001b[22Gold\u001b[26Gand\u001b[30G930k\u001b[35Gtokens.\u001b[22m\r\r\n\r\r\n\u001b[3GResuming\u001b[12Gthe\u001b[16Gfull\u001b[21Gsession\u001b[29Guses\u001b[34Ga\u001b[36Glot\u001b[40Gof\u001b[43Gyour\u001b[48Gusage\u001b[54Glimits.\u001b[62GResuming\u001b[71Gfrom\u001b[76Ga\r\r\n\u001b[3Gsummary\u001b[11Guses\u001b[16Gless.\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m\u276f\u001b[5G\u001b[38;5;248m1.\u001b[8G\u001b[38;5;153mResume\u001b[15Gfrom\u001b[20Gsummary\u001b[28G(instant,\u001b[38Grecommended)\u001b[39m\r\r\n\u001b[5G\u001b[38;5;248m2.\u001b[8G\u001b[39mResume\u001b[15Gfull\u001b[20Gsession\u001b[28Gas-is\r\r\n\u001b[5G\u001b[38;5;248m3.\u001b[8G\u001b[39mDon't\u001b[14Gask\u001b[18Gagain\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G\u00b7\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n\u001b[2C\u001b[5A"
+     },
+     {
+      "t": 94,
+      "text": "\u001b]0;\u2733 Claude Code\u0007"
+     },
+     {
+      "t": 94,
+      "text": "\u001b[>0q\u001b[c"
+     }
+    ],
+    [
+     {
+      "t": 36,
+      "text": "\u001b[2D\u001b[5B\r\n\r\n\r\n\r\n\r\n\r\n\r\n\u001b[H\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[H\u001b[38;5;174m \u2590\u001b[48;5;16m\u259b\u2588\u2588\u2588\u259b\u2588\u001b[12G\u001b[39m\u001b[49m\u001b[1mClaude\u001b[19GCode\u001b[24G\u001b[22m\u001b[38;5;248mv2.1.354\u001b[39m\r\r\n\u001b[38;5;174m\u259d\u259c\u001b[48;5;16m\u2588\u2588\u2588\u2588\u2588\u001b[49m\u2588\u2580\u001b[12G\u001b[38;5;248mSonnet\u001b[19G5.6\u001b[23G\u00b7\u001b[25GClaude\u001b[32Gsubscription\u001b[39m\r\r\n\u001b[38;5;174m \u259d\u259d\u001b[7G\u259d\u259d\u001b[12G\u001b[38;5;248m/\u2026/helper-check/asked-old-chat/project\u001b[39m\r\r\n\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248mChannels\u001b[12G(experimental)\u001b[27Gmessages\u001b[36Gfrom\u001b[41Gserver:bgos\u001b[53Ginject\u001b[60Gdirectly\u001b[69Gin\u001b[72Gthis\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248msession\u001b[11G\u00b7\u001b[13Grestart\u001b[21Gwithout\u001b[29G--dangerously-load-development-channels\u001b[69Gto\u001b[72Gstop\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;220mserver:bgos\u001b[15G\u00b7\u001b[17Gno\u001b[20GMCP\u001b[24Gserver\u001b[31Gconfigured\u001b[42Gwith\u001b[47Gthat\u001b[52Gname\u001b[39m\r\r\n\r\r\n\u001b[38;5;248m\u2237\u001b[3G\u001b[3mConversation\u001b[16Gcompacted\u001b[26G(ctrl+o\u001b[34Gto\u001b[37Gsee\u001b[41Gthe\u001b[45Gsummary)\u001b[23m\u001b[39m\r\r\n\u001b[3G\u001b[38;5;248mEarlier\u001b[11Gmessages\u001b[20Gare\u001b[24Gsaved\u001b[30Gin\u001b[39m\r\r\n\u001b[3G\u001b[38;5;248m/tmp/helper-chec\u001b[39m\r\r\n\u001b[3G\u001b[38;5;248mk/asked-old-chat/config/projects/-tmp-helper-chec\u001b[39m\r\r\n\u001b[3G\u001b[38;5;248mk-asked-old-chat-project/137eb76b-1178-452f-be84-927b80a38c8c.jsonl\u001b[39m\r\r\n\r\r\n\r\r\n\u001b[38;5;231m\u25cf\u001b[3G\u001b[39mok\r\r\n\r\r\n\u001b[38;5;248m\u273b\u001b[3GCogitated\u001b[13Gfor\u001b[17G0s\u001b[20G\u00b7\u001b[22Gdone\u001b[27GSaturday\u001b[36G8:55\u001b[41GAM\u001b[39m\r\r\n\r\r\n\u001b[48;5;236m\u001b[38;5;248m\u276f\u001b[39m \u001b[38;5;231m/compact\u001b[39m                                                                      \u001b[49m\r\r\n\u001b[38;5;248m \u001b[3G\u23bf\u001b[5G\u00a0Compacted\u001b[16G(ctrl+o\u001b[24Gto\u001b[27Gsee\u001b[31Gfull\u001b[36Gsummary)\u001b[39m\r\r\n\r\r\n\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u276f\u00a0\u001b[7m \u001b[27m\r\r\n\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u23f5\u23f5\u001b[6Gbypass\u001b[13Gpermissions\u001b[25Gon\u001b[38;5;248m (shift+tab\u001b[39Gto\u001b[42Gcycle)\u001b[49G\u00b7\u001b[51G\u2190\u001b[53Gfor\u001b[57Gagents\u001b[39m\r\r\n\u001b[2C\u001b[3A"
+     },
+     {
+      "t": 7305,
+      "text": "\u001b[2D\u001b[3B\r\u001b[47C\u001b[1A\u001b[K\r\r\n\u001b[2C\u001b[3A"
+     }
+    ]
+   ]
+  },
+  "conversation-after-warning-2.1.354-80x24": {
+   "version": "2.1.354",
+   "question": "conversation",
+   "afterWarning": true,
+   "asksAt": 1,
+   "start": "old-chat-usage",
+   "size": [
+    80,
+    24
+   ],
+   "keys": [
+    "enter",
+    "enter"
+   ],
+   "parts": [
+    [
+     {
+      "t": 210,
+      "text": "\u001b7\u001b[r\u001b8\u001b[?25h"
+     },
+     {
+      "t": 215,
+      "text": "\u001b[?25l\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 218,
+      "text": "\r\r\n\u001b[38;5;211m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u001b[1mWARNING:\u001b[12GLoading\u001b[20Gdevelopment\u001b[32Gchannels\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3G--dangerously-load-development-channels\u001b[43Gis\u001b[46Gfor\u001b[50Glocal\u001b[56Gchannel\u001b[64Gdevelopment\r\r\n\u001b[3Gonly.\u001b[9GDo\u001b[12Gnot\u001b[16Guse\u001b[20Gthis\u001b[25Goption\u001b[32Gto\u001b[35Grun\u001b[39Gchannels\u001b[48Gyou\u001b[52Ghave\u001b[57Gdownloaded\u001b[68Goff\u001b[72Gthe\r\r\n\u001b[3Ginternet.\r\r\n\r\r\n\u001b[3GPlease\u001b[10Guse\u001b[14G--channels\u001b[25Gto\u001b[28Grun\u001b[32Ga\u001b[34Glist\u001b[39Gof\u001b[42Gapproved\u001b[51Gchannels.\r\r\n\r\r\n\u001b[3G\u001b[38;5;248mChannels:\u001b[13Gserver:bgos\u001b[39m\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m\u276f\u001b[5G\u001b[38;5;248m1.\u001b[8G\u001b[38;5;153mI\u001b[10Gam\u001b[13Gusing\u001b[19Gthis\u001b[24Gfor\u001b[28Glocal\u001b[34Gdevelopment\u001b[39m\r\r\n\u001b[5G\u001b[38;5;248m2.\u001b[8G\u001b[39mExit\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G\u00b7\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     },
+     {
+      "t": 220,
+      "text": "\u001b[>0q\u001b[?u\u001b]7501;?\u0007\u001b[c"
+     }
+    ],
+    [
+     {
+      "t": 2,
+      "text": "\u001b[>4m\u001b[<u\u001b[?1004l\u001b[?2031l\u001b[?2004l"
+     },
+     {
+      "t": 3,
+      "text": "\u001b[2D\u001b[4B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[15A"
+     },
+     {
+      "t": 76,
+      "text": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 81,
+      "text": "\u001b]0;Claude Code\u0007"
+     },
+     {
+      "t": 116,
+      "text": "\u001b[38;5;174m \u2590\u001b[48;5;16m\u259b\u2588\u2588\u2588\u259b\u2588\u001b[12G\u001b[39m\u001b[49m\u001b[1mClaude\u001b[19GCode\u001b[24G\u001b[22m\u001b[38;5;248mv2.1.354\u001b[39m\r\r\n\u001b[38;5;174m\u259d\u259c\u001b[48;5;16m\u2588\u2588\u2588\u2588\u2588\u001b[49m\u2588\u2580\u001b[12G\u001b[38;5;248mOpus\u001b[17G5.6\u001b[21G\u00b7\u001b[23GClaude\u001b[30GMax\u001b[39m\r\r\n\u001b[38;5;174m \u259d\u259d\u001b[7G\u259d\u259d\u001b[12G\u001b[38;5;248m/\u2026/helper-check/asked-old-chat-usage/project\u001b[39m\r\r\n\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248mChannels\u001b[12G(experimental)\u001b[27Gmessages\u001b[36Gfrom\u001b[41Gserver:bgos\u001b[53Ginject\u001b[60Gdirectly\u001b[69Gin\u001b[72Gthis\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248msession\u001b[11G\u00b7\u001b[13Grestart\u001b[21Gwithout\u001b[29G--dangerously-load-development-channels\u001b[69Gto\u001b[72Gstop\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;220mserver:bgos\u001b[15G\u00b7\u001b[17Gno\u001b[20GMCP\u001b[24Gserver\u001b[31Gconfigured\u001b[42Gwith\u001b[47Gthat\u001b[52Gname\u001b[39m\r\r\n\r\r\n\u001b[48;5;236m\u001b[38;5;248m\u276f \u001b[38;5;231mReply with the word ok.\u001b[39m                                                       \u001b[49m\r\r\n\r\r\n\u001b[38;5;231m\u25cf\u001b[3G\u001b[39mok\r\r\n\r\r\n\u001b[38;5;220m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;220m\u001b[1mResume\u001b[10Gthis\u001b[15Gconversation?\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3GThis\u001b[8Gconversation\u001b[21Ghas\u001b[25Gbeen\u001b[30Ginactive\u001b[39Gfor\u001b[43G3d\u001b[46Gand\u001b[50Gis\u001b[53G21k\u001b[57Gtokens\u001b[64Glong.\u001b[70GResuming\r\r\n\u001b[3Git\u001b[6Gwill\u001b[11Guse\u001b[15Gabout\u001b[21G\u001b[1m21%\u001b[25G\u001b[22mof\u001b[28Gyour\u001b[33G5-hour\u001b[40Gusage\u001b[46Glimit.\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m\u276f\u001b[5G\u001b[38;5;248m1.\u001b[8G\u001b[38;5;153mResume\u001b[34G\u001b[38;5;248m \u001b[39m\r\r\n\u001b[5G\u001b[38;5;248m2.\u001b[8G\u001b[39mStart\u001b[14Ga\u001b[16Gnew\u001b[20Gconversation\u001b[34G\u001b[38;5;248mClaude\u001b[41Gcan\u001b[45Glook\u001b[50Gthis\u001b[55Gone\u001b[59Gup\u001b[62Gif\u001b[65Gyou\u001b[69Grefer\u001b[75Gto\u001b[39m\r\r\n\u001b[34G\u001b[38;5;248mit\u001b[37Glater\u001b[39m\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G\u00b7\u001b[22Gesc\u001b[26Gto\u001b[29Gresume\u001b[39m\r\r\n\u001b[2C\u001b[5A"
+     },
+     {
+      "t": 172,
+      "text": "\u001b]0;\u2733 Claude Code\u0007"
+     },
+     {
+      "t": 174,
+      "text": "\u001b[>0q\u001b[c"
+     }
+    ],
+    [
+     {
+      "t": 36,
+      "text": "\u001b[2D\u001b[5B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\r\u001b[4A\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\r\u001b[1B\u001b[39m\u276f\u00a0\u001b[7m \u001b[27m\u001b[K\r\u001b[1B\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\r\u001b[2C\u001b[1B\u001b[38;5;211m\u23f5\u23f5 bypass permissions on\u001b[38;5;248m (shift+tab to cycle) \u00b7 \u2190 for agents\u001b[64G\u001b[39m\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[6A\u001b[2C\u001b[3A"
+     },
+     {
+      "t": 7347,
+      "text": "\u001b[2D\u001b[3B\r\u001b[47C\u001b[1A\u001b[K\r\r\n\u001b[2C\u001b[3A"
+     }
+    ]
+   ]
+  },
+  "summary-alone-2.1.354-80x24": {
+   "version": "2.1.354",
+   "question": "summary",
+   "afterWarning": false,
+   "asksAt": 0,
+   "start": "old-chat",
+   "size": [
+    80,
+    24
+   ],
+   "keys": [
+    "enter"
+   ],
+   "parts": [
+    [
+     {
+      "t": 151,
+      "text": "\u001b7\u001b[r\u001b8\u001b[?25h"
+     },
+     {
+      "t": 209,
+      "text": "\u001b[?25l"
+     },
+     {
+      "t": 209,
+      "text": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 209,
+      "text": "\u001b]0;Claude Code\u0007"
+     },
+     {
+      "t": 224,
+      "text": "\u001b[38;5;174m \u2590\u001b[48;5;16m\u259b\u2588\u2588\u2588\u259b\u2588\u001b[12G\u001b[39m\u001b[49m\u001b[1mClaude\u001b[19GCode\u001b[24G\u001b[22m\u001b[38;5;248mv2.1.354\u001b[39m\r\r\n\u001b[38;5;174m\u259d\u259c\u001b[48;5;16m\u2588\u2588\u2588\u2588\u2588\u001b[49m\u2588\u2580\u001b[12G\u001b[38;5;248mSonnet\u001b[19G5.6\u001b[23G\u00b7\u001b[25GClaude\u001b[32Gsubscription\u001b[39m\r\r\n\u001b[38;5;174m \u259d\u259d\u001b[7G\u259d\u259d\u001b[12G\u001b[38;5;248m/\u2026/helper-check/asked-old-chat/project\u001b[39m\r\r\n\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;220m--dangerously-load-development-channels\u001b[43Gignored\u001b[51G(server:bgos)\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248mChannels\u001b[12Gare\u001b[16Gnot\u001b[20Gcurrently\u001b[30Gavailable\u001b[39m\r\r\n\r\r\n\u001b[48;5;236m\u001b[38;5;248m\u276f \u001b[38;5;231mReply with the word ok.\u001b[39m                                                       \u001b[49m\r\r\n\r\r\n\u001b[38;5;231m\u25cf\u001b[3G\u001b[39mok\r\r\n\r\r\n\u001b[48;5;236m\u001b[38;5;248m\u276f \u001b[38;5;231mReply with the word ok.\u001b[39m                                                       \u001b[49m\r\r\n\r\r\n\u001b[38;5;231m\u25cf\u001b[3G\u001b[39mok\r\r\n\r\r\n\u001b[48;5;236m\u001b[38;5;248m\u276f \u001b[38;5;231mReply with the word ok.\u001b[39m                                                       \u001b[49m\r\r\n\u001b[38;5;248m \u001b[3G\u23bf\u001b[5G\u00a0\u001b[1m1\u001b[22m agent\u001b[14Gtype\u001b[19Gavailable\u001b[39m\r\r\n\r\r\n\u001b[38;5;231m\u25cf\u001b[3G\u001b[39mok\r\r\n\r\r\n\u001b[38;5;248m\u273b\u001b[3GWorked\u001b[10Gfor\u001b[14G0s\u001b[17G\u00b7\u001b[19Gdone\u001b[24GSaturday\u001b[33G8:56\u001b[38GAM\u001b[39m\r\r\n\r\r\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\r\r\n\u001b[3G\u001b[1mThis\u001b[8Gsession\u001b[16Gis\u001b[19G3d\u001b[22Gold\u001b[26Gand\u001b[30G930k\u001b[35Gtokens.\u001b[22m\r\r\n\r\r\n\u001b[3GResuming\u001b[12Gthe\u001b[16Gfull\u001b[21Gsession\u001b[29Guses\u001b[34Ga\u001b[36Glot\u001b[40Gof\u001b[43Gyour\u001b[48Gusage\u001b[54Glimits.\u001b[62GResuming\u001b[71Gfrom\u001b[76Ga\r\r\n\u001b[3Gsummary\u001b[11Guses\u001b[16Gless.\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m\u276f\u001b[5G\u001b[38;5;248m1.\u001b[8G\u001b[38;5;153mResume\u001b[15Gfrom\u001b[20Gsummary\u001b[28G(instant,\u001b[38Grecommended)\u001b[39m\r\r\n\u001b[5G\u001b[38;5;248m2.\u001b[8G\u001b[39mResume\u001b[15Gfull\u001b[20Gsession\u001b[28Gas-is\r\r\n\u001b[5G\u001b[38;5;248m3.\u001b[8G\u001b[39mDon't\u001b[14Gask\u001b[18Gagain\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G\u00b7\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n\u001b[2C\u001b[5A"
+     },
+     {
+      "t": 257,
+      "text": "\u001b]0;\u2733 Claude Code\u0007"
+     },
+     {
+      "t": 258,
+      "text": "\u001b[>0q\u001b[?u\u001b]7501;?\u0007\u001b[c"
+     }
+    ],
+    [
+     {
+      "t": 42,
+      "text": "\u001b[2D\u001b[5B\r\n\r\n\r\n\r\n\r\n\r\n\r\n\u001b[H\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[H\u001b[38;5;174m \u2590\u001b[48;5;16m\u259b\u2588\u2588\u2588\u259b\u2588\u001b[12G\u001b[39m\u001b[49m\u001b[1mClaude\u001b[19GCode\u001b[24G\u001b[22m\u001b[38;5;248mv2.1.354\u001b[39m\r\r\n\u001b[38;5;174m\u259d\u259c\u001b[48;5;16m\u2588\u2588\u2588\u2588\u2588\u001b[49m\u2588\u2580\u001b[12G\u001b[38;5;248mSonnet\u001b[19G5.6\u001b[23G\u00b7\u001b[25GClaude\u001b[32Gsubscription\u001b[39m\r\r\n\u001b[38;5;174m \u259d\u259d\u001b[7G\u259d\u259d\u001b[12G\u001b[38;5;248m/\u2026/helper-check/asked-old-chat/project\u001b[39m\r\r\n\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;220m--dangerously-load-development-channels\u001b[43Gignored\u001b[51G(server:bgos)\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248mChannels\u001b[12Gare\u001b[16Gnot\u001b[20Gcurrently\u001b[30Gavailable\u001b[39m\r\r\n\r\r\n\u001b[38;5;248m\u2237\u001b[3G\u001b[3mConversation\u001b[16Gcompacted\u001b[26G(ctrl+o\u001b[34Gto\u001b[37Gsee\u001b[41Gthe\u001b[45Gsummary)\u001b[23m\u001b[39m\r\r\n\u001b[3G\u001b[38;5;248mEarlier\u001b[11Gmessages\u001b[20Gare\u001b[24Gsaved\u001b[30Gin\u001b[39m\r\r\n\u001b[3G\u001b[38;5;248m/tmp/helper-chec\u001b[39m\r\r\n\u001b[3G\u001b[38;5;248mk/asked-old-chat/config/projects/-tmp-helper-chec\u001b[39m\r\r\n\u001b[3G\u001b[38;5;248mk-asked-old-chat-project/e194f6ba-7b0b-48c2-a47d-4329af6419f1.jsonl\u001b[39m\r\r\n\r\r\n\r\r\n\u001b[38;5;231m\u25cf\u001b[3G\u001b[39mok\r\r\n\r\r\n\u001b[38;5;248m\u273b\u001b[3GWorked\u001b[10Gfor\u001b[14G0s\u001b[17G\u00b7\u001b[19Gdone\u001b[24GSaturday\u001b[33G8:56\u001b[38GAM\u001b[39m\r\r\n\r\r\n\u001b[48;5;236m\u001b[38;5;248m\u276f\u001b[39m \u001b[38;5;231m/compact\u001b[39m                                                                      \u001b[49m\r\r\n\u001b[38;5;248m \u001b[3G\u23bf\u001b[5G\u00a0Compacted\u001b[16G(ctrl+o\u001b[24Gto\u001b[27Gsee\u001b[31Gfull\u001b[36Gsummary)\u001b[39m\r\r\n\r\r\n\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u276f\u00a0\u001b[7m \u001b[27m\r\r\n\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u23f5\u23f5\u001b[6Gbypass\u001b[13Gpermissions\u001b[25Gon\u001b[38;5;248m (shift+tab\u001b[39Gto\u001b[42Gcycle)\u001b[49G\u00b7\u001b[51G\u2190\u001b[53Gfor\u001b[57Gagents\u001b[39m\r\r\n\u001b[2C\u001b[3A"
+     },
+     {
+      "t": 7216,
+      "text": "\u001b[2D\u001b[3B\r\u001b[47C\u001b[1A\u001b[K\r\r\n\u001b[2C\u001b[3A"
+     }
+    ]
+   ]
+  },
+  "conversation-alone-2.1.354-80x24": {
+   "version": "2.1.354",
+   "question": "conversation",
+   "afterWarning": false,
+   "asksAt": 0,
+   "start": "old-chat-usage",
+   "size": [
+    80,
+    24
+   ],
+   "keys": [
+    "enter"
+   ],
+   "parts": [
+    [
+     {
+      "t": 186,
+      "text": "\u001b7\u001b[r\u001b8\u001b[?25h"
+     },
+     {
+      "t": 253,
+      "text": "\u001b[?25l\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 254,
+      "text": "\u001b]0;Claude Code\u0007"
+     },
+     {
+      "t": 276,
+      "text": "\u001b[38;5;174m \u2590\u001b[48;5;16m\u259b\u2588\u2588\u2588\u259b\u2588\u001b[12G\u001b[39m\u001b[49m\u001b[1mClaude\u001b[19GCode\u001b[24G\u001b[22m\u001b[38;5;248mv2.1.354\u001b[39m\r\r\n\u001b[38;5;174m\u259d\u259c\u001b[48;5;16m\u2588\u2588\u2588\u2588\u2588\u001b[49m\u2588\u2580\u001b[12G\u001b[38;5;248mOpus\u001b[17G5.6\u001b[21G\u00b7\u001b[23GClaude\u001b[30GMax\u001b[39m\r\r\n\u001b[38;5;174m \u259d\u259d\u001b[7G\u259d\u259d\u001b[12G\u001b[38;5;248m/\u2026/helper-check/asked-old-chat-usage/project\u001b[39m\r\r\n\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;220m--dangerously-load-development-channels\u001b[43Gignored\u001b[51G(server:bgos)\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248mChannels\u001b[12Gare\u001b[16Gnot\u001b[20Gcurrently\u001b[30Gavailable\u001b[39m\r\r\n\r\r\n\u001b[48;5;236m\u001b[38;5;248m\u276f \u001b[38;5;231mReply with the word ok.\u001b[39m                                                       \u001b[49m\r\r\n\r\r\n\u001b[38;5;231m\u25cf\u001b[3G\u001b[39mok\r\r\n\r\r\n\u001b[38;5;220m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;220m\u001b[1mResume\u001b[10Gthis\u001b[15Gconversation?\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3GThis\u001b[8Gconversation\u001b[21Ghas\u001b[25Gbeen\u001b[30Ginactive\u001b[39Gfor\u001b[43G3d\u001b[46Gand\u001b[50Gis\u001b[53G21k\u001b[57Gtokens\u001b[64Glong.\u001b[70GResuming\r\r\n\u001b[3Git\u001b[6Gwill\u001b[11Guse\u001b[15Gabout\u001b[21G\u001b[1m21%\u001b[25G\u001b[22mof\u001b[28Gyour\u001b[33G5-hour\u001b[40Gusage\u001b[46Glimit.\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m\u276f\u001b[5G\u001b[38;5;248m1.\u001b[8G\u001b[38;5;153mResume\u001b[34G\u001b[38;5;248m \u001b[39m\r\r\n\u001b[5G\u001b[38;5;248m2.\u001b[8G\u001b[39mStart\u001b[14Ga\u001b[16Gnew\u001b[20Gconversation\u001b[34G\u001b[38;5;248mClaude\u001b[41Gcan\u001b[45Glook\u001b[50Gthis\u001b[55Gone\u001b[59Gup\u001b[62Gif\u001b[65Gyou\u001b[69Grefer\u001b[75Gto\u001b[39m\r\r\n\u001b[34G\u001b[38;5;248mit\u001b[37Glater\u001b[39m\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G\u00b7\u001b[22Gesc\u001b[26Gto\u001b[29Gresume\u001b[39m\r\r\n\u001b[2C\u001b[5A"
+     },
+     {
+      "t": 319,
+      "text": "\u001b]0;\u2733 Claude Code\u0007"
+     },
+     {
+      "t": 320,
+      "text": "\u001b[>0q\u001b[?u\u001b]7501;?\u0007\u001b[c"
+     }
+    ],
+    [
+     {
+      "t": 20,
+      "text": "\u001b[2D\u001b[5B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\r\u001b[4A\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\r\u001b[1B\u001b[39m\u276f\u00a0\u001b[7m \u001b[27m\u001b[K\r\u001b[1B\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\r\u001b[2C\u001b[1B\u001b[38;5;211m\u23f5\u23f5 bypass permissions on\u001b[38;5;248m (shift+tab to cycle) \u00b7 \u2190 for agents\u001b[64G\u001b[39m\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[6A\u001b[2C\u001b[3A"
+     },
+     {
+      "t": 7265,
+      "text": "\u001b[2D\u001b[3B\r\u001b[47C\u001b[1A\u001b[K\r\r\n\u001b[2C\u001b[3A"
+     }
+    ]
+   ]
+  },
+  "summary-after-warning-2.1.354-200x50": {
+   "version": "2.1.354",
+   "question": "summary",
+   "afterWarning": true,
+   "asksAt": 1,
+   "start": "old-chat",
+   "size": [
+    200,
+    50
+   ],
+   "keys": [
+    "enter",
+    "enter"
+   ],
+   "parts": [
+    [
+     {
+      "t": 174,
+      "text": "\u001b7\u001b[r\u001b8\u001b[?25h"
+     },
+     {
+      "t": 178,
+      "text": "\u001b[?25l\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 180,
+      "text": "\r\r\n\u001b[38;5;211m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u001b[1mWARNING:\u001b[12GLoading\u001b[20Gdevelopment\u001b[32Gchannels\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3G--dangerously-load-development-channels\u001b[43Gis\u001b[46Gfor\u001b[50Glocal\u001b[56Gchannel\u001b[64Gdevelopment\u001b[76Gonly.\u001b[82GDo\u001b[85Gnot\u001b[89Guse\u001b[93Gthis\u001b[98Goption\u001b[105Gto\u001b[108Grun\u001b[112Gchannels\u001b[121Gyou\u001b[125Ghave\u001b[130Gdownloaded\u001b[141Goff\u001b[145Gthe\u001b[149Ginternet.\r\r\n\r\r\n\u001b[3GPlease\u001b[10Guse\u001b[14G--channels\u001b[25Gto\u001b[28Grun\u001b[32Ga\u001b[34Glist\u001b[39Gof\u001b[42Gapproved\u001b[51Gchannels.\r\r\n\r\r\n\u001b[3G\u001b[38;5;248mChannels:\u001b[13Gserver:bgos\u001b[39m\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m\u276f\u001b[5G\u001b[38;5;248m1.\u001b[8G\u001b[38;5;153mI\u001b[10Gam\u001b[13Gusing\u001b[19Gthis\u001b[24Gfor\u001b[28Glocal\u001b[34Gdevelopment\u001b[39m\r\r\n\u001b[5G\u001b[38;5;248m2.\u001b[8G\u001b[39mExit\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G\u00b7\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     },
+     {
+      "t": 182,
+      "text": "\u001b[>0q\u001b[?u\u001b]7501;?\u0007\u001b[c"
+     }
+    ],
+    [
+     {
+      "t": 2,
+      "text": "\u001b[>4m\u001b[<u\u001b[?1004l\u001b[?2031l\u001b[?2004l"
+     },
+     {
+      "t": 3,
+      "text": "\u001b[2D\u001b[4B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[13A"
+     },
+     {
+      "t": 48,
+      "text": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 55,
+      "text": "\u001b]0;Claude Code\u0007"
+     },
+     {
+      "t": 80,
+      "text": "\u001b[38;5;174m \u2590\u001b[48;5;16m\u259b\u2588\u2588\u2588\u259b\u2588\u001b[12G\u001b[39m\u001b[49m\u001b[1mClaude\u001b[19GCode\u001b[24G\u001b[22m\u001b[38;5;248mv2.1.354\u001b[39m\r\r\n\u001b[38;5;174m\u259d\u259c\u001b[48;5;16m\u2588\u2588\u2588\u2588\u2588\u001b[49m\u2588\u2580\u001b[12G\u001b[38;5;248mSonnet\u001b[19G5.6\u001b[23G\u00b7\u001b[25GClaude\u001b[32Gsubscription\u001b[39m\r\r\n\u001b[38;5;174m \u259d\u259d\u001b[7G\u259d\u259d\u001b[12G\u001b[38;5;248m/tmp/helper-check/asked-old-chat/project\u001b[39m\r\r\n\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248mChannels\u001b[12G(experimental)\u001b[27Gmessages\u001b[36Gfrom\u001b[41Gserver:bgos\u001b[53Ginject\u001b[60Gdirectly\u001b[69Gin\u001b[72Gthis\u001b[77Gsession\u001b[85G\u00b7\u001b[87Grestart\u001b[95Gwithout\u001b[103G--dangerously-load-development-channels\u001b[143Gto\u001b[146Gstop\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;220mserver:bgos\u001b[15G\u00b7\u001b[17Gno\u001b[20GMCP\u001b[24Gserver\u001b[31Gconfigured\u001b[42Gwith\u001b[47Gthat\u001b[52Gname\u001b[39m\r\r\n\r\r\n\u001b[48;5;236m\u001b[38;5;248m\u276f \u001b[38;5;231mReply with the word ok.\u001b[39m                                                                                                                                                                               \u001b[49m\r\r\n\r\r\n\u001b[38;5;231m\u25cf\u001b[3G\u001b[39mok\r\r\n\r\r\n\u001b[48;5;236m\u001b[38;5;248m\u276f \u001b[38;5;231mReply with the word ok.\u001b[39m                                                                                                                                                                               \u001b[49m\r\r\n\r\r\n\u001b[38;5;231m\u25cf\u001b[3G\u001b[39mok\r\r\n\r\r\n\u001b[48;5;236m\u001b[38;5;248m\u276f \u001b[38;5;231mReply with the word ok.\u001b[39m                                                                                                                                                                               \u001b[49m\r\r\n\u001b[38;5;248m \u001b[3G\u23bf\u001b[5G\u00a0\u001b[1m1\u001b[22m agent\u001b[14Gtype\u001b[19Gavailable\u001b[39m\r\r\n\r\r\n\u001b[38;5;231m\u25cf\u001b[3G\u001b[39mok\r\r\n\r\r\n\u001b[38;5;248m\u273b\u001b[3GChurned\u001b[11Gfor\u001b[15G0s\u001b[18G\u00b7\u001b[20Gdone\u001b[25GSaturday\u001b[34G8:56\u001b[39GAM\u001b[39m\r\r\n\r\r\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\r\r\n\u001b[3G\u001b[1mThis\u001b[8Gsession\u001b[16Gis\u001b[19G3d\u001b[22Gold\u001b[26Gand\u001b[30G930k\u001b[35Gtokens.\u001b[22m\r\r\n\r\r\n\u001b[3GResuming\u001b[12Gthe\u001b[16Gfull\u001b[21Gsession\u001b[29Guses\u001b[34Ga\u001b[36Glot\u001b[40Gof\u001b[43Gyour\u001b[48Gusage\u001b[54Glimits.\u001b[62GResuming\u001b[71Gfrom\u001b[76Ga\u001b[78Gsummary\u001b[86Guses\u001b[91Gless.\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m\u276f\u001b[5G\u001b[38;5;248m1.\u001b[8G\u001b[38;5;153mResume\u001b[15Gfrom\u001b[20Gsummary\u001b[28G(instant,\u001b[38Grecommended)\u001b[39m\r\r\n\u001b[5G\u001b[38;5;248m2.\u001b[8G\u001b[39mResume\u001b[15Gfull\u001b[20Gsession\u001b[28Gas-is\r\r\n\u001b[5G\u001b[38;5;248m3.\u001b[8G\u001b[39mDon't\u001b[14Gask\u001b[18Gagain\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G\u00b7\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n\u001b[2C\u001b[5A"
+     },
+     {
+      "t": 116,
+      "text": "\u001b]0;\u2733 Claude Code\u0007"
+     },
+     {
+      "t": 118,
+      "text": "\u001b[>0q\u001b[c"
+     }
+    ],
+    [
+     {
+      "t": 46,
+      "text": "\u001b[2D\u001b[5B\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\u001b[H\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[H\u001b[38;5;174m \u2590\u001b[48;5;16m\u259b\u2588\u2588\u2588\u259b\u2588\u001b[12G\u001b[39m\u001b[49m\u001b[1mClaude\u001b[19GCode\u001b[24G\u001b[22m\u001b[38;5;248mv2.1.354\u001b[39m\r\r\n\u001b[38;5;174m\u259d\u259c\u001b[48;5;16m\u2588\u2588\u2588\u2588\u2588\u001b[49m\u2588\u2580\u001b[12G\u001b[38;5;248mSonnet\u001b[19G5.6\u001b[23G\u00b7\u001b[25GClaude\u001b[32Gsubscription\u001b[39m\r\r\n\u001b[38;5;174m \u259d\u259d\u001b[7G\u259d\u259d\u001b[12G\u001b[38;5;248m/tmp/helper-check/asked-old-chat/project\u001b[39m\r\r\n\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248mChannels\u001b[12G(experimental)\u001b[27Gmessages\u001b[36Gfrom\u001b[41Gserver:bgos\u001b[53Ginject\u001b[60Gdirectly\u001b[69Gin\u001b[72Gthis\u001b[77Gsession\u001b[85G\u00b7\u001b[87Grestart\u001b[95Gwithout\u001b[103G--dangerously-load-development-channels\u001b[143Gto\u001b[146Gstop\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;220mserver:bgos\u001b[15G\u00b7\u001b[17Gno\u001b[20GMCP\u001b[24Gserver\u001b[31Gconfigured\u001b[42Gwith\u001b[47Gthat\u001b[52Gname\u001b[39m\r\r\n\r\r\n\u001b[38;5;248m\u2237\u001b[3G\u001b[3mConversation\u001b[16Gcompacted\u001b[26G(ctrl+o\u001b[34Gto\u001b[37Gsee\u001b[41Gthe\u001b[45Gsummary)\u001b[23m\u001b[39m\r\r\n\u001b[3G\u001b[38;5;248mEarlier\u001b[11Gmessages\u001b[20Gare\u001b[24Gsaved\u001b[30Gin\u001b[33G/tmp/helper-check/asked-old-chat/config/projects/-tmp-helper-chec\u001b[39m\r\r\n\u001b[3G\u001b[38;5;248mk-asked-old-chat-project/94cddf8c-7c18-408b-a804-684842612b1f.jsonl\u001b[39m\r\r\n\r\r\n\r\r\n\u001b[38;5;231m\u25cf\u001b[3G\u001b[39mok\r\r\n\r\r\n\u001b[38;5;248m\u273b\u001b[3GChurned\u001b[11Gfor\u001b[15G0s\u001b[18G\u00b7\u001b[20Gdone\u001b[25GSaturday\u001b[34G8:56\u001b[39GAM\u001b[39m\r\r\n\r\r\n\u001b[48;5;236m\u001b[38;5;248m\u276f\u001b[39m \u001b[38;5;231m/compact\u001b[39m                                                                                                                                                                                              \u001b[49m\r\r\n\u001b[38;5;248m \u001b[3G\u23bf\u001b[5G\u00a0Compacted\u001b[16G(ctrl+o\u001b[24Gto\u001b[27Gsee\u001b[31Gfull\u001b[36Gsummary)\u001b[39m\r\r\n\r\r\n\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u276f\u00a0\u001b[7m \u001b[27m\r\r\n\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u23f5\u23f5\u001b[6Gbypass\u001b[13Gpermissions\u001b[25Gon\u001b[38;5;248m (shift+tab\u001b[39Gto\u001b[42Gcycle)\u001b[49G\u00b7\u001b[51G\u2190\u001b[53Gfor\u001b[57Gagents\u001b[39m\r\r\n\u001b[2C\u001b[3A"
+     },
+     {
+      "t": 7315,
+      "text": "\u001b[2D\u001b[3B\r\u001b[47C\u001b[1A\u001b[K\r\r\n\u001b[2C\u001b[3A"
+     }
+    ]
+   ]
+  },
+  "conversation-after-warning-2.1.354-200x50": {
+   "version": "2.1.354",
+   "question": "conversation",
+   "afterWarning": true,
+   "asksAt": 1,
+   "start": "old-chat-usage",
+   "size": [
+    200,
+    50
+   ],
+   "keys": [
+    "enter",
+    "enter"
+   ],
+   "parts": [
+    [
+     {
+      "t": 153,
+      "text": "\u001b7\u001b[r\u001b8\u001b[?25h"
+     },
+     {
+      "t": 157,
+      "text": "\u001b[?25l\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 159,
+      "text": "\r\r\n\u001b[38;5;211m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u001b[1mWARNING:\u001b[12GLoading\u001b[20Gdevelopment\u001b[32Gchannels\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3G--dangerously-load-development-channels\u001b[43Gis\u001b[46Gfor\u001b[50Glocal\u001b[56Gchannel\u001b[64Gdevelopment\u001b[76Gonly.\u001b[82GDo\u001b[85Gnot\u001b[89Guse\u001b[93Gthis\u001b[98Goption\u001b[105Gto\u001b[108Grun\u001b[112Gchannels\u001b[121Gyou\u001b[125Ghave\u001b[130Gdownloaded\u001b[141Goff\u001b[145Gthe\u001b[149Ginternet.\r\r\n\r\r\n\u001b[3GPlease\u001b[10Guse\u001b[14G--channels\u001b[25Gto\u001b[28Grun\u001b[32Ga\u001b[34Glist\u001b[39Gof\u001b[42Gapproved\u001b[51Gchannels.\r\r\n\r\r\n\u001b[3G\u001b[38;5;248mChannels:\u001b[13Gserver:bgos\u001b[39m\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m\u276f\u001b[5G\u001b[38;5;248m1.\u001b[8G\u001b[38;5;153mI\u001b[10Gam\u001b[13Gusing\u001b[19Gthis\u001b[24Gfor\u001b[28Glocal\u001b[34Gdevelopment\u001b[39m\r\r\n\u001b[5G\u001b[38;5;248m2.\u001b[8G\u001b[39mExit\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G\u00b7\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     },
+     {
+      "t": 161,
+      "text": "\u001b[>0q\u001b[?u\u001b]7501;?\u0007\u001b[c"
+     }
+    ],
+    [
+     {
+      "t": 2,
+      "text": "\u001b[>4m\u001b[<u\u001b[?1004l\u001b[?2031l\u001b[?2004l"
+     },
+     {
+      "t": 2,
+      "text": "\u001b[2D\u001b[4B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[13A"
+     },
+     {
+      "t": 44,
+      "text": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 49,
+      "text": "\u001b]0;Claude Code\u0007"
+     },
+     {
+      "t": 64,
+      "text": "\u001b[38;5;174m \u2590\u001b[48;5;16m\u259b\u2588\u2588\u2588\u259b\u2588\u001b[12G\u001b[39m\u001b[49m\u001b[1mClaude\u001b[19GCode\u001b[24G\u001b[22m\u001b[38;5;248mv2.1.354\u001b[39m\r\r\n\u001b[38;5;174m\u259d\u259c\u001b[48;5;16m\u2588\u2588\u2588\u2588\u2588\u001b[49m\u2588\u2580\u001b[12G\u001b[38;5;248mOpus\u001b[17G5.6\u001b[21G\u00b7\u001b[23GClaude\u001b[30GMax\u001b[39m\r\r\n\u001b[38;5;174m \u259d\u259d\u001b[7G\u259d\u259d\u001b[12G\u001b[38;5;248m/tmp/helper-check/asked-old-chat-usage/project\u001b[39m\r\r\n\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248mChannels\u001b[12G(experimental)\u001b[27Gmessages\u001b[36Gfrom\u001b[41Gserver:bgos\u001b[53Ginject\u001b[60Gdirectly\u001b[69Gin\u001b[72Gthis\u001b[77Gsession\u001b[85G\u00b7\u001b[87Grestart\u001b[95Gwithout\u001b[103G--dangerously-load-development-channels\u001b[143Gto\u001b[146Gstop\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;220mserver:bgos\u001b[15G\u00b7\u001b[17Gno\u001b[20GMCP\u001b[24Gserver\u001b[31Gconfigured\u001b[42Gwith\u001b[47Gthat\u001b[52Gname\u001b[39m\r\r\n\r\r\n\u001b[48;5;236m\u001b[38;5;248m\u276f \u001b[38;5;231mReply with the word ok.\u001b[39m                                                                                                                                                                               \u001b[49m\r\r\n\r\r\n\u001b[38;5;231m\u25cf\u001b[3G\u001b[39mok\r\r\n\r\r\n\u001b[38;5;220m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;220m\u001b[1mResume\u001b[10Gthis\u001b[15Gconversation?\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3GThis\u001b[8Gconversation\u001b[21Ghas\u001b[25Gbeen\u001b[30Ginactive\u001b[39Gfor\u001b[43G3d\u001b[46Gand\u001b[50Gis\u001b[53G21k\u001b[57Gtokens\u001b[64Glong.\u001b[70GResuming\u001b[79Git\u001b[82Gwill\u001b[87Guse\u001b[91Gabout\u001b[97G\u001b[1m21%\u001b[101G\u001b[22mof\u001b[104Gyour\u001b[109G5-hour\u001b[116Gusage\u001b[122Glimit.\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m\u276f\u001b[5G\u001b[38;5;248m1.\u001b[8G\u001b[38;5;153mResume\u001b[34G\u001b[38;5;248m \u001b[39m\r\r\n\u001b[5G\u001b[38;5;248m2.\u001b[8G\u001b[39mStart\u001b[14Ga\u001b[16Gnew\u001b[20Gconversation\u001b[34G\u001b[38;5;248mClaude\u001b[41Gcan\u001b[45Glook\u001b[50Gthis\u001b[55Gone\u001b[59Gup\u001b[62Gif\u001b[65Gyou\u001b[69Grefer\u001b[75Gto\u001b[78Git\u001b[81Glater\u001b[39m\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G\u00b7\u001b[22Gesc\u001b[26Gto\u001b[29Gresume\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     },
+     {
+      "t": 91,
+      "text": "\u001b]0;\u2733 Claude Code\u0007"
+     },
+     {
+      "t": 91,
+      "text": "\u001b[>0q\u001b[c"
+     }
+    ],
+    [
+     {
+      "t": 16,
+      "text": "\u001b[2D\u001b[4B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\r\u001b[4A\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\r\u001b[1B\u001b[39m\u276f\u00a0\u001b[7m \u001b[27m\u001b[K\r\u001b[1B\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\r\u001b[2C\u001b[1B\u001b[38;5;211m\u23f5\u23f5 bypass permissions on\u001b[38;5;248m (shift+tab to cycle) \u00b7 \u2190 for agents\u001b[64G\u001b[39m\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[4A\u001b[2C\u001b[3A"
+     },
+     {
+      "t": 7313,
       "text": "\u001b[2D\u001b[3B\r\u001b[47C\u001b[1A\u001b[K\r\r\n\u001b[2C\u001b[3A"
      }
     ]

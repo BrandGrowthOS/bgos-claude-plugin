@@ -13,8 +13,9 @@
 #                  a gate whose key claude ignored and a start up screen found in its
 #                  wait into gate-unreadable:<gate> after its wait, and gate-held:<gate>
 #                  on the third launch in a row: hoai_wait_unanswered below)
-#   hoai_answered  the gates it answered, in order (trust bypass channels resume, and
-#                  account copy: the account screen and its confirm screen)
+#   hoai_answered  the gates it answered, in order (trust bypass channels, resume and
+#                  conversation: the two old chat questions, and account copy: the account
+#                  screen and its confirm screen)
 #   hoai_screen    the words of the screen it could not answer, else ""
 #   hoai_dropped   bytes of terminal replies dropped from expect's own terminal
 #   hoai_ended_late set (to 1) when claude ended after the first 3 s of a live session's signed
@@ -402,7 +403,7 @@ proc hoai_prompt_name {text} {
     break
   }
   if {![regexp -- $hoai_footer $text] && ![regexp -- $hoai_press $text] && !$menu} { return "" }
-  foreach {name re} [list channels "development${hoai_gap}channels" trust "safety|${hoai_trust_words}" bypass "Bypass" conversation "Resume${hoai_gap}this${hoai_gap}conversation" resume "Resuming"] {
+  foreach {name re} [list channels "development${hoai_gap}channels" trust "safety|${hoai_trust_words}" bypass "Bypass" resume "Resuming"] {
     if {[regexp -- $re $text]} { return $name }
   }
   return unknown
@@ -798,6 +799,75 @@ proc hoai_confirm_read {rows} {
   if {$at != 0 && $at != 1} { return {} }
   return [list $login $at]
 }
+# THE OLD CHAT QUESTIONS. An agent that comes back to a long, old chat is asked about it, in one of two
+# forms (test/fixtures/old-chat-questions.json: recorded on 2.1.351 to 2.1.354 at 120 columns, and on
+# 2.1.354 at the 80 and 200 an agent's own window has):
+#
+#   This session is 3d old and 930k tokens.          Resume this conversation?
+#   (its prose)                                      (its prose)
+#   > 1. Resume from summary (instant, recommended)  > 1. Resume
+#     2. Resume full session as-is                     2. Start a new conversation  Claude can look this
+#     3. Don't ask again                                                            one up if you refer ...
+#   enter to confirm . esc to cancel                 enter to confirm . esc to resume
+#
+# After the dev channels warning Claude Code paints it in ONE frame with the channels notice, whose "Channels
+# (experimental)" is a word of a live session, and with the end of the old chat above it, which may hold any words:
+# those of another gate, or a quote of this very question.
+#
+# THE OLD CHAT RULE: one Enter, and only on a screen READ as one of these two. Its rows are read off the screen from
+# the LAST such heading down (hoai_menu_rows): no line is drawn under it and no live footer stands there, or another
+# screen is up and the heading is a quote; one marker, on the row that keeps the agent's chat, those words exactly;
+# the other option is the next row, by its words; and the footer is the last row. What may stand between them is the
+# rest of that option's own description in a narrow window, and further options from 3 on. No digit, no arrow and no
+# guess by paint order: with any other words, or the marker on another row, nothing is sent, and the question is
+# named (gate-unreadable:resume or :conversation). No word above the heading decides anything.
+#
+# Each: its name, its heading, the row that keeps the chat, the row under it, and that row's description.
+set hoai_old_chats {
+  resume       {^This session is .+ old and .+ tokens\.$} {1. Resume from summary (instant, recommended)} {2. Resume full session as-is} {}
+  conversation {^Resume this conversation\?$} {1. Resume} {2. Start a new conversation} {Claude can look this one up if you refer to it later}
+}
+# Which of the two stands in `raw`, all that was painted, as {<name> <state> <its rows, heading first>}:
+#   yes   it reads as recorded, the marker on the row that keeps the chat
+#   no    its heading and a footer stand there, and something between them reads otherwise
+#   wait  its heading stands there with no footer yet: its rows may still be on their way
+# {"" "" {}} when neither does.
+proc hoai_old_chat {raw} {
+  global hoai_old_chats
+  set name ""
+  set i 0
+  set rows [hoai_menu_rows $raw 1]
+  foreach row $rows {
+    foreach {n heading keep next about} $hoai_old_chats {
+      if {[regexp -- $heading $row]} { set name $n; set from $i; set known [list $keep $next $about] }
+    }
+    incr i
+  }
+  if {$name eq ""} { return [list "" "" {}] }
+  set rows [lrange $rows $from end]
+  foreach row $rows {
+    if {[regexp {^[\u2500\u2594]} $row] || [string first "bypass permissions on" $row] >= 0} { return [list "" "" {}] }
+  }
+  if {![regexp {^[Ee]nter to confirm(?: |$)} [lindex $rows end]]} { return [list $name wait $rows] }
+  return [list $name [expr {[hoai_old_chat_known $rows {*}$known] ? "yes" : "no"}] $rows]
+}
+# Do `rows`, its heading first and its footer last, read as recorded? `keep`, `next`, `about`: hoai_old_chats.
+proc hoai_old_chat_known {rows keep next about} {
+  set at [lsearch -regexp $rows "^\u276f"]
+  if {$at < 1 || [regexp -all "\u276f" $rows] != 1} { return 0 }
+  set n [hoai_option_rows [lrange $rows $at end] $keep]
+  if {!$n} { return 0 }
+  set under [lrange $rows [expr {$at + $n}] end-1]
+  if {![set n [hoai_option_rows $under $next 1]]} { return 0 }
+  set rest [lrange $under $n end]
+  if {[llength $rest] && $about ne "" && ![regexp {^[3-9]\. } [lindex $rest 0]]} {
+    # The description went on under its own column: it must be the known one, whole.
+    if {![set n [hoai_option_rows $under "$next $about"]]} { return 0 }
+    set rest [lrange $under $n end]
+  }
+  foreach row $rest { if {![regexp {^[3-9]\. } $row]} { return 0 } }
+  return 1
+}
 # Which screen stands in `raw`, all that was painted since it began, and its rows, from the last
 # heading of either screen down: {account <rows>} or {copy <rows>} when they read as the recorded
 # screen, or end in a gate's footer (other words under that heading: the plan refuses them);
@@ -961,59 +1031,15 @@ proc hoai_read_on {} {
   return $more
 }
 
-# What claude painted that no expect has taken, left where it is: the main loop's patterns still meet
-# it. "" when there is none. Claude gone is the outcome, as in hoai_read_on, with what it painted.
-proc hoai_held {} {
-  global hoai_outcome
-  expect {
-    -timeout 0
-    -notransfer -re {.+} { return $expect_out(0,string) }
-    timeout {}
-    eof { set hoai_outcome "exited-during-startup"; return $expect_out(buffer) }
-  }
-  return ""
-}
-
-# The rest of a frame, read on through a quiet second, three at most, as hoai_read_on reads it, but
-# left where it is: every quarter of a second what claude painted meanwhile is pulled in by a pattern
-# that never matches, so nothing is taken, and all that is held so far is returned (hoai_held).
-proc hoai_peek_on {} {
-  global hoai_outcome
-  set have [hoai_held]
-  if {$hoai_outcome ne ""} { return $have }
-  set quiet 0
-  set until [expr {[clock seconds] + 3}]
-  while {$quiet < 4 && [clock seconds] < $until} {
-    sleep 0.25
-    expect {
-      -timeout 0
-      -re {(?!)} {}
-      timeout {}
-      eof { set hoai_outcome "exited-during-startup"; return $expect_out(buffer) }
-    }
-    set now [hoai_held]
-    if {$hoai_outcome ne ""} { return $now }
-    if {[string length $now] > [string length $have]} { set have $now; set quiet 0 } else { incr quiet }
-  }
-  return $have
-}
-
 # The main loop read a word of a live session. It may stand in the old chat that Claude Code paints
 # above the account question in the same frame, so the rest of the frame is read first (some seconds
 # more while a question's heading stands there and neither its rows nor a live footer do): a question
 # below that word is what is up, and gets the account rule; anything else is the live session.
 #
-# Or another question is up (hoai_shown says other: no account screen, and the frame ends in a
-# question's footer) and no live footer was painted in this frame. Claude Code paints its question
-# about an old chat ("Resume from summary", "Resume this conversation?") in one frame with the dev
-# channels notice, whose "Channels (experimental)" is such a word: recorded on 2.1.351 to 2.1.354
-# (test/fixtures/old-chat-questions.json). Taken for a live session, the question stood there for good
-# with no key. So then no outcome is set, and the rest of the frame from that word on is left unread
-# (hoai_peek_on): the main loop meets the question as if it came alone, with every rule it has. One
-# that no rule takes ends like any other screen: the main loop's timeout keeps it in hoai_pending
-# (hoai_keep_pending), and it is named. With the live footer in the frame the session was up, and a
-# question under it is the session's own: the usage limit menu (recorded,
-# test/fixtures/helper-check-questions.json) is left to the Helper's limit rule, as before.
+# So is an old chat question (THE OLD CHAT QUESTIONS): the channels notice in its own frame holds such a word, and
+# taken for a live session the question stood there for good. It gets the old chat rule, and no other rule of the main
+# loop is opened by it: any other question under such a word is left alone, as before. With the live footer in the
+# frame a session was up already, and what stands under it is that session's own.
 #
 # Of a live session, only its footer's own part is kept for the signed out check after the main loop:
 # from the last footer on, or with no footer what came after the matched word. The old chat above it
@@ -1023,24 +1049,22 @@ proc hoai_saw_live {} {
   global hoai_outcome hoai_seen hoai_screen hoai_account_raw hoai_pending hoai_gap
   upvar #0 expect_out out
   set raw $out(buffer)
+  set own ""
   set until [expr {[clock seconds] + 8}]
   while {1} {
-    set rest [hoai_peek_on]
-    if {$hoai_outcome ne ""} { set hoai_screen [hoai_plain "$raw$rest"]; return }
-    lassign [hoai_shown "$hoai_account_raw$hoai_pending$raw$rest"] up rows
-    if {$up ne "" || ![llength $rows] || [clock seconds] >= $until} { break }
+    set more [hoai_read_on]
+    append raw $more
+    append own $more
+    if {$hoai_outcome ne ""} { set hoai_screen [hoai_plain $raw]; return }
+    lassign [hoai_shown "$hoai_account_raw$hoai_pending$raw"] up rows
+    lassign [hoai_old_chat "$hoai_account_raw$hoai_pending$raw"] old state
+    if {$up ne "" || (![llength $rows] && $state ne "wait") || [clock seconds] >= $until} { break }
   }
-  if {$up eq "other" && ![regexp "bypass${hoai_gap}permissions${hoai_gap}on" "$raw$rest"]} { return }
-  # Not left for the main loop: what was held is this frame's, and read now.
-  expect {
-    -timeout 0
-    -re {.+} { set rest $expect_out(0,string) }
-    timeout {}
-    eof { set hoai_outcome "exited-during-startup"; set hoai_screen [hoai_plain "$raw$expect_out(buffer)"]; return }
-  }
-  append raw $rest
-  set own $rest
   if {$up eq "account" || $up eq "copy"} { hoai_answer $up $raw "" ""; return }
+  if {($state eq "yes" || $state eq "no") && ![regexp "bypass${hoai_gap}permissions${hoai_gap}on" $raw]} {
+    hoai_answer $old "$hoai_account_raw$hoai_pending$raw" "" ""
+    return
+  }
   set foot [regexp -all -inline -indices "bypass${hoai_gap}permissions${hoai_gap}on" $raw]
   if {[llength $foot]} { set own [string range $raw [lindex $foot end 0] end] }
   append hoai_seen $own
@@ -1129,9 +1153,45 @@ proc hoai_after_copy {} {
 # why the dev-channels gate keys on "using" and not "local" (its prose says "for
 # local channel development"), and the session-age gate on "recommended" and not
 # "summary" (its prose says "resuming from a summary"). `lead`: what was read
-# before `body` (the account rule reads the screen from all of it).
+# before `body` (the account rule reads the screen from all of it). With no `want`
+# the gate is read off the screen by its rows, all of it in `body` and `lead`: the
+# account screens, and an old chat question.
 proc hoai_answer {gate body want avoid {lead ""}} {
   global hoai_outcome hoai_answered hoai_screen hoai_mark hoai_keyed_gate hoai_keyed_body hoai_seen hoai_login_email hoai_saved_account hoai_account_led hoai_account_raw hoai_copy_before hoai_pending
+  if {$want ne ""} {
+    # The word that brought this rule may stand in an old chat, above the question about it. What stands on the
+    # screen decides: the old chat question, where it reads as recorded, gets its own rule. The older rule for
+    # "Resuming" is kept for other words of the summary question, never for the other one, whose prose says it too.
+    upvar #0 expect_out out
+    set raw $out(buffer)
+    lassign [hoai_old_chat $raw] old state
+    if {$state eq "yes" || ($state eq "no" && $gate eq "resume" && $old eq "conversation")} { hoai_answer $old $raw "" ""; return }
+  } elseif {$gate ne "account" && $gate ne "copy"} {
+    # THE OLD CHAT RULE (above hoai_old_chat). A frame comes in pieces, and a quote of the question may stand above
+    # the rest of it, footer and all: so nothing is judged before a quiet second, and then only what stands there.
+    set from [string length $hoai_seen]
+    set live [hoai_wait_quiet]
+    if {$hoai_outcome ne ""} { return }
+    append body [string range $hoai_seen $from end]
+    lassign [hoai_old_chat $body] gate state rows
+    if {$gate eq ""} {
+      # A quote: a session is up under it, or a screen this rule does not know.
+      if {$live} { set hoai_outcome live } else { hoai_unnamed $body }
+      return
+    }
+    if {$state ne "yes" || [lsearch -exact $hoai_answered $gate] >= 0} {
+      set hoai_outcome "[expr {$state eq "yes" ? "gate-repeated" : "gate-unreadable"}]:$gate"
+      set hoai_screen [hoai_plain [join $rows "\n"]]
+      return
+    }
+    lappend hoai_answered $gate
+    set hoai_keyed_gate $gate
+    set hoai_keyed_body [join $rows "\n"]
+    # No word that stood above the question is the next session's ("Not logged in" in an old chat).
+    set hoai_seen ""
+    send -- "\r"
+    return
+  }
   if {[lsearch -exact $hoai_answered $gate] >= 0} {
     set hoai_outcome "gate-repeated:$gate"
     set hoai_screen [hoai_plain $body]
@@ -1301,7 +1361,14 @@ proc hoai_answer {gate body want avoid {lead ""}} {
 # give a live marker five seconds to follow: a real gate never goes live by
 # itself, while a busy first frame can carry the footer words a read ahead of
 # its own live marker. Killing a healthy session is the worse mistake.
+# An old chat question is not one of them: it is read by its rows, and gets its own rule.
 proc hoai_unrecognised {body} {
+  upvar #0 expect_out out
+  set raw $out(buffer)
+  lassign [hoai_old_chat $raw] old state
+  if {$state eq "yes" || $state eq "no"} { hoai_answer $old $raw "" "" } else { hoai_unnamed $body }
+}
+proc hoai_unnamed {body} {
   global hoai_outcome hoai_screen hoai_gap
   set screen [hoai_plain $body]
   expect {
@@ -1469,6 +1536,9 @@ proc hoai_watch_unanswered {seconds} {
   }
   set gate [hoai_prompt_name $all]
   if {$gate eq ""} { return }
+  # An old chat question by its rows, never by a word of the chat above it.
+  lassign [hoai_old_chat $all] old state
+  if {$state eq "yes" || $state eq "no"} { set gate $old }
   set hoai_outcome "gate-unreadable:$gate"
   set hoai_screen [hoai_plain $all]
   if {[lsearch -exact {account login theme} $gate] >= 0} {
@@ -1497,7 +1567,6 @@ while {$hoai_outcome eq ""} {
     -re "${hoai_trust_words}.*?${hoai_trust_body}(.*?)${hoai_footer}" { hoai_answer trust $expect_out(1,string) "Yes" "exit" }
     -re "Bypass(.*?)${hoai_footer}"                   { hoai_answer bypass   $expect_out(1,string) "Yes"         "exit" }
     -re "development${hoai_gap}channels(.*?)${hoai_footer}" { hoai_answer channels $expect_out(1,string) "using" "Exit" }
-    -re "Resume${hoai_gap}this${hoai_gap}conversation(.*?)${hoai_footer}" { hoai_answer conversation $expect_out(1,string) "Resume" "Start" }
     -re "Resuming(.*?)${hoai_footer}"                 { hoai_answer resume   $expect_out(1,string) "recommended" "as-is" }
     -re "(.*)${hoai_footer}"                          { hoai_unrecognised $expect_out(1,string) }
     -re "(.*${hoai_press}.*)"                         { hoai_unrecognised $expect_out(1,string) }

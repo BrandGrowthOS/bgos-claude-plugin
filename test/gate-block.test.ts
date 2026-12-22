@@ -27,6 +27,7 @@ import { fileURLToPath } from 'node:url'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { expectBin, tclshBin } from './helpers/gate-expect'
+import { oldChatFrames } from './helpers/old-chat-frames'
 import { scratchDir } from './helpers/scratch-dirs'
 import * as checkModule from '../scripts/helper-check.mjs'
 import * as questionsModule from '../scripts/helper-check-questions.mjs'
@@ -35,6 +36,7 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 const blockPath = join(repoRoot, 'lib', 'gate-block.tcl')
 const paintsPath = join(repoRoot, 'test', 'fixtures', 'gate-paints.json')
 const oldChatPath = join(repoRoot, 'test', 'fixtures', 'old-chat-questions.json')
+const gateStartsPath = join(repoRoot, 'test', 'fixtures', 'gate-starts.json')
 const block = readFileSync(blockPath, 'utf8')
 const code = block
   .split('\n')
@@ -52,8 +54,8 @@ test('gate block: every send lives inside hoai_answer, so no key is sent to a sc
   const inside = code.slice(procStart, procEnd)
   assert.equal(
     (inside.match(/\bsend\b/g) ?? []).length,
-    5,
-    'exactly the Down, the Enter and the wanted option\'s number, and on the account screens the arrow toward the wanted row and its Enter',
+    6,
+    'exactly the Down, the Enter and the wanted option\'s number, on the account screens the arrow toward the wanted row and its Enter, and the one Enter on an old chat question',
   )
 })
 
@@ -103,7 +105,7 @@ test('gate block: a gate is its FOOTER phrase, not the bare word, and the match 
   // the supervisor called that an unanswerable gate and killed a healthy agent.
   assert.match(code, /set hoai_footer "\\\[Ee\\\]nter\$\{hoai_gap\}to\$\{hoai_gap\}confirm"/)
   assert.doesNotMatch(code, /\)confirm\}/, 'no rule may key on the bare word any more')
-  for (const gate of ['safety', 'Bypass', 'development\\$\\{hoai_gap\\}channels', 'Resume\\$\\{hoai_gap\\}this\\$\\{hoai_gap\\}conversation', 'Resuming']) {
+  for (const gate of ['safety', 'Bypass', 'development\\$\\{hoai_gap\\}channels', 'Resuming']) {
     assert.match(code, new RegExp(`-re "${gate}\\(\\.\\*\\?\\)\\$\\{hoai_footer\\}"`), gate)
   }
   // The default buffer is 2000 bytes; a long paint pushed the gate word out before its footer arrived.
@@ -153,9 +155,6 @@ test('gate block: the option words are unique to the options, never words the pr
   // says "resuming from a summary": keying on those would read the prose.
   assert.match(code, /hoai_answer channels \$expect_out\(1,string\) "using"\s+"Exit"/)
   assert.match(code, /hoai_answer resume\s+\$expect_out\(1,string\) "recommended"\s+"as-is"/)
-  // "Resume this conversation?" says "Resuming it will use about 21% of your 5-hour usage limit" above its options:
-  // "Resume" is only row 1's word ("Resuming" does not hold it, and the heading is not in the body), "Start" only row 2's.
-  assert.match(code, /hoai_answer conversation \$expect_out\(1,string\) "Resume"\s+"Start"/)
   assert.match(code, /hoai_answer trust\s+\$expect_out\(1,string\) "Yes"\s+"exit"/)
   assert.match(code, /hoai_answer bypass\s+\$expect_out\(1,string\) "Yes"\s+"exit"/)
 })
@@ -413,7 +412,10 @@ function runBlock(
 
 // Several seconds of real PTY time per run; the runner's default budget is 5 s.
 const SLOW = { timeout: 90_000 }
+// Many such runs in one test, under the 270 s the repo's runner gives a file without a finished test.
+const MANY_RUNS = { timeout: 240_000 }
 
+const DOWN = '1b5b42'
 const DOWN_ENTER = '1b5b420d'
 const ENTER = '0d'
 const NOTHING = 'none'
@@ -1820,17 +1822,14 @@ proc expect {args} {
   set tact {}
   set eact {}
   set nocase 0
-  set keep 0
   for {set i 0} {$i < [llength $args]} {incr i} {
     set a [lindex $args $i]
     switch -- $a {
       -timeout { set to [lindex $args [incr i]] }
       -nocase { set nocase 1 }
-      -notransfer { set keep 1 }
       -re {
-        lappend pats $nocase [uplevel 1 [list subst -nocommands -nobackslashes [lindex $args [incr i]]]] [lindex $args [incr i]] $keep
+        lappend pats $nocase [uplevel 1 [list subst -nocommands -nobackslashes [lindex $args [incr i]]]] [lindex $args [incr i]]
         set nocase 0
-        set keep 0
       }
       timeout { set tact [lindex $args [incr i]] }
       eof { set eact [lindex $args [incr i]] }
@@ -1842,7 +1841,7 @@ proc expect {args} {
   while {1} {
     set act ""
     set matched 0
-    foreach {nc re body kept} $pats {
+    foreach {nc re body} $pats {
       set m [regexp {*}[expr {$nc ? {-nocase} : {}}] -inline -indices -- $re $::sim_buf]
       if {![llength $m]} { continue }
       upvar 1 expect_out out
@@ -1853,8 +1852,7 @@ proc expect {args} {
         set out($k,string) [string range $::sim_buf [lindex $g 0] [lindex $g 1]]
         incr k
       }
-      # -notransfer: what matched stays for the next expect, as expect itself keeps it
-      if {!$kept} { set ::sim_buf [string range $::sim_buf [expr {$end + 1}] end] }
+      set ::sim_buf [string range $::sim_buf [expr {$end + 1}] end]
       set act $body
       set matched 1
       break
@@ -2459,7 +2457,6 @@ test('account flow: an account screen painted after the block stopped waiting (a
 
 // -- the account screen under a real expect: the keys that go out ------------------------------
 
-const DOWN = '1b5b42'
 const UP = '1b5b41'
 
 test('account rule: the account screen naming the login this computer uses now gets Copy to that login, then Continue on the confirm screen, and the session goes live', SLOW, async () => {
@@ -2719,6 +2716,7 @@ test('trust and signed out under a real expect: the recorded 2.1.353 screens get
  * times. Each start is walked here whole, the main loop and all, on the weekly check's replayed terminal
  * (scripts/helper-check.mjs walkReplay), which notes every key: what is judged is the key the block sends at each
  * screen, and how the start ends. A walk that sends a key the recording did not have stops there (next "not-as-before").
+ * What the rule must NOT answer is in test/helpers/old-chat-frames.ts.
  */
 const { walkReplay, parseWalkOutput }: any = checkModule
 const { screenRows, standing, paintedBy, takenRow }: any = questionsModule
@@ -2726,8 +2724,10 @@ type Walk = { size: number[]; keys: string[]; parts: { t: number; text: string }
 type OldChat = Walk & { version: string; question: 'summary' | 'conversation'; afterWarning: boolean; asksAt: number; start: string }
 type Walked = { next: string | null; outcome: string; answered: string[]; since: number; words: string }
 const oldChat = JSON.parse(readFileSync(oldChatPath, 'utf8')).starts as Record<string, OldChat>
+const gateStarts = JSON.parse(readFileSync(gateStartsPath, 'utf8')).starts as Record<string, Walk & { gate: string }>
 const checkStarts = JSON.parse(readFileSync(join(repoRoot, 'test', 'fixtures', 'helper-check-questions.json'), 'utf8')).starts as Record<string, Walk>
-const OLD_CHAT_VERSIONS = ['2.1.351', '2.1.352', '2.1.353', '2.1.354']
+/** The versions recorded at 120 columns, and 2.1.354 in the windows agents get: 80 by 24 and 200 by 50. */
+const RECORDED_AS = ['2.1.351', '2.1.352', '2.1.353', '2.1.354', '2.1.354-80x24', '2.1.354-200x50']
 /** The row each question's Enter goes to, as the recording shows it under the marker. */
 const KEEPS_CHAT = { summary: '1. Resume from summary (instant, recommended)', conversation: '1. Resume' } as const
 
@@ -2771,75 +2771,116 @@ function assertRecorded(name: string): OldChat {
   const walk = oldChat[name]
   assert.ok(walk, `test/fixtures/old-chat-questions.json has ${name}`)
   const asked = shownAfter(walk, walk.asksAt + 1)
-  assert.ok(asked.some((row) => row.includes(`Claude Code v${walk.version}`)), `${name}: painted by Claude Code ${walk.version}`)
+  assert.match(walk.parts.flat().map((piece) => piece.text).join('').replace(/\x1b\[[0-9;]*[A-Za-z]/g, ''), new RegExp(`v${walk.version.replaceAll('.', '\\.')}`), `${name}: painted by Claude Code ${walk.version}`)
   assert.equal(standing(asked), 'question', `${name}: the question stands lowest after part ${walk.asksAt}`)
   assert.equal(takenRow(asked, 'enter'), KEEPS_CHAT[walk.question], `${name}: the marker is on the row that keeps the chat`)
   // After the warning, the frame that brings the question holds the word the main loop goes live on.
-  if (walk.afterWarning) assert.match(asked.join('\n'), /Channels \(experimental\)/, `${name}: the channels notice is in the question's frame`)
+  if (walk.afterWarning) assert.match(walk.parts[walk.asksAt]!.map((piece) => piece.text).join('').replace(/\x1b\[[0-9;]*[A-Za-z]/g, ' '), /Channels +\(experimental\)/, `${name}: the channels notice is in the question's frame`)
   assert.equal(standing(shownAfter(walk, walk.parts.length)), 'session', `${name}: the recorded Enter led to a running session`)
   return walk
 }
 
-test('recorded: the old chat question in ONE frame with the channels notice after the warning (2.1.351 to 2.1.354) gets Enter on "Resume from summary", and only then is the session live', SLOW, async () => {
+test('recorded: the old chat question in ONE frame with the channels notice after the warning (2.1.351 to 2.1.354, windows of 80, 120 and 200 columns) gets Enter on "Resume from summary", and only then is the session live', SLOW, async () => {
   if (!tclBin) return requireExpect()
-  for (const version of OLD_CHAT_VERSIONS) {
-    const walk = assertRecorded(`summary-after-warning-${version}`)
+  for (const as of RECORDED_AS) {
+    const walk = assertRecorded(`summary-after-warning-${as}`)
     const { keys, end } = await walkedWhole(walk)
-    assert.deepEqual(keys, ['enter', 'enter'], `${version}: Enter on the warning, then Enter on the question`)
-    assert.deepEqual([end.next, end.outcome, end.answered], [null, 'live', ['channels', 'resume']], version)
+    assert.deepEqual(keys, ['enter', 'enter'], `${as}: Enter on the warning, then Enter on the question`)
+    assert.deepEqual([end.next, end.outcome, end.answered], [null, 'live', ['channels', 'resume']], as)
   }
 })
 
-test('recorded: "Resume this conversation?" in one frame with the channels notice after the warning (2.1.351 to 2.1.354) gets Enter on "1. Resume", the row that keeps the chat, and only then is the session live', SLOW, async () => {
+test('recorded: "Resume this conversation?" in one frame with the channels notice after the warning (2.1.351 to 2.1.354, windows of 80, 120 and 200 columns) gets Enter on "1. Resume", the row that keeps the chat, and only then is the session live', SLOW, async () => {
   if (!tclBin) return requireExpect()
-  for (const version of OLD_CHAT_VERSIONS) {
-    const walk = assertRecorded(`conversation-after-warning-${version}`)
+  for (const as of RECORDED_AS) {
+    const walk = assertRecorded(`conversation-after-warning-${as}`)
     const { keys, end } = await walkedWhole(walk)
-    assert.deepEqual(keys, ['enter', 'enter'], `${version}: Enter on the warning, then Enter on the question`)
-    assert.deepEqual([end.next, end.outcome, end.answered], [null, 'live', ['channels', 'conversation']], version)
+    assert.deepEqual(keys, ['enter', 'enter'], `${as}: Enter on the warning, then Enter on the question`)
+    assert.deepEqual([end.next, end.outcome, end.answered], [null, 'live', ['channels', 'conversation']], as)
+  }
+  // At 80 columns the second option's description goes on under its own column: one more row above the footer.
+  const narrow = shownAfter(oldChat['conversation-after-warning-2.1.354-80x24']!, 2).map((row) => row.trim()).filter(Boolean)
+  assert.deepEqual(narrow.slice(-4), ['\u276f 1. Resume', '2. Start a new conversation  Claude can look this one up if you refer to', 'it later', 'enter to confirm \u00b7 esc to resume'])
+})
+
+test('recorded: "Resume this conversation?" alone gets Enter on "1. Resume" too, and the old question alone is answered as before, at 120 and 80 columns', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  for (const as of ['2.1.354', '2.1.354-80x24']) {
+    const conversation = await walkedWhole(assertRecorded(`conversation-alone-${as}`))
+    const summary = await walkedWhole(assertRecorded(`summary-alone-${as}`))
+    assert.deepEqual([conversation.keys, conversation.end.next, conversation.end.outcome, conversation.end.answered], [['enter'], null, 'live', ['conversation']], as)
+    assert.deepEqual([summary.keys, summary.end.next, summary.end.outcome, summary.end.answered], [['enter'], null, 'live', ['resume']], as)
   }
 })
 
-test('recorded: "Resume this conversation?" alone gets Enter on "1. Resume" too, and the old question alone is answered as before', SLOW, async () => {
+test('recorded: the bypass warning and the folder trust prompt of 2.1.354 get Down, then Enter once the marker is READ on Yes, then the channels warning its Enter', SLOW, async () => {
   if (!tclBin) return requireExpect()
-  const conversation = await walkedWhole(assertRecorded('conversation-alone-2.1.354'))
-  const summary = await walkedWhole(assertRecorded('summary-alone-2.1.354'))
-  assert.deepEqual([conversation.keys, conversation.end.next, conversation.end.outcome, conversation.end.answered], [['enter'], null, 'live', ['conversation']])
-  assert.deepEqual([summary.keys, summary.end.next, summary.end.outcome, summary.end.answered], [['enter'], null, 'live', ['resume']])
+  for (const [name, start] of Object.entries(gateStarts)) {
+    const { keys, end } = await walkedWhole(start)
+    assert.deepEqual(keys, ['down', 'enter', 'enter'], name)
+    assert.deepEqual([end.next, end.outcome, end.answered], [null, 'live', [start.gate, 'channels']], name)
+  }
 })
 
-/** A recorded start with the part where its question stands changed by `edit`: its pieces joined into one, at the time
- *  of its last piece, since a row may come in one piece and the next row in another. */
-function edited(walk: OldChat, edit: (text: string) => string): OldChat {
-  const part = walk.parts[walk.asksAt]!
-  const text = part.map((piece) => piece.text).join('')
-  const changed = edit(text)
-  assert.notEqual(changed, text, 'the edit changed the question')
-  return { ...walk, parts: walk.parts.map((p, i) => (i === walk.asksAt ? [{ t: part.at(-1)!.t, text: changed }] : p)) }
+// Every frame of test/helpers/old-chat-frames.ts by itself: which key the block sends at its last question, and how it ends.
+for (const frame of oldChatFrames()) {
+  test(`old chat rule: ${frame.name}: ${frame.key ? 'Enter on the row that keeps the chat' : 'no key'}`, SLOW, async () => {
+    if (!tclBin) return requireExpect()
+    const { keys, end } = await walkedWhole(frame.start)
+    const warned = frame.answered[0] === 'channels' ? ['enter'] : []
+    assert.deepEqual([...keys, end.next], [...warned, ...(frame.key ? [frame.key] : []), null], end.words)
+    assert.deepEqual([end.outcome, end.answered], [frame.outcome, frame.answered])
+  })
 }
-// The recorded rows of "Resume this conversation?" as Claude Code writes them: the number, a colour, the row's own words.
-const ROW_ONE = /(1\.\x1b\[8G\x1b\[38;5;153m)Resume\x1b\[34G/
-const ROW_TWO = /(2\.\x1b\[8G\x1b\[39m)(Start[^\r]*?)(\x1b\[39m\r)/
 
-test('"Resume this conversation?" is answered by the words of the row Enter goes to, never by its number: a marked row with other words gets no key at all, and rows in the other order get Down first', SLOW, async () => {
+test('old chat rule: the question is read again after its quiet second: a quote whose session comes up right after it gets no key, and rows that come later than their heading are waited for', SLOW, async () => {
   if (!tclBin) return requireExpect()
-  for (const name of ['conversation-alone-2.1.354', 'conversation-after-warning-2.1.354']) {
+  for (const name of ['conversation-alone-2.1.354', 'summary-alone-2.1.354']) {
     const walk = assertRecorded(name)
-    // "1. Continue": the row under the marker no longer says what it keeps, so nothing may be pressed on it
-    const reworded = edited(walk, (text) => text.replace(ROW_ONE, (_, before) => `${before}Continue\x1b[34G`))
-    assert.equal(takenRow(shownAfter(reworded, walk.asksAt + 1), 'enter'), '1. Continue')
-    const unread = await walked(reworded, walk.asksAt + 1)
-    assert.deepEqual([unread.next, unread.outcome], [null, 'gate-unreadable:conversation'], `${name}, reworded`)
-    // the same two rows the other way round: "1." is the new conversation now, and the marker on it
-    const flipped = edited(walk, (text) => {
-      const two = ROW_TWO.exec(text)
-      if (!ROW_ONE.test(text) || !two) return text
-      return text.replace(ROW_TWO, (_, number, _words, end) => `${number}Resume${end}`).replace(ROW_ONE, (_, before) => `${before}${two[2]}`)
-    })
-    assert.match(takenRow(shownAfter(flipped, walk.asksAt + 1), 'enter'), /^1\. Start a new conversation/)
-    // the walk stops at this screen, so `next` is the key the block sends on it
-    const moved = await walked(flipped, walk.asksAt + 1)
-    assert.equal(moved.next, 'down', `${name}, flipped: Down to "Resume" first, never Enter or a digit on "1."`)
+    const text = walk.parts[0]!.map((piece) => piece.text).join('')
+    // 0.6 s after the last row, a message box and the live footer under it: the question was a quote in the old chat
+    const box = `\r\n\r\n\r\n\r\n\r\n\r\n${'\u2500'.repeat(120)}\r\n\u276f\u00a0\r\n${'\u2500'.repeat(120)}\r\n  ${LIVE_WORDS}\r\n`
+    const quoted = await walked({ ...walk, keys: [], parts: [[{ t: 100, text }, { t: 700, text: box }]] })
+    assert.deepEqual([quoted.next, quoted.outcome, quoted.answered], [null, 'live', []], name)
+  }
+  for (const name of ['conversation-after-warning-2.1.354', 'summary-after-warning-2.1.354']) {
+    const walk = assertRecorded(name)
+    const text = walk.parts[1]!.map((piece) => piece.text).join('')
+    const heading = walk.question === 'conversation' ? 'conversation?' : 'tokens.'
+    const cut = text.lastIndexOf(heading) + heading.length
+    const late = await walked({ ...walk, keys: ['enter'], parts: [walk.parts[0]!, [{ t: 100, text: text.slice(0, cut) }, { t: 3200, text: text.slice(cut) }]] })
+    assert.equal(late.next, 'enter', name)
+  }
+})
+
+test('old chat rule: a chat above the question that says "Not logged in", painted again while the question settles, does not make the session after it signed out', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  for (const name of ['conversation-alone-2.1.354', 'summary-alone-2.1.354']) {
+    const walk = assertRecorded(name)
+    const text = walk.parts[0]!.map((piece) => piece.text).join('').replace('Reply with the word ok.', 'Not logged in \u00b7 Please run /login')
+    assert.match(text, /Not logged in/)
+    const { keys, end } = await walkedWhole({ ...walk, parts: [[{ t: 100, text }, { t: 600, text: `\u001b[2J\u001b[H${text}` }], walk.parts[1]!] })
+    assert.deepEqual([keys, end.next, end.outcome], [['enter'], null, 'live'], name)
+  }
+})
+
+test('old chat rule: a frame that comes in two pieces, cut after any of its rows, is judged by what stands once it is whole, a quote with its own footer above it too', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  // A real pty hands a frame over in pieces, so a quote's footer is read before the screen that stands below it.
+  const quoted = oldChatFrames().filter((frame) => /quoted row for row|whole question quoted/.test(frame.name))
+  assert.equal(quoted.length, 4)
+  for (const frame of quoted) {
+    const at = frame.answered[0] === 'channels' ? 1 : 0
+    const { t, text } = frame.start.parts[at]![0]!
+    const from = text.lastIndexOf('conversation?', text.lastIndexOf('\u2500'.repeat(120)))
+    const cuts = [...text.matchAll(/\r\r\n/g)].map((m) => m.index + 3).filter((i) => i > from)
+    assert.ok(cuts.length >= 8, `${frame.name}: ${cuts.length} rows`)
+    for (const cut of cuts) {
+      const parts = [...frame.start.parts.slice(0, at), [{ t, text: text.slice(0, cut) }, { t: t + 60, text: text.slice(cut) }]]
+      const run = await walked({ ...frame.start, parts, keys: frame.start.keys.slice(0, at) })
+      const wanted = frame.key ? ['enter', 'waiting'] : [null, frame.outcome]
+      assert.deepEqual([run.next, run.outcome], wanted, `${frame.name}, cut at ${cut}: ${run.words}`)
+    }
   }
 })
 
@@ -2858,16 +2899,23 @@ test('recorded: the account question after the warning and its copy are answered
   assert.deepEqual([limit.next, limit.outcome, limit.answered], [null, 'live', []])
 })
 
-test('gate block: "Resume this conversation?" has a rule of its own, tried before "Resuming", and a late one is named by it too', () => {
+test('old chat rule: no word starts it, and after a word of a live session it is the only rule opened: the main loop has no pattern for the question, and one Enter is all it can send', () => {
   const loop = code.slice(code.indexOf('while {$hoai_outcome eq ""} {'))
-  const own = loop.indexOf('-re "Resume${hoai_gap}this${hoai_gap}conversation(.*?)${hoai_footer}" { hoai_answer conversation $expect_out(1,string) "Resume" "Start" }')
-  const resuming = loop.indexOf('-re "Resuming(.*?)${hoai_footer}"')
-  assert.ok(own > 0, 'the rule, with the words of the row it presses')
-  // Its prose says "Resuming it will use about 21% of your 5-hour usage limit": the rule for the older question would
-  // take it first, and "recommended" and "as-is" are not there to read.
-  assert.ok(own < resuming, 'tried before the older question\'s rule')
-  const named = code.slice(code.indexOf('proc hoai_prompt_name'), code.indexOf('\n}\n', code.indexOf('proc hoai_prompt_name')))
-  assert.match(named, /conversation "Resume\$\{hoai_gap\}this\$\{hoai_gap\}conversation" resume "Resuming"/)
+  assert.doesNotMatch(loop, /conversation/, 'a pattern on its words would run from an old chat to the footer of any screen')
+  const proc = (name: string) => code.slice(code.indexOf(`proc ${name} {`), code.indexOf('\n}\n', code.indexOf(`proc ${name} {`)))
+  // hoai_saw_live hands the frame to the account rule or to this one, or it is the live session: it never goes back empty handed.
+  const live = proc('hoai_saw_live')
+  assert.deepEqual([...live.matchAll(/hoai_answer (\S+)/g)].map((m) => m[1]), ['$up', '$old'])
+  assert.match(live, /if \{\(\$state eq "yes" \|\| \$state eq "no"\) && !\[regexp "bypass\$\{hoai_gap\}permissions\$\{hoai_gap\}on" \$raw\]\} \{\n\s*hoai_answer \$old /)
+  assert.match(live, /\n\s*set hoai_outcome live$/)
+  assert.doesNotMatch(code, /-notransfer/, 'no frame is left in the buffer for the other rules')
+  // Its part of hoai_answer: read again after the settle, then one Enter. No arrow, no digit, no want or avoid word.
+  const answer = proc('hoai_answer')
+  const rule = answer.slice(answer.indexOf('} elseif {$gate ne "account" && $gate ne "copy"} {'), answer.indexOf('if {$gate eq "account" || $gate eq "copy"} {'))
+  assert.ok(rule.indexOf('hoai_wait_quiet') > 0 && rule.indexOf('hoai_wait_quiet') < rule.indexOf('lassign [hoai_old_chat '))
+  assert.ok(rule.indexOf('lassign [hoai_old_chat ') < rule.indexOf('send --'))
+  assert.deepEqual(rule.match(/\bsend\b.*/g), ['send -- "\\r"'])
+  assert.match(rule, /if \{\$gate eq ""\} \{[\s\S]*?\n\s*return\n\s*\}\n\s*if \{\$state ne "yes" \|\| [^\n]+\} \{[\s\S]*?\n\s*return\n\s*\}\n/)
 })
 
 test('account flow: "Resume this conversation?" painted 20 s after the warning\'s Enter, past the block\'s own wait, is named conversation in the supervised wait, and gets no key there', async () => {
@@ -2878,17 +2926,40 @@ test('account flow: "Resume this conversation?" painted 20 s after the warning\'
   assert.deepEqual([run.outcome, run.answered, run.keys, run.pressed, run.why], ['gate-unreadable:conversation', 'channels', ENTER, ['channels'], 'no-live-marker'])
 })
 
-test('old chat questions under a real expect: the recorded starts of 2.1.354 get their Enters, on the warning and on the question, and go live', SLOW, async () => {
+test('old chat questions under a real expect: the recorded starts of 2.1.354 get their Enters, on the warning and on the question, and go live, at 80, 120 and 200 columns', MANY_RUNS, async () => {
   if (!expectBin) return requireExpect()
-  const names = ['summary-after-warning-2.1.354', 'conversation-after-warning-2.1.354', 'summary-alone-2.1.354', 'conversation-alone-2.1.354']
+  const names = Object.keys(oldChat).filter((name) => name.includes('2.1.354'))
+  assert.equal(names.length, 10)
   const runs = await Promise.all(names.map((name) => runBlock(`walk:${name}`, { paints: oldChatPath })))
-  assert.deepEqual(
-    runs.map((run) => [run.outcome, run.answered, run.keys]),
-    [
-      ['live', 'channels resume', ENTER + ENTER],
-      ['live', 'channels conversation', ENTER + ENTER],
-      ['live', 'resume', ENTER],
-      ['live', 'conversation', ENTER],
-    ],
-  )
+  names.forEach((name, i) => {
+    const { question, afterWarning } = oldChat[name]!
+    const gate = question === 'summary' ? 'resume' : 'conversation'
+    assert.deepEqual([runs[i]!.outcome, runs[i]!.answered, runs[i]!.keys], ['live', afterWarning ? `channels ${gate}` : gate, afterWarning ? ENTER + ENTER : ENTER], name)
+  })
+  const starts = Object.entries(gateStarts)
+  const asked = await Promise.all(starts.map(([name]) => runBlock(`walk:${name}`, { paints: gateStartsPath })))
+  asked.forEach((run, i) => assert.deepEqual([run.outcome, run.answered, run.keys], ['live', `${starts[i]![1].gate} channels`, DOWN_ENTER + ENTER], starts[i]![0]))
 })
+
+for (const [what, some] of [
+  ['the question reworded, its marker elsewhere, or another screen under a quote of it, with nothing before it, gets not one key', (frame: { key: string | null; answered: string[] }) => frame.key === null && frame.answered.length === 0],
+  ['the same after the channels warning, and the trust prompt, the bypass warning and an MCP approval there, get nothing but the warning\'s own Enter', (frame: { key: string | null; answered: string[] }) => frame.key === null && frame.answered.length > 0],
+  ['the question itself, under an old chat that quotes it or says the words of other gates, gets its one Enter and goes live', (frame: { key: string | null }) => frame.key !== null],
+] as const) {
+  test(`old chat rule under a real expect: ${what}`, MANY_RUNS, async () => {
+    if (!expectBin) return requireExpect()
+    const frames = oldChatFrames().filter(some)
+    assert.ok(frames.length >= 15, `${frames.length} frames`)
+    const dir = scratchDir('hoai-gate-frames-')
+    const paints = join(dir, 'frames.json')
+    writeFileSync(paints, JSON.stringify({ starts: Object.fromEntries(frames.map((frame, i) => [`f${i}`, frame.start])) }))
+    const got: string[] = []
+    const wanted = frames.map((frame) => `${frame.name}: ${ENTER.repeat(frame.answered.length) || NOTHING} ${frame.outcome} ${frame.answered.join(' ')}`)
+    // eight at a time: each is an expect and a node of its own
+    for (let i = 0; i < frames.length; i += 8) {
+      const runs = await Promise.all(frames.slice(i, i + 8).map((_, k) => runBlock(`walk:f${i + k}`, { paints })))
+      runs.forEach((run, k) => got.push(`${frames[i + k]!.name}: ${run.keys} ${run.outcome} ${run.answered}`))
+    }
+    assert.deepEqual(got, wanted)
+  })
+}

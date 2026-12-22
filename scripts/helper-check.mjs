@@ -564,6 +564,24 @@ export function readGateRules(block) {
   return { refuse, answer, account, copy, live, signedOut: signedOut[1], signedOutPattern: tclSubst(signedOut[1], vars, {}) }
 }
 
+/**
+ * The two questions about an old chat as the gate block knows them (its hoai_old_chats): each its name, its heading as
+ * regex text, and by their words the row Enter goes to, the row under it and that row's own description ('' for none).
+ */
+export function readOldChats(block) {
+  const at = block.indexOf('\nset hoai_old_chats {')
+  if (at < 0) throw new Error('the gate block has no table of the old chat questions (hoai_old_chats)')
+  const cells = tclWords(braceBody(block, block.indexOf('{', at))).map((w) => w.text)
+  const rows = []
+  for (let i = 0; i < cells.length; i += 5) {
+    const [name, heading, keep, next, about] = cells.slice(i, i + 5)
+    if (!heading || !/^1\. \S/.test(keep ?? '') || !/^2\. \S/.test(next ?? '') || about === undefined) throw new Error(`the gate block's old chat question ${name} has no heading and two rows`)
+    rows.push({ name, heading, keep, next, about })
+  }
+  for (const name of ['resume', 'conversation']) if (!rows.some((row) => row.name === name)) throw new Error(`the gate block does not know the old chat question ${name}`)
+  return rows
+}
+
 /** The body of `proc name {args} {body}` in a Tcl file. */
 function procBody(block, name) {
   const at = block.indexOf(`proc ${name} {`)
@@ -678,6 +696,8 @@ export function wordsJobs(sources) {
   const limit = readLimitRules(sources.limitScreen)
   const envelope = readEnvelopeWords(sources.watcherCheckup)
   const answered = (g) => [...regexFragments(g.pattern), [g.want], [g.avoid]]
+  // The old chat rule presses only on these rows, read whole: without one of them it answers nothing.
+  const oldChats = readOldChats(sources.block).flatMap((q) => [...regexFragments(q.heading), ...[q.keep, q.next, q.about].filter(Boolean).map((row) => [row.replace(/^\d\. /, '')])])
   // The limit job's error kind. The login kind is proven by the login expired job, on a real transcript.
   const limitKinds = envelope.kinds.filter((k) => /limit/.test(k))
   if (limitKinds.length === 0) throw new Error('lib/watcher-checkup.mjs takes no usage limit error kind')
@@ -685,7 +705,7 @@ export function wordsJobs(sources) {
     { id: 'account', fragments: accountRuleWords(sources.block, gate, 'account') },
     { id: 'copy', fragments: accountRuleWords(sources.block, gate, 'copy') },
     { id: 'channels', fragments: [...answered(gate.answer.channels), [readWin32Marker(sources.win32Gate)]] },
-    { id: 'resume', fragments: answered(gate.answer.resume) },
+    { id: 'resume', fragments: [...answered(gate.answer.resume), ...oldChats] },
     {
       id: 'limit',
       fragments: [
@@ -739,10 +759,9 @@ function tclString(s) {
  * A terminal replayed in place of expect, in plain Tcl, so the gate block's own procs and main loop run as they are,
  * with no Claude Code: what is painted comes from a queue of timed paints, every key the block sends is noted
  * (hoai_term_on_key may answer it), and the clock is the replay's own, so a wait of seconds takes none. Its expect
- * takes the forms the block uses: -timeout, -nocase, -notransfer (what matched stays for the next expect), -re, timeout
- * and eof, the action run where expect was called, exp_continue, and a return in an action that returns from the
- * caller. Each replay runs in an interpreter of its own, which holds nothing else (under the expect program too: a new
- * interpreter has no expect commands).
+ * takes the forms the block uses: -timeout, -nocase, -re, timeout and eof, the action run where expect was called,
+ * exp_continue, and a return in an action that returns from the caller. Each replay runs in an interpreter of its
+ * own, which holds nothing else (under the expect program too: a new interpreter has no expect commands).
  */
 const REPLAYED_TERMINAL = String.raw`
 set hoai_now 1000000000
@@ -800,20 +819,17 @@ proc expect {args} {
   set wait ""
   set cases {}
   set nocase 0
-  set keep 0
   for {set i 0} {$i < [llength $args]} {incr i} {
     set word [lindex $args $i]
     switch -- $word {
       -timeout { set wait [uplevel 1 [list subst -nocommands -nobackslashes [lindex $args [incr i]]]] }
       -nocase { set nocase 1 }
-      -notransfer { set keep 1 }
       -re {
         set pattern [uplevel 1 [list subst -nocommands -nobackslashes [lindex $args [incr i]]]]
-        lappend cases [list re $pattern $nocase [lindex $args [incr i]] $keep]
+        lappend cases [list re $pattern $nocase [lindex $args [incr i]]]
         set nocase 0
-        set keep 0
       }
-      timeout - eof { lappend cases [list $word "" 0 [lindex $args [incr i]] 0] }
+      timeout - eof { lappend cases [list $word "" 0 [lindex $args [incr i]]] }
       default { error "the replayed terminal does not know the expect word \"$word\"" }
     }
   }
@@ -826,7 +842,7 @@ proc expect {args} {
     set kind ""
     set action ""
     foreach case $cases {
-      lassign $case k pattern nc body keep
+      lassign $case k pattern nc body
       if {$k ne "re"} { continue }
       if {$nc} {
         set hit [regexp -nocase -indices -- $pattern $::hoai_term_buf all one]
@@ -838,7 +854,7 @@ proc expect {args} {
       set out(0,string) [string range $::hoai_term_buf [lindex $all 0] $end]
       set out(1,string) [string range $::hoai_term_buf [lindex $one 0] [lindex $one 1]]
       set out(buffer) [string range $::hoai_term_buf 0 $end]
-      if {!$keep} { set ::hoai_term_buf [string range $::hoai_term_buf [expr {$end + 1}] end] }
+      set ::hoai_term_buf [string range $::hoai_term_buf [expr {$end + 1}] end]
       set kind re
       set action $body
       break

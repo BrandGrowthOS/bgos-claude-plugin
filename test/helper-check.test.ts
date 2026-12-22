@@ -31,6 +31,7 @@ import * as claudeRunModule from '../scripts/helper-check-claude.mjs'
 const {
   regexFragments,
   readGateRules,
+  readOldChats,
   readLimitRules,
   readEnvelopeWords,
   readWin32Marker,
@@ -109,12 +110,10 @@ test('the gate block\'s screens and their words come from lib/gate-block.tcl its
   // The account screen and the screen that confirms its copy go to the account rule, which answers them.
   assert.deepEqual(regexFragments(rules.account), [['This session belongs to another account', 'Started as another account'], ['Logged in as']])
   assert.deepEqual(regexFragments(rules.copy), [['Copy this session to']])
-  assert.deepEqual(Object.keys(rules.answer).sort(), ['bypass', 'channels', 'conversation', 'resume', 'trust'])
+  assert.deepEqual(Object.keys(rules.answer).sort(), ['bypass', 'channels', 'resume', 'trust'])
   assert.deepEqual([rules.answer.trust.want, rules.answer.trust.avoid], ['Yes', 'exit'])
   assert.deepEqual([rules.answer.channels.want, rules.answer.channels.avoid], ['using', 'Exit'])
   assert.deepEqual([rules.answer.resume.want, rules.answer.resume.avoid], ['recommended', 'as-is'])
-  assert.deepEqual([rules.answer.conversation.want, rules.answer.conversation.avoid], ['Resume', 'Start'])
-  assert.deepEqual(regexFragments(rules.answer.conversation.pattern), [['Resume this conversation'], ['Enter to confirm', 'enter to confirm']])
   assert.deepEqual(regexFragments(rules.answer.channels.pattern), [['development channels'], ['Enter to confirm', 'enter to confirm']])
   // The words that take a session as live, each handed to the block's own hoai_saw_live.
   assert.deepEqual(rules.live.map((p: string) => regexFragments(p)), [[['experimental']], [['connecting']], [['bypass permissions on']]])
@@ -154,6 +153,21 @@ test('the account and copy jobs\' words are every word the account rule compares
   assert.ok(moved.includes('Switch login') && !moved.includes('Change login'))
 })
 
+test('the old chat questions come from the gate block\'s own table, and the resume job looks up every row the rule reads whole', () => {
+  assert.deepEqual(readOldChats(block), [
+    { name: 'resume', heading: String.raw`^This session is .+ old and .+ tokens\.$`, keep: '1. Resume from summary (instant, recommended)', next: '2. Resume full session as-is', about: '' },
+    { name: 'conversation', heading: String.raw`^Resume this conversation\?$`, keep: '1. Resume', next: '2. Start a new conversation', about: 'Claude can look this one up if you refer to it later' },
+  ])
+  const words = (s: { block: string }) => wordsJobs(s).find((j: { id: string }) => j.id === 'resume').fragments.map((f: string[]) => f[0])
+  for (const row of ['Resume this conversation?', 'Resume', 'Start a new conversation', 'Claude can look this one up if you refer to it later', 'Resume from summary (instant, recommended)', 'Resume full session as-is']) assert.ok(words(sources()).includes(row), row)
+  // A row the rule reads differently is looked up differently, and a block without the table is not one this check knows.
+  const reworded = { ...sources(), block: block.replace('{2. Start a new conversation}', '{2. Begin again}') }
+  assert.notEqual(reworded.block, block)
+  assert.ok(words(reworded).includes('Begin again') && !words(reworded).includes('Start a new conversation'))
+  assert.throws(() => readOldChats(block.replace('set hoai_old_chats {', 'set hoai_old_chat_rows {')), /no table of the old chat questions/)
+  assert.throws(() => readOldChats(block.replace('{1. Resume} ', '{} ')), /conversation has no heading and two rows/)
+})
+
 test('the limit screen, the transcript envelope, the Windows gate marker and the status keys come from their own files', () => {
   const s = sources()
   const limit = readLimitRules(s.limitScreen)
@@ -190,6 +204,7 @@ function fullText(): string {
     "Continue, and don't ask again for", 'Copy this session to', 'Copy this session to your current account?', 'your current account', 'Continue', 'Go Back',
     'WARNING: Loading development channels', 'I am using this for local development', 'Exit', 'enter to confirm',
     'Resuming the full session', 'Resume from summary (recommended)', 'Resume full session as-is',
+    'This session is ', ' old and ', ' tokens.', 'Resume from summary (instant, recommended)', 'Resume this conversation?', 'Resume', 'Start a new conversation', 'Claude can look this one up if you refer to it later',
     "You've hit your", 'limit', 'What do you want to do?', 'Stop and wait for limit to reset',
     'rate_limit', 'apiErrorParams', 'rate_limit_info', 'resetsAt',
   ].join('\u0000')
