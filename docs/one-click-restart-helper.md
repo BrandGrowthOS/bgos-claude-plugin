@@ -315,15 +315,21 @@ takes it outside the update budget in this order:
    `--session-id`. If the daemon deleted it first, the request was called off:
    resume the pinned session instead.
 
-The daemon hands nothing to its session while either file exists, or while it
-runs in the session that asked. `deliverToSession` in `server.ts` is the one way
-in for every card, and it asks `lib/session-gate.ts` first. A message, an edit
-or a tap is kept in `held-input.json` by its ID and read again when the wait
-ends. Any other card is kept as text. The first daemon that finds neither file, in
-another session, confirms the handoff: only then are the rows through the
-command's ID skipped in that chat. A request that stays at one step for two
-minutes is called off. The daemon deletes the file of that step, restores the
-old pin, tells the owner that the session continues, and delivers what waited.
+Until the fresh session runs, the daemon hands nothing to its session but the
+owner's Stop, and keeps nothing for later. `deliverToSession` in `server.ts` is
+the one way in for every card, and it asks `lib/session-gate.ts` first. So does
+the tool result of a question card. Whoever sent a message, an edit, a tap or a
+spoken question gets one line that asks to send it again. The line is owed in
+`settled.json` like any other verdict. The daemon's own notices are dropped.
+
+The fresh session confirms the handoff by its name: neither file is left, and
+its ID is the one in `session-id` (or `session-id.pending`). Only then are the
+rows through the command's ID skipped in that chat. A Claude Code that names no
+session confirms it when its daemon started after the request. Any other session
+of the agent, open before or opened meanwhile, leaves the channel to the fresh
+one. A request that stays at one step for two minutes is called off, also by
+such a session. The daemon deletes the file of that step, restores the old pin
+and tells the owner that the session continues.
 
 ## 7. Fleet recovery (what a human runs to bring an agent back safely)
 

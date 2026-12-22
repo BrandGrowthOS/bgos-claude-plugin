@@ -54,6 +54,9 @@ export async function fixture(t: TestContext, stream = false) {
   /** The buttons under a row, by its id. */
   const buttons = new Map<number, unknown[]>()
   const posts: string[] = []
+  /** What was answered on a voice call. */
+  const results: Array<{ route: string; body: Record<string, unknown> }> = []
+  const nextId = () => (rows.at(-1)?.id ?? 999) + 1
   /** What a send meets: `refused` never lands, `gone` never will, `lost` lands and is answered with an error.
    *  And the status a read of one chat's history gets. */
   const net = { send: (_text: string): 'ok' | 'refused' | 'gone' | 'lost' => 'ok', read: (_chatId: number) => 200 }
@@ -80,6 +83,7 @@ export async function fixture(t: TestContext, stream = false) {
       const page = rows.filter(r => r.id > after && r.id < before && r.chatId === Number(history[1]))
       return json({ messages: page.map(message => ({ message, messageFiles: [], messageOptions: buttons.get(message.id) ?? [] })) })
     }
+    if (route.endsWith('/result')) results.push({ route, body })
     switch (route) {
       case 'peers/inbox': return json({ chats })
       case 'meetings': return json([])
@@ -88,9 +92,16 @@ export async function fixture(t: TestContext, stream = false) {
         if (meets === 'refused' || meets === 'gone') return fails(meets === 'gone' ? 404 : 503)
         const id = Math.max(rows.at(-1)?.id ?? 0, Number(updates.at(-1)?.messageId ?? 0)) + 1
         const row = message(id, body.text, { ...agentRow, chatId: body.chatId })
-        rows.push(row)
+        rows.push({ ...row, ...(body.replyToId && { replyToId: body.replyToId }) })
         posts.push(row.text)
         return meets === 'lost' ? fails(503) : json({ message: row })
+      }
+      case 'messages': {
+        // A card with options, as the backend stores one: a question, or a permission prompt.
+        const id = nextId()
+        rows.push(message(id, body.text, { ...agentRow, chatId: body.chatId, messageType: body.messageType ?? 'standard', answeredAt: null, answerPayload: null }))
+        buttons.set(id, (body.options ?? []).map((option: object, i: number) => ({ id: i + 1, ...option })))
+        return json({ id, askId: 'ask-' + id })
       }
       case 'integrations/session':
         // Mint is between the boot poll and the final lock check.
@@ -105,11 +116,8 @@ export async function fixture(t: TestContext, stream = false) {
     }
   })
   const io = new Server(http)
-  let client: Client | undefined
-  const stop = async () => {
-    await client?.close()
-    client = undefined
-  }
+  /** Claude exits, and its daemon with it. What it was handed can still be read. */
+  const stop = async () => { await session?.client.close() }
   t.after(async () => {
     await stop()
     await io.close()
@@ -123,13 +131,48 @@ export async function fixture(t: TestContext, stream = false) {
     pairingId: 420, userId: 'u1', assistantId, homeDir: folder, homeSource: 'pairing',
   }))
 
-  let stderr = ''
-  /** Every card the running session got, with its kind and its words. */
-  let handed: Array<{ id: number; event: string; content: string }> = []
+  /** One Claude session: its MCP client, its daemon's log, and every card it got, with its kind and its words. */
+  type Session = { client: Client; log: string; handed: Array<{ id: number; event: string; content: string }>; cards: number[]; verdicts: unknown[] }
+  let session: Session | undefined
+  const log = () => session?.log ?? ''
   async function until(check: () => boolean) {
     const end = Date.now() + 15_000
     while (!check() && Date.now() < end) await sleep(25)
-    assert.ok(check(), String(check) + '\n' + stderr.slice(-1500))
+    assert.ok(check(), String(check) + '\n' + log().slice(-1500))
+  }
+  async function open(env: Record<string, string>, onOpen = (_session: Session) => {}): Promise<Session> {
+    const transport = new StdioClientTransport({
+      command: bun, args: [join(import.meta.dirname, '..', '..', 'server.ts')], cwd: folder, stderr: 'pipe',
+      env: {
+        PATH: [home, dirname(bun), dirname(process.execPath), '/usr/bin', '/bin'].join(process.platform === 'win32' ? ';' : ':'),
+        HOME: home, USERPROFILE: home, TMPDIR: home, CLAUDE_CONFIG_DIR: join(home, '.claude'),
+        BGOS_LAUNCH_CWD: folder, BGOS_BOOT_HELLO: 'off', BGOS_AUTO_UPDATE: 'disabled',
+        HOAI_BROWSER_HOST: 'off', BGOS_UPDATE_STREAM: String(stream), ...env,
+      },
+    })
+    const opened: Session = { client: new Client({ name: 'fixture', version: '1' }), log: '', handed: [], cards: [], verdicts: [] }
+    onOpen(opened)
+    transport.stderr?.on('data', chunk => { opened.log += chunk })
+    opened.client.fallbackNotificationHandler = async n => {
+      if (n.method === 'notifications/claude/channel/permission') opened.verdicts.push(n.params)
+      if (n.method !== 'notifications/claude/channel') return
+      const meta = (n.params?.meta ?? {}) as Record<string, unknown>
+      const id = Number(meta.message_id ?? 0)
+      opened.handed.push({ id, event: String(meta.event_type ?? 'message'), content: String(n.params?.content) })
+      if (id) opened.cards.push(id)
+    }
+    await opened.client.connect(transport)
+    await opened.client.listTools()
+    return opened
+  }
+  /** Another session of the same agent, open beside the first, which has the channel. */
+  async function beside(env: Record<string, string>): Promise<Session> {
+    const other = await open(env)
+    t.after(() => other.client.close())
+    const end = Date.now() + 15_000
+    while (!/passive/.test(other.log) && Date.now() < end) await sleep(25)
+    assert.match(other.log, /passive/)
+    return other
   }
   /** One session. Returns the ids of the messages it is handed, as they come. */
   async function start({ loseLock = false, tmux = false, sameSession = false, env = {} as Record<string, string> } = {}) {
@@ -138,37 +181,14 @@ export async function fixture(t: TestContext, stream = false) {
     // The launcher consumes the marker between children. A daemon that comes
     // back inside the session it left has had no such handoff.
     if (!sameSession) for (const file of [marker, taken]) rmSync(file, { force: true })
-    stderr = ''
     // Record what would reach a live pane without touching the developer's tmux server.
     if (tmux) writeFileSync(join(home, 'tmux'), '#!/bin/sh\necho "$@" >> "$HOME/tmux.log"\n', { mode: 0o755 })
-    const transport = new StdioClientTransport({
-      command: bun, args: [join(import.meta.dirname, '..', '..', 'server.ts')], cwd: folder, stderr: 'pipe',
-      env: {
-        PATH: [home, dirname(bun), dirname(process.execPath), '/usr/bin', '/bin'].join(process.platform === 'win32' ? ';' : ':'),
-        ...(tmux && { TMUX: join(home, 'socket') + ',59935,1', TMUX_PANE: '%12' }),
-        HOME: home, USERPROFILE: home, TMPDIR: home, CLAUDE_CONFIG_DIR: join(home, '.claude'),
-        BGOS_LAUNCH_CWD: folder, BGOS_BOOT_HELLO: 'off', BGOS_AUTO_UPDATE: 'disabled',
-        HOAI_BROWSER_HOST: 'off', BGOS_UPDATE_STREAM: String(stream), ...env,
-      },
-    })
-    transport.stderr?.on('data', chunk => { stderr += chunk })
-    const cards: number[] = []
-    const events: typeof handed = []
-    handed = events
-    client = new Client({ name: 'fixture', version: '1' })
-    client.fallbackNotificationHandler = async n => {
-      if (n.method !== 'notifications/claude/channel') return
-      const meta = (n.params?.meta ?? {}) as Record<string, unknown>
-      const id = Number(meta.message_id ?? 0)
-      events.push({ id, event: String(meta.event_type ?? 'message'), content: String(n.params?.content) })
-      if (id) cards.push(id)
-    }
-    await client.connect(transport)
-    await client.listTools()
-    await until(() => stderr.includes('startup complete: polling armed') && io.of('/').sockets.size > 0)
-    if (tmux) assert.match(stderr, /tmux target %12 via tmux-pane/)
-    if (loseLock) await until(() => stderr.includes('the arm finished without it'))
-    return cards
+    const pane = { TMUX: join(home, 'socket') + ',59935,1', TMUX_PANE: '%12' }
+    await open({ ...(tmux && pane), ...env }, opened => { session = opened })
+    await until(() => log().includes('startup complete: polling armed') && io.of('/').sockets.size > 0)
+    if (tmux) assert.match(log(), /tmux target %12 via tmux-pane/)
+    if (loseLock) await until(() => log().includes('the arm finished without it'))
+    return session!.cards
   }
   function update(row: Row, push = false) {
     const seq = updates.length + 1
@@ -177,15 +197,17 @@ export async function fixture(t: TestContext, stream = false) {
     if (push) io.emit('inbound_message', payload)
   }
   /** A card the owner answered: in its row, and on the stream with nothing but the answer, as the backend writes it. */
-  function answer(id: number, customText: string) {
+  function answer(id: number, words: string) {
+    const question = rows.find(row => row.id === id)?.messageType === 'ask_user_input'
     const answered = {
-      answeredAt: new Date().toISOString(),
-      answerPayload: { callbackData: '__custom__', buttonText: '', customText, answeredByUserId: 'u1' },
+      answeredAt: new Date().toISOString(), humanPrincipal: true,
+      answerPayload: question ? { freeText: words, answeredByUserId: 'u1' }
+        : { callbackData: '__custom__', buttonText: '', customText: words, answeredByUserId: 'u1' },
     }
     Object.assign(rows.find(row => row.id === id)!, answered)
     if (!stream) return
     const seq = updates.length + 1
-    updates.push({ kind: 'buttons_answered', seq, chatId, messageId: id, payload: { ...answered, humanPrincipal: true } })
+    updates.push({ kind: 'buttons_answered', seq, chatId, messageId: id, payload: answered })
     io.emit('update_state', { assistantId, streamEpoch, seq })
   }
   /** Over the socket and into history, the way a person's message arrives while the daemon runs. */
@@ -193,11 +215,14 @@ export async function fixture(t: TestContext, stream = false) {
     rows.push(...sent)
     for (const row of sent) io.emit('inbound_message', { ...row, assistantId, messageId: row.id })
   }
-  const nextId = () => (rows.at(-1)?.id ?? 999) + 1
   const reconnect = () => { for (const socket of io.of('/').sockets.values()) socket.conn.close() }
-  const ack = () => client!.callTool({ name: 'channel_ack', arguments: {} })
+  /** A tool call of the running session, and its result as text. */
+  const call = async (name: string, args: Record<string, unknown> = {}) =>
+    JSON.stringify(await session!.client.callTool({ name, arguments: args }, undefined, { timeout: 50_000 }))
+  const ack = () => call('channel_ack')
   return {
-    home, chats, rows, buttons, posts, net, io, pin, marker, taken, supervisor, lock, cursor, savedCursor, ack, seq, since,
-    update, answer, live, nextId, reconnect, start, until, stop, handed: () => handed, log: () => stderr,
+    home, chats, rows, buttons, posts, results, net, io, pin, marker, taken, supervisor, lock, cursor, savedCursor, ack, call, seq, since,
+    update, answer, live, nextId, reconnect, start, beside, until, stop, log,
+    handed: () => session?.handed ?? [], verdicts: () => session?.verdicts ?? [], client: () => session!.client,
   }
 }

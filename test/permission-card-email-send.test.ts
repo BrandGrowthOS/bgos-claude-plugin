@@ -81,7 +81,7 @@ function relayRig(opts: { monitored: string[]; main: string[]; refuse?: string[]
     pendingPermissions: new Map(),
     buildPermissionRequestBody, cardMessageIdFrom, storedWaitSeconds, permissionBackstopMs, choiceToBehavior,
     // The reservation asked before a grant is recorded, and the once per request pairing notice.
-    permissionBehaviorToSend, permissionRequestIds: createPermissionRequestIds(),
+    permissionBehaviorToSend, allowsTooLate: () => false, permissionRequestIds: createPermissionRequestIds(),
     permissionCardPairingNotice, pairingNoticeSaid: new WeakSet(),
     isPermissionCardOwnerChatOnly,
     refuseHookRailChat: () => false,

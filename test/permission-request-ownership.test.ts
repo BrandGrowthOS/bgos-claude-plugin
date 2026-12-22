@@ -95,6 +95,7 @@ function relayRig() {
     // The reservation asked before a grant is recorded, and the once per
     // request pairing notice.
     permissionBehaviorToSend: ids?.permissionBehaviorToSend,
+    allowsTooLate: () => false,
     permissionRequestIds: ids?.createPermissionRequestIds?.(),
     permissionCardPairingNotice,
     pairingNoticeSaid: new WeakSet(),

@@ -296,8 +296,8 @@ import {
   type SlashCommandRoute,
 } from './lib/slash-catalog.js'
 import { ownerResets, RESET_REPLIES, RESET_WAIT_SECONDS, type ResetHandoff, type ResetOutcome } from './lib/owner-reset.js'
-import { settledStore } from './lib/settled-store.js'
-import { sessionGate, type GateSubject, type HeldInput, type HeldRecord } from './lib/session-gate.js'
+import { type OwedAnswer, settledStore } from './lib/settled-store.js'
+import { askGate, type GateSubject, STARTING_LINE } from './lib/session-gate.js'
 import {
   RestingWatcher,
   resolveRestingTick,
@@ -551,6 +551,7 @@ import { ACCOUNT_ANSWER_FILE, ACCOUNT_ANSWER_POSTED_FILE_NAME, ACCOUNT_LAUNCH_FI
 import {
   LOCK_HEARTBEAT_INTERVAL_MS,
   acquirePairingLock,
+  type AcquireResult,
   createLockHeartbeat,
   type LockHeartbeat,
   refreshPairingLockDetailed,
@@ -1766,7 +1767,7 @@ function noteAuthOutcome(status: number): void {
   // module evaluation would hit the temporal dead zone. A diagnostic that can
   // fail a request is worse than no diagnostic.
   try {
-    void deliverToSession(() => ({ content: notice.content, meta: notice.meta }), { only: 'session' })
+    void deliverToSession(() => ({ content: notice.content, meta: notice.meta }), { only: 'notice' })
       .catch((err) => log(`Failed to deliver auth-rejection notice: ${err}`))
   } catch (err) {
     log(`auth-rejection notice could not be dispatched (ignored): ${err}`)
@@ -2726,14 +2727,15 @@ async function tmuxTargetAlive(t: TmuxTarget): Promise<boolean> {
 }
 
 // /new: one saved verdict per command, and a handoff that is confirmed, never
-// assumed (lib/owner-reset.ts has both rules). While a command is undecided,
-// or its fresh session has not started, this session is handed nothing: every
-// input waits at the gate (lib/session-gate.ts, asked in deliverToSession).
+// assumed (lib/owner-reset.ts has both rules). Until its fresh session runs, no
+// session is handed anything and nothing is kept: whoever sends something is
+// told to send it again (lib/session-gate.ts, asked in deliverToSession).
 const ownerReset = ownerResets({
   home: homedir(),
   assistantId: ASSISTANT_ID,
   store: settledMessages,
   sessionId: process.env.CLAUDE_CODE_SESSION_ID?.trim() || null,
+  startedAt: () => DAEMON_START_MS,
   alive: defaultPidAlive,
   read: readTextOrNull,
   write: writeTextAtomic,
@@ -2766,75 +2768,66 @@ let resetHandoff: ResetHandoff | null = null
 let resetWait = { stage: '', ticks: 0 }
 let resetTimer: ReturnType<typeof setInterval> | null = null
 let resetTicking = false
-/** Answers to /new being posted, or waiting to be posted again. */
+/** Answers being posted, or waiting to be posted again. */
 const resetAnswers = new Map<string, { busy: boolean; failures: number; nextAtMs: number }>()
-/** The hold has just ended, so the chats and the stream are read before anything held goes out. */
-let heldCatchUp = false
-let handingOver = false
 
+/** The owner's /new is not finished. A guest's is refused, so it stops nobody. */
 function ownerResetPending(): boolean {
-  return deferredReset !== null || resetHandoff !== null
+  return resetHandoff !== null || deferredReset?.kind === 'owner_reset'
 }
 
-const inputGate = sessionGate({
-  home: homedir(),
-  assistantId: ASSISTANT_ID,
-  read: readTextOrNull,
-  write: writeTextAtomic,
-  now: Date.now,
-  log,
-  pending: ownerResetPending,
-  settled: isSettled,
-})
+const gateAnswer = (subject: GateSubject) => askGate(subject, { starting: ownerResetPending(), settled: isSettled })
 
 /** Everything the timer below still has to finish. */
 function resetWorkLeft(): boolean {
-  return ownerResetPending() || heldCatchUp || inputGate.held().length > 0 || settledMessages.owed().length > 0
+  return deferredReset !== null || resetHandoff !== null || settledMessages.owed().length > 0
 }
 
 /** The server refused for good: asking again gives the same answer. */
-const refusedForGood = (err: unknown): boolean => /^(GET|POST) (403|404|410)\b/.test(err instanceof Error ? err.message : '')
+const refusedForGood = (err: unknown): boolean => /^(GET|POST) 4(?!01|08|29)\d\d\b/.test(err instanceof Error ? err.message : '')
 
-type InputRail = 'poll' | 'ws' | 'stream'
-
-/** A sign-in code is judged by the process that started the sign-in: the next
- *  one could not recognise it, and would hand it to the model. */
-function takenAsLoginCode(view: StreamMessageView, via: InputRail): boolean {
-  const { chatId, messageId, raw: payload, text } = view
-  return consumedAsLoginCode({ chatId, messageId, payload, text, fromHuman: view.senderKind === 'user' && !view.agentOrigin, via })
+/** Nobody gets this message, tap or edit, now or after a restart, and its
+ *  sender is told so. `settle: false`: no message of its own holds it. */
+function tellStarting({ chatId, messageId }: { chatId: string; messageId: number }, { settle = true, peer = false } = {}): Promise<void> {
+  log(`/new: message ${messageId} in chat ${chatId} reaches no session, its sender is asked to send it again`)
+  const owed: OwedAnswer = { chatId, messageId, outcome: 'starting', ...(peer && { peer }) }
+  if (settle) ownerReset.settle(chatId, messageId, 'starting', { keep: true, peer })
+  else ownerReset.owe(owed)
+  const posted = postOwed(owed)
+  watchReset()
+  return posted
 }
 
-/** A rail's first question about a row it has not claimed: does it wait for
- *  /new? Then the rail lets it go, and `again` offers it to that rail later. */
-function heldForReset(view: StreamMessageView, via: InputRail, again: () => unknown, edit = false): boolean {
-  if (!ownerResetPending()) return false
-  const message = { chatId: view.chatId, messageId: view.messageId, edit }
-  if (!inputGate.holds(message) && takenAsLoginCode(view, via)) return true
-  inputGate.ask({ message }, again)
-  return true
-}
-
-/** Rows looked at while the rail that brings them again is paused. */
-const judgedInPause = new Set<number>()
-
-/**
- * The same question for a rail with a cursor. It throws, so the cursor stays
- * and the rail brings its rows again, to this daemon or the next. Two things
- * cannot wait for that: a sign-in code, and an edit of a message that only
- * this process knows it handed over.
- */
-function pauseForReset(rail: 'poll' | 'stream', rows: ReadonlyArray<{ view: StreamMessageView | null; edit: boolean }>): void {
-  if (!ownerResetPending()) return
-  for (const { view, edit } of rows) {
-    if (!view) continue
-    if (edit) {
-      if (humanMessageEdits.rewrites(view)) heldForReset(view, rail, () => forwardHumanEdit(view, rail), true)
-    } else if (![forwardedMessageIds, judgedInPause].some((seen) => seen.has(view.messageId)) && !isSettled(view.chatId, view.messageId)) {
-      judgedInPause.add(view.messageId)
-      takenAsLoginCode(view, rail)
-    }
+/** The same for whatever the gate turned away. Throws when it was the daemon's
+ *  own notice, so its sender knows it did not go. */
+function turnAway({ message, tap, asked }: Delivery): Promise<void> | void {
+  if (asked) {
+    void trackMessageOperation(async () => { await asked(STARTING_LINE) }).catch((err) => log(`/new: an answer did not get through: ${err}`))
+    return
   }
-  throw new Error(`${rail} paused for /new`)
+  if (tap) return tellStarting(tap)
+  if (!message) throw new Error('a fresh session is starting')
+  message.refused = true
+  // The socket may already have armed its reminder while this card waited.
+  if (!message.edit && pendingInbounds.get(message.chatId)?.messageId === message.messageId) clearInbound(message.chatId)
+  const text = String((message.payload as { text?: unknown } | null)?.text ?? '')
+  // Another agent that says this line is starting too: two of them would answer each other for ever.
+  // And a typed answer to an open permission prompt is that prompt's to answer (allowsTooLate).
+  if (text === STARTING_LINE || (!message.agentOrigin && [...pendingPermissions.keys()].some((id) => parsePermissionChoice(text, id)))) {
+    settleMessage(message.chatId, message.messageId, 'starting')
+    return
+  }
+  return tellStarting(message, { peer: message.agentOrigin?.sourceAssistantId != null })
+}
+
+/** The owner allows a tool while a fresh session starts: the session that asked
+ *  gets a no, so it does not wait, and the owner is told. A group lane that
+ *  asked goes on. */
+function allowsTooLate(requestId: string, chatId: string): boolean {
+  if (!ownerResetPending() || groupPermissionVerdicts.has(requestId)) return false
+  log(`/new: permission [${requestId}] was allowed, but its session is being replaced, so it is denied`)
+  void sendDaemonText(chatId, STARTING_LINE).catch((err) => log(`/new reply failed: ${err}`))
+  return true
 }
 
 function resetAuthority(): boolean {
@@ -2850,23 +2843,32 @@ function resetChatKind(chatId: string): 'main' | 'other' | 'unknown' {
 }
 
 /** Decide the command and save the verdict. 'unsaved': it is still undecided. */
-function judgeReset({ chatId, messageId, kind, sentDate }: ResetCommand): ResetOutcome | 'refused' | 'unknown_chat' {
+function judgeReset({ chatId, messageId, kind, sentDate }: ResetCommand): ResetOutcome | 'refused' | 'unknown_chat' | 'starting' {
   if (ownerReset.settled(chatId, messageId)) return 'duplicate'
   const chat = resetChatKind(chatId)
   if (kind === 'reset_refused' || chat !== 'main') {
     const refusal = kind === 'owner_reset' && chat === 'unknown' ? 'unknown_chat' : 'refused'
     return ownerReset.settle(chatId, messageId, refusal) ? refusal : 'unsaved'
   }
+  if (resetHandoff) {
+    // One restart at a time.
+    ownerReset.settle(chatId, messageId, 'starting', { keep: true })
+    return 'starting'
+  }
   const outcome = ownerReset.request({ chatId, messageId, sentDate, now: Date.now() })
-  if (outcome === 'restarting') resetHandoff = ownerReset.handoff()
+  if (outcome === 'restarting') {
+    resetHandoff = ownerReset.handoff()
+    for (const turnedAway of [...waitingCards]) turnedAway()
+  }
   return outcome
 }
 
-/** Tell the sender what became of the /new. Owed from the moment it was
- *  decided (lib/owner-reset.ts), so a failed post is tried again, also by the
- *  next daemon. `again`: an earlier try may have got through without this
- *  process knowing, so the chat is read first. */
-async function answerReset(chatId: string, messageId: number, outcome: string, again = false): Promise<void> {
+/** Post an answer the store owes: what became of a /new, or that something
+ *  reached no session. Owed from the moment it was decided, so a failed post is
+ *  tried again, also by the next daemon. `again`: an earlier try may have got
+ *  through without this process knowing, so the chat is read first. */
+async function postOwed(owed: OwedAnswer, again = false): Promise<void> {
+  const { chatId, messageId, outcome, peer } = owed
   const text = Object.hasOwn(RESET_REPLIES, outcome) ? RESET_REPLIES[outcome]! : null
   if (!text) return
   const key = `${chatId}:${messageId}:${outcome}`
@@ -2875,7 +2877,7 @@ async function answerReset(chatId: string, messageId: number, outcome: string, a
   resetAnswers.set(key, post)
   post.busy = true
   try {
-    if (!again || !(await postedSince(chatId, messageId, text))) await sendDaemonText(chatId, text)
+    if (!again || !(await postedSince(chatId, messageId, text))) await sendDaemonText(chatId, text, peer ? messageId : undefined)
   } catch (err) {
     log(`/new reply failed: ${err}`)
     if (!refusedForGood(err)) {
@@ -2886,11 +2888,11 @@ async function answerReset(chatId: string, messageId: number, outcome: string, a
     post.busy = false
   }
   resetAnswers.delete(key)
-  settledMessages.told(chatId, messageId, outcome)
+  settledMessages.told(owed)
 }
 
 /** Does the chat show this text after that message, in a row this daemon never
- *  heard was stored? One it did hear of answered another /new. Never names the
+ *  heard was stored? One it did hear of answered something else. Never names the
  *  agent, like every read that hands nothing over. */
 async function postedSince(chatId: string, messageId: number, text: string): Promise<boolean> {
   const data = await bgosGet(
@@ -2914,21 +2916,25 @@ function handleOwnerReset(chatId: string, messageId: number, kind: ResetCommand[
       return
     }
     if (outcome !== 'unsaved') {
-      void trackMessageOperation(() => answerReset(chatId, messageId, outcome))
+      // Put off before, and decided on this read: what comes behind it waits for nothing.
+      if (deferredReset?.chatId === chatId && deferredReset.messageId === messageId) deferredReset = null
+      void trackMessageOperation(() => postOwed({ chatId, messageId, outcome }))
       watchReset()
       return
     }
   }
-  if (lockHeld && !updateDrainMode) deferredReset ??= command
+  // The owner's goes first: a guest's stays in its history, and is read again after it.
+  if (lockHeld && !updateDrainMode && (!deferredReset || !ownerResetPending())) deferredReset = command
   forwardedMessageIds.delete(messageId)
   watchReset()
   throw new Error('/new is not decided yet')
 }
 
-/** Ticks and not a clock: a computer that slept gave the launcher no time. */
+/** Ticks and not a clock: a computer that slept gave the launcher no time. Only
+ *  the timer ticks, so however much is sent meanwhile shortens nothing. */
 function watchReset(): void {
-  if (!resetWorkLeft()) return
-  resetTimer ??= setInterval(() => void resetTick(), 1_000)
+  if (!resetWorkLeft() || resetTimer) return
+  resetTimer = setInterval(() => void resetTick(), 1_000)
   void resetTick()
 }
 
@@ -2942,12 +2948,9 @@ async function resetTick(): Promise<void> {
   if (resetTicking || !resetAuthority()) return
   resetTicking = true
   try {
-    for (const { chatId, messageId, outcome } of settledMessages.owed()) {
-      void trackMessageOperation(() => answerReset(chatId, messageId, outcome, true))
-    }
+    for (const owed of settledMessages.owed()) void trackMessageOperation(() => postOwed(owed, true))
     if (deferredReset) await trackMessageOperation(() => decideDeferredReset(deferredReset!))
     else if (resetHandoff) await trackMessageOperation(() => checkResetHandoff(resetHandoff!))
-    else void handOverHeld()
   } catch (err) {
     log(`/new failed: ${err}`)
   } finally {
@@ -2975,14 +2978,21 @@ async function decideDeferredReset(command: ResetCommand): Promise<void> {
     outcome = 'duplicate'
   } else if (outcome === 'stale' && command.unsaved) {
     outcome = 'unsaved'
-    ownerReset.owe(chatId, messageId, outcome)
+    ownerReset.owe({ chatId, messageId, outcome })
   }
   rememberForwarded(messageId)
-  await answerReset(chatId, messageId, outcome)
-  deferredReset = null
-  if (resetHandoff) return
+  if (deferredReset === command) deferredReset = null
+  await postOwed({ chatId, messageId, outcome })
   noteLiveFloor(chatId, messageId)
-  releaseResetHold()
+  // No cursor passed the undecided command, so what came in behind it is read now. The stream first: a history that
+  // lags behind it shows the reply above, and would move the chat's cursor past a message only the stream has.
+  void trackMessageOperation(async () => {
+    try {
+      if (streamConsumer) await runStreamCatchup(streamConsumer, 'after /new')
+    } finally {
+      await pollAllChats()
+    }
+  }).catch((err) => log(`/new catch-up failed: ${err}`))
 }
 
 /** Nothing here decides that the fresh session runs: its own daemon does, when it arms. */
@@ -2992,104 +3002,22 @@ async function checkResetHandoff(asked: ResetHandoff): Promise<void> {
   if (resetWait.ticks < RESET_WAIT_TICKS || !ownerReset.cancel(asked)) return
   log(`/new: no fresh session after ${resetWait.ticks}s (request ${stage}); this session continues`)
   resetWait = { stage: '', ticks: 0 }
-  await answerReset(asked.chatId, asked.messageId, 'cancelled')
   resetHandoff = null
-  releaseResetHold()
+  await postOwed({ chatId: asked.chatId, messageId: asked.messageId, outcome: 'cancelled' })
 }
 
-/** The session that runs now is the one that stays, so it gets what was held. */
-function releaseResetHold(): void {
-  judgedInPause.clear()
-  heldCatchUp = true
-  void handOverHeld()
-}
-
-/**
- * Hand over what the gate held, oldest first. Between what a rail had already
- * claimed and the rest, the chats and the stream are read: a row they deliver
- * is dropped from the rest by its id. Another /new stops this where it is.
- */
-async function handOverHeld(): Promise<void> {
-  if (handingOver || ownerResetPending() || !resetAuthority()) return
-  handingOver = true
-  try {
-    await trackMessageOperation(async () => {
-      inputGate.dropExpired()
-      await handOver(inputGate.held().filter((item) => item.claimed))
-      if (heldCatchUp) {
-        heldCatchUp = false
-        await pollAllChats()
-        if (streamConsumer) await runStreamCatchup(streamConsumer, 'after /new')
-      }
-      await handOver(inputGate.held())
-    })
-  } catch (err) {
-    log(`/new catch-up failed: ${err}`)
-  } finally {
-    handingOver = false
+/** A session that /new did not ask for leaves the channel to the one it did, but
+ *  waits no longer for it than checkResetHandoff would: that one then goes on
+ *  from this count, and calls the request off. `seconds`: since the last ask. */
+function leavesChannelToReset(seconds: number): boolean {
+  if (resetHandoff) return false
+  if (!ownerReset.awaitsAnother()) {
+    resetWait = { stage: '', ticks: 0 }
+    return false
   }
-}
-
-async function handOver(items: readonly HeldInput[]): Promise<void> {
-  for (const item of items) {
-    if (ownerResetPending() || !resetAuthority()) return
-    if (Date.now() >= item.nextAtMs) await inputGate.release(item, item.again ?? (() => replayHeld(item.record!)))
-  }
-}
-
-/** Hand over what an earlier daemon held, from what it saved. Throws when it is worth another try. */
-async function replayHeld(record: HeldRecord): Promise<void> {
-  const { chatId, messageId } = record
-  if (record.kind === 'card') {
-    if (messageId && forwardedMessageIds.has(messageId)) return
-    if (messageId) rememberForwarded(messageId)
-    try {
-      // Read from a file, so it opens no owner turn, whoever it says it is from.
-      await deliverToSession(() => ({
-        content: record.content + privateTurns.noteUntracked({ chatId: chatId || null }),
-        meta: record.meta,
-      }), {
-        saved: () => record,
-        author: record.author,
-        action: { chatId, userId: record.meta.user_id ?? null },
-        ...(messageId && { message: { chatId, messageId, payload: null, fromHuman: false } }),
-      })
-    } catch (err) {
-      forwardedMessageIds.delete(messageId)
-      throw err
-    }
-    return
-  }
-  if (record.kind === 'tap') {
-    if (!postedButtonCards.has(messageId)) {
-      postedButtonCards.set(messageId, { chatId, settled: false, fresh: true, recoverUntilMs: Date.now() + BUTTON_PROMPT_FAST_WINDOW_MS })
-    }
-    const read = await readPostedButtonCard(chatId, messageId)
-    if (!resetAuthority() || (!read.ok && postedButtonCards.get(messageId)?.settled === false)) throw new Error(`card ${messageId} was not read`)
-    return
-  }
-  // An edit made since the /new counts, also of a message from before it.
-  if (forwardedMessageIds.has(messageId) || (!record.edit && messageId <= (resetFloors.get(chatId) ?? 0))) return
-  let view: StreamMessageView | null
-  try {
-    view = await readHumanEdit(record)
-  } catch (err) {
-    if (!refusedForGood(err)) throw err
-    log(`WARN /new: held message ${messageId} in chat ${chatId} can no longer be read: ${err}`)
-    await deliverToSession(() => ({
-      content: `[hoai] A message (message_id=${messageId}) arrived while this session was starting and can no longer be read. ` +
-        'If its sender refers to it, ask them to send it again.',
-      meta: { event_type: 'message_unreadable', chat_id: chatId, message_id: String(messageId) },
-    }), { only: 'session' })
-    return
-  }
-  // Another rail may have brought the row while this one read it.
-  if (!view || forwardedMessageIds.has(messageId)) return
-  if (record.edit) {
-    await deliverHumanEdit(view, 'poll', undefined, true)
-    rememberForwarded(messageId)
-  } else if (meetingIdByChatId.has(chatId)) await pollChat(chatId)
-  else await forwardStreamInbound(view, view.senderKind === 'system', 'poll')
+  const stage = ownerReset.stage()
+  resetWait = { stage, ticks: stage === resetWait.stage ? resetWait.ticks + seconds : seconds }
+  return resetWait.ticks < RESET_WAIT_TICKS
 }
 
 /** What becomes of a command the daemon answers itself: saved before it is done
@@ -3444,6 +3372,8 @@ function deliverInbound(
   steer: ArrivingSteer | null,
   deliver: (interrupted: boolean) => Promise<void>,
 ): Promise<void> {
+  // Told to send it again at once: no Escape for the session that is ending, and nothing to wait for.
+  if (ownerResetPending()) return deliver(false)
   // A model or effort command being typed and confirmed holds every delivery
   // until it ends: a message arriving between the checks and the Enter would
   // open a turn under the typed command (lib/model-effort-control.ts).
@@ -3468,61 +3398,69 @@ type CardHolds = {
   scheduleGrant?: ReturnType<typeof scheduleGrantOf>
   quiet?: ReturnType<typeof quietCardOf> | { carried: true } | { stop: true } | { within: number } | null
 }
-/** Whose words a card carries, and what becomes of it while /new is pending: at least one of these four, always
- *  (GateSubject). A call that says nothing does not compile. */
-type Delivery = CardHolds & GateSubject & { message?: ChannelMessage; action?: { chatId: string; userId: string | null } } &
-  ({ message: ChannelMessage } | Required<Pick<GateSubject, 'tap'>> | Required<Pick<GateSubject, 'saved'>> | Required<Pick<GateSubject, 'only'>>)
+/** Whose words a card carries, so the sender can be answered while a fresh session starts (GateSubject). A call that
+ *  does not say does not compile. */
+type Delivery = CardHolds & GateSubject & { message?: ChannelMessage; action?: { chatId: string; userId: string | null } }
 
 let providerPeerIds: ReadonlySet<string> | null = null
 
+/** Somebody's words that wait in a hold below. An accepted /new answers them all at once: this process may end first. */
+const waitingCards = new Set<() => unknown>()
+
 /**
- * THE ONE GATE INTO THE SESSION. Every message, edit, tap, spoken question, notice and replay is handed over here and
- * nowhere else (test/session-gate.census.test.ts), so three rules hold for all of them:
+ * THE ONE GATE INTO THE SESSION. Every message, edit, tap, spoken question and notice is handed over here and nowhere
+ * else (test/session-gate.census.test.ts), so three rules hold for all of them:
  *
- *   the hold      while the owner's /new is pending the card waits (lib/session-gate.ts)
  *   settled       a message the daemon dealt with itself is not handed over (lib/settled-store.ts)
  *   the owner     on the owner's own provider key, nobody else's words are
+ *   /new          until the fresh session runs, nothing is: whoever sent it is told to send it again (lib/session-gate.ts)
  *
  * Asked at once, and again when the card is built, with nothing between that and the send: a card can wait minutes in
- * the holds below, and a /new may come in meanwhile. The card is a builder, which runs only then, so whatever it
- * records in the private turn tracker (deliver, noteUntracked, a tap) happens when the card reaches the session.
+ * the holds below, and a /new may come in meanwhile. The card is a builder, which runs only then, and once, so whatever
+ * it records in the private turn tracker (deliver, noteUntracked, a tap) happens when the card reaches the session.
  * One that returns null sends nothing.
  */
 async function deliverToSession(makeCard: () => ChannelCardParams | null, delivery: Delivery): Promise<void> {
   const { message, action, scheduleGrant, quiet } = delivery
   // Capture attribution at intake. Quiet turn and private tool checks decide
   // their own permissions. Neither can identify a guest by a missing stamp.
-  // A card read back from a file brings the author it was held with.
-  const sourceAssistantId = message?.agentOrigin?.sourceAssistantId
-  const author = delivery.author ?? (message
-    ? { other: otherProviderSender(message, USER_ID), assistantId: sourceAssistantId == null ? null : String(sourceAssistantId) }
-    : null)
-  const goes = () => inputGate.ask({ ...delivery, author }, () => deliverToSession(makeCard, delivery), { claimed: true }) === 'go'
-  if (!goes()) return
+  const otherAuthor = message && otherProviderSender(message, USER_ID)
   const otherAction = action?.userId && action.userId !== USER_ID
-  let refusal: Promise<void> | undefined
+  let answer: Promise<void> | void = undefined
+  let asked = false
   const build = () => {
-    if (!goes() || (message && humanMessageEdits.isDeleted(message))) return null
+    if (asked) return null
+    asked = true
+    const gate = gateAnswer(delivery)
+    if (gate === 'settled' || (message && humanMessageEdits.isDeleted(message))) return null
     // Check the running brain and the current peer list after every hold.
-    if (!hasProviderBridge(process.env)) return makeCard()
-    const otherSender = author && (author.other ?? (isOtherProviderPeer(author.assistantId, providerPeerIds) ? 'peer' : null))
-    const refuseChat = otherSender ? message?.chatId : otherAction && action.chatId
-    if (!refuseChat) return makeCard()
+    const otherSender = hasProviderBridge(process.env) &&
+      (otherAuthor || (isOtherProviderPeer(message?.agentOrigin?.sourceAssistantId, providerPeerIds) ? 'peer' : null))
+    const refuseChat = otherSender ? message?.chatId : hasProviderBridge(process.env) && otherAction && action.chatId
+    if (!refuseChat) {
+      if (gate === 'go') return makeCard()
+      answer = turnAway(delivery)
+      return null
+    }
     if (message) {
       message.refused = true
       settleMessage(message.chatId, message.messageId, 'refused')
       // The socket may already have armed its reminder while this card waited.
       if (pendingInbounds.get(message.chatId)?.messageId === message.messageId) clearInbound(message.chatId)
     }
-    refusal = sendDaemonText(
+    answer = sendDaemonText(
       refuseChat,
       "This agent is using its owner's provider key. Only the owner can send requests right now.",
       otherSender === 'peer' ? message?.messageId : undefined,
     ).catch(() => log('provider: could not deliver the owner-only notice'))
     return null
   }
-  await channelNotify(build, { scheduleGrant, quiet })
-  await refusal
+  if (gateAnswer(delivery) !== 'go') build()
+  else {
+    if (!delivery.only) waitingCards.add(build)
+    await channelNotify(build, { scheduleGrant, quiet }).finally(() => waitingCards.delete(build))
+  }
+  await answer
 }
 
 /**
@@ -3703,6 +3641,7 @@ async function handleRemoteCompact(chatId: string, payload: unknown): Promise<vo
 
 /** The /compact work itself. Reached only through runDaemonCommand. */
 async function compactAsOwner(chatId: string): Promise<void> {
+  if (ownerResetPending()) return sendDaemonText(chatId, STARTING_LINE)
   if (!compactTarget) {
     const pct = sessionBinder.readContextPct()
     await sendDaemonText(
@@ -5265,7 +5204,7 @@ function relayPermissionToOwner(
     // the chat itself (the owner's typed answer, the server's own expiry, and
     // the local backstop behind both). There is no daemon-side clock racing
     // the server any more: see lib/permission-relay.ts.
-    const choice = await Promise.race<PermissionChoice>([
+    const answer = await Promise.race<PermissionChoice>([
       buttonChoice,
       waitForVerdict(
         request_id,
@@ -5278,6 +5217,7 @@ function relayPermissionToOwner(
         holdsOwn,
       ),
     ])
+    const choice = answer !== 'deny' && allowsTooLate(request_id, chatId) ? 'deny' : answer
     // A verdict for a request this operation no longer holds is a deny: the
     // id now names another open request, and an allow would reach it. An
     // answer given through this operation's own entry is its own, although
@@ -8876,6 +8816,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         asksWaiting += 1
         try {
           while (Date.now() < deadline && !askTracker.isComplete(askKey) && !extra.signal.aborted) {
+            if (ownerResetPending()) break
             await new Promise((r) => setTimeout(r, 1500))
             const ask = askTracker.get(askKey)
             if (!ask) break
@@ -8911,12 +8852,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
           if (!ask) {
             return { content: [{ type: 'text', text: `The question card ${askKey} was withdrawn before every question was answered.` }] }
           }
-          if (!extra.signal.aborted && askTracker.isComplete(askKey)) {
-            for (const q of ask.questions) rememberAnnouncedClick(q.messageId)
-            askTracker.delivered(askKey)
-            log(`ask_user_input: ${ask.questions.length}/${ask.questions.length} answered within the wait (askId=${askKey}, passive)`)
-            return { content: [{ type: 'text', text: JSON.stringify(askResultRows(ask), null, 2) }] }
-          }
+          if (!extra.signal.aborted && askTracker.isComplete(askKey)) return askCompleteResult(ask, ' within the wait, in a passive session')
           // Held again on disk (no await since the release above) until this
           // retire ends: the connected daemon retires an unheld card of a live
           // asker after ASK_LEASE_MS, and a slow retire here must not race it
@@ -8934,24 +8870,13 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
             log(`ask_user_input: could not read ${askKey} again after retiring it: ${err}`)
           }
           const open = unanswered()
-          if (open.length === 0 && !extra.signal.aborted) {
-            for (const q of ask.questions) rememberAnnouncedClick(q.messageId)
-            askTracker.delivered(askKey)
-            return { content: [{ type: 'text', text: JSON.stringify(askResultRows(ask), null, 2) }] }
-          }
+          if (open.length === 0 && !extra.signal.aborted) return askCompleteResult(ask, ' as its passive session retired it')
           askTracker.withdraw(askKey)
-          return {
-            content: [
-              {
-                type: 'text',
-                text: askWithdrawnText({
-                  ask,
-                  waitedSeconds: extra.signal.aborted ? null : waitSeconds,
-                  withdrawn: open.filter((id) => retired.includes(id)).length,
-                }),
-              },
-            ],
-          }
+          return askAnswersResult(ask, askWithdrawnText({
+            ask,
+            waitedSeconds: extra.signal.aborted ? null : waitSeconds,
+            withdrawn: open.filter((id) => retired.includes(id)).length,
+          }))
         }
 
         // No await from here to the return: no other door can announce this
@@ -8960,12 +8885,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         if (!ask) {
           return { content: [{ type: 'text', text: `The question card ${askKey} was withdrawn before every question was answered.` }] }
         }
-        if (askTracker.isComplete(askKey)) {
-          for (const q of ask.questions) rememberAnnouncedClick(q.messageId)
-          askTracker.delivered(askKey)
-          log(`ask_user_input: ${ask.questions.length}/${ask.questions.length} answered within the wait (askId=${askKey})`)
-          return { content: [{ type: 'text', text: JSON.stringify(askResultRows(ask), null, 2) }] }
-        }
+        if (askTracker.isComplete(askKey)) return askCompleteResult(ask, ' within the wait')
         const answered = Object.keys(ask.answers).length
         log(
           `ask_user_input: ${answered}/${ask.questions.length} answered when the ${waitSeconds}s wait ran out; ` +
@@ -9101,15 +9021,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
           isError: true,
         }
       }
-      const body = failed
-        ? { ok: false, error: { code: 'DISPATCH_FAILED', message: resultText } }
-        : { ok: true, payload: { text: resultText } }
-      // The task is reported, done or failed: the owner's trust for it ends here, before the report is even posted
-      // (lib/private-turn.mjs endDispatch, the quiet turn, 2026-11-11). Only this task's own turn; what waited outside it goes out.
-      privateTurns.endDispatch(taskId)
-      quietTurns.recheck()
-      publishBrowserPrivateTurn()
-      await bgosPost(`integrations/voice-tasks/${encodeURIComponent(taskId)}/result`, body)
+      await reportVoiceTask(taskId, resultText, failed)
       return {
         content: [
           {
@@ -11573,7 +11485,7 @@ function checkReplyOverdue(): void {
       )
       const probe = buildLivenessProbeNotification({ chatId })
       void trackMessageOperation(() =>
-        deliverToSession(() => ({ content: probe.content, meta: probe.meta }), { only: 'session' }),
+        deliverToSession(() => ({ content: probe.content, meta: probe.meta }), { only: 'notice' }),
       ).catch((err) => log(`deaf-session probe delivery failed: ${err}`))
     } else if (deafAction === 'escalate') {
       deafEscalationDone = true
@@ -11653,7 +11565,7 @@ function checkReplyOverdue(): void {
           ts: new Date(now).toISOString(),
           ...(p.ownerInbound ? { owner_inbound: 'true' } : {}),
         },
-      }), { only: 'session', quiet: p.ownerInbound ? { carried: true } : null })).catch((err) => log(`Failed to deliver reply-overdue: ${err}`))
+      }), { only: 'notice', quiet: p.ownerInbound ? { carried: true } : null })).catch((err) => log(`Failed to deliver reply-overdue: ${err}`))
   }
 }
 /**
@@ -12175,7 +12087,7 @@ function noteSlashPlanDelivery(
   chatId: string | number | null | undefined,
   messageId: unknown,
 ): void {
-  if (!delivery || delivery.meta.command_name !== 'plan') return
+  if (!delivery || delivery.meta.command_name !== 'plan' || ownerResetPending()) return
   if (chatId == null || chatId === '') return
   onPlanDirectiveDelivered(String(chatId), Number(messageId) || 0)
 }
@@ -13834,7 +13746,7 @@ async function readPostedButtonCard(chatId: string, messageId: number): Promise<
       settlePostedButtonCard(messageId)
       const notice = buildUnreadableCardNotice({ chatId, messageId, status })
       log(`WARN own button card ${messageId} in chat ${chatId} closed unread (${status})`)
-      void trackMessageOperation(() => deliverToSession(() => ({ content: notice.content, meta: notice.meta }), { only: 'session' }))
+      void trackMessageOperation(() => deliverToSession(() => ({ content: notice.content, meta: notice.meta }), { only: 'notice' }))
         .catch((notifyErr) => log(`Failed to deliver card_unreadable to Claude: ${notifyErr}`))
     }
     return { ok: false, status }
@@ -13959,7 +13871,6 @@ async function pollChat(chatId: string): Promise<void> {
   // The daemon's half of the chat: what it dealt with, and what it said itself. Neither is a question or an answer.
   const settledHere = (m: ChatMessage): boolean => isSettled(chatId, m.message.id) ||
     (pollStoredSenderOf(m) === 'assistant' && settledMessages.said(chatId, m.message.id, m.message.text))
-  const viewOf = (m: ChatMessage) => viewStreamMessage({ seq: 0, kind: 'message_edited', chatId: Number(chatId), messageId: m.message.id, payload: m as unknown as Record<string, unknown> }, ASSISTANT_ID)
   if (updateDrainMode || humanMessageEdits.isChatDeleted(chatId)) return
   // A daemon that has lost the pairing lock reads no chat. The tick stands
   // down at its top, but the email download keepalive refreshes the lock too,
@@ -14590,7 +14501,6 @@ async function pollChat(chatId: string): Promise<void> {
       ? ordered.reduce((id, row) => pollStoredSenderOf(row) === 'assistant' && !settledHere(row) ? row.message.id : id, 0)
       : 0
     for (const { row: msg, edit } of deliveries) {
-      if (ownerResetPending()) pauseForReset('poll', deliveries.map((next) => ({ view: viewOf(next.row), edit: next.edit })))
       if (msg.message.id <= resetFloor) continue
       if (humanMessageEdits.isDeleted({ chatId, messageId: msg.message.id })) continue
       if (edit) {
@@ -15335,6 +15245,25 @@ async function readAskGroup(ask: PendingAsk): Promise<void> {
   }
 }
 
+/**
+ * A tool result that carries the owner's answers. They reach the session like any message, past every hold, so the gate is
+ * asked here too: while a fresh session starts the call ends without them, and the owner is told to send them again.
+ */
+function askAnswersResult(ask: PendingAsk, answers: string): { content: Array<{ type: 'text'; text: string }> } {
+  const tap = { chatId: ask.chatId, messageId: ask.questions[0]!.messageId }
+  const gate = gateAnswer({ tap })
+  if (gate === 'starting') void trackMessageOperation(() => tellStarting(tap))
+  return { content: [{ type: 'text', text: gate === 'go' ? answers : 'A fresh session is starting, so the answers to this card were not taken. Your owner was asked to send them again.' }] }
+}
+
+/** The same for a card answered in full, which nothing announces after this. */
+function askCompleteResult(ask: PendingAsk, when: string): ReturnType<typeof askAnswersResult> {
+  for (const q of ask.questions) rememberAnnouncedClick(q.messageId)
+  askTracker.delivered(ask.askId)
+  log(`ask_user_input: all ${ask.questions.length} question(s) answered${when} (askId=${ask.askId})`)
+  return askAnswersResult(ask, JSON.stringify(askResultRows(ask), null, 2))
+}
+
 /** Announce every complete group nobody holds as ONE ask_answered event, exactly once. */
 function announceCompleteAsks(via: string): void {
   // Only the daemon that holds this agent's pairing and delivers announces,
@@ -15373,7 +15302,7 @@ function announceCompleteAsks(via: string): void {
           // Any other answer is noted like any other untracked card, as before.
           content: privateTapCardNoting({ tracker: privateTurns, lane: 'ask', ownerUserId: USER_ID, chatId: ask.chatId, messageId: ask.questions[0]?.messageId, tapperUserId: null, humanPrincipal: isHumanClick(null), answeredAt: null, receivedAt: Date.now(), callbackData: '', customText: null, posted: false, askId: ask.askId, ownerAnswered, content: event.content }),
           meta: event.meta,
-        }), { only: 'now', action: { chatId: ask.chatId, userId: askTracker.otherAnswerer(ask.askId, USER_ID) } }),
+        }), { tap: { chatId: ask.chatId, messageId: ask.questions[0]!.messageId }, action: { chatId: ask.chatId, userId: askTracker.otherAnswerer(ask.askId, USER_ID) } }),
     )
       .then(() => {
         askTracker.delivered(ask.askId)
@@ -15555,7 +15484,8 @@ function withRetiredOwnAskNotes<T>(result: T, signal?: AbortSignal): T {
   // note on it would be marked told unseen: the next call carries it (fresh
   // review of the gaps, Important 2). A client that gives up after the result
   // was written drops the note all the same: nothing acknowledges a result.
-  if (signal?.aborted || !result || typeof result !== 'object') return result
+  // The notes carry the owner's answers, and no session gets any while /new is pending.
+  if (signal?.aborted || !result || typeof result !== 'object' || ownerResetPending()) return result
   try {
     const notes = retiredOwnNotes({
       tracker: askTracker,
@@ -15606,7 +15536,7 @@ function sendAskWithdrawn(ask: PendingAsk, withdrawn: number, opts: AskWithdrawn
   const event = askWithdrawnContent(ask, withdrawn, opts)
   if (!event) return Promise.resolve()
   return trackMessageOperation(() =>
-    deliverToSession(() => ({ content: event.content, meta: event.meta }), { saved: () => event }),
+    deliverToSession(() => ({ content: event.content, meta: event.meta }), { only: 'notice' }),
   )
     .then(() => log(`ask_withdrawn: retired group ${ask.askId} in chat ${ask.chatId} and told this session${opts.toAsker ? ', which asked it' : ''}, via ${opts.via}`))
     .catch((err) => {
@@ -16866,7 +16796,7 @@ function handleMissionEvent(frame: string, payload: unknown): void {
         `(chat ${chatId ?? 'unknown'})`,
     )
     void trackMessageOperation(() =>
-      deliverToSession(() => ({ content: notice.content, meta: notice.meta }), { saved: () => notice }),
+      deliverToSession(() => ({ content: notice.content, meta: notice.meta }), { only: 'notice' }),
     ).catch((err) => log(`${frame} notice delivery failed: ${err}`))
   } catch (err) {
     log(`${frame} handler error: ${err}`)
@@ -16943,7 +16873,7 @@ function noteOwnerMessageForStopPause(
   chatId: string,
   sender: { senderType: string | null | undefined; agentOrigin: unknown; userId: string | null | undefined },
 ): void {
-  if (!chatId) return
+  if (!chatId || ownerResetPending()) return
   if (
     !isOwnerAuthoredInbound({
       senderType: sender.senderType,
@@ -17085,7 +17015,7 @@ async function refreshIdentityWhileRunning(): Promise<void> {
     log(`identity: renamed while running; telling the live session its name (${JSON.stringify(cleanIdentityName(identity.name))})`)
     await trackMessageOperation(() => {
       const notice = buildIdentityNotice({ assistantName: identity.name, ownerFirstName: identity.ownerFirstName })
-      return deliverToSession(() => ({ content: notice.content, meta: notice.meta }), { only: 'session' })
+      return deliverToSession(() => ({ content: notice.content, meta: notice.meta }), { only: 'notice' })
     })
   } catch (err) {
     log(`identity: the refresh while running failed (${err})`)
@@ -17536,6 +17466,18 @@ function stopThreadChildren(): Promise<void> | null {
   })
 }
 
+/** The result of a task somebody asked for on a voice call (complete_voice_task). */
+async function reportVoiceTask(taskId: string, text: string, failed: boolean): Promise<void> {
+  // The task is reported, done or failed: the owner's trust for it ends here, before the report is even posted
+  // (lib/private-turn.mjs endDispatch, the quiet turn, 2026-11-11). Only this task's own turn; what waited outside it goes out.
+  privateTurns.endDispatch(taskId)
+  quietTurns.recheck()
+  publishBrowserPrivateTurn()
+  await bgosPost(`integrations/voice-tasks/${encodeURIComponent(taskId)}/result`, failed
+    ? { ok: false, error: { code: 'DISPATCH_FAILED', message: text } }
+    : { ok: true, payload: { text } })
+}
+
 const voiceRpc = new VoiceRpcHandler({
   config: {
     openaiApiKey: VOICE_OPENAI_API_KEY,
@@ -17592,8 +17534,14 @@ const voiceRpc = new VoiceRpcHandler({
             })
             : content,
         meta,
-        // A task can wait for the session /new leaves running. A question somebody waits on the line for, or a Stop, cannot.
-      }), { ...(dispatch ? { saved: () => ({ content, meta }) } : { only: 'now' }), quiet: voiceQuietCard({ ownerUserId: USER_ID, consult, dispatch, meta }) }),
+      }), {
+        // While a fresh session starts, a question on a call is answered on that call, and a task ends with the line as
+        // its result: one that is refused instead is queued by the server, and would come back later. Without either it is a Stop.
+        ...(consult ? { asked: (line: string): void => { voiceRpc.resolveConsult(consult.consultId, line) } }
+          : dispatch ? { asked: (line: string) => reportVoiceTask(dispatch.taskId, line, true) }
+            : { only: 'stop' }),
+        quiet: voiceQuietCard({ ownerUserId: USER_ID, consult, dispatch, meta }),
+      }),
   onConsultEnded: (consultId) => {
     privateTurns.endConsult(consultId)
   },
@@ -18915,14 +18863,11 @@ async function waitForHumanEditCatchup(chatId: string): Promise<boolean> {
 /** Deliver a replacement without executing commands from its quoted words. */
 async function forwardHumanEdit(view: StreamMessageView, transport: 'poll' | 'ws' | 'stream', readGeneration?: number): Promise<boolean> {
   if (!channelArmed || updateDrainMode || humanMessageEdits.isDeleted(view) || !ownerLaneVerdict(view.raw).deliver) return false
-  if (humanMessageEdits.rewrites(view) && heldForReset(view, transport, () => forwardHumanEdit(view, transport), true)) return false
   if (transport !== 'poll' && !await waitForHumanEditCatchup(view.chatId)) return false
   return humanMessageEdits.deliverEdit(view, (edited, originalMeta) => deliverHumanEdit(edited, transport, originalMeta), readGeneration, readHumanEdit)
 }
 
-/** One edit, as its card. `recovered`: another daemon held it, so all that says it was edited is a file, and it opens
- *  no owner turn. */
-async function deliverHumanEdit(edited: StreamMessageView, transport: 'poll' | 'ws' | 'stream', originalMeta?: Record<string, string>, recovered = false): Promise<void> {
+async function deliverHumanEdit(edited: StreamMessageView, transport: 'poll' | 'ws' | 'stream', originalMeta?: Record<string, string>): Promise<void> {
   // The queue may have waited for another handoff while this daemon stood down.
   if (!channelArmed || updateDrainMode || humanMessageEdits.isDeleted(edited) || !ownerLaneVerdict(edited.raw).deliver) {
     throw new Error('stood down before edit delivery')
@@ -18958,7 +18903,7 @@ async function deliverHumanEdit(edited: StreamMessageView, transport: 'poll' | '
     ...(originalMeta?.meeting_id ? { meeting_id: originalMeta.meeting_id, your_turn: 'NO' } : {}),
     sender_type: 'user', event_type: 'message_edited', replaces_message_id: String(edited.messageId),
   }
-  if (originalMeta?.meeting_id || recovered) {
+  if (originalMeta?.meeting_id) {
     // A correction cannot grant private authority its meeting original lacked.
     await trackMessageOperation(() => deliverToSession(() => ({ content: content + privateTurns.noteUntracked({ chatId: edited.chatId }), meta }), { message: editMessage }))
   } else {
@@ -19118,7 +19063,6 @@ async function forwardStreamInbound(
   transport: 'stream' | 'poll' = 'stream',
 ): Promise<void> {
   if (isSettled(view.chatId, view.messageId)) return
-  if (heldForReset(view, transport, () => forwardStreamInbound(view, isSystem, transport))) return
   // Group threads: a group's message goes to its own lane first.
   if (routeGroupStreamView(view, transport)) return
   // The second lock (person lanes), on the stream as on the socket and poll.
@@ -19737,7 +19681,6 @@ async function applyStreamMessage(
 ): Promise<void> {
   const rawView = viewStreamMessage(update, ASSISTANT_ID)
   if (!rawView || !rawView.chatId || humanMessageEdits.isDeleted(rawView)) return
-  pauseForReset('stream', [{ view: rawView, edit: cls !== 'message_new' && humanMessageEdits.has(rawView) }])
   if (rawView.messageId <= (resetFloors.get(rawView.chatId) ?? 0)) return
   const view = rawView
   const chatId = view.chatId
@@ -19896,7 +19839,7 @@ async function streamFullResync(): Promise<{ state: number; epoch: number } | nu
     await discoverChats()
     await pollAllChats()
     await reconcileAlwaysOn()
-    if (!streamClient || ownerResetPending()) return null
+    if (!streamClient) return null
     const probe = await streamClient.fetchUpdates(
       Number(ASSISTANT_ID),
       Number.MAX_SAFE_INTEGER,
@@ -19965,7 +19908,6 @@ function buildStreamConsumer(initial: { seq: number; epoch: number }): UpdateStr
 function routeStampedInbound(
   payload: unknown,
   deliver: (payload: unknown) => void,
-  edit = false,
 ): boolean {
   if (!UPDATE_STREAM_ENABLED) return false
   const consumer = streamConsumer
@@ -19982,15 +19924,7 @@ function routeStampedInbound(
   void trackMessageOperation(() =>
     consumer.onStampedEvent(
       { seq, streamEpoch },
-      async () => {
-        // A buffered successor can run immediately after /new. A normal
-        // return from the paused socket handler would commit its sequence.
-        if (ownerResetPending()) {
-          const view = viewStreamMessage({ seq, kind: 'message_new', chatId: null, messageId: null, payload: p ?? {} }, ASSISTANT_ID)
-          pauseForReset('stream', [{ view, edit: edit && view !== null && humanMessageEdits.has(view) }])
-        }
-        return deliver(payload)
-      },
+      async () => deliver(payload),
       Date.now(),
     ),
   ).catch((err) => log(`stream stamped inbound error: ${err}`))
@@ -20664,7 +20598,7 @@ function connectWebsocket(): void {
               })
               : text,
             meta,
-        }), { saved: () => ({ content: text, meta }), quiet: quietCardOf({ ownerUserId: USER_ID, actingUserId: dispatchActor?.actingUserId ?? null, senderType: 'user', chatId, ask: true }) })).catch((err) => log(`voice_task_dispatch mcp.notification error: ${err}`))
+        }), { asked: (line) => reportVoiceTask(taskId, line, true), quiet: quietCardOf({ ownerUserId: USER_ID, actingUserId: dispatchActor?.actingUserId ?? null, senderType: 'user', chatId, ask: true }) })).catch((err) => log(`voice_task_dispatch mcp.notification error: ${err}`))
     } catch (err) {
       log(`voice_task_dispatch handler error: ${err}`)
     }
@@ -20773,7 +20707,7 @@ function connectWebsocket(): void {
   realtimeSocket.on('message_edited', whenArmed('message_edited', (payload: any) => {
     if (updateDrainMode) return
     const deliver = (frame: unknown) => applyHumanEdit(frame)
-    if (routeStampedInbound(payload, deliver, true)) return
+    if (routeStampedInbound(payload, deliver)) return
     void trackMessageOperation(() => applyHumanEdit(payload))
       .catch((err) => log(`message_edited delivery failed: ${err}`))
   }))
@@ -20791,7 +20725,11 @@ function connectWebsocket(): void {
       // Keep the transport's provenance tags on the same line as this short answer.
       const content = privateTurns.tagRawCard(card.content + marker).replace(/\n/g, ' ')
       return { content, meta: card.meta }
-    }, { saved: () => card, action: { chatId: card.meta.chat_id, userId: card.meta.user_id } })).catch((err) => log(`reaction delivery failed: ${String(err)}`))
+    }, {
+      // The message it is on may be anybody's, so that one is not settled.
+      asked: () => (frame.removed === true ? undefined : tellStarting({ chatId: card.meta.chat_id!, messageId: Number(frame.messageId) }, { settle: false })),
+      action: { chatId: card.meta.chat_id, userId: card.meta.user_id },
+    })).catch((err) => log(`reaction delivery failed: ${String(err)}`))
   }))
 
   realtimeSocket.on('inbound_message', whenArmed('inbound_message', (payload: any) => {
@@ -20881,7 +20819,6 @@ function connectWebsocket(): void {
       if (forwardedMessageIds.has(messageId)) return
       const initialView = viewStreamMessage({ seq: 0, kind: 'message_new', chatId: null, messageId, payload }, ASSISTANT_ID)
       if (initialView && isSettled(initialView.chatId, messageId)) return
-      if (initialView && heldForReset(initialView, 'ws', () => deliverWsInbound(payload, emailSaves))) return
       if (initialView && messageId <= (resetFloors.get(initialView.chatId) ?? 0)) return
       if (initialView && humanMessageEdits.isDeleted(initialView)) return
       if (initialView && humanMessageEdits.requiresOriginalRead(initialView)) {
@@ -21105,7 +21042,7 @@ function connectWebsocket(): void {
         const meetingHandoff = trackMessageOperation(() => deliverToSession(() => {
           card.content += privateTurns.noteUntracked({ chatId })
           return card
-        }, { message: wsMessage, ...(wsFromHuman ? {} : { saved: () => card }), quiet: { within: 150_000 } }))
+        }, { message: wsMessage, quiet: { within: 150_000 } }))
         humanMessageEdits.rememberOriginal(
           viewStreamMessage({ seq: 0, kind: 'message_new', chatId: null, messageId, payload }, ASSISTANT_ID),
           meetingHandoff, card.meta,
@@ -21304,7 +21241,7 @@ function connectWebsocket(): void {
           assistant_id: ASSISTANT_ID,
           transport: 'ws',
         },
-      }), { only: 'session', quiet: { carried: true } })).catch(() => {})
+      }), { only: 'notice', quiet: { carried: true } })).catch(() => {})
   }))
 
   realtimeSocket.on('peer_turn_yielded', whenArmed('peer_turn_yielded', (payload: any) => {
@@ -21385,28 +21322,28 @@ function connectWebsocket(): void {
         `meeting_invitation accepted (id=${meetingId}, peers=${peerNames}, history=${rawHistory.length})`,
       )
       // Like a meeting line: the room's earlier words ride on it, so an email_send in a turn it reached asks the owner.
-      const invitation = {
-        content:
-          `[meeting_invitation] You have been added to meeting #${meetingId}` +
-          `${payload?.title ? ` "${payload.title}"` : ''}.\n` +
-          `Other participants: ${peerNames || '(none yet)'}\n` +
-          `Speaker policy: ${payload?.speakerPolicy ?? 'user_mediated'}.\n` +
-          `Wait for messages with your_turn=YES before calling the meeting_reply tool.` +
-          historyBlock,
-        meta: {
-          event_type: 'meeting_invitation',
-          meeting_id: String(meetingId),
-          chat_id: String(payload?.chatId ?? ''),
-          user_id: USER_ID,
-          assistant_id: ASSISTANT_ID,
-          transport: 'ws',
-        },
-      }
       void trackMessageOperation(() => deliverToSession(() => {
         // Recorded when the card really goes out (the scheduled run hold, 0.86.20).
         const untracked = privateTurns.noteUntracked({ chatId: String(payload?.chatId ?? '') })
-        return { ...invitation, content: invitation.content + untracked }
-      }, { saved: () => invitation })).catch(() => {})
+        return ({
+          content:
+            `[meeting_invitation] You have been added to meeting #${meetingId}` +
+            `${payload?.title ? ` "${payload.title}"` : ''}.\n` +
+            `Other participants: ${peerNames || '(none yet)'}\n` +
+            `Speaker policy: ${payload?.speakerPolicy ?? 'user_mediated'}.\n` +
+            `Wait for messages with your_turn=YES before calling the meeting_reply tool.` +
+            historyBlock +
+            untracked,
+          meta: {
+            event_type: 'meeting_invitation',
+            meeting_id: String(meetingId),
+            chat_id: String(payload?.chatId ?? ''),
+            user_id: USER_ID,
+            assistant_id: ASSISTANT_ID,
+            transport: 'ws',
+          },
+        })
+      }, { only: 'notice' })).catch(() => {})
     } catch (err) {
       log(`meeting_invitation handler error: ${err}`)
     }
@@ -21576,11 +21513,10 @@ function connectWebsocket(): void {
           emailFileSaves,
         })
         // Its untracked tag is recorded when the card really goes out (the scheduled run hold, 0.86.20).
-        // No poll reads an agent's line, so while /new is pending the card itself is kept.
         const meetingHandoff = trackMessageOperation(() => deliverToSession(() => {
           card.content += privateTurns.noteUntracked({ chatId })
           return card
-        }, { message: { chatId, messageId, payload, fromHuman: senderId == null && payload?.senderType !== 'agent' }, ...(senderId == null ? {} : { saved: () => card }), quiet: { within: 150_000 } }))
+        }, { message: { chatId, messageId, payload, fromHuman: senderId == null && payload?.senderType !== 'agent' }, quiet: { within: 150_000 } }))
         if (senderId == null) humanMessageEdits.rememberOriginal(
           viewStreamMessage({ seq: 0, kind: 'message_new', chatId: null, messageId, payload }, ASSISTANT_ID),
           meetingHandoff, card.meta,
@@ -21644,7 +21580,7 @@ function connectWebsocket(): void {
             user_id: USER_ID,
             assistant_id: ASSISTANT_ID,
           },
-        }), { only: 'session', quiet: { within: 150_000 } })).catch(() => {})
+        }), { only: 'notice', quiet: { within: 150_000 } })).catch(() => {})
     }
   }))
 
@@ -21715,7 +21651,7 @@ function connectWebsocket(): void {
             user_id: USER_ID,
             assistant_id: ASSISTANT_ID,
           },
-        }), { only: 'session', quiet: { within: 150_000 } })).catch(() => {})
+        }), { only: 'notice', quiet: { within: 150_000 } })).catch(() => {})
     } catch (err) {
       log(`meeting_state_resync handler error: ${err}`)
     }
@@ -21738,7 +21674,7 @@ function connectWebsocket(): void {
           user_id: USER_ID,
           assistant_id: ASSISTANT_ID,
         },
-      }), { only: 'session' })).catch(() => {})
+      }), { only: 'notice' })).catch(() => {})
   }))
 
   realtimeSocket.on('meeting_participant_left', whenArmed('meeting_participant_left', (payload: any) => {
@@ -23014,12 +22950,9 @@ async function main(): Promise<void> {
     // under its own daemon's attached entry, and the boot poll delivers backlog before this arm ends: attached only by
     // startHookIntakeIfHolder at the end, the first backlog prompt after a restart found no entry and lost its turn.
     markFloorAttachedIfHolder()
-    // Another daemon may have held the channel since this one read these files,
-    // and delivered what this one still held.
+    // Another daemon may have held the channel since this one read the file.
     settledMessages.reload()
-    // The chats are read before anything held goes out, so the order holds.
-    heldCatchUp = inputGate.reload().length > 0
-    ;({ handoff: resetHandoff, floors: resetFloors } = ownerReset.resume(resetHandoff !== null))
+    ;({ handoff: resetHandoff, floors: resetFloors } = ownerReset.resume())
     if (deliveryLoopsStarted) {
       await phase('re-discover chats', () => discoverChats())
       // Catch the cursor file up BEFORE the first poll of the new spell. While
@@ -23321,7 +23254,7 @@ async function main(): Promise<void> {
           .then((name) =>
             trackMessageOperation(() => {
               const hello = buildBootHelloNotification({ assistantName: name, chatId: helloChat })
-              return deliverToSession(() => ({ content: hello.content, meta: hello.meta }), { only: 'session' })
+              return deliverToSession(() => ({ content: hello.content, meta: hello.meta }), { only: 'notice' })
             }),
           )
           .catch((err) => log(`boot hello delivery failed: ${err}`))
@@ -23349,7 +23282,7 @@ async function main(): Promise<void> {
         log(`identity: telling the live session its name (${JSON.stringify(cleanIdentityName(identity.name))})`)
         return trackMessageOperation(() => {
           const notice = buildIdentityNotice({ assistantName: identity.name, ownerFirstName: identity.ownerFirstName })
-          return deliverToSession(() => ({ content: notice.content, meta: notice.meta }), { only: 'session' })
+          return deliverToSession(() => ({ content: notice.content, meta: notice.meta }), { only: 'notice' })
         })
       })
       .catch((err) => log(`identity notice delivery failed: ${err}`))
@@ -23434,7 +23367,7 @@ async function main(): Promise<void> {
         const probe = buildLivenessProbeNotification({ chatId: monitoredChatIds[0], afterRestart: saysAfterRestart })
         log('liveness probe: probe-requested.json seen, asking the session to call channel_ack')
         void trackMessageOperation(() =>
-          deliverToSession(() => ({ content: probe.content, meta: probe.meta }), { only: 'session' }),
+          deliverToSession(() => ({ content: probe.content, meta: probe.meta }), { only: 'notice' }),
         ).catch((err) => log(`liveness probe delivery failed: ${err}`))
       }, LIVENESS_PROBE_POLL_MS).unref()
     }
@@ -24094,6 +24027,7 @@ async function main(): Promise<void> {
       // Never while the first arm runs (see firstArmInFlight): try again next interval.
       if (firstArmInFlight) return
       try {
+        if (leavesChannelToReset(LOCK_HEARTBEAT_INTERVAL_MS / 1_000)) return
         const res = acquirePairingLock({
           lockPath: PAIRING_LOCK_PATH,
           selfPid: process.pid,
@@ -24168,7 +24102,9 @@ async function main(): Promise<void> {
     `pid ${process.pid}: channel loaded in this session: ` +
       `${bootPresence.loaded === null ? 'unknown' : String(bootPresence.loaded)} (${bootPresence.reason})`,
   )
-  const lockAtBoot = acquirePairingLock({
+  const leftToReset = leavesChannelToReset(0)
+  if (leftToReset) log('/new: the owner asked for a fresh session and this is not it, so the channel is left to that one')
+  const lockAtBoot: AcquireResult = leftToReset ? { acquired: false } : acquirePairingLock({
     lockPath: PAIRING_LOCK_PATH,
     selfPid: process.pid,
     now: Date.now(),

@@ -160,6 +160,8 @@ function holder() {
     BEACON_HEARTBEAT_PATH: beaconPath,
     LOCK_HEARTBEAT_INTERVAL_MS: pairingLock.LOCK_HEARTBEAT_INTERVAL_MS,
     shouldHeartbeatNow: pairingLock.shouldHeartbeatNow,
+    // No /new is pending (test/owner-reset.daemon.test.ts has that).
+    leavesChannelToReset: () => false,
     acquirePairingLock: pairingLock.acquirePairingLock,
     releasePairingLock: pairingLock.releasePairingLock,
     refreshPairingLockDetailed: (input: Parameters<typeof pairingLock.refreshPairingLockDetailed>[0]) => {

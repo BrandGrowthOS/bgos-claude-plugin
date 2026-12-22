@@ -856,7 +856,7 @@ test('each handler is one runDaemonCommand call whose act is the real work, invo
   assert.equal(count(/judgeDaemonCommand/), 0, 'server.ts never judges on its own; the seam does')
   assert.match(
     src,
-    /async function compactAsOwner\(chatId: string\): Promise<void> \{\n  if \(!compactTarget\) \{/,
+    /async function compactAsOwner\(chatId: string\): Promise<void> \{\n  if \(ownerResetPending\(\)\) return sendDaemonText\(chatId, STARTING_LINE\)\n  if \(!compactTarget\) \{/,
     'the work starts with the capability check, which the seam therefore sits in front of',
   )
   for (const name of ['handleRemoteCompact', 'handleStatusCommand', 'handleLoginCommand']) {

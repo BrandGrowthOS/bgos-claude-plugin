@@ -368,7 +368,7 @@ function askNew(files: Map<string, string>, messageId: number) {
     write: (path: string, body: string) => !!files.set(path, body),
   }
   const resets = ownerResets({
-    ...disk, sessionId: null, store: settledStore(disk),
+    ...disk, sessionId: null, startedAt: () => now, store: settledStore(disk),
     alive: pid => pid === process.pid,
     remove: path => files.delete(path),
   })

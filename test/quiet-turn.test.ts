@@ -400,7 +400,7 @@ test('server: every lane names what its card is from the same actor the tracker 
   assert.match(server, /quiet: quietCardOf\(\{ ownerUserId: USER_ID, actingUserId: privateActor\(\{ senderType: 'user', senderUserId: privateSenderUserId\(edited\.raw\) \}\), senderType: 'user', chatId: edited\.chatId \}\)/)
   // The cards that hold nobody's words, and the owner's own tap at every tap site that names a tapper.
   assert.match(server, /quiet: p\.ownerInbound \? \{ carried: true \} : null/)
-  assert.match(server, /transport: 'ws',\n\s*\},\n\s*\}\), \{ only: 'session', quiet: \{ carried: true \} \}\)\)\.catch\(\(\) => \{\}\)/)
+  assert.match(server, /transport: 'ws',\n\s*\},\n\s*\}\), \{ only: 'notice', quiet: \{ carried: true \} \}\)\)\.catch\(\(\) => \{\}\)/)
   assert.equal((server.match(/quiet: (?:readTapperUserId\(payload\)|answer\.tapperUserId) === USER_ID \? \{ carried: true \} : null/g) ?? []).length, 4)
 })
 
@@ -419,7 +419,9 @@ test('server: a stamped task is delivered through the tracker on both lanes, an 
 })
 
 test('server: reporting a task ends its turn before the report is posted, and the CLI turn boundaries drive the hold', () => {
-  const complete = server.slice(server.indexOf("    case 'complete_voice_task': {"), server.indexOf("    case 'voice_consult_reply': {"))
+  assert.match(server.slice(server.indexOf("    case 'complete_voice_task': {"), server.indexOf("    case 'voice_consult_reply': {")), /await reportVoiceTask\(taskId, resultText, failed\)/)
+  const report = server.indexOf('async function reportVoiceTask(')
+  const complete = server.slice(report, server.indexOf('\n}\n', report))
   const endAt = complete.indexOf('privateTurns.endDispatch(taskId)')
   const postAt = complete.indexOf('await bgosPost(`integrations/voice-tasks/')
   assert.ok(endAt > 0 && postAt > endAt, 'the trust ends first')

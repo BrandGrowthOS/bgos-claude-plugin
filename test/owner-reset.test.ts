@@ -9,6 +9,7 @@ const dir = '/home/test/.bgos-agent/42'
 const marker = dir + '/restart-requested.json'
 const taken = dir + '/restart-requested.taken.json'
 const pin = dir + '/session-id'
+const pendingPin = dir + '/session-id.pending'
 const ledger = dir + '/settled.json'
 const supervisor = dir + '/supervisor.json'
 const previous = '11111111-1111-4111-8111-111111111111'
@@ -17,7 +18,7 @@ const oldLauncher = JSON.stringify({ pid: 123, capabilities: ['relaunch'] })
 function rig() {
   const files = new Map([[pin, previous], [supervisor, supervisorFileBody(123, new Date(now).toISOString())]])
   const deps = {
-    home: '/home/test', assistantId: '42', sessionId: null as string | null,
+    home: '/home/test', assistantId: '42', sessionId: null as string | null, startedAt: () => now,
     alive: (pid: number): boolean => pid === 123,
     read: (path: string) => files.get(path) ?? null,
     write: (path: string, value: string) => !!files.set(path, value),
@@ -34,7 +35,7 @@ function rig() {
   const untouched = () => {
     assert.equal(files.get(pin), previous)
     assert.equal(files.has(marker), false)
-    assert.equal(daemon().resume(false).floors.size, 0)
+    assert.equal(daemon().resume().floors.size, 0)
   }
   return { files, deps, daemon, ask, owed, untouched }
 }
@@ -62,27 +63,65 @@ test('/new saves its verdict and the new pin before the launcher can read the ma
 test('the history cutoff moves when the fresh session arms, and not a step earlier', () => {
   const { files, daemon, ask } = rig()
   ask()
-  const held = { chatId: '501', messageId: 901, previousPin: previous, freshPin: files.get(pin)!, sessionId: null }
+  const held = { chatId: '501', messageId: 901, previousPin: previous, freshPin: files.get(pin)!, sessionId: null, at: now }
   const waits = (name: string, seen: ReturnType<ReturnType<typeof daemon>['resume']>) =>
     assert.deepEqual(seen, { handoff: held, floors: new Map() }, name)
-  waits('the marker is still there', daemon().resume(false))
+  waits('the marker is still there', daemon().resume())
   files.set(taken, files.get(marker)!)
   files.delete(marker)
-  waits('the launcher is ending claude', daemon().resume(false))
+  waits('the launcher is ending claude', daemon().resume())
   files.delete(taken)
-  waits('the daemon that asked re-arms', daemon().resume(true))
-  waits('a new daemon inside the old session', daemon({ sessionId: previous }).resume(false))
-  assert.deepEqual(daemon({ sessionId: held.freshPin }).resume(false), { handoff: null, floors: new Map([['501', 901]]) })
-  assert.deepEqual(daemon().resume(false), { handoff: null, floors: new Map([['501', 901]]) }, 'and it stays moved')
+  waits('the daemon that asked re-arms', daemon({ startedAt: () => now - 1 }).resume())
+  waits('a new daemon inside the old session', daemon({ sessionId: previous }).resume())
+  waits('another session of the agent', daemon({ sessionId: 'another' }).resume())
+  assert.deepEqual(daemon({ sessionId: held.freshPin }).resume(), { handoff: null, floors: new Map([['501', 901]]) })
+  assert.deepEqual(daemon().resume(), { handoff: null, floors: new Map([['501', 901]]) }, 'and it stays moved')
 })
 
-test('a session is known by the id Claude Code gave it, not only by its pin', () => {
-  const { files, daemon, ask } = rig()
-  const own = '22222222-2222-4222-8222-222222222222'
-  ask(901, { sessionId: own })
-  files.delete(marker)
-  assert.equal(daemon({ sessionId: own }).resume(false).handoff?.messageId, 901)
-  assert.equal(daemon({ sessionId: 'another' }).resume(false).handoff, null)
+test('only the session /new asked for confirms it, by its name, and every other one leaves the channel to it', () => {
+  const [own, beside, minted] = ['2', '3', '4'].map((digit) => digit.repeat(8) + '-2222-4222-8222-222222222222')
+  const start = (over: Record<string, unknown> = {}) => {
+    const r = rig()
+    r.ask(901, { sessionId: own, ...over })
+    r.files.delete(marker)
+    return r
+  }
+  const { files, daemon } = start()
+  assert.deepEqual([own, previous, beside, files.get(pin)!].map((sessionId) => daemon({ sessionId }).awaitsAnother()), [false, false, true, false])
+  for (const sessionId of [own!, previous, beside!]) assert.equal(daemon({ sessionId }).resume().handoff?.messageId, 901, sessionId)
+
+  // The launcher can start it under another id, and says so in the pin, or in
+  // the pending pin while that session has not proved it stays up.
+  for (const [path, body] of [[pin, minted! + '\n'], [pendingPin, JSON.stringify({ sessionId: minted })]] as const) {
+    const again = start()
+    again.files.set(path, body)
+    assert.equal(again.daemon({ sessionId: minted }).awaitsAnother(), false)
+    assert.equal(again.daemon({ sessionId: beside }).awaitsAnother(), true)
+    assert.equal(again.daemon({ sessionId: minted }).resume().handoff, null, path)
+  }
+
+  // A Claude Code that names no session: one that was open before is not it.
+  const unnamed = start({ sessionId: null })
+  assert.equal(unnamed.daemon({ startedAt: () => now - 1 }).awaitsAnother(), true)
+  assert.equal(unnamed.daemon({ startedAt: () => now + 1 }).awaitsAnother(), false)
+  assert.equal(unnamed.daemon({ startedAt: () => now + 1 }).resume().handoff, null)
+  assert.equal(unnamed.daemon({ sessionId: beside }).awaitsAnother(), false, 'nothing is waited for any more')
+})
+
+test('what reached no session is settled and its line is owed in one write, for each message by itself', () => {
+  const { daemon, ask, owed } = rig()
+  ask()
+  daemon().settle('501', 902, 'starting', { keep: true })
+  daemon().settle('777', 77, 'starting', { keep: true, peer: true })
+  daemon().owe({ chatId: '501', messageId: 880, outcome: 'starting' })
+  daemon().cancel(daemon().handoff()!)
+  assert.deepEqual(owed(), [
+    { chatId: '501', messageId: 902, outcome: 'starting' }, { chatId: '777', messageId: 77, outcome: 'starting', peer: true },
+    { chatId: '501', messageId: 880, outcome: 'starting' }, { chatId: '501', messageId: 901, outcome: 'cancelled' },
+  ])
+  assert.equal(RESET_REPLIES.starting, 'Starting a fresh session. Send that again in a moment.')
+  assert.deepEqual([902, 880].map((id) => daemon().settled('501', id)), [true, true], 'a command up to the /new is settled with it')
+  assert.equal(daemon().settled('777', 77), true)
 })
 
 test('calling a reset off withdraws it for good and gives the old session its pin back', () => {
@@ -132,7 +171,7 @@ test('a reset called off just before a crash is neither a fresh session nor held
     ask()
     files.delete(marker)
     files.set(pin, previous) // the pin went back, the verdict did not reach the disk
-    assert.deepEqual(daemon({ sessionId }).resume(false), { handoff: null, floors: new Map() })
+    assert.deepEqual(daemon({ sessionId }).resume(), { handoff: null, floors: new Map() })
     untouched()
     assert.equal(ask(), 'duplicate')
   }
@@ -200,11 +239,11 @@ test('a later failed reset keeps the last cutoff and its pin', () => {
   const { files, deps, daemon, ask } = rig()
   ask()
   files.delete(marker)
-  daemon().resume(false)
+  daemon().resume()
   const fresh = files.get(pin)
   assert.equal(ask(905, { write: (path, body) => path !== marker && deps.write(path, body) }), 'failed')
   assert.equal(files.get(pin), fresh)
-  assert.deepEqual(daemon().resume(false), { handoff: null, floors: new Map([['501', 901]]) })
+  assert.deepEqual(daemon().resume(), { handoff: null, floors: new Map([['501', 901]]) })
 })
 
 test('the file stays small and still forgets no command', () => {
@@ -217,16 +256,17 @@ test('the file stays small and still forgets no command', () => {
   assert.equal(daemon().settled('501', 1), false)
 })
 
-test('every verdict the sender must hear is owed from the write that saves it, and only the last one of a chat', () => {
+test('every verdict the sender must hear is owed from the write that saves it, and only the last one of a command', () => {
   const { files, daemon, ask, owed } = rig()
+  const stale = { chatId: '501', messageId: 890, outcome: 'stale' }
   assert.equal(ask(890, { sentDate: now - 180_000 }), 'stale')
-  assert.deepEqual(owed(), [{ chatId: '501', messageId: 890, outcome: 'stale' }])
+  assert.deepEqual(owed(), [stale])
   assert.equal(ask(891), 'restarting')
-  assert.deepEqual(owed(), [{ chatId: '501', messageId: 891, outcome: 'restarting' }])
+  assert.deepEqual(owed(), [stale, { chatId: '501', messageId: 891, outcome: 'restarting' }])
   daemon().cancel(daemon().handoff()!)
   daemon().settle('777', 905, 'refused')
   assert.deepEqual(owed(), [
-    { chatId: '501', messageId: 891, outcome: 'cancelled' }, { chatId: '777', messageId: 905, outcome: 'refused' },
+    stale, { chatId: '501', messageId: 891, outcome: 'cancelled' }, { chatId: '777', messageId: 905, outcome: 'refused' },
   ])
   for (const { outcome } of owed()) assert.ok(RESET_REPLIES[outcome])
   assert.ok(files.get(ledger))
@@ -237,7 +277,7 @@ test('a cancel owed when the process died is owed by the next one, also when onl
   ask()
   files.delete(marker)
   files.set(pin, previous)
-  daemon().resume(false)
+  daemon().resume()
   assert.deepEqual(owed(), [{ chatId: '501', messageId: 901, outcome: 'cancelled' }])
 })
 
@@ -253,7 +293,7 @@ test('a broken file reads as empty and is written whole again', () => {
     const { files, daemon, ask } = rig()
     files.set(ledger, body)
     assert.equal(daemon().settled('501', 901), false)
-    assert.deepEqual(daemon().resume(false), { handoff: null, floors: new Map() })
+    assert.deepEqual(daemon().resume(), { handoff: null, floors: new Map() })
     assert.equal(ask(), 'restarting')
   }
 })

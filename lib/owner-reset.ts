@@ -1,6 +1,7 @@
-import { freshPinnedSessionId, joinDir, RESET_TAKEN_FILE_NAME } from '../bin/hoai-core.mjs'
+import { freshPinnedSessionId, joinDir, PENDING_PIN_FILE_NAME, RESET_TAKEN_FILE_NAME } from '../bin/hoai-core.mjs'
+import { STARTING_LINE } from './session-gate.ts'
 import { sessionPinPath } from './session-pin.ts'
-import { type ResetHandoff, settledChat, type SettledFile, settleIn, type SettledStore } from './settled-store.ts'
+import { type OwedAnswer, oweIn, type ResetHandoff, settledChat, type SettledFile, settleIn, type SettledStore } from './settled-store.ts'
 import { agentStateDir, parseSupervisorFile, restartMarkerPath, supervisorFilePath } from './update-readiness.ts'
 
 export type { ResetHandoff } from './settled-store.ts'
@@ -24,9 +25,14 @@ export type { ResetHandoff } from './settled-store.ts'
  *   taken     the launcher has it and is ending claude
  *   gone      neither file is there: the old claude has exited
  *
- * and the daemon holds every input meanwhile. The launcher moves the request
- * on, or the daemon calls it off, by deleting the same file: only one of the
- * two deletes succeeds, so a request called off can never run later.
+ * and the daemon hands nothing to any session meanwhile (lib/session-gate.ts).
+ * The launcher moves the request on, or the daemon calls it off, by deleting
+ * the same file: only one of the two deletes succeeds, so a request called off
+ * can never run later.
+ *
+ * CONFIRMED BY NAME. The request names the session it asks for, and only that
+ * session's daemon confirms it. Another session that is open beside the old one
+ * leaves the channel to it, for as long as a step may take.
  */
 
 /** An older command must never interrupt a conversation that moved on. */
@@ -39,7 +45,8 @@ export const RESET_WAIT_SECONDS = 120
 
 export type ResetOutcome =
   | 'duplicate' | 'unsaved' | 'stale' | 'no_launcher' | 'upgrade_launcher' | 'failed' | 'restarting'
-type ResetVerdict = 'accepted' | 'cancelled' | 'refused' | 'unknown_chat' | Exclude<ResetOutcome, 'duplicate' | 'unsaved'>
+type ResetVerdict =
+  | 'accepted' | 'cancelled' | 'refused' | 'unknown_chat' | 'starting' | Exclude<ResetOutcome, 'duplicate' | 'unsaved'>
 
 /** What the sender reads, one line per outcome that says anything. */
 export const RESET_REPLIES: Readonly<Record<string, string>> = {
@@ -54,12 +61,14 @@ export const RESET_REPLIES: Readonly<Record<string, string>> = {
   unsaved: 'I could not save /new on this computer, so this session continues. Check its disk space, then send /new again.',
   cancelled: 'The fresh session did not start, so this session continues. Please send /new again.',
   stale: 'I saw /new too late to run it, so this session continues. Please send /new again.',
+  /** To anything that was sent while the fresh session starts, another /new included. */
+  starting: STARTING_LINE,
 }
 
-function decide(file: SettledFile, chatId: string, messageId: number, verdict: ResetVerdict): void {
+function decide(file: SettledFile, chatId: string, messageId: number, verdict: ResetVerdict, peer = false): void {
   settleIn(file, chatId, messageId, verdict)
   const outcome = verdict === 'accepted' ? 'restarting' : verdict
-  if (Object.hasOwn(RESET_REPLIES, outcome)) file.owed[chatId] = { messageId, outcome }
+  if (Object.hasOwn(RESET_REPLIES, outcome)) oweIn(file, { chatId, messageId, outcome, ...(peer && { peer }) })
 }
 
 export type OwnerResets = ReturnType<typeof ownerResets>
@@ -70,40 +79,57 @@ export function ownerResets(deps: {
   store: SettledStore
   /** CLAUDE_CODE_SESSION_ID, or null when Claude Code did not name one. */
   sessionId: string | null
+  /** When this daemon started. */
+  startedAt(): number
   alive(pid: number): boolean
   read(path: string): string | null
   write(path: string, body: string): boolean
   /** True only when this call removed the file. */
   remove(path: string): boolean
 }) {
-  const { home, assistantId, store, read, write, remove } = deps
+  const { home, assistantId, sessionId, store, read, write, remove } = deps
   const dir = agentStateDir(home, assistantId)
   const pin = sessionPinPath(home, assistantId)
   const supervisor = supervisorFilePath(home, assistantId)
   const marker = restartMarkerPath(home, assistantId)
   const taken = dir && joinDir(dir, RESET_TAKEN_FILE_NAME)
+  const pendingPin = dir && joinDir(dir, PENDING_PIN_FILE_NAME)
 
+  const parsed = (path: string | null): Record<string, unknown> | null => {
+    try {
+      return JSON.parse((path && read(path)) || 'null')
+    } catch {
+      return null
+    }
+  }
   const restorePin = (asked: Pick<ResetHandoff, 'previousPin' | 'freshPin'>) => {
     if (!pin || read(pin) !== asked.freshPin) return
     if (asked.previousPin === null) remove(pin)
     else write(pin, asked.previousPin)
   }
-  const markerIsOurs = () => {
-    try {
-      return JSON.parse((marker && read(marker)) || 'null')?.reason === 'owner_reset'
-    } catch {
-      return false
-    }
+  /** A pin that names the old session again. */
+  const calledOff = (asked: ResetHandoff) => !!pin && read(pin) === asked.previousPin
+  /**
+   * Does this daemon serve the session the request asked for? Its launcher can
+   * have started it under another id than the one asked for, and names that one
+   * in the pin or, until it has stayed up, in the pending pin. A Claude Code
+   * that names no session proves itself by the time: it started afterwards.
+   */
+  const isFresh = (asked: ResetHandoff): boolean => {
+    if (sessionId === null) return deps.startedAt() >= asked.at
+    if (isOld(asked)) return false
+    return sessionId === asked.freshPin || sessionId === (pin && read(pin)?.trim()) || sessionId === parsed(pendingPin)?.sessionId
   }
+  const isOld = (asked: ResetHandoff): boolean => sessionId !== null && (sessionId === asked.sessionId || sessionId === asked.previousPin)
 
   const stage = (): 'waiting' | 'taken' | 'gone' => {
     if (marker && read(marker) !== null) return 'waiting'
     return taken && read(taken) !== null ? 'taken' : 'gone'
   }
 
-  /** Save the verdict on a command that will not run. False when it was not saved. */
-  const settle = (chatId: string, messageId: number, verdict: ResetVerdict, keep = false): boolean =>
-    store.valid(chatId, messageId) && store.update((file) => decide(file, chatId, messageId, verdict), { keep })
+  /** Save the verdict on a message nobody will get. False when it was not saved. */
+  const settle = (chatId: string, messageId: number, verdict: ResetVerdict, { keep = false, peer = false } = {}): boolean =>
+    store.valid(chatId, messageId) && store.update((file) => decide(file, chatId, messageId, verdict, peer), { keep })
 
   return {
     stage,
@@ -121,7 +147,7 @@ export function ownerResets(deps: {
       const sent = typeof sentDate === 'number' ? sentDate : typeof sentDate === 'string' ? Date.parse(sentDate) : NaN
       if (!Number.isFinite(sent) || Math.abs(now - sent) > FRESH_MS) {
         // It can never run now, saved or not.
-        settle(chatId, messageId, 'stale', true)
+        settle(chatId, messageId, 'stale', { keep: true })
         return 'stale'
       }
       const launcher = parseSupervisorFile(read(supervisor))
@@ -133,7 +159,7 @@ export function ownerResets(deps: {
       const previousPin = read(pin)
       const freshPin = freshPinnedSessionId({ path: pin, writeFile: write })
       if (!freshPin) return close('failed')
-      const handoff: ResetHandoff = { chatId, messageId, previousPin, freshPin, sessionId: deps.sessionId }
+      const handoff: ResetHandoff = { chatId, messageId, previousPin, freshPin, sessionId, at: now }
       const saved = store.update((file) => {
         decide(file, chatId, messageId, 'accepted')
         // Older commands in this chat are answered by this one.
@@ -157,27 +183,31 @@ export function ownerResets(deps: {
       return 'failed'
     },
 
-    /** The disk took no verdict, and the command is too old to try again: say so instead. */
-    owe(chatId: string, messageId: number, outcome: string): void {
-      store.update((file) => { file.owed[chatId] = { messageId, outcome } }, { keep: true })
+    /** An answer beside the verdict that is saved, or could not be. */
+    owe(owed: OwedAnswer): void {
+      store.update((file) => oweIn(file, owed), { keep: true })
+    },
+
+    /** Is the channel for another session than this one? Asked before the
+     *  channel is taken. The session that asked keeps it until it ends. */
+    awaitsAnother(): boolean {
+      store.reload()
+      const asked = store.current().handoff
+      return !!asked && !calledOff(asked) && !isFresh(asked) && !isOld(asked)
     },
 
     /**
-     * Read once per arm, before anything is delivered: the request this daemon
-     * still has to hold for, and each chat's history cutoff. A new daemon that
-     * finds neither file is the fresh session, and only then does the cutoff
-     * move. `holding` is this process saying it made the request itself. A pin
-     * that names the old session again means the request was called off.
+     * Read once per arm, before anything is delivered: the request that is not
+     * finished yet, and each chat's history cutoff. The session it asked for,
+     * with neither file left, confirms it, and only then does the cutoff move.
      */
-    resume(holding: boolean): { handoff: ResetHandoff | null; floors: Map<string, number> } {
+    resume(): { handoff: ResetHandoff | null; floors: Map<string, number> } {
       const asked = store.current().handoff
-      const inOldSession = holding ||
-        (deps.sessionId !== null && (deps.sessionId === asked?.sessionId || deps.sessionId === asked?.previousPin))
-      const calledOff = !!asked && !!pin && read(pin) === asked.previousPin
-      if (asked && stage() === 'gone' && (calledOff || !inOldSession)) {
+      const off = !!asked && calledOff(asked)
+      if (asked && stage() === 'gone' && (off || isFresh(asked))) {
         store.update((file) => {
           const chat = settledChat(file, asked.chatId)
-          if (calledOff) decide(file, asked.chatId, asked.messageId, 'cancelled')
+          if (off) decide(file, asked.chatId, asked.messageId, 'cancelled')
           else chat.floor = Math.max(chat.floor, asked.messageId)
           file.handoff = null
         }, { keep: true })
@@ -195,7 +225,7 @@ export function ownerResets(deps: {
      */
     cancel(asked: ResetHandoff): boolean {
       const at = stage()
-      if (at === 'waiting' && markerIsOurs() && !remove(marker!)) return false
+      if (at === 'waiting' && parsed(marker)?.reason === 'owner_reset' && !remove(marker!)) return false
       if (at === 'taken' && !remove(taken!)) return false
       restorePin(asked)
       store.update((file) => {

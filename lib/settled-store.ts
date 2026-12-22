@@ -15,8 +15,8 @@ import { agentStateDir } from './update-readiness.ts'
  * Saved BEFORE the act or the post: a restart can end this process at any
  * moment. A text is saved by its hash until the server has given its row an id.
  *
- * An answer the owner has not been given yet is `owed`, beside its verdict and
- * in the same write, until its post succeeds.
+ * An answer nobody has been given yet is `owed`, beside its verdict and in the
+ * same write, until its post succeeds. Each message has its own.
  *
  * Keyed by chat: a guest's message can never settle one in the owner's chat.
  * A missing or broken file reads as empty. Nothing here throws.
@@ -34,11 +34,16 @@ export interface ResetHandoff {
   freshPin: string
   /** The session that asked, as Claude Code names it to its own daemon. */
   sessionId: string | null
+  /** When it was accepted. */
+  at: number
 }
 
 export interface OwedAnswer {
+  chatId: string
   messageId: number
   outcome: string
+  /** Another agent asked, so the answer is a reply to that very message. */
+  peer?: true
 }
 
 export interface SettledChat {
@@ -55,7 +60,7 @@ export interface SettledChat {
 export interface SettledFile {
   chats: Record<string, SettledChat>
   handoff: ResetHandoff | null
-  owed: Record<string, OwedAnswer>
+  owed: OwedAnswer[]
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -66,7 +71,7 @@ const textOf = (value: unknown): string | null => (typeof value === 'string' && 
 const hashOf = (text: string): string => createHash('sha256').update(text.trim()).digest('hex').slice(0, 32)
 
 function parse(raw: string | null): SettledFile {
-  const file: SettledFile = { chats: {}, handoff: null, owed: {} }
+  const file: SettledFile = { chats: {}, handoff: null, owed: [] }
   let body: unknown
   try {
     body = JSON.parse(raw ?? 'null')
@@ -84,9 +89,11 @@ function parse(raw: string | null): SettledFile {
       said: Array.isArray(chat.said) ? chat.said.filter((hash): hash is string => typeof hash === 'string') : [],
     }
   }
-  for (const [chatId, owed] of Object.entries(isRecord(body.owed) ? body.owed : {})) {
-    if (!CHAT_ID.test(chatId) || !isRecord(owed) || !messageIdOf(owed.messageId) || !textOf(owed.outcome)) continue
-    file.owed[chatId] = { messageId: messageIdOf(owed.messageId), outcome: String(owed.outcome) }
+  for (const owed of Array.isArray(body.owed) ? body.owed : []) {
+    if (!isRecord(owed) || !CHAT_ID.test(String(owed.chatId)) || !messageIdOf(owed.messageId) || !textOf(owed.outcome)) continue
+    oweIn(file, {
+      chatId: String(owed.chatId), messageId: messageIdOf(owed.messageId), outcome: String(owed.outcome), ...(owed.peer === true && { peer: true }),
+    })
   }
   const asked = body.handoff
   if (isRecord(asked) && CHAT_ID.test(String(asked.chatId)) && messageIdOf(asked.messageId) && textOf(asked.freshPin)) {
@@ -96,6 +103,7 @@ function parse(raw: string | null): SettledFile {
       previousPin: textOf(asked.previousPin),
       freshPin: String(asked.freshPin),
       sessionId: textOf(asked.sessionId),
+      at: messageIdOf(asked.at),
     }
   }
   return file
@@ -115,6 +123,11 @@ export function settleIn(file: SettledFile, chatId: string, messageId: number, v
     chat.through = Math.max(chat.through, id)
     delete chat.messages[id]
   }
+}
+
+/** An answer to post. A later one about the same message takes its place. */
+export function oweIn(file: SettledFile, owed: OwedAnswer): void {
+  file.owed = [...file.owed.filter((other) => other.chatId !== owed.chatId || other.messageId !== owed.messageId), owed]
 }
 
 export type SettledStore = ReturnType<typeof settledStore>
@@ -193,13 +206,11 @@ export function settledStore(deps: {
       const chat = file.chats[chatId]
       return !!chat && (chat.messages[messageId] === 'said' || (typeof text === 'string' && chat.said.includes(hashOf(text))))
     },
-    owed: (): Array<OwedAnswer & { chatId: string }> =>
-      Object.entries(file.owed).map(([chatId, owed]) => ({ chatId, ...owed })),
-    /** The owner has it. A later verdict's answer stays owed. */
-    told(chatId: string, messageId: number, outcome: string): void {
-      const owed = file.owed[chatId]
-      if (owed?.messageId !== messageId || owed.outcome !== outcome) return
-      update((next) => { delete next.owed[chatId] }, { keep: true })
+    owed: (): readonly OwedAnswer[] => file.owed,
+    /** They have it. A later answer about the same message stays owed. */
+    told({ chatId, messageId, outcome }: OwedAnswer): void {
+      const given = (owed: OwedAnswer) => owed.chatId === chatId && owed.messageId === messageId && owed.outcome === outcome
+      if (file.owed.some(given)) update((next) => { next.owed = next.owed.filter((owed) => !given(owed)) }, { keep: true })
     },
   }
 }

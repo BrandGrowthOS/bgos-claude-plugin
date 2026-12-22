@@ -181,10 +181,12 @@ const wsStart = source.indexOf("  realtimeSocket.on('voice_task_dispatch', whenA
 const wsSource = source.slice(wsStart, source.indexOf('  // One-click updates:', wsStart))
 const completeStart = source.indexOf("    case 'complete_voice_task': {")
 const completeSource = source.slice(completeStart, source.indexOf("    case 'voice_consult_reply': {", completeStart))
+const reportStart = source.indexOf('async function reportVoiceTask(')
+const reportSource = source.slice(reportStart, source.indexOf('\n}\n', reportStart) + 3)
 
 test('the backend stamped dispatch event allows schedule and boards only inside that task, with every other card held outside', async (t) => {
   assert.ok(wsStart > 0 && wsSource.includes('voiceDispatchActor('), 'the voice_task_dispatch handler of server.ts was found')
-  assert.ok(completeStart > 0 && completeSource.includes('privateTurns.endDispatch(taskId)'), 'complete_voice_task of server.ts was found')
+  assert.ok(completeStart > 0 && completeSource.includes('reportVoiceTask(taskId') && reportSource.includes('privateTurns.endDispatch(taskId)'),'complete_voice_task of server.ts was found')
   const stamp = dispatchWire.eventMeta.payload
   const owner: string = stamp.actingUserId
   const agent = String(dispatchWire.assistant_id)
@@ -249,7 +251,7 @@ test('the backend stamped dispatch event allows schedule and boards only inside 
     })
   }
   const posted: Array<{ path: string; body: unknown }> = []
-  const completeTask = (taskId: string) => execute(`return (async () => { switch(name) { ${completeSource} } })();`, {
+  const completeTask = (taskId: string) => execute(`${reportSource}\nreturn (async () => { switch(name) { ${completeSource} } })();`, {
     name: 'complete_voice_task', rawArgs: { task_id: taskId, result: 'Done. The invoice is on Today.' },
     privateTurns, quietTurns, publishBrowserPrivateTurn: () => {},
     bgosPost: async (path: string, body: unknown) => { posted.push({ path, body }); return { ok: true } },

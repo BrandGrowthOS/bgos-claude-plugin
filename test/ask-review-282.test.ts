@@ -60,6 +60,8 @@ interface Row {
 function rig(opts: { lockHeld?: boolean; live?: number[]; handedOn?: number[]; chatKnown?: boolean; filePath?: string; httpTimeoutMs?: number; channelLoaded?: boolean | null } = {}) {
   const source = [
     lift('async function readAskGroup('),
+    lift('function askAnswersResult('),
+    lift('function askCompleteResult('),
     lift('function announceCompleteAsks('),
     lift('async function retireOrphanAskRows('),
     lift('function refreshAskTracker('),
@@ -200,6 +202,9 @@ function rig(opts: { lockHeld?: boolean; live?: number[]; handedOn?: number[]; c
     noteLaneMisroute: () => {},
     askDelivering,
     trackMessageOperation: (op: () => Promise<unknown>) => op(),
+    // No /new is pending here (test/session-gate.daemon.test.ts has that).
+    ownerResetPending: () => false,
+    gateAnswer: () => 'go',
     // deliverToSession sends through the same double (0.86.20, test/helpers/channel-notify.ts).
     get deliverToSession(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
     mcp: {

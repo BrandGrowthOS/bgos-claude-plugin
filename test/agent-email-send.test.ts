@@ -1765,6 +1765,7 @@ async function relayRun(t: any, f: ReturnType<typeof fixture>, over: Record<stri
     // The reservation the relay asks before it records a grant, and the
     // once per request pairing notice (lib/permission-request-ids.ts).
     permissionBehaviorToSend: idsNs.permissionBehaviorToSend,
+    allowsTooLate: () => false,
     permissionRequestIds: idsNs.createPermissionRequestIds(),
     pairingNoticeSaid: new WeakSet(),
     bgosPost: async (path: string, body: Record<string, any>) => {
@@ -2950,8 +2951,8 @@ test('server.ts, run, control, 70f1898b: a share recipient\'s message before the
 test('server.ts notes a meeting invitation with the tracker too: it carries the room\'s earlier words, and the card carries its tag', () => {
   const handler = serverSlice("realtimeSocket.on('meeting_invitation'", "realtimeSocket.on('meeting_message'")
   // Noted inside its builder since 0.86.20, so the tracker hears it when the card really goes out.
-  assert.match(handler, /void trackMessageOperation\(\(\) => deliverToSession\(\(\) => \{\n(?:\s*\/\/[^\n]*\n)?\s*const untracked = privateTurns\.noteUntracked\(\{ chatId: [^\n]*\}\)\n\s*return \{ \.\.\.invitation, content: invitation\.content \+ untracked \}\n/)
-  assert.match(handler, /const invitation = \{\n\s*content:\n\s*`\[meeting_invitation\][\s\S]*?historyBlock,\n/)
+  assert.match(handler, /void trackMessageOperation\(\(\) => deliverToSession\(\(\) => \{\n(?:\s*\/\/[^\n]*\n)?\s*const untracked = privateTurns\.noteUntracked\(\{ chatId: [^\n]*\}\)\n\s*return \(\{\n\s*content:\n\s*`\[meeting_invitation\]/)
+  assert.match(handler, /historyBlock \+\n\s*untracked,\n/)
 })
 
 test('server.ts notes every button tap announced to the session with its tapper (70f1898b, review): someone else\'s tap asks the owner before email_send sends', () => {

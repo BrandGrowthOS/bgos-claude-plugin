@@ -317,13 +317,13 @@ test('server: every channel card goes through the one choke point, built when se
 /** The gate and the send behind it, out of server.ts. No /new is pending here (test/session-gate.test.ts holds that). */
 const deliverStart = source.indexOf('async function deliverToSession(')
 const deliverSource = source.slice(deliverStart, source.indexOf('\n}\n', source.indexOf('function channelNotify(', deliverStart)) + 3)
-const openGate = { inputGate: { ask: () => 'go' }, humanMessageEdits: { isDeleted: () => false } }
+const openGate = { gateAnswer: () => 'go', waitingCards: new Set(), humanMessageEdits: { isDeleted: () => false } }
 
 test('server: the real gate hands a granted wake\'s grant to the hold, so the wake opens its run (F4 A)', async () => {
   const { runs } = rig()
   const sent: string[] = []
   const mcp = { notification: holdChannelCardsDuringGrantedRun(runs, async (n: { params: { content: string } }) => { sent.push(n.params.content) }) }
-  const deliverToSession = execute(deliverSource + '\nreturn (card, how) => deliverToSession(card, { only: "session", ...how });', {
+  const deliverToSession = execute(deliverSource + '\nreturn (card, how) => deliverToSession(card, { only: "notice", ...how });', {
     mcp, ...brain, ...openGate, otherProviderSender, USER_ID: OWNER, process: { env: {} },
   })
   const grant = grantAt(FIRED + 60_000)
@@ -471,8 +471,6 @@ test('provider gate: every channel builder delivers its card or sends one refusa
   const file = ts.createSourceFile('server.ts', source, ts.ScriptTarget.ES2022, true)
   const calls: ts.CallExpression[] = []
   function collect(node: ts.Node) {
-    // The gate offers a held card to itself again, with the same options.
-    if (ts.isFunctionDeclaration(node) && node.name?.text === 'deliverToSession') return
     if (ts.isCallExpression(node) && node.expression.getText() === 'deliverToSession') calls.push(node)
     ts.forEachChild(node, collect)
   }
@@ -489,11 +487,10 @@ test('provider gate: every channel builder delivers its card or sends one refusa
     wsMessage: peer(), wsActor: null, wsGrant: null, wsSenderType: 'agent',
     editMessage: message(4, {}), edited: { chatId, raw: {} }, steerPlan: null,
     answer: { tapperUserId: null }, readTapperUserId,
-    ask: { chatId }, askTracker: { otherAnswerer: () => null }, ownerAnswered: false,
+    ask: { chatId, questions: [{ messageId: 1 }] }, askTracker: { otherAnswerer: () => null }, ownerAnswered: false,
     card: { meta: { chat_id: chatId, user_id: OWNER, sender_relationship: 'owner' } },
     consult: { chatId, actor: null }, dispatch: null, dispatchActor: null, meta: {}, content: '', text: '',
-    mm: { id: 9 }, row: { id: 9 }, wsFromHuman: true, record: { content: '', meta: { user_id: OWNER } },
-    notice: { content: '', meta: {} }, event: { content: '', meta: {} }, invitation: { content: '', meta: {} },
+    mm: { id: 9 }, row: { id: 9 }, wsFromHuman: true,
     quietCardOf, voiceQuietCard, privateActor, privateSenderUserId,
   }
   const failures: string[] = []
@@ -514,14 +511,13 @@ test('provider gate: every channel builder delivers its card or sends one refusa
     payload: { answeredByUserId: MEMBER, senderUserId: MEMBER },
     answer: { tapperUserId: MEMBER }, askTracker: { otherAnswerer: () => MEMBER },
     pollMessage: guest, pollSenderType: 'user', streamMessage: peer(43), wsMessage: guest, editMessage: guest,
-    record: { content: '', meta: { user_id: MEMBER } },
   }
   for (const call of calls) {
     const line = file.getLineAndCharacterOfPosition(call.getStart()).line + 1
     const options = call.arguments[1]?.getText() ?? '{}'
     await check(`server.ts:${line}`, execute(`return (${options})`, bindings))
-    // The same tap, answer, message, edit or replayed card, this time with someone else's stamp.
-    if (call.getText().includes('privateTapCardNoting(') || options.includes('message:') || options.includes('record.meta')) {
+    // The same tap, answer, message or edit, this time with someone else's stamp.
+    if (call.getText().includes('privateTapCardNoting(') || options.includes('message:')) {
       await check(`guest at server.ts:${line}`, execute(`return (${options})`, otherSender), true)
     }
   }

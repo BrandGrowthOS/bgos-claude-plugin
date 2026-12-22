@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { SETTLED_PER_CHAT, settledStore } from '../lib/settled-store.ts'
+import { oweIn, SETTLED_PER_CHAT, settledStore } from '../lib/settled-store.ts'
 
 const SERVER = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
 const path = '/home/test/.bgos-agent/42/settled.json'
@@ -116,7 +116,7 @@ test('a disk that cannot save keeps this run right, and the next write saves it 
   disk.full = true
   assert.equal(store.note('501', 1, 'login_code'), false)
   assert.equal(store.has('501', 1), true)
-  assert.equal(store.update((next) => { next.owed['501'] = { messageId: 1, outcome: 'stale' } }), false)
+  assert.equal(store.update((next) => oweIn(next, { chatId: '501', messageId: 1, outcome: 'stale' })), false)
   assert.deepEqual(store.owed(), [], 'a change that must be saved did not happen')
   assert.equal(daemon().has('501', 1), false)
   disk.full = false
@@ -126,7 +126,7 @@ test('a disk that cannot save keeps this run right, and the next write saves it 
 
 test('a broken file reads as empty and is written whole again', () => {
   for (const body of ['', '{', 'null', '[]', '7', '{"chats":7,"owed":7,"handoff":7}',
-    '{"chats":{"501":null,"x":{"messages":{"1":"ran"}}},"owed":{"501":{"messageId":"1","outcome":"stale"},"x":{"messageId":1,"outcome":"stale"}},"handoff":{"chatId":"501"}}',
+    '{"chats":{"501":null,"x":{"messages":{"1":"ran"}}},"owed":[null,7,{"chatId":"501","messageId":"1","outcome":"stale"},{"chatId":"x","messageId":1,"outcome":"stale"},{"chatId":"501","messageId":1}],"handoff":{"chatId":"501"}}',
     '{"chats":{"501":{"through":"9","messages":{"1":7},"said":[7,null]}}}']) {
     const { files, daemon } = rig()
     files.set(path, body)
@@ -152,16 +152,20 @@ test('a daemon that takes the channel back reads what the last holder wrote, and
   assert.equal(mine.has('501', 1), true)
 })
 
-test('an answer is owed until its own verdict was told', () => {
+test('each message has an answer of its own, owed until that very one was told', () => {
   const { daemon } = rig()
   const store = daemon()
-  store.update((next) => { next.owed['501'] = { messageId: 900, outcome: 'cancelled' } })
-  assert.deepEqual(daemon().owed(), [{ chatId: '501', messageId: 900, outcome: 'cancelled' }])
-  store.told('501', 900, 'restarting')
-  store.told('501', 899, 'cancelled')
-  store.told('777', 900, 'cancelled')
-  assert.equal(store.owed().length, 1, 'the earlier answer to the same /new does not count for this one')
-  store.told('501', 900, 'cancelled')
+  const cancelled = { chatId: '501', messageId: 900, outcome: 'cancelled' }
+  const line = { chatId: '501', messageId: 901, outcome: 'starting', peer: true as const }
+  for (const owed of [{ ...cancelled, outcome: 'restarting' }, line, cancelled]) store.update((next) => oweIn(next, owed))
+  assert.deepEqual(daemon().owed(), [line, cancelled], 'a later answer about one message takes its place')
+  store.told({ ...cancelled, outcome: 'restarting' })
+  store.told({ ...cancelled, messageId: 899 })
+  store.told({ ...cancelled, chatId: '777' })
+  assert.equal(store.owed().length, 2, 'the earlier answer to the same /new does not count for this one')
+  store.told(cancelled)
+  assert.deepEqual(daemon().owed(), [line])
+  store.told(line)
   assert.deepEqual(daemon().owed(), [])
 })
 

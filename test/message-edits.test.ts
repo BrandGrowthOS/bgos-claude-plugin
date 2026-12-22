@@ -959,19 +959,6 @@ test('review R1: two trackers distinguish the same old text replay from an autho
   assert.deepEqual(await run('B'), ['A', 'B', 'C', 'B'], 'tracker two receives a genuine revert to B')
 })
 
-test('a row that is read again is an edit only when its words changed and it is not older', () => {
-  const makeView = (text: string, more: Record<string, unknown> = {}) => streamApply.viewStreamMessage({ seq: 1, kind: 'message_edited', chatId: Number(CHAT), messageId: 9001, payload: { ...frame(text), ...more } }, ASSISTANT_ID)!
-  const at = (minute: number) => ({ editedAt: `2026-10-05T10:0${minute}:00.000Z` })
-  const edits = new streamApply.HumanMessageEdits()
-  assert.equal(edits.rewrites(makeView('A')), false, 'nobody was handed this message')
-  edits.rememberOriginal(makeView('A', { ...at(5), revision: 5 }), Promise.resolve())
-  assert.equal(edits.rewrites(makeView('A', { ...at(6), revision: 6 })), false, 'the words are the same')
-  assert.equal(edits.rewrites(makeView('B', { ...at(6), revision: 6 })), true)
-  assert.equal(edits.rewrites(makeView('B')), true, 'a row that names no version is judged by the delivery itself')
-  assert.equal(edits.rewrites(makeView('B', at(4))), false, 'an older time')
-  assert.equal(edits.rewrites(makeView('B', { revision: 4 })), false, 'an older revision')
-})
-
 test('review R1: a stale unversioned poll snapshot fetched after C is authoritatively reconciled', async () => {
   const h = harness()
   await h.socket('A')
