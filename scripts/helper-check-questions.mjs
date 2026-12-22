@@ -33,13 +33,14 @@ const TOKENS = /\x1b\[[0-9:;<=>?]*[ -/]*[@-~]|\x1b[P\]X^_][^\x07\x1b]*(?:\x07|\x
 /**
  * The screen a person sees after `raw` was written to an empty terminal: its rows, without the blank ones at the top
  * and at the end and without spaces at the end of a row. It knows what Claude Code's screens use (text, cursor moves,
- * erasing, the alternate screen) and takes every character as one column wide.
+ * erasing, the alternate screen), rows moved as a block and a full reset, and takes every character as one column wide.
  * @param {string} raw
  * @param {readonly number[]} size columns, rows
  */
 export function screenRows(raw, [cols, rows]) {
   const blank = () => Array(cols).fill(' ')
-  let grid = Array.from({ length: rows }, blank)
+  const blanks = (n = rows) => Array.from({ length: Math.min(rows, n) }, blank)
+  let grid = blanks()
   let r = 0
   let c = 0
   let kept = [0, 0]
@@ -57,13 +58,15 @@ export function screenRows(raw, [cols, rows]) {
   }
   const control = (args, kind) => {
     if (/^[<=>?]/.test(args)) {
-      if (args === '?1049' && kind === 'h') {
-        away ??= { grid, at: [r, c] }
-        grid = Array.from({ length: rows }, blank)
-        ;[r, c] = [0, 0]
-      } else if (args === '?1049' && kind === 'l' && away) {
-        ;({ grid } = away)
-        ;[r, c] = away.at
+      // The switch to the other screen and back (1049, or its older names), and the width of 132 columns, which empties the screen.
+      const mode = args[0] === '?' && 'hl'.includes(kind) ? args.slice(1).split(';').findLast((one) => ['3', '47', '1047', '1049'].includes(one)) : undefined
+      if (mode === '3' || (mode && kind === 'h')) {
+        if (mode !== '3') away ??= { grid, at: [r, c] }
+        grid = blanks()
+        if (mode === '3' || mode === '1049') [r, c] = [0, 0]
+      } else if (mode && away) {
+        grid = away.grid
+        if (mode === '1049') [r, c] = away.at
         away = null
       }
       return
@@ -79,6 +82,10 @@ export function screenRows(raw, [cols, rows]) {
     else if (kind === 'G') c = Math.min(cols, n) - 1
     else if (kind === 'd') r = Math.min(rows, n) - 1
     else if (kind === 'H' || kind === 'f') [r, c] = [Math.min(rows, n) - 1, Math.min(cols, Math.max(1, p[1] || 1)) - 1]
+    else if (kind === 'S') grid = [...grid.slice(n), ...blanks(n)]
+    else if (kind === 'T') grid = [...blanks(n), ...grid].slice(0, rows)
+    else if (kind === 'L') grid = [...grid.slice(0, r), ...blanks(n), ...grid.slice(r)].slice(0, rows)
+    else if (kind === 'M') grid = [...grid.slice(0, r), ...grid.slice(r + n), ...blanks(n)].slice(0, rows)
     else if (kind === 'X') erase(r, c, c + n)
     else if (kind === 'K') erase(r, p[0] ? 0 : c, p[0] === 1 ? c + 1 : cols)
     // 3 J erases only what scrolled away above the screen.
@@ -90,6 +97,7 @@ export function screenRows(raw, [cols, rows]) {
   for (const token of String(raw).match(TOKENS) ?? []) {
     const m = /^\x1b\[([0-9:;<=>?]*)[ -/]*([@-~])$/.exec(token)
     if (m) control(m[1], m[2])
+    else if (token === '\x1bc') [grid, r, c, kept, away] = [blanks(), 0, 0, [0, 0], null]
     else if (token === '\x1b7') kept = [r, c]
     else if (token === '\x1b8') [r, c] = kept
     else if (token === '\r') c = 0

@@ -4,8 +4,8 @@
  * The helper presses one Enter on the gate, and one more on the question an agent is asked that comes back to a long,
  * old chat: "Resume from summary" on a session that is big, "Resume this conversation?" on one that would use much of
  * the usage limit. All three were recorded on Linux with Claude Code 2.1.351 to 2.1.355 (test/fixtures). It presses
- * only on a screen that reads the recorded words whole: the heading, the marker on the row Enter is for, the other
- * option under it, the footer last.
+ * only on a screen that reads the recorded words whole: the heading, for an old chat question every word under it, the
+ * marker on the row Enter is for, the other option under it, the footer last.
  *
  * Nothing here starts PowerShell. The helper's own words and patterns are read out of the .ps1, and the question
  * screens are the recorded paints laid out by the check's terminal model (scripts/helper-check-questions.mjs
@@ -19,14 +19,16 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
+import * as checkModule from '../scripts/helper-check.mjs'
 import * as questionsModule from '../scripts/helper-check-questions.mjs'
 import { hostileFrames } from './helpers/hostile-frames'
 import { oldChatFrames, type Start } from './helpers/old-chat-frames'
 
 type Piece = { t: number; text: string }
 type Walk = { version: string; question: 'summary' | 'conversation'; afterWarning: boolean; asksAt: number; size: number[]; keys: string[]; parts: Piece[][] }
-type Form = { name: string; keep: string; next: string; under: string; heading: string }
+type Form = { name: string; keep: string; next: string; under: string; heading: string; says?: string; foot?: string }
 
+const { readQuestions }: any = checkModule
 const { screenRows, paintedBy }: any = questionsModule
 const src = readFileSync(new URL('../bin/win32-accept-dev-channels.ps1', import.meta.url), 'utf8')
 /** The helper without its comments. */
@@ -35,6 +37,8 @@ const code = src
   .filter((line) => !line.trimStart().startsWith('#'))
   .join('\n')
 const oldChat: Record<string, Walk> = JSON.parse(readFileSync(new URL('./fixtures/old-chat-questions.json', import.meta.url), 'utf8')).starts
+/** The same questions on chats of other ages and sizes. */
+const oldNumbers: Record<string, Walk & { share?: string }> = JSON.parse(readFileSync(new URL('./fixtures/old-chat-numbers.json', import.meta.url), 'utf8')).starts
 const checkStarts: Record<string, Walk> = JSON.parse(readFileSync(new URL('./fixtures/helper-check-questions.json', import.meta.url), 'utf8')).starts
 const gateStarts: Record<string, Walk> = JSON.parse(readFileSync(new URL('./fixtures/gate-starts.json', import.meta.url), 'utf8')).starts
 const afterWarning = Object.entries(oldChat).filter(([, walk]) => walk.afterWarning)
@@ -54,16 +58,19 @@ function quoted(text: string, before: string): string {
   return text.slice(from, text.indexOf("'", from))
 }
 
-const ROWS_RE = new RegExp(quoted(body('ScreenRows'), '[regex]::Replace($line, '), 'g')
+/** What ScreenRows takes for a blank: every sign but plain letters and the marker, and for the old chat watch only real blanks and frames. */
+const ROWS_RE = new RegExp(quoted(body('ScreenRows'), '[string]$blank = '), 'g')
+const SIGNS_RE = new RegExp(quoted(body('AnswerOldChat'), 'ScreenRows (ScreenText) '), 'g')
 const FOOT_RE = new RegExp(quoted(body('QuestionShown'), '-cnotmatch '))
 const MARK_RE = new RegExp(quoted(body('QuestionShown'), '-cmatch '))
 const STRIP_RE = new RegExp(quoted(body('QuestionShown'), '-creplace '))
-const FORMS: Form[] = [...code.matchAll(/@\{ name = '([^']*)'; keep = '([^']*)'; next = '([^']*)'; under = '((?:[^']|'')*)'; heading = '([^']*)' \}/g)].map((m) => ({
+const FORMS: Form[] = [...code.matchAll(/@\{ name = '([^']*)'; keep = '([^']*)'; next = '([^']*)'; under = '((?:[^']|'')*)'; heading = '([^']*)'(?:; says = '([^']*)'; foot = '([^']*)')? \}/g)].map((m) => ({
   name: m[1]!,
   keep: m[2]!,
   next: m[3]!,
   under: m[4]!.replaceAll("''", "'"),
   heading: m[5]!,
+  ...(m[6] ? { says: m[6], foot: m[7]! } : {}),
 }))
 /** How long the helper watches for the old chat question, and how long for the gate: its own defaults. */
 const WATCH_SECONDS = Number(/\[int\]\$OldChatSeconds = (\d+)/.exec(code)?.[1])
@@ -77,7 +84,7 @@ function screenText(raw: string, size: number[], toCursor = false): string[] {
   return lines.slice(Math.max(0, at - 40), toCursor ? at + 1 : undefined)
 }
 /** The helper's ScreenRows: what a console's rows read as. */
-const consoleRows = (rows: string[]) => rows.map((row) => row.replace(ROWS_RE, ' ').trim()).filter(Boolean)
+const consoleRows = (rows: string[], blank = ROWS_RE) => rows.map((row) => row.replace(blank, ' ').trim()).filter(Boolean)
 /** The last row the marker opens, as QuestionShown finds it, or -1. */
 function lastMarked(rows: string[]): number {
   let at = -1
@@ -104,7 +111,11 @@ function questionShown(rows: string[]): string {
       if (new RegExp(`^${form.heading}$`).test(rows[i]!)) from = i
     }
     if (from < 0) continue
-    if (form.name !== 'channels' && /credit|charge/i.test(rows.slice(from, at + 1).join(' '))) continue
+    if (form.says) {
+      const top = Math.max(0, from - 1)
+      if (!new RegExp(`^(${form.says.replaceAll(' ', '[ \\n]')})$`).test(rows.slice(top, at).join('\n'))) continue
+      if (!new RegExp(`^(${form.foot})$`).test(rows[n - 1]!)) continue
+    }
     return form.name
   }
   return ''
@@ -131,11 +142,12 @@ function answerOldChat(look: (ms: number, enters: number) => Look): { enters: nu
   const done = () => ({ enters, log, ms })
   let gone = false
   let seen = ''
+  let other = false
   while (ms < until) {
     ms += 500
     const now = look(ms, enters.length)
     if (now.running === false) return done()
-    const rows = consoleRows(now.rows)
+    const rows = consoleRows(now.rows, SIGNS_RE)
     const form = questionShown(rows)
     if (form === 'channels') {
       if (gone) {
@@ -148,6 +160,7 @@ function answerOldChat(look: (ms: number, enters: number) => Look): { enters: nu
     if (!form) {
       seen = ''
       if (rows.length && rows[rows.length - 1]!.includes('bypass permissions on')) return done()
+      other = rows.length > 0 && FOOT_RE.test(rows[rows.length - 1]!)
       continue
     }
     if (form !== seen) {
@@ -158,24 +171,35 @@ function answerOldChat(look: (ms: number, enters: number) => Look): { enters: nu
     log.push(`old chat answered: ${form}`)
     return done()
   }
-  log.push(`old chat: none answered in ${WATCH_SECONDS} s`)
+  log.push(other ? OTHER_WORDS : `old chat: none answered in ${WATCH_SECONDS} s`)
   return done()
 }
+/** The log's one line on a question that is left standing: an old chat question that names a price, say. */
+const OTHER_WORDS = 'old chat: a question is on screen that HOAI does not answer by itself. It may cost money, so nothing was pressed'
 
+/** The gate block does not know what stood on the first screen when it only sees the way back to it. A console does. */
+const NOT_HERE = /the way back from another screen nobody saw/
 /** The console's lines once a whole start is painted, as the helper reads them. */
 const screenOf = (start: Start) => screenText(paintedBy(start.parts), start.size)
-/** The console rows a start shows once part `n` is painted, or a part painted only up to its piece `upTo`. */
+/** The console rows a start shows once part `n` is painted, or a part painted only up to its piece `upTo`, as the old chat
+ *  watch reads them, every sign kept. The loop on the gate reads them with fewer signs (answerGate). */
 function shown(walk: Walk, n: number, upTo?: number): string[] {
   const parts = upTo === undefined ? walk.parts : [...walk.parts.slice(0, n), walk.parts[n]!.slice(0, upTo)]
-  return consoleRows(screenText(paintedBy(parts, n), walk.size))
+  return consoleRows(screenText(paintedBy(parts, n), walk.size), SIGNS_RE)
 }
 
 test('the helper reads the gate and the two old chat forms of the recordings, and every word it matches is read out of the helper itself', () => {
+  // What an old chat question may say is one list, the gate block's (lib/gate-block.tcl, WHAT IT SAYS): the helper holds the same text.
+  const table: { name: string; says: string; ends: string }[] = readQuestions(readFileSync(new URL('../lib/gate-block.tcl', import.meta.url), 'utf8'))
+  const says = (name: string) => table.find((row) => row.name === name)!.says
+  // What stands between the options and the footer is `under` here.
+  const foot = (name: string) => /\[Ee\]nter to confirm.*$/.exec(table.find((row) => row.name === name)!.ends)![0]
   assert.deepEqual(FORMS, [
     { name: 'channels', keep: '1. I am using this for local development', next: '2. Exit', under: '2. Exit', heading: 'WARNING: Loading development channels' },
-    { name: 'summary', keep: '1. Resume from summary (instant, recommended)', next: '2. Resume full session as-is', under: "2. Resume full session as-is 3. Don't ask again", heading: String.raw`This session is .+ old and .+ tokens\.` },
-    { name: 'conversation', keep: '1. Resume', next: '2. Start a new conversation', under: '2. Start a new conversation Claude can look this one up if you refer to it later', heading: String.raw`Resume this conversation\?` },
+    { name: 'summary', keep: '1. Resume from summary (instant, recommended)', next: '2. Resume full session as-is', under: "2. Resume full session as-is 3. Don't ask again", heading: String.raw`This session is .+ old and .+ tokens\.`, says: says('resume'), foot: foot('resume') },
+    { name: 'conversation', keep: '1. Resume', next: '2. Start a new conversation', under: '2. Start a new conversation Claude can look this one up if you refer to it later', heading: String.raw`Resume this conversation\?`, says: says('conversation'), foot: foot('conversation') },
   ])
+  assert.deepEqual(FORMS.map((form) => form.foot), [undefined, String.raw`[Ee]nter to confirm(?: \u00b7 [Ee]sc to (?:cancel|resume))?`, String.raw`[Ee]nter to confirm(?: \u00b7 [Ee]sc to (?:cancel|resume))?`])
   assert.equal(String(FOOT_RE), String(/^[Ee]nter to confirm( |$)/))
   assert.equal(String(MARK_RE), String(/^(\u276f|>)( |$)/))
   for (const [name, walk] of afterWarning) {
@@ -199,7 +223,7 @@ test('the helper reads to the bottom of the window: Claude Code leaves the curso
   for (const [name, walk] of [...Object.entries(oldChat), ...Object.entries(gateStarts)]) {
     for (let n = 0; n < walk.parts.length; n++) {
       const raw = paintedBy(walk.parts, n)
-      const [whole, cut] = [consoleRows(screenText(raw, walk.size)), consoleRows(screenText(raw, walk.size, true))]
+      const [whole, cut] = [consoleRows(screenText(raw, walk.size), SIGNS_RE), consoleRows(screenText(raw, walk.size, true), SIGNS_RE)]
       assert.ok(cut.length < whole.length, `${name}, part ${n}: the last row is under the cursor`)
       assert.match(cut.at(-1)!, MARK_RE, `${name}, part ${n}: the cursor is on the marked row`)
       // A read that stops at the cursor sees no footer, so it answers none of them, and it never sees a session's either.
@@ -340,9 +364,12 @@ test('the helper decides every frame the gate block is tested on as the gate blo
     assert.equal(questionShown(rows) !== '', wanted, `${frame.name}: ${rows.slice(-6).join(' | ')}`)
   }
   // The screens no key may go to (test/fixtures/hostile-screens.json): none of them reads as the gate or as an old chat question.
-  const hostile = hostileFrames()
-  assert.ok(hostile.length >= 130, `${hostile.length} screens`)
-  for (const frame of hostile) assert.equal(questionShown(consoleRows(screenOf(frame.start))), '', frame.name)
+  // One of them is no other screen here: the helper reads the console itself, so what a stray way back leaves there is up.
+  const hostile = hostileFrames().filter((frame) => !NOT_HERE.test(frame.name))
+  assert.ok(hostile.length >= 180, `${hostile.length} screens`)
+  for (const frame of hostile) assert.equal(questionShown(consoleRows(screenOf(frame.start), SIGNS_RE)), '', frame.name)
+  // The gate is read without its signs, so a sign beside an old chat question is seen by the old chat watch alone: the gate loop answers no such question.
+  for (const frame of hostile) assert.notEqual(questionShown(consoleRows(screenOf(frame.start))), 'channels', frame.name)
 })
 
 test('the watch presses one Enter, on the second look in a row, and is over: a question that stays on the screen gets no second one', () => {
@@ -355,14 +382,19 @@ test('the watch presses one Enter, on the second look in a row, and is over: a q
 
 test('any other screen once the gate is gone gets no Enter for the whole watch, which ends after a minute with its line in the log', () => {
   assert.equal(WATCH_SECONDS, 60)
-  const others = [...hostileFrames(), ...oldChatFrames().filter((frame) => frame.key === null && !frame.name.startsWith('the question under a session that is up'))]
+  const others = [...hostileFrames().filter((frame) => !NOT_HERE.test(frame.name)), ...oldChatFrames().filter((frame) => frame.key === null && !frame.name.startsWith('the question under a session that is up'))]
   assert.ok(others.length > 160)
+  const told: Record<string, number> = {}
   for (const frame of others) {
     const rows = screenOf(frame.start)
-    // The one that ends in a running session's own footer: the watch is over at once.
-    const session = /bypass permissions on/.test(consoleRows(rows).at(-1) ?? '')
-    assert.deepEqual(answerOldChat(() => ({ rows })), session ? { enters: [], log: [], ms: 500 } : { enters: [], log: ['old chat: none answered in 60 s'], ms: 60_000 }, frame.name)
+    const last = consoleRows(rows).at(-1) ?? ''
+    // The one that ends in a running session's own footer: the watch is over at once. A question left standing is told in plain words.
+    const session = /bypass permissions on/.test(last)
+    const line = FOOT_RE.test(last) ? OTHER_WORDS : 'old chat: none answered in 60 s'
+    assert.deepEqual(answerOldChat(() => ({ rows })), session ? { enters: [], log: [], ms: 500 } : { enters: [], log: [line], ms: 60_000 }, frame.name)
+    if (!session) told[line] = (told[line] ?? 0) + 1
   }
+  assert.ok(told[OTHER_WORDS]! > 100 && told['old chat: none answered in 60 s']! > 20, JSON.stringify(told))
   // A blank screen, between the gate and what comes, is no question either.
   assert.deepEqual(answerOldChat(() => ({ rows: [] })), { enters: [], log: ['old chat: none answered in 60 s'], ms: 60_000 })
 })
@@ -380,6 +412,46 @@ test('the watch counts two looks in a row on the same form, and stops with no En
   assert.deepEqual(looks({ rows: gate }, { rows: question }, { rows: session }), { enters: [], log: [], ms: 1500 })
   assert.deepEqual(looks({ rows: gate }, { rows: question }, { rows: question, running: false }), { enters: [], log: [], ms: 1500 })
   assert.deepEqual(looks({ rows: gate }, { rows: gate }, { rows: question }, { rows: gate }), { enters: [], log: ['old chat: the gate is on screen again, a relaunch'], ms: 2000 })
+  // The question in other words, and then in the known ones: only the known ones get an Enter, and the log says that one line.
+  const priced = question.map((row) => row.replace('  usage limit.', '  usage limit, then about $4.'))
+  assert.notDeepEqual(priced, question)
+  assert.deepEqual(looks({ rows: priced }, { rows: priced }, { rows: question }, { rows: question }), { enters: [2000], log: ['old chat answered: conversation'], ms: 2000 })
+  assert.deepEqual(looks({ rows: gate }, { rows: priced }), { enters: [], log: [OTHER_WORDS], ms: 60_000 })
+  // It is what stands there at the end that the line is about.
+  assert.deepEqual(looks({ rows: priced }, { rows: [] }), { enters: [], log: ['old chat: none answered in 60 s'], ms: 60_000 })
+})
+
+test('an old chat question is answered only in the recorded words: every age, size and share Claude Code writes, and not one word more, less or other', () => {
+  // As recorded, on chats of many ages and sizes. One that takes all of the usage limit is left to its owner.
+  let left = 0
+  for (const [name, walk] of Object.entries(oldNumbers)) {
+    left += walk.share === 'all' ? 1 : 0
+    assert.equal(questionShown(shown(walk, walk.asksAt)), walk.share === 'all' ? '' : walk.question, name)
+  }
+  assert.deepEqual([left, Object.keys(oldNumbers).length], [6, 25])
+  const recorded = { summary: shown(oldChat['summary-after-warning-2.1.354']!, 1), conversation: shown(oldChat['conversation-after-warning-2.1.354']!, 1) }
+  /** That screen with other rows between its heading and its options, the heading included. */
+  const says = (form: 'summary' | 'conversation', rows: string[]) => {
+    const all = recorded[form]
+    const from = all.findIndex((row) => /^(This session is |Resume this conversation\?$)/.test(row))
+    return questionShown([...all.slice(0, from), ...rows, ...all.slice(lastMarked(all))])
+  }
+  const summary = (age: string, size: string, more = '') => says('summary', [`This session is ${age} old and ${size} tokens.`, `Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.${more}`])
+  const conversation = (age: string, size: string, share: string, more = '') => says('conversation', ['Resume this conversation?', `This conversation has been inactive for ${age} and is ${size} tokens long.`, `Resuming it will use ${share} of your 5-hour usage limit.${more}`])
+  for (const age of ['5h', '5h 23m', '3d', '3d 4h', '400d']) {
+    for (const size of ['950', '21k', '310.4k', '1m', '1.2m']) {
+      assert.equal(summary(age, size), 'summary', `${age}, ${size}`)
+      for (const share of ['about 1%', 'about 57%', 'about 99%']) assert.equal(conversation(age, size, share), 'conversation', `${age}, ${size}, ${share}`)
+    }
+  }
+  // Only "Resume this conversation?" writes minutes beside days, and a chat of minutes or seconds: one that comes back on another model.
+  for (const age of ['42s', '12m', '3d 0h 5m']) assert.deepEqual([summary(age, '930k'), conversation(age, '21k', 'about 21%')], ['', 'conversation'], age)
+  for (const age of ['3', '3 days', '3d4h', '$4', '3d, about $4,', 'a day', '']) assert.deepEqual([summary(age, '21k'), conversation(age, '21k', 'about 21%')], ['', ''], age)
+  for (const size of ['21,000', '1.25m', '21K', '$21', '21k billed', '']) assert.deepEqual([summary('3d', size), conversation('3d', size, 'about 21%')], ['', ''], size)
+  // All of the limit: Claude Code says so in the same words, and what goes over the limit can be billed.
+  for (const share of ['all', 'about 100%', 'about $4', '21%', 'more than all', 'all or more', 'about 21% ($4)', '']) assert.equal(conversation('3d', '21k', share), '', share)
+  for (const more of [' It costs $4.', ' The rest is extra usage.', '.']) assert.deepEqual([summary('3d', '930k', more), conversation('3d', '21k', 'about 21%', more)], ['', ''], more)
+  assert.deepEqual([says('summary', ['This session is 3d old and 930k tokens.']), says('conversation', ['Resume this conversation?'])], ['', ''])
 })
 
 test('the copy is the helper\'s AnswerOldChat line for line, so how often it presses, on what, and for how long cannot change unseen', () => {
@@ -390,10 +462,11 @@ test('the copy is the helper\'s AnswerOldChat line for line, so how often it pre
       '  $until = (Get-Date).AddSeconds($OldChatSeconds)',
       '  $gone = $false',
       "  $seen = ''",
+      '  $other = $false',
       '  while ((Get-Date) -lt $until) {',
       '    Start-Sleep -Milliseconds 500',
       '    if (-not (Get-Process -Id $ConsolePid -ErrorAction SilentlyContinue)) { return }',
-      '    $rows = @(ScreenRows (ScreenText))',
+      "    $rows = @(ScreenRows (ScreenText) '[\\x00-\\x20\\x7f-\\xa0\\u2000-\\u200f\\u2028-\\u202f\\u2501-\\u2593\\u2595-\\u259f\\u3000]+')",
       '    $form = QuestionShown $rows',
       "    if ($form -ceq 'channels') {",
       '      if ($gone) { [void](Note "old chat: the gate is on screen again, a relaunch"); return }',
@@ -403,6 +476,7 @@ test('the copy is the helper\'s AnswerOldChat line for line, so how often it pre
       '    if (-not $form) {',
       "      $seen = ''",
       "      if ($rows.Count -and $rows[$rows.Count - 1].Contains('bypass permissions on')) { return }",
+      "      $other = $rows.Count -and $rows[$rows.Count - 1] -cmatch '^[Ee]nter to confirm( |$)'",
       '      continue',
       '    }',
       '    if ($form -ne $seen) { $seen = $form; continue }',
@@ -410,7 +484,21 @@ test('the copy is the helper\'s AnswerOldChat line for line, so how often it pre
       '    [void](Note "old chat answered: $form")',
       '    return',
       '  }',
-      '  [void](Note "old chat: none answered in $OldChatSeconds s")',
+      `  $left = if ($other) { '${OTHER_WORDS}' } else { "old chat: none answered in $OldChatSeconds s" }`,
+      '  [void](Note $left)',
+      '}',
+    ].join('\n'),
+  )
+  assert.equal(
+    body('ScreenRows'),
+    [
+      "function ScreenRows([string]$text, [string]$blank = '[^\\x21-\\x7e\\u276f]+') {",
+      '  $rows = @()',
+      '  foreach ($line in ($text -split "`n")) {',
+      "    $row = ([regex]::Replace($line, $blank, ' ')).Trim()",
+      '    if ($row) { $rows += $row }',
+      '  }',
+      '  return $rows',
       '}',
     ].join('\n'),
   )
@@ -443,7 +531,11 @@ test('the copy is the helper\'s QuestionShown line for line, so how the helper p
       "      if ($rows[$i] -cmatch ('^' + $form.heading + '$')) { $from = $i }",
       '    }',
       '    if ($from -lt 0) { continue }',
-      "    if ($form.name -cne 'channels' -and ($rows[$from..$at] -join ' ') -match 'credit|charge') { continue }",
+      '    if ($form.says) {',
+      '      $top = [Math]::Max(0, $from - 1)',
+      "      if (($rows[$top..($at - 1)] -join \"`n\") -cnotmatch ('^(' + $form.says.Replace(' ', '[ \\n]') + ')$')) { continue }",
+      "      if ($rows[$n - 1] -cnotmatch ('^(' + $form.foot + ')$')) { continue }",
+      '    }',
       '    return $form.name',
       '  }',
       "  return ''",

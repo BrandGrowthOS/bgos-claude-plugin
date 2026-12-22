@@ -571,9 +571,10 @@ export function readGateRules(block) {
 }
 
 /**
- * The questions the gate block answers by their rows (its hoai_questions): each its name, its heading and its prose as
- * regex text, and by their words the option under the marker when it opens (first), the one under that (second) with its
- * description (about, '' for none), and which of the two Enter goes to. A name that comes again is the same question in
+ * The questions the gate block answers by their rows (its hoai_questions): each its name, its heading and all it says from
+ * the row over that to the options as regex text; by their words the option under the marker when it opens (first) and the
+ * one under that (second) with its description (about, '' for none); what stands under those as regex text (ends, '' for
+ * any further options and footer); and which of the two Enter goes to. A name that comes again is the same question in
  * other words of Claude Code's.
  */
 export function readQuestions(block) {
@@ -581,10 +582,10 @@ export function readQuestions(block) {
   if (at < 0) throw new Error('the gate block has no table of the questions it answers (hoai_questions)')
   const cells = tclWords(braceBody(block, block.indexOf('{', at))).map((w) => w.text)
   const rows = []
-  for (let i = 0; i < cells.length; i += 7) {
-    const [name, heading, prose, first, second, about, enter] = cells.slice(i, i + 7)
-    if (!heading || !first || !second || !['first', 'second'].includes(enter)) throw new Error(`the gate block's question ${name} has no heading, two options and the one Enter goes to`)
-    rows.push({ name, heading, prose, first, second, about, enter })
+  for (let i = 0; i < cells.length; i += 8) {
+    const [name, heading, says, first, second, about, ends, enter] = cells.slice(i, i + 8)
+    if (!heading || !says || !first || !second || !['first', 'second'].includes(enter)) throw new Error(`the gate block's question ${name} has no heading, words, two options and the one Enter goes to`)
+    rows.push({ name, heading, says, first, second, about, ends, enter })
   }
   for (const name of ['trust', 'bypass', 'channels', 'resume', 'conversation']) if (!rows.some((row) => row.name === name)) throw new Error(`the gate block does not know the question ${name}`)
   return rows
@@ -703,13 +704,15 @@ export function wordsJobs(sources) {
   const gate = readGateRules(sources.block)
   const limit = readLimitRules(sources.limitScreen)
   const envelope = readEnvelopeWords(sources.watcherCheckup)
-  // The row rule presses only on these rows, read whole: without one of them it answers nothing. Each question in its
-  // first words, those of today's Claude Code.
+  // The row rule presses only on these rows, read whole, and on an old chat question only where it says these words and
+  // no other: without one of them it answers nothing. Each question in its first words, those of today's Claude Code.
   const questions = readQuestions(sources.block)
   const bare = (rows) => rows.filter(Boolean).map((row) => [row.replace(/^\d\. /, '')])
   const rowsOf = (name) => {
     const q = questions.find((one) => one.name === name)
-    return [...regexFragments(q.heading), ...bare([q.first, q.second, q.about])]
+    const rows = [...regexFragments(q.heading), ...bare([q.first, q.second, q.about])]
+    // What it says begins with its heading again.
+    return [...rows, ...regexFragments(q.says).filter((said) => !rows.some((row) => row[0] === said[0]))]
   }
   // The limit job's error kind. The login kind is proven by the login expired job, on a real transcript.
   const limitKinds = envelope.kinds.filter((k) => /limit/.test(k))

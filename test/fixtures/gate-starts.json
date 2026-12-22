@@ -1,5 +1,5 @@
 {
- "_source": "Real starts of Claude Code 2.1.354 and 2.1.355 that ask something before the dev channels warning, recorded on Linux on 2026-12-22 the way old-chat-questions.json was: the weekly Helper check's own channels start, in a throwaway folder with a made up login, a stand in for Claude's API and stand in git and ssh on the same computer, in a network of their own where nothing could leave; for bypass the warning about Bypass Permissions mode was not accepted before, for trust the folder was not trusted (trust-repo: a folder inside a repository; trust-home-repo: a folder in a home folder that is a repository itself). In a window of 120 by 45 and, where the name ends so, of 80 by 24 (what tmux gives a window nobody sized) and 200 by 50 (what the service gives an agent). The keys were scripted: Down, Enter, then Enter on the channels warning, so the gate block chose none of them. Each start: version, gate, size (columns, rows), keys, parts (what Claude Code painted before the first key and after each one, with its time in ms). Word for word as Claude Code wrote it; only the throwaway folder's path is made neutral.",
+ "_source": "Real starts of Claude Code 2.1.352, 2.1.354 and 2.1.355 that ask something before the dev channels warning, recorded on Linux on 2026-12-22 the way old-chat-questions.json was: the weekly Helper check's own channels start, in a throwaway folder with a made up login, a stand in for Claude's API and stand in git and ssh on the same computer, in a network of their own where nothing could leave; for bypass the warning about Bypass Permissions mode was not accepted before, for trust the folder was not trusted (trust-repo: a folder inside a repository; trust-home-repo: a folder in a home folder that is a repository itself). In a window of 120 by 45 and, where the name ends so, of 80 by 24 (what tmux gives a window nobody sized) and 200 by 50 (what the service gives an agent), and of 50 by 30 and 60 by 30, narrower than any an agent gets, where the longest headings take two rows. The keys were scripted: Down, Enter, then Enter on the channels warning, so the gate block chose none of them. Each start: version, gate, size (columns, rows), keys, parts (what Claude Code painted before the first key and after each one, with its time in ms). Word for word as Claude Code wrote it; only the throwaway folder's path is made neutral.",
  "starts": {
   "bypass-2.1.354": {
    "version": "2.1.354",
@@ -1516,6 +1516,580 @@
      },
      {
       "t": 191,
+      "text": "\u001b[>0q\u001b[c"
+     }
+    ]
+   ]
+  },
+  "bypass-2.1.355-50x30": {
+   "version": "2.1.355",
+   "gate": "bypass",
+   "size": [
+    50,
+    30
+   ],
+   "keys": [
+    "down",
+    "enter",
+    "enter"
+   ],
+   "parts": [
+    [
+     {
+      "t": 176,
+      "text": "\u001b7\u001b[r\u001b8\u001b[?25h"
+     },
+     {
+      "t": 181,
+      "text": "\u001b[?25l\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 183,
+      "text": "\r\r\n\u001b[38;5;211m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u001b[1mWARNING:\u001b[12GClaude\u001b[19GCode\u001b[24Grunning\u001b[32Gin\u001b[35GBypass\u001b[22m\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u001b[1mPermissions\u001b[15Gmode\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3GIn\u001b[6GBypass\u001b[13GPermissions\u001b[25Gmode,\u001b[31GClaude\u001b[38GCode\u001b[43Gwill\r\r\n\u001b[3Gnot\u001b[7Gask\u001b[11Gfor\u001b[15Gyour\u001b[20Gapproval\u001b[29Gbefore\u001b[36Grunning\r\r\n\u001b[3Gpotentially\u001b[15Gdangerous\u001b[25Gcommands.\r\r\n\u001b[3GThis\u001b[8Gmode\u001b[13Gshould\u001b[20Gonly\u001b[25Gbe\u001b[28Gused\u001b[33Gin\u001b[36Ga\u001b[38Gsandboxed\r\r\n\u001b[3Gcontainer/VM\u001b[16Gthat\u001b[21Ghas\u001b[25Grestricted\u001b[36Ginternet\r\r\n\u001b[3Gaccess\u001b[10Gand\u001b[14Gcan\u001b[18Geasily\u001b[25Gbe\u001b[28Grestored\u001b[37Gif\u001b[40Gdamaged.\r\r\n\r\r\n\u001b[3GBy\u001b[6Gproceeding,\u001b[18Gyou\u001b[22Gaccept\u001b[29Gall\u001b[33Gresponsibility\r\r\n\u001b[3Gfor\u001b[7Gactions\u001b[15Gtaken\u001b[21Gwhile\u001b[27Grunning\u001b[35Gin\u001b[38GBypass\r\r\n\u001b[3GPermissions\u001b[15Gmode.\r\r\n\r\r\n\u001b[3G\u001b]8;id=zaxmda;https://code.claude.com/docs/en/security\u0007https://code.claude.com/docs/en/security\u001b]8;;\u0007\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m\u276f\u001b[5GNo,\u001b[9Gexit\u001b[39m\r\r\n\u001b[5GYes,\u001b[10GI\u001b[12Gaccept\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G\u00b7\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     },
+     {
+      "t": 185,
+      "text": "\u001b[>0q\u001b[?u\u001b]7501;?\u0007\u001b[c"
+     }
+    ],
+    [
+     {
+      "t": 2,
+      "text": "\u001b[2D\u001b[4B\r\u001b[2C\u001b[4A \u001b[5GNo, exit\r\u001b[2C\u001b[1B\u001b[38;5;153m\u276f\u001b[5GYes, I accept\u001b[39m\r\r\n\r\n\r\n\u001b[2C\u001b[3A"
+     }
+    ],
+    [
+     {
+      "t": 2,
+      "text": "\u001b[>4m\u001b[<u\u001b[?1004l\u001b[?2031l\u001b[?2004l"
+     },
+     {
+      "t": 3,
+      "text": "\u001b[2D\u001b[3B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[21A"
+     },
+     {
+      "t": 4,
+      "text": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 5,
+      "text": "\u001b[>0q\u001b[c"
+     },
+     {
+      "t": 19,
+      "text": "\r\r\n\u001b[38;5;211m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u001b[1mWARNING:\u001b[12GLoading\u001b[20Gdevelopment\u001b[32Gchannels\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3G--dangerously-load-development-channels\u001b[43Gis\u001b[46Gfor\r\r\n\u001b[3Glocal\u001b[9Gchannel\u001b[17Gdevelopment\u001b[29Gonly.\u001b[35GDo\u001b[38Gnot\u001b[42Guse\r\r\n\u001b[3Gthis\u001b[8Goption\u001b[15Gto\u001b[18Grun\u001b[22Gchannels\u001b[31Gyou\u001b[35Ghave\r\r\n\u001b[3Gdownloaded\u001b[14Goff\u001b[18Gthe\u001b[22Ginternet.\r\r\n\r\r\n\u001b[3GPlease\u001b[10Guse\u001b[14G--channels\u001b[25Gto\u001b[28Grun\u001b[32Ga\u001b[34Glist\u001b[39Gof\r\r\n\u001b[3Gapproved\u001b[12Gchannels.\r\r\n\r\r\n\u001b[3G\u001b[38;5;248mChannels:\u001b[13Gserver:bgos\u001b[39m\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m\u276f\u001b[5G\u001b[38;5;248m1.\u001b[8G\u001b[38;5;153mI\u001b[10Gam\u001b[13Gusing\u001b[19Gthis\u001b[24Gfor\u001b[28Glocal\u001b[34Gdevelopment\u001b[39m\r\r\n\u001b[5G\u001b[38;5;248m2.\u001b[8G\u001b[39mExit\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G\u00b7\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     }
+    ],
+    [
+     {
+      "t": 1,
+      "text": "\u001b[>4m\u001b[<u\u001b[?1004l\u001b[?2031l\u001b[?2004l"
+     },
+     {
+      "t": 2,
+      "text": "\u001b[2D\u001b[4B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[17A"
+     },
+     {
+      "t": 21,
+      "text": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 25,
+      "text": "\u001b]0;Claude Code\u0007"
+     },
+     {
+      "t": 36,
+      "text": "\u001b[38;5;174m \u2590\u001b[48;5;16m\u259b\u2588\u2588\u2588\u259b\u2588\u001b[12G\u001b[39m\u001b[49m\u001b[1mClaude\u001b[19GCode\u001b[24G\u001b[22m\u001b[38;5;248mv2.1.355\u001b[39m\r\r\n\u001b[38;5;174m\u259d\u259c\u001b[48;5;16m\u2588\u2588\u2588\u2588\u2588\u001b[49m\u2588\u2580\u001b[12G\u001b[38;5;248mSonnet\u001b[19G5.6\u001b[23G\u00b7\u001b[25GClaude\u001b[32Gsubscription\u001b[39m\r\r\n\u001b[38;5;174m \u259d\u259d\u001b[7G\u259d\u259d\u001b[12G\u001b[38;5;248m/\u2026/asked-channels-abcdef/project\u001b[39m\r\r\n\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248mChannels\u001b[12G(experimental)\u001b[27Gmessages\u001b[36Gfrom\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248mserver:bgos\u001b[15Ginject\u001b[22Gdirectly\u001b[31Gin\u001b[34Gthis\u001b[39Gsession\u001b[47G\u00b7\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248mrestart\u001b[11Gwithout\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248m--dangerously-load-development-channels\u001b[43Gto\u001b[46Gstop\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;220mserver:bgos\u001b[15G\u00b7\u001b[17Gno\u001b[20GMCP\u001b[24Gserver\u001b[31Gconfigured\u001b[42Gwith\u001b[47Gthat\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;220mname\u001b[39m\r\r\n\r\r\n\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u276f\u00a0\u001b[7m \u001b[27m\r\r\n\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u23f5\u23f5\u001b[6Gbypass\u001b[13Gpermissions\u001b[25Gon\u001b[31G\u001b[38;5;248m\u25d0\u001b[33Gmedium\u001b[40G\u00b7\u001b[42G/effort\u001b[39m\r\r\n\u001b[2C\u001b[3A"
+     },
+     {
+      "t": 72,
+      "text": "\u001b]0;\u2733 Claude Code\u0007"
+     },
+     {
+      "t": 73,
+      "text": "\u001b[2D\u001b[3B\r\u001b[26C\u001b[1A\u001b[38;5;248m (shift+tab to\u001b[42Gcycle) \u001b[39m\r\r\n\u001b[31G\u001b[38;5;248m\u25d0\u001b[33Gmedium\u001b[40G\u00b7\u001b[42G/effort\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     },
+     {
+      "t": 74,
+      "text": "\u001b[>0q\u001b[c"
+     }
+    ]
+   ]
+  },
+  "trust-2.1.355-50x30": {
+   "version": "2.1.355",
+   "gate": "trust",
+   "size": [
+    50,
+    30
+   ],
+   "keys": [
+    "down",
+    "enter",
+    "enter"
+   ],
+   "parts": [
+    [
+     {
+      "t": 131,
+      "text": "\u001b7\u001b[r\u001b8\u001b[?25h"
+     },
+     {
+      "t": 135,
+      "text": "\u001b[?25l\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 137,
+      "text": "\r\r\n\u001b[38;5;220m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[2G\u001b[38;5;220m\u001b[1mTrust\u001b[8Gthis\u001b[13Gfolder?\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[2G\u001b[2m\u2502\u001b[4G\u001b[22m\u001b[1m/tmp/helper-check/a-throwaway-folder-with-a-lo\u001b[22m\r\r\n\u001b[2G\u001b[2m\u2502\u001b[4G\u001b[22m\u001b[1mng-name-made-fo/asked-channels-abcdef/project\u001b[22m\r\r\n\r\r\n\u001b[2GFiles\u001b[8Ghere\u001b[13Gcan\u001b[17Grun\u001b[21Gcode\u001b[26Gwithout\u001b[34Gasking.\r\r\n\u001b[2G\u001b]8;id=tq3bj3;https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust\u0007\u001b[38;5;248mLearn more\u001b[39m\u001b]8;;\u0007\r\r\n\r\r\n\u001b[2G\u001b[38;5;153m\u276f\u001b[4GNo,\u001b[8Gexit\u001b[39m\r\r\n\u001b[4GYes,\u001b[9GI\u001b[11Gtrust\u001b[17Gthis\u001b[22Gfolder\r\r\n\r\r\n\u001b[2G\u001b[38;5;248menter\u001b[8Gto\u001b[11Gconfirm\u001b[19G\u00b7\u001b[21Gesc\u001b[25Gto\u001b[28Gcancel\u001b[39m\r\r\n\u001b[1C\u001b[4A"
+     },
+     {
+      "t": 138,
+      "text": "\u001b[>0q\u001b[?u\u001b]7501;?\u0007\u001b[c"
+     }
+    ],
+    [
+     {
+      "t": 3,
+      "text": "\u001b[1D\u001b[4B\r\u001b[1C\u001b[4A \u001b[4GNo, exit\r\u001b[1C\u001b[1B\u001b[38;5;153m\u276f\u001b[4GYes, I trust this folder\u001b[39m\r\r\n\r\n\r\n\u001b[1C\u001b[3A"
+     }
+    ],
+    [
+     {
+      "t": 2,
+      "text": "\u001b[>4m\u001b[<u\u001b[?1004l\u001b[?2031l\u001b[?2004l"
+     },
+     {
+      "t": 3,
+      "text": "\u001b[1D\u001b[3B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[13A"
+     },
+     {
+      "t": 20,
+      "text": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 22,
+      "text": "\u001b[>0q\u001b[c"
+     },
+     {
+      "t": 34,
+      "text": "\r\r\n\u001b[38;5;211m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u001b[1mWARNING:\u001b[12GLoading\u001b[20Gdevelopment\u001b[32Gchannels\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3G--dangerously-load-development-channels\u001b[43Gis\u001b[46Gfor\r\r\n\u001b[3Glocal\u001b[9Gchannel\u001b[17Gdevelopment\u001b[29Gonly.\u001b[35GDo\u001b[38Gnot\u001b[42Guse\r\r\n\u001b[3Gthis\u001b[8Goption\u001b[15Gto\u001b[18Grun\u001b[22Gchannels\u001b[31Gyou\u001b[35Ghave\r\r\n\u001b[3Gdownloaded\u001b[14Goff\u001b[18Gthe\u001b[22Ginternet.\r\r\n\r\r\n\u001b[3GPlease\u001b[10Guse\u001b[14G--channels\u001b[25Gto\u001b[28Grun\u001b[32Ga\u001b[34Glist\u001b[39Gof\r\r\n\u001b[3Gapproved\u001b[12Gchannels.\r\r\n\r\r\n\u001b[3G\u001b[38;5;248mChannels:\u001b[13Gserver:bgos\u001b[39m\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m\u276f\u001b[5G\u001b[38;5;248m1.\u001b[8G\u001b[38;5;153mI\u001b[10Gam\u001b[13Gusing\u001b[19Gthis\u001b[24Gfor\u001b[28Glocal\u001b[34Gdevelopment\u001b[39m\r\r\n\u001b[5G\u001b[38;5;248m2.\u001b[8G\u001b[39mExit\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G\u00b7\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     }
+    ],
+    [
+     {
+      "t": 1,
+      "text": "\u001b[>4m\u001b[<u\u001b[?1004l\u001b[?2031l\u001b[?2004l"
+     },
+     {
+      "t": 2,
+      "text": "\u001b[2D\u001b[4B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[17A"
+     },
+     {
+      "t": 34,
+      "text": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 39,
+      "text": "\u001b]0;Claude Code\u0007"
+     },
+     {
+      "t": 52,
+      "text": "\u001b[38;5;174m \u2590\u001b[48;5;16m\u259b\u2588\u2588\u2588\u259b\u2588\u001b[12G\u001b[39m\u001b[49m\u001b[1mClaude\u001b[19GCode\u001b[24G\u001b[22m\u001b[38;5;248mv2.1.355\u001b[39m\r\r\n\u001b[38;5;174m\u259d\u259c\u001b[48;5;16m\u2588\u2588\u2588\u2588\u2588\u001b[49m\u2588\u2580\u001b[12G\u001b[38;5;248mSonnet\u001b[19G5.6\u001b[23G\u00b7\u001b[25GClaude\u001b[32Gsubscription\u001b[39m\r\r\n\u001b[38;5;174m \u259d\u259d\u001b[7G\u259d\u259d\u001b[12G\u001b[38;5;248m/\u2026/asked-channels-abcdef/project\u001b[39m\r\r\n\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248mChannels\u001b[12G(experimental)\u001b[27Gmessages\u001b[36Gfrom\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248mserver:bgos\u001b[15Ginject\u001b[22Gdirectly\u001b[31Gin\u001b[34Gthis\u001b[39Gsession\u001b[47G\u00b7\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248mrestart\u001b[11Gwithout\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248m--dangerously-load-development-channels\u001b[43Gto\u001b[46Gstop\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;220mserver:bgos\u001b[15G\u00b7\u001b[17Gno\u001b[20GMCP\u001b[24Gserver\u001b[31Gconfigured\u001b[42Gwith\u001b[47Gthat\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;220mname\u001b[39m\r\r\n\r\r\n\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u276f\u00a0\u001b[7m \u001b[27m\r\r\n\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u23f5\u23f5\u001b[6Gbypass\u001b[13Gpermissions\u001b[25Gon\u001b[31G\u001b[38;5;248m\u25d0\u001b[33Gmedium\u001b[40G\u00b7\u001b[42G/effort\u001b[39m\r\r\n\u001b[2C\u001b[3A"
+     },
+     {
+      "t": 106,
+      "text": "\u001b]0;\u2733 Claude Code\u0007"
+     },
+     {
+      "t": 108,
+      "text": "\u001b[2D\u001b[3B\r\u001b[26C\u001b[1A\u001b[38;5;248m (shift+tab to\u001b[42Gcycle) \u001b[39m\r\r\n\u001b[31G\u001b[38;5;248m\u25d0\u001b[33Gmedium\u001b[40G\u00b7\u001b[42G/effort\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     },
+     {
+      "t": 113,
+      "text": "\u001b[>0q\u001b[c"
+     }
+    ]
+   ]
+  },
+  "trust-2.1.352-60x30": {
+   "version": "2.1.352",
+   "gate": "trust",
+   "size": [
+    60,
+    30
+   ],
+   "keys": [
+    "down",
+    "enter",
+    "enter"
+   ],
+   "parts": [
+    [
+     {
+      "t": 311,
+      "text": "\u001b7\u001b[r\u001b8\u001b[?25h"
+     },
+     {
+      "t": 323,
+      "text": "\u001b[?25l"
+     },
+     {
+      "t": 323,
+      "text": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 330,
+      "text": "\r\r\n\u001b[38;5;220m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[2G\u001b[38;5;220m\u001b[1mAccessing\u001b[12Gworkspace:\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[2G\u001b[1m/tmp/helper-check/a-throwaway-folder-with-a-long-name-made\u001b[22m\r\r\n\u001b[2G\u001b[1m-fo/asked-channels-abcdef/project\u001b[22m\r\r\n\r\r\n\u001b[2GQuick\u001b[8Gsafety\u001b[15Gcheck:\u001b[22GIs\u001b[25Gthis\u001b[30Ga\u001b[32Gproject\u001b[40Gyou\u001b[44Gcreated\u001b[52Gor\u001b[55Gone\r\r\n\u001b[2Gyou\u001b[6Gtrust?\u001b[13G(Like\u001b[19Gyour\u001b[24Gown\u001b[28Gcode,\u001b[34Ga\u001b[36Gwell-known\u001b[47Gopen\u001b[52Gsource\r\r\n\u001b[2Gproject,\u001b[11Gor\u001b[14Gwork\u001b[19Gfrom\u001b[24Gyour\u001b[29Gteam).\u001b[36GIf\u001b[39Gnot,\u001b[44Gtake\u001b[49Ga\u001b[51Gmoment\u001b[58Gto\r\r\n\u001b[2Greview\u001b[9Gwhat's\u001b[16Gin\u001b[19Gthis\u001b[24Gfolder\u001b[31Gfirst.\r\r\n\r\r\n\u001b[2GClaude\u001b[9GCode'll\u001b[17Gbe\u001b[20Gable\u001b[25Gto\u001b[28Gread,\u001b[34Gedit,\u001b[40Gand\u001b[44Gexecute\u001b[52Gfiles\r\r\n\u001b[2Ghere.\r\r\n\r\r\n\u001b[2GFiles\u001b[8Ghere\u001b[13Gcan\u001b[17Grun\u001b[21Gcode\u001b[26Gand\u001b[30Gchange\u001b[37Gsettings\u001b[46Gwithout\r\r\n\u001b[2Gasking.\r\r\n\u001b[2G\u001b]8;id=zaxmda;https://code.claude.com/docs/en/security\u0007\u001b[38;5;248mSecurity guide\u001b[39m\u001b]8;;\u0007\r\r\n\r\r\n\u001b[2G\u001b[38;5;153m\u276f\u001b[4GNo,\u001b[8Gexit\u001b[39m\r\r\n\u001b[4GYes,\u001b[9GI\u001b[11Gtrust\u001b[17Gthis\u001b[22Gfolder\r\r\n\r\r\n\u001b[2G\u001b[38;5;248menter\u001b[8Gto\u001b[11Gconfirm\u001b[19G\u00b7\u001b[21Gesc\u001b[25Gto\u001b[28Gcancel\u001b[39m\r\r\n\u001b[1C\u001b[4A"
+     },
+     {
+      "t": 331,
+      "text": "\u001b[>0q\u001b[?u\u001b]7501;?\u0007\u001b[c"
+     }
+    ],
+    [
+     {
+      "t": 5,
+      "text": "\u001b[1D\u001b[4B\r\u001b[1C\u001b[4A \u001b[4GNo, exit\r\u001b[1C\u001b[1B\u001b[38;5;153m\u276f\u001b[4GYes, I trust this folder\u001b[39m\r\r\n\r\n\r\n\u001b[1C\u001b[3A"
+     }
+    ],
+    [
+     {
+      "t": 4,
+      "text": "\u001b[>4m\u001b[<u\u001b[?1004l\u001b[?2031l\u001b[?2004l"
+     },
+     {
+      "t": 5,
+      "text": "\u001b[1D\u001b[3B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[22A"
+     },
+     {
+      "t": 28,
+      "text": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 30,
+      "text": "\u001b[>0q\u001b[c"
+     },
+     {
+      "t": 37,
+      "text": "\r\r\n\u001b[38;5;211m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u001b[1mWARNING:\u001b[12GLoading\u001b[20Gdevelopment\u001b[32Gchannels\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3G--dangerously-load-development-channels\u001b[43Gis\u001b[46Gfor\u001b[50Glocal\r\r\n\u001b[3Gchannel\u001b[11Gdevelopment\u001b[23Gonly.\u001b[29GDo\u001b[32Gnot\u001b[36Guse\u001b[40Gthis\u001b[45Goption\u001b[52Gto\u001b[55Grun\r\r\n\u001b[3Gchannels\u001b[12Gyou\u001b[16Ghave\u001b[21Gdownloaded\u001b[32Goff\u001b[36Gthe\u001b[40Ginternet.\r\r\n\r\r\n\u001b[3GPlease\u001b[10Guse\u001b[14G--channels\u001b[25Gto\u001b[28Grun\u001b[32Ga\u001b[34Glist\u001b[39Gof\u001b[42Gapproved\r\r\n\u001b[3Gchannels.\r\r\n\r\r\n\u001b[3G\u001b[38;5;248mChannels:\u001b[13Gserver:bgos\u001b[39m\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m\u276f\u001b[5G\u001b[38;5;248m1.\u001b[8G\u001b[38;5;153mI\u001b[10Gam\u001b[13Gusing\u001b[19Gthis\u001b[24Gfor\u001b[28Glocal\u001b[34Gdevelopment\u001b[39m\r\r\n\u001b[5G\u001b[38;5;248m2.\u001b[8G\u001b[39mExit\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G\u00b7\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     }
+    ],
+    [
+     {
+      "t": 2,
+      "text": "\u001b[>4m\u001b[<u\u001b[?1004l\u001b[?2031l\u001b[?2004l"
+     },
+     {
+      "t": 2,
+      "text": "\u001b[2D\u001b[4B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[16A"
+     },
+     {
+      "t": 30,
+      "text": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 35,
+      "text": "\u001b]0;Claude Code\u0007"
+     },
+     {
+      "t": 48,
+      "text": "\u001b[38;5;174m \u2590\u001b[48;5;16m\u259b\u2588\u2588\u2588\u259b\u2588\u001b[12G\u001b[39m\u001b[49m\u001b[1mClaude\u001b[19GCode\u001b[24G\u001b[22m\u001b[38;5;248mv2.1.352\u001b[39m\r\r\n\u001b[38;5;174m\u259d\u259c\u001b[48;5;16m\u2588\u2588\u2588\u2588\u2588\u001b[49m\u2588\u2580\u001b[12G\u001b[38;5;248mSonnet\u001b[19G5.5\u001b[23G\u00b7\u001b[25GClaude\u001b[32Gsubscription\u001b[39m\r\r\n\u001b[38;5;174m \u259d\u259d\u001b[7G\u259d\u259d\u001b[12G\u001b[38;5;248m/\u2026me-made-fo/asked-channels-abcdef/project\u001b[39m\r\r\n\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248mChannels\u001b[12G(experimental)\u001b[27Gmessages\u001b[36Gfrom\u001b[41Gserver:bgos\u001b[53Ginject\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248mdirectly\u001b[12Gin\u001b[15Gthis\u001b[20Gsession\u001b[28G\u00b7\u001b[30Grestart\u001b[38Gwithout\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248m--dangerously-load-development-channels\u001b[43Gto\u001b[46Gstop\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;220mserver:bgos\u001b[15G\u00b7\u001b[17Gno\u001b[20GMCP\u001b[24Gserver\u001b[31Gconfigured\u001b[42Gwith\u001b[47Gthat\u001b[52Gname\u001b[39m\r\r\n\r\r\n\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u276f\u00a0\u001b[7m \u001b[27m\r\r\n\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u23f5\u23f5\u001b[6Gbypass\u001b[13Gpermissions\u001b[25Gon\u001b[41G\u001b[38;5;248m\u25d0\u001b[43Gmedium\u001b[50G\u00b7\u001b[52G/effort\u001b[39m\r\r\n\u001b[2C\u001b[3A"
+     },
+     {
+      "t": 105,
+      "text": "\u001b]0;\u2733 Claude Code\u0007"
+     },
+     {
+      "t": 107,
+      "text": "\u001b[2D\u001b[3B\r\u001b[26C\u001b[1A\u001b[38;5;248m (shift+tab to cycle) \u00b7 \u2190 for a\u2026\u001b[39m\r\r\n\u001b[41G\u001b[38;5;248m\u25d0\u001b[43Gmedium\u001b[50G\u00b7\u001b[52G/effort\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     },
+     {
+      "t": 112,
+      "text": "\u001b[>0q\u001b[c"
+     }
+    ]
+   ]
+  },
+  "trust-2.1.352-80x24": {
+   "version": "2.1.352",
+   "gate": "trust",
+   "size": [
+    80,
+    24
+   ],
+   "keys": [
+    "down",
+    "enter",
+    "enter"
+   ],
+   "parts": [
+    [
+     {
+      "t": 137,
+      "text": "\u001b7\u001b[r\u001b8\u001b[?25h"
+     },
+     {
+      "t": 145,
+      "text": "\u001b[?25l\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 147,
+      "text": "\r\r\n\u001b[38;5;220m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[2G\u001b[38;5;220m\u001b[1mAccessing\u001b[12Gworkspace:\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[2G\u001b[1m/tmp/helper-check/a-throwaway-folder-with-a-long-name-made-fo/asked-channels-a\u001b[22m\r\r\n\u001b[2G\u001b[1mbcdef/project\u001b[22m\r\r\n\r\r\n\u001b[2GQuick\u001b[8Gsafety\u001b[15Gcheck:\u001b[22GIs\u001b[25Gthis\u001b[30Ga\u001b[32Gproject\u001b[40Gyou\u001b[44Gcreated\u001b[52Gor\u001b[55Gone\u001b[59Gyou\u001b[63Gtrust?\u001b[70G(Like\u001b[76Gyour\r\r\n\u001b[2Gown\u001b[6Gcode,\u001b[12Ga\u001b[14Gwell-known\u001b[25Gopen\u001b[30Gsource\u001b[37Gproject,\u001b[46Gor\u001b[49Gwork\u001b[54Gfrom\u001b[59Gyour\u001b[64Gteam).\u001b[71GIf\u001b[74Gnot,\r\r\n\u001b[2Gtake\u001b[7Ga\u001b[9Gmoment\u001b[16Gto\u001b[19Greview\u001b[26Gwhat's\u001b[33Gin\u001b[36Gthis\u001b[41Gfolder\u001b[48Gfirst.\r\r\n\r\r\n\u001b[2GClaude\u001b[9GCode'll\u001b[17Gbe\u001b[20Gable\u001b[25Gto\u001b[28Gread,\u001b[34Gedit,\u001b[40Gand\u001b[44Gexecute\u001b[52Gfiles\u001b[58Ghere.\r\r\n\r\r\n\u001b[2GFiles\u001b[8Ghere\u001b[13Gcan\u001b[17Grun\u001b[21Gcode\u001b[26Gand\u001b[30Gchange\u001b[37Gsettings\u001b[46Gwithout\u001b[54Gasking.\r\r\n\u001b[2G\u001b]8;id=zaxmda;https://code.claude.com/docs/en/security\u0007\u001b[38;5;248mSecurity guide: https://code.claude.com/docs/en/security\u001b[39m\u001b]8;;\u0007\r\r\n\r\r\n\u001b[2G\u001b[38;5;153m\u276f\u001b[4GNo,\u001b[8Gexit\u001b[39m\r\r\n\u001b[4GYes,\u001b[9GI\u001b[11Gtrust\u001b[17Gthis\u001b[22Gfolder\r\r\n\r\r\n\u001b[2G\u001b[38;5;248menter\u001b[8Gto\u001b[11Gconfirm\u001b[19G\u00b7\u001b[21Gesc\u001b[25Gto\u001b[28Gcancel\u001b[39m\r\r\n\u001b[1C\u001b[4A"
+     },
+     {
+      "t": 149,
+      "text": "\u001b[>0q\u001b[?u\u001b]7501;?\u0007\u001b[c"
+     }
+    ],
+    [
+     {
+      "t": 4,
+      "text": "\u001b[1D\u001b[4B\r\u001b[1C\u001b[4A \u001b[4GNo, exit\r\u001b[1C\u001b[1B\u001b[38;5;153m\u276f\u001b[4GYes, I trust this folder\u001b[39m\r\r\n\r\n\r\n\u001b[1C\u001b[3A"
+     }
+    ],
+    [
+     {
+      "t": 5,
+      "text": "\u001b[>4m\u001b[<u\u001b[?1004l\u001b[?2031l\u001b[?2004l"
+     },
+     {
+      "t": 6,
+      "text": "\u001b[1D\u001b[3B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[19A"
+     },
+     {
+      "t": 42,
+      "text": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 43,
+      "text": "\u001b[>0q\u001b[c"
+     },
+     {
+      "t": 46,
+      "text": "\r\r\n\u001b[38;5;211m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u001b[1mWARNING:\u001b[12GLoading\u001b[20Gdevelopment\u001b[32Gchannels\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3G--dangerously-load-development-channels\u001b[43Gis\u001b[46Gfor\u001b[50Glocal\u001b[56Gchannel\u001b[64Gdevelopment\r\r\n\u001b[3Gonly.\u001b[9GDo\u001b[12Gnot\u001b[16Guse\u001b[20Gthis\u001b[25Goption\u001b[32Gto\u001b[35Grun\u001b[39Gchannels\u001b[48Gyou\u001b[52Ghave\u001b[57Gdownloaded\u001b[68Goff\u001b[72Gthe\r\r\n\u001b[3Ginternet.\r\r\n\r\r\n\u001b[3GPlease\u001b[10Guse\u001b[14G--channels\u001b[25Gto\u001b[28Grun\u001b[32Ga\u001b[34Glist\u001b[39Gof\u001b[42Gapproved\u001b[51Gchannels.\r\r\n\r\r\n\u001b[3G\u001b[38;5;248mChannels:\u001b[13Gserver:bgos\u001b[39m\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m\u276f\u001b[5G\u001b[38;5;248m1.\u001b[8G\u001b[38;5;153mI\u001b[10Gam\u001b[13Gusing\u001b[19Gthis\u001b[24Gfor\u001b[28Glocal\u001b[34Gdevelopment\u001b[39m\r\r\n\u001b[5G\u001b[38;5;248m2.\u001b[8G\u001b[39mExit\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G\u00b7\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     }
+    ],
+    [
+     {
+      "t": 3,
+      "text": "\u001b[>4m\u001b[<u\u001b[?1004l\u001b[?2031l\u001b[?2004l"
+     },
+     {
+      "t": 3,
+      "text": "\u001b[2D\u001b[4B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[15A"
+     },
+     {
+      "t": 46,
+      "text": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 56,
+      "text": "\u001b]0;Claude Code\u0007"
+     },
+     {
+      "t": 75,
+      "text": "\u001b[38;5;174m \u2590\u001b[48;5;16m\u259b\u2588\u2588\u2588\u259b\u2588\u001b[12G\u001b[39m\u001b[49m\u001b[1mClaude\u001b[19GCode\u001b[24G\u001b[22m\u001b[38;5;248mv2.1.352\u001b[39m\r\r\n\u001b[38;5;174m\u259d\u259c\u001b[48;5;16m\u2588\u2588\u2588\u2588\u2588\u001b[49m\u2588\u2580\u001b[12G\u001b[38;5;248mSonnet\u001b[19G5.5\u001b[23G\u00b7\u001b[25GClaude\u001b[32Gsubscription\u001b[39m\r\r\n\u001b[38;5;174m \u259d\u259d\u001b[7G\u259d\u259d\u001b[12G\u001b[38;5;248m/\u2026older-with-a-long-name-made-fo/asked-channels-abcdef/project\u001b[39m\r\r\n\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248mChannels\u001b[12G(experimental)\u001b[27Gmessages\u001b[36Gfrom\u001b[41Gserver:bgos\u001b[53Ginject\u001b[60Gdirectly\u001b[69Gin\u001b[72Gthis\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248msession\u001b[11G\u00b7\u001b[13Grestart\u001b[21Gwithout\u001b[29G--dangerously-load-development-channels\u001b[69Gto\u001b[72Gstop\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;220mserver:bgos\u001b[15G\u00b7\u001b[17Gno\u001b[20GMCP\u001b[24Gserver\u001b[31Gconfigured\u001b[42Gwith\u001b[47Gthat\u001b[52Gname\u001b[39m\r\r\n\r\r\n\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u276f\u00a0\u001b[7m \u001b[27m\r\r\n\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u23f5\u23f5\u001b[6Gbypass\u001b[13Gpermissions\u001b[25Gon\u001b[61G\u001b[38;5;248m\u25d0\u001b[63Gmedium\u001b[70G\u00b7\u001b[72G/effort\u001b[39m\r\r\n\u001b[2C\u001b[3A"
+     },
+     {
+      "t": 143,
+      "text": "\u001b]0;\u2733 Claude Code\u0007"
+     },
+     {
+      "t": 149,
+      "text": "\u001b[2D\u001b[3B\r\u001b[26C\u001b[1A\u001b[38;5;248m (shift+tab to cycle) \u00b7 \u2190 for agents\u001b[39m\u001b[K\r\r\n\u001b[61G\u001b[38;5;248m\u25d0\u001b[63Gmedium\u001b[70G\u00b7\u001b[72G/effort\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     },
+     {
+      "t": 158,
+      "text": "\u001b[>0q\u001b[c"
+     }
+    ]
+   ]
+  },
+  "trust-repo-2.1.352-60x30": {
+   "version": "2.1.352",
+   "gate": "trust",
+   "size": [
+    60,
+    30
+   ],
+   "keys": [
+    "down",
+    "enter",
+    "enter"
+   ],
+   "parts": [
+    [
+     {
+      "t": 205,
+      "text": "\u001b7\u001b[r\u001b8\u001b[?25h"
+     },
+     {
+      "t": 213,
+      "text": "\u001b[?25l\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 216,
+      "text": "\r\r\n\u001b[38;5;220m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[2G\u001b[38;5;220m\u001b[1mAccessing\u001b[12Gworkspace:\u001b[22m\u001b[39m\r\r\n\u001b[2G\u001b[1m/tmp/helper-check/a-throwaway-folder-with-a-long-name-made\u001b[22m\r\r\n\u001b[2G\u001b[1m-fo/asked-channels-abcdef/repo/work\u001b[22m\r\r\n\u001b[2GQuick\u001b[8Gsafety\u001b[15Gcheck:\u001b[22GIs\u001b[25Gthis\u001b[30Ga\u001b[32Gproject\u001b[40Gyou\u001b[44Gcreated\u001b[52Gor\u001b[55Gone\r\r\n\u001b[2Gyou\u001b[6Gtrust?\u001b[13G(Like\u001b[19Gyour\u001b[24Gown\u001b[28Gcode,\u001b[34Ga\u001b[36Gwell-known\u001b[47Gopen\u001b[52Gsource\r\r\n\u001b[2Gproject,\u001b[11Gor\u001b[14Gwork\u001b[19Gfrom\u001b[24Gyour\u001b[29Gteam).\u001b[36GIf\u001b[39Gnot,\u001b[44Gtake\u001b[49Ga\u001b[51Gmoment\u001b[58Gto\r\r\n\u001b[2Greview\u001b[9Gwhat's\u001b[16Gin\u001b[19Gthis\u001b[24Gfolder\u001b[31Gfirst.\r\r\n\u001b[2GClaude\u001b[9GCode'll\u001b[17Gbe\u001b[20Gable\u001b[25Gto\u001b[28Gread,\u001b[34Gedit,\u001b[40Gand\u001b[44Gexecute\u001b[52Gfiles\r\r\n\u001b[2Ghere.\r\r\n\u001b[2GFiles\u001b[8Ghere\u001b[13Gcan\u001b[17Grun\u001b[21Gcode\u001b[26Gand\u001b[30Gchange\u001b[37Gsettings\u001b[46Gwithout\r\r\n\u001b[2Gasking.\r\r\n\u001b[2G\u001b]8;id=zaxmda;https://code.claude.com/docs/en/security\u0007\u001b[38;5;248mSecurity guide\u001b[39m\u001b]8;;\u0007\r\r\n\u001b[2GThis\u001b[7Gfolder\u001b[14Gis\u001b[17Gpart\u001b[22Gof\u001b[25Gthe\u001b[29Grepository\u001b[40Gat:\r\r\n\u001b[2G\u001b[2m\u2502\u001b[4G\u001b[22m\u001b[1m/tmp/helper-check/a-throwaway-folder-with-a-long-name-ma\u001b[22m\r\r\n\u001b[2G\u001b[2m\u2502\u001b[4G\u001b[22m\u001b[1mde-fo/asked-channels-abcdef/repo\u001b[22m\r\r\n\u001b[2GSaying\u001b[9Gyes\u001b[13Gtrusts\u001b[20Gthat\u001b[25Gwhole\u001b[31Grepository,\u001b[43Gincluding\r\r\n\u001b[2Ganything\u001b[11Gadded\u001b[17Gthere\u001b[23Glater,\u001b[30Gand\u001b[34Gits\u001b[38Gsettings\u001b[47Gcan\u001b[51Grun\r\r\n\u001b[2Gcommands.\r\r\n\r\r\n\u001b[2G\u001b[38;5;153m\u276f\u001b[4GNo,\u001b[8Gexit\u001b[39m\r\r\n\u001b[4GYes,\u001b[9GI\u001b[11Gtrust\u001b[17Gthis\u001b[22Gfolder\u001b[29Gand\u001b[33Gits\u001b[37Grepository\r\r\n\r\r\n\u001b[2G\u001b[38;5;248menter\u001b[8Gto\u001b[11Gconfirm\u001b[19G\u00b7\u001b[21Gesc\u001b[25Gto\u001b[28Gcancel\u001b[39m\r\r\n\u001b[1C\u001b[4A"
+     },
+     {
+      "t": 217,
+      "text": "\u001b[>0q\u001b[?u\u001b]7501;?\u0007\u001b[c"
+     }
+    ],
+    [
+     {
+      "t": 4,
+      "text": "\u001b[1D\u001b[4B\r\u001b[1C\u001b[4A \u001b[4GNo, exit\r\u001b[1C\u001b[1B\u001b[38;5;153m\u276f\u001b[4GYes, I trust this folder and its repository\u001b[39m\r\r\n\r\n\r\n\u001b[1C\u001b[3A"
+     }
+    ],
+    [
+     {
+      "t": 6,
+      "text": "\u001b[>4m\u001b[<u\u001b[?1004l\u001b[?2031l\u001b[?2004l"
+     },
+     {
+      "t": 7,
+      "text": "\u001b[1D\u001b[3B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[24A"
+     },
+     {
+      "t": 53,
+      "text": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 58,
+      "text": "\u001b[>0q\u001b[c"
+     },
+     {
+      "t": 64,
+      "text": "\r\r\n\u001b[38;5;211m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u001b[1mWARNING:\u001b[12GLoading\u001b[20Gdevelopment\u001b[32Gchannels\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3G--dangerously-load-development-channels\u001b[43Gis\u001b[46Gfor\u001b[50Glocal\r\r\n\u001b[3Gchannel\u001b[11Gdevelopment\u001b[23Gonly.\u001b[29GDo\u001b[32Gnot\u001b[36Guse\u001b[40Gthis\u001b[45Goption\u001b[52Gto\u001b[55Grun\r\r\n\u001b[3Gchannels\u001b[12Gyou\u001b[16Ghave\u001b[21Gdownloaded\u001b[32Goff\u001b[36Gthe\u001b[40Ginternet.\r\r\n\r\r\n\u001b[3GPlease\u001b[10Guse\u001b[14G--channels\u001b[25Gto\u001b[28Grun\u001b[32Ga\u001b[34Glist\u001b[39Gof\u001b[42Gapproved\r\r\n\u001b[3Gchannels.\r\r\n\r\r\n\u001b[3G\u001b[38;5;248mChannels:\u001b[13Gserver:bgos\u001b[39m\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m\u276f\u001b[5G\u001b[38;5;248m1.\u001b[8G\u001b[38;5;153mI\u001b[10Gam\u001b[13Gusing\u001b[19Gthis\u001b[24Gfor\u001b[28Glocal\u001b[34Gdevelopment\u001b[39m\r\r\n\u001b[5G\u001b[38;5;248m2.\u001b[8G\u001b[39mExit\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G\u00b7\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     }
+    ],
+    [
+     {
+      "t": 4,
+      "text": "\u001b[>4m\u001b[<u\u001b[?1004l\u001b[?2031l\u001b[?2004l"
+     },
+     {
+      "t": 5,
+      "text": "\u001b[2D\u001b[4B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[16A"
+     },
+     {
+      "t": 56,
+      "text": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 64,
+      "text": "\u001b]0;Claude Code\u0007"
+     },
+     {
+      "t": 90,
+      "text": "\u001b[38;5;174m \u2590\u001b[48;5;16m\u259b\u2588\u2588\u2588\u259b\u2588\u001b[12G\u001b[39m\u001b[49m\u001b[1mClaude\u001b[19GCode\u001b[24G\u001b[22m\u001b[38;5;248mv2.1.352\u001b[39m\r\r\n\u001b[38;5;174m\u259d\u259c\u001b[48;5;16m\u2588\u2588\u2588\u2588\u2588\u001b[49m\u2588\u2580\u001b[12G\u001b[38;5;248mSonnet\u001b[19G5.5\u001b[23G\u00b7\u001b[25GClaude\u001b[32Gsubscription\u001b[39m\r\r\n\u001b[38;5;174m \u259d\u259d\u001b[7G\u259d\u259d\u001b[12G\u001b[38;5;248m/\u2026me-made-fo/asked-channels-abcdef/repo/work\u001b[39m\r\r\n\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248mChannels\u001b[12G(experimental)\u001b[27Gmessages\u001b[36Gfrom\u001b[41Gserver:bgos\u001b[53Ginject\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248mdirectly\u001b[12Gin\u001b[15Gthis\u001b[20Gsession\u001b[28G\u00b7\u001b[30Grestart\u001b[38Gwithout\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248m--dangerously-load-development-channels\u001b[43Gto\u001b[46Gstop\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;220mserver:bgos\u001b[15G\u00b7\u001b[17Gno\u001b[20GMCP\u001b[24Gserver\u001b[31Gconfigured\u001b[42Gwith\u001b[47Gthat\u001b[52Gname\u001b[39m\r\r\n\r\r\n\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u276f\u00a0\u001b[7m \u001b[27m\r\r\n\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u23f5\u23f5\u001b[6Gbypass\u001b[13Gpermissions\u001b[25Gon\u001b[41G\u001b[38;5;248m\u25d0\u001b[43Gmedium\u001b[50G\u00b7\u001b[52G/effort\u001b[39m\r\r\n\u001b[2C\u001b[3A"
+     },
+     {
+      "t": 186,
+      "text": "\u001b]0;\u2733 Claude Code\u0007"
+     },
+     {
+      "t": 189,
+      "text": "\u001b[2D\u001b[3B\r\u001b[26C\u001b[1A\u001b[38;5;248m (shift+tab to cycle) \u00b7 \u2190 for a\u2026\u001b[39m\r\r\n\u001b[41G\u001b[38;5;248m\u25d0\u001b[43Gmedium\u001b[50G\u00b7\u001b[52G/effort\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     },
+     {
+      "t": 199,
+      "text": "\u001b[>0q\u001b[c"
+     }
+    ]
+   ]
+  },
+  "trust-home-repo-2.1.352-80x24": {
+   "version": "2.1.352",
+   "gate": "trust",
+   "size": [
+    80,
+    24
+   ],
+   "keys": [
+    "down",
+    "enter",
+    "enter"
+   ],
+   "parts": [
+    [
+     {
+      "t": 418,
+      "text": "\u001b7\u001b[r\u001b8\u001b[?25h"
+     },
+     {
+      "t": 433,
+      "text": "\u001b[?25l\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 439,
+      "text": "\r\r\n\u001b[38;5;220m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[2G\u001b[38;5;220m\u001b[1mAccessing\u001b[12Gworkspace:\u001b[22m\u001b[39m\r\r\n\u001b[2G\u001b[1m/tmp/helper-check/a-throwaway-folder-with-a-long-name-made-fo/asked-channels-a\u001b[22m\r\r\n\u001b[2G\u001b[1mbcdef/home/work\u001b[22m\r\r\n\u001b[2GQuick\u001b[8Gsafety\u001b[15Gcheck:\u001b[22GIs\u001b[25Gthis\u001b[30Ga\u001b[32Gproject\u001b[40Gyou\u001b[44Gcreated\u001b[52Gor\u001b[55Gone\u001b[59Gyou\u001b[63Gtrust?\u001b[70G(Like\u001b[76Gyour\r\r\n\u001b[2Gown\u001b[6Gcode,\u001b[12Ga\u001b[14Gwell-known\u001b[25Gopen\u001b[30Gsource\u001b[37Gproject,\u001b[46Gor\u001b[49Gwork\u001b[54Gfrom\u001b[59Gyour\u001b[64Gteam).\u001b[71GIf\u001b[74Gnot,\r\r\n\u001b[2Gtake\u001b[7Ga\u001b[9Gmoment\u001b[16Gto\u001b[19Greview\u001b[26Gwhat's\u001b[33Gin\u001b[36Gthis\u001b[41Gfolder\u001b[48Gfirst.\r\r\n\u001b[2GClaude\u001b[9GCode'll\u001b[17Gbe\u001b[20Gable\u001b[25Gto\u001b[28Gread,\u001b[34Gedit,\u001b[40Gand\u001b[44Gexecute\u001b[52Gfiles\u001b[58Ghere.\r\r\n\u001b[2GFiles\u001b[8Ghere\u001b[13Gcan\u001b[17Grun\u001b[21Gcode\u001b[26Gand\u001b[30Gchange\u001b[37Gsettings\u001b[46Gwithout\u001b[54Gasking.\u001b[62G\u001b]8;id=zaxmda;https://code.claude.com/docs/en/security\u0007\u001b[38;5;248mSecurity guide\u001b[39m\u001b]8;;\u0007\r\r\n\u001b[2GThis\u001b[7Gfolder\u001b[14Gis\u001b[17Gpart\u001b[22Gof\u001b[25Gthe\u001b[29Grepository\u001b[40Gat:\r\r\n\u001b[2G\u001b[2m\u2502\u001b[4G\u001b[22m\u001b[1m/tmp/helper-check/a-throwaway-folder-with-a-long-name-made-fo/asked-channels\u001b[22m\r\r\n\u001b[2G\u001b[2m\u2502\u001b[4G\u001b[22m\u001b[1m-abcdef/home\u001b[22m\r\r\n\u001b[2GThis\u001b[7Grepository\u001b[18Gholds\u001b[24Gyour\u001b[29Ghome\u001b[34Gfolder.\u001b[42GSaying\u001b[49Gyes\u001b[53Gtrusts\u001b[60Gevery\u001b[66Gfolder\u001b[73Gin\u001b[76Git,\r\r\n\u001b[2Gincluding\u001b[12Ganything\u001b[21Gadded\u001b[27Glater,\u001b[34Gbut\u001b[38Gnot\u001b[42Gother\u001b[48Grepositories.\u001b[62GThis\u001b[67Grepository's\r\r\n\u001b[2Gsettings\u001b[11Gcan\u001b[15Grun\u001b[19Gcommands.\r\r\n\r\r\n\u001b[2G\u001b[38;5;153m\u276f\u001b[4GNo,\u001b[8Gexit\u001b[39m\r\r\n\u001b[4GYes,\u001b[9GI\u001b[11Gtrust\u001b[17Gthis\u001b[22Gfolder\u001b[29Gand\u001b[33Gits\u001b[37Grepository\r\r\n\r\r\n\u001b[2G\u001b[38;5;248menter\u001b[8Gto\u001b[11Gconfirm\u001b[19G\u00b7\u001b[21Gesc\u001b[25Gto\u001b[28Gcancel\u001b[39m\r\r\n\u001b[1C\u001b[4A"
+     },
+     {
+      "t": 442,
+      "text": "\u001b[>0q\u001b[?u\u001b]7501;?\u0007\u001b[c"
+     }
+    ],
+    [
+     {
+      "t": 7,
+      "text": "\u001b[1D\u001b[4B\r\u001b[1C\u001b[4A \u001b[4GNo, exit\r\u001b[1C\u001b[1B\u001b[38;5;153m\u276f\u001b[4GYes, I trust this folder and its repository\u001b[39m\r\r\n\r\n\r\n\u001b[1C\u001b[3A"
+     }
+    ],
+    [
+     {
+      "t": 5,
+      "text": "\u001b[>4m\u001b[<u\u001b[?1004l\u001b[?2031l\u001b[?2004l"
+     },
+     {
+      "t": 6,
+      "text": "\u001b[1D\u001b[3B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[20A"
+     },
+     {
+      "t": 47,
+      "text": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 49,
+      "text": "\r\r\n\u001b[38;5;211m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u001b[1mWARNING:\u001b[12GLoading\u001b[20Gdevelopment\u001b[32Gchannels\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3G--dangerously-load-development-channels\u001b[43Gis\u001b[46Gfor\u001b[50Glocal\u001b[56Gchannel\u001b[64Gdevelopment\r\r\n\u001b[3Gonly.\u001b[9GDo\u001b[12Gnot\u001b[16Guse\u001b[20Gthis\u001b[25Goption\u001b[32Gto\u001b[35Grun\u001b[39Gchannels\u001b[48Gyou\u001b[52Ghave\u001b[57Gdownloaded\u001b[68Goff\u001b[72Gthe\r\r\n\u001b[3Ginternet.\r\r\n\r\r\n\u001b[3GPlease\u001b[10Guse\u001b[14G--channels\u001b[25Gto\u001b[28Grun\u001b[32Ga\u001b[34Glist\u001b[39Gof\u001b[42Gapproved\u001b[51Gchannels.\r\r\n\r\r\n\u001b[3G\u001b[38;5;248mChannels:\u001b[13Gserver:bgos\u001b[39m\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m\u276f\u001b[5G\u001b[38;5;248m1.\u001b[8G\u001b[38;5;153mI\u001b[10Gam\u001b[13Gusing\u001b[19Gthis\u001b[24Gfor\u001b[28Glocal\u001b[34Gdevelopment\u001b[39m\r\r\n\u001b[5G\u001b[38;5;248m2.\u001b[8G\u001b[39mExit\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G\u00b7\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     },
+     {
+      "t": 49,
+      "text": "\u001b[>0q\u001b[c"
+     }
+    ],
+    [
+     {
+      "t": 3,
+      "text": "\u001b[>4m\u001b[<u\u001b[?1004l\u001b[?2031l\u001b[?2004l"
+     },
+     {
+      "t": 4,
+      "text": "\u001b[2D\u001b[4B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[15A"
+     },
+     {
+      "t": 46,
+      "text": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 54,
+      "text": "\u001b]0;Claude Code\u0007"
+     },
+     {
+      "t": 72,
+      "text": "\u001b[38;5;174m \u2590\u001b[48;5;16m\u259b\u2588\u2588\u2588\u259b\u2588\u001b[12G\u001b[39m\u001b[49m\u001b[1mClaude\u001b[19GCode\u001b[24G\u001b[22m\u001b[38;5;248mv2.1.352\u001b[39m\r\r\n\u001b[38;5;174m\u259d\u259c\u001b[48;5;16m\u2588\u2588\u2588\u2588\u2588\u001b[49m\u2588\u2580\u001b[12G\u001b[38;5;248mSonnet\u001b[19G5.5\u001b[23G\u00b7\u001b[25GClaude\u001b[32Gsubscription\u001b[39m\r\r\n\u001b[38;5;174m \u259d\u259d\u001b[7G\u259d\u259d\u001b[12G\u001b[38;5;248m~/work\u001b[39m\r\r\n\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248mChannels\u001b[12G(experimental)\u001b[27Gmessages\u001b[36Gfrom\u001b[41Gserver:bgos\u001b[53Ginject\u001b[60Gdirectly\u001b[69Gin\u001b[72Gthis\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;248msession\u001b[11G\u00b7\u001b[13Grestart\u001b[21Gwithout\u001b[29G--dangerously-load-development-channels\u001b[69Gto\u001b[72Gstop\u001b[39m\r\r\n\u001b[2m\u258e\u001b[3G\u001b[22m\u001b[38;5;220mserver:bgos\u001b[15G\u00b7\u001b[17Gno\u001b[20GMCP\u001b[24Gserver\u001b[31Gconfigured\u001b[42Gwith\u001b[47Gthat\u001b[52Gname\u001b[39m\r\r\n\r\r\n\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u276f\u00a0\u001b[7m \u001b[27m\r\r\n\u001b[38;5;244m\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u23f5\u23f5\u001b[6Gbypass\u001b[13Gpermissions\u001b[25Gon\u001b[61G\u001b[38;5;248m\u25d0\u001b[63Gmedium\u001b[70G\u00b7\u001b[72G/effort\u001b[39m\r\r\n\u001b[2C\u001b[3A"
+     },
+     {
+      "t": 145,
+      "text": "\u001b]0;\u2733 Claude Code\u0007"
+     },
+     {
+      "t": 147,
+      "text": "\u001b[2D\u001b[3B\r\u001b[26C\u001b[1A\u001b[38;5;248m (shift+tab to cycle) \u00b7 \u2190 for agents\u001b[39m\u001b[K\r\r\n\u001b[61G\u001b[38;5;248m\u25d0\u001b[63Gmedium\u001b[70G\u00b7\u001b[72G/effort\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     },
+     {
+      "t": 153,
       "text": "\u001b[>0q\u001b[c"
      }
     ]

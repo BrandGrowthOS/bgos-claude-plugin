@@ -15,9 +15,10 @@
  *
  * After the gate, the question about an old chat (test/fixtures/old-chat-questions.json): a fake that
  * clears the screen on the gate's Enter and shows one of its two forms, as recorded, gets ONE more
- * Enter, on the row that keeps the chat, however long it stays up; with other words on that row, or
- * another screen under a quote of the question, it gets none. Two of them write what Claude Code
- * 2.1.354 wrote, byte for byte, in a window of 80 columns.
+ * Enter, on the row that keeps the chat, however long it stays up; with other words on that row, a
+ * price in what it says, or another screen under a quote of the question, it gets none, and the log
+ * says so in plain words. Two of them write what Claude Code 2.1.354 wrote, byte for byte, in a
+ * window of 80 columns.
  *
  * And the gate's own words are not enough: another question under them, or the gate with another first
  * option, gets no Enter, and the helper exits 4 with that in its log.
@@ -70,10 +71,15 @@ process.stdin.on('data', (chunk) => {
 setTimeout(() => process.exit(3), 90_000)
 `
 
+/** The line Claude Code draws over a question, a little narrower than the window. */
+const LINE = '\u2500'.repeat(76)
 /** The old chat question's two forms as a console shows them (the recorded rows), the second one also as a window of 80
- *  columns wraps it; one with other words; and another screen, its marker unknown, under a quote of the question. */
+ *  columns wraps it, and both with other numbers; both with a price beside or in place of their own words, one with it in
+ *  the footer, one with a lone currency sign more, and one that takes the whole usage limit; one with other words; and
+ *  another screen, its marker unknown, under a quote of the question. */
 const OLD_CHAT: Record<string, string[]> = {
   summary: [
+    LINE,
     'This session is 3d old and 930k tokens.',
     'Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.',
     '',
@@ -84,8 +90,10 @@ const OLD_CHAT: Record<string, string[]> = {
     'enter to confirm \u00b7 esc to cancel',
   ],
   conversation: [
+    LINE,
     'Resume this conversation?',
-    'This conversation has been inactive for 3d and is 21k tokens long.',
+    'This conversation has been inactive for 3d and is 21k tokens long. Resuming it will use about 21% of your 5-hour',
+    'usage limit.',
     '',
     '\u276f 1. Resume',
     '  2. Start a new conversation     Claude can look this one up if you refer to it later',
@@ -93,6 +101,7 @@ const OLD_CHAT: Record<string, string[]> = {
     'enter to confirm \u00b7 esc to resume',
   ],
   narrow: [
+    LINE,
     'Resume this conversation?',
     'This conversation has been inactive for 3d and is 21k tokens long. Resuming',
     'it will use about 21% of your 5-hour usage limit.',
@@ -103,8 +112,88 @@ const OLD_CHAT: Record<string, string[]> = {
     '',
     'enter to confirm \u00b7 esc to resume',
   ],
-  reworded: ['Resume this conversation?', '', '\u276f 1. Continue', '  2. Start a new conversation', '', 'enter to confirm \u00b7 esc to resume'],
+  'summary, other numbers': [
+    LINE,
+    'This session is 1d 3h old and 1.2m tokens.',
+    'Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.',
+    '',
+    '\u276f 1. Resume from summary (instant, recommended)',
+    '  2. Resume full session as-is',
+    "  3. Don't ask again",
+    '',
+    'enter to confirm \u00b7 esc to cancel',
+  ],
+  'conversation, other numbers': [
+    LINE,
+    'Resume this conversation?',
+    'This conversation has been inactive for 1d 3h 12m and is 310.4k tokens long. Resuming it will use about 57% of',
+    'your 5-hour usage limit.',
+    '',
+    '\u276f 1. Resume',
+    '  2. Start a new conversation     Claude can look this one up if you refer to it later',
+    '',
+    'enter to confirm \u00b7 esc to resume',
+  ],
+  'priced summary': [
+    LINE,
+    'This session is 3d old and 930k tokens.',
+    'Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.',
+    'This will be billed as extra usage, about $4.',
+    '',
+    '\u276f 1. Resume from summary (instant, recommended)',
+    '  2. Resume full session as-is',
+    "  3. Don't ask again",
+    '',
+    'enter to confirm \u00b7 esc to cancel',
+  ],
+  'priced conversation': [
+    LINE,
+    'Resume this conversation?',
+    'This conversation has been inactive for 3d and is 21k tokens long. Resuming it will be billed as extra usage,',
+    'about $4.',
+    '',
+    '\u276f 1. Resume',
+    '  2. Start a new conversation     Claude can look this one up if you refer to it later',
+    '',
+    'enter to confirm \u00b7 esc to resume',
+  ],
+  'priced footer': [
+    LINE,
+    'Resume this conversation?',
+    'This conversation has been inactive for 3d and is 21k tokens long. Resuming it will use about 21% of your 5-hour',
+    'usage limit.',
+    '',
+    '\u276f 1. Resume',
+    '  2. Start a new conversation     Claude can look this one up if you refer to it later',
+    '',
+    'enter to confirm and pay $4 \u00b7 esc to resume',
+  ],
+  'lone sign': [
+    LINE,
+    'Resume this conversation?',
+    'This conversation has been inactive for 3d and is 21k tokens long. Resuming it will use about 21% of your 5-hour',
+    'usage limit.',
+    '\u20ac',
+    '',
+    '\u276f 1. Resume',
+    '  2. Start a new conversation     Claude can look this one up if you refer to it later',
+    '',
+    'enter to confirm \u00b7 esc to resume',
+  ],
+  'whole limit': [
+    LINE,
+    'Resume this conversation?',
+    'This conversation has been inactive for 1d 3h 12m and is 850.5k tokens long. Resuming it will use all of your 5-hour',
+    'usage limit.',
+    '',
+    '\u276f 1. Resume',
+    '  2. Start a new conversation     Claude can look this one up if you refer to it later',
+    '',
+    'enter to confirm \u00b7 esc to resume',
+  ],
+  reworded: [LINE, 'Resume this conversation?', '', '\u276f 1. Continue', '  2. Start a new conversation', '', 'enter to confirm \u00b7 esc to resume'],
   quoted: [
+    LINE,
     'Resume this conversation?',
     '\u276f 1. Resume',
     '  2. Start a new conversation',
@@ -279,7 +368,7 @@ for (const [screen, what] of [['quoted', 'another question under the gate\'s wor
   })
 }
 
-for (const [form, logged] of [['summary', 'summary'], ['conversation', 'conversation'], ['narrow', 'conversation'], ['recorded summary', 'summary'], ['recorded conversation', 'conversation']] as const) {
+for (const [form, logged] of [['summary', 'summary'], ['conversation', 'conversation'], ['narrow', 'conversation'], ['summary, other numbers', 'summary'], ['conversation, other numbers', 'conversation'], ['recorded summary', 'summary'], ['recorded conversation', 'conversation']] as const) {
   test(`the old chat question after the gate (${form}): one more Enter, on the row that keeps the chat, logged, and exit 0`, { skip, timeout: 120_000 }, async () => {
     const dir = scratchDir('hoai-gate-console-')
     const logFile = join(dir, 'win32-gate-helper.log')
@@ -297,7 +386,15 @@ for (const [form, logged] of [['summary', 'summary'], ['conversation', 'conversa
   })
 }
 
-for (const [form, what] of [['reworded', 'the old chat question with other words on the marked row'], ['quoted', 'another screen under a quote of the old chat question']] as const) {
+for (const [form, what] of [
+  ['reworded', 'the old chat question with other words on the marked row'],
+  ['priced summary', 'the summary question with a price after its own words'],
+  ['priced conversation', 'the old chat question with a price in its words'],
+  ['priced footer', 'the old chat question with a price in its footer'],
+  ['lone sign', 'the old chat question with nothing but a currency sign more than its own words'],
+  ['whole limit', 'the old chat question that takes all of the usage limit, past which it can cost money'],
+  ['quoted', 'another screen under a quote of the old chat question'],
+] as const) {
   test(`${what}: no Enter for it, and the gate still exits 0 once the watch is over`, { skip, timeout: 120_000 }, async () => {
     const dir = scratchDir('hoai-gate-console-')
     const logFile = join(dir, 'win32-gate-helper.log')
@@ -307,7 +404,7 @@ for (const [form, what] of [['reworded', 'the old chat question with other words
       assert.equal(code, 0, stderr)
       assert.equal(readFileSync(gate.result, 'utf8'), '1', 'the gate got its Enter, the question none')
       const lines = readFileSync(logFile, 'utf8').split(/\r?\n/).filter(Boolean).map((line) => line.replace(/^\S+ pid=\d+ /, ''))
-      assert.deepEqual(lines.slice(1), ['attached', 'accepted', 'old chat: none answered in 5 s'], lines.join('\n'))
+      assert.deepEqual(lines.slice(1), ['attached', 'accepted', 'old chat: a question is on screen that HOAI does not answer by itself. It may cost money, so nothing was pressed'], lines.join('\n'))
     } finally {
       stop(gate.pid)
     }

@@ -293,6 +293,19 @@ test('the screen a person sees: text, cursor moves, erasing and the other screen
   // Leaving the other screen brings back the first one as it was, cursor and all.
   assert.deepEqual(screenRows('main\x1b[?1049hother\x1b[?1049l', [20, 5]), ['main'])
   assert.deepEqual(screenRows('ab\x1b[?1049hxyz\x1b[?1049lc', [20, 5]), ['abc'])
+  // by its older names too, which leave the cursor where it is, and in one sequence with other modes
+  for (const mode of ['47', '1047', '25;1049']) assert.deepEqual(screenRows(`main screen\x1b[?${mode}h\x1b[Hother`, [20, 5]), ['other'], mode)
+  assert.deepEqual(screenRows('ab\x1b[?47h\x1b[Hxyz\x1b[?47lc', [20, 5]), ['ab c'])
+  // a way back with no way there changes nothing, and a full reset or another width empties the screen
+  assert.deepEqual(screenRows('main\x1b[?1049l', [20, 5]), ['main'])
+  assert.deepEqual(screenRows('main\x1b[?1049hother\x1bcnew\x1b[?1049l', [20, 5]), ['new'])
+  assert.deepEqual(screenRows('main\x1b[?3hnew', [20, 5]), ['new'])
+  // rows moved as a block: up, down, put in, taken out
+  assert.deepEqual(screenRows('1\r\n2\r\n3\x1b[1S', [20, 5]), ['2', '3'])
+  assert.deepEqual(screenRows('1\r\n2\r\n3\r\n4\r\n5\x1b[2T', [20, 5]), ['1', '2', '3'])
+  assert.deepEqual(screenRows('1\r\n2\r\n3\x1b[2;1H\x1b[Lnew', [20, 5]), ['1', 'new', '2', '3'])
+  assert.deepEqual(screenRows('1\r\n2\r\n3\x1b[2;1H\x1b[M', [20, 5]), ['1', '3'])
+  assert.deepEqual(screenRows('1\r\n2\r\n3\x1b[H\x1b[60M', [20, 5]), [])
   // Erasing what scrolled away above the screen leaves the screen as it is.
   assert.deepEqual(screenRows('kept\x1b[3J', [20, 5]), ['kept'])
 })

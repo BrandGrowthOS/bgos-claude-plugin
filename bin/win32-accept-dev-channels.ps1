@@ -42,13 +42,15 @@
 # words exactly; the form's other option is the row under it; the footer is the
 # last row, with nothing but the rest of the form's own rows above it (another
 # screen may stand there, under a quote of the question in the old chat); and
-# the form's own heading stands above them. Never a digit
+# from the line drawn over the form's own heading to the footer it says what was
+# recorded and nothing else (a question that names a price would cost money). Never a digit
 # and never an arrow: a marker on another row, other words, or no footer under
-# them get nothing, and the question waits for a person as before. The watch ends with no line in the log once the session is up (its
-# last row says "bypass permissions on") or the launcher whose console this is
-# has gone, and with one when the gate is on screen again after it went (a
-# relaunch, whose own helper answers what it shows) or the time is up. The exit
-# code is the gate's, whatever the watch saw.
+# them get nothing, and the question waits for a person as before. The watch ends
+# with no line in the log once the session is up (its last row says "bypass
+# permissions on") or the launcher whose console this is has gone, and with one
+# when the gate is on screen again after it went (a relaunch, whose own helper
+# answers what it shows) or the time is up: that line says in plain words when a
+# question was left standing. The exit code is the gate's, whatever the watch saw.
 #
 # Exit codes: 0 accepted, 2 could not attach, 3 could not inject, 4 timeout, 5 add-type failed, 6 unproven.
 #
@@ -175,11 +177,11 @@ function PressEnter {
 
 # The rows a screen shows, as lib/account-screen.mjs reads a console's: printable
 # ASCII and the marker (U+276F), every run of anything else (a frame, a dot,
-# spaces) one space, and no empty row.
-function ScreenRows([string]$text) {
+# spaces) one space, and no empty row. $blank: what is a space instead of that.
+function ScreenRows([string]$text, [string]$blank = '[^\x21-\x7e\u276f]+') {
   $rows = @()
   foreach ($line in ($text -split "`n")) {
-    $row = ([regex]::Replace($line, '[^\x21-\x7e\u276f]+', ' ')).Trim()
+    $row = ([regex]::Replace($line, $blank, ' ')).Trim()
     if ($row) { $rows += $row }
   }
   return $rows
@@ -188,12 +190,18 @@ function ScreenRows([string]$text) {
 # The questions this helper answers, the gate and the old chat question's two
 # forms, as recorded: the row Enter goes to, the other option's row right under
 # it, all the rows from there to the footer when they are more than that (a third
-# option, or the second one's description, which a narrow window wraps), and the
-# heading above them.
+# option, or the second one's description, which a narrow window wraps), the
+# heading above them, and for an old chat question all it says from the line drawn
+# over that heading to the marked row, where a space is a space or the end of a
+# row (a narrow window wraps), and its footer. Only its numbers may differ: an
+# age, a size and the share of the five hour limit that resuming takes (never
+# "all" of it: what goes over the limit can be billed). It is the text the gate
+# block of macOS and Linux reads (lib/gate-block.tcl, WHAT IT SAYS), and a test
+# keeps the two the same.
 $Forms = @(
   @{ name = 'channels'; keep = '1. I am using this for local development'; next = '2. Exit'; under = '2. Exit'; heading = 'WARNING: Loading development channels' },
-  @{ name = 'summary'; keep = '1. Resume from summary (instant, recommended)'; next = '2. Resume full session as-is'; under = '2. Resume full session as-is 3. Don''t ask again'; heading = 'This session is .+ old and .+ tokens\.' },
-  @{ name = 'conversation'; keep = '1. Resume'; next = '2. Start a new conversation'; under = '2. Start a new conversation Claude can look this one up if you refer to it later'; heading = 'Resume this conversation\?' }
+  @{ name = 'summary'; keep = '1. Resume from summary (instant, recommended)'; next = '2. Resume full session as-is'; under = '2. Resume full session as-is 3. Don''t ask again'; heading = 'This session is .+ old and .+ tokens\.'; says = '[\u2500\u2594]+\nThis session is (?:[0-9]+h(?: [0-9]+m)?|[0-9]+d(?: [0-9]+h)?) old and [0-9]+(?:\.[0-9])?[km]? tokens\.\nResuming the full session uses a lot of your usage limits\. Resuming from a summary uses less\.'; foot = '[Ee]nter to confirm(?: \u00b7 [Ee]sc to (?:cancel|resume))?' },
+  @{ name = 'conversation'; keep = '1. Resume'; next = '2. Start a new conversation'; under = '2. Start a new conversation Claude can look this one up if you refer to it later'; heading = 'Resume this conversation\?'; says = '[\u2500\u2594]+\nResume this conversation\?\nThis conversation has been inactive for (?:[0-9]+[sm]|[0-9]+h(?: [0-9]+m)?|[0-9]+d(?: [0-9]+h(?: [0-9]+m)?)?) and is [0-9]+(?:\.[0-9])?[km]? tokens long\. Resuming it will use (?:about [0-9]{1,2}%) of your 5-hour usage limit\.'; foot = '[Ee]nter to confirm(?: \u00b7 [Ee]sc to (?:cancel|resume))?' }
 )
 
 # Which of them the rows show, read whole, or '' for any other screen: the last
@@ -202,8 +210,9 @@ $Forms = @(
 # marker); between the two stand the form's own rows and nothing else; and the
 # form's heading stands above, with no other marked row in between. The marker is
 # the figures pointer, or ">" where the console has no glyph for it. An old chat
-# question that speaks of credits or of a charge is none of the recorded ones:
-# its Enter would cost the owner money.
+# question must also say what was recorded and nothing else: one that names a
+# price over the same two options would cost the owner money on this Enter, and no
+# list of the words that mean money is ever whole.
 function QuestionShown($rows) {
   $n = $rows.Count
   if ($n -lt 4 -or $rows[$n - 1] -cnotmatch '^[Ee]nter to confirm( |$)') { return '' }
@@ -221,22 +230,29 @@ function QuestionShown($rows) {
       if ($rows[$i] -cmatch ('^' + $form.heading + '$')) { $from = $i }
     }
     if ($from -lt 0) { continue }
-    if ($form.name -cne 'channels' -and ($rows[$from..$at] -join ' ') -match 'credit|charge') { continue }
+    if ($form.says) {
+      $top = [Math]::Max(0, $from - 1)
+      if (($rows[$top..($at - 1)] -join "`n") -cnotmatch ('^(' + $form.says.Replace(' ', '[ \n]') + ')$')) { continue }
+      if ($rows[$n - 1] -cnotmatch ('^(' + $form.foot + ')$')) { continue }
+    }
     return $form.name
   }
   return ''
 }
 
 # After the gate's Enter: the old chat question, if it comes (THE OLD CHAT
-# QUESTION above). One Enter at most, then back to the caller, which exits.
+# QUESTION above). One Enter at most, then back to the caller, which exits. Its
+# rows keep every sign but blanks and frames, the line over a question too: a
+# currency sign beside the known words is a question this helper does not know.
 function AnswerOldChat {
   $until = (Get-Date).AddSeconds($OldChatSeconds)
   $gone = $false
   $seen = ''
+  $other = $false
   while ((Get-Date) -lt $until) {
     Start-Sleep -Milliseconds 500
     if (-not (Get-Process -Id $ConsolePid -ErrorAction SilentlyContinue)) { return }
-    $rows = @(ScreenRows (ScreenText))
+    $rows = @(ScreenRows (ScreenText) '[\x00-\x20\x7f-\xa0\u2000-\u200f\u2028-\u202f\u2501-\u2593\u2595-\u259f\u3000]+')
     $form = QuestionShown $rows
     if ($form -ceq 'channels') {
       if ($gone) { [void](Note "old chat: the gate is on screen again, a relaunch"); return }
@@ -246,6 +262,7 @@ function AnswerOldChat {
     if (-not $form) {
       $seen = ''
       if ($rows.Count -and $rows[$rows.Count - 1].Contains('bypass permissions on')) { return }
+      $other = $rows.Count -and $rows[$rows.Count - 1] -cmatch '^[Ee]nter to confirm( |$)'
       continue
     }
     if ($form -ne $seen) { $seen = $form; continue }
@@ -253,7 +270,8 @@ function AnswerOldChat {
     [void](Note "old chat answered: $form")
     return
   }
-  [void](Note "old chat: none answered in $OldChatSeconds s")
+  $left = if ($other) { 'old chat: a question is on screen that HOAI does not answer by itself. It may cost money, so nothing was pressed' } else { "old chat: none answered in $OldChatSeconds s" }
+  [void](Note $left)
 }
 
 $deadline = (Get-Date).AddSeconds($TimeoutSeconds)

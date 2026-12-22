@@ -154,24 +154,29 @@ test('the account and copy jobs\' words are every word the account rule compares
 })
 
 test('the questions answered by their rows come from the gate block\'s own table, and the channels and resume jobs look up every row the rule reads whole', () => {
-  const files = 'Files here can run code'
-  const noMoney = '(?i)^(?!.*(?:credit|charge))'
+  // All a question says from the row over its heading to its options: anything, for the ones whose heading and options are enough.
+  const files = String.raw`.*\n.+\n.+\nFiles here can run code without asking\.(?: Learn more(?:: https://\S+)?)?`
+  const age = (first: string, more: string) => `(?:${first}[0-9]+h(?: [0-9]+m)?|[0-9]+d(?: [0-9]+h${more})?)`
+  const size = String.raw`[0-9]+(?:\.[0-9])?[km]? tokens`
+  const foot = String.raw`[Ee]nter to confirm(?: \u00b7 [Ee]sc to (?:cancel|resume))?`
+  const line = String.raw`[\u2500\u2594]+\n`
+  const summary = `${line}This session is ${age('', '')} old and ${size}` + String.raw`\.\nResuming the full session uses a lot of your usage limits\. Resuming from a summary uses less\.`
+  const share = line + String.raw`Resume this conversation\?\nThis conversation has been inactive for ` + `${age('[0-9]+[sm]|', '(?: [0-9]+m)?')} and is ${size}` + String.raw` long\. Resuming it will use (?:about [0-9]{1,2}%) of your 5-hour usage limit\.`
   assert.deepEqual(readQuestions(block), [
-    { name: 'channels', heading: '^WARNING: Loading development channels$', prose: '', first: '1. I am using this for local development', second: '2. Exit', about: '', enter: 'first' },
-    { name: 'bypass', heading: '^WARNING: Claude Code running in Bypass Permissions mode$', prose: '', first: 'No, exit', second: 'Yes, I accept', about: '', enter: 'second' },
-    { name: 'trust', heading: String.raw`^Trust this folder\?$`, prose: files, first: 'No, exit', second: 'Yes, I trust this folder', about: '', enter: 'second' },
-    { name: 'trust', heading: String.raw`^Trust this repository\?$`, prose: files, first: 'No, exit', second: 'Yes, I trust this repository', about: '', enter: 'second' },
-    { name: 'trust', heading: String.raw`^Trust this repository and your home folder\?$`, prose: files, first: 'No, exit', second: 'Yes, I trust this repository and my home folder', about: '', enter: 'second' },
-    { name: 'trust', heading: String.raw`^Quick safety check: Is this a project you (?:created or one you )?trust\?`, prose: '', first: 'No, exit', second: 'Yes, I trust this folder', about: '', enter: 'second' },
-    { name: 'trust', heading: String.raw`^Quick safety check: Is this a project you (?:created or one you )?trust\?`, prose: '', first: 'No, exit', second: 'Yes, I trust this folder and its repository', about: '', enter: 'second' },
-    { name: 'resume', heading: String.raw`^This session is .+ old and .+ tokens\.$`, prose: noMoney, first: '1. Resume from summary (instant, recommended)', second: '2. Resume full session as-is', about: '', enter: 'first' },
-    { name: 'conversation', heading: String.raw`^Resume this conversation\?$`, prose: noMoney, first: '1. Resume', second: '2. Start a new conversation', about: 'Claude can look this one up if you refer to it later', enter: 'first' },
-    { name: 'resume', heading: '^Resuming the full session will consume ', prose: noMoney, first: '1. Resume from summary (recommended)', second: '2. Resume full session as-is', about: '', enter: 'first' },
+    { name: 'channels', heading: '^WARNING: Loading development channels$', says: '.*', first: '1. I am using this for local development', second: '2. Exit', about: '', ends: '', enter: 'first' },
+    { name: 'bypass', heading: '^WARNING: Claude Code running in Bypass Permissions mode$', says: '.*', first: 'No, exit', second: 'Yes, I accept', about: '', ends: '', enter: 'second' },
+    { name: 'trust', heading: String.raw`^Trust this folder\?$`, says: files, first: 'No, exit', second: 'Yes, I trust this folder', about: '', ends: '', enter: 'second' },
+    { name: 'trust', heading: String.raw`^Trust this repository\?$`, says: files, first: 'No, exit', second: 'Yes, I trust this repository', about: '', ends: '', enter: 'second' },
+    { name: 'trust', heading: String.raw`^Trust this repository and your home folder\?$`, says: files, first: 'No, exit', second: 'Yes, I trust this repository and my home folder', about: '', ends: '', enter: 'second' },
+    { name: 'trust', heading: String.raw`^Quick safety check: Is this a project you (?:created or one you )?trust\?`, says: '.*', first: 'No, exit', second: 'Yes, I trust this folder', about: '', ends: '', enter: 'second' },
+    { name: 'trust', heading: String.raw`^Quick safety check: Is this a project you (?:created or one you )?trust\?`, says: '.*', first: 'No, exit', second: 'Yes, I trust this folder and its repository', about: '', ends: '', enter: 'second' },
+    { name: 'resume', heading: String.raw`^This session is .+ old and .+ tokens\.$`, says: summary, first: '1. Resume from summary (instant, recommended)', second: '2. Resume full session as-is', about: '', ends: String.raw`(?:3\. Don't ask again\n)?` + foot, enter: 'first' },
+    { name: 'conversation', heading: String.raw`^Resume this conversation\?$`, says: share, first: '1. Resume', second: '2. Start a new conversation', about: 'Claude can look this one up if you refer to it later', ends: foot, enter: 'first' },
   ])
   const words = (id: string, s: { block: string; win32Gate: string }) => wordsJobs(s).find((j: { id: string }) => j.id === id).fragments.map((f: string[]) => f[0])
   for (const row of ['Resume this conversation?', 'Resume', 'Start a new conversation', 'Claude can look this one up if you refer to it later', 'Resume from summary (instant, recommended)', 'Resume full session as-is']) assert.ok(words('resume', sources()).includes(row))
-  // The older words of the summary question are not in today's Claude Code, so nobody looks for them there.
-  assert.ok(!words('resume', sources()).includes('Resume from summary (recommended)'))
+  // And every word an old chat question must say: reworded, no key goes to it any more, and this job tells that first.
+  for (const row of ['This session is', 'Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.', 'This conversation has been inactive for', 'tokens long. Resuming it will use', 'of your 5-hour usage limit.']) assert.ok(words('resume', sources()).includes(row), row)
   // The channels job's words are the block's rows, and then the Windows helper's own: one of them that reads otherwise is looked up too.
   const channels = ['Enter to confirm', 'WARNING: Loading development channels', 'I am using this for local development', 'Exit']
   assert.deepEqual(words('channels', sources()), [...channels, ...channels.slice(1)])
@@ -182,7 +187,8 @@ test('the questions answered by their rows come from the gate block\'s own table
   assert.notEqual(reworded.block, block)
   assert.ok(words('resume', reworded).includes('Begin again') && !words('resume', reworded).includes('Start a new conversation'))
   assert.throws(() => readQuestions(block.replace('set hoai_questions {', 'set hoai_question_rows {')), /no table of the questions it answers/)
-  assert.throws(() => readQuestions(block.replace('{1. Resume} ', '{} ')), /conversation has no heading, two options and the one Enter goes to/)
+  assert.throws(() => readQuestions(block.replace('{1. Resume} ', '{} ')), /conversation has no heading, words, two options and the one Enter goes to/)
+  assert.throws(() => readQuestions(block.replace('mode$} {.*} ', 'mode$} {} ')), /bypass has no heading, words, two options and the one Enter goes to/)
   assert.throws(() => readQuestions(block.replaceAll('\n  bypass  ', '\n  bypas_  ')), /does not know the question bypass/)
 })
 
@@ -222,8 +228,8 @@ function fullText(): string {
     'This session belongs to another account', 'Started as', 'Logged in as', 'Exit Claude Code', 'Change login', 'Copy to', 'and continue',
     "Continue, and don't ask again for", 'Copy this session to', 'Copy this session to your current account?', 'your current account', 'Continue', 'Go Back',
     'WARNING: Loading development channels', 'I am using this for local development', 'Exit', 'enter to confirm',
-    'Resuming the full session', 'Resume from summary (recommended)', 'Resume full session as-is',
-    'This session is ', ' old and ', ' tokens.', 'Resume from summary (instant, recommended)', 'Resume this conversation?', 'Resume', 'Start a new conversation', 'Claude can look this one up if you refer to it later',
+    'This session is ', ' old and ', ' tokens.', 'Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.', 'Resume from summary (instant, recommended)', 'Resume full session as-is',
+    'Resume this conversation?', 'This conversation has been inactive for ', ' and is ', ' tokens long. Resuming it will use', ' of your 5-hour usage limit.', 'Resume', 'Start a new conversation', 'Claude can look this one up if you refer to it later',
     "You've hit your", 'limit', 'What do you want to do?', 'Stop and wait for limit to reset',
     'rate_limit', 'apiErrorParams', 'rate_limit_info', 'resetsAt',
   ].join('\u0000')

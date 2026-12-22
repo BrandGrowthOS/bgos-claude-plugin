@@ -547,16 +547,34 @@ proc hoai_drop_replies {} {
 # paint skips keeps what it showed before, and a read that ends inside an escape is whole with the next.
 #
 # Applied: the cursor moves (CSI A B C D E F G H f d e a and the backquote, CR, LF, VT, FF, BS,
-# TAB, ESC 7 and 8, ESC D E M), erasing (CSI J K X P @, ESC c). Everything else (colours, modes,
-# queries, titles, passthroughs) holds no cell. The marker's and the arrow's three raw bytes (a
-# launchd job with no LANG) are one cell, as on screen. ESC before a letter or a digit is written
+# TAB, ESC 7 and 8, ESC D E M), erasing (CSI J K X P @, ESC c), and the switch between the terminal's
+# two screens (hoai_grid_switch). Rows moved as a block (CSI S T L M) and a new width (mode 3) are in no
+# recording: what stands where is not known after them, so the grid is empty then. Everything else
+# (colours, other modes, queries, titles, passthroughs) holds no cell. The raw bytes of the marker, the arrow, the lines
+# and the footer's dot (a launchd job with no LANG) are one cell, as on screen. ESC before a letter or a digit is written
 # \u001b: the Tcl 8.5 of a Mac's own expect reads every hex digit after \x, so \x1b7 would be another
 # character there. The grid's first row is wherever the cursor was when it began: rows are read
 # relative to it, and only the rows from a screen's own heading on are ever planned.
 proc hoai_grid_reset {g} {
   upvar #0 $g grid
   array unset grid
-  array set grid {r 0 c 0 sr 0 sc 0}
+  array set grid {r 0 c 0 sr 0 sc 0 other 0}
+}
+# A terminal has two screens and shows one. CSI ? 1049 h (or 1047, 47) goes to the other one, which is empty then, and l
+# comes back to the first as it stood, with 1049 the cursor too: what a paint wrote on the screen that is not shown is
+# not up, erased or not. A way back whose switch came before the first byte read here brings rows nobody read: none.
+proc hoai_grid_switch {g mode on} {
+  upvar #0 $g grid
+  if {$on && !$grid(other)} {
+    array set grid [list other 1 fr $grid(r) fc $grid(c)]
+    foreach k [array names grid L*] { set grid(K[string range $k 1 end]) $grid($k) }
+  }
+  array unset grid L*
+  if {$on || !$grid(other)} { return }
+  set grid(other) 0
+  foreach k [array names grid K*] { set grid(L[string range $k 1 end]) $grid($k) }
+  array unset grid K*
+  if {$mode == 1049} { array set grid [list r $grid(fr) c $grid(fc)] }
 }
 proc hoai_grid_line {g r} {
   upvar #0 $g grid
@@ -571,10 +589,19 @@ proc hoai_grid_feed {g raw} {
   regsub -all -- {\u00e2\u0086\u0092} $s "\u2192" s
   regsub -all -- {\u00e2\u0094\u0080} $s "\u2500" s
   regsub -all -- {\u00e2\u0096\u0094} $s "\u2594" s
+  regsub -all -- {\u00e2\u0094\u0082} $s "\u2502" s
+  regsub -all -- {\u00c2\u00b7} $s "\u00b7" s
   set r $grid(r)
   set c $grid(c)
   foreach tok [regexp -all -inline -- {\x1b\[[0-9:;<=>?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]|[\x01-\x1a\x1c-\x1f\x7f]|[^\x00-\x1f\x7f]+} $s] {
     if {[regexp {^\x1b\[([0-9:;<=>?]*)[ -/]*([@-~])$} $tok -> p f]} {
+      if {($f eq "h" || $f eq "l") && [regexp {^\?(?:[0-9]*;)*(3|47|1047|1049)(?:;[0-9]*)*$} $p -> mode]} {
+        array set grid [list r $r c $c]
+        if {$mode == 3} { array unset grid L* } else { hoai_grid_switch $g $mode [expr {$f eq "h"}] }
+        set r $grid(r)
+        set c $grid(c)
+        continue
+      }
       if {[regexp {^[<=>?]} $p]} { continue }
       set ps [split $p ";"]
       set n [lindex $ps 0]
@@ -615,6 +642,7 @@ proc hoai_grid_feed {g raw} {
         }
         P { if {[string length $line] > $c} { set grid(L$r) [string replace $line $c [expr {$c + $m - 1}]] } }
         @ { if {[string length $line] > $c} { set grid(L$r) "[string range $line 0 [expr {$c - 1}]][string repeat " " $m][string range $line $c end]" } }
+        S - T - L - M { array unset grid L* }
       }
       continue
     }
@@ -624,7 +652,7 @@ proc hoai_grid_feed {g raw} {
       {^\u001bD$} { incr r }
       {^\u001bE$} { incr r; set c 0 }
       {^\u001bM$} { incr r -1 }
-      {^\u001bc$} { array unset grid L*; set r 0; set c 0 }
+      {^\u001bc$} { hoai_grid_reset $g; set r 0; set c 0 }
       {^\x1b} {}
       {^\r$} { set c 0 }
       {^[\n\v\f]$} { incr r }
@@ -648,16 +676,19 @@ proc hoai_grid_feed {g raw} {
 # printable ASCII and the marker is one space, and an empty row is no row. With `lines`, a row with a long
 # line drawn in it starts with that line's one character, then its words if it has any: U+2594 tops a
 # question of Claude Code's (the recorded account screens), U+2500 stands above and below its message box
-# (the recorded composer).
+# (the recorded composer). With `lines` 2 every other sign stays in its row too, and only blanks are one space: a
+# question with a currency sign beside its known words must not read as those words alone, nor the end of a path that
+# takes more than one row, before which Claude Code draws a bar, as a row of the question.
 proc hoai_grid_rows {g {lines 0}} {
   upvar #0 $g grid
   set rows {}
   set at {}
+  set blank [expr {$lines == 2 ? {[\x01-\x20\x7f-\u00a0\u2000-\u200f\u2028-\u202f\u2500\u2594\u3000]+} : {[^\x20-\x7e\u276f]+}}]
   foreach k [array names grid L*] { lappend at [string range $k 1 end] }
   foreach r [lsort -integer $at] {
     set drawn ""
     if {$lines && [regexp {\u2594{10}|\u2500{10}} $grid(L$r) drawn]} { set drawn [string index $drawn 0] }
-    regsub -all {[^\x20-\x7e\u276f]+} [string map [list "\u2192" " -> "] $grid(L$r)] " " line
+    regsub -all $blank [string map [list "\u2192" " -> "] $grid(L$r)] " " line
     regsub -all { +} "$drawn $line" " " line
     set line [string trim $line]
     if {$line ne ""} { lappend rows $line }
@@ -757,7 +788,7 @@ proc hoai_confirm_read {rows} {
 # THE QUESTIONS ANSWERED BY THEIR ROWS: every question the block sends a key to, but for the two account screens above.
 #
 # The start up gates (test/fixtures/gate-paints.json and gate-starts.json: recorded on 2.1.341 to 2.1.355, at 120
-# columns, and on the newest at the 80 and 200 an agent's own window has):
+# columns, on the newest at the 80 and 200 an agent's own window has, and at 50 and 60, where a heading takes two rows):
 #
 #   WARNING: Loading development channels            WARNING: Claude Code running in Bypass Permissions mode
 #   (its prose)                                      (its prose)
@@ -766,13 +797,12 @@ proc hoai_confirm_read {rows} {
 #   enter to confirm . esc to cancel                 enter to confirm . esc to cancel
 #
 # and folder trust, laid out as the bypass warning is. Its heading and its Yes say what the folder is: "Trust this
-# folder?" over "Yes, I trust this folder", and so on, with "Files here can run code without asking." between them.
-# Another question of Claude Code's has such a heading over other words, so that sentence is read as well. 2.1.352 asked
-# the same under "Quick safety check".
+# folder?" over "Yes, I trust this folder", and so on, with the folder's path and "Files here can run code without
+# asking." between them. 2.1.352 asked the same under "Quick safety check".
 #
 # The old chat questions. An agent that comes back to a long, old chat is asked about it, in one of two
 # forms (test/fixtures/old-chat-questions.json: recorded on 2.1.351 to 2.1.354 at 120 columns, and on
-# 2.1.354 at the 80 and 200 an agent's own window has):
+# 2.1.354 at the 80 and 200 an agent's own window has; old-chat-numbers.json: on chats of other ages and sizes):
 #
 #   This session is 3d old and 930k tokens.          Resume this conversation?
 #   (its prose)                                      (its prose)
@@ -793,24 +823,34 @@ proc hoai_confirm_read {rows} {
 # on. Then: Enter, where the first option is the one wanted; where it is the second, a Down, and Enter only once the
 # whole question reads the same with the marker on that one (hoai_answer). No digit, and no guess by paint order: with
 # any other words, or the marker on another row, nothing is sent, and the question is named (gate-unreadable:<name>).
-# No word above the heading decides anything, nor does a word in the prose or in a path under it.
+# No word above the heading decides anything.
 #
-# Each: its name; its heading; what its prose, the rows between the heading and the options, must read as; the option
-# under the marker when it opens; the option under that one, and its description; and which of the two Enter goes to.
-# The last of the old chat questions is the summary question as 2.1.278 worded it. Nobody recorded it whole: its prose
-# and its two rows are what the rule of that day was written on, and 2.1.351 and newer do not hold them. No recording of
-# an old chat question speaks of credits or of a charge: one that does would cost the owner money, so it is not theirs.
+# WHAT IT SAYS. An old chat question may one day name a price over the same two options, and Enter would pay it. No list
+# of words that mean money is ever whole, so it goes the other way round: every row, from the line drawn over the heading
+# to the footer, must read as Claude Code was recorded to write it, and with one word or sign more, less or other no key
+# goes out. Only its numbers differ from chat to chat: an age ("5h 23m"), a size ("21k", "310.4k", "1.2m"), and the share
+# of the five hour limit that resuming takes ("about 57%"). The summary question comes from 70 minutes on. The other one
+# can come seconds after a chat was left ("42s"): where the agent comes back on another model. A chat that takes "all" of
+# that limit is asked about in the same words, and is left to its owner: what goes over the limit can be billed.
+# Folder trust names the folder, in one row, or in more with a bar before each, and the last thing it says is that files
+# there can run code: a path may hold those words too, so they count only where they are the last rows, from the start of
+# a row on. Another question of Claude Code's has such a heading over other words. What the channels warning, the bypass
+# warning and 2.1.352's trust question say is not read: their heading and options are.
+#
+# Each: its name; its heading, by which it is found; all it says from the row over that heading to the options, where a
+# space is a space or the end of a row (a narrow window wraps), and .* is anything; the option under the marker when it
+# opens; the option under that one, and its description; all that stands under those, the footer included (none given:
+# further options and a footer, in any words); and which of the two Enter goes to.
 set hoai_questions {
-  channels     {^WARNING: Loading development channels$} {} {1. I am using this for local development} {2. Exit} {} first
-  bypass       {^WARNING: Claude Code running in Bypass Permissions mode$} {} {No, exit} {Yes, I accept} {} second
-  trust        {^Trust this folder\?$} {Files here can run code} {No, exit} {Yes, I trust this folder} {} second
-  trust        {^Trust this repository\?$} {Files here can run code} {No, exit} {Yes, I trust this repository} {} second
-  trust        {^Trust this repository and your home folder\?$} {Files here can run code} {No, exit} {Yes, I trust this repository and my home folder} {} second
-  trust        {^Quick safety check: Is this a project you (?:created or one you )?trust\?} {} {No, exit} {Yes, I trust this folder} {} second
-  trust        {^Quick safety check: Is this a project you (?:created or one you )?trust\?} {} {No, exit} {Yes, I trust this folder and its repository} {} second
-  resume       {^This session is .+ old and .+ tokens\.$} {(?i)^(?!.*(?:credit|charge))} {1. Resume from summary (instant, recommended)} {2. Resume full session as-is} {} first
-  conversation {^Resume this conversation\?$} {(?i)^(?!.*(?:credit|charge))} {1. Resume} {2. Start a new conversation} {Claude can look this one up if you refer to it later} first
-  resume       {^Resuming the full session will consume } {(?i)^(?!.*(?:credit|charge))} {1. Resume from summary (recommended)} {2. Resume full session as-is} {} first
+  channels     {^WARNING: Loading development channels$} {.*} {1. I am using this for local development} {2. Exit} {} {} first
+  bypass       {^WARNING: Claude Code running in Bypass Permissions mode$} {.*} {No, exit} {Yes, I accept} {} {} second
+  trust        {^Trust this folder\?$} {.*\n.+\n.+\nFiles here can run code without asking\.(?: Learn more(?:: https://\S+)?)?} {No, exit} {Yes, I trust this folder} {} {} second
+  trust        {^Trust this repository\?$} {.*\n.+\n.+\nFiles here can run code without asking\.(?: Learn more(?:: https://\S+)?)?} {No, exit} {Yes, I trust this repository} {} {} second
+  trust        {^Trust this repository and your home folder\?$} {.*\n.+\n.+\nFiles here can run code without asking\.(?: Learn more(?:: https://\S+)?)?} {No, exit} {Yes, I trust this repository and my home folder} {} {} second
+  trust        {^Quick safety check: Is this a project you (?:created or one you )?trust\?} {.*} {No, exit} {Yes, I trust this folder} {} {} second
+  trust        {^Quick safety check: Is this a project you (?:created or one you )?trust\?} {.*} {No, exit} {Yes, I trust this folder and its repository} {} {} second
+  resume       {^This session is .+ old and .+ tokens\.$} {[\u2500\u2594]+\nThis session is (?:[0-9]+h(?: [0-9]+m)?|[0-9]+d(?: [0-9]+h)?) old and [0-9]+(?:\.[0-9])?[km]? tokens\.\nResuming the full session uses a lot of your usage limits\. Resuming from a summary uses less\.} {1. Resume from summary (instant, recommended)} {2. Resume full session as-is} {} {(?:3\. Don't ask again\n)?[Ee]nter to confirm(?: \u00b7 [Ee]sc to (?:cancel|resume))?} first
+  conversation {^Resume this conversation\?$} {[\u2500\u2594]+\nResume this conversation\?\nThis conversation has been inactive for (?:[0-9]+[sm]|[0-9]+h(?: [0-9]+m)?|[0-9]+d(?: [0-9]+h(?: [0-9]+m)?)?) and is [0-9]+(?:\.[0-9])?[km]? tokens long\. Resuming it will use (?:about [0-9]{1,2}%) of your 5-hour usage limit\.} {1. Resume} {2. Start a new conversation} {Claude can look this one up if you refer to it later} {[Ee]nter to confirm(?: \u00b7 [Ee]sc to (?:cancel|resume))?} first
 }
 # Which of them stands in `raw`, all that was painted, as {<name> <state> <its rows, heading first> <first|second: the
 # option Enter goes to>}:
@@ -823,29 +863,37 @@ proc hoai_question {raw} {
   global hoai_questions
   set name ""
   set i 0
-  set rows [hoai_menu_rows $raw 1]
+  set rows [hoai_menu_rows $raw 2]
   foreach row $rows {
+    # A heading stands in one row, or in two where the window is narrow.
+    set two "$row [lindex $rows [expr {$i + 1}]]"
     set forms {}
-    foreach {n heading prose first second about enter} $hoai_questions {
-      if {[regexp -- $heading $row]} { set name $n; lappend forms [list $prose $first $second $about $enter] }
+    foreach {n heading says first second about ends enter} $hoai_questions {
+      if {[regexp -- $heading $row] || [regexp -- $heading $two]} { set name $n; lappend forms [list $says $first $second $about $ends $enter] }
     }
     if {[llength $forms]} { set known $forms; set from $i }
     incr i
   }
   if {$name eq ""} { return [list "" "" {} ""] }
+  set over [lindex $rows [expr {$from - 1}]]
   set rows [lrange $rows $from end]
   foreach row $rows {
     if {[regexp {^[\u2500\u2594]} $row] || [string first "bypass permissions on" $row] >= 0} { return [list "" "" {} ""] }
   }
   if {![regexp {^[Ee]nter to confirm(?: |$)} [lindex $rows end]]} { return [list $name wait $rows ""] }
   foreach form $known {
-    set state [hoai_question_state $rows {*}$form]
+    set state [hoai_question_state $over $rows {*}$form]
     if {$state ne "no"} { return [list $name $state $rows [lindex $form end]] }
   }
   return [list $name no $rows ""]
 }
-# How `rows`, its heading first and its footer last, read beside one form of hoai_questions: yes, moved or no.
-proc hoai_question_state {rows prose first second about enter} {
+# Do `rows`, all of them, read as `words`, where a space is a space or the end of a row?
+proc hoai_reads {words rows} {
+  return [regexp -- "^(?:[string map {" " {[ \n]}} $words])\$" [join $rows "\n"]]
+}
+# How `rows`, its heading first and its footer last, and the row `over` them read beside one form of hoai_questions: yes,
+# moved or no.
+proc hoai_question_state {over rows says first second about ends enter} {
   set at [lsearch -regexp $rows "^\u276f"]
   if {$at < 1 || [regexp -all "\u276f" $rows] != 1} { return no }
   # The two options whole, one right under the other, the marker on the first row of one of them.
@@ -859,8 +907,11 @@ proc hoai_question_state {rows prose first second about enter} {
   if {$about ne ""} { set n [hoai_option_rows $under "$second $about"] }
   if {!$n} { set n [hoai_option_rows $under $second] }
   if {!$n} { return no }
-  foreach row [lrange $under $n end] { if {![regexp {^[3-9]\. } $row]} { return no } }
-  if {![regexp -- $prose [join [lrange $rows 1 [expr {$from - 1}]] " "]]} { return no }
+  set under [lrange $under $n end]
+  if {$ends eq ""} {
+    foreach row $under { if {![regexp {^[3-9]\. } $row]} { return no } }
+  } elseif {![hoai_reads $ends [linsert $under end [lindex $rows end]]]} { return no }
+  if {![hoai_reads $says [linsert [lrange $rows 0 [expr {$from - 1}]] 0 $over]]} { return no }
   if {$from == $at} { return yes }
   return [expr {$enter eq "second" ? "moved" : "no"}]
 }

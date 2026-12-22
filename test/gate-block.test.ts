@@ -37,6 +37,7 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 const blockPath = join(repoRoot, 'lib', 'gate-block.tcl')
 const paintsPath = join(repoRoot, 'test', 'fixtures', 'gate-paints.json')
 const oldChatPath = join(repoRoot, 'test', 'fixtures', 'old-chat-questions.json')
+const oldNumbersPath = join(repoRoot, 'test', 'fixtures', 'old-chat-numbers.json')
 const gateStartsPath = join(repoRoot, 'test', 'fixtures', 'gate-starts.json')
 const block = readFileSync(blockPath, 'utf8')
 const code = block
@@ -508,13 +509,11 @@ test('behaviour: with only the WANTED option readable nothing is pressed, becaus
   assert.equal(reworded.keys, NOTHING)
 })
 
-test('behaviour: the question about an old chat in its older words (Claude Code 2.1.278) still gets its Enter, read whole; its rows the other way round get no key', SLOW, async () => {
+test('behaviour: the question about an old chat in its older words (Claude Code 2.1.278) was never recorded whole, so nobody knows what else it said: no key, whichever way round its rows stand', SLOW, async () => {
   if (!expectBin) return requireExpect()
-  // Never recorded whole: its prose and two rows are what the rule before this one was written on. That rule took two
-  // words anywhere and moved the marker; now the marked row must read "1. Resume from summary (recommended)".
   const [older, flipped] = await Promise.all([runBlock('resume'), runBlock('resume-flipped')])
-  assert.deepEqual([older.outcome, older.answered, older.keys], ['live', 'resume', ENTER])
-  assert.deepEqual([flipped.outcome, flipped.answered, flipped.keys], ['gate-unreadable:resume', '', NOTHING])
+  for (const run of [older, flipped]) assert.deepEqual([run.outcome, run.answered, run.keys], ['gate-unrecognised', '', NOTHING])
+  assert.match(older.screen, /Resume from summary \(recommended\)/)
 })
 
 test('behaviour: a resumed transcript that SAYS "confirm", and a tip that mentions /login, do not get a healthy session killed', SLOW, async () => {
@@ -1492,6 +1491,89 @@ test('account rule: at 80, 100 and 120 columns, with logins of 16 and 40 charact
   // the marker on a wrapped row, as two arrows from the top leave it
   const marked = await runAccountProcs([2, 3].map((sel) => ({ raw: fullPaint(accountRows(60, LONG[0]!, LONG[1]!, 'wrap', sel)), tcl: `plan account $raw ${LONG[1]}` })))
   assert.deepEqual(marked, ['answer 2', 'answer 3'])
+})
+
+test('the grid shows the screen the terminal shows: a switch to its other screen hides what stood there, erased or not, and the way back brings it again', async () => {
+  if (!tclBin) return requireExpect()
+  const rows = (raw: string) => ({ raw, tcl: 'join [hoai_menu_rows $raw] |' })
+  const main = 'one\r\ntwo\r\n'
+  const cases: [string, string][] = [
+    [main, 'one|two'],
+    [`${main}\u001b[?1049h`, ''],
+    [`${main}\u001b[?1049h\u001b[H\r\n\r\n\r\nthree`, 'three'],
+    [`${main}\u001b[?47hthree`, 'three'],
+    [`${main}\u001b[?1047hthree`, 'three'],
+    [`${main}\u001b[?25l\u001b[?1000;1049;2004h\u001b[2J\u001b[Hthree`, 'three'],
+    // back: what stood there, the cursor where it was
+    [`${main}\u001b[?1049h\u001b[Hthree\u001b[?1049lfour`, 'one|two|four'],
+    [`${main}\u001b[?1049h\u001b[?1049h\u001b[Hthree\u001b[?1049l`, 'one|two'],
+    // the way back from a screen whose switch came before the first byte read here: what it brings, nobody has read
+    [`${main}\u001b[?1049l`, ''],
+    [`${main}\u001b[?1049l\u001b[2J\u001b[Hthree`, 'three'],
+    // a full reset empties both screens and shows the first one: no way back brings the old rows again
+    [`${main}\u001b[?1049h\u001bcthree`, 'three'],
+    [`${main}\u001b[?1049h\u001bcthree\u001b[?1049l`, ''],
+    // another mode is no switch
+    [`${main}\u001b[?2004h\u001b[?1004l\u001b[?25h`, 'one|two'],
+    // rows moved as a block, which no recording has: what stands where is not known any more
+    ...['5S', 'S', '3T', '2L', 'M', '?3h'].map((seq): [string, string] => [`${main}\u001b[${seq}`, '']),
+    [`${main}\u001b[5Sthree`, 'three'],
+  ]
+  const out = await runAccountProcs(cases.map(([raw]) => rows(raw)))
+  assert.deepEqual(out.map((got, i) => [cases[i]![0], got]), cases)
+})
+
+test('every recorded question is read in characters and in raw bytes (a job with no locale), and a sign beyond plain letters is no blank', async () => {
+  if (!tclBin) return requireExpect()
+  const starts = [...Object.values(gateStarts), ...Object.values(oldChat), ...Object.values(oldNumbers)]
+  // Each question by itself: the part that brings it, and after a Down the part that moves its marker.
+  const shown = starts.flatMap((walk) => walk.parts.slice(0, -1).map((_, i) => paintedBy(walk.parts, i) as string))
+  const read = async (bytes: boolean) => (await runAccountProcs(shown.map((raw) => ({ raw, bytes, tcl: 'lrange [hoai_question $raw] 0 1' }))))
+  const [characters, raw] = await Promise.all([read(false), read(true)])
+  assert.deepEqual(raw, characters)
+  const count = (state: string) => characters.filter((one) => one.endsWith(` ${state}`)).length
+  assert.deepEqual([count('yes') + count('moved') + count('no'), characters.length], [characters.length, characters.length], characters.join('; '))
+  assert.equal(count('no'), Object.values(oldNumbers).filter((walk) => walk.share === 'all').length)
+})
+
+test('old chat questions: every age, size and share of the limit that Claude Code writes is read, and no sentence beside the recorded ones', async () => {
+  if (!tclBin) return requireExpect()
+  // The shapes are Claude Code's own: starts on chats of many ages and sizes were recorded (test/fixtures/old-chat-numbers.json
+  // and old-chat-questions.json), and 2.1.326 to 2.1.332 hold in the clear the program text that writes them.
+  const summary = (age: string, tokens: string, prose = 'Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.') =>
+    drawn({ heading: `This session is ${age} old and ${tokens} tokens.`, prose: prose ? [prose] : [], options: ['1. Resume from summary (instant, recommended)', '2. Resume full session as-is', "3. Don't ask again"] })
+  const conversation = (age: string, tokens: string, share: string, more = '') =>
+    drawn({ heading: 'Resume this conversation?', prose: [`This conversation has been inactive for ${age} and is ${tokens} tokens long.`, `Resuming it will use ${share} of your 5-hour usage limit.${more}`], options: ['1. Resume', '2. Start a new conversation  Claude can look this one up if you refer to it later'], foot: 'enter to confirm \u00b7 esc to resume' })
+  const ages = ['5h', '5h 23m', '3d', '3d 4h', '400d']
+  const sizes = ['950', '21k', '310.4k', '1m', '1.2m']
+  const known = [
+    ...ages.flatMap((age) => sizes.map((size) => summary(age, size))),
+    ...[...ages, '42s', '12m', '3d 0h 5m', '1d 3h 12m'].flatMap((age) => sizes.flatMap((size) => ['about 1%', 'about 57%', 'about 99%'].map((share) => conversation(age, size, share)))),
+  ]
+  const others = [
+    ...['3', '3 days', '3d4h', '$4', '3d, about $4,', 'a day', '3w', ''].flatMap((age) => [summary(age, '21k'), conversation(age, '21k', 'about 21%')]),
+    ...['21,000', '1.25m', '21K', '$21', '21k billed', ''].flatMap((size) => [summary('3d', size), conversation('3d', size, 'about 21%')]),
+    // The summary question comes from 70 minutes on, and writes no minutes beside days.
+    summary('42s', '930k'), summary('12m', '930k'), summary('3d 0h 5m', '930k'),
+    // All of the limit: Claude Code says so in the same words, and what goes over the limit can be billed.
+    ...['all', 'about 100%', 'about $4', '21%', 'more than all', 'all or more', 'about 21% ($4)', ''].map((share) => conversation('3d', '21k', share)),
+    conversation('3d', '21k', 'about 21%', ' It costs $4.'), conversation('3d', '21k', 'about 21%', ' The rest is extra usage.'),
+    summary('3d', '930k', ''), summary('3d', '930k', 'Resuming the full session uses a lot of your usage limits.'), summary('3d', '930k', 'Resuming from a summary uses less.'),
+    summary('3d', '930k', 'Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less. It costs $4.'),
+    summary('3d', '930k', 'Resuming the full session uses a lot of your usage credits. Resuming from a summary uses less.'),
+  ]
+  const states = await runAccountProcs([...known, ...others].map((raw) => ({ raw, tcl: 'lindex [hoai_question $raw] 1' })))
+  assert.equal(known.length, 160)
+  // Each form of a number that is read was written by Claude Code in a recorded start: "5h 23m" is one, "N h N m".
+  const form = (number: string) => number.replace(/\d+/g, 'N')
+  const starts = [...Object.values(oldNumbers), { question: 'summary', age: '3d', tokens: '930k' }, { question: 'conversation', age: '3d', tokens: '21k', share: 'about 21%' }] as { question: string; age: string; tokens: string; share?: string }[]
+  const written = (question: string, what: 'age' | 'tokens' | 'share') => [...new Set(starts.filter((start) => start.question === question).map((start) => form(start[what] ?? '')))].sort()
+  assert.deepEqual(written('summary', 'age'), [...new Set(ages.map(form))].sort())
+  assert.deepEqual(written('conversation', 'age'), [...new Set([...ages, '42s', '12m', '3d 0h 5m'].map(form))].sort())
+  assert.deepEqual([...new Set([...written('summary', 'tokens'), ...written('conversation', 'tokens')])].sort(), ['N', 'N.Nk', 'Nk', 'Nm'])
+  assert.deepEqual(written('conversation', 'share'), ['about N%', 'all'])
+  assert.deepEqual(states.slice(0, known.length).filter((state) => state !== 'yes'), [])
+  assert.deepEqual(states.slice(known.length).filter((state) => state === 'yes' || state === 'moved'), [])
 })
 
 test('account rule: the last heading on the screen decides which screen is up, whatever the old chat above it says; live only with the live footer below it', async () => {
@@ -2571,6 +2653,18 @@ test('trust: the folder\'s path, painted between 2.1.353\'s heading and its opti
   // The same paths under the marker it knows: Down, read on Yes, then Enter.
   const known = await Promise.all(TRUST_353.map((name) => trustFlow(name, { edit: named })))
   known.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['live', 'trust', D + E, ['Yes']], TRUST_353[i]))
+  // A path with signs beyond plain letters.
+  const accents = await Promise.all(TRUST_353.map((name) => trustFlow(name, { edit: (s) => s.replaceAll('/home/you', '/home/you/caf\u00e9 \u20ac') })))
+  accents.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['live', 'trust', D + E, ['Yes']], `${TRUST_353[i]}, a path with signs`))
+  // A path that says the question's own sentence: the sentence itself still stands under it, and that one counts.
+  const says = (s: string) => s.replaceAll('/home/you', '/home/you/Files here can run code without asking.')
+  const same = await Promise.all(TRUST_353.map((name) => trustFlow(name, { edit: says })))
+  same.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['live', 'trust', D + E, ['Yes']], TRUST_353[i]))
+  // The same with that sentence gone from the question: only the path says it, and nothing is pressed.
+  const sentence = 'Files\u001b[8Ghere\u001b[13Gcan\u001b[17Grun\u001b[21Gcode\u001b[26Gwithout\u001b[34Gasking.'
+  assert.ok(recorded('trust-2.1.353').screen.includes(sentence), 'the recording paints the sentence so')
+  const only = await Promise.all(TRUST_353.map((name) => trustFlow(name, { edit: (s) => says(s).replace(sentence, 'Yes lets it pre-approve tools.') })))
+  only.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['gate-unreadable:trust', '', '', []], TRUST_353[i]))
 })
 
 test('trust: two screens in one read: what stands on the screen is read, never a trust question that was painted before it', async () => {
@@ -2707,19 +2801,21 @@ test('trust and signed out under a real expect: the recorded 2.1.353 screens get
  * there, sent nothing, and the agent stood at the question for good (the weekly check on 2.1.354: "an agent that comes
  * back to a long, old chat stops at Claude Code's question about it and waits until you answer in its window").
  *
- * test/fixtures/old-chat-questions.json holds real starts of Claude Code 2.1.351 to 2.1.354, recorded with keys the
- * block chose none of: each part is what Claude Code painted before the first key, or after a key, at its recorded
- * times. Each start is walked here whole, the main loop and all, on the weekly check's replayed terminal
- * (scripts/helper-check.mjs walkReplay), which notes every key: what is judged is the key the block sends at each
- * screen, and how the start ends. A walk that sends a key the recording did not have stops there (next "not-as-before").
+ * test/fixtures/old-chat-questions.json holds real starts of Claude Code 2.1.351 to 2.1.354, and old-chat-numbers.json more
+ * of them, on chats of other ages and sizes, all recorded with keys the block chose none of: each part is what Claude Code
+ * painted before the first key, or after a key, at its recorded times. Each start is walked here whole, the main loop and
+ * all, on the weekly check's replayed terminal (scripts/helper-check.mjs walkReplay), which notes every key: what is
+ * judged is the key the block sends at each screen, and how the start ends. A walk that sends a key the recording did not have stops there (next "not-as-before").
  * What the rule must NOT answer is in test/helpers/old-chat-frames.ts.
  */
 const { walkReplay, parseWalkOutput }: any = checkModule
 const { screenRows, standing, paintedBy, takenRow }: any = questionsModule
 type Walk = { size: number[]; keys: string[]; parts: { t: number; text: string }[][]; login?: string }
-type OldChat = Walk & { version: string; question: 'summary' | 'conversation'; afterWarning: boolean; asksAt: number; start: string }
+type OldChat = Walk & { version: string; question: 'summary' | 'conversation'; afterWarning: boolean; asksAt: number; start: string; age?: string; tokens?: string; share?: string }
 type Walked = { next: string | null; outcome: string; answered: string[]; since: number; words: string }
 const oldChat = JSON.parse(readFileSync(oldChatPath, 'utf8')).starts as Record<string, OldChat>
+/** The same questions on chats of other ages and sizes. */
+const oldNumbers = JSON.parse(readFileSync(oldNumbersPath, 'utf8')).starts as Record<string, OldChat>
 const gateStarts = JSON.parse(readFileSync(gateStartsPath, 'utf8')).starts as Record<string, Walk & { gate: string }>
 const checkStarts = JSON.parse(readFileSync(join(repoRoot, 'test', 'fixtures', 'helper-check-questions.json'), 'utf8')).starts as Record<string, Walk>
 /** The versions recorded at 120 columns, and 2.1.354 in the windows agents get: 80 by 24 and 200 by 50. */
@@ -2764,8 +2860,8 @@ const shownAfter = (walk: Walk, n: number): string[] => screenRows(paintedBy(wal
 /** What the recording itself says, before the block is judged on it: its version, where the question stands, the row
  *  the marker is on there, and that it ends in a running session after the recorded Enter. */
 function assertRecorded(name: string): OldChat {
-  const walk = oldChat[name]
-  assert.ok(walk, `test/fixtures/old-chat-questions.json has ${name}`)
+  const walk = oldChat[name] ?? oldNumbers[name]
+  assert.ok(walk, `test/fixtures/old-chat-questions.json or old-chat-numbers.json has ${name}`)
   const asked = shownAfter(walk, walk.asksAt + 1)
   assert.match(walk.parts.flat().map((piece) => piece.text).join('').replace(/\x1b\[[0-9;]*[A-Za-z]/g, ''), new RegExp(`v${walk.version.replaceAll('.', '\\.')}`), `${name}: painted by Claude Code ${walk.version}`)
   assert.equal(standing(asked), 'question', `${name}: the question stands lowest after part ${walk.asksAt}`)
@@ -2809,12 +2905,37 @@ test('recorded: "Resume this conversation?" alone gets Enter on "1. Resume" too,
   }
 })
 
-test('recorded: the bypass warning and the folder trust prompt of 2.1.354 and 2.1.355 get Down, then Enter once the marker is READ on Yes, then the channels warning its Enter, in windows of 80, 120 and 200 columns', MANY_RUNS, async () => {
+test('recorded: the old chat questions of 2.1.351 to 2.1.355 on chats of other ages and sizes get their Enter as well, in windows of 80, 120 and 200 columns; one that takes all of the usage limit gets none and is named', MANY_RUNS, async () => {
+  if (!tclBin) return requireExpect()
+  const left: string[] = []
+  for (const name of Object.keys(oldNumbers)) {
+    const walk = assertRecorded(name)
+    const asked = shownAfter(walk, walk.asksAt + 1).join(' ')
+    for (const number of [walk.age!, walk.tokens!, walk.share ?? '']) assert.ok(asked.includes(number), `${name} says ${number}`)
+    const [warned, gate] = [walk.afterWarning ? ['channels'] : [], walk.question === 'summary' ? 'resume' : 'conversation']
+    if (walk.share !== 'all') {
+      const { keys, end } = await walkedWhole(walk)
+      assert.deepEqual([keys, end.next, end.outcome, end.answered], [walk.keys, null, 'live', [...warned, gate]], name)
+      continue
+    }
+    // What goes over the limit can be billed: the question stays for its owner.
+    left.push(name)
+    const run = await walked(walk, walk.asksAt + 1)
+    assert.deepEqual([run.next, run.outcome, run.answered], [null, `gate-unreadable:${gate}`, warned], name)
+  }
+  assert.deepEqual([left.length, Object.keys(oldNumbers).length], [6, 25])
+  assert.deepEqual([...new Set(Object.values(oldNumbers).map((walk) => walk.size[0]))].sort((a, b) => a! - b!), [80, 120, 200])
+})
+
+test('recorded: the bypass warning and the folder trust prompt of 2.1.352, 2.1.354 and 2.1.355 get Down, then Enter once the marker is READ on Yes, then the channels warning its Enter, in windows of 80, 120 and 200 columns, and of 50 and 60, where a heading takes two rows', MANY_RUNS, async () => {
   if (!tclBin) return requireExpect()
   // A folder, a folder in a repository, and one in a home folder that is a repository: each its own words.
   const recordedAs = (gate: string, version: string) => Object.entries(gateStarts).filter(([name, start]) => name.startsWith(`${gate}-${version}`) && start.gate === gate.split('-')[0]).map(([, start]) => start.size[0]).sort((a, b) => a! - b!)
-  for (const [gate, version, widths] of [['bypass', '2.1.354', [80, 120, 200]], ['trust', '2.1.354', [80, 120, 200]], ['bypass', '2.1.355', [80, 120, 200]], ['trust', '2.1.355', [80, 120, 200]], ['trust-repo', '2.1.355', [80, 120]], ['trust-home-repo', '2.1.355', [80, 120]]] as const) {
+  for (const [gate, version, widths] of [['bypass', '2.1.354', [80, 120, 200]], ['trust', '2.1.354', [80, 120, 200]], ['bypass', '2.1.355', [50, 80, 120, 200]], ['trust', '2.1.355', [50, 80, 120, 200]], ['trust-repo', '2.1.355', [80, 120]], ['trust-home-repo', '2.1.355', [80, 120]], ['trust', '2.1.352', [60, 80]], ['trust-repo', '2.1.352', [60]], ['trust-home-repo', '2.1.352', [80]]] as const) {
     assert.deepEqual(recordedAs(gate, version), widths, `${gate} ${version}`)
+  }
+  for (const [name, heading] of [['bypass-2.1.355-50x30', 'WARNING: Claude Code running in Bypass'], ['trust-2.1.352-60x30', 'Quick safety check: Is this a project you created or one']] as const) {
+    assert.ok(shownAfter(gateStarts[name]!, 1).some((row) => row.trim() === heading), `${name}: its heading goes on in the next row`)
   }
   for (const [name, start] of Object.entries(gateStarts)) {
     const { keys, end } = await walkedWhole(start)
@@ -2951,10 +3072,25 @@ test('old chat questions under a real expect: the recorded starts of 2.1.354 get
   })
 })
 
-test('trust and bypass under a real expect: the recorded starts of 2.1.354 and 2.1.355 get Down, Enter, then Enter on the channels warning, and go live, at 80, 120 and 200 columns', MANY_RUNS, async () => {
+test('old chat questions under a real expect: the recorded starts on chats of other ages and sizes get their Enter too, and one that takes all of the usage limit gets none', MANY_RUNS, async () => {
+  if (!expectBin) return requireExpect()
+  const starts = Object.entries(oldNumbers)
+  for (let i = 0; i < starts.length; i += 8) {
+    const some = starts.slice(i, i + 8)
+    const asked = await Promise.all(some.map(([name]) => runBlock(`walk:${name}`, { paints: oldNumbersPath })))
+    asked.forEach((run, k) => {
+      const [name, { question, afterWarning, share }] = some[k]!
+      const [gate, warned] = [question === 'summary' ? 'resume' : 'conversation', afterWarning ? 'channels' : '']
+      const wanted = share === 'all' ? [`gate-unreadable:${gate}`, warned, warned ? ENTER : NOTHING] : ['live', `${warned} ${gate}`.trim(), warned ? ENTER + ENTER : ENTER]
+      assert.deepEqual([run.outcome, run.answered, run.keys], wanted, name)
+    })
+  }
+})
+
+test('trust and bypass under a real expect: the recorded starts of 2.1.352, 2.1.354 and 2.1.355 get Down, Enter, then Enter on the channels warning, and go live, at 50 to 200 columns', MANY_RUNS, async () => {
   if (!expectBin) return requireExpect()
   const starts = Object.entries(gateStarts)
-  assert.equal(starts.length, 16)
+  assert.equal(starts.length, 22)
   for (let i = 0; i < starts.length; i += 8) {
     const some = starts.slice(i, i + 8)
     const asked = await Promise.all(some.map(([name]) => runBlock(`walk:${name}`, { paints: gateStartsPath })))

@@ -36,12 +36,15 @@ export function words(row: string, col = 3): string {
     .join('')
 }
 export const rowsOf = (rows: string[]) => rows.map((row) => `${row}\r\r\n`).join('')
-/** A question in words: the marker on option `at` (none: -1), a line drawn over it or not. */
-export type Drawn = { heading: string; prose?: string[]; options: string[]; at?: number; foot?: string; mark?: string; line?: boolean }
+/** A question in words: the marker on option `at` (none: -1), a line drawn over it or not, `over`: rows between that line and its heading. */
+export type Drawn = { heading: string; prose?: string[]; options: string[]; at?: number; foot?: string; mark?: string; line?: boolean; over?: string[] }
 /** It drawn as Claude Code draws them. */
-export function drawn({ heading, prose = [], options, at = 0, foot = 'enter to confirm \u00b7 esc to cancel', mark = '\u276f', line = true }: Drawn): string {
-  return rowsOf([...(line ? [LINE] : []), words(heading), '', ...prose.map((row) => words(row)), '', ...options.map((option, i) => `${i === at ? `\u001b[3G${mark}` : ''}${words(option, 5)}`), '', words(foot)])
+export function drawn({ heading, prose = [], options, at = 0, foot = 'enter to confirm \u00b7 esc to cancel', mark = '\u276f', line = true, over = [] }: Drawn): string {
+  return rowsOf([...(line ? [LINE] : []), ...over.map((row) => words(row)), words(heading), '', ...prose.map((row) => words(row)), '', ...options.map((option, i) => `${i === at ? `\u001b[3G${mark}` : ''}${words(option, 5)}`), '', words(foot)])
 }
+/** The terminal has two screens, and shows one. Claude Code has only ever been seen to switch with an erase right after. */
+export const TO_THE_OTHER = '\u001b[?1049h\u001b[H'
+export const BACK = '\u001b[?1049l'
 /** A message and its answer in the old chat above a question. */
 const said = (message: string) => `\u001b[48;5;236m\u001b[38;5;248m\u276f \u001b[38;5;231m${message}\u001b[39m  \u001b[49m\r\r\n\r\r\n\u001b[38;5;231m\u25cf\u001b[3G\u001b[39mok\r\r\n\r\r\n`
 
@@ -148,8 +151,8 @@ export function oldChatFrames(): Frame[] {
   none('the bypass warning', { warned: notice + textOf(gates['bypass-2.1.354']!.parts[0]!) }, asIs)
   none('an MCP approval', { warned: notice + drawn(mcp) }, asIs)
   none('the question under a session that is up, its live footer in the frame', { warned: `${notice}${rowsOf([LINE, '\u276f\u00a0', LINE, words('\u23f5\u23f5 bypass permissions on (shift+tab to cycle)')])}${question.conversation.warned.slice(notice.length)}` }, asIs)
-  // The marker on "3. Don't ask again": not the recorded screen. Alone it is the older "Resuming" rule's, as it was.
-  none('the summary question marked on "3. Don\'t ask again" under a quote', { warned: notice + sentence + drawn({ heading: 'This session is 3d old and 930k tokens.', prose: ['Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.'], options: ['1. Resume from summary (instant, recommended)', '2. Resume full session as-is', "3. Don't ask again"], at: 2 }) }, { warned: 'gate-unreadable:resume' })
+  // The marker on "3. Don't ask again": not the recorded screen.
+  none('the summary question marked on "3. Don\'t ask again" under a quote', under(sentence, drawn({ heading: 'This session is 3d old and 930k tokens.', prose: ['Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.'], options: ['1. Resume from summary (instant, recommended)', '2. Resume full session as-is', "3. Don't ask again"], at: 2 })), { alone: 'gate-unreadable:resume', warned: 'gate-unreadable:resume' })
 
   // 4. The question itself, under an old chat with any words: answered as what stands there.
   for (const [say, message] of [
@@ -162,6 +165,11 @@ export function oldChatFrames(): Frame[] {
     kept(`"Resume from summary", the chat ${say}`, 'summary', edited('summary', chatSays(message)))
   }
   kept('"Resume from summary" under "Resume this conversation?" quoted row for row', 'summary', { alone: rowForRow + summaryOnly, warned: notice + rowForRow + summaryOnly })
-  kept('"Resume this conversation?" with other prose, no "Resuming" in it', 'conversation', edited('conversation', (text) => must(text, text.replace(/\x1b\[70GResuming[\s\S]*?limit\./, ''))))
+  // Hidden for a while by the terminal's other screen, and there again: its marker is painted only once it is back, with no
+  // move before it, where the cursor stood when the terminal left (Claude Code leaves it on that row).
+  const away = `${TO_THE_OTHER}${drawn({ heading: 'Bash command', prose: ['git push'], options: ['1. Yes', '2. No'], foot: 'Esc to cancel' })}${BACK}`
+  kept('"Resume this conversation?" that another screen on the terminal\'s other screen hid until the way back', 'conversation', edited('conversation', unmark(false), (text) => `${text}${away}\u276f`))
+  // The question with a sentence of its prose missing: what else it says now, nobody has seen, and it may be a price.
+  none('"Resume this conversation?" without its sentence on the usage limit', edited('conversation', (text) => must(text, text.replace(/\x1b\[70GResuming[\s\S]*?limit\./, ''))), unreadable)
   return frames
 }

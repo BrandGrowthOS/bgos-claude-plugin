@@ -928,6 +928,15 @@ test('a hold on an arrow whose marker never moved says so, never that the screen
   for (const line of [account, copy]) assert.doesNotMatch(line, /could not read|nothing was pressed/)
 })
 
+test('a hold on the question about an old chat in other words than the known ones says that it may cost money, that nothing was pressed, and how the owner chooses', async (t) => {
+  if (!ready(t)) return
+  const priced = 'Resume this conversation? This conversation has been inactive for 3d and is 21k tokens long. Resuming it will be billed as extra usage, about $4.'
+  for (const gate of ['conversation', 'resume']) {
+    const { line, box } = await stoppedLineFor(t, `2026-12-22 09:00:00 outcome=gate-held:${gate} why=gate-unreadable:${gate} answered=[channels] screen="${priced}" tries=3 killed=4242 compact=on\n`)
+    assert.ok(line.includes(`STOPPED: agent 42 is not started again. Claude Code asks whether to go on with this agent's old chat, in words HOAI does not answer by itself: "${priced}". It may cost money, so HOAI pressed nothing. Open the folder with hoai and choose there: cd "${box.realWorkdir}" && hoai. Then restart the agent: hoai-agent restart --assistant 42`), line)
+  }
+})
+
 test('gatefix2: a hold whose key was pressed and ignored does not say "nothing was pressed"', async (t) => {
   if (!ready(t)) return
   // why=key-ignored:<gate> (gatefix3; gatefix2 said no-live-marker): the block read the gate and
