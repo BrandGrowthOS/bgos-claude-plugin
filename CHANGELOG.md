@@ -2,6 +2,14 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.76
+
+After a computer or agent restart, the agent can open its own browser again. It used to see only the browser status tool in its first message after the restart, so it was told to open the browser but had no tool to do it. The open tool now appears in the agent's next live message, without a status call or a wait.
+
+When someone you share the agent with uses their own browser, their tool list no longer stays with the agent for your next message. It is taken back the moment their turn ends. A tool list that did not change is no longer announced again. If you stopped the browser before a restart, the agent's one try to open it is refused, and from then on its status says you stopped it instead of telling it to open the browser.
+
+Browser shim from BGOS `f275ace39cbf81ac016db55f4ac7a7b881709f29` (SHA-256 `62cf7eb413942922b80e2fc22b8db7de5b924d0d9a0d5ab86c9884567920bf6c`). The copy is the same bytes as BGOS again, so the ahead patch is gone.
+
 ## 0.92.72
 
 After a usage limit, an agent now carries on by itself once the Claude login on its computer changes. It used to sit idle at its prompt until its owner wrote again. About half a minute after the new login, the agent gets one card, once for that login, from the connector that holds its channel. No window is touched, and nothing of the login leaves the agent's own state folder except a one way name.
