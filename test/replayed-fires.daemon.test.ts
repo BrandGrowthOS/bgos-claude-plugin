@@ -1,5 +1,5 @@
 /**
- * A SCHEDULED FIRE THAT ALREADY RAN COSTS NO TURN AFTER A RESTART (0.92.78).
+ * A SCHEDULED FIRE THAT ALREADY RAN COSTS NO TURN AFTER A RESTART.
  *
  * Alex's report (feedback 6d1dfdb9, 2026-12-22): the agent Athena sat for 3 h
  * 27 min on "running prompt hooks" behind a long run of "[replayed: this

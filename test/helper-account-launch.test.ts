@@ -51,7 +51,7 @@ test('the ordinary supervisor starts its pinned conversation using the computer 
   )
   write(
     join(home, '.bgos-agent', 'credentials-41.json'),
-    JSON.stringify({ assistantId: 41, userId: 'owner', pairingId: 13, backendUrl: 'http://127.0.0.1:1' }),
+    JSON.stringify({ assistantId: 41, userId: 'owner', pairingId: 13, backendUrl: 'http://127.0.0.1:1/api/v1' }),
   )
   const source = sessionTranscriptPath(home, cwd, pin)
   write(source, 'first turn\n')
@@ -153,7 +153,7 @@ test('the ordinary supervisor starts its pinned conversation using the computer 
   assert.equal(existsSync(join(outsider, pin + '.jsonl')), false)
   write(
     join(home, '.bgos-agent', 'credentials-41.json'),
-    JSON.stringify({ assistantId: 41, userId: 'another', pairingId: 13, backendUrl: 'http://127.0.0.1:1' }),
+    JSON.stringify({ assistantId: 41, userId: 'another', pairingId: 13, backendUrl: 'http://127.0.0.1:1/api/v1' }),
   )
   const other: any = {}
   applyHelperAccount({ home, cwd, env: other, assistantId: '41', sessionId: pin, sessionTranscriptPath })
@@ -199,7 +199,7 @@ test('F4: a move open for session P never hands its restart env to a launch of s
   )
   write(
     join(home, '.bgos-agent', 'credentials-41.json'),
-    JSON.stringify({ assistantId: 41, userId: 'owner', pairingId: 13, backendUrl: 'http://127.0.0.1:1' }),
+    JSON.stringify({ assistantId: 41, userId: 'owner', pairingId: 13, backendUrl: 'http://127.0.0.1:1/api/v1' }),
   )
   for (const session of [pinned, other]) write(sessionTranscriptPath(home, cwd, session), 'first turn\n')
   const launchedAt = switchedAt + 5000

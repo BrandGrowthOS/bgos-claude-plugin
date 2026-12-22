@@ -993,7 +993,7 @@ test('Vera replay: an n8n card replay (same scheduled_action_id and message id) 
   assert.match(vera.replays[0]!, new RegExp(`^private turn: replayed fire n8n:${card.eventMeta.payload.scheduled_action_id}:${card.messageId}, already handled at `))
   assert.equal(turnOf(vera, stampedReminder(vera.chatId)), OWNER, 'the same action\'s next card (a new message id) opens')
   // An unstamped reminder opens no turn at all, and leaves no key in the handled record. That its run is over is kept
-  // beside it (0.92.78), so a restart does not hand it back.
+  // beside it (feedback 6d1dfdb9), so a restart does not hand it back.
   const unstamped = n8nReminderFrame(vera.chatId)
   assert.equal(turnOf(vera, unstamped), null)
   const record = readPrivateJson(vera.firesPath, 262144)

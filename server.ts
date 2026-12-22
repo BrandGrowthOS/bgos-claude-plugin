@@ -311,6 +311,7 @@ import {
   standingLimitSignal,
 } from './lib/stuck-limit.js'
 import { heldLimitFilePath, openHeldLimitStore } from './lib/held-limit-store.js'
+import { lastFailureMs, limitTurnEnd, limitWakeCard, limitWakeFilePath, loginTokenOf, openLimitWake } from './lib/limit-wake.ts'
 import { handedEmailFilePath, noteHandedEmail, openHandedEmailStore } from './lib/handed-email-store.js'
 import {
   ClaudeLoginWatcher,
@@ -898,7 +899,8 @@ import {
 } from './lib/attach-scope.mjs'
 import { evaluateMarketplaceAttach } from './lib/marketplace-attach.js'
 import { installWatcherBundle, nodeExec } from './lib/watcher-bundle.mjs'
-import { listProcesses } from './lib/process-tree.mjs'
+import { listProcesses, readProcessCwds } from './lib/process-tree.mjs'
+import { STOPPED_JOBS_FILE_NAME, deadlineAtMs, parseStoppedJobs, stoppedJobsNotice } from './lib/update-deadline.mjs'
 import {
   drawCatchupDelayMs,
   drawReconnectBaseDelayMs,
@@ -2410,16 +2412,90 @@ function agentClaudeStartedAtMs(now: number): number | null {
 const heldLimitStore = openHeldLimitStore(heldLimitFilePath(homedir(), ASSISTANT_ID))
 function holdLimit(now: number): void {
   try {
+    const tail = sessionBinder.readBoundTail() ?? ''
     const next = nextHeldLimit({
       held: heldLimitStore.current(),
-      tail: sessionBinder.readBoundTail() ?? '',
+      tail,
       nowMs: now,
       claudeStartedAtMs: agentClaudeStartedAtMs(now),
     })
+    lookAfterLimit(next, tail, now)
     if (!heldLimitStore.move(next)) return
     log(next ? `Usage limit stop held (resetAt=${next.resetAt})` : 'Usage limit stop over: the session answered')
   } catch {
     /* a status nicety must never break the server */
+  }
+}
+// THE WAKE AFTER A USAGE LIMIT STOP (lib/limit-wake.ts, 21 Dec 2026). The look that holds the stop also reads which
+// login this computer's Claude Code uses now, from the account file the heartbeat already reads (never the credential
+// file). A stop that began on one login and another login now is the proof that usage may be back: the session, idle
+// at its prompt with no screen to press a key on, is given one card, once for that login. No window is touched, so it
+// is the same on Windows, macOS and Linux.
+const limitWake = openLimitWake(limitWakeFilePath(homedir(), ASSISTANT_ID))
+function lookAfterLimit(stop: { atMs: number } | null, tail: string, now: number): void {
+  try {
+    // Only the agent's own session, by the daemon that holds its channel: one that stood down, or is draining for an
+    // update, gives its session no turn and spends no wake. It forgets what it knew and reads the record again when
+    // it holds the channel: the daemon that held it meanwhile may have spent the wake.
+    if (!channelArmed || !lockHeld || updateDrainMode) {
+      limitWake.standDown()
+      return
+    }
+    let account: string | null = null
+    try {
+      // While the owner's /new starts a fresh session the gate lets no notice in, and a wake is spent before it is
+      // sent. So the login is not read then: no wake is due, and the look after the /new still finds the new login.
+      if (!ownerResetPending()) account = readFileSync(claudeAccountFile({ env: process.env, home: homedir(), configDir: CLAUDE_CONFIG_DIR }), 'utf8')
+    } catch {
+      /* no account file: an unknown login, which is never proof */
+    }
+    const seen = limitWake.look({ held: stop, loginNow: loginTokenOf(account), failedAtMs: lastFailureMs(tail), nowMs: now })
+    // Before the wake: a card sent while the owner's dead turn still counts as running waits outside it.
+    if (seen.endedAtMs !== null) endRefusedTurn(seen.endedAtMs, seen.endedAtMs === stop?.atMs)
+    if (!seen.wake) return
+    log('Usage limit stop: the Claude login on this computer changed since, so the session is given one turn')
+    void deliverToSession(() => limitWakeCard(now), { only: 'notice' })
+      .catch((err) => log(`Usage limit stop: the wake was not delivered: ${err}`))
+  } catch (err) {
+    // A nicety beside the stop's report: it must never break the sweep. Said, because a wake may be lost with it.
+    log(`Usage limit stop: the look after it failed: ${err}`)
+  }
+}
+/**
+ * A PROMPT THE USAGE LIMIT REFUSED IS A TURN THAT ENDED. Claude Code runs no Stop hook for a turn that fails at the
+ * API, so everything that ends on a Stop stayed open: agent-state.json said a turn was in flight, and the quiet turn
+ * hold kept every other card outside the owner's "running" turn for its full five minutes (21 Dec 2026: the server's
+ * notice of 07:02:04Z reached the session at 07:07:04Z). The mapper is given the Stop the CLI did not send, stamped
+ * with the limit record's own time, so a prompt that began after that record is a later turn and stands
+ * (privateTurns.end). No hook line is invented: nothing here counts as activity or as proof of a session. Never
+ * throws: the wake of the same look still goes out.
+ *
+ * SO IS A PROMPT AFTER THE STOP WHOSE REQUEST FAILED FOR GOOD (`atLimit` false: a signed out CLI, an expired login).
+ * Claude Code runs no Stop hook for that either, and the wake for the next login would wait outside that dead turn.
+ * It is ended the same way, on its failure record's own time, while the stop is held.
+ *
+ * IT IS A JUDGEMENT FROM THE RECORD, AND IT NEVER GIVES TRUST. Where the limit screen offers to carry the same turn
+ * on (wait and continue, usage credits) and somebody takes that, the turn goes on with no trust of its owner's until
+ * the owner writes again, and agent-state.json says no turn is in flight (the Helper's safe moment and the idle
+ * update read that) until that turn's next hook line. The same is the cost if Claude Code ever carries a turn on
+ * after the record of a request that failed for good.
+ */
+function endRefusedTurn(atMs: number, atLimit: boolean): void {
+  try {
+    const ended = limitTurnEnd(hookTurn, liveSessionId, atMs)
+    if (ended === null) return
+    log(`Usage limit stop: ${atLimit ? 'the turn the limit refused is over' : 'a turn that failed after it is over too'} (Claude Code runs no Stop hook for it)`)
+    hookTurn = ended.next
+    hookLineAt = atMs
+    try {
+      runHookEffects(ended.effects)
+    } finally {
+      hookLineAt = null
+    }
+    // A turn ending is what the Helper's safe moment reads, so it is published now.
+    agentStatePublisher.tick()
+  } catch (err) {
+    log(`Usage limit stop: the refused turn was not ended: ${err}`)
   }
 }
 function reportResting(): void {
@@ -3460,7 +3536,7 @@ const waitingCards = new Set<() => unknown>()
  * else (test/session-gate.census.test.ts), so four rules hold for all of them:
  *
  *   settled       a message the daemon dealt with itself is not handed over (lib/settled-store.ts)
- *   a run over    a scheduled fire whose run is over is not handed over again (0.92.78): a card is a full prompt
+ *   a run over    a scheduled fire whose run is over is not handed over again (feedback 6d1dfdb9): a card is a full prompt
  *   the owner     on the owner's own provider key, nobody else's words are
  *   /new          until the fresh session runs, nothing is: whoever sent it is told to send it again (lib/session-gate.ts)
  *
@@ -13169,6 +13245,8 @@ function onHookPayload(payload: Record<string, unknown>, line?: SpoolLine): void
     // After the tracker's begin: a pending card's own prompt hands over to the tracker's bound turn.
     quietTurns.noteBegin(payload.prompt)
     hookTurnLive = true
+    // When this prompt began: a usage limit record after it is its refusal, and ends its turn (lib/limit-wake.ts).
+    limitWake.notePrompt(lineAt)
     // The turn's chat is decided HERE and held until Stop. The prompt carries
     // the message we delivered, so the delivery it matches names the chat; with
     // no match (a cron wake the agent started itself) the last delivery stands.
@@ -17881,6 +17959,19 @@ function updateReadinessSnapshot(): UpdateReadiness {
               pathJoin(import.meta.dir, '.git', AUTO_UPDATE_SAFETY_FILE),
             ).disabled)),
     pendingRestartVersion: daemonPendingRestartVersion(state),
+    // How long the newest build has waited here, when the update deadline lets it go, and why it waits now.
+    ...updateWaitReadiness(),
+  }
+}
+
+/** The idle update's wait for the heartbeat (lib/idle-update.mjs waitState); nothing while no build is staged. */
+function updateWaitReadiness(): Pick<UpdateReadiness, 'pendingSince' | 'deadlineAt' | 'waitReason'> {
+  try {
+    const wait = idleUpdate?.waitState() ?? null
+    if (!wait) return {}
+    return { pendingSince: wait.since, deadlineAt: wait.deadlineAt, waitReason: wait.reason }
+  } catch {
+    return {}
   }
 }
 
@@ -18079,6 +18170,10 @@ const agentStatePublisher = new AgentStatePublisher({
     // binding chain proved (a reply marker, the CLI assigned id) does. A
     // session whose SessionEnd was consumed is not live, and is not named.
     sessionId: (hookEndedSessionId === null ? liveSessionId : null) ?? agentTranscript().sessionId,
+    // The watcher's update deadline (lib/update-deadline.mjs) never restarts an agent with updates off, or with a
+    // question of its own still open: the same readers this daemon's idle update uses.
+    autoUpdateEnabled: autoUpdateEnabledNow(),
+    openAsks: idleOpenAsks(Date.now()),
   }),
 })
 
@@ -18533,6 +18628,45 @@ async function catchUpBrain(why: string): Promise<void> {
     actOnBrainFrame(decision.frame, 'brain caught up')
   } catch (err) {
     log(`brain catch up (${why}): not read (${String(err).slice(0, 120)})`)
+  }
+}
+
+/**
+ * After a restart at the update deadline (lib/update-deadline.mjs): the watcher or the idle update wrote down each
+ * background job the restart ended. Its agent is told once, in its first wake, which they were and where they ran,
+ * so it starts the ones it still needs again. Only the pairing lock holder tells, and the record is spent once the
+ * card is sent; one that is not this agent's, malformed or too old is spent unsaid.
+ */
+let stoppedJobsTold = false
+function tellStoppedJobs(): void {
+  try {
+    if (stoppedJobsTold || !lockHeld) return
+    const dir = agentStateDir(homedir(), ASSISTANT_ID)
+    if (!dir) return
+    const path = pathJoin(dir, STOPPED_JOBS_FILE_NAME)
+    const raw = readTextOrNull(path)
+    if (raw === null) return
+    stoppedJobsTold = true
+    const spend = () => {
+      try {
+        rmSync(path, { force: true })
+      } catch {
+        // A record left behind is read again by the next daemon: told twice, never lost.
+      }
+    }
+    const record = parseStoppedJobs(raw, { assistantId: String(ASSISTANT_ID), now: Date.now() })
+    const content = record ? stoppedJobsNotice(record) : null
+    if (!record || !content) {
+      spend()
+      return
+    }
+    log(`update deadline: the restart stopped ${record.jobs.length} background job${record.jobs.length === 1 ? '' : 's'}; telling the agent which`)
+    // Refused while a /new starts its fresh session: the record is not spent then, and that session's daemon reads it.
+    void deliverToSession(() => ({ content, meta: { event_type: 'jobs_stopped', ts: new Date().toISOString() } }), { only: 'notice' })
+      .then(spend)
+      .catch((err) => log(`update deadline: the stopped jobs notice was not delivered: ${err}`))
+  } catch (err) {
+    log(`update deadline: the stopped jobs record was not read: ${String(err).slice(0, 120)}`)
   }
 }
 
@@ -22841,6 +22975,10 @@ async function main(): Promise<void> {
       claudePid: () => agentClaudePid(),
       sessionId: async () => readTextOrNull(pathJoin(stateDir, SESSION_ID_FILE_NAME))?.trim() || null,
       listProcesses: () => listProcesses({ platform: process.platform, exec: nodeExec(), env: process.env }),
+      // The update deadline: the folder each background job runs in (recorded before a deadline restart ends it),
+      // and this computer's hour (the night bound is shorter).
+      processCwds: async (pids: number[]) => (await readProcessCwds({ platform: process.platform, exec: nodeExec(), pids })).cwds,
+      localHour: () => new Date().getHours(),
       launcher: () => readLauncherClaim({ stateDir, fs, alive: defaultPidAlive }),
       unattendedInputs: () => readUnattendedInputs({ platform: process.platform, home: homedir(), assistantId: ASSISTANT_ID, stateDir, fs }),
       personAttached: () => {
@@ -23807,6 +23945,9 @@ async function main(): Promise<void> {
     // and never finished.
     startupCompleteAtMs = Date.now()
     log('startup complete: polling armed, message delivery is live')
+    // A restart at the update deadline ended this agent's background jobs: tell it which, once, now that a card
+    // reaches it.
+    tellStoppedJobs()
 
     // This version started and reached live delivery, so it is the one to name if a later release has
     // to be recalled. A few bytes, deliberately NOT a copy of the payload: one cache generation is

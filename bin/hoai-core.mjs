@@ -3516,13 +3516,14 @@ export async function superviseClaude(args, opts = {}) {
     }
     return out
   }
+  let recipeWritten
   const recordRecipe = (launchArgs) => {
     const detection = detectInstallMethod({
       scriptPath: joinDir(scriptDir, 'bgos-install-method.mjs'),
       env,
       home,
     })
-    writeLaunchRecipe({
+    recipeWritten = writeLaunchRecipe({
       home,
       assistantId: id,
       writeFile,
@@ -3789,6 +3790,11 @@ export async function superviseClaude(args, opts = {}) {
       // A stop that came while this launch was prepared (the identity read
       // waits up to 3 s): nothing to start, and the finally lets go of the claim.
       if (stopSignal?.aborted) return exitCodeForChild(null, 'SIGTERM')
+      // A stale launch time can make an older channel acknowledgement look current.
+      if (helperSelected === 'switching' && !recipeWritten) {
+        print('[hoai] Cannot record the launch for this account switch. Claude was not started.')
+        return 1
+      }
       /** @type {import('node:child_process').ChildProcess | null} */
       let childRef = null
       let restartRequested = false
