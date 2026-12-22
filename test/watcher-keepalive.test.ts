@@ -1424,6 +1424,8 @@ test('online (F8): a service restart that takes long (systemd stopping a slow cg
   let release: (() => void) | null = null
   let commandAt = 0
   clock.onSleep((_ms, at) => {
+    // The idle daemon writes its state at least every 30 s, so the restart's own last look still finds it.
+    fs.writeFile(`${HOME}/.bgos-plugin-state/912/agent-state.json`, stateBody('912', T0, { updatedAt: new Date(at).toISOString() }))
     if (release && at - commandAt >= 100_000) release()
   })
   /** When each slow command started and returned, on the fake clock. */
@@ -4872,6 +4874,51 @@ test('update deadline: updates off in the watcher\'s own env, or a tmux that can
     await pastTheBound(w)
     assert.deepEqual(rowsOf(await runKeepAliveSweep(w.ctx as any)), [['912', 'waiting_idle', reason]], label)
     assert.equal(kicks(w.rec), 0, label)
+  }
+})
+
+// The restart reads the service's registration back, and an install waits for the shared state file: both after the
+// sweep's own last look. So the last look belongs to the restart itself, with nothing awaited after it.
+test('a turn that starts while the service is read back is not cut, and nothing is spent on it', async () => {
+  for (const late of [false, true]) {
+    const box: { w?: ReturnType<typeof neverIdle> } = {}
+    const w = neverIdle({
+      exec: async (file, args, o) => {
+        if (box.w && late && file === 'launchctl' && args[0] === 'print') box.w.busy({ turnInFlight: true, lastActivityAt: new Date(box.w.clock.now()).toISOString() })
+        return w.rec.exec(file, args, o)
+      },
+    })
+    await pastTheBound(w)
+    box.w = w
+    const rows = rowsOf(await runKeepAliveSweep(w.ctx as any))
+    assert.equal(kicks(w.rec), late ? 0 : 1)
+    if (!late) continue
+    assert.deepEqual(rows, [['912', 'waiting_idle', 'turn_in_flight']])
+    assert.equal(w.fs.files.has(stoppedJobsAt()), false, 'no job is said to have stopped')
+    assert.equal(w.fs.files.has(idleRecordAt()), false, 'no restart is on the record')
+    assert.equal(w.fs.files.has(machineAt('lease.json')), false, "the computer's lease was never taken")
+    assert.equal(JSON.parse(w.fs.files.get(keepAliveStatePath(HOME))!).agents['912'].attempts ?? 0, 0)
+  }
+})
+
+test('a turn that starts while an upgrade waits for the shared state file is not cut by the reinstall', async () => {
+  for (const late of [false, true]) {
+    const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', generation: null, state: { runningVersion: '0.62.1' } }])
+    const rec = recorder({ ps: IDLE_PS }), clock = fakeClock()
+    answerProbes(fs, clock, ['912'])
+    const { ctx } = ctxFor(fs, rec, clock)
+    const saved = () => JSON.parse(fs.files.get(keepAliveStatePath(HOME))!).agents['912']
+    const lock = fs.lockEngineSwap
+    fs.lockEngineSwap = (path) => {
+      if (late && path.endsWith('/watcher') && saved()?.reason === 'install_in_progress')
+        fs.writeFile(`${HOME}/.bgos-plugin-state/912/agent-state.json`, stateBody('912', clock.now(), { runningVersion: '0.62.1', turnInFlight: true }))
+      return lock(path)
+    }
+    const report = await runKeepAliveSweep(ctx as any)
+    assert.equal(rec.calls.filter((c) => c.file === 'bash').length, late ? 0 : 1)
+    if (!late) continue
+    assert.deepEqual(rowsOf(report), [['912', 'waiting_idle', 'turn_in_flight']])
+    assert.equal(saved().lastInstallAt, undefined, 'the install was not charged')
   }
 })
 

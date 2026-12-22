@@ -289,6 +289,43 @@ test('A plugin folder without the move code never stops keep-alive, and an agent
   assert.match(moved.report.engineSwaps?.[0]?.reason ?? '', /bound engine service/)
 })
 
+for (const flag of ['false', 'true']) {
+  test('A damaged state file never switches keep-alive off, with the switch ' + flag, async t => {
+    const r = await rig(t), state = join(r.home, '.bgos-agent/watcher/keepalive-state.json'), aside = state + '.damaged'
+    publishRecipe(r)
+    await r.ctx.engineServices().stop(claude)
+    let time = Date.now()
+    const look = () => keepRunning(r, { env: { AGENT_ENGINE_SWAP: flag }, now: () => time += 2 * 3600_000 })
+    for (const [name, damage] of Object.entries({ empty: '', 'cut short': '{"agents":', 'zero bytes': '\0'.repeat(64), list: '[]',
+      nothing: 'null', 'invalid map': '{"agents":[]}', 'unknown version': '{"schemaVersion":9,"agents":{}}' })) {
+      put(state, damage)
+      const { starts, report } = await look()
+      assert.deepEqual(starts, [String(id)], name)
+      assert.equal(report.stateError, undefined, name)
+      assert.equal(JSON.parse(read(state)).agents[id].reason.startsWith('install_failed'), true, name)
+      assert.equal(read(aside), damage, name + ' is kept beside the new file')
+      assert.deepEqual((await look()).starts, [String(id)], name + ', the look after')
+    }
+    assert.equal(r.log.filter(line => /damaged/.test(line)).length, 7, 'said once for each')
+    // Somebody deleted it while the Helper runs.
+    rmSync(state)
+    assert.deepEqual((await look()).starts, [String(id)])
+    assert.equal(JSON.parse(read(state)).enabled, true)
+  })
+}
+
+test('A damaged part of the state file loses only itself, and the retry charge stays', async t => {
+  const r = await rig(t), state = join(r.home, '.bgos-agent/watcher/keepalive-state.json'), time = Date.now()
+  publishRecipe(r)
+  await r.ctx.engineServices().stop(claude)
+  const charge = { state: 'installing', reason: 'installed', lastInstallAt: new Date(time).toISOString() }
+  put(state, { schemaVersion: 1, agents: { [id]: charge }, watched: [] })
+  const { starts, report } = await keepRunning(r, { env: { AGENT_ENGINE_SWAP: 'false' }, now: () => time + 60_000 })
+  assert.deepEqual(starts, [])
+  assert.equal(report.agents[0]?.reason, 'install_retry_wait')
+  assert.equal(JSON.parse(read(state)).watched, undefined)
+})
+
 test('An agent whose other pairing was ended keeps running on the engine the server still names', async t => {
   const r = await rig(t)
   publishRecipe(r)
@@ -1688,7 +1725,26 @@ async function repairSweep(t: TestContext, r: Rig, fault = '', flag = 'false', t
   return { ...result, starts }
 }
 
-for (const fault of ['read', 'first read', 'missing', 'malformed', 'invalid map', 'write only']) {
+for (const damage of [null, '{"agents":', { agents: [], watched: { '42': { state: 'failed' } } }]) {
+  test('A damaged state file is replaced while another Helper holds the agent: ' + JSON.stringify(damage), { timeout: 15000 }, async t => {
+    const r = await rig(t), state = join(r.home, '.bgos-agent/watcher/keepalive-state.json')
+    publishRecipe(r)
+    const { lockEngineSwap } = await import('../lib/engine-swap-files.mjs')
+    const release = await lockEngineSwap(r.ctx, r.stateDir)
+    assert.ok(release)
+    try {
+      if (damage === null) rmSync(state)
+      else put(state, damage)
+      const result = await repairSweep(t, r)
+      assert.equal(result.report.stateError, undefined)
+      assert.match(result.report.engineSwaps[0].reason, /lock/i)
+      assert.deepEqual(result.starts, [])
+      assert.deepEqual(JSON.parse(read(state)).agents, {})
+    } finally { await release() }
+  })
+}
+
+for (const fault of ['read', 'first read', 'write only']) {
   test('A competing Helper preserves shared state on read failure (' + fault + ')', { timeout: 15000 }, async t => {
     if (fault === 'write only' && (process.platform === 'win32' || process.getuid?.() === 0)) {
       t.skip('Requires a non-root POSIX file permission check')
@@ -1700,14 +1756,11 @@ for (const fault of ['read', 'first read', 'missing', 'malformed', 'invalid map'
     const release = await lockEngineSwap(r.ctx, r.stateDir)
     assert.ok(release)
     try {
-      if (fault === 'missing') rmSync(state)
-      if (fault === 'malformed') put(state, '{"agents":')
-      if (fault === 'invalid map') put(state, { agents: [], watched: { '42': { state: 'failed' } } })
-      const before = existsSync(state) ? read(state) : null
+      const before = read(state)
       if (fault === 'write only') chmodSync(state, 0o200)
       let result
       try { result = await repairSweep(t, r, fault) } finally { if (fault === 'write only') chmodSync(state, 0o600) }
-      assert.equal(existsSync(state) ? read(state) : null, before)
+      assert.equal(read(state), before)
       assert.equal(result.writes, 0)
       assert.match(result.report.stateError, /read|invalid/i)
       assert.equal(buildWatcherHealth({ boots: [], crash: null, now: Date.now(), keepAlive: result.report }).keepAlive?.stateError, result.report.stateError)
@@ -1716,6 +1769,47 @@ for (const fault of ['read', 'first read', 'missing', 'malformed', 'invalid map'
     } finally { await release() }
   })
 }
+
+test('A turn that starts while the server is asked for the engine is not cut by the restart', async t => {
+  const r = await rig(t)
+  publishRecipe(r)
+  const pid = r.children.get(claude)!.pid!
+  const marker = join(r.stateDir, 'restart-requested.json')
+  const saved = () => JSON.parse(read(join(r.home, '.bgos-agent/watcher/keepalive-state.json'))).agents[id]
+  const publish = (over: object = {}) => put(join(r.home, '.bgos-plugin-state', String(id), 'agent-state.json'), {
+    schemaVersion: 1, assistantId: String(id), sessionId: pin, pid, claudePid: pid, runningVersion: '0.92.0', pendingRestartVersion: '0.92.1',
+    updatedAt: new Date().toISOString(), lastActivityAt: new Date(Date.now() - 3600_000).toISOString(), turnSignal: 'hooks',
+    turnInFlight: false, pendingMessages: 0, pendingPermissions: 0, activeOperations: 0, ...over })
+  // A live hoai of this agent: its restart is the marker file.
+  put(join(r.stateDir, 'supervisor.json'), { pid, capabilities: ['relaunch'] })
+  const { posixAgentServiceSpec } = await import('../lib/agent-service.mjs')
+  put(join(r.home, 'Library/LaunchAgents', posixAgentServiceSpec({ platform: 'darwin', home: r.home, assistantId: id })!.label + '.plist'),
+    '<dict><key>HOME</key><string>' + r.home + '</string></dict>')
+  put(join(r.stateDir, 'supervisor-generation'), '2')
+  const quiet = new Date(Date.now() - 3600_000)
+  utimesSync(transcriptPathFor({ configDir: join(r.home, '.claude'), cwd: r.cwd, sessionId: pin }), quiet, quiet)
+  let turn = true, asked = 0
+  r.mode.beforeBinding = async () => {
+    // The questions after the attempt is on disk are the ones asked right before the restart.
+    if (saved()?.reason !== 'restarting') return
+    asked++
+    if (turn) publish({ turnInFlight: true, lastActivityAt: new Date().toISOString() })
+  }
+  const look = () => runKeepAliveSweep({ ...keepAliveContext(r), sleep: async () => {}, verifyTimeoutMs: 0,
+    exec: async (file: string) => file === 'ps'
+      ? { code: 0, stdout: '1 0 0 Fri Dec 11 12:00:00 2026 /sbin/launchd\n' + pid + ' 1 501 Fri Dec 11 12:00:00 2026 claude --resume ' + pin }
+      : { code: 1, stdout: '' } } as any)
+  publish()
+  const held = await look()
+  assert.ok(asked > 0, 'the server was asked: ' + JSON.stringify([held.agents, held.engineSwaps, r.log]))
+  assert.equal(existsSync(marker), false, 'the turn goes on')
+  assert.deepEqual([held.agents[0]?.state, held.agents[0]?.reason], ['waiting_idle', 'turn_in_flight'])
+  assert.equal(saved().attempts ?? 0, 0, 'and the wait costs no attempt')
+  turn = false
+  publish()
+  await look()
+  assert.equal(existsSync(marker), true, 'with no turn it restarts')
+})
 
 test('A failed checkpoint leaves the next install eligible immediately', async t => {
   const r = await rig(t), time = Date.now()
@@ -2611,7 +2705,7 @@ test('A Darwin owner sweep retires an unselected login definition', async t => {
 })
 
 for (const [cold, name, options] of [
-  [false, 'reports an invalid state document', { flag: 'false' }],
+  [false, 'replaces a damaged state document', { flag: 'false' }],
   [true, 'preserves lazy state creation', { flag: 'false' }],
   // The Helper creates the document at boot. One failed write must not switch keep-alive off until its next restart.
   [true, 'recovers when the switch is on and the first state write fails', { refuseFirstState: true }],
@@ -2638,10 +2732,8 @@ for (const [cold, name, options] of [
     assert.deepEqual(await exited, [0, null])
     assert.equal(beats.length, 1)
     assert.equal(beats[0].exists, !cold)
-    if (cold) {
-      assert.equal(beats[0].health?.stateError, undefined)
-      assert.equal(JSON.parse(read(path)).enabled, false)
-    } else assert.match(beats[0].health?.stateError ?? '', /valid keep-alive state/)
+    assert.equal(beats[0].health?.stateError, undefined)
+    assert.equal(JSON.parse(read(path)).enabled, false)
   })
 }
 
