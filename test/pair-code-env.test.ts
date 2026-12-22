@@ -451,6 +451,42 @@ test('hoai setup and hoai pair: with the code only in HOAI_CODE, exactly one lin
   }
 })
 
+// -- what package.json tells the installers -------------------------------------------------------
+
+/**
+ * The HOAI installers ask npm for `pairCodeFromEnv` of the plugin they are about to run. Only when npm
+ * prints exactly `true` do they hand the code over in HOAI_CODE and leave it off the command line. So
+ * the field and the reading belong together: the field without the reading is a setup with no code.
+ */
+const PACKAGE = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
+  bin: Record<string, string>
+  pairCodeFromEnv?: unknown
+}
+
+test('package.json declares pairCodeFromEnv as the boolean true, never as text', () => {
+  assert.equal(typeof PACKAGE.pairCodeFromEnv, 'boolean', `pairCodeFromEnv is ${JSON.stringify(PACKAGE.pairCodeFromEnv)}: the installers take only a real true`)
+  assert.equal(PACKAGE.pairCodeFromEnv, true)
+})
+
+test('what pairCodeFromEnv says is true of hoai-pair: it pairs with the code only in HOAI_CODE and no code argument', async () => {
+  assert.equal(PACKAGE.bin['hoai-pair'], './bin/bgos-pair.mjs', 'hoai-pair is the script this test runs')
+  const run = await pairRun(['--assistant-id', '1175', '--backend', BACKEND], { HOAI_CODE: ENV_CODE })
+  assert.deepEqual(run.exchanged, [ENV_CODE], `pairCodeFromEnv is declared, but hoai-pair did not use the code in HOAI_CODE: ${run.text}`)
+  assert.equal(run.code, PAIR_EXIT_CODES.DONE, run.text)
+})
+
+test('what pairCodeFromEnv says is true of hoai setup: it pairs with the code only in HOAI_CODE and no code argument', async () => {
+  assert.equal(PACKAGE.bin.hoai, './bin/hoai-core.mjs', 'hoai is the script this test runs')
+  const run = await hoaiRun(['setup', '--assistant-id', '1175'], { HOAI_CODE: ENV_CODE })
+  assert.equal(run.code, 0, `pairCodeFromEnv is declared, but hoai setup did not take the code in HOAI_CODE: ${run.text}`)
+  const pair = run.spawned.find((spawn) => spawn.args[0] === PAIR_SCRIPT)
+  assert.ok(pair, `the pairing child was started: ${JSON.stringify(run.spawned)}`)
+  // What setup handed its pairing child, given to the real pairing: the code gets all the way through.
+  const paired = await pairRun([...pair.args.slice(1), '--backend', BACKEND], {}, { stdin: Readable.from([pair.input()]) })
+  assert.deepEqual(paired.exchanged, [ENV_CODE], `pairCodeFromEnv is declared, but the code in HOAI_CODE did not reach pairing: ${paired.text}`)
+  assert.equal(paired.code, PAIR_EXIT_CODES.DONE, paired.text)
+})
+
 test('hoai pair: a code argument is passed on exactly as before', async () => {
   const run = await hoaiRun(['pair', ARG_CODE, '--assistant-id', '1175'], {})
   assert.equal(run.code, 0, run.text)

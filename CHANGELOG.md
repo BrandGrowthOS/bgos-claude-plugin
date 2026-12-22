@@ -2,7 +2,7 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.92.73
+## 0.92.79
 
 The pair code no longer has to be typed on a command line. `hoai setup`, `hoai pair`, `bgos-pair` and the one click setup scripts for macOS, Linux and Windows take it from the `HOAI_CODE` environment variable when no code is typed, which is how the one click install from the HOAI site hands it over. A typed code still wins, with one line that says so.
 
@@ -11,6 +11,8 @@ When the code comes from `HOAI_CODE`, one line says so. It names `HOAI_CODE` and
 The code is handed to the pairing step on its standard input, never on a command line, and no program that hoai, pairing or the setup scripts start gets it in its environment, under `HOAI_CODE` or any other name.
 
 On Windows the setup script no longer requires `-PairCode`: with no code anywhere it ends with the same "creds-missing" as on macOS and Linux.
+
+The plugin's `package.json` now says that it reads the code this way, with `"pairCodeFromEnv": true`. An installer can look for that before it starts the plugin, and put the code on the command line only for a plugin that does not say so.
 
 ## 0.92.72
 

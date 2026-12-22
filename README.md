@@ -691,6 +691,11 @@ runs before them (`bin/hoai`, `hoai.cmd`, the `bgos-agent` wrapper, `npx`)
 still has it in its environment, and so do the short programs that launcher
 starts first.
 
+`"pairCodeFromEnv": true` in `package.json` tells an installer that `hoai setup`
+and `hoai-pair` read `HOAI_CODE`, so it can leave the code off the command line.
+It is the boolean `true`, never the text `"true"`, and it goes away if the
+reading ever does.
+
 <details>
 <summary>What <code>hoai</code> runs for you, and why you should not hardcode it</summary>
 
