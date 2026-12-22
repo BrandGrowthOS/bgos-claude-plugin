@@ -405,7 +405,7 @@ proc hoai_prompt_name {text} {
     break
   }
   if {![regexp -- $hoai_footer $text] && ![regexp -- $hoai_press $text] && !$menu} { return "" }
-  foreach {name re} [list channels "development${hoai_gap}channels" trust "safety|${hoai_trust_words}" bypass "Bypass" resume "Resuming"] {
+  foreach {name re} [list channels "development${hoai_gap}channels" trust "safety|${hoai_trust_words}" bypass "Bypass"] {
     if {[regexp -- $re $text]} { return $name }
   }
   return unknown
@@ -822,12 +822,17 @@ proc hoai_confirm_read {rows} {
 # the other option is the next row, by its words; and the footer is the last row. What may stand between them is the
 # rest of that option's own description in a narrow window, and further options from 3 on. No digit, no arrow and no
 # guess by paint order: with any other words, or the marker on another row, nothing is sent, and the question is
-# named (gate-unreadable:resume or :conversation). No word above the heading decides anything.
+# named (gate-unreadable:resume or :conversation). No word above the heading decides anything. Until 0.92.75 a rule of
+# the main loop took "Resuming" with "recommended" and "as-is" after it wherever they stood: in the old chat, or in the
+# command of a permission prompt. That was an Enter on whatever screen came next, so it is gone.
 #
-# Each: its name, its heading, the row that keeps the chat, the row under it, and that row's description.
+# Each: its name, its heading, the row that keeps the chat, the row under it, and that row's description. The last one
+# is the summary question as 2.1.278 worded it. Nobody recorded it whole: its prose and these two rows are what that
+# rule was written on, and 2.1.351 and newer do not hold them.
 set hoai_old_chats {
   resume       {^This session is .+ old and .+ tokens\.$} {1. Resume from summary (instant, recommended)} {2. Resume full session as-is} {}
   conversation {^Resume this conversation\?$} {1. Resume} {2. Start a new conversation} {Claude can look this one up if you refer to it later}
+  resume       {^Resuming the full session will consume } {1. Resume from summary (recommended)} {2. Resume full session as-is} {}
 }
 # Which of the two stands in `raw`, all that was painted, as {<name> <state> <its rows, heading first>}:
 #   yes   it reads as recorded, the marker on the row that keeps the chat
@@ -1153,8 +1158,7 @@ proc hoai_after_copy {} {
 # `avoid` a word ONLY the declining option carries: neither may occur in the
 # prose above the options, or the order test reads the prose instead. That is
 # why the dev-channels gate keys on "using" and not "local" (its prose says "for
-# local channel development"), and the session-age gate on "recommended" and not
-# "summary" (its prose says "resuming from a summary"). `lead`: what was read
+# local channel development"). `lead`: what was read
 # before `body` (the account rule reads the screen from all of it). With no `want`
 # the gate is read off the screen by its rows, all of it in `body` and `lead`: the
 # account screens, and an old chat question.
@@ -1162,12 +1166,11 @@ proc hoai_answer {gate body want avoid {lead ""}} {
   global hoai_outcome hoai_answered hoai_screen hoai_mark hoai_keyed_gate hoai_keyed_body hoai_seen hoai_login_email hoai_saved_account hoai_account_led hoai_account_raw hoai_copy_before hoai_pending
   if {$want ne ""} {
     # The word that brought this rule may stand in an old chat, above the question about it. What stands on the
-    # screen decides: the old chat question, where it reads as recorded, gets its own rule. The older rule for
-    # "Resuming" is kept for other words of the summary question, never for the other one, whose prose says it too.
+    # screen decides: an old chat question gets its own rule, also where its rows read otherwise, which is no key.
     upvar #0 expect_out out
     set raw $out(buffer)
     lassign [hoai_old_chat $raw] old state
-    if {$state eq "yes" || ($state eq "no" && $gate eq "resume" && $old eq "conversation")} { hoai_answer $old $raw "" ""; return }
+    if {$state eq "yes" || $state eq "no"} { hoai_answer $old $raw "" ""; return }
   } elseif {$gate ne "account" && $gate ne "copy"} {
     # THE OLD CHAT RULE (above hoai_old_chat). A frame comes in pieces, and a quote of the question may stand above
     # the rest of it, footer and all: so nothing is judged before a quiet second, and then only what stands there.
@@ -1574,7 +1577,6 @@ while {$hoai_outcome eq ""} {
     -re "${hoai_trust_words}.*?${hoai_trust_body}(.*?)${hoai_footer}" { hoai_answer trust $expect_out(1,string) "Yes" "exit" }
     -re "Bypass(.*?)${hoai_footer}"                   { hoai_answer bypass   $expect_out(1,string) "Yes"         "exit" }
     -re "development${hoai_gap}channels(.*?)${hoai_footer}" { hoai_answer channels $expect_out(1,string) "using" "Exit" }
-    -re "Resuming(.*?)${hoai_footer}"                 { hoai_answer resume   $expect_out(1,string) "recommended" "as-is" }
     -re "(.*)${hoai_footer}"                          { hoai_unrecognised $expect_out(1,string) }
     -re "(.*${hoai_press}.*)"                         { hoai_unrecognised $expect_out(1,string) }
     eof {

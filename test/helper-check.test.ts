@@ -110,10 +110,10 @@ test('the gate block\'s screens and their words come from lib/gate-block.tcl its
   // The account screen and the screen that confirms its copy go to the account rule, which answers them.
   assert.deepEqual(regexFragments(rules.account), [['This session belongs to another account', 'Started as another account'], ['Logged in as']])
   assert.deepEqual(regexFragments(rules.copy), [['Copy this session to']])
-  assert.deepEqual(Object.keys(rules.answer).sort(), ['bypass', 'channels', 'resume', 'trust'])
+  assert.deepEqual(Object.keys(rules.answer).sort(), ['bypass', 'channels', 'trust'])
   assert.deepEqual([rules.answer.trust.want, rules.answer.trust.avoid], ['Yes', 'exit'])
   assert.deepEqual([rules.answer.channels.want, rules.answer.channels.avoid], ['using', 'Exit'])
-  assert.deepEqual([rules.answer.resume.want, rules.answer.resume.avoid], ['recommended', 'as-is'])
+  assert.deepEqual(regexFragments(rules.footer), [['Enter to confirm', 'enter to confirm']])
   assert.deepEqual(regexFragments(rules.answer.channels.pattern), [['development channels'], ['Enter to confirm', 'enter to confirm']])
   // The words that take a session as live, each handed to the block's own hoai_saw_live.
   assert.deepEqual(rules.live.map((p: string) => regexFragments(p)), [[['experimental']], [['connecting']], [['bypass permissions on']]])
@@ -157,9 +157,12 @@ test('the old chat questions come from the gate block\'s own table, and the resu
   assert.deepEqual(readOldChats(block), [
     { name: 'resume', heading: String.raw`^This session is .+ old and .+ tokens\.$`, keep: '1. Resume from summary (instant, recommended)', next: '2. Resume full session as-is', about: '' },
     { name: 'conversation', heading: String.raw`^Resume this conversation\?$`, keep: '1. Resume', next: '2. Start a new conversation', about: 'Claude can look this one up if you refer to it later' },
+    { name: 'resume', heading: '^Resuming the full session will consume ', keep: '1. Resume from summary (recommended)', next: '2. Resume full session as-is', about: '' },
   ])
   const words = (s: { block: string }) => wordsJobs(s).find((j: { id: string }) => j.id === 'resume').fragments.map((f: string[]) => f[0])
   for (const row of ['Resume this conversation?', 'Resume', 'Start a new conversation', 'Claude can look this one up if you refer to it later', 'Resume from summary (instant, recommended)', 'Resume full session as-is']) assert.ok(words(sources()).includes(row), row)
+  // The older words of the summary question are not in today's Claude Code, so nobody looks for them there.
+  assert.ok(!words(sources()).includes('Resume from summary (recommended)'))
   // A row the rule reads differently is looked up differently, and a block without the table is not one this check knows.
   const reworded = { ...sources(), block: block.replace('{2. Start a new conversation}', '{2. Begin again}') }
   assert.notEqual(reworded.block, block)

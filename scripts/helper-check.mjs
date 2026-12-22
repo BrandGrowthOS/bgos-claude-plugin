@@ -531,7 +531,8 @@ function tclWords(text) {
  * read as one space: the screens it refuses, the ones it answers by an option's word (with the word only the
  * wanted option carries, and the one only the declining option carries), the account screen and the screen that
  * confirms its copy (both answered by the account rule), and the words it hands to hoai_saw_live as a live
- * session. Then the signed out phrase as Tcl text, and how long the block waits for it.
+ * session. Then the signed out phrase as Tcl text, and how long the block waits for it, and the footer every question
+ * ends with. The questions about an old chat are no words of the main loop: readOldChats has them.
  */
 export function readGateRules(block) {
   const vars = tclVars(block)
@@ -554,19 +555,20 @@ export function readGateRules(block) {
     else if (body[0] === 'hoai_answer' && body[2] === '$expect_out(1,string)') answer[body[1]] = { pattern: re, want: body[3], avoid: body[4] }
   }
   for (const gate of ['login', 'theme']) if (!refuse[gate]) throw new Error(`the gate block has no rule that refuses the ${gate} screen`)
-  for (const gate of ['trust', 'bypass', 'channels', 'resume']) if (!answer[gate]) throw new Error(`the gate block has no rule that answers the ${gate} screen`)
+  for (const gate of ['trust', 'bypass', 'channels']) if (!answer[gate]) throw new Error(`the gate block has no rule that answers the ${gate} screen`)
   if (!account) throw new Error('the gate block has no rule that answers the account screen (hoai_answer account)')
   if (!copy) throw new Error('the gate block has no rule that answers the screen that confirms the copy (hoai_answer copy)')
   if (!live.length) throw new Error('the gate block has no rule that hands a live session to hoai_saw_live')
   const signedOut = /regexp\s+"(Not[^"]*)"\s+\$hoai_seen/.exec(block)
   if (!signedOut) throw new Error('the gate block has no signed out phrase')
   // The phrase as Tcl writes it, and as a regex with its gaps between words put in.
-  return { refuse, answer, account, copy, live, signedOut: signedOut[1], signedOutPattern: tclSubst(signedOut[1], vars, {}) }
+  return { refuse, answer, account, copy, live, footer: tclSubst('${hoai_footer}', vars, { hoai_gap: ' ' }), signedOut: signedOut[1], signedOutPattern: tclSubst(signedOut[1], vars, {}) }
 }
 
 /**
  * The two questions about an old chat as the gate block knows them (its hoai_old_chats): each its name, its heading as
  * regex text, and by their words the row Enter goes to, the row under it and that row's own description ('' for none).
+ * A name that comes again is the same question in the words of an older Claude Code.
  */
 export function readOldChats(block) {
   const at = block.indexOf('\nset hoai_old_chats {')
@@ -696,8 +698,9 @@ export function wordsJobs(sources) {
   const limit = readLimitRules(sources.limitScreen)
   const envelope = readEnvelopeWords(sources.watcherCheckup)
   const answered = (g) => [...regexFragments(g.pattern), [g.want], [g.avoid]]
-  // The old chat rule presses only on these rows, read whole: without one of them it answers nothing.
-  const oldChats = readOldChats(sources.block).flatMap((q) => [...regexFragments(q.heading), ...[q.keep, q.next, q.about].filter(Boolean).map((row) => [row.replace(/^\d\. /, '')])])
+  // The old chat rule presses only on these rows, read whole: without one of them it answers nothing. Each question in
+  // its first words, those of today's Claude Code.
+  const oldChats = readOldChats(sources.block).filter((q, i, all) => all.findIndex((other) => other.name === q.name) === i).flatMap((q) => [...regexFragments(q.heading), ...[q.keep, q.next, q.about].filter(Boolean).map((row) => [row.replace(/^\d\. /, '')])])
   // The limit job's error kind. The login kind is proven by the login expired job, on a real transcript.
   const limitKinds = envelope.kinds.filter((k) => /limit/.test(k))
   if (limitKinds.length === 0) throw new Error('lib/watcher-checkup.mjs takes no usage limit error kind')
@@ -705,7 +708,7 @@ export function wordsJobs(sources) {
     { id: 'account', fragments: accountRuleWords(sources.block, gate, 'account') },
     { id: 'copy', fragments: accountRuleWords(sources.block, gate, 'copy') },
     { id: 'channels', fragments: [...answered(gate.answer.channels), [readWin32Marker(sources.win32Gate)]] },
-    { id: 'resume', fragments: [...answered(gate.answer.resume), ...oldChats] },
+    { id: 'resume', fragments: [...regexFragments(gate.footer), ...oldChats] },
     {
       id: 'limit',
       fragments: [

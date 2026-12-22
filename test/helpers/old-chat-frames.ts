@@ -7,8 +7,9 @@
  * They come from a review of the first rule for "Resume this conversation?". It read the first "Resume" or "Start" anywhere
  * under the marker, sent a digit, and ran from the first "Resume this conversation" in the old chat to the next footer of
  * ANY screen, so it pressed Enter on an MCP approval and on a permission prompt; and after the dev channels warning it
- * opened every other rule too. The same frames are walked on the check's replayed terminal and under a real expect
- * (test/gate-block.test.ts).
+ * opened every other rule too. The rule before it, for "Resuming", had the same reach: its two words in the old chat were
+ * enough for an Enter on whatever stood below. The same frames are walked on the check's replayed terminal and under a
+ * real expect (test/gate-block.test.ts).
  */
 import { readFileSync } from 'node:fs'
 
@@ -108,6 +109,7 @@ export function oldChatFrames(): Frame[] {
   none('the marker on "2. Start a new conversation"', edited('conversation', unmark(true)), unreadable)
   none('no marker at all', edited('conversation', unmark(false)), unreadable)
   none('a marker on both rows, a repaint half done', edited('conversation', (text) => must(text, text.replace(/(\x1b\[5G)((?:\x1b\[[0-9;]*m)*2\.\x1b\[8G\x1b\[39mStart)/, '\u001b[3G\u276f$1$2'))), unreadable)
+  none('"1. Continue" marked, the chat says "Bypass ... exit or Yes"', edited('conversation', rowOne('Continue'), chatSays('Bypass the build? Say exit or Yes.')), unreadable)
   const three = (options: string[]) => drawn({ heading: 'Resume this conversation?', prose: ['This conversation has been inactive for 3d and is 21k tokens long. Resuming it will use about 21% of', 'your 5-hour usage limit.'], options, foot: 'enter to confirm \u00b7 esc to resume' })
   none('"1. Continue" marked over "2. Resume" and "3. Start a new conversation"', under('', three(['1. Continue', '2. Resume', '3. Start a new conversation'])), unreadable)
   none('"1. Start a new conversation" marked over "2. Don\'t ask again" and "3. Resume"', under('', three(['1. Start a new conversation', "2. Don't ask again", '3. Resume'])), unreadable)
@@ -126,6 +128,17 @@ export function oldChatFrames(): Frame[] {
   const noLine = drawn({ ...mcp, mark: '\u25b8' }).slice(LINE.length + 3)
   none('the same, with no line drawn over it', under(rowForRow, noLine), unreadable)
   none('the same, the quote without its footer', under(rowForRow.slice(0, rowForRow.lastIndexOf(words('enter to confirm \u00b7 esc to resume'))), noLine), unreadable)
+
+  // The words of the other question, "recommended" and "as-is" after a "Resuming", which a rule of their own took anywhere.
+  const summarySentence = said('Resuming asked "1. Resume from summary (instant, recommended)" or "2. Resume full session as-is" and stood there.')
+  const summaryRows = rowsOf(['This session is 3d old and 930k tokens.', 'Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.', '\u276f 1. Resume from summary (instant, recommended)', '2. Resume full session as-is', "3. Don't ask again", 'enter to confirm \u00b7 esc to cancel'].map((row) => words(row)))
+  const bash = (command: string) => drawn({ heading: 'Bash command', prose: [command, 'Do you want to proceed?'], options: ['1. Yes', "2. Yes, and don't ask again for git push commands", '3. No, and tell Claude what to do differently'] })
+  none('an MCP approval under the words of the summary question', under(summarySentence, drawn(mcp)), other)
+  none('a Bash permission prompt under the words of the summary question', under(summarySentence, bash('git push')), other)
+  none('an MCP approval under the summary question quoted row for row', under(summaryRows, drawn(mcp)), other)
+  none('a Bash permission prompt under the summary question quoted row for row', under(summaryRows, bash('git push')), other)
+  none('an MCP approval with no line drawn over it, under the words of the summary question', under(summarySentence, drawn(mcp).slice(LINE.length + 3)), other)
+  none('a Bash permission prompt whose own command has the words', under('', bash('git commit -m "Resuming: recommended, not as-is"')), other)
 
   // 3. After the warning only the two old chat questions are answered: every other one is left alone, as before.
   const asIs = { warned: 'live' }

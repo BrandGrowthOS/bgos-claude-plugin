@@ -105,7 +105,7 @@ test('gate block: a gate is its FOOTER phrase, not the bare word, and the match 
   // the supervisor called that an unanswerable gate and killed a healthy agent.
   assert.match(code, /set hoai_footer "\\\[Ee\\\]nter\$\{hoai_gap\}to\$\{hoai_gap\}confirm"/)
   assert.doesNotMatch(code, /\)confirm\}/, 'no rule may key on the bare word any more')
-  for (const gate of ['safety', 'Bypass', 'development\\$\\{hoai_gap\\}channels', 'Resuming']) {
+  for (const gate of ['safety', 'Bypass', 'development\\$\\{hoai_gap\\}channels']) {
     assert.match(code, new RegExp(`-re "${gate}\\(\\.\\*\\?\\)\\$\\{hoai_footer\\}"`), gate)
   }
   // The default buffer is 2000 bytes; a long paint pushed the gate word out before its footer arrived.
@@ -151,10 +151,8 @@ test('gate block: each gate is answered at most once, so a word in the live bann
 })
 
 test('gate block: the option words are unique to the options, never words the prose above them uses', () => {
-  // dev-channels prose says "for local channel development", session-age prose
-  // says "resuming from a summary": keying on those would read the prose.
+  // dev-channels prose says "for local channel development": keying on "local" would read the prose.
   assert.match(code, /hoai_answer channels \$expect_out\(1,string\) "using"\s+"Exit"/)
-  assert.match(code, /hoai_answer resume\s+\$expect_out\(1,string\) "recommended"\s+"as-is"/)
   assert.match(code, /hoai_answer trust\s+\$expect_out\(1,string\) "Yes"\s+"exit"/)
   assert.match(code, /hoai_answer bypass\s+\$expect_out\(1,string\) "Yes"\s+"exit"/)
 })
@@ -496,11 +494,13 @@ test('behaviour: with only the WANTED option readable nothing is pressed, becaus
   assert.equal(reworded.keys, NOTHING)
 })
 
-test('behaviour: the session-age gate gets "Resume from summary" in either option order', SLOW, async () => {
+test('behaviour: the question about an old chat in its older words (Claude Code 2.1.278) still gets its Enter, read whole; its rows the other way round get no key', SLOW, async () => {
   if (!expectBin) return requireExpect()
-  const [today, flipped] = await Promise.all([runBlock('resume'), runBlock('resume-flipped')])
-  assert.deepEqual([today.outcome, today.answered, today.keys], ['live', 'resume', ENTER])
-  assert.deepEqual([flipped.outcome, flipped.answered, flipped.keys], ['live', 'resume', DOWN_ENTER])
+  // Never recorded whole: its prose and two rows are what the rule before this one was written on. That rule took two
+  // words anywhere and moved the marker; now the marked row must read "1. Resume from summary (recommended)".
+  const [older, flipped] = await Promise.all([runBlock('resume'), runBlock('resume-flipped')])
+  assert.deepEqual([older.outcome, older.answered, older.keys], ['live', 'resume', ENTER])
+  assert.deepEqual([flipped.outcome, flipped.answered, flipped.keys], ['gate-unreadable:resume', '', NOTHING])
 })
 
 test('behaviour: a resumed transcript that SAYS "confirm", and a tip that mentions /login, do not get a healthy session killed', SLOW, async () => {
@@ -2884,13 +2884,14 @@ test('old chat rule: a frame that comes in two pieces, cut after any of its rows
   if (!tclBin) return requireExpect()
   // A real pty hands a frame over in pieces, so a quote's footer is read before the screen that stands below it.
   const quoted = oldChatFrames().filter((frame) => /quoted row for row|whole question quoted/.test(frame.name))
-  assert.equal(quoted.length, 4)
+  assert.equal(quoted.length, 8)
   for (const frame of quoted) {
     const at = frame.answered[0] === 'channels' ? 1 : 0
     const { t, text } = frame.start.parts[at]![0]!
-    const from = text.lastIndexOf('conversation?', text.lastIndexOf('\u2500'.repeat(120)))
+    // from the quote's own rows on: the last marked row above the line of the screen that stands
+    const from = text.lastIndexOf('\u276f', text.lastIndexOf('\u2500'.repeat(120)))
     const cuts = [...text.matchAll(/\r\r\n/g)].map((m) => m.index + 3).filter((i) => i > from)
-    assert.ok(cuts.length >= 8, `${frame.name}: ${cuts.length} rows`)
+    assert.ok(cuts.length >= 7, `${frame.name}: ${cuts.length} rows`)
     for (const cut of cuts) {
       const parts = [...frame.start.parts.slice(0, at), [{ t, text: text.slice(0, cut) }, { t: t + 60, text: text.slice(cut) }]]
       const run = await walked({ ...frame.start, parts, keys: frame.start.keys.slice(0, at) })
@@ -2917,7 +2918,8 @@ test('recorded: the account question after the warning and its copy are answered
 
 test('old chat rule: no word starts it, and after a word of a live session it is the only rule opened: the main loop has no pattern for the question, and one Enter is all it can send', () => {
   const loop = code.slice(code.indexOf('while {$hoai_outcome eq ""} {'))
-  assert.doesNotMatch(loop, /conversation/, 'a pattern on its words would run from an old chat to the footer of any screen')
+  assert.doesNotMatch(loop, /conversation|Resum/, 'a pattern on its words would run from an old chat to the footer of any screen')
+  assert.deepEqual([...loop.matchAll(/hoai_answer (\S+)/g)].map((m) => m[1]).sort(), ['account', 'bypass', 'channels', 'copy', 'trust', 'trust'])
   const proc = (name: string) => code.slice(code.indexOf(`proc ${name} {`), code.indexOf('\n}\n', code.indexOf(`proc ${name} {`)))
   // hoai_saw_live hands the frame to the account rule or to this one, or it is the live session: it never goes back empty handed.
   const live = proc('hoai_saw_live')
