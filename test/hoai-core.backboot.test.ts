@@ -22,6 +22,7 @@ import assert from 'node:assert/strict'
 
 import * as core from '../bin/hoai-core.mjs'
 import { CONNECT_FAILURE_KEY } from '../lib/claude-preseed.mjs'
+import { CHANNEL_CORE_FILES } from '../lib/keepalive-plan.mjs'
 
 const { FOLDER_PIN_FILE, LAUNCH_ENV, LAUNCH_STATUS_FILE_NAME, RESTART_MARKER_FILE_NAME, superviseClaude } = core
 
@@ -31,8 +32,8 @@ const HOUR = 60 * MIN
 const T0 = Date.UTC(2026, 10, 21, 18, 55, 0)
 const ARGS = ['--dangerously-skip-permissions', '--dangerously-load-development-channels', 'plugin:hoai@hoai']
 const PATHS = {
-  win32: { home: 'C:\\Users\\mark', sep: '\\', scriptDir: 'C:\\plug\\bin' },
-  darwin: { home: '/Users/mark', sep: '/', scriptDir: '/plug/bin' },
+  win32: { home: 'C:\\Users\\owner', sep: '\\', scriptDir: 'C:\\plug\\bin' },
+  darwin: { home: '/Users/owner', sep: '/', scriptDir: '/plug/bin' },
 } as const
 type Platform = keyof typeof PATHS
 
@@ -47,6 +48,8 @@ function computer(platform: Platform = 'win32') {
   const stops: Array<() => Promise<void>> = []
   /** Set to make the shared file impossible to replace (another program holds it open). */
   const held = { until: 0 }
+  /** When somebody last typed in a session here: the time its transcript was last written. */
+  const typed = { at: null as number | null }
   const setTimer = (fn: () => void, ms: number) => {
     const timer = { at: clock.now + ms, fn, off: false }
     queue.push(timer)
@@ -79,7 +82,7 @@ function computer(platform: Platform = 'win32') {
     },
     rm: (p: string) => { files.delete(p) },
   }
-  return { platform, home, sep, scriptDir, at, cachePath, files, clock, held, setTimer, clearTimer, run, settle, cached, connectCacheFs, stops, end: async () => { for (const stop of stops) await stop() } }
+  return { platform, home, sep, scriptDir, at, cachePath, files, clock, held, typed, setTimer, clearTimer, run, settle, cached, connectCacheFs, stops, end: async () => { for (const stop of stops) await stop() } }
 }
 
 /** The claude of one launch: what the real one does between its start and its channel. */
@@ -191,6 +194,7 @@ function agent(pc: ReturnType<typeof computer>, { id = '888', plugin = () => 2 *
     pidAlive: () => false,
     claudeLoginFailure: () => null,
     generateId: () => `${id.padStart(8, '0')}-8888-4888-8888-888888888888`,
+    mtimeMs: (p: string) => (p.endsWith('.jsonl') ? pc.typed.at : null),
     ...more,
   } as never)
   pc.stops.push(async () => { stop.abort(); await done })
@@ -324,6 +328,19 @@ test('a remembered failure that cannot be taken away: hoai waits it out and star
   await pc.end()
 })
 
+test('a remembered failure with a time no clock can show, in a file that cannot be replaced: the agent still starts, and is started again once the file can be', async () => {
+  const pc = computer()
+  pc.files.set(pc.cachePath, JSON.stringify({ [CONNECT_FAILURE_KEY]: { timestamp: 8.64e15, id: 'f00d' } }))
+  pc.held.until = T0 + HOUR
+  const a = agent(pc)
+  await pc.run(MIN)
+  assert.equal(a.claudes.length, 1, a.prints.join('\n'))
+  assert.ok(a.prints.some((l) => l.includes('skipping the HOAI plugin until 2026-11-21T19:10:00.000Z')), a.prints.join('\n'))
+  await pc.run(HOUR + 10 * MIN)
+  assert.equal(a.hears(), true)
+  await pc.end()
+})
+
 test('a deaf start is never the last one: tries further apart, at most about an hour, at most 3 in any hour, until the plugin answers', async () => {
   const pc = computer()
   const healed = T0 + 7 * HOUR
@@ -339,6 +356,88 @@ test('a deaf start is never the last one: tries further apart, at most about an 
   const upTo = a.claudes.length
   await pc.run(24 * HOUR)
   assert.equal(a.claudes.length, upTo, 'and once it hears it is left alone')
+  await pc.end()
+})
+
+test('past its third relaunch a deaf session somebody types in is not ended: it is started again once nobody has typed for 30 minutes', async () => {
+  const pc = computer('darwin')
+  // Someone attached to its tmux session types in it every minute for 5 hours; its channel never comes up.
+  const lastWord = T0 + 5 * HOUR
+  const type = () => {
+    pc.typed.at = pc.clock.now
+    if (pc.clock.now < lastWord) pc.setTimer(type, MIN)
+  }
+  type()
+  const a = agent(pc, { plugin: () => 10 * HOUR })
+  await pc.run(5 * HOUR)
+  assert.deepEqual(a.claudes.map((c) => (c.startedAt - T0) / MIN), [0, 3, 16, 39], 'the three a deaf session gets whatever it does, then none while it is used')
+  assert.ok(a.prints.some((l) => /was written to during the last 30 minutes/.test(l)), a.prints.join('\n'))
+  await pc.run(HOUR)
+  assert.equal((a.claudes[4]!.startedAt - lastWord) / MIN, 30, 'once it has been quiet for 30 minutes')
+  await pc.end()
+})
+
+test('the time hoai names for its next try is the one it keeps, also while it waits for a session in use (the Helper goes by it)', async () => {
+  const pc = computer('darwin')
+  const lastWord = T0 + 4 * HOUR
+  const type = () => {
+    pc.typed.at = pc.clock.now
+    if (pc.clock.now < lastWord) pc.setTimer(type, MIN)
+  }
+  type()
+  const a = agent(pc, { plugin: () => 10 * HOUR })
+  await pc.run(20 * MIN)
+  for (let look = 0; look < 60; look++) {
+    await pc.run(5 * MIN)
+    const status = a.status()
+    const named = Date.parse(/(?:^|\s)next=(\S+)/.exec(status)?.[1] ?? '')
+    const at = `at ${(pc.clock.now - T0) / MIN} min: ${status}`
+    // Its next try; right after a relaunch, its first look at the claude it started.
+    assert.ok(named >= pc.clock.now - 5 * MIN, at)
+    if (pc.clock.now === T0 + 2 * HOUR) assert.match(status, /held=session-in-use/, at)
+  }
+  assert.deepEqual(a.claudes.map((c) => (c.startedAt - T0) / MIN), [0, 3, 16, 39, 270])
+  await pc.end()
+})
+
+test('a time named, then written over by another word, is named again once that word no longer stands', async () => {
+  const pc = computer('darwin')
+  const login = { failedAt: null as number | null, backAt: null as number | null }
+  const a = agent(pc, {
+    plugin: () => 10 * HOUR,
+    more: {
+      claudeLoginFailure: () => (login.failedAt !== null && login.backAt === null ? { at: login.failedAt, text: 'x' } : null),
+      claudeLoginBackSince: (at: number) => login.backAt !== null && login.backAt >= at,
+    },
+  })
+  await pc.run(45 * MIN)
+  const named = () => Date.parse(/(?:^|\s)next=(\S+)/.exec(a.status())?.[1] ?? '')
+  assert.equal(named(), T0 + 82 * MIN, a.status())
+  login.failedAt = pc.clock.now
+  await pc.run(10 * MIN)
+  assert.match(a.status(), /outcome=claude-login-expired/)
+  login.backAt = pc.clock.now
+  await pc.run(10 * MIN)
+  assert.match(a.status(), /outcome=no-channel-heartbeat/)
+  assert.equal(named(), T0 + 82 * MIN, 'the same time, named again')
+  await pc.end()
+})
+
+test('a launch whose plugin files are missing is started again the three times any deaf one is, then not again until they are back', async () => {
+  const pc = computer('darwin')
+  for (const rel of CHANNEL_CORE_FILES) pc.files.set(['/plug', ...rel.split('/')].join('/'), '// x\n')
+  pc.files.delete('/plug/bin/bgos-launch.mjs')
+  const a = agent(pc, { plugin: () => 10 * HOUR })
+  await pc.run(6 * HOUR)
+  assert.deepEqual(a.claudes.map((c) => (c.startedAt - T0) / MIN), [0, 3, 16, 39], 'the old code went on every hour')
+  const told = a.prints.filter((l) => /bin\/bgos-launch\.mjs/.test(l))
+  assert.equal(told.length, 1, a.prints.join('\n'))
+  assert.match(told[0]!, /missing/)
+  assert.match(a.status(), /held=plugin-files-missing/)
+  assert.doesNotMatch(a.status(), /(?:^|\s)next=/, 'no next try is named: the Helper does not wait for one')
+  pc.files.set('/plug/bin/bgos-launch.mjs', '// x\n')
+  await pc.run(HOUR)
+  assert.equal(a.claudes.length, 5, 'once the file is back it is started again')
   await pc.end()
 })
 
@@ -423,18 +522,44 @@ test('a new brain saved at that moment is still picked up: its marker is never t
   await pc.end()
 })
 
-test('a restart asked for that could only meet the remembered failure is not counted against the 3 an hour', async () => {
+test('a restart asked for while the remembered failure cannot be taken away waits until it ends: the claude that hears is not ended into it', async () => {
   const pc = computer()
   const a = agent(pc, { plugin: () => SEC })
   await pc.run(MIN)
+  assert.equal(a.hears(), true)
   pc.held.until = T0 + HOUR
-  for (let n = 2; n <= 5; n++) {
-    pc.files.set(pc.cachePath, JSON.stringify({ [CONNECT_FAILURE_KEY]: { timestamp: pc.clock.now, id: 'f00d' } }))
+  pc.files.set(pc.cachePath, JSON.stringify({ [CONNECT_FAILURE_KEY]: { timestamp: pc.clock.now, id: 'f00d' } }))
+  pc.files.set(a.markerPath, '{}')
+  await new Promise((r) => setTimeout(r, 40))
+  await pc.run(14 * MIN)
+  await new Promise((r) => setTimeout(r, 40))
+  assert.equal(a.claudes.length, 1, 'a restart now would only come up without its channel')
+  assert.equal(a.hears(), true)
+  assert.ok(a.prints.some((l) => /the restart waits until then/.test(l)), a.prints.join('\n'))
+  await pc.run(MIN + 5 * SEC)
+  await until(() => a.claudes.length === 2, 'the restart once the failure has run out')
+  await pc.run(MIN)
+  assert.equal(a.hears(), true)
+  await pc.end()
+})
+
+test('restarts asked for again and again, each meeting a failure noted as its claude ends: never more than 3 in an hour, as before', async () => {
+  const pc = computer()
+  const a = agent(pc, { plugin: () => SEC })
+  await pc.run(MIN)
+  for (let n = 0; n < 10; n++) {
+    // Another session notes a failed connect as this claude ends, and the file is held at that moment: the start meets it.
+    a.claudes.at(-1)!.once('exit', () => {
+      pc.files.set(pc.cachePath, JSON.stringify({ [CONNECT_FAILURE_KEY]: { timestamp: pc.clock.now, id: 'f00d' } }))
+      pc.held.until = pc.clock.now + 1
+    })
     pc.files.set(a.markerPath, '{}')
-    await until(() => a.claudes.length === n, `restart ${n - 1}`)
-    await pc.run(20 * SEC)
+    await new Promise((r) => setTimeout(r, 40))
+    await pc.run(30 * SEC)
   }
-  assert.ok(!a.prints.some((l) => l.includes('restart marker ignored')), a.prints.join('\n'))
+  const restarts = a.prints.filter((l) => l.includes('restarting claude to pick up the update')).length
+  assert.equal(restarts, 3, a.prints.join('\n'))
+  assert.ok(a.prints.some((l) => l.includes('restart marker ignored')))
   await pc.end()
 })
 

@@ -459,15 +459,23 @@ value wins) instead of Claude Code's 30 seconds. When a connect does fail,
 Claude Code notes it in `mcp-needs-auth-cache.json` in its config folder, and
 for 15 minutes no session on the computer starts that plugin. Before every
 launch hoai takes the `plugin:hoai:bgos` entry, and only that one, out of that
-file; the watcher does the same before it restarts an agent, for Restart and Fix
+file, every other entry byte for byte; the watcher does the same before it restarts an agent, for Restart and Fix
 too. A start whose own connect ran out of time is relaunched 3 minutes after
 it began, once its own connect must be over, not at the 4 minutes. hoai's relaunch of a claude that started
 while the entry stood counts against no limit (up to 3 in a row). The watcher
 counts every restart it makes, but does not wait out its half hour for a
 restart made before the computer started, or for a claude that never got to try
 the plugin; after its three it tries once an hour. When the entry cannot be
-taken out nothing is restarted into it: it is waited out, and Restart and Fix
-say so. The watcher log says once which agents here it does not bring back
+taken out nothing is restarted into it: it is waited out, a restart asked for
+meanwhile waits too, and Restart and Fix say so. After its third relaunch hoai
+does not end a session written to during the last 30 minutes (somebody may be
+typing in its tmux session or a terminal it runs in): it waits until it has been
+quiet that long, and it
+stops while plugin files the channel needs are missing beside it (launch-status
+`held=plugin-files-missing`), until they are back. While a live hoai has its
+`next` try in launch-status, the watcher leaves the agent to it (`launcher_retry_due`),
+up to 10 minutes past that time: its restart would replace the launcher, whose
+tries would start over. The watcher log says once which agents here it does not bring back
 after a restart because the server does not name them as kept running.
 
 On Windows every relaunch and stop ends the claude under an npm `claude.cmd`

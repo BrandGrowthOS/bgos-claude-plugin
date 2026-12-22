@@ -22,6 +22,7 @@ import {
   launchSkippedConnect,
   readConnectFailure,
 } from '../lib/claude-preseed.mjs'
+import { pluginSkipped } from '../lib/agent-restart.mjs'
 
 const DIR = '/home/u/.claude'
 const FILE = `${DIR}/mcp-needs-auth-cache.json`
@@ -62,6 +63,27 @@ test('clearing takes away only the HOAI entry: every other server keeps its own,
   assert.deepEqual(clear(m.fs), { state: 'cleared', atMs: T0, untilMs: T0 + 15 * MIN })
   assert.deepEqual(JSON.parse(m.files.get(FILE)!), OTHER)
   assert.deepEqual([...m.files.keys()], [FILE], 'no temp file is left')
+})
+
+test('every other entry is kept byte for byte, however it was written; only where that cannot be shown is the rest written afresh', () => {
+  const ours = `"plugin:hoai:bgos": {"timestamp": ${T0}, "id": "9942bedf2378dccd", "seen": ["}", "\\",{"]}`
+  const mail = '"claude.ai Mail": { "timestamp" : 1.7639e12 ,"id":"aaaa" }'
+  const zeta = '"zeta":{"timestamp":5e3,"id":"b","x":[1, {"y":"}],\\""}]}'
+  const after = (text: string) => {
+    const m = memory(text)
+    assert.equal(clear(m.fs).state, 'cleared', text)
+    return m.files.get(FILE)!
+  }
+  assert.equal(after(`{\n  ${mail},\n  ${ours},\n  ${zeta}\n}\n`), `{\n  ${mail},\n  ${zeta}\n}\n`, 'in the middle')
+  assert.equal(after(`{\n  ${mail},\n  ${ours}\n}`), `{\n  ${mail}\n}`, 'last')
+  assert.equal(after(`{${ours},${mail}}`), `{${mail}}`, 'first')
+  assert.deepEqual(JSON.parse(after(`{${ours}}`)), {}, 'alone')
+  // Its name twice: JSON keeps the last one, so cutting the first would leave it.
+  assert.deepEqual(JSON.parse(after(`{${ours},${mail},${ours}}`)), { 'claude.ai Mail': { timestamp: 1.7639e12, id: 'aaaa' } })
+  // Its name as the text of another entry first: no cut is made there.
+  assert.deepEqual(JSON.parse(after(`{"note":"plugin:hoai:bgos",${ours}}`)), { note: 'plugin:hoai:bgos' })
+  // Its name as a key inside another entry first: a cut there would change that entry, so none is kept.
+  assert.deepEqual(JSON.parse(after(`{"zeta":{"plugin:hoai:bgos":1},${ours}}`)), { zeta: { 'plugin:hoai:bgos': 1 } })
 })
 
 test('the file is replaced in one step: written beside it, then renamed over it, never in place', () => {
@@ -152,6 +174,101 @@ test('on the real disk: the entry goes, the rest stays, no temp file is left', (
     assert.deepEqual(readdirSync(dir), ['mcp-needs-auth-cache.json'])
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a time later than now, even one no clock can show, is read as now: that failure ends 15 minutes from now', () => {
+  for (const timestamp of [8.64e15, T0 + 10 * MIN]) {
+    const { fs } = memory(JSON.stringify(entry(timestamp)))
+    assert.deepEqual(readConnectFailure({ configDir: DIR, fs, now: T0 }), { atMs: T0, untilMs: T0 + 15 * MIN, fresh: true })
+  }
+  // 1e999 reads as Infinity: a session would leave the plugin out for good.
+  assert.deepEqual(readConnectFailure({ configDir: DIR, fs: memory(`{"${CONNECT_FAILURE_KEY}":{"timestamp":1e999,"id":"x"}}`).fs, now: T0 }), { atMs: T0, untilMs: T0 + 15 * MIN, fresh: true })
+  assert.equal(readConnectFailure({ configDir: DIR, fs: memory(`{"${CONNECT_FAILURE_KEY}":{"timestamp":-1e999,"id":"x"}}`).fs, now: T0 }), null, 'one that ended before any clock')
+  const m = memory(JSON.stringify(entry(8.64e15)), { rename: () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }) } })
+  const out = clear(m.fs, T0) as { state: string, untilMs: number }
+  assert.equal(out.state, 'blocked')
+  assert.equal(new Date(out.untilMs).toISOString(), new Date(T0 + 15 * MIN).toISOString())
+})
+
+test('the temp file is always made new: the write asks for that', () => {
+  const m = memory(JSON.stringify(entry()))
+  const asked: unknown[] = []
+  const write = m.fs.writeFile
+  m.fs.writeFile = (p: string, t: string, o?: unknown) => { asked.push(o); write(p, t) }
+  assert.equal(clear(m.fs).state, 'cleared')
+  assert.deepEqual(asked, [{ mode: 0o600, exclusive: true }])
+})
+
+test('the temp file\'s name cannot be guessed: a new one for every try and every clear', () => {
+  const names: string[] = []
+  for (let n = 0; n < 2; n++) {
+    const m = memory(JSON.stringify(entry()), { rename: () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }) } })
+    const write = m.fs.writeFile
+    m.fs.writeFile = (p: string, t: string) => { names.push(p); write(p, t) }
+    clearConnectFailure({ configDir: DIR, fs: m.fs as never, now: T0 + MIN, pause: () => {} })
+  }
+  assert.equal(names.length, 8)
+  assert.equal(new Set(names).size, 8, names.join('\n'))
+})
+
+test('only a temp file it made itself is ever taken away', () => {
+  const removed: string[] = []
+  const m = memory(JSON.stringify(entry()), {
+    writeFile: () => { throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' }) },
+    rm: (p: string) => { removed.push(p) },
+  })
+  assert.equal(clearConnectFailure({ configDir: DIR, fs: m.fs as never, now: T0 + MIN, pause: () => {} }).state, 'blocked')
+  assert.deepEqual(removed, [])
+})
+
+test('on the real disk, a file already at the temp path is never written through: the entry stays and is reported', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hoai-cache-'))
+  try {
+    const file = join(dir, 'mcp-needs-auth-cache.json')
+    const text = JSON.stringify({ ...OTHER, ...entry() })
+    writeFileSync(file, text)
+    const planted = `${file}.${process.pid}.planted.tmp`
+    writeFileSync(planted, 'not yours')
+    const out = clearConnectFailure({ configDir: dir, now: T0 + MIN, tempSuffix: () => 'planted', pause: () => {} } as never)
+    assert.equal(out.state, 'blocked')
+    assert.equal(readFileSync(planted, 'utf8'), 'not yours')
+    assert.equal(readFileSync(file, 'utf8'), text)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('through the Helper, whose files cannot be made new and whose rm takes a folder whole: what is at the temp path is never written or taken away', () => {
+  const row = { recipe: { claudeConfigDir: DIR } }
+  const isTemp = (p: string) => p.startsWith(`${FILE}.`) && p.endsWith('.tmp')
+  const eperm = () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }) }
+  {
+    // Something is already there.
+    const removed: string[] = []
+    const m = memory(JSON.stringify(entry()))
+    const fs = { ...m.fs, exists: (p: string) => isTemp(p) || m.files.has(p), stat: () => ({ isDirectory: true }), rm: (p: string) => { removed.push(p) } }
+    assert.ok(pluginSkipped(row, { fs, now: T0 + MIN, env: {} }), 'so it is not cleared, and nobody restarts into it')
+    assert.deepEqual(m.writes, [])
+    assert.deepEqual(removed, [])
+  }
+  {
+    // What is at the temp path when it is cleaned up is a folder: an rm would take all of it.
+    const removed: string[] = []
+    const m = memory(JSON.stringify(entry()), { rename: eperm })
+    const fs = { ...m.fs, exists: (p: string) => m.files.has(p), stat: (p: string) => (isTemp(p) ? { isDirectory: true } : null), rm: (p: string) => { removed.push(p) } }
+    pluginSkipped(row, { fs, now: T0 + MIN, env: {} })
+    assert.equal(m.writes.length, 4)
+    assert.deepEqual(removed, [])
+  }
+  {
+    // A temp file it wrote itself is taken away when the rename fails.
+    const removed: string[] = []
+    const m = memory(JSON.stringify(entry()), { rename: eperm })
+    const fs = { ...m.fs, exists: (p: string) => m.files.has(p), stat: (p: string) => (m.files.has(p) ? { isDirectory: false } : null), rm: (p: string) => { removed.push(p); m.files.delete(p) } }
+    pluginSkipped(row, { fs, now: T0 + MIN, env: {} })
+    assert.equal(removed.length, 4)
+    assert.deepEqual([...m.files.keys()], [FILE])
   }
 })
 

@@ -7,7 +7,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { CONNECT_LIMIT_MS, DEAF_RETRY_WAITS_MS, EARLY_LOOK_MS, HEARTBEAT_WAIT_MS, MAX_FREE_RELAUNCHES, connectRanOut, decideDeafRelaunch, heartbeatWaitMs, pluginStillStarting } from '../lib/deaf-relaunch.mjs'
+import { CONNECT_LIMIT_MS, DEAF_RETRY_WAITS_MS, EARLY_LOOK_MS, HEARTBEAT_WAIT_MS, MAX_FREE_RELAUNCHES, QUIET_MS, UNGUARDED_TRIES, connectRanOut, decideDeafRelaunch, heartbeatWaitMs, missingPluginFiles, pluginStillStarting } from '../lib/deaf-relaunch.mjs'
+import { CHANNEL_CORE_FILES } from '../lib/keepalive-plan.mjs'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -35,6 +36,35 @@ test('a failure noted once this start could have run out of time is its own; one
   assert.equal(ranOut(T0 - MIN), false, 'from before this start')
   assert.equal(ranOut(null), false, 'nothing noted')
   assert.equal(ranOut(T0 + 3 * MIN, 12 * MIN), false, 'an owner\'s longer limit is not over yet')
+})
+
+test('past its first three a launch whose plugin files are missing is not started again: no relaunch brings a file back; once they are back it is', () => {
+  const gone = ['bin/bgos-launch.mjs']
+  assert.equal(look({ tries: UNGUARDED_TRIES - 1, deafAtMs: T0 - HOUR, missing: gone }).act, true, 'the three any deaf launch gets are made')
+  assert.deepEqual(look({ tries: UNGUARDED_TRIES, missing: gone, now: T0 + 5 * HOUR }), { act: false, free: false, atMs: null, stopped: true })
+  assert.equal(look({ tries: UNGUARDED_TRIES, skipped: true, missing: gone, now: T0 + 5 * HOUR }).act, false, 'nor one that met the remembered failure')
+  assert.equal(look({ tries: UNGUARDED_TRIES, missing: [], now: T0 + 5 * HOUR }).act, true, 'nothing missing')
+  assert.equal(look({ tries: UNGUARDED_TRIES, missing: null, now: T0 + 5 * HOUR }).act, true, 'nobody can tell')
+})
+
+test('the plugin files a launch needs are looked for beside the launcher itself, and only a file proven gone is named', () => {
+  const manifest = JSON.stringify({ mcpServers: {
+    bgos: { command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/bin/bgos-launch.mjs', '${CLAUDE_PLUGIN_ROOT}/server.ts', '${CLAUDE_PLUGIN_ROOT}/bin/extra.mjs'] },
+    'hoai-browser': { command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/bin/browser-extra.mjs'] },
+  } })
+  const disk = (root: string, sep: string, gone: string[]) => {
+    const here = new Set([...CHANNEL_CORE_FILES, 'bin/extra.mjs', 'bin/browser-extra.mjs'].filter((rel) => !gone.includes(rel)).map((rel) => [root, ...rel.split('/')].join(sep)))
+    return { exists: (p: string) => here.has(p), readFile: (p: string) => (p === [root, '.claude-plugin', 'plugin.json'].join(sep) ? manifest : null) }
+  }
+  assert.deepEqual(missingPluginFiles({ scriptDir: '/plug/bin', ...disk('/plug', '/', []) }), [])
+  assert.deepEqual(missingPluginFiles({ scriptDir: '/plug/bin', ...disk('/plug', '/', ['bin/bgos-launch.mjs', 'bin/extra.mjs']) }), ['bin/bgos-launch.mjs', 'bin/extra.mjs'])
+  assert.deepEqual(missingPluginFiles({ scriptDir: 'C:\\plug\\bin', ...disk('C:\\plug', '\\', ['server.ts']) }), ['server.ts'])
+  assert.deepEqual(missingPluginFiles({ scriptDir: '/plug/bin', ...disk('/plug', '/', ['bin/hoai-browser-launch.mjs', 'bin/hoai-browser-mcp.mjs', 'bin/browser-extra.mjs']) }), [], 'the other server\'s files: without them the channel still hears')
+  assert.deepEqual(missingPluginFiles({ scriptDir: '/plug/bin', exists: (p: string) => p === '/plug/bin/hoai-core.mjs', readFile: () => null }), ['.claude-plugin/plugin.json', 'server.ts', 'bin/bgos-launch.mjs'], 'with no manifest to read, the channel\'s own three')
+  assert.equal(missingPluginFiles({ scriptDir: '/plug/bin', ...disk('/plug', '/', ['bin/hoai-core.mjs', 'server.ts']) }), null, 'a view in which the running launcher itself is gone proves nothing')
+  assert.equal(missingPluginFiles({ scriptDir: '/plug/bin', exists: () => false, readFile: () => null }), null, 'nor one that sees no file at all')
+  assert.deepEqual(missingPluginFiles({ scriptDir: '/plug/bin', exists: () => { throw new Error('EACCES') }, readFile: () => null }), [], 'a file that cannot be looked at is not missing')
+  assert.equal(missingPluginFiles({ scriptDir: '', ...disk('/plug', '/', []) }), null)
 })
 
 test('the first deaf start is started again at once, the next ones further apart, never more than an hour, and never the last time', () => {
@@ -77,6 +107,24 @@ test('a full hourly budget puts it off until the hour frees, it does not end it'
   assert.deepEqual(look({ budgetFreeAtMs: T0 + 25 * MIN }), { act: false, free: false, atMs: T0 + 25 * MIN })
   assert.equal(look({ budgetFreeAtMs: T0 + 25 * MIN, now: T0 + 25 * MIN }).act, true)
   assert.equal(look({ tries: 3, budgetFreeAtMs: T0 + 25 * MIN }).atMs, T0 + 40 * MIN, 'the later of the two')
+})
+
+test('the first three are made whatever the session does; past them, one typed in during the last 30 minutes waits until it has been quiet that long', () => {
+  assert.equal(UNGUARDED_TRIES, 3)
+  assert.equal(QUIET_MS, 30 * MIN)
+  const typed = [T0 - MIN]
+  assert.equal(look({ tries: 2, deafAtMs: T0 - 20 * MIN, activityMs: typed }).act, true, 'the third: a deaf session is reachable by nobody')
+  assert.deepEqual(look({ tries: 3, deafAtMs: T0 - 40 * MIN, activityMs: typed }), { act: false, free: false, atMs: T0 + 29 * MIN, inUse: true })
+  assert.deepEqual(look({ tries: 3, skipped: true, activityMs: typed }), { act: false, free: false, atMs: T0 + 29 * MIN, inUse: true }, 'a free one waits too')
+  assert.equal(look({ tries: 3, deafAtMs: T0 - 40 * MIN, activityMs: [T0 - 30 * MIN] }).act, true, 'quiet for 30 minutes')
+  assert.equal(look({ tries: 3, deafAtMs: T0 - 40 * MIN, activityMs: [null, undefined] }).act, true, 'nothing written at all')
+  assert.equal(look({ tries: 3, deafAtMs: T0 - 40 * MIN }).act, true, 'nothing known')
+  assert.deepEqual(look({ tries: 3, deafAtMs: T0 - 40 * MIN, activityMs: [T0 + 5 * MIN] }), { act: false, free: false, atMs: T0 + 30 * MIN, inUse: true }, 'a time a little ahead reads as now: a clock may be off that much')
+  assert.equal(look({ tries: 3, deafAtMs: T0 - 40 * MIN, activityMs: [T0 + 6 * MIN] }).act, true, 'one further ahead is no sign of anybody: never a hold for good')
+  assert.equal(look({ tries: 3, deafAtMs: T0 - 40 * MIN, activityMs: [Date.UTC(2099, 0, 1)] }).act, true)
+  assert.deepEqual(look({ tries: 3, deafAtMs: T0 - 40 * MIN, activityMs: [T0 - MIN, Date.UTC(2099, 0, 1)] }), { act: false, free: false, atMs: T0 + 29 * MIN, inUse: true }, 'beside a real one')
+  assert.equal(look({ tries: 4, deafAtMs: T0 - 60 * MIN, activityMs: [T0 - 29 * MIN], now: T0 + MIN }).act, true)
+  assert.deepEqual(look({ tries: 3, activityMs: typed }), { act: false, free: false, atMs: T0 + 40 * MIN }, 'not due yet: the ordinary wait')
 })
 
 test('a plugin that holds the agent\'s lock is connected and still coming up: left alone, for 15 minutes at most', () => {

@@ -22,13 +22,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { buildLaunchRecipe } from '../lib/agent-inventory.mjs'
-import { DEAF_RETRY_CAP_MS, PLUGIN_SKIPPED_HOLD, decideDeafBudget, restartAgent } from '../lib/agent-restart.mjs'
+import { DEAF_RETRY_CAP_MS, LAUNCHER_RETRY_GRACE_MS, LAUNCHER_RETRY_HOLD, PLUGIN_SKIPPED_HOLD, decideDeafBudget, launcherDueFor, launcherRetryDueAtMs, restartAgent } from '../lib/agent-restart.mjs'
 import { CONNECT_FAILURE_KEY } from '../lib/claude-preseed.mjs'
 import { CHANNEL_CORE_FILES } from '../lib/keepalive-plan.mjs'
 import { bundleFingerprint } from '../lib/watcher-bundle.mjs'
 import { runWatcher } from '../lib/watcher-core.mjs'
 import { keepAliveStatePath, runKeepAliveSweep, transcriptPathFor } from '../lib/watcher-keepalive.mjs'
-import { LAUNCH_ENV, superviseClaude, supervisorFileBody } from '../bin/hoai-core.mjs'
+import { LAUNCH_ENV, launchStatusLine, superviseClaude, supervisorFileBody } from '../bin/hoai-core.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 
 const SEC = 1_000
@@ -89,6 +89,8 @@ function computer({ ids = ['912'], authority = 'service' as 'service' | 'launche
   const fs: MemoryFs = memoryFs(files, dirs)
   fs.writeFile(`${HOME}/.bgos-agent/watcher/manifest.json`, JSON.stringify({ version: '0.92.73', fingerprint: bundleFingerprint(ROOT, fs), installedAt: 'x', pluginRoot: ROOT, files: [] }))
   const clock = { now }
+  /** The real launcher a service runs (authority 'service' with `launch`), while it runs: a restart of the service replaces it. */
+  const service = { current: null as null | { startedAt: number; stop: () => Promise<void> } }
   /** When the computer started; null: nobody can tell. */
   const power = { bootedAt: null as number | null }
   /** `until`: the shared file cannot be replaced; `blind`: the process list cannot be read after a restart; `brokenService`: an agent whose service cannot be started. */
@@ -195,13 +197,24 @@ function computer({ ids = ['912'], authority = 'service' as 'service' | 'launche
       clearTimer: (t: { off: boolean } | null) => { if (t) t.off = true },
       listProcesses: () => [], pidProcess: () => null, pidAlive: () => false, claudeLoginFailure: () => null,
     } as never)
-    return async () => { stop.abort(); await tick(5 * SEC); await done }
+    const end = async () => {
+      stop.abort()
+      await tick(5 * SEC)
+      await done
+      if (service.current?.stop === end) service.current = null
+    }
+    if (authority === 'service') service.current = { startedAt: clock.now, stop: end }
+    return end
   }
   const ps = () => {
     const lines = [psLine(1, 0, '/sbin/launchd', T0 - HOUR)]
+    if (service.current) {
+      lines.push(psLine(400, 1, `/bin/bash ${HOME}/.bgos-agent/${ids[0]}/run.sh`, service.current.startedAt - 2 * SEC))
+      lines.push(psLine(launcherPid(ids[0]!), 400, `node ${ROOT}/bin/hoai-core.mjs`, service.current.startedAt - SEC))
+    }
     for (const [id, c] of claudes) {
       if (authority === 'launcher') lines.push(psLine(launcherPid(id), 1, `node ${ROOT}/bin/hoai-core.mjs`, c.startedAt - SEC))
-      lines.push(psLine(c.pid, authority === 'launcher' ? launcherPid(id) : 1, `claude --resume ${pinOf(id)}`, c.startedAt))
+      lines.push(psLine(c.pid, authority === 'launcher' || service.current ? launcherPid(id) : 1, `claude --resume ${pinOf(id)}`, c.startedAt))
       if (c.hears) lines.push(psLine(c.pid + 1, c.pid, `node ${ROOT}/bin/bgos-launch.mjs ${ROOT}/server.ts`, c.startedAt + SEC))
     }
     return lines.join('\n')
@@ -222,12 +235,17 @@ function computer({ ids = ['912'], authority = 'service' as 'service' | 'launche
         return { code: 1, stdout: '', stderr: 'no', error: null, timedOut: false }
       }
       restarts.push({ id, at: clock.now })
+      if (service.current) {
+        await service.current.stop()
+        launch(id)
+        return ok()
+      }
       start(id)
       return ok()
     }
     return { code: 1, stdout: '', stderr: '', error: null, timedOut: false }
   }
-  const alive = (n: number) => [...claudes].some(([id, c]) => n === c.pid || (c.hears === true && n === c.pid + 1) || (authority === 'launcher' && n === launcherPid(id)))
+  const alive = (n: number) => (service.current !== null && n === launcherPid(ids[0]!)) || [...claudes].some(([id, c]) => n === c.pid || (c.hears === true && n === c.pid + 1) || (authority === 'launcher' && n === launcherPid(id)))
   const logs: string[] = []
   const common = {
     home: HOME, env: { PATH: '/usr/bin' }, platform: 'darwin', fs, exec, execSync: () => ({ code: 1, stdout: '' }), spawnDetached: () => ({ pid: 1 }), kill: () => {},
@@ -339,6 +357,52 @@ test('a session whose channel spoke since its claude started gets none of this: 
   assert.equal(budget({ ...spoke, failure: REMEMBERED, lastRestartAtMs: T0 + 2 * MIN }).reason, 'restart_rate_limited')
   assert.equal(budget({ ...spoke, attempts: 3, lastRestartAtMs: T0, now: T0 + 9 * HOUR }).reason, 'attempts_exhausted')
   assert.equal(budget({ beaconAtMs: T0 + MIN + 2 * SEC, failure: REMEMBERED, lastRestartAtMs: T0 }).allowed, true, 'the last word of the claude before it is not this one speaking')
+})
+
+test('the launcher\'s next try is read from its launch-status, from its first line, and only when it names one', () => {
+  const due = '2026-11-21T19:30:00.000Z'
+  const beacon = `${HOME}/.bgos-plugin-state/912/channel-beacon.json`
+  assert.equal(launcherRetryDueAtMs(launchStatusLine({ outcome: 'no-channel-heartbeat', fields: { waited: '243s', next: due, beacon }, at: new Date(T0) })), Date.parse(due))
+  assert.equal(launcherRetryDueAtMs(launchStatusLine({ outcome: 'no-channel-heartbeat', fields: { waited: '243s', next: due, beacon, held: 'session-in-use' }, at: new Date(T0) })), Date.parse(due))
+  assert.equal(launcherRetryDueAtMs(launchStatusLine({ outcome: 'no-channel-heartbeat', fields: { waited: '243s', beacon, held: 'plugin-files-missing', missing: ['server.ts'] }, at: new Date(T0) })), null, 'one that plans no try')
+  assert.equal(launcherRetryDueAtMs(launchStatusLine({ outcome: 'health-relaunch', fields: { reason: 'no-channel-heartbeat', next: due }, at: new Date(T0) })), Date.parse(due), 'right after a relaunch: its first look at the claude it started')
+  assert.equal(launcherRetryDueAtMs(launchStatusLine({ outcome: 'live', fields: { next: due }, at: new Date(T0) })), null, 'not a deaf launch')
+  assert.equal(launcherRetryDueAtMs(`x outcome=no-channel-heartbeat next=soon\n`), null)
+  assert.equal(launcherRetryDueAtMs(`x outcome=live\nx outcome=no-channel-heartbeat next=${due}\n`), null, 'one line by contract')
+  assert.equal(launcherRetryDueAtMs(`x outcome=no-channel-heartbeat waited=243s held=plugin-files-missing\nx next=${due}\n`), null, 'a time on a second line is no part of it')
+  assert.equal(launcherRetryDueAtMs(null), null)
+})
+
+test('the launcher\'s next try is taken only from a live launcher, and only from a line written for the claude it runs now', () => {
+  const state = `${HOME}/.bgos-agent/912`
+  const path = `${state}/launch-status`
+  const due = T0 + 30 * MIN
+  const fs = memoryFs({ [path]: `${launchStatusLine({ outcome: 'no-channel-heartbeat', fields: { waited: '243s', next: new Date(due).toISOString() }, at: new Date(T0) })}\n` }, [])
+  fs.touch(path, T0 + 4 * MIN)
+  const row = { launcherLive: true, stateDir: state }
+  assert.equal(launcherDueFor(row, { fs, claudeStartedAtMs: T0 }), due)
+  assert.equal(launcherDueFor(row, { fs, claudeStartedAtMs: T0 + 4 * MIN + 5 * SEC }), due, 'a start read a moment late')
+  assert.equal(launcherDueFor(row, { fs, claudeStartedAtMs: T0 + 4 * MIN + 6 * SEC }), null, 'written before the claude it runs now: about an earlier one')
+  assert.equal(launcherDueFor(row, { fs, claudeStartedAtMs: null }), due, 'a start nobody can read')
+  assert.equal(launcherDueFor({ ...row, launcherLive: false }, { fs, claudeStartedAtMs: T0 }), null, 'no live launcher')
+  assert.equal(launcherDueFor({ ...row, stateDir: null }, { fs, claudeStartedAtMs: T0 }), null)
+  assert.equal(launcherDueFor({ ...row, stateDir: `${HOME}/.bgos-agent/913` }, { fs, claudeStartedAtMs: T0 }), null, 'no line at all')
+})
+
+test('a live launcher that has its own next try planned is left to make it: the Helper spends nothing meanwhile', () => {
+  const now = T0 + 10 * MIN
+  const due = now + 20 * MIN
+  const HOLD = { allowed: false, state: 'channel_deaf', reason: LAUNCHER_RETRY_HOLD }
+  assert.deepEqual(budget({ launcherDueAtMs: due }), HOLD)
+  assert.deepEqual(budget({ launcherDueAtMs: due, attempts: 3, lastRestartAtMs: T0 - 5 * HOUR }), HOLD, 'also past its three')
+  assert.deepEqual(budget({ launcherDueAtMs: due, failure: REMEMBERED, lastRestartAtMs: T0 }), HOLD, 'also a claude that never tried')
+  assert.equal(LAUNCHER_RETRY_GRACE_MS, 10 * MIN)
+  assert.deepEqual(budget({ launcherDueAtMs: due, now: due + 10 * MIN - 1 }), HOLD, 'its relaunch and its first look at the claude it started')
+  assert.deepEqual(budget({ launcherDueAtMs: due, now: due + 10 * MIN }), GO, 'a launcher past its own time is not waited for')
+  assert.deepEqual(budget({ launcherDueAtMs: now + DEAF_RETRY_CAP_MS + 10 * MIN }), HOLD, 'its longest wait')
+  assert.deepEqual(budget({ launcherDueAtMs: now + DEAF_RETRY_CAP_MS + 10 * MIN + 1 }), GO, 'a time further off than any it plans is not believed')
+  assert.deepEqual(budget({ launcherDueAtMs: null }), GO)
+  assert.deepEqual(budget({ launcherDueAtMs: Number.NaN }), GO)
 })
 
 // -- the sweep ------------------------------------------------------------------------------------
@@ -671,6 +735,30 @@ test('launcher and Helper together, the order of the real PC: an update restart 
   await pc.sweeps(2 * HOUR)
   assert.equal(pc.launches.length, 2)
   await stop()
+})
+
+test('launcher and Helper together on a service, whose restart replaces the launcher: a plugin that never answers gets no more starts than the launcher alone makes', async () => {
+  const pc = computer({ authority: 'service', real: true, plugin: () => NEVER })
+  const stop = pc.launch()
+  await pc.sweeps(3 * HOUR)
+  const starts = pc.launches.map((l) => Math.round((l.startedAt - T0) / MIN))
+  for (const from of starts) {
+    const inHour = starts.filter((s) => s >= from && s - from < 60).length
+    assert.ok(inHour <= 4, `${inHour} starts within the hour from minute ${from}: ${starts.join(', ')}`)
+  }
+  assert.ok(starts.length <= 6, `${starts.length} starts in 3 hours: ${starts.join(', ')}`)
+  assert.deepEqual(starts, [0, 3, 16, 39, 82, 145], 'the launcher\'s own tries, each at its time')
+  assert.equal(pc.restarts.length, 0, 'the Helper left every one to the launcher')
+  assert.equal(pc.record().attempts ?? 0, 0, 'and spent none of its own')
+  await stop()
+})
+
+test('a launcher that named its next try but no longer runs is not waited for', async () => {
+  const pc = computer({ plugin: () => NEVER })
+  pc.start('912', T0)
+  pc.fs.writeFile(`${HOME}/.bgos-agent/912/launch-status`, `${launchStatusLine({ outcome: 'no-channel-heartbeat', fields: { waited: '243s', next: new Date(T0 + 50 * MIN).toISOString() }, at: new Date(T0) })}\n`)
+  await pc.sweeps(15 * MIN)
+  assert.equal(pc.restarts.length, 1)
 })
 
 test('launcher and Helper together: two boots in ten minutes with a plugin that never answers: at most two starts for each', async () => {
