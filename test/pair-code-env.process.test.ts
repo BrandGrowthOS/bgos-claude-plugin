@@ -92,15 +92,30 @@ function machine() {
   return { root, home, folder, records, env }
 }
 
-/** Run a script under this node and collect everything it prints. */
-function run(args: string[], cwd: string, env: Record<string, string>) {
-  return new Promise<{ code: number | null, out: string, stdout: string, stderr: string }>((resolve) => {
-    const child = spawn(process.execPath, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
+/**
+ * Run a script under this node and collect everything it prints. `heldInput` is written to its standard
+ * input, and that pipe is then kept open for as long as the script runs; one still running after 45 s
+ * is stopped, and `stopped` says so.
+ */
+function run(args: string[], cwd: string, env: Record<string, string>, { heldInput }: { heldInput?: string } = {}) {
+  return new Promise<{ code: number | null, out: string, stdout: string, stderr: string, stopped: boolean }>((resolve) => {
+    const child = spawn(process.execPath, args, { cwd, env, stdio: [heldInput === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
-    child.stdout.on('data', (chunk) => { stdout += chunk })
-    child.stderr.on('data', (chunk) => { stderr += chunk })
-    child.on('close', (code) => resolve({ code, out: `${stdout}\n${stderr}`, stdout, stderr }))
+    let stopped = false
+    child.stdout!.on('data', (chunk) => { stdout += chunk })
+    child.stderr!.on('data', (chunk) => { stderr += chunk })
+    let limit: NodeJS.Timeout | undefined
+    if (heldInput !== undefined) {
+      child.stdin!.on('error', () => {})
+      child.stdin!.write(heldInput)
+      limit = setTimeout(() => { stopped = true; child.kill('SIGKILL') }, 45_000)
+    }
+    child.on('close', (code) => {
+      clearTimeout(limit)
+      child.stdin?.destroy()
+      resolve({ code, out: `${stdout}\n${stderr}`, stdout, stderr, stopped })
+    })
   })
 }
 
@@ -145,6 +160,26 @@ test('bgos-pair as a real process: the code only in HOAI_CODE pairs, and nothing
     const children = assertClaudeChildrenClean(box.records)
     assert.ok(children.some((child) => child.argv.includes('update')), 'the plugin update child was among them')
     assert.deepEqual(filesHolding(box.root, CODE), [], 'a file holds the code')
+  } finally {
+    await backend.close()
+  }
+})
+
+test('bgos-pair --code-stdin as a real process ends by itself when its parent keeps the pipe open', { skip, timeout: 120_000 }, async () => {
+  const backend = await startBackend()
+  const box = machine()
+  delete box.env.HOAI_CODE
+  try {
+    const result = await run(
+      [join(repoRoot, 'bin', 'bgos-pair.mjs'), '--code-stdin', '--assistant-id', '1175', '--backend', backend.url],
+      box.folder,
+      box.env,
+      { heldInput: `${CODE}\n` },
+    )
+    assert.deepEqual(backend.exchanged, [CODE], result.out)
+    assert.equal(result.stopped, false, `pairing was done but the open pipe kept it running: ${result.out}`)
+    assert.equal(result.code, 0, result.out)
+    assert.ok(!result.out.includes(CODE), 'the output holds the code')
   } finally {
     await backend.close()
   }

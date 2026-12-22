@@ -21,6 +21,7 @@ import { Readable, Writable } from 'node:stream'
 
 import { main as pairMain, PAIR_EXIT_CODES, PLUGIN_VERSION } from '../bin/bgos-pair.mjs'
 import { joinDir, main as hoaiMain, runSetup } from '../bin/hoai-core.mjs'
+import { readFirstLine } from '../lib/pair-code-env.mjs'
 import { scratchDir } from './helpers/scratch-dirs'
 
 const ENV_CODE = 'BGOS-ENVC-7Q'
@@ -254,6 +255,25 @@ test('bgos-pair --code-stdin: a blank first line is skipped and the code on the 
   assert.equal(blank.text, '[bgos-pair] no pair code arrived on standard input (--code-stdin)')
 })
 
+test('readFirstLine lets go of the stream once it has its line, and not before; a stream with no unref reads the same', async () => {
+  const held = () => new Readable({ read() {} }) // never ends, as a pipe whose parent keeps it open
+  const stream = held() as Readable & { unref: () => void }
+  let released = 0
+  stream.unref = () => { released++ }
+  const line = readFirstLine(stream, 20_000)
+  stream.push('\n')
+  await new Promise((done) => setImmediate(done))
+  assert.equal(released, 0, 'let go while it was still waiting for the code')
+  stream.push(`${ENV_CODE}\n`)
+  assert.equal(await line, ENV_CODE)
+  assert.equal(released, 1, 'the stream still holds the process open after the code was read')
+
+  const plain = held()
+  const plainLine = readFirstLine(plain, 20_000)
+  plain.push(`${ENV_CODE}\n`)
+  assert.equal(await plainLine, ENV_CODE)
+})
+
 test('bgos-pair in the home folder: the code from HOAI_CODE or standard input never lands in the refusal or its rerun line', async () => {
   for (const [label, argv, env, stdin] of [
     ['HOAI_CODE', ['--assistant-id', '1175', '--backend', BACKEND], { HOAI_CODE: ENV_CODE }, undefined],
@@ -381,6 +401,38 @@ test('hoai setup: with both, the argument wins, one line says so, and the HOAI_C
   assert.match(notes[0], /argument/)
   assert.ok(!run.text.includes(ENV_CODE))
   assertNoChildHolds(ENV_CODE, run)
+})
+
+test('hoai setup: a code typed after the other flags wins over HOAI_CODE, and the line says what was really sent', async () => {
+  for (const [label, argv, passedOn] of [
+    ['after --assistant-id', ['--assistant-id', '1175', ARG_CODE], ['--assistant-id', '1175', ARG_CODE]],
+    ['between flags', ['--assistant-id', '1175', ARG_CODE, '--agent-name', 'Zeus'], ['--assistant-id', '1175', ARG_CODE]],
+  ] as const) {
+    // A HOAI_CODE that holds no code changes nothing: it is not the one used.
+    for (const envCode of [ENV_CODE, 'junk-line JUNKWORD']) {
+      const run = await hoaiRun(['setup', ...argv], { HOAI_CODE: envCode })
+      assert.equal(run.code, 0, `${label}: ${run.text}`)
+      const pair = run.spawned.find((spawn) => spawn.args[0] === PAIR_SCRIPT)
+      assert.ok(pair, `${label}: the pairing child was started`)
+      assert.deepEqual(pair.args, [PAIR_SCRIPT, ...passedOn], label)
+      assert.equal(pair.input(), '', `${label}: the code in HOAI_CODE was handed over although it is not used`)
+      const notes = run.text.split('\n').filter((line) => line.includes('HOAI_CODE'))
+      assert.deepEqual(notes, ['[hoai] a pair code was given as an argument and in HOAI_CODE; using the argument.'], `${label}: ${run.text}`)
+      assert.ok(!run.text.includes(envCode), `${label}: ${run.text}`)
+      // What the line says is what pairing sends: the same argv and input, given to the real pairing.
+      const paired = await pairRun([...pair.args.slice(1), '--backend', BACKEND], {}, { stdin: Readable.from([pair.input()]) })
+      assert.deepEqual(paired.exchanged, [ARG_CODE], `${label}: ${paired.text}`)
+    }
+  }
+})
+
+test('hoai setup: a value of another flag is never taken for a typed code', async () => {
+  const run = await hoaiRun(['setup', '--backend', BACKEND, '--assistant-id', '1175'], { HOAI_CODE: ENV_CODE })
+  assert.equal(run.code, 0, run.text)
+  const pair = run.spawned.find((spawn) => spawn.args[0] === PAIR_SCRIPT)
+  assert.ok(pair)
+  assert.equal(pair.input().trim(), ENV_CODE)
+  assert.ok(run.text.includes('[hoai] using the pair code from HOAI_CODE.'), run.text)
 })
 
 test('hoai setup: with neither, the plain message and exit 2, and nothing runs', async () => {

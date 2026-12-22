@@ -21,6 +21,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { scratchDir } from './helpers/scratch-dirs'
 
 const CODE = 'BGOS-LIVE-2H'
+/** What PowerShell says of a file only this account can open. */
+const PRIVATE_ACL = { ownerSid: 'S-1-5-21-1', userSid: 'S-1-5-21-1', protected: true, entries: [{ sid: 'S-1-5-21-1', type: 'Allow', rights: 2032127 }] }
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 const url = (...parts: string[]) => pathToFileURL(join(repoRoot, ...parts)).href
 
@@ -105,7 +107,18 @@ test('bgos-pair main with no env option: the live environment holds no HOAI_CODE
     "  if (where.endsWith('/integrations/me')) return Response.json({ assistants: [{ assistant_id: 1175, agent_route: 'claude', name: 'Live Test' }] })",
     '  return Response.json({})',
     '}',
+    // The access list checks of the agent's key file. On Windows each one is a real PowerShell, which
+    // takes seconds to start, and they are the first children of a pairing. Here a fake answers at
+    // once, on every platform, and looks at what that PowerShell would have been given.
+    `const { createWindowsVaultSecurity } = await import(${JSON.stringify(url('lib', 'vault-host.mjs'))})`,
+    `const PRIVATE_ACL = ${JSON.stringify(JSON.stringify(PRIVATE_ACL))}`,
+    'const execFileImpl = (file, _args, options, answer) => {',
+    "  const first = !seen.some((step) => step.step === 'access list')",
+    "  seen.push({ step: 'access list', file, given: named(options.env), live: first ? childNames() : named(process.env) })",
+    "  setImmediate(() => answer(null, String(options.env.HOAI_VAULT_ACL_PATH).split('\\n').map(() => PRIVATE_ACL).join('\\r\\n')))",
+    '}',
     `const exit = await main(['--assistant-id', '1175', '--backend', 'https://pair.test'], {`,
+    '  vaultSecurity: (leftMs) => createWindowsVaultSecurity({ execFileImpl, timeoutMs: leftMs }),',
     `  home: ${JSON.stringify(home)},`,
     `  cwd: ${JSON.stringify(folder)},`,
     '  fetchImpl,',
@@ -118,6 +131,8 @@ test('bgos-pair main with no env option: the live environment holds no HOAI_CODE
   ].join('\n'), home)
   assert.equal(result.exit, 0, out)
   assert.deepEqual(result.exchanged, [true], 'the code from HOAI_CODE was the one exchanged')
+  assert.equal(result.seen[0]?.step, 'access list', `the first child is the access list check, answered by the fake: ${out}`)
+  assert.equal(result.seen[0].file, 'powershell.exe', 'the fake stands where PowerShell would start')
   assert.ok(result.seen.some((step: { step: string }) => step.step === 'claude'), `the claude child step ran: ${out}`)
   assert.ok(result.seen.some((step: { step: string }) => step.step === 'path'), `the PATH step ran: ${out}`)
   for (const step of result.seen) {

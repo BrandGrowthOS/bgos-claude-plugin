@@ -4542,7 +4542,8 @@ const SETUP_AGENT_FOLDERS_DIR = 'hoai-agents'
  * The code may instead come from HOAI_CODE (`envCode`, see lib/pair-code-env.mjs)
  * when no code leads the argv. Then pairArgs carry --code-stdin in its place and
  * `input` is the code, for runSetup to write to the pairing child's standard
- * input: it is never put in an argv. A code argument wins over HOAI_CODE.
+ * input: it is never put in an argv. A code argument wins over HOAI_CODE; one
+ * typed after the other flags is found by main, which knows the pair flags.
  * `note` is the one line that says which was used: the argument (both given),
  * or HOAI_CODE (only it given). It names HOAI_CODE and never holds a code.
  *
@@ -5272,10 +5273,19 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
       console.error(`[hoai] ${parsed.reason}`)
       return EXIT_SETUP_NO_CODE
     }
-    // A code from HOAI_CODE is checked before any install step: refused by name, never quoted.
-    if (parsed.input && !(await loadPairGuards()).extractPairCode(parsed.input)) {
-      console.error(`[hoai] ${NOT_A_CODE_IN_ENV}`)
-      return EXIT_SETUP_NO_CODE
+    if (parsed.input) {
+      const { parsePairArgs, extractPairCode } = await loadPairGuards()
+      if (parsePairArgs(parsed.pairArgs).args.code) {
+        // A code typed after the other flags is the one pairing uses, so it wins here too: the
+        // code in HOAI_CODE is not handed over, and the line says the argument was used.
+        parsed.pairArgs.pop() // the --code-stdin that parseSetupArgs put last
+        delete parsed.input
+        parsed.note = BOTH_CODES_NOTE
+      } else if (!extractPairCode(parsed.input)) {
+        // A code from HOAI_CODE is checked before any install step: refused by name, never quoted.
+        console.error(`[hoai] ${NOT_A_CODE_IN_ENV}`)
+        return EXIT_SETUP_NO_CODE
+      }
     }
     if (parsed.note) console.log(`[hoai] ${parsed.note}`)
     // Injectable so a test can check what setup is handed without running it.
