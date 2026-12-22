@@ -26,7 +26,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { REQUEST_TIMEOUT_MS, freeLimitResult, runWatcher } from '../lib/watcher-core.mjs'
-import { checkupTarget, endOldClaudes, isOwnerChannelText, observeAgentForCheckup, parseTranscriptTail } from '../lib/watcher-checkup.mjs'
+import { checkupTarget, endOldClaudes, isOwnerChannelText, observeAgentForCheckup, parseTranscriptTail, writeKeepAliveRecord } from '../lib/watcher-checkup.mjs'
 import { switchSafe } from '../lib/helper-account-watcher.mjs'
 import { agentServiceNamesFor, buildLaunchRecipe, listAgents } from '../lib/agent-inventory.mjs'
 import { bundleFingerprint } from '../lib/watcher-bundle.mjs'
@@ -1406,6 +1406,23 @@ test("F1: the observation proves no claude of A from a stale state's pid that a 
   const seen = await observeAgentForCheckup({ row, install: { configDir: CONFIG } as any, home: HOME, env: { USER }, platform: 'linux', fs, exec, now: T0, pidAlive, uid: 501 })
   assert.deepEqual(seen.claudes, [], 'nothing proven as A\'s claude')
   assert.equal(seen.observation.claudeAlive, null)
+})
+
+test("a restart in flight is timed from its own stamp: an update deadline restart's (lastDeadlineRestartAt) as a recovery's (lastRestartAt)", async () => {
+  const at = T0 - 30 * MIN
+  const deadlines: unknown[] = []
+  for (const stamp of ['lastRestartAt', 'lastDeadlineRestartAt']) {
+    const fs = reusedPidFs()
+    writeKeepAliveRecord(HOME, fs, '912', { state: 'update_pending', reason: 'restarting', target: '0.62.1', attempts: 1, [stamp]: new Date(at).toISOString() }, T0)
+    const pidAlive = () => false
+    const row = listAgents({ home: HOME, env: { USER }, platform: 'linux', fs: fs as any, pidAlive, execSync: () => ({ code: 1, stdout: '' }), now: T0, uid: 501 }).find((a: any) => a.assistantId === '912')
+    assert.ok(row, '912 is listed')
+    const exec = async (file: string) => (file === 'ps' ? { code: 0, stdout: `${REUSED_PS}\n`, stderr: '', error: null, timedOut: false } : { code: 1, stdout: '', stderr: '', error: null, timedOut: false })
+    const seen = await observeAgentForCheckup({ row, install: { configDir: CONFIG } as any, home: HOME, env: { USER }, platform: 'linux', fs, exec, now: T0, pidAlive, uid: 501 })
+    deadlines.push(seen.observation.update.jobDeadlineAtMs)
+  }
+  assert.equal(typeof deadlines[0], 'number')
+  assert.equal(deadlines[1], deadlines[0], 'the same act in flight, the same deadline, whichever stamp it carries')
 })
 
 test("F1: a stale state's claude pid, reused by another agent's later claude, proves nothing: a lone check up signals nothing", async () => {

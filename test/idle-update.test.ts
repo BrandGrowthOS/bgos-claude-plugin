@@ -12,6 +12,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { decideSafeMoment } from '../lib/keepalive-plan.mjs'
 
 // Only a missing module reads as missing; a module that does not load is a failure of its own.
 const mod: any = await import('../lib/idle-update.mjs').catch((err) => {
@@ -1378,4 +1379,17 @@ test('deadline: past the bound every other hold still holds, and the watcher sti
     [{ wake: { known: true, nextDueAtMs: NOW + 3 * MIN } }, { action: 'wait', reason: 'wake_due' }],
   ]
   for (const [over, want] of cases) assert.deepEqual(m.decideIdleUpdate(overdue(over)), want, JSON.stringify(over))
+})
+
+test('deadline: a turn flag with a job is a turn in flight however long it has been quiet, as the Helper reads it: never cut by the deadline', () => {
+  const m = need()
+  // The flag set, three quiet hours, a Bash command under claude, the build staged 7 h ago.
+  const stale = { safe: { ...idle().safe, turnInFlight: true }, activityMs: [NOW - 3 * HOUR], stagedSinceMs: NOW - 7 * HOUR }
+  assert.deepEqual(m.decideIdleUpdate(overdue(stale)), { action: 'wait', reason: 'turn_in_flight' })
+  // A stray in the owning unit's group is the same job outside claude's tree.
+  assert.deepEqual(m.decideIdleUpdate(overdue({ ...stale, descendants: [], serviceStrays: { ok: true, strays: [4242] } })), { action: 'wait', reason: 'turn_in_flight' })
+  // The Helper's own safe moment on the same session says the same.
+  assert.equal(decideSafeMoment({ running: true, stateFresh: true, state: stale.safe, descendants: [POLLER], activityMs: stale.activityMs, now: NOW }).reason, 'turn_in_flight')
+  // With no job at all a flag two hours quiet is stale, as before: the restart goes, as an idle one.
+  assert.deepEqual(m.decideIdleUpdate(overdue({ ...stale, descendants: [] })), { action: 'restart', reason: 'stale_turn' })
 })

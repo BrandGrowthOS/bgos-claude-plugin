@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## Unreleased
+
+An update that has waited past its deadline is now more careful about the moment it restarts an agent. A turn that is still running a long command is never cut, however long it has been quiet. A message that arrives, or a turn that starts, while the update is getting ready now holds it, and so does a Restart someone asked for meanwhile.
+
+On a computer where the Helper keeps agents running, an update restart at the deadline now follows the same steps as the agent's own update: one agent at a time, the first one tries the new version before the others, a version that failed on this computer is never used again, and a version that does not work goes back to the one before by itself. Such a restart no longer uses up the time the Helper needs to restart an agent that stopped answering. An agent on an older version that may still have a question open waits ten quiet minutes, as before.
+
 ## 0.92.72
 
 After a usage limit, an agent now carries on by itself once the Claude login on its computer changes. It used to sit idle at its prompt until its owner wrote again. About half a minute after the new login, the agent gets one card, once for that login, from the connector that holds its channel. No window is touched, and nothing of the login leaves the agent's own state folder except a one way name.

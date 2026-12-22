@@ -3569,10 +3569,11 @@ const STOPPED_JOBS = join('/home/a/.bgos-agent', '912', 'stopped-jobs.json')
  * Agent 912 never idle: a poller under its claude and busy 5 min ago. `asked` holds stopped-jobs.json as it
  * was when the restart was asked for (null when there was none).
  */
-function neverIdleAgent(disk: ReturnType<typeof memDisk>, deps: Record<string, unknown> = {}) {
+function neverIdleAgent(disk: ReturnType<typeof memDisk>, deps: Record<string, unknown> = {}, o: Record<string, unknown> = {}) {
   const asked: Array<string | null> = []
   let a: Rig
   a = agent(disk, {
+    ...o,
     deps: {
       localHour: () => 12,
       processCwds: async (pids: number[]) => new Map(pids.map((pid) => [pid, POLLER_DIR])),
@@ -3708,4 +3709,183 @@ test('deadline: a new build that never completes its startup goes back by itself
   assert.equal(await a.c.tick(), 'rollback')
   assert.equal(a.rollbackInstalls.length, 1)
   assert.ok(disk.files.has(join(MACHINE, '0.81.0', 'bad')))
+})
+
+test('deadline: a turn flag with a job under claude is a turn in flight however long it has been quiet: past the bound it is not restarted', async () => {
+  const disk = memDisk()
+  const { a, asked } = neverIdleAgent(disk)
+  assert.equal(await a.c.tick(), 'recent_activity')
+  disk.clock.now += 6 * HOUR + MIN
+  // Three quiet hours with the flag set: the Helper's safe moment reads the job as the turn's (turn_in_flight).
+  a.s.safe = { ...a.s.safe, turnInFlight: true }
+  a.s.activity = [disk.clock.now - 3 * HOUR]
+  assert.equal(await a.c.tick(), 'turn_in_flight')
+  assert.equal(a.restarts.length, 0)
+  assert.equal(asked.length, 0)
+  assert.equal(disk.files.has(STOPPED_JOBS), false)
+})
+
+test('deadline: a turn that starts while the act reads the job folders is not cut, and nothing of the attempt is left behind', async () => {
+  const disk = memDisk()
+  let started = 0
+  const box: { r?: ReturnType<typeof neverIdleAgent> } = {}
+  box.r = neverIdleAgent(disk, {
+    processCwds: async (pids: number[]) => {
+      // A person's message is taken in and its turn starts while the act waits on this read, before the drain.
+      started += 1
+      box.r!.a.s.safe = { ...box.r!.a.s.safe, turnInFlight: true }
+      box.r!.a.s.activity = [disk.clock.now]
+      return new Map(pids.map((pid) => [pid, POLLER_DIR]))
+    },
+  })
+  const { a } = box.r
+  assert.equal(await a.c.tick(), 'recent_activity')
+  disk.clock.now += 6 * HOUR + MIN
+  box.r.busy()
+  assert.equal(await a.c.tick(), 'turn_in_flight')
+  assert.equal(started, 1, 'the turn started inside the read')
+  assert.equal(a.restarts.length, 0, 'no restart was asked for mid turn')
+  assert.deepEqual(a.drains, [], 'intake was never drained')
+  assert.equal(disk.files.has(STOPPED_JOBS), false, 'no job is said to have stopped')
+  assert.equal(readJson(disk, a.record)?.state ?? null, null, 'no attempt on the record')
+  assert.equal(disk.files.has(join(MACHINE, 'lease.json')), false, 'the lease is given back')
+  assert.ok(disk.files.has(join(MACHINE, '0.81.0', 'void-1')), 'the canary taken for it is voided')
+})
+
+/** What the watcher's deadline restart claims on the computer before it restarts agent `id` onto 0.81.0. */
+function watcherClaim(disk: ReturnType<typeof memDisk>, id = 912) {
+  const claim = need().claimComputerRestart
+  assert.equal(typeof claim, 'function', 'lib/idle-update.mjs claimComputerRestart: the computer\'s lease, canary and record for a restart the watcher makes')
+  return claim({
+    assistantId: String(id),
+    target: '0.81.0',
+    from: '0.80.0',
+    fromRoot: '/c/plugins/cache/hoai/hoai/0.80.0',
+    installMethod: 'marketplace',
+    pin: PIN,
+    nonce: `watcher-${id}`,
+    machineDir: MACHINE,
+    recordPath: join('/home/a/.bgos-agent', String(id), 'idle-update.json'),
+    fs: disk.fs,
+    now: disk.clock.now,
+  })
+}
+
+test('watcher deadline restart: it takes the lease and canary 1, the next agent waits, and a build held bad is refused', () => {
+  const disk = memDisk()
+  assert.deepEqual(watcherClaim(disk), { ok: true, canaryN: 1, nonce: 'watcher-912' })
+  assert.equal(readJson(disk, join(MACHINE, 'lease.json'))?.nonce, 'watcher-912')
+  assert.equal(readJson(disk, join('/home/a/.bgos-agent', '912', 'idle-update.json'))?.state, 'requested')
+  assert.deepEqual(watcherClaim(disk, 913), { ok: false, reason: 'machine_busy' })
+  disk.files.delete(join(MACHINE, 'lease.json'))
+  assert.deepEqual(watcherClaim(disk, 913), { ok: false, reason: 'canary_unconfirmed' })
+  disk.files.set(join(MACHINE, '0.81.0', 'bad'), { text: '{}', mtimeMs: disk.clock.now })
+  assert.deepEqual(watcherClaim(disk, 913), { ok: false, reason: 'version_held_bad' })
+})
+
+test('watcher deadline restart: the new build\'s daemon validates on the record the watcher left, and a broken build goes back by itself', async () => {
+  const disk = memDisk()
+  assert.equal(watcherClaim(disk).ok, true)
+  disk.clock.now += 40 * SEC
+  const a = agent(disk, { running: '0.81.0', staged: null })
+  assert.equal(await a.c.tick(), 'validating', 'it arrived on the target and proves it')
+  a.s.deaf = true
+  a.s.heartbeatOkAtMs = disk.clock.now
+  a.s.beaconAtMs = disk.clock.now
+  disk.clock.now += 15 * MIN + SEC
+  a.s.activity = [disk.clock.now - 3 * MIN]
+  assert.equal(await a.c.tick(), 'rollback')
+  assert.equal(a.rollbackInstalls[0]?.from, '0.80.0')
+  assert.equal(a.rollbackInstalls[0]?.fromRoot, '/c/plugins/cache/hoai/hoai/0.80.0')
+  assert.ok(disk.files.has(join(MACHINE, '0.81.0', 'bad')), 'held bad on this computer')
+  assert.equal(await a.c.tick(), 'rollback_requested')
+  assert.deepEqual(a.rollbackRestarts.map((r) => r.target), ['0.80.0'])
+})
+
+test('watcher deadline restart: a new build that never reports in is rolled back by the launcher\'s check (rollBackNeverArrived)', async () => {
+  const disk = memDisk()
+  assert.equal(watcherClaim(disk).ok, true)
+  disk.clock.now += 3 * MIN
+  const installs: any[] = []
+  const back = await need().rollBackNeverArrived({
+    assistantId: '912',
+    recordPath: join('/home/a/.bgos-agent', '912', 'idle-update.json'),
+    machineDir: MACHINE,
+    fs: disk.fs,
+    installedVersion: '0.81.0',
+    cameBack: 'none',
+    launchedAtMs: disk.clock.now - MIN,
+    now: disk.clock.now,
+    rollbackInstall: async (rec: any) => {
+      installs.push(rec)
+      return { ok: true }
+    },
+  })
+  assert.equal(back.outcome, 'rolled_back')
+  assert.equal(installs[0]?.from, '0.80.0')
+  assert.ok(disk.files.has(join(MACHINE, '0.81.0', 'bad')))
+})
+
+test('deadline: a jobs record that cannot be written holds the restart, and nothing of the attempt stays', async () => {
+  const disk = memDisk()
+  const write = disk.fs.writeAtomic
+  disk.fs.writeAtomic = (p: string, text: string) => (p === STOPPED_JOBS ? false : write(p, text))
+  const { a, busy } = neverIdleAgent(disk)
+  assert.equal(await a.c.tick(), 'recent_activity')
+  disk.clock.now += 6 * HOUR + MIN
+  busy()
+  assert.equal(await a.c.tick(), 'jobs_unrecorded')
+  assert.equal(a.restarts.length, 0, 'no job is ended unnamed')
+  assert.deepEqual(a.drains, [])
+  assert.equal(readJson(disk, a.record)?.state ?? null, null)
+  assert.equal(disk.files.has(join(MACHINE, 'lease.json')), false, 'the lease is given back')
+  assert.ok(disk.files.has(join(MACHINE, '0.81.0', 'void-1')), 'its canary voided')
+})
+
+test('deadline: no record, no restart: the jobs record it wrote is taken back', async () => {
+  const disk = memDisk()
+  const { a, busy } = neverIdleAgent(disk)
+  const write = disk.fs.writeAtomic
+  disk.fs.writeAtomic = (p: string, text: string) => (p === a.record ? false : write(p, text))
+  assert.equal(await a.c.tick(), 'recent_activity')
+  disk.clock.now += 6 * HOUR + MIN
+  busy()
+  assert.equal(await a.c.tick(), 'record_failed')
+  assert.equal(a.restarts.length, 0)
+  assert.equal(disk.files.has(STOPPED_JOBS), false, 'no job said to have stopped by a restart that never ran')
+})
+
+test('deadline: an agent quiet for 40 min with its job running goes as a deadline restart, its job recorded (not as an idle one)', async () => {
+  const disk = memDisk()
+  const { a, asked } = neverIdleAgent(disk)
+  a.s.activity = [disk.clock.now - 40 * MIN]
+  assert.equal(await a.c.tick(), 'background_job')
+  disk.clock.now += 6 * HOUR + MIN
+  a.s.activity = [disk.clock.now - 40 * MIN]
+  assert.equal(await a.c.tick(), 'requested')
+  assert.deepEqual(JSON.parse(asked[0] ?? 'null')?.jobs, [{ command: POLLER_CMD, cwd: POLLER_DIR }])
+  assert.ok(a.logs.some((l) => l.includes('update deadline') && l.includes('1 background job')), a.logs.join('\n'))
+})
+
+test('deadline: a job in the owning unit\'s group, outside claude\'s tree, is recorded like the rest', async () => {
+  const disk = memDisk()
+  const { a, asked, busy } = neverIdleAgent(disk, {}, { ownsUs: true })
+  a.s.listing = { ok: true, processes: table(912, [{ pid: 4242, ppid: 1, command: POLLER_CMD }]) }
+  a.s.strays = { ok: true, strays: [4242] }
+  await a.c.tick()
+  disk.clock.now += 6 * HOUR + MIN
+  busy()
+  assert.equal(await a.c.tick(), 'requested')
+  assert.deepEqual(JSON.parse(asked[0] ?? 'null')?.jobs, [{ command: POLLER_CMD, cwd: POLLER_DIR }])
+})
+
+test('deadline: overnight on this computer (its local hour, read by the controller) the bound is 2 h', async () => {
+  for (const [hour, want] of [[3, 'requested'], [12, 'recent_activity']] as const) {
+    const disk = memDisk()
+    const { a, busy } = neverIdleAgent(disk, { localHour: () => hour })
+    assert.equal(await a.c.tick(), 'recent_activity')
+    disk.clock.now += 2 * HOUR + MIN
+    busy()
+    assert.equal(await a.c.tick(), want, `local hour ${hour}`)
+  }
 })

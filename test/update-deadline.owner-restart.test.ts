@@ -50,15 +50,18 @@ function agentFs(): MemoryFs {
   )
 }
 
-/** The keep-alive record the sweep leaves after its deadline restart. */
-function sweptAt(fs: MemoryFs, atMs: number) {
+/**
+ * The keep-alive record the sweep leaves after its deadline restart: stamped on its own field, so a real recovery
+ * never waits on it (`lastRestartAt` stays the recovery's), or on `lastRestartAt` as any other restart stamps it.
+ */
+function sweptAt(fs: MemoryFs, atMs: number, stamp: 'lastDeadlineRestartAt' | 'lastRestartAt' = 'lastDeadlineRestartAt') {
   fs.writeFile(
     keepAliveStatePath(HOME),
     JSON.stringify({
       schemaVersion: 1,
       updatedAt: new Date(atMs).toISOString(),
       enabled: true,
-      agents: { [ID]: { state: 'restarted', reason: 'update_deadline:service', target: '0.62.1', attempts: 1, lastRestartAt: new Date(atMs).toISOString(), since: new Date(atMs).toISOString() } },
+      agents: { [ID]: { state: 'restarted', reason: 'update_deadline:service', target: '0.62.1', attempts: 1, [stamp]: new Date(atMs).toISOString(), since: new Date(atMs).toISOString() } },
     }),
   )
 }
@@ -119,6 +122,15 @@ test('a Restart asked for during the sweep that restarted the agent at its deadl
   assert.equal(r.execs.length, 0, `nothing ran: ${JSON.stringify(r.execs)}`)
   assert.equal(fs.files.has(`${STATE}/restart-requested.json`), false, 'no restart marker')
   assert.ok(r.logs.some((l) => l.includes('already_restarted')), r.logs.join('\n'))
+})
+
+test('a restart the sweep stamped on lastRestartAt (an idle update restart) is the one restart too', async () => {
+  const fs = agentFs()
+  sweptAt(fs, T0 - 20_000, 'lastRestartAt')
+  const r = rig(fs)
+  await handleFrame(r.ctx, { rpcId: 'rst-1', op: 'restart_agent' }, { acked: true, askedAtMs: T0 - 45_000 } as any)
+  assert.match(String(r.posts.at(-1)?.message ?? ''), /already_restarted/)
+  assert.equal(r.execs.length, 0)
 })
 
 test('the same holds when the daemon asked for the restart itself (the idle update), after the Restart was asked for', async () => {
