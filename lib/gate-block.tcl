@@ -961,10 +961,59 @@ proc hoai_read_on {} {
   return $more
 }
 
+# What claude painted that no expect has taken, left where it is: the main loop's patterns still meet
+# it. "" when there is none. Claude gone is the outcome, as in hoai_read_on, with what it painted.
+proc hoai_held {} {
+  global hoai_outcome
+  expect {
+    -timeout 0
+    -notransfer -re {.+} { return $expect_out(0,string) }
+    timeout {}
+    eof { set hoai_outcome "exited-during-startup"; return $expect_out(buffer) }
+  }
+  return ""
+}
+
+# The rest of a frame, read on through a quiet second, three at most, as hoai_read_on reads it, but
+# left where it is: every quarter of a second what claude painted meanwhile is pulled in by a pattern
+# that never matches, so nothing is taken, and all that is held so far is returned (hoai_held).
+proc hoai_peek_on {} {
+  global hoai_outcome
+  set have [hoai_held]
+  if {$hoai_outcome ne ""} { return $have }
+  set quiet 0
+  set until [expr {[clock seconds] + 3}]
+  while {$quiet < 4 && [clock seconds] < $until} {
+    sleep 0.25
+    expect {
+      -timeout 0
+      -re {(?!)} {}
+      timeout {}
+      eof { set hoai_outcome "exited-during-startup"; return $expect_out(buffer) }
+    }
+    set now [hoai_held]
+    if {$hoai_outcome ne ""} { return $now }
+    if {[string length $now] > [string length $have]} { set have $now; set quiet 0 } else { incr quiet }
+  }
+  return $have
+}
+
 # The main loop read a word of a live session. It may stand in the old chat that Claude Code paints
 # above the account question in the same frame, so the rest of the frame is read first (some seconds
 # more while a question's heading stands there and neither its rows nor a live footer do): a question
 # below that word is what is up, and gets the account rule; anything else is the live session.
+#
+# Or another question is up (hoai_shown says other: no account screen, and the frame ends in a
+# question's footer) and no live footer was painted in this frame. Claude Code paints its question
+# about an old chat ("Resume from summary", "Resume this conversation?") in one frame with the dev
+# channels notice, whose "Channels (experimental)" is such a word: recorded on 2.1.351 to 2.1.354
+# (test/fixtures/old-chat-questions.json). Taken for a live session, the question stood there for good
+# with no key. So then no outcome is set, and the rest of the frame from that word on is left unread
+# (hoai_peek_on): the main loop meets the question as if it came alone, with every rule it has. One
+# that no rule takes ends like any other screen: the main loop's timeout keeps it in hoai_pending
+# (hoai_keep_pending), and it is named. With the live footer in the frame the session was up, and a
+# question under it is the session's own: the usage limit menu (recorded,
+# test/fixtures/helper-check-questions.json) is left to the Helper's limit rule, as before.
 #
 # Of a live session, only its footer's own part is kept for the signed out check after the main loop:
 # from the last footer on, or with no footer what came after the matched word. The old chat above it
@@ -974,16 +1023,23 @@ proc hoai_saw_live {} {
   global hoai_outcome hoai_seen hoai_screen hoai_account_raw hoai_pending hoai_gap
   upvar #0 expect_out out
   set raw $out(buffer)
-  set own ""
   set until [expr {[clock seconds] + 8}]
   while {1} {
-    set more [hoai_read_on]
-    append raw $more
-    append own $more
-    if {$hoai_outcome ne ""} { set hoai_screen [hoai_plain $raw]; return }
-    lassign [hoai_shown "$hoai_account_raw$hoai_pending$raw"] up rows
+    set rest [hoai_peek_on]
+    if {$hoai_outcome ne ""} { set hoai_screen [hoai_plain "$raw$rest"]; return }
+    lassign [hoai_shown "$hoai_account_raw$hoai_pending$raw$rest"] up rows
     if {$up ne "" || ![llength $rows] || [clock seconds] >= $until} { break }
   }
+  if {$up eq "other" && ![regexp "bypass${hoai_gap}permissions${hoai_gap}on" "$raw$rest"]} { return }
+  # Not left for the main loop: what was held is this frame's, and read now.
+  expect {
+    -timeout 0
+    -re {.+} { set rest $expect_out(0,string) }
+    timeout {}
+    eof { set hoai_outcome "exited-during-startup"; set hoai_screen [hoai_plain "$raw$expect_out(buffer)"]; return }
+  }
+  append raw $rest
+  set own $rest
   if {$up eq "account" || $up eq "copy"} { hoai_answer $up $raw "" ""; return }
   set foot [regexp -all -inline -indices "bypass${hoai_gap}permissions${hoai_gap}on" $raw]
   if {[llength $foot]} { set own [string range $raw [lindex $foot end 0] end] }

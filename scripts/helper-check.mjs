@@ -739,9 +739,10 @@ function tclString(s) {
  * A terminal replayed in place of expect, in plain Tcl, so the gate block's own procs and main loop run as they are,
  * with no Claude Code: what is painted comes from a queue of timed paints, every key the block sends is noted
  * (hoai_term_on_key may answer it), and the clock is the replay's own, so a wait of seconds takes none. Its expect
- * takes the forms the block uses: -timeout, -nocase, -re, timeout and eof, the action run where expect was called,
- * exp_continue, and a return in an action that returns from the caller. Each replay runs in an interpreter of its
- * own, which holds nothing else (under the expect program too: a new interpreter has no expect commands).
+ * takes the forms the block uses: -timeout, -nocase, -notransfer (what matched stays for the next expect), -re, timeout
+ * and eof, the action run where expect was called, exp_continue, and a return in an action that returns from the
+ * caller. Each replay runs in an interpreter of its own, which holds nothing else (under the expect program too: a new
+ * interpreter has no expect commands).
  */
 const REPLAYED_TERMINAL = String.raw`
 set hoai_now 1000000000
@@ -799,17 +800,20 @@ proc expect {args} {
   set wait ""
   set cases {}
   set nocase 0
+  set keep 0
   for {set i 0} {$i < [llength $args]} {incr i} {
     set word [lindex $args $i]
     switch -- $word {
       -timeout { set wait [uplevel 1 [list subst -nocommands -nobackslashes [lindex $args [incr i]]]] }
       -nocase { set nocase 1 }
+      -notransfer { set keep 1 }
       -re {
         set pattern [uplevel 1 [list subst -nocommands -nobackslashes [lindex $args [incr i]]]]
-        lappend cases [list re $pattern $nocase [lindex $args [incr i]]]
+        lappend cases [list re $pattern $nocase [lindex $args [incr i]] $keep]
         set nocase 0
+        set keep 0
       }
-      timeout - eof { lappend cases [list $word "" 0 [lindex $args [incr i]]] }
+      timeout - eof { lappend cases [list $word "" 0 [lindex $args [incr i]] 0] }
       default { error "the replayed terminal does not know the expect word \"$word\"" }
     }
   }
@@ -822,7 +826,7 @@ proc expect {args} {
     set kind ""
     set action ""
     foreach case $cases {
-      lassign $case k pattern nc body
+      lassign $case k pattern nc body keep
       if {$k ne "re"} { continue }
       if {$nc} {
         set hit [regexp -nocase -indices -- $pattern $::hoai_term_buf all one]
@@ -834,7 +838,7 @@ proc expect {args} {
       set out(0,string) [string range $::hoai_term_buf [lindex $all 0] $end]
       set out(1,string) [string range $::hoai_term_buf [lindex $one 0] [lindex $one 1]]
       set out(buffer) [string range $::hoai_term_buf 0 $end]
-      set ::hoai_term_buf [string range $::hoai_term_buf [expr {$end + 1}] end]
+      if {!$keep} { set ::hoai_term_buf [string range $::hoai_term_buf [expr {$end + 1}] end] }
       set kind re
       set action $body
       break

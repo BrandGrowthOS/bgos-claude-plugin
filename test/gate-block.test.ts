@@ -1802,14 +1802,17 @@ proc expect {args} {
   set tact {}
   set eact {}
   set nocase 0
+  set keep 0
   for {set i 0} {$i < [llength $args]} {incr i} {
     set a [lindex $args $i]
     switch -- $a {
       -timeout { set to [lindex $args [incr i]] }
       -nocase { set nocase 1 }
+      -notransfer { set keep 1 }
       -re {
-        lappend pats $nocase [uplevel 1 [list subst -nocommands -nobackslashes [lindex $args [incr i]]]] [lindex $args [incr i]]
+        lappend pats $nocase [uplevel 1 [list subst -nocommands -nobackslashes [lindex $args [incr i]]]] [lindex $args [incr i]] $keep
         set nocase 0
+        set keep 0
       }
       timeout { set tact [lindex $args [incr i]] }
       eof { set eact [lindex $args [incr i]] }
@@ -1821,7 +1824,7 @@ proc expect {args} {
   while {1} {
     set act ""
     set matched 0
-    foreach {nc re body} $pats {
+    foreach {nc re body kept} $pats {
       set m [regexp {*}[expr {$nc ? {-nocase} : {}}] -inline -indices -- $re $::sim_buf]
       if {![llength $m]} { continue }
       upvar 1 expect_out out
@@ -1832,7 +1835,8 @@ proc expect {args} {
         set out($k,string) [string range $::sim_buf [lindex $g 0] [lindex $g 1]]
         incr k
       }
-      set ::sim_buf [string range $::sim_buf [expr {$end + 1}] end]
+      # -notransfer: what matched stays for the next expect, as expect itself keeps it
+      if {!$kept} { set ::sim_buf [string range $::sim_buf [expr {$end + 1}] end] }
       set act $body
       set matched 1
       break
