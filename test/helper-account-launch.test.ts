@@ -18,6 +18,7 @@ import { applyHelperAccount } from '../lib/helper-account-launch.mjs'
 import { sessionTranscriptPath, superviseClaude } from '../bin/hoai-core.mjs'
 import { detectInstallMethod } from '../bin/bgos-install-method.mjs'
 import { createAccountWatcher } from '../lib/helper-account-watcher.mjs'
+import { createHelperAccounts } from '../lib/helper-accounts.mjs'
 import { nodeFs } from '../lib/watcher-bundle.mjs'
 
 test('the ordinary supervisor starts its pinned conversation using the computer default and the current HOAI install', async (t) => {
@@ -161,6 +162,108 @@ test('the ordinary supervisor starts its pinned conversation using the computer 
   assert.throws(() => applyHelperAccount({
     home, cwd, env: { CLAUDE_CONFIG_DIR: dest }, assistantId: '41', sessionId: pin, sessionTranscriptPath,
   }), /account_profile_unavailable/)
+})
+
+/** A computer with two saved logins, `a` and `b`, where `b` is the default for new starts. `launch` starts one
+ *  of its agents (all on pairing 13) and says which folder it got; `agents` are the ones with a pairing here. */
+function savedLogins(t: any, agents = [41]) {
+  const home = mkdtempSync(join(tmpdir(), 'launch-kept-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const a = randomUUID(),
+    b = randomUUID()
+  const agentHome = join(home, '.bgos-agent')
+  const folder = (id: string) => join(agentHome, 'helper-accounts', id)
+  for (const id of [a, b]) mkdirSync(folder(id), { recursive: true, mode: 0o700 })
+  const write = (file: string, value: object) => {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, JSON.stringify(value))
+  }
+  const backendUrl = 'http://127.0.0.1:1'
+  const credentials = { machineId: 'machine-12345', pairingId: 23, backendUrl }
+  write(join(agentHome, 'watcher', 'credentials.json'), credentials)
+  for (const id of agents) write(join(agentHome, `credentials-${id}.json`), { assistantId: id, userId: 'owner', pairingId: 13, backendUrl })
+  const registry = (targets: object) =>
+    write(join(agentHome, 'helper-accounts', 'registry.json'), {
+      version: 1, machineId: credentials.machineId, pairingId: 23, backendUrl, ownerUserId: 'owner',
+      accounts: [{ id: a, label: 'Fixture A' }, { id: b, label: 'Fixture B' }], targets: { computer: { choice: b }, ...targets },
+    })
+  const launch = (env: Record<string, string> = {}, assistantId = 41) => {
+    const child: any = { ...env }
+    const chosen = applyHelperAccount({
+      home, cwd: join(home, 'work'), env: child, launchEnv: { ...env }, assistantId: String(assistantId), sessionId: null, sessionTranscriptPath,
+    } as any)
+    return { chosen, child }
+  }
+  return { home, a, b, folder, credentials, registry, launch }
+}
+const note = (choice: string | null) => ({ assistantId: 41, pairingId: 13, choice, kept: true })
+
+test('a kept own login ignores the computer default', (t) => {
+  const f = savedLogins(t)
+  f.registry({ '41': note(null) })
+  assert.deepEqual(f.launch(), { chosen: false, child: {} })
+  // Exactly as launched: a folder and a key of its own stay, also a folder this computer reaches by a link.
+  mkdirSync(join(f.home, 'real'))
+  symlinkSync(join(f.home, 'real'), join(f.home, 'linked'), 'dir')
+  const own = { CLAUDE_CONFIG_DIR: join(f.home, 'linked'), ANTHROPIC_API_KEY: 'fixture-key' }
+  assert.deepEqual(f.launch(own), { chosen: false, child: own })
+})
+
+test('a kept own login started from inside a saved login leaves that login', (t) => {
+  const f = savedLogins(t)
+  f.registry({ '41': note(null) })
+  // For example `hoai` run for this agent from the shell of another agent, which runs on a saved login.
+  assert.deepEqual(f.launch({ CLAUDE_CONFIG_DIR: f.folder(f.a) }).child, {})
+})
+
+test('a kept saved login starts on it, not on the default', (t) => {
+  const f = savedLogins(t)
+  f.registry({ '41': note(f.a) })
+  assert.equal(f.launch().child.CLAUDE_CONFIG_DIR, f.folder(f.a))
+})
+
+test('a kept login whose folder is gone starts on its own login', (t) => {
+  const f = savedLogins(t)
+  f.registry({ '41': note(f.a) })
+  rmSync(f.folder(f.a), { recursive: true })
+  assert.deepEqual(f.launch(), { chosen: false, child: {} })
+  // The same when this computer no longer lists that login.
+  f.registry({ '41': note(randomUUID()) })
+  assert.deepEqual(f.launch(), { chosen: false, child: {} })
+})
+
+test('an owner\'s choice whose folder is gone still refuses to start', (t) => {
+  const f = savedLogins(t)
+  f.registry({ '41': { assistantId: 41, pairingId: 13, choice: f.a } })
+  rmSync(f.folder(f.a), { recursive: true })
+  assert.throws(() => f.launch(), /account_profile_unavailable/)
+})
+
+test('a note of an earlier pairing keeps nothing: an agent connected again is a new start', (t) => {
+  const f = savedLogins(t)
+  f.registry({ '41': { ...note(f.a), pairingId: 12 } })
+  assert.equal(f.launch().child.CLAUDE_CONFIG_DIR, f.folder(f.b))
+})
+
+test('the default changes, then the computer reboots: every agent that was there comes back on the login it had', async (t) => {
+  const f = savedLogins(t, [41, 42, 43])
+  f.registry({ computer: { choice: f.a } })
+  const now = Date.now()
+  const agent = (assistantId: number, accountId: string | null, startedAtMs: number | null) =>
+    ({ assistantId, pairingId: 13, userId: 'owner', accountId, startedAtMs, sessionId: randomUUID(), cwd: 'work', ready: true, stopped: false, limit: null })
+  const watcher = createHelperAccounts({
+    home: f.home, credentials: f.credentials,
+    // 41 ran on its own login before any default, 42 took the first default, 43 has never started.
+    inventory: async () => [agent(41, null, now - 2000), agent(42, f.a, now - 1000), agent(43, null, null)],
+    measure: async () => ({ signedIn: true, usage: null, account: null, readAt: Date.now() }),
+    restart: async () => assert.fail('a default change restarts nobody'),
+  } as any)
+  await watcher.run(randomUUID(), {
+    op: 'helper_accounts', machineId: 'machine-12345', watcherPairingId: 23, ownerUserId: 'owner', requestedBy: 'owner', targets: [],
+    accountCommand: { action: 'assign', mode: 'now', accountId: f.b },
+  })
+  assert.equal((await watcher.snapshot()).defaultAccountId, f.b)
+  assert.deepEqual([41, 42, 43].map((id) => f.launch({}, id).child.CLAUDE_CONFIG_DIR), [undefined, f.folder(f.a), f.folder(f.b)])
 })
 
 test('F4: a move open for session P never hands its restart env to a launch of session Q', async (t) => {

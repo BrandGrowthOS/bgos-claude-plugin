@@ -1249,6 +1249,11 @@ for (const mode of ['auto', 'limit']) for (const when of ['standing', 'new press
 
     atSecond(r, 120)
     await computer(r.b)
+    // A Helper from before agents kept their login changed this default: it wrote no note.
+    const older = readAccountRegistry(r.home)
+    delete older.targets[11].choice
+    delete older.targets[11].kept
+    r.write(join(dirname(r.profileA), 'registry.json'), JSON.stringify(older))
     assert.equal(r.target().choice, undefined)
     preferProfile(r)
     resumePin(r, r.pin)
