@@ -1408,10 +1408,10 @@ test("F1: the observation proves no claude of A from a stale state's pid that a 
   assert.equal(seen.observation.claudeAlive, null)
 })
 
-test("a restart in flight is timed from its own stamp: an update deadline restart's (lastDeadlineRestartAt) as a recovery's (lastRestartAt)", async () => {
+test("a restart in flight is timed from its own stamp: an update restart's (lastUpdateRestartAt) as a recovery's (lastRestartAt)", async () => {
   const at = T0 - 30 * MIN
   const deadlines: unknown[] = []
-  for (const stamp of ['lastRestartAt', 'lastDeadlineRestartAt']) {
+  for (const stamp of ['lastRestartAt', 'lastUpdateRestartAt']) {
     const fs = reusedPidFs()
     writeKeepAliveRecord(HOME, fs, '912', { state: 'update_pending', reason: 'restarting', target: '0.62.1', attempts: 1, [stamp]: new Date(at).toISOString() }, T0)
     const pidAlive = () => false

@@ -51,6 +51,7 @@ import { RESTART_EXEC_TIMEOUT_MS } from '../lib/agent-restart.mjs'
 import { runShTemplate } from '../lib/run-sh-refresh.mjs'
 import { CHANNEL_DEAF_CONFIRM_MS, CHANNEL_DEAF_EPISODE_CLEAR_MS, buildKeepAliveCache } from '../lib/keepalive-plan.mjs'
 import { parseStoppedJobs, stoppedJobsNotice } from '../lib/update-deadline.mjs'
+import { decideComputerRestart } from '../lib/idle-update.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 import { fakeAgentTasks, type FakeAgentTaskOptions, type FakeAgentTasks } from './helpers/fake-agent-tasks.ts'
 
@@ -467,7 +468,9 @@ test('saved list, 15 min limit: a generation 1 supervisor whose agent is stopped
     assert.deepEqual(rowsOf(report), [row], `${age} min`)
     const record = JSON.parse(fs.files.get(keepAliveStatePath(HOME))!).agents['912']
     assert.equal(record.attempts, installs, `${age} min`)
-    assert.equal('lastRestartAt' in record, installs === 1, `${age} min`)
+    // A reinstall is an update restart: stamped on its own field, never the recovery's.
+    assert.equal('lastUpdateRestartAt' in record, installs === 1, `${age} min`)
+    assert.equal('lastRestartAt' in record, false, `${age} min`)
   }
 })
 
@@ -905,7 +908,9 @@ test('restart: idle + update_pending => restart through the canonical service, t
   const saved = JSON.parse(fs.files.get(keepAliveStatePath(HOME))!)
   assert.equal(saved.agents['912'].attempts, 1)
   assert.equal(saved.agents['912'].target, '0.62.1')
-  assert.equal(saved.agents['912'].lastRestartAt, new Date(T0).toISOString())
+  // An update restart is stamped on its own field; the recovery stamp is untouched.
+  assert.equal(saved.agents['912'].lastUpdateRestartAt, new Date(T0).toISOString())
+  assert.equal(saved.agents['912'].lastRestartAt, undefined)
   assert.deepEqual(rec.kills, [])
   // The job bin/bgos-agent installs now carries this HOME's id (board row d6198bb6): the same
   // restart, read back and kicked under that label.
@@ -1275,7 +1280,8 @@ test('state (F8): an act is persisted BEFORE its verify, so a watcher killed mid
     assert.deepEqual(rec.calls.filter((c) => c.file === 'launchctl').map((c) => c.args), KICKSTART_912, 'the restart happened (read back, then kicked)')
     const saved = JSON.parse(fs.files.get(keepAliveStatePath(HOME)) ?? '{}')
     assert.equal(saved.agents?.['912']?.attempts, 1, 'the attempt is on disk while verify runs')
-    assert.equal(saved.agents?.['912']?.lastRestartAt, new Date(T0).toISOString())
+    // The update restart's own stamp, which the next update restart waits its 30 min on.
+    assert.equal(saved.agents?.['912']?.lastUpdateRestartAt, new Date(T0).toISOString())
     assert.equal(saved.agents?.['912']?.target, '0.62.1')
   } finally {
     release()
@@ -1295,7 +1301,7 @@ test('state (F8): a throw during verify still counts the attempt (counted before
   assert.match(report.agents[0].reason, /^internal_error:boom/)
   const saved = JSON.parse(fs.files.get(keepAliveStatePath(HOME))!)
   assert.equal(saved.agents['912'].attempts, 1)
-  assert.equal(saved.agents['912'].lastRestartAt, new Date(T0).toISOString())
+  assert.equal(saved.agents['912'].lastUpdateRestartAt, new Date(T0).toISOString())
 })
 
 test('state (F8): a supervisor install is on disk BEFORE it runs, so a watcher killed mid install waits out the retry hour instead of installing again at once', async () => {
@@ -4391,6 +4397,10 @@ test('update deadline: the state, a relaunch and a restart marker are read again
     ['an operation runs', (w) => w.busy({ activeOperations: 1 }), 'pending_messages'],
     ['a permission request waits', (w) => w.busy({ pendingPermissions: 1 }), 'pending_permission'],
     ['a thread turn starts', (w) => w.busy({ threadWork: 1 }), 'thread_work'],
+    // The owner turns updates off meanwhile.
+    ['the owner turns updates off', (w) => w.busy({ autoUpdateEnabled: false }), 'updates_disabled'],
+    // A turn started and ended meanwhile: the agent was busy a moment ago, so this is no moment between turns.
+    ['a turn starts and ends', (w) => w.busy({ lastActivityAt: new Date(w.clock.now()).toISOString() }), 'between_turns'],
     // A state gone stale meanwhile no longer names the daemon the sweep judged: the fresh start check holds it first.
     ['the state goes stale', (w) => w.fs.writeFile(agentStateAt(), stateBody('912', w.clock.now() - 60 * MIN, { lastActivityAt: new Date(w.clock.now() - 5 * MIN).toISOString(), openAsks: 0, autoUpdateEnabled: true })), 'fresh_start'],
   ]
@@ -4492,17 +4502,63 @@ test('update deadline: on a watcher computer the next agent waits for the canary
   assert.equal(fs.files.has(stoppedJobsAt(other)), false)
 })
 
-test('update deadline: a deadline restart that does not come up live holds its build bad on this computer', async () => {
+/** The computer's word on agent `id` going onto 0.62.1 now (lib/idle-update.mjs decideComputerRestart), over the watcher's files. */
+function computerWord(w: ReturnType<typeof neverIdle>, id = '7') {
+  const fs = { readFile: (p: string) => w.fs.readFile(p), mtimeMs: (p: string) => w.fs.stat(p)?.mtimeMs ?? null, listDir: (p: string) => w.fs.listDir(p) }
+  return decideComputerRestart({ assistantId: id, target: '0.62.1', machineDir: IDLE_MACHINE, fs, now: w.clock.now() })
+}
+
+test('update deadline: a deadline restart that does not come up live holds its build on this computer for a day, not for good, and then the build is tried again', async () => {
   const w = neverIdle({ answer: false })
   await pastTheBound(w)
   const report = await runKeepAliveSweep(w.ctx as any)
   assert.equal(kicks(w.rec), 1)
   assert.equal(report.agents[0].state, 'failed')
-  const bad = JSON.parse(w.fs.files.get(`${IDLE_MACHINE}/0.62.1/bad`) ?? 'null')
-  assert.equal(bad?.assistantId, '912')
-  assert.match(String(bad?.reason), /deadline/)
+  assert.match(String(report.agents[0].reason), /agent_deaf_after_restart/)
+  const failedAt = w.clock.now()
+  // A session that did not answer a 2 min probe is not a broken build (a usage limit, a slow first start, an outage).
+  assert.equal(w.fs.files.has(`${IDLE_MACHINE}/0.62.1/bad`), false, 'one session that did not answer never holds the build for good')
   // The record stays asked for: a daemon of the new build that boots after all still validates and goes back itself.
-  assert.equal(JSON.parse(w.fs.files.get(idleRecordAt()) ?? 'null')?.state, 'requested')
+  const record = JSON.parse(w.fs.files.get(idleRecordAt()) ?? 'null')
+  assert.equal(record?.state, 'requested')
+  // On the record as the attempt's silence: its own nonce, so the build validating on that attempt takes it back.
+  const silent = JSON.parse(w.fs.files.get(`${IDLE_MACHINE}/0.62.1/silent-1`) ?? 'null')
+  assert.equal(silent?.assistantId, '912')
+  assert.equal(silent?.nonce, record?.nonce)
+  // The lease stays to its end, then the hold: no other agent here goes onto the build meanwhile.
+  assert.deepEqual(computerWord(w), { ok: false, reason: 'machine_busy' })
+  w.clock.advance(60 * MIN)
+  assert.deepEqual(computerWord(w), { ok: false, reason: 'silent_hold' })
+  w.clock.advance(22 * 60 * MIN)
+  assert.deepEqual(computerWord(w), { ok: false, reason: 'silent_hold' }, 'held for a day')
+  // A day on, the build is tried again: by another agent of this computer, or by this one at its next moment.
+  w.clock.advance(failedAt + 24 * 60 * MIN + MIN - w.clock.now())
+  assert.deepEqual(computerWord(w), { ok: true })
+  w.busy()
+  const again = await runKeepAliveSweep(w.ctx as any)
+  assert.equal(kicks(w.rec), 2, `the agent is restarted onto it again: ${JSON.stringify(rowsOf(again))}`)
+})
+
+test('update deadline: a build whose deadline restart does not come up live a second time is held on this computer for good', async () => {
+  const w = neverIdle({ answer: false })
+  await pastTheBound(w)
+  await runKeepAliveSweep(w.ctx as any)
+  const failedAt = w.clock.now()
+  w.clock.advance(failedAt + 24 * 60 * MIN + MIN - w.clock.now())
+  w.busy()
+  const again = await runKeepAliveSweep(w.ctx as any)
+  assert.equal(kicks(w.rec), 2, `tried again a day on: ${JSON.stringify(rowsOf(again))}`)
+  assert.equal(again.agents[0].state, 'failed', 'and its session did not come up live again')
+  // Each attempt's silence is on the record with that attempt's nonce.
+  const record = JSON.parse(w.fs.files.get(idleRecordAt()) ?? 'null')
+  assert.equal(JSON.parse(w.fs.files.get(`${IDLE_MACHINE}/0.62.1/silent-2`) ?? 'null')?.nonce, record?.nonce)
+  assert.deepEqual(record?.attempts?.map((a: any) => a.outcome), ['requested', 'requested'])
+  // Two silences past the slowest validation: held bad here, and no hold of a day ends it.
+  w.clock.advance(2 * 60 * MIN)
+  assert.deepEqual(computerWord(w), { ok: false, reason: 'version_held_bad' })
+  w.clock.advance(7 * 24 * 60 * MIN)
+  assert.deepEqual(computerWord(w), { ok: false, reason: 'version_held_bad' })
+  assert.deepEqual(computerWord(w, '912'), { ok: false, reason: 'version_held_bad' }, 'the agent itself is never restarted onto it again')
 })
 
 test('update deadline: no deadline restart without a way back (the build it runs no longer on disk)', async () => {
@@ -4539,6 +4595,32 @@ test('update deadline: a deadline restart that fails leaves a real recovery its 
   assert.equal(record.target, 'channel-deaf')
 })
 
+test('an idle update restart that fails leaves a real recovery its budget too: a deaf channel after it is restarted at once', async () => {
+  const alive = new Set([4912, 5912, 47, 57, 4100])
+  const psNow = { ps: IDLE_PS as string | null, lsof: '' }
+  const rec = recorder(psNow)
+  const w = neverIdle({ answer: false, exec: (file, args, o) => rec.exec(file, args, o), extra: { pidAlive: (pid: number) => alive.has(pid) } })
+  for (const [path, text] of Object.entries(channelFilesAt(ROOT))) w.fs.writeFile(path, text)
+  // No job, quiet for 30 min: the ordinary idle update restart, long before any deadline.
+  w.busy({ lastActivityAt: new Date(w.clock.now() - 30 * MIN).toISOString() })
+  const failed = await runKeepAliveSweep(w.ctx as any)
+  assert.equal(kicks(rec), 1, `the idle update restart ran: ${JSON.stringify(rowsOf(failed))}`)
+  assert.equal(failed.agents[0].state, 'failed', 'and its session never came up live')
+  assert.equal(w.fs.files.has(idleRecordAt()), false, 'not a deadline restart: no claim on the computer')
+  const restartedAt = w.clock.now()
+  // The new session's daemon died at once: its claude runs with no channel, and the old daemon's state is stale.
+  alive.delete(4912)
+  psNow.ps = deafPs(restartedAt)
+  w.fs.writeFile(agentStateAt(), stateBody('912', restartedAt - 20 * MIN, { runningVersion: '0.62.1', sessionId: DEAF_PIN }))
+  // Past the start grace, seen deaf, and confirmed: well inside 30 min of the failed update restart.
+  w.clock.advance(6 * MIN)
+  await runKeepAliveSweep(w.ctx as any)
+  w.clock.advance(CHANNEL_DEAF_CONFIRM_MS)
+  const recovery = await runKeepAliveSweep(w.ctx as any)
+  assert.equal(kicks(rec), 2, `the recovery restart ran: ${JSON.stringify(rowsOf(recovery))}`)
+  assert.equal(JSON.parse(w.fs.files.get(keepAliveStatePath(HOME))!).agents['912'].target, 'channel-deaf')
+})
+
 test('update deadline: the Helper check up is not held by a deadline restart; the update restarts that follow still are', async () => {
   const w = neverIdle({ answer: false })
   await pastTheBound(w)
@@ -4546,11 +4628,13 @@ test('update deadline: the Helper check up is not held by a deadline restart; th
   const record = JSON.parse(w.fs.files.get(keepAliveStatePath(HOME))!).agents['912']
   // The recovery stamp the check up and a deaf channel read is untouched; the deadline restart has its own.
   assert.equal(record.lastRestartAt, undefined)
-  assert.equal(record.lastDeadlineRestartAt, new Date(T0 + 6 * 60 * MIN + MIN).toISOString())
+  assert.equal(record.lastUpdateRestartAt, new Date(T0 + 6 * 60 * MIN + MIN).toISOString())
   // The next update restart of this agent still waits its 30 min.
   w.clock.advance(5 * MIN)
   w.busy()
-  w.fs.rm(`${IDLE_MACHINE}/0.62.1/bad`)
+  // Not the day's hold the failed attempt left on the build: only the budget holds it.
+  assert.ok(w.fs.files.has(`${IDLE_MACHINE}/0.62.1/silent-1`))
+  w.fs.rm(`${IDLE_MACHINE}/0.62.1/silent-1`)
   const next = await runKeepAliveSweep(w.ctx as any)
   assert.deepEqual([next.agents[0].state, next.agents[0].reason], ['update_pending', 'restart_rate_limited'])
 })
@@ -4601,6 +4685,7 @@ test('update deadline: no record, no restart: a claim on the computer that canno
   assert.equal(kicks(w.rec), 0)
   assert.equal(w.fs.files.has(stoppedJobsAt()), false, 'no job said to have stopped by a restart that never ran')
   assert.equal(w.fs.files.has(`${IDLE_MACHINE}/lease.json`), false, 'the lease is given back')
+  assert.ok(w.fs.files.has(`${IDLE_MACHINE}/0.62.1/void-1`), 'and the canary it took is voided: no agent here waits on a restart that never ran')
 })
 
 test('update deadline: a clone install has no way back the watcher can name, so it is never restarted at the deadline', async () => {
@@ -4612,6 +4697,47 @@ test('update deadline: a clone install has no way back the watcher can name, so 
   await pastTheBound(w)
   assert.deepEqual(rowsOf(await runKeepAliveSweep(w.ctx as any)), [['912', 'waiting_idle', 'no_way_back']])
   assert.equal(kicks(w.rec), 0)
+})
+
+test('update deadline: the way back is the build the agent runs, from the recipe\'s folder or the one beside the staged build, and only a folder that holds that version', async () => {
+  const KEPT = `${HOME}/kept/hoai-0.62.0`
+  const recipeAt = (w: ReturnType<typeof neverIdle>, pluginRoot: string) =>
+    w.fs.writeFile(`${HOME}/.bgos-agent/912/launch.json`, JSON.stringify(buildLaunchRecipe({ assistantId: '912', cwd: AVA, argv: [], installMethod: 'marketplace', pluginRoot, node: '/usr/local/bin/node', startedAt: 'x', pid: null })))
+  const manifest = (w: ReturnType<typeof neverIdle>, root: string, version: string) => w.fs.writeFile(`${root}/.claude-plugin/plugin.json`, JSON.stringify({ name: 'hoai', version }))
+  const cases: Array<[string, (w: ReturnType<typeof neverIdle>) => void]> = [
+    // The folder holds another build now: a rollback onto it would not be the build the agent ran.
+    ['the folder holds another version', (w) => manifest(w, OLD_ROOT, '0.61.9')],
+    // The recipe names a folder gone since; the build beside the staged one is the agent's.
+    ['only the build beside the staged one', (w) => recipeAt(w, '/opt/gone/hoai')],
+    // The recipe's folder holds the build; nothing beside the staged one does.
+    ['only the recipe folder', (w) => {
+      w.fs.rm(`${OLD_ROOT}/.claude-plugin/plugin.json`)
+      manifest(w, KEPT, '0.62.0')
+      recipeAt(w, KEPT)
+    }],
+  ]
+  const seen: Record<string, unknown> = {}
+  for (const [label, arrange] of cases) {
+    const w = neverIdle()
+    arrange(w)
+    await pastTheBound(w)
+    const rows = rowsOf(await runKeepAliveSweep(w.ctx as any))
+    seen[label] = [rows[0][2], JSON.parse(w.fs.files.get(idleRecordAt()) ?? 'null')?.fromRoot ?? null]
+  }
+  assert.deepEqual(seen, {
+    'the folder holds another version': ['no_way_back', null],
+    'only the build beside the staged one': ['update_deadline:service', OLD_ROOT],
+    'only the recipe folder': ['update_deadline:service', KEPT],
+  })
+})
+
+test('update deadline: the record names the session the restart resumes (its pin), as the idle update\'s own record does', async () => {
+  const PINNED = '8c1f0000-0000-4000-8000-0000000e0912'
+  const w = neverIdle()
+  await pastTheBound(w)
+  w.busy({ sessionId: PINNED })
+  assert.deepEqual(rowsOf(await runKeepAliveSweep(w.ctx as any)), [['912', 'restarted', 'update_deadline:service']])
+  assert.equal(JSON.parse(w.fs.files.get(idleRecordAt()) ?? 'null')?.pin, PINNED)
 })
 
 test('update deadline (linux): a job in the unit\'s group outside claude\'s tree waits under the bound, and past it ends with the restart, recorded first', async () => {

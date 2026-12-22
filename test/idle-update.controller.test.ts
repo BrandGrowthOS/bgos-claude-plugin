@@ -3802,6 +3802,70 @@ test('watcher deadline restart: the new build\'s daemon validates on the record 
   assert.deepEqual(a.rollbackRestarts.map((r) => r.target), ['0.80.0'])
 })
 
+test('watcher deadline restart: a session that did not come up live holds its build for a day, and the build validating on that attempt takes the hold back at once', async () => {
+  const disk = memDisk()
+  assert.equal(watcherClaim(disk).ok, true)
+  disk.clock.now += 2 * MIN
+  const silent = need().noteComputerRestartSilent
+  assert.equal(typeof silent, 'function', 'lib/idle-update.mjs noteComputerRestartSilent: the watcher\'s verify did not see the session live')
+  assert.equal(silent({ assistantId: '912', target: '0.81.0', nonce: 'watcher-912', machineDir: MACHINE, fs: disk.fs, now: disk.clock.now }), true)
+  assert.equal(disk.files.has(join(MACHINE, '0.81.0', 'bad')), false, 'never held bad for good on a probe nobody answered')
+  assert.equal(readJson(disk, join(MACHINE, '0.81.0', 'silent-1'))?.nonce, 'watcher-912')
+  // Written once for the attempt, however often it is said.
+  assert.equal(silent({ assistantId: '912', target: '0.81.0', nonce: 'watcher-912', machineDir: MACHINE, fs: disk.fs, now: disk.clock.now }), true)
+  assert.equal(disk.files.has(join(MACHINE, '0.81.0', 'silent-2')), false)
+  // The build's daemon boots after all (the session was at a usage limit, say) and proves live delivery.
+  const a = agent(disk, { running: '0.81.0', staged: null })
+  assert.equal(await a.c.tick(), 'validating')
+  disk.clock.now += 20 * SEC
+  a.s.heartbeatOkAtMs = disk.clock.now - 10 * SEC
+  a.s.beaconAtMs = disk.clock.now - 5 * SEC
+  assert.equal(await a.c.tick(), 'validating')
+  disk.clock.now += 5 * MIN + SEC
+  a.s.heartbeatOkAtMs = disk.clock.now - 10 * SEC
+  a.s.beaconAtMs = disk.clock.now - 5 * SEC
+  assert.equal(await a.c.tick(), 'validated')
+  assert.equal(disk.files.has(join(MACHINE, '0.81.0', 'silent-1')), false, 'the hold this attempt caused ends with it')
+  // The next agent follows the canary as on any validated build: its wait, never the day's hold.
+  disk.clock.now += 3 * MIN
+  assert.deepEqual(watcherClaim(disk, 913), { ok: false, reason: 'follower_wait' })
+})
+
+test('watcher deadline restart: the next agent keeps the 2 min spacing after another agent let the lease go', () => {
+  const disk = memDisk()
+  assert.equal(watcherClaim(disk).ok, true)
+  // The restart command failed: the attempt given back, its canary voided, the lease let go.
+  need().abandonComputerRestart({ assistantId: '912', target: '0.81.0', nonce: 'watcher-912', machineDir: MACHINE, recordPath: join('/home/a/.bgos-agent', '912', 'idle-update.json'), fs: disk.fs, now: disk.clock.now })
+  assert.ok(disk.files.has(join(MACHINE, 'released.json')))
+  disk.clock.now += MIN
+  assert.deepEqual(watcherClaim(disk, 913), { ok: false, reason: 'spacing' })
+  disk.clock.now += MIN + SEC
+  assert.deepEqual(watcherClaim(disk, 913), { ok: true, canaryN: 2, nonce: 'watcher-913' })
+})
+
+test('watcher deadline restart: giving a claim back touches only that attempt (its nonce), never a newer one on the record', () => {
+  const disk = memDisk()
+  assert.equal(watcherClaim(disk).ok, true)
+  const recordPath = join('/home/a/.bgos-agent', '912', 'idle-update.json')
+  need().abandonComputerRestart({ assistantId: '912', target: '0.81.0', nonce: 'watcher-912-older', machineDir: MACHINE, recordPath, fs: disk.fs, now: disk.clock.now })
+  assert.equal(readJson(disk, recordPath)?.state, 'requested', 'the attempt on the record is not that one')
+  assert.deepEqual(readJson(disk, recordPath)?.attempts?.map((a: any) => a.outcome), ['requested'])
+  assert.equal(disk.files.has(join(MACHINE, '0.81.0', 'void-1')), false, 'its canary stands')
+  assert.equal(readJson(disk, join(MACHINE, 'lease.json'))?.nonce, 'watcher-912', 'and so does its lease')
+})
+
+test('watcher deadline restart: a record that cannot be written takes nothing: its canary is voided and the lease given back', () => {
+  const disk = memDisk()
+  const recordPath = join('/home/a/.bgos-agent', '912', 'idle-update.json')
+  const write = disk.fs.writeAtomic
+  disk.fs.writeAtomic = (p: string, text: string) => (p === recordPath ? false : write(p, text))
+  assert.deepEqual(watcherClaim(disk), { ok: false, reason: 'record_failed' })
+  assert.ok(disk.files.has(join(MACHINE, '0.81.0', 'void-1')), 'no canary stands for an agent that never restarted')
+  assert.equal(disk.files.has(join(MACHINE, 'lease.json')), false)
+  disk.fs.writeAtomic = write
+  assert.deepEqual(watcherClaim(disk, 913), { ok: false, reason: 'spacing' }, 'the next agent is not held by a canary nobody ran')
+})
+
 test('watcher deadline restart: a new build that never reports in is rolled back by the launcher\'s check (rollBackNeverArrived)', async () => {
   const disk = memDisk()
   assert.equal(watcherClaim(disk).ok, true)

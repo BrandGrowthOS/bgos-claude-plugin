@@ -54,7 +54,7 @@ function agentFs(): MemoryFs {
  * The keep-alive record the sweep leaves after its deadline restart: stamped on its own field, so a real recovery
  * never waits on it (`lastRestartAt` stays the recovery's), or on `lastRestartAt` as any other restart stamps it.
  */
-function sweptAt(fs: MemoryFs, atMs: number, stamp: 'lastDeadlineRestartAt' | 'lastRestartAt' = 'lastDeadlineRestartAt') {
+function sweptAt(fs: MemoryFs, atMs: number, stamp: 'lastUpdateRestartAt' | 'lastRestartAt' = 'lastUpdateRestartAt') {
   fs.writeFile(
     keepAliveStatePath(HOME),
     JSON.stringify({
@@ -141,6 +141,60 @@ test('the same holds when the daemon asked for the restart itself (the idle upda
   assert.equal(r.posts.at(-1)?.state, 'done', JSON.stringify(r.posts))
   assert.match(String(r.posts.at(-1)?.message ?? ''), /already_restarted/)
   assert.deepEqual(r.spawns, [])
+  assert.equal(r.execs.length, 0)
+})
+
+/**
+ * A deadline restart that failed, as the sweep leaves it: the keep-alive record `failed` (stamped on its own field),
+ * and the agent's idle-update record the watcher's claim wrote (`by: 'watcher'`), its last attempt `requested`
+ * (the session never came up live) or followed by `no_authority` (the restart command failed, no session moved).
+ */
+function failedDeadlineAt(fs: MemoryFs, atMs: number, after: 'never_live' | 'command_failed') {
+  const at = new Date(atMs).toISOString()
+  fs.writeFile(
+    keepAliveStatePath(HOME),
+    JSON.stringify({
+      schemaVersion: 1,
+      updatedAt: at,
+      enabled: true,
+      agents: { [ID]: { state: 'failed', reason: after === 'never_live' ? 'agent_deaf_after_restart' : 'restart_failed:kickstart refused', target: '0.62.1', attempts: 1, lastUpdateRestartAt: at, since: at } },
+    }),
+  )
+  const attempts = [{ at, outcome: 'requested' }, ...(after === 'command_failed' ? [{ at, outcome: 'no_authority' }] : [])]
+  fs.writeFile(
+    `${STATE}/idle-update.json`,
+    JSON.stringify({ schema: 1, target: '0.62.1', from: '0.62.0', nonce: `watcher-${ID}-${atMs}`, canaryN: 1, state: after === 'command_failed' ? 'no_authority' : 'requested', attempts, by: 'watcher' }),
+  )
+}
+
+test('a Restart asked for before a deadline restart that failed still restarts: the agent was never restarted', async () => {
+  const answered: Record<string, string> = {}
+  for (const after of ['command_failed', 'never_live'] as const) {
+    const fs = agentFs()
+    failedDeadlineAt(fs, T0 - 20_000, after)
+    const r = rig(fs)
+    // Picked up 45 s ago, while the sweep ran; the sweep's deadline restart 20 s ago failed.
+    await handleFrame(r.ctx, { rpcId: 'rst-3', op: 'restart_agent' }, { acked: true, askedAtMs: T0 - 45_000 } as any)
+    answered[after] = /already_restarted/.test(JSON.stringify(r.posts)) ? 'already_restarted' : r.posts.some((p) => p.state === 'running') ? 'restarting' : JSON.stringify(r.posts)
+  }
+  // The person's Restart is never answered as done by a restart that failed: it restarts.
+  assert.deepEqual(answered, { command_failed: 'restarting', never_live: 'restarting' })
+  // Control: the keep-alive record alone (no idle-update record) never stood for a restart either.
+  const fs = agentFs()
+  failedDeadlineAt(fs, T0 - 20_000, 'never_live')
+  fs.rm(`${STATE}/idle-update.json`)
+  const r = rig(fs)
+  await handleFrame(r.ctx, { rpcId: 'rst-4', op: 'restart_agent' }, { acked: true, askedAtMs: T0 - 45_000 } as any)
+  assert.ok(r.posts.some((p) => p.state === 'running'), JSON.stringify(r.posts))
+})
+
+test('a deadline restart that succeeded is still the one restart: the watcher\'s record is read through the keep-alive record', async () => {
+  const fs = agentFs()
+  failedDeadlineAt(fs, T0 - 20_000, 'never_live')
+  sweptAt(fs, T0 - 20_000)
+  const r = rig(fs)
+  await handleFrame(r.ctx, { rpcId: 'rst-5', op: 'restart_agent' }, { acked: true, askedAtMs: T0 - 45_000 } as any)
+  assert.match(String(r.posts.at(-1)?.message ?? ''), /already_restarted/)
   assert.equal(r.execs.length, 0)
 })
 
