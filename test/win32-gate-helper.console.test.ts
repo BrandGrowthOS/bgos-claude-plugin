@@ -18,7 +18,9 @@
  * Enter, on the row that keeps the chat, however long it stays up; with other words on that row, a
  * price in what it says, or another screen under a quote of the question, it gets none, and the log
  * says so in plain words. Five of them write what Claude Code 2.1.354 and 2.1.355 wrote, byte for
- * byte, in a window of 80 columns.
+ * byte, in the window it was recorded in, 80 columns by 24 rows. One stands far down its console, under
+ * 60 rows of an old chat, in a window of 14 rows. And two have their price on a row with a sign that
+ * makes many versions of Windows hand over nothing for the whole row.
  *
  * And the gate's own words are not enough: another question under them, or the gate with another first
  * option, gets no Enter, and the helper exits 4 with that in its log.
@@ -210,6 +212,9 @@ const OLD_CHAT: Record<string, string[]> = {
   ],
 }
 
+/** A sign of two UTF-16 units in one column: many versions of Windows hand over nothing for a row that holds one, and call
+ *  that a success. Newer ones put U+FFFD for the sign. */
+const RARE = '\u{1f6c8}'
 /** What a recorded start wrote before its first key and after it, in a window of 80 by 24: the gate, then the question. */
 const starts = (file: string) => JSON.parse(readFileSync(new URL(`./fixtures/${file}.json`, import.meta.url), 'utf8')).starts
 const RECORDED = { ...starts('old-chat-questions'), ...starts('old-chat-numbers') }
@@ -217,8 +222,20 @@ const recorded = (name: string) => [0, 1].map((n) => RECORDED[name].parts[n].map
 /** The gate and what follows its Enter, for each old chat question a fake shows. */
 const ASKED: Record<string, string[]> = {
   ...Object.fromEntries(Object.entries(OLD_CHAT).map(([form, rows]) => [form, [GATE, `\u001b[2J\u001b[H${drawn(rows)}`]])),
+  // The two questions as they are, and right under what they say a price, on a row Windows may not hand over.
+  ...Object.fromEntries(
+    ['summary', 'conversation'].map((form) => {
+      const rows = OLD_CHAT[form]!.flatMap((row) => (row.startsWith('Resuming ') || row.startsWith('about ') ? [row, `${RARE} This will be billed as extra usage, about $4.`] : [row]))
+      return [`${form}, a price beside a rare sign`, [GATE, `\u001b[2J\u001b[H${drawn(rows)}`]]
+    }),
+  ),
   // Without Windows Terminal Claude Code draws its marker as ">".
   'marker of a plain console': [GATE, `\u001b[2J\u001b[H${drawn(OLD_CHAT.conversation!)}`].map((text) => text.replaceAll('\u276f', '>')),
+  // 60 rows of an old chat first, a few of them such as Windows may not hand over: the window has long left the top.
+  'far down a small window': [
+    [...Array.from({ length: 60 }, (_, i) => `${i % 10 ? '' : `${RARE} `}row ${i + 1} of an old chat`), GATE].join('\r\n'),
+    `\u001b[2J\u001b[H${drawn(OLD_CHAT.conversation!)}`,
+  ],
   'recorded summary': recorded('summary-after-warning-2.1.354-80x24'),
   'recorded conversation': recorded('conversation-after-warning-2.1.354-80x24'),
   'recorded summary, other numbers': recorded('summary-2.1.355-80x24-1d3h-941.3k'),
@@ -226,11 +243,27 @@ const ASKED: Record<string, string[]> = {
   'recorded conversation, whole limit': recorded('conversation-2.1.355-80x24-1d3h12m-850.5k-all'),
 }
 
+/** The window a fake gives its console, in columns and rows; the others keep the one they are started in. */
+const WINDOW: Record<string, [number, number]> = {
+  'far down a small window': [100, 14],
+  ...Object.fromEntries(Object.keys(ASKED).filter((form) => form.startsWith('recorded ')).map((form) => [form, [80, 24]])),
+}
+
 /** The gate, then on its Enter the old chat question: the result file counts the Enters. The question stays on the
- *  screen for 3 s after its own Enter, so a helper that went on pressing would be counted. */
-const FAKE_OLD_CHAT = `import { writeFileSync } from 'node:fs'
+ *  screen for 3 s after its own Enter, so a helper that went on pressing would be counted. A window of another size is
+ *  set before anything is written, by a PowerShell on this very console, with 300 rows for it to move over. */
+const FAKE_OLD_CHAT = `import { spawnSync } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
 const [result, form] = process.argv.slice(2)
 const [gate, question] = ${JSON.stringify(ASKED)}[form]
+const size = ${JSON.stringify(WINDOW)}[form]
+if (size) {
+  spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '[Console]::SetWindowSize(' + size + '); [Console]::SetBufferSize(' + size[0] + ', 300)'], { stdio: 'inherit' })
+  if (process.stdout.columns !== size[0] || process.stdout.rows !== size[1]) {
+    writeFileSync(result, 'the window is ' + [process.stdout.columns, process.stdout.rows] + ', not ' + size)
+    process.exit(4)
+  }
+}
 let enters = 0
 process.stdout.write(gate)
 process.stdin.setRawMode(true)
@@ -311,13 +344,14 @@ function onScreen(pid: number): string {
   return screen.text.split('\n').map((row, i) => `  ${String(i).padStart(2)} |${spelled(row)}`).join('\n')
 }
 
-/** A test's checks. The message of one that fails goes on with the helper's log and the rows on the console, so that the
- *  output of a run on another computer is enough to see why. */
-async function judged(pid: number, logFile: string, checks: () => void | Promise<void>): Promise<void> {
+/** A test's checks. The message of one that fails goes on with the helper's log, what the fake wrote down (its Enters) and
+ *  the rows on the console, so that the output of a run on another computer is enough to see why. */
+async function judged(gate: { pid: number; result: string }, logFile: string, checks: () => void | Promise<void>): Promise<void> {
   try {
     await checks()
   } catch (error) {
-    assert.fail(`${(error as Error).message}\nthe helper's log:\n${logged(logFile).map((line) => `  ${line}`).join('\n')}\nthe console:\n${onScreen(pid)}`)
+    const fake = existsSync(gate.result) ? readFileSync(gate.result, 'utf8') : 'nothing'
+    assert.fail(`${(error as Error).message}\nthe helper's log:\n${logged(logFile).map((line) => `  ${line}`).join('\n')}\nthe fake wrote down: ${fake}\nthe console:\n${onScreen(gate.pid)}`)
   }
 }
 
@@ -407,6 +441,7 @@ for (const [form, answered] of [
   ['summary, other numbers', 'summary'],
   ['conversation, other numbers', 'conversation'],
   ['marker of a plain console', 'conversation'],
+  ['far down a small window', 'conversation'],
   ['recorded summary', 'summary'],
   ['recorded conversation', 'conversation'],
   ['recorded summary, other numbers', 'summary'],
@@ -418,7 +453,7 @@ for (const [form, answered] of [
     const gate = startFakeGate(dir, form)
     try {
       const { code, stderr } = await runHelper(gate.pid, logFile)
-      await judged(gate.pid, logFile, async () => {
+      await judged(gate, logFile, async () => {
         assert.equal(code, 0, stderr)
         assert.deepEqual(logged(logFile).slice(1), ['attached', 'accepted', `old chat answered: ${answered}`])
         assert.equal(await waitForEnd(gate.pid, 20_000), true, 'the question ends 3 s after its Enter')
@@ -434,6 +469,8 @@ for (const [form, what] of [
   ['reworded', 'the old chat question with other words on the marked row'],
   ['priced summary', 'the summary question with a price after its own words'],
   ['priced conversation', 'the old chat question with a price in its words'],
+  ['summary, a price beside a rare sign', 'the summary question with a price on a row that Windows may not hand over'],
+  ['conversation, a price beside a rare sign', 'the old chat question with a price on a row that Windows may not hand over'],
   ['priced footer', 'the old chat question with a price in its footer'],
   ['lone sign', 'the old chat question with nothing but a currency sign more than its own words'],
   ['whole limit', 'the old chat question that takes all of the usage limit, past which it can cost money'],
@@ -446,7 +483,7 @@ for (const [form, what] of [
     const gate = startFakeGate(dir, form)
     try {
       const { code, stderr } = await runHelper(gate.pid, logFile, ['-OldChatSeconds', '5'])
-      await judged(gate.pid, logFile, () => {
+      await judged(gate, logFile, () => {
         assert.equal(code, 0, stderr)
         assert.equal(readFileSync(gate.result, 'utf8'), '1', 'the gate got its Enter, the question none')
         assert.deepEqual(logged(logFile).slice(1), ['attached', 'accepted', 'old chat: a question is on screen that HOAI does not answer by itself. It may cost money, so nothing was pressed'])

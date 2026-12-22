@@ -9,11 +9,12 @@
  *
  * Nothing here starts PowerShell. The helper's own words and patterns are read out of the .ps1, and the question
  * screens are the recorded paints laid out by the check's terminal model (scripts/helper-check-questions.mjs
- * screenRows), read as the helper reads a console. `screenText`, `questionShown`, `answerGate` and `answerOldChat` below
- * are copies of the helper's ScreenText, QuestionShown, its loop on the gate and AnswerOldChat in JavaScript, step for
- * step: those copies, not PowerShell, are what these tests run, and each is held to the helper's own text line for line,
- * so none of them can change without its copy. A copy shows the helper's rules, never what .NET and a console hand to
- * them: that is only seen in the real console run, test/win32-gate-helper.console.test.ts, on Windows.
+ * screenRows), read as the helper reads a console. `screenText` and `textRead`, `questionShown`, `answerGate` and
+ * `answerOldChat` below are copies of the helper's ScreenText with its Row, QuestionShown, its loop on the gate and
+ * AnswerOldChat in JavaScript, step for step: those copies, not PowerShell, are what these tests run, and each is held to
+ * the helper's own text line for line, so none of them can change without its copy. A copy shows the helper's rules, never
+ * what .NET and a console hand to them: that is only seen in the real console run, test/win32-gate-helper.console.test.ts,
+ * on Windows.
  */
 
 import { readFileSync, readdirSync } from 'node:fs'
@@ -61,7 +62,7 @@ function quoted(text: string, before: string): string {
 
 /** What ScreenRows takes for a blank: every sign but plain letters and the marker, and for the old chat watch only real blanks and frames. */
 const ROWS_RE = new RegExp(quoted(body('ScreenRows'), '[string]$blank = '), 'g')
-const SIGNS_RE = new RegExp(quoted(body('AnswerOldChat'), 'ScreenRows (ScreenText) '), 'g')
+const SIGNS_RE = new RegExp(/ScreenRows \S+ '([^']+)'/.exec(body('AnswerOldChat'))![1]!, 'g')
 const FOOT_RE = new RegExp(quoted(body('QuestionShown'), '-cnotmatch '))
 const MARK_RE = new RegExp(quoted(body('QuestionShown'), '-cmatch '))
 const STRIP_RE = new RegExp(quoted(body('QuestionShown'), '-creplace '))
@@ -84,6 +85,31 @@ function screenText(raw: string, size: number[], toCursor = false): string[] {
   const lines: string[] = screenRows(raw, size)
   return lines.slice(Math.max(0, at - 40), toCursor ? at + 1 : undefined)
 }
+/** What one read of a console row gives: whether it worked, how many characters the console counts, and those. */
+type Read = { ok: boolean; count: number; chars: string }
+const rowSource = /  public static string Row\([^]*?\n  \}\n/.exec(src)![0]
+/** What the helper's Row makes of a read that failed, and of one that went well and counted nothing: "" where it does not ask. */
+const FAILED: string | null = JSON.parse(/out read\)\) return (null|"[^"]*");/.exec(rowSource)![1]!)
+const UNREAD: string = JSON.parse(/if \(read == 0\) return ("[^"]*");/.exec(rowSource)?.[1] ?? '""')
+/** The helper's ScreenText on the reads of a whole screen: null for its '', a screen that could not be read. */
+function textRead(reads: Read[]): string[] | null {
+  const rows = reads.map((read) => (!read.ok ? FAILED : read.count === 0 ? UNREAD : read.chars.slice(0, read.count)))
+  return rows.includes(null) ? null : (rows as string[])
+}
+/** A sign of two UTF-16 units that takes one column. */
+const SIGN = '\u{1f6c8}'
+/** What each column of a row holds: here every sign takes one. */
+const cells = (row: string, columns: number) => [...row, ...Array<string>(Math.max(0, columns - [...row].length)).fill(' ')]
+/** How Windows hands a row over that is read for as many characters as it has columns. A sign of two units makes it one too
+ *  long: then Windows gives nothing, counts 0 and calls that a success. Since March 2024 it puts U+FFFD for such a sign
+ *  (the console host's source, microsoft/terminal: src/host/directio.cpp and output.cpp). An empty row counts its blanks. */
+const WINDOWS: Record<'older' | 'newer', (row: string[]) => Read> = {
+  older: (row) => (row.join('').length > row.length ? { ok: true, count: 0, chars: '' } : { ok: true, count: row.length, chars: row.join('') }),
+  newer: (row) => ({ ok: true, count: row.length, chars: row.map((sign) => (sign.length > 1 ? '\ufffd' : sign)).join('') }),
+}
+/** A screen as such a Windows hands it over to the helper; the read of row `failed` does not work. */
+const handedOver = (windows: 'older' | 'newer', rows: string[], columns: number, failed = -1) =>
+  textRead(rows.map((row, i) => (i === failed ? { ok: false, count: 0, chars: '' } : WINDOWS[windows](cells(row, columns)))))
 /** The helper's ScreenRows: what a console's rows read as. */
 const consoleRows = (rows: string[], blank = ROWS_RE) => rows.map((row) => row.replace(blank, ' ').trim()).filter(Boolean)
 /** The last row the marker opens, as QuestionShown finds it, or -1. */
@@ -132,7 +158,8 @@ function answerGate(look: (ms: number) => string[]): number | null {
   return null
 }
 
-type Look = { rows: string[]; running?: boolean }
+/** `rows` null: the screen could not be read. */
+type Look = { rows: string[] | null; running?: boolean }
 /** The helper's AnswerOldChat, step for step, on a console that shows `look(ms, enters)` at each moment of a clock that
  *  only its sleeps move: when it pressed Enter, what it logged, and how long it watched. */
 function answerOldChat(look: (ms: number, enters: number) => Look): { enters: number[]; log: string[]; ms: number } {
@@ -148,6 +175,10 @@ function answerOldChat(look: (ms: number, enters: number) => Look): { enters: nu
     ms += 500
     const now = look(ms, enters.length)
     if (now.running === false) return done()
+    if (!now.rows) {
+      seen = ''
+      continue
+    }
     const rows = consoleRows(now.rows, SIGNS_RE)
     const form = questionShown(rows)
     if (form === 'channels') {
@@ -249,7 +280,11 @@ test('the helper reads to the bottom of the window: Claude Code leaves the curso
       '    $top = [Math]::Max(0, [int]$info.Cursor.Y - 40)',
       '    $bottom = [Math]::Max([int]$info.Cursor.Y, [int]$info.Win.B)',
       '    $text = New-Object System.Text.StringBuilder',
-      '    for ($y = $top; $y -le $bottom; $y++) { [void]$text.Append([HoaiConsole]::Row($out, $y, $w)).Append("`n") }',
+      '    for ($y = $top; $y -le $bottom; $y++) {',
+      '      $row = [HoaiConsole]::Row($out, $y, $w)',
+      "      if ($null -eq $row) { return '' }",
+      '      [void]$text.Append($row).Append("`n")',
+      '    }',
       '    return $text.ToString()',
       '  } finally {',
       '    [HoaiConsole]::CloseHandle($out) | Out-Null',
@@ -287,6 +322,9 @@ test('a row is the characters the console counted, and nothing behind them: one 
     assert.match(text, /extern bool ReadConsoleOutputCharacterW\(IntPtr \w+, \[Out\] char\[\] \w+, uint \w+, \w+ \w+, out uint read\);/, name)
     assert.match(text, /new string\(row, 0, \(int\)(?:read|Math\.Min\(read, \(uint\)width\))\)/, name)
     assert.equal(text.match(/ReadConsoleOutputCharacterW\(/g)?.length, 2, `${name}: declared once, called once`)
+    // A read that fails leaves the whole screen unread, and a row that counts nothing is U+FFFD, never an empty one.
+    assert.match(text, /if \(!ReadConsoleOutputCharacterW\([^;]*out read\)\) return null;/, name)
+    assert.match(text, /if \(read == 0\) return "\\ufffd";|\(read == 0 \? "\\ufffd" : new string\(row, 0, /, name)
   }
   assert.ok(
     src.includes(
@@ -295,12 +333,62 @@ test('a row is the characters the console counted, and nothing behind them: one 
         '    char[] row = new char[width];',
         '    COORD at; at.X = 0; at.Y = (short)y;',
         '    uint read;',
-        '    if (!ReadConsoleOutputCharacterW(h, row, (uint)width, at, out read)) return "";',
+        '    if (!ReadConsoleOutputCharacterW(h, row, (uint)width, at, out read)) return null;',
+        '    if (read == 0) return "\\ufffd";',
         '    return new string(row, 0, (int)Math.Min(read, (uint)width));',
         '  }',
       ].join('\n'),
     ),
   )
+})
+
+test('a row Windows does not hand over is a row nobody read, never an empty one: with a price on it neither old chat question gets its Enter, and the real questions still get theirs', () => {
+  const price = `${SIGN} This will be billed as extra usage, about $4.`
+  assert.equal(WINDOWS.older(cells(price, 80)).count, 0)
+  assert.equal(WINDOWS.older(cells('', 80)).count, 80)
+  let priced = 0
+  for (const [name, walk] of [...afterWarning, ...Object.entries(oldNumbers).filter(([, start]) => start.share !== 'all')]) {
+    const columns = walk.size[0]!
+    const [gate, question] = [0, walk.asksAt].map((n) => screenText(paintedBy(walk.parts, n), walk.size)) as [string[], string[]]
+    const last = (words: RegExp) => question.map((row) => words.test(row)).lastIndexOf(true)
+    const [heading, footer] = [last(/^ *(?:This session is |Resume this conversation\?)/), last(/[Ee]nter to confirm/)] as const
+    assert.ok(heading > 0 && footer > heading, name)
+    for (const windows of ['older', 'newer'] as const) {
+      const answer = (rows: string[]) => {
+        const screen = handedOver(windows, rows, columns)
+        return answerOldChat(() => ({ rows: screen }))
+      }
+      assert.deepEqual(answer(question).log, [`old chat answered: ${walk.question}`], `${name}, ${windows}`)
+      // Above the line that opens the question such a row is the old chat's own.
+      assert.deepEqual(answer([price, '', ...question]).log, [`old chat answered: ${walk.question}`], `${name}, ${windows}: in the chat above`)
+      // From that line to under the footer it is the question's.
+      for (let at = heading; at <= footer + 1; at++) {
+        const run = answer([...question.slice(0, at), price, ...question.slice(at)])
+        assert.deepEqual(run.enters, [], `${name}, ${windows}: before row ${at - heading} of ${footer - heading}`)
+        assert.equal(run.log[0], at > footer ? 'old chat: none answered in 60 s' : OTHER_WORDS)
+        priced += 1
+      }
+      // The gate names no price. Its loop passes over such a row as over any sign it does not know, and still answers.
+      if (walk.afterWarning) assert.equal(answerGate(() => handedOver(windows, [price, ...gate], columns) ?? []), 500, `${name}, ${windows}: the gate`)
+    }
+  }
+  assert.ok(priced > 600, `${priced} screens with a price on such a row`)
+})
+
+test('a look at which one row could not be read is no look: nothing is answered on what the rest shows, and the gate is not taken for gone', () => {
+  const walk = oldChat['conversation-after-warning-2.1.354-80x24']!
+  const [gate, question] = [0, walk.asksAt].map((n) => screenText(paintedBy(walk.parts, n), walk.size)) as [string[], string[]]
+  const read = (rows: string[], failed = -1): Look => ({ rows: handedOver('newer', rows, 80, failed) })
+  for (let at = 0; at <= question.length; at++) {
+    const priced = [...question.slice(0, at), 'This will be billed as extra usage, about $4.', ...question.slice(at)]
+    assert.deepEqual(answerOldChat(() => read(priced, at)), { enters: [], log: ['old chat: none answered in 60 s'], ms: 60_000 }, `row ${at}`)
+  }
+  assert.equal(answerGate(() => read(['a row of an old chat', ...gate], 0).rows ?? []), null)
+  const looks = (...screens: Look[]) => answerOldChat((ms) => screens[Math.min(ms / 500, screens.length) - 1]!)
+  assert.deepEqual(looks(read(question), read(question, 0), read(question), read(question)).enters, [2000], 'two looks in a row, both read')
+  assert.deepEqual(looks(read(gate), read(gate, 0), read(gate), read(question), read(question)), { enters: [2500], log: ['old chat answered: conversation'], ms: 2500 })
+  // The log's last line is about the last screen that was read.
+  assert.deepEqual(looks(read(question.map((row) => row.replace('usage limit.', 'usage limit, about $4.'))), read(question, 0)).log, [OTHER_WORDS])
 })
 
 test('the gate gets its Enter on the second look at it whole; the same words anywhere else, or any other question, get none however long they stand', () => {
@@ -505,7 +593,9 @@ test('the copy is the helper\'s AnswerOldChat line for line, so how often it pre
       '  while ((Get-Date) -lt $until) {',
       '    Start-Sleep -Milliseconds 500',
       '    if (-not (Get-Process -Id $ConsolePid -ErrorAction SilentlyContinue)) { return }',
-      "    $rows = @(ScreenRows (ScreenText) '[\\x00-\\x20\\x7f-\\xa0\\u2000-\\u200f\\u2028-\\u202f\\u2501-\\u2593\\u2595-\\u259f\\u3000]+')",
+      '    $text = ScreenText',
+      "    if (-not $text) { $seen = ''; continue }",
+      "    $rows = @(ScreenRows $text '[\\x00-\\x20\\x7f-\\xa0\\u2000-\\u200f\\u2028-\\u202f\\u2501-\\u2593\\u2595-\\u259f\\u3000]+')",
       '    $form = QuestionShown $rows',
       "    if ($form -ceq 'channels') {",
       '      if ($gone) { [void](Note "old chat: the gate is on screen again, a relaunch"); return }',

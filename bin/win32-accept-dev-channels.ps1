@@ -123,11 +123,15 @@ public static class HoaiConsole {
   // One row of a screen: the characters the console counted, as win32-account-screen.ps1 and win32-limit-screen.ps1
   // read theirs. The API writes no end mark behind them. A StringBuilder, which took them here before, came back with
   // one sign more now and then: whatever stood in memory behind the row.
+  // null: the read failed. U+FFFD: the console counted nothing, so nobody read this row (an empty one counts its
+  // blanks). Many versions of Windows do that, and call it a success, to a row that holds a sign of two units in one
+  // column, and such a row may name a price. Newer ones put U+FFFD for the sign.
   public static string Row(IntPtr h, int y, int width) {
     char[] row = new char[width];
     COORD at; at.X = 0; at.Y = (short)y;
     uint read;
-    if (!ReadConsoleOutputCharacterW(h, row, (uint)width, at, out read)) return "";
+    if (!ReadConsoleOutputCharacterW(h, row, (uint)width, at, out read)) return null;
+    if (read == 0) return "\ufffd";
     return new string(row, 0, (int)Math.Min(read, (uint)width));
   }
 }
@@ -142,10 +146,10 @@ $GENERIC_RW = [uint32]3221225472; $SHARE_RW = [uint32]3; $OPEN_EXISTING = [uint3
 $in = [HoaiConsole]::CreateFileW('CONIN$', $GENERIC_RW, $SHARE_RW, [IntPtr]::Zero, $OPEN_EXISTING, 0, [IntPtr]::Zero)
 
 # The screen, from 40 lines above the cursor down to the last visible one, each
-# line ended by a line feed; "" when it cannot be read. Claude Code leaves the
-# cursor on the row its marker is on, so a question's other option and its
-# footer stand BELOW the cursor (on every screen recorded in test/fixtures): a
-# read that stops at the cursor, as this one did until 0.92.75, never sees them.
+# line ended by a line feed; "" when it, or one row of it, cannot be read. Claude
+# Code leaves the cursor on the row its marker is on, so a question's other option
+# and its footer stand BELOW the cursor (on every screen recorded in test/fixtures):
+# a read that stops at the cursor, as this one did until 0.92.75, never sees them.
 # CONOUT$ is opened again on EVERY read: the TUI
 # switches to an alternate screen buffer after start, and a handle opened before
 # that switch keeps reading the old buffer, where the gate never appears.
@@ -158,7 +162,11 @@ function ScreenText {
     $top = [Math]::Max(0, [int]$info.Cursor.Y - 40)
     $bottom = [Math]::Max([int]$info.Cursor.Y, [int]$info.Win.B)
     $text = New-Object System.Text.StringBuilder
-    for ($y = $top; $y -le $bottom; $y++) { [void]$text.Append([HoaiConsole]::Row($out, $y, $w)).Append("`n") }
+    for ($y = $top; $y -le $bottom; $y++) {
+      $row = [HoaiConsole]::Row($out, $y, $w)
+      if ($null -eq $row) { return '' }
+      [void]$text.Append($row).Append("`n")
+    }
     return $text.ToString()
   } finally {
     [HoaiConsole]::CloseHandle($out) | Out-Null
@@ -247,7 +255,9 @@ function QuestionShown($rows) {
 # After the gate's Enter: the old chat question, if it comes (THE OLD CHAT
 # QUESTION above). One Enter at most, then back to the caller, which exits. Its
 # rows keep every sign but blanks and frames, the line over a question too: a
-# currency sign beside the known words is a question this helper does not know.
+# currency sign beside the known words is a question this helper does not know, and
+# so is one with a row nobody read (U+FFFD). A look at which the screen could not be
+# read says nothing, not even that the gate has gone.
 function AnswerOldChat {
   $until = (Get-Date).AddSeconds($OldChatSeconds)
   $gone = $false
@@ -256,7 +266,9 @@ function AnswerOldChat {
   while ((Get-Date) -lt $until) {
     Start-Sleep -Milliseconds 500
     if (-not (Get-Process -Id $ConsolePid -ErrorAction SilentlyContinue)) { return }
-    $rows = @(ScreenRows (ScreenText) '[\x00-\x20\x7f-\xa0\u2000-\u200f\u2028-\u202f\u2501-\u2593\u2595-\u259f\u3000]+')
+    $text = ScreenText
+    if (-not $text) { $seen = ''; continue }
+    $rows = @(ScreenRows $text '[\x00-\x20\x7f-\xa0\u2000-\u200f\u2028-\u202f\u2501-\u2593\u2595-\u259f\u3000]+')
     $form = QuestionShown $rows
     if ($form -ceq 'channels') {
       if ($gone) { [void](Note "old chat: the gate is on screen again, a relaunch"); return }
@@ -282,7 +294,8 @@ $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
 $looks = 0
 while ((Get-Date) -lt $deadline) {
   # The gate, whole, on two looks in a row half a second apart: a screen still
-  # being drawn may end in a quote of it.
+  # being drawn may end in a quote of it. It names no price, so a row nobody read
+  # is passed over here as every sign but plain letters is.
   $rows = @(ScreenRows (ScreenText))
   if ((QuestionShown $rows) -ceq 'channels') { $looks++ } else { $looks = 0 }
   if ($looks -ge 2) {
