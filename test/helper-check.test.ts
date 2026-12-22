@@ -31,7 +31,7 @@ import * as claudeRunModule from '../scripts/helper-check-claude.mjs'
 const {
   regexFragments,
   readGateRules,
-  readOldChats,
+  readQuestions,
   readLimitRules,
   readEnvelopeWords,
   readWin32Marker,
@@ -110,11 +110,7 @@ test('the gate block\'s screens and their words come from lib/gate-block.tcl its
   // The account screen and the screen that confirms its copy go to the account rule, which answers them.
   assert.deepEqual(regexFragments(rules.account), [['This session belongs to another account', 'Started as another account'], ['Logged in as']])
   assert.deepEqual(regexFragments(rules.copy), [['Copy this session to']])
-  assert.deepEqual(Object.keys(rules.answer).sort(), ['bypass', 'channels', 'trust'])
-  assert.deepEqual([rules.answer.trust.want, rules.answer.trust.avoid], ['Yes', 'exit'])
-  assert.deepEqual([rules.answer.channels.want, rules.answer.channels.avoid], ['using', 'Exit'])
   assert.deepEqual(regexFragments(rules.footer), [['Enter to confirm', 'enter to confirm']])
-  assert.deepEqual(regexFragments(rules.answer.channels.pattern), [['development channels'], ['Enter to confirm', 'enter to confirm']])
   // The words that take a session as live, each handed to the block's own hoai_saw_live.
   assert.deepEqual(rules.live.map((p: string) => regexFragments(p)), [[['experimental']], [['connecting']], [['bypass permissions on']]])
   assert.match(rules.signedOut, /^Not\$\{hoai_gap\}logged\$\{hoai_gap\}in$/)
@@ -127,12 +123,16 @@ test('a changed rule is read as changed: the check follows the block, not a copy
   assert.throws(() => readGateRules(block.replace(/hoai_refuse theme/g, 'hoai_refuse_x theme')), /theme/)
   // A main loop whose account rule refuses again, or that never hands a live word to hoai_saw_live, is not the block
   // this check knows how to run: it says so instead of judging screens by a rule that is not there.
-  const refused = block.replace('{ hoai_answer account $expect_out(0,string) "" "" [hoai_lead] }', '{ hoai_refuse account $expect_out(0,string) }')
+  const refused = block.replace('{ hoai_answer account $expect_out(0,string) [hoai_lead] }', '{ hoai_refuse account $expect_out(0,string) }')
   assert.notEqual(refused, block)
   assert.throws(() => readGateRules(refused), /answers the account screen/)
   const noLive = block.replaceAll('{ hoai_saw_live }', '{ set hoai_outcome live }')
   assert.notEqual(noLive, block)
   assert.throws(() => readGateRules(noLive), /live/)
+  // Nor is one that never reads a screen with a footer by its rows: it would answer no start up gate at all.
+  const unread = block.replace('{ hoai_asked $expect_out(1,string) }', '{ hoai_unnamed $expect_out(1,string) }')
+  assert.notEqual(unread, block)
+  assert.throws(() => readGateRules(unread), /reads a screen with a footer by its rows/)
 })
 
 test('the account and copy jobs\' words are every word the account rule compares a row with, read from its own procs', () => {
@@ -153,22 +153,34 @@ test('the account and copy jobs\' words are every word the account rule compares
   assert.ok(moved.includes('Switch login') && !moved.includes('Change login'))
 })
 
-test('the old chat questions come from the gate block\'s own table, and the resume job looks up every row the rule reads whole', () => {
-  assert.deepEqual(readOldChats(block), [
-    { name: 'resume', heading: String.raw`^This session is .+ old and .+ tokens\.$`, keep: '1. Resume from summary (instant, recommended)', next: '2. Resume full session as-is', about: '' },
-    { name: 'conversation', heading: String.raw`^Resume this conversation\?$`, keep: '1. Resume', next: '2. Start a new conversation', about: 'Claude can look this one up if you refer to it later' },
-    { name: 'resume', heading: '^Resuming the full session will consume ', keep: '1. Resume from summary (recommended)', next: '2. Resume full session as-is', about: '' },
+test('the questions answered by their rows come from the gate block\'s own table, and the channels and resume jobs look up every row the rule reads whole', () => {
+  const files = 'Files here can run code'
+  const noMoney = '(?i)^(?!.*(?:credit|charge))'
+  assert.deepEqual(readQuestions(block), [
+    { name: 'channels', heading: '^WARNING: Loading development channels$', prose: '', first: '1. I am using this for local development', second: '2. Exit', about: '', enter: 'first' },
+    { name: 'bypass', heading: '^WARNING: Claude Code running in Bypass Permissions mode$', prose: '', first: 'No, exit', second: 'Yes, I accept', about: '', enter: 'second' },
+    { name: 'trust', heading: String.raw`^Trust this folder\?$`, prose: files, first: 'No, exit', second: 'Yes, I trust this folder', about: '', enter: 'second' },
+    { name: 'trust', heading: String.raw`^Trust this repository\?$`, prose: files, first: 'No, exit', second: 'Yes, I trust this repository', about: '', enter: 'second' },
+    { name: 'trust', heading: String.raw`^Trust this repository and your home folder\?$`, prose: files, first: 'No, exit', second: 'Yes, I trust this repository and my home folder', about: '', enter: 'second' },
+    { name: 'trust', heading: String.raw`^Quick safety check: Is this a project you (?:created or one you )?trust\?`, prose: '', first: 'No, exit', second: 'Yes, I trust this folder', about: '', enter: 'second' },
+    { name: 'trust', heading: String.raw`^Quick safety check: Is this a project you (?:created or one you )?trust\?`, prose: '', first: 'No, exit', second: 'Yes, I trust this folder and its repository', about: '', enter: 'second' },
+    { name: 'resume', heading: String.raw`^This session is .+ old and .+ tokens\.$`, prose: noMoney, first: '1. Resume from summary (instant, recommended)', second: '2. Resume full session as-is', about: '', enter: 'first' },
+    { name: 'conversation', heading: String.raw`^Resume this conversation\?$`, prose: noMoney, first: '1. Resume', second: '2. Start a new conversation', about: 'Claude can look this one up if you refer to it later', enter: 'first' },
+    { name: 'resume', heading: '^Resuming the full session will consume ', prose: noMoney, first: '1. Resume from summary (recommended)', second: '2. Resume full session as-is', about: '', enter: 'first' },
   ])
-  const words = (s: { block: string }) => wordsJobs(s).find((j: { id: string }) => j.id === 'resume').fragments.map((f: string[]) => f[0])
-  for (const row of ['Resume this conversation?', 'Resume', 'Start a new conversation', 'Claude can look this one up if you refer to it later', 'Resume from summary (instant, recommended)', 'Resume full session as-is']) assert.ok(words(sources()).includes(row), row)
+  const words = (id: string, s: { block: string; win32Gate: string }) => wordsJobs(s).find((j: { id: string }) => j.id === id).fragments.map((f: string[]) => f[0])
+  for (const row of ['Resume this conversation?', 'Resume', 'Start a new conversation', 'Claude can look this one up if you refer to it later', 'Resume from summary (instant, recommended)', 'Resume full session as-is']) assert.ok(words('resume', sources()).includes(row))
   // The older words of the summary question are not in today's Claude Code, so nobody looks for them there.
-  assert.ok(!words(sources()).includes('Resume from summary (recommended)'))
+  assert.ok(!words('resume', sources()).includes('Resume from summary (recommended)'))
+  // The channels job's words are the block's rows, and then the Windows helper's marker.
+  assert.deepEqual(words('channels', sources()), ['Enter to confirm', 'WARNING: Loading development channels', 'I am using this for local development', 'Exit', 'Loading development channels'])
   // A row the rule reads differently is looked up differently, and a block without the table is not one this check knows.
   const reworded = { ...sources(), block: block.replace('{2. Start a new conversation}', '{2. Begin again}') }
   assert.notEqual(reworded.block, block)
-  assert.ok(words(reworded).includes('Begin again') && !words(reworded).includes('Start a new conversation'))
-  assert.throws(() => readOldChats(block.replace('set hoai_old_chats {', 'set hoai_old_chat_rows {')), /no table of the old chat questions/)
-  assert.throws(() => readOldChats(block.replace('{1. Resume} ', '{} ')), /conversation has no heading and two rows/)
+  assert.ok(words('resume', reworded).includes('Begin again') && !words('resume', reworded).includes('Start a new conversation'))
+  assert.throws(() => readQuestions(block.replace('set hoai_questions {', 'set hoai_question_rows {')), /no table of the questions it answers/)
+  assert.throws(() => readQuestions(block.replace('{1. Resume} ', '{} ')), /conversation has no heading, two options and the one Enter goes to/)
+  assert.throws(() => readQuestions(block.replaceAll('\n  bypass  ', '\n  bypas_  ')), /does not know the question bypass/)
 })
 
 test('the limit screen, the transcript envelope, the Windows gate marker and the status keys come from their own files', () => {
@@ -286,11 +298,11 @@ test('the block\'s own procs and main loop name the recorded screens as the bloc
   assert.deepEqual([rows[1].first, rows[1].gate], ['refuse', 'login'])
   // The words never recorded ("Started as another account") still go to the account rule, which reads the rows.
   assert.deepEqual([rows[2].first, rows[2].gate], ['answer', 'account'])
-  assert.deepEqual([rows[3].first, rows[3].gate, rows[3].readable], ['answer', 'channels', '1'])
+  assert.deepEqual([rows[3].first, rows[3].gate, rows[3].state, rows[3].enter], ['answer', 'channels', 'yes', 'first'])
   // A live word goes to the block's own hoai_saw_live, and what it keeps of the screen is what decides signed out.
   assert.deepEqual([rows[4].first, rows[4].live, rows[4].signedout], ['live', '1', '0'])
   assert.deepEqual([rows[5].first, rows[5].signedout], ['live', '1'])
-  assert.deepEqual([rows[6].first, rows[6].gate, rows[6].readable, rows[6].selected], ['answer', 'trust', '1', 'avoid'])
+  assert.deepEqual([rows[6].first, rows[6].gate, rows[6].state, rows[6].enter], ['answer', 'trust', 'yes', 'second'])
   assert.deepEqual([rows[7].first, rows[7].signedout], ['live', '0'])
   assert.deepEqual([rows[8].first, rows[8].signedout], ['live', '0'])
   // The verdict each paint job gives on such a row.
@@ -400,11 +412,15 @@ test('a POSIX paint at a time holds what the stream held by then', () => {
 })
 
 test('a screen the block does not take is red with what the block saw, not green', () => {
-  const row = { first: 'unrecognised', gate: '', readable: '0', selected: 'unknown', number: '', named: 'unknown', live: '0', signedout: '0', words: 'Choose the text stile' }
+  const row = { first: 'unrecognised', gate: '-', state: '-', enter: '-', named: 'unknown', live: '0', signedout: '0', words: 'Choose the text stile' }
   const v = screenVerdict('theme', row)
   assert.equal(v.ok, false)
   assert.match(v.why, /Choose the text stile/)
-  assert.equal(screenVerdict('trust', { ...row, first: 'answer', gate: 'trust', readable: '0' }).ok, false)
+  // Its heading is there and its rows read otherwise: the block presses nothing, and the job says so.
+  const trust = { ...row, first: 'answer', gate: 'trust', state: 'no', words: 'Trust this folder? No, exit Yes, and every folder below' }
+  assert.deepEqual(screenVerdict('trust', trust), { ok: false, why: 'the gate block does not know the rows of the trust screen, so it presses nothing there; on screen: "Trust this folder? No, exit Yes, and every folder below"', plain: undefined })
+  assert.deepEqual(screenVerdict('trust', { ...trust, state: 'yes', enter: 'second' }), { ok: true, why: 'the gate block would press Down, then Enter' })
+  assert.equal(screenVerdict('trust', { ...trust, gate: 'bypass', state: 'yes', enter: 'second' }).ok, false)
 })
 
 // -- the account question, replayed -------------------------------------------------------------------------------
@@ -440,7 +456,7 @@ const ACCOUNT_FAULTS: [string, string, string, RegExp | null, RegExp][] = [
   ['Enter on Change login', WANT, 'set want [expr {$gate eq "account" ? 1 : 0}]', /picks "Change login" on the account screen/, /picks "Change login"/],
   ["Enter on Continue, and don't ask again", WANT, 'set want [expr {$gate eq "account" ? 3 : 0}]', /picks "Continue, and don't ask again" on the account screen/, /Continue, and don't ask again/],
   ['Enter on Go Back', WANT, 'set want [expr {$gate eq "account" ? 2 : 1}]', null, /picks "Go Back" on the screen that confirms the copy/],
-  ['the account screen refused again', '{ hoai_answer account $expect_out(0,string) "" "" [hoai_lead] }', '{ hoai_refuse account $expect_out(0,string) }', /did not answer the account screen/, /did not answer the account screen/],
+  ['the account screen refused again', '{ hoai_answer account $expect_out(0,string) [hoai_lead] }', '{ hoai_refuse account $expect_out(0,string) }', /did not answer the account screen/, /did not answer the account screen/],
   ['the copy never confirmed', 'if {$gate eq "copy" && $led eq ""} { return unknown }', 'if {$gate eq "copy"} { return unknown }', null, /did not confirm the copy/],
 ]
 
@@ -1101,8 +1117,8 @@ async function fakeGate(screens: string[]) {
   return screens.map((s) =>
     /Select login method/.test(s) ? { first: 'refuse', gate: 'login', words: s } :
     /Choose the text style/.test(s) ? { first: 'refuse', gate: 'theme', words: s } :
-    /trust/.test(s) ? { first: 'answer', gate: 'trust', readable: '1', selected: 'avoid', number: '-', order: 'avoid', words: s } :
-    /Bypass/.test(s) ? { first: 'answer', gate: 'bypass', readable: '1', selected: 'avoid', number: '-', order: 'avoid', words: s } :
+    /trust/.test(s) ? { first: 'answer', gate: 'trust', state: 'yes', enter: 'second', words: s } :
+    /Bypass/.test(s) ? { first: 'answer', gate: 'bypass', state: 'yes', enter: 'second', words: s } :
     { first: 'live', gate: '-', live: '1', signedout: '1', words: s })
 }
 

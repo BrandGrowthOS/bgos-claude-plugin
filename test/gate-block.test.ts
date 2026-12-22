@@ -27,7 +27,8 @@ import { fileURLToPath } from 'node:url'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { expectBin, tclshBin } from './helpers/gate-expect'
-import { oldChatFrames } from './helpers/old-chat-frames'
+import { chatsAbove, hostileFrames } from './helpers/hostile-frames'
+import { drawn, oldChatFrames, type Frame } from './helpers/old-chat-frames'
 import { scratchDir } from './helpers/scratch-dirs'
 import * as checkModule from '../scripts/helper-check.mjs'
 import * as questionsModule from '../scripts/helper-check-questions.mjs'
@@ -52,10 +53,10 @@ test('gate block: every send lives inside hoai_answer, so no key is sent to a sc
   const outside = code.slice(0, procStart) + code.slice(procEnd)
   assert.doesNotMatch(outside, /\bsend\b/, 'a send outside hoai_answer is a key pressed without reading the screen')
   const inside = code.slice(procStart, procEnd)
-  assert.equal(
-    (inside.match(/\bsend\b/g) ?? []).length,
-    6,
-    'exactly the Down, the Enter and the wanted option\'s number, on the account screens the arrow toward the wanted row and its Enter, and the one Enter on an old chat question',
+  assert.deepEqual(
+    inside.match(/\bsend\b.*/g),
+    ['send -- "\\x1b\\[B"', 'send -- "\\r"', 'send -- [expr {$at > $want ? "\\x1b\\[A" : "\\x1b\\[B"}]', 'send -- "\\r"'],
+    'exactly the row rule\'s Down and its Enter, and on the account screens the arrow toward the wanted row and its Enter: an arrow or an Enter, never a digit',
   )
 })
 
@@ -63,7 +64,7 @@ test('account rule: on the account screens a key goes only to a planned screen, 
   const answer = code.slice(code.indexOf('proc hoai_answer'), code.indexOf('\n}\n', code.indexOf('proc hoai_answer')))
   const branch = answer.slice(answer.indexOf('if {$gate eq "account" || $gate eq "copy"} {'))
   assert.ok(branch.length < answer.length, 'the account branch is in hoai_answer')
-  const body = branch.slice(0, branch.indexOf('\n  }\n') + 1)
+  const body = branch.slice(0, `${branch}\n`.indexOf('\n  }\n') + 1)
   // everything read since the screen began is kept, through a quiet second, and read whole before any key
   const kept = body.indexOf('append hoai_account_raw $hoai_pending $lead $body')
   assert.ok(kept >= 0 && kept < body.indexOf('hoai_wait_quiet'))
@@ -91,10 +92,10 @@ test('gate block: the timeout and the unrecognised-screen branches never send', 
   assert.ok(timeoutLines.length >= 1)
   for (const line of timeoutLines) assert.doesNotMatch(line, /send/, line)
   const catchAll = lines.filter((line) => /-re "\(\.\*\)\$\{hoai_footer\}"/.test(line))
-  assert.equal(catchAll.length, 1, 'one catch-all for a gate no rule recognises')
+  assert.equal(catchAll.length, 1, 'one rule for every screen with a gate\'s footer')
   assert.doesNotMatch(catchAll[0]!, /send|hoai_answer/, catchAll[0])
-  assert.match(catchAll[0]!, /hoai_unrecognised/)
-  const proc = code.slice(code.indexOf('proc hoai_unrecognised'), code.indexOf('while {$hoai_outcome eq ""}'))
+  assert.match(catchAll[0]!, /hoai_asked/)
+  const proc = code.slice(code.indexOf('proc hoai_asked'), code.indexOf('while {$hoai_outcome eq ""}'))
   assert.doesNotMatch(proc, /\bsend\b/)
   assert.match(proc, /gate-unrecognised/)
 })
@@ -105,9 +106,6 @@ test('gate block: a gate is its FOOTER phrase, not the bare word, and the match 
   // the supervisor called that an unanswerable gate and killed a healthy agent.
   assert.match(code, /set hoai_footer "\\\[Ee\\\]nter\$\{hoai_gap\}to\$\{hoai_gap\}confirm"/)
   assert.doesNotMatch(code, /\)confirm\}/, 'no rule may key on the bare word any more')
-  for (const gate of ['safety', 'Bypass', 'development\\$\\{hoai_gap\\}channels']) {
-    assert.match(code, new RegExp(`-re "${gate}\\(\\.\\*\\?\\)\\$\\{hoai_footer\\}"`), gate)
-  }
   // The default buffer is 2000 bytes; a long paint pushed the gate word out before its footer arrived.
   assert.match(code, /^match_max 100000$/m)
   // Signed out is the PHRASE with gaps. The supervisor exits on it, and "/login" alone shows up in tips.
@@ -115,20 +113,50 @@ test('gate block: a gate is its FOOTER phrase, not the bare word, and the match 
   assert.doesNotMatch(code, /-re \{\/login\}/)
 })
 
-test('gate block: the Down arrow is sent only while the selection marker is NOT on the wanted option', () => {
-  // The state is read off the screen (the option that follows the LAST marker),
-  // never assumed, so a future Claude Code that lists "Yes" first gets Enter
-  // alone instead of Down then Enter, which would select "No, exit".
-  assert.match(code, /if \{\$state eq "avoid"\} \{[\s\S]{0,260}?send -- "\\x1b\\\[B"/)
-  assert.match(code, /proc hoai_selected \{text want avoid\}/)
-  assert.match(code, /foreach hit \[regexp -all -inline -indices -- \$hoai_mark \$text\] \{ set last/, 'the LAST marker wins: a repaint supersedes the first paint')
-  // BOTH option words must be on the screen before any key goes out.
-  // (gatefix1: or, with the selection unreadable, the wanted option's NUMBER must be readable.)
-  assert.match(code, /set readable \[expr \{\[string first \$want \$body\] >= 0 && \[string first \$avoid \$body\] >= 0\}\]/)
-  assert.match(code, /if \{!\$readable\} \{\s*\n(?:\s*#.*\n)*\s*set hoai_outcome "gate-unreadable:\$gate"/)
-  assert.match(code, /if \{\$state eq "unknown" && \$number ne ""\} \{/)
-  // A selection that will not move is a named outcome, not an endless loop of Downs.
-  assert.match(code, /if \{\$downs >= 4\} \{\s*\n\s*set hoai_outcome "gate-selection-stuck:\$gate"/)
+test('gate block: no word starts a rule that sends a key: the main loop knows a live session, the account screens, the two it refuses and a footer, and reads the rest by its rows', () => {
+  // Until 0.92.75 "safety", "Bypass" and "development channels" each had a pattern that ran from that word, wherever it
+  // stood, to the next footer of any screen, and the key came from a word of each option in between.
+  const loop = code.slice(code.indexOf('while {$hoai_outcome eq ""} {'), code.indexOf('eof {', code.indexOf('while {$hoai_outcome eq ""} {')))
+  assert.deepEqual(
+    [...loop.matchAll(/-re (?:"((?:[^"\\]|\\.)*)"|(\{[a-z]+\}))\s+\{ (.*?) \}\s*$/gm)].map((m) => `${m[1] ?? m[2]} => ${m[3]}`),
+    [
+      '{experimental} => hoai_saw_live',
+      '{connecting} => hoai_saw_live',
+      'bypass${hoai_gap}permissions${hoai_gap}on => hoai_saw_live',
+      '${hoai_account_words}.* => hoai_answer account $expect_out(0,string) [hoai_lead]',
+      '${hoai_copy_words}.* => hoai_answer copy    $expect_out(0,string) [hoai_lead]',
+      '${hoai_login_words}.* => hoai_refuse login   $expect_out(0,string)',
+      '${hoai_theme_words}.* => hoai_refuse theme   $expect_out(0,string)',
+      '(.*)${hoai_footer} => hoai_asked $expect_out(1,string)',
+      '(.*${hoai_press}.*) => hoai_asked $expect_out(1,string)',
+    ],
+  )
+  // hoai_asked reads the rows, and hands on only a question whose heading and footer stand there.
+  const asked = code.slice(code.indexOf('proc hoai_asked'), code.indexOf('\n}\n', code.indexOf('proc hoai_asked')))
+  assert.match(asked, /lassign \[hoai_question \$raw\] name state\n\s*if \{\$name ne "" && \$state ne "wait"\} \{ hoai_answer \$name \$raw \} else \{ hoai_unnamed \$body \}/)
+  assert.doesNotMatch(code, /hoai_selected|hoai_option_number|string first \$want|string first \$avoid/, 'no key by a word of an option, its number or the order of paint')
+})
+
+test('gate block: the row rule sends its one Down only on a question that reads as recorded, and its Enter only once the whole of it reads the same with the marker moved', () => {
+  const answer = code.slice(code.indexOf('proc hoai_answer'), code.indexOf('\n}\n', code.indexOf('proc hoai_answer')))
+  const rule = answer.slice(answer.indexOf('if {$gate ne "account" && $gate ne "copy"} {'), answer.indexOf('if {$gate eq "account" || $gate eq "copy"} {'))
+  assert.ok(rule.length > 0 && rule.length < answer.length)
+  const at = (text: string) => {
+    assert.equal(rule.split(text).length, 2, text)
+    return rule.indexOf(text)
+  }
+  // settle, read, stop on anything but `yes`, and only then a key
+  assert.ok(at('hoai_wait_quiet') < at('lassign [$known $body] gate state rows enter'))
+  assert.match(rule, /if \{\$gate eq ""\} \{[\s\S]*?\n\s*return\n\s*\}\n\s*if \{\$state ne "yes" \|\| [^\n]+\} \{[\s\S]*?\n\s*return\n\s*\}\n/)
+  assert.ok(at('if {$state ne "yes" ||') < at('send -- "\\x1b\\[B"'))
+  // the Down: only where the second option is the wanted one, four at most, and nothing sent while one is on its way
+  assert.match(rule, /while \{\$enter eq "second" && \$state ne "moved"\} \{\n\s*set until 0\n\s*if \{\[incr downs\] <= 4\} \{\n\s*send -- "\\x1b\\\[B"\n\s*set until \[expr \{\[clock seconds\] \+ 15\}\]\n\s*\}/)
+  const wait = rule.slice(at('while {$state eq ""} {'), at('append body $painted'))
+  assert.doesNotMatch(wait, /\bsend\b/)
+  assert.match(wait, /set hoai_outcome "gate-selection-stuck:\$gate"/)
+  // what ends that wait: this very question, the marker read on its second option, or painted on the first one anew
+  assert.match(wait, /lassign \[\$known "\$body\$painted"\] up now\n[\s\S]*?\n\s*if \{\$up eq \$gate && \(\$now eq "moved" \|\| \(\$now eq "yes" && \[regexp -- \$hoai_mark \$painted\]\)\)\} \{ set state \$now \}/)
+  assert.ok(rule.lastIndexOf('send -- "\\r"') > at('append body $painted'))
 })
 
 test('gate block: no key goes out until the screen has been quiet, and the supervisor can ask for longer', () => {
@@ -148,13 +176,6 @@ test('gate block: each gate is answered at most once, so a word in the live bann
   // Enters into a live session before this guard existed.
   assert.match(code, /lsearch -exact \$hoai_answered \$gate/)
   assert.match(code, /gate-repeated:\$gate/)
-})
-
-test('gate block: the option words are unique to the options, never words the prose above them uses', () => {
-  // dev-channels prose says "for local channel development": keying on "local" would read the prose.
-  assert.match(code, /hoai_answer channels \$expect_out\(1,string\) "using"\s+"Exit"/)
-  assert.match(code, /hoai_answer trust\s+\$expect_out\(1,string\) "Yes"\s+"exit"/)
-  assert.match(code, /hoai_answer bypass\s+\$expect_out\(1,string\) "Yes"\s+"exit"/)
 })
 
 test('gate block: the live footer is matched as words with escapes allowed between them', () => {
@@ -238,14 +259,14 @@ const GATES = {
   // 2.1.352 (test/fixtures/gate-paints.json account-2.1.352), the layout the other gates use. Enter
   // on Copy to <login> and continue paints the confirm screen (next), whose marker starts below
   // Continue (sel). Up moves the marker too.
-  'account-copy':       { head: ACCOUNT_HEAD, opts: ACCOUNT_OPTS, want: 2, next: 'copy', grid: true, foot: ' enter to confirm \\u00b7 esc to exit' },
-  'account-on-dontask': { head: ACCOUNT_HEAD, opts: ACCOUNT_OPTS, want: 2, sel: 3, next: 'copy', grid: true, foot: ' enter to confirm \\u00b7 esc to exit' },
-  'account-copy-other': { head: ACCOUNT_HEAD, opts: ACCOUNT_OPTS, want: 2, next: 'copy-other', grid: true, foot: ' enter to confirm \\u00b7 esc to exit' },
+  'account-copy':       { head: ACCOUNT_HEAD, opts: ACCOUNT_OPTS, want: 2, next: 'copy', foot: ' enter to confirm \\u00b7 esc to exit' },
+  'account-on-dontask': { head: ACCOUNT_HEAD, opts: ACCOUNT_OPTS, want: 2, sel: 3, next: 'copy', foot: ' enter to confirm \\u00b7 esc to exit' },
+  'account-copy-other': { head: ACCOUNT_HEAD, opts: ACCOUNT_OPTS, want: 2, next: 'copy-other', foot: ' enter to confirm \\u00b7 esc to exit' },
   // the form that says "your current account" (gate-paints.json account-your-current): its three rows
-  'account-current':    { head: ACCOUNT_HEAD.replace('owner-b@example.com', 'your current account'), opts: ACCOUNT_OPTS.slice(0, 2).concat('Copy to your current account and continue'), want: 2, next: 'copy-current', grid: true, foot: ' enter to confirm \\u00b7 esc to exit' },
-  'copy-current':       { head: COPY_HEAD('your current account'), opts: ['Continue', 'Go Back'], want: 0, sel: 1, grid: true, foot: ' enter to confirm \\u00b7 esc to cancel' },
-  'copy':               { head: COPY_HEAD('owner-b@example.com'), opts: ['Continue', 'Go Back'], want: 0, sel: 1, grid: true, foot: ' enter to confirm \\u00b7 esc to cancel' },
-  'copy-other':         { head: COPY_HEAD('owner-c@example.com'), opts: ['Continue', 'Go Back'], want: 0, sel: 1, grid: true, foot: ' enter to confirm \\u00b7 esc to cancel' },
+  'account-current':    { head: ACCOUNT_HEAD.replace('owner-b@example.com', 'your current account'), opts: ACCOUNT_OPTS.slice(0, 2).concat('Copy to your current account and continue'), want: 2, next: 'copy-current', foot: ' enter to confirm \\u00b7 esc to exit' },
+  'copy-current':       { head: COPY_HEAD('your current account'), opts: ['Continue', 'Go Back'], want: 0, sel: 1, foot: ' enter to confirm \\u00b7 esc to cancel' },
+  'copy':               { head: COPY_HEAD('owner-b@example.com'), opts: ['Continue', 'Go Back'], want: 0, sel: 1, foot: ' enter to confirm \\u00b7 esc to cancel' },
+  'copy-other':         { head: COPY_HEAD('owner-c@example.com'), opts: ['Continue', 'Go Back'], want: 0, sel: 1, foot: ' enter to confirm \\u00b7 esc to cancel' },
 }
 if (mode === 'dies') process.exit(0)
 // a claude too old for the launch flag: it prints this and exits 1 at once (board row 84296679)
@@ -254,11 +275,10 @@ const LIVE = '\\r\\n\\x1b[3G\\x1b[6Gbypass\\x1b[13Gpermissions\\x1b[25Gon\\r\\n'
 let gate = GATES[mode]
 let sel = gate?.sel ?? 0, downs = 0, got = Buffer.alloc(0)
 const lines = () => gate.opts.map((o, i) => ' ' + (i === sel ? M : ' ') + ' ' + o).join('\\r\\n')
-const up = () => '\\x1b[' + gate.opts.length + 'A'
 const paintGate = () => process.stdout.write(gate.head + '\\r\\n' + lines() + '\\r\\n' + (gate.foot ?? ' Enter to confirm') + '\\r\\n')
-// The account screens are read as a terminal shows them (the grid): their repaint goes back over the
-// options AND the footer under them, and ends where the first paint did, as a terminal would show it.
-const repaint = () => gate.grid ? '\\x1b[' + (gate.opts.length + 1) + 'A' + lines() + '\\r\\n' + gate.foot + '\\r\\n' : up() + lines() + '\\r\\n'
+// Every screen is read as a terminal shows it: a repaint goes back over the options AND the footer
+// under them, and ends where the first paint did.
+const repaint = () => '\\x1b[' + (gate.opts.length + 1) + 'A' + lines() + '\\r\\n' + (gate.foot ?? ' Enter to confirm') + '\\r\\n'
 const save = () => fs.writeFileSync(keyFile, got.toString('hex') || 'none')
 if (process.stdin.isTTY) process.stdin.setRawMode(true)
 let enters = 0
@@ -281,7 +301,7 @@ process.stdin.on('data', (d) => {
     if (gate.repaintMs === undefined) process.stdout.write(repaint())
     else if (gate.repaintMs !== null) { const drawn = repaint(); setTimeout(() => process.stdout.write(drawn), gate.repaintMs) }
     // a VISIBLE reset: the marker goes back to the declining option once, with no key pressed
-    if (mode === 'trust-reset' && downs === 1) setTimeout(() => { sel = 0; process.stdout.write(up() + lines() + '\\r\\n') }, 300)
+    if (mode === 'trust-reset' && downs === 1) setTimeout(() => { sel = 0; process.stdout.write(repaint()) }, 300)
   }
   if (gate && text.includes('\\x1b[A')) {
     sel = (sel + gate.opts.length - 1) % gate.opts.length
@@ -428,19 +448,13 @@ test('behaviour: a gate whose DECLINING option is first gets Down then Enter', S
   assert.deepEqual([bypass.outcome, bypass.answered, bypass.keys], ['live', 'bypass', DOWN_ENTER])
 })
 
-test('behaviour: the same gate with the WANTED option first gets Enter alone', SLOW, async () => {
+test('behaviour: the dev-channels gate gets Enter as painted today; a gate with its options the other way round was never recorded: no key, and it is named', SLOW, async () => {
   if (!expectBin) return requireExpect()
-  const flipped = await runBlock('trust-yes-first')
-  assert.deepEqual([flipped.outcome, flipped.answered, flipped.keys], ['live', 'trust', ENTER])
-})
-
-test('behaviour: the dev-channels gate gets Enter as painted today, and Down then Enter if the order ever flips', SLOW, async () => {
-  if (!expectBin) return requireExpect()
-  const [today, flipped] = await Promise.all([runBlock('channels'), runBlock('channels-flipped')])
+  const [today, flipped, trust] = await Promise.all([runBlock('channels'), runBlock('channels-flipped'), runBlock('trust-yes-first')])
   assert.deepEqual([today.outcome, today.answered, today.keys], ['live', 'channels', ENTER])
-  // The prose above the options says "local", so a rule keyed on that word would
-  // read the prose, call the wanted option first, and press Enter on "Exit".
-  assert.deepEqual([flipped.outcome, flipped.answered, flipped.keys], ['live', 'channels', DOWN_ENTER])
+  // Until 0.92.75 the key was worked out from a word of each option, wherever they stood.
+  assert.deepEqual([flipped.outcome, flipped.answered, flipped.keys], ['gate-unreadable:channels', '', NOTHING])
+  assert.deepEqual([trust.outcome, trust.answered, trust.keys], ['gate-unreadable:trust', '', NOTHING])
 })
 
 test('behaviour: the lowercase footer of Claude Code 2.1.341 ("enter to confirm") is still read as a gate', SLOW, async () => {
@@ -519,10 +533,10 @@ test('behaviour: a gate no rule recognises is named with its words, and NOT ONE 
   assert.match(unknown.screen, /shiny new telemetry/)
 })
 
-test('behaviour: a recognised gate whose options cannot be read is not answered either', SLOW, async () => {
+test('behaviour: a gate whose heading reads otherwise is a screen no rule knows: named with its words, not answered', SLOW, async () => {
   if (!expectBin) return requireExpect()
   const reworded = await runBlock('trust-reworded')
-  assert.equal(reworded.outcome, 'gate-unreadable:trust')
+  assert.equal(reworded.outcome, 'gate-unrecognised')
   assert.equal(reworded.keys, NOTHING)
   assert.match(reworded.screen, /vouch/)
 })
@@ -586,17 +600,9 @@ test('a future paint: a new marker glyph and option 1 reworded ("Continue withou
   assert.match(three.screen, /Learn more/)
 })
 
-test('gate block: the wanted option\'s number is only ever the number on the line its words were read on', () => {
-  // gatefix2: the missing number inference is gone. No list arithmetic, no "the one number left".
-  const proc = code.slice(code.indexOf('proc hoai_option_number'), code.indexOf('\n}\n', code.indexOf('proc hoai_option_number')))
-  assert.match(proc, /if \{\[string first \$want \$words\] >= 0\} \{ set wantN \$n \}/)
-  assert.doesNotMatch(proc, /missing|mathfunc::max|llength/, 'no number may be inferred from the other options')
-})
-
-test('recorded: with Exit numbered 1 and the other option lost, the wanted number cannot be read, so nothing is sent', SLOW, async () => {
+test('recorded: with Exit numbered 1 and the other option lost, nothing is sent', SLOW, async () => {
   if (!expectBin) return requireExpect()
-  // "1. Exit" is readable and option 2 is junk. Nothing on the screen says how many options
-  // there are, so "it must be 2" would be a guess, and a wrong digit is an Exit at once.
+  // "1. Exit" is readable and option 2 is junk: not the recorded rows.
   const flipped = await runBlock('paint:channels-clobbered-flipped')
   assert.equal(flipped.outcome, 'gate-unreadable:channels')
   assert.equal(flipped.keys, NOTHING)
@@ -658,7 +664,7 @@ test('gate block: the refused screens are matched by their own words, footer or 
   // The account screen and its confirm screen go to the account rule, which answers or refuses them
   // by their words (hoai_account_plan), footer or not.
   for (const [gate, words] of [['account', 'hoai_account_words'], ['copy', 'hoai_copy_words']]) {
-    assert.match(code, new RegExp(`-re "\\$\\{${words}\\}\\.\\*"\\s+\\{ hoai_answer ${gate}\\s+\\$expect_out\\(0,string\\) "" "" \\[hoai_lead\\] \\}`), gate)
+    assert.match(code, new RegExp(`-re "\\$\\{${words}\\}\\.\\*"\\s+\\{ hoai_answer ${gate}\\s+\\$expect_out\\(0,string\\) \\[hoai_lead\\] \\}`), gate)
   }
   assert.match(code, /set hoai_copy_words "Copy\$\{hoai_gap\}this\$\{hoai_gap\}session\$\{hoai_gap\}to"/)
   assert.match(code, /set hoai_login_words "Select\$\{hoai_gap\}login\$\{hoai_gap\}method"/)
@@ -667,31 +673,25 @@ test('gate block: the refused screens are matched by their own words, footer or 
   assert.doesNotMatch(refuse, /\bsend\b/)
   // A "Press Enter" screen goes where an unknown footer screen goes: named, never answered.
   // (Its words run through the prompt line itself: "Press Enter to continue" is part of the screen.)
-  assert.match(code, /-re "\(\.\*\$\{hoai_press\}\.\*\)"\s+\{ hoai_unrecognised \$expect_out\(1,string\) \}/)
+  assert.match(code, /-re "\(\.\*\$\{hoai_press\}\.\*\)"\s+\{ hoai_asked \$expect_out\(1,string\) \}/)
 })
 
 /**
- * The block's own word helpers (hoai_plain, hoai_has_words, hoai_prompt_name, hoai_options,
- * hoai_option_number), run under expect on raw paints: the definitions from `set hoai_gap` to the
- * end of hoai_prompt_name, and hoai_options with hoai_option_number, cut from the file this test
- * read, without the main loop. Each input is a file, so the bytes reach Tcl as written; `args` go
- * after it as Tcl words.
+ * The block's own word helpers (hoai_plain, hoai_has_words, hoai_prompt_name), run under expect on
+ * raw paints: the definitions from `set hoai_gap` to the end of hoai_prompt_name, cut from the file
+ * this test read, without the main loop. Each input is a file, so the bytes reach Tcl as written.
  */
-function runHelpers(calls: { proc: string; raw: string; args?: string }[]): Promise<string[]> {
+function runHelpers(calls: { proc: string; raw: string }[]): Promise<string[]> {
   const dir = scratchDir('hoai-gate-helpers-')
   const from = block.indexOf('set hoai_gap ')
   const procAt = block.indexOf('proc hoai_prompt_name')
   const to = block.indexOf('\n}\n', procAt) + 3
-  const optsFrom = block.indexOf('proc hoai_options')
-  const numberAt = block.indexOf('proc hoai_option_number')
-  const optsTo = block.indexOf('\n}\n', numberAt) + 3
   assert.ok(from >= 0 && procAt > from && to > procAt, 'the helpers are where this test cuts them')
-  assert.ok(optsFrom >= to && numberAt > optsFrom && optsTo > numberAt, 'the option helpers are where this test cuts them')
-  const lines = ['log_user 0', block.slice(from, to), block.slice(optsFrom, optsTo), `set out [open {${join(dir, 'out.txt')}} w]`, 'fconfigure $out -encoding utf-8']
-  calls.forEach(({ proc, raw, args }, i) => {
+  const lines = ['log_user 0', block.slice(from, to), `set out [open {${join(dir, 'out.txt')}} w]`, 'fconfigure $out -encoding utf-8']
+  calls.forEach(({ proc, raw }, i) => {
     const input = join(dir, `in${i}.txt`)
     writeFileSync(input, raw)
-    lines.push(`set f [open {${input}}]`, 'fconfigure $f -encoding utf-8', 'set raw [read $f]', 'close $f', `puts $out [${proc} $raw${args ? ` ${args}` : ''}]`)
+    lines.push(`set f [open {${input}}]`, 'fconfigure $f -encoding utf-8', 'set raw [read $f]', 'close $f', `puts $out [${proc} $raw]`)
   })
   lines.push('close $out')
   const script = join(dir, 'helpers.exp')
@@ -965,22 +965,19 @@ test('gate block: a control string holds no line break, so an unended title, a l
   if (!expectBin) return requireExpect()
   // Review rvgatefix6 finding 2: the string body took CR and LF, so an unended title, then lines
   // painted with no escape, then a bare BEL (or ST) was still one string and every line in it was
-  // gone. In the option lines the removed span joined two lines, and the wanted option's number
-  // came from a line whose own words were "Keep". A title, an OSC 8 link and a tmux passthrough
+  // gone. A title, an OSC 8 link and a tmux passthrough
   // never hold a line break, so a line break ends the body: an unended string then matches nothing.
   const WORDS = 'WARNING: Loading development channels'
   const MENU_PLAIN = 'Claude Code needs one more answer before it starts\r\n\r\n❯ 1. Continue\r\n  2. Exit\r\n'
   const out = await runHelpers([
     { proc: 'hoai_plain', raw: '\x1b]0;title\r\n' + WORDS + '\r\n\x07 end' },
     { proc: 'hoai_plain', raw: '\x1b]0;title\r\n' + WORDS + '\r\n\x1b\\ end' },
-    // the joined lines: no digit for a line whose own words were not read
-    { proc: 'hoai_option_number', raw: '  2. Keep \x1b]0;t\r\n  1. Exit\x07 I am using this\r\n', args: 'using Exit' },
     // a footerless menu painted after an unended title and a line break, then a bare BEL, is a menu
     { proc: 'hoai_prompt_name', raw: '\x1b]0;Claude Code\r\n' + MENU_PLAIN + '\x07' },
     // strings that end on their own line are still removed, the real passthrough included
     { proc: 'hoai_has_words', raw: '\x1b]0;claude\x07\x1b]8;;https://example.com\x1b\\\x1bPtmux;\x1b\x1b]11;?\x07\x1b\\' },
   ])
-  assert.deepEqual(out, [`0;title ${WORDS} end`, `0;title ${WORDS} end`, '', 'unknown', '0'])
+  assert.deepEqual(out, [`0;title ${WORDS} end`, `0;title ${WORDS} end`, 'unknown', '0'])
 })
 
 test('gate block: menus are read through the same escape pass as words, so any escape between the marker and the number is not words', async () => {
@@ -988,22 +985,17 @@ test('gate block: menus are read through the same escape pass as words, so any e
   // Review rvgatefix5 finding 3: the menu rule read the screen through round 4's narrow CSI pass,
   // so a colour written with colons, a cursor style, a charset choice, a cursor save or an OSC 8
   // link between the marker and "1." hid the menu ("" and it sat). Words and menus now share one
-  // pass (hoai_unescape), and so do the option lines a digit is read from.
+  // pass (hoai_unescape).
   const HEAD = '\x1b[2J\x1b[H Claude Code needs one choice before it starts\r\n\r\n\x1b[2G❯ '
   const TAIL = '1. Keep the old settings\x1b[39m\r\n  2. Start from new settings\r\n'
-  const CHANNELS = '\x1b[2J\x1b[H WARNING: Loading development channels\r\n\r\n\x1b[2G❯ \x1b[38:2:177:185:249m1. I am using this for local development\x1b[39m\r\n  2. Exit\r\n'
   const out = await runHelpers([
     { proc: 'hoai_prompt_name', raw: HEAD + '\x1b[38:2:177:185:249m' + TAIL },
     { proc: 'hoai_prompt_name', raw: HEAD + '\x1b[2 q' + TAIL },
     { proc: 'hoai_prompt_name', raw: HEAD + '\x1b(B' + TAIL },
     { proc: 'hoai_prompt_name', raw: HEAD + '\x1b7' + TAIL },
     { proc: 'hoai_prompt_name', raw: HEAD + '\x1b]8;;https://example.com\x1b\\' + TAIL },
-    // the option lines too: the wanted line's words are read through the colour, so its number is
-    { proc: 'hoai_option_number', raw: CHANNELS, args: 'using Exit' },
-    // and a number on no read line is still never pressed
-    { proc: 'hoai_option_number', raw: CHANNELS.replace('using', 'loading'), args: 'using Exit' },
   ])
-  assert.deepEqual(out, ['unknown', 'unknown', 'unknown', 'unknown', 'unknown', '1', ''])
+  assert.deepEqual(out, ['unknown', 'unknown', 'unknown', 'unknown', 'unknown'])
 })
 
 test('gate block: a launch that has painted no words yet is still starting, up to the first paint wait, and a silent key is the only ignored key', () => {
@@ -1014,15 +1006,6 @@ test('gate block: a launch that has painted no words yet is still starting, up t
   // hoai_pending holds words here only after a late account answer: `keyed` starts true only when it has none
   assert.match(code, /if \{\(\$keyed && !\[hoai_has_words \$all\]\) \|\| \(\[hoai_copy_out\] \? \$name eq "" : \[hoai_still_asked \$seen\]\)\} \{/)
   assert.match(code, /set hoai_why "key-ignored:\$hoai_keyed_gate"/)
-})
-
-test('gate block: the dev channels gate is "development channels" + the footer + a numbered Exit, and a digit goes out only by number', () => {
-  assert.match(code, /-re "development\$\{hoai_gap\}channels\(\.\*\?\)\$\{hoai_footer\}"/)
-  assert.doesNotMatch(code, /-re "channels\(\.\*\?\)/, 'the bare word "channels" is in the live banner and in transcripts')
-  assert.match(code, /proc hoai_option_number \{text want avoid\}/)
-  // The digit is the one hoai_option_number read; never a literal.
-  assert.match(code, /send -- \$number/)
-  assert.doesNotMatch(code, /send -- "?[0-9]"?\s*$/m)
 })
 
 test('gate block: tmux\'s replies to claude\'s terminal queries are neither echoed onto the screen nor typed into the session', () => {
@@ -2581,22 +2564,22 @@ test('trust: the folder\'s path, painted between 2.1.353\'s heading and its opti
   assert.ok(narrow.includes('/home/you/project') && !narrow.includes('Yes'), 'the recording paints no Yes')
   const unread = await runFlow({ first: 'paint', paint: named(narrow) })
   assert.deepEqual([unread.outcome, unread.answered, unread.keys, unread.pressed], ['gate-unreadable:trust', '', '', []])
-  // A marker glyph this block does not know: the options' own order decides the first key (No, exit first: Down), not a
-  // path that names Yes before them. Where that Down went cannot be read, so no Enter follows it.
+  // A marker glyph this block does not know: where the marker stands cannot be read, so no key at all, no arrow either.
   const unknownMark = (s: string) => named(s).replaceAll('\u276f', '\u25b8')
   const runs = await Promise.all(TRUST_353.map((name) => trustFlow(name, { edit: unknownMark })))
-  runs.forEach((run, i) => assert.deepEqual([...told(run), run.pressed, run.why], ['gate-unreadable:trust', 'trust', D, [], 'gate-selection-stuck:trust'], TRUST_353[i]))
+  runs.forEach((run, i) => assert.deepEqual([...told(run), run.pressed, run.why], ['gate-unreadable:trust', '', '', [], 'gate-unreadable:trust'], TRUST_353[i]))
   // The same paths under the marker it knows: Down, read on Yes, then Enter.
   const known = await Promise.all(TRUST_353.map((name) => trustFlow(name, { edit: named })))
   known.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['live', 'trust', D + E, ['Yes']], TRUST_353[i]))
 })
 
-test('trust: two screens in one read: the options read are the trust screen\'s own, never those of a screen painted after it', async () => {
+test('trust: two screens in one read: what stands on the screen is read, never a trust question that was painted before it', async () => {
   if (!tclBin) return requireExpect()
   // NOT recorded: a made up next screen whose marker stands on Yes, painted before the block has read the trust screen.
+  // Its rows are not the bypass warning's, so it gets no key: a Down for the trust question would go to it.
   const next = '\u001b[2J\u001b[H  WARNING: Claude Code running in Bypass Permissions mode\r\n\r\n  \u276f Yes, I accept\r\n    No, exit\r\n\r\n  enter to confirm \u00b7 esc to cancel\r\n'
   const runs = await Promise.all(TRUST_353.map((name) => trustFlow(name, { edit: (s) => (s.includes('Trust') ? s + next : s) })))
-  runs.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['live', 'trust', D + E, ['Yes']], TRUST_353[i]))
+  runs.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['gate-unreadable:bypass', '', '', []], TRUST_353[i]))
 })
 
 test('trust: no other trust question of 2.1.353 gets a key, nor its heading over other words: only the three the Helper answered before', async () => {
@@ -2826,8 +2809,13 @@ test('recorded: "Resume this conversation?" alone gets Enter on "1. Resume" too,
   }
 })
 
-test('recorded: the bypass warning and the folder trust prompt of 2.1.354 get Down, then Enter once the marker is READ on Yes, then the channels warning its Enter', SLOW, async () => {
+test('recorded: the bypass warning and the folder trust prompt of 2.1.354 and 2.1.355 get Down, then Enter once the marker is READ on Yes, then the channels warning its Enter, in windows of 80, 120 and 200 columns', MANY_RUNS, async () => {
   if (!tclBin) return requireExpect()
+  // A folder, a folder in a repository, and one in a home folder that is a repository: each its own words.
+  const recordedAs = (gate: string, version: string) => Object.entries(gateStarts).filter(([name, start]) => name.startsWith(`${gate}-${version}`) && start.gate === gate.split('-')[0]).map(([, start]) => start.size[0]).sort((a, b) => a! - b!)
+  for (const [gate, version, widths] of [['bypass', '2.1.354', [80, 120, 200]], ['trust', '2.1.354', [80, 120, 200]], ['bypass', '2.1.355', [80, 120, 200]], ['trust', '2.1.355', [80, 120, 200]], ['trust-repo', '2.1.355', [80, 120]], ['trust-home-repo', '2.1.355', [80, 120]]] as const) {
+    assert.deepEqual(recordedAs(gate, version), widths, `${gate} ${version}`)
+  }
   for (const [name, start] of Object.entries(gateStarts)) {
     const { keys, end } = await walkedWhole(start)
     assert.deepEqual(keys, ['down', 'enter', 'enter'], name)
@@ -2856,8 +2844,11 @@ test('old chat rule: the question is read again after its quiet second: a quote 
     const text = walk.parts[0]!.map((piece) => piece.text).join('')
     // 0.6 s after the last row, a message box and the live footer under it: the question was a quote in the old chat
     const box = `\r\n\r\n\r\n\r\n\r\n\r\n${'\u2500'.repeat(120)}\r\n\u276f\u00a0\r\n${'\u2500'.repeat(120)}\r\n  ${LIVE_WORDS}\r\n`
-    const quoted = await walked({ ...walk, keys: [], parts: [[{ t: 100, text }, { t: 700, text: box }]] })
-    assert.deepEqual([quoted.next, quoted.outcome, quoted.answered], [null, 'live', []], name)
+    // and a session that draws no line around its box: its footer alone says it is up
+    for (const session of [box, box.replaceAll('\u2500'.repeat(120), '')]) {
+      const quoted = await walked({ ...walk, keys: [], parts: [[{ t: 100, text }, { t: 700, text: session }]] })
+      assert.deepEqual([quoted.next, quoted.outcome, quoted.answered], [null, 'live', []], name)
+    }
   }
   for (const name of ['conversation-after-warning-2.1.354', 'summary-after-warning-2.1.354']) {
     const walk = assertRecorded(name)
@@ -2866,6 +2857,18 @@ test('old chat rule: the question is read again after its quiet second: a quote 
     const cut = text.lastIndexOf(heading) + heading.length
     const late = await walked({ ...walk, keys: ['enter'], parts: [walk.parts[0]!, [{ t: 100, text: text.slice(0, cut) }, { t: 3200, text: text.slice(cut) }]] })
     assert.equal(late.next, 'enter', name)
+  }
+})
+
+test('old chat rule: a trust prompt or a bypass warning that comes while a quote of the question settles, under the channels notice, is left alone as it is without the quote', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  const walk = assertRecorded('conversation-after-warning-2.1.354')
+  const warned = walk.parts[1]!.map((piece) => piece.text).join('')
+  for (const name of ['trust-2.1.355', 'bypass-2.1.355']) {
+    const gate = gateStarts[name]!.parts[0]!.map((piece) => piece.text).join('')
+    // The notice, the question whole (a quote, as it turns out), and 1.5 s later the gate under it.
+    const run = await walked({ ...walk, parts: [walk.parts[0]!, [{ t: 200, text: warned }, { t: 1700, text: `\r\n\r\n\r\n\r\n\r\n${gate}` }]], keys: ['enter'] })
+    assert.deepEqual([run.next, run.outcome, run.answered], [null, 'gate-unrecognised', ['channels']], `${name}: ${run.words}`)
   }
 })
 
@@ -2916,24 +2919,16 @@ test('recorded: the account question after the warning and its copy are answered
   assert.deepEqual([limit.next, limit.outcome, limit.answered], [null, 'live', []])
 })
 
-test('old chat rule: no word starts it, and after a word of a live session it is the only rule opened: the main loop has no pattern for the question, and one Enter is all it can send', () => {
-  const loop = code.slice(code.indexOf('while {$hoai_outcome eq ""} {'))
-  assert.doesNotMatch(loop, /conversation|Resum/, 'a pattern on its words would run from an old chat to the footer of any screen')
-  assert.deepEqual([...loop.matchAll(/hoai_answer (\S+)/g)].map((m) => m[1]).sort(), ['account', 'bypass', 'channels', 'copy', 'trust', 'trust'])
+test('old chat rule: a word of a live session opens it and the account rule, and nothing else', () => {
   const proc = (name: string) => code.slice(code.indexOf(`proc ${name} {`), code.indexOf('\n}\n', code.indexOf(`proc ${name} {`)))
   // hoai_saw_live hands the frame to the account rule or to this one, or it is the live session: it never goes back empty handed.
   const live = proc('hoai_saw_live')
   assert.deepEqual([...live.matchAll(/hoai_answer (\S+)/g)].map((m) => m[1]), ['$up', '$old'])
-  assert.match(live, /if \{\(\$state eq "yes" \|\| \$state eq "no"\) && !\[regexp "bypass\$\{hoai_gap\}permissions\$\{hoai_gap\}on" \$raw\]\} \{\n\s*hoai_answer \$old /)
+  assert.match(live, /lassign \[hoai_old_chat [^\n]+\] old state\n/)
+  assert.match(live, /if \{\(\$state eq "yes" \|\| \$state eq "no"\) && !\[regexp "bypass\$\{hoai_gap\}permissions\$\{hoai_gap\}on" \$raw\]\} \{\n\s*hoai_answer \$old "[^"\n]+" "" hoai_old_chat\n/)
   assert.match(live, /\n\s*set hoai_outcome live$/)
+  assert.match(proc('hoai_old_chat'), /lsearch -exact \{resume conversation\} \[lindex \$read 0\]\] >= 0 \? \$read : \[list "" "" \{\} ""\]/)
   assert.doesNotMatch(code, /-notransfer/, 'no frame is left in the buffer for the other rules')
-  // Its part of hoai_answer: read again after the settle, then one Enter. No arrow, no digit, no want or avoid word.
-  const answer = proc('hoai_answer')
-  const rule = answer.slice(answer.indexOf('} elseif {$gate ne "account" && $gate ne "copy"} {'), answer.indexOf('if {$gate eq "account" || $gate eq "copy"} {'))
-  assert.ok(rule.indexOf('hoai_wait_quiet') > 0 && rule.indexOf('hoai_wait_quiet') < rule.indexOf('lassign [hoai_old_chat '))
-  assert.ok(rule.indexOf('lassign [hoai_old_chat ') < rule.indexOf('send --'))
-  assert.deepEqual(rule.match(/\bsend\b.*/g), ['send -- "\\r"'])
-  assert.match(rule, /if \{\$gate eq ""\} \{[\s\S]*?\n\s*return\n\s*\}\n\s*if \{\$state ne "yes" \|\| [^\n]+\} \{[\s\S]*?\n\s*return\n\s*\}\n/)
 })
 
 test('account flow: "Resume this conversation?" painted 20 s after the warning\'s Enter, past the block\'s own wait, is named conversation in the supervised wait, and gets no key there', async () => {
@@ -2954,10 +2949,31 @@ test('old chat questions under a real expect: the recorded starts of 2.1.354 get
     const gate = question === 'summary' ? 'resume' : 'conversation'
     assert.deepEqual([runs[i]!.outcome, runs[i]!.answered, runs[i]!.keys], ['live', afterWarning ? `channels ${gate}` : gate, afterWarning ? ENTER + ENTER : ENTER], name)
   })
-  const starts = Object.entries(gateStarts)
-  const asked = await Promise.all(starts.map(([name]) => runBlock(`walk:${name}`, { paints: gateStartsPath })))
-  asked.forEach((run, i) => assert.deepEqual([run.outcome, run.answered, run.keys], ['live', `${starts[i]![1].gate} channels`, DOWN_ENTER + ENTER], starts[i]![0]))
 })
+
+test('trust and bypass under a real expect: the recorded starts of 2.1.354 and 2.1.355 get Down, Enter, then Enter on the channels warning, and go live, at 80, 120 and 200 columns', MANY_RUNS, async () => {
+  if (!expectBin) return requireExpect()
+  const starts = Object.entries(gateStarts)
+  assert.equal(starts.length, 16)
+  for (let i = 0; i < starts.length; i += 8) {
+    const some = starts.slice(i, i + 8)
+    const asked = await Promise.all(some.map(([name]) => runBlock(`walk:${name}`, { paints: gateStartsPath })))
+    asked.forEach((run, k) => assert.deepEqual([run.outcome, run.answered, run.keys], ['live', `${some[k]![1].gate} channels`, DOWN_ENTER + ENTER], some[k]![0]))
+  }
+})
+
+/** Frames under a real expect, `together` at a time (each is an expect and a node of its own): the keys each start got
+ *  beside those that were wanted. Any key but the wanted ones, or another end, makes the two differ. */
+async function underRealExpect(frames: Frame[], together: number): Promise<{ got: string[]; wanted: string[] }> {
+  const paints = join(scratchDir('hoai-gate-frames-'), 'frames.json')
+  writeFileSync(paints, JSON.stringify({ starts: Object.fromEntries(frames.map((frame, i) => [`f${i}`, frame.start])) }))
+  const got: string[] = []
+  for (let i = 0; i < frames.length; i += together) {
+    const runs = await Promise.all(frames.slice(i, i + together).map((_, k) => runBlock(`walk:f${i + k}`, { paints })))
+    runs.forEach((run, k) => got.push(`${frames[i + k]!.name}: ${run.keys} ${run.outcome} ${run.answered}`))
+  }
+  return { got, wanted: frames.map((frame) => `${frame.name}: ${ENTER.repeat(frame.answered.length) || NOTHING} ${frame.outcome} ${frame.answered.join(' ')}`) }
+}
 
 for (const [what, some] of [
   ['the question reworded, its marker elsewhere, or another screen under a quote of it, with nothing before it, gets not one key', (frame: { key: string | null; answered: string[] }) => frame.key === null && frame.answered.length === 0],
@@ -2968,16 +2984,93 @@ for (const [what, some] of [
     if (!expectBin) return requireExpect()
     const frames = oldChatFrames().filter(some)
     assert.ok(frames.length >= 15, `${frames.length} frames`)
-    const dir = scratchDir('hoai-gate-frames-')
-    const paints = join(dir, 'frames.json')
-    writeFileSync(paints, JSON.stringify({ starts: Object.fromEntries(frames.map((frame, i) => [`f${i}`, frame.start])) }))
-    const got: string[] = []
-    const wanted = frames.map((frame) => `${frame.name}: ${ENTER.repeat(frame.answered.length) || NOTHING} ${frame.outcome} ${frame.answered.join(' ')}`)
-    // eight at a time: each is an expect and a node of its own
-    for (let i = 0; i < frames.length; i += 8) {
-      const runs = await Promise.all(frames.slice(i, i + 8).map((_, k) => runBlock(`walk:f${i + k}`, { paints })))
-      runs.forEach((run, k) => got.push(`${frames[i + k]!.name}: ${run.keys} ${run.outcome} ${run.answered}`))
-    }
+    const { got, wanted } = await underRealExpect(frames, 8)
     assert.deepEqual(got, wanted)
   })
 }
+
+// -- no key to any other screen --------------------------------------------------------------------------------------
+
+/**
+ * Until 0.92.75 the folder trust, bypass and channels gates were found by a word anywhere on the screen ("safety",
+ * "Bypass", "development channels") and answered by a word of each option, by its number or by the order they are painted
+ * in. So a path that says "safety", or an old chat that says "Bypass", got a Yes for whatever question stood there:
+ * files imported from outside the folder, an API key, "don't ask again" on a command, usage credits. Now they are read
+ * as the old chat questions are, row by row. test/fixtures/hostile-screens.json holds the screens that must get nothing.
+ */
+const HOSTILE = hostileFrames()
+
+for (const frame of HOSTILE) {
+  test(`no key: ${frame.name}`, SLOW, async () => {
+    if (!tclBin) return requireExpect()
+    const { keys, end } = await walkedWhole(frame.start)
+    assert.deepEqual([...keys, end.next, end.outcome, end.answered], [...frame.start.keys, null, frame.outcome, frame.answered], end.words)
+  })
+}
+
+for (const [i, part] of ['first', 'second', 'last'].entries()) {
+  test(`no key under a real expect: the ${part} third of the screens that must get none`, MANY_RUNS, async () => {
+    if (!expectBin) return requireExpect()
+    const third = Math.ceil(HOSTILE.length / 3)
+    const frames = HOSTILE.slice(i * third, (i + 1) * third)
+    assert.ok(frames.length >= 40, `${frames.length} frames`)
+    const { got, wanted } = await underRealExpect(frames, 12)
+    assert.deepEqual(got, wanted)
+  })
+}
+
+test('a start up gate under an old chat that says another gate\'s words, or quotes one row for row, is answered by its own rows', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  const starts: [string, Walk, string[]][] = [
+    ...['bypass-2.1.355', 'trust-2.1.355'].map((name): [string, Walk, string[]] => [name, gateStarts[name]!, [gateStarts[name]!.gate, 'channels']]),
+    ['channels', checkStarts.channels!, ['channels']],
+  ]
+  // The chat that ends in a running session's own footer is that session's: no gate is looked for under it.
+  const chats = chatsAbove().filter((chat) => !/permissions\x1b\[\d+Gon/.test(chat.text))
+  assert.ok(chats.length >= 20, `${chats.length} chats`)
+  for (const [i, chat] of chats.entries()) {
+    const [name, start, answered] = starts[i % starts.length]!
+    const [first, ...rest] = start.parts
+    const { keys, end } = await walkedWhole({ ...start, parts: [[{ t: 0, text: chat.text }, ...first!], ...rest] })
+    assert.deepEqual([keys, end.next, end.outcome, end.answered], [start.keys, null, 'live', answered], `${name} under a chat that ${chat.name}`)
+  }
+})
+
+test('trust and bypass: the Enter goes out only once the whole question reads the same after the Down, its marker on Yes: another screen there, or a Yes in other words, gets none', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  const clear = '\u001b[2J\u001b[H'
+  for (const name of ['bypass-2.1.355', 'trust-2.1.355', 'trust-home-repo-2.1.355']) {
+    const start = gateStarts[name]!
+    const moved = start.parts[1]!.map((piece) => piece.text).join('')
+    const yes = start.gate === 'bypass' ? 'accept' : 'folder'
+    assert.ok(moved.includes(yes), `${name}: the Down paints the Yes row again`)
+    const after = {
+      'an MCP approval in its place, the marker on its second row': clear + drawn({ heading: 'New MCP server found in .mcp.json: made-up', options: ['1. Use this and all future MCP servers in this project', '2. Use this MCP server'], at: 1 }),
+      'usage credits in its place, its rows No and Yes': clear + drawn({ heading: 'Use extra usage?', options: ['No, exit', 'Yes, I accept'], at: 1 }),
+      '"Resume this conversation?" in its place': clear + drawn({ heading: 'Resume this conversation?', options: ['1. Resume', '2. Start a new conversation'], foot: 'enter to confirm \u00b7 esc to resume' }),
+      'the Yes row in other words': moved.replace(yes, `${yes} and buy credits`),
+      'a third row under Yes': moved + '\u001b[1B\r\u001b[5GYes, always',
+      'nothing but a title': '\u001b]0;Claude Code\u0007',
+    }
+    for (const [what, text] of Object.entries(after)) {
+      const run = await walked({ ...start, keys: ['down'], parts: [start.parts[0]!, [{ t: 30, text }]] }, 2)
+      assert.deepEqual([run.next, run.outcome, run.answered], [null, `gate-selection-stuck:${start.gate}`, [start.gate]], `${name}: ${what}: ${run.words}`)
+    }
+    // The question was a quote in an old chat, whose session comes up only after the Down: that session is live.
+    const session = `\r\n\r\n\r\n\r\n\r\n\r\n${'\u2500'.repeat(120)}\r\n\u276f\u00a0\r\n${'\u2500'.repeat(120)}\r\n  ${LIVE_WORDS}\r\n`
+    const quoted = await walked({ ...start, keys: ['down'], parts: [start.parts[0]!, [{ t: 2500, text: session }]] }, 2)
+    assert.deepEqual([quoted.next, quoted.outcome], [null, 'live'], `${name}: ${quoted.words}`)
+  }
+})
+
+test('trust and bypass: a marker painted on "No, exit" again after every Down gets four Downs and no Enter', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  for (const name of ['bypass-2.1.355', 'trust-2.1.355']) {
+    const start = gateStarts[name]!
+    const again = [{ t: 30, text: `\u001b[2J\u001b[H${start.parts[0]!.map((piece) => piece.text).join('')}` }]
+    const walk = { ...start, keys: ['down', 'down', 'down', 'down'], parts: [start.parts[0]!, again, again, again, again] }
+    for (let n = 1; n <= 4; n++) assert.equal((await walked(walk, n)).next, 'down', `${name}: Down ${n}`)
+    const end = await walked(walk, 5)
+    assert.deepEqual([end.next, end.outcome, end.answered], [null, `gate-selection-stuck:${start.gate}`, [start.gate]], `${name}: ${end.words}`)
+  }
+})

@@ -528,18 +528,17 @@ function tclWords(text) {
 
 /**
  * The gate block's screens, read from its main loop in lib/gate-block.tcl, as regex text with its gap between words
- * read as one space: the screens it refuses, the ones it answers by an option's word (with the word only the
- * wanted option carries, and the one only the declining option carries), the account screen and the screen that
- * confirms its copy (both answered by the account rule), and the words it hands to hoai_saw_live as a live
- * session. Then the signed out phrase as Tcl text, and how long the block waits for it, and the footer every question
- * ends with. The questions about an old chat are no words of the main loop: readOldChats has them.
+ * read as one space: the screens it refuses, the account screen and the screen that confirms its copy (both answered by
+ * the account rule), and the words it hands to hoai_saw_live as a live session. Then the signed out phrase as Tcl text,
+ * and how long the block waits for it, and the footer every question ends with. The questions it answers by their rows
+ * are no words of the main loop: readQuestions has them.
  */
 export function readGateRules(block) {
   const vars = tclVars(block)
   const pattern = (word) => (word.quoted ? tclSubst(word.text, vars, { hoai_gap: ' ' }) : word.text)
   const refuse = {}
-  const answer = {}
   const live = []
+  let asked = false
   let account = null
   let copy = null
   const loop = tclWords(mainLoop(block))
@@ -552,35 +551,36 @@ export function readGateRules(block) {
     else if (body[0] === 'hoai_refuse') refuse[body[1]] = re
     else if (body[0] === 'hoai_answer' && body[2] === '$expect_out(0,string)' && body[1] === 'account') account = re
     else if (body[0] === 'hoai_answer' && body[2] === '$expect_out(0,string)' && body[1] === 'copy') copy = re
-    else if (body[0] === 'hoai_answer' && body[2] === '$expect_out(1,string)') answer[body[1]] = { pattern: re, want: body[3], avoid: body[4] }
+    else if (body[0] === 'hoai_asked' && loop[i - 1].text.includes('${hoai_footer}')) asked = true
   }
   for (const gate of ['login', 'theme']) if (!refuse[gate]) throw new Error(`the gate block has no rule that refuses the ${gate} screen`)
-  for (const gate of ['trust', 'bypass', 'channels']) if (!answer[gate]) throw new Error(`the gate block has no rule that answers the ${gate} screen`)
+  if (!asked) throw new Error('the gate block has no rule that reads a screen with a footer by its rows (hoai_asked)')
   if (!account) throw new Error('the gate block has no rule that answers the account screen (hoai_answer account)')
   if (!copy) throw new Error('the gate block has no rule that answers the screen that confirms the copy (hoai_answer copy)')
   if (!live.length) throw new Error('the gate block has no rule that hands a live session to hoai_saw_live')
   const signedOut = /regexp\s+"(Not[^"]*)"\s+\$hoai_seen/.exec(block)
   if (!signedOut) throw new Error('the gate block has no signed out phrase')
   // The phrase as Tcl writes it, and as a regex with its gaps between words put in.
-  return { refuse, answer, account, copy, live, footer: tclSubst('${hoai_footer}', vars, { hoai_gap: ' ' }), signedOut: signedOut[1], signedOutPattern: tclSubst(signedOut[1], vars, {}) }
+  return { refuse, account, copy, live, footer: tclSubst('${hoai_footer}', vars, { hoai_gap: ' ' }), signedOut: signedOut[1], signedOutPattern: tclSubst(signedOut[1], vars, {}) }
 }
 
 /**
- * The two questions about an old chat as the gate block knows them (its hoai_old_chats): each its name, its heading as
- * regex text, and by their words the row Enter goes to, the row under it and that row's own description ('' for none).
- * A name that comes again is the same question in the words of an older Claude Code.
+ * The questions the gate block answers by their rows (its hoai_questions): each its name, its heading and its prose as
+ * regex text, and by their words the option under the marker when it opens (first), the one under that (second) with its
+ * description (about, '' for none), and which of the two Enter goes to. A name that comes again is the same question in
+ * other words of Claude Code's.
  */
-export function readOldChats(block) {
-  const at = block.indexOf('\nset hoai_old_chats {')
-  if (at < 0) throw new Error('the gate block has no table of the old chat questions (hoai_old_chats)')
+export function readQuestions(block) {
+  const at = block.indexOf('\nset hoai_questions {')
+  if (at < 0) throw new Error('the gate block has no table of the questions it answers (hoai_questions)')
   const cells = tclWords(braceBody(block, block.indexOf('{', at))).map((w) => w.text)
   const rows = []
-  for (let i = 0; i < cells.length; i += 5) {
-    const [name, heading, keep, next, about] = cells.slice(i, i + 5)
-    if (!heading || !/^1\. \S/.test(keep ?? '') || !/^2\. \S/.test(next ?? '') || about === undefined) throw new Error(`the gate block's old chat question ${name} has no heading and two rows`)
-    rows.push({ name, heading, keep, next, about })
+  for (let i = 0; i < cells.length; i += 7) {
+    const [name, heading, prose, first, second, about, enter] = cells.slice(i, i + 7)
+    if (!heading || !first || !second || !['first', 'second'].includes(enter)) throw new Error(`the gate block's question ${name} has no heading, two options and the one Enter goes to`)
+    rows.push({ name, heading, prose, first, second, about, enter })
   }
-  for (const name of ['resume', 'conversation']) if (!rows.some((row) => row.name === name)) throw new Error(`the gate block does not know the old chat question ${name}`)
+  for (const name of ['trust', 'bypass', 'channels', 'resume', 'conversation']) if (!rows.some((row) => row.name === name)) throw new Error(`the gate block does not know the question ${name}`)
   return rows
 }
 
@@ -697,18 +697,22 @@ export function wordsJobs(sources) {
   const gate = readGateRules(sources.block)
   const limit = readLimitRules(sources.limitScreen)
   const envelope = readEnvelopeWords(sources.watcherCheckup)
-  const answered = (g) => [...regexFragments(g.pattern), [g.want], [g.avoid]]
-  // The old chat rule presses only on these rows, read whole: without one of them it answers nothing. Each question in
-  // its first words, those of today's Claude Code.
-  const oldChats = readOldChats(sources.block).filter((q, i, all) => all.findIndex((other) => other.name === q.name) === i).flatMap((q) => [...regexFragments(q.heading), ...[q.keep, q.next, q.about].filter(Boolean).map((row) => [row.replace(/^\d\. /, '')])])
+  // The row rule presses only on these rows, read whole: without one of them it answers nothing. Each question in its
+  // first words, those of today's Claude Code.
+  const questions = readQuestions(sources.block)
+  const bare = (rows) => rows.filter(Boolean).map((row) => [row.replace(/^\d\. /, '')])
+  const rowsOf = (name) => {
+    const q = questions.find((one) => one.name === name)
+    return [...regexFragments(q.heading), ...bare([q.first, q.second, q.about])]
+  }
   // The limit job's error kind. The login kind is proven by the login expired job, on a real transcript.
   const limitKinds = envelope.kinds.filter((k) => /limit/.test(k))
   if (limitKinds.length === 0) throw new Error('lib/watcher-checkup.mjs takes no usage limit error kind')
   return [
     { id: 'account', fragments: accountRuleWords(sources.block, gate, 'account') },
     { id: 'copy', fragments: accountRuleWords(sources.block, gate, 'copy') },
-    { id: 'channels', fragments: [...answered(gate.answer.channels), [readWin32Marker(sources.win32Gate)]] },
-    { id: 'resume', fragments: [...regexFragments(gate.footer), ...oldChats] },
+    { id: 'channels', fragments: [...regexFragments(gate.footer), ...rowsOf('channels'), [readWin32Marker(sources.win32Gate)]] },
+    { id: 'resume', fragments: [...regexFragments(gate.footer), ...rowsOf('resume'), ...rowsOf('conversation')] },
     {
       id: 'limit',
       fragments: [
@@ -916,16 +920,15 @@ proc hoai_check_rules {} {
   return $rules
 }
 proc hoai_check {text} {
-  set first none; set gate -; set readable -; set selected -; set number -; set order -; set signedout -
+  set first none; set gate -; set state -; set enter -; set signedout -
   foreach rule [hoai_check_rules] {
     lassign $rule nocase pat body
     if {$nocase} {
-      set hit [regexp -nocase -indices -- $pat $text all one]
+      set hit [regexp -nocase -indices -- $pat $text all]
     } else {
-      set hit [regexp -indices -- $pat $text all one]
+      set hit [regexp -indices -- $pat $text all]
     }
     if {!$hit} { continue }
-    set group [string range $text [lindex $one 0] [lindex $one 1]]
     switch -- [lindex $body 0] {
       hoai_saw_live {
         set ::expect_out(buffer) [string range $text 0 [lindex $all 1]]
@@ -940,19 +943,13 @@ proc hoai_check {text} {
         }
       }
       hoai_refuse { set first refuse; set gate [lindex $body 1] }
-      hoai_answer {
-        set first answer; set gate [lindex $body 1]
-        if {$gate ni {account copy}} {
-          set want [lindex $body 3]; set avoid [lindex $body 4]
-          set readable [expr {[string first $want $group] >= 0 && [string first $avoid $group] >= 0}]
-          set selected [hoai_selected $group $want $avoid]
-          set number [hoai_option_number $group $want $avoid]
-          if {$number eq ""} { set number - }
-          set a [string first $avoid $group]
-          set order [expr {($a >= 0 && $a < [string first $want $group]) ? "avoid" : "want"}]
-        }
+      hoai_answer { set first answer; set gate [lindex $body 1] }
+      hoai_asked {
+        lassign [hoai_question $text] name state - enter
+        if {$name ne "" && $state ne "wait"} { set first answer; set gate $name } else { set first unrecognised }
+        if {$state eq ""} { set state - }
+        if {$enter eq ""} { set enter - }
       }
-      hoai_unrecognised { set first unrecognised }
       default { set first other }
     }
     break
@@ -961,7 +958,7 @@ proc hoai_check {text} {
   if {$named eq ""} { set named - }
   set live [hoai_is_live $text]
   set words [string map [list "\n" " " "\r" " "] [hoai_plain $text]]
-  return "first=$first gate=$gate readable=$readable selected=$selected number=$number order=$order named=$named live=$live signedout=$signedout words=$words"
+  return "first=$first gate=$gate state=$state enter=$enter named=$named live=$live signedout=$signedout words=$words"
 }
 `
 
@@ -1028,7 +1025,7 @@ function parseLines(out, first) {
     })
 }
 
-/** The driver's lines as rows: { first, gate, readable, selected, number, order, named, live, signedout, words }. */
+/** The driver's lines as rows: { first, gate, state, enter, named, live, signedout, words }. */
 export function parseDriverOutput(out) {
   return parseLines(out, 'first')
 }
@@ -1474,13 +1471,6 @@ function sawText(row) {
   return `the gate block took it as ${what}; on screen: "${clip(row.words, 140)}"`
 }
 
-function keyText(row) {
-  if (row.selected === 'avoid') return 'Down, then Enter'
-  if (row.selected === 'want') return 'Enter'
-  if (/^[1-9]$/.test(row.number)) return `the number ${row.number}`
-  return row.order === 'avoid' ? 'Down, then Enter (by the order the options are painted)' : 'Enter (by the order the options are painted)'
-}
-
 /**
  * What a painted screen means for the job that reads it (the live job reads all the output instead: liveVerdict).
  * @param {string} id
@@ -1494,8 +1484,8 @@ export function screenVerdict(id, row) {
     case 'trust':
     case 'bypass': {
       if (!(row.first === 'answer' && row.gate === id)) return bad(sawText(row))
-      if (row.readable !== '1' && !/^[1-9]$/.test(row.number)) return bad(`the gate block cannot read both of its options; on screen: "${clip(row.words, 140)}"`)
-      return ok(`the gate block would press ${keyText(row)}`)
+      if (row.state !== 'yes') return bad(`the gate block does not know the rows of the ${id} screen, so it presses nothing there; on screen: "${clip(row.words, 140)}"`)
+      return ok(`the gate block would press ${row.enter === 'second' ? 'Down, then Enter' : 'Enter'}`)
     }
     case 'preseed':
       if (row.first === 'live' || (row.first === 'answer' && row.gate === 'channels')) return ok()

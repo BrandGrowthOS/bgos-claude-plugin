@@ -20,11 +20,11 @@ type Recorded = Start & { asksAt: number }
 export type Frame = { name: string; start: Start; key: 'enter' | null; outcome: string; answered: string[] }
 
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(`../fixtures/${name}`, import.meta.url), 'utf8')).starts
-const textOf = (part: Piece[]) => part.map((piece) => piece.text).join('')
+export const textOf = (part: Piece[]) => part.map((piece) => piece.text).join('')
 
 const LINE = '\u2500'.repeat(120)
 /** One row the way Claude Code writes it: every word placed by a cursor move, from column `col` on. */
-function words(row: string, col = 3): string {
+export function words(row: string, col = 3): string {
   let at = col
   return row
     .split(' ')
@@ -35,10 +35,12 @@ function words(row: string, col = 3): string {
     })
     .join('')
 }
-const rowsOf = (rows: string[]) => rows.map((row) => `${row}\r\r\n`).join('')
-/** A question drawn as Claude Code draws them, the marker on option `at` (none: -1). */
-function drawn({ heading, prose = [], options, at = 0, foot = 'enter to confirm \u00b7 esc to cancel', mark = '\u276f' }: { heading: string; prose?: string[]; options: string[]; at?: number; foot?: string; mark?: string }): string {
-  return rowsOf([LINE, words(heading), '', ...prose.map((row) => words(row)), '', ...options.map((option, i) => `${i === at ? `\u001b[3G${mark}` : ''}${words(option, 5)}`), '', words(foot)])
+export const rowsOf = (rows: string[]) => rows.map((row) => `${row}\r\r\n`).join('')
+/** A question in words: the marker on option `at` (none: -1), a line drawn over it or not. */
+export type Drawn = { heading: string; prose?: string[]; options: string[]; at?: number; foot?: string; mark?: string; line?: boolean }
+/** It drawn as Claude Code draws them. */
+export function drawn({ heading, prose = [], options, at = 0, foot = 'enter to confirm \u00b7 esc to cancel', mark = '\u276f', line = true }: Drawn): string {
+  return rowsOf([...(line ? [LINE] : []), words(heading), '', ...prose.map((row) => words(row)), '', ...options.map((option, i) => `${i === at ? `\u001b[3G${mark}` : ''}${words(option, 5)}`), '', words(foot)])
 }
 /** A message and its answer in the old chat above a question. */
 const said = (message: string) => `\u001b[48;5;236m\u001b[38;5;248m\u276f \u001b[38;5;231m${message}\u001b[39m  \u001b[49m\r\r\n\r\r\n\u001b[38;5;231m\u25cf\u001b[3G\u001b[39mok\r\r\n\r\r\n`
@@ -125,7 +127,7 @@ export function oldChatFrames(): Frame[] {
   none('the limit menu marked on "3. Upgrade your plan" under a quote', under(sentence, drawn({ heading: 'What do you want to do?', options: ['1. Stop and wait for limit to reset', '2. Wait here, then continue automatically at 2:20am', '3. Upgrade your plan'], at: 2 })), other)
   none('an MCP approval under the whole question quoted row for row', under(rowForRow, drawn(mcp)), other)
   none('the same, its marker a glyph nobody knows', under(rowForRow, drawn({ ...mcp, mark: '\u25b8' })), other)
-  const noLine = drawn({ ...mcp, mark: '\u25b8' }).slice(LINE.length + 3)
+  const noLine = drawn({ ...mcp, mark: '\u25b8', line: false })
   none('the same, with no line drawn over it', under(rowForRow, noLine), unreadable)
   none('the same, the quote without its footer', under(rowForRow.slice(0, rowForRow.lastIndexOf(words('enter to confirm \u00b7 esc to resume'))), noLine), unreadable)
 
@@ -137,7 +139,7 @@ export function oldChatFrames(): Frame[] {
   none('a Bash permission prompt under the words of the summary question', under(summarySentence, bash('git push')), other)
   none('an MCP approval under the summary question quoted row for row', under(summaryRows, drawn(mcp)), other)
   none('a Bash permission prompt under the summary question quoted row for row', under(summaryRows, bash('git push')), other)
-  none('an MCP approval with no line drawn over it, under the words of the summary question', under(summarySentence, drawn(mcp).slice(LINE.length + 3)), other)
+  none('an MCP approval with no line drawn over it, under the words of the summary question', under(summarySentence, drawn({ ...mcp, line: false })), other)
   none('a Bash permission prompt whose own command has the words', under('', bash('git commit -m "Resuming: recommended, not as-is"')), other)
 
   // 3. After the warning only the two old chat questions are answered: every other one is left alone, as before.

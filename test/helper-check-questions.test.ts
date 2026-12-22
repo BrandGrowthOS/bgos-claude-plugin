@@ -433,8 +433,8 @@ test('the whole gate block, walked on a real start: the key it sends at each scr
 })
 
 test('a walk replays what a changed rule would do on the same screens', { skip: tclSkip, timeout: 60_000 }, async () => {
-  // A block that no longer knows the warning's answer sends nothing at it.
-  const deaf = block.replace('{ hoai_answer channels $expect_out(1,string) "using" "Exit" }', '{ hoai_answer channels $expect_out(1,string) "no such row" "Exit" }')
+  // A block that no longer knows the warning's rows sends nothing at it.
+  const deaf = block.replace('{1. I am using this for local development}', '{1. No such row}')
   assert.notEqual(deaf, block)
   const said = await walked('channels', 1, deaf)
   assert.equal(said.next, null)
