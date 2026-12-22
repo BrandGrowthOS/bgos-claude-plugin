@@ -2,7 +2,7 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.92.73
+## Unreleased
 
 After a computer restarts, every HOAI agent on it comes back by itself, even when the plugin is slow to start the first time. Claude Code gave the plugin 30 seconds, which is often too short right after a restart, and then left it out of every agent on that computer for 15 minutes. An agent started again in that time could not hear you, and HOAI tried only once more.
 
@@ -11,6 +11,16 @@ An agent HOAI starts now gives the plugin 2 minutes. When Claude Code has left t
 Restart and Fix do the same. When Claude Code still leaves the plugin out and HOAI cannot undo that, they say so in plain words and say how long to wait, and a restart asked for in that time waits until it can work. Restarts asked for by the app or an update stay at most 3 an hour. Restart also waits longer for an agent that is only slow.
 
 The Helper's log now says once which agents on the computer it does not bring back after a restart, because the server does not name them as kept running.
+
+## 0.92.73
+
+An agent that is never idle now still loads its plugin update. An update that has waited 6 hours (2 hours between 01:00 and 06:00 on that computer) restarts the agent between turns, never in the middle of one, and messages that arrive meanwhile are delivered after it.
+
+An update that has waited past its deadline is now more careful about the moment it restarts an agent. A turn that is still running a long command is never cut, however long it has been quiet. A message that arrives, or a turn that starts, while the update is getting ready now holds it, and so does a Restart someone asked for meanwhile.
+
+On a computer where the Helper keeps agents running, an update restart at the deadline now follows the same steps as the agent's own update: one agent at a time, the first one tries the new version before the others, a version that failed on this computer is never used again, and a version that does not work goes back to the one before by itself. An agent that does not answer within two minutes of such a restart holds the new version back on that computer for a day, then it is tried again; if it does not answer the second time either, the version is held there for good. An agent whose new version starts working meanwhile lets the others follow at once. An update restart no longer uses up the time the Helper needs to restart an agent that stopped answering. An agent on an older version that may still have a question open waits ten quiet minutes, as before.
+
+Pressing Restart for an agent right after an update restart that did not work now restarts it. The app used to say the agent had just been restarted.
 
 ## 0.92.72
 

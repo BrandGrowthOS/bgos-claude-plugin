@@ -509,6 +509,23 @@ test('three restarts used up: a deaf session somebody is still typing in is left
   assert.equal(pc.restarts.length, 1)
 })
 
+test('three restarts used up: somebody who starts typing while the sweep is already deciding is not cut off either', async () => {
+  const pc = computer({ plugin: () => NEVER })
+  pc.start('912', T0 - 2 * HOUR, false)
+  pc.setRecord({ state: 'failed', reason: 'x', since: 'x', target: 'channel-deaf', attempts: 3, lastRestartAt: new Date(T0 - 2 * HOUR).toISOString() })
+  const transcript = transcriptPathFor({ configDir: CONFIG, cwd: `${HOME}/agents/912`, sessionId: pinOf('912') })
+  pc.fs.writeFile(transcript, '{}\n')
+  pc.fs.touch(transcript, T0 - 2 * HOUR)
+  const stat = pc.fs.stat
+  // Quiet at the sweep's first look at the session; written to from then on.
+  pc.fs.stat = (p) => { const seen = stat(p); if (p === transcript) pc.fs.touch(transcript, pc.clock.now); return seen }
+  await pc.sweeps(20 * MIN)
+  assert.equal(pc.restarts.length, 0, pc.record().reason)
+  pc.fs.stat = stat
+  await pc.sweeps(35 * MIN)
+  assert.equal(pc.restarts.length, 1, 'once it has been quiet')
+})
+
 test('a remembered failure that cannot be taken away: no restart into it, no try spent, and the row says why; the restart comes when it ends', async () => {
   const pc = computer()
   pc.fs.writeFile(CACHE, JSON.stringify(failure(T0)))
