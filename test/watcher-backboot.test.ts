@@ -1,0 +1,685 @@
+/**
+ * The Helper's half of "every HOAI agent on a computer comes back by itself after
+ * a restart" (the launcher's half: test/hoai-core.backboot.test.ts).
+ *
+ * After a slow plugin start Claude Code skips the plugin for 15 minutes in every
+ * session on the computer. A claude started in that time is deaf without having
+ * tried, so its restart must not wait behind the Helper's limits, must take the
+ * remembered failure away first, and must not be made when it cannot. And a deaf
+ * agent whose three restarts are used up is still tried again, an hour apart.
+ *
+ * The REAL sweep and the REAL Fix and Restart jobs, over a model of one computer:
+ * files in memory, a clock the test holds, and claudes that read the shared file
+ * as the real one was measured to (2.1.353). Nothing here lists, signals or
+ * starts a real process.
+ *
+ * Run: npx tsx --test test/watcher-backboot.test.ts
+ */
+import './helpers/real-os-sentinel.ts'
+
+import { EventEmitter } from 'node:events'
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+
+import { buildLaunchRecipe } from '../lib/agent-inventory.mjs'
+import { DEAF_RETRY_CAP_MS, PLUGIN_SKIPPED_HOLD, decideDeafBudget, restartAgent } from '../lib/agent-restart.mjs'
+import { CONNECT_FAILURE_KEY } from '../lib/claude-preseed.mjs'
+import { CHANNEL_CORE_FILES } from '../lib/keepalive-plan.mjs'
+import { bundleFingerprint } from '../lib/watcher-bundle.mjs'
+import { runWatcher } from '../lib/watcher-core.mjs'
+import { keepAliveStatePath, runKeepAliveSweep, transcriptPathFor } from '../lib/watcher-keepalive.mjs'
+import { LAUNCH_ENV, superviseClaude, supervisorFileBody } from '../bin/hoai-core.mjs'
+import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
+
+const SEC = 1_000
+const MIN = 60 * SEC
+const HOUR = 60 * MIN
+const HOME = '/Users/person'
+const CONFIG = `${HOME}/.claude`
+const CACHE = `${CONFIG}/mcp-needs-auth-cache.json`
+const ROOT = `${CONFIG}/plugins/cache/hoai/hoai/0.92.73`
+/** The moment the first agent's connect failed, right after the boot. */
+const T0 = Date.parse('2026-11-21T18:57:24.000Z')
+const MACHINE_ID = '0f3b3c1e-7d3a-4d0c-9a4c-1f2e3d4c5b6a'
+const failure = (at: number) => ({ [CONNECT_FAILURE_KEY]: { timestamp: at, id: 'f00d' } })
+const pinOf = (id: string) => `8c1f0000-0000-4000-8000-000000000${id}`
+
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+/** `ps -o lstart=` for an instant, in the local zone the listing parser reads it in. */
+function lstart(ms: number) {
+  const d = new Date(ms)
+  const two = (n: number) => String(n).padStart(2, '0')
+  return `${DAYS[d.getDay()]} ${MONTHS[d.getMonth()]} ${String(d.getDate()).padStart(2, ' ')} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())} ${d.getFullYear()}`
+}
+const psLine = (pid: number, ppid: number, cmd: string, at: number) => ` ${pid} ${ppid} 501 ${lstart(at)} ${cmd}`
+
+/** `answerAt`: when its plugin answers or Claude Code gives up on it; null until it is reached. */
+type Claude = { pid: number; startedAt: number; dialAt: number; answerAt: number | null; hears: boolean | null }
+const NEVER = Number.POSITIVE_INFINITY
+const CONNECT_LIMIT = 2 * MIN
+
+/**
+ * One computer. `authority` is what restarts an agent on it: its launchd service, or the live hoai
+ * launcher that watches for the restart marker. `plugin`: how long the plugin takes to answer, by the time it is started.
+ * `real`: that launcher is the REAL one (`launch`), on the same files and the same clock.
+ */
+function computer({ ids = ['912'], authority = 'service' as 'service' | 'launcher', plugin = (() => SEC) as (at: number) => number, now = T0, real = false, reach = (() => 5 * SEC) as (at: number) => number } = {}) {
+  const launcherPid = (id: string) => (real ? process.pid : Number(`4${id}`))
+  const files: Record<string, string> = {
+    [`${CONFIG}/plugins/installed_plugins.json`]: JSON.stringify({ version: 2, plugins: { 'hoai@hoai': [{ scope: 'user', version: '0.92.73', installPath: ROOT, lastUpdated: '2026-11-20T06:00:00.000Z' }] } }),
+    [`${ROOT}/bin/bgos-agent`]: '#!/usr/bin/env bash\nprintf "%s\\n" "$SUPERVISOR_GENERATION" > "$statedir/supervisor-generation"\n',
+    ...Object.fromEntries(CHANNEL_CORE_FILES.map((rel) => [`${ROOT}/${rel}`, rel.endsWith('.json') ? '{"name":"hoai"}' : '// x\n'])),
+    [`${HOME}/.bgos-agent/watcher/credentials.json`]: JSON.stringify({ pairingId: 77, token: 'bgp_' + 'x'.repeat(32), backendUrl: 'https://api.example.test', machineId: MACHINE_ID }),
+  }
+  const dirs: string[] = []
+  for (const id of ids) {
+    const cwd = `${HOME}/agents/${id}`
+    const state = `${HOME}/.bgos-agent/${id}`
+    dirs.push(cwd)
+    files[`${HOME}/.bgos-agent/credentials-${id}.json`] = '{"pairingToken":"secret"}'
+    files[`${state}/launch.json`] = JSON.stringify(buildLaunchRecipe({ assistantId: id, cwd, argv: [], installMethod: 'marketplace', pluginRoot: ROOT, node: '/usr/local/bin/node', startedAt: 'x', pid: null }))
+    files[`${state}/session-id`] = `${pinOf(id)}\n`
+    files[`${cwd}/.bgos-agent-id`] = `${id}\n`
+    if (authority === 'service') {
+      files[`${HOME}/Library/LaunchAgents/ai.bgos.agent.${id}.plist`] = '<plist/>'
+      files[`${state}/supervisor-generation`] = '2\n'
+    } else files[`${state}/supervisor.json`] = supervisorFileBody(launcherPid(id), 'x')
+  }
+  const fs: MemoryFs = memoryFs(files, dirs)
+  fs.writeFile(`${HOME}/.bgos-agent/watcher/manifest.json`, JSON.stringify({ version: '0.92.73', fingerprint: bundleFingerprint(ROOT, fs), installedAt: 'x', pluginRoot: ROOT, files: [] }))
+  const clock = { now }
+  /** When the computer started; null: nobody can tell. */
+  const power = { bootedAt: null as number | null }
+  /** `until`: the shared file cannot be replaced; `blind`: the process list cannot be read after a restart; `brokenService`: an agent whose service cannot be started. */
+  const held = { until: 0, blind: false, brokenService: '' }
+  /** The agents the server names as kept running. */
+  const listed = { ids: ids.map(Number) }
+  const rename = fs.rename
+  fs.rename = (from, to) => {
+    if (to === CACHE && clock.now < held.until) throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+    rename(from, to)
+  }
+  const cached = () => JSON.parse(fs.readFile(CACHE) ?? '{}')
+  const claudes = new Map<string, Claude>()
+  /** Every restart that reached the agent, by the time it was made. */
+  const restarts: Array<{ id: string; at: number }> = []
+  /** Restarts asked of a service that cannot be started. */
+  const refused: number[] = []
+  let pid = 60_000
+  const start = (id: string, at = clock.now, hears: boolean | null = null) => claudes.set(id, { pid: ++pid, startedAt: at, dialAt: at + reach(at), answerAt: null, hears })
+  const beaconPath = (id: string) => `${HOME}/.bgos-plugin-state/${id}/channel-beacon.json`
+  /** What the claudes and their channels did up to now. */
+  const live = () => {
+    for (const id of ids) {
+      const marker = `${HOME}/.bgos-agent/${id}/restart-requested.json`
+      if (authority === 'launcher' && !real && fs.exists(marker)) {
+        fs.rm(marker)
+        restarts.push({ id, at: clock.now })
+        start(id)
+      }
+      const claude = claudes.get(id)
+      if (!claude) continue
+      if (claude.hears === null && claude.answerAt === null && clock.now >= claude.dialAt) {
+        const remembered = cached()[CONNECT_FAILURE_KEY]
+        if (remembered && claude.dialAt - remembered.timestamp < 15 * MIN) claude.hears = false
+        else claude.answerAt = claude.dialAt + Math.min(plugin(claude.dialAt), CONNECT_LIMIT + 1)
+      }
+      if (claude.hears === null && claude.answerAt !== null && clock.now >= claude.answerAt) {
+        const { [CONNECT_FAILURE_KEY]: _mine, ...rest } = cached()
+        claude.hears = claude.answerAt - claude.dialAt <= CONNECT_LIMIT
+        fs.writeFile(CACHE, JSON.stringify(claude.hears ? rest : { ...rest, ...failure(claude.answerAt) }))
+      }
+      if (claude.hears) {
+        fs.writeFile(beaconPath(id), JSON.stringify({ beaconAt: clock.now, pid: claude.pid + 1 }))
+        fs.touch(beaconPath(id), clock.now)
+        if (fs.exists(`${HOME}/.bgos-agent/${id}/probe-requested.json`)) {
+          fs.writeFile(`${HOME}/.bgos-plugin-state/${id}/channel-live.json`, JSON.stringify({ firstLiveAt: 'x', lastLiveAt: new Date(clock.now).toISOString(), bootedAt: new Date(claude.startedAt).toISOString() }))
+        }
+      }
+    }
+  }
+  const advance = (ms: number) => { clock.now += ms; live() }
+  const timers: Array<{ at: number; fn: () => void; off: boolean }> = []
+  /** The same, with a real launcher's own timers run at their time, and its look for the marker (on the real clock) waited for. */
+  const tick = async (ms: number) => {
+    const settle = async () => {
+      for (let i = 0; i < 25; i++) await new Promise((r) => setImmediate(r))
+      const pending = () => ids.some((id) => fs.exists(`${HOME}/.bgos-agent/${id}/restart-requested.json`))
+      for (let i = 0; i < 2_000 && pending(); i++) await new Promise((r) => setTimeout(r, 1))
+      for (let i = 0; i < 25; i++) await new Promise((r) => setImmediate(r))
+    }
+    await settle()
+    for (const end = clock.now + ms; ; ) {
+      const next = timers.filter((t) => !t.off && t.at <= end).sort((a, b) => a.at - b.at)[0]
+      clock.now = next ? Math.max(clock.now, next.at) : end
+      live()
+      if (!next) return settle()
+      next.off = true
+      next.fn()
+      await settle()
+    }
+  }
+  const pass = async (ms: number) => (real ? tick(ms) : advance(ms))
+  /** Every claude the real launcher started, with when it was ended. */
+  const launches: Array<{ startedAt: number; endedAt: number | null; claude: Claude }> = []
+  /** Starts the real launcher for an agent; the answer ends it. */
+  const launch = (id = '912') => {
+    const stop = new AbortController()
+    const cwd = `${HOME}/agents/${id}`
+    const done = superviseClaude(['--dangerously-load-development-channels', 'plugin:hoai@hoai'], {
+      platform: 'darwin', env: { ...LAUNCH_ENV, PATH: '/usr/bin', HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: id }, home: HOME, cwd, scriptDir: `${ROOT}/bin`,
+      hasExpect: true, stdinIsTTY: false, signal: stop.signal,
+      readFile: fs.readFile, exists: fs.exists, listDir: fs.listDir, connectCacheFs: fs,
+      writeFile: (p: string, t: string) => { fs.writeFile(p, t); fs.touch(p, clock.now); return true },
+      removeFile: (p: string) => { const had = fs.exists(p); fs.rm(p); return had },
+      spawnImpl: () => {
+        assert.equal(claudes.has(id), false, 'a second claude was started beside a running one')
+        start(id)
+        const claude = claudes.get(id)!
+        const entry = { startedAt: clock.now, endedAt: null as number | null, claude }
+        launches.push(entry)
+        return Object.assign(new EventEmitter(), {
+          pid: claude.pid,
+          kill(this: EventEmitter) {
+            if (entry.endedAt !== null) return true
+            entry.endedAt = clock.now
+            timers.push({ at: clock.now + SEC, off: false, fn: () => { claudes.delete(id); this.emit('exit', null, 'SIGTERM') } })
+            return true
+          },
+        })
+      },
+      spawnGateHelper: () => new EventEmitter(), writeErr: () => {}, print: (l: string) => logs.push(l),
+      now: () => clock.now, sleep: async () => {}, pollMs: 1,
+      setTimer: (fn: () => void, ms: number) => { const t = { at: clock.now + ms, fn, off: false }; timers.push(t); return t },
+      clearTimer: (t: { off: boolean } | null) => { if (t) t.off = true },
+      listProcesses: () => [], pidProcess: () => null, pidAlive: () => false, claudeLoginFailure: () => null,
+    } as never)
+    return async () => { stop.abort(); await tick(5 * SEC); await done }
+  }
+  const ps = () => {
+    const lines = [psLine(1, 0, '/sbin/launchd', T0 - HOUR)]
+    for (const [id, c] of claudes) {
+      if (authority === 'launcher') lines.push(psLine(launcherPid(id), 1, `node ${ROOT}/bin/hoai-core.mjs`, c.startedAt - SEC))
+      lines.push(psLine(c.pid, authority === 'launcher' ? launcherPid(id) : 1, `claude --resume ${pinOf(id)}`, c.startedAt))
+      if (c.hears) lines.push(psLine(c.pid + 1, c.pid, `node ${ROOT}/bin/bgos-launch.mjs ${ROOT}/server.ts`, c.startedAt + SEC))
+    }
+    return lines.join('\n')
+  }
+  const launchdPrint = (target: string) => {
+    const label = target.split('/').at(-1)!
+    const id = label.split('.').at(-1)!
+    return [`${target} = {`, `\tpath = ${HOME}/Library/LaunchAgents/${label}.plist`, '\ttype = LaunchAgent', '\tstate = running', '\targuments = {', '\t\t/bin/bash', `\t\t${HOME}/.bgos-agent/${id}/run.sh`, '\t}', '\tenvironment = {', `\t\tHOME => ${HOME}`, '\t}', '}', ''].join('\n')
+  }
+  const exec = async (file: string, args: readonly string[]) => {
+    const ok = (stdout = '') => ({ code: 0, stdout, stderr: '', error: null, timedOut: false })
+    if (file === 'ps' && !(held.blind && restarts.length > 0)) return ok(`${ps()}\n`)
+    if (file === 'launchctl' && args[0] === 'print') return ok(launchdPrint(args[1]!))
+    if (file === 'launchctl' && args[0] === 'kickstart') {
+      const id = args[2]!.split('.').at(-1)!
+      if (id === held.brokenService) {
+        refused.push(clock.now)
+        return { code: 1, stdout: '', stderr: 'no', error: null, timedOut: false }
+      }
+      restarts.push({ id, at: clock.now })
+      start(id)
+      return ok()
+    }
+    return { code: 1, stdout: '', stderr: '', error: null, timedOut: false }
+  }
+  const alive = (n: number) => [...claudes].some(([id, c]) => n === c.pid || (c.hears === true && n === c.pid + 1) || (authority === 'launcher' && n === launcherPid(id)))
+  const logs: string[] = []
+  const common = {
+    home: HOME, env: { PATH: '/usr/bin' }, platform: 'darwin', fs, exec, execSync: () => ({ code: 1, stdout: '' }), spawnDetached: () => ({ pid: 1 }), kill: () => {},
+    now: () => clock.now, sleep: pass, pidAlive: alive, nodePath: '/usr/local/bin/node', uid: 501, hasTmux: true, hasScript: true, hasCommand: () => false,
+    bootedAtMs: () => power.bootedAt,
+  }
+  const sweep = () =>
+    runKeepAliveSweep({
+      ...common,
+      log: (l: string) => logs.push(l),
+      manifest: { version: '0.92.73', fingerprint: 'f', installedAt: 'x', pluginRoot: ROOT, files: [], claudeConfigDir: null },
+      verifyTimeoutMs: 30_000,
+      fetchKeepAlive: async () => {
+        const json = { enabled: true, enabledAt: 'e', assistantIds: listed.ids }
+        return { ok: true, status: 200, json, text: JSON.stringify(json), error: null }
+      },
+    } as any)
+  /** The watcher's own pace: a sweep a minute. */
+  const sweeps = async (ms: number) => {
+    let last: any = null
+    for (const end = clock.now + ms; clock.now < end; ) { await pass(MIN); last = await sweep() }
+    return last
+  }
+  const record = (id = '912') => JSON.parse(fs.readFile(keepAliveStatePath(HOME)) ?? '{"agents":{}}').agents[id] ?? {}
+  const setRecord = (rec: Record<string, unknown>, id = '912') => fs.writeFile(keepAliveStatePath(HOME), JSON.stringify({ schemaVersion: 1, enabled: true, agents: { [id]: rec } }))
+  /** One job from the app, by the real loop. */
+  const job = async (body: Record<string, unknown>) => {
+    const posts: any[] = []
+    let served = false
+    const answer = (json: unknown) => ({ ok: true, status: 200, text: async () => JSON.stringify(json) })
+    await runWatcher({
+      ...common,
+      once: true,
+      username: 'person',
+      echo: (l: string) => logs.push(l),
+      fetch: async (url: string, init: any) => {
+        const path = new URL(url).pathname
+        if (path.endsWith('/machine-rpc/pending')) {
+          const frames = served ? [] : [{ rpcId: 'job-1', op: body.op }]
+          served = true
+          return answer({ frames })
+        }
+        if (path.endsWith('/progress')) posts.push(JSON.parse(init.body))
+        if (/\/machine-rpc\/[^/]+$/.test(path) && init?.method === 'GET') return answer({ rpcId: 'job-1', machineId: MACHINE_ID, targets: [{ pairingId: 3, assistantId: 912 }], ...body })
+        return answer({})
+      },
+      modules: {
+        planMachine: () => ({ verdict: 'nothing_to_do', targetVersion: null, steps: [] }),
+        executePlan: async () => { throw new Error('no update in this test') },
+        observeMarketplaceInstall: async () => ({ marketplaceRegistered: true, marketplaceInstallLocation: null, marketplaceLatest: { version: '0.92.73', ref: 'v0.92.73' }, installed: { present: true, version: '0.92.73', installPath: ROOT }, enabled: true }),
+        runClaudeCli: async () => ({ code: 0, stdout: '', stderr: '', timedOut: false }),
+      },
+      keepAliveSweep: async () => ({ enabled: false, agents: [] }),
+      windowsPass: async () => ({ memory: {}, report: { mode: 'none', reason: 'unsupported' } }),
+      readClaudeAccount: () => ({ ok: false }),
+    } as any)
+    return posts.at(-1)
+  }
+  const fix = () => job({ op: 'reconcile', intent: 'checkup' })
+  const ownerRestart = () => job({ op: 'restart_agent', intent: 'restart_agent', requestedBy: 'owner' })
+  const hears = (id = '912') => claudes.get(id)?.hears === true
+  /** The computer is switched off and on: nothing of it runs any more. */
+  const boot = (at = clock.now) => { power.bootedAt = at; claudes.clear() }
+  return { fs, clock, held, listed, boot, cached, claudes, restarts, refused, launches, launch, tick, start, advance, sweep, sweeps, record, setRecord, fix, ownerRestart, hears, logs }
+}
+
+// -- the rule -------------------------------------------------------------------------------------
+
+const budget = (over: Record<string, unknown> = {}) =>
+  decideDeafBudget({ now: T0 + 10 * MIN, lastRestartAtMs: null, attempts: 0, pendingKind: 'channel_deaf', claudeStartedAtMs: T0 + MIN, beaconAtMs: null, failure: null, missing: null, ...over } as never)
+const GO = { allowed: true, state: 'channel_deaf', reason: null }
+const REMEMBERED = { atMs: T0, untilMs: T0 + 15 * MIN, fresh: true }
+
+test('a deaf agent that did try the plugin keeps the usual limits: one restart in 30 minutes, three in a row', () => {
+  assert.deepEqual(budget(), GO)
+  assert.equal(budget({ lastRestartAtMs: T0 }).reason, 'restart_rate_limited')
+  assert.equal(budget({ attempts: 3, lastRestartAtMs: T0 }).reason, 'attempts_exhausted')
+})
+
+test('a claude started while the failure was remembered never tried: the restart before it does not hold its own, but the three still end', () => {
+  assert.deepEqual(budget({ failure: REMEMBERED, lastRestartAtMs: T0 + 30 * SEC, attempts: 2 }), GO)
+  assert.equal(budget({ failure: REMEMBERED, lastRestartAtMs: T0 + 30 * SEC, attempts: 3 }).reason, 'attempts_exhausted')
+  assert.equal(budget({ failure: REMEMBERED, lastRestartAtMs: T0 + 9 * MIN }).reason, 'restart_rate_limited', 'a restart since then changed nothing: it is not repeated at every look')
+  assert.equal(budget({ failure: REMEMBERED, lastRestartAtMs: T0 + 30 * SEC, missing: ['server.ts'] }).reason, 'restart_rate_limited', 'no restart brings a missing file back')
+  assert.equal(budget({ failure: REMEMBERED, claudeStartedAtMs: T0 - MIN, lastRestartAtMs: T0 }).reason, 'restart_rate_limited', 'the claude whose own connect failed')
+  assert.equal(budget({ failure: REMEMBERED, claudeStartedAtMs: null, lastRestartAtMs: T0 }).reason, 'restart_rate_limited', 'a start nobody can read')
+})
+
+test('three restarts used up is not the end: another one every hour, unless a plugin file is missing', () => {
+  assert.equal(DEAF_RETRY_CAP_MS, HOUR)
+  const spent = { attempts: 3, lastRestartAtMs: T0 }
+  assert.equal(budget({ ...spent, now: T0 + HOUR - 1 }).reason, 'attempts_exhausted')
+  assert.equal(budget({ ...spent, now: T0 + HOUR }).allowed, true)
+  assert.equal(budget({ ...spent, attempts: 40, now: T0 + HOUR }).allowed, true)
+  assert.equal(budget({ ...spent, now: T0 + 5 * HOUR, missing: ['server.ts'] }).reason, 'attempts_exhausted', 'no restart brings a missing file back')
+})
+
+test('a restart from before the computer started holds nothing after it, but it still counts: three in a row, then one an hour', () => {
+  const before = { lastRestartAtMs: T0 - 5 * MIN, bootedAtMs: T0 }
+  assert.deepEqual(budget(before), GO)
+  assert.equal(budget({ ...before, bootedAtMs: null }).reason, 'restart_rate_limited', 'nobody can tell when it started')
+  assert.equal(budget({ ...before, bootedAtMs: T0 - 6 * MIN }).reason, 'restart_rate_limited', 'a restart since it started')
+  assert.equal(budget({ ...before, attempts: 3 }).reason, 'attempts_exhausted', 'boot after boot is no way round the three')
+  assert.equal(budget({ ...before, beaconAtMs: T0 + 3 * MIN }).reason, 'restart_rate_limited', 'a session whose channel spoke')
+})
+
+test('a session whose channel spoke since its claude started gets none of this: only the limits it always had', () => {
+  const spoke = { beaconAtMs: T0 + 3 * MIN }
+  assert.equal(budget({ ...spoke, failure: REMEMBERED, lastRestartAtMs: T0 + 2 * MIN }).reason, 'restart_rate_limited')
+  assert.equal(budget({ ...spoke, attempts: 3, lastRestartAtMs: T0, now: T0 + 9 * HOUR }).reason, 'attempts_exhausted')
+  assert.equal(budget({ beaconAtMs: T0 + MIN + 2 * SEC, failure: REMEMBERED, lastRestartAtMs: T0 }).allowed, true, 'the last word of the claude before it is not this one speaking')
+})
+
+// -- the sweep ------------------------------------------------------------------------------------
+
+test('the PC after the boot: an agent deaf since its relaunch met the remembered failure comes back at the sweep that confirms it, however recent its last restart', async () => {
+  const pc = computer()
+  pc.fs.writeFile(CACHE, JSON.stringify({ 'claude.ai Mail': { timestamp: T0, id: 'aa' }, ...failure(T0) }))
+  // The Helper had restarted it for an update a little before the computer was restarted.
+  pc.setRecord({ state: 'supervised', reason: 'canonical', since: 'x', lastRestartAt: new Date(T0 - 18 * MIN).toISOString() })
+  pc.start('912', T0 + 2 * MIN)
+  await pc.sweeps(12 * MIN)
+  assert.equal(pc.restarts.length, 1)
+  assert.ok(pc.restarts[0]!.at < T0 + 12 * MIN, 'before the half hour since its last restart was over, and so before the 15 minutes')
+  assert.equal(pc.hears(), true)
+  assert.deepEqual(pc.cached(), { 'claude.ai Mail': { timestamp: T0, id: 'aa' } }, 'the other server keeps its entry')
+  await pc.sweeps(3 * HOUR)
+  assert.equal(pc.restarts.length, 1, 'it hears: left alone')
+})
+
+test('the same agent once the 15 minutes are over and nobody has started the plugin since: still brought back at once', async () => {
+  const pc = computer()
+  pc.fs.writeFile(CACHE, JSON.stringify(failure(T0)))
+  pc.start('912', T0 + 2 * MIN)
+  pc.advance(20 * MIN)
+  pc.setRecord({ state: 'failed', reason: 'no-channel-heartbeat: no live channel (restart_rate_limited)', since: 'x', target: 'channel-deaf', attempts: 0, lastRestartAt: new Date(T0 + 2 * MIN).toISOString() })
+  await pc.sweeps(5 * MIN)
+  assert.equal(pc.restarts.length, 1, 'inside the 30 minutes its last restart would hold any other agent')
+  assert.equal(pc.hears(), true)
+})
+
+test('two agents deaf from the same boot both come back, one restart each', async () => {
+  const pc = computer({ ids: ['912', '913'] })
+  pc.fs.writeFile(CACHE, JSON.stringify(failure(T0)))
+  pc.start('912', T0 + MIN)
+  pc.start('913', T0 + 2 * MIN)
+  await pc.sweeps(14 * MIN)
+  assert.deepEqual(pc.restarts.map((r) => r.id).sort(), ['912', '913'])
+  assert.deepEqual([pc.hears('912'), pc.hears('913')], [true, true])
+})
+
+test('a restart that cannot be made is not repeated at every look, and does not keep the next agent from its own', async () => {
+  const pc = computer({ ids: ['912', '913'] })
+  pc.held.brokenService = '912'
+  pc.fs.writeFile(CACHE, JSON.stringify(failure(T0)))
+  pc.start('912', T0 + MIN)
+  pc.start('913', T0 + 2 * MIN)
+  // Looked at only once the 15 minutes are over: the entry stands, and nobody takes an old one away.
+  pc.advance(20 * MIN)
+  await pc.sweeps(25 * MIN)
+  assert.equal(pc.refused.length, 1)
+  assert.equal(pc.hears('913'), true)
+})
+
+test('three restarts used up: a deaf session somebody is still typing in is left until it is quiet', async () => {
+  const pc = computer({ plugin: () => NEVER })
+  const transcript = transcriptPathFor({ configDir: CONFIG, cwd: `${HOME}/agents/912`, sessionId: pinOf('912') })
+  pc.setRecord({ state: 'failed', reason: 'x', since: 'x', target: 'channel-deaf', attempts: 3, lastRestartAt: new Date(T0 - 2 * HOUR).toISOString() })
+  pc.start('912', T0 - 2 * HOUR, false)
+  for (let i = 0; i < 90; i++) {
+    pc.fs.writeFile(transcript, '{}\n')
+    pc.fs.touch(transcript, pc.clock.now)
+    await pc.sweeps(MIN)
+  }
+  assert.equal(pc.restarts.length, 0)
+  await pc.sweeps(40 * MIN)
+  assert.equal(pc.restarts.length, 1)
+})
+
+test('a remembered failure that cannot be taken away: no restart into it, no try spent, and the row says why; the restart comes when it ends', async () => {
+  const pc = computer()
+  pc.fs.writeFile(CACHE, JSON.stringify(failure(T0)))
+  pc.held.until = T0 + HOUR
+  pc.start('912', T0 + MIN)
+  const waiting = await pc.sweeps(13 * MIN)
+  assert.equal(pc.restarts.length, 0)
+  assert.deepEqual(waiting.agents.map((a: any) => [a.state, a.reason]), [['failed', `no-channel-heartbeat: no live channel (${PLUGIN_SKIPPED_HOLD})`]])
+  assert.equal(pc.record().attempts ?? 0, 0)
+  await pc.sweeps(5 * MIN)
+  assert.equal(pc.restarts.length, 1)
+  assert.ok(pc.restarts[0]!.at >= T0 + 15 * MIN)
+  assert.equal(pc.hears(), true)
+})
+
+test('a deaf agent is never left for good: three restarts, then one about every hour, until the plugin answers; then never again', async () => {
+  const healed = T0 + 6 * HOUR
+  const pc = computer({ plugin: (at) => (at >= healed ? SEC : NEVER) })
+  pc.start('912', T0)
+  await pc.sweeps(6 * HOUR)
+  const at = pc.restarts.map((r) => r.at)
+  assert.ok(at.length >= 6, `${at.length} restarts in 6 hours`)
+  for (let i = 1; i < at.length; i++) {
+    const gap = at[i]! - at[i - 1]!
+    assert.ok(gap >= (i < 3 ? 30 : 60) * MIN, `restart ${i + 1} came ${gap / MIN} min after the one before`)
+    assert.ok(gap <= 70 * MIN)
+  }
+  await pc.sweeps(80 * MIN)
+  assert.equal(pc.hears(), true)
+  const count = pc.restarts.length
+  await pc.sweeps(5 * HOUR)
+  assert.equal(pc.restarts.length, count)
+})
+
+test('an agent the server does not name as kept running is said once, with where to look; so is one it names that is not here', async () => {
+  const pc = computer({ ids: ['912', '913'] })
+  pc.listed.ids = [912, 999]
+  pc.start('912', T0 - HOUR, true)
+  await pc.sweeps(5 * MIN)
+  const said = () => pc.logs.filter((l) => l.startsWith('keep-alive: not brought back'))
+  assert.equal(said().length, 1, pc.logs.join('\n'))
+  assert.match(said()[0]!, /not brought back after a restart, because the server does not name them as kept running: 913 .*Always-on.*Integrations/)
+  assert.ok(pc.logs.some((l) => /named as kept running but not set up on this computer: 999/.test(l)))
+  assert.equal(pc.restarts.length, 0)
+  pc.listed.ids = [912, 913]
+  await pc.sweeps(5 * MIN)
+  assert.equal(said().length, 1)
+})
+
+/** 21 Nov on the model's calendar, the hour and minute of the PC's own log. */
+const at = (time: string) => Date.parse(`2026-11-21T${time}.000Z`)
+/** An update restart minutes before the computer was restarted, whose agent never answered. */
+const failedUpdateRestart = { state: 'failed', reason: 'agent_deaf_after_restart', since: 'x', target: '0.92.73', attempts: 1, lastRestartAt: '2026-11-21T18:49:39.000Z' }
+
+test('an update restart that failed minutes before the boot, then a deaf start after it: the Helper alone brings it back at the look that confirms it, not when the half hour is over', async () => {
+  const pc = computer({ now: at('18:51:39') })
+  pc.setRecord(failedUpdateRestart)
+  pc.clock.now = at('18:55:24')
+  pc.boot(at('18:54:44'))
+  // Its own connect failed and another agent's start took the note away since: nothing says it never tried.
+  pc.start('912', at('18:59:35'), false)
+  await pc.sweeps(30 * MIN)
+  assert.equal(pc.restarts.length, 1)
+  assert.ok(pc.restarts[0]!.at <= at('19:07:30'), `restarted at ${new Date(pc.restarts[0]!.at).toISOString()}; the real one waited until 19:20:42`)
+  assert.equal(pc.hears(), true)
+})
+
+test('a computer that restarts again and again gives no endless pass: three restarts, then no more within the hour', async () => {
+  const pc = computer({ plugin: () => NEVER })
+  pc.setRecord(failedUpdateRestart)
+  for (let n = 0; n < 6; n++) {
+    pc.boot()
+    pc.start('912', pc.clock.now + 30 * SEC, false)
+    await pc.sweeps(10 * MIN)
+  }
+  assert.equal(pc.restarts.length, 3)
+})
+
+// -- the owner's Restart and Fix --------------------------------------------------------------------
+
+for (const press of ['ownerRestart', 'fix'] as const) {
+  const name = press === 'fix' ? 'Fix' : 'the owner Restart'
+
+  test(`${name} inside the 15 minutes takes the remembered failure away first, and the agent answers`, async () => {
+    const pc = computer({ authority: 'launcher' })
+    pc.fs.writeFile(CACHE, JSON.stringify(failure(T0)))
+    pc.setRecord({ state: 'failed', reason: 'x', since: 'x', target: 'channel-deaf', attempts: 3, lastRestartAt: new Date(T0 + 2 * MIN).toISOString() })
+    pc.start('912', T0 + 2 * MIN)
+    pc.advance(8 * MIN)
+    const end = await pc[press]()
+    assert.equal(end.state, 'done', JSON.stringify(end))
+    assert.equal(pc.restarts.length, 1)
+    assert.equal(pc.hears(), true)
+    if (press === 'fix') assert.deepEqual(end.actions.map((a: any) => [a.cause, a.outcome]), [['daemon_down', 'fixed']])
+  })
+
+  test(`${name} that cannot take it away restarts nothing and says why in plain words`, async () => {
+    const pc = computer({ authority: 'launcher' })
+    pc.fs.writeFile(CACHE, JSON.stringify(failure(T0)))
+    pc.held.until = T0 + HOUR
+    pc.start('912', T0 + 2 * MIN)
+    pc.advance(8 * MIN)
+    const end = await pc[press]()
+    assert.equal(pc.restarts.length, 0)
+    const said = press === 'fix' ? end.actions[0].detail : end.message
+    assert.match(said, press === 'fix' ? /^Not fixed yet: after a slow start/ : /^Not restarted: after a slow start/, 'nothing was tried, so nothing failed')
+    if (press === 'fix') assert.match(end.message, /not fixed yet 1 .*failed 0$/)
+    assert.match(said, /about 7 more minutes/, 'how long it still lasts')
+    assert.match(said, /try again/)
+    assert.doesNotMatch(said, /cache|MCP|EPERM|mcp-needs-auth|deaf/i, said)
+    assert.equal(pc.record().attempts ?? 0, 0, 'no restart was used up')
+  })
+}
+
+test('the owner Restart waits for a plugin that is only slow: an answer 100 s after the restart still counts', async () => {
+  const pc = computer({ authority: 'launcher', plugin: () => 95 * SEC })
+  pc.start('912', T0 - 20 * MIN, false)
+  const end = await pc.ownerRestart()
+  assert.equal(end.state, 'done', JSON.stringify(end))
+  assert.equal(pc.restarts.length, 1)
+})
+
+for (const [authority, how, next] of [
+  // Its own service starts hoai unattended, and that one looks again.
+  ['service', 'service', /HOAI tries again by itself/],
+  // The hoai that is running may be one a person typed: nothing is promised.
+  ['launcher', 'marker', /if that lasts, press Fix/],
+] as const) {
+  test(`the owner Restart of an agent that stays silent says what happens next, not only a code: via ${how}`, async () => {
+    const pc = computer({ authority, plugin: () => NEVER })
+    pc.start('912', T0 - 20 * MIN, false)
+    const end = await pc.ownerRestart()
+    assert.equal(end.state, 'failed')
+    assert.ok(end.message.startsWith(`not back: restarted via ${how}, but it did not answer: agent_deaf_after_restart`), end.message)
+    assert.match(end.message, next)
+    assert.ok(pc.clock.now - T0 <= 180 * SEC, 'inside the time the app waits')
+  })
+}
+
+test('the owner Restart says an agent is running only when it saw it run', async () => {
+  const pc = computer({ authority: 'launcher', plugin: () => NEVER })
+  pc.start('912', T0 - 20 * MIN, false)
+  pc.held.blind = true
+  const end = await pc.ownerRestart()
+  assert.equal(end.state, 'failed')
+  assert.match(end.message, /^not back: restarted via marker, but it did not answer: /)
+  assert.doesNotMatch(end.message, /is running/)
+})
+
+// -- every way an agent is restarted ------------------------------------------------------------------
+
+for (const [tier, row] of [
+  ['the live launcher', { supervisor: 'launcher-live' }],
+  ['a keep-alive script', { supervisor: 'none', keepalive: { pid: 40, claudePid: 41 } }],
+  ['a service', { supervisor: 'service', service: { kind: 'launchd', handle: 'ai.example.job', via: 'job' } }],
+  ['its launch recipe', { supervisor: 'none' }],
+] as const) {
+  test(`restarting an agent through ${tier} takes the remembered failure away before it acts`, async () => {
+    const order: string[] = []
+    const fs = memoryFs({ [CACHE]: JSON.stringify(failure(T0)) }, [`${HOME}/agents/912`])
+    const note = (what: string) => order.push(`${what}:${fs.readFile(CACHE)}`)
+    const write = fs.writeFile
+    fs.writeFile = (p, t, o) => { if (p.endsWith('restart-requested.json')) note('act'); write(p, t, o) }
+    const agent = { assistantId: '912', home: HOME, stateDir: `${HOME}/.bgos-agent/912`, pluginStateDir: `${HOME}/.bgos-plugin-state/912`, cwd: `${HOME}/agents/912`, recipe: { cwd: `${HOME}/agents/912`, pluginRoot: ROOT, node: 'node' }, ...row }
+    const deps = {
+      platform: 'darwin', fs, now: () => T0 + MIN, env: {}, uid: 501, hasTmux: true, hasScript: true, pidAlive: () => true, processes: [],
+      exec: async () => { note('act'); return { code: 0, stdout: '', stderr: '', error: null, timedOut: false } },
+      kill: () => note('act'),
+      spawnDetached: () => { note('act'); return { pid: 1 } },
+    }
+    const out = await restartAgent(agent as any, deps as any)
+    assert.equal(out.ok, true, out.message)
+    assert.deepEqual(order, ['act:{}'])
+  })
+}
+
+test('a remembered failure that cannot be taken away: a start of a new hoai still goes ahead (it waits it out itself); a restart that would end the running claude does not', async () => {
+  const held = () => {
+    const fs = memoryFs({ [CACHE]: JSON.stringify(failure(T0)) }, [`${HOME}/agents/912`])
+    const rename = fs.rename
+    fs.rename = (from, to) => {
+      if (to === CACHE) throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+      rename(from, to)
+    }
+    return fs
+  }
+  const acts: string[] = []
+  const agent = (row: Record<string, unknown>) => ({ assistantId: '912', home: HOME, stateDir: `${HOME}/.bgos-agent/912`, pluginStateDir: `${HOME}/.bgos-plugin-state/912`, cwd: `${HOME}/agents/912`, recipe: { cwd: `${HOME}/agents/912`, pluginRoot: ROOT, node: 'node' }, ...row })
+  const deps = (fs: MemoryFs) => ({
+    platform: 'darwin', fs, now: () => T0 + MIN, env: {}, uid: 501, hasTmux: true, hasScript: true, pidAlive: () => false, processes: [],
+    exec: async () => { acts.push('exec'); return { code: 0, stdout: '', stderr: '', error: null, timedOut: false } },
+    kill: () => acts.push('kill'),
+    spawnDetached: () => { acts.push('spawn'); return { pid: 1 } },
+  })
+  const started = await restartAgent(agent({ supervisor: 'none' }) as any, deps(held()) as any)
+  assert.equal(started.ok, true, started.message)
+  assert.deepEqual(acts, ['spawn'])
+  acts.length = 0
+  const fs = held()
+  const ended = await restartAgent(agent({ supervisor: 'launcher-live' }) as any, deps(fs) as any)
+  assert.equal(ended.ok, false)
+  assert.match(ended.message, /^Not restarted: after a slow start, Claude Code leaves HOAI out for about 14 more minutes/)
+  assert.equal(fs.exists(`${HOME}/.bgos-agent/912/restart-requested.json`), false)
+  assert.deepEqual(acts, [])
+})
+
+test('the failure is looked for where THIS agent keeps its Claude settings, not where the Helper does', async () => {
+  const own = `${HOME}/other-claude`
+  const fs = memoryFs({ [CACHE]: JSON.stringify(failure(T0)), [`${own}/mcp-needs-auth-cache.json`]: JSON.stringify(failure(T0)) })
+  const agent = { assistantId: '912', home: HOME, stateDir: `${HOME}/.bgos-agent/912`, supervisor: 'launcher-live', recipe: { cwd: '/x', claudeConfigDir: own } }
+  await restartAgent(agent as any, { platform: 'darwin', fs, now: () => T0 + MIN, env: {}, uid: 501 } as any)
+  assert.equal(fs.readFile(`${own}/mcp-needs-auth-cache.json`), '{}')
+  assert.deepEqual(JSON.parse(fs.readFile(CACHE)!), failure(T0))
+})
+
+// -- the real launcher and the real Helper, on one clock --------------------------------------------
+
+test('launcher and Helper together: the agent comes back whenever the plugin does, never two claudes at once, none ended while its plugin may still connect', async () => {
+  const healed = T0 + 3 * HOUR
+  const pc = computer({ authority: 'launcher', real: true, plugin: (at) => (at >= healed ? SEC : NEVER) })
+  const stop = pc.launch()
+  await pc.sweeps(3 * HOUR + 70 * MIN)
+  assert.equal(pc.hears(), true)
+  for (const l of pc.launches) if (l.endedAt !== null) assert.ok(l.endedAt - l.startedAt >= CONNECT_LIMIT + 5 * SEC, `a claude was ended after ${(l.endedAt - l.startedAt) / SEC} s`)
+  for (const { startedAt } of pc.launches) {
+    const inHour = pc.launches.filter((l) => l.startedAt >= startedAt && l.startedAt - startedAt < HOUR).length
+    assert.ok(inHour <= 6, `${inHour} starts within an hour`)
+  }
+  const count = pc.launches.length
+  assert.ok(count >= 5, `${count} starts`)
+  await pc.sweeps(4 * HOUR)
+  assert.equal(pc.launches.length, count, 'it hears: neither of them touches it again')
+  await stop()
+})
+
+test('launcher and Helper together: the owner presses Restart while both are waiting for their next try: one start, and it hears', async () => {
+  const pc = computer({ authority: 'launcher', real: true, plugin: (at) => (at >= T0 + 12 * MIN ? SEC : NEVER) })
+  const stop = pc.launch()
+  await pc.sweeps(12 * MIN)
+  const before = pc.launches.length
+  assert.equal(pc.hears(), false)
+  const end = await pc.ownerRestart()
+  assert.equal(end.state, 'done', JSON.stringify(end))
+  await pc.sweeps(2 * HOUR)
+  assert.equal(pc.launches.length, before + 1)
+  assert.equal(pc.hears(), true)
+  await stop()
+})
+
+test('launcher and Helper together, the order of the real PC: an update restart that failed, a boot, a first start too slow even for 2 minutes: it hears within 5 minutes of the boot', async () => {
+  // A claude takes up to a minute to reach its plugin after a boot (50 s here, so it dials at 18:56:54 as
+  // the real one did), and seconds when it starts again warm.
+  const reach = (from: number) => (from < at('18:58:00') ? 50 * SEC : 5 * SEC)
+  const pc = computer({ authority: 'launcher', real: true, now: at('18:55:24'), reach, plugin: (from) => (from < at('18:58:00') ? NEVER : SEC) })
+  pc.boot(at('18:54:44'))
+  pc.setRecord(failedUpdateRestart)
+  pc.clock.now = at('18:56:04')
+  const stop = pc.launch()
+  await pc.sweeps(at('18:59:44') - pc.clock.now)
+  assert.equal(pc.hears(), true)
+  assert.equal(pc.launches.length, 2)
+  await pc.sweeps(2 * HOUR)
+  assert.equal(pc.launches.length, 2)
+  await stop()
+})
+
+test('launcher and Helper together: two boots in ten minutes with a plugin that never answers: at most two starts for each', async () => {
+  const pc = computer({ authority: 'launcher', real: true, plugin: () => NEVER })
+  for (let n = 1; n <= 2; n++) {
+    pc.boot()
+    const stop = pc.launch()
+    await pc.sweeps(10 * MIN)
+    await stop()
+    assert.ok(pc.launches.length <= 2 * n, `${pc.launches.length} starts after ${n} boots`)
+  }
+})

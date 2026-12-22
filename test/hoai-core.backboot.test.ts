@@ -1,0 +1,450 @@
+/**
+ * Every HOAI agent on a computer comes back by itself after a restart, even
+ * when the first plugin start is slow.
+ *
+ * What happened on a Windows PC: right after a boot the first agent's plugin
+ * took longer than Claude Code's 30 s connect limit. Claude Code remembered the
+ * failure for 15 minutes in a file every session on the computer shares, so a
+ * second agent came up without ever trying the plugin, and hoai's one relaunch
+ * and the owner's Restart fell inside those 15 minutes too. Both sat deaf.
+ *
+ * The claude here is a model of what the real one was measured to do (2.1.353):
+ * it reads the shared file when it reaches the plugin, skips the plugin while a
+ * failure under 15 minutes old is in it, gives the plugin MCP_TIMEOUT (30 s
+ * without it), writes the failure when that runs out, and takes the entry away
+ * when it connects. The clock is the test's; every OS effect is a fake.
+ *
+ * Run: npx tsx --test test/hoai-core.backboot.test.ts
+ */
+import { EventEmitter } from 'node:events'
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+
+import * as core from '../bin/hoai-core.mjs'
+import { CONNECT_FAILURE_KEY } from '../lib/claude-preseed.mjs'
+
+const { FOLDER_PIN_FILE, LAUNCH_ENV, LAUNCH_STATUS_FILE_NAME, RESTART_MARKER_FILE_NAME, superviseClaude } = core
+
+const SEC = 1_000
+const MIN = 60 * SEC
+const HOUR = 60 * MIN
+const T0 = Date.UTC(2026, 10, 21, 18, 55, 0)
+const ARGS = ['--dangerously-skip-permissions', '--dangerously-load-development-channels', 'plugin:hoai@hoai']
+const PATHS = {
+  win32: { home: 'C:\\Users\\mark', sep: '\\', scriptDir: 'C:\\plug\\bin' },
+  darwin: { home: '/Users/mark', sep: '/', scriptDir: '/plug/bin' },
+} as const
+type Platform = keyof typeof PATHS
+
+/** One computer: a clock, its files, and what every session on it shares. */
+function computer(platform: Platform = 'win32') {
+  const { home, sep, scriptDir } = PATHS[platform]
+  const at = (...parts: string[]) => [home, ...parts].join(sep)
+  const cachePath = at('.claude', 'mcp-needs-auth-cache.json')
+  const files = new Map<string, string>()
+  const queue: Array<{ at: number; fn: () => void; off: boolean }> = []
+  const clock = { now: T0 }
+  const stops: Array<() => Promise<void>> = []
+  /** Set to make the shared file impossible to replace (another program holds it open). */
+  const held = { until: 0 }
+  const setTimer = (fn: () => void, ms: number) => {
+    const timer = { at: clock.now + ms, fn, off: false }
+    queue.push(timer)
+    return timer
+  }
+  const clearTimer = (timer: { off: boolean } | null) => { if (timer) timer.off = true }
+  const settle = async () => { for (let i = 0; i < 25; i++) await new Promise((r) => setImmediate(r)) }
+  /** Moves the clock on, everything due on the way in its own order. */
+  const run = async (ms: number) => {
+    const end = clock.now + ms
+    for (;;) {
+      await settle()
+      const next = queue.filter((t) => !t.off && t.at <= end).sort((a, b) => a.at - b.at)[0]
+      if (!next) break
+      clock.now = Math.max(clock.now, next.at)
+      next.off = true
+      next.fn()
+    }
+    clock.now = end
+    await settle()
+  }
+  const cached = () => (files.has(cachePath) ? JSON.parse(files.get(cachePath)!) : {})
+  const connectCacheFs = {
+    readFile: (p: string) => files.get(p) ?? null,
+    writeFile: (p: string, t: string) => { files.set(p, t) },
+    rename: (from: string, to: string) => {
+      if (clock.now < held.until) throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+      files.set(to, files.get(from)!)
+      files.delete(from)
+    },
+    rm: (p: string) => { files.delete(p) },
+  }
+  return { platform, home, sep, scriptDir, at, cachePath, files, clock, held, setTimer, clearTimer, run, settle, cached, connectCacheFs, stops, end: async () => { for (const stop of stops) await stop() } }
+}
+
+/** The claude of one launch: what the real one does between its start and its channel. */
+class ModelClaude extends EventEmitter {
+  pid: number
+  args: string[]
+  env: Record<string, string>
+  startedAt: number
+  endedAt: number | null = null
+  connectedAt: number | null = null
+  tried = false
+  constructor(pid: number, args: readonly string[], env: Record<string, string>, startedAt: number) {
+    super()
+    Object.assign(this, { pid, args: [...args], env, startedAt })
+    this.pid = pid
+    this.args = [...args]
+    this.env = env
+    this.startedAt = startedAt
+  }
+  end(now: number) {
+    if (this.endedAt !== null) return
+    this.endedAt = now
+    setImmediate(() => this.emit('exit', null, 'SIGTERM'))
+  }
+}
+
+interface AgentOpts {
+  id?: string
+  /** How long the plugin takes to answer, by the time it is started. */
+  plugin?: (at: number) => number
+  /** From its connect to its first heartbeat: the plugin holds the agent's lock meanwhile. */
+  sweepFor?: number
+  /** From claude's start to its first look at the plugin. */
+  dialAfter?: number
+  route?: 'task' | 'service' | 'terminal'
+  env?: Record<string, string>
+  more?: Record<string, unknown>
+}
+
+function agent(pc: ReturnType<typeof computer>, { id = '888', plugin = () => 2 * SEC, sweepFor = 0, dialAfter = 5 * SEC, route = pc.platform === 'win32' ? 'task' : 'service', env = {}, more = {} }: AgentOpts = {}) {
+  const cwd = pc.at('agents', id)
+  const stateDir = pc.at('.bgos-agent', id)
+  const beaconPath = pc.at('.bgos-plugin-state', id, 'channel-beacon.json')
+  const claudes: ModelClaude[] = []
+  const prints: string[] = []
+  const stop = new AbortController()
+  const live = () => claudes.filter((c) => c.endedAt === null)
+  const start = (args: readonly string[], childEnv: Record<string, string>) => {
+    assert.equal(live().length, 0, `agent ${id}: a second claude was started beside a running one`)
+    const claude = new ModelClaude(4000 + Number(id) * 100 + claudes.length, args, childEnv, pc.clock.now)
+    claudes.push(claude)
+    const alive = () => claude.endedAt === null
+    pc.setTimer(() => {
+      if (!alive()) return
+      const failure = pc.cached()[CONNECT_FAILURE_KEY]
+      if (failure && pc.clock.now - failure.timestamp < 15 * MIN) return
+      claude.tried = true
+      const limit = Number(childEnv.MCP_TIMEOUT) || 30 * SEC
+      const takes = plugin(pc.clock.now)
+      pc.setTimer(() => {
+        if (!alive()) return
+        const { [CONNECT_FAILURE_KEY]: _mine, ...rest } = pc.cached()
+        if (takes > limit) {
+          pc.files.set(pc.cachePath, JSON.stringify({ ...rest, [CONNECT_FAILURE_KEY]: { timestamp: pc.clock.now, id: 'f00d' } }))
+          return
+        }
+        pc.files.set(pc.cachePath, JSON.stringify(rest))
+        claude.connectedAt = pc.clock.now
+        const beat = () => {
+          if (!alive()) return
+          pc.files.set(pc.at('.bgos-agent', `credentials-${id}.json.lock`), JSON.stringify({ pid: claude.pid + 50, heartbeatAt: pc.clock.now }))
+          if (pc.clock.now - claude.connectedAt! < sweepFor) return void pc.setTimer(beat, 5 * SEC)
+          pc.files.set(beaconPath, JSON.stringify({ beaconAt: pc.clock.now, pid: claude.pid + 50 }))
+        }
+        beat()
+      }, Math.min(takes, limit))
+    }, dialAfter)
+    return Object.assign(claude, { kill: () => { claude.end(pc.clock.now); return true } })
+  }
+  const supervised = route === 'terminal' ? {} : { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: id }
+  const done = superviseClaude(ARGS, {
+    platform: pc.platform,
+    // As main() hands it on: the launch's own additions under what the environment already says.
+    env: { ...LAUNCH_ENV, PATH: '/usr/bin', ...supervised, ...env },
+    home: pc.home,
+    cwd,
+    scriptDir: pc.scriptDir,
+    keepAlive: route === 'task',
+    hasExpect: true,
+    stdinIsTTY: route === 'terminal',
+    signal: stop.signal,
+    readFile: (p: string) => (p === [cwd, FOLDER_PIN_FILE].join(pc.sep) ? id : pc.files.get(p) ?? null),
+    exists: (p: string) => pc.files.has(p),
+    writeFile: (p: string, t: string) => { pc.files.set(p, t); return true },
+    removeFile: (p: string) => pc.files.delete(p),
+    connectCacheFs: pc.connectCacheFs,
+    listDir: () => [],
+    spawnImpl: ((_file: string, args: readonly string[], o: { env: Record<string, string> }) => start(args, o.env)) as never,
+    spawnGateHelper: () => new EventEmitter(),
+    writeErr: () => {},
+    print: (line: string) => prints.push(line),
+    now: () => pc.clock.now,
+    setTimer: pc.setTimer as never,
+    clearTimer: pc.clearTimer as never,
+    sleep: async () => {},
+    pollMs: 1,
+    listProcesses: () => [],
+    pidProcess: () => null,
+    pidAlive: () => false,
+    claudeLoginFailure: () => null,
+    generateId: () => `${id.padStart(8, '0')}-8888-4888-8888-888888888888`,
+    ...more,
+  } as never)
+  pc.stops.push(async () => { stop.abort(); await done })
+  return {
+    claudes,
+    prints,
+    beaconPath,
+    markerPath: [stateDir, RESTART_MARKER_FILE_NAME].join(pc.sep),
+    status: () => pc.files.get([stateDir, LAUNCH_STATUS_FILE_NAME].join(pc.sep)) ?? '',
+    /** The running claude's channel is up. */
+    hears: () => (live()[0]?.connectedAt ?? null) !== null,
+  }
+}
+
+/** Waits real time for what the launcher's own marker poll does. */
+async function until(check: () => boolean, what: string) {
+  const deadline = Date.now() + 2_000
+  while (!check()) {
+    if (Date.now() > deadline) assert.fail(`timed out waiting for ${what}`)
+    await new Promise((r) => setTimeout(r, 2))
+  }
+}
+
+const ROUTES = [
+  ['the Windows task', 'win32', 'task'],
+  ['launchd', 'darwin', 'service'],
+] as const
+
+test('without a longer limit the model does what the PC did: a 70 s first start fails and is remembered (the control)', async () => {
+  const pc = computer()
+  const a = agent(pc, { plugin: () => 70 * SEC, env: { MCP_TIMEOUT: '30000' } })
+  await pc.run(2 * MIN)
+  assert.equal(a.hears(), false)
+  assert.ok(pc.cached()[CONNECT_FAILURE_KEY])
+  await pc.end()
+})
+
+for (const [name, platform, route] of [...ROUTES, ['a terminal', 'darwin', 'terminal'], ['a Windows terminal', 'win32', 'terminal']] as const) {
+  test(`a 70 s first plugin start after a boot connects in the first claude: ${name}`, async () => {
+    const pc = computer(platform)
+    const a = agent(pc, { route, plugin: () => 70 * SEC, dialAfter: 50 * SEC })
+    await pc.run(2 * HOUR)
+    assert.equal(a.claudes.length, 1, 'nothing had to be started again')
+    assert.equal(a.hears(), true)
+    await pc.end()
+  })
+}
+
+for (const [name, platform, route] of ROUTES) {
+  test(`two agents starting together, the first too slow even for the longer limit: both come back within minutes: ${name}`, async () => {
+    const pc = computer(platform)
+    const boot = pc.clock.now
+    // The disk is busy for the first 2 minutes after the boot: a plugin started in them takes 200 s.
+    const plugin = (at: number) => (at - boot < 2 * MIN ? 200 * SEC : 2 * SEC)
+    const first = agent(pc, { id: '101', route, plugin, dialAfter: 10 * SEC })
+    await pc.run(100 * SEC)
+    // Started before the first one failed, reaches the plugin after: it meets the remembered failure.
+    const second = agent(pc, { id: '102', route, plugin, dialAfter: 40 * SEC })
+    await pc.run(50 * SEC)
+    assert.equal(second.claudes[0]!.tried, false, 'the second claude never tried the plugin')
+    await pc.run(10 * MIN)
+    for (const a of [first, second]) {
+      assert.equal(a.hears(), true)
+      assert.equal(a.claudes.length, 2, 'one more start each')
+    }
+    await pc.end()
+  })
+}
+
+for (const [name, platform, route] of [...ROUTES, ['a terminal', 'win32', 'terminal']] as const) {
+  test(`an agent started while another one's failure is remembered comes up hearing at once: ${name}`, async () => {
+    const pc = computer(platform)
+    pc.files.set(pc.cachePath, JSON.stringify({ 'claude.ai Mail': { timestamp: T0, id: 'aa' }, [CONNECT_FAILURE_KEY]: { timestamp: T0 - MIN, id: 'f00d' } }))
+    const a = agent(pc, { route })
+    await pc.run(MIN)
+    assert.equal(a.hears(), true)
+    assert.equal(a.claudes.length, 1)
+    assert.deepEqual(pc.cached(), { 'claude.ai Mail': { timestamp: T0, id: 'aa' } }, 'the other server keeps its entry')
+    await pc.end()
+  })
+}
+
+test('a first start too slow even for 2 minutes is started again once its own connect must be over (3 minutes), not at the end of the full wait', async () => {
+  const pc = computer()
+  const a = agent(pc, { plugin: (at) => (at < T0 + 2 * MIN ? 10 * MIN : 2 * SEC) })
+  await pc.run(3 * MIN + 10 * SEC)
+  assert.equal(a.claudes.length, 2)
+  assert.equal(a.claudes[0]!.endedAt, T0 + 3 * MIN)
+  assert.notEqual(a.claudes[1]!.connectedAt, null)
+  await pc.end()
+})
+
+test('two agents starting together: the failed connect of one never ends the other while its own connect may still be running', async () => {
+  const pc = computer()
+  // This one reaches its plugin 40 s after its start and connects at 2 min 35 s.
+  const late = agent(pc, { id: '882', dialAfter: 40 * SEC, plugin: () => 115 * SEC })
+  await pc.run(20 * SEC)
+  // This one's connect runs out at 2 min 25 s, while the other's is still running.
+  const slow = agent(pc, { id: '881', plugin: (at) => (at < T0 + MIN ? 10 * HOUR : 2 * SEC) })
+  await pc.run(10 * MIN)
+  assert.equal(late.claudes.length, 1, 'never ended')
+  assert.notEqual(late.claudes[0]!.connectedAt, null)
+  assert.equal(slow.claudes.length, 2)
+  assert.equal(slow.hears(), true)
+  await pc.end()
+})
+
+test('a failure noted before this start could have run out of time is another session\'s: this start keeps its full wait', async () => {
+  const pc = computer()
+  // It reaches its plugin at 65 s and connects at 3 min 3 s, so it is still connecting at the early look.
+  const a = agent(pc, { dialAfter: 65 * SEC, plugin: () => 118 * SEC })
+  await pc.run(70 * SEC)
+  pc.files.set(pc.cachePath, JSON.stringify({ [CONNECT_FAILURE_KEY]: { timestamp: pc.clock.now, id: 'f00d' } }))
+  await pc.run(HOUR)
+  assert.equal(a.claudes.length, 1)
+  assert.notEqual(a.claudes[0]!.connectedAt, null)
+  await pc.end()
+})
+
+test('a remembered failure that cannot be taken away: hoai waits it out and starts the agent again when it ends, and that costs no try', async () => {
+  const pc = computer()
+  pc.files.set(pc.cachePath, JSON.stringify({ [CONNECT_FAILURE_KEY]: { timestamp: T0 - MIN, id: 'f00d' } }))
+  pc.held.until = T0 + HOUR
+  const a = agent(pc)
+  await pc.run(13 * MIN)
+  assert.equal(a.claudes.length, 1, 'a start that could only meet the same failure is not made')
+  assert.ok(a.prints.some((l) => /skipping the HOAI plugin/i.test(l) && /19:09/.test(l)), a.prints.join('\n'))
+  await pc.run(2 * MIN)
+  assert.equal(a.claudes.length, 2)
+  assert.equal(a.hears(), true)
+  await pc.end()
+})
+
+test('a deaf start is never the last one: tries further apart, at most about an hour, at most 3 in any hour, until the plugin answers', async () => {
+  const pc = computer()
+  const healed = T0 + 7 * HOUR
+  const a = agent(pc, { plugin: (at) => (at < healed ? 10 * HOUR : 2 * SEC) })
+  await pc.run(7 * HOUR)
+  const starts = a.claudes.map((c) => c.startedAt)
+  assert.deepEqual(starts.slice(0, 5).map((t) => (t - T0) / MIN), [0, 3, 16, 39, 82], 'at the early look, then 10, 20 and 40 minutes after the look')
+  for (let i = 1; i < starts.length; i++) assert.ok(starts[i]! - starts[i - 1]! <= 65 * MIN)
+  for (const t of starts.slice(1)) assert.ok(starts.slice(1).filter((s) => s >= t && s - t < HOUR).length <= 3)
+  assert.match(a.status(), /outcome=(no-channel-heartbeat|health-relaunch)/)
+  await pc.run(70 * MIN)
+  assert.equal(a.hears(), true)
+  const upTo = a.claudes.length
+  await pc.run(24 * HOUR)
+  assert.equal(a.claudes.length, upTo, 'and once it hears it is left alone')
+  await pc.end()
+})
+
+test('a claude whose channel spoke once since its start is never touched, however quiet it is later', async () => {
+  const pc = computer()
+  const a = agent(pc, { plugin: () => SEC })
+  await pc.run(3 * MIN)
+  pc.files.set(pc.cachePath, JSON.stringify({ [CONNECT_FAILURE_KEY]: { timestamp: pc.clock.now, id: 'f00d' } }))
+  await pc.run(12 * HOUR)
+  assert.equal(a.claudes.length, 1)
+  await pc.end()
+})
+
+test('a channel that speaks while hoai is still deciding keeps its claude', async () => {
+  const pc = computer()
+  let answer: ((v: null) => void) | null = null
+  const a = agent(pc, { plugin: () => 10 * HOUR, more: { idleRollback: () => new Promise((r) => { answer = r }) } })
+  await pc.run(4 * MIN)
+  assert.ok(answer, 'the look is waiting for the way back')
+  pc.files.set(a.beaconPath, JSON.stringify({ beaconAt: pc.clock.now, pid: 77 }))
+  ;(answer as (v: null) => void)(null)
+  await pc.run(3 * HOUR)
+  assert.equal(a.claudes.length, 1)
+  await pc.end()
+})
+
+test('a plugin that connected and is still starting up is not cut off, however long after the first look its first heartbeat comes', async () => {
+  const pc = computer()
+  const a = agent(pc, { sweepFor: 11 * MIN })
+  await pc.run(3 * HOUR)
+  assert.equal(a.claudes.length, 1)
+  assert.ok(pc.files.has(a.beaconPath))
+  await pc.end()
+})
+
+test('one that stays like that cannot be reached: after 15 minutes it is started again like any other', async () => {
+  const pc = computer()
+  const a = agent(pc, { sweepFor: 100 * HOUR })
+  await pc.run(14 * MIN)
+  assert.equal(a.claudes.length, 1)
+  await pc.run(6 * MIN)
+  assert.equal(a.claudes.length, 2)
+  await pc.end()
+})
+
+test('the way back of an update is asked once per launch, not at every look', async () => {
+  const pc = computer()
+  let asked = 0
+  const a = agent(pc, { plugin: () => 10 * HOUR, more: { idleRollback: async () => { asked += 1; return null } } })
+  await pc.run(3 * HOUR)
+  assert.ok(a.claudes.length >= 4)
+  assert.ok(asked <= a.claudes.length, `asked ${asked} times for ${a.claudes.length} launches`)
+  await pc.end()
+})
+
+test('no double start: a restart asked for at the moment hoai starts the agent again is that same start', async () => {
+  const pc = computer()
+  // Its connect runs out at 2 min 5 s; hoai relaunches it at its early look, 3 minutes after the start.
+  const a = agent(pc, { plugin: (at) => (at < T0 + 2 * MIN ? 10 * HOUR : 2 * SEC) })
+  await pc.run(3 * MIN - 1)
+  assert.equal(a.claudes.length, 1)
+  // The Helper's (or the owner's) marker lands while the old claude is ending.
+  a.claudes[0]!.once('exit', () => pc.files.set(a.markerPath, '{}'))
+  await pc.run(1)
+  await until(() => a.claudes.length === 2, 'the relaunch')
+  await new Promise((r) => setTimeout(r, 60))
+  await pc.run(HOUR)
+  assert.equal(a.claudes.length, 2)
+  assert.equal(pc.files.has(a.markerPath), false)
+  assert.equal(a.hears(), true)
+  await pc.end()
+})
+
+test('a new brain saved at that moment is still picked up: its marker is never taken as served', async () => {
+  const pc = computer()
+  // Its connect runs out at 2 min 5 s; hoai relaunches it at its early look, 3 minutes after the start.
+  const a = agent(pc, { plugin: (at) => (at < T0 + 2 * MIN ? 10 * HOUR : 2 * SEC) })
+  await pc.run(3 * MIN - 1)
+  a.claudes[0]!.once('exit', () => pc.files.set(a.markerPath, '{"reason":"brain_changed"}'))
+  await pc.run(1)
+  await until(() => a.claudes.length === 3, 'the restart onto the new brain')
+  await pc.end()
+})
+
+test('a restart asked for that could only meet the remembered failure is not counted against the 3 an hour', async () => {
+  const pc = computer()
+  const a = agent(pc, { plugin: () => SEC })
+  await pc.run(MIN)
+  pc.held.until = T0 + HOUR
+  for (let n = 2; n <= 5; n++) {
+    pc.files.set(pc.cachePath, JSON.stringify({ [CONNECT_FAILURE_KEY]: { timestamp: pc.clock.now, id: 'f00d' } }))
+    pc.files.set(a.markerPath, '{}')
+    await until(() => a.claudes.length === n, `restart ${n - 1}`)
+    await pc.run(20 * SEC)
+  }
+  assert.ok(!a.prints.some((l) => l.includes('restart marker ignored')), a.prints.join('\n'))
+  await pc.end()
+})
+
+test('a terminal launch into a remembered failure that cannot be taken away is told what to do: nothing starts it again', async () => {
+  const pc = computer('darwin')
+  pc.held.until = T0 + HOUR
+  pc.files.set(pc.cachePath, JSON.stringify({ [CONNECT_FAILURE_KEY]: { timestamp: T0 - MIN, id: 'f00d' } }))
+  const a = agent(pc, { route: 'terminal' })
+  await pc.run(2 * HOUR)
+  assert.equal(a.claudes.length, 1)
+  assert.ok(a.prints.some((l) => /skipping the HOAI plugin/i.test(l) && /type hoai again after that/.test(l)), a.prints.join('\n'))
+  await pc.end()
+})

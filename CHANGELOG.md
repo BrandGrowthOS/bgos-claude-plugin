@@ -2,6 +2,16 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.73
+
+After a computer restarts, every HOAI agent on it comes back by itself, even when the plugin is slow to start the first time. Claude Code gave the plugin 30 seconds, which is often too short right after a restart, and then left it out of every agent on that computer for 15 minutes. An agent started again in that time could not hear you, and HOAI tried only once more.
+
+An agent HOAI starts now gives the plugin 2 minutes. When Claude Code has left the plugin out, HOAI undoes that before it starts an agent, and touches nothing else Claude Code remembers. A start that runs out of even those 2 minutes is started again 3 minutes after it began, so the agent hears you within about 5 minutes of the computer starting. An agent that still does not hear you is started again after 10, 20 and 40 minutes and then about once an hour, until it does. An agent that has been heard from since it started is left alone. A restart made before the computer restarted no longer makes the Helper wait half an hour after it.
+
+Restart and Fix do the same. When Claude Code still leaves the plugin out and HOAI cannot undo that, they say so in plain words and say how long to wait. Restart also waits longer for an agent that is only slow.
+
+The Helper's log now says once which agents on the computer it does not bring back after a restart, because the server does not name them as kept running.
+
 ## 0.92.72
 
 After a usage limit, an agent now carries on by itself once the Claude login on its computer changes. It used to sit idle at its prompt until its owner wrote again. About half a minute after the new login, the agent gets one card, once for that login, from the connector that holds its channel. No window is touched, and nothing of the login leaves the agent's own state folder except a one way name.
