@@ -106,6 +106,7 @@ if ($env:HOAI_CODE) {
     } else {
         $PairCode = $env:HOAI_CODE
         $PairCodeFromEnv = $true
+        Say '[hoai] using the pair code from HOAI_CODE.'
     }
 }
 # Remove-Item, not SetEnvironmentVariable($null): PowerShell 7 then still hands

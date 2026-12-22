@@ -82,6 +82,11 @@ on_exit() {
 trap on_exit EXIT
 
 # --- arguments ---------------------------------------------------------------
+# A name that came in the environment stays exported when it is assigned, so a
+# PAIR_CODE there (even an empty one) would hand the code to every child, from
+# --pair-code and from HOAI_CODE alike. Unset first: from here on it is a plain
+# shell variable that no child inherits.
+unset PAIR_CODE
 PAIR_CODE=""
 ASSISTANT_ID=""
 CHAT_ID=""
@@ -129,6 +134,7 @@ if [ -n "${HOAI_CODE:-}" ]; then
     else
         PAIR_CODE="$HOAI_CODE"
         PAIR_CODE_FROM_ENV=1
+        say '[hoai] using the pair code from HOAI_CODE.'
     fi
 fi
 unset HOAI_CODE

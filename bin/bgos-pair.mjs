@@ -89,6 +89,7 @@ import { runClaudeCli } from '../lib/plugin-cli.mjs'
 import { childLimit, pause as sleep, timeLimit, wholeMs } from '../lib/whole-ms.mjs'
 import {
   BOTH_CODES_NOTE,
+  FROM_ENV_NOTE,
   PAIR_CODE_ENV,
   PAIR_CODE_STDIN_FLAG,
   readFirstLine,
@@ -230,9 +231,11 @@ export function parsePairArgs(argv, { envCode = '' } = {}) {
     args.codeSource = 'stdin'
   } else if (fromEnv && errors.length === 0) {
     args.code = extractPairCode(fromEnv)
-    if (args.code) args.codeSource = 'env'
     // Named, never quoted: what HOAI_CODE holds stays out of every message.
-    else errors.push(`${PAIR_CODE_ENV} does not hold a pair code`)
+    if (args.code) {
+      args.codeSource = 'env'
+      notes.push(FROM_ENV_NOTE)
+    } else errors.push(`${PAIR_CODE_ENV} does not hold a pair code`)
   }
   if (!args.help && !args.code && !args.codeStdin && errors.length === 0) {
     errors.push('missing pair code')

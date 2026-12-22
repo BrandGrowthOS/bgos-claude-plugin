@@ -138,7 +138,7 @@ import {
   readFolderIdentity,
 } from '../lib/service-supervision.mjs'
 import { WIN_PATH_HELPER_FILE, installWrapper } from '../lib/hoai-wrapper-install.mjs'
-import { BOTH_CODES_NOTE, PAIR_CODE_ENV, PAIR_CODE_STDIN_FLAG, takePairCodeFromEnv } from '../lib/pair-code-env.mjs'
+import { BOTH_CODES_NOTE, FROM_ENV_NOTE, PAIR_CODE_ENV, PAIR_CODE_STDIN_FLAG, takePairCodeFromEnv } from '../lib/pair-code-env.mjs'
 import {
   IDENTITY_FLAG,
   IDENTITY_REFRESH_TIMEOUT_MS,
@@ -4535,8 +4535,9 @@ const SETUP_AGENT_FOLDERS_DIR = 'hoai-agents'
  * The code may instead come from HOAI_CODE (`envCode`, see lib/pair-code-env.mjs)
  * when no code leads the argv. Then pairArgs carry --code-stdin in its place and
  * `input` is the code, for runSetup to write to the pairing child's standard
- * input: it is never put in an argv. A code argument wins over HOAI_CODE, and
- * `note` is the one line that says so.
+ * input: it is never put in an argv. A code argument wins over HOAI_CODE.
+ * `note` is the one line that says which was used: the argument (both given),
+ * or HOAI_CODE (only it given). It names HOAI_CODE and never holds a code.
  *
  * @param {readonly string[]} rest argv after the `setup` token
  * @param {{ envCode?: string }} [opts]
@@ -4582,6 +4583,7 @@ export function parseSetupArgs(rest, { envCode = '' } = {}) {
   if (!codeFirst) {
     pairArgs.push(PAIR_CODE_STDIN_FLAG)
     parsed.input = fromEnv
+    parsed.note = FROM_ENV_NOTE
   } else if (fromEnv) {
     parsed.note = BOTH_CODES_NOTE
   }
@@ -4590,8 +4592,9 @@ export function parseSetupArgs(rest, { envCode = '' } = {}) {
 
 /**
  * What `hoai pair` hands bgos-pair when the code came in HOAI_CODE: the argv
- * plus --code-stdin, and the code as the child's standard input. A code in the
- * argv wins (with `note`), and so does --help; an argv that already asks for
+ * plus --code-stdin, the code as the child's standard input, and `note`, the
+ * one line that says the code came from HOAI_CODE. A code in the
+ * argv wins (with `note` saying so), and so does --help; an argv that already asks for
  * --code-stdin keeps this terminal's input. With no HOAI_CODE the argv goes on
  * exactly as it came.
  * @param {readonly string[]} rest argv after the `pair` token
@@ -4606,7 +4609,7 @@ export async function pairCodeHandOff(rest, envCode) {
   const parsed = parsePairArgs(args).args
   if (parsed.code) return { args, note: BOTH_CODES_NOTE }
   if (parsed.help || parsed.codeStdin) return { args }
-  return { args: [...args, PAIR_CODE_STDIN_FLAG], input: fromEnv }
+  return { args: [...args, PAIR_CODE_STDIN_FLAG], input: fromEnv, note: FROM_ENV_NOTE }
 }
 
 /**

@@ -96,8 +96,32 @@ function filesHolding(dir: string, needle: string): string[] {
   return found
 }
 
-/** A pairing run with every child recorded: the claude CLI and the PATH step. */
-async function pairRun(argv: string[], env: Record<string, string>, opts: { stdin?: Readable, goodCodes?: string[] } = {}) {
+/**
+ * Everything written to process.stdout and process.stderr while `fn` runs, console lines included,
+ * so a test can say a text was printed nowhere at all. Each write still goes through: the test
+ * runner reports on the same stdout, and a swallowed write could be one of its own.
+ */
+async function written<T>(fn: () => Promise<T>): Promise<{ result: T, all: string }> {
+  const chunks: string[] = []
+  const saved = { out: process.stdout.write, err: process.stderr.write }
+  const tee = (stream: NodeJS.WriteStream, original: typeof process.stdout.write) =>
+    ((chunk: unknown, ...rest: unknown[]) => {
+      chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk as Uint8Array).toString('utf8'))
+      return (original as (...args: unknown[]) => boolean).call(stream, chunk, ...rest)
+    }) as typeof process.stdout.write
+  process.stdout.write = tee(process.stdout, saved.out)
+  process.stderr.write = tee(process.stderr, saved.err)
+  try {
+    const result = await fn()
+    return { result, all: chunks.join('') }
+  } finally {
+    process.stdout.write = saved.out
+    process.stderr.write = saved.err
+  }
+}
+
+/** A pairing run with every child recorded: the claude CLI and the PATH step. `atHome` runs it in the home folder itself. */
+async function pairRun(argv: string[], env: Record<string, string>, opts: { stdin?: Readable, goodCodes?: string[], atHome?: boolean } = {}) {
   const home = scratchDir('pair-code-env-')
   const folder = join(home, 'hoai-agents', 'env-test')
   mkdirSync(folder, { recursive: true })
@@ -108,7 +132,7 @@ async function pairRun(argv: string[], env: Record<string, string>, opts: { stdi
   const { result: code, text } = await printed(() => pairMain(argv, {
     env,
     home,
-    cwd: folder,
+    cwd: opts.atHome ? home : folder,
     fetchImpl: server.fetchImpl,
     isInteractive: () => true,
     bindTimeoutMs: 2_000,
@@ -179,12 +203,12 @@ test('bgos-pair: with neither, nothing is exchanged and the message is the plain
 })
 
 test('bgos-pair: HOAI_CODE that holds no pair code is refused by name, and its text is never printed', async () => {
-  const junk = 'not a code SECRETWORD'
+  const junk = 'not a code JUNKWORD'
   const run = await pairRun(['--assistant-id', '1175', '--backend', BACKEND], { HOAI_CODE: junk })
   assert.equal(run.code, PAIR_EXIT_CODES.UNEXPECTED_ERROR)
   assert.deepEqual(run.exchanged, [])
   assert.match(run.text, /HOAI_CODE/)
-  assert.ok(!run.text.includes('SECRETWORD'), run.text)
+  assert.ok(!run.text.includes('JUNKWORD'), run.text)
 })
 
 test('bgos-pair --code-stdin: the code a parent hands over on standard input pairs, and is never printed', async () => {
@@ -200,6 +224,52 @@ test('bgos-pair --code-stdin: nothing on standard input is a plain refusal befor
   assert.equal(run.code, PAIR_EXIT_CODES.UNEXPECTED_ERROR)
   assert.deepEqual(run.exchanged, [])
   assert.match(run.text, /standard input/)
+})
+
+test('bgos-pair --code-stdin: text on standard input that is not a code is refused, and none of it is printed anywhere', async () => {
+  const junk = 'junk-line NOTACODEWORD'
+  const { result: run, all } = await written(() => pairRun(
+    ['--code-stdin', '--assistant-id', '1175', '--backend', BACKEND],
+    {},
+    { stdin: Readable.from([`${junk}\nSECONDLINEWORD\n`]) },
+  ))
+  assert.equal(run.code, PAIR_EXIT_CODES.UNEXPECTED_ERROR)
+  assert.deepEqual(run.exchanged, [])
+  assert.equal(run.text, '[bgos-pair] what arrived on standard input (--code-stdin) is not a pair code')
+  for (const word of ['junk-line', 'NOTACODEWORD', 'SECONDLINEWORD']) {
+    assert.ok(!run.text.includes(word), `a log line holds what came on stdin: ${run.text}`)
+    assert.ok(!all.includes(word), 'what came on stdin was written to stdout or stderr')
+  }
+  assert.ok(all.includes('Usage:'), 'the usage was still printed after the refusal')
+})
+
+test('bgos-pair in the home folder: the code from HOAI_CODE or standard input never lands in the refusal or its rerun line', async () => {
+  for (const [label, argv, env, stdin] of [
+    ['HOAI_CODE', ['--assistant-id', '1175', '--backend', BACKEND], { HOAI_CODE: ENV_CODE }, undefined],
+    ['--code-stdin', ['--code-stdin', '--assistant-id', '1175', '--backend', BACKEND], {}, `${ENV_CODE}\n`],
+  ] as const) {
+    const { result: run, all } = await written(() => pairRun([...argv], { ...env }, { atHome: true, ...(stdin ? { stdin: Readable.from([stdin]) } : {}) }))
+    assert.equal(run.code, PAIR_EXIT_CODES.UNSAFE_FOLDER, `${label}: ${run.text}`)
+    assert.deepEqual(run.exchanged, [], `${label}: nothing is exchanged from the home folder`)
+    const rerun = run.text.split('\n').filter((line) => line.includes('--assistant-id 1175'))
+    assert.ok(rerun.length > 0, `${label}: the refusal hands back a rerun line: ${run.text}`)
+    for (const line of rerun) assert.ok(!line.includes('--code-stdin'), `${label}: the rerun line would wait for a line: ${line}`)
+    assert.ok(!run.text.includes(ENV_CODE), `${label}: the refusal holds the code: ${run.text}`)
+    assert.ok(!all.includes(ENV_CODE), `${label}: the code was written to stdout or stderr`)
+    assert.match(run.text, /the code is not shown in that line: set HOAI_CODE to it for the command, or add it to the line\./, `${label}: ${run.text}`)
+    assert.deepEqual(filesHolding(run.home, ENV_CODE), [], `${label}: a file holds the code`)
+  }
+})
+
+test('bgos-pair: with the code only in HOAI_CODE, exactly one line says it came from HOAI_CODE, and that line never holds the code', async () => {
+  const run = await pairRun(['--assistant-id', '1175', '--backend', BACKEND], { HOAI_CODE: ENV_CODE })
+  assert.equal(run.code, PAIR_EXIT_CODES.DONE, run.text)
+  const notes = run.text.split('\n').filter((line) => line.includes('HOAI_CODE'))
+  assert.deepEqual(notes, ['[bgos-pair] using the pair code from HOAI_CODE.'], run.text)
+  // Handed over on standard input, the code came from a parent: the parent says where it came from.
+  const piped = await pairRun(['--code-stdin', '--assistant-id', '1175', '--backend', BACKEND], {}, { stdin: Readable.from([`${ENV_CODE}\n`]) })
+  assert.equal(piped.code, PAIR_EXIT_CODES.DONE, piped.text)
+  assert.ok(!piped.text.includes('HOAI_CODE'), piped.text)
 })
 
 // -- hoai setup and hoai pair ---------------------------------------------------------------------
@@ -319,6 +389,21 @@ test('hoai pair: with the code only in HOAI_CODE, the pairing child gets it on s
   assert.ok(!pair.args.some((arg) => arg.includes(ENV_CODE)))
   assert.ok(!('HOAI_CODE' in childEnv(pair)))
   assert.ok(!run.text.includes(ENV_CODE))
+})
+
+test('hoai setup and hoai pair: with the code only in HOAI_CODE, exactly one line says it came from HOAI_CODE, never with the code', async () => {
+  for (const argv of [['setup', '--assistant-id', '1175'], ['pair', '--assistant-id', '1175']]) {
+    const run = await hoaiRun(argv, { HOAI_CODE: ENV_CODE })
+    assert.equal(run.code, 0, run.text)
+    const notes = run.text.split('\n').filter((line) => line.includes('HOAI_CODE'))
+    assert.deepEqual(notes, ['[hoai] using the pair code from HOAI_CODE.'], `${argv[0]}: ${run.text}`)
+    assert.ok(!run.text.includes(ENV_CODE), `${argv[0]}: ${run.text}`)
+  }
+  // A typed code: no such line, as before.
+  for (const argv of [['setup', ARG_CODE, '--assistant-id', '1175'], ['pair', ARG_CODE, '--assistant-id', '1175']]) {
+    const run = await hoaiRun(argv, {})
+    assert.ok(!run.text.includes('HOAI_CODE'), `${argv[0]}: ${run.text}`)
+  }
 })
 
 test('hoai pair: a code argument is passed on exactly as before', async () => {
