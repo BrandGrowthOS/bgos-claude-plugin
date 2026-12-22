@@ -220,18 +220,18 @@ test('the jobs are every Helper job, each named once in plain words', () => {
   for (const job of JOBS) assert.doesNotMatch(job.title, /[\u2013\u2014]/)
 })
 
-test('the line says N of N pass, or which job failed and why, and counts words not found apart from failures', () => {
+test('the line says pass only when every job passed, and counts what failed, could not be checked or is open apart', () => {
   const ok = [{ id: 'a', title: 'job a', ok: true, why: '' }, { id: 'b', title: 'job b', ok: true, why: '' }]
-  assert.equal(summaryLine('2.1.352', ok), 'Helper check on Claude Code 2.1.352: 2 of 2 pass')
-  const bad = [...ok, { id: 'c', title: 'job c', ok: false, why: 'no "x"' }, { id: 'd', title: 'job d', ok: false, why: 'could not run: y' }]
-  assert.equal(summaryLine('2.1.352', bad), 'Helper check on Claude Code 2.1.352: 2 of 4 pass, 2 fail. FAIL job c: no "x"; FAIL job d: could not run: y')
-  const unsure = [...ok, { id: 'e', title: 'job e', ok: false, confirm: true, why: 'w gone' }, { id: 'c', title: 'job c', ok: false, why: 'no "x"' }]
-  assert.equal(summaryLine('2.1.352', unsure), 'Helper check on Claude Code 2.1.352: 2 of 4 pass, 1 fail, 1 to confirm on a real screen. FAIL job c: no "x"; CONFIRM job e: w gone')
-  const onlyUnsure = [...ok, { id: 'e', title: 'job e', ok: false, confirm: true, why: 'w gone' }]
-  assert.equal(summaryLine('2.1.352', onlyUnsure), 'Helper check on Claude Code 2.1.352: 2 of 3 pass, 1 to confirm on a real screen. CONFIRM job e: w gone')
-  // Jobs not run here by design are counted apart, once for each reason, and are no failure.
-  const skipped = [...ok, { id: 'f', title: 'job f', ok: false, skipped: true, why: 'not run on Windows: z' }, { id: 'g', title: 'job g', ok: false, skipped: true, why: 'not run on Windows: z' }]
-  assert.equal(summaryLine('2.1.352', skipped), 'Helper check on Claude Code 2.1.352: 2 of 2 pass, 2 not run here. NOT RUN job f, job g: not run on Windows: z')
+  assert.equal(summaryLine('2.1.352', ok), 'Helper check on Claude Code 2.1.352: pass, 2 of 2')
+  const bad = [...ok, { id: 'c', title: 'job c', ok: false, why: 'no "x".' }, { id: 'd', title: 'job d', ok: false, unrun: true, why: 'could not run: y' }]
+  assert.equal(summaryLine('2.1.352', bad), 'Helper check on Claude Code 2.1.352: 1 of 4 failed, 2 pass, 1 could not be checked. job c: no "x". job d: the check itself could not try this here, which says nothing about your agents. The reason is in the full output.')
+  const unsure = [...ok, { id: 'e', title: 'job e', ok: false, confirm: true, why: 'w gone.' }, { id: 'c', title: 'job c', ok: false, why: 'no "x".' }]
+  assert.equal(summaryLine('2.1.352', unsure), 'Helper check on Claude Code 2.1.352: 1 of 4 failed, 2 pass, 1 to confirm. job c: no "x". job e: w gone.')
+  const onlyUnsure = [...ok, { id: 'e', title: 'job e', ok: false, confirm: true, why: 'w gone.' }]
+  assert.equal(summaryLine('2.1.352', onlyUnsure), 'Helper check on Claude Code 2.1.352: nothing failed, 2 of 3 pass, 1 to confirm. job e: w gone.')
+  // Jobs not run here by design are open too, named once for each reason, and are no failure.
+  const skipped = [...ok, { id: 'f', title: 'job f', ok: false, skipped: true, why: 'not run on Windows: z.' }, { id: 'g', title: 'job g', ok: false, skipped: true, why: 'not run on Windows: z.' }]
+  assert.equal(summaryLine('2.1.352', skipped), 'Helper check on Claude Code 2.1.352: nothing failed, 2 of 4 pass, 2 to confirm. job f, job g: not run on Windows: z.')
 })
 
 // -- the gate block, run on real screens ----------------------------------------------------------------
@@ -486,30 +486,37 @@ test('the replay refuses a recording that is not the account screen it knows how
   assert.throws(() => accountReplay(block, JSON.stringify(gone)), /copy-confirm-2\.1\.352/)
 })
 
-test('the account and copy jobs fail on a wrong pick even when every word is there, and are to confirm when only words are not found', async () => {
+test('the account and copy jobs, where their question is not brought up, fail on a wrong pick even when every word is there, and are never more than to confirm', async () => {
   const good = { replay: 'alone', outcome: 'live', answered: ['account', 'copy'], keys: ANSWERED, words: '' }
   const asked: string[] = []
   const run = (replays: unknown[], text: Buffer, tclFound: unknown = { file: 'tclsh', args: [] }) =>
     runCheck({ only: ['account', 'copy'], sources: sources(), claude: { version: '2.1.353', text }, tcl: tclFound, deps: { replay: async () => (asked.push('replay'), replays) } })
   const full = Buffer.from(fullText(), 'latin1')
   const pass = await run([good], full)
-  assert.deepEqual([pass.code, pass.line], [0, 'Helper check on Claude Code 2.1.353: 2 of 2 pass'])
+  // Right picks and every word found: still no pass, as no screen of this Claude Code was seen.
+  assert.deepEqual([pass.code, pass.line], [3, 'Helper check on Claude Code 2.1.353: nothing failed, 2 of 2 to confirm. Changed Claude account, Taking the chat to the new account: this check did not bring it up on this computer, so nobody has seen whether the Helper still answers it.'])
+  assert.deepEqual(pass.results.map((r: { why: string }) => r.why), ["its words are all in Claude Code's text, but it was not brought up here", "its words are all in Claude Code's text, but it was not brought up here"])
   // One replay for both jobs, and it starts no Claude Code, so it needs no login status: nothing else was asked.
   assert.deepEqual(asked, ['replay'])
   const wrong = await run([{ ...good, keys: ['down', 'down', 'down', 'enter:account:3'] }], full)
   assert.equal(wrong.code, 1)
-  assert.match(wrong.line, /FAIL start screen: account question: the Helper picks "Continue, and don't ask again"/)
+  assert.match(wrong.results[0].why, /^the Helper picks "Continue, and don't ask again"/)
+  assert.match(wrong.line, /^Helper check on Claude Code 2\.1\.353: 2 of 2 failed\. Changed Claude account: after you change the Claude account, your agents stop/)
   const back = await run([{ ...good, keys: ['down', 'down', 'enter:account:2', 'enter:copy:1'], outcome: 'exited-during-startup' }], full)
-  assert.match(back.line, /^Helper check on Claude Code 2\.1\.353: 1 of 2 pass, 1 fail\. FAIL start screen: confirm the copy: the Helper picks "Go Back"/)
+  assert.match(back.results[1].why, /^the Helper picks "Go Back"/)
+  assert.match(back.line, /^Helper check on Claude Code 2\.1\.353: 1 of 2 failed, 1 to confirm\. Taking the chat to the new account: /)
   const unsure = await run([good], Buffer.from(fullText().replace('Change login', 'Switch login'), 'latin1'))
   assert.equal(unsure.code, 3)
-  assert.match(unsure.line, /CONFIRM start screen: account question: "Change login" not found in Claude Code's text/)
+  assert.match(unsure.results[0].why, /^"Change login" not found in Claude Code's text/)
+  assert.match(unsure.line, /^Helper check on Claude Code 2\.1\.353: nothing failed, 2 of 2 to confirm\. Changed Claude account: only its words could be looked up here/)
   const goBack = await run([good], Buffer.from(fullText().replace('Go Back', 'Go On'), 'latin1'))
-  assert.match(goBack.line, /CONFIRM start screen: confirm the copy: "Go Back" not found/)
+  assert.match(goBack.results[1].why, /^"Go Back" not found/)
   const both = await run([{ ...good, keys: ['enter:account:0'], outcome: 'exited-during-startup' }], Buffer.from(fullText().replace('Change login', 'Switch login'), 'latin1'))
   assert.equal(both.code, 1)
-  assert.match(both.line, /FAIL start screen: account question: the Helper picks "Exit Claude Code"/)
-  assert.match((await run([good], full, null)).line, /FAIL start screen: account question: could not run: no expect or tclsh here/)
+  assert.match(both.results[0].why, /^the Helper picks "Exit Claude Code"/)
+  const noTcl = await run([good], full, null)
+  assert.deepEqual([noTcl.code, noTcl.results[0].unrun], [1, true])
+  assert.match(noTcl.results[0].why, /^could not run: no expect or tclsh here/)
 })
 
 // -- the print turns --------------------------------------------------------------------------------------
@@ -650,20 +657,22 @@ test('the login change job reads the usage limit job\'s own turn: one refused tu
   const run = (only: string[]) => runCheck({ only, sources: sources(), claude: { version: 'v', text: Buffer.from(fullText(), 'latin1') }, deps })
   const both = await run(['limit', 'swap'])
   assert.deepEqual(asked, ['status', 'served:limit'])
-  assert.equal(both.line, 'Helper check on Claude Code v: 2 of 2 pass')
+  assert.equal(both.line, 'Helper check on Claude Code v: nothing failed, 1 of 2 pass, 1 to confirm. Usage limit: this check did not bring it up on this computer, so nobody has seen whether the Helper still answers it.')
   // Asked for alone, it sends that one turn itself.
   asked.length = 0
-  assert.equal((await run(['swap'])).line, 'Helper check on Claude Code v: 1 of 1 pass')
+  assert.equal((await run(['swap'])).line, 'Helper check on Claude Code v: pass, 1 of 1')
   assert.deepEqual(asked, ['status', 'served:limit'])
   // A turn the connector cannot wake after fails this job only: the watcher's read of the limit still passes.
   limit = { ...limit, transcript: limitRecord(now - 1000, resetsAtMs) }
-  assert.match((await run(['limit', 'swap'])).line, /^Helper check on Claude Code v: 1 of 2 pass, 1 fail\. FAIL login change after a usage limit: Claude Code wrote no prompt/)
+  const unwoken = await run(['limit', 'swap'])
+  assert.match(unwoken.results[1].why, /^Claude Code wrote no prompt/)
+  assert.equal(unwoken.line, 'Helper check on Claude Code v: 1 of 2 failed, 1 to confirm. Usage limit and another account: an agent that stopped at its usage limit does not go on by itself after you change to another Claude account. Usage limit: this check did not bring it up on this computer, so nobody has seen whether the Helper still answers it.')
   // A turn that could not be sent is one failure for each job, and Claude Code is not started a second time for it.
   asked.length = 0
   limit = null
   const none = await run(['limit', 'swap'])
   assert.deepEqual(asked, ['status', 'served:limit'])
-  assert.equal(none.line, 'Helper check on Claude Code v: 0 of 2 pass, 2 fail. FAIL usage limit screen: could not run: the stand in did not start; FAIL login change after a usage limit: could not run: the stand in did not start')
+  assert.equal(none.line, 'Helper check on Claude Code v: 2 of 2 could not be checked. Usage limit, Usage limit and another account: the check itself could not try this here, which says nothing about your agents. The reason is in the full output.')
   // Signed in: no turn is sent for it either.
   asked.length = 0
   const inside = await runCheck({ only: ['swap'], sources: sources(), claude: { version: 'v', text: Buffer.from(fullText(), 'latin1') }, deps: { ...deps, status: async () => (asked.push('status'), { result: { read: true, signedIn: true }, json: '{"loggedIn": true, "authMethod": "claude.ai"}' }) } })
@@ -950,28 +959,30 @@ function servedWell() {
   return { status: async () => SIGNED_OUT, served: async (kind: string) => turns[kind] }
 }
 
-test('runCheck runs only the jobs asked for, and a words job whose words are not found says so plainly, apart from a failure', async () => {
+test('runCheck runs only the jobs asked for, and a job whose question is not brought up is at best to confirm, apart from a failure', async () => {
   const text = Buffer.from(fullText().replace('Stop and wait for limit to reset', 'Stop and wait'), 'latin1')
   const result = await runCheck({ only: ['limit', 'resume'], sources: sources(), claude: { version: '2.1.352', text }, deps: servedWell() })
   assert.equal(result.code, 3)
-  assert.equal(
-    result.line,
-    'Helper check on Claude Code 2.1.352: 1 of 2 pass, 1 to confirm on a real screen. CONFIRM usage limit screen: "Stop and wait for limit to reset" not found in Claude Code\'s text; may still be painted, confirm on a real screen',
-  )
+  assert.equal(result.line, 'Helper check on Claude Code 2.1.352: nothing failed, 2 of 2 to confirm. Old chats: this check did not bring it up on this computer, so nobody has seen whether the Helper still answers it. Usage limit: only its words could be looked up here, and not all of them were found, so it is not proven.')
   const limit = result.results.find((r: { id: string }) => r.id === 'limit')
   assert.deepEqual([limit.ok, limit.confirm], [false, true])
+  assert.equal(limit.why, '"Stop and wait for limit to reset" not found in Claude Code\'s text; may still be painted, confirm on a real screen')
   const green = await runCheck({ only: ['limit'], sources: sources(), claude: { version: '2.1.352', text: Buffer.from(fullText(), 'latin1') }, deps: servedWell() })
-  assert.deepEqual([green.code, green.line], [0, 'Helper check on Claude Code 2.1.352: 1 of 1 pass'])
+  assert.deepEqual([green.code, green.line], [3, 'Helper check on Claude Code 2.1.352: nothing failed, 1 of 1 to confirm. Usage limit: this check did not bring it up on this computer, so nobody has seen whether the Helper still answers it.'])
+  // So is a words job with every word found.
+  const found = await runCheck({ only: ['channels'], sources: sources(), claude: { version: '2.1.352', text: Buffer.from(fullText(), 'latin1') }, deps: servedWell() })
+  assert.deepEqual([found.code, found.results[0].confirm, found.results[0].why], [3, true, "its words are all in Claude Code's text, but it was not brought up here"])
   // A real failure next to it still makes the run a failure.
   const both = await runCheck({ only: ['limit', 'theme'], sources: sources(), claude: { version: '2.1.352', text }, tcl: null, deps: servedWell() })
   assert.equal(both.code, 1)
-  assert.match(both.line, /0 of 2 pass, 1 fail, 1 to confirm on a real screen\. FAIL start screen: first run theme: could not run: .*; CONFIRM usage limit screen: /)
+  assert.equal(both.line, 'Helper check on Claude Code 2.1.352: 1 of 2 could not be checked, 1 to confirm. First setup: the program expect is missing on this computer. Install it, then run this again. Usage limit: only its words could be looked up here, and not all of them were found, so it is not proven.')
 })
 
-test('a job that could not run is a failure with its reason, never a pass', async () => {
+test('a job that could not run is said with its reason and fails the run, never a pass', async () => {
   const result = await runCheck({ only: ['theme'], sources: sources(), claude: { version: '2.1.352', text: Buffer.alloc(0) }, tcl: null })
   assert.equal(result.code, 1)
-  assert.match(result.line, /0 of 1 pass, 1 fail\. FAIL start screen: first run theme: could not run: /)
+  assert.match(result.results[0].why, /^could not run: /)
+  assert.match(result.line, /^Helper check on Claude Code 2\.1\.352: 1 of 1 could not be checked\. First setup: /)
 })
 
 test('the login expired and usage limit jobs each send one turn to the stand in, only once the login status reads signed out, and the limit job needs its record and its words', async () => {
@@ -989,10 +1000,12 @@ test('the login expired and usage limit jobs each send one turn to the stand in,
   const run = () => runCheck({ only: ['limit', 'expired'], sources: sources(), claude: { version: 'v', text: Buffer.from(fullText(), 'latin1') }, deps })
   const result = await run()
   assert.deepEqual(asked, ['status', 'served:expired', 'served:limit'])
-  assert.equal(result.line, 'Helper check on Claude Code v: 2 of 2 pass')
+  assert.equal(result.line, 'Helper check on Claude Code v: nothing failed, 1 of 2 pass, 1 to confirm. Usage limit: this check did not bring it up on this computer, so nobody has seen whether the Helper still answers it.')
   // A limit record the watcher does not read fails the job, whatever its words say.
   turns.limit = { ...turns.limit, transcript: '' }
-  assert.match((await run()).line, /^Helper check on Claude Code v: 1 of 2 pass, 1 fail\. FAIL usage limit screen: the Helper's watcher found no usage limit/)
+  const unread = await run()
+  assert.match(unread.results[0].why, /^the Helper's watcher found no usage limit/)
+  assert.match(unread.line, /^Helper check on Claude Code v: 1 of 2 failed, 1 pass\. Usage limit: an agent that stopped/)
   // Signed in: no turn goes to the stand in.
   asked.length = 0
   status = { result: { read: true, signedIn: true }, json: '{"loggedIn": true, "authMethod": "claude.ai"}' }
@@ -1017,7 +1030,7 @@ test('a failed job never prints the user\'s folders: the home folder and the use
     only: ['trust'], sources: sources(), claude: { version: 'v', text: Buffer.alloc(0) }, tcl: { file: 'tclsh', args: [] },
     deps: { privacy, status: async () => SIGNED_OUT, paint: async () => ({ screens: ['x'], stop: null, left: null }), gate: async () => [row] },
   })
-  assert.match(result.line, /FAIL start screen: folder trust: .*~\\AppData\\Local\\Temp\\hc-1\\project/)
+  assert.match(result.results[0].why, /~\\AppData\\Local\\Temp\\hc-1\\project/)
   assert.doesNotMatch(JSON.stringify(result), /Alice/i)
   const { deps } = recordingDeps('win32')
   assert.deepEqual(deps.privacy, { home: homedir(), user: userInfo().username })
@@ -1184,7 +1197,21 @@ test('a paint whose program could not be stopped fails each job it painted for, 
     deps: { status: async () => SIGNED_OUT, paint: async () => ({ screens: [TRUST_SCREEN], stop: null, timeline: null, left: 'it still runs after the check stopped it', started: { pid: 4321, start: '1' } }), gate: fakeGate },
   })
   assert.equal(result.code, 1)
-  assert.match(result.line, /FAIL start screen: folder trust: the check could not stop the Claude Code it started \(process 4321\): it still runs after the check stopped it/)
+  assert.equal(result.results[0].why, 'the check could not stop the Claude Code it started (process 4321): it still runs after the check stopped it')
+  assert.equal(result.line, 'Helper check on Claude Code 2.1.353: 1 of 1 failed. New folder: a Claude Code the check started could not be stopped and still runs on that computer (process 4321). It touches no agent; whoever runs the check can end it.')
+})
+
+test("a Claude Code that closes by itself as soon as it is started is the check's trouble: not checked, never a failure of the Helper", async () => {
+  const result = await runCheck({
+    only: ['trust'],
+    sources: sources(),
+    claude: { version: '2.1.353', text: Buffer.alloc(0) },
+    tcl: { file: 'tclsh', args: [] },
+    deps: { status: async () => SIGNED_OUT, paint: async () => ({ screens: [], stop: 'claude exited at start (exit code 1)', timeline: null, left: null, started: { pid: 4321, start: '1' } }), gate: fakeGate },
+  })
+  assert.deepEqual([result.results[0].ok, result.results[0].unrun, result.results[0].why], [false, true, 'could not run: claude exited at start (exit code 1)'])
+  assert.equal(result.code, 1)
+  assert.equal(result.line, 'Helper check on Claude Code 2.1.353: 1 of 1 could not be checked. New folder: Claude Code closed by itself as soon as the check started it (exit code 1).')
 })
 
 /** runCheck with every paint on a fake program per scene; the gate names the screens as the block does. */
@@ -1221,7 +1248,7 @@ test('a first screen that is the login screen gets no key: the check stops there
   assert.deepEqual(theme.result.results.map((r: { ok: boolean }) => r.ok), [true, true])
 })
 
-test('the check presses nothing beyond its one Enter on the first run theme picker', async () => {
+test('the paints with no login press nothing beyond their one Enter on the first run theme picker', async () => {
   const live = ' > \r\n bypass permissions on\r\n Not logged in\r\n'
   const { procs, asked } = await paintOnFakes(['theme', 'login', 'trust', 'bypass', 'live', 'preseed'], {
     'first-run': [THEME_SCREEN, LOGIN_SCREEN],
@@ -1485,8 +1512,14 @@ test('the weekly run on Windows paints nothing: no hidden console, no PowerShell
   assert.match(deps.notPainted, /proven on Mac and Linux, and in CI/)
   const result = await runCheck({ only: ['theme', 'live', 'preseed', 'limit'], sources: sources(), claude: { version: '2.1.353', text: Buffer.from(fullText(), 'latin1') }, tcl: { file: 'tclsh', args: [] }, deps })
   assert.equal(calls.includes('paint'), false)
-  assert.equal(result.code, 0)
-  assert.match(result.line, /^Helper check on Claude Code 2\.1\.353: 1 of 1 pass, 3 not run here\. NOT RUN start screen: first run theme, start screen: live and signed out, restart: first run answers: not run on Windows by design: /)
+  assert.equal(result.code, 3)
+  assert.equal(result.line, 'Helper check on Claude Code 2.1.353: nothing failed, 4 of 4 to confirm. First setup, Signed out agents, Usage limit, First start of a new agent: this check opens no Claude Code window on Windows, so these are not proven here. Run it on Linux for them.')
+  // Alone, a job not run there by design is open too: the run is never a pass.
+  const alone = await runCheck({ only: ['theme'], sources: sources(), claude: { version: '2.1.353', text: Buffer.from(fullText(), 'latin1') }, tcl: { file: 'tclsh', args: [] }, deps })
+  assert.deepEqual([alone.code, alone.line], [3, 'Helper check on Claude Code 2.1.353: nothing failed, 1 of 1 to confirm. First setup: this check opens no Claude Code window on Windows, so these are not proven here. Run it on Linux for them.'])
+  for (const r of result.results.filter((x: { skipped?: boolean }) => x.skipped)) assert.match(r.why, /^not run on Windows by design: /)
+  // No question is brought up there either: they are judged by their words, and open where those are not found.
+  assert.deepEqual([deps.asks, deps.ask], [[], null])
   // Mac and Linux paint as before.
   assert.equal(typeof recordingDeps('linux').deps.paint, 'function')
   assert.equal(recordingDeps('darwin').deps.notPainted, null)
@@ -1613,7 +1646,7 @@ test('Windows keeper, on fakes: nothing of the check reaches a user\'s computer:
   const kept = await startKept({ command: 'C:\\c\\claude.exe', args: [], cwd: 'C:\\t', env: {}, dir: '/t', sys })
   const started = relative(repoRoot, spawned[0].at(-1) as string).replace(/\\/g, '/')
   assert.equal(started, 'scripts/helper-check-keeper.ps1')
-  for (const file of [started, 'scripts/helper-check.mjs', 'scripts/helper-check-claude.mjs', 'test/helper-check.test.ts', '.github/workflows/tests.yml']) {
+  for (const file of [started, 'scripts/helper-check.mjs', 'scripts/helper-check-claude.mjs', 'scripts/helper-check-questions.mjs', 'test/helper-check.test.ts', 'test/helper-check-questions.test.ts', 'test/fixtures/helper-check-questions.json', '.github/workflows/tests.yml']) {
     assert.equal(isShippingPath(file), false, `${file} would count as shipping`)
     assert.ok(existsSync(join(repoRoot, file)), `${file} is not there`)
   }
