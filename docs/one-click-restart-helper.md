@@ -315,12 +315,19 @@ takes it outside the update budget in this order:
    `--session-id`. If the daemon deleted it first, the request was called off:
    resume the pinned session instead.
 
-Until the fresh session runs, the daemon hands nothing to its session but the
-owner's Stop, and keeps nothing for later. `deliverToSession` in `server.ts` is
-the one way in for every card, and it asks `lib/session-gate.ts` first. So does
-the tool result of a question card. Whoever sent a message, an edit, a tap or a
-spoken question gets one line that asks to send it again. The line is owed in
-`settled.json` like any other verdict. The daemon's own notices are dropped.
+From then until the fresh session runs, the daemon hands nothing to its session
+but the owner's Stop and a mission the owner paused or closed, and keeps nothing
+for later. `deliverToSession` in `server.ts` is the one way in for every card,
+and it asks `lib/session-gate.ts` first. So do the tool result of a question card
+and `typeIntoSession`, which types `/goal`, `/compact` and the Escape of a
+`/steer` into the terminal. Whoever sent a message, an edit, a tap, a spoken
+question or a new mission gets one line that asks to send it again. The line
+is owed in `settled.json` like any other verdict. The daemon's own notices are
+dropped, and what another agent only says to a room is not answered.
+
+A `/new` that is not decided yet, because its chat is being looked up or its
+verdict cannot be saved, turns nobody away: it may be old, or refused in the end.
+Only what comes behind it in the same chat waits, unread, until it is decided.
 
 The fresh session confirms the handoff by its name: neither file is left, and
 its ID is the one in `session-id` (or `session-id.pending`). Only then are the

@@ -40,6 +40,7 @@ import {
 } from '../lib/private-turn.mjs'
 import { floorKey, markFloorAttached } from '../lib/floor-state.mjs'
 import { voiceQuietCard } from '../lib/quiet-turn.mjs'
+import { ownWords } from '../lib/session-gate.ts'
 import { recordPrivateBoundary } from '../bin/hoai-private-turn-hook.mjs'
 import { VoiceRpcHandler, type VoiceRpcDeps, type VoiceRpcFrame } from '../lib/voice-rpc.ts'
 import { createCardDeliveries, createTeachWindows } from '../lib/skill-origins.ts'
@@ -472,7 +473,7 @@ test('the daemon delivers every consult card through privateTurns.deliver and en
     mcp: { notification: async (n: { params: { content: string; meta: unknown } }) => { sent.push(n.params) } },
     privateTurns: f.tracker,
     // The voice card's descriptor for the quiet turn hold (2026-11-11), as server.ts names it.
-    voiceQuietCard, USER_ID: OWNER,
+    voiceQuietCard, ownWords, USER_ID: OWNER,
   })
   const h = handlerDeps()
   const handler = new VoiceRpcHandler({ ...h.deps, notify: wiring.notify, onConsultEnded: wiring.onConsultEnded })
@@ -499,7 +500,7 @@ test('the daemon names nobody on an unstamped consult card, and that card still 
     mcp: { notification: async (n: { params: { content: string; meta: { user_id?: unknown } } }) => { sent.push(n.params) } },
     privateTurns: f.tracker,
     // The voice card's descriptor for the quiet turn hold (2026-11-11), as server.ts names it.
-    voiceQuietCard, USER_ID: OWNER,
+    voiceQuietCard, ownWords, USER_ID: OWNER,
   })
   f.submit(f.tracker.deliver({ content: 'owner typed', actingUserId: OWNER, chatId: '10' }))
   assert.equal(f.gate().actingUserId, OWNER)

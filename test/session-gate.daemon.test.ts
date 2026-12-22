@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { FOLLOW_UP_NOT_NAMED } from '../lib/channel-liveness.ts'
 import { STARTING_LINE as LINE } from '../lib/session-gate.ts'
 import { agentRow, assistantId, chatId, command, fixture, message, oldPin, opts, streamEpoch } from './helpers/reset-daemon.ts'
 
@@ -158,6 +159,257 @@ test('the owner\'s Stop reaches the session that is running', opts, async t => {
   await f.until(() => f.results.length > 0)
   assert.equal((f.results[0]!.body.payload as { stopped?: boolean }).stopped, true)
   assert.ok(existsSync(f.marker))
+})
+
+// ── A /new that starts nothing, or not yet ───────────────────────────────────
+
+const ago = (minutes: number) => ({ sentDate: new Date(Date.now() - minutes * 60_000).toISOString() })
+const ids = (f: Rig) => f.handed().map((card) => card.id)
+/** The agent's other chat, which the inbox lists. */
+const otherChat = (f: Rig) => { f.chats.push({ id: 777, assistantId, kind: 'other', userId: 'u1' }) }
+
+for (const stream of [false, true]) {
+  test(`a /new from the night before turns nothing away, in no chat${stream ? ', with the stream on' : ''}`, { ...opts, timeout: 90_000 }, async t => {
+    const f = await fixture(t, stream)
+    otherChat(f)
+    if (stream) {
+      await f.start()
+      f.io.emit('update_state', { assistantId, streamEpoch, seq: 0 })
+      await sleep(1_000)
+      await f.stop()
+      f.cursor(102)
+    }
+    const sent = [
+      message(1000, '/new', { ...command, ...ago(600) }),
+      message(1001, 'please send the invoice tonight', { chatId: 777, ...ago(500) }),
+      message(1002, 'and what is on tomorrow?', ago(490)),
+    ]
+    f.rows.push(...sent)
+    if (stream) for (const row of sent) f.update(row)
+    await f.start()
+    await f.until(() => f.handed().length >= 2)
+    await f.until(() => f.posts.length > 0)
+    await sleep(1_500)
+    assert.deepEqual(ids(f).sort(), [1001, 1002])
+    assert.deepEqual(lines(f), [], 'a fresh session was promised, and none starts')
+    assert.equal(f.posts.length, 1)
+    assert.match(f.posts[0]!, /too late to run it/)
+    assert.ok(!existsSync(f.marker))
+    assert.equal(readFileSync(f.pin, 'utf8'), oldPin)
+  })
+}
+
+test('while the chat of a /new is looked up only that chat waits, and gets its answer in order once the /new is refused', opts, async t => {
+  const f = await fixture(t)
+  otherChat(f)
+  await f.start()
+  f.live(message(1000, '/new', { ...command, chatId: 888 }))
+  f.live(message(1001, 'behind it', { chatId: 888 }), message(1002, 'a question in the main chat'), message(1003, 'one in another', { chatId: 777 }))
+  await f.until(() => f.handed().length >= 2)
+  assert.deepEqual(ids(f), [1002, 1003])
+  assert.deepEqual(f.posts, [], 'the /new is not decided yet')
+  f.live(message(1004, 'and behind that', { chatId: 888 }))
+  await f.until(() => f.handed().length >= 4)
+  assert.deepEqual(ids(f), [1002, 1003, 1001, 1004])
+  await sleep(1_500)
+  assert.equal(f.handed().length, 4, 'none of them comes twice')
+  assert.equal(f.posts.length, 1)
+  assert.match(f.posts[0]!, /could not find this chat/)
+  assert.ok(!existsSync(f.marker))
+})
+
+test('a tap, a reaction and an edit in another chat reach the running session while a /new is looked up', opts, async t => {
+  const f = await fixture(t)
+  f.cursor(990)
+  askColour(f)
+  await f.start()
+  f.live(message(991, 'the frst draft'))
+  await f.until(() => f.handed().length === 1)
+  f.live(message(1000, '/new', { ...command, chatId: 888 }))
+  const draft = f.rows.find((row) => row.id === 991)!
+  Object.assign(draft, { text: 'the first draft', editedAt: new Date(Date.now() + 1_000).toISOString() })
+  f.io.emit('message_edited', { ...draft, messageId: 991, assistantId })
+  f.io.emit('inbound_reaction', { assistantId, chatId, messageId: 991, reactionId: '1', emoji: '👍', senderRelationship: 'owner', reactorUserId: 'u1', name: 'Owner' })
+  await f.until(() => f.handed().length >= 3)
+  f.answer(990, GREEN)
+  f.reconnect()
+  await f.until(() => words(f).includes(GREEN))
+  assert.match(words(f), /the first draft/)
+  assert.deepEqual(lines(f), [])
+})
+
+test('what the session that boots gets from another chat before a /new is accepted is not lost with that session', { ...opts, timeout: 90_000 }, async t => {
+  const f = await fixture(t)
+  otherChat(f)
+  f.rows.push(message(1000, '/new', command), message(1001, 'please send the invoice', { chatId: 777 }), message(1002, 'behind it'))
+  await f.start()
+  await f.until(() => existsSync(f.marker))
+  await lineCount(f, 1)
+  await sleep(1_000)
+  assert.deepEqual(lines(f), [[501, null]], 'only the chat of the /new is told')
+  assert.deepEqual(ids(f), [1001])
+  await f.ack() // it was seen, and nobody answered it
+  await sleep(1_000)
+  await f.start()
+  await f.until(() => ids(f).includes(1001))
+  await sleep(1_000)
+  assert.deepEqual(ids(f), [1001], 'the fresh session gets what nobody answered, and nothing else')
+})
+
+test('when the session that is open takes the channel because no fresh one came, what waited reaches it', { ...opts, timeout: 90_000 }, async t => {
+  const f = await fixture(t)
+  otherChat(f)
+  await f.start(named(ownId!, waitTwo.env))
+  await askNew(f, 1000)
+  await f.stop()
+  rmSync(f.marker)
+  // Hours later somebody opens another session, without the launcher.
+  f.rows.push(message(1002, 'please send the invoice tonight', { chatId: 777 }))
+  const other = await f.beside(named(besideId!, waitTwo.env).env)
+  await f.until(() => other.cards.includes(1002) || lines(f).length > 0)
+  await f.until(() => f.posts.some((text) => /this session continues/.test(text)))
+  assert.deepEqual(lines(f), [], 'the /new was given up before anything was handed over')
+})
+
+// ── Mission buttons in the app ───────────────────────────────────────────────
+
+/** `updatedAt` stands still, so a frame sent twice is one frame that came twice. */
+const mission = (fields = {}) => ({
+  id: 70, assistantId, chatId, title: 'Tidy the export folder', status: 'active', miniGoals: [], keepWorking: true, turnCap: 5,
+  createdByAssistant: false, updatedAt: '2026-12-22T00:00:00.000Z', ...fields,
+})
+const press = (f: Rig, frame: string, fields = {}, envelope = {}) => f.io.emit(frame, { assistantId, chatId, mission: mission(fields), ...envelope })
+/** What was typed into the pane, the Enter keys left out. */
+const typed = (f: Rig) => {
+  try {
+    return readFileSync(join(f.home, 'tmux.log'), 'utf8').split('\n').filter((line) => /send-keys/.test(line) && !/(C-m|Enter)$/.test(line))
+  } catch {
+    return []
+  }
+}
+const events = (f: Rig) => f.handed().map((card) => card.event)
+
+test('with no /new a new goal is typed into the session, and Pause takes it back', { ...opts, ...posix }, async t => {
+  const f = await fixture(t)
+  await f.start({ tmux: true })
+  press(f, 'mission_created')
+  await f.until(() => typed(f).some((line) => /\/goal Tidy/.test(line)))
+  await f.until(() => events(f).includes('mission_started'))
+  press(f, 'mission_paused', { status: 'paused' })
+  await f.until(() => events(f).includes('mission_paused'))
+  assert.deepEqual(lines(f), [])
+})
+
+test('while a fresh session starts a new goal and a Resume are typed nowhere, and the owner is told once for each', { ...opts, ...posix }, async t => {
+  const f = await fixture(t)
+  await f.start({ tmux: true })
+  await askNew(f, 1000)
+  press(f, 'mission_created')
+  await lineCount(f, 1)
+  press(f, 'mission_created')
+  press(f, 'mission_resumed', { id: 71, title: 'Write the report' })
+  await lineCount(f, 2)
+  press(f, 'mission_created', { id: 72, title: 'A mission in another chat', chatId: 777, keepWorking: false })
+  await lineCount(f, 3)
+  press(f, 'mission_updated', { id: 73, title: 'Keep working switched on' })
+  await lineCount(f, 4)
+  await sleep(1_500)
+  assert.deepEqual(lines(f).map(([chat]) => chat), [501, 501, 777, 501])
+  assert.deepEqual(typed(f), [], 'the goal was typed into the session being replaced')
+  assert.deepEqual(events(f), [])
+  assert.ok(existsSync(f.marker))
+})
+
+for (const [button, frame, event, fields] of [
+  ['Pause', 'mission_paused', 'mission_paused', { status: 'paused' }],
+  ['Set aside', 'mission_abandoned', 'mission_cleared', { status: 'abandoned' }],
+  ['Mark done', 'mission_completed', 'mission_cleared', { status: 'completed' }],
+] as const) {
+  test(`${button} reaches the running session while a fresh one starts, like a Stop, and nobody is told to send it again`, opts, async t => {
+    const f = await fixture(t)
+    await f.start(waitTwo)
+    press(f, 'mission_created', { keepWorking: false })
+    await f.until(() => events(f).includes('mission_started'))
+    await askNew(f, 1000)
+    press(f, frame, { keepWorking: false, ...fields })
+    await f.until(() => events(f).includes(event))
+    await f.until(() => f.posts.some((text) => /this session continues/.test(text)))
+    assert.deepEqual(events(f), ['mission_started', event])
+    assert.deepEqual(lines(f), [])
+  })
+}
+
+test('what the agent did to its own missions, and a mission card that only changed, is told to nobody', opts, async t => {
+  const f = await fixture(t)
+  await f.start()
+  await askNew(f, 1000)
+  press(f, 'mission_created', { createdByAssistant: true, keepWorking: false }, { cleared_by: 'agent' })
+  press(f, 'mission_resumed', { id: 71, keepWorking: false }, { cleared_by: 'agent' })
+  press(f, 'mission_ticked', { id: 71, keepWorking: false })
+  press(f, 'mission_updated', { id: 71, keepWorking: false })
+  press(f, 'mission_failed', { id: 71, status: 'failed', keepWorking: false }, { cleared_by: 'agent' })
+  await sleep(1_500)
+  assert.deepEqual(lines(f), [])
+  assert.deepEqual(f.handed(), [])
+})
+
+test('while a fresh session starts the commands that type into the terminal type nothing', { ...opts, ...posix }, async t => {
+  const f = await fixture(t)
+  await f.start({ tmux: true })
+  await askNew(f, 1000)
+  f.live(message(f.nextId(), '/compact', { messageType: 'slash_command', commandName: 'compact' }))
+  f.live(message(f.nextId() + 1, '/steer stop there', { messageType: 'slash_command', commandName: 'steer', commandArgs: 'stop there' }))
+  await lineCount(f, 2)
+  await sleep(1_000)
+  assert.deepEqual(typed(f), [])
+})
+
+// ── A meeting ────────────────────────────────────────────────────────────────
+
+test('in a meeting only a person, or a line that gives this agent the turn, is answered with the line', opts, async t => {
+  const f = await fixture(t)
+  await f.start()
+  await askNew(f, 1000)
+  const say = (messageId: number, over = {}) => f.io.emit('meeting_message', {
+    assistantId, meetingId: 9, chatId: 900, messageId, senderAssistantId: 7, senderName: 'Peer', senderType: 'agent',
+    text: 'I will take the first part.', yourTurnFor: [], currentSpeakerId: 7, ...over,
+  })
+  for (const id of [5000, 5001, 5002]) say(id)
+  // The same line, as the message of the chat that comes beside it.
+  f.io.emit('inbound_message', {
+    assistantId, chatId: 900, messageId: 5003, sender: 'assistant', senderType: 'agent', senderAssistantId: 7, text: 'And I am done with it.',
+    meetingContext: { meetingId: 9, participants: [], yourTurn: false, senderType: 'agent', senderName: 'Peer', currentSpeakerId: 7 },
+  })
+  await sleep(1_500)
+  assert.deepEqual(lines(f), [], 'an agent that only listens speaks in the room')
+  say(5010, { yourTurnFor: [assistantId], currentSpeakerId: assistantId })
+  await lineCount(f, 1)
+  say(5011, { senderAssistantId: null, senderType: 'user', senderName: 'Owner', text: 'Can everyone hear me?' })
+  await lineCount(f, 2)
+  assert.deepEqual(lines(f).map(([chat]) => chat), [900, 900])
+  assert.deepEqual(f.handed(), [])
+  // What was only overheard is dealt with too: nothing of it comes back.
+  await f.start()
+  await sleep(1_500)
+  assert.deepEqual(f.handed(), [])
+})
+
+test('in a group what another agent says is answered with the line only when it names this agent', opts, async t => {
+  const f = await fixture(t)
+  await f.start()
+  await askNew(f, 1000)
+  const say = (messageId: number, notNamed: string) => f.io.emit('inbound_message', {
+    assistantId, chatId: 777, messageId, sender: 'assistant', senderType: 'room_agent', senderAssistantId: 7,
+    text: `[BGOS Group "Team"]\nPeer (an agent in this chat) wrote the message below.\n${notNamed}\n\nI will take the first part.`,
+  })
+  say(5000, `${FOLLOW_UP_NOT_NAMED} If you have nothing to add, stay silent and send nothing.`)
+  say(5001, `${FOLLOW_UP_NOT_NAMED} If you have nothing to add, stay silent and send nothing.`)
+  await sleep(1_500)
+  assert.deepEqual(lines(f), [])
+  say(5002, 'It named you.')
+  await lineCount(f, 1)
+  assert.deepEqual(lines(f).map(([chat]) => chat), [777])
+  assert.deepEqual(f.handed(), [])
 })
 
 // ── Question cards ───────────────────────────────────────────────────────────

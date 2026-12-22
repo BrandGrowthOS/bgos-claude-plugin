@@ -17,6 +17,7 @@ import { quietCardOf, voiceQuietCard } from '../lib/quiet-turn.mjs'
 import { PRIVATE_TURN_REFUSAL, privateActor, privateSenderUserId } from '../lib/private-turn.mjs'
 import { holdChannelCardsWhileBusy } from '../lib/model-effort-control.ts'
 import { buildScheduleCreateBody } from '../lib/schedule.js'
+import { ownWords } from '../lib/session-gate.ts'
 
 // A scheduled run keeps the permission of the person who scheduled it (0.86.20, round 3): one choke point holds every
 // channel card while a granted run is live, the run begins only on the wake's own prompt, and a boards call never runs
@@ -490,7 +491,8 @@ test('provider gate: every channel builder delivers its card or sends one refusa
     ask: { chatId, questions: [{ messageId: 1 }] }, askTracker: { otherAnswerer: () => null }, ownerAnswered: false,
     card: { meta: { chat_id: chatId, user_id: OWNER, sender_relationship: 'owner' } },
     consult: { chatId, actor: null }, dispatch: null, dispatchActor: null, meta: {}, content: '', text: '',
-    mm: { id: 9 }, row: { id: 9 }, wsFromHuman: true,
+    mm: { id: 9 }, row: { id: 9 }, wsFromHuman: true, whose: { only: 'notice' }, ownWords,
+    wsMeeting: { senderType: 'user', yourTurn: false }, fromHuman: true, yourTurn: false,
     quietCardOf, voiceQuietCard, privateActor, privateSenderUserId,
   }
   const failures: string[] = []

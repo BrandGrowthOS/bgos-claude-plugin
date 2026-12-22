@@ -715,7 +715,7 @@ test('server.ts records the goal line before typing it, and only announceComplet
   const noted = arm.search(/\n  const ownLine = privateTurns\.noteOwnGoal\(\{\n    missionId: command\.missionId, condition: command\.condition, created: ownCreate, lines: goalSetPrompts\(command\.condition\),\n  \}\)\n/)
   assert.ok(noted > 0, 'armNativeGoal records every form of goalSetPrompts(condition), for this mission and its condition, through the stamp')
   assert.doesNotMatch(arm, /selfAuthored|noteOwnPrompt/, 'who wrote the frame is no gate: only where the condition was written')
-  assert.match(source, /void armNativeGoal\(command, missionChatId\(event\.mission\), event\.mission\.keepWorking === true,\n      event\.frame === 'mission_created' && event\.mission\.createdByAssistant === true\)/,
+  assert.match(source, /void armNativeGoal\(command, missionChatId\(event\.mission\), event\.mission\.keepWorking === true, whose,\n      event\.frame === 'mission_created' && event\.mission\.createdByAssistant === true\)/,
     'an unsettled create stamp stands only for the agent\'s own mission_created frame')
   assert.match(source, /\n  const settle = privateTurns\.noteOwnWrite\(\{ condition: goalConditionOfCreate\(title\) \}\)\n/, 'noteOwnMissionCreate stamps the create\'s condition')
   const create = source.slice(source.indexOf("    case 'create_mission': {"), source.indexOf("    case 'tick_mini_goal': {"))
@@ -726,7 +726,7 @@ test('server.ts records the goal line before typing it, and only announceComplet
   assert.match(create, /} finally {\n        \/\/ [^\n]*\n        settleOwnCreate\(null\)\n      }/, 'and dropped when no mission came back')
   assert.equal(source.split('noteOwnMissionCreate(').length - 1, 2, 'noteOwnMissionCreate: its definition and create_mission only')
   assert.equal(source.split('noteOwnWrite(').length - 1, 1, 'nothing else stamps a condition as written in the owner\'s turn')
-  assert.ok(noted < arm.indexOf("runGoalInjection(steps, 'set the goal')"), 'recorded BEFORE the keystrokes')
+  assert.ok(noted < arm.indexOf("runGoalInjection(steps, 'set the goal', whose)"), 'recorded BEFORE the keystrokes')
   const clear = source.slice(source.indexOf('function clearNativeGoal('), source.indexOf('async function armNativeGoal('))
   const clearNoted = clear.search(/\n  privateTurns\.noteOwnGoalClear\(\)\n/)
   assert.ok(clearNoted > 0 && clearNoted < clear.indexOf("buildInjectionSteps(compactTarget, 'goalClear')"), 'clearNativeGoal records its line before typing it')

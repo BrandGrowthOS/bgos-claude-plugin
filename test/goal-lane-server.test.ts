@@ -50,6 +50,7 @@ import { missionPlaceFields } from '../lib/mission-order.mjs'
 import * as goalStatus from '../lib/goal-status.ts'
 import * as goalCap from '../lib/goal-cap.ts'
 import * as missions from '../lib/missions.ts'
+import { askGate, type GateSubject, OWNER_STOP } from '../lib/session-gate.ts'
 
 const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const START = 'const GOAL_FLOOR_MS = Date.now()'
@@ -63,6 +64,7 @@ function laneSlice(): string {
 }
 
 const CHAT = '5150'
+const WORDS: GateSubject = { asked: () => {} }
 const SERVER_OPEN_CAP = 5
 const CLOCK_START = Date.UTC(2026, 11, 2, 9, 0, 0)
 
@@ -130,6 +132,9 @@ function makeWorld() {
     held: undefined as Promise<void> | undefined,
     /** The runtime drops the next typed line: it is typed, but never read and never answered. */
     dropNext: false,
+    /** A fresh session is starting: the gate lets only a Stop through. */
+    starting: false,
+    refused: [] as GateSubject[],
   }
   const response = (status: number, body: unknown) => ({
     status,
@@ -200,13 +205,21 @@ function makeWorld() {
     steerGate: { pressDone: async () => {} },
     // A confirmation watcher parks here until a test lets its sleeps return.
     sleepMs: () => new Promise<void>((resolve) => world.sleepers.push(resolve)),
-    execFileAsync: async (_cmd: string, args: string[]) => {
-      world.typedLines.push(args[0] === 'SET' ? `/goal ${args[1]}` : '/goal clear')
-      if (world.dropNext) {
-        world.dropNext = false
-        return
+    // The gate, as server.ts asks it (test/session-gate.test.ts has the rule itself).
+    OWNER_STOP,
+    mayType: (whose: GateSubject) => {
+      const may = askGate(whose, { starting: world.starting, settled: () => false }) === 'go'
+      if (!may) world.refused.push(whose)
+      return may
+    },
+    typeIntoSession: async (steps: Array<{ argv: string[] }>, whose: GateSubject) => {
+      if (!(env.mayType as (whose: GateSubject) => boolean)(whose)) return false
+      for (const { argv: [, kind, condition] } of steps) {
+        world.typedLines.push(kind === 'SET' ? `/goal ${condition}` : '/goal clear')
+        if (world.dropNext) world.dropNext = false
+        else world.inbox.push(kind === 'SET' ? { kind: 'set', condition: condition! } : { kind: 'clear' })
       }
-      world.inbox.push(args[0] === 'SET' ? { kind: 'set', condition: args[1]! } : { kind: 'clear' })
+      return true
     },
     buildInjectionSteps: () => [{ argv: ['fake', 'CLEAR'], delayMsBefore: 0 }],
     buildGoalSetInjectionSteps: (_target: unknown, condition: string) => [
@@ -300,6 +313,7 @@ function makeWorld() {
         { frame, mission: { ...m, miniGoals: [...(m.miniGoals ?? [])] }, assistantId: '7', userId: 'u', chatId: CHAT },
         selfAuthored,
         false,
+        WORDS,
       )
       await settle()
     },
@@ -695,4 +709,36 @@ test('one open mission: a rewritten Done when line carries the turns already use
   assert.equal(s.goalTurnCap, 10)
   const checks = writesOn(w, 21).filter((write) => write.body?.runReport)
   assert.deepEqual(checks.map((write) => write.body.runReport.turnsUsed), [1, 2, 3], 'the cap counts on, not from zero')
+})
+
+// ── while a fresh session starts (rvplugincmds6, finding 2) ─────────────────
+
+test('a goal the owner arms while a fresh session starts is not typed, and leaves nothing behind that keeps it from being armed later', async () => {
+  const w = makeWorld()
+  w.add(A())
+  const before = w.state()
+  w.world.starting = true
+  await w.frame('mission_created', 11)
+  assert.deepEqual(w.world.typedLines, [])
+  assert.deepEqual(w.world.refused, [WORDS], 'whoever armed it is answered once')
+  assert.deepEqual(w.state(), before)
+  // The /new was called off, and the owner sends it again.
+  w.world.starting = false
+  await w.frame('mission_updated', 11)
+  await w.drain()
+  assert.deepEqual(w.world.typedLines, [A_LINE])
+  assert.equal(w.state().goalMissionId, 11)
+})
+
+test('a Pause while a fresh session starts still clears the goal of the session that runs', async () => {
+  const w = makeWorld()
+  w.add(A())
+  await w.frame('mission_created', 11)
+  await w.drain()
+  w.world.starting = true
+  await w.frame('mission_paused', 11)
+  assert.deepEqual(w.world.typedLines, [A_LINE, '/goal clear'])
+  await w.frame('mission_resumed', 11)
+  assert.deepEqual(w.world.typedLines, [A_LINE, '/goal clear'], 'a Resume asks for more work, so it is not typed')
+  assert.deepEqual(w.world.refused, [WORDS])
 })

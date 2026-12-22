@@ -614,8 +614,9 @@ test('the stall stop hears whether the owner armed the goal, from every place a 
   )
   assert.match(
     server,
-    // The fourth argument (ownCreate, the goal line rule) is pinned in test/private-turn-trusted-events.test.ts.
-    /void armNativeGoal\(command, missionChatId\(event\.mission\), event\.mission\.keepWorking === true(,\s*event\.frame === 'mission_created' && event\.mission\.createdByAssistant === true)?\)/,
+    // The fourth argument says whose words are typed (test/session-gate.census.test.ts); the fifth (ownCreate, the goal
+    // line rule) is pinned in test/private-turn-trusted-events.test.ts.
+    /void armNativeGoal\(command, missionChatId\(event\.mission\), event\.mission\.keepWorking === true, whose(,\s*event\.frame === 'mission_created' && event\.mission\.createdByAssistant === true)?\)/,
     'the owner arm carries the switch as the frame states it',
   )
   const arm = server.slice(server.indexOf('async function armNativeGoal'))

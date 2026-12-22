@@ -297,7 +297,7 @@ import {
 } from './lib/slash-catalog.js'
 import { ownerResets, RESET_REPLIES, RESET_WAIT_SECONDS, type ResetHandoff, type ResetOutcome } from './lib/owner-reset.js'
 import { type OwedAnswer, settledStore } from './lib/settled-store.js'
-import { askGate, type GateSubject, STARTING_LINE } from './lib/session-gate.js'
+import { askGate, type GateSubject, OWNER_STOP, ownWords, STARTING_LINE } from './lib/session-gate.js'
 import {
   RestingWatcher,
   resolveRestingTick,
@@ -2727,9 +2727,10 @@ async function tmuxTargetAlive(t: TmuxTarget): Promise<boolean> {
 }
 
 // /new: one saved verdict per command, and a handoff that is confirmed, never
-// assumed (lib/owner-reset.ts has both rules). Until its fresh session runs, no
-// session is handed anything and nothing is kept: whoever sends something is
-// told to send it again (lib/session-gate.ts, asked in deliverToSession).
+// assumed (lib/owner-reset.ts has both rules). From the moment it is accepted
+// until its fresh session runs, no session is handed anything and nothing is
+// kept: whoever sends something is told to send it again (lib/session-gate.ts,
+// asked in deliverToSession). Before it is accepted nobody is turned away.
 const ownerReset = ownerResets({
   home: homedir(),
   assistantId: ASSISTANT_ID,
@@ -2771,9 +2772,24 @@ let resetTicking = false
 /** Answers being posted, or waiting to be posted again. */
 const resetAnswers = new Map<string, { busy: boolean; failures: number; nextAtMs: number }>()
 
-/** The owner's /new is not finished. A guest's is refused, so it stops nobody. */
+/** The owner's /new was accepted and its fresh session does not run yet. One nobody has decided may be hours old, or in
+ *  a chat where it is refused: it starts nothing, so it turns nothing away. */
 function ownerResetPending(): boolean {
-  return resetHandoff !== null || deferredReset?.kind === 'owner_reset'
+  return resetHandoff !== null
+}
+
+/** Is this behind a /new of the owner in the same chat that nobody has decided? No one can tell yet which session gets
+ *  it, so it waits as the /new itself does: not claimed, with the cursor below it. Other chats wait for nothing. */
+function waitsForReset(chatId: string, messageId: number): boolean {
+  return deferredReset?.kind === 'owner_reset' && deferredReset.chatId === chatId && messageId > deferredReset.messageId
+}
+
+/** What waits so and came over the socket, which offers nothing twice. */
+const behindReset: Array<{ chatId: string; deliver: () => void }> = []
+
+/** The /new is decided and answered: what came behind it goes the way of any message, in order. */
+function releaseBehindReset(): void {
+  for (const { deliver } of behindReset.splice(0)) deliver()
 }
 
 const gateAnswer = (subject: GateSubject) => askGate(subject, { starting: ownerResetPending(), settled: isSettled })
@@ -2811,9 +2827,10 @@ function turnAway({ message, tap, asked }: Delivery): Promise<void> | void {
   // The socket may already have armed its reminder while this card waited.
   if (!message.edit && pendingInbounds.get(message.chatId)?.messageId === message.messageId) clearInbound(message.chatId)
   const text = String((message.payload as { text?: unknown } | null)?.text ?? '')
-  // Another agent that says this line is starting too: two of them would answer each other for ever.
+  // What another agent only says to the room asked nothing of this one, which would speak out of turn, and again each time
+  // the other agent takes the line at its word. One that says this line is starting too: those two would never end.
   // And a typed answer to an open permission prompt is that prompt's to answer (allowsTooLate).
-  if (text === STARTING_LINE || (!message.agentOrigin && [...pendingPermissions.keys()].some((id) => parsePermissionChoice(text, id)))) {
+  if (message.overheard || text === STARTING_LINE || (!message.agentOrigin && [...pendingPermissions.keys()].some((id) => parsePermissionChoice(text, id)))) {
     settleMessage(message.chatId, message.messageId, 'starting')
     return
   }
@@ -2916,15 +2933,16 @@ function handleOwnerReset(chatId: string, messageId: number, kind: ResetCommand[
       return
     }
     if (outcome !== 'unsaved') {
-      // Put off before, and decided on this read: what comes behind it waits for nothing.
-      if (deferredReset?.chatId === chatId && deferredReset.messageId === messageId) deferredReset = null
-      void trackMessageOperation(() => postOwed({ chatId, messageId, outcome }))
+      // Put off before, and decided on this read.
+      const putOff = deferredReset?.chatId === chatId && deferredReset.messageId === messageId
+      if (putOff) deferredReset = null
+      void trackMessageOperation(() => postOwed({ chatId, messageId, outcome }).finally(() => { if (putOff) releaseBehindReset() }))
       watchReset()
       return
     }
   }
   // The owner's goes first: a guest's stays in its history, and is read again after it.
-  if (lockHeld && !updateDrainMode && (!deferredReset || !ownerResetPending())) deferredReset = command
+  if (lockHeld && !updateDrainMode && deferredReset?.kind !== 'owner_reset') deferredReset = command
   forwardedMessageIds.delete(messageId)
   watchReset()
   throw new Error('/new is not decided yet')
@@ -2983,6 +3001,7 @@ async function decideDeferredReset(command: ResetCommand): Promise<void> {
   rememberForwarded(messageId)
   if (deferredReset === command) deferredReset = null
   await postOwed({ chatId, messageId, outcome })
+  releaseBehindReset()
   noteLiveFloor(chatId, messageId)
   // No cursor passed the undecided command, so what came in behind it is read now. The stream first: a history that
   // lags behind it shows the reply above, and would move the chat's cursor past a message only the stream has.
@@ -2999,11 +3018,16 @@ async function decideDeferredReset(command: ResetCommand): Promise<void> {
 async function checkResetHandoff(asked: ResetHandoff): Promise<void> {
   const stage = ownerReset.stage()
   resetWait = { stage, ticks: stage === resetWait.stage ? resetWait.ticks + 1 : 1 }
-  if (resetWait.ticks < RESET_WAIT_TICKS || !ownerReset.cancel(asked)) return
-  log(`/new: no fresh session after ${resetWait.ticks}s (request ${stage}); this session continues`)
+  if (callOffLateReset(asked)) await postOwed({ chatId: asked.chatId, messageId: asked.messageId, outcome: 'cancelled' })
+}
+
+/** No fresh session came in all the time it had: this one stays, and the owner is owed the answer. */
+function callOffLateReset(asked: ResetHandoff): boolean {
+  if (resetWait.ticks < RESET_WAIT_TICKS || !ownerReset.cancel(asked)) return false
+  log(`/new: no fresh session after ${resetWait.ticks}s (request ${resetWait.stage}); this session continues`)
   resetWait = { stage: '', ticks: 0 }
   resetHandoff = null
-  await postOwed({ chatId: asked.chatId, messageId: asked.messageId, outcome: 'cancelled' })
+  return true
 }
 
 /** A session that /new did not ask for leaves the channel to the one it did, but
@@ -3337,14 +3361,34 @@ function planSteerFor(input: {
   }
 }
 
+/**
+ * THE ONE WAY INTO THE TERMINAL for a line or a key the daemon types itself (test/session-gate.census.test.ts). It
+ * reaches the session as surely as a card does, so the same gate is asked, right before the first key: a /new can come
+ * in while a line waits for another one to be typed. False when nothing was typed; whoever asked has been told.
+ * (The model and effort control types its own fixed steps, and asks through otherInjectionBusy.)
+ */
+async function typeIntoSession(steps: InjectionStep[], whose: Delivery): Promise<boolean> {
+  if (!mayType(whose)) return false
+  for (const step of steps) {
+    if (step.delayMsBefore > 0) await sleepMs(step.delayMsBefore)
+    await execFileAsync(step.argv[0]!, step.argv.slice(1), { timeout: 5_000 })
+  }
+  return true
+}
+
+/** The gate, for what is about to be typed. Whoever asked for it is answered when it may not be. */
+function mayType(whose: Delivery): boolean {
+  if (gateAnswer(whose) === 'go') return true
+  log('/new: nothing is typed into the session that is being replaced')
+  if (whose.only !== 'notice') void turnAway(whose)
+  return false
+}
+
 /** One fixed Escape into the CLI pane. Rejects on any failure. */
 async function pressSteerEscape(): Promise<void> {
   const target = compactTarget
   if (!target) throw new Error('no tmux target')
-  for (const step of buildInterruptSteps(target)) {
-    if (step.delayMsBefore > 0) await sleepMs(step.delayMsBefore)
-    await execFileAsync(step.argv[0]!, step.argv.slice(1), { timeout: 5_000 })
-  }
+  if (!(await typeIntoSession(buildInterruptSteps(target), { only: 'notice' }))) throw new Error('a fresh session is starting')
 }
 
 /** /goal typing in flight (runGoalInjection): an Escape then would eat it. */
@@ -3393,6 +3437,8 @@ type ChannelMessage = {
   refused?: boolean
   /** New words for a message that was handed over before. */
   edit?: true
+  /** Another agent said it in a room, to the room: it neither gives this agent the turn nor names it. */
+  overheard?: boolean
 }
 type CardHolds = {
   scheduleGrant?: ReturnType<typeof scheduleGrantOf>
@@ -3535,7 +3581,8 @@ const modelEffortControl: ModelEffortControl = new ModelEffortControl({
       live: hookTurnLive || hookTurn.carried.size > 0,
     }),
   dialogOpen: () => pendingPermissions.size > 0,
-  otherInjectionBusy: (): boolean => compactInFlight || goalInjectionsInFlight > 0 || steerGate.busy,
+  // Asked again right before each key, so while a fresh session starts nothing is typed into the one it replaces.
+  otherInjectionBusy: (): boolean => compactInFlight || goalInjectionsInFlight > 0 || steerGate.busy || ownerResetPending(),
   lastCardAtMs: () => lastChannelCardAtMs,
   ancestry: () =>
     processAncestry(process.pid, async (argv) => (await execFileAsync(argv[0]!, argv.slice(1), { timeout: 5_000 })).stdout),
@@ -3684,10 +3731,8 @@ async function compactAsOwner(chatId: string): Promise<void> {
     }
     const beforePct = sessionBinder.readContextPct()
     const injectedAt = Date.now()
-    for (const step of buildInjectionSteps(compactTarget, 'compact')) {
-      if (step.delayMsBefore > 0) await sleepMs(step.delayMsBefore)
-      await execFileAsync(step.argv[0]!, step.argv.slice(1), { timeout: 5_000 })
-    }
+    const typed = await typeIntoSession(buildInjectionSteps(compactTarget, 'compact'), { asked: (line) => sendDaemonText(chatId, line) })
+    if (!typed) return
     log(
       `remote compact: injected /compact into tmux target ${compactTarget.target} ` +
         `(${compactTarget.source}), context before: ${fmtPct(beforePct)}`,
@@ -14548,6 +14593,8 @@ async function pollChat(chatId: string): Promise<void> {
       // was down was never forwarded, so it is not in the set and still gets
       // delivered by the boot poll.
       if (shouldSkipAlreadyForwarded(msg.message.id, forwardedMessageIds)) continue
+      // The socket can have moved the cursor past the /new before this row. Left unread, as that /new is until it is decided.
+      if (waitsForReset(chatId, msg.message.id)) throw new Error('the /new before it is not decided yet')
       // Claim every id this path delivers, so a WS frame that arrives late
       // cannot deliver the same message a second time either. The dedupe only
       // works if both transports both READ and WRITE the set.
@@ -16054,7 +16101,7 @@ function goalArmRecord(): GoalArmRecord | null {
 
 /** Run one injection sequence. Never throws: a tmux that went away is a lane
  *  that stops working, never a daemon that stops. */
-async function runGoalInjection(steps: InjectionStep[], label: string): Promise<boolean> {
+async function runGoalInjection(steps: InjectionStep[], label: string, whose: Delivery): Promise<boolean> {
   // Counted so a /steer does not press Escape between the typed text and its
   // Enter (lib/steer.ts SteerGate).
   goalInjectionsInFlight++
@@ -16065,11 +16112,7 @@ async function runGoalInjection(steps: InjectionStep[], label: string): Promise<
     if (modelEffortControl.busy) await modelEffortControl.whenIdle()
     // A steer that already decided to press goes first (see handleRemoteCompact).
     await steerGate.pressDone()
-    for (const step of steps) {
-      if (step.delayMsBefore > 0) await sleepMs(step.delayMsBefore)
-      await execFileAsync(step.argv[0]!, step.argv.slice(1), { timeout: 5_000 })
-    }
-    return true
+    return await typeIntoSession(steps, whose)
   } catch (err) {
     log(`goal lane: could not ${label}: ${err}`)
     return false
@@ -16093,7 +16136,8 @@ function clearNativeGoal(why: string): void {
   goalSelfClears += 1
   // The line is this daemon's own keystrokes: the owner's turn it lands in keeps its private access (the goal line rule).
   privateTurns.noteOwnGoalClear()
-  void runGoalInjection(buildInjectionSteps(compactTarget, 'goalClear'), `clear the goal (${why})`)
+  // It only takes work away, so it goes through while a fresh session starts, as a Stop does.
+  void runGoalInjection(buildInjectionSteps(compactTarget, 'goalClear'), `clear the goal (${why})`, OWNER_STOP)
 }
 
 /** Type `/goal <condition>` into the composer, then watch for the set
@@ -16102,9 +16146,13 @@ async function armNativeGoal(
   command: Extract<GoalCommand, { kind: 'arm' }>,
   chatId: string | null,
   keepWorking: boolean,
+  /** Who asked for the goal (missionWords). */
+  whose: Delivery,
   /** The frame is the agent's own mission_created (createdByAssistant): it may stand for its create still in flight. */
   ownCreate = false,
 ): Promise<void> {
+  // Before anything is noted of it: a goal that is turned away leaves this lane as it was.
+  if (!mayType(whose)) return
   // Serialised per mission. The pure decision already answers `none` for a
   // frame that lands while this mission's arm is in flight; this is the
   // second lock, because the record is read from a caller that may have
@@ -16172,7 +16220,7 @@ async function armNativeGoal(
     missionId: command.missionId, condition: command.condition, created: ownCreate, lines: goalSetPrompts(command.condition),
   })
   if (ownLine) log('private turn: the goal line typed now keeps the owner\'s turn it lands in')
-  if (!(await runGoalInjection(steps, 'set the goal'))) {
+  if (!(await runGoalInjection(steps, 'set the goal', whose))) {
     // Nothing was typed, so nothing is in flight and no watcher will come
     // along to release the record. A tmux that went away must not lock this
     // mission out of ever arming again. No sentinel will answer it either, so its typed entry goes too.
@@ -16680,6 +16728,7 @@ function applyMissionFrameToGoalLane(
   event: MissionEventWire,
   selfAuthored: boolean,
   alreadySeen: boolean,
+  whose: Delivery,
 ): void {
   if (alreadySeen) return
   try {
@@ -16744,7 +16793,7 @@ function applyMissionFrameToGoalLane(
     // a Resume putting back a goal a person typed. Only an ON arm runs the
     // stall stop without a cap.
     // The agent's own mission_created may stand for a create of its own still in flight (noteOwnMissionCreate).
-    void armNativeGoal(command, missionChatId(event.mission), event.mission.keepWorking === true,
+    void armNativeGoal(command, missionChatId(event.mission), event.mission.keepWorking === true, whose,
       event.frame === 'mission_created' && event.mission.createdByAssistant === true)
   } catch (err) {
     log(`goal lane: ${event.frame} not applied: ${err}`)
@@ -16782,7 +16831,8 @@ function handleMissionEvent(frame: string, payload: unknown): void {
     // The goal lane hears every frame, whether or not the model is told about
     // it: Pause has to clear the native goal even on a frame that produces no
     // notice at all.
-    applyMissionFrameToGoalLane(event, selfAuthored, alreadySeen)
+    const whose = missionWords(event, chatId, selfAuthored)
+    applyMissionFrameToGoalLane(event, selfAuthored, alreadySeen, whose)
     const notice = decideMissionNotice({
       event,
       chatId,
@@ -16796,10 +16846,34 @@ function handleMissionEvent(frame: string, payload: unknown): void {
         `(chat ${chatId ?? 'unknown'})`,
     )
     void trackMessageOperation(() =>
-      deliverToSession(() => ({ content: notice.content, meta: notice.meta }), { only: 'notice' }),
+      deliverToSession(() => ({ content: notice.content, meta: notice.meta }), whose),
     ).catch((err) => log(`${frame} notice delivery failed: ${err}`))
   } catch (err) {
     log(`${frame} handler error: ${err}`)
+  }
+}
+
+/**
+ * Whose words a mission frame is, for the gate (lib/session-gate.ts). It is asked twice for one frame, for the goal
+ * that is typed and for the notice, and both are answered by one line.
+ *
+ *   paused, set aside, closed    asks for less, so it goes through like a Stop, and no Pause is lost
+ *   started, resumed, changed    the owner is told once, in the mission's chat, to do it again
+ *   written by the agent         nobody asked, so nobody is answered
+ */
+function missionWords(event: MissionEventWire, chatId: string | null, selfAuthored: boolean): Delivery {
+  const { frame, mission, clearedBy } = event
+  if (frame === 'mission_paused' || frame === 'mission_abandoned' || frame === 'mission_completed' || frame === 'mission_failed') return OWNER_STOP
+  const byAgent = selfAuthored || clearedBy === 'agent' || (frame === 'mission_created' && mission.createdByAssistant === true)
+  if (byAgent || chatId === null) return { only: 'notice' }
+  let told = false
+  return {
+    asked: () => {
+      if (told) return
+      told = true
+      // No message holds it: the answer goes behind the last one read there.
+      return tellStarting({ chatId, messageId: chatLastSeen.get(chatId) || 1 }, { settle: false })
+    },
   }
 }
 
@@ -17536,10 +17610,11 @@ const voiceRpc = new VoiceRpcHandler({
         meta,
       }), {
         // While a fresh session starts, a question on a call is answered on that call, and a task ends with the line as
-        // its result: one that is refused instead is queued by the server, and would come back later. Without either it is a Stop.
+        // its result: one that is refused instead is queued by the server, and would come back later. Without either the
+        // card itself says whether it is the owner's Stop.
         ...(consult ? { asked: (line: string): void => { voiceRpc.resolveConsult(consult.consultId, line) } }
           : dispatch ? { asked: (line: string) => reportVoiceTask(dispatch.taskId, line, true) }
-            : { only: 'stop' }),
+            : ownWords(meta)),
         quiet: voiceQuietCard({ ownerUserId: USER_ID, consult, dispatch, meta }),
       }),
   onConsultEnded: (consultId) => {
@@ -19073,6 +19148,8 @@ async function forwardStreamInbound(
   }
   const chatId = view.chatId
   if (humanMessageEdits.isDeleted(view)) return
+  // Thrown, as the /new before it is: the stream's cursor stays below both until that one is decided.
+  if (waitsForReset(chatId, view.messageId)) throw new Error('the /new before it is not decided yet')
   // Claim the id first so the WS and poll transports dedup against it, the
   // same ordering the poll path uses.
   rememberForwarded(view.messageId)
@@ -19315,7 +19392,10 @@ async function forwardStreamInbound(
     }
     log(`Stream replay message in chat ${chatId}: "${content.slice(0, 100)}${content.length > 100 ? '...' : ''}"`)
     try {
-      const streamMessage: ChannelMessage = { chatId, messageId: view.messageId, payload: view.raw, fromHuman: streamFromHuman, agentOrigin: view.agentOrigin }
+      const streamMessage: ChannelMessage = {
+        chatId, messageId: view.messageId, payload: view.raw, fromHuman: streamFromHuman, agentOrigin: view.agentOrigin,
+        overheard: !!view.roomAgent && !inboundAddressesAgent({ text: view.text }),
+      }
       const streamActor = privateActor({ senderType: isSystem ? 'system' : view.senderKind, senderUserId: privateSenderUserId(view.raw), agentOrigin: view.agentOrigin, eventMeta: view.eventMetaRaw })
       const streamGrant = scheduleGrantOf({ senderType: isSystem ? 'system' : view.senderKind, eventMeta: view.eventMetaRaw, actingUserId: streamActor, chatId })
       const humanHandoff = trackMessageOperation(() =>
@@ -20821,6 +20901,12 @@ function connectWebsocket(): void {
       if (initialView && isSettled(initialView.chatId, messageId)) return
       if (initialView && messageId <= (resetFloors.get(initialView.chatId) ?? 0)) return
       if (initialView && humanMessageEdits.isDeleted(initialView)) return
+      const waitChatId = String(payload?.chatId ?? payload?.chat_id ?? '')
+      if (waitsForReset(waitChatId, messageId) || behindReset.some((waiting) => waiting.chatId === waitChatId)) {
+        log(`/new: message ${messageId} in chat ${waitChatId} waits until the /new before it is decided`)
+        behindReset.push({ chatId: waitChatId, deliver: () => deliverWsInbound(payload, emailSaves) })
+        return
+      }
       if (initialView && humanMessageEdits.requiresOriginalRead(initialView)) {
         void trackMessageOperation(async () => {
           const current = await humanMessageEdits.resolveOriginal(initialView, readHumanEdit)
@@ -20985,7 +21071,10 @@ function connectWebsocket(): void {
         fromHuman: wsFromHuman,
         via: 'ws',
       })) return
-      const wsMessage: ChannelMessage = { chatId, messageId, payload, fromHuman: wsFromHuman && wsSenderType === 'user', agentOrigin: wsAgentOrigin }
+      const wsMessage: ChannelMessage = {
+        chatId, messageId, payload, fromHuman: wsFromHuman && wsSenderType === 'user', agentOrigin: wsAgentOrigin,
+        overheard: !!wsRoomAgent && !inboundAddressesAgent({ text }),
+      }
       const wsSenderUserId = wsRoomAgent ? roomAgentUserId(wsRoomAgent) : senderUserIdOf(payload)
       // An email has no human sender, nor has another agent's message, and the
       // owner fallback must not stand in.
@@ -21042,7 +21131,7 @@ function connectWebsocket(): void {
         const meetingHandoff = trackMessageOperation(() => deliverToSession(() => {
           card.content += privateTurns.noteUntracked({ chatId })
           return card
-        }, { message: wsMessage, quiet: { within: 150_000 } }))
+        }, { message: { ...wsMessage, overheard: wsMeeting.senderType === 'agent' && !wsMeeting.yourTurn }, quiet: { within: 150_000 } }))
         humanMessageEdits.rememberOriginal(
           viewStreamMessage({ seq: 0, kind: 'message_new', chatId: null, messageId, payload }, ASSISTANT_ID),
           meetingHandoff, card.meta,
@@ -21362,6 +21451,7 @@ function connectWebsocket(): void {
       const senderId = payload?.senderAssistantId != null
         ? Number(payload.senderAssistantId)
         : null
+      const fromHuman = senderId == null && payload?.senderType !== 'agent'
       const chatId = String(payload?.chatId ?? ctx?.chatId ?? '')
       if (chatId) {
         meetingChatIds.add(chatId)
@@ -21445,7 +21535,7 @@ function connectWebsocket(): void {
         messageId,
         payload,
         text,
-        fromHuman: senderId == null && payload?.senderType !== 'agent',
+        fromHuman,
         via: 'meeting',
       })) return
       const senderName = String(payload?.senderName ?? 'Unknown')
@@ -21481,7 +21571,7 @@ function connectWebsocket(): void {
           messageId,
           payload,
           text,
-          fromHuman: senderId == null && payload?.senderType !== 'agent',
+          fromHuman,
           via: 'meeting',
         })) return
         const card = buildMeetingCard({
@@ -21516,7 +21606,7 @@ function connectWebsocket(): void {
         const meetingHandoff = trackMessageOperation(() => deliverToSession(() => {
           card.content += privateTurns.noteUntracked({ chatId })
           return card
-        }, { message: { chatId, messageId, payload, fromHuman: senderId == null && payload?.senderType !== 'agent' }, quiet: { within: 150_000 } }))
+        }, { message: { chatId, messageId, payload, fromHuman, overheard: !fromHuman && !yourTurn }, quiet: { within: 150_000 } }))
         if (senderId == null) humanMessageEdits.rememberOriginal(
           viewStreamMessage({ seq: 0, kind: 'message_new', chatId: null, messageId, payload }, ASSISTANT_ID),
           meetingHandoff, card.meta,
@@ -22952,7 +23042,12 @@ async function main(): Promise<void> {
     markFloorAttachedIfHolder()
     // Another daemon may have held the channel since this one read the file.
     settledMessages.reload()
+    // The holder in between read those too, and what it left unread is still above the cursor.
+    behindReset.length = 0
     ;({ handoff: resetHandoff, floors: resetFloors } = ownerReset.resume())
+    // This daemon left the channel to the fresh session until its time was up (leavesChannelToReset): called off
+    // before anything is handed over, or all that waited meanwhile would be told of a session that never comes.
+    if (resetHandoff) callOffLateReset(resetHandoff)
     if (deliveryLoopsStarted) {
       await phase('re-discover chats', () => discoverChats())
       // Catch the cursor file up BEFORE the first poll of the new spell. While

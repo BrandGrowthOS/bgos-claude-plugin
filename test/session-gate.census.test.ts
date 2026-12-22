@@ -41,22 +41,75 @@ const DOORS = ['mcp', 'sendMcpNotification', 'writeToClaudeCode', 'StdioServerTr
 const DOOR_MEMBERS = ['notification', 'transport', 'sendNotification', 'sendRequest']
 /** What turns the answers of a question card into words for the session. */
 const ANSWERS = ['askResultRows', 'askWithdrawnText']
+const PAST = "returns the owner's answers past the gate"
+const TYPES = 'types into the terminal past the gate, or starts a process that can'
+const STOPS = 'calls it a Stop, which only lib/session-gate.ts may'
+const WHOLE = 'hands a whole question card on, answers and all'
+const OUTPUT = 'writes to standard output, which is the way to Claude Code'
+/** Names that only these functions may use (a const of the file is named by itself): the other ways in, which the gate
+ *  does not stand in front of by itself. Each was read. A new one here is a new way into the session. */
+const USED_BY: Record<string, [string, ...string[]]> = {
+  // The terminal. typeIntoSession asks the gate; what it is given to type is built here and nowhere else.
+  typeIntoSession: [TYPES, 'pressSteerEscape', 'compactAsOwner', 'runGoalInjection'],
+  runGoalInjection: [TYPES, 'clearNativeGoal', 'armNativeGoal'],
+  armNativeGoal: [TYPES, 'applyMissionFrameToGoalLane'],
+  pressSteerEscape: [TYPES, 'steerGate'],
+  buildInterruptSteps: [TYPES, 'pressSteerEscape'],
+  buildInjectionSteps: [TYPES, 'compactAsOwner', 'clearNativeGoal'],
+  buildGoalSetInjectionSteps: [TYPES, 'armNativeGoal'],
+  // Every process that is started: the sign-in, git, the lanes, the updater, the service. tmux is typeIntoSession,
+  // tmuxTargetAlive, which only asks, and the model control, which asks otherInjectionBusy before each key.
+  execFile: [TYPES, 'execFileAsync'],
+  execFileAsync: [TYPES, 'typeIntoSession', 'tmuxTargetAlive', 'modelEffortControl', 'readClaudeAuthStatus', 'claudeHelpText',
+    'threadLanes', 'groupSandboxWorksHere', 'isAlwaysOnInstalled', 'reconcileAlwaysOn'],
+  spawnProcess: [TYPES, 'spawnLoginChild', 'updateRpc', 'actOnBrainFrame', 'startLaneSupervisor', 'onAssistantUnbound', 'main'],
+  // What goes through while a fresh session starts: a goal that is cleared, a mission that is stopped, a Stop on a call.
+  OWNER_STOP: [STOPS, 'clearNativeGoal', 'missionWords'],
+  ownWords: [STOPS, 'voiceRpc'],
+  missionWords: [STOPS, 'handleMissionEvent'],
+  // The answers of a question card. The notes on a tool result wait themselves while a fresh session starts.
+  buildAskAnsweredEvent: [PAST, 'announceCompleteAsks'],
+  buildAskWithdrawnEvent: [PAST, 'askWithdrawnContent'],
+  askWithdrawnContent: [PAST, 'withRetiredOwnAskNotes', 'sendAskWithdrawn'],
+  retiredOwnNotes: [PAST, 'withRetiredOwnAskNotes'],
+}
+/** Tracker calls that give a whole card, and the functions a card may be given to. */
+const CARDS = ['get', 'pending', 'completeUndelivered', 'retirable', 'register', 'retire', 'withdraw', 'takeRetiredOwn']
+const CARD_READERS = ['readAskGroup', 'askCompleteResult', 'askAnswersResult', 'askResultRows', 'askReadIntervalMs', 'buildAskAnsweredEvent',
+  'buildAskWithdrawnEvent', 'askWithdrawnContent', 'sendAskWithdrawn', 'askTracker.isOurs', 'askTracker.retiredBecause']
+const STDOUT_PLACE = 'for (const pipe of [process.stdout, process.stderr]) {'
 
 function above(node: ts.Node, match: (at: ts.Node) => boolean): ts.Node | undefined {
   let at: ts.Node | undefined = node.parent
   while (at && !match(at)) at = at.parent
   return at
 }
+/** The function a node is in, or else the const of the file it belongs to. */
 const functionOf = (node: ts.Node): string => {
-  const at = above(node, (up) => ts.isFunctionDeclaration(up) && !!up.name) as ts.FunctionDeclaration | undefined
-  return at?.name?.text ?? ''
+  const at = above(node, (up) => (ts.isFunctionDeclaration(up) && !!up.name) || (ts.isVariableStatement(up) && ts.isSourceFile(up.parent)))
+  return !at ? '' : ts.isVariableStatement(at) ? at.declarationList.declarations[0]!.name.getText() : (at as ts.FunctionDeclaration).name!.text
 }
 const calls = (node: ts.Node | undefined, name: string): boolean => !!node && ts.isCallExpression(node) && node.expression.getText() === name
+/** The name of a property, also one that is computed from a word. */
+const nameOf = (name: ts.PropertyName | undefined): string =>
+  !name ? '' : ts.isComputedPropertyName(name) ? (ts.isStringLiteralLike(name.expression) ? name.expression.text : '') : name.getText()
 
-/** Does every shape this options object can take say whose words the card carries? */
+/** Does every shape this options object can take say whose words the card carries? A name for it has to be a const of
+ *  the same function that does. */
 function namesItsSubject(node: ts.Expression): boolean {
   if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) return namesItsSubject(node.expression)
   if (ts.isConditionalExpression(node)) return namesItsSubject(node.whenTrue) && namesItsSubject(node.whenFalse)
+  if (calls(node, 'ownWords') || calls(node, 'missionWords')) return true
+  if (ts.isIdentifier(node)) {
+    let found: ts.Expression | undefined
+    const seek = (at: ts.Node): void => {
+      if (ts.isVariableDeclaration(at) && at.name.getText() === node.text && at.initializer && (at.parent.flags & ts.NodeFlags.Const)) found = at.initializer
+      else ts.forEachChild(at, seek)
+    }
+    const inside = above(node, ts.isFunctionDeclaration)
+    if (inside) seek(inside)
+    return !!found && !ts.isIdentifier(found) && namesItsSubject(found)
+  }
   return ts.isObjectLiteralExpression(node) && node.properties.some((property) =>
     ts.isSpreadAssignment(property) ? namesItsSubject(property.expression) : !!property.name && SUBJECTS.includes(property.name.getText()))
 }
@@ -98,7 +151,67 @@ function census(source: string): { problems: string[]; deliveries: number } {
     report(node, 'touches the way to Claude Code outside the named places')
   }
 
+  /** A card that has a name: read by its parts, asked whether it is there, or given to a function that is listed. */
+  const followCard = (name: string, scope: ts.Node | undefined): void => {
+    const seek = (at: ts.Node): void => {
+      ts.forEachChild(at, seek)
+      if (!ts.isIdentifier(at) || at.text !== name) return
+      const up = at.parent
+      if ((ts.isVariableDeclaration(up) || ts.isParameter(up)) && up.name === at) return
+      if (ts.isPropertyAccessExpression(up) || ts.isQualifiedName(up) || ts.isPrefixUnaryExpression(up)) return
+      if (ts.isCallExpression(up) && up.expression !== at && CARD_READERS.includes(up.expression.getText())) return
+      if (ts.isShorthandPropertyAssignment(up) && calls(up.parent.parent, 'askWithdrawnText')) return
+      report(at, WHOLE)
+    }
+    if (scope) seek(scope)
+  }
+  const card = (node: ts.Identifier): void => {
+    const member = node.parent
+    if (!ts.isPropertyAccessExpression(member) || member.expression !== node) {
+      // Two places take the tracker itself, for the cards of this session that another one retired.
+      if (!(ts.isPropertyAssignment(member) && ['tellRetiredOwnAsks', 'withRetiredOwnAskNotes'].includes(functionOf(node)))) report(node, WHOLE)
+      return
+    }
+    if (!CARDS.includes(member.name.text)) return
+    const call = member.parent
+    const up = call.parent
+    if (ts.isVariableDeclaration(up) && ts.isIdentifier(up.name)) return followCard(up.name.text, above(up, (at) => ts.isBlock(at) || ts.isCaseClause(at)))
+    if (ts.isForOfStatement(up) && ts.isVariableDeclarationList(up.initializer)) return followCard(up.initializer.declarations[0]!.name.getText(), up.statement)
+    const counted = ts.isPropertyAccessExpression(up) && (up.name.text === 'length' ||
+      (up.name.text === 'filter' && ts.isPropertyAccessExpression(up.parent.parent) && up.parent.parent.name.text === 'length'))
+    if (!counted && !ts.isExpressionStatement(up) && !ts.isPrefixUnaryExpression(up)) report(node, WHOLE)
+  }
+
+  /** The ways in that are no card: the terminal, a Stop that is none, a whole question card, standard output. */
+  const otherWays = (node: ts.Node): void => {
+    if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
+      if (node.text === 'tmux' || node.text.includes('send-keys')) report(node, TYPES)
+      if (/child_process$/.test(node.text) && node.parent.getText() !== "import { execFile, spawn as spawnProcess } from 'node:child_process'") report(node, TYPES)
+      if (/^\/(dev\/(stdout|tty|fd\/1)|proc\/self\/fd\/1)$/.test(node.text)) report(node, OUTPUT)
+      return
+    }
+    if (ts.isCallExpression(node) && node.arguments[0] && ts.isNumericLiteral(node.arguments[0]) && /(^|\.)(write|append)\w*$/.test(node.expression.getText())) report(node, OUTPUT)
+    if (ts.isPropertyAssignment(node) && nameOf(node.name) === 'only' && node.initializer.getText() !== "'notice'") report(node, STOPS)
+    if (ts.isShorthandPropertyAssignment(node) && node.name.text === 'only') report(node, STOPS)
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && /(\.only|\[['"]only['"]\])$/.test(node.left.getText())) report(node, STOPS)
+    if (ts.isParameter(node) && node.type?.getText() === 'PendingAsk' && ts.isFunctionLike(node.parent)) followCard(node.name.getText(), (node.parent as ts.FunctionDeclaration).body)
+    if (!ts.isIdentifier(node) || above(node, (at) => ts.isImportDeclaration(at) || ts.isTypeNode(at))) return
+    const up = node.parent
+    if ((ts.isPropertyAccessExpression(up) && up.name === node) || (ts.isPropertyAssignment(up) && up.name === node)) return
+    if (['console', 'globalThis', 'Bun', 'writeSync', 'createWriteStream', 'WriteStream'].includes(node.text)) report(node, OUTPUT)
+    if (node.text === 'process') {
+      const read = ts.isPropertyAccessExpression(up) && up.expression === node ? up.name.text
+        : ts.isElementAccessExpression(up) && up.expression === node && ts.isStringLiteralLike(up.argumentExpression) ? up.argumentExpression.text : 'all of it'
+      if (['stdout', 'all of it'].includes(read) && !above(node, (at) => ts.isForOfStatement(at) && at.getText().startsWith(STDOUT_PLACE))) report(node, OUTPUT)
+    }
+    if ((ts.isFunctionDeclaration(up) || ts.isVariableDeclaration(up)) && up.name === node) return
+    if (node.text === 'askTracker') card(node)
+    const [what, ...users] = Object.hasOwn(USED_BY, node.text) ? USED_BY[node.text]! : ['']
+    if (what && !users.includes(functionOf(node))) report(node, what)
+  }
+
   const visit = (node: ts.Node): void => {
+    otherWays(node)
     if (ts.isVariableDeclaration(node) && node.initializer?.getText() === 'new StdioServerTransport()') mainTransport = above(node, ts.isFunctionLike) ?? file
     ts.forEachChild(node, visit)
     if (ts.isStatement(node) && placeOf(node) >= 0 && !ts.isBlock(node)) found[placeOf(node)]!++
@@ -152,6 +265,7 @@ test('nothing in server.ts reaches the session but through deliverToSession, and
 
 test('the census sees every way past the gate', () => {
   const touches = /outside the named places/
+  const typing = /types into the terminal/
   const BUILT = "['notifications', 'claude', 'channel'].join('/')"
   for (const [planted, problem] of [
     ['channelNotify(() => null, {})', /past the gate/],
@@ -189,12 +303,58 @@ test('the census sees every way past the gate', () => {
     ['return askWithdrawnText({ ask: card, waitedSeconds: 1, withdrawn: 0 })', /answers past the gate/],
     ["return { content: [{ type: 'text', text: JSON.stringify(card.answers) }] }", /answers past the gate/],
     ["return card.answers['1'].freeText", /answers past the gate/],
+    // The six ways the review of 0bc24f1b got past it. Typed into the terminal:
+    ["await runGoalInjection(buildGoalSetInjectionSteps(compactTarget!, card.text)!, 'set the goal')", typing],
+    ["await execFileAsync('tmux', ['send-keys', '-t', compactTarget!.target, '-l', card.text])", typing],
+    // called the owner's Stop:
+    ["await deliverToSession(() => ({ content: card.text }), { only: 'stop' })", /calls it a Stop/],
+    // the answers of a card, as a tool result:
+    ["return { content: [{ type: 'text', text: JSON.stringify(askTracker.get(card.askId)) }] }", /whole question card/],
+    ["return { content: [{ type: 'text', text: buildAskAnsweredEvent(card, { assistantId: '1' }).content }] }", /answers past the gate/],
+    // and written to standard output, which is the transport.
+    ["process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: card.method, params: card.params }) + '\\n')", /standard output/],
+    // And theirs.
+    ['await typeIntoSession(card.steps, card.whose)', typing],
+    ["const type = runGoalInjection; await type(card.steps, 'x', card.whose)", typing],
+    ['await armNativeGoal(card.command, card.chatId, true, card.whose)', typing],
+    ['for (const step of buildInjectionSteps(compactTarget!, card.key)) await execFileAsync(step.argv[0]!, step.argv.slice(1))', typing],
+    ['await execFileAsync(card.file, card.args)', typing],
+    ['const run = execFileAsync; await run(card.file, card.args)', typing],
+    ['spawnProcess(card.file, card.args)', typing],
+    ["const { spawn } = await import('node:child_process'); spawn(card.file, card.args)", typing],
+    ["await deliverToSession(() => ({ content: card.text }), { only: card.kind })", /calls it a Stop/],
+    ["const only = 'stop'; await deliverToSession(() => ({ content: card.text }), { only })", /calls it a Stop/],
+    ["await deliverToSession(() => ({ content: card.text }), { only: 'notice', ['only']: 'stop' })", /calls it a Stop/],
+    ["await deliverToSession(() => ({ content: card.text }), ownWords({ event_type: 'stop_turn' }))", /calls it a Stop/],
+    ['await deliverToSession(() => ({ content: card.text }), OWNER_STOP)', /calls it a Stop|does not say/],
+    ['const ask = askTracker.get(card.askId); return { content: [{ type: "text", text: JSON.stringify(ask) }] }', /whole question card/],
+    ['const kept = askTracker.get(card.askId); return { ...kept }', /whole question card/],
+    ['return JSON.stringify(askTracker.pending())', /whole question card/],
+    ['for (const ask of askTracker.completeUndelivered()) return JSON.stringify([ask])', /whole question card/],
+    ['const tracker = askTracker; return JSON.stringify(tracker.get(card.askId))', /whole question card/],
+    ["return { content: [{ type: 'text', text: askWithdrawnContent(card, 0, { toAsker: true })!.content }] }", /answers past the gate/],
+    ['console.log(JSON.stringify(card))', /standard output/],
+    ["process['stdout'].write(JSON.stringify(card))", /standard output/],
+    ['const { stdout } = process; stdout.write(JSON.stringify(card))', /standard output/],
+    ['const out = process; out.stdout.write(JSON.stringify(card))', /standard output/],
+    ["writeFileSync('/dev/stdout', JSON.stringify(card))", /standard output/],
+    ['writeFileSync(1, JSON.stringify(card))', /standard output/],
   ] as const) {
     const { problems } = census(`${SERVER}\nasync function planted(card: any) { ${planted} }\n`)
     assert.ok(problems.some((line) => problem.test(line)), `${planted}\n${problems.join('\n')}`)
   }
-  const besideTheTransport = SERVER.replace('await mcp.connect(transport)', '$&\n  helper(transport)')
-  assert.match(census(besideTheTransport).problems.join('\n'), touches)
+  // In the middle of the code that is allowed the most.
+  for (const [there, planted, problem] of [
+    ['await mcp.connect(transport)', '$&\n  helper(transport)', touches],
+    ["return askCompleteResult(ask, ' within the wait')", "return { content: [{ type: 'text', text: JSON.stringify(ask) }] }", /whole question card/],
+    [': ownWords(meta)),', ": { only: 'stop' }),", /calls it a Stop/],
+    ['ownWords(meta)', 'OWNER_STOP', /calls it a Stop/],
+    ["{ only: 'notice' }", "{ only: 'stop' }", /calls it a Stop/],
+    ['for (const pipe of [process.stdout, process.stderr]) {', 'process.stdout.write(JSON.stringify(meta))\n  $&', /standard output/],
+  ] as const) {
+    assert.ok(SERVER.includes(there), there)
+    assert.match(census(SERVER.replace(there, planted)).problems.join('\n'), problem, planted)
+  }
 })
 
 test('no other shipped file sends a card, except the lane of another person, which is its own process with no /new', () => {
@@ -307,6 +467,8 @@ test('two agents that are both starting do not answer each other, and a prompt i
   assert.deepEqual([...world.settled], [1, 2])
   await deliver(unbuilt, message(3, { payload: { text: 'yes, please' } }))
   assert.deepEqual(told, [['501', 3]])
+  await deliver(unbuilt, message(4, { payload: { text: 'I will take the first part.' }, fromHuman: false, overheard: true }))
+  assert.deepEqual([told.length, world.settled.has(4)], [1, true], 'what another agent only says to the room is dealt with and not answered')
 })
 
 test('a card that waits behind the gate when /new comes in is answered at once, and never goes', async () => {
@@ -345,23 +507,34 @@ test('a card that waits behind the gate while its message is settled never goes,
   assert.equal(waitingCards.size, 0)
 })
 
-test('a /new put off at boot and decided by the next read turns nobody away once it is refused', () => {
+test('a /new that nobody has decided turns nobody away, and only what is behind it in its own chat waits until it is answered', async () => {
   const world = { armed: false }
   const told: string[] = []
+  const behindReset = [{ chatId: '501', deliver: () => { told.push('what came behind it') } }]
   const bindings = {
     ownerReset: { settled: () => false }, resetAuthority: () => world.armed, resetChatKind: () => 'main', judgeReset: () => 'stale',
-    lockHeld: true, updateDrainMode: false, forwardedMessageIds: new Set(), watchReset: () => {}, log: () => {},
-    trackMessageOperation: (run: () => void) => run(), postOwed: ({ outcome }: { outcome: string }) => { told.push(outcome) },
+    lockHeld: true, updateDrainMode: false, forwardedMessageIds: new Set(), watchReset: () => {}, log: () => {}, behindReset,
+    trackMessageOperation: (run: () => void) => run(), postOwed: async ({ outcome }: { outcome: string }) => { told.push(outcome) },
   }
-  const { handleOwnerReset, ownerResetPending } = new Function(...Object.keys(bindings),
-    `let deferredReset = null, resetHandoff = null\n${cut('handleOwnerReset', 'ownerResetPending')}\nreturn { handleOwnerReset, ownerResetPending }`,
-  )(...Object.values(bindings)) as { handleOwnerReset: (chat: string, id: number, kind: string, sent: number) => void; ownerResetPending: () => boolean }
-  assert.throws(() => handleOwnerReset('501', 1, 'owner_reset', 0), /not decided yet/)
-  assert.equal(ownerResetPending(), true, 'nobody can tell yet which session gets the next message')
+  const names = ['handleOwnerReset', 'ownerResetPending', 'waitsForReset', 'releaseBehindReset']
+  const run = new Function(...Object.keys(bindings),
+    `let deferredReset = null, resetHandoff = null\n${cut(...names)}\nreturn { ${names.join(', ')} }`,
+  )(...Object.values(bindings)) as {
+    handleOwnerReset: (chat: string, id: number, kind: string, sent: number) => void
+    ownerResetPending: () => boolean
+    waitsForReset: (chat: string, id: number) => boolean
+  }
+  const waits = () => ([['501', 1], ['501', 5], ['501', 6], ['777', 6]] as const).map(([chat, id]) => run.waitsForReset(chat, id))
+  assert.throws(() => run.handleOwnerReset('501', 4, 'reset_refused', 0), /not decided yet/)
+  assert.deepEqual(waits(), [false, false, false, false], 'a guest holds nobody up')
+  assert.throws(() => run.handleOwnerReset('501', 5, 'owner_reset', 0), /not decided yet/)
+  assert.equal(run.ownerResetPending(), false, 'it may never start a session')
+  assert.deepEqual(waits(), [false, false, true, false])
   world.armed = true
-  handleOwnerReset('501', 1, 'owner_reset', 0)
-  assert.equal(ownerResetPending(), false)
-  assert.deepEqual(told, ['stale'])
+  run.handleOwnerReset('501', 5, 'owner_reset', 0)
+  assert.deepEqual([run.ownerResetPending(), ...waits()], [false, false, false, false, false])
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.deepEqual(told, ['stale', 'what came behind it'])
 })
 
 test('the answers to a question card are a tool result only when the gate lets them go', () => {
