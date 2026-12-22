@@ -35,7 +35,7 @@ import { HARD_FLOOR_TOKEN, PERMISSION_CARD } from './claude-capability-tokens.js
 import { AGENT_EMAIL_FILES_SENTENCE, AGENT_EMAIL_KEEP_UNREAD_SENTENCE, AGENT_EMAIL_SEND_SENTENCE } from './agent-email-tools.ts';
 import { ARTIFACTS_GUIDANCE } from './artifacts-tools.js';
 
-export const ENGINE_SWAP_GUIDANCE = `- Both paired connectors must declare engine_swap. The switch defaults to off and both connector guides publish these same rules.
+export const ENGINE_SWAP_GUIDANCE = `- Both paired connectors must declare engine_swap. AGENT_ENGINE_SWAP is on unless it is set to false, and it only says that this computer can move an agent. The server has its own switch and decides whether a move happens. Both connector guides publish these same rules.
 - Confirm the fresh binding immediately before pausing the source. Hold turn admission through its supervisor stop. Complete the handoff under the same owner lease. If the target cannot start and both supervisors confirm a stop, restart the source before the sweep ends.
 - The private handover uses mode 0600 and only screened task title, branch, relative file names and open questions. Missing facts yield an empty note. Delete both handover copies after use.
 - Preserve instruction bytes and concurrent owner edits. Remove only unchanged generated content. Reserve thread archives without replacing existing files on either leg.

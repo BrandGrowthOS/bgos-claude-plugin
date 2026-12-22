@@ -222,20 +222,31 @@ async function rig(t: TestContext, { pairings = { [claude]: 1, [codex]: 2 } as R
     undo: () => { state = 'not_done'; terminalReason = 'no_answer' }, state: () => state }
 }
 
-test('A. The ordinary keep-alive tick makes zero swap requests off and polls when enabled', async t => {
+test('A. The ordinary keep-alive tick makes zero swap requests when switched off and polls otherwise', async t => {
   const r = await rig(t)
-  const sweep = { ...r.ctx, fetchKeepAlive: async () => ({ ok: true, status: 200, json: { enabled: false, assistantIds: [] } }),
-    execSync: () => ({ code: 1, stdout: '' }), exec: async () => ({ code: 1, stdout: '' }), pidAlive: () => false }
-  for (const flag of ['', '1', 'false', 'yes']) {
-    sweep.env.AGENT_ENGINE_SWAP = flag
-    await runKeepAliveSweep(sweep as any)
-  }
+  const tick = (env: Record<string, string>) => runKeepAliveSweep({ ...r.ctx, env,
+    fetchKeepAlive: async () => ({ ok: true, status: 200, json: { enabled: false, assistantIds: [] } }),
+    execSync: () => ({ code: 1, stdout: '' }), exec: async () => ({ code: 1, stdout: '' }), pidAlive: () => false } as any)
+  for (const flag of ['false', ' FALSE ']) await tick({ AGENT_ENGINE_SWAP: flag })
   assert.equal(r.requests.length, 0)
+  // The server's own switch is off, which is how every computer meets this release.
   r.mode.off = true
-  sweep.env.AGENT_ENGINE_SWAP = ' TRUE '
-  await runKeepAliveSweep(sweep as any)
-  assert.ok(r.requests.length > 0)
+  for (const env of [{}, { AGENT_ENGINE_SWAP: '' }, { AGENT_ENGINE_SWAP: 'true' }, { AGENT_ENGINE_SWAP: ' TRUE ' }] as Record<string, string>[]) {
+    const before = r.requests.length
+    await tick(env)
+    assert.ok(r.requests.length > before, JSON.stringify(env))
+  }
   assert.deepEqual(r.events, [])
+  assert.deepEqual([...r.children.keys()], [claude])
+})
+
+test('With the switch unset, an agent with no Codex side costs the server nothing', async t => {
+  const r = await rig(t)
+  rmSync(r.codexHome, { recursive: true })
+  await runKeepAliveSweep({ ...r.ctx, env: {}, fetchKeepAlive: async () => ({ ok: true, status: 200, json: { enabled: false, assistantIds: [] } }),
+    execSync: () => ({ code: 1, stdout: '' }), exec: async () => ({ code: 1, stdout: '' }), pidAlive: () => false } as any)
+  assert.deepEqual(r.requests, [])
+  assert.equal(existsSync(join(r.stateDir, 'engine-swap.json')), false)
 })
 
 test('B and C. Swap there and back with the two side pairings, the real workspace and the pinned session', async t => {
@@ -509,16 +520,17 @@ test('Project instructions are optional and a failed turn restores their initial
   assert.deepEqual(folderContents(r.cwd), original)
 })
 
-test('The pairing advertises engine_swap only when enabled', async () => {
+test('The pairing advertises engine_swap unless it is switched off', async () => {
   const { declaredCapabilities } = await import('../lib/declared-capabilities.ts')
   const common = { canInjectGoal: false, floorHook: false, engineSwapReady: true }
   const before = process.env.AGENT_ENGINE_SWAP
   try {
-    for (const flag of ['', 'false', 'true']) {
-      process.env.AGENT_ENGINE_SWAP = flag
+    for (const flag of [undefined, '', 'true', 'false']) {
+      if (flag === undefined) delete process.env.AGENT_ENGINE_SWAP
+      else process.env.AGENT_ENGINE_SWAP = flag
       for (const authMode of ['pairing', 'apikey'] as const) {
         assert.equal(declaredCapabilities({ ...common, authMode, engineSwapReady: false }).includes('engine_swap'), false)
-        assert.equal(declaredCapabilities({ ...common, authMode }).includes('engine_swap'), flag === 'true' && authMode === 'pairing')
+        assert.equal(declaredCapabilities({ ...common, authMode }).includes('engine_swap'), flag !== 'false' && authMode === 'pairing')
       }
     }
   } finally {
@@ -789,7 +801,7 @@ test('The connector guide and markdown mirror pin all eight engine swap rulings'
   assert.ok(mirror.includes(ENGINE_SWAP_GUIDANCE))
   assert.match(mirror, /Legacy (?:connector|receipt) format/i)
   const rulings = [
-    'Both paired connectors must declare engine_swap. The switch defaults to off and both connector guides publish these same rules.',
+    'Both paired connectors must declare engine_swap. AGENT_ENGINE_SWAP is on unless it is set to false, and it only says that this computer can move an agent. The server has its own switch and decides whether a move happens. Both connector guides publish these same rules.',
     'Confirm the fresh binding immediately before pausing the source. Hold turn admission through its supervisor stop. Complete the handoff under the same owner lease. If the target cannot start and both supervisors confirm a stop, restart the source before the sweep ends.',
     'The private handover uses mode 0600 and only screened task title, branch, relative file names and open questions. Missing facts yield an empty note. Delete both handover copies after use.',
     'Preserve instruction bytes and concurrent owner edits. Remove only unchanged generated content. Reserve thread archives without replacing existing files on either leg.',
@@ -889,6 +901,84 @@ test('The admission lease spans the service stop and another prompt keeps its ru
   hook({ ...end, prompt_id: '' })
   await assert.rejects(pause(), /busy/)
   assert.equal(stops, 1)
+})
+
+// With the switch on for everyone, these run on every agent's every prompt.
+const promptOf = (session_id: string, prompt_id = randomUUID()) => ({ session_id, prompt_id, hook_event_name: 'UserPromptSubmit' })
+
+test('The prompt hook keeps its turn record unless the switch is off', async t => {
+  const r = await rig(t)
+  const path = join(r.stateDir, 'engine-swap-turn.json')
+  const run = async (flag?: string) => {
+    const { AGENT_ENGINE_SWAP: _, ...env } = process.env
+    const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin', 'hoai-private-turn-hook.mjs')], {
+      env: { ...env, HOME: r.home, HOAI_SUPERVISED_ASSISTANT_ID: String(id), ...(flag === undefined ? {} : { AGENT_ENGINE_SWAP: flag }) },
+      stdio: ['pipe', 'ignore', 'ignore'] })
+    const exited = once(child, 'exit')
+    child.stdin.end(JSON.stringify({ ...promptOf(pin), cwd: r.cwd }))
+    assert.equal((await exited)[0], 0)
+  }
+  await run('false')
+  assert.equal(existsSync(path), false)
+  for (const flag of [undefined, 'true']) {
+    await run(flag)
+    assert.equal(JSON.parse(read(path)).sessionId, pin)
+    rmSync(path)
+  }
+})
+
+test('A prompt waits for another prompt that is being admitted at the same moment', async t => {
+  const r = await rig(t)
+  const { hookSwapBoundary } = await import('../lib/engine-swap-pause.mjs')
+  const lock = join(r.stateDir, 'engine-swap-admission.lock')
+  // Another live hook process of the same agent, still inside its own admission.
+  const child = spawn(process.execPath, ['-e', `const fs = require('node:fs'), path = process.argv[1]
+    fs.writeFileSync(path, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }))
+    process.stdout.write('held')
+    setTimeout(() => fs.unlinkSync(path), 150)`, lock], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const exited = once(child, 'exit')
+  await once(child.stdout, 'data')
+  const prompt = promptOf(pin)
+  hookSwapBoundary(prompt, process.pid, r.home, String(id))
+  assert.deepEqual(JSON.parse(read(join(r.stateDir, 'engine-swap-turn.json'))).active, [prompt.prompt_id])
+  assert.equal(existsSync(lock), false)
+  await exited
+})
+
+test('A claude the agent runs itself never replaces the turn record of the pinned session', async t => {
+  const r = await rig(t)
+  const { hookSwapBoundary } = await import('../lib/engine-swap-pause.mjs')
+  const hook = (event: object, daemon?: number) => hookSwapBoundary(event, daemon, r.home, String(id))
+  const turn = () => JSON.parse(read(join(r.stateDir, 'engine-swap-turn.json')))
+  const nested = promptOf(randomUUID())
+  // With no record of the agent yet, its own next prompt still takes the file.
+  hook(nested)
+  const prompt = promptOf(pin)
+  hook(prompt, process.pid)
+  assert.deepEqual([turn().sessionId, turn().active], [pin, [prompt.prompt_id]])
+  for (const daemon of [undefined, r.children.get(claude)!.pid]) {
+    hook(nested, daemon)
+    hook({ ...nested, hook_event_name: 'Stop' }, daemon)
+    assert.deepEqual([turn().sessionId, turn().pid, turn().active], [pin, process.pid, [prompt.prompt_id]])
+  }
+  hook({ ...prompt, hook_event_name: 'Stop' }, process.pid)
+  assert.deepEqual(turn().active, [])
+  // After /clear the same connector serves a new session, whose prompts do count.
+  const cleared = promptOf(randomUUID())
+  hook(cleared, process.pid)
+  assert.deepEqual([turn().sessionId, turn().active], [cleared.session_id, [cleared.prompt_id]])
+})
+
+test('A damaged turn record is replaced by the next prompt and never refuses it', async t => {
+  const r = await rig(t)
+  const { hookSwapBoundary } = await import('../lib/engine-swap-pause.mjs')
+  const path = join(r.stateDir, 'engine-swap-turn.json'), prompt = promptOf(pin)
+  for (const damage of ['', '{', '[]', '"text"', JSON.stringify({ sessionId: pin, pid: process.pid })]) {
+    put(path, damage)
+    hookSwapBoundary({ ...prompt, hook_event_name: 'Stop' }, process.pid, r.home, String(id))
+    hookSwapBoundary(prompt, process.pid, r.home, String(id))
+    assert.deepEqual(JSON.parse(read(path)).active, [prompt.prompt_id], damage)
+  }
 })
 
 test('A status read that observes a timeout on restart never launches the expired target', async t => {
@@ -1828,14 +1918,19 @@ for (const liveCodex of [true, false]) {
     assert.deepEqual(await h.exited, [null, 'SIGKILL'])
     release.resolve()
     const starts: string[] = []
-    const report = await runKeepAliveSweep({ ...keepAliveContext(r), env: {}, exec: async (cmd: string, args: string[]) => {
+    const sweep = (env: Record<string, string>) => runKeepAliveSweep({ ...keepAliveContext(r), env, exec: async (cmd: string, args: string[]) => {
       if (cmd === 'bash' && args.includes('--always-on')) starts.push(claude)
       return { code: 1, stdout: '' }
     } } as any)
+    const report = await sweep({ AGENT_ENGINE_SWAP: 'false' })
     assert.deepEqual(starts, liveCodex ? [] : [claude])
     if (liveCodex) {
       assert.ok(keepAliveContext(r).pidAlive(r.children.get(codex)!.pid!))
       assert.match(report.engineSwaps?.[0]?.reason ?? '', /binding|discovery/i)
+      // With the switch left alone the next sweep reads the binding and has nothing to wait for.
+      assert.equal((await sweep({})).engineSwaps, undefined)
+      assert.deepEqual(starts, [])
+      assert.ok(keepAliveContext(r).pidAlive(r.children.get(codex)!.pid!))
     }
   })
 }
@@ -1849,7 +1944,7 @@ test('An obsolete lock naming a live unrelated process permits ordinary supervis
   try {
     put(join(r.stateDir, 'engine-swap.lock'), { pid: unrelated.pid, at: new Date(0).toISOString() })
     let installs = 0
-    for (let i = 0; i < 8; i++) await runKeepAliveSweep({ ...keepAliveContext(r), env: {},
+    for (let i = 0; i < 8; i++) await runKeepAliveSweep({ ...keepAliveContext(r), env: { AGENT_ENGINE_SWAP: 'false' },
       exec: async (cmd: string, args: string[]) => {
         if (cmd === 'bash' && args.includes('--always-on')) installs++
         return { code: 1, stdout: '' }
@@ -2112,7 +2207,7 @@ test('Missing registration after a settled return uses the ordinary installer', 
   const { posixAgentServiceSpec } = await import('../lib/agent-service.mjs')
   const label = posixAgentServiceSpec({ platform: 'darwin', home: r.home, assistantId: id })!.label
   let claudeProbe = 1
-  const ctx = { ...keepAliveContext(r), engineServices: undefined, uid: 501, env: {},
+  const ctx = { ...keepAliveContext(r), engineServices: undefined, uid: 501, env: { AGENT_ENGINE_SWAP: 'false' },
     exec: async (file: string, args: string[]) => {
       if (file === 'launchctl' && args[0] === 'print')
         return { code: args[1].includes('.codex.') ? 113 : claudeProbe, stdout: '' }
@@ -2160,7 +2255,7 @@ test('Missing Codex registration is rebuilt by its own background installer', as
   const registrations = join(r.codexHome, 'fixture-registration')
   const launches: string[] = []
   let probe = 1
-  const ctx = { ...keepAliveContext(r), engineServices: undefined, uid: 501, env: {}, sleep: async () => {},
+  const ctx = { ...keepAliveContext(r), engineServices: undefined, uid: 501, env: { AGENT_ENGINE_SWAP: 'false' }, sleep: async () => {},
     exec: async (cmd: string, args: string[]) => {
       if (cmd === 'launchctl' && args[0] === 'print') return { code: args[1].includes('.codex.') ? probe : 113, stdout: '' }
       if (cmd === 'launchctl' && args[0] === 'bootstrap') {
@@ -2205,7 +2300,7 @@ test('A contending sweep preserves the killed installer checkpoint', { timeout: 
   const checkpoint = JSON.parse(read(stateFile)).agents[id]
   assert.equal(checkpoint.lastInstallAt, new Date(time).toISOString())
   let attempts = 0, clock = time
-  const sweep = () => runKeepAliveSweep({ ...ctx, env: {}, now: () => clock,
+  const sweep = () => runKeepAliveSweep({ ...ctx, env: { AGENT_ENGINE_SWAP: 'false' }, now: () => clock,
     exec: async (_file: string, args: string[]) => {
       if (args.includes('--always-on')) attempts++
       return { code: 1, stdout: '' }
@@ -2253,8 +2348,8 @@ for (const replace of ['move', 'delete']) {
       assert.equal(existsSync(r.stateDir), false)
       publishRecipe(r)
       const waits = new Map()
-      await runEngineSwaps({ ...r.ctx, env: {} }, [{ ...r.row, stateDir: alias }], waits)
-      const report = await runKeepAliveSweep({ ...keepAliveContext(r), env: {} } as any)
+      await runEngineSwaps({ ...r.ctx, env: { AGENT_ENGINE_SWAP: 'false' } }, [{ ...r.row, stateDir: alias }], waits)
+      const report = await runKeepAliveSweep({ ...keepAliveContext(r), env: { AGENT_ENGINE_SWAP: 'false' } } as any)
       assert.match(waits.get(String(id)) ?? '', /lock/i)
       assert.match(report.yieldReason ?? report.engineSwaps?.[0]?.reason ?? '', /lock/i)
       assert.equal(existsSync(join(alias, 'engine-swap.json')), false)
@@ -2264,7 +2359,7 @@ for (const replace of ['move', 'delete']) {
       await holder.exited
     }
     assert.equal(existsSync(join(r.stateDir, 'engine-swap.json')), false, 'a stale holder cannot publish')
-    const report = await runKeepAliveSweep({ ...keepAliveContext(r), env: {} } as any)
+    const report = await runKeepAliveSweep({ ...keepAliveContext(r), env: { AGENT_ENGINE_SWAP: 'false' } } as any)
     assert.equal(report.engineSwaps, undefined)
   })
 }
@@ -2343,8 +2438,13 @@ test('A Darwin owner sweep retires an unselected login definition', async t => {
   assert.equal(existsSync(plist), false)
 })
 
-for (const cold of [false, true]) {
-  test('The first heartbeat ' + (cold ? 'preserves lazy state creation' : 'reports an invalid state document'), async t => {
+for (const [cold, name, options] of [
+  [false, 'reports an invalid state document', { flag: 'false' }],
+  [true, 'preserves lazy state creation', { flag: 'false' }],
+  // The Helper creates the document at boot. One failed write must not switch keep-alive off until its next restart.
+  [true, 'recovers when the switch is on and the first state write fails', { refuseFirstState: true }],
+] as const) {
+  test('The first heartbeat ' + name, async t => {
     const r = await rig(t), path = join(r.home, '.bgos-agent/watcher/keepalive-state.json')
     if (cold) rmSync(path)
     else put(path, '{')
@@ -2362,7 +2462,7 @@ for (const cold of [false, true]) {
     writeWatcherCredentials(r.home, { pairingId: 3, token: 'watcher-fixture', backendUrl: 'http://127.0.0.1:' + (server.address() as any).port, machineId: 'fixture' }, nodeFs())
     const child = fork(join(import.meta.dirname, 'fixtures/engine-swap-heartbeat.ts'), [], { execArgv: ['--import', 'tsx'], stdio: ['ignore', 'ignore', 'inherit', 'ipc'] })
     const exited = once(child, 'exit')
-    child.send({ singleSweep: true, home: r.home, time: Date.now(), flag: 'false' })
+    child.send({ singleSweep: true, home: r.home, time: Date.now(), ...options })
     assert.deepEqual(await exited, [0, null])
     assert.equal(beats.length, 1)
     assert.equal(beats[0].exists, !cold)

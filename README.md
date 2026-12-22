@@ -1544,7 +1544,7 @@ What the flag turns on, when the backend serves the feature:
 | `BGOS_USAGE_REPORT` | No | `"off"` disables the per-turn usage self-report (Fleet Pulse). Default: on |
 | `BGOS_USAGE_BILLING_MODE` | No | `"api"` for API-key-billed sessions (reports as api billing). Default: `subscription` (Claude Max: token usage only, never dollars) |
 | `BGOS_REQUIRE_CONFIRMED_DISPATCH` | No | `"true"` to reject voice dispatches lacking `confirmed:true` (the Iris G5 confirm-gate belt; the backend already withholds unconfirmed proposals, this adds daemon-side defense in depth). Default: off |
-| `AGENT_ENGINE_SWAP` | No | Set to `true` in the Helper and both connectors to enable owner-requested engine swaps. |
+| `AGENT_ENGINE_SWAP` | No | On unless set to `false`. On says that this computer can move an agent between Claude and Codex when its owner asks. The server has its own switch and decides whether a move happens. Set `false` for the Helper and both connectors to keep this computer out of it. Default: on |
 | `BGOS_QUIET_TURN` | No | `"off"` (or `0`, `false`, `no`) switches off the quiet turn wait on this machine. The wait is on only while the SERVER says so (its `VOICE_ASK_STAMP` switch, read from the capabilities reply at start and on every reconnect); with the server's switch off nothing is ever held, whatever this says. When it is on: while the owner's own turn runs (a stamped voice ask, a typed message, a scheduled wake) every other channel card waits outside it, five minutes at most, so nobody else's words end that turn's trust. A card with a deadline of its own waits less (a meeting card 150 s, a voice question not at all), and a turn that ends while the session is still working keeps the others outside until the session stops. Off, every card goes out at once, as before 0.88.0. |
 | `BGOS_UPDATE_STREAM` | No | `"true"` opts into the Agent Update Stream (sequenced pushes + session-token catch-up; see the section above). Anything else, including unset, keeps the daemon byte-for-byte on the legacy paths. Default: off |
 
@@ -1757,7 +1757,7 @@ Running commands is not available for people you share with yet. Person lanes ke
 
 ### Engine swap connector contract
 
-- Both paired connectors must declare engine_swap. The switch defaults to off and both connector guides publish these same rules.
+- Both paired connectors must declare engine_swap. AGENT_ENGINE_SWAP is on unless it is set to false, and it only says that this computer can move an agent. The server has its own switch and decides whether a move happens. Both connector guides publish these same rules.
 - Confirm the fresh binding immediately before pausing the source. Hold turn admission through its supervisor stop. Complete the handoff under the same owner lease. If the target cannot start and both supervisors confirm a stop, restart the source before the sweep ends.
 - The private handover uses mode 0600 and only screened task title, branch, relative file names and open questions. Missing facts yield an empty note. Delete both handover copies after use.
 - Preserve instruction bytes and concurrent owner edits. Remove only unchanged generated content. Reserve thread archives without replacing existing files on either leg.

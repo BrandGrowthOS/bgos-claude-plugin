@@ -10,7 +10,7 @@ const methods = ['running', 'stopped', 'ready', 'idle', 'generation', 'stamp', '
 const [config] = await once(process, 'message')
 if (config.installer) {
   const noCommand = () => ({ code: 1, stdout: '' })
-  await runKeepAliveSweep({ home: config.home, env: {}, fs: nodeFs(), platform: 'darwin',
+  await runKeepAliveSweep({ home: config.home, env: { AGENT_ENGINE_SWAP: 'false' }, fs: nodeFs(), platform: 'darwin',
     trySupervisorLock: () => trySupervisorLock(join(config.home, 'machine.lock')), pluginRootOverride: config.root, now: () => config.time, pidAlive: () => false,
     nodePath: process.execPath, execSync: noCommand,
     fetchKeepAlive: async () => ({ ok: true, status: 200, json: { enabled: true, assistantIds: [config.id] } }),

@@ -21,14 +21,20 @@ try {
       if (path.endsWith('keepalive-state.json')) { failed = true; throw Error('ENOSPC') }
       write(path, ...args)
     }
-    const report = await runKeepAliveSweep({ home: config.home, platform: config.platform, env: {}, fs,
+    const report = await runKeepAliveSweep({ home: config.home, platform: config.platform, env: { AGENT_ENGINE_SWAP: 'false' }, fs,
       execSync: noCommand, exec: async () => noCommand(), now: () => now, pidAlive: () => false,
       fetchKeepAlive: async () => ({ ok: true, status: 200, json: { enabled: true, assistantIds: [config.id] } }) } as any)
     assert.ok(failed)
     assert.match(report.engineSwaps?.[0]?.reason ?? '', /waiting/i)
   }
   if (config.singleSweep) {
-    await runWatcher({ home: config.home, env: { AGENT_ENGINE_SWAP: config.flag, HOAI_HELPER_ACCOUNTS: 'false' },
+    const fs = nodeFs(), write = fs.writeFile
+    let refuse = config.refuseFirstState === true
+    fs.writeFile = (path, ...args) => {
+      if (refuse && path.endsWith('keepalive-state.json')) { refuse = false; throw Error('ENOSPC') }
+      write(path, ...args)
+    }
+    await runWatcher({ home: config.home, fs, env: { AGENT_ENGINE_SWAP: config.flag, HOAI_HELPER_ACCOUNTS: 'false' },
       once: true, platform: 'darwin', now: () => config.time, modules: {}, pidAlive: () => false,
       execSync: noCommand, exec: async () => noCommand(), hasCommand: () => false, hasScript: false, hasTmux: false } as any)
   } else await assert.rejects(runWatcher({

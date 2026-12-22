@@ -4,7 +4,7 @@ Notable changes to the HOAI Claude Code plugin.
 
 ## 0.92.80
 
-The Helper can switch a paired agent between Claude and Codex and recover an interrupted switch after a restart.
+The Helper can move a paired agent between Claude and Codex when its owner asks, and it recovers an interrupted move after a restart. Nothing moves until HOAI offers it, and only an agent prepared for both can be moved. Set `AGENT_ENGINE_SWAP=false` to keep a computer out of it.
 
 Same-label Helper upgrades on Linux and macOS keep the previous installation until the replacement acknowledges startup. The service manager owns recovery and records the outcome even if the calling unit stops. Installation checks readable login registrations and bounds manager inventory calls. A connector retries an unreadable switch marker before admitting work.
 
