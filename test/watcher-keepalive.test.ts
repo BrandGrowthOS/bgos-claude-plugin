@@ -4132,6 +4132,8 @@ const agentStateAt = (id = '912') => `${HOME}/.bgos-plugin-state/${id}/agent-sta
 
 /** The computer's update files the idle update keeps (lib/idle-update.mjs), which a watcher deadline restart takes part in. */
 const IDLE_MACHINE = `${HOME}/.bgos-agent/idle-update`
+/** A file in that folder, joined the way lib/idle-update.mjs joins its own files (node:path), so the keys match on Windows too. */
+const machineAt = (...parts: string[]) => join(IDLE_MACHINE, ...parts)
 const idleRecordAt = (id = '912') => `${HOME}/.bgos-agent/${id}/idle-update.json`
 /** The build the agent runs, still on disk: the way back a deadline restart needs (its manifest names its version). */
 const oldBuildOnDisk = (fs: MemoryFs) => fs.writeFile(`${OLD_ROOT}/.claude-plugin/plugin.json`, JSON.stringify({ name: 'hoai', version: '0.62.0' }))
@@ -4430,10 +4432,10 @@ test('update deadline: a watcher deadline restart is the computer\'s canary: it 
   const w = neverIdle()
   await pastTheBound(w)
   assert.deepEqual(rowsOf(await runKeepAliveSweep(w.ctx as any)), [['912', 'restarted', 'update_deadline:service']])
-  const lease = JSON.parse(w.fs.files.get(`${IDLE_MACHINE}/lease.json`) ?? 'null')
+  const lease = JSON.parse(w.fs.files.get(machineAt('lease.json')) ?? 'null')
   assert.equal(lease?.assistantId, '912')
   assert.equal(lease?.target, '0.62.1')
-  assert.equal(JSON.parse(w.fs.files.get(`${IDLE_MACHINE}/0.62.1/canary-1`) ?? 'null')?.assistantId, '912', 'canary 1 for this computer')
+  assert.equal(JSON.parse(w.fs.files.get(machineAt('0.62.1', 'canary-1')) ?? 'null')?.assistantId, '912', 'canary 1 for this computer')
   // The record the daemon on 0.62.1 settles at boot and validates (lib/idle-update.mjs settle, validate, rollback),
   // and that hoai rolls back if that daemon never reports in (rollBackNeverArrived).
   const record = JSON.parse(w.fs.files.get(idleRecordAt()) ?? 'null')
@@ -4472,7 +4474,7 @@ test('update deadline: on a watcher computer the next agent waits for the canary
   await runKeepAliveSweep(ctx as any)
   assert.equal(kicks(rec), 1, 'the canary')
   // Whichever agent the sweep reached first is the canary; the other one follows it.
-  const canary = JSON.parse(fs.files.get(`${IDLE_MACHINE}/lease.json`) ?? 'null')?.assistantId
+  const canary = JSON.parse(fs.files.get(machineAt('lease.json')) ?? 'null')?.assistantId
   assert.ok(canary === '912' || canary === '7', String(canary))
   const other = canary === '912' ? '7' : '912'
   const row7 = async () => {
@@ -4486,14 +4488,14 @@ test('update deadline: on a watcher computer the next agent waits for the canary
   const busyComputer = await row7()
   assert.deepEqual([busyComputer.state, busyComputer.reason], ['waiting_idle', 'machine_busy'])
   // The canary's daemon lets the lease go; it has not validated the build yet.
-  fs.rm(`${IDLE_MACHINE}/lease.json`)
+  fs.rm(machineAt('lease.json'))
   clock.advance(MIN)
   busy()
   const pending = await row7()
   assert.deepEqual([pending.state, pending.reason], ['waiting_idle', 'canary_unconfirmed'])
   assert.equal(kicks(rec), 1, 'nobody else goes onto a build no agent has proved here')
   // The build failed on the canary (its daemon rolled it back and held it bad): never restarted onto, for good.
-  fs.writeFile(`${IDLE_MACHINE}/0.62.1/bad`, JSON.stringify({ assistantId: canary, at: new Date(clock.now()).toISOString(), reason: 'deadline' }))
+  fs.writeFile(machineAt('0.62.1', 'bad'), JSON.stringify({ assistantId: canary, at: new Date(clock.now()).toISOString(), reason: 'deadline' }))
   clock.advance(MIN)
   busy()
   const held = await row7()
@@ -4517,12 +4519,12 @@ test('update deadline: a deadline restart that does not come up live holds its b
   assert.match(String(report.agents[0].reason), /agent_deaf_after_restart/)
   const failedAt = w.clock.now()
   // A session that did not answer a 2 min probe is not a broken build (a usage limit, a slow first start, an outage).
-  assert.equal(w.fs.files.has(`${IDLE_MACHINE}/0.62.1/bad`), false, 'one session that did not answer never holds the build for good')
+  assert.equal(w.fs.files.has(machineAt('0.62.1', 'bad')), false, 'one session that did not answer never holds the build for good')
   // The record stays asked for: a daemon of the new build that boots after all still validates and goes back itself.
   const record = JSON.parse(w.fs.files.get(idleRecordAt()) ?? 'null')
   assert.equal(record?.state, 'requested')
   // On the record as the attempt's silence: its own nonce, so the build validating on that attempt takes it back.
-  const silent = JSON.parse(w.fs.files.get(`${IDLE_MACHINE}/0.62.1/silent-1`) ?? 'null')
+  const silent = JSON.parse(w.fs.files.get(machineAt('0.62.1', 'silent-1')) ?? 'null')
   assert.equal(silent?.assistantId, '912')
   assert.equal(silent?.nonce, record?.nonce)
   // The lease stays to its end, then the hold: no other agent here goes onto the build meanwhile.
@@ -4551,7 +4553,7 @@ test('update deadline: a build whose deadline restart does not come up live a se
   assert.equal(again.agents[0].state, 'failed', 'and its session did not come up live again')
   // Each attempt's silence is on the record with that attempt's nonce.
   const record = JSON.parse(w.fs.files.get(idleRecordAt()) ?? 'null')
-  assert.equal(JSON.parse(w.fs.files.get(`${IDLE_MACHINE}/0.62.1/silent-2`) ?? 'null')?.nonce, record?.nonce)
+  assert.equal(JSON.parse(w.fs.files.get(machineAt('0.62.1', 'silent-2')) ?? 'null')?.nonce, record?.nonce)
   assert.deepEqual(record?.attempts?.map((a: any) => a.outcome), ['requested', 'requested'])
   // Two silences past the slowest validation: held bad here, and no hold of a day ends it.
   w.clock.advance(2 * 60 * MIN)
@@ -4633,8 +4635,8 @@ test('update deadline: the Helper check up is not held by a deadline restart; th
   w.clock.advance(5 * MIN)
   w.busy()
   // Not the day's hold the failed attempt left on the build: only the budget holds it.
-  assert.ok(w.fs.files.has(`${IDLE_MACHINE}/0.62.1/silent-1`))
-  w.fs.rm(`${IDLE_MACHINE}/0.62.1/silent-1`)
+  assert.ok(w.fs.files.has(machineAt('0.62.1', 'silent-1')))
+  w.fs.rm(machineAt('0.62.1', 'silent-1'))
   const next = await runKeepAliveSweep(w.ctx as any)
   assert.deepEqual([next.agents[0].state, next.agents[0].reason], ['update_pending', 'restart_rate_limited'])
 })
@@ -4668,9 +4670,9 @@ test('update deadline: a deadline restart whose command fails gives the computer
   const record = JSON.parse(w.fs.files.get(idleRecordAt()) ?? 'null')
   assert.equal(record?.state, 'no_authority', 'the attempt is on the record as failed')
   assert.deepEqual(record?.attempts?.map((a: any) => a.outcome), ['requested', 'no_authority'])
-  assert.equal(w.fs.files.has(`${IDLE_MACHINE}/lease.json`), false, 'the lease is given back')
-  assert.ok(w.fs.files.has(`${IDLE_MACHINE}/0.62.1/void-1`), 'its canary is voided')
-  assert.equal(w.fs.files.has(`${IDLE_MACHINE}/0.62.1/bad`), false, 'a command that never ran says nothing of the build')
+  assert.equal(w.fs.files.has(machineAt('lease.json')), false, 'the lease is given back')
+  assert.ok(w.fs.files.has(machineAt('0.62.1', 'void-1')), 'its canary is voided')
+  assert.equal(w.fs.files.has(machineAt('0.62.1', 'bad')), false, 'a command that never ran says nothing of the build')
 })
 
 test('update deadline: no record, no restart: a claim on the computer that cannot be written holds it, and takes the jobs record back', async () => {
@@ -4684,8 +4686,8 @@ test('update deadline: no record, no restart: a claim on the computer that canno
   assert.deepEqual(rowsOf(await runKeepAliveSweep(w.ctx as any)), [['912', 'waiting_idle', 'record_failed']])
   assert.equal(kicks(w.rec), 0)
   assert.equal(w.fs.files.has(stoppedJobsAt()), false, 'no job said to have stopped by a restart that never ran')
-  assert.equal(w.fs.files.has(`${IDLE_MACHINE}/lease.json`), false, 'the lease is given back')
-  assert.ok(w.fs.files.has(`${IDLE_MACHINE}/0.62.1/void-1`), 'and the canary it took is voided: no agent here waits on a restart that never ran')
+  assert.equal(w.fs.files.has(machineAt('lease.json')), false, 'the lease is given back')
+  assert.ok(w.fs.files.has(machineAt('0.62.1', 'void-1')), 'and the canary it took is voided: no agent here waits on a restart that never ran')
 })
 
 test('update deadline: a clone install has no way back the watcher can name, so it is never restarted at the deadline', async () => {
@@ -4807,7 +4809,7 @@ test('update deadline: a jobs record that cannot be written holds the restart: n
   assert.deepEqual(rowsOf(await runKeepAliveSweep(w.ctx as any)), [['912', 'waiting_idle', 'jobs_unrecorded']])
   assert.equal(kicks(w.rec), 0)
   assert.equal(w.fs.files.has(idleRecordAt()), false)
-  assert.equal(w.fs.files.has(`${IDLE_MACHINE}/lease.json`), false)
+  assert.equal(w.fs.files.has(machineAt('lease.json')), false)
 })
 
 test('update deadline: updates off in the watcher\'s own env, or a tmux that cannot say who is attached, or a person attached, each hold it', async () => {
