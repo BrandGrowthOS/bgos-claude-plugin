@@ -109,10 +109,12 @@ test('the gate block\'s screens and their words come from lib/gate-block.tcl its
   // The account screen and the screen that confirms its copy go to the account rule, which answers them.
   assert.deepEqual(regexFragments(rules.account), [['This session belongs to another account', 'Started as another account'], ['Logged in as']])
   assert.deepEqual(regexFragments(rules.copy), [['Copy this session to']])
-  assert.deepEqual(Object.keys(rules.answer).sort(), ['bypass', 'channels', 'resume', 'trust'])
+  assert.deepEqual(Object.keys(rules.answer).sort(), ['bypass', 'channels', 'conversation', 'resume', 'trust'])
   assert.deepEqual([rules.answer.trust.want, rules.answer.trust.avoid], ['Yes', 'exit'])
   assert.deepEqual([rules.answer.channels.want, rules.answer.channels.avoid], ['using', 'Exit'])
   assert.deepEqual([rules.answer.resume.want, rules.answer.resume.avoid], ['recommended', 'as-is'])
+  assert.deepEqual([rules.answer.conversation.want, rules.answer.conversation.avoid], ['Resume', 'Start'])
+  assert.deepEqual(regexFragments(rules.answer.conversation.pattern), [['Resume this conversation'], ['Enter to confirm', 'enter to confirm']])
   assert.deepEqual(regexFragments(rules.answer.channels.pattern), [['development channels'], ['Enter to confirm', 'enter to confirm']])
   // The words that take a session as live, each handed to the block's own hoai_saw_live.
   assert.deepEqual(rules.live.map((p: string) => regexFragments(p)), [[['experimental']], [['connecting']], [['bypass permissions on']]])

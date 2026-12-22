@@ -100,7 +100,7 @@ test('gate block: a gate is its FOOTER phrase, not the bare word, and the match 
   // the supervisor called that an unanswerable gate and killed a healthy agent.
   assert.match(code, /set hoai_footer "\\\[Ee\\\]nter\$\{hoai_gap\}to\$\{hoai_gap\}confirm"/)
   assert.doesNotMatch(code, /\)confirm\}/, 'no rule may key on the bare word any more')
-  for (const gate of ['safety', 'Bypass', 'development\\$\\{hoai_gap\\}channels', 'Resuming']) {
+  for (const gate of ['safety', 'Bypass', 'development\\$\\{hoai_gap\\}channels', 'Resume\\$\\{hoai_gap\\}this\\$\\{hoai_gap\\}conversation', 'Resuming']) {
     assert.match(code, new RegExp(`-re "${gate}\\(\\.\\*\\?\\)\\$\\{hoai_footer\\}"`), gate)
   }
   // The default buffer is 2000 bytes; a long paint pushed the gate word out before its footer arrived.
@@ -150,6 +150,9 @@ test('gate block: the option words are unique to the options, never words the pr
   // says "resuming from a summary": keying on those would read the prose.
   assert.match(code, /hoai_answer channels \$expect_out\(1,string\) "using"\s+"Exit"/)
   assert.match(code, /hoai_answer resume\s+\$expect_out\(1,string\) "recommended"\s+"as-is"/)
+  // "Resume this conversation?" says "Resuming it will use about 21% of your 5-hour usage limit" above its options:
+  // "Resume" is only row 1's word ("Resuming" does not hold it, and the heading is not in the body), "Start" only row 2's.
+  assert.match(code, /hoai_answer conversation \$expect_out\(1,string\) "Resume"\s+"Start"/)
   assert.match(code, /hoai_answer trust\s+\$expect_out\(1,string\) "Yes"\s+"exit"/)
   assert.match(code, /hoai_answer bypass\s+\$expect_out\(1,string\) "Yes"\s+"exit"/)
 })

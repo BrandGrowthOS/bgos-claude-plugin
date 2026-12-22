@@ -402,7 +402,7 @@ proc hoai_prompt_name {text} {
     break
   }
   if {![regexp -- $hoai_footer $text] && ![regexp -- $hoai_press $text] && !$menu} { return "" }
-  foreach {name re} [list channels "development${hoai_gap}channels" trust "safety|${hoai_trust_words}" bypass "Bypass" resume "Resuming"] {
+  foreach {name re} [list channels "development${hoai_gap}channels" trust "safety|${hoai_trust_words}" bypass "Bypass" conversation "Resume${hoai_gap}this${hoai_gap}conversation" resume "Resuming"] {
     if {[regexp -- $re $text]} { return $name }
   }
   return unknown
@@ -1497,6 +1497,7 @@ while {$hoai_outcome eq ""} {
     -re "${hoai_trust_words}.*?${hoai_trust_body}(.*?)${hoai_footer}" { hoai_answer trust $expect_out(1,string) "Yes" "exit" }
     -re "Bypass(.*?)${hoai_footer}"                   { hoai_answer bypass   $expect_out(1,string) "Yes"         "exit" }
     -re "development${hoai_gap}channels(.*?)${hoai_footer}" { hoai_answer channels $expect_out(1,string) "using" "Exit" }
+    -re "Resume${hoai_gap}this${hoai_gap}conversation(.*?)${hoai_footer}" { hoai_answer conversation $expect_out(1,string) "Resume" "Start" }
     -re "Resuming(.*?)${hoai_footer}"                 { hoai_answer resume   $expect_out(1,string) "recommended" "as-is" }
     -re "(.*)${hoai_footer}"                          { hoai_unrecognised $expect_out(1,string) }
     -re "(.*${hoai_press}.*)"                         { hoai_unrecognised $expect_out(1,string) }
