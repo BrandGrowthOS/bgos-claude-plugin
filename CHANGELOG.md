@@ -2,7 +2,9 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## Unreleased
+## 0.92.73
+
+An agent that is never idle now still loads its plugin update. An update that has waited 6 hours (2 hours between 01:00 and 06:00 on that computer) restarts the agent between turns, never in the middle of one, and messages that arrive meanwhile are delivered after it.
 
 An update that has waited past its deadline is now more careful about the moment it restarts an agent. A turn that is still running a long command is never cut, however long it has been quiet. A message that arrives, or a turn that starts, while the update is getting ready now holds it, and so does a Restart someone asked for meanwhile.
 
