@@ -34,7 +34,7 @@ const put = (path: string, value: string | object) => {
   writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value))
 }
 
-async function rig(t: TestContext) {
+async function rig(t: TestContext, { pairings = { [claude]: 1, [codex]: 2 } as Record<string, number>, route = 'fixture-route' } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'swap-agent-'))
   put(join(home, '.bgos-agent/watcher/keepalive-state.json'), { schemaVersion: 1, agents: {} })
   const cwd = join(home, 'workspace')
@@ -74,14 +74,14 @@ async function rig(t: TestContext) {
     if (req.method === 'GET' && req.url === '/api/v1/integrations/me') {
       await mode.beforeBinding()
       const bound = ['starting', 'waiting_for_answer', 'done'].includes(state) ? other(from) : from
-      return send({ pairing_id: engine === claude ? 1 : 2, user_id: 'fixture',
+      return send({ pairing_id: pairings[engine], user_id: 'fixture',
         assistants: !mode.noBinding && engine === bound ? [{ assistant_id: id, agent_route: route }] : [] })
     }
     const base = { assistantId: id, swapId }
     if (req.method === 'GET' && path === swapId) {
       if (mode.unknownId) return send({}, 404)
       return send({ id: swapId, assistantId: id, from, to: other(from), state, route,
-        fromPairingId: from === claude ? 1 : 2, toPairingId: from === claude ? 2 : 1,
+        fromPairingId: pairings[from], toPairingId: pairings[other(from)],
         ...(state === 'not_done' ? { returned: 'done', reason: terminalReason } : {}) })
     }
     if (req.method === 'GET' && path === 'work') {
@@ -130,11 +130,11 @@ async function rig(t: TestContext) {
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const backendUrl = 'http://127.0.0.1:' + (server.address() as { port: number }).port
-  put(row.credentialsPath, { assistantId: id, backendUrl, pairingToken: 'fixture-claude-pair', pairingId: 1, userId: 'fixture' })
+  put(row.credentialsPath, { assistantId: id, backendUrl, pairingToken: 'fixture-claude-pair', pairingId: pairings[claude], userId: 'fixture' })
   const codexWorkspace = join(codexHome, 'workspace')
   mkdirSync(codexWorkspace, { recursive: true })
   put(join(codexHome, 'agent.json'), { assistantId: id, name: 'Fixture', baseUrl: backendUrl, workdir: codexWorkspace, route })
-  put(join(codexHome, 'secrets', 'bgos.json'), { baseUrl: backendUrl, pairingToken: 'fixture-codex-pair', pairingId: 2, userId: 'fixture' })
+  put(join(codexHome, 'secrets', 'bgos.json'), { baseUrl: backendUrl, pairingToken: 'fixture-codex-pair', pairingId: pairings[codex], userId: 'fixture' })
   for (const [engine, dir] of [[claude, stateDir], [codex, codexHome]]) {
     put(join(dir, 'engine-swap-facts.json'), { assistantId: id, engine, sessionId: pin,
       taskTitle: 'Fixture parser', branch: 'fixture', files: ['parser.ts'], openQuestions: ['Which cases need review?'] })
@@ -284,6 +284,90 @@ test('B and C. Swap there and back with the two side pairings, the real workspac
     ['back', 'handover', codex], ['back', 'started', claude], ['back', 'answer', claude],
   ])
   if (process.env.SWAP_FIXTURE_EVIDENCE === 'true') console.log(JSON.stringify({ posts: r.posts, processes: r.events, folderRestored: true }))
+})
+
+// The server's EngineSwapStatus answer, byte for byte as its spec gives it: no note
+// ever, a reason only for a move that ended short, and returned only for one that
+// had already changed the engine.
+const serverStatus = (swapId: string, state: string) =>
+  `{"id":"${swapId}","assistantId":31,"from":"claude-code","to":"codex","fromPairingId":11,"toPairingId":12,"route":"claude",${state}}`
+
+function answerStatus(r: Rig, state: () => string, work?: unknown[], change = (json: string) => json) {
+  const served: string[] = [], makeClient = r.ctx.swapClient
+  let swapId = ''
+  r.ctx.swapClient = token => {
+    const client = makeClient(token), get = client.get
+    const send = (json: any) => Promise.resolve({ ok: true, status: 200, json, text: '', error: null })
+    client.get = path => {
+      if (path.endsWith('/work') && work) return send(work)
+      if (!swapId || !path.endsWith(swapId)) return get(path)
+      served.push(state())
+      return send(JSON.parse(change(serverStatus(swapId, state()))))
+    }
+    return client
+  }
+  return { served, tap: () => (swapId = r.tap()) }
+}
+const contract = { pairings: { [claude]: 11, [codex]: 12 }, route: 'claude' }
+
+test('The Helper completes a move on the exact status JSON the server answers', async t => {
+  const r = await rig(t, contract)
+  const { served, tap } = answerStatus(r, () => `"state":"${r.state()}"`)
+  tap()
+  await r.tick()
+  await r.receipt(codex)
+  await r.tick()
+  await r.tick()
+  assert.equal(r.state(), 'done')
+  assert.deepEqual(r.events, ['handover', 'stop claude-code', 'start codex', 'started', 'answer'])
+  assert.deepEqual([...new Set(served)], ['handing_over', 'starting', 'waiting_for_answer', 'done'].map(s => `"state":"${s}"`))
+  const journal = JSON.parse(read(join(r.stateDir, 'engine-swap.json')))
+  assert.equal(journal.engine, codex)
+  assert.equal(journal.swap, null)
+})
+
+test('A status for another agent, pairing or route starts nothing', async t => {
+  for (const [from, to] of [
+    ['"assistantId":31', '"assistantId":32'], ['"fromPairingId":11', '"fromPairingId":13'],
+    ['"toPairingId":12', '"toPairingId":13'], ['"route":"claude"', '"route":"codex-31"'],
+  ] as const) {
+    const r = await rig(t, contract)
+    const { served, tap } = answerStatus(r, () => `"state":"${r.state()}"`, undefined, json => json.replace(from, to))
+    tap()
+    await r.tick()
+    await r.tick()
+    assert.ok(served.length > 0, to)
+    assert.deepEqual(r.events, [], to)
+    assert.deepEqual([...r.children.keys()], [claude], to)
+  }
+})
+
+test('A move the server ended before the engine changed leaves Claude alone, on the exact status JSON', async t => {
+  for (const ended of [
+    '"state":"not_done","reason":"no_handover"', '"state":"not_done","reason":"mid_turn"',
+    '"state":"not_done","reason":"agent_changed"', '"state":"undone"',
+  ]) {
+    const r = await rig(t, contract)
+    let state = '"state":"handing_over"'
+    const work: unknown[] = []
+    const { tap } = answerStatus(r, () => state, work)
+    const swapId = tap()
+    work.push({ assistantId: id, swapId, op: 'handover', to: codex })
+    r.mode.busy = true
+    await r.tick()
+    const path = join(r.stateDir, 'engine-swap.json')
+    assert.equal(JSON.parse(read(path)).swap.id, swapId, ended)
+    state = ended
+    work.length = 0
+    r.mode.busy = false
+    await r.tick()
+    const journal = JSON.parse(read(path))
+    assert.equal(journal.swap, null, ended)
+    assert.equal(journal.engine, claude, ended)
+    assert.deepEqual(journal.settled, [swapId], ended)
+    assert.deepEqual(r.events, [], ended)
+    assert.deepEqual([...r.children.keys()], [claude], ended)
+  }
 })
 
 test('B. A refused handover leaves Claude running. A failed start reports and restores it once', async t => {
