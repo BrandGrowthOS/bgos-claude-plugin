@@ -1758,6 +1758,7 @@ describe('the lock loser takes the same restart decision as the winner', () => {
     env?: Record<string, string | undefined>
     requestRestart?: (targetVersion: string | null) => Promise<boolean>
     heldBad?: (version: string) => boolean
+    ownerAllows?: () => boolean
   }) {
     const rootDir = tempDir('self-update-loser-ladder-root-')
     mkdirSync(join(rootDir, '.git'))
@@ -1802,6 +1803,7 @@ describe('the lock loser takes the same restart decision as the winner', () => {
         schedule: () => setTimeout(() => {}, 60_000),
         now: () => 1_001,
         heldBad: opts.heldBad,
+        ownerAllows: opts.ownerAllows,
         requestRestart: opts.requestRestart
           ? async (target) => {
               lockHeldAtRestart.push(existsSync(lockPath))
@@ -1837,6 +1839,28 @@ describe('the lock loser takes the same restart decision as the winner', () => {
     const state = loadAutoUpdateState(h.stateFilePath)
     expect(state.validationPending).toBe(true)
     expect(state.targetCommit).toBe(COMMIT_B)
+  })
+
+  // The app's Updates card switch (auto-update-owner.json): with the owner's
+  // automatic updates off, the scheduled check still LOOKS (the heartbeat
+  // keeps reporting the latest version) but never drains, pulls or restarts.
+  test('owner turned automatic updates off in the app: looks, then skips without draining or restarting', async () => {
+    const asked: Array<string | null> = []
+    const h = loserHarness({
+      ownerAllows: () => false,
+      requestRestart: async (target) => {
+        asked.push(target)
+        return true
+      },
+    })
+    const updater = (await h.build())!
+    await updater.checkNow()
+    expect(asked).toEqual([])
+    expect(h.exits).toEqual([])
+    expect(h.drainModes).toEqual([])
+    expect(h.logs).toContain('Auto-update skipped: the owner turned automatic updates off in the app.')
+    expect(h.calls.some((call) => call.args[0] === 'merge')).toBe(false)
+    expect(loadAutoUpdateState(h.stateFilePath).validationPending).toBe(false)
   })
 
   test('loser plus a ladder that stages: stays up, un-drains, and logs that the update is staged', async () => {
@@ -2724,5 +2748,138 @@ describe('server.ts wiring of the update drain (a source pin: nothing here can r
     expect(fn).toContain('messageActivity.freshOperations(nowMs, UPDATE_STALE_WORK_MS)')
     expect(fn).toContain('nowMs - pending.ts < UPDATE_STALE_WORK_MS')
     expect(fn).not.toMatch(/activeOperations: messageActivity\.activeOperations/)
+  })
+})
+
+describe('the staged latch ends: a build staged and never run does not hold back every newer one', () => {
+  /**
+   * After "no authority could prove it owns this session, so the update is staged", a daemon whose session
+   * never restarts used to log "Auto-update check deferred while the new code is validating" at every hourly
+   * check, for days, while newer releases came out: nothing newer was ever staged, so the restart that finally
+   * came (by a person, or the update deadline) landed on a stale build. Past STAGED_LATCH_MS with the staged
+   * build never booted, the hourly check stages the newest published version again, and the way back stays the
+   * build that actually runs.
+   */
+  const HOUR_MS = 60 * 60_000
+  const COMMIT_C = 'c'.repeat(40)
+
+  /** A fake origin whose published release moves: v0.27.0 at COMMIT_B, later v0.61.0 at COMMIT_C. HEAD follows each merge. */
+  function movingOrigin(calls: Array<{ file: string; args: readonly string[] }>, start = { head: COMMIT_A, latest: '0.27.0' }) {
+    const at: Record<string, string> = { '0.27.0': COMMIT_B, '0.61.0': COMMIT_C }
+    let head = start.head
+    let latest = start.latest
+    publishedTag = `v${latest}`
+    const runner: CommandRunner = async (file, args) => {
+      calls.push({ file, args: [...args] })
+      const key = args.join(' ')
+      const tag = `v${latest}`
+      if (file === 'bun') return { stdout: '', stderr: '' }
+      if (key === 'status --porcelain --untracked-files=normal') return { stdout: '', stderr: '' }
+      if (key === `fetch --quiet --no-tags origin +refs/tags/${tag}:refs/tags/${tag}`) return { stdout: '', stderr: '' }
+      if (key === 'rev-parse HEAD') return { stdout: `${head}\n`, stderr: '' }
+      if (key === `rev-parse refs/tags/${tag}^{commit}`) return { stdout: `${at[latest]}\n`, stderr: '' }
+      for (const [version, commit] of Object.entries(at)) {
+        if (key === `show ${commit}:package.json`) return { stdout: JSON.stringify({ version }), stderr: '' }
+      }
+      if (key.startsWith('merge-base HEAD ')) return { stdout: `${head}\n`, stderr: '' }
+      if (key.startsWith('diff --name-only ')) return { stdout: '', stderr: '' }
+      if (key.startsWith('merge --ff-only --no-edit ')) {
+        head = args[args.length - 1] as string
+        return { stdout: 'Updating checkout\n', stderr: '' }
+      }
+      if (key.startsWith('cat-file -e ')) return { stdout: '', stderr: '' }
+      if (key.startsWith('checkout --detach ')) return { stdout: '', stderr: '' }
+      throw new Error(`unexpected command: ${file} ${key}`)
+    }
+    return {
+      runner,
+      publish: (version: string) => {
+        latest = version
+        publishedTag = `v${version}`
+      },
+    }
+  }
+
+  function updaterOn(origin: ReturnType<typeof movingOrigin>, clock: { now: number }, logs: string[], runningVersion = '0.26.0', stateFilePath?: string) {
+    const rootDir = tempDir('self-update-latch-root-')
+    mkdirSync(join(rootDir, '.git'))
+    const path = stateFilePath ?? join(tempDir('self-update-latch-state-'), 'auto-update.json')
+    return {
+      stateFilePath: path,
+      build: () =>
+        initializeSelfUpdater({
+          rootDir,
+          stateFilePath: path,
+          env: { BGOS_AUTO_UPDATE: 'on' },
+          runningVersion,
+          log: (message) => logs.push(message),
+          drainSnapshot: () => ({ activeOperations: 0, pendingMessages: 0, pendingPermissions: 0 }),
+          setDrainMode: () => {},
+          exit: () => {},
+          runner: origin.runner,
+          now: () => clock.now,
+          schedule: () => setTimeout(() => {}, 60_000),
+        }),
+    }
+  }
+
+  test('past 6 h with the staged build never run, the hourly check stages the newest published version, and the way back stays the running build', async () => {
+    const calls: Array<{ file: string; args: readonly string[] }> = []
+    const logs: string[] = []
+    const clock = { now: Date.parse('2026-12-20T09:00:00.000Z') }
+    const origin = movingOrigin(calls)
+    const rig = updaterOn(origin, clock, logs)
+    const updater = (await rig.build())!
+    await updater.checkNow()
+    expect(updater.pendingRestartVersion()).toBe('0.27.0')
+
+    // A newer release lands while the session never restarts.
+    origin.publish('0.61.0')
+    clock.now += 5 * HOUR_MS
+    await updater.checkNow()
+    expect(updater.pendingRestartVersion()).toBe('0.27.0')
+    expect(logs.some((line) => line.includes('deferred while the new code is validating'))).toBe(true)
+
+    clock.now += HOUR_MS + 60_000
+    await updater.checkNow()
+    expect(updater.pendingRestartVersion()).toBe('0.61.0')
+    const state = loadAutoUpdateState(rig.stateFilePath)
+    expect(state.validationPending).toBe(true)
+    expect(state.targetVersion).toBe('0.61.0')
+    expect(state.targetCommit).toBe(COMMIT_C)
+    // The way back is the build that runs, never the staged one that never ran.
+    expect(state.previousCommit).toBe(COMMIT_A)
+    expect(state.previousVersion).toBe('0.26.0')
+    expect(calls.filter((c) => c.args[0] === 'merge').map((c) => c.args[c.args.length - 1])).toEqual([COMMIT_B, COMMIT_C])
+    expect(logs.some((line) => line.includes('0.27.0') && line.includes('never ran') && line.includes('0.61.0'))).toBe(true)
+  })
+
+  test('past the bound with nothing newer published, nothing is pulled again', async () => {
+    const calls: Array<{ file: string; args: readonly string[] }> = []
+    const logs: string[] = []
+    const clock = { now: Date.parse('2026-12-20T09:00:00.000Z') }
+    const origin = movingOrigin(calls)
+    const updater = (await updaterOn(origin, clock, logs).build())!
+    await updater.checkNow()
+    clock.now += 7 * HOUR_MS
+    await updater.checkNow()
+    expect(updater.pendingRestartVersion()).toBe('0.27.0')
+    expect(calls.filter((c) => c.args[0] === 'merge').length).toBe(1)
+  })
+
+  test('a staged build that booted (validating its own run) keeps the latch: nothing is pulled over the code that runs', async () => {
+    const calls: Array<{ file: string; args: readonly string[] }> = []
+    const logs: string[] = []
+    const clock = { now: Date.parse('2026-12-20T09:00:00.000Z') }
+    // This daemon runs the staged commit itself.
+    const origin = movingOrigin(calls, { head: COMMIT_B, latest: '0.61.0' })
+    const statePath = join(tempDir('self-update-latch-booted-'), 'auto-update.json')
+    saveAutoUpdateState(statePath, installedState())
+    const updater = (await updaterOn(origin, clock, logs, '0.27.0', statePath).build())!
+    expect(loadAutoUpdateState(statePath).validationBootStartedAt).not.toBeNull()
+    clock.now += 7 * HOUR_MS
+    await updater.checkNow()
+    expect(calls.some((c) => c.args[0] === 'merge')).toBe(false)
+    expect(loadAutoUpdateState(statePath).targetVersion).toBe('0.27.0')
   })
 })

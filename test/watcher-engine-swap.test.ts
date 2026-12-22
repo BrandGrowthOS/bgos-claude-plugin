@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { buildLaunchRecipe } from '../lib/agent-inventory.mjs'
+import { buildKeepAliveCache } from '../lib/keepalive-plan.mjs'
 import { buildWatcherHealth } from '../lib/watcher-health.mjs'
 import { writeWatcherCredentials } from '../lib/watcher-service.mjs'
 import { trySupervisorLock } from '../bin/hoai-watcher.mjs'
@@ -1934,6 +1935,30 @@ test('A pending start, withheld consent and a changed binding keep settled servi
   assert.deepEqual(r.events.slice(at), [])
   assert.equal(savedJournal(r).engine, claude)
   assert.equal(r.requests.length, requests)
+})
+
+test('A saved keep-alive list starts a stopped Codex agent for 15 minutes and no longer', async t => {
+  const r = await rig(t), svc = r.ctx.engineServices(), ctx = keepAliveContext(r)
+  publishRecipe(r)
+  r.tap()
+  await r.tick()
+  await r.receipt(codex)
+  await r.tick()
+  ctx.env = { AGENT_ENGINE_SWAP: 'false' }
+  const saved = (minutes: number) => put(join(r.home, '.bgos-agent/watcher/keepalive.json'),
+    buildKeepAliveCache({ enabled: true, enabledAt: 'e', assistantIds: [String(id)], switchState: 'on' }, Date.now() - minutes * 60_000))
+  const sweep = async () => (await runKeepAliveSweep({ ...ctx, fetchKeepAlive: async () => ({ ok: false, status: 500, json: null }) } as any))
+    .agents.map(a => [a.id, a.engine, a.state, a.reason])
+  const at = r.events.length
+  // The owner may have switched the agent off since a list that old. One that runs stays as it is.
+  saved(16)
+  assert.deepEqual(await sweep(), [[String(id), codex, 'supervised', undefined]])
+  await svc.stop(codex)
+  assert.deepEqual(await sweep(), [[String(id), codex, 'waiting_idle', 'keep_alive_list_old']])
+  assert.deepEqual(r.events.slice(at), ['stop codex'])
+  saved(14)
+  assert.deepEqual((await sweep()).map(row => row[2]), ['restarted'])
+  assert.deepEqual(r.events.slice(at), ['stop codex', 'start codex'])
 })
 
 test('A settled return supervises Claude with discovery switched off', async t => {

@@ -595,16 +595,50 @@ test('real Windows: the access list command waits 30 seconds, tries once more wh
   assert.equal(refused, 1)
 })
 
-test('real Windows: protecting a path and reading it back is ONE PowerShell start, and a first host key costs four', async () => {
+test('real Windows: protecting a path and reading it back is ONE PowerShell start, and a first host key costs three', async () => {
   const { createWindowsVaultSecurity, loadOrCreateHostKey } = await import('../lib/vault-host.mjs')
   const dir = tempDir()
   let starts = 0
   // A PowerShell that always answers with a private access list, as a healthy PC does.
-  const healthy = (_file: string, _args: string[], _options: unknown, done: (error: unknown, stdout: string) => void) => { starts++; done(null, JSON.stringify(safeAcl())) }
+  const healthy = (_file: string, _args: string[], options: any, done: (error: unknown, stdout: string) => void) => {
+    starts++
+    done(null, options.env.HOAI_VAULT_ACL_PATH.split('\n').map(() => JSON.stringify(safeAcl())).join('\r\n'))
+  }
   const security = createWindowsVaultSecurity({ execFileImpl: healthy as any })
   await loadOrCreateHostKey(dir, ASSISTANT, fs, security)
-  // The folder (protect and read back: 1), the empty file (1), then the folder and the key file checked once more (2).
-  assert.equal(starts, 4)
+  // The folder (protect and read back: 1), the empty file (1), then the folder and the key file checked once more together (1).
+  assert.equal(starts, 3)
+})
+
+test('Windows: one PowerShell answers for the folder and the file, and refuses when either is open, missing or not told', async () => {
+  const { createWindowsVaultSecurity, loadOrCreateHostKey, readHostRecord: read } = await import('../lib/vault-host.mjs')
+  const dir = tempDir()
+  let answer = (paths: string[]) => paths.map(() => safeAcl() as unknown)
+  const security = createWindowsVaultSecurity({ execFileImpl: ((_file: string, _args: string[], options: any, done: any) =>
+    done(null, answer(options.env.HOAI_VAULT_ACL_PATH.split('\n')).map((acl) => JSON.stringify(acl)).join('\r\n'))) as any })
+  await loadOrCreateHostKey(dir, ASSISTANT, fs, security)
+  assert.ok(await read(dir, fs, security))
+  const open = { ...safeAcl(), entries: [...safeAcl().entries, { sid: OTHER, type: 'Allow', rights: 1 }] }
+  for (const bad of [() => [open, safeAcl()], () => [safeAcl(), open], () => [safeAcl()], () => []]) {
+    answer = bad
+    await assert.rejects(read(dir, fs, security), { code: 'VAULT_HOST_KEY_EXPOSED' })
+  }
+})
+
+test('Windows: a limit on the checks counts what is left, and starts nothing once it is used up', async () => {
+  const { createWindowsVaultSecurity } = await import('../lib/vault-host.mjs')
+  let left = 50_000
+  const seen: number[] = []
+  const cutOff = (_file: string, _args: string[], options: { timeout: number }, done: (error: unknown, stdout: string) => void) => {
+    seen.push(options.timeout)
+    left -= options.timeout
+    done(Object.assign(new Error('timed out'), { killed: true }), '')
+  }
+  const security = createWindowsVaultSecurity({ execFileImpl: cutOff as any, timeoutMs: (() => left) as any })
+  await assert.rejects(security.readWindowsAcl('C:\\x'), { code: 'VAULT_HOST_KEY_EXPOSED' })
+  assert.deepEqual(seen, [30_000, 20_000])
+  await assert.rejects(security.readWindowsAcl('C:\\x'), { code: 'VAULT_HOST_KEY_EXPOSED' })
+  assert.deepEqual(seen, [30_000, 20_000], 'no time, no start: a limit of 0 would mean no limit')
 })
 
 test('wiring: the daemon tries again by itself when this computer could not check its key file', () => {

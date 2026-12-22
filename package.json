@@ -1,6 +1,6 @@
 {
   "name": "claude-channel-bgos",
-  "version": "0.92.23",
+  "version": "0.92.76",
   "description": "HOAI channel plugin for Claude Code, chat with Claude Code through the HOAI desktop and mobile app",
   "license": "Apache-2.0",
   "type": "module",
@@ -31,6 +31,7 @@
     "zod": "^4.3.6"
   },
   "devDependencies": {
+    "@anthropic-ai/sdk": "0.96.0",
     "@types/bun": "^1.3.14",
     "@types/node": "^25.5.2",
     "socket.io": "^4.8.1",

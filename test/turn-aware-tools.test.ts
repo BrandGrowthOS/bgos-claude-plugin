@@ -186,7 +186,7 @@ test('the admission gate, for every turn aware tool: verified, someone else unve
     for (const senders of [{ prompt: RECIPIENT, people: [] }, { prompt: OWNER, people: [RECIPIENT] }, { prompt: null, people: [RECIPIENT] }]) {
       const refused = await admit(name, stubTracker(null, senders)).result
       assert.equal(refused?.isError, true, `${name} ${JSON.stringify(senders)}`)
-      assert.equal(refused.content[0].text, TURN_AWARE_REFUSAL, name)
+      assert.ok(String(refused.content[0].text).startsWith(`${TURN_AWARE_REFUSAL} This turn counts as user_`), name)
     }
     for (const senders of [null, { prompt: null, people: [] }, { prompt: OWNER, people: [OWNER] }]) {
       const owner = await admit(name, stubTracker(null, senders)).result
@@ -198,14 +198,14 @@ test('the admission gate, for every turn aware tool: verified, someone else unve
   }
 })
 
-test('boards, Artifacts, the vault, connected apps and schedules require a verified private turn', async () => {
-  for (const name of ['schedule', 'list_schedules', 'cancel_schedule', 'boards_list', 'artifact_create', 'artifact_update', 'artifact_read', 'artifact_list', 'artifact_versions', 'vault_items', 'vault_request_login', 'vault_fill_prepare', 'apps_list', 'apps_tools', 'apps_run']) {
+test('boards, Artifacts, the vault, connected apps, service watches and schedules require a verified private turn', async () => {
+  for (const name of ['schedule', 'list_schedules', 'cancel_schedule', 'loops_due', 'loop_set', 'loop_close', 'loop_open', 'watch_service', 'trigger_event_read', 'boards_list', 'artifact_create', 'artifact_update', 'artifact_read', 'artifact_list', 'artifact_versions', 'vault_items', 'vault_request_login', 'vault_fill_prepare', 'apps_list', 'apps_tools', 'apps_run']) {
     const { result, strictCalls } = admit(name, stubTracker(null, null))
     const refused = await result
     assert.equal(strictCalls, 1, name)
     assert.equal(refused?.isError, true, `${name}: an unverified turn is refused, wherever it is`)
   }
-  assert.match(admissionSource, /if \(req\.params\.name\.startsWith\('boards_'\) \|\| req\.params\.name\.startsWith\('artifact_'\) \|\| req\.params\.name\.startsWith\('vault_'\) \|\| req\.params\.name\.startsWith\('apps_'\) \|\| \['schedule', 'list_schedules', 'cancel_schedule'\]\.includes\(req\.params\.name\)\) \{/, 'boards, Artifacts, the vault, connected apps and schedules keep the strict private-turn gate')
+  assert.match(admissionSource, /if \(req\.params\.name\.startsWith\('boards_'\) \|\| req\.params\.name\.startsWith\('artifact_'\) \|\| req\.params\.name\.startsWith\('vault_'\) \|\| req\.params\.name\.startsWith\('apps_'\) \|\| \['schedule', 'list_schedules', 'cancel_schedule', 'loops_due', 'loop_set', 'loop_close', 'loop_open', 'watch_service', 'trigger_event_read'\]\.includes\(req\.params\.name\)\) \{/, 'boards, Artifacts, the vault, connected apps, service watches and schedules keep the strict private-turn gate')
 })
 
 test('a prompt carrying several deliveries at once (queued messages, the boot sweep) counts every sender', (t) => {
@@ -216,4 +216,38 @@ test('a prompt carrying several deliveries at once (queued messages, the boot sw
   s.stop()
   s.prompt(`${s.deliver(OWNER, '10')}\n${s.deliver(OWNER, '11')}`)
   assert.deepEqual([s.call().actingUserId, s.call().headers], [OWNER, {}], 'two owner deliveries are the owner')
+})
+
+test('a refusal names the person and the delivery that made the turn not the owner\'s (Kc, 15 Dec 2026)', (t) => {
+  const s = session(t)
+  s.prompt(s.deliver(OWNER, '10'))
+  s.deliver(RECIPIENT, '20')
+  let err: any = null
+  try { turnAwarePrivateTurn({ tracker: s.tracker, markerPaths: s.markerPaths, ownerUserId: OWNER }) } catch (e) { err = e }
+  assert.ok(err, 'refused')
+  // The sentence stays the one every caller knows; the attribution rides beside it.
+  assert.equal(err.message, TURN_AWARE_REFUSAL)
+  assert.match(String(err.attribution), /user_recipient/, 'names the person')
+  assert.match(String(err.attribution), /chat 20/, 'names the delivery that brought them in')
+  assert.doesNotMatch(String(err.attribution), /user_owner/, 'never blames the owner')
+})
+
+test('a refusal from a turn no named person reached carries no attribution', (t) => {
+  const tracker = privateTurn.createPrivateTurnTracker({ ownerUserId: OWNER })
+  tracker.rawCard('Reaction', { event_type: 'reaction' })
+  let err: any = null
+  try { turnAwarePrivateTurn({ tracker, markerPaths: [], ownerUserId: OWNER }) } catch (e) { err = e }
+  assert.equal(err.message, privateTurn.TURN_AWARE_UNVERIFIED_REFUSAL)
+  assert.equal(err.attribution, undefined)
+})
+
+test('a delivery with no chat id is named as chat unknown, never chat undefined', (t) => {
+  const s = session(t)
+  s.prompt(s.deliver(OWNER, '10'))
+  // A lane that hands over no chat id (the type says it always does; a wire frame may not).
+  s.tracker.deliver({ content: 'no chat', actingUserId: RECIPIENT, chatId: undefined as unknown as string })
+  let err: any = null
+  try { turnAwarePrivateTurn({ tracker: s.tracker, markerPaths: s.markerPaths, ownerUserId: OWNER }) } catch (e) { err = e }
+  assert.match(String(err?.attribution), /chat unknown/)
+  assert.doesNotMatch(String(err?.attribution), /undefined|null/)
 })

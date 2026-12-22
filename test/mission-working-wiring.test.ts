@@ -370,7 +370,7 @@ test('graceful shutdown keeps authority until clears finish, with a bounded fall
       idleUpdate: { noteEnded: () => {} }, isCleanEnd: () => true,
       stopHookIntake: () => { steps.push('hooks'); return clearing },
       stopThreadChildren: () => { steps.push('threads'); return hasThreadChildren ? childrenDown : null },
-      agentStatePublisher: { shutdown: () => {} }, flushChatCursors: () => {},
+      agentStatePublisher: { shutdown: () => {} }, flushChatCursors: () => {}, lockHeartbeat: null,
       releasePairingLock: () => { steps.push('release') }, PAIRING_LOCK_PATH: '/unused',
       process: { pid: 1, exit: () => { steps.push('exit') } }, loginController: { dispose: () => {} },
       browserHost: { stop: () => { steps.push('browser') } },

@@ -99,6 +99,7 @@ test('a deleted credentials file is written back with mode 0600 and the right as
     const path = join(dir, 'credentials-871.json')
     writeJson(path, paired(871))
     const r = rig({ path })
+    assert.equal(r.restorer.eligible, true, 'watch for loss of a private pairing file')
     assert.equal(await r.restorer.check(), 'present')
     rmSync(path)
 
@@ -237,6 +238,7 @@ test('a file for another assistant is untouched, and never written for this one'
     // the daemon runs as Ares) never writes it, even with a valid token.
     rmSync(theirs)
     const wrong = rig({ path: theirs, via: 'env-path' })
+    assert.equal(wrong.restorer.eligible, false, 'never poll a different assistant’s file')
     assert.equal(await wrong.restorer.check(), 'ineligible')
     assert.equal(existsSync(theirs), false)
     assert.equal(wrong.probes(), 0)
@@ -250,6 +252,7 @@ test('the shared credentials.json is never restored: bgos-pair deletes it on pur
   try {
     const legacy = join(dir, 'credentials.json')
     const r = rig({ path: legacy, via: 'legacy' })
+    assert.equal(r.restorer.eligible, false, 'never poll the shared file')
     assert.equal(await r.restorer.check(), 'ineligible')
     assert.equal(existsSync(legacy), false)
     assert.equal(r.probes(), 0)

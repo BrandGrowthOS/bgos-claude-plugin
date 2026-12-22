@@ -86,7 +86,7 @@ test('the backend stamped consult frame allows schedule only inside that consult
     const privateCall = await admit('schedule')
     if (privateCall?.isError) return privateCall
     return execute(`return (async () => { switch(name) { ${scheduleSource} } })();`, {
-      name: 'schedule', privateCall, buildScheduleCancelPath, buildScheduleCreateBody, buildScheduleListPath, newScheduleRequestId, sendScheduleCreate, log: () => {},
+      name: 'schedule', privateCall, ownerSchedule: false, buildScheduleCancelPath, buildScheduleCreateBody, buildScheduleListPath, newScheduleRequestId, sendScheduleCreate, log: () => {},
       resolveAuthorizedChat: (chatId: string) => ({ ok: true, chatId }),
       bgosPeerPost: async (path: string, _body: unknown, headers: unknown) => { scheduled.push({ path, headers }); return { ok: true } },
       bgosPeerGet: async () => [], bgosPeerDelete: async () => ({ ok: true }),
@@ -210,7 +210,7 @@ test('the backend stamped dispatch event allows schedule and boards only inside 
   const cards: string[] = []
   const chain: { notify?: (n: unknown) => unknown } = {}
   const record = async (n: { params: { content: string; meta?: unknown } }) => {
-    n.params.content = privateTurns.tagRawCard(n.params.content)
+    n.params.content = privateTurns.tagRawCard(n.params.content, n.params.meta)
     privateTurns.rawCard(n.params.content, n.params.meta)
     cards.push(n.params.content)
   }
@@ -241,7 +241,7 @@ test('the backend stamped dispatch event allows schedule and boards only inside 
     const privateCall = await admit('schedule')
     if (privateCall?.isError) return privateCall
     return execute(`return (async () => { switch(name) { ${scheduleSource} } })();`, {
-      name: 'schedule', privateCall, buildScheduleCancelPath, buildScheduleCreateBody, buildScheduleListPath, newScheduleRequestId, sendScheduleCreate, log: () => {},
+      name: 'schedule', privateCall, ownerSchedule: false, buildScheduleCancelPath, buildScheduleCreateBody, buildScheduleListPath, newScheduleRequestId, sendScheduleCreate, log: () => {},
       resolveAuthorizedChat: (chatId: string) => ({ ok: true, chatId }),
       bgosPeerPost: async (path: string, _body: unknown, headers: unknown) => { scheduled.push({ path, headers }); return { ok: true } },
       bgosPeerGet: async () => [], bgosPeerDelete: async () => ({ ok: true }),

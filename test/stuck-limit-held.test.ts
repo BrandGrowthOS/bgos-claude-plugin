@@ -697,6 +697,8 @@ function assertHeldStopDoor(server: string, extra: Record<string, string> = {}):
 const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url))
 const SOURCE_FILE = /\.(c|m)?[jt]sx?$/
 let sourcesRead: Record<string, string> | null = null
+/** Each file's first parsed tree, reused while its text is the same. Nothing here writes to a tree. */
+const treesKept = new Map<string, ts.SourceFile>()
 
 /** Whether the source walk reads a file at this path from the root: a source file outside test/ and node_modules. */
 function walkReads(rel: string): boolean {
@@ -935,7 +937,15 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
     if (text === null) return null
     let sf = parsed.get(rel)
     if (!sf) {
-      sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+      // The same text parses to the same tree, so one parse serves every
+      // mutant that leaves the file alone. Parsing all of them again for each
+      // mutant took 270 s on a Windows runner, the runner's whole limit.
+      const kept = treesKept.get(rel)
+      sf =
+        kept?.text === text
+          ? kept
+          : ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+      if (!kept) treesKept.set(rel, sf)
       parsed.set(rel, sf)
     }
     return sf

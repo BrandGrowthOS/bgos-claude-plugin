@@ -59,7 +59,7 @@ function rig(read: (path: string, opts: unknown) => Promise<unknown> = async () 
     chatUnansweredButtons: new Map(), postedButtons, openPlansByChat,
     bgosGet: read, updateDrainMode: false, lockHeld: true,
     humanMessageEdits: { isChatDeleted: () => flags.deleted },
-    lanesOnForThisAgent: lanesOn, chatOwnership: { isOthers: () => flags.others },
+    lanesOnForThisAgent: lanesOn, chatOwnership: { isOthers: () => flags.others }, groupChatIds: new Set<string>(), meetingChatIds: new Set<string>(),
     ownerAnnounceRefused, ownerLaneVerdict, noteLaneMisroute: (...args: unknown[]) => refused.push(args),
     // No group lanes here: no tap is a group's.
     routeGroupStreamTap: () => false, routeGroupPollTaps: () => undefined,
@@ -86,7 +86,7 @@ function rig(read: (path: string, opts: unknown) => Promise<unknown> = async () 
   const js = ts.transpileModule([
     'notePostedButtonCard', 'settlePostedButtonCard', 'hasPendingPostedButtonCard',
     'readPostedButtonCard', 'announcePostedButtonAnswer', 'rememberAnnouncedClick',
-    'foreignPlanTap', 'applyPlanAnswer', 'applyStreamButtonsAnswered',
+    'foreignPlanTap', 'applyPlanAnswer', 'applyStreamButtonsAnswered', 'tapRefusedHere',
   ].map(declaration).join('\n') + `\nfunction pollPage(data) { const chatId = '${CHAT}'; const lastSeen = 102;\n${source.slice(pageStart, pageEnd)}\n}`,
   { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText
   const api = new Function(...Object.keys(scope), `${js}\nreturn {

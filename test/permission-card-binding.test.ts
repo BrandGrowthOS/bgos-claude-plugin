@@ -219,7 +219,7 @@ function streamRig(pending: Map<string, PendingPermissionLike>) {
     updateDrainMode: false, lockHeld: true, humanMessageEdits: { isChatDeleted: () => false },
     ownerLaneVerdict, ownerAnnounceRefused, lanesOnForThisAgent: false,
     routeGroupStreamTap: () => false,
-    chatOwnership: { isOthers: () => false }, noteLaneMisroute: () => {},
+    chatOwnership: { isOthers: () => false }, groupChatIds: new Set<string>(), meetingChatIds: new Set<string>(), noteLaneMisroute: () => {},
     log: (line: string) => logs.push(line),
     resolvePermissionClick, pendingPermissions: pending,
     senderUserIdOf: (p: any) => p?.senderUserId ?? OWNER, senderUserIdCandidate: (p: any) => p?.senderUserId ?? null,
@@ -231,7 +231,7 @@ function streamRig(pending: Map<string, PendingPermissionLike>) {
   const js = ts.transpileModule([
     declaration('rememberAnnouncedClick'), declaration('settlePostedButtonCard'), declaration('settleLoginMethodCard'), declaration('pendingLoginMethodCard'),
     declaration('deliverLoginMethodAnswer'), declaration('announceCardAnswer'),
-    declaration('readOwnPostedCard'), declaration('applyStreamButtonsAnswered'), declaration('sendLoginText'),
+    declaration('readOwnPostedCard'), declaration('applyStreamButtonsAnswered'), declaration('tapRefusedHere'), declaration('sendLoginText'),
   ].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText
   const api = new Function(...Object.keys(scope), `let loginMethodCard = null;\n${js}\nreturn { applyStreamButtonsAnswered }`)(
     ...Object.values(scope),

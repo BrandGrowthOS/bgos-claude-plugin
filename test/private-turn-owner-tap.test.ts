@@ -907,6 +907,8 @@ test('re-verify (Low): server.ts\'s edit_message tells the record only an edit t
     postedButtons.note(901, [{ text: 'Yes, book it', callbackData: 'u:yes' }], 'Shall I book Berlin?')
     const scope: Record<string, unknown> = {
       BACKEND_URL: 'https://backend.invalid/api/v1', HTTP_TIMEOUT_MS: 1000, USER_ID: OWNER, postedButtons,
+      privateTurns: privateTurn.createPrivateTurnTracker({ ownerUserId: OWNER }),
+      askTracker: { askIdOf: () => null },
       protectBackslashesForMarkdown: (text: string) => text,
       // 901 is this agent's own message (test/edit-message-route.test.ts covers the record itself).
       ownMessages: { has: (id: unknown) => String(id) === '901' },
