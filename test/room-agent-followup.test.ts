@@ -56,6 +56,7 @@ import { BUILTIN_COMMANDS, prepareSlashCommands } from '../lib/slash-catalog.ts'
 import * as messageText from '../lib/message-text.ts'
 import * as pollCore from '../lib/poll-core.ts'
 import * as meetingCard from '../lib/meeting-card.ts'
+import * as accountNotice from '../lib/account-notice.ts'
 import * as streamApply from '../lib/stream-apply.ts'
 import { senderUserIdCandidate, parsePermissionChoice } from '../lib/permission-relay.ts'
 import * as privateTurnModule from '../lib/private-turn.mjs'
@@ -229,6 +230,7 @@ function compile(source: string, name: string, extra: Record<string, unknown> = 
     ...messageText,
     ...pollCore,
     ...meetingCard,
+    ...accountNotice,
     ...streamApply,
     privateActor,
     emailSendBasis: (privateTurnModule as Record<string, unknown>).emailSendBasis,
@@ -1230,4 +1232,76 @@ test('the instructions say what a room_agent message is and that silence is a co
     assert.ok(section.includes(phrase), `the section says ${phrase}`)
   }
   assert.equal(/[\u2013\u2014]/.test(text), false)
+})
+
+// ── the account notice is nobody's answer (lib/account-notice.ts) ────────────
+// The daemon writes it as the agent, right after the message a person waits with. Taken for the reply, it would
+// end the reminder and the message would never come back after a restart.
+
+const NOTICES: Array<[string, string]> = [
+  ['the line', accountNotice.ACCOUNT_BACK_LINE],
+  ['the note with the line under it', `${accountNotice.ACCOUNT_NOTICE_TEXT}\n\n${accountNotice.ACCOUNT_BACK_LINE}`],
+  ['the note alone', accountNotice.ACCOUNT_NOTICE_TEXT],
+  ['the note of a saved account', accountNotice.accountNoticeText({ label: 'Studio' })],
+]
+const askedRow = (sentDate: string) => ({ message: { id: 9100, sender: 'user', senderUserId: PERSON, text: 'Bring banners', sentDate }, messageFiles: [] })
+const ownRow = (id: number, text: string, sentDate: string) => ({ message: { id, sender: 'assistant', text, sentDate }, messageFiles: [] })
+
+for (const [name, text] of NOTICES) {
+  for (const start of ['restart', 'first read'] as const) {
+    test(`${start}: a message with only ${name} after it is still unanswered and is handed over again; a real reply ends that`, async () => {
+      const sentDate = new Date().toISOString()
+      const boot = async (rows: Array<Record<string, unknown>>) => {
+        const asked: string[] = []
+        const lane = pollLane(rows, {
+          chatLastSeen: new Map([[CHAT, start === 'restart' ? 9102 : 0]]),
+          chatsPolledSinceBoot: new Set(),
+          MAX_RESTART_RECOVERY_FORWARD: 10,
+          privateTurns: { deliver: (d: Record<string, any>) => d.content, noteUntracked: () => undefined, recoveryState: (key: string) => (asked.push(key), null) },
+        })
+        await lane.fn(CHAT)
+        await lane.clock.elapse()
+        return { ids: lane.run.notifications.map((n) => Number(n.meta.message_id)), asked }
+      }
+      const waiting = await boot([askedRow(sentDate), ownRow(9101, text, sentDate)])
+      assert.deepEqual(waiting.ids, [9100])
+      assert.deepEqual(waiting.asked, ['owner:9100'], 'no later reply: the interrupted turn is looked up')
+      const answered = await boot([askedRow(sentDate), ownRow(9101, text, sentDate), ownRow(9102, 'Done.', sentDate)])
+      assert.deepEqual(answered.ids, [], 'the reply behind it answers the message')
+    })
+  }
+
+  test(`poll and stream: ${name} leaves the message waiting; a real reply ends the wait`, async () => {
+    const sentDate = new Date().toISOString()
+    for (const [said, waits] of [[text, true], ['Done.', false]] as Array<[string, boolean]>) {
+      const pending = new Map([[CHAT, { messageId: 9100 }]])
+      const poll = pollLane([askedRow(sentDate), ownRow(9101, said, sentDate)], {
+        chatLastSeen: new Map([[CHAT, 9100]]),
+        pendingInbounds: pending,
+        noteAssistantLanding: () => undefined,
+        pollAssistantBoundary: compile(serverFunction('function pollAssistantBoundary<'), 'pollAssistantBoundary', {
+          pendingInbounds: pending,
+          noteAssistantLanding: () => undefined,
+          clearInbound: (chatId: string) => pending.delete(chatId),
+        }).fn,
+      })
+      await poll.fn(CHAT)
+      assert.equal(pending.has(CHAT), waits, `poll: ${said.slice(0, 30)}`)
+      const stream = streamLane({ pendingInbounds: new Map([[CHAT, { messageId: 9100 }]]) })
+      await stream.fn(streamUpdate({ text: said, sender: 'assistant', messageType: 'standard', files: [] }), 'message_new')
+      assert.deepEqual(stream.run.cleared, waits ? [] : [CHAT], `stream: ${said.slice(0, 30)}`)
+      assert.deepEqual(stream.run.advanced, [9101], 'the stream moves on either way')
+    }
+  })
+}
+
+test('only this agent\'s own fixed words are the notice: not a person who writes them, nor a reply that quotes them', async () => {
+  assert.equal(accountNotice.isAccountNoticeText(`"${accountNotice.ACCOUNT_BACK_LINE}" was my note. Now to your question: yes.`), false)
+  for (const other of ['', null, undefined, 7, 'You are back.']) assert.equal(accountNotice.isAccountNoticeText(other), false)
+  const sentDate = new Date().toISOString()
+  const lane = pollLane([{ message: { id: 9100, sender: 'user', senderUserId: PERSON, text: accountNotice.ACCOUNT_BACK_LINE, sentDate }, messageFiles: [] }], {
+    chatLastSeen: new Map([[CHAT, 9099]]),
+  })
+  await lane.fn(CHAT)
+  assert.equal(lane.run.notifications.length, 1, 'a person\'s message is delivered whatever it says')
 })
