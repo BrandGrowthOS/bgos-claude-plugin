@@ -243,7 +243,7 @@ const SEEN_HELPER = HAS_BOUNDARY
       liftIfPresent('function clearInboundOnAssistantMessage('),
     ].join('\n')
 
-/** A text the daemon posted itself (lib/daemon-reply-store.ts). */
+/** A text the daemon posted itself (lib/settled-store.ts). */
 const DAEMON_TEXT = 'Claude Code is signed in.'
 
 function harness(opts: {
@@ -345,13 +345,13 @@ function harness(opts: {
       ? { deafSessionAction, unansweredProbe, lastToolCallPhrase, buildLivenessProbeNotification, channelLiveness: liveness }
       : { deafSessionAction: () => null, unansweredProbe: () => null, channelLiveness: { lastToolCallAt: 0, recentlyLive: () => true } }),
     ownMessages,
-    daemonReplies: { has: (_chatId: string, text: unknown) => text === DAEMON_TEXT },
+    settledMessages: { said: (_chatId: string, _messageId: number, text: unknown) => text === DAEMON_TEXT },
     chatLastSeen,
     deafProbeSentAt: null,
     deafEscalationDone: false,
     currentAccountError: () => null,
     trackMessageOperation: (op: () => Promise<unknown>) => op(),
-    channelNotify: channelNotifyFor(() => mcp),
+    deliverToSession: channelNotifyFor(() => mcp),
     mcp: (mcp = {
       notification: async (n: { params: { meta?: Record<string, string> } }) => {
         const meta = n.params.meta ?? {}

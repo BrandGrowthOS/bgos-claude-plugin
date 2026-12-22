@@ -283,7 +283,6 @@ import {
 import {
   LatestSerialRunner,
   catalogForCapabilities,
-  isDaemonHandledCommand,
   isSlashCommandPayload,
   mergeSlashCommandCatalog,
   parseSlashCommandMarkdown,
@@ -297,7 +296,8 @@ import {
   type SlashCommandRoute,
 } from './lib/slash-catalog.js'
 import { ownerResets, RESET_REPLIES, RESET_WAIT_SECONDS, type ResetHandoff, type ResetOutcome } from './lib/owner-reset.js'
-import { daemonReplyFilePath, openDaemonReplyStore } from './lib/daemon-reply-store.js'
+import { settledStore } from './lib/settled-store.js'
+import { sessionGate, type GateSubject, type HeldInput, type HeldRecord } from './lib/session-gate.js'
 import {
   RestingWatcher,
   resolveRestingTick,
@@ -1766,7 +1766,7 @@ function noteAuthOutcome(status: number): void {
   // module evaluation would hit the temporal dead zone. A diagnostic that can
   // fail a request is worse than no diagnostic.
   try {
-    void channelNotify(() => ({ content: notice.content, meta: notice.meta }))
+    void deliverToSession(() => ({ content: notice.content, meta: notice.meta }), { only: 'session' })
       .catch((err) => log(`Failed to deliver auth-rejection notice: ${err}`))
   } catch (err) {
     log(`auth-rejection notice could not be dispatched (ignored): ${err}`)
@@ -2652,13 +2652,33 @@ function fmtPct(pct: number | null): string {
   return pct == null ? 'unknown' : `${Math.round(pct)}%`
 }
 
+/** SETTLED: what this daemon dealt with itself, by chat and message
+ *  (lib/settled-store.ts). The session is handed none of it, before or after a
+ *  restart, and no command in it runs again. */
+const settledMessages = settledStore({ home: homedir(), assistantId: ASSISTANT_ID, read: readTextOrNull, write: writeTextAtomic })
+
+function isSettled(chatId: string, messageId: number): boolean {
+  return settledMessages.has(chatId, messageId)
+}
+
+/** The daemon dealt with this message itself. The one way to say so. False when
+ *  the disk did not take it: this process still goes by it. */
+function settleMessage(chatId: string, messageId: number, verdict: string): boolean {
+  deliveryProof.noteSettled(messageId)
+  return settledMessages.note(chatId, messageId, verdict)
+}
+
+/** The row a post became, when the server names it. */
+function postedRowId(result: unknown): number | null {
+  const answer = result as { message?: { id?: unknown }; messageId?: unknown } | null
+  const id = Number(answer?.message?.id ?? answer?.messageId)
+  return Number.isSafeInteger(id) && id > 0 ? id : null
+}
+
 /** A direct answer without model involvement. In a peer side thread, reply
- * to the original message so the backend can resolve the peer's wait.
- * `settles`: this text is the whole answer to somebody's message, so the
- * message must not come back after a restart. Anything else the daemon says
- * answers no question (lib/daemon-reply-store.ts). */
-async function sendDaemonText(chatId: string, text: string, replyToId?: number, settles = false): Promise<void> {
-  if (!settles) daemonReplies.note(chatId, text)
+ * to the original message so the backend can resolve the peer's wait. */
+async function sendDaemonText(chatId: string, text: string, replyToId?: number): Promise<void> {
+  settledMessages.willSay(chatId, text)
   const result = await bgosPost('send-message', {
     chatId: Number(chatId),
     assistantId: Number(ASSISTANT_ID),
@@ -2669,6 +2689,7 @@ async function sendDaemonText(chatId: string, text: string, replyToId?: number, 
     files: [],
     ...(replyToId === undefined ? {} : { replyToId }),
   })
+  settledMessages.didSay(chatId, text, postedRowId(result))
   if (replyToId !== undefined && peerDeliveryOf(result) !== 'forwarded') {
     log('provider: peer refusal forwarding was not confirmed')
   }
@@ -2681,8 +2702,8 @@ async function sendDaemonText(chatId: string, text: string, replyToId?: number, 
  *  would leave the owner's command row waiting for ever and the sweep would
  *  flag a healthy agent. */
 async function sendConnectionNotice(chatId: string, text: string): Promise<void> {
-  daemonReplies.note(chatId, text)
-  await bgosPost('send-message', markConnectionText({
+  settledMessages.willSay(chatId, text)
+  const result = await bgosPost('send-message', markConnectionText({
     chatId: Number(chatId),
     assistantId: Number(ASSISTANT_ID),
     text,
@@ -2691,6 +2712,7 @@ async function sendConnectionNotice(chatId: string, text: string): Promise<void>
     hasAttachment: false,
     files: [],
   }))
+  settledMessages.didSay(chatId, text, postedRowId(result))
 }
 
 async function tmuxTargetAlive(t: TmuxTarget): Promise<boolean> {
@@ -2705,10 +2727,12 @@ async function tmuxTargetAlive(t: TmuxTarget): Promise<boolean> {
 
 // /new: one saved verdict per command, and a handoff that is confirmed, never
 // assumed (lib/owner-reset.ts has both rules). While a command is undecided,
-// or its fresh session has not started, this session is handed nothing.
+// or its fresh session has not started, this session is handed nothing: every
+// input waits at the gate (lib/session-gate.ts, asked in deliverToSession).
 const ownerReset = ownerResets({
   home: homedir(),
   assistantId: ASSISTANT_ID,
+  store: settledMessages,
   sessionId: process.env.CLAUDE_CODE_SESSION_ID?.trim() || null,
   alive: defaultPidAlive,
   read: readTextOrNull,
@@ -2742,11 +2766,75 @@ let resetHandoff: ResetHandoff | null = null
 let resetWait = { stage: '', ticks: 0 }
 let resetTimer: ReturnType<typeof setInterval> | null = null
 let resetTicking = false
-/** Socket frames that came in meanwhile. No poll covers a chat the inbox does not list. */
-const resetHeldFrames: Array<() => void> = []
+/** Answers to /new being posted, or waiting to be posted again. */
+const resetAnswers = new Map<string, { busy: boolean; failures: number; nextAtMs: number }>()
+/** The hold has just ended, so the chats and the stream are read before anything held goes out. */
+let heldCatchUp = false
+let handingOver = false
 
 function ownerResetPending(): boolean {
   return deferredReset !== null || resetHandoff !== null
+}
+
+const inputGate = sessionGate({
+  home: homedir(),
+  assistantId: ASSISTANT_ID,
+  read: readTextOrNull,
+  write: writeTextAtomic,
+  now: Date.now,
+  log,
+  pending: ownerResetPending,
+  settled: isSettled,
+})
+
+/** Everything the timer below still has to finish. */
+function resetWorkLeft(): boolean {
+  return ownerResetPending() || heldCatchUp || inputGate.held().length > 0 || settledMessages.owed().length > 0
+}
+
+/** The server refused for good: asking again gives the same answer. */
+const refusedForGood = (err: unknown): boolean => /^(GET|POST) (403|404|410)\b/.test(err instanceof Error ? err.message : '')
+
+type InputRail = 'poll' | 'ws' | 'stream'
+
+/** A sign-in code is judged by the process that started the sign-in: the next
+ *  one could not recognise it, and would hand it to the model. */
+function takenAsLoginCode(view: StreamMessageView, via: InputRail): boolean {
+  const { chatId, messageId, raw: payload, text } = view
+  return consumedAsLoginCode({ chatId, messageId, payload, text, fromHuman: view.senderKind === 'user' && !view.agentOrigin, via })
+}
+
+/** A rail's first question about a row it has not claimed: does it wait for
+ *  /new? Then the rail lets it go, and `again` offers it to that rail later. */
+function heldForReset(view: StreamMessageView, via: InputRail, again: () => unknown, edit = false): boolean {
+  if (!ownerResetPending()) return false
+  const message = { chatId: view.chatId, messageId: view.messageId, edit }
+  if (!inputGate.holds(message) && takenAsLoginCode(view, via)) return true
+  inputGate.ask({ message }, again)
+  return true
+}
+
+/** Rows looked at while the rail that brings them again is paused. */
+const judgedInPause = new Set<number>()
+
+/**
+ * The same question for a rail with a cursor. It throws, so the cursor stays
+ * and the rail brings its rows again, to this daemon or the next. Two things
+ * cannot wait for that: a sign-in code, and an edit of a message that only
+ * this process knows it handed over.
+ */
+function pauseForReset(rail: 'poll' | 'stream', rows: ReadonlyArray<{ view: StreamMessageView | null; edit: boolean }>): void {
+  if (!ownerResetPending()) return
+  for (const { view, edit } of rows) {
+    if (!view) continue
+    if (edit) {
+      if (humanMessageEdits.rewrites(view)) heldForReset(view, rail, () => forwardHumanEdit(view, rail), true)
+    } else if (![forwardedMessageIds, judgedInPause].some((seen) => seen.has(view.messageId)) && !isSettled(view.chatId, view.messageId)) {
+      judgedInPause.add(view.messageId)
+      takenAsLoginCode(view, rail)
+    }
+  }
+  throw new Error(`${rail} paused for /new`)
 }
 
 function resetAuthority(): boolean {
@@ -2770,16 +2858,47 @@ function judgeReset({ chatId, messageId, kind, sentDate }: ResetCommand): ResetO
     return ownerReset.settle(chatId, messageId, refusal) ? refusal : 'unsaved'
   }
   const outcome = ownerReset.request({ chatId, messageId, sentDate, now: Date.now() })
-  if (outcome === 'restarting') {
-    resetHandoff = ownerReset.handoff()
-    watchReset()
-  }
+  if (outcome === 'restarting') resetHandoff = ownerReset.handoff()
   return outcome
 }
 
-async function answerReset(chatId: string, outcome: string): Promise<void> {
-  const text = Object.hasOwn(RESET_REPLIES, outcome) ? RESET_REPLIES[outcome as keyof typeof RESET_REPLIES] : null
-  if (text) await sendDaemonText(chatId, text).catch(err => log(`/new reply failed: ${err}`))
+/** Tell the sender what became of the /new. Owed from the moment it was
+ *  decided (lib/owner-reset.ts), so a failed post is tried again, also by the
+ *  next daemon. `again`: an earlier try may have got through without this
+ *  process knowing, so the chat is read first. */
+async function answerReset(chatId: string, messageId: number, outcome: string, again = false): Promise<void> {
+  const text = Object.hasOwn(RESET_REPLIES, outcome) ? RESET_REPLIES[outcome]! : null
+  if (!text) return
+  const key = `${chatId}:${messageId}:${outcome}`
+  const post = resetAnswers.get(key) ?? { busy: false, failures: 0, nextAtMs: 0 }
+  if (post.busy || Date.now() < post.nextAtMs) return
+  resetAnswers.set(key, post)
+  post.busy = true
+  try {
+    if (!again || !(await postedSince(chatId, messageId, text))) await sendDaemonText(chatId, text)
+  } catch (err) {
+    log(`/new reply failed: ${err}`)
+    if (!refusedForGood(err)) {
+      post.nextAtMs = Date.now() + Math.min(60_000, 1_000 * 2 ** ++post.failures)
+      return
+    }
+  } finally {
+    post.busy = false
+  }
+  resetAnswers.delete(key)
+  settledMessages.told(chatId, messageId, outcome)
+}
+
+/** Does the chat show this text after that message, in a row this daemon never
+ *  heard was stored? One it did hear of answered another /new. Never names the
+ *  agent, like every read that hands nothing over. */
+async function postedSince(chatId: string, messageId: number, text: string): Promise<boolean> {
+  const data = await bgosGet(
+    `chats/${encodeURIComponent(chatId)}/messages?userId=${USER_ID}&afterId=${messageId}&limit=50`,
+    { conditional: false },
+  ) as ChatHistoryResponse
+  return (data.messages ?? []).some(({ message }) =>
+    message.sender === 'assistant' && message.text === text && !isSettled(chatId, message.id))
 }
 
 /** Returns once the command is decided, and throws while it is not, so no
@@ -2795,7 +2914,8 @@ function handleOwnerReset(chatId: string, messageId: number, kind: ResetCommand[
       return
     }
     if (outcome !== 'unsaved') {
-      void trackMessageOperation(() => answerReset(chatId, outcome))
+      void trackMessageOperation(() => answerReset(chatId, messageId, outcome))
+      watchReset()
       return
     }
   }
@@ -2807,22 +2927,27 @@ function handleOwnerReset(chatId: string, messageId: number, kind: ResetCommand[
 
 /** Ticks and not a clock: a computer that slept gave the launcher no time. */
 function watchReset(): void {
-  if (!ownerResetPending()) return
+  if (!resetWorkLeft()) return
   resetTimer ??= setInterval(() => void resetTick(), 1_000)
   void resetTick()
 }
 
 async function resetTick(): Promise<void> {
-  if (!ownerResetPending()) {
+  if (!resetWorkLeft()) {
     if (resetTimer) clearInterval(resetTimer)
     resetTimer = null
     return
   }
-  // Before the arm, and after the lock is lost, the command is the next holder's.
+  // Before the arm, and after the lock is lost, all of it is the next holder's.
   if (resetTicking || !resetAuthority()) return
   resetTicking = true
   try {
-    await trackMessageOperation(() => (deferredReset ? decideDeferredReset(deferredReset) : checkResetHandoff(resetHandoff!)))
+    for (const { chatId, messageId, outcome } of settledMessages.owed()) {
+      void trackMessageOperation(() => answerReset(chatId, messageId, outcome, true))
+    }
+    if (deferredReset) await trackMessageOperation(() => decideDeferredReset(deferredReset!))
+    else if (resetHandoff) await trackMessageOperation(() => checkResetHandoff(resetHandoff!))
+    else void handOverHeld()
   } catch (err) {
     log(`/new failed: ${err}`)
   } finally {
@@ -2850,9 +2975,10 @@ async function decideDeferredReset(command: ResetCommand): Promise<void> {
     outcome = 'duplicate'
   } else if (outcome === 'stale' && command.unsaved) {
     outcome = 'unsaved'
+    ownerReset.owe(chatId, messageId, outcome)
   }
   rememberForwarded(messageId)
-  await answerReset(chatId, outcome)
+  await answerReset(chatId, messageId, outcome)
   deferredReset = null
   if (resetHandoff) return
   noteLiveFloor(chatId, messageId)
@@ -2866,64 +2992,122 @@ async function checkResetHandoff(asked: ResetHandoff): Promise<void> {
   if (resetWait.ticks < RESET_WAIT_TICKS || !ownerReset.cancel(asked)) return
   log(`/new: no fresh session after ${resetWait.ticks}s (request ${stage}); this session continues`)
   resetWait = { stage: '', ticks: 0 }
-  await answerReset(asked.chatId, 'cancelled')
+  await answerReset(asked.chatId, asked.messageId, 'cancelled')
   resetHandoff = null
   releaseResetHold()
 }
 
-/** This session stays, so it gets what was held. The forwarded ids drop a
- *  frame whose row the poll has just delivered. */
+/** The session that runs now is the one that stays, so it gets what was held. */
 function releaseResetHold(): void {
-  const frames = resetHeldFrames.splice(0)
-  if (!resetAuthority()) return
-  void trackMessageOperation(async () => {
-    await pollAllChats()
-    if (streamConsumer) await runStreamCatchup(streamConsumer, 'after /new')
-  })
-    .catch(err => log(`/new catch-up failed: ${err}`))
-    .finally(() => {
-      for (const deliver of frames) deliver()
-    })
+  judgedInPause.clear()
+  heldCatchUp = true
+  void handOverHeld()
 }
 
-/** A refused command is refused once, however often its row comes round again. */
-function claimRefusal(chatId: string, payload: unknown): boolean {
+/**
+ * Hand over what the gate held, oldest first. Between what a rail had already
+ * claimed and the rest, the chats and the stream are read: a row they deliver
+ * is dropped from the rest by its id. Another /new stops this where it is.
+ */
+async function handOverHeld(): Promise<void> {
+  if (handingOver || ownerResetPending() || !resetAuthority()) return
+  handingOver = true
+  try {
+    await trackMessageOperation(async () => {
+      inputGate.dropExpired()
+      await handOver(inputGate.held().filter((item) => item.claimed))
+      if (heldCatchUp) {
+        heldCatchUp = false
+        await pollAllChats()
+        if (streamConsumer) await runStreamCatchup(streamConsumer, 'after /new')
+      }
+      await handOver(inputGate.held())
+    })
+  } catch (err) {
+    log(`/new catch-up failed: ${err}`)
+  } finally {
+    handingOver = false
+  }
+}
+
+async function handOver(items: readonly HeldInput[]): Promise<void> {
+  for (const item of items) {
+    if (ownerResetPending() || !resetAuthority()) return
+    if (Date.now() >= item.nextAtMs) await inputGate.release(item, item.again ?? (() => replayHeld(item.record!)))
+  }
+}
+
+/** Hand over what an earlier daemon held, from what it saved. Throws when it is worth another try. */
+async function replayHeld(record: HeldRecord): Promise<void> {
+  const { chatId, messageId } = record
+  if (record.kind === 'card') {
+    if (messageId && forwardedMessageIds.has(messageId)) return
+    if (messageId) rememberForwarded(messageId)
+    try {
+      // Read from a file, so it opens no owner turn, whoever it says it is from.
+      await deliverToSession(() => ({
+        content: record.content + privateTurns.noteUntracked({ chatId: chatId || null }),
+        meta: record.meta,
+      }), {
+        saved: () => record,
+        author: record.author,
+        action: { chatId, userId: record.meta.user_id ?? null },
+        ...(messageId && { message: { chatId, messageId, payload: null, fromHuman: false } }),
+      })
+    } catch (err) {
+      forwardedMessageIds.delete(messageId)
+      throw err
+    }
+    return
+  }
+  if (record.kind === 'tap') {
+    if (!postedButtonCards.has(messageId)) {
+      postedButtonCards.set(messageId, { chatId, settled: false, fresh: true, recoverUntilMs: Date.now() + BUTTON_PROMPT_FAST_WINDOW_MS })
+    }
+    const read = await readPostedButtonCard(chatId, messageId)
+    if (!resetAuthority() || (!read.ok && postedButtonCards.get(messageId)?.settled === false)) throw new Error(`card ${messageId} was not read`)
+    return
+  }
+  // An edit made since the /new counts, also of a message from before it.
+  if (forwardedMessageIds.has(messageId) || (!record.edit && messageId <= (resetFloors.get(chatId) ?? 0))) return
+  let view: StreamMessageView | null
+  try {
+    view = await readHumanEdit(record)
+  } catch (err) {
+    if (!refusedForGood(err)) throw err
+    log(`WARN /new: held message ${messageId} in chat ${chatId} can no longer be read: ${err}`)
+    await deliverToSession(() => ({
+      content: `[hoai] A message (message_id=${messageId}) arrived while this session was starting and can no longer be read. ` +
+        'If its sender refers to it, ask them to send it again.',
+      meta: { event_type: 'message_unreadable', chat_id: chatId, message_id: String(messageId) },
+    }), { only: 'session' })
+    return
+  }
+  // Another rail may have brought the row while this one read it.
+  if (!view || forwardedMessageIds.has(messageId)) return
+  if (record.edit) {
+    await deliverHumanEdit(view, 'poll', undefined, true)
+    rememberForwarded(messageId)
+  } else if (meetingIdByChatId.has(chatId)) await pollChat(chatId)
+  else await forwardStreamInbound(view, view.senderKind === 'system', 'poll')
+}
+
+/** What becomes of a command the daemon answers itself: saved before it is done
+ *  or refused, so no other rail and no later daemon does it again. One that
+ *  failed is open again. */
+function commandLedger(chatId: string, payload: unknown): { claim(verdict: 'ran' | 'refused'): boolean; reopen(): void } {
   const row = payload as { messageId?: unknown; message_id?: unknown; id?: unknown } | null
   const messageId = Number(row?.messageId ?? row?.message_id ?? row?.id)
-  if (!Number.isSafeInteger(messageId) || messageId <= 0) return true
-  return !ownerReset.settled(chatId, messageId) && ownerReset.settle(chatId, messageId, 'refused')
-}
-
-// WS and poll can both deliver the same slash_command message; injecting
-// twice would compact twice. Dedupe on message id (bounded).
-const handledCompactMsgIds = new Set<string>()
-/**
- * Message ids this process has already answered a /status for.
- *
- * Needed because the poll and the WebSocket both deliver the same message: without it a user gets
- * two identical status bubbles. Same bounded shape as the compact set, and the failure mode is
- * deliberately the same too, a possible duplicate rather than a possible silence.
- */
-const handledStatusMsgIds = new Set<string>()
-
-function alreadyHandledStatus(messageId: string): boolean {
-  if (handledStatusMsgIds.has(messageId)) return true
-  handledStatusMsgIds.add(messageId)
-  if (handledStatusMsgIds.size > 200) {
-    const first = handledStatusMsgIds.values().next().value
-    if (first !== undefined) handledStatusMsgIds.delete(first)
+  const known = settledMessages.valid(chatId, messageId)
+  return {
+    claim: (verdict) => {
+      if (!known) return true
+      if (settledMessages.hasCommand(chatId, messageId)) return false
+      // A full disk must not cost the owner the answer. A guest gets none then.
+      return settleMessage(chatId, messageId, verdict) || verdict === 'ran'
+    },
+    reopen: () => settledMessages.reopen(chatId, messageId),
   }
-  return false
-}
-
-function alreadyHandledCompact(messageId: string): boolean {
-  if (handledCompactMsgIds.has(messageId)) return true
-  handledCompactMsgIds.add(messageId)
-  if (handledCompactMsgIds.size > 200) {
-    const first = handledCompactMsgIds.values().next().value
-    if (first !== undefined) handledCompactMsgIds.delete(first)
-  }
-  return false
 }
 
 /**
@@ -2957,7 +3141,7 @@ async function handleStatusCommand(chatId: string, payload: unknown): Promise<vo
     ownerUserId: USER_ID,
     chatId,
     send: sendDaemonText,
-    claimRefusal: () => claimRefusal(chatId, payload),
+    ...commandLedger(chatId, payload),
     log,
     act: (verdict) => answerStatus(chatId, verdict.audience),
   })
@@ -3003,24 +3187,6 @@ async function answerStatus(chatId: string, audience: DaemonCommandAudience): Pr
 }
 
 /**
- * Message ids this process has already handled a /login for. Same shape and
- * reason as handledStatusMsgIds: the poll, the socket and the stream can all
- * deliver one message, and a second copy reaching the controller would answer
- * the owner's own /login with "a sign-in is already running".
- */
-const handledLoginMsgIds = new Set<string>()
-
-function alreadyHandledLogin(messageId: string): boolean {
-  if (handledLoginMsgIds.has(messageId)) return true
-  handledLoginMsgIds.add(messageId)
-  if (handledLoginMsgIds.size > 200) {
-    const first = handledLoginMsgIds.values().next().value
-    if (first !== undefined) handledLoginMsgIds.delete(first)
-  }
-  return false
-}
-
-/**
  * `claude auth status --json`, argv exec. A logged out CLI exits 1 WITH the
  * JSON on stdout (measured on 2.1.289), so a rejection still carries an
  * answer when its stdout parses. Null only when nothing answered.
@@ -3057,7 +3223,7 @@ async function sendLoginText(
     if (loginMethodCard) settleLoginMethodCard(loginMethodCard)
     loginMethodCard = card
   }
-  daemonReplies.note(chatId, text)
+  settledMessages.willSay(chatId, text)
   const result = await bgosPost('send-message', {
     chatId: Number(chatId),
     assistantId: Number(ASSISTANT_ID),
@@ -3069,6 +3235,7 @@ async function sendLoginText(
     options,
     ...(options.length > 0 ? { renderMode: 'inline' } : {}),
   })
+  settledMessages.didSay(chatId, text, postedRowId(result))
   const msgId = (result as { message?: { id?: unknown } } | null)?.message?.id
   if (card && loginMethodCard === card && typeof msgId === 'number') {
     card.messageId = msgId
@@ -3153,7 +3320,7 @@ async function handleLoginCommand(chatId: string, payload: unknown, commandArgs:
     ownerUserId: USER_ID,
     chatId,
     send: sendDaemonText,
-    claimRefusal: () => claimRefusal(chatId, payload),
+    ...commandLedger(chatId, payload),
     log,
     act: (verdict) =>
       loginController.command(chatId, commandArgs, {
@@ -3197,7 +3364,7 @@ function consumedAsLoginCode(input: {
   })
   if (mustDropMessage(outcome)) {
     log(`/login: a ${outcome} code arrived via ${input.via} (chat ${input.chatId}); not forwarded`)
-    deliveryProof.noteSettled(Number(input.messageId))
+    settleMessage(input.chatId, Number(input.messageId), 'login_code')
   }
   return mustDropMessage(outcome)
 }
@@ -3294,44 +3461,56 @@ type ChannelMessage = {
   fromHuman: boolean
   agentOrigin?: AgentOriginLike | null
   refused?: boolean
+  /** New words for a message that was handed over before. */
+  edit?: true
 }
+type CardHolds = {
+  scheduleGrant?: ReturnType<typeof scheduleGrantOf>
+  quiet?: ReturnType<typeof quietCardOf> | { carried: true } | { stop: true } | { within: number } | null
+}
+/** Whose words a card carries, and what becomes of it while /new is pending: at least one of these four, always
+ *  (GateSubject). A call that says nothing does not compile. */
+type Delivery = CardHolds & GateSubject & { message?: ChannelMessage; action?: { chatId: string; userId: string | null } } &
+  ({ message: ChannelMessage } | Required<Pick<GateSubject, 'tap'>> | Required<Pick<GateSubject, 'saved'>> | Required<Pick<GateSubject, 'only'>>)
 
 let providerPeerIds: ReadonlySet<string> | null = null
 
 /**
- * THE ONLY WAY A CHANNEL CARD IS SENT (0.86.20, the scheduled run hold). The card is a builder: it runs only once the
- * card passes every hold (lib/schedule-grant-run.mjs holdChannelCardsDuringGrantedRun, the model and effort lock),
- * so whatever it records in the private turn tracker (deliver, noteUntracked, a tap) happens when the card reaches the
- * session, never while it waits. A builder that returns null sends nothing. A granted wake names its grant. The method
- * is spelled here and nowhere else (test/schedule-grant-run.test.ts fails a card sent any other way).
- * `quiet` names what the card is to the quiet turn hold (lib/quiet-turn.mjs, 2026-11-11): a card the server stamped for the
- * owner, one that holds nobody's words, or a Stop. A card that names nothing waits while the owner's trusted turn runs.
+ * THE ONE GATE INTO THE SESSION. Every message, edit, tap, spoken question, notice and replay is handed over here and
+ * nowhere else (test/session-gate.census.test.ts), so three rules hold for all of them:
+ *
+ *   the hold      while the owner's /new is pending the card waits (lib/session-gate.ts)
+ *   settled       a message the daemon dealt with itself is not handed over (lib/settled-store.ts)
+ *   the owner     on the owner's own provider key, nobody else's words are
+ *
+ * Asked at once, and again when the card is built, with nothing between that and the send: a card can wait minutes in
+ * the holds below, and a /new may come in meanwhile. The card is a builder, which runs only then, so whatever it
+ * records in the private turn tracker (deliver, noteUntracked, a tap) happens when the card reaches the session.
+ * One that returns null sends nothing.
  */
-function channelNotify(
-  makeCard: () => ChannelCardParams | null,
-  options: {
-    scheduleGrant?: ReturnType<typeof scheduleGrantOf>
-    quiet?: ReturnType<typeof quietCardOf> | { carried: true } | { stop: true } | { within: number } | null
-    message?: ChannelMessage
-    action?: { chatId: string; userId: string | null }
-  } = {},
-): Promise<void> {
+async function deliverToSession(makeCard: () => ChannelCardParams | null, delivery: Delivery): Promise<void> {
+  const { message, action, scheduleGrant, quiet } = delivery
   // Capture attribution at intake. Quiet turn and private tool checks decide
   // their own permissions. Neither can identify a guest by a missing stamp.
-  const { message, action } = options
-  const stampedSender = message && otherProviderSender(message, USER_ID)
+  // A card read back from a file brings the author it was held with.
   const sourceAssistantId = message?.agentOrigin?.sourceAssistantId
+  const author = delivery.author ?? (message
+    ? { other: otherProviderSender(message, USER_ID), assistantId: sourceAssistantId == null ? null : String(sourceAssistantId) }
+    : null)
+  const goes = () => inputGate.ask({ ...delivery, author }, () => deliverToSession(makeCard, delivery), { claimed: true }) === 'go'
+  if (!goes()) return
   const otherAction = action?.userId && action.userId !== USER_ID
   let refusal: Promise<void> | undefined
   const build = () => {
+    if (!goes() || (message && humanMessageEdits.isDeleted(message))) return null
     // Check the running brain and the current peer list after every hold.
     if (!hasProviderBridge(process.env)) return makeCard()
-    const otherSender = stampedSender ?? (isOtherProviderPeer(sourceAssistantId, providerPeerIds) ? 'peer' : null)
+    const otherSender = author && (author.other ?? (isOtherProviderPeer(author.assistantId, providerPeerIds) ? 'peer' : null))
     const refuseChat = otherSender ? message?.chatId : otherAction && action.chatId
     if (!refuseChat) return makeCard()
     if (message) {
       message.refused = true
-      deliveryProof.noteSettled(message.messageId)
+      settleMessage(message.chatId, message.messageId, 'refused')
       // The socket may already have armed its reminder while this card waited.
       if (pendingInbounds.get(message.chatId)?.messageId === message.messageId) clearInbound(message.chatId)
     }
@@ -3339,16 +3518,27 @@ function channelNotify(
       refuseChat,
       "This agent is using its owner's provider key. Only the owner can send requests right now.",
       otherSender === 'peer' ? message?.messageId : undefined,
-      true,
     ).catch(() => log('provider: could not deliver the owner-only notice'))
     return null
   }
+  await channelNotify(build, { scheduleGrant, quiet })
+  await refusal
+}
+
+/**
+ * The channel card itself (0.86.20, the scheduled run hold), for deliverToSession only. `params` is a builder: it runs
+ * once the card passes every hold (lib/schedule-grant-run.mjs holdChannelCardsDuringGrantedRun, the model and effort
+ * lock). A granted wake names its grant. `quiet` names what the card is to the quiet turn hold (lib/quiet-turn.mjs,
+ * 2026-11-11): a card the server stamped for the owner, one that holds nobody's words, or a Stop. A card that names
+ * nothing waits while the owner's trusted turn runs.
+ */
+function channelNotify(build: () => ChannelCardParams | null, { scheduleGrant, quiet }: CardHolds): Promise<void> {
   return mcp.notification({
     method: 'notifications/claude/channel',
     params: build,
-    ...(options.scheduleGrant ? { scheduleGrant: options.scheduleGrant } : {}),
-    ...(options.quiet ? { quiet: options.quiet } : {}),
-  } as unknown as Parameters<typeof mcp.notification>[0]).then(() => refusal)
+    ...(scheduleGrant ? { scheduleGrant } : {}),
+    ...(quiet ? { quiet } : {}),
+  } as unknown as Parameters<typeof mcp.notification>[0])
 }
 
 // ── Owner model and effort control (2026-10-23) ──────────────────
@@ -3505,7 +3695,7 @@ async function handleRemoteCompact(chatId: string, payload: unknown): Promise<vo
     ownerUserId: USER_ID,
     chatId,
     send: sendDaemonText,
-    claimRefusal: () => claimRefusal(chatId, payload),
+    ...commandLedger(chatId, payload),
     log,
     act: () => compactAsOwner(chatId),
   })
@@ -5676,14 +5866,14 @@ async function waitForVerdict(
               `the hard floor holds this request, so only a tap on its card can allow it`,
           )
         }
-        deliveryProof.noteSettled(msg.message.id)
+        settleMessage(chatId, msg.message.id, 'permission')
         passCursorOverAnswer(chatId, msg.message.id)
         return null
       }
       if (!choice) return null
 
       // Update last seen so we don't re-process this message
-      deliveryProof.noteSettled(msg.message.id)
+      settleMessage(chatId, msg.message.id, 'permission')
       passCursorOverAnswer(chatId, msg.message.id)
 
       return choice
@@ -10509,8 +10699,6 @@ const CURSOR_FILE_PATH = resolveCursorFilePath({
 })
 // The email this agent's sessions were handed, per chat, beside the cursor file (lib/handed-email-store.ts).
 const handedEmails = openHandedEmailStore(handedEmailFilePath(CURSOR_FILE_PATH))
-// What this agent's daemons said themselves, so none of it counts as the session's answer.
-const daemonReplies = openDaemonReplyStore(daemonReplyFilePath(CURSOR_FILE_PATH))
 const recordHelperAccountAnswer = createHelperAnswerRecorder({
   env: process.env, home: homedir(), assistantId: ASSISTANT_ID, stateDir: pathDirname(CURSOR_FILE_PATH),
   projectDir: sessionBinder.projectDirectory, cwd: LAUNCH_CWD,
@@ -11163,12 +11351,12 @@ function sendSeenLanding(chatId: string, floorId: number, startedAt: number, sen
 }
 
 /** The stream's reply boundary (5.7): an agent row newer than the pending inbound answers it, unless the daemon wrote
- *  it (lib/daemon-reply-store.ts). Only a new message is a landing; an edit or a finalize of an older row neither lands
+ *  it (lib/settled-store.ts). Only a new message is a landing; an edit or a finalize of an older row neither lands
  *  nor answers a newer message. */
 function streamAssistantBoundary(chatId: string, cls: string, view: { messageId: unknown; text?: unknown }): void {
   if (cls === 'message_new') noteAssistantLanding(chatId, view.messageId, view.text)
   const pending = pendingInbounds.get(chatId)
-  if (pending && Number(view.messageId) > pending.messageId && !daemonReplies.has(chatId, view.text)) clearInbound(chatId)
+  if (pending && Number(view.messageId) > pending.messageId && !settledMessages.said(chatId, Number(view.messageId), view.text)) clearInbound(chatId)
 }
 
 /** The poll's: every agent row past the read's cursor is a landing (not only the first, which may be this agent's
@@ -11186,7 +11374,7 @@ function pollAssistantBoundary<R extends { message: { id: number; text?: unknown
     }
   }
   const pending = pendingInbounds.get(chatId)
-  const answers = (row: R) => isAssistant(row) && !daemonReplies.has(chatId, row.message.text)
+  const answers = (row: R) => isAssistant(row) && !settledMessages.said(chatId, row.message.id, row.message.text)
   if (pending && rows.some((row) => row.message.id > pending.messageId && answers(row))) clearInbound(chatId)
 }
 
@@ -11346,6 +11534,8 @@ const sweepUnresponsiveReport = createVerdictSender({
 
 function checkReplyOverdue(): void {
   if (updateDrainMode) return
+  // Nothing is overdue in a session /new is replacing.
+  if (ownerResetPending()) return
   const now = Date.now()
   // A probe the session has answered (any tool call since it was sent) is
   // spent: recency can lapse again later, and an escalation must never ride
@@ -11383,7 +11573,7 @@ function checkReplyOverdue(): void {
       )
       const probe = buildLivenessProbeNotification({ chatId })
       void trackMessageOperation(() =>
-        channelNotify(() => ({ content: probe.content, meta: probe.meta })),
+        deliverToSession(() => ({ content: probe.content, meta: probe.meta }), { only: 'session' }),
       ).catch((err) => log(`deaf-session probe delivery failed: ${err}`))
     } else if (deafAction === 'escalate') {
       deafEscalationDone = true
@@ -11448,7 +11638,7 @@ function checkReplyOverdue(): void {
     log(`reply-overdue fired for chat ${chatId} message ${p.messageId} (${ageSec}s)`)
     // Built when it goes out: one held while the owner's turn ran is dropped if a reply or a reaction answered the
     // message meanwhile, or a newer message took its place.
-    void trackMessageOperation(() => channelNotify(() => pendingInbounds.get(chatId)?.messageId !== p.messageId ? null : ({
+    void trackMessageOperation(() => deliverToSession(() => pendingInbounds.get(chatId)?.messageId !== p.messageId ? null : ({
         content:
           `[reply-overdue] Message in chat_id=${chatId} (message_id=${p.messageId}) ` +
           `arrived ${ageSec}s ago and ` +
@@ -11463,7 +11653,7 @@ function checkReplyOverdue(): void {
           ts: new Date(now).toISOString(),
           ...(p.ownerInbound ? { owner_inbound: 'true' } : {}),
         },
-      }), { quiet: p.ownerInbound ? { carried: true } : null })).catch((err) => log(`Failed to deliver reply-overdue: ${err}`))
+      }), { only: 'session', quiet: p.ownerInbound ? { carried: true } : null })).catch((err) => log(`Failed to deliver reply-overdue: ${err}`))
   }
 }
 /**
@@ -11809,7 +11999,7 @@ function onPlanVerifierExpired(chatId: string): void {
 
 /** Post the daemon's own line when a /plan produced no plan. */
 function postPlanVerifierLine(chatId: string): void {
-  daemonReplies.note(chatId, PLAN_VERIFIER_MESSAGE)
+  settledMessages.willSay(chatId, PLAN_VERIFIER_MESSAGE)
   void bgosPost('send-message', markConnectionText({
     chatId: Number(chatId),
     assistantId: Number(ASSISTANT_ID),
@@ -11819,7 +12009,9 @@ function postPlanVerifierLine(chatId: string): void {
     hasAttachment: false,
     files: [],
     options: [],
-  })).catch((err) => log(`plan verifier line failed (chat ${chatId}): ${err}`))
+  }))
+    .then((result) => settledMessages.didSay(chatId, PLAN_VERIFIER_MESSAGE, postedRowId(result)))
+    .catch((err) => log(`plan verifier line failed (chat ${chatId}): ${err}`))
 }
 
 /**
@@ -11949,7 +12141,7 @@ async function announceMissedPlanAnswers(): Promise<void> {
           `(answeredAt=${mm.answeredAt}), missed by a run that had stopped`,
       )
       void trackMessageOperation(() =>
-        channelNotify(() => ({
+        deliverToSession(() => ({
             // 70f1898b: a tap by anyone but the owner is someone else's words in the turn it reaches. A late announce
             // opens no private turn (4bf28148: only the stream's, in its window).
             content: privateTapCardNoting({ tracker: privateTurns, lane: 'boot', ownerUserId: USER_ID, chatId: String(chatId), messageId: row.id, tapperUserId: readTapperUserId(payload), humanPrincipal: isHumanClick(mm), answeredAt: mm.answeredAt, receivedAt: Date.now(), callbackData: callbackData, customText: customText, posted: postedButton, content: contentLines.join('\n') }),
@@ -11964,7 +12156,7 @@ async function announceMissedPlanAnswers(): Promise<void> {
               assistantId: ASSISTANT_ID,
               ts: mm.answeredAt ?? '',
             }),
-          }), { action: { chatId: String(chatId), userId: readTapperUserId(payload) }, quiet: readTapperUserId(payload) === USER_ID ? { carried: true } : null }),
+          }), { tap: { chatId: String(chatId), messageId: row.id }, action: { chatId: String(chatId), userId: readTapperUserId(payload) }, quiet: readTapperUserId(payload) === USER_ID ? { carried: true } : null }),
       ).catch((err) => {
         log(`Plan boot sweep: failed to deliver the answer to Claude: ${err}`)
       })
@@ -13642,7 +13834,7 @@ async function readPostedButtonCard(chatId: string, messageId: number): Promise<
       settlePostedButtonCard(messageId)
       const notice = buildUnreadableCardNotice({ chatId, messageId, status })
       log(`WARN own button card ${messageId} in chat ${chatId} closed unread (${status})`)
-      void trackMessageOperation(() => channelNotify(() => ({ content: notice.content, meta: notice.meta })))
+      void trackMessageOperation(() => deliverToSession(() => ({ content: notice.content, meta: notice.meta }), { only: 'session' }))
         .catch((notifyErr) => log(`Failed to deliver card_unreadable to Claude: ${notifyErr}`))
     }
     return { ok: false, status }
@@ -13747,10 +13939,10 @@ function announcePostedButtonAnswer(chatId: string, m: ChatMessage): void {
   if (cardAnswer) contentLines.splice(0, contentLines.length, cardAnswerText(cardAnswer)!)
   const postedButton = postedButtons.posted(mm.id, callbackData, buttonText, mm.text)
   log(`button_clicked ANNOUNCED via POLL for message ${mm.id} in chat ${chatId} (answeredAt=${mm.answeredAt})`)
-  void trackMessageOperation(() => channelNotify(() => ({
+  void trackMessageOperation(() => deliverToSession(() => ({
       content: privateTapCardNoting({ tracker: privateTurns, lane: 'poll', ownerUserId: USER_ID, chatId: String(chatId), messageId: mm.id, tapperUserId: readTapperUserId(payload), humanPrincipal: isHumanClick(mm), answeredAt: mm.answeredAt, receivedAt: Date.now(), callbackData: agentCallbackData, customText: customText, posted: postedButton, content: contentLines.join('\n') }),
       meta: buildButtonClickedMeta({ chatId, messageId: mm.id, callbackData: planAnswer.callbackData ?? agentCallbackData, buttonText, customText, tapperUserId: readTapperUserId(payload), assistantId: ASSISTANT_ID, ts: mm.answeredAt, card: cardAnswer }),
-    }), { action: { chatId: String(chatId), userId: readTapperUserId(payload) }, quiet: readTapperUserId(payload) === USER_ID ? { carried: true } : null })).catch((err) => log(`Failed to deliver button_clicked to Claude: ${err}`))
+    }), { tap: { chatId: String(chatId), messageId: mm.id }, action: { chatId: String(chatId), userId: readTapperUserId(payload) }, quiet: readTapperUserId(payload) === USER_ID ? { carried: true } : null })).catch((err) => log(`Failed to deliver button_clicked to Claude: ${err}`))
 }
 
 async function pollChat(chatId: string): Promise<void> {
@@ -13764,11 +13956,10 @@ async function pollChat(chatId: string): Promise<void> {
       ? ROOM_AGENT_SENDER_TYPE
       : m.message.sender
   }
-  // The daemon's half of the chat: what it said itself, and the commands it answers (FirstPollRow).
-  const daemonRowOf = (m: ChatMessage) => ({
-    daemonReply: pollStoredSenderOf(m) === 'assistant' && daemonReplies.has(chatId, m.message.text),
-    daemonCommand: isDaemonHandledCommand(m.message),
-  })
+  // The daemon's half of the chat: what it dealt with, and what it said itself. Neither is a question or an answer.
+  const settledHere = (m: ChatMessage): boolean => isSettled(chatId, m.message.id) ||
+    (pollStoredSenderOf(m) === 'assistant' && settledMessages.said(chatId, m.message.id, m.message.text))
+  const viewOf = (m: ChatMessage) => viewStreamMessage({ seq: 0, kind: 'message_edited', chatId: Number(chatId), messageId: m.message.id, payload: m as unknown as Record<string, unknown> }, ASSISTANT_ID)
   if (updateDrainMode || humanMessageEdits.isChatDeleted(chatId)) return
   // A daemon that has lost the pairing lock reads no chat. The tick stands
   // down at its top, but the email download keepalive refreshes the lock too,
@@ -13851,13 +14042,12 @@ async function pollChat(chatId: string): Promise<void> {
     // selection further down alike, so the two cannot disagree on a stop.
     const firstPollRowsOf = (rows: ChatMessage[], owedFrom: number) =>
       rows
-        .filter((m) => m.message.id < owedFrom && shouldForwardPollMessage(m.message, ASSISTANT_ID))
+        .filter((m) => m.message.id < owedFrom && !settledHere(m) && shouldForwardPollMessage(m.message, ASSISTANT_ID))
         .map((m) => ({
           id: m.message.id,
           sender: pollStoredSenderOf(m),
           pendingEmptySystem: isPendingEmptySystem(m),
           sentDateMs: sentDateToMs(m.message.sentDate),
-          ...daemonRowOf(m),
         }))
     // A group chat's history (see chatFirstListedAtMs) is capped; every other
     // chat, and a group's rows from its listing on, are not.
@@ -13937,7 +14127,7 @@ async function pollChat(chatId: string): Promise<void> {
     // Folding a pending frame here would hide which version the read returned.
     const maxId = ordered[ordered.length - 1]!.message.id
     const pollForwardableRows = ordered.filter((m) =>
-      m.message.id > resetFloor && !humanMessageEdits.isDeleted({ chatId, messageId: m.message.id }) && shouldForwardPollMessage(m.message, ASSISTANT_ID),
+      m.message.id > resetFloor && !settledHere(m) && !humanMessageEdits.isDeleted({ chatId, messageId: m.message.id }) && shouldForwardPollMessage(m.message, ASSISTANT_ID),
     )
 
     let newUserMessages: ChatMessage[]
@@ -14068,7 +14258,6 @@ async function pollChat(chatId: string): Promise<void> {
               pendingEmptySystem: isPendingEmptySystem(m),
               sentDateMs: sentDateToMs(m.message.sentDate),
               emailHanded: isExternalEmailSenderType(pollSenderTypeOf(m)) && handedEmails.has(chatId, m.message.id),
-              ...daemonRowOf(m),
             })),
             lastSeen,
             maxForward: MAX_RESTART_RECOVERY_FORWARD,
@@ -14358,7 +14547,7 @@ async function pollChat(chatId: string): Promise<void> {
         `button_clicked ANNOUNCED via POLL for message ${mm.id} in chat ${chatId} ` +
           `(answeredAt=${mm.answeredAt}); the stream lane did not deliver it first`,
       )
-      void trackMessageOperation(() => channelNotify(() => ({
+      void trackMessageOperation(() => deliverToSession(() => ({
           // 70f1898b: a tap by anyone but the owner is someone else's words in the turn it reaches. The owner's own tap,
           // as the backend stamped it, on a card as posted, in its window, opens a private turn here as on the stream
           // (a81977fc: a stock install has no stream; BGOS_UPDATE_STREAM=false keeps the poll from opening one).
@@ -14377,7 +14566,7 @@ async function pollChat(chatId: string): Promise<void> {
             ts: mm.answeredAt,
             card: cardAnswer,
           }),
-        }), { action: { chatId: String(chatId), userId: readTapperUserId(payload) }, quiet: readTapperUserId(payload) === USER_ID ? { carried: true } : null })).catch((err) => {
+        }), { tap: { chatId: String(chatId), messageId: mm.id }, action: { chatId: String(chatId), userId: readTapperUserId(payload) }, quiet: readTapperUserId(payload) === USER_ID ? { carried: true } : null })).catch((err) => {
         log(`Failed to deliver button_clicked to Claude: ${err}`)
       })
     }
@@ -14398,10 +14587,10 @@ async function pollChat(chatId: string): Promise<void> {
     // Group threads: the backlog rows of a group this read finds, handed to its lane as ONE turn after the loop.
     const groupPollBacklog: GroupDelivery[] = []
     const lastReply = isBootPoll
-      ? ordered.reduce((id, row) => pollStoredSenderOf(row) === 'assistant' && !daemonRowOf(row).daemonReply ? row.message.id : id, 0)
+      ? ordered.reduce((id, row) => pollStoredSenderOf(row) === 'assistant' && !settledHere(row) ? row.message.id : id, 0)
       : 0
     for (const { row: msg, edit } of deliveries) {
-      if (ownerResetPending()) throw new Error('poll paused for /new')
+      if (ownerResetPending()) pauseForReset('poll', deliveries.map((next) => ({ view: viewOf(next.row), edit: next.edit })))
       if (msg.message.id <= resetFloor) continue
       if (humanMessageEdits.isDeleted({ chatId, messageId: msg.message.id })) continue
       if (edit) {
@@ -14501,7 +14690,7 @@ async function pollChat(chatId: string): Promise<void> {
         }
       }
       if (isPermissionVerdict) {
-        deliveryProof.noteSettled(msg.message.id)
+        settleMessage(chatId, msg.message.id, 'permission')
         continue
       }
 
@@ -14596,7 +14785,7 @@ async function pollChat(chatId: string): Promise<void> {
         // Another party's words with no delivery token: an email_send in the turn it reaches refuses, and the tag on the
         // card's end names it in whatever CLI turn the card runs in (70f1898b).
         // Its untracked tag is recorded when the card really goes out (the scheduled run hold, 0.86.20).
-        const meetingHandoff = trackMessageOperation(() => channelNotify(() => {
+        const meetingHandoff = trackMessageOperation(() => deliverToSession(() => {
           card.content += privateTurns.noteUntracked({ chatId })
           return card
         }, { message: pollMessage, quiet: { within: 150_000 } }))
@@ -14675,7 +14864,8 @@ async function pollChat(chatId: string): Promise<void> {
           // that no longer exists in that state. Compaction now would target
           // the wrong context, so consume the stale request.
           log(`remote compact: ignoring stale backlog request (chat ${chatId})`)
-        } else if (!alreadyHandledCompact(String(msg.message.id))) {
+          settleMessage(chatId, msg.message.id, 'ignored')
+        } else {
           log(`remote compact requested via poll (chat ${chatId})`)
           void trackMessageOperation(() => handleRemoteCompact(chatId, msg.message)).catch((err) => {
             log(`Remote compact failed: ${err}`)
@@ -14689,12 +14879,10 @@ async function pollChat(chatId: string): Promise<void> {
       // facts, so a late answer is a correct answer, and staying silent on a question the user
       // definitely asked is the worse failure.
       if (slashRoute.kind === 'status') {
-        if (!alreadyHandledStatus(String(msg.message.id))) {
-          log(`status requested via poll (chat ${chatId})`)
-          void trackMessageOperation(() => handleStatusCommand(chatId, msg.message)).catch((err) => {
-            log(`Status reply failed: ${err}`)
-          })
-        }
+        log(`status requested via poll (chat ${chatId})`)
+        void trackMessageOperation(() => handleStatusCommand(chatId, msg.message)).catch((err) => {
+          log(`Status reply failed: ${err}`)
+        })
         continue
       }
 
@@ -14703,20 +14891,19 @@ async function pollChat(chatId: string): Promise<void> {
       // backlog copy is answered, like /status: the reply is built from the
       // sign-in state at send time, and the owner definitely asked.
       if (slashRoute.kind === 'login') {
-        if (!alreadyHandledLogin(String(msg.message.id))) {
-          log(`login requested via poll (chat ${chatId})`)
-          void trackMessageOperation(() =>
-            handleLoginCommand(chatId, msg.message, slashRoute.commandArgs),
-          ).catch((err) => {
-            log(`Login command failed: ${err}`)
-          })
-        }
+        log(`login requested via poll (chat ${chatId})`)
+        void trackMessageOperation(() =>
+          handleLoginCommand(chatId, msg.message, slashRoute.commandArgs),
+        ).catch((err) => {
+          log(`Login command failed: ${err}`)
+        })
         continue
       }
 
       // The plan chip's close. Daemon answered and never forwarded, like
       // /compact: there is no mode here to leave, only a report to send.
       if (slashRoute.kind === 'plan_mode_off') {
+        settleMessage(chatId, msg.message.id, 'ran')
         onPlanModeOff(chatId)
         continue
       }
@@ -14791,7 +14978,7 @@ async function pollChat(chatId: string): Promise<void> {
       // the run when the card goes out and holds every other card while the run is live.
       const pollActor = privateActor({ senderType: pollSenderType, senderUserId: privateSenderUserId(msg.message), agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta })
       const pollGrant = scheduleGrantOf({ senderType: pollSenderType, eventMeta: msg.message.eventMeta, actingUserId: pollActor, chatId })
-      const humanHandoff = trackMessageOperation(() => deliverInbound(steerPlan, (interrupted) => humanMessageEdits.isDeleted({ chatId, messageId: msg.message.id }) ? Promise.resolve() : channelNotify(() => ({
+      const humanHandoff = trackMessageOperation(() => deliverInbound(steerPlan, (interrupted) => humanMessageEdits.isDeleted({ chatId, messageId: msg.message.id }) ? Promise.resolve() : deliverToSession(() => ({
           content: privateTurns.deliver({ content, chatId, loopWake: pollSenderType === 'system' && !pollAgentOrigin ? { text, eventMeta: msg.message.eventMeta } : null, recoveryWithoutReply: recovery === 'interrupted', peerSourceAssistantId: pollAgentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: pollSenderType, agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta, messageId: msg.message.id, backlog: isBacklog }), wakeTaskId: scheduledWakeTaskId(msg.message.eventMeta), fireKey: privateFireKey({ senderType: pollSenderType, eventMeta: msg.message.eventMeta, messageId: msg.message.id }), actingUserId: privateActor({ senderType: pollSenderType, senderUserId: privateSenderUserId(msg.message), agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta }) }),
           meta: finalInboundMeta(
             pollChannel.meta,
@@ -15180,13 +15367,13 @@ function announceCompleteAsks(via: string): void {
     // owner turn. Judged now, before any later merge of the file.
     const ownerAnswered = askTracker.answeredByOwner(ask.askId, USER_ID)
     void trackMessageOperation(() =>
-      channelNotify(() => ({
+      deliverToSession(() => ({
           // The owner's own answer (ownerAnswered above) opens, or keeps, an
           // owner turn once, under its ask:<id> fire (the owner answer rule).
           // Any other answer is noted like any other untracked card, as before.
           content: privateTapCardNoting({ tracker: privateTurns, lane: 'ask', ownerUserId: USER_ID, chatId: ask.chatId, messageId: ask.questions[0]?.messageId, tapperUserId: null, humanPrincipal: isHumanClick(null), answeredAt: null, receivedAt: Date.now(), callbackData: '', customText: null, posted: false, askId: ask.askId, ownerAnswered, content: event.content }),
           meta: event.meta,
-        }), { action: { chatId: ask.chatId, userId: askTracker.otherAnswerer(ask.askId, USER_ID) } }),
+        }), { only: 'now', action: { chatId: ask.chatId, userId: askTracker.otherAnswerer(ask.askId, USER_ID) } }),
     )
       .then(() => {
         askTracker.delivered(ask.askId)
@@ -15419,7 +15606,7 @@ function sendAskWithdrawn(ask: PendingAsk, withdrawn: number, opts: AskWithdrawn
   const event = askWithdrawnContent(ask, withdrawn, opts)
   if (!event) return Promise.resolve()
   return trackMessageOperation(() =>
-    channelNotify(() => ({ content: event.content, meta: event.meta })),
+    deliverToSession(() => ({ content: event.content, meta: event.meta }), { saved: () => event }),
   )
     .then(() => log(`ask_withdrawn: retired group ${ask.askId} in chat ${ask.chatId} and told this session${opts.toAsker ? ', which asked it' : ''}, via ${opts.via}`))
     .catch((err) => {
@@ -16679,7 +16866,7 @@ function handleMissionEvent(frame: string, payload: unknown): void {
         `(chat ${chatId ?? 'unknown'})`,
     )
     void trackMessageOperation(() =>
-      channelNotify(() => ({ content: notice.content, meta: notice.meta })),
+      deliverToSession(() => ({ content: notice.content, meta: notice.meta }), { saved: () => notice }),
     ).catch((err) => log(`${frame} notice delivery failed: ${err}`))
   } catch (err) {
     log(`${frame} handler error: ${err}`)
@@ -16898,7 +17085,7 @@ async function refreshIdentityWhileRunning(): Promise<void> {
     log(`identity: renamed while running; telling the live session its name (${JSON.stringify(cleanIdentityName(identity.name))})`)
     await trackMessageOperation(() => {
       const notice = buildIdentityNotice({ assistantName: identity.name, ownerFirstName: identity.ownerFirstName })
-      return channelNotify(() => ({ content: notice.content, meta: notice.meta }))
+      return deliverToSession(() => ({ content: notice.content, meta: notice.meta }), { only: 'session' })
     })
   } catch (err) {
     log(`identity: the refresh while running failed (${err})`)
@@ -17380,7 +17567,7 @@ const voiceRpc = new VoiceRpcHandler({
       body as unknown as Record<string, unknown>,
     ),
   notify: (content, meta, consult, dispatch) =>
-    channelNotify(() => ({
+    deliverToSession(() => ({
         // A voice consult card is a delivery like any message: its own
         // single use token, and the owner only when the backend's stamp
         // verified (lib/private-turn.mjs voiceConsultActor). Its turn is
@@ -17405,7 +17592,8 @@ const voiceRpc = new VoiceRpcHandler({
             })
             : content,
         meta,
-      }), { quiet: voiceQuietCard({ ownerUserId: USER_ID, consult, dispatch, meta }) }),
+        // A task can wait for the session /new leaves running. A question somebody waits on the line for, or a Stop, cannot.
+      }), { ...(dispatch ? { saved: () => ({ content, meta }) } : { only: 'now' }), quiet: voiceQuietCard({ ownerUserId: USER_ID, consult, dispatch, meta }) }),
   onConsultEnded: (consultId) => {
     privateTurns.endConsult(consultId)
   },
@@ -18704,7 +18892,7 @@ const doctorRpc = new DoctorRpcHandler({
 })
 
 /** Read one exact row, bypassing both the history snapshot and its ETag. */
-async function readHumanEdit(view: StreamMessageView): Promise<StreamMessageView | null> {
+async function readHumanEdit(view: Pick<StreamMessageView, 'chatId' | 'messageId'>): Promise<StreamMessageView | null> {
   const data = await bgosGet(
     `chats/${encodeURIComponent(view.chatId)}/messages?userId=${USER_ID}&afterId=${view.messageId - 1}&beforeId=${view.messageId + 1}&limit=1&withPagination=1`,
     { conditional: false, callerAssistantId: ASSISTANT_ID },
@@ -18726,67 +18914,72 @@ async function waitForHumanEditCatchup(chatId: string): Promise<boolean> {
 
 /** Deliver a replacement without executing commands from its quoted words. */
 async function forwardHumanEdit(view: StreamMessageView, transport: 'poll' | 'ws' | 'stream', readGeneration?: number): Promise<boolean> {
-  if (!channelArmed || updateDrainMode || ownerResetPending() || humanMessageEdits.isDeleted(view) || !ownerLaneVerdict(view.raw).deliver) return false
+  if (!channelArmed || updateDrainMode || humanMessageEdits.isDeleted(view) || !ownerLaneVerdict(view.raw).deliver) return false
+  if (humanMessageEdits.rewrites(view) && heldForReset(view, transport, () => forwardHumanEdit(view, transport), true)) return false
   if (transport !== 'poll' && !await waitForHumanEditCatchup(view.chatId)) return false
-  return humanMessageEdits.deliverEdit(view, async (edited, originalMeta) => {
-    // The queue may have waited for another handoff while this daemon stood down.
-    if (!channelArmed || updateDrainMode || humanMessageEdits.isDeleted(edited) || !ownerLaneVerdict(edited.raw).deliver) {
-      throw new Error('stood down before edit delivery')
-    }
-    if (consumedAsLoginCode({
-      chatId: edited.chatId,
-      messageId: edited.messageId,
-      payload: edited.raw,
-      text: edited.text,
-      fromHuman: true,
-      via: transport,
-    })) return
-    const editMessage: ChannelMessage = {
-      chatId: edited.chatId, messageId: edited.messageId, payload: edited.raw, fromHuman: true,
-    }
-    const senderUserId = edited.senderUserId ?? USER_ID
-    const card = buildInboundChannel({
-      chatId: edited.chatId,
-      messageId: edited.messageId,
-      userId: senderUserId,
-      assistantId: ASSISTANT_ID,
-      timestamp: new Date().toISOString(),
-      transport,
-      text: edited.text,
-      files: edited.files as Parameters<typeof buildInboundChannel>[0]['files'],
-      senderType: 'user',
-      serverSender: edited.raw,
-    })
-    const content = `[Message edited: message ${edited.messageId}. This replaces the earlier version of this message.]\n` +
-      card.content.split('\n').map((line) => `> ${line}`).join('\n')
-    const meta = {
-      ...card.meta,
-      ...(originalMeta?.meeting_id ? { meeting_id: originalMeta.meeting_id, your_turn: 'NO' } : {}),
-      sender_type: 'user', event_type: 'message_edited', replaces_message_id: String(edited.messageId),
-    }
-    if (originalMeta?.meeting_id) {
-      // A correction cannot grant private authority its meeting original lacked.
-      await trackMessageOperation(() => channelNotify(() => ({ content: content + privateTurns.noteUntracked({ chatId: edited.chatId }), meta }), { message: editMessage }))
-    } else {
-      await trackMessageOperation(() => channelNotify(() => ({
-          content: privateTurns.deliver({ content, chatId: edited.chatId, emailBasis: emailSendBasis({ senderType: 'user', messageId: edited.messageId, backlog: false }), fireKey: null, actingUserId: privateActor({ senderType: 'user', senderUserId: privateSenderUserId(edited.raw) }) }),
-          meta,
-        }), { message: editMessage, quiet: quietCardOf({ ownerUserId: USER_ID, actingUserId: privateActor({ senderType: 'user', senderUserId: privateSenderUserId(edited.raw) }), senderType: 'user', chatId: edited.chatId }) }))
-    }
-    if (editMessage.refused || humanMessageEdits.isDeleted(edited)) return
-    lastInboundAtMs = Date.now()
-    if (!originalMeta?.meeting_id) {
-      lastInboundUserByChat.set(edited.chatId, senderUserId)
-      actingUser.noteInbound({ chatId: edited.chatId, userId: senderUserId, senderType: 'user' })
-    }
-    turnChat.note({
-      chatId: edited.chatId, messageId: edited.messageId, kind: originalMeta?.meeting_id ? 'meeting' : 'user',
-      text: content, now: Date.now(),
-    })
-    if (!originalMeta?.meeting_id) {
-      recordInbound(edited.chatId, edited.messageId, undefined, 'user', privateActor({ senderType: 'user', senderUserId: privateSenderUserId(edited.raw) }), inboundAddressesAgent({ text: edited.text }))
-    }
-  }, readGeneration, readHumanEdit)
+  return humanMessageEdits.deliverEdit(view, (edited, originalMeta) => deliverHumanEdit(edited, transport, originalMeta), readGeneration, readHumanEdit)
+}
+
+/** One edit, as its card. `recovered`: another daemon held it, so all that says it was edited is a file, and it opens
+ *  no owner turn. */
+async function deliverHumanEdit(edited: StreamMessageView, transport: 'poll' | 'ws' | 'stream', originalMeta?: Record<string, string>, recovered = false): Promise<void> {
+  // The queue may have waited for another handoff while this daemon stood down.
+  if (!channelArmed || updateDrainMode || humanMessageEdits.isDeleted(edited) || !ownerLaneVerdict(edited.raw).deliver) {
+    throw new Error('stood down before edit delivery')
+  }
+  if (consumedAsLoginCode({
+    chatId: edited.chatId,
+    messageId: edited.messageId,
+    payload: edited.raw,
+    text: edited.text,
+    fromHuman: true,
+    via: transport,
+  })) return
+  const editMessage: ChannelMessage = {
+    chatId: edited.chatId, messageId: edited.messageId, payload: edited.raw, fromHuman: true, edit: true,
+  }
+  const senderUserId = edited.senderUserId ?? USER_ID
+  const card = buildInboundChannel({
+    chatId: edited.chatId,
+    messageId: edited.messageId,
+    userId: senderUserId,
+    assistantId: ASSISTANT_ID,
+    timestamp: new Date().toISOString(),
+    transport,
+    text: edited.text,
+    files: edited.files as Parameters<typeof buildInboundChannel>[0]['files'],
+    senderType: 'user',
+    serverSender: edited.raw,
+  })
+  const content = `[Message edited: message ${edited.messageId}. This replaces the earlier version of this message.]\n` +
+    card.content.split('\n').map((line) => `> ${line}`).join('\n')
+  const meta = {
+    ...card.meta,
+    ...(originalMeta?.meeting_id ? { meeting_id: originalMeta.meeting_id, your_turn: 'NO' } : {}),
+    sender_type: 'user', event_type: 'message_edited', replaces_message_id: String(edited.messageId),
+  }
+  if (originalMeta?.meeting_id || recovered) {
+    // A correction cannot grant private authority its meeting original lacked.
+    await trackMessageOperation(() => deliverToSession(() => ({ content: content + privateTurns.noteUntracked({ chatId: edited.chatId }), meta }), { message: editMessage }))
+  } else {
+    await trackMessageOperation(() => deliverToSession(() => ({
+        content: privateTurns.deliver({ content, chatId: edited.chatId, emailBasis: emailSendBasis({ senderType: 'user', messageId: edited.messageId, backlog: false }), fireKey: null, actingUserId: privateActor({ senderType: 'user', senderUserId: privateSenderUserId(edited.raw) }) }),
+        meta,
+      }), { message: editMessage, quiet: quietCardOf({ ownerUserId: USER_ID, actingUserId: privateActor({ senderType: 'user', senderUserId: privateSenderUserId(edited.raw) }), senderType: 'user', chatId: edited.chatId }) }))
+  }
+  if (editMessage.refused || humanMessageEdits.isDeleted(edited)) return
+  lastInboundAtMs = Date.now()
+  if (!originalMeta?.meeting_id) {
+    lastInboundUserByChat.set(edited.chatId, senderUserId)
+    actingUser.noteInbound({ chatId: edited.chatId, userId: senderUserId, senderType: 'user' })
+  }
+  turnChat.note({
+    chatId: edited.chatId, messageId: edited.messageId, kind: originalMeta?.meeting_id ? 'meeting' : 'user',
+    text: content, now: Date.now(),
+  })
+  if (!originalMeta?.meeting_id) {
+    recordInbound(edited.chatId, edited.messageId, undefined, 'user', privateActor({ senderType: 'user', senderUserId: privateSenderUserId(edited.raw) }), inboundAddressesAgent({ text: edited.text }))
+  }
 }
 
 async function applyHumanEdit(payload: unknown): Promise<void> {
@@ -18924,7 +19117,8 @@ async function forwardStreamInbound(
   isSystem: boolean,
   transport: 'stream' | 'poll' = 'stream',
 ): Promise<void> {
-  if (ownerResetPending()) throw new Error('stream paused for /new')
+  if (isSettled(view.chatId, view.messageId)) return
+  if (heldForReset(view, transport, () => forwardStreamInbound(view, isSystem, transport))) return
   // Group threads: a group's message goes to its own lane first.
   if (routeGroupStreamView(view, transport)) return
   // The second lock (person lanes), on the stream as on the socket and poll.
@@ -18978,7 +19172,7 @@ async function forwardStreamInbound(
     }
   }
   if (isPermissionVerdict) {
-    deliveryProof.noteSettled(view.messageId)
+    settleMessage(chatId, view.messageId, 'permission')
     return
   }
 
@@ -19076,6 +19270,7 @@ async function forwardStreamInbound(
       // A replayed /compact targets a session state that no longer exists;
       // the poll path consumes stale backlog compacts the same way.
       log(`remote compact via stream replay ignored (chat ${chatId})`)
+      settleMessage(chatId, view.messageId, 'ignored')
       return
     }
     if (slashRoute.kind === 'status') {
@@ -19089,30 +19284,27 @@ async function forwardStreamInbound(
       //
       // The precedent is right for /compact, whose reasoning does not transfer: a replayed compact
       // targets a session state that no longer exists, so acting on it would be wrong. A status reply
-      // is built from current facts at send time, so a late one is a correct one. The shared id set
-      // keeps it to a single answer across all three rails.
-      if (!alreadyHandledStatus(String(view.messageId))) {
-        log(`status requested via stream (chat ${chatId})`)
-        void trackMessageOperation(() => handleStatusCommand(chatId, view.raw)).catch((err) => {
-          log(`Status reply failed: ${err}`)
-        })
-      }
+      // is built from current facts at send time, so a late one is a correct one. commandLedger keeps
+      // it to a single answer across all three rails.
+      log(`status requested via stream (chat ${chatId})`)
+      void trackMessageOperation(() => handleStatusCommand(chatId, view.raw)).catch((err) => {
+        log(`Status reply failed: ${err}`)
+      })
       return
     }
     if (slashRoute.kind === 'login') {
       // ANSWERED here, for /status's reason directly above: this rail claimed
       // the id first, so it can be the only rail that ever offers the message.
-      if (!alreadyHandledLogin(String(view.messageId))) {
-        log(`login requested via stream (chat ${chatId})`)
-        void trackMessageOperation(() =>
-          handleLoginCommand(chatId, view.raw, slashRoute.commandArgs),
-        ).catch((err) => {
-          log(`Login command failed: ${err}`)
-        })
-      }
+      log(`login requested via stream (chat ${chatId})`)
+      void trackMessageOperation(() =>
+        handleLoginCommand(chatId, view.raw, slashRoute.commandArgs),
+      ).catch((err) => {
+        log(`Login command failed: ${err}`)
+      })
       return
     }
     if (slashRoute.kind === 'plan_mode_off') {
+      settleMessage(chatId, view.messageId, 'ran')
       onPlanModeOff(chatId)
       return
     }
@@ -19183,7 +19375,7 @@ async function forwardStreamInbound(
       const streamActor = privateActor({ senderType: isSystem ? 'system' : view.senderKind, senderUserId: privateSenderUserId(view.raw), agentOrigin: view.agentOrigin, eventMeta: view.eventMetaRaw })
       const streamGrant = scheduleGrantOf({ senderType: isSystem ? 'system' : view.senderKind, eventMeta: view.eventMetaRaw, actingUserId: streamActor, chatId })
       const humanHandoff = trackMessageOperation(() =>
-        deliverInbound(steerPlan, (interrupted) => humanMessageEdits.isDeleted(view) ? Promise.resolve() : channelNotify(() => ({
+        deliverInbound(steerPlan, (interrupted) => humanMessageEdits.isDeleted(view) ? Promise.resolve() : deliverToSession(() => ({
             content: privateTurns.deliver({ content, chatId, loopWake: isSystem && !streamIsEmail && !view.agentOrigin && !view.roomAgent ? { text: view.text, eventMeta: view.eventMetaRaw } : null, peerSourceAssistantId: view.agentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: isSystem && !streamIsEmail ? 'system' : view.senderKind, agentOrigin: view.agentOrigin, eventMeta: view.eventMetaRaw, messageId: view.messageId, backlog: sentBeforeStart(view.sentDate, DAEMON_START_MS) }), wakeTaskId: scheduledWakeTaskId(view.eventMetaRaw), fireKey: privateFireKey({ senderType: isSystem ? 'system' : view.senderKind, eventMeta: view.eventMetaRaw, messageId: view.messageId }), actingUserId: privateActor({ senderType: isSystem ? 'system' : view.senderKind, senderUserId: privateSenderUserId(view.raw), agentOrigin: view.agentOrigin, eventMeta: view.eventMetaRaw }) }),
             meta: finalInboundMeta(
               streamChannel.meta,
@@ -19508,7 +19700,7 @@ function applyStreamButtonsAnswered(update: StreamUpdate, rowUnread = false): vo
   // A tap whose card row could not be read is never shown to be on the card as posted (the payload has no card text).
   const postedButton = !rowUnread && postedButtons.posted(view.messageId, answer.callbackData, answer.buttonText, view.text)
   void trackMessageOperation(() =>
-    channelNotify(() => ({
+    deliverToSession(() => ({
         // 70f1898b: a tap by anyone but the owner is someone else's words in the turn it reaches. The owner's own tap,
         // as the backend stamped it, within PRIVATE_TAP_WINDOW_MS of its answeredAt, opens a private turn as the owner
         // (4bf28148), and the fire ledger makes a second announce of it a replay.
@@ -19523,7 +19715,7 @@ function applyStreamButtonsAnswered(update: StreamUpdate, rowUnread = false): vo
           assistantId: String(ASSISTANT_ID),
           card: cardAnswer,
         }),
-      }), { action: { chatId: String(chatId), userId: answer.tapperUserId }, quiet: answer.tapperUserId === USER_ID ? { carried: true } : null }),
+      }), { tap: { chatId: String(chatId), messageId: view.messageId }, action: { chatId: String(chatId), userId: answer.tapperUserId }, quiet: answer.tapperUserId === USER_ID ? { carried: true } : null }),
   )
     .then(() =>
       // Handoff to the MCP transport, NOT the moment the agent's turn applies
@@ -19545,7 +19737,7 @@ async function applyStreamMessage(
 ): Promise<void> {
   const rawView = viewStreamMessage(update, ASSISTANT_ID)
   if (!rawView || !rawView.chatId || humanMessageEdits.isDeleted(rawView)) return
-  if (ownerResetPending()) throw new Error('stream paused for /new')
+  pauseForReset('stream', [{ view: rawView, edit: cls !== 'message_new' && humanMessageEdits.has(rawView) }])
   if (rawView.messageId <= (resetFloors.get(rawView.chatId) ?? 0)) return
   const view = rawView
   const chatId = view.chatId
@@ -19773,6 +19965,7 @@ function buildStreamConsumer(initial: { seq: number; epoch: number }): UpdateStr
 function routeStampedInbound(
   payload: unknown,
   deliver: (payload: unknown) => void,
+  edit = false,
 ): boolean {
   if (!UPDATE_STREAM_ENABLED) return false
   const consumer = streamConsumer
@@ -19792,7 +19985,10 @@ function routeStampedInbound(
       async () => {
         // A buffered successor can run immediately after /new. A normal
         // return from the paused socket handler would commit its sequence.
-        if (ownerResetPending()) throw new Error('stamped delivery paused for /new')
+        if (ownerResetPending()) {
+          const view = viewStreamMessage({ seq, kind: 'message_new', chatId: null, messageId: null, payload: p ?? {} }, ASSISTANT_ID)
+          pauseForReset('stream', [{ view, edit: edit && view !== null && humanMessageEdits.has(view) }])
+        }
         return deliver(payload)
       },
       Date.now(),
@@ -20066,12 +20262,13 @@ async function drainLaneEventsOnce(): Promise<void> {
       notifyOwner: async (sentence) => {
         const chatId = chatOwnership.ownerChats().find((id) => mainChatIds.includes(id) && chatOwnership.isOwners(id)) ?? null
         if (chatId === null) { log(sentence); return }
-        daemonReplies.note(chatId, sentence)
-        await bgosPost('send-message', {
+        settledMessages.willSay(chatId, sentence)
+        const result = await bgosPost('send-message', {
           chatId: Number(chatId), assistantId: Number(ASSISTANT_ID), text: sentence,
           sender: 'assistant', sentDate: new Date().toISOString(), hasAttachment: false,
           files: [], options: [],
         })
+        settledMessages.didSay(chatId, sentence, postedRowId(result))
       },
       report: async (userId, event) => {
         await bgosPost('integrations/lanes/report', { assistantId: Number(ASSISTANT_ID), actorUserId: userId, event })
@@ -20442,9 +20639,18 @@ function connectWebsocket(): void {
       // Read from the event's own eventMeta, never from its question, context or user_id.
       const dispatchActor = voiceDispatchActor({ meta: payload?.eventMeta, taskId, frameAssistantId: payload?.assistant_id, assistantId: ASSISTANT_ID, ownerUserId: USER_ID, now: Date.now() })
       log(`voice_task_dispatch received (task=${taskId}${dispatchActor ? ', the owner\'s own ask' : ''})`)
-      void trackMessageOperation(() => channelNotify(() => {
-          const text = buildVoiceTaskDispatchText({ taskId, question, context, ...(dispatchActor ? { ownerWords: dispatchActor.ownerWords } : {}) })
-          return {
+      const text = buildVoiceTaskDispatchText({ taskId, question, context, ...(dispatchActor ? { ownerWords: dispatchActor.ownerWords } : {}) })
+      const meta = channelMeta(
+        {
+          event_type: 'voice_task_dispatch',
+          chat_id: chatId,
+          user_id: USER_ID,
+          assistant_id: ASSISTANT_ID,
+          transport: 'ws',
+        },
+        { task_id: taskId },
+      )
+      void trackMessageOperation(() => deliverToSession(() => ({
             // A stamped task is a delivery like a consult: its own single use token, a turn that is that task's alone,
             // ended when the task is reported (complete_voice_task), when the CLI turn stops, or at its deadline. One
             // with no stamp is pushed with no delivery, exactly as before.
@@ -20457,18 +20663,8 @@ function connectWebsocket(): void {
                 dispatch: { taskId: dispatchActor.taskId, deadline: dispatchActor.deadline },
               })
               : text,
-            meta: channelMeta(
-              {
-                event_type: 'voice_task_dispatch',
-                chat_id: chatId,
-                user_id: USER_ID,
-                assistant_id: ASSISTANT_ID,
-                transport: 'ws',
-              },
-              { task_id: taskId },
-            ),
-          }
-        }, { quiet: quietCardOf({ ownerUserId: USER_ID, actingUserId: dispatchActor?.actingUserId ?? null, senderType: 'user', chatId, ask: true }) })).catch((err) => log(`voice_task_dispatch mcp.notification error: ${err}`))
+            meta,
+        }), { saved: () => ({ content: text, meta }), quiet: quietCardOf({ ownerUserId: USER_ID, actingUserId: dispatchActor?.actingUserId ?? null, senderType: 'user', chatId, ask: true }) })).catch((err) => log(`voice_task_dispatch mcp.notification error: ${err}`))
     } catch (err) {
       log(`voice_task_dispatch handler error: ${err}`)
     }
@@ -20577,7 +20773,7 @@ function connectWebsocket(): void {
   realtimeSocket.on('message_edited', whenArmed('message_edited', (payload: any) => {
     if (updateDrainMode) return
     const deliver = (frame: unknown) => applyHumanEdit(frame)
-    if (routeStampedInbound(payload, deliver)) return
+    if (routeStampedInbound(payload, deliver, true)) return
     void trackMessageOperation(() => applyHumanEdit(payload))
       .catch((err) => log(`message_edited delivery failed: ${err}`))
   }))
@@ -20590,12 +20786,12 @@ function connectWebsocket(): void {
       key: groupReactionKey(String(frame.reactionId), card), messageId: frame.messageId, text: groupReactionText(card),
     }, 'socket reaction')) return
     if (!ownerLaneVerdict(frame).deliver) return
-    void trackMessageOperation(() => channelNotify(() => {
+    void trackMessageOperation(() => deliverToSession(() => {
       const marker = card.meta.user_id === USER_ID ? '' : ' ' + PRIVATE_UNTRACKED_TAG
       // Keep the transport's provenance tags on the same line as this short answer.
       const content = privateTurns.tagRawCard(card.content + marker).replace(/\n/g, ' ')
       return { content, meta: card.meta }
-    }, { action: { chatId: card.meta.chat_id, userId: card.meta.user_id } })).catch((err) => log(`reaction delivery failed: ${String(err)}`))
+    }, { saved: () => card, action: { chatId: card.meta.chat_id, userId: card.meta.user_id } })).catch((err) => log(`reaction delivery failed: ${String(err)}`))
   }))
 
   realtimeSocket.on('inbound_message', whenArmed('inbound_message', (payload: any) => {
@@ -20679,15 +20875,13 @@ function connectWebsocket(): void {
     // must refuse here too. Both the direct handler and the stream-stamped
     // apply funnel through this function, so one gate covers both.
     if (!channelArmed) return
-    if (ownerResetPending()) {
-      resetHeldFrames.push(() => deliverWsInbound(payload, emailSaves))
-      return
-    }
     try {
       const messageId = Number(payload?.messageId ?? payload?.message_id)
       if (!Number.isFinite(messageId)) return
       if (forwardedMessageIds.has(messageId)) return
       const initialView = viewStreamMessage({ seq: 0, kind: 'message_new', chatId: null, messageId, payload }, ASSISTANT_ID)
+      if (initialView && isSettled(initialView.chatId, messageId)) return
+      if (initialView && heldForReset(initialView, 'ws', () => deliverWsInbound(payload, emailSaves))) return
       if (initialView && messageId <= (resetFloors.get(initialView.chatId) ?? 0)) return
       if (initialView && humanMessageEdits.isDeleted(initialView)) return
       if (initialView && humanMessageEdits.requiresOriginalRead(initialView)) {
@@ -20908,10 +21102,10 @@ function connectWebsocket(): void {
             `your_turn=${wsMeeting.yourTurn ? 'YES' : 'NO'})`,
         )
         // Its untracked tag is recorded when the card really goes out (the scheduled run hold, 0.86.20).
-        const meetingHandoff = trackMessageOperation(() => channelNotify(() => {
+        const meetingHandoff = trackMessageOperation(() => deliverToSession(() => {
           card.content += privateTurns.noteUntracked({ chatId })
           return card
-        }, { message: wsMessage, quiet: { within: 150_000 } }))
+        }, { message: wsMessage, ...(wsFromHuman ? {} : { saved: () => card }), quiet: { within: 150_000 } }))
         humanMessageEdits.rememberOriginal(
           viewStreamMessage({ seq: 0, kind: 'message_new', chatId: null, messageId, payload }, ASSISTANT_ID),
           meetingHandoff, card.meta,
@@ -20960,7 +21154,7 @@ function connectWebsocket(): void {
       // Message id dedupe covers dual delivery when the boot poll redelivers
       // this message.
       if (slashRoute.kind === 'compact') {
-        if (chatId && !alreadyHandledCompact(String(messageId))) {
+        if (chatId) {
           log(`remote compact requested via ws (chat ${chatId})`)
           void trackMessageOperation(() => handleRemoteCompact(chatId, payload ?? {})).catch((err) => {
             log(`Remote compact failed: ${err}`)
@@ -20969,7 +21163,7 @@ function connectWebsocket(): void {
         return
       }
       if (slashRoute.kind === 'status') {
-        if (chatId && !alreadyHandledStatus(String(messageId))) {
+        if (chatId) {
           log(`status requested via ws (chat ${chatId})`)
           void trackMessageOperation(() => handleStatusCommand(chatId, payload ?? {})).catch((err) => {
             log(`Status reply failed: ${err}`)
@@ -20978,7 +21172,7 @@ function connectWebsocket(): void {
         return
       }
       if (slashRoute.kind === 'login') {
-        if (chatId && !alreadyHandledLogin(String(messageId))) {
+        if (chatId) {
           log(`login requested via ws (chat ${chatId})`)
           void trackMessageOperation(() =>
             handleLoginCommand(chatId, payload ?? {}, slashRoute.commandArgs),
@@ -20989,7 +21183,10 @@ function connectWebsocket(): void {
         return
       }
       if (slashRoute.kind === 'plan_mode_off') {
-        if (chatId) onPlanModeOff(chatId)
+        if (chatId) {
+          settleMessage(chatId, messageId, 'ran')
+          onPlanModeOff(chatId)
+        }
         return
       }
       const slashDelivery = slashRoute.kind === 'directive' || slashRoute.kind === 'steer'
@@ -21035,7 +21232,7 @@ function connectWebsocket(): void {
       )
       const wsActor = privateActor({ senderType: wsSenderType, senderUserId: privateSenderUserId(payload), agentOrigin: wsAgentOrigin, eventMeta: payload?.eventMeta ?? payload?.event_meta })
       const wsGrant = scheduleGrantOf({ senderType: wsSenderType, eventMeta: payload?.eventMeta ?? payload?.event_meta, actingUserId: wsActor, chatId })
-      const humanHandoff = trackMessageOperation(() => deliverInbound(steerPlan, (interrupted) => humanMessageEdits.isDeleted({ chatId, messageId }) ? Promise.resolve() : channelNotify(() => ({
+      const humanHandoff = trackMessageOperation(() => deliverInbound(steerPlan, (interrupted) => humanMessageEdits.isDeleted({ chatId, messageId }) ? Promise.resolve() : deliverToSession(() => ({
           content: privateTurns.deliver({ content, chatId, loopWake: wsSenderType === 'system' && !wsAgentOrigin ? { text, eventMeta: payload?.eventMeta ?? payload?.event_meta } : null, peerSourceAssistantId: wsAgentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: wsSenderType, agentOrigin: wsAgentOrigin, eventMeta: payload?.eventMeta ?? payload?.event_meta, messageId, backlog: sentBeforeStart(payload?.sentDate ?? payload?.sent_date, DAEMON_START_MS) }), wakeTaskId: scheduledWakeTaskId(payload?.eventMeta ?? payload?.event_meta), fireKey: privateFireKey({ senderType: wsSenderType, eventMeta: payload?.eventMeta ?? payload?.event_meta, messageId }), actingUserId: privateActor({ senderType: wsSenderType, senderUserId: privateSenderUserId(payload), agentOrigin: wsAgentOrigin, eventMeta: payload?.eventMeta ?? payload?.event_meta }) }),
           meta: finalInboundMeta(
             wsChannel.meta,
@@ -21093,7 +21290,7 @@ function connectWebsocket(): void {
     if (convId != null) {
       markConversationClosed({ convId })
     }
-    void trackMessageOperation(() => channelNotify(() => ({
+    void trackMessageOperation(() => deliverToSession(() => ({
         content:
           `[peer_conversation_closed] reason=${payload?.reason ?? 'unknown'}\n` +
           `(conversation_id=${payload?.conversation_id ?? '?'}, ` +
@@ -21107,7 +21304,7 @@ function connectWebsocket(): void {
           assistant_id: ASSISTANT_ID,
           transport: 'ws',
         },
-      }), { quiet: { carried: true } })).catch(() => {})
+      }), { only: 'session', quiet: { carried: true } })).catch(() => {})
   }))
 
   realtimeSocket.on('peer_turn_yielded', whenArmed('peer_turn_yielded', (payload: any) => {
@@ -21188,28 +21385,28 @@ function connectWebsocket(): void {
         `meeting_invitation accepted (id=${meetingId}, peers=${peerNames}, history=${rawHistory.length})`,
       )
       // Like a meeting line: the room's earlier words ride on it, so an email_send in a turn it reached asks the owner.
-      void trackMessageOperation(() => channelNotify(() => {
+      const invitation = {
+        content:
+          `[meeting_invitation] You have been added to meeting #${meetingId}` +
+          `${payload?.title ? ` "${payload.title}"` : ''}.\n` +
+          `Other participants: ${peerNames || '(none yet)'}\n` +
+          `Speaker policy: ${payload?.speakerPolicy ?? 'user_mediated'}.\n` +
+          `Wait for messages with your_turn=YES before calling the meeting_reply tool.` +
+          historyBlock,
+        meta: {
+          event_type: 'meeting_invitation',
+          meeting_id: String(meetingId),
+          chat_id: String(payload?.chatId ?? ''),
+          user_id: USER_ID,
+          assistant_id: ASSISTANT_ID,
+          transport: 'ws',
+        },
+      }
+      void trackMessageOperation(() => deliverToSession(() => {
         // Recorded when the card really goes out (the scheduled run hold, 0.86.20).
         const untracked = privateTurns.noteUntracked({ chatId: String(payload?.chatId ?? '') })
-        return ({
-          content:
-            `[meeting_invitation] You have been added to meeting #${meetingId}` +
-            `${payload?.title ? ` "${payload.title}"` : ''}.\n` +
-            `Other participants: ${peerNames || '(none yet)'}\n` +
-            `Speaker policy: ${payload?.speakerPolicy ?? 'user_mediated'}.\n` +
-            `Wait for messages with your_turn=YES before calling the meeting_reply tool.` +
-            historyBlock +
-            untracked,
-          meta: {
-            event_type: 'meeting_invitation',
-            meeting_id: String(meetingId),
-            chat_id: String(payload?.chatId ?? ''),
-            user_id: USER_ID,
-            assistant_id: ASSISTANT_ID,
-            transport: 'ws',
-          },
-        })
-      })).catch(() => {})
+        return { ...invitation, content: invitation.content + untracked }
+      }, { saved: () => invitation })).catch(() => {})
     } catch (err) {
       log(`meeting_invitation handler error: ${err}`)
     }
@@ -21283,8 +21480,6 @@ function connectWebsocket(): void {
           noteLiveFloor(chatId, messageId)
         }
         if (forwardedMessageIds.has(messageId)) return
-        // Not claimed, so the 2 s poll of this meeting hands it to whichever session /new leaves running.
-        if (ownerResetPending()) return
         rememberForwarded(messageId)
         // Do NOT advance chatLastSeen for meeting WS events. Claude Code's
         // channel renderer can drop meeting notifications even after this
@@ -21381,10 +21576,11 @@ function connectWebsocket(): void {
           emailFileSaves,
         })
         // Its untracked tag is recorded when the card really goes out (the scheduled run hold, 0.86.20).
-        const meetingHandoff = trackMessageOperation(() => channelNotify(() => {
+        // No poll reads an agent's line, so while /new is pending the card itself is kept.
+        const meetingHandoff = trackMessageOperation(() => deliverToSession(() => {
           card.content += privateTurns.noteUntracked({ chatId })
           return card
-        }, { message: { chatId, messageId, payload, fromHuman: senderId == null && payload?.senderType !== 'agent' }, quiet: { within: 150_000 } }))
+        }, { message: { chatId, messageId, payload, fromHuman: senderId == null && payload?.senderType !== 'agent' }, ...(senderId == null ? {} : { saved: () => card }), quiet: { within: 150_000 } }))
         if (senderId == null) humanMessageEdits.rememberOriginal(
           viewStreamMessage({ seq: 0, kind: 'message_new', chatId: null, messageId, payload }, ASSISTANT_ID),
           meetingHandoff, card.meta,
@@ -21435,7 +21631,8 @@ function connectWebsocket(): void {
     }
     if (becameMyTurn) {
       log(`meeting_turn_changed → my turn in meeting #${meetingId}`)
-      void trackMessageOperation(() => channelNotify(() => ({
+      // The server tells the next session's daemon again when it connects (meeting_state_resync).
+      void trackMessageOperation(() => deliverToSession(() => ({
           content:
             `[Meeting #${meetingId}] It is now your turn. Reply via the ` +
             `meeting_reply tool with meeting_id=${meetingId}, or send "PASS" ` +
@@ -21447,7 +21644,7 @@ function connectWebsocket(): void {
             user_id: USER_ID,
             assistant_id: ASSISTANT_ID,
           },
-        }), { quiet: { within: 150_000 } })).catch(() => {})
+        }), { only: 'session', quiet: { within: 150_000 } })).catch(() => {})
     }
   }))
 
@@ -21506,7 +21703,7 @@ function connectWebsocket(): void {
       }
 
       log(`meeting_state_resync → it is my turn in meeting #${meetingId}`)
-      void trackMessageOperation(() => channelNotify(() => ({
+      void trackMessageOperation(() => deliverToSession(() => ({
           content:
             `[Meeting #${meetingId}] (reconnect catch-up) It is your turn. ` +
             `Reply via the meeting_reply tool with meeting_id=${meetingId}, ` +
@@ -21518,7 +21715,7 @@ function connectWebsocket(): void {
             user_id: USER_ID,
             assistant_id: ASSISTANT_ID,
           },
-        }), { quiet: { within: 150_000 } })).catch(() => {})
+        }), { only: 'session', quiet: { within: 150_000 } })).catch(() => {})
     } catch (err) {
       log(`meeting_state_resync handler error: ${err}`)
     }
@@ -21530,7 +21727,7 @@ function connectWebsocket(): void {
     if (!Number.isFinite(meetingId)) return
     forgetMeetingContext(meetingId)
     log(`meeting_closed id=${meetingId} reason=${payload?.reason}`)
-    void trackMessageOperation(() => channelNotify(() => ({
+    void trackMessageOperation(() => deliverToSession(() => ({
         content:
           `[Meeting #${meetingId}] Meeting closed (reason: ${payload?.reason ?? 'unknown'}).` +
           ` Stop sending meeting_reply for this meeting.`,
@@ -21541,7 +21738,7 @@ function connectWebsocket(): void {
           user_id: USER_ID,
           assistant_id: ASSISTANT_ID,
         },
-      }))).catch(() => {})
+      }), { only: 'session' })).catch(() => {})
   }))
 
   realtimeSocket.on('meeting_participant_left', whenArmed('meeting_participant_left', (payload: any) => {
@@ -22819,8 +23016,9 @@ async function main(): Promise<void> {
     markFloorAttachedIfHolder()
     // Another daemon may have held the channel since this one read these files,
     // and delivered what this one still held.
-    resetHeldFrames.length = 0
-    daemonReplies.reload()
+    settledMessages.reload()
+    // The chats are read before anything held goes out, so the order holds.
+    heldCatchUp = inputGate.reload().length > 0
     ;({ handoff: resetHandoff, floors: resetFloors } = ownerReset.resume(resetHandoff !== null))
     if (deliveryLoopsStarted) {
       await phase('re-discover chats', () => discoverChats())
@@ -23123,7 +23321,7 @@ async function main(): Promise<void> {
           .then((name) =>
             trackMessageOperation(() => {
               const hello = buildBootHelloNotification({ assistantName: name, chatId: helloChat })
-              return channelNotify(() => ({ content: hello.content, meta: hello.meta }))
+              return deliverToSession(() => ({ content: hello.content, meta: hello.meta }), { only: 'session' })
             }),
           )
           .catch((err) => log(`boot hello delivery failed: ${err}`))
@@ -23151,7 +23349,7 @@ async function main(): Promise<void> {
         log(`identity: telling the live session its name (${JSON.stringify(cleanIdentityName(identity.name))})`)
         return trackMessageOperation(() => {
           const notice = buildIdentityNotice({ assistantName: identity.name, ownerFirstName: identity.ownerFirstName })
-          return channelNotify(() => ({ content: notice.content, meta: notice.meta }))
+          return deliverToSession(() => ({ content: notice.content, meta: notice.meta }), { only: 'session' })
         })
       })
       .catch((err) => log(`identity notice delivery failed: ${err}`))
@@ -23236,7 +23434,7 @@ async function main(): Promise<void> {
         const probe = buildLivenessProbeNotification({ chatId: monitoredChatIds[0], afterRestart: saysAfterRestart })
         log('liveness probe: probe-requested.json seen, asking the session to call channel_ack')
         void trackMessageOperation(() =>
-          channelNotify(() => ({ content: probe.content, meta: probe.meta })),
+          deliverToSession(() => ({ content: probe.content, meta: probe.meta }), { only: 'session' }),
         ).catch((err) => log(`liveness probe delivery failed: ${err}`))
       }, LIVENESS_PROBE_POLL_MS).unref()
     }

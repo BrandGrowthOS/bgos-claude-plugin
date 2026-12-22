@@ -1,4 +1,5 @@
-// The production channelNotify for a harness that runs server.ts code over its own mcp double (0.86.20): the card is a
+// The production deliverToSession, with nothing pending and nothing settled, for a harness that runs server.ts code over
+// its own mcp double (0.86.20). The gate itself is test/session-gate.test.ts's. The card is a
 // builder, sent through the REAL scheduled run hold (lib/schedule-grant-run.mjs). The double is read at send time, so
 // a test that swaps it later is followed. Every harness shares one run store: none is open unless a test opens one
 // (scheduleGrantRunsForTest), so a card is built when it goes out and reaches the double exactly as before. A test

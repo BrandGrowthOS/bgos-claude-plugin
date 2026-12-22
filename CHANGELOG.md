@@ -8,9 +8,9 @@ Use `/new` in your main chat to start a fresh Claude Code session on the same ac
 
 Each `/new` is decided once. The decision is saved before you are told, so a refused request never runs later and nobody is refused twice for one message. When the agent does not find your chat in its list, it reads the list again before it decides. The same holds for a guest whose `/login` or `/compact` is refused.
 
-A question you send right after an accepted `/new` waits for the fresh session, however long the restart takes. If the fresh session does not start within a few minutes, the agent calls the restart off, says that the current session continues, and that session gets your question.
+Everything you send right after an accepted `/new` waits for the fresh session, however long the restart takes: a message, an edit, a tap on a button, a spoken question. The session that is about to end gets none of it. If the fresh session does not start within a few minutes, the agent calls the restart off, says that the current session continues, and that session gets what waited. If that note cannot be sent, the agent tries again until you have it. A `/new` that reaches the agent too late to run is answered too.
 
-After a restart, a question is no longer taken as answered because the agent's connection wrote something of its own after it, such as the reply to `/new` or `/status`. The question comes back to the agent.
+What the agent's connection dealt with itself is remembered across a restart. A `/status` or `/login` that ran does not run again, and a sign-in code that was used or withheld is neither shown to the agent nor answered a second time. A question is no longer taken as answered because the connection wrote something of its own after it, such as the reply to `/new` or `/status`. The question comes back to the agent.
 
 Private threads and By the way questions now use the same local provider connection and model as the main session. The provider key stays in the launcher. Groups and shared conversations still have no access to that connection.
 

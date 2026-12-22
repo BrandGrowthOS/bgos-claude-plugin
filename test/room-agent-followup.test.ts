@@ -277,9 +277,6 @@ function compile(source: string, name: string, extra: Record<string, unknown> = 
     planPolicyMemo: inboundChannel.createPlanPolicyMemo(),
     STEER_INTERRUPTED_META: {},
     consumedAsLoginCode: () => false,
-    alreadyHandledCompact: () => false,
-    alreadyHandledStatus: () => false,
-    alreadyHandledLogin: () => false,
     handleRemoteCompact: action('compact'),
     handleStatusCommand: action('status'),
     handleLoginCommand: action('login'),
@@ -297,8 +294,8 @@ function compile(source: string, name: string, extra: Record<string, unknown> = 
     advanceStreamChatCursor: (_chatId: string, messageId: number) => run.advanced.push(messageId),
     trackMessageOperation: (op: () => unknown) => op(),
     deliverInbound: (_steer: unknown, deliver: (interrupted: boolean) => Promise<void>) => deliver(false),
-    // channelNotify sends through the same double (0.86.20, test/helpers/channel-notify.ts).
-    get channelNotify(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
+    // deliverToSession sends through the same double (0.86.20, test/helpers/channel-notify.ts).
+    get deliverToSession(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
     mcp: {
       notification: async (n: { params: { content: string; meta: Record<string, string> } }) => {
         run.notifications.push({ content: n.params.content, meta: n.params.meta })

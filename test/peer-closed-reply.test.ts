@@ -318,8 +318,8 @@ function harness(backend: Backend, opts: HarnessOptions = {}): Harness {
     updateDrainMode: false,
     inboundOwesReply,
     trackMessageOperation: (op: () => Promise<unknown>) => op(),
-    // channelNotify sends through the same double (0.86.20, test/helpers/channel-notify.ts).
-    get channelNotify(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
+    // deliverToSession sends through the same double (0.86.20, test/helpers/channel-notify.ts).
+    get deliverToSession(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
     mcp: {
       notification: async (n: { params: { meta?: { event_type?: string } } }) => {
         if (n.params.meta?.event_type === 'peer_conversation_closed') closeNotices++

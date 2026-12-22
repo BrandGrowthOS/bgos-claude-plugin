@@ -56,6 +56,17 @@ export class HumanMessageEdits {
 
   has(view: StreamMessageView): boolean { return this.entries.has(this.key(view)) }
 
+  /** Has this row other words than the ones handed over? A read brings every
+   *  row again, and an older version may come late: neither is an edit. */
+  rewrites(view: StreamMessageView): boolean {
+    const entry = this.entries.get(this.key(view))
+    if (!entry || typeof view.raw.text !== 'string' || view.text === entry.view.text) return false
+    const time = humanEditTime(view)
+    const revision = editRevision(view)
+    return !(time !== null && entry.time !== null && time < entry.time) &&
+      !(revision !== null && entry.revision !== null && revision <= entry.revision)
+  }
+
   isDeleted(view: Pick<StreamMessageView, 'chatId' | 'messageId'>): boolean {
     return this.deletedIds.has(view.messageId) || this.deletedChats.has(view.chatId)
   }

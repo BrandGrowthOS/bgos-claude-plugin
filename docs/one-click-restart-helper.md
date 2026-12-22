@@ -291,10 +291,17 @@ handle ordinary updates. The marker never supplies command arguments.
 
 For the owner's `/new`, the daemon also requires the running launcher to advertise
 `owner_reset`. Each command gets one verdict, saved by chat and message in
-`owner-reset.json` before anyone is told. A replay after a restart finds the
+`settled.json` before anyone is told. A replay after a restart finds the
 verdict and stays quiet. A refusal leaves the pin and chat history intact. The
 daemon never types `/clear` into tmux. After restarting hoai with an updated
 launcher, the owner can send a new `/new` request.
+
+`settled.json` (`lib/settled-store.ts`) names every message the daemon dealt
+with itself: a command that ran or was refused, a sign-in code it used or
+withheld, and each reply it wrote. The poll, the socket, the stream and the
+recovery after a restart all skip those messages. A verdict that could not be
+posted stays marked as owed. The daemon that runs then, or the next one, posts
+it again. It reads the chat first, so one verdict is posted once.
 
 For an accepted request, the daemon saves a fresh pin and the handoff in the
 same file, then publishes the marker with reason `owner_reset`. The launcher
@@ -308,8 +315,11 @@ takes it outside the update budget in this order:
    `--session-id`. If the daemon deleted it first, the request was called off:
    resume the pinned session instead.
 
-The daemon hands no message to its session while either file exists, or while
-it runs in the session that asked. The first daemon that finds neither file, in
+The daemon hands nothing to its session while either file exists, or while it
+runs in the session that asked. `deliverToSession` in `server.ts` is the one way
+in for every card, and it asks `lib/session-gate.ts` first. A message, an edit
+or a tap is kept in `held-input.json` by its ID and read again when the wait
+ends. Any other card is kept as text. The first daemon that finds neither file, in
 another session, confirms the handoff: only then are the rows through the
 command's ID skipped in that chat. A request that stays at one step for two
 minutes is called off. The daemon deletes the file of that step, restores the

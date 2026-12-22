@@ -96,7 +96,7 @@ function daemon(dir: string, read: (path: string) => Promise<unknown>, opts: Dae
     openCardRehydrated: new Set<number>(),
     readFailureStatus, buildUnreadableCardNotice, OPEN_CARD_STALE_ANSWER_MS,
     log: () => {}, trackMessageOperation: (op: () => Promise<void>) => op(),
-    get channelNotify(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
+    get deliverToSession(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
     mcp: { notification: async (note: (typeof notes)[number]) => { notes.push(note) } },
     privateTurns: createPrivateTurnTracker({ ownerUserId: OWNER }), privateTapCardNoting: privateTapCard, isHumanClick,
     settlePlan: () => {}, loginMethodCard: null, loginController: { button: () => 'ignored' },

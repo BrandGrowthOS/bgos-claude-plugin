@@ -85,7 +85,13 @@ test('inbound_message routes stamped events through the consumer, legacy body ot
 test('the stamped callback rejects a paused handoff before calling the legacy delivery function', () => {
   assert.match(
     serverSource,
-    /consumer\.onStampedEvent\(\s*\{ seq, streamEpoch \},\s*async \(\) => \{[^}]*if \(ownerResetPending\(\)\) throw [^}]*return deliver\(payload\)\s*\},/,
+    /consumer\.onStampedEvent\(\s*\{ seq, streamEpoch \},\s*async \(\) => \{[^}]*if \(ownerResetPending\(\)\) \{\n[^\n]*\n\s*pauseForReset\('stream', [^\n]*\n\s*\}\n\s*return deliver\(payload\)\s*\},/,
+  )
+  const start = serverSource.indexOf('function pauseForReset(')
+  assert.match(
+    serverSource.slice(start, serverSource.indexOf('\n}\n', start) + 2),
+    /\n  if \(!ownerResetPending\(\)\) return\n[\s\S]*\n  throw new Error\(`\$\{rail\} paused for \/new`\)\n\}$/,
+    'whatever it looks at first, a pause ends in a throw, so no cursor passes the row',
   )
 })
 

@@ -141,9 +141,6 @@ function compile(source: string, name: string, extra: Record<string, unknown> = 
     FIRST_POLL_RECENT_CUTOFF_MS: null,
     STEER_INTERRUPTED_META: {},
     consumedAsLoginCode: () => false,
-    alreadyHandledCompact: () => false,
-    alreadyHandledStatus: () => false,
-    alreadyHandledLogin: () => false,
     handleRemoteCompact: action('compact'),
     handleStatusCommand: action('status'),
     handleLoginCommand: action('login'),
@@ -161,8 +158,8 @@ function compile(source: string, name: string, extra: Record<string, unknown> = 
     isPendingEmptySystem: () => false,
     trackMessageOperation: (op: () => unknown) => op(),
     deliverInbound: (_steer: unknown, deliver: (interrupted: boolean) => Promise<void>) => deliver(false),
-    // channelNotify sends through the same double (0.86.20, test/helpers/channel-notify.ts).
-    get channelNotify(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
+    // deliverToSession sends through the same double (0.86.20, test/helpers/channel-notify.ts).
+    get deliverToSession(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
     mcp: {
       notification: async (n: { params: { content: string; meta: Record<string, string> } }) => {
         run.notifications.push({ content: n.params.content, meta: n.params.meta })
@@ -220,7 +217,7 @@ function harness() {
   const functions = ['pollAgentOriginOf', 'pollSenderTypeOf', 'pollPeerConversationIdOf', 'pollTurnStateOf',
     'pollChat', 'deliverWsInbound', 'forwardStreamInbound', 'applyStreamMessage', 'applyStreamUpdate',
     'advanceChatCursor', 'noteCursorPassedUnread', 'settleChatReadFloor', 'noteLiveFloor', 'noteChatReadAtEpoch',
-    'advanceStreamChatCursor', 'forwardHumanEdit', 'applyHumanEdit', 'readHumanEdit', 'waitForHumanEditCatchup', 'applyMessageDeleted']
+    'advanceStreamChatCursor', 'forwardHumanEdit', 'deliverHumanEdit', 'applyHumanEdit', 'readHumanEdit', 'waitForHumanEditCatchup', 'applyMessageDeleted']
   const code = [constSource('EMAIL_NEVER_SLASH'), constSource('humanMessageEdits'), constSource('chatPollsInFlight'),
     ...functions.map(functionSource), socketRegistration('message_edited'), socketRegistration('message_deleted'), socketRegistration('chat_deleted'), socketRegistration('meeting_message'),
     'const api = { pollChat, deliverWsInbound, applyStreamUpdate }'].join('\n')
@@ -960,6 +957,19 @@ test('review R1: two trackers distinguish the same old text replay from an autho
   }
   assert.deepEqual(await run('C'), ['A', 'B', 'C'], 'tracker one receives an old frame while the row still says C')
   assert.deepEqual(await run('B'), ['A', 'B', 'C', 'B'], 'tracker two receives a genuine revert to B')
+})
+
+test('a row that is read again is an edit only when its words changed and it is not older', () => {
+  const makeView = (text: string, more: Record<string, unknown> = {}) => streamApply.viewStreamMessage({ seq: 1, kind: 'message_edited', chatId: Number(CHAT), messageId: 9001, payload: { ...frame(text), ...more } }, ASSISTANT_ID)!
+  const at = (minute: number) => ({ editedAt: `2026-10-05T10:0${minute}:00.000Z` })
+  const edits = new streamApply.HumanMessageEdits()
+  assert.equal(edits.rewrites(makeView('A')), false, 'nobody was handed this message')
+  edits.rememberOriginal(makeView('A', { ...at(5), revision: 5 }), Promise.resolve())
+  assert.equal(edits.rewrites(makeView('A', { ...at(6), revision: 6 })), false, 'the words are the same')
+  assert.equal(edits.rewrites(makeView('B', { ...at(6), revision: 6 })), true)
+  assert.equal(edits.rewrites(makeView('B')), true, 'a row that names no version is judged by the delivery itself')
+  assert.equal(edits.rewrites(makeView('B', at(4))), false, 'an older time')
+  assert.equal(edits.rewrites(makeView('B', { revision: 4 })), false, 'an older revision')
 })
 
 test('review R1: a stale unversioned poll snapshot fetched after C is authoritatively reconciled', async () => {

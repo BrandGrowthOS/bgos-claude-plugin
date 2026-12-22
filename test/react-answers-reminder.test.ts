@@ -42,6 +42,7 @@ function daemon(post: () => Promise<unknown> = async () => ({}), others: string[
     markConversationClosed: () => undefined,
     inboundOwesReply,
     updateDrainMode: false,
+    ownerResetPending: () => false,
     REPLY_OVERDUE_MS: 0,
     deafSessionAction: () => null,
     unansweredProbe: () => null,
@@ -52,7 +53,7 @@ function daemon(post: () => Promise<unknown> = async () => ({}), others: string[
     USER_ID: OWNER,
     log: () => undefined,
     trackMessageOperation: (op: () => Promise<unknown>) => op(),
-    channelNotify: hold
+    deliverToSession: hold
       ? (make: () => { meta: Record<string, string> } | null) => { held.push(make); return Promise.resolve() }
       : channelNotifyFor(() => ({
           notification: async (n: { params: { meta: Record<string, string> } }) => { cards.push(n.params.meta.chat_id) },

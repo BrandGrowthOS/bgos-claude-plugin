@@ -1185,10 +1185,10 @@ test('server.ts, run: a daemon without the agent connection, or without the priv
 })
 
 test('server.ts notes every meeting card with the tracker, so one mid turn stops a send, and tags the card with what it hands back (70f1898b)', () => {
-  // Since 0.86.20 a card is a builder sent through channelNotify, and a meeting card is noted INSIDE its builder, so
+  // Since 0.86.20 a card is a builder, sent through deliverToSession, and a meeting card is noted INSIDE its builder, so
   // the tracker hears it when it really goes out (a granted scheduled run holds every card until its turn ends).
-  const cards = SRC.match(/channelNotify\(\(\) => \{\n\s*card\./g) ?? []
-  const noted = SRC.match(/(?:void |const meetingHandoff = )trackMessageOperation\(\(\) => channelNotify\(\(\) => \{\n\s*card\.content \+= privateTurns\.noteUntracked\(\{ chatId[^\n]*\}\)\n\s*return card\n/g) ?? []
+  const cards = SRC.match(/deliverToSession\(\(\) => \{\n\s*card\./g) ?? []
+  const noted = SRC.match(/(?:void |const meetingHandoff = )trackMessageOperation\(\(\) => deliverToSession\(\(\) => \{\n\s*card\.content \+= privateTurns\.noteUntracked\(\{ chatId[^\n]*\}\)\n\s*return card\n/g) ?? []
   assert.ok(cards.length >= 3, 'the meeting lanes')
   assert.equal(noted.length, cards.length)
 })
@@ -1489,8 +1489,8 @@ test('server.ts, run: a held email_send carrying a secret is denied before any c
     ...a,
     AUTH: { mode: 'pairing', pairingToken: PAIRING_TOKEN },
     AUTO_APPROVE: true,
-    // channelNotify sends through the same double (0.86.20, test/helpers/channel-notify.ts).
-    get channelNotify(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
+    // deliverToSession sends through the same double (0.86.20, test/helpers/channel-notify.ts).
+    get deliverToSession(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
     mcp: { notification: async (n: { params: unknown }) => { notes.push(n) } },
     bgosPost: async (...args: unknown[]) => { posts.push(args) },
     log: (line: string) => logs.push(String(line)),
@@ -1772,8 +1772,8 @@ async function relayRun(t: any, f: ReturnType<typeof fixture>, over: Record<stri
       return { id: 501, approvalMeta: { wait_seconds: 600 } }
     },
     waitForVerdict: () => new Promise(() => {}),
-    // channelNotify sends through the same double (0.86.20, test/helpers/channel-notify.ts).
-    get channelNotify(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
+    // deliverToSession sends through the same double (0.86.20, test/helpers/channel-notify.ts).
+    get deliverToSession(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
     mcp: { notification: async (n: { params: unknown }) => { notes.push({ params: n.params, claimed: store.claim?.(SEND_ARGS) ?? null }) } },
     monitoredChatIds: ['7701', OWN_CHAT],
     mainChatIds: [OWN_CHAT],
@@ -2058,8 +2058,8 @@ test('review: a denied email_send leaves no floor record behind for a later requ
     ...a,
     AUTH: { mode: 'pairing', pairingToken: PAIRING_TOKEN },
     AUTO_APPROVE: true,
-    // channelNotify sends through the same double (0.86.20, test/helpers/channel-notify.ts).
-    get channelNotify(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
+    // deliverToSession sends through the same double (0.86.20, test/helpers/channel-notify.ts).
+    get deliverToSession(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
     mcp: { notification: async () => {} },
     takeOwnFloorRecord: (toolName: string, preview: string) => (taken.push([toolName, preview]), null),
     log: () => undefined,
@@ -2950,8 +2950,8 @@ test('server.ts, run, control, 70f1898b: a share recipient\'s message before the
 test('server.ts notes a meeting invitation with the tracker too: it carries the room\'s earlier words, and the card carries its tag', () => {
   const handler = serverSlice("realtimeSocket.on('meeting_invitation'", "realtimeSocket.on('meeting_message'")
   // Noted inside its builder since 0.86.20, so the tracker hears it when the card really goes out.
-  assert.match(handler, /void trackMessageOperation\(\(\) => channelNotify\(\(\) => \{\n(?:\s*\/\/[^\n]*\n)?\s*const untracked = privateTurns\.noteUntracked\(\{ chatId: [^\n]*\}\)\n\s*return \(\{\n\s*content:\n\s*`\[meeting_invitation\]/)
-  assert.match(handler, /historyBlock \+\n\s*untracked,\n/)
+  assert.match(handler, /void trackMessageOperation\(\(\) => deliverToSession\(\(\) => \{\n(?:\s*\/\/[^\n]*\n)?\s*const untracked = privateTurns\.noteUntracked\(\{ chatId: [^\n]*\}\)\n\s*return \{ \.\.\.invitation, content: invitation\.content \+ untracked \}\n/)
+  assert.match(handler, /const invitation = \{\n\s*content:\n\s*`\[meeting_invitation\][\s\S]*?historyBlock,\n/)
 })
 
 test('server.ts notes every button tap announced to the session with its tapper (70f1898b, review): someone else\'s tap asks the owner before email_send sends', () => {

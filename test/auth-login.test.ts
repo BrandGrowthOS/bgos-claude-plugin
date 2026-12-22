@@ -1659,7 +1659,7 @@ const src = readFileSync(new URL('../server.ts', import.meta.url), 'utf8').repla
 const SHAPE = 'pins SHAPE only: the source text, not that this code runs'
 
 test('the code is offered to the sign-in flow on every rail that forwards human text, before anything logs or forwards it (shape pin)', () => {
-  assert.equal((src.match(/consumedAsLoginCode\(\{/g) ?? []).length, 8, `poll, ws, stream, meeting and edit/preparation guards; ${SHAPE}`)
+  assert.equal((src.match(/consumedAsLoginCode\(\{/g) ?? []).length, 9, `poll, ws, stream, meeting and edit/preparation guards, and the look while /new is pending; ${SHAPE}`)
   // As the WHOLE condition of an if, at the start of a statement: a counted
   // call can be disarmed with `false && ` and still be counted (measured: that
   // mutation of the stream site stayed green against the count alone).
@@ -1668,6 +1668,7 @@ test('the code is offered to the sign-in flow on every rail that forwards human 
     8,
     `each site is a bare \`if (consumedAsLoginCode({\`; ${SHAPE}`,
   )
+  assert.match(src, /^function takenAsLoginCode\([^\n]*\n[^\n]*\n  return consumedAsLoginCode\(\{/m, SHAPE)
   // Poll: before the permission parse and the content log.
   const pollAt = src.indexOf("via: 'poll',\n      })) continue")
   assert.ok(pollAt > 0, 'the poll site drops a consumed code')
@@ -1778,8 +1779,8 @@ function streamRail(controller: LoginController) {
     trackMessageOperation: (op: () => Promise<unknown>) => op(),
     // The steer gate (0.64.0): an ordinary message is delivered at once.
     deliverInbound: (_steer: unknown, deliver: (interrupted: boolean) => Promise<void>) => deliver(false),
-    // channelNotify sends through the same double (0.86.20, test/helpers/channel-notify.ts).
-    get channelNotify(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
+    // deliverToSession sends through the same double (0.86.20, test/helpers/channel-notify.ts).
+    get deliverToSession(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
     mcp: {
       notification: async (n: { params: { content: string } }) => {
         notifications.push({ content: n.params.content })

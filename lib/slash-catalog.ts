@@ -605,16 +605,6 @@ export function isSlashCommandPayload(payload: SlashCommandPayload): boolean {
   return String(payload.messageType ?? payload.message_type ?? '') === 'slash_command'
 }
 
-/** A command the daemon answers itself. The session never sees it, so nothing
- *  the session says is its answer. */
-export function isDaemonHandledCommand(payload: SlashCommandPayload): boolean {
-  if (!isSlashCommandPayload(payload)) return false
-  const name = commandToken(payload.commandName ?? payload.command_name) ||
-    slashTextParts(typeof payload.text === 'string' ? payload.text : undefined)?.commandName
-  return isNewSlashCommand(name) || isReservedHostSlashCommand(name) || isDaemonAnsweredSlashCommand(name) ||
-    isDaemonLoginSlashCommand(name) || isPlanModeOffSlashCommand(name)
-}
-
 /**
  * Has this exact message id already been handed to Claude by THIS process?
  *

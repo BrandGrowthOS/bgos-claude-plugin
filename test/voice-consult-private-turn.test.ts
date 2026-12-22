@@ -467,8 +467,8 @@ test('the daemon delivers every consult card through privateTurns.deliver and en
   const f = fixture(t, { now: Date.now() })
   const sent: Array<{ content: string; meta: unknown }> = []
   const wiring = execute(`return ({ ${voiceDepsSource} })`, {
-    // channelNotify sends through the same double (0.86.20, test/helpers/channel-notify.ts).
-    get channelNotify(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
+    // deliverToSession sends through the same double (0.86.20, test/helpers/channel-notify.ts).
+    get deliverToSession(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
     mcp: { notification: async (n: { params: { content: string; meta: unknown } }) => { sent.push(n.params) } },
     privateTurns: f.tracker,
     // The voice card's descriptor for the quiet turn hold (2026-11-11), as server.ts names it.
@@ -494,8 +494,8 @@ test('the daemon names nobody on an unstamped consult card, and that card still 
   const f = fixture(t, { now: Date.now() })
   const sent: Array<{ content: string; meta: { user_id?: unknown } }> = []
   const wiring = execute(`return ({ ${voiceDepsSource} })`, {
-    // channelNotify sends through the same double (0.86.20, test/helpers/channel-notify.ts).
-    get channelNotify(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
+    // deliverToSession sends through the same double (0.86.20, test/helpers/channel-notify.ts).
+    get deliverToSession(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
     mcp: { notification: async (n: { params: { content: string; meta: { user_id?: unknown } } }) => { sent.push(n.params) } },
     privateTurns: f.tracker,
     // The voice card's descriptor for the quiet turn hold (2026-11-11), as server.ts names it.

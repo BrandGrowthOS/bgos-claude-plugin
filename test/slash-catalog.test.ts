@@ -29,7 +29,6 @@ import {
   catalogForCapabilities,
   expandSlashCommandPrompt,
   isDaemonAnsweredSlashCommand,
-  isDaemonHandledCommand,
   isNewSlashCommand,
   isReservedHostSlashCommand,
   mergeSlashCommandCatalog,
@@ -753,25 +752,6 @@ test('a catalog at the cap is NOT annotated, because nothing was dropped', () =>
   })
   // c0 is not /help, so no block at all; the point is the renderer never invents a remainder.
   assert.equal(delivery.content.includes('and 0 more'), false)
-})
-
-test('a command counts as the daemon\'s exactly when no part of it reaches the session', () => {
-  const speaker = { ownerUserId: 'u1', fromHuman: true }
-  for (const [name, daemon] of [
-    ['new', true], ['compact', true], ['status', true], ['login', true], ['code', true],
-    ['steer', false], ['plan', false], ['help', false], ['deploy', false],
-  ] as const) {
-    for (const payload of [
-      { messageType: 'slash_command', commandName: name.toUpperCase(), text: '' },
-      { message_type: 'slash_command', command_name: `/${name}` },
-      { messageType: 'slash_command', text: `/${name} now` },
-    ]) {
-      assert.equal(isDaemonHandledCommand(payload), daemon, JSON.stringify(payload))
-      const { kind } = routeSlashCommand({ payload, registry: new Map(), speaker })
-      assert.equal(kind !== 'directive' && kind !== 'steer', daemon, `${name} is routed as ${kind}`)
-    }
-  }
-  assert.equal(isDaemonHandledCommand({ messageType: 'standard', text: '/status' }), false)
 })
 
 test('/goal is never published, or the app own goal door breaks', () => {

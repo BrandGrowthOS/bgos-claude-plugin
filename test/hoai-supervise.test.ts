@@ -17,6 +17,7 @@ import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { ownerResets } from '../lib/owner-reset.ts'
+import { settledStore } from '../lib/settled-store.ts'
 
 import {
   EXIT_ALREADY_SUPERVISED,
@@ -361,11 +362,14 @@ const TAKEN_PATH = `${POSIX_HOME}/.bgos-agent/871/restart-requested.taken.json`
 /** The owner's /new, asked by the daemon's own code over the launcher's files. */
 function askNew(files: Map<string, string>, messageId: number) {
   const now = Date.now()
+  const disk = {
+    home: POSIX_HOME, assistantId: '871',
+    read: (path: string) => files.get(path) ?? null,
+    write: (path: string, body: string) => !!files.set(path, body),
+  }
   const resets = ownerResets({
-    home: POSIX_HOME, assistantId: '871', sessionId: null,
+    ...disk, sessionId: null, store: settledStore(disk),
     alive: pid => pid === process.pid,
-    read: path => files.get(path) ?? null,
-    write: (path, body) => !!files.set(path, body),
     remove: path => files.delete(path),
   })
   return { resets, outcome: resets.request({ chatId: '501', messageId, sentDate: now, now }) }

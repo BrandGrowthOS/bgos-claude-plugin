@@ -258,8 +258,7 @@ export function firstPollNeedsOlderRows(opts: {
   recentCutoffMs: number | null
   historyCap: { beforeMs: number; max: number } | null
 }): boolean {
-  const { recentCutoffMs, historyCap } = opts
-  const rows = sessionRows(opts.rows)
+  const { rows, recentCutoffMs, historyCap } = opts
   let history = 0
   for (let i = rows.length - 1; i >= 0; i--) {
     const m = rows[i]!
@@ -409,20 +408,6 @@ export interface FirstPollRow {
    * for an owner turn and dropped on exit) leaves this false and comes back.
    */
   emailHanded?: boolean
-  /** True for a text the daemon wrote itself (lib/daemon-reply-store.ts). */
-  daemonReply?: boolean
-  /** True for a command the daemon answers itself (/new, /status, ...). */
-  daemonCommand?: boolean
-}
-
-/**
- * The rows without the daemon's half of the chat: its own texts, which answer
- * no question, and the commands it has already spoken after. A command with no
- * daemon text behind it stays: nobody has answered it.
- */
-function sessionRows(rows: FirstPollRow[]): FirstPollRow[] {
-  const spokeAt = rows.map((m) => m.daemonReply === true).lastIndexOf(true)
-  return rows.filter((m, i) => !m.daemonReply && !(m.daemonCommand && i < spokeAt))
 }
 
 /**
@@ -489,8 +474,7 @@ export function selectFirstPollBacklogIds(opts: {
   /** Collect optional room context without changing its role at reply boundaries. */
   includeRoomAgents?: boolean
 }): number[] {
-  const { recentCutoffMs } = opts
-  const rows = sessionRows(opts.rows)
+  const { rows, recentCutoffMs } = opts
   const collected: FirstPollRow[] = []
   for (let i = rows.length - 1; i >= 0; i--) {
     const m = rows[i]!
@@ -584,8 +568,7 @@ export function selectRestartRecoveryIds(opts: {
   nowMs: number
   windowMs?: number
 }): number[] {
-  const { lastSeen, maxForward, nowMs } = opts
-  const rows = sessionRows(opts.rows)
+  const { rows, lastSeen, maxForward, nowMs } = opts
   const windowMs = opts.windowMs ?? RESTART_RECOVERY_WINDOW_MS
   if (lastSeen <= 0 || maxForward <= 0) return []
 

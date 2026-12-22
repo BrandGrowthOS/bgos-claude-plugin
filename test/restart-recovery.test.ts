@@ -30,8 +30,6 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
 import {
-  firstPollNeedsOlderRows,
-  selectFirstPollBacklogIds,
   selectRestartRecoveryIds,
   RESTART_RECOVERY_WINDOW_MS,
   FIRST_RUN_RECENT_WINDOW_MS,
@@ -271,37 +269,14 @@ test('server.ts skips only mail this session was handed, by the same sender type
   )
 })
 
-// ── What the daemon said itself answers nothing ──────────────────────────────
+// ── What the daemon dealt with itself is not in the list at all ──────────────
 
-const daemonSaid = (id: number): FirstPollRow => ({ ...row(id, 'assistant'), daemonReply: true })
-const command = (id: number): FirstPollRow => ({ ...row(id, 'user'), daemonCommand: true })
-
-test('a question right behind /new comes back: the row after it is only the daemon announcing the reset', () => {
-  assert.deepEqual(recover([command(40), row(41, 'user'), daemonSaid(42)], 42), [41])
-  assert.deepEqual(recover([row(39, 'user'), command(40), row(41, 'user'), daemonSaid(42)], 42), [39, 41])
-})
-
-test('an answered command never comes back with the question, so /status is not answered at every boot', () => {
-  assert.deepEqual(recover([command(40), daemonSaid(41)], 41), [])
-  assert.deepEqual(recover([row(39, 'user'), row(40, 'assistant'), command(41), daemonSaid(42)], 42), [])
-})
-
-test('a command the daemon never answered still comes back', () => {
-  assert.deepEqual(recover([daemonSaid(39), command(40)], 40), [40])
-})
-
-test('the session answer behind a daemon text still ends the scan', () => {
-  assert.deepEqual(recover([row(40, 'user'), command(41), daemonSaid(42), row(43, 'assistant')], 43), [])
-})
-
-test('a first read walks past the daemon texts too, for the rows it hands over and the pages it asks for', () => {
-  const rows = [row(40, 'user'), command(41), daemonSaid(42)]
-  assert.deepEqual(selectFirstPollBacklogIds({ rows, recentCutoffMs: null }), [40])
-  assert.equal(firstPollNeedsOlderRows({ rows: [row(41, 'user'), daemonSaid(42)], recentCutoffMs: null, historyCap: null }), true)
-})
-
-test('server.ts marks both kinds of row on every recovery read', () => {
-  assert.equal(server.match(/\.\.\.daemonRowOf\(m\),/g)?.length, 2, 'the first read and restart recovery')
+test('server.ts leaves settled rows out of every list the poll makes: a first read, new rows, a restart', () => {
+  const start = server.indexOf('async function pollChat(')
+  const poll = server.slice(start, server.indexOf('\n}\n', start))
+  assert.ok(start > 0)
+  assert.equal(poll.match(/!settledHere\(m\) && /g)?.length, 2, 'the first read, and the rows the delta and the recovery both use')
+  assert.match(poll, /const settledHere = \(m: ChatMessage\): boolean => isSettled\(chatId, m\.message\.id\) \|\|/)
 })
 
 test('server.ts fills the saved list at the one place a card counts as handed, beside the read ack', () => {

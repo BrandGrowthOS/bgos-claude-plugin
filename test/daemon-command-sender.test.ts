@@ -448,27 +448,46 @@ test('/status reaches its action for everyone, carrying the audience the answer 
   }
 })
 
-test('a refusal is claimed before it is sent, and one claimed before sends nothing', async () => {
+test('a verdict is saved before the command runs or is refused, and one saved before does nothing', async () => {
   for (const command of MUTATING) {
-    for (const claimed of [true, false]) {
-      const order: string[] = []
-      const outcome = await runDaemonCommand({
-        command,
-        payload: WS_RECIPIENT,
-        ownerUserId: OWNER,
-        chatId: '7001',
-        claimRefusal: () => { order.push('claim'); return claimed },
-        send: async () => { order.push('send') },
-        act: async () => { order.push('act') },
-      })
-      assert.equal(outcome, 'refused')
-      assert.deepEqual(order, claimed ? ['claim', 'send'] : ['claim'])
+    for (const [payload, verdict, ends] of [[WS_RECIPIENT, 'refused', 'refused'], [WS_OWNER, 'ran', 'acted']] as const) {
+      for (const claimed of [true, false]) {
+        const order: string[] = []
+        const outcome = await runDaemonCommand({
+          command,
+          payload,
+          ownerUserId: OWNER,
+          chatId: '7001',
+          claim: (saved) => { order.push(saved); return claimed },
+          reopen: () => { order.push('reopen') },
+          send: async () => { order.push('send') },
+          act: async () => { order.push('act') },
+        })
+        const deed = verdict === 'ran' ? 'act' : 'send'
+        assert.deepEqual(order, claimed ? [verdict, deed] : [verdict], command)
+        assert.equal(outcome, claimed || verdict === 'refused' ? ends : 'duplicate')
+      }
     }
   }
 })
 
-test('server.ts hands every command the one saved claim (shape pin)', () => {
-  assert.equal(count(/claimRefusal: \(\) => claimRefusal\(chatId, payload\),/), 3, SHAPE)
+test('a command that failed is open again, so a replay may run it', async () => {
+  const order: string[] = []
+  await assert.rejects(runDaemonCommand({
+    command: 'status',
+    payload: WS_OWNER,
+    ownerUserId: OWNER,
+    chatId: '7001',
+    claim: (saved) => { order.push(saved); return true },
+    reopen: () => { order.push('reopen') },
+    send: async () => { order.push('send') },
+    act: async () => { throw new Error('no network') },
+  }), /no network/)
+  assert.deepEqual(order, ['ran', 'reopen'])
+})
+
+test('server.ts hands every command the one saved verdict (shape pin)', () => {
+  assert.equal(count(/\.\.\.commandLedger\(chatId, payload\),/), 3, SHAPE)
 })
 
 test('a refusal whose reply fails to send is still a refusal: act stays unreached and nothing throws', async () => {

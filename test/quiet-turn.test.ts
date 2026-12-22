@@ -400,7 +400,7 @@ test('server: every lane names what its card is from the same actor the tracker 
   assert.match(server, /quiet: quietCardOf\(\{ ownerUserId: USER_ID, actingUserId: privateActor\(\{ senderType: 'user', senderUserId: privateSenderUserId\(edited\.raw\) \}\), senderType: 'user', chatId: edited\.chatId \}\)/)
   // The cards that hold nobody's words, and the owner's own tap at every tap site that names a tapper.
   assert.match(server, /quiet: p\.ownerInbound \? \{ carried: true \} : null/)
-  assert.match(server, /transport: 'ws',\n\s*\},\n\s*\}\), \{ quiet: \{ carried: true \} \}\)\)\.catch\(\(\) => \{\}\)/)
+  assert.match(server, /transport: 'ws',\n\s*\},\n\s*\}\), \{ only: 'session', quiet: \{ carried: true \} \}\)\)\.catch\(\(\) => \{\}\)/)
   assert.equal((server.match(/quiet: (?:readTapperUserId\(payload\)|answer\.tapperUserId) === USER_ID \? \{ carried: true \} : null/g) ?? []).length, 4)
 })
 

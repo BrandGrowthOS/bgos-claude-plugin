@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
-import { ownerResets } from '../lib/owner-reset.ts'
+import { ownerResets, RESET_REPLIES } from '../lib/owner-reset.ts'
+import { SETTLED_PER_CHAT, settledStore } from '../lib/settled-store.ts'
 
 const now = Date.now()
 const dir = '/home/test/.bgos-agent/42'
 const marker = dir + '/restart-requested.json'
 const taken = dir + '/restart-requested.taken.json'
 const pin = dir + '/session-id'
-const ledger = dir + '/owner-reset.json'
+const ledger = dir + '/settled.json'
 const supervisor = dir + '/supervisor.json'
 const previous = '11111111-1111-4111-8111-111111111111'
 const oldLauncher = JSON.stringify({ pid: 123, capabilities: ['relaunch'] })
@@ -23,7 +24,11 @@ function rig() {
     remove: (path: string) => files.delete(path),
   }
   /** Each daemon reads the files again, as a restarted one does. */
-  const daemon = (over: Partial<typeof deps> = {}) => ownerResets({ ...deps, ...over })
+  const daemon = (over: Partial<typeof deps> = {}) => {
+    const all = { ...deps, ...over }
+    return ownerResets({ ...all, store: settledStore(all) })
+  }
+  const owed = () => settledStore(deps).owed()
   const ask = (messageId = 901, { chatId = '501', sentDate = now as unknown, at = now, ...over }: Partial<typeof deps> & { chatId?: string; sentDate?: unknown; at?: number } = {}) =>
     daemon(over).request({ chatId, messageId, sentDate, now: at })
   const untouched = () => {
@@ -31,7 +36,7 @@ function rig() {
     assert.equal(files.has(marker), false)
     assert.equal(daemon().resume(false).floors.size, 0)
   }
-  return { files, deps, daemon, ask, untouched }
+  return { files, deps, daemon, ask, owed, untouched }
 }
 
 test('/new saves its verdict and the new pin before the launcher can read the marker, and runs once', () => {
@@ -202,13 +207,45 @@ test('a later failed reset keeps the last cutoff and its pin', () => {
   assert.deepEqual(daemon().resume(false), { handoff: null, floors: new Map([['501', 901]]) })
 })
 
-test('the file stays small and still forgets nothing', () => {
+test('the file stays small and still forgets no command', () => {
   const { files, daemon } = rig()
-  for (let id = 1; id <= 450; id++) assert.equal(daemon().settle('777', id, 'refused'), true)
-  assert.ok(Object.keys(JSON.parse(files.get(ledger)!).chats['777'].verdicts).length <= 200)
-  for (const id of [1, 200, 201, 450]) assert.equal(daemon().settled('777', id), true)
-  assert.equal(daemon().settled('777', 451), false)
+  const last = SETTLED_PER_CHAT + 50
+  for (let id = 1; id <= last; id++) assert.equal(daemon().settle('777', id, 'refused'), true)
+  assert.equal(Object.keys(JSON.parse(files.get(ledger)!).chats['777'].messages).length, SETTLED_PER_CHAT)
+  for (const id of [1, 50, 51, last]) assert.equal(daemon().settled('777', id), true)
+  assert.equal(daemon().settled('777', last + 1), false)
   assert.equal(daemon().settled('501', 1), false)
+})
+
+test('every verdict the sender must hear is owed from the write that saves it, and only the last one of a chat', () => {
+  const { files, daemon, ask, owed } = rig()
+  assert.equal(ask(890, { sentDate: now - 180_000 }), 'stale')
+  assert.deepEqual(owed(), [{ chatId: '501', messageId: 890, outcome: 'stale' }])
+  assert.equal(ask(891), 'restarting')
+  assert.deepEqual(owed(), [{ chatId: '501', messageId: 891, outcome: 'restarting' }])
+  daemon().cancel(daemon().handoff()!)
+  daemon().settle('777', 905, 'refused')
+  assert.deepEqual(owed(), [
+    { chatId: '501', messageId: 891, outcome: 'cancelled' }, { chatId: '777', messageId: 905, outcome: 'refused' },
+  ])
+  for (const { outcome } of owed()) assert.ok(RESET_REPLIES[outcome])
+  assert.ok(files.get(ledger))
+})
+
+test('a cancel owed when the process died is owed by the next one, also when only the pin had gone back', () => {
+  const { files, daemon, ask, owed } = rig()
+  ask()
+  files.delete(marker)
+  files.set(pin, previous)
+  daemon().resume(false)
+  assert.deepEqual(owed(), [{ chatId: '501', messageId: 901, outcome: 'cancelled' }])
+})
+
+test('a /new too old to run is told so even when the disk took nothing', () => {
+  const { daemon } = rig()
+  const resets = daemon({ write: () => false })
+  assert.equal(resets.request({ chatId: '501', messageId: 901, sentDate: now - 180_000, now }), 'stale')
+  assert.equal(resets.settled('501', 901), true, 'this process does not ask again')
 })
 
 test('a broken file reads as empty and is written whole again', () => {

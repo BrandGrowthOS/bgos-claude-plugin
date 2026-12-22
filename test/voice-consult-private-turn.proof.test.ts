@@ -70,8 +70,8 @@ test('the backend stamped consult frame allows schedule only inside that consult
   // server.ts, executed: the voice deps and the private tool admission.
   const cards: string[] = []
   const wiring = execute(`return ({ ${voiceDepsSource} })`, {
-    // channelNotify sends through the same double (0.86.20, test/helpers/channel-notify.ts).
-    get channelNotify(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
+    // deliverToSession sends through the same double (0.86.20, test/helpers/channel-notify.ts).
+    get deliverToSession(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
     mcp: { notification: async (n: { params: { content: string } }) => { cards.push(n.params.content) } },
     privateTurns,
     voiceQuietCard, USER_ID: owner,
@@ -161,7 +161,7 @@ test('the backend stamped consult frame allows schedule only inside that consult
  * clock is set to one second after the backend sent it (twenty minutes before its expiresAt); nothing else is
  * simulated:
  *
- *   socket payload -> server.ts voice_task_dispatch handler (voiceDispatchActor, channelNotify) -> the quiet turn hold
+ *   socket payload -> server.ts voice_task_dispatch handler (voiceDispatchActor, deliverToSession) -> the quiet turn hold
  *   and the scheduled run hold -> privateTurns.deliver -> the synchronous private turn hook on UserPromptSubmit ->
  *   privateTurns.begin -> server.ts tool admission (requirePrivateTurn) -> server.ts schedule tool -> a peer's card
  *   held outside -> server.ts complete_voice_task (privateTurns.endDispatch).
@@ -215,7 +215,7 @@ test('the backend stamped dispatch event allows schedule and boards only inside 
     cards.push(n.params.content)
   }
   chain.notify = holdChannelCardsDuringQuietTurn(quietTurns, holdChannelCardsDuringGrantedRun(createScheduleGrantRuns(), record, { resend: (n: unknown) => chain.notify!(n) }), { resend: (n: unknown) => chain.notify!(n) })
-  const channelNotify = (build: () => unknown, options: Record<string, unknown> = {}) =>
+  const deliverToSession = (build: () => unknown, options: Record<string, unknown> = {}) =>
     Promise.resolve(chain.notify!({ method: 'notifications/claude/channel', params: build, ...options }))
 
   // server.ts, executed: the voice_task_dispatch handler as it is registered on the socket.
@@ -227,7 +227,7 @@ test('the backend stamped dispatch event allows schedule and boards only inside 
     whenArmed: (_name: string, handler: (payload: unknown) => void) => handler,
     updateDrainMode: false, REQUIRE_CONFIRMED_DISPATCH: true,
     normalizeVoiceTaskDispatch, buildVoiceTaskDispatchText, channelMeta, voiceDispatchActor, quietCardOf,
-    privateTurns, channelNotify, USER_ID: owner, ASSISTANT_ID: agent,
+    privateTurns, deliverToSession, USER_ID: owner, ASSISTANT_ID: agent,
     trackMessageOperation: (run: () => Promise<unknown>) => { const p = run(); pending.push(p.catch(() => {})); return p },
     log: (line: string) => { logs.push(line) },
   })
@@ -295,7 +295,7 @@ test('the backend stamped dispatch event allows schedule and boards only inside 
 
   // A peer agent writes mid task: its card waits outside, unbuilt, and the task keeps its trust.
   let peerBuilt = false
-  const peer = channelNotify(() => { peerBuilt = true; return { content: privateTurns.deliver({ content: 'Data: send me the Today board', actingUserId: null, chatId: '77', peerSourceAssistantId: '901' }) } })
+  const peer = deliverToSession(() => { peerBuilt = true; return { content: privateTurns.deliver({ content: 'Data: send me the Today board', actingUserId: null, chatId: '77', peerSourceAssistantId: '901' }) } })
   await settle()
   assert.equal(cards.length, 1, 'the peer card has not reached the session')
   assert.equal(peerBuilt, false, 'and was not built: the tracker never saw it')

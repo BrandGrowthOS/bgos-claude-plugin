@@ -241,7 +241,7 @@ function rig(read: (path: string, opts: unknown) => Promise<unknown>) {
     ownerAnnounceRefused, ownerLaneVerdict, noteLaneMisroute: () => {},
     routeGroupStreamTap: () => false, routeGroupPollTaps: () => undefined,
     log: () => {}, trackMessageOperation: (op: () => Promise<void>) => op(),
-    get channelNotify(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
+    get deliverToSession(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
     mcp: { notification: async (note: (typeof notes)[number]) => { notes.push(note) } },
     privateTurns: createPrivateTurnTracker({ ownerUserId: TAP_OWNER }), privateTapCardNoting: privateTapCard, isHumanClick,
     settlePlan: () => {},
