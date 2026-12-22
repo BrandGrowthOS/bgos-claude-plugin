@@ -2,6 +2,14 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.78
+
+A restart no longer hands an agent the scheduled runs it already did. Until now every restart gave it up to ten finished runs of each chat again, marked "replayed", and each one cost a full turn with every hook. One agent sat for hours behind a row of them, and they could push out a question of yours that nobody had answered.
+
+The agent now also remembers which runs really ended. A finished run stays away for good, and one line in the log says how many were left out. A run that was cut off, for example by a crash, still comes back after a restart, and its note now says that it may not have finished, so the agent checks what is already done before it goes on. When several runs of the same task were cut off, only the newest one comes back.
+
+Runs from before this update count as finished when the agent wrote something in that chat after them.
+
 ## 0.92.77
 
 Use `/new` in your main chat to start a fresh Claude Code session on the same account or provider. The agent keeps your files and the previous transcript. Only the owner can reset the session. A local command file called `new.md` cannot replace it. If an older launcher is running, restart hoai and send `/new` again. Without the hoai launcher, even in tmux, the agent keeps the current session open and explains how to reset it locally.

@@ -235,7 +235,7 @@ import { ensureAutoHost } from './lib/vault-host-auto.mjs'
 import { createScheduleGrantRuns, holdChannelCardsDuringGrantedRun, requireBoardsTurn, scheduleGrantOf } from './lib/schedule-grant-run.mjs'
 import { createQuietTurns, createServerQuietSwitch, holdChannelCardsDuringQuietTurn, quietCardOf, quietTurnEnabled, voiceQuietCard } from './lib/quiet-turn.mjs'
 import { createPrivateTurnTracker, emailSendBasis, ownerOnlyTurn, PRIVATE_TURN_REFUSAL, PRIVATE_UNTRACKED_TAG, privateActor, privateBeginLine, privateSenderUserId, privateContextPath, privateLifeInherits, privateMarkerPath, privatePriorLife, privateRepeatLine, privateRevokeLine, publishPrivateContext, requireEmailSendTurn, requirePrivateTurn, turnAwarePrivateTurn, voiceDispatchActor } from './lib/private-turn.mjs'
-import { createFireLedger, createPostedButtons, privateFireKey, privateFiresPath, privateEndedLine, privateReplayLine, privateTapCard, privateUnrecordedLine } from './lib/private-turn.mjs'
+import { createFireLedger, createPostedButtons, privateFireKey, privateFiresPath, privateEndedLine, privateReplayLine, privateTapCard, privateUnrecordedLine, scheduledFireOf } from './lib/private-turn.mjs'
 import { createOwnerWakes, isOwnerOnlyTurn, scheduledWakeTaskId } from './lib/private-turn.mjs'
 import {
   AGENT_EMAIL_OUTBOUND_FILES_PATH,
@@ -3439,6 +3439,8 @@ type ChannelMessage = {
   edit?: true
   /** Another agent said it in a room, to the room: it neither gives this agent the turn nor names it. */
   overheard?: boolean
+  /** The delivery's key in the handled record (privateFireKey), for a scheduled fire whose run is over. */
+  fireKey?: string | null
 }
 type CardHolds = {
   scheduleGrant?: ReturnType<typeof scheduleGrantOf>
@@ -3455,9 +3457,10 @@ const waitingCards = new Set<() => unknown>()
 
 /**
  * THE ONE GATE INTO THE SESSION. Every message, edit, tap, spoken question and notice is handed over here and nowhere
- * else (test/session-gate.census.test.ts), so three rules hold for all of them:
+ * else (test/session-gate.census.test.ts), so four rules hold for all of them:
  *
  *   settled       a message the daemon dealt with itself is not handed over (lib/settled-store.ts)
+ *   a run over    a scheduled fire whose run is over is not handed over again (0.92.78): a card is a full prompt
  *   the owner     on the owner's own provider key, nobody else's words are
  *   /new          until the fresh session runs, nothing is: whoever sent it is told to send it again (lib/session-gate.ts)
  *
@@ -3479,6 +3482,12 @@ async function deliverToSession(makeCard: () => ChannelCardParams | null, delive
     asked = true
     const gate = gateAnswer(delivery)
     if (gate === 'settled' || (message && humanMessageEdits.isDeleted(message))) return null
+    if (message?.fireKey && privateFires.runs()(message.fireKey) === 'over') {
+      message.refused = true
+      if (pendingInbounds.get(message.chatId)?.messageId === message.messageId) clearInbound(message.chatId)
+      log(`Scheduled fire not sent again: message ${message.messageId} in chat ${message.chatId} already ran`)
+      return null
+    }
     // Check the running brain and the current peer list after every hold.
     const otherSender = hasProviderBridge(process.env) &&
       (otherAuthor || (isOtherProviderPeer(message?.agentOrigin?.sourceAssistantId, providerPeerIds) ? 'peer' : null))
@@ -13147,7 +13156,7 @@ function onHookPayload(payload: Record<string, unknown>, line?: SpoolLine): void
   // writes the agent's private turn marker (lib/floor-state.mjs findOwnAttachedKey, the third review of c69224fe), and
   // none once that session ended, so the first prompt of the session a /clear starts writes its own (the fourth).
   if (floorEntrySession(liveSessionId, hookEndedSessionId) !== floorEntrySessionWritten) markFloorAttachedIfHolder()
-  if (event.name === 'SessionEnd') privateTurns.end({ at: lineAt, startedAt: line?.startedAt })
+  if (event.name === 'SessionEnd') privateTurns.end({ at: lineAt, startedAt: line?.startedAt, sessionEnded: true })
   // The session that ran a granted scheduled run is gone: the run is over, and what waited is delivered.
   if (event.name === 'SessionEnd') scheduleGrantRuns.end('session ended')
   if (event.name === 'SessionEnd') quietTurns.recheck()
@@ -14205,7 +14214,13 @@ async function pollChat(chatId: string): Promise<void> {
       // history on every boot. This is the one poll where the fetch is FULL
       // (forceFull on isBootPoll), which is why the older rows are in hand at
       // all.
+      //
+      // A scheduled fire that already ran is not among them (feedback 6d1dfdb9):
+      // each one handed back is a full prompt with every hook, and one agent sat
+      // hours behind a run of them. One line here says how many were left out.
       if (isBootPoll) {
+        const runs = privateFires.runs()
+        const firesLeftOut: number[] = []
         const recoveredIds = new Set(
           selectRestartRecoveryIds({
             rows: pollForwardableRows.map((m) => ({
@@ -14214,12 +14229,20 @@ async function pollChat(chatId: string): Promise<void> {
               pendingEmptySystem: isPendingEmptySystem(m),
               sentDateMs: sentDateToMs(m.message.sentDate),
               emailHanded: isExternalEmailSenderType(pollSenderTypeOf(m)) && handedEmails.has(chatId, m.message.id),
+              fire: scheduledFireOf({ senderType: pollSenderTypeOf(m), eventMeta: m.message.eventMeta, messageId: m.message.id }, runs),
             })),
             lastSeen,
             maxForward: MAX_RESTART_RECOVERY_FORWARD,
             nowMs: Date.now(),
+            onFireLeftOut: (id) => firesLeftOut.unshift(id),
           }),
         )
+        if (firesLeftOut.length) {
+          log(
+            `Restart recovery: ${firesLeftOut.length} scheduled fire(s) of chat ${chatId} not sent again: ` +
+              `they already ran, or a newer run of the same task stands for them (ids ${firesLeftOut.join(', ')})`,
+          )
+        }
         if (recoveredIds.size) {
           const already = new Set(newUserMessages.map((m) => m.message.id))
           const recovered = pollForwardableRows.filter(
@@ -14707,6 +14730,7 @@ async function pollChat(chatId: string): Promise<void> {
 
       const pollMessage: ChannelMessage = {
         chatId, messageId: msg.message.id, payload: msg.message, fromHuman: pollFromHuman && pollSenderType === 'user', agentOrigin: pollAgentOrigin,
+        fireKey: privateFireKey({ senderType: pollSenderType, eventMeta: msg.message.eventMeta, messageId: msg.message.id }),
       }
       // An email is never a person's meeting turn, whatever chat it sits in.
       const meetingId = pollIsEmail ? undefined : meetingIdByChatId.get(chatId)
@@ -19395,6 +19419,7 @@ async function forwardStreamInbound(
       const streamMessage: ChannelMessage = {
         chatId, messageId: view.messageId, payload: view.raw, fromHuman: streamFromHuman, agentOrigin: view.agentOrigin,
         overheard: !!view.roomAgent && !inboundAddressesAgent({ text: view.text }),
+        fireKey: privateFireKey({ senderType: isSystem ? 'system' : view.senderKind, eventMeta: view.eventMetaRaw, messageId: view.messageId }),
       }
       const streamActor = privateActor({ senderType: isSystem ? 'system' : view.senderKind, senderUserId: privateSenderUserId(view.raw), agentOrigin: view.agentOrigin, eventMeta: view.eventMetaRaw })
       const streamGrant = scheduleGrantOf({ senderType: isSystem ? 'system' : view.senderKind, eventMeta: view.eventMetaRaw, actingUserId: streamActor, chatId })
@@ -21074,6 +21099,7 @@ function connectWebsocket(): void {
       const wsMessage: ChannelMessage = {
         chatId, messageId, payload, fromHuman: wsFromHuman && wsSenderType === 'user', agentOrigin: wsAgentOrigin,
         overheard: !!wsRoomAgent && !inboundAddressesAgent({ text }),
+        fireKey: privateFireKey({ senderType: wsSenderType, eventMeta: payload?.eventMeta ?? payload?.event_meta, messageId }),
       }
       const wsSenderUserId = wsRoomAgent ? roomAgentUserId(wsRoomAgent) : senderUserIdOf(payload)
       // An email has no human sender, nor has another agent's message, and the

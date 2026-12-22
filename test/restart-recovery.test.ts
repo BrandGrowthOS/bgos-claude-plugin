@@ -269,6 +269,60 @@ test('server.ts skips only mail this session was handed, by the same sender type
   )
 })
 
+// ── A scheduled fire that already ran (feedback 6d1dfdb9, 2026-12-22) ────────
+//
+// The scan takes an agent row for a reply only under a person's row, so an
+// answered wake was never answered here: every restart handed the newest 10
+// back, each a full prompt with every hook, and they filled the cap over
+// whatever a person was still owed. The row now says what the agent's own
+// record knows of the fire (lib/private-turn.mjs createFireLedger runs).
+
+type Fire = NonNullable<FirstPollRow['fire']>
+const wake = (id: number, run: Fire['run'], task: string | null = `task ${id}`) => ({ ...row(id, 'system'), fire: { task, run } })
+
+test('a fire whose run is over does not come back, with or without a reply under it', () => {
+  assert.deepEqual(recover([row(40, 'user'), row(41, 'assistant'), wake(42, 'over'), row(43, 'assistant'), wake(44, 'over')], 44), [])
+})
+
+test('fires that ran do not use up the cap over a question nobody answered', () => {
+  const ran = Array.from({ length: 12 }, (_, i) => [wake(101 + 2 * i, 'over'), row(102 + 2 * i, 'assistant')]).flat()
+  assert.deepEqual(recover([row(100, 'user'), ...ran], 124), [100])
+})
+
+test('a fire recorded before runs were kept is over once the agent wrote after it, and only then', () => {
+  assert.deepEqual(recover([wake(42, 'before'), row(43, 'assistant')], 43), [])
+  assert.deepEqual(recover([row(41, 'assistant'), wake(42, 'before')], 42), [42], 'nothing written since: it may have been cut off')
+})
+
+test('a fire whose run did not end comes back, even under a later reply: that may have answered another one', () => {
+  assert.deepEqual(recover([wake(42, 'open'), wake(43, 'over'), row(44, 'assistant')], 44), [42])
+})
+
+test('a fire the record does not know comes back as before', () => {
+  assert.deepEqual(recover([row(40, 'user'), wake(41, null), row(42, 'assistant')], 42), [40, 41])
+})
+
+test('one task comes back once, as its newest fire, as the server folds the runs an agent missed', () => {
+  const same = [101, 102, 103, 104].map((id) => wake(id, 'open', 'native:7'))
+  assert.deepEqual(recover([...same, wake(105, 'open', 'native:8')], 105), [104, 105])
+  assert.deepEqual(recover([...same, wake(105, 'over', 'native:7')], 105), [], 'it ran since, so the older fires are out of date')
+  assert.deepEqual(recover([...same, wake(105, null, 'native:7')], 104), [], 'the newer one is above the cursor: the delta path hands it over')
+  assert.deepEqual(recover([wake(101, 'open', null), wake(102, 'open', null)], 102), [101, 102], 'a card that names no task is only itself')
+})
+
+test('the fires left out are named once each, for one log line, and only those a restart would have handed back', () => {
+  const left: number[] = []
+  const rows = [{ ...wake(98, 'over'), sentDateMs: ANCIENT }, wake(99, 'over'), row(100, 'user'), wake(101, 'open', 'native:7'), wake(102, 'over', 'native:7'), wake(103, 'over')]
+  selectRestartRecoveryIds({ rows, lastSeen: 102, maxForward: 10, nowMs: NOW, onFireLeftOut: (id) => left.push(id) })
+  assert.deepEqual(left, [102, 101, 99])
+})
+
+test('server.ts asks the record for each row, by the same key a delivery is recorded under', () => {
+  const at = server.indexOf('selectRestartRecoveryIds({')
+  const call = server.slice(at, server.indexOf('nowMs: Date.now()', at))
+  assert.match(call, /fire: scheduledFireOf\(\{ senderType: pollSenderTypeOf\(m\), eventMeta: m\.message\.eventMeta, messageId: m\.message\.id \}, runs\)/)
+})
+
 // ── What the daemon dealt with itself is not in the list at all ──────────────
 
 test('server.ts leaves settled rows out of every list the poll makes: a first read, new rows, a restart', () => {

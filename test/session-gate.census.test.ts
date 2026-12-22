@@ -386,7 +386,7 @@ function cut(...names: string[]): string {
 
 function rig() {
   const names = ['deliverToSession', 'channelNotify', 'turnAway', 'askAnswersResult']
-  const world = { pending: false, provider: false, offline: false, settled: new Set<number>(), deleted: new Set<number>() }
+  const world = { pending: false, provider: false, offline: false, settled: new Set<number>(), deleted: new Set<number>(), over: new Set<string>() }
   const sent: string[] = []
   const told: Array<[string, number | string]> = []
   /** The holds a card waits in behind the gate: a quiet turn, a scheduled run. */
@@ -406,6 +406,7 @@ function rig() {
     isOtherProviderPeer: (id: string | null) => id === '99', hasProviderBridge: () => world.provider,
     humanMessageEdits: { isDeleted: ({ messageId }: { messageId: number }) => world.deleted.has(messageId) },
     settleMessage: (_chat: string, id: number) => { world.settled.add(id) },
+    privateFires: { runs: () => (key: string) => (world.over.has(key) ? 'over' : 'open') },
     sendDaemonText: async (chat: string) => { told.push([chat, 'owner only']) },
     mcp: { notification: async ({ params }: { params: () => { content: string } | null }) => {
       if (waits) await new Promise<void>((resolve) => { chain.push(resolve) })
@@ -456,6 +457,33 @@ test('one function applies the settled check, the deletion, the owner check and 
   }
   assert.ok(world.settled.has(6) && world.settled.has(8), 'a refused message is settled, so no restart hands it over')
   assert.equal(sent.length, 2)
+})
+
+test('a scheduled fire whose run is over is not handed over again, whichever lane brings it, and nobody is told', async () => {
+  const { world, sent, told, waitingCards, deliver } = rig()
+  const wake = (messageId: number, fireKey: string | null) => message(messageId, { fromHuman: false, fireKey })
+  world.over.add('native:ran')
+  const ran = wake(1, 'native:ran')
+  for (const pending of [false, true]) {
+    world.pending = pending
+    await deliver(unbuilt, ran)
+  }
+  assert.equal((ran.message as { refused?: boolean }).refused, true, 'so no reply is waited for')
+  world.pending = false
+  await deliver(card('cut off'), wake(2, 'native:open'))
+  await deliver(card('a person'), message(3, { fireKey: 'owner:3' }))
+  await deliver(card('no key'), wake(4, null))
+  assert.deepEqual(sent, ['cut off', 'a person', 'no key'])
+  assert.deepEqual(told, [])
+  assert.equal(waitingCards.size, 0)
+})
+
+test('every lane that hands a stored message over names the fire it is', () => {
+  for (const lane of ['pollMessage', 'streamMessage', 'wsMessage']) {
+    const at = SERVER.indexOf(`const ${lane}: ChannelMessage = {`)
+    assert.ok(at > 0, lane)
+    assert.match(SERVER.slice(at, SERVER.indexOf('\n      }\n', at)), /fireKey: privateFireKey\(\{/, lane)
+  }
 })
 
 test('two agents that are both starting do not answer each other, and a prompt is answered once', async () => {
