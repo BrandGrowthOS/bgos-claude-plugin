@@ -105,7 +105,7 @@ import { createSkillSaveReporter } from './lib/skill-save.js'
 import { TEACH_WRITE_FIRST, applyOrigins, closingTeachWindows, createCardDeliveries, createTeachWindows, isHumanClick, logOriginsTo, noteSkillToolUse, noteTeachTap, originIdentOf, stampOrigin, teachTapOpens } from './lib/skill-origins.js'
 import { ChangesRpcHandler, normalizeChangesRpc } from './lib/changes-rpc.js'
 import { DoctorRpcHandler, buildDoctorChecks, normalizeDoctorRpc, type DoctorCheck } from './lib/doctor-rpc.ts'
-import { collectChanges, createNodeRunGit, nodeChangesFs } from './lib/git-changes.js'
+import { collectChanges, createNodeRunGit, gitEnv, nodeChangesFs } from './lib/git-changes.js'
 import { SESSION_ID_FILE_NAME, defaultPidAlive, pluginStateDirFor, readBootClock } from './lib/agent-inventory.mjs'
 import { createUnboundFrameRouter, createUnboundNoticeHandler } from './lib/agent-unbound.mjs'
 import { cleanIdentityName, identityFilePath, identityFromMe, takeIdentityNotice, writeAgentIdentity } from './lib/agent-identity.mjs'
@@ -804,6 +804,8 @@ import { serveClaudePause } from './lib/engine-swap-pause.mjs'
 import { defaultPidAlive as swapPidAlive } from './lib/lane-registry.mjs'
 import { claudeSwapAnswer } from './lib/engine-swap-answer.mjs'
 import { engineSwapEnabled } from './lib/engine-swap-files.mjs'
+import { FACTS_LIMIT_MS, buildFacts, gitWork, handledUpTo, writeFacts } from './lib/engine-swap-facts.mjs'
+import { type ChatRow, type HistoryState, blockFor, openHistory, saveHistory } from './lib/engine-swap-history.mjs'
 import { heldBadCheckoutVersion, installedPluginsPath, resolvePendingRestartVersion } from './lib/pending-restart.js'
 import {
   AGENT_STATE_FILE_NAME,
@@ -3025,11 +3027,26 @@ type ChannelCardParams = { content: string; meta?: unknown } & Record<string, un
  * is spelled here and nowhere else (test/schedule-grant-run.test.ts fails a card sent any other way).
  * `quiet` names what the card is to the quiet turn hold (lib/quiet-turn.mjs, 2026-11-11): a card the server stamped for the
  * owner, one that holds nobody's words, or a Stop. A card that names nothing waits while the owner's trusted turn runs.
+ * `message` is the new chat message a card carries: after a move between engines, the first one in a chat takes what
+ * this session missed there in front of it (missedWhileAway).
  */
 function channelNotify(
   build: () => ChannelCardParams | null,
   options: { scheduleGrant?: ReturnType<typeof scheduleGrantOf>; quiet?: ReturnType<typeof quietCardOf> | { carried: true } | { stop: true } | { within: number } | null } = {},
+  message?: { chatId: string; messageId: number },
 ): Promise<void> {
+  const missed = engineHistory && message ? missedWhileAway(engineHistory, message.chatId) : null
+  if (missed) {
+    const withMissed = (): ChannelCardParams | null => {
+      // It may have been deleted during the read below.
+      const card = humanMessageEdits.isDeleted(message!) ? null : build()
+      return card && missed.inFrontOf(card)
+    }
+    // Every message of the chat waits for the one read, so they still go out in order.
+    return missed.ready
+      .then(() => channelNotify(withMissed, options))
+      .catch((error) => { missed.notSent(); throw error })
+  }
   return mcp.notification({
     method: 'notifications/claude/channel',
     params: build,
@@ -10140,6 +10157,180 @@ const swapDir = AUTH.mode === 'pairing' && engineSwapEnabled(process.env) ? agen
 const swapGeneration = swapDir ? { pid: process.pid, bootId: crypto.randomUUID() } : null
 let recordEngineAnswer: ReturnType<typeof claudeSwapAnswer> = null
 
+// The agent's two engines hand each other the chat (lib/engine-swap-history.mjs) and the work (lib/engine-swap-facts.mjs).
+// All of it rests on swapDir, so with the switch off nothing is read, written or added.
+/** Where this session reads on since the owner moved the agent back here. Null when there was no move. */
+let engineHistory: HistoryState | null = null
+
+/** Asked at every arm, before anything is read or handed over. */
+function openEngineHistory(): void {
+  engineHistory = swapDir ? openHistory(swapDir, recordEngineAnswer?.launch ?? null) : null
+  if (!engineHistory) return
+  for (const chatId of [...chatLastSeen.keys()]) adoptChatCursor(chatId, engineHistory.handledUpTo)
+}
+
+/** Nothing up to here reaches this session: the other engine finished it. */
+function deliveryFloor(): number {
+  return engineHistory?.handledUpTo ?? 0
+}
+
+const missedReads = new Map<string, Promise<ChatRow[] | null>>()
+
+/** One read per chat, whoever asks meanwhile. Null when it fails, and the chat's next message asks again. */
+function readMissed(state: HistoryState, chatId: string): Promise<ChatRow[] | null> {
+  const reading = missedReads.get(chatId)
+  if (reading) return reading
+  const since = state.awaySince ?? 0
+  if (since >= state.handledUpTo) return Promise.resolve([])
+  const read = withDeadline(
+    bgosGet(buildOlderPagePath({ chatId, userId: USER_ID, lastSeen: since, beforeId: state.handledUpTo + 1 }), {
+      conditional: false,
+      callerAssistantId: ASSISTANT_ID,
+    }) as Promise<ChatHistoryResponse>,
+    { timeoutMs: FACTS_LIMIT_MS, label: `the messages of chat ${chatId} from the other engine`, log },
+  )
+    .then((page) => (isDeadlineExceeded(page) ? null : page.messages.map(chatRowOf)))
+    .catch(() => null)
+    .finally(() => missedReads.delete(chatId))
+  missedReads.set(chatId, read)
+  return read
+}
+
+function chatRowOf(m: ChatMessage): ChatRow {
+  const type = pollSenderTypeOf(m)
+  return {
+    ...m.message,
+    senderAssistantId: m.message.senderAssistantId ?? m.message.sender_assistant_id,
+    senderType: type === 'user' || type === 'system' ? null : type,
+    agentOrigin: pollAgentOriginOf(m),
+    peerConversationId: pollPeerConversationIdOf(m),
+  }
+}
+
+/**
+ * What this session missed in a chat, for channelNotify: it goes in front of the first message there, once, as the
+ * same delivery. The owner's and the agent's own words only, so the turn it opens stays whose it was.
+ */
+function missedWhileAway(state: HistoryState, chatId: string) {
+  const id = Number(chatId)
+  if (state.primed.includes(id)) return null
+  let rows: ChatRow[] | null = null
+  let told = false
+  const save = (): void => {
+    try {
+      saveHistory(swapDir!, state)
+    } catch (err) {
+      log(`engine swap: could not note what chat ${chatId} was told: ${err}`)
+    }
+  }
+  return {
+    ready: readMissed(state, chatId).then((found) => { rows = found }),
+    inFrontOf(card: ChannelCardParams): ChannelCardParams {
+      if (rows === null || state.primed.includes(id)) return card
+      const block = blockFor(state, { chatId: id, ownerUserId: USER_ID, assistantId: Number(ASSISTANT_ID), from: 'codex' }, rows)
+      told = true
+      save()
+      if (block === null) return card
+      const content = `${block}\n\n${card.content}`
+      privateTurns.rekeyCard(card.content, content)
+      return { ...card, content }
+    },
+    notSent(): void {
+      if (!told) return
+      state.primed = state.primed.filter((one) => one !== id)
+      save()
+    },
+  }
+}
+
+/** A wake is stored empty and gets its body right after. Older than this, it never will. */
+const WAKE_BODY_MS = 2 * 60_000
+
+/**
+ * The messages up to `top` this session was never given: a push the socket missed, an email whose files never came, a
+ * wake without its body. Asked at a pause only, where nothing here looks again. Like readWhatWaits it never names the
+ * agent, which the backend takes for a handoff, and leaves groups and meetings out.
+ */
+async function neverGiven(top: number): Promise<number[]> {
+  const readTo = (chatId: string): number =>
+    Math.max(deliveryFloor(), chatReadFloor.get(chatId) ?? chatLastSeen.get(chatId) ?? 0)
+  const chats = monitoredChatIds.filter((chatId) =>
+    !groupChatIds.has(chatId) && !meetingIdByChatId.has(chatId) && readTo(chatId) > 0 && readTo(chatId) < top)
+  // A live message moved these past rows no read returned: they go first, and one that cannot be read holds that gap.
+  const unsure = new Set(chats.filter((chatId) => chatReadFloor.has(chatId)))
+  const queue = [...unsure, ...chats.filter((chatId) => !unsure.has(chatId))]
+  const found: number[] = []
+  const readNext = async (): Promise<void> => {
+    for (let chatId = queue.shift(); chatId !== undefined; chatId = queue.shift()) {
+      try {
+        const page = (await bgosGet(
+          buildOlderPagePath({ chatId, userId: USER_ID, lastSeen: readTo(chatId), beforeId: top + 1 }),
+          { conditional: false },
+        )) as ChatHistoryResponse
+        for (const m of page.messages) {
+          const messageId = m.message.id
+          if (forwardedMessageIds.has(messageId) || deliveryProof.isSettled(messageId) || humanMessageEdits.isDeleted({ chatId, messageId })) continue
+          const bodyDue = isPendingEmptySystem(m) && (sentDateToMs(m.message.sentDate) ?? 0) > Date.now() - WAKE_BODY_MS
+          if (bodyDue || isOwedRow(m.message as Parameters<typeof isOwedRow>[0], pollAgentOriginOf(m), { assistantId: ASSISTANT_ID, ownerWordAwaited: false })) {
+            found.push(messageId)
+          }
+        }
+        if (!pageMayHaveOlderRows({ rowCount: page.messages.length, hasMore: page.hasMore, limit: CHAT_OLDER_PAGE_LIMIT })) unsure.delete(chatId)
+      } catch {
+        // Said by what stays in `unsure`.
+      }
+    }
+  }
+  await withDeadline(Promise.all(Array.from({ length: 4 }, readNext)), { timeoutMs: FACTS_LIMIT_MS, label: 'the unread messages at a pause', log })
+  queue.length = 0
+  return [...found, ...[...unsure].map((chatId) => readTo(chatId) + 1)]
+}
+
+let factsWritten: Promise<void> = Promise.resolve()
+
+/** What the other engine needs if the owner moves the agent: after each turn, and once more while paused. In order. */
+function leaveSwapFacts(paused = false): Promise<void> {
+  if (!swapDir || !lockHeld) return factsWritten
+  factsWritten = factsWritten
+    .then(() => writeSwapFacts(swapDir, paused))
+    .catch((err) => log(`engine swap: could not write what the agent leaves: ${err}`))
+  return factsWritten
+}
+
+async function writeSwapFacts(dir: string, paused: boolean): Promise<void> {
+  const finished = (): number[] => [...chatLastSeen.values(), engineHistory?.handledUpTo ?? 0]
+  const [work, taskTitle, unread] = await Promise.all([
+    gitWork({ cwd: CHANGES_WORKDIR, run: createNodeRunGit(), env: gitEnv(process.env, process.platform) }),
+    openMissionTitle(),
+    paused ? neverGiven(Math.max(0, ...finished())) : [],
+  ])
+  if (!lockHeld) return
+  const waiting = [...pendingInbounds.values()].flatMap((inbound) => inbound.waitingIds ?? [inbound.messageId])
+  const frames = [...heldLiveFrames.values()].flat().map((frame) => Number(frame?.messageId ?? frame?.message_id))
+  const mark = handledUpTo({ finished: finished(), held: [...waiting, ...frames, ...unread] })
+  // Nothing was ever handled here. The Helper says so instead of guessing.
+  if (mark === null) return
+  writeFacts(dir, buildFacts({
+    assistantId: Number(ASSISTANT_ID),
+    engine: 'claude-code',
+    sessionId: liveSessionId ?? '',
+    taskTitle,
+    ...work,
+    openQuestions: askTracker.openQuestions((chatId) => mainChatIds.includes(chatId) && !chatOwnership.isOthers(chatId)),
+    handledUpTo: mark,
+  }))
+}
+
+/** The open mission of the owner's main chat. */
+async function openMissionTitle(): Promise<string> {
+  const path = buildMissionActivePath(ASSISTANT_ID)
+  if (!path.ok) return ''
+  const answer = await withDeadline(bgosGetCachedOn304(path.path) as Promise<{ mission?: MissionSnapshot | null } | null>, {
+    timeoutMs: FACTS_LIMIT_MS, label: 'the open mission', log,
+  }).catch(() => null)
+  return isDeadlineExceeded(answer) ? '' : (answer?.mission?.title ?? '')
+}
+
 // Outbound email files, final pre push fix: this daemon's own Claude and HOAI folders wherever they were moved, which
 // the name patterns (~/.claude*, ~/.bgos-*) cannot see: the resolved CLAUDE_CONFIG_DIR, the plugin state folder as
 // agent-inventory resolves it (BGOS_PLUGIN_STATE_DIR trimmed, else ~/.bgos-plugin-state) and as the cursor store does
@@ -10526,6 +10717,9 @@ interface PendingInbound {
   ownerInbound: boolean
   // A liveness probe went out for THIS message: the ladder asks once per pending message (deafSessionAction).
   probed: boolean
+  // The messages of this chat that wait for an answer, the newest one included, each id once: what the agent leaves for
+  // its other engine stays below the oldest (writeSwapFacts).
+  waitingIds?: number[]
   // Set when a voice reply to this message timed out (the reply tool): the reminder clock runs from here, so a lost
   // reply is reminded again. `ts` stays the arrival time, which the reminder words and the status read.
   remindFromTs?: number
@@ -10724,9 +10918,15 @@ function recordInbound(
     return
   }
   const existing = pendingInbounds.get(chatId)
-  if (existing && existing.messageId >= messageId) return
+  const waitingIds = existing?.waitingIds ?? (existing ? [existing.messageId] : [])
+  if (existing && existing.messageId >= messageId) {
+    // An older message that owes a reply, learnt of after a newer one, waits too; the reminder stays the newest
+    // message's.
+    if (!waitingIds.includes(messageId)) existing.waitingIds = [...waitingIds, messageId]
+    return
+  }
   const ownerInbound = typeof actingUserId === 'string' && actingUserId !== '' && actingUserId === USER_ID
-  pendingInbounds.set(chatId, { messageId, ts: Date.now(), firstTs: existing?.firstTs ?? Date.now(), reminded: false, ownerInbound, probed: false })
+  pendingInbounds.set(chatId, { messageId, ts: Date.now(), firstTs: existing?.firstTs ?? Date.now(), reminded: false, ownerInbound, probed: false, waitingIds: [...waitingIds, messageId] })
 }
 
 function clearInbound(chatId: string | undefined): void {
@@ -12592,6 +12792,7 @@ function onHookPayload(payload: Record<string, unknown>, line?: SpoolLine): void
     hookLineAt = null
     hookLineStartedAt = undefined
   }
+  if (event.name === 'Stop') void leaveSwapFacts()
   // A turn starting or ending is exactly what the watcher's safe moment reads,
   // so it is published now rather than on the next tick.
   agentStatePublisher.tick()
@@ -13326,6 +13527,7 @@ async function pollChat(chatId: string): Promise<void> {
   // owedFrom only.) Under the cursor when a live message moved it past rows no
   // read has returned: see chatReadFloor.
   const lastSeen = chatReadFloor.get(chatId) ?? chatLastSeen.get(chatId) ?? 0
+  const floor = deliveryFloor()
   // Taken before the fetch for the reason the cursor is: see chatBehindSocket.
   const startedAtEpoch = socketEpoch
   const editReadGeneration = humanMessageEdits.readGeneration
@@ -13458,7 +13660,7 @@ async function pollChat(chatId: string): Promise<void> {
     // Folding a pending frame here would hide which version the read returned.
     const maxId = ordered[ordered.length - 1]!.message.id
     const pollForwardableRows = ordered.filter((m) =>
-      !humanMessageEdits.isDeleted({ chatId, messageId: m.message.id }) && shouldForwardPollMessage(m.message, ASSISTANT_ID),
+      m.message.id > floor && !humanMessageEdits.isDeleted({ chatId, messageId: m.message.id }) && shouldForwardPollMessage(m.message, ASSISTANT_ID),
     )
 
     let newUserMessages: ChatMessage[]
@@ -13917,6 +14119,7 @@ async function pollChat(chatId: string): Promise<void> {
     // Group threads: the backlog rows of a group this read finds, handed to its lane as ONE turn after the loop.
     const groupPollBacklog: GroupDelivery[] = []
     for (const { row: msg, edit } of deliveries) {
+      if (msg.message.id <= floor) continue
       if (humanMessageEdits.isDeleted({ chatId, messageId: msg.message.id })) continue
       if (edit) {
         const view = viewStreamMessage({ seq: 0, kind: 'message_edited', chatId: Number(chatId), messageId: msg.message.id, payload: msg as unknown as Record<string, unknown> }, ASSISTANT_ID)
@@ -14102,7 +14305,7 @@ async function pollChat(chatId: string): Promise<void> {
         const meetingHandoff = trackMessageOperation(() => channelNotify(() => {
           card.content += privateTurns.noteUntracked({ chatId })
           return card
-        }, { quiet: { within: 150_000 } }))
+        }, { quiet: { within: 150_000 } }, { chatId, messageId: msg.message.id }))
         humanMessageEdits.rememberOriginal(
           viewStreamMessage({ seq: 0, kind: 'message_new', chatId: Number(chatId), messageId: msg.message.id, payload: msg as unknown as Record<string, unknown> }, ASSISTANT_ID),
           meetingHandoff, card.meta,
@@ -14298,7 +14501,7 @@ async function pollChat(chatId: string): Promise<void> {
             !isSlashCommand && !pollIsEmail ? pollEventMeta : null,
             interrupted ? STEER_INTERRUPTED_META : null,
           ),
-        }), { scheduleGrant: pollGrant, quiet: steerPlan ? { stop: true } : quietCardOf({ ownerUserId: USER_ID, actingUserId: pollActor, senderType: pollSenderType, chatId }) })))
+        }), { scheduleGrant: pollGrant, quiet: steerPlan ? { stop: true } : quietCardOf({ ownerUserId: USER_ID, actingUserId: pollActor, senderType: pollSenderType, chatId }) }, { chatId, messageId: msg.message.id })))
       if (!isSlashCommand) humanMessageEdits.rememberOriginal(
         viewStreamMessage({ seq: 0, kind: 'message_new', chatId: Number(chatId), messageId: msg.message.id, payload: msg as unknown as Record<string, unknown> }, ASSISTANT_ID),
         humanHandoff,
@@ -18513,7 +18716,7 @@ async function forwardStreamInbound(
               streamEventMeta,
               interrupted ? STEER_INTERRUPTED_META : null,
             ),
-          }), { scheduleGrant: streamGrant, quiet: steerPlan ? { stop: true } : quietCardOf({ ownerUserId: USER_ID, actingUserId: streamActor, senderType: isSystem ? 'system' : view.senderKind, chatId }) })),
+          }), { scheduleGrant: streamGrant, quiet: steerPlan ? { stop: true } : quietCardOf({ ownerUserId: USER_ID, actingUserId: streamActor, senderType: isSystem ? 'system' : view.senderKind, chatId }) }, { chatId, messageId: view.messageId })),
       )
       if (!isSlash) humanMessageEdits.rememberOriginal(view, humanHandoff)
       await humanHandoff
@@ -18867,6 +19070,7 @@ async function applyStreamMessage(
 ): Promise<void> {
   const rawView = viewStreamMessage(update, ASSISTANT_ID)
   if (!rawView || !rawView.chatId || humanMessageEdits.isDeleted(rawView)) return
+  if (rawView.messageId <= deliveryFloor()) return
   const view = rawView
   const chatId = view.chatId
   if (cls !== 'message_new' && humanMessageEdits.has(view)) {
@@ -19979,6 +20183,7 @@ function connectWebsocket(): void {
       if (!Number.isFinite(messageId)) return
       if (forwardedMessageIds.has(messageId)) return
       const initialView = viewStreamMessage({ seq: 0, kind: 'message_new', chatId: null, messageId, payload }, ASSISTANT_ID)
+      if (messageId <= deliveryFloor()) return
       if (initialView && humanMessageEdits.isDeleted(initialView)) return
       if (initialView && humanMessageEdits.requiresOriginalRead(initialView)) {
         void trackMessageOperation(async () => {
@@ -20200,7 +20405,7 @@ function connectWebsocket(): void {
         const meetingHandoff = trackMessageOperation(() => channelNotify(() => {
           card.content += privateTurns.noteUntracked({ chatId })
           return card
-        }, { quiet: { within: 150_000 } }))
+        }, { quiet: { within: 150_000 } }, { chatId, messageId }))
         humanMessageEdits.rememberOriginal(
           viewStreamMessage({ seq: 0, kind: 'message_new', chatId: null, messageId, payload }, ASSISTANT_ID),
           meetingHandoff, card.meta,
@@ -20328,7 +20533,7 @@ function connectWebsocket(): void {
             !isWsSlashCommand && !wsIsEmail ? wsEventMeta : null,
             interrupted ? STEER_INTERRUPTED_META : null,
           ),
-        }), { scheduleGrant: wsGrant, quiet: steerPlan ? { stop: true } : quietCardOf({ ownerUserId: USER_ID, actingUserId: wsActor, senderType: wsSenderType, chatId }) })))
+        }), { scheduleGrant: wsGrant, quiet: steerPlan ? { stop: true } : quietCardOf({ ownerUserId: USER_ID, actingUserId: wsActor, senderType: wsSenderType, chatId }) }, { chatId, messageId })))
       if (!isWsSlashCommand) humanMessageEdits.rememberOriginal(
         viewStreamMessage({ seq: 0, kind: 'message_new', chatId: null, messageId, payload }, ASSISTANT_ID),
         humanHandoff,
@@ -20666,7 +20871,7 @@ function connectWebsocket(): void {
         const meetingHandoff = trackMessageOperation(() => channelNotify(() => {
           card.content += privateTurns.noteUntracked({ chatId })
           return card
-        }, { quiet: { within: 150_000 } }))
+        }, { quiet: { within: 150_000 } }, { chatId, messageId }))
         if (senderId == null) humanMessageEdits.rememberOriginal(
           viewStreamMessage({ seq: 0, kind: 'message_new', chatId: null, messageId, payload }, ASSISTANT_ID),
           meetingHandoff, card.meta,
@@ -21677,7 +21882,8 @@ async function main(): Promise<void> {
       session: () => liveSessionId, active: () => lockHeld && channelArmed && !shuttingDown,
       busy: () => updateRequestedDrain || hookTurnLive || hookTurn.carried.size > 0 || pendingInbounds.size > 0 ||
         pendingPermissions.size > 0 || messageActivity.activeOperations > 0 || liveThreadWork(laneWork, asideForks) > 0,
-      drain: (enabled: boolean) => { swapRequestedDrain = enabled; applyDeliveryDrain() }, alive: swapPidAlive })
+      drain: (enabled: boolean) => { swapRequestedDrain = enabled; applyDeliveryDrain() }, alive: swapPidAlive,
+      facts: () => leaveSwapFacts(true) })
     setInterval(serve, 250).unref()
   }
   setInterval(() => { agentStatePublisher.tick(); publishBrowserPrivateTurn() }, AGENT_STATE_TICK_MS).unref()
@@ -22104,6 +22310,7 @@ async function main(): Promise<void> {
       resumeLockRecheck()
       return
     }
+    openEngineHistory()
     if (deliveryLoopsStarted) {
       await phase('re-discover chats', () => discoverChats())
       // Catch the cursor file up BEFORE the first poll of the new spell. While
@@ -22193,6 +22400,7 @@ async function main(): Promise<void> {
       channelEverArmed = true
       resetDeliveryProof()
       startHookIntakeIfHolder()
+      void leaveSwapFacts()
       handleUnboundBeforeArm()
       reconcilePendingThreads('re-armed')
       void runVaultAutoHost('armed')
@@ -22299,6 +22507,11 @@ async function main(): Promise<void> {
     // down, 5 min while it is healthy).
     await phase('discover chats', () => discoverChats())
     log(`Monitoring ${monitoredChatIds.length} chat(s)`)
+    // After a move, a chat this engine never read starts where the other one stopped. A group the agent joins later
+    // keeps its own first read, which caps the history it hands over.
+    if (engineHistory) {
+      for (const chatId of monitoredChatIds) if (!chatLastSeen.has(chatId)) adoptChatCursor(chatId, engineHistory.handledUpTo)
+    }
     // The boot sweep stays awaited too, and deliberately so: cursor persistence
     // below must NOT begin until it finishes. A partial sweep flushed to disk
     // would leave the next boot with a cursor file and the first-run backlog
@@ -23083,6 +23296,8 @@ async function main(): Promise<void> {
     // Last, with the lock proven ours one line above: start draining this
     // session's hook spool. Only the holder consumes (see the guard inside).
     startHookIntakeIfHolder()
+    // The owner may move the agent before its first turn here.
+    void leaveSwapFacts()
     handleUnboundBeforeArm()
     // The first connect after a boot came before this arm: run what waits.
     reconcilePendingThreads('armed')

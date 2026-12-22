@@ -94,6 +94,15 @@ test('a partial answer is not complete; the rest completes it', () => {
   assert.equal(tracker.isComplete('ask-1'), true)
 })
 
+test('the open questions are the words of the unanswered ones, in the chats asked for', () => {
+  const tracker = new AskTracker({ filePath: null })
+  tracker.register(group({ ids: [5, 6] }))
+  tracker.register(group({ askId: 'ask-2', chatId: '88', ids: [7] }))
+  tracker.record(5, { freeText: 'a private answer' })
+  assert.deepEqual(tracker.openQuestions((chatId) => chatId === '77'), ['Question 2?'])
+  assert.deepEqual(tracker.openQuestions(() => true), ['Question 2?', 'Question 1?'])
+})
+
 test('skip all completes with every question skipped', () => {
   const tracker = new AskTracker({ filePath: null })
   tracker.register(group({ ids: [8, 9] }))

@@ -894,6 +894,13 @@ export class AskTracker {
     return [...this.asks.values()]
   }
 
+  /** The words of every question still unanswered in these chats. Never an answer, so they may leave the session. */
+  openQuestions(inChat: (chatId: string) => boolean): string[] {
+    return this.pending()
+      .filter((ask) => inChat(ask.chatId))
+      .flatMap((ask) => ask.questions.filter((question) => !ask.answers[question.messageId]).map((question) => question.text))
+  }
+
   /** The message ids of every pending question (for the poll's transition pass). */
   trackedMessageIds(): Set<number> {
     return new Set(this.byMessage.keys())

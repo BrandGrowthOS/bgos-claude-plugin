@@ -100,6 +100,7 @@ describe('when a message has waited too long', () => {
     p.noteSettled(52)
     clock.now += 2 * GRACE
     assert.equal(p.stuck(), null)
+    assert.deepEqual([51, 52, 53].map((id) => p.isSettled(id)), [true, true, false])
   })
 
   test('a row that is not owed is never waited on, and its id does not clear an older one', () => {
