@@ -16,7 +16,7 @@ import { readFileSync } from 'node:fs'
 import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { requestOwnerReset } from '../lib/owner-reset.ts'
+import { ownerResets } from '../lib/owner-reset.ts'
 
 import {
   EXIT_ALREADY_SUPERVISED,
@@ -356,7 +356,27 @@ class FakeChild extends EventEmitter {
   }
 }
 
-function loopHarness(opts: { markerBudgetUsed?: number[]; now?: () => number; keepMarker?: boolean } = {}) {
+const TAKEN_PATH = `${POSIX_HOME}/.bgos-agent/871/restart-requested.taken.json`
+
+/** The owner's /new, asked by the daemon's own code over the launcher's files. */
+function askNew(files: Map<string, string>, messageId: number) {
+  const now = Date.now()
+  const resets = ownerResets({
+    home: POSIX_HOME, assistantId: '871', sessionId: null,
+    alive: pid => pid === process.pid,
+    read: path => files.get(path) ?? null,
+    write: (path, body) => !!files.set(path, body),
+    remove: path => files.delete(path),
+  })
+  return { resets, outcome: resets.request({ chatId: '501', messageId, sentDate: now, now }) }
+}
+
+function loopHarness(opts: {
+  markerBudgetUsed?: number[]
+  now?: () => number
+  keepMarker?: boolean
+  removeMarker?: (files: Map<string, string>) => boolean
+} = {}) {
   const files = new Map<string, string>()
   const spawns: FakeChild[] = []
   const prints: string[] = []
@@ -383,7 +403,10 @@ function loopHarness(opts: { markerBudgetUsed?: number[]; now?: () => number; ke
         files.set(p, content)
         return true
       },
-      removeFile: (p: string) => { if (p !== MARKER_PATH || !opts.keepMarker) files.delete(p) },
+      removeFile: (p: string) => {
+        if (p === MARKER_PATH && opts.removeMarker) return opts.removeMarker(files)
+        if (p !== MARKER_PATH || !opts.keepMarker) files.delete(p)
+      },
       pollMs: 5,
       print: (line: string) => prints.push(line),
       // Deterministic pins; hasExpect:false keeps the direct claude spawn so the
@@ -506,14 +529,7 @@ test('one ordinary update and three /new requests in an hour start five children
     await waitUntil(() => h.spawns.length === 2, 'update')
     for (let i = 0; i < 3; i++) {
       const previous = h.files.get(SESSION_ID_PATH)
-      const now = Date.now()
-      assert.equal(requestOwnerReset({
-        home: POSIX_HOME, assistantId: '871', chatId: '501', messageId: 1000 + i, sentDate: now, now,
-        alive: pid => pid === process.pid,
-        read: path => h.files.get(path) ?? null,
-        write: (path, body) => !!h.files.set(path, body),
-        remove: path => h.files.delete(path),
-      }), 'restarting')
+      assert.equal(askNew(h.files, 1000 + i).outcome, 'restarting')
       const pin = h.files.get(SESSION_ID_PATH)
       assert.notEqual(pin, previous)
       await waitUntil(() => h.spawns.length === i + 3, 'owner reset')
@@ -524,6 +540,76 @@ test('one ordinary update and three /new requests in an hour start five children
     h.spawns.at(-1)!.exit(0)
     await done
   }
+})
+
+test('/new is on disk as waiting or taken until the old claude has exited', async () => {
+  const h = loopHarness()
+  const done = h.run(BASE_ARGS)
+  await waitUntil(() => h.spawns.length === 1, 'first spawn')
+  const old = h.spawns[0]!
+  let end = () => {}
+  old.kill = () => { end = () => old.exit(0); return true } // a claude that takes its time
+  const { resets } = askNew(h.files, 1000)
+  assert.equal(resets.stage(), 'waiting')
+  await waitUntil(() => !h.files.has(MARKER_PATH), 'marker taken')
+  assert.equal(resets.stage(), 'taken')
+  assert.equal(h.spawns.length, 1)
+  end()
+  await waitUntil(() => h.spawns.length === 2, 'fresh session')
+  assert.equal(resets.stage(), 'gone')
+  h.spawns[1]!.exit(0)
+  await done
+})
+
+test('/new called off while the old claude was ending resumes the old session', async () => {
+  const h = loopHarness()
+  const done = h.run(BASE_ARGS)
+  await waitUntil(() => h.spawns.length === 1, 'first spawn')
+  const old = h.spawns[0]!
+  let end = () => {}
+  old.kill = () => { end = () => old.exit(0); return true }
+  const pinned = h.files.get(SESSION_ID_PATH)!
+  h.files.set(sessionTranscriptPath(POSIX_HOME, '/agents/athena', pinned), '{}')
+  const { resets } = askNew(h.files, 1000)
+  await waitUntil(() => resets.stage() === 'taken', 'marker taken')
+  assert.equal(resets.cancel(resets.handoff()!), true)
+  end()
+  await waitUntil(() => h.spawns.length === 2, 'relaunch')
+  assert.deepEqual(h.spawns[1]!.args, [...BASE_ARGS, '--resume', pinned])
+  assert.equal(h.files.get(SESSION_ID_PATH), pinned)
+  h.spawns[1]!.exit(0)
+  await done
+})
+
+test('/new called off in the moment the launcher reads it ends nobody', async () => {
+  const lost: string[] = []
+  const h = loopHarness({ removeMarker: (files) => {
+    if (!files.has(MARKER_PATH)) return true
+    // The daemon's own delete got there first.
+    files.delete(MARKER_PATH)
+    lost.push(MARKER_PATH)
+    return false
+  } })
+  const done = h.run(BASE_ARGS)
+  await waitUntil(() => h.spawns.length === 1, 'first spawn')
+  const { resets } = askNew(h.files, 1000)
+  await waitUntil(() => lost.length === 1, 'marker read')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(h.spawns[0]!.killedWith, null)
+  assert.equal(h.spawns.length, 1)
+  assert.equal(resets.stage(), 'gone', 'nothing is left that a later launch could take')
+  h.spawns[0]!.exit(0)
+  await done
+})
+
+test('a launch clears a /new the last launcher left half done', async () => {
+  const h = loopHarness()
+  h.files.set(TAKEN_PATH, JSON.stringify({ reason: 'owner_reset' }))
+  const done = h.run(BASE_ARGS)
+  await waitUntil(() => h.spawns.length === 1, 'first spawn')
+  assert.equal(h.files.has(TAKEN_PATH), false)
+  h.spawns[0]!.exit(0)
+  await done
 })
 
 test('/new cannot loop if its marker cannot be consumed', async () => {

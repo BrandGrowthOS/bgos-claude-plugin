@@ -283,6 +283,7 @@ import {
 import {
   LatestSerialRunner,
   catalogForCapabilities,
+  isDaemonHandledCommand,
   isSlashCommandPayload,
   mergeSlashCommandCatalog,
   parseSlashCommandMarkdown,
@@ -295,7 +296,8 @@ import {
   type SlashCommandEntry,
   type SlashCommandRoute,
 } from './lib/slash-catalog.js'
-import { ownerResetFloors, requestOwnerReset } from './lib/owner-reset.js'
+import { ownerResets, RESET_REPLIES, RESET_WAIT_SECONDS, type ResetHandoff, type ResetOutcome } from './lib/owner-reset.js'
+import { daemonReplyFilePath, openDaemonReplyStore } from './lib/daemon-reply-store.js'
 import {
   RestingWatcher,
   resolveRestingTick,
@@ -2651,8 +2653,12 @@ function fmtPct(pct: number | null): string {
 }
 
 /** A direct answer without model involvement. In a peer side thread, reply
- * to the original message so the backend can resolve the peer's wait. */
-async function sendDaemonText(chatId: string, text: string, replyToId?: number): Promise<void> {
+ * to the original message so the backend can resolve the peer's wait.
+ * `settles`: this text is the whole answer to somebody's message, so the
+ * message must not come back after a restart. Anything else the daemon says
+ * answers no question (lib/daemon-reply-store.ts). */
+async function sendDaemonText(chatId: string, text: string, replyToId?: number, settles = false): Promise<void> {
+  if (!settles) daemonReplies.note(chatId, text)
   const result = await bgosPost('send-message', {
     chatId: Number(chatId),
     assistantId: Number(ASSISTANT_ID),
@@ -2675,6 +2681,7 @@ async function sendDaemonText(chatId: string, text: string, replyToId?: number):
  *  would leave the owner's command row waiting for ever and the sweep would
  *  flag a healthy agent. */
 async function sendConnectionNotice(chatId: string, text: string): Promise<void> {
+  daemonReplies.note(chatId, text)
   await bgosPost('send-message', markConnectionText({
     chatId: Number(chatId),
     assistantId: Number(ASSISTANT_ID),
@@ -2696,67 +2703,195 @@ async function tmuxTargetAlive(t: TmuxTarget): Promise<boolean> {
   }
 }
 
-// Leave follow-ups for the new session between the marker write and the
-// launcher's next poll. A stopped launcher must not hold delivery forever.
-let resetPendingUntil = 0
+// /new: one saved verdict per command, and a handoff that is confirmed, never
+// assumed (lib/owner-reset.ts has both rules). While a command is undecided,
+// or its fresh session has not started, this session is handed nothing.
+const ownerReset = ownerResets({
+  home: homedir(),
+  assistantId: ASSISTANT_ID,
+  sessionId: process.env.CLAUDE_CODE_SESSION_ID?.trim() || null,
+  alive: defaultPidAlive,
+  read: readTextOrNull,
+  write: writeTextAtomic,
+  remove: (path) => {
+    try {
+      unlinkSync(path)
+      return true
+    } catch {
+      return false
+    }
+  },
+})
+/** The variable is for tests, which cannot wait two minutes. */
+const RESET_WAIT_TICKS = Number(process.env.BGOS_NEW_WAIT_SECONDS) || RESET_WAIT_SECONDS
+/** Inbox reads, a second apart, before a chat it does not list is refused. */
+const RESET_LOOKUPS = 3
+interface ResetCommand {
+  chatId: string
+  messageId: number
+  kind: 'owner_reset' | 'reset_refused'
+  sentDate: unknown
+  lookups?: number
+  unsaved?: boolean
+}
 let resetFloors = new Map<string, number>()
-let deferredReset: { chatId: string; messageId: number; kind: 'owner_reset' | 'reset_refused'; sentDate: unknown } | null = null
+/** The command that waits for the arm, for its chat's inbox read, or for the disk. */
+let deferredReset: ResetCommand | null = null
+/** The accepted command whose fresh session has not started. */
+let resetHandoff: ResetHandoff | null = null
+let resetWait = { stage: '', ticks: 0 }
+let resetTimer: ReturnType<typeof setInterval> | null = null
+let resetTicking = false
+/** Socket frames that came in meanwhile. No poll covers a chat the inbox does not list. */
+const resetHeldFrames: Array<() => void> = []
+
 function ownerResetPending(): boolean {
-  return deferredReset !== null || Date.now() < resetPendingUntil
+  return deferredReset !== null || resetHandoff !== null
 }
 
-// Both the boot poll and the first stream catch-up precede the final lock
-// refresh. Neither can await the arm it is part of. Resume the command first,
-// synchronously behind that gate, before a live frame can pass it.
-function resumeBootReset(): void {
-  if (!deferredReset || !channelArmed || !lockHeld || updateDrainMode) return
-  const { chatId, messageId, kind, sentDate } = deferredReset
-  deferredReset = null
+function resetAuthority(): boolean {
+  return channelArmed && lockHeld && !updateDrainMode
+}
+
+/** Chat history can omit the group context, so /new needs a positive main chat
+ *  match as well as the route's author proof. A chat no inbox read has listed
+ *  is unknown, which says nothing about who wrote in it. */
+function resetChatKind(chatId: string): 'main' | 'other' | 'unknown' {
+  if (chatOwnership.isOthers(chatId) || groupChatIds.has(chatId) || meetingChatIds.has(chatId) || peerSideThreadChats.has(chatId)) return 'other'
+  return mainChatIds.includes(chatId) ? 'main' : 'unknown'
+}
+
+/** Decide the command and save the verdict. 'unsaved': it is still undecided. */
+function judgeReset({ chatId, messageId, kind, sentDate }: ResetCommand): ResetOutcome | 'refused' | 'unknown_chat' {
+  if (ownerReset.settled(chatId, messageId)) return 'duplicate'
+  const chat = resetChatKind(chatId)
+  if (kind === 'reset_refused' || chat !== 'main') {
+    const refusal = kind === 'owner_reset' && chat === 'unknown' ? 'unknown_chat' : 'refused'
+    return ownerReset.settle(chatId, messageId, refusal) ? refusal : 'unsaved'
+  }
+  const outcome = ownerReset.request({ chatId, messageId, sentDate, now: Date.now() })
+  if (outcome === 'restarting') {
+    resetHandoff = ownerReset.handoff()
+    watchReset()
+  }
+  return outcome
+}
+
+async function answerReset(chatId: string, outcome: string): Promise<void> {
+  const text = Object.hasOwn(RESET_REPLIES, outcome) ? RESET_REPLIES[outcome as keyof typeof RESET_REPLIES] : null
+  if (text) await sendDaemonText(chatId, text).catch(err => log(`/new reply failed: ${err}`))
+}
+
+/** Returns once the command is decided, and throws while it is not, so no
+ *  cursor passes it and the next holder can still read it. */
+function handleOwnerReset(chatId: string, messageId: number, kind: ResetCommand['kind'], sentDate: unknown): void {
+  if (!chatId || ownerReset.settled(chatId, messageId)) return
+  const command: ResetCommand = { chatId, messageId, kind, sentDate }
+  if (resetAuthority() && (kind === 'reset_refused' || resetChatKind(chatId) !== 'unknown')) {
+    const outcome = judgeReset(command)
+    // A guest never holds the owner's messages up, not even for a full disk.
+    if (outcome === 'unsaved' && kind === 'reset_refused') {
+      log(`/new: a refusal in chat ${chatId} could not be saved, so it was not sent`)
+      return
+    }
+    if (outcome !== 'unsaved') {
+      void trackMessageOperation(() => answerReset(chatId, outcome))
+      return
+    }
+  }
+  if (lockHeld && !updateDrainMode) deferredReset ??= command
+  forwardedMessageIds.delete(messageId)
+  watchReset()
+  throw new Error('/new is not decided yet')
+}
+
+/** Ticks and not a clock: a computer that slept gave the launcher no time. */
+function watchReset(): void {
+  if (!ownerResetPending()) return
+  resetTimer ??= setInterval(() => void resetTick(), 1_000)
+  void resetTick()
+}
+
+async function resetTick(): Promise<void> {
+  if (!ownerResetPending()) {
+    if (resetTimer) clearInterval(resetTimer)
+    resetTimer = null
+    return
+  }
+  // Before the arm, and after the lock is lost, the command is the next holder's.
+  if (resetTicking || !resetAuthority()) return
+  resetTicking = true
+  try {
+    await trackMessageOperation(() => (deferredReset ? decideDeferredReset(deferredReset) : checkResetHandoff(resetHandoff!)))
+  } catch (err) {
+    log(`/new failed: ${err}`)
+  } finally {
+    resetTicking = false
+  }
+}
+
+async function decideDeferredReset(command: ResetCommand): Promise<void> {
+  const { chatId, messageId } = command
+  const unlisted = () => command.kind === 'owner_reset' && resetChatKind(chatId) === 'unknown'
+  if (unlisted() && !ownerReset.settled(chatId, messageId)) {
+    command.lookups = (command.lookups ?? 0) + 1
+    await discoverChats()
+    if (!resetAuthority() || (unlisted() && command.lookups < RESET_LOOKUPS)) return
+  }
+  let outcome: string = judgeReset(command)
+  if (outcome === 'unsaved') {
+    // Tried again each second until the command is too old to run, so what the
+    // owner is told then stays true.
+    if (command.kind === 'owner_reset' && resetChatKind(chatId) === 'main') {
+      command.unsaved = true
+      return
+    }
+    log(`/new: a refusal in chat ${chatId} could not be saved, so it was not sent`)
+    outcome = 'duplicate'
+  } else if (outcome === 'stale' && command.unsaved) {
+    outcome = 'unsaved'
+  }
   rememberForwarded(messageId)
-  handleOwnerReset(chatId, messageId, kind, sentDate)
-  if (ownerResetPending()) return
-  // Stale, refused or failed: release the rows paused behind the command.
+  await answerReset(chatId, outcome)
+  deferredReset = null
+  if (resetHandoff) return
   noteLiveFloor(chatId, messageId)
-  void pollAllChats().catch(err => log(`/new poll retry failed: ${err}`))
-  if (streamConsumer) {
-    void runStreamCatchup(streamConsumer, 'deferred /new').catch(err => log(`/new catch-up failed: ${err}`))
-  }
+  releaseResetHold()
 }
 
-function handleOwnerReset(chatId: string, messageId: number, kind: 'owner_reset' | 'reset_refused', sentDate: unknown): void {
-  if (!chatId) return
-  if (!channelArmed || !lockHeld || updateDrainMode) {
-    if (lockHeld && !updateDrainMode) deferredReset ??= { chatId, messageId, kind, sentDate }
-    // Leave both cursors and the in-process claim retryable if the arm
-    // loses the lock. The next holder must see the command as well.
-    forwardedMessageIds.delete(messageId)
-    throw new Error('/new waiting for channel authority')
-  }
+/** Nothing here decides that the fresh session runs: its own daemon does, when it arms. */
+async function checkResetHandoff(asked: ResetHandoff): Promise<void> {
+  const stage = ownerReset.stage()
+  resetWait = { stage, ticks: stage === resetWait.stage ? resetWait.ticks + 1 : 1 }
+  if (resetWait.ticks < RESET_WAIT_TICKS || !ownerReset.cancel(asked)) return
+  log(`/new: no fresh session after ${resetWait.ticks}s (request ${stage}); this session continues`)
+  resetWait = { stage: '', ticks: 0 }
+  await answerReset(asked.chatId, 'cancelled')
+  resetHandoff = null
+  releaseResetHold()
+}
+
+/** This session stays, so it gets what was held. The forwarded ids drop a
+ *  frame whose row the poll has just delivered. */
+function releaseResetHold(): void {
+  const frames = resetHeldFrames.splice(0)
+  if (!resetAuthority()) return
   void trackMessageOperation(async () => {
-    const reply = (text: string) => sendDaemonText(chatId, text)
-    // Chat history can omit the group context. Require a positive main
-    // chat match as well as the route's per-message author proof.
-    if (kind === 'reset_refused' || !mainChatIds.includes(chatId) || chatOwnership.isOthers(chatId) ||
-        groupChatIds.has(chatId) || meetingChatIds.has(chatId) || peerSideThreadChats.has(chatId)) {
-      return reply("Only the owner can use /new in this agent's main chat.")
-    }
-    const result = requestOwnerReset({
-      home: homedir(), assistantId: ASSISTANT_ID, chatId, messageId, sentDate, now: Date.now(),
-      alive: defaultPidAlive, read: readTextOrNull, write: writeTextAtomic,
-      remove: (path) => rmSync(path, { force: true }),
+    await pollAllChats()
+    if (streamConsumer) await runStreamCatchup(streamConsumer, 'after /new')
+  })
+    .catch(err => log(`/new catch-up failed: ${err}`))
+    .finally(() => {
+      for (const deliver of frames) deliver()
     })
-    if (result === 'duplicate' || result === 'stale') return
-    if (result === 'upgrade_launcher') return reply('This launcher cannot handle /new yet. Restart hoai to load the update, then send /new again.')
-    if (result === 'failed') return reply('I could not save the /new request. Please try again.')
-    // tmux can type /clear but cannot tell us when the next session is
-    // ready. A question in this same batch could be cleared with the old one.
-    if (result === 'no_launcher') {
-      return reply('/new needs the hoai launcher. This session is unchanged. Run /clear in Claude Code or start the agent with hoai --new.')
-    }
-    resetFloors.set(chatId, messageId)
-    resetPendingUntil = Date.now() + 30_000
-    return reply('Starting a fresh session in this chat. Your files and previous conversation are saved.')
-  }).catch(err => log(`/new failed: ${err}`))
+}
+
+/** A refused command is refused once, however often its row comes round again. */
+function claimRefusal(chatId: string, payload: unknown): boolean {
+  const row = payload as { messageId?: unknown; message_id?: unknown; id?: unknown } | null
+  const messageId = Number(row?.messageId ?? row?.message_id ?? row?.id)
+  if (!Number.isSafeInteger(messageId) || messageId <= 0) return true
+  return !ownerReset.settled(chatId, messageId) && ownerReset.settle(chatId, messageId, 'refused')
 }
 
 // WS and poll can both deliver the same slash_command message; injecting
@@ -2822,6 +2957,7 @@ async function handleStatusCommand(chatId: string, payload: unknown): Promise<vo
     ownerUserId: USER_ID,
     chatId,
     send: sendDaemonText,
+    claimRefusal: () => claimRefusal(chatId, payload),
     log,
     act: (verdict) => answerStatus(chatId, verdict.audience),
   })
@@ -2921,6 +3057,7 @@ async function sendLoginText(
     if (loginMethodCard) settleLoginMethodCard(loginMethodCard)
     loginMethodCard = card
   }
+  daemonReplies.note(chatId, text)
   const result = await bgosPost('send-message', {
     chatId: Number(chatId),
     assistantId: Number(ASSISTANT_ID),
@@ -3016,6 +3153,7 @@ async function handleLoginCommand(chatId: string, payload: unknown, commandArgs:
     ownerUserId: USER_ID,
     chatId,
     send: sendDaemonText,
+    claimRefusal: () => claimRefusal(chatId, payload),
     log,
     act: (verdict) =>
       loginController.command(chatId, commandArgs, {
@@ -3201,6 +3339,7 @@ function channelNotify(
       refuseChat,
       "This agent is using its owner's provider key. Only the owner can send requests right now.",
       otherSender === 'peer' ? message?.messageId : undefined,
+      true,
     ).catch(() => log('provider: could not deliver the owner-only notice'))
     return null
   }
@@ -3346,16 +3485,7 @@ const modelEffortPicker = new ModelEffortPickerHandler({
       modelEffortLiveReporter.noteReported(chatId, body)
       return answer
     }),
-  sendNote: (chatId, text) =>
-    bgosPost('send-message', {
-      chatId: Number(chatId),
-      assistantId: Number(ASSISTANT_ID),
-      text,
-      sender: 'assistant',
-      sentDate: new Date().toISOString(),
-      hasAttachment: false,
-      files: [],
-    }),
+  sendNote: (chatId, text) => sendDaemonText(chatId, text),
   log,
   now: Date.now,
 })
@@ -3375,6 +3505,7 @@ async function handleRemoteCompact(chatId: string, payload: unknown): Promise<vo
     ownerUserId: USER_ID,
     chatId,
     send: sendDaemonText,
+    claimRefusal: () => claimRefusal(chatId, payload),
     log,
     act: () => compactAsOwner(chatId),
   })
@@ -10378,6 +10509,8 @@ const CURSOR_FILE_PATH = resolveCursorFilePath({
 })
 // The email this agent's sessions were handed, per chat, beside the cursor file (lib/handed-email-store.ts).
 const handedEmails = openHandedEmailStore(handedEmailFilePath(CURSOR_FILE_PATH))
+// What this agent's daemons said themselves, so none of it counts as the session's answer.
+const daemonReplies = openDaemonReplyStore(daemonReplyFilePath(CURSOR_FILE_PATH))
 const recordHelperAccountAnswer = createHelperAnswerRecorder({
   env: process.env, home: homedir(), assistantId: ASSISTANT_ID, stateDir: pathDirname(CURSOR_FILE_PATH),
   projectDir: sessionBinder.projectDirectory, cwd: LAUNCH_CWD,
@@ -11029,16 +11162,18 @@ function sendSeenLanding(chatId: string, floorId: number, startedAt: number, sen
   )
 }
 
-/** The stream's reply boundary (5.7): an agent row newer than the pending inbound answers it. Only a new message is
- *  a landing; an edit or a finalize of an older row neither lands nor answers a newer message. */
+/** The stream's reply boundary (5.7): an agent row newer than the pending inbound answers it, unless the daemon wrote
+ *  it (lib/daemon-reply-store.ts). Only a new message is a landing; an edit or a finalize of an older row neither lands
+ *  nor answers a newer message. */
 function streamAssistantBoundary(chatId: string, cls: string, view: { messageId: unknown; text?: unknown }): void {
   if (cls === 'message_new') noteAssistantLanding(chatId, view.messageId, view.text)
   const pending = pendingInbounds.get(chatId)
-  if (pending && Number(view.messageId) > pending.messageId) clearInbound(chatId)
+  if (pending && Number(view.messageId) > pending.messageId && !daemonReplies.has(chatId, view.text)) clearInbound(chatId)
 }
 
 /** The poll's: every agent row past the read's cursor is a landing (not only the first, which may be this agent's
- *  own card), and any agent row newer than the pending inbound answers it. A first read (cursor 0) is history. */
+ *  own card), and any agent row newer than the pending inbound answers it, the daemon's own texts aside. A first read
+ *  (cursor 0) is history. */
 function pollAssistantBoundary<R extends { message: { id: number; text?: unknown } }>(
   chatId: string,
   rows: readonly R[],
@@ -11051,7 +11186,8 @@ function pollAssistantBoundary<R extends { message: { id: number; text?: unknown
     }
   }
   const pending = pendingInbounds.get(chatId)
-  if (pending && rows.some((row) => row.message.id > pending.messageId && isAssistant(row))) clearInbound(chatId)
+  const answers = (row: R) => isAssistant(row) && !daemonReplies.has(chatId, row.message.text)
+  if (pending && rows.some((row) => row.message.id > pending.messageId && answers(row))) clearInbound(chatId)
 }
 
 function normalizeMeetingParticipant(raw: any): MeetingParticipantSummary | null {
@@ -11673,6 +11809,7 @@ function onPlanVerifierExpired(chatId: string): void {
 
 /** Post the daemon's own line when a /plan produced no plan. */
 function postPlanVerifierLine(chatId: string): void {
+  daemonReplies.note(chatId, PLAN_VERIFIER_MESSAGE)
   void bgosPost('send-message', markConnectionText({
     chatId: Number(chatId),
     assistantId: Number(ASSISTANT_ID),
@@ -13627,6 +13764,11 @@ async function pollChat(chatId: string): Promise<void> {
       ? ROOM_AGENT_SENDER_TYPE
       : m.message.sender
   }
+  // The daemon's half of the chat: what it said itself, and the commands it answers (FirstPollRow).
+  const daemonRowOf = (m: ChatMessage) => ({
+    daemonReply: pollStoredSenderOf(m) === 'assistant' && daemonReplies.has(chatId, m.message.text),
+    daemonCommand: isDaemonHandledCommand(m.message),
+  })
   if (updateDrainMode || humanMessageEdits.isChatDeleted(chatId)) return
   // A daemon that has lost the pairing lock reads no chat. The tick stands
   // down at its top, but the email download keepalive refreshes the lock too,
@@ -13715,6 +13857,7 @@ async function pollChat(chatId: string): Promise<void> {
           sender: pollStoredSenderOf(m),
           pendingEmptySystem: isPendingEmptySystem(m),
           sentDateMs: sentDateToMs(m.message.sentDate),
+          ...daemonRowOf(m),
         }))
     // A group chat's history (see chatFirstListedAtMs) is capped; every other
     // chat, and a group's rows from its listing on, are not.
@@ -13925,6 +14068,7 @@ async function pollChat(chatId: string): Promise<void> {
               pendingEmptySystem: isPendingEmptySystem(m),
               sentDateMs: sentDateToMs(m.message.sentDate),
               emailHanded: isExternalEmailSenderType(pollSenderTypeOf(m)) && handedEmails.has(chatId, m.message.id),
+              ...daemonRowOf(m),
             })),
             lastSeen,
             maxForward: MAX_RESTART_RECOVERY_FORWARD,
@@ -14254,7 +14398,7 @@ async function pollChat(chatId: string): Promise<void> {
     // Group threads: the backlog rows of a group this read finds, handed to its lane as ONE turn after the loop.
     const groupPollBacklog: GroupDelivery[] = []
     const lastReply = isBootPoll
-      ? ordered.reduce((id, row) => pollStoredSenderOf(row) === 'assistant' ? row.message.id : id, 0)
+      ? ordered.reduce((id, row) => pollStoredSenderOf(row) === 'assistant' && !daemonRowOf(row).daemonReply ? row.message.id : id, 0)
       : 0
     for (const { row: msg, edit } of deliveries) {
       if (ownerResetPending()) throw new Error('poll paused for /new')
@@ -18582,7 +18726,7 @@ async function waitForHumanEditCatchup(chatId: string): Promise<boolean> {
 
 /** Deliver a replacement without executing commands from its quoted words. */
 async function forwardHumanEdit(view: StreamMessageView, transport: 'poll' | 'ws' | 'stream', readGeneration?: number): Promise<boolean> {
-  if (!channelArmed || updateDrainMode || humanMessageEdits.isDeleted(view) || !ownerLaneVerdict(view.raw).deliver) return false
+  if (!channelArmed || updateDrainMode || ownerResetPending() || humanMessageEdits.isDeleted(view) || !ownerLaneVerdict(view.raw).deliver) return false
   if (transport !== 'poll' && !await waitForHumanEditCatchup(view.chatId)) return false
   return humanMessageEdits.deliverEdit(view, async (edited, originalMeta) => {
     // The queue may have waited for another handoff while this daemon stood down.
@@ -19922,6 +20066,7 @@ async function drainLaneEventsOnce(): Promise<void> {
       notifyOwner: async (sentence) => {
         const chatId = chatOwnership.ownerChats().find((id) => mainChatIds.includes(id) && chatOwnership.isOwners(id)) ?? null
         if (chatId === null) { log(sentence); return }
+        daemonReplies.note(chatId, sentence)
         await bgosPost('send-message', {
           chatId: Number(chatId), assistantId: Number(ASSISTANT_ID), text: sentence,
           sender: 'assistant', sentDate: new Date().toISOString(), hasAttachment: false,
@@ -20528,13 +20673,16 @@ function connectWebsocket(): void {
   // above and the stream-stamped apply. Hoisted declaration so the handler
   // registration can precede it.
   function deliverWsInbound(payload: any, emailSaves?: Array<EmailFileSave | null>): void {
-    if (ownerResetPending()) return
     // The other half of the stand-down. The poll tick is gated in main(), but
     // the WebSocket is the primary delivery path while it is healthy and it
     // bumps the same shared cursor, so a daemon that has lost the pairing lock
     // must refuse here too. Both the direct handler and the stream-stamped
     // apply funnel through this function, so one gate covers both.
     if (!channelArmed) return
+    if (ownerResetPending()) {
+      resetHeldFrames.push(() => deliverWsInbound(payload, emailSaves))
+      return
+    }
     try {
       const messageId = Number(payload?.messageId ?? payload?.message_id)
       if (!Number.isFinite(messageId)) return
@@ -21135,6 +21283,8 @@ function connectWebsocket(): void {
           noteLiveFloor(chatId, messageId)
         }
         if (forwardedMessageIds.has(messageId)) return
+        // Not claimed, so the 2 s poll of this meeting hands it to whichever session /new leaves running.
+        if (ownerResetPending()) return
         rememberForwarded(messageId)
         // Do NOT advance chatLastSeen for meeting WS events. Claude Code's
         // channel renderer can drop meeting notifications even after this
@@ -22667,7 +22817,11 @@ async function main(): Promise<void> {
     // under its own daemon's attached entry, and the boot poll delivers backlog before this arm ends: attached only by
     // startHookIntakeIfHolder at the end, the first backlog prompt after a restart found no entry and lost its turn.
     markFloorAttachedIfHolder()
-    resetFloors = ownerResetFloors(homedir(), ASSISTANT_ID, listDirOrEmpty, readTextOrNull)
+    // Another daemon may have held the channel since this one read these files,
+    // and delivered what this one still held.
+    resetHeldFrames.length = 0
+    daemonReplies.reload()
+    ;({ handoff: resetHandoff, floors: resetFloors } = ownerReset.resume(resetHandoff !== null))
     if (deliveryLoopsStarted) {
       await phase('re-discover chats', () => discoverChats())
       // Catch the cursor file up BEFORE the first poll of the new spell. While
@@ -22756,7 +22910,7 @@ async function main(): Promise<void> {
       connectedSince = Date.now()
       channelEverArmed = true
       resetDeliveryProof()
-      resumeBootReset()
+      watchReset()
       startHookIntakeIfHolder()
       handleUnboundBeforeArm()
       reconcilePendingThreads('re-armed')
@@ -23713,7 +23867,7 @@ async function main(): Promise<void> {
     channelArmed = true
     connectedSince = Date.now()
     channelEverArmed = true
-    resumeBootReset()
+    watchReset()
     // Last, with the lock proven ours one line above: start draining this
     // session's hook spool. Only the holder consumes (see the guard inside).
     startHookIntakeIfHolder()

@@ -47,6 +47,8 @@ function rig(read: (path: string, opts: unknown) => Promise<unknown>, post = asy
     openCardStore: { add: () => {}, remove: () => {}, flushIfDirty: () => false },
     OPEN_CARD_STALE_ANSWER_MS: 24 * 60 * 60 * 1000,
     recentButtonPrompts: prompts,
+    // What the daemon wrote itself (lib/daemon-reply-store.ts) is test/daemon-reply-store.test.ts's.
+    daemonReplies: { note: () => {} },
     updateDrainMode: false, lockHeld: true, humanMessageEdits: { isChatDeleted: () => flags.deleted },
     ownerLaneVerdict, ownerAnnounceRefused, lanesOnForThisAgent: false,
     // No group lanes here: no tap is a group's.

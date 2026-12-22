@@ -1,99 +1,222 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
-import * as resets from '../lib/owner-reset.ts'
+import { ownerResets } from '../lib/owner-reset.ts'
 
-const { requestOwnerReset } = resets
 const now = Date.now()
 const dir = '/home/test/.bgos-agent/42'
 const marker = dir + '/restart-requested.json'
+const taken = dir + '/restart-requested.taken.json'
 const pin = dir + '/session-id'
+const ledger = dir + '/owner-reset.json'
+const supervisor = dir + '/supervisor.json'
 const previous = '11111111-1111-4111-8111-111111111111'
+const oldLauncher = JSON.stringify({ pid: 123, capabilities: ['relaunch'] })
 
 function rig() {
-  const files = new Map([[pin, previous], [dir + '/supervisor.json', supervisorFileBody(123, new Date(now).toISOString())]])
-  const input = {
-    home: '/home/test', assistantId: '42', chatId: '501', messageId: 901, sentDate: now, now,
-    alive: (pid: number) => pid === 123,
+  const files = new Map([[pin, previous], [supervisor, supervisorFileBody(123, new Date(now).toISOString())]])
+  const deps = {
+    home: '/home/test', assistantId: '42', sessionId: null as string | null,
+    alive: (pid: number): boolean => pid === 123,
     read: (path: string) => files.get(path) ?? null,
     write: (path: string, value: string) => !!files.set(path, value),
     remove: (path: string) => files.delete(path),
   }
-  const floors = () => resets.ownerResetFloors(input.home, '42', dir => [...files.keys()].map(p => p.slice(dir.length + 1)), input.read)
-  return { files, input, floors }
+  /** Each daemon reads the files again, as a restarted one does. */
+  const daemon = (over: Partial<typeof deps> = {}) => ownerResets({ ...deps, ...over })
+  const ask = (messageId = 901, { chatId = '501', sentDate = now as unknown, at = now, ...over }: Partial<typeof deps> & { chatId?: string; sentDate?: unknown; at?: number } = {}) =>
+    daemon(over).request({ chatId, messageId, sentDate, now: at })
+  const untouched = () => {
+    assert.equal(files.get(pin), previous)
+    assert.equal(files.has(marker), false)
+    assert.equal(daemon().resume(false).floors.size, 0)
+  }
+  return { files, deps, daemon, ask, untouched }
 }
 
-test('/new persists its claim across restarts and repins before the launcher can read the marker', () => {
-  const { input, files, floors } = rig()
-  assert.equal(requestOwnerReset({ ...input, write: (path, value) => {
+test('/new saves its verdict and the new pin before the launcher can read the marker, and runs once', () => {
+  const { files, deps, daemon, ask } = rig()
+  assert.equal(ask(901, { write: (path, value) => {
     if (path === marker) {
       assert.notEqual(files.get(pin), previous)
-      assert.deepEqual(floors(), new Map([['501', 901]]))
+      assert.equal(daemon().settled('501', 901), true)
     }
-    return input.write(path, value)
+    return deps.write(path, value)
   } }), 'restarting')
   assert.match(files.get(pin)!, /^[0-9a-f-]{36}$/)
   assert.equal(JSON.parse(files.get(marker)!).reason, 'owner_reset')
   files.delete(marker)
   const after = files.get(pin)
   for (const messageId of [901, 900]) {
-    assert.equal(requestOwnerReset({ ...input, messageId }), 'duplicate')
+    assert.equal(ask(messageId), 'duplicate')
     assert.equal(files.has(marker), false)
     assert.equal(files.get(pin), after)
   }
 })
 
-test('an older launcher claims only the refused /new, even across an immediate upgrade', () => {
-  const { input, files, floors } = rig()
-  const capable = files.get(dir + '/supervisor.json')!
-  files.set(dir + '/supervisor.json', JSON.stringify({ pid: 123, capabilities: ['relaunch'] }))
-  const before = new Map(files)
-  assert.equal(requestOwnerReset(input), 'upgrade_launcher')
-  assert.deepEqual(files, before.set(pin + '.last-reset', '901'))
-  assert.equal(floors().size, 0)
-  files.set(dir + '/supervisor.json', capable)
-  assert.equal(requestOwnerReset({ ...input, now: now + 1_000 }), 'duplicate')
-  assert.equal(requestOwnerReset({ ...input, messageId: 902 }), 'restarting')
+test('the history cutoff moves when the fresh session arms, and not a step earlier', () => {
+  const { files, daemon, ask } = rig()
+  ask()
+  const held = { chatId: '501', messageId: 901, previousPin: previous, freshPin: files.get(pin)!, sessionId: null }
+  const waits = (name: string, seen: ReturnType<ReturnType<typeof daemon>['resume']>) =>
+    assert.deepEqual(seen, { handoff: held, floors: new Map() }, name)
+  waits('the marker is still there', daemon().resume(false))
+  files.set(taken, files.get(marker)!)
+  files.delete(marker)
+  waits('the launcher is ending claude', daemon().resume(false))
+  files.delete(taken)
+  waits('the daemon that asked re-arms', daemon().resume(true))
+  waits('a new daemon inside the old session', daemon({ sessionId: previous }).resume(false))
+  assert.deepEqual(daemon({ sessionId: held.freshPin }).resume(false), { handoff: null, floors: new Map([['501', 901]]) })
+  assert.deepEqual(daemon().resume(false), { handoff: null, floors: new Map([['501', 901]]) }, 'and it stays moved')
 })
 
-test('a launcher refusal must be saved before it can be reported', () => {
-  const { input, files } = rig()
-  files.set(dir + '/supervisor.json', JSON.stringify({ pid: 123, capabilities: ['relaunch'] }))
-  assert.equal(requestOwnerReset({ ...input, write: () => false }), 'failed')
+test('a session is known by the id Claude Code gave it, not only by its pin', () => {
+  const { files, daemon, ask } = rig()
+  const own = '22222222-2222-4222-8222-222222222222'
+  ask(901, { sessionId: own })
+  files.delete(marker)
+  assert.equal(daemon({ sessionId: own }).resume(false).handoff?.messageId, 901)
+  assert.equal(daemon({ sessionId: 'another' }).resume(false).handoff, null)
+})
+
+test('calling a reset off withdraws it for good and gives the old session its pin back', () => {
+  for (const stage of ['waiting', 'taken', 'gone']) {
+    const { files, daemon, ask, untouched } = rig()
+    ask()
+    if (stage !== 'waiting') files.delete(marker)
+    if (stage === 'taken') files.set(taken, '{}')
+    const resets = daemon()
+    assert.equal(resets.stage(), stage)
+    assert.equal(resets.cancel(resets.handoff()!), true)
+    assert.equal(files.has(taken), false)
+    untouched()
+    assert.equal(resets.handoff(), null)
+    assert.equal(ask(), 'duplicate')
+    assert.equal(ask(902), 'restarting', 'the owner can ask again')
+  }
+})
+
+test('a launcher that moved in the same moment wins, and the reset is not called off', () => {
+  for (const at of [marker, taken]) {
+    const { files, daemon, ask } = rig()
+    ask()
+    files.delete(marker)
+    files.set(at, JSON.stringify({ reason: 'owner_reset' }))
+    const resets = daemon({ remove: () => false })
+    assert.equal(resets.cancel(resets.handoff()!), false)
+    assert.equal(resets.handoff()?.messageId, 901)
+    assert.notEqual(files.get(pin), previous)
+  }
+})
+
+test('calling a reset off leaves a restart someone else asked for', () => {
+  const { files, daemon, ask } = rig()
+  ask()
+  const update = JSON.stringify({ requestedAt: 'later' })
+  files.set(marker, update)
+  const resets = daemon()
+  assert.equal(resets.cancel(resets.handoff()!), true)
+  assert.equal(files.get(marker), update)
   assert.equal(files.get(pin), previous)
-  assert.equal(files.has(marker), false)
+})
+
+test('a reset called off just before a crash is neither a fresh session nor held for again', () => {
+  for (const sessionId of [null, previous]) {
+    const { files, daemon, ask, untouched } = rig()
+    ask()
+    files.delete(marker)
+    files.set(pin, previous) // the pin went back, the verdict did not reach the disk
+    assert.deepEqual(daemon({ sessionId }).resume(false), { handoff: null, floors: new Map() })
+    untouched()
+    assert.equal(ask(), 'duplicate')
+  }
+})
+
+test('a stored refusal is final, moves nothing, and says nothing about another chat', () => {
+  const { files, daemon, ask, untouched } = rig()
+  assert.equal(daemon().settle('777', 905, 'refused'), true)
+  assert.equal(daemon().settle('501', 900, 'unknown_chat'), true)
+  untouched()
+  assert.equal(ask(900), 'duplicate')
+  assert.equal(ask(905, { chatId: '777' }), 'duplicate')
+  untouched()
+  assert.equal(ask(901), 'restarting', 'an older id than the guest, in the chat of the owner')
+  assert.equal(files.has(marker), true)
+})
+
+test('a verdict that could not be saved is no verdict', () => {
+  const { files, daemon, ask, untouched } = rig()
+  const write = () => false
+  assert.equal(daemon({ write }).settle('501', 901, 'refused'), false)
+  assert.equal(ask(901, { write }), 'unsaved')
+  files.set(supervisor, oldLauncher)
+  assert.equal(ask(901, { write }), 'unsaved')
+  untouched()
+  assert.equal(daemon().settled('501', 901), false)
+})
+
+test('an older launcher refuses only the command it was asked, even across an immediate upgrade', () => {
+  const { files, ask, untouched } = rig()
+  const capable = files.get(supervisor)!
+  files.set(supervisor, oldLauncher)
+  assert.equal(ask(), 'upgrade_launcher')
+  untouched()
+  files.set(supervisor, capable)
+  assert.equal(ask(901, { at: now + 1_000 }), 'duplicate')
+  assert.equal(ask(902), 'restarting')
 })
 
 test('/new ignores old or undated replays and never repins without a live launcher', () => {
-  const { input, files, floors } = rig()
-  for (const sentDate of [null, 'bad date', now - 3600000]) {
-    assert.equal(requestOwnerReset({ ...input, sentDate }), 'stale')
+  const { ask, untouched } = rig()
+  for (const [i, sentDate] of [null, 'bad date', now - 3600000].entries()) {
+    assert.equal(ask(890 + i, { sentDate }), 'stale')
+    assert.equal(ask(890 + i), 'duplicate')
   }
-  assert.equal(requestOwnerReset({ ...input, alive: () => false }), 'no_launcher')
-  assert.equal(floors().size, 0)
-  assert.equal(requestOwnerReset(input), 'duplicate', 'a refused reset cannot run when a launcher appears')
-  assert.equal(files.get(pin), previous)
-  assert.equal(files.has(marker), false)
+  assert.equal(ask(901, { alive: () => false }), 'no_launcher')
+  untouched()
+  assert.equal(ask(), 'duplicate', 'a refused reset cannot run when a launcher appears')
+  untouched()
 })
 
-test('/new leaves no restart or changed pin after a failed write', () => {
-  for (const fail of [pin, marker, pin + '.last-reset.501', 'all']) {
-    const { input, files, floors } = rig()
-    assert.equal(requestOwnerReset({ ...input, write: (path, body) =>
-      fail !== 'all' && path !== fail && input.write(path, body) }), 'failed')
-    assert.equal(files.get(pin), previous)
-    assert.equal(files.has(marker), false)
-    assert.equal(floors().size, 0)
-    assert.equal(requestOwnerReset(input), 'restarting', 'a failed reset leaves the same request retryable')
+test('a failed write leaves no restart and the old pin, and what the owner was told stays true', () => {
+  for (const [fail, outcome, again] of [
+    [pin, 'failed', 'duplicate'], [marker, 'failed', 'duplicate'], [ledger, 'unsaved', 'restarting'],
+  ] as const) {
+    const { deps, daemon, ask, untouched } = rig()
+    assert.equal(ask(901, { write: (path, body) => path !== fail && deps.write(path, body) }), outcome, fail)
+    untouched()
+    assert.equal(daemon().handoff(), null)
+    assert.equal(ask(), again, fail)
   }
 })
 
-test('a later failed handoff preserves the last successful boundary and its pin', () => {
-  const { input, files } = rig()
-  assert.equal(requestOwnerReset(input), 'restarting')
+test('a later failed reset keeps the last cutoff and its pin', () => {
+  const { files, deps, daemon, ask } = rig()
+  ask()
   files.delete(marker)
-  const before = new Map(files)
-  assert.equal(requestOwnerReset({ ...input, messageId: 905,
-    write: (path, body) => path !== marker && input.write(path, body) }), 'failed')
-  assert.deepEqual(files, before)
+  daemon().resume(false)
+  const fresh = files.get(pin)
+  assert.equal(ask(905, { write: (path, body) => path !== marker && deps.write(path, body) }), 'failed')
+  assert.equal(files.get(pin), fresh)
+  assert.deepEqual(daemon().resume(false), { handoff: null, floors: new Map([['501', 901]]) })
+})
+
+test('the file stays small and still forgets nothing', () => {
+  const { files, daemon } = rig()
+  for (let id = 1; id <= 450; id++) assert.equal(daemon().settle('777', id, 'refused'), true)
+  assert.ok(Object.keys(JSON.parse(files.get(ledger)!).chats['777'].verdicts).length <= 200)
+  for (const id of [1, 200, 201, 450]) assert.equal(daemon().settled('777', id), true)
+  assert.equal(daemon().settled('777', 451), false)
+  assert.equal(daemon().settled('501', 1), false)
+})
+
+test('a broken file reads as empty and is written whole again', () => {
+  for (const body of ['', '{', 'null', '[]', '{"chats":{"501":null,"x":{}},"handoff":{"chatId":"501"}}', '{"chats":7,"handoff":7}']) {
+    const { files, daemon, ask } = rig()
+    files.set(ledger, body)
+    assert.equal(daemon().settled('501', 901), false)
+    assert.deepEqual(daemon().resume(false), { handoff: null, floors: new Map() })
+    assert.equal(ask(), 'restarting')
+  }
 })

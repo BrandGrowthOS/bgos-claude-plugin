@@ -448,6 +448,29 @@ test('/status reaches its action for everyone, carrying the audience the answer 
   }
 })
 
+test('a refusal is claimed before it is sent, and one claimed before sends nothing', async () => {
+  for (const command of MUTATING) {
+    for (const claimed of [true, false]) {
+      const order: string[] = []
+      const outcome = await runDaemonCommand({
+        command,
+        payload: WS_RECIPIENT,
+        ownerUserId: OWNER,
+        chatId: '7001',
+        claimRefusal: () => { order.push('claim'); return claimed },
+        send: async () => { order.push('send') },
+        act: async () => { order.push('act') },
+      })
+      assert.equal(outcome, 'refused')
+      assert.deepEqual(order, claimed ? ['claim', 'send'] : ['claim'])
+    }
+  }
+})
+
+test('server.ts hands every command the one saved claim (shape pin)', () => {
+  assert.equal(count(/claimRefusal: \(\) => claimRefusal\(chatId, payload\),/), 3, SHAPE)
+})
+
 test('a refusal whose reply fails to send is still a refusal: act stays unreached and nothing throws', async () => {
   const r = await drive('compact', WS_RECIPIENT, { sendFails: true })
   assert.equal(r.outcome, 'refused')

@@ -1000,6 +1000,10 @@ export function buildRunPlan({
  *  test/update-readiness.test.ts, which imports both sides. */
 export const SUPERVISOR_FILE_NAME = 'supervisor.json'
 export const RESTART_MARKER_FILE_NAME = 'restart-requested.json'
+/** The owner's /new, from the moment this launcher takes its marker until the
+ *  old claude has exited. The daemon reads it as "not yet the fresh session",
+ *  and calls the request off by deleting it (lib/owner-reset.ts). */
+export const RESET_TAKEN_FILE_NAME = 'restart-requested.taken.json'
 /** Mirror of lib/update-readiness.ts KEEPALIVE_MARKER_FILE: what a keepalive
  *  SCRIPT (not this launcher) declares so the daemon can accept it as a
  *  restart authority. Pinned by test/update-readiness.test.ts. */
@@ -3114,6 +3118,7 @@ export async function superviseClaude(args, opts = {}) {
     if (Number(holder) === process.pid) removeFile(supervisorPath)
   }
   const markerPath = joinDir(stateDir, RESTART_MARKER_FILE_NAME)
+  const takenPath = joinDir(stateDir, RESET_TAKEN_FILE_NAME)
   // How this agent's most recent launch went, for `hoai-agent status`, the
   // WEDGED line and the watcher. Only an unattended launch writes it: a person
   // at a terminal reads the same words on screen.
@@ -3389,7 +3394,7 @@ export async function superviseClaude(args, opts = {}) {
   if (claimed !== 'armed') return claimed
   // A marker left behind by a dead launcher is moot: this launch already
   // starts the newest installed code.
-  if (exists(markerPath)) removeFile(markerPath)
+  for (const path of [markerPath, takenPath]) if (exists(path)) removeFile(path)
   print(`[hoai] restart supervisor armed for assistant ${id}`)
   // If this launcher's own loop ever stops while it holds the claim and its
   // claude is gone, the watchdog releases the claim and ends it (agent 867).
@@ -4034,10 +4039,17 @@ export async function superviseClaude(args, opts = {}) {
           if (!decideMarkerRelaunch(relaunchesAt, now()).allow) return
           exhausted = false
         }
-        removeFile(markerPath)
+        // Written first, so the daemon never sees neither file while the old
+        // claude still runs.
+        if (reason === 'owner_reset') writeFile(takenPath, JSON.stringify({ reason }))
+        const removed = removeFile(markerPath)
         // Unbudgeted owner actions must be consumable. A read-only marker
-        // would otherwise kill every successive child on its first poll.
-        if (reason !== 'update' && exists(markerPath)) return
+        // would otherwise kill every successive child on its first poll. And
+        // a /new whose marker the daemon deleted first has been called off.
+        if (reason !== 'update' && (exists(markerPath) || (reason === 'owner_reset' && removed === false))) {
+          if (reason === 'owner_reset') removeFile(takenPath)
+          return
+        }
         if (reason === 'update') {
           const decision = decideMarkerRelaunch(relaunchesAt, now())
           relaunchesAt = decision.recent
@@ -4114,6 +4126,9 @@ export async function superviseClaude(args, opts = {}) {
         // (resume it when its transcript exists, else create it again by
         // id; never --continue), and give this cycle a fresh fallback.
         const pinBefore = pinnedId
+        // The daemon called /new off while the old claude was ending: it took
+        // this file away and put the old pin back, so that session resumes.
+        if (ownerReset && !(exists(takenPath) && removeFile(takenPath) !== false)) ownerReset = false
         rereadPin()
         // Inside a fresh session's window the pin still names the session whose resume was just
         // rejected. An update, an unproven gate or a missing heartbeat is no verdict on the fresh

@@ -381,6 +381,9 @@ export interface DaemonCommandRun {
   chatId: string
   /** Delivers text to a chat. On a refusal it is called once, with the reply. */
   send: (chatId: string, text: string) => Promise<void>
+  /** Saves the refusal before it is sent. False when this command was refused
+   *  before, or when that could not be saved: then nothing is sent. */
+  claimRefusal?: () => boolean
   /** The command's own work. Reached only on an allow verdict, and handed it. */
   act: (verdict: DaemonCommandAllowed) => Promise<void>
   log?: (line: string) => void
@@ -432,6 +435,7 @@ export async function runDaemonCommand(run: DaemonCommandRun): Promise<'acted' |
       `/${run.command} refused (chat ${run.chatId}, ${verdict.reason}, ` +
         `sender ${verdict.sender.userId ?? 'unknown'})`,
     )
+    if (run.claimRefusal && !run.claimRefusal()) return 'refused'
     try {
       await run.send(run.chatId, verdict.reply)
     } catch (err) {

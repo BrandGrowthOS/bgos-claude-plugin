@@ -2,9 +2,15 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.92.72
+## 0.92.77
 
-Use `/new` in your main chat to start a fresh Claude Code session on the same account or provider. The agent keeps your files and the previous transcript. Only the owner can reset the session. A local command file called `new.md` cannot replace it. If you send a question right after an accepted `/new`, the fresh session gets the question even when the agent is reconnecting. If an older launcher is running, restart hoai and send `/new` again. A refused request stays refused after restart. Without the hoai launcher, even in tmux, the agent keeps the current session open and explains how to reset it locally.
+Use `/new` in your main chat to start a fresh Claude Code session on the same account or provider. The agent keeps your files and the previous transcript. Only the owner can reset the session. A local command file called `new.md` cannot replace it. If an older launcher is running, restart hoai and send `/new` again. Without the hoai launcher, even in tmux, the agent keeps the current session open and explains how to reset it locally.
+
+Each `/new` is decided once. The decision is saved before you are told, so a refused request never runs later and nobody is refused twice for one message. When the agent does not find your chat in its list, it reads the list again before it decides. The same holds for a guest whose `/login` or `/compact` is refused.
+
+A question you send right after an accepted `/new` waits for the fresh session, however long the restart takes. If the fresh session does not start within a few minutes, the agent calls the restart off, says that the current session continues, and that session gets your question.
+
+After a restart, a question is no longer taken as answered because the agent's connection wrote something of its own after it, such as the reply to `/new` or `/status`. The question comes back to the agent.
 
 Private threads and By the way questions now use the same local provider connection and model as the main session. The provider key stays in the launcher. Groups and shared conversations still have no access to that connection.
 
