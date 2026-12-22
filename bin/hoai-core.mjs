@@ -124,6 +124,7 @@ import {
 } from '../lib/plugin-cli.mjs'
 import {
   clearConnectFailure,
+  connectFailureStanding,
   ensureHookEntries,
   ensureMarketplaceAutoUpdate,
   launchSkippedConnect,
@@ -134,7 +135,7 @@ import {
 import { agentLoginEmail, signsInWithFolderAccount } from '../lib/claude-login-email.mjs'
 import { ACCOUNT_CONSOLE_DIR, consoleLease, watchConsoleAccount, win32ShimClaude } from '../lib/account-keys.mjs'
 import { declaredCheckout } from '../lib/clone-hooks.mjs'
-import { CONNECT_LIMIT_MS, EARLY_LOOK_MS, HEARTBEAT_WAIT_MS, QUIET_MS, connectRanOut, decideDeafRelaunch, heartbeatWaitMs, missingPluginFiles, pluginStillStarting } from '../lib/deaf-relaunch.mjs'
+import { CONNECT_LIMIT_MS, EARLY_LOOK_MS, HEARTBEAT_WAIT_MS, QUIET_MS, connectRanOut, decideDeafRelaunch, heartbeatWaitMs, missingPluginFiles, pluginStillStarting, sessionActivityMs } from '../lib/deaf-relaunch.mjs'
 import { parsePairingLock } from '../lib/keepalive-plan.mjs'
 import { ATTACH_SCOPE_DIR_ENV, ATTACH_SCOPE_ENV } from '../lib/attach-scope.mjs'
 import {
@@ -2278,9 +2279,13 @@ export function relaunchInstallMethod({ scriptDir = '', env = process.env, home 
   }).method
 }
 
-/** Is a file there? Only one proven gone is not: a file that cannot be looked at throws, and is taken as there. */
-function fileThere(path) {
-  return statSync(path, { throwIfNoEntry: false }) !== undefined
+/** Is a file there? Only one proven gone is not: one that cannot be looked at (no access, held, a disk error) is there. */
+export function fileThere(path, stat = statSync) {
+  try {
+    return stat(path, { throwIfNoEntry: false }) !== undefined
+  } catch {
+    return true
+  }
 }
 
 /** Best-effort write with parent mkdir; false on failure. */
@@ -3136,13 +3141,14 @@ export async function superviseClaude(args, opts = {}) {
   // The next try launch-status names: the Helper leaves this agent to it (lib/agent-restart.mjs decideDeafBudget),
   // so it is written again whenever that time moves, and after any other word took its place.
   let namedAtMs = null
+  /** False only when the write failed. */
   const noteStatus = (outcome, fields = {}) => {
     if (outcome !== 'no-channel-heartbeat') namedAtMs = null
-    if (!keepAlive && !supervised) return
-    writeFile(
+    if (!keepAlive && !supervised) return true
+    return writeFile(
       joinDir(stateDir, LAUNCH_STATUS_FILE_NAME),
       `${launchStatusLine({ outcome, fields, at: new Date(now()) })}\n`,
-    )
+    ) !== false
   }
   if (supervised) supervisedStateDir = stateDir
   else copiedDir = stateDir
@@ -3969,8 +3975,11 @@ export async function superviseClaude(args, opts = {}) {
       let deafTold = false
       let inUseTold = false
       let missingTold = false
-      const armHeartbeatCheck = (wait = heartbeatWait) => {
-        heartbeatTimer = setTimer(checkHeartbeat, wait)
+      const armHeartbeatCheck = (wait = heartbeatWait, look = checkHeartbeat) => {
+        heartbeatTimer = setTimer(() => {
+          heartbeatTimer = null
+          look()
+        }, wait)
         // Never what keeps this process alive; claude's own handle does that.
         if (heartbeatTimer && typeof heartbeatTimer === 'object' && typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref()
       }
@@ -3981,8 +3990,14 @@ export async function superviseClaude(args, opts = {}) {
         deafFree = 0
         return true
       }
+      // Names in launch-status when hoai itself comes back to this claude, once for each time. The Helper leaves the
+      // agent to hoai until then, so a name that could not be written is written at the next look.
+      const nameNext = (atMs, fields = {}) => {
+        if (atMs === namedAtMs) return
+        const waited = `${Math.round((now() - startedAt) / 1000)}s`
+        if (noteStatus('no-channel-heartbeat', { waited, next: new Date(atMs).toISOString(), beacon: beaconPath, ...fields })) namedAtMs = atMs
+      }
       const checkHeartbeat = () => {
-        heartbeatTimer = null
         if (!live || restartRequested) return
         if (heard()) return
         // Claude waits on the account question, already named: a relaunched one would ask it again.
@@ -4027,8 +4042,19 @@ export async function superviseClaude(args, opts = {}) {
           deafAt ??= now()
           const why = `claude has run ${waited} and its channel has sent no heartbeat (${beaconPath})`
           const budget = decideMarkerRelaunch(healthRelaunchesAt, now(), MAX_HEALTH_RELAUNCHES_PER_WINDOW)
-          // Past its first relaunches somebody may be typing in this session by hand: when its transcript was last written.
-          const activityMs = [pinnedId, windowPin].filter(Boolean).map((sessionId) => mtimeMs(sessionTranscriptPath(home, cwd, sessionId, env.CLAUDE_CONFIG_DIR)))
+          // Past its first relaunches somebody may be typing in this session by hand: when it was last written to.
+          const claudeDir = claudeConfigDir({ env, home })
+          const activityMs = sessionActivityMs({
+            cwd,
+            pinnedId,
+            startedAt,
+            sessionsDir: joinDir(claudeDir, 'sessions'),
+            transcriptsDir: joinDir(joinDir(claudeDir, 'projects'), mungeSessionCwd(cwd)),
+            transcriptPath: (sessionId) => sessionTranscriptPath(home, cwd, sessionId, env.CLAUDE_CONFIG_DIR),
+            listDir,
+            readFile,
+            mtimeMs,
+          })
           // Plugin files gone from beside this launcher: past its first tries, no relaunch brings them back.
           const gone = missingPluginFiles({ scriptDir, exists: opts.exists ?? fileThere, readFile })
           const next = decideDeafRelaunch({
@@ -4042,10 +4068,11 @@ export async function superviseClaude(args, opts = {}) {
             missing: gone,
           })
           if (next.stopped) {
-            namedAtMs = null
+            // The count stays in one hand: hoai says at every look when it looks again, and the Helper, which would start
+            // a count of its own (and on a service replace this launcher, and so start this one over), leaves it to that.
+            nameNext(now() + heartbeatWait, { held: 'plugin-files-missing', missing: gone })
             if (!missingTold) {
               missingTold = true
-              noteStatus('no-channel-heartbeat', { waited, beacon: beaconPath, held: 'plugin-files-missing', missing: gone })
               print(
                 `[hoai] ALERT (no-channel-heartbeat): ${why}, and plugin files it needs are missing: ${gone.join(', ')}. ` +
                   'Starting it again cannot bring them back, so hoai does not until they are there; it looks again by itself. Reinstall the HOAI plugin, or run hoai doctor in this folder.',
@@ -4064,10 +4091,7 @@ export async function superviseClaude(args, opts = {}) {
             return
           }
           const atMs = failure ? failure.untilMs : next.atMs
-          if (atMs !== namedAtMs) {
-            namedAtMs = atMs
-            noteStatus('no-channel-heartbeat', { waited, next: new Date(atMs).toISOString(), beacon: beaconPath, ...(next.inUse ? { held: 'session-in-use' } : {}) })
-          }
+          nameNext(atMs, next.inUse ? { held: 'session-in-use' } : {})
           if (!deafTold) {
             deafTold = true
             print(
@@ -4093,15 +4117,23 @@ export async function superviseClaude(args, opts = {}) {
       }
       // One look before the full wait is over: a connect that ran out of time is not waited out. With
       // no store to read (files faked) there is nothing it could see.
-      if (unattended && connectCacheFs === null) armHeartbeatCheck()
-      else if (unattended) {
-        heartbeatTimer = setTimer(() => {
-          heartbeatTimer = null
-          if (connectRanOut({ failure: rememberedFailure(), startedAt, waitMs: heartbeatWait })) checkHeartbeat()
-          else armHeartbeatCheck(EARLY_LOOK_MS)
-        }, heartbeatWait - EARLY_LOOK_MS)
-        if (heartbeatTimer && typeof heartbeatTimer === 'object' && typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref()
+      const lookEarly = () => {
+        if (connectRanOut({ failure: rememberedFailure(), startedAt, waitMs: heartbeatWait })) checkHeartbeat()
+        else armHeartbeatCheck(EARLY_LOOK_MS)
       }
+      const armFirstLook = (waitedMs = 0) => {
+        if (connectCacheFs === null) armHeartbeatCheck(heartbeatWait - waitedMs)
+        else armHeartbeatCheck(heartbeatWait - EARLY_LOOK_MS - waitedMs, lookEarly)
+      }
+      if (unattended && heartbeatWait - EARLY_LOOK_MS > HEARTBEAT_WAIT_MS) {
+        // The owner's own longer MCP_TIMEOUT. The Helper knows only hoai's usual wait, and would end this claude while its
+        // plugin may still connect: it is told when hoai looks.
+        armHeartbeatCheck(HEARTBEAT_WAIT_MS, () => {
+          if (!live || restartRequested) return
+          if (!accountHeld && !heard()) nameNext(startedAt + heartbeatWait)
+          armFirstLook(HEARTBEAT_WAIT_MS)
+        })
+      } else if (unattended) armFirstLook()
       // A stop request ends the live claude; the exit below then returns
       // instead of relaunching. Checked once more after registering, because an
       // abort that already happened fires no event.
@@ -4149,12 +4181,17 @@ export async function superviseClaude(args, opts = {}) {
         if (pinTimer && typeof pinTimer === 'object' && typeof pinTimer.unref === 'function') pinTimer.unref()
       }
       // A restart asked for while Claude Code leaves the plugin out, a note hoai cannot take away, would only
-      // come up without its channel: it waits until the note runs out, spending nothing meanwhile.
+      // come up without its channel: it waits until the note runs out or is gone, spending nothing meanwhile. The
+      // marker stays on disk, and on Windows the daemon's takeover waits by the same look (lib/marker-takeover.mjs).
       let markerHeldUntil = 0
+      let markerHeldBy = null
       const poller = setInterval(() => {
         if (restartRequested || !childRef) return
-        if (now() < markerHeldUntil) return
         if (!exists(markerPath)) return
+        if (now() < markerHeldUntil) {
+          markerHeldBy = connectFailureStanding(markerHeldBy, connectCache())
+          if (markerHeldBy) return
+        }
         // A person pressed Save on a new brain: never counted against the cap,
         // and never held back by it (review rvproviderfix3 F1).
         const brainSaved = isBrainRestartMarker(readFile(markerPath))
@@ -4166,6 +4203,7 @@ export async function superviseClaude(args, opts = {}) {
         const remembered = clearRememberedFailure()
         if (remembered.state === 'blocked') {
           markerHeldUntil = remembered.untilMs
+          markerHeldBy = { atMs: remembered.atMs, untilMs: remembered.untilMs, fresh: true }
           print(`[hoai] restart requested by the daemon, but ${skippedUntil(remembered)}. A restart now would come up without its channel, so the restart waits until then.`)
           return
         }

@@ -17,12 +17,16 @@
  * Run: npx tsx --test test/hoai-core.backboot.test.ts
  */
 import { EventEmitter } from 'node:events'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import * as core from '../bin/hoai-core.mjs'
 import { CONNECT_FAILURE_KEY } from '../lib/claude-preseed.mjs'
 import { CHANNEL_CORE_FILES } from '../lib/keepalive-plan.mjs'
+import { createMarkerTakeover } from '../lib/marker-takeover.mjs'
 
 const { FOLDER_PIN_FILE, LAUNCH_ENV, LAUNCH_STATUS_FILE_NAME, RESTART_MARKER_FILE_NAME, superviseClaude } = core
 
@@ -434,11 +438,140 @@ test('a launch whose plugin files are missing is started again the three times a
   assert.equal(told.length, 1, a.prints.join('\n'))
   assert.match(told[0]!, /missing/)
   assert.match(a.status(), /held=plugin-files-missing/)
-  assert.doesNotMatch(a.status(), /(?:^|\s)next=/, 'no next try is named: the Helper does not wait for one')
   pc.files.set('/plug/bin/bgos-launch.mjs', '// x\n')
   await pc.run(HOUR)
   assert.equal(a.claudes.length, 5, 'once the file is back it is started again')
   await pc.end()
+})
+
+test('stopped for missing files, hoai says at every look when it looks again: the Helper sees that it is still in hand', async () => {
+  const pc = computer('darwin')
+  for (const rel of CHANNEL_CORE_FILES) pc.files.set(['/plug', ...rel.split('/')].join('/'), '// x\n')
+  pc.files.delete('/plug/bin/bgos-launch.mjs')
+  const a = agent(pc, { plugin: () => 10 * HOUR })
+  await pc.run(HOUR)
+  for (let look = 0; look < 40; look++) {
+    await pc.run(5 * MIN)
+    const status = a.status()
+    const named = Date.parse(/(?:^|\s)next=(\S+)/.exec(status)?.[1] ?? '')
+    assert.match(status, /held=plugin-files-missing/)
+    assert.ok(named > pc.clock.now && named <= pc.clock.now + 4 * MIN, `at ${(pc.clock.now - T0) / MIN} min: ${status}`)
+  }
+  assert.equal(a.claudes.length, 4)
+  await pc.end()
+})
+
+/** Every file directly in a folder, by the files a test made. */
+const listing = (paths: () => string[], sep: string) => (dir: string) => paths().filter((p) => p.startsWith(dir + sep) && !p.slice(dir.length + 1).includes(sep)).map((p) => p.slice(dir.length + 1))
+
+for (const [what, names] of [['Claude Code says which session it runs', true], ['an older Claude Code that does not say', false]] as const) {
+  test(`/clear in a deaf session moves it to a new transcript, and no daemon moves the pin: somebody typing on in it is not cut off past the third relaunch: ${what}`, async () => {
+    const pc = computer('darwin')
+    const PIN = '00000888-8888-4888-8888-888888888888'
+    const CLEARED = 'aaaaaaaa-0000-4000-8000-000000000001'
+    const cwd = pc.at('agents', '888')
+    const written = new Map<string, number>()
+    const a = agent(pc, { plugin: () => 10 * HOUR, more: { mtimeMs: (p: string) => written.get(p) ?? null, listDir: listing(() => [...pc.files.keys(), ...written.keys()], '/') } })
+    let lastWord = 0
+    await pc.settle()
+    for (let minute = 0; minute < 4 * 60; minute++) {
+      const claude = a.claudes.at(-1)!
+      const session = minute < 45 ? PIN : CLEARED
+      if (names) {
+        for (const old of a.claudes) pc.files.delete(pc.at('.claude', 'sessions', `${old.pid}.json`))
+        pc.files.set(pc.at('.claude', 'sessions', `${claude.pid}.json`), JSON.stringify({ pid: claude.pid, sessionId: session, cwd, startedAt: claude.startedAt + 485, version: '2.1.355', kind: 'interactive', entrypoint: 'cli' }))
+      }
+      lastWord = pc.clock.now
+      written.set(core.sessionTranscriptPath(pc.home, cwd, session), lastWord)
+      await pc.run(MIN)
+    }
+    assert.deepEqual(a.claudes.map((c) => (c.startedAt - T0) / MIN), [0, 3, 16, 39], 'the old code ended it at 82, 145 and 208 min too')
+    await pc.run(HOUR)
+    assert.equal((a.claudes[4]!.startedAt - lastWord) / MIN, 30, 'once it has been quiet for 30 minutes')
+    await pc.end()
+  })
+}
+
+test('a scheduled claude -p in the agent\'s folder is nobody typing: the deaf session beside it is still started again', async () => {
+  const pc = computer('darwin')
+  const cwd = pc.at('agents', '888')
+  const written = new Map<string, number>()
+  const a = agent(pc, { plugin: () => 10 * HOUR, more: { mtimeMs: (p: string) => written.get(p) ?? null, listDir: listing(() => [...pc.files.keys(), ...written.keys()], '/') } })
+  await pc.settle()
+  for (let turn = 0; turn < 22; turn++) {
+    const claude = a.claudes.at(-1)!
+    for (const old of a.claudes) pc.files.delete(pc.at('.claude', 'sessions', `${old.pid}.json`))
+    pc.files.set(pc.at('.claude', 'sessions', `${claude.pid}.json`), JSON.stringify({ pid: claude.pid, sessionId: '00000888-8888-4888-8888-888888888888', cwd, startedAt: claude.startedAt + 485 }))
+    written.set(core.sessionTranscriptPath(pc.home, cwd, `bbbbbbbb-0000-4000-8000-0000000000${turn + 10}`), pc.clock.now)
+    await pc.run(10 * MIN)
+  }
+  assert.deepEqual(a.claudes.map((c) => (c.startedAt - T0) / MIN), [0, 3, 16, 39, 82, 145, 208])
+  await pc.end()
+})
+
+test('an owner\'s own longer MCP_TIMEOUT: hoai names its first look while the plugin may still connect, so nobody else ends that claude', async () => {
+  const pc = computer('darwin')
+  const a = agent(pc, { plugin: () => 8 * MIN, env: { MCP_TIMEOUT: String(10 * MIN) } })
+  await pc.run(5 * MIN)
+  assert.match(a.status(), /outcome=no-channel-heartbeat/)
+  assert.equal(Date.parse(/(?:^|\s)next=(\S+)/.exec(a.status())?.[1] ?? ''), T0 + 12 * MIN, a.status())
+  await pc.run(HOUR)
+  assert.equal(a.claudes.length, 1)
+  assert.equal(a.hears(), true)
+  const quick = agent(pc, { id: '889', plugin: () => SEC, env: { MCP_TIMEOUT: String(10 * MIN) } })
+  await pc.run(20 * MIN)
+  assert.equal(quick.status(), '', 'one that hears has nothing to say')
+  await pc.end()
+})
+
+test('an owner\'s own longer MCP_TIMEOUT and a plugin that never answers: started again once that time must be over, no later', async () => {
+  const pc = computer('darwin')
+  const a = agent(pc, { plugin: () => 10 * HOUR, env: { MCP_TIMEOUT: String(10 * MIN) } })
+  await pc.run(12 * MIN)
+  assert.deepEqual(a.claudes.map((c) => (c.startedAt - T0) / MIN), [0, 11])
+  await pc.end()
+})
+
+test('with hoai\'s own limit nothing is said before the first look: a slow start is no alarm', async () => {
+  const pc = computer('darwin')
+  const a = agent(pc, { plugin: () => 100 * SEC })
+  await pc.run(HOUR)
+  assert.equal(a.status(), '')
+  assert.equal(a.hears(), true)
+  await pc.end()
+})
+
+test('a launch-status that could not be written is written at the next look: the Helper does not go by an old one', async () => {
+  const pc = computer('darwin')
+  const a = agent(pc, {
+    plugin: () => 10 * HOUR,
+    more: { writeFile: (p: string, t: string) => { if (p.endsWith(LAUNCH_STATUS_FILE_NAME) && pc.clock.now >= T0 + 41 * MIN && pc.clock.now < T0 + 43 * MIN) return false; pc.files.set(p, t); return true } },
+  })
+  await pc.run(47 * MIN)
+  assert.equal(Date.parse(/(?:^|\s)next=(\S+)/.exec(a.status())?.[1] ?? ''), T0 + 82 * MIN, a.status())
+  await pc.end()
+})
+
+test('a file is gone only when the disk says so: one that cannot be looked at is there', (t) => {
+  const fileThere = (core as any).fileThere
+  assert.equal(typeof fileThere, 'function')
+  const dir = mkdtempSync(join(tmpdir(), 'hoai-there-'))
+  try {
+    mkdirSync(join(dir, 'closed'))
+    writeFileSync(join(dir, 'closed', 'f'), '')
+    assert.equal(fileThere(join(dir, 'closed', 'f')), true)
+    assert.equal(fileThere(join(dir, 'closed', 'g')), false)
+    assert.equal(fileThere(join(dir, 'nowhere', 'g')), false)
+    for (const code of ['EACCES', 'EPERM', 'EBUSY', 'EIO']) {
+      assert.equal(fileThere('x', () => { throw Object.assign(new Error(code), { code }) }), true, code)
+    }
+    if (process.platform === 'win32' || process.getuid?.() === 0) return void t.diagnostic('no folder can be closed to this user here')
+    chmodSync(join(dir, 'closed'), 0)
+    assert.equal(fileThere(join(dir, 'closed', 'g')), true, 'on the real disk, behind a folder nobody may open')
+  } finally {
+    chmodSync(join(dir, 'closed'), 0o700)
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('a claude whose channel spoke once since its start is never touched, however quiet it is later', async () => {
@@ -535,10 +668,131 @@ test('a restart asked for while the remembered failure cannot be taken away wait
   await new Promise((r) => setTimeout(r, 40))
   assert.equal(a.claudes.length, 1, 'a restart now would only come up without its channel')
   assert.equal(a.hears(), true)
-  assert.ok(a.prints.some((l) => /the restart waits until then/.test(l)), a.prints.join('\n'))
+  assert.equal(a.prints.filter((l) => /the restart waits until then/.test(l)).length, 1, 'said once, not at every poll')
   await pc.run(MIN + 5 * SEC)
   await until(() => a.claudes.length === 2, 'the restart once the failure has run out')
   await pc.run(MIN)
+  assert.equal(a.hears(), true)
+  await pc.end()
+})
+
+test('a held restart comes as soon as the note is gone: another session on the computer connected', async () => {
+  const pc = computer()
+  const a = agent(pc, { plugin: () => SEC })
+  await pc.run(MIN)
+  pc.held.until = T0 + HOUR
+  pc.files.set(pc.cachePath, JSON.stringify({ [CONNECT_FAILURE_KEY]: { timestamp: pc.clock.now, id: 'f00d' } }))
+  pc.files.set(a.markerPath, '{}')
+  await pc.run(4 * MIN)
+  await new Promise((r) => setTimeout(r, 40))
+  assert.equal(a.claudes.length, 1)
+  pc.files.set(pc.cachePath, '{}')
+  await until(() => a.claudes.length === 2, 'the restart once nothing stands in the way')
+  await pc.run(MIN)
+  assert.equal(a.hears(), true)
+  await pc.end()
+})
+
+test('a held restart whose note names a time still to come is tried again after 15 minutes, not held for good', async () => {
+  const pc = computer()
+  const a = agent(pc, { plugin: () => SEC })
+  await pc.run(MIN)
+  pc.held.until = T0 + 20 * MIN
+  pc.files.set(pc.cachePath, JSON.stringify({ [CONNECT_FAILURE_KEY]: { timestamp: T0 + 1_000 * HOUR, id: 'f00d' } }))
+  pc.files.set(a.markerPath, '{}')
+  for (let minute = 0; minute < 28; minute++) {
+    await new Promise((r) => setTimeout(r, 5))
+    await pc.run(MIN)
+  }
+  assert.equal(a.claudes.length, 1)
+  await pc.run(3 * MIN)
+  await until(() => a.claudes.length === 2, 'the restart once the note can be taken away')
+  await pc.end()
+})
+
+// -- the launcher's hold and the daemon's takeover, together (Windows) ------------------------------------
+//
+// On Windows the live daemon takes over a restart its launcher leaves unanswered (lib/marker-takeover.mjs): 15 s
+// after it first saw the marker, its helper ends claude. Here the REAL launcher and the REAL takeover share one
+// disk, one clock and one note; only the helper's kill is modelled.
+
+/** The daemon of the claude that runs now, asking at every step as the real one does. */
+function daemonOf(pc: ReturnType<typeof computer>, a: ReturnType<typeof agent>) {
+  const claude = a.claudes.at(-1)!
+  const acted: number[] = []
+  const logs: string[] = []
+  let markerAt = 0
+  const takeover = createMarkerTakeover({
+    platform: 'win32', assistantId: '888', stateDir: a.markerPath.slice(0, a.markerPath.lastIndexOf('\\')), configDir: pc.at('.claude'),
+    bootAtMs: claude.connectedAt!, now: () => pc.clock.now, ownPid: claude.pid + 50, active: () => claude.endedAt === null, claudePid: () => claude.pid,
+    fs: {
+      stat: (p: string) => (pc.files.has(p) ? { mtimeMs: p === a.markerPath ? markerAt : T0 } : null),
+      readFile: (p: string) => pc.files.get(p) ?? null,
+      rename: (from: string, to: string) => { if (!pc.files.has(from)) return 'gone'; pc.files.set(to, pc.files.get(from)!); pc.files.delete(from); return 'ok' },
+    },
+    pidAlive: (pid: number) => pid === process.pid, setInterval: () => 0, clearInterval: () => {}, setTimeout: () => ({}), watch: () => ({}),
+    spawnHelper: () => { acted.push(pc.clock.now); pc.files.delete(a.markerPath); claude.end(pc.clock.now); return { pid: 77 } },
+    helperParams: () => ({}), helperEnv: () => ({}), log: (l: string) => logs.push(l),
+  } as never)
+  return {
+    acted, logs,
+    ask: () => { markerAt = pc.clock.now; pc.files.set(a.markerPath, '{}') },
+    /** Both halves over that long: a look of the daemon and the launcher's own polls every 2 seconds. */
+    run: async (ms: number) => {
+      for (const end = pc.clock.now + ms; pc.clock.now < end; ) {
+        if (claude.endedAt === null) takeover.tick('poll')
+        await new Promise((r) => setTimeout(r, 4))
+        await pc.run(2 * SEC)
+      }
+    },
+  }
+}
+/** A hearing agent on Windows, and a note that cannot be taken away for an hour, from another session's slow start. */
+async function heldOnWindows() {
+  const pc = computer('win32')
+  const a = agent(pc, { plugin: () => SEC })
+  await pc.run(5 * MIN)
+  assert.equal(a.hears(), true)
+  pc.files.set(pc.cachePath, JSON.stringify({ [CONNECT_FAILURE_KEY]: { timestamp: pc.clock.now, id: 'f00d' } }))
+  pc.held.until = pc.clock.now + HOUR
+  const daemon = daemonOf(pc, a)
+  daemon.ask()
+  return { pc, a, daemon }
+}
+
+test('launcher and daemon on Windows, a restart held because it would come up deaf: neither ends the claude that hears, and the launcher makes it when the note runs out', async () => {
+  const { pc, a, daemon } = await heldOnWindows()
+  await daemon.run(15 * MIN - 4 * SEC)
+  assert.equal(a.claudes.length, 1, daemon.logs.join('\n'))
+  assert.equal(a.hears(), true)
+  await daemon.run(10 * SEC)
+  assert.equal(a.claudes.length, 2, 'made once')
+  await pc.run(5 * MIN)
+  assert.equal(a.hears(), true, 'and it hears')
+  assert.equal(a.claudes.length, 2)
+  assert.deepEqual(daemon.acted, [], 'the takeover had nothing to do')
+  await pc.end()
+})
+
+test('launcher and daemon on Windows, the note taken away early by another session: one restart, by the launcher', async () => {
+  const { pc, a, daemon } = await heldOnWindows()
+  await daemon.run(4 * MIN)
+  assert.equal(a.claudes.length, 1, daemon.logs.join('\n'))
+  pc.files.set(pc.cachePath, '{}')
+  await daemon.run(30 * SEC)
+  assert.equal(a.claudes.length, 2)
+  assert.deepEqual(daemon.acted, [])
+  await pc.run(5 * MIN)
+  assert.equal(a.hears(), true)
+  await pc.end()
+})
+
+test('launcher and daemon on Windows, the request taken back while it was held: nobody restarts anything when the note runs out', async () => {
+  const { pc, a, daemon } = await heldOnWindows()
+  await daemon.run(3.5 * MIN)
+  pc.files.delete(a.markerPath)
+  await daemon.run(15 * MIN)
+  assert.equal(a.claudes.length, 1, daemon.logs.join('\n'))
   assert.equal(a.hears(), true)
   await pc.end()
 })

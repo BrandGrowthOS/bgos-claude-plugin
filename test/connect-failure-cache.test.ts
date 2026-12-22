@@ -22,6 +22,7 @@ import {
   launchSkippedConnect,
   readConnectFailure,
 } from '../lib/claude-preseed.mjs'
+import * as preseed from '../lib/claude-preseed.mjs'
 import { pluginSkipped } from '../lib/agent-restart.mjs'
 
 const DIR = '/home/u/.claude'
@@ -84,6 +85,25 @@ test('every other entry is kept byte for byte, however it was written; only wher
   assert.deepEqual(JSON.parse(after(`{"note":"plugin:hoai:bgos",${ours}}`)), { note: 'plugin:hoai:bgos' })
   // Its name as a key inside another entry first: a cut there would change that entry, so none is kept.
   assert.deepEqual(JSON.parse(after(`{"zeta":{"plugin:hoai:bgos":1},${ours}}`)), { zeta: { 'plugin:hoai:bgos': 1 } })
+})
+
+test('a failure waited for: over when it ran out or is gone, standing while the file cannot be read or is half written', () => {
+  const standing = (preseed as any).connectFailureStanding
+  assert.equal(typeof standing, 'function', 'the launcher and the daemon have no one answer')
+  const seen = { atMs: T0, untilMs: T0 + 15 * MIN, fresh: true }
+  const at = (now: number, text: string | null, exists = text !== null, last: unknown = seen) => standing(last, { configDir: DIR, now, fs: { readFile: () => text, exists: () => exists } })
+  const note = JSON.stringify(entry())
+  assert.deepEqual(at(T0 + MIN, note, true, null), seen, 'seen for the first time')
+  assert.deepEqual(at(T0 + 15 * MIN - 1, note), seen)
+  assert.equal(at(T0 + 15 * MIN, note), null, 'the 15 minutes are over')
+  assert.equal(at(T0 + MIN, JSON.stringify(OTHER)), null, 'another session connected and took it away')
+  assert.equal(at(T0 + MIN, null), null, 'the file is gone')
+  assert.deepEqual(at(T0 + MIN, null, true), seen, 'held by another program')
+  assert.deepEqual(at(T0 + MIN, '{"plugin:hoai:bg'), seen, 'being written')
+  assert.equal(at(T0 + 15 * MIN, null, true), null, 'and not longer than it had left')
+  assert.equal(at(T0 + MIN, null, true, null), null, 'a file never read says nothing')
+  const later = { atMs: T0 + 5 * MIN, untilMs: T0 + 20 * MIN, fresh: true }
+  assert.deepEqual(at(T0 + 6 * MIN, JSON.stringify(entry(T0 + 5 * MIN))), later, 'a newer failure is the one that stands')
 })
 
 test('the file is replaced in one step: written beside it, then renamed over it, never in place', () => {

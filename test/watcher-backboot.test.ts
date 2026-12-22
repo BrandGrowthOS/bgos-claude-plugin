@@ -22,6 +22,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { buildLaunchRecipe } from '../lib/agent-inventory.mjs'
+import * as restarts from '../lib/agent-restart.mjs'
 import { DEAF_RETRY_CAP_MS, LAUNCHER_RETRY_GRACE_MS, LAUNCHER_RETRY_HOLD, PLUGIN_SKIPPED_HOLD, decideDeafBudget, launcherDueFor, launcherRetryDueAtMs, restartAgent } from '../lib/agent-restart.mjs'
 import { CONNECT_FAILURE_KEY } from '../lib/claude-preseed.mjs'
 import { CHANNEL_CORE_FILES } from '../lib/keepalive-plan.mjs'
@@ -61,10 +62,12 @@ const CONNECT_LIMIT = 2 * MIN
 
 /**
  * One computer. `authority` is what restarts an agent on it: its launchd service, or the live hoai
- * launcher that watches for the restart marker. `plugin`: how long the plugin takes to answer, by the time it is started.
+ * launcher that watches for the restart marker (with `real`, one a person keeps running beside an installed
+ * service that is not its parent: the Helper then asks it by marker). `plugin`: how long the plugin takes to answer, by the time it is started.
  * `real`: that launcher is the REAL one (`launch`), on the same files and the same clock.
+ * `limit`: how long Claude Code waits for the plugin (MCP_TIMEOUT).
  */
-function computer({ ids = ['912'], authority = 'service' as 'service' | 'launcher', plugin = (() => SEC) as (at: number) => number, now = T0, real = false, reach = (() => 5 * SEC) as (at: number) => number } = {}) {
+function computer({ ids = ['912'], authority = 'service' as 'service' | 'launcher', plugin = (() => SEC) as (at: number) => number, now = T0, real = false, reach = (() => 5 * SEC) as (at: number) => number, limit = CONNECT_LIMIT } = {}) {
   const launcherPid = (id: string) => (real ? process.pid : Number(`4${id}`))
   const files: Record<string, string> = {
     [`${CONFIG}/plugins/installed_plugins.json`]: JSON.stringify({ version: 2, plugins: { 'hoai@hoai': [{ scope: 'user', version: '0.92.73', installPath: ROOT, lastUpdated: '2026-11-20T06:00:00.000Z' }] } }),
@@ -81,10 +84,11 @@ function computer({ ids = ['912'], authority = 'service' as 'service' | 'launche
     files[`${state}/launch.json`] = JSON.stringify(buildLaunchRecipe({ assistantId: id, cwd, argv: [], installMethod: 'marketplace', pluginRoot: ROOT, node: '/usr/local/bin/node', startedAt: 'x', pid: null }))
     files[`${state}/session-id`] = `${pinOf(id)}\n`
     files[`${cwd}/.bgos-agent-id`] = `${id}\n`
-    if (authority === 'service') {
+    if (authority === 'service' || real) {
       files[`${HOME}/Library/LaunchAgents/ai.bgos.agent.${id}.plist`] = '<plist/>'
       files[`${state}/supervisor-generation`] = '2\n'
-    } else files[`${state}/supervisor.json`] = supervisorFileBody(launcherPid(id), 'x')
+    }
+    if (authority === 'launcher') files[`${state}/supervisor.json`] = supervisorFileBody(launcherPid(id), 'x')
   }
   const fs: MemoryFs = memoryFs(files, dirs)
   fs.writeFile(`${HOME}/.bgos-agent/watcher/manifest.json`, JSON.stringify({ version: '0.92.73', fingerprint: bundleFingerprint(ROOT, fs), installedAt: 'x', pluginRoot: ROOT, files: [] }))
@@ -125,11 +129,11 @@ function computer({ ids = ['912'], authority = 'service' as 'service' | 'launche
       if (claude.hears === null && claude.answerAt === null && clock.now >= claude.dialAt) {
         const remembered = cached()[CONNECT_FAILURE_KEY]
         if (remembered && claude.dialAt - remembered.timestamp < 15 * MIN) claude.hears = false
-        else claude.answerAt = claude.dialAt + Math.min(plugin(claude.dialAt), CONNECT_LIMIT + 1)
+        else claude.answerAt = claude.dialAt + Math.min(plugin(claude.dialAt), limit + 1)
       }
       if (claude.hears === null && claude.answerAt !== null && clock.now >= claude.answerAt) {
         const { [CONNECT_FAILURE_KEY]: _mine, ...rest } = cached()
-        claude.hears = claude.answerAt - claude.dialAt <= CONNECT_LIMIT
+        claude.hears = claude.answerAt - claude.dialAt <= limit
         fs.writeFile(CACHE, JSON.stringify(claude.hears ? rest : { ...rest, ...failure(claude.answerAt) }))
       }
       if (claude.hears) {
@@ -170,10 +174,11 @@ function computer({ ids = ['912'], authority = 'service' as 'service' | 'launche
     const stop = new AbortController()
     const cwd = `${HOME}/agents/${id}`
     const done = superviseClaude(['--dangerously-load-development-channels', 'plugin:hoai@hoai'], {
-      platform: 'darwin', env: { ...LAUNCH_ENV, PATH: '/usr/bin', HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: id }, home: HOME, cwd, scriptDir: `${ROOT}/bin`,
+      platform: 'darwin', env: { ...LAUNCH_ENV, MCP_TIMEOUT: String(limit), PATH: '/usr/bin', ...(authority === 'service' ? { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: id } : {}) }, keepAlive: authority === 'launcher', home: HOME, cwd, scriptDir: `${ROOT}/bin`,
       hasExpect: true, stdinIsTTY: false, signal: stop.signal,
       readFile: fs.readFile, exists: fs.exists, listDir: fs.listDir, connectCacheFs: fs,
       writeFile: (p: string, t: string) => { fs.writeFile(p, t); fs.touch(p, clock.now); return true },
+      mtimeMs: (p: string) => fs.stat(p)?.mtimeMs ?? null,
       removeFile: (p: string) => { const had = fs.exists(p); fs.rm(p); return had },
       spawnImpl: () => {
         assert.equal(claudes.has(id), false, 'a second claude was started beside a running one')
@@ -387,6 +392,39 @@ test('the launcher\'s next try is taken only from a live launcher, and only from
   assert.equal(launcherDueFor({ ...row, launcherLive: false }, { fs, claudeStartedAtMs: T0 }), null, 'no live launcher')
   assert.equal(launcherDueFor({ ...row, stateDir: null }, { fs, claudeStartedAtMs: T0 }), null)
   assert.equal(launcherDueFor({ ...row, stateDir: `${HOME}/.bgos-agent/913` }, { fs, claudeStartedAtMs: T0 }), null, 'no line at all')
+})
+
+test('a live launcher that stopped because plugin files are missing is left alone while they are: it has made its three, and no restart brings a file back', () => {
+  const HOLD = { allowed: false, state: 'channel_deaf', reason: 'plugin_files_missing' }
+  const missing = ['bin/bgos-launch.mjs']
+  assert.deepEqual(budget({ launcherStopped: true, missing }), HOLD)
+  assert.deepEqual(budget({ launcherStopped: true, missing, now: T0 + 30 * HOUR, launcherDueAtMs: T0 }), HOLD, 'however long ago it last looked: the computer may have slept')
+  assert.deepEqual(budget({ launcherStopped: true, missing: [] }), GO, 'a file the Helper sees again')
+  assert.deepEqual(budget({ launcherStopped: true, missing: null }), GO)
+  assert.deepEqual(budget({ launcherStopped: false, missing }), GO, 'no launcher that stopped: the three it always had')
+})
+
+test('that it stopped is read from its launch-status like its next try: a live launcher, a line for the claude it runs now, the first line', () => {
+  const stopped = (restarts as any).launcherStoppedFor
+  assert.equal(typeof stopped, 'function', 'the Helper cannot see that the launcher gave up')
+  const state = `${HOME}/.bgos-agent/912`
+  const path = `${state}/launch-status`
+  const line = (outcome: string, fields: Record<string, unknown>) => `${launchStatusLine({ outcome, fields, at: new Date(T0) } as never)}\n`
+  const held = line('no-channel-heartbeat', { waited: '243s', next: new Date(T0 + 4 * MIN).toISOString(), held: 'plugin-files-missing', missing: ['bin/bgos-launch.mjs'] })
+  const read = (text: string | null, row: Record<string, unknown> = {}, claudeStartedAtMs: number | null = T0) => {
+    const fs = memoryFs(text === null ? {} : { [path]: text }, [])
+    if (text !== null) fs.touch(path, T0 + 4 * MIN)
+    return stopped({ launcherLive: true, stateDir: state, ...row }, { fs, claudeStartedAtMs })
+  }
+  assert.equal(read(held), true)
+  assert.equal(read(held, {}, null), true, 'a start nobody can read')
+  assert.equal(read(held, { launcherLive: false }), false)
+  assert.equal(read(held, { stateDir: null }), false)
+  assert.equal(read(held, {}, T0 + 5 * MIN), false, 'about an earlier claude')
+  assert.equal(read(null), false)
+  assert.equal(read(line('no-channel-heartbeat', { waited: '243s', held: 'session-in-use' })), false)
+  assert.equal(read(line('live', { held: 'plugin-files-missing' })), false, 'not a deaf launch')
+  assert.equal(read(line('no-channel-heartbeat', { waited: '243s' }) + held), false, 'one line by contract')
 })
 
 test('a live launcher that has its own next try planned is left to make it: the Helper spends nothing meanwhile', () => {
@@ -750,6 +788,43 @@ test('launcher and Helper together on a service, whose restart replaces the laun
   assert.deepEqual(starts, [0, 3, 16, 39, 82, 145], 'the launcher\'s own tries, each at its time')
   assert.equal(pc.restarts.length, 0, 'the Helper left every one to the launcher')
   assert.equal(pc.record().attempts ?? 0, 0, 'and spent none of its own')
+  await stop()
+})
+
+for (const [authority, route] of [['service', 'on a service, whose restart replaces the launcher'], ['launcher', 'beside a service, by a marker the launcher answers']] as const) test(`launcher and Helper together ${route}, plugin files missing, somebody typing every minute: the launcher's three and no more, from either`, async () => {
+  const pc = computer({ authority, real: true, plugin: () => NEVER })
+  const gone = `${ROOT}/bin/bgos-launch.mjs`
+  const text = pc.fs.readFile(gone)!
+  pc.fs.rm(gone)
+  const transcript = transcriptPathFor({ configDir: CONFIG, cwd: `${HOME}/agents/912`, sessionId: pinOf('912') })
+  const stop = pc.launch()
+  let lastWord = 0
+  for (let minute = 0; minute < 5 * 60; minute++) {
+    lastWord = pc.clock.now
+    pc.fs.writeFile(transcript, '{}\n')
+    pc.fs.touch(transcript, lastWord)
+    await pc.sweeps(MIN)
+  }
+  const starts = () => pc.launches.map((l) => Math.round((l.startedAt - T0) / MIN))
+  assert.deepEqual(starts(), [0, 3, 16, 39], 'no restart brings a file back')
+  assert.equal(pc.restarts.length, 0, 'the Helper leaves it to the launcher, which stopped by itself')
+  assert.equal(pc.record().attempts ?? 0, 0)
+  assert.match(String(pc.record().reason), /missing bin\/bgos-launch\.mjs; no live channel \(plugin_files_missing\)/, 'and says so')
+  pc.fs.writeFile(gone, text)
+  await pc.sweeps(HOUR)
+  assert.equal(pc.launches.length, 5, 'the file is back: the launcher starts it again')
+  assert.ok(pc.launches[4]!.startedAt - lastWord >= 30 * MIN, 'once nobody types')
+  assert.equal(pc.restarts.length, 0)
+  await stop()
+})
+
+test('launcher and Helper together, the owner\'s own MCP_TIMEOUT of 10 minutes: a plugin that answers after 8 is left to connect', async () => {
+  const pc = computer({ authority: 'service', real: true, plugin: () => 8 * MIN, limit: 10 * MIN })
+  const stop = pc.launch()
+  await pc.sweeps(HOUR)
+  assert.equal(pc.restarts.length, 0, 'the Helper used to end it at minute 7')
+  assert.equal(pc.launches.length, 1)
+  assert.equal(pc.hears(), true)
   await stop()
 })
 

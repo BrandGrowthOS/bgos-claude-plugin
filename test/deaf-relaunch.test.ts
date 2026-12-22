@@ -4,9 +4,14 @@
  *
  * Run: npx tsx --test test/deaf-relaunch.test.ts
  */
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
+import { fileMtimeMs, sessionTranscriptPath } from '../bin/hoai-core.mjs'
+import * as deaf from '../lib/deaf-relaunch.mjs'
 import { CONNECT_LIMIT_MS, DEAF_RETRY_WAITS_MS, EARLY_LOOK_MS, HEARTBEAT_WAIT_MS, MAX_FREE_RELAUNCHES, QUIET_MS, UNGUARDED_TRIES, connectRanOut, decideDeafRelaunch, heartbeatWaitMs, missingPluginFiles, pluginStillStarting } from '../lib/deaf-relaunch.mjs'
 import { CHANNEL_CORE_FILES } from '../lib/keepalive-plan.mjs'
 
@@ -125,6 +130,81 @@ test('the first three are made whatever the session does; past them, one typed i
   assert.deepEqual(look({ tries: 3, deafAtMs: T0 - 40 * MIN, activityMs: [T0 - MIN, Date.UTC(2099, 0, 1)] }), { act: false, free: false, atMs: T0 + 29 * MIN, inUse: true }, 'beside a real one')
   assert.equal(look({ tries: 4, deafAtMs: T0 - 60 * MIN, activityMs: [T0 - 29 * MIN], now: T0 + MIN }).act, true)
   assert.deepEqual(look({ tries: 3, activityMs: typed }), { act: false, free: false, atMs: T0 + 40 * MIN }, 'not due yet: the ordinary wait')
+})
+
+// -- which transcript a person is writing in ---------------------------------------------------------
+
+const PIN = '11111111-2222-4333-8444-555555555555'
+const CLEARED = '1eb97333-b931-430a-859b-113af75f2c81'
+const OTHER = '61ce5d13-e31b-4de3-8272-ad02e3390bf9'
+/** `<config>/sessions/<pid>.json` as Claude Code 2.1.353 and 2.1.355 write it; `/clear` and `/resume` rewrite sessionId in place. */
+const sessionBody = (over: Record<string, unknown> = {}) => JSON.stringify({ pid: 88534, sessionId: PIN, cwd: '/Users/owner/agents/1', startedAt: T0 + 485, procStart: '4635115', version: '2.1.355', peerProtocol: 1, kind: 'interactive', entrypoint: 'cli', name: 'x', ...over })
+const activity = (files: Record<string, string>, mtimes: Record<string, number>, over: Record<string, unknown> = {}) => {
+  assert.equal(typeof (deaf as any).sessionActivityMs, 'function', 'nothing follows a session past its pin')
+  return (deaf as any).sessionActivityMs({
+    cwd: '/Users/owner/agents/1', pinnedId: PIN, startedAt: T0, sessionsDir: '/c/sessions', transcriptsDir: '/c/t', transcriptPath: (id: string) => `/c/t/${id}.jsonl`,
+    listDir: (dir: string) => [...Object.keys(files), ...Object.keys(mtimes)].filter((p) => p.startsWith(`${dir}/`)).map((p) => p.slice(dir.length + 1)),
+    readFile: (p: string) => files[p] ?? null,
+    mtimeMs: (p: string) => mtimes[p] ?? null,
+    ...over,
+  }).filter((ms: number | null) => ms !== null)
+}
+
+test('after /clear or /resume the session is the one Claude Code says this launch\'s claude runs now, whatever the pin says', () => {
+  const mtimes = { [`/c/t/${PIN}.jsonl`]: T0 + MIN, [`/c/t/${CLEARED}.jsonl`]: T0 + 9 * MIN, [`/c/t/${OTHER}.jsonl`]: T0 + 20 * MIN }
+  assert.deepEqual(activity({ '/c/sessions/88534.json': sessionBody() }, mtimes), [T0 + MIN], 'still on its pin: a claude -p beside it, which is not named there, is somebody else\'s')
+  assert.deepEqual(activity({ '/c/sessions/88534.json': sessionBody({ sessionId: CLEARED }) }, mtimes), [T0 + MIN, T0 + 9 * MIN])
+  assert.deepEqual(activity({ '/c/sessions/88534.json': sessionBody({ sessionId: CLEARED }) }, mtimes, { pinnedId: null }), [T0 + 9 * MIN], 'with no pin at all')
+})
+
+test('the claude of this launch is the first to start in this folder after it: not one before it, not a later one, not another folder\'s', () => {
+  const mtimes = { [`/c/t/${CLEARED}.jsonl`]: T0 + 9 * MIN, [`/c/t/${OTHER}.jsonl`]: T0 + 20 * MIN }
+  const own = { '/c/sessions/88534.json': sessionBody({ sessionId: CLEARED }) }
+  for (const [what, over] of [['left by a claude before this launch', { startedAt: T0 - 1 }], ['a person\'s own claude in this folder, later', { startedAt: T0 + 5 * MIN }], ['another folder', { cwd: '/Users/owner/agents/12', startedAt: T0 + 1 }]] as const) {
+    assert.deepEqual(activity({ '/c/sessions/100.json': sessionBody({ pid: 100, sessionId: OTHER, ...over }), ...own }, mtimes), [T0 + 9 * MIN], what)
+    assert.deepEqual(activity({ ...own, '/c/sessions/99999.json': sessionBody({ pid: 99999, sessionId: OTHER, ...over }) }, mtimes), [T0 + 9 * MIN], `${what}, listed after it`)
+  }
+  const win = { cwd: 'C:\\Agents\\Vera', sessionsDir: '/c/sessions' }
+  assert.deepEqual(activity({ '/c/sessions/88534.json': sessionBody({ sessionId: CLEARED, cwd: 'c:\\agents\\vera\\' }) }, mtimes, win), [T0 + 9 * MIN], 'Windows spells one folder in more than one way')
+  assert.deepEqual(activity({ '/c/sessions/88534.json': sessionBody({ sessionId: CLEARED, cwd: '/users/owner/agents/1' }), '/c/sessions/7.json': sessionBody({ sessionId: OTHER }) }, mtimes), [T0 + 20 * MIN], 'elsewhere another case is another folder')
+})
+
+test('a Claude Code that does not say which session it runs: the newest transcript of the folder counts', () => {
+  const mtimes = { [`/c/t/${PIN}.jsonl`]: T0 + MIN, [`/c/t/${CLEARED}.jsonl`]: T0 + 9 * MIN, '/c/t/notes.txt': T0 + 40 * MIN }
+  assert.equal(Math.max(...activity({}, mtimes)), T0 + 9 * MIN)
+  for (const [what, text] of [['cut off', '{"pid":88534,"sess'], ['no session', '{}'], ['null', 'null'], ['an id that is no session', sessionBody({ sessionId: '../../x' })], ['a start that is no time', sessionBody({ startedAt: 'x' })]] as const) {
+    assert.equal(Math.max(...activity({ '/c/sessions/88534.json': text }, mtimes)), T0 + 9 * MIN, what)
+  }
+  assert.equal(Math.max(...activity({ '/c/sessions/88534.x.key': sessionBody({ sessionId: OTHER }) }, { ...mtimes, [`/c/t/${OTHER}.jsonl`]: T0 + 2 * MIN })), T0 + 9 * MIN, 'only <pid>.json names a session')
+  assert.deepEqual(activity({}, {}), [], 'nothing on disk')
+  assert.doesNotThrow(() => activity({}, {}, { listDir: () => { throw new Error('EPERM') } }), 'a folder that cannot be read')
+})
+
+test('the same on the real disk, with the launcher\'s own paths', () => {
+  const home = mkdtempSync(join(tmpdir(), 'hoai-sessions-'))
+  try {
+    const cwd = join(home, 'agents', 'vera')
+    const at = (id: string) => sessionTranscriptPath(home, cwd, id)
+    const transcriptsDir = join(at(PIN), '..')
+    const sessionsDir = join(home, '.claude', 'sessions')
+    mkdirSync(transcriptsDir, { recursive: true })
+    mkdirSync(sessionsDir, { recursive: true })
+    for (const [id, minutes] of [[PIN, 1], [CLEARED, 9], [OTHER, 20]] as const) {
+      writeFileSync(at(id), '{}\n')
+      utimesSync(at(id), new Date(T0 + minutes * MIN), new Date(T0 + minutes * MIN))
+    }
+    const look = () =>
+      (deaf as any).sessionActivityMs({
+        cwd, pinnedId: PIN, startedAt: T0, sessionsDir, transcriptsDir, transcriptPath: at, mtimeMs: fileMtimeMs,
+        listDir: (p: string) => readdirSync(p),
+        readFile: (p: string) => readFileSync(p, 'utf8'),
+      })
+    assert.equal(Math.max(...look()), T0 + 20 * MIN, 'nothing names it: the newest of the folder')
+    writeFileSync(join(sessionsDir, '88534.json'), sessionBody({ cwd, sessionId: CLEARED }))
+    assert.deepEqual(look(), [T0 + MIN, T0 + 9 * MIN])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
 })
 
 test('a plugin that holds the agent\'s lock is connected and still coming up: left alone, for 15 minutes at most', () => {
