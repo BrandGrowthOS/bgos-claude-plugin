@@ -2,9 +2,11 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.92.73
+## 0.92.75
 
 An agent that comes back to a long, old chat now starts again by itself. Claude Code asks then whether to resume that chat, right after the development channels warning, and HOAI took the question for a running session: the agent waited until its owner answered in its window. HOAI now answers it with the choice that keeps the agent's chat, "Resume from summary" or "Resume", on a Mac and on Linux as well as on Windows. It presses only when the words on the screen are the ones Claude Code shows, and leaves any other wording to a person.
+
+HOAI also no longer presses Enter after an arrow key when it cannot see on the screen where the arrow went. That is how it accepts the folder trust and bypass questions at a start. Such a start now stops at the question and says so, instead of confirming a choice nobody saw.
 
 The weekly Helper check is more careful about its own faults. A start that never settles now ends after a minute and a half with a line that says so, and when the check's own replay of the Helper's answers goes wrong, the line says the check could not try it instead of blaming the Helper.
 
