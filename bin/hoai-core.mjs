@@ -2118,8 +2118,8 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       '  }',
       '}',
       // The question about an old chat in other words than the ones HOAI answers (lib/gate-block.tcl, WHAT IT SAYS): it may
-      // name a price, or take all of the usage limit. The agent's log says in plain words that nothing was pressed: hoai.err
-      // is read back into that log by run.sh, and where there is no tmux this output is the log.
+      // name a price (any share of the usage limit goes on, all of it too). The agent's log says in plain words that nothing
+      // was pressed: hoai.err is read back into that log by run.sh, and where there is no tmux this output is the log.
       'if {[string match "gate-*" $hoai_outcome] && [regexp {^gate-unreadable:(?:resume|conversation)$} [expr {$hoai_why eq "" ? $hoai_outcome : $hoai_why}]]} {',
       '  set hoai_says "Claude Code asks whether to go on with this agent\'s old chat, in words HOAI does not answer by itself. It may cost money, so HOAI pressed nothing."',
       '  puts "\\n\\[hoai\\] $hoai_says"',
