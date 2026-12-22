@@ -79,9 +79,9 @@ setTimeout(() => process.exit(3), 90_000)
 /** The line Claude Code draws over a question, a little narrower than the window. */
 const LINE = '\u2500'.repeat(76)
 /** The old chat question's two forms as a console shows them (the recorded words), the second one also as a window of 80
- *  columns wraps it, and both with other numbers; both with a price beside or in place of their own words, one with it in
- *  the footer, one with a lone currency sign more, and one that takes the whole usage limit; one with other words; and
- *  another screen, its marker unknown, under a quote of the question. No row is wider than 93 columns: a console narrower
+ *  columns wraps it, both with other numbers, and one that takes the whole usage limit; both with a price beside or in place
+ *  of their own words, the one that takes the whole limit too, one with it in the footer and one with a lone currency sign
+ *  more; one with other words; and another screen, its marker unknown, under a quote of the question. No row is wider than 93 columns: a console narrower
  *  than a row breaks it inside a word, as Claude Code never does. */
 const OLD_CHAT: Record<string, string[]> = {
   summary: [
@@ -173,6 +173,18 @@ const OLD_CHAT: Record<string, string[]> = {
     '  2. Start a new conversation     Claude can look this one up if you refer to it later',
     '',
     'enter to confirm and pay $4 \u00b7 esc to resume',
+  ],
+  'whole limit, priced': [
+    LINE,
+    'Resume this conversation?',
+    'This conversation has been inactive for 1d 3h 12m and is 850.5k tokens long. Resuming it',
+    'will use all of your 5-hour usage limit.',
+    'This will be billed as extra usage, about $4.',
+    '',
+    '\u276f 1. Resume',
+    '  2. Start a new conversation     Claude can look this one up if you refer to it later',
+    '',
+    'enter to confirm \u00b7 esc to resume',
   ],
   'lone sign': [
     LINE,
@@ -440,12 +452,14 @@ for (const [form, answered] of [
   ['narrow', 'conversation'],
   ['summary, other numbers', 'summary'],
   ['conversation, other numbers', 'conversation'],
+  ['whole limit', 'conversation'],
   ['marker of a plain console', 'conversation'],
   ['far down a small window', 'conversation'],
   ['recorded summary', 'summary'],
   ['recorded conversation', 'conversation'],
   ['recorded summary, other numbers', 'summary'],
   ['recorded conversation, other numbers', 'conversation'],
+  ['recorded conversation, whole limit', 'conversation'],
 ] as const) {
   test(`the old chat question after the gate (${form}): one more Enter, on the row that keeps the chat, logged, and exit 0`, { skip, timeout: 120_000 }, async () => {
     const dir = scratchDir('hoai-gate-console-')
@@ -473,8 +487,7 @@ for (const [form, what] of [
   ['conversation, a price beside a rare sign', 'the old chat question with a price on a row that Windows may not hand over'],
   ['priced footer', 'the old chat question with a price in its footer'],
   ['lone sign', 'the old chat question with nothing but a currency sign more than its own words'],
-  ['whole limit', 'the old chat question that takes all of the usage limit, past which it can cost money'],
-  ['recorded conversation, whole limit', 'the same question as Claude Code 2.1.355 wrote it'],
+  ['whole limit, priced', 'the old chat question that takes all of the usage limit, with a price under that'],
   ['quoted', 'another screen under a quote of the old chat question'],
 ] as const) {
   test(`${what}: no Enter for it, and the gate still exits 0 once the watch is over`, { skip, timeout: 120_000 }, async () => {

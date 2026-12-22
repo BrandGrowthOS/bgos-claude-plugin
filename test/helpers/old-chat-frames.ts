@@ -55,6 +55,12 @@ function must(text: string, changed: string): string {
   if (changed === text) throw new Error('the edit changed nothing')
   return changed
 }
+/** A recorded start up to its question, and that one with a row more under what it says: made up, Claude Code never wrote it. */
+export function saysMore(walk: Recorded, row: string): Start {
+  const asked = textOf(walk.parts[walk.asksAt]!)
+  const text = must(asked, asked.replace('limit.\r\r\n', `limit.\r\r\n${words(row)}\r\r\n`))
+  return { size: walk.size, keys: walk.keys.slice(0, walk.asksAt), parts: [...walk.parts.slice(0, walk.asksAt), [{ t: 200, text }]] }
+}
 const rowOne = (row: string) => (text: string) => must(text, text.replace(ROW_ONE, (_, before, after) => `${before}${row}${after}`))
 const rowTwo = (row: string) => (text: string) => must(text, text.replace(ROW_TWO, (_, before, _words, after) => `${before}${row}${after}`))
 /** The question's own marker (the last one) taken off row 1; onto row 2 when `onTwo`. */

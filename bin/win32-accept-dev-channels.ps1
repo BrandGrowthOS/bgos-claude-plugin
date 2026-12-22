@@ -206,14 +206,14 @@ function ScreenRows([string]$text, [string]$blank = '[^\x21-\x7e\u276f]+') {
 # heading above them, and for an old chat question all it says from the line drawn
 # over that heading to the marked row, where a space is a space or the end of a
 # row (a narrow window wraps), and its footer. Only its numbers may differ: an
-# age, a size and the share of the five hour limit that resuming takes (never
-# "all" of it: what goes over the limit can be billed). It is the text the gate
-# block of macOS and Linux reads (lib/gate-block.tcl, WHAT IT SAYS), and a test
-# keeps the two the same.
+# age, a size and the share of the five hour limit that resuming takes ("about
+# 57%", or "all": that the chat goes on at any share is the owner's decision). It
+# is the text the gate block of macOS and Linux reads (lib/gate-block.tcl, WHAT IT
+# SAYS), and a test keeps the two the same.
 $Forms = @(
   @{ name = 'channels'; keep = '1. I am using this for local development'; next = '2. Exit'; under = '2. Exit'; heading = 'WARNING: Loading development channels' },
   @{ name = 'summary'; keep = '1. Resume from summary (instant, recommended)'; next = '2. Resume full session as-is'; under = '2. Resume full session as-is 3. Don''t ask again'; heading = 'This session is .+ old and .+ tokens\.'; says = '[\u2500\u2594]+\nThis session is (?:[0-9]+h(?: [0-9]+m)?|[0-9]+d(?: [0-9]+h)?) old and [0-9]+(?:\.[0-9])?[km]? tokens\.\nResuming the full session uses a lot of your usage limits\. Resuming from a summary uses less\.'; foot = '[Ee]nter to confirm(?: \u00b7 [Ee]sc to (?:cancel|resume))?' },
-  @{ name = 'conversation'; keep = '1. Resume'; next = '2. Start a new conversation'; under = '2. Start a new conversation Claude can look this one up if you refer to it later'; heading = 'Resume this conversation\?'; says = '[\u2500\u2594]+\nResume this conversation\?\nThis conversation has been inactive for (?:[0-9]+[sm]|[0-9]+h(?: [0-9]+m)?|[0-9]+d(?: [0-9]+h(?: [0-9]+m)?)?) and is [0-9]+(?:\.[0-9])?[km]? tokens long\. Resuming it will use (?:about [0-9]{1,2}%) of your 5-hour usage limit\.'; foot = '[Ee]nter to confirm(?: \u00b7 [Ee]sc to (?:cancel|resume))?' }
+  @{ name = 'conversation'; keep = '1. Resume'; next = '2. Start a new conversation'; under = '2. Start a new conversation Claude can look this one up if you refer to it later'; heading = 'Resume this conversation\?'; says = '[\u2500\u2594]+\nResume this conversation\?\nThis conversation has been inactive for (?:[0-9]+[sm]|[0-9]+h(?: [0-9]+m)?|[0-9]+d(?: [0-9]+h(?: [0-9]+m)?)?) and is [0-9]+(?:\.[0-9])?[km]? tokens long\. Resuming it will use (?:about [0-9]{1,2}%|all) of your 5-hour usage limit\.'; foot = '[Ee]nter to confirm(?: \u00b7 [Ee]sc to (?:cancel|resume))?' }
 )
 
 # Which of them the rows show, read whole, or '' for any other screen: the last

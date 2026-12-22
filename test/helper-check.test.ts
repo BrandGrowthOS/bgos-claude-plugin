@@ -161,7 +161,7 @@ test('the questions answered by their rows come from the gate block\'s own table
   const foot = String.raw`[Ee]nter to confirm(?: \u00b7 [Ee]sc to (?:cancel|resume))?`
   const line = String.raw`[\u2500\u2594]+\n`
   const summary = `${line}This session is ${age('', '')} old and ${size}` + String.raw`\.\nResuming the full session uses a lot of your usage limits\. Resuming from a summary uses less\.`
-  const share = line + String.raw`Resume this conversation\?\nThis conversation has been inactive for ` + `${age('[0-9]+[sm]|', '(?: [0-9]+m)?')} and is ${size}` + String.raw` long\. Resuming it will use (?:about [0-9]{1,2}%) of your 5-hour usage limit\.`
+  const share = line + String.raw`Resume this conversation\?\nThis conversation has been inactive for ` + `${age('[0-9]+[sm]|', '(?: [0-9]+m)?')} and is ${size}` + String.raw` long\. Resuming it will use (?:about [0-9]{1,2}%|all) of your 5-hour usage limit\.`
   assert.deepEqual(readQuestions(block), [
     { name: 'channels', heading: '^WARNING: Loading development channels$', says: '.*', first: '1. I am using this for local development', second: '2. Exit', about: '', ends: '', enter: 'first' },
     { name: 'bypass', heading: '^WARNING: Claude Code running in Bypass Permissions mode$', says: '.*', first: 'No, exit', second: 'Yes, I accept', about: '', ends: '', enter: 'second' },

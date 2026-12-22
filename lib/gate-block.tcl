@@ -829,9 +829,10 @@ proc hoai_confirm_read {rows} {
 # of words that mean money is ever whole, so it goes the other way round: every row, from the line drawn over the heading
 # to the footer, must read as Claude Code was recorded to write it, and with one word or sign more, less or other no key
 # goes out. Only its numbers differ from chat to chat: an age ("5h 23m"), a size ("21k", "310.4k", "1.2m"), and the share
-# of the five hour limit that resuming takes ("about 57%"). The summary question comes from 70 minutes on. The other one
-# can come seconds after a chat was left ("42s"): where the agent comes back on another model. A chat that takes "all" of
-# that limit is asked about in the same words, and is left to its owner: what goes over the limit can be billed.
+# of the five hour limit that resuming takes ("about 57%", or "all"). The summary question comes from 70 minutes on. The
+# other one can come seconds after a chat was left ("42s"): where the agent comes back on another model. Work past the limit
+# is billed where the owner's account has extra usage on, and this question says nothing of it. That the chat goes on all
+# the same, at any share, is the owner's decision. A price that stands there still gets no key.
 # Folder trust names the folder, in one row, or in more with a bar before each, and the last thing it says is that files
 # there can run code: a path may hold those words too, so they count only where they are the last rows, from the start of
 # a row on. Another question of Claude Code's has such a heading over other words. What the channels warning, the bypass
@@ -850,7 +851,7 @@ set hoai_questions {
   trust        {^Quick safety check: Is this a project you (?:created or one you )?trust\?} {.*} {No, exit} {Yes, I trust this folder} {} {} second
   trust        {^Quick safety check: Is this a project you (?:created or one you )?trust\?} {.*} {No, exit} {Yes, I trust this folder and its repository} {} {} second
   resume       {^This session is .+ old and .+ tokens\.$} {[\u2500\u2594]+\nThis session is (?:[0-9]+h(?: [0-9]+m)?|[0-9]+d(?: [0-9]+h)?) old and [0-9]+(?:\.[0-9])?[km]? tokens\.\nResuming the full session uses a lot of your usage limits\. Resuming from a summary uses less\.} {1. Resume from summary (instant, recommended)} {2. Resume full session as-is} {} {(?:3\. Don't ask again\n)?[Ee]nter to confirm(?: \u00b7 [Ee]sc to (?:cancel|resume))?} first
-  conversation {^Resume this conversation\?$} {[\u2500\u2594]+\nResume this conversation\?\nThis conversation has been inactive for (?:[0-9]+[sm]|[0-9]+h(?: [0-9]+m)?|[0-9]+d(?: [0-9]+h(?: [0-9]+m)?)?) and is [0-9]+(?:\.[0-9])?[km]? tokens long\. Resuming it will use (?:about [0-9]{1,2}%) of your 5-hour usage limit\.} {1. Resume} {2. Start a new conversation} {Claude can look this one up if you refer to it later} {[Ee]nter to confirm(?: \u00b7 [Ee]sc to (?:cancel|resume))?} first
+  conversation {^Resume this conversation\?$} {[\u2500\u2594]+\nResume this conversation\?\nThis conversation has been inactive for (?:[0-9]+[sm]|[0-9]+h(?: [0-9]+m)?|[0-9]+d(?: [0-9]+h(?: [0-9]+m)?)?) and is [0-9]+(?:\.[0-9])?[km]? tokens long\. Resuming it will use (?:about [0-9]{1,2}%|all) of your 5-hour usage limit\.} {1. Resume} {2. Start a new conversation} {Claude can look this one up if you refer to it later} {[Ee]nter to confirm(?: \u00b7 [Ee]sc to (?:cancel|resume))?} first
 }
 # Which of them stands in `raw`, all that was painted, as {<name> <state> <its rows, heading first> <first|second: the
 # option Enter goes to>}:

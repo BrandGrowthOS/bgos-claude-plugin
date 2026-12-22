@@ -24,7 +24,7 @@ import assert from 'node:assert/strict'
 import * as checkModule from '../scripts/helper-check.mjs'
 import * as questionsModule from '../scripts/helper-check-questions.mjs'
 import { hostileFrames } from './helpers/hostile-frames'
-import { oldChatFrames, type Start } from './helpers/old-chat-frames'
+import { oldChatFrames, saysMore, type Start } from './helpers/old-chat-frames'
 
 type Piece = { t: number; text: string }
 type Walk = { version: string; question: 'summary' | 'conversation'; afterWarning: boolean; asksAt: number; size: number[]; keys: string[]; parts: Piece[][] }
@@ -347,7 +347,7 @@ test('a row Windows does not hand over is a row nobody read, never an empty one:
   assert.equal(WINDOWS.older(cells(price, 80)).count, 0)
   assert.equal(WINDOWS.older(cells('', 80)).count, 80)
   let priced = 0
-  for (const [name, walk] of [...afterWarning, ...Object.entries(oldNumbers).filter(([, start]) => start.share !== 'all')]) {
+  for (const [name, walk] of [...afterWarning, ...Object.entries(oldNumbers)]) {
     const columns = walk.size[0]!
     const [gate, question] = [0, walk.asksAt].map((n) => screenText(paintedBy(walk.parts, n), walk.size)) as [string[], string[]]
     const last = (words: RegExp) => question.map((row) => words.test(row)).lastIndexOf(true)
@@ -549,13 +549,16 @@ test('the watch counts two looks in a row on the same form, and stops with no En
 })
 
 test('an old chat question is answered only in the recorded words: every age, size and share Claude Code writes, and not one word more, less or other', () => {
-  // As recorded, on chats of many ages and sizes. One that takes all of the usage limit is left to its owner.
-  let left = 0
-  for (const [name, walk] of Object.entries(oldNumbers)) {
-    left += walk.share === 'all' ? 1 : 0
-    assert.equal(questionShown(shown(walk, walk.asksAt)), walk.share === 'all' ? '' : walk.question, name)
+  // As recorded, on chats of many ages and sizes. One that takes all of the usage limit goes on too, by its owner's decision,
+  // and with a price added to it, which Claude Code never wrote, it does not.
+  for (const [name, walk] of Object.entries(oldNumbers)) assert.equal(questionShown(shown(walk, walk.asksAt)), walk.question, name)
+  const all = Object.entries(oldNumbers).filter(([, walk]) => walk.share === 'all')
+  assert.deepEqual([all.length, Object.keys(oldNumbers).length], [7, 26])
+  for (const [name, walk] of all) {
+    const rows = consoleRows(screenOf(saysMore(walk, 'This will be billed as extra usage, about $4.')), SIGNS_RE)
+    assert.ok(rows.includes('This will be billed as extra usage, about $4.'), name)
+    assert.equal(questionShown(rows), '', `${name}, a price added`)
   }
-  assert.deepEqual([left, Object.keys(oldNumbers).length], [6, 25])
   const recorded = { summary: shown(oldChat['summary-after-warning-2.1.354']!, 1), conversation: shown(oldChat['conversation-after-warning-2.1.354']!, 1) }
   /** That screen with other rows between its heading and its options, the heading included. */
   const says = (form: 'summary' | 'conversation', rows: string[]) => {
@@ -568,16 +571,16 @@ test('an old chat question is answered only in the recorded words: every age, si
   for (const age of ['5h', '5h 23m', '3d', '3d 4h', '400d']) {
     for (const size of ['950', '21k', '310.4k', '1m', '1.2m']) {
       assert.equal(summary(age, size), 'summary', `${age}, ${size}`)
-      for (const share of ['about 1%', 'about 57%', 'about 99%']) assert.equal(conversation(age, size, share), 'conversation', `${age}, ${size}, ${share}`)
+      for (const share of ['about 1%', 'about 57%', 'about 99%', 'all']) assert.equal(conversation(age, size, share), 'conversation', `${age}, ${size}, ${share}`)
     }
   }
   // Only "Resume this conversation?" writes minutes beside days, and a chat of minutes or seconds: one that comes back on another model.
   for (const age of ['42s', '12m', '3d 0h 5m']) assert.deepEqual([summary(age, '930k'), conversation(age, '21k', 'about 21%')], ['', 'conversation'], age)
   for (const age of ['3', '3 days', '3d4h', '$4', '3d, about $4,', 'a day', '']) assert.deepEqual([summary(age, '21k'), conversation(age, '21k', 'about 21%')], ['', ''], age)
   for (const size of ['21,000', '1.25m', '21K', '$21', '21k billed', '']) assert.deepEqual([summary('3d', size), conversation('3d', size, 'about 21%')], ['', ''], size)
-  // All of the limit: Claude Code says so in the same words, and what goes over the limit can be billed.
-  for (const share of ['all', 'about 100%', 'about $4', '21%', 'more than all', 'all or more', 'about 21% ($4)', '']) assert.equal(conversation('3d', '21k', share), '', share)
-  for (const more of [' It costs $4.', ' The rest is extra usage.', '.']) assert.deepEqual([summary('3d', '930k', more), conversation('3d', '21k', 'about 21%', more)], ['', ''], more)
+  // A share in words Claude Code never wrote, and either share with more behind it.
+  for (const share of ['about 100%', 'about $4', '21%', 'about all', 'All', 'more than all', 'all or more', 'all ($4)', 'about 21% ($4)', '']) assert.equal(conversation('3d', '21k', share), '', share)
+  for (const more of [' It costs $4.', ' The rest is extra usage.', ' \u20ac', '.']) assert.deepEqual([summary('3d', '930k', more), conversation('3d', '21k', 'about 21%', more), conversation('3d', '21k', 'all', more)], ['', '', ''], more)
   assert.deepEqual([says('summary', ['This session is 3d old and 930k tokens.']), says('conversation', ['Resume this conversation?'])], ['', ''])
 })
 

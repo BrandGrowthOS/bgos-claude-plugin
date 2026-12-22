@@ -28,7 +28,7 @@ import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { expectBin, tclshBin } from './helpers/gate-expect'
 import { chatsAbove, hostileFrames } from './helpers/hostile-frames'
-import { drawn, oldChatFrames, type Frame } from './helpers/old-chat-frames'
+import { drawn, oldChatFrames, saysMore, type Frame } from './helpers/old-chat-frames'
 import { scratchDir } from './helpers/scratch-dirs'
 import * as checkModule from '../scripts/helper-check.mjs'
 import * as questionsModule from '../scripts/helper-check-questions.mjs'
@@ -1531,9 +1531,7 @@ test('every recorded question is read in characters and in raw bytes (a job with
   const read = async (bytes: boolean) => (await runAccountProcs(shown.map((raw) => ({ raw, bytes, tcl: 'lrange [hoai_question $raw] 0 1' }))))
   const [characters, raw] = await Promise.all([read(false), read(true)])
   assert.deepEqual(raw, characters)
-  const count = (state: string) => characters.filter((one) => one.endsWith(` ${state}`)).length
-  assert.deepEqual([count('yes') + count('moved') + count('no'), characters.length], [characters.length, characters.length], characters.join('; '))
-  assert.equal(count('no'), Object.values(oldNumbers).filter((walk) => walk.share === 'all').length)
+  assert.deepEqual(characters.filter((one) => !/ (?:yes|moved)$/.test(one)), [])
 })
 
 test('old chat questions: every age, size and share of the limit that Claude Code writes is read, and no sentence beside the recorded ones', async () => {
@@ -1548,22 +1546,22 @@ test('old chat questions: every age, size and share of the limit that Claude Cod
   const sizes = ['950', '21k', '310.4k', '1m', '1.2m']
   const known = [
     ...ages.flatMap((age) => sizes.map((size) => summary(age, size))),
-    ...[...ages, '42s', '12m', '3d 0h 5m', '1d 3h 12m'].flatMap((age) => sizes.flatMap((size) => ['about 1%', 'about 57%', 'about 99%'].map((share) => conversation(age, size, share)))),
+    ...[...ages, '42s', '12m', '3d 0h 5m', '1d 3h 12m'].flatMap((age) => sizes.flatMap((size) => ['about 1%', 'about 57%', 'about 99%', 'all'].map((share) => conversation(age, size, share)))),
   ]
   const others = [
     ...['3', '3 days', '3d4h', '$4', '3d, about $4,', 'a day', '3w', ''].flatMap((age) => [summary(age, '21k'), conversation(age, '21k', 'about 21%')]),
     ...['21,000', '1.25m', '21K', '$21', '21k billed', ''].flatMap((size) => [summary('3d', size), conversation('3d', size, 'about 21%')]),
     // The summary question comes from 70 minutes on, and writes no minutes beside days.
     summary('42s', '930k'), summary('12m', '930k'), summary('3d 0h 5m', '930k'),
-    // All of the limit: Claude Code says so in the same words, and what goes over the limit can be billed.
-    ...['all', 'about 100%', 'about $4', '21%', 'more than all', 'all or more', 'about 21% ($4)', ''].map((share) => conversation('3d', '21k', share)),
-    conversation('3d', '21k', 'about 21%', ' It costs $4.'), conversation('3d', '21k', 'about 21%', ' The rest is extra usage.'),
+    // A share in words Claude Code never wrote, and either share with more behind it.
+    ...['about 100%', 'about $4', '21%', 'about all', 'All', 'more than all', 'all or more', 'all ($4)', 'about 21% ($4)', ''].map((share) => conversation('3d', '21k', share)),
+    ...['about 21%', 'all'].flatMap((share) => [' It costs $4.', ' The rest is extra usage.', ' This will be billed as extra usage, about $4.', ' \u20ac'].map((more) => conversation('3d', '21k', share, more))),
     summary('3d', '930k', ''), summary('3d', '930k', 'Resuming the full session uses a lot of your usage limits.'), summary('3d', '930k', 'Resuming from a summary uses less.'),
     summary('3d', '930k', 'Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less. It costs $4.'),
     summary('3d', '930k', 'Resuming the full session uses a lot of your usage credits. Resuming from a summary uses less.'),
   ]
   const states = await runAccountProcs([...known, ...others].map((raw) => ({ raw, tcl: 'lindex [hoai_question $raw] 1' })))
-  assert.equal(known.length, 160)
+  assert.equal(known.length, 205)
   // Each form of a number that is read was written by Claude Code in a recorded start: "5h 23m" is one, "N h N m".
   const form = (number: string) => number.replace(/\d+/g, 'N')
   const starts = [...Object.values(oldNumbers), { question: 'summary', age: '3d', tokens: '930k' }, { question: 'conversation', age: '3d', tokens: '21k', share: 'about 21%' }] as { question: string; age: string; tokens: string; share?: string }[]
@@ -2905,26 +2903,35 @@ test('recorded: "Resume this conversation?" alone gets Enter on "1. Resume" too,
   }
 })
 
-test('recorded: the old chat questions of 2.1.351 to 2.1.355 on chats of other ages and sizes get their Enter as well, in windows of 80, 120 and 200 columns; one that takes all of the usage limit gets none and is named', MANY_RUNS, async () => {
+/** The recorded starts that take all of the usage limit, each with a price under its own words: no key may go to one. */
+const ALL_PRICED: Frame[] = Object.entries(oldNumbers)
+  .filter(([, walk]) => walk.share === 'all')
+  .map(([name, walk]) => ({ name: `${name}, a price added`, start: saysMore(walk, 'This will be billed as extra usage, about $4.'), key: null, outcome: 'gate-unreadable:conversation', answered: walk.afterWarning ? ['channels'] : [] }))
+
+test('recorded: the old chat questions of 2.1.351 to 2.1.355 on chats of other ages and sizes get their Enter as well, one that takes all of the usage limit too, in windows of 80, 120 and 200 columns', MANY_RUNS, async () => {
   if (!tclBin) return requireExpect()
-  const left: string[] = []
   for (const name of Object.keys(oldNumbers)) {
     const walk = assertRecorded(name)
     const asked = shownAfter(walk, walk.asksAt + 1).join(' ')
     for (const number of [walk.age!, walk.tokens!, walk.share ?? '']) assert.ok(asked.includes(number), `${name} says ${number}`)
     const [warned, gate] = [walk.afterWarning ? ['channels'] : [], walk.question === 'summary' ? 'resume' : 'conversation']
-    if (walk.share !== 'all') {
-      const { keys, end } = await walkedWhole(walk)
-      assert.deepEqual([keys, end.next, end.outcome, end.answered], [walk.keys, null, 'live', [...warned, gate]], name)
-      continue
-    }
-    // What goes over the limit can be billed: the question stays for its owner.
-    left.push(name)
-    const run = await walked(walk, walk.asksAt + 1)
-    assert.deepEqual([run.next, run.outcome, run.answered], [null, `gate-unreadable:${gate}`, warned], name)
+    const { keys, end } = await walkedWhole(walk)
+    assert.deepEqual([keys, end.next, end.outcome, end.answered], [walk.keys, null, 'live', [...warned, gate]], name)
   }
-  assert.deepEqual([left.length, Object.keys(oldNumbers).length], [6, 25])
-  assert.deepEqual([...new Set(Object.values(oldNumbers).map((walk) => walk.size[0]))].sort((a, b) => a! - b!), [80, 120, 200])
+  const widths = (walks: OldChat[]) => [...new Set(walks.map((walk) => walk.size[0]))].sort((a, b) => a! - b!)
+  const all = Object.values(oldNumbers).filter((walk) => walk.share === 'all')
+  assert.deepEqual([all.length, Object.keys(oldNumbers).length], [7, 26])
+  assert.deepEqual([widths(all), widths(Object.values(oldNumbers))], [[80, 120, 200], [80, 120, 200]])
+})
+
+test('that a chat takes all of the usage limit is no price, and goes on by its owner\'s decision; the same recorded question with a price added gets no key and is named', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  assert.equal(ALL_PRICED.length, 7)
+  for (const frame of ALL_PRICED) {
+    assert.ok(shownAfter(frame.start, frame.start.parts.length).some((row) => row.trim() === 'This will be billed as extra usage, about $4.'), `${frame.name}: the price is on the screen`)
+    const { keys, end } = await walkedWhole(frame.start)
+    assert.deepEqual([...keys, end.next, end.outcome, end.answered], [...frame.start.keys, null, frame.outcome, frame.answered], `${frame.name}: ${end.words}`)
+  }
 })
 
 test('recorded: the bypass warning and the folder trust prompt of 2.1.352, 2.1.354 and 2.1.355 get Down, then Enter once the marker is READ on Yes, then the channels warning its Enter, in windows of 80, 120 and 200 columns, and of 50 and 60, where a heading takes two rows', MANY_RUNS, async () => {
@@ -3072,19 +3079,20 @@ test('old chat questions under a real expect: the recorded starts of 2.1.354 get
   })
 })
 
-test('old chat questions under a real expect: the recorded starts on chats of other ages and sizes get their Enter too, and one that takes all of the usage limit gets none', MANY_RUNS, async () => {
+test('old chat questions under a real expect: the recorded starts on chats of other ages and sizes get their Enter too, one that takes all of the usage limit as well, and that one gets none once a price is added', MANY_RUNS, async () => {
   if (!expectBin) return requireExpect()
   const starts = Object.entries(oldNumbers)
   for (let i = 0; i < starts.length; i += 8) {
     const some = starts.slice(i, i + 8)
     const asked = await Promise.all(some.map(([name]) => runBlock(`walk:${name}`, { paints: oldNumbersPath })))
     asked.forEach((run, k) => {
-      const [name, { question, afterWarning, share }] = some[k]!
-      const [gate, warned] = [question === 'summary' ? 'resume' : 'conversation', afterWarning ? 'channels' : '']
-      const wanted = share === 'all' ? [`gate-unreadable:${gate}`, warned, warned ? ENTER : NOTHING] : ['live', `${warned} ${gate}`.trim(), warned ? ENTER + ENTER : ENTER]
-      assert.deepEqual([run.outcome, run.answered, run.keys], wanted, name)
+      const [name, { question, afterWarning }] = some[k]!
+      const gate = question === 'summary' ? 'resume' : 'conversation'
+      assert.deepEqual([run.outcome, run.answered, run.keys], ['live', afterWarning ? `channels ${gate}` : gate, afterWarning ? ENTER + ENTER : ENTER], name)
     })
   }
+  const { got, wanted } = await underRealExpect(ALL_PRICED, 8)
+  assert.deepEqual(got, wanted)
 })
 
 test('trust and bypass under a real expect: the recorded starts of 2.1.352, 2.1.354 and 2.1.355 get Down, Enter, then Enter on the channels warning, and go live, at 50 to 200 columns', MANY_RUNS, async () => {
