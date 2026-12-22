@@ -134,6 +134,8 @@ test('hoai-bootstrap.sh: the code only in HOAI_CODE reaches pairing on stdin, ne
   // One line says where the code came from, by name only.
   const notes = run.out.split('\n').filter((line) => line.includes('HOAI_CODE'))
   assert.deepEqual(notes, ['[hoai] using the pair code from HOAI_CODE.'], run.out)
+  // Spaces around the code are trimmed, as bgos-pair trims them.
+  assert.equal(runSh(bash, ['--assistant-id', '1175'], ` \t${ENV_CODE}  `).stdin, ENV_CODE)
 })
 
 test('hoai-bootstrap.sh: the code is exported under no name, even when the parent environment holds every name the script assigns', (t) => {
@@ -184,12 +186,15 @@ test('hoai-bootstrap.sh: with both, --pair-code wins, one line says so, and the 
   assert.equal(run.out.split('\n').filter((line) => line.includes('HOAI_CODE')).length, 1, run.out)
 })
 
-test('hoai-bootstrap.sh: with neither, creds-missing as today', (t) => {
+test('hoai-bootstrap.sh: with neither, creds-missing as today, and a HOAI_CODE of only spaces counts as none', (t) => {
   const bash = bashOrSkip(t)
   if (!bash) return
-  const run = runSh(bash, ['--assistant-id', '1175'])
-  assert.match(run.out, /FAIL creds-missing/, run.out)
-  assert.equal(run.argv, '')
+  for (const envCode of [undefined, '   ', ' \t ']) {
+    const run = runSh(bash, ['--assistant-id', '1175'], envCode)
+    assert.match(run.out, /FAIL creds-missing/, `${JSON.stringify(envCode)}: ${run.out}`)
+    assert.equal(run.argv, '', 'pairing never ran')
+    assert.ok(!run.out.includes('HOAI_CODE'), `${JSON.stringify(envCode)}: ${run.out}`)
+  }
 })
 
 // -- PowerShell -----------------------------------------------------------------------------------
@@ -266,8 +271,11 @@ test('hoai-bootstrap.ps1: with both, -PairCode wins, one line says so, and the H
   assert.equal(run.out.split('\n').filter((line) => line.includes('HOAI_CODE')).length, 1, run.out)
 })
 
-test('hoai-bootstrap.ps1: with neither, creds-missing as today', { skip: skipPwsh, timeout: 180_000 }, () => {
-  const run = runPs1(['-AssistantId', '1175'])
-  assert.match(run.out, /::hoa-fail::creds-missing/, run.out)
-  assert.equal(run.argv, '')
+test('hoai-bootstrap.ps1: with neither, creds-missing as today, and a HOAI_CODE of only spaces counts as none', { skip: skipPwsh, timeout: 180_000 }, () => {
+  for (const envCode of [undefined, '   ', ' \t ']) {
+    const run = runPs1(['-AssistantId', '1175'], envCode)
+    assert.match(run.out, /::hoa-fail::creds-missing/, `${JSON.stringify(envCode)}: ${run.out}`)
+    assert.equal(run.argv, '', 'pairing never ran')
+    assert.ok(!run.out.includes('HOAI_CODE'), `${JSON.stringify(envCode)}: ${run.out}`)
+  }
 })

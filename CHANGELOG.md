@@ -2,6 +2,16 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.73
+
+The pair code no longer has to be typed on a command line. `hoai setup`, `hoai pair`, `bgos-pair` and the one click setup scripts for macOS, Linux and Windows take it from the `HOAI_CODE` environment variable when no code is typed, which is how the one click install from the HOAI site hands it over. A typed code still wins, with one line that says so.
+
+When the code comes from `HOAI_CODE`, one line says so. It names `HOAI_CODE` and never shows the code. A `HOAI_CODE` of only spaces counts as none, and `hoai setup` and `hoai pair` refuse one that holds no pair code before anything is installed. `hoai setup --help` now prints the help and installs nothing.
+
+The code is handed to the pairing step on its standard input, never on a command line, and no program that hoai, pairing or the setup scripts start gets it in its environment, under `HOAI_CODE` or any other name.
+
+On Windows the setup script no longer requires `-PairCode`: with no code anywhere it ends with the same "creds-missing" as on macOS and Linux.
+
 ## 0.92.72
 
 After a usage limit, an agent now carries on by itself once the Claude login on its computer changes. It used to sit idle at its prompt until its owner wrote again. About half a minute after the new login, the agent gets one card, once for that login, from the connector that holds its channel. No window is touched, and nothing of the login leaves the agent's own state folder except a one way name.

@@ -99,12 +99,13 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::S
 # install from the HOAI site sets it), so it is on no command line. It leaves
 # the environment here, before any child runs, and reaches pairing on its
 # standard input (--code-stdin). -PairCode wins when both are given.
+# A HOAI_CODE of only spaces counts as none, as in bgos-pair.
 $PairCodeFromEnv = $false
-if ($env:HOAI_CODE) {
+if (([string]$env:HOAI_CODE).Trim()) {
     if ($PairCode) {
         Say '[hoai] a pair code was given as -PairCode and in HOAI_CODE; using -PairCode.'
     } else {
-        $PairCode = $env:HOAI_CODE
+        $PairCode = ([string]$env:HOAI_CODE).Trim()
         $PairCodeFromEnv = $true
         Say '[hoai] using the pair code from HOAI_CODE.'
     }

@@ -681,10 +681,15 @@ The pair code does not have to be on the command line. `hoai setup`, `hoai pair`
 it from the `HOAI_CODE` environment variable when no code is typed, which is how
 the one click install from the HOAI site hands it over. A typed code wins, with
 one line that says so. A code taken from `HOAI_CODE` also gets one line that
-says so, which names `HOAI_CODE` and never shows the code. `HOAI_CODE` is taken
-out of the environment before anything else runs, so no program started along
-the way inherits it, and the
-code reaches the pairing step on its standard input (`bgos-pair --code-stdin`).
+says so, which names `HOAI_CODE` and never shows the code. A `HOAI_CODE` of
+only spaces counts as none. `hoai setup` and `hoai pair` refuse one that holds
+no pair code by name, before anything is installed. `hoai`, `bgos-pair` and the
+bootstraps take `HOAI_CODE` out of their own environment before they start
+anything, so no program they start inherits it, and the code reaches the
+pairing step on its standard input (`bgos-pair --code-stdin`). A launcher that
+runs before them (`bin/hoai`, `hoai.cmd`, the `bgos-agent` wrapper, `npx`)
+still has it in its environment, and so do the short programs that launcher
+starts first.
 
 <details>
 <summary>What <code>hoai</code> runs for you, and why you should not hardcode it</summary>

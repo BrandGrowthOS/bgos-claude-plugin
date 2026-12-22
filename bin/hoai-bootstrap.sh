@@ -127,16 +127,23 @@ esac
 # install from the HOAI site sets it), so it is on no command line. It leaves
 # the environment here, before any child runs, and reaches pairing on its
 # standard input (--code-stdin). --pair-code wins when both are given.
+# A HOAI_CODE of only spaces counts as none, as in bgos-pair. The code is
+# trimmed in PAIR_CODE itself with builtins: no program runs and no other
+# name holds it.
 PAIR_CODE_FROM_ENV=0
-if [ -n "${HOAI_CODE:-}" ]; then
-    if [ -n "$PAIR_CODE" ]; then
-        say '[hoai] a pair code was given as --pair-code and in HOAI_CODE; using --pair-code.'
-    else
-        PAIR_CODE="$HOAI_CODE"
-        PAIR_CODE_FROM_ENV=1
-        say '[hoai] using the pair code from HOAI_CODE.'
-    fi
-fi
+case "${HOAI_CODE:-}" in
+    *[![:space:]]*)
+        if [ -n "$PAIR_CODE" ]; then
+            say '[hoai] a pair code was given as --pair-code and in HOAI_CODE; using --pair-code.'
+        else
+            PAIR_CODE="$HOAI_CODE"
+            PAIR_CODE="${PAIR_CODE#"${PAIR_CODE%%[![:space:]]*}"}"
+            PAIR_CODE="${PAIR_CODE%"${PAIR_CODE##*[![:space:]]}"}"
+            PAIR_CODE_FROM_ENV=1
+            say '[hoai] using the pair code from HOAI_CODE.'
+        fi
+        ;;
+esac
 unset HOAI_CODE
 if [ -z "$PAIR_CODE" ]; then fail 'creds-missing'; fi
 

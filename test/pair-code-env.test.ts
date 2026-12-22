@@ -243,6 +243,17 @@ test('bgos-pair --code-stdin: text on standard input that is not a code is refus
   assert.ok(all.includes('Usage:'), 'the usage was still printed after the refusal')
 })
 
+test('bgos-pair --code-stdin: a blank first line is skipped and the code on the next line pairs; blank lines only are a plain refusal', async () => {
+  const run = await pairRun(['--code-stdin', '--assistant-id', '1175', '--backend', BACKEND], {}, { stdin: Readable.from(['\n', `   \n${ENV_CODE}\n`]) })
+  assert.equal(run.code, PAIR_EXIT_CODES.DONE, run.text)
+  assert.deepEqual(run.exchanged, [ENV_CODE])
+  assert.ok(!run.text.includes(ENV_CODE), run.text)
+  const blank = await pairRun(['--code-stdin', '--assistant-id', '1175', '--backend', BACKEND], {}, { stdin: Readable.from(['\n', ' \t \n']) })
+  assert.equal(blank.code, PAIR_EXIT_CODES.UNEXPECTED_ERROR)
+  assert.deepEqual(blank.exchanged, [])
+  assert.equal(blank.text, '[bgos-pair] no pair code arrived on standard input (--code-stdin)')
+})
+
 test('bgos-pair in the home folder: the code from HOAI_CODE or standard input never lands in the refusal or its rerun line', async () => {
   for (const [label, argv, env, stdin] of [
     ['HOAI_CODE', ['--assistant-id', '1175', '--backend', BACKEND], { HOAI_CODE: ENV_CODE }, undefined],
@@ -377,6 +388,40 @@ test('hoai setup: with neither, the plain message and exit 2, and nothing runs',
   assert.equal(run.code, 2)
   assert.equal(run.spawned.length, 0)
   assert.equal(run.text, '[hoai] hoai setup needs the one time pair code from the app, e.g. hoai setup BGOS-7F3A-2K')
+})
+
+/** Nothing of setup ran: no child, no claude step, no PATH step. */
+function assertNothingRan(run: { spawned: Spawned[], claudeCalls: unknown[], cliEnvs: unknown[] }, label: string) {
+  assert.deepEqual(run.spawned.map((spawn) => spawn.args), [], `${label}: a child was started`)
+  assert.equal(run.claudeCalls.length, 0, `${label}: a claude install step ran`)
+  assert.equal(run.cliEnvs.length, 0, `${label}: the PATH step ran`)
+}
+
+test('hoai setup: a HOAI_CODE of only spaces counts as none, and nothing is installed', async () => {
+  const run = await hoaiRun(['setup', '--assistant-id', '1175'], { HOAI_CODE: '  \t ' })
+  assert.equal(run.code, 2)
+  assertNothingRan(run, 'spaces')
+  assert.equal(run.text, '[hoai] hoai setup needs the one time pair code from the app, e.g. hoai setup BGOS-7F3A-2K')
+})
+
+test('hoai setup and hoai pair: a HOAI_CODE that holds no pair code is refused by name before any step runs, and never shown', async () => {
+  for (const [argv, exit] of [[['setup', '--assistant-id', '1175'], 2], [['pair', '--assistant-id', '1175'], 1]] as const) {
+    const run = await hoaiRun([...argv], { HOAI_CODE: 'junk-line JUNKWORD' })
+    assert.equal(run.code, exit, `${argv[0]}: ${run.text}`)
+    assertNothingRan(run, argv[0])
+    assert.equal(run.text, '[hoai] HOAI_CODE does not hold a pair code', `${argv[0]}: ${run.text}`)
+    assert.ok(!run.text.includes('JUNKWORD') && !run.text.includes('junk-line'), run.text)
+  }
+})
+
+test('hoai setup --help with HOAI_CODE set prints the help and installs nothing', async () => {
+  for (const argv of [['setup', '--help'], ['setup', '-h'], ['setup', '--assistant-id', '1175', '--help']]) {
+    const { result: run, all } = await written(() => hoaiRun(argv, { HOAI_CODE: ENV_CODE }))
+    assert.equal(run.code, 0, `${argv.join(' ')}: ${run.text}`)
+    assertNothingRan(run, argv.join(' '))
+    assert.match(all, /Usage:/, `${argv.join(' ')}: the help was not printed`)
+    assert.ok(!all.includes(ENV_CODE) && !run.text.includes(ENV_CODE), 'the code was printed')
+  }
 })
 
 test('hoai pair: with the code only in HOAI_CODE, the pairing child gets it on stdin and in no argv or env', async () => {

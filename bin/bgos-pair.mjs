@@ -90,6 +90,7 @@ import { childLimit, pause as sleep, timeLimit, wholeMs } from '../lib/whole-ms.
 import {
   BOTH_CODES_NOTE,
   FROM_ENV_NOTE,
+  NOT_A_CODE_IN_ENV,
   PAIR_CODE_ENV,
   PAIR_CODE_STDIN_FLAG,
   readFirstLine,
@@ -235,7 +236,7 @@ export function parsePairArgs(argv, { envCode = '' } = {}) {
     if (args.code) {
       args.codeSource = 'env'
       notes.push(FROM_ENV_NOTE)
-    } else errors.push(`${PAIR_CODE_ENV} does not hold a pair code`)
+    } else errors.push(NOT_A_CODE_IN_ENV)
   }
   if (!args.help && !args.code && !args.codeStdin && errors.length === 0) {
     errors.push('missing pair code')

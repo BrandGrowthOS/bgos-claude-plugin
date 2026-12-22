@@ -138,7 +138,14 @@ import {
   readFolderIdentity,
 } from '../lib/service-supervision.mjs'
 import { WIN_PATH_HELPER_FILE, installWrapper } from '../lib/hoai-wrapper-install.mjs'
-import { BOTH_CODES_NOTE, FROM_ENV_NOTE, PAIR_CODE_ENV, PAIR_CODE_STDIN_FLAG, takePairCodeFromEnv } from '../lib/pair-code-env.mjs'
+import {
+  BOTH_CODES_NOTE,
+  FROM_ENV_NOTE,
+  NOT_A_CODE_IN_ENV,
+  PAIR_CODE_ENV,
+  PAIR_CODE_STDIN_FLAG,
+  takePairCodeFromEnv,
+} from '../lib/pair-code-env.mjs'
 import {
   IDENTITY_FLAG,
   IDENTITY_REFRESH_TIMEOUT_MS,
@@ -4599,16 +4606,20 @@ export function parseSetupArgs(rest, { envCode = '' } = {}) {
  * exactly as it came.
  * @param {readonly string[]} rest argv after the `pair` token
  * @param {string} envCode the code from HOAI_CODE, '' when none
- * @returns {Promise<{ args: string[], input?: string, note?: string }>}
+ * A HOAI_CODE that is used but holds no pair code is `error` instead, and
+ * nothing is handed on.
+ * @returns {Promise<{ args: string[], input?: string, note?: string, error?: string }>}
  */
 export async function pairCodeHandOff(rest, envCode) {
   const args = Array.isArray(rest) ? rest.map((value) => String(value ?? '')) : []
   const fromEnv = String(envCode ?? '').trim()
   if (!fromEnv) return { args }
-  const { parsePairArgs } = await loadPairGuards()
+  const { parsePairArgs, extractPairCode } = await loadPairGuards()
   const parsed = parsePairArgs(args).args
   if (parsed.code) return { args, note: BOTH_CODES_NOTE }
   if (parsed.help || parsed.codeStdin) return { args }
+  // Named, never quoted, and before pairing starts: what HOAI_CODE holds stays out of every message.
+  if (!extractPairCode(fromEnv)) return { args, error: NOT_A_CODE_IN_ENV }
   return { args: [...args, PAIR_CODE_STDIN_FLAG], input: fromEnv, note: FROM_ENV_NOTE }
 }
 
@@ -4679,7 +4690,7 @@ export function setupStartLines(name, platform) {
  *  graph on every `hoai` launch. */
 async function loadPairGuards() {
   const pair = await import('./bgos-pair.mjs')
-  return { classifyPairCwd: pair.classifyPairCwd, parsePairArgs: pair.parsePairArgs }
+  return { classifyPairCwd: pair.classifyPairCwd, parsePairArgs: pair.parsePairArgs, extractPairCode: pair.extractPairCode }
 }
 
 /**
@@ -5232,6 +5243,10 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
 
   if (action === 'pair') {
     const handOff = await pairCodeHandOff(rest, envCode)
+    if (handOff.error) {
+      console.error(`[hoai] ${handOff.error}`)
+      return 1
+    }
     if (handOff.note) console.log(`[hoai] ${handOff.note}`)
     return runSiblingScript(
       joinDir(scriptDir, 'bgos-pair.mjs'),
@@ -5247,9 +5262,19 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
   }
 
   if (action === 'setup') {
+    // A help flag asks for the help, never for an install: print it, run nothing.
+    if (rest.some((arg) => arg === '--help' || arg === '-h')) {
+      process.stdout.write(USAGE)
+      return 0
+    }
     const parsed = parseSetupArgs(rest, { envCode })
     if (!parsed.ok) {
       console.error(`[hoai] ${parsed.reason}`)
+      return EXIT_SETUP_NO_CODE
+    }
+    // A code from HOAI_CODE is checked before any install step: refused by name, never quoted.
+    if (parsed.input && !(await loadPairGuards()).extractPairCode(parsed.input)) {
+      console.error(`[hoai] ${NOT_A_CODE_IN_ENV}`)
       return EXIT_SETUP_NO_CODE
     }
     if (parsed.note) console.log(`[hoai] ${parsed.note}`)
