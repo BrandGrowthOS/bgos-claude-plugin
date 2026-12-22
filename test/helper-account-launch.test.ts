@@ -7,6 +7,8 @@ import {
   writeFileSync,
   rmSync,
   appendFileSync,
+  chmodSync,
+  cpSync,
   symlinkSync,
   existsSync,
 } from 'node:fs'
@@ -18,7 +20,8 @@ import { applyHelperAccount } from '../lib/helper-account-launch.mjs'
 import { sessionTranscriptPath, superviseClaude } from '../bin/hoai-core.mjs'
 import { detectInstallMethod } from '../bin/bgos-install-method.mjs'
 import { createAccountWatcher } from '../lib/helper-account-watcher.mjs'
-import { createHelperAccounts } from '../lib/helper-accounts.mjs'
+import { readAccountRegistry } from '../lib/helper-accounts.mjs'
+import { buildLaunchRecipe, listAgents, writeLaunchRecipe } from '../lib/agent-inventory.mjs'
 import { nodeFs } from '../lib/watcher-bundle.mjs'
 
 test('the ordinary supervisor starts its pinned conversation using the computer default and the current HOAI install', async (t) => {
@@ -194,7 +197,34 @@ function savedLogins(t: any, agents = [41]) {
     } as any)
     return { chosen, child }
   }
-  return { home, a, b, folder, credentials, registry, launch }
+  /** What a start leaves on disk: the launch record of this agent, in a folder that names it as `names` says. */
+  const started = (assistantId: number, configDir: string | null, { at = Date.now() - 60_000, names = 'pin' } = {}) => {
+    const cwd = join(home, `work-${assistantId}`)
+    mkdirSync(cwd, { recursive: true })
+    if (names === 'pin') writeFileSync(join(cwd, '.bgos-agent-id'), String(assistantId))
+    if (names === 'mcp') write(join(cwd, '.mcp.json'), { mcpServers: { hoai: { command: 'node', env: { BGOS_ASSISTANT_ID: String(assistantId) } } } })
+    writeLaunchRecipe({ home, assistantId, recipe: buildLaunchRecipe({
+      assistantId, cwd, argv: [], claudeConfigDir: configDir, startedAt: new Date(at).toISOString(), node: process.execPath, pluginRoot: home,
+    } as any) })
+  }
+  const connect = (assistantId: number, pairingId: number, pairedAt: number) => write(join(agentHome, `credentials-${assistantId}.json`),
+    { assistantId, userId: 'owner', pairingId, backendUrl, pairedAt: new Date(pairedAt).toISOString() })
+  /** The Helper over the real inventory of this computer, with every saved login signed in. */
+  const helper = () => {
+    const fs = nodeFs()
+    const watcher = createAccountWatcher({ home, credentials, fs, env: {}, now: Date.now, pidAlive: () => false } as any, {
+      list: () => listAgents({ home, env: {}, platform: 'linux', fs, pidAlive: () => false, execSync: () => ({ code: 1, stdout: '' }) } as any),
+      requestRestart: async () => assert.fail('nothing here restarts an agent'),
+      probe: async () => true,
+    } as any)
+    const setDefault = (accountId: string) => watcher.run(randomUUID(), {
+      op: 'helper_accounts', machineId: credentials.machineId, watcherPairingId: 23, ownerUserId: 'owner', requestedBy: 'owner', targets: [],
+      accountCommand: { action: 'assign', mode: 'now', accountId },
+    })
+    return { ...watcher, setDefault }
+  }
+  const targets = () => readAccountRegistry(home)!.targets
+  return { home, a, b, folder, registry, launch, started, connect, helper, targets }
 }
 const note = (choice: string | null) => ({ assistantId: 41, pairingId: 13, choice, kept: true })
 
@@ -227,9 +257,20 @@ test('a kept login whose folder is gone starts on its own login', (t) => {
   f.registry({ '41': note(f.a) })
   rmSync(f.folder(f.a), { recursive: true })
   assert.deepEqual(f.launch(), { chosen: false, child: {} })
-  // The same when this computer no longer lists that login.
-  f.registry({ '41': note(randomUUID()) })
+  // The same when this computer no longer lists that login, though its folder is still there.
+  const unlisted = randomUUID()
+  mkdirSync(f.folder(unlisted), { mode: 0o700 })
+  f.registry({ '41': note(unlisted) })
   assert.deepEqual(f.launch(), { chosen: false, child: {} })
+})
+
+test('a kept login that is gone starts on its own login also when the restart still names it', (t) => {
+  const f = savedLogins(t)
+  // The Helper restarts an agent with the folder its launch record names (lib/agent-restart.mjs envForRecipe).
+  const env = { CLAUDE_CONFIG_DIR: f.folder(f.a), ANTHROPIC_API_KEY: 'fixture-key' }
+  f.registry({ '41': note(f.a) })
+  rmSync(f.folder(f.a), { recursive: true })
+  assert.deepEqual(f.launch(env).child, { ANTHROPIC_API_KEY: 'fixture-key' })
 })
 
 test('an owner\'s choice whose folder is gone still refuses to start', (t) => {
@@ -245,25 +286,92 @@ test('a note of an earlier pairing keeps nothing: an agent connected again is a 
   assert.equal(f.launch().child.CLAUDE_CONFIG_DIR, f.folder(f.b))
 })
 
-test('the default changes, then the computer reboots: every agent that was there comes back on the login it had', async (t) => {
-  const f = savedLogins(t, [41, 42, 43])
-  f.registry({ computer: { choice: f.a } })
-  const now = Date.now()
-  const agent = (assistantId: number, accountId: string | null, startedAtMs: number | null) =>
-    ({ assistantId, pairingId: 13, userId: 'owner', accountId, startedAtMs, sessionId: randomUUID(), cwd: 'work', ready: true, stopped: false, limit: null })
-  const watcher = createHelperAccounts({
-    home: f.home, credentials: f.credentials,
+// Many computers have agents whose folder has no pin file: the inventory then offers no restart from the
+// launch record, but the agent did start and must keep its login all the same.
+for (const [names, folder] of [['pin', 'a pin file'], ['mcp', 'only .mcp.json'], ['nothing', 'nothing in the folder']] as const) {
+  test(`the default changes, then the computer reboots: every agent that was there comes back on the login it had (${folder} names it)`, async (t) => {
+    const f = savedLogins(t, [41, 42, 43])
+    f.registry({ computer: { choice: f.a } })
     // 41 ran on its own login before any default, 42 took the first default, 43 has never started.
-    inventory: async () => [agent(41, null, now - 2000), agent(42, f.a, now - 1000), agent(43, null, null)],
-    measure: async () => ({ signedIn: true, usage: null, account: null, readAt: Date.now() }),
-    restart: async () => assert.fail('a default change restarts nobody'),
-  } as any)
-  await watcher.run(randomUUID(), {
-    op: 'helper_accounts', machineId: 'machine-12345', watcherPairingId: 23, ownerUserId: 'owner', requestedBy: 'owner', targets: [],
-    accountCommand: { action: 'assign', mode: 'now', accountId: f.b },
+    f.started(41, null, { names })
+    f.started(42, f.folder(f.a), { names })
+    const helper = f.helper()
+    await helper.setDefault(f.b)
+    assert.equal((await helper.snapshot()).defaultAccountId, f.b)
+    assert.deepEqual([41, 42, 43].map((id) => f.launch({}, id).child.CLAUDE_CONFIG_DIR), [undefined, f.folder(f.a), f.folder(f.b)])
   })
-  assert.equal((await watcher.snapshot()).defaultAccountId, f.b)
-  assert.deepEqual([41, 42, 43].map((id) => f.launch({}, id).child.CLAUDE_CONFIG_DIR), [undefined, f.folder(f.a), f.folder(f.b)])
+}
+
+test('a launch record of another agent is no start of this one', async (t) => {
+  const f = savedLogins(t)
+  f.started(42, f.folder(f.a))
+  mkdirSync(join(f.home, '.bgos-agent', '41'), { recursive: true })
+  cpSync(join(f.home, '.bgos-agent', '42', 'launch.json'), join(f.home, '.bgos-agent', '41', 'launch.json'))
+  f.registry({})
+  await f.helper().tick()
+  assert.equal(f.targets()['41'], undefined)
+})
+
+test('one agent whose own folder cannot be read never stops the look at the others', async (t) => {
+  const f = savedLogins(t, [41, 42])
+  const closed = join(f.home, 'closed')
+  mkdirSync(join(closed, 'own'), { recursive: true })
+  f.registry({})
+  f.started(41, join(closed, 'own'))
+  f.started(42, f.folder(f.a))
+  chmodSync(closed, 0)
+  try {
+    await f.helper().tick()
+  } finally {
+    chmodSync(closed, 0o700)
+  }
+  assert.equal(f.targets()['41'].kept, true)
+  assert.deepEqual(f.targets()['42'], { ...note(f.a), assistantId: 42 })
+})
+
+test('an agent connected again counts as new until it starts, however often the Helper looks', async (t) => {
+  const f = savedLogins(t)
+  f.registry({ '41': note(f.a) })
+  const now = Date.now()
+  f.started(41, f.folder(f.a), { at: now - 60_000 })
+  f.connect(41, 14, now - 30_000)
+  const helper = f.helper()
+  await helper.tick()
+  await helper.tick()
+  assert.equal(f.launch().child.CLAUDE_CONFIG_DIR, f.folder(f.b))
+  // It started, on the default: from then on it stays there.
+  f.started(41, f.folder(f.b), { at: now })
+  await helper.tick()
+  assert.deepEqual(f.targets()['41'], { ...note(f.b), pairingId: 14 })
+})
+
+test('a launcher from before this version is never given a note it would refuse to start on', async (t) => {
+  const f = savedLogins(t)
+  const real = join(f.home, 'real'),
+    linked = join(f.home, 'linked'),
+    settings = join(f.home, 'settings')
+  mkdirSync(real)
+  symlinkSync(real, linked, 'dir')
+  mkdirSync(settings)
+  writeFileSync(join(f.home, 'dotfile.json'), '{}')
+  symlinkSync(join(f.home, 'dotfile.json'), join(settings, 'settings.json'))
+  // That launcher starts nothing on `choice: null` when the agent's own folder, or its settings file, is a link.
+  for (const dir of [linked, settings]) {
+    f.registry({})
+    f.started(41, dir)
+    const helper = f.helper()
+    await helper.tick()
+    // That launcher reads no choice there and still takes the default, once: the note goes on naming its own login.
+    f.started(41, f.folder(f.b))
+    await helper.tick()
+    assert.deepEqual(f.targets()['41'], { assistantId: 41, pairingId: 13, kept: true })
+    assert.deepEqual(f.launch({ CLAUDE_CONFIG_DIR: dir }), { chosen: false, child: { CLAUDE_CONFIG_DIR: dir } })
+  }
+  // Control: an ordinary folder of its own gets the full note, which keeps it under that launcher too.
+  f.registry({})
+  f.started(41, real)
+  await f.helper().tick()
+  assert.deepEqual(f.targets()['41'], note(null))
 })
 
 test('F4: a move open for session P never hands its restart env to a launch of session Q', async (t) => {

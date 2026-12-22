@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import { randomUUID, type UUID } from 'node:crypto'
 import * as accounts from '../lib/helper-accounts.mjs'
@@ -51,7 +52,8 @@ function fixture(t: any, sessionAfterRestart?: UUID) {
       measured.push({ id: account.id, after: opts?.after })
       return { readAt: clockRef.at, ...(readings.get(account.id) ?? { signedIn: false, usage: null }) }
     },
-    inventory: async (): Promise<any[]> => [{ ...row }],
+    // Its last start was on the login it runs on now (lib/helper-account-watcher.mjs lastStartOf).
+    inventory: async (): Promise<any[]> => [{ ...row, lastStart: row.startedAtMs === null ? null : { accountId: row.accountId, linked: false } }],
   }
   const deps = {
     home,
@@ -1449,6 +1451,73 @@ test('a move still open under the old pairing is finished before the note replac
   assert.deepEqual([snap.status, snap.statusRpcId], ['failed', rpcId], 'the open move got its end')
   await f.watcher.tick()
   assert.deepEqual(targetsOf(f)['41'], { ...keptOn(null), pairingId: 14 })
+})
+
+test('a rule pressed right after an agent is connected again takes no login from the old pairing', async (t) => {
+  const f = fixture(t)
+  const a = await f.add('A'),
+    b = await f.add('B')
+  f.sign(a, 1, 1, 1)
+  f.sign(b, 1, 1, 1)
+  // The press comes before any look at the new pairing.
+  for (const [mode, accountId] of [['auto', undefined], ['limit', a]] as const) {
+    editRegistry(f, (state) => { state.targets = { computer: { choice: b }, 41: { ...keptOn(a), originalDir: 'own-folder' } } })
+    Object.assign(f.row, { pairingId: 14, accountId: b, startedAtMs: null })
+    await f.job({ action: 'assign', mode, assistantId: 41, ...(accountId ? { accountId } : {}) }, { targets: [{ assistantId: 41, pairingId: 14 }] })
+    const pressed = targetsOf(f)['41']
+    assert.equal(pressed.rule.mode, mode)
+    assert.deepEqual([pressed.pairingId, 'choice' in pressed, 'kept' in pressed], [14, false, false], mode)
+    // The folder of its own login is a fact of the computer: the launcher reads the owner's guardrails there.
+    assert.equal(pressed.originalDir, 'own-folder', mode)
+    f.row.startedAtMs = now
+    await f.watcher.tick()
+    assert.deepEqual([targetsOf(f)['41'].choice, targetsOf(f)['41'].kept], [b, true], mode)
+  }
+})
+
+test('the note of a new pairing keeps the folder of the agent\'s own login', async (t) => {
+  const f = fixture(t)
+  const a = await f.add('A')
+  editRegistry(f, (state) => {
+    state.targets['41'] = { rpcId: randomUUID(), assistantId: 41, pairingId: 13, choice: a, originalDir: 'own-folder' }
+  })
+  Object.assign(f.row, { pairingId: 14, accountId: a })
+  await f.watcher.tick()
+  assert.deepEqual(targetsOf(f)['41'], { ...keptOn(a), pairingId: 14, originalDir: 'own-folder' })
+})
+
+test('a look never replaces the owner\'s choice with the login the agent runs on', async (t) => {
+  const f = fixture(t)
+  const a = await f.add('A'),
+    b = await f.add('B')
+  f.sign(b, 1, 1, 1)
+  const chosen = { assistantId: 41, pairingId: 13, choice: a }
+  editRegistry(f, (state) => { state.targets['41'] = chosen })
+  f.row.accountId = b
+  await f.watcher.tick()
+  await f.assign('now', b)
+  assert.deepEqual(targetsOf(f)['41'], chosen)
+})
+
+test('the new default and the notes are one write: a Helper that stops between two never leaves the default alone', async (t) => {
+  const f = fixture(t)
+  const a = await f.add('A')
+  f.sign(a, 1, 1, 1)
+  const rename = fs.renameSync
+  const written: Array<[unknown, unknown]> = []
+  const spy = t.mock.method(fs, 'renameSync', (from: string, to: string) => {
+    rename(from, to)
+    const { computer, 41: agent } = targetsOf(f)
+    written.push([computer?.choice, agent?.choice])
+  })
+  syncBuiltinESMExports()
+  try {
+    await f.assign('now', a)
+  } finally {
+    spy.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.deepEqual(written, [[undefined, undefined], [a, null]])
 })
 
 test('every snapshot says it keeps agents', async (t) => {
