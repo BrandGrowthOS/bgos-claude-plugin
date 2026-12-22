@@ -663,12 +663,14 @@ test('a restart asked for while the remembered failure cannot be taken away wait
   pc.held.until = T0 + HOUR
   pc.files.set(pc.cachePath, JSON.stringify({ [CONNECT_FAILURE_KEY]: { timestamp: pc.clock.now, id: 'f00d' } }))
   pc.files.set(a.markerPath, '{}')
-  await new Promise((r) => setTimeout(r, 40))
+  const said = () => a.prints.filter((l) => /the restart waits until then/.test(l)).length
+  for (let look = 0; look < 3; look++) await new Promise((r) => setTimeout(r, 40))
+  assert.equal(said(), 1, 'said once, not at every poll')
   await pc.run(14 * MIN)
   await new Promise((r) => setTimeout(r, 40))
   assert.equal(a.claudes.length, 1, 'a restart now would only come up without its channel')
   assert.equal(a.hears(), true)
-  assert.equal(a.prints.filter((l) => /the restart waits until then/.test(l)).length, 1, 'said once, not at every poll')
+  assert.equal(said(), 1, 'and not again while it waits')
   await pc.run(MIN + 5 * SEC)
   await until(() => a.claudes.length === 2, 'the restart once the failure has run out')
   await pc.run(MIN)
