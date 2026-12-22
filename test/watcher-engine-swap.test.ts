@@ -11,7 +11,6 @@ import { buildLaunchRecipe } from '../lib/agent-inventory.mjs'
 import { buildKeepAliveCache } from '../lib/keepalive-plan.mjs'
 import { buildWatcherHealth } from '../lib/watcher-health.mjs'
 import { writeWatcherCredentials } from '../lib/watcher-service.mjs'
-import { trySupervisorLock } from '../bin/hoai-watcher.mjs'
 import { buildRpcClient } from '../lib/watcher-core.mjs'
 import { nodeFs } from '../lib/watcher-bundle.mjs'
 import { readKeepAliveReport, transcriptPathFor, runKeepAliveSweep } from '../lib/watcher-keepalive.mjs'
@@ -188,7 +187,6 @@ async function rig(t: TestContext, { pairings = { [claude]: 1, [codex]: 2 } as R
   }
   const ctx = {
     home, env: { AGENT_ENGINE_SWAP: 'true' }, credentials: { backendUrl }, fs: nodeFs(), now: Date.now,
-    trySupervisorLock: () => trySupervisorLock(join(home, 'machine.lock')),
     platform: 'darwin', pluginRootOverride: dirname(import.meta.dirname), log: (s: string) => log.push(s),
     swapClient: (token: string) => buildRpcClient({ backendUrl, token, fetch }),
     engineServices: () => services,
@@ -805,7 +803,7 @@ test('The connector guide and markdown mirror pin all eight engine swap rulings'
     'Confirm the fresh binding immediately before pausing the source. Hold turn admission through its supervisor stop. Complete the handoff under the same owner lease. If the target cannot start and both supervisors confirm a stop, restart the source before the sweep ends.',
     'The private handover uses mode 0600 and only screened task title, branch, relative file names and open questions. Missing facts yield an empty note. Delete both handover copies after use.',
     'Preserve instruction bytes and concurrent owner edits. Remove only unchanged generated content. Reserve thread archives without replacing existing files on either leg.',
-    'Journal the first confirmed Codex binding under the agent lock. Keep Claude keep-alive excluded through an empty work list, a 404, a restart or switch-off. The OS releases the lock when its Helper exits. With keep-alive consent, supervise the bound engine every sweep. Report the latest wait reason on each heartbeat. Repair a missing supervisor registration using the installer for the bound engine. Only the pairing selected by the server receives this agent\'s messages. Confirm the binding again after dispatch. For an interrupted switch, recover from the fresh positive binding and local journal under the owner lease. In the first sweep with a readable binding, stop the superseded engine if present and start the selected engine if absent. Process recovery proceeds independently of a missing, failed or slow old swap status. After a service repair, a later sweep handles acknowledgements and settlement. Settlement requires the selected engine ready and the other stopped. One Helper holds the exclusive machine lock through keep-alive, switching and recovery. Only its holder writes boot records, crash.json and shared health. A standby Helper waits without publishing. The kernel releases the lock when the holder exits, including after a forced kill. Installation and update retire the registered Helper and wait for its exit before the replacement starts. Manually launching an old Helper is outside the supported upgrade path. Inspect the other user managers before installation. If a manager is inaccessible, identify its user and stop the install. Retain the previous bundle, service definition and credentials until the admitted replacement acknowledges initialization for this installation. An independent manager worker restores the previous installation if the replacement fails. Each state publication needs its own successful read. A later read failure leaves earlier checkpoints intact and prevents further publication in that sweep. Charge every Claude and Codex installer in durable state before dispatch, including missing registration repair. Installer errors retain the charge. Refund only a proven non-start. On Darwin, retain the identity of a fresh or restored plist through dispatch and the final ownership check. On lease loss, remove only that publication. A cold checkup replans its restart against the locked retry budget. The lock follows the canonical agent path across directory replacement. Heartbeats use the latest completed sweep in this process, including when its state write fails.',
+    'Journal the first confirmed Codex binding under the agent lock. Keep Claude keep-alive excluded through an empty work list, a 404, a restart or switch-off. The OS releases the lock when its Helper exits. With keep-alive consent, supervise the bound engine every sweep. Report the latest wait reason on each heartbeat. Repair a missing supervisor registration using the installer for the bound engine. Only the pairing selected by the server receives this agent\'s messages. Confirm the binding again after dispatch. For an interrupted switch, recover from the fresh positive binding and local journal under the owner lease. In the first sweep with a readable binding, stop the superseded engine if present and start the selected engine if absent. Process recovery proceeds independently of a missing, failed or slow old swap status. After a service repair, a later sweep handles acknowledgements and settlement. Settlement requires the selected engine ready and the other stopped. The agent lock covers that agent\'s keep-alive, switching and recovery. A Helper that cannot take it reports the wait and leaves that agent alone, while the other agents go on. Each state publication needs its own successful read. A later read failure leaves earlier checkpoints intact and prevents further publication in that sweep. Charge every Claude and Codex installer in durable state before dispatch, including missing registration repair. Installer errors retain the charge. Refund only a proven non-start. On Darwin, retain the identity of a fresh or restored plist through dispatch and the final ownership check. On lease loss, remove only that publication. A cold checkup replans its restart against the locked retry budget. The lock follows the canonical agent path across directory replacement. Heartbeats use the latest completed sweep in this process, including when its state write fails.',
     'A no_answer timeout is terminal. Journal and retry its failure report even while the target is busy. Ignore late receipts.',
     'Verify the specific swap ID, pairings, route, workspace and pinned session. Workspace restoration and settlement require confirmed terminal authority. The source can run in standby during a failed handoff. The server binding alone determines which engine receives messages. Retain settled IDs across restarts to prevent replay.',
     'Before each switch launch or recovery restart, record a fresh launch ID durably and publish the target marker before dispatch. Accept a receipt only for the latest recorded ready generation. An older receipt is ignored. Only the server binding selects the engine. For new connectors, engine-swap-pending.json carries swapId, assistantId, engine, sessionId and launchId. Its launchId identifies the Helper dispatch. At each boot, including automatic restarts, generate a fresh bootId. Before admitting messages, durably write engine-swap-launch.json with the pending fields, dispatchId equal to the pending launchId, launchId equal to bootId, and generation containing pid and bootId. Publish engineSwapDispatchId, engineSwapLaunchId and engineSwapBootId in the heartbeat with those same values. After delivery and successful completion of the answering turn, atomically write engine-swap-answer.json with the launch record fields, turnId and completed: true. On Claude the final text of the completed prompt must match the delivered reply. An unreadable pending marker holds admission until the connector can retry. Progress alone leaves the swap waiting.',
@@ -2306,7 +2304,7 @@ test('A contending sweep preserves the killed installer checkpoint', { timeout: 
       return { code: 1, stdout: '' }
     } } as any)
   try {
-    assert.match((await sweep()).yieldReason ?? '', /lock/i)
+    assert.match((await sweep()).engineSwaps?.[0]?.reason ?? '', /lock/i)
     assert.deepEqual(JSON.parse(read(stateFile)).agents[id], checkpoint)
     const starts: string[] = []
     for (const enabled of [false, true]) {
@@ -2316,10 +2314,12 @@ test('A contending sweep preserves the killed installer checkpoint', { timeout: 
           if (args.includes('--always-on')) starts.push(args[args.indexOf('--assistant') + 1])
           return { code: 1, stdout: '' }
         } } as any)
-      assert.match(report.yieldReason ?? '', /lock/i)
+      assert.deepEqual(report.engineSwaps?.map(entry => entry.id), [String(id)])
+      assert.match(report.engineSwaps?.[0]?.reason ?? '', /lock/i)
       assert.deepEqual(JSON.parse(read(stateFile)).agents[id], checkpoint)
     }
-    assert.deepEqual(starts, [], r.log.join('\n'))
+    // Only the agent whose installer is running waits. The other one is looked after as usual.
+    assert.deepEqual(starts, [second], r.log.join('\n'))
   } finally { child.kill('SIGKILL'); await exited }
   await sweep()
   assert.equal(attempts, 0)
@@ -2351,7 +2351,7 @@ for (const replace of ['move', 'delete']) {
       await runEngineSwaps({ ...r.ctx, env: { AGENT_ENGINE_SWAP: 'false' } }, [{ ...r.row, stateDir: alias }], waits)
       const report = await runKeepAliveSweep({ ...keepAliveContext(r), env: { AGENT_ENGINE_SWAP: 'false' } } as any)
       assert.match(waits.get(String(id)) ?? '', /lock/i)
-      assert.match(report.yieldReason ?? report.engineSwaps?.[0]?.reason ?? '', /lock/i)
+      assert.match(report.engineSwaps?.[0]?.reason ?? '', /lock/i)
       assert.equal(existsSync(join(alias, 'engine-swap.json')), false)
     } finally {
       if (replace === 'delete') holder.child.kill('SIGKILL')
@@ -2472,26 +2472,6 @@ for (const [cold, name, options] of [
     } else assert.match(beats[0].health?.stateError ?? '', /valid keep-alive state/)
   })
 }
-
-test('Standby preserves all shared state with discovery on or off', async t => {
-  const r = await rig(t)
-  publishRecipe(r)
-  r.tap()
-  const acquire = () => trySupervisorLock(join(r.home, 'machine.lock'))
-  const release = await acquire()
-  assert.ok(release)
-  try {
-    const before = folderContents(r.home)
-    for (const flag of ['true', 'false']) {
-      const report = await runKeepAliveSweep({ ...keepAliveContext(r), env: { AGENT_ENGINE_SWAP: flag },
-        trySupervisorLock: acquire } as any)
-      assert.match(report.yieldReason ?? '', /machine lock/)
-      assert.deepEqual(folderContents(r.home), before)
-      assert.deepEqual(r.requests, [])
-      assert.deepEqual(r.events, [])
-    }
-  } finally { await release() }
-})
 
 test('A later read failure preserves the charged checkpoint and blocks dispatch and later writes', async t => {
   const r = await rig(t)

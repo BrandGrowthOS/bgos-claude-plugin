@@ -13,12 +13,9 @@
 
 import './real-os-sentinel.ts'
 
-import { refreshManager } from './watcher-refresh-manager.ts'
-import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 
 import { runWatcher } from '../../lib/watcher-core.mjs'
-import { trySupervisorLock } from '../../bin/hoai-watcher.mjs'
 import { WATCHER_BUNDLE_FILES, installWatcherBundle, nodeExec, nodeFs } from '../../lib/watcher-bundle.mjs'
 import { observeMarketplaceInstall } from '../../lib/plugin-cli.mjs'
 import { fakeWindowHost, type FakeWindowHost } from './fake-window-host.ts'
@@ -138,13 +135,13 @@ export function watcherRun(
     platform: L.platform,
     fetch: backend.fetch,
     fs,
-    exec: refreshManager(L.home, fs, L.platform, L.node, async (file, args, execOpts) => {
+    exec: async (file: string, args: readonly string[], execOpts?: unknown) => {
       execs.push({ file, args: [...args] })
       const probe = args[args.length - 1] === 'help'
       if (probe) return { code: opts.probeCode ?? 0, stdout: '', stderr: '', error: null, timedOut: false }
       // Anything else (the windows pass's process listing above all) is the fake layer's.
       return host.exec(file, args, execOpts)
-    }),
+    },
     kill: host.kill,
     spawnDetached: (file: string, args: readonly string[], spawnOpts?: unknown) => {
       spawns.push({ file, args: [...args] })
@@ -218,23 +215,21 @@ export async function realFilesRun(repo: string, base: string, opts: { platform?
   const realExec = nodeExec()
   // Linux is told it is darwin here: the cgroup guard would read this test runner's own cgroup.
   const platform = opts.platform ?? (process.platform === 'win32' ? 'win32' : 'darwin')
-  Object.assign(fs, { lockEngineSwap: (key: string) =>
-    trySupervisorLock(join(base, createHash('sha256').update(key).digest('hex') + '.lock')) })
+  const stagedProbe = join(live, 'next', 'bin', 'hoai-watcher.mjs')
   const code = await runWatcher({
     home,
-    trySupervisorLock: () => trySupervisorLock(join(base, 'machine.lock')),
     env: { USER: 'kc' },
     platform,
     fetch: fakeBackend().fetch as any,
     fs,
-    exec: refreshManager(home, fs as unknown as MemoryFs, platform, process.execPath, async (file, args, execOpts) => {
+    exec: async (file: string, args: readonly string[], execOpts?: any) => {
       execs.push([file, ...args])
-      if (file === process.execPath && args.length === 2 && args[0]?.startsWith(live + '/') && args[0]?.endsWith('/bin/hoai-watcher.mjs') && args[1] === 'help') {
+      if (file === process.execPath && args.length === 2 && args[0] === stagedProbe && args[1] === 'help') {
         if (opts.probe === 'fails') return { code: 1, stdout: '', stderr: 'the staged bundle does not load (this test)', error: null, timedOut: false }
         return realExec(file, args, execOpts)
       }
       return host.exec(file, args, execOpts)
-    }),
+    },
     kill: host.kill,
     spawnDetached: (file: string) => {
       spawns.push(file)

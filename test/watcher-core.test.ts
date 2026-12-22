@@ -18,7 +18,6 @@
 // First: any real process listing, signal or launch from the loop fails this file instead of
 // acting on the computer it runs on (board row afa70b0c, test/watcher-real-os.guard.test.ts).
 import './helpers/real-os-sentinel.ts'
-import { refreshManager } from './helpers/watcher-refresh-manager.ts'
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -725,7 +724,6 @@ test('runWatcher reconcile: a stale watcher bundle is staged, swapped and the pr
     })
     const recorder = spawnRecorder()
     const { deps, logs } = baseDeps(fs, backend, clock, { platform, modules: stubModules({ plan: updatePlan, observe }), spawnDetached: recorder.spawnDetached, hasTmux: true })
-    deps.exec = refreshManager(HOME, fs, platform, deps.nodePath, deps.exec) as typeof deps.exec
     const code = await runWatcher(deps as any)
     const terminal = backend.progress('j').at(-1)!
     assert.equal(terminal.state, 'done', platform)
@@ -2323,7 +2321,7 @@ test('refreshWatcherIfStale: a copy that comes out incomplete is cleared from ne
   assert.equal([...fs.files.keys()].some((k) => k.includes('/watcher/next/')), false, 'the half staged bundle is cleared')
   assert.equal(probes.length, 0)
   // The control: the same refresh on an honest filesystem stages, probes, swaps, and new-thing is live.
-  const ok = await refreshWatcherIfStale({ home: HOME, fs, now: () => T0, manifest: readBundleManifest(HOME, fs), pluginRoot: NEW, platform: 'linux', uid: 501, exec: refreshManager(HOME, fs, 'linux', '/usr/bin/node', exec as any), nodePath: '/usr/bin/node' })
+  const ok = await refreshWatcherIfStale({ home: HOME, fs, now: () => T0, manifest: readBundleManifest(HOME, fs), pluginRoot: NEW, exec: exec as any, nodePath: '/usr/bin/node' })
   assert.equal(ok.message, 'watcher_bundle_refreshed:0.62.1')
   assert.equal(probes.length, 1)
   assert.equal(fs.files.get(`${HOME}/.bgos-agent/watcher/lib/new-thing.mjs`), 'export const thing = 1\n')

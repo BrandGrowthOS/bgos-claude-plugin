@@ -7,7 +7,6 @@
 
 export type MemoryFs = {
   nativePaths: false
-  trySupervisorLock: () => (() => void) | null
   lockEngineSwap: (path: string) => (() => void) | null
   files: Map<string, string>
   modes: Map<string, number>
@@ -55,7 +54,6 @@ export function memoryFs(initial: Record<string, string> = {}, dirs: string[] = 
   const locks = new Set<string>()
   const fs: MemoryFs = {
     nativePaths: false,
-    trySupervisorLock: () => fs.lockEngineSwap('machine'),
     lockEngineSwap: path => {
       if (locks.has(path)) return null
       locks.add(path)

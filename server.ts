@@ -898,8 +898,7 @@ import {
   summarizeAttachScopeEvents,
 } from './lib/attach-scope.mjs'
 import { evaluateMarketplaceAttach } from './lib/marketplace-attach.js'
-import { withInstallationLock } from './bin/hoai-watcher.mjs'
-import { stageWatcherBundle, nodeExec, watcherHome } from './lib/watcher-bundle.mjs'
+import { installWatcherBundle, nodeExec } from './lib/watcher-bundle.mjs'
 import { listProcesses, readProcessCwds } from './lib/process-tree.mjs'
 import { STOPPED_JOBS_FILE_NAME, deadlineAtMs, parseStoppedJobs, stoppedJobsNotice } from './lib/update-deadline.mjs'
 import {
@@ -910,9 +909,7 @@ import { watchSocketLiveness } from './lib/socket-liveness.js'
 import { readRollbackLatch } from './lib/watcher-core.mjs'
 import {
   applyWin32CredentialsAcl,
-  CREDENTIALS_FILE_NAME,
   installWatcherService,
-  verifyWatcherInstall,
   watcherCredentialsPath,
   watcherServiceSpec,
   writeWatcherCredentials,
@@ -17705,9 +17702,6 @@ function sessionStatusFacts(): SessionFacts {
   }
 }
 
-const resolveProjectMemory = (agentDir: string, configDir: string) => resolveMemoryFolder({
-  fs: nodeMemoryFs, agentDir, configDir, home: homedir(), env: process.env,
-})
 const agentStatePublisher = new AgentStatePublisher({
   path: pathJoin(pathDirname(CURSOR_FILE_PATH), AGENT_STATE_FILE_NAME),
   pid: process.pid,
@@ -18290,10 +18284,6 @@ async function idleRollbackInstall(record: any): Promise<{ ok: boolean; reason?:
 // posture (credentials removed when the service did not install), and the
 // dedupe; this block only wires REST, the filesystem, and platform pieces.
 const watcherInstallRpc = new WatcherInstallRpcHandler({
-  withInstallationLock: work => withInstallationLock({}, work),
-  beforeBundle: () => verifyWatcherInstall(watcherServiceSpec({ platform: process.platform,
-    home: homedir(), nodePath: process.execPath, bundleDir: watcherHome(homedir()), uid: process.getuid?.(),
-    localAppData: process.env.LOCALAPPDATA, username: safeUsername() })),
   postAck: (rpcId) =>
     bgosPost(`integrations/machine-rpc/${encodeURIComponent(rpcId)}/ack`, {}),
   postProgress: (rpcId, body) =>
@@ -18301,7 +18291,7 @@ const watcherInstallRpc = new WatcherInstallRpcHandler({
   enroll: (body) => bgosPost('integrations/watchers/enroll', body),
   ensureMachineId: () => ensureMachineId({ home: homedir() }),
   installWatcherBundle: ({ pluginRoot, home, pluginVersion }) =>
-    stageWatcherBundle({
+    installWatcherBundle({
       pluginRoot,
       home,
       pluginVersion,
@@ -18310,8 +18300,8 @@ const watcherInstallRpc = new WatcherInstallRpcHandler({
       // another dir), and still null when unset so the default stays implicit.
       claudeConfigDir: process.env.CLAUDE_CONFIG_DIR?.trim() ? CLAUDE_CONFIG_DIR : null,
     }),
-  writeWatcherCredentials: async (creds, stage) => {
-    const path = writeWatcherCredentials(homedir(), creds, undefined, stage ? pathJoin(stage, CREDENTIALS_FILE_NAME) : undefined)
+  writeWatcherCredentials: async (creds) => {
+    const path = writeWatcherCredentials(homedir(), creds)
     if (process.platform === 'win32') {
       // chmod is a no-op on NTFS; lock the file to this user like bgos-pair.
       const acl = await applyWin32CredentialsAcl(path, { username: safeUsername() })
@@ -18337,8 +18327,8 @@ const watcherInstallRpc = new WatcherInstallRpcHandler({
       localAppData: process.env.LOCALAPPDATA,
       username: safeUsername(),
     }),
-  installWatcherService: (spec, bundle, unlock) =>
-    installWatcherService(spec as Parameters<typeof installWatcherService>[0], { bundle, unlock }),
+  installWatcherService: (spec) =>
+    installWatcherService(spec as Parameters<typeof installWatcherService>[0]),
   // `node` on PATH first, then this executable ONLY when it is node: the
   // watcher bundle is bare node and a service pinned to bun would die the
   // day bun moves.
@@ -18443,7 +18433,14 @@ const MEMORY_AGENT_DIR = LAUNCH_CWD
 const memoryRpc = new MemoryRpcHandler({
   store: createClaudeMemoryStore({
     fs: nodeMemoryFs,
-    resolve: () => resolveProjectMemory(LAUNCH_CWD, CLAUDE_CONFIG_DIR),
+    resolve: () =>
+      resolveMemoryFolder({
+        fs: nodeMemoryFs,
+        agentDir: LAUNCH_CWD,
+        configDir: CLAUDE_CONFIG_DIR,
+        home: homedir(),
+        env: process.env,
+      }),
     trashDir: pathJoin(
       pluginStateDirFor({
         env: process.env,
