@@ -216,7 +216,9 @@ const GATES = {
   'trust-no-first':   { head: 'Accessing workspace:\\r\\n Quick safety check: Is this a project you trust?', opts: ['No, exit', 'Yes, I trust this folder'], want: 1 },
   'trust-yes-first':  { head: 'Accessing workspace:\\r\\n Quick safety check: Is this a project you trust?', opts: ['Yes, I trust this folder', 'No, exit'], want: 0 },
   'trust-reset':      { head: 'Accessing workspace:\\r\\n Quick safety check: Is this a project you trust?', opts: ['No, exit', 'Yes, I trust this folder'], want: 1 },
-  'trust-no-repaint': { head: 'Accessing workspace:\\r\\n Quick safety check: Is this a project you trust?', opts: ['No, exit', 'Yes, I trust this folder'], want: 1 },
+  // a Down is acted on, and drawn never, or only after 3 s
+  'trust-no-repaint': { head: 'Accessing workspace:\\r\\n Quick safety check: Is this a project you trust?', opts: ['No, exit', 'Yes, I trust this folder'], want: 1, repaintMs: null, lifeMs: 30000 },
+  'trust-slow-repaint': { head: 'Accessing workspace:\\r\\n Quick safety check: Is this a project you trust?', opts: ['No, exit', 'Yes, I trust this folder'], want: 1, repaintMs: 3000, lifeMs: 30000 },
   'bypass-no-first':  { head: 'WARNING: Claude Code running in Bypass Permissions mode', opts: ['No, exit', 'Yes, I accept'], want: 1 },
   'channels':         { head: 'WARNING: Loading development channels\\r\\n is for local channel development only.', opts: ['1. I am using this for local development', '2. Exit'], want: 0 },
   'channels-flipped': { head: 'WARNING: Loading development channels\\r\\n is for local channel development only.', opts: ['1. Exit', '2. I am using this for local development'], want: 1 },
@@ -278,7 +280,8 @@ process.stdin.on('data', (d) => {
   if (gate && text.includes('\\x1b[B')) {
     sel = (sel + 1) % gate.opts.length
     downs += 1
-    if (mode !== 'trust-no-repaint') process.stdout.write(repaint())
+    if (gate.repaintMs === undefined) process.stdout.write(repaint())
+    else if (gate.repaintMs !== null) { const drawn = repaint(); setTimeout(() => process.stdout.write(drawn), gate.repaintMs) }
     // a VISIBLE reset: the marker goes back to the declining option once, with no key pressed
     if (mode === 'trust-reset' && downs === 1) setTimeout(() => { sel = 0; process.stdout.write(up() + lines() + '\\r\\n') }, 300)
   }
@@ -463,10 +466,17 @@ test('behaviour: a selection that visibly goes BACK to the declining option is m
   assert.equal(reset.keys, '1b5b421b5b420d', 'Down, then Down again after the reset, then Enter')
 })
 
-test('behaviour: a Down that draws no readable repaint is taken at its word, once, as a timed answer always was', SLOW, async () => {
+test('behaviour: a Down that draws no readable repaint is no move: no Enter follows it and no second Down, and the gate is named after 15 s', SLOW, async () => {
   if (!expectBin) return requireExpect()
+  // It used to be taken at its word, and the Enter went wherever the marker really was.
   const blind = await runBlock('trust-no-repaint')
-  assert.deepEqual([blind.outcome, blind.answered, blind.keys], ['live', 'trust', DOWN_ENTER])
+  assert.deepEqual([blind.outcome, blind.answered, blind.keys], ['gate-selection-stuck:trust', 'trust', DOWN])
+})
+
+test('behaviour: a repaint that comes 3 s after its Down is waited for: one Down, then Enter, never a second Down that would move the marker past the option', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  const slow = await runBlock('trust-slow-repaint')
+  assert.deepEqual([slow.outcome, slow.answered, slow.keys], ['live', 'trust', DOWN_ENTER])
 })
 
 test('behaviour: a gate painted AGAIN after it was answered is not answered twice', SLOW, async () => {
@@ -2571,11 +2581,14 @@ test('trust: the folder\'s path, painted between 2.1.353\'s heading and its opti
   assert.ok(narrow.includes('/home/you/project') && !narrow.includes('Yes'), 'the recording paints no Yes')
   const unread = await runFlow({ first: 'paint', paint: named(narrow) })
   assert.deepEqual([unread.outcome, unread.answered, unread.keys, unread.pressed], ['gate-unreadable:trust', '', '', []])
-  // A marker glyph this block does not know: the options' own order decides (No, exit first: Down first),
-  // not a path that names Yes before them.
+  // A marker glyph this block does not know: the options' own order decides the first key (No, exit first: Down), not a
+  // path that names Yes before them. Where that Down went cannot be read, so no Enter follows it.
   const unknownMark = (s: string) => named(s).replaceAll('\u276f', '\u25b8')
   const runs = await Promise.all(TRUST_353.map((name) => trustFlow(name, { edit: unknownMark })))
-  runs.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['live', 'trust', D + E, ['Yes']], TRUST_353[i]))
+  runs.forEach((run, i) => assert.deepEqual([...told(run), run.pressed, run.why], ['gate-unreadable:trust', 'trust', D, [], 'gate-selection-stuck:trust'], TRUST_353[i]))
+  // The same paths under the marker it knows: Down, read on Yes, then Enter.
+  const known = await Promise.all(TRUST_353.map((name) => trustFlow(name, { edit: named })))
+  known.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['live', 'trust', D + E, ['Yes']], TRUST_353[i]))
 })
 
 test('trust: two screens in one read: the options read are the trust screen\'s own, never those of a screen painted after it', async () => {
@@ -2819,6 +2832,9 @@ test('recorded: the bypass warning and the folder trust prompt of 2.1.354 get Do
     const { keys, end } = await walkedWhole(start)
     assert.deepEqual(keys, ['down', 'enter', 'enter'], name)
     assert.deepEqual([end.next, end.outcome, end.answered], [null, 'live', [start.gate, 'channels']], name)
+    // What decides that Enter is the repaint its Down really draws: with nothing drawn, no key follows it.
+    const undrawn = await walked({ ...start, parts: [start.parts[0]!, []] }, 2)
+    assert.deepEqual([undrawn.next, undrawn.outcome], [null, `gate-selection-stuck:${start.gate}`], `${name}, the Down not drawn`)
   }
 })
 

@@ -66,7 +66,9 @@
 #      the race is followed by one that waits longer (2 s, 4 s, ... 10 s);
 #   3. after every Down it reads the repaint, sends Down again if the marker is
 #      not on the wanted option, and presses Enter only once it has sat there
-#      for a quiet second.
+#      for a quiet second. A Down whose repaint cannot be read is not taken for
+#      done: nothing more is sent until the marker is read again, and with no
+#      such read in 15 s it stops there, named, with no Enter.
 # If claude exits anyway, that is outcome exited-during-startup with the gates
 # answered first, never silence.
 #
@@ -1321,7 +1323,7 @@ proc hoai_answer {gate body want avoid {lead ""}} {
   set hoai_keyed_body $body
   set downs 0
   while {1} {
-    set sent 0
+    set until 0
     if {$state eq "avoid"} {
       if {$downs >= 4} {
         set hoai_outcome "gate-selection-stuck:$gate"
@@ -1330,7 +1332,7 @@ proc hoai_answer {gate body want avoid {lead ""}} {
       }
       send -- "\x1b\[B"
       incr downs
-      set sent 1
+      set until [expr {[clock seconds] + 15}]
     }
     # Collect everything painted until the screen has been quiet for a second, then
     # read where the marker sits in it. Plain string scanning on purpose: in a Tcl
@@ -1338,20 +1340,25 @@ proc hoai_answer {gate body want avoid {lead ""}} {
     # marker(.{0,200}?)(Yes|exit) skips "exit" and reports "Yes". A test caught
     # exactly that.
     set painted ""
-    expect {
-      -timeout 1
-      -re {.+} { append painted $expect_out(0,string); exp_continue }
-      timeout {}
-      eof { set hoai_outcome "exited-during-startup"; return }
+    while {1} {
+      expect {
+        -timeout 1
+        -re {.+} { append painted $expect_out(0,string); exp_continue }
+        timeout {}
+        eof { set hoai_outcome "exited-during-startup"; return }
+      }
+      set seen [hoai_selected $painted $want $avoid]
+      if {$seen ne "unknown" || !$until} { break }
+      # The Down drew no repaint this block can read, or none yet: not a move. No Enter follows it, and no
+      # second Down either, which Claude Code would work off after the first, a row too far (the account rule
+      # above: one arrow at a time). The marker is read again, or the block stops here with no Enter.
+      if {[clock seconds] >= $until} {
+        set hoai_outcome "gate-selection-stuck:$gate"
+        set hoai_screen [hoai_plain $body]
+        return
+      }
     }
-    set seen [hoai_selected $painted $want $avoid]
-    if {$seen ne "unknown"} {
-      set state $seen
-    } elseif {$sent} {
-      # The Down drew no repaint this block can read. Take the key at its word,
-      # which is what a timed answer always did.
-      set state want
-    }
+    if {$seen ne "unknown"} { set state $seen }
     if {$state eq "want"} { break }
   }
   send -- "\r"
