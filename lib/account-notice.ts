@@ -29,7 +29,8 @@
  * shared with, never a group) has a person's message waiting says ACCOUNT_BACK_LINE there too. The daemon
  * of a running agent knows those messages; a daemon that started with the return is handed the unanswered
  * ones again by its first read of the chats, which may end a little after the launch is seen
- * (WAITING_WINDOW_MS). That line is for whoever wrote, so it names no login and no account.
+ * (WAITING_WINDOW_MS). That line is for whoever wrote, so it names no login and no account. It is not the answer
+ * they wait for: server.ts passes over these texts where it looks for the agent's reply (isAccountNoticeText).
  *
  * All words are fixed. No word of the files, the screen or the login ever reaches a chat. A saved account
  * of the app is named the way the app does, by the name the owner gave it there, never by a login.
@@ -40,7 +41,7 @@
  *   stale         the status line is too old to be this launch
  *   post_failed   the note could not be sent; tried again in a minute, here or by another agent
  *   retry_later   inside a minute of a failed send
- *   none          no file, or a launch that did not copy the chat
+ *   none          no file, a launch that did not copy the chat, or a login that cannot be read yet
  */
 
 import { createHash } from 'node:crypto'
@@ -65,6 +66,8 @@ export const ACCOUNT_NOTICE_MAX_AGE_MS = 15 * 60_000
 
 /** How long after a return a daemon that started with it still looks for the messages it was handed at its start. */
 export const WAITING_WINDOW_MS = 60_000
+/** Looks at a login that cannot be read, a tick apart, before it counts as unknown: Claude Code may be writing it. */
+const LOGIN_LOOKS = 5
 /** A claim on the note outlives the longest send by this much. */
 const CLAIM_MARGIN_MS = 15_000
 
@@ -74,6 +77,17 @@ export const ACCOUNT_NOTICE_TEXT =
 /** For whoever wrote to this agent and waits for its answer. */
 export const ACCOUNT_BACK_LINE = 'This agent is back and can answer your message now.'
 
+const SAVED_NOTE_START = 'Your agents on this computer that use '
+/** Is this row of the agent's own one of the texts above? They stand in the chat as the agent's words and answer
+ *  nobody: a message they follow still waits. The whole text must be ours, so a reply that quotes them is a reply. */
+export function isAccountNoticeText(text: unknown): boolean {
+  if (typeof text !== 'string') return false
+  const said = text.trim()
+  if (said === ACCOUNT_BACK_LINE) return true
+  const note = said.endsWith(`\n\n${ACCOUNT_BACK_LINE}`) ? said.slice(0, -ACCOUNT_BACK_LINE.length).trim() : said
+  return note === ACCOUNT_NOTICE_TEXT || (note.startsWith(SAVED_NOTE_START) && note.endsWith(ONCE))
+}
+
 /** A saved account, by the name its owner gave it in the app; null when that could not be read. */
 export type SavedAccount = { label: string | null }
 
@@ -81,7 +95,7 @@ export type SavedAccount = { label: string | null }
 export function accountNoticeText(saved: SavedAccount | null): string {
   if (!saved) return ACCOUNT_NOTICE_TEXT
   const account = saved.label ? `the saved Claude account "${saved.label}"` : 'a saved Claude account'
-  return `Your agents on this computer that use ${account} are coming back on it, each with its chat. Claude Code asked which account to continue on, and HOAI chose the one they run on now. ${ONCE}`
+  return `${SAVED_NOTE_START}${account} are coming back on it, each with its chat. Claude Code asked which account to continue on, and HOAI chose the one they run on now. ${ONCE}`
 }
 
 /** Which account an agent runs on: a saved account's id, else a one way name of the file Claude Code keeps its
@@ -204,14 +218,17 @@ export function createAccountNoticeIntake(deps: {
   const look = (newest: () => { stamp: string | null; mtime: number } | null, postedPath: string, started: boolean) => {
     // Kept here as well as in the file, which a full disk may refuse.
     let seen: string | null = null
+    let unread = 0
     return (): 'none' | 'duplicate' | 'stale' | 'shared' => {
       if (started && seen) return 'duplicate'
       const { stamp, mtime } = newest() ?? { stamp: null, mtime: 0 }
       if (!stamp) return 'none'
       if (seen === stamp || (read(postedPath) ?? '').trim() === stamp) return 'duplicate'
       if (deps.now() - mtime > ACCOUNT_NOTICE_MAX_AGE_MS) return 'stale'
-      seen = stamp
       const { key, login } = quiet(deps.account, { key: '0'.repeat(12), login: null })
+      if (login === null && ++unread < LOGIN_LOOKS) return 'none'
+      unread = 0
+      seen = stamp
       returns.push({
         stamp,
         postedPath,
@@ -234,6 +251,8 @@ export function createAccountNoticeIntake(deps: {
   }
 
   let noteRetryAtMs = 0
+  /** What this daemon has sent, kept here too: the folder may refuse the mark. */
+  const toldHere = new Set<string>()
   /** Sends every note that is due and that nobody else is sending. */
   const tellOwner = async (): Promise<AccountNoticeTick['reason']> => {
     let reason: AccountNoticeTick['reason'] = 'none'
@@ -243,6 +262,12 @@ export function createAccountNoticeIntake(deps: {
       let state: ReturnType<typeof share.claim> | 'free' = share.look(change)
       if (state === 'held' || state === 'told') recorded()
       if (state === 'told') continue
+      // With no folder to look in, changes have no numbers: a name may be a later change's.
+      if (state !== 'broken' && toldHere.has(change)) {
+        share.told(change)
+        recorded()
+        continue
+      }
       if (deps.now() < noteRetryAtMs) {
         reason = 'retry_later'
         continue
@@ -269,6 +294,7 @@ export function createAccountNoticeIntake(deps: {
         failed()
         continue
       }
+      toldHere.add(change)
       share.told(change)
       recorded()
       if (waitsHere) mine.forEach((r) => lineSaid(r, chatId))

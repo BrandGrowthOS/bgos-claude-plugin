@@ -16,7 +16,8 @@
  * A CLAIM is `<change>.1`, created only where it is not there yet ('wx': one process gets it, on Windows,
  * macOS and Linux). Whoever holds it sends the note and then leaves `<change>.told`. A claim is good for
  * `claimMs`, longer than a send can take. After that, with nothing told, the next claim `<change>.2` is free
- * for any agent, so a daemon that died in between, or could not send, costs a minute and never the note.
+ * for any agent, so a daemon that died in between, or could not send, costs a minute and not the note. After
+ * MAX_CLAIMS claims the change is given up on, and reads as told.
  *
  * Every file is empty: its name says it all, and no login, name or message is in it.
  */
@@ -32,6 +33,9 @@ import { backendRoot } from './helper-accounts.mjs'
 export const SAME_CHANGE_MS = 60 * 60_000
 /** A note nobody could send for this long is not news any more. */
 export const UNTOLD_FOR_MS = 24 * 60 * 60_000
+/** So many sends of one note, a minute apart, and nobody tries again: a server that keeps the message while its answer
+ *  is lost looks like one that never got it, and the owner would read the note every minute. */
+export const MAX_CLAIMS = 15
 
 const UNKNOWN = 'unknown'
 const FILE = /^([0-9a-f-]{12,36})\.(\d{6})\.([0-9a-f]{32}|unknown)\.(\d{1,6}|told)$/
@@ -47,7 +51,7 @@ export function accountNoteFolder(input: { home: string; backendUrl: string; use
 
 type Change = { key: string; account: string; seq: number; login: string; claims: number; told: boolean }
 
-/** free: nobody is sending it. held: another agent is. told: the owner has it. broken: the folder cannot be used. */
+/** free: nobody is sending it. held: another agent is. told: the owner has it, or it was given up on. broken: the folder cannot be used. */
 export type NoteState = 'free' | 'held' | 'told' | 'broken'
 
 export interface AccountNoteShare {
@@ -57,7 +61,7 @@ export interface AccountNoteShare {
   /** 'mine': send the note now, then say told(). */
   claim(key: string): Exclude<NoteState, 'free'> | 'mine'
   told(key: string): void
-  /** The changes somebody began to tell and nobody has told. */
+  /** The changes somebody began to tell and nobody has told, without those given up on. */
   untold(): string[]
 }
 
@@ -95,7 +99,9 @@ export function accountNoteShare({ dir, now, claimMs }: { dir: string; now: () =
   }
   const stateOf = (change: Change | undefined): NoteState => {
     if (change?.told) return 'told'
-    return change && change.claims > 0 && age(`${change.key}.${change.claims}`) < claimMs ? 'held' : 'free'
+    if (!change || change.claims === 0) return 'free'
+    if (age(`${change.key}.${change.claims}`) < claimMs) return 'held'
+    return change.claims >= MAX_CLAIMS ? 'told' : 'free'
   }
   const remove = (name: string): void => {
     try {
@@ -110,7 +116,7 @@ export function accountNoteShare({ dir, now, claimMs }: { dir: string; now: () =
     if (claim > 1) return
     const [account, seq] = key.split('.')
     for (const change of all) {
-      if (change.account !== account || change.seq >= Number(seq) - 1 || !change.told) continue
+      if (change.account !== account || change.seq >= Number(seq) - 1 || stateOf(change) !== 'told') continue
       for (let n = change.claims; n > 0 && n > change.claims - 3; n--) remove(`${change.key}.${n}`)
       remove(`${change.key}.1`)
       remove(`${change.key}.told`)
@@ -170,15 +176,16 @@ export function accountNoteShare({ dir, now, claimMs }: { dir: string; now: () =
     },
     told(key) {
       try {
-        writeFileSync(join(dir, `${key}.told`), '', { mode: 0o600 })
+        // 'wx' as for a claim: a link somebody put there is never followed
+        writeFileSync(join(dir, `${key}.told`), '', { flag: 'wx', mode: 0o600 })
       } catch {
-        // unmarked: another agent may say it once more
+        // marked already, or unmarked: then another agent may say it once more
       }
     },
     untold() {
       try {
         return changes()
-          .filter((change) => !change.told && change.claims > 0 && age(`${change.key}.1`) < UNTOLD_FOR_MS)
+          .filter((change) => change.claims > 0 && stateOf(change) !== 'told' && age(`${change.key}.1`) < UNTOLD_FOR_MS)
           .map((change) => change.key)
       } catch {
         return []

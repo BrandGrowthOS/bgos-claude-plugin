@@ -546,7 +546,7 @@ import {
 } from './lib/boot-hello.js'
 import { LIMIT_NOTICE_FILE_NAME, LIMIT_NOTICE_POLL_MS, createLimitNoticeIntake } from './lib/limit-notice.js'
 import { accountNoteFolder } from './lib/account-note-share.ts'
-import { ACCOUNT_ANSWER_FILE, ACCOUNT_ANSWER_POSTED_FILE_NAME, ACCOUNT_LAUNCH_FILE, ACCOUNT_NOTICE_POLL_MS, ACCOUNT_NOTICE_POSTED_FILE_NAME, LAUNCH_STATUS_FILE, chatsWithAPersonWaiting, createAccountNoticeIntake, noteAccountKey, savedAccountOfKey } from './lib/account-notice.js'
+import { ACCOUNT_ANSWER_FILE, ACCOUNT_ANSWER_POSTED_FILE_NAME, ACCOUNT_LAUNCH_FILE, ACCOUNT_NOTICE_POLL_MS, ACCOUNT_NOTICE_POSTED_FILE_NAME, LAUNCH_STATUS_FILE, chatsWithAPersonWaiting, createAccountNoticeIntake, isAccountNoticeText, noteAccountKey, savedAccountOfKey } from './lib/account-notice.js'
 import {
   LOCK_HEARTBEAT_INTERVAL_MS,
   acquirePairingLock,
@@ -11048,11 +11048,12 @@ function sendSeenLanding(chatId: string, floorId: number, startedAt: number, sen
 }
 
 /** The stream's reply boundary (5.7): an agent row newer than the pending inbound answers it. Only a new message is
- *  a landing; an edit or a finalize of an older row neither lands nor answers a newer message. */
+ *  a landing; an edit or a finalize of an older row neither lands nor answers a newer message. The account notice
+ *  (lib/account-notice.ts) answers nobody, here and in the poll's. */
 function streamAssistantBoundary(chatId: string, cls: string, view: { messageId: unknown; text?: unknown }): void {
   if (cls === 'message_new') noteAssistantLanding(chatId, view.messageId, view.text)
   const pending = pendingInbounds.get(chatId)
-  if (pending && Number(view.messageId) > pending.messageId) clearInbound(chatId)
+  if (pending && Number(view.messageId) > pending.messageId && !isAccountNoticeText(view.text)) clearInbound(chatId)
 }
 
 /** The poll's: every agent row past the read's cursor is a landing (not only the first, which may be this agent's
@@ -11069,7 +11070,7 @@ function pollAssistantBoundary<R extends { message: { id: number; text?: unknown
     }
   }
   const pending = pendingInbounds.get(chatId)
-  if (pending && rows.some((row) => row.message.id > pending.messageId && isAssistant(row))) clearInbound(chatId)
+  if (pending && rows.some((row) => row.message.id > pending.messageId && isAssistant(row) && !isAccountNoticeText(row.message.text))) clearInbound(chatId)
 }
 
 function normalizeMeetingParticipant(raw: any): MeetingParticipantSummary | null {
@@ -13647,6 +13648,10 @@ async function pollChat(chatId: string): Promise<void> {
       ? ROOM_AGENT_SENDER_TYPE
       : m.message.sender
   }
+  // The account notice stands in the chat as this agent's words and answers nobody (lib/account-notice.ts), so
+  // no look back for the agent's reply may see it.
+  const isOwnAccountNotice = (m: ChatMessage): boolean =>
+    pollStoredSenderOf(m) === 'assistant' && isAccountNoticeText(m.message.text)
   if (updateDrainMode || humanMessageEdits.isChatDeleted(chatId)) return
   // A daemon that has lost the pairing lock reads no chat. The tick stands
   // down at its top, but the email download keepalive refreshes the lock too,
@@ -13726,7 +13731,7 @@ async function pollChat(chatId: string): Promise<void> {
     // selection further down alike, so the two cannot disagree on a stop.
     const firstPollRowsOf = (rows: ChatMessage[], owedFrom: number) =>
       rows
-        .filter((m) => m.message.id < owedFrom && shouldForwardPollMessage(m.message, ASSISTANT_ID))
+        .filter((m) => m.message.id < owedFrom && shouldForwardPollMessage(m.message, ASSISTANT_ID) && !isOwnAccountNotice(m))
         .map((m) => ({
           id: m.message.id,
           sender: pollStoredSenderOf(m),
@@ -13936,7 +13941,7 @@ async function pollChat(chatId: string): Promise<void> {
       if (isBootPoll) {
         const recoveredIds = new Set(
           selectRestartRecoveryIds({
-            rows: pollForwardableRows.map((m) => ({
+            rows: pollForwardableRows.filter((m) => !isOwnAccountNotice(m)).map((m) => ({
               id: m.message.id,
               sender: pollStoredSenderOf(m),
               pendingEmptySystem: isPendingEmptySystem(m),
@@ -14271,7 +14276,7 @@ async function pollChat(chatId: string): Promise<void> {
     // Group threads: the backlog rows of a group this read finds, handed to its lane as ONE turn after the loop.
     const groupPollBacklog: GroupDelivery[] = []
     const lastReply = isBootPoll
-      ? ordered.reduce((id, row) => pollStoredSenderOf(row) === 'assistant' ? row.message.id : id, 0)
+      ? ordered.reduce((id, row) => pollStoredSenderOf(row) === 'assistant' && !isOwnAccountNotice(row) ? row.message.id : id, 0)
       : 0
     for (const { row: msg, edit } of deliveries) {
       if (humanMessageEdits.isDeleted({ chatId, messageId: msg.message.id })) continue

@@ -9,7 +9,7 @@
  * Run: npx tsx --test test/account-note-shared.test.ts
  */
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -31,7 +31,7 @@ function computer(t: TestContext) {
   const clock = { now: Date.now() }
   /** Every message of every agent, in the order it went out. */
   const said: { agent: string; chat: string; text: string }[] = []
-  function agent(name: string, over: { owner?: string; launch?: string | null; files?: Map<string, string>; account?: string; post?: (text: string, chat: string) => Promise<boolean> } = {}) {
+  function agent(name: string, over: { owner?: string; launch?: string | null; files?: Map<string, string>; account?: string; post?: (text: string, chat: string) => Promise<boolean>; postLimitMs?: number } = {}) {
     const files = over.files ?? new Map<string, string>()
     const times = new Map<string, number>()
     const put = (path: string, text: string) => {
@@ -59,6 +59,7 @@ function computer(t: TestContext) {
         if (ok) said.push({ agent: name, chat, text })
         return ok
       },
+      postLimitMs: over.postLimitMs,
       now: () => clock.now,
       log: () => {},
     } as Parameters<typeof notice.createAccountNoticeIntake>[0])
@@ -181,14 +182,102 @@ test('a login that cannot be read joins the change just told, and is a change of
   const pc = computer(t)
   const unread = pc.agent('unread')
   unread.state.login = null
-  await unread.tick()
+  for (let i = 0; i < 6; i++) await unread.tick()
   await pc.agent('one').tick()
   assert.equal(pc.notes().length, 1)
   pc.clock.now += 3 * HOUR
   const later = pc.agent('later')
   later.state.login = null
-  await later.tick()
+  for (let i = 0; i < 6; i++) await later.tick()
   assert.equal(pc.notes().length, 2, 'hours later nothing says it is the same change')
+})
+
+test('a login that cannot be read for a moment is read again before it counts: no note of its own', async (t) => {
+  const pc = computer(t)
+  await pc.agent('one').tick()
+  pc.clock.now += 3 * HOUR
+  const late = pc.agent('late')
+  late.state.login = null
+  await late.tick()
+  late.state.login = login('b')
+  await late.tick()
+  assert.equal(pc.notes().length, 1)
+  assert.ok(late.files.has('/s/account-notice-posted'), 'and its return is behind it')
+})
+
+test('a note the server keeps while its answer is lost is not sent all day: 15 times at most, by all agents together', async (t) => {
+  for (const names of [['only'], ['one', 'two', 'three']]) {
+    const pc = computer(t)
+    let kept = 0
+    const agents = names.map((name) => pc.agent(name, { post: async () => ((kept += 1), false) }))
+    for (let minute = 0; minute < 24 * 60; minute++) {
+      for (const a of agents) await a.tick()
+      pc.clock.now += MINUTE
+    }
+    assert.ok(kept >= 10 && kept <= 15, `${names.length} agents: ${kept} sends in a day`)
+  }
+})
+
+test('an agent whose "told" mark never stays does not say the note again; the next change is told', async (t) => {
+  const pc = computer(t)
+  const only = pc.agent('only')
+  const dir = join(pc.home, 'owner-1')
+  const hour = async () => {
+    for (let i = 0; i < 80; i++) {
+      await only.tick()
+      for (const name of readdirSync(dir)) if (name.endsWith('.told')) rmSync(join(dir, name))
+      pc.clock.now += MINUTE * 0.75
+    }
+  }
+  await hour()
+  assert.equal(pc.notes().length, 1)
+  only.state.login = login('c')
+  only.put('/s/account-answer.json', answerFile('2026-01-02T05:00:00.000Z'))
+  await hour()
+  assert.equal(pc.notes().length, 2)
+})
+
+for (const [kind, link] of [['hard link', linkSync], ['symbolic link', symlinkSync]] as const) {
+  test(`a ${kind} put in the place of the "told" mark during the send is not written through`, async (t) => {
+    const pc = computer(t)
+    const victim = join(pc.home, 'victim.txt')
+    writeFileSync(victim, 'keep me')
+    try {
+      link(victim, join(pc.home, 'probe'))
+    } catch (err) {
+      return t.skip(`no ${kind} can be made here: ${(err as NodeJS.ErrnoException).code}`)
+    }
+    const dir = join(pc.home, 'owner-1')
+    let planted = 0
+    await pc
+      .agent('only', {
+        post: async () => {
+          for (const claim of readdirSync(dir).filter((name) => name.endsWith('.1'))) {
+            link(victim, join(dir, claim.replace(/1$/, 'told')))
+            planted += 1
+          }
+          return true
+        },
+      })
+      .tick()
+    assert.equal(planted, 1)
+    assert.equal(readFileSync(victim, 'utf8'), 'keep me')
+  })
+}
+
+test('a claim outlives the longest send, whatever that is: nobody else sends while the first may still be on its way', async (t) => {
+  for (const postLimitMs of [30_000, 90_000]) {
+    const pc = computer(t)
+    void pc.agent('slow', { postLimitMs, post: () => new Promise<boolean>(() => {}) }).tick()
+    await new Promise((resolve) => setImmediate(resolve))
+    const other = pc.agent('other', { postLimitMs })
+    pc.clock.now += postLimitMs + 5_000
+    await other.tick()
+    assert.equal(pc.notes().length, 0, `a send of ${postLimitMs} ms is not over`)
+    pc.clock.now += 15_000
+    await other.tick()
+    assert.equal(pc.notes().length, 1)
+  }
 })
 
 test('agents moved to one saved account together make one note that names it, and a move on another day makes its own', async (t) => {
@@ -318,6 +407,9 @@ test('server.ts gives every agent of one owner the same folder, and asks for peo
   const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
   const block = server.slice(server.indexOf('createAccountNoticeIntake({'), server.indexOf('ACCOUNT_NOTICE_POLL_MS).unref()'))
   assert.match(block, /sharedDir: accountNoteFolder\(\{ home: homedir\(\), backendUrl: BACKEND_URL, userId: USER_ID \}\)/)
+  // the account file and nothing of the agent's own: with a key per agent every agent would speak again
+  assert.match(block, /return \{ key: noteAccountKey\(\{ home: homedir\(\), accountFile, platform: process\.platform \}\), login: /)
+  assert.match(block, /postLimitMs: HTTP_TIMEOUT_MS,/)
   assert.match(block, /waitingChats: \(\) => chatsWithAPersonWaiting\(pendingInbounds, mainChatIds\)/)
   assert.match(block, /waitingSinceStart: \(\) => \[\.\.\.personsWaitingAtStart\]\.filter\(\(chatId\) => mainChatIds\.includes\(chatId\)\)/)
   assert.match(server, /pendingInbounds\.set\(chatId, \{[^}]*personInbound: existing\?\.personInbound === true \|\| Boolean\(actingUserId\)/)
