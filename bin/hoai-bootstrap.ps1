@@ -32,7 +32,8 @@
 # Windows PowerShell 5.1 compatible: no &&, no ternaries, ASCII only.
 # =============================================================================
 param(
-    [Parameter(Mandatory = $true)][string]$PairCode,
+    # Not mandatory: the code may come in HOAI_CODE instead (see below).
+    [string]$PairCode = "",
     [Parameter(Mandatory = $true)][string]$AssistantId,
     [string]$ChatId = "",
     [string]$Backend = "https://api.brandgrowthos.ai/api/v1",
@@ -93,6 +94,25 @@ trap {
 # Old Windows PowerShell defaults to TLS 1.0, which the installer endpoints
 # refuse. Best effort, never fatal.
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
+
+# The pair code may come in HOAI_CODE instead of -PairCode (the one click
+# install from the HOAI site sets it), so it is on no command line. It leaves
+# the environment here, before any child runs, and reaches pairing on its
+# standard input (--code-stdin). -PairCode wins when both are given.
+# A HOAI_CODE of only spaces counts as none, as in bgos-pair.
+$PairCodeFromEnv = $false
+if (([string]$env:HOAI_CODE).Trim()) {
+    if ($PairCode) {
+        Say '[hoai] a pair code was given as -PairCode and in HOAI_CODE; using -PairCode.'
+    } else {
+        $PairCode = ([string]$env:HOAI_CODE).Trim()
+        $PairCodeFromEnv = $true
+        Say '[hoai] using the pair code from HOAI_CODE.'
+    }
+}
+# Remove-Item, not SetEnvironmentVariable($null): PowerShell 7 then still hands
+# children an empty HOAI_CODE. Ignore records no error when it is not set.
+Remove-Item Env:HOAI_CODE -ErrorAction Ignore
 
 # --- resolved locations ------------------------------------------------------
 $HoaiRoot = Join-Path $env:LOCALAPPDATA 'hoai'
@@ -377,7 +397,12 @@ Step 'pair'
 Say ('Pairing this computer as assistant ' + $AssistantId + '...')
 Push-Location $Workdir
 $global:LASTEXITCODE = 1
-& node (Join-Path $PluginRoot 'bin\bgos-pair.mjs') $PairCode --assistant-id $AssistantId --backend $Backend
+if ($PairCodeFromEnv) {
+    # From HOAI_CODE: piped to pairing's standard input, never on its command line.
+    $PairCode | & node (Join-Path $PluginRoot 'bin\bgos-pair.mjs') --code-stdin --assistant-id $AssistantId --backend $Backend
+} else {
+    & node (Join-Path $PluginRoot 'bin\bgos-pair.mjs') $PairCode --assistant-id $AssistantId --backend $Backend
+}
 $pairExit = $LASTEXITCODE
 Pop-Location
 if ($pairExit -eq 3) {

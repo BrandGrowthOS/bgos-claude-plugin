@@ -1,9 +1,10 @@
 {
   "name": "claude-channel-bgos",
-  "version": "0.92.73",
+  "version": "0.92.79",
   "description": "HOAI channel plugin for Claude Code, chat with Claude Code through the HOAI desktop and mobile app",
   "license": "Apache-2.0",
   "type": "module",
+  "pairCodeFromEnv": true,
   "engines": {
     "node": ">=22.12.0"
   },
