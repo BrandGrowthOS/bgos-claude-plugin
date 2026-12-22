@@ -545,7 +545,8 @@ import {
   LIVENESS_PROBE_POLL_MS,
 } from './lib/boot-hello.js'
 import { LIMIT_NOTICE_FILE_NAME, LIMIT_NOTICE_POLL_MS, createLimitNoticeIntake } from './lib/limit-notice.js'
-import { ACCOUNT_ANSWER_FILE, ACCOUNT_ANSWER_POSTED_FILE_NAME, ACCOUNT_LAUNCH_FILE, ACCOUNT_NOTICE_POLL_MS, ACCOUNT_NOTICE_POSTED_FILE_NAME, LAUNCH_STATUS_FILE, createAccountNoticeIntake, savedClaudeAccount } from './lib/account-notice.js'
+import { accountNoteFolder } from './lib/account-note-share.ts'
+import { ACCOUNT_ANSWER_FILE, ACCOUNT_ANSWER_POSTED_FILE_NAME, ACCOUNT_LAUNCH_FILE, ACCOUNT_NOTICE_POLL_MS, ACCOUNT_NOTICE_POSTED_FILE_NAME, LAUNCH_STATUS_FILE, chatsWithAPersonWaiting, createAccountNoticeIntake, noteAccountKey, savedAccountOfKey } from './lib/account-notice.js'
 import {
   LOCK_HEARTBEAT_INTERVAL_MS,
   acquirePairingLock,
@@ -10778,6 +10779,8 @@ interface PendingInbound {
   // The message was the owner's own (its lane's privateActor): only then is its reminder marked owner_inbound, the
   // one reminder the private turn tracker carries through an owner's turn (#261).
   ownerInbound: boolean
+  // A person wrote one of the waiting messages, the owner or somebody the agent is shared with: never another agent.
+  personInbound?: boolean
   // A liveness probe went out for THIS message: the ladder asks once per pending message (deafSessionAction).
   probed: boolean
   // The messages of this chat that wait for an answer, the newest one included, each id once: a reaction answers only
@@ -10788,6 +10791,10 @@ interface PendingInbound {
   remindFromTs?: number
 }
 const pendingInbounds = new Map<string, PendingInbound>()
+// The chats where a person's message waited while this daemon was away, as its first read of them found it. No reminder
+// is armed for those (recordInbound is not called), so the account notice asks here (lib/account-notice.ts). An answer
+// takes no chat out: the only reader looks in the first minute after a start.
+const personsWaitingAtStart = new Set<string>()
 const meetingChatIds = new Set<string>()
 interface MeetingParticipantSummary {
   assistantId: number
@@ -10989,7 +10996,7 @@ function recordInbound(
     return
   }
   const ownerInbound = typeof actingUserId === 'string' && actingUserId !== '' && actingUserId === USER_ID
-  pendingInbounds.set(chatId, { messageId, ts: Date.now(), firstTs: existing?.firstTs ?? Date.now(), reminded: false, ownerInbound, probed: false, waitingIds: [...waitingIds, messageId] })
+  pendingInbounds.set(chatId, { messageId, ts: Date.now(), firstTs: existing?.firstTs ?? Date.now(), reminded: false, ownerInbound, probed: false, waitingIds: [...waitingIds, messageId], personInbound: existing?.personInbound === true || Boolean(actingUserId) })
 }
 
 function clearInbound(chatId: string | undefined): void {
@@ -14682,6 +14689,7 @@ async function pollChat(chatId: string): Promise<void> {
         }
         rememberPeerConvChat(convId, chatId)
       }
+      if (isBacklog && !pollMessage.refused && pollActor && pollSenderType === 'user') personsWaitingAtStart.add(chatId)
       if (!isBacklog && !pollMessage.refused) {
         recordInbound(
           chatId,
@@ -23132,9 +23140,11 @@ async function main(): Promise<void> {
     // Step 2.64: the account screen's notice (lib/account-notice.ts). After the Claude login on this
     // computer changed, the start up gate answered "This session belongs to another account" with Copy
     // to <the login this computer uses now> and continue, then Continue (lib/gate-block.tcl, the
-    // account rule), and the launch's line lists both among the answered screens. Read here as tokens
-    // only, and said once per launch, in fixed words, in the owner's own chat (the limit notice's way).
-    // The same for the watcher's answer to an agent that was running (lib/watcher-account.mjs).
+    // account rule), and the launch's line lists both among the answered screens; the watcher does the
+    // same for an agent that was running (lib/watcher-account.mjs). Read here as tokens only. The agents
+    // of this owner agree in a folder they share who tells it, once for all of them, in fixed words, in
+    // the owner's own chat (the limit notice's way). A chat of this agent where a person's message waits
+    // gets one short line of its own.
     const accountNoticeDir = agentStateDir(homedir(), ASSISTANT_ID)
     if (accountNoticeDir) {
       const accountNotices = createAccountNoticeIntake({
@@ -23156,13 +23166,20 @@ async function main(): Promise<void> {
           }
         },
         writeFile: (path, text) => writeFileSync(path, text),
-        post: async (text) => {
-          const chat = deafNoticeChat({ pendingChatId: '', mainChatIds, ownership: chatOwnership })
-          if (!chat) return false
-          await sendConnectionNotice(chat, text)
+        sharedDir: accountNoteFolder({ home: homedir(), backendUrl: BACKEND_URL, userId: USER_ID }),
+        account: () => {
+          const accountFile = claudeAccountFile({ env: process.env, home: homedir(), configDir: CLAUDE_CONFIG_DIR })
+          return { key: noteAccountKey({ home: homedir(), accountFile, platform: process.platform }), login: loginTokenOf(readTextOrNull(accountFile)) }
+        },
+        savedAccount: (key) => savedAccountOfKey(homedir(), key),
+        noteChat: () => deafNoticeChat({ pendingChatId: '', mainChatIds, ownership: chatOwnership }),
+        waitingChats: () => chatsWithAPersonWaiting(pendingInbounds, mainChatIds),
+        waitingSinceStart: () => [...personsWaitingAtStart].filter((chatId) => mainChatIds.includes(chatId)),
+        post: async (text, chatId) => {
+          await sendConnectionNotice(chatId, text)
           return true
         },
-        savedAccount: () => savedClaudeAccount({ env: process.env, home: homedir() }),
+        postLimitMs: HTTP_TIMEOUT_MS,
         now: () => Date.now(),
         log,
       })

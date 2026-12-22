@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.78
+
+When the Claude login on a computer changes, you now get one note about it, not one in every agent's chat. The agents on that computer agree who sends it, and it says that they are coming back on the new login, each with its chat. If the agent that was about to send it stops first, another one sends it. Two people whose agents share one computer each get their own note.
+
+If somebody's message was waiting for an agent when the login changed, that agent also says in that chat that it is back and can answer now.
+
 ## 0.92.73
 
 An agent that is never idle now still loads its plugin update. An update that has waited 6 hours (2 hours between 01:00 and 06:00 on that computer) restarts the agent between turns, never in the middle of one, and messages that arrive meanwhile are delivered after it.
