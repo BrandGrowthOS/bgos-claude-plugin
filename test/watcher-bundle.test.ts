@@ -86,6 +86,9 @@ test('WATCHER_BUNDLE_FILES is exactly the design 7.5 list (order and names)', ()
     // The keep-alive sweep (design 5) and its imports.
     'lib/watcher-keepalive.mjs',
     'lib/keepalive-plan.mjs',
+    'lib/update-deadline.mjs',
+    // A deadline restart the watcher makes keeps the computer's update protocol (lease, canary, held bad, record).
+    'lib/idle-update.mjs',
     'lib/watcher-checkup.mjs',
     'lib/agent-checkup.mjs',
     // A lost login file named as such (board row 23415823): watcher-core imports it, so a bundle
