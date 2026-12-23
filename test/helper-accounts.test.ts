@@ -1528,6 +1528,150 @@ test('every snapshot says it keeps agents', async (t) => {
   assert.equal((await f.watcher.snapshot()).keepsAgents, true, 'with a registry')
 })
 
+/** A computer whose default is A, with B saved and signed in too. `setDefault` presses a new default on a Helper
+ *  that names `loose` as the agents that run now and cannot be noted. */
+async function onDefaultA(t: any) {
+  const f = fixture(t)
+  const a = await f.add('A'),
+    b = await f.add('B')
+  f.sign(a, 1, 1, 1)
+  f.sign(b, 1, 1, 1)
+  await f.assign('now', a)
+  const setDefault = async (accountId: string, loose: () => number[]) => {
+    const rpcId = randomUUID()
+    const watcher = createHelperAccounts({ ...f.deps, unnoted: loose } as any)
+    await watcher.run(rpcId, {
+      op: 'helper_accounts', machineId: 'machine-12345', watcherPairingId: 23, ownerUserId: 'user_fixture', requestedBy: 'owner', targets: [],
+      accountCommand: { action: 'assign', mode: 'now', accountId },
+    })
+    return { rpcId, snapshot: await watcher.snapshot() }
+  }
+  return { ...f, a, b, setDefault }
+}
+
+test('a default change is refused while a running agent cannot be noted', async (t) => {
+  const f = await onDefaultA(t)
+  const { rpcId, snapshot } = await f.setDefault(f.b, () => [42])
+  assert.equal(targetsOf(f).computer.choice, f.a)
+  assert.equal(snapshot.defaultAccountId, f.a)
+  assert.equal(snapshot.status, 'failed')
+  assert.equal(snapshot.statusRpcId, rpcId)
+  assert.equal(snapshot.statusReason, 'Switch cancelled because the login cannot be checked.')
+  // The same press goes through once that agent can be read.
+  assert.equal((await f.setDefault(f.b, () => [])).snapshot.defaultAccountId, f.b)
+})
+
+test('a first default that is refused leaves the computer with none', async (t) => {
+  const f = await onDefaultA(t)
+  editRegistry(f, (state) => { state.targets = {} })
+  const { rpcId, snapshot } = await f.setDefault(f.b, () => [42])
+  assert.equal('choice' in targetsOf(f).computer, false)
+  assert.deepEqual([snapshot.defaultAccountId, snapshot.status, snapshot.statusRpcId], [null, 'failed', rpcId])
+})
+
+test('a stopped agent that cannot be read does not block a default change', async (t) => {
+  const f = await onDefaultA(t)
+  Object.assign(f.row, { stopped: true, startedAtMs: null })
+  editRegistry(f, (state) => { delete state.targets['41'] })
+  assert.equal((await f.setDefault(f.b, () => [])).snapshot.defaultAccountId, f.b)
+  assert.equal(targetsOf(f)['41'], undefined)
+})
+
+test('an agent that already has a login of its own, chosen or kept, blocks no default change when its start cannot be read', async (t) => {
+  const f = await onDefaultA(t)
+  f.row.startedAtMs = null
+  for (const settled of [{ assistantId: 41, pairingId: 13, choice: f.a }, keptOn(f.a), { assistantId: 41, pairingId: 13, kept: true }]) {
+    editRegistry(f, (state) => { state.targets = { computer: { choice: f.a }, 41: settled } })
+    assert.equal((await f.setDefault(f.b, () => [41])).snapshot.defaultAccountId, f.b)
+    assert.deepEqual(targetsOf(f)['41'], settled)
+  }
+  // Control: what it had under an earlier pairing no longer holds it, so it blocks again.
+  editRegistry(f, (state) => { state.targets = { computer: { choice: f.a }, 41: { ...keptOn(f.a), pairingId: 12 } } })
+  assert.equal((await f.setDefault(f.b, () => [41])).snapshot.defaultAccountId, f.a)
+})
+
+/** The same computer after it was connected again: its Helper is pairing 24 now, the registry still says 23. */
+function connectedAgain(f: any) {
+  const watcher = createHelperAccounts({ ...f.deps, credentials: { ...f.deps.credentials, pairingId: 24 } })
+  const job = (accountCommand: any, targets: any[] = []) => watcher.run(randomUUID(), {
+    op: 'helper_accounts', machineId: 'machine-12345', watcherPairingId: 24, ownerUserId: 'user_fixture', requestedBy: 'owner', targets, accountCommand,
+  })
+  return { watcher, job }
+}
+
+test('a computer connected again keeps each agent on the login it last started on', async (t) => {
+  const f = await onDefaultA(t)
+  // Whatever the first job is: the Restore of the saved logins, a new login, or a rule for one agent.
+  const jobs: Array<[any, any[]?]> = [
+    [{ action: 'rebind' }],
+    [{ action: 'add', label: 'C' }],
+    [{ action: 'assign', mode: 'limit', accountId: f.b, assistantId: 41 }, [{ assistantId: 41, pairingId: 13 }]],
+  ]
+  for (const [command, targets] of jobs) {
+    editRegistry(f, (state) => {
+      state.pairingId = 23
+      state.targets = { computer: { choice: f.a }, 41: keptOn(f.a) }
+    })
+    f.row.accountId = f.a
+    await connectedAgain(f).job(command, targets)
+    assert.equal(readAccountRegistry(f.deps.home)!.pairingId, 24, command.action)
+    const { assistantId, pairingId, choice, kept } = targetsOf(f)['41']
+    assert.deepEqual({ assistantId, pairingId, choice, kept }, keptOn(f.a), command.action)
+    if (command.action === 'rebind') assert.deepEqual(targetsOf(f)['41'], keptOn(f.a))
+    assert.equal(targetsOf(f).computer, undefined, 'the default itself is set again by its owner')
+  }
+})
+
+test('after that, a new default leaves those agents where they are', async (t) => {
+  const f = await onDefaultA(t)
+  f.row.accountId = f.a
+  const { job } = connectedAgain(f)
+  await job({ action: 'rebind' })
+  await job({ action: 'assign', mode: 'now', accountId: f.b })
+  assert.equal(targetsOf(f).computer.choice, f.b)
+  assert.deepEqual(targetsOf(f)['41'], keptOn(f.a))
+  assert.equal(f.restarts.length, 0)
+})
+
+test('connected again, a rebind still works when the agents cannot be listed', async (t) => {
+  const f = await onDefaultA(t)
+  f.row.accountId = f.a
+  const list = f.port.inventory
+  f.port.inventory = async () => { throw new Error('inventory_unavailable') }
+  const { watcher, job } = connectedAgain(f)
+  await job({ action: 'rebind' })
+  assert.equal(watcher.lastStatus(), 'saved')
+  assert.deepEqual(targetsOf(f), {})
+  f.port.inventory = list
+  await watcher.tick()
+  assert.deepEqual(targetsOf(f)['41'], keptOn(f.a))
+})
+
+test('connected again, only a default change is refused when the agents cannot be listed', async (t) => {
+  const f = await onDefaultA(t)
+  const before = readFileSync(registryOf(f), 'utf8')
+  f.port.inventory = async () => { throw new Error('inventory_unavailable') }
+  const { job } = connectedAgain(f)
+  await assert.rejects(job({ action: 'assign', mode: 'now', accountId: f.b }), /inventory_unavailable/)
+  assert.equal(readFileSync(registryOf(f), 'utf8'), before)
+  await job({ action: 'add', label: 'C' })
+  assert.deepEqual(readAccountRegistry(f.deps.home)!.accounts.map((a: any) => a.label), ['A', 'B', 'C'])
+})
+
+test('connected again, an agent keeps the folder of its own login, and nothing else of the old pairing', async (t) => {
+  const f = await onDefaultA(t)
+  f.row.accountId = f.a
+  editRegistry(f, (state) => {
+    state.targets['41'] = {
+      rpcId: randomUUID(), assistantId: 41, pairingId: 13, choice: f.a, originalDir: 'own-folder',
+      rule: { mode: 'auto', pressedAt: now }, armed: true, status: 'waiting_for_limit',
+    }
+  })
+  await connectedAgain(f).job({ action: 'rebind' })
+  // On its saved login it still runs with the guardrails its owner set in that folder (lib/helper-account-launch.mjs).
+  assert.deepEqual(targetsOf(f), { 41: { ...keptOn(f.a), originalDir: 'own-folder' } })
+})
+
 test('a saved address names the same server with or without /api/v1, and never another one', () => {
   for (const same of ['https://api.fixture.test', 'https://api.fixture.test/', 'https://api.fixture.test/api/v1', 'https://api.fixture.test/api/v1/'])
     assert.equal(backendRoot(same), 'https://api.fixture.test')

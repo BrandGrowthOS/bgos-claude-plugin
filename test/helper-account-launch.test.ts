@@ -213,7 +213,7 @@ function savedLogins(t: any, agents = [41]) {
   const helper = () => {
     const fs = nodeFs()
     const watcher = createAccountWatcher({ home, credentials, fs, env: {}, now: Date.now, pidAlive: () => false } as any, {
-      list: () => listAgents({ home, env: {}, platform: 'linux', fs, pidAlive: () => false, execSync: () => ({ code: 1, stdout: '' }) } as any),
+      list: (more = {}) => listAgents({ home, env: {}, platform: 'linux', fs, pidAlive: () => false, execSync: () => ({ code: 1, stdout: '' }), ...more } as any),
       requestRestart: async () => assert.fail('nothing here restarts an agent'),
       probe: async () => true,
     } as any)
@@ -224,7 +224,10 @@ function savedLogins(t: any, agents = [41]) {
     return { ...watcher, setDefault }
   }
   const targets = () => readAccountRegistry(home)!.targets
-  return { home, a, b, folder, registry, launch, started, connect, helper, targets }
+  /** The one pairing file from before each agent had its own. */
+  const shared = (assistantId: number, pairingId = 13) =>
+    write(join(agentHome, 'credentials.json'), { assistantId, userId: 'owner', pairingId, backendUrl })
+  return { home, a, b, folder, registry, launch, started, connect, shared, helper, targets }
 }
 const note = (choice: string | null) => ({ assistantId: 41, pairingId: 13, choice, kept: true })
 
@@ -301,6 +304,33 @@ for (const [names, folder] of [['pin', 'a pin file'], ['mcp', 'only .mcp.json'],
     assert.deepEqual([41, 42, 43].map((id) => f.launch({}, id).child.CLAUDE_CONFIG_DIR), [undefined, f.folder(f.a), f.folder(f.b)])
   })
 }
+
+test('an agent that uses the shared credentials file keeps its login too', async (t) => {
+  // 42 has its own file and a folder that does not name it; 41 has only the shared file, and no service runs it.
+  const f = savedLogins(t, [42])
+  f.shared(41)
+  f.registry({ computer: { choice: f.a } })
+  f.started(41, f.folder(f.a))
+  f.started(42, f.folder(f.a), { names: 'nothing' })
+  assert.equal(f.launch({}, 41).child.CLAUDE_CONFIG_DIR, f.folder(f.a), 'it follows the default from that file')
+  const helper = f.helper()
+  await helper.setDefault(f.b)
+  assert.equal((await helper.snapshot()).defaultAccountId, f.b)
+  assert.deepEqual(f.targets()['41'], note(f.a))
+  assert.deepEqual([41, 42].map((id) => f.launch({}, id).child.CLAUDE_CONFIG_DIR), [f.folder(f.a), f.folder(f.a)])
+  // The report shows both on that login: 41 did not cost 42 the launch record a sole paired agent may use.
+  assert.deepEqual(Object.fromEntries((await helper.snapshot()).agents.map((r: any) => [r.assistantId, r.accountId])), { 41: f.a, 42: f.a })
+})
+
+test('the shared credentials file never stands in for an agent\'s own', async (t) => {
+  const f = savedLogins(t)
+  f.shared(41, 7)
+  f.registry({ computer: { choice: f.a } })
+  f.started(41, f.folder(f.a))
+  await f.helper().setDefault(f.b)
+  assert.deepEqual(f.targets()['41'], note(f.a), 'the pairing is the one its launcher reads')
+  assert.equal(f.launch().child.CLAUDE_CONFIG_DIR, f.folder(f.a))
+})
 
 test('a launch record of another agent is no start of this one', async (t) => {
   const f = savedLogins(t)
