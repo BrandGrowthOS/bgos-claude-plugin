@@ -85,7 +85,7 @@ test('the watch prints a screen only while an account heading is on it, in the w
 
 test('with no heading up, the watch says only whether a session is up, by the two signs the rules use: the footer row and the message box', () => {
   const script = code()
-  assert.match(script, /\} elseif \(\[HoaiAccountConsole\]::SessionUp\(\$text\)\) \{\n\s+\$line = 'HOAI-SCREEN-CLEAR LIVE'/)
+  assert.match(script, /\} elseif \(\$null -ne \$tail\) \{\n\s+\$line = 'HOAI-SCREEN-CLEAR LIVE'/)
   assert.ok(script.includes('StartsWith("bypass permissions on", StringComparison.Ordinal)'))
   assert.ok(script.includes("new string('\\u2500', 10)"), 'a drawn line is ten of the stroke')
   assert.ok(script.includes("(rows[i][0] == '>' || rows[i][0] == '\\u276f') && drawn[i - 1] && drawn[i + 1]"), 'the marker row between two drawn lines')

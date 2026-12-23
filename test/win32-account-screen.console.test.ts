@@ -166,8 +166,14 @@ test('a press on a screen that is not the approved one, and every bad argument, 
   }
 })
 
-for (const [chat, said] of [[undefined, 'HOAI-SCREEN-CLEAR LIVE'], ['  \u25cf Copying the session...', 'HOAI-SCREEN-CLEAR']] as const) {
-  test(`the watch says nothing about a chat but one plain line, ${said}, and ends when its time is up`, { skip, timeout: 120_000 }, async () => {
+for (const [label, chat, said] of [
+  ['live chat', CHAT, 'HOAI-SCREEN-CLEAR LIVE'],
+  ['copy in progress', '  \u25cf Copying the session...', 'HOAI-SCREEN-CLEAR'],
+  ['a wrapped heading', CHAT + '\nThis session belongs to\nanother account', 'HOAI-SCREEN-PARTIAL'],
+  ['one option', CHAT + '\n> Continue', 'HOAI-SCREEN-PARTIAL'],
+  ['a later composer', 'This session belongs to another account\n' + CHAT, 'HOAI-SCREEN-CLEAR LIVE'],
+] as const) {
+  test(`the watch reports ${label} with one plain line, ${said}, and ends when its time is up`, { skip, timeout: 120_000 }, async () => {
     const claude = startFakeClaude({ start: 'chat', chat })
     try {
       await sleep(2_000)
@@ -177,6 +183,8 @@ for (const [chat, said] of [[undefined, 'HOAI-SCREEN-CLEAR LIVE'], ['  \u25cf Co
       assert.match(first ?? '', /^HOAI-CLAUDE [1-9][0-9]{0,17}$/, 'first, once: when the claude started')
       assert.ok(lines.length >= 3, `${lines.length} looks`)
       assert.deepEqual([...new Set(lines)], [said])
+      const stale = await run(win32AccountHelperArgs({ helperDir: BIN_DIR, consolePid: claude.pid, claudePid: claude.pid, mode: 'press', key: 'enter', expectHash: 'a'.repeat(64), claudeStart: '133790123456789012' })!)
+      assert.equal(stale.code, said === 'HOAI-SCREEN-CLEAR LIVE' ? 9 : 7, stale.stderr)
       assert.deepEqual(claude.keys(), [], 'a watch sends nothing')
     } finally {
       claude.stop()

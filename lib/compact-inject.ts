@@ -249,11 +249,16 @@ export function buildProbeArgs(t: TmuxTarget): string[] {
 // its exact switch dialog). The other controls use a plain composer capture.
 type ExpectedPane = { approvedPane: string } | { composer: string; afterSubmit?: boolean }
 
+/** The only rows allowed under an active composer, plain or styled. */
+export function isComposerFooter(row: string): boolean {
+  return /^(?:\? for shortcuts|[⏵▶ ]*(?:bypass permissions|accept edits) on(?: \(shift\+tab to cycle\))?)?$/.test(row.trim())
+}
+
 // Only a complete prompt at the bottom of the pane counts. A box in older
 // output followed by an unknown question or another choice is not active.
 function activeComposer(pane: string): string | null {
   const rows = pane.trimEnd().split(/\r?\n/)
-  while (rows.length && /^(?:\? for shortcuts|[⏵▶ ]*bypass permissions on(?: \(shift\+tab to cycle\))?)?$/.test(rows.at(-1)!.trim())) rows.pop()
+  while (rows.length && isComposerFooter(rows.at(-1)!)) rows.pop()
   const bottom = rows.pop()?.trim() ?? ''
   const prompt = rows.pop()?.trim() ?? ''
   const top = rows.pop()?.trim() ?? ''

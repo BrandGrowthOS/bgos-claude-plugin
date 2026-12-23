@@ -106,11 +106,15 @@ public static class HoaiAccountConsole {
   // A live session on the screen: its footer row ("bypass permissions on" opens a row), or its message
   // box (a drawn line, the row of its own marker, a drawn line). Rows as lib/account-screen.mjs reads
   // them for sessionUp: every run of anything but printable ASCII and the marker is one space.
-  public static bool SessionUp(string text) {
+  // Null means no live evidence. Otherwise check only what was drawn after it.
+  public static string AfterLastLiveRow(string text) {
     var rows = new System.Collections.Generic.List<string>();
     var drawn = new System.Collections.Generic.List<bool>();
+    var source = new System.Collections.Generic.List<int>();
     string line = new string('\u2500', 10);
-    foreach (string raw in text.Split('\n')) {
+    string[] rawRows = text.Split('\n');
+    for (int index = 0; index < rawRows.Length; index++) {
+      string raw = rawRows[index];
       StringBuilder words = new StringBuilder();
       bool run = false;
       foreach (char c in raw) {
@@ -119,13 +123,14 @@ public static class HoaiAccountConsole {
       }
       string w = words.ToString().Trim();
       bool d = raw.Contains(line);
-      if (d || w.Length > 0) { rows.Add(w); drawn.Add(d); }
+      if (d || w.Length > 0) { rows.Add(w); drawn.Add(d); source.Add(index); }
     }
+    int after = -1;
     for (int i = 0; i < rows.Count; i++) {
-      if (rows[i].StartsWith("bypass permissions on", StringComparison.Ordinal)) return true;
-      if (i > 0 && i + 1 < rows.Count && !drawn[i] && rows[i].Length > 0 && (rows[i][0] == '>' || rows[i][0] == '\u276f') && drawn[i - 1] && drawn[i + 1]) return true;
+      if (rows[i].StartsWith("bypass permissions on", StringComparison.Ordinal)) after = source[i] + 1;
+      if (i > 0 && i + 1 < rows.Count && !drawn[i] && rows[i].Length > 0 && (rows[i][0] == '>' || rows[i][0] == '\u276f') && drawn[i - 1] && drawn[i + 1]) after = source[i + 1] + 1;
     }
-    return false;
+    return after < 0 ? null : String.Join("\n", rawRows, after, rawRows.Length - after);
   }
 
   public static string Sha256Hex(string text) {
@@ -191,13 +196,15 @@ if (-not [HoaiAccountConsole]::AttachConsole([uint32]$ConsolePid)) { exit 2 }
 # fragment, or let an older message box underneath it count as recovery.
 function Get-ScreenState([string]$text) {
   $line = 'HOAI-SCREEN-CLEAR'
+  $tail = [HoaiAccountConsole]::AfterLastLiveRow($text)
+  if ($null -ne $tail) { $text = $tail }
   $visible = $text -replace '\s+', ' '
   if ($text.Contains('This session belongs to another account') -or $text.Contains('Started as another account') -or $text.Contains('Copy this session to ')) {
     $line = 'HOAI-SCREEN'
   } elseif ($visible -match 'This session belongs|Started as another|Copy this session|Logged in as |Exit Claude Code|Change login|Copy to .+ and continue|Continuing this conversation in a new account|Go Back\b' -or
-            $text -match '(?m)^\s*(?:This session|Copy this|Started as|Continue)\s*$') {
+            $text -match '(?m)^[\s\u2502]*(?:(?:\u276f|>)\s*)?(?:\d{1,2}\.\s+)?(?:This session|Copy this|Started as|Continue|Copy to(?: .*)?)[\s\u2502]*$') {
     $line = 'HOAI-SCREEN-PARTIAL'
-  } elseif ([HoaiAccountConsole]::SessionUp($text)) {
+  } elseif ($null -ne $tail) {
     $line = 'HOAI-SCREEN-CLEAR LIVE'
   }
   return $line
