@@ -766,3 +766,48 @@ test('it holds no key of its own and no way to type', () => {
   const source = readFileSync(new URL('../lib/watcher-account.mjs', import.meta.url), 'utf8')
   assert.doesNotMatch(source, /send-keys|SendKeys|'Enter'|'Down'|'Up'|taskkill|\.kill\(/)
 })
+
+test('account walk refusal logs only the outcome and reason even below the footer', async () => {
+  const c = computer({ claude: { start: 'account' } })
+  await c.settle()
+  switched(c)
+  await c.pass()
+  c.claude.screen = () => accountScreen({ below: ['private-token-984'] })
+  assert.equal((await c.copy(c.stop().key)).why, 'account:below_footer')
+  assert.deepEqual(c.keyOrder, [])
+  assert.match(c.logs.join('\n'), /refused account:below_footer/)
+  assert.doesNotMatch(c.logs.join('\n'), /private-token|Exit Claude Code|@/)
+})
+
+test('a live recovery during the walk retires the stop before a same-PID recurrence', async () => {
+  const c = computer({ claude: { start: 'account' } })
+  await c.settle()
+  switched(c)
+  await c.pass()
+  const first = c.stop().key
+  const callbacks: string[] = []
+  const card = createAccountCardIntake({
+    dir: c.at('.bgos-agent', '912'), fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12',
+    agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, log: () => {},
+    post: async (_chat, _text, button) => callbacks.push(button.callbackData),
+    readMessage: async () => null, copy: async () => assert.fail(),
+  })
+  await card.tick()
+  assert.equal((await c.copy(first)).outcome, 'answered')
+  c.claude.screen = () => accountScreen()
+  await c.pass()
+  await card.tick()
+  assert.equal(new Set(callbacks).size, 2)
+  assert.notEqual(c.stop().key, first)
+  assert.equal((await c.copy(first)).why, 'stop_changed')
+})
+
+test('a compact account menu is diagnostic only and cannot request a card', async () => {
+  const c = computer()
+  await c.settle()
+  switched(c)
+  c.claude.screen = () => accountScreen({ options: ['Exit Claude Code / Change login / Copy to ' + LOGIN_B + ' and continue'] })
+  assert.equal((await c.pass()).agents[0]?.outcome, 'account_screen')
+  assert.equal(c.stop()?.actionable ?? (c.stop() !== null), false)
+  assert.deepEqual(c.keyOrder, [])
+})

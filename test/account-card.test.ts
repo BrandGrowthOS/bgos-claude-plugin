@@ -14,14 +14,16 @@ function rig() {
   stop()
   const posts: Array<{ chat: string; text: string; button: { text: string; callbackData: string } }> = []
   const copies: string[] = []
+  const notices: string[] = []
   let now = Date.UTC(2026, 0, 2)
-  const state = { chat: '12' as string | null, login: LOGIN_B, pid: 42, answer: null as any, fail: false, noId: false, onRead: () => {} }
+  const state = { chat: '12' as string | null, login: LOGIN_B, pid: 42, answer: null as any, fail: false, lost: false, hidden: false, outcome: 'answered', noId: false, onRead: () => {} }
   const intake = () => createAccountCardIntake({
     dir: '/agent', fs, now: () => now, ownerId: '7', ownerChat: () => state.chat, agentName: () => 'Ava',
     login: () => state.login, claude: () => state.pid,
     post: async (chat, text, button) => {
       if (state.fail) throw new Error('offline')
       posts.push({ chat, text, button })
+      if (state.lost) throw new Error('response lost')
       return state.noId ? null : 200 + posts.length
     },
     readMessage: async (chat, id) => {
@@ -30,7 +32,12 @@ function rig() {
       state.onRead()
       return state.answer
     },
-    copy: async (key) => { copies.push(key) },
+    findCard: async (chat, callbackData) => {
+      const post = posts.find(p => p.chat === chat && p.button.callbackData === callbackData)
+      return post && !state.hidden ? { id: 201, chatId: Number(chat), text: post.text, sender: 'assistant' } : null
+    },
+    copy: async (key) => { copies.push(key); return { outcome: state.outcome } },
+    notify: async (chat, text) => { assert.equal(chat, '12'); notices.push(text) },
     log: () => {},
   })
   const answer = () => ({
@@ -38,7 +45,7 @@ function rig() {
     answeredAt: new Date(now).toISOString(), humanPrincipal: true,
     answerPayload: { answeredByUserId: '7', callbackData: posts.at(-1)!.button.callbackData },
   })
-  return { state, fs, stop, posts, copies, intake, answer, advance: () => { now += 61_000 } }
+  return { state, fs, stop, posts, copies, notices, intake, answer, advance: () => { now += 61_000 } }
 }
 
 test('one owner card per stop across polls and daemon restarts, one copy only after the owner taps it', async () => {
@@ -138,4 +145,47 @@ test('the active daemon reads the original card and hands verified consent to th
   assert.match(block, /conditional: false/)
   assert.match(block, /copyAccountForOwner/)
   assert.match(server, /accountCards\.tick\(\)/)
+})
+
+test('owner card uses a non-email label and keeps both parts of the login local', async () => {
+  const h = rig()
+  await h.intake().tick()
+  assert.equal(h.posts.length, 1)
+  assert.doesNotMatch(JSON.stringify(h.posts), /owner-b|@|example\.com/i)
+  assert.match(h.posts[0]!.text, /current Claude account/i)
+})
+
+test('a lost POST response reconciles the original card across restarts even if initially invisible', async () => {
+  const h = rig()
+  h.state.lost = true
+  const first = h.intake()
+  await first.tick()
+  h.state.lost = false
+  h.state.hidden = true
+  h.advance()
+  await first.tick()
+  await h.intake().tick()
+  assert.equal(h.posts.length, 1)
+  h.state.hidden = false
+  h.advance()
+  await h.intake().tick()
+  assert.deepEqual(h.copies, [])
+  h.state.answer = h.answer()
+  await h.intake().tick()
+  assert.deepEqual(h.copies, ['a'.repeat(32)])
+  assert.equal(h.posts.length, 1)
+})
+
+test('an unsuccessful owner tap reports manual recovery once without retrying keys', async () => {
+  const h = rig()
+  h.state.outcome = 'no_question'
+  await h.intake().tick()
+  h.state.answer = h.answer()
+  await h.intake().tick()
+  await h.intake().tick()
+  assert.equal(h.copies.length, 1)
+  assert.equal(h.posts.length, 1)
+  assert.equal(h.notices.length, 1)
+  assert.match(h.notices[0]!, /window/i)
+  assert.doesNotMatch(h.notices[0]!, /@|owner-b/)
 })

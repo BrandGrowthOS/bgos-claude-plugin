@@ -984,3 +984,15 @@ test('review F1 scenario B: hooks that never reach the daemon, a long subagent a
   assert.deepEqual(causes(pass.findings), ['C5'])
   assert.equal(plannedRestart(pass.actions), false)
 })
+
+test('C10 never discloses login names in evidence or instructions', () => {
+  const pass = checkupPass(obs({ accountScreen: { from: 'first@example.test', to: 'second@example.test' } }))
+  assert.doesNotMatch(JSON.stringify([pass.findings, pass.actions]), /first@|second@|example\.test/)
+})
+
+test('C10 gives manual window instructions when Claude hides the destination', () => {
+  const pass = checkupPass(obs({ accountScreen: { from: null, to: null } }))
+  const fix = pass.actions[0].ownerAction?.text
+  assert.match(fix, /window/i)
+  assert.doesNotMatch(fix, /tap/i)
+})

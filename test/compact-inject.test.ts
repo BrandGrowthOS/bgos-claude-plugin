@@ -251,3 +251,34 @@ test('a refused condition builds NO argv at all, so nothing half typed can be se
   // would spread nothing, never a partial key sequence.
   assert.equal(buildGoalSetInjectionSteps(GOAL_TARGET, 'line one\nline two'), null)
 })
+
+test('automatic goal clear checks the same pane before typing and before each Enter', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { accountScreen, confirmScreen, CHAT } = await import('./helpers/account-screens.ts')
+  const inject = await import('../lib/compact-inject.ts')
+  const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
+  const goal = server.slice(server.indexOf('async function runGoalInjection('), server.indexOf('function clearNativeGoal('))
+  assert.match(goal, /await guardedTmux\(step\.argv, /)
+  assert.doesNotMatch(goal, /execFileAsync\(step\.argv/)
+  const target: TmuxTarget = { target: '%42', socketArgs: ['-S', '/sock'], source: 'tmux-pane' }
+  for (const blockedAt of [0, 1, 2, 3]) {
+    const sent: string[] = []
+    const run = async (argv: readonly string[]) => {
+      if (argv.includes('capture-pane')) {
+        assert.deepEqual(argv, ['tmux', '-S', '/sock', 'capture-pane', '-p', '-t', '%42'])
+        return sent.length === blockedAt ? (blockedAt === 1 ? confirmScreen() : accountScreen()) : CHAT
+      }
+      sent.push(argv.at(-1)!)
+      return ''
+    }
+    for (const step of buildInjectionSteps(target, 'goalClear')) {
+      try {
+        await inject.guardedTmux(step.argv, run)
+      } catch (err) {
+        assert.match(String(err), /account screen/)
+        break
+      }
+    }
+    assert.deepEqual(sent, ['/goal clear', 'Enter', 'Enter'].slice(0, blockedAt))
+  }
+})

@@ -527,3 +527,11 @@ test('the proof Mark runs for 888 passes a start only on start, attached AND acc
   // The log is shared by every agent: only helpers of THIS agent's launcher count.
   assert.match(src, /if \(\$ConsolePid -gt 0 -and \$h\.console -ne \$ConsolePid\) \{ Say "helper pid \$hp : another launcher's/)
 })
+
+test('Windows channel warning helper vetoes a simultaneous account prompt before Enter', () => {
+  const src = readFileSync(new URL('../bin/win32-accept-dev-channels.ps1', import.meta.url), 'utf8')
+  const checks = src.slice(src.indexOf('while ((Get-Date)'), src.indexOf('if (-not [HoaiConsole]::WriteConsoleInputW'))
+  for (const heading of ['This session belongs to another account', 'Started as another account', 'Copy this session to']) {
+    assert.ok(checks.includes(heading))
+  }
+})
