@@ -17672,6 +17672,8 @@ const agentTranscript = memoizeFor(AGENT_TRANSCRIPT_READ_MS, Date.now, () =>
     endedSessionId: hookEndedSessionId,
   }),
 )
+// An agent that is idle since its restart has had no hook yet, so its transcript names the session.
+const currentSessionId = (): string | null => (hookEndedSessionId === null ? liveSessionId : null) ?? agentTranscript().sessionId
 // ── Session status on the heartbeat (HOAI board row 9c3d6b2c) ──────────────
 // What the session is doing, for the server's liveness word (lib/session-
 // status.ts has the rules and the reasons; the server only LOGS the word for
@@ -17737,7 +17739,7 @@ const agentStatePublisher = new AgentStatePublisher({
     // The hooks name the live session; without them, the transcript the
     // binding chain proved (a reply marker, the CLI assigned id) does. A
     // session whose SessionEnd was consumed is not live, and is not named.
-    sessionId: (hookEndedSessionId === null ? liveSessionId : null) ?? agentTranscript().sessionId,
+    sessionId: currentSessionId(),
     // The watcher's update deadline (lib/update-deadline.mjs) never restarts an agent with updates off, or with a
     // question of its own still open: the same readers this daemon's idle update uses.
     autoUpdateEnabled: autoUpdateEnabledNow(),
@@ -22318,7 +22320,9 @@ async function main(): Promise<void> {
   // while this daemon holds the pairing lock, so a passive daemon never does.
   if (swapDir && swapGeneration) {
     const serve = serveClaudePause({ dir: swapDir, generation: swapGeneration, bootAt: DAEMON_START_MS,
-      session: () => liveSessionId, active: () => lockHeld && channelArmed && !shuttingDown,
+      session: currentSessionId, active: () => lockHeld && channelArmed && !shuttingDown,
+      // Without the prompt hook nothing would record the next turn, so no idle record is written either.
+      startedAt: () => PRIVATE_HOOK.registered && process.env.HOAI_SUPERVISED_ASSISTANT_ID === String(ASSISTANT_ID) ? agentClaudeStartedAtMs(Date.now()) : null,
       busy: () => updateRequestedDrain || hookTurnLive || hookTurn.carried.size > 0 || pendingInbounds.size > 0 ||
         pendingPermissions.size > 0 || messageActivity.activeOperations > 0 || liveThreadWork(laneWork, asideForks) > 0,
       drain: (enabled: boolean) => { swapRequestedDrain = enabled; applyDeliveryDrain() }, alive: swapPidAlive })

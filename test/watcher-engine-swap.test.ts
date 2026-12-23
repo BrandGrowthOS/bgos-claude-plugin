@@ -1032,8 +1032,74 @@ test('The admission lease spans the service stop and another prompt keeps its ru
   assert.equal(stops, 1)
 })
 
+test('An agent that is idle since its restart is known to be idle and can be paused', async t => {
+  const r = await rig(t)
+  const { hookSwapBoundary, serveClaudePause, withClaudePause } = await import('../lib/engine-swap-pause.mjs')
+  const generation = { pid: process.pid, bootId: randomUUID() }, bootAt = Date.now(), before = randomUUID()
+  const path = join(r.stateDir, 'engine-swap-turn.json'), record = () => existsSync(path) ? JSON.parse(read(path)) : null
+  const other = { sessionId: pin, pid: process.pid + 1, epoch: before }
+  const agent = (over: object = {}) => serveClaudePause({ dir: r.stateDir, generation, bootAt, session: () => pin, active: () => true,
+    busy: () => false, drain: () => {}, alive: (pid: number) => pid === process.pid, startedAt: () => bootAt - 2000, ...over })
+  // A turn that may still run is never called idle. The connector can start again inside a running claude.
+  for (const [name, prior, over] of [
+    ['it is busy', null, { busy: () => true }],
+    ['another connector holds the channel', null, { active: () => false }],
+    ['the session is not known', null, { session: () => null }],
+    ['the start of claude is not known', null, { startedAt: () => null }],
+    ['claude runs for longer and nothing says what it did', null, { startedAt: () => bootAt - 3600_000 }],
+    ['the last connector saw a turn start', { ...other, at: bootAt - 1000, active: ['turn'] }, {}],
+    ['a prompt already wrote its record', { ...other, pid: process.pid, at: bootAt, active: ['turn'] }, {}],
+  ] as const) {
+    rmSync(path, { force: true })
+    if (prior) put(path, prior)
+    agent(over)()
+    assert.deepEqual(record(), prior, name)
+  }
+  for (const [name, prior, over] of [
+    ['no record', null, {}],
+    ['a turn that the restart ended', { ...other, at: bootAt - 60_000, active: ['turn'] }, {}],
+    ['a new connector in a claude whose last turn ended', { ...other, at: bootAt - 60_000, active: [] }, { startedAt: () => bootAt - 3600_000 }],
+  ] as const) {
+    rmSync(path, { force: true })
+    if (prior) put(path, prior)
+    agent(over)()
+    const { sessionId, pid, active, epoch } = record() ?? {}
+    assert.deepEqual([sessionId, pid, active], [pin, process.pid, []], name)
+    assert.notEqual(epoch, before, name)
+  }
+  const serve = agent()
+  let stops = 0
+  const pause = () => withClaudePause({ dir: r.stateDir, sessionId: pin, generation, swapId: randomUUID(), epoch: record().epoch,
+    idle: async () => true, waitFor: async (acknowledged: () => boolean) => { serve(); assert.equal(acknowledged(), true) }, stop: async () => { stops++ } })
+  await pause()
+  assert.equal(stops, 1)
+  hookSwapBoundary({ session_id: pin, prompt_id: randomUUID(), hook_event_name: 'UserPromptSubmit' }, process.pid, r.home, String(id))
+  serve()
+  await assert.rejects(pause(), /busy/)
+  assert.equal(stops, 1)
+})
+
+test('A move that waits for the agent says why, and stops saying it once it goes on', async t => {
+  const r = await rig(t), services = r.ctx.engineServices() as any, stamp = services.stamp
+  r.tap()
+  services.stamp = async () => null
+  await r.tick()
+  assert.match(savedJournal(r).recovery, /since its last restart/)
+  await r.tick()
+  assert.equal(r.log.filter(line => /since its last restart/.test(line)).length, 1)
+  services.stamp = stamp
+  r.mode.busy = true
+  await r.tick()
+  assert.match(savedJournal(r).recovery, /finish its work/)
+  assert.deepEqual(r.events, [])
+  r.mode.busy = false
+  await r.tick()
+  assert.equal(r.state(), 'waiting_for_answer')
+  assert.equal(savedJournal(r).recovery, undefined)
+})
+
 // With the switch on for everyone, these run on every agent's every prompt.
-const promptOf = (session_id: string, prompt_id = randomUUID()) => ({ session_id, prompt_id, hook_event_name: 'UserPromptSubmit' })
+const promptOf =(session_id: string, prompt_id = randomUUID()) => ({ session_id, prompt_id, hook_event_name: 'UserPromptSubmit' })
 
 test('The prompt hook keeps its turn record unless the switch is off', async t => {
   const r = await rig(t)

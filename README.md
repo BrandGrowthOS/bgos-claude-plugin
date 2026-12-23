@@ -1774,9 +1774,13 @@ The move code is read from the plugin folder. If it is missing there, for exampl
 
 The prompt hook can refuse a prompt only for an agent that also has a Codex side. An admission lock or shutdown record from before the last restart of the computer no longer counts.
 
+An agent that is idle since its restart can be moved. The Claude connector writes an empty turn record when it starts, unless a turn may still be running. While a move waits for the agent, the Helper reports why.
+
+Codex may edit what the Helper wrote for it. A changed block in `AGENTS.md`, a link in the place of a file and an edited skill copy stay as they are, the Helper's log names them, and the move closes.
+
 The source may keep an `engine-swap-facts.json` in its per-agent service state directory. Bind it to `assistantId`, `engine` and the pinned `sessionId`. Its shareable fields are `taskTitle`, `branch`, workspace-relative `files` and `openQuestions` written for handover. Missing facts produce empty fields. The local scanner checks each value before either connector receives the note.
 
-Codex publishes a random `engineSwapBootId` for each boot and a new `engineSwapTurnEpoch` UUID on each admitted turn, with `swapPauseProtocol: 1` in its pairing heartbeat. Its `pause-service-if-idle` command takes `--home`, `--swap-id`, `--boot-id`, `--pid` and `--turn-epoch`. The named generation must close admission and check for queued, active and background work while holding the lease through supervisor shutdown. A busy or mismatched generation refuses the command.
+Codex publishes a random `engineSwapBootId` for each boot and a new `engineSwapTurnEpoch` UUID at boot and on each admitted turn, with `swapPauseProtocol: 1` in its pairing heartbeat. Its `pause-service-if-idle` command takes `--home`, `--swap-id`, `--boot-id`, `--pid` and `--turn-epoch`. The named generation must close admission and check for queued, active and background work while holding the lease through supervisor shutdown. A busy or mismatched generation refuses the command.
 
 On Windows Codex also answers the read-only `swap-service-status --home` check with the home, `stopped` and `swapPauseProtocol` after checking its launch lock.
 
