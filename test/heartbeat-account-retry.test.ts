@@ -107,6 +107,29 @@ describe('the account verdict is sent again until the server took it', () => {
     h.stop()
   })
 
+  test('a model outage is known by its newest failed turn: a lost beat for the next one is sent again (BGOS PR #8309)', async () => {
+    const off = (at: string) => ({ code: 'model_unreachable', message: 'API Error: Connection refused (ECONNREFUSED)', at })
+    const atOf = (call: Call) => (call.body.lastError as { at: string } | null)?.at
+    const h = harness()
+    await Bun.sleep(0)
+    h.setError(off('2026-12-23T08:00:00.000Z'))
+    h.handle.sendNow()
+    await Bun.sleep(0)
+    // The next failed turn's immediate beat was lost: the code is the one the server has, its time is not.
+    h.setError(off('2026-12-23T08:05:00.000Z'))
+    await h.handle.pollReadiness()
+    expect(h.calls.map(atOf)).toEqual([undefined, '2026-12-23T08:00:00.000Z', '2026-12-23T08:05:00.000Z'])
+    await h.handle.pollReadiness()
+    expect(h.calls.length).toBe(3)
+    // Any other code is known by the code alone: its time may move without news.
+    h.setError(LIMIT)
+    await h.handle.pollReadiness()
+    h.setError({ ...LIMIT, at: '2026-12-06T02:00:00.000Z' })
+    await h.handle.pollReadiness()
+    expect(h.calls.length).toBe(4)
+    h.stop()
+  })
+
   test('a changed signed in Claude account is sent within the minute, not on the 6 hourly beat', async () => {
     const h = harness()
     await Bun.sleep(0)

@@ -52,6 +52,7 @@ function overdueSweep() {
     deafProbeSentAt: null,
     deafEscalationDone: false,
     currentAccountError: () => null,
+    currentModelError: () => null,
     USER_ID: OWNER,
     log: () => undefined,
     trackMessageOperation: (op: () => Promise<unknown>) => op(),

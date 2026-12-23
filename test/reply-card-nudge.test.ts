@@ -346,6 +346,7 @@ function harness(opts: {
     deafProbeSentAt: null,
     deafEscalationDone: false,
     currentAccountError: () => null,
+    currentModelError: () => null,
     trackMessageOperation: (op: () => Promise<unknown>) => op(),
     channelNotify: channelNotifyFor(() => mcp),
     mcp: (mcp = {

@@ -337,6 +337,7 @@ function harness(apiBase: string, turnChat: string): Harness {
     updateDrainMode: false,
     deafEscalationDone: false,
     currentAccountError: () => null,
+    currentModelError: () => null,
     deafProbeSentAt: null,
     noteMonitoredChat: () => undefined,
     inboundOwesReply,
