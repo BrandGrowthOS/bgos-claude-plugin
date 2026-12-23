@@ -196,7 +196,11 @@ function rig(opts: { lockHeld?: boolean; live?: number[]; handedOn?: number[]; c
     // What the pairing lock file says, read apart from lockHeld (second fresh review of the recheck, Minor 1).
     pairingLockNamesThisDaemon: () => lockFileNamesUs,
     updateDrainMode: false,
-    tapRefusedHere: () => false,
+    ownerAnnounceRefused: () => false,
+    // Every announce check goes through announceRefusedIn.
+    announceRefusedIn: () => false,
+    lanesOnForThisAgent: false,
+    chatOwnership: { isOthers: () => false },
     noteLaneMisroute: () => {},
     askDelivering,
     trackMessageOperation: (op: () => Promise<unknown>) => op(),
@@ -991,7 +995,8 @@ test('lease follow-up review, Important 2: a card in a share recipient\'s chat i
     r.foreignGroup('recipients', [795, 796], asker, START - MIN)
     r.answer(795)
     // Lanes are on and the chat is a share recipient's: the connected daemon tells no owner session.
-    r.known.tapRefusedHere = () => true
+    r.known.ownerAnnounceRefused = () => true
+    r.known.announceRefusedIn = () => true
     for (let i = 0; i < 3; i++) {
       await r.retireOrphanedAsks?.('timer')
       r.advance(15_000)

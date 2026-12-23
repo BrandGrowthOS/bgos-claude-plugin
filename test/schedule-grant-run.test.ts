@@ -472,7 +472,7 @@ test('provider gate: every channel builder delivers its card or sends one refusa
   const chatId = '900'
   const system = message(1, { senderType: 'system', eventMeta: wakeMeta(), userId: MEMBER }, false)
   const bindings = {
-    USER_ID: OWNER, chatId, messageId: 1, senderId: null, payload: {}, p: { ownerInbound: false },
+    USER_ID: OWNER, chatId, messageId: 1, senderId: null, senderUserId: OWNER, payload: {}, p: { ownerInbound: false },
     pollMessage: system, pollActor: null, pollGrant: null, pollSenderType: 'system',
     streamMessage: peer(), streamActor: null, streamGrant: null, view: { senderKind: 'agent' }, isSystem: false,
     wsMessage: peer(), wsActor: null, wsGrant: null, wsSenderType: 'agent',
@@ -497,7 +497,7 @@ test('provider gate: every channel builder delivers its card or sends one refusa
   }
   const guest = message(3, { sender_user_id: MEMBER })
   const otherSender = {
-    ...bindings,
+    ...bindings, senderUserId: MEMBER,
     payload: { answeredByUserId: MEMBER, senderUserId: MEMBER },
     answer: { tapperUserId: MEMBER }, askTracker: { otherAnswerer: () => MEMBER },
     pollMessage: guest, pollSenderType: 'user', streamMessage: peer(43), wsMessage: guest, editMessage: guest,

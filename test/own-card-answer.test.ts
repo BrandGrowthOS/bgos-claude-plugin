@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import { decideButtonsAnswered, viewStreamMessage, buildStreamClickMeta } from '../lib/stream-apply.ts'
 import { ownerAnnounceRefused, ownerLaneVerdict } from '../lib/lane-core.mjs'
+import { readTapperStanding } from '../lib/inbound-channel.ts'
 import { LOGIN_METHOD_WINDOW_MS } from '../lib/auth-login.ts'
 import { isBrowserDownloadCard } from '../lib/poll-core.ts'
 
@@ -48,7 +49,12 @@ function rig(read: (path: string, opts: unknown) => Promise<unknown>, post = asy
     OPEN_CARD_STALE_ANSWER_MS: 24 * 60 * 60 * 1000,
     recentButtonPrompts: prompts,
     updateDrainMode: false, lockHeld: true, humanMessageEdits: { isChatDeleted: () => flags.deleted },
+    holdLaneRow: (_kind: string, _chat: string, _id: number, raw: unknown) => !ownerLaneVerdict(raw).deliver,
     ownerLaneVerdict, ownerAnnounceRefused, lanesOnForThisAgent: false,
+    // Every announce check goes through announceRefusedIn; these chats are not known private ones.
+    announceRefusedIn: () => ownerAnnounceRefused({ lanesOn: false, chatIsOthers: flags.others }),
+    // The tapper's server standing, read beside the tapper at each announce door.
+    readTapperStanding,
     // No group lanes here: no tap is a group's.
     routeGroupStreamTap: () => false,
     chatOwnership: { isOthers: () => flags.others }, groupChatIds: new Set<string>(), meetingChatIds: new Set<string>(), noteLaneMisroute: (...args: unknown[]) => refused.push(args),
@@ -63,7 +69,7 @@ function rig(read: (path: string, opts: unknown) => Promise<unknown>, post = asy
   const js = ts.transpileModule([
     declaration('rememberAnnouncedClick'), declaration('settlePostedButtonCard'), declaration('settleLoginMethodCard'), declaration('pendingLoginMethodCard'),
     declaration('deliverLoginMethodAnswer'), declaration('announceCardAnswer'),
-    declaration('readOwnPostedCard'), declaration('applyStreamButtonsAnswered'), declaration('tapRefusedHere'), declaration('sendLoginText'),
+    declaration('readOwnPostedCard'), declaration('applyStreamButtonsAnswered'), declaration('sendLoginText'),
   ].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText
   const api = new Function(...Object.keys(scope), `let loginMethodCard = null;\n${js}\nreturn {
     readOwnPostedCard, announceCardAnswer, applyStreamButtonsAnswered, rememberAnnouncedClick, sendLoginText,
@@ -116,7 +122,7 @@ for (const lane of ['person:recipient', 'other:foreign']) {
     assert.equal(h.deliveries.length, 0)
     assert.equal(h.announced.has(1002), false)
     assert.equal(h.api.slot?.settled, false, 'refusal happens before claiming')
-    assert.equal(h.refused.length, 1)
+    assert.equal(h.logs.some((line: string) => line.includes('handled via')), false)
   })
 }
 

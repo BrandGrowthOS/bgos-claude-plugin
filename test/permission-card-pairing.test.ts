@@ -44,10 +44,10 @@ test('server.ts says it on each request at the one card post, whichever route re
   // both reach the card post through relayPermissionToOwner.
   assert.equal(handler.includes('permissionCardPairingNotice('), false, 'the ordinary route does not say it on its own')
   assert.equal(floor.includes('permissionCardPairingNotice('), false, 'the floor route does not say it on its own')
-  assert.match(handler, /\breturn relayPermissionToOwner\(params\)/, 'the ordinary request reaches the card post')
+  assert.match(handler, /\breturn relayPermissionToOwner\(params, requestTurn\)/, 'the ordinary request reaches the card post')
   const routes = (route: string) => floor.slice(floor.indexOf(`case '${route}':`), floor.indexOf('case ', floor.indexOf(`case '${route}':`) + 5))
-  assert.match(routes('hold'), /\breturn relayPermissionToOwner\(params, match\.evidence, true, plan\.record\)/, 'a held floor consult reaches it')
-  assert.match(routes('owner'), /\breturn relayPermissionToOwner\(params, match\.evidence\)/, "an owner's floor consult reaches it")
+  assert.match(routes('hold'), /\breturn relayPermissionToOwner\(params, turn, match\.evidence, true, plan\.record\)/, 'a held floor consult reaches it')
+  assert.match(routes('owner'), /\breturn relayPermissionToOwner\(params, turn, match\.evidence\)/, "an owner's floor consult reaches it")
   // At the card post: after every exit that posts no card, before the post.
   const told = relay.indexOf('permissionCardPairingNotice(AUTH.mode)')
   assert.ok(told > relay.indexOf('if (!chatId) {'), 'said only once a card is going to be posted')

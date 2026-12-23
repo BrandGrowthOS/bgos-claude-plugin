@@ -225,6 +225,61 @@ key. If a signing key was exposed, rotate it in HOAI before provisioning it
 again. Setup also refuses if Windows ACL inspection or protection fails.
 
 
+## Using a shared login
+
+Run `hoai vault-host` in a terminal on the agent's computer. If it installs
+the host, run it again. Check the host fingerprint in HOAI and confirm the
+account code shown there. The terminal hides the code as you type.
+`hoai vault-host status` reports the host pin and account confirmation
+separately. A pinned host still needs a confirmed account for shared logins.
+If HOAI cannot supply the account key, try again later.
+
+Shared fills require a private session, Agent Browser access and vault access.
+The connector advertises `lane_vault` on supported computers with the
+browser host enabled. The agent can list login labels and sites and request
+a fill for the open tab. The host checks the exact site, the signed vault
+and the person's access. When you require approval, the host checks your
+signed answer for that request. A waiting notice goes to the person only
+when their session identifies a single chat.
+
+The host checks current access before typing and again after submission.
+An incomplete access list cannot authorize a fill or remove a profile.
+A 401 or 403 from the main page means the sign-in failed. The host reports
+a successful submission only after a successful main page response with
+no password field left. A submission without that confirmation can return
+`submitted_unconfirmed`. Check the account page to see whether the site
+actually signed you in.
+
+From the first shared fill, screenshots, live pictures, downloads and file
+output are blocked for that browser, including after it reopens. To mask
+the user name and password, the host compares letters and digits across
+case changes, punctuation and neighbouring page items. It withholds a read
+if a match remains. For the next session it saves a keyed digest of each
+value and a separate private key for that browser. The masking record
+contains neither the user name nor the password in plain text.
+
+Masking has limits. The host does not build reversed, base64, hex or
+percent encoded copies of either value to look for. A site that rewrites
+a login in one of those ways may still show it to the agent.
+
+When the host learns that a share ended or shrank, it stops the person's
+browser and removes its profile, saved sign-ins, downloads and page output.
+It records the running browser's process number and working folder so it
+can check both after a host interruption.
+The browser stays closed if cleanup fails. The person gets a short notice
+when their private chat is available. Other sign-ins in that browser are
+lost too. A computer that is offline learns about changes after reconnecting.
+
+### Requests used by the connector
+
+| Step | Who | Route |
+|---|---|---|
+| List available logins | Lane | `GET /api/v1/vault/lane/items` |
+| Ask for a fill | Lane | `POST /api/v1/vault/lane/items/:itemId/fill` with `{sessionId, tabId, origin}` |
+| Wait for approval | Lane | `GET /api/v1/vault/lane/fills/:requestId` every 3 seconds for about 50 seconds per call. Resume a waiting request with the same arguments and `requestId`. |
+| Fill through the relay | Lane | `POST /api/v1/integrations/browser/mcp` using `hoai_vault_fill` with `{ticket, itemId, sessionId, tabId, origin}` |
+| Redeem once | Agent's own browser host and pairing | `POST /api/v1/vault/host/fills/:ticket/redeem` with `{assistantId, actingUserId, sessionId, tabId, origin}` |
+
 ## make_assigned_image: one picture with the assigned key
 
 Off by default. The daemon lists the tool only when `HOAI_VAULT_KEY_USE` is

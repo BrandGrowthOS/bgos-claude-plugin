@@ -38,7 +38,20 @@
  *   7. (P7) watches the share's policy (`lane_policy_changed`, every heartbeat
  *      answer, and `lanes/me` at boot) against the policy its Claude was
  *      launched with: tighter restarts the lane at once (a turn in flight is
- *      told in one sentence), looser restarts it at its next idle moment.
+ *      told in one sentence), looser restarts it at its next idle moment;
+ *   9. serves the Agent Browser and the shared vault when this
+ *      launch's policy has `browser` (lib/lane-browser.ts): every browser
+ *      call goes to the relay with the lane session, vault_items and
+ *      vault_fill to the lane vault routes, and the agent's own browser host
+ *      fills a login through the relay; nothing of it takes or returns a
+ *      secret. On a revoked share it deletes the person's browser profile on
+ *      this computer (lib/person-browser-profile.mjs);
+ *   8. runs this person's THREADS (lib/lane-thread-rpc.ts): `thread_turn`
+ *      and `thread_close` on `voice_rpc`, stamped for this lane, each thread
+ *      a read only fork of THIS lane's own session in a plain folder under
+ *      the lane's work folder, answered with the lane session; the turns it
+ *      missed are replayed on every connect, and its thread lanes stop with
+ *      the lane.
  *
  * NOTICE MODE (`HOAI_LANE_NOTICE` set, no Claude, not an MCP server): the
  * supervisor runs it when the lane cannot start at all (option b with no
@@ -48,8 +61,9 @@
  *
  * No em or en dashes in this file.
  */
-import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -68,9 +82,13 @@ import {
   LANE_LOGIN_OWN_TOKEN,
   LANE_MEMORY_RPC_TOKEN,
   LANE_TURN_STUCK_MS,
+  personLaneStamp,
 } from './lib/lane-core.mjs'
 import { HEARD_REACTIONS_CAPABILITY, reactionCard, REACTION_GUIDANCE } from './lib/heard-reaction.ts'
 import { heartbeatToolPolicy, laneMePolicy, readLaneChoices, readToolPolicy } from './lib/lane-policy.mjs'
+import { LaneBrowserRelay, LaneBrowserTools, type LaneHttp } from './lib/lane-browser.ts'
+import { queueAccessChange, browserNoticePath } from './lib/person-access.mjs'
+import { shareEndedReason } from './lib/person-browser-profile.mjs'
 import {
   laneChoiceQuestionFor,
   launchedFacts,
@@ -80,6 +98,14 @@ import {
   type RestartAsk,
 } from './lib/lane-controls.ts'
 import { classifyMemoryFrame, LaneMemoryRpcHandler } from './lib/lane-memory-rpc.ts'
+import { laneThreadDeps, laneThreadLoginEnv, LaneThreadRpcHandler } from './lib/lane-thread-rpc.ts'
+import { ThreadLaneManager, threadsPendingPath } from './lib/thread-lanes.ts'
+import { clearActiveGoal, copyTranscriptClearingGoal } from './lib/thread-transcript.ts'
+import { ThreadsCliGate, threadsCliProblem } from './lib/threads-cli.ts'
+import { killProcessGroup, processRunsIn, processStamp } from './lib/lane-process.ts'
+import { spawnStreamJson } from './lib/stream-json-child.ts'
+import { claudeCandidates } from './lib/claude-binary.mjs'
+import { findOnPath } from './lib/lane-cli-probe.mjs'
 import { routeLaneSlash } from './lib/lane-slash.ts'
 import { acquireLaneLock, defaultPidAlive, releaseLaneLock } from './lib/lane-registry.mjs'
 import {
@@ -102,7 +128,7 @@ import {
   laneHistoryAnsweredAfter,
   laneHistoryDeliveryState,
   laneHistoryPathFor,
-  LANE_NOTICE_SENTENCES,
+  LANE_ANSWER_NOT_SENTENCES,
   LANE_HISTORY_READ_ATTEMPTS,
   LANE_HISTORY_READ_TIMEOUT_MS,
   LANE_HISTORY_RETRY_MS,
@@ -118,11 +144,13 @@ import {
   readTicketFile,
   scrubLaneDaemonEnv,
   selectLaneBacklog,
+  singleFlight,
   storedSessionUsable,
   type LaneDelivery,
   type LaneInboxState,
   type StoredLaneSession,
 } from './lib/lane-daemon.ts'
+import { eventKey, eventKind, noteTaken, ownerDigest, setAside, type LaneKind } from './lib/lane-routing.ts'
 import { ClaudeLoginWatcher } from './lib/claude-login.ts'
 import { carriesLoginGrant } from './lib/daemon-command-sender.ts'
 import { getFileCategory, guessOutboundMime, unsupportedFileMessage } from './lib/message-text.ts'
@@ -136,9 +164,41 @@ if (!read.ok) {
   process.exit(1)
 }
 const CFG = read.config
-const LANE = { userId: CFG.userId, assistantId: CFG.assistantId }
+const deliveryDir = join(HOME, '.bgos-agent', String(CFG.assistantId), 'lane-delivery')
+const LANE = {
+  userId: CFG.userId, assistantId: CFG.assistantId,
+  isOwner(author: string) {
+    try { return ownerDigest(author) === readFileSync(join(deliveryDir, 'owner'), 'utf8') }
+    catch { return false }
+  },
+}
+// The lane folder says whose it is (lib/lane-core.mjs openLaneFolders): a folder that names anybody else is never run. A
+// keyed folder with no record yet is this person's (the key is of the exact
+// id, and readLaneDaemonConfig checked the folder is that key's).
+{
+  let owner: unknown = LANE.userId
+  try { owner = (JSON.parse(readFileSync(join(CFG.laneDir, 'identity.json'), 'utf8')) as { userId?: unknown }).userId } catch (err) {
+    if ((err as { code?: unknown })?.code !== 'ENOENT') owner = null
+    // No record yet: written now, so the owner's daemon can read whose this folder is.
+    else {
+      try { writeFileSync(join(CFG.laneDir, 'identity.json'), `${JSON.stringify({ v: 1, userId: LANE.userId })}\n`, { mode: 0o600, flag: 'wx' }) } catch { /* written meanwhile, or read next time */ }
+    }
+  }
+  if (owner !== LANE.userId) {
+    process.stderr.write('[hoai lane] refusing to start: the lane folder does not name this person\n')
+    process.exit(1)
+  }
+}
+// A thread of this lane is a fork of the lane's own Claude session, so its
+// `claude` runs on the lane's own Claude login and config dir. Read here,
+// before the scrub, and handed to that one process only
+// (lib/lane-thread-rpc.ts laneThreadLoginEnv).
+const LANE_THREAD_LOGIN_ENV = laneThreadLoginEnv(process.env)
+// The config dir the lane's own Claude keeps its transcripts in, '' for ~/.claude.
+const LANE_CLAUDE_CONFIG_DIR = LANE_THREAD_LOGIN_ENV.CLAUDE_CONFIG_DIR ?? ''
 // The person's own sign in (option b) reaches this process through Claude
-// Code's environment; the daemon needs none, so nothing it starts inherits it.
+// Code's environment; the daemon needs none, so nothing else it starts
+// inherits it.
 scrubLaneDaemonEnv(process.env)
 
 const LOG_PATH = join(CFG.laneDir, 'lane-daemon.log')
@@ -205,6 +265,8 @@ async function laneFetch(method: string, path: string, body?: unknown, opts: { a
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
+      // Never followed: a redirect would carry the session header to wherever it points.
+      redirect: 'error',
       signal: controller.signal,
     })
     const text = await res.text()
@@ -255,6 +317,14 @@ async function mintWithTicket(ticket: string): Promise<boolean> {
 
 async function ensureSession(): Promise<boolean> {
   if (session && storedSessionUsable(session, LANE, Date.now())) return true
+  return ensureSessionOnce()
+}
+
+// The boot and the browser tool list ask at the same moment: one mint for both.
+const ensureSessionOnce = singleFlight(ensureSessionNow)
+
+async function ensureSessionNow(): Promise<boolean> {
+  if (session && storedSessionUsable(session, LANE, Date.now())) return true
   session = null
   const stored = readJson(SESSION_PATH)
   if (storedSessionUsable(stored, LANE, Date.now())) {
@@ -286,6 +356,9 @@ function endLane(reason: string): void {
   } catch { /* the supervisor still sees Claude exit */ }
   try { socket?.disconnect() } catch { /* closed */ }
   for (const t of timers) clearInterval(t)
+  // A revoke, a lost session or a refused login stops this person's threads
+  // at once (SIGTERM to each thread lane's process group).
+  void laneThreads.stopAll()
   setTimeout(() => shutdown(0), 500)
 }
 
@@ -369,8 +442,17 @@ function shutdown(code: number): void {
   shuttingDown = true
   for (const t of timers) clearInterval(t)
   try { socket?.disconnect() } catch { /* closed */ }
+  // Released at once, as before: a relaunched lane's daemon must never find
+  // this one still holding the lock while it waits for its thread lanes.
   releaseLaneLock(DAEMON_LOCK_PATH)
-  process.exit(code)
+  // This lane's thread lanes are its own processes and stop with it:
+  // SIGTERM now, a bounded wait, then SIGKILL for whatever is left.
+  const stopping = stopLaneThreadChildren()
+  if (!stopping) process.exit(code)
+  void stopping.then(() => {
+    laneThreads.killAll()
+    process.exit(code)
+  })
 }
 process.on('SIGTERM', () => shutdown(0))
 process.on('SIGINT', () => shutdown(0))
@@ -397,7 +479,12 @@ function writeLaneState(): void {
   }
 }
 
-const launchNote = readJson(CURSOR_PATH)
+let launchNote = readJson(CURSOR_PATH) as LaneInboxState | null
+if (existsSync(CURSOR_PATH) && (!Number.isSafeInteger(launchNote?.cursor) ||
+    !Array.isArray(launchNote?.delivered) || !Array.isArray(launchNote?.pending))) {
+  setAside(CURSOR_PATH, log)
+  launchNote = null
+}
 let inbox: LaneInboxState = readLaneInbox(launchNote)
 // No note (a first start, or a lane whose folders were deleted): only then
 // does the boot poll ask the server what was already handed over (0.71.2).
@@ -416,7 +503,8 @@ const claims = new LaneDeliveryClaims(inbox)
 const ROOT = dirname(fileURLToPath(import.meta.url))
 const mcp = new Server(mcpServerInfo(readOwnVersion(ROOT)), {
   capabilities: {
-    tools: {},
+    // listChanged: the browser tools appear when a host comes online.
+    tools: { listChanged: true },
     // The channel only. NO 'claude/channel/permission': a lane never relays a
     // permission request, and never approves one.
     experimental: { 'claude/channel': {} },
@@ -430,16 +518,84 @@ const mcp = new Server(mcpServerInfo(readOwnVersion(ROOT)), {
 // nobody sees.
 const claudeReady = new LaneClaudeReady({ ping: () => mcp.ping(), setTimer: (fn, ms) => setTimeout(fn, ms), log })
 
+// ── The Agent Browser and the shared vault (lib/lane-browser.ts) ─────
+// Served only when THIS launch's policy has `browser` (the settings allow the
+// tools by name only then, lib/lane-policy.mjs laneBrowserAllowAdditions).
+// Every call goes out with the lane session (laneFetch), never the pairing.
+
+const laneHttp: LaneHttp = {
+  get: async (path, timeoutMs) => {
+    if (!(await ensureSession())) throw new LaneHttpError(401, 'no lane session')
+    return laneFetch('GET', path, undefined, { timeoutMs })
+  },
+  post: async (path, body, timeoutMs) => {
+    if (!(await ensureSession())) throw new LaneHttpError(401, 'no lane session')
+    return laneFetch('POST', path, body, { timeoutMs })
+  },
+}
+
+const laneBrowser = new LaneBrowserTools({
+  enabled: launchedFacts(LAUNCHED_ENV).policy.browser === true,
+  relay: new LaneBrowserRelay({
+    http: laneHttp,
+    assistantId: LANE.assistantId,
+    // The relay's MCP session key for this lane process: never the owner's.
+    relaySessionKey: `lane-${createHash('sha256').update(`${LANE.userId}:${process.pid}:${randomUUID()}`).digest('hex').slice(0, 40)}`,
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    now: () => Date.now(),
+  }),
+  http: laneHttp,
+  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  now: () => Date.now(),
+  log,
+  // The chat the call's own turn was in, captured when the call began: a later turn in another chat never receives it.
+  tellPerson: async (sentence, chatId) => {
+    if (!chatId) return
+    await laneFetch('POST', 'send-message', {
+      chatId: Number(chatId),
+      assistantId: Number(LANE.assistantId),
+      text: sentence,
+      sender: 'assistant',
+      sentDate: new Date().toISOString(),
+      hasAttachment: false,
+      files: [],
+      options: [],
+    })
+  },
+  onListChanged: () => { void mcp.sendToolListChanged().catch(() => {}) },
+})
+
+/** The list waits at most this long for the relay; a slow relay is caught up by the next refresh. */
+const LANE_BROWSER_LIST_WAIT_MS = 15_000
+
 mcp.setRequestHandler(ListToolsRequestSchema, async () => {
   claudeReady.noteToolsListed()
-  return { tools: LANE_TOOLS.map((t) => ({ ...t })) }
+  const browser = await Promise.race([
+    laneBrowser.list().catch((err) => { log(`browser tools unreadable`); return laneBrowser.current() }),
+    new Promise<ReturnType<typeof laneBrowser.current>>((resolve) => { setTimeout(() => resolve(laneBrowser.current()), LANE_BROWSER_LIST_WAIT_MS).unref?.() }),
+  ])
+  return { tools: [...LANE_TOOLS.map((t) => ({ ...t })), ...browser] }
 })
 
 mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
-  if (req.params.name !== 'reply') {
-    return { content: [{ type: 'text' as const, text: `Unknown tool: ${req.params.name}` }], isError: true }
+  if (laneBrowser.handles(req.params.name)) {
+    // Whose chat this call belongs to, read once, now, before anything awaits.
+    const callChatId = deliveredChats.size === 1 ? [...deliveredChats][0]! : null
+    lastActivityAtMs = Date.now()
+    writeLaneState()
+    try {
+      return await laneBrowser.call(req.params.name, req.params.arguments, { chatId: callChatId })
+    } catch {
+      return { content: [{ type: 'text' as const, text: 'The browser could not complete this request.' }], isError: true }
+    } finally {
+      lastActivityAtMs = Date.now()
+      writeLaneState()
+    }
   }
-  const checked = checkLaneReply(req.params.arguments, { workDir: CFG.workDir, realpath: realpathSync, deliveredChats })
+  if (req.params.name !== 'reply') {
+    return { content: [{ type: 'text' as const, text: 'This tool is unavailable.' }], isError: true }
+  }
+  const checked = checkLaneReply(req.params.arguments, { workDir: CFG.workDir, realpath: (p) => realpathSync.native(p), deliveredChats, probeCase: true })
   if (!checked.ok) return { content: [{ type: 'text' as const, text: checked.message }], isError: true }
   try {
     const files = []
@@ -487,7 +643,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
     lastActivityAtMs = Date.now()
     writeLaneState()
     if (err instanceof LaneHttpError) {
-      log(`reply refused by the backend: ${err.status} ${err.body.slice(0, 200)}`)
+      log(`reply refused by the backend: ${err.status}`)
       const refusedForLanes = err.status === 403
       return {
         content: [{
@@ -499,9 +655,80 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
         isError: true,
       }
     }
-    return { content: [{ type: 'text' as const, text: err instanceof Error ? err.message : String(err) }], isError: true }
+    return { content: [{ type: 'text' as const, text: 'The reply could not be sent. Check the attachment and try again.' }], isError: true }
   }
 })
+
+// Serialize only this lane's own socket and poll deliveries.
+const lines = new Map<string, Promise<void>>()
+try { rmSync(join(CFG.stateDir, 'waiting-for-earlier.json'), { force: true }) } catch { log('Could not remove obsolete lane state.') }
+const receiptsPath = join(CFG.stateDir, 'delivery-receipts.json')
+const savedReceipts = readJson(receiptsPath)
+const validReceipts = Array.isArray(savedReceipts) && savedReceipts.every(key => typeof key === 'string')
+if (!validReceipts && existsSync(receiptsPath)) setAside(receiptsPath, log)
+const receipts = new Set<string>(validReceipts ? savedReceipts : [])
+function receive(raw: unknown, transport: 'lane-socket' | 'lane-poll', kind: LaneKind = 'message', opts: { backlog?: boolean; reoffer?: boolean } = {}): Promise<void> {
+  const gate = laneDeliveryGate(raw, LANE)
+  if (!gate.deliver) return Promise.resolve()
+  const d = gate.delivery
+  const frame = d.raw as Record<string, any>
+  kind = eventKind(kind, frame)
+  const envelope = { chatId: d.chatId, messageId: d.messageId, kind, raw: frame }
+  const key = eventKey(envelope)
+  const run = async () => {
+    if (ending) throw new Error('Lane stopped')
+    // The message path records older rows as handled across a /new boundary.
+    if (kind === 'message') return deliverRaw(raw, transport, opts)
+    if (d.messageId < (inbox.newFrom ?? 0) || receipts.has(key)) return
+    const card = buildLaneChannelEvent(d, LANE, transport)
+    if (kind === 'reaction') {
+      const reaction = reactionCard(frame, LANE.assistantId)
+      if (!reaction || reaction.meta.user_id !== LANE.userId) return
+      Object.assign(card, reaction)
+    } else if (kind === 'tap') {
+      const answer = frame.answerPayload ?? frame.answer_payload
+      const tapper = answer?.answeredByUserId ?? answer?.answered_by_user_id
+      if (tapper !== LANE.userId) return
+      card.content = 'Button answer: ' + String(answer.buttonText ?? answer.button_text ?? answer.customText ?? answer.callbackData ?? '')
+      card.meta.event_type = 'button_clicked'
+    } else {
+      card.content = '[Message edited. This replaces the earlier text.]\n' + card.content.split('\n').map(line => '> ' + line).join('\n')
+      card.meta.event_type = 'message_edited'
+      card.meta.replaces_message_id = String(d.messageId)
+    }
+    await claudeReady.whenReady()
+    if (ending) throw new Error('Lane stopped')
+    deliveredChats.add(d.chatId)
+    await mcp.notification({ method: 'notifications/claude/channel', params: card })
+    receipts.add(key)
+    if (receipts.size > 4096) receipts.delete(receipts.values().next().value!)
+    writePrivateJson(receiptsPath, [...receipts])
+    lastActivityAtMs = Date.now()
+    writeLaneState()
+    if (kind === 'edit') await ackDelivery(d.messageId, d.chatId)
+  }
+  const next = (lines.get(d.chatId) ?? Promise.resolve()).then(run, run)
+  lines.set(d.chatId, next)
+  return next.finally(() => { if (lines.get(d.chatId) === next) lines.delete(d.chatId) })
+}
+
+let pickingUp = false
+async function pickUp() {
+  if (ending || pickingUp || !session) return
+  pickingUp = true
+  try {
+    const notice = browserNoticePath({ agentRoot: join(HOME, '.bgos-agent'), ...LANE })
+    if (deliveredChats.size && existsSync(notice)) {
+      await laneFetch('POST', 'send-message', {
+        chatId: Number([...deliveredChats][0]), assistantId: Number(LANE.assistantId), sender: 'assistant',
+        text: 'Access changed, so this browser was deleted. Its other sign-ins are gone too.',
+        sentDate: new Date().toISOString(), files: [], options: [], hasAttachment: false,
+      })
+      unlinkSync(notice)
+    }
+  } catch { log('A browser removal notice will be retried.') }
+  finally { pickingUp = false }
+}
 
 async function deliverRaw(raw: unknown, transport: 'lane-socket' | 'lane-poll', opts: { backlog?: boolean; reoffer?: boolean } = {}): Promise<void> {
   const gate = laneDeliveryGate(raw, LANE)
@@ -545,7 +772,7 @@ async function deliverRaw(raw: unknown, transport: 'lane-socket' | 'lane-poll', 
     }
     saveInbox()
     deliveredChats.add(d.chatId)
-    await ackDelivery(d.messageId)
+    await ackDelivery(d.messageId, d.chatId)
     performLaneCommand(
       { kind: route.kind, commandArgs: route.commandArgs, granted: route.kind === 'login' && carriesLoginGrant(d.raw) },
       d.chatId,
@@ -570,10 +797,11 @@ async function deliverRaw(raw: unknown, transport: 'lane-socket' | 'lane-poll', 
   inFlight = true
   lastActivityAtMs = Date.now()
   writeLaneState()
-  await ackDelivery(d.messageId)
+  await ackDelivery(d.messageId, d.chatId)
 }
 
-async function ackDelivery(messageId: number): Promise<void> {
+async function ackDelivery(messageId: number, chat: string): Promise<void> {
+  try { noteTaken(deliveryDir, chat, messageId) } catch { log('Could not record the delivered position.') }
   try {
     await laneFetch('POST', `integrations/messages/${messageId}/ack`, {})
   } catch (err) {
@@ -641,6 +869,133 @@ const laneMemory = new LaneMemoryRpcHandler({
   postResult: (rpcId, body) => laneFetch('POST', `integrations/memory-rpc/${encodeURIComponent(rpcId)}/result`, body),
   log: (line) => log(line),
 })
+
+// ── Threads: this person's own threads run in this lane ─────────────────────
+// lib/lane-thread-rpc.ts. A thread is a headless `claude -p` forked from THIS
+// lane's own session (its pin), in a plain read only folder under the lane's
+// own work folder, on the lane's own Claude login, with at most the lane's
+// own tools and never Bash. Nothing here knows the agent folder, the owner's
+// session or the pairing: every post goes out with the lane session.
+
+function laneClaudeBin(): string | null {
+  // The lookup the supervisor launched this lane's own Claude with (bin/hoai-lane.mjs).
+  const pathVar = process.env.PATH ?? ''
+  return claudeCandidates({ pathVar, home: HOME })[0] ?? findOnPath('claude', { pathVar })
+}
+
+const laneThreadsCli = new ThreadsCliGate({
+  claudePath: laneClaudeBin,
+  cachePath: join(CFG.stateDir, 'threads-cli-probe.json'),
+  onAnswer: (answer) => {
+    if (!answer.ok) log(`threads: this lane cannot run threads (${answer.reason ?? `claude ${answer.version ?? 'of unknown version'} lacks ${answer.missing.join(', ')}`})`)
+  },
+})
+
+const laneThreads = new ThreadLaneManager(laneThreadDeps({
+  lane: LANE,
+  home: HOME,
+  stateRoot: process.env.BGOS_PLUGIN_STATE_DIR,
+  configDir: LANE_CLAUDE_CONFIG_DIR,
+  launchPolicy: launchedFacts(LAUNCHED_ENV).policy,
+  floorHookPath: join(dirname(fileURLToPath(import.meta.url)), 'bin', 'hoai-lane-floor-hook.mjs'),
+  nodePath: findOnPath('node', { pathVar: process.env.PATH ?? '' }) ?? 'node',
+  loginEnv: LANE_THREAD_LOGIN_ENV,
+}, {
+  spawn: spawnStreamJson,
+  claudeBin: laneClaudeBin,
+  cliProblem: async () => threadsCliProblem(await laneThreadsCli.ready(), 'turn'),
+  // A thread lane left from before a daemon restart is found by pid and start stamp, and stopped first.
+  processes: {
+    stamp: (pid) => processStamp(pid),
+    runsIn: (pid, dir) => processRunsIn(pid, dir),
+    kill: (pid, signal) => killProcessGroup(pid, signal),
+  },
+  fs: {
+    exists: (path) => existsSync(path),
+    mkdir: (path) => { mkdirSync(path, { recursive: true, mode: 0o700 }) },
+    readFile: (path) => readFileSync(path, 'utf8'),
+    writeFile: (path, data) => writeFileSync(path, data, { mode: 0o600 }),
+    appendFile: (path, data, mode) => appendFileSync(path, data, { mode: mode ?? 0o600 }),
+    copyFile: (from, to) => copyFileSync(from, to),
+    unlink: (path) => unlinkSync(path),
+    rmrf: (path) => rmSync(path, { recursive: true, force: true }),
+    list: (dir) => readdirSync(dir),
+    createExclusive: (path, data) => writeFileSync(path, data, { flag: 'wx', mode: 0o600 }),
+    rename: (from, to) => renameSync(from, to),
+  },
+  // The lane's transcript is copied on disk in pieces, never read whole on the event loop.
+  transcripts: {
+    copyClearingGoal: (from, to) => copyTranscriptClearingGoal(from, to),
+    clearGoal: (path) => clearActiveGoal(path),
+  },
+  // The disk's own spelling, and its own case behaviour.
+  realpath: (path) => realpathSync.native(path),
+  probeCase: true,
+  post: (path, body) => laneFetch('POST', path, body),
+  now: () => Date.now(),
+  setTimer: (fn, ms) => {
+    const timer = setTimeout(fn, ms)
+    timer.unref?.()
+    return timer
+  },
+  clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  log,
+}))
+
+const laneThreadRpc = new LaneThreadRpcHandler({
+  lane: LANE,
+  threads: {
+    turn: (input) => {
+      // A thread turn is this person's activity: the lane does not idle out under it.
+      lastActivityAtMs = Date.now()
+      writeLaneState()
+      return laneThreads.turn(input)
+    },
+    close: (input) => laneThreads.close(input),
+  },
+  postAck: (rpcId) => laneFetch('POST', `integrations/voice-rpc/${encodeURIComponent(rpcId)}/ack`, {}),
+  postResult: (rpcId, body) => laneFetch('POST', `integrations/voice-rpc/${encodeURIComponent(rpcId)}/result`, body),
+  log: (line) => log(line),
+  // A revoke or a lost session closes thread admission at once.
+  admitting: () => !ending,
+  sessionRefused: (where) => { void sessionRefused(where) },
+})
+
+/**
+ * A thread turn this person sent while the lane was down (or its socket
+ * away) runs now: GET integrations/threads/pending with the lane session,
+ * which the server answers with this lane's own threads only. On every
+ * connect.
+ */
+function reconcileLaneThreads(why: string): void {
+  if (ending) return
+  const assistantIds = [String(LANE.assistantId)]
+  void laneThreadsCli.ready()
+    .then((answer) => {
+      if (!answer.ok || ending) return 0
+      return laneThreads.reconcile(() => laneFetch('GET', threadsPendingPath(assistantIds)), { assistantIds, lane: personLaneStamp(LANE.userId) })
+    })
+    .then((started) => { if (started > 0) log(`threads: ${started} pending thread turn(s) started (${why})`) })
+    .catch((err) => log(`threads: pending reconcile failed (${why}): ${err instanceof LaneHttpError ? err.status : err instanceof Error ? err.name : 'error'}`))
+}
+
+const LANE_THREAD_STOP_WAIT_MS = 3_000
+/**
+ * Shutdown: SIGTERM to every thread lane (each its own process group) and at
+ * most LANE_THREAD_STOP_WAIT_MS for them to exit. Null when none runs, so a
+ * lane without threads stops at once as before.
+ */
+function stopLaneThreadChildren(): Promise<void> | null {
+  if (laneThreads.liveChildren() === 0) return null
+  const all = laneThreads.stopAll()
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, LANE_THREAD_STOP_WAIT_MS)
+    void all.then(() => {
+      clearTimeout(timer)
+      resolve()
+    })
+  })
+}
 
 // ── P7: the share's policy against the one this Claude was launched with ────
 
@@ -717,8 +1072,14 @@ async function poll(): Promise<void> {
       // Only a turn the inbox held at launch, and not yet handed over in
       // this life, is re-offered (LaneDeliveryClaims).
       const reoffer = boot && claims.mayReoffer(r.d.messageId)
-      if (fresh.has(r.d.messageId) || reoffer) {
-        await deliverRaw(r.raw, 'lane-poll', { backlog: boot, reoffer })
+      const frame = r.raw as Record<string, unknown>
+      const action = frame.answerPayload || frame.answer_payload || frame.editedAt || frame.edited_at
+      const at = frame.answeredAt ?? frame.answered_at ?? frame.editedAt ?? frame.edited_at ?? r.d.createdAt
+      const stale = action && Date.now() - Date.parse(String(at)) > 24 * 60 * 60_000
+      if (!stale && (frame.answerPayload || frame.answer_payload)) {
+        await receive(r.raw, 'lane-poll', 'tap')
+      } else if (!stale && (fresh.has(r.d.messageId) || reoffer || frame.editedAt || frame.edited_at)) {
+        await receive(r.raw, 'lane-poll', 'message', { backlog: boot, reoffer })
       }
       inbox = inboxAdvanceCursor(inbox, r.d.messageId)
     }
@@ -776,7 +1137,7 @@ async function answeredAtServer(backlog: LaneDelivery[]): Promise<{ answered: Se
       return
     }
     const after = await readHistory(laneHistoryAfterPathFor(d), d.messageId)
-    const said = after === undefined ? null : laneHistoryAnsweredAfter(after, d.messageId, LANE_NOTICE_SENTENCES)
+    const said = after === undefined ? null : laneHistoryAnsweredAfter(after, d.messageId, LANE_ANSWER_NOT_SENTENCES)
     if (said === false) return
     answered.add(d.messageId)
     if (said === null) unsure.add(d.messageId)
@@ -805,6 +1166,7 @@ function connectSocket(): void {
   socket.on('connect', () => {
     log('lane socket connected')
     void poll()
+    reconcileLaneThreads('connect')
   })
   socket.on('disconnect', (reason) => {
     log(`lane socket disconnected (${reason})`)
@@ -823,22 +1185,20 @@ function connectSocket(): void {
     }
   })
   socket.on('connect_error', (err) => log(`lane socket connect error: ${err?.message ?? String(err)}`))
-  socket.on('inbound_reaction', (frame: unknown) => {
-    const card = reactionCard(frame, LANE.assistantId)
-    if (!card || !personLaneVerdict(frame, LANE).deliver) return
-    void claudeReady.whenReady().then(async () => {
-      if (ending || Number(card.meta.message_id) < (inbox.newFrom ?? 0)) return
-      deliveredChats.add(card.meta.chat_id)
-      await mcp.notification({ method: 'notifications/claude/channel', params: card })
-      lastActivityAtMs = Date.now()
-      writeLaneState()
-    }).catch((err) => log(`reaction delivery failed: ${String(err)}`))
-  })
-  socket.on('inbound_message', (payload: unknown) => {
-    void deliverRaw(payload, 'lane-socket').catch((err) => log(`socket delivery failed: ${String(err)}`))
-  })
+  for (const [event, kind] of [['inbound_message', 'message'], ['message_edited', 'edit'], ['buttons_answered', 'tap'], ['inbound_reaction', 'reaction']] as const) {
+    socket.on(event, (frame: unknown) => {
+      void receive(frame, 'lane-socket', kind).catch(() => log('Lane delivery failed.'))
+    })
+  }
   socket.on('lane_revoked', (frame: unknown) => {
-    if (frameIsMine(frame)) endLane('revoked')
+    if (!frameIsMine(frame)) return
+    if (shareEndedReason((frame as any).reason)) {
+      try {
+        queueAccessChange({ agentRoot: join(HOME, '.bgos-agent'), assistantId: LANE.assistantId,
+          frame: { assistantId: LANE.assistantId, userId: LANE.userId, all: true, origins: [] } })
+      } catch { log('Browser cleanup could not be queued.') }
+    }
+    endLane('revoked')
   })
   socket.on('lane_refresh_ticket', (frame: unknown) => {
     if (!frameIsMine(frame)) return
@@ -853,6 +1213,7 @@ function connectSocket(): void {
     if (!frameIsMine(frame)) return
     log('lane policy changed; reading the share\'s policy')
     void readPolicyNow('lane_policy_changed')
+    void laneBrowser.refresh().catch(() => {})
   })
   socket.on('memory_rpc', (payload: unknown) => {
     const sorted = classifyMemoryFrame(payload)
@@ -861,6 +1222,11 @@ function connectSocket(): void {
       return
     }
     void laneMemory.handle(sorted.frame).catch((err) => log(`memory_rpc failed: ${String(err)}`))
+  })
+  // This person's threads: only `thread_turn` and `thread_close` stamped
+  // exactly for this lane are taken; anything else gets no ack and no answer.
+  socket.on('voice_rpc', (payload: unknown) => {
+    void laneThreadRpc.handle(payload).catch((err) => log(`voice_rpc failed: ${String(err)}`))
   })
 }
 
@@ -872,6 +1238,8 @@ async function heartbeat(): Promise<void> {
     // answer (a database error on the server) means keep the launch flags.
     const policy = heartbeatToolPolicy(answer)
     if (policy) onPolicy(policy, 'heartbeat')
+    // A browser host that came online, or a vault the owner shared since.
+    void laneBrowser.refresh().catch(() => {})
   } catch (err) {
     if (err instanceof LaneHttpError && (err.status === 401 || err.status === 403)) await sessionRefused('lanes/heartbeat')
   }
@@ -963,6 +1331,12 @@ function tick(): void {
     inFlightSinceMs = null
     writeLaneState()
   }
+  // A thread at work is this person's activity too: the supervisor's idle
+  // stop would otherwise take the lane, and its thread with it, mid turn.
+  if (laneThreads.activeWork() > 0) {
+    lastActivityAtMs = Date.now()
+    writeLaneState()
+  }
   if (existsSync(STOP_REQUEST_PATH) && !ending) {
     // The supervisor or the owner's daemon asked; stop serving at once.
     ending = true
@@ -980,10 +1354,15 @@ writeLaneState()
 
 function startLoops(): void {
   connectSocket()
+  timers.push(setInterval(() => void pickUp(), 300))
   timers.push(setInterval(() => void poll(), 30_000))
   timers.push(setInterval(() => void heartbeat(), 60_000))
   timers.push(setInterval(checkLogin, 5_000))
   timers.push(setInterval(tick, 5_000))
+  // Threads closed more than 7 days ago lose their folder and session file.
+  const sweepThreads = (): void => { void laneThreads.sweepClosed(Date.now()).catch((err) => log(`threads: sweep failed: ${String(err)}`)) }
+  timers.push(setInterval(sweepThreads, 60 * 60_000))
+  sweepThreads()
   void heartbeat()
 }
 

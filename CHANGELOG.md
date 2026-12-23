@@ -2,6 +2,16 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## Unreleased
+
+Where HOAI gives each person a private session, that session reads its messages directly from the server, including messages the owner forwards. If HOAI cannot confirm whether sharing is on, the agent saves only the chat number and where to resume reading. After ten minutes it tells both people once. Other chats can continue.
+
+When sharing turns off, the agent reads ordinary messages again in order. Private messages stay out of the owner's session. If the person's session missed a private message, they get one request to send it again. Older conversations move only when their history identifies the right folder.
+
+To let someone use a login you share, run `hoai vault-host` on the agent's computer and confirm your account. You can require approval each time. The agent can submit the login and report what the page returned. A successful page load alone cannot prove that the person is signed in.
+
+After the first shared fill, that person's browser masks both the user name and password in text, even after reopening. It blocks screenshots, live pictures, downloads and file output. When the host learns that access ended or shrank, it checks that the browser has stopped and removes its files, even after an interrupted shutdown. This removes other sign-ins in the same browser too.
+
 ## 0.92.77
 
 An agent that comes back to a long, old chat now starts again by itself. Claude Code asks then whether to resume that chat, right after the development channels warning, and HOAI took the question for a running session: the agent waited until its owner answered in its window. HOAI now answers it with the choice that keeps the agent's chat, "Resume from summary" or "Resume", on a Mac and on Linux as well as on Windows. It presses only when the words on the screen are the ones Claude Code shows, and leaves any other wording to a person.

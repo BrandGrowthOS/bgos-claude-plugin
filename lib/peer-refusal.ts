@@ -225,6 +225,25 @@ export function a2aRouteRequiredResult(
   }
 }
 
+/** The turn a permission request was raised in, as it was when the request was created. */
+export interface PermissionTurn {
+  actingUserId: string | null
+  chatId: string | null
+}
+
+/**
+ * A copy of the private turn tracker's current() taken when a permission
+ * request is created, for an agent whose person lanes run: the relay, the
+ * floor and a refused card's retry all read this copy, so a turn that moves on
+ * while the request waits cannot change whose request it is.
+ */
+export function snapshotPermissionTurn(turn: { actingUserId?: unknown; chatId?: unknown } | null | undefined): PermissionTurn | null {
+  if (!turn || typeof turn !== 'object') return null
+  const actor = typeof turn.actingUserId === 'string' && turn.actingUserId.trim() !== '' ? turn.actingUserId.trim() : null
+  const chat = turn.chatId === undefined || turn.chatId === null ? '' : String(turn.chatId).trim()
+  return Object.freeze({ actingUserId: actor, chatId: chat === '' ? null : chat })
+}
+
 /**
  * The chat a permission approval card goes to: the first monitored chat that
  * has not refused this agent's posts for good. The card used to go to
@@ -241,16 +260,30 @@ export function a2aRouteRequiredResult(
  * be a recipient's DM, which then saw the owner's command text. A chat neither
  * known to be the owner's nor somebody else's keeps today's order, so with no
  * evidence at all the answer is exactly what it was.
+ *
+ * WITH `turn` (given only while person lanes run for this agent) the verified
+ * turn the request was raised in. When it is the OWNER's turn and its chat is
+ * one of the owner's own main chats, watched and open, the card goes there:
+ * the owner's message in another of their chats, delivered while the turn ran,
+ * makes that other chat the most recently confirmed one, and the card would
+ * land where the turn was not. A turn in a chat that cannot take the card (a
+ * group, a chat not listed yet, one that refused this agent's cards), and
+ * anybody else's turn, takes the owner's own chat by the order above.
  */
 export function pickPermissionChat(
   monitored: readonly string[],
   refused: ReadonlyArray<Pick<RefusedChats, 'has'>>,
   ownership?: Pick<ChatOwnership, 'ownerChats' | 'isOthers'>,
+  turn?: { ownerUserId: string; actingUserId?: unknown; chatId?: unknown } | null,
 ): string | undefined {
   const open = (chatId: string): boolean => !refused.some((set) => set.has(chatId))
   if (!ownership) return monitored.find(open)
   const watched = new Set(monitored)
-  const owners = ownership.ownerChats().find((chatId) => watched.has(chatId) && open(chatId))
+  const ownerChats = ownership.ownerChats()
+  const ownersTurn = !!turn && typeof turn.ownerUserId === 'string' && turn.ownerUserId !== '' && turn.actingUserId === turn.ownerUserId
+  const turnChat = ownersTurn ? String(turn.chatId ?? '').trim() : ''
+  if (turnChat !== '' && ownerChats.includes(turnChat) && watched.has(turnChat) && open(turnChat)) return turnChat
+  const owners = ownerChats.find((chatId) => watched.has(chatId) && open(chatId))
   if (owners !== undefined) return owners
   return monitored.find((chatId) => open(chatId) && !ownership.isOthers(chatId))
 }

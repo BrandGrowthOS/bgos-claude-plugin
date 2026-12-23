@@ -35,6 +35,7 @@ function reconcileStartup() {
     threadsDeclared: () => answer?.ok === true,
     threadsCliGate: { ready: () => probe },
     ASSISTANT_ID: 7,
+    USER_ID: 'user_owner',
     threadsPendingPath: (ids: string[]) => `integrations/threads/pending?assistantIds=${ids.join(',')}`,
     bgosGet: async (path: string, options: unknown) => ({ path, options }),
     threadLanes: {
@@ -111,7 +112,7 @@ test('pending threads are reconciled with the served agent ids and the server re
   const fn = block('function reconcilePendingThreads(why: string): void {', '\n}\n')
   assert.match(fn, /if \(!channelArmed\) return/)
   assert.match(fn, /const assistantIds = \[String\(ASSISTANT_ID\)\]/)
-  assert.match(fn, /\.reconcile\(\(\) => bgosGet\(threadsPendingPath\(assistantIds\), \{ headers: \{ 'Cache-Control': 'no-cache' \} \}\), \{ assistantIds \}\)/)
+  assert.match(fn, /\.reconcile\(\(\) => bgosGet\(threadsPendingPath\(assistantIds\), \{ headers: \{ 'Cache-Control': 'no-cache' \} \}\), \{ assistantIds, ownerUserId: USER_ID \}\)/)
   assert.doesNotMatch(server, /bgosGet\('integrations\/threads\/pending'\)/, 'never the call with no agent ids')
   const connect = block("realtimeSocket.on('connect', () => {", '\n  })\n')
   assert.match(connect, /reconcilePendingThreads\('ws connect'\)/)

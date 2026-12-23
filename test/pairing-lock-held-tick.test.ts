@@ -207,6 +207,8 @@ function holder() {
     reportStandDown: async () => {},
     refreshAskTracker: () => {},
     privateLockGained: () => {},
+    lanePositions: { restore: () => {} },
+    forgetLanesState: () => {},
     armIdleUpdate: () => {},
     startLaneChecks: () => {},
     armDelivery: async () => {

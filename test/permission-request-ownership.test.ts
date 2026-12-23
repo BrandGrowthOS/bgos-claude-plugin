@@ -125,7 +125,7 @@ function relayRig() {
     },
   }
   const relay = (requestId: string, command = 'ls ~', floorHeld = false) =>
-    execute(`${relaySource}\nreturn relayPermissionToOwner(params, undefined, floorHeld);`, {
+    execute(`${relaySource}\nreturn relayPermissionToOwner(params, null, undefined, floorHeld);`, {
       ...bindings,
       floorHeld,
       params: { request_id: requestId, tool_name: 'Bash', description: 'Run a command', input_preview: JSON.stringify({ command }) },

@@ -113,6 +113,8 @@ async function startBackend(sideThreads: number[] = [], peers: { assistantId: nu
       ...sideThreads.map((id) => ({ id, assistantId: ASSISTANT_ID, kind: 'a2a' })),
     ] })
     if (req.method === 'GET' && path === 'meetings') return json([])
+    // Person lanes are off here, which the real server says with a 404.
+    if (req.method === 'GET' && path === 'integrations/lanes/state') return json({ message: 'Not Found' }, 404)
     const history = /^chats\/(\d+)\/messages$/.exec(path)
     if (req.method === 'GET' && history) {
       reads.push({ query: url.search, namedAgent: req.headers['x-caller-assistant-id'] !== undefined })
@@ -179,7 +181,7 @@ const HAND_OFF_FAILS: Fault[] = [
 
 /** Every read of the chat's messages comes back empty: nothing is ever seen to deliver. */
 const POLL_READS_NOTHING: Fault[] = [
-  { find: 'const firstPage = raw as ChatHistoryResponse\n    if (!firstPage.messages?.length) {', replace: 'const firstPage = { messages: [] } as ChatHistoryResponse\n    if (!firstPage.messages?.length) {' },
+  { find: 'const firstPage = raw as ChatHistoryResponse\n', replace: 'const firstPage = { messages: [] } as ChatHistoryResponse\n' },
 ]
 
 /** Each card goes out in a shape Claude Code silently drops: a meta value that is not a string. */
