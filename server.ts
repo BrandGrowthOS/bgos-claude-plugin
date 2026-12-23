@@ -1379,7 +1379,7 @@ import { createTurnChatTracker, deliveredKind } from './lib/turn-chat.js'
 // The live work line (5 Dec 2026): one sentence naming the
 // real step an asked turn is on, drawn in place of "{name} is working".
 import { WorkNoteNarrator } from './lib/work-notes.js'
-import { askedDelivery, createWorkNoteRail } from './lib/work-note-rail.js'
+import { askedDelivery, createWorkNoteRail, interruptedSince } from './lib/work-note-rail.js'
 
 // One stable, documented log path under the plugin state root so remote
 // agents (where stderr isn't easily reachable from inside the agent loop)
@@ -11977,6 +11977,8 @@ const workNoteRail = createWorkNoteRail({
   narrator: workNoteNarrator,
   isOwnMainChat: (chatId) =>
     mainChatIds.includes(chatId) && !groupChatIds.has(chatId) && !meetingChatIds.has(chatId) && !peerSideThreadChats.has(chatId),
+  // Claude Code runs no Stop hook for a turn stopped with Escape: only the session's own transcript says it.
+  wasInterrupted: (sinceMs) => interruptedSince(sessionBinder.readBoundTail(), sinceMs),
 })
 
 const teachWindows = createTeachWindows()
@@ -12952,7 +12954,8 @@ function onHookPayload(payload: Record<string, unknown>, line?: SpoolLine): void
     noteMissionTurnStart(turnChat.current(Date.now())?.chatId ?? null)
     // The live work line: ends the turn before this one, and opens only for a
     // prompt that carries a person's message (lib/work-note-rail.ts).
-    workNoteRail.begin(askedDelivery(payload.prompt, matched, turnChat.current(Date.now())))
+    // lineAt: when Claude Code submitted it, so an Escape after that is this turn's and an earlier one is not.
+    workNoteRail.begin(askedDelivery(payload.prompt, matched, turnChat.current(Date.now())), lineAt)
   }
   // Not the tools of a helper an EARLIER turn left working: they are not this ask's work. The line is cleared where
   // the turn ends (runHookEffects turn_end), which a prompt the usage limit refused reaches too.

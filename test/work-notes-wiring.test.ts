@@ -62,6 +62,15 @@ test('the rail is told which chats are the agent\'s own: the inbox\'s main chats
   assert.match(built, /isOwnMainChat: \(chatId\) =>\s*mainChatIds\.includes\(chatId\) && !groupChatIds\.has\(chatId\) && !meetingChatIds\.has\(chatId\) && !peerSideThreadChats\.has\(chatId\)/)
 })
 
+// Escape brings no Stop hook, so the session's own transcript is what says it, and the prompt's own time is what
+// tells this turn's Escape from the one before it. The daemon test runs this; it skips on Windows.
+test('the rail reads an Escape from the session\'s transcript, counted from the prompt\'s own time', () => {
+  const at = server.indexOf('const workNoteRail = createWorkNoteRail({')
+  const built = server.slice(at, server.indexOf('\n})\n', at))
+  assert.match(built, /wasInterrupted: \(sinceMs\) => interruptedSince\(sessionBinder\.readBoundTail\(\), sinceMs\)/)
+  assert.match(handler, /workNoteRail\.begin\(askedDelivery\([^\n]*\), lineAt\)/)
+})
+
 // The answer ends the narrator's turn, the way
 // Gobot's finalizeTurn does, so a held or later step never lands under it.
 test('the reply tool ends the turn on its chat before the answer is sent', () => {

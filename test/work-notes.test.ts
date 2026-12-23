@@ -34,7 +34,7 @@ import {
   type WorkNoteAnswer,
   type WorkNotePost,
 } from '../lib/work-notes.ts'
-import { askedDelivery, createWorkNoteRail, workNoteToolArgs } from '../lib/work-note-rail.ts'
+import { askedDelivery, createWorkNoteRail, interruptedSince, workNoteToolArgs } from '../lib/work-note-rail.ts'
 import { TURN_CHAT_STALE_MS, createTurnChatTracker, deliveredKind, type TurnChatRecord } from '../lib/turn-chat.ts'
 import { LEFT_HELPERS_MAX, applyHookEventToTurn, emptyTurn, isEarlierTurnHelper, parseHookEvent, type TurnState } from '../lib/hook-events.ts'
 
@@ -752,6 +752,71 @@ test('F2 a held step never posts after the answer went out', async () => {
   await rail.end()
   const late = h.notes().filter((n) => n.at >= replyAt)
   assert.deepEqual(late.map((n) => n.text), [], 'a step reached the line after the answer')
+})
+
+/** One transcript record, as Claude Code writes it when the owner presses Escape. */
+const escapeRecord = (at: number, extra: Record<string, unknown> = {}, text = '[Request interrupted by user]') =>
+  JSON.stringify({ type: 'user', isSidechain: false, timestamp: new Date(at).toISOString(), message: { role: 'user', content: [{ type: 'text', text }] }, ...extra })
+
+test('interruptedSince: only the owner\'s own interrupt of this turn, read from the main session\'s records', () => {
+  const at = 5_000
+  assert.equal(interruptedSince(escapeRecord(at), 4_000), true)
+  assert.equal(interruptedSince(escapeRecord(at, {}, '[Request interrupted by user for tool use]'), 4_000), true, 'while a tool ran')
+  assert.equal(interruptedSince(escapeRecord(at), 6_000), false, 'it ended the turn before this prompt')
+  assert.equal(interruptedSince(escapeRecord(at, { isSidechain: true }), 4_000), false, 'a helper\'s, not the turn\'s')
+  assert.equal(interruptedSince(escapeRecord(at, { type: 'assistant' }), 4_000), false, 'the agent\'s words')
+  assert.equal(interruptedSince(escapeRecord(at, { timestamp: undefined }), 4_000), false, 'no time, no proof')
+  // The same words inside a tool's result or later in a message are somebody's text.
+  const quoted = { message: { role: 'user', content: [{ type: 'tool_result', content: '[Request interrupted by user]' }] } }
+  assert.equal(interruptedSince(escapeRecord(at, quoted), 4_000), false, 'a tool result')
+  assert.equal(interruptedSince(escapeRecord(at, {}, 'It says [Request interrupted by user]'), 4_000), false, 'a quote')
+  // A tail starts in the middle of a line, and other records stand around it.
+  const other = JSON.stringify({ type: 'system', timestamp: new Date(at + 1).toISOString() })
+  assert.equal(interruptedSince(`interrupted by user]"}]}}\n${escapeRecord(at)}\n${other}\n`, 4_000), true)
+  for (const nothing of [null, undefined, '', '\n', 'null', '[]']) assert.equal(interruptedSince(nothing, 0), false)
+})
+
+test('a held first step never posts after the person pressed Escape: no Stop comes for that turn', async () => {
+  const h = harness('quiet')
+  let transcript = ''
+  const rail = createWorkNoteRail({
+    assistantId: 42, narrator: h.narrator, now: h.now, isOwnMainChat: () => true,
+    wasInterrupted: (sinceMs) => interruptedSince(transcript, sinceMs),
+  })
+  rail.begin(userDelivery('7', 1), h.now())
+  h.advance(2_000)
+  rail.tool('Bash', { command: 'npm test' }) // held: inside the first 8 s
+  h.advance(3_000)
+  transcript += `${escapeRecord(h.now())}\n`
+  h.advance(3_000) // 8 s: the hold timer is due
+  await h.fire()
+  assert.deepEqual(h.sent, [], 'a step was posted for a turn the person had stopped')
+  // That turn is over: a tool that still reports itself opens nothing.
+  h.advance(5_000)
+  rail.tool('Edit', {})
+  await h.narrator.settled()
+  assert.deepEqual(h.sent, [])
+  // The next ask is a turn of its own: the old interrupt says nothing about it.
+  rail.begin({ ...userDelivery('7', 2), at: h.now() }, h.now())
+  h.advance(2_000)
+  rail.tool('Bash', { command: 'npm test' })
+  h.advance(6_000)
+  await h.fire()
+  assert.deepEqual(h.notes().map((n) => n.text), ['Running the tests.'])
+})
+
+test('a transcript that cannot be read never costs the held step its line', async () => {
+  const h = harness('quiet')
+  const rail = createWorkNoteRail({
+    assistantId: 42, narrator: h.narrator, now: h.now, isOwnMainChat: () => true,
+    wasInterrupted: () => { throw new Error('no transcript') },
+  })
+  rail.begin(userDelivery('7', 1), h.now())
+  h.advance(2_000)
+  rail.tool('Bash', { command: 'npm test' })
+  h.advance(6_000)
+  await h.fire()
+  assert.deepEqual(h.notes().map((n) => n.text), ['Running the tests.'])
 })
 
 test('F2 the answer clears a note already on the line; a reply to another chat leaves the turn alone', async () => {

@@ -35,7 +35,9 @@
  *
  * The turn also ends at the answer: when the reply tool posts to the turn's
  * chat, `replied` ends it the way Gobot's finalizeTurn does, so a held step or
- * a step taken after the answer never lands under it.
+ * a step taken after the answer never lands under it. And a held step is
+ * dropped when the owner stopped the turn with Escape (interruptedSince), for
+ * which Claude Code runs no Stop hook.
  *
  * Pure apart from the narrator and the clock it is handed: no I/O of its own.
  */
@@ -97,9 +99,40 @@ export function workNoteToolArgs(toolName: string, toolInput: unknown): string |
   return typeof command === 'string' ? command : null
 }
 
+/** How the record starts that Claude Code writes when the owner stops a turn (Escape, or a refused permission). */
+const INTERRUPT_TEXT = '[Request interrupted by user'
+
+/**
+ * Did the owner interrupt the main session after `sinceMs`? Read from the tail
+ * of its transcript, because Claude Code runs no Stop hook for a turn stopped
+ * with Escape. The record is a user record of its own whose text starts with
+ * those words; the same words in a tool's result or a helper's record are not
+ * it, and one with no time proves nothing.
+ */
+export function interruptedSince(tail: unknown, sinceMs: number): boolean {
+  for (const line of String(tail ?? '').split('\n')) {
+    if (!line.includes(INTERRUPT_TEXT)) continue
+    let entry: { type?: unknown; isSidechain?: unknown; timestamp?: unknown; message?: { content?: unknown } | null } | null
+    try {
+      entry = JSON.parse(line)
+    } catch {
+      continue // The tail starts in the middle of a line.
+    }
+    if (entry?.type !== 'user' || entry.isSidechain === true) continue
+    const content = entry.message?.content
+    const said = Array.isArray(content) &&
+      content.some((block) => block?.type === 'text' && typeof block.text === 'string' && block.text.startsWith(INTERRUPT_TEXT))
+    if (said && typeof entry.timestamp === 'string' && Date.parse(entry.timestamp) > sinceMs) return true
+  }
+  return false
+}
+
 export interface WorkNoteRail {
-  /** A prompt began a turn; `delivery` is askedDelivery's answer. Ends the turn before it. */
-  begin(delivery: TurnChatRecord | null): void
+  /**
+   * A prompt began a turn; `delivery` is askedDelivery's answer. Ends the turn
+   * before it. `promptAt` is when Claude Code submitted the prompt, epoch ms.
+   */
+  begin(delivery: TurnChatRecord | null, promptAt?: number): void
   /** A tool started (PreToolUse). */
   tool(toolName: unknown, toolInput: unknown): void
   /**
@@ -126,8 +159,13 @@ export function createWorkNoteRail(options: {
    * does a chat whose kind is not known: a note never goes out on a guess.
    */
   isOwnMainChat: (chatId: string) => boolean
+  /**
+   * Did the owner stop the running turn after `sinceMs` (interruptedSince)?
+   * Asked once a turn at most, when a held first step is due.
+   */
+  wasInterrupted?: (sinceMs: number) => boolean
 }): WorkNoteRail {
-  const { assistantId, narrator, isOwnMainChat } = options
+  const { assistantId, narrator, isOwnMainChat, wasInterrupted } = options
   const now = options.now ?? (() => Date.now())
   let turn: WorkNoteTurn | null = null
   // A delivery opens at most one asked turn: a cron wake, a
@@ -160,7 +198,7 @@ export function createWorkNoteRail(options: {
   }
 
   return {
-    begin(delivery) {
+    begin(delivery, promptAt = now()) {
       void end()
       if (delivery === null || !Number.isInteger(assistantId) || assistantId <= 0) return
       // A person's message in a group or a meeting is a person's message too:
@@ -172,7 +210,13 @@ export function createWorkNoteRail(options: {
       if (!Number.isFinite(age) || age > TURN_CHAT_STALE_MS) return
       if (alreadyOpened(delivery)) return
       remember(delivery)
-      turn = narrator.beginTurn(assistantId, Number(delivery.chatId))
+      turn = narrator.beginTurn(assistantId, Number(delivery.chatId), () => {
+        try {
+          return wasInterrupted?.(promptAt) ?? false
+        } catch {
+          return false // Not known: the step shows, as it did before this was asked.
+        }
+      })
     },
     replied(chatId) {
       if (turn === null || String(chatId ?? '').trim() !== String(turn.chatId)) return Promise.resolve()

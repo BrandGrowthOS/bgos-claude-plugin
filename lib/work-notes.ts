@@ -270,6 +270,8 @@ export interface WorkNoteTurn {
   readonly chatId: number
   id: string
   open: boolean
+  /** Did this turn end without a Stop (Escape)? Asked when a held step is due. */
+  readonly isOver: () => boolean
   startedAt: number
   posted: number
   /** A note of this turn reached the line, so the turn end must clear it. */
@@ -347,8 +349,12 @@ export class WorkNoteNarrator {
     this.levels.set(assistantId, { level, at: this.now() })
   }
 
-  /** A new asked turn starts. Returns the object owned by its caller. */
-  beginTurn(assistantId: number, chatId: number): WorkNoteTurn {
+  /**
+   * A new asked turn starts. Returns the object owned by its caller. `isOver`
+   * is asked once, when a held step is due: a turn stopped with Escape ends
+   * without a word to this daemon. It must not throw.
+   */
+  beginTurn(assistantId: number, chatId: number, isOver: () => boolean = () => false): WorkNoteTurn {
     this.seq += 1
     const id = `claude-${chatId}-${this.seq}-${Math.random().toString(36).slice(2, 8)}`.slice(0, WORK_NOTE_MAX_TURN_ID)
     const turn: WorkNoteTurn = {
@@ -356,6 +362,7 @@ export class WorkNoteNarrator {
       chatId,
       id,
       open: true,
+      isOver,
       startedAt: this.now(),
       posted: 0,
       notePosted: false,
@@ -408,6 +415,10 @@ export class WorkNoteNarrator {
       const held = turn.held
       turn.held = null
       if (!held || !turn.open || turn.posted > 0 || turn.inflight) return
+      if (turn.isOver()) {
+        void this.endTurn(turn)
+        return
+      }
       const run = this.decideAndPost(turn.assistantId, turn.chatId, key(turn.chatId, turn.assistantId), turn, held)
       this.track(turn, run)
     }, ms)

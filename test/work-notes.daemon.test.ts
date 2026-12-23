@@ -8,6 +8,10 @@
  * (a copy of server.ts under bun), a stand in backend (http and socket.io) and
  * the real hook forwarder (bin/hoai-hook.mjs), and records every work note POST.
  *
+ * It also runs what a unit test can only claim: a prompt the agent started
+ * itself with the words of a message that never got a prompt, and an ask
+ * stopped with Escape, which only the transcript tells the daemon.
+ *
  * One daemon, one turn after another, each running `npm test` from its first
  * second. The silent ones come first and the person's own ask comes last, so a
  * rail that died on the way cannot pass as silence.
@@ -170,6 +174,8 @@ test('a real daemon posts a work note for the person\'s own ask and for nothing 
   }
   const tail = () => `daemon stderr tail:\n${stderr.slice(-25).join('\n')}`
 
+  // Claude Code names the project's folder after its path; any other folder is another agent's session.
+  const transcript = join(home, '.claude', 'projects', folder.replace(/[^A-Za-z0-9]/g, '-'), `${SESSION}.jsonl`)
   /** One hook event through the real forwarder, exactly as Claude Code runs it. */
   const hook = (event: string, extra: Record<string, unknown> = {}) =>
     new Promise<void>((resolve, reject) => {
@@ -177,8 +183,7 @@ test('a real daemon posts a work note for the person\'s own ask and for nothing 
       child.once('error', reject)
       child.once('exit', () => resolve())
       child.stdin.end(JSON.stringify({
-        // Claude Code names the project's folder after its path; any other folder is another agent's session.
-        session_id: SESSION, transcript_path: join(home, '.claude', 'projects', folder.replace(/[^A-Za-z0-9]/g, '-'), `${SESSION}.jsonl`), cwd: folder,
+        session_id: SESSION, transcript_path: transcript, cwd: folder,
         hook_event_name: event, permission_mode: 'default', ...extra,
       }))
     })
@@ -186,15 +191,23 @@ test('a real daemon posts a work note for the person\'s own ask and for nothing 
     `<channel source="plugin:hoai:bgos" ${Object.entries(card.meta).map(([k, v]) => `${k}="${v}"`).join(' ')}>\n${card.content}\n</channel>`
 
   /** One turn: `npm test` from its first second, still running when the first note may go out, then Stop. */
-  const turn = async (prompt: string, midTurn: () => Promise<unknown> = async () => {}) => {
+  const turn = async (prompt: string, midTurn: () => Promise<unknown> = async () => {}, stops = true) => {
     const from = backend.notes.length
     await hook('UserPromptSubmit', { prompt })
     await hook('PreToolUse', { tool_name: 'Bash', tool_use_id: `t${from}-${Date.now()}`, tool_input: { command: 'npm test -- --token=sk-live-abc123' } })
     await midTurn()
     await sleep(WORK_NOTE_FIRST_NOTE_MS + 1_500)
     const during = backend.notes.slice(from)
-    await hook('Stop')
+    if (stops) await hook('Stop')
     return { during, from }
+  }
+  /** Escape: Claude Code writes this record into the session's transcript and runs no Stop hook. */
+  const pressEscape = async () => {
+    mkdirSync(dirname(transcript), { recursive: true })
+    writeFileSync(transcript, `${JSON.stringify({
+      type: 'user', isSidechain: false, sessionId: SESSION, timestamp: new Date().toISOString(),
+      message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] },
+    })}\n`)
   }
   /** Push one message and wait for the agent's card. */
   const pushed = async (messageId: number, payload: Record<string, unknown>): Promise<Card> => {
@@ -239,6 +252,10 @@ test('a real daemon posts a work note for the person\'s own ask and for nothing 
       () => pushed(7008, own('Check the deploy every five minutes')),
     ))
     await silent('a cron wake with the words of a message written mid turn', turn('Check the deploy every five minutes'))
+    // The owner's own ask, stopped with Escape in its first seconds. The ask after it is narrated (below), so the old
+    // record in the transcript stops nothing else.
+    const stopped = await pushed(7009, own('Please run the tests on the billing page'))
+    await silent('an ask the owner stopped with Escape', turn(promptOf(stopped), pressEscape, false))
     assert.deepEqual(spoke, [], 'work nobody asked for in the agent\'s own chat was narrated')
 
     // Positive control, in the same daemon: the person's own ask in the agent's own chat.
