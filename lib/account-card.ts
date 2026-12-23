@@ -11,9 +11,18 @@ import { readRaw, writeWhole } from './watcher-limit.mjs'
 const RETRY_MS = 60_000
 const POLL_MS = 10_000
 const TAP_MAX_AGE_MS = 90_000
+/** Fresh cards for one stop after taps that came too late; then the card is retired (round 5, S1). */
+export const MAX_ACCOUNT_REPOSTS = 2
+/** The owner's own tap on this card, too late to authorize a key: what they are told, and what follows. */
+export const TAP_EXPIRED_REPOST = 'Your tap on the account choice came too late to use safely, so nothing was copied. I posted a fresh choice below: tap it to copy and continue.'
+export const TAP_EXPIRED_RETIRED = 'Your tap on the account choice came too late to use safely, so nothing was copied. Open the agent window to check the account and choose there.'
 type Receipt = {
   key: string; chat: string; id: number; digest: string; settled: boolean
   rejected?: boolean; attemptedAt?: number; manualNotice?: boolean
+  /** Which card for this stop: 0 the first, then one more for each repost after an expired tap. */
+  serial?: number
+  /** The owner tapped this card too late and was told; the next tick posts a fresh one. */
+  expired?: boolean
 }
 
 // Only a failed connection establishment proves the request never arrived.
@@ -92,20 +101,25 @@ export function createAccountCardIntake(deps: {
       if (!chat) return
       const login = deps.login()
       if (!login || loginToken(login) !== stop.login) return
-      // login: is reserved for daemon buttons. A generic tap event never reaches the session.
-      const callbackData = `login:copy:${stop.key}`
-      if (card?.key !== stop.key || card.rejected === true) {
+      // login: is reserved for daemon buttons. A generic tap event never reaches the session. A card
+      // posted again for the same stop has its own (":<serial>"), so each row in history is found alone.
+      const callbackOf = (serial: number) => (serial ? `login:copy:${stop.key}:${serial}` : `login:copy:${stop.key}`)
+      const serial = card?.key === stop.key && Number.isSafeInteger(card.serial) && card.serial! > 0 ? card.serial! : 0
+      const callbackData = callbackOf(serial)
+      if (card?.key !== stop.key || card.rejected === true || card.expired === true) {
         if (stop.actionable !== true) return
         const name = deps.agentName()
         const text = accountScreenText(name && !name.includes('@') ? name : 'Your agent')
         nextTry = deps.now() + RETRY_MS
+        // a fresh card after an expired tap; a card the server refused is posted again as it was
+        const next = card?.key === stop.key && card.expired === true ? serial + 1 : serial
         // Persist intent before handing anything to the network. An id of zero and
         // no acknowledgement means reconcile, even after a crash or a lost reply.
-        const pending = { key: stop.key, id: 0, chat, digest: sha256Hex(text), settled: false, attemptedAt: deps.now() }
+        const pending: Receipt = { key: stop.key, id: 0, chat, digest: sha256Hex(text), settled: false, attemptedAt: deps.now(), ...(next ? { serial: next } : {}) }
         save(pending)
         let id
         try {
-          id = await deps.post(chat, text, { text: 'Copy and continue', callbackData })
+          id = await deps.post(chat, text, { text: 'Copy and continue', callbackData: callbackOf(next) })
         } catch (err) {
           if (neverConnected(err)) save({ ...pending, rejected: true })
           else deps.log('account screen: owner card delivery unconfirmed')
@@ -152,7 +166,21 @@ export function createAccountCardIntake(deps: {
           (payload.callbackData ?? payload.callback_data) !== callbackData ||
           (payload.callback_data != null && payload.callback_data !== callbackData) ||
           payload.skipped || payload.customText || payload.custom_text || payload.freeText || payload.free_text ||
-          !row.text || sha256Hex(row.text) !== card.digest || !Number.isFinite(age) || age < 0 || age > TAP_MAX_AGE_MS) return
+          !row.text || sha256Hex(row.text) !== card.digest || !Number.isFinite(age) || age < 0) return
+      // The owner's own tap on this very card, too old to act on now, or made before the screen it would
+      // act on stood: it never authorizes a key. Say so once, then post a fresh card (its own callback),
+      // or retire this one when the screen cannot be answered or enough cards were posted.
+      if (age > TAP_MAX_AGE_MS || Date.parse(row.answeredAt) < stop.validFrom) {
+        const again = stop.actionable === true && serial < MAX_ACCOUNT_REPOSTS
+        save(again ? { ...card, expired: true } : { ...card, settled: true, expired: true })
+        nextTry = 0
+        try {
+          await deps.notify(chat, again ? TAP_EXPIRED_REPOST : TAP_EXPIRED_RETIRED)
+        } catch {
+          deps.log('account screen: expired tap notice unconfirmed')
+        }
+        return
+      }
       // A login, session, owner chat or lock can change while the request is in flight.
       const current = readAccountStop(deps.fs, deps.dir)
       if (deps.ownerChat() !== chat || deps.claude() !== stop.claudePid || deps.login() !== login ||

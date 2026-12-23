@@ -110,7 +110,7 @@ public static class HoaiAccountConsole {
     int after = -1, top = -1;
     for (int i = 0; i < rows.Length; i++) {
       string row = rows[i].Trim();
-      if (System.Text.RegularExpressions.Regex.IsMatch(row, @"^[\u23f5\u25b6 ]*bypass permissions on(?: \(shift\+tab to cycle\))?$")) after = i + 1;
+      if (System.Text.RegularExpressions.Regex.IsMatch(row, @"^[\u23f5\u25b6 ]*bypass permissions on(?: \(shift\+tab to cycle\))?(?: \u00b7 \u2190 for agents)?$")) after = i + 1;
       if (!System.Text.RegularExpressions.Regex.IsMatch(row, @"^\u2500{10,}$")) continue;
       if (top >= 0 && top + 1 < i && row == rows[top].Trim() &&
           System.Text.RegularExpressions.Regex.IsMatch(rows[top + 1].Trim(), @"^[>\u276f](?: |$)")) after = i + 1;
@@ -119,15 +119,68 @@ public static class HoaiAccountConsole {
     return after < 0 ? null : String.Join("\n", rows, after, rows.Length - after);
   }
 
-  // A stale box under a new drawing cannot retire an offer. Match the
-  // same optional preceding prompts, reply, draft and rules as plainComposer.
+  // A stale box under a new drawing cannot retire an offer. The same rule as lib/account-screen.mjs
+  // plainComposer in recovery (round 5): the message box at the BOTTOM (its top rule, the prompt and
+  // any draft rows, the same bottom rule or hoai's live launch line over it, at most two footer rows),
+  // or a live footer alone under transcript; above it any transcript, but no row of another screen.
+  const string ForeignWords = @"This session belongs|Started as another|Copy this session|Logged in as|Exit Claude Code|Change login|Copy to \S+ and continue|don't ask again for|Continuing this conversation in a new account|Go Back|Do you want to (?:proceed|make this edit|create|allow|continue)|Trust this (?:folder|repository|directory|plugin)|Quick safety check|Accessing workspace|Resuming the full session|Select (?:model|login method)|Choose the text style|WARNING: (?:Loading development|Claude Code running)|Not logged in|\b(?:[Ee]nter|[Ee]sc|[Tt]ab|[Ss]pace|\u2191/?\u2193?|[Aa]rrow keys?) to (?:confirm|select|cancel|exit|go back|navigate|choose|toggle|continue|accept|submit)\b";
+  static readonly string[] KnownRows = {
+    "This session belongs to another account", "Started as another account", "Started as", "Logged in as", "Exit Claude Code", "Change login", "Copy to",
+    "Copy this session to", "Continuing this conversation in a new account shares its history, including the files that Claude read, with that account.",
+    "Continue", "Continue, and don't ask again for", "Go Back", "enter to confirm \u00b7 esc to exit", "enter to confirm \u00b7 esc to cancel", "Enter to confirm",
+    "Do you want to proceed?", "Trust this folder?", "Trust this repository?", "Select model", "Accessing workspace:",
+    "Quick safety check", "WARNING:", "Resuming the full session", "Select login method", "Choose the text style",
+  };
+  static bool Is(string text, string pattern) { return System.Text.RegularExpressions.Regex.IsMatch(text, pattern); }
+  public static bool ForeignRow(string row) {
+    if (Is(row, @"[\x00-\x08\x0b-\x1f\x7f\u2594]")) return true;
+    string text = System.Text.RegularExpressions.Regex.Replace(row.Trim(), @"\s+", " ");
+    if (text.Length == 0) return false;
+    if (Is(row, @"^[\p{L}\p{N}]")) return true;
+    string words = System.Text.RegularExpressions.Regex.Replace(text, @"^[\u276f>] ?", "");
+    if (Is(text, ForeignWords) || Is(words + " ", @"^(?:Started as|Logged in as|Copy to|Copy this session to|Continue, and don't|Continuing this) ")) return true;
+    if (words.Length > 0) foreach (string known in KnownRows) if (known.StartsWith(words, StringComparison.Ordinal)) return true;
+    return Is(row, @"^\s+\u276f") || Is(row, @"^\s*[\u276f>]\s*\d{1,2}\.\s");
+  }
+  static bool Rule(string row) { return Is(row, @"^(?:\u2500{8,}|\u2501{8,})$"); }
+  static bool Bypass(string row) { return Is(row, @"^[\u23f5\u25b6 ]*bypass permissions on(?: \(shift\+tab to cycle\))?(?: \u00b7 \u2190 for agents)?$"); }
+  public static bool ComposerFooter(string row) {
+    string t = row.Trim();
+    return t.Length == 0 || t == "? for shortcuts" || t == "paste again to expand" ||
+      Is(t, @"^\u23f8 manual mode on(?: \u00b7 \? for shortcuts(?: \u00b7 \u2190 for agents)?)?$") ||
+      Is(t, @"^[\u23f5\u25b6 ]*(?:bypass permissions|accept edits) on(?: \(shift\+tab to cycle\))?(?: \u00b7 \u2190 for agents)?$");
+  }
   public static bool ClearChat(string text) {
-    const string before = @"\A(?:> [^>\u276f\u2594\u2500\n]+\n\n>\n)?(?: *\u25cf [^>\u276f\u2594\u2500\n]+\n\n)?";
-    const string rule = @"(?<rule>\u2500{8,}|\u2501{8,})\n[>\u276f](?:[ \u00a0].+?(?:\n  [^ >\u276f\u2594\u2500\n].*)*)?\n\k<rule>";
-    const string live = @"[\u23f5\u25b6 ]*bypass permissions on(?: \(shift\+tab to cycle\))?";
-    const string footer = @" *(?:\? for shortcuts|paste again to expand|\u23f8 manual mode on(?: \u00b7 \? for shortcuts(?: \u00b7 \u2190 for agents)?)?|[\u23f5\u25b6 ]*accept edits on(?: \(shift\+tab to cycle\))?)";
-    return System.Text.RegularExpressions.Regex.IsMatch(text.Trim('\n'),
-      before + "(?:" + live + "|" + rule + @"(?:\n(?:" + live + "|" + footer + @"))?)\z");
+    System.Collections.Generic.List<string> rows = new System.Collections.Generic.List<string>();
+    foreach (string row in text.Split('\n')) rows.Add(row.TrimEnd());
+    while (rows.Count > 0 && rows[0].Length == 0) rows.RemoveAt(0);
+    while (rows.Count > 0 && rows[rows.Count - 1].Length == 0) rows.RemoveAt(rows.Count - 1);
+    if (rows.Count == 0) return false;
+    if (Bypass(rows[rows.Count - 1].Trim())) {
+      bool transcript = true;
+      for (int i = 0; i < rows.Count - 1; i++) if (ForeignRow(rows[i]) || Rule(rows[i].Trim())) transcript = false;
+      if (transcript) return true;
+    }
+    int end = rows.Count;
+    System.Collections.Generic.List<string> footer = new System.Collections.Generic.List<string>();
+    while (end > 0 && ComposerFooter(rows[end - 1]) && rows.Count - end < 3) {
+      end--;
+      if (rows[end].Trim().Length > 0) footer.Insert(0, rows[end].Trim());
+    }
+    if (footer.Count == 0 && end < rows.Count) return false;
+    if (footer.Count > 2 || (footer.Count == 2 && footer[0] != "paste again to expand")) return false;
+    if (end < 3) return false;
+    string bottom = rows[end - 1];
+    int p = end - 2;
+    while (p > 0 && Is(rows[p], @"^  [^ \u276f>\u2594\u2500]")) p--;
+    System.Text.RegularExpressions.Match prompt = System.Text.RegularExpressions.Regex.Match(rows[p], @"^[>\u276f](?:[ \u00a0](.*))?$");
+    int top = p - 1;
+    if (!prompt.Success || top < 0 || !Rule(rows[top])) return false;
+    if (p < end - 2 && prompt.Groups[1].Value.Length == 0) return false;
+    System.Text.RegularExpressions.Match launch = System.Text.RegularExpressions.Regex.Match(bottom, @"^\[hoai\] launch: outcome=live [^\u2500\u2501]+?([\u2500\u2501]+)$");
+    if (bottom != rows[top] && !(launch.Success && launch.Groups[1].Value[0] == rows[top][0] && bottom.Length == rows[top].Length)) return false;
+    for (int i = 0; i < top; i++) if (ForeignRow(rows[i])) return false;
+    return true;
   }
 
   public static string Sha256Hex(string text) {

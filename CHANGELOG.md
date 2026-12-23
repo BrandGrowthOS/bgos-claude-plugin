@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.76
+
+Copy and continue, automatic typing and the recovery check now recognize a real agent's screen at any width, with the conversation above it, so a tap ends with the agent back in chat. Any other question or menu on the screen still stops them. The startup trust question is answered at 80, 100, 120 and 200 columns.
+
+If your tap on the account card arrives too late to use safely, nothing is copied: the Helper tells you so and posts a fresh card, or tells you to finish in the agent window.
+
 ## 0.92.75
 
 Copy and continue now checks the conversation and the full account menu before acting on your answer. A partial redraw pauses the existing card. A new conversation or a return to chat ends the old approval. If the Helper cannot verify the screen, finish in the agent window.

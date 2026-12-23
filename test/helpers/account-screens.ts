@@ -15,59 +15,88 @@ export const LOGIN_C = 'owner-c@example.com'
 type Paint = { screen: string; down?: string[]; up?: string[] }
 const recorded = (JSON.parse(readFileSync(new URL('../fixtures/gate-paints.json', import.meta.url), 'utf8')) as { paints: Record<string, Paint> }).paints
 
-/** The rows a terminal of 120 by 29 shows after these bytes: the moves and erases the recording uses. */
-function shown(bytes: string): string {
-  const rows = Array.from({ length: 29 }, () => Array<string>(120).fill(' '))
+/**
+ * The rows a terminal of `width` by `height` shows after these bytes, each without its blank end (as
+ * `tmux capture-pane -p` gives them): the moves and erases the recordings use. A row that fills up wraps.
+ */
+export function shown(bytes: string, width = 120, height = 29): string {
+  const rows = Array.from({ length: height }, () => Array<string>(width).fill(' '))
   let row = 0
   let col = 0
-  for (const token of bytes.match(/\x1b\[[0-9;?<>]*[@-~]|\x1b\([A-Z]|[\r\n\x0f]|[^\x1b\r\n\x0f]+/g) ?? []) {
-    const move = /^\x1b\[([0-9;]*)([A-Z])$/.exec(token)
+  const scroll = () => {
+    while (row >= height) {
+      rows.shift()
+      rows.push(Array<string>(width).fill(' '))
+      row--
+    }
+  }
+  for (const token of bytes.match(/\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Z0-9]|\x1b[=>78]|[\r\n\x0f\x07\x08]|[^\x1b\r\n\x0f\x07\x08]+/g) ?? []) {
+    const move = /^\x1b\[([0-9;]*)([A-Za-z])$/.exec(token)
     const n = Number(move?.[1]?.split(';')[0] || '1')
+    const m = Number(move?.[1]?.split(';')[0] || '0')
     if (move?.[2] === 'H') [row, col] = [n - 1, Number(move[1]!.split(';')[1] || '1') - 1]
     else if (move?.[2] === 'G') col = n - 1
-    else if (move?.[2] === 'A') row -= n
-    else if (move?.[2] === 'B') row += n
-    else if (move?.[2] === 'C') col += n
-    else if (move?.[2] === 'K') rows[row]!.fill(' ', col)
-    else if (token === '\r') col = 0
-    else if (token === '\n') row += 1
-    else if (token[0]! >= ' ') for (const cell of token) rows[row]![col++] = cell
+    else if (move?.[2] === 'A') row = Math.max(0, row - n)
+    else if (move?.[2] === 'B') row = Math.min(height - 1, row + n)
+    else if (move?.[2] === 'C') col = Math.min(width - 1, col + n)
+    else if (move?.[2] === 'D') col = Math.max(0, col - n)
+    else if (move?.[2] === 'K') m === 2 ? rows[row]!.fill(' ') : m === 1 ? rows[row]!.fill(' ', 0, col + 1) : rows[row]!.fill(' ', col)
+    else if (move?.[2] === 'J') {
+      if (m === 0) { rows[row]!.fill(' ', col); for (let r = row + 1; r < height; r++) rows[r]!.fill(' ') }
+      else if (m >= 2) for (const cells of rows) cells.fill(' ')
+    } else if (token === '\r') col = 0
+    else if (token === '\n') { row += 1; scroll() }
+    else if (token === '\x08') col = Math.max(0, col - 1)
+    else if (token[0]! >= ' ') for (const cell of token) {
+      if (col >= width) { col = 0; row += 1; scroll() }
+      rows[row]![col++] = cell
+    }
   }
   return rows.map((cells) => cells.join('').trimEnd()).join('\n')
 }
 
 /**
- * The recorded session, look by look, as a pane or a console shows it: the account screen as it opens,
- * after each of the two Downs, the confirm screen painted over it, and that one after its Up.
+ * What a tmux read of an agent's pane ends with (lib/account-keys.mjs tmuxAccountCaptureArgs): the pane's
+ * width, which the capture itself leaves out. The recording was made 120 columns wide.
+ */
+export const WIDTH = 120
+export const widthRow = (width = WIDTH) => `hoai-pane-width:${width}`
+
+/**
+ * The recorded session, look by look, as a pane shows it: the account screen as it opens, after each of
+ * the two Downs, the confirm screen painted over it, and that one after its Up, each read with its width.
  */
 export const RECORDED_LOGIN = 'owner-b-long@example.com'
 export function recordedLooks(): string[] {
   const account = recorded['account-2.1.352']!
   const confirm = recorded['copy-confirm-2.1.352']!
   const parts = [account.screen, ...account.down!, confirm.screen, ...confirm.up!]
-  return parts.map((_, i) => shown(parts.slice(0, i + 1).join('')))
+  return parts.map((_, i) => shown(parts.slice(0, i + 1).join('')) + '\n' + widthRow())
 }
 
 type ScreenOpts = { at?: number; marker?: string; options?: string[]; numbered?: boolean; footer?: string | null; above?: string[]; below?: string[] }
 
-/** What a running agent's screen shows above the heading: the message that brought it up, with its own marker. */
-export const ABOVE = ['✻ Worked for 40m 6s · done 2:24 PM', '', '❯ Next step, yours: read the report and', '  send me the two numbers', '▔'.repeat(60)]
+/**
+ * What a running agent's screen shows above the heading: the message that brought it up, with its own
+ * marker, and the menu's rule, as wide as the pane (round 4 drew it 60 cells, which no real pane of 120 does).
+ */
+export const ABOVE = ['✻ Worked for 40m 6s · done 2:24 PM', '', '❯ Next step, yours: read the report and', '  send me the two numbers', '▔'.repeat(WIDTH)]
 
 function menu(head: string[], options: string[], opts: ScreenOpts): string {
   const { at = 0, marker = '❯', numbered = false, footer = 'enter to confirm · esc to exit', below = [] } = opts
   // A console that shows the marker as ">" shows it so on the message above, too.
   const above = opts.above ?? ABOVE.map((row) => row.replace('❯', marker))
   const rows = options.map((option, i) => `  ${i === at ? marker : ' '} ${numbered ? `${i + 1}. ` : ''}${option}`)
-  return [...above, ...head.map((row) => (row ? `  ${row}` : '')), '', ...rows, ...(footer === null ? [] : ['', '', `  ${footer}`]), ...below].join('\n')
+  return [...above, ...head.map((row) => (row ? `  ${row}` : '')), '', ...rows, ...(footer === null ? [] : ['', '', `  ${footer}`]), ...below, widthRow()].join('\n')
 }
 
 /**
  * What a running agent's Windows console shows: the marker is a plain ">" (seen on one), on the chat
  * and on the message box above the menu as well. What becomes of the arrow in the last row and of the
- * dot in the footer was not seen there, so `glyph` stands for both.
+ * dot in the footer was not seen there, so `glyph` stands for both. A console read carries no width row.
  */
 export function windowsScreen(text: string, glyph = '?'): string {
-  return text.replace(/❯/g, '>').replace(/[→·]/g, glyph).replace(/▔/g, ' ').replace(/^/, '> an older message\n\n> \n')
+  return text.replace(/\n?hoai-pane-width:\d+\s*$/, '').replace(/❯/g, '>').replace(/[→·]/g, glyph).replace(/▔/g, ' ').replace(/^/, '> an older message\n\n> \n')
 }
 
 export const accountOptions = (copyTo = LOGIN_B, from = LOGIN_A) => ['Exit Claude Code', 'Change login', `Copy to ${copyTo} and continue`, `Continue, and don't ask again for ${from} → ${copyTo}`]

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { createAccountCardIntake, findAccountCardRow } from '../lib/account-card.ts'
+import { MAX_ACCOUNT_REPOSTS, TAP_EXPIRED_REPOST, TAP_EXPIRED_RETIRED, createAccountCardIntake, findAccountCardRow } from '../lib/account-card.ts'
 import { loginToken } from '../lib/watcher-account.mjs'
 import { LOGIN_B, LOGIN_C } from './helpers/account-screens.ts'
 import { memoryFs } from './helpers/memory-fs.ts'
@@ -305,4 +305,98 @@ test('round 4 a session change during the answer lookup invalidates the tap befo
   h.state.onRead = () => update('b'.repeat(32))
   await card.tick()
   assert.deepEqual(h.copies, [])
+})
+
+test('round 5 C1: a stop of an older session generation, or another conversation, gets no card', async () => {
+  for (const over of [{ sessionGeneration: 'b'.repeat(32) }, { sessionId: '1f6a3c2e-1b4d-4e8f-9a7b-5c6d7e8f9a0b' }]) {
+    const h = rig()
+    const path = '/agent/account-stop.json'
+    h.fs.writeFile(path, JSON.stringify({ ...JSON.parse(h.fs.readFile(path)!), ...over }))
+    for (let i = 0; i < 3; i++) {
+      await h.intake().tick()
+      h.advance()
+    }
+    assert.deepEqual([h.posts.length, h.state.attempts, h.copies], [0, 0, []], JSON.stringify(over))
+  }
+  // the control: the stop of this session gets its card
+  const h = rig()
+  await h.intake().tick()
+  assert.equal(h.posts.length, 1)
+})
+
+// -- round 5 (ACCTSCREEN5, S1): a tap that expired is told, and the card is posted again or retired ---------
+
+test('round 5 S1: the owner\'s tap read too late copies nothing, says so once, and a fresh card with its own callback takes the next tap', async () => {
+  const h = rig()
+  const card = h.intake()
+  await card.tick()
+  h.state.answer = h.answer()
+  h.advance()
+  h.advance() // 122 s after the tap: more than the 90 s a tap stays good
+  await card.tick()
+  assert.deepEqual(h.copies, [])
+  assert.deepEqual(h.notices, [TAP_EXPIRED_REPOST])
+  await card.tick()
+  await h.intake().tick()
+  assert.equal(h.posts.length, 2, 'one fresh card, after a restart too')
+  assert.equal(h.posts[1]!.button.callbackData, `login:copy:${'a'.repeat(32)}:1`)
+  assert.notEqual(h.posts[1]!.button.callbackData, h.posts[0]!.button.callbackData)
+  assert.equal(h.notices.length, 1, 'told once')
+  // the old card's callback on the new row grants nothing; the new card's own tap does
+  h.state.answer = { ...h.answer(), answerPayload: { answeredByUserId: '7', callbackData: h.posts[0]!.button.callbackData } }
+  await card.tick()
+  assert.deepEqual(h.copies, [])
+  h.advance() // the next poll
+  h.state.answer = h.answer()
+  await card.tick()
+  assert.deepEqual(h.copies, ['a'.repeat(32)])
+  assert.doesNotMatch(h.notices.join(' '), /@|owner-b/)
+})
+
+test('round 5 S1: a tap made before the screen it would act on stood is told and reposted, never used', async () => {
+  const h = rig()
+  const card = h.intake()
+  await card.tick()
+  h.state.answer = h.answer()
+  const path = '/agent/account-stop.json'
+  h.fs.writeFile(path, JSON.stringify({ ...JSON.parse(h.fs.readFile(path)!), validFrom: Date.parse(h.state.answer.answeredAt) + 1 }))
+  await card.tick()
+  assert.deepEqual([h.copies, h.notices], [[], [TAP_EXPIRED_REPOST]])
+  await card.tick()
+  assert.equal(h.posts.length, 2)
+})
+
+test('round 5 S1: after the reposts allowed, or on a screen that cannot be answered, the card is retired with the window instructions', async () => {
+  const h = rig()
+  const card = h.intake()
+  await card.tick()
+  for (let i = 0; i <= MAX_ACCOUNT_REPOSTS; i++) {
+    h.state.answer = h.answer()
+    h.advance()
+    h.advance()
+    await card.tick()
+    await card.tick()
+  }
+  assert.equal(h.posts.length, MAX_ACCOUNT_REPOSTS + 1)
+  assert.deepEqual(h.notices, [...Array(MAX_ACCOUNT_REPOSTS).fill(TAP_EXPIRED_REPOST), TAP_EXPIRED_RETIRED])
+  for (let i = 0; i < 5; i++) {
+    h.advance()
+    await card.tick()
+    await h.intake().tick()
+  }
+  assert.equal(h.posts.length, MAX_ACCOUNT_REPOSTS + 1, 'retired: no more cards')
+  assert.equal(h.notices.length, MAX_ACCOUNT_REPOSTS + 1)
+  assert.deepEqual(h.copies, [])
+  // a stop that can no longer be answered retires at once
+  const g = rig()
+  const other = g.intake()
+  await other.tick()
+  g.state.answer = g.answer()
+  g.fs.writeFile(path(), JSON.stringify({ ...JSON.parse(g.fs.readFile(path())!), actionable: false }))
+  g.advance()
+  g.advance()
+  await other.tick()
+  await other.tick()
+  assert.deepEqual([g.posts.length, g.notices, g.copies], [1, [TAP_EXPIRED_RETIRED], []])
+  function path() { return '/agent/account-stop.json' }
 })

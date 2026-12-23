@@ -796,34 +796,101 @@ proc hoai_shown_live {raw new} {
   lassign [hoai_shown $raw] up rows
   return [expr {$up eq "live" || ($up eq "" && ![llength $rows] && [hoai_is_live $new])}]
 }
+# THE WIDTH (ACCTSCREEN5, B4). Claude Code draws its screens as wide as its terminal: the rule over a
+# question is one cell per column, a long path goes into a box of as many rows as it needs, and every
+# paragraph is wrapped again. Recorded on 2.1.353 at 80, 100, 120 and 200 columns
+# (test/fixtures/trust-widths-2.1.353.json), and at 80 when its terminal has no size (a launch with no
+# terminal: launchd, a pipe), which is how an unattended lane starts. `hoai_cols`, when set, is the
+# width; else the spawned terminal's own, read when asked; 80 when it has none.
+proc hoai_width {} {
+  global hoai_cols spawn_out
+  if {[info exists hoai_cols] && [string is integer -strict $hoai_cols] && $hoai_cols > 0} { return $hoai_cols }
+  if {[info exists spawn_out(slave,name)] &&
+      ![catch {exec stty size < $spawn_out(slave,name)} size] && [regexp {^[0-9]+ ([0-9]+)$} [string trim $size] -> cols] && $cols > 0} {
+    return $cols
+  }
+  return 80
+}
+# How many rows, from the first, read exactly `text` (0 when they read as anything else): a paragraph
+# wrapped on its words, or inside a word longer than a row.
+proc hoai_text_rows {rows text} {
+  set read ""
+  set n 0
+  foreach row $rows {
+    if {$n == 0} {
+      set read $row
+    } elseif {[string first "$read $row" $text] == 0} {
+      append read " $row"
+    } else {
+      append read $row
+    }
+    incr n
+    if {$read eq $text} { return $n }
+    if {[string first $read $text] != 0} { return 0 }
+  }
+  return 0
+}
+# How many rows, from the first, hold one absolute path: a plain row, or the rows of its box (U+2502 and a space each,
+# the path broken anywhere). 0 when they do not.
+proc hoai_path_rows {rows} {
+  if {[regexp {^/[^>\u276f\u2502]+$} [lindex $rows 0]]} { return 1 }
+  set path ""
+  set n 0
+  foreach row $rows {
+    if {![regexp {^\u2502 (.+)$} $row -> part]} { break }
+    append path $part
+    incr n
+  }
+  return [expr {$n && [regexp {^/[^>\u276f\u2502]+$} $path] ? $n : 0}]
+}
 # Each template consumes the entire visible gate. Only the absolute paths
-# and the channel identifier vary within a recorded layout.
+# and the channel identifier vary within a recorded layout; the rule is as wide as the terminal, and
+# the words are read whole however its width wrapped them.
 proc hoai_trust_option {rows} {
   set short "Quick safety check: Is this a project you trust?"
   if {$rows eq [list $short] || $rows eq [list "Accessing workspace:" $short]} { return "Yes, I trust this folder" }
-  if {![regexp {^\u2500{100}$} [lindex $rows 0]] || ![regexp {^/[^>\u276f]+$} [lindex $rows 2]]} { return "" }
+  if {[lindex $rows 0] ne [string repeat "\u2500" [hoai_width]]} { return "" }
   set heading [lindex $rows 1]
-  set body [lrange $rows 3 end]
+  set n [hoai_path_rows [lrange $rows 2 end]]
+  if {!$n} { return "" }
+  set body [lrange $rows [expr {2 + $n}] end]
   set files "Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions"
-  if {$heading eq "Trust this folder?" && $body eq [list $files]} { return "Yes, I trust this folder" }
-  if {$heading eq "Trust this repository?" && $body eq [list $files]} { return "Yes, I trust this repository" }
-  if {$heading eq "Trust this repository and your home folder?" && [llength $body] == 2 &&
-      [regexp {^Opened from /[^>\u276f]+$} [lindex $body 0]] && [lindex $body 1] eq $files} {
-    return "Yes, I trust this repository and my home folder"
+  set whole [expr {[llength $body] && [hoai_text_rows $body $files] == [llength $body]}]
+  if {$heading eq "Trust this folder?" && $whole} { return "Yes, I trust this folder" }
+  if {$heading eq "Trust this repository?" && $whole} { return "Yes, I trust this repository" }
+  if {$heading eq "Trust this repository and your home folder?"} {
+    # "Opened from <path>" on one row or more, then the files paragraph to the end
+    for {set k 1} {$k < [llength $body]} {incr k} {
+      set rest [lrange $body $k end]
+      if {[hoai_text_rows $rest $files] != [llength $rest]} { continue }
+      set opened [lindex $body 0]
+      foreach row [lrange $body 1 [expr {$k - 1}]] { append opened $row }
+      if {[regexp {^Opened from /[^>\u276f\u2502]+$} $opened]} { return "Yes, I trust this repository and my home folder" }
+      return ""
+    }
+    return ""
   }
-  if {$heading ne "Accessing workspace:" || [lrange $body 0 5] ne [list \
+  if {$heading ne "Accessing workspace:"} { return "" }
+  set quick [join [list \
       "Quick safety check: Is this a project you created or one you trust? (Like your own code, a" \
       "well-known open source project, or work from your team). If not, take a moment to review what's in" \
       "this folder first." "Claude Code'll be able to read, edit, and execute files here." \
       "Files here can run code and change settings without asking." \
-      "Security guide: https://code.claude.com/docs/en/security"]} { return "" }
-  if {[llength $body] == 6} { return "Yes, I trust this folder" }
-  if {[llength $body] != 10 || [lindex $body 6] ne "This folder is part of the repository at:" ||
-      ![regexp {^(?:\u2502 )?/[^>\u276f]+$} [lindex $body 7]]} { return "" }
-  set rest [lrange $body 8 end]
-  if {$rest eq [list "Saying yes trusts that whole repository, including anything added there later, and its settings" "can run commands."] ||
-      $rest eq [list "This repository holds your home folder. Saying yes trusts every folder in it, including anything" "added later, but not other repositories. This repository's settings can run commands."]} {
-    return "Yes, I trust this folder and its repository"
+      "Security guide: https://code.claude.com/docs/en/security"] " "]
+  set n [hoai_text_rows $body $quick]
+  if {!$n} { return "" }
+  if {$n == [llength $body]} { return "Yes, I trust this folder" }
+  set body [lrange $body $n end]
+  set n [hoai_text_rows $body "This folder is part of the repository at:"]
+  if {!$n} { return "" }
+  set body [lrange $body $n end]
+  set n [hoai_path_rows $body]
+  if {!$n} { return "" }
+  set rest [lrange $body $n end]
+  foreach words [list \
+      "Saying yes trusts that whole repository, including anything added there later, and its settings can run commands." \
+      "This repository holds your home folder. Saying yes trusts every folder in it, including anything added later, but not other repositories. This repository's settings can run commands."] {
+    if {[llength $rest] && [hoai_text_rows $rest $words] == [llength $rest]} { return "Yes, I trust this folder and its repository" }
   }
   return ""
 }
@@ -855,11 +922,14 @@ proc hoai_gate_frame {gate raw {initial 0}} {
   switch -- $gate {
     channels {
       if {[lindex $head 0] ne "WARNING: Loading development channels"} { return {} }
+      # its three paragraphs, read whole at any width (2.1.341 drew them on three rows at 200 columns)
+      set words [lrange $head 1 end]
+      set n [hoai_text_rows $words "--dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet."]
+      set words [lrange $words $n end]
+      set m [expr {$n ? [hoai_text_rows $words "Please use --channels to run a list of approved channels."] : 0}]
+      set words [lrange $words $m end]
       if {[lrange $head 1 end] ne [list "is for local channel development only."] &&
-          !([llength $head] == 4 &&
-            [lindex $head 1] eq "--dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet." &&
-            [lindex $head 2] eq "Please use --channels to run a list of approved channels." &&
-            [regexp {^Channels: server:[A-Za-z0-9_.-]+$} [lindex $head 3]])} { return {} }
+          !($m && [llength $words] == 1 && [regexp {^Channels: server:[A-Za-z0-9_.-]+$} [lindex $words 0]])} { return {} }
       set choices [list "I am using this for local development" "Exit"]
     }
     trust {
@@ -868,11 +938,11 @@ proc hoai_gate_frame {gate raw {initial 0}} {
       set choices [list "No, exit" $yes]
     }
     bypass {
-      if {$head ne [list "WARNING: Claude Code running in Bypass Permissions mode"]} { return {} }
+      if {![llength $head] || [hoai_text_rows $head "WARNING: Claude Code running in Bypass Permissions mode"] != [llength $head]} { return {} }
       set choices [list "No, exit" "Yes, I accept"]
     }
     resume {
-      if {$head ne [list "Resuming the full session will consume a substantial portion. We recommend resuming from a summary."]} { return {} }
+      if {![llength $head] || [hoai_text_rows $head "Resuming the full session will consume a substantial portion. We recommend resuming from a summary."] != [llength $head]} { return {} }
       set choices [list "Resume from summary (recommended)" "Resume full session as-is"]
     }
     default { return {} }

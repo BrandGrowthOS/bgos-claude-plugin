@@ -38,6 +38,8 @@ import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 import { seatToken } from './helpers/claude-auth-status.ts'
 import { accountScreen, confirmScreen, CHAT, LOGIN_B } from './helpers/account-screens.ts'
+import { tmuxAccountCaptureArgs } from '../lib/account-keys.mjs'
+import { tmuxCaptureArgs } from '../lib/limit-keys.mjs'
 
 const HOME = '/home/person'
 const USER = 'person'
@@ -501,7 +503,9 @@ for (const [name, pane, expected] of [
     await runWatcher(run.deps as any)
     const terminal = terminalOf(backend)
     assert.deepEqual(terminal.findings.map((f: any) => [f.cause, f.target]), expected ? [['account_screen', '912']] : [])
-    assert.deepEqual(tmux, [['-L', SOCKET, 'capture-pane', '-p', '-t', `=${SOCKET}:`]])
+    // One read of the pane and its width (round 5: the menu's rule is measured against it), nothing sent.
+    assert.deepEqual(tmux, [tmuxAccountCaptureArgs(SOCKET)])
+    assert.deepEqual(tmuxAccountCaptureArgs(SOCKET), ['-L', SOCKET, 'capture-pane', '-p', '-t', `=${SOCKET}:`, ';', 'display-message', '-p', '-t', `=${SOCKET}:`, 'hoai-pane-width:#{pane_width}'])
     assert.equal(fs.files.has(`${STATE_DIR}/account-stop.json`), !!expected)
     if (expected) {
       assert.match(terminal.findings[0].detail, expected)
@@ -569,7 +573,8 @@ test('a usage limit with usage back (the login changed after it): the checkup pr
   assert.equal(fake.state.entered, 1, 'exactly one Enter')
   for (const args of fake.tmux) {
     const verb = args[2]
-    if (verb === 'capture-pane') assert.deepEqual(args, ['-L', SOCKET, 'capture-pane', '-p', '-t', `=${SOCKET}:`])
+    // the account check's read (the pane and its width) or the limit's own read; the one key
+    if (verb === 'capture-pane') assert.ok([tmuxAccountCaptureArgs(SOCKET), tmuxCaptureArgs(SOCKET)].some((read) => JSON.stringify(read) === JSON.stringify(args)), JSON.stringify(args))
     else assert.deepEqual(args, ['-L', SOCKET, 'send-keys', '-t', `=${SOCKET}:`, 'Enter'])
   }
   assert.equal(restartRequested(fs), false, 'a usage limit is never restarted')
@@ -597,7 +602,7 @@ test('a usage limit with usage back but a corrupt Enter record: the checkup neve
   assert.equal(terminal.state, 'done')
   assert.deepEqual(terminal.actions.map((a: any) => [a.cause, a.did, a.outcome]), [['usage_limit', 'free_limit', 'skipped']])
   assert.equal(fake.state.entered, 0, 'no Enter on a record that cannot be read')
-  assert.deepEqual(fake.tmux, [['-L', SOCKET, 'capture-pane', '-p', '-t', `=${SOCKET}:`]], 'only the read-only check for consent')
+  assert.deepEqual(fake.tmux, [tmuxAccountCaptureArgs(SOCKET)], 'only the read-only check for consent')
   assert.equal(fs.readFile(`${watchFile}.lost`), torn, 'the bad copy is kept for a person')
   assert.equal(restartRequested(fs), false)
   assertDtoShape(backend.progress('chk-1'))
@@ -618,7 +623,7 @@ test('a usage limit still in force: the checkup reports it without pressing the 
   await runWatcher(run.deps as any)
   const terminal = terminalOf(backend)
   assert.deepEqual(terminal.actions.map((a: any) => [a.cause, a.did, a.outcome]), [['usage_limit', 'report', 'not_fixed']])
-  assert.deepEqual(fake.tmux, [['-L', SOCKET, 'capture-pane', '-p', '-t', `=${SOCKET}:`]], 'only the read-only check for consent')
+  assert.deepEqual(fake.tmux, [tmuxAccountCaptureArgs(SOCKET)], 'only the read-only check for consent')
   assertDtoShape(backend.progress('chk-1'))
 })
 

@@ -4,11 +4,15 @@
  *
  * Run: npx tsx --test test/win32-account-screen.test.ts
  */
-import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { ACCOUNT_HEAD, COPY_HEAD } from '../lib/account-screen.mjs'
+import { ACCOUNT_HEAD, COPY_HEAD, recoveredChat } from '../lib/account-screen.mjs'
+import { CHAT, shown } from './helpers/account-screens.ts'
+import { scratchDir } from './helpers/scratch-dirs.ts'
 
 const bytes = () => readFileSync(new URL('../bin/win32-account-screen.ps1', import.meta.url))
 const source = () => bytes().toString('utf8')
@@ -137,4 +141,50 @@ test('the exits it documents are the ones the module reads', () => {
   assert.doesNotMatch(keys, /\[3, 'not_sent'\]/)
   // 8: the claude was not the one at the check right before the key, and nothing was written.
   assert.match(keys, /\[8, 'gone'\]/)
+})
+
+// Round 5 (ACCTSCREEN5, B2 on Windows): the helper's ClearChat is the console's recovery rule, so it must
+// say what lib/account-screen.mjs recoveredChat says on every recorded pane and every refusal. Its C# is
+// compiled and run by PowerShell wherever one is installed (pwsh on a Mac or Linux, powershell.exe on
+// Windows); no console is touched, only the pure function.
+const powershell = ['pwsh', 'powershell.exe'].find((cmd) => spawnSync(cmd, ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], { stdio: 'ignore' }).status === 0)
+test('round 5 B2: the console helper\'s ClearChat agrees with recoveredChat on the recorded live panes, with any transcript, and on every foreign row', { skip: powershell ? false : 'no PowerShell here', timeout: 120_000 }, () => {
+  const plain = (text: string) => text.replace(/\x1b\[[0-9;:]*m/g, '')
+  const fixture = (path: string) => readFileSync(new URL(`./fixtures/${path}`, import.meta.url), 'utf8')
+  const dir310 = new URL('./fixtures/claude-2.1.310-composer/', import.meta.url)
+  const trust = JSON.parse(fixture('trust-widths-2.1.353.json')).paints['trust-80-2.1.353']
+  const live = [
+    ...readdirSync(dir310).filter((f) => f.endsWith('.ansi')).map((f) => plain(readFileSync(new URL(f, dir310), 'utf8'))),
+    plain(fixture('claude-2.1.319-composer/pane.ansi')),
+    shown(trust.screen + trust.down.join('') + trust.live, 80, 30),
+    CHAT,
+    CHAT.replace('❯ ', '❯ typing\n  second line'),
+    '  ● Back.\n\n  ⏵⏵ bypass permissions on (shift+tab to cycle)',
+  ]
+  const above = (pane: string, rows: string[]) => [...rows, '', pane].join('\n')
+  const panes = [
+    ...live,
+    ...live.map((pane) => above(pane, ['❯ Read the brief first, then the two reports, and', '  tell me which one', '', '● Two things.', '  ⎿  Read 3 files'])),
+    ...['▔', 'This sess', '  Copy this session to owner-b@example.com?', '  ❯ 1. Yes', '  enter to confirm · esc to cancel', 'unrecognized', '中', 'Continue'].flatMap((row) => live.slice(-6).map((pane) => above(pane, [row]))),
+    '   ', CHAT + '\n> Continue', CHAT + '\nThis session belongs to\nanother account', '  ● Copying the session...',
+  ]
+  const want = panes.map((pane) => (recoveredChat(pane) ? '1' : '0'))
+  assert.ok(want.filter((w) => w === '1').length >= 2 * live.length && want.includes('0'), 'both answers are asked for')
+  const script = source()
+  const src = script.slice(script.indexOf("$src = @'\n") + 9, script.indexOf("\n'@\n"))
+  assert.match(src, /public static bool ClearChat\(string text\)/)
+  const dir = scratchDir('hoai-clearchat-')
+  writeFileSync(join(dir, 'panes.txt'), panes.map((pane) => Buffer.from(pane, 'utf8').toString('base64')).join('\n'))
+  writeFileSync(join(dir, 'clear.ps1'), [
+    `$src = @'\n${src}\n'@`,
+    'Add-Type -TypeDefinition $src -ErrorAction Stop',
+    'foreach ($line in [IO.File]::ReadAllLines($args[0])) {',
+    '  $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line))',
+    "  if ([HoaiAccountConsole]::ClearChat($text)) { '1' } else { '0' }",
+    '}',
+  ].join('\n'))
+  const run = spawnSync(powershell!, ['-NoProfile', '-NonInteractive', '-File', join(dir, 'clear.ps1'), join(dir, 'panes.txt')], { encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stderr)
+  const got = run.stdout.split(/\r?\n/).filter(Boolean)
+  assert.deepEqual(got.map((g, i) => `${i}:${g}`), want.map((w, i) => `${i}:${w}`))
 })

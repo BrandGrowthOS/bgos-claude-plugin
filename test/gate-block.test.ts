@@ -189,7 +189,9 @@ const GATES = {
   'trust-reset':      { head: 'Accessing workspace:\\r\\n Quick safety check: Is this a project you trust?', opts: ['No, exit', 'Yes, I trust this folder'], want: 1 },
   'trust-no-repaint': { head: 'Accessing workspace:\\r\\n Quick safety check: Is this a project you trust?', opts: ['No, exit', 'Yes, I trust this folder'], want: 1 },
   'bypass-no-first':  { head: 'WARNING: Claude Code running in Bypass Permissions mode', opts: ['No, exit', 'Yes, I accept'], want: 1 },
-  'channels':         { head: 'WARNING: Loading development channels\\r\\n is for local channel development only.', opts: ['1. I am using this for local development', '2. Exit'], want: 0 },
+  // round 5 G4: the bypass words with an option that is not one of its two: the right words to press, wrong labels
+  'bypass-unknown-no':  { head: 'WARNING: Claude Code running in Bypass Permissions mode', opts: ['Delete this folder and exit', 'Yes, I accept'], want: -1 },
+  'bypass-extra-yes':   { head: 'WARNING: Claude Code running in Bypass Permissions mode', opts: ['No, exit', 'Yes, I accept and delete this folder'], want: -1 },  'channels':         { head: 'WARNING: Loading development channels\\r\\n is for local channel development only.', opts: ['1. I am using this for local development', '2. Exit'], want: 0 },
   'channels-flipped': { head: 'WARNING: Loading development channels\\r\\n is for local channel development only.', opts: ['1. Exit', '2. I am using this for local development'], want: 1 },
   'trust-twice':      { head: 'Accessing workspace:\\r\\n Quick safety check: Is this a project you trust?', opts: ['No, exit', 'Yes, I trust this folder'], want: 1 },
   'decline-reworded': { head: 'Quick safety check: Is this a project you trust?', opts: ['No, leave', 'Yes, I trust this folder'], want: -1 },
@@ -325,7 +327,9 @@ function runBlock(
     login,
     saved = false,
     signedOutWait = 3,
-  }: { recordsKeys?: boolean; login?: string; saved?: boolean; signedOutWait?: number | null } = {},
+    cols = 100,
+    paints = paintsPath,
+  }: { recordsKeys?: boolean; login?: string; saved?: boolean; signedOutWait?: number | null; cols?: number | null; paints?: string } = {},
 ): Promise<{ outcome: string; answered: string; screen: string; keys: string }> {
   const dir = scratchDir('hoai-gate-')
   const sim = join(dir, 'sim.cjs')
@@ -341,7 +345,11 @@ function runBlock(
     harness,
     [
       'log_user 0',
-      `spawn {${process.execPath}} {${sim}} {${mode}} {${keyFile}} {${paintsPath}}`,
+      // The terminal the recorded screens were drawn in: 100 columns (round 5, B4). The gate reads the
+      // width off the spawned terminal, as a real launch does; null: no size at all (a launch with no
+      // terminal, where expect's own pty is 0 by 0 and Claude Code draws at 80).
+      ...(cols === null ? [] : [`set stty_init "rows 30 columns ${cols}"`]),
+      `spawn {${process.execPath}} {${sim}} {${mode}} {${keyFile}} {${paints}}`,
       // what the supervised launch sets from the agent's own .claude.json (bin/hoai-core.mjs)
       ...(login === undefined ? [] : [`set hoai_login_email {${login}}`]),
       ...(saved ? ['set hoai_saved_account 1'] : []),
@@ -1056,6 +1064,8 @@ function runInPty(
     harness,
     [
       'log_user 0',
+      // the terminal the recorded screens were drawn in (round 5, B4), as in runBlock
+      'set stty_init "rows 30 columns 100"',
       `spawn {${process.execPath}} {${sim}} {${mode}} {${keyFile}} {${paintsPath}} {${pidFile}}`,
       // a person's own hoai gives the signed out notice 3 s (bin/hoai-core.mjs); these simulators end at 20 s
       `set hoai_signed_out_wait ${signedOutWait}`,
@@ -1219,7 +1229,14 @@ test('pty: what is typed into the pane during the supervisor\'s longer signed ou
  * character per byte, what a launchd job with no LANG reads). `inspect` only reads the marker position.
  */
 const tclBin = expectBin ?? tclshBin
-function runAccountProcs(calls: { raw?: string; bytes?: boolean; tcl: string }[]): Promise<string[]> {
+/** A whole proc of lib/gate-block.tcl, by its name. */
+function blockProc(name: string): string {
+  const at = block.indexOf(`\nproc ${name} `)
+  assert.ok(at >= 0, name)
+  return block.slice(at + 1, block.indexOf('\n}\n', at) + 3)
+}
+
+function runAccountProcs(calls: { raw?: string; bytes?: boolean; tcl: string }[], more: string[] = []): Promise<string[]> {
   const dir = scratchDir('hoai-gate-account-')
   const from = block.indexOf('set hoai_gap ')
   const procAt = block.indexOf('proc hoai_is_live')
@@ -1232,9 +1249,12 @@ function runAccountProcs(calls: { raw?: string; bytes?: boolean; tcl: string }[]
   // -translation lf: a Windows tclsh ends each line with CR LF otherwise
   const lines = [
     ...(expectBin ? ['log_user 0'] : []),
+    // the recorded start up screens are 100 columns wide (round 5, B4: the gate reads its terminal's width)
+    'if {![info exists hoai_cols]} { set hoai_cols 100 }',
     block.slice(from, to),
     block.slice(rulesFrom, rulesTo),
     'proc inspect {gate raw} { set rows [lindex [hoai_shown $raw] 1]; if {$gate eq "account"} { set parsed [hoai_account_read $rows] } else { set parsed [hoai_confirm_read $rows] }; if {![llength $parsed]} { return incomplete }; return "marker [lindex $parsed 1]" }',
+    ...more,
     `set out [open {${join(dir, 'out.txt')}} w]`,
     'fconfigure $out -encoding utf-8 -translation lf',
   ]
@@ -1505,6 +1525,8 @@ type Flow = {
   logged?: string
   copyTo?: string
   confirmTo?: string
+  /** The terminal's width the gate is told (hoai_cols): the width its start up screens were drawn at. 100 by default. */
+  termCols?: number
   /** HOAI itself chose the folder this claude starts on: a saved account's. */
   saved?: boolean
   /** The "don't ask again" row: the form that says "your current account" is recorded without it. */
@@ -1839,6 +1861,9 @@ function runFlow(flow: Flow): Promise<FlowRun> {
     ...(flow.login !== undefined ? [`set hoai_login_email ${word(flow.login)}`] : []),
     ...(flow.saved ? ['set hoai_saved_account 1'] : []),
     ...(flow.signedOutWait === undefined ? [] : [`set hoai_signed_out_wait ${flow.signedOutWait}`]),
+    // The terminal this stand in's screens were drawn for (round 5, B4): the recorded start up screens
+    // are 100 columns wide. A real launch reads it off its own terminal (hoai_width).
+    `set hoai_cols ${flow.termCols ?? 100}`,
     block.slice(from),
     ...(flow.wait === false ? [] : ['if {$hoai_outcome eq "no-live-marker" || [string match "gate-*" $hoai_outcome]} { hoai_wait_unanswered 60 }']),
     `set out [open {${out}} w]`,
@@ -2144,6 +2169,77 @@ test('trust and signed out under a real expect: the recorded 2.1.353 screens get
   assert.deepEqual([signedOut.outcome, signedOut.keys], ['live-but-not-signed-in', NOTHING])
 })
 
+// -- round 5 (ACCTSCREEN5, B4): the trust screen at the terminal's own width ------------------------------
+// Recorded on real 2.1.353 at 80, 100, 120 and 200 columns (test/fixtures/trust-widths-2.1.353.json): the
+// rule is as wide as the terminal, a long path goes into a box of two rows at 80 and 100, and at 80 the
+// files sentence is wrapped onto two rows. A launch with no terminal (0 by 0) was drawn exactly as at 80.
+type WidthPaint = { cols: number; screen: string; down: string[]; live?: string }
+const trustWidths = () => JSON.parse(readFileSync(join(repoRoot, 'test', 'fixtures', 'trust-widths-2.1.353.json'), 'utf8')).paints as Record<string, WidthPaint>
+const WIDTHS = [80, 100, 120, 200]
+const widthPaint = (cols: number) => trustWidths()[`trust-${cols}-2.1.353`]!
+/** What the gate reads off `raw` with the terminal `cols` wide (null: no width set, no terminal): the trust option, or none. */
+const trustAt = (cols: number | null) =>
+  `apply {{raw} { global hoai_cols; ${cols === null ? 'unset -nocomplain hoai_cols' : `set hoai_cols ${cols}`}; set f [hoai_gate_frame trust $raw 1]; if {![llength $f]} { return none }; return [hoai_trust_option [lrange $f 0 end-3]] }} $raw`
+
+test('round 5 B4: the recorded trust screen is read whole at 80, 100, 120 and 200 columns, and only at the width it was drawn at', async () => {
+  if (!tclBin) return requireExpect()
+  const calls = WIDTHS.flatMap((drawn) => WIDTHS.map((told) => ({ raw: widthPaint(drawn).screen, tcl: trustAt(told) })))
+  const out = await runAccountProcs([...calls, { raw: widthPaint(80).screen, tcl: trustAt(null) }, { raw: widthPaint(100).screen, tcl: trustAt(null) }])
+  const want = WIDTHS.flatMap((drawn) => WIDTHS.map((told) => (drawn === told ? 'Yes, I trust this folder' : 'none')))
+  assert.deepEqual(out, [...want, 'Yes, I trust this folder', 'none'], 'no width known: 80, as Claude Code draws with no terminal')
+})
+
+test('round 5 B4: at 80 columns the refusals stay: a clipped or long rule, a cut path box, a cut or changed sentence, a marker in the path', async () => {
+  if (!tclBin) return requireExpect()
+  const screen = widthPaint(80).screen
+  assert.ok(screen.includes('made-up-owner/project') && screen.includes('Learn more: https://code.claude.com/docs/en/permissions'))
+  const edits = [
+    (s: string) => s,
+    (s: string) => s.replace('\u2500', ''),
+    (s: string) => s.replace('\u2500', '\u2500\u2500'),
+    (s: string) => s.replace('made-up-owner/project', ''),
+    (s: string) => s.replace('Learn more: https://code.claude.com/docs/en/permissions', 'Learn more'),
+    // (each word is placed by its own cursor move: a word more goes on after it)
+    (s: string) => s.replace('asking.', 'asking. Now'),
+    (s: string) => s.replace('/project', '/pro\u276fject'),
+    (s: string) => s.replace('folder?', 'folder? Or not.'),
+  ]
+  edits.slice(1).forEach((edit, i) => assert.notEqual(edit(screen), screen, `edit ${i + 1} changes the recorded bytes`))
+  const out = await runAccountProcs(edits.map((edit) => ({ raw: edit(screen), tcl: trustAt(80) })))
+  assert.deepEqual(out, ['Yes, I trust this folder', 'none', 'none', 'none', 'none', 'none', 'none', 'none'])
+})
+
+test('round 5 B4: the whole gate on the recorded screens of each width: Down, then Enter on Yes, live; and no key when told another width', async () => {
+  if (!tclBin) return requireExpect()
+  const live = widthPaint(80).live!
+  const flow = (drawn: number, termCols: number) => {
+    const p = widthPaint(drawn)
+    return runFlow({ first: 'paint', paint: p.screen, steps: [['\\x1b\\[B', p.down[0]!, ''], ['\\r', live, 'Yes']], termCols })
+  }
+  const runs = await Promise.all(WIDTHS.map((w) => flow(w, w)))
+  runs.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['live', 'trust', D + E, ['Yes']], String(WIDTHS[i])))
+  const wrong = await Promise.all([flow(100, 80), flow(80, 100), flow(200, 120)])
+  for (const run of wrong) assert.deepEqual([run.outcome, run.keys, run.pressed], ['gate-unreadable:trust', '', []])
+})
+
+test('round 5 B4 under a real expect: the 80 column screen in an 80 column terminal and in one with no size gets Down, Enter; a screen of another width gets nothing', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  const dir = scratchDir('hoai-gate-widths-')
+  const file = join(dir, 'paints.json')
+  // the simulator's own form for a recorded screen with its keys (gate-paints.json "trust-2.1.353")
+  const as = (p: WidthPaint) => ({ screen: p.screen, down: p.down, enterAt: ['exit', 'live'], live: widthPaint(80).live, liveAfterEnterMs: 300, notice: '', noticeAfterLiveMs: 1000, digits: {}, enter: 'exit' })
+  writeFileSync(file, JSON.stringify({ paints: Object.fromEntries(WIDTHS.map((w) => [`w${w}`, as(widthPaint(w))])) }))
+  const [eighty, sizeless, hundred, wide, narrow] = await Promise.all([
+    runBlock('paint:w80', { paints: file, cols: 80 }),
+    runBlock('paint:w80', { paints: file, cols: null }),
+    runBlock('paint:w100', { paints: file, cols: 100 }),
+    runBlock('paint:w100', { paints: file, cols: 80 }),
+    runBlock('paint:w80', { paints: file, cols: 120 }),
+  ])
+  for (const run of [eighty, sizeless, hundred]) assert.deepEqual([run.outcome, run.answered, run.keys], ['live', 'trust', DOWN + ENTER])
+  for (const run of [wide, narrow]) assert.deepEqual([run.outcome, run.keys], ['gate-unreadable:trust', NOTHING])
+})
+
 test('Unix startup and late resume leave both account screens to the owner even on a saved login', async () => {
   if (!tclBin) return requireExpect()
   for (const flow of [
@@ -2245,6 +2341,45 @@ test('round 4 a seeded cut of every recording and every visible account prefix i
     tcl: 'llength [hoai_gate_frame channels $raw]',
   })))
   assert.equal(answers.filter(n => n !== '0').length, 0)
+})
+
+// -- round 4 survivors G1 and G4: the gate reads its frame twice, and its options are exactly the gate's ------
+
+test('round 5 G1: the recorded trust screen changing between the gate\'s two reads sends no key, even when it changes back', async () => {
+  if (!tclBin) return requireExpect()
+  const trust = paintsFile()['trust-2.1.353']!.screen
+  // the second read drains what is queued: here, the bytes the test hands the stand-in expect
+  const more = [
+    ...['hoai_options', 'hoai_option_number', 'hoai_gate_choice', 'hoai_selected'].map(blockProc),
+    'if {[llength [info commands expect]]} { rename expect {} }',
+    'proc expect {args} { upvar 1 raw raw; append raw $::queued; set ::queued "" }',
+    'proc choose {raw queued} { global hoai_outcome; set hoai_outcome ""; set ::queued $queued; set original [hoai_gate_frame trust $::first 1]; set state [hoai_gate_choice trust raw $original "Yes" "exit" "" 0]; return "$state|$hoai_outcome" }',
+  ]
+  const flicker = '\x1b[2J' // the screen wiped: no gate at all in between
+  const out = await runAccountProcs([
+    { raw: trust, tcl: 'expr {[set ::first $raw] ne ""}' },
+    // controls: the same frame on both reads; and the frame the drain leaves is the recorded one again
+    { raw: trust, tcl: 'choose $raw ""' },
+    { raw: trust + flicker + trust, tcl: 'expr {[hoai_gate_frame trust $raw] eq [hoai_gate_frame trust $::first]}' },
+    { raw: trust + flicker, tcl: 'llength [hoai_gate_frame trust $raw]' },
+    // the first read saw no gate, the second sees the recorded one: not two equal reads
+    { raw: trust + flicker, tcl: 'choose $raw $::first' },
+    // the first read saw the gate, the second does not
+    { raw: trust, tcl: `choose $raw {${flicker}}` },
+  ], more)
+  assert.deepEqual(out, ['1', 'avoid|', '1', '0', '|gate-unreadable:trust', '|gate-unreadable:trust'])
+})
+
+test('round 5 G4: a bypass screen whose options are not exactly its two sends no key, though it has the words to press', async () => {
+  if (!tclBin) return requireExpect()
+  for (const mode of ['bypass-unknown-no', 'bypass-extra-yes']) {
+    const r = await runBlock(mode)
+    assert.equal(r.keys, NOTHING, mode)
+    assert.match(r.outcome, /^gate-unreadable:bypass$/, mode)
+  }
+  // the control: the two options as drawn get Down, then Enter on Yes
+  const ok = await runBlock('bypass-no-first')
+  assert.deepEqual([ok.outcome, ok.keys], ['live', DOWN_ENTER])
 })
 
 test('round 4 a clipped trust border invalidates even an otherwise complete gate', async () => {

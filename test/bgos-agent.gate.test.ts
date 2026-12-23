@@ -169,7 +169,8 @@ function generate(
     gateWaitSeconds = 2,
     firstPaintWait,
     signedOutWaitSeconds = 3,
-  }: { gateTries?: number; gateWaitSeconds?: number; firstPaintWait?: number; signedOutWaitSeconds?: number } = {},
+    termCols,
+  }: { gateTries?: number; gateWaitSeconds?: number; firstPaintWait?: number; signedOutWaitSeconds?: number; termCols?: number } = {},
 ): { dir: string; script: string } {
   const root = scratchDir('hoai-agent-gate-')
   const dir = join(root, 'state')
@@ -187,7 +188,12 @@ function generate(
     args: ['--dangerously-skip-permissions', '--dangerously-load-development-channels', 'plugin:hoai@hoai'],
     // The shipped block. A test may shorten the first paint wait (60 s) the block gives a launch
     // that has painted nothing yet, so that a screen painted after it is reached in seconds.
-    ...(firstPaintWait === undefined ? {} : { gateBlock: `set hoai_first_paint_wait ${firstPaintWait}\n${readGateBlock()}` }),
+    // A recording replayed into this launch's terminal, which has no size (no tmux, no terminal): the width
+    // it was drawn at, as test/gate-block.test.ts declares it (round 5, B4: the gate reads its terminal's
+    // width, and with none it reads 80, the width Claude Code then draws at).
+    ...(firstPaintWait === undefined && termCols === undefined ? {} : {
+      gateBlock: `${firstPaintWait === undefined ? '' : `set hoai_first_paint_wait ${firstPaintWait}\n`}${termCols === undefined ? '' : `set hoai_cols ${termCols}\n`}${readGateBlock()}`,
+    }),
     // A launchd job with no tmux: no terminal, so the live session is held with expect eof.
     // The 60 s an unanswered gate is given (gatefix1), shortened so a test does not wait a minute, and the
     // 20 s a live start is given to say it is signed out, the 3 s it had before unless a test asks for more.
@@ -598,8 +604,9 @@ test('the supervised script reads the unanswered count, settles 5 s more per una
 
 test('behaviour: the trust screen RECORDED on Claude Code 2.1.353 gets Down then Enter and the agent comes up; its notice that it is signed out, 10 s later, ends it by name', SLOW, async (t) => {
   if (!expectOrSkip(t)) return
-  const waited = generate(undefined, { signedOutWaitSeconds: 20 })
-  const held = generate()
+  // both recordings are 100 columns wide
+  const waited = generate(undefined, { signedOutWaitSeconds: 20, termCols: 100 })
+  const held = generate(undefined, { termCols: 100 })
   const keys = (dir: string) => readFileSync(join(dir, 'sim.keys'), 'utf8')
   const started = Date.now()
   const [out, up] = await Promise.all([runExpect(waited.dir, 'paint:trust-2.1.353'), runExpect(held.dir, 'paint:trust-repo-2.1.353')])

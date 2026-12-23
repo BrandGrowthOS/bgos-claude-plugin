@@ -22,7 +22,7 @@ import { START_WATCH_SECONDS } from '../lib/account-keys.mjs'
 import { recoveredChat } from '../lib/account-screen.mjs'
 import { hookSpoolPathFor, transcriptPathFor } from '../lib/watcher-keepalive.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
-import { CHAT, LOGIN_A, LOGIN_B, LOGIN_C, accountScreen, confirmScreen, pretendClaude, pretendClock } from './helpers/account-screens'
+import { CHAT, LOGIN_A, LOGIN_B, LOGIN_C, accountScreen, confirmScreen, pretendClaude, pretendClock, shown } from './helpers/account-screens'
 import { memoryFs } from './helpers/memory-fs'
 
 const MIN = 60_000
@@ -453,6 +453,39 @@ test('a changed source account or an earlier stop key cannot authorize any key',
   assert.equal((await c.copy(first)).why, 'stop_changed')
   assert.deepEqual(c.keyOrder, [])
 })
+
+// Round 5 (B2): after Continue a REAL agent shows its banner and conversation above the box, not the
+// helper's six rows. The recorded panes, as a plain tmux capture reads them.
+const recordedLive = (() => {
+  const plain = (text: string) => text.replace(/\x1b\[[0-9;:]*m/g, '')
+  const fixture = (path: string) => readFileSync(new URL(`./fixtures/${path}`, import.meta.url), 'utf8')
+  const trust = JSON.parse(fixture('trust-widths-2.1.353.json')).paints['trust-80-2.1.353']
+  return {
+    '2.1.310 dark-256 cleared': plain(fixture('claude-2.1.310-composer/dark-256-2b-cleared.ansi')),
+    '2.1.310 light-tc pasted': plain(fixture('claude-2.1.310-composer/light-tc-4-pasted-multiline.ansi')),
+    '2.1.319 launch line on the rule': plain(fixture('claude-2.1.319-composer/pane.ansi')),
+    '2.1.353 at 80': shown(trust.screen + trust.down.join('') + trust.live, 80, 30),
+  }
+})()
+
+for (const platform of ['linux', 'darwin'] as const) {
+  for (const [name, pane] of Object.entries(recordedLive)) {
+    test(`round 5 B2 ${platform}: a tap that ends on a real recorded live pane (${name}) is answered and the stop is gone`, async () => {
+      const c = computer({ platform, claude: { start: 'account', afterContinue: pane } })
+      await c.settle()
+      switched(c)
+      const out: any = await c.tap()
+      assert.deepEqual(c.keyOrder, ['down', 'down', 'enter', 'up', 'enter'])
+      assert.deepEqual(c.claude.picked, [`Copy to ${LOGIN_B} and continue`, 'Continue'])
+      assert.deepEqual(out.agents.map((a: any) => [a.id, a.outcome]), [['912', 'answered']])
+      assert.equal(c.answer().outcome, 'answered')
+      assert.equal(c.stop(), null, 'the stop file is removed')
+      for (let i = 0; i < 5; i++) await c.pass()
+      assert.equal(c.stop(), null)
+      assert.equal(c.keyOrder.length, 5, 'no key after the answer')
+    })
+  }
+}
 
 for (const platform of ['linux', 'darwin', 'win32'] as const) {
   test(`${platform}: after the owner taps, the question is answered once, Copy then Continue, and the answer is on disk for its owner's line`, async () => {
@@ -1043,6 +1076,23 @@ test('round 4 a session change after Copy cannot reach Continue', async () => {
   await tap()
   assert.deepEqual(c.keyOrder, ['down', 'down', 'enter'])
   assert.notEqual(c.answer()?.outcome, 'answered')
+})
+
+// Round 5 (ACCTSCREEN5, W2): the daemon's own session check inside the walk. The daemon has seen the session
+// move (a SessionStart, a resume) before it published the new generation: the tap ends with no key at all.
+test('round 5 W2 the daemon\'s session moving before the published file ends the tap with session_changed and no key', async () => {
+  const { c } = await stoppedAgent()
+  const key = c.stop().key
+  const moved = await c.copy(key, { session: () => ({ sessionId: SESSION, sessionGeneration: 'b'.repeat(32) }) })
+  assert.deepEqual([moved.outcome, (moved as { why?: string }).why], ['ended', 'session_changed'])
+  assert.deepEqual(c.keyOrder, [])
+  const other = await c.copy(key, { session: () => ({ sessionId: '1f6a3c2e-1b4d-4e8f-9a7b-5c6d7e8f9a0b', sessionGeneration: 'a'.repeat(32) }) })
+  assert.equal((other as { why?: string }).why, 'session_changed')
+  assert.deepEqual(c.keyOrder, [])
+  // the control: the same session as the stop answers with the five keys
+  const same = await c.copy(key, { session: () => ({ sessionId: SESSION, sessionGeneration: 'a'.repeat(32) }) })
+  assert.equal(same.outcome, 'answered')
+  assert.deepEqual(c.keyOrder, ['down', 'down', 'enter', 'up', 'enter'])
 })
 
 test('round 4 every visible account prefix holds one disabled card and never sends a key', async () => {
