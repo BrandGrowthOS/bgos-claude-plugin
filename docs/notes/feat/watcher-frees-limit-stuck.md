@@ -329,3 +329,30 @@ From review 5:
     (and a second "still limited" notice under a new key). The owner's words neither promise nor deny that
     press (351f60b's message says it "would not come": it can, on a login change). Hold the proof until a real
     turn instead if "told once" must be strict.
+
+## 9. A login switched after the limit, before the watcher read it again (helperlimit, 23 Dec 2026)
+
+Agent 1040 hit its weekly limit at 16:55:08.876Z and the owner's sign in landed at 16:55:24.052Z. The last read from
+before the limit named the old account and the first one after it the new, so `accountAtLimitFrom` gave null and only
+the reset (28 Dec) counted. Reads that differ now give the account from before when BOTH of these agree
+(`loginAfterLimit`, lib/claude-account-id.mjs):
+
+| Record of Claude Code's own | What it proves | What it cannot |
+|---|---|---|
+| the transcript's `api-request` line right before the refusal: `account` = sha256("<session id>:<account uuid>") | the refused request ran on the account from before, whatever a clock says | which organization of that person, or when the login changed |
+| `oauthAccount.profileFetchedAt` in `.claude.json` | the sign in was not later than this; earlier than the limit + 5 s means a switch before it | that the sign in was not earlier: it is fetched again later too |
+
+The request must name the account from before. "Not the one signed in now" is not enough: a third account can sign in
+and hit the limit between two reads, and signing in to that one again would then count as a change. A status read gives
+an organization and an email, not the account's id, so the watcher learns the id from the account file while nothing is
+wrong (`noteAccountFile`) and keeps it in memory only.
+
+Measured, not read from the CLI's source (2.1.352 to 2.1.357 carry compiled code only). The hash: 3,498 of 3,501
+requests of recent sessions named one of the two logins used there, the other three carried none. The time: 1.3 s and
+1.7 s before the daemon's "sign in succeeded" at two switches, and a refetch about 36 h after one sign in.
+
+Why not the others: the Helper's `switchedAt` exists only for a switch made in its Accounts page (none that night); the
+credential file's time also moves on a token refresh, and a Mac keeps the login in the Keychain; an answered account
+screen says only that the login had changed by then. A missing or odd record, an older Claude Code, a watcher that
+started after the limit, or a switch inside 5 s of the limit stays "not known", as before. An account file that cannot
+be read is asked again on the next look. Tests: `test/watcher-limit-switch-after.test.ts`.

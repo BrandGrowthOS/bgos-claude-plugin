@@ -1,0 +1,418 @@
+/**
+ * The owner switches the Claude login AFTER an agent hit its usage limit, before the Helper read the login again.
+ *
+ * THE NIGHT (23 Dec 2026, agent 1040 on Windows). The weekly limit came at 16:55:08.876Z. The sign in to another
+ * account finished at 16:55:24.052Z. The Helper's last read from before the limit named the old account and its
+ * first read after it the new one, so it wrote down "not known" and waited for a reset five days away, with the
+ * limit screen up and messages queued behind it.
+ *
+ * THE RULE HELD HERE. Two records of Claude Code's own settle the order, on every system:
+ *   the transcript's `api-request` line names the account the refused request ran on, as
+ *   sha256("<session id>:<account uuid>");
+ *   `.claude.json` says when the account signed in now had its profile fetched: at its sign in or later, never before.
+ * A refused request that names the account read before the limit, and a sign in later than the limit by a margin:
+ * then it was the old account's limit. One of the two alone is not enough: each covers what the other cannot see.
+ *
+ * Everything is a fake: the disk, the clock, tmux, the Windows helper and the status read. The daemon's own record
+ * (lib/limit-wake-record.mjs) is left out: it is another proof, and these tests are about this one.
+ *
+ * Run: npx tsx --test test/watcher-limit-switch-after.test.ts
+ */
+
+import { createHash } from 'node:crypto'
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+
+import { supervisorFileBody } from '../bin/hoai-core.mjs'
+import { agentServiceNamesFor, buildLaunchRecipe } from '../lib/agent-inventory.mjs'
+import { accountTokenFrom, createStatusReader, loginAfterLimit, peekAccount } from '../lib/claude-account-id.mjs'
+import { accountAtLimitFrom } from '../lib/limit-screen.mjs'
+import { LIMIT_WATCH_FILE_NAME, runLimitPass } from '../lib/watcher-limit.mjs'
+import { FIXTURE_ORG, seatToken } from './helpers/claude-auth-status.ts'
+import { limitScreen } from './helpers/limit-screens.ts'
+import { memoryFs } from './helpers/memory-fs.ts'
+
+const SEC = 1000
+const MIN = 60 * SEC
+const HOUR = 60 * MIN
+const at = (time: string) => Date.parse(`2026-12-23T${time}Z`)
+const iso = (ms: number) => new Date(ms).toISOString()
+
+// The night, from Claude Code's transcript, its account file, and the Helper's log.
+const BEFORE_READ_AT = at('16:52:00.000')
+const REQUEST_AT = at('16:55:08.085')
+const LIMIT_AT = at('16:55:08.876')
+const SIGNED_IN_AT = at('16:55:24.052')
+const FIRST_READ_AT = at('16:55:50.000')
+const LOOK_AT = at('16:57:00.163')
+const RESETS_AT = Date.parse('2026-12-28T10:00:00.000Z')
+
+const SID = '8c1f0000-0000-4000-8000-000000000912'
+/** A2: the same person as A, in another organization. */
+type Name = 'A' | 'A2' | 'B' | 'C'
+const UUID: Record<Name, string> = { A: 'a1111111-1111-4111-8111-111111111111', A2: 'a1111111-1111-4111-8111-111111111111', B: 'b2222222-2222-4222-8222-222222222222', C: 'c3333333-3333-4333-8333-333333333333' }
+const emailOf = (name: Name) => `${name[0]!.toLowerCase()}@seats.example.test`
+const orgOf = (name: Name) => (name === 'A2' ? '99999999-7f42-4b9a-9c1e-0a7e3b2f6d10' : FIXTURE_ORG)
+const tokenOf = (name: Name) => seatToken(name[0]!, orgOf(name))
+/** What Claude Code writes on a request: the account it runs on, hashed with the session's id. */
+const stampOf = (name: Name, sessionId = SID) => createHash('sha256').update(`${sessionId}:${UUID[name]}`).digest('hex')
+
+const requestLine = (atMs: number, name: Name | null, o: { sessionId?: string; account?: unknown } = {}) =>
+  JSON.stringify({ type: 'api-request', sessionId: o.sessionId ?? SID, id: 'r', timestamp: iso(atMs), version: '2.1.357', querySource: 'repl_main_thread', ...(name || 'account' in o ? { account: 'account' in o ? o.account : stampOf(name!) } : {}) })
+const limitLine = (atMs: number, resetsAtMs = RESETS_AT) =>
+  JSON.stringify({
+    type: 'assistant', isApiErrorMessage: true, error: 'rate_limit', apiError: 'usage_limit_reached', sessionId: SID, timestamp: iso(atMs),
+    apiErrorParams: { rate_limit_info: { status: 'rejected', resetsAt: resetsAtMs / 1000, rateLimitType: 'seven_day' } },
+    message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: "You've hit your weekly limit · resets Dec 28, 2pm (Asia/Dubai)" }] },
+  })
+const turnLine = (atMs: number) => JSON.stringify({ type: 'assistant', timestamp: iso(atMs), message: { role: 'assistant', model: 'claude-opus-5-6', content: [{ type: 'text', text: 'Back.' }] } })
+/** `.claude.json` as Claude Code keeps it, for the account signed in now. */
+const accountFile = (name: Name, profileFetchedAt: unknown) =>
+  JSON.stringify({ numStartups: 7, oauthAccount: { accountUuid: UUID[name], emailAddress: emailOf(name), organizationUuid: orgOf(name), ...(profileFetchedAt === undefined ? {} : { profileFetchedAt }) } })
+
+const PICKER = limitScreen('week-picker-far')
+const IDLE = limitScreen('week-resumed')
+/** The same screen with its pointer on another choice. */
+const pointerOn = (choice: string) => PICKER.replace('❯ 1. Stop', '  1. Stop').replace(`  ${choice}`, `❯ ${choice}`)
+type Platform = 'win32' | 'linux' | 'darwin'
+
+/**
+ * One agent on a computer of this kind, and the Helper's looks at it: two while nothing is wrong, one that starts its
+ * first read since the limit, then the ones a test asks for. `logins`: which account a status read finds, by time.
+ * `calmFile` and `file`: `.claude.json` before the limit and since (null: none). `request`: the line of the refused
+ * request (null: Claude Code wrote none). `configDir`: an agent with a Claude folder of its own.
+ */
+function night(o: { platform?: Platform; logins?: Array<[number, Name]>; calmFile?: string | null; file?: string | null; request?: string | null; screen?: string; configDir?: string; restart?: boolean; onEnter?: (nowMs: number) => string | null } = {}) {
+  const platform = o.platform ?? 'win32'
+  const win = platform === 'win32'
+  const sep = win ? '\\' : '/'
+  const home = win ? 'C:\\Users\\kc' : '/home/kc'
+  const cwd = win ? 'E:\\001 Ava' : '/home/kc/ava'
+  const path = (...parts: string[]) => [home, ...parts].join(sep)
+  const state = (...parts: string[]) => path('.bgos-agent', ...parts)
+  const configDir = o.configDir ? path(o.configDir) : null
+  const transcript = [configDir ?? path('.claude'), 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${SID}.jsonl`].join(sep)
+  const stamp = iso(LIMIT_AT - 6 * HOUR)
+  const fs = memoryFs(
+    {
+      [state('credentials-912.json')]: JSON.stringify({ pairingToken: 'x', backendUrl: 'x' }),
+      [state('912', 'launch.json')]: JSON.stringify(buildLaunchRecipe({ assistantId: '912', cwd, argv: ['--x'], installMethod: 'marketplace', pluginRoot: path('plugin'), node: 'node', startedAt: 'x', pid: 4242, ...(configDir ? { claudeConfigDir: configDir } : {}) })),
+      [state('912', 'supervisor.json')]: supervisorFileBody(4242, stamp),
+      [state('912', 'session-id')]: `${SID}\n`,
+      [`${cwd}${sep}.bgos-agent-id`]: '912\n',
+      [transcript]: `${turnLine(LIMIT_AT - 5 * MIN)}\n`,
+    },
+    [cwd],
+  )
+  // The login's secret is no part of any proof: not opened, not even its time asked.
+  const secretTouched: string[] = []
+  const guarded = <T extends (p: string, ...rest: any[]) => any>(fn: T) => ((p: string, ...rest: any[]) => {
+    if (/\.credentials\.json$/.test(p)) secretTouched.push(p)
+    return fn(p, ...rest)
+  }) as T
+  fs.readFile = guarded(fs.readFile)
+  fs.readTail = guarded(fs.readTail)
+  fs.stat = guarded(fs.stat)
+  const accountPath = configDir ? [configDir, '.claude.json'].join(sep) : path('.claude.json')
+  const setAccountFile = (file: string | null) => (file === null ? fs.rm(accountPath) : fs.writeFile(accountPath, file))
+  const calmFile = o.calmFile === undefined ? accountFile('A', LIMIT_AT - 3 * HOUR) : o.calmFile
+  if (calmFile !== null) setAccountFile(calmFile)
+
+  let nowMs = BEFORE_READ_AT
+  let entered = 0
+  const append = (line: string) => fs.writeFile(transcript, `${fs.readFile(transcript)}${line}\n`)
+  let shown = IDLE
+  const screen = () => shown
+  const answer = (code: number, stdout = '') => ({ code, stdout, stderr: '', error: null, timedOut: false })
+  const enter = () => {
+    entered += 1
+    shown = IDLE
+    const line = (o.onEnter ?? ((ms: number) => turnLine(ms + 2 * SEC)))(nowMs)
+    if (line) append(line)
+    return answer(0)
+  }
+  const hash = (text: string) => createHash('sha256').update(text).digest('hex')
+  const exec = async (program: string, args: string[]) => {
+    if (win) {
+      assert.equal(program, 'powershell.exe') // the fake helper: nothing is started
+      const mode = args[args.indexOf('-Mode') + 1]
+      if (mode === 'read') return answer(0, `HOAI-SCREEN ${hash(screen())} ${Buffer.from(screen(), 'utf8').toString('base64')}\r\n`)
+      assert.deepEqual(args.slice(args.indexOf('-Mode') + 1), ['press', '-ExpectHash', hash(screen())])
+      return enter()
+    }
+    if (args[2] === 'capture-pane') return answer(0, `${screen()}\n`)
+    assert.deepEqual(args.slice(2), ['send-keys', '-t', `=${args[1]}:`, 'Enter'], 'one key by its name, never text')
+    return enter()
+  }
+  // The Helper's own reader and read log, over a fake `claude auth status`.
+  const logins: Array<[number, Name]> = [...(o.logins ?? [[SIGNED_IN_AT, 'B'] as [number, Name]])]
+  const loginNow = () => logins.filter(([from]) => from <= nowMs).at(-1)?.[1] ?? 'A'
+  const reader = createStatusReader({ now: () => nowMs, read: async () => ({ read: true, signedIn: true, account: tokenOf(loginNow()) }) })
+  const logs: string[] = []
+  const restarts: number[] = []
+  const ctx: any = {
+    home, env: { USER: 'kc' }, platform, fs, exec,
+    execSync: win ? () => ({ code: 0, stdout: JSON.stringify({ ProcessId: 4242, CommandLine: '"node.exe" "C:\\p\\bin\\hoai-core.mjs" --x', StartedAtMs: LIMIT_AT - 6 * HOUR - 2 * SEC }) }) : () => ({ code: 1, stdout: '' }),
+    now: () => nowMs,
+    sleep: async (ms: number) => void (nowMs += ms),
+    log: (line: string) => logs.push(line),
+    pidAlive: (pid: number) => pid === 4242,
+    uid: 501,
+    assistantIds: ['912'],
+    tmuxPath: '/usr/bin/tmux',
+    helperDir: 'C:\\p\\bin',
+    readAccount: peekAccount(reader),
+    ...(o.restart ? {
+      restart: async () => {
+        restarts.push(nowMs)
+        append(turnLine(nowMs + SEC))
+        return { how: 'marker', message: 'ok', restartedAtMs: nowMs, ok: true, back: true }
+      },
+    } : {}),
+  }
+  if (!win) assert.ok(agentServiceNamesFor('912', home, platform)!.current.tmuxSocket)
+  const watchPath = state('watcher', LIMIT_WATCH_FILE_NAME)
+  const pass = async (ms: number) => {
+    nowMs = ms
+    const out = (await runLimitPass(ctx)).agents[0] as any
+    for (let i = 0; i < 3; i++) await new Promise((done) => setImmediate(done)) // a read this look started answers before the next one
+    assert.deepEqual(secretTouched, [], 'the credential file was touched')
+    const written = `${logs.join('\n')}\n${fs.readFile(watchPath) ?? ''}`
+    for (const name of ['A', 'A2', 'B', 'C'] as const) for (const secret of [UUID[name], emailOf(name), orgOf(name), stampOf(name)]) assert.ok(!written.includes(secret), 'an account was written down')
+    assert.doesNotMatch(logs.join('\n'), /seat:|account:/, 'an account token was logged')
+    return out
+  }
+  let struck = false
+  /** Two looks while nothing is wrong; then the limit; then the look that starts the first read since it. */
+  const strike = async () => {
+    struck = true
+    assert.equal((await pass(BEFORE_READ_AT)).outcome, 'none')
+    assert.equal((await pass(BEFORE_READ_AT + 70 * SEC)).outcome, 'none')
+    const request = o.request === undefined ? requestLine(REQUEST_AT, 'A') : o.request
+    for (const line of [...(request === null ? [] : [request]), JSON.stringify({ type: 'custom-title', sessionId: SID }), limitLine(LIMIT_AT)]) append(line)
+    setAccountFile(o.file === undefined ? accountFile('B', SIGNED_IN_AT) : o.file)
+    shown = o.screen ?? PICKER
+    assert.equal((await pass(FIRST_READ_AT)).outcome, 'limited', 'no read since the limit has answered yet')
+  }
+  return {
+    fs, logs, append, accountPath, restarts,
+    entered: () => entered,
+    record: () => JSON.parse(fs.readFile(watchPath) ?? '{"agents":{}}').agents['912'] ?? null,
+    look: async (ms = LOOK_AT) => {
+      if (!struck) await strike()
+      return pass(ms)
+    },
+    now: () => nowMs,
+    show: (next: string) => void (shown = next),
+    /** The owner signs in to this account now: the status read and the account file both say so from here on. */
+    signIn: (name: Name) => {
+      logins.push([nowMs, name])
+      setAccountFile(accountFile(name, nowMs))
+    },
+  }
+}
+
+/** Looks a minute and a quarter apart for this long, as the Helper makes them. */
+async function looks(w: ReturnType<typeof night>, forMs: number) {
+  const end = w.now() + forMs
+  let last: any
+  while (w.now() < end) last = await w.look(w.now() + 75 * SEC)
+  return last
+}
+
+const held = async (name: string, o: Parameters<typeof night>[0]) => {
+  const w = night(o)
+  assert.equal((await w.look()).outcome, 'limited', name)
+  assert.equal((await looks(w, 20 * MIN)).outcome, 'limited', `${name}: nor on a later look`)
+  assert.equal(w.entered(), 0, `${name}: no key`)
+  return w
+}
+
+// -- the night ---------------------------------------------------------------------------------------------------
+
+for (const platform of ['win32', 'linux', 'darwin'] as const) {
+  test(`the night of 23 Dec on ${platform}: the login changed 15 s after the limit, so usage is back and the limit screen gets its one Enter`, async () => {
+    const w = night({ platform })
+    const out = await w.look()
+    assert.deepEqual([out.outcome, out.how, w.entered()], ['freed', 'login_changed', 1])
+    assert.deepEqual(w.record().limitAccount, { limitAt: iso(LIMIT_AT), token: seatToken('A') }, 'the limit was on the old account')
+    assert.doesNotMatch(w.logs.join('\n'), /only the reset time counts/)
+    assert.match(w.logs.join('\n'), /the limit was on the login from before it .*2026-12-23T16:55:24\.052Z, after it/)
+    assert.equal((await looks(w, 2 * HOUR)).outcome, 'none')
+    assert.equal(w.entered(), 1, 'once')
+  })
+}
+
+// -- near misses: the order --------------------------------------------------------------------------------------
+
+test('a switch 5 s BEFORE the limit presses nothing, whichever account the refused request ran on', async () => {
+  const before = LIMIT_AT - 5 * SEC
+  // The session still ran on the login it had in memory: the request says A, but the switch was no answer to this limit.
+  await held('request on the old account', { logins: [[before, 'B']], file: accountFile('B', before) })
+  await held('request on the new account', { logins: [[before, 'B']], file: accountFile('B', before), request: requestLine(REQUEST_AT, 'B') })
+})
+
+test('a switch before the limit whose profile was fetched again after it presses nothing: the limit was on the new account', async () => {
+  await held('fetched again', { logins: [[LIMIT_AT - 5 * SEC, 'B']], file: accountFile('B', LIMIT_AT + 20 * SEC), request: requestLine(REQUEST_AT, 'B') })
+})
+
+test('the switch must be later than the limit by the margin', async () => {
+  const inside = LIMIT_AT + 5 * SEC - 1
+  await held('inside the margin', { logins: [[inside, 'B']], file: accountFile('B', inside) })
+  const w = night({ logins: [[LIMIT_AT + 5 * SEC, 'B']], file: accountFile('B', LIMIT_AT + 5 * SEC) })
+  assert.equal((await w.look()).outcome, 'freed', 'at the margin')
+})
+
+// -- near misses: the account ------------------------------------------------------------------------------------
+
+test('a third account hit the limit, between two reads: nothing is recorded as the limited one, so signing in to it again presses nothing', async () => {
+  // A was read at 16:52, C signed in at 16:54 and hit the limit, then B signed in. "Not on B" is not "on A".
+  const w = night({ logins: [[at('16:54:00.000'), 'C'], [SIGNED_IN_AT, 'B']], request: requestLine(REQUEST_AT, 'C'), screen: pointerOn('3. Upgrade') })
+  assert.equal((await w.look()).outcome, 'limited')
+  assert.equal(w.record().limitAccount.token, null)
+  w.signIn('C')
+  w.show(PICKER)
+  assert.equal((await looks(w, 20 * MIN)).outcome, 'limited')
+  assert.equal(w.entered(), 0)
+})
+
+test('the same person in another organization: a request names the person only, so it proves nothing', async () => {
+  await held('another organization', { logins: [[LIMIT_AT - 5 * SEC, 'A2']], file: accountFile('A2', SIGNED_IN_AT) })
+})
+
+test('the account from before the limit was never seen in the account file: nothing to match the request with', async () => {
+  await held('no file before', { calmFile: null })
+  await held('another login in it', { calmFile: accountFile('C', LIMIT_AT - 3 * HOUR) })
+})
+
+test('an agent with a Claude folder of its own is judged by the account file in that folder', async () => {
+  const own = night({ configDir: '.claude-work' })
+  own.fs.writeFile('C:\\Users\\kc\\.claude.json', accountFile('C', LIMIT_AT - 3 * HOUR))
+  assert.equal((await own.look()).outcome, 'freed')
+  assert.equal(own.entered(), 1)
+})
+
+test('the same account before and after the limit presses nothing, also when it signed in again after it', async () => {
+  await held('never changed', { logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR) })
+  await held('signed in again', { logins: [], file: accountFile('A', SIGNED_IN_AT) })
+})
+
+test('the account file names another login than the read since the limit: its time says nothing about that one', async () => {
+  await held('account C in the file', { file: accountFile('C', SIGNED_IN_AT) })
+})
+
+test('signed in to the limited account again after the change was proven: nothing is pressed', async () => {
+  // Nothing could be pressed on the first look (the pointer stood elsewhere), but the limit's account was learned.
+  const w = night({ screen: pointerOn('3. Upgrade') })
+  assert.equal((await w.look()).outcome, 'cannot_press')
+  assert.equal(w.record().limitAccount.token, seatToken('A'))
+  w.signIn('A')
+  w.show(PICKER)
+  await w.look(w.now() + 3 * MIN) // starts a read of the login now, and the last one is too old to answer for it
+  assert.equal((await looks(w, 20 * MIN)).outcome, 'limited')
+  assert.equal(w.entered(), 0)
+})
+
+// -- near misses: a record that cannot be read --------------------------------------------------------------------
+
+test('a switch time that cannot be read presses nothing', async () => {
+  const cases: Array<[string, string | null]> = [
+    ['no account file', null],
+    ['no login in it', JSON.stringify({ numStartups: 7 })],
+    ['a login with no time', accountFile('B', undefined)],
+    ['a time that is no number', accountFile('B', iso(SIGNED_IN_AT))],
+    ['a time that has not come yet', accountFile('B', LOOK_AT + HOUR)],
+  ]
+  for (const [name, file] of cases) await held(name, { file })
+})
+
+test('an account file caught half written is read again on the next look, never taken as "not known" for good', async () => {
+  const whole = accountFile('B', SIGNED_IN_AT)
+  const w = night({ file: whole.slice(0, 40) })
+  assert.equal((await w.look()).outcome, 'limited')
+  assert.deepEqual([w.entered(), w.record()?.limitAccount ?? null], [0, null], 'nothing pressed, nothing recorded')
+  w.fs.writeFile(w.accountPath, whole)
+  assert.equal((await w.look(LOOK_AT + 75 * SEC)).outcome, 'freed')
+  assert.equal(w.entered(), 1)
+})
+
+test('an account file another program holds is read again on the next look too', async () => {
+  const w = night()
+  const readFile = w.fs.readFile
+  let held = 0
+  w.fs.readFile = ((p: string) => (p === w.accountPath && w.now() === LOOK_AT ? (held++, null) : readFile(p))) as typeof readFile
+  assert.equal((await w.look()).outcome, 'limited')
+  assert.ok(held > 0)
+  assert.deepEqual([w.entered(), w.record()?.limitAccount ?? null], [0, null], 'nothing pressed, nothing recorded')
+  assert.match(w.logs.join('\n'), /the account file could not be read; only the reset time counts until it can/)
+  assert.equal((await w.look(LOOK_AT + 75 * SEC)).outcome, 'freed')
+})
+
+test('a refused request that does not name its account presses nothing', async () => {
+  const cases: Array<[string, string | null]> = [
+    ['no request line (an older Claude Code)', null],
+    ['a request with no account', requestLine(REQUEST_AT, null)],
+    ['a request with something else there', requestLine(REQUEST_AT, null, { account: 'A' })],
+    ['a request from long before the limit', requestLine(LIMIT_AT - 3 * MIN, 'A')],
+    ['a request from after the limit', requestLine(LIMIT_AT + SEC, 'A')],
+  ]
+  for (const [name, request] of cases) await held(name, { request })
+})
+
+// -- the safeties that stay ---------------------------------------------------------------------------------------
+
+test('a second limit after the press: no second Enter on a login change, only the reset frees the agent', async () => {
+  const secondReset = RESETS_AT + 26 * HOUR
+  const w = night({ onEnter: (ms) => (ms < RESETS_AT ? `${requestLine(ms + SEC, 'B')}\n${limitLine(ms + 2 * SEC, secondReset)}` : turnLine(ms + 2 * SEC)) })
+  assert.equal((await w.look()).outcome, 'still_limited')
+  assert.equal(w.record().loginProofOff.until, iso(secondReset))
+  w.show(PICKER)
+  await looks(w, 5 * MIN)
+  w.signIn('C') // a third account, again after that limit: the proof is spent
+  assert.equal((await looks(w, 3 * HOUR)).outcome, 'limited')
+  assert.equal((await w.look(RESETS_AT + 2 * MIN)).outcome, 'limited', 'nor at the first limit\'s reset')
+  assert.equal(w.entered(), 1, 'one press for the whole episode')
+  const out = await w.look(secondReset + 2 * MIN)
+  assert.deepEqual([out.how, w.entered()], ['reset_passed', 2])
+})
+
+test('the pointer on another choice is never pressed, also with this proof', async () => {
+  const credits = pointerOn('3. Upgrade').replace('3. Upgrade your plan', '3. Add funds to continue with usage credits')
+  for (const [name, screen] of [['wait here', pointerOn('2. Wait here')], ['upgrade', pointerOn('3. Upgrade')], ['usage credits', credits]] as const) {
+    const w = night({ screen })
+    assert.deepEqual([(await w.look()).outcome, w.entered()], ['cannot_press', 0], name)
+  }
+})
+
+test('a screen that must not be pressed gets no key where the Helper may restart the agent: it is restarted once', async () => {
+  const credits = pointerOn('3. Upgrade').replace('3. Upgrade your plan', '3. Add funds to continue with usage credits')
+  const w = night({ screen: credits, restart: true })
+  assert.equal((await w.look()).outcome, 'restarted')
+  await looks(w, 2 * HOUR)
+  assert.deepEqual([w.entered(), w.restarts.length], [0, 1])
+  const safe = night({ restart: true })
+  assert.equal((await safe.look()).outcome, 'freed')
+  assert.deepEqual([safe.entered(), safe.restarts.length], [1, 0], 'the one Enter comes first')
+})
+
+// -- the pure rules -----------------------------------------------------------------------------------------------
+
+test('loginAfterLimit knows the account by either name a status read may give it, and says why when it says no', () => {
+  const base = { accountFile: accountFile('B', SIGNED_IN_AT), transcript: `${requestLine(REQUEST_AT, 'A')}\n${limitLine(LIMIT_AT)}`, limitAtMs: LIMIT_AT, now: LOOK_AT, beforeId: UUID.A }
+  const byId = accountTokenFrom(JSON.stringify({ loggedIn: true, accountUuid: UUID.B }))!
+  for (const account of [byId, tokenOf('B')]) assert.deepEqual(loginAfterLimit({ ...base, account }), { after: true, why: 'after the limit', signedInAtMs: SIGNED_IN_AT })
+  const no = loginAfterLimit({ ...base, account: tokenOf('A') })
+  assert.deepEqual([no.after, no.why], [false, 'the account file does not name the login read since'])
+  assert.equal(loginAfterLimit({ ...base, accountFile: '{"oauthAcc', account: byId }).why, 'unreadable')
+})
+
+test('accountAtLimitFrom: accounts that differ are the old one only with the order proven, and never on a guess', () => {
+  const read = (account: string | null) => ({ readAt: 1, account })
+  const [a, b] = [seatToken('A'), seatToken('B')]
+  assert.equal(accountAtLimitFrom(read(a), read(b)), null, 'no order: as before')
+  assert.equal(accountAtLimitFrom(read(a), read(b), true), a)
+  assert.equal(accountAtLimitFrom(read(a), read(a), true), a)
+  for (const [before, first] of [[null, read(b)], [read(a), null], [read(null), read(b)], [read(a), read(null)], [read('account:x'), read(b)]] as const) {
+    assert.equal(accountAtLimitFrom(before, first, true), null)
+  }
+})

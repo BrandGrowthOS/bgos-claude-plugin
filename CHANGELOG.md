@@ -12,6 +12,8 @@ Restart in the app now waits longer for the agent's answer before it says the ag
 
 An agent restarted during a usage limit also gets its card to carry on, which was lost with the old session.
 
+When you switch the Claude login after an agent hit its usage limit, the Helper now knows the limit was on the old login, also when it had not looked at the login in between. It answers the limit screen with the safe choice within a few minutes, where it used to wait for the reset, which can be days away.
+
 ## 0.92.76
 
 After a computer or agent restart, the agent can open its own browser again. It used to see only the browser status tool in its first message after the restart, so it was told to open the browser but had no tool to do it. The open tool now appears in the agent's next live message, without a status call or a wait.
