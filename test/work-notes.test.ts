@@ -23,6 +23,7 @@ import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 
 import {
+  WORK_NOTE_FAILED_MS,
   WORK_NOTE_FIRST_NOTE_MS,
   WORK_NOTE_FLOOR_MS,
   WORK_NOTE_TURN_CAP,
@@ -283,6 +284,58 @@ test('a chat that refuses notes (403) is left alone, and a failure never throws'
   h.advance(WORK_NOTE_FLOOR_MS.detail)
   assert.equal(await h.narrator.step(turn, 'Bash', 'npm test'), 'refused')
   assert.equal(h.warnings.length, 1)
+})
+
+for (const status of [500, 429]) {
+  test(`a server that answers ${status} is asked once a minute, not once per tool call`, async () => {
+    const h = harness('detail', false) // the owner's level is not known, so a step has to ask for it first
+    h.server.refuse = status
+    const turn = h.narrator.beginTurn(42, 7)
+    h.advance(10_000)
+    const outcomes: string[] = []
+    for (let i = 0; i < 200; i++) {
+      outcomes.push(await h.narrator.step(turn, i % 2 ? 'Edit' : 'Read'))
+      h.advance(500)
+    }
+    // 200 tool calls over 100 seconds: one request at the start and one after the pause.
+    assert.equal(h.sent.length, 2, `${h.sent.length} requests for 200 tool calls`)
+    assert.equal(outcomes[0], 'failed')
+    assert.equal(outcomes[1], 'paused')
+    // The server is back: the first step after the pause shows, in the same turn.
+    h.server.refuse = 0
+    h.advance(WORK_NOTE_FAILED_MS)
+    assert.equal(await h.narrator.step(turn, 'Edit'), 'posted')
+  })
+}
+
+test('a step held while the server is paused still shows when the pause ends first', async () => {
+  const h = harness('quiet')
+  const before = h.narrator.beginTurn(42, 7)
+  h.advance(10_000)
+  h.server.refuse = 500
+  assert.equal(await h.narrator.step(before, 'Edit'), 'failed')
+  h.server.refuse = 0
+  await h.narrator.endTurn(before)
+  // The next turn starts 4 seconds before the pause ends: its step is held, and due 4 seconds after it.
+  h.advance(WORK_NOTE_FAILED_MS - 4_000)
+  const turn = h.narrator.beginTurn(42, 7)
+  assert.equal(await h.narrator.step(turn, 'Bash', 'npm test'), 'too_early')
+  h.advance(WORK_NOTE_FIRST_NOTE_MS)
+  await h.fire()
+  assert.deepEqual(h.notes().filter((n) => n.turnId === turn.id).map((n) => n.text), ['Running the tests.'])
+})
+
+test('the turn end still tries to clear a line while the server is paused', async () => {
+  const h = harness('detail')
+  const turn = h.narrator.beginTurn(42, 7)
+  h.advance(10_000)
+  assert.equal(await h.narrator.step(turn, 'Edit'), 'posted')
+  h.server.refuse = 500
+  h.advance(WORK_NOTE_FLOOR_MS.detail)
+  assert.equal(await h.narrator.step(turn, 'Bash', 'npm test'), 'failed')
+  h.server.refuse = 0
+  await h.narrator.endTurn(turn)
+  assert.equal(h.clears().length, 1, 'a note is on the line, so its clear is sent')
 })
 
 test('askedDelivery: only a person’s message the prompt provably carries makes a turn asked', () => {

@@ -97,6 +97,12 @@ export const WORK_NOTE_OFF_TTL_MS = 60 * 60_000
 export const WORK_NOTE_REFUSED_MS = 10 * 60_000
 /** A server without the route (404) is left alone this long. */
 export const WORK_NOTE_UNSUPPORTED_MS = 60 * 60_000
+/**
+ * After any other failure (a 500, a 429, no connection) no step is posted for
+ * this long. Until the level is known every step asks the server for it, so a
+ * failing server got one request per tool call. A Claude Code extra.
+ */
+export const WORK_NOTE_FAILED_MS = 60_000
 /** The longest turn id the server stores. */
 export const WORK_NOTE_MAX_TURN_ID = 64
 
@@ -197,7 +203,8 @@ export const WORK_NOTE_PATTERNS: Readonly<Record<string, RegExp>> = {
  *     at that moment if the turn is still open (Gobot and Hermes drop it);
  *   - turn-ends-at-reply: the reply tool ends the turn on its chat
  *     (lib/work-note-rail.ts replied), where Gobot ends it at finalizeTurn;
- *   - off-kept-an-hour: WORK_NOTE_OFF_TTL_MS.
+ *   - off-kept-an-hour: WORK_NOTE_OFF_TTL_MS;
+ *   - pause-after-a-failure: WORK_NOTE_FAILED_MS.
  */
 export const CLAUDE_CODE_WORK_NOTE_EXTRAS = {
   tools: {
@@ -206,8 +213,9 @@ export const CLAUDE_CODE_WORK_NOTE_EXTRAS = {
   },
   constants: {
     WORK_NOTE_OFF_TTL_MS,
+    WORK_NOTE_FAILED_MS,
   },
-  behaviors: ['mcp-prefix-read-off', 'held-first-step', 'turn-ends-at-reply', 'off-kept-an-hour'],
+  behaviors: ['mcp-prefix-read-off', 'held-first-step', 'turn-ends-at-reply', 'off-kept-an-hour', 'pause-after-a-failure'],
 } as const
 
 /**
@@ -254,6 +262,7 @@ export type WorkStepOutcome =
   | 'quiet_skips_small_steps'
   | 'refused'
   | 'unsupported'
+  | 'paused'
   | 'busy'
 
 export interface WorkNoteTurn {
@@ -323,6 +332,7 @@ export class WorkNoteNarrator {
   private readonly levels = new Map<number, { level: NarrationLevel; at: number }>()
   private readonly pending = new Set<Promise<unknown>>()
   private unsupportedUntil = 0
+  private pausedUntil = 0
   private seq = 0
 
   constructor(post: WorkNotePoster, options: WorkNoteNarratorOptions = {}) {
@@ -468,6 +478,8 @@ export class WorkNoteNarrator {
     turn: WorkNoteTurn,
     kind: WorkStepKind,
   ): Promise<WorkStepOutcome> {
+    // Checked here, where a held step comes through too, and not when the step is held: the pause can be over by then.
+    if (this.now() < this.pausedUntil) return 'paused'
     let level = this.freshLevel(assistantId)
     if (level === null) {
       // A note on the line keeps its level: its own answer refreshes it.
@@ -531,6 +543,8 @@ export class WorkNoteNarrator {
         this.refusedUntil.set(k, this.now() + WORK_NOTE_REFUSED_MS)
       } else if (status === 404) {
         this.unsupportedUntil = this.now() + WORK_NOTE_UNSUPPORTED_MS
+      } else {
+        this.pausedUntil = this.now() + WORK_NOTE_FAILED_MS
       }
       this.warn(
         `work note post failed chat=${chatId} assistant=${assistantId} status=${status ?? 'none'} ` +

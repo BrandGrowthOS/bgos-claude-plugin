@@ -72,13 +72,15 @@
       "PLAN_TOOLS": ["taskcreate", "taskupdate"]
     },
     "constants": {
-      "WORK_NOTE_OFF_TTL_MS": 3600000
+      "WORK_NOTE_OFF_TTL_MS": 3600000,
+      "WORK_NOTE_FAILED_MS": 60000
     },
     "behaviors": [
       "mcp-prefix-read-off",
       "held-first-step",
       "turn-ends-at-reply",
-      "off-kept-an-hour"
+      "off-kept-an-hour",
+      "pause-after-a-failure"
     ]
   }
 }
