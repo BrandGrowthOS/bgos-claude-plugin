@@ -1163,6 +1163,8 @@ if (MANAGED_CONTEXT_REQUIRED && RELAY) {
     if (told.live && told.host === null) return;
     const context = readManagedContext();
     if (!context.valid) {
+      // A refused context arms the look again: the same turn may be verified once more (a computer that slept).
+      lookedTurn = null;
       if (told.host !== null) takeBack();
       return;
     }

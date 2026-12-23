@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.83
+
+An agent's browser tools now also come back within about a second when HOAI could not confirm its turn for a while, for example after the computer slept, and the desktop app was opened meanwhile. Since 0.92.76 the tools come with each new turn, but a turn already under way waited for a check that runs every 20 seconds.
+
+The browser shim leads BGOS by one small change, in `bin/hoai-browser-mcp.ahead.patch`, until BGOS takes it.
+
 ## 0.92.77
 
 An agent that comes back to a long, old chat now starts again by itself. Claude Code asks then whether to resume that chat, right after the development channels warning, and HOAI took the question for a running session: the agent waited until its owner answered in its window. HOAI now answers it with the choice that keeps the agent's chat, "Resume from summary" or "Resume", on a Mac and on Linux as well as on Windows. It presses only when the words on the screen are the ones Claude Code shows, and leaves any other wording to a person.
