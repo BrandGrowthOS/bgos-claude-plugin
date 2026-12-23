@@ -2246,3 +2246,12 @@ test('round 4 a seeded cut of every recording and every visible account prefix i
   })))
   assert.equal(answers.filter(n => n !== '0').length, 0)
 })
+
+test('round 4 a clipped trust border invalidates even an otherwise complete gate', async () => {
+  if (!tclBin) return requireExpect()
+  const trust = paintsFile()['trust-2.1.353']!.screen
+  const results = await runAccountProcs([trust, trust.replace('─', ''), trust.replace('─', '──')].map(raw => ({
+    raw, tcl: 'expr {[llength [hoai_gate_frame trust $raw]] > 0}',
+  })))
+  assert.deepEqual(results, ['1', '0', '0'])
+})

@@ -2046,6 +2046,7 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       'set hoai_claude_pid [exp_pid]',
       // Kill the spawned claude on SIGTERM so a supervisor kill never orphans it.
       'trap {catch {exec kill [exp_pid]}; exit 143} SIGTERM',
+      'set hoai_private_output 1',
       gateBlock,
       // Never hang silently on a startup screen (gatefix1). A gate the block did not answer, or
       // a launch that never showed a live footer, gets hoai_gate_wait seconds to go live.
@@ -2076,16 +2077,14 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       '} elseif {[string match "live*" $hoai_outcome]} {',
       '  catch { set hoai_fh [open "$hoai_statedir/gate-unanswered" w]; puts $hoai_fh 0; close $hoai_fh }',
       '}',
-      // A claude that exited during startup: its exit code and its last words go to hoai.err
-      // (the file run.sh reads back and prints) and to the status line, so a CLI too old for
-      // the launch flag says so instead of crash looping in silence (board row 84296679).
+      // The exit code and named outcome are sufficient. Child text stays in the PTY.
       'set hoai_rc ""',
       'if {$hoai_outcome eq "exited-during-startup"} {',
       '  set hoai_rc "?"',
       '  catch { set hoai_w [wait]; set hoai_rc [lindex $hoai_w 3] }',
       '  catch {',
       '    set hoai_ef [open "$hoai_statedir/hoai.err" a]',
-      '    puts $hoai_ef "[clock format [clock seconds] -format {%Y-%m-%d %H:%M:%S}] claude exited during startup (rc=$hoai_rc): $hoai_screen"',
+      '    puts $hoai_ef "[clock format [clock seconds] -format {%Y-%m-%d %H:%M:%S}] claude exited during startup (rc=$hoai_rc)"',
       '    close $hoai_ef',
       '  }',
       '}',
@@ -2093,8 +2092,6 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       'if {$hoai_why ne "" && $hoai_why ne $hoai_outcome} { append hoai_line " why=$hoai_why" }',
       'append hoai_line " answered=\\[$hoai_answered\\]"',
       'if {$hoai_rc ne ""} { append hoai_line " rc=$hoai_rc" }',
-      // A double quote inside the words would end the field early for every reader of it.
-      'if {$hoai_screen ne ""} { append hoai_line " screen=\\"[string map {\\" {\'}} $hoai_screen]\\"" }',
       'if {$hoai_killed ne ""} { append hoai_line " tries=$hoai_gate_tries killed=$hoai_killed" }',
       'if {$hoai_dropped > 0} { append hoai_line " dropped=$hoai_dropped" }',
       // Static text from this launcher, brace-quoted: compact=on | compact=off reason=no-tmux.
@@ -2140,13 +2137,14 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
     // A person's terminal is handed over after the 3 s it always waited: what they type meanwhile is dropped,
     // and nothing here acts on a signed out start.
     `set hoai_signed_out_wait ${PERSON_SIGNED_OUT_WAIT_SECONDS}`,
+    'set hoai_private_output 1',
     gateBlock,
     'if {$hoai_outcome eq "exited-during-startup"} {',
     '  puts stderr "\\n\\[hoai\\] Claude Code exited during startup, before its session was up. Gates answered first: \\[$hoai_answered\\]. Run: hoai doctor"',
     '  exit 1',
     '}',
     'if {[string match "gate-*" $hoai_outcome]} {',
-    '  puts stderr "\\n\\[hoai\\] Claude Code is showing a screen hoai will not answer for you ($hoai_outcome): $hoai_screen"',
+    '  puts stderr "\\n\\[hoai\\] Claude Code is showing a screen hoai will not answer for you ($hoai_outcome)."',
     // After arrows (a selection hoai could not read back), the marker may have moved: say so.
     '  if {[string match "gate-selection-stuck:*" $hoai_outcome]} {',
     '    puts stderr "\\[hoai\\] It is waiting for an answer in this window. hoai moved the selection with the arrow keys and pressed no Enter on this screen: check which line is marked before you press Enter."',

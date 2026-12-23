@@ -19,7 +19,7 @@ import { agentServiceNamesFor, buildLaunchRecipe } from '../lib/agent-inventory.
 import { createAccountCardIntake } from '../lib/account-card.ts'
 import { ACCOUNT_ANSWER_FILE_NAME, ACCOUNT_WATCH_FILE_NAME, START_WINDOW_MS, copyAccountForOwner, decideAccountLook, loginToken, runAccountPass } from '../lib/watcher-account.mjs'
 import { START_WATCH_SECONDS } from '../lib/account-keys.mjs'
-import { sessionUp } from '../lib/account-screen.mjs'
+import { recoveredChat } from '../lib/account-screen.mjs'
 import { hookSpoolPathFor, transcriptPathFor } from '../lib/watcher-keepalive.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { CHAT, LOGIN_A, LOGIN_B, LOGIN_C, accountScreen, confirmScreen, pretendClaude, pretendClock } from './helpers/account-screens'
@@ -86,7 +86,7 @@ function computer({ platform = 'linux', claude: pretend = { start: 'chat' }, com
   const daemon = (over: Record<string, unknown> = {}) => {
     state = {
       schemaVersion: 1, assistantId: '912', pid: DAEMON, claudePid: CLAUDE, runningVersion: '1.0.0', pendingRestartVersion: null, turnInFlight: false, turnSignal: 'none',
-      pendingMessages: 0, pendingPermissions: 0, activeOperations: 0, threadWork: 0, lastActivityAt: null, ownerWaitingSince: null, sessionId: null, ...state, ...over,
+      pendingMessages: 0, pendingPermissions: 0, activeOperations: 0, threadWork: 0, lastActivityAt: null, ownerWaitingSince: null, sessionId: SESSION, sessionGeneration: 'a'.repeat(32), ...state, ...over,
     }
   }
   daemon()
@@ -99,11 +99,17 @@ function computer({ platform = 'linux', claude: pretend = { start: 'chat' }, com
     claude.key(key)
   }
   const hash = (text: string) => createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex')
-  const exec = async (file: string, args: string[]) => {
+  const exec = async (file: string, args: string[], opts?: { env?: Record<string, string> }) => {
     execs.push({ file, args: [...args] })
     const out = (code: number, stdout = '') => ({ code, stdout, stderr: '', error: null, timedOut: false })
     if (win) {
       if (file !== SYSTEM32_POWERSHELL || !args.includes('press')) return out(1)
+      const binding = JSON.parse(opts?.env?.HOAI_ACCOUNT_BINDING ?? 'null')
+      if (!binding) return out(8)
+      const state = JSON.parse(fs.readFile(binding.statePath)!)
+      const stop = JSON.parse(fs.readFile(binding.stopPath)!)
+      if (!state || state.sessionId !== binding.sessionId || state.sessionGeneration !== binding.sessionGeneration ||
+          !stop?.actionable || stop.key !== binding.key || stop.frame !== binding.frame || stop.validFrom !== binding.validFrom) return out(8)
       if (args[args.indexOf('-ExpectHash') + 1] !== hash(claude.screen())) return out(7)
       // as bin/win32-account-screen.ps1, right before the key: the claude by its pid and its start
       const named = Number(args[args.indexOf('-ClaudePid') + 1])
@@ -141,7 +147,7 @@ function computer({ platform = 'linux', claude: pretend = { start: 'chat' }, com
         const text = claude.screen()
         const up = /This session belongs to another account|Started as another account|Copy this session to /.test(text)
         // as bin/win32-account-screen.ps1: no word of the chat, only that a session is up
-        const clear = sessionUp(text) ? 'HOAI-SCREEN-CLEAR LIVE\r\n' : 'HOAI-SCREEN-CLEAR\r\n'
+        const clear = recoveredChat(text) ? 'HOAI-SCREEN-CLEAR LIVE\r\n' : 'HOAI-SCREEN-CLEAR\r\n'
         child.stdout.emit('data', Buffer.from(up ? `HOAI-SCREEN ${hash(text)} ${Buffer.from(text, 'utf8').toString('base64')}\r\n` : clear))
         await new Promise((resolve) => setImmediate(resolve))
         await clock.sleep(400)
@@ -184,6 +190,7 @@ function computer({ platform = 'linux', claude: pretend = { start: 'chat' }, com
     return { agents: [{ id: '912', ...await copy(key, over) }] }
   }
   return {
+    session: () => json(at('.bgos-plugin-state', '912', 'agent-state.json')),
     fs, clock, claude, signIn, daemon, pass, tap, copy, execs, watchers, logs, reads, keyOrder, home, at, cwd,
     watchPath: at('.bgos-agent', 'watcher', ACCOUNT_WATCH_FILE_NAME),
     answerPath: at('.bgos-agent', '912', ACCOUNT_ANSWER_FILE_NAME),
@@ -407,7 +414,7 @@ for (const start of ['account', 'legacy', 'confirm'] as const) {
     let tapped = false
     const card = createAccountCardIntake({
       dir: c.at('.bgos-agent', '912'), fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12',
-      agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, log: line => c.logs.push(line),
+      agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, session: c.session, log: line => c.logs.push(line),
       post: async (_chat, text, button) => { posts.push({ text, callbackData: button.callbackData }); return 200 },
       readMessage: async () => tapped ? {
         id: 200, chatId: 12, sender: 'assistant', text: posts[0]!.text, answeredAt: new Date(c.clock.now()).toISOString(),
@@ -793,7 +800,7 @@ test('a live recovery during the walk retires the stop before a same-PID recurre
   const callbacks: string[] = []
   const card = createAccountCardIntake({
     dir: c.at('.bgos-agent', '912'), fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12',
-    agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, log: () => {},
+    agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, session: c.session, log: () => {},
     post: async (_chat, _text, button) => callbacks.push(button.callbackData),
     findCard: async () => null, notify: async () => assert.fail(),
     readMessage: async () => null, copy: async () => assert.fail(),
@@ -828,7 +835,7 @@ async function stoppedAgent() {
   let tapped = 0
   const card = createAccountCardIntake({
     dir: c.at('.bgos-agent', '912'), fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12',
-    agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, log: () => {},
+    agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, session: c.session, log: () => {},
     post: async (_chat, text, button) => posts.push({ text, callbackData: button.callbackData }),
     readMessage: async (_chat, id) => tapped === id ? {
       id, chatId: 12, sender: 'assistant', text: posts[id - 1]!.text, answeredAt: new Date(c.clock.now()).toISOString(),
@@ -910,7 +917,7 @@ for (const platform of ['darwin', 'win32'] as const) {
       let answeredAt = ''
       const card = createAccountCardIntake({
         dir: c.at('.bgos-agent', '912'), fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12',
-        agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, log: () => {},
+        agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, session: c.session, log: () => {},
         post: async (_chat, text, button) => posts.push({ text, callbackData: button.callbackData }),
         readMessage: async () => ({
           id: 1, chatId: 12, sender: 'assistant', text: posts[0]!.text, answeredAt, humanPrincipal: true,
@@ -993,7 +1000,7 @@ test('round 4 a tap delayed across a redraw expires even if the original menu co
   const answeredAt = new Date(c.clock.now()).toISOString()
   const card = createAccountCardIntake({
     dir: c.at('.bgos-agent', '912'), fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12',
-    agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, log: () => {},
+    agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, session: c.session, log: () => {},
     post: async () => assert.fail('duplicate card'), findCard: async () => null, notify: async () => {},
     readMessage: async () => ({
       id: 1, chatId: 12, sender: 'assistant', text: posts[0]!.text, answeredAt, humanPrincipal: true,
@@ -1046,12 +1053,55 @@ test('round 4 every visible account prefix holds one disabled card and never sen
     const cells = Array.from(frame.trim())
     for (let i = 1; i < cells.length; ++i) {
       c.claude.screen = () => CHAT + '\n' + cells.slice(0, i).join('')
-      await c.pass({}, 10)
+      await c.pass({ execSync: () => ({ code: 1, stdout: '' }) }, 10)
       await card.tick()
       assert.equal(c.stop()?.key, key, 'cut ' + i)
       assert.equal(c.stop().actionable, false)
       assert.equal(posts.length, 1)
     }
+  }
+  assert.deepEqual(c.keyOrder, [])
+})
+
+test('round 4 a new source needs a new offer even when the destination and PID stay put', async () => {
+  const { c, card, posts } = await stoppedAgent()
+  const first = c.stop().key
+  c.claude.screen = () => accountScreen({ from: LOGIN_C })
+  await c.pass()
+  await card.tick()
+  assert.notEqual(c.stop().key, first)
+  assert.equal(posts.length, 2)
+  assert.equal((await c.copy(first)).outcome, 'ended')
+  assert.deepEqual(c.keyOrder, [])
+})
+
+test('round 4 the original approval cannot be handed to a reactivated stop', async () => {
+  const { c } = await stoppedAgent()
+  const approval = c.stop()
+  const original = c.claude.screen
+  c.claude.screen = () => '▔'
+  await c.pass()
+  c.claude.screen = original
+  await c.pass()
+  assert.equal(c.stop().key, approval.key)
+  assert.equal((await c.copy(approval.key, { approval })).outcome, 'ended')
+  assert.deepEqual(c.keyOrder, [])
+})
+
+test('round 4 repaint above a retained box cannot retire and duplicate a card', async () => {
+  const { c, card, posts } = await stoppedAgent()
+  const key = c.stop().key
+  const original = c.claude.screen
+  for (const prefix of ['▔', 'This sess', 'Copy thi', '中', '> Continue']) {
+    c.claude.screen = () => prefix + '\n' + CHAT
+    await c.pass()
+    await card.tick()
+    assert.equal(c.stop()?.key, key, prefix)
+    assert.equal(c.stop()?.actionable, false)
+    c.claude.screen = original
+    await c.pass()
+    await card.tick()
+    assert.equal(posts.length, 1)
   }
   assert.deepEqual(c.keyOrder, [])
 })

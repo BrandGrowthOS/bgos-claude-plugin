@@ -515,3 +515,14 @@ test('round 4 no partial picker, account repaint or extra row anywhere authorize
     assert.equal(readLimitScreen([...lines.slice(0, i), '> Continue', ...lines.slice(i)].join('\n')).ok, false)
   }
 })
+
+test('round 4 no clipped line or seeded cut of a recorded picker permits recovery', () => {
+  let seed = 559
+  for (const [name, { capture }] of Object.entries(LIMIT_SCREENS)) {
+    const cells = Array.from(capture.trimEnd())
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
+    const cut = 1 + seed % (cells.length - 1)
+    assert.equal(readLimitScreen(cells.slice(0, cut).join('')).ok, false, name)
+    assert.equal(readLimitScreen(capture.replace('▔', '')).ok, false, name)
+  }
+})

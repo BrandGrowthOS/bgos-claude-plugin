@@ -47,7 +47,7 @@
 //                      path from $TMUX. Zero supervisor changes needed.
 //   BGOS_REMOTE_COMPACT=off  hard opt-out, wins over everything.
 
-import { accountPromptVisible } from './account-screen.mjs'
+import { isComposerFooter, plainComposer } from './account-screen.mjs'
 import { GOAL_CONDITION_MAX } from './goal-status.ts'
 
 /** The runtime's own cap on a /goal condition, shared with the lane's mapper
@@ -249,50 +249,45 @@ export function buildProbeArgs(t: TmuxTarget): string[] {
 // its exact switch dialog). The other controls use a plain composer capture.
 type ExpectedPane = { approvedPane: string } | { composer: string; afterSubmit?: boolean }
 
-/** The only rows allowed under an active composer, plain or styled. */
-export function isComposerFooter(row: string): boolean {
-  const text = row.trim()
-  if (text === '' || text === '? for shortcuts' || text === 'paste again to expand') return true
-  // Recorded Claude Code 2.1.310 uses the shorter manual mode row while typing.
-  return /^⏸ manual mode on(?: · \? for shortcuts(?: · ← for agents)?)?$/.test(text)
-    || /^[⏵▶ ]*(?:bypass permissions|accept edits) on(?: \(shift\+tab to cycle\))?$/.test(text)
+export { isComposerFooter }
+
+function tmuxCommandIndex(argv: readonly string[]) {
+  return argv[1] === '-L' || argv[1] === '-S' ? 3 : 1
 }
 
-// Only a complete prompt at the bottom of the pane counts. A box in older
-// output followed by an unknown question or another choice is not active.
-function activeComposer(pane: string): string | null {
-  const rows = pane.trimEnd().split(/\r?\n/)
-  while (rows.length && isComposerFooter(rows.at(-1)!)) rows.pop()
-  const bottom = rows.pop()?.trim() ?? ''
-  const prompt = rows.pop()?.trim() ?? ''
-  const top = rows.pop()?.trim() ?? ''
-  const rule = /^[─━]{8,}$/
-  const boxed = /^╭─{4,}╮?$/.test(top) && /^╰─{4,}╯?$/.test(bottom)
-  if (!boxed && !(rule.test(top) && rule.test(bottom))) return null
-  const line = boxed ? prompt.replace(/^│\s*/, '').replace(/\s*│$/, '') : prompt
-  const match = /^[❯>](?:[ \u00a0](.*))?$/.exec(line)
-  return match ? match[1] ?? '' : null
+export function isTmuxKeyCommand(argv: readonly string[]): boolean {
+  return argv[tmuxCommandIndex(argv)] === 'send-keys'
 }
 
 /** Capture again after every delay. No automatic Enter without the literal
  * this sequence typed, even if a new dialog has no recognizable heading. */
 export async function guardedTmux(argv: string[], run: (args: string[]) => Promise<string>, expected?: ExpectedPane): Promise<string> {
-  const command = argv[1] === '-L' || argv[1] === '-S' ? 3 : 1
-  if (argv[command] !== 'send-keys') return run(argv)
+  if (!isTmuxKeyCommand(argv)) return run(argv)
+  const command = tmuxCommandIndex(argv)
   if (argv[command + 1] !== '-t' || !argv[command + 2]) throw new Error('missing tmux target')
   const styled = expected && 'approvedPane' in expected
-  const pane = await run([...argv.slice(0, command), 'capture-pane', '-p', ...(styled ? ['-e'] : []), '-t', argv[command + 2]!])
+  const capture = [...argv.slice(0, command), 'capture-pane', '-p', ...(styled ? ['-e'] : []), '-t', argv[command + 2]!]
+  const pane = await run(capture)
   const plain = styled ? pane.replace(/\x1b\[[0-9;:]*m/g, '') : pane
-  if (!plain.trim() || accountPromptVisible(plain)) throw new Error('account screen or unreadable pane')
+  const composer = plainComposer(plain)
   if (expected && 'approvedPane' in expected) {
     if (pane !== expected.approvedPane) throw new Error('model control pane changed')
+    if (composer === null) {
+      // Model controls also have a verified five-row switch dialog.
+      const { isModelSwitchDialog, isEffortSwitchDialog } = await import('./model-effort-pane.ts')
+      const dialog = plain.trim()
+      if (argv.at(-1) !== 'Enter' || dialog.split(/\r?\n/).filter(row => row.trim()).length !== 5 ||
+          !(isModelSwitchDialog(dialog) || ['low', 'medium', 'high', 'xhigh', 'max'].some(level => isEffortSwitchDialog(dialog, level)))) {
+        throw new Error('account screen or unreadable pane')
+      }
+    }
   } else {
-    const composer = activeComposer(plain)
     if (expected?.afterSubmit && composer === '') return ''
-    if (composer !== (expected?.composer ?? '') || (argv.at(-1) === 'Enter' && !expected?.composer)) {
-      throw new Error('expected composer not visible')
+    if (composer === null || composer !== (expected?.composer ?? '') || (argv.at(-1) === 'Enter' && !expected?.composer)) {
+      throw new Error('account screen or expected composer not visible')
     }
   }
+  if (await run(capture) !== pane) throw new Error('tmux pane changed')
   return run(argv)
 }
 

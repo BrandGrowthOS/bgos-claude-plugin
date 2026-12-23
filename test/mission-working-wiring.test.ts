@@ -230,6 +230,7 @@ test('the actual admitted hook handler refreshes selected goals and clears them 
         assert.equal(at, now)
       },
       missionWorking: { onHook: (...input: any[]) => { const p = (tracker.onHook as any)(...input); pending.push(p); return p } },
+      accountSession: { onHook: (name: string, id: string) => assert.deepEqual([name, id], [event, 'session-a']) },
       sessionBinder: { noteHookSession: () => {} }, lastHookEventAtMs: null, hookEndedSessionId: null,
       liveSessionId: 'session-a', liveSessionSeenAtMs: 0, floorEntrySession: () => '', floorEntrySessionWritten: '', markFloorAttachedIfHolder: () => {},
       privateTurns: { end: () => {} }, hookTurn: {}, applyHookEventToTurn: () => ({ next: {}, effects: [] }),

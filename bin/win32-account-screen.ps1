@@ -18,7 +18,7 @@
 #                              HOAI-SCREEN <sha256 hex> <base64 of the UTF-8 text> while one of the
 #                              account headings is on the screen; otherwise HOAI-SCREEN-CLEAR LIVE
 #                              when a live session shows (its footer row, or its message box: the
-#                              same two signs as lib/account-screen.mjs sessionUp), else
+#                              same two signs as lib/account-screen.mjs recoveredChat), else
 #                              HOAI-SCREEN-PARTIAL on fragments, else HOAI-SCREEN-CLEAR. An agent's chat never leaves this process. Sends
 #                              nothing.
 #   -Mode press -Key K -ExpectHash H -ClaudeStart S
@@ -103,34 +103,31 @@ public static class HoaiAccountConsole {
     }
   }
 
-  // A live session on the screen: its footer row ("bypass permissions on" opens a row), or its message
-  // box (a drawn line, the row of its own marker, a drawn line). Rows as lib/account-screen.mjs reads
-  // them for sessionUp: every run of anything but printable ASCII and the marker is one space.
-  // Null means no live evidence. Otherwise check only what was drawn after it.
+  // Recovery is a complete box (possibly a multiline draft) or live
+  // footer. Preserve everything below it, even a single non-ASCII cell.
   public static string AfterLastLiveRow(string text) {
-    var rows = new System.Collections.Generic.List<string>();
-    var drawn = new System.Collections.Generic.List<bool>();
-    var source = new System.Collections.Generic.List<int>();
-    string line = new string('\u2500', 10);
-    string[] rawRows = text.Split('\n');
-    for (int index = 0; index < rawRows.Length; index++) {
-      string raw = rawRows[index];
-      StringBuilder words = new StringBuilder();
-      bool run = false;
-      foreach (char c in raw) {
-        if ((c >= ' ' && c <= '~') || c == '\u276f') { words.Append(c); run = false; }
-        else if (!run) { words.Append(' '); run = true; }
-      }
-      string w = words.ToString().Trim();
-      bool d = raw.Contains(line);
-      if (d || w.Length > 0) { rows.Add(w); drawn.Add(d); source.Add(index); }
+    string[] rows = text.Split('\n');
+    int after = -1, top = -1;
+    for (int i = 0; i < rows.Length; i++) {
+      string row = rows[i].Trim();
+      if (System.Text.RegularExpressions.Regex.IsMatch(row, @"^[\u23f5\u25b6 ]*bypass permissions on(?: \(shift\+tab to cycle\))?$")) after = i + 1;
+      if (!System.Text.RegularExpressions.Regex.IsMatch(row, @"^\u2500{10,}$")) continue;
+      if (top >= 0 && top + 1 < i && row == rows[top].Trim() &&
+          System.Text.RegularExpressions.Regex.IsMatch(rows[top + 1].Trim(), @"^[>\u276f](?: |$)")) after = i + 1;
+      top = i;
     }
-    int after = -1;
-    for (int i = 0; i < rows.Count; i++) {
-      if (rows[i].StartsWith("bypass permissions on", StringComparison.Ordinal)) after = source[i] + 1;
-      if (i > 0 && i + 1 < rows.Count && !drawn[i] && rows[i].Length > 0 && (rows[i][0] == '>' || rows[i][0] == '\u276f') && drawn[i - 1] && drawn[i + 1]) after = source[i + 1] + 1;
-    }
-    return after < 0 ? null : String.Join("\n", rawRows, after, rawRows.Length - after);
+    return after < 0 ? null : String.Join("\n", rows, after, rows.Length - after);
+  }
+
+  // A stale box under a new drawing cannot retire an offer. Match the
+  // same optional preceding prompts, reply, draft and rules as plainComposer.
+  public static bool ClearChat(string text) {
+    const string before = @"\A(?:> [^>\u276f\u2594\u2500\n]+\n\n>\n)?(?: *\u25cf [^>\u276f\u2594\u2500\n]+\n\n)?";
+    const string rule = @"(?<rule>\u2500{8,}|\u2501{8,})\n[>\u276f](?:[ \u00a0].+?(?:\n  [^ >\u276f\u2594\u2500\n].*)*)?\n\k<rule>";
+    const string live = @"[\u23f5\u25b6 ]*bypass permissions on(?: \(shift\+tab to cycle\))?";
+    const string footer = @" *(?:\? for shortcuts|paste again to expand|\u23f8 manual mode on(?: \u00b7 \? for shortcuts(?: \u00b7 \u2190 for agents)?)?|[\u23f5\u25b6 ]*accept edits on(?: \(shift\+tab to cycle\))?)";
+    return System.Text.RegularExpressions.Regex.IsMatch(text.Trim('\n'),
+      before + "(?:" + live + "|" + rule + @"(?:\n(?:" + live + "|" + footer + @"))?)\z");
   }
 
   public static string Sha256Hex(string text) {
@@ -196,13 +193,14 @@ if (-not [HoaiAccountConsole]::AttachConsole([uint32]$ConsolePid)) { exit 2 }
 # fragment, or let an older message box underneath it count as recovery.
 function Get-ScreenState([string]$text) {
   $line = 'HOAI-SCREEN-CLEAR'
+  $whole = $text
   $tail = [HoaiAccountConsole]::AfterLastLiveRow($text)
   if ($null -ne $tail) { $text = $tail }
-  $visible = $text -replace '\s+', ' '
   if ($text.Contains('This session belongs to another account') -or $text.Contains('Started as another account') -or $text.Contains('Copy this session to ')) {
     $line = 'HOAI-SCREEN'
-  } elseif ($visible -match 'This session belongs|Started as another|Copy this session|Logged in as |Exit Claude Code|Change login|Copy to .+ and continue|Continuing this conversation in a new account|Go Back\b' -or
-            $text -match '(?m)^[\s\u2502]*(?:(?:\u276f|>)\s*)?(?:\d{1,2}\.\s+)?(?:This session|Copy this|Started as|Continue|Copy to(?: .*)?)[\s\u2502]*$') {
+  } elseif ($null -ne $tail -and ($tail.Trim() -cnotmatch '^(?:\? for shortcuts|paste again to expand|\u23f8 manual mode on(?: \u00b7 \? for shortcuts(?: \u00b7 \u2190 for agents)?)?|[\u23f5\u25b6 ]*accept edits on(?: \(shift\+tab to cycle\))?)?$')) {
+    $line = 'HOAI-SCREEN-PARTIAL'
+  } elseif ($null -ne $tail -and -not [HoaiAccountConsole]::ClearChat($whole)) {
     $line = 'HOAI-SCREEN-PARTIAL'
   } elseif ($null -ne $tail) {
     $line = 'HOAI-SCREEN-CLEAR LIVE'
@@ -249,6 +247,22 @@ if ($hash -cne $ExpectHash) {
   if ((Get-ScreenState $text) -eq 'HOAI-SCREEN-CLEAR LIVE') { exit 9 }
   exit 7
 }
+# The daemon can switch conversation while this press helper starts.
+# Recheck the published session and stop locally after the screen read.
+if ($env:HOAI_ACCOUNT_BINDING) {
+  try {
+    $binding = $env:HOAI_ACCOUNT_BINDING | ConvertFrom-Json -ErrorAction Stop
+    $state = [IO.File]::ReadAllText($binding.statePath) | ConvertFrom-Json -ErrorAction Stop
+    $stop = [IO.File]::ReadAllText($binding.stopPath) | ConvertFrom-Json -ErrorAction Stop
+    if (-not $binding.sessionId -or -not $binding.sessionGeneration -or
+        $state.claudePid -ne $ClaudePid -or $state.sessionId -cne $binding.sessionId -or
+        $state.sessionGeneration -cne $binding.sessionGeneration -or $stop.key -cne $binding.key -or
+        $stop.sessionId -cne $binding.sessionId -or $stop.sessionGeneration -cne $binding.sessionGeneration -or
+        $stop.frame -cne $binding.frame -or $stop.validFrom -ne $binding.validFrom -or $stop.actionable -ne $true) { exit 8 }
+  } catch { exit 8 }
+}
+# The state reads above can take time. Reject even a one-cell change.
+if ([HoaiAccountConsole]::Snapshot() -cne $text) { exit 7 }
 $claude = [uint32]$ClaudePid
 $start = [long]$ClaudeStart
 $written = switch ($Key) {

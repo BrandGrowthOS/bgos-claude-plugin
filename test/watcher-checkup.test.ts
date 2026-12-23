@@ -148,6 +148,7 @@ function agentState(over: Record<string, unknown> = {}) {
     activeOperations: 0,
     lastActivityAt: new Date(T0 - 20 * MIN).toISOString(),
     sessionId: SID,
+    sessionGeneration: 'a'.repeat(32),
     updatedAt: new Date(T0 - 5_000).toISOString(),
     turnSignal: 'hooks',
     ...over,

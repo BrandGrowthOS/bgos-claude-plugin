@@ -171,7 +171,9 @@ for (const [label, chat, said] of [
   ['copy in progress', '  \u25cf Copying the session...', 'HOAI-SCREEN-CLEAR'],
   ['a wrapped heading', CHAT + '\nThis session belongs to\nanother account', 'HOAI-SCREEN-PARTIAL'],
   ['one option', CHAT + '\n> Continue', 'HOAI-SCREEN-PARTIAL'],
-  ['a later composer', 'This session belongs to another account\n' + CHAT, 'HOAI-SCREEN-CLEAR LIVE'],
+  ['mixed rows above a box', 'This session belongs to another account\n' + CHAT, 'HOAI-SCREEN-PARTIAL'],
+  ['first border cell above a box', '▔\n' + CHAT, 'HOAI-SCREEN-PARTIAL'],
+  ['multiline draft', CHAT.replace('❯ ', '❯ typing\n  second line'), 'HOAI-SCREEN-CLEAR LIVE'],
 ] as const) {
   test(`the watch reports ${label} with one plain line, ${said}, and ends when its time is up`, { skip, timeout: 120_000 }, async () => {
     const claude = startFakeClaude({ start: 'chat', chat })

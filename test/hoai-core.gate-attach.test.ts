@@ -531,9 +531,8 @@ test('the proof Mark runs for 888 passes a start only on start, attached AND acc
 test('Windows channel warning helper vetoes a simultaneous account prompt before Enter', () => {
   const src = readFileSync(new URL('../bin/win32-accept-dev-channels.ps1', import.meta.url), 'utf8')
   const checks = src.slice(src.indexOf('while ((Get-Date)'), src.indexOf('if (-not [HoaiConsole]::WriteConsoleInputW'))
-  for (const heading of ['This session belongs to another account', 'Started as another account', 'Copy this session to']) {
-    assert.ok(checks.includes(heading))
-  }
+  assert.match(checks, /\$visible -cmatch '\^WARNING: Loading development channels\\n.*?\$'/)
+  assert.match(checks, /if \(\(Read-GateScreen\) -cne \$raw\) \{ exit 4 \}/)
 })
 
 test('the redirected noninteractive service log never echoes the child PTY', { timeout: 30_000 }, async t => {
@@ -579,12 +578,8 @@ test('Windows helpers handle partial account dialogs before reporting live or pr
   const read = (name: string) => readFileSync(new URL('../bin/' + name + '.ps1', import.meta.url), 'utf8')
   const watch = read('win32-account-screen')
   const gate = read('win32-accept-dev-channels')
-  for (const src of [watch.slice(watch.indexOf('$line = '), watch.indexOf("$line = 'HOAI-SCREEN-CLEAR LIVE'")),
-    gate.slice(gate.indexOf('while ((Get-Date)'), gate.indexOf('if (-not [HoaiConsole]::WriteConsoleInputW'))]) {
-    assert.match(src, /-replace '\\s\+'/)
-    assert.match(src, /Go Back/)
-    assert.match(src, /Change login/)
-  }
+  assert.match(watch, /AfterLastLiveRow\(\$text\)[^]*\$tail\.Trim\(\) -cnotmatch '\^[^]*HOAI-SCREEN-PARTIAL[^]*HOAI-SCREEN-CLEAR LIVE/)
+  assert.match(gate, /\$visible -cmatch '\^WARNING:/)
   assert.match(gate, /I am using this for local development/)
   assert.match(gate, /enter to confirm/i)
 })
@@ -651,11 +646,19 @@ test('round 4 Windows accepts the complete channel warning only, never an extra 
   const src = readFileSync(new URL('../bin/win32-accept-dev-channels.ps1', import.meta.url), 'utf8')
   const expression = src.match(/\$visible -cmatch '([^']+)'/)![1]!
   const gate = new RegExp(expression.replace('(?i:enter to confirm)', 'enter to confirm'))
-  const heading = 'WARNING: Loading development channels '
-  const options = '> 1. I am using this for local development 2. Exit enter to confirm · esc to cancel'
+  const heading = 'WARNING: Loading development channels\n\n'
+  const options = '> 1. I am using this for local development\n2. Exit\nenter to confirm · esc to cancel'
+  const body = '--dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet.\n\nPlease use --channels to run a list of approved channels.\n\nChannels: server:bgos\n\n'
   assert.match(heading + options, gate)
-  for (const extra of ['> Continue ', '▔ ', 'X ', '❯ 1. New ']) {
+  const warning = heading + body + options.replace('\nenter', '\n\nenter')
+  assert.match(warning, gate)
+  for (let cut = 1; cut < warning.length; cut++) assert.doesNotMatch(warning.slice(0, cut), gate)
+  assert.match(heading + options.split(' ·')[0], gate)
+  for (const extra of ['> Continue\n', '▔\n', 'X\n', '❯ 1. New\n']) {
     assert.doesNotMatch(heading + extra + options, gate)
     assert.doesNotMatch(extra + heading + options, gate)
+    assert.doesNotMatch(heading + body + extra + options, gate)
   }
+  assert.doesNotMatch(heading + options.replace('local development', 'local\ndevelopment'), gate)
+  assert.doesNotMatch(heading + options.replace('\n2.', ' 2.'), gate)
 })

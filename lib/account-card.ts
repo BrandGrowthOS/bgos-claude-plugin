@@ -5,7 +5,7 @@ import { accountScreenText } from './agent-checkup.mjs'
 import { readTapperUserId } from './inbound-channel.ts'
 import { sha256Hex } from './limit-keys.mjs'
 import { isHumanClick } from './skill-origins.ts'
-import { loginToken, readAccountStop } from './watcher-account.mjs'
+import { loginToken, readAccountStop, sameAccountSession } from './watcher-account.mjs'
 import { readRaw, writeWhole } from './watcher-limit.mjs'
 
 const RETRY_MS = 60_000
@@ -53,10 +53,11 @@ export function createAccountCardIntake(deps: {
   agentName: () => string
   login: () => string | null
   claude: () => number | null
+  session: () => { sessionId: string; sessionGeneration: string } | null
   post: (chat: string, text: string, button: { text: string; callbackData: string }) => Promise<number | null | 'rejected'>
   findCard: (chat: string, callbackData: string) => Promise<CardRow | null>
   readMessage: (chat: string, id: number) => Promise<CardRow | null>
-  copy: (key: string) => Promise<{ outcome: string }>
+  copy: (key: string, approval: { frame: string; validFrom: number }) => Promise<{ outcome: string }>
   notify: (chat: string, text: string) => Promise<void>
   log: (line: string) => void
 }) {
@@ -71,7 +72,8 @@ export function createAccountCardIntake(deps: {
   return {
     async tick() {
       const stop = readAccountStop(deps.fs, deps.dir)
-      if (!stop?.login || deps.claude() !== stop.claudePid) return
+      if (!stop?.login || deps.claude() !== stop.claudePid || !sameAccountSession(stop, deps.session()) ||
+          !stop.frame || !Number.isFinite(stop.validFrom)) return
       if (stop.key === pollingKey && deps.now() < nextTry) return
       pollingKey = stop.key
       const { raw, unreadable } = readRaw(deps.fs, path)
@@ -132,7 +134,7 @@ export function createAccountCardIntake(deps: {
           // delivery never permits another card or a key.
           if (!card.manualNotice && deps.now() - (card.attemptedAt ?? 0) >= RETRY_MS &&
               deps.ownerChat() === chat && deps.claude() === stop.claudePid && deps.login() === login &&
-              readAccountStop(deps.fs, deps.dir)?.key === stop.key) {
+              sameAccountSession(stop, deps.session()) && readAccountStop(deps.fs, deps.dir)?.key === stop.key) {
             nextTry = deps.now() + RETRY_MS
             await deps.notify(chat, 'I could not verify delivery of the account choice. Open the agent window to check the account and choose there.')
             save({ ...card, manualNotice: true })
@@ -154,10 +156,13 @@ export function createAccountCardIntake(deps: {
       // A login, session, owner chat or lock can change while the request is in flight.
       const current = readAccountStop(deps.fs, deps.dir)
       if (deps.ownerChat() !== chat || deps.claude() !== stop.claudePid || deps.login() !== login ||
-          current?.key !== stop.key || current.login !== stop.login || current.claudePid !== stop.claudePid) return
+          current?.key !== stop.key || current.login !== stop.login || current.claudePid !== stop.claudePid ||
+          !sameAccountSession(stop, deps.session()) || !sameAccountSession(stop, current) ||
+          current.source !== stop.source || current.frame !== stop.frame || current.validFrom !== stop.validFrom ||
+          Date.parse(row.answeredAt) < current.validFrom) return
       save({ ...card, settled: true })
       try {
-        if (current.actionable === true && ['answered', 'recovered'].includes((await deps.copy(stop.key)).outcome)) return
+        if (current.actionable === true && ['answered', 'recovered'].includes((await deps.copy(stop.key, { frame: stop.frame, validFrom: stop.validFrom })).outcome)) return
       } catch {
         deps.log('account screen: copy attempt failed')
       }

@@ -8,8 +8,9 @@ import { memoryFs } from './helpers/memory-fs.ts'
 
 function rig() {
   const fs = memoryFs()
+  const session = { sessionId: '0f6a3c2e-1b4d-4e8f-9a7b-5c6d7e8f9a0b', sessionGeneration: 'a'.repeat(32) }
   const stop = (key = 'a'.repeat(32)) => fs.writeFile('/agent/account-stop.json', JSON.stringify({
-    schemaVersion: 1, key, actionable: true, login: loginToken(LOGIN_B), claudePid: 42,
+    schemaVersion: 1, ...session, frame: 'f'.repeat(64), validFrom: 0, key, actionable: true, login: loginToken(LOGIN_B), claudePid: 42,
   }))
   stop()
   const posts: Array<{ chat: string; text: string; button: { text: string; callbackData: string } }> = []
@@ -20,7 +21,7 @@ function rig() {
     transportError: null as Error | null, attempts: 0, lookups: 0, historyDown: false }
   const intake = () => createAccountCardIntake({
     dir: '/agent', fs, now: () => now, ownerId: '7', ownerChat: () => state.chat, agentName: () => 'Ava',
-    login: () => state.login, claude: () => state.pid,
+    login: () => state.login, claude: () => state.pid, session: () => session,
     post: async (chat, text, button) => {
       state.attempts++
       if (state.transportError) throw state.transportError
