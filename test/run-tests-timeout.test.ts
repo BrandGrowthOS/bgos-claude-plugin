@@ -595,6 +595,39 @@ test('run-tests.mjs does not read an empty test folder as green', { timeout: 120
   } finally { removeScratchDir(root) }
 })
 
+// ── One part of the suite, for a job that has no time for all of it ─────────
+
+test('run-tests.mjs runs the part it is asked for and nothing else, and refuses a part it does not know', { timeout: 120_000 }, async () => {
+  assert.ok(runner, 'the bounded file runner must exist')
+  const root = orchestratorFolder({
+    'unit.test.ts': `${NODE_IMPORT}${FINE}`,
+    'bun-unit.test.ts': `${BUN_IMPORT}${FINE}`,
+    // A run of its own inside this one, as this file starts them, is a whole run again.
+    'boots.daemon.test.ts': `${NODE_IMPORT}test('asks for no part', () => { if (process.env.RUN_TESTS_PART !== undefined) throw new Error('it was handed on') })`,
+    'page.chromium.test.ts': `${NODE_IMPORT}${FINE}`,
+  })
+  const ran = ({ stdout }: { stdout: string }) => [...stdout.matchAll(/PASS test[\\/](\S+)/g)].map(([, name]) => name).sort()
+  try {
+    const pool = await runOrchestrator(root, { RUN_TESTS_PART: 'pool' })
+    assert.deepEqual(ran(pool), ['bun-unit.test.ts', 'unit.test.ts'])
+    assert.equal(pool.code, 0, `${pool.stdout}\n${pool.stderr}`)
+    const serial = await runOrchestrator(root, { RUN_TESTS_PART: 'serial' })
+    assert.deepEqual(ran(serial), ['boots.daemon.test.ts', 'page.chromium.test.ts'])
+    assert.equal(serial.code, 0, `${serial.stdout}\n${serial.stderr}`)
+    for (const run of [pool, serial]) assert.doesNotMatch(run.stdout, /both families green/, 'that is said of a whole run')
+
+    const unknown = await runOrchestrator(root, { RUN_TESTS_PART: 'seriel' })
+    assert.equal(unknown.code, 1, `${unknown.stdout}\n${unknown.stderr}`)
+    assert.deepEqual(ran(unknown), [])
+    assert.match(unknown.stderr, /RUN_TESTS_PART.*"seriel".*pool.*serial/)
+
+    for (const name of ['boots.daemon.test.ts', 'page.chromium.test.ts']) rmSync(join(root, 'test', name))
+    const nothing = await runOrchestrator(root, { RUN_TESTS_PART: 'serial' })
+    assert.equal(nothing.code, 1, 'a part with no files proved nothing')
+    assert.match(nothing.stderr, /no node test files/)
+  } finally { removeScratchDir(root) }
+})
+
 test('run-tests.mjs does not read test files it cannot discover as green', { timeout: 120_000 }, async () => {
   assert.ok(runner, 'the bounded file runner must exist')
   const root = orchestratorFolder({ 'bad.test.mjs': `${NODE_IMPORT}test('bad', () => { throw new Error('no') })` })

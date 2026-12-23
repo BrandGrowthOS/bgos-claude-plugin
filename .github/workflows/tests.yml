@@ -78,8 +78,10 @@ jobs:
   # core.autocrlf=true; the first step prints what this runner has), so this leg also proves
   # .gitattributes hands Windows the LF bytes Linux tests. expect does not
   # exist on Windows (run.expect only runs under launchd or systemd), so its tests skip here and run
-  # in the Linux leg; bash is Git for Windows' and is required. Chrome is on this image, so the real
-  # browser end to end runs here too.
+  # in the Linux leg; bash is Git for Windows' and is required.
+  #
+  # In two jobs, because the whole suite no longer fits in the time of one (PR 522 was cut at 45 min with two files
+  # not started). This one runs the files that run side by side, and test-windows-serial those that run one at a time.
   test-windows:
     name: test (windows)
     runs-on: windows-latest
@@ -126,11 +128,41 @@ jobs:
         run: npm test
         env:
           HOAI_REQUIRE_BASH: '1'
+          RUN_TESTS_PART: 'pool'
           HELPER_CHECK_WINDOWS_TESTS: '1'
 
       - name: Type check
         if: success() || failure()
         run: bun run build
+
+  # The other part of the suite on Windows: the files that start a real Chrome (it is on this image) or real daemons,
+  # one at a time. The setup is the one of test-windows, and the checkout and type checks stay there.
+  test-windows-serial:
+    name: test (windows, one at a time)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Run tests
+        run: npm test
+        env:
+          HOAI_REQUIRE_BASH: '1'
+          RUN_TESTS_PART: 'serial'
 
   verify-vault-key-pin:
     needs: [test, test-windows]

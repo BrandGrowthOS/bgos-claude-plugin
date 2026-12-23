@@ -81,11 +81,11 @@ export function testGroups(entries) {
     fileURLToPath(import.meta.resolve('./test-file-entry.mjs')),
   ]
   return [
-    { label: 'node:test family', files: parallelFiles, command: process.execPath, args: nodeArgs, concurrency: MAX_TEST_WORKERS, family: 'node' },
-    { label: 'runner regression tests', files: runnerFiles, command: process.execPath, args: nodeArgs, concurrency: 1, family: 'node' },
-    { label: 'real Chromium files, one at a time', files: chromiumFiles, command: process.execPath, args: nodeArgs, concurrency: 1, family: 'node' },
-    { label: 'real daemon files, one at a time', files: daemonFiles, command: process.execPath, args: nodeArgs, concurrency: 1, family: 'node' },
-    { label: 'bun:test family', files: bunFiles, command: 'bun', args: ['test', '--max-concurrency=1', `--timeout=${TEST_TIMEOUT_MS}`], concurrency: MAX_TEST_WORKERS, family: 'bun' },
+    { label: 'node:test family', files: parallelFiles, command: process.execPath, args: nodeArgs, concurrency: MAX_TEST_WORKERS, family: 'node', part: 'pool' },
+    { label: 'runner regression tests', files: runnerFiles, command: process.execPath, args: nodeArgs, concurrency: 1, family: 'node', part: 'pool' },
+    { label: 'real Chromium files, one at a time', files: chromiumFiles, command: process.execPath, args: nodeArgs, concurrency: 1, family: 'node', part: 'serial' },
+    { label: 'real daemon files, one at a time', files: daemonFiles, command: process.execPath, args: nodeArgs, concurrency: 1, family: 'node', part: 'serial' },
+    { label: 'bun:test family', files: bunFiles, command: 'bun', args: ['test', '--max-concurrency=1', `--timeout=${TEST_TIMEOUT_MS}`], concurrency: MAX_TEST_WORKERS, family: 'bun', part: 'pool' },
   ]
 }
 

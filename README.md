@@ -1700,7 +1700,10 @@ same folder. The wrapper path in `.mcp.json` stays unchanged.
 files under bun) and `bun run build` type checks it, tests included. CI runs
 both on Linux and on Windows (`.github/workflows/tests.yml`) for every pull
 request and every push to main, so a change that breaks either host is red
-before it merges.
+before it merges. On Windows the suite is split over two jobs, because it does
+not fit in the time of one: `RUN_TESTS_PART=pool npm test` runs the files that
+run side by side, and `RUN_TESTS_PART=serial npm test` those that start a real
+Chrome or real daemons, one at a time.
 
 **On Windows** the same two commands work from PowerShell, cmd or Git Bash.
 What the machine needs:

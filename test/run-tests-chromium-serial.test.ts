@@ -1,7 +1,7 @@
 /** Real Chromium is serialized; the runner's own worker tests run separately. */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readdirSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { MAX_TEST_WORKERS, partitionTests, testGroups } from '../scripts/run-test-files.mjs'
@@ -58,6 +58,30 @@ test('files that boot real daemons leave the pool and run one at a time, after i
   assert.equal(groups[daemons]!.concurrency, 1)
   assert.equal(groups[daemons]!.family, 'node')
   assert.ok(groups[daemons]!.args.includes('--test-timeout=120000'), 'under the same limits as every node file')
+})
+
+/** The jobs of the workflow, each as its own text. */
+const jobs = () => readFileSync(join(ROOT, '.github', 'workflows', 'tests.yml'), 'utf8').replace(/\r\n/g, '\n').split('\njobs:\n')[1]!.split(/\n(?=  [a-z][\w-]*:\n)/)
+
+test('the files that run one at a time are a part of their own, and every test file is in just one part', () => {
+  const entries = readdirSync(join(ROOT, 'test')).filter((name) => name.endsWith('.test.ts'))
+    .map((name) => ({ file: `test/${name}`, source: readFileSync(join(ROOT, 'test', name), 'utf8') }))
+  const groups = testGroups(entries)
+  const filesOf = (part: string) => groups.filter((group) => group.part === part).flatMap(({ files }) => files)
+  assert.deepEqual([...filesOf('pool'), ...filesOf('serial')].sort(), entries.map(({ file }) => file).sort())
+  for (const { file } of entries) {
+    if (/\.(chromium|daemon)\.test\.ts$/.test(file)) assert.ok(filesOf('serial').includes(file), file)
+  }
+  assert.ok(filesOf('pool').includes('test/run-tests-timeout.test.ts'))
+})
+
+test('Windows runs every part, each in a job with its own time, and Linux runs the whole suite', () => {
+  const testing = jobs().filter((job) => /^\s+run: npm test$/m.test(job))
+  const partOf = (job: string) => /^\s+RUN_TESTS_PART: '(\w+)'$/m.exec(job)?.[1] ?? 'all'
+  const on = (system: string) => testing.filter((job) => job.includes(`runs-on: ${system}-latest\n`))
+  assert.deepEqual(on('windows').map(partOf).sort(), [...new Set(testGroups([]).map(({ part }) => part))].sort())
+  for (const job of on('windows')) assert.match(job, /^    timeout-minutes: \d+$/m, 'a hung job ends')
+  assert.deepEqual(on('ubuntu').map(partOf), ['all'])
 })
 
 test('there is a real daemon file for that rule to hold', () => {
