@@ -1556,7 +1556,8 @@ test('a default change is refused while a running agent cannot be noted', async 
   assert.equal(snapshot.defaultAccountId, f.a)
   assert.equal(snapshot.status, 'failed')
   assert.equal(snapshot.statusRpcId, rpcId)
-  assert.equal(snapshot.statusReason, 'Switch cancelled because the login cannot be checked.')
+  // The login is fine: the reason names what is not, and what helps.
+  assert.equal(snapshot.statusReason, 'Switch cancelled because an agent that is running on this computer cannot be checked. Restart your agents there, then try again.')
   // The same press goes through once that agent can be read.
   assert.equal((await f.setDefault(f.b, () => [])).snapshot.defaultAccountId, f.b)
 })

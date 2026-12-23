@@ -359,7 +359,7 @@ async function defaultRig(t: any) {
     const snap = await watcher.snapshot()
     assert.equal(snap.statusRpcId, rpcId)
     if (snap.defaultAccountId === id) return 'taken'
-    assert.equal(snap.statusReason, 'Switch cancelled because the login cannot be checked.')
+    assert.equal(snap.statusReason, 'Switch cancelled because an agent that is running on this computer cannot be checked. Restart your agents there, then try again.')
     return 'refused'
   }
   const unread = (raw: unknown) => {

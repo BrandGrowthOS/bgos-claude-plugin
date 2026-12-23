@@ -21,7 +21,8 @@ import { sessionTranscriptPath, superviseClaude } from '../bin/hoai-core.mjs'
 import { detectInstallMethod } from '../bin/bgos-install-method.mjs'
 import { createAccountWatcher } from '../lib/helper-account-watcher.mjs'
 import { readAccountRegistry } from '../lib/helper-accounts.mjs'
-import { buildLaunchRecipe, listAgents, writeLaunchRecipe } from '../lib/agent-inventory.mjs'
+import { buildLaunchRecipe, listAgents, readLaunchRecipe, writeLaunchRecipe } from '../lib/agent-inventory.mjs'
+import { buildDeclaredSupervisorBody } from '../lib/update-readiness.ts'
 import { nodeFs } from '../lib/watcher-bundle.mjs'
 
 test('the ordinary supervisor starts its pinned conversation using the computer default and the current HOAI install', async (t) => {
@@ -167,6 +168,34 @@ test('the ordinary supervisor starts its pinned conversation using the computer 
   }), /account_profile_unavailable/)
 })
 
+test('hoai writes down which pairing file it was started with, and nothing when it was given none', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'launch-pairing-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const cwd = join(home, 'work')
+  mkdirSync(cwd)
+  writeFileSync(join(cwd, '.bgos-agent-id'), '41')
+  const record = async (env: Record<string, string>) => {
+    const exit = await superviseClaude([], {
+      platform: 'darwin', home, cwd, scriptDir: join(home, 'bin'), env: { BGOS_ASSISTANT_ID: '41', ...env }, hasExpect: false,
+      probeIdentityFlag: () => null, pidAlive: () => false, pidProcess: () => null, listProcesses: () => [],
+      fetchImpl: async () => { throw new Error('no network in this fixture') },
+      print: () => {}, writeErr: () => {},
+      spawnImpl: () => {
+        const fake = new EventEmitter()
+        setImmediate(() => fake.emit('exit', 0, null))
+        return fake
+      },
+    } as any)
+    assert.equal(exit, 0)
+    return readLaunchRecipe({ home, assistantId: 41 })!
+  }
+  const path = join(home, 'elsewhere.json')
+  assert.equal((await record({ BGOS_CREDENTIALS_PATH: path })).credentialsPath, path)
+  // As the launcher reads it: from the folder it was started in.
+  assert.equal((await record({ BGOS_CREDENTIALS_PATH: 'elsewhere.json' })).credentialsPath, join(cwd, 'elsewhere.json'))
+  assert.equal('credentialsPath' in await record({}), false)
+})
+
 /** A computer with two saved logins, `a` and `b`, where `b` is the default for new starts. `launch` starts one
  *  of its agents (all on pairing 13) and says which folder it got; `agents` are the ones with a pairing here. */
 function savedLogins(t: any, agents = [41]) {
@@ -198,22 +227,25 @@ function savedLogins(t: any, agents = [41]) {
     return { chosen, child }
   }
   /** What a start leaves on disk: the launch record of this agent, in a folder that names it as `names` says. */
-  const started = (assistantId: number, configDir: string | null, { at = Date.now() - 60_000, names = 'pin' } = {}) => {
+  const started = (assistantId: number, configDir: string | null, { at = Date.now() - 60_000, names = 'pin', credentialsPath = null as string | null } = {}) => {
     const cwd = join(home, `work-${assistantId}`)
     mkdirSync(cwd, { recursive: true })
     if (names === 'pin') writeFileSync(join(cwd, '.bgos-agent-id'), String(assistantId))
     if (names === 'mcp') write(join(cwd, '.mcp.json'), { mcpServers: { hoai: { command: 'node', env: { BGOS_ASSISTANT_ID: String(assistantId) } } } })
     writeLaunchRecipe({ home, assistantId, recipe: buildLaunchRecipe({
       assistantId, cwd, argv: [], claudeConfigDir: configDir, startedAt: new Date(at).toISOString(), node: process.execPath, pluginRoot: home,
+      credentialsPath,
     } as any) })
   }
   const connect = (assistantId: number, pairingId: number, pairedAt: number) => write(join(agentHome, `credentials-${assistantId}.json`),
     { assistantId, userId: 'owner', pairingId, backendUrl, pairedAt: new Date(pairedAt).toISOString() })
-  /** The Helper over the real inventory of this computer, with every saved login signed in. */
-  const helper = () => {
+  /** The Helper over the real inventory of this computer, with every saved login signed in. `alive`: every
+   *  process a supervisor.json names is running. */
+  const helper = ({ alive = false } = {}) => {
     const fs = nodeFs()
-    const watcher = createAccountWatcher({ home, credentials, fs, env: {}, now: Date.now, pidAlive: () => false } as any, {
-      list: (more = {}) => listAgents({ home, env: {}, platform: 'linux', fs, pidAlive: () => false, execSync: () => ({ code: 1, stdout: '' }), ...more } as any),
+    const pidAlive = () => alive
+    const watcher = createAccountWatcher({ home, credentials, fs, env: {}, now: Date.now, pidAlive } as any, {
+      list: (more = {}) => listAgents({ home, env: {}, platform: 'linux', fs, pidAlive, execSync: () => ({ code: 1, stdout: '' }), ...more } as any),
       requestRestart: async () => assert.fail('nothing here restarts an agent'),
       probe: async () => true,
     } as any)
@@ -227,7 +259,17 @@ function savedLogins(t: any, agents = [41]) {
   /** The one pairing file from before each agent had its own. */
   const shared = (assistantId: number, pairingId = 13) =>
     write(join(agentHome, 'credentials.json'), { assistantId, userId: 'owner', pairingId, backendUrl })
-  return { home, a, b, folder, registry, launch, started, connect, shared, helper, targets }
+  /** A pairing file somewhere else, for an agent started with BGOS_CREDENTIALS_PATH. */
+  const elsewhere = (assistantId: number, pairingId = 13) => {
+    const path = join(home, 'elsewhere', `pairing-${assistantId}.json`)
+    write(path, { assistantId, userId: 'owner', pairingId, backendUrl })
+    return path
+  }
+  const supervisedBy = (assistantId: number, body: string) => {
+    mkdirSync(join(agentHome, String(assistantId)), { recursive: true })
+    writeFileSync(join(agentHome, String(assistantId), 'supervisor.json'), body)
+  }
+  return { home, a, b, folder, registry, launch, started, connect, shared, elsewhere, supervisedBy, helper, targets }
 }
 const note = (choice: string | null) => ({ assistantId: 41, pairingId: 13, choice, kept: true })
 
@@ -330,6 +372,67 @@ test('the shared credentials file never stands in for an agent\'s own', async (t
   await f.helper().setDefault(f.b)
   assert.deepEqual(f.targets()['41'], note(f.a), 'the pairing is the one its launcher reads')
   assert.equal(f.launch().child.CLAUDE_CONFIG_DIR, f.folder(f.a))
+})
+
+test('an agent started with BGOS_CREDENTIALS_PATH keeps its login too', async (t) => {
+  // 41 has no pairing file where the Helper looks, 42 has an older one there that its launcher does not read,
+  // and 43 is an ordinary agent beside them.
+  const f = savedLogins(t, [42, 43])
+  const paths: Record<number, string> = { 41: f.elsewhere(41), 42: f.elsewhere(42, 14) }
+  const start = (id: number) => f.launch(paths[id] ? { BGOS_CREDENTIALS_PATH: paths[id] } : {}, id).child.CLAUDE_CONFIG_DIR
+  f.registry({ computer: { choice: f.a } })
+  for (const id of [41, 42, 43]) {
+    assert.equal(start(id), f.folder(f.a), `${id} follows the default`)
+    f.started(id, f.folder(f.a), { credentialsPath: paths[id] ?? null })
+  }
+  const helper = f.helper()
+  await helper.setDefault(f.b)
+  assert.equal((await helper.snapshot()).defaultAccountId, f.b)
+  assert.deepEqual(f.targets()['41'], note(f.a))
+  assert.deepEqual(f.targets()['42'], { ...note(f.a), assistantId: 42, pairingId: 14 }, 'the pairing is the one its launcher reads')
+  assert.deepEqual([41, 42, 43].map(start), [f.folder(f.a), f.folder(f.a), f.folder(f.a)])
+  assert.deepEqual(Object.fromEntries((await helper.snapshot()).agents.map((r: any) => [r.assistantId, r.accountId])), { 41: f.a, 42: f.a, 43: f.a })
+})
+
+test('a running agent whose BGOS_CREDENTIALS_PATH file cannot be read refuses the default change, and one whose file is gone does not', async (t) => {
+  const f = savedLogins(t, [])
+  const path = f.elsewhere(41)
+  f.started(41, f.folder(f.a), { credentialsPath: path })
+  f.supervisedBy(41, JSON.stringify({ pid: 4941, capabilities: ['relaunch'], startedAt: new Date().toISOString() }))
+  // The shared file names it too: its launcher never falls back to that one.
+  f.shared(41)
+  f.registry({ computer: { choice: f.a } })
+  writeFileSync(path, '{"userId":')
+  const helper = f.helper({ alive: true })
+  await helper.setDefault(f.b)
+  assert.equal((await helper.snapshot()).defaultAccountId, f.a)
+  rmSync(path)
+  await helper.setDefault(f.b)
+  assert.equal((await helper.snapshot()).defaultAccountId, f.b)
+  assert.equal(f.targets()['41'], undefined, 'no pairing its launcher reads, so nothing to note')
+})
+
+test('an agent run by a custom launcher never blocks a default change: that launcher does not apply the default', async (t) => {
+  const f = savedLogins(t)
+  const startedAt = new Date().toISOString()
+  f.registry({ computer: { choice: f.a } })
+  const helper = f.helper({ alive: true })
+  // Control: hoai runs it, and nothing says when it started.
+  f.supervisedBy(41, JSON.stringify({ pid: 4941, capabilities: ['relaunch'], startedAt }))
+  await helper.setDefault(f.b)
+  assert.equal((await helper.snapshot()).defaultAccountId, f.a)
+  // Its own daemon declared the custom launcher (BGOS_SUPERVISOR_KIND=launcher): it never gets a launch record.
+  f.supervisedBy(41, buildDeclaredSupervisorBody({ declared: { kind: 'launcher', handle: null, restartCommand: null }, pid: 4941, startedAt }))
+  for (const id of [f.b, f.a, f.b]) {
+    await helper.setDefault(id)
+    await helper.tick()
+    assert.equal((await helper.snapshot()).defaultAccountId, id)
+  }
+  assert.equal(f.targets()['41'], undefined)
+  // Also when its pairing file cannot be read.
+  writeFileSync(join(f.home, '.bgos-agent', 'credentials-41.json'), '{')
+  await helper.setDefault(f.a)
+  assert.equal((await helper.snapshot()).defaultAccountId, f.a)
 })
 
 test('a launch record of another agent is no start of this one', async (t) => {
