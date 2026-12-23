@@ -1719,3 +1719,21 @@ test('R5-S1 a read begun inside the five minute window is still collected by a l
   await runLimitPass(ctx)
   assert.equal(limitWatch(fs, r)?.limitAccount?.token, tokenOf('A'))
 })
+
+for (const platform of ['win32', 'linux']) {
+  for (const insert of ['This session', 'Copy this', 'pending']) {
+    test('round 4 ' + platform + ' limit recovery pauses for ' + insert, async () => {
+      const r = platform === 'win32' ? winRig() : linuxRig()
+      const fs = agentFs(r)
+      writeTranscript(fs, r, [limitRecord()])
+      switchAccount(fs, r, SWAP_AT)
+      const clock = fakeClock(SWAP_AT + MIN)
+      if (insert === 'pending') fs.writeFile(r.stateDir + (platform === 'win32' ? '\\' : '/') + 'account-stop.json', '{}')
+      const screen = () => insert === 'pending' ? picker() : picker().replace(/│ +│/, '│ ' + insert + ' │')
+      const helper = platform === 'win32' ? fakeHelper(screen) : fakeTmux(socketOf(r), screen)
+      const { ctx } = ctxFor(r, fs, clock, helper.exec)
+      await runLimitPass(ctx)
+      assert.deepEqual(helper.calls.filter(c => c.args.includes('press') || c.args.includes('send-keys')), [])
+    })
+  }
+}

@@ -361,3 +361,44 @@ test('a verified model pane must still match at the last read', async () => {
     }, { approvedPane }), /account screen|pane changed/)
   }
 })
+
+test('round 4 goal clear rejects every cut over a stale composer, including both partial headings', async () => {
+  const { recordedLooks, CHAT } = await import('./helpers/account-screens.ts')
+  const { guardedTmux } = await import('../lib/compact-inject.ts')
+  const steps = buildInjectionSteps(GOAL_TARGET, 'goalClear')
+  const screens = ['This session belongs to another account', 'Copy this session to owner-b-long@example.com?', ...recordedLooks()]
+  for (const frame of screens) {
+    const cells = Array.from(frame.trim())
+    for (let i = 1; i <= cells.length; i++) {
+      const extra = cells.slice(0, i).join('')
+      for (const { argv, expected } of steps) {
+        const sent: string[] = []
+        const box = expected ? CHAT.replace('❯ ', '❯ /goal clear') : CHAT
+        await assert.rejects(guardedTmux(argv, async args => {
+          if (!args.includes('capture-pane')) sent.push(args.at(-1)!)
+          return extra + '\n' + box
+        }, expected), 'cut ' + i)
+        assert.deepEqual(sent, [])
+      }
+    }
+  }
+})
+
+test('round 4 each injection and retry needs two identical complete reads, including styled panes', async () => {
+  const { CHAT } = await import('./helpers/account-screens.ts')
+  const { guardedTmux } = await import('../lib/compact-inject.ts')
+  for (const step of buildInjectionSteps(GOAL_TARGET, 'goalClear')) {
+    const box = step.expected ? CHAT.replace('❯ ', '❯ /goal clear') : CHAT
+    for (const expected of [step.expected, { approvedPane: box }]) {
+      let reads = 0
+      const sent: string[] = []
+      await assert.rejects(guardedTmux(step.argv, async args => {
+        if (args.includes('capture-pane')) return ++reads === 1 ? box : box.replace('? for shortcuts', 'paste again to expand')
+        sent.push(args.at(-1)!)
+        return ''
+      }, expected))
+      assert.equal(reads, 2)
+      assert.deepEqual(sent, [])
+    }
+  }
+})

@@ -498,3 +498,20 @@ test('a single unnumbered option or an unknown repaint below the picker vetoes E
     assert.equal(readLimitScreen(picker() + '\n' + row).ok, false, row)
   }
 })
+
+test('round 4 no partial picker, account repaint or extra row anywhere authorizes recovery', async () => {
+  const { recordedLooks } = await import('./helpers/account-screens.ts')
+  const menu = picker()
+  for (let i = 1; i < menu.length; ++i) assert.equal(readLimitScreen(menu.slice(0, i)).ok, false, 'cut ' + i)
+  for (const frame of recordedLooks()) {
+    const cells = Array.from(frame.trim())
+    for (let i = 1; i <= cells.length; i++) {
+      const extra = cells.slice(0, i).join('')
+      assert.equal(readLimitScreen(menu.replace(/│ +│/, '│ ' + extra + ' │')).ok, false)
+    }
+  }
+  const lines = menu.split('\n')
+  for (let i = 0; i <= lines.length; i++) {
+    assert.equal(readLimitScreen([...lines.slice(0, i), '> Continue', ...lines.slice(i)].join('\n')).ok, false)
+  }
+})

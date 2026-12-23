@@ -896,3 +896,162 @@ test('a wrapped redraw over the old message box preserves the stop and the singl
   }
   assert.deepEqual(c.keyOrder, [])
 })
+
+for (const platform of ['darwin', 'win32'] as const) {
+  for (const changed of ['conversation', 'generation', 'end', 'late tap']) {
+    test('round 4 ' + platform + ' a same PID ' + changed + ' invalidates the original card', async () => {
+      const c = computer({ platform, claude: { start: 'account' } })
+      c.daemon({ sessionId: SESSION, sessionGeneration: 'a'.repeat(32) })
+      await c.settle()
+      switched(c)
+      await c.pass()
+      const first = c.stop().key
+      const posts: Array<{ text: string; callbackData: string }> = []
+      let answeredAt = ''
+      const card = createAccountCardIntake({
+        dir: c.at('.bgos-agent', '912'), fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12',
+        agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, log: () => {},
+        post: async (_chat, text, button) => posts.push({ text, callbackData: button.callbackData }),
+        readMessage: async () => ({
+          id: 1, chatId: 12, sender: 'assistant', text: posts[0]!.text, answeredAt, humanPrincipal: true,
+          answerPayload: { answeredByUserId: '7', callbackData: posts[0]!.callbackData },
+        }),
+        findCard: async () => null, notify: async () => {}, copy: key => c.copy(key),
+      })
+      await card.tick()
+      assert.equal(posts.length, 1)
+      answeredAt = new Date(c.clock.now()).toISOString()
+      const menu = c.claude.screen
+      c.claude.screen = () => CHAT
+      await c.clock.sleep(5000)
+      c.daemon(changed === 'generation' ? { sessionGeneration: 'b'.repeat(32) } :
+        { sessionId: changed === 'end' ? null : '1' + SESSION.slice(1) })
+      c.claude.screen = menu
+      await c.pass({}, 8000)
+      if (changed === 'late tap') answeredAt = new Date(c.clock.now()).toISOString()
+      await card.tick()
+      assert.deepEqual(c.keyOrder, [])
+      assert.notEqual(c.answer()?.outcome, 'answered')
+      assert.notEqual(c.stop()?.key, first)
+      assert.equal(posts.length, changed === 'end' ? 1 : 2)
+      assert.notEqual((await c.copy(first)).outcome, 'answered')
+    })
+  }
+}
+
+for (const change of ['split', 'missing', 'duplicate', 'confirmation', 'multiline draft', 'unknown frame', 'final read']) {
+  test('round 4 an old tap stops at the first ' + change, async () => {
+    const { c, tap, posts, card } = await stoppedAgent()
+    const screen = c.claude.screen
+    const row = '  Started as    ' + LOGIN_A
+    let reads = 0
+    c.claude.screen = () => {
+      const menu = screen()
+      if (change === 'final read') return c.answer()?.outcome === 'trying' && !reads++ ? '▔' : menu
+      if (++reads > 3) return menu
+      switch (change) {
+        case 'split': return accountScreen({ from: LOGIN_C }).replace('Started as    ', 'Started as\n  ')
+        case 'missing': return menu.replace(row, '')
+        case 'duplicate': return menu.replace(row, row + '\n' + row)
+        case 'confirmation': return confirmScreen()
+        case 'multiline draft': return CHAT.replace('❯ ', '❯ typing\n  second line')
+        default: return '▔'
+      }
+    }
+    await tap()
+    assert.deepEqual(c.keyOrder, [])
+    assert.equal(reads, 1)
+    if (change === 'multiline draft') {
+      c.claude.screen = screen
+      await c.pass()
+      await card.tick()
+      assert.equal(posts.length, 2)
+    }
+  })
+}
+
+for (const fragment of ['This sess', 'Copy thi', '▔', '未知']) {
+  test('round 4 a redraw holds the card disabled for ' + fragment, async () => {
+    const { c, posts, card } = await stoppedAgent()
+    const key = c.stop().key
+    const menu = c.claude.screen
+    c.claude.screen = () => CHAT + '\n' + fragment
+    await c.pass()
+    await card.tick()
+    assert.equal(c.stop()?.key, key)
+    assert.equal(c.stop().actionable, false)
+    c.claude.screen = menu
+    await c.pass()
+    await card.tick()
+    assert.equal(posts.length, 1)
+    assert.deepEqual(c.keyOrder, [])
+  })
+}
+
+test('round 4 a tap delayed across a redraw expires even if the original menu comes back', async () => {
+  const { c, posts } = await stoppedAgent()
+  const answeredAt = new Date(c.clock.now()).toISOString()
+  const card = createAccountCardIntake({
+    dir: c.at('.bgos-agent', '912'), fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12',
+    agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, log: () => {},
+    post: async () => assert.fail('duplicate card'), findCard: async () => null, notify: async () => {},
+    readMessage: async () => ({
+      id: 1, chatId: 12, sender: 'assistant', text: posts[0]!.text, answeredAt, humanPrincipal: true,
+      answerPayload: { answeredByUserId: '7', callbackData: posts[0]!.callbackData },
+    }), copy: key => c.copy(key),
+  })
+  const menu = c.claude.screen
+  c.claude.screen = () => CHAT + '\nThis session'
+  await c.pass({}, 3000)
+  c.claude.screen = menu
+  await c.pass({}, 3000)
+  await card.tick()
+  assert.deepEqual(c.keyOrder, [])
+  assert.equal(posts.length, 1)
+})
+
+test('round 4 no card can be acted on without both parts of the live identity', async () => {
+  for (const missing of [{ sessionId: null }, { sessionGeneration: null }]) {
+    const c = computer({ claude: { start: 'account' } })
+    c.daemon({ sessionId: SESSION, sessionGeneration: 'a'.repeat(32), ...missing })
+    await c.settle()
+    switched(c)
+    await c.pass()
+    assert.equal(c.stop()?.actionable, false)
+    await c.copy(c.stop().key)
+    assert.deepEqual(c.keyOrder, [])
+  }
+})
+
+test('round 4 a session change after Copy cannot reach Continue', async () => {
+  const { c, tap } = await stoppedAgent()
+  const key = c.claude.key
+  c.claude.key = k => {
+    key(k)
+    if (k === 'enter') {
+      const path = c.at('.bgos-plugin-state', '912', 'agent-state.json')
+      c.fs.writeFile(path, JSON.stringify({ ...JSON.parse(c.fs.readFile(path)!), sessionGeneration: 'b'.repeat(32) }))
+    }
+  }
+  await tap()
+  assert.deepEqual(c.keyOrder, ['down', 'down', 'enter'])
+  assert.notEqual(c.answer()?.outcome, 'answered')
+})
+
+test('round 4 every visible account prefix holds one disabled card and never sends a key', async () => {
+  const { recordedLooks } = await import('./helpers/account-screens.ts')
+  const { c, posts, card } = await stoppedAgent()
+  const key = c.stop().key
+  for (const frame of recordedLooks()) {
+    const cells = Array.from(frame.trim())
+    for (let i = 1; i < cells.length; ++i) {
+      c.claude.screen = () => CHAT + '\n' + cells.slice(0, i).join('')
+      await c.pass({}, 10)
+      await card.tick()
+      assert.equal(c.stop()?.key, key, 'cut ' + i)
+      assert.equal(c.stop().actionable, false)
+      assert.equal(posts.length, 1)
+    }
+  }
+  assert.deepEqual(c.keyOrder, [])
+})
