@@ -4,7 +4,11 @@ Notable changes to the HOAI Claude Code plugin.
 
 ## Unreleased
 
-Your agent can prepare a task for you: a decision, or a piece of work it has already looked into, with the steps, the question and its reasoning filled in. Its message names the task in ordinary words that are a link, and you follow the task on its own. Two new tools do this, `prepare_task` and `update_task`. They work only in your own turn and in a turn you scheduled.
+Your agent can prepare a task for you: a decision, or a piece of work it has already looked into, with the steps, the question and its reasoning filled in. Its message names the task in ordinary words that are a link, and you follow the task on its own. Two new tools do this, `prepare_task` and `update_task`. They work only in your own turn, in a turn you scheduled and when your agent looks by itself at what is open for you, so it can prepare your morning before you write anything.
+
+The tools now say where your agent's advice and its next step go: why it advises something, and what it will do when you say yes. If one of the two is missing, the server says so and your agent can add it.
+
+Your agent can also start a task by itself, when nobody asked for it and it only reads and prepares. You then see one quiet line and get no message. When it needs a decision from you, it adds the question to that task. This needs a server that says it takes such tasks. With any other server the tool does not offer it.
 
 A thread can now update its task when the work is done. When the server says which task a thread belongs to, the thread knows it from the start and can update only that one. A thread still runs without a copy of this plugin: your agent's own process gives it `update_task` and no other HOAI tool, and only while that thread's turn runs.
 

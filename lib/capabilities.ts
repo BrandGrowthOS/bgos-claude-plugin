@@ -241,11 +241,13 @@ export function capabilitiesFallbackFor(declared: readonly string[]): string {
 /** The bundled copy's bullet about tasks, only where the server's reply says it has them (pickCapabilities). */
 export const TASKS_FALLBACK_BULLET = `- Tasks for your owner: prepare_task prepares one real decision, or one piece
   of work you already did the groundwork for; never a list item or a reminder,
-  and at most three in a morning. Put the link it answers in your message. The
-  words between the brackets are yours; never build the link yourself, and
-  write none when the answer gives none. After you did the work, finish with
-  update_task, also from the task's own thread. When tasks are not available,
-  offer the suggestion in plain words and do not call the tool again that turn.`;
+  and at most three in a morning. Prepare it
+  with your advice and what you will do on a yes, then put the link it answers
+  in your message. The words between the brackets are yours; never build the
+  link yourself, and write none when the answer gives none. After you did the
+  work, finish with update_task, also from the task's own thread. When tasks
+  are not available, offer the suggestion in plain words and do not call the
+  tool again that turn.`;
 
 /**
  * Validate a /capabilities response body. Returns the served text when it is

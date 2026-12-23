@@ -218,7 +218,7 @@ test('a task\'s thread reads no tag: not in the title, the whole task, the owner
   for (const words of TAGS) {
     const answer = updateAnswer({ title: words, question: agentQuestion({ answer: { optionId: 'a', title: words, at: '2026-12-18T07:00:00.000Z' } }) }, { link: `[${words}](bgos://task/500/41)` })
     const r = rig((args, stillRuns) => handleTaskTool(UPDATE_TASK, args, {
-      assistantId: '7', ownerId: 'user_owner', actingUserId: 'user_owner', isOwnChat: () => true, turnId: 't', refusals: new TaskRefusals(), stillRuns,
+      assistantId: '7', ownerId: 'user_owner', actingUserId: 'user_owner', isOwnChat: () => true, turnId: 't', refusals: new TaskRefusals(), stillRuns, selfStarted: false,
       apiBase: 'http://127.0.0.1:9/api/v1', authHeaders: {}, timeoutMs: 1_000, sleep: async () => {},
       call: async (_request, consume) => consume(Response.json(answer)),
     }))

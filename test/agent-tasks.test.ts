@@ -21,6 +21,7 @@ import assert from 'node:assert/strict'
 
 import {
   PREPARE_TASK_DECL,
+  TASKS_INSTRUCTIONS,
   TASK_OWNER_ONLY,
   TASK_TOOL_DECLS,
   TASK_WAIT_MAX_SECONDS,
@@ -29,9 +30,12 @@ import {
   createServerTasksSwitch,
   handleTaskTool,
   serverAgentTasksOf,
+  taskToolDecls,
+  withTaskInstructions,
   type TaskToolDeps,
 } from '../lib/agent-tasks.ts'
 import { boundedFetch } from '../lib/bounded-fetch.ts'
+import { TASKS_FALLBACK_BULLET } from '../lib/capabilities.ts'
 import { CREATE_ANSWER, CREATE_REQUEST, agentQuestion, agentTask, startTaskThreadServer, updateAnswer, type TaskReply, type TaskRequest } from './helpers/task-thread-server.ts'
 
 const OWNER = 'user_owner'
@@ -55,6 +59,7 @@ async function rig(t: { after(fn: () => unknown): void }, answer: (request: Task
     turnId: 'turn-1',
     refusals: new TaskRefusals(),
     stillRuns: () => true,
+    selfStarted: false,
     call: (request, consume) => boundedFetch(request, consume),
     sleep: async (ms) => { waits.push(ms) },
     log: (line) => { logs.push(line) },
@@ -671,7 +676,93 @@ test('tasks are on only when the capabilities reply says agentTasks: true, and a
   assert.deepEqual([tasks.on(), lines.length], [false, 2])
 })
 
+test('the server takes selfStarted only when it says agentTasksSelfStarted: true beside agentTasks: true', () => {
+  const tasks = createServerTasksSwitch()
+  assert.equal(tasks.selfStarted(), false)
+  for (const body of [{}, { agentTasks: true }, { agentTasksSelfStarted: true }, { agentTasks: true, agentTasksSelfStarted: 'true' }, { agentTasks: true, agentTasksSelfStarted: 1 }]) {
+    tasks.note(body)
+    assert.equal(tasks.selfStarted(), false, JSON.stringify(body))
+  }
+  tasks.note({ agentTasks: true, agentTasksSelfStarted: true })
+  tasks.note(null)
+  assert.deepEqual([tasks.on(), tasks.selfStarted()], [true, true], 'no answer is not a no')
+  tasks.note({ agentTasks: true })
+  assert.deepEqual([tasks.on(), tasks.selfStarted()], [true, false], 'a server from before it')
+})
+
+// ── a task the agent starts by itself ────────────────────────────────────────
+
+const OWN_START = { key: 'receipts', title: 'File the receipts', line: 'I am sorting them.', selfStarted: true }
+const QUESTION_LATER = 'Nothing was sent. Prepare it first, then add the question with update_task.'
+
+test('a task the agent started by itself says so on the wire, where the server takes it', async (t) => {
+  const line = 'Task 45 is prepared. Your owner sees one quiet line.'
+  const r = await rig(t, () => ({ body: { ok: true, line, offered: false, task: { id: 45, state: 'working', revision: 1 } } }), { selfStarted: true })
+  assert.deepEqual(await r.run('prepare_task', OWN_START), { text: `${line}\nTask id: 45`, isError: false })
+  await r.run('prepare_task', { ...OWN_START, state: 'working', question: null })
+  await r.run('prepare_task', { ...EXAMPLE, selfStarted: false })
+  assert.deepEqual(r.server.requests.map((sent) => JSON.parse(sent.raw)), [OWN_START, { ...OWN_START, state: 'working', question: null }, { ...EXAMPLE, selfStarted: false }])
+})
+
+test('to a server that does not take selfStarted nothing is sent, even if the model writes it', async (t) => {
+  const r = await rig(t)
+  assert.deepEqual(await r.run('prepare_task', OWN_START), { text: 'Nothing was sent. There is no field named selfStarted.', isError: true })
+  assert.equal(r.server.requests.length, 0)
+})
+
+test('an own start with a question, or one that needs the owner, is refused before the network', async (t) => {
+  const r = await rig(t, undefined, { selfStarted: true })
+  for (const over of [{ question: question() }, { state: 'needs_you', question: question() }, { state: 'needs_you' }]) {
+    assert.deepEqual(await r.run('prepare_task', { ...OWN_START, ...over }), { text: QUESTION_LATER, isError: true }, JSON.stringify(over))
+  }
+  assert.deepEqual(await r.run('prepare_task', { ...OWN_START, selfStarted: 'yes' }), { text: 'Nothing was sent. selfStarted must be true or false.', isError: true })
+  assert.equal(r.server.requests.length, 0)
+})
+
+test('update_task never takes selfStarted', async (t) => {
+  const r = await rig(t, undefined, { selfStarted: true })
+  assert.deepEqual(await r.run('update_task', { taskId: 41, selfStarted: true }), { text: 'Nothing was sent. There is no field named selfStarted.', isError: true })
+  assert.equal(r.server.requests.length, 0)
+})
+
+test('prepare_task has selfStarted only where the server takes it, and nothing else is different', () => {
+  assert.deepEqual(taskToolDecls(false), TASK_TOOL_DECLS)
+  const [prepare, update] = taskToolDecls(true) as any[]
+  assert.deepEqual(update, UPDATE_TASK_DECL)
+  const { selfStarted, ...others } = prepare.inputSchema.properties
+  assert.deepEqual(selfStarted, {
+    type: 'boolean',
+    description: 'true when nobody asked for this and you only read and prepare. Your owner sees one quiet line and gets no message. Add a question later, with update_task.',
+  })
+  assert.deepEqual({ ...prepare, inputSchema: { ...prepare.inputSchema, properties: others } }, PREPARE_TASK_DECL)
+})
+
+test('the instructions tell of an own start only where the server takes one', () => {
+  const base = 'Before.\n\n## Keep working (the goal loop)\n\nAfter.'
+  assert.equal(withTaskInstructions(base, false), `Before.\n\n${TASKS_INSTRUCTIONS}\n## Keep working (the goal loop)\n\nAfter.`)
+  assert.equal(withTaskInstructions(base, false).includes('selfStarted'), false)
+  const told = withTaskInstructions(base, true)
+  assert.match(told, /send `selfStarted` true: it gets no link, and you write no message\nabout it\.\n\n## Keep working/)
+  assert.equal(/[\u2013\u2014]/.test(told), false, 'no long dashes')
+})
+
 // ── what the model is told ───────────────────────────────────────────────────
+
+test('the words say where the advice and the next step go', () => {
+  for (const decl of TASK_TOOL_DECLS) {
+    const { question: asked, reasoning } = decl.inputSchema.properties as any
+    assert.equal(asked.properties.options.items.properties.description.description, 'What you will do when they pick it. Needed on the one you recommend.', decl.name)
+    assert.equal(reasoning.description, 'Why you advise this and what you checked. Needed with a question. Markdown.', decl.name)
+  }
+  for (const told of [TASKS_INSTRUCTIONS, TASKS_FALLBACK_BULLET]) assert.ok(told.includes('with your advice and what you will do on a yes'), told)
+})
+
+test('advice that is missing is the server\'s to refuse, in its own sentence', async (t) => {
+  const line = 'Say why you advise it: give the task a reasoning.'
+  const r = await rig(t, () => ({ body: { ok: false, line } }))
+  const { text, isError } = await r.run('prepare_task', without('reasoning'))
+  assert.deepEqual([isError, text.startsWith(line), r.server.requests.length], [true, true, 1])
+})
 
 test('the two descriptions, word for word', () => {
   assert.deepEqual(TASK_TOOL_DECLS, [PREPARE_TASK_DECL, UPDATE_TASK_DECL])
@@ -703,6 +794,5 @@ test('the schemas are closed and carry the contract\'s limits', () => {
     assert.equal(schema.additionalProperties, false)
     assert.deepEqual([title.maxLength, line.maxLength, reasoning.maxLength, steps.maxItems, steps.items.properties.title.maxLength], [80, 200, 4000, 12, 80])
     assert.deepEqual([asked.properties.options.minItems, asked.properties.options.maxItems, asked.properties.text.maxLength], [2, 4, 200])
-    assert.equal(JSON.stringify(schema).includes('selfStarted'), false, 'no server says it takes it yet')
   }
 })

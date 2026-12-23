@@ -50,11 +50,12 @@ const DAEMON = ts.transpileModule(`
 
 interface Sent { method: string; url: string; headers: Record<string, string> }
 /** server.ts's own statements around the tool, with a stand in for the network. `onWait` runs where a 429 is waited out. */
-function daemon(host: Host, answer: (n: number) => Response = () => Response.json({ ok: true, line: 'Saved.', offered: false, task: { id: 41 } }), onWait: () => void = () => {}) {
+function daemon(host: Host, answer: (n: number) => Response = () => Response.json({ ok: true, line: 'Saved.', offered: false, task: { id: 41 } }), onWait: () => void = () => {}, takesOwnStarts = false) {
   const sent: Sent[] = []
   const bindings: Record<string, unknown> = {
     ASSISTANT_ID: '900', USER_ID: OWNER, API_BASE: 'http://127.0.0.1:9/api/v1', AUTH: {}, HTTP_TIMEOUT_MS: 1_000, UPDATE_TASK, TaskRefusals, handleTaskTool,
     authHeaders: () => ({ 'X-BGOS-Pairing': 'TESTTOKEN' }), log: () => {}, taskRefusals: new TaskRefusals(),
+    serverTasks: { selfStarted: () => takesOwnStarts },
     mainChatIds: [String(OWN_CHAT), '9003'], chatOwnership: { isOthers: (id: string) => id === '9003' },
     privateTurns: host.tracker, PRIVATE_MARKER_PATHS: host.markerPaths, trackMessageOperation: (run: () => unknown) => run(),
     setTimeout: (done: () => void) => { onWait(); done() },
@@ -96,6 +97,42 @@ test('the owner\'s scheduled morning turn may prepare and update a task', async 
   const host = agentHost(t)
   host.submit(host.card(wakeFrame(OWN_CHAT, 77)))
   for (const name of TOOLS) assert.deepEqual(await call(host, name), { text: 'Saved.\nTask id: 41', sent: 1 }, name)
+})
+
+/** The server's quiet look (checkInEventMeta in BGOS backend/src/proactive/proactive-check-in.ts): a system row that acts for `actingUserId`. */
+function lookFrame(actingUserId: string): ReturnType<typeof wakeFrame> {
+  const frame = wakeFrame(OWN_CHAT, 77)
+  return {
+    ...frame,
+    text: 'Proactive check in. It is 08:00 for your owner (Asia/Dubai). This is your owner\'s morning turn.',
+    eventMeta: { source: 'scheduler', title: 'Proactive check in', payload: { kind: 'proactive_check_in', checkInId: 5, actingUserId, ownerTime: '08:00', timeZone: 'Asia/Dubai' } },
+  }
+}
+
+test('a morning look nobody typed may prepare a task', async (t) => {
+  const host = agentHost(t)
+  host.submit(host.card(lookFrame(OWNER)))
+  const on = daemon(host)
+  assert.deepEqual(await call(host, 'prepare_task', on), { text: 'Saved.\nTask id: 41', sent: 1 })
+  assert.deepEqual(on.sent.map((s) => [s.method, s.url]), [['POST', 'http://127.0.0.1:9/api/v1/integrations/assistants/900/tasks']])
+})
+
+test('a look may start a task of the agent\'s own only while the server says it takes one', async (t) => {
+  const host = agentHost(t)
+  host.submit(host.card(lookFrame(OWNER)))
+  const args = { ...ARGS.prepare_task, selfStarted: true }
+  const { privateCall } = await admitCall(host, 'prepare_task', args) as { privateCall: unknown }
+  for (const [takes, text] of [[true, 'Saved.\nTask id: 41'], [false, 'Nothing was sent. There is no field named selfStarted.']] as const) {
+    const on = daemon(host, undefined, undefined, takes)
+    assert.equal((await on.route({ params: { name: 'prepare_task' } }, args, privateCall)).content[0]!.text, text)
+    assert.equal(on.sent.length, takes ? 1 : 0)
+  }
+})
+
+test('the same look for another person sends nothing', async (t) => {
+  const host = agentHost(t)
+  host.submit(host.card(lookFrame(RECIPIENT)))
+  assert.deepEqual(await call(host, 'prepare_task'), { text: TASK_OWNER_ONLY, sent: 0 })
 })
 
 test('a shared person\'s turn is refused by the tool, before any request', async (t) => {
