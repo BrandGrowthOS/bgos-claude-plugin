@@ -45,7 +45,7 @@ function askColour(f: Rig) {
 const GREEN = 'what about green instead?'
 const QUESTIONS = [{ text: 'Which colour?', options: [{ label: 'Blue', value: 'blue' }, { label: 'Red', value: 'red' }] }]
 const asked = (f: Rig) => f.rows.find((row) => row.messageType === 'ask_user_input')!
-const rpc = (f: Rig, op: string, payload = {}) => f.io.emit('voice_rpc', { rpcId: op, op, assistantId, chatId, userId: 'u1', payload })
+const rpc = (f: Rig, op: string, payload = {}) => f.io.emit('voice_rpc', { rpcId: op, op, assistantId, chatId, userId: 'user_1', payload })
 
 // ── The rule ─────────────────────────────────────────────────────────────────
 
@@ -71,7 +71,7 @@ test('once the old session has let go what comes once gets the line, and what a 
   f.reconnect()
   await back
   await sleep(500)
-  const reaction = { assistantId, chatId, messageId: 991, reactionId: '1', emoji: '👍', senderRelationship: 'owner', reactorUserId: 'u1', name: 'Owner' }
+  const reaction = { assistantId, chatId, messageId: 991, reactionId: '1', emoji: '👍', senderRelationship: 'owner', reactorUserId: 'user_1', name: 'Owner' }
   f.io.emit('inbound_reaction', reaction)
   await lineCount(f, 3)
   f.io.emit('inbound_reaction', { ...reaction, reactionId: '2', emoji: '', removed: true })
@@ -183,7 +183,7 @@ test('the owner\'s Stop reaches the session that is running', opts, async t => {
 const ago = (minutes: number) => ({ sentDate: new Date(Date.now() - minutes * 60_000).toISOString() })
 const ids = (f: Rig) => f.handed().map((card) => card.id)
 /** The agent's other chat, which the inbox lists. */
-const otherChat = (f: Rig) => { f.chats.push({ id: 777, assistantId, kind: 'other', userId: 'u1' }) }
+const otherChat = (f: Rig) => { f.chats.push({ id: 777, assistantId, kind: 'other', userId: 'user_1' }) }
 
 for (const stream of [false, true]) {
   test(`a /new from the night before turns nothing away, in no chat${stream ? ', with the stream on' : ''}`, { ...opts, timeout: 90_000 }, async t => {
@@ -246,7 +246,7 @@ test('a tap, a reaction and an edit in another chat reach the running session wh
   const draft = f.rows.find((row) => row.id === 991)!
   Object.assign(draft, { text: 'the first draft', editedAt: new Date(Date.now() + 1_000).toISOString() })
   f.io.emit('message_edited', { ...draft, messageId: 991, assistantId })
-  f.io.emit('inbound_reaction', { assistantId, chatId, messageId: 991, reactionId: '1', emoji: '👍', senderRelationship: 'owner', reactorUserId: 'u1', name: 'Owner' })
+  f.io.emit('inbound_reaction', { assistantId, chatId, messageId: 991, reactionId: '1', emoji: '👍', senderRelationship: 'owner', reactorUserId: 'user_1', name: 'Owner' })
   await f.until(() => f.handed().length >= 3)
   f.answer(990, GREEN)
   f.reconnect()
@@ -428,7 +428,7 @@ const sayIn = (f: Rig, messageId: number, { turn = false, person = false, text =
   const floor = { currentSpeakerId: turn ? assistantId : 7 }
   f.io.emit('meeting_message', { assistantId, meetingId: 9, chatId: 900, messageId, text, yourTurnFor: turn ? [assistantId] : [], ...floor, ...who })
   f.io.emit('inbound_message', {
-    assistantId, chatId: 900, messageId, sender: person ? 'user' : 'assistant', text, ...who, ...(person && { senderUserId: 'u1' }),
+    assistantId, chatId: 900, messageId, sender: person ? 'user' : 'assistant', text, ...who, ...(person && { senderUserId: 'user_1' }),
     meetingContext: { meetingId: 9, participants: [], yourTurn: turn, ...floor, ...who },
   })
 }
@@ -455,7 +455,7 @@ test('in a meeting only the socket brings, a person or a line that gives this ag
 
 test('in a meeting whose room can be read again nobody gets the line, and the fresh session reads on there', opts, async t => {
   const f = await fixture(t)
-  f.chats.push({ id: 900, assistantId: 7, kind: 'meeting', userId: 'u1' })
+  f.chats.push({ id: 900, assistantId: 7, kind: 'meeting', userId: 'user_1' })
   f.meetings.push({ id: 9, chatId: 900, status: 'open', title: 'Standup', participants: [{ assistantId: 7, name: 'Peer' }, { assistantId, name: 'Me' }] })
   await f.start()
   await letsGo(f, 1000)

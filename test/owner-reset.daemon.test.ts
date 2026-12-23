@@ -270,7 +270,7 @@ test('behind a /new that cannot be saved everything waits, and goes its way once
   const f = await fixture(t)
   const ledger = join(f.home, '.bgos-agent', '42', 'settled.json')
   mkdirSync(ledger) // nothing can be written over a folder
-  f.chats.push({ id: 777, assistantId, kind: 'other', userId: 'u1' })
+  f.chats.push({ id: 777, assistantId, kind: 'other', userId: 'user_1' })
   const old = await f.start()
   f.live(message(998, '/new', { ...command, senderUserId: 'guest' }), message(999, 'before'))
   await f.until(() => old.length > 0)

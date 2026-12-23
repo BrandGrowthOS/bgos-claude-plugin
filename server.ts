@@ -510,7 +510,7 @@ import {
   resolveCursorFilePath,
   CURSOR_FLUSH_INTERVAL_MS,
 } from './lib/cursor-store.js'
-import { OPEN_CARDS_FILE_NAME, OPEN_CARDS_MAX, OPEN_CARD_STALE_ANSWER_MS, OpenCardStore, buildUnreadableCardNotice, createOpenCardWatch, readFailureStatus } from './lib/open-cards.js'
+import { OPEN_CARDS_FILE_NAME, OPEN_CARDS_MAX, OPEN_CARD_STALE_ANSWER_MS, type OpenCard, OpenCardStore, buildUnreadableCardNotice, createOpenCardWatch, readFailureStatus } from './lib/open-cards.js'
 import {
   ChannelLiveness,
   deafSessionAction,
@@ -3137,9 +3137,10 @@ async function decideDeferredReset(command: ResetCommand): Promise<void> {
 
 /** The stream first: a history that lags behind it shows the daemon's own answer, and would move the chat's cursor past a
  *  message only the stream has. */
-function readWhatWaited(): void {
+function readWhatWaited(taps: readonly OpenCard[] = []): void {
   void trackMessageOperation(async () => {
     try {
+      await offerTapsAgain(taps)
       if (streamConsumer) await runStreamCatchup(streamConsumer, 'after /new')
     } finally {
       await pollAllChats()
@@ -3155,6 +3156,8 @@ function checkResetHandoff(asked: ResetHandoff): void {
   if (resetLetGo && ownerReset.over(asked)) {
     log('/new: the fresh session has the channel')
     resetHandoff = null
+    chatLeftOff.clear()
+    cardsLeftOpen = []
   } else if (resetWantsEnd()) {
     const late = resetWait.ticks >= RESET_FINISH_TICKS
     const now = Date.now()
@@ -3206,6 +3209,9 @@ function letGoForReset(asked: ResetHandoff, late: boolean): void {
   // All before the lock is free: the fresh one reads them as soon as it has it.
   handOverOpenCards()
   flushChatCursors()
+  // And where this one goes on from, if the fresh one ends before it has taken over.
+  cardsLeftOpen = openCardStore.list()
+  for (const [chatId, seen] of chatLastSeen) if (!chatLeftOff.has(chatId)) chatLeftOff.set(chatId, chatReadFloor.get(chatId) ?? seen)
   // Alone, this session has the file until it ends, and the next one tells what this one could not.
   if (asked.beside) settledMessages.leave()
   askTracker.handOver()
@@ -11002,6 +11008,12 @@ let connectedSince = 0
 // Cleared when the daemon stands down, so each passive spell says each kind
 // once instead of once every few seconds for hours.
 const standDownIgnoredFrames = new Set<string>()
+/** What came over the socket of a fresh session while it waited to take over (untilFreshSessionHears), and the old one
+ *  does not hear: above all what the server tells a socket once, as it joins, such as its turn in a meeting. */
+const heldUntilArmed: Array<() => void> = []
+function releaseHeldFrames(): void {
+  for (const handle of heldUntilArmed.splice(0)) handle()
+}
 // Every realtimeSocket handler that acts on the pairing's behalf is registered
 // through this, so a stood-down daemon behaves like a daemon that was passive
 // from boot: a passive daemon never joins the pairing room, so it never sees
@@ -11018,6 +11030,10 @@ const whenArmed =
   <T>(frame: string, handle: (payload: T) => void) =>
   (payload: T): void => {
     if (!channelArmed && !hearsBetween(frame, payload as { chatId?: unknown } | null)) {
+      if (resetConfirming && frame !== 'inbound_message' && !HEARD_BETWEEN.has(frame)) {
+        heldUntilArmed.push(() => handle(payload))
+        return
+      }
       if (!standDownIgnoredFrames.has(frame)) {
         standDownIgnoredFrames.add(frame)
         log(`${frame} ignored: standing down, another daemon holds the pairing lock`)
@@ -11142,7 +11158,13 @@ function chatBehindSocket(chatId: string): boolean {
 /** A read of this chat finished. Overlapping reads can finish in either order. */
 function noteChatReadAtEpoch(chatId: string, startedAtEpoch: number): void {
   chatReadAtEpoch.set(chatId, Math.max(chatReadAtEpoch.get(chatId) ?? 0, startedAtEpoch))
+  if (startedAtEpoch === socketEpoch) chatLeftOff.delete(chatId)
 }
+
+// Per chat, how far this session had read when it let go of the channel for the fresh session a /new asked for. That
+// one may be handed what comes next, which moves the saved cursor past it, and then end before it has taken over. When
+// the channel comes back, the first read of each chat starts here and offers what has no answer (pollChat).
+const chatLeftOff = new Map<string, number>()
 
 // Per chat, the lowest message id the socket received while it could not move
 // the chat's cursor (the boot poll had not completed). From that id on this
@@ -14109,8 +14131,48 @@ function watchOpenCards(nowMs: number): void {
   }
 }
 
-/** Direct and history reads share the same claim and nested message lane check. */
-function announcePostedButtonAnswer(chatId: string, m: ChatMessage): void {
+/** The cards that were open when this session let go of the channel for a fresh one (letGoForReset). */
+let cardsLeftOpen: OpenCard[] = []
+
+/** The channel is back. A card the file no longer has was answered to the fresh session, which has ended: the reads leave
+ *  it alone until offerTapsAgain has seen whether anybody acted on it. */
+function holdTapsHandedOver(): OpenCard[] {
+  const open = new Set(openCardStore.list().map((card) => card.id))
+  const gone = cardsLeftOpen.filter((card) => !open.has(card.id) && !announcedClickIds.has(card.id))
+  cardsLeftOpen = []
+  for (const { id, chatId } of gone) {
+    postedButtonCards.set(id, { chatId, settled: true, fresh: false, recoverUntilMs: 0 })
+    chatUnansweredButtons.get(chatId)?.delete(id)
+  }
+  return gone
+}
+
+/** Each of them goes to this session once more, unless its chat has an answer since. A read that fails opens the card
+ *  again: a tap may be told once too often, and never not at all. */
+async function offerTapsAgain(gone: readonly OpenCard[]): Promise<void> {
+  for (const card of gone) {
+    let row: ChatMessage | undefined
+    try {
+      const { messages = [] } = await bgosGet(
+        `chats/${encodeURIComponent(card.chatId)}/messages?userId=${USER_ID}&afterId=${card.id - 1}`, { conditional: false },
+      ) as ChatHistoryResponse
+      row = messages.find((m) => m.message.id === card.id)
+      const answeredAt = Date.parse(row?.message.answeredAt ?? '')
+      // As in pollChat: another agent of the room, the daemon, and this session's own words answer none of them.
+      if (messages.some((m) => m.message.sender === 'assistant' && Date.parse(m.message.sentDate ?? '') > answeredAt &&
+        (readRoomAgentSender(m)?.senderAssistantId ?? String(ASSISTANT_ID)) === String(ASSISTANT_ID) &&
+        !ownMessages.has(m.message.id) && !settledMessages.said(card.chatId, m.message.id, m.message.text))) continue
+    } catch (err) {
+      log(`/new: card ${card.id} could not be read again: ${err}`)
+    }
+    openCardStore.add(card)
+    postedButtonCards.set(card.id, { chatId: card.chatId, settled: false, fresh: true, recoverUntilMs: Date.now() + BUTTON_PROMPT_FAST_WINDOW_MS })
+    if (row) announcePostedButtonAnswer(card.chatId, row, true)
+  }
+}
+
+/** Direct and history reads share the same claim and nested message lane check. `sessionGone`: see offerTapsAgain. */
+function announcePostedButtonAnswer(chatId: string, m: ChatMessage, sessionGone = false): void {
   const mm = m.message
   const card = postedButtonCards.get(mm.id)
   if (!card || card.chatId !== chatId || String(mm.chatId) !== chatId || card.settled || mm.sender !== 'assistant') return
@@ -14156,7 +14218,7 @@ function announcePostedButtonAnswer(chatId: string, m: ChatMessage): void {
   const postedButton = postedButtons.posted(mm.id, callbackData, buttonText, mm.text)
   log(`button_clicked ANNOUNCED via POLL for message ${mm.id} in chat ${chatId} (answeredAt=${mm.answeredAt})`)
   void trackMessageOperation(() => deliverToSession(() => ({
-      content: privateTapCardNoting({ tracker: privateTurns, lane: 'poll', ownerUserId: USER_ID, chatId: String(chatId), messageId: mm.id, tapperUserId: readTapperUserId(payload), humanPrincipal: isHumanClick(mm), answeredAt: mm.answeredAt, receivedAt: Date.now(), callbackData: agentCallbackData, customText: customText, posted: postedButton, content: contentLines.join('\n') }),
+      content: privateTapCardNoting({ tracker: privateTurns, lane: 'poll', ownerUserId: USER_ID, chatId: String(chatId), messageId: mm.id, tapperUserId: readTapperUserId(payload), humanPrincipal: isHumanClick(mm), answeredAt: mm.answeredAt, receivedAt: Date.now(), callbackData: agentCallbackData, customText: customText, posted: postedButton, sessionGone, content: contentLines.join('\n') }),
       meta: buildButtonClickedMeta({ chatId, messageId: mm.id, callbackData: planAnswer.callbackData ?? agentCallbackData, buttonText, customText, tapperUserId: readTapperUserId(payload), assistantId: ASSISTANT_ID, ts: mm.answeredAt, card: cardAnswer }),
     }), { tap: { chatId: String(chatId), messageId: mm.id }, action: { chatId: String(chatId), userId: readTapperUserId(payload) }, quiet: readTapperUserId(payload) === USER_ID ? { carried: true } : null })).catch((err) => log(`Failed to deliver button_clicked to Claude: ${err}`))
 }
@@ -14209,7 +14271,10 @@ async function pollChat(chatId: string): Promise<void> {
   // A successful /new is durable even when no tool call allowed a cursor
   // flush. Read every row above it, including a question before the ack.
   const resetFloor = resetFloors.get(chatId) ?? 0
-  const lastSeen = Math.max(resetFloor, chatReadFloor.get(chatId) ?? chatLastSeen.get(chatId) ?? 0)
+  // Below the cursor also where a fresh session was handed what came since, and ended: see chatLeftOff.
+  const leftOff = chatLeftOff.get(chatId)
+  const cursorAtStart = chatLastSeen.get(chatId) ?? 0
+  const lastSeen = Math.max(resetFloor, Math.min(leftOff ?? Infinity, chatReadFloor.get(chatId) ?? cursorAtStart))
   // Taken before the fetch for the reason the cursor is: see chatBehindSocket.
   const startedAtEpoch = socketEpoch
   const editReadGeneration = humanMessageEdits.readGeneration
@@ -14432,10 +14497,17 @@ async function pollChat(chatId: string): Promise<void> {
       // crash-recovered one and may treat it as already-handled.
       readIsBacklog = newUserMessages.length > 0
     } else {
+      // What a fresh session was handed and has answered is done: the walk back of a first read says which. What this
+      // session posted since it let go answers what it had before, and none of these.
+      const unanswered = leftOff === undefined ? null : new Set(selectFirstPollBacklogIds({
+        rows: firstPollRowsOf(ordered.filter((m) => !ownMessages.has(m.message.id)), Number.POSITIVE_INFINITY),
+        recentCutoffMs: null,
+      }))
       newUserMessages = pollForwardableRows.filter(
         (m) =>
           m.message.id > lastSeen &&
           (m.message.sender === 'user' || m.message.sender === 'system') &&
+          (unanswered === null || m.message.id > cursorAtStart || unanswered.has(m.message.id)) &&
           // Defer system wake cards still in their empty write-1 state, the
           // body has not landed so there is nothing to forward yet.
           !isPendingEmptySystem(m),
@@ -14875,8 +14947,9 @@ async function pollChat(chatId: string): Promise<void> {
       const pollFromHuman = !isPollAgent && pollSenderType !== 'system'
       // A prior admission alone does not prove an interruption. Only retry an
       // unfinished owner turn when history still has no later reply.
-      const recovery = isBootPoll && pollSenderType === 'user' && !pollAgentOrigin && !isSlashCommand && msg.message.id > lastReply
-        ? privateTurns.recoveryState?.(`owner:${msg.message.id}`, chatId, privateSenderUserId(msg.message))
+      const sessionGone = leftOff !== undefined
+      const recovery = (isBootPoll || sessionGone) && pollSenderType === 'user' && !pollAgentOrigin && !isSlashCommand && msg.message.id > lastReply
+        ? privateTurns.recoveryState?.(`owner:${msg.message.id}`, chatId, privateSenderUserId(msg.message), sessionGone)
         : null
       if (recovery === 'recovered') continue
 
@@ -15195,7 +15268,7 @@ async function pollChat(chatId: string): Promise<void> {
       const pollActor = privateActor({ senderType: pollSenderType, senderUserId: privateSenderUserId(msg.message), agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta })
       const pollGrant = scheduleGrantOf({ senderType: pollSenderType, eventMeta: msg.message.eventMeta, actingUserId: pollActor, chatId })
       const humanHandoff = trackMessageOperation(() => deliverInbound(steerPlan, (interrupted) => humanMessageEdits.isDeleted({ chatId, messageId: msg.message.id }) ? Promise.resolve() : deliverToSession(() => ({
-          content: privateTurns.deliver({ content, chatId, loopWake: pollSenderType === 'system' && !pollAgentOrigin ? { text, eventMeta: msg.message.eventMeta } : null, recoveryWithoutReply: recovery === 'interrupted', peerSourceAssistantId: pollAgentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: pollSenderType, agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta, messageId: msg.message.id, backlog: isBacklog }), wakeTaskId: scheduledWakeTaskId(msg.message.eventMeta), fireKey: privateFireKey({ senderType: pollSenderType, eventMeta: msg.message.eventMeta, messageId: msg.message.id }), actingUserId: privateActor({ senderType: pollSenderType, senderUserId: privateSenderUserId(msg.message), agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta }) }),
+          content: privateTurns.deliver({ content, chatId, loopWake: pollSenderType === 'system' && !pollAgentOrigin ? { text, eventMeta: msg.message.eventMeta } : null, recoveryWithoutReply: recovery === 'interrupted', sessionGone, peerSourceAssistantId: pollAgentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: pollSenderType, agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta, messageId: msg.message.id, backlog: isBacklog }), wakeTaskId: scheduledWakeTaskId(msg.message.eventMeta), fireKey: privateFireKey({ senderType: pollSenderType, eventMeta: msg.message.eventMeta, messageId: msg.message.id }), actingUserId: privateActor({ senderType: pollSenderType, senderUserId: privateSenderUserId(msg.message), agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta }) }),
           meta: finalInboundMeta(
             pollChannel.meta,
             slashDelivery ? slashDelivery.meta : null,
@@ -23363,6 +23436,36 @@ async function main(): Promise<void> {
   // still building what that path assumes is built.
   let firstArmInFlight = false
   /**
+   * What comes only once comes over the socket, which this daemon opens last. The old session hears it until the confirm,
+   * so the confirm waits: for the connection, and then for the first frame, since the server puts a socket in its agent's
+   * room after it has said "connected", and says nothing else of it. A connection that does not come holds up no /new.
+   * What a chat holds is not lost meanwhile: the first cycle of the tick after a first confirm reads every chat.
+   */
+  const FRESH_SOCKET_WAIT_MS = 10_000
+  const FRESH_ROOM_WAIT_MS = 1_000
+  const untilFreshSessionHears = async (): Promise<void> => {
+    const socket = realtimeSocket
+    if (!resetConfirming || !socket) return
+    await new Promise<void>((resolve) => {
+      let timer = setTimeout(done, FRESH_SOCKET_WAIT_MS)
+      function done(): void {
+        clearTimeout(timer)
+        socket!.off('connect', opened)
+        socket!.offAny(done)
+        resolve()
+      }
+      function opened(): void {
+        clearTimeout(timer)
+        timer = setTimeout(done, FRESH_ROOM_WAIT_MS)
+      }
+      socket.onAny(done)
+      if (socket.connected) opened()
+      else socket.once('connect', opened)
+    })
+    if (!socket.connected) log('/new: the socket is not open yet; the fresh session takes the channel and reads its chats')
+  }
+
+  /**
    * The last step of the arm of a session /new asked for: it hears everything from here on, so the old one may end.
    * In the same breath as channelArmed, so whatever comes once is heard by exactly one of the two. False when the
    * request was called off while this one armed: the channel goes back, and the launcher ends this session.
@@ -23425,6 +23528,7 @@ async function main(): Promise<void> {
       if (merged > 0) {
         log(`cursor catch-up on re-arm: ${merged} chat cursor(s) advanced from the shared file`)
       }
+      await untilFreshSessionHears()
       // Gate refresh. lockHeld can be STALE TRUE here: the only place that
       // clears it is the poll tick, and an arm that ran while the tick was not
       // yet scheduled (a boot-passive daemon promoted into the full first arm)
@@ -23493,6 +23597,9 @@ async function main(): Promise<void> {
       // session continues, and whose messages wait since it let go for the /new.
       const backFromReset = tookChannelBack
       tookChannelBack = false
+      const tapsHandedOver = backFromReset ? holdTapsHandedOver() : []
+      // A chat made since then is read from its start, whether or not the fresh session saved a cursor for it.
+      if (backFromReset) for (const chatId of monitoredChatIds) if (!chatLeftOff.has(chatId)) chatLeftOff.set(chatId, 0)
       socketEpoch++
       if (!confirmFreshSession()) return
       channelArmed = true
@@ -23500,7 +23607,8 @@ async function main(): Promise<void> {
       channelEverArmed = true
       resetDeliveryProof()
       watchReset()
-      if (backFromReset) readWhatWaited()
+      releaseHeldFrames()
+      if (backFromReset) readWhatWaited(tapsHandedOver)
       startHookIntakeIfHolder()
       handleUnboundBeforeArm()
       reconcilePendingThreads('re-armed')
@@ -24416,6 +24524,7 @@ async function main(): Promise<void> {
     // can have been reclaimed by a rival on staleness without anything
     // noticing. So ask the lock file itself before arming, once, synchronously,
     // and treat a lost lock exactly as the tick does.
+    await untilFreshSessionHears()
     // The first arm's long work is done: from here to its end is synchronous,
     // so the recheck may promote again (firstArmInFlight).
     firstArmInFlight = false
@@ -24462,6 +24571,7 @@ async function main(): Promise<void> {
     connectedSince = Date.now()
     channelEverArmed = true
     watchReset()
+    releaseHeldFrames()
     // Last, with the lock proven ours one line above: start draining this
     // session's hook spool. Only the holder consumes (see the guard inside).
     startHookIntakeIfHolder()

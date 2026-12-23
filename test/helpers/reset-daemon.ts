@@ -24,7 +24,7 @@ export const command = { messageType: 'slash_command', commandName: 'new' }
 export const agentRow = { sender: 'assistant', senderUserId: null, senderAssistantId: assistantId }
 export type Row = Record<string, unknown> & { id: number; chatId: number; text: string }
 export const message = (id: number, text: string, fields: Record<string, unknown> = {}): Row => ({
-  id, chatId, sender: 'user', senderUserId: 'u1', text, messageType: 'standard',
+  id, chatId, sender: 'user', senderUserId: 'user_1', text, messageType: 'standard',
   sentDate: new Date().toISOString(), ...fields,
 })
 
@@ -44,7 +44,7 @@ export async function fixture(t: TestContext, stream = false) {
   let loseLockAfterPoll = false
   const cursorFile = join(state, 'chat-cursors.json')
   const cursor = (id: number) => writeFileSync(cursorFile, JSON.stringify({ v: 1, cursors: { [chatId]: id, 777: id } }))
-  const chats = [{ id: chatId, assistantId, kind: 'main', userId: 'u1' }]
+  const chats = [{ id: chatId, assistantId, kind: 'main', userId: 'user_1' }]
   const meetings: unknown[] = []
   const savedCursor = () => JSON.parse(readFileSync(cursorFile, 'utf8')).cursors[chatId] as number
   const seq = () => JSON.parse(readFileSync(join(state, 'stream-cursor.json'), 'utf8')).seq as number
@@ -65,7 +65,9 @@ export async function fixture(t: TestContext, stream = false) {
   const net = {
     send: (_text: string): 'ok' | 'refused' | 'gone' | 'lost' => 'ok', read: (_chatId: number) => 200,
     /** A read of a chat's history waits as long as this says so. */
-    wait: (): boolean | Promise<boolean> => false,
+    wait: (_chatId: number): boolean | Promise<boolean> => false,
+    /** Is this chat in the list yet? */
+    made: (_chatId: number): boolean => true,
   }
   const updates: Record<string, unknown>[] = []
   const since: number[] = []
@@ -83,7 +85,7 @@ export async function fixture(t: TestContext, stream = false) {
     const route = url.pathname.replace('/api/v1/', '')
     const history = /^chats\/(\d+)\/messages$/.exec(route)
     if (history) {
-      while (await net.wait());
+      while (await net.wait(Number(history[1])));
       const status = net.read(Number(history[1]))
       if (status !== 200) return fails(status)
       const after = Number(url.searchParams.get('afterId'))
@@ -93,7 +95,7 @@ export async function fixture(t: TestContext, stream = false) {
     }
     if (route.endsWith('/result')) results.push({ route, body })
     switch (route) {
-      case 'peers/inbox': return json({ chats })
+      case 'peers/inbox': return json({ chats: chats.filter(({ id }) => net.made(id)) })
       case 'meetings': return json(meetings)
       case 'send-message': {
         const meets = net.send(body.text)
@@ -137,7 +139,7 @@ export async function fixture(t: TestContext, stream = false) {
   assert.ok(address && typeof address === 'object')
   writeFileSync(join(dir, '..', 'credentials-42.json'), JSON.stringify({
     backendUrl: 'http://127.0.0.1:' + address.port + '/api/v1', pairingToken: 'TESTTOKEN',
-    pairingId: 420, userId: 'u1', assistantId, homeDir: folder, homeSource: 'pairing',
+    pairingId: 420, userId: 'user_1', assistantId, homeDir: folder, homeSource: 'pairing',
   }))
 
   /** One Claude session: its MCP client, its daemon's log, and every card it got, with its kind and its words. */
@@ -244,8 +246,8 @@ export async function fixture(t: TestContext, stream = false) {
     const question = rows.find(row => row.id === id)?.messageType === 'ask_user_input'
     const answered = {
       answeredAt: new Date().toISOString(), humanPrincipal: true,
-      answerPayload: question ? { freeText: words, answeredByUserId: 'u1' }
-        : { callbackData: '__custom__', buttonText: '', customText: words, answeredByUserId: 'u1' },
+      answerPayload: question ? { freeText: words, answeredByUserId: 'user_1' }
+        : { callbackData: '__custom__', buttonText: '', customText: words, answeredByUserId: 'user_1' },
     }
     Object.assign(rows.find(row => row.id === id)!, answered)
     if (!stream) return

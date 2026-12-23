@@ -320,8 +320,11 @@ file, by a rename or a delete that only one side can win:
 3. `restart-requested.ready.json`: the fresh session is up. The old one gets and
    answers everything that is sent until nothing is in its hands any more
    (`lib/reset-work.ts`), for ten minutes at most. Then its daemon lets go of the
-   pairing lock. The fresh one takes it, reads the chats, and renames the file at
-   the end of its arm.
+   pairing lock. The fresh one takes it, reads the chats, waits until its socket
+   is open and the first frame has come, and renames the file at the end of its
+   arm. It waits ten seconds at most for the socket and one more for the frame: a
+   server that cannot be reached holds up no `/new`. What the server tells a
+   socket only as it joins, such as a turn in a meeting, is kept until then.
 4. `restart-requested.confirmed.json`: the fresh session hears everything. Only
    now does the launcher end the old claude. It writes `beside.show`, the waiting
    `expect` shows what was drawn and takes the terminal, and the launcher deletes
@@ -332,6 +335,13 @@ the same when a fresh session is not up after ten minutes and no daemon called
 the request off. The old daemon sees that, takes the channel back when it had let
 go, restores the old pin and tells the owner that the session continues. Any
 other restart request waits until the `/new` is over.
+
+The fresh session may have been handed messages and taps by then, which moved the
+saved places on. So the old daemon keeps its own from the moment it lets go: how
+far it had read each chat, and which cards were open. With the channel back, it
+reads each chat from there and offers what has no answer, by the same walk back a
+first read uses. A question that the fresh session had begun comes as an
+interrupted request, never as one already handled.
 
 A launcher with `owner_reset` alone (Windows, or no `expect`) runs one session at
 a time. The daemon saves the handoff as `finishing`, and publishes the pin and

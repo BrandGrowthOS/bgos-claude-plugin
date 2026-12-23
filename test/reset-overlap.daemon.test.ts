@@ -4,8 +4,10 @@
  */
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { privateFiresPath, writePrivateJson } from '../lib/private-turn.mjs'
 import { STARTING_LINE as LINE } from '../lib/session-gate.ts'
 import { agentRow, assistantId, chatId, command, fixture, message, oldPin, opts as base, streamEpoch } from './helpers/reset-daemon.ts'
 
@@ -190,6 +192,119 @@ async function between(t: TestContext, f: Rig, over: Parameters<Rig['overlap']>[
   }
 }
 
+/** The fresh session reads its chats, and is held before it can confirm: at the last chat it reads first. */
+const [OTHER, LAST] = [502, 888]
+async function handed(t: TestContext, f: Rig, over: Parameters<Rig['overlap']>[0] = {}) {
+  for (const id of [OTHER, LAST]) f.chats.push({ id, assistantId, kind: 'main', userId: 'user_1' })
+  let holds = (_chat: number) => true
+  t.after(() => { holds = () => false })
+  const run = await f.overlap(over)
+  const letGo = () => /lets go of the channel/.test(run.old.log)
+  f.net.wait = (chat) => letGo() && holds(chat) && sleep(50).then(() => holds(chat))
+  return {
+    run,
+    /** The old session has let go, and the fresh one has not read a chat yet. */
+    async open() {
+      await f.until(letGo)
+      await sleep(1_500)
+      assert.deepEqual(run.fresh!.handed, [])
+    },
+    /** It reads all chats but the last. */
+    read: () => { holds = (chat) => chat === LAST },
+    /** Its claude ends, and the launcher takes the request away. */
+    async ends() {
+      run.stopWatching()
+      await run.fresh!.client.close()
+      holds = () => false
+      rmSync(f.ready)
+      await continues(f)
+    },
+    close: () => { holds = () => false },
+  }
+}
+const continues = (f: Rig) => f.until(() => f.posts.some((text) => /this session continues/.test(text)))
+/** What the hooks of the fresh session leave when it has begun this question. */
+const begins = (f: Rig, id: number) => writePrivateJson(privateFiresPath(join(f.home, '.bgos-plugin-state'), assistantId),
+  { v: 1, fires: { [`owner:${id}`]: Date.now() }, claims: { [`owner:${id}`]: 'its turn' } })
+
+test('what the fresh session was handed in a chat the old one never read goes to the old one too', opts, async t => {
+  const f = await fixture(t)
+  const made = 503
+  f.chats.push({ id: made, assistantId, kind: 'main', userId: 'user_1' })
+  let old: Run['old'] | null = null
+  f.net.made = (chat) => chat !== made || /lets go of the channel/.test(old?.log ?? '')
+  const gap = await handed(t, f)
+  const { run } = gap
+  old = run.old
+  await askNew(f)
+  await gap.open()
+  // The socket of the old one was down when it came, so only the chat holds it.
+  const id = f.nextId()
+  f.rows.push(message(id, 'a question in a new chat', { chatId: made }))
+  gap.read()
+  await f.until(() => run.fresh!.cards.includes(id))
+  begins(f, id)
+  await gap.ends()
+  await f.until(() => run.old.cards.includes(id))
+  await sleep(1_500)
+  assert.deepEqual(run.old.cards, [id])
+  assert.match(words(run.old), /\[Interrupted request\. Check earlier work before continuing\.\]\n/)
+  assert.deepEqual(lines(f), [])
+})
+
+for (const slow of [false, true]) {
+  test(`what the fresh session was handed and did not answer goes to the old one when it ${slow ? 'is too slow' : 'ends'} before it confirmed`, opts, async t => {
+    const f = await fixture(t)
+    const gap = await handed(t, f, { env: slow ? { BGOS_NEW_WAIT_SECONDS: '8' } : {} })
+    const { run } = gap
+    await askNew(f)
+    await gap.open()
+    // More than one restart would offer again, and one the fresh session does answer.
+    const first = f.nextId()
+    const questions = Array.from({ length: 12 }, (_, i) => first + i)
+    f.live(...questions.map((id) => message(id, `question ${id}`)), message(first + 12, 'answered', { chatId: OTHER }))
+    gap.read()
+    await f.until(() => run.fresh!.cards.length === 13)
+    await run.fresh!.client.callTool({ name: 'reply', arguments: { chat_id: String(OTHER), text: 'The answer.' } })
+    begins(f, first)
+    if (slow) {
+      await continues(f)
+      gap.close()
+    } else await gap.ends()
+    await f.until(() => run.old.cards.length >= 12)
+    assert.ok(f.savedCursor() >= first + 11, 'the fresh one moved the saved place past all of them')
+    const next = f.nextId()
+    f.live(message(next, 'and now?'), message(next + 1, 'and here?', { chatId: OTHER }))
+    await f.until(() => run.old.cards.includes(next + 1))
+    await sleep(1_500)
+    assert.deepEqual(run.old.cards, [...questions, next, next + 1], 'each once, in order, and not the one that has its answer')
+    assert.match(run.old.handed[0]!.content, /^\[Interrupted request\. Check earlier work before continuing\.\]\nquestion/)
+    assert.doesNotMatch(words(run.old), /already handled/)
+    assert.deepEqual(lines(f), [])
+  })
+}
+
+test('an answer the old session still owed does not pass for one to what only the fresh session was handed', opts, async t => {
+  const f = await fixture(t)
+  const gap = await handed(t, f, { env: { BGOS_NEW_FINISH_SECONDS: '4' } })
+  const { run } = gap
+  await askNew(f)
+  const [before, after] = [f.nextId(), f.nextId() + 1]
+  f.live(message(before, 'a long one'))
+  await f.until(() => run.old.cards.includes(before))
+  await gap.open()
+  f.live(message(after, 'and another'))
+  gap.read()
+  await f.until(() => run.fresh!.cards.includes(after))
+  await run.fresh!.client.callTool({ name: 'channel_ack', arguments: {} })
+  await reply(run, 'The long answer.')
+  await gap.ends()
+  await f.until(() => run.old.cards.includes(after))
+  await sleep(1_500)
+  assert.deepEqual(run.old.cards, [before, after])
+  assert.deepEqual(lines(f), [])
+})
+
 test('between the two only what comes once gets the line, and what a chat holds reaches the fresh session', opts, async t => {
   const f = await fixture(t)
   f.cursor(990)
@@ -218,9 +333,9 @@ test('between the two only what comes once gets the line, and what a chat holds 
   Object.assign(draft, { text: 'the first draft', editedAt: new Date(Date.now() + 1_000).toISOString() })
   f.io.emit('message_edited', { ...draft, messageId: 991, assistantId })
   await f.until(() => lines(f).length === 2)
-  f.io.emit('inbound_reaction', { assistantId, chatId, messageId: 991, reactionId: '1', emoji: '👍', senderRelationship: 'owner', reactorUserId: 'u1', name: 'Owner' })
+  f.io.emit('inbound_reaction', { assistantId, chatId, messageId: 991, reactionId: '1', emoji: '👍', senderRelationship: 'owner', reactorUserId: 'user_1', name: 'Owner' })
   await f.until(() => lines(f).length === 3)
-  f.io.emit('voice_rpc', { rpcId: 'v', op: 'consult', assistantId, chatId, userId: 'u1', payload: { callId: 'c1', name: 'claude_agent_consult', args: { question: 'what is on my calendar?' } } })
+  f.io.emit('voice_rpc', { rpcId: 'v', op: 'consult', assistantId, chatId, userId: 'user_1', payload: { callId: 'c1', name: 'claude_agent_consult', args: { question: 'what is on my calendar?' } } })
   await f.until(() => f.results.length > 0)
   assert.equal((f.results[0]!.body.payload as { text?: string }).text, LINE)
 
@@ -234,6 +349,147 @@ test('between the two only what comes once gets the line, and what a chat holds 
   for (const answer of [/green/, /the big one/, /yellow in the end/]) await f.until(() => answer.test(words(run.fresh)))
   await sleep(2_000)
   assert.equal(run.fresh!.handed.length, 5, 'each of them once')
+})
+
+/** The next socket waits at the door until it is let in. */
+function door(f: Rig) {
+  let shut = false
+  const waiting: Array<() => void> = []
+  f.io.use((_socket, next) => { shut ? waiting.push(next) : next() })
+  return {
+    shut: () => { shut = true },
+    async knocks() {
+      await f.until(() => waiting.length > 0)
+      await sleep(1_000)
+    },
+    /** The ids of those that are let in. */
+    async open() {
+      const inside: string[] = []
+      f.io.on('connection', ({ id }) => inside.push(id))
+      shut = false
+      const all = waiting.splice(0)
+      for (const next of all) next()
+      await f.until(() => inside.length >= all.length)
+      return inside
+    },
+    /** What the server tells a socket as it joins, once, and no other socket. */
+    greet(ids: string[]) {
+      f.io.to(ids).emit('meeting_state_resync', { meetingId: 7, currentSpeakerId: Number(assistantId), lastMessageId: 1 })
+      f.io.to(ids).emit('lanes_state', { pairingId: 1, assistants: [{ assistantId: Number(assistantId), lanesOn: true }] })
+    },
+  }
+}
+function wasGreeted(run: Run): void {
+  assert.equal(words(run.fresh).split('It is your turn').length, 2, 'the turn it holds in a meeting, once')
+  assert.match(run.fresh!.log, /lanes are ON/)
+}
+const spoken = (f: Rig, rpcId: string, question: string) =>
+  ({ rpcId, op: 'consult', assistantId, chatId, userId: 'user_1', payload: { callId: 'c' + rpcId, name: 'claude_agent_consult', args: { question } } })
+const heardByOld = (f: Rig, count: number) => f.until(() => f.results.filter(({ body }) => (body.payload as { text?: string })?.text === LINE).length === count)
+
+test('the fresh session takes over once its socket hears, and until then what comes once reaches the old one', opts, async t => {
+  const f = await fixture(t)
+  const socket = door(f)
+  const run = await f.overlap()
+  socket.shut()
+  await askNew(f)
+  await socket.knocks()
+  assert.ok(!run.ended, 'it cannot hear yet')
+  f.io.emit('voice_rpc', spoken(f, 'v1', 'what is on my calendar?'))
+  await heardByOld(f, 1)
+  const waits = f.nextId()
+  f.live(message(waits, 'a question meanwhile'))
+  // The server says that it is connected, and has not put it in the room of its agent yet.
+  const inside = await socket.open()
+  await f.until(() => /WS connected/.test(run.fresh!.log))
+  f.io.except(inside).emit('voice_rpc', spoken(f, 'v2', 'and tomorrow?'))
+  await heardByOld(f, 2)
+  socket.greet(inside)
+  await ended(f, run)
+  f.io.emit('voice_rpc', spoken(f, 'v3', 'and on Sunday?'))
+  await f.until(() => /on Sunday/.test(words(run.fresh)))
+  wasGreeted(run)
+  await f.until(() => run.fresh!.cards.includes(waits))
+  assert.doesNotMatch(words(run.old) + words(run.fresh), /calendar|tomorrow/)
+  assert.equal(run.fresh!.cards.filter((card) => card === waits).length, 1)
+  assert.deepEqual(lines(f), [])
+})
+
+for (const acted of [false, true]) {
+  test(`a tap and a card answer the fresh session was handed before it ended ${acted ? 'stay with it when it answered' : 'go to the old one'}`, opts, async t => {
+    const f = await fixture(t, true)
+    const run = await f.overlap()
+    f.live(message(999, 'ask me'))
+    await f.until(() => run.old.cards.includes(999))
+    await run.old.client.callTool({ name: 'reply', arguments: { chat_id: '501', text: 'Which size?', buttons: [{ label: 'Small', value: 'small' }] } })
+    await f.call('ask_user_input', { chat_id: '501', wait_seconds: 0, questions: QUESTIONS })
+    const socket = door(f)
+    let holds = true
+    t.after(() => { holds = false })
+    f.net.wait = () => holds && /lets go of the channel/.test(run.old.log) && sleep(50).then(() => holds)
+    socket.shut()
+    await askNew(f)
+    await f.until(() => /lets go of the channel/.test(run.old.log))
+    f.answer(f.rows.find((row) => row.text === 'Which size?')!.id, 'the big one')
+    f.answer(asked(f).id, 'yellow in the end')
+    holds = false
+    await socket.knocks()
+    await f.until(() => /the big one/.test(words(run.fresh)))
+    if (acted) await run.fresh!.client.callTool({ name: 'reply', arguments: { chat_id: '501', text: 'The big one it is.' } })
+    run.stopWatching()
+    await run.fresh!.client.close()
+    rmSync(f.ready)
+    await continues(f)
+    await f.until(() => /yellow in the end/.test(words(run.old)))
+    if (!acted) await f.until(() => /the big one/.test(words(run.old)))
+    await sleep(2_500)
+    assert.equal(run.old.handed.filter((card) => /the big one/.test(card.content)).length, acted ? 0 : 1)
+    assert.equal(run.old.handed.filter((card) => /yellow in the end/.test(card.content)).length, 1)
+    assert.deepEqual(lines(f), [])
+  })
+}
+
+test('a fresh session that lost the channel while it armed waits for its socket too when it has it again', opts, async t => {
+  const f = await fixture(t)
+  const socket = door(f)
+  const gap = await handed(t, f)
+  const { run } = gap
+  await askNew(f)
+  await gap.open()
+  gap.read()
+  writeFileSync(f.lock, JSON.stringify({ pid: process.pid, heartbeatAt: Date.now() + 60_000 }))
+  gap.close()
+  await f.until(() => /pairing lock now held by pid/.test(run.fresh!.log))
+  socket.shut()
+  f.reconnect()
+  const id = f.nextId()
+  f.live(message(id, 'a question meanwhile'))
+  rmSync(f.lock)
+  await f.until(() => /pairing lock reclaimed on recheck/.test(run.fresh!.log.split('pairing lock now held by pid')[1]!))
+  await sleep(2_000)
+  assert.ok(!run.ended, 'it cannot hear yet')
+  socket.greet(await socket.open())
+  await ended(f, run)
+  await f.until(() => run.fresh!.cards.includes(id))
+  await f.until(() => /your turn/.test(words(run.fresh)))
+  wasGreeted(run)
+  assert.deepEqual(run.old.cards, [])
+  assert.deepEqual(lines(f), [])
+})
+
+test('a socket that does not open does not hold up the /new, and what waits in the chats is read', opts, async t => {
+  const f = await fixture(t)
+  const socket = door(f)
+  const run = await f.overlap()
+  socket.shut()
+  await askNew(f)
+  await socket.knocks()
+  const id = f.nextId()
+  f.live(message(id, 'a question meanwhile'))
+  await ended(f, run)
+  assert.match(run.fresh!.log, /the socket is not open yet/)
+  await f.until(() => run.fresh!.cards.includes(id))
+  assert.ok(!run.old.cards.includes(id))
 })
 
 test('a tap the old session took and did not finish in its time gets the line, because no chat offers it again', opts, async t => {
