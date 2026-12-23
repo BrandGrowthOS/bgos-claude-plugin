@@ -7,7 +7,7 @@
  * limit is checked before the network with one plain sentence per fault; the
  * answer is the server's line, then its one link, then the id, and the words to
  * say it without one when there is none that can be used; a refusal may be
- * corrected once; a server without tasks is said plainly and never asked again;
+ * corrected once for each fault it names; a server without tasks is said plainly and never asked again;
  * a 429 is waited out once, for as long as the answer says and only while the
  * turn still runs; what the server masked stays masked.
  *
@@ -394,10 +394,29 @@ test('a refusal the agent can correct says so, once for each key in a turn', asy
   assert.deepEqual(await r.run('prepare_task', EXAMPLE), refused('Offer it in plain words with no link, and do not call prepare_task for it again in this turn.'))
   // A third call with that key is not sent.
   assert.deepEqual(await r.run('prepare_task', EXAMPLE), {
-    text: 'Nothing was sent: the server refused this task twice in this turn. Offer it in plain words with no link, and do not call prepare_task for it again in this turn.', isError: true,
+    text: 'Nothing was sent: the server refused this task more than once in this turn. Offer it in plain words with no link, and do not call prepare_task for it again in this turn.', isError: true,
   })
   assert.equal(r.server.requests.length, 2)
   assert.deepEqual(await r.run('prepare_task', { ...EXAMPLE, key: 'another' }), refused(CORRECT), 'another task has its own try')
+})
+
+test('the server names one missing part at a time: a new sentence may be corrected too, until the task is saved', async (t) => {
+  // adviceMissing in BGOS backend/src/task-threads/task-rules.ts: the next step first, then the advice.
+  const r = await rig(t, (request) => {
+    const task = JSON.parse(request.raw)
+    if (!task.question.options.some((o: any) => o.recommended && o.description)) return { body: { ok: false, line: 'Say what you will do when they pick the option you recommend: give it a description.' } }
+    return task.reasoning ? { body: CREATE_ANSWER } : { body: { ok: false, line: 'Say why you advise it: give the task a reasoning.' } }
+  })
+  const bare = { ...without('reasoning'), question: question() }
+  const step = { ...bare, question: question({ options: [{ title: 'Yes', recommended: true, description: 'I book it.' }, { title: 'No' }] }) }
+  for (const args of [bare, step]) assert.ok((await r.run('prepare_task', args)).text.endsWith(CORRECT))
+  assert.equal((await r.run('prepare_task', { ...step, reasoning: 'It is the only free day.' })).isError, false)
+})
+
+test('a server that finds a new fault every time is asked four times at most', async (t) => {
+  const r = await rig(t, (_, n) => ({ body: { ok: false, line: `Fault ${n}.` } }))
+  for (let n = 1; n <= 6; n++) assert.equal((await r.run('prepare_task', EXAMPLE)).text.endsWith(CORRECT), n < 4, `call ${n}`)
+  assert.equal(r.server.requests.length, 4)
 })
 
 test('the next turn starts again, and a fault found before the network uses up no try', async (t) => {

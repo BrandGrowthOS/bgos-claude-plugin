@@ -74,7 +74,7 @@ const TURN_ENDED = 'The turn this call belonged to ended while the server made i
 /** Added to the server's own sentence when it refuses. */
 const REFUSED_UPDATE = 'Do not send the same update again.'
 const REFUSED_CREATE = 'Correct it and call once more with the same key, or offer it in plain words with no link.'
-const REFUSED_CREATE_TWICE = 'Offer it in plain words with no link, and do not call prepare_task for it again in this turn.'
+const REFUSED_CREATE_OVER ='Offer it in plain words with no link, and do not call prepare_task for it again in this turn.'
 const STOP_CREATE = 'Offer it in plain words with no link, and do not call this tool again in this turn.'
 const STOP_UPDATE = 'Do not call this tool again in this turn.'
 const STOP_DAY = 'Do not call prepare_task again in this turn.'
@@ -566,11 +566,13 @@ function linkOf(json: Row, task: Row, taskId: number | null, isOwnChat: (chatId:
 
 export type TaskToolResult = { content: Array<{ type: 'text'; text: string }>; isError?: boolean }
 
-interface RefusedTurn { keys: Map<string, number>; stops: Set<TaskStop> }
+interface RefusedTurn { keys: Map<string, { heard: Set<string>; over: boolean }>; stops: Set<TaskStop> }
+/** The server names one fault at a time, so one task may be refused for a new reason this often in a turn. */
+const REFUSALS_MAX = 4
 /** The turns kept: a late answer to a call of an earlier turn must not undo what the running one heard. */
 const TURNS_KEPT = 8
 
-/** What the server refused in each of the last turns: how often each key, and whether it said stop. */
+/** What the server refused in each of the last turns: in which words each key, and whether it said stop. */
 export class TaskRefusals {
   private readonly turns = new Map<string, RefusedTurn>()
 
@@ -584,14 +586,19 @@ export class TaskRefusals {
     return turn
   }
 
-  count(turnId: string, key: string): number {
-    return this.turn(turnId).keys.get(key) ?? 0
+  /** No more tries for this key in this turn. */
+  over(turnId: string, key: string): boolean {
+    return this.turn(turnId).keys.get(key)?.over === true
   }
 
-  note(turnId: string, key: string): number {
-    const times = this.count(turnId, key) + 1
-    this.turn(turnId).keys.set(key, times)
-    return times
+  /** Keeps a refusal of this key. True when that was its last try: the same words again, or REFUSALS_MAX of them. */
+  note(turnId: string, key: string, words: string): boolean {
+    const { keys } = this.turn(turnId)
+    const refused = keys.get(key) ?? { heard: new Set<string>(), over: false }
+    refused.over ||= refused.heard.has(words) || refused.heard.size + 1 >= REFUSALS_MAX
+    refused.heard.add(words)
+    keys.set(key, refused)
+    return refused.over
   }
 
   stop(turnId: string, why: TaskStop): void {
@@ -693,8 +700,8 @@ function stopCode(json: Row): TaskStop | null {
 }
 
 /**
- * The server's refusal, then what to do: correct it once, or stop where no
- * correction helps. A stop is also kept for the rest of the turn (held), so it
+ * The server's refusal, then what to do: correct what it names, or stop where
+ * no correction helps or none did. A stop is also kept for the rest of the turn (held), so it
  * does not rest on the model doing as it is told.
  */
 function refusal(line: string, code: TaskStop | null, create: boolean, key: string, deps: TaskToolDeps): string {
@@ -704,7 +711,7 @@ function refusal(line: string, code: TaskStop | null, create: boolean, key: stri
   if (stop === 'tasks_off') return `${words} ${create ? STOP_CREATE : STOP_UPDATE}`
   if (!create) return `${words} ${REFUSED_UPDATE}`
   if (stop === 'day_limit') return `${words} ${STOP_DAY}`
-  return `${words} ${deps.refusals.note(deps.turnId, key) === 1 ? REFUSED_CREATE : REFUSED_CREATE_TWICE}`
+  return `${words} ${deps.refusals.note(deps.turnId, key, words) ? REFUSED_CREATE_OVER : REFUSED_CREATE}`
 }
 
 /** What a call answers, unsent, while a stop the server said in this turn holds for it, else ''. */
@@ -721,7 +728,7 @@ export async function handleTaskTool(name: string, args: Record<string, unknown>
   const built = create ? { taskId: '', ...buildPrepareTask(args, deps.selfStarted) } : buildUpdateTask(args)
   if (built.faults.length > 0) return said(`Nothing was sent. ${built.faults.join(' ')}`, true)
   const key = String(built.body.key ?? '')
-  if (create && deps.refusals.count(deps.turnId, key) >= 2) return said(`Nothing was sent: the server refused this task twice in this turn. ${REFUSED_CREATE_TWICE}`, true)
+  if (create && deps.refusals.over(deps.turnId, key)) return said(`Nothing was sent: the server refused this task more than once in this turn. ${REFUSED_CREATE_OVER}`, true)
 
   const method = create ? 'POST' : 'PATCH'
   const path = `integrations/assistants/${encodeURIComponent(deps.assistantId)}/tasks${create ? '' : `/${built.taskId}`}`
