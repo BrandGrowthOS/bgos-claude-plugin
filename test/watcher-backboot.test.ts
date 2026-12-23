@@ -28,7 +28,7 @@ import { CONNECT_FAILURE_KEY } from '../lib/claude-preseed.mjs'
 import { CHANNEL_CORE_FILES } from '../lib/keepalive-plan.mjs'
 import { bundleFingerprint } from '../lib/watcher-bundle.mjs'
 import { runWatcher } from '../lib/watcher-core.mjs'
-import { keepAliveStatePath, runKeepAliveSweep, transcriptPathFor } from '../lib/watcher-keepalive.mjs'
+import { KEEPALIVE_ENDPOINT, keepAliveStatePath, runKeepAliveSweep, transcriptPathFor } from '../lib/watcher-keepalive.mjs'
 import { LAUNCH_ENV, launchStatusLine, superviseClaude, supervisorFileBody } from '../bin/hoai-core.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 
@@ -293,6 +293,7 @@ function computer({ ids = ['912'], authority = 'service' as 'service' | 'launche
           served = true
           return answer({ frames })
         }
+        if (path.endsWith(`/${KEEPALIVE_ENDPOINT}`)) return answer({ enabled: true, enabledAt: 'e', assistantIds: listed.ids })
         if (path.endsWith('/progress')) posts.push(JSON.parse(init.body))
         if (/\/machine-rpc\/[^/]+$/.test(path) && init?.method === 'GET') return answer({ rpcId: 'job-1', machineId: MACHINE_ID, targets: [{ pairingId: 3, assistantId: 912 }], ...body })
         return answer({})
@@ -310,11 +311,13 @@ function computer({ ids = ['912'], authority = 'service' as 'service' | 'launche
     return posts.at(-1)
   }
   const fix = () => job({ op: 'reconcile', intent: 'checkup' })
+  /** The same check up started by the app's Helper with nobody pressing. */
+  const aloneFix = (alone: true | 'step') => job({ op: 'reconcile', intent: 'checkup', alone })
   const ownerRestart = () => job({ op: 'restart_agent', intent: 'restart_agent', requestedBy: 'owner' })
   const hears = (id = '912') => claudes.get(id)?.hears === true
   /** The computer is switched off and on: nothing of it runs any more. */
   const boot = (at = clock.now) => { power.bootedAt = at; claudes.clear() }
-  return { fs, clock, held, listed, boot, cached, claudes, restarts, refused, launches, launch, tick, start, advance, sweep, sweeps, record, setRecord, fix, ownerRestart, hears, logs }
+  return { fs, clock, held, listed, boot, cached, claudes, restarts, refused, launches, launch, tick, start, advance, sweep, sweeps, record, setRecord, fix, aloneFix, ownerRestart, hears, logs }
 }
 
 // -- the rule -------------------------------------------------------------------------------------
@@ -851,6 +854,71 @@ for (const [authority, route] of [['service', 'on a service, whose restart repla
   assert.ok(pc.launches[4]!.startedAt - lastWord >= 30 * MIN, 'once nobody types')
   assert.equal(pc.restarts.length, 0)
   await stop()
+})
+
+for (const [authority, route] of [['service', 'on a service'], ['launcher', 'beside a service, by marker']] as const) test(`launcher and Helper together ${route}, plugin files missing, then a newer version installed into its own folder: the agent comes back by itself`, async () => {
+  const back = T0 + 2 * HOUR
+  const pc = computer({ authority, real: true, plugin: (at) => (at < back ? NEVER : SEC) })
+  pc.fs.rm(`${ROOT}/bin/bgos-launch.mjs`)
+  const stop = pc.launch()
+  await pc.sweeps(2 * HOUR)
+  assert.equal(pc.launches.length, 4)
+  // What the alert asks for: the plugin installed again. A newer one lands beside the old folder, which stays broken.
+  const newer = ROOT.replace(/[^/]+$/, '0.92.99')
+  pc.fs.writeFile(`${newer}/bin/bgos-agent`, pc.fs.readFile(`${ROOT}/bin/bgos-agent`)!)
+  for (const rel of [...CHANNEL_CORE_FILES, 'bin/hoai-core.mjs']) pc.fs.writeFile(`${newer}/${rel}`, rel.endsWith('.json') ? '{"name":"hoai"}' : '// x\n')
+  pc.fs.writeFile(`${CONFIG}/plugins/installed_plugins.json`, JSON.stringify({ version: 2, plugins: { 'hoai@hoai': [{ scope: 'user', version: '0.92.99', installPath: newer, lastUpdated: new Date(pc.clock.now).toISOString() }] } }))
+  await pc.sweeps(15 * MIN)
+  assert.equal(pc.hears(), true, `still deaf: ${pc.record().reason}`)
+  assert.equal(pc.launches.length, 5, 'one start')
+  await stop()
+})
+
+for (const alone of [true, 'step'] as const) test(`launcher and Helper together, a check up the Helper starts alone (${alone}): it leaves the agent to its live launcher too; the owner's own Fix does not`, async () => {
+  const pc = computer({ authority: 'service', real: true, plugin: () => NEVER })
+  const gone = `${ROOT}/bin/bgos-launch.mjs`
+  const text = pc.fs.readFile(gone)!
+  const stop = pc.launch()
+  // The launcher has a next try of its own planned.
+  await pc.sweeps(HOUR)
+  const planned = await pc.aloneFix(alone)
+  assert.equal(pc.restarts.length, 0, JSON.stringify(planned))
+  assert.deepEqual(planned.actions.map((a: any) => [a.cause, a.outcome]), [['daemon_down', 'not_fixed']])
+  assert.match(planned.actions[0].detail, /launcher_retry_due: hoai on this computer already starts it again by itself/)
+  // It stopped by itself, because a file is missing.
+  pc.fs.rm(gone)
+  await pc.sweeps(2 * HOUR)
+  assert.match(pc.fs.readFile(`${HOME}/.bgos-agent/912/launch-status`)!, /held=plugin-files-missing/)
+  const stopped = await pc.aloneFix(alone)
+  assert.equal(pc.restarts.length, 0, JSON.stringify(stopped))
+  assert.match(stopped.actions[0].detail, /plugin_files_missing: HOAI files are missing on this computer, and a restart cannot bring them back/)
+  assert.equal(pc.record().attempts ?? 0, 0, 'no try spent')
+  pc.fs.writeFile(gone, text)
+  await pc.fix()
+  assert.equal(pc.restarts.length, 1, 'somebody pressed: nothing here holds that')
+  await stop()
+})
+
+test('a check up the Helper starts alone waits for what the live launcher says of the claude it runs now, not of an earlier one', async () => {
+  for (const [writtenAt, restarts] of [[T0 + 4 * MIN, 0], [T0 - MIN, 1]] as const) {
+    const pc = computer({ authority: 'launcher', plugin: () => SEC })
+    const path = `${HOME}/.bgos-agent/912/launch-status`
+    pc.fs.writeFile(path, `${launchStatusLine({ outcome: 'no-channel-heartbeat', fields: { waited: '243s', next: new Date(T0 + 50 * MIN).toISOString() }, at: new Date(writtenAt) })}\n`)
+    pc.fs.touch(path, writtenAt)
+    pc.start('912', T0, false)
+    pc.advance(20 * MIN)
+    const end = await pc.aloneFix(true)
+    assert.equal(pc.restarts.length, restarts, JSON.stringify(end))
+  }
+})
+
+test('a check up the Helper starts alone still restarts a deaf agent that no live launcher looks after', async () => {
+  const pc = computer({ plugin: () => SEC })
+  pc.start('912', T0, false)
+  pc.advance(20 * MIN)
+  const end = await pc.aloneFix(true)
+  assert.equal(pc.restarts.length, 1, JSON.stringify(end))
+  assert.equal(pc.hears(), true)
 })
 
 test('launcher and Helper together, the owner\'s own MCP_TIMEOUT of 10 minutes: a plugin that answers after 8 is left to connect', async () => {

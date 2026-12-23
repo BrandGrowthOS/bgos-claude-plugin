@@ -461,6 +461,81 @@ test('stopped for missing files, hoai says at every look when it looks again: th
   await pc.end()
 })
 
+/** A marketplace install: each version in a folder of its own, and the one Claude Code loads named in installed_plugins.json. */
+function marketplace(pc: ReturnType<typeof computer>) {
+  const root = (version: string) => pc.at('.claude', 'plugins', 'cache', 'hoai', 'hoai', version)
+  const path = (version: string, rel: string) => [root(version), ...rel.split('/')].join(pc.sep)
+  return {
+    binDir: (version: string) => path(version, 'bin'),
+    path,
+    lay: (version: string) => { for (const rel of [...CHANNEL_CORE_FILES, 'bin/hoai-core.mjs']) pc.files.set(path(version, rel), '// x\n') },
+    install: (version: string) => pc.files.set(pc.at('.claude', 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: { 'hoai@hoai': [{ scope: 'user', version, installPath: root(version), lastUpdated: '2026-11-20T06:00:00.000Z' }] } })),
+  }
+}
+
+for (const platform of ['win32', 'darwin'] as const) {
+  test(`plugin files missing, then a newer version installed into its own folder: the launcher, still running from the old one, starts the agent again: ${platform}`, async () => {
+    const pc = computer(platform)
+    const plugin = marketplace(pc)
+    plugin.lay('0.92.70')
+    plugin.install('0.92.70')
+    pc.files.delete(plugin.path('0.92.70', 'bin/bgos-launch.mjs'))
+    const back = T0 + 2 * HOUR
+    const a = agent(pc, { plugin: (at) => (at < back ? 10 * HOUR : 2 * SEC), more: { scriptDir: plugin.binDir('0.92.70') } })
+    await pc.run(2 * HOUR)
+    assert.deepEqual(a.claudes.map((c) => Math.round((c.startedAt - T0) / MIN)), [0, 3, 16, 39])
+    assert.match(a.status(), /held=plugin-files-missing/)
+    plugin.lay('0.92.71')
+    plugin.install('0.92.71')
+    await pc.run(10 * MIN)
+    assert.equal(a.claudes.length, 5, `the old folder stays broken, and nothing is loaded from it any more: ${a.status()}`)
+    assert.equal(a.hears(), true)
+    await pc.end()
+  })
+
+  test(`plugin files missing from the installed version, not from the older folder the launcher runs from: it stops after three all the same, and names them: ${platform}`, async () => {
+    const pc = computer(platform)
+    const plugin = marketplace(pc)
+    plugin.lay('0.92.70')
+    plugin.lay('0.92.71')
+    plugin.install('0.92.71')
+    pc.files.delete(plugin.path('0.92.71', 'bin/bgos-launch.mjs'))
+    const a = agent(pc, { plugin: () => 10 * HOUR, more: { scriptDir: plugin.binDir('0.92.70') } })
+    await pc.run(6 * HOUR)
+    assert.deepEqual(a.claudes.map((c) => Math.round((c.startedAt - T0) / MIN)), [0, 3, 16, 39])
+    assert.match(a.status(), /held=plugin-files-missing/)
+    assert.equal(a.prints.filter((l) => /missing: bin\/bgos-launch\.mjs/.test(l)).length, 1, a.prints.join('\n'))
+    await pc.end()
+  })
+}
+
+test('a launcher that runs from a clone goes by the clone, whatever plugin version is installed beside it', async () => {
+  const pc = computer('darwin')
+  const plugin = marketplace(pc)
+  plugin.lay('0.92.70')
+  plugin.install('0.92.70')
+  for (const rel of [...CHANNEL_CORE_FILES, 'bin/hoai-core.mjs']) pc.files.set(['/plug', ...rel.split('/')].join('/'), '// x\n')
+  pc.files.delete('/plug/bin/bgos-launch.mjs')
+  const a = agent(pc, { plugin: () => 10 * HOUR })
+  await pc.run(4 * HOUR)
+  assert.equal(a.claudes.length, 4)
+  assert.match(a.status(), /held=plugin-files-missing/)
+  await pc.end()
+})
+
+test('a record of the installed plugin that cannot be read leaves the launcher with its own folder', async () => {
+  const pc = computer('darwin')
+  const plugin = marketplace(pc)
+  plugin.lay('0.92.70')
+  pc.files.set(pc.at('.claude', 'plugins', 'installed_plugins.json'), '{"version":2,"plug')
+  pc.files.delete(plugin.path('0.92.70', 'bin/bgos-launch.mjs'))
+  const a = agent(pc, { plugin: () => 10 * HOUR, more: { scriptDir: plugin.binDir('0.92.70') } })
+  await pc.run(4 * HOUR)
+  assert.equal(a.claudes.length, 4)
+  assert.match(a.status(), /held=plugin-files-missing/)
+  await pc.end()
+})
+
 /** Every file directly in a folder, by the files a test made. */
 const listing = (paths: () => string[], sep: string) => (dir: string) => paths().filter((p) => p.startsWith(dir + sep) && !p.slice(dir.length + 1).includes(sep)).map((p) => p.slice(dir.length + 1))
 

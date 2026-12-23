@@ -474,15 +474,17 @@ typing in its tmux session or a terminal it runs in): it waits until it has been
 quiet that long. It follows the session through `/clear` and `/resume` by Claude
 Code's own `sessions/<pid>.json`, and by the folder's newest transcript where a
 Claude Code writes none. It also stops while plugin files the channel needs are
-missing beside it (launch-status `held=plugin-files-missing`), until they are
-back; `next` is then its next look, and the watcher adds no restarts of its own
-(`plugin_files_missing`). While a live hoai has its `next` in
-launch-status, the watcher leaves the agent to it (`launcher_retry_due`), up to
-10 minutes past that time: its restart would replace the launcher, whose tries
-would start over. With an `MCP_TIMEOUT` of your own over 3 minutes hoai names its
-first look there too, so a plugin still connecting is left to it. The watcher log
-says once which agents here it does not bring back after a restart because the
-server does not name them as kept running.
+missing from the installed plugin (launch-status `held=plugin-files-missing`),
+until they are back, in the same folder or a newer version's; `next` is then its
+next look, and the watcher adds no restarts of its own (`plugin_files_missing`).
+While a live hoai has its `next` in launch-status, the watcher leaves the agent to
+it (`launcher_retry_due`), up to 10 minutes past that time: its restart would
+replace the launcher, whose tries would start over. A check up nobody pressed
+goes by the same two rules; the owner's Restart and Fix do not wait for them.
+With an `MCP_TIMEOUT` of your own over 3 minutes hoai names its first look there
+too, so a plugin still connecting is left to it. The watcher log says once which
+agents here it does not bring back after a restart because the server does not
+name them as kept running.
 
 On Windows every relaunch and stop ends the claude under an npm `claude.cmd`
 shim as well as the shim's `cmd.exe` (the shim's own children, never deeper:

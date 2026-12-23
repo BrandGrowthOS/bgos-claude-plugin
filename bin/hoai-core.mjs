@@ -136,7 +136,7 @@ import { agentLoginEmail, signsInWithFolderAccount } from '../lib/claude-login-e
 import { ACCOUNT_CONSOLE_DIR, consoleLease, watchConsoleAccount, win32ShimClaude } from '../lib/account-keys.mjs'
 import { declaredCheckout } from '../lib/clone-hooks.mjs'
 import { CONNECT_LIMIT_MS, EARLY_LOOK_MS, HEARTBEAT_WAIT_MS, QUIET_MS, connectRanOut, decideDeafRelaunch, heartbeatWaitMs, missingPluginFiles, pluginStillStarting, sessionActivityMs } from '../lib/deaf-relaunch.mjs'
-import { parsePairingLock } from '../lib/keepalive-plan.mjs'
+import { parseInstalledPluginRecord, parsePairingLock } from '../lib/keepalive-plan.mjs'
 import { ATTACH_SCOPE_DIR_ENV, ATTACH_SCOPE_ENV } from '../lib/attach-scope.mjs'
 import {
   MCP_CONFIG_FILE_NAME,
@@ -758,6 +758,20 @@ export function hookScriptDirFor({ cwd, scriptDir, serverName, readFile, exists 
   if (!/^([A-Za-z]:[\\/]|[\\/])/.test(served)) return scriptDir
   const bin = joinDir(served.replace(/[\\/]+$/, ''), 'bin')
   return exists(joinDir(bin, 'hoai-hook.mjs')) ? bin : scriptDir
+}
+
+/**
+ * The bin folder of the plugin Claude Code starts the channel from now, for a launch from `cwd`. A marketplace
+ * update lands in a folder of its own, and a launcher outlives it (it only starts claude again): in the folder the
+ * launcher runs from, a plugin that is whole again reads as broken for good, and a broken one as whole. So it is the
+ * folder installed_plugins.json names, as the Helper reads it. A clone, and a record nobody can read: scriptDir.
+ * @param {{ cwd: string, env: Record<string, string | undefined>, home: string, scriptDir: string,
+ *   readFile: (path: string) => string | null }} input
+ */
+function channelBinDir({ cwd, env, home, scriptDir, readFile }) {
+  if (resolveChannelSpec({ cwd, env, home, readFile, scriptDir }).method !== 'marketplace') return scriptDir
+  const root = parseInstalledPluginRecord(readFile(installedPluginsPath(claudeConfigDir({ env, home }))))?.installPath
+  return root ? joinDir(root, 'bin') : scriptDir
 }
 
 /**
@@ -4055,8 +4069,8 @@ export async function superviseClaude(args, opts = {}) {
             readFile,
             mtimeMs,
           })
-          // Plugin files gone from beside this launcher: past its first tries, no relaunch brings them back.
-          const gone = missingPluginFiles({ scriptDir, exists: opts.exists ?? fileThere, readFile })
+          // Plugin files gone from where claude loads them: past its first tries, no relaunch brings them back.
+          const gone = missingPluginFiles({ scriptDir: channelBinDir({ cwd, env, home, scriptDir, readFile }), exists: opts.exists ?? fileThere, readFile })
           const next = decideDeafRelaunch({
             now: now(),
             deafAtMs: deafAt,
