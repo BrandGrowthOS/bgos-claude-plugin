@@ -1,0 +1,141 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { createAccountCardIntake } from '../lib/account-card.ts'
+import { loginToken } from '../lib/watcher-account.mjs'
+import { LOGIN_B, LOGIN_C } from './helpers/account-screens.ts'
+import { memoryFs } from './helpers/memory-fs.ts'
+
+function rig() {
+  const fs = memoryFs()
+  const stop = (key = 'a'.repeat(32)) => fs.writeFile('/agent/account-stop.json', JSON.stringify({
+    schemaVersion: 1, key, login: loginToken(LOGIN_B), claudePid: 42,
+  }))
+  stop()
+  const posts: Array<{ chat: string; text: string; button: { text: string; callbackData: string } }> = []
+  const copies: string[] = []
+  let now = Date.UTC(2026, 0, 2)
+  const state = { chat: '12' as string | null, login: LOGIN_B, pid: 42, answer: null as any, fail: false, noId: false, onRead: () => {} }
+  const intake = () => createAccountCardIntake({
+    dir: '/agent', fs, now: () => now, ownerId: '7', ownerChat: () => state.chat, agentName: () => 'Ava',
+    login: () => state.login, claude: () => state.pid,
+    post: async (chat, text, button) => {
+      if (state.fail) throw new Error('offline')
+      posts.push({ chat, text, button })
+      return state.noId ? null : 200 + posts.length
+    },
+    readMessage: async (chat, id) => {
+      assert.equal(chat, '12')
+      assert.equal(id, 200 + posts.length)
+      state.onRead()
+      return state.answer
+    },
+    copy: async (key) => { copies.push(key) },
+    log: () => {},
+  })
+  const answer = () => ({
+    id: 200 + posts.length, chatId: 12, text: posts.at(-1)!.text, sender: 'assistant',
+    answeredAt: new Date(now).toISOString(), humanPrincipal: true,
+    answerPayload: { answeredByUserId: '7', callbackData: posts.at(-1)!.button.callbackData },
+  })
+  return { state, fs, stop, posts, copies, intake, answer, advance: () => { now += 61_000 } }
+}
+
+test('one owner card per stop across polls and daemon restarts, one copy only after the owner taps it', async () => {
+  const h = rig()
+  const card = h.intake()
+  await card.tick()
+  h.advance()
+  await card.tick()
+  await h.intake().tick()
+  assert.equal(h.posts.length, 1)
+  assert.equal(h.posts[0]!.chat, '12')
+  assert.ok(h.posts[0]!.text.startsWith(`Ava is waiting on the account screen after this computer's Claude login changed. Tap to continue it on ${LOGIN_B}.`))
+  assert.match(h.posts[0]!.text, /shares.*history/i)
+  assert.match(h.posts[0]!.button.text, /Copy/)
+  assert.match(h.posts[0]!.button.callbackData, /^login:copy:/)
+  assert.doesNotMatch([...h.fs.files.values()].join(''), /@/)
+  assert.deepEqual(h.copies, [])
+  h.state.answer = h.answer()
+  h.advance()
+  await card.tick()
+  await h.intake().tick()
+  assert.deepEqual(h.copies, ['a'.repeat(32)])
+  h.stop('b'.repeat(32))
+  h.advance()
+  await card.tick()
+  await h.intake().tick()
+  assert.equal(h.posts.length, 2)
+  assert.notEqual(h.posts[0]!.button.callbackData, h.posts[1]!.button.callbackData)
+  assert.equal(h.copies.length, 1, 'old answer cannot authorize the next stop')
+})
+
+test('missing owner chat and failed posts retry without losing the stop', async () => {
+  const h = rig()
+  const card = h.intake()
+  h.state.chat = null
+  await card.tick()
+  h.advance()
+  h.state.chat = '12'
+  h.state.fail = true
+  await card.tick()
+  h.state.fail = false
+  await card.tick()
+  assert.equal(h.posts.length, 0)
+  h.advance()
+  await card.tick()
+  assert.equal(h.posts.length, 1)
+  assert.deepEqual(h.copies, [])
+})
+
+test('a successful post without an id never reposts and cannot grant consent', async () => {
+  const h = rig()
+  h.state.noId = true
+  await h.intake().tick()
+  h.state.answer = h.answer()
+  h.advance()
+  await h.intake().tick()
+  assert.equal(h.posts.length, 1)
+  assert.deepEqual(h.copies, [])
+})
+
+test('an owner, a human click, the original card, the same session, stop and destination are all required', async () => {
+  for (const change of [
+    (h: ReturnType<typeof rig>) => { h.state.answer.answerPayload.answeredByUserId = '8' },
+    h => { delete h.state.answer.answerPayload.answeredByUserId },
+    h => { h.state.answer.humanPrincipal = false },
+    h => { h.state.answer.answerPayload.callbackData = '__skip__' },
+    h => { h.state.answer.answerPayload.customText = 'copy' },
+    h => { h.state.answer.answerPayload.callback_data = 'another' },
+    h => { h.state.answer.id++ },
+    h => { h.state.answer.chatId++ },
+    h => { h.state.answer.text = 'Another offer' },
+    h => { h.state.answer.answeredAt = '2021-01-01T00:00:00Z' },
+    h => { h.state.chat = null },
+    h => { h.state.pid++ },
+    h => { h.state.login = LOGIN_C },
+    h => { h.fs.rm('/agent/account-stop.json') },
+    h => { h.state.onRead = () => h.stop('b'.repeat(32)) },
+    h => { h.state.onRead = () => { h.state.login = LOGIN_C } },
+  ] satisfies Array<(h: ReturnType<typeof rig>) => void>) {
+    const h = rig()
+    const card = h.intake()
+    await card.tick()
+    h.state.answer = h.answer()
+    change(h)
+    h.advance()
+    await card.tick()
+    assert.deepEqual(h.copies, [], String(change))
+  }
+})
+
+test('the active daemon reads the original card and hands verified consent to the account walk', () => {
+  const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
+  const block = server.slice(server.indexOf('createAccountCardIntake({'), server.indexOf('createAccountNoticeIntake({'))
+  assert.match(block, /lockHeld/)
+  assert.match(block, /chatOwnership\.isOwners/)
+  assert.match(block, /sendConnectionNotice/)
+  assert.match(block, /conditional: false/)
+  assert.match(block, /copyAccountForOwner/)
+  assert.match(server, /accountCards\.tick\(\)/)
+})

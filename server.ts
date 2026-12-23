@@ -109,7 +109,7 @@ import { TEACH_WRITE_FIRST, applyOrigins, closingTeachWindows, createCardDeliver
 import { ChangesRpcHandler, normalizeChangesRpc } from './lib/changes-rpc.js'
 import { DoctorRpcHandler, buildDoctorChecks, normalizeDoctorRpc, type DoctorCheck } from './lib/doctor-rpc.ts'
 import { collectChanges, createNodeRunGit, nodeChangesFs } from './lib/git-changes.js'
-import { SESSION_ID_FILE_NAME, defaultPidAlive, pluginStateDirFor, readBootClock } from './lib/agent-inventory.mjs'
+import { SESSION_ID_FILE_NAME, defaultPidAlive, listAgents, pluginStateDirFor, readBootClock } from './lib/agent-inventory.mjs'
 import { createUnboundFrameRouter, createUnboundNoticeHandler } from './lib/agent-unbound.mjs'
 import { cleanIdentityName, identityFilePath, identityFromMe, takeIdentityNotice, writeAgentIdentity } from './lib/agent-identity.mjs'
 import { createMarkerTakeover, currentPluginRootFor, handoffEnv, mcpEnvKeys, nodeTakeoverFs } from './lib/marker-takeover.mjs'
@@ -544,6 +544,10 @@ import {
   LIVENESS_PROBE_POLL_MS,
 } from './lib/boot-hello.js'
 import { LIMIT_NOTICE_FILE_NAME, LIMIT_NOTICE_POLL_MS, createLimitNoticeIntake } from './lib/limit-notice.js'
+import { createAccountCardIntake } from './lib/account-card.js'
+import { copyAccountForOwner } from './lib/watcher-account.mjs'
+import { agentLoginEmail } from './lib/claude-login-email.mjs'
+import { defaultLimitHelperDir, limitTmuxPath } from './lib/limit-keys.mjs'
 import { ACCOUNT_ANSWER_FILE, ACCOUNT_ANSWER_POSTED_FILE_NAME, ACCOUNT_LAUNCH_FILE, ACCOUNT_NOTICE_POLL_MS, ACCOUNT_NOTICE_POSTED_FILE_NAME, LAUNCH_STATUS_FILE, createAccountNoticeIntake, savedClaudeAccount } from './lib/account-notice.js'
 import {
   LOCK_HEARTBEAT_INTERVAL_MS,
@@ -893,7 +897,7 @@ import {
   summarizeAttachScopeEvents,
 } from './lib/attach-scope.mjs'
 import { evaluateMarketplaceAttach } from './lib/marketplace-attach.js'
-import { installWatcherBundle, nodeExec } from './lib/watcher-bundle.mjs'
+import { installWatcherBundle, nodeExec, nodeFs } from './lib/watcher-bundle.mjs'
 import { listProcesses } from './lib/process-tree.mjs'
 import {
   drawCatchupDelayMs,
@@ -2673,8 +2677,8 @@ async function sendDaemonText(chatId: string, text: string, replyToId?: number):
  *  to the owner's own command goes through sendDaemonText instead: marked, it
  *  would leave the owner's command row waiting for ever and the sweep would
  *  flag a healthy agent. */
-async function sendConnectionNotice(chatId: string, text: string): Promise<void> {
-  await bgosPost('send-message', markConnectionText({
+async function sendConnectionNotice(chatId: string, text: string, button?: { text: string; callbackData: string }): Promise<number | null> {
+  const result = await bgosPost('send-message', markConnectionText({
     chatId: Number(chatId),
     assistantId: Number(ASSISTANT_ID),
     text,
@@ -2682,7 +2686,10 @@ async function sendConnectionNotice(chatId: string, text: string): Promise<void>
     sentDate: new Date().toISOString(),
     hasAttachment: false,
     files: [],
+    ...(button ? { options: [button], renderMode: 'inline' } : {}),
   }))
+  const id = (result as { message?: { id?: unknown } } | null)?.message?.id
+  return typeof id === 'number' ? id : null
 }
 
 async function tmuxTargetAlive(t: TmuxTarget): Promise<boolean> {
@@ -23003,6 +23010,43 @@ async function main(): Promise<void> {
     // The same for the watcher's answer to an agent that was running (lib/watcher-account.mjs).
     const accountNoticeDir = agentStateDir(homedir(), ASSISTANT_ID)
     if (accountNoticeDir) {
+      // The running session cannot receive a channel turn here. The daemon posts and reads its
+      // own card, even while the session is stopped on the question. No generic click grants consent.
+      const accountFs = nodeFs()
+      const activeClaude = () => lockHeld && !updateDrainMode ? agentClaudePid() : null
+      let accountAgentName = `Agent ${ASSISTANT_ID}`
+      void agentIdentityAtBoot.then(({ name }) => { if (name) accountAgentName = name }, () => {})
+      const accountCards = createAccountCardIntake({
+        dir: accountNoticeDir, fs: accountFs, now: Date.now, ownerId: USER_ID, log,
+        agentName: () => accountAgentName, login: agentLoginEmail, claude: activeClaude,
+        ownerChat: () => lockHeld && !updateDrainMode
+          ? mainChatIds.find(id => chatOwnership.isOwners(id) && !groupChatIds.has(id) && !meetingChatIds.has(id) && !humanMessageEdits.isChatDeleted(id)) ?? null
+          : null,
+        post: sendConnectionNotice,
+        readMessage: async (chat, id) => {
+          const raw = await bgosGet(
+            `chats/${encodeURIComponent(chat)}/messages?userId=${USER_ID}&afterId=${id - 1}&beforeId=${id + 1}&limit=1`,
+            { conditional: false },
+          ) as ChatHistoryResponse
+          const row = raw.messages?.find(m => m.message.id === id)?.message
+          if (!row || !ownerLaneVerdict(row).deliver) return null
+          const sender = row.senderAssistantId ?? row.sender_assistant_id
+          return sender == null || String(sender) === ASSISTANT_ID ? row : null
+        },
+        copy: async (key) => {
+          const ctx = { home: homedir(), env: process.env, platform: process.platform, fs: accountFs }
+          const row = process.platform === 'win32'
+            ? listAgents(ctx).find(a => a.assistantId === ASSISTANT_ID)
+            : { assistantId: ASSISTANT_ID, stateDir: accountNoticeDir }
+          if (!row) return
+          const result = await copyAccountForOwner(row, {
+            ...ctx, login: agentLoginEmail, claude: activeClaude, pidAlive: defaultPidAlive, now: Date.now, log,
+            tmuxPath: limitTmuxPath(ctx), helperDir: defaultLimitHelperDir(), exec: nodeExec(),
+            sleep: (ms: number) => new Promise(resolve => setTimeout(resolve, ms)),
+          }, key)
+          if (result.outcome !== 'answered') log(`account screen: ${result.outcome}`)
+        },
+      })
       const accountNotices = createAccountNoticeIntake({
         statusPaths: [pathJoin(accountNoticeDir, LAUNCH_STATUS_FILE), pathJoin(accountNoticeDir, ACCOUNT_LAUNCH_FILE)],
         postedPath: pathJoin(accountNoticeDir, ACCOUNT_NOTICE_POSTED_FILE_NAME),
@@ -23036,9 +23080,8 @@ async function main(): Promise<void> {
       setInterval(() => {
         if (accountNoticeBusy) return
         accountNoticeBusy = true
-        void accountNotices
-          .tick()
-          .catch((err) => log(`account notice failed: ${err}`))
+        void Promise.all([accountCards.tick(), accountNotices.tick()])
+          .catch(() => log('account notice: could not read the card or notice'))
           .finally(() => {
             accountNoticeBusy = false
           })

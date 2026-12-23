@@ -16,7 +16,7 @@
 #                              running or its start cannot be read. Then
 #                              every 0.4 s print one line about the visible rows:
 #                              HOAI-SCREEN <sha256 hex> <base64 of the UTF-8 text> while one of the
-#                              two account headings is on the screen; otherwise HOAI-SCREEN-CLEAR LIVE
+#                              account headings is on the screen; otherwise HOAI-SCREEN-CLEAR LIVE
 #                              when a live session shows (its footer row, or its message box: the
 #                              same two signs as lib/account-screen.mjs sessionUp), else
 #                              HOAI-SCREEN-CLEAR. An agent's chat never leaves this process. Sends
@@ -204,7 +204,7 @@ if ($Mode -eq 'watch') {
     $text = [HoaiAccountConsole]::Snapshot()
     if ($null -eq $text) { exit 4 }
     $line = 'HOAI-SCREEN-CLEAR'
-    if ($text.Contains('This session belongs to another account') -or $text.Contains('Copy this session to ')) {
+    if ($text.Contains('This session belongs to another account') -or $text.Contains('Started as another account') -or $text.Contains('Copy this session to ')) {
       $line = 'HOAI-SCREEN ' + [HoaiAccountConsole]::Sha256Hex($text) + ' ' + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($text))
     } elseif ([HoaiAccountConsole]::SessionUp($text)) {
       $line = 'HOAI-SCREEN-CLEAR LIVE'

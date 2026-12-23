@@ -75,6 +75,7 @@ test('the watch says once, before its first look, when the claude it is for star
 test('the watch prints a screen only while an account heading is on it, in the words the rules use; a chat leaves as one plain word', () => {
   const script = code()
   assert.ok(script.includes(`$text.Contains('${ACCOUNT_HEAD}')`))
+  assert.ok(script.includes("$text.Contains('Started as another account')"))
   assert.ok(script.includes(`$text.Contains('${COPY_HEAD}')`))
   assert.match(script, /HOAI-SCREEN-CLEAR/)
   assert.doesNotMatch(script, /Out-File|Set-Content|Add-Content|WriteAllText|StreamWriter/, 'it writes no file')

@@ -21,9 +21,9 @@
  * names the account the way the app does, by the name the owner gave it there (savedClaudeAccount),
  * never by a login.
  *
- * An agent that was RUNNING when the login changed is answered by the watcher (lib/watcher-account.mjs),
- * which leaves account-answer.json beside those files: `outcome: "answered"` and when. The same words
- * without "When it started again" (it did not), once per answer, with a mark of its own.
+ * An agent that was running when the login changed waits for the owner's tap (lib/account-card.ts).
+ * The subsequent copy leaves account-answer.json beside those files. Its success notice has a mark
+ * of its own and says only that the agent is back with its chat.
  *
  *   posted        the words went out; the launch is marked
  *   duplicate     this launch was already told, or this daemon has spoken
@@ -55,7 +55,7 @@ export const ACCOUNT_NOTICE_TEXT =
   'Your agent is back on the new Claude login on this computer, with its chat. When it started again, Claude Code asked which login to continue this chat on, and HOAI chose the one this computer uses now, so the chat was copied to that login.'
 /** The same for an agent that was running when the login changed: it did not start again. */
 export const RUNNING_ACCOUNT_NOTICE_TEXT =
-  'Your agent is back on the new Claude login on this computer, with its chat. Claude Code asked which login to continue this chat on, and HOAI chose the one this computer uses now, so the chat was copied to that login.'
+  'Your agent is back on the new Claude login on this computer, with its chat.'
 
 /** A saved account, by the name its owner gave it in the app; null when that could not be read. */
 export type SavedAccount = { label: string | null }
@@ -65,8 +65,8 @@ export type SavedAccount = { label: string | null }
 export function accountNoticeText(saved: SavedAccount | null, { running = false }: { running?: boolean } = {}): string {
   if (!saved) return running ? RUNNING_ACCOUNT_NOTICE_TEXT : ACCOUNT_NOTICE_TEXT
   const account = saved.label ? `the saved Claude account "${saved.label}"` : 'its saved Claude account'
-  const asked = running ? 'Claude Code asked' : 'When it started again, Claude Code asked'
-  return `Your agent is back on ${account}, with its chat. ${asked} which account to continue this chat on, and HOAI chose the one this agent runs on now, so the chat was copied to it.`
+  const back = `Your agent is back on ${account}, with its chat.`
+  return running ? back : `${back} When it started again, Claude Code asked which account to continue this chat on, and HOAI chose the one this agent runs on now, so the chat was copied to it.`
 }
 
 /** The saved account whose folder this agent runs on, or null. The app allows no @ in such a name, so it

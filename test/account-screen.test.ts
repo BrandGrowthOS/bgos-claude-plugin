@@ -14,14 +14,33 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { planAccountScreen, screenWords, sessionUp } from '../lib/account-screen.mjs'
-import { CHAT, LOGIN_B, LOGIN_C, RECORDED_LOGIN, accountOptions, accountScreen, confirmScreen, recordedLooks, windowsScreen } from './helpers/account-screens'
+import { accountScreenInfo, planAccountScreen, screenWords, sessionUp } from '../lib/account-screen.mjs'
+import { CHAT, LOGIN_A, LOGIN_B, LOGIN_C, RECORDED_LOGIN, accountOptions, accountScreen, confirmScreen, recordedLooks, windowsScreen } from './helpers/account-screens'
 import { expectBin, tclshBin } from './helpers/gate-expect'
 import { scratchDir } from './helpers/scratch-dirs'
 
 const plan = (text: string, led = false, login: string | null = LOGIN_B): any => planAccountScreen(text, { login, led })
 /** What the plan does, in one word: a key, or refuse:<gate>:<why>, or none:<why>. */
 const said = (p: any) => (p.act === 'press' ? p.key : p.act === 'refuse' ? `refuse:${p.gate}:${p.why}` : `none:${p.why}`)
+
+test('read-only diagnosis extracts the recorded logins and never attributes a hidden source to a confirmation', () => {
+  const [menu, , , copy] = recordedLooks()
+  assert.deepEqual(accountScreenInfo(menu), { from: 'owner-a@one.test', to: RECORDED_LOGIN })
+  assert.deepEqual(accountScreenInfo(copy), { from: null, to: RECORDED_LOGIN })
+  assert.equal(accountScreenInfo(`${menu}\n[hoai] restarting`), null)
+  assert.equal(accountScreenInfo(`${copy}\n${CHAT}`), null)
+})
+
+test('a compact menu or history warning is enough to report a stop, never enough to choose a row', () => {
+  const menu = `This session belongs to another account\nStarted as    ${LOGIN_A}\nLogged in as  ${LOGIN_B}\n> Exit Claude Code / Change login / Copy to ${LOGIN_B} and continue`
+  const copy = `Copy this session to ${LOGIN_B}? Continuing this conversation in a new account shares its history ... Continue / Go Back`
+  assert.deepEqual(accountScreenInfo(menu), { from: LOGIN_A, to: LOGIN_B })
+  assert.deepEqual(accountScreenInfo(copy), { from: null, to: LOGIN_B })
+  for (const pane of [menu, copy]) {
+    assert.equal(accountScreenInfo(`${pane}\n${CHAT}`), null)
+    assert.notEqual(planAccountScreen(pane, { login: LOGIN_B, ownerApproved: true }).act, 'press')
+  }
+})
 
 test('the recorded session, byte for byte: down, down, Enter on Copy, up, Enter on Continue', () => {
   const looks = recordedLooks()
