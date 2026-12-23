@@ -2,6 +2,16 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## Unreleased
+
+An agent stopped on the Claude usage limit now comes back by itself once the Claude login on its computer changes, also when its limit screen cannot be answered. The Helper used to press one Enter on that screen, and where it could not read the choices it pressed nothing and asked you to restart the agent. It now restarts the agent on the new login itself. Several agents stopped at once are each taken in turn. Each limit gets one restart, and up to two more, at least half an hour apart, only if the agent did not come back. A restart ends background jobs that agent was running.
+
+The limit screen is read in a tall window too. In a short chat Claude Code draws it far below the line that names the limit, and HOAI refused it there. The weekly limit shows this screen with Claude Code's default settings, which the note for 0.92.63 got wrong: only the five hour limit waits by itself.
+
+Restart in the app now waits longer for the agent's answer before it says the agent did not come back. An agent that is still catching up, or that stopped on the limit again, is reported as that, with the time the limit resets, and not as "Still down".
+
+An agent restarted during a usage limit also gets its card to carry on, which was lost with the old session.
+
 ## 0.92.76
 
 After a computer or agent restart, the agent can open its own browser again. It used to see only the browser status tool in its first message after the restart, so it was told to open the browser but had no tool to do it. The open tool now appears in the agent's next live message, without a status call or a wait.

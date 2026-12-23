@@ -40,7 +40,10 @@
  * login is another proof.) A reset that passed wakes nobody here.
  *
  * WHERE A LIMIT SCREEN IS UP (the picker of lib/limit-screen.mjs) the card waits behind it like every queued
- * message, and the Helper's one Enter is still what closes it.
+ * message, and the Helper's one Enter is still what closes it. Where that Enter cannot be pressed the Helper
+ * restarts the agent (lib/watcher-limit.mjs), and the card is lost with the session it waited in. The Helper
+ * says so in the record before the restart (`relaunched`), and the new session is then owed one wake, also when
+ * its stop is already over: its first answer may have been to the Helper's own check, not to anybody's message.
  *
  * A login is named one way (loginTokenOf): a hash of what the CLI's own account file says, read from the file
  * the daemon already reads for its heartbeat. Never the credential file, and neither the email nor an id is
@@ -52,45 +55,21 @@
  * to the look: only server.ts reaches the held stop's store (test/stuck-limit-held.test.ts).
  */
 
-import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { applyHookEventToTurn, parseHookEvent, type Effect, type TurnState } from './hook-events.ts'
+import { loginTokenOf, parseLimitWakeRecord } from './limit-wake-record.mjs'
 import { agentStateDir } from './update-readiness.ts'
+
+// The login's name and the record are the watcher's to read too, so they live in a module it can load.
+export { loginTokenOf }
 
 /** The wake card's event type. */
 export const LIMIT_WAKE_EVENT = 'usage_back'
 
-/** A login's one way name. */
-const LOGIN_TOKEN = /^login:[0-9a-f]{32}$/
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-const words = (value: unknown): string | null => (typeof value === 'string' && value.trim() ? value.trim() : null)
-
-/**
- * The login Claude Code's account file names (`.claude.json`, its `oauthAccount`), as a one way name, or null
- * when the text names no account: no file, a file being rewritten, a signed out CLI, an API key login. The
- * account and its organization both count (another organization is another plan, with limits of its own).
- */
-export function loginTokenOf(accountFile: unknown): string | null {
-  if (typeof accountFile !== 'string') return null
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(accountFile)
-  } catch {
-    return null
-  }
-  const account = isRecord(parsed) && isRecord(parsed.oauthAccount) ? parsed.oauthAccount : null
-  if (!account) return null
-  const id = words(account.accountUuid)
-  const email = words(account.emailAddress)?.toLowerCase() ?? null
-  if (id === null && email === null) return null
-  const named = JSON.stringify([id, email, words(account.organizationUuid)])
-  return `login:${createHash('sha256').update(named).digest('hex').slice(0, 32)}`
 }
 
 /**
@@ -131,6 +110,8 @@ export const PROMPT_RUNS_AT_MOST_MS = 5 * 60_000
 export interface LimitWakeRecord {
   login: string | null
   woke: string | null
+  /** The watcher restarted the agent during this stop (lib/limit-wake-record.mjs): the new session is owed a wake. */
+  relaunched?: true
 }
 
 /**
@@ -150,8 +131,14 @@ export function nextLimitWake(input: {
   nowMs?: number | null
 }): { record: LimitWakeRecord | null; wake: boolean } {
   const { held, loginNow, promptAtMs } = input
-  // The session answered (or never stopped): nothing of the stop is kept.
-  if (!held) return { record: null, wake: false }
+  const owed = input.record?.relaunched === true
+  if (!held) {
+    // A session the watcher restarted may have ended its stop by answering the watcher's own check, with the
+    // messages of the stop still unanswered: its wake is owed all the same, once the login can be read.
+    if (owed && input.record && loginNow === null) return { record: input.record, wake: false }
+    // The session answered (or never stopped): nothing of the stop is kept.
+    return { record: null, wake: owed && input.record?.login != null && loginNow !== input.record.login }
+  }
   // The stop's own login: the one read before it began, else the first one read after it.
   const record = input.record ?? { login: input.loginBefore ?? loginNow, woke: null }
   const login = record.login ?? loginNow
@@ -160,8 +147,8 @@ export function nextLimitWake(input: {
   const failed = typeof input.failedAtMs === 'number' && promptAtMs !== null && input.failedAtMs >= promptAtMs
   const silent = typeof input.nowMs === 'number' && promptAtMs !== null && input.nowMs - promptAtMs >= PROMPT_RUNS_AT_MOST_MS
   const running = promptAtMs !== null && promptAtMs > held.atMs && !failed && !silent
-  const wake = !running && loginNow !== null && login !== null && loginNow !== login && loginNow !== record.woke
-  return { record: { login, woke: wake ? loginNow : record.woke }, wake }
+  const wake = !running && loginNow !== null && login !== null && loginNow !== login && (owed || loginNow !== record.woke)
+  return { record: { login, woke: wake ? loginNow : record.woke, ...(owed && !wake ? { relaunched: true as const } : {}) }, wake }
 }
 
 /**
@@ -176,10 +163,7 @@ export function limitWakeFilePath(home: string, assistantId: string | number | n
 /** The record as it was saved, or null: no file, no stop, or anything that is not exactly a record. Never throws. */
 function readRecord(path: string): LimitWakeRecord | null {
   try {
-    const raw: unknown = JSON.parse(readFileSync(path, 'utf8'))
-    if (!isRecord(raw) || !('login' in raw)) return null
-    const token = (value: unknown): value is string | null => value === null || (typeof value === 'string' && LOGIN_TOKEN.test(value))
-    return token(raw.login) && token(raw.woke) ? { login: raw.login, woke: raw.woke } : null
+    return parseLimitWakeRecord(readFileSync(path, 'utf8'))
   } catch {
     return null
   }
@@ -255,7 +239,7 @@ export function openLimitWake(path: string): LimitWake {
       if (!stop) {
         if (loginNow !== null) before = loginNow
         said = null
-        return { endedAtMs: null, wake: false }
+        return { endedAtMs: null, wake: next.wake }
       }
       // Which record ended the newest prompt's turn. The limit record, when that prompt began at or before it:
       // the record is its refusal. For a prompt after it, its own failure for good (a signed out CLI, an expired

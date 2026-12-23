@@ -1,0 +1,404 @@
+/**
+ * An agent stopped on the Claude usage limit comes back by itself once the Claude login changed, whether
+ * or not its limit screen could be read (restartlimit1, mission 820 goal 12).
+ *
+ * THE REPORT. Several agents hit the weekly limit at once and the owner changed the Claude login. Each card
+ * said "its screen did not show the limit choices clearly, so the watcher pressed nothing", then offered a
+ * Restart, and the agents stayed down until a person went to the computer. Every way the limit pass could end
+ * without its Enter ended in a notice, never in a restart.
+ *
+ * THE RULE HELD HERE. With proof that the login changed, an Enter that cannot be pressed or does not free the
+ * agent is followed by one restart of that agent, recorded on disk first. Where the screen shows no picker (or
+ * cannot be read) the session may be coming back by itself, so it is given a few quiet minutes before that.
+ *
+ * The screens are real ones of Claude Code 2.1.357 (test/fixtures/limit-screens-2.1.357.json). Everything else
+ * is a fake: the disk, the clock, tmux, the signed in account, and the restart itself (lib/agent-relaunch.mjs,
+ * tested through the owner's Restart and the sweep in test/watcher-checkup.test.ts).
+ *
+ * Run: npx tsx --test test/watcher-limit-restart.test.ts
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+
+import { agentServiceNamesFor, buildLaunchRecipe } from '../lib/agent-inventory.mjs'
+import { limitNoticeText, parseLimitNotice } from '../lib/limit-screen.mjs'
+import { loginTokenOf } from '../lib/limit-wake.ts'
+import { LIMIT_NOTICE_FILE_NAME, LIMIT_WATCH_FILE_NAME, limitFreeObservation, runLimitPass } from '../lib/watcher-limit.mjs'
+import { listAgents } from '../lib/agent-inventory.mjs'
+import { supervisorFileBody } from '../bin/hoai-core.mjs'
+import { seatToken } from './helpers/claude-auth-status.ts'
+import { limitScreen } from './helpers/limit-screens.ts'
+import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
+
+const MIN = 60_000
+const HOUR = 60 * MIN
+const HOME = '/home/kc'
+const LIMIT_AT = Date.parse('2026-12-21T06:31:00.000Z')
+const RESETS_AT = Date.parse('2026-12-27T10:10:00.000Z')
+const SWAP_AT = LIMIT_AT + 30 * MIN
+const iso = (ms: number) => new Date(ms).toISOString()
+
+const dir = (id: string) => `${HOME}/.bgos-agent/${id}`
+const cwdOf = (id: string) => `${HOME}/hoai-agents/a${id}`
+const sidOf = (id: string) => `8c1f0000-0000-4000-8000-000000000${id}`
+const transcriptOf = (id: string) => `${HOME}/.claude/projects/${cwdOf(id).replace(/[^a-zA-Z0-9]/g, '-')}/${sidOf(id)}.jsonl`
+const socketOf = (id: string) => agentServiceNamesFor(id, HOME, 'linux')!.current.tmuxSocket
+const WATCH = `${HOME}/.bgos-agent/watcher/${LIMIT_WATCH_FILE_NAME}`
+
+const limitRecord = (atMs: number, resetsAtMs = RESETS_AT) =>
+  JSON.stringify({
+    type: 'assistant',
+    isApiErrorMessage: true,
+    error: 'rate_limit',
+    apiErrorStatus: 429,
+    apiErrorParams: { rate_limit_info: { status: 'rejected', resetsAt: resetsAtMs / 1000, rateLimitType: 'seven_day', isUsingOverage: false }, limit_kind: 'weekly' },
+    timestamp: iso(atMs),
+    message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: "You've hit your weekly limit · resets Dec 27 at 10:10am (UTC)" }] },
+  })
+const turn = (atMs: number) =>
+  JSON.stringify({ type: 'assistant', timestamp: iso(atMs), message: { role: 'assistant', model: 'claude-opus-5-6', content: [{ type: 'text', text: 'Back.' }] } })
+
+function write(fs: MemoryFs, id: string, atMs: number, ...lines: string[]) {
+  fs.writeFile(transcriptOf(id), `${fs.readFile(transcriptOf(id)) ?? ''}${lines.join('\n')}\n`)
+  fs.touch(transcriptOf(id), atMs)
+}
+
+type Screen = string | { code: number }
+type World = ReturnType<typeof world>
+
+/**
+ * A computer with these agents, each stopped on its weekly limit at LIMIT_AT on account A, and account B signed
+ * in since SWAP_AT. `screen` is what an agent's pane shows; `restart` is what the restart seam does.
+ */
+function world(
+  ids: string[],
+  o: {
+    screen?: (id: string, entered: number) => Screen
+    restart?: (id: string, nowMs: number, fs: MemoryFs) => { ok: boolean; back: boolean; how?: string; message?: string; refused?: { resetsAtMs: number | null } }
+    seen?: boolean
+    over?: Record<string, unknown>
+  } = {},
+) {
+  const files: Record<string, string> = {}
+  for (const id of ids) {
+    files[`${HOME}/.bgos-agent/credentials-${id}.json`] = JSON.stringify({ pairingToken: `x-${id}`, backendUrl: 'x' })
+    files[`${dir(id)}/launch.json`] = JSON.stringify(buildLaunchRecipe({ assistantId: id, cwd: cwdOf(id), argv: ['--x'], installMethod: 'marketplace', pluginRoot: `${HOME}/plugin`, node: 'node', startedAt: 'x', pid: 4242 }))
+    files[`${dir(id)}/supervisor.json`] = supervisorFileBody(4242, iso(LIMIT_AT - 6 * HOUR))
+    files[`${dir(id)}/session-id`] = `${sidOf(id)}\n`
+    files[`${cwdOf(id)}/.bgos-agent-id`] = `${id}\n`
+  }
+  // What the first look at the limit recorded: account A was signed in at it.
+  if (o.seen !== false) files[WATCH] = JSON.stringify({ schemaVersion: 1, agents: Object.fromEntries(ids.map((id) => [id, { limitAccount: { limitAt: iso(LIMIT_AT), token: seatToken('A') } }])) })
+  const fs = memoryFs(files, ids.map(cwdOf))
+  for (const id of ids) write(fs, id, LIMIT_AT, turn(LIMIT_AT - 5 * MIN), limitRecord(LIMIT_AT))
+
+  let nowMs = SWAP_AT + MIN
+  const onSleep: Array<(nowMs: number) => void> = []
+  const entered: Record<string, number> = {}
+  const restarts: Array<{ id: string; atMs: number; record: any }> = []
+  const logs: string[] = []
+  const agentOf = (socket: string) => ids.find((id) => socketOf(id) === socket)
+  const ctx: any = {
+    home: HOME,
+    env: { USER: 'kc' },
+    platform: 'linux',
+    fs,
+    exec: async (file: string, args: string[]) => {
+      const id = agentOf(args[1]!)
+      const none = { code: 1, stdout: '', stderr: 'no server running', error: null, timedOut: false }
+      if (!/tmux$/.test(file) || !id) return none
+      if (args[2] === 'send-keys') {
+        entered[id] = (entered[id] ?? 0) + 1
+        return { ...none, code: 0 }
+      }
+      const shown = (o.screen ?? (() => limitScreen('week-picker-far')))(id, entered[id] ?? 0)
+      return typeof shown === 'string' ? { code: 0, stdout: `${shown}\n`, stderr: '', error: null, timedOut: false } : { ...none, code: shown.code }
+    },
+    execSync: () => ({ code: 1, stdout: '' }),
+    now: () => nowMs,
+    sleep: async (ms: number) => {
+      nowMs += ms
+      for (const hook of onSleep) hook(nowMs)
+    },
+    log: (line: string) => logs.push(line),
+    pidAlive: (pid: number) => pid === 4242,
+    uid: 501,
+    assistantIds: ids,
+    tmuxPath: '/usr/bin/tmux',
+    readAccount: Object.assign(() => ({ ok: true, token: seatToken(nowMs >= SWAP_AT ? 'B' : 'A'), readAt: nowMs }), {
+      before: (_input: unknown, atMs: number) => ({ readAt: atMs - MIN, account: seatToken('A') }),
+    }),
+    restart: async (row: any) => {
+      const id = String(row.assistantId)
+      restarts.push({ id, atMs: nowMs, record: JSON.parse(fs.readFile(WATCH)!).agents[id] })
+      const out = (o.restart ?? ((who, at, disk) => (write(disk, who, at + 1000, turn(at + 1000)), { ok: true, back: true })))(id, nowMs, fs)
+      return { how: 'marker', message: 'ok', restartedAtMs: nowMs, ...out }
+    },
+    ...o.over,
+  }
+  return {
+    fs, ctx, restarts, entered, logs, onSleep,
+    now: () => nowMs,
+    set: (ms: number) => void (nowMs = ms),
+    pass: async () => Object.fromEntries((await runLimitPass(ctx)).agents.map((a: any) => [a.id, a])) as Record<string, any>,
+    watch: (id: string) => JSON.parse(fs.readFile(WATCH) ?? '{"agents":{}}').agents[id] ?? null,
+    notice: (id: string) => {
+      const raw = fs.readFile(`${dir(id)}/${LIMIT_NOTICE_FILE_NAME}`)
+      return raw == null ? null : parseLimitNotice(raw)
+    },
+  }
+}
+const said = (w: World, id: string) => limitNoticeText(w.notice(id)!)
+
+/** The real picker with its pointer somewhere an Enter must never land. */
+const pointerMoved = () => limitScreen('week-picker-far').replace('❯ 1. Stop', '  1. Stop').replace('  3. Upgrade', '❯ 3. Upgrade')
+/** The real picker, with words between the limit line and its title. */
+const wordsBetween = () => {
+  const rows = limitScreen('week-picker-far').split('\n')
+  rows[20] = '● Something else was written here.'
+  return rows.join('\n')
+}
+/** Another menu under the same title (the spend limit's), with no "Stop and wait". */
+const otherMenu = () => limitScreen('week-picker-far').replace('Stop and wait for limit to reset', 'Wait for limit to reset')
+
+// -- a limit screen that is up and cannot be pressed ---------------------------------------------------
+
+test('the login changed and the limit screen is up but not clear enough to press: the agent is restarted on the new login at once, once, and the owner is told that', async () => {
+  for (const [name, screen] of [['pointer moved', pointerMoved], ['words between', wordsBetween], ['another menu', otherMenu]] as const) {
+    const w = world(['912'], { screen })
+    const out = await w.pass()
+    assert.equal(out['912'].outcome, 'restarted', name)
+    assert.equal(w.entered['912'], undefined, `${name}: no key`)
+    assert.deepEqual(w.restarts.map((r) => r.id), ['912'], name)
+    assert.equal(w.restarts[0]!.record.limitRestart.limitAt, iso(LIMIT_AT), `${name}: on disk before the act`)
+    assert.equal(w.notice('912')?.outcome, 'restarted', name)
+    assert.match(said(w, '912'), /restarted it on the new login at 2026-12-21 07:02 UTC, and it is back/)
+    assert.doesNotMatch(said(w, '912'), /pressed nothing|Tap Restart/)
+    w.set(w.now() + 5 * MIN)
+    assert.equal((await w.pass())['912'].outcome, 'none')
+    assert.equal(w.restarts.length, 1, `${name}: once`)
+  }
+})
+
+test('the weekly picker at the foot of the pane, the screen of the report: one Enter frees it, no restart is needed', async () => {
+  const w = world(['912'], { screen: (_id, entered) => limitScreen(entered ? 'week-resumed' : 'week-picker-far') })
+  w.onSleep.push((nowMs) => {
+    if (w.entered['912'] === 1 && !w.fs.readFile(transcriptOf('912'))!.includes(iso(nowMs))) write(w.fs, '912', nowMs, turn(nowMs))
+  })
+  assert.equal((await w.pass())['912'].outcome, 'freed')
+  assert.deepEqual([w.entered['912'], w.restarts.length], [1, 0])
+})
+
+test('the Enter does not close the limit screen: the agent is restarted in the same look', async () => {
+  const w = world(['912'], { screen: () => limitScreen('week-picker-near') })
+  assert.equal((await w.pass())['912'].outcome, 'restarted')
+  assert.deepEqual([w.entered['912'], w.restarts.length], [1, 1])
+})
+
+test('several agents at the weekly limit at once: each one is restarted in the same pass, and one that fails holds up nobody', async () => {
+  const w = world(['912', '913', '914'], {
+    screen: pointerMoved,
+    restart: (id, at, fs) => {
+      if (id === '913') throw new Error('kickstart refused')
+      write(fs, id, at + 1000, turn(at + 1000))
+      return { ok: true, back: true }
+    },
+  })
+  const out = await w.pass()
+  assert.deepEqual(w.restarts.map((r) => r.id), ['912', '913', '914'])
+  assert.deepEqual([out['912'].outcome, out['914'].outcome], ['restarted', 'restarted'])
+  assert.notEqual(out['913'].outcome, 'restarted')
+  assert.match(said(w, '913'), /Tap Restart now/, 'a restart that could not be made leaves the owner the button')
+  w.set(w.now() + 75_000)
+  await w.pass()
+  assert.equal(w.restarts.length, 3, 'and is not tried again on the next sweep')
+})
+
+// -- no picker, or no way to see one: a few quiet minutes first --------------------------------------------
+
+test('no picker, a screen that cannot be read, or no tmux: the session gets a few quiet minutes to come back by itself, then it is restarted', async () => {
+  const cases: Array<[string, Parameters<typeof world>[1]]> = [
+    ['the automatic continue', { screen: () => limitScreen('five-auto') }],
+    ['an idle prompt', { screen: () => limitScreen('week-resumed') }],
+    ['a pane that cannot be read', { screen: () => ({ code: 1 }) }],
+    ['a pane with no limit line left', { screen: () => '❯' }],
+    ['no tmux', { over: { tmuxPath: null } }],
+  ]
+  for (const [name, o] of cases) {
+    const w = world(['912'], o)
+    const first = (await w.pass())['912']
+    assert.notEqual(first.outcome, 'restarted', name)
+    assert.equal(w.restarts.length, 0, `${name}: not on the first look`)
+    assert.equal(w.notice('912'), null, `${name}: the owner is not asked to do anything while the watcher still will`)
+    w.set(w.now() + 75_000)
+    await w.pass()
+    assert.equal(w.restarts.length, 0, `${name}: not yet`)
+    w.set(w.now() + 2 * MIN)
+    assert.equal((await w.pass())['912'].outcome, 'restarted', name)
+    assert.equal(w.restarts.length, 1, name)
+    assert.equal(w.notice('912')?.outcome, 'restarted', name)
+  }
+})
+
+test('a session that is working is never restarted: a real turn since the limit, or a transcript written moments ago', async () => {
+  const w = world(['912'], { screen: () => limitScreen('week-resumed') })
+  await w.pass()
+  w.set(w.now() + 4 * MIN)
+  // The wake's own turn began: its prompt is on disk, no answer yet.
+  write(w.fs, '912', w.now() - 30_000, JSON.stringify({ type: 'user', timestamp: iso(w.now() - 30_000), message: { role: 'user', content: 'x' } }))
+  assert.notEqual((await w.pass())['912'].outcome, 'restarted')
+  write(w.fs, '912', w.now(), turn(w.now()))
+  w.set(w.now() + 10 * MIN)
+  assert.equal((await w.pass())['912'].outcome, 'none')
+  assert.equal(w.restarts.length, 0)
+})
+
+test('an agent somebody restarted a moment ago is starting: it gets the same few minutes again, never a second restart on top', async () => {
+  for (const stamp of ['lastRestartAt', 'lastUpdateRestartAt']) {
+    const w = world(['912'], { screen: () => limitScreen('week-resumed') })
+    await w.pass()
+    w.set(w.now() + 10 * MIN)
+    // The owner's Restart (or an update's) went out a minute ago: watcher/keepalive-state.json has its time.
+    w.fs.writeFile(`${HOME}/.bgos-agent/watcher/keepalive-state.json`, JSON.stringify({ schemaVersion: 1, enabled: true, agents: { 912: { state: 'restarted', reason: 'owner_restart', [stamp]: iso(w.now() - MIN) } } }))
+    assert.equal((await w.pass())['912'].outcome, 'restart_due', stamp)
+    w.set(w.now() + 3 * MIN)
+    assert.equal((await w.pass())['912'].outcome, 'restarted', stamp)
+    assert.equal(w.restarts.length, 1, stamp)
+  }
+})
+
+test('an Enter that could not be sent does not hold the restart for its hour', async () => {
+  let looks = 0
+  // The screen changes between the look and the key, so no key goes out; then it stays unreadable.
+  const w = world(['912'], { screen: () => (looks++ === 0 ? limitScreen('week-picker-far') : '') })
+  assert.equal((await w.pass())['912'].outcome, 'not_pressed')
+  w.set(w.now() + 4 * MIN)
+  assert.equal((await w.pass())['912'].outcome, 'restarted')
+})
+
+test('an Enter that closed the screen with nothing waiting leaves the agent at its prompt: it is not restarted later', async () => {
+  const w = world(['912'], { screen: (_id, entered) => limitScreen(entered ? 'week-resumed' : 'week-picker-far') })
+  assert.equal((await w.pass())['912'].outcome, 'closed')
+  for (const later of [5 * MIN, 30 * MIN, 2 * HOUR]) {
+    w.set(SWAP_AT + later)
+    await w.pass()
+  }
+  assert.equal(w.restarts.length, 0)
+})
+
+// -- refused again after the Enter ------------------------------------------------------------------------------
+
+test('refused again with the very same reset: the running session still speaks for the old login, so it is restarted once', async () => {
+  const w = world(['912'], { screen: () => limitScreen('week-picker-near'), restart: (id, at, fs) => (write(fs, id, at + 1000, limitRecord(at + 1000)), { ok: true, back: false, refused: { resetsAtMs: RESETS_AT } }) })
+  let refused = false
+  w.onSleep.push((nowMs) => {
+    if (w.entered['912'] === 1 && !refused) {
+      refused = true
+      write(w.fs, '912', nowMs, limitRecord(nowMs))
+    }
+  })
+  assert.equal((await w.pass())['912'].outcome, 'still_limited')
+  assert.equal(w.restarts.length, 1)
+  assert.match(said(w, '912'), /restarted it on the new login .* but Claude still refuses .* waits for the limit to reset at 2026-12-27 10:10 UTC/)
+  for (const later of [5 * MIN, 45 * MIN, 5 * HOUR]) {
+    w.set(SWAP_AT + later)
+    await w.pass()
+  }
+  assert.equal(w.restarts.length, 1, 'the new login is at its limit too: only the reset counts now')
+})
+
+test('refused again with another reset: the new login has a limit of its own, so nothing is restarted', async () => {
+  const w = world(['912'], { screen: () => limitScreen('week-picker-near') })
+  let refused = false
+  w.onSleep.push((nowMs) => {
+    if (w.entered['912'] === 1 && !refused) {
+      refused = true
+      write(w.fs, '912', nowMs, limitRecord(nowMs, RESETS_AT + 26 * HOUR))
+    }
+  })
+  assert.equal((await w.pass())['912'].outcome, 'still_limited')
+  assert.equal(w.restarts.length, 0)
+})
+
+// -- the proof -------------------------------------------------------------------------------------------------
+
+const account = (n: number) => JSON.stringify({ oauthAccount: { accountUuid: `${n}1111111-1111-4111-8111-111111111111`, emailAddress: `p${n}@example.test`, organizationUuid: 'o' } })
+/** What the agent's own daemon keeps for a stop (lib/limit-wake.ts): the login the stop began on. */
+function daemonSaw(w: World, id: string, n: number, atMs: number) {
+  const path = `${dir(id)}/limit-wake/limit-wake.json`
+  w.fs.writeFile(path, JSON.stringify({ login: loginTokenOf(account(n)), woke: null }))
+  w.fs.touch(path, atMs)
+}
+
+test('the watcher never read the login at the limit: the agent daemon\'s own record of it proves the change', async () => {
+  const w = world(['912'], { seen: false, screen: pointerMoved })
+  w.ctx.readAccount = () => ({ ok: false, why: 'failed' })
+  w.fs.writeFile(`${HOME}/.claude.json`, account(2))
+  assert.equal((await w.pass())['912'].outcome, 'limited', 'no record of the daemon: nothing is known')
+  daemonSaw(w, '912', 1, LIMIT_AT + 20_000)
+  assert.equal((await w.pass())['912'].outcome, 'restarted')
+})
+
+test('the daemon\'s record is no proof on the same login, for another stop, or when the account file cannot be read', async () => {
+  const cases: Array<[string, (w: World) => void]> = [
+    ['the same login', (w) => (w.fs.writeFile(`${HOME}/.claude.json`, account(1)), daemonSaw(w, '912', 1, LIMIT_AT + 20_000))],
+    ['written before this limit', (w) => (w.fs.writeFile(`${HOME}/.claude.json`, account(2)), daemonSaw(w, '912', 1, LIMIT_AT - HOUR))],
+    ['no account file', (w) => daemonSaw(w, '912', 1, LIMIT_AT + 20_000)],
+    ['a torn account file', (w) => (w.fs.writeFile(`${HOME}/.claude.json`, '{"oauthAcc'), daemonSaw(w, '912', 1, LIMIT_AT + 20_000))],
+  ]
+  for (const [name, setUp] of cases) {
+    const w = world(['912'], { seen: false, screen: pointerMoved })
+    w.ctx.readAccount = () => ({ ok: false, why: 'failed' })
+    setUp(w)
+    assert.equal((await w.pass())['912'].outcome, 'limited', name)
+    assert.equal(w.restarts.length, 0, name)
+  }
+})
+
+test('no proof of another login, no restart: the same account, and a reset that passed, keep the old rules', async () => {
+  const same = world(['912'], { screen: pointerMoved })
+  same.ctx.readAccount = Object.assign(() => ({ ok: true, token: seatToken('A'), readAt: same.now() }), {})
+  assert.equal((await same.pass())['912'].outcome, 'limited')
+  const reset = world(['912'], { screen: pointerMoved })
+  reset.set(RESETS_AT + 2 * MIN)
+  assert.equal((await reset.pass())['912'].outcome, 'cannot_press')
+  assert.deepEqual([same.restarts.length, reset.restarts.length], [0, 0])
+})
+
+// -- a restart that does not bring it back ---------------------------------------------------------------------
+
+test('a restart that did not bring the agent back is made again half an hour later, three times at most', async () => {
+  const w = world(['912'], { screen: pointerMoved, restart: () => ({ ok: true, back: false, message: 'agent_deaf_after_restart' }) })
+  assert.equal((await w.pass())['912'].outcome, 'restart_failed')
+  assert.match(said(w, '912'), /restarted it on the new login at 2026-12-21 07:02 UTC, but it has not answered yet/)
+  const start = w.now()
+  for (let at = 75_000; at <= 4 * HOUR; at += 75_000) {
+    w.set(start + at)
+    await w.pass()
+  }
+  assert.equal(w.restarts.length, 3)
+  assert.ok(w.restarts[1]!.atMs - w.restarts[0]!.atMs >= 30 * MIN && w.restarts[2]!.atMs - w.restarts[1]!.atMs >= 30 * MIN)
+})
+
+test('a restart that cannot be recorded on disk is not made', async () => {
+  const w = world(['912'], { screen: pointerMoved })
+  const writeFile = w.fs.writeFile
+  w.fs.writeFile = (path: string, ...rest: any[]) => {
+    if (path.includes(LIMIT_WATCH_FILE_NAME)) throw new Error('EROFS')
+    return (writeFile as any)(path, ...rest)
+  }
+  await w.pass()
+  assert.equal(w.restarts.length, 0)
+})
+
+// -- the check up ----------------------------------------------------------------------------------------------
+
+test('the check up is told a restart can free this agent when the login changed, and only then', async () => {
+  const rowOf = (w: World) => listAgents({ home: HOME, env: {}, platform: 'linux', fs: w.fs, pidAlive: w.ctx.pidAlive, execSync: w.ctx.execSync, now: w.now(), uid: 501 }).find((a: any) => a.assistantId === '912')!
+  const w = world(['912'], { over: { tmuxPath: null } })
+  assert.equal((limitFreeObservation(rowOf(w), w.ctx) as any).canRestart, true)
+  assert.equal((limitFreeObservation(rowOf(w), { ...w.ctx, restart: undefined }) as any).canRestart, false)
+  w.set(RESETS_AT + 2 * MIN)
+  assert.equal((limitFreeObservation(rowOf(w), w.ctx) as any).canRestart, false)
+})

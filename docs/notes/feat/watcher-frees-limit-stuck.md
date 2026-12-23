@@ -1,5 +1,18 @@
 # Notes: the watcher frees an agent stuck on the usage limit screen
 
+> **restartlimit1 (23 Dec 2026) changes two things below.** (1) The 6 row bound (open point 12) refused the real
+> picker: recorded on Claude Code 2.1.357, it is painted at the FOOT of the pane, 36 rows under the limit line in an
+> agent's own 200 by 50 pane when the chat is short. A title further down is now read when only empty or drawn rows
+> lie between. The WEEKLY limit opens that picker with Claude Code's default settings; the five hour one only with
+> `autoContinueAtUsageLimit` false. (2) "Never a restart" no longer holds on the login proof: when the login changed
+> and the Enter cannot be pressed, does not close the screen, or is answered by the very same limit, the watcher
+> restarts the agent on the new login, once per limit, recorded on disk first (`limitRestart`), and again half an hour
+> later, three times in all, only if it did not come back. With no picker, or a screen nothing here can read, the
+> session first gets three minutes and a quiet transcript. A second login proof comes from the agent's own daemon
+> (`limit-wake/limit-wake.json`). On the reset proof alone nothing changed. The restart is `lib/agent-relaunch.mjs`,
+> the same path as the owner's Restart. A restart ends background jobs the old session was running.
+> Screens: `test/fixtures/limit-screens-2.1.357.json`; rules: `test/watcher-limit-restart.test.ts`.
+
 Branch `feat/watcher-frees-limit-stuck`, based on `feat/agent-checkup-watcher` (#273, P3, stacked on #272 P2).
 Kc asked for it 2026-11-01 (chat 4465, message 180081). Kc's word changes Data's ruling in #273 that C9 is
 "report only": the watcher may now press ONE Enter on the limit screen, only once usage is back.
