@@ -8,6 +8,8 @@ The Helper can move a paired agent between Claude and Codex when its owner asks,
 
 The Helper installs and updates itself exactly as before. Two Helpers that share a HOME now take turns on each agent, so an agent is never started or restarted by both.
 
+A damaged keep-alive file no longer stops the Helper from keeping the agents of that computer running. A restart by the Helper looks at the agent once more right before it happens, so a turn that has just started is not cut.
+
 ## 0.92.76
 
 After a computer or agent restart, the agent can open its own browser again. It used to see only the browser status tool in its first message after the restart, so it was told to open the browser but had no tool to do it. The open tool now appears in the agent's next live message, without a status call or a wait.
