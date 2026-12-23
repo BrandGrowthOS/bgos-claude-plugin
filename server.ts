@@ -3239,8 +3239,9 @@ function handOverOpenCards(): void {
 function answerWhatIsInHand(asked: ResetHandoff): void {
   for (const turnedAway of [...waitingCards]) turnedAway()
   // A tap that came during a turn is read in it, or starts the next one. Which of the two nobody says, so all since the
-  // turn before this one began are told: once too often, and never not at all.
-  const since = hookTurnLive ? hookTurnsBeganAtMs[0] : Date.now() - RESET_FINISH_TICKS * 1_000
+  // turn before this one began are told: once too often, and never not at all. With no turn known, all since the /new:
+  // the time to finish began only when the fresh session was up, and a tap can be older than that.
+  const since = hookTurnLive ? hookTurnsBeganAtMs[0] : asked.at
   for (const { delivery, at } of handedOnce.splice(0)) if (at > since) void turnAway(delivery)
   const pending = pendingInbounds.get(asked.chatId)
   for (const messageId of pending?.waitingIds ?? (pending ? [pending.messageId] : [])) {

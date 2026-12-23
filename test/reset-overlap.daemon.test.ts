@@ -492,18 +492,32 @@ test('a socket that does not open does not hold up the /new, and what waits in t
   assert.ok(!run.old.cards.includes(id))
 })
 
-test('a tap the old session took and did not finish in its time gets the line, because no chat offers it again', opts, async t => {
-  const f = await fixture(t)
-  f.cursor(990)
-  f.rows.push(message(990, 'which one?', agentRow))
-  f.buttons.set(990, [{ id: 1, text: 'Blue', callbackData: 'u:blue' }])
-  const run = await f.overlap({ env: { BGOS_NEW_FINISH_SECONDS: '4' } })
-  await askNew(f)
-  f.answer(990, GREEN)
-  f.reconnect()
-  await f.until(() => /green/.test(words(run.old)))
-  await ended(f, run)
-  await f.until(() => lines(f).length > 0)
-  await sleep(1_000)
-  assert.deepEqual(lines(f), [chatId])
-})
+// The time to finish begins once the fresh session is up. With `slow` the tap is older than that whole time.
+for (const slow of [false, true]) {
+  test(`a tap the old session took and did not finish in its time gets the line, because no chat offers it again${slow ? ', also when the fresh one was slow to start' : ''}`, opts, async t => {
+    const f = await fixture(t)
+    f.cursor(990)
+    for (const id of [989, 990]) {
+      f.rows.push(message(id, 'which one?', agentRow))
+      f.buttons.set(id, [{ id: 1, text: 'Blue', callbackData: 'u:blue' }])
+    }
+    // Quiet for longer than all of this takes, so that only its time ends it.
+    const run = await f.overlap({ hold: true, env: { BGOS_NEW_FINISH_SECONDS: '4', BGOS_NEW_QUIET_SECONDS: '5' } })
+    f.answer(989, 'yellow')
+    await reconnect(f)
+    await f.until(() => /yellow/.test(words(run.old)))
+    await reply(run, 'Yellow it is.')
+    await askNew(f)
+    f.answer(990, GREEN)
+    f.reconnect()
+    await f.until(() => /green/.test(words(run.old)))
+    if (slow) await sleep(3_000)
+    run.hold = false
+    await ended(f, run)
+    assert.match(run.old.log, /did not finish in 4s/)
+    await f.until(() => lines(f).length > 0)
+    await sleep(1_000)
+    assert.deepEqual(lines(f), [chatId], 'one line: the tap from before the /new had its answer')
+    assert.doesNotMatch(words(run.fresh), /green/)
+  })
+}
