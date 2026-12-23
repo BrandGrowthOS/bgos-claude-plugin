@@ -94,7 +94,7 @@ async function answer(pid: number, login: string | null, waitForMs = 40_000): Pr
   try {
     // the fake Claude is the one claude, and nobody else walks its console
     const free = { key() {}, seen() {}, release() {} }
-    return await walkAccountScreen({ look: screen.look, press: screen.press, login: () => login, now: Date.now, waitForMs, claude: () => pid, claim: () => free })
+    return await walkAccountScreen({ ownerApproved: true, look: screen.look, press: screen.press, login: () => login, now: Date.now, waitForMs, claude: () => pid, claim: () => free })
   } finally {
     screen.close()
   }

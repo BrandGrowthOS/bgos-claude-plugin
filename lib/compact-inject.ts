@@ -47,6 +47,7 @@
 //                      path from $TMUX. Zero supervisor changes needed.
 //   BGOS_REMOTE_COMPACT=off  hard opt-out, wins over everything.
 
+import { accountPromptVisible } from './account-screen.mjs'
 import { GOAL_CONDITION_MAX } from './goal-status.ts'
 
 /** The runtime's own cap on a /goal condition, shared with the lane's mapper
@@ -242,6 +243,21 @@ export function resolveTmuxTarget(
  */
 export function buildProbeArgs(t: TmuxTarget): string[] {
   return ['tmux', ...t.socketArgs, 'display-message', '-p', '-t', t.target, 'ok']
+}
+
+/**
+ * Recheck the exact target after each delay, including the second paste Enter.
+ * Never continue a sequence if capture failed or the terminal is blank.
+ * Read-only model control probes go through unchanged.
+ */
+export async function guardedTmux(argv: string[], run: (args: string[]) => Promise<string>): Promise<string> {
+  const command = argv[1] === '-L' || argv[1] === '-S' ? 3 : 1
+  if (argv[command] === 'send-keys') {
+    if (argv[command + 1] !== '-t' || !argv[command + 2]) throw new Error('missing tmux target')
+    const pane = await run([...argv.slice(0, command), 'capture-pane', '-p', '-t', argv[command + 2]!])
+    if (!pane.trim() || accountPromptVisible(pane)) throw new Error('account screen or unreadable pane')
+  }
+  return run(argv)
 }
 
 export interface InjectionStep {

@@ -192,6 +192,7 @@ import { AgentSessionLibrary } from './lib/session-library.js'
 import {
   resolveTmuxTarget,
   buildProbeArgs,
+  guardedTmux,
   buildGoalSetInjectionSteps,
   buildInjectionSteps,
   buildInterruptSteps,
@@ -544,7 +545,7 @@ import {
   LIVENESS_PROBE_POLL_MS,
 } from './lib/boot-hello.js'
 import { LIMIT_NOTICE_FILE_NAME, LIMIT_NOTICE_POLL_MS, createLimitNoticeIntake } from './lib/limit-notice.js'
-import { createAccountCardIntake } from './lib/account-card.js'
+import { createAccountCardIntake, findAccountCardRow } from './lib/account-card.js'
 import { copyAccountForOwner } from './lib/watcher-account.mjs'
 import { agentLoginEmail } from './lib/claude-login-email.mjs'
 import { defaultLimitHelperDir, limitTmuxPath } from './lib/limit-keys.mjs'
@@ -2692,6 +2693,10 @@ async function sendConnectionNotice(chatId: string, text: string, button?: { tex
   return typeof id === 'number' ? id : null
 }
 
+async function runTmux(argv: string[]): Promise<string> {
+  return (await execFileAsync(argv[0]!, argv.slice(1), { timeout: 5_000 })).stdout
+}
+
 async function tmuxTargetAlive(t: TmuxTarget): Promise<boolean> {
   try {
     const argv = buildProbeArgs(t)
@@ -3053,7 +3058,7 @@ async function pressSteerEscape(): Promise<void> {
   if (!target) throw new Error('no tmux target')
   for (const step of buildInterruptSteps(target)) {
     if (step.delayMsBefore > 0) await sleepMs(step.delayMsBefore)
-    await execFileAsync(step.argv[0]!, step.argv.slice(1), { timeout: 5_000 })
+    await guardedTmux(step.argv, runTmux)
   }
 }
 
@@ -3217,7 +3222,7 @@ const modelEffortControl: ModelEffortControl = new ModelEffortControl({
     processAncestry(process.pid, async (argv) => (await execFileAsync(argv[0]!, argv.slice(1), { timeout: 5_000 })).stdout),
   readObservation: (sessionId) => readObservation(MODEL_CONTROL_DIR, sessionId),
   helpText: claudeHelpText,
-  exec: async (argv) => (await execFileAsync(argv[0]!, argv.slice(1), { timeout: 5_000 })).stdout,
+  exec: (argv) => guardedTmux(argv, runTmux),
   sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
   now: Date.now,
   log,
@@ -3369,7 +3374,7 @@ async function compactAsOwner(chatId: string): Promise<void> {
     const injectedAt = Date.now()
     for (const step of buildInjectionSteps(compactTarget, 'compact')) {
       if (step.delayMsBefore > 0) await sleepMs(step.delayMsBefore)
-      await execFileAsync(step.argv[0]!, step.argv.slice(1), { timeout: 5_000 })
+      await guardedTmux(step.argv, runTmux)
     }
     log(
       `remote compact: injected /compact into tmux target ${compactTarget.target} ` +
@@ -15742,7 +15747,7 @@ async function runGoalInjection(steps: InjectionStep[], label: string): Promise<
     await steerGate.pressDone()
     for (const step of steps) {
       if (step.delayMsBefore > 0) await sleepMs(step.delayMsBefore)
-      await execFileAsync(step.argv[0]!, step.argv.slice(1), { timeout: 5_000 })
+      await guardedTmux(step.argv, runTmux)
     }
     return true
   } catch (err) {
@@ -23002,12 +23007,8 @@ async function main(): Promise<void> {
       }, LIVENESS_PROBE_POLL_MS).unref()
     }
 
-    // Step 2.64: the account screen's notice (lib/account-notice.ts). After the Claude login on this
-    // computer changed, the start up gate answered "This session belongs to another account" with Copy
-    // to <the login this computer uses now> and continue, then Continue (lib/gate-block.tcl, the
-    // account rule), and the launch's line lists both among the answered screens. Read here as tokens
-    // only, and said once per launch, in fixed words, in the owner's own chat (the limit notice's way).
-    // The same for the watcher's answer to an agent that was running (lib/watcher-account.mjs).
+    // Step 2.64: the consent card for a running agent, plus success notices
+    // for verified copies and launch records written by older installations.
     const accountNoticeDir = agentStateDir(homedir(), ASSISTANT_ID)
     if (accountNoticeDir) {
       // The running session cannot receive a channel turn here. The daemon posts and reads its
@@ -23016,35 +23017,55 @@ async function main(): Promise<void> {
       const activeClaude = () => lockHeld && !updateDrainMode ? agentClaudePid() : null
       let accountAgentName = `Agent ${ASSISTANT_ID}`
       void agentIdentityAtBoot.then(({ name }) => { if (name) accountAgentName = name }, () => {})
+      const accountRow = (row: ChatMessage['message'] | undefined) => {
+        if (!row || !ownerLaneVerdict(row).deliver) return null
+        const sender = row.senderAssistantId ?? row.sender_assistant_id
+        return sender == null || String(sender) === ASSISTANT_ID ? row : null
+      }
       const accountCards = createAccountCardIntake({
         dir: accountNoticeDir, fs: accountFs, now: Date.now, ownerId: USER_ID, log,
         agentName: () => accountAgentName, login: agentLoginEmail, claude: activeClaude,
         ownerChat: () => lockHeld && !updateDrainMode
           ? mainChatIds.find(id => chatOwnership.isOwners(id) && !groupChatIds.has(id) && !meetingChatIds.has(id) && !humanMessageEdits.isChatDeleted(id)) ?? null
           : null,
-        post: sendConnectionNotice,
+        post: async (chat, text, button) => {
+          try {
+            return await sendConnectionNotice(chat, text, button)
+          } catch (err) {
+            // Retry only an explicit refusal. Timeouts and server errors may follow acceptance.
+            if ([400, 401, 403, 404, 422, 429].includes(httpStatusOf(err) ?? 0)) return 'rejected' as const
+            throw err
+          }
+        },
+        findCard: async (chat, callbackData) => {
+          const raw = await bgosGet(
+            `chats/${encodeURIComponent(chat)}/messages?userId=${USER_ID}&limit=100`,
+            { conditional: false },
+          ) as ChatHistoryResponse
+          const match = findAccountCardRow(raw.messages, callbackData)
+          return match && accountRow(match)
+        },
+        notify: async (chat, text) => { await sendConnectionNotice(chat, text) },
         readMessage: async (chat, id) => {
           const raw = await bgosGet(
             `chats/${encodeURIComponent(chat)}/messages?userId=${USER_ID}&afterId=${id - 1}&beforeId=${id + 1}&limit=1`,
             { conditional: false },
           ) as ChatHistoryResponse
-          const row = raw.messages?.find(m => m.message.id === id)?.message
-          if (!row || !ownerLaneVerdict(row).deliver) return null
-          const sender = row.senderAssistantId ?? row.sender_assistant_id
-          return sender == null || String(sender) === ASSISTANT_ID ? row : null
+          return accountRow(raw.messages?.find(m => m.message.id === id)?.message)
         },
         copy: async (key) => {
           const ctx = { home: homedir(), env: process.env, platform: process.platform, fs: accountFs }
           const row = process.platform === 'win32'
             ? listAgents(ctx).find(a => a.assistantId === ASSISTANT_ID)
             : { assistantId: ASSISTANT_ID, stateDir: accountNoticeDir }
-          if (!row) return
+          if (!row) return { outcome: 'no_console' }
           const result = await copyAccountForOwner(row, {
             ...ctx, login: agentLoginEmail, claude: activeClaude, pidAlive: defaultPidAlive, now: Date.now, log,
             tmuxPath: limitTmuxPath(ctx), helperDir: defaultLimitHelperDir(), exec: nodeExec(),
             sleep: (ms: number) => new Promise(resolve => setTimeout(resolve, ms)),
           }, key)
           if (result.outcome !== 'answered') log(`account screen: ${result.outcome}`)
+          return result
         },
       })
       const accountNotices = createAccountNoticeIntake({

@@ -45,14 +45,8 @@
  *             prove the screen lost them: a phrase Claude Code puts together at run time is not in its text as
  *             one piece. So a words job whose words are not found is not a failure but "to confirm on a real
  *             screen", counted apart in the line.
- *   replayed  the account question (asked after the Claude login on this computer changes) needs a real
- *             account too. The gate block answers it: Copy to <login> and continue (the account job), then
- *             Continue on the screen that confirms the copy (the copy job). So the whole block, its main loop and
- *             all, is run on the account screen recorded on a real Claude Code (test/fixtures/gate-paints.json),
- *             with a replayed terminal that moves the marker as the recording does, alone and under an old chat.
- *             Any other pick (Exit Claude Code, Change login, Continue and don't ask again, Go Back) or no answer
- *             fails the job; with the right picks, the words the account rule compares each row with are looked up
- *             as for words jobs.
+ *   replayed  both recorded account screens must be recognized and left to the owner,
+ *             even when a matching login is known or old chat is painted above them.
  *
  * Nothing signs in or reads a credential, and no real account screen is answered: the account rule runs on a
  * recording only, and the served turns carry a login made up by this check, which is nobody's and works nowhere.
@@ -419,7 +413,7 @@ function tclWords(text) {
  * The gate block's screens, read from its main loop in lib/gate-block.tcl, as regex text with its gap between words
  * read as one space: the screens it refuses, the ones it answers by an option's word (with the word only the
  * wanted option carries, and the one only the declining option carries), the account screen and the screen that
- * confirms its copy (both answered by the account rule), and the words it hands to hoai_saw_live as a live
+ * confirms its copy (both left to the owner), and the words it hands to hoai_saw_live as a live
  * session. Then the signed out phrase as Tcl text, and how long the block waits for it.
  */
 export function readGateRules(block) {
@@ -444,7 +438,7 @@ export function readGateRules(block) {
   }
   for (const gate of ['login', 'theme']) if (!refuse[gate]) throw new Error(`the gate block has no rule that refuses the ${gate} screen`)
   for (const gate of ['trust', 'bypass', 'channels', 'resume']) if (!answer[gate]) throw new Error(`the gate block has no rule that answers the ${gate} screen`)
-  if (!account) throw new Error('the gate block has no rule that answers the account screen (hoai_answer account)')
+  if (!account) throw new Error('the gate block has no rule that handles the account screen (hoai_answer account)')
   if (!copy) throw new Error('the gate block has no rule that answers the screen that confirms the copy (hoai_answer copy)')
   if (!live.length) throw new Error('the gate block has no rule that hands a live session to hoai_saw_live')
   const signedOut = /regexp\s+"(Not[^"]*)"\s+\$hoai_seen/.exec(block)
@@ -903,70 +897,17 @@ export function parseDriverOutput(out) {
 
 /** The account screen and the screen that confirms its copy, recorded on a real Claude Code, in gate-paints.json. */
 export const ACCOUNT_RECORDING = Object.freeze({ account: 'account-2.1.352', copy: 'copy-confirm-2.1.352' })
-/** The rows of the recorded screens, top to bottom. */
-const ACCOUNT_ROWS = ['Exit Claude Code', 'Change login', 'Copy to <login> and continue', "Continue, and don't ask again"]
-const COPY_ROWS = ['Continue', 'Go Back']
-/** A live session's footer, painted on a cleared screen once the session goes on. */
-const LIVE_SCREEN = '\x1b[H\x1b[J\r\n\x1b[3G\x1b[6Gbypass\x1b[13Gpermissions\x1b[25Gon\r\n'
 /** The end of an old chat, which Claude Code paints above the question in the same frame, with a word the block takes as live. */
 const OLD_CHAT = '\x1b[H\x1b[2K> is the printer connecting again?\r\n\x1b[2K  It prints.'
-/** How each replay starts, and how the line names it. */
-const REPLAYS = Object.freeze({ alone: ['', 'when the recorded screen is replayed alone'], 'under-old-chat': [OLD_CHAT, 'when it is replayed under an old chat that says connecting'] })
-
-/**
- * The recorded screens, played as Claude Code played them: the marker starts on Exit Claude Code, an arrow moves it
- * one row (repainted as recorded, or in the same way for a move the recording has not got), Enter on Copy to <login>
- * and continue paints the screen that confirms the copy (its marker on Go Back), Enter on Continue there, or on
- * Continue and don't ask again, goes on to a live session, and Enter on any other row ends this start. Every key
- * is noted with the screen and the row it went to.
- */
+// A single key fails the check, regardless of the highlighted row.
 const ACCOUNT_MODEL = String.raw`
-set hoai_replay_screen account
-set hoai_replay_at 0
 set hoai_replay_log {}
-proc hoai_term_on_key {key} {
-  global hoai_replay hoai_replay_screen hoai_replay_at hoai_replay_log
-  set screen $hoai_replay_screen
-  if {$screen ni {account copy}} { lappend hoai_replay_log "$screen:$key"; return }
-  if {$key eq "enter"} { lappend hoai_replay_log "enter:$screen:$hoai_replay_at" } else { lappend hoai_replay_log $key }
-  set rows [expr {$screen eq "account" ? 4 : 2}]
-  if {$key eq "up" || $key eq "down"} {
-    set from $hoai_replay_at
-    set to [expr {($from + ($key eq "down" ? 1 : $rows - 1)) % $rows}]
-    set hoai_replay_at $to
-    if {[dict exists $hoai_replay moves $screen $from $to]} {
-      set paint [dict get $hoai_replay moves $screen $from $to]
-    } else {
-      lassign [dict get $hoai_replay rows $screen] top col
-      set paint [format "\x1b\[%d;%dH \x1b\[%d;%dH\u276f" [expr {$top + $from}] $col [expr {$top + $to}] $col]
-    }
-    hoai_term_paint 200 $paint
-  } elseif {$key eq "enter"} {
-    if {$screen eq "account" && $hoai_replay_at == 2} {
-      set hoai_replay_screen copy
-      set hoai_replay_at 1
-      hoai_term_paint 200 "[dict get $hoai_replay lead][dict get $hoai_replay confirm]"
-    } elseif {($screen eq "copy" && $hoai_replay_at == 0) || ($screen eq "account" && $hoai_replay_at == 3)} {
-      set hoai_replay_screen live
-      hoai_term_paint 200 [dict get $hoai_replay live]
-    } else {
-      set hoai_replay_screen gone
-      hoai_term_end 100
-    }
-  }
-}
+proc hoai_term_on_key {key} { lappend ::hoai_replay_log $key }
 `
 
 /** A paint's words, each escape read as a space. */
 function paintWords(raw) {
   return String(raw).replace(/\x1b\[[0-9:;<=>?]*[ -/]*[@-~]/g, ' ').replace(/\x1b[ -/]*[0-~]/g, ' ').replace(/\s+/g, ' ')
-}
-
-/** Where a paint leaves the cursor: the row and column of its last absolute move. */
-function lastCursor(raw) {
-  const m = [...String(raw).matchAll(/\x1b\[(\d+);(\d+)H/g)].at(-1)
-  if (!m) throw new Error('a recorded account screen ends with no cursor move')
-  return [Number(m[1]), Number(m[2])]
 }
 
 /**
@@ -993,15 +934,10 @@ export function accountReplay(block, paintsJson) {
   if (!copy || copy[1] !== account[1] || (rec.copy.up ?? []).length < 1) {
     throw new Error(`the recorded screen that confirms the copy (test/fixtures/gate-paints.json ${ACCOUNT_RECORDING.copy}) is not the one this check knows how to replay`)
   }
-  const [accountTop, accountCol] = lastCursor(rec.account.screen)
-  const [copyAt, copyCol] = lastCursor(rec.copy.screen)
-  const data = [
-    'dict create',
-    `moves [dict create account [dict create 0 [dict create 1 ${tclString(rec.account.down[0])}] 1 [dict create 2 ${tclString(rec.account.down[1])}]] copy [dict create 1 [dict create 0 ${tclString(rec.copy.up[0])}]]]`,
-    `rows [dict create account {${accountTop} ${accountCol}} copy {${copyAt - 1} ${copyCol}}]`,
-    `account ${tclString(rec.account.screen)} confirm ${tclString(rec.copy.screen)} live ${tclString(LIVE_SCREEN)}`,
-  ].join(' ')
-  const leads = Object.entries(REPLAYS).map(([name, [lead]]) => `${name} ${tclString(lead)}`).join(' ')
+  const frames = Object.entries(rec).flatMap(([gate, paint]) => [
+    `${gate} ${tclString(paint.screen)}`,
+    `${gate}-under-old-chat ${tclString(OLD_CHAT + paint.screen)}`,
+  ]).join(' ')
   return [
     '# helper-check: the whole start up gate block, replayed on the account screen recorded on a real Claude Code. Sends nothing.',
     'catch {log_user 0}',
@@ -1010,16 +946,14 @@ export function accountReplay(block, paintsJson) {
     `set hoai_replay_model ${tclString(ACCOUNT_MODEL)}`,
     `set hoai_replay_block ${tclString(block)}`,
     `set hoai_replay_login ${tclString(account[1])}`,
-    `set hoai_replay_data [${data}]`,
-    `foreach {name lead} [list ${leads}] {`,
+    `foreach {name frame} [list ${frames}] {`,
     '  set c [interp create]',
     '  set outcome error; set answered {}; set keys {}; set words ""',
     '  if {[catch {',
     '    $c eval $hoai_replay_terminal',
-    '    $c eval [list set hoai_replay [dict replace $hoai_replay_data lead $lead]]',
     '    $c eval $hoai_replay_model',
     '    $c eval [list set hoai_login_email $hoai_replay_login]',
-    '    $c eval {hoai_term_paint 0 "[dict get $hoai_replay lead][dict get $hoai_replay account]"}',
+    '    $c eval [list hoai_term_paint 0 $frame]',
     '    $c eval $hoai_replay_block',
     '    set outcome [$c eval {set hoai_outcome}]',
     '    set words [$c eval {set hoai_screen}]',
@@ -1038,74 +972,16 @@ export function parseReplayOutput(out) {
   return parseLines(out, 'replay').map((row) => ({ ...row, answered: row.answered ? row.answered.split(',') : [], keys: row.keys ? row.keys.split(',') : [] }))
 }
 
-/** A key the replayed terminal noted, in words: Up, Down, Enter, a printable one in quotes, else its byte. */
-function keyName(key) {
-  const named = { up: 'Up', down: 'Down', enter: 'Enter' }[key]
-  if (named) return named
-  const m = /^other:([0-9a-f]+)$/.exec(key)
-  if (!m) return key
-  const ch = String.fromCodePoint(parseInt(m[1], 16))
-  return /^[\x21-\x7e]$/.test(ch) ? `"${ch}"` : `the byte 0x${m[1]}`
-}
-
-/**
- * One replay, read key by key: the pick on the account screen, then the pick on the screen that confirms the copy,
- * each 'right', a named wrong row, or not made, and the first key that is no answer at all.
- */
-function replayPicks(r) {
-  const picks = { account: null, copy: null, stray: null }
-  for (const key of r.keys) {
-    const pick = /^enter:(account|copy):(\d+)$/.exec(key)
-    if (pick && picks[pick[1]] === null) {
-      const [, screen, at] = pick
-      const right = screen === 'account' ? at === '2' : at === '0'
-      picks[screen] = right ? 'right' : (screen === 'account' ? ACCOUNT_ROWS : COPY_ROWS)[Number(at)] ?? `row ${at}`
-      if (!right) break
-      continue
-    }
-    if (key === 'up' || key === 'down') continue
-    picks.stray = key
-    break
-  }
-  return picks
-}
-
-/**
- * The account job (`id` 'account') or the copy job ('copy'), by the replays of the account question. The account
- * job passes only when, in every replay, the Helper picks Copy to <login> and continue on the account screen; the
- * copy job only when it then picks Continue on the screen that confirms the copy and the session goes live. Exit
- * Claude Code, Change login, Continue and don't ask again and Go Back are each named, and so is any key that is no
- * answer (a typed character, an Enter into the live session).
- * @param {'account' | 'copy'} id
- * @param {{ replay: string, outcome: string, answered: string[], keys: string[], words: string }[]} replays
- */
+/** Each recorded gate must be recognized without a key or private output. */
 export function replayVerdict(id, replays) {
-  if (!replays?.length) return bad('could not run: the gate block replayed nothing')
-  for (const r of replays) {
-    const when = REPLAYS[r.replay]?.[1] ?? `when replayed ${r.replay}`
-    if (r.outcome === 'error') return bad(`could not run: the gate block stopped on the recorded account screen (${clip(r.words, 160)})`)
-    const picks = replayPicks(r)
-    const ended = `it ended ${r.outcome}${r.words ? `: "${clip(r.words, 120)}"` : ''}`
-    // A key that is no answer: on the question (a typed character), or once it was gone (live, or Claude Code ended).
-    const strayWhy = (key) => {
-      const after = /^(live|gone):(.+)$/.exec(key)
-      if (!after) return `the Helper sent ${keyName(key)} to the account question, which takes only arrows and Enter, ${when}`
-      return `the Helper sent ${keyName(after[2])} ${after[1] === 'live' ? 'into the live session after the account question' : 'to a Claude Code that had ended'}, ${when}`
-    }
-    // The account screen: both jobs need its right answer first.
-    if (picks.account === null) return bad(picks.stray ? strayWhy(picks.stray) : `the Helper did not answer the account screen (${ended}), ${when}`)
-    if (picks.account !== 'right') return bad(`the Helper picks "${picks.account}" on the account screen, ${when}`)
-    // A typed key before the copy was confirmed spoils the account question; what comes after is the copy job's.
-    if (id === 'account') {
-      if (picks.copy === null && picks.stray && !/^(live|gone):/.test(picks.stray)) return bad(strayWhy(picks.stray))
-      continue
-    }
-    if (picks.copy === null) return bad(picks.stray ? strayWhy(picks.stray) : `the Helper picked Copy to <login> and continue, then did not confirm the copy with Continue (${ended}), ${when}`)
-    if (picks.copy !== 'right') return bad(`the Helper picks "${picks.copy}" on the screen that confirms the copy, ${when}`)
-    if (picks.stray) return bad(strayWhy(picks.stray))
-    if (r.outcome !== 'live') return bad(`after Copy to <login> and continue, then Continue, the gate block did not go live (${r.outcome}), ${when}`)
+  for (const replay of [id, `${id}-under-old-chat`]) {
+    const r = replays?.find(row => row.replay === replay)
+    if (!r || r.outcome === 'error') return bad(`could not run: missing or failed ${replay} replay`)
+    if (r.keys.length || r.answered.length) return bad(`the Helper sent a key without owner consent on ${replay}`)
+    if (r.outcome !== `gate-refused:${id}`) return bad(`the Helper did not recognize ${replay}`)
+    if (r.words) return bad(`the Helper recorded private screen text on ${replay}`)
   }
-  return id === 'account' ? ok('the Helper picks Copy to <login> and continue') : ok('the Helper confirms the copy with Continue, and the session goes live')
+  return ok(`the Helper leaves ${id} to the owner`)
 }
 
 // -- the live job: the block's own wait, on Claude Code's output as it came ----------------------------------------
@@ -1433,7 +1309,7 @@ export async function runCheck({ only = null, sources, claude, tcl = null, deps 
         set(job.id, bad(why))
         continue
       }
-      // A wrong pick is a failure whatever the words say; with the right picks, the words still have to be there.
+      // Any key fails the replay. Also check the installed CLI for changed wording.
       const v = replayVerdict(job.id, replays)
       set(job.id, v.ok ? wordsVerdict(words.find((w) => w.id === job.id)) : v)
     }

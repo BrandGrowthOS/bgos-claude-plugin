@@ -484,4 +484,5 @@ test('recorded: with automatic continue turned off, 2.1.352 and 2.1.353 show the
 test('a stale limit picker cannot authorize Enter on a newer account prompt without a footer', () => {
   const pane = [picker(), 'This session belongs to another account', 'Logged in as your current account', '❯ Exit Claude Code', 'Change login'].join('\n')
   assert.equal(readLimitScreen(pane).ok, false)
+  assert.equal(readLimitScreen(picker() + '\nCopy this session\n  to your current account?').ok, false)
 })

@@ -49,35 +49,17 @@ test('gate block: every send lives inside hoai_answer, so no key is sent to a sc
   const inside = code.slice(procStart, procEnd)
   assert.equal(
     (inside.match(/\bsend\b/g) ?? []).length,
-    5,
-    'exactly the Down, the Enter and the wanted option\'s number, and on the account screens the arrow toward the wanted row and its Enter',
+    3,
+    'only Down, Enter and the wanted option number on unrelated gates',
   )
 })
 
-test('account rule: on the account screens a key goes only to a planned screen, one arrow at a time, and Enter only once the marker READ as on the wanted row', () => {
+test('account rule: the account branch can only wait, refuse or recognize a live chat', () => {
   const answer = code.slice(code.indexOf('proc hoai_answer'), code.indexOf('\n}\n', code.indexOf('proc hoai_answer')))
-  const branch = answer.slice(answer.indexOf('if {$gate eq "account" || $gate eq "copy"} {'))
-  assert.ok(branch.length < answer.length, 'the account branch is in hoai_answer')
-  const body = branch.slice(0, branch.indexOf('\n  }\n') + 1)
-  // everything read since the screen began is kept, through a quiet second, and read whole before any key
-  const kept = body.indexOf('append hoai_account_raw $hoai_pending $lead $body')
-  assert.ok(kept >= 0 && kept < body.indexOf('hoai_wait_quiet'))
-  assert.ok(body.indexOf('hoai_wait_quiet') < body.indexOf('hoai_shown $hoai_account_raw'))
-  assert.ok(body.indexOf('hoai_account_plan') < body.indexOf('send --'))
-  // a screen the plan does not answer gets five seconds to read otherwise, then is named, with no key
-  assert.match(body, /if \{\[lindex \$plan 0\] ne "answer"\} \{\n\s*if \{\[hoai_account_settle \$hoai_account_led\]\} \{[\s\S]*?set hoai_outcome \[expr \{\[lindex \$plan 0\] eq "unknown" \? "gate-unrecognised" : "gate-refused:\$gate"\}\]\n\s*set hoai_screen [^\n]+\n\s*return\n/)
-  assert.ok(body.indexOf('hoai_account_settle') < body.indexOf('send --'))
-  // one arrow, then nothing until the marker is read exactly one row on: the arrow is outside the
-  // loop that waits for it, and only that read ends the wait without a named stop
-  assert.match(body, /while \{\$at != \$want\} \{\n\s*set next \[expr \{\$at > \$want \? \$at - 1 : \$at \+ 1\}\]\n\s*send -- [^\n]+\n\s*set until [^\n]+\n\s*while \{\$at != \$next\} \{/)
-  const wait = body.slice(body.indexOf('while {$at != $next} {'), body.lastIndexOf('send -- "\\r"'))
-  assert.doesNotMatch(wait, /\bsend\b/, 'no key while one is on its way')
-  assert.match(wait, /set hoai_outcome "gate-selection-stuck:\$gate"/)
-  assert.equal((body.match(/\bsend\b/g) ?? []).length, 2, 'one arrow and one Enter, nothing else')
-  assert.doesNotMatch(body, /send -- \$number|send -- [0-9]/, 'never a digit: a digit confirms at once')
-  // answered means an Enter went to it
-  assert.match(body, /send -- "\\r"\n\s*lappend hoai_answered \$gate\n/)
-  assert.equal((body.match(/lappend hoai_answered/g) ?? []).length, 1)
+  const body = answer.slice(answer.indexOf('if {$gate eq "account" || $gate eq "copy"} {'), answer.indexOf('set options [hoai_options'))
+  assert.match(body, /hoai_account_settle/)
+  assert.match(body, /set hoai_outcome "gate-refused:\$gate"\s+return/)
+  assert.doesNotMatch(body, /\bsend\b|lappend hoai_answered/)
 })
 
 test('gate block: the timeout and the unrecognised-screen branches never send', () => {
@@ -581,11 +563,9 @@ test('recorded: a resumed transcript that QUOTES the gate, "enter to confirm" an
   assert.deepEqual([plain.outcome, plain.answered, plain.keys], ['live', '', NOTHING])
 })
 
-test('words never recorded: the old "Started as another account" screen is NOT answered, even for the login this computer uses now, and is named with its words', SLOW, async () => {
+test('words never recorded: the old "Started as another account" screen is NOT answered, even for the login this computer uses now, and keeps its words private', SLOW, async () => {
   if (!expectBin) return requireExpect()
-  // The account rule answers only the recorded screen's words (account-2.1.352). This screen was
-  // built from an incident report's words, never painted by a real Claude Code, so it stays refused
-  // and named, as it always was, with the login it names known or not.
+  // This older form comes from an incident report. It also waits for the owner.
   const [withFooter, noFooter] = await Promise.all([
     runBlock('paint:account-gate', { login: 'owner-b@example.com' }),
     runBlock('paint:account-gate-no-footer', { login: 'owner-b@example.com' }),
@@ -594,7 +574,7 @@ test('words never recorded: the old "Started as another account" screen is NOT a
     assert.equal(run.outcome, 'gate-refused:account')
     assert.equal(run.answered, '')
     assert.equal(run.keys, NOTHING)
-    assert.match(run.screen, /Started as another account Logged in as owner-b@example\.com .*Copy to owner-b@example\.com and continue/)
+    assert.equal(run.screen, '')
   }
 })
 
@@ -625,8 +605,7 @@ test('gate block: the refused screens are matched by their own words, footer or 
   for (const [gate, words] of [['login', 'hoai_login_words'], ['theme', 'hoai_theme_words']]) {
     assert.match(code, new RegExp(`-re "\\$\\{${words}\\}\\.\\*"\\s+\\{ hoai_refuse ${gate}\\s+\\$expect_out\\(0,string\\) \\}`), gate)
   }
-  // The account screen and its confirm screen go to the account rule, which answers or refuses them
-  // by their words (hoai_account_plan), footer or not.
+  // Both account screens are detected before the generic gate rules.
   for (const [gate, words] of [['account', 'hoai_account_words'], ['copy', 'hoai_copy_words']]) {
     assert.match(code, new RegExp(`-re "\\$\\{${words}\\}\\.\\*"\\s+\\{ hoai_answer ${gate}\\s+\\$expect_out\\(0,string\\) "" "" \\[hoai_lead\\] \\}`), gate)
   }
@@ -981,8 +960,7 @@ test('gate block: a launch that has painted no words yet is still starting, up t
   assert.match(code, /if \{!\[info exists hoai_first_paint_wait\]\} \{ set hoai_first_paint_wait 60 \}/)
   assert.match(code, /set starting \[expr \{\[llength \$hoai_answered\] == 0 && !\[hoai_has_words \$hoai_pending\] && \[clock seconds\] < \$hoai_paint_until\}\]/)
   assert.match(code, /set keyed \[expr \{\$blank && \$hoai_keyed_gate ne ""\}\]/)
-  // hoai_pending holds words here only after a late account answer: `keyed` starts true only when it has none
-  assert.match(code, /if \{\(\$keyed && !\[hoai_has_words \$all\]\) \|\| \(\[hoai_copy_out\] \? \$name eq "" : \[hoai_still_asked \$seen\]\)\} \{/)
+  assert.ok(code.includes('if {$keyed && ![hoai_has_words $all]} {'))
   assert.match(code, /set hoai_why "key-ignored:\$hoai_keyed_gate"/)
 })
 
@@ -1230,14 +1208,14 @@ test('pty: what is typed into the pane during the supervisor\'s longer signed ou
   assert.equal(run.keys, ENTER + '68656c6c6f', 'claude got the keys at the hand over, once')
 })
 
-// -- the account screen: answered for the login this computer uses now (pure rules, any Tcl) ------
+// -- the account screen: read only (pure rules, any Tcl) ------
 
 /**
- * The account rule's own procs (hoai_grid_reset to hoai_account_plan, with the word helpers they
+ * The account rule's own procs (hoai_grid_reset to hoai_shown, with the word helpers they
  * use), cut from the file this test read and run under expect, or under a plain tclsh where there is
  * no expect (they send nothing and spawn nothing), so the rule is proven on every computer that has
  * either. Each call is a Tcl command; `raw` is a file read into $raw first (as UTF-8, or one
- * character per byte, what a launchd job with no LANG reads). `plan` is the rule on what $raw shows.
+ * character per byte, what a launchd job with no LANG reads). `inspect` only reads the marker position.
  */
 const tclBin = expectBin ?? tclshBin
 function runAccountProcs(calls: { raw?: string; bytes?: boolean; tcl: string }[]): Promise<string[]> {
@@ -1246,7 +1224,7 @@ function runAccountProcs(calls: { raw?: string; bytes?: boolean; tcl: string }[]
   const procAt = block.indexOf('proc hoai_is_live')
   const to = block.indexOf('\n}\n', procAt) + 3
   const rulesFrom = block.indexOf('proc hoai_grid_reset')
-  const planAt = block.indexOf('proc hoai_account_plan')
+  const planAt = block.indexOf('proc hoai_shown')
   const rulesTo = block.indexOf('\n}\n', planAt) + 3
   assert.ok(from >= 0 && procAt > from && to > procAt, 'the word helpers are where this test cuts them')
   assert.ok(rulesFrom >= 0 && planAt > rulesFrom && rulesTo > planAt, 'the account rule procs are where this test cuts them')
@@ -1255,8 +1233,7 @@ function runAccountProcs(calls: { raw?: string; bytes?: boolean; tcl: string }[]
     ...(expectBin ? ['log_user 0'] : []),
     block.slice(from, to),
     block.slice(rulesFrom, rulesTo),
-    // `led`: the account the block chose on the account screen before a confirm screen (none: {})
-    'proc plan {gate raw login {led =login} {saved 0}} { return [lrange [hoai_account_plan $gate [lindex [hoai_shown $raw] 1] $login [expr {$led eq "=login" ? $login : $led}] $saved] 0 1] }',
+    'proc inspect {gate raw} { set rows [lindex [hoai_shown $raw] 1]; if {$gate eq "account"} { set parsed [hoai_account_read $rows] } else { set parsed [hoai_confirm_read $rows] }; if {![llength $parsed]} { return incomplete }; return "marker [lindex $parsed 1]" }',
     `set out [open {${join(dir, 'out.txt')}} w]`,
     'fconfigure $out -encoding utf-8 -translation lf',
   ]
@@ -1310,28 +1287,15 @@ function recording() {
 /** Made up lines of an old chat, painted above the question in the same frame, as Claude Code does. */
 const chatAbove = (lines: string[]) => '\u001b[H' + lines.map((l) => '\u001b[2K' + l).join('\r\n')
 
-test('account rule: both screens are read as recorded from real Claude Code 2.1.352, marker and all, and answered only for the login this computer uses now', async () => {
+test('account reader recognizes both recorded screens and repaints without planning keys', async () => {
   if (!tclBin) return requireExpect()
   const rec = recording()
-  const out = await runAccountProcs([
-    { raw: rec.account, tcl: `plan account $raw ${REC_LOGIN}` },
-    { raw: rec.account + rec.downs[0], tcl: `plan account $raw ${REC_LOGIN}` },
-    { raw: rec.onCopy, tcl: `plan account $raw ${REC_LOGIN}` },
-    { raw: rec.confirm, tcl: `plan copy $raw ${REC_LOGIN}` },
-    { raw: rec.confirm + rec.up, tcl: `plan copy $raw ${REC_LOGIN}` },
-    // the same bytes, not decoded
-    { raw: rec.onCopy, bytes: true, tcl: `plan account $raw ${REC_LOGIN}` },
-    { raw: rec.confirm, bytes: true, tcl: `plan copy $raw ${REC_LOGIN}` },
-    // another login on this computer now, none known, or other letters: refused, whatever the screen says
-    ...['owner-c@example.com', '{}', 'OWNER-B-LONG@example.com', REC_OLD].flatMap((login) => [
-      { raw: rec.account, tcl: `plan account $raw ${login}` },
-      { raw: rec.confirm, tcl: `plan copy $raw ${login}` },
-    ]),
-    // a confirm screen the block did not lead to
-    { raw: rec.confirm, tcl: `plan copy $raw ${REC_LOGIN} {}` },
-  ])
-  // answer <the option under the marker>: account 0 Exit, 1 Change login, 2 Copy; confirm 0 Continue, 1 Go Back
-  assert.deepEqual(out, ['answer 0', 'answer 1', 'answer 2', 'answer 1', 'answer 0', 'answer 2', 'answer 1', ...Array(3).fill('refuse'), 'unknown', ...Array(4).fill('refuse'), 'unknown'])
+  for (const bytes of [false, true]) {
+    const out = await runAccountProcs([rec.account, rec.account + rec.downs[0], rec.onCopy, rec.confirm, rec.confirm + rec.up].map((raw, i) => ({
+      raw, bytes, tcl: i < 3 ? 'inspect account $raw' : 'inspect copy $raw',
+    })))
+    assert.deepEqual(out, ['marker 0', 'marker 1', 'marker 2', 'marker 1', 'marker 0'])
+  }
 })
 
 test('account rule: what matters must match (heading, both logins, the Copy row, the order, one marker); the end of the row never pressed and of the footer may differ', async () => {
@@ -1380,11 +1344,11 @@ test('account rule: what matters must match (heading, both logins, the Copy row,
     swap('esc to exit', 'q to quit'),
     swap(exit, ''),
   ]
-  const out = await runAccountProcs([...refused, ...read].map((raw) => ({ raw, tcl: `plan account $raw ${REC_LOGIN}` })))
-  assert.deepEqual(out, [...refused.map(() => 'refuse'), ...read.map(() => 'answer 0')])
+  const out = await runAccountProcs([...refused, ...read].map((raw) => ({ raw, tcl: 'inspect account $raw' })))
+  assert.deepEqual(out, [...refused.map(() => 'incomplete'), ...read.map(() => 'marker 0')])
   // the login after the arrow counts in the arrow's raw bytes too
-  const bytes = await runAccountProcs([swap(again, again.replace(REC_LOGIN, 'owner-c-long@example.com')), account].map((raw) => ({ raw, bytes: true, tcl: `plan account $raw ${REC_LOGIN}` })))
-  assert.deepEqual(bytes, ['refuse', 'answer 0'])
+  const bytes = await runAccountProcs([swap(again, again.replace(REC_LOGIN, 'owner-c-long@example.com')), account].map((raw) => ({ raw, bytes: true, tcl: 'inspect account $raw' })))
+  assert.deepEqual(bytes, ['incomplete', 'marker 0'])
 })
 
 test('account rule: the confirm screen needs its heading to name the login, one marker, and one row reading exactly Continue with Go Back under it', async () => {
@@ -1398,7 +1362,7 @@ test('account rule: the confirm screen needs its heading to name the login, one 
   // the same with the marker on that row already, one Enter away
   const marked = (to: string) => swap('\u276f', ' ').replace(row, '\u001b[3G\u276f' + to)
   const refused = [
-    swap(`Copy this session to ${REC_LOGIN}?`, 'Copy this session to owner-c-long@example.com?'),
+    swap(`Copy this session to ${REC_LOGIN}?`, 'Copy this session elsewhere?'),
     // a longer option whose words went on under it, two rows that read Continue, none
     swap(row, '\u001b[5GContinue\u001b[K\r\u001b[2C\u001b[1B  as owner-c@example.com\u001b[K'),
     swap(row, '\u001b[5GContinue as owner-c@example.com\u001b[K'),
@@ -1410,12 +1374,12 @@ test('account rule: the confirm screen needs its heading to name the login, one 
     swap('\u276f', ' '),
   ]
   const out = await runAccountProcs([
-    ...refused.map((raw) => ({ raw, tcl: `plan copy $raw ${REC_LOGIN}` })),
+    ...refused.map((raw) => ({ raw, tcl: 'inspect copy $raw' })),
     // the heading with no question mark is the same heading
-    { raw: swap(`${REC_LOGIN}?`, `${REC_LOGIN} `), tcl: `plan copy $raw ${REC_LOGIN}` },
-    { raw: marked(row), tcl: `plan copy $raw ${REC_LOGIN}` },
+    { raw: swap(`${REC_LOGIN}?`, `${REC_LOGIN} `), tcl: 'inspect copy $raw' },
+    { raw: marked(row), tcl: 'inspect copy $raw' },
   ])
-  assert.deepEqual(out, [...refused.map(() => 'refuse'), 'answer 1', 'answer 0'])
+  assert.deepEqual(out, [...refused.map(() => 'incomplete'), 'marker 1', 'marker 0'])
 })
 
 /** Rows of text for a screen `cols` wide, long rows laid out as `fit` says: wrapped on words with the
@@ -1450,33 +1414,33 @@ test('account rule: at 80, 100 and 120 columns, with logins of 16 and 40 charact
   assert.deepEqual([SHORT, LONG].flat().map((l) => l.length), [16, 16, 40, 40])
   const cases: { cols: number; logins: string[]; fit: 'wrap' | 'ellipsis' | 'clip'; rows: number; want: string }[] = [
     // wrapped: always read. rows = how many rows the menu takes, 4 when nothing wraps
-    { cols: 80, logins: SHORT, fit: 'wrap', rows: 4, want: 'answer 0' },
-    { cols: 100, logins: SHORT, fit: 'wrap', rows: 4, want: 'answer 0' },
-    { cols: 120, logins: SHORT, fit: 'wrap', rows: 4, want: 'answer 0' },
-    { cols: 80, logins: LONG, fit: 'wrap', rows: 5, want: 'answer 0' },
-    { cols: 100, logins: LONG, fit: 'wrap', rows: 5, want: 'answer 0' },
-    { cols: 120, logins: LONG, fit: 'wrap', rows: 5, want: 'answer 0' },
+    { cols: 80, logins: SHORT, fit: 'wrap', rows: 4, want: 'marker 0' },
+    { cols: 100, logins: SHORT, fit: 'wrap', rows: 4, want: 'marker 0' },
+    { cols: 120, logins: SHORT, fit: 'wrap', rows: 4, want: 'marker 0' },
+    { cols: 80, logins: LONG, fit: 'wrap', rows: 5, want: 'marker 0' },
+    { cols: 100, logins: LONG, fit: 'wrap', rows: 5, want: 'marker 0' },
+    { cols: 120, logins: LONG, fit: 'wrap', rows: 5, want: 'marker 0' },
     // the Copy row itself wraps
-    { cols: 60, logins: LONG, fit: 'wrap', rows: 7, want: 'answer 0' },
+    { cols: 60, logins: LONG, fit: 'wrap', rows: 7, want: 'marker 0' },
     // cut: the login after the arrow is not whole, so it is refused
-    { cols: 80, logins: SHORT, fit: 'ellipsis', rows: 4, want: 'answer 0' },
-    { cols: 80, logins: LONG, fit: 'ellipsis', rows: 4, want: 'refuse' },
-    { cols: 100, logins: LONG, fit: 'ellipsis', rows: 4, want: 'refuse' },
-    { cols: 120, logins: LONG, fit: 'ellipsis', rows: 4, want: 'refuse' },
-    { cols: 60, logins: LONG, fit: 'ellipsis', rows: 4, want: 'refuse' },
-    { cols: 100, logins: LONG, fit: 'clip', rows: 4, want: 'refuse' },
-    { cols: 120, logins: LONG, fit: 'clip', rows: 4, want: 'refuse' },
-    { cols: 60, logins: LONG, fit: 'clip', rows: 4, want: 'refuse' },
+    { cols: 80, logins: SHORT, fit: 'ellipsis', rows: 4, want: 'marker 0' },
+    { cols: 80, logins: LONG, fit: 'ellipsis', rows: 4, want: 'incomplete' },
+    { cols: 100, logins: LONG, fit: 'ellipsis', rows: 4, want: 'incomplete' },
+    { cols: 120, logins: LONG, fit: 'ellipsis', rows: 4, want: 'incomplete' },
+    { cols: 60, logins: LONG, fit: 'ellipsis', rows: 4, want: 'incomplete' },
+    { cols: 100, logins: LONG, fit: 'clip', rows: 4, want: 'incomplete' },
+    { cols: 120, logins: LONG, fit: 'clip', rows: 4, want: 'incomplete' },
+    { cols: 60, logins: LONG, fit: 'clip', rows: 4, want: 'incomplete' },
     // cut exactly after the old login: the row as it is with no arrow part, nothing half there
-    { cols: 80, logins: LONG, fit: 'clip', rows: 4, want: 'answer 0' },
+    { cols: 80, logins: LONG, fit: 'clip', rows: 4, want: 'marker 0' },
   ]
   const painted = cases.map((c) => accountRows(c.cols, c.logins[0]!, c.logins[1]!, c.fit))
   assert.deepEqual(painted.map((rows) => rows.length - 7), cases.map((c) => c.rows))
-  const out = await runAccountProcs(cases.map((c, i) => ({ raw: fullPaint(painted[i]!), tcl: `plan account $raw ${c.logins[1]}` })))
+  const out = await runAccountProcs(cases.map((c, i) => ({ raw: fullPaint(painted[i]!), tcl: 'inspect account $raw' })))
   assert.deepEqual(out.map((o, i) => `${cases[i]!.cols} ${cases[i]!.fit} ${cases[i]!.logins[0]!.length}: ${o}`), cases.map((c) => `${c.cols} ${c.fit} ${c.logins[0]!.length}: ${c.want}`))
   // the marker on a wrapped row, as two arrows from the top leave it
-  const marked = await runAccountProcs([2, 3].map((sel) => ({ raw: fullPaint(accountRows(60, LONG[0]!, LONG[1]!, 'wrap', sel)), tcl: `plan account $raw ${LONG[1]}` })))
-  assert.deepEqual(marked, ['answer 2', 'answer 3'])
+  const marked = await runAccountProcs([2, 3].map((sel) => ({ raw: fullPaint(accountRows(60, LONG[0]!, LONG[1]!, 'wrap', sel)), tcl: 'inspect account $raw' })))
+  assert.deepEqual(marked, ['marker 2', 'marker 3'])
 })
 
 test('account rule: the last heading on the screen decides which screen is up, whatever the old chat above it says; live only with the live footer below it', async () => {
@@ -1507,58 +1471,10 @@ test('account rule: the last heading on the screen decides which screen is up, w
   assert.deepEqual(out, ['account', 'account', 'copy', 'account', 'live', 'live', 'live', 'account', '{}', '{}'].map((v) => (v === '{}' ? '' : v)))
 })
 
-test('account rule: the form that says "your current account" instead of a login is answered only when HOAI itself chose the folder, and only in the words known', async () => {
+test('the reader recognizes the three positions of the unnamed destination menu', async () => {
   if (!tclBin) return requireExpect()
-  const screen = currentForm()
-  // expected from the other form's confirm screen, never captured
-  const confirm = '\u001b[H\u001b[2J  Copy this session to your current account?\r\n\r\n    Continue\r\n  \u276f Go Back\r\n\r\n  enter to confirm \u00b7 esc to cancel\r\n'
-  const swap = (from: string, to: string) => {
-    assert.ok(screen.includes(from), from)
-    return screen.replace(from, to)
-  }
-  const footer = '\r\u001b[2C\u001b[3B\u001b[38;5;248menter to confirm'
-  const again = (tail: string) => swap(footer, `\r\u001b[4C\u001b[1BContinue, and don't ask again for ${REC_OLD}${tail}\r\u001b[2C\u001b[2B\u001b[38;5;248menter to confirm`)
-  const answered = [
-    { raw: screen, tcl: `plan account $raw {} {} 1` },
-    { raw: currentForm(1), tcl: `plan account $raw {} {} 1` },
-    { raw: currentForm(2), tcl: `plan account $raw {} {} 1` },
-    // a login HOAI could read changes nothing: the screen does not name the one in use now to hold it against
-    { raw: screen, tcl: `plan account $raw ${LOGIN} {} 1` },
-    { raw: confirm, tcl: `plan copy $raw {} {${CURRENT}} 1` },
-    { raw: confirm.replace('your current', 'your\r\n  current'), tcl: `plan copy $raw {} {${CURRENT}} 1` },
-    // and the form that names the login is held against it as ever
-    { raw: recording().account, tcl: `plan account $raw ${REC_LOGIN} {} 1` },
-  ]
-  const refused = [
-    // not HOAI's choice, whatever login is known, and nothing but a 1 says it is
-    { raw: screen, tcl: `plan account $raw {}` },
-    { raw: screen, tcl: `plan account $raw ${LOGIN}` },
-    { raw: screen, tcl: `plan account $raw {${CURRENT}}` },
-    ...['0', '{}', 'yes', '2'].map((v) => ({ raw: screen, tcl: `plan account $raw {} {} ${v}` })),
-    { raw: confirm, tcl: `plan copy $raw {} {${CURRENT}}` },
-    // HOAI's choice does not open the other form: that login must still be the one handed over
-    { raw: recording().account, tcl: `plan account $raw owner-c@example.com {} 1` },
-    { raw: recording().account, tcl: `plan account $raw {} {} 1` },
-    // one row of it names a login, or other words; a row more; no footer yet
-    { raw: swap('Logged in as  \u001b[39myour current account', `Logged in as  \u001b[39m${LOGIN}`), tcl: `plan account $raw ${LOGIN} {} 1` },
-    { raw: swap('\u001b[13Gyour\u001b[18Gcurrent\u001b[26Gaccount\u001b[34G', `\u001b[13G${LOGIN}\u001b[34G`), tcl: `plan account $raw ${LOGIN} {} 1` },
-    { raw: swap('Logged in as  \u001b[39myour current account', 'Logged in as  \u001b[39myour other account'), tcl: `plan account $raw {} {} 1` },
-    { raw: again(''), tcl: `plan account $raw {} {} 1` },
-    { raw: again(` \u2192 ${CURRENT}`), tcl: `plan account $raw {} {} 1` },
-    { raw: screen.slice(0, screen.indexOf(footer)), tcl: `plan account $raw {} {} 1` },
-    // the chat was started as the very login the chosen folder names: whose the current account is cannot be told
-    { raw: screen, tcl: `plan account $raw ${REC_OLD} {} 1` },
-    // the marker as that Windows program paints it is no marker read here
-    { raw: swap('\u276f', '>'), tcl: `plan account $raw {} {} 1` },
-    // the confirm screen names another account than the one chosen on the screen before, either way round
-    { raw: confirm.replace(CURRENT, LOGIN), tcl: `plan copy $raw ${LOGIN} {${CURRENT}} 1` },
-    { raw: confirm, tcl: `plan copy $raw ${LOGIN} ${LOGIN} 1` },
-    { raw: confirm.replace(CURRENT, 'your other account'), tcl: `plan copy $raw {} {${CURRENT}} 1` },
-  ]
-  // one the block did not lead to
-  const alone = { raw: confirm, tcl: `plan copy $raw {} {} 1` }
-  const out = await runAccountProcs([...answered, ...refused, alone])
-  assert.deepEqual(out, ['answer 0', 'answer 1', 'answer 2', 'answer 0', 'answer 1', 'answer 1', 'answer 0', ...refused.map(() => 'refuse'), 'unknown'])
+  const out = await runAccountProcs([0, 1, 2].map(i => ({ raw: currentForm(i), tcl: 'inspect account $raw' })))
+  assert.deepEqual(out, ['marker 0', 'marker 1', 'marker 2'])
 })
 
 // -- the account rule's whole flow, on any Tcl: a scripted Claude Code stands in for expect ------
@@ -1955,45 +1871,26 @@ function runFlow(flow: Flow): Promise<FlowRun> {
 }
 
 const D = '1b5b42'
-const U = '1b5b41'
 const E = '0d'
-const COPY_B = 'Copy to owner-b@example.com and continue'
-const answeredRun = ['live', 'account copy', D + D + E + U + E]
 const told = (run: FlowRun) => [run.outcome, run.answered, run.keys]
 
-test('account flow: the recorded bytes of real Claude Code 2.1.352, each repaint only for its key, get Copy then Continue and go live, decoded or not', async () => {
+test('account flow: recorded, split and late paints with old chat above never receive a key', async () => {
   if (!tclBin) return requireExpect()
-  const runs = await Promise.all([runFlow({ login: REC_LOGIN, first: 'recorded' }), runFlow({ login: REC_LOGIN, first: 'recorded', bytes: true })])
-  for (const run of runs) assert.deepEqual([...told(run), run.pressed], [...answeredRun, ['Copy', 'Continue']])
+  const chat = ['> is it connecting now?', '  Not logged in, it said.']
+  for (const bytes of [false, true]) {
+    for (const at of [0, 75]) {
+      const run = await runFlow({ login: REC_LOGIN, bytes, at, first: 'recorded', chat, cut: chatAbove(chat).length + 40 })
+      assert.deepEqual([...told(run), run.why, run.screen], ['gate-unreadable:account', '', '', 'gate-refused:account', ''])
+    }
+  }
 })
 
-test('account flow: old chat above the screen in the same frame decides nothing, not even with the words a live session shows', async () => {
-  if (!tclBin) return requireExpect()
-  const chats = [['> can you check the printer?', '  It prints again.'], ['> is it connecting now?'], ['  an experimental setup'], ['  it said bypass permissions on'], ['> is it connecting now?', '  Not logged in, it said.'], ['  This session belongs to another account', '  Copy this session to the new folder']]
-  const runs = await Promise.all(chats.map((chat) => runFlow({ login: REC_LOGIN, first: 'recorded', chat })))
-  runs.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], [...answeredRun, ['Copy', 'Continue']], JSON.stringify(chats[i])))
-  // the chat's "Not logged in", read only after the rule began, is not the next session's either
-  const quoted = ['  This session belongs to another account', '  Logged in as', '  Not logged in, it said.']
-  const late = await runFlow({ login: REC_LOGIN, first: 'recorded', chat: quoted, cut: chatAbove(quoted.slice(0, 2)).length })
-  assert.deepEqual([...told(late), late.pressed], [...answeredRun, ['Copy', 'Continue']])
-  // refused just the same, and named from its own heading: no word of the chat in the status line
-  const other = await runFlow({ login: 'owner-c@example.com', first: 'recorded', chat: ['> is it connecting now?'] })
-  assert.deepEqual([other.outcome, other.why, other.answered, other.keys], ['gate-unreadable:account', 'gate-refused:account', '', ''])
-  assert.match(other.screen, /^This session belongs to another account Started as owner-a@one\.test /)
-  // a refused screen painted again (a window resized) with such words above it is still that screen
-  const again = chatAbove(['> is it connecting now?']) + recording().account
-  const twice = await runFlow({ login: 'owner-c@example.com', first: 'paint', paint: [recording().account, again, again] })
-  assert.deepEqual([twice.outcome, twice.why, twice.keys], ['gate-unreadable:account', 'gate-refused:account', ''])
-  assert.match(twice.screen, /^This session belongs to another account Started as owner-a@one\.test /)
-})
-
-test('a signed in session whose old chat says "Not logged in" is live, at any start and after Copy and Continue; a footer that says it is named signed out', async () => {
+test('a signed in session whose old chat says "Not logged in" is live, at startup; a footer that says it is named signed out', async () => {
   if (!tclBin) return requireExpect()
   const words = '  Not logged in \u00b7 Please run /login'
   const footer = `\r\n\r\n  > \r\n\r\n  ${LIVE_WORDS}`
   const signedOut = '    Not logged in \u00b7 Run /login'
   const start = (paint: string | string[], gap?: number) => runFlow({ first: 'paint', paint, gap })
-  const copied = (paint: string) => runFlow({ login: REC_LOGIN, first: 'recorded', redraw: { 4: '\u001b[2J' + paint } })
   const healthy = await Promise.all([
     start(chatAbove([words]) + footer),
     // the footer 0.5 and 2 s after the chat
@@ -2006,36 +1903,13 @@ test('a signed in session whose old chat says "Not logged in" is live, at any st
     start(chatAbove([words]) + '\r\n  Connecting'),
   ])
   healthy.forEach((run, i) => assert.deepEqual(told(run), ['live', '', ''], `healthy ${i}`))
-  assert.deepEqual(told(await copied(chatAbove([words]) + footer)), answeredRun)
   const out = await Promise.all([
     start(chatAbove(['> hello']) + footer + signedOut),
     start([chatAbove(['> hello']) + footer, signedOut], 2),
     start(chatAbove([words]) + footer + signedOut),
     start('  Connecting\r\n' + signedOut),
-    copied(chatAbove(['> hello']) + footer + signedOut),
   ])
   out.forEach((run, i) => assert.equal(run.outcome, 'live-but-not-signed-in', `signed out ${i}`))
-})
-
-test('account flow: a frame that comes in pieces, with a pause over a second in it, is the whole frame: answered, the old chat in its first piece deciding nothing', async () => {
-  if (!tclBin) return requireExpect()
-  const rec = recording()
-  const chat = ['> is it connecting now?']
-  const account = chatAbove(chat).length + rec.account.indexOf('Exit')
-  const confirm = chatAbove(chat) + rec.confirmPaint
-  const options = confirm.indexOf('Continue\u001b[K')
-  assert.ok(options > 0)
-  const runs = await Promise.all([
-    runFlow({ login: REC_LOGIN, first: 'recorded', cut: rec.account.indexOf('Exit'), gap: 1.4 }),
-    runFlow({ login: REC_LOGIN, first: 'recorded', chat, cut: account, gap: 1.4 }),
-    runFlow({ login: REC_LOGIN, first: 'recorded', chat, redraw: { 2: [confirm.slice(0, options), confirm.slice(options)] } }),
-    // after Copy, the account screen once more and only then the confirm screen
-    runFlow({ login: REC_LOGIN, first: 'recorded', chat, redraw: { 2: [chatAbove(chat) + rec.account + rec.downs.join(''), confirm] } }),
-  ])
-  runs.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], [...answeredRun, ['Copy', 'Continue']], String(i)))
-  // a refused screen painted again while its refusal is settled: its first piece holds only the old chat
-  const again = await runFlow({ login: 'owner-c@example.com', first: 'paint', paint: [rec.account, '\u001b[H\u001b[J> is it connecting now?', rec.account], paintAt: [0, 2.5, 2.8] })
-  assert.deepEqual([again.outcome, again.why, again.keys], ['gate-unreadable:account', 'gate-refused:account', ''])
 })
 
 test('a claude that ends right after a word of a live session, or while a screen settles, is an exit with its words, never a live session and never a script error', async () => {
@@ -2066,426 +1940,35 @@ test('account flow: a live session that quotes the screen is live and gets nothi
   for (const run of runs) assert.deepEqual([...told(run), run.pressed], ['live', '', '', []])
 })
 
-test('account flow: one arrow at a time: however late the repaint (1.5, 3 and 5 s a key), the Enter lands on Copy and on Continue, never on another row', async () => {
+test('account flow: every marker, width and login stays untouched on unattended launches', async () => {
   if (!tclBin) return requireExpect()
-  const lags = [0.4, 1.05, 1.5, 3, 5, 12, [0.2, 1.5, 0.3], [1.5, 0.2, 1.4], [2.9, 1.1, 4]]
-  const runs = await Promise.all(lags.map((lag) => runFlow({ login: LOGIN, lag })))
-  runs.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], [...answeredRun, [COPY_B, 'Continue']], `lag ${lags[i]}`))
-  // from the last row, where one Up too many would reach Change login
-  const below = await Promise.all([1.5, 5].map((lag) => runFlow({ login: LOGIN, lag, startSel: 3 })))
-  for (const run of below) assert.deepEqual([...told(run), run.pressed], ['live', 'account copy', U + E + U + E, [COPY_B, 'Continue']])
-  // and on the recorded bytes
-  const recorded = await Promise.all([1.5, 5].map((lag) => runFlow({ login: REC_LOGIN, first: 'recorded', lag, chat: ['> is it connecting now?'] })))
-  for (const run of recorded) assert.deepEqual([...told(run), run.pressed], [...answeredRun, ['Copy', 'Continue']])
-})
-
-test('account flow: an arrow the screen never shows is not sent again and gets no Enter: one key, then a named stop, on either screen', async () => {
-  if (!tclBin) return requireExpect()
-  const [account, copy, tooLate] = await Promise.all([runFlow({ login: LOGIN, arrows: 'none' }), runFlow({ login: LOGIN, arrows: 'account' }), runFlow({ login: LOGIN, lag: 40 })])
-  // answered lists only what an Enter went to
-  assert.deepEqual([account.outcome, account.why, account.answered, account.keys, account.pressed], ['gate-unreadable:account', 'gate-selection-stuck:account', '', D, []])
-  assert.deepEqual([copy.outcome, copy.why, copy.answered, copy.keys, copy.pressed], ['gate-unreadable:copy', 'gate-selection-stuck:copy', 'account', D + D + E + U, [COPY_B]])
-  assert.deepEqual([tooLate.outcome, tooLate.why, tooLate.answered, tooLate.keys, tooLate.pressed], ['gate-unreadable:account', 'gate-selection-stuck:account', '', D, []])
-})
-
-test('account flow: the login is checked again after every arrow: a screen that names another one by then gets no second arrow and no Enter', async () => {
-  if (!tclBin) return requireExpect()
-  const rec = recording()
-  const other = rec.account.split(REC_LOGIN).join('owner-c-long@example.com') + rec.downs[0]
-  const run = await runFlow({ login: REC_LOGIN, first: 'recorded', redraw: { 0: other } })
-  assert.deepEqual([run.outcome, run.why, run.answered, run.keys, run.pressed], ['gate-unreadable:account', 'gate-selection-stuck:account', '', D, []])
-})
-
-test('account flow: a screen that reaches the block in two reads, cut anywhere, inside a cursor move too, is read as one', async () => {
-  if (!tclBin) return requireExpect()
-  const { account } = recording()
-  const from = account.indexOf('Logged in as')
-  // every escape of the paint after the words the block wakes on, cut inside it, and a few cuts in words
-  const cuts = [...account.slice(from).matchAll(/\u001b\[[0-9;]*[A-Za-z]/g)].map((m) => from + m.index! + 1 + Math.floor(m[0].length / 2)).filter((_, i) => i % 3 === 0)
-  assert.ok(cuts.length >= 8, String(cuts.length))
-  const runs = await Promise.all(cuts.map((cut) => runFlow({ login: 'owner-c@example.com', first: 'paint', paint: [account.slice(0, cut), account.slice(cut)] })))
-  // read whole, this login's refusal names the screen whole
-  const whole = `This session belongs to another account Started as ${REC_OLD} Logged in as ${REC_LOGIN} Exit Claude Code Change login Copy to ${REC_LOGIN} and continue Continue, and don't ask again for ${REC_OLD} -> ${REC_LOGIN} enter to confirm esc to exit`
-  runs.forEach((run, i) => assert.equal(run.screen.replace('\u276f ', ''), whole, `cut at ${cuts[i]}`))
-  const mine = await Promise.all(cuts.slice(0, 4).map((cut) => runFlow({ login: REC_LOGIN, first: 'paint', paint: [account.slice(0, cut), account.slice(cut)] })))
-  for (const run of mine) assert.deepEqual([run.why, run.keys], ['gate-selection-stuck:account', D], 'planned, and its first arrow sent')
-})
-
-test('account flow: the screen naming the login this computer uses now gets Copy to it, then Continue, in a narrow window too, and goes live', async () => {
-  if (!tclBin) return requireExpect()
-  const [diff, full, onDontAsk, ...narrow] = await Promise.all([
-    runFlow({ login: LOGIN, mode: 'diff' }),
-    runFlow({ login: LOGIN, mode: 'full' }),
-    runFlow({ login: LOGIN, mode: 'diff', startSel: 3 }),
-    ...[60, 80, 100, 120].flatMap((cols) => [SHORT, LONG].map((logins) => runFlow({ login: logins[1], cols, started: logins[0], logged: logins[1] }))),
-  ])
-  for (const run of [diff!, full!]) assert.deepEqual([...told(run), run.pressed], [...answeredRun, [COPY_B, 'Continue']])
-  assert.deepEqual([...told(onDontAsk!), onDontAsk!.pressed], ['live', 'account copy', U + E + U + E, [COPY_B, 'Continue']])
-  narrow.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], [...answeredRun, [`Copy to ${[SHORT, LONG][i % 2]![1]} and continue`, 'Continue']]))
-})
-
-test('account flow: another login on this computer now, or none known, or the old words: not one key, and the screen is named and held', async () => {
-  if (!tclBin) return requireExpect()
-  const runs = await Promise.all([
-    runFlow({ login: 'owner-c@example.com' }),
-    runFlow({}),
-    runFlow({ login: LOGIN, logged: 'owner-c@example.com', copyTo: LOGIN }),
-    runFlow({ login: LOGIN, first: 'paint', paint: paintsFile()['account-gate']!.screen }),
-  ])
-  for (const run of runs) {
-    assert.deepEqual([run.outcome, run.why, run.answered, run.keys, run.pressed], ['gate-unreadable:account', 'gate-refused:account', '', '', []])
+  for (const cols of [60, 80, 120]) {
+    for (const at of [0, 1, 2, 3]) {
+      const run = await runFlow({ first: 'paint', login: LONG[1], paint: fullPaint(accountRows(cols, LONG[0]!, LONG[1]!, 'wrap', at)) })
+      assert.deepEqual([run.why, run.keys, run.screen], ['gate-refused:account', '', ''])
+    }
   }
-  assert.match(runs[0]!.screen, /^This session belongs to another account Started as owner-a@example\.com Logged in as owner-b@example\.com /)
-  assert.match(runs[3]!.screen, /^Started as another account /)
-})
-
-test('account flow: "your current account" gets Copy then Continue when HOAI chose the folder, however it repaints, late or after the channels warning; the stand in shows the captured words', async () => {
-  if (!tclBin) return requireExpect()
-  const current: Flow = { logged: CURRENT, saved: true }
-  const runs = await Promise.all([
-    runFlow(current),
-    // a login HOAI read from that folder changes nothing
-    runFlow({ ...current, login: LOGIN }),
-    runFlow({ ...current, mode: 'full' }),
-    runFlow({ ...current, lag: 1.5 }),
-    runFlow({ ...current, lag: 5 }),
-    runFlow({ ...current, cols: 60 }),
-    runFlow({ ...current, cols: 44 }),
-  ])
-  for (const run of runs) assert.deepEqual([...told(run), run.pressed], [...answeredRun, [`Copy to ${CURRENT} and continue`, 'Continue']])
-  // the marker stands on Copy already: no arrow, and the confirm screen still belongs to that row
-  for (const flow of [current, { login: LOGIN }]) {
-    const on = await runFlow({ ...flow, startSel: 2 })
-    assert.deepEqual([...told(on), on.pressed.length], ['live', 'account copy', E + U + E, 2])
+  for (const late of [0, 30]) {
+    const run = await runFlow({ first: 'channels', login: LOGIN, late })
+    assert.deepEqual([run.why, run.answered, run.pressed], ['gate-refused:account', 'channels', ['channels']])
   }
-  const [below, after] = await Promise.all([runFlow({ ...current, startSel: 1 }), runFlow({ ...current, first: 'channels', late: 30 })])
-  assert.deepEqual([...told(below), below.pressed], ['live', 'account copy', D + E + U + E, [`Copy to ${CURRENT} and continue`, 'Continue']])
-  assert.deepEqual([after.outcome, after.answered, after.pressed.slice(1)], ['live', 'channels account copy', [`Copy to ${CURRENT} and continue`, 'Continue']])
-  // the screen in two pieces, its footer in the second: no row can still come, so it is read and the
-  // marker moved (this stand in does not follow: no Enter)
-  const captured = currentForm()
-  const half = captured.indexOf('\r\u001b[2C\u001b[3B\u001b[38;5;248menter to confirm')
-  const pieces = await runFlow({ ...current, first: 'paint', paint: [captured.slice(0, half), captured.slice(half)], gap: 1.4 })
-  assert.deepEqual([pieces.why, pieces.keys, pieces.pressed], ['gate-selection-stuck:account', D, []])
-  // refused, it is named with its words: the captured ones
-  const shown = await runFlow({ logged: CURRENT })
-  const real = await runFlow({ first: 'paint', paint: captured.replace(REC_OLD, 'owner-a@example.com') })
-  assert.equal(shown.screen, real.screen)
-  assert.match(shown.screen, /^This session belongs to another account Started as owner-a@example\.com Logged in as your current account .*Exit Claude Code Change login Copy to your current account and continue enter to confirm esc to exit$/)
 })
 
-test('account flow: "your current account" on a folder HOAI did not choose gets not one key, login known or not, and is held as before', async () => {
+test('account flow: an account menu replacing a channel warning during settle vetoes its Enter', async () => {
   if (!tclBin) return requireExpect()
-  const runs = await Promise.all([runFlow({ logged: CURRENT }), runFlow({ logged: CURRENT, login: LOGIN }), runFlow({ logged: CURRENT, login: CURRENT }), runFlow({ logged: CURRENT, saved: true, again: true })])
-  for (const run of runs) assert.deepEqual([run.outcome, run.why, run.answered, run.keys, run.pressed], ['gate-unreadable:account', 'gate-refused:account', '', '', []])
+  const warning = paintsFile()['channels-2.1.341']!.screen
+  const run = await runFlow({ first: 'paint', paint: [warning, recording().account], gap: 0.5 })
+  assert.equal(run.keys, '')
+  assert.equal(run.why, 'gate-refused:account')
 })
-
-test('account flow: after Copy to "your current account", a confirm screen that names a login is refused, the known one too, and an arrow that does not show gets no Enter', async () => {
-  if (!tclBin) return requireExpect()
-  const current: Flow = { logged: CURRENT, saved: true, login: LOGIN }
-  const named = await Promise.all(['owner-c@example.com', LOGIN].map((confirmTo) => runFlow({ ...current, confirmTo })))
-  for (const run of named) assert.deepEqual([run.outcome, run.why, run.answered, run.keys, run.pressed], ['gate-unreadable:copy', 'gate-refused:copy', 'account', D + D + E, [`Copy to ${CURRENT} and continue`]])
-  // the other way round: Copy to the login, then a confirm screen with none on it
-  const none = await runFlow({ login: LOGIN, saved: true, confirmTo: CURRENT })
-  assert.deepEqual([none.why, none.answered, none.pressed], ['gate-refused:copy', 'account', [COPY_B]])
-  const [stuck, stuckLater] = await Promise.all([runFlow({ ...current, arrows: 'none' }), runFlow({ ...current, arrows: 'account' })])
-  assert.deepEqual([stuck.why, stuck.keys, stuck.pressed], ['gate-selection-stuck:account', D, []])
-  assert.deepEqual([stuckLater.why, stuckLater.keys, stuckLater.pressed], ['gate-selection-stuck:copy', D + D + E + U, [`Copy to ${CURRENT} and continue`]])
-})
-
-test('account flow: when the screen changes its form between two paints, the confirm screen must name the account of the row Enter went to', async () => {
-  if (!tclBin) return requireExpect()
-  const { account, downs } = recording()
-  const other = (at: number) => '\u001b[2J' + currentForm(at)
-  const back = '\u001b[2J' + account + downs.join('')
-  const start: Flow = { first: 'recorded', login: REC_LOGIN, saved: true }
-  const [changed, returned] = await Promise.all([
-    // Enter went to "your current account", and the confirm screen names the login
-    runFlow({ ...start, redraw: { 0: other(1), 1: other(2) } }),
-    // the form with the login is back before Enter: its confirm screen is the one that fits
-    runFlow({ ...start, redraw: { 0: other(1), 1: back } }),
-  ])
-  assert.deepEqual([changed.why, changed.answered, changed.keys, changed.pressed], ['gate-refused:copy', 'account', D + D + E, ['Copy']])
-  assert.deepEqual([returned.outcome, returned.answered, returned.keys, returned.pressed], ['live', 'account copy', D + D + E + U + E, ['Copy', 'Continue']])
-})
-
-test('account flow: a confirm screen naming another login is refused after Copy, named as it shows; one the block did not lead to gets nothing', async () => {
-  if (!tclBin) return requireExpect()
-  const [other, alone] = await Promise.all([runFlow({ login: LOGIN, confirmTo: 'owner-c@example.com' }), runFlow({ login: LOGIN, first: 'copy' })])
-  assert.deepEqual([other.outcome, other.why, other.answered, other.keys, other.pressed], ['gate-unreadable:copy', 'gate-refused:copy', 'account', D + D + E, [COPY_B]])
-  assert.match(other.screen, /^Copy this session to owner-c@example\.com\? Continuing this conversation /)
-  assert.deepEqual([alone.outcome, alone.why, alone.answered, alone.keys, alone.pressed], ['gate-unreadable:unknown', 'gate-unrecognised', '', '', []])
-})
-
-test('account flow: another start up screen after Copy is refused as the confirm screen, on the first launch, so no next launch chooses Copy again', async () => {
-  if (!tclBin) return requireExpect()
-  const reworded = recording().confirmPaint.replace('Copy this session to', 'Copy this chat to')
-  const run = await runFlow({ login: REC_LOGIN, first: 'recorded', redraw: { 2: reworded } })
-  assert.deepEqual([run.outcome, run.why, run.answered, run.keys, run.pressed], ['gate-unreadable:copy', 'gate-refused:copy', 'account', D + D + E, ['Copy']])
-  assert.match(run.screen, /Copy this chat to owner-b-long@example\.com\? Continuing this conversation .* Go Back /)
-})
-
-// Made up words: every recording goes from Copy straight to the confirm screen.
-const BUSY = '\u001b[H\u001b[J  Copying this session...'
-const COPY_HELD = ['gate-unreadable:copy', 'gate-refused:copy', 'account', D + D + E, ['Copy']]
-/** The same words, the old chat above them left as it stands. */
-const BUSY_BELOW = '\u001b[17;1H\u001b[J  Copying this session...'
-const MENU = '\u001b[H\u001b[J  Pick one\r\n\r\n  \u276f 1. This\r\n    2. That'
-/** Claude Code's message box as captured (model-effort-cli319.test.ts), over a footer line; `hint`: its dim words. */
-const LINE = '\u2500'.repeat(120)
-/** The line that tops a question of Claude Code's, as recorded. */
-const EDGE = '\u2594'.repeat(120)
-const boxed = (footer: string, hint = '') => `${LINE}\r\n\u276f\u00a0${hint}\r\n${LINE}\r\n\r\n  ${footer}`
-const HINT = 'Try "write a test for <filepath>"'
-const OTHER_FOOTER = 'auto-run on (shift+tab to cycle)'
-const ended = (run: FlowRun) => [run.outcome, run.why, run.answered, run.keys, run.pressed]
-
-test('account flow: other words after Copy end nothing: a confirm screen far behind them is answered, with the service and in a terminal', async () => {
-  if (!tclBin) return requireExpect()
-  const { confirmPaint } = recording()
-  const start: Flow = { login: REC_LOGIN, first: 'recorded' }
-  const behind = (redrawGap: number, words: string = BUSY): Flow => ({ ...start, redraw: { 2: [words, confirmPaint] }, redrawGap })
-  const runs = await Promise.all([
-    ...[5, 11, 15, 25, 60, 70].map((gap) => runFlow(behind(gap))),
-    ...[15, 60].map((gap) => runFlow({ ...behind(gap), wait: false })),
-    // the words go on and on before it, or sound like a session that connects
-    runFlow({ ...start, redraw: { 2: [...Array.from({ length: 8 }, (_, i) => `${BUSY} ${i}`), confirmPaint] }, redrawGap: 5 }),
-    ...[5, 25].map((gap) => runFlow(behind(gap, BUSY.replace('Copying this session', 'Connecting to your account')))),
-    // painted over the words cell by cell: what already stands there is not sent again
-    ...[5, 25, 80].map((gap) => runFlow({ login: LOGIN, busy: gap < 80 ? 'Copying this session...' : '', busyFor: gap })),
-    // its frame comes in two pieces over the standing question, the first one half of its heading
-    ...[1.5, 3].map((redrawGap) => runFlow({ ...start, redraw: { 2: ['\u001b[30;1H  Copying this session...', '\u001b[30;1H\u001b[K' + confirmPaint.slice(0, 160), confirmPaint.slice(160)] }, redrawGap })),
-    // a question nobody knows stands there first, then gives way to it or to more words
-    ...[4.5, 20].map((gap) => runFlow(behind(gap, MENU))),
-    runFlow({ ...start, redraw: { 2: [MENU, BUSY.replace('Copying this session', 'Connecting to your account'), confirmPaint] }, redrawGap: 10 }),
-    // the account screen came after the block's own wait, or Copy drew nothing at all for long
-    runFlow({ ...behind(25), at: 75 }),
-    ...[75, 80, 110].map((gap) => runFlow(behind(gap, '\u001b[H'))),
-    runFlow({ ...start, redraw: { 2: ['\u001b[H', '\u001b[H', BUSY.replace('Copying this session', 'Connecting to your account'), confirmPaint] }, redrawGap: 40 }),
-    // Copy only takes the question off the old chat, and nothing else comes for long
-    runFlow({ ...start, chat: ['> one', 'two'], redraw: { 2: ['\u001b[H\u001b[J' + chatAbove(['> one', 'two']), confirmPaint] }, redrawGap: 100 }),
-    // the footer's words inside a row are no footer, the heading's no heading, a drawn bar is words
-    ...[', it has bypass permissions on', `: Copy this session to the new account`, ` ${LINE.slice(100)} 40%`].map((more) => runFlow(behind(25, BUSY.replace('...', more)))),
-    runFlow(behind(25, '\u001b[H\u001b[J  Copy this session now')),
-    runFlow(behind(25, `\u001b[H\u001b[J  Copy this session to the other folder\r\n${EDGE}\r\n  Copying this session...`)),
-    // its heading stood in the old chat, which makes room for it
-    runFlow({ ...start, chat: [`Copy this session to ${REC_LOGIN}?`], redraw: { 2: '\u001b[1;1H\u001b[2K' + confirmPaint } }),
-    // whatever the old chat above it says, left as it stands or painted again
-    ...['an experimental idea', 'it says bypass permissions on here', 'Copy this session to the other folder', 'Select login method: one', '\u276f 1. fix it'].flatMap((line) => [
-      runFlow({ ...start, chat: [line], redraw: { 2: [BUSY_BELOW, confirmPaint] }, redrawGap: 25 }),
-      runFlow({ ...start, chat: [line], redraw: { 2: [chatAbove([line]) + BUSY_BELOW, chatAbove([line]) + confirmPaint] }, redrawGap: 25 }),
-    ]),
-  ])
-  runs.forEach((run, i) => assert.deepEqual([...told(run), run.pressed.at(-1)], [...answeredRun, 'Continue'], String(i)))
-})
-
-test('account flow: after Copy a launch ends live or with a name, held at once, so the owner is told and no next launch picks Copy again', async () => {
-  if (!tclBin) return requireExpect()
-  const { account, confirmPaint, up } = recording()
-  const start: Flow = { login: REC_LOGIN, first: 'recorded' }
-  const held = await Promise.all([
-    // the words just stay, with the service and in a terminal, or come when nobody expects any more
-    runFlow({ ...start, redraw: { 2: BUSY } }),
-    runFlow({ ...start, redraw: { 2: BUSY }, at: 75 }),
-    ...[80, 110].map((redrawGap) => runFlow({ ...start, redraw: { 2: ['\u001b[H', BUSY] }, redrawGap })),
-    runFlow({ ...start, redraw: { 2: Array.from({ length: 300 }, (_, i) => `${BUSY} ${i}`) }, redrawGap: 0.5 }),
-    // another login, a screen nobody knows, the confirm screen in other words
-    runFlow({ ...start, redraw: { 2: [BUSY, confirmPaint.replace(REC_LOGIN, 'owner-c@example.com')] }, redrawGap: 25 }),
-    ...[5, 25].map((redrawGap) => runFlow({ ...start, redraw: { 2: [BUSY, MENU] }, redrawGap })),
-    ...[5, 25].map((redrawGap) => runFlow({ ...start, redraw: { 2: [BUSY, confirmPaint.replace('Copy this session to', 'Copy this chat to')] }, redrawGap })),
-    // one that asks for Enter, long after Copy; the confirm screen when nobody waits for it any more
-    runFlow({ ...start, redraw: { 2: ['\u001b[H', '\u001b[H\u001b[J  Press Enter to continue'] }, redrawGap: 80 }),
-    runFlow({ ...start, redraw: { 2: [BUSY, confirmPaint] }, redrawGap: 80 }),
-    // an empty quote in the old chat is no message box, nor a live word in a chat row that comes into view
-    ...['>', '\u276f'].map((line) => runFlow({ ...start, chat: ['> Hi,', line], redraw: { 2: BUSY_BELOW } })),
-    ...[false, true].map((bytes) => runFlow({ ...start, bytes, redraw: { 2: `\u001b[H\u001b[J  bypass permissions on, it said\r\n${EDGE}\r\n  Copying this session...` } })),
-    // nor is a box that stood in the old chat before, or comes into view over a question's top line
-    runFlow({ ...start, chat: [LINE, '> a quote', LINE], redraw: { 2: BUSY_BELOW } }),
-    runFlow({ ...start, redraw: { 2: `\u001b[H\u001b[J${[LINE, '> a quote', LINE, EDGE].join('\r\n')}\r\n  Copying this session...` } }),
-    // nor a list of choices between two lines, nor a message of the old chat with a line far above and below it
-    ...['\u276f 1. This\r\n  2. That', '\u276f Continue\r\n  Go Back'].map((choices) => runFlow({ ...start, redraw: { 2: `\u001b[H\u001b[J${LINE}\r\n${choices}\r\n${LINE}` } })),
-    runFlow({ ...start, chat: [LINE, '\u276f and the other one?', 'It fails too.'], redraw: { 2: `\u001b[17;1H\u001b[J${LINE}\r\n  Copying this session...` } }),
-    // the old chat quotes the question's heading, or held these very words; they stand in the question itself
-    runFlow({ ...start, chat: ['This session belongs to another account'], redraw: { 2: `\u001b[17;1H\u001b[J${EDGE}\r\n  Copy this chat to X?\r\n\r\n    Continue\r\n  \u276f Go Back\r\n\r\n  enter to confirm` } }),
-    runFlow({ ...start, chat: ['Copying this session...'], redraw: { 2: BUSY_BELOW } }),
-    runFlow({ ...start, redraw: { 2: '\u001b[25;1H\u001b[2K  Copying this session...' } }),
-    // a row that only begins like the sign in screen, and a heading of the confirm screen that stays alone
-    runFlow({ ...start, redraw: { 2: '\u001b[H\u001b[J  Select login method: one of two' } }),
-    runFlow({ ...start, redraw: { 2: ['\u001b[H', `\u001b[H\u001b[J  Copy this session to ${REC_LOGIN}?`] }, redrawGap: 110 }),
-  ])
-  held.forEach((run, i) => assert.deepEqual(ended(run), COPY_HELD, String(i)))
-  assert.match(held[0]!.screen, /^Copying this session\.\.\.$/)
-  for (const i of [1, 2, 3]) assert.equal(held[i]!.screen, 'Copying this session...', String(i))
-  assert.match(held[6]!.screen, /Pick one .*1\. This 2\. That/)
-  const bar = await runFlow({ ...start, redraw: { 2: `\u001b[H\u001b[J  Copying ${LINE.slice(100)} 40%` } })
-  assert.deepEqual([...ended(bar), bar.screen], [...COPY_HELD, 'Copying 40%'])
-  const over = await runFlow({ ...start, redraw: { 2: `\u001b[H\u001b[J  > a private word\r\n${EDGE}\r\n  Copying this session...` } })
-  assert.deepEqual([...ended(over), over.screen], [...COPY_HELD, 'Copying this session...'])
-  const alone = await runFlow({ ...start, redraw: { 2: BUSY }, wait: false })
-  assert.deepEqual([alone.outcome, ...ended(alone).slice(2)], ['gate-refused:copy', ...COPY_HELD.slice(2)])
-  // what stood there before Copy is not in the status line
-  const chat = ['> a private word', 'and one more']
-  const said = await runFlow({ ...start, chat, redraw: { 2: chatAbove(chat) + '\u001b[17;1H\u001b[J  Copying this session...' } })
-  assert.deepEqual([...ended(said), said.screen], [...COPY_HELD, 'Copying this session...'])
-  const login = chatAbove(chat) + '\u001b[17;1H\u001b[J  Select login method:\r\n\r\n  \u276f 1. One\r\n    2. Two'
-  const twice = await runFlow({ ...start, chat, redraw: { 2: [login, login] } })
-  assert.deepEqual([twice.why, twice.screen], ['gate-refused:login', 'Select login method: 1. One 2. Two'])
-  // claude itself ends meanwhile
-  const gone = await Promise.all([undefined, false].map((wait) => runFlow({ ...start, redraw: { 2: BUSY }, exitAt: 30, wait })))
-  for (const run of gone) assert.deepEqual([run.outcome, run.pressed], ['exited-during-startup', ['Copy']])
-  // signed out, first run setup: named as that, whenever it comes
-  const setup = await Promise.all([0.5, 5, 25, 110].flatMap((redrawGap) => [
-    runFlow({ ...start, redraw: { 2: ['\u001b[H', '\u001b[H\u001b[J  Select login method:\r\n\r\n  \u276f 1. One\r\n    2. Two'] }, redrawGap }),
-    runFlow({ ...start, redraw: { 2: ['\u001b[H', '\u001b[H\u001b[J  Choose the text style that looks best\r\n\r\n  \u276f 1. One'] }, redrawGap }),
-  ]))
-  setup.forEach((run, i) => assert.deepEqual([run.why, run.pressed], [i % 2 ? 'gate-refused:theme' : 'gate-refused:login', ['Copy']], String(i)))
-  // the question itself is back, or never went, or nothing came in its place: the key did nothing
-  const back = await Promise.all([runFlow({ ...start, redraw: { 2: [BUSY, '\u001b[H\u001b[J' + account] }, redrawGap: 25 }), runFlow({ ...start, redraw: { 2: '\u001b[H' } }), runFlow({ ...start, chat: ['> one', 'two'], redraw: { 2: '\u001b[H\u001b[J' + chatAbove(['> one', 'two']) } })])
-  back.forEach((run, i) => assert.deepEqual([run.outcome, run.why, run.pressed], ['gate-unreadable:account', 'key-ignored:account', ['Copy']], String(i)))
-  const ignored = await runFlow({ ...start, redraw: { 2: [BUSY, confirmPaint], 3: up, 4: '\u001b[H' }, redrawGap: 25 })
-  assert.deepEqual([ignored.outcome, ignored.why, ignored.answered], ['gate-unreadable:copy', 'key-ignored:copy', 'account copy'])
-})
-
-test('account flow: a session that comes up after Copy without the confirm screen is kept, by its footer row or by its message box', async () => {
-  if (!tclBin) return requireExpect()
-  const { confirmPaint } = recording()
-  const start: Flow = { login: REC_LOGIN, first: 'recorded' }
-  const session = (footer: string, hint = '') => '\u001b[H\u001b[J' + boxed(footer, hint)
-  // only the rows of the session are written, over whatever stands there
-  const over = (footer: string) => '\u001b[H' + boxed(footer).split('\r\n').map((row) => '\u001b[2K' + row).join('\r\n')
-  // one letter of the footer stands there already, so it is not sent again
-  const holed = [BUSY + '\u001b[3;23Hs', '\u001b[H\u001b[K  a line of it\u001b[3;3H\u23f5\u23f5 bypass permission\u001b[1C on (shift+tab to cycle)']
-  const signedOut = '  Not logged in \u00b7 Please run /login'
-  const runs = await Promise.all([
-    ...[5, 25].map((redrawGap) => runFlow({ ...start, redraw: { 2: [BUSY, session(LIVE_WORDS)] }, redrawGap })),
-    ...[5, 25].map((redrawGap) => runFlow({ ...start, redraw: { 2: holed }, redrawGap })),
-    // after the words were refused, while the service still waits
-    ...[LIVE_WORDS, OTHER_FOOTER].map((footer) => runFlow({ ...start, redraw: { 2: [BUSY, over(footer)] }, redrawGap: 100 })),
-    // another footer, with the box empty or with its hint, status rows under it, or hoai's own line over the box's lower one
-    ...[5, 25, 110].map((redrawGap) => runFlow({ ...start, redraw: { 2: ['\u001b[H', session(OTHER_FOOTER)] }, redrawGap })),
-    ...[5, 110].map((redrawGap) => runFlow({ ...start, redraw: { 2: ['\u001b[H', session(OTHER_FOOTER, HINT)] }, redrawGap })),
-    runFlow({ ...start, redraw: { 2: session(OTHER_FOOTER, HINT) }, wait: false }),
-    runFlow({ ...start, redraw: { 2: session(OTHER_FOOTER) + Array.from({ length: 6 }, (_, i) => `\r\n  status ${i}`).join('') } }),
-    runFlow({ ...start, redraw: { 2: session(OTHER_FOOTER).replace(`\r\n${LINE}`, `\r\n[hoai] launch: ${LINE.slice(40)}`) } }),
-    // it paints without a quiet second, from the start or shortly before the wait is over
-    runFlow({ ...start, redraw: { 2: Array.from({ length: 300 }, (_, i) => `\u001b[H\u001b[J  ${i}\r\n  ${LIVE_WORDS}`) }, redrawGap: 0.5, wait: false, exitAt: 60 }),
-    runFlow({ ...start, redraw: { 2: [...Array(148).fill('\u001b[H'), session(LIVE_WORDS, 'fix it'), ...Array.from({ length: 60 }, (_, i) => `\u001b[20;1H\u001b[2K  Working ${i}`)] }, redrawGap: 0.5 }),
-    // what is read is not decoded
-    runFlow({ ...start, bytes: true, redraw: { 2: session(OTHER_FOOTER, HINT) } }),
-    // the old chat says that the computer was signed out: that is not about this session
-    runFlow({ ...start, chat: [signedOut], redraw: { 2: '\u001b[H\u001b[J' + chatAbove([signedOut]) + '\r\n  ' + LIVE_WORDS } }),
-    ...[LIVE_WORDS, OTHER_FOOTER].map((footer) => runFlow({ ...start, chat: [signedOut], redraw: { 2: [BUSY_BELOW, '\u001b[H\u001b[J' + chatAbove([signedOut]) + '\r\n' + boxed(footer)] }, redrawGap: 25 })),
-    // nor when a line, a message or a whole box stands in the old chat above the real box
-    ...[[LINE, '\u276f hi there', signedOut], [LINE, '> x', LINE, signedOut]].flatMap((chat) => [LIVE_WORDS, OTHER_FOOTER].map((footer) =>
-      runFlow({ ...start, chat, redraw: { 2: '\u001b[H\u001b[J' + chatAbove(chat) + '\r\n' + boxed(footer, HINT) } }))),
-    // and the real box is seen when such a chat is gone
-    runFlow({ ...start, chat: ['Done.', LINE, '> the note says this', LINE, 'Bye.'], redraw: { 2: session(OTHER_FOOTER, HINT) } }),
-  ])
-  runs.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['live', 'account', D + D + E, ['Copy']], String(i)))
-  // after Continue, words are a session as before
-  const reworded = await Promise.all([undefined, 75].map((at) => runFlow({ ...start, ...(at ? { at } : {}), redraw: { 2: [BUSY, confirmPaint], 4: '\u001b[H\u001b[J  shift+tab to cycle' }, redrawGap: 25 })))
-  reworded.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['no-live-marker', 'account copy', D + D + E + U + E, ['Copy', 'Continue']], String(i)))
-  const out = await Promise.all([LIVE_WORDS, OTHER_FOOTER].map((footer) => runFlow({ ...start, redraw: { 2: session(footer + ' Not logged in') } })))
-  for (const run of out) assert.deepEqual([run.outcome, run.pressed], ['live-but-not-signed-in', ['Copy']])
-})
-
-test('account flow: Continue that the screen does not follow is no copy: the confirm screen still up is named, whether claude repaints its rows or nothing', async () => {
-  if (!tclBin) return requireExpect()
-  const { up } = recording()
-  const ignored = ['gate-unreadable:copy', 'key-ignored:copy', 'account copy', D + D + E + U + E]
-  const runs = await Promise.all([
-    runFlow({ login: REC_LOGIN, first: 'recorded', redraw: { 4: up } }),
-    runFlow({ login: REC_LOGIN, first: 'recorded', redraw: { 4: '\u001b[H' } }),
-    // and when the first screen came after the block's own wait
-    runFlow({ login: REC_LOGIN, first: 'recorded', at: 75, redraw: { 4: '\u001b[H' } }),
-    // or a window that only goes blank
-    runFlow({ login: REC_LOGIN, first: 'recorded', redraw: { 4: '\u001b[2J\u001b[H' } }),
-    runFlow({ login: REC_LOGIN, first: 'recorded', at: 75, redraw: { 4: '\u001b[2J\u001b[H' } }),
-  ])
-  runs.forEach((run, i) => assert.deepEqual([run.outcome, run.why, run.answered, run.keys], ignored, String(i)))
-})
-
-test('account flow: the status line tells a copy from none: Copy that goes straight to the live session names account alone, and a late footer keeps both answers', async () => {
-  if (!tclBin) return requireExpect()
-  const [straight, late] = await Promise.all([runFlow({ login: LOGIN, confirmTo: '' }), runFlow({ login: LOGIN, liveWords: 'shift+tab to cycle' })])
-  assert.deepEqual([...told(straight), straight.pressed], ['live', 'account', D + D + E, [COPY_B]])
-  assert.deepEqual([...told(late), late.pressed], ['no-live-marker', 'account copy', D + D + E + U + E, [COPY_B, 'Continue']])
-})
-
-test('account flow: an account screen painted after the block stopped waiting (a slow resume after a reboot) gets the same rule in the supervised wait', async () => {
-  if (!tclBin) return requireExpect()
-  const [mine, slow, other] = await Promise.all([
-    runFlow({ login: LOGIN, first: 'channels', late: 30 }),
-    runFlow({ login: LOGIN, first: 'channels', late: 30, lag: 1.5 }),
-    runFlow({ login: 'owner-c@example.com', first: 'channels', late: 30 }),
-  ])
-  // the old chat above it decides nothing there either, its frame in two reads
-  const chat = ['> is it connecting now?']
-  const late = await runFlow({ login: REC_LOGIN, first: 'recorded', at: 75, chat, cut: chatAbove(chat).length + 40 })
-  assert.deepEqual([...told(late), late.pressed], [...answeredRun, ['Copy', 'Continue']])
-  for (const run of [mine, slow]) {
-    assert.equal(run.pressed[0], 'channels')
-    assert.equal(run.outcome, 'live')
-    assert.equal(run.answered, 'channels account copy')
-    assert.ok(run.keys.endsWith(D + D + E + U + E), run.keys)
-    assert.deepEqual(run.pressed.slice(1), [COPY_B, 'Continue'])
-  }
-  assert.deepEqual([other.outcome, other.why, other.answered, other.pressed], ['gate-unreadable:account', 'gate-refused:account', 'channels', ['channels']])
-})
-
-// -- the account screen under a real expect: the keys that go out ------------------------------
 
 const DOWN = '1b5b42'
-const UP = '1b5b41'
-
-test('account rule: the account screen naming the login this computer uses now gets Copy to that login, then Continue on the confirm screen, and the session goes live', SLOW, async () => {
+test('real expect leaves account, saved account, replay and confirmation prompts untouched', SLOW, async () => {
   if (!expectBin) return requireExpect()
-  const [fromExit, fromDontAsk] = await Promise.all([runBlock('account-copy', { login: LOGIN }), runBlock('account-on-dontask', { login: LOGIN })])
-  // the marker starts on Exit Claude Code: Down, Down, Enter; then Up to Continue, Enter
-  assert.deepEqual([fromExit.outcome, fromExit.answered, fromExit.keys], ['live', 'account copy', DOWN + DOWN + ENTER + UP + ENTER])
-  // the marker starts on "don't ask again", below Copy: Up, never Enter there
-  assert.deepEqual([fromDontAsk.outcome, fromDontAsk.answered, fromDontAsk.keys], ['live', 'account copy', UP + ENTER + UP + ENTER])
-})
-
-test('account rule: another login on this computer now, or none known, gets NOT ONE key, and the screen is refused with its words', SLOW, async () => {
-  if (!expectBin) return requireExpect()
-  const [other, none] = await Promise.all([runBlock('account-copy', { login: 'owner-c@example.com' }), runBlock('account-copy')])
-  for (const run of [other, none]) {
-    assert.equal(run.outcome, 'gate-refused:account')
-    assert.equal(run.answered, '')
-    assert.equal(run.keys, NOTHING)
-    assert.match(run.screen, /This session belongs to another account Started as owner-a@example\.com Logged in as owner-b@example\.com /)
+  for (const mode of ['account-copy', 'account-on-dontask', 'account-current', 'replay:50', 'copy']) {
+    const run = await runBlock(mode, { login: mode.startsWith('replay') ? REC_LOGIN : LOGIN, saved: true })
+    assert.deepEqual([run.outcome, run.answered, run.keys, run.screen], [mode === 'copy' ? 'gate-refused:copy' : 'gate-refused:account', '', NOTHING, ''], mode)
   }
-})
-
-test('account rule: "your current account" gets Copy, then Continue, when HOAI chose the folder, and NOT ONE key when it did not', SLOW, async () => {
-  if (!expectBin) return requireExpect()
-  const [chosen, not] = await Promise.all([runBlock('account-current', { saved: true }), runBlock('account-current', { login: LOGIN })])
-  assert.deepEqual([chosen.outcome, chosen.answered, chosen.keys], ['live', 'account copy', DOWN + DOWN + ENTER + UP + ENTER])
-  assert.deepEqual([not.outcome, not.answered, not.keys], ['gate-refused:account', '', NOTHING])
-  assert.match(not.screen, /Logged in as your current account /)
-})
-
-test('account rule: a confirm screen the block did not lead to gets nothing, and one naming another login is refused after the account keys', SLOW, async () => {
-  if (!expectBin) return requireExpect()
-  const [alone, other] = await Promise.all([runBlock('copy', { login: LOGIN }), runBlock('account-copy-other', { login: LOGIN })])
-  assert.deepEqual([alone.outcome, alone.answered, alone.keys], ['gate-unrecognised', '', NOTHING])
-  assert.deepEqual([other.outcome, other.answered, other.keys], ['gate-refused:copy', 'account', DOWN + DOWN + ENTER])
-  assert.match(other.screen, /Copy this session to owner-c@example\.com\? /)
-})
-
-test('account rule: on the recorded paint, an arrow the screen never shows is not sent again and gets no Enter: it stops named', SLOW, async () => {
-  if (!expectBin) return requireExpect()
-  // The recorded paint's simulator writes nothing after an arrow, so the marker is never read a row
-  // further: one arrow (which chooses nothing), then gate-selection-stuck, and no Enter.
-  const run = await runBlock('paint:account-2.1.352', { login: REC_LOGIN })
-  assert.deepEqual([run.outcome, run.answered, run.keys], ['gate-selection-stuck:account', '', DOWN])
-})
-
-test('account rule: the recording, old chat above it, gets Copy then Continue and goes live, with repaints 1.5 s late too', SLOW, async () => {
-  if (!expectBin) return requireExpect()
-  const runs = await Promise.all([runBlock('replay:50', { login: REC_LOGIN }), runBlock('replay:1500', { login: REC_LOGIN })])
-  for (const run of runs) assert.deepEqual([run.outcome, run.answered, run.keys], ['live', 'account copy', DOWN + DOWN + ENTER + UP + ENTER])
 })
 
 // -- Claude Code 2.1.353's trust screen and its signed out notice, as recorded ------------------------

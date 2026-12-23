@@ -380,6 +380,10 @@ test('a failed screen read or temporarily unreadable stop cannot cause another o
   switched(c)
   await c.pass()
   const key = c.stop().key
+  c.claude.screen = () => `${CHAT}\nThis session belongs to another account`
+  await c.pass()
+  assert.equal(c.stop().key, key, 'an old message box above a partial redraw is not a recovery')
+  c.claude.screen = () => accountScreen()
   await c.pass({ exec: async () => ({ code: 1, stdout: '' }) })
   assert.equal(c.stop().key, key)
   const read = c.fs.readFile
@@ -409,14 +413,15 @@ for (const start of ['account', 'legacy', 'confirm'] as const) {
         id: 200, chatId: 12, sender: 'assistant', text: posts[0]!.text, answeredAt: new Date(c.clock.now()).toISOString(),
         humanPrincipal: true, answerPayload: { answeredByUserId: '7', callbackData: posts[0]!.callbackData },
       } : null,
-      copy: async key => { assert.equal((await c.copy(key)).outcome, 'answered') },
+      findCard: async () => null, notify: async () => assert.fail(),
+      copy: key => c.copy(key),
     })
     for (let i = 0; i < 3; i++) {
       await c.pass()
       await card.tick()
     }
     assert.equal(posts.length, 1)
-    assert.ok(posts[0]!.text.includes(LOGIN_B))
+    assert.doesNotMatch(posts[0]!.text, /@|owner-b/)
     assert.deepEqual(c.keyOrder, [])
     tapped = true
     await c.clock.sleep(MIN)
@@ -455,8 +460,8 @@ for (const platform of ['linux', 'darwin', 'win32'] as const) {
     const answer = c.answer()
     assert.equal(answer.outcome, 'answered')
     assert.ok(Date.parse(answer.answeredAt) > 0)
-    await c.pass() // the sweep observes the live session and clears this stop
     assert.equal(c.stop(), null)
+    await c.pass() // update the login baseline after live recovery
     const before = c.looks()
     for (let i = 0; i < 30; i++) assert.deepEqual(await c.pass(), { agents: [] }, 'it is on the new login now: no reason to look')
     assert.equal(c.looks(), before)
@@ -565,7 +570,7 @@ for (const platform of ['linux', 'darwin', 'win32'] as const) {
   })
 }
 
-test('one walk per console: while hoai walks this agent\'s console at a start the Helper presses nothing and makes no try, and walks it next round', async () => {
+test('one walk per console: while an earlier walk holds the console the Helper presses nothing and makes no try', async () => {
   for (const platform of ['linux', 'darwin', 'win32'] as const) {
     const c = computer({ platform, claude: { start: 'account', windows: platform === 'win32' } })
     await c.settle()
@@ -790,6 +795,7 @@ test('a live recovery during the walk retires the stop before a same-PID recurre
     dir: c.at('.bgos-agent', '912'), fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12',
     agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, log: () => {},
     post: async (_chat, _text, button) => callbacks.push(button.callbackData),
+    findCard: async () => null, notify: async () => assert.fail(),
     readMessage: async () => null, copy: async () => assert.fail(),
   })
   await card.tick()

@@ -410,10 +410,10 @@ test('C10: the live account prompt explains silence and outranks an old limit, e
   assert.deepEqual(causes(pass.findings), ['C10'])
   assert.equal(pass.findings[0].code, 'account_screen')
   assert.equal(pass.findings[0].fixable, false)
-  assert.match(pass.findings[0].evidence, /first@\.\.\. to second@\.\.\./)
+  assert.match(pass.findings[0].evidence, /account screen/)
   assert.deepEqual(steps(pass.actions), ['report:planned'])
   assert.equal(pass.actions[0].ownerAction?.kind, 'account_screen')
-  assert.match(pass.actions[0].ownerAction?.text ?? '', /Tap to continue it on second@\.\.\./)
+  assert.match(pass.actions[0].ownerAction?.text ?? '', /agent window/)
 })
 
 test('C10: neither a dead connector nor a pending upgrade restarts through consent', () => {
@@ -992,7 +992,7 @@ test('C10 never discloses login names in evidence or instructions', () => {
 
 test('C10 gives manual window instructions when Claude hides the destination', () => {
   const pass = checkupPass(obs({ accountScreen: { from: null, to: null } }))
-  const fix = pass.actions[0].ownerAction?.text
+  const fix = pass.actions[0].ownerAction?.text ?? ''
   assert.match(fix, /window/i)
   assert.doesNotMatch(fix, /tap/i)
 })

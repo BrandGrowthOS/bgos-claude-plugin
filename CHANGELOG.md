@@ -4,7 +4,9 @@ Notable changes to the HOAI Claude Code plugin.
 
 ## 0.92.73
 
-If a running agent stops after the Claude login on its computer changes, the Helper now sends one card to your own chat with that agent. The card names the new login. Tap **Copy and continue** to share the conversation history with that account and resume the conversation. The Helper waits for your tap, even if Claude Code is already asking for the final confirmation. On Mac and Linux, a checkup also identifies the account screen and holds off on restarting the agent.
+The launcher leaves account choices to you, including after a restart. If a running agent stops on a verified account prompt, the Helper offers **Copy and continue** once in your own chat. Your tap shares the conversation history with the current Claude account on that computer. The login stays local. If the screen cannot be verified or the copy cannot be confirmed, finish in the agent's window.
+
+On macOS, Linux and Windows, a checkup recognizes the account screen and holds off on restarting the agent. Automatic typing also pauses at the prompt.
 
 ## 0.92.70
 

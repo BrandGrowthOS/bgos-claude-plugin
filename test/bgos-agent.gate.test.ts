@@ -336,7 +336,7 @@ test('behaviour: the "Started as another account" screen stops the agent on the 
   const { dir } = generate()
   const run = await runExpect(dir, 'account')
   assert.equal(run.status, EXIT_SUPERVISED_GATE)
-  assert.match(run.launchStatus, /outcome=gate-held:account why=gate-refused:account answered=\[\] screen="Started as another account Logged in as owner-b@example\.com .*Copy to owner-b@example\.com and continue.*" tries=3 killed=\d+/)
+  assert.match(run.launchStatus, /outcome=gate-held:account why=gate-refused:account answered=\[\] tries=3 killed=\d+/)
 })
 
 // -- gatefix2: a gate whose key claude ignores -------------------------------------------------
@@ -515,7 +515,7 @@ test('behaviour: a gate painted 15 s late after escapes that are not words (the 
   }
 })
 
-test('after a reboot NO agent waits on a start up screen: trust and dev channels are answered, login, theme, update and account are reported with their words and never answered', SLOW, async (t) => {
+test('after a reboot NO agent waits on a start up screen: trust and dev channels are answered, login, theme, update and account are reported and never answered', SLOW, async (t) => {
   if (!expectOrSkip(t)) return
   // The brief of gatefix3, on one fixture: every start up screen a rebooted agent can meet, each
   // under the supervised script in a launch of its own. Each launch either reaches the live prompt
@@ -528,7 +528,7 @@ test('after a reboot NO agent waits on a start up screen: trust and dev channels
     { mode: 'paint:login-2.1.346', outcome: /outcome=gate-held:login why=gate-refused:login .*screen="Select login method: /, keys: '' },
     { mode: 'paint:theme-2.1.346', outcome: /outcome=gate-held:theme why=gate-refused:theme .*screen="Choose the text style /, keys: '' },
     { mode: 'update', outcome: /outcome=gate-unreadable:unknown why=gate-unrecognised .*screen="[^"]*Claude Code has been updated to 2\.2\.0[^"]*Press Enter to continue"/, keys: '' },
-    { mode: 'account', outcome: /outcome=gate-held:account why=gate-refused:account .*screen="Started as another account /, keys: '' },
+    { mode: 'account', outcome: /outcome=gate-held:account why=gate-refused:account answered=\[\] tries=3 /, keys: '' },
     // gatefix4 (review rvgatefix3): a late gate after escapes that are not words, and a footerless
     // screen whose words no rule knows
     { mode: 'slow-paint-init', live: true, keys: '0d' },

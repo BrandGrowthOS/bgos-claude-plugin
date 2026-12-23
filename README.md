@@ -318,82 +318,38 @@ agent comes back by itself once the cause is fixed.
 | 6 | `identity-conflict` (and, with no service id to fall back on, `identity-ambiguous` or no identity at all) | The folder does not say which ONE agent it is: its `.bgos-agent-id` pin and `.mcp.json` name different agents, or nothing names one on a host with several. Make them agree, or pair the folder (`hoai pair <CODE>` from inside it). |
 | 7 | `identity-mismatch` | The folder belongs to another agent than the one the service was installed for. Reinstall the service from this agent's own folder. |
 | 8 | `expect-missing` | No `expect` on the service PATH, so claude would sit on its first screen. Install expect (`apt install expect`; macOS ships it). |
-| 9 | `gate-unrecognised`, `gate-unreadable:<gate>`, `gate-repeated:<gate>`, `gate-selection-stuck:<gate>`, `gate-refused:account`, `gate-refused:copy`, `gate-refused:login`, `gate-refused:theme`, `gate-held:<gate>` | A Claude Code startup screen hoai will not answer for anyone, or one that stayed up after the key hoai read off it (`why=key-ignored:<gate>`); its words are in the status line. After 60 s unanswered, that launch's claude is ended (by its recorded pid) and the next launch waits longer; the third in a row (or the first "Select login method" or "Choose the text style" screen, which are never answered, or an account screen hoai did not answer, `gate-refused:account` or `gate-refused:copy`: see below) is `gate-held:<gate>`, and run.sh stops relaunching and says why in `agent.log`. Answer it once by hand (`hoai` in the folder), then `hoai-agent restart`. |
+| 9 | `gate-unrecognised`, `gate-unreadable:<gate>`, `gate-repeated:<gate>`, `gate-selection-stuck:<gate>`, `gate-refused:account`, `gate-refused:copy`, `gate-refused:login`, `gate-refused:theme`, `gate-held:<gate>` | A Claude Code startup screen hoai will not answer for anyone, or one that stayed up after the key hoai read off it (`why=key-ignored:<gate>`). Account prompts are recorded without screen text. After 60 s unanswered, that launch's claude is ended (by its recorded pid) and the next launch waits longer; the third in a row (or the first "Select login method" or "Choose the text style" screen, which are never answered, or an account screen hoai did not answer, `gate-refused:account` or `gate-refused:copy`: see below) is `gate-held:<gate>`, and run.sh stops relaunching and says why in `agent.log`. Answer it once by hand (`hoai` in the folder), then `hoai-agent restart`. |
 | 10 | `exited-during-startup` | claude exited before its session was up (the screens it answered first are listed). A resume gets one fresh retry. Run `hoai doctor` in the folder. |
 | 11 | `live-but-not-signed-in` | claude came up signed out. Run `claude` in a terminal, sign in with the subscription account, then restart. |
 
-**After the Claude login on this computer changes.** A resumed agent then shows
-Claude Code's "This session belongs to another account" screen. When HOAI brought
-the agent back (its service, or a restart the app or an update asked a running
-hoai for), hoai answers it with "Copy to <login> and continue", then "Continue" on
-the screen after it, only when "Logged in as" and "Copy to" name the login this
-computer's Claude Code uses now for that agent, read from the agent's own
-`.claude.json` (never from a credentials file, a token or a key), and the screen
-reads, from its heading down, as the one recorded from Claude Code. It moves the
-marker one row at a time and presses Enter only once it has read the marker on the
-row it wants. It never picks "Exit Claude Code", "Change login" or "Continue, and
-don't ask again". The agent comes back on the new login with its chat,
-`launch-status` (for a `hoai` you started, `account-launch` beside it) lists
-`account` and `copy` among the answered screens, and the agent tells you so in its
-chat. Anything else under that heading (another login, a key or token in the
-agent's environment, other words) is `gate-refused:account`, and the agent stops on
-the first sighting; a screen with another heading is `gate-unrecognised`, as any screen
-hoai does not know. After Copy, hoai waits up to 75 seconds for the confirm screen,
-whatever else stands there first, and answers it. If something else still stands there
-then, that is `gate-refused:copy` (`gate-refused:login` or `gate-refused:theme` for the
-sign in and first run screens), also held on the first sighting.
+**After the Claude login on this computer changes.** Claude Code can ask whether
+to copy an existing conversation to the current account. This shares its history
+and any files in it. Only you can decide. A saved account, a matching login and
+a restart never authorize a copy.
 
-Claude Code has a second form of that screen, with "your current account" where the
-login stands. What brings it up is not known; it was never seen at a start. There is
-no login to compare on it, so if it comes hoai answers it only when HOAI itself
-chose the config folder of that very start (a saved account from Settings > Devices >
-Accounts in the app) and HOAI finds no other way for Claude Code to sign in. HOAI
-then takes the current account to be the one of that folder. The screen after Copy
-was never captured in this form: it must say "your current account" again, anything
-else is `gate-refused:copy`. hoai passes the folder's choice to the screen reader in
-its own script, never through the environment, so nothing set there can claim it.
+If you start `hoai` yourself, choose in its window. On macOS and Linux an
+unattended service stops at the first account prompt (`gate-refused:account` or
+`gate-refused:copy`). Run `hoai` in the agent's folder, choose there, then run
+`hoai-agent restart`. On Windows the launcher leaves the question open.
 
-This form stays `gate-refused:account` with a `CLAUDE_CONFIG_DIR` of your own, on the
-agent's own login, with `HOAI_HELPER_ACCOUNTS=false`, and when the chat was "Started
-as" the login that folder names. It also stays refused when hoai finds a provider, a
-key, a token or a profile it does not take out of the environment for a saved
-account, one in a Claude Code settings file (its `env` or `apiKeyHelper`), a stored
-profile (`~/.config/anthropic`), or managed settings it does not read
-(`managed-settings.d`, a Mac's managed preferences).
+A running agent can meet the same question at its next message. The Helper
+checks quiet agents in tmux or a verified Windows console. A checkup reports
+`account_screen` and leaves the session running while you decide. If the pane
+temporarily becomes unreadable, a known stop still protects the same process.
 
-For an agent on a saved account the message in its chat names that account by its
-name in the app, never by a login.
+When the Helper can verify the destination against the current Claude login
+and read the choices and selection, it offers **Copy and continue** once in
+your own chat with the agent. The login comparison stays on this computer.
+Check the account in the agent's window before tapping if you are unsure.
+Your tap authorizes the copy and confirmation for that stop only. The agent
+checks your answer on the original card and checks the session, login and
+selected row before sending keys.
 
-In a `hoai` you typed yourself the question is yours: nothing is pressed. In a lane, and
-in an agent without the service that was started again from its launch record, nothing
-answers it at the start: open the agent's window and choose there.
-
-On Windows there is no `expect`, so `hoai` starts one hidden helper beside itself
-(`bin/win32-account-screen.ps1`) that reads its own console and answers the same
-screen by the same rules (`lib/account-screen.mjs`), with two stricter ones: it never
-answers the form that says "your current account", and a key that does not show
-within 15 seconds, the confirm screen after Copy included, ends the walk. Either is
-left to you. `launch-status` gets the same words: `live` with `answered=[account copy]`
-once the session is seen to come up, or `gate-refused:`, `gate-selection-stuck:` or
-`gate-unreadable:` with the screen's name. An answer left to you leaves Claude running
-on its question. hoai does not start it again under you, but the HOAI Helper's check up
-counts a Claude standing on a start up screen as stuck and may restart the agent, at
-most once in 30 minutes and 3 times in all; each new start meets the same question. On
-macOS and Linux the start up gate of an unattended agent ends that Claude instead.
-
-An agent that was **already running** when the login changed meets the question at its
-next message. The Helper watches agents it keeps running in tmux or a Windows console.
-After the first six minutes, it checks a quiet session when the login changes or a
-message has waited a minute. On macOS and Linux a checkup also reads the tmux pane.
-It reports `account_screen` and leaves the session running while you decide.
-
-When the screen names the agent's current Claude login, you get one card in your own
-chat with the agent. **Copy and continue** shares the conversation history with that
-account. The agent waits for your tap whether Claude Code is showing the account menu
-or already asking for confirmation. The daemon verifies your tap on that card and
-checks the session, login and selected row before sending keys. If the login or the
-screen cannot be verified, open the agent's window and choose there. Once the agent
-sees that the conversation has resumed, it tells you in the chat.
+If there is no card, open the agent's window and choose there. This includes
+screens that say "your current account" without showing a login. If the
+agent cannot confirm that your tap worked, it asks you to finish in the
+window. When it sees the conversation resume after a copy, it tells you in
+the chat. A later stop gets its own decision.
 
 `run.sh` writes its own outcomes before hoai runs: `plugin-root-missing` and
 `node-missing` (exit 2: reinstall the plugin, or install Node.js),

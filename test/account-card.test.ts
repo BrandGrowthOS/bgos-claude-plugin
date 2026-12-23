@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { createAccountCardIntake } from '../lib/account-card.ts'
+import { createAccountCardIntake, findAccountCardRow } from '../lib/account-card.ts'
 import { loginToken } from '../lib/watcher-account.mjs'
 import { LOGIN_B, LOGIN_C } from './helpers/account-screens.ts'
 import { memoryFs } from './helpers/memory-fs.ts'
@@ -9,7 +9,7 @@ import { memoryFs } from './helpers/memory-fs.ts'
 function rig() {
   const fs = memoryFs()
   const stop = (key = 'a'.repeat(32)) => fs.writeFile('/agent/account-stop.json', JSON.stringify({
-    schemaVersion: 1, key, login: loginToken(LOGIN_B), claudePid: 42,
+    schemaVersion: 1, key, actionable: true, login: loginToken(LOGIN_B), claudePid: 42,
   }))
   stop()
   const posts: Array<{ chat: string; text: string; button: { text: string; callbackData: string } }> = []
@@ -21,7 +21,7 @@ function rig() {
     dir: '/agent', fs, now: () => now, ownerId: '7', ownerChat: () => state.chat, agentName: () => 'Ava',
     login: () => state.login, claude: () => state.pid,
     post: async (chat, text, button) => {
-      if (state.fail) throw new Error('offline')
+      if (state.fail) return 'rejected' as const
       posts.push({ chat, text, button })
       if (state.lost) throw new Error('response lost')
       return state.noId ? null : 200 + posts.length
@@ -57,7 +57,7 @@ test('one owner card per stop across polls and daemon restarts, one copy only af
   await h.intake().tick()
   assert.equal(h.posts.length, 1)
   assert.equal(h.posts[0]!.chat, '12')
-  assert.ok(h.posts[0]!.text.startsWith(`Ava is waiting on the account screen after this computer's Claude login changed. Tap to continue it on ${LOGIN_B}.`))
+  assert.match(h.posts[0]!.text, /^Ava is waiting on the account screen/)
   assert.match(h.posts[0]!.text, /shares.*history/i)
   assert.match(h.posts[0]!.button.text, /Copy/)
   assert.match(h.posts[0]!.button.callbackData, /^login:copy:/)
@@ -77,7 +77,7 @@ test('one owner card per stop across polls and daemon restarts, one copy only af
   assert.equal(h.copies.length, 1, 'old answer cannot authorize the next stop')
 })
 
-test('missing owner chat and failed posts retry without losing the stop', async () => {
+test('missing owner chat and explicitly rejected posts retry without losing the stop', async () => {
   const h = rig()
   const card = h.intake()
   h.state.chat = null
@@ -113,6 +113,7 @@ test('an owner, a human click, the original card, the same session, stop and des
     h => { h.state.answer.humanPrincipal = false },
     h => { h.state.answer.answerPayload.callbackData = '__skip__' },
     h => { h.state.answer.answerPayload.customText = 'copy' },
+    h => { h.state.answer.answerPayload.freeText = 'copy' },
     h => { h.state.answer.answerPayload.callback_data = 'another' },
     h => { h.state.answer.id++ },
     h => { h.state.answer.chatId++ },
@@ -188,4 +189,49 @@ test('an unsuccessful owner tap reports manual recovery once without retrying ke
   assert.equal(h.notices.length, 1)
   assert.match(h.notices[0]!, /window/i)
   assert.doesNotMatch(h.notices[0]!, /@|owner-b/)
+})
+
+test('reconciliation requires a unique matching option on its own history row', () => {
+  const callbackData = 'login:copy:' + 'a'.repeat(32)
+  const message = { id: 201, chatId: 12, text: 'Example', sender: 'assistant' }
+  const row = { message, messageOptions: [{ messageId: 201, callbackData }] }
+  assert.equal(findAccountCardRow([{ message }, row], callbackData), message)
+  assert.equal(findAccountCardRow([row, row], callbackData), null)
+  assert.equal(findAccountCardRow([row], 'another'), null)
+  assert.equal(findAccountCardRow([{ ...row, message: { ...message, id: 202 } }], callbackData), null)
+})
+
+test('losing the receipt write cannot duplicate a card or send a key', async () => {
+  for (const failAt of [1, 2, 3]) {
+    const h = rig()
+    let writes = 0
+    const rename = h.fs.rename
+    h.fs.rename = (from, to) => { if (++writes !== failAt) rename(from, to) }
+    const card = h.intake()
+    if (failAt === 1) {
+      await assert.rejects(card.tick(), /receipt/)
+      assert.equal(h.posts.length, 0)
+    } else {
+      await card.tick()
+      assert.equal(h.posts.length, 1)
+      h.state.answer = h.answer()
+      if (failAt === 3) await assert.rejects(card.tick(), /receipt/)
+    }
+    assert.deepEqual(h.copies, [])
+    await h.intake().tick()
+    assert.equal(h.posts.length, 1)
+    assert.equal(h.copies.length, failAt === 1 ? 0 : 1)
+  }
+})
+
+test('a tap after the same prompt becomes unreadable gets window instructions without keys', async () => {
+  const h = rig()
+  await h.intake().tick()
+  h.state.answer = h.answer()
+  const path = '/agent/account-stop.json'
+  h.fs.writeFile(path, JSON.stringify({ ...JSON.parse(h.fs.readFile(path)!), actionable: false }))
+  await h.intake().tick()
+  assert.deepEqual(h.copies, [])
+  assert.equal(h.notices.length, 1)
+  assert.match(h.notices[0]!, /window/i)
 })
