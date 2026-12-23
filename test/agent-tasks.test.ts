@@ -9,7 +9,9 @@
  * say it without one when there is none that can be used; a refusal may be
  * corrected once; a server without tasks is said plainly and never asked again;
  * a 429 is waited out once, for as long as the answer says and only while the
- * turn still runs; what the server masked stays masked.
+ * turn still runs; what the server masked stays masked; a task the agent
+ * started itself says so (selfStarted), on a create only, with no question, and
+ * only while the server says it takes the field.
  *
  * Who may call them is test/agent-tasks-turn.test.ts; the thread's own session
  * is test/thread-task-tool.test.ts.
@@ -21,6 +23,7 @@ import assert from 'node:assert/strict'
 
 import {
   PREPARE_TASK_DECL,
+  TASKS_INSTRUCTIONS,
   TASK_OWNER_ONLY,
   TASK_TOOL_DECLS,
   TASK_WAIT_MAX_SECONDS,
@@ -29,6 +32,8 @@ import {
   createServerTasksSwitch,
   handleTaskTool,
   serverAgentTasksOf,
+  taskToolDecls,
+  withTaskInstructions,
   type TaskToolDeps,
 } from '../lib/agent-tasks.ts'
 import { boundedFetch } from '../lib/bounded-fetch.ts'
@@ -55,6 +60,7 @@ async function rig(t: { after(fn: () => unknown): void }, answer: (request: Task
     turnId: 'turn-1',
     refusals: new TaskRefusals(),
     stillRuns: () => true,
+    selfStarted: false,
     call: (request, consume) => boundedFetch(request, consume),
     sleep: async (ms) => { waits.push(ms) },
     log: (line) => { logs.push(line) },
@@ -653,7 +659,82 @@ test('a turn that acts for anyone but the owner is refused before the network', 
   assert.equal(TASK_OWNER_ONLY, 'Only your owner has tasks, and this turn is not your owner\'s, so nothing was sent. Answer the person in words instead.')
 })
 
+// ── a task the agent started itself ──────────────────────────────────────────
+
+const OWN_START = { key: 'march-receipts', title: "File March's receipts", line: 'Reading the 14 receipts of March.', selfStarted: true }
+/** The server's own answer to a self started create: task-threads.service.ts toAgent, no link and nothing offered. */
+const OWN_ANSWER = {
+  ok: true, line: 'Task 41 is your own start, so it has no link. Add a question in an update when you need your owner.', offered: false,
+  task: agentTask({ title: OWN_START.title, line: OWN_START.line, state: 'working', offered: false, selfStarted: true, question: null }),
+}
+const OWN_ASKS = 'Nothing was sent. A task you start yourself is working, with no question. Prepare it first, then add the question with update_task.'
+
+test('a server that takes selfStarted is sent it, and its answer reads with no link', async (t) => {
+  const r = await rig(t, () => ({ body: OWN_ANSWER }), { selfStarted: true })
+  assert.deepEqual(await r.run('prepare_task', OWN_START), { text: `${OWN_ANSWER.line}\nTask id: 41`, isError: false })
+  await r.run('prepare_task', { ...OWN_START, state: 'working', question: null })
+  await r.run('prepare_task', { ...EXAMPLE, selfStarted: false })
+  assert.deepEqual(r.server.requests.map((sent) => JSON.parse(sent.raw)), [
+    OWN_START,
+    { ...OWN_START, state: 'working', question: null },
+    { ...EXAMPLE, selfStarted: false },
+  ])
+})
+
+test('a server that does not say it takes selfStarted is sent nothing that has it, whatever the model writes', async (t) => {
+  const r = await rig(t)
+  for (const args of [OWN_START, { ...OWN_START, selfStarted: false }, { ...EXAMPLE, selfStarted: true }]) {
+    assert.deepEqual(await r.run('prepare_task', args), { text: 'Nothing was sent. There is no field named selfStarted.', isError: true })
+  }
+  assert.equal(r.server.requests.length, 0, 'it would leave the field out and make an ordinary task, with a link')
+})
+
+test('a task the agent starts itself cannot ask at once, as on the server: prepare it first, then add the question', async (t) => {
+  const r = await rig(t, undefined, { selfStarted: true })
+  for (const over of [{ question: question() }, { state: 'needs_you' }, { state: 'needs_you', question: question() }, { state: 'working', question: question() }]) {
+    assert.deepEqual(await r.run('prepare_task', { ...OWN_START, ...over }), { text: OWN_ASKS, isError: true }, JSON.stringify(over))
+  }
+  assert.equal(r.server.requests.length, 0)
+})
+
+test('selfStarted is true or false, never a word', async (t) => {
+  const r = await rig(t, undefined, { selfStarted: true })
+  for (const selfStarted of ['true', 1, null]) {
+    assert.deepEqual(await r.run('prepare_task', { ...OWN_START, selfStarted }), { text: 'Nothing was sent. selfStarted must be true or false.', isError: true })
+  }
+  assert.equal(r.server.requests.length, 0)
+})
+
+test('update_task never takes selfStarted: how a task began does not change', async (t) => {
+  for (const selfStarted of [true, false]) {
+    const r = await rig(t, undefined, { selfStarted })
+    assert.deepEqual(await r.run('update_task', { taskId: 41, line: 'Read 9 of 14.', selfStarted: true }), { text: 'Nothing was sent. There is no field named selfStarted.', isError: true })
+    assert.equal(r.server.requests.length, 0)
+  }
+})
+
 // ── the server's switch ──────────────────────────────────────────────────────
+
+test('selfStarted is on only when the reply says agentTasksSelfStarted: true beside agentTasks, and a read that failed changes nothing', () => {
+  const lines: string[] = []
+  const tasks = createServerTasksSwitch({ log: (line) => lines.push(line) })
+  assert.equal(tasks.selfStarted(), false, 'off at the start')
+  for (const body of [{ agentTasks: true }, { agentTasks: true, agentTasksSelfStarted: 'true' }, { agentTasks: true, agentTasksSelfStarted: 1 }, { agentTasksSelfStarted: true }, { agentTasks: false, agentTasksSelfStarted: true }]) {
+    tasks.note(body)
+    assert.equal(tasks.selfStarted(), false, JSON.stringify(body))
+  }
+  lines.length = 0
+  tasks.note({ agentTasks: true, agentTasksSelfStarted: true })
+  tasks.note(null)
+  tasks.note({ agentTasks: true, agentTasksSelfStarted: true })
+  assert.deepEqual([tasks.on(), tasks.selfStarted()], [true, true], 'no answer is not a no')
+  assert.deepEqual(lines, ['agent tasks: the server says on, and takes a task an agent started itself'], 'each change is said once')
+  tasks.note({ agentTasks: true })
+  assert.deepEqual([tasks.on(), tasks.selfStarted(), lines.at(-1)], [true, false, 'agent tasks: the server says on'], 'an older server took over')
+  tasks.note({ agentTasks: true, agentTasksSelfStarted: true })
+  tasks.note({})
+  assert.deepEqual([tasks.on(), tasks.selfStarted(), lines.at(-1)], [false, false, 'agent tasks: the server says off'])
+})
 
 test('tasks are on only when the capabilities reply says agentTasks: true, and a read that failed changes nothing', () => {
   assert.equal(serverAgentTasksOf({ agentTasks: true }), true)
@@ -703,6 +784,36 @@ test('the schemas are closed and carry the contract\'s limits', () => {
     assert.equal(schema.additionalProperties, false)
     assert.deepEqual([title.maxLength, line.maxLength, reasoning.maxLength, steps.maxItems, steps.items.properties.title.maxLength], [80, 200, 4000, 12, 80])
     assert.deepEqual([asked.properties.options.minItems, asked.properties.options.maxItems, asked.properties.text.maxLength], [2, 4, 200])
-    assert.equal(JSON.stringify(schema).includes('selfStarted'), false, 'no server says it takes it yet')
   }
+})
+
+test('prepare_task has selfStarted only on a server that takes it, and update_task never', () => {
+  assert.deepEqual(taskToolDecls(false), TASK_TOOL_DECLS)
+  assert.equal(JSON.stringify(taskToolDecls(false)).includes('selfStarted'), false)
+
+  const [create, update] = taskToolDecls(true)
+  assert.deepEqual(update, UPDATE_TASK_DECL)
+  const { selfStarted, ...others } = create!.inputSchema.properties as Record<string, unknown>
+  assert.deepEqual(selfStarted, {
+    type: 'boolean',
+    description: 'true when nobody asked for this and you only read and prepare. Your owner sees one quiet line and gets no message. Add a question later, with update_task.',
+  })
+  assert.deepEqual({ ...create, inputSchema: { ...create!.inputSchema, properties: others } }, PREPARE_TASK_DECL, 'nothing else of the tool changes, and the field is not required')
+})
+
+test('the instructions name selfStarted only on a server that takes it', () => {
+  const before = 'Who you are.\n\n## Keep working (the goal loop)\nGo on.'
+  const plain = withTaskInstructions(before, false)
+  assert.equal(plain, `Who you are.\n\n${TASKS_INSTRUCTIONS}\n## Keep working (the goal loop)\nGo on.`)
+  assert.equal(plain.includes('selfStarted'), false)
+
+  const own = `
+When nobody asked for the work and you only read and prepare, send
+\`selfStarted\` true with \`prepare_task\`. Your owner then sees one quiet
+line, so write no message about it. When you need their decision, add the
+question to that task with \`update_task\`.
+`
+  assert.equal(withTaskInstructions(before, true), `Who you are.\n\n${TASKS_INSTRUCTIONS}${own}\n## Keep working (the goal loop)\nGo on.`)
+  assert.equal(withTaskInstructions('Who you are.', true), `Who you are.\n\n${TASKS_INSTRUCTIONS}${own}`)
+  assert.equal(/[\u2013\u2014]/.test(own + JSON.stringify(taskToolDecls(true))), false, 'no long dashes')
 })

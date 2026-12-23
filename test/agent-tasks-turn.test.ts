@@ -52,7 +52,10 @@ interface Sent { method: string; url: string; headers: Record<string, string> }
 /** server.ts's own statements around the tool, with a stand in for the network. `onWait` runs where a 429 is waited out. */
 function daemon(host: Host, answer: (n: number) => Response = () => Response.json({ ok: true, line: 'Saved.', offered: false, task: { id: 41 } }), onWait: () => void = () => {}) {
   const sent: Sent[] = []
+  /** What the server last said about selfStarted (createServerTasksSwitch). */
+  const server = { takesSelfStarted: false }
   const bindings: Record<string, unknown> = {
+    serverTasks: { selfStarted: () => server.takesSelfStarted },
     ASSISTANT_ID: '900', USER_ID: OWNER, API_BASE: 'http://127.0.0.1:9/api/v1', AUTH: {}, HTTP_TIMEOUT_MS: 1_000, UPDATE_TASK, TaskRefusals, handleTaskTool,
     authHeaders: () => ({ 'X-BGOS-Pairing': 'TESTTOKEN' }), log: () => {}, taskRefusals: new TaskRefusals(),
     mainChatIds: [String(OWN_CHAT), '9003'], chatOwnership: { isOthers: (id: string) => id === '9003' },
@@ -74,7 +77,7 @@ function daemon(host: Host, answer: (n: number) => Response = () => Response.jso
     shutdown(cause: string, code: number): void
     set(state: { lockHeld?: boolean; daemonStopping?: boolean }): void
   }
-  return { ...made, sent }
+  return { ...made, sent, server }
 }
 
 /** The call as server.ts makes it: admitted or refused by the gate, then routed to the tool with whoever the gate named. */
@@ -96,6 +99,23 @@ test('the owner\'s scheduled morning turn may prepare and update a task', async 
   const host = agentHost(t)
   host.submit(host.card(wakeFrame(OWN_CHAT, 77)))
   for (const name of TOOLS) assert.deepEqual(await call(host, name), { text: 'Saved.\nTask id: 41', sent: 1 }, name)
+})
+
+test('selfStarted goes out by what the server says at the call, not by what it said when the session began', async (t) => {
+  const host = agentHost(t)
+  host.submit(host.card(wakeFrame(OWN_CHAT, 77)))
+  const on = daemon(host)
+  const args = { ...ARGS.prepare_task, selfStarted: true }
+  const own = async () => {
+    const admitted = await admitCall(host, 'prepare_task', args) as { privateCall: unknown }
+    return (await on.route({ params: { name: 'prepare_task' } }, args, admitted.privateCall)).content[0]!.text
+  }
+  assert.equal(await own(), 'Nothing was sent. There is no field named selfStarted.')
+  on.server.takesSelfStarted = true
+  assert.equal(await own(), 'Saved.\nTask id: 41')
+  on.server.takesSelfStarted = false
+  assert.equal(await own(), 'Nothing was sent. There is no field named selfStarted.')
+  assert.equal(on.sent.length, 1)
 })
 
 test('a shared person\'s turn is refused by the tool, before any request', async (t) => {

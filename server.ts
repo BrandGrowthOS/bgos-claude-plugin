@@ -230,7 +230,7 @@ import { LOOP_TOOL_DECLS, handleLoopTool, loopPreviewRefusal } from './lib/open-
 import { redactLoopGrants } from './lib/loop-grant.mjs'
 import { agentSigningSecret, APPS_TOOL_DECLS, handleAppsTool } from './lib/apps-tools.js'
 import { WATCH_TOOL_DECLS, handleWatchTool } from './lib/watch-service.js'
-import { TASK_TOOL_DECLS, TaskRefusals, UPDATE_TASK, createServerTasksSwitch, handleTaskTool, withTaskInstructions, type TaskToolDeps, type TaskToolResult } from './lib/agent-tasks.js'
+import { TaskRefusals, UPDATE_TASK, createServerTasksSwitch, handleTaskTool, taskToolDecls, withTaskInstructions, type TaskToolDeps, type TaskToolResult } from './lib/agent-tasks.js'
 import { removeLeftoverKeyFiles, vaultHostDir } from './lib/vault-host.mjs'
 import { ensureAutoHost } from './lib/vault-host-auto.mjs'
 import { createScheduleGrantRuns, holdChannelCardsDuringGrantedRun, requireBoardsTurn, scheduleGrantOf } from './lib/schedule-grant-run.mjs'
@@ -1900,7 +1900,7 @@ const serverQuiet = createServerQuietSwitch({ log })
 // nothing here names one. A thread asks this when its process starts. What the main session is told is settled once,
 // before it connects (taskToolsListed): its instructions and its tool list go out once, so a later yes is the next start's.
 const serverTasks = createServerTasksSwitch({ log })
-let taskToolsListed: typeof TASK_TOOL_DECLS = []
+let taskToolsListed: ReturnType<typeof taskToolDecls> = []
 /** The longest a start waits for that answer. The request itself goes on (STARTUP_WARMUP_TIMEOUT_MS). */
 const TASKS_ANSWER_WAIT_MS = 5_000
 /** Read the switch again, off on any failure. Never throws, never holds the caller. */
@@ -7449,6 +7449,7 @@ function taskToolDeps(turn: { actingUserId: string; turnId: string; cliTurn?: st
     turnId: turn.cliTurn ?? turn.turnId,
     refusals,
     stillRuns: () => lockHeld && !daemonStopping && stillRuns(),
+    selfStarted: serverTasks.selfStarted(),
     apiBase: API_BASE,
     authHeaders: { ...authHeaders(AUTH), ...turn.headers },
     timeoutMs: HTTP_TIMEOUT_MS,
@@ -22183,10 +22184,10 @@ async function main(): Promise<void> {
   ])
   if (!settled) log('agent tasks: the server has not said in time whether it has them; this session starts without them')
   if (serverTasks.on()) {
-    taskToolsListed = TASK_TOOL_DECLS
+    taskToolsListed = taskToolDecls(serverTasks.selfStarted())
     // The SDK takes the instructions at construction only, and this process had no answer then.
     const told = mcp as unknown as { _instructions?: string }
-    told._instructions = withTaskInstructions(told._instructions ?? '')
+    told._instructions = withTaskInstructions(told._instructions ?? '', serverTasks.selfStarted())
   }
 
   const transport = new StdioServerTransport()

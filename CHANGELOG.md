@@ -2,7 +2,9 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## Unreleased
+## 0.92.81
+
+Your agent can now say "I started this myself". When it begins a piece of work nobody asked for, and only reads and prepares, you see one quiet line in the chat and get no message about it. If it later needs your decision, it adds the question to that same task. It cannot ask in the same step as it starts, and it cannot change afterwards how a task began. This needs a server that takes it; on any other the agent is told nothing about it and sends nothing.
 
 Your agent can prepare a task for you: a decision, or a piece of work it has already looked into, with the steps, the question and its reasoning filled in. Its message names the task in ordinary words that are a link, and you follow the task on its own. Two new tools do this, `prepare_task` and `update_task`. They work only in your own turn and in a turn you scheduled.
 

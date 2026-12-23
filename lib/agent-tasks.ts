@@ -14,6 +14,11 @@
  * Nothing here is listed, told or served until the server says it has tasks
  * (createServerTasksSwitch: `agentTasks: true` in its capabilities reply).
  *
+ * `selfStarted` on a create says the agent started the task itself: its owner
+ * sees one quiet line and gets no message. It is listed, told and sent only
+ * while the same reply says `agentTasksSelfStarted: true`: a server that does
+ * not know the field leaves it out and makes an ordinary task, with a link.
+ *
  *   prepare_task  POST  integrations/assistants/:assistantId/tasks
  *   update_task   PATCH integrations/assistants/:assistantId/tasks/:taskId
  *
@@ -171,6 +176,10 @@ const FIELDS = {
     required: ['board', 'row', 'doneStatus'],
   },
   missionId: { type: ['integer', 'null'], description: 'Your mission this task stands for, in this chat.' },
+  selfStarted: {
+    type: 'boolean',
+    description: 'true when nobody asked for this and you only read and prepare. Your owner sees one quiet line and gets no message. Add a question later, with update_task.',
+  },
 }
 
 export const PREPARE_TASK_DECL = {
@@ -230,6 +239,14 @@ export const UPDATE_TASK_DECL = {
 
 export const TASK_TOOL_DECLS = [PREPARE_TASK_DECL, UPDATE_TASK_DECL]
 
+/** The two tools as they are listed: prepare_task has selfStarted only on a server that takes it, update_task never. */
+export function taskToolDecls(selfStarted: boolean): typeof TASK_TOOL_DECLS {
+  if (!selfStarted) return TASK_TOOL_DECLS
+  const { inputSchema } = PREPARE_TASK_DECL
+  const properties = { ...inputSchema.properties, selfStarted: FIELDS.selfStarted }
+  return [{ ...PREPARE_TASK_DECL, inputSchema: { ...inputSchema, properties } }, UPDATE_TASK_DECL]
+}
+
 /** The section of the session's instructions about tasks. It ends on an empty line, as each of them does. */
 export const TASKS_INSTRUCTIONS = `## Tasks for your owner (prepare_task / update_task)
 
@@ -243,10 +260,19 @@ none when the answer gives none. After you did the work, finish with
 plain words and do not call the tool again in that turn.
 `
 
+/** Its second paragraph, only on a server that takes selfStarted. */
+const SELF_STARTED_INSTRUCTIONS = `
+When nobody asked for the work and you only read and prepare, send
+\`selfStarted\` true with \`prepare_task\`. Your owner then sees one quiet
+line, so write no message about it. When you need their decision, add the
+question to that task with \`update_task\`.
+`
+
 /** The instructions with that section in its place, before the goal loop's. */
-export function withTaskInstructions(instructions: string): string {
+export function withTaskInstructions(instructions: string, selfStarted: boolean): string {
+  const section = selfStarted ? `${TASKS_INSTRUCTIONS}${SELF_STARTED_INSTRUCTIONS}` : TASKS_INSTRUCTIONS
   const at = instructions.indexOf('## Keep working (the goal loop)')
-  return at < 0 ? `${instructions}\n\n${TASKS_INSTRUCTIONS}` : `${instructions.slice(0, at)}${TASKS_INSTRUCTIONS}\n${instructions.slice(at)}`
+  return at < 0 ? `${instructions}\n\n${section}` : `${instructions.slice(0, at)}${section}\n${instructions.slice(at)}`
 }
 
 // ── The server's switch ──────────────────────────────────────────────────────
@@ -256,19 +282,30 @@ export function serverAgentTasksOf(body: unknown): boolean {
   return body !== null && typeof body === 'object' && !Array.isArray(body) && (body as { agentTasks?: unknown }).agentTasks === true
 }
 
+/** Whether it also takes selfStarted on a create: `agentTasksSelfStarted: true` beside it, and nothing else is a yes. */
+function serverSelfStartedOf(body: unknown): boolean {
+  return serverAgentTasksOf(body) && (body as { agentTasksSelfStarted?: unknown }).agentTasksSelfStarted === true
+}
+
 /**
  * The switch as the daemon keeps it: off until a capabilities reply says on. A
  * read that failed (null) is no answer and changes nothing. Says each change once.
  */
 export function createServerTasksSwitch({ log = () => {} }: { log?: (line: string) => void } = {}) {
   let on = false
+  let selfStarted = false
   return {
     on: () => on,
+    selfStarted: () => selfStarted,
     note(body: unknown): void {
       if (body === null || body === undefined) return
       const next = serverAgentTasksOf(body)
-      if (next !== on) log(`agent tasks: the server says ${next ? 'on' : 'off'}`)
+      const nextSelfStarted = serverSelfStartedOf(body)
+      if (next !== on || nextSelfStarted !== selfStarted) {
+        log(`agent tasks: the server says ${next ? 'on' : 'off'}${nextSelfStarted ? ', and takes a task an agent started itself' : ''}`)
+      }
       on = next
+      selfStarted = nextSelfStarted
     },
   }
 }
@@ -428,8 +465,11 @@ const CHECK: Record<string, (faults: Faults, value: unknown) => unknown> = {
   missionId: (faults, value) => wholeNumberOrNull(faults, 'missionId', value),
   closedNote: (faults, value) => optional(faults, 'closedNote', value, CLOSED_NOTE_MAX),
   offer: (faults, value) => flag(faults, 'offer', value),
+  selfStarted: (faults, value) => flag(faults, 'selfStarted', value),
 }
 const CREATE_ORDER = ['key', 'title', 'line', 'state', 'dueAt', 'steps', 'question', 'reasoning', 'statusWord', 'boardRow', 'missionId']
+/** The same on a server that takes selfStarted. On any other it is no field of the tool. */
+const CREATE_ORDER_SELF_STARTED = [...CREATE_ORDER, 'selfStarted']
 const UPDATE_ORDER = ['title', 'line', 'state', 'statusWord', 'dueAt', 'steps', 'question', 'reasoning', 'boardRow', 'missionId', 'closedNote', 'offer']
 const CREATE_REQUIRED = ['key', 'title', 'line']
 
@@ -443,12 +483,17 @@ function body(faults: Faults, args: Row, order: readonly string[], states: reado
 }
 
 const NEEDS_QUESTION = 'needs_you needs a question for your owner.'
+/** The server's own rule (task-rules.ts readNewTask), said before the network. */
+const SELF_STARTED_ASKS = 'A task you start yourself is working, with no question. Prepare it first, then add the question with update_task.'
 
-export function buildPrepareTask(args: Row): { body: Row; faults: string[] } {
+export function buildPrepareTask(args: Row, takesSelfStarted: boolean): { body: Row; faults: string[] } {
   const faults = new Faults()
-  const out = body(faults, args, CREATE_ORDER, CREATE_STATES, CREATE_REQUIRED)
-  if (args.state === 'needs_you' && (args.question === undefined || args.question === null)) faults.add(NEEDS_QUESTION)
-  noOtherFields(faults, args, CREATE_ORDER)
+  const order = takesSelfStarted ? CREATE_ORDER_SELF_STARTED : CREATE_ORDER
+  const out = body(faults, args, order, CREATE_STATES, CREATE_REQUIRED)
+  const asks = args.question !== undefined && args.question !== null
+  if (out.selfStarted === true && (asks || args.state === 'needs_you')) faults.add(SELF_STARTED_ASKS)
+  else if (args.state === 'needs_you' && !asks) faults.add(NEEDS_QUESTION)
+  noOtherFields(faults, args, order)
   return { body: out, faults: faults.list }
 }
 
@@ -574,6 +619,8 @@ export interface TaskToolDeps {
   refusals: TaskRefusals
   /** False once that turn, the thread or the daemon is over: a call that waited is not sent then. */
   stillRuns(): boolean
+  /** Whether the server takes selfStarted on a create, as it last said (createServerTasksSwitch). */
+  selfStarted: boolean
   /** The API base, as server.ts keeps it. */
   apiBase: string
   /** The pairing credential and, on a turn that is not the owner's, who it acts for, as every mission tool sends them. */
@@ -675,7 +722,7 @@ export async function handleTaskTool(name: string, args: Record<string, unknown>
   const create = name === PREPARE_TASK
   const stopped = held(create, deps)
   if (stopped) return said(stopped, true)
-  const built = create ? { taskId: '', ...buildPrepareTask(args) } : buildUpdateTask(args)
+  const built = create ? { taskId: '', ...buildPrepareTask(args, deps.selfStarted) } : buildUpdateTask(args)
   if (built.faults.length > 0) return said(`Nothing was sent. ${built.faults.join(' ')}`, true)
   const key = String(built.body.key ?? '')
   if (create && deps.refusals.count(deps.turnId, key) >= 2) return said(`Nothing was sent: the server refused this task twice in this turn. ${REFUSED_CREATE_TWICE}`, true)
