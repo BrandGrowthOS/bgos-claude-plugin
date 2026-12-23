@@ -19551,6 +19551,9 @@ async function forwardStreamInbound(
   // same ordering the poll path uses.
   rememberForwarded(view.messageId)
   rememberSessionHandle(chatId, view.sessionHandle)
+  // The fresh session of a called off /new may have begun it and ended (see the poll site). The stream is read before
+  // the chat then. Asked here, because a read of the chat that finishes during the waits below forgets it.
+  const sessionGone = chatLeftOff.has(chatId)
 
   // The owner's sign-in code (see the poll site). This rail claimed the id
   // above, so the other two will never offer this message: without this call
@@ -19795,9 +19798,12 @@ async function forwardStreamInbound(
       }
       const streamActor = privateActor({ senderType: isSystem ? 'system' : view.senderKind, senderUserId: privateSenderUserId(view.raw), agentOrigin: view.agentOrigin, eventMeta: view.eventMetaRaw })
       const streamGrant = scheduleGrantOf({ senderType: isSystem ? 'system' : view.senderKind, eventMeta: view.eventMetaRaw, actingUserId: streamActor, chatId })
+      const recovery = sessionGone && streamFromHuman && !isSlash
+        ? privateTurns.recoveryState?.(`owner:${view.messageId}`, chatId, privateSenderUserId(view.raw), sessionGone)
+        : null
       const humanHandoff = trackMessageOperation(() =>
         deliverInbound(steerPlan, (interrupted) => humanMessageEdits.isDeleted(view) ? Promise.resolve() : deliverToSession(() => ({
-            content: privateTurns.deliver({ content, chatId, loopWake: isSystem && !streamIsEmail && !view.agentOrigin && !view.roomAgent ? { text: view.text, eventMeta: view.eventMetaRaw } : null, peerSourceAssistantId: view.agentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: isSystem && !streamIsEmail ? 'system' : view.senderKind, agentOrigin: view.agentOrigin, eventMeta: view.eventMetaRaw, messageId: view.messageId, backlog: sentBeforeStart(view.sentDate, DAEMON_START_MS) }), wakeTaskId: scheduledWakeTaskId(view.eventMetaRaw), fireKey: privateFireKey({ senderType: isSystem ? 'system' : view.senderKind, eventMeta: view.eventMetaRaw, messageId: view.messageId }), actingUserId: privateActor({ senderType: isSystem ? 'system' : view.senderKind, senderUserId: privateSenderUserId(view.raw), agentOrigin: view.agentOrigin, eventMeta: view.eventMetaRaw }) }),
+            content: privateTurns.deliver({ content, chatId, loopWake: isSystem && !streamIsEmail && !view.agentOrigin && !view.roomAgent ? { text: view.text, eventMeta: view.eventMetaRaw } : null, recoveryWithoutReply: recovery === 'interrupted', sessionGone, peerSourceAssistantId: view.agentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: isSystem && !streamIsEmail ? 'system' : view.senderKind, agentOrigin: view.agentOrigin, eventMeta: view.eventMetaRaw, messageId: view.messageId, backlog: sentBeforeStart(view.sentDate, DAEMON_START_MS) }), wakeTaskId: scheduledWakeTaskId(view.eventMetaRaw), fireKey: privateFireKey({ senderType: isSystem ? 'system' : view.senderKind, eventMeta: view.eventMetaRaw, messageId: view.messageId }), actingUserId: privateActor({ senderType: isSystem ? 'system' : view.senderKind, senderUserId: privateSenderUserId(view.raw), agentOrigin: view.agentOrigin, eventMeta: view.eventMetaRaw }) }),
             meta: finalInboundMeta(
               streamChannel.meta,
               slashDelivery ? slashDelivery.meta : null,

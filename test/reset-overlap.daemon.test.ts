@@ -284,6 +284,38 @@ for (const slow of [false, true]) {
   })
 }
 
+test('with the stream on, a question the fresh session had begun goes to the old one as interrupted too, not as already handled', opts, async t => {
+  const f = await fixture(t, true)
+  const gap = await handed(t, f)
+  const { run } = gap
+  f.io.emit('update_state', { assistantId, streamEpoch, seq: 0 })
+  await askNew(f)
+  await gap.open()
+  const [first, second, third] = [f.nextId(), f.nextId() + 1, f.nextId() + 2]
+  for (const id of [first, second, third]) {
+    const row = message(id, `question ${id}`)
+    f.rows.push(row)
+    f.update(row, true)
+  }
+  gap.read()
+  await f.until(() => run.fresh!.cards.length === 3)
+  // It began two of them, one in a turn that names no claim, and called no tool: its place in the chat is not saved, so
+  // the stream is what brings them back.
+  writePrivateJson(privateFiresPath(join(f.home, '.bgos-plugin-state'), assistantId),
+    { v: 1, fires: { [`owner:${first}`]: Date.now(), [`owner:${second}`]: Date.now() }, claims: { [`owner:${first}`]: 'its turn' } })
+  await gap.ends()
+  await f.until(() => run.old.cards.length >= 3)
+  await sleep(1_500)
+  assert.deepEqual(run.old.cards, [first, second, third], 'each once, in order')
+  assert.match(run.old.log, new RegExp(`Stream replay message in chat ${chatId}: "question ${first}"`))
+  const [begun, unclaimed, untouched] = run.old.handed.map((card) => card.content)
+  assert.match(begun!, /^\[Interrupted request\. Check earlier work before continuing\.\]\nquestion/)
+  assert.match(unclaimed!, /^\[Interrupted request: another session began this message at [^\]]+ and ended\. [^\]]+\]\nquestion/)
+  assert.match(untouched!, /^question/)
+  assert.doesNotMatch(words(run.old), /already handled/)
+  assert.deepEqual(lines(f), [])
+})
+
 test('an answer the old session still owed does not pass for one to what only the fresh session was handed', opts, async t => {
   const f = await fixture(t)
   const gap = await handed(t, f, { env: { BGOS_NEW_FINISH_SECONDS: '4' } })
