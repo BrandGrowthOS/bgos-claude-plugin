@@ -359,7 +359,7 @@ test('graceful shutdown keeps authority until clears finish, with a bounded fall
     const clearing = new Promise<void>(resolve => { finishClear = resolve })
     const childrenDown = new Promise<void>(resolve => { finishChildren = resolve })
     const bindings = {
-      shuttingDown: false, log: () => {}, describeShutdownCause: () => '', selfUpdater: null,
+      shuttingDown: false, daemonStopping: false, log: () => {}, describeShutdownCause: () => '', selfUpdater: null,
       idleUpdate: { noteEnded: () => {} }, isCleanEnd: () => true,
       stopHookIntake: () => { steps.push('hooks'); return clearing },
       stopThreadChildren: () => { steps.push('threads'); return hasThreadChildren ? childrenDown : null },
