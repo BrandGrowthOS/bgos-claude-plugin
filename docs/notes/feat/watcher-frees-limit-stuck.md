@@ -9,7 +9,12 @@
 > restarts the agent on the new login, once per limit, recorded on disk first (`limitRestart`), and again half an hour
 > later, three times in all, only if it did not come back. With no picker, or a screen nothing here can read, the
 > session first gets three minutes and a quiet transcript. A second login proof comes from the agent's own daemon
-> (`limit-wake/limit-wake.json`). On the reset proof alone nothing changed. The restart is `lib/agent-relaunch.mjs`,
+> (`limit-wake/limit-wake.json`). A new session refused within 5 hours of its restart, with no real turn since,
+> spends the login proof; a later limit is a new case. A restart that failed spends nothing: the old session's next
+> refusal carries the same reset, so it is compared with the login of the stop that restart was for
+> (`limitRestart.stop`). On the daemon's record alone at most three restarts are made in 5 hours
+> (`limitRestart.recent`); a change the watcher read itself is not held back by that. On the reset proof alone
+> nothing changed. The restart is `lib/agent-relaunch.mjs`,
 > the same path as the owner's Restart. A restart ends background jobs the old session was running.
 > Screens: `test/fixtures/limit-screens-2.1.357.json`; rules: `test/watcher-limit-restart.test.ts`.
 

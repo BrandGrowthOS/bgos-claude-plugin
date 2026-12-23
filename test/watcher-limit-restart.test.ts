@@ -559,6 +559,197 @@ test('once it really worked on the new login, a later limit and another login ar
   assert.equal(w.restarts.length, 2)
 })
 
+/** The Helper's reads from here on: `login()` is signed in now, and B was before and at every limit. */
+function readsLogin(w: World, login: () => string) {
+  w.ctx.readAccount = Object.assign(() => ({ ok: true, token: seatToken(login()), readAt: w.now() }), { before: (_input: unknown, atMs: number) => ({ readAt: atMs - MIN, account: seatToken('B') }) })
+}
+
+test('days after a restart the new login reaches its own limit and the owner signs in to a third one: that is a new case, also when no real turn is left in the transcript tail', async () => {
+  const tails: Array<[string, (w: World) => void]> = [
+    ['a new session, refused at its first request', (w) => void w.fs.writeFile(transcriptOf('912'), '')],
+    ['much written after the last real turn', (w) => write(w.fs, '912', w.now(), JSON.stringify({ type: 'user', timestamp: iso(w.now()), message: { role: 'user', content: 'x'.repeat(300 * 1024) } }))],
+  ]
+  for (const [screenName, screen] of [['choices up', pointerMoved], ['no choices', () => limitScreen('week-resumed')]] as const) {
+    for (const [tailName, setUp] of tails) {
+      const name = `${screenName}, ${tailName}`
+      const w = world(['912'], { screen })
+      let login = 'B'
+      await w.pass()
+      w.set(w.now() + 4 * MIN)
+      await w.pass()
+      assert.equal(w.restarts.length, 1, name)
+      readsLogin(w, () => login)
+      w.set(w.now() + 3 * 24 * HOUR)
+      setUp(w)
+      const limitB = w.now() + MIN
+      write(w.fs, '912', limitB, limitRecord(limitB, RESETS_B))
+      w.set(limitB + MIN)
+      assert.equal((await w.pass())['912'].outcome, 'limited', name)
+      login = 'C'
+      w.set(limitB + 10 * MIN)
+      await w.pass()
+      w.set(w.now() + 4 * MIN)
+      await w.pass()
+      assert.equal(w.restarts.length, 2, name)
+    }
+  }
+})
+
+test('the new login stays at its limit for a day, with a message refused every hour: still one restart, also after the window of its first refusal', async () => {
+  const file = `${dir('912')}/limit-wake/limit-wake.json`
+  for (const [name, o] of LIMITED_SCREENS) {
+    for (const known of [true, false]) {
+      const w = await aWhileOnB(o, known, (atMs) => [limitRecord(atMs, RESETS_B)])
+      for (let hour = 0; hour < 24; hour++) {
+        const refusedAt = w.now() + HOUR - 5 * MIN
+        write(w.fs, '912', refusedAt, limitRecord(refusedAt, RESETS_B))
+        const record = parseLimitWakeRecord(w.fs.readFile(file))
+        const next = nextLimitWake({ record, held: { atMs: refusedAt }, loginNow: loginTokenOf(account(2)), loginBefore: null, promptAtMs: null })
+        assert.deepEqual(next.record, record, 'the daemon has nothing new to write')
+        for (const later of [MIN, 5 * MIN]) {
+          w.set(refusedAt + later)
+          await w.pass()
+        }
+      }
+      assert.equal(w.restarts.length, 1, `${name}, login at the limit ${known ? 'known' : 'not known'}`)
+    }
+  }
+})
+
+test('the Helper cannot tell the login at the limit, and every restarted session answers once and is then refused: three restarts on the daemon\'s word, then no more until the first is five hours old', async () => {
+  for (const [name, o] of LIMITED_SCREENS) {
+    const w = await aWhileOnB(o, false, (atMs) => [turn(atMs - 1000), limitRecord(atMs, RESETS_B)])
+    assert.equal(w.restarts.length, 3, name)
+    assert.equal((await w.pass())['912'].outcome, 'limited', name)
+    const again = async (refusedAt: number) => {
+      write(w.fs, '912', refusedAt, turn(refusedAt - 1000), limitRecord(refusedAt, RESETS_B))
+      daemonSaw(w, '912', 1, refusedAt + 20_000)
+      for (const later of [MIN, 5 * MIN]) {
+        // A restart in the first look is a new session, and a new refusal.
+        w.set(Math.max(w.now(), refusedAt + later))
+        if (w.restarts.length === 3) await w.pass()
+      }
+    }
+    await again(w.restarts[0]!.atMs + 5 * HOUR - 10 * MIN)
+    assert.equal(w.restarts.length, 3, `${name}: not yet`)
+    await again(w.restarts[0]!.atMs + 5 * HOUR + MIN)
+    assert.equal(w.restarts.length, 4, `${name}: held back, never for good`)
+  }
+})
+
+test('the cap is on the daemon\'s word only: another login the Helper itself read is never held back by the restarts before it', async () => {
+  const w = await aWhileOnB({ screen: pointerMoved }, false, (atMs) => [turn(atMs - 1000), limitRecord(atMs, RESETS_B)])
+  assert.equal(w.restarts.length, 3)
+  let login = 'B'
+  readsLogin(w, () => login)
+  const limitB = w.now() + MIN
+  write(w.fs, '912', limitB, turn(limitB - 1000), limitRecord(limitB, RESETS_B))
+  w.set(limitB + MIN)
+  assert.equal((await w.pass())['912'].outcome, 'limited')
+  login = 'C'
+  w.set(limitB + 10 * MIN)
+  await w.pass()
+  assert.equal(w.restarts.length, 4)
+})
+
+// -- a restart that failed: the old session is still there ----------------------------------------------------
+
+/** The first restart fails and leaves the old session (login A) as it was; a later one works. */
+function firstRestartFails(o: Parameters<typeof world>[1] = {}) {
+  let tries = 0
+  return world(['912'], {
+    screen: pointerMoved,
+    restart: (id, at, fs) => {
+      if (tries++ === 0) return { ok: false, back: false, message: 'launchctl timed out' }
+      write(fs, id, at + 1000, turn(at + 1000))
+      return { ok: true, back: true }
+    },
+    ...o,
+  })
+}
+
+test('a restart that failed does not spend the login proof: the old session, refused again with the same reset, is tried again half an hour later', async () => {
+  const cases: Array<[string, (w: World, refusedAt: number) => void]> = [
+    // The new login (B) is signed in when the old session is refused, so by the clock alone B is at its limit.
+    ['the Helper read the login at that refusal', (w) => readsLogin(w, () => 'B')],
+    ['the Helper reads no login, the daemon wrote its record after the refusal', (w, refusedAt) => {
+      w.ctx.readAccount = () => ({ ok: false, why: 'failed' })
+      w.fs.writeFile(`${HOME}/.claude.json`, account(2))
+      daemonSaw(w, '912', 1, refusedAt + 20_000)
+    }],
+    ['the Helper reads no login, the daemon wrote its record at the stop', (w) => {
+      w.ctx.readAccount = () => ({ ok: false, why: 'failed' })
+      w.fs.writeFile(`${HOME}/.claude.json`, account(2))
+      daemonSaw(w, '912', 1, LIMIT_AT + 20_000)
+    }],
+  ]
+  for (const [name, setUp] of cases) {
+    const w = firstRestartFails()
+    const failedAt = w.now()
+    assert.equal((await w.pass())['912'].outcome, 'cannot_press', name)
+    const refusedAt = failedAt + 10 * MIN
+    write(w.fs, '912', refusedAt, limitRecord(refusedAt))
+    setUp(w, refusedAt)
+    w.set(refusedAt + MIN)
+    await w.pass()
+    assert.equal(w.restarts.length, 1, `${name}: the same limit, so not at once`)
+    w.set(failedAt + 30 * MIN)
+    assert.equal((await w.pass())['912'].outcome, 'restarted', name)
+    assert.equal(w.restarts.length, 2, name)
+  }
+})
+
+test('after a restart that failed the owner goes back to the login that is at its limit: no proof, no restart', async () => {
+  const w = firstRestartFails()
+  const failedAt = w.now()
+  await w.pass()
+  const refusedAt = failedAt + 10 * MIN
+  write(w.fs, '912', refusedAt, limitRecord(refusedAt))
+  readsLogin(w, () => 'A')
+  w.set(failedAt + 40 * MIN)
+  assert.equal((await w.pass())['912'].outcome, 'limited')
+  assert.equal(w.restarts.length, 1)
+})
+
+test('every restart fails and the old session is refused every ten minutes: three tries in all, half an hour apart', async () => {
+  for (const known of [true, false]) {
+    const w = world(['912'], { screen: pointerMoved, seen: known, restart: () => ({ ok: false, back: false, message: 'launchctl timed out' }) })
+    if (known) readsLogin(w, () => 'B')
+    else w.ctx.readAccount = () => ({ ok: false, why: 'failed' })
+    w.fs.writeFile(`${HOME}/.claude.json`, account(2))
+    daemonSaw(w, '912', 1, LIMIT_AT + 20_000)
+    const start = w.now()
+    await w.pass()
+    for (let at = 10 * MIN; at <= 12 * HOUR; at += 10 * MIN) {
+      write(w.fs, '912', start + at - MIN, limitRecord(start + at - MIN))
+      w.set(start + at)
+      await w.pass()
+    }
+    assert.deepEqual(w.restarts.map((r) => (r.atMs - start) / MIN), [0, 30, 60], known ? 'login known' : 'login not known')
+  }
+})
+
+test('a restart that is called failed but did start a session: refused at the new login\'s own limit it is that login\'s limit, and the restarts stay capped', async () => {
+  for (const known of [true, false]) {
+    const w = world(['912'], {
+      screen: pointerMoved,
+      restart: (id, at, fs) => {
+        write(fs, id, at + 5_000, limitRecord(at + 5_000, RESETS_B))
+        daemonSaw(w, '912', 1, at + 20_000)
+        return { ok: false, back: false, message: 'launchctl timed out' }
+      },
+    })
+    if (known) w.ctx.readAccount.before = (_input: unknown, atMs: number) => ({ readAt: atMs - 1000, account: seatToken(atMs - 1000 >= SWAP_AT ? 'B' : 'A') })
+    w.fs.writeFile(`${HOME}/.claude.json`, account(2))
+    const start = w.now()
+    for (let at = 0; at <= 4 * HOUR; at += 75_000) {
+      w.set(start + at)
+      await w.pass()
+    }
+    assert.equal(w.restarts.length, known ? 1 : 3, known ? 'login known' : 'login not known')
+  }
+})
+
 test('no proof of another login, no restart: the same account, and a reset that passed, keep the old rules', async () => {
   const same = world(['912'], { screen: pointerMoved })
   same.ctx.readAccount = Object.assign(() => ({ ok: true, token: seatToken('A'), readAt: same.now() }), {})
