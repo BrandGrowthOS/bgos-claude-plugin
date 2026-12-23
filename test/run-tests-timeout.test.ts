@@ -546,6 +546,14 @@ test('the focus check reads every way of focusing a test, and nothing that only 
   for (const source of not) assert.equal(runner.focusesATest(source), false, source)
 })
 
+test('the runner runs every test file of this repository: none reads as focused', () => {
+  assert.ok(runner, 'the bounded file runner must exist')
+  // A file that merely spells the word this way is refused whole, and passes when it is run by itself.
+  const refused = readdirSync(import.meta.dirname)
+    .filter((name) => name.endsWith('.test.ts') && runner.focusesATest(readFileSync(join(import.meta.dirname, name), 'utf8')))
+  assert.deepEqual(refused, [])
+})
+
 test('a focused test fails its file by name, in both families, without running it', { timeout: 120_000 }, async () => {
   assert.ok(runner, 'the bounded file runner must exist')
   const fixtures: Record<string, string> = {

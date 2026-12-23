@@ -195,7 +195,7 @@ function census(source: string): { problems: string[]; deliveries: number } {
     if (ts.isCallExpression(node) && node.arguments[0] && ts.isNumericLiteral(node.arguments[0]) && /(^|\.)(write|append)\w*$/.test(node.expression.getText())) report(node, OUTPUT)
     if (ts.isPropertyAssignment(node) && nameOf(node.name) === 'only' && node.initializer.getText() !== "'notice'") report(node, STOPS)
     if (ts.isShorthandPropertyAssignment(node) && node.name.text === 'only') report(node, STOPS)
-    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && /(\.only|\[['"]only['"]\])$/.test(node.left.getText())) report(node, STOPS)
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && /([.]only|\[['"]only['"]\])$/.test(node.left.getText())) report(node, STOPS)
     if (ts.isParameter(node) && node.type?.getText() === 'PendingAsk' && ts.isFunctionLike(node.parent)) followCard(node.name.getText(), (node.parent as ts.FunctionDeclaration).body)
     if (!ts.isIdentifier(node) || above(node, (at) => ts.isImportDeclaration(at) || ts.isTypeNode(at))) return
     const up = node.parent
