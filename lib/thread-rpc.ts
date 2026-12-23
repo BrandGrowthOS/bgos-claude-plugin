@@ -4,7 +4,7 @@
  * ops: lib/session-controls-contract.ts is pinned across repos and does not
  * change.
  *
- *   thread_turn  {chatId, rootId, replyId, mode, text, title, rootText}
+ *   thread_turn  {chatId, rootId, replyId, mode, text, title, rootText, taskId?}
  *                -> {accepted:true, state:"working"|"waiting"} at once
  *   thread_close {chatId, rootId, removeWorktree} -> {stopped:true}
  *   aside        {chatId, asideId, questionId, question, quote, history}
@@ -19,6 +19,7 @@
 
 import { AsideError, type AsideInput } from './aside-fork.ts'
 import { ThreadLaneError, type ThreadTurnInput } from './thread-lanes.ts'
+import { threadTaskId } from './lane-task-tool.ts'
 import { GroupLaneError } from './group-lanes.ts'
 import type { AsideExchange, ThreadTurnMode } from './thread-lane-args.ts'
 
@@ -68,6 +69,7 @@ export function threadTurnPayload(payload: Record<string, unknown>, frameChatId:
   if (mode !== 'start' && mode !== 'reply' && mode !== 'summary') {
     throw new ThreadRpcError('bad_request', 'A thread turn mode is start, reply or summary.')
   }
+  const taskId = threadTaskId(payload.taskId)
   return {
     chatId,
     rootId,
@@ -76,6 +78,7 @@ export function threadTurnPayload(payload: Record<string, unknown>, frameChatId:
     text: str(payload.text),
     title: str(payload.title),
     rootText: str(payload.rootText),
+    ...(taskId === undefined ? {} : { taskId }),
   }
 }
 

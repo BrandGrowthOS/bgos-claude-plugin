@@ -2,6 +2,18 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## Unreleased
+
+Your agent can prepare a task for you: a decision, or a piece of work it has already looked into, with the steps, the question and its reasoning filled in. Its message names the task in ordinary words that are a link, and you follow the task on its own. Two new tools do this, `prepare_task` and `update_task`. They work only in your own turn, in a turn you scheduled and when your agent looks by itself at what is open for you, so it can prepare your morning before you write anything.
+
+The tools now say where your agent's advice and its next step go: why it advises something, and what it will do when you say yes. If one of the two is missing, the server says so and your agent can add it.
+
+Your agent can also start a task by itself, when nobody asked for it and it only reads and prepares. You then see one quiet line and get no message. When it needs a decision from you, it adds the question to that task. This needs a server that says it takes such tasks. With any other server the tool does not offer it.
+
+A thread can now update its task when the work is done. When the server says which task a thread belongs to, the thread knows it from the start and can update only that one. A thread still runs without a copy of this plugin: your agent's own process gives it `update_task` and no other HOAI tool, and only while that thread's turn runs.
+
+This needs a server with tasks switched on for your agent. Until the server says so, nothing changes: your agent has no new tool and is told nothing about tasks. When they are switched on later, your agent has them after its next restart at the latest. An agent now waits up to 5 seconds at its start for the server to say whether it has tasks; if no answer comes in that time, it starts without them.
+
 ## 0.92.77
 
 An agent that comes back to a long, old chat now starts again by itself. Claude Code asks then whether to resume that chat, right after the development channels warning, and HOAI took the question for a running session: the agent waited until its owner answered in its window. HOAI now answers it with the choice that keeps the agent's chat, "Resume from summary" or "Resume", on a Mac and on Linux as well as on Windows. It presses only when the words on the screen are the ones Claude Code shows, and leaves any other wording to a person.
