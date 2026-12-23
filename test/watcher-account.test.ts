@@ -817,3 +817,82 @@ test('a compact account menu is diagnostic only and cannot request a card', asyn
   assert.equal(c.stop()?.actionable ?? (c.stop() !== null), false)
   assert.deepEqual(c.keyOrder, [])
 })
+
+async function stoppedAgent() {
+  const c = computer({ claude: { start: 'account' } })
+  await c.settle()
+  switched(c)
+  c.daemon({ ownerWaitingSince: new Date(c.clock.now() - 15 * MIN).toISOString() })
+  await c.pass()
+  const posts: Array<{ text: string; callbackData: string }> = []
+  let tapped = 0
+  const card = createAccountCardIntake({
+    dir: c.at('.bgos-agent', '912'), fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12',
+    agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, log: () => {},
+    post: async (_chat, text, button) => posts.push({ text, callbackData: button.callbackData }),
+    readMessage: async (_chat, id) => tapped === id ? {
+      id, chatId: 12, sender: 'assistant', text: posts[id - 1]!.text, answeredAt: new Date(c.clock.now()).toISOString(),
+      humanPrincipal: true, answerPayload: { answeredByUserId: '7', callbackData: posts[id - 1]!.callbackData },
+    } : null,
+    findCard: async () => null, notify: async () => {}, copy: key => c.copy(key),
+  })
+  await card.tick()
+  assert.equal(posts.length, 1)
+  return { c, card, posts, tap: async () => { tapped = posts.length; await c.clock.sleep(MIN); await card.tick() } }
+}
+
+for (const liveReads of [4, 5]) {
+  test('a tap expires on live chat before the first key with ' + liveReads + ' live reads', async () => {
+    const { c, card, posts, tap } = await stoppedAgent()
+    const screen = c.claude.screen
+    let reads = 0
+    c.claude.screen = () => ++reads <= liveReads ? CHAT : screen()
+    await tap()
+    assert.deepEqual(c.keyOrder, [])
+    assert.equal(c.stop(), null)
+    assert.equal(reads, 1)
+    c.claude.screen = screen
+    await c.pass()
+    await card.tick()
+    await card.tick()
+    assert.equal(new Set(posts.map(p => p.callbackData)).size, 2)
+    assert.deepEqual(c.keyOrder, [])
+    await tap()
+    assert.deepEqual(c.claude.picked, ['Copy to ' + LOGIN_B + ' and continue', 'Continue'])
+  })
+}
+
+test('live chat on the final tmux reread cancels a tap even if the menu immediately returns', async () => {
+  const { c, tap } = await stoppedAgent()
+  const screen = c.claude.screen
+  let recovered = false
+  c.claude.screen = () => {
+    if (!recovered && c.answer()?.outcome === 'trying') {
+      recovered = true
+      return CHAT
+    }
+    return screen()
+  }
+  await tap()
+  assert.equal(recovered, true)
+  assert.deepEqual(c.keyOrder, [])
+  assert.equal(c.stop(), null)
+})
+
+test('a wrapped redraw over the old message box preserves the stop and the single card', async () => {
+  const { c, card, posts } = await stoppedAgent()
+  const key = c.stop().key
+  for (const frame of [accountScreen().replace('to another', 'to\nanother'), confirmScreen().replace('session to', 'session\nto'), 'Copy this session']) {
+    c.claude.screen = () => CHAT + '\n' + frame
+    await c.pass()
+    await card.tick()
+    assert.equal(c.stop()?.key, key)
+    assert.equal(c.stop().actionable, false)
+    c.claude.screen = () => accountScreen()
+    await c.pass()
+    await card.tick()
+    assert.equal(c.stop().actionable, true)
+    assert.equal(posts.length, 1)
+  }
+  assert.deepEqual(c.keyOrder, [])
+})

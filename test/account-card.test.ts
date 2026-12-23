@@ -16,11 +16,14 @@ function rig() {
   const copies: string[] = []
   const notices: string[] = []
   let now = Date.UTC(2026, 0, 2)
-  const state = { chat: '12' as string | null, login: LOGIN_B, pid: 42, answer: null as any, fail: false, lost: false, hidden: false, outcome: 'answered', noId: false, onRead: () => {} }
+  const state = { chat: '12' as string | null, login: LOGIN_B, pid: 42, answer: null as any, fail: false, lost: false, hidden: false, outcome: 'answered', noId: false, onRead: () => {},
+    transportError: null as Error | null, attempts: 0, lookups: 0, historyDown: false }
   const intake = () => createAccountCardIntake({
     dir: '/agent', fs, now: () => now, ownerId: '7', ownerChat: () => state.chat, agentName: () => 'Ava',
     login: () => state.login, claude: () => state.pid,
     post: async (chat, text, button) => {
+      state.attempts++
+      if (state.transportError) throw state.transportError
       if (state.fail) return 'rejected' as const
       posts.push({ chat, text, button })
       if (state.lost) throw new Error('response lost')
@@ -33,6 +36,8 @@ function rig() {
       return state.answer
     },
     findCard: async (chat, callbackData) => {
+      state.lookups++
+      if (state.historyDown) throw new Error('no history')
       const post = posts.find(p => p.chat === chat && p.button.callbackData === callbackData)
       return post && !state.hidden ? { id: 201, chatId: Number(chat), text: post.text, sender: 'assistant' } : null
     },
@@ -95,14 +100,64 @@ test('missing owner chat and explicitly rejected posts retry without losing the 
   assert.deepEqual(h.copies, [])
 })
 
-test('a successful post without an id never reposts and cannot grant consent', async () => {
+test('a successful post without an id or matching history never reposts and cannot grant consent', async () => {
   const h = rig()
   h.state.noId = true
+  h.state.hidden = true
   await h.intake().tick()
   h.state.answer = h.answer()
   h.advance()
   await h.intake().tick()
   assert.equal(h.posts.length, 1)
+  assert.deepEqual(h.copies, [])
+})
+
+test('a missing POST id reconciles the original card and requires the owner tap', async () => {
+  const h = rig()
+  h.state.noId = true
+  await h.intake().tick()
+  h.advance()
+  await h.intake().tick()
+  assert.equal(h.state.lookups, 1)
+  assert.deepEqual(h.copies, [])
+  h.state.answer = h.answer()
+  await h.intake().tick()
+  assert.deepEqual(h.copies, ['a'.repeat(32)])
+  assert.equal(h.posts.length, 1)
+  assert.deepEqual(h.notices, [])
+})
+
+test('a refused connection before delivery retries once after the service returns', async () => {
+  const h = rig()
+  h.state.transportError = new Error('fetch failed', { cause: Object.assign(new Error(), { code: 'ECONNREFUSED', syscall: 'connect' }) })
+  await h.intake().tick()
+  h.state.transportError = null
+  for (let i = 0; i < 6; i++) {
+    h.advance()
+    await h.intake().tick()
+  }
+  assert.equal(h.posts.length, 1)
+  assert.equal(h.state.attempts, 2)
+  assert.deepEqual(h.copies, [])
+})
+
+test('unresolved delivery offers one manual path across six polls and restarts, without reposting', async () => {
+  const h = rig()
+  h.state.transportError = new Error('delivery unknown')
+  let card = h.intake()
+  await card.tick()
+  h.state.transportError = null
+  for (let i = 0; i < 6; i++) {
+    h.advance()
+    if (i % 2) card = h.intake()
+    h.state.historyDown = i === 0
+    await card.tick().catch(err => assert.match(String(err), /no history/))
+  }
+  assert.equal(h.notices.length, 1)
+  assert.match(h.notices[0]!, /window/i)
+  assert.doesNotMatch(h.notices[0]!, /@|owner-b/)
+  assert.equal(h.state.attempts, 1)
+  assert.equal(h.state.lookups, 6)
   assert.deepEqual(h.copies, [])
 })
 

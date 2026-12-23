@@ -2091,3 +2091,36 @@ for (const [platform, scenario, interactive] of [
     }
   })
 }
+
+for (const [name, frame] of [
+  ['wrapped menu', accountScreen().replace('to another', 'to\nanother')],
+  ['wrapped confirmation', confirmScreen().replace('session to', 'session\nto')],
+  ['partial heading', 'This session belongs to'],
+  ['cropped confirmation', '❯ Continue\n  Go Back\n  enter to confirm · esc to cancel'],
+] as const) {
+  test('a stalled message under a ' + name + ' is report only', async () => {
+    const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
+    writeTranscript(fs, [assistantTurn(T0 - 20 * MIN), ownerMessage(T0 - 15 * MIN)], T0 - 15 * MIN)
+    const beacon = PLUGIN_STATE + '/channel-beacon.json'
+    fs.writeFile(beacon, '{}')
+    fs.touch(beacon, T0 - 5000)
+    const ps = [psLine(3000, 4242, 'node ' + ROOT + '/bin/hoai-core.mjs'), psLine(5912, 3000, 'claude --resume ' + SID), psLine(4912, 5912, 'node ' + ROOT + '/server.ts')].join('\n')
+    const backend = fakeBackend(checkupJob())
+    const clock = fakeClock()
+    daemonAnswersProbe(fs, clock)
+    const run = rig(fs, backend, clock, ps, { alive: [3000, 5912, 4912] })
+    const exec = run.deps.exec
+    run.deps.exec = async (file, args) => {
+      if (file !== 'tmux') return exec(file, args)
+      assert.ok(args.includes('capture-pane'))
+      return { code: 0, stdout: CHAT + '\n' + frame, stderr: '', error: null, timedOut: false }
+    }
+    await runWatcher(run.deps as any)
+    const terminal = terminalOf(backend)
+    assert.deepEqual(terminal.findings.map((f: any) => f.cause), ['account_screen'])
+    assert.deepEqual(terminal.actions.map((a: any) => a.did), ['report'])
+    assert.equal(restartRequested(fs), false)
+    assert.deepEqual(run.kills, [])
+    assert.doesNotMatch(JSON.stringify([terminal, run.logs]), /@|Next step, yours/)
+  })
+}

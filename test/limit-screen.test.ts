@@ -486,3 +486,9 @@ test('a stale limit picker cannot authorize Enter on a newer account prompt with
   assert.equal(readLimitScreen(pane).ok, false)
   assert.equal(readLimitScreen(picker() + '\nCopy this session\n  to your current account?').ok, false)
 })
+
+test('partial account prompts below a limit picker prevent automatic Enter', () => {
+  for (const fragment of ['This session belongs', 'Copy this session', 'Continue\nGo Back', 'Exit Claude Code\nChange login']) {
+    assert.equal(readLimitScreen(picker() + '\n' + fragment).ok, false, fragment)
+  }
+})

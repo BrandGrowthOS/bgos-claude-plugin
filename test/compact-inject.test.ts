@@ -306,3 +306,32 @@ test('all other tmux controls stop on a wrapped heading, blank pane or capture f
     }
   }
 })
+
+test('cropped confirmations and unknown dialogs stop every goal clear step, even below an old composer', async () => {
+  const { recordedLooks, CHAT } = await import('./helpers/account-screens.ts')
+  const { guardedTmux } = await import('../lib/compact-inject.ts')
+  const cropped = recordedLooks().at(-1)!.split('\n').slice(-7).join('\n')
+  assert.match(cropped, /❯ Continue\n +Go Back/)
+  assert.doesNotMatch(cropped, /Copy this session/)
+  for (const pane of [cropped, '❯ Continue', 'Choose a destination', CHAT + '\n' + cropped, CHAT + '\n❯ Unknown option\n  Cancel', CHAT + '\nNew question?']) {
+    for (const { argv } of buildInjectionSteps(GOAL_TARGET, 'goalClear')) {
+      const sent: string[][] = []
+      await assert.rejects(guardedTmux(argv, async args => {
+        if (!args.includes('capture-pane')) sent.push(args)
+        return pane
+      }))
+      assert.deepEqual(sent, [])
+    }
+  }
+})
+
+test('goal clear cannot append to or submit an unrelated draft', async () => {
+  const { CHAT } = await import('./helpers/account-screens.ts')
+  const { guardedTmux } = await import('../lib/compact-inject.ts')
+  for (const { argv } of buildInjectionSteps(GOAL_TARGET, 'goalClear')) {
+    await assert.rejects(guardedTmux(argv, async args => {
+      assert.ok(args.includes('capture-pane'))
+      return CHAT.replace('❯ ', '❯ /another')
+    }), /composer|account screen/)
+  }
+})

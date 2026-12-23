@@ -273,3 +273,19 @@ test('a matching login and a prior Enter never substitute for owner approval', (
     }
   }
 })
+
+test('wrapped and clipped account frames above or below a composer respect screen order', () => {
+  for (const frame of [
+    accountScreen().replace('to another', 'to\nanother'),
+    confirmScreen().replace('session to', 'session\nto'),
+    'This session belongs', 'Copy this session', 'Started as another',
+    recordedLooks().at(-1)!.split('\n').slice(-7).join('\n'),
+  ]) {
+    const pane = CHAT + '\n' + frame
+    assert.equal(sessionUp(pane), false)
+    assert.ok(accountScreenInfo(pane))
+    assert.notEqual(plan(pane).act, 'press')
+    assert.equal(sessionUp(frame + '\n' + CHAT), true)
+    assert.equal(accountScreenInfo(frame + '\n' + CHAT), null)
+  }
+})
