@@ -599,6 +599,9 @@ test('the checkup words for an Enter not pressed name the real reason, and a sti
   const still = freeLimitResult({ outcome: 'still_limited', how: 'login_changed' })
   assert.match(still.detail, /waits for the limit to reset/)
   assert.doesNotMatch(still.detail, /send|another Claude account|sign it in/i)
+  // An Enter went out and nothing could be read after it: the report must say so, not only that nothing was restarted.
+  assert.match(freeLimitResult({ outcome: 'restart_due', reason: 'x', pressedAtMs: T0 }).detail, /^Pressed Enter once .* nothing was restarted\.$/)
+  assert.doesNotMatch(freeLimitResult({ outcome: 'restart_due', reason: 'x' }).detail, /Pressed/)
 })
 
 // -- the job's own rules ------------------------------------------------------------------------------
@@ -1770,7 +1773,7 @@ test('item 5: an agent that does not come back is reported failed, by name, insi
 // up. The verify took one channel reply inside 75 s as its only proof, and gave up with half its time unused.
 
 /** The owner's Restart of an agent on its weekly limit; `after` runs on every sleep once the old session ended. */
-async function limitedOwnerRestart(after: (h: { fs: MemoryFs; nowMs: number; sinceMs: number; append: (line: string) => void }) => void, before: (fs: MemoryFs) => void = () => {}) {
+async function limitedOwnerRestart(after: (h: { fs: MemoryFs; nowMs: number; sinceMs: number; live: Set<number>; append: (line: string) => void }) => void, before: (fs: MemoryFs) => void = () => {}) {
   const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
   writeTranscript(fs, [assistantTurn(T0 - 60 * MIN), limitEnvelope(T0 - 50 * MIN, T0 + 5 * 24 * 60 * MIN)], T0 - 50 * MIN)
   before(fs)
@@ -1781,7 +1784,7 @@ async function limitedOwnerRestart(after: (h: { fs: MemoryFs; nowMs: number; sin
   clock.onSleep((_ms, nowMs) => {
     if (live.has(5912)) return
     endedAtMs ??= nowMs
-    after({ fs, nowMs, sinceMs: nowMs - endedAtMs, append: (line) => fs.writeFile(TRANSCRIPT, `${fs.readFile(TRANSCRIPT)}${line}\n`) })
+    after({ fs, nowMs, sinceMs: nowMs - endedAtMs, live, append: (line) => fs.writeFile(TRANSCRIPT, `${fs.readFile(TRANSCRIPT)}${line}\n`) })
   })
   const run = rig(fs, backend, clock, PS_912, { pidAlive: (pid: number) => live.has(pid) })
   await runWatcher(run.deps as any)
@@ -1821,6 +1824,9 @@ test('restartlimit1: a new session still in its first turn when the time is up i
   assert.deepEqual([back.terminal.state, back.terminal.message], ['done', 'restarted 912 via marker; back, catching up'])
   const old = await limitedOwnerRestart(state(4912))
   assert.equal(old.terminal.state, 'failed', JSON.stringify(old.terminal))
+  // The old daemon can outlive its claude and go on writing: alive and fresh, it is still not the new session's.
+  const lingering = await limitedOwnerRestart((h) => (h.live.add(4912), state(4912)(h)))
+  assert.equal(lingering.terminal.state, 'failed', JSON.stringify(lingering.terminal))
 })
 
 test('restartlimit1: refused again after the restart: the Restart says the usage limit and its reset at once, never that the agent did not come back', async () => {
