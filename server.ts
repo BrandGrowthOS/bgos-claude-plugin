@@ -1328,6 +1328,7 @@ import { ensureLogDir, resolveLogPath } from './lib/log-path.js'
 import {
   applyHookEventToTurn,
   emptyTurn,
+  isEarlierTurnHelper,
   parseHookEvent,
   type Effect,
   type StepRow,
@@ -1374,7 +1375,11 @@ import {
 } from './lib/peer-closed-reply.js'
 import { messagesCallerHeaders } from './lib/messages-caller-header.js'
 import { createChatOwnership } from './lib/chat-ownership.js'
-import { createTurnChatTracker } from './lib/turn-chat.js'
+import { createTurnChatTracker, deliveredKind } from './lib/turn-chat.js'
+// The live work line (5 Dec 2026): one sentence naming the
+// real step an asked turn is on, drawn in place of "{name} is working".
+import { WorkNoteNarrator } from './lib/work-notes.js'
+import { askedDelivery, createWorkNoteRail, interruptedSince } from './lib/work-note-rail.js'
 
 // One stable, documented log path under the plugin state root so remote
 // agents (where stderr isn't easily reachable from inside the agent loop)
@@ -7849,6 +7854,9 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         // never read, or a live message before its read).
         voiceSendFloorId = Math.max(chatLastSeen.get(String(resolvedChatId)) ?? 0, answeringInboundId ?? 0)
         voiceSendTexts = [text, safeText].filter((t): t is string => typeof t === 'string')
+        // The answer ends the live work line's turn on its chat (lib/work-note-rail.ts), the way Gobot's finalizeTurn
+        // does: the held first step is cancelled and the note cleared, so no step lands under the answer.
+        void workNoteRail.replied(resolvedChatId)
         const result = await bgosPost('send-message', body, { headers: privateCall?.headers })
         sendingVoiceReply = false
         const msgId = (result as any)?.message?.id
@@ -11929,6 +11937,50 @@ const HOOK_CARD_COALESCE_MS = 600
  */
 const HOOK_STEPS_HEARTBEAT_MS = 60_000
 
+/**
+ * THE LIVE WORK LINE (5 Dec 2026). The chat's working line
+ * takes its words from a work note first, and Hermes and Gobot post them for
+ * their agent; this daemon posted none, so a Claude Code agent's asked work
+ * read as "I'm still on it". One narrator (lib/work-notes.ts, Gobot's rules)
+ * and one rail (lib/work-note-rail.ts) that opens the line only for a turn
+ * whose prompt carries a person's message: background work stays silent.
+ *
+ * The USER scoped route, as the Steps PUT: this daemon authenticates with a
+ * pairing token on a modern install and an X-API-Key on an old one, and the
+ * user family takes both (the backend's work note controller names this
+ * plugin as its caller). The level comes back on every answer; nothing here
+ * reads the agent row. Best effort: a failure is one log line.
+ *
+ * From the review of this line: a delivery opens at most one asked
+ * turn and only while fresh; the reply tool ends the turn on its chat, so no
+ * step lands under the answer; shutdown awaits the clear inside its 2 s bound
+ * (a daemon killed outright leaves the note to the server's 180 s staleness);
+ * Off sends no words and, once learned, at most one empty request an hour.
+ *
+ * NEVER IN A GROUP OR A MEETING. The line opens only in a chat the inbox lists
+ * as this agent's own main chat, so a room, a channel, a shared chat, a meeting
+ * and an agent to agent side thread stay silent, and so does a chat nobody has
+ * told this daemon the kind of yet: the reply tool reads the inbox again for
+ * it, so its next ask is shown.
+ */
+const workNoteNarrator = new WorkNoteNarrator(
+  async ({ chatId, text, turnId }) =>
+    (await bgosPost(`assistants/${ASSISTANT_ID}/chats/${chatId}/work-note`, { text, turnId })) as {
+      posted: boolean
+      reason?: string
+      level?: string
+    },
+  { warn: (message) => log(`work note: ${message}`) },
+)
+const workNoteRail = createWorkNoteRail({
+  assistantId: Number(ASSISTANT_ID),
+  narrator: workNoteNarrator,
+  isOwnMainChat: (chatId) =>
+    mainChatIds.includes(chatId) && !groupChatIds.has(chatId) && !meetingChatIds.has(chatId) && !peerSideThreadChats.has(chatId),
+  // Claude Code runs no Stop hook for a turn stopped with Escape: only the session's own transcript says it.
+  wasInterrupted: (sinceMs) => interruptedSince(sessionBinder.readBoundTail(), sinceMs),
+})
+
 const teachWindows = createTeachWindows()
 logOriginsTo(log)
 /** The chat a hook event belongs to: the last thing delivered to this session,
@@ -12781,6 +12833,9 @@ function runHookEffects(effects: Effect[]): void {
       }
       case 'turn_end': {
         void finishHookTurn(effect.keepCard)
+        // The live work line ends with the turn: a Stop, a SessionEnd, or a prompt the usage limit refused, for which
+        // Claude Code runs no Stop hook (endRefusedTurn). A held first step is cancelled with it.
+        void workNoteRail.end()
         break
       }
     }
@@ -12897,7 +12952,14 @@ function onHookPayload(payload: Record<string, unknown>, line?: SpoolLine): void
     if (began !== 'repeat' && began !== 'replayed' && (began !== 'no-token' || matched !== null)) log(privateBeginLine(began, hookSessionId))
     turnChat.beginTurn({ chatId: matched?.chatId ?? null, now: Date.now() })
     noteMissionTurnStart(turnChat.current(Date.now())?.chatId ?? null)
+    // The live work line: ends the turn before this one, and opens only for a
+    // prompt that carries a person's message (lib/work-note-rail.ts).
+    // lineAt: when Claude Code submitted it, so an Escape after that is this turn's and an earlier one is not.
+    workNoteRail.begin(askedDelivery(payload.prompt, matched, turnChat.current(Date.now())), lineAt)
   }
+  // Not the tools of a helper an EARLIER turn left working: they are not this ask's work. The line is cleared where
+  // the turn ends (runHookEffects turn_end), which a prompt the usage limit refused reaches too.
+  if (event.name === 'PreToolUse' && !isEarlierTurnHelper(hookTurn, payload)) workNoteRail.tool(payload.tool_name, payload.tool_input)
   const { next, effects } = applyHookEventToTurn(hookTurn, event, receivedAt)
   hookTurn = next
   hookLineAt = lineAt
@@ -12989,7 +13051,12 @@ function stopHookIntake(): Promise<void> {
   hookTurnCardKey = null
   hookCardIds.clear()
   stopHookStepsHeartbeat()
-  return missionWorking.stop().catch(() => {})
+  // A line this daemon opened is cleared, not left to the daemon that takes over. Shutdown races this promise
+  // against its 2 s bound and then exits, so the clear is awaited WITH the mission sweep, not voided: otherwise the
+  // process could exit before it is written and the app would show the agent working until the note goes stale
+  // (180 s). A daemon killed outright (SIGKILL) still relies on that staleness.
+  // Each failure is caught on its own, so one that fails never cuts the wait for the other short.
+  return Promise.all([workNoteRail.end().catch(() => {}), missionWorking.stop().catch(() => {})]).then(() => undefined)
 }
 
 /**
@@ -14641,10 +14708,17 @@ async function pollChat(chatId: string): Promise<void> {
       turnChat.note({
         chatId,
         messageId: Number(msg.message.id),
-        kind: pollIsEmail ? 'email' : pollSenderType === 'agent' ? 'peer' : pollSenderType === 'system' ? 'system' : 'user',
         // The delivered text, so the session's next prompt can PROVE it is the
         // one we feed (lib/hook-intake.ts admission, proof a).
         text: content,
+        // 'user' only for a person's own message (lib/turn-chat.ts deliveredKind): the live work line opens on nothing else.
+        kind: deliveredKind({
+          email: pollIsEmail,
+          meeting: meetingChatIds.has(chatId),
+          agent: pollSenderType === 'agent' || !!pollAgentOrigin,
+          system: pollSenderType === 'system',
+          event: !isSlashCommand && pollEventMeta !== null,
+        }),
         now: Date.now(),
       })
       // The board grant a scheduled wake carries (0.86.20): the card names it, and the notification chain's hold opens
@@ -19068,9 +19142,16 @@ async function forwardStreamInbound(
     turnChat.note({
       chatId,
       messageId: Number(view.messageId),
-      kind: streamIsEmail ? 'email' : isSystem ? 'system' : view.senderKind === 'agent' || view.roomAgent ? 'peer' : 'user',
       // The delivered text (see the poll site): the binding proof reads it.
       text: content,
+      // 'user' only for a person's own message (see the poll site).
+      kind: deliveredKind({
+        email: streamIsEmail,
+        meeting: meetingChatIds.has(chatId) || readMeetingContext(view.raw) !== null,
+        agent: view.senderKind === 'agent' || !!view.roomAgent || !!view.agentOrigin,
+        system: isSystem,
+        event: streamEventMeta !== null,
+      }),
       now: Date.now(),
     })
     // Map the conversation before the awaited handoff. A close event can arrive
@@ -20766,9 +20847,17 @@ function connectWebsocket(): void {
       turnChat.note({
         chatId,
         messageId: Number(messageId),
-        kind: wsIsEmail ? 'email' : wsSenderType === 'agent' || wsRoomAgent ? 'peer' : wsSenderType === 'system' ? 'system' : 'user',
         // The session proves delivery against the same text the card shows.
         text: wsSenderType === 'system' ? redactLoopGrants(text) : text,
+        // 'user' only for a person's own message (see the poll site). A meeting line reaches this socket as a plain
+        // inbound message, so the meeting is read off it here, before its card is built below.
+        kind: deliveredKind({
+          email: wsIsEmail,
+          meeting: meetingChatIds.has(chatId) || readMeetingContext(payload) !== null,
+          agent: wsSenderType === 'agent' || !!wsRoomAgent || !!wsAgentOrigin,
+          system: wsSenderType === 'system',
+          event: !isWsSlashCommand && buildEventMeta(wsMessageType, payload?.eventMeta ?? payload?.event_meta) !== null,
+        }),
         now: Date.now(),
       })
       // A meeting turn's inbound twin carries the server's own verdict on

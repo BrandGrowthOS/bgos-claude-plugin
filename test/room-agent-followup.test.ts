@@ -57,6 +57,7 @@ import * as messageText from '../lib/message-text.ts'
 import * as pollCore from '../lib/poll-core.ts'
 import * as meetingCard from '../lib/meeting-card.ts'
 import * as streamApply from '../lib/stream-apply.ts'
+import { deliveredKind } from '../lib/turn-chat.ts'
 import { senderUserIdCandidate, parsePermissionChoice } from '../lib/permission-relay.ts'
 import * as privateTurnModule from '../lib/private-turn.mjs'
 import { privateActor, privateSenderUserId } from '../lib/private-turn.mjs'
@@ -230,6 +231,7 @@ function compile(source: string, name: string, extra: Record<string, unknown> = 
     ...pollCore,
     ...meetingCard,
     ...streamApply,
+    deliveredKind,
     privateActor,
     emailSendBasis: (privateTurnModule as Record<string, unknown>).emailSendBasis,
     privateFireKey: (privateTurnModule as Record<string, unknown>).privateFireKey,

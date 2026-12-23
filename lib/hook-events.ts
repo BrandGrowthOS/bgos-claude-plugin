@@ -249,6 +249,11 @@ export interface TurnState {
    *  a single slot dropped the older card without settling it, and the child
    *  it was waiting for could then never close it. */
   carried: Map<string, CarriedCard>
+  /** The agent ids of helpers still working when a new prompt came with no
+   *  Stop before it (the owner pressed Escape), oldest first. Their card is
+   *  settled and their row link gone; this only says whose work their tools
+   *  are (isEarlierTurnHelper). An id leaves when that helper stops. */
+  leftHelpers: Set<string>
   startedAt: number
   lastActivityAt: number
   lastCompactMarkerAt: number | null
@@ -267,6 +272,10 @@ export interface TurnState {
  * card but the newest. */
 export const CARRIED_CARDS_MAX = 4
 
+/** How many helpers of interrupted turns are remembered. Bounded like the
+ *  rest: a helper whose stop never comes may not stay for ever. */
+export const LEFT_HELPERS_MAX = 64
+
 export function emptyTurn(): TurnState {
   return {
     turnId: null,
@@ -275,6 +284,7 @@ export function emptyTurn(): TurnState {
     tasks: new Map(),
     agentRows: new Map(),
     carried: new Map(),
+    leftHelpers: new Set(),
     startedAt: 0,
     lastActivityAt: 0,
     lastCompactMarkerAt: null,
@@ -920,6 +930,7 @@ const cloneTurn = (state: TurnState): TurnState => ({
   tasks: new Map(state.tasks),
   agentRows: new Map(state.agentRows),
   carried: cloneCarriedCards(state.carried),
+  leftHelpers: new Set(state.leftHelpers),
   startedAt: state.startedAt,
   lastActivityAt: state.lastActivityAt,
   lastCompactMarkerAt: state.lastCompactMarkerAt,
@@ -1058,6 +1069,34 @@ function childOwnerFor(state: TurnState, raw: Record<string, unknown>): ChildOwn
   const key = carried.agentRows.get(agentId)
   if (key === undefined) return null
   return { carried, rowKey: key }
+}
+
+/**
+ * Is this event a helper's that an EARLIER turn left working? Its tools are not
+ * the work of the ask that is running now (the live work line, server.ts
+ * onHookPayload). A turn that ended with a Stop left it on a carried card; a
+ * turn the owner interrupted left only its id. A helper nothing is known of is
+ * not one: a helper of the running ask uses its first tools before its launch
+ * answers with its id.
+ */
+export function isEarlierTurnHelper(state: TurnState, raw: Record<string, unknown>): boolean {
+  const owner = childOwnerFor(state, raw)
+  if (owner !== null) return owner.carried !== null
+  return state.leftHelpers.has(childAgentId(raw))
+}
+
+/** Remember the helpers still working on the live turn's card, before a new
+ *  prompt with no Stop before it drops the links to their rows. */
+function leaveHelpersBehind(next: TurnState): void {
+  for (const [agentId, key] of next.agentRows) {
+    const row = next.tools.get(key)
+    if (row !== undefined && isLiveHelper(row)) next.leftHelpers.add(agentId)
+  }
+  // A Set iterates in insertion order: the oldest goes first.
+  for (const agentId of next.leftHelpers) {
+    if (next.leftHelpers.size <= LEFT_HELPERS_MAX) break
+    next.leftHelpers.delete(agentId)
+  }
 }
 
 /**
@@ -1424,6 +1463,7 @@ export function applyHookEventToTurn(
       // settled first rather than left reading "Working" for the rest of the
       // session. A child still running on it never reported and never will:
       // this prompt clears the link its stop would have resolved through.
+      leaveHelpersBehind(next)
       if (next.toolOrder.length > 0) {
         abandonHelpers(next.toolOrder, next.tools)
         effects.push(cardEffect(next, true, now))
@@ -1577,6 +1617,7 @@ export function applyHookEventToTurn(
       // is a helper the owner never asked for.
       const agentId = childAgentId(raw)
       if (!agentId) return { next, effects }
+      next.leftHelpers.delete(agentId)
       const liveKey = next.agentRows.get(agentId)
       const carried = liveKey === undefined ? carriedHolding(next, agentId) : null
       if (liveKey === undefined && carried === null) return { next, effects }
@@ -1614,6 +1655,7 @@ export function applyHookEventToTurn(
         effects.push(carriedCard(carried, true, now))
       }
       next.carried = new Map()
+      next.leftHelpers = new Set()
       if (next.toolOrder.length > 0) {
         abandonHelpers(next.toolOrder, next.tools)
         effects.push(cardEffect(next, true, now))
