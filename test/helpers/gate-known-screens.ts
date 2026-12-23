@@ -29,6 +29,7 @@ export function twinGate(): RegExp {
   const screens = twinKnownScreens().map((known) =>
     escape(known)
       .replace(/ +/g, '\\s+')
+      .replace('<RULE>', '\u2500+')
       .replace('<CHANNEL>', '[A-Za-z0-9_.-]+')
       .replace('<MARK>', '(?:\u276f|>)')
       .replace('<FOOTER>', '(?:Enter to confirm|enter to confirm \u00b7 esc to cancel)'.replace(/ /g, '\\s+')),

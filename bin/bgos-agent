@@ -1276,6 +1276,10 @@ case "$(cat "$sd/launch-status" 2>/dev/null)" in
         # Claude Code's first run setup (gatefix3): finishing setup is the owner's. All the block knows
         # is that the theme picker is up; a config folder never set up shows it too (gatefix4).
         echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code is showing its first run setup (\"Choose the text style\") and HOAI never finishes setup for the owner. Finish it once in the folder with hoai: cd \"$workdir\" && hoai. Then restart the agent: hoai-agent restart --assistant $id" ;;
+      gate-unreadable:resume|gate-unreadable:conversation)
+        # The question about an old chat in other words than the ones hoai answers (lib/gate-block.tcl): it may name a
+        # price (any share of the usage limit goes on, all of it too).
+        echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code asks whether to go on with this agent's old chat, in words HOAI does not answer by itself. It may cost money, so HOAI pressed nothing. Open the folder with hoai and choose there: cd \"$workdir\" && hoai. Then restart the agent: hoai-agent restart --assistant $id" ;;
       gate-selection-stuck:*)
         # An arrow went out and the marker was never read on the line it was sent for: no Enter followed.
         held_before=""

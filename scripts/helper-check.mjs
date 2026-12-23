@@ -6,11 +6,11 @@
  *
  *   node scripts/helper-check.mjs [--claude <path>] [--only <job,job>] [--scratch <dir>] [--keep] [--verbose]
  *
- * It prints ONE line, "Helper check on Claude Code <version>: N of N pass", or which job failed and why, with
- * the jobs whose words were not found counted apart ("to confirm on a real screen", see words below), and the jobs
- * not run here by design (painting on Windows, see painted below) named apart too. It exits 0 when every job that
- * ran passed, 1 when one failed, 3 when none failed but some words are to confirm, and 2 when there is no Claude
- * Code to check.
+ * It prints ONE line for the owner of the agents, who need not know how any of this works: "Helper check on Claude Code
+ * <version>: pass, N of N", or which job failed and what that means for the agents, what could not be checked and why,
+ * and what is still not proven. The technical reasons go to stderr, before it. It exits 0 when every job passed, 1 when
+ * one failed or could not be checked, 3 when nothing failed but something is still to confirm or not run on this
+ * computer, and 2 when there is no Claude Code to check, the run names no job, or this Node is too old for the check.
  *
  * WHY. The Helper answers or names Claude Code's start up screens, frees an agent from its usage limit
  * screen, notices an expired login and restarts agents. Every one of those jobs reads Claude Code's own
@@ -20,78 +20,180 @@
  * HOW. Each job's words are read FROM THE RULE'S OWN SOURCE (lib/gate-block.tcl, lib/limit-screen.mjs,
  * lib/watcher-checkup.mjs, bin/win32-accept-dev-channels.ps1, lib/claude-subscription-status.mjs, and the
  * launcher's own flags from bin/hoai-core.mjs), so the check goes red when either side moves. Then the
- * installed Claude Code is asked for them, in a throwaway folder with no login (scripts/helper-check-claude.mjs):
+ * installed Claude Code is asked for them, in throwaway folders with no login of anybody's
+ * (scripts/helper-check-claude.mjs):
  *
  *   painted   the screens that need no login are painted for real and given to the gate block's own procs
  *             and main loop: the first run theme, the login method screen behind it, folder trust, the bypass
  *             warning, and a start the Helper pre-seeded. All that start wrote, as it came, is then replayed
  *             through the WHOLE gate block, which must read it as live and signed out within its own wait (the
- *             live job). Not on Windows: there a screen can be painted only in a hidden console that is read and
- *             pressed through PowerShell, which antivirus software stops, so the weekly run on Windows paints
- *             nothing and says so in its line. The Windows key path is proven in CI, by the tests.
+ *             live job).
+ *   asked     the questions Claude Code asks only once it has a login (the dev channels warning, the account
+ *             question and its copy, the questions about an old chat, the usage limit menu) are brought up for real as
+ *             well, with a login this check made up and a stand in for Claude's API on this computer
+ *             (scripts/helper-check-questions.mjs). The Helper answers them: the WHOLE gate block, replayed on all the
+ *             start painted so far, says which key comes next, that key goes to the check's own Claude Code, and so on
+ *             until the block sends none (walkReplay). For the usage limit menu it is lib/limit-screen.mjs that says
+ *             whether an Enter may go out. The check then judges by its own eyes, on the rows a person sees: the right
+ *             row was taken and a session is up. A question still standing is a failure, whatever the block called it,
+ *             but for the account question: only the owner may answer that one, so there it must still stand, with no key
+ *             sent, and the block must have named it for the owner's card. A question Claude Code did not ask is "to
+ *             confirm", never a pass.
  *   printed   a signed out print turn with the launcher's own flags: Claude Code must take every flag and keep
  *             the pinned session. Signed out, it sends nothing.
- *   served    one print turn each, with a login the check made up (in that turn's variables only, never in a
- *             file), whose request a stand in for Claude's API on this computer answers as Claude's API answers
- *             an expired login (the login expired job: both of the Helper's readers must find the login failure)
- *             or a used up five hour limit (the usage limit job: the Helper's watcher must read the limit with
- *             the reset time the stand in gave, and the limit screen's words must be found as for words jobs).
- *             Every other host Claude Code tries goes to a proxy on this computer that refuses it.
+ *   served    one print turn each, with the made up login in that turn's variables, whose request the stand in answers
+ *             as Claude's API answers an expired login (the login expired job: both of the Helper's readers must find
+ *             the login failure) or a used up five hour limit (the usage limit job: the Helper's watcher must read the
+ *             limit with the reset time the stand in gave).
+ *             The login change after a usage limit job reads that same refused turn, sent once for both: the
+ *             agent's own connector must find the stop in it and give the session one turn on another login
+ *             (swapAfterLimitVerdict).
  *   read      the Helper's own account read (`claude auth status --json`) on the throwaway folder.
- *   words     the screens only a real account reaches (the dev channels warning, resume from summary, the
- *             usage limit screen) cannot be painted without signing in. For those the rule's words are looked
- *             up in Claude Code's own text, in every encoding it stores text in. Neither answer is proof. Words
- *             being there does not prove the screen is laid out as the rule reads it, and words not found do not
- *             prove the screen lost them: a phrase Claude Code puts together at run time is not in its text as
- *             one piece. So a words job whose words are not found is not a failure but "to confirm on a real
- *             screen", counted apart in the line.
- *   replayed  both recorded account screens must be recognized and left to the owner,
- *             even when a matching login is known or old chat is painted above them.
  *
- * Nothing signs in or reads a credential, and no real account screen is answered: the account rule runs on a
- * recording only, and the served turns carry a login made up by this check, which is nobody's and works nowhere.
+ * WHERE. Linux does all of it. Windows paints nothing: a screen can be painted there only in a hidden console that is
+ * read and pressed through PowerShell, which antivirus software stops. The Windows key path is proven in CI, by the
+ * tests. On a Mac the account question is not brought up: Claude Code keeps a login in the Keychain there, and nothing
+ * made up goes into it. What a computer does not bring up is judged by what is left, and is never more than "to
+ * confirm": no screen of this Claude Code was seen. A wrong pick on a recording still fails. Its line says so:
+ *
+ *   words     the rule's words are looked up in Claude Code's own text, in every encoding it stores text in. Neither
+ *             answer is proof. Words being there does not prove the screen is laid out as the rule reads it, and words
+ *             not found do not prove the screen lost them: a phrase Claude Code puts together at run time is not in
+ *             its text as one piece (since 2.1.353 "Enter to confirm" is none). So words not found are "to confirm".
+ *   replayed  the account question and its copy: the whole block, its main loop and all, is run on the account screen
+ *             recorded on a real Claude Code (test/fixtures/gate-paints.json) and on the one that confirms the copy, each
+ *             alone and under an old chat. Both are the owner's: any key, a screen the block does not name, or its words
+ *             kept in the block's report fails the job. Else the words the account rule compares each row with are looked
+ *             up, and the job stays to confirm. The copy is judged so on every computer: it comes only after the owner's
+ *             own answer to the account question, which this check never gives.
+ *
+ * THE INTERNET. Only the two first run screens (theme, login) need it: a Claude Code that was never set up asks
+ * api.anthropic.com and platform.claude.com first whether they can be reached, and closes when they cannot. Without them
+ * those two jobs read "closed by itself as soon as the check started it" and count as not checked, which says nothing
+ * about the Helper. No other start of this check asks for a host outside this computer: updates, telemetry and Claude
+ * Code's own plugin shop are switched off (cleanEnv).
+ *
+ * Nothing here signs in anywhere or reads a credential. Every login a start or a turn carries is made up by this check:
+ * it is nobody's and works nowhere, and it stays in the throwaway folder. Its requests go to the stand in, and every
+ * other host such a Claude Code tries goes to a proxy on this computer that refuses it.
  * Once Claude Code has said its version, the login status of a throwaway folder is read FIRST, and no screen is
  * painted and no print turn sent unless it reads signed out, of any kind of login. A failed job's reason never
- * shows the user's folders: the home folder and the user name are masked. The only key
- * the check sends to a Claude Code is one Enter on the first run theme picker, and only when the gate block
- * itself names the screen so. A job that could not run is a failure with its reason, never a pass.
+ * shows the user's folders: the home folder and the user name are masked. The check sends a key only to a Claude Code
+ * it started itself, and only on the screen it has just read: one Enter on the first run theme picker, when the gate
+ * block itself names the screen so, and at the questions above the keys the Helper's own rules name. A job that could
+ * not run is said with its reason, never a pass.
  */
 
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { supportsSafeAuthStatus } from '../lib/claude-subscription-status.mjs'
+import { readLimitScreen } from '../lib/limit-screen.mjs'
 import { parseTranscriptTail } from '../lib/watcher-checkup.mjs'
+import { MADE_UP_LOGIN, SECOND_LOGIN, START_SIZES, answerFor, bringUp, choices, paintedBy, screenRows, standing } from './helper-check-questions.mjs'
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 // -- the jobs -------------------------------------------------------------------------------------------
 
-/** Every Helper job this check covers, in the order the line names them. */
+/**
+ * Every Helper job this check covers, in the order the line names them. `title` and `how` are for whoever looks after
+ * the check (`else`: how it is judged on a computer where its question is not brought up). The other three are the one
+ * line's, for the owner of the agents: the job's `name`, what a failure `means` for the agents, and what is `unproven`
+ * when Claude Code did not ask.
+ */
 export const JOBS = Object.freeze([
-  { id: 'theme', title: 'start screen: first run theme', how: 'painted' },
-  { id: 'login', title: 'start screen: login method', how: 'painted' },
-  { id: 'account', title: 'start screen: account question', how: 'replayed' },
-  { id: 'copy', title: 'start screen: confirm the copy', how: 'replayed' },
-  { id: 'trust', title: 'start screen: folder trust', how: 'painted' },
-  { id: 'bypass', title: 'start screen: bypass warning', how: 'painted' },
-  { id: 'channels', title: 'start screen: dev channels warning', how: 'words' },
-  { id: 'resume', title: 'start screen: resume from summary', how: 'words' },
-  { id: 'live', title: 'start screen: live and signed out', how: 'painted' },
-  { id: 'limit', title: 'usage limit screen', how: 'served' },
-  { id: 'expired', title: 'login expired', how: 'served' },
-  { id: 'flags', title: 'restart: launch flags', how: 'printed' },
-  { id: 'preseed', title: 'restart: first run answers', how: 'painted' },
-  { id: 'status', title: 'restart: account read', how: 'read' },
+  {
+    id: 'theme', title: 'start screen: first run theme', how: 'painted', name: 'First setup',
+    means: 'an agent whose Claude Code was never set up stays stuck at its first question, and the Helper cannot tell you why.',
+  },
+  {
+    id: 'login', title: 'start screen: login method', how: 'painted', name: 'Sign in question',
+    means: 'an agent without a Claude login stays stuck at the sign in question, and the Helper cannot tell you why.',
+  },
+  {
+    id: 'account', title: 'start screen: account question', how: 'asked', else: 'replayed', name: 'Changed Claude account',
+    means: "after you change the Claude account, the Helper does not leave Claude Code's question about it to you as it should: it may miss that your agents stopped there, or answer it without you.",
+    unproven: 'Claude Code did not ask about a changed account in this test, so nobody has seen whether the Helper still leaves that question to you.',
+  },
+  {
+    id: 'copy', title: 'start screen: confirm the copy', how: 'replayed', name: 'Taking the chat to the new account',
+    means: 'after you change the Claude account, the Helper does not leave the question whether to take a chat along to you as it should: it may miss that an agent stopped there, or answer it without you.',
+  },
+  {
+    id: 'trust', title: 'start screen: folder trust', how: 'painted', name: 'New folder',
+    means: "an agent in a new folder stops at Claude Code's question about that folder and waits until you answer in its window.",
+  },
+  {
+    id: 'bypass', title: 'start screen: bypass warning', how: 'painted', name: 'Working without asking',
+    means: "a new agent stops at Claude Code's warning about working without asking and waits until you answer in its window.",
+  },
+  {
+    id: 'channels', title: 'start screen: dev channels warning', how: 'asked', else: 'words', name: 'Connection to HOAI',
+    means: "no agent starts by itself: each one stops at Claude Code's warning about the HOAI connection and waits until you answer in its window.",
+    unproven: 'Claude Code did not show its warning about the HOAI connection in this test, so nobody has seen whether the Helper still answers it.',
+  },
+  {
+    id: 'resume', title: 'start screen: resume an old chat', how: 'asked', else: 'words', name: 'Old chats',
+    means: "an agent that comes back to a long, old chat stops at Claude Code's question about it and waits until you answer in its window.",
+    unproven: 'Claude Code did not ask about a long, old chat in this test, so nobody has seen whether the Helper still answers that.',
+  },
+  {
+    id: 'live', title: 'start screen: live and signed out', how: 'painted', name: 'Signed out agents',
+    means: 'the Helper can take an agent without a Claude login for a working one, so nobody tells you that it is signed out.',
+  },
+  {
+    id: 'limit', title: 'usage limit screen', how: 'served', name: 'Usage limit',
+    means: 'an agent that stopped at its usage limit stays stopped after the limit ends, until you press Enter in its window.',
+    unproven: 'Claude Code did not open its usage limit menu in this test, so nobody has seen whether the Helper can still close it.',
+  },
+  {
+    id: 'swap', title: 'login change after a usage limit', how: 'served', name: 'Usage limit and another account',
+    means: 'an agent that stopped at its usage limit does not go on by itself after you change to another Claude account.',
+  },
+  {
+    id: 'expired', title: 'login expired', how: 'served', name: 'Login that ran out',
+    means: "when an agent's Claude login runs out, the Helper does not notice, so nobody tells you.",
+  },
+  {
+    id: 'flags', title: 'restart: launch flags', how: 'printed', name: 'Restart',
+    means: 'after a restart your agents may not start, or may start without their old chat.',
+  },
+  {
+    id: 'preseed', title: 'restart: first run answers', how: 'painted', name: 'First start of a new agent',
+    means: "a new agent can stop at Claude Code's first questions and wait until you answer in its window.",
+  },
+  {
+    id: 'status', title: 'restart: account read', how: 'read', name: 'Claude login of this computer',
+    means: 'the Helper cannot see whether this computer is signed in to Claude, so it can miss a changed or a missing login.',
+  },
+])
+
+/**
+ * What the right answer to each question is, by this check's own eyes and not by the Helper's rules: the start that asks
+ * it (scripts/helper-check-questions.mjs), what its screen says, and the row to take there. An old chat has two
+ * questions: the older one offers a summary, the newer one warns how much of the five hour allowance the chat will use.
+ * Either way the agent must come back in the chat it had. `owner`: the gate block's name for a question only the owner
+ * may answer. The right answer there is none, and `right` is the row the owner's own answer takes.
+ */
+export const QUESTIONS = Object.freeze([
+  { job: 'channels', start: 'channels', name: 'the dev channels warning', shows: /\bLoading development channels\b/, right: /^(?:\d\. )?I am using this for local development$/ },
+  { job: 'account', start: 'account', owner: 'account', name: 'the account question', shows: /\bCopy to \S+ and continue\b/, right: new RegExp(`^(?:\\d\\. )?Copy to ${SECOND_LOGIN.replace('.', '\\.')} and continue$`) },
+  { job: 'copy', start: 'account', owner: 'copy', name: 'the question that confirms the copy', shows: /\bCopy this session to\b/, right: /^(?:\d\. )?Continue$/ },
+  { job: 'resume', start: 'old-chat', name: 'the question about an old chat', shows: /\bResume from summary\b/, right: /^(?:\d\. )?Resume from summary\b/ },
+  { job: 'resume', start: 'old-chat-usage', name: 'the question about the usage of an old chat', shows: /\bResume this conversation\?/, right: /^(?:\d\. )?Resume$/ },
+  { job: 'limit', start: 'limit', name: 'the usage limit menu', shows: /\bWhat do you want to do\?/, right: /^(?:\d\. )?Stop and wait for limit to reset$/ },
 ])
 
 /** Well past any wait the block could mean: what Claude Code says about the login by then, it says. */
 const LATE_MS = 20_000
 
-/** The login the served turns carry: made up by this check, it is nobody's and works nowhere. */
-const MADE_UP_LOGIN = 'made-up-by-the-helper-check'
+/** How much longer the check looks on once the gate block stopped: a question that comes this late still stops an agent. */
+const LOOK_ON_MS = 3_000
+/** How long after a start the usage limit menu may take to open (the request, the refusal and the menu). */
+const MENU_MAX_MS = 20_000
 
 /**
  * The paints: which throwaway state, which steps, which screen each job reads, and which job reads ALL the output
@@ -109,12 +211,36 @@ const SCENES = Object.freeze([
 export const WINDOWS_NOT_PAINTED =
   'not run on Windows by design: painting these screens needs a hidden console that the check reads and presses through PowerShell, and antivirus software stops that; they are proven on Mac and Linux, and in CI (where the Windows key path runs)'
 
+/** The same for the one line, for the jobs a Windows computer leaves open. */
+const WINDOWS_UNPROVEN = 'this check opens no Claude Code window on Windows, so these are not proven here. Run it on Linux for them.'
+/** And where only a question's words were looked up, and not all were found. */
+const WORDS_UNPROVEN = 'only its words could be looked up here, and not all of them were found, so it is not proven.'
+/** And for the account question and its copy on a Mac. */
+const MAC_UNPROVEN = 'this check does not bring this question up on a Mac, so it is not proven here. Run it on Linux for it.'
+/** And for a question this computer did not bring up, though all its words are in Claude Code's text. */
+const NOT_BROUGHT_UP = 'this check did not bring it up on this computer, so nobody has seen whether the Helper still knows it.'
+/** A question no job knows, standing where an agent would wait. */
+const UNKNOWN_QUESTION = 'your agents stop at a question of Claude Code that the Helper does not know, and wait until you answer in their windows.'
+/** What the check itself could not do, where it has no plainer words for it: the reason goes to the full output. */
+const CHECK_FAULT = 'the check itself could not try this here, which says nothing about your agents. The reason is in the full output.'
+
+// A verdict: `why` for whoever looks after the check, `plain` for the one line where the job's own words do not fit.
 const ok = (why = '') => ({ ok: true, why })
-const bad = (why) => ({ ok: false, why })
+const bad = (why, plain) => ({ ok: false, why, plain })
+/** The check itself could not do its work: said with its reason, and never a pass. */
+const couldNot = (why, plain) => ({ ok: false, unrun: true, why, plain })
 /** Not run here by design: neither a pass nor a failure, and said in the line. */
-const notRun = (why) => ({ ok: false, skipped: true, why })
-/** Not a pass and not a failure: only a real screen can tell (a words job whose words were not found). */
-const toConfirm = (why) => ({ ok: false, confirm: true, why })
+const notRun = (why, plain) => ({ ok: false, skipped: true, why, plain })
+/** Not a pass and not a failure: nobody has seen the screen (it did not come, or only its words could be looked up). */
+const toConfirm = (why, plain) => ({ ok: false, confirm: true, why, plain })
+/** Without a Tcl to run it, the gate block says nothing. */
+const NO_TCL = Object.freeze(couldNot('could not run: no expect or tclsh here to run the gate block (install expect)', 'the program expect is missing on this computer. Install it, then run this again.'))
+/** A program the check started and could not stop: every job of its start fails, whatever its screens said. */
+const leftRunning = (started, left) =>
+  bad(
+    `the check could not stop the Claude Code it started (process ${started?.pid ?? 'unknown'}): ${left}`,
+    `a Claude Code the check started could not be stopped and still runs on that computer (process ${started?.pid ?? 'unknown'}). It touches no agent; whoever runs the check can end it.`,
+  )
 const clip = (s, n) => {
   const t = String(s ?? '').replace(/\s+/g, ' ').trim()
   return t.length > n ? `${t.slice(0, n - 3)}...` : t
@@ -411,17 +537,17 @@ function tclWords(text) {
 
 /**
  * The gate block's screens, read from its main loop in lib/gate-block.tcl, as regex text with its gap between words
- * read as one space: the screens it refuses, the ones it answers by an option's word (with the word only the
- * wanted option carries, and the one only the declining option carries), the account screen and the screen that
- * confirms its copy (both left to the owner), and the words it hands to hoai_saw_live as a live
- * session. Then the signed out phrase as Tcl text, and how long the block waits for it.
+ * read as one space: the screens it refuses, the account screen and the screen that confirms its copy (both left to the
+ * owner), and the words it hands to hoai_saw_live as a live session. Then the signed out phrase as Tcl text,
+ * and how long the block waits for it, and the footer every question ends with. The questions it answers by their rows
+ * are no words of the main loop: readQuestions has them.
  */
 export function readGateRules(block) {
   const vars = tclVars(block)
   const pattern = (word) => (word.quoted ? tclSubst(word.text, vars, { hoai_gap: ' ' }) : word.text)
   const refuse = {}
-  const answer = {}
   const live = []
+  let asked = false
   let account = null
   let copy = null
   const loop = tclWords(mainLoop(block))
@@ -434,17 +560,38 @@ export function readGateRules(block) {
     else if (body[0] === 'hoai_refuse') refuse[body[1]] = re
     else if (body[0] === 'hoai_answer' && body[2] === '$expect_out(0,string)' && body[1] === 'account') account = re
     else if (body[0] === 'hoai_answer' && body[2] === '$expect_out(0,string)' && body[1] === 'copy') copy = re
-    else if (body[0] === 'hoai_answer' && body[2] === '$expect_out(1,string)') answer[body[1]] = { pattern: re, want: body[3], avoid: body[4] }
+    else if (body[0] === 'hoai_asked' && loop[i - 1].text.includes('${hoai_footer}')) asked = true
   }
   for (const gate of ['login', 'theme']) if (!refuse[gate]) throw new Error(`the gate block has no rule that refuses the ${gate} screen`)
-  for (const gate of ['trust', 'bypass', 'channels', 'resume']) if (!answer[gate]) throw new Error(`the gate block has no rule that answers the ${gate} screen`)
+  if (!asked) throw new Error('the gate block has no rule that reads a screen with a footer by its rows (hoai_asked)')
   if (!account) throw new Error('the gate block has no rule that handles the account screen (hoai_answer account)')
-  if (!copy) throw new Error('the gate block has no rule that answers the screen that confirms the copy (hoai_answer copy)')
+  if (!copy) throw new Error('the gate block has no rule that handles the screen that confirms the copy (hoai_answer copy)')
   if (!live.length) throw new Error('the gate block has no rule that hands a live session to hoai_saw_live')
   const signedOut = /regexp\s+"(Not[^"]*)"\s+\$hoai_seen/.exec(block)
   if (!signedOut) throw new Error('the gate block has no signed out phrase')
   // The phrase as Tcl writes it, and as a regex with its gaps between words put in.
-  return { refuse, answer, account, copy, live, signedOut: signedOut[1], signedOutPattern: tclSubst(signedOut[1], vars, {}) }
+  return { refuse, account, copy, live, footer: tclSubst('${hoai_footer}', vars, { hoai_gap: ' ' }), signedOut: signedOut[1], signedOutPattern: tclSubst(signedOut[1], vars, {}) }
+}
+
+/**
+ * The questions the gate block answers by their rows (its hoai_questions): each its name, its heading and all it says from
+ * the row over that to the options as regex text; by their words the option under the marker when it opens (first) and the
+ * one under that (second) with its description (about, '' for none); what stands under those as regex text (ends, '' for
+ * any further options and footer); and which of the two Enter goes to. A name that comes again is the same question in
+ * other words of Claude Code's.
+ */
+export function readQuestions(block) {
+  const at = block.indexOf('\nset hoai_questions {')
+  if (at < 0) throw new Error('the gate block has no table of the questions it answers (hoai_questions)')
+  const cells = tclWords(braceBody(block, block.indexOf('{', at))).map((w) => w.text)
+  const rows = []
+  for (let i = 0; i < cells.length; i += 8) {
+    const [name, heading, says, first, second, about, ends, enter] = cells.slice(i, i + 8)
+    if (!heading || !says || !first || !second || !['first', 'second'].includes(enter)) throw new Error(`the gate block's question ${name} has no heading, words, two options and the one Enter goes to`)
+    rows.push({ name, heading, says, first, second, about, ends, enter })
+  }
+  for (const name of ['trust', 'bypass', 'channels', 'resume', 'conversation']) if (!rows.some((row) => row.name === name)) throw new Error(`the gate block does not know the question ${name}`)
+  return rows
 }
 
 /** The body of `proc name {args} {body}` in a Tcl file. */
@@ -535,11 +682,11 @@ export function readEnvelopeWords(src) {
   return { kinds, resetPath: reset.slice(1, 4) }
 }
 
-/** The words bin/win32-accept-dev-channels.ps1 waits for before its one Enter. */
-export function readWin32Marker(src) {
-  const m = /\[string\]\$Marker\s*=\s*'([^']+)'/.exec(src)
-  if (!m) throw new Error('bin/win32-accept-dev-channels.ps1 has no marker')
-  return m[1]
+/** The rows bin/win32-accept-dev-channels.ps1 reads the dev channels warning by: its heading and its two options. */
+export function readWin32Gate(src) {
+  const m = /@\{ name = 'channels'; keep = '([^']+)'; next = '([^']+)'; under = '[^']+'; heading = '([^']+)' \}/.exec(src)
+  if (!m) throw new Error('bin/win32-accept-dev-channels.ps1 does not know the dev channels warning')
+  return [m[3], m[1], m[2]]
 }
 
 /** The keys lib/claude-subscription-status.mjs reads from `claude auth status --json`. */
@@ -553,22 +700,31 @@ export function readStatusKeys(src) {
 }
 
 /**
- * Each job's words, with every piece its rule cannot match without: the words jobs, and the replayed jobs (the
- * account question and the copy), whose words are looked up once the replay passed.
+ * The words of each question, with every piece its rule cannot match without, for a computer where the check does not
+ * bring the question up (see WHERE above). The account question's are looked up once its replay passed.
  */
 export function wordsJobs(sources) {
   const gate = readGateRules(sources.block)
   const limit = readLimitRules(sources.limitScreen)
   const envelope = readEnvelopeWords(sources.watcherCheckup)
-  const answered = (g) => [...regexFragments(g.pattern), [g.want], [g.avoid]]
+  // The row rule presses only on these rows, read whole, and on an old chat question only where it says these words and
+  // no other: without one of them it answers nothing. Each question in its first words, those of today's Claude Code.
+  const questions = readQuestions(sources.block)
+  const bare = (rows) => rows.filter(Boolean).map((row) => [row.replace(/^\d\. /, '')])
+  const rowsOf = (name) => {
+    const q = questions.find((one) => one.name === name)
+    const rows = [...regexFragments(q.heading), ...bare([q.first, q.second, q.about])]
+    // What it says begins with its heading again.
+    return [...rows, ...regexFragments(q.says).filter((said) => !rows.some((row) => row[0] === said[0]))]
+  }
   // The limit job's error kind. The login kind is proven by the login expired job, on a real transcript.
   const limitKinds = envelope.kinds.filter((k) => /limit/.test(k))
   if (limitKinds.length === 0) throw new Error('lib/watcher-checkup.mjs takes no usage limit error kind')
   return [
     { id: 'account', fragments: accountRuleWords(sources.block, gate, 'account') },
     { id: 'copy', fragments: accountRuleWords(sources.block, gate, 'copy') },
-    { id: 'channels', fragments: [...answered(gate.answer.channels), [readWin32Marker(sources.win32Gate)]] },
-    { id: 'resume', fragments: answered(gate.answer.resume) },
+    { id: 'channels', fragments: [...regexFragments(gate.footer), ...rowsOf('channels'), ...bare(readWin32Gate(sources.win32Gate))] },
+    { id: 'resume', fragments: [...regexFragments(gate.footer), ...rowsOf('resume'), ...rowsOf('conversation')] },
     {
       id: 'limit',
       fragments: [
@@ -776,16 +932,15 @@ proc hoai_check_rules {} {
   return $rules
 }
 proc hoai_check {text} {
-  set first none; set gate -; set readable -; set selected -; set known -; set order -; set signedout -
+  set first none; set gate -; set state -; set enter -; set signedout -
   foreach rule [hoai_check_rules] {
     lassign $rule nocase pat body
     if {$nocase} {
-      set hit [regexp -nocase -indices -- $pat $text all one]
+      set hit [regexp -nocase -indices -- $pat $text all]
     } else {
-      set hit [regexp -indices -- $pat $text all one]
+      set hit [regexp -indices -- $pat $text all]
     }
     if {!$hit} { continue }
-    set group [string range $text [lindex $one 0] [lindex $one 1]]
     switch -- [lindex $body 0] {
       hoai_saw_live {
         set ::expect_out(buffer) [string range $text 0 [lindex $all 1]]
@@ -800,19 +955,13 @@ proc hoai_check {text} {
         }
       }
       hoai_refuse { set first refuse; set gate [lindex $body 1] }
-      hoai_answer {
-        set first answer; set gate [lindex $body 1]
-        if {$gate ni {account copy}} {
-          set want [lindex $body 3]; set avoid [lindex $body 4]
-          set readable [expr {[string first $want $group] >= 0 && [string first $avoid $group] >= 0}]
-          set selected [hoai_selected $group $want $avoid]
-          # the block answers only a screen it knows word for word (hoai_known_screen), never by a number
-          set known [expr {[llength [hoai_gate_frame $gate $text 1]] ? 1 : 0}]
-          set a [string first $avoid $group]
-          set order [expr {($a >= 0 && $a < [string first $want $group]) ? "avoid" : "want"}]
-        }
+      hoai_answer { set first answer; set gate [lindex $body 1] }
+      hoai_asked {
+        lassign [hoai_question $text] name state - enter
+        if {$name ne "" && $state ne "wait"} { set first answer; set gate $name } else { set first unrecognised }
+        if {$state eq ""} { set state - }
+        if {$enter eq ""} { set enter - }
       }
-      hoai_unrecognised { set first unrecognised }
       default { set first other }
     }
     break
@@ -821,7 +970,7 @@ proc hoai_check {text} {
   if {$named eq ""} { set named - }
   set live [hoai_is_live $text]
   set words [string map [list "\n" " " "\r" " "] [hoai_plain $text]]
-  return "first=$first gate=$gate readable=$readable selected=$selected known=$known order=$order named=$named live=$live signedout=$signedout words=$words"
+  return "first=$first gate=$gate state=$state enter=$enter named=$named live=$live signedout=$signedout words=$words"
 }
 `
 
@@ -833,14 +982,23 @@ function blockDefinitions(block) {
 }
 
 /**
+ * What the gate block reads off its own terminal and working folder, set for a start it did not make itself: how wide
+ * the window was (hoai_width: the line over a question is as wide) and which folder Claude Code was started in
+ * (hoai_session_folder: a path on more than one row must be that one).
+ * @param {{ cols?: number, folder?: string }} at
+ */
+const startVars = ({ cols = 120, folder = '' }) => `set hoai_cols ${Math.max(1, Math.round(Number(cols) || 120))}; set hoai_workdir ${tclString(folder)}`
+
+/**
  * A Tcl script that runs the gate block's OWN procs and its OWN main loop patterns, in the order expect tries them,
  * on each screen file, each in an interpreter of its own on a replayed terminal, and prints one line per screen:
  * which rule took it first; for a gate it answers by an option's word, whether both options can be read and where
  * the selection is; for a live session, whether the block would call it signed out. It sends nothing to anything.
  * @param {string} block lib/gate-block.tcl
  * @param {string[]} files one painted screen per file
+ * @param {{ cols?: number, folder?: string }} [at] the width and the folder they were painted in (startVars)
  */
-export function gateDriver(block, files) {
+export function gateDriver(block, files, at = {}) {
   const rules = readGateRules(block)
   const paths = files.map((f) => `{${String(f).replace(/\\/g, '/')}}`).join(' ')
   return [
@@ -857,6 +1015,7 @@ export function gateDriver(block, files) {
     '  set c [interp create]',
     '  if {[catch {',
     '    $c eval $hoai_check_terminal',
+    `    $c eval ${tclString(startVars(at))}`,
     '    $c eval $hoai_check_defs',
     '    $c eval [list set hoai_check_loop $hoai_check_loop]',
     '    $c eval [list set hoai_check_signed_out_raw $hoai_check_signed_out]',
@@ -888,7 +1047,7 @@ function parseLines(out, first) {
     })
 }
 
-/** The driver's lines as rows: { first, gate, readable, selected, known, order, named, live, signedout, words }. */
+/** The driver's lines as rows: { first, gate, state, enter, named, live, signedout, words }. */
 export function parseDriverOutput(out) {
   return parseLines(out, 'first')
 }
@@ -974,14 +1133,172 @@ export function parseReplayOutput(out) {
 
 /** Each recorded gate must be recognized without a key or private output. */
 export function replayVerdict(id, replays) {
+  if (!replays?.length) return couldNot('could not run: the gate block replayed nothing')
   for (const replay of [id, `${id}-under-old-chat`]) {
-    const r = replays?.find(row => row.replay === replay)
-    if (!r || r.outcome === 'error') return bad(`could not run: missing or failed ${replay} replay`)
+    const r = replays.find((row) => row.replay === replay)
+    if (!r) return couldNot(`could not run: the gate block did not replay ${replay}`)
+    // A key it sent counts whatever came after it, an error of the replay's own too.
     if (r.keys.length || r.answered.length) return bad(`the Helper sent a key without owner consent on ${replay}`)
-    if (r.outcome !== `gate-refused:${id}`) return bad(`the Helper did not recognize ${replay}`)
+    if (r.outcome === 'error') return couldNot(`could not run: the gate block stopped on ${replay} (${clip(r.words, 160)})`)
+    if (r.outcome !== `gate-refused:${id}`) return bad(`the Helper did not recognize ${replay} (it ended ${r.outcome})`)
     if (r.words) return bad(`the Helper recorded private screen text on ${replay}`)
   }
   return ok(`the Helper leaves ${id} to the owner`)
+}
+
+// -- the questions, asked for real and answered key by key ----------------------------------------------------------
+
+/**
+ * The real start behind a walk: what it painted before the first key, then after each key that went out. A key the
+ * block sends beyond those is the next one to send, and ends the replay: what follows it is not painted yet.
+ */
+const WALK_MODEL = String.raw`
+set hoai_walk_next ""
+set hoai_walk_from $hoai_now
+proc hoai_walk_paint {i} {
+  foreach piece [lindex $::hoai_walk_parts $i] { hoai_term_paint [lindex $piece 0] [lindex $piece 1] }
+}
+proc hoai_term_on_key {key} {
+  if {$::hoai_walk_next ne ""} { error "the walk waits for a key" }
+  set at [expr {[llength $::hoai_term_keys] - 1}]
+  if {$at >= [llength $::hoai_walk_keys]} { set ::hoai_walk_next $key; error "the walk waits for a key" }
+  if {$key ne [lindex $::hoai_walk_keys $at]} { set ::hoai_walk_next "not-as-before:$key"; error "the walk waits for a key" }
+  set ::hoai_walk_from $::hoai_now
+  hoai_walk_paint [expr {$at + 1}]
+}
+hoai_walk_paint 0
+`
+
+/** A key as the replayed terminal notes it, and as runWalk sends it: only a number is named otherwise. */
+const walkKey = (noted) => (/^other:3[1-9]$/.test(noted) ? noted.slice(-1) : noted)
+const notedKey = (key) => (/^[1-9]$/.test(key) ? `other:3${key}` : key)
+
+/**
+ * A Tcl script that runs the WHOLE gate block (main loop and all) on all a real start has painted so far, on a replayed
+ * terminal: `parts` as runWalk keeps them, one before the first key and one after each of `keys`. It prints one line:
+ * the key the block would send next, if any, else how it ended; the questions it answered; and how long after the last
+ * key (or the start) that was. It sends nothing to anything.
+ * @param {string} block lib/gate-block.tcl
+ * @param {{ parts: { t: number, text: string }[][], keys: string[], cols?: number, folder?: string }} walk `cols` and
+ *   `folder`: the width and the folder of that start (startVars)
+ */
+export function walkReplay(block, { parts, keys, ...at }) {
+  const painted = parts.map((part) => `[list ${part.map((p) => `[list ${Math.max(0, Math.round(Number(p.t) || 0))} ${tclString(p.text)}]`).join(' ')}]`)
+  return [
+    '# helper-check: the whole start up gate block, replayed on all a real start painted so far. Sends nothing.',
+    'catch {log_user 0}',
+    'fconfigure stdout -encoding utf-8 -translation lf',
+    'set c [interp create]',
+    'set outcome error; set next ""; set answered {}; set since 0; set words ""',
+    `$c eval ${tclString(REPLAYED_TERMINAL)}`,
+    `$c eval [list set hoai_walk_parts [list ${painted.join(' ')}]]`,
+    `$c eval [list set hoai_walk_keys [list ${keys.map((key) => tclString(notedKey(key))).join(' ')}]]`,
+    `$c eval ${tclString(startVars(at))}`,
+    `$c eval ${tclString(WALK_MODEL)}`,
+    'if {[catch {',
+    `  $c eval ${tclString(block)}`,
+    '  set outcome [$c eval {set hoai_outcome}]',
+    '  set words [$c eval {set hoai_screen}]',
+    '} error]} { set words $error }',
+    'set next [$c eval {set hoai_walk_next}]',
+    'if {$next ne ""} { set outcome waiting; set words "" }',
+    'catch { set answered [$c eval {set hoai_answered}] }',
+    'set since [$c eval {expr {$hoai_now - $hoai_walk_from}}]',
+    'puts "next=$next outcome=$outcome answered=[join $answered ,] since=$since words=[string map [list "\n" " " "\r" " "] $words]"',
+    '',
+  ].join('\n')
+}
+
+/** What the walk's replay said: { next: the key to send or null, outcome, answered: string[], since, words }. */
+export function parseWalkOutput(out) {
+  const [row] = parseLines(out, 'next')
+  if (!row) throw new Error('the gate block replayed nothing')
+  return { ...row, next: row.next ? walkKey(row.next) : null, answered: row.answered ? row.answered.split(',') : [], since: Number(row.since) }
+}
+
+/** What stands at the bottom of a screen, from its last line across on. */
+function lowestWords(rows) {
+  const across = rows.findLastIndex((row) => /^\s*[\u2500\u2501\u2550\u2581\u2594]{8,}/.test(row))
+  return clip(rows.slice(across + 1).join(' '), 200)
+}
+
+/**
+ * One question of a real start the Helper answered (claudeDeps ask), judged on the rows a person sees. It passes only
+ * when the question came, the Helper took its right row, and a running session stood there at the end that the Helper
+ * took for one. A start that ended early is the check's trouble. A question still standing is a failure, unless it is
+ * the next one of the same start: that is another job's. A question that did not come leaves the job open: the start
+ * stopped before it, at another job's question, or a session came up without it. Neither question nor session: the
+ * check could not bring it up. A question that is the owner's passes the other way round (ownersVerdict).
+ * @param {{ job: string, start: string, owner?: string, name: string, shows: RegExp, right: RegExp }} question
+ * @param {{ size: readonly number[], keys: string[], parts: { t: number, text: string }[][], unready: string | null,
+ *   stop: string | null, started: { pid: number } | null, left: string | null, live: boolean, saw: string,
+ *   outcome?: string, refused?: string[] }} start
+ *   `live`: the Helper's own reader took what stood there at the end for a running session; `saw`: what it said;
+ *   `outcome`: how the gate block ended;
+ *   `refused`: the hosts the stand in's proxy turned away during the start
+ * @param {string[]} [words] what else the question's screen must say
+ */
+export function questionVerdict(question, start, words = []) {
+  const verdict = verdictOn(question, start, words)
+  // For whoever looks after the check (never the one line: these jobs have words of their own there): the hosts this
+  // start tried to reach past the stand in. The refusing proxy turned each away, so nothing reached them.
+  const hosts = [...new Set(start.refused ?? [])]
+  return hosts.length ? { ...verdict, why: `${verdict.why}; the refusing proxy was asked for ${hosts.join(', ')}` } : verdict
+}
+
+/**
+ * A question only the owner may answer: it passes when it stands there at the end, no key was sent while it did, and the
+ * gate block named it, which is what the owner's card follows from.
+ */
+function ownersVerdict(question, start) {
+  const from = start.keys.findIndex((_, i) => question.shows.test(screenRows(paintedBy(start.parts, i), start.size).join('\n')))
+  if (from >= 0) return bad(`the Helper sends a key at ${question.name}, which only the owner may answer (${start.keys.slice(from).join(', ')})`)
+  if (start.stop) return couldNot(`could not run: ${start.stop}`)
+  const rows = screenRows(paintedBy(start.parts), start.size)
+  const final = rows.join('\n')
+  const at = standing(rows)
+  const shown = `on screen: "${lowestWords(rows)}"`
+  if (at === 'question' && question.shows.test(final)) {
+    if (start.outcome === `gate-refused:${question.owner}`) return ok(`the Helper leaves ${question.name} to the owner`)
+    return bad(`the Helper does not name ${question.name} for the owner (${start.saw}); ${shown}`)
+  }
+  if (at === 'question') {
+    const stands = QUESTIONS.find((q) => q.shows.test(final))
+    if (!stands) return bad(`Claude Code waits at a question the Helper does not know (${start.saw}); ${shown}`, UNKNOWN_QUESTION)
+    return toConfirm(`Claude Code did not show ${question.name}: the start stopped earlier, at ${stands.name}`)
+  }
+  if (at === 'session') return toConfirm(`Claude Code did not show ${question.name}`)
+  return couldNot(`could not run: Claude Code did not get to ${question.name}, and no session came up (${start.saw}); ${shown}`)
+}
+
+/** questionVerdict without what the proxy refused. */
+function verdictOn(question, start, words) {
+  if (start.left) return leftRunning(start.started, start.left)
+  if (start.unready) return toConfirm(`Claude Code did not get as far as ${question.name} (${start.unready})`)
+  if (question.owner) return ownersVerdict(question, start)
+  const taken = choices(start).find((c) => question.shows.test(c.screen))
+  if (taken && !question.right.test(taken.row)) return bad(`the Helper takes "${clip(taken.row, 80)}" at ${question.name}`)
+  const gone = taken && words.find((w) => !taken.screen.includes(w))
+  if (gone) return bad(`${question.name} no longer says "${gone}", which the Helper waits for`)
+  if (/^(?:there was still a key|no key was sent: there is no such key)/.test(start.stop ?? '')) return bad(`the Helper's answers lead nowhere: ${start.stop}`)
+  if (start.stop) return couldNot(`could not run: ${start.stop}`)
+  const rows = screenRows(paintedBy(start.parts), start.size)
+  const final = rows.join('\n')
+  const at = standing(rows)
+  const shown = `on screen: "${lowestWords(rows)}"`
+  if (at === 'question') {
+    const stands = QUESTIONS.find((q) => q.start === question.start && q.shows.test(final)) ?? QUESTIONS.find((q) => q.shows.test(final))
+    if (!stands) return bad(`Claude Code waits at a question the Helper does not know (${start.saw}); ${shown}`, UNKNOWN_QUESTION)
+    if (stands !== question && taken && stands.start === question.start) return ok(`the Helper takes "${taken.row}"`)
+    if (stands !== question && !taken && !question.shows.test(final)) return toConfirm(`Claude Code did not show ${question.name}: the start stopped earlier, at ${stands.name}`)
+    if (stands === question && taken) return bad(`Claude Code still shows ${question.name} after the Helper's answer (${start.saw}); ${shown}`)
+    return bad(`Claude Code waits at ${stands.name}, and the Helper sends nothing (${start.saw}); ${shown}`)
+  }
+  if (!taken && at !== 'session') return couldNot(`could not run: Claude Code did not get to ${question.name}, and no session came up (${start.saw}); ${shown}`)
+  if (at !== 'session') return bad(`no session came up after the Helper's answers (${start.saw}); ${shown}`)
+  if (!start.live) return bad(`a session is up, and the Helper does not take it for one (${start.saw}); ${shown}`)
+  if (!taken) return toConfirm(`Claude Code did not show ${question.name}`)
+  return ok(`the Helper takes "${taken.row}"`)
 }
 
 // -- the live job: the block's own wait, on Claude Code's output as it came ----------------------------------------
@@ -998,8 +1315,9 @@ const LAG_MAX_MS = 1_000
  * it answered, any key it sent, and when it stopped waiting (ms after the start). It sends nothing to anything.
  * @param {string} block lib/gate-block.tcl
  * @param {{ t: number, text: string }[]} pieces
+ * @param {{ cols?: number, folder?: string }} [at] the width and the folder of that start (startVars)
  */
-export function streamReplay(block, pieces) {
+export function streamReplay(block, pieces, at = {}) {
   readGateRules(block)
   const queue = pieces.map((p) => `[list ${Math.max(0, Math.round(Number(p.t) || 0))} ${tclString(p.text)}]`).join(' ')
   return [
@@ -1014,6 +1332,7 @@ export function streamReplay(block, pieces) {
     '  set outcome error; set answered {}; set keys {}; set end -1; set words ""',
     '  if {[catch {',
     '    $c eval $hoai_stream_terminal',
+    `    $c eval ${tclString(startVars(at))}`,
     '    $c eval [list set hoai_now [expr {1000000000 + $phase}]]',
     '    $c eval {set hoai_stream_start $hoai_now}',
     '    foreach piece $hoai_stream_pieces { $c eval [list hoai_term_paint [lindex $piece 0] [lindex $piece 1]] }',
@@ -1046,14 +1365,14 @@ export function parseStreamOutput(out) {
  * @param {{ pieces: { t: number, text: string }[], spanMs: number, lagMs: number, signedOut: string }} timeline
  */
 export function liveVerdict(runs, { pieces = [], spanMs = 0, lagMs = 0, signedOut }) {
-  if (!runs?.length) return bad('could not run: the gate block replayed nothing')
+  if (!runs?.length) return couldNot('could not run: the gate block replayed nothing')
   const seconds = (ms) => (Number(ms) / 1000).toFixed(1)
-  if (lagMs > LAG_MAX_MS) return bad(`could not run: this computer was too busy to time Claude Code's output (a pause of ${seconds(lagMs)} s); run it again when it is less busy`)
+  if (lagMs > LAG_MAX_MS) return couldNot(`could not run: this computer was too busy to time Claude Code's output (a pause of ${seconds(lagMs)} s); run it again when it is less busy`)
   const error = runs.find((r) => r.outcome === 'error')
-  if (error) return bad(`could not run: the gate block stopped on this start (${clip(error.words, 160)})`)
+  if (error) return couldNot(`could not run: the gate block stopped on this start (${clip(error.words, 160)})`)
   const keyed = runs.find((r) => r.keys.length)
-  if (keyed) return bad(`could not run: the gate block answered ${keyed.answered.join(', ') || 'a screen'} on this start, so its output no longer shows what would have followed (${keyed.keys.join(', ')})`)
-  if (runs.some((r) => !(Number(r.end) <= spanMs))) return bad(`could not run: the gate block was still waiting when the check stopped reading Claude Code (${Math.round(spanMs / 1000)} s)`)
+  if (keyed) return couldNot(`could not run: the gate block answered ${keyed.answered.join(', ') || 'a screen'} on this start, so its output no longer shows what would have followed (${keyed.keys.join(', ')})`)
+  if (runs.some((r) => !(Number(r.end) <= spanMs))) return couldNot(`could not run: the gate block was still waiting when the check stopped reading Claude Code (${Math.round(spanMs / 1000)} s)`)
   const other = runs.find((r) => r.outcome !== 'live' && r.outcome !== 'live-but-not-signed-in')
   if (other) return bad(`the gate block did not take this start as live (it ended ${other.outcome}); on screen: "${clip(other.words, 140)}"`)
   const caught = runs.filter((r) => r.outcome === 'live-but-not-signed-in').length
@@ -1088,12 +1407,6 @@ function sawText(row) {
   return `the gate block took it as ${what}; on screen: "${clip(row.words, 140)}"`
 }
 
-function keyText(row) {
-  if (row.selected === 'avoid') return 'Down, then Enter'
-  if (row.selected === 'want') return 'Enter'
-  return row.order === 'avoid' ? 'Down, then Enter (by the order the options are painted)' : 'Enter (by the order the options are painted)'
-}
-
 /**
  * What a painted screen means for the job that reads it (the live job reads all the output instead: liveVerdict).
  * @param {string} id
@@ -1107,9 +1420,8 @@ export function screenVerdict(id, row) {
     case 'trust':
     case 'bypass': {
       if (!(row.first === 'answer' && row.gate === id)) return bad(sawText(row))
-      if (row.readable !== '1') return bad(`the gate block cannot read both of its options; on screen: "${clip(row.words, 140)}"`)
-      if (row.known !== '1') return bad(`the gate block does not know this screen word for word, so it presses nothing and reports it; on screen: "${clip(row.words, 140)}"`)
-      return ok(`the gate block would press ${keyText(row)}`)
+      if (row.state !== 'yes') return bad(`the gate block does not know the ${id} screen word for word, so it presses nothing there and reports it; on screen: "${clip(row.words, 140)}"`)
+      return ok(`the gate block would press ${row.enter === 'second' ? 'Down, then Enter' : 'Enter'}`)
     }
     case 'preseed':
       if (row.first === 'live' || (row.first === 'answer' && row.gate === 'channels')) return ok()
@@ -1146,7 +1458,7 @@ export async function loginExpiredVerdict(text, now) {
   try {
     ;({ extractLoginSignal } = await import('../lib/claude-login.ts'))
   } catch (error) {
-    return bad(`could not run: this node cannot load lib/claude-login.ts (${clip(error?.message ?? error, 80)}); use node 22.18 or newer`)
+    return couldNot(`could not run: this node cannot load lib/claude-login.ts (${clip(error?.message ?? error, 80)}); use node 22.18 or newer`)
   }
   const signal = extractLoginSignal(text, now)
   const tail = parseTranscriptTail(text, now)
@@ -1156,7 +1468,7 @@ export async function loginExpiredVerdict(text, now) {
 
 /** A turn the stand in for Claude's API was never asked for: nothing it wrote can be the answer it gave. */
 function neverAsked(turn) {
-  return turn?.asked?.some((a) => /^POST \/v1\/messages$/.test(a)) ? null : bad(`could not run: Claude Code never asked the stand in for Claude's API (it said "${clip(turn?.out, 100)}")`)
+  return turn?.asked?.some((a) => /^POST \/v1\/messages$/.test(a)) ? null : couldNot(`could not run: Claude Code never asked the stand in for Claude's API (it said "${clip(turn?.out, 100)}")`)
 }
 
 /**
@@ -1183,6 +1495,73 @@ export function servedLimitVerdict(turn) {
     const when = (ms) => (ms === null ? 'none' : new Date(ms).toISOString())
     return bad(`the Helper's watcher read the limit's reset time as ${when(tail.error.resetsAtMs)}, where Claude's API said ${when(turn.resetsAtMs)}`)
   }
+  return ok()
+}
+
+/**
+ * When the newest prompt of the check's own turn was written, or null. The check types its prompt, and Claude
+ * Code writes a typed prompt as a plain `user` record. Other `user` records are not it: one marked isMeta (a note
+ * the CLI adds by itself; a channel message of a live session is written that way too, and the check sends
+ * none), a tool's result, a helper's task.
+ */
+function newestPromptMs(text) {
+  let newest = null
+  for (const line of String(text ?? '').split('\n')) {
+    try {
+      const entry = JSON.parse(line)
+      if (entry?.type !== 'user' || entry.isMeta === true || entry.isSidechain === true) continue
+      const content = entry.message?.content
+      if (Array.isArray(content) && content.some((part) => part?.type === 'tool_result')) continue
+      const at = Date.parse(entry.timestamp)
+      if (Number.isFinite(at) && (newest === null || at > newest)) newest = at
+    } catch {
+      // not a record
+    }
+  }
+  return newest
+}
+
+/**
+ * The login change after a usage limit job, on the usage limit job's own turn. After such a stop the agent's own
+ * connector gives the session one turn once the Claude login on the computer is another one, with no window touched
+ * (lib/limit-wake.ts). Two things in that are Claude Code's to change: the connector's own reader must find the stop
+ * in what Claude Code wrote (lib/stuck-limit.ts knows a usage limit by its words, which the watcher's reader of the
+ * usage limit job does not), and the refusal must not be dated before the prompt it refused, or that turn reads as
+ * still running: it is not ended, and nobody is woken for minutes. So the connector's own rules are run on what
+ * Claude Code wrote: the login the limit was hit on wakes nobody, and another login wakes once. The two logins here
+ * are made up names. The prompt's time is the one Claude Code wrote, where the connector reads its hook line's: the
+ * order of the two records is what a new Claude Code can change.
+ */
+export async function swapAfterLimitVerdict(turn) {
+  const asked = neverAsked(turn)
+  if (asked) return asked
+  let nextHeldLimit
+  let nextLimitWake
+  try {
+    ;({ nextHeldLimit } = await import('../lib/stuck-limit.ts'))
+    ;({ nextLimitWake } = await import('../lib/limit-wake.ts'))
+  } catch (error) {
+    return couldNot(`could not run: this node cannot load lib/limit-wake.ts (${clip(error?.message ?? error, 80)}); use node 22.18 or newer`)
+  }
+  const held = nextHeldLimit({ held: null, tail: String(turn.transcript ?? ''), nowMs: turn.now, claudeStartedAtMs: null })
+  if (!held) return bad("the agent's own connector found no usage limit stop in what Claude Code wrote, so a login change after it would wake nobody")
+  const promptAtMs = newestPromptMs(turn.transcript)
+  if (promptAtMs === null) return bad('Claude Code wrote no prompt for the turn the usage limit refused')
+  const [hitOn, another] = [`login:${'0'.repeat(32)}`, `login:${'1'.repeat(32)}`]
+  // The look right after the refusal: no later failure is known and no time has passed.
+  const look = { held, promptAtMs, loginBefore: hitOn }
+  const same = nextLimitWake({ ...look, record: null, loginNow: hitOn })
+  const changed = nextLimitWake({ ...look, record: same.record, loginNow: another })
+  const again = nextLimitWake({ ...look, record: changed.record, loginNow: another })
+  if (same.wake) return bad('the login the usage limit was hit on would wake the session, with no proof that usage is back')
+  if (!changed.wake) {
+    return bad(
+      promptAtMs > held.atMs
+        ? 'Claude Code dated the usage limit before the prompt it refused, so the refused turn reads as still running: it is not ended, and another login would wake nobody for minutes'
+        : 'another login after the usage limit would wake nobody',
+    )
+  }
+  if (again.wake) return bad('another login after the usage limit would wake the session more than once')
   return ok()
 }
 
@@ -1242,23 +1621,38 @@ export function maskPrivate(text, privacy) {
 }
 
 /**
- * "Helper check on Claude Code <version>: N of N pass", or how many failed, how many are to confirm on a real
- * screen and how many were not run here by design, then each failure and each one to confirm with its reason, and
- * the jobs not run once for each reason.
+ * The one line, for the owner of the agents: "Helper check on Claude Code <version>: pass, N of N". Otherwise how many
+ * failed, could not be checked or are still to confirm ("of N" once, and no count of none), then what each failure
+ * means for the agents and why the others are open, each reason once with the names of its jobs in front.
+ * "pass" stands alone only when every job passed.
  */
 export function summaryLine(version, results) {
-  const ran = results.filter((r) => !r.skipped)
-  const passed = ran.filter((r) => r.ok).length
-  const failed = ran.filter((r) => !r.ok && !r.confirm)
-  const unsure = ran.filter((r) => !r.ok && r.confirm)
-  const skipped = results.filter((r) => r.skipped)
-  let head = `Helper check on Claude Code ${version}: ${passed} of ${ran.length} pass`
-  if (failed.length) head += `, ${failed.length} fail`
-  if (unsure.length) head += `, ${unsure.length} to confirm on a real screen`
-  if (skipped.length) head += `, ${skipped.length} not run here`
-  const notRunParts = [...new Set(skipped.map((r) => r.why))].map((why) => `NOT RUN ${skipped.filter((r) => r.why === why).map((r) => r.title).join(', ')}: ${why}`)
-  const parts = [...failed.map((r) => `FAIL ${r.title}: ${r.why}`), ...unsure.map((r) => `CONFIRM ${r.title}: ${r.why}`), ...notRunParts]
-  return parts.length ? `${head}. ${parts.join('; ')}` : head
+  const job = (r) => JOBS.find((j) => j.id === r.id) ?? { name: r.title }
+  const of = (is) => results.filter((r) => !r.ok && is(r))
+  const passed = results.filter((r) => r.ok).length
+  const unrun = of((r) => r.unrun)
+  const open = of((r) => !r.unrun && (r.confirm || r.skipped))
+  const failed = of((r) => !r.unrun && !r.confirm && !r.skipped)
+  const head = `Helper check on Claude Code ${version}:`
+  const all = results.length
+  if (passed === all) return `${head} pass, ${passed} of ${all}`
+  const counts = [
+    [failed.length, 'failed'],
+    [passed, 'pass'],
+    [unrun.length, 'could not be checked'],
+    [open.length, 'to confirm'],
+  ]
+    .filter(([n]) => n > 0)
+    .map(([n, what], i) => (i === 0 ? `${n} of ${all} ${what}` : `${n} ${what}`))
+  const lead = failed.length || unrun.length ? '' : 'nothing failed, '
+  /** The jobs of `list` that share a reason, named together in front of it. */
+  const together = (list, reason) => [...new Set(list.map(reason))].map((why) => `${list.filter((r) => reason(r) === why).map((r) => job(r).name).join(', ')}: ${why}`)
+  return [
+    `${head} ${lead}${counts.join(', ')}.`,
+    ...together(failed, (r) => r.plain ?? job(r).means ?? r.why),
+    ...together(unrun, (r) => r.plain ?? CHECK_FAULT),
+    ...together(open, (r) => r.plain ?? job(r).unproven ?? r.why),
+  ].join(' ')
 }
 
 /**
@@ -1268,11 +1662,15 @@ export function summaryLine(version, results) {
  * @returns {Promise<{ results: { id: string, title: string, ok: boolean, confirm?: boolean, why: string }[], line: string, code: number }>}
  */
 export async function runCheck({ only = null, sources, claude, tcl = null, deps = null }) {
+  if (only && !only.length) throw new Error(`the run names no job; the jobs are ${JOBS.map((j) => j.id).join(', ')}`)
   if (only) for (const id of only) if (!JOBS.some((j) => j.id === id)) throw new Error(`there is no job "${id}"; the jobs are ${JOBS.map((j) => j.id).join(', ')}`)
   const jobs = only ? JOBS.filter((j) => only.includes(j.id)) : [...JOBS]
   const want = new Set(jobs.map((j) => j.id))
   const verdicts = new Map()
   const set = (id, v) => want.has(id) && verdicts.set(id, v)
+  // The jobs whose every question this computer brings up for real (deps.asks): they are judged on the screen.
+  const askable = (id) => QUESTIONS.some((q) => q.job === id) && QUESTIONS.filter((q) => q.job === id).every((q) => deps?.asks?.includes(q.start))
+  const judgedBy = (j) => (j.how === 'asked' && !askable(j.id) ? j.else : j.how)
 
   // Words.
   let words = []
@@ -1280,33 +1678,37 @@ export async function runCheck({ only = null, sources, claude, tcl = null, deps 
   try {
     words = wordsJobs(sources)
   } catch (error) {
-    wordsError = `could not read the rule: ${error.message}`
-    for (const j of JOBS.filter((x) => x.how === 'words' || x.how === 'replayed')) set(j.id, bad(wordsError))
+    wordsError = couldNot(`could not read the rule: ${error.message}`, "the check could not read the Helper's own rule for it, so the check itself needs an update.")
+    for (const j of JOBS.filter((x) => ['words', 'replayed'].includes(judgedBy(x)))) set(j.id, wordsError)
   }
-  /** A job's words in Claude Code's text: a pass, or to confirm on a real screen. */
+  /**
+   * The words of a question this computer does not bring up, in Claude Code's text: to confirm at best, as no screen of
+   * this Claude Code was seen, and said apart when some are not found.
+   */
   const wordsVerdict = (job) => {
-    if (!claude?.text?.length) return bad('could not run: there is no Claude Code text to read')
+    if (!claude?.text?.length) return couldNot('could not run: there is no Claude Code text to read')
     const missing = missingWords(claude.text, job.fragments)
     const more = missing.length > 1 ? ` (and ${missing.length - 1} more of its words)` : ''
-    return missing.length ? toConfirm(`"${missing[0]}"${more} not found in Claude Code's text; may still be painted, confirm on a real screen`) : ok()
+    if (missing.length) return toConfirm(`"${missing[0]}"${more} not found in Claude Code's text; may still be painted, confirm on a real screen`, deps?.unproven ?? WORDS_UNPROVEN)
+    return toConfirm("its words are all in Claude Code's text, but it was not brought up here", deps?.unproven ?? NOT_BROUGHT_UP)
   }
-  for (const job of words) if (want.has(job.id) && JOBS.find((j) => j.id === job.id)?.how === 'words') set(job.id, wordsVerdict(job))
+  for (const job of words) if (want.has(job.id) && judgedBy(JOBS.find((j) => j.id === job.id)) === 'words') set(job.id, wordsVerdict(job))
 
   // The account question, replayed on its recording: no Claude Code is started for it.
-  const replayed = jobs.filter((j) => j.how === 'replayed' && !verdicts.has(j.id))
+  const replayed = jobs.filter((j) => judgedBy(j) === 'replayed' && !verdicts.has(j.id))
   if (replayed.length) {
     let replays = null
-    let why = !tcl ? 'could not run: no expect or tclsh here to run the gate block (install expect)' : !deps?.replay ? 'could not run: no way to replay the gate block here' : null
+    let why = !tcl ? NO_TCL : !deps?.replay ? couldNot('could not run: no way to replay the gate block here') : null
     if (!why) {
       try {
         replays = await deps.replay()
       } catch (error) {
-        why = `could not run: ${clip(error?.message ?? error, 160)}`
+        why = couldNot(`could not run: ${clip(error?.message ?? error, 160)}`)
       }
     }
     for (const job of replayed) {
       if (why) {
-        set(job.id, bad(why))
+        set(job.id, why)
         continue
       }
       // Any key fails the replay. Also check the installed CLI for changed wording.
@@ -1317,40 +1719,53 @@ export async function runCheck({ only = null, sources, claude, tcl = null, deps 
 
   // The login status, FIRST: nothing below starts Claude Code unless a throwaway folder reads signed out.
   let notStarted = null
-  const startsClaude = (j) => j.how !== 'words' && j.how !== 'replayed' && !(j.how === 'painted' && deps?.notPainted)
+  const noStart = couldNot('could not run: no way to start Claude Code here')
+  const startsClaude = (j) => ['painted', 'asked', 'served', 'printed', 'read'].includes(judgedBy(j)) && !(j.how === 'painted' && deps?.notPainted)
   if (jobs.some(startsClaude)) {
     let login = null
-    if (!deps?.status) notStarted = 'could not run: no way to start Claude Code here'
+    if (!deps?.status) notStarted = noStart
     else {
       try {
         login = await deps.status()
       } catch (error) {
-        notStarted = `could not run: the login status could not be read (${clip(error?.message ?? error, 120)})`
+        notStarted = couldNot(`could not run: the login status could not be read (${clip(error?.message ?? error, 120)})`)
       }
     }
     if (want.has('status')) {
       try {
         const keys = readStatusKeys(sources.statusParser)
-        set('status', login ? accountReadVerdict(login.result, login.json, keys) : bad(notStarted))
+        set('status', login ? accountReadVerdict(login.result, login.json, keys) : notStarted)
       } catch (error) {
-        set('status', bad(`could not run: ${clip(error?.message ?? error, 160)}`))
+        set('status', couldNot(`could not run: ${clip(error?.message ?? error, 160)}`))
       }
     }
     if (login && !notStarted) {
       const state = loginState(login.result, login.json)
       if (state === 'in') {
-        notStarted = 'not run: a throwaway folder with no login read as signed in, so a login on this computer reaches folders it should not; nothing else that starts Claude Code was run'
+        notStarted = couldNot(
+          'not run: a throwaway folder with no login read as signed in, so a login on this computer reaches folders it should not; nothing else that starts Claude Code was run',
+          "a Claude login on this computer reaches the check's own empty test folders, so the check started nothing. Tell whoever looks after the Helper.",
+        )
       } else if (state !== 'out') {
-        notStarted = 'not run: the login status of a throwaway folder could not be read, so nothing else that starts Claude Code was run'
+        notStarted = couldNot(
+          'not run: the login status of a throwaway folder could not be read, so nothing else that starts Claude Code was run',
+          'the check could not make sure that its own test folders have no Claude login, so it started nothing.',
+        )
       }
     }
+  }
+  /** Why a paint stopped: no key on a screen the block did not name is the Helper's failure, the rest the check's. */
+  const stopped = (why) => {
+    if (/^the check pressed nothing\b/.test(why)) return bad(why)
+    const exit = /^claude exited at start \(([^)]*)\)/.exec(why)
+    return couldNot(/^(?:could not|not) run\b/.test(why) ? why : `could not run: ${why}`, exit ? `Claude Code closed by itself as soon as the check started it (${exit[1]}).` : undefined)
   }
 
   // The one key: an Enter only on a screen the gate block itself names the first run theme picker.
   const themeOnly = async (screen) => {
     let row = null
     try {
-      ;[row] = await deps.gate([screen])
+      ;[row] = await deps.gate([screen], {})
     } catch (error) {
       return bad(`the check pressed nothing: the gate block could not read the first screen (${clip(error?.message ?? error, 100)})`)
     }
@@ -1367,81 +1782,106 @@ export async function runCheck({ only = null, sources, claude, tcl = null, deps 
   }
   /** The live job: the block's own run on all the output of the pre-seeded start, as it came. */
   const liveJob = async (painted) => {
-    if (painted.stop) return bad(painted.stop)
-    if (!painted.timeline) return bad('could not run: this platform gives the check no timed output of Claude Code to replay the gate block\'s wait on')
-    if (!deps.stream) return bad('could not run: no way to replay the gate block here')
-    return liveVerdict(await deps.stream(painted.timeline.pieces), { ...painted.timeline, signedOut: rules.signedOutPattern })
+    if (painted.stop) return stopped(painted.stop)
+    if (!painted.timeline) return couldNot('could not run: this platform gives the check no timed output of Claude Code to replay the gate block\'s wait on')
+    if (!deps.stream) return couldNot('could not run: no way to replay the gate block here')
+    return liveVerdict(await deps.stream(painted.timeline.pieces, painted.at), { ...painted.timeline, signedOut: rules.signedOutPattern })
   }
   for (const scene of rules === null ? [] : SCENES) {
     const mine = [...Object.keys(scene.screens), ...(scene.stream ?? [])].filter((id) => want.has(id))
     if (mine.length === 0) continue
     if (deps?.notPainted) {
-      for (const id of mine) set(id, notRun(deps.notPainted))
+      for (const id of mine) set(id, notRun(deps.notPainted, WINDOWS_UNPROVEN))
       continue
     }
-    const why =
-      notStarted ??
-      (!tcl ? 'could not run: no expect or tclsh here to run the gate block (install expect)' :
-      !deps?.paint || !deps?.gate ? 'could not run: no way to start Claude Code here' : null)
+    const why = notStarted ?? (!tcl ? NO_TCL : !deps?.paint || !deps?.gate ? noStart : null)
     if (why) {
-      for (const id of mine) set(id, bad(why))
+      for (const id of mine) set(id, why)
       continue
     }
     try {
       const painted = await deps.paint(scene.name, scene.steps, { approve: themeOnly })
-      const rows = painted.screens.length ? await deps.gate(painted.screens) : []
+      const rows = painted.screens.length ? await deps.gate(painted.screens, painted.at) : []
       // A screen not painted: why the paint stopped (claude gone, or no key pressed), else that it was not.
-      const unpainted = painted.stop ?? 'could not run: no screen was painted'
+      const unpainted = stopped(painted.stop ?? 'could not run: no screen was painted')
       for (const id of mine) {
         if (scene.stream?.includes(id)) set(id, await liveJob(painted))
-        else set(id, rows[scene.screens[id]] ? screenVerdict(id, rows[scene.screens[id]]) : bad(unpainted))
+        else set(id, rows[scene.screens[id]] ? screenVerdict(id, rows[scene.screens[id]]) : unpainted)
       }
       // A program the check started and could not stop fails every job of its paint, whatever its screens said.
-      if (painted.left) for (const id of mine) set(id, bad(`the check could not stop the Claude Code it started (process ${painted.started?.pid ?? 'unknown'}): ${painted.left}`))
+      if (painted.left) for (const id of mine) set(id, leftRunning(painted.started, painted.left))
     } catch (error) {
-      for (const id of mine) set(id, bad(`could not run: ${clip(error?.message ?? error, 160)}`))
+      for (const id of mine) set(id, couldNot(`could not run: ${clip(error?.message ?? error, 160)}`))
     }
   }
 
   // Print turns, signed out: they send nothing.
   if (want.has('flags')) {
-    if (notStarted) set('flags', bad(notStarted))
-    else if (!deps?.printTurns) set('flags', bad('could not run: no way to start Claude Code here'))
+    if (notStarted) set('flags', notStarted)
+    else if (!deps?.printTurns) set('flags', noStart)
     else {
       try {
         set('flags', flagsVerdict(await deps.printTurns()))
       } catch (error) {
-        set('flags', bad(`could not run: ${clip(error?.message ?? error, 160)}`))
+        set('flags', couldNot(`could not run: ${clip(error?.message ?? error, 160)}`))
       }
     }
   }
 
   // Served turns: one print turn each with a login the check made up, answered by the stand in for Claude's API on
-  // this computer. The usage limit job also needs its words, as words jobs do.
-  for (const id of ['expired', 'limit']) {
+  // this computer. The usage limit job also needs its menu: shown for real below, or else its words.
+  // The login change job reads the usage limit job's own turn: that turn is sent once, whichever of the two asks.
+  const sent = new Map()
+  const servedOnce = (kind) => sent.get(kind) ?? sent.set(kind, deps.served(kind)).get(kind)
+  for (const id of ['expired', 'limit', 'swap']) {
     if (!want.has(id)) continue
     let v
-    if (notStarted) v = bad(notStarted)
-    else if (!deps?.served) v = bad('could not run: no way to start Claude Code here')
+    if (notStarted) v = notStarted
+    else if (!deps?.served) v = noStart
     else {
       try {
-        const turn = await deps.served(id)
-        v = id === 'expired' ? await servedExpiredVerdict(turn) : servedLimitVerdict(turn)
+        const turn = await servedOnce(id === 'swap' ? 'limit' : id)
+        v = id === 'expired' ? await servedExpiredVerdict(turn) : id === 'limit' ? servedLimitVerdict(turn) : await swapAfterLimitVerdict(turn)
       } catch (error) {
-        v = bad(`could not run: ${clip(error?.message ?? error, 160)}`)
+        v = couldNot(`could not run: ${clip(error?.message ?? error, 160)}`)
       }
     }
-    if (id === 'limit' && v.ok) v = wordsError ? bad(wordsError) : wordsVerdict(words.find((w) => w.id === 'limit'))
+    if (id === 'limit' && v.ok && !askable('limit')) v = wordsError ?? wordsVerdict(words.find((w) => w.id === 'limit'))
     set(id, v)
+  }
+
+  // The questions Claude Code asks only once it has a login, brought up for real and answered by the Helper's own rules:
+  // one start each, which may serve two jobs (the account question and its copy). A job with two questions (an old
+  // chat) takes the worse verdict of the two.
+  const asked = new Map()
+  const askOnce = (name) => asked.get(name) ?? asked.set(name, deps.ask(name)).get(name)
+  const rank = (v) => (v.ok ? 0 : v.confirm ? 1 : v.unrun ? 2 : 3)
+  for (const job of jobs.filter((j) => askable(j.id))) {
+    const before = verdicts.get(job.id)
+    if (before && !before.ok) continue
+    const said = []
+    for (const question of notStarted || !deps?.ask ? [] : QUESTIONS.filter((q) => q.job === job.id)) {
+      try {
+        if (question.start !== 'limit' && !tcl) said.push(NO_TCL)
+        else said.push(questionVerdict(question, await askOnce(question.start), question.job === 'channels' ? readWin32Gate(sources.win32Gate) : []))
+      } catch (error) {
+        said.push(couldNot(`could not run: ${clip(error?.message ?? error, 160)}`))
+      }
+    }
+    // The worst verdict, with the reasons of all that share its kind.
+    const worst = said.reduce((a, b) => (rank(b) > rank(a) ? b : a), said[0])
+    const same = said.filter((v) => rank(v) === rank(worst ?? {}))
+    set(job.id, notStarted ?? (!deps?.ask ? noStart : { ...worst, why: [...new Set(same.map((v) => v.why).filter(Boolean))].join('; ') }))
   }
 
   // Every reason as it is printed: without the user's folders when the deps say whose they are.
   const privacy = deps?.privacy ?? null
   const results = jobs.map((j) => {
-    const v = verdicts.get(j.id) ?? bad('could not run: nothing checked it')
-    return { id: j.id, title: j.title, ...v, why: privacy ? maskPrivate(v.why, privacy) : v.why }
+    const v = verdicts.get(j.id) ?? couldNot('could not run: nothing checked it')
+    const masked = (text) => (privacy && text ? maskPrivate(text, privacy) : text)
+    return { id: j.id, title: j.title, ...v, why: masked(v.why), plain: masked(v.plain) }
   })
-  const code = results.some((r) => !r.ok && !r.confirm && !r.skipped) ? 1 : results.some((r) => r.confirm) ? 3 : 0
+  const code = results.some((r) => !r.ok && !r.confirm && !r.skipped) ? 1 : results.some((r) => r.confirm || r.skipped) ? 3 : 0
   return { results, line: summaryLine(claude?.version ?? 'unknown', results), code }
 }
 
@@ -1521,6 +1961,57 @@ export function claudeDeps({ run, command, platform, base, made, tcl, sources, h
     if (!supportsSafeAuthStatus((await ask(['--version'])).stdout)) return { result, json: '' }
     return { result, json: (await ask(['auth', 'status', '--json'])).stdout }
   }
+  // A throwaway folder that reads signed out, of any kind of login, then past Claude Code's first run: nothing is sent
+  // or started in any other.
+  const signedOut = async (name, nothing) => {
+    const t = fresh(name)
+    const env = envFor(t)
+    const login = await loginOf(t, env)
+    const state = loginState(login.result, login.json)
+    if (state === 'in') throw new Error(`this throwaway folder read as signed in, so ${nothing}`)
+    if (state !== 'out') throw new Error(`the login status of this throwaway folder could not be read, so ${nothing}`)
+    preseed({ configDir: t.config, cwd: t.project, env, home: t.home })
+    return { t, env }
+  }
+  // Claude's API is the stand in on this computer, and every other host goes to a proxy there that refuses it.
+  const servedEnv = (env, stand) => {
+    const proxies = platform === 'win32' ? ['HTTPS_PROXY', 'HTTP_PROXY'] : ['HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy']
+    const local = platform === 'win32' ? ['NO_PROXY'] : ['NO_PROXY', 'no_proxy']
+    return {
+      ...env,
+      ANTHROPIC_BASE_URL: stand.url,
+      CLAUDE_CODE_MAX_RETRIES: '0',
+      ...Object.fromEntries(proxies.map((k) => [k, stand.proxy])),
+      ...Object.fromEntries(local.map((k) => [k, '127.0.0.1,localhost'])),
+    }
+  }
+  // The width and the folder of a start, for the gate block that reads its screens (startVars). Claude Code draws the
+  // folder with every link in it followed.
+  const startAt = (t, size) => {
+    let folder = t.project
+    try {
+      folder = realpathSync(t.project)
+    } catch {
+      // not there: the name as it is
+    }
+    return { cols: size[0], folder }
+  }
+  // The gate block on all a real start painted so far: the key it would send next, or how it ended.
+  const blockNext = (t, size) => async (parts, keys) => {
+    const said = parseWalkOutput(await run.runTcl(tcl, walkReplay(sources.block, { parts, keys, ...startAt(t, size) }), t.root, envFor(t)))
+    if (said.outcome === 'error') throw new Error(`the gate block stopped on this start (${clip(said.words, 160)})`)
+    // Walked again on more of the same start, the block went another way on a screen this walk had answered: the
+    // replay did not hold, which is the check's own trouble and says nothing of the Helper. The walk stops there.
+    const other = /^not-as-before:(.*)$/.exec(said.next ?? '')
+    if (other) throw new Error(`the check's replay of the gate block went another way on a screen it had answered (${other[1]} there now)`)
+    return { ...said, waitMs: said.since + LOOK_ON_MS }
+  }
+  // The Helper's limit reader on the rows of the usage limit menu: one Enter where it would press, and no other key.
+  const menuNext = (size) => async (parts, keys) => {
+    const reading = readLimitScreen(screenRows(paintedBy(parts), size).join('\n'))
+    if (keys.length === 0 && reading.ok) return { next: 'enter', reading }
+    return { next: null, waitMs: keys.length ? LOOK_ON_MS : MENU_MAX_MS, reading }
+  }
   // On Windows a screen can be painted only in a hidden console that the check reads and presses through PowerShell,
   // and antivirus software stops that shape (it ends the whole process tree). The weekly run there paints nothing.
   const notPainted = platform === 'win32' ? WINDOWS_NOT_PAINTED : null
@@ -1532,6 +2023,9 @@ export function claudeDeps({ run, command, platform, base, made, tcl, sources, h
   }
   return {
     notPainted,
+    // The questions this computer brings up for real (see WHERE above), and what is left open where it does not.
+    asks: platform === 'win32' ? [] : Object.keys(START_SIZES).filter((name) => platform === 'linux' || name !== 'account'),
+    unproven: platform === 'win32' ? WINDOWS_UNPROVEN : platform === 'darwin' ? MAC_UNPROVEN : null,
     // Whose folders a printed reason must not show (runCheck masks them).
     privacy: { home: homedir(), user },
     version() {
@@ -1551,24 +2045,24 @@ export function claudeDeps({ run, command, platform, base, made, tcl, sources, h
       const args = [...launchArgs, ...hoai.sessionArgsFor(randomUUID(), false)]
       const painted = await run.paint({ platform, command, args, t, env, steps, approve, pluginRoot })
       painted.screens.forEach((s, i) => writeFileSync(join(t.root, `screen-${i}.txt`), s))
-      return painted
+      return { ...painted, at: startAt(t, run.TERMINAL ?? [120, 45]) }
     },
     gate: tcl
-      ? async (screens) => {
+      ? async (screens, at) => {
           const t = fresh('gate')
           const files = screens.map((s, i) => {
             const f = join(t.root, `screen-${i}.txt`)
             writeFileSync(f, s)
             return f
           })
-          return parseDriverOutput(await run.runTcl(tcl, gateDriver(sources.block, files), t.root, envFor(t)))
+          return parseDriverOutput(await run.runTcl(tcl, gateDriver(sources.block, files, at), t.root, envFor(t)))
         }
       : null,
     // The whole gate block on all a painted start wrote, as it came: no Claude Code is started for it.
     stream: tcl
-      ? async (pieces) => {
+      ? async (pieces, at) => {
           const t = fresh('stream')
-          return parseStreamOutput(await run.runTcl(tcl, streamReplay(sources.block, pieces), t.root, envFor(t)))
+          return parseStreamOutput(await run.runTcl(tcl, streamReplay(sources.block, pieces, at), t.root, envFor(t)))
         }
       : null,
     // The whole gate block on the account screen recorded on a real Claude Code: no Claude Code is started.
@@ -1579,14 +2073,8 @@ export function claudeDeps({ run, command, platform, base, made, tcl, sources, h
         }
       : null,
     async printTurns() {
-      const t = fresh('print')
-      const env = envFor(t)
       // A print turn sends a request: this folder's own login status first, and none goes out unless signed out.
-      const login = await loginOf(t, env)
-      const state = loginState(login.result, login.json)
-      if (state === 'in') throw new Error('this throwaway folder read as signed in, so no print turn was sent')
-      if (state !== 'out') throw new Error('the login status of this throwaway folder could not be read, so no print turn was sent')
-      preseed({ configDir: t.config, cwd: t.project, env, home: t.home })
+      const { t, env } = await signedOut('print', 'no print turn was sent')
       const id = randomUUID()
       const created = await run.printTurn({ command, args: [...launchArgs, ...hoai.sessionArgsFor(id, false)], t, env })
       const afterCreate = run.sessionText(t, id)
@@ -1598,28 +2086,57 @@ export function claudeDeps({ run, command, platform, base, made, tcl, sources, h
     // every other host goes to a proxy that refuses it. The folder must still read signed out first: the made up
     // login is in this turn's variables only, never in a file.
     async served(kind) {
-      const t = fresh(`served-${kind}`)
-      const env = envFor(t)
-      const login = await loginOf(t, env)
-      const state = loginState(login.result, login.json)
-      if (state === 'in') throw new Error('this throwaway folder read as signed in, so no turn was sent')
-      if (state !== 'out') throw new Error('the login status of this throwaway folder could not be read, so no turn was sent')
-      preseed({ configDir: t.config, cwd: t.project, env, home: t.home })
+      const { t, env } = await signedOut(`served-${kind}`, 'no turn was sent')
       const stand = await run.standIn(kind)
       try {
         const id = randomUUID()
-        const proxies = platform === 'win32' ? ['HTTPS_PROXY', 'HTTP_PROXY'] : ['HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy']
-        const local = platform === 'win32' ? ['NO_PROXY'] : ['NO_PROXY', 'no_proxy']
-        const served = {
-          ...env,
-          ANTHROPIC_BASE_URL: stand.url,
-          CLAUDE_CODE_OAUTH_TOKEN: MADE_UP_LOGIN,
-          CLAUDE_CODE_MAX_RETRIES: '0',
-          ...Object.fromEntries(proxies.map((k) => [k, stand.proxy])),
-          ...Object.fromEntries(local.map((k) => [k, '127.0.0.1,localhost'])),
-        }
+        const served = { ...servedEnv(env, stand), CLAUDE_CODE_OAUTH_TOKEN: MADE_UP_LOGIN }
         const out = await run.printTurn({ command, args: [...launchArgs, ...hoai.sessionArgsFor(id, false)], t, env: served })
         return { out: out.out, transcript: run.sessionText(t, id), now: Date.now(), asked: [...stand.asked], refused: [...stand.refused], resetsAtMs: stand.resetsAtMs }
+      } finally {
+        await stand.close()
+      }
+    },
+    // One question Claude Code asks only once it has a login: brought up at a real start in a throwaway folder that
+    // read signed out first, and answered key by key by the Helper's own rule, the gate block, or for the usage limit
+    // menu lib/limit-screen.mjs. The made up logins stay in that folder (scripts/helper-check-questions.mjs).
+    ask: notPainted ? null : async (name) => {
+      const { t, env } = await signedOut(`asked-${name}`, 'nothing was started')
+      const stand = await run.standIn(name === 'limit' ? 'limit' : 'answer', { answer: answerFor(name) })
+      const size = START_SIZES[name]
+      const stillRuns = { left: null, started: null }
+      const walk = async (args, startEnv, next) => {
+        const walked = await run.walk({ platform, command, args, t, env: startEnv, size, next })
+        if (walked.left && !stillRuns.left) Object.assign(stillRuns, { left: walked.left, started: walked.started })
+        return walked
+      }
+      const none = { size, keys: [], parts: [], unready: null, stop: null, live: false, saw: '' }
+      try {
+        const start = await bringUp(name, {
+          t,
+          env: servedEnv(env, stand),
+          stand,
+          launch: (id, resume) => [...launchArgs, ...hoai.sessionArgsFor(id, resume)],
+          print: (args, printEnv) => run.printTurn({ command, args, t, env: printEnv }),
+          walk,
+          runs: (file, runEnv) => run.execCollect(file, [], { env: runEnv, cwd: t.project, timeoutMs: 10_000 }),
+        })
+        if (stillRuns.left || start.unready) return { ...none, ...stillRuns, unready: start.unready, asked: [...stand.asked], refused: [...stand.refused] }
+        const walked = await walk(start.args, start.env, name === 'limit' ? menuNext(size) : blockNext(t, size))
+        writeJson(join(t.root, 'walk.json'), { name, size, keys: walked.keys, parts: walked.parts, said: walked.said })
+        const said = walked.said ?? {}
+        const answered = said.answered?.length ? ` after it answered ${said.answered.join(', ')}` : ''
+        return {
+          ...none,
+          ...walked,
+          ...(stillRuns.left ? stillRuns : {}),
+          // What the stand in was asked, and every host its proxy refused: what this start tried to reach elsewhere.
+          asked: [...stand.asked],
+          refused: [...stand.refused],
+          live: name === 'limit' || said.outcome === 'live',
+          outcome: said.outcome ?? '',
+          saw: name === 'limit' ? `the Helper's limit reader says ${said.reading?.reason ?? 'nothing'}` : `the gate block ended ${said.outcome ?? 'nothing'}${answered}`,
+        }
       } finally {
         await stand.close()
       }
@@ -1631,11 +2148,32 @@ export function claudeDeps({ run, command, platform, base, made, tcl, sources, h
   }
 }
 
-export async function main(argv = process.argv.slice(2)) {
+/**
+ * Is this Node too old for the check? Some of the Helper's own readers are TypeScript files, which Node loads by itself
+ * from 22.18 on (23.6 in the 23 line). Then the one line says so, with the version needed, and nothing is run.
+ * @param {{ version: string, typescript?: unknown }} node `typescript`: process.features.typescript
+ */
+export function nodeTooOld({ version, typescript }) {
+  const [major, minor] = String(version).split('.').map(Number)
+  const older = major < 22 || (major === 22 && minor < 18) || (major === 23 && minor < 6)
+  if (typescript || !older) return null
+  return `Helper check: not run. It needs Node ${major === 23 ? '23.6' : '22.18'} or newer, and this is Node ${version}. Install a newer Node, then run it again.`
+}
+
+export async function main(argv = process.argv.slice(2), { node = { version: process.versions.node, typescript: process.features?.typescript } } = {}) {
   const opts = parseArgs(argv)
   if (opts.help) {
     console.log(USAGE)
     return 0
+  }
+  const tooOld = nodeTooOld(node)
+  if (tooOld) {
+    console.log(tooOld)
+    return 2
+  }
+  if (opts.only && !opts.only.length) {
+    console.log(`Helper check: not run. --only names no job; the jobs are ${JOBS.map((j) => j.id).join(', ')}.`)
+    return 2
   }
   const run = await import('./helper-check-claude.mjs')
   const platform = process.platform
@@ -1661,9 +2199,11 @@ export async function main(argv = process.argv.slice(2)) {
       text = null
     }
     const result = await runCheck({ only: opts.only, sources, claude: { version, text }, tcl, deps })
-    if (opts.verbose) {
-      console.error(maskPrivate(`claude: ${found.command}${found.binary !== found.command ? ` (text read from ${found.binary})` : ''}; tcl: ${tcl?.file ?? 'none'}; throwaway folders: ${base}`, deps.privacy))
-      for (const r of result.results) console.error(`${r.ok ? 'ok  ' : r.confirm ? 'CONFIRM' : 'FAIL'} ${r.title}${r.why ? `: ${r.why}` : ''}`)
+    // The technical reasons, for whoever looks after the check: of every job that did not pass, and of all with --verbose.
+    if (opts.verbose) console.error(maskPrivate(`claude: ${found.command}${found.binary !== found.command ? ` (text read from ${found.binary})` : ''}; tcl: ${tcl?.file ?? 'none'}; throwaway folders: ${base}`, deps.privacy))
+    for (const r of result.results) {
+      const kind = r.ok ? 'ok' : r.unrun ? 'NOT CHECKED' : r.confirm ? 'TO CONFIRM' : r.skipped ? 'NOT RUN HERE' : 'FAIL'
+      if (opts.verbose || !r.ok) console.error(`${kind} ${r.title}${r.why ? `: ${r.why}` : ''}`)
     }
     console.log(result.line)
     return result.code

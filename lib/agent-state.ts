@@ -94,6 +94,13 @@ export interface AgentState {
   sessionId: string | null
   sessionGeneration?: string
   updatedAt: string
+  /**
+   * Whether this daemon would update by itself now (the owner's switch and BGOS_AUTO_UPDATE). The watcher's
+   * update deadline never restarts an agent that says false. Absent from a daemon older than the field.
+   */
+  autoUpdateEnabled?: boolean
+  /** Questions this agent has asked and not had answered (cards, plans, pending asks): the deadline waits on them. */
+  openAsks?: number
 }
 
 /** Where turnInFlight comes from: the hook rail, or nothing at all. */
@@ -117,6 +124,8 @@ export interface AgentStateSnapshot {
   ownerWaitingSinceMs?: number | null
   sessionId: string | null | undefined
   sessionGeneration?: string
+  autoUpdateEnabled?: boolean
+  openAsks?: number
 }
 
 /** A conversation can resume under the same process and ID. Remember a
@@ -193,6 +202,9 @@ export function buildAgentState(
     ...(session && isSessionIdLike(session) && input.sessionGeneration && /^[a-f0-9]{32}$/.test(input.sessionGeneration)
       ? { sessionGeneration: input.sessionGeneration } : {}),
     updatedAt: isoOrNull(input.nowMs) ?? new Date(0).toISOString(),
+    // The update deadline's facts, only when the daemon gives them: a caller that does not is read as unknown.
+    ...(typeof input.autoUpdateEnabled === 'boolean' ? { autoUpdateEnabled: input.autoUpdateEnabled } : {}),
+    ...(typeof input.openAsks === 'number' ? { openAsks: count(input.openAsks) } : {}),
   }
 }
 

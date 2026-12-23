@@ -147,6 +147,32 @@ test('anything dialog like below the footer (another choice list, another footer
   assert.deepEqual(pick(readLimitScreen([picker(), '  Esc to cancel'].join('\n'))), [false, 'below_footer'])
 })
 
+test('a row the Windows console did not hand over (U+FFFD alone) between the limit line and the footer is a row nobody read: no key, and the owner is told', () => {
+  const rows = picker().split('\n')
+  const footer = rows.findIndex((row) => row.includes('Enter to confirm'))
+  const withUnread = (at: number) => [...rows.slice(0, at), '\ufffd', ...rows.slice(at)].join('\n')
+  for (let at = 1; at <= footer; at++) assert.deepEqual(pick(readLimitScreen(withUnread(at))), [false, 'row_unread'], `before row ${at}`)
+  assert.ok(UNSAFE_DIALOG_REASONS.includes('row_unread'), 'the owner is told')
+  // Above the limit line and under the footer it is no recorded picker either (round 4): no key, by another name.
+  assert.deepEqual([0, footer + 1, rows.length].map((at) => pick(readLimitScreen(withUnread(at)))), [[false, 'two_dialogs'], [false, 'below_footer'], [false, 'below_footer']])
+  // A sign in a row that was read is no such row, and its words are not the recorded ones.
+  assert.deepEqual(pick(readLimitScreen(picker().replace('Wait here, then', 'Wait here \ufffd then'))), [false, 'two_dialogs'])
+})
+
+test('recorded on 2.1.354: the menu under the command that opens it is pressed as it stands, and with any one row changed, more or gone it is not', async () => {
+  const { paintedBy, screenRows } = (await import('../scripts/helper-check-questions.mjs')) as any
+  const { size, parts } = JSON.parse(readFileSync(new URL('./fixtures/helper-check-questions.json', import.meta.url), 'utf8')).starts.limit
+  const rows: string[] = screenRows(paintedBy(parts, 0), size)
+  assert.deepEqual(pick(readLimitScreen(rows.join('\n'))), [true, 'limit_picker_on_safe_option'])
+  assert.ok(rows.includes('─'.repeat(100)) && rows.some((row) => row.includes('/rate-limit-options')), 'the layout as recorded')
+  for (let at = 0; at < rows.length; at++) {
+    if (!rows[at]!.trim()) continue
+    for (const changed of [[], ['One more row nobody read.'], [rows[at]!, 'One more row nobody read.'], ['One more row nobody read.', rows[at]!]]) {
+      assert.equal(readLimitScreen([...rows.slice(0, at), ...changed, ...rows.slice(at + 1)].join('\n')).ok, false, `row ${at}: ${changed.join(' | ') || 'gone'}`)
+    }
+  }
+})
+
 test('two limit dialogs on one screen are never pressed: the newest copy could hide the real one (pointer on "Add funds")', () => {
   // A real picker with the flipped order and its pointer on "Add funds", and under it a copy with its
   // own limit line and its pointer on "Stop and wait" (text painted below an open dialog).

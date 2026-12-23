@@ -511,7 +511,8 @@ test('the helper appends without refusing readers (append-only, sharing ReadWrit
 test('the helper exits 0 only when attached AND accepted are both on record', () => {
   const src = readFileSync(new URL('../bin/win32-accept-dev-channels.ps1', import.meta.url), 'utf8')
   assert.match(src, /\$attachedNoted = Note "attached"/)
-  assert.match(src, /if \(\$attachedNoted -and \(Note "accepted"\)\) \{ exit 0 \}/)
+  // Then it watches for the question about an old chat, which has no exit of its own (test/win32-old-chat-question.test.ts).
+  assert.match(src, /if \(\$attachedNoted -and \(Note "accepted"\)\) \{ AnswerOldChat; exit 0 \}/)
   assert.equal(src.match(/\bexit 0\b/g)?.length, 1, 'no other way to exit 0')
 })
 
@@ -531,9 +532,12 @@ test('the proof Mark runs for 888 passes a start only on start, attached AND acc
 
 test('Windows channel warning helper vetoes a simultaneous account prompt before Enter', () => {
   const src = readFileSync(new URL('../bin/win32-accept-dev-channels.ps1', import.meta.url), 'utf8')
-  const checks = src.slice(src.indexOf('while ((Get-Date)'), src.indexOf('if (-not [HoaiConsole]::WriteConsoleInputW'))
-  assert.match(checks, /if \(\$raw\.Contains\(\$Marker\) -and \(Test-KnownGate \$raw\)\) \{/)
-  assert.match(checks, /if \(\(Read-GateScreen\) -cne \$raw\) \{ exit 4 \}/)
+  const checks = src.slice(src.indexOf('while ((Get-Date) -lt $deadline)'))
+  // The visible rows, known whole, and the same on two looks in a row: an account screen painted over the warning between
+  // them, or a row of one beside it, is another screen.
+  assert.match(checks, /  \$text = ScreenText \$true\n  \$known = Test-KnownGate \$text\n  if \(\$known -and \$text -ceq \$seen\) \{\n    if \(-not \(PressEnter\)\)/)
+  assert.match(checks, /  \$seen = if \(\$known\) \{ \$text \} else \{ '' \}\n/)
+  assert.equal(checks.match(/PressEnter/g)?.length, 1)
 })
 
 test('the redirected noninteractive service log never echoes the child PTY', { timeout: 30_000 }, async t => {
@@ -580,7 +584,7 @@ test('Windows helpers handle partial account dialogs before reporting live or pr
   const watch = read('win32-account-screen')
   const gate = read('win32-accept-dev-channels')
   assert.match(watch, /AfterLastLiveRow\(\$text\)[^]*\$tail\.Trim\(\) -cnotmatch '\^[^]*HOAI-SCREEN-PARTIAL[^]*HOAI-SCREEN-CLEAR LIVE/)
-  assert.match(gate, /\$KnownGates = @\(\n  'WARNING: Loading development channels /)
+  assert.match(gate, /\$KnownGates = @\(\n  '<RULE> WARNING: Loading development channels /)
   assert.match(gate, /I am using this for local development/)
   assert.match(gate, /enter to confirm/i)
 })

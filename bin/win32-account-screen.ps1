@@ -93,8 +93,11 @@ public static class HoaiAccountConsole {
         char[] row = new char[width];
         COORD at; at.X = info.Win.L; at.Y = (short)y;
         uint read;
-        if (!ReadConsoleOutputCharacterW(output, row, (uint)width, at, out read) || read != (uint)width) return null;
-        all.Append(new string(row, 0, (int)read).TrimEnd());
+        if (!ReadConsoleOutputCharacterW(output, row, (uint)width, at, out read)) return null;
+        // A row the console hands over in part leaves the whole look unread.
+        if (read != 0 && read != (uint)width) return null;
+        // A row the console counts nothing of is one nobody read (an empty one counts its blanks): never "".
+        all.Append(read == 0 ? "\ufffd" : new string(row, 0, (int)read).TrimEnd());
         if (y < info.Win.B) all.Append('\n');
       }
       return all.ToString();
@@ -144,8 +147,9 @@ public static class HoaiAccountConsole {
   // result, or a message (U+276F, not ">") at the first column.
   const string Transcript = @"^(?:\s*[\u25cf\u23fa\u23bf]|\u276f(?: |$))";
   // As lib/account-screen.mjs foreignRow: a marked conversation row may hold any words; no row is let off for
-  // standing under a reply (ACCTSCREEN8).
+  // standing under a reply (ACCTSCREEN8), and none that the console did not hand over (Snapshot).
   public static bool ForeignRow(string row) {
+    if (row == "\ufffd") return true;
     if (Is(row, @"[\x00-\x08\x0b-\x1f\x7f\u2594]")) return true;
     string text = System.Text.RegularExpressions.Regex.Replace(row.Trim(), @"\s+", " ");
     if (text.Length == 0) return false;

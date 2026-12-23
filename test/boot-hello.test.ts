@@ -144,6 +144,17 @@ test('record + read round-trip on a real temp dir, mtime observable', async () =
   }
 })
 
+test('channel proof: a boot-stamped marker identifies the daemon that acknowledged', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'live-writer-'))
+  try {
+    const path = liveMarkerPath(dir)
+    recordLiveMarker(path, '2026-08-22T00:00:12.000Z', '2026-08-22T00:00:01.000Z')
+    assert.equal(readLiveMarker(path)?.pid, process.pid)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('recordLiveMarker never throws on an unwritable path', () => {
   // A FILE used as a directory parent fails mkdir on every platform WITHOUT
   // creating anything. (The first version of this test used NUL\x\y.json and

@@ -874,3 +874,29 @@ test('round 4 session hooks invalidate consent immediately even across same-ID r
   assert.equal(tracker.current(null), null)
   assert.notDeepEqual(createAccountSessionTracker().current(id), first)
 })
+
+test('the update deadline reads two more facts from the state: whether updates run by themselves here, and how many questions are open', async () => {
+  const { parseAgentState } = await import('../lib/keepalive-plan.mjs')
+  const snapshot = { ...baseSnapshot(), autoUpdateEnabled: false, openAsks: 2 } as AgentStateSnapshot
+  const state = buildAgentState({ ...snapshot, pid: 4242, lastActivityAtMs: T0, nowMs: T0 })!
+  assert.equal((state as any).autoUpdateEnabled, false, 'an owner or computer that turned updates off is never restarted by the deadline')
+  assert.equal((state as any).openAsks, 2)
+  const read = parseAgentState(JSON.stringify(state), '123')!
+  assert.equal((read as any).autoUpdateEnabled, false)
+  assert.equal((read as any).openAsks, 2)
+  // A daemon older than the facts says nothing, and the watcher reads that as unknown, not as a value.
+  const old = parseAgentState(JSON.stringify(buildAgentState({ ...baseSnapshot(), pid: 4242, lastActivityAtMs: T0, nowMs: T0 })), '123')!
+  assert.equal((old as any).autoUpdateEnabled, null)
+  assert.equal((old as any).openAsks, null)
+  // Junk is no evidence either way.
+  const junk = parseAgentState(JSON.stringify({ ...state, autoUpdateEnabled: 'no', openAsks: -1 }), '123')!
+  assert.equal((junk as any).autoUpdateEnabled, null)
+  assert.equal((junk as any).openAsks, null)
+  // The daemon publishes both from the same readers its own idle update uses.
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+  const server = readFileSync(join(root, 'server.ts'), 'utf8').replace(/\r\n/g, '\n')
+  const at = server.indexOf('const agentStatePublisher = new AgentStatePublisher(')
+  const wiring = server.slice(at, server.indexOf('\n})\n', at))
+  assert.match(wiring, /autoUpdateEnabled: autoUpdateEnabledNow\(\),/)
+  assert.match(wiring, /openAsks: idleOpenAsks\(Date\.now\(\)\),/)
+})

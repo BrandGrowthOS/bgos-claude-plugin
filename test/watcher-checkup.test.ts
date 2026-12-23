@@ -29,7 +29,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { REQUEST_TIMEOUT_MS, freeLimitResult, runWatcher } from '../lib/watcher-core.mjs'
-import { checkupTarget, endOldClaudes, isOwnerChannelText, observeAgentForCheckup, parseTranscriptTail } from '../lib/watcher-checkup.mjs'
+import { checkupTarget, endOldClaudes, isOwnerChannelText, observeAgentForCheckup, parseTranscriptTail, writeKeepAliveRecord } from '../lib/watcher-checkup.mjs'
+import { switchSafe } from '../lib/helper-account-watcher.mjs'
 import { agentServiceNamesFor, buildLaunchRecipe, listAgents } from '../lib/agent-inventory.mjs'
 import { bundleFingerprint } from '../lib/watcher-bundle.mjs'
 import { CHANNEL_CORE_FILES, buildKeepAliveCache } from '../lib/keepalive-plan.mjs'
@@ -1454,6 +1455,23 @@ test("F1: the observation proves no claude of A from a stale state's pid that a 
   assert.equal(seen.observation.claudeAlive, null)
 })
 
+test("a restart in flight is timed from its own stamp: an update restart's (lastUpdateRestartAt) as a recovery's (lastRestartAt)", async () => {
+  const at = T0 - 30 * MIN
+  const deadlines: unknown[] = []
+  for (const stamp of ['lastRestartAt', 'lastUpdateRestartAt']) {
+    const fs = reusedPidFs()
+    writeKeepAliveRecord(HOME, fs, '912', { state: 'update_pending', reason: 'restarting', target: '0.62.1', attempts: 1, [stamp]: new Date(at).toISOString() }, T0)
+    const pidAlive = () => false
+    const row = listAgents({ home: HOME, env: { USER }, platform: 'linux', fs: fs as any, pidAlive, execSync: () => ({ code: 1, stdout: '' }), now: T0, uid: 501 }).find((a: any) => a.assistantId === '912')
+    assert.ok(row, '912 is listed')
+    const exec = async (file: string) => (file === 'ps' ? { code: 0, stdout: `${REUSED_PS}\n`, stderr: '', error: null, timedOut: false } : { code: 1, stdout: '', stderr: '', error: null, timedOut: false })
+    const seen = await observeAgentForCheckup({ row, install: { configDir: CONFIG } as any, home: HOME, env: { USER }, platform: 'linux', fs, exec, now: T0, pidAlive, uid: 501 })
+    deadlines.push(seen.observation.update.jobDeadlineAtMs)
+  }
+  assert.equal(typeof deadlines[0], 'number')
+  assert.equal(deadlines[1], deadlines[0], 'the same act in flight, the same deadline, whichever stamp it carries')
+})
+
 test("F1: a stale state's claude pid, reused by another agent's later claude, proves nothing: a lone check up signals nothing", async () => {
   const fs = reusedPidFs()
   const backend = aloneCheckup(keptList(['912']))
@@ -1575,6 +1593,23 @@ async function observeOnly(fs: MemoryFs, ps: string, alive: number[]) {
   return observeAgentForCheckup({ row, install: { configDir: CONFIG } as any, home: HOME, env: { USER }, platform: 'linux', fs, exec, now: T0, pidAlive, uid: 501 })
 }
 const EARLIER = 'Mon Aug 24 08:00:00 2026'
+
+test('an agent its starter ended on a question reads held at its start, and only while nothing wrote or runs since', async () => {
+  const held = '2026-08-25 11:58:00 outcome=gate-held:account why=gate-refused:account\n'
+  const look = async (status: string, over: { wroteAt?: number; ps?: string; alive?: number[] } = {}) => {
+    const fs = agentFs({ [`${STATE_DIR}/launch-status`]: status })
+    const wroteAt = over.wroteAt ?? T0 - 3 * MIN
+    writeTranscript(fs, [assistantTurn(wroteAt)], wroteAt)
+    fs.touch(`${STATE_DIR}/launch-status`, T0 - 2 * MIN)
+    return (await observeOnly(fs, over.ps ?? psLine(1, 0, '/sbin/init'), over.alive ?? [])).observation
+  }
+  const at = await look(held)
+  assert.deepEqual([at.claudeAlive, at.heldAtStart], [null, true], 'the session wrote 3 minutes ago, before its starter held it')
+  assert.equal(switchSafe(at, T0), true, 'the way back does not wait for the quiet window')
+  assert.equal((await look(held, { wroteAt: T0 - MIN })).heldAtStart, false, 'somebody opened the session since')
+  assert.equal((await look('2026-08-25 11:58:00 outcome=ready\n')).heldAtStart, false)
+  assert.equal((await look(held, { ps: psLine(5912, 1, `claude --resume ${SID}`), alive: [5912] })).heldAtStart, false, 'its claude runs')
+})
 
 test("the state's claude pid route proves a claude with no pin that started before the state", async () => {
   const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState({ pid: 4999, claudePid: 5912, updatedAt: new Date(T0 - 10 * MIN).toISOString() }) })

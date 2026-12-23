@@ -2,55 +2,71 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.92.80
+## 0.92.81
 
-Start up screens: a folder path too long for one row, which Claude Code draws in a box over two rows, is now taken as the path only when the rows, joined, are exactly the folder the agent was started in, and every row but the last fills the box. A word, a second path or a blank row under the box, or a path above it, now makes the screen unknown: no key is pressed and the screen is reported to you as one nobody answered.
+The launcher now leaves the question "This session belongs to another account" to you, also after a restart and after a move to a saved account. If a running agent stops on it, the Helper offers **Copy and continue** once in your own chat, and only when it can verify the screen. Your tap shares the conversation history with the current Claude account on that computer. The login stays local. If the screen cannot be verified, the copy cannot be confirmed or your tap arrives too late to use safely, nothing more is pressed, and the Helper tells you to finish in the agent's window.
 
-The Windows helper for the development channels screen now trims only spaces, as the start up gate does, so a row that holds a no-break space is not taken for the known screen.
+Each stop gets one card and its own answer. A partial redraw pauses the card. A new conversation or a return to chat ends the old approval, and if the same agent stops again it asks again. On macOS, Linux and Windows, a checkup recognizes the account screen and leaves the agent running while you decide. Automatic typing pauses there too.
 
-## 0.92.79
+Copy and continue, automatic typing and the recovery check recognize a real agent's screen at any width, with the conversation above it. Words such as "Continue" or "Do you want to proceed" in a reply, in a tool's output or in your own message no longer stop them. Another question or menu on the screen, even half drawn, still does.
 
-Start up screens: HOAI now answers the trust, bypass, resume and development channels screens only when the whole screen is, word for word, one it knows. Anything else, even one row more or the options in another order, gets no key at all, and the screen is reported to you as one nobody answered, so the card reaches you as before. No screen is answered by typing an option's number any more. The Windows helper for the development channels screen follows the same rule.
+Start up screens: the trust, bypass and development channels screens are answered only when the whole screen, from its first row to its last, is word for word one HOAI knows, read twice before every key. One row more or a changed word gets no key, and the screen is reported to you as one nobody answered. A folder path that takes more than one row counts only when it is the folder the agent was started in, or for a repository one that folder is in. The Windows helper reads the development channels screen the same way. The question about an old chat is answered as in 0.92.77, with the chat above it.
 
-A row under the agent's reply that starts like a row of another question now stops Copy and continue, automatic typing and the recovery check, on Windows as elsewhere.
-
-## 0.92.78
-
-A row of another question marked ">" right under the agent's reply now stops Copy and continue, automatic typing and the recovery check again, as it did before 0.92.77.
-
-On a Mac, where Claude Code marks a reply ⏺, a reply's words such as "Do you want to proceed" no longer stop them either.
-
-Start up screens: each of the trust, bypass, resume and development channels screens is answered only when every row on it was read, and tests now hold that for each one.
+Start up logs record the result and the exit code, and no text from the session. On computers without tmux, the background service keeps the session transcript out of its log.
 
 ## 0.92.77
 
-A reply, the first row of a tool's output or your own message above the agent's screen no longer stops Copy and continue, automatic typing or the recovery check because it uses words such as "Continue" or "Do you want to proceed". Another question or menu on the screen, even half drawn, still stops them.
+An agent that comes back to a long, old chat now starts again by itself. Claude Code asks then whether to resume that chat, right after the development channels warning, and HOAI took the question for a running session: the agent waited until its owner answered in its window. HOAI now answers it with the choice that keeps the agent's chat, "Resume from summary" or "Resume", on a Mac and on Linux as well as on Windows. It presses only when the words on the screen are the ones Claude Code shows, and leaves any other wording to a person.
 
-One account card per stop: if your tap arrives too late to use safely, nothing is copied, and the Helper tells you to finish in the agent window instead of posting a second card.
+The chat goes on whatever share of your 5-hour limit it will use, even all of it. If extra usage is switched on in your Claude account, work past that limit is billed, as always. But if the question says anything HOAI does not know, a price for example, HOAI presses nothing. The agent's log says so in plain words, and you choose. On Windows, a line HOAI cannot read counts as something it does not know, in the usage limit and account questions too.
+
+The same words in the agent's old chat no longer count as the question. Before, HOAI could take them for it and press Enter on whatever stood below, even a question that asks for a permission. Now the question itself must be on the screen.
+
+HOAI also no longer presses Enter after an arrow key when it cannot see on the screen where the arrow went. That is how it accepts the folder trust and bypass questions at a start. Such a start now stops at the question and says so, instead of confirming a choice nobody saw.
+
+Those questions, and the development channels warning, are now read whole too. HOAI used to look for one word, "safety" or "Bypass", anywhere on the screen. A folder with that word in its name, or an old chat that said it, could make HOAI say Yes to a different question: files from outside the folder, a command it should not ask about again, even paid usage credits. Now HOAI presses a key only when the whole question on the screen is one it knows. It leaves every other question to you.
+
+The weekly Helper check is more careful about its own faults. A start that never settles now ends after a minute and a half with a line that says so, and when the check's own replay of the Helper's answers goes wrong, the line says the check could not try it instead of blaming the Helper. The Claude Code it starts also no longer fetches its plugin shop from the internet.
 
 ## 0.92.76
 
-Copy and continue, automatic typing and the recovery check now recognize a real agent's screen at any width, with the conversation above it, so a tap ends with the agent back in chat. Any other question or menu on the screen still stops them. The startup trust question is answered at 80, 100, 120 and 200 columns.
+After a computer or agent restart, the agent can open its own browser again. It used to see only the browser status tool in its first message after the restart, so it was told to open the browser but had no tool to do it. The open tool now appears in the agent's next live message, without a status call or a wait.
 
-If your tap on the account card arrives too late to use safely, nothing is copied: the Helper tells you so and posts a fresh card, or tells you to finish in the agent window.
+When someone you share the agent with uses their own browser, their tool list no longer stays with the agent for your next message. It is taken back the moment their turn ends. A tool list that did not change is no longer announced again. If you stopped the browser before a restart, the agent's one try to open it is refused, and from then on its status says you stopped it instead of telling it to open the browser.
 
-## 0.92.75
-
-Copy and continue now checks the conversation and the full account menu before acting on your answer. A partial redraw pauses the existing card. A new conversation or a return to chat ends the old approval. If the Helper cannot verify the screen, finish in the agent window.
-
-Startup, limit recovery and automatic typing now check the full screen twice before sending keys. Startup logs record the result and exit code without including text from the session.
-
-## 0.92.74
-
-If the same agent stops again after it resumes, it asks for a fresh answer. Startup checks and automatic commands pause when the screen changes or a question is only partly visible. A checkup leaves the agent running while you decide.
-
-If the Helper cannot confirm delivery of the account card, it tells you how to finish in the agent window. On computers without tmux, the background service keeps the session transcript out of its log.
+Browser shim from BGOS `f275ace39cbf81ac016db55f4ac7a7b881709f29` (SHA-256 `62cf7eb413942922b80e2fc22b8db7de5b924d0d9a0d5ab86c9884567920bf6c`). The copy is the same bytes as BGOS again, so the ahead patch is gone.
 
 ## 0.92.73
 
-The launcher leaves account choices to you, including after a restart. If a running agent stops on a verified account prompt, the Helper offers **Copy and continue** once in your own chat. Your tap shares the conversation history with the current Claude account on that computer. The login stays local. If the screen cannot be verified or the copy cannot be confirmed, finish in the agent's window.
+An agent that is never idle now still loads its plugin update. An update that has waited 6 hours (2 hours between 01:00 and 06:00 on that computer) restarts the agent between turns, never in the middle of one, and messages that arrive meanwhile are delivered after it.
 
-On macOS, Linux and Windows, a checkup recognizes the account screen and holds off on restarting the agent. Automatic typing also pauses at the prompt.
+An update that has waited past its deadline is now more careful about the moment it restarts an agent. A turn that is still running a long command is never cut, however long it has been quiet. A message that arrives, or a turn that starts, while the update is getting ready now holds it, and so does a Restart someone asked for meanwhile.
+
+On a computer where the Helper keeps agents running, an update restart at the deadline now follows the same steps as the agent's own update: one agent at a time, the first one tries the new version before the others, a version that failed on this computer is never used again, and a version that does not work goes back to the one before by itself. An agent that does not answer within two minutes of such a restart holds the new version back on that computer for a day, then it is tried again; if it does not answer the second time either, the version is held there for good. An agent whose new version starts working meanwhile lets the others follow at once. An update restart no longer uses up the time the Helper needs to restart an agent that stopped answering. An agent on an older version that may still have a question open waits ten quiet minutes, as before.
+
+Pressing Restart for an agent right after an update restart that did not work now restarts it. The app used to say the agent had just been restarted.
+
+## 0.92.72
+
+After a usage limit, an agent now carries on by itself once the Claude login on its computer changes. It used to sit idle at its prompt until its owner wrote again. About half a minute after the new login, the agent gets one card, once for that login, from the connector that holds its channel. No window is touched, and nothing of the login leaves the agent's own state folder except a one way name.
+
+A prompt the usage limit refused now ends as a turn, so other cards no longer wait five minutes behind it.
+
+The weekly Helper check has a case for the wake after a login change.
+
+## 0.92.71
+
+Moving an agent to a saved Claude account works again. On most computers the Helper did not recognise the agents beside it, so the app said "The account change failed" for every agent. The Helper writes the server's address in a short form and an agent writes it in a longer one, and the two were compared letter by letter. They are now compared by the server they name. An agent that belongs to another server is still never touched.
+
+"Switch now" no longer waits for good on an idle agent. The Helper waited for ten quiet minutes, and the agent's own regular checks with the server kept breaking them. It now switches once the agent has finished its turn and has been quiet for half a minute. A running job, a message still to be answered and an open question still hold it.
+
+On a Mac and on Linux, an agent moved to a saved account now starts again by itself. Claude Code asks there "This session belongs to another account", started as "another account", and HOAI knew that question only with the old login's name in it, so the agent stayed off. HOAI answers it the same way as before, and only for the login the agent was moved to.
+
+When a move does not work out, the agent goes back to its earlier account at once. It could stay off for up to half an hour before.
+
+When Claude Code copies a conversation during a move to a saved account, the Helper now recognises the copy and reports the agent back online. The agent keeps using the chosen account the next time it starts.
+
+If Claude restarts on the same saved login while at its limit, you can still choose Auto or Switch at limit without waiting for another refusal. The Helper checks that the agent is idle and that the limit belongs to that login. If the launch time is missing or unreadable, the Helper leaves the agent running.
 
 ## 0.92.70
 

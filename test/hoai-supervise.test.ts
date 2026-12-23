@@ -1062,10 +1062,11 @@ test('win32GateHelperArgs: the helper is powershell -File <bin>/win32-accept-dev
   ])
 })
 
-test('win32 gate helper source: only ever presses Enter after the gate marker is on screen, never blindly', () => {
+test('win32 gate helper source: only ever presses Enter once the gate is on screen, read whole, never blindly', () => {
   const src = readFileSync(new URL('../bin/win32-accept-dev-channels.ps1', import.meta.url), 'utf8')
   assert.match(src, /Loading development channels/)
-  assert.match(src, /Contains\(\$Marker\)/)
+  // test/win32-old-chat-question.test.ts holds what it reads there, and that its words alone are not enough
+  assert.match(src, /\$known = Test-KnownGate \$text\n\s*if \(\$known -and \$text -ceq \$seen\) \{\n\s*if \(-not \(PressEnter\)\)/)
   assert.match(src, /WriteConsoleInputW/)
   assert.ok(!src.includes('SendKeys'), 'no focus-dependent SendKeys')
   assert.equal(src.includes('\r'), false, 'LF only')

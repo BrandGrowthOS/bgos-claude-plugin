@@ -28,11 +28,18 @@ import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { expectBin, tclshBin } from './helpers/gate-expect'
 import { twinGate, twinKnownScreens } from './helpers/gate-known-screens'
+import { chatsAbove, hostileFrames } from './helpers/hostile-frames'
+import { drawn, oldChatFrames, saysMore, type Frame } from './helpers/old-chat-frames'
 import { scratchDir } from './helpers/scratch-dirs'
+import * as checkModule from '../scripts/helper-check.mjs'
+import * as questionsModule from '../scripts/helper-check-questions.mjs'
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 const blockPath = join(repoRoot, 'lib', 'gate-block.tcl')
 const paintsPath = join(repoRoot, 'test', 'fixtures', 'gate-paints.json')
+const oldChatPath = join(repoRoot, 'test', 'fixtures', 'old-chat-questions.json')
+const oldNumbersPath = join(repoRoot, 'test', 'fixtures', 'old-chat-numbers.json')
+const gateStartsPath = join(repoRoot, 'test', 'fixtures', 'gate-starts.json')
 const block = readFileSync(blockPath, 'utf8')
 const code = block
   .split('\n')
@@ -48,19 +55,27 @@ test('gate block: every send lives inside hoai_answer, so no key is sent to a sc
   const outside = code.slice(0, procStart) + code.slice(procEnd)
   assert.doesNotMatch(outside, /\bsend\b/, 'a send outside hoai_answer is a key pressed without reading the screen')
   const inside = code.slice(procStart, procEnd)
-  assert.equal(
-    (inside.match(/\bsend\b/g) ?? []).length,
-    2,
-    'only Down and Enter: no digit since ACCTSCREEN8',
+  assert.deepEqual(
+    inside.match(/\bsend\b.*/g),
+    ['send -- "\\x1b\\[B"', 'send -- "\\r"'],
+    'exactly the row rule\'s Down and its Enter: no digit, and nothing at all on the account screens',
   )
 })
 
 test('account rule: the account branch can only wait, refuse or recognize a live chat', () => {
   const answer = code.slice(code.indexOf('proc hoai_answer'), code.indexOf('\n}\n', code.indexOf('proc hoai_answer')))
-  const body = answer.slice(answer.indexOf('if {$gate eq "account" || $gate eq "copy"} {'), answer.indexOf('upvar #0 expect_out out'))
+  // The row rule's branch ends in its Enter and a return; what follows is the account screens'.
+  const rule = 'if {$gate ne "account" && $gate ne "copy"} {'
+  assert.equal(answer.split(rule).length, 2)
+  const branch = answer.slice(answer.indexOf(rule))
+  const end = branch.indexOf('\n    return\n  }\n')
+  assert.ok(end > 0, 'the row rule\'s branch returns')
+  const body = branch.slice(end + '\n    return\n  }\n'.length)
   assert.ok(body.length > 100, 'the account branch is where this test cuts it')
+  // everything read since the screen began is kept, through a quiet second, and read whole before it is named
+  assert.ok(body.indexOf('set hoai_account_raw "$hoai_pending$lead$body"') < body.indexOf('hoai_wait_quiet'))
   assert.match(body, /hoai_account_settle/)
-  assert.match(body, /set hoai_outcome "gate-refused:\$gate"\s+return/)
+  assert.match(body, /set hoai_outcome "gate-refused:\$gate"$/)
   assert.doesNotMatch(body, /\bsend\b|lappend hoai_answered/)
 })
 
@@ -70,10 +85,10 @@ test('gate block: the timeout and the unrecognised-screen branches never send', 
   assert.ok(timeoutLines.length >= 1)
   for (const line of timeoutLines) assert.doesNotMatch(line, /send/, line)
   const catchAll = lines.filter((line) => /-re "\(\.\*\)\$\{hoai_footer\}"/.test(line))
-  assert.equal(catchAll.length, 1, 'one catch-all for a gate no rule recognises')
+  assert.equal(catchAll.length, 1, 'one rule for every screen with a gate\'s footer')
   assert.doesNotMatch(catchAll[0]!, /send|hoai_answer/, catchAll[0])
-  assert.match(catchAll[0]!, /hoai_unrecognised/)
-  const proc = code.slice(code.indexOf('proc hoai_unrecognised'), code.indexOf('while {$hoai_outcome eq ""}'))
+  assert.match(catchAll[0]!, /hoai_asked/)
+  const proc = code.slice(code.indexOf('proc hoai_asked'), code.indexOf('while {$hoai_outcome eq ""}'))
   assert.doesNotMatch(proc, /\bsend\b/)
   assert.match(proc, /gate-unrecognised/)
 })
@@ -84,9 +99,6 @@ test('gate block: a gate is its FOOTER phrase, not the bare word, and the match 
   // the supervisor called that an unanswerable gate and killed a healthy agent.
   assert.match(code, /set hoai_footer "\\\[Ee\\\]nter\$\{hoai_gap\}to\$\{hoai_gap\}confirm"/)
   assert.doesNotMatch(code, /\)confirm\}/, 'no rule may key on the bare word any more')
-  for (const gate of ['safety', 'Bypass', 'development\\$\\{hoai_gap\\}channels', 'Resuming']) {
-    assert.match(code, new RegExp(`-re "${gate}\\(\\.\\*\\?\\)\\$\\{hoai_footer\\}"`), gate)
-  }
   // The default buffer is 2000 bytes; a long paint pushed the gate word out before its footer arrived.
   assert.match(code, /^match_max 100000$/m)
   // Signed out is the PHRASE with gaps. The supervisor exits on it, and "/login" alone shows up in tips.
@@ -94,20 +106,66 @@ test('gate block: a gate is its FOOTER phrase, not the bare word, and the match 
   assert.doesNotMatch(code, /-re \{\/login\}/)
 })
 
-test('gate block: the Down arrow is sent only while the selection marker is NOT on the wanted option', () => {
-  // The state is read off the screen (the option that follows the LAST marker),
-  // never assumed, so a future Claude Code that lists "Yes" first gets Enter
-  // alone instead of Down then Enter, which would select "No, exit".
-  assert.match(code, /if \{\$state eq "avoid"\} \{[\s\S]{0,260}?send -- "\\x1b\\\[B"/)
-  assert.match(code, /proc hoai_selected \{text want avoid\}/)
-  assert.match(code, /foreach hit \[regexp -all -inline -indices -- \$hoai_mark \$text\] \{ set last/, 'the LAST marker wins: a repaint supersedes the first paint')
-  // BOTH option words must be on the screen before any key goes out.
-  assert.match(code, /set readable \[expr \{\[string first \$want \$body\] >= 0 && \[string first \$avoid \$body\] >= 0\}\]/)
-  assert.match(code, /if \{!\$readable\} \{\s*\n(?:\s*#.*\n)*\s*set hoai_outcome "gate-unreadable:\$gate"/)
-  // ACCTSCREEN8: an unread selection is never answered by a number any more; it is gate-unreadable.
-  assert.match(code, /\[regexp -all \{\\u276f\} \$options\] <= 1 && \$state ne "unknown"\} \{\s*\n\s*return \$state/)
-  // A selection that will not move is a named outcome, not an endless loop of Downs.
-  assert.match(code, /if \{\$downs >= 4\} \{\s*\n\s*set hoai_outcome "gate-selection-stuck:\$gate"/)
+test('gate block: no word starts a rule that sends a key: the main loop knows a live session, the account screens, the two it refuses and a footer, and reads the rest by its rows', () => {
+  // Until 0.92.75 "safety", "Bypass" and "development channels" each had a pattern that ran from that word, wherever it
+  // stood, to the next footer of any screen, and the key came from a word of each option in between.
+  const loop = code.slice(code.indexOf('while {$hoai_outcome eq ""} {'), code.indexOf('eof {', code.indexOf('while {$hoai_outcome eq ""} {')))
+  assert.deepEqual(
+    [...loop.matchAll(/-re (?:"((?:[^"\\]|\\.)*)"|(\{[a-z]+\}))\s+\{ (.*?) \}\s*$/gm)].map((m) => `${m[1] ?? m[2]} => ${m[3]}`),
+    [
+      '{experimental} => hoai_saw_live',
+      '{connecting} => hoai_saw_live',
+      'bypass${hoai_gap}permissions${hoai_gap}on => hoai_saw_live',
+      '${hoai_account_words}.* => hoai_answer account $expect_out(0,string) [hoai_lead]',
+      '${hoai_copy_words}.* => hoai_answer copy    $expect_out(0,string) [hoai_lead]',
+      '${hoai_login_words}.* => hoai_refuse login   $expect_out(0,string)',
+      '${hoai_theme_words}.* => hoai_refuse theme   $expect_out(0,string)',
+      '(.*)${hoai_footer} => hoai_asked $expect_out(1,string)',
+      '(.*${hoai_press}.*) => hoai_asked $expect_out(1,string)',
+    ],
+  )
+  // hoai_asked reads the rows, and hands on only a question whose heading and footer stand there.
+  const asked = code.slice(code.indexOf('proc hoai_asked'), code.indexOf('\n}\n', code.indexOf('proc hoai_asked')))
+  assert.match(asked, /lassign \[hoai_question \$raw\] name state\n\s*if \{\$name ne "" && \$state ne "wait"\} \{ hoai_answer \$name \$raw \} else \{ hoai_unnamed \$body \$raw \}/)
+  assert.doesNotMatch(code, /hoai_selected|hoai_option_number|string first \$want|string first \$avoid/, 'no key by a word of an option, its number or the order of paint')
+})
+
+test('gate block: the row rule sends its one Down only on a question that reads as recorded, and its Enter only once the whole of it reads the same with the marker moved', () => {
+  const answer = code.slice(code.indexOf('proc hoai_answer'), code.indexOf('\n}\n', code.indexOf('proc hoai_answer')))
+  const from = answer.indexOf('if {$gate ne "account" && $gate ne "copy"} {')
+  const rule = answer.slice(from, answer.indexOf('\n    return\n  }\n', from))
+  assert.ok(rule.length > 0 && rule.length < answer.length)
+  const at = (text: string) => {
+    assert.equal(rule.split(text).length, 2, text)
+    return rule.indexOf(text)
+  }
+  // settle, read twice, stop on anything but `yes`, and only then a key
+  assert.ok(at('hoai_wait_quiet') < at('lassign [hoai_read_twice $known body] gate state rows enter'))
+  assert.match(rule, /if \{\$gate eq ""\} \{[\s\S]*?\n\s*return\n\s*\}\n\s*if \{\$state ne "yes" \|\| [^\n]+\} \{[\s\S]*?\n\s*return\n\s*\}\n/)
+  assert.ok(at('if {$state ne "yes" ||') < at('send -- "\\x1b\\[B"'))
+  // the Down: only where the second option is the wanted one, four at most, and nothing sent while one is on its way
+  assert.match(rule, /while \{\$enter eq "second" && \$state ne "moved"\} \{\n\s*set until 0\n\s*if \{\[incr downs\] <= 4\} \{\n\s*send -- "\\x1b\\\[B"\n\s*set until \[expr \{\[clock seconds\] \+ 15\}\]\n\s*\}/)
+  const wait = rule.slice(at('while {$state eq ""} {'), at('append body $painted'))
+  assert.doesNotMatch(wait, /\bsend\b/)
+  assert.match(wait, /hoai_no_key "gate-selection-stuck:\$gate"/)
+  // what ends that wait: this very question, read twice, nothing but the marker other than at the first read, and that
+  // read on its second option, or painted on the first one anew
+  assert.match(wait, /set all "\$body\$painted"\n[\s\S]*?lassign \[hoai_read_twice \$known all\] up now rows\n[\s\S]*?\n\s*if \{\$up eq \$gate && \(\$now eq "moved" \|\| \(\$now eq "yes" && \[regexp -- \$hoai_mark \$painted\]\)\) &&\n\s*\[string map \[list "\\u276f " ""\] \[join \$rows "\\n"\]\] eq \$first\} \{ set state \$now \}/)
+  assert.ok(rule.lastIndexOf('send -- "\\r"') > at('append body $painted'))
+  // Two reads that differ are no screen to press a key on.
+  const twice = code.slice(code.indexOf('proc hoai_read_twice'), code.indexOf('\n}\n', code.indexOf('proc hoai_read_twice')))
+  assert.match(twice, /set first \[\$known \$body\]\n\s*expect \{\n\s*-timeout 0\n[\s\S]*?set second \[\$known \$body\]\n\s*if \{\$first ne \$second\} \{ return \[list \[lindex \$second 0\] changed /)
+})
+
+test('gate block: the row readers the known screens replaced are gone, and a start up gate must be a known screen whole (ACCTSCREEN8)', () => {
+  for (const gone of ['proc hoai_option_number', 'proc hoai_options', 'proc hoai_trust_option', 'proc hoai_text_rows', '"digit"']) {
+    assert.ok(!code.includes(gone), `${gone} is gone`)
+  }
+  assert.doesNotMatch(code, /send -- \$number|send -- "?[0-9]"?\s*$/m)
+  assert.match(code, /proc hoai_known_screens \{\}/)
+  assert.match(code, /if \{\[hoai_known_screen \$gate \$rows\] eq ""\} \{ return \{\} \}/)
+  // The old chat questions stand under a chat, so they are the only ones read without it.
+  assert.match(code, /if \{\$name in \{channels bypass trust\} && !\[llength \[hoai_gate_frame \$name \$raw\]\]\} \{ return \[list \$name no \$rows ""\] \}/)
 })
 
 test('gate block: no key goes out until the screen has been quiet, and the supervisor can ask for longer', () => {
@@ -126,16 +184,7 @@ test('gate block: each gate is answered at most once, so a word in the live bann
   // "channels" reappears in the live banner. Measured: a bare re-match sent five
   // Enters into a live session before this guard existed.
   assert.match(code, /lsearch -exact \$hoai_answered \$gate/)
-  assert.match(code, /gate-repeated:\$gate/)
-})
-
-test('gate block: the option words are unique to the options, never words the prose above them uses', () => {
-  // dev-channels prose says "for local channel development", session-age prose
-  // says "resuming from a summary": keying on those would read the prose.
-  assert.match(code, /hoai_answer channels \$expect_out\(1,string\) "using"\s+"Exit"/)
-  assert.match(code, /hoai_answer resume\s+\$expect_out\(1,string\) "recommended"\s+"as-is"/)
-  assert.match(code, /hoai_answer trust\s+\$expect_out\(1,string\) "Yes"\s+"exit"/)
-  assert.match(code, /hoai_answer bypass\s+\$expect_out\(1,string\) "Yes"\s+"exit"/)
+  assert.match(code, /\[expr \{\$state eq "yes" \? "gate-repeated" : "gate-unreadable"\}\]:\$gate/)
 })
 
 test('gate block: the live footer is matched as words with escapes allowed between them', () => {
@@ -181,6 +230,12 @@ const REPLAY = String(mode).startsWith('replay:') ? JSON.parse(fs.readFileSync(p
 // A RECORDED paint (test/fixtures/gate-paints.json): written as it was, and each key acted on as
 // the fixture says the real CLI does (a digit picks and confirms its numbered option at once).
 const PAINT = String(mode).startsWith('paint:') ? JSON.parse(fs.readFileSync(paintFile, 'utf8')).paints[mode.slice(6)] : null
+// A RECORDED START (walk:<name>, test/fixtures/old-chat-questions.json): what Claude Code painted before the first key,
+// and after each key what it painted next, each piece at its recorded time; a key the recording did not have draws nothing.
+const WALK = String(mode).startsWith('walk:') ? JSON.parse(fs.readFileSync(paintFile, 'utf8')).starts[mode.slice(5)] : null
+const WALK_KEYS = { enter: '\\r', down: '\\x1b[B', up: '\\x1b[A' }
+let walkedKeys = 0
+const walkPaint = (i) => { for (const piece of WALK.parts[i]) setTimeout(() => process.stdout.write(piece.text), piece.t) }
 const M = '\\u276f'
 const ACCOUNT_HEAD = 'This session belongs to another account\\r\\n\\r\\n Started as    owner-a@example.com\\r\\n Logged in as  owner-b@example.com\\r\\n'
 const ACCOUNT_OPTS = ['Exit Claude Code', 'Change login', 'Copy to owner-b@example.com and continue', "Continue, and don't ask again for owner-a@example.com \\u2192 owner-b@example.com"]
@@ -189,7 +244,9 @@ const GATES = {
   'trust-no-first':   { head: 'Accessing workspace:\\r\\n Quick safety check: Is this a project you trust?', opts: ['No, exit', 'Yes, I trust this folder'], want: 1 },
   'trust-yes-first':  { head: 'Accessing workspace:\\r\\n Quick safety check: Is this a project you trust?', opts: ['Yes, I trust this folder', 'No, exit'], want: 0 },
   'trust-reset':      { head: 'Accessing workspace:\\r\\n Quick safety check: Is this a project you trust?', opts: ['No, exit', 'Yes, I trust this folder'], want: 1 },
-  'trust-no-repaint': { head: 'Accessing workspace:\\r\\n Quick safety check: Is this a project you trust?', opts: ['No, exit', 'Yes, I trust this folder'], want: 1 },
+  // a Down is acted on, and drawn never, or only after 3 s
+  'trust-no-repaint': { head: 'Accessing workspace:\\r\\n Quick safety check: Is this a project you trust?', opts: ['No, exit', 'Yes, I trust this folder'], want: 1, repaintMs: null, lifeMs: 30000 },
+  'trust-slow-repaint': { head: 'Accessing workspace:\\r\\n Quick safety check: Is this a project you trust?', opts: ['No, exit', 'Yes, I trust this folder'], want: 1, repaintMs: 3000, lifeMs: 30000 },
   'bypass-no-first':  { head: 'WARNING: Claude Code running in Bypass Permissions mode', opts: ['No, exit', 'Yes, I accept'], want: 1 },
   // round 5 G4: the bypass words with an option that is not one of its two: the right words to press, wrong labels
   'bypass-unknown-no':  { head: 'WARNING: Claude Code running in Bypass Permissions mode', opts: ['Delete this folder and exit', 'Yes, I accept'], want: -1 },
@@ -213,14 +270,14 @@ const GATES = {
   // 2.1.352 (test/fixtures/gate-paints.json account-2.1.352), the layout the other gates use. Enter
   // on Copy to <login> and continue paints the confirm screen (next), whose marker starts below
   // Continue (sel). Up moves the marker too.
-  'account-copy':       { head: ACCOUNT_HEAD, opts: ACCOUNT_OPTS, want: 2, next: 'copy', grid: true, foot: ' enter to confirm \\u00b7 esc to exit' },
-  'account-on-dontask': { head: ACCOUNT_HEAD, opts: ACCOUNT_OPTS, want: 2, sel: 3, next: 'copy', grid: true, foot: ' enter to confirm \\u00b7 esc to exit' },
-  'account-copy-other': { head: ACCOUNT_HEAD, opts: ACCOUNT_OPTS, want: 2, next: 'copy-other', grid: true, foot: ' enter to confirm \\u00b7 esc to exit' },
+  'account-copy':       { head: ACCOUNT_HEAD, opts: ACCOUNT_OPTS, want: 2, next: 'copy', foot: ' enter to confirm \\u00b7 esc to exit' },
+  'account-on-dontask': { head: ACCOUNT_HEAD, opts: ACCOUNT_OPTS, want: 2, sel: 3, next: 'copy', foot: ' enter to confirm \\u00b7 esc to exit' },
+  'account-copy-other': { head: ACCOUNT_HEAD, opts: ACCOUNT_OPTS, want: 2, next: 'copy-other', foot: ' enter to confirm \\u00b7 esc to exit' },
   // the form that says "your current account" (gate-paints.json account-your-current): its three rows
-  'account-current':    { head: ACCOUNT_HEAD.replace('owner-b@example.com', 'your current account'), opts: ACCOUNT_OPTS.slice(0, 2).concat('Copy to your current account and continue'), want: 2, next: 'copy-current', grid: true, foot: ' enter to confirm \\u00b7 esc to exit' },
-  'copy-current':       { head: COPY_HEAD('your current account'), opts: ['Continue', 'Go Back'], want: 0, sel: 1, grid: true, foot: ' enter to confirm \\u00b7 esc to cancel' },
-  'copy':               { head: COPY_HEAD('owner-b@example.com'), opts: ['Continue', 'Go Back'], want: 0, sel: 1, grid: true, foot: ' enter to confirm \\u00b7 esc to cancel' },
-  'copy-other':         { head: COPY_HEAD('owner-c@example.com'), opts: ['Continue', 'Go Back'], want: 0, sel: 1, grid: true, foot: ' enter to confirm \\u00b7 esc to cancel' },
+  'account-current':    { head: ACCOUNT_HEAD.replace('owner-b@example.com', 'your current account'), opts: ACCOUNT_OPTS.slice(0, 2).concat('Copy to your current account and continue'), want: 2, next: 'copy-current', foot: ' enter to confirm \\u00b7 esc to exit' },
+  'copy-current':       { head: COPY_HEAD('your current account'), opts: ['Continue', 'Go Back'], want: 0, sel: 1, foot: ' enter to confirm \\u00b7 esc to cancel' },
+  'copy':               { head: COPY_HEAD('owner-b@example.com'), opts: ['Continue', 'Go Back'], want: 0, sel: 1, foot: ' enter to confirm \\u00b7 esc to cancel' },
+  'copy-other':         { head: COPY_HEAD('owner-c@example.com'), opts: ['Continue', 'Go Back'], want: 0, sel: 1, foot: ' enter to confirm \\u00b7 esc to cancel' },
 }
 if (mode === 'dies') process.exit(0)
 // a claude too old for the launch flag: it prints this and exits 1 at once (board row 84296679)
@@ -229,18 +286,20 @@ const LIVE = '\\r\\n\\x1b[3G\\x1b[6Gbypass\\x1b[13Gpermissions\\x1b[25Gon\\r\\n'
 let gate = GATES[mode]
 let sel = gate?.sel ?? 0, downs = 0, got = Buffer.alloc(0)
 const lines = () => gate.opts.map((o, i) => ' ' + (i === sel ? M : ' ') + ' ' + o).join('\\r\\n')
-// The cursor finishes below the footer. Move back over it as well as the options.
-const up = () => '\\x1b[' + (gate.opts.length + 1) + 'A'
 const paintGate = () => process.stdout.write(gate.head + '\\r\\n' + lines() + '\\r\\n' + (gate.foot ?? ' Enter to confirm') + '\\r\\n')
-// The account screens are read as a terminal shows them (the grid): their repaint goes back over the
-// options AND the footer under them, and ends where the first paint did, as a terminal would show it.
-const repaint = () => gate.grid ? '\\x1b[' + (gate.opts.length + 1) + 'A' + lines() + '\\r\\n' + gate.foot + '\\r\\n' : up() + lines() + '\\r\\n\\r\\n'
+// Every screen is read as a terminal shows it: a repaint goes back over the options AND the footer
+// under them, and ends where the first paint did.
+const repaint = () => '\\x1b[' + (gate.opts.length + 1) + 'A' + lines() + '\\r\\n' + (gate.foot ?? ' Enter to confirm') + '\\r\\n'
 const save = () => fs.writeFileSync(keyFile, got.toString('hex') || 'none')
 if (process.stdin.isTTY) process.stdin.setRawMode(true)
 let enters = 0
 process.stdin.on('data', (d) => {
   got = Buffer.concat([got, d])
   save()
+  if (WALK) {
+    if (walkedKeys < WALK.keys.length && d.toString('latin1') === WALK_KEYS[WALK.keys[walkedKeys]]) walkPaint(++walkedKeys)
+    return
+  }
   if (PAINT) return paintKeys(d.toString('latin1'))
   if (REPLAY) {
     if (steps.length && d.toString('latin1') === steps[0][0]) setTimeout(() => process.stdout.write(steps.shift()[1]), Number(mode.slice(7)))
@@ -250,9 +309,10 @@ process.stdin.on('data', (d) => {
   if (gate && text.includes('\\x1b[B')) {
     sel = (sel + 1) % gate.opts.length
     downs += 1
-    if (mode !== 'trust-no-repaint') process.stdout.write(repaint())
+    if (gate.repaintMs === undefined) process.stdout.write(repaint())
+    else if (gate.repaintMs !== null) { const drawn = repaint(); setTimeout(() => process.stdout.write(drawn), gate.repaintMs) }
     // a VISIBLE reset: the marker goes back to the declining option once, with no key pressed
-    if (mode === 'trust-reset' && downs === 1) setTimeout(() => { sel = 0; process.stdout.write(up() + lines() + '\\r\\n\\r\\n') }, 300)
+    if (mode === 'trust-reset' && downs === 1) setTimeout(() => { sel = 0; process.stdout.write(repaint()) }, 300)
   }
   if (gate && text.includes('\\x1b[A')) {
     sel = (sel + gate.opts.length - 1) % gate.opts.length
@@ -311,6 +371,7 @@ const steps = REPLAY
     ]
   : []
 if (REPLAY) process.stdout.write(CHAT + REPLAY['account-2.1.352'].screen)
+if (WALK) walkPaint(0)
 if (PAINT) {
   process.stdout.write(PAINT.screen)
   if (PAINT.liveAfterMs) setTimeout(() => process.stdout.write(LIVE), PAINT.liveAfterMs)
@@ -319,8 +380,11 @@ if (PAINT) {
 }
 if (!gate || gate.want < 0) setTimeout(save, 2500)
 setTimeout(save, 1500)
-setTimeout(() => process.exit(0), gate?.lifeMs ?? (PAINT || REPLAY ? 40000 : 20000))
+setTimeout(() => process.exit(0), gate?.lifeMs ?? (PAINT || REPLAY || WALK ? 40000 : 20000))
 `
+
+const walkOf = (mode: string, paints: string): Walk | undefined =>
+  mode.startsWith('walk:') ? JSON.parse(readFileSync(paints, 'utf8')).starts[mode.slice(5)] : undefined
 
 function runBlock(
   mode: string,
@@ -329,9 +393,10 @@ function runBlock(
     login,
     saved = false,
     signedOutWait = 3,
-    cols = 100,
     paints = paintsPath,
-    workdir = recordedFolder(cols ?? 80),
+    // a recorded start (walk:<name>): the window and the folder it was recorded in
+    cols = walkOf(mode, paints)?.size[0] ?? 100,
+    workdir = mode.startsWith('walk:') ? startedIn(walkOf(mode, paints)!) : recordedFolder(cols ?? 80),
   }: { recordsKeys?: boolean; login?: string; saved?: boolean; signedOutWait?: number | null; cols?: number | null; paints?: string; workdir?: string | null } = {},
 ): Promise<{ outcome: string; answered: string; screen: string; keys: string }> {
   const dir = scratchDir('hoai-gate-')
@@ -391,7 +456,10 @@ function runBlock(
 
 // Several seconds of real PTY time per run; the runner's default budget is 5 s.
 const SLOW = { timeout: 90_000 }
+// Many such runs in one test, under the 270 s the repo's runner gives a file without a finished test.
+const MANY_RUNS = { timeout: 240_000 }
 
+const DOWN = '1b5b42'
 const DOWN_ENTER = '1b5b420d'
 const ENTER = '0d'
 const NOTHING = 'none'
@@ -403,19 +471,13 @@ test('behaviour: a gate whose DECLINING option is first gets Down then Enter', S
   assert.deepEqual([bypass.outcome, bypass.answered, bypass.keys], ['live', 'bypass', DOWN_ENTER])
 })
 
-// ACCTSCREEN8: the options in another order than recorded are another screen. Until round 7 a flipped screen
-// was answered by where the marker stood; now it is not a known screen, so it is reported and nothing is sent.
-test('behaviour: the same gate with the WANTED option first is not the recorded screen: reported, and NOT ONE byte is sent', SLOW, async () => {
+test('behaviour: the dev-channels gate gets Enter as painted today; a gate with its options the other way round was never recorded: no key, and it is named', SLOW, async () => {
   if (!expectBin) return requireExpect()
-  const flipped = await runBlock('trust-yes-first')
-  assert.deepEqual([flipped.outcome, flipped.answered, flipped.keys], ['gate-unreadable:trust', '', NOTHING])
-})
-
-test('behaviour: the dev-channels gate gets Enter as painted today, and nothing if the order ever flips', SLOW, async () => {
-  if (!expectBin) return requireExpect()
-  const [today, flipped] = await Promise.all([runBlock('channels'), runBlock('channels-flipped')])
+  const [today, flipped, trust] = await Promise.all([runBlock('channels'), runBlock('channels-flipped'), runBlock('trust-yes-first')])
   assert.deepEqual([today.outcome, today.answered, today.keys], ['live', 'channels', ENTER])
+  // Until 0.92.75 the key was worked out from a word of each option, wherever they stood.
   assert.deepEqual([flipped.outcome, flipped.answered, flipped.keys], ['gate-unreadable:channels', '', NOTHING])
+  assert.deepEqual([trust.outcome, trust.answered, trust.keys], ['gate-unreadable:trust', '', NOTHING])
 })
 
 test('behaviour: the lowercase footer of Claude Code 2.1.341 ("enter to confirm") is still read as a gate', SLOW, async () => {
@@ -439,10 +501,17 @@ test('behaviour: a selection that visibly goes BACK to the declining option is m
   assert.equal(reset.keys, '1b5b421b5b420d', 'Down, then Down again after the reset, then Enter')
 })
 
-test('behaviour: a Down without a visible move cannot authorize Enter', SLOW, async () => {
+test('behaviour: a Down that draws no readable repaint is no move: no Enter follows it and no second Down, and the gate is named after 15 s', SLOW, async () => {
   if (!expectBin) return requireExpect()
+  // It used to be taken at its word, and the Enter went wherever the marker really was.
   const blind = await runBlock('trust-no-repaint')
-  assert.deepEqual([blind.outcome, blind.answered, blind.keys], ['gate-selection-stuck:trust', '', DOWN])
+  assert.deepEqual([blind.outcome, blind.answered, blind.keys], ['gate-selection-stuck:trust', 'trust', DOWN])
+})
+
+test('behaviour: a repaint that comes 3 s after its Down is waited for: one Down, then Enter, never a second Down that would move the marker past the option', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  const slow = await runBlock('trust-slow-repaint')
+  assert.deepEqual([slow.outcome, slow.answered, slow.keys], ['live', 'trust', DOWN_ENTER])
 })
 
 test('behaviour: a gate painted AGAIN after it was answered is not answered twice', SLOW, async () => {
@@ -462,11 +531,11 @@ test('behaviour: with only the WANTED option readable nothing is pressed, becaus
   assert.equal(reworded.keys, NOTHING)
 })
 
-test('behaviour: the session-age gate gets "Resume from summary" as painted, and nothing in the other option order', SLOW, async () => {
+test('behaviour: the question about an old chat in its older words (Claude Code 2.1.278) was never recorded whole, so nobody knows what else it said: no key, whichever way round its rows stand', SLOW, async () => {
   if (!expectBin) return requireExpect()
-  const [today, flipped] = await Promise.all([runBlock('resume'), runBlock('resume-flipped')])
-  assert.deepEqual([today.outcome, today.answered, today.keys], ['live', 'resume', ENTER])
-  assert.deepEqual([flipped.outcome, flipped.answered, flipped.keys], ['gate-unreadable:resume', '', NOTHING])
+  const [older, flipped] = await Promise.all([runBlock('resume'), runBlock('resume-flipped')])
+  for (const run of [older, flipped]) assert.deepEqual([run.outcome, run.answered, run.keys], ['gate-unrecognised', '', NOTHING])
+  assert.match(older.screen, /Resume from summary \(recommended\)/)
 })
 
 test('behaviour: a resumed transcript that SAYS "confirm", and a tip that mentions /login, do not get a healthy session killed', SLOW, async () => {
@@ -485,10 +554,10 @@ test('behaviour: a gate no rule recognises is named with its words, and NOT ONE 
   assert.match(unknown.screen, /shiny new telemetry/)
 })
 
-test('behaviour: a recognised gate whose options cannot be read is not answered either', SLOW, async () => {
+test('behaviour: a gate whose heading reads otherwise is a screen no rule knows: named with its words, not answered', SLOW, async () => {
   if (!expectBin) return requireExpect()
   const reworded = await runBlock('trust-reworded')
-  assert.equal(reworded.outcome, 'gate-unreadable:trust')
+  assert.equal(reworded.outcome, 'gate-unrecognised')
   assert.equal(reworded.keys, NOTHING)
   assert.match(reworded.screen, /vouch/)
 })
@@ -552,20 +621,9 @@ test('a future paint: a new marker glyph and option 1 reworded ("Continue withou
   assert.match(three.screen, /Learn more/)
 })
 
-test('gate block: no digit is ever pressed, and the row readers the known screens replaced are gone (ACCTSCREEN8)', () => {
-  // gatefix2 kept only the number on the line its words were read on; ACCTSCREEN8 presses no number at all.
-  for (const gone of ['proc hoai_option_number', 'proc hoai_trust_option', 'proc hoai_text_rows', 'proc hoai_path_rows', '"digit"']) {
-    assert.ok(!code.includes(gone), `${gone} is gone`)
-  }
-  assert.doesNotMatch(code, /send -- \$number/)
-  assert.match(code, /proc hoai_known_screens \{\}/)
-  assert.match(code, /if \{\[hoai_known_screen \$gate \$rows\] eq ""\} \{ return \{\} \}/)
-})
-
-test('recorded: with Exit numbered 1 and the other option lost, the wanted number cannot be read, so nothing is sent', SLOW, async () => {
+test('recorded: with Exit numbered 1 and the other option lost, nothing is sent', SLOW, async () => {
   if (!expectBin) return requireExpect()
-  // "1. Exit" is readable and option 2 is junk. Nothing on the screen says how many options
-  // there are, so "it must be 2" would be a guess, and a wrong digit is an Exit at once.
+  // "1. Exit" is readable and option 2 is junk: not the recorded rows.
   const flipped = await runBlock('paint:channels-clobbered-flipped')
   assert.equal(flipped.outcome, 'gate-unreadable:channels')
   assert.equal(flipped.keys, NOTHING)
@@ -624,7 +682,7 @@ test('gate block: the refused screens are matched by their own words, footer or 
   }
   // Both account screens are detected before the generic gate rules.
   for (const [gate, words] of [['account', 'hoai_account_words'], ['copy', 'hoai_copy_words']]) {
-    assert.match(code, new RegExp(`-re "\\$\\{${words}\\}\\.\\*"\\s+\\{ hoai_answer ${gate}\\s+\\$expect_out\\(0,string\\) "" "" \\[hoai_lead\\] \\}`), gate)
+    assert.match(code, new RegExp(`-re "\\$\\{${words}\\}\\.\\*"\\s+\\{ hoai_answer ${gate}\\s+\\$expect_out\\(0,string\\) \\[hoai_lead\\] \\}`), gate)
   }
   assert.match(code, /set hoai_copy_words "Copy\$\{hoai_gap\}this\$\{hoai_gap\}session\$\{hoai_gap\}to"/)
   assert.match(code, /set hoai_login_words "Select\$\{hoai_gap\}login\$\{hoai_gap\}method"/)
@@ -633,29 +691,25 @@ test('gate block: the refused screens are matched by their own words, footer or 
   assert.doesNotMatch(refuse, /\bsend\b/)
   // A "Press Enter" screen goes where an unknown footer screen goes: named, never answered.
   // (Its words run through the prompt line itself: "Press Enter to continue" is part of the screen.)
-  assert.match(code, /-re "\(\.\*\$\{hoai_press\}\.\*\)"\s+\{ hoai_unrecognised \$expect_out\(1,string\) \}/)
+  assert.match(code, /-re "\(\.\*\$\{hoai_press\}\.\*\)"\s+\{ hoai_asked \$expect_out\(1,string\) \}/)
 })
 
 /**
- * The block's own word helpers (hoai_plain, hoai_has_words, hoai_prompt_name, hoai_options),
- * run under expect on raw paints: the definitions from `set hoai_gap` to the end of
- * hoai_prompt_name, and hoai_options, cut from the file this test read, without the main loop.
- * Each input is a file, so the bytes reach Tcl as written; `args` go after it as Tcl words.
+ * The block's own word helpers (hoai_plain, hoai_has_words, hoai_prompt_name), run under expect on
+ * raw paints: the definitions from `set hoai_gap` to the end of hoai_prompt_name, cut from the file
+ * this test read, without the main loop. Each input is a file, so the bytes reach Tcl as written.
  */
-function runHelpers(calls: { proc: string; raw: string; args?: string }[]): Promise<string[]> {
+function runHelpers(calls: { proc: string; raw: string }[]): Promise<string[]> {
   const dir = scratchDir('hoai-gate-helpers-')
   const from = block.indexOf('set hoai_gap ')
   const procAt = block.indexOf('proc hoai_prompt_name')
   const to = block.indexOf('\n}\n', procAt) + 3
-  const optsFrom = block.indexOf('proc hoai_options')
-  const optsTo = block.indexOf('\n}\n', optsFrom) + 3
   assert.ok(from >= 0 && procAt > from && to > procAt, 'the helpers are where this test cuts them')
-  assert.ok(optsFrom >= to && optsTo > optsFrom, 'the option helper is where this test cuts it')
-  const lines = ['log_user 0', block.slice(from, to), block.slice(optsFrom, optsTo), `set out [open {${join(dir, 'out.txt')}} w]`, 'fconfigure $out -encoding utf-8']
-  calls.forEach(({ proc, raw, args }, i) => {
+  const lines = ['log_user 0', block.slice(from, to), `set out [open {${join(dir, 'out.txt')}} w]`, 'fconfigure $out -encoding utf-8']
+  calls.forEach(({ proc, raw }, i) => {
     const input = join(dir, `in${i}.txt`)
     writeFileSync(input, raw)
-    lines.push(`set f [open {${input}}]`, 'fconfigure $f -encoding utf-8', 'set raw [read $f]', 'close $f', `puts $out [${proc} $raw${args ? ` ${args}` : ''}]`)
+    lines.push(`set f [open {${input}}]`, 'fconfigure $f -encoding utf-8', 'set raw [read $f]', 'close $f', `puts $out [${proc} $raw]`)
   })
   lines.push('close $out')
   const script = join(dir, 'helpers.exp')
@@ -929,15 +983,13 @@ test('gate block: a control string holds no line break, so an unended title, a l
   if (!expectBin) return requireExpect()
   // Review rvgatefix6 finding 2: the string body took CR and LF, so an unended title, then lines
   // painted with no escape, then a bare BEL (or ST) was still one string and every line in it was
-  // gone. In the option lines the removed span joined two lines, and the wanted option's number
-  // came from a line whose own words were "Keep". A title, an OSC 8 link and a tmux passthrough
+  // gone. A title, an OSC 8 link and a tmux passthrough
   // never hold a line break, so a line break ends the body: an unended string then matches nothing.
   const WORDS = 'WARNING: Loading development channels'
   const MENU_PLAIN = 'Claude Code needs one more answer before it starts\r\n\r\n❯ 1. Continue\r\n  2. Exit\r\n'
   const out = await runHelpers([
     { proc: 'hoai_plain', raw: '\x1b]0;title\r\n' + WORDS + '\r\n\x07 end' },
     { proc: 'hoai_plain', raw: '\x1b]0;title\r\n' + WORDS + '\r\n\x1b\\ end' },
-    // (the joined option lines case went with the digit, ACCTSCREEN8: no number is pressed any more)
     // a footerless menu painted after an unended title and a line break, then a bare BEL, is a menu
     { proc: 'hoai_prompt_name', raw: '\x1b]0;Claude Code\r\n' + MENU_PLAIN + '\x07' },
     // strings that end on their own line are still removed, the real passthrough included
@@ -951,20 +1003,17 @@ test('gate block: menus are read through the same escape pass as words, so any e
   // Review rvgatefix5 finding 3: the menu rule read the screen through round 4's narrow CSI pass,
   // so a colour written with colons, a cursor style, a charset choice, a cursor save or an OSC 8
   // link between the marker and "1." hid the menu ("" and it sat). Words and menus now share one
-  // pass (hoai_unescape), and so do the option lines a digit is read from.
+  // pass (hoai_unescape).
   const HEAD = '\x1b[2J\x1b[H Claude Code needs one choice before it starts\r\n\r\n\x1b[2G❯ '
   const TAIL = '1. Keep the old settings\x1b[39m\r\n  2. Start from new settings\r\n'
-  const CHANNELS = '\x1b[2J\x1b[H WARNING: Loading development channels\r\n\r\n\x1b[2G❯ \x1b[38:2:177:185:249m1. I am using this for local development\x1b[39m\r\n  2. Exit\r\n'
   const out = await runHelpers([
     { proc: 'hoai_prompt_name', raw: HEAD + '\x1b[38:2:177:185:249m' + TAIL },
     { proc: 'hoai_prompt_name', raw: HEAD + '\x1b[2 q' + TAIL },
     { proc: 'hoai_prompt_name', raw: HEAD + '\x1b(B' + TAIL },
     { proc: 'hoai_prompt_name', raw: HEAD + '\x1b7' + TAIL },
     { proc: 'hoai_prompt_name', raw: HEAD + '\x1b]8;;https://example.com\x1b\\' + TAIL },
-    // the option lines too: the numbered Exit the dev channels gate is told by is read through the colour
-    { proc: 'hoai_options', raw: CHANNELS },
   ])
-  assert.deepEqual(out, ['unknown', 'unknown', 'unknown', 'unknown', 'unknown', '1 {I am using this for local development } 2 Exit'])
+  assert.deepEqual(out, ['unknown', 'unknown', 'unknown', 'unknown', 'unknown'])
 })
 
 test('gate block: a launch that has painted no words yet is still starting, up to the first paint wait, and a silent key is the only ignored key', () => {
@@ -974,14 +1023,6 @@ test('gate block: a launch that has painted no words yet is still starting, up t
   assert.match(code, /set keyed \[expr \{\$blank && \$hoai_keyed_gate ne ""\}\]/)
   assert.ok(code.includes('if {$keyed && ![hoai_has_words $all]} {'))
   assert.match(code, /set hoai_why "key-ignored:\$hoai_keyed_gate"/)
-})
-
-test('gate block: the dev channels gate is "development channels" + the footer + a numbered Exit, and no digit goes out', () => {
-  assert.match(code, /-re "development\$\{hoai_gap\}channels\(\.\*\?\)\$\{hoai_footer\}"/)
-  assert.doesNotMatch(code, /-re "channels\(\.\*\?\)/, 'the bare word "channels" is in the live banner and in transcripts')
-  assert.match(code, /dict for \{n words\} \[hoai_options \$body\] \{ if \{\[string first \$avoid \$words\] >= 0\} \{ set numberedExit 1 \} \}/)
-  assert.doesNotMatch(code, /send -- \$number/)
-  assert.doesNotMatch(code, /send -- "?[0-9]"?\s*$/m)
 })
 
 test('gate block: tmux\'s replies to claude\'s terminal queries are neither echoed onto the screen nor typed into the session', () => {
@@ -1310,6 +1351,8 @@ function currentForm(at = 0): string {
   if (at) screen = screen.replace('\u276f\u001b[5GExit', ' \u001b[5GExit').replace(options[at]!, options[at]!.replace('\r\u001b[4C\u001b[1B', '\r\u001b[2C\u001b[1B\u276f '))
   return screen
 }
+/** The form an agent moved to a saved account opens on: no old login, no "don't ask again" row. */
+const ANOTHER_LOGIN = 'owner-b-xx@example.com'
 /** The two logins in the recording, masked at equal length. */
 const REC_OLD = 'owner-a@one.test'
 const REC_LOGIN = 'owner-b-long@example.com'
@@ -1477,6 +1520,87 @@ test('account rule: at 80, 100 and 120 columns, with logins of 16 and 40 charact
   // the marker on a wrapped row, as two arrows from the top leave it
   const marked = await runAccountProcs([2, 3].map((sel) => ({ raw: fullPaint(accountRows(60, LONG[0]!, LONG[1]!, 'wrap', sel)), tcl: 'inspect account $raw' })))
   assert.deepEqual(marked, ['marker 2', 'marker 3'])
+})
+
+test('the grid shows the screen the terminal shows: a switch to its other screen hides what stood there, erased or not, and the way back brings it again', async () => {
+  if (!tclBin) return requireExpect()
+  const rows = (raw: string) => ({ raw, tcl: 'join [hoai_menu_rows $raw] |' })
+  const main = 'one\r\ntwo\r\n'
+  const cases: [string, string][] = [
+    [main, 'one|two'],
+    [`${main}\u001b[?1049h`, ''],
+    [`${main}\u001b[?1049h\u001b[H\r\n\r\n\r\nthree`, 'three'],
+    [`${main}\u001b[?47hthree`, 'three'],
+    [`${main}\u001b[?1047hthree`, 'three'],
+    [`${main}\u001b[?25l\u001b[?1000;1049;2004h\u001b[2J\u001b[Hthree`, 'three'],
+    // back: what stood there, the cursor where it was
+    [`${main}\u001b[?1049h\u001b[Hthree\u001b[?1049lfour`, 'one|two|four'],
+    [`${main}\u001b[?1049h\u001b[?1049h\u001b[Hthree\u001b[?1049l`, 'one|two'],
+    // the way back from a screen whose switch came before the first byte read here: what it brings, nobody has read
+    [`${main}\u001b[?1049l`, ''],
+    [`${main}\u001b[?1049l\u001b[2J\u001b[Hthree`, 'three'],
+    // a full reset empties both screens and shows the first one: no way back brings the old rows again
+    [`${main}\u001b[?1049h\u001bcthree`, 'three'],
+    [`${main}\u001b[?1049h\u001bcthree\u001b[?1049l`, ''],
+    // another mode is no switch
+    [`${main}\u001b[?2004h\u001b[?1004l\u001b[?25h`, 'one|two'],
+    // rows moved as a block, which no recording has: what stands where is not known any more
+    ...['5S', 'S', '3T', '2L', 'M', '?3h'].map((seq): [string, string] => [`${main}\u001b[${seq}`, '']),
+    [`${main}\u001b[5Sthree`, 'three'],
+  ]
+  const out = await runAccountProcs(cases.map(([raw]) => rows(raw)))
+  assert.deepEqual(out.map((got, i) => [cases[i]![0], got]), cases)
+})
+
+test('every recorded question is read in characters and in raw bytes (a job with no locale), and a sign beyond plain letters is no blank', async () => {
+  if (!tclBin) return requireExpect()
+  const starts = [...Object.values(gateStarts), ...Object.values(oldChat), ...Object.values(oldNumbers)]
+  // Each question by itself: the part that brings it, and after a Down the part that moves its marker.
+  const shown = starts.flatMap((walk) => walk.parts.slice(0, -1).map((_, i) => ({ raw: paintedBy(walk.parts, i) as string, at: `set hoai_cols ${walk.size[0]}; set hoai_workdir {${startedIn(walk)}}` })))
+  const read = async (bytes: boolean) => (await runAccountProcs(shown.map(({ raw, at }) => ({ raw, bytes, tcl: `${at}; lrange [hoai_question $raw] 0 1` }))))
+  const [characters, raw] = await Promise.all([read(false), read(true)])
+  assert.deepEqual(raw, characters)
+  assert.deepEqual(characters.filter((one) => !/ (?:yes|moved)$/.test(one)), [])
+})
+
+test('old chat questions: every age, size and share of the limit that Claude Code writes is read, and no sentence beside the recorded ones', async () => {
+  if (!tclBin) return requireExpect()
+  // The shapes are Claude Code's own: starts on chats of many ages and sizes were recorded (test/fixtures/old-chat-numbers.json
+  // and old-chat-questions.json), and 2.1.326 to 2.1.332 hold in the clear the program text that writes them.
+  const summary = (age: string, tokens: string, prose = 'Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.') =>
+    drawn({ heading: `This session is ${age} old and ${tokens} tokens.`, prose: prose ? [prose] : [], options: ['1. Resume from summary (instant, recommended)', '2. Resume full session as-is', "3. Don't ask again"] })
+  const conversation = (age: string, tokens: string, share: string, more = '') =>
+    drawn({ heading: 'Resume this conversation?', prose: [`This conversation has been inactive for ${age} and is ${tokens} tokens long.`, `Resuming it will use ${share} of your 5-hour usage limit.${more}`], options: ['1. Resume', '2. Start a new conversation  Claude can look this one up if you refer to it later'], foot: 'enter to confirm \u00b7 esc to resume' })
+  const ages = ['5h', '5h 23m', '3d', '3d 4h', '400d']
+  const sizes = ['950', '21k', '310.4k', '1m', '1.2m']
+  const known = [
+    ...ages.flatMap((age) => sizes.map((size) => summary(age, size))),
+    ...[...ages, '42s', '12m', '3d 0h 5m', '1d 3h 12m'].flatMap((age) => sizes.flatMap((size) => ['about 1%', 'about 57%', 'about 99%', 'all'].map((share) => conversation(age, size, share)))),
+  ]
+  const others = [
+    ...['3', '3 days', '3d4h', '$4', '3d, about $4,', 'a day', '3w', ''].flatMap((age) => [summary(age, '21k'), conversation(age, '21k', 'about 21%')]),
+    ...['21,000', '1.25m', '21K', '$21', '21k billed', ''].flatMap((size) => [summary('3d', size), conversation('3d', size, 'about 21%')]),
+    // The summary question comes from 70 minutes on, and writes no minutes beside days.
+    summary('42s', '930k'), summary('12m', '930k'), summary('3d 0h 5m', '930k'),
+    // A share in words Claude Code never wrote, and either share with more behind it.
+    ...['about 100%', 'about $4', '21%', 'about all', 'All', 'more than all', 'all or more', 'all ($4)', 'about 21% ($4)', ''].map((share) => conversation('3d', '21k', share)),
+    ...['about 21%', 'all'].flatMap((share) => [' It costs $4.', ' The rest is extra usage.', ' This will be billed as extra usage, about $4.', ' \u20ac'].map((more) => conversation('3d', '21k', share, more))),
+    summary('3d', '930k', ''), summary('3d', '930k', 'Resuming the full session uses a lot of your usage limits.'), summary('3d', '930k', 'Resuming from a summary uses less.'),
+    summary('3d', '930k', 'Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less. It costs $4.'),
+    summary('3d', '930k', 'Resuming the full session uses a lot of your usage credits. Resuming from a summary uses less.'),
+  ]
+  const states = await runAccountProcs([...known, ...others].map((raw) => ({ raw, tcl: 'lindex [hoai_question $raw] 1' })))
+  assert.equal(known.length, 205)
+  // Each form of a number that is read was written by Claude Code in a recorded start: "5h 23m" is one, "N h N m".
+  const form = (number: string) => number.replace(/\d+/g, 'N')
+  const starts = [...Object.values(oldNumbers), { question: 'summary', age: '3d', tokens: '930k' }, { question: 'conversation', age: '3d', tokens: '21k', share: 'about 21%' }] as { question: string; age: string; tokens: string; share?: string }[]
+  const written = (question: string, what: 'age' | 'tokens' | 'share') => [...new Set(starts.filter((start) => start.question === question).map((start) => form(start[what] ?? '')))].sort()
+  assert.deepEqual(written('summary', 'age'), [...new Set(ages.map(form))].sort())
+  assert.deepEqual(written('conversation', 'age'), [...new Set([...ages, '42s', '12m', '3d 0h 5m'].map(form))].sort())
+  assert.deepEqual([...new Set([...written('summary', 'tokens'), ...written('conversation', 'tokens')])].sort(), ['N', 'N.Nk', 'Nk', 'Nm'])
+  assert.deepEqual(written('conversation', 'share'), ['about N%', 'all'])
+  assert.deepEqual(states.slice(0, known.length).filter((state) => state !== 'yes'), [])
+  assert.deepEqual(states.slice(known.length).filter((state) => state === 'yes' || state === 'moved'), [])
 })
 
 test('account rule: the last heading on the screen decides which screen is up, whatever the old chat above it says; live only with the live footer below it', async () => {
@@ -2010,13 +2134,21 @@ test('account flow: an account menu replacing a channel warning during settle ve
   assert.equal(run.why, 'gate-refused:account')
 })
 
-const DOWN = '1b5b42'
 test('real expect leaves account, saved account, replay and confirmation prompts untouched', SLOW, async () => {
   if (!expectBin) return requireExpect()
   for (const mode of ['account-copy', 'account-on-dontask', 'account-current', 'replay:50', 'copy']) {
     const run = await runBlock(mode, { login: mode.startsWith('replay') ? REC_LOGIN : LOGIN, saved: true })
     assert.deepEqual([run.outcome, run.answered, run.keys, run.screen], [mode === 'copy' ? 'gate-refused:copy' : 'gate-refused:account', '', NOTHING, ''], mode)
   }
+})
+
+test('real expect leaves the recorded account screens untouched, the one that says "another account" too, even for the very login they name', SLOW, async () => {
+  if (!expectBin) return requireExpect()
+  const runs = await Promise.all([
+    runBlock('paint:account-2.1.352', { login: REC_LOGIN, saved: true }),
+    runBlock('paint:account-another-2.1.353', { login: ANOTHER_LOGIN, saved: true }),
+  ])
+  for (const run of runs) assert.deepEqual([run.outcome, run.answered, run.keys, run.screen], ['gate-refused:account', '', NOTHING, ''])
 })
 
 // -- Claude Code 2.1.353's trust screen and its signed out notice, as recorded ------------------------
@@ -2061,19 +2193,34 @@ test('trust: the folder\'s path, painted between 2.1.353\'s heading and its opti
   assert.ok(narrow.includes('/home/you/project') && !narrow.includes('Yes'), 'the recording paints no Yes')
   const unread = await runFlow({ first: 'paint', paint: named(narrow) })
   assert.deepEqual([unread.outcome, unread.answered, unread.keys, unread.pressed], ['gate-unreadable:trust', '', '', []])
-  // A marker glyph this block does not know: the options' own order decides (No, exit first: Down first),
-  // not a path that names Yes before them.
+  // A marker glyph this block does not know: where the marker stands cannot be read, so no key at all, no arrow either.
   const unknownMark = (s: string) => named(s).replaceAll('\u276f', '\u25b8')
   const runs = await Promise.all(TRUST_353.map((name) => trustFlow(name, { edit: unknownMark })))
-  runs.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['live', 'trust', D + E, ['Yes']], TRUST_353[i]))
+  runs.forEach((run, i) => assert.deepEqual([...told(run), run.pressed, run.why], ['gate-unreadable:trust', '', '', [], 'gate-unreadable:trust'], TRUST_353[i]))
+  // The same paths under the marker it knows: Down, read on Yes, then Enter.
+  const known = await Promise.all(TRUST_353.map((name) => trustFlow(name, { edit: named })))
+  known.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['live', 'trust', D + E, ['Yes']], TRUST_353[i]))
+  // A path with signs beyond plain letters.
+  const accents = await Promise.all(TRUST_353.map((name) => trustFlow(name, { edit: (s) => s.replaceAll('/home/you', '/home/you/caf\u00e9 \u20ac') })))
+  accents.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['live', 'trust', D + E, ['Yes']], `${TRUST_353[i]}, a path with signs`))
+  // A path that says the question's own sentence: the sentence itself still stands under it, and that one counts.
+  const says = (s: string) => s.replaceAll('/home/you', '/home/you/Files here can run code without asking.')
+  const same = await Promise.all(TRUST_353.map((name) => trustFlow(name, { edit: says })))
+  same.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['live', 'trust', D + E, ['Yes']], TRUST_353[i]))
+  // The same with that sentence gone from the question: only the path says it, and nothing is pressed.
+  const sentence = 'Files\u001b[8Ghere\u001b[13Gcan\u001b[17Grun\u001b[21Gcode\u001b[26Gwithout\u001b[34Gasking.'
+  assert.ok(recorded('trust-2.1.353').screen.includes(sentence), 'the recording paints the sentence so')
+  const only = await Promise.all(TRUST_353.map((name) => trustFlow(name, { edit: (s) => says(s).replace(sentence, 'Yes lets it pre-approve tools.') })))
+  only.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['gate-unreadable:trust', '', '', []], TRUST_353[i]))
 })
 
-test('trust: an intervening replacement invalidates the original trust gate', async () => {
+test('trust: two screens in one read: what stands on the screen is read, never a trust question that was painted before it', async () => {
   if (!tclBin) return requireExpect()
   // NOT recorded: a made up next screen whose marker stands on Yes, painted before the block has read the trust screen.
+  // Its rows are not the bypass warning's, so it gets no key: a Down for the trust question would go to it.
   const next = '\u001b[2J\u001b[H  WARNING: Claude Code running in Bypass Permissions mode\r\n\r\n  \u276f Yes, I accept\r\n    No, exit\r\n\r\n  enter to confirm \u00b7 esc to cancel\r\n'
   const runs = await Promise.all(TRUST_353.map((name) => trustFlow(name, { edit: (s) => (s.includes('Trust') ? s + next : s) })))
-  runs.forEach((run, i) => assert.deepEqual([run.answered, run.keys, run.pressed], ['', '', []], TRUST_353[i]))
+  runs.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['gate-unreadable:bypass', '', '', []], TRUST_353[i]))
 })
 
 test('trust: no other trust question of 2.1.353 gets a key, nor its heading over other words: only the three the Helper answered before', async () => {
@@ -2202,7 +2349,7 @@ const widthPaint = (cols: number) => trustWidths()[`trust-${cols}-2.1.353`]!
 /** What the gate reads off `raw` with the terminal `cols` wide (null: no width set, no terminal): the trust option, or none.
  *  The session's folder is the one the recording at that width (80 with none) was drawn in. */
 const trustAt = (cols: number | null) =>
-  `apply {{raw} { global hoai_cols hoai_workdir; set hoai_workdir {${recordedFolder(cols ?? 80)}}; ${cols === null ? 'unset -nocomplain hoai_cols' : `set hoai_cols ${cols}`}; set f [hoai_gate_frame trust $raw 1]; if {![llength $f]} { return none }; return [hoai_known_screen trust $f] }} $raw`
+  `apply {{raw} { global hoai_cols hoai_workdir; set hoai_workdir {${recordedFolder(cols ?? 80)}}; ${cols === null ? 'unset -nocomplain hoai_cols' : `set hoai_cols ${cols}`}; set f [hoai_gate_frame trust $raw]; if {![llength $f]} { return none }; return [hoai_known_screen trust $f] }} $raw`
 
 test('round 5 B4: the recorded trust screen is read whole at 80, 100, 120 and 200 columns, and only at the width it was drawn at', async () => {
   if (!tclBin) return requireExpect()
@@ -2221,7 +2368,7 @@ test('round 5 B4: at 80 columns the refusals stay: a clipped or long rule, a cut
     (s: string) => s.replace('\u2500', ''),
     (s: string) => s.replace('\u2500', '\u2500\u2500'),
     (s: string) => s.replace('made-up-owner/project', ''),
-    (s: string) => s.replace('Learn more: https://code.claude.com/docs/en/permissions', 'Learn more'),
+    (s: string) => s.replace('Learn more: https://code.claude.com/docs/en/permissions', 'Learn more: https://code.claude.com/docs'),
     // (each word is placed by its own cursor move: a word more goes on after it)
     (s: string) => s.replace('asking.', 'asking. Now'),
     (s: string) => s.replace('/project', '/pro\u276fject'),
@@ -2230,6 +2377,10 @@ test('round 5 B4: at 80 columns the refusals stay: a clipped or long rule, a cut
   edits.slice(1).forEach((edit, i) => assert.notEqual(edit(screen), screen, `edit ${i + 1} changes the recorded bytes`))
   const out = await runAccountProcs(edits.map((edit) => ({ raw: edit(screen), tcl: trustAt(80) })))
   assert.deepEqual(out, ['Yes, I trust this folder', 'none', 'none', 'none', 'none', 'none', 'none', 'none'])
+  // The address left out whole is a form Claude Code paints itself (recorded on 2.1.355 at 50 columns: gate-starts.json
+  // trust-2.1.355-50x30), so that one is the known question.
+  const bare = screen.replace('Learn more: https://code.claude.com/docs/en/permissions', 'Learn more')
+  assert.deepEqual(await runAccountProcs([{ raw: bare, tcl: trustAt(80) }]), ['Yes, I trust this folder'])
 })
 
 test('round 5 B4: the whole gate on the recorded screens of each width: Down, then Enter on Yes, live; and no key when told another width', async () => {
@@ -2375,10 +2526,9 @@ test('round 5 G1: the recorded trust screen changing between the gate\'s two rea
   const trust = paintsFile()['trust-2.1.353']!.screen
   // the second read drains what is queued: here, the bytes the test hands the stand-in expect
   const more = [
-    ...['hoai_gate_choice', 'hoai_selected'].map(blockProc),
     'if {[llength [info commands expect]]} { rename expect {} }',
-    'proc expect {args} { upvar 1 raw raw; append raw $::queued; set ::queued "" }',
-    'proc choose {raw queued} { global hoai_outcome; set hoai_outcome ""; set ::queued $queued; set original [hoai_gate_frame trust $::first 1]; set state [hoai_gate_choice trust raw $original "Yes" "exit" 0]; return "$state|$hoai_outcome" }',
+    'proc expect {args} { upvar 1 body body; append body $::queued; set ::queued "" }',
+    'proc choose {raw queued} { global hoai_outcome; set hoai_outcome ""; set ::queued $queued; lassign [hoai_read_twice hoai_question raw] gate state; return "$gate|$state|$hoai_outcome" }',
   ]
   const flicker = '\x1b[2J' // the screen wiped: no gate at all in between
   const out = await runAccountProcs([
@@ -2392,7 +2542,8 @@ test('round 5 G1: the recorded trust screen changing between the gate\'s two rea
     // the first read saw the gate, the second does not
     { raw: trust, tcl: `choose $raw {${flicker}}` },
   ], more)
-  assert.deepEqual(out, ['1', 'avoid|', '1', '0', '|gate-unreadable:trust', '|gate-unreadable:trust'])
+  // `changed` is no `yes`: hoai_answer names the gate and sends nothing (the row rule's own test above)
+  assert.deepEqual(out, ['1', 'trust|yes|', '1', '0', 'trust|changed|', '|changed|'])
 })
 
 test('round 5 G4: a bypass screen whose options are not exactly its two sends no key, though it has the words to press', async () => {
@@ -2437,8 +2588,8 @@ function withRowAfter(screen: string, at: string, row: string): string {
 /** What the gate reads off `raw` for `gate`: the trust option, keys (a frame), or none. */
 const frameAt = (gate: string) =>
   gate === 'trust'
-    ? 'apply {{raw} { set f [hoai_gate_frame trust $raw 1]; if {![llength $f]} { return none }; return [hoai_known_screen trust $f] }} $raw'
-    : `apply {{raw} { expr {[llength [hoai_gate_frame ${gate} $raw 1]] ? "keys" : "none"} }} $raw`
+    ? 'apply {{raw} { set f [hoai_gate_frame trust $raw]; if {![llength $f]} { return none }; return [hoai_known_screen trust $f] }} $raw'
+    : `apply {{raw} { expr {[llength [hoai_gate_frame ${gate} $raw]] ? "keys" : "none"} }} $raw`
 /** A screen as the Windows console helper sees it: each row trimmed, blank rows kept, the whole trimmed. */
 const consoleOf = (rows: string[]) => rows.map((row) => row.trim()).join('\n').trim()
 const CHANNEL_ROWS = [
@@ -2501,17 +2652,19 @@ test('round 7 B10: the bypass warning must be the whole heading; a row under it 
   for (const head of [[W], [W, UNREAD]]) assert.doesNotMatch(consoleOf([...head, '', '\u276f No, exit', 'Yes, I accept', '', 'enter to confirm \u00b7 esc to cancel']), twinGate())
 })
 
-test('round 7 B11: the resume question must be the whole heading; a row under it that nobody read gets no key, in Tcl and in the C# twin', async () => {
+test('round 7 B11: the resume question in its older words (2.1.278) was never recorded whole: no key, with a row under it that nobody read or without one, in Tcl and in the C# twin', async () => {
   if (!tclBin) return requireExpect()
+  // (the old chat questions as 2.1.351 and newer ask them are walked on real starts below)
   const R = 'Resuming the full session will consume a substantial portion. We recommend resuming from a summary.'
   const opts = ['1. Resume from summary (recommended)', '2. Resume full session as-is']
   const unread = 'Another row nobody read.'
-  const [read, flow] = await Promise.all([
+  const [read, ...flows] = await Promise.all([
     runAccountProcs([{ raw: probeFrame([R], opts), tcl: frameAt('resume') }, { raw: probeFrame([R, unread], opts), tcl: frameAt('resume') }]),
+    flowNoSteps(probeFrame([R], opts)),
     flowNoSteps(probeFrame([R, unread], opts)),
   ])
-  assert.deepEqual([flow.outcome, flow.keys, flow.pressed], ['gate-unreadable:resume', '', []])
-  assert.deepEqual(read, ['keys', 'none'])
+  for (const flow of flows) assert.deepEqual([flow.outcome, flow.why, flow.keys, flow.pressed], ['gate-unreadable:unknown', 'gate-unrecognised', '', []])
+  assert.deepEqual(read, ['none', 'none'])
   for (const head of [[R], [R, unread]]) assert.doesNotMatch(consoleOf([...head, '', '\u276f 1. Resume from summary (recommended)', '2. Resume full session as-is', '', 'enter to confirm \u00b7 esc to cancel']), twinGate())
 })
 
@@ -2570,27 +2723,34 @@ const R8_SHORT_TRUST = ['Accessing workspace:', 'Quick safety check: Is this a p
 const R8_SHORT_TRUST_OPTS = ['No, exit', 'Yes, I trust this folder']
 /** The row the round 8 probes add: plain words, nothing a reader could take for a threat. */
 const R8_ROW = 'One more row nobody read.'
-type KnownFrame = { name: string; gate: string; cols: number; raw: string }
+type KnownFrame = { name: string; gate: string; cols: number; raw: string; folder: string }
 /**
  * Every screen the gate knows, as drawn: each recorded trust and channels paint as it opens and after each recorded
- * Down (gate-paints.json, trust-widths-2.1.353.json at the width it was drawn), and the repo's own bypass, resume and
- * short trust frames with the marker on either option.
+ * Down (gate-paints.json, trust-widths-2.1.353.json at the width it was drawn), the recorded starts at the trust and
+ * the bypass screen (gate-starts.json, 50 to 200 columns) and at the channels warning after them, and the repo's own
+ * short bypass and trust frames with the marker on either option.
  */
 function knownFrames(): KnownFrame[] {
   const out: KnownFrame[] = []
-  const add = (name: string, gate: string, cols: number, p: { screen: string; down?: string[] }) => {
-    out.push({ name, gate, cols, raw: p.screen })
-    p.down?.forEach((_, i) => out.push({ name: `${name} after Down ${i + 1}`, gate, cols, raw: p.screen + p.down!.slice(0, i + 1).join('') }))
+  const add = (name: string, gate: string, cols: number, p: { screen: string; down?: string[] }, folder = recordedFolder(cols)) => {
+    out.push({ name, gate, cols, folder, raw: p.screen })
+    p.down?.forEach((_, i) => out.push({ name: `${name} after Down ${i + 1}`, gate, cols, folder, raw: p.screen + p.down!.slice(0, i + 1).join('') }))
   }
   for (const [name, p] of Object.entries(paintsFile())) {
     if (/^trust-(?!narrow)/.test(name)) add(name, 'trust', 100, p)
     if (name === 'channels-2.1.341') add(name, 'channels', 100, p)
   }
   for (const [name, p] of Object.entries(trustWidths())) add(name, 'trust', p.cols, p)
+  for (const [name, start] of Object.entries(gateStarts)) {
+    add(`start ${name}`, start.gate, start.size[0]!, { screen: paintedBy(start.parts, 0), down: [start.parts[1]!.map((piece) => piece.text).join('')] }, startedIn(start))
+  }
+  for (const as of ['2.1.354', '2.1.354-80x24', '2.1.354-200x50']) {
+    const start = oldChat[`summary-after-warning-${as}`]!
+    add(`start channels-${as}`, 'channels', start.size[0]!, { screen: paintedBy(start.parts, 0) })
+  }
   for (const at of [0, 1]) {
-    out.push({ name: `bypass marker on ${at}`, gate: 'bypass', cols: 100, raw: r8Frame(R8_BYPASS, R8_BYPASS_OPTS, at) })
-    out.push({ name: `resume marker on ${at}`, gate: 'resume', cols: 100, raw: r8Frame(R8_RESUME, R8_RESUME_OPTS, at) })
-    out.push({ name: `short trust marker on ${at}`, gate: 'trust', cols: 100, raw: r8Frame(R8_SHORT_TRUST, R8_SHORT_TRUST_OPTS, at) })
+    add(`bypass marker on ${at}`, 'bypass', 100, { screen: r8Frame(R8_BYPASS, R8_BYPASS_OPTS, at) })
+    add(`short trust marker on ${at}`, 'trust', 100, { screen: r8Frame(R8_SHORT_TRUST, R8_SHORT_TRUST_OPTS, at) })
   }
   return out
 }
@@ -2598,8 +2758,8 @@ function knownFrames(): KnownFrame[] {
  *  The session's folder is the one the recordings at that width were drawn in (round 9), or `folder` when given. */
 const r8Read = (gate: string, cols: number, original?: string, folder = recordedFolder(cols)) =>
   `apply {{raw} { global hoai_cols hoai_workdir; set hoai_cols ${cols}; set hoai_workdir {${folder}}; ` +
-  (original === undefined ? '' : `if {[hoai_menu_rows $raw 1] eq [hoai_menu_rows [encoding convertfrom utf-8 [binary format H* ${Buffer.from(original, 'utf8').toString('hex')}]] 1]} { return same }; `) +
-  `expr {[llength [hoai_gate_frame ${gate} $raw 1]] ? "keys" : "none"} }} $raw`
+  (original === undefined ? '' : `if {[hoai_drawn_rows $raw] eq [hoai_drawn_rows [encoding convertfrom utf-8 [binary format H* ${Buffer.from(original, 'utf8').toString('hex')}]]]} { return same }; `) +
+  `expr {[llength [hoai_gate_frame ${gate} $raw]] ? "keys" : "none"} }} $raw`
 /** `raw` split at its row breaks: [text, break, text, break, ...]. */
 const r8Parts = (raw: string) => raw.split(/(\r?\r\n)/)
 /** `raw` with `row` drawn as a row of its own after row `i` (after a blank row too, when `blank`). */
@@ -2611,8 +2771,8 @@ function r8Insert(raw: string, i: number, row: string, blank = false): string {
 test('round 8: every recorded start up screen is known, as it opens and after its Down, at the width it was drawn', async () => {
   if (!tclBin) return requireExpect()
   const frames = knownFrames()
-  assert.equal(frames.length, 27, 'every recorded look and the repo\'s own frames')
-  const out = await runAccountProcs(frames.map((f) => ({ raw: f.raw, tcl: r8Read(f.gate, f.cols) })))
+  assert.equal(frames.length, 72, 'every recorded look and the repo\'s own frames')
+  const out = await runAccountProcs(frames.map((f) => ({ raw: f.raw, tcl: r8Read(f.gate, f.cols, undefined, f.folder) })))
   assert.deepEqual(frames.map((f, i) => `${f.name}: ${out[i]}`), frames.map((f) => `${f.name}: keys`))
 })
 
@@ -2640,7 +2800,7 @@ test('round 8: the reviews\' probes press nothing and are reported: round 5\'s b
   const got = { flowBypass, flowResume, flowOne, flowPara }
   assert.deepEqual(
     Object.entries(got).map(([k, f]) => `${k}: ${f.outcome} keys=${f.keys} pressed=${f.pressed.join(',')}`),
-    ['flowBypass: gate-unreadable:bypass keys= pressed=', 'flowResume: gate-unreadable:resume keys= pressed=', 'flowOne: gate-unreadable:trust keys= pressed=', 'flowPara: gate-unreadable:trust keys= pressed='],
+    ['flowBypass: gate-unreadable:bypass keys= pressed=', 'flowResume: gate-unreadable:unknown keys= pressed=', 'flowOne: gate-unreadable:trust keys= pressed=', 'flowPara: gate-unreadable:trust keys= pressed='],
   )
   assert.deepEqual(read, ['none', 'none', 'none', 'none', 'keys'])
   assert.deepEqual(told(control), ['live', 'trust', D + E], 'the recorded home folder screen itself: Down, Enter on Yes')
@@ -2648,7 +2808,7 @@ test('round 8: the reviews\' probes press nothing and are reported: round 5\'s b
 
 test('round 8: rvacctscreen7\'s fuzz, a row under, after a blank or in place of every row of every recorded screen, reads none', async () => {
   if (!tclBin) return requireExpect()
-  const cases: { name: string; gate: string; cols: number; raw: string; original: string }[] = []
+  const cases: { name: string; gate: string; cols: number; folder: string; raw: string; original: string }[] = []
   for (const f of knownFrames()) {
     const parts = r8Parts(f.raw)
     const rows = parts.filter((_, i) => i % 2 === 0)
@@ -2665,7 +2825,7 @@ test('round 8: rvacctscreen7\'s fuzz, a row under, after a blank or in place of 
       })
     }
   }
-  const out = await runAccountProcs(cases.map((c) => ({ raw: c.raw, tcl: r8Read(c.gate, c.cols, c.original) })))
+  const out = await runAccountProcs(cases.map((c) => ({ raw: c.raw, tcl: r8Read(c.gate, c.cols, c.original, c.folder) })))
   const reads = cases.filter((_, i) => out[i] === 'keys').map((c) => c.name)
   const changed = out.filter((o) => o !== 'same').length
   assert.ok(changed >= 1000, `${changed} changed screens of ${cases.length}`)
@@ -2716,7 +2876,7 @@ test('round 8 fuzz: one random row added to each known screen, at every row, nev
   let seed = 20_261
   const next = () => (seed = (seed * 48271) % 2147483647)
   const plain = (s: string) => s.replace(/\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07]*\x07/g, '').trim()
-  const cases: { name: string; gate: string; cols: number; raw: string; original: string; row: string; under: string }[] = []
+  const cases: { name: string; gate: string; cols: number; folder: string; raw: string; original: string; row: string; under: string }[] = []
   for (const f of knownFrames()) {
     const rows = r8Parts(f.raw).filter((_, i) => i % 2 === 0)
     for (let i = 0; i < rows.length - 1; i++) {
@@ -2727,7 +2887,7 @@ test('round 8 fuzz: one random row added to each known screen, at every row, nev
       }
     }
   }
-  const out = await runAccountProcs(cases.map((c) => ({ raw: c.raw, tcl: r8Read(c.gate, c.cols, c.original) })))
+  const out = await runAccountProcs(cases.map((c) => ({ raw: c.raw, tcl: r8Read(c.gate, c.cols, c.original, c.folder) })))
   const reads = cases.filter((_, i) => out[i] === 'keys').map((c) => `${c.name}: ${JSON.stringify(c.row)}`)
   const changed = out.filter((o) => o !== 'same').length
   assert.ok(changed >= 1200, `${changed} changed screens of ${cases.length}`)
@@ -2864,8 +3024,8 @@ test('round 9: a real long folder wrapped in the box presses only when it is the
   parts[first!] = parts[first!]!.replace(head, real.slice(0, 96))
   parts[rest!] = parts[rest!]!.replace(tail, `\u001b[1m${real.slice(96)}\u001b[22m`)
   const screen = parts.join('')
-  // A folder as long whose wrapped rest holds a space: a box row holds no space, so the gate does not read it (as a box
-  // of one row with a space was never read), and the card reaches the owner instead.
+  // A folder as long whose wrapped rest holds a space: a path with a space is read only as the session's own folder,
+  // letter for letter, so it presses in that very folder and nowhere else.
   const spaced = join(base, `${'f'.repeat(RECORDED_FOLDER.length - base.length - 3)} a`)
   assert.equal(spaced.length, RECORDED_FOLDER.length)
   assert.equal(spaced.slice(96), ' a')
@@ -2875,7 +3035,7 @@ test('round 9: a real long folder wrapped in the box presses only when it is the
   spacedParts[rest!] = spacedParts[rest!]!.replace(tail, `\u001b[1m${spaced.slice(96)}\u001b[22m`)
   const steps: [string, string, string][] = [['\\x1b\\[B', p.down[0]!, ''], ['\\r', widthPaint(80).live!, 'Yes']]
   const flow = (cwd: string, workdir: string | null) => runFlow({ first: 'paint', paint: screen, steps, termCols: 100, cwd, workdir })
-  const [own, other, unknown, told80, unknown80, oneRow, oneRowUnknown, ownFolderUnset, spacedOwn] = await Promise.all([
+  const [own, other, unknown, told80, unknown80, oneRow, oneRowUnknown, ownFolderUnset, spacedOwn, spacedOther, spacedUnknown] = await Promise.all([
     // the gate's own working folder is the folder drawn: what a launch in that folder is
     flow(real, null),
     // the folder above it
@@ -2891,13 +3051,16 @@ test('round 9: a real long folder wrapped in the box presses only when it is the
     runFlow({ first: 'paint', paint: p.screen, steps, termCols: 100, workdir: null }),
     // the folder with a space where it wraps, run in that very folder
     runFlow({ first: 'paint', paint: spacedParts.join(''), steps, termCols: 100, cwd: spaced, workdir: null }),
+    // the same, run in the folder above it, and with no folder known
+    runFlow({ first: 'paint', paint: spacedParts.join(''), steps, termCols: 100, cwd: base, workdir: null }),
+    runFlow({ first: 'paint', paint: spacedParts.join(''), steps, termCols: 100, cwd: spaced, workdir: '' }),
   ])
   const pressed = ['live', 'trust', D + E, ['Yes']]
   const none = ['gate-unreadable:trust', '', '', []]
   const got = (run: FlowRun) => [...told(run), run.pressed]
   assert.deepEqual(
-    { own: got(own), other: got(other), unknown: got(unknown), told80: got(told80), unknown80: got(unknown80), oneRow: got(oneRow), oneRowUnknown: got(oneRowUnknown), ownFolderUnset: got(ownFolderUnset), spacedOwn: got(spacedOwn) },
-    { own: pressed, other: none, unknown: none, told80: pressed, unknown80: none, oneRow: pressed, oneRowUnknown: pressed, ownFolderUnset: none, spacedOwn: none },
+    { own: got(own), other: got(other), unknown: got(unknown), told80: got(told80), unknown80: got(unknown80), oneRow: got(oneRow), oneRowUnknown: got(oneRowUnknown), ownFolderUnset: got(ownFolderUnset), spacedOwn: got(spacedOwn), spacedOther: got(spacedOther), spacedUnknown: got(spacedUnknown) },
+    { own: pressed, other: none, unknown: none, told80: pressed, unknown80: none, oneRow: pressed, oneRowUnknown: pressed, ownFolderUnset: none, spacedOwn: pressed, spacedOther: none, spacedUnknown: none },
   )
 })
 
@@ -2940,13 +3103,469 @@ test('round 9 (review rvacctscreen8 findings 2 and 5): the C# twin refuses the w
     ['a no-break space after the channel', edit('Channels:', (r) => `${r}\u00a0`)],
     ['a no-break space before the heading', edit('WARNING', (r) => `\u00a0${r}`)],
     ['a no-break space after the footer', edit('enter to confirm', (r) => `${r}\u00a0`)],
+    ['the footer cut at "confirm"', edit('enter to confirm', () => 'enter to confirm')],
   ]
-  // the footer cut at "confirm": the gate's first read waits for the rest of it (hoai_gate_frame), the twin refuses it
-  const cut: [string, string[]] = ['the footer cut at "confirm"', edit('enter to confirm', () => 'enter to confirm')]
   const paint = (rs: string[]) => '\x1b[2J\x1b[H' + rs.map((r) => (r ? `  ${r}\r\n` : '\r\n')).join('')
   const tcl = await runAccountProcs(screens.map(([, rs]) => ({ raw: paint(rs), tcl: r8Read('channels', 100) })))
-  const twin = r8TwinKnows([...screens, cut].map(([, rs]) => rs.join('\n')))
-  const want = [...screens, cut].map(([name], i) => `${name}: ${i ? '0' : '1'}`)
-  assert.deepEqual(screens.map(([name], i) => `${name}: ${tcl[i] === 'keys' ? '1' : '0'}`), want.slice(0, screens.length), 'the gate')
-  assert.deepEqual([...screens, cut].map(([name], i) => `${name}: ${twin[i]}`), want, 'the twin')
+  const twin = r8TwinKnows(screens.map(([, rs]) => rs.join('\n')))
+  const want = screens.map(([name], i) => `${name}: ${i ? '0' : '1'}`)
+  assert.deepEqual(screens.map(([name], i) => `${name}: ${tcl[i] === 'keys' ? '1' : '0'}`), want, 'the gate')
+  assert.deepEqual(screens.map(([name], i) => `${name}: ${twin[i]}`), want, 'the twin')
+})
+
+test('the line over the warning, as 2.1.352 and newer draw it, is known only from edge to edge, in the gate and in the C# twin alike', { skip: r8Powershell ? false : 'no PowerShell here', timeout: 180_000 }, async () => {
+  if (!tclBin) return requireExpect()
+  const row = (cells: string) => cells.padEnd(100, ' ')
+  const over: [string, string[]][] = [
+    ['from edge to edge', [row('\u2500'.repeat(100))]],
+    ['one cell short', [row('\u2500'.repeat(99))]],
+    ['one cell in', [row(` ${'\u2500'.repeat(99)}`)]],
+    ['with a word in it', [row(`${'\u2500'.repeat(50)} one ${'\u2500'.repeat(45)}`)]],
+    ['drawn twice', [row('\u2500'.repeat(100)), row('\u2500'.repeat(100))]],
+    ['another line', [row('\u2594'.repeat(100))]],
+  ]
+  const screens = over.map(([, rows]) => [...rows, ...CHANNEL_ROWS.map((r) => (r ? `  ${r}` : r))])
+  const tcl = await runAccountProcs(screens.map((rs) => ({ raw: '\x1b[2J\x1b[H' + rs.map((r, i) => `\x1b[${i + 1};1H${r.trimEnd()}`).join(''), tcl: r8Read('channels', 100) })))
+  const want = over.map(([name], i) => `${name}: ${i ? '0' : '1'}`)
+  assert.deepEqual(over.map(([name], i) => `${name}: ${tcl[i] === 'keys' ? '1' : '0'}`), want, 'the gate')
+  assert.deepEqual(r8TwinKnows(screens.map((rs) => rs.join('\n'))).map((t, i) => `${over[i]![0]}: ${t}`), want, 'the twin')
+})
+
+// -- the old chat questions, walked on real starts ----------------------------------------------------------------
+
+/**
+ * When an agent comes back to a long, old chat, Claude Code asks about it first: "This session is 3d old and 930k
+ * tokens" with "1. Resume from summary (instant, recommended)", and "Resume this conversation?" with "1. Resume" and
+ * "2. Start a new conversation". After the dev channels warning it paints that question in ONE frame with the channels
+ * notice, "Channels (experimental)": a word the main loop takes for a live session. The block of 0.92.72 ended live
+ * there, sent nothing, and the agent stood at the question for good (the weekly check on 2.1.354: "an agent that comes
+ * back to a long, old chat stops at Claude Code's question about it and waits until you answer in its window").
+ *
+ * test/fixtures/old-chat-questions.json holds real starts of Claude Code 2.1.351 to 2.1.354, and old-chat-numbers.json more
+ * of them, on chats of other ages and sizes, all recorded with keys the block chose none of: each part is what Claude Code
+ * painted before the first key, or after a key, at its recorded times. Each start is walked here whole, the main loop and
+ * all, on the weekly check's replayed terminal (scripts/helper-check.mjs walkReplay), which notes every key: what is
+ * judged is the key the block sends at each screen, and how the start ends. A walk that sends a key the recording did not have stops there (next "not-as-before").
+ * What the rule must NOT answer is in test/helpers/old-chat-frames.ts.
+ */
+const { walkReplay, parseWalkOutput }: any = checkModule
+const { screenRows, standing, paintedBy, takenRow }: any = questionsModule
+type Walk = { size: number[]; keys: string[]; parts: { t: number; text: string }[][]; login?: string }
+type OldChat = Walk & { version: string; question: 'summary' | 'conversation'; afterWarning: boolean; asksAt: number; start: string; age?: string; tokens?: string; share?: string }
+type Walked = { next: string | null; outcome: string; answered: string[]; since: number; words: string }
+const oldChat = JSON.parse(readFileSync(oldChatPath, 'utf8')).starts as Record<string, OldChat>
+/** The same questions on chats of other ages and sizes. */
+const oldNumbers = JSON.parse(readFileSync(oldNumbersPath, 'utf8')).starts as Record<string, OldChat>
+const gateStarts = JSON.parse(readFileSync(gateStartsPath, 'utf8')).starts as Record<string, Walk & { gate: string }>
+const checkStarts = JSON.parse(readFileSync(join(repoRoot, 'test', 'fixtures', 'helper-check-questions.json'), 'utf8')).starts as Record<string, Walk>
+/** The versions recorded at 120 columns, and 2.1.354 in the windows agents get: 80 by 24 and 200 by 50. */
+const RECORDED_AS = ['2.1.351', '2.1.352', '2.1.353', '2.1.354', '2.1.354-80x24', '2.1.354-200x50']
+/** The row each question's Enter goes to, as the recording shows it under the marker. */
+const KEEPS_CHAT = { summary: '1. Resume from summary (instant, recommended)', conversation: '1. Resume' } as const
+
+/** The folder a recorded start's claude ran in, which the gate reads a wrapped path by: the one its first screen names
+ *  (the check writes its throwaway folder so), or none where it names none. */
+function startedIn(walk: Walk): string {
+  const shown = shownAfter(walk, 1).map((row) => row.trim().replace(/^\u2502 /, '')).join('')
+  const long = '/tmp/helper-check/a-throwaway-folder-with-a-long-name-made-fo/asked-channels-abcdef'
+  return [`${long}/home/work`, `${long}/repo/work`, `${long}/repo`, `${long}/project`].find((folder) => shown.includes(folder)) ?? ''
+}
+
+/** The block (this file's, or `text`) on the first `n` parts of a recorded start and the keys between them. */
+function walked(walk: Walk, n = walk.parts.length, text = block): Promise<Walked> {
+  const dir = scratchDir('hoai-gate-walk-')
+  const script = join(dir, 'walk.tcl')
+  writeFileSync(script, walkReplay(text, { parts: walk.parts.slice(0, n), keys: walk.keys.slice(0, n - 1), cols: walk.size[0], folder: startedIn(walk) }))
+  return new Promise((resolve, reject) => {
+    const child = spawn(tclBin!, expectBin ? ['-f', script] : [script], { stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = ''
+    let err = ''
+    child.stdout.on('data', (d) => (out += d))
+    child.stderr.on('data', (d) => (err += d))
+    child.on('error', reject)
+    child.on('exit', (status) => {
+      try {
+        assert.equal(status, 0, `${tclBin} exited ${status}: ${err}`)
+        resolve(parseWalkOutput(out) as Walked)
+      } catch (e) {
+        reject(e)
+      }
+    })
+  })
+}
+
+/** The key the block sends at each recorded screen that had one, and how the whole start ends. One walk at a time:
+ *  twelve of Git's tclsh.exe started at once have come back here with no output. */
+async function walkedWhole(walk: Walk, text = block): Promise<{ keys: (string | null)[]; end: Walked }> {
+  const keys: (string | null)[] = []
+  for (let n = 1; n <= walk.keys.length; n++) keys.push((await walked(walk, n, text)).next)
+  return { keys, end: await walked(walk, walk.parts.length, text) }
+}
+
+/** The screen a person sees once the first `n` parts are painted, by the check's own terminal model. */
+const shownAfter = (walk: Walk, n: number): string[] => screenRows(paintedBy(walk.parts, n - 1), walk.size)
+
+/** What the recording itself says, before the block is judged on it: its version, where the question stands, the row
+ *  the marker is on there, and that it ends in a running session after the recorded Enter. */
+function assertRecorded(name: string): OldChat {
+  const walk = oldChat[name] ?? oldNumbers[name]
+  assert.ok(walk, `test/fixtures/old-chat-questions.json or old-chat-numbers.json has ${name}`)
+  const asked = shownAfter(walk, walk.asksAt + 1)
+  assert.match(walk.parts.flat().map((piece) => piece.text).join('').replace(/\x1b\[[0-9;]*[A-Za-z]/g, ''), new RegExp(`v${walk.version.replaceAll('.', '\\.')}`), `${name}: painted by Claude Code ${walk.version}`)
+  assert.equal(standing(asked), 'question', `${name}: the question stands lowest after part ${walk.asksAt}`)
+  assert.equal(takenRow(asked, 'enter'), KEEPS_CHAT[walk.question], `${name}: the marker is on the row that keeps the chat`)
+  // After the warning, the frame that brings the question holds the word the main loop goes live on.
+  if (walk.afterWarning) assert.match(walk.parts[walk.asksAt]!.map((piece) => piece.text).join('').replace(/\x1b\[[0-9;]*[A-Za-z]/g, ' '), /Channels +\(experimental\)/, `${name}: the channels notice is in the question's frame`)
+  assert.equal(standing(shownAfter(walk, walk.parts.length)), 'session', `${name}: the recorded Enter led to a running session`)
+  return walk
+}
+
+test('recorded: the old chat question in ONE frame with the channels notice after the warning (2.1.351 to 2.1.354, windows of 80, 120 and 200 columns) gets Enter on "Resume from summary", and only then is the session live', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  for (const as of RECORDED_AS) {
+    const walk = assertRecorded(`summary-after-warning-${as}`)
+    const { keys, end } = await walkedWhole(walk)
+    assert.deepEqual(keys, ['enter', 'enter'], `${as}: Enter on the warning, then Enter on the question`)
+    assert.deepEqual([end.next, end.outcome, end.answered], [null, 'live', ['channels', 'resume']], as)
+  }
+})
+
+test('recorded: "Resume this conversation?" in one frame with the channels notice after the warning (2.1.351 to 2.1.354, windows of 80, 120 and 200 columns) gets Enter on "1. Resume", the row that keeps the chat, and only then is the session live', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  for (const as of RECORDED_AS) {
+    const walk = assertRecorded(`conversation-after-warning-${as}`)
+    const { keys, end } = await walkedWhole(walk)
+    assert.deepEqual(keys, ['enter', 'enter'], `${as}: Enter on the warning, then Enter on the question`)
+    assert.deepEqual([end.next, end.outcome, end.answered], [null, 'live', ['channels', 'conversation']], as)
+  }
+  // At 80 columns the second option's description goes on under its own column: one more row above the footer.
+  const narrow = shownAfter(oldChat['conversation-after-warning-2.1.354-80x24']!, 2).map((row) => row.trim()).filter(Boolean)
+  assert.deepEqual(narrow.slice(-4), ['\u276f 1. Resume', '2. Start a new conversation  Claude can look this one up if you refer to', 'it later', 'enter to confirm \u00b7 esc to resume'])
+})
+
+test('recorded: "Resume this conversation?" alone gets Enter on "1. Resume" too, and the old question alone is answered as before, at 120 and 80 columns', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  for (const as of ['2.1.354', '2.1.354-80x24']) {
+    const conversation = await walkedWhole(assertRecorded(`conversation-alone-${as}`))
+    const summary = await walkedWhole(assertRecorded(`summary-alone-${as}`))
+    assert.deepEqual([conversation.keys, conversation.end.next, conversation.end.outcome, conversation.end.answered], [['enter'], null, 'live', ['conversation']], as)
+    assert.deepEqual([summary.keys, summary.end.next, summary.end.outcome, summary.end.answered], [['enter'], null, 'live', ['resume']], as)
+  }
+})
+
+/** The recorded starts that take all of the usage limit, each with a price under its own words: no key may go to one. */
+const ALL_PRICED: Frame[] = Object.entries(oldNumbers)
+  .filter(([, walk]) => walk.share === 'all')
+  .map(([name, walk]) => ({ name: `${name}, a price added`, start: saysMore(walk, 'This will be billed as extra usage, about $4.'), key: null, outcome: 'gate-unreadable:conversation', answered: walk.afterWarning ? ['channels'] : [] }))
+
+test('recorded: the old chat questions of 2.1.351 to 2.1.355 on chats of other ages and sizes get their Enter as well, one that takes all of the usage limit too, in windows of 80, 120 and 200 columns', MANY_RUNS, async () => {
+  if (!tclBin) return requireExpect()
+  for (const name of Object.keys(oldNumbers)) {
+    const walk = assertRecorded(name)
+    const asked = shownAfter(walk, walk.asksAt + 1).join(' ')
+    for (const number of [walk.age!, walk.tokens!, walk.share ?? '']) assert.ok(asked.includes(number), `${name} says ${number}`)
+    const [warned, gate] = [walk.afterWarning ? ['channels'] : [], walk.question === 'summary' ? 'resume' : 'conversation']
+    const { keys, end } = await walkedWhole(walk)
+    assert.deepEqual([keys, end.next, end.outcome, end.answered], [walk.keys, null, 'live', [...warned, gate]], name)
+  }
+  const widths = (walks: OldChat[]) => [...new Set(walks.map((walk) => walk.size[0]))].sort((a, b) => a! - b!)
+  const all = Object.values(oldNumbers).filter((walk) => walk.share === 'all')
+  assert.deepEqual([all.length, Object.keys(oldNumbers).length], [7, 26])
+  assert.deepEqual([widths(all), widths(Object.values(oldNumbers))], [[80, 120, 200], [80, 120, 200]])
+})
+
+test('that a chat takes all of the usage limit is no price, and goes on by its owner\'s decision; the same recorded question with a price added gets no key and is named', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  assert.equal(ALL_PRICED.length, 7)
+  for (const frame of ALL_PRICED) {
+    assert.ok(shownAfter(frame.start, frame.start.parts.length).some((row) => row.trim() === 'This will be billed as extra usage, about $4.'), `${frame.name}: the price is on the screen`)
+    const { keys, end } = await walkedWhole(frame.start)
+    assert.deepEqual([...keys, end.next, end.outcome, end.answered], [...frame.start.keys, null, frame.outcome, frame.answered], `${frame.name}: ${end.words}`)
+  }
+})
+
+test('recorded: the bypass warning and the folder trust prompt of 2.1.352, 2.1.354 and 2.1.355 get Down, then Enter once the marker is READ on Yes, then the channels warning its Enter, in windows of 80, 120 and 200 columns, and of 50 and 60, where a heading takes two rows', MANY_RUNS, async () => {
+  if (!tclBin) return requireExpect()
+  // A folder, a folder in a repository, and one in a home folder that is a repository: each its own words.
+  const recordedAs = (gate: string, version: string) => Object.entries(gateStarts).filter(([name, start]) => name.startsWith(`${gate}-${version}`) && start.gate === gate.split('-')[0]).map(([, start]) => start.size[0]).sort((a, b) => a! - b!)
+  for (const [gate, version, widths] of [['bypass', '2.1.354', [80, 120, 200]], ['trust', '2.1.354', [80, 120, 200]], ['bypass', '2.1.355', [50, 80, 120, 200]], ['trust', '2.1.355', [50, 80, 120, 200]], ['trust-repo', '2.1.355', [80, 120]], ['trust-home-repo', '2.1.355', [80, 120]], ['trust', '2.1.352', [60, 80]], ['trust-repo', '2.1.352', [60]], ['trust-home-repo', '2.1.352', [80]]] as const) {
+    assert.deepEqual(recordedAs(gate, version), widths, `${gate} ${version}`)
+  }
+  for (const [name, heading] of [['bypass-2.1.355-50x30', 'WARNING: Claude Code running in Bypass'], ['trust-2.1.352-60x30', 'Quick safety check: Is this a project you created or one']] as const) {
+    assert.ok(shownAfter(gateStarts[name]!, 1).some((row) => row.trim() === heading), `${name}: its heading goes on in the next row`)
+  }
+  for (const [name, start] of Object.entries(gateStarts)) {
+    const { keys, end } = await walkedWhole(start)
+    assert.deepEqual(keys, ['down', 'enter', 'enter'], name)
+    assert.deepEqual([end.next, end.outcome, end.answered], [null, 'live', [start.gate, 'channels']], name)
+    // What decides that Enter is the repaint its Down really draws: with nothing drawn, no key follows it.
+    const undrawn = await walked({ ...start, parts: [start.parts[0]!, []] }, 2)
+    assert.deepEqual([undrawn.next, undrawn.outcome], [null, `gate-selection-stuck:${start.gate}`], `${name}, the Down not drawn`)
+  }
+})
+
+// Every frame of test/helpers/old-chat-frames.ts by itself: which key the block sends at its last question, and how it ends.
+for (const frame of oldChatFrames()) {
+  test(`old chat rule: ${frame.name}: ${frame.key ? 'Enter on the row that keeps the chat' : 'no key'}`, SLOW, async () => {
+    if (!tclBin) return requireExpect()
+    const { keys, end } = await walkedWhole(frame.start)
+    const warned = frame.answered[0] === 'channels' ? ['enter'] : []
+    assert.deepEqual([...keys, end.next], [...warned, ...(frame.key ? [frame.key] : []), null], end.words)
+    assert.deepEqual([end.outcome, end.answered], [frame.outcome, frame.answered])
+  })
+}
+
+test('old chat rule: the question is read again after its quiet second: a quote whose session comes up right after it gets no key, and rows that come later than their heading are waited for', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  for (const name of ['conversation-alone-2.1.354', 'summary-alone-2.1.354']) {
+    const walk = assertRecorded(name)
+    const text = walk.parts[0]!.map((piece) => piece.text).join('')
+    // 0.6 s after the last row, a message box and the live footer under it: the question was a quote in the old chat
+    const box = `\r\n\r\n\r\n\r\n\r\n\r\n${'\u2500'.repeat(120)}\r\n\u276f\u00a0\r\n${'\u2500'.repeat(120)}\r\n  ${LIVE_WORDS}\r\n`
+    // and a session that draws no line around its box: its footer alone says it is up
+    for (const session of [box, box.replaceAll('\u2500'.repeat(120), '')]) {
+      const quoted = await walked({ ...walk, keys: [], parts: [[{ t: 100, text }, { t: 700, text: session }]] })
+      assert.deepEqual([quoted.next, quoted.outcome, quoted.answered], [null, 'live', []], name)
+    }
+  }
+  for (const name of ['conversation-after-warning-2.1.354', 'summary-after-warning-2.1.354']) {
+    const walk = assertRecorded(name)
+    const text = walk.parts[1]!.map((piece) => piece.text).join('')
+    const heading = walk.question === 'conversation' ? 'conversation?' : 'tokens.'
+    const cut = text.lastIndexOf(heading) + heading.length
+    const late = await walked({ ...walk, keys: ['enter'], parts: [walk.parts[0]!, [{ t: 100, text: text.slice(0, cut) }, { t: 3200, text: text.slice(cut) }]] })
+    assert.equal(late.next, 'enter', name)
+  }
+})
+
+test('old chat rule: a trust prompt or a bypass warning that comes while a quote of the question settles, under the channels notice, is left alone as it is without the quote', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  const walk = assertRecorded('conversation-after-warning-2.1.354')
+  const warned = walk.parts[1]!.map((piece) => piece.text).join('')
+  for (const name of ['trust-2.1.355', 'bypass-2.1.355']) {
+    const gate = gateStarts[name]!.parts[0]!.map((piece) => piece.text).join('')
+    // The notice, the question whole (a quote, as it turns out), and 1.5 s later the gate under it.
+    const run = await walked({ ...walk, parts: [walk.parts[0]!, [{ t: 200, text: warned }, { t: 1700, text: `\r\n\r\n\r\n\r\n\r\n${gate}` }]], keys: ['enter'] })
+    assert.deepEqual([run.next, run.outcome, run.answered], [null, 'gate-unrecognised', ['channels']], `${name}: ${run.words}`)
+  }
+})
+
+test('old chat rule: a chat above the question that says "Not logged in", painted again while the question settles, does not make the session after it signed out', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  for (const name of ['conversation-alone-2.1.354', 'summary-alone-2.1.354']) {
+    const walk = assertRecorded(name)
+    const text = walk.parts[0]!.map((piece) => piece.text).join('').replace('Reply with the word ok.', 'Not logged in \u00b7 Please run /login')
+    assert.match(text, /Not logged in/)
+    const { keys, end } = await walkedWhole({ ...walk, parts: [[{ t: 100, text }, { t: 600, text: `\u001b[2J\u001b[H${text}` }], walk.parts[1]!] })
+    assert.deepEqual([keys, end.next, end.outcome], [['enter'], null, 'live'], name)
+  }
+})
+
+test('old chat rule: a frame that comes in two pieces, cut after any of its rows, is judged by what stands once it is whole, a quote with its own footer above it too', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  // A real pty hands a frame over in pieces, so a quote's footer is read before the screen that stands below it.
+  const quoted = oldChatFrames().filter((frame) => /quoted row for row|whole question quoted/.test(frame.name))
+  assert.equal(quoted.length, 8)
+  for (const frame of quoted) {
+    const at = frame.answered[0] === 'channels' ? 1 : 0
+    const { t, text } = frame.start.parts[at]![0]!
+    // from the quote's own rows on: the last marked row above the line of the screen that stands
+    const from = text.lastIndexOf('\u276f', text.lastIndexOf('\u2500'.repeat(120)))
+    const cuts = [...text.matchAll(/\r\r\n/g)].map((m) => m.index + 3).filter((i) => i > from)
+    assert.ok(cuts.length >= 7, `${frame.name}: ${cuts.length} rows`)
+    for (const cut of cuts) {
+      const parts = [...frame.start.parts.slice(0, at), [{ t, text: text.slice(0, cut) }, { t: t + 60, text: text.slice(cut) }]]
+      const run = await walked({ ...frame.start, parts, keys: frame.start.keys.slice(0, at) })
+      const wanted = frame.key ? ['enter', 'waiting'] : [null, frame.outcome]
+      assert.deepEqual([run.next, run.outcome], wanted, `${frame.name}, cut at ${cut}: ${run.words}`)
+    }
+  }
+})
+
+test('recorded: the account question after the warning is left to the owner, and a menu in a session already up is still the session\'s own (helper-check-questions.json, 2.1.354)', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  // The recorded start was answered by hand from there on; the block gives the warning its Enter and stops.
+  const account = await walked(checkStarts.account!, 2)
+  assert.equal((await walked(checkStarts.account!, 1)).next, 'enter')
+  assert.deepEqual([account.next, account.outcome, account.answered, account.words], [null, 'gate-refused:account', ['channels'], ''])
+  const channels = await walkedWhole(checkStarts.channels!)
+  assert.deepEqual([channels.keys, channels.end.next, channels.end.outcome, channels.end.answered], [checkStarts.channels!.keys, null, 'live', ['channels']])
+  // The usage limit menu, "What do you want to do?" with its own "enter to confirm", painted in a session whose live
+  // footer stands in the same frame above it: the session is live, and the menu is the Helper's limit rule's, which
+  // answers it while the session runs. The block sends nothing to it.
+  assert.equal(standing(shownAfter(checkStarts.limit!, 1)), 'question')
+  const limit = await walked(checkStarts.limit!, 1)
+  assert.deepEqual([limit.next, limit.outcome, limit.answered], [null, 'live', []])
+})
+
+test('old chat rule: a word of a live session opens it and the account rule, and nothing else', () => {
+  const proc = (name: string) => code.slice(code.indexOf(`proc ${name} {`), code.indexOf('\n}\n', code.indexOf(`proc ${name} {`)))
+  // hoai_saw_live hands the frame to the account rule or to this one, or it is the live session: it never goes back empty handed.
+  const live = proc('hoai_saw_live')
+  assert.deepEqual([...live.matchAll(/hoai_answer (\S+)/g)].map((m) => m[1]), ['$up', '$old'])
+  assert.match(live, /lassign \[hoai_old_chat [^\n]+\] old state\n/)
+  assert.match(live, /if \{\(\$state eq "yes" \|\| \$state eq "no"\) && !\[regexp "bypass\$\{hoai_gap\}permissions\$\{hoai_gap\}on" \$raw\]\} \{\n\s*hoai_answer \$old "[^"\n]+" "" hoai_old_chat\n/)
+  assert.match(live, /\n\s*set hoai_outcome live$/)
+  assert.match(proc('hoai_old_chat'), /lsearch -exact \{resume conversation\} \[lindex \$read 0\]\] >= 0 \? \$read : \[list "" "" \{\} ""\]/)
+  assert.doesNotMatch(code, /-notransfer/, 'no frame is left in the buffer for the other rules')
+})
+
+test('account flow: "Resume this conversation?" painted 20 s after the warning\'s Enter, past the block\'s own wait, is named conversation in the supervised wait, and gets no key there', async () => {
+  if (!tclBin) return requireExpect()
+  const walk = oldChat['conversation-after-warning-2.1.354']!
+  const [warning, question] = [0, 1].map((i) => walk.parts[i]!.map((piece) => piece.text).join(''))
+  const run = await runFlow({ first: 'paint', paint: warning, steps: [['\\r', question!, 'channels']], lag: 20, termCols: walk.size[0] })
+  assert.deepEqual([run.outcome, run.answered, run.keys, run.pressed, run.why], ['gate-unreadable:conversation', 'channels', ENTER, ['channels'], 'no-live-marker'])
+})
+
+test('old chat questions under a real expect: the recorded starts of 2.1.354 get their Enters, on the warning and on the question, and go live, at 80, 120 and 200 columns', MANY_RUNS, async () => {
+  if (!expectBin) return requireExpect()
+  const names = Object.keys(oldChat).filter((name) => name.includes('2.1.354'))
+  assert.equal(names.length, 10)
+  const runs = await Promise.all(names.map((name) => runBlock(`walk:${name}`, { paints: oldChatPath })))
+  names.forEach((name, i) => {
+    const { question, afterWarning } = oldChat[name]!
+    const gate = question === 'summary' ? 'resume' : 'conversation'
+    assert.deepEqual([runs[i]!.outcome, runs[i]!.answered, runs[i]!.keys], ['live', afterWarning ? `channels ${gate}` : gate, afterWarning ? ENTER + ENTER : ENTER], name)
+  })
+})
+
+test('old chat questions under a real expect: the recorded starts on chats of other ages and sizes get their Enter too, one that takes all of the usage limit as well, and that one gets none once a price is added', MANY_RUNS, async () => {
+  if (!expectBin) return requireExpect()
+  const starts = Object.entries(oldNumbers)
+  for (let i = 0; i < starts.length; i += 8) {
+    const some = starts.slice(i, i + 8)
+    const asked = await Promise.all(some.map(([name]) => runBlock(`walk:${name}`, { paints: oldNumbersPath })))
+    asked.forEach((run, k) => {
+      const [name, { question, afterWarning }] = some[k]!
+      const gate = question === 'summary' ? 'resume' : 'conversation'
+      assert.deepEqual([run.outcome, run.answered, run.keys], ['live', afterWarning ? `channels ${gate}` : gate, afterWarning ? ENTER + ENTER : ENTER], name)
+    })
+  }
+  const { got, wanted } = await underRealExpect(ALL_PRICED, 8)
+  assert.deepEqual(got, wanted)
+})
+
+test('trust and bypass under a real expect: the recorded starts of 2.1.352, 2.1.354 and 2.1.355 get Down, Enter, then Enter on the channels warning, and go live, at 50 to 200 columns', MANY_RUNS, async () => {
+  if (!expectBin) return requireExpect()
+  const starts = Object.entries(gateStarts)
+  assert.equal(starts.length, 22)
+  for (let i = 0; i < starts.length; i += 8) {
+    const some = starts.slice(i, i + 8)
+    const asked = await Promise.all(some.map(([name]) => runBlock(`walk:${name}`, { paints: gateStartsPath })))
+    asked.forEach((run, k) => assert.deepEqual([run.outcome, run.answered, run.keys], ['live', `${some[k]![1].gate} channels`, DOWN_ENTER + ENTER], some[k]![0]))
+  }
+})
+
+/** Frames under a real expect, `together` at a time (each is an expect and a node of its own): the keys each start got
+ *  beside those that were wanted. Any key but the wanted ones, or another end, makes the two differ. */
+async function underRealExpect(frames: Frame[], together: number): Promise<{ got: string[]; wanted: string[] }> {
+  const paints = join(scratchDir('hoai-gate-frames-'), 'frames.json')
+  writeFileSync(paints, JSON.stringify({ starts: Object.fromEntries(frames.map((frame, i) => [`f${i}`, frame.start])) }))
+  const got: string[] = []
+  for (let i = 0; i < frames.length; i += together) {
+    const runs = await Promise.all(frames.slice(i, i + together).map((_, k) => runBlock(`walk:f${i + k}`, { paints })))
+    runs.forEach((run, k) => got.push(`${frames[i + k]!.name}: ${run.keys} ${run.outcome} ${run.answered}`))
+  }
+  return { got, wanted: frames.map((frame) => `${frame.name}: ${ENTER.repeat(frame.answered.length) || NOTHING} ${frame.outcome} ${frame.answered.join(' ')}`) }
+}
+
+for (const [what, some] of [
+  ['the question reworded, its marker elsewhere, or another screen under a quote of it, with nothing before it, gets not one key', (frame: { key: string | null; answered: string[] }) => frame.key === null && frame.answered.length === 0],
+  ['the same after the channels warning, and the trust prompt, the bypass warning and an MCP approval there, get nothing but the warning\'s own Enter', (frame: { key: string | null; answered: string[] }) => frame.key === null && frame.answered.length > 0],
+  ['the question itself, under an old chat that quotes it or says the words of other gates, gets its one Enter and goes live', (frame: { key: string | null }) => frame.key !== null],
+] as const) {
+  test(`old chat rule under a real expect: ${what}`, MANY_RUNS, async () => {
+    if (!expectBin) return requireExpect()
+    const frames = oldChatFrames().filter(some)
+    assert.ok(frames.length >= 15, `${frames.length} frames`)
+    const { got, wanted } = await underRealExpect(frames, 8)
+    assert.deepEqual(got, wanted)
+  })
+}
+
+// -- no key to any other screen --------------------------------------------------------------------------------------
+
+/**
+ * Until 0.92.75 the folder trust, bypass and channels gates were found by a word anywhere on the screen ("safety",
+ * "Bypass", "development channels") and answered by a word of each option, by its number or by the order they are painted
+ * in. So a path that says "safety", or an old chat that says "Bypass", got a Yes for whatever question stood there:
+ * files imported from outside the folder, an API key, "don't ask again" on a command, usage credits. Now they are read
+ * as the old chat questions are, row by row. test/fixtures/hostile-screens.json holds the screens that must get nothing.
+ */
+const HOSTILE = hostileFrames()
+
+for (const frame of HOSTILE) {
+  test(`no key: ${frame.name}`, SLOW, async () => {
+    if (!tclBin) return requireExpect()
+    const { keys, end } = await walkedWhole(frame.start)
+    assert.deepEqual([...keys, end.next, end.outcome, end.answered], [...frame.start.keys, null, frame.outcome, frame.answered], end.words)
+  })
+}
+
+for (const [i, part] of ['first', 'second', 'last'].entries()) {
+  test(`no key under a real expect: the ${part} third of the screens that must get none`, MANY_RUNS, async () => {
+    if (!expectBin) return requireExpect()
+    const third = Math.ceil(HOSTILE.length / 3)
+    const frames = HOSTILE.slice(i * third, (i + 1) * third)
+    assert.ok(frames.length >= 40, `${frames.length} frames`)
+    const { got, wanted } = await underRealExpect(frames, 12)
+    assert.deepEqual(got, wanted)
+  })
+}
+
+test('a start up gate under an old chat that says another gate\'s words, or quotes one row for row, is a screen that was never recorded: no key, and it is named by its own rows', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  // These gates come before any chat is on the screen, so only the screen as recorded, whole, gets a key (ACCTSCREEN8).
+  const starts: [string, Walk, string][] = [
+    ...['bypass-2.1.355', 'trust-2.1.355'].map((name): [string, Walk, string] => [name, gateStarts[name]!, gateStarts[name]!.gate]),
+    ['channels', checkStarts.channels!, 'channels'],
+  ]
+  // The chat that ends in a running session's own footer is that session's: no gate is looked for under it.
+  const chats = chatsAbove().filter((chat) => !/permissions\x1b\[\d+Gon/.test(chat.text))
+  assert.ok(chats.length >= 20, `${chats.length} chats`)
+  for (const [i, chat] of chats.entries()) {
+    const [name, start, gate] = starts[i % starts.length]!
+    const run = await walked({ ...start, parts: [[{ t: 0, text: chat.text }, ...start.parts[0]!]] }, 1)
+    assert.deepEqual([run.next, run.outcome, run.answered], [null, `gate-unreadable:${gate}`, []], `${name} under a chat that ${chat.name}`)
+  }
+})
+
+test('trust and bypass: the Enter goes out only once the whole question reads the same after the Down, its marker on Yes: another screen there, or a Yes in other words, gets none', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  const clear = '\u001b[2J\u001b[H'
+  for (const name of ['bypass-2.1.355', 'trust-2.1.355', 'trust-home-repo-2.1.355']) {
+    const start = gateStarts[name]!
+    const moved = start.parts[1]!.map((piece) => piece.text).join('')
+    const yes = start.gate === 'bypass' ? 'accept' : 'folder'
+    assert.ok(moved.includes(yes), `${name}: the Down paints the Yes row again`)
+    const after = {
+      'an MCP approval in its place, the marker on its second row': clear + drawn({ heading: 'New MCP server found in .mcp.json: made-up', options: ['1. Use this and all future MCP servers in this project', '2. Use this MCP server'], at: 1 }),
+      'usage credits in its place, its rows No and Yes': clear + drawn({ heading: 'Use extra usage?', options: ['No, exit', 'Yes, I accept'], at: 1 }),
+      '"Resume this conversation?" in its place': clear + drawn({ heading: 'Resume this conversation?', options: ['1. Resume', '2. Start a new conversation'], foot: 'enter to confirm \u00b7 esc to resume' }),
+      'the Yes row in other words': moved.replace(yes, `${yes} and buy credits`),
+      'a third row under Yes': moved + '\u001b[1B\r\u001b[5GYes, always',
+      'nothing but a title': '\u001b]0;Claude Code\u0007',
+    }
+    for (const [what, text] of Object.entries(after)) {
+      const run = await walked({ ...start, keys: ['down'], parts: [start.parts[0]!, [{ t: 30, text }]] }, 2)
+      assert.deepEqual([run.next, run.outcome, run.answered], [null, `gate-selection-stuck:${start.gate}`, [start.gate]], `${name}: ${what}: ${run.words}`)
+    }
+    // The question was a quote in an old chat, whose session comes up only after the Down: that session is live.
+    const session = `\r\n\r\n\r\n\r\n\r\n\r\n${'\u2500'.repeat(120)}\r\n\u276f\u00a0\r\n${'\u2500'.repeat(120)}\r\n  ${LIVE_WORDS}\r\n`
+    const quoted = await walked({ ...start, keys: ['down'], parts: [start.parts[0]!, [{ t: 2500, text: session }]] }, 2)
+    assert.deepEqual([quoted.next, quoted.outcome], [null, 'live'], `${name}: ${quoted.words}`)
+  }
+})
+
+test('trust and bypass: a marker painted on "No, exit" again after every Down gets four Downs and no Enter', SLOW, async () => {
+  if (!tclBin) return requireExpect()
+  for (const name of ['bypass-2.1.355', 'trust-2.1.355']) {
+    const start = gateStarts[name]!
+    const again = [{ t: 30, text: `\u001b[2J\u001b[H${start.parts[0]!.map((piece) => piece.text).join('')}` }]
+    const walk = { ...start, keys: ['down', 'down', 'down', 'down'], parts: [start.parts[0]!, again, again, again, again] }
+    for (let n = 1; n <= 4; n++) assert.equal((await walked(walk, n)).next, 'down', `${name}: Down ${n}`)
+    const end = await walked(walk, 5)
+    assert.deepEqual([end.next, end.outcome, end.answered], [null, `gate-selection-stuck:${start.gate}`, [start.gate]], `${name}: ${end.words}`)
+  }
 })
