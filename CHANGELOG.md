@@ -2,17 +2,45 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.92.77
+## 0.92.76
 
-Use `/new` in your main chat to start a fresh Claude Code session on the same account or provider. The agent keeps your files and the previous transcript. Only the owner can reset the session. A local command file called `new.md` cannot replace it. If an older launcher is running, restart hoai and send `/new` again. Without the hoai launcher, even in tmux, the agent keeps the current session open and explains how to reset it locally.
+After a computer or agent restart, the agent can open its own browser again. It used to see only the browser status tool in its first message after the restart, so it was told to open the browser but had no tool to do it. The open tool now appears in the agent's next live message, without a status call or a wait.
 
-Each `/new` is decided once. The decision is saved before you are told, so a refused request never runs later and nobody is refused twice for one message. When the agent does not find your chat in its list, it reads the list again before it decides. The same holds for a guest whose `/login` or `/compact` is refused.
+When someone you share the agent with uses their own browser, their tool list no longer stays with the agent for your next message. It is taken back the moment their turn ends. A tool list that did not change is no longer announced again. If you stopped the browser before a restart, the agent's one try to open it is refused, and from then on its status says you stopped it instead of telling it to open the browser.
 
-While the fresh session starts, the agent answers whatever you send with one line: "Starting a fresh session. Send that again in a moment." That goes for a message, an edit, a tap on a button, an answer to a question card, a spoken question, and a mission you start or resume. Neither session gets it and nothing is kept for later, so send it again once the new session is up. A tool you allow in that time is not run. Stop still works, and so does pausing or closing a mission. In a meeting or a group, the agent does not answer what another agent says to the room. The line goes out only once the `/new` is accepted. One that is too old, or that the agent still has to look up, holds up nothing in your other chats. Another session of the same agent that is open on the computer leaves the chat to the fresh one. If the fresh session does not start within a few minutes, the agent calls the restart off and says that the current session continues. If such a note cannot be sent, the agent tries again until you have it. A `/new` that reaches the agent too late to run is answered too.
+Browser shim from BGOS `f275ace39cbf81ac016db55f4ac7a7b881709f29` (SHA-256 `62cf7eb413942922b80e2fc22b8db7de5b924d0d9a0d5ab86c9884567920bf6c`). The copy is the same bytes as BGOS again, so the ahead patch is gone.
 
-What the agent's connection dealt with itself is remembered across a restart. A `/status` or `/login` that ran does not run again, and a sign-in code that was used or withheld is neither shown to the agent nor answered a second time. A question is no longer taken as answered because the connection wrote something of its own after it, such as the reply to `/new` or `/status`. The question comes back to the agent.
+## 0.92.73
 
-Private threads and By the way questions now use the same local provider connection and model as the main session. The provider key stays in the launcher. Groups and shared conversations still have no access to that connection.
+An agent that is never idle now still loads its plugin update. An update that has waited 6 hours (2 hours between 01:00 and 06:00 on that computer) restarts the agent between turns, never in the middle of one, and messages that arrive meanwhile are delivered after it.
+
+An update that has waited past its deadline is now more careful about the moment it restarts an agent. A turn that is still running a long command is never cut, however long it has been quiet. A message that arrives, or a turn that starts, while the update is getting ready now holds it, and so does a Restart someone asked for meanwhile.
+
+On a computer where the Helper keeps agents running, an update restart at the deadline now follows the same steps as the agent's own update: one agent at a time, the first one tries the new version before the others, a version that failed on this computer is never used again, and a version that does not work goes back to the one before by itself. An agent that does not answer within two minutes of such a restart holds the new version back on that computer for a day, then it is tried again; if it does not answer the second time either, the version is held there for good. An agent whose new version starts working meanwhile lets the others follow at once. An update restart no longer uses up the time the Helper needs to restart an agent that stopped answering. An agent on an older version that may still have a question open waits ten quiet minutes, as before.
+
+Pressing Restart for an agent right after an update restart that did not work now restarts it. The app used to say the agent had just been restarted.
+
+## 0.92.72
+
+After a usage limit, an agent now carries on by itself once the Claude login on its computer changes. It used to sit idle at its prompt until its owner wrote again. About half a minute after the new login, the agent gets one card, once for that login, from the connector that holds its channel. No window is touched, and nothing of the login leaves the agent's own state folder except a one way name.
+
+A prompt the usage limit refused now ends as a turn, so other cards no longer wait five minutes behind it.
+
+The weekly Helper check has a case for the wake after a login change.
+
+## 0.92.71
+
+Moving an agent to a saved Claude account works again. On most computers the Helper did not recognise the agents beside it, so the app said "The account change failed" for every agent. The Helper writes the server's address in a short form and an agent writes it in a longer one, and the two were compared letter by letter. They are now compared by the server they name. An agent that belongs to another server is still never touched.
+
+"Switch now" no longer waits for good on an idle agent. The Helper waited for ten quiet minutes, and the agent's own regular checks with the server kept breaking them. It now switches once the agent has finished its turn and has been quiet for half a minute. A running job, a message still to be answered and an open question still hold it.
+
+On a Mac and on Linux, an agent moved to a saved account now starts again by itself. Claude Code asks there "This session belongs to another account", started as "another account", and HOAI knew that question only with the old login's name in it, so the agent stayed off. HOAI answers it the same way as before, and only for the login the agent was moved to.
+
+When a move does not work out, the agent goes back to its earlier account at once. It could stay off for up to half an hour before.
+
+When Claude Code copies a conversation during a move to a saved account, the Helper now recognises the copy and reports the agent back online. The agent keeps using the chosen account the next time it starts.
+
+If Claude restarts on the same saved login while at its limit, you can still choose Auto or Switch at limit without waiting for another refusal. The Helper checks that the agent is idle and that the limit belongs to that login. If the launch time is missing or unreadable, the Helper leaves the agent running.
 
 ## 0.92.70
 
