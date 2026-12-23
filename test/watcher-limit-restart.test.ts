@@ -23,8 +23,9 @@ import assert from 'node:assert/strict'
 
 import { agentServiceNamesFor, buildLaunchRecipe } from '../lib/agent-inventory.mjs'
 import { limitNoticeText, parseLimitNotice } from '../lib/limit-screen.mjs'
-import { loginTokenOf } from '../lib/limit-wake.ts'
-import { LIMIT_NOTICE_FILE_NAME, LIMIT_WATCH_FILE_NAME, limitFreeObservation, runLimitPass } from '../lib/watcher-limit.mjs'
+import { loginTokenOf, nextLimitWake } from '../lib/limit-wake.ts'
+import { oweWakeAfterRelaunch, parseLimitWakeRecord } from '../lib/limit-wake-record.mjs'
+import { LIMIT_NOTICE_FILE_NAME, LIMIT_WATCH_FILE_NAME, freeLimitFor, limitFreeObservation, runLimitPass } from '../lib/watcher-limit.mjs'
 import { listAgents } from '../lib/agent-inventory.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { seatToken } from './helpers/claude-auth-status.ts'
@@ -254,6 +255,116 @@ test('a session that is working is never restarted: a real turn since the limit,
   assert.equal(w.restarts.length, 0)
 })
 
+/** What the agent's daemon publishes about its session, fresh now (lib/agent-state.ts). */
+function daemonSays(w: World, id: string, over: Record<string, unknown> = {}) {
+  w.fs.writeFile(
+    `${HOME}/.bgos-plugin-state/${id}/agent-state.json`,
+    JSON.stringify({
+      schemaVersion: 1, assistantId: id, pid: 4242, claudePid: null, runningVersion: '0.92.76', pendingRestartVersion: null,
+      turnInFlight: false, pendingMessages: 0, pendingPermissions: 0, activeOperations: 0, lastActivityAt: null, sessionId: sidOf(id),
+      updatedAt: iso(w.now()), turnSignal: 'hooks', ...over,
+    }),
+  )
+}
+const prompt = (atMs: number) => JSON.stringify({ type: 'user', timestamp: iso(atMs), message: { role: 'user', content: 'x' } })
+const rowOf = (w: World, id: string) => listAgents({ home: HOME, env: {}, platform: 'linux', fs: w.fs, pidAlive: w.ctx.pidAlive, execSync: w.ctx.execSync, now: w.now(), uid: 501 }).find((a: any) => a.assistantId === id)!
+
+test('a turn that writes nothing for minutes is a session at work: while its daemon says a turn runs the sweep does not restart it', async () => {
+  const w = world(['912'], { screen: () => limitScreen('week-resumed') })
+  await w.pass()
+  w.set(w.now() + 4 * MIN)
+  const promptAt = w.now()
+  write(w.fs, '912', promptAt, prompt(promptAt))
+  for (const thinking of [2 * MIN + 10_000, 6 * MIN, 25 * MIN]) {
+    w.set(promptAt + thinking)
+    daemonSays(w, '912', { turnInFlight: true, lastActivityAt: iso(promptAt) })
+    assert.equal((await w.pass())['912'].outcome, 'restart_due', `${thinking} ms`)
+  }
+  assert.equal(w.restarts.length, 0)
+  // The turn ended with no answer: the session is idle, and still on its limit.
+  daemonSays(w, '912', { turnInFlight: false, lastActivityAt: iso(promptAt) })
+  assert.equal((await w.pass())['912'].outcome, 'restarted')
+})
+
+test('a check up does not restart an agent whose turn is running either', async () => {
+  const w = world(['912'], { screen: () => limitScreen('week-resumed') })
+  const promptAt = w.now()
+  write(w.fs, '912', promptAt, prompt(promptAt))
+  w.set(promptAt + 2 * MIN + 10_000)
+  daemonSays(w, '912', { turnInFlight: true, lastActivityAt: iso(promptAt) })
+  assert.equal((await freeLimitFor(rowOf(w, '912'), w.ctx, { asked: true })).outcome, 'restart_due')
+  assert.equal(w.restarts.length, 0)
+  daemonSays(w, '912', { turnInFlight: false })
+  assert.equal((await freeLimitFor(rowOf(w, '912'), w.ctx, { asked: true })).outcome, 'restarted')
+})
+
+test('a daemon that cannot say whether a turn runs vouches for nothing: a silent prompt then gets the five minutes the daemon itself gives one', async () => {
+  for (const [name, state] of [['no state', null], ['no turn signal', { turnSignal: 'none' }], ['a state not written for minutes', { updatedAt: iso(LIMIT_AT) }]] as const) {
+    const w = world(['912'], { screen: () => limitScreen('week-resumed') })
+    await w.pass()
+    w.set(w.now() + 4 * MIN)
+    const promptAt = w.now()
+    write(w.fs, '912', promptAt, prompt(promptAt))
+    w.set(promptAt + 2 * MIN + 10_000)
+    if (state) daemonSays(w, '912', state)
+    assert.equal((await w.pass())['912'].outcome, 'restart_due', name)
+    w.set(promptAt + 5 * MIN)
+    if (state) daemonSays(w, '912', state)
+    assert.equal((await w.pass())['912'].outcome, 'restarted', name)
+  }
+})
+
+test('a turn flag nothing has backed for two hours does not keep a stopped agent down for good', async () => {
+  const w = world(['912'], { screen: () => limitScreen('week-resumed') })
+  const look = async (atMs: number, lastActivityAt: number) => {
+    w.set(atMs)
+    daemonSays(w, '912', { turnInFlight: true, lastActivityAt: iso(lastActivityAt) })
+    return (await w.pass())['912'].outcome
+  }
+  await look(w.now(), LIMIT_AT)
+  assert.equal(await look(LIMIT_AT + 2 * HOUR - MIN, LIMIT_AT), 'restart_due')
+  // A helper agent of it still works: its tools move the daemon's activity time, not the session's transcript.
+  assert.equal(await look(LIMIT_AT + 3 * HOUR, LIMIT_AT + 2.5 * HOUR), 'restart_due')
+  assert.equal(await look(LIMIT_AT + 4.5 * HOUR, LIMIT_AT + 2.5 * HOUR), 'restarted')
+})
+
+test('the screen cannot be read after the Enter: the queued messages may be running, so the agent is restarted only once it is quiet', async () => {
+  const w = world(['912'], { screen: (_id, entered) => (entered ? { code: 1 } : limitScreen('week-picker-near')) })
+  let working = true
+  w.onSleep.push((nowMs) => {
+    if (!w.entered['912'] || !working) return
+    write(w.fs, '912', nowMs, prompt(nowMs))
+    daemonSays(w, '912', { turnInFlight: true, lastActivityAt: iso(nowMs) })
+  })
+  const out = (await w.pass())['912']
+  assert.equal(out.outcome, 'restart_due')
+  assert.equal(typeof out.pressedAtMs, 'number', 'the report still says an Enter went out')
+  assert.deepEqual([w.entered['912'], w.restarts.length], [1, 0])
+  assert.equal(w.notice('912'), null, 'the owner is not asked to do anything while the watcher still will')
+  working = false
+  w.set(w.now() + 75_000)
+  daemonSays(w, '912')
+  assert.equal((await w.pass())['912'].outcome, 'restart_due', 'written a moment ago')
+  w.set(w.now() + 2 * MIN)
+  daemonSays(w, '912')
+  assert.equal((await w.pass())['912'].outcome, 'restarted')
+  assert.deepEqual([w.entered['912'], w.restarts.length], [1, 1], 'one Enter, one restart')
+})
+
+test('a refusal seen after the Enter\'s own look: a turn that began since is not ended by the restart, which waits for it', async () => {
+  const w = world(['912'], { screen: (_id, entered) => limitScreen(entered ? 'week-resumed' : 'week-picker-far') })
+  assert.equal((await w.pass())['912'].outcome, 'closed')
+  const refusedAt = w.now() + MIN
+  write(w.fs, '912', refusedAt, limitRecord(refusedAt))
+  write(w.fs, '912', refusedAt + MIN, prompt(refusedAt + MIN))
+  w.set(refusedAt + 4 * MIN)
+  daemonSays(w, '912', { turnInFlight: true, lastActivityAt: iso(refusedAt + MIN) })
+  assert.equal((await w.pass())['912'].outcome, 'restart_due')
+  assert.equal(w.restarts.length, 0)
+  daemonSays(w, '912')
+  assert.equal((await w.pass())['912'].outcome, 'restarted')
+})
+
 test('an agent somebody restarted a moment ago is starting: it gets the same few minutes again, never a second restart on top', async () => {
   for (const stamp of ['lastRestartAt', 'lastUpdateRestartAt']) {
     const w = world(['912'], { screen: () => limitScreen('week-resumed') })
@@ -354,6 +465,98 @@ test('the daemon\'s record is no proof on the same login, for another stop, or w
     assert.equal((await w.pass())['912'].outcome, 'limited', name)
     assert.equal(w.restarts.length, 0, name)
   }
+})
+
+// -- the new login is at its limit too -----------------------------------------------------------------------
+
+const RESETS_B = RESETS_AT + 26 * HOUR
+
+/**
+ * Ninety minutes (past the last retry's half hour, many looks past the grace) of one agent whose new login (B) is at its limit as well: `session` is what a restarted session
+ * writes. The daemon's side is the real rule (nextLimitWake) on the real record, looked at every 25 s, and the
+ * restart owes the wake as the real one does (oweWakeAfterRelaunch). `known`: the Helper's reads say B was the
+ * login at B's limit; without it they differ around it, so it only has the daemon's record to go by.
+ */
+async function aWhileOnB(o: Parameters<typeof world>[1], known: boolean, session: (atMs: number) => string[]) {
+  const file = `${dir('912')}/limit-wake/limit-wake.json`
+  let limitAtMs = LIMIT_AT
+  const w = world(['912'], {
+    ...o,
+    restart: (id, at, fs) => {
+      oweWakeAfterRelaunch({ stateDir: dir(id) }, fs)
+      fs.touch(file, at)
+      limitAtMs = at + 5_000
+      write(fs, id, limitAtMs, ...session(limitAtMs))
+      return { ok: true, back: false, refused: { resetsAtMs: RESETS_B } }
+    },
+  })
+  if (known) w.ctx.readAccount.before = (_input: unknown, atMs: number) => ({ readAt: atMs - 30_000, account: seatToken(atMs - 30_000 >= SWAP_AT ? 'B' : 'A') })
+  w.fs.writeFile(`${HOME}/.claude.json`, account(2))
+  daemonSaw(w, '912', 1, LIMIT_AT + 20_000)
+  const start = w.now()
+  for (let at = 0; at <= 90 * MIN; at += 25_000) {
+    // A pass that waited on its Enter moved the clock already.
+    w.set(Math.max(w.now(), start + at))
+    if (w.now() > limitAtMs) {
+      const record = parseLimitWakeRecord(w.fs.readFile(file))
+      const next = nextLimitWake({ record, held: { atMs: limitAtMs }, loginNow: loginTokenOf(account(2)), loginBefore: null, promptAtMs: null })
+      if (JSON.stringify(next.record) !== JSON.stringify(record)) {
+        w.fs.writeFile(file, JSON.stringify(next.record))
+        w.fs.touch(file, w.now())
+      }
+    }
+    if (at % 75_000 === 0) await w.pass()
+  }
+  return w
+}
+
+const LIMITED_SCREENS: Array<[string, Parameters<typeof world>[1]]> = [
+  ['choices up, not safe to press', { screen: pointerMoved }],
+  ['no tmux', { over: { tmuxPath: null } }],
+  ['the automatic continue', { screen: () => limitScreen('five-auto') }],
+]
+
+test('the new login is at its limit too: the agent is restarted once, never again on that proof, however often it is refused', async () => {
+  for (const [name, o] of LIMITED_SCREENS) {
+    for (const known of [true, false]) {
+      const w = await aWhileOnB(o, known, (atMs) => [limitRecord(atMs, RESETS_B)])
+      assert.equal(w.restarts.length, 1, `${name}, login at the limit ${known ? 'known' : 'not known'}`)
+      assert.equal((await w.pass())['912'].outcome, 'limited', name)
+    }
+  }
+})
+
+test('the restarted session answers once and is then refused: the Helper read the same login at that limit and now, so the daemon\'s older record is no proof against it', async () => {
+  for (const [name, o] of LIMITED_SCREENS) {
+    const w = await aWhileOnB(o, true, (atMs) => [turn(atMs - 1000), limitRecord(atMs, RESETS_B)])
+    assert.equal(w.restarts.length, 1, name)
+  }
+})
+
+test('a restart after an Enter, refused much later with the very same reset: that was the new session, so it is not restarted for it again', async () => {
+  const w = world(['912'], { screen: () => limitScreen('week-picker-near'), restart: () => ({ ok: true, back: false, message: 'agent_deaf_after_restart' }) })
+  assert.equal((await w.pass())['912'].outcome, 'restart_failed')
+  const refusedAt = w.now() + 10 * MIN
+  write(w.fs, '912', refusedAt, limitRecord(refusedAt))
+  // The Helper was down meanwhile: its next look is past the half hour of a second try.
+  w.set(refusedAt + 40 * MIN)
+  assert.equal((await w.pass())['912'].outcome, 'limited')
+  assert.deepEqual([w.entered['912'], w.restarts.length], [1, 1])
+})
+
+test('once it really worked on the new login, a later limit and another login are a new case: it is restarted for that one', async () => {
+  const w = world(['912'], { screen: pointerMoved })
+  let login = 'B'
+  w.ctx.readAccount = Object.assign(() => ({ ok: true, token: seatToken(login), readAt: w.now() }), { before: (_input: unknown, atMs: number) => ({ readAt: atMs - MIN, account: seatToken('B') }) })
+  assert.equal((await w.pass())['912'].outcome, 'restarted')
+  const limitB = w.now() + 3 * HOUR
+  write(w.fs, '912', limitB, limitRecord(limitB, RESETS_B))
+  w.set(limitB + MIN)
+  assert.equal((await w.pass())['912'].outcome, 'limited')
+  login = 'C'
+  w.set(w.now() + 10 * MIN)
+  assert.equal((await w.pass())['912'].outcome, 'restarted')
+  assert.equal(w.restarts.length, 2)
 })
 
 test('no proof of another login, no restart: the same account, and a reset that passed, keep the old rules', async () => {
