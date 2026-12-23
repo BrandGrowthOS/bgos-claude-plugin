@@ -3,9 +3,10 @@
  *
  * Every run is a THROWAWAY one: a new folder with its own home, Claude config folder, project and temp
  * folder, and an environment made up from nothing (cleanEnv), so no key, token, login or setting of the
- * person running the check can reach it. Nothing here signs in, answers an account screen or reads a
- * credential. The only key ever sent is ONE Enter, and only on a screen the start up gate block itself names
- * the first run theme picker (the caller's screen check, see runSteps), to see the login method screen behind it.
+ * person running the check can reach it. Nothing here signs in or reads a credential. A start with no login gets ONE
+ * Enter at most, and only on a screen the start up gate block itself names the first run theme picker (the caller's
+ * screen check, see runSteps), to see the login method screen behind it. A start with a login the check made up
+ * (scripts/helper-check-questions.mjs) gets the keys the Helper's own rules name for it, one at a time (runWalk).
  *
  * Only a program this check started is ever read, pressed or stopped, and only while it still is that
  * program: before every read, key and stop it is asked for again (runSteps). One that is gone is reported as
@@ -41,12 +42,28 @@ const QUIET_MS = 2_500
 const PAINT_MAX_MS = 60_000
 /** A print turn on a signed out folder ends in seconds; this only bounds a hang. */
 const PRINT_TIMEOUT_MS = 120_000
+/** How long a key may draw nothing before the start is looked at as it stands. */
+const KEY_MAX_MS = 15_000
+/** More keys than any start asks for: the channels warning, the account question and its copy take six. */
+const MAX_KEYS = 16
+/** How often in a row the screen may change between a read and its key. */
+const MAX_CHANGES = 20
+/** The terminal a start is painted in unless it asks for another: columns, rows. */
+const TERMINAL = Object.freeze([120, 45])
+/** The keys a start up question is answered with, as a terminal sends them; the numbers 1 to 9 are sent as they are. */
+const KEYS = new Map([['enter', '\r'], ['up', '\x1b[A'], ['down', '\x1b[B']])
+const keyBytes = (key) => KEYS.get(key) ?? (/^[1-9]$/.test(key) ? key : null)
 /** The gate block's Tcl on a few screens ends in a second; this only bounds a hang. */
 const TCL_TIMEOUT_MS = 60_000
 /** The keeper answers "check" in well under a second; past this it counts as gone. */
 const KEEPER_ANSWER_MS = 20_000
 /** How long a stopped program gets to end, before the stop is made sure of (SIGKILL) and then said to have failed. */
 const STOP_WAIT_MS = 5_000
+/** The longest one start is walked, keys and waits and all. A start and its keys take well under a minute. Even if
+ *  every walk of a run (six at most) never came to rest, they would end here in nine minutes, leaving the rest of the
+ *  run its time inside the 900 s the weekly run is given: its line says so, instead of the run being ended from
+ *  outside with none. */
+const WALK_MAX_MS = 90_000
 
 /** How processes are started and signalled: the real ones unless a test passes its own. */
 const REAL_SYS = { spawn, spawnSync, kill: (pid, sig) => process.kill(pid, sig) }
@@ -182,6 +199,9 @@ export function cleanEnv({ t, claudeDir, platform = process.platform, from = pro
   env.DISABLE_TELEMETRY = '1'
   env.DISABLE_ERROR_REPORTING = '1'
   env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
+  // Claude Code fetches its own plugin shop at a start past its first run, with git over ssh as well: no proxy sees
+  // that one, and the switch above does not stop it.
+  env.CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL = '1'
   return env
 }
 
@@ -291,6 +311,7 @@ export async function printTurn({ command, args, t, env }) {
 
 /** What Claude's API answers, measured: an expired login, and a used up five hour limit (with its reset time). */
 function standInAnswer(kind, nowMs) {
+  if (kind === 'answer') return { status: 200, headers: {}, body: null, resetsAtMs: null }
   if (kind === 'expired') {
     return { status: 401, headers: {}, body: { type: 'error', error: { type: 'authentication_error', message: 'OAuth token has expired. Please obtain a new token or refresh your existing token.' } }, resetsAtMs: null }
   }
@@ -311,6 +332,22 @@ function standInAnswer(kind, nowMs) {
   }
 }
 
+/** An answer as Claude's API gives one, whole or as the events of a stream: `text`, in a chat `tokens` long. */
+function messageAnswer({ id, model, stream, text, tokens }) {
+  const usage = { input_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: tokens, output_tokens: 1 }
+  const message = { id, type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage }
+  if (!stream) return { type: 'application/json', body: JSON.stringify({ ...message, content: [{ type: 'text', text }], stop_reason: 'end_turn' }) }
+  const events = [
+    { type: 'message_start', message },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage },
+    { type: 'message_stop' },
+  ]
+  return { type: 'text/event-stream', body: events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('') }
+}
+
 /** Listen on this computer only, on a port the system picks; the address it really listens on, as a URL. */
 function listenLocal(server) {
   return new Promise((resolvePromise, reject) => {
@@ -323,26 +360,49 @@ function listenLocal(server) {
 }
 
 /**
- * A stand in for Claude's API, on this computer only, for one print turn with a login the check made up: every
- * request for a model's answer gets what Claude's API answers an expired login (`kind` 'expired') or a used up
- * five hour limit ('limit'); anything else gets 404. And a proxy that refuses every connection it is asked for,
- * so whatever Claude Code would send elsewhere with that login does not leave this computer through it. Both
- * keep what they were asked (method and path; host and port), never what was sent.
- * @param {'expired' | 'limit'} kind
- * @returns {Promise<{ url: string, proxy: string, asked: string[], refused: string[], resetsAtMs: number | null, close: () => Promise<void> }>}
+ * A stand in for Claude's API, on this computer only, for turns with a login the check made up: every request for a
+ * model's answer gets what Claude's API answers an expired login (`kind` 'expired') or a used up five hour limit
+ * ('limit'), or a plain answer ('answer': the words and the length of the chat that `answer` gives for the request);
+ * anything else gets 404. And a proxy that refuses every connection it is asked for, so whatever Claude Code would
+ * send elsewhere with that login does not leave this computer through it. Both keep what they were asked (method and
+ * path; host and port) and which models were asked for a plain answer, never what was sent.
+ * @param {'expired' | 'limit' | 'answer'} kind
+ * @param {{ now?: () => number, answer?: (request: any) => { text: string, tokens: number } }} [how]
+ * @returns {Promise<{ url: string, proxy: string, asked: string[], models: string[], refused: string[], resetsAtMs: number | null, close: () => Promise<void> }>}
  */
-export async function standIn(kind, { now = Date.now } = {}) {
+export async function standIn(kind, { now = Date.now, answer: say = () => ({ text: 'ok', tokens: 1 }) } = {}) {
   const answer = standInAnswer(kind, now())
   const asked = []
+  const models = []
   const refused = []
   const api = createServer((req, res) => {
     const path = String(req.url ?? '').split('?')[0]
     asked.push(`${req.method} ${path}`)
-    req.resume()
+    const reply = (status, headers, type, body) => {
+      res.writeHead(status, { ...headers, 'content-type': type, 'content-length': Buffer.byteLength(body) })
+      res.end(body)
+    }
+    const error = (type, message) => JSON.stringify({ type: 'error', error: { type, message } })
     const hit = req.method === 'POST' && path === '/v1/messages'
-    const body = JSON.stringify(hit ? answer.body : { type: 'error', error: { type: 'not_found_error', message: 'not here' } })
-    res.writeHead(hit ? answer.status : 404, { ...(hit ? answer.headers : {}), 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) })
-    res.end(body)
+    if (!hit || kind !== 'answer') {
+      req.resume()
+      if (hit) reply(answer.status, answer.headers, 'application/json', JSON.stringify(answer.body))
+      else reply(404, {}, 'application/json', error('not_found_error', 'not here'))
+      return
+    }
+    const sent = []
+    req.on('data', (d) => sent.push(d))
+    req.on('end', () => {
+      try {
+        const request = JSON.parse(Buffer.concat(sent).toString('utf8'))
+        const model = String(request.model)
+        const { type, body } = messageAnswer({ id: `msg_made_up_${asked.length}`, model, stream: request.stream === true, ...say(request) })
+        models.push(model)
+        reply(200, {}, type, body)
+      } catch {
+        reply(400, {}, 'application/json', error('invalid_request_error', 'not a request the stand in knows'))
+      }
+    })
   })
   const proxy = createServer((req, res) => {
     refused.push(String(req.headers.host ?? req.url ?? ''))
@@ -369,6 +429,7 @@ export async function standIn(kind, { now = Date.now } = {}) {
     url,
     proxy: proxyUrl,
     asked,
+    models,
     refused,
     resetsAtMs: answer.resetsAtMs,
     close() {
@@ -396,11 +457,11 @@ function shq(s) {
   return `'${String(s).replace(/'/g, "'\\''")}'`
 }
 
-/** The `script` argv that runs claude in a 120 by 45 terminal (util-linux on Linux, BSD on macOS). */
-export function scriptArgv({ platform, claude, args }) {
-  const size = 'stty cols 120 rows 45 2>/dev/null'
-  if (platform === 'darwin') return ['script', '-q', '/dev/null', 'sh', '-c', `${size}; exec "$0" "$@"`, claude, ...args]
-  return ['script', '-qfec', `${size}; exec ${[claude, ...args].map(shq).join(' ')}`, '/dev/null']
+/** The `script` argv that runs claude in a terminal of `size`, columns and rows (util-linux on Linux, BSD on macOS). */
+export function scriptArgv({ platform, claude, args, size = TERMINAL }) {
+  const stty = `stty cols ${size[0]} rows ${size[1]} 2>/dev/null`
+  if (platform === 'darwin') return ['script', '-q', '/dev/null', 'sh', '-c', `${stty}; exec "$0" "$@"`, claude, ...args]
+  return ['script', '-qfec', `${stty}; exec ${[claude, ...args].map(shq).join(' ')}`, '/dev/null']
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -438,6 +499,12 @@ class Gone extends Error {
   }
 }
 
+/** Asked before every read, key and stop: throws once `proc` is no longer the program this check started. */
+const stillOurs = (proc) => async () => {
+  const who = await proc.who()
+  if (who?.state !== 'ours') throw new Gone(who)
+}
+
 /**
  * Walk a paint's steps on ONE started program `proc`, and return one screen per 'read', 'by:N' or 'after:N'
  * step and why it stopped early (null when every step ran).
@@ -464,10 +531,7 @@ export async function runSteps({ steps, approve, proc, stopWaitMs = STOP_WAIT_MS
   let stop = null
   let timeline = null
   let left = null
-  const guard = async () => {
-    const who = await proc.who()
-    if (who?.state !== 'ours') throw new Gone(who)
-  }
+  const guard = stillOurs(proc)
   try {
     for (const step of steps) {
       await guard()
@@ -508,6 +572,75 @@ export async function runSteps({ steps, approve, proc, stopWaitMs = STOP_WAIT_MS
     }
   }
   return { screens, stop, started: proc.started ?? null, timeline, left }
+}
+
+/**
+ * Let a caller answer ONE started program, key by key: read the screen, give `next` all the program wrote so far (one
+ * part before the first key and one after each, proc.parts) and the keys sent, send the key it names, and again until
+ * it names none. It may ask to wait for more first (`waitMs`, counted from the last key, or from the start). A key
+ * goes only to the program this check started, only while it is still that program, and only on the screen just read:
+ * one that changed meanwhile is read again. The walk ends by itself after `maxMs` (WALK_MAX_MS) and says so. At the
+ * end the program is stopped, as in runSteps.
+ * @param {{ proc: any, maxKeys?: number, stopWaitMs?: number, maxMs?: number, now?: () => number,
+ *   next: (parts: { t: number, text: string }[][], keys: string[]) => Promise<{ next: string | null, waitMs?: number }> }} p
+ * @returns {Promise<{ keys: string[], parts: { t: number, text: string }[][], said: any, stop: string | null,
+ *   started: { pid: number, start: string } | null, left: string | null }>} `said`: what `next` said last; `stop`: why
+ *   the walk ended early, or null
+ */
+export async function runWalk({ proc, next, maxKeys = MAX_KEYS, stopWaitMs = STOP_WAIT_MS, maxMs = WALK_MAX_MS, now = Date.now }) {
+  const until = now() + maxMs
+  const keys = []
+  let parts = []
+  let said = null
+  let stop = null
+  let left = null
+  let changes = 0
+  // The first screen must have words. Later the marker alone may move, or a key may draw nothing at all.
+  let how = {}
+  const guard = stillOurs(proc)
+  try {
+    while (stop === null) {
+      // A start that keeps painting, with no key to send, would be read on for ever: the walk has an end of its own.
+      if (now() >= until) {
+        stop = `the start had not come to rest after ${Math.round(maxMs / 1000)} s`
+        break
+      }
+      await guard()
+      const read = await proc.read(guard, how)
+      how = { words: false, maxMs: KEY_MAX_MS }
+      parts = proc.parts()
+      said = await next(parts, keys)
+      if (!said.next) {
+        if (await proc.more(said.waitMs ?? 0, guard)) continue
+        break
+      }
+      if (keys.length >= maxKeys) {
+        stop = `there was still a key to send after ${maxKeys} of them`
+        break
+      }
+      await guard()
+      const sent = await proc.press(read, said.next)
+      if (sent?.sent) {
+        keys.push(said.next)
+        changes = 0
+      } else if (!sent?.changed || ++changes >= MAX_CHANGES) {
+        stop = `no key was sent: ${sent?.why ?? 'no answer'}`
+      }
+    }
+  } catch (error) {
+    // The program went, or the caller or a key could not go on: either ends the walk, and the caller still learns
+    // what was painted and whether the program was left running.
+    stop = error instanceof Gone ? error.message : `the check could not go on: ${String(error?.message ?? error)}`
+  } finally {
+    try {
+      // All that was painted, also after the last read, before the stop paints anything more.
+      parts = proc.parts()
+      left = await endIt(proc, stopWaitMs)
+    } finally {
+      await proc.close?.()
+    }
+  }
+  return { keys, parts, said, stop, started: proc.started ?? null, left }
 }
 
 /**
@@ -555,11 +688,21 @@ export async function paint(p) {
 }
 
 /**
- * macOS and Linux: claude under `script`, this check's own child. `sys` is how processes are started and
- * signalled (the real ones unless a test passes its own).
+ * Start claude with `args` in the throwaway `t` and let `next` answer it (runWalk). macOS and Linux only: on Windows
+ * the check paints nothing.
+ * @param {{ platform: string, command: string, args: string[], t: any, env: Record<string, string>, size?: readonly number[],
+ *   next: (parts: { t: number, text: string }[][], keys: string[]) => Promise<{ next: string | null, waitMs?: number }> }} p
  */
-export function posixProc({ platform, command, args, t, env, sys = REAL_SYS, quietMs = QUIET_MS, stopWaitMs = STOP_WAIT_MS }) {
-  const argv = scriptArgv({ platform, claude: command, args })
+export async function walk(p) {
+  return runWalk({ next: p.next, proc: posixProc(p) })
+}
+
+/**
+ * macOS and Linux: claude under `script`, this check's own child, in a terminal of `size`. `sys` is how processes are
+ * started and signalled (the real ones unless a test passes its own).
+ */
+export function posixProc({ platform, command, args, t, env, size = TERMINAL, sys = REAL_SYS, quietMs = QUIET_MS, stopWaitMs = STOP_WAIT_MS }) {
+  const argv = scriptArgv({ platform, claude: command, args, size })
   // BSD script rejects Node's socket for stdin. Give it an anonymous pipe and exec
   // it in place so the tracked pid and exit code still belong to script.
   const launch = platform === 'darwin' ? ['/bin/bash', '-c', 'exec "$@" < <(/bin/cat)', 'sh', ...argv] : argv
@@ -569,6 +712,8 @@ export function posixProc({ platform, command, args, t, env, sys = REAL_SYS, qui
   // What claude wrote as it came, in whole characters, each piece with when it came (ms after the start).
   const decoder = new StringDecoder('utf8')
   const pieces = []
+  // Where each key went out: how many pieces had come by then, and when it was (ms after the start).
+  const cuts = []
   // The latest a timer of this check came: on a computer that busy, every time it keeps is that much less sure.
   let lagMs = 0
   let buf = Buffer.alloc(0)
@@ -623,12 +768,29 @@ export function posixProc({ platform, command, args, t, env, sys = REAL_SYS, qui
     timeline() {
       return { pieces: pieces.map((p) => ({ ...p })), spanMs: Date.now() - started, lagMs }
     },
-    async read(guard) {
-      const until = Date.now() + PAINT_MAX_MS
+    // What was painted before the first key, then after each key, each piece with when it came since that key.
+    parts() {
+      const from = [{ at: 0, t: 0 }, ...cuts]
+      return from.map((cut, i) => pieces.slice(cut.at, from[i + 1]?.at).map((p) => ({ t: p.t - cut.t, text: p.text })))
+    },
+    // Anything new after the last read, by `ms` after the last key (or the start)? The answer comes with it.
+    async more(ms, guard) {
+      const since = cuts.at(-1)?.t ?? 0
+      for (;;) {
+        // What came already counts, also once the time is over: it came while the caller was busy.
+        if (buf.length > from) return true
+        if (Date.now() - started - since >= ms) return false
+        await guard()
+        await nap(Math.min(250, quietMs))
+      }
+    },
+    async read(guard, { words = true, maxMs = PAINT_MAX_MS } = {}) {
+      const until = Date.now() + maxMs
       while (Date.now() < until) {
         await nap(Math.min(250, quietMs))
         await guard()
-        if (hasWords(buf.subarray(from).toString('utf8')) && Date.now() - lastAt >= quietMs) break
+        const painted = words ? hasWords(buf.subarray(from).toString('utf8')) : buf.length > from
+        if (painted && Date.now() - lastAt >= quietMs) break
       }
       const end = buf.length
       read = { from, end, at: chunks.length ? chunks[chunks.length - 1].t : Date.now() - started, text: buf.subarray(from, end).toString('utf8') }
@@ -641,13 +803,16 @@ export function posixProc({ platform, command, args, t, env, sys = REAL_SYS, qui
       return heldAt((first?.t ?? read.at) + ms, guard)
     },
     readAt: (ms, guard) => heldAt(read.at + ms, guard),
-    // ONE Enter, only on the screen just read: nothing new may have come since.
-    async press(screen) {
+    // ONE key, an Enter unless another is named, only on the screen just read: nothing new may have come since.
+    async press(screen, key = 'enter') {
+      const bytes = keyBytes(key)
+      if (bytes === null) return { sent: false, why: `there is no such key here: ${JSON.stringify(key)}` }
       if (exit) return { sent: false, why: 'claude had exited' }
-      if (buf.length !== screen.end) return { sent: false, why: 'the screen changed after it was read' }
+      if (buf.length !== screen.end) return { sent: false, changed: true, why: 'the screen changed after it was read' }
+      cuts.push({ at: pieces.length, t: Date.now() - started })
       return new Promise((resolvePromise) => {
         try {
-          child.stdin.write('\r', (error) => resolvePromise(error ? { sent: false, why: `claude closed its input (${error.code ?? error.message})` } : { sent: true, why: 'sent' }))
+          child.stdin.write(bytes, (error) => resolvePromise(error ? { sent: false, why: `claude closed its input (${error.code ?? error.message})` } : { sent: true, why: 'sent' }))
         } catch (error) {
           resolvePromise({ sent: false, why: `claude closed its input (${error?.code ?? error?.message ?? error})` })
         }

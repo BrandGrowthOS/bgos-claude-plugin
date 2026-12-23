@@ -2,13 +2,27 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.92.82
+## 0.92.78
 
 While an agent works on something you asked, its chat now says what it is doing, for example "Running the tests." or "Writing the changes." It used to say only that the agent was working. The first line comes 8 seconds in, so a quick answer shows none, there are at most 12 in one turn, and the line goes away when the answer comes or the turn ends.
 
 The line is always one of twelve fixed sentences. It never quotes a file, a secret, a path on your computer or a command. It shows only in the agent's own chat with one person, and only for a message that person sent. In a group, a channel, a shared chat or a meeting it stays silent, and so does work nobody asked for, such as a scheduled run or a message from another agent. If the work line is set to Off for the agent, no words are sent.
 
 In a chat that was only just made, the line can start with the second message.
+
+## 0.92.77
+
+An agent that comes back to a long, old chat now starts again by itself. Claude Code asks then whether to resume that chat, right after the development channels warning, and HOAI took the question for a running session: the agent waited until its owner answered in its window. HOAI now answers it with the choice that keeps the agent's chat, "Resume from summary" or "Resume", on a Mac and on Linux as well as on Windows. It presses only when the words on the screen are the ones Claude Code shows, and leaves any other wording to a person.
+
+The chat goes on whatever share of your 5-hour limit it will use, even all of it. If extra usage is switched on in your Claude account, work past that limit is billed, as always. But if the question says anything HOAI does not know, a price for example, HOAI presses nothing. The agent's log says so in plain words, and you choose. On Windows, a line HOAI cannot read counts as something it does not know, in the usage limit and account questions too.
+
+The same words in the agent's old chat no longer count as the question. Before, HOAI could take them for it and press Enter on whatever stood below, even a question that asks for a permission. Now the question itself must be on the screen.
+
+HOAI also no longer presses Enter after an arrow key when it cannot see on the screen where the arrow went. That is how it accepts the folder trust and bypass questions at a start. Such a start now stops at the question and says so, instead of confirming a choice nobody saw.
+
+Those questions, and the development channels warning, are now read whole too. HOAI used to look for one word, "safety" or "Bypass", anywhere on the screen. A folder with that word in its name, or an old chat that said it, could make HOAI say Yes to a different question: files from outside the folder, a command it should not ask about again, even paid usage credits. Now HOAI presses a key only when the whole question on the screen is one it knows. It leaves every other question to you.
+
+The weekly Helper check is more careful about its own faults. A start that never settles now ends after a minute and a half with a line that says so, and when the check's own replay of the Helper's answers goes wrong, the line says the check could not try it instead of blaming the Helper. The Claude Code it starts also no longer fetches its plugin shop from the internet.
 
 ## 0.92.76
 

@@ -1667,11 +1667,14 @@ export function relaunchNeedsGateAutoAccept(installMethod) {
 }
 
 /** The win32 gate helper (bin/win32-accept-dev-channels.ps1): attaches to the
- *  console this launcher shares with claude, waits for the gate's marker text
- *  to be ON SCREEN, then injects exactly one Enter (the gate's default). It
+ *  console this launcher shares with claude, waits until the gate stands ON
+ *  SCREEN, read whole, then injects exactly one Enter (the gate's default). It
  *  never presses blindly, so a prompt with a dangerous default (the bypass
  *  warning, which the settings file suppresses anyway) is never answered by
- *  it. Pure argv builder so the spawn is unit-testable. */
+ *  it. After the gate it presses one more Enter only on Claude Code's question
+ *  about an old chat, on the row that keeps the chat, read word for word (the
+ *  helper's THE OLD CHAT QUESTION). Pure argv builder so the spawn is
+ *  unit-testable. */
 export const WIN32_GATE_HELPER_FILE = 'win32-accept-dev-channels.ps1'
 export function win32GateHelperArgs({ scriptDir = '', consolePid, timeoutSeconds = 120, logFile = '' }) {
   return [
@@ -2114,6 +2117,18 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       '    close $hoai_ef',
       '  }',
       '}',
+      // The question about an old chat in other words than the ones HOAI answers (lib/gate-block.tcl, WHAT IT SAYS): it may
+      // name a price (any share of the usage limit goes on, all of it too). The agent's log says in plain words that nothing
+      // was pressed: hoai.err is read back into that log by run.sh, and where there is no tmux this output is the log.
+      'if {[string match "gate-*" $hoai_outcome] && [regexp {^gate-unreadable:(?:resume|conversation)$} [expr {$hoai_why eq "" ? $hoai_outcome : $hoai_why}]]} {',
+      '  set hoai_says "Claude Code asks whether to go on with this agent\'s old chat, in words HOAI does not answer by itself. It may cost money, so HOAI pressed nothing."',
+      '  puts "\\n\\[hoai\\] $hoai_says"',
+      '  catch {',
+      '    set hoai_ef [open "$hoai_statedir/hoai.err" a]',
+      '    puts $hoai_ef "[clock format [clock seconds] -format {%Y-%m-%d %H:%M:%S}] $hoai_says"',
+      '    close $hoai_ef',
+      '  }',
+      '}',
       'set hoai_line "outcome=$hoai_outcome"',
       'if {$hoai_why ne "" && $hoai_why ne $hoai_outcome} { append hoai_line " why=$hoai_why" }',
       'append hoai_line " answered=\\[$hoai_answered\\]"',
@@ -2366,7 +2381,7 @@ function defaultSpawnGateHelper({ scriptDir, consolePid, spawnImpl = spawn, writ
 
 /** What hoai writes to the console before a relaunch on Windows: leave an alternate screen buffer a
  *  killed claude left active (conhost discards it), erase the screen and the scrollback, cursor home.
- *  The gate helper reads the active buffer up to 40 lines above the cursor; after this there is
+ *  The gate helper reads the active buffer from 40 lines above the cursor to the window's end; after this there is
  *  nothing of the old claude's there (measured on conhost with the real helper, alternate and main
  *  screen both). */
 export const WIN32_CONSOLE_CLEAR = '\x1b[?1049l\x1b[2J\x1b[3J\x1b[H'

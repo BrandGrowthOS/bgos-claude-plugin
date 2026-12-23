@@ -128,6 +128,21 @@ test('read: the visible screen and its sha256; the text passes the strict limit 
   }
 })
 
+test('read: a row of the picker that nobody could read is U+FFFD, and the limit screen rules press nothing on it', { skip, timeout: 120_000 }, async () => {
+  // A sign of two UTF-16 units, alone on its row: many versions of Windows hand over nothing for it, newer ones U+FFFD.
+  const rows = PICKER('❯').split('\n')
+  const option = rows.findIndex((row) => row.includes('2. Add funds'))
+  const fake = startFakePicker(scratchDir('hoai-limit-console-'), [...rows.slice(0, option), '\u{1f6c8}', ...rows.slice(option)].join('\n'))
+  try {
+    const { text } = await readWhenPainted(fake.pid)
+    assert.ok(text.split('\n').includes('\ufffd'), JSON.stringify(text))
+    const seen = readLimitScreen(text)
+    assert.deepEqual([seen.ok, seen.reason], [false, 'row_unread'])
+  } finally {
+    stop(fake.pid)
+  }
+})
+
 test('press with the approved hash: exactly ONE Enter (one CR byte) reaches the console', { skip, timeout: 120_000 }, async () => {
   const dir = scratchDir('hoai-limit-console-')
   const fake = startFakePicker(dir, PICKER('❯'))

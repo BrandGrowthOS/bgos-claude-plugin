@@ -1,0 +1,373 @@
+{
+ "note": "Real starts of Claude Code 2.1.354 in throwaway folders with logins the helper check made up, recorded by scripts/helper-check.mjs (claudeDeps ask, walk.json) and answered by the gate block of 2026-12-22: what it painted before the first key and after each key (t: ms after that key), and the keys. Paths are neutral.",
+ "version": "2.1.354",
+ "starts": {
+  "channels": {
+   "size": [
+    120,
+    45
+   ],
+   "keys": [
+    "enter"
+   ],
+   "login": "",
+   "parts": [
+    [
+     {
+      "t": 179,
+      "text": "\u001b7\u001b[r\u001b8\u001b[?25h"
+     },
+     {
+      "t": 182,
+      "text": "\u001b[?25l\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 184,
+      "text": "\r\r\n\u001b[38;5;211m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u001b[1mWARNING:\u001b[12GLoading\u001b[20Gdevelopment\u001b[32Gchannels\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3G--dangerously-load-development-channels\u001b[43Gis\u001b[46Gfor\u001b[50Glocal\u001b[56Gchannel\u001b[64Gdevelopment\u001b[76Gonly.\u001b[82GDo\u001b[85Gnot\u001b[89Guse\u001b[93Gthis\u001b[98Goption\u001b[105Gto\u001b[108Grun\r\r\n\u001b[3Gchannels\u001b[12Gyou\u001b[16Ghave\u001b[21Gdownloaded\u001b[32Goff\u001b[36Gthe\u001b[40Ginternet.\r\r\n\r\r\n\u001b[3GPlease\u001b[10Guse\u001b[14G--channels\u001b[25Gto\u001b[28Grun\u001b[32Ga\u001b[34Glist\u001b[39Gof\u001b[42Gapproved\u001b[51Gchannels.\r\r\n\r\r\n\u001b[3G\u001b[38;5;248mChannels:\u001b[13Gserver:bgos\u001b[39m\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m❯\u001b[5G\u001b[38;5;248m1.\u001b[8G\u001b[38;5;153mI\u001b[10Gam\u001b[13Gusing\u001b[19Gthis\u001b[24Gfor\u001b[28Glocal\u001b[34Gdevelopment\u001b[39m\r\r\n\u001b[5G\u001b[38;5;248m2.\u001b[8G\u001b[39mExit\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G·\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     },
+     {
+      "t": 185,
+      "text": "\u001b[>0q\u001b[?u\u001b]7501;?\u0007\u001b[c"
+     }
+    ],
+    [
+     {
+      "t": 2,
+      "text": "\u001b[>4m\u001b[<u\u001b[?1004l\u001b[?2031l\u001b[?2004l"
+     },
+     {
+      "t": 3,
+      "text": "\u001b[2D\u001b[4B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[14A"
+     },
+     {
+      "t": 21,
+      "text": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 25,
+      "text": "\u001b]0;Claude Code\u0007"
+     },
+     {
+      "t": 34,
+      "text": "\u001b[38;5;174m ▐\u001b[48;5;16m▛███▛█\u001b[12G\u001b[39m\u001b[49m\u001b[1mClaude\u001b[19GCode\u001b[24G\u001b[22m\u001b[38;5;248mv2.1.354\u001b[39m\r\r\n\u001b[38;5;174m▝▜\u001b[48;5;16m█████\u001b[49m█▀\u001b[12G\u001b[38;5;248mSonnet\u001b[19G5.6\u001b[23G·\u001b[25GClaude\u001b[32Gsubscription\u001b[39m\r\r\n\u001b[38;5;174m ▝▝\u001b[7G▝▝\u001b[12G\u001b[38;5;248m/tmp/helper-check/asked-channels/project\u001b[39m\r\r\n\r\r\n\u001b[2m▎\u001b[3G\u001b[22m\u001b[38;5;248mChannels\u001b[12G(experimental)\u001b[27Gmessages\u001b[36Gfrom\u001b[41Gserver:bgos\u001b[53Ginject\u001b[60Gdirectly\u001b[69Gin\u001b[72Gthis\u001b[77Gsession\u001b[85G·\u001b[87Grestart\u001b[95Gwithout\u001b[39m\r\r\n\u001b[2m▎\u001b[3G\u001b[22m\u001b[38;5;248m--dangerously-load-development-channels\u001b[43Gto\u001b[46Gstop\u001b[39m\r\r\n\u001b[2m▎\u001b[3G\u001b[22m\u001b[38;5;220mserver:bgos\u001b[15G·\u001b[17Gno\u001b[20GMCP\u001b[24Gserver\u001b[31Gconfigured\u001b[42Gwith\u001b[47Gthat\u001b[52Gname\u001b[39m\r\r\n\r\r\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[39m\r\r\n❯ \u001b[7m \u001b[27m\r\r\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m⏵⏵\u001b[6Gbypass\u001b[13Gpermissions\u001b[25Gon\u001b[101G\u001b[38;5;248m◐\u001b[103Gmedium\u001b[110G·\u001b[112G/effort\u001b[39m\r\r\n\u001b[2C\u001b[3A"
+     },
+     {
+      "t": 63,
+      "text": "\u001b]0;✳ Claude Code\u0007"
+     },
+     {
+      "t": 64,
+      "text": "\u001b[2D\u001b[3B\r\u001b[26C\u001b[1A\u001b[38;5;248m (shift+tab to cycle) · ← for agents\u001b[39m\r\r\n\u001b[2C\u001b[3A"
+     },
+     {
+      "t": 69,
+      "text": "\u001b[>0q\u001b[c"
+     },
+     {
+      "t": 10029,
+      "text": "\u001b[2D\u001b[3B\r\u001b[100C\u001b[1A\u001b[K\r\r\n\u001b[2C\u001b[3A"
+     },
+     {
+      "t": 10044,
+      "text": "\u001b[2D\u001b[3B\r\u001b[47C\u001b[1A\u001b[K\r\r\n\u001b[2C\u001b[3A"
+     }
+    ]
+   ]
+  },
+  "account": {
+   "size": [
+    120,
+    45
+   ],
+   "keys": [
+    "enter",
+    "down",
+    "down",
+    "enter",
+    "up",
+    "enter"
+   ],
+   "login": "second@example.com",
+   "parts": [
+    [
+     {
+      "t": 201,
+      "text": "\u001b7\u001b[r\u001b8\u001b[?25h"
+     },
+     {
+      "t": 208,
+      "text": "\u001b[?25l\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 210,
+      "text": "\r\r\n\u001b[38;5;211m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u001b[1mWARNING:\u001b[12GLoading\u001b[20Gdevelopment\u001b[32Gchannels\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3G--dangerously-load-development-channels\u001b[43Gis\u001b[46Gfor\u001b[50Glocal\u001b[56Gchannel\u001b[64Gdevelopment\u001b[76Gonly.\u001b[82GDo\u001b[85Gnot\u001b[89Guse\u001b[93Gthis\u001b[98Goption\u001b[105Gto\u001b[108Grun\r\r\n\u001b[3Gchannels\u001b[12Gyou\u001b[16Ghave\u001b[21Gdownloaded\u001b[32Goff\u001b[36Gthe\u001b[40Ginternet.\r\r\n\r\r\n\u001b[3GPlease\u001b[10Guse\u001b[14G--channels\u001b[25Gto\u001b[28Grun\u001b[32Ga\u001b[34Glist\u001b[39Gof\u001b[42Gapproved\u001b[51Gchannels.\r\r\n\r\r\n\u001b[3G\u001b[38;5;248mChannels:\u001b[13Gserver:bgos\u001b[39m\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m❯\u001b[5G\u001b[38;5;248m1.\u001b[8G\u001b[38;5;153mI\u001b[10Gam\u001b[13Gusing\u001b[19Gthis\u001b[24Gfor\u001b[28Glocal\u001b[34Gdevelopment\u001b[39m\r\r\n\u001b[5G\u001b[38;5;248m2.\u001b[8G\u001b[39mExit\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G·\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     },
+     {
+      "t": 213,
+      "text": "\u001b[>0q\u001b[?u\u001b]7501;?\u0007"
+     },
+     {
+      "t": 213,
+      "text": "\u001b[c"
+     }
+    ],
+    [
+     {
+      "t": 2,
+      "text": "\u001b[>4m\u001b[<u\u001b[?1004l\u001b[?2031l\u001b[?2004l"
+     },
+     {
+      "t": 2,
+      "text": "\u001b[2D\u001b[4B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[14A"
+     },
+     {
+      "t": 48,
+      "text": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 51,
+      "text": "\u001b]0;Claude Code\u0007"
+     },
+     {
+      "t": 67,
+      "text": "\u001b[38;5;174m ▐\u001b[48;5;16m▛███▛█\u001b[12G\u001b[39m\u001b[49m\u001b[1mClaude\u001b[19GCode\u001b[24G\u001b[22m\u001b[38;5;248mv2.1.354\u001b[39m\r\r\n\u001b[38;5;174m▝▜\u001b[48;5;16m█████\u001b[49m█▀\u001b[12G\u001b[38;5;248mOpus\u001b[17G5.6\u001b[21G·\u001b[23GClaude\u001b[30GMax\u001b[39m\r\r\n\u001b[38;5;174m ▝▝\u001b[7G▝▝\u001b[12G\u001b[38;5;248m/tmp/helper-check/asked-account/project\u001b[39m\r\r\n\r\r\n\u001b[2m▎\u001b[3G\u001b[22m\u001b[38;5;248mChannels\u001b[12G(experimental)\u001b[27Gmessages\u001b[36Gfrom\u001b[41Gserver:bgos\u001b[53Ginject\u001b[60Gdirectly\u001b[69Gin\u001b[72Gthis\u001b[77Gsession\u001b[85G·\u001b[87Grestart\u001b[95Gwithout\u001b[39m\r\r\n\u001b[2m▎\u001b[3G\u001b[22m\u001b[38;5;248m--dangerously-load-development-channels\u001b[43Gto\u001b[46Gstop\u001b[39m\r\r\n\u001b[2m▎\u001b[3G\u001b[22m\u001b[38;5;220mserver:bgos\u001b[15G·\u001b[17Gno\u001b[20GMCP\u001b[24Gserver\u001b[31Gconfigured\u001b[42Gwith\u001b[47Gthat\u001b[52Gname\u001b[39m\r\r\n\r\r\n\u001b[48;5;236m\u001b[38;5;248m❯ \u001b[38;5;231mReply with the word ok.\u001b[39m                                                                                               \u001b[49m\r\r\n\r\r\n\u001b[38;5;231m●\u001b[3G\u001b[39mok\r\r\n\r\r\n\u001b[38;5;220m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[39m\r\r\n\u001b[3G\u001b[38;5;220m\u001b[1mThis\u001b[8Gsession\u001b[16Gbelongs\u001b[24Gto\u001b[27Ganother\u001b[35Gaccount\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3G\u001b[38;5;248mStarted\u001b[11Gas\u001b[17G\u001b[39manother\u001b[25Gaccount\r\r\n\u001b[3G\u001b[38;5;248mLogged\u001b[10Gin\u001b[13Gas\u001b[17G\u001b[39msecond@example.com\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m❯\u001b[5GExit\u001b[10GClaude\u001b[17GCode\u001b[39m\r\r\n\u001b[5GChange\u001b[12Glogin\r\r\n\u001b[5GCopy\u001b[10Gto\u001b[13Gsecond@example.com\u001b[32Gand\u001b[36Gcontinue\r\r\n\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G·\u001b[22Gesc\u001b[26Gto\u001b[29Gexit\u001b[39m\r\r\n\u001b[2C\u001b[6A"
+     },
+     {
+      "t": 97,
+      "text": "\u001b]0;✳ Claude Code\u0007"
+     },
+     {
+      "t": 98,
+      "text": "\u001b[>0q\u001b[c"
+     }
+    ],
+    [
+     {
+      "t": 2,
+      "text": "\u001b[2D\u001b[6B\r\u001b[2C\u001b[6A \u001b[5GExit Claude Code\r\u001b[2C\u001b[1B\u001b[38;5;153m❯\u001b[5GChange login\u001b[39m\r\r\n\r\n\r\n\r\n\r\n\u001b[2C\u001b[5A"
+     }
+    ],
+    [
+     {
+      "t": 3,
+      "text": "\u001b[2D\u001b[5B\r\u001b[2C\u001b[5A \u001b[5GChange login\r\u001b[2C\u001b[1B\u001b[38;5;153m❯\u001b[5GCopy to second@example.com and continue\u001b[39m\r\r\n\r\n\r\n\r\n\u001b[2C\u001b[4A"
+     }
+    ],
+    [
+     {
+      "t": 4,
+      "text": "\u001b[2D\u001b[4B\u001b[2K\u001b[G\u001b[1A\r\u001b[2C\u001b[10A\u001b[38;5;220m\u001b[1mCopy\u001b[8Gthi\u001b[12G session to\u001b[24Gseco\u001b[29Gd@example.com?\r\u001b[2C\u001b[2B\u001b[22m\u001b[39mContinuing this conversatio\u001b[31G in\u001b[35Ga\u001b[37Gnew\u001b[41Gaccount\u001b[49Gshares\u001b[56Gits\u001b[60Ghistory,\u001b[69Gincluding\u001b[79Gthe\u001b[83Gfiles\u001b[89Gthat\u001b[94GClaude\u001b[101Gread,\u001b[107Gwith\u001b[112Gthat\r\u001b[2C\u001b[1Baccount.\u001b[K\r\u001b[4C\u001b[2BCon\u001b[9Ginue\u001b[K\r\u001b[2C\u001b[1B\u001b[38;5;153m❯\u001b[5GGo Back\u001b[39m\u001b[K\r\u001b[2C\u001b[1B\u001b[K\r\u001b[2C\u001b[2B\u001b[38;5;248menter to confirm · esc to cancel\r\u001b[1B\u001b[39m\u001b[K\u001b[2C\u001b[4A"
+     }
+    ],
+    [
+     {
+      "t": 2,
+      "text": "\u001b[2D\u001b[4B\r\u001b[2C\u001b[5A\u001b[38;5;153m❯\u001b[5GContinue\r\u001b[2C\u001b[1B\u001b[39m \u001b[5GGo Back\r\r\n\r\n\r\n\r\n\u001b[2C\u001b[5A"
+     }
+    ],
+    [
+     {
+      "t": 23,
+      "text": "\u001b]0;✳ Reply with the word ok. (Branch)\u0007"
+     },
+     {
+      "t": 35,
+      "text": "\u001b[2D\u001b[5B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\r\u001b[6A\u001b[38;5;248m∷\u001b[39m \u001b[38;5;248m\u001b[3mCopied to second@example.com. The original stays with the account that started it.\u001b[23m\u001b[39m\u001b[K\r\u001b[2C\u001b[1B\u001b[K\r\u001b[1B\u001b[38;5;244m───────────────────────────────────────────────────────────────────────────────────── Reply with the word ok. (Branch) ─\r\u001b[1B\u001b[39m❯ \u001b[7m \u001b[27m\u001b[K\r\u001b[1B\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\u001b[2C\u001b[1B\u001b[38;5;211m⏵⏵ bypass permissions on\u001b[38;5;248m (shift+tab to cycle)\r\u001b[1B\u001b[39m\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[4A\u001b[2C\u001b[3A"
+     }
+    ]
+   ]
+  },
+  "old-chat": {
+   "size": [
+    120,
+    45
+   ],
+   "keys": [
+    "enter"
+   ],
+   "login": "",
+   "parts": [
+    [
+     {
+      "t": 139,
+      "text": "\u001b7\u001b[r\u001b8\u001b[?25h"
+     },
+     {
+      "t": 142,
+      "text": "\u001b[?25l\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 143,
+      "text": "\r\r\n\u001b[38;5;211m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u001b[1mWARNING:\u001b[12GLoading\u001b[20Gdevelopment\u001b[32Gchannels\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3G--dangerously-load-development-channels\u001b[43Gis\u001b[46Gfor\u001b[50Glocal\u001b[56Gchannel\u001b[64Gdevelopment\u001b[76Gonly.\u001b[82GDo\u001b[85Gnot\u001b[89Guse\u001b[93Gthis\u001b[98Goption\u001b[105Gto\u001b[108Grun\r\r\n\u001b[3Gchannels\u001b[12Gyou\u001b[16Ghave\u001b[21Gdownloaded\u001b[32Goff\u001b[36Gthe\u001b[40Ginternet.\r\r\n\r\r\n\u001b[3GPlease\u001b[10Guse\u001b[14G--channels\u001b[25Gto\u001b[28Grun\u001b[32Ga\u001b[34Glist\u001b[39Gof\u001b[42Gapproved\u001b[51Gchannels.\r\r\n\r\r\n\u001b[3G\u001b[38;5;248mChannels:\u001b[13Gserver:bgos\u001b[39m\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m❯\u001b[5G\u001b[38;5;248m1.\u001b[8G\u001b[38;5;153mI\u001b[10Gam\u001b[13Gusing\u001b[19Gthis\u001b[24Gfor\u001b[28Glocal\u001b[34Gdevelopment\u001b[39m\r\r\n\u001b[5G\u001b[38;5;248m2.\u001b[8G\u001b[39mExit\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G·\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     },
+     {
+      "t": 145,
+      "text": "\u001b[>0q\u001b[?u\u001b]7501;?\u0007\u001b[c"
+     }
+    ],
+    [
+     {
+      "t": 2,
+      "text": "\u001b[>4m\u001b[<u\u001b[?1004l\u001b[?2031l\u001b[?2004l"
+     },
+     {
+      "t": 2,
+      "text": "\u001b[2D\u001b[4B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[14A"
+     },
+     {
+      "t": 44,
+      "text": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 47,
+      "text": "\u001b]0;Claude Code\u0007"
+     },
+     {
+      "t": 66,
+      "text": "\u001b[38;5;174m ▐\u001b[48;5;16m▛███▛█\u001b[12G\u001b[39m\u001b[49m\u001b[1mClaude\u001b[19GCode\u001b[24G\u001b[22m\u001b[38;5;248mv2.1.354\u001b[39m\r\r\n\u001b[38;5;174m▝▜\u001b[48;5;16m█████\u001b[49m█▀\u001b[12G\u001b[38;5;248mSonnet\u001b[19G5.6\u001b[23G·\u001b[25GClaude\u001b[32Gsubscription\u001b[39m\r\r\n\u001b[38;5;174m ▝▝\u001b[7G▝▝\u001b[12G\u001b[38;5;248m/tmp/helper-check/asked-old-chat/project\u001b[39m\r\r\n\r\r\n\u001b[2m▎\u001b[3G\u001b[22m\u001b[38;5;248mChannels\u001b[12G(experimental)\u001b[27Gmessages\u001b[36Gfrom\u001b[41Gserver:bgos\u001b[53Ginject\u001b[60Gdirectly\u001b[69Gin\u001b[72Gthis\u001b[77Gsession\u001b[85G·\u001b[87Grestart\u001b[95Gwithout\u001b[39m\r\r\n\u001b[2m▎\u001b[3G\u001b[22m\u001b[38;5;248m--dangerously-load-development-channels\u001b[43Gto\u001b[46Gstop\u001b[39m\r\r\n\u001b[2m▎\u001b[3G\u001b[22m\u001b[38;5;220mserver:bgos\u001b[15G·\u001b[17Gno\u001b[20GMCP\u001b[24Gserver\u001b[31Gconfigured\u001b[42Gwith\u001b[47Gthat\u001b[52Gname\u001b[39m\r\r\n\r\r\n\u001b[48;5;236m\u001b[38;5;248m❯ \u001b[38;5;231mReply with the word ok.\u001b[39m                                                                                               \u001b[49m\r\r\n\r\r\n\u001b[38;5;231m●\u001b[3G\u001b[39mok\r\r\n\r\r\n\u001b[48;5;236m\u001b[38;5;248m❯ \u001b[38;5;231mReply with the word ok.\u001b[39m                                                                                               \u001b[49m\r\r\n\r\r\n\u001b[38;5;231m●\u001b[3G\u001b[39mok\r\r\n\r\r\n\u001b[48;5;236m\u001b[38;5;248m❯ \u001b[38;5;231mReply with the word ok.\u001b[39m                                                                                               \u001b[49m\r\r\n\u001b[38;5;248m \u001b[3G⎿\u001b[5G \u001b[1m1\u001b[22m agent\u001b[14Gtype\u001b[19Gavailable\u001b[39m\r\r\n\r\r\n\u001b[38;5;231m●\u001b[3G\u001b[39mok\r\r\n\r\r\n\u001b[38;5;248m✻\u001b[3GCogitated\u001b[13Gfor\u001b[17G0s\u001b[20G·\u001b[22Gdone\u001b[27GSaturday\u001b[36G1:20\u001b[41GAM\u001b[39m\r\r\n\r\r\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\r\n\u001b[3G\u001b[1mThis\u001b[8Gsession\u001b[16Gis\u001b[19G3d\u001b[22Gold\u001b[26Gand\u001b[30G930k\u001b[35Gtokens.\u001b[22m\r\r\n\r\r\n\u001b[3GResuming\u001b[12Gthe\u001b[16Gfull\u001b[21Gsession\u001b[29Guses\u001b[34Ga\u001b[36Glot\u001b[40Gof\u001b[43Gyour\u001b[48Gusage\u001b[54Glimits.\u001b[62GResuming\u001b[71Gfrom\u001b[76Ga\u001b[78Gsummary\u001b[86Guses\u001b[91Gless.\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m❯\u001b[5G\u001b[38;5;248m1.\u001b[8G\u001b[38;5;153mResume\u001b[15Gfrom\u001b[20Gsummary\u001b[28G(instant,\u001b[38Grecommended)\u001b[39m\r\r\n\u001b[5G\u001b[38;5;248m2.\u001b[8G\u001b[39mResume\u001b[15Gfull\u001b[20Gsession\u001b[28Gas-is\r\r\n\u001b[5G\u001b[38;5;248m3.\u001b[8G\u001b[39mDon't\u001b[14Gask\u001b[18Gagain\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G·\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n\u001b[2C\u001b[5A"
+     },
+     {
+      "t": 93,
+      "text": "\u001b]0;✳ Claude Code\u0007"
+     },
+     {
+      "t": 94,
+      "text": "\u001b[>0q\u001b[c"
+     }
+    ]
+   ]
+  },
+  "old-chat-usage": {
+   "size": [
+    120,
+    45
+   ],
+   "keys": [
+    "enter"
+   ],
+   "login": "",
+   "parts": [
+    [
+     {
+      "t": 207,
+      "text": "\u001b7\u001b[r\u001b8\u001b[?25h"
+     },
+     {
+      "t": 212,
+      "text": "\u001b[?25l\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 217,
+      "text": "\r\r\n\u001b[38;5;211m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m\u001b[1mWARNING:\u001b[12GLoading\u001b[20Gdevelopment\u001b[32Gchannels\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3G--dangerously-load-development-channels\u001b[43Gis\u001b[46Gfor\u001b[50Glocal\u001b[56Gchannel\u001b[64Gdevelopment\u001b[76Gonly.\u001b[82GDo\u001b[85Gnot\u001b[89Guse\u001b[93Gthis\u001b[98Goption\u001b[105Gto\u001b[108Grun\r\r\n\u001b[3Gchannels\u001b[12Gyou\u001b[16Ghave\u001b[21Gdownloaded\u001b[32Goff\u001b[36Gthe\u001b[40Ginternet.\r\r\n\r\r\n\u001b[3GPlease\u001b[10Guse\u001b[14G--channels\u001b[25Gto\u001b[28Grun\u001b[32Ga\u001b[34Glist\u001b[39Gof\u001b[42Gapproved\u001b[51Gchannels.\r\r\n\r\r\n\u001b[3G\u001b[38;5;248mChannels:\u001b[13Gserver:bgos\u001b[39m\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m❯\u001b[5G\u001b[38;5;248m1.\u001b[8G\u001b[38;5;153mI\u001b[10Gam\u001b[13Gusing\u001b[19Gthis\u001b[24Gfor\u001b[28Glocal\u001b[34Gdevelopment\u001b[39m\r\r\n\u001b[5G\u001b[38;5;248m2.\u001b[8G\u001b[39mExit\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G·\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     },
+     {
+      "t": 220,
+      "text": "\u001b[>0q\u001b[?u\u001b]7501;?\u0007\u001b[c"
+     }
+    ],
+    [
+     {
+      "t": 1,
+      "text": "\u001b[>4m\u001b[<u\u001b[?1004l\u001b[?2031l\u001b[?2004l"
+     },
+     {
+      "t": 2,
+      "text": "\u001b[2D\u001b[4B\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G\u001b[1A\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[1B\u001b[K\r\u001b[14A"
+     },
+     {
+      "t": 51,
+      "text": "\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 55,
+      "text": "\u001b]0;Claude Code\u0007"
+     },
+     {
+      "t": 78,
+      "text": "\u001b[38;5;174m ▐\u001b[48;5;16m▛███▛█\u001b[12G\u001b[39m\u001b[49m\u001b[1mClaude\u001b[19GCode\u001b[24G\u001b[22m\u001b[38;5;248mv2.1.354\u001b[39m\r\r\n\u001b[38;5;174m▝▜\u001b[48;5;16m█████\u001b[49m█▀\u001b[12G\u001b[38;5;248mOpus\u001b[17G5.6\u001b[21G·\u001b[23GClaude\u001b[30GMax\u001b[39m\r\r\n\u001b[38;5;174m ▝▝\u001b[7G▝▝\u001b[12G\u001b[38;5;248m/tmp/helper-check/asked-old-chat-usage/project\u001b[39m\r\r\n\r\r\n\u001b[2m▎\u001b[3G\u001b[22m\u001b[38;5;248mChannels\u001b[12G(experimental)\u001b[27Gmessages\u001b[36Gfrom\u001b[41Gserver:bgos\u001b[53Ginject\u001b[60Gdirectly\u001b[69Gin\u001b[72Gthis\u001b[77Gsession\u001b[85G·\u001b[87Grestart\u001b[95Gwithout\u001b[39m\r\r\n\u001b[2m▎\u001b[3G\u001b[22m\u001b[38;5;248m--dangerously-load-development-channels\u001b[43Gto\u001b[46Gstop\u001b[39m\r\r\n\u001b[2m▎\u001b[3G\u001b[22m\u001b[38;5;220mserver:bgos\u001b[15G·\u001b[17Gno\u001b[20GMCP\u001b[24Gserver\u001b[31Gconfigured\u001b[42Gwith\u001b[47Gthat\u001b[52Gname\u001b[39m\r\r\n\r\r\n\u001b[48;5;236m\u001b[38;5;248m❯ \u001b[38;5;231mReply with the word ok.\u001b[39m                                                                                               \u001b[49m\r\r\n\r\r\n\u001b[38;5;231m●\u001b[3G\u001b[39mok\r\r\n\r\r\n\u001b[38;5;220m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[39m\r\r\n\u001b[3G\u001b[38;5;220m\u001b[1mResume\u001b[10Gthis\u001b[15Gconversation?\u001b[22m\u001b[39m\r\r\n\r\r\n\u001b[3GThis\u001b[8Gconversation\u001b[21Ghas\u001b[25Gbeen\u001b[30Ginactive\u001b[39Gfor\u001b[43G3d\u001b[46Gand\u001b[50Gis\u001b[53G21k\u001b[57Gtokens\u001b[64Glong.\u001b[70GResuming\u001b[79Git\u001b[82Gwill\u001b[87Guse\u001b[91Gabout\u001b[97G\u001b[1m21%\u001b[101G\u001b[22mof\u001b[104Gyour\u001b[109G5-hour\r\r\n\u001b[3Gusage\u001b[9Glimit.\r\r\n\r\r\n\u001b[3G\u001b[38;5;153m❯\u001b[5G\u001b[38;5;248m1.\u001b[8G\u001b[38;5;153mResume\u001b[34G\u001b[38;5;248m \u001b[39m\r\r\n\u001b[5G\u001b[38;5;248m2.\u001b[8G\u001b[39mStart\u001b[14Ga\u001b[16Gnew\u001b[20Gconversation\u001b[34G\u001b[38;5;248mClaude\u001b[41Gcan\u001b[45Glook\u001b[50Gthis\u001b[55Gone\u001b[59Gup\u001b[62Gif\u001b[65Gyou\u001b[69Grefer\u001b[75Gto\u001b[78Git\u001b[81Glater\u001b[39m\r\r\n\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G·\u001b[22Gesc\u001b[26Gto\u001b[29Gresume\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     },
+     {
+      "t": 116,
+      "text": "\u001b]0;✳ Claude Code\u0007"
+     },
+     {
+      "t": 117,
+      "text": "\u001b[>0q\u001b[c"
+     }
+    ]
+   ]
+  },
+  "limit": {
+   "size": [
+    100,
+    16
+   ],
+   "keys": [
+    "enter"
+   ],
+   "login": "",
+   "parts": [
+    [
+     {
+      "t": 177,
+      "text": "\u001b7\u001b[r\u001b8\u001b[?25h"
+     },
+     {
+      "t": 211,
+      "text": "\u001b[?25l\u001b[?2004h\u001b[?2031h\u001b[?1004h"
+     },
+     {
+      "t": 211,
+      "text": "\u001b]0;Claude Code\u0007"
+     },
+     {
+      "t": 229,
+      "text": "\u001b[38;5;174m ▐\u001b[48;5;16m▛███▛█\u001b[12G\u001b[39m\u001b[49m\u001b[1mClaude\u001b[19GCode\u001b[24G\u001b[22m\u001b[38;5;248mv2.1.354\u001b[39m\r\r\n\u001b[38;5;174m▝▜\u001b[48;5;16m█████\u001b[49m█▀\u001b[12G\u001b[38;5;248mSonnet\u001b[19G5.6\u001b[23G·\u001b[25GClaude\u001b[32Gsubscription\u001b[39m\r\r\n\u001b[38;5;174m ▝▝\u001b[7G▝▝\u001b[12G\u001b[38;5;248m/tmp/helper-check/asked-limit/project\u001b[39m\r\r\n\r\r\n\u001b[2m▎\u001b[3G\u001b[22m\u001b[38;5;220m--dangerously-load-development-channels\u001b[43Gignored\u001b[51G(server:bgos)\u001b[39m\r\r\n\u001b[2m▎\u001b[3G\u001b[22m\u001b[38;5;248mChannels\u001b[12Gare\u001b[16Gnot\u001b[20Gcurrently\u001b[30Gavailable\u001b[39m\r\r\n\r\r\n\u001b[48;5;236m\u001b[38;5;248m❯ \u001b[38;5;231mReply with the word ok.\u001b[39m                                                                           \u001b[49m\r\r\n\r\r\n\u001b[38;5;174m·\u001b[3GCooking…\u001b[39m\r\r\n\r\r\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[39m\r\r\n❯ \u001b[7m \u001b[27m\r\r\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m⏵⏵\u001b[6Gbypass\u001b[13Gpermissions\u001b[25Gon\u001b[81G\u001b[38;5;248m◐\u001b[83Gmedium\u001b[90G·\u001b[92G/effort\u001b[39m\r\r\n\u001b[2C\u001b[3A"
+     },
+     {
+      "t": 274,
+      "text": "\u001b]0;✳ Claude Code\u0007"
+     },
+     {
+      "t": 276,
+      "text": "\u001b[2D\u001b[3B\r\u001b[26C\u001b[1A\u001b[38;5;248m (shift+tab to cycle) · ← for agents\u001b[39m\r\r\n\u001b[2C\u001b[3A"
+     },
+     {
+      "t": 276,
+      "text": "\u001b[>0q\u001b[?u\u001b]7501;?\u0007"
+     },
+     {
+      "t": 276,
+      "text": "\u001b[c"
+     },
+     {
+      "t": 333,
+      "text": "\u001b[2D\u001b[3B\r\u001b[3A\u001b[38;5;248m❯ \r\u001b[50C\u001b[2Besc to interrupt · ← for agents\u001b[39m\u001b[K\r\r\n\u001b[81G\u001b[38;5;248m◐\u001b[83Gmedium\u001b[90G·\u001b[92G/effort\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     },
+     {
+      "t": 345,
+      "text": "\u001b]0;◐ Claude Code\u0007"
+     },
+     {
+      "t": 409,
+      "text": "\u001b[2D\u001b[4B\r\u001b[8A\u001b[38;5;248m  ⎿  \u001b[38;5;211mYou've hit your 5-hour limit · resets 2:20am (UTC)\r\u001b[1B\u001b[39m\u001b[K\r\u001b[1B\u001b[48;5;236m\u001b[38;5;248m❯ \u001b[38;5;231m/rate-limit-options\u001b[39m                                                                               \r\u001b[1B\u001b[49m\u001b[K\r\u001b[1B\u001b[38;5;174m·\u001b[39m \u001b[38;5;174mPropagating… \r\u001b[1B\u001b[39m\u001b[K\r\u001b[1B\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────\r\u001b[1B\u001b[38;5;248m❯ \u001b[39m\u001b[7m \u001b[81G\u001b[27m\u001b[K\r\r\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m⏵⏵\u001b[6Gbypass\u001b[13Gpermissions\u001b[25Gon\u001b[38;5;248m (shift+tab\u001b[39Gto\u001b[42Gcycle)\u001b[49G·\u001b[51Gesc\u001b[55Gto\u001b[58Ginterrupt\u001b[68G·\u001b[70G←\u001b[72Gfor\u001b[76Gagents\u001b[39m\r\r\n\u001b[81G\u001b[38;5;248m◐\u001b[83Gmedium\u001b[90G·\u001b[92G/effort\u001b[39m\r\r\n\u001b[2C\u001b[4A"
+     },
+     {
+      "t": 422,
+      "text": "\u001b[2D\u001b[4B\r\u001b[7A────────────────────────────────────────────────────────────────────────────────────────────────────\r\u001b[2C\u001b[1B\u001b[1mWhat do you want to do?\r\u001b[1B\u001b[22m\u001b[K\r\u001b[1B  \u001b[38;5;153m❯\u001b[5G\u001b[38;5;248m1. \u001b[38;5;153mStop and wait for limit to reset\r\u001b[1B\u001b[39m    \u001b[38;5;248m2. \u001b[39mWait here, then continue automatically at 2:20am\u001b[K\r\u001b[2C\u001b[1B  \u001b[38;5;248m3. \u001b[39mUpgrade your plan\u001b[K\r\u001b[80C\u001b[1B\u001b[K\r\r\n\u001b[3G\u001b[38;5;248menter\u001b[9Gto\u001b[12Gconfirm\u001b[20G·\u001b[22Gesc\u001b[26Gto\u001b[29Gcancel\u001b[39m\r\r\n\u001b[2C\u001b[5A"
+     },
+     {
+      "t": 424,
+      "text": "\u001b]0;✳ Claude Code\u0007"
+     }
+    ],
+    [
+     {
+      "t": 20,
+      "text": "\u001b[2D\u001b[5B\u001b[H\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[2K\u001b[1B\u001b[H\u001b[38;5;174m ▐\u001b[48;5;16m▛███▛█\u001b[12G\u001b[39m\u001b[49m\u001b[1mClaude\u001b[19GCode\u001b[24G\u001b[22m\u001b[38;5;248mv2.1.354\u001b[39m\r\r\n\u001b[38;5;174m▝▜\u001b[48;5;16m█████\u001b[49m█▀\u001b[12G\u001b[38;5;248mSonnet\u001b[19G5.6\u001b[23G·\u001b[25GClaude\u001b[32Gsubscription\u001b[39m\r\r\n\u001b[38;5;174m ▝▝\u001b[7G▝▝\u001b[12G\u001b[38;5;248m/tmp/helper-check/asked-limit/project\u001b[39m\r\r\n\r\r\n\u001b[2m▎\u001b[3G\u001b[22m\u001b[38;5;220m--dangerously-load-development-channels\u001b[43Gignored\u001b[51G(server:bgos)\u001b[39m\r\r\n\u001b[2m▎\u001b[3G\u001b[22m\u001b[38;5;248mChannels\u001b[12Gare\u001b[16Gnot\u001b[20Gcurrently\u001b[30Gavailable\u001b[39m\r\r\n\r\r\n\u001b[48;5;236m\u001b[38;5;248m❯ \u001b[38;5;231mReply with the word ok.\u001b[39m                                                                           \u001b[49m\r\r\n\u001b[38;5;248m \u001b[3G⎿\u001b[5G \u001b[38;5;211mYou've\u001b[13Ghit\u001b[17Gyour\u001b[22G5-hour\u001b[29Glimit\u001b[35G·\u001b[37Gresets\u001b[44G2:20am\u001b[51G(UTC)\u001b[39m\r\r\n\r\r\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[39m\r\r\n❯ \u001b[7m \u001b[27m\r\r\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[39m\r\r\n\u001b[3G\u001b[38;5;211m⏵⏵\u001b[6Gbypass\u001b[13Gpermissions\u001b[25Gon\u001b[38;5;248m (shift+tab\u001b[39Gto\u001b[42Gcycle)\u001b[49G·\u001b[51G←\u001b[53Gfor\u001b[57Gagents\u001b[39m\r\r\n\u001b[2C\u001b[3A"
+     }
+    ]
+   ]
+  }
+ }
+}
