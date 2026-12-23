@@ -10231,6 +10231,7 @@ function missedWhileAway(state: HistoryState, chatId: string) {
       told = true
       save()
       if (block === null) return card
+      // Once lib/loop-grant.mjs is here, the block goes through its redaction (test/engine-swap-history.test.ts).
       const content = `${block}\n\n${card.content}`
       privateTurns.rekeyCard(card.content, content)
       return { ...card, content }
@@ -10720,6 +10721,8 @@ interface PendingInbound {
   // The messages of this chat that wait for an answer, the newest one included, each id once: what the agent leaves for
   // its other engine stays below the oldest (writeSwapFacts).
   waitingIds?: number[]
+  // Those of them that are the owner's own: `ownerInbound` for the message left when the newest is deleted.
+  ownerIds?: number[]
   // Set when a voice reply to this message timed out (the reply tool): the reminder clock runs from here, so a lost
   // reply is reminded again. `ts` stays the arrival time, which the reminder words and the status read.
   remindFromTs?: number
@@ -10919,14 +10922,15 @@ function recordInbound(
   }
   const existing = pendingInbounds.get(chatId)
   const waitingIds = existing?.waitingIds ?? (existing ? [existing.messageId] : [])
+  const ownerInbound = typeof actingUserId === 'string' && actingUserId !== '' && actingUserId === USER_ID
+  const ownerIds = [...(existing?.ownerIds ?? []), ...(ownerInbound ? [messageId] : [])]
   if (existing && existing.messageId >= messageId) {
     // An older message that owes a reply, learnt of after a newer one, waits too; the reminder stays the newest
     // message's.
-    if (!waitingIds.includes(messageId)) existing.waitingIds = [...waitingIds, messageId]
+    if (!waitingIds.includes(messageId)) Object.assign(existing, { waitingIds: [...waitingIds, messageId], ownerIds })
     return
   }
-  const ownerInbound = typeof actingUserId === 'string' && actingUserId !== '' && actingUserId === USER_ID
-  pendingInbounds.set(chatId, { messageId, ts: Date.now(), firstTs: existing?.firstTs ?? Date.now(), reminded: false, ownerInbound, probed: false, waitingIds: [...waitingIds, messageId] })
+  pendingInbounds.set(chatId, { messageId, ts: Date.now(), firstTs: existing?.firstTs ?? Date.now(), reminded: false, ownerInbound, probed: false, waitingIds: [...waitingIds, messageId], ownerIds })
 }
 
 function clearInbound(chatId: string | undefined): void {
@@ -19136,7 +19140,14 @@ function applyMessageDeleted(update: StreamUpdate): void {
   if (!view) return
   humanMessageEdits.deleteMessage(view.messageId)
   streamHeldEmptyChatByMessageId.delete(view.messageId)
-  if (pendingInbounds.get(view.chatId)?.messageId === view.messageId) clearInbound(view.chatId)
+  const pending = pendingInbounds.get(view.chatId)
+  if (!pending) return
+  // Only the deleted message stops waiting. An older one still owes its reply, and holds the mark a move leaves.
+  const left = (pending.waitingIds ?? [pending.messageId]).filter((id) => id !== view.messageId)
+  if (left.length === 0) return clearInbound(view.chatId)
+  pending.waitingIds = left
+  pending.messageId = Math.max(...left)
+  pending.ownerInbound = pending.ownerIds?.includes(pending.messageId) ?? false
 }
 
 /**

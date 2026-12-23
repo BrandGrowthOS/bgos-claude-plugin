@@ -118,6 +118,24 @@ test('a message deleted while the history is read is not delivered, and the next
   assert.deepEqual(missed(f.handed().find(card => card.id === 203)!.content), [150])
 })
 
+test('an edited message does not take what Claude missed, and the next new one carries it', opts, async t => {
+  const f = await boot(t, { cursors: { 7: 100 }, marker: { handledUpTo: 200, awaySince: 100 }, rows: [150] })
+  f.net.read = () => 500
+  f.live(said(202))
+  await f.until(() => f.handed().some(card => card.id === 202))
+  f.net.read = () => 200
+  const edited = { ...said(202), text: 'new words', editedAt: new Date().toISOString() }
+  f.rows.splice(f.rows.findIndex(row => row.id === 202), 1, edited)
+  f.io.emit('message_edited', { ...edited, messageId: 202, assistantId })
+  await f.until(() => f.handed().some(card => card.event === 'message_edited'))
+  const edit = f.handed().find(card => card.event === 'message_edited')!.content
+  assert.match(edit, /^\[Message edited: message 202\./)
+  assert.doesNotMatch(edit, /last messages of this chat/)
+  f.live(said(203))
+  await f.until(() => f.handed().some(card => card.id === 203))
+  assert.deepEqual(missed(f.handed().find(card => card.id === 203)!.content), [150])
+})
+
 /** The end of the turn, as Claude's own hook tells it. */
 function endTurn(home: string) {
   const folder = realpathSync(join(home, 'agent'))
@@ -140,6 +158,33 @@ test('the mark stays below the older of two messages still waiting for an answer
   endTurn(f.home)
   await f.until(() => f.facts().taskTitle === 'Fix the parser')
   assert.equal(f.facts().handledUpTo, 201)
+})
+
+test('deleting the newest waiting message leaves the older one waiting', opts, async t => {
+  const f = await boot(t, { cursors: { 7: 100 }, marker: { handledUpTo: 200, awaySince: 100 }, rows: [],
+    env: { ...on, CLAUDE_CODE_SESSION_ID: oldPin } }, [7, 8])
+  f.net.mission = { id: 5, title: 'Fix the parser', status: 'open' }
+  for (const id of [202, 203]) {
+    f.live(said(id))
+    await f.until(() => f.handed().some(card => card.id === id))
+  }
+  const remove = (id: number) => {
+    f.rows.splice(f.rows.findIndex(row => row.id === id), 1)
+    f.io.emit('message_deleted', { chatId: 7, messageId: id, assistantId })
+  }
+  remove(203)
+  // On the same socket after the deletion, so once it is handed over the deletion was dealt with.
+  f.live(said(204, 8))
+  await f.until(() => f.handed().some(card => card.id === 204))
+  endTurn(f.home)
+  await f.until(() => f.facts().taskTitle === 'Fix the parser')
+  assert.equal(f.facts().handledUpTo, 201)
+  // With 202 deleted too, chat 7 waits for nothing and only 204 holds the mark.
+  remove(202)
+  f.live(said(205, 8))
+  await f.until(() => f.handed().some(card => card.id === 205))
+  endTurn(f.home)
+  await f.until(() => f.facts().handledUpTo === 203)
 })
 
 test('a paused agent leaves its work and a mark below the message it never got', opts, async t => {

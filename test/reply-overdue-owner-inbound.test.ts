@@ -14,6 +14,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import { inboundOwesReply } from '../lib/channel-liveness.ts'
+import { viewStreamMessage } from '../lib/stream-apply.ts'
+import type { StreamUpdate } from '../lib/update-stream.ts'
 
 const SRC = readFileSync(new URL('../server.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const OWNER = 'user_owner900'
@@ -33,7 +35,7 @@ type Card = { content: string; meta: Record<string, string> }
 function overdueSweep() {
   const cards: Card[] = []
   // The sweep's deaf session branch names import.meta, which is not legal outside a module; it never runs here.
-  const source = [serverSlice('function recordInbound(', '\n}\n'), serverSlice('function checkReplyOverdue(', '\n}\n')].join('\n')
+  const source = ['recordInbound', 'clearInbound', 'applyMessageDeleted', 'checkReplyOverdue'].map((name) => serverSlice(`function ${name}(`, '\n}\n')).join('\n')
     .replace(/import\.meta\.url/g, 'IMPORT_META_URL')
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText
   const known: Record<string, unknown> = {
@@ -53,6 +55,10 @@ function overdueSweep() {
     deafEscalationDone: false,
     currentAccountError: () => null,
     USER_ID: OWNER,
+    ASSISTANT_ID: '900',
+    viewStreamMessage,
+    humanMessageEdits: { deleteMessage: () => undefined },
+    streamHeldEmptyChatByMessageId: new Map(),
     log: () => undefined,
     trackMessageOperation: (op: () => Promise<unknown>) => op(),
     // channelNotify sends through the same double (0.86.20, test/helpers/channel-notify.ts).
@@ -68,11 +74,14 @@ function overdueSweep() {
     },
   })
   // eslint-disable-next-line no-new-func
-  const lifted = new Function('scope', `with (scope) {\n${js}\nreturn { recordInbound, checkReplyOverdue }\n}`)(scope) as {
+  const lifted = new Function('scope', `with (scope) {\n${js}\nreturn { recordInbound, applyMessageDeleted, checkReplyOverdue }\n}`)(scope) as {
     recordInbound(chatId: string, messageId: number, turnState?: string, senderKind?: string | null, actingUserId?: string | null): void
+    applyMessageDeleted(update: StreamUpdate): void
     checkReplyOverdue(): void
   }
-  return { ...lifted, cards }
+  const remove = (chatId: number, messageId: number) =>
+    lifted.applyMessageDeleted({ seq: 0, kind: 'message_deleted', chatId, messageId, payload: { chatId, messageId } })
+  return { ...lifted, remove, cards }
 }
 
 test('Data\'s review (M1): the reminder for the owner\'s own unanswered message is marked owner_inbound', () => {
@@ -102,6 +111,32 @@ test('Data\'s review control (M1): a later message of someone else in the same c
   assert.equal(sweep.cards.length, 1)
   assert.equal(sweep.cards[0].meta.message_id, '502')
   assert.equal('owner_inbound' in sweep.cards[0].meta, false)
+})
+
+test('after the newest waiting message is deleted, the reminder names the one before it and says whose that one was', () => {
+  for (const [label, order, deleted, named, owners] of [
+    ['a guest, then the owner', [[501, RECIPIENT], [502, OWNER]], 502, '501', false],
+    ['the owner, then a guest', [[501, OWNER], [502, RECIPIENT]], 502, '501', true],
+    ['the owner, learnt of after a guest\'s newer one', [[502, RECIPIENT], [501, OWNER]], 502, '501', true],
+    ['a guest, learnt of after the owner\'s newer one', [[502, OWNER], [501, RECIPIENT]], 502, '501', false],
+    ['an older one deleted', [[501, RECIPIENT], [502, OWNER]], 501, '502', true],
+  ] as Array<[string, Array<[number, string]>, number, string, boolean]>) {
+    const sweep = overdueSweep()
+    for (const [id, actor] of order) sweep.recordInbound('9001', id, undefined, 'user', actor)
+    sweep.remove(9001, deleted)
+    sweep.checkReplyOverdue()
+    assert.deepEqual(sweep.cards.map(({ meta }) => [meta.message_id, meta.owner_inbound === 'true']), [[named, owners]], label)
+  }
+})
+
+test('once every waiting message is deleted, nothing is reminded', () => {
+  const sweep = overdueSweep()
+  sweep.recordInbound('9001', 501, undefined, 'user', OWNER)
+  sweep.recordInbound('9001', 502, undefined, 'user', OWNER)
+  sweep.remove(9001, 502)
+  sweep.remove(9001, 501)
+  sweep.checkReplyOverdue()
+  assert.deepEqual(sweep.cards, [])
 })
 
 test('Data\'s review (M1): every lane hands recordInbound the same actor it hands privateTurns.deliver', () => {

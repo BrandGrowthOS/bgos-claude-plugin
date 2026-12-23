@@ -55,6 +55,16 @@ test('back on Claude: only what it missed, once per chat', () => {
   assert.equal(blockFor(null, chat7, rows(160)), null, 'no move, nothing to tell')
 })
 
+// The merge that brings lib/loop-grant.mjs in has no conflict where the missed messages are put in front of a card.
+test('once the plugin has loop grants, the missed messages go out without them', () => {
+  if (!existsSync(join(import.meta.dirname, '..', 'lib', 'loop-grant.mjs'))) return
+  const server = readFileSync(join(import.meta.dirname, '..', 'server.ts'), 'utf8').replace(/\r\n/g, '\n')
+  const start = server.indexOf('\nfunction missedWhileAway(')
+  const body = server.slice(start, server.indexOf('\n}\n', start))
+  assert.ok(start >= 0 && body.includes('blockFor('), 'missedWhileAway builds the missed messages')
+  assert.match(body, /\$\{redactLoopGrants\(block\)\}/, 'wrap the missed messages in redactLoopGrants, in missedWhileAway')
+})
+
 test('in a group the agent keeps its own lines and nobody else gets one', () => {
   const s = { swapId, handledUpTo: 200, awaySince: null, primed: [] }
   const block = blockFor(s, chat7, [
