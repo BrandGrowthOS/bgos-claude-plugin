@@ -137,6 +137,17 @@ export const ORDINARY_ROWS: Record<string, string[]> = {
 }
 
 /**
+ * Rows of another screen marked ">" (a console's marker, at the first column or indented) right under a reply,
+ * with no blank row between (round 7, rvacctscreen6 finding 2). Each reads as the first words of a known row.
+ * Only a reply's own wrapped row, unmarked and indented, may stop where a word of a known row stops; a row
+ * marked ">" is not one, so these keep every rule, as round 5 held them.
+ */
+export const GT_UNDER_REPLY: string[][] = [
+  ['● Done.', '> Copy this'], ['● Done.', '> This'], ['● Done.', '> Trust this'], ['● Done.', '> Do you want to'],
+  ['● Done.', '> Started as'], ['● Done.', '> Select'], ['● Done.', '> Quick safety'], ['● Done.', '  > Copy this'],
+]
+
+/**
  * Rows of another screen that stay refused above a known one: a known row partly drawn (cut inside a word,
  * or standing alone after a blank row, or under a message or a tool's result rather than a reply), a
  * dialog's words in a reply's unmarked wrapped row, an address row of the account screens, an unnumbered
@@ -153,7 +164,16 @@ export const PARTIAL_ROWS: string[][] = [
   ['❯ fix the build', '', '  > Continue'], ['● Done.', '  > Go Back'],
   // and at the first column, a dialog being repainted at the top of the pane (round 4)
   ['> Continue'], ['● Done.', '', '> Copy this'],
+  ...GT_UNDER_REPLY,
 ]
+
+/**
+ * The same rows as a Mac draws them (round 7, rvacctscreen6 finding 3): Claude Code on macOS marks a reply ⏺
+ * (U+23FA; the plugin's own recorded panes under docs/reports/ do), Linux and Windows ● (U+25CF).
+ */
+const onMac = (rows: string[]) => rows.map((row) => row.replace('●', '⏺'))
+export const MAC_ORDINARY_ROWS: Record<string, string[]> = Object.fromEntries(Object.entries(ORDINARY_ROWS).map(([what, rows]) => [what, onMac(rows)]))
+export const MAC_PARTIAL_ROWS: string[][] = PARTIAL_ROWS.filter((rows) => rows.some((row) => row.includes('●'))).map(onMac)
 
 /** An ordinary chat: the message box's own marker is the last thing on it. */
 export const CHAT = ['  ● Done. The report is in the folder.', '', '────────────────────', '❯ ', '────────────────────', '  ? for shortcuts'].join('\n')

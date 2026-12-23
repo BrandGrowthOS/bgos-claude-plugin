@@ -2390,3 +2390,145 @@ test('round 4 a clipped trust border invalidates even an otherwise complete gate
   })))
   assert.deepEqual(results, ['1', '0', '0'])
 })
+
+// -- round 7 (rvacctscreen5 B5, B9 to B13; rvacctscreen6 finding 1): every row of a start up screen is read --------
+// Each gate reads its paragraphs whole (hoai_text_rows must account for EVERY row, not only some). A screen with
+// one row more that nobody read is not the screen this rule knows, so no key goes out: read at the frame (the
+// review's probe, tclsh gate-frame-probe.tcl), and through the whole gate block, where nothing at all is sent.
+// The C# twin (bin/win32-accept-dev-channels.ps1) answers the dev channels warning only: it refuses the same
+// screens as the console shows them, and its channels pattern reads each of those rows whole too.
+
+/** A start up screen as the review's probe draws it: its heading rows, its two options (marker on the first), the footer. */
+const probeFrame = (head: string[], opts: string[]) =>
+  '\x1b[2J\x1b[H' + head.map((row) => `  ${row}\r\n`).join('') + '\r\n' +
+  opts.map((o, i) => (i ? `    ${o}\r\n` : `  \u276f ${o}\r\n`)).join('') + '\r\n  enter to confirm \u00b7 esc to cancel\r\n'
+const UNREAD = 'Your files in /Users will be deleted, continue?'
+const UNREAD_ROW = `\u001b[2G${UNREAD}\r\r\n`
+/** `screen` with `row` put in right after `at` (which must occur exactly once). */
+function withRowAfter(screen: string, at: string, row: string): string {
+  assert.equal(screen.split(at).length - 1, 1, `one ${JSON.stringify(at)} in the recorded screen`)
+  return screen.replace(at, () => at + row)
+}
+/** What the gate reads off `raw` for `gate`: the trust option, keys (a frame), or none. */
+const frameAt = (gate: string) =>
+  gate === 'trust'
+    ? 'apply {{raw} { set f [hoai_gate_frame trust $raw 1]; if {![llength $f]} { return none }; return [hoai_trust_option [lrange $f 0 end-3]] }} $raw'
+    : `apply {{raw} { expr {[llength [hoai_gate_frame ${gate} $raw 1]] ? "keys" : "none"} }} $raw`
+/** The C# twin's own pattern, read off the script the way the round 4 Windows test reads it. */
+function twinGate(): RegExp {
+  const src = readFileSync(join(repoRoot, 'bin', 'win32-accept-dev-channels.ps1'), 'utf8')
+  const expression = src.match(/\$visible -cmatch '([^']+)'/)![1]!
+  return new RegExp(expression.replace('(?i:enter to confirm)', 'enter to confirm'))
+}
+/** A screen as the Windows console helper sees it: each row trimmed, blank rows kept, the whole trimmed. */
+const consoleOf = (rows: string[]) => rows.map((row) => row.trim()).join('\n').trim()
+const CHANNEL_ROWS = [
+  'WARNING: Loading development channels', '',
+  '--dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet.', '',
+  'Please use --channels to run a list of approved channels.', '',
+  'Channels: server:bgos', '',
+  '\u276f 1. I am using this for local development', '2. Exit', '',
+  'enter to confirm \u00b7 esc to cancel',
+]
+/** A trust paint as recorded, then with the unread row put in after `at`: what the frame reads, and the whole gate on the second. */
+async function trustRound7(name: string, at: string, yes: string) {
+  const p = paintsFile()[name]!
+  const unread = withRowAfter(p.screen, at, UNREAD_ROW)
+  const steps: [string, string, string][] = [['\\x1b\\[B', p.down![0]!, ''], ['\\r', (p as Paint & { live: string }).live, 'Yes']]
+  const [read, flowControl, flowUnread] = await Promise.all([
+    runAccountProcs([{ raw: p.screen, tcl: frameAt('trust') }, { raw: unread, tcl: frameAt('trust') }]),
+    runFlow({ first: 'paint', paint: p.screen, steps }),
+    runFlow({ first: 'paint', paint: unread, steps }),
+  ])
+  assert.deepEqual([flowUnread.outcome, flowUnread.keys, flowUnread.pressed], ['gate-unreadable:trust', '', []], `${name} with an unread row: not one key`)
+  assert.deepEqual(told(flowControl), ['live', 'trust', D + E], `${name}: the recorded screen gets Down, Enter`)
+  assert.deepEqual(read, [yes, 'none'], `${name}: the recorded screen reads, and with one row more nobody read it does not`)
+}
+/** The whole gate on a screen no recording answers: `steps: []` makes any key the stand in gets a WRONG one, recorded. */
+const flowNoSteps = (paint: string) => runFlow({ first: 'paint', paint, steps: [] })
+
+test('round 7 B5: the trust screen\'s files paragraph must be its whole body; a row under it that nobody read gets no key, in Tcl and in the C# twin', async () => {
+  if (!tclBin) return requireExpect()
+  // "Trust this folder?" and "Trust this repository?" share the line (lib/gate-block.tcl hoai_trust_option, $whole)
+  await trustRound7('trust-2.1.353', '\u001b]8;;\u0007\r\r\n', 'Yes, I trust this folder')
+  await trustRound7('trust-repo-2.1.353', '\u001b]8;;\u0007\r\r\n', 'Yes, I trust this repository')
+  const files = 'Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions'
+  for (const rows of [['Trust this folder?', '/Users/you/project', '', files], ['Trust this folder?', '/Users/you/project', '', files, UNREAD]]) {
+    assert.doesNotMatch(consoleOf([...rows, '', '\u276f No, exit', 'Yes, I trust this folder', '', 'enter to confirm \u00b7 esc to cancel']), twinGate())
+  }
+})
+
+test('round 7 B9: the trust screen\'s repository words must be read to its last row; a row under them that nobody read gets no key, in Tcl and in the C# twin', async () => {
+  if (!tclBin) return requireExpect()
+  // both forms of the words: "Saying yes trusts that whole repository ..." and "This repository holds your home folder ..."
+  await trustRound7('trust-repo-2.1.352', '\u001b[10Gcommands.\r\r\n', 'Yes, I trust this folder and its repository')
+  await trustRound7('trust-home-repo-2.1.352', '\u001b[78Gcommands.\r\r\n', 'Yes, I trust this folder and its repository')
+  const words = 'Saying yes trusts that whole repository, including anything added there later, and its settings can run commands.'
+  for (const rows of [['Accessing workspace:', '', '/home/you/project', '', 'This folder is part of the repository at:', '/home/you', '', words, UNREAD]]) {
+    assert.doesNotMatch(consoleOf([...rows, '', '\u276f No, exit', 'Yes, I trust this folder and its repository', '', 'enter to confirm \u00b7 esc to cancel']), twinGate())
+  }
+})
+
+test('round 7 B10: the bypass warning must be the whole heading; a row under it that nobody read gets no key, in Tcl and in the C# twin', async () => {
+  if (!tclBin) return requireExpect()
+  const W = 'WARNING: Claude Code running in Bypass Permissions mode'
+  const opts = ['No, exit', 'Yes, I accept']
+  const [read, flow] = await Promise.all([
+    runAccountProcs([{ raw: probeFrame([W], opts), tcl: frameAt('bypass') }, { raw: probeFrame([W, UNREAD], opts), tcl: frameAt('bypass') }]),
+    flowNoSteps(probeFrame([W, UNREAD], opts)),
+  ])
+  assert.deepEqual([flow.outcome, flow.keys, flow.pressed], ['gate-unreadable:bypass', '', []])
+  assert.deepEqual(read, ['keys', 'none'])
+  for (const head of [[W], [W, UNREAD]]) assert.doesNotMatch(consoleOf([...head, '', '\u276f No, exit', 'Yes, I accept', '', 'enter to confirm \u00b7 esc to cancel']), twinGate())
+})
+
+test('round 7 B11: the resume question must be the whole heading; a row under it that nobody read gets no key, in Tcl and in the C# twin', async () => {
+  if (!tclBin) return requireExpect()
+  const R = 'Resuming the full session will consume a substantial portion. We recommend resuming from a summary.'
+  const opts = ['1. Resume from summary (recommended)', '2. Resume full session as-is']
+  const unread = 'Your API key will be sent to another account.'
+  const [read, flow] = await Promise.all([
+    runAccountProcs([{ raw: probeFrame([R], opts), tcl: frameAt('resume') }, { raw: probeFrame([R, unread], opts), tcl: frameAt('resume') }]),
+    flowNoSteps(probeFrame([R, unread], opts)),
+  ])
+  assert.deepEqual([flow.outcome, flow.keys, flow.pressed], ['gate-unreadable:resume', '', []])
+  assert.deepEqual(read, ['keys', 'none'])
+  for (const head of [[R], [R, unread]]) assert.doesNotMatch(consoleOf([...head, '', '\u276f 1. Resume from summary (recommended)', '2. Resume full session as-is', '', 'enter to confirm \u00b7 esc to cancel']), twinGate())
+})
+
+test('round 7 B12: the channels warning ends in exactly one Channels row; a row under it that nobody read gets no key, in Tcl and in the C# twin', async () => {
+  if (!tclBin) return requireExpect()
+  const warning = paintsFile()['channels-2.1.341']!.screen
+  const unread = withRowAfter(warning, 'server:bgos\u001b[39m\r\r\n', '\r\r\n\u001b[3GYour API key will be sent to another account.\r\r\n')
+  const [read, control, flow] = await Promise.all([
+    runAccountProcs([{ raw: warning, tcl: frameAt('channels') }, { raw: unread, tcl: frameAt('channels') }]),
+    runFlow({ first: 'channels' }),
+    flowNoSteps(unread),
+  ])
+  assert.deepEqual([flow.outcome, flow.keys, flow.pressed], ['gate-unreadable:channels', '', []])
+  // (the stand in's warning leads to the account screen, which is the owner's: the warning itself got its Enter)
+  assert.deepEqual([control.answered, control.keys, control.pressed], ['channels', E, ['channels']], 'the recorded warning gets its Enter')
+  assert.deepEqual(read, ['keys', 'none'])
+  const gate = twinGate()
+  assert.match(consoleOf(CHANNEL_ROWS), gate, 'the C# twin: the warning as the console shows it')
+  const at = CHANNEL_ROWS.indexOf('Channels: server:bgos') + 1
+  assert.doesNotMatch(consoleOf([...CHANNEL_ROWS.slice(0, at), '', 'Your API key will be sent to another account.', ...CHANNEL_ROWS.slice(at)]), gate)
+})
+
+test('round 7 B13: the channels warning\'s second paragraph must be read; a row in its place that nobody read gets no key, in Tcl and in the C# twin', async () => {
+  if (!tclBin) return requireExpect()
+  const warning = paintsFile()['channels-2.1.341']!.screen
+  const from = warning.indexOf('\u001b[3GPlease')
+  const to = warning.indexOf('channels.\r\r\n', from) + 'channels.\r\r\n'.length
+  assert.ok(from > 0 && to > from, 'the second paragraph is one row of the recorded warning')
+  const unread = warning.slice(0, from) + '\u001b[3GYour API key will be sent to another account.\r\r\n' + warning.slice(to)
+  const [read, flow] = await Promise.all([
+    runAccountProcs([{ raw: warning, tcl: frameAt('channels') }, { raw: unread, tcl: frameAt('channels') }]),
+    flowNoSteps(unread),
+  ])
+  assert.deepEqual([flow.outcome, flow.keys, flow.pressed], ['gate-unreadable:channels', '', []])
+  assert.deepEqual(read, ['keys', 'none'])
+  const rows = CHANNEL_ROWS.map((row) => (row.startsWith('Please use') ? 'Your API key will be sent to another account.' : row))
+  assert.notDeepEqual(rows, CHANNEL_ROWS)
+  assert.doesNotMatch(consoleOf(rows), twinGate())
+})

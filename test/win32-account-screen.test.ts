@@ -11,7 +11,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { ACCOUNT_HEAD, COPY_HEAD, recoveredChat } from '../lib/account-screen.mjs'
-import { CHAT, ORDINARY_ROWS, PARTIAL_ROWS, shown } from './helpers/account-screens.ts'
+import { CHAT, GT_UNDER_REPLY, MAC_ORDINARY_ROWS, MAC_PARTIAL_ROWS, ORDINARY_ROWS, PARTIAL_ROWS, shown } from './helpers/account-screens.ts'
 import { scratchDir } from './helpers/scratch-dirs.ts'
 
 const bytes = () => readFileSync(new URL('../bin/win32-account-screen.ps1', import.meta.url))
@@ -175,7 +175,8 @@ test('round 5 B2: the console helper\'s ClearChat agrees with recoveredChat on t
     ...['▔', 'This sess', '  Copy this session to owner-b@example.com?', '  ❯ 1. Yes', '  enter to confirm · esc to cancel', 'unrecognized', '中', 'Continue'].flatMap((row) => live.slice(-6).map((pane) => above(pane, [row]))),
     '   ', CHAT + '\n> Continue', CHAT + '\nThis session belongs to\nanother account', '  ● Copying the session...',
     // round 6: ordinary transcript words and partly drawn rows above a live pane or over a lone live footer
-    ...[...Object.values(ORDINARY_ROWS), ...PARTIAL_ROWS].flatMap((rows) => [
+    // round 7: the same rows as a Mac draws a reply (⏺, U+23FA)
+    ...[...Object.values(ORDINARY_ROWS), ...PARTIAL_ROWS, ...Object.values(MAC_ORDINARY_ROWS), ...MAC_PARTIAL_ROWS].flatMap((rows) => [
       ...live.slice(-6).map((pane) => above(pane, rows)),
       [...rows, '', '  ⏵⏵ bypass permissions on (shift+tab to cycle)'].join('\n'),
     ]),
@@ -187,6 +188,12 @@ test('round 5 B2: the console helper\'s ClearChat agrees with recoveredChat on t
   ]
   const want = panes.map((pane) => (recoveredChat(pane) ? '1' : '0'))
   assert.ok(want.filter((w) => w === '1').length >= 2 * live.length && want.includes('0'), 'both answers are asked for')
+  const got = clearChat(panes)
+  assert.deepEqual(got.map((g, i) => `${i}:${g}`), want.map((w, i) => `${i}:${w}`))
+})
+
+/** The helper's own C# ClearChat on each pane, compiled and run by PowerShell: '1' or '0' per pane. */
+function clearChat(panes: string[]): string[] {
   const script = source()
   const src = script.slice(script.indexOf("$src = @'\n") + 9, script.indexOf("\n'@\n"))
   assert.match(src, /public static bool ClearChat\(string text\)/)
@@ -202,6 +209,34 @@ test('round 5 B2: the console helper\'s ClearChat agrees with recoveredChat on t
   ].join('\n'))
   const run = spawnSync(powershell!, ['-NoProfile', '-NonInteractive', '-File', join(dir, 'clear.ps1'), join(dir, 'panes.txt')], { encoding: 'utf8' })
   assert.equal(run.status, 0, run.stderr)
-  const got = run.stdout.split(/\r?\n/).filter(Boolean)
-  assert.deepEqual(got.map((g, i) => `${i}:${g}`), want.map((w, i) => `${i}:${w}`))
+  return run.stdout.split(/\r?\n/).filter(Boolean)
+}
+
+// Round 7 (rvacctscreen6 finding 2): a row of another screen marked ">" right under a reply reads as the first
+// words of a known row. Round 6 let the reply's relief reach it, so above a live pane, or over a lone live footer,
+// it read as a session up. The review's 16 panes: its 8 rows above the first recorded 2.1.310 pane, and over the
+// live footer alone. Each is no session up, in Node and in the C# twin; the plain reply above them is one.
+const firstLive = () => {
+  const dir310 = new URL('./fixtures/claude-2.1.310-composer/', import.meta.url)
+  const first = readdirSync(dir310).filter((f) => f.endsWith('.ansi')).sort()[0]!
+  return readFileSync(new URL(first, dir310), 'utf8').replace(/\x1b\[[0-9;:]*m/g, '')
+}
+const gtPanes = () => GT_UNDER_REPLY.flatMap((rows) => [
+  [...rows, '', firstLive()].join('\n'),
+  [...rows, '', '  ⏵⏵ bypass permissions on (shift+tab to cycle)'].join('\n'),
+])
+
+test('round 7 (finding 2): the review\'s 16 panes, a row marked ">" right under a reply, are no session up in Node', () => {
+  const panes = gtPanes()
+  assert.equal(panes.length, 16)
+  assert.deepEqual(panes.map((pane) => (recoveredChat(pane) ? '1' : '0')).join(''), '0'.repeat(16))
+  // the control: the reply alone, above the same pane and over the same footer
+  assert.equal(recoveredChat(['● Done.', '', firstLive()].join('\n')), true)
+  assert.equal(recoveredChat(['● Done.', '', '  ⏵⏵ bypass permissions on (shift+tab to cycle)'].join('\n')), true)
+})
+
+test('round 7 (finding 2): the review\'s 16 panes, a row marked ">" right under a reply, are no session up in the C# twin', { skip: powershell ? false : 'no PowerShell here', timeout: 120_000 }, () => {
+  const panes = gtPanes()
+  const controls = [['● Done.', '', firstLive()].join('\n'), ['● Done.', '', '  ⏵⏵ bypass permissions on (shift+tab to cycle)'].join('\n')]
+  assert.deepEqual(clearChat([...panes, ...controls]).join(''), '0'.repeat(16) + '11')
 })

@@ -18,7 +18,7 @@ import {
   buildGoalSetInjectionSteps, buildInjectionSteps, buildInterruptSteps, buildSetEffortInjectionSteps, buildSetModelInjectionSteps,
   guardedTmux, type TmuxTarget,
 } from '../lib/compact-inject.ts'
-import { ORDINARY_ROWS, PARTIAL_ROWS, RECORDED_LOGIN, recordedLooks, shown } from './helpers/account-screens.ts'
+import { MAC_ORDINARY_ROWS, MAC_PARTIAL_ROWS, ORDINARY_ROWS, PARTIAL_ROWS, RECORDED_LOGIN, recordedLooks, shown } from './helpers/account-screens.ts'
 
 const plain = (text: string) => text.replace(/\x1b\[[0-9;:]*m/g, '')
 /** The index of the last row that matches, or -1 (the typecheck's library has no findLastIndex). */
@@ -431,6 +431,43 @@ test('round 6 P2: a live footer under a row of another screen is no session up',
     }
     // the control: the same footer under the conversation alone
     assert.equal(recoveredChat(['❯ fix the build', '', '● Done.', '', footer].join('\n')), true, footer)
+  }
+})
+
+// -- round 7 (rvacctscreen6 finding 3): a Mac marks a reply ⏺ (U+23FA), not ● ------------------------------
+test('round 7: the ordinary rows as a Mac draws them (a reply marked ⏺) are transcript too; the partly drawn rows under ⏺ still stop everything', async () => {
+  assert.equal(Object.keys(MAC_ORDINARY_ROWS).length, 11)
+  assert.ok(Object.values(MAC_ORDINARY_ROWS).flat().some((row) => row.startsWith('⏺')) && !Object.values(MAC_ORDINARY_ROWS).flat().some((row) => row.includes('●')))
+  for (const { name, pane } of EMPTY) {
+    for (const [what, rows] of Object.entries(MAC_ORDINARY_ROWS)) {
+      const above = withAbove(pane, rows)
+      assert.equal(plainComposer(above), '', `${name}, ${what}`)
+      assert.equal(recoveredChat(above), true, `${name}, ${what}`)
+      assert.deepEqual(await drive(controls()['/compact'], above, false), ['/compact', 'Enter'], `${name}, ${what}, /compact`)
+      assert.deepEqual(await drive(controls()['steer Escape'], above, false), ['Escape'], `${name}, ${what}, steer Escape`)
+    }
+  }
+  for (const footer of LIVE_FOOTERS) {
+    for (const [what, rows] of Object.entries(MAC_ORDINARY_ROWS)) assert.equal(recoveredChat([...rows, '', footer].join('\n')), true, `${what}, ${footer}`)
+  }
+  for (const [n, look] of recordedLooks().entries()) {
+    for (const [what, rows] of Object.entries(MAC_ORDINARY_ROWS)) assert.equal(canOfferAccountCopy(lookUnder(look, rows), RECORDED_LOGIN), true, `look ${n}, ${what}`)
+  }
+  // nothing is loosened: every partly drawn row under a reply is refused with the Mac's mark as with ●
+  assert.ok(MAC_PARTIAL_ROWS.length >= 16)
+  for (const { name, pane } of [EMPTY[0]!, EMPTY.at(-1)!]) {
+    for (const rows of MAC_PARTIAL_ROWS) {
+      const bad = withAbove(pane, rows)
+      assert.equal(plainComposer(bad), null, `${name}, ${JSON.stringify(rows)}`)
+      assert.equal(recoveredChat(bad), false, `${name}, ${JSON.stringify(rows)}`)
+      await noKeys(bad, `${name}, ${JSON.stringify(rows)}`)
+    }
+  }
+  for (const [n, look] of recordedLooks().entries()) {
+    for (const rows of MAC_PARTIAL_ROWS) assert.equal(canOfferAccountCopy(lookUnder(look, rows), RECORDED_LOGIN), false, `look ${n}, ${JSON.stringify(rows)}`)
+  }
+  for (const footer of LIVE_FOOTERS) {
+    for (const rows of MAC_PARTIAL_ROWS) assert.equal(recoveredChat([...rows, '', footer].join('\n')), false, `${JSON.stringify(rows)}, ${footer}`)
   }
 })
 

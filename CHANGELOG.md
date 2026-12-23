@@ -2,9 +2,17 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.78
+
+A row of another question marked ">" right under the agent's reply now stops Copy and continue, automatic typing and the recovery check again, as it did before 0.92.77.
+
+On a Mac, where Claude Code marks a reply ⏺, a reply's words such as "Do you want to proceed" no longer stop them either.
+
+Start up screens: each of the trust, bypass, resume and development channels screens is answered only when every row on it was read, and tests now hold that for each one.
+
 ## 0.92.77
 
-A reply, a tool's output or your own message above the agent's screen no longer stops Copy and continue, automatic typing or the recovery check because it uses words such as "Continue" or "Do you want to proceed". Another question or menu on the screen, even half drawn, still stops them.
+A reply, the first row of a tool's output or your own message above the agent's screen no longer stops Copy and continue, automatic typing or the recovery check because it uses words such as "Continue" or "Do you want to proceed". Another question or menu on the screen, even half drawn, still stops them.
 
 One account card per stop: if your tap arrives too late to use safely, nothing is copied, and the Helper tells you to finish in the agent window instead of posting a second card.
 

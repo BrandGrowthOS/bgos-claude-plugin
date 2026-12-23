@@ -140,8 +140,9 @@ public static class HoaiAccountConsole {
   }
   // The account screens' rows that carry an address, whole or cut after the address began (round 6).
   static readonly string AddressRow = @"^(?:(?:Started as|Logged in as):? \S+|Copy to \S+" + StartOf(" and continue") + @"|Copy this session to \S+|Continue, and don't ask again for \S+(?: \S+(?: \S+)?)?)$";
-  // A row of the conversation by its mark: a reply, a tool's result, or a message (U+276F, not ">") at the first column.
-  const string Transcript = @"^(?:\s*[\u25cf\u23bf]|\u276f(?: |$))";
+  // A row of the conversation by its mark: a reply (U+25CF, or U+23FA as a Mac draws it: round 7), a tool's
+  // result, or a message (U+276F, not ">") at the first column.
+  const string Transcript = @"^(?:\s*[\u25cf\u23fa\u23bf]|\u276f(?: |$))";
   // As lib/account-screen.mjs foreignRow: a marked conversation row may hold any words; only a reply's own
   // wrapped row may stop where a word of a known row stops.
   public static bool ForeignRow(string row, bool reply) {
@@ -157,12 +158,13 @@ public static class HoaiAccountConsole {
       if (known.StartsWith(words, StringComparison.Ordinal) && !(reply && (known.Length == words.Length || known[words.Length] == ' '))) return true;
     return false;
   }
-  // The first `count` rows, top to bottom, each knowing whether it wraps a reply.
+  // The first `count` rows, top to bottom, each knowing whether it wraps a reply: only an indented row with no
+  // mark of its own (not U+276F, not ">") right under a reply is the reply's wrapped row (round 7).
   public static bool ForeignRows(System.Collections.Generic.List<string> rows, int count) {
     bool reply = false;
     for (int i = 0; i < count; i++) {
-      if (ForeignRow(rows[i], reply)) return true;
-      reply = Is(rows[i], @"^\s*\u25cf") || (reply && Is(rows[i], @"^\s+\S") && !Is(rows[i], Transcript));
+      if (ForeignRow(rows[i], reply && Is(rows[i], @"^\s+[^\s\u276f>]"))) return true;
+      reply = Is(rows[i], @"^\s*[\u25cf\u23fa]") || (reply && Is(rows[i], @"^\s+\S") && !Is(rows[i], Transcript));
     }
     return false;
   }
