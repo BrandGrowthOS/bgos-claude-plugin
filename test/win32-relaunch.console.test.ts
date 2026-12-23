@@ -250,6 +250,10 @@ test('endWin32ShimTree ends the fake claude under the shim (its MCP server with 
 
 // -- the console a killed claude leaves behind -------------------------------------------------------
 
+/** The gate's rows as a program that writes them, the cursor left on the marked one as Claude Code leaves it. */
+const GATE_ROWS = ['WARNING: Loading development channels', '', '\u276f 1. I am using this for local development', '  2. Exit', '', 'enter to confirm \u00b7 esc to cancel']
+const DRAW_GATE = `process.stdout.write(${JSON.stringify(`${GATE_ROWS.join('\r\n')}\r\n\u001b[4A\u001b[2C`).replace(/[^\x20-\x7e]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)});`
+
 /** A console host: it starts a fake claude that draws the gate (in the alternate screen when asked,
  *  as Claude Code's TUI does), kills it, then clears the console the way hoai does before a relaunch
  *  (or not), and waits there for the gate helper. */
@@ -257,7 +261,7 @@ const HOST = `import { spawn } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 const [coreUrl, ready, mode, screen] = process.argv.slice(2)
 const draw = (screen === 'alt' ? 'process.stdout.write("\\\\x1b[?1049h");' : '') +
-  'process.stdout.write("WARNING: Loading development channels\\\\n\\\\n  1. I am using this for local development\\\\n  2. Exit\\\\n"); setInterval(() => {}, 1000)'
+  ${JSON.stringify(DRAW_GATE)} + ' setInterval(() => {}, 1000)'
 const claude = spawn(process.execPath, ['-e', draw], { stdio: 'inherit' })
 await new Promise((resolve) => setTimeout(resolve, 2000))
 claude.kill()
@@ -291,9 +295,9 @@ async function startHost(mode: 'clear' | 'none', screen: 'alt' | 'main'): Promis
   return { pid: pidIn(ready), dir }
 }
 
-function runHelper(consolePid: number, logFile: string, timeoutSeconds: number): Promise<number | null> {
+function runHelper(consolePid: number, logFile: string, timeoutSeconds: number, oldChatSeconds: number): Promise<number | null> {
   return new Promise((resolve) => {
-    const child = spawn('powershell.exe', win32GateHelperArgs({ scriptDir: BIN_DIR, consolePid, timeoutSeconds, logFile }), {
+    const child = spawn('powershell.exe', [...win32GateHelperArgs({ scriptDir: BIN_DIR, consolePid, timeoutSeconds, logFile }), '-OldChatSeconds', String(oldChatSeconds)], {
       stdio: 'ignore',
       windowsHide: true,
     })
@@ -301,19 +305,23 @@ function runHelper(consolePid: number, logFile: string, timeoutSeconds: number):
   })
 }
 
-const words = (logFile: string) =>
+/** The helper's log, each line without its time, its pid and, for the first one, its numbers. */
+const logged = (logFile: string) =>
   readFileSync(logFile, 'utf8')
     .split(/\r?\n/)
     .filter(Boolean)
-    .map((line) => line.replace(/^\S+ pid=\d+ /, '').split(' ')[0])
+    .map((line) => line.replace(/^\S+ pid=\d+ /, '').replace(/^(start) console=\d+ timeout=\d+$/, '$1'))
 
 for (const screen of ['alt', 'main'] as const) {
+  // The helper goes on watching after the gate's Enter, for the question about an old chat (AnswerOldChat). Here the
+  // gate never goes, so that watch reads it on every look until its time is up and presses nothing more. One look that
+  // missed it would end the watch early, with "the gate is on screen again".
   test(`control (${screen} screen): with nothing cleared, the next helper presses Enter on the killed claudes gate`, { skip, timeout: 120_000 }, async () => {
     const host = await startHost('none', screen)
     const log = join(host.dir, 'helper.log')
     try {
-      assert.equal(await runHelper(host.pid, log, 8), 0, words(log).join(','))
-      assert.deepEqual(words(log), ['start', 'attached', 'accepted'], 'an Enter for a prompt no live claude is showing')
+      assert.equal(await runHelper(host.pid, log, 8, 10), 0, logged(log).join('\n'))
+      assert.deepEqual(logged(log), ['start', 'attached', 'accepted', 'old chat: none answered in 10 s'], 'an Enter for a prompt no live claude is showing')
     } finally {
       if (alive(host.pid)) process.kill(host.pid)
     }
@@ -323,8 +331,8 @@ for (const screen of ['alt', 'main'] as const) {
     const host = await startHost('clear', screen)
     const log = join(host.dir, 'helper.log')
     try {
-      assert.equal(await runHelper(host.pid, log, 8), 4, words(log).join(','))
-      assert.deepEqual(words(log), ['start', 'attached', 'timeout'])
+      assert.equal(await runHelper(host.pid, log, 8, 10), 4, logged(log).join('\n'))
+      assert.deepEqual(logged(log), ['start', 'attached', 'timeout without the gate on screen'])
     } finally {
       if (alive(host.pid)) process.kill(host.pid)
     }
