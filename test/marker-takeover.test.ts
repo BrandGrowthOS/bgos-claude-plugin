@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url'
 import { MARKER_POLL_MS, MAX_RELAUNCHES_PER_WINDOW, RELAUNCH_HEALTHY_MS, RELAUNCH_WINDOW_MS } from '../bin/hoai-core.mjs'
 import { WIN32_JSC_THREAD_OPTIONS } from '../bin/bgos-launch.mjs'
 
-const CONFIG = 'C:\\Users\\kc\\.claude'
+const CONFIG = 'C:\\agents\\claude-config'
 const NOTE = `${CONFIG}\\mcp-needs-auth-cache.json`
 /** Claude Code leaves the HOAI plugin out for 15 minutes from then on. */
 const skipped = (atMs: number) => JSON.stringify({ 'plugin:hoai:bgos': { timestamp: atMs, id: 'f00d' } })
