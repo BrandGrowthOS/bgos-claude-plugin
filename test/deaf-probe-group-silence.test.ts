@@ -252,6 +252,7 @@ function daemon(laneSource: string, laneName: string, extra: Record<string, unkn
     chatsPolledSinceBoot: new Set([GROUP, OWNER_CHAT]),
     streamCoveredChats: new Set<string>(),
     chatLiveFloor: new Map<string, number>(),
+    deliveryFloor: () => 0,
     liveReadsInFlight: new Set<string>(),
     chatFirstListedAtMs: new Map<string, number>(),
     streamHeldEmptyChatByMessageId: new Map<number, string>(),

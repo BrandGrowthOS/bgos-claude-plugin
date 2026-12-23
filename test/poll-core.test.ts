@@ -832,8 +832,8 @@ test('server.ts scopes the caller assistant header to opted-in GETs', () => {
   assert.ok(getBody.includes('opts?.callerAssistantId'))
   assert.equal(
     serverSource.match(/callerAssistantId: ASSISTANT_ID/g)?.length,
-    // Poll, catch-up pages, and the exact authoritative edit read.
-    3,
+    // Poll, catch-up pages, the exact authoritative edit read, and what the agent's other engine did meanwhile.
+    4,
   )
 })
 

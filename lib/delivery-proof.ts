@@ -165,6 +165,10 @@ export function createDeliveryProof(opts: { now: () => number; graceMs: number }
       for (const c of chats.values()) c.waiting.delete(messageId)
     },
 
+    isSettled(messageId: number): boolean {
+      return settled.has(messageId)
+    },
+
     /** The message that has waited longest, once it has waited past the grace. */
     stuck(): StuckMessage | null {
       const at = opts.now()

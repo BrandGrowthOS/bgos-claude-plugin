@@ -118,6 +118,7 @@ function compile(source: string, name: string, extra: Record<string, unknown> = 
     chatsPolledSinceBoot: new Set([CHAT]),
     streamCoveredChats: new Set<string>(),
     chatLiveFloor: new Map<string, number>(),
+    deliveryFloor: () => 0,
     liveReadsInFlight: new Set<string>(),
     chatFirstListedAtMs: new Map<string, number>(),
     chatLastSeen: new Map([[CHAT, 9000]]),

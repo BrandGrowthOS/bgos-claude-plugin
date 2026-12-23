@@ -316,7 +316,8 @@ test('server: the real channelNotify hands a granted wake\'s grant to the hold, 
   const fn = source.slice(source.indexOf('function channelNotify('), source.indexOf('\n}\n', source.indexOf('function channelNotify(')) + 3)
   const sent: string[] = []
   const mcp = { notification: holdChannelCardsDuringGrantedRun(runs, async (n: { params: { content: string } }) => { sent.push(n.params.content) }) }
-  const channelNotify = execute(fn + '\nreturn channelNotify;', { mcp })
+  // The agent never moved between engines here (test/engine-swap-history.daemon.test.ts holds that).
+  const channelNotify = execute(fn + '\nreturn channelNotify;', { mcp, engineHistory: null })
   const grant = grantAt(FIRED + 60_000)
   await channelNotify(() => ({ content: `wake ${tag(TOKEN)}` }), { scheduleGrant: grant })
   assert.equal(runs.live()?.fireId, grant!.fireId, 'the wake opened its run')

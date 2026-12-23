@@ -45,6 +45,7 @@ import { WATCHER_BUNDLE_FILES, bundleFingerprint, installWatcherBundle, readBund
 import { buildLaunchRecipe } from '../lib/agent-inventory.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
+import { moveWithClock } from './helpers/swap-move-clock.ts'
 
 const HOME = '/home/kc'
 const USER = 'kc'
@@ -1483,6 +1484,42 @@ test('runWatcher: a sweep that throws is logged and the loop goes on polling', a
   assert.equal(await runWatcher(deps as any), 0)
   assert.ok(logs.some((l) => l.includes('keep-alive sweep failed: boom')))
   assert.ok(backend.calls.some((c) => c.path.includes('/machine-rpc/pending')))
+})
+
+// -- a move between engines (lib/watcher-engine-swap.mjs) on the loop's own clock. The server gives two
+// minutes to hand over and two minutes to start and answer; the Helper used to look once a minute.
+
+test('a slow but healthy move fits its limits', async (t) => {
+  const run = await moveWithClock(t, { tapRightAfterALook: true, startMs: 30_000, answerMs: 45_000 })
+  assert.equal(run.state, 'done')
+})
+
+test('the Helper looks every 5 seconds only while a move is open', async (t) => {
+  const run = await moveWithClock(t, { tapRightAfterALook: true, startMs: 30_000, answerMs: 45_000 })
+  const quick = run.waits.filter((wait) => wait.seconds === 5)
+  assert.ok(quick.length > 0 && quick.length < 40, `${quick.length} short waits`)
+  // Before the move, and once it is settled, the loop is as it was: long waits, a look a minute.
+  const before = run.waits.filter((wait) => wait.at < quick[0]!.at)
+  const after = run.waits.filter((wait) => wait.at > quick.at(-1)!.at)
+  assert.ok(before.length > 0 && after.length > 10)
+  for (const wait of [...before, ...after]) assert.equal(wait.seconds, 25)
+  const settled = run.looks.filter((at) => at > quick.at(-1)!.at + 60)
+  assert.ok(settled.length > 5)
+  for (const [i, at] of settled.slice(1).entries()) assert.ok(at - settled[i]! >= 60, `looks at ${settled[i]} and ${at}`)
+})
+
+test('a move that never ends is looked at quickly for ten minutes, then once a minute again', async (t) => {
+  const run = await moveWithClock(t, { tapRightAfterALook: true, startMs: 0, answerMs: 0, stuck: true, forMs: 25 * 60_000 })
+  const quick = run.waits.filter((wait) => wait.seconds === 5)
+  const spell = quick.at(-1)!.at - quick[0]!.at
+  assert.ok(spell > 9 * 60 && spell <= 11 * 60, `quick for ${spell} seconds`)
+  assert.equal(run.waits.at(-1)!.seconds, 25)
+})
+
+test('switched off, the Helper asks nothing about a move, whatever an old journal says', async (t) => {
+  const run = await moveWithClock(t, { startMs: 0, answerMs: 0, flag: 'false', openJournal: true, forMs: 5 * 60_000 })
+  assert.deepEqual(run.looks, [])
+  assert.ok(run.waits.length > 5 && run.waits.every((wait) => wait.seconds === 25))
 })
 
 // -- the limit watch in the loop (lib/watcher-limit.mjs runLimitPass). The pass here is a fake that only

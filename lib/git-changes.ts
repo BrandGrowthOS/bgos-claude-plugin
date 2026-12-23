@@ -693,7 +693,7 @@ const REPOSITORY_OVERRIDES = [
  * every spelling of the eight is dropped. Elsewhere names are case sensitive
  * and Git reads only the capitals; another spelling is not Git's and stays.
  */
-function gitEnv(base: Record<string, string | undefined>, platform: string): Record<string, string | undefined> {
+export function gitEnv(base: Record<string, string | undefined>, platform: string): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...base }
   if (platform === 'win32') {
     for (const key of Object.keys(env)) if (REPOSITORY_OVERRIDES.includes(key.toUpperCase())) delete env[key]

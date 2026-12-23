@@ -134,9 +134,11 @@ async function rig(t: TestContext) {
   mkdirSync(codexWorkspace, { recursive: true })
   put(join(codexHome, 'agent.json'), { assistantId: id, name: 'Fixture', baseUrl: backendUrl, workdir: codexWorkspace, route })
   put(join(codexHome, 'secrets', 'bgos.json'), { baseUrl: backendUrl, pairingToken: 'fixture-codex-pair', pairingId: 2, userId: 'fixture' })
-  for (const [engine, dir] of [[claude, stateDir], [codex, codexHome]]) {
+  const leaveFacts = (engine: string, dir: string, handledUpTo: number) =>
     put(join(dir, 'engine-swap-facts.json'), { assistantId: id, engine, sessionId: pin,
-      taskTitle: 'Fixture parser', branch: 'fixture', files: ['parser.ts'], openQuestions: ['Which cases need review?'] })
+      taskTitle: 'Fixture parser', branch: 'fixture', files: ['parser.ts'], openQuestions: ['Which cases need review?'], handledUpTo })
+  for (const [engine, dir] of [[claude, stateDir], [codex, codexHome]]) {
+    leaveFacts(engine, dir, 200)
   }
   put(join(cwd, '.bgos-agent-id'), String(id))
   put(join(stateDir, 'session-id'), pin)
@@ -159,6 +161,10 @@ async function rig(t: TestContext) {
     const [boot] = await once(child, 'message')
     assert.equal(boot.cwd, cwd)
     generations.set(engine, boot.generation)
+    // A connector writes its facts at boot too, from the place it was given.
+    const dir = engine === codex ? codexHome : stateDir, marker = join(dir, 'engine-swap-pending.json')
+    if (!existsSync(join(dir, 'engine-swap-facts.json')))
+      leaveFacts(engine, dir, (existsSync(marker) && JSON.parse(read(marker)).handledUpTo) || 200)
   }
   await start(claude)
   t.after(async () => {
@@ -529,20 +535,22 @@ test('Return orders cannot restore against a changed session pin', async t => {
   assert.deepEqual([...r.children.keys()], [codex])
 })
 
-test('Every allowed note field is screened before writing or posting', async t => {
-  const r = await rig(t)
-  const path = join(r.stateDir, 'engine-swap-facts.json')
-  const facts = JSON.parse(read(path))
-  for (const key of ['taskTitle', 'branch', 'files', 'openQuestions']) {
-    const token = 'sk-ant-' + 'a'.repeat(25)
+for (const [key, field] of [['taskTitle', 'asked'], ['branch', 'done'], ['files', 'files'], ['openQuestions', 'open']]) {
+  test('A ' + key + ' that looks like a key is left out of the note and the move goes on', async t => {
+    const r = await rig(t)
+    const path = join(r.stateDir, 'engine-swap-facts.json')
+    const facts = JSON.parse(read(path)), token = 'sk-ant-' + 'a'.repeat(25)
     put(path, { ...facts, [key]: Array.isArray(facts[key]) ? [token] : token })
-    r.tap()
+    const swap = r.tap()
     await r.tick()
-    assert.equal(r.posts.some(p => p.op === 'handover'), false)
-    assert.equal(existsSync(join(r.stateDir, 'engine-swap-handover.json')), false)
-    assert.deepEqual([...r.children.keys()], [claude])
-  }
-})
+    assert.equal(r.state(), 'waiting_for_answer')
+    const note = r.posts.find(p => p.op === 'handover').body.note
+    assert.deepEqual(note, { asked: 'Fixture parser', done: 'fixture', open: 'Which cases need review?', files: ['parser.ts'],
+      [field]: field === 'files' ? [] : '' })
+    for (const text of [JSON.stringify(r.posts), read(join(r.stateDir, 'engine-swap.json')), read(join(r.cwd, '.bgos-handover-' + swap + '.json'))])
+      assert.equal(text.includes(token), false)
+  })
+}
 
 test('A local switch-off still holds a confirmed Codex journal', async t => {
   const r = await rig(t)
@@ -678,6 +686,7 @@ test('Claude retries dispatch admission before either delivery arm handles work'
   const logs: string[] = []
   const scope = { claudeSwapAnswer, swapDir: dir, swapGeneration: generation, ASSISTANT_ID: id, DAEMON_START_MS: Date.now(),
     recordEngineAnswer: null, lockHeld: true, channelArmed: false, markFloorAttachedIfHolder() {}, stopHookIntake() {},
+    openEngineHistory() {},
     resumeLockRecheck() { retries++ }, handled() { calls++ }, log: (s: string) => logs.push(s) }
   const arm = runInNewContext(program, scope) as () => Promise<void>
   put(file, '{')
@@ -934,13 +943,87 @@ test('A session pin changed while the target stops prevents restoration and sour
   assert.ok(JSON.parse(read(join(r.stateDir, 'engine-swap.json'))).swap)
 })
 
-test('A source without exported facts has an empty handover', async t => {
+test('Facts that cannot be read give an empty note and the last place the Helper knew', async t => {
   const r = await rig(t)
-  rmSync(join(r.stateDir, 'engine-swap-facts.json'))
   r.tap()
   await r.tick()
-  const note = r.posts.find(p => p.op === 'handover').body.note
-  assert.deepEqual(note, { asked: '', done: '', open: '', files: [] })
+  await r.receipt(codex)
+  await r.tick()
+  assert.equal(r.state(), 'done')
+  const facts = join(r.codexHome, 'engine-swap-facts.json')
+  put(facts, { ...JSON.parse(read(facts)), handledUpTo: 260 })
+  await r.tick()
+  put(facts, '{')
+  await r.tick()
+  const back = r.tap(codex)
+  await r.tick()
+  assert.equal(r.state(), 'waiting_for_answer')
+  assert.deepEqual(r.posts.find(p => p.swapId === back && p.op === 'handover').body.note, { asked: '', done: '', open: '', files: [] })
+  assert.equal(JSON.parse(read(join(r.stateDir, 'engine-swap-pending.json'))).handledUpTo, 260)
+})
+
+for (const facts of [null, '{', 'no mark']) {
+  test('Without any known place in the chat the move is not started: ' + (facts ?? 'no facts'), async t => {
+    const r = await rig(t), path = join(r.stateDir, 'engine-swap-facts.json')
+    if (facts === null) rmSync(path)
+    else if (facts === '{') put(path, facts)
+    else put(path, { ...JSON.parse(read(path)), handledUpTo: undefined })
+    const swap = r.tap()
+    await r.tick()
+    await r.tick()
+    assert.deepEqual([...r.children.keys()], [claude])
+    assert.deepEqual(r.events, [], 'nothing was handed over or stopped')
+    assert.match(savedJournal(r).swap.failure, /place in the chat/)
+    // The server gives up on its own clock, and the agent is free for the next try.
+    r.undo()
+    await r.tick()
+    assert.deepEqual(savedJournal(r).settled, [swap])
+    assert.equal(r.posts.at(-1).op, 'failed')
+    put(path, { assistantId: id, engine: claude, sessionId: pin, taskTitle: '', branch: '', files: [], openQuestions: [], handledUpTo: 210 })
+    r.tap()
+    await r.tick()
+    assert.equal(r.state(), 'waiting_for_answer')
+  })
+}
+
+test('The next engine is told the newest mark, and the mark it left with last time', async t => {
+  const r = await rig(t), services = r.ctx.engineServices(), pause = services.pause
+  const dirs: Record<string, string> = { [claude]: r.stateDir, [codex]: r.codexHome }
+  const marks: Record<string, number> = { [claude]: 205, [codex]: 260 }
+  // The connector writes its facts once more while it is paused: those are the ones that count.
+  services.pause = async engine => {
+    const path = join(dirs[engine], 'engine-swap-facts.json')
+    put(path, { ...JSON.parse(read(path)), taskTitle: 'Written later', handledUpTo: marks[engine] })
+    return pause(engine)
+  }
+  async function move(from: string) {
+    const swap = r.tap(from), to = other(from)
+    // What the target wrote on its last stay says nothing about this one.
+    const facts = join(dirs[to], 'engine-swap-facts.json')
+    put(facts, { ...JSON.parse(read(facts)), handledUpTo: 7 })
+    await r.tick()
+    assert.equal(r.state(), 'waiting_for_answer')
+    const marker = JSON.parse(read(join(dirs[to], 'engine-swap-pending.json')))
+    assert.equal(marker.swapId, swap)
+    assert.equal(JSON.parse(read(facts)).handledUpTo, marker.handledUpTo)
+    assert.equal(JSON.parse(read(join(dirs[to], 'engine-swap-launch.json'))).handledUpTo, marker.handledUpTo)
+    await r.receipt(to)
+    await r.tick()
+    assert.equal(r.state(), 'done')
+    return { handledUpTo: marker.handledUpTo, awaySince: marker.awaySince }
+  }
+  assert.deepEqual(await move(claude), { handledUpTo: 205, awaySince: null }, 'a first trip')
+  assert.deepEqual(await move(codex), { handledUpTo: 260, awaySince: 205 })
+  marks[claude] = 310
+  // A move that fails takes nobody anywhere, so nobody left.
+  r.tap()
+  await r.tick()
+  r.undo()
+  await r.tick()
+  await r.tick()
+  assert.deepEqual([...r.children.keys()], [claude])
+  marks[claude] = 330
+  assert.deepEqual(await move(claude), { handledUpTo: 330, awaySince: 260 })
 })
 
 test('A completed round trip preserves owner bytes and removes both private notes', async t => {
@@ -1405,6 +1488,8 @@ for (const engine of [claude, codex]) {
       await r.receipt(other(source))
       await r.tick()
     }
+    // The first sweep after a move notes the place the engine has reached.
+    await r.tick()
     await r.ctx.engineServices().stop(engine)
     const marker = join(r.home, 'authority-changed')
     r.mode.emptyWork = true
@@ -2444,6 +2529,8 @@ test('An early unversioned journal recovers the selected service with its pinned
   r.mode.unknownId = r.mode.emptyWork = true
   await r.tick()
   assert.deepEqual([...r.children.keys()], [codex])
+  // The server already chose this engine. It starts, and reads on from its own place.
+  assert.equal(JSON.parse(read(join(r.codexHome, 'engine-swap-pending.json'))).handledUpTo, null)
   await r.receipt(codex)
   assert.equal(savedJournal(r).swap.id, swap)
 })
