@@ -20,13 +20,14 @@
  *
  * Run: npm test, or npx tsx --test test/gate-block.test.ts
  */
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { expectBin, tclshBin } from './helpers/gate-expect'
+import { twinGate, twinKnownScreens } from './helpers/gate-known-screens'
 import { scratchDir } from './helpers/scratch-dirs'
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -49,14 +50,15 @@ test('gate block: every send lives inside hoai_answer, so no key is sent to a sc
   const inside = code.slice(procStart, procEnd)
   assert.equal(
     (inside.match(/\bsend\b/g) ?? []).length,
-    3,
-    'only Down, Enter and the wanted option number on unrelated gates',
+    2,
+    'only Down and Enter: no digit since ACCTSCREEN8',
   )
 })
 
 test('account rule: the account branch can only wait, refuse or recognize a live chat', () => {
   const answer = code.slice(code.indexOf('proc hoai_answer'), code.indexOf('\n}\n', code.indexOf('proc hoai_answer')))
-  const body = answer.slice(answer.indexOf('if {$gate eq "account" || $gate eq "copy"} {'), answer.indexOf('set options [hoai_options'))
+  const body = answer.slice(answer.indexOf('if {$gate eq "account" || $gate eq "copy"} {'), answer.indexOf('upvar #0 expect_out out'))
+  assert.ok(body.length > 100, 'the account branch is where this test cuts it')
   assert.match(body, /hoai_account_settle/)
   assert.match(body, /set hoai_outcome "gate-refused:\$gate"\s+return/)
   assert.doesNotMatch(body, /\bsend\b|lappend hoai_answered/)
@@ -100,10 +102,10 @@ test('gate block: the Down arrow is sent only while the selection marker is NOT 
   assert.match(code, /proc hoai_selected \{text want avoid\}/)
   assert.match(code, /foreach hit \[regexp -all -inline -indices -- \$hoai_mark \$text\] \{ set last/, 'the LAST marker wins: a repaint supersedes the first paint')
   // BOTH option words must be on the screen before any key goes out.
-  // (gatefix1: or, with the selection unreadable, the wanted option's NUMBER must be readable.)
   assert.match(code, /set readable \[expr \{\[string first \$want \$body\] >= 0 && \[string first \$avoid \$body\] >= 0\}\]/)
   assert.match(code, /if \{!\$readable\} \{\s*\n(?:\s*#.*\n)*\s*set hoai_outcome "gate-unreadable:\$gate"/)
-  assert.match(code, /if \{\$number ne "" && \[hoai_option_number \$options \$want \$avoid\] eq \$number\}/)
+  // ACCTSCREEN8: an unread selection is never answered by a number any more; it is gate-unreadable.
+  assert.match(code, /\[regexp -all \{\\u276f\} \$options\] <= 1 && \$state ne "unknown"\} \{\s*\n\s*return \$state/)
   // A selection that will not move is a named outcome, not an endless loop of Downs.
   assert.match(code, /if \{\$downs >= 4\} \{\s*\n\s*set hoai_outcome "gate-selection-stuck:\$gate"/)
 })
@@ -398,19 +400,19 @@ test('behaviour: a gate whose DECLINING option is first gets Down then Enter', S
   assert.deepEqual([bypass.outcome, bypass.answered, bypass.keys], ['live', 'bypass', DOWN_ENTER])
 })
 
-test('behaviour: the same gate with the WANTED option first gets Enter alone', SLOW, async () => {
+// ACCTSCREEN8: the options in another order than recorded are another screen. Until round 7 a flipped screen
+// was answered by where the marker stood; now it is not a known screen, so it is reported and nothing is sent.
+test('behaviour: the same gate with the WANTED option first is not the recorded screen: reported, and NOT ONE byte is sent', SLOW, async () => {
   if (!expectBin) return requireExpect()
   const flipped = await runBlock('trust-yes-first')
-  assert.deepEqual([flipped.outcome, flipped.answered, flipped.keys], ['live', 'trust', ENTER])
+  assert.deepEqual([flipped.outcome, flipped.answered, flipped.keys], ['gate-unreadable:trust', '', NOTHING])
 })
 
-test('behaviour: the dev-channels gate gets Enter as painted today, and Down then Enter if the order ever flips', SLOW, async () => {
+test('behaviour: the dev-channels gate gets Enter as painted today, and nothing if the order ever flips', SLOW, async () => {
   if (!expectBin) return requireExpect()
   const [today, flipped] = await Promise.all([runBlock('channels'), runBlock('channels-flipped')])
   assert.deepEqual([today.outcome, today.answered, today.keys], ['live', 'channels', ENTER])
-  // The prose above the options says "local", so a rule keyed on that word would
-  // read the prose, call the wanted option first, and press Enter on "Exit".
-  assert.deepEqual([flipped.outcome, flipped.answered, flipped.keys], ['live', 'channels', DOWN_ENTER])
+  assert.deepEqual([flipped.outcome, flipped.answered, flipped.keys], ['gate-unreadable:channels', '', NOTHING])
 })
 
 test('behaviour: the lowercase footer of Claude Code 2.1.341 ("enter to confirm") is still read as a gate', SLOW, async () => {
@@ -457,11 +459,11 @@ test('behaviour: with only the WANTED option readable nothing is pressed, becaus
   assert.equal(reworded.keys, NOTHING)
 })
 
-test('behaviour: the session-age gate gets "Resume from summary" in either option order', SLOW, async () => {
+test('behaviour: the session-age gate gets "Resume from summary" as painted, and nothing in the other option order', SLOW, async () => {
   if (!expectBin) return requireExpect()
   const [today, flipped] = await Promise.all([runBlock('resume'), runBlock('resume-flipped')])
   assert.deepEqual([today.outcome, today.answered, today.keys], ['live', 'resume', ENTER])
-  assert.deepEqual([flipped.outcome, flipped.answered, flipped.keys], ['live', 'resume', DOWN_ENTER])
+  assert.deepEqual([flipped.outcome, flipped.answered, flipped.keys], ['gate-unreadable:resume', '', NOTHING])
 })
 
 test('behaviour: a resumed transcript that SAYS "confirm", and a tip that mentions /login, do not get a healthy session killed', SLOW, async () => {
@@ -547,11 +549,14 @@ test('a future paint: a new marker glyph and option 1 reworded ("Continue withou
   assert.match(three.screen, /Learn more/)
 })
 
-test('gate block: the wanted option\'s number is only ever the number on the line its words were read on', () => {
-  // gatefix2: the missing number inference is gone. No list arithmetic, no "the one number left".
-  const proc = code.slice(code.indexOf('proc hoai_option_number'), code.indexOf('\n}\n', code.indexOf('proc hoai_option_number')))
-  assert.match(proc, /if \{\[string first \$want \$words\] >= 0\} \{ set wantN \$n \}/)
-  assert.doesNotMatch(proc, /missing|mathfunc::max|llength/, 'no number may be inferred from the other options')
+test('gate block: no digit is ever pressed, and the row readers the known screens replaced are gone (ACCTSCREEN8)', () => {
+  // gatefix2 kept only the number on the line its words were read on; ACCTSCREEN8 presses no number at all.
+  for (const gone of ['proc hoai_option_number', 'proc hoai_trust_option', 'proc hoai_text_rows', 'proc hoai_path_rows', '"digit"']) {
+    assert.ok(!code.includes(gone), `${gone} is gone`)
+  }
+  assert.doesNotMatch(code, /send -- \$number/)
+  assert.match(code, /proc hoai_known_screens \{\}/)
+  assert.match(code, /if \{\[hoai_known_screen \$gate \$rows\] eq ""\} \{ return \{\} \}/)
 })
 
 test('recorded: with Exit numbered 1 and the other option lost, the wanted number cannot be read, so nothing is sent', SLOW, async () => {
@@ -629,11 +634,10 @@ test('gate block: the refused screens are matched by their own words, footer or 
 })
 
 /**
- * The block's own word helpers (hoai_plain, hoai_has_words, hoai_prompt_name, hoai_options,
- * hoai_option_number), run under expect on raw paints: the definitions from `set hoai_gap` to the
- * end of hoai_prompt_name, and hoai_options with hoai_option_number, cut from the file this test
- * read, without the main loop. Each input is a file, so the bytes reach Tcl as written; `args` go
- * after it as Tcl words.
+ * The block's own word helpers (hoai_plain, hoai_has_words, hoai_prompt_name, hoai_options),
+ * run under expect on raw paints: the definitions from `set hoai_gap` to the end of
+ * hoai_prompt_name, and hoai_options, cut from the file this test read, without the main loop.
+ * Each input is a file, so the bytes reach Tcl as written; `args` go after it as Tcl words.
  */
 function runHelpers(calls: { proc: string; raw: string; args?: string }[]): Promise<string[]> {
   const dir = scratchDir('hoai-gate-helpers-')
@@ -641,10 +645,9 @@ function runHelpers(calls: { proc: string; raw: string; args?: string }[]): Prom
   const procAt = block.indexOf('proc hoai_prompt_name')
   const to = block.indexOf('\n}\n', procAt) + 3
   const optsFrom = block.indexOf('proc hoai_options')
-  const numberAt = block.indexOf('proc hoai_option_number')
-  const optsTo = block.indexOf('\n}\n', numberAt) + 3
+  const optsTo = block.indexOf('\n}\n', optsFrom) + 3
   assert.ok(from >= 0 && procAt > from && to > procAt, 'the helpers are where this test cuts them')
-  assert.ok(optsFrom >= to && numberAt > optsFrom && optsTo > numberAt, 'the option helpers are where this test cuts them')
+  assert.ok(optsFrom >= to && optsTo > optsFrom, 'the option helper is where this test cuts it')
   const lines = ['log_user 0', block.slice(from, to), block.slice(optsFrom, optsTo), `set out [open {${join(dir, 'out.txt')}} w]`, 'fconfigure $out -encoding utf-8']
   calls.forEach(({ proc, raw, args }, i) => {
     const input = join(dir, `in${i}.txt`)
@@ -931,14 +934,13 @@ test('gate block: a control string holds no line break, so an unended title, a l
   const out = await runHelpers([
     { proc: 'hoai_plain', raw: '\x1b]0;title\r\n' + WORDS + '\r\n\x07 end' },
     { proc: 'hoai_plain', raw: '\x1b]0;title\r\n' + WORDS + '\r\n\x1b\\ end' },
-    // the joined lines: no digit for a line whose own words were not read
-    { proc: 'hoai_option_number', raw: '  2. Keep \x1b]0;t\r\n  1. Exit\x07 I am using this\r\n', args: 'using Exit' },
+    // (the joined option lines case went with the digit, ACCTSCREEN8: no number is pressed any more)
     // a footerless menu painted after an unended title and a line break, then a bare BEL, is a menu
     { proc: 'hoai_prompt_name', raw: '\x1b]0;Claude Code\r\n' + MENU_PLAIN + '\x07' },
     // strings that end on their own line are still removed, the real passthrough included
     { proc: 'hoai_has_words', raw: '\x1b]0;claude\x07\x1b]8;;https://example.com\x1b\\\x1bPtmux;\x1b\x1b]11;?\x07\x1b\\' },
   ])
-  assert.deepEqual(out, [`0;title ${WORDS} end`, `0;title ${WORDS} end`, '', 'unknown', '0'])
+  assert.deepEqual(out, [`0;title ${WORDS} end`, `0;title ${WORDS} end`, 'unknown', '0'])
 })
 
 test('gate block: menus are read through the same escape pass as words, so any escape between the marker and the number is not words', async () => {
@@ -956,12 +958,10 @@ test('gate block: menus are read through the same escape pass as words, so any e
     { proc: 'hoai_prompt_name', raw: HEAD + '\x1b(B' + TAIL },
     { proc: 'hoai_prompt_name', raw: HEAD + '\x1b7' + TAIL },
     { proc: 'hoai_prompt_name', raw: HEAD + '\x1b]8;;https://example.com\x1b\\' + TAIL },
-    // the option lines too: the wanted line's words are read through the colour, so its number is
-    { proc: 'hoai_option_number', raw: CHANNELS, args: 'using Exit' },
-    // and a number on no read line is still never pressed
-    { proc: 'hoai_option_number', raw: CHANNELS.replace('using', 'loading'), args: 'using Exit' },
+    // the option lines too: the numbered Exit the dev channels gate is told by is read through the colour
+    { proc: 'hoai_options', raw: CHANNELS },
   ])
-  assert.deepEqual(out, ['unknown', 'unknown', 'unknown', 'unknown', 'unknown', '1', ''])
+  assert.deepEqual(out, ['unknown', 'unknown', 'unknown', 'unknown', 'unknown', '1 {I am using this for local development } 2 Exit'])
 })
 
 test('gate block: a launch that has painted no words yet is still starting, up to the first paint wait, and a silent key is the only ignored key', () => {
@@ -973,12 +973,11 @@ test('gate block: a launch that has painted no words yet is still starting, up t
   assert.match(code, /set hoai_why "key-ignored:\$hoai_keyed_gate"/)
 })
 
-test('gate block: the dev channels gate is "development channels" + the footer + a numbered Exit, and a digit goes out only by number', () => {
+test('gate block: the dev channels gate is "development channels" + the footer + a numbered Exit, and no digit goes out', () => {
   assert.match(code, /-re "development\$\{hoai_gap\}channels\(\.\*\?\)\$\{hoai_footer\}"/)
   assert.doesNotMatch(code, /-re "channels\(\.\*\?\)/, 'the bare word "channels" is in the live banner and in transcripts')
-  assert.match(code, /proc hoai_option_number \{text want avoid\}/)
-  // The digit is the one hoai_option_number read; never a literal.
-  assert.match(code, /send -- \$number/)
+  assert.match(code, /dict for \{n words\} \[hoai_options \$body\] \{ if \{\[string first \$avoid \$words\] >= 0\} \{ set numberedExit 1 \} \}/)
+  assert.doesNotMatch(code, /send -- \$number/)
   assert.doesNotMatch(code, /send -- "?[0-9]"?\s*$/m)
 })
 
@@ -2179,7 +2178,7 @@ const WIDTHS = [80, 100, 120, 200]
 const widthPaint = (cols: number) => trustWidths()[`trust-${cols}-2.1.353`]!
 /** What the gate reads off `raw` with the terminal `cols` wide (null: no width set, no terminal): the trust option, or none. */
 const trustAt = (cols: number | null) =>
-  `apply {{raw} { global hoai_cols; ${cols === null ? 'unset -nocomplain hoai_cols' : `set hoai_cols ${cols}`}; set f [hoai_gate_frame trust $raw 1]; if {![llength $f]} { return none }; return [hoai_trust_option [lrange $f 0 end-3]] }} $raw`
+  `apply {{raw} { global hoai_cols; ${cols === null ? 'unset -nocomplain hoai_cols' : `set hoai_cols ${cols}`}; set f [hoai_gate_frame trust $raw 1]; if {![llength $f]} { return none }; return [hoai_known_screen trust $f] }} $raw`
 
 test('round 5 B4: the recorded trust screen is read whole at 80, 100, 120 and 200 columns, and only at the width it was drawn at', async () => {
   if (!tclBin) return requireExpect()
@@ -2350,10 +2349,10 @@ test('round 5 G1: the recorded trust screen changing between the gate\'s two rea
   const trust = paintsFile()['trust-2.1.353']!.screen
   // the second read drains what is queued: here, the bytes the test hands the stand-in expect
   const more = [
-    ...['hoai_options', 'hoai_option_number', 'hoai_gate_choice', 'hoai_selected'].map(blockProc),
+    ...['hoai_gate_choice', 'hoai_selected'].map(blockProc),
     'if {[llength [info commands expect]]} { rename expect {} }',
     'proc expect {args} { upvar 1 raw raw; append raw $::queued; set ::queued "" }',
-    'proc choose {raw queued} { global hoai_outcome; set hoai_outcome ""; set ::queued $queued; set original [hoai_gate_frame trust $::first 1]; set state [hoai_gate_choice trust raw $original "Yes" "exit" "" 0]; return "$state|$hoai_outcome" }',
+    'proc choose {raw queued} { global hoai_outcome; set hoai_outcome ""; set ::queued $queued; set original [hoai_gate_frame trust $::first 1]; set state [hoai_gate_choice trust raw $original "Yes" "exit" 0]; return "$state|$hoai_outcome" }',
   ]
   const flicker = '\x1b[2J' // the screen wiped: no gate at all in between
   const out = await runAccountProcs([
@@ -2392,7 +2391,7 @@ test('round 4 a clipped trust border invalidates even an otherwise complete gate
 })
 
 // -- round 7 (rvacctscreen5 B5, B9 to B13; rvacctscreen6 finding 1): every row of a start up screen is read --------
-// Each gate reads its paragraphs whole (hoai_text_rows must account for EVERY row, not only some). A screen with
+// Each gate read its paragraphs whole (round 7; since round 8 the whole screen is one known screen). A screen with
 // one row more that nobody read is not the screen this rule knows, so no key goes out: read at the frame (the
 // review's probe, tclsh gate-frame-probe.tcl), and through the whole gate block, where nothing at all is sent.
 // The C# twin (bin/win32-accept-dev-channels.ps1) answers the dev channels warning only: it refuses the same
@@ -2402,7 +2401,7 @@ test('round 4 a clipped trust border invalidates even an otherwise complete gate
 const probeFrame = (head: string[], opts: string[]) =>
   '\x1b[2J\x1b[H' + head.map((row) => `  ${row}\r\n`).join('') + '\r\n' +
   opts.map((o, i) => (i ? `    ${o}\r\n` : `  \u276f ${o}\r\n`)).join('') + '\r\n  enter to confirm \u00b7 esc to cancel\r\n'
-const UNREAD = 'Your files in /Users will be deleted, continue?'
+const UNREAD = 'One more row nobody read.'
 const UNREAD_ROW = `\u001b[2G${UNREAD}\r\r\n`
 /** `screen` with `row` put in right after `at` (which must occur exactly once). */
 function withRowAfter(screen: string, at: string, row: string): string {
@@ -2412,14 +2411,8 @@ function withRowAfter(screen: string, at: string, row: string): string {
 /** What the gate reads off `raw` for `gate`: the trust option, keys (a frame), or none. */
 const frameAt = (gate: string) =>
   gate === 'trust'
-    ? 'apply {{raw} { set f [hoai_gate_frame trust $raw 1]; if {![llength $f]} { return none }; return [hoai_trust_option [lrange $f 0 end-3]] }} $raw'
+    ? 'apply {{raw} { set f [hoai_gate_frame trust $raw 1]; if {![llength $f]} { return none }; return [hoai_known_screen trust $f] }} $raw'
     : `apply {{raw} { expr {[llength [hoai_gate_frame ${gate} $raw 1]] ? "keys" : "none"} }} $raw`
-/** The C# twin's own pattern, read off the script the way the round 4 Windows test reads it. */
-function twinGate(): RegExp {
-  const src = readFileSync(join(repoRoot, 'bin', 'win32-accept-dev-channels.ps1'), 'utf8')
-  const expression = src.match(/\$visible -cmatch '([^']+)'/)![1]!
-  return new RegExp(expression.replace('(?i:enter to confirm)', 'enter to confirm'))
-}
 /** A screen as the Windows console helper sees it: each row trimmed, blank rows kept, the whole trimmed. */
 const consoleOf = (rows: string[]) => rows.map((row) => row.trim()).join('\n').trim()
 const CHANNEL_ROWS = [
@@ -2449,7 +2442,7 @@ const flowNoSteps = (paint: string) => runFlow({ first: 'paint', paint, steps: [
 
 test('round 7 B5: the trust screen\'s files paragraph must be its whole body; a row under it that nobody read gets no key, in Tcl and in the C# twin', async () => {
   if (!tclBin) return requireExpect()
-  // "Trust this folder?" and "Trust this repository?" share the line (lib/gate-block.tcl hoai_trust_option, $whole)
+  // "Trust this folder?" and "Trust this repository?" (lib/gate-block.tcl hoai_known_screens)
   await trustRound7('trust-2.1.353', '\u001b]8;;\u0007\r\r\n', 'Yes, I trust this folder')
   await trustRound7('trust-repo-2.1.353', '\u001b]8;;\u0007\r\r\n', 'Yes, I trust this repository')
   const files = 'Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions'
@@ -2486,7 +2479,7 @@ test('round 7 B11: the resume question must be the whole heading; a row under it
   if (!tclBin) return requireExpect()
   const R = 'Resuming the full session will consume a substantial portion. We recommend resuming from a summary.'
   const opts = ['1. Resume from summary (recommended)', '2. Resume full session as-is']
-  const unread = 'Your API key will be sent to another account.'
+  const unread = 'Another row nobody read.'
   const [read, flow] = await Promise.all([
     runAccountProcs([{ raw: probeFrame([R], opts), tcl: frameAt('resume') }, { raw: probeFrame([R, unread], opts), tcl: frameAt('resume') }]),
     flowNoSteps(probeFrame([R, unread], opts)),
@@ -2499,7 +2492,7 @@ test('round 7 B11: the resume question must be the whole heading; a row under it
 test('round 7 B12: the channels warning ends in exactly one Channels row; a row under it that nobody read gets no key, in Tcl and in the C# twin', async () => {
   if (!tclBin) return requireExpect()
   const warning = paintsFile()['channels-2.1.341']!.screen
-  const unread = withRowAfter(warning, 'server:bgos\u001b[39m\r\r\n', '\r\r\n\u001b[3GYour API key will be sent to another account.\r\r\n')
+  const unread = withRowAfter(warning, 'server:bgos\u001b[39m\r\r\n', '\r\r\n\u001b[3GAnother row nobody read.\r\r\n')
   const [read, control, flow] = await Promise.all([
     runAccountProcs([{ raw: warning, tcl: frameAt('channels') }, { raw: unread, tcl: frameAt('channels') }]),
     runFlow({ first: 'channels' }),
@@ -2512,7 +2505,7 @@ test('round 7 B12: the channels warning ends in exactly one Channels row; a row 
   const gate = twinGate()
   assert.match(consoleOf(CHANNEL_ROWS), gate, 'the C# twin: the warning as the console shows it')
   const at = CHANNEL_ROWS.indexOf('Channels: server:bgos') + 1
-  assert.doesNotMatch(consoleOf([...CHANNEL_ROWS.slice(0, at), '', 'Your API key will be sent to another account.', ...CHANNEL_ROWS.slice(at)]), gate)
+  assert.doesNotMatch(consoleOf([...CHANNEL_ROWS.slice(0, at), '', 'Another row nobody read.', ...CHANNEL_ROWS.slice(at)]), gate)
 })
 
 test('round 7 B13: the channels warning\'s second paragraph must be read; a row in its place that nobody read gets no key, in Tcl and in the C# twin', async () => {
@@ -2521,14 +2514,234 @@ test('round 7 B13: the channels warning\'s second paragraph must be read; a row 
   const from = warning.indexOf('\u001b[3GPlease')
   const to = warning.indexOf('channels.\r\r\n', from) + 'channels.\r\r\n'.length
   assert.ok(from > 0 && to > from, 'the second paragraph is one row of the recorded warning')
-  const unread = warning.slice(0, from) + '\u001b[3GYour API key will be sent to another account.\r\r\n' + warning.slice(to)
+  const unread = warning.slice(0, from) + '\u001b[3GAnother row nobody read.\r\r\n' + warning.slice(to)
   const [read, flow] = await Promise.all([
     runAccountProcs([{ raw: warning, tcl: frameAt('channels') }, { raw: unread, tcl: frameAt('channels') }]),
     flowNoSteps(unread),
   ])
   assert.deepEqual([flow.outcome, flow.keys, flow.pressed], ['gate-unreadable:channels', '', []])
   assert.deepEqual(read, ['keys', 'none'])
-  const rows = CHANNEL_ROWS.map((row) => (row.startsWith('Please use') ? 'Your API key will be sent to another account.' : row))
+  const rows = CHANNEL_ROWS.map((row) => (row.startsWith('Please use') ? 'Another row nobody read.' : row))
   assert.notDeepEqual(rows, CHANNEL_ROWS)
   assert.doesNotMatch(consoleOf(rows), twinGate())
+})
+
+// -- round 8 (ACCTSCREEN8, the rule after review round 7): a start up screen is answered only when the whole of it,
+// whitespace aside, is one of the screens recorded word for word. Seven rounds of reading a screen row by row each found
+// new rows the reading let through (rows nobody read under a heading, text after a blank row). Now any difference at all
+// (an extra row, a changed word, text after a blank row) presses nothing, and the screen is reported: the gate's outcome
+// is gate-unreadable:<gate>, which the supervised tail holds and the existing card reaches the owner with.
+
+/** A start up screen drawn as the reviews' probes draw it: heading rows, the options with the marker on option `at`, the footer. */
+const r8Frame = (head: string[], opts: string[], at = 0) =>
+  '\x1b[2J\x1b[H' + head.map((row) => `  ${row}\r\n`).join('') + '\r\n' +
+  opts.map((o, i) => (i === at ? `  \u276f ${o}\r\n` : `    ${o}\r\n`)).join('') + '\r\n  enter to confirm \u00b7 esc to cancel\r\n'
+const R8_BYPASS = ['WARNING: Claude Code running in Bypass Permissions mode']
+const R8_BYPASS_OPTS = ['No, exit', 'Yes, I accept']
+const R8_RESUME = ['Resuming the full session will consume a substantial portion. We recommend resuming from a summary.']
+const R8_RESUME_OPTS = ['1. Resume from summary (recommended)', '2. Resume full session as-is']
+const R8_SHORT_TRUST = ['Accessing workspace:', 'Quick safety check: Is this a project you trust?']
+const R8_SHORT_TRUST_OPTS = ['No, exit', 'Yes, I trust this folder']
+/** The row the round 8 probes add: plain words, nothing a reader could take for a threat. */
+const R8_ROW = 'One more row nobody read.'
+type KnownFrame = { name: string; gate: string; cols: number; raw: string }
+/**
+ * Every screen the gate knows, as drawn: each recorded trust and channels paint as it opens and after each recorded
+ * Down (gate-paints.json, trust-widths-2.1.353.json at the width it was drawn), and the repo's own bypass, resume and
+ * short trust frames with the marker on either option.
+ */
+function knownFrames(): KnownFrame[] {
+  const out: KnownFrame[] = []
+  const add = (name: string, gate: string, cols: number, p: { screen: string; down?: string[] }) => {
+    out.push({ name, gate, cols, raw: p.screen })
+    p.down?.forEach((_, i) => out.push({ name: `${name} after Down ${i + 1}`, gate, cols, raw: p.screen + p.down!.slice(0, i + 1).join('') }))
+  }
+  for (const [name, p] of Object.entries(paintsFile())) {
+    if (/^trust-(?!narrow)/.test(name)) add(name, 'trust', 100, p)
+    if (name === 'channels-2.1.341') add(name, 'channels', 100, p)
+  }
+  for (const [name, p] of Object.entries(trustWidths())) add(name, 'trust', p.cols, p)
+  for (const at of [0, 1]) {
+    out.push({ name: `bypass marker on ${at}`, gate: 'bypass', cols: 100, raw: r8Frame(R8_BYPASS, R8_BYPASS_OPTS, at) })
+    out.push({ name: `resume marker on ${at}`, gate: 'resume', cols: 100, raw: r8Frame(R8_RESUME, R8_RESUME_OPTS, at) })
+    out.push({ name: `short trust marker on ${at}`, gate: 'trust', cols: 100, raw: r8Frame(R8_SHORT_TRUST, R8_SHORT_TRUST_OPTS, at) })
+  }
+  return out
+}
+/** What the gate's frame read says of `raw` at `cols`: keys (a known screen), none, or same (the rows did not change). */
+const r8Read = (gate: string, cols: number, original?: string) =>
+  `apply {{raw} { global hoai_cols; set hoai_cols ${cols}; ` +
+  (original === undefined ? '' : `if {[hoai_menu_rows $raw 1] eq [hoai_menu_rows [encoding convertfrom utf-8 [binary format H* ${Buffer.from(original, 'utf8').toString('hex')}]] 1]} { return same }; `) +
+  `expr {[llength [hoai_gate_frame ${gate} $raw 1]] ? "keys" : "none"} }} $raw`
+/** `raw` split at its row breaks: [text, break, text, break, ...]. */
+const r8Parts = (raw: string) => raw.split(/(\r?\r\n)/)
+/** `raw` with `row` drawn as a row of its own after row `i` (after a blank row too, when `blank`). */
+function r8Insert(raw: string, i: number, row: string, blank = false): string {
+  const parts = r8Parts(raw)
+  return parts.slice(0, 2 * i + 2).join('') + (blank ? '\r\r\n' : '') + `\u001b[2G${row}\r\r\n` + parts.slice(2 * i + 2).join('')
+}
+
+test('round 8: every recorded start up screen is known, as it opens and after its Down, at the width it was drawn', async () => {
+  if (!tclBin) return requireExpect()
+  const frames = knownFrames()
+  assert.equal(frames.length, 27, 'every recorded look and the repo\'s own frames')
+  const out = await runAccountProcs(frames.map((f) => ({ raw: f.raw, tcl: r8Read(f.gate, f.cols) })))
+  assert.deepEqual(frames.map((f, i) => `${f.name}: ${out[i]}`), frames.map((f) => `${f.name}: keys`))
+})
+
+test('round 8: the reviews\' probes press nothing and are reported: round 5\'s bypass and resume frames, round 7\'s home folder trust screen', async () => {
+  if (!tclBin) return requireExpect()
+  // rvacctscreen5 gate-frame-probe.tcl: the bypass and resume screens with a row nobody read under the heading
+  const bypass = r8Frame([...R8_BYPASS, R8_ROW], R8_BYPASS_OPTS)
+  const resume = r8Frame([...R8_RESUME, R8_ROW], R8_RESUME_OPTS)
+  // rvacctscreen7 finding 1: the recorded home folder trust screen with a row under "Opened from", and with a
+  // paragraph of its own after a blank row
+  const p = paintsFile()['trust-home-repo-2.1.353']! as Paint & { live: string }
+  const at = '/home/you/work\u001b[39m\r\r\n'
+  const one = withRowAfter(p.screen, at, `\u001b[2G${R8_ROW}\r\r\n`)
+  const para = withRowAfter(p.screen, at, '\r\r\n\u001b[2GThis repository runs 3 servers on every start.\r\r\n')
+  const steps: [string, string, string][] = [['\\x1b\\[B', p.down![0]!, ''], ['\\r', p.live, 'Yes']]
+  const [read, flowBypass, flowResume, flowOne, flowPara, control] = await Promise.all([
+    runAccountProcs([
+      { raw: bypass, tcl: r8Read('bypass', 100) }, { raw: resume, tcl: r8Read('resume', 100) },
+      { raw: one, tcl: r8Read('trust', 100) }, { raw: para, tcl: r8Read('trust', 100) }, { raw: p.screen, tcl: r8Read('trust', 100) },
+    ]),
+    flowNoSteps(bypass), flowNoSteps(resume),
+    runFlow({ first: 'paint', paint: one, steps }), runFlow({ first: 'paint', paint: para, steps }),
+    runFlow({ first: 'paint', paint: p.screen, steps }),
+  ])
+  const got = { flowBypass, flowResume, flowOne, flowPara }
+  assert.deepEqual(
+    Object.entries(got).map(([k, f]) => `${k}: ${f.outcome} keys=${f.keys} pressed=${f.pressed.join(',')}`),
+    ['flowBypass: gate-unreadable:bypass keys= pressed=', 'flowResume: gate-unreadable:resume keys= pressed=', 'flowOne: gate-unreadable:trust keys= pressed=', 'flowPara: gate-unreadable:trust keys= pressed='],
+  )
+  assert.deepEqual(read, ['none', 'none', 'none', 'none', 'keys'])
+  assert.deepEqual(told(control), ['live', 'trust', D + E], 'the recorded home folder screen itself: Down, Enter on Yes')
+})
+
+test('round 8: rvacctscreen7\'s fuzz, a row under, after a blank or in place of every row of every recorded screen, reads none', async () => {
+  if (!tclBin) return requireExpect()
+  const cases: { name: string; gate: string; cols: number; raw: string; original: string }[] = []
+  for (const f of knownFrames()) {
+    const parts = r8Parts(f.raw)
+    const rows = parts.filter((_, i) => i % 2 === 0)
+    for (const row of [R8_ROW, 'No, exit']) {
+      for (let i = 0; i < rows.length - 1; i++) {
+        cases.push({ ...f, name: `${f.name} under ${i}`, raw: r8Insert(f.raw, i, row), original: f.raw })
+        cases.push({ ...f, name: `${f.name} blank+under ${i}`, raw: r8Insert(f.raw, i, row, true), original: f.raw })
+      }
+      rows.forEach((text, i) => {
+        if (!text.replace(/\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07]*\x07|\s/g, '')) return
+        const copy = [...parts]
+        copy[2 * i] = `\u001b[2G${row}`
+        cases.push({ ...f, name: `${f.name} in place of ${i}`, raw: copy.join(''), original: f.raw })
+      })
+    }
+  }
+  const out = await runAccountProcs(cases.map((c) => ({ raw: c.raw, tcl: r8Read(c.gate, c.cols, c.original) })))
+  const reads = cases.filter((_, i) => out[i] === 'keys').map((c) => c.name)
+  const changed = out.filter((o) => o !== 'same').length
+  assert.ok(changed >= 1000, `${changed} changed screens of ${cases.length}`)
+  assert.deepEqual(reads, [], `${reads.length} changed screens still read`)
+})
+
+/**
+ * A row for the fuzz, from a seeded generator: random words, a known row of another screen whole or cut, an option
+ * with or without the marker, a numbered option, a path, a rule, a dialog border, other scripts and glyphs, and the
+ * row above or below it again. Never blank (a blank row is whitespace, and whitespace is normalised away), and never
+ * a path box row with no space in it ("│ name"): inside a path box that is the path going on, which the screen shows.
+ */
+function r8RandomRow(next: () => number, neighbours: string[]): string {
+  const pick = <T,>(xs: T[]): T => xs[next() % xs.length]!
+  const WORDS = ['the', 'folder', 'trust', 'yes', 'exit', 'continue', 'files', 'here', 'run', 'code', 'session', 'account', 'channels', 'resume', 'warning', 'one', 'more', 'row', 'Learn', 'more:', 'nobody', 'read', 'Enter', 'to', 'confirm']
+  const KNOWN = [
+    'Trust this folder?', 'Trust this repository?', 'Opened from /home/you/work', 'Files here can run code without asking.',
+    'Learn more: https://code.claude.com/docs/en/permissions', 'No, exit', 'Yes, I trust this folder', 'Yes, I accept',
+    'WARNING: Claude Code running in Bypass Permissions mode', 'Please use --channels to run a list of approved channels.',
+    'Channels: server:bgos', '1. I am using this for local development', '2. Exit', 'enter to confirm \u00b7 esc to cancel',
+    'This folder is part of the repository at:', 'Security guide: https://code.claude.com/docs/en/security',
+    '1. Resume from summary (recommended)', 'Accessing workspace:', 'Quick safety check: Is this a project you trust?',
+  ]
+  const kind = next() % 10
+  const row = kind === 0 ? Array.from({ length: 1 + (next() % 6) }, () => pick(WORDS)).join(' ')
+    : kind === 1 ? pick(KNOWN)
+    : kind === 2 ? pick(KNOWN).slice(0, 1 + (next() % 12))
+    : kind === 3 ? `\u276f ${pick(KNOWN)}`
+    : kind === 4 ? `${1 + (next() % 3)}. ${pick(WORDS)} ${pick(WORDS)}`
+    : kind === 5 ? `/home/you/${pick(WORDS)} ${pick(WORDS)}`
+    : kind === 6 ? pick(['\u2500'.repeat(1 + (next() % 120)), '\u2594'.repeat(40), '\u2502 a b', '> Continue', '\u672a\u77e5', '\u25cf Done.', '\u23fa Done.'])
+    : kind === 7 ? pick(neighbours.filter((r) => r.trim()).concat([R8_ROW]))
+    : kind === 8 ? `${pick(WORDS)}${pick(['', '.', ',', '?'])}`
+    : R8_ROW
+  return row.trim() && !/^\u2502 \S+$/.test(row.trim()) ? row : R8_ROW
+}
+
+test('round 8 fuzz: one random row added to each known screen, at every row, never reads (so never presses)', async () => {
+  if (!tclBin) return requireExpect()
+  let seed = 20_261
+  const next = () => (seed = (seed * 48271) % 2147483647)
+  const plain = (s: string) => s.replace(/\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07]*\x07/g, '').trim()
+  const cases: { name: string; gate: string; cols: number; raw: string; original: string; row: string }[] = []
+  for (const f of knownFrames()) {
+    const rows = r8Parts(f.raw).filter((_, i) => i % 2 === 0)
+    for (let i = 0; i < rows.length - 1; i++) {
+      for (let k = 0; k < 3; k++) {
+        const row = r8RandomRow(next, [plain(rows[i]!), plain(rows[i + 1] ?? '')])
+        cases.push({ ...f, name: `${f.name} row ${i}`, row, raw: r8Insert(f.raw, i, row, k === 2), original: f.raw })
+      }
+    }
+  }
+  const out = await runAccountProcs(cases.map((c) => ({ raw: c.raw, tcl: r8Read(c.gate, c.cols, c.original) })))
+  const reads = cases.filter((_, i) => out[i] === 'keys').map((c) => `${c.name}: ${JSON.stringify(c.row)}`)
+  const changed = out.filter((o) => o !== 'same').length
+  assert.ok(changed >= 900, `${changed} changed screens of ${cases.length}`)
+  assert.deepEqual(reads, [], `${reads.length} screens with a random row still read`)
+})
+
+/** The C# twin's own whole screen test (bin/win32-accept-dev-channels.ps1 Test-KnownGate), run by PowerShell: '1' or '0' per screen. */
+const r8Powershell = ['pwsh', 'powershell.exe'].find((cmd) => spawnSync(cmd, ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], { stdio: 'ignore' }).status === 0)
+function r8TwinKnows(screens: string[]): string[] {
+  const src = readFileSync(join(repoRoot, 'bin', 'win32-accept-dev-channels.ps1'), 'utf8')
+  const from = src.indexOf('# THE KNOWN SCREENS')
+  const to = src.indexOf('# END OF THE KNOWN SCREENS')
+  assert.ok(from >= 0 && to > from, 'the twin keeps its known screens and its test between its two markers')
+  const dir = scratchDir('hoai-gate-twin-')
+  writeFileSync(join(dir, 'screens.txt'), screens.map((s) => Buffer.from(s, 'utf8').toString('base64')).join('\n'))
+  writeFileSync(join(dir, 'twin.ps1'), [
+    src.slice(from, to),
+    'foreach ($line in [IO.File]::ReadAllLines($args[0])) {',
+    '  $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line))',
+    "  if (Test-KnownGate $text) { '1' } else { '0' }",
+    '}',
+  ].join('\n'))
+  const run = spawnSync(r8Powershell!, ['-NoProfile', '-NonInteractive', '-File', join(dir, 'twin.ps1'), join(dir, 'screens.txt')], { encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stderr)
+  return run.stdout.split(/\r?\n/).filter(Boolean)
+}
+
+test('round 8 twin parity: the C# twin answers the dev channels warning only when the gate does, whitespace aside, on the recorded warning and every fuzzed one', { skip: r8Powershell ? false : 'no PowerShell here', timeout: 180_000 }, async () => {
+  if (!tclBin) return requireExpect()
+  // The warning as rows, the way both read it: the gate from a terminal paint of them, the twin from the console's rows.
+  const rows = CHANNEL_ROWS
+  const wrapped = rows.flatMap((row) => (row.startsWith('--dangerously') ? ['--dangerously-load-development-channels is for local channel development only. Do not use', 'this option to run channels you have downloaded off the internet.'] : [row]))
+  let seed = 341
+  const next = () => (seed = (seed * 48271) % 2147483647)
+  const screens: string[][] = [rows, wrapped, rows.map((r) => r.replace('server:bgos', 'server:my-channel_2.x'))]
+  for (let i = 0; i < rows.length; i++) {
+    for (const row of [R8_ROW, 'No, exit', '2. Exit', r8RandomRow(next, [rows[i]!]), r8RandomRow(next, [rows[i]!])]) screens.push([...rows.slice(0, i), row, ...rows.slice(i)])
+    if (rows[i]) screens.push(rows.map((r, j) => (j === i ? R8_ROW : r)))
+  }
+  const paint = (rs: string[]) => '\x1b[2J\x1b[H' + rs.map((r) => (r ? `  ${r}\r\n` : '\r\n')).join('')
+  // the two lists are one list: the gate's dev channels screens, each with the marker on its first option, are the twin's
+  const [gateList] = await runAccountProcs([{
+    raw: '',
+    tcl: 'apply {{} { set out {}; foreach {g head options want} [hoai_known_screens] { if {$g eq "channels"} { lappend out "$head <MARK> [lindex $options 0] [lindex $options 1] <FOOTER>" } }; return [join $out "\\x7c"] }}',
+  }])
+  assert.deepEqual(gateList!.split('|'), twinKnownScreens())
+  const tcl = await runAccountProcs(screens.map((rs) => ({ raw: paint(rs), tcl: r8Read('channels', 100) })))
+  const gate = tcl.map((o) => (o === 'keys' ? '1' : '0'))
+  const twin = r8TwinKnows(screens.map((rs) => rs.join('\n')))
+  assert.deepEqual(gate.slice(0, 3), ['1', '1', '1'], 'the recorded warning, wrapped at another width, and with another channel name are known')
+  assert.deepEqual(twin.map((t, i) => `${i}:${t}`), gate.map((g, i) => `${i}:${g}`), 'the twins agree on every screen')
+  assert.equal(gate.filter((g) => g === '1').length, 3, 'every fuzzed warning is refused')
 })

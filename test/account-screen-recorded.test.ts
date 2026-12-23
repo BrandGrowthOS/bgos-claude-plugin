@@ -370,7 +370,8 @@ async function noKeys(pane: string, what: string) {
 }
 
 test('round 6: ordinary words in the transcript (a reply, its wrapped rows, a tool\'s result, the owner\'s message) above a real box or menu are transcript: every control types, recovery sees the session, the menu gets its card', async () => {
-  assert.equal(Object.keys(ORDINARY_ROWS).length, 11)
+  // 10 since ACCTSCREEN8: the one word wrapped reply row ("This") is no longer let off, and stands in PARTIAL_ROWS
+  assert.equal(Object.keys(ORDINARY_ROWS).length, 10)
   for (const { name, pane } of EMPTY) {
     for (const [what, rows] of Object.entries(ORDINARY_ROWS)) {
       const above = withAbove(pane, rows)
@@ -436,7 +437,7 @@ test('round 6 P2: a live footer under a row of another screen is no session up',
 
 // -- round 7 (rvacctscreen6 finding 3): a Mac marks a reply ⏺ (U+23FA), not ● ------------------------------
 test('round 7: the ordinary rows as a Mac draws them (a reply marked ⏺) are transcript too; the partly drawn rows under ⏺ still stop everything', async () => {
-  assert.equal(Object.keys(MAC_ORDINARY_ROWS).length, 11)
+  assert.equal(Object.keys(MAC_ORDINARY_ROWS).length, 10)
   assert.ok(Object.values(MAC_ORDINARY_ROWS).flat().some((row) => row.startsWith('⏺')) && !Object.values(MAC_ORDINARY_ROWS).flat().some((row) => row.includes('●')))
   for (const { name, pane } of EMPTY) {
     for (const [what, rows] of Object.entries(MAC_ORDINARY_ROWS)) {

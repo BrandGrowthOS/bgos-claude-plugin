@@ -143,9 +143,9 @@ public static class HoaiAccountConsole {
   // A row of the conversation by its mark: a reply (U+25CF, or U+23FA as a Mac draws it: round 7), a tool's
   // result, or a message (U+276F, not ">") at the first column.
   const string Transcript = @"^(?:\s*[\u25cf\u23fa\u23bf]|\u276f(?: |$))";
-  // As lib/account-screen.mjs foreignRow: a marked conversation row may hold any words; only a reply's own
-  // wrapped row may stop where a word of a known row stops.
-  public static bool ForeignRow(string row, bool reply) {
+  // As lib/account-screen.mjs foreignRow: a marked conversation row may hold any words; no row is let off for
+  // standing under a reply (ACCTSCREEN8).
+  public static bool ForeignRow(string row) {
     if (Is(row, @"[\x00-\x08\x0b-\x1f\x7f\u2594]")) return true;
     string text = System.Text.RegularExpressions.Regex.Replace(row.Trim(), @"\s+", " ");
     if (text.Length == 0) return false;
@@ -155,17 +155,12 @@ public static class HoaiAccountConsole {
     string words = System.Text.RegularExpressions.Regex.Replace(text, @"^[\u276f>] ?", "");
     if (Is(text, ForeignWords) || Is(words, AddressRow)) return true;
     if (words.Length > 0) foreach (string known in KnownRows)
-      if (known.StartsWith(words, StringComparison.Ordinal) && !(reply && (known.Length == words.Length || known[words.Length] == ' '))) return true;
+      if (known.StartsWith(words, StringComparison.Ordinal)) return true;
     return false;
   }
-  // The first `count` rows, top to bottom, each knowing whether it wraps a reply: only an indented row with no
-  // mark of its own (not U+276F, not ">") right under a reply is the reply's wrapped row (round 7).
+  // Whether any of the first `count` rows is foreign (ForeignRow).
   public static bool ForeignRows(System.Collections.Generic.List<string> rows, int count) {
-    bool reply = false;
-    for (int i = 0; i < count; i++) {
-      if (ForeignRow(rows[i], reply && Is(rows[i], @"^\s+[^\s\u276f>]"))) return true;
-      reply = Is(rows[i], @"^\s*[\u25cf\u23fa]") || (reply && Is(rows[i], @"^\s+\S") && !Is(rows[i], Transcript));
-    }
+    for (int i = 0; i < count; i++) if (ForeignRow(rows[i])) return true;
     return false;
   }
   static bool Rule(string row) { return Is(row, @"^(?:\u2500{8,}|\u2501{8,})$"); }

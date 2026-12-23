@@ -132,9 +132,20 @@ export const ORDINARY_ROWS: Record<string, string[]> = {
   'a wrapped reply row starts "Copy to"': ['● I made the release notes. Next I will run the script that does the', '  Copy to the docs folder and then push the branch.'],
   'a wrapped reply row starts "Continuing this"': ['● Round one is in.', '  Continuing this round, I ran the full suite: 412 passed.'],
   'the owner\'s message "Continue"': ['❯ Continue', '', '● Picking up where I stopped.'],
-  'a wrapped reply row that is one word, "This"': ['● The check passes on every pane. The one that failed was the old', '  This'],
   'a reply quotes "Go Back"': ['● The dialog has two buttons, Continue and Go Back.'],
 }
+
+/**
+ * Round 8 (ACCTSCREEN8): no row is let off for standing under a reply any more. Rounds 6 and 7 let a reply's
+ * own wrapped row stop where a word of a known row stops, and rvacctscreen7 finding 2 found the reply state
+ * running on through a row marked ">" to the unmarked row under it. The relief is gone: these rows, under a
+ * reply, are the first words of a known screen like any other, so nothing is typed and the pane is reported.
+ */
+export const UNDER_A_REPLY: string[][] = [
+  ['● The check passes on every pane. The one that failed was the old', '  This'],
+  ['● Done.', '  > Yes', '  Copy this'], ['● Done.', '  > Yes', '  Started as'], ['● Done.', '  > No, exit', '  Do you want to'],
+  ['⏺ Done.', '  > Yes', '  Trust this'], ['● Done.', '  > Yes', '  Quick safety'], ['● Done.', '  > Yes', '  Select'],
+]
 
 /**
  * Rows of another screen marked ">" (a console's marker, at the first column or indented) right under a reply,
@@ -165,6 +176,7 @@ export const PARTIAL_ROWS: string[][] = [
   // and at the first column, a dialog being repainted at the top of the pane (round 4)
   ['> Continue'], ['● Done.', '', '> Copy this'],
   ...GT_UNDER_REPLY,
+  ...UNDER_A_REPLY,
 ]
 
 /**

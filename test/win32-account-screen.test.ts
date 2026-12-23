@@ -11,7 +11,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { ACCOUNT_HEAD, COPY_HEAD, recoveredChat } from '../lib/account-screen.mjs'
-import { CHAT, GT_UNDER_REPLY, MAC_ORDINARY_ROWS, MAC_PARTIAL_ROWS, ORDINARY_ROWS, PARTIAL_ROWS, shown } from './helpers/account-screens.ts'
+import { CHAT, GT_UNDER_REPLY, MAC_ORDINARY_ROWS, MAC_PARTIAL_ROWS, ORDINARY_ROWS, PARTIAL_ROWS, UNDER_A_REPLY, shown } from './helpers/account-screens.ts'
 import { scratchDir } from './helpers/scratch-dirs.ts'
 
 const bytes = () => readFileSync(new URL('../bin/win32-account-screen.ps1', import.meta.url))
@@ -239,4 +239,25 @@ test('round 7 (finding 2): the review\'s 16 panes, a row marked ">" right under 
   const panes = gtPanes()
   const controls = [['● Done.', '', firstLive()].join('\n'), ['● Done.', '', '  ⏵⏵ bypass permissions on (shift+tab to cycle)'].join('\n')]
   assert.deepEqual(clearChat([...panes, ...controls]).join(''), '0'.repeat(16) + '11')
+})
+
+// Round 8 (ACCTSCREEN8, rvacctscreen7 finding 2): the reply relief is gone, in both twins. rvacctscreen7's 12 panes (a
+// row marked ">" under a reply, then an unmarked row reading as the first words of a known row) and the one word
+// wrapped reply row, above the first recorded 2.1.310 pane and over the lone live footer: no session up, so no key
+// and no retired stop. The reply alone stays one.
+const underReplyPanes = () => UNDER_A_REPLY.flatMap((rows) => [
+  [...rows, '', firstLive()].join('\n'),
+  [...rows, '', '  ⏵⏵ bypass permissions on (shift+tab to cycle)'].join('\n'),
+])
+
+test('round 8: no relief under a reply, rvacctscreen7\'s 12 panes and the one word wrapped row are no session up in Node', () => {
+  const panes = underReplyPanes()
+  assert.equal(panes.length, 14)
+  assert.deepEqual(panes.map((pane) => (recoveredChat(pane) ? '1' : '0')).join(''), '0'.repeat(14))
+  assert.equal(recoveredChat(['● Done.', '', firstLive()].join('\n')), true)
+})
+
+test('round 8: no relief under a reply, the same 14 panes are no session up in the C# twin', { skip: powershell ? false : 'no PowerShell here', timeout: 120_000 }, () => {
+  const controls = [['● Done.', '', firstLive()].join('\n'), ['⏺ Done.', '', '  ⏵⏵ bypass permissions on (shift+tab to cycle)'].join('\n')]
+  assert.deepEqual(clearChat([...underReplyPanes(), ...controls]).join(''), '0'.repeat(14) + '11')
 })

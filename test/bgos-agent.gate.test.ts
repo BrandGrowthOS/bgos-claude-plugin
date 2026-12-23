@@ -360,12 +360,12 @@ test('behaviour: the "Started as another account" screen stops the agent on the 
 
 test('behaviour: a gate whose key claude IGNORES (no repaint, never live) ends gate-unreadable with the gate name, counted, and its claude ended', SLOW, async (t) => {
   if (!expectOrSkip(t)) return
-  // Enter on the marked option, and (no marker painted) the wanted option's own number.
+  // Enter on the marked option. (No marker painted is not a screen the gate knows since ACCTSCREEN8: no digit
+  // goes out for it any more, see the next test.)
   const enter = generate()
-  const digit = generate()
   const started = Date.now()
-  const [byEnter, byDigit] = await Promise.all([runExpect(enter.dir, 'ignore-key'), runExpect(digit.dir, 'ignore-digit')])
-  for (const [run, dir, key] of [[byEnter, enter.dir, '0d'], [byDigit, digit.dir, '31']] as const) {
+  const [byEnter] = await Promise.all([runExpect(enter.dir, 'ignore-key')])
+  for (const [run, dir, key] of [[byEnter, enter.dir, '0d']] as const) {
     assert.equal(run.status, EXIT_SUPERVISED_GATE, run.launchStatus)
     // gatefix3 (review rvgatefix2 finding 5): the ignored key has a verdict of its own, so run.sh's
     // "HOAI pressed" line can never be chosen for a screen no key went to.
@@ -378,6 +378,16 @@ test('behaviour: a gate whose key claude IGNORES (no repaint, never live) ends g
   }
   // The simulator would sit on its gate for 45 s: the supervisor ended it.
   assert.ok(Date.now() - started < 30_000, `ended by the supervisor (${Date.now() - started} ms)`)
+})
+
+test('behaviour (ACCTSCREEN8): the dev channels warning painted with no selection marker is no known screen: no digit, no key at all, reported gate-unreadable', SLOW, async (t) => {
+  if (!expectOrSkip(t)) return
+  const { dir } = generate()
+  const run = await runExpect(dir, 'ignore-digit')
+  assert.equal(run.status, EXIT_SUPERVISED_GATE, run.launchStatus)
+  assert.match(run.launchStatus, /outcome=gate-unreadable:channels answered=\[\] tries=1 killed=\d+/)
+  const keys = join(dir, 'sim.keys')
+  assert.equal(existsSync(keys) ? readFileSync(keys, 'utf8') : '', '', 'not one byte')
 })
 
 test('behaviour: the THIRD launch in a row whose key was ignored is gate-held, so run.sh stops and the owner is told', SLOW, async (t) => {

@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.79
+
+Start up screens: HOAI now answers the trust, bypass, resume and development channels screens only when the whole screen is, word for word, one it knows. Anything else, even one row more or the options in another order, gets no key at all, and the screen is reported to you as one nobody answered, so the card reaches you as before. No screen is answered by typing an option's number any more. The Windows helper for the development channels screen follows the same rule.
+
+A row under the agent's reply that starts like a row of another question now stops Copy and continue, automatic typing and the recovery check, on Windows as elsewhere.
+
 ## 0.92.78
 
 A row of another question marked ">" right under the agent's reply now stops Copy and continue, automatic typing and the recovery check again, as it did before 0.92.77.

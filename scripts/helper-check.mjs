@@ -776,7 +776,7 @@ proc hoai_check_rules {} {
   return $rules
 }
 proc hoai_check {text} {
-  set first none; set gate -; set readable -; set selected -; set number -; set order -; set signedout -
+  set first none; set gate -; set readable -; set selected -; set known -; set order -; set signedout -
   foreach rule [hoai_check_rules] {
     lassign $rule nocase pat body
     if {$nocase} {
@@ -806,8 +806,8 @@ proc hoai_check {text} {
           set want [lindex $body 3]; set avoid [lindex $body 4]
           set readable [expr {[string first $want $group] >= 0 && [string first $avoid $group] >= 0}]
           set selected [hoai_selected $group $want $avoid]
-          set number [hoai_option_number $group $want $avoid]
-          if {$number eq ""} { set number - }
+          # the block answers only a screen it knows word for word (hoai_known_screen), never by a number
+          set known [expr {[llength [hoai_gate_frame $gate $text 1]] ? 1 : 0}]
           set a [string first $avoid $group]
           set order [expr {($a >= 0 && $a < [string first $want $group]) ? "avoid" : "want"}]
         }
@@ -821,7 +821,7 @@ proc hoai_check {text} {
   if {$named eq ""} { set named - }
   set live [hoai_is_live $text]
   set words [string map [list "\n" " " "\r" " "] [hoai_plain $text]]
-  return "first=$first gate=$gate readable=$readable selected=$selected number=$number order=$order named=$named live=$live signedout=$signedout words=$words"
+  return "first=$first gate=$gate readable=$readable selected=$selected known=$known order=$order named=$named live=$live signedout=$signedout words=$words"
 }
 `
 
@@ -888,7 +888,7 @@ function parseLines(out, first) {
     })
 }
 
-/** The driver's lines as rows: { first, gate, readable, selected, number, order, named, live, signedout, words }. */
+/** The driver's lines as rows: { first, gate, readable, selected, known, order, named, live, signedout, words }. */
 export function parseDriverOutput(out) {
   return parseLines(out, 'first')
 }
@@ -1091,7 +1091,6 @@ function sawText(row) {
 function keyText(row) {
   if (row.selected === 'avoid') return 'Down, then Enter'
   if (row.selected === 'want') return 'Enter'
-  if (/^[1-9]$/.test(row.number)) return `the number ${row.number}`
   return row.order === 'avoid' ? 'Down, then Enter (by the order the options are painted)' : 'Enter (by the order the options are painted)'
 }
 
@@ -1108,7 +1107,8 @@ export function screenVerdict(id, row) {
     case 'trust':
     case 'bypass': {
       if (!(row.first === 'answer' && row.gate === id)) return bad(sawText(row))
-      if (row.readable !== '1' && !/^[1-9]$/.test(row.number)) return bad(`the gate block cannot read both of its options; on screen: "${clip(row.words, 140)}"`)
+      if (row.readable !== '1') return bad(`the gate block cannot read both of its options; on screen: "${clip(row.words, 140)}"`)
+      if (row.known !== '1') return bad(`the gate block does not know this screen word for word, so it presses nothing and reports it; on screen: "${clip(row.words, 140)}"`)
       return ok(`the gate block would press ${keyText(row)}`)
     }
     case 'preseed':

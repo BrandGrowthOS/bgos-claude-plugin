@@ -268,7 +268,8 @@ test('the block\'s own procs and main loop name the recorded screens as the bloc
   // A live word goes to the block's own hoai_saw_live, and what it keeps of the screen is what decides signed out.
   assert.deepEqual([rows[4].first, rows[4].live, rows[4].signedout], ['live', '1', '0'])
   assert.deepEqual([rows[5].first, rows[5].signedout], ['live', '1'])
-  assert.deepEqual([rows[6].first, rows[6].gate, rows[6].readable, rows[6].selected], ['answer', 'trust', '1', 'avoid'])
+  assert.deepEqual([rows[6].first, rows[6].gate, rows[6].readable, rows[6].selected, rows[6].known], ['answer', 'trust', '1', 'avoid', '1'])
+  assert.equal(rows[3].known, '1', 'the recorded dev channels warning is a screen the block knows word for word')
   assert.deepEqual([rows[7].first, rows[7].signedout], ['live', '0'])
   assert.deepEqual([rows[8].first, rows[8].signedout], ['live', '0'])
   // The verdict each paint job gives on such a row.
@@ -378,11 +379,16 @@ test('a POSIX paint at a time holds what the stream held by then', () => {
 })
 
 test('a screen the block does not take is red with what the block saw, not green', () => {
-  const row = { first: 'unrecognised', gate: '', readable: '0', selected: 'unknown', number: '', named: 'unknown', live: '0', signedout: '0', words: 'Choose the text stile' }
+  const row = { first: 'unrecognised', gate: '', readable: '0', selected: 'unknown', known: '-', named: 'unknown', live: '0', signedout: '0', words: 'Choose the text stile' }
   const v = screenVerdict('theme', row)
   assert.equal(v.ok, false)
   assert.match(v.why, /Choose the text stile/)
   assert.equal(screenVerdict('trust', { ...row, first: 'answer', gate: 'trust', readable: '0' }).ok, false)
+  // ACCTSCREEN8: both options read is not enough; the block presses only on a screen it knows word for word
+  const unknown = screenVerdict('trust', { ...row, first: 'answer', gate: 'trust', readable: '1', selected: 'avoid', known: '0' })
+  assert.equal(unknown.ok, false)
+  assert.match(unknown.why, /does not know this screen word for word, so it presses nothing and reports it/)
+  assert.equal(screenVerdict('trust', { ...row, first: 'answer', gate: 'trust', readable: '1', selected: 'avoid', known: '1' }).ok, true)
 })
 
 // -- the account question, replayed -------------------------------------------------------------------------------
@@ -924,8 +930,8 @@ async function fakeGate(screens: string[]) {
   return screens.map((s) =>
     /Select login method/.test(s) ? { first: 'refuse', gate: 'login', words: s } :
     /Choose the text style/.test(s) ? { first: 'refuse', gate: 'theme', words: s } :
-    /trust/.test(s) ? { first: 'answer', gate: 'trust', readable: '1', selected: 'avoid', number: '-', order: 'avoid', words: s } :
-    /Bypass/.test(s) ? { first: 'answer', gate: 'bypass', readable: '1', selected: 'avoid', number: '-', order: 'avoid', words: s } :
+    /trust/.test(s) ? { first: 'answer', gate: 'trust', readable: '1', selected: 'avoid', known: '1', order: 'avoid', words: s } :
+    /Bypass/.test(s) ? { first: 'answer', gate: 'bypass', readable: '1', selected: 'avoid', known: '1', order: 'avoid', words: s } :
     { first: 'live', gate: '-', live: '1', signedout: '1', words: s })
 }
 

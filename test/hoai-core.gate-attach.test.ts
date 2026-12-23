@@ -33,6 +33,7 @@ import * as core from '../bin/hoai-core.mjs'
 import * as inventory from '../lib/agent-inventory.mjs'
 import { resolveCursorFilePath } from '../lib/cursor-store.ts'
 import { BEACON_HEARTBEAT_FILE } from '../lib/pairing-lock.ts'
+import { twinGate } from './helpers/gate-known-screens.ts'
 
 const { FOLDER_PIN_FILE, LAUNCH_STATUS_FILE_NAME, MAX_RELAUNCHES_PER_WINDOW, RESTART_MARKER_FILE_NAME, superviseClaude } = core
 /** New in this fix: read off the namespace so a missing export fails a test instead of the import. */
@@ -531,7 +532,7 @@ test('the proof Mark runs for 888 passes a start only on start, attached AND acc
 test('Windows channel warning helper vetoes a simultaneous account prompt before Enter', () => {
   const src = readFileSync(new URL('../bin/win32-accept-dev-channels.ps1', import.meta.url), 'utf8')
   const checks = src.slice(src.indexOf('while ((Get-Date)'), src.indexOf('if (-not [HoaiConsole]::WriteConsoleInputW'))
-  assert.match(checks, /\$visible -cmatch '\^WARNING: Loading development channels\\n.*?\$'/)
+  assert.match(checks, /if \(\$raw\.Contains\(\$Marker\) -and \(Test-KnownGate \$raw\)\) \{/)
   assert.match(checks, /if \(\(Read-GateScreen\) -cne \$raw\) \{ exit 4 \}/)
 })
 
@@ -579,7 +580,7 @@ test('Windows helpers handle partial account dialogs before reporting live or pr
   const watch = read('win32-account-screen')
   const gate = read('win32-accept-dev-channels')
   assert.match(watch, /AfterLastLiveRow\(\$text\)[^]*\$tail\.Trim\(\) -cnotmatch '\^[^]*HOAI-SCREEN-PARTIAL[^]*HOAI-SCREEN-CLEAR LIVE/)
-  assert.match(gate, /\$visible -cmatch '\^WARNING:/)
+  assert.match(gate, /\$KnownGates = @\(\n  'WARNING: Loading development channels /)
   assert.match(gate, /I am using this for local development/)
   assert.match(gate, /enter to confirm/i)
 })
@@ -643,22 +644,29 @@ test('round 4 supervised Expect cannot send Enter at the ninth cell of a repaint
 })
 
 test('round 4 Windows accepts the complete channel warning only, never an extra pointer', () => {
-  const src = readFileSync(new URL('../bin/win32-accept-dev-channels.ps1', import.meta.url), 'utf8')
-  const expression = src.match(/\$visible -cmatch '([^']+)'/)![1]!
-  const gate = new RegExp(expression.replace('(?i:enter to confirm)', 'enter to confirm'))
+  // ACCTSCREEN8: the twin's known screens ($KnownGates), whitespace aside, as test/helpers/gate-known-screens.ts reads them
+  const gate = twinGate()
   const heading = 'WARNING: Loading development channels\n\n'
+  const short = 'is for local channel development only.\n\n'
   const options = '> 1. I am using this for local development\n2. Exit\nenter to confirm · esc to cancel'
   const body = '--dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet.\n\nPlease use --channels to run a list of approved channels.\n\nChannels: server:bgos\n\n'
-  assert.match(heading + options, gate)
+  assert.match(heading + short + options, gate)
   const warning = heading + body + options.replace('\nenter', '\n\nenter')
   assert.match(warning, gate)
-  for (let cut = 1; cut < warning.length; cut++) assert.doesNotMatch(warning.slice(0, cut), gate)
-  assert.match(heading + options.split(' ·')[0], gate)
+  for (let cut = 1; cut < warning.length; cut++) {
+    // a cut at a row's end that leaves the whole footer is the same screen, whitespace aside
+    if (/^\s*$/.test(warning.slice(cut))) continue
+    assert.doesNotMatch(warning.slice(0, cut), gate)
+  }
+  // the footer cut at "confirm" is not a known screen any more: the twin reads the whole console at once
+  assert.doesNotMatch(heading + short + options.split(' ·')[0], gate)
+  // ... and the heading alone over the options never was a screen the gate knows
+  assert.doesNotMatch(heading + options, gate)
   for (const extra of ['> Continue\n', '▔\n', 'X\n', '❯ 1. New\n']) {
-    assert.doesNotMatch(heading + extra + options, gate)
-    assert.doesNotMatch(extra + heading + options, gate)
+    assert.doesNotMatch(heading + short + extra + options, gate)
+    assert.doesNotMatch(extra + heading + short + options, gate)
     assert.doesNotMatch(heading + body + extra + options, gate)
   }
-  assert.doesNotMatch(heading + options.replace('local development', 'local\ndevelopment'), gate)
-  assert.doesNotMatch(heading + options.replace('\n2.', ' 2.'), gate)
+  assert.doesNotMatch(heading + short + options.replace('local development', 'local\ndevelop ment'), gate)
+  assert.doesNotMatch(heading + short + options.replace('> 1.', '1.').replace('\n2.', '\n> 2.'), gate, 'the selection on Exit')
 })

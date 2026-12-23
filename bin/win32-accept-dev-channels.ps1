@@ -120,15 +120,33 @@ function Read-GateScreen {
   } finally { [HoaiConsole]::CloseHandle($out) | Out-Null }
 }
 
+# THE KNOWN SCREENS: the twin of hoai_known_screens in lib/gate-block.tcl (ACCTSCREEN8). Enter is pressed only
+# when the whole visible console, whitespace aside (rows joined by one space, every run of spaces one space), is
+# one of the dev channels warnings below word for word, with the selection on option 1, the one wanted. Only
+# the channel's name varies (<CHANNEL>), and the selection marker may be drawn as ">" by the console's font.
+# Anything else at all (a row more, a changed word, text after a blank row, the selection on Exit) presses
+# nothing: the helper times out (exit 4) and hoai reports the start as for any screen nobody answered.
+# test/gate-block.test.ts (round 8 twin parity) runs this section in PowerShell beside the gate's own list.
+$KnownGates = @(
+  'WARNING: Loading development channels --dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet. Please use --channels to run a list of approved channels. Channels: server:<CHANNEL> <MARK> 1. I am using this for local development 2. Exit <FOOTER>'
+  'WARNING: Loading development channels is for local channel development only. <MARK> 1. I am using this for local development 2. Exit <FOOTER>'
+)
+function Test-KnownGate([string]$screen) {
+  $text = ((($screen -split '\r?\n') | ForEach-Object { $_.Trim() }) -join ' ') -replace ' +', ' '
+  $text = $text.Trim()
+  foreach ($known in $KnownGates) {
+    $pattern = '^' + [regex]::Escape($known).Replace('<CHANNEL>', '[A-Za-z0-9_.-]+').Replace('<MARK>', '(?:\u276f|>)').Replace('<FOOTER>', '(?:Enter to confirm|enter to confirm \u00b7 esc to cancel)') + '$'
+    if ($text -cmatch $pattern) { return $true }
+  }
+  return $false
+}
+# END OF THE KNOWN SCREENS
+
 $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
 while ((Get-Date) -lt $deadline) {
   $raw = Read-GateScreen
   if ($null -ne $raw) {
-    $visible = (($raw -split '\r?\n' | ForEach-Object { $_.Trim() }) -join "`n").Trim()
-    # Consume every visible row. Only the known title, warning, numbered
-    # choices and footer can be present. Never search for an option suffix.
-    if ($visible.Contains($Marker) -and
-        $visible -cmatch '^WARNING: Loading development channels\n\n(?:--dangerously-load-development-channels is for local channel development only\. Do not use this option to run channels you have downloaded off the internet\.\n\nPlease use --channels to run a list of approved channels\.\n\nChannels: server:[A-Za-z0-9_.-]+\n\n(?:\u276f|>) 1\. I am using this for local development\n2\. Exit\n\nenter to confirm \u00b7 esc to cancel|(?:\u276f|>) 1\. I am using this for local development\n2\. Exit\n(?i:enter to confirm)(?: \u00b7 esc to cancel)?)$') {
+    if ($raw.Contains($Marker) -and (Test-KnownGate $raw)) {
       $recs = New-Object 'HoaiConsole+INPUT_RECORD[]' 2
       for ($i = 0; $i -lt 2; $i++) {
         $r = New-Object HoaiConsole+INPUT_RECORD

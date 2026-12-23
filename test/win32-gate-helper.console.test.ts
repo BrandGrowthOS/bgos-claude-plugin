@@ -30,7 +30,7 @@ const BIN_DIR = fileURLToPath(new URL('../bin/', import.meta.url)).replace(/[\\/
 
 const FAKE_GATE = `import { writeFileSync } from 'node:fs'
 const result = process.argv[2]
-process.stdout.write('WARNING: Loading development channels\\n\\n  > 1. I am using this for local development\\n    2. Exit\\n  enter to confirm\\n')
+process.stdout.write('WARNING: Loading development channels\\n\\n  is for local channel development only.\\n\\n  > 1. I am using this for local development\\n    2. Exit\\n\\n  enter to confirm \\u00b7 esc to cancel\\n')
 process.stdin.setRawMode(true)
 process.stdin.resume()
 process.stdin.on('data', (chunk) => {

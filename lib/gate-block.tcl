@@ -86,8 +86,9 @@
 # (hoai_drop_replies). And the dev-channels gate is recognised by "development
 # channels" plus the footer plus a NUMBERED Exit option. Its menu takes digits:
 # measured, a single 1 goes live at once and a single 2 exits at once, no Enter.
-# When the selection cannot be read but the wanted option's own numbered line
-# can, the key is that line's number (hoai_option_number). Every key now also
+# No digit is pressed any more (ACCTSCREEN8): a screen is answered only with the
+# selection read on a whole screen this gate knows (hoai_known_screen), by Down
+# and Enter. Every key now also
 # waits for a screen that stays a gate: a live footer painted during the settle
 # means the "gate" was a resumed transcript quoting one, and nothing is sent.
 #
@@ -490,7 +491,8 @@ proc hoai_drop_replies {} {
 # one. A repaint replaces an earlier paint of the same number. The lines are read
 # through hoai_unescape, the pass words and menus go through (gatefix6, review
 # rvgatefix5 finding 3), so a colour written with colons or an OSC 8 link on an
-# option does not hide its line; a stray ESC left over is a space.
+# option does not hide its line; a stray ESC left over is a space. Diagnosis only (ACCTSCREEN8): it
+# names a dev channels screen with no numbered Exit unrecognised, and no key follows from it.
 proc hoai_options {text} {
   global hoai_mark
   set s [hoai_unescape $text]
@@ -501,23 +503,6 @@ proc hoai_options {text} {
     if {[regexp -- $re $line -> n rest]} { dict set opts $n $rest }
   }
   return $opts
-}
-
-# The digit to press for the wanted option: the number on the line where the
-# wanted option's OWN words were read, and only there. "" when that line was not
-# read (lost under echoed junk, reworded, on a marker this block does not know),
-# whatever the other options say: a number taken from the others is a guess, and
-# a digit is confirmed at once (measured: 2 exits claude on the dev-channels
-# gate; on a reworded screen 1 can start an agent without its channel).
-proc hoai_option_number {text want avoid} {
-  set wantN ""
-  set avoidN ""
-  dict for {n words} [hoai_options $text] {
-    if {[string first $want $words] >= 0} { set wantN $n }
-    if {[string first $avoid $words] >= 0} { set avoidN $n }
-  }
-  if {$wantN ne "" && $wantN ne $avoidN} { return $wantN }
-  return ""
 }
 
 # THE ACCOUNT SCREEN. After the Claude login on this computer changes, a resumed session that
@@ -811,150 +796,117 @@ proc hoai_width {} {
   }
   return 80
 }
-# How many rows, from the first, read exactly `text` (0 when they read as anything else): a paragraph
-# wrapped on its words, or inside a word longer than a row.
-proc hoai_text_rows {rows text} {
-  set read ""
-  set n 0
-  foreach row $rows {
-    if {$n == 0} {
-      set read $row
-    } elseif {[string first "$read $row" $text] == 0} {
-      append read " $row"
-    } else {
-      append read $row
-    }
-    incr n
-    if {$read eq $text} { return $n }
-    if {[string first $read $text] != 0} { return 0 }
-  }
-  return 0
-}
-# How many rows, from the first, hold one absolute path: a plain row, or the rows of its box (U+2502 and a space each,
-# the path broken anywhere). 0 when they do not.
-proc hoai_path_rows {rows} {
-  if {[regexp {^/[^>\u276f\u2502]+$} [lindex $rows 0]]} { return 1 }
-  set path ""
-  set n 0
-  foreach row $rows {
-    if {![regexp {^\u2502 (.+)$} $row -> part]} { break }
-    append path $part
-    incr n
-  }
-  return [expr {$n && [regexp {^/[^>\u276f\u2502]+$} $path] ? $n : 0}]
-}
-# Each template consumes the entire visible gate. Only the absolute paths
-# and the channel identifier vary within a recorded layout; the rule is as wide as the terminal, and
-# the words are read whole however its width wrapped them.
-proc hoai_trust_option {rows} {
-  set short "Quick safety check: Is this a project you trust?"
-  if {$rows eq [list $short] || $rows eq [list "Accessing workspace:" $short]} { return "Yes, I trust this folder" }
-  if {[lindex $rows 0] ne [string repeat "\u2500" [hoai_width]]} { return "" }
-  set heading [lindex $rows 1]
-  set n [hoai_path_rows [lrange $rows 2 end]]
-  if {!$n} { return "" }
-  set body [lrange $rows [expr {2 + $n}] end]
+# THE KNOWN SCREENS (ACCTSCREEN8, the rule after review round 7). A start up screen is answered only when
+# the whole of it, whitespace aside, is one of the screens below word for word, and the answer is the one
+# recorded for it. Seven rounds read these screens row by row (a paragraph read whole, a path on one row or
+# in a box, "Opened from" on any rows), and every review found rows that reading let through: a row nobody
+# read under a heading, text after a blank row. Patching each case did not converge, so the reading is gone.
+# Any difference at all (a row more, a changed word, text after a blank row, the options in another order)
+# presses nothing: the gate is gate-unreadable:<gate>, which the supervised tail holds and reports, and the
+# owner's card follows from it as for any start up screen nobody answers.
+#
+# A screen is its heading, its two options in their recorded order, and its footer. The selection marker
+# stands before exactly one option and nowhere else. Only these vary within a recorded screen, each in a slot
+# of its own: the folder's path (<PATH>: a row of its own, or the rows of its box, hoai_screen_text), the
+# folder "Opened from" (<ONEPATH>: the rest of that row), the channel's name (<CHANNEL>), and the rule over
+# the question (<RULE>: exactly as wide as the terminal, hoai_width). Rows are joined by one space and every
+# run of spaces is one space, so a paragraph wrapped at any width reads the same, and a row more never does.
+#
+# Recorded: folder trust on 2.1.352 and 2.1.353 (test/fixtures/gate-paints.json trust-*, and
+# trust-widths-2.1.353.json at 80, 100, 120 and 200 columns), the dev channels warning on 2.1.341
+# (channels-2.1.341). The bypass and resume screens, the short trust screen and the short channels warning are
+# the forms this gate has answered since 2.1.278 (test/gate-block.test.ts). As a list: gate, heading, options,
+# the option wanted. The C# twin (bin/win32-accept-dev-channels.ps1) keeps the dev channels warning the same way.
+proc hoai_known_screens {} {
   set files "Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions"
-  set whole [expr {[llength $body] && [hoai_text_rows $body $files] == [llength $body]}]
-  if {$heading eq "Trust this folder?" && $whole} { return "Yes, I trust this folder" }
-  if {$heading eq "Trust this repository?" && $whole} { return "Yes, I trust this repository" }
-  if {$heading eq "Trust this repository and your home folder?"} {
-    # "Opened from <path>" on one row or more, then the files paragraph to the end
-    for {set k 1} {$k < [llength $body]} {incr k} {
-      set rest [lrange $body $k end]
-      if {[hoai_text_rows $rest $files] != [llength $rest]} { continue }
-      set opened [lindex $body 0]
-      foreach row [lrange $body 1 [expr {$k - 1}]] { append opened $row }
-      if {[regexp {^Opened from /[^>\u276f\u2502]+$} $opened]} { return "Yes, I trust this repository and my home folder" }
-      return ""
-    }
-    return ""
-  }
-  if {$heading ne "Accessing workspace:"} { return "" }
   set quick [join [list \
       "Quick safety check: Is this a project you created or one you trust? (Like your own code, a" \
       "well-known open source project, or work from your team). If not, take a moment to review what's in" \
-      "this folder first." "Claude Code'll be able to read, edit, and execute files here." \
-      "Files here can run code and change settings without asking." \
-      "Security guide: https://code.claude.com/docs/en/security"] " "]
-  set n [hoai_text_rows $body $quick]
-  if {!$n} { return "" }
-  if {$n == [llength $body]} { return "Yes, I trust this folder" }
-  set body [lrange $body $n end]
-  set n [hoai_text_rows $body "This folder is part of the repository at:"]
-  if {!$n} { return "" }
-  set body [lrange $body $n end]
-  set n [hoai_path_rows $body]
-  if {!$n} { return "" }
-  set rest [lrange $body $n end]
-  foreach words [list \
-      "Saying yes trusts that whole repository, including anything added there later, and its settings can run commands." \
-      "This repository holds your home folder. Saying yes trusts every folder in it, including anything added later, but not other repositories. This repository's settings can run commands."] {
-    if {[llength $rest] && [hoai_text_rows $rest $words] == [llength $rest]} { return "Yes, I trust this folder and its repository" }
+      "this folder first. Claude Code'll be able to read, edit, and execute files here. Files here can run" \
+      "code and change settings without asking. Security guide: https://code.claude.com/docs/en/security"] " "]
+  set repo "This folder is part of the repository at: <PATH>"
+  set channels "I am using this for local development"
+  return [list \
+    trust "<RULE> Trust this folder? <PATH> $files" {{No, exit} {Yes, I trust this folder}} "Yes, I trust this folder" \
+    trust "<RULE> Trust this repository? <PATH> $files" {{No, exit} {Yes, I trust this repository}} "Yes, I trust this repository" \
+    trust "<RULE> Trust this repository and your home folder? <PATH> Opened from <ONEPATH> $files" \
+      {{No, exit} {Yes, I trust this repository and my home folder}} "Yes, I trust this repository and my home folder" \
+    trust "<RULE> Accessing workspace: <PATH> $quick" {{No, exit} {Yes, I trust this folder}} "Yes, I trust this folder" \
+    trust "<RULE> Accessing workspace: <PATH> $quick $repo Saying yes trusts that whole repository, including anything added there later, and its settings can run commands." \
+      {{No, exit} {Yes, I trust this folder and its repository}} "Yes, I trust this folder and its repository" \
+    trust "<RULE> Accessing workspace: <PATH> $quick $repo This repository holds your home folder. Saying yes trusts every folder in it, including anything added later, but not other repositories. This repository's settings can run commands." \
+      {{No, exit} {Yes, I trust this folder and its repository}} "Yes, I trust this folder and its repository" \
+    trust "Accessing workspace: Quick safety check: Is this a project you trust?" {{No, exit} {Yes, I trust this folder}} "Yes, I trust this folder" \
+    trust "Quick safety check: Is this a project you trust?" {{No, exit} {Yes, I trust this folder}} "Yes, I trust this folder" \
+    bypass "WARNING: Claude Code running in Bypass Permissions mode" {{No, exit} {Yes, I accept}} "Yes, I accept" \
+    resume "Resuming the full session will consume a substantial portion. We recommend resuming from a summary." \
+      {{1. Resume from summary (recommended)} {2. Resume full session as-is}} "1. Resume from summary (recommended)" \
+    channels "WARNING: Loading development channels --dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet. Please use --channels to run a list of approved channels. Channels: server:<CHANNEL>" \
+      [list "1. $channels" "2. Exit"] "1. $channels" \
+    channels "WARNING: Loading development channels is for local channel development only." [list "1. $channels" "2. Exit"] "1. $channels" \
+  ]
+}
+# `text` as a regular expression that matches only itself.
+proc hoai_literal {text} {
+  regsub -all {[][\\.*+?(){}|^$]} $text {\\&} text
+  return $text
+}
+# The rows of a frame as one line: each row as drawn, joined by one space, every run of spaces one space; the
+# rule over a question (exactly as wide as the terminal) as one U+0001, and the folder's path as one U+0002 (no
+# drawn cell is either). The path is a row of its own that starts with "/" (spaces and all: a folder may be
+# called anything), or its box: a row of U+2502, a space and "/", then each row of U+2502, a space and no other
+# space that goes on with it. A second path where a screen shows one is a row more, and the screen is not known.
+# The folder a home folder trust screen was "Opened from" is the rest of that one row, as U+0003.
+proc hoai_screen_text {rows} {
+  set rule [string repeat "\u2500" [hoai_width]]
+  set out {}
+  set box 0
+  foreach row $rows {
+    if {$box && [regexp {^\u2502 [^ >\u276f\u2502]+$} $row]} { continue }
+    set box [regexp {^\u2502 /[^ >\u276f\u2502]+$} $row]
+    if {$box || [regexp {^/[^>\u276f\u2502]+$} $row]} {
+      lappend out "\u0002"
+    } elseif {[regexp {^Opened from /[^>\u276f\u2502]+$} $row]} {
+      lappend out "Opened from \u0003"
+    } elseif {$row eq $rule} {
+      lappend out "\u0001"
+    } else {
+      lappend out $row
+    }
+  }
+  regsub -all { +} [join $out " "] " " text
+  return [string trim $text]
+}
+# The option recorded as the answer of the known screen `rows` show for `gate`, or "" when the rows are not,
+# word for word, a screen this gate knows.
+proc hoai_known_screen {gate rows} {
+  set text [hoai_screen_text $rows]
+  if {[regexp -all "\u276f" $text] != 1} { return "" }
+  set slots [list <RULE> "\u0001" <PATH> "\u0002" <ONEPATH> "\u0003" <CHANNEL> {[A-Za-z0-9_.-]+}]
+  foreach {g head options want} [hoai_known_screens] {
+    if {$g ne $gate} { continue }
+    set re "^[string map $slots [hoai_literal $head]] "
+    foreach option $options { append re "(?:\u276f )?[hoai_literal $option] " }
+    append re "(?:Enter to confirm|enter to confirm \u00b7 esc to cancel)\$"
+    if {[regexp -- $re $text]} { return $want }
   }
   return ""
 }
 
+# The rows of the frame `raw` shows, when it is a screen this gate knows (hoai_known_screen), else nothing.
 proc hoai_gate_frame {gate raw {initial 0}} {
   if {[regexp {\x1b(?:\[[0-9:;<=>?]*[ -/]*)?$} $raw]} { return {} }
   set rows [hoai_menu_rows [string map [list "\u25b8" "\u276f"] $raw] 1]
-  if {[llength $rows] < 4} { return {} }
-  set footer [lindex $rows end]
   # Expect's first match stops at "confirm". A lowercase recorded footer
   # must be complete by the time the gate can authorize any key.
-  if {$footer ne "Enter to confirm" && $footer ne "enter to confirm \u00b7 esc to cancel" &&
-      !($initial && $footer eq "enter to confirm")} { return {} }
-  set head [lrange $rows 0 end-3]
-  set opts [lrange $rows end-2 end-1]
-  set count [regexp -all {\u276f} $opts]
-  if {$count > 1 || (!$count && $gate ne "channels")} { return {} }
-  set labels {}
-  set number 0
-  foreach option $opts {
-    incr number
-    regsub {^\u276f } $option "" label
-    if {$gate in {channels resume}} {
-      if {[string first "$number. " $label] != 0} { return {} }
-      set label [string range $label 3 end]
-    }
-    lappend labels $label
-  }
-  switch -- $gate {
-    channels {
-      if {[lindex $head 0] ne "WARNING: Loading development channels"} { return {} }
-      # its three paragraphs, read whole at any width (2.1.341 drew them on three rows at 200 columns)
-      set words [lrange $head 1 end]
-      set n [hoai_text_rows $words "--dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet."]
-      set words [lrange $words $n end]
-      set m [expr {$n ? [hoai_text_rows $words "Please use --channels to run a list of approved channels."] : 0}]
-      set words [lrange $words $m end]
-      if {[lrange $head 1 end] ne [list "is for local channel development only."] &&
-          !($m && [llength $words] == 1 && [regexp {^Channels: server:[A-Za-z0-9_.-]+$} [lindex $words 0]])} { return {} }
-      set choices [list "I am using this for local development" "Exit"]
-    }
-    trust {
-      set yes [hoai_trust_option $head]
-      if {$yes eq ""} { return {} }
-      set choices [list "No, exit" $yes]
-    }
-    bypass {
-      if {![llength $head] || [hoai_text_rows $head "WARNING: Claude Code running in Bypass Permissions mode"] != [llength $head]} { return {} }
-      set choices [list "No, exit" "Yes, I accept"]
-    }
-    resume {
-      if {![llength $head] || [hoai_text_rows $head "Resuming the full session will consume a substantial portion. We recommend resuming from a summary."] != [llength $head]} { return {} }
-      set choices [list "Resume from summary (recommended)" "Resume full session as-is"]
-    }
-    default { return {} }
-  }
-  if {[lsort $labels] ne [lsort $choices]} { return {} }
-  if {$initial && $footer eq "enter to confirm"} {
+  if {$initial && [lindex $rows end] eq "enter to confirm"} {
     lset rows end "enter to confirm \u00b7 esc to cancel"
   }
+  if {[hoai_known_screen $gate $rows] eq ""} { return {} }
   return $rows
 }
 
-proc hoai_gate_choice {gate rawVar original want avoid number downs} {
+proc hoai_gate_choice {gate rawVar original want avoid downs} {
   upvar 1 $rawVar raw
   global hoai_outcome hoai_screen
   set before [hoai_gate_frame $gate $raw]
@@ -973,9 +925,8 @@ proc hoai_gate_choice {gate rawVar original want avoid number downs} {
   set strip [expr {$downs ? [list "\u276f " ""] : {}}]
   if {$before eq $rows && [llength $rows] >= 4 && [string map $strip [join $rows "\n"]] eq [string map $strip [join $original "\n"]] &&
       [string first $want $options] >= 0 && [string first $avoid $options] >= 0 &&
-      [regexp -all {\u276f} $options] <= 1} {
-    if {$state ne "unknown"} { return $state }
-    if {$number ne "" && [hoai_option_number $options $want $avoid] eq $number} { return digit }
+      [regexp -all {\u276f} $options] <= 1 && $state ne "unknown"} {
+    return $state
   }
   set hoai_screen ""
   set hoai_outcome "gate-unreadable:$gate"
@@ -1128,15 +1079,19 @@ proc hoai_answer {gate body want avoid {lead ""}} {
   set raw "$hoai_pending$out(buffer)"
   set original [hoai_gate_frame $gate $raw 1]
   if {$hoai_outcome ne ""} { return }
-  set options [hoai_options $body]
+  # The answer is the one recorded for this screen: the word the selection is read by must be in it, and the
+  # word of the option declined must not.
+  if {[llength $original]} {
+    set recorded [hoai_known_screen $gate $original]
+    if {[string first $want $recorded] < 0 || [string first $avoid $recorded] >= 0} { set original {} }
+  }
   if {$gate eq "channels"} {
     # The dev-channels gate is "development channels" + the footer + a NUMBERED
     # Exit option. Without the numbered Exit it is not the screen measured here.
     set numberedExit 0
-    dict for {n words} $options { if {[string first $avoid $words] >= 0} { set numberedExit 1 } }
+    dict for {n words} [hoai_options $body] { if {[string first $avoid $words] >= 0} { set numberedExit 1 } }
     if {!$numberedExit} { hoai_unrecognised $body; return }
   }
-  set number [hoai_option_number $body $want $avoid]
   set readable [expr {[string first $want $body] >= 0 && [string first $avoid $body] >= 0}]
   if {!$readable} {
     set hoai_outcome "gate-unreadable:$gate"
@@ -1149,16 +1104,11 @@ proc hoai_answer {gate body want avoid {lead ""}} {
   append raw [string range $hoai_seen $from end]
   set downs 0
   while {1} {
-    set state [hoai_gate_choice $gate raw $original $want $avoid $number $downs]
+    set state [hoai_gate_choice $gate raw $original $want $avoid $downs]
     if {$hoai_outcome ne ""} { return }
     if {$downs == 0} {
       set hoai_keyed_gate $gate
       set hoai_keyed_body $body
-    }
-    if {$state eq "digit" && !$downs} {
-      lappend hoai_answered $gate
-      send -- $number
-      return
     }
     if {$state eq "avoid"} {
       if {$downs >= 4} {
@@ -1177,7 +1127,7 @@ proc hoai_answer {gate body want avoid {lead ""}} {
       eof { set hoai_outcome "exited-during-startup"; return }
     }
     append raw $painted
-    set state [hoai_gate_choice $gate raw $original $want $avoid "" $downs]
+    set state [hoai_gate_choice $gate raw $original $want $avoid $downs]
     if {$hoai_outcome ne ""} { return }
     if {$state eq "want"} {
       lappend hoai_answered $gate
