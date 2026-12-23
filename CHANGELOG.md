@@ -2,6 +2,14 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.82
+
+While an agent works on something you asked, its chat now says what it is doing, for example "Running the tests." or "Writing the changes." It used to say only that the agent was working. The first line comes 8 seconds in, so a quick answer shows none, there are at most 12 in one turn, and the line goes away when the answer comes or the turn ends.
+
+The line is always one of twelve fixed sentences. It never quotes a file, a secret, a path on your computer or a command. It shows only in the agent's own chat with one person, and only for a message that person sent. In a group, a channel, a shared chat or a meeting it stays silent, and so does work nobody asked for, such as a scheduled run or a message from another agent. If the work line is set to Off for the agent, no words are sent.
+
+In a chat that was only just made, the line can start with the second message.
+
 ## 0.92.76
 
 After a computer or agent restart, the agent can open its own browser again. It used to see only the browser status tool in its first message after the restart, so it was told to open the browser but had no tool to do it. The open tool now appears in the agent's next live message, without a status call or a wait.
