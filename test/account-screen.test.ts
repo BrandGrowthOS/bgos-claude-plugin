@@ -337,3 +337,55 @@ test('round 4 a clipped rule or a new cell in the context disables a complete me
   }
   assert.notEqual(plan(accountScreen().replace('▔', '')).act, 'press')
 })
+
+// -- round 6 (rvacctscreen5 K4, K7, M3, M4): the console and framed reads and the wrapped words, through the
+// pure function, so they run on every computer (test/win32-account-screen.console.test.ts runs only on Windows)
+
+/** The recorded looks with row `at` (an index into the look's rows) replaced. */
+const lookWith = (look: string, at: number, row: string) => look.split('\n').map((old, i) => (i === at ? row : old)).join('\n')
+const headingOf = (rows: string[]) => rows.findIndex((row) => /^  (?:This session belongs|Copy this session to )/.test(row))
+
+test('round 6 K4: a console read has a blank row where the menu\'s rule is drawn, right above the heading; any other row there and no key', () => {
+  for (const [n, look] of recordedLooks().entries()) {
+    const con = windowsScreen(look)
+    const rows = con.split('\n')
+    const h = headingOf(rows)
+    assert.ok(h > 0 && rows[h - 1]!.trim() === '', `look ${n}: a console draws the rule as blanks`)
+    assert.equal(plan(con, RECORDED_LOGIN).act, 'press', `look ${n}, the control`)
+    for (const row of ['  ● Done.', '> fix the build', '  ⎿  Read 3 files', '✻ Worked for 1m 12s', '  an older reply wrapped here']) {
+      assert.equal(plan(lookWith(con, h - 1, row), RECORDED_LOGIN).why, 'incomplete_menu', `look ${n}: ${row}`)
+    }
+  }
+})
+
+test('round 6 K7: a framed read is taken out of its frame only when every row between its corners is inside it', () => {
+  for (const [n, look] of recordedLooks().entries()) {
+    for (const [kind, text] of [['tmux', look], ['console', windowsScreen(look)]] as const) {
+      const inner = text.split('\n')
+      const w = Math.max(...inner.map((row) => [...row].length)) + 2
+      const framed = (open: number, left: string, right: string) => [`╭${'─'.repeat(w)}╮`,
+        ...inner.map((row, i) => (i === open ? `${left}${row.padEnd(w)}${right}` : `│${row.padEnd(w)}│`)), `╰${'─'.repeat(w)}╯`].join('\n')
+      assert.equal(plan(framed(-1, '│', '│'), RECORDED_LOGIN).act, 'press', `look ${n} ${kind}, the control`)
+      const h = headingOf(inner)
+      const marked = inner.findIndex((row) => /^  [❯>] /.test(row))
+      for (const at of [h, h + 1, marked, inner.length - 1]) {
+        for (const [left, right] of [[' ', ' '], [' ', '│'], ['│', ' '], ['|', '|']]) {
+          assert.notEqual(plan(framed(at, left!, right!), RECORDED_LOGIN).act, 'press', `look ${n} ${kind}, row ${at}: ${left}${right}`)
+        }
+      }
+    }
+  }
+})
+
+test('round 6 M3 and M4: the confirm words wrapped onto a second row are read only under their own indent, exactly', () => {
+  for (const n of [3, 4]) {
+    const look = recordedLooks()[n]!
+    const at = look.split('\n').indexOf('  account.')
+    assert.ok(at > 0, `look ${n}: the recorded paragraph wraps onto "  account."`)
+    assert.equal(plan(look, RECORDED_LOGIN).act, 'press', `look ${n}, the control`)
+    for (const row of ['   account.', '    account.', 'x account.', '│ account.', ' xaccount.', ' account.', 'account.']) {
+      assert.equal(plan(lookWith(look, at, row), RECORDED_LOGIN).why, 'incomplete_menu', `look ${n}: ${JSON.stringify(row)}`)
+      assert.equal(plan(windowsScreen(lookWith(look, at, row)), RECORDED_LOGIN).why, 'incomplete_menu', `look ${n} on a console: ${JSON.stringify(row)}`)
+    }
+  }
+})

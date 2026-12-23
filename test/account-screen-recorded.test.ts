@@ -18,7 +18,7 @@ import {
   buildGoalSetInjectionSteps, buildInjectionSteps, buildInterruptSteps, buildSetEffortInjectionSteps, buildSetModelInjectionSteps,
   guardedTmux, type TmuxTarget,
 } from '../lib/compact-inject.ts'
-import { RECORDED_LOGIN, recordedLooks, shown } from './helpers/account-screens.ts'
+import { ORDINARY_ROWS, PARTIAL_ROWS, RECORDED_LOGIN, recordedLooks, shown } from './helpers/account-screens.ts'
 
 const plain = (text: string) => text.replace(/\x1b\[[0-9;:]*m/g, '')
 /** The index of the last row that matches, or -1 (the typecheck's library has no findLastIndex). */
@@ -79,6 +79,9 @@ const FOREIGN = [
   '  Logged in as  owner-b@example.com', '  ❯ Exit Claude Code', '    Change login', '  enter to confirm · esc to exit', 'Enter to confirm · Esc to cancel', '▔'.repeat(40),
   '  ❯ 1. Yes', '❯ 2. No, exit', ' Do you want to proceed?', '  Trust this folder?', ' Accessing workspace:', 'Select model', '  ↑/↓ to select · enter to confirm', '中', 'unrecognized',
   '\x1b[2J', 'Continue', 'Go Back',
+  // round 6 (rvacctscreen5 F5, F6): a row of another screen being drawn, indented as Claude Code indents a
+  // dialog: the first part of a known row, and a marker row with no number
+  '  This sess', '  Copy this se', '  Trust this fol', '  Logged in', '  ❯ Yes, proceed', '  ❯ Copy and continue',
 ]
 
 const TARGET: TmuxTarget = { target: '=agent:', socketArgs: ['-L', 'agent'], source: 'env-session' }
@@ -338,4 +341,162 @@ test('B3 refusals stay: another screen anywhere above the menu, or a message box
     }
     assert.equal(canOfferAccountCopy(look.replace(/\nhoai-pane-width:120$/, ''), RECORDED_LOGIN), false, `look ${n} with no width`)
   }
+})
+
+// -- round 6 (ACCTSCREEN6): the rvacctscreen5 review's survivors and its ordinary rows ------------------------
+
+/** The keys a control sends to a pane that stays exactly as it is: every key that went out before a refusal. */
+async function keysSent(steps: ReturnType<typeof buildInterruptSteps>, pane: string, model: boolean): Promise<string[]> {
+  const sent: string[] = []
+  try {
+    for (const step of steps) {
+      await guardedTmux(step.argv, async (argv: string[]) => {
+        if (argv.includes('capture-pane')) return pane
+        sent.push(argv.at(-1)!)
+        return ''
+      }, model ? { approvedPane: pane } : step.expected)
+    }
+  } catch {
+    // a refusal: what went out before it is the answer
+  }
+  return sent
+}
+
+/** No control sends any key to this pane. */
+async function noKeys(pane: string, what: string) {
+  for (const [control, steps] of Object.entries(controls())) {
+    assert.deepEqual(await keysSent(steps, pane, control.startsWith('set_')), [], `${what}, ${control}`)
+  }
+}
+
+test('round 6: ordinary words in the transcript (a reply, its wrapped rows, a tool\'s result, the owner\'s message) above a real box or menu are transcript: every control types, recovery sees the session, the menu gets its card', async () => {
+  assert.equal(Object.keys(ORDINARY_ROWS).length, 11)
+  for (const { name, pane } of EMPTY) {
+    for (const [what, rows] of Object.entries(ORDINARY_ROWS)) {
+      const above = withAbove(pane, rows)
+      assert.equal(plainComposer(above), '', `${name}, ${what}`)
+      assert.equal(recoveredChat(above), true, `${name}, ${what}`)
+      assert.deepEqual(await drive(controls()['/compact'], above, false), ['/compact', 'Enter'], `${name}, ${what}, /compact`)
+      assert.deepEqual(await drive(controls()['steer Escape'], above, false), ['Escape'], `${name}, ${what}, steer Escape`)
+      for (const [control, steps] of Object.entries(controls())) {
+        const sent = await drive(steps, above, control.startsWith('set_'))
+        assert.ok(Array.isArray(sent) && sent[0] === steps[0]!.argv.at(-1), `${name}, ${what}, ${control}: ${sent}`)
+      }
+    }
+  }
+  // a console that shows no box: the same rows over its live footer, in recovery
+  for (const footer of LIVE_FOOTERS) {
+    for (const [what, rows] of Object.entries(ORDINARY_ROWS)) assert.equal(recoveredChat([...rows, '', footer].join('\n')), true, `${what}, ${footer}`)
+  }
+  for (const [n, look] of recordedLooks().entries()) {
+    for (const [what, rows] of Object.entries(ORDINARY_ROWS)) {
+      assert.equal(canOfferAccountCopy(lookUnder(look, rows), RECORDED_LOGIN), true, `look ${n}, ${what}`)
+      // at the widths the rows fit in (the longest is 69 cells; a narrower pane would wrap them)
+      for (const width of [80, 200]) assert.equal(canOfferAccountCopy(lookUnder(reflow(look, width), rows), RECORDED_LOGIN), true, `look ${n} at ${width}, ${what}`)
+    }
+  }
+})
+
+test('round 6: a known row partly drawn, dialog words in a reply\'s wrapped row, an address row or a marker row above a real box or menu still stop everything', async () => {
+  for (const { name, pane } of [EMPTY[0]!, EMPTY.at(-3)!, EMPTY.at(-1)!]) {
+    for (const rows of PARTIAL_ROWS) {
+      const bad = withAbove(pane, rows)
+      assert.equal(plainComposer(bad), null, `${name}, ${JSON.stringify(rows)}`)
+      assert.equal(recoveredChat(bad), false, `${name}, ${JSON.stringify(rows)}`)
+      await noKeys(bad, `${name}, ${JSON.stringify(rows)}`)
+    }
+  }
+  for (const [n, look] of recordedLooks().entries()) {
+    for (const rows of PARTIAL_ROWS) assert.equal(canOfferAccountCopy(lookUnder(look, rows), RECORDED_LOGIN), false, `look ${n}, ${JSON.stringify(rows)}`)
+  }
+})
+
+const LIVE_FOOTERS = ['  ⏵⏵ bypass permissions on (shift+tab to cycle)', '  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents', '⏵⏵ bypass permissions on']
+
+test('round 6 P3: a pane that ends in the live footer with no message box over it takes no control; only recovery reads it as a session up', async () => {
+  for (const footer of LIVE_FOOTERS) {
+    for (const [what, rows] of Object.entries(TRANSCRIPTS)) {
+      const boxless = [...rows, '', footer].join('\n')
+      assert.equal(plainComposer(boxless), null, `${what}, ${footer}`)
+      assert.equal(recoveredChat(boxless), true, `${what}, ${footer}`)
+      await noKeys(boxless, `${what}, ${footer}`)
+    }
+  }
+})
+
+test('round 6 P2: a live footer under a row of another screen is no session up', () => {
+  for (const footer of LIVE_FOOTERS) {
+    for (const rows of [['  Do you want to make this edit?', '  ❯ 1. Yes', '    2. No'], ['❯ fix the build', '', '  Trust this folder?'], ...PARTIAL_ROWS]) {
+      assert.equal(recoveredChat([...rows, '', footer].join('\n')), false, `${JSON.stringify(rows)}, ${footer}`)
+    }
+    // the control: the same footer under the conversation alone
+    assert.equal(recoveredChat(['❯ fix the build', '', '● Done.', '', footer].join('\n')), true, footer)
+  }
+})
+
+test('round 6 P4 and P5: hoai\'s launch line over the bottom rule is that rule only when it is exactly as long and ends in the same rule', async () => {
+  const { pane } = EMPTY.find(({ name }) => name === '2.1.319 launch line on the rule')!
+  const rows = pane.split('\n').map((row) => row.trimEnd())
+  const at = lastRow(rows, (row) => /^\[hoai\] launch: outcome=live .*─+$/.test(row))
+  const line = rows[at]!
+  assert.equal([...line].length, 200)
+  assert.equal(plainComposer(rows.join('\n')), '', 'the control: the recorded line')
+  for (const [what, row] of [
+    ['one cell short', line.slice(0, -1)], ['one cell long', `${line}─`], ['ten cells short', line.slice(0, -10)],
+    ['ends in a heavy rule', line.replace(/─+$/, (rule) => '━'.repeat(rule.length))], ['its last cell heavy', `${line.slice(0, -1)}━`],
+  ]) {
+    const bad = edit(rows, at, row!)
+    assert.equal(plainComposer(bad), null, what)
+    assert.equal(recoveredChat(bad), false, what)
+    await noKeys(bad, what!)
+  }
+})
+
+test('round 6 P6: two footer rows under a box are read only when the first says "paste again to expand"', async () => {
+  for (const { name, pane } of EMPTY) {
+    const rows = pane.split('\n').map((row) => row.trimEnd())
+    const box = rows.slice(0, lastRow(rows, (row) => /^(?:─{8,}|\[hoai\] launch: .*─+)$/.test(row)) + 1)
+    assert.equal(plainComposer([...box, '  paste again to expand', LIVE_FOOTERS[0]].join('\n')), '', `${name}, the control`)
+    for (const first of ['  ? for shortcuts', '  ⏸ manual mode on', LIVE_FOOTERS[0]!, LIVE_FOOTERS[1]!]) {
+      const two = [...box, first, LIVE_FOOTERS[0]].join('\n')
+      assert.equal(plainComposer(two), null, `${name}, ${first}`)
+      assert.equal(recoveredChat(two), false, `${name}, ${first}`)
+      await noKeys(two, `${name}, ${first}`)
+    }
+  }
+})
+
+test('round 6 P8: in recovery a draft on several rows is a session up only when its first row holds words', () => {
+  for (const { name, pane } of EMPTY) {
+    const rows = pane.split('\n')
+    const bottom = lastRow(rows, (row) => /^(?:─{8,}|\[hoai\] launch: .*─+)\s*$/.test(row))
+    const draft = (first: string, ...more: string[]) => [...rows.slice(0, bottom - 1), first, ...more, ...rows.slice(bottom)].join('\n')
+    assert.equal(recoveredChat(draft('❯ first line', '  and its second line')), true, `${name}, the control`)
+    for (const first of ['❯ ', '❯', '❯ \u00a0']) {
+      assert.equal(recoveredChat(draft(first, '  and its second line')), false, `${name}, ${JSON.stringify(first)}`)
+      assert.equal(recoveredChat(draft(first, '  and its second line', '  and a third')), false, `${name}, ${JSON.stringify(first)}, three rows`)
+    }
+  }
+})
+
+test('round 6 M3 and M4: an option wrapped at a narrow width is read only under its own indent, exactly', () => {
+  let wraps = 0
+  for (const [n, look] of recordedLooks().entries()) {
+    for (const width of [60, 80]) {
+      const rows = reflow(look, width).split('\n')
+      assert.equal(canOfferAccountCopy(rows.join('\n'), RECORDED_LOGIN), true, `look ${n} at ${width}`)
+      // a row that carries an option's words on (under the option's words, four cells in): a row the
+      // recorded 120 column look does not have
+      const recorded = new Set(look.split('\n'))
+      for (const [i, row] of rows.entries()) {
+        if (!/^ {4}\S/.test(row) || recorded.has(row)) continue
+        wraps++
+        const indent = /^ */.exec(row)![0].length
+        for (const changed of [` ${row}`, `x${row.slice(1)}`, `│${row.slice(1)}`, `${' '.repeat(indent - 1)}x${row.slice(indent)}`]) {
+          assert.equal(canOfferAccountCopy(edit(rows, i, changed), RECORDED_LOGIN), false, `look ${n} at ${width}, row ${i}: ${JSON.stringify(changed)}`)
+        }
+      }
+    }
+  }
+  assert.ok(wraps >= 6, `the narrow widths wrap options (${wraps})`)
 })

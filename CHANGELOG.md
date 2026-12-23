@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.77
+
+A reply, a tool's output or your own message above the agent's screen no longer stops Copy and continue, automatic typing or the recovery check because it uses words such as "Continue" or "Do you want to proceed". Another question or menu on the screen, even half drawn, still stops them.
+
+One account card per stop: if your tap arrives too late to use safely, nothing is copied, and the Helper tells you to finish in the agent window instead of posting a second card.
+
 ## 0.92.76
 
 Copy and continue, automatic typing and the recovery check now recognize a real agent's screen at any width, with the conversation above it, so a tap ends with the agent back in chat. Any other question or menu on the screen still stops them. The startup trust question is answered at 80, 100, 120 and 200 columns.

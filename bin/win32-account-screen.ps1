@@ -132,15 +132,39 @@ public static class HoaiAccountConsole {
     "Quick safety check", "WARNING:", "Resuming the full session", "Select login method", "Choose the text style",
   };
   static bool Is(string text, string pattern) { return System.Text.RegularExpressions.Regex.IsMatch(text, pattern); }
-  public static bool ForeignRow(string row) {
+  // Any first part of the words, none included: a row being drawn stops at any cell.
+  static string StartOf(string words) {
+    string rest = "";
+    for (int i = words.Length - 1; i >= 0; i--) rest = "(?:" + System.Text.RegularExpressions.Regex.Escape(words.Substring(i, 1)) + rest + ")?";
+    return rest;
+  }
+  // The account screens' rows that carry an address, whole or cut after the address began (round 6).
+  static readonly string AddressRow = @"^(?:(?:Started as|Logged in as):? \S+|Copy to \S+" + StartOf(" and continue") + @"|Copy this session to \S+|Continue, and don't ask again for \S+(?: \S+(?: \S+)?)?)$";
+  // A row of the conversation by its mark: a reply, a tool's result, or a message (U+276F, not ">") at the first column.
+  const string Transcript = @"^(?:\s*[\u25cf\u23bf]|\u276f(?: |$))";
+  // As lib/account-screen.mjs foreignRow: a marked conversation row may hold any words; only a reply's own
+  // wrapped row may stop where a word of a known row stops.
+  public static bool ForeignRow(string row, bool reply) {
     if (Is(row, @"[\x00-\x08\x0b-\x1f\x7f\u2594]")) return true;
     string text = System.Text.RegularExpressions.Regex.Replace(row.Trim(), @"\s+", " ");
     if (text.Length == 0) return false;
     if (Is(row, @"^[\p{L}\p{N}]")) return true;
+    if (Is(row, @"^\s+\u276f") || Is(row, @"^\s*[\u276f>]\s*\d{1,2}\.\s")) return true;
+    if (Is(row, Transcript)) return false;
     string words = System.Text.RegularExpressions.Regex.Replace(text, @"^[\u276f>] ?", "");
-    if (Is(text, ForeignWords) || Is(words + " ", @"^(?:Started as|Logged in as|Copy to|Copy this session to|Continue, and don't|Continuing this) ")) return true;
-    if (words.Length > 0) foreach (string known in KnownRows) if (known.StartsWith(words, StringComparison.Ordinal)) return true;
-    return Is(row, @"^\s+\u276f") || Is(row, @"^\s*[\u276f>]\s*\d{1,2}\.\s");
+    if (Is(text, ForeignWords) || Is(words, AddressRow)) return true;
+    if (words.Length > 0) foreach (string known in KnownRows)
+      if (known.StartsWith(words, StringComparison.Ordinal) && !(reply && (known.Length == words.Length || known[words.Length] == ' '))) return true;
+    return false;
+  }
+  // The first `count` rows, top to bottom, each knowing whether it wraps a reply.
+  public static bool ForeignRows(System.Collections.Generic.List<string> rows, int count) {
+    bool reply = false;
+    for (int i = 0; i < count; i++) {
+      if (ForeignRow(rows[i], reply)) return true;
+      reply = Is(rows[i], @"^\s*\u25cf") || (reply && Is(rows[i], @"^\s+\S") && !Is(rows[i], Transcript));
+    }
+    return false;
   }
   static bool Rule(string row) { return Is(row, @"^(?:\u2500{8,}|\u2501{8,})$"); }
   static bool Bypass(string row) { return Is(row, @"^[\u23f5\u25b6 ]*bypass permissions on(?: \(shift\+tab to cycle\))?(?: \u00b7 \u2190 for agents)?$"); }
@@ -157,8 +181,8 @@ public static class HoaiAccountConsole {
     while (rows.Count > 0 && rows[rows.Count - 1].Length == 0) rows.RemoveAt(rows.Count - 1);
     if (rows.Count == 0) return false;
     if (Bypass(rows[rows.Count - 1].Trim())) {
-      bool transcript = true;
-      for (int i = 0; i < rows.Count - 1; i++) if (ForeignRow(rows[i]) || Rule(rows[i].Trim())) transcript = false;
+      bool transcript = !ForeignRows(rows, rows.Count - 1);
+      for (int i = 0; i < rows.Count - 1; i++) if (Rule(rows[i].Trim())) transcript = false;
       if (transcript) return true;
     }
     int end = rows.Count;
@@ -177,9 +201,9 @@ public static class HoaiAccountConsole {
     int top = p - 1;
     if (!prompt.Success || top < 0 || !Rule(rows[top])) return false;
     if (p < end - 2 && prompt.Groups[1].Value.Length == 0) return false;
-    System.Text.RegularExpressions.Match launch = System.Text.RegularExpressions.Regex.Match(bottom, @"^\[hoai\] launch: outcome=live [^\u2500\u2501]+?([\u2500\u2501]+)$");
+    System.Text.RegularExpressions.Match launch = System.Text.RegularExpressions.Regex.Match(bottom, @"^\[hoai\] launch: outcome=live [^\u2500\u2501]+?(\u2500+|\u2501+)$");
     if (bottom != rows[top] && !(launch.Success && launch.Groups[1].Value[0] == rows[top][0] && bottom.Length == rows[top].Length)) return false;
-    for (int i = 0; i < top; i++) if (ForeignRow(rows[i])) return false;
+    if (ForeignRows(rows, top)) return false;
     return true;
   }
 

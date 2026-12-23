@@ -117,6 +117,44 @@ export function confirmScreen(opts: ScreenOpts & { to?: string; mark?: string } 
   )
 }
 
+/**
+ * What agents and their tools really print above a screen, as Claude Code shows it: a reply row (●), its
+ * wrapped rows, a tool's result (⎿), the owner's own message (❯). Each holds words a dialog also uses. The
+ * rvacctscreen5 review found all but the control refused a known screen on round 5; these are transcript.
+ */
+export const ORDINARY_ROWS: Record<string, string[]> = {
+  'control: a plain reply': ['❯ fix the build', '', '● Done. The build is green again.'],
+  'a reply asks "Do you want to proceed"': ['❯ fix the build', '', '● Two fixes are ready. Do you want to proceed with the first one?'],
+  'a reply asks "Do you want to continue"': ['❯ fix the build', '', '● The suite is half done. Do you want to continue now or after lunch?'],
+  'a tool prints "Press Enter to continue"': ['● Bash(npx some-cli init)', '  ⎿  Press Enter to continue...'],
+  'a tool prints "Not logged in"': ['● Bash(gh pr view 12)', '  ⎿  Not logged in to any hosts. Run gh auth login.'],
+  'a tool prints "Logged in as"': ['● Bash(npx vercel whoami)', '  ⎿  Logged in as kc-team'],
+  'a wrapped reply row starts "Copy to"': ['● I made the release notes. Next I will run the script that does the', '  Copy to the docs folder and then push the branch.'],
+  'a wrapped reply row starts "Continuing this"': ['● Round one is in.', '  Continuing this round, I ran the full suite: 412 passed.'],
+  'the owner\'s message "Continue"': ['❯ Continue', '', '● Picking up where I stopped.'],
+  'a wrapped reply row that is one word, "This"': ['● The check passes on every pane. The one that failed was the old', '  This'],
+  'a reply quotes "Go Back"': ['● The dialog has two buttons, Continue and Go Back.'],
+}
+
+/**
+ * Rows of another screen that stay refused above a known one: a known row partly drawn (cut inside a word,
+ * or standing alone after a blank row, or under a message or a tool's result rather than a reply), a
+ * dialog's words in a reply's unmarked wrapped row, an address row of the account screens, an unnumbered
+ * marker row (round 6, rvacctscreen5 F5 and F6 and the narrowed rule's own lines).
+ */
+export const PARTIAL_ROWS: string[][] = [
+  ['❯ fix the build', '', '  This sess'], ['❯ fix the build', '', '  Copy this se'], ['❯ fix the build', '', '  Trust this fol'],
+  ['❯ fix the build', '', '  Logged in'], ['❯ fix the build', '', '  ❯ Yes, proceed'], ['❯ fix the build', '', '  ❯ Copy and continue'],
+  ['● Done.', '  This sess'], ['● Done.', '  Logged i'], ['● Done.', '', '  Logged in'], ['● Done.', '', '  This'],
+  ['❯ fix the build', '  Logged in'], ['● Bash(gh auth status)', '  ⎿  ok', '  Logged in'],
+  ['● Two fixes are ready, and', '  Do you want to proceed?'], ['● Done.', '  Started as    owner-a@example.com'],
+  ['● Done.', '  Copy to owner-b@example.com and cont'], ['● Done.', '  ❯ Yes, apply it'],
+  // a console shows the marker as ">": indented, it is another dialog's option, not the owner's message
+  ['❯ fix the build', '', '  > Continue'], ['● Done.', '  > Go Back'],
+  // and at the first column, a dialog being repainted at the top of the pane (round 4)
+  ['> Continue'], ['● Done.', '', '> Copy this'],
+]
+
 /** An ordinary chat: the message box's own marker is the last thing on it. */
 export const CHAT = ['  ● Done. The report is in the folder.', '', '────────────────────', '❯ ', '────────────────────', '  ? for shortcuts'].join('\n')
 

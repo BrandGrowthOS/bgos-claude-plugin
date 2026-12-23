@@ -11,7 +11,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { ACCOUNT_HEAD, COPY_HEAD, recoveredChat } from '../lib/account-screen.mjs'
-import { CHAT, shown } from './helpers/account-screens.ts'
+import { CHAT, ORDINARY_ROWS, PARTIAL_ROWS, shown } from './helpers/account-screens.ts'
 import { scratchDir } from './helpers/scratch-dirs.ts'
 
 const bytes = () => readFileSync(new URL('../bin/win32-account-screen.ps1', import.meta.url))
@@ -162,11 +162,28 @@ test('round 5 B2: the console helper\'s ClearChat agrees with recoveredChat on t
     '  ● Back.\n\n  ⏵⏵ bypass permissions on (shift+tab to cycle)',
   ]
   const above = (pane: string, rows: string[]) => [...rows, '', pane].join('\n')
+  function launchLines() {
+    const rows = plain(fixture('claude-2.1.319-composer/pane.ansi')).split('\n').map((row) => row.trimEnd())
+    const at = rows.findIndex((row) => /^\[hoai\] launch: outcome=live .*─+$/.test(row))
+    const line = rows[at]!
+    return [line, line.slice(0, -1), `${line}─`, line.replace(/─+$/, (rule) => '━'.repeat(rule.length)), `${line.slice(0, -1)}━`]
+      .map((row) => rows.map((old, i) => (i === at ? row : old)).join('\n'))
+  }
   const panes = [
     ...live,
     ...live.map((pane) => above(pane, ['❯ Read the brief first, then the two reports, and', '  tell me which one', '', '● Two things.', '  ⎿  Read 3 files'])),
     ...['▔', 'This sess', '  Copy this session to owner-b@example.com?', '  ❯ 1. Yes', '  enter to confirm · esc to cancel', 'unrecognized', '中', 'Continue'].flatMap((row) => live.slice(-6).map((pane) => above(pane, [row]))),
     '   ', CHAT + '\n> Continue', CHAT + '\nThis session belongs to\nanother account', '  ● Copying the session...',
+    // round 6: ordinary transcript words and partly drawn rows above a live pane or over a lone live footer
+    ...[...Object.values(ORDINARY_ROWS), ...PARTIAL_ROWS].flatMap((rows) => [
+      ...live.slice(-6).map((pane) => above(pane, rows)),
+      [...rows, '', '  ⏵⏵ bypass permissions on (shift+tab to cycle)'].join('\n'),
+    ]),
+    // round 6 (P4, P5, PW4): hoai's launch line over the bottom rule, one cell short or long, or ending in a heavy rule
+    ...launchLines(),
+    // round 6 (P6, P8): two footer rows not under a paste, and a draft on several rows with an empty first row
+    CHAT + '\n  ⏵⏵ bypass permissions on (shift+tab to cycle)', CHAT.replace('? for shortcuts', 'paste again to expand') + '\n  ? for shortcuts',
+    CHAT.replace('❯ ', '❯ \n  second line'), CHAT.replace('❯ ', '❯\n  second line\n  third line'),
   ]
   const want = panes.map((pane) => (recoveredChat(pane) ? '1' : '0'))
   assert.ok(want.filter((w) => w === '1').length >= 2 * live.length && want.includes('0'), 'both answers are asked for')
