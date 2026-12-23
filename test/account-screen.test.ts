@@ -153,6 +153,19 @@ test('any row under the footer is another screen, as in the gate: the menu above
   assert.equal(said(plan(accountScreen({ at: 2, below: ['', '   ', ''] }))), 'enter')
 })
 
+test('a row the Windows console did not hand over (U+FFFD alone) is a row nobody read: from the heading down it gets no key, and the words say so', () => {
+  const rows = accountScreen({ at: 2 }).split('\n')
+  const heading = rows.map((row) => row.includes('belongs to another account')).lastIndexOf(true)
+  const withUnread = (screen: string[], at: number) => [...screen.slice(0, at), '\ufffd', ...screen.slice(at)].join('\n')
+  for (let at = heading + 1; at <= rows.length; at++) assert.equal(said(plan(withUnread(rows, at))), 'refuse:account:row_unread', `before row ${at}`)
+  const confirm = confirmScreen({ at: 0 }).split('\n')
+  for (let at = confirm.map((row) => row.includes('Copy this session to ')).lastIndexOf(true) + 1; at <= confirm.length; at++) assert.equal(said(plan(withUnread(confirm, at), true)), 'refuse:copy:row_unread', `after Copy, before row ${at}`)
+  assert.match(plan(withUnread(rows, heading + 1)).words, /^This session belongs to another account \[a row that could not be read\] Started as <login> /)
+  // Above the heading it is the chat's, and a sign in a row that was read is no such row (the arrow between two logins, say).
+  assert.equal(said(plan(withUnread(rows, heading))), 'enter')
+  assert.equal(said(plan(accountScreen({ at: 2 }).replaceAll('\u2192', '\ufffd'))), 'enter')
+})
+
 test('a marker in the middle of a row counts too: a second one anywhere is two markers, and no key', () => {
   assert.equal(said(plan(accountScreen({ at: 2 }).replace('Exit Claude Code', 'Exit \u276f Claude Code'))), 'refuse:account:two_markers')
   assert.equal(said(plan(windowsScreen(accountScreen({ at: 2 })).replace('Change login', 'Change \u276f login'))), 'refuse:account:two_markers')
