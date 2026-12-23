@@ -99,6 +99,15 @@ test('the watch ends by itself: when its time is up, when the agent is gone, and
   assert.match(script, /catch \{ exit 0 \}/)
 })
 
+test('the console judges fragments after the latest live row on both watch and press', () => {
+  const script = code()
+  const state = script.slice(script.indexOf('function Get-ScreenState'), script.indexOf("if ($Mode -eq 'watch')"))
+  assert.match(state, /::AfterLastLiveRow\(\$text\)/)
+  assert.match(state, /\\u276f\|>.*Continue/)
+  assert.match(state, /HOAI-SCREEN-PARTIAL/)
+  assert.match(script, /Get-ScreenState \$text[^]*Get-ScreenState \$text/)
+})
+
 test('no login can reach it: no parameter for one, and no address in it', () => {
   const params = /param\(([\s\S]*?)\n\)/.exec(source())?.[1] ?? ''
   assert.deepEqual([...params.matchAll(/\]\$(\w+)/g)].map((m) => m[1]), ['ConsolePid', 'ClaudePid', 'Mode', 'Seconds', 'Key', 'ExpectHash', 'ClaudeStart'])

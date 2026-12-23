@@ -492,3 +492,9 @@ test('partial account prompts below a limit picker prevent automatic Enter', () 
     assert.equal(readLimitScreen(picker() + '\n' + fragment).ok, false, fragment)
   }
 })
+
+test('a single unnumbered option or an unknown repaint below the picker vetoes Enter', () => {
+  for (const row of ['❯ Continue', '> Copy to', 'This session', 'Copy this', 'New question?', '  ❯ Proceed']) {
+    assert.equal(readLimitScreen(picker() + '\n' + row).ok, false, row)
+  }
+})
