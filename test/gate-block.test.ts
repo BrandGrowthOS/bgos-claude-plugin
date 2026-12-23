@@ -21,7 +21,7 @@
  * Run: npm test, or npx tsx --test test/gate-block.test.ts
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test, type TestContext } from 'node:test'
@@ -331,7 +331,8 @@ function runBlock(
     signedOutWait = 3,
     cols = 100,
     paints = paintsPath,
-  }: { recordsKeys?: boolean; login?: string; saved?: boolean; signedOutWait?: number | null; cols?: number | null; paints?: string } = {},
+    workdir = recordedFolder(cols ?? 80),
+  }: { recordsKeys?: boolean; login?: string; saved?: boolean; signedOutWait?: number | null; cols?: number | null; paints?: string; workdir?: string | null } = {},
 ): Promise<{ outcome: string; answered: string; screen: string; keys: string }> {
   const dir = scratchDir('hoai-gate-')
   const sim = join(dir, 'sim.cjs')
@@ -357,6 +358,8 @@ function runBlock(
       ...(saved ? ['set hoai_saved_account 1'] : []),
       // the 3 s a person's own hoai gives the signed out notice (bin/hoai-core.mjs); null: the block's own wait
       ...(signedOutWait === null ? [] : [`set hoai_signed_out_wait ${signedOutWait}`]),
+      // the folder the wrapped recordings were drawn in, where a real launch's gate reads its own (round 9); null: its own
+      ...(workdir === null ? [] : [`set hoai_workdir {${workdir}}`]),
       `source {${blockCopy}}`,
       `set f [open {${statusFile}} w]`,
       'puts $f "$hoai_outcome|$hoai_answered|$hoai_screen"',
@@ -1235,6 +1238,17 @@ function blockProc(name: string): string {
   return block.slice(at + 1, block.indexOf('\n}\n', at) + 3)
 }
 
+/**
+ * The folder each recording with a wrapped path was drawn in: the session's own folder, which the fixture writes as a
+ * /home/you path of the same length (trust-widths-2.1.353.json). The 80 column one was drawn in a folder one character
+ * shorter. A path box of more than one row is read only as the session's own folder (round 9, ACCTSCREEN9), and the
+ * gate takes that folder from hoai_workdir when set, else from its own working folder: these tests stand in for a
+ * launch in the recorded folder by setting it, as they set hoai_cols for the width the screens were drawn at.
+ */
+const RECORDED_FOLDER_80 = '/home/you/made-up-home-folder-made-up-home-folder-made-up-h/workspace-for-a-made-up-owner/project'
+const RECORDED_FOLDER = '/home/you/made-up-home-folder-made-up-home-folder-made-up-ho/workspace-for-a-made-up-owner/project'
+const recordedFolder = (cols: number) => (cols === 80 ? RECORDED_FOLDER_80 : RECORDED_FOLDER)
+
 function runAccountProcs(calls: { raw?: string; bytes?: boolean; tcl: string }[], more: string[] = []): Promise<string[]> {
   const dir = scratchDir('hoai-gate-account-')
   const from = block.indexOf('set hoai_gap ')
@@ -1250,6 +1264,8 @@ function runAccountProcs(calls: { raw?: string; bytes?: boolean; tcl: string }[]
     ...(expectBin ? ['log_user 0'] : []),
     // the recorded start up screens are 100 columns wide (round 5, B4: the gate reads its terminal's width)
     'if {![info exists hoai_cols]} { set hoai_cols 100 }',
+    // and in the recorded folder (round 9: a wrapped path is read only as the session's own folder)
+    `if {![info exists hoai_workdir]} { set hoai_workdir {${RECORDED_FOLDER}} }`,
     block.slice(from, to),
     block.slice(rulesFrom, rulesTo),
     'proc inspect {gate raw} { set rows [lindex [hoai_shown $raw] 1]; if {$gate eq "account"} { set parsed [hoai_account_read $rows] } else { set parsed [hoai_confirm_read $rows] }; if {![llength $parsed]} { return incomplete }; return "marker [lindex $parsed 1]" }',
@@ -1559,6 +1575,11 @@ type Flow = {
   steps?: [string, string | string[], string][]
   /** hoai_signed_out_wait as a launcher sets it (3: a person's own hoai); unset, the block's own. */
   signedOutWait?: number
+  /** The session's own folder the gate is told (hoai_workdir): by default the folder the wrapped recordings at
+   *  `termCols` were drawn in; null leaves it unset, so the gate reads its own working folder (`cwd`). */
+  workdir?: string | null
+  /** The folder the stand in runs in, the gate's own working folder; the test's by default. */
+  cwd?: string
 }
 type FlowRun = { outcome: string; answered: string; keys: string; pressed: string[]; screen: string; why: string; endedLate: boolean }
 
@@ -1863,6 +1884,8 @@ function runFlow(flow: Flow): Promise<FlowRun> {
     // The terminal this stand in's screens were drawn for (round 5, B4): the recorded start up screens
     // are 100 columns wide. A real launch reads it off its own terminal (hoai_width).
     `set hoai_cols ${flow.termCols ?? 100}`,
+    // And the folder they were drawn in (round 9). A real launch's gate reads its own working folder (hoai_session_folder).
+    ...(flow.workdir === null ? [] : [`set hoai_workdir {${flow.workdir ?? recordedFolder(flow.termCols ?? 100)}}`]),
     block.slice(from),
     ...(flow.wait === false ? [] : ['if {$hoai_outcome eq "no-live-marker" || [string match "gate-*" $hoai_outcome]} { hoai_wait_unanswered 60 }']),
     `set out [open {${out}} w]`,
@@ -1879,7 +1902,7 @@ function runFlow(flow: Flow): Promise<FlowRun> {
   const script = join(dir, 'flow.tcl')
   writeFileSync(script, lines.join('\n'))
   return new Promise((resolve, reject) => {
-    const child = spawn(tclBin!, expectBin ? ['-f', script] : [script], { stdio: ['ignore', 'ignore', 'pipe'] })
+    const child = spawn(tclBin!, expectBin ? ['-f', script] : [script], { stdio: ['ignore', 'ignore', 'pipe'], ...(flow.cwd ? { cwd: flow.cwd } : {}) })
     let err = ''
     child.stderr.on('data', (d) => (err += d))
     child.on('error', reject)
@@ -2176,9 +2199,10 @@ type WidthPaint = { cols: number; screen: string; down: string[]; live?: string 
 const trustWidths = () => JSON.parse(readFileSync(join(repoRoot, 'test', 'fixtures', 'trust-widths-2.1.353.json'), 'utf8')).paints as Record<string, WidthPaint>
 const WIDTHS = [80, 100, 120, 200]
 const widthPaint = (cols: number) => trustWidths()[`trust-${cols}-2.1.353`]!
-/** What the gate reads off `raw` with the terminal `cols` wide (null: no width set, no terminal): the trust option, or none. */
+/** What the gate reads off `raw` with the terminal `cols` wide (null: no width set, no terminal): the trust option, or none.
+ *  The session's folder is the one the recording at that width (80 with none) was drawn in. */
 const trustAt = (cols: number | null) =>
-  `apply {{raw} { global hoai_cols; ${cols === null ? 'unset -nocomplain hoai_cols' : `set hoai_cols ${cols}`}; set f [hoai_gate_frame trust $raw 1]; if {![llength $f]} { return none }; return [hoai_known_screen trust $f] }} $raw`
+  `apply {{raw} { global hoai_cols hoai_workdir; set hoai_workdir {${recordedFolder(cols ?? 80)}}; ${cols === null ? 'unset -nocomplain hoai_cols' : `set hoai_cols ${cols}`}; set f [hoai_gate_frame trust $raw 1]; if {![llength $f]} { return none }; return [hoai_known_screen trust $f] }} $raw`
 
 test('round 5 B4: the recorded trust screen is read whole at 80, 100, 120 and 200 columns, and only at the width it was drawn at', async () => {
   if (!tclBin) return requireExpect()
@@ -2228,15 +2252,17 @@ test('round 5 B4 under a real expect: the 80 column screen in an 80 column termi
   // the simulator's own form for a recorded screen with its keys (gate-paints.json "trust-2.1.353")
   const as = (p: WidthPaint) => ({ screen: p.screen, down: p.down, enterAt: ['exit', 'live'], live: widthPaint(80).live, liveAfterEnterMs: 300, notice: '', noticeAfterLiveMs: 1000, digits: {}, enter: 'exit' })
   writeFileSync(file, JSON.stringify({ paints: Object.fromEntries(WIDTHS.map((w) => [`w${w}`, as(widthPaint(w))])) }))
-  const [eighty, sizeless, hundred, wide, narrow] = await Promise.all([
+  const [eighty, sizeless, hundred, wide, narrow, elsewhere] = await Promise.all([
     runBlock('paint:w80', { paints: file, cols: 80 }),
     runBlock('paint:w80', { paints: file, cols: null }),
     runBlock('paint:w100', { paints: file, cols: 100 }),
     runBlock('paint:w100', { paints: file, cols: 80 }),
     runBlock('paint:w80', { paints: file, cols: 120 }),
+    // round 9: the gate left to read its own working folder, this test's and not the one the wrapped path names
+    runBlock('paint:w80', { paints: file, cols: 80, workdir: null }),
   ])
   for (const run of [eighty, sizeless, hundred]) assert.deepEqual([run.outcome, run.answered, run.keys], ['live', 'trust', DOWN + ENTER])
-  for (const run of [wide, narrow]) assert.deepEqual([run.outcome, run.keys], ['gate-unreadable:trust', NOTHING])
+  for (const run of [wide, narrow, elsewhere]) assert.deepEqual([run.outcome, run.keys], ['gate-unreadable:trust', NOTHING])
 })
 
 test('Unix startup and late resume leave both account screens to the owner even on a saved login', async () => {
@@ -2568,9 +2594,10 @@ function knownFrames(): KnownFrame[] {
   }
   return out
 }
-/** What the gate's frame read says of `raw` at `cols`: keys (a known screen), none, or same (the rows did not change). */
-const r8Read = (gate: string, cols: number, original?: string) =>
-  `apply {{raw} { global hoai_cols; set hoai_cols ${cols}; ` +
+/** What the gate's frame read says of `raw` at `cols`: keys (a known screen), none, or same (the rows did not change).
+ *  The session's folder is the one the recordings at that width were drawn in (round 9), or `folder` when given. */
+const r8Read = (gate: string, cols: number, original?: string, folder = recordedFolder(cols)) =>
+  `apply {{raw} { global hoai_cols hoai_workdir; set hoai_cols ${cols}; set hoai_workdir {${folder}}; ` +
   (original === undefined ? '' : `if {[hoai_menu_rows $raw 1] eq [hoai_menu_rows [encoding convertfrom utf-8 [binary format H* ${Buffer.from(original, 'utf8').toString('hex')}]] 1]} { return same }; `) +
   `expr {[llength [hoai_gate_frame ${gate} $raw 1]] ? "keys" : "none"} }} $raw`
 /** `raw` split at its row breaks: [text, break, text, break, ...]. */
@@ -2647,10 +2674,17 @@ test('round 8: rvacctscreen7\'s fuzz, a row under, after a blank or in place of 
 
 /**
  * A row for the fuzz, from a seeded generator: random words, a known row of another screen whole or cut, an option
- * with or without the marker, a numbered option, a path, a rule, a dialog border, other scripts and glyphs, and the
- * row above or below it again. Never blank (a blank row is whitespace, and whitespace is normalised away), and never
- * a path box row with no space in it ("│ name"): inside a path box that is the path going on, which the screen shows.
+ * with or without the marker, a numbered option, a path, a rule, a dialog border, a path box row ("│ word", "│ /path",
+ * no space after the first: what a wrapped path's box draws), other scripts and glyphs, and the row above or below it
+ * again. Never blank (a blank row is whitespace, and whitespace is normalised away). A box row is kept as drawn: round
+ * 8 mapped them away, and under a path box the gate then took them as the path going on (round 9, ACCTSCREEN9).
  */
+function r8BoxRow(next: () => number): string {
+  const pick = <T,>(xs: T[]): T => xs[next() % xs.length]!
+  const WORDS = ['token', 'project', 'ct', 'made-up-owner/project', 'x', 'workspace-for-a-made-up-owner', 'Yes', 'exit', '.', 'a-b_c']
+  const kind = next() % 3
+  return kind === 0 ? `\u2502 ${pick(WORDS)}` : kind === 1 ? `\u2502 /${pick(['tmp/other', 'x', 'home/you/project', 'home/you'])}` : `\u2502 ${pick(WORDS)}${pick(WORDS)}`
+}
 function r8RandomRow(next: () => number, neighbours: string[]): string {
   const pick = <T,>(xs: T[]): T => xs[next() % xs.length]!
   const WORDS = ['the', 'folder', 'trust', 'yes', 'exit', 'continue', 'files', 'here', 'run', 'code', 'session', 'account', 'channels', 'resume', 'warning', 'one', 'more', 'row', 'Learn', 'more:', 'nobody', 'read', 'Enter', 'to', 'confirm']
@@ -2662,7 +2696,7 @@ function r8RandomRow(next: () => number, neighbours: string[]): string {
     'This folder is part of the repository at:', 'Security guide: https://code.claude.com/docs/en/security',
     '1. Resume from summary (recommended)', 'Accessing workspace:', 'Quick safety check: Is this a project you trust?',
   ]
-  const kind = next() % 10
+  const kind = next() % 11
   const row = kind === 0 ? Array.from({ length: 1 + (next() % 6) }, () => pick(WORDS)).join(' ')
     : kind === 1 ? pick(KNOWN)
     : kind === 2 ? pick(KNOWN).slice(0, 1 + (next() % 12))
@@ -2672,8 +2706,9 @@ function r8RandomRow(next: () => number, neighbours: string[]): string {
     : kind === 6 ? pick(['\u2500'.repeat(1 + (next() % 120)), '\u2594'.repeat(40), '\u2502 a b', '> Continue', '\u672a\u77e5', '\u25cf Done.', '\u23fa Done.'])
     : kind === 7 ? pick(neighbours.filter((r) => r.trim()).concat([R8_ROW]))
     : kind === 8 ? `${pick(WORDS)}${pick(['', '.', ',', '?'])}`
+    : kind === 9 ? `\u2502 ${pick(WORDS)}`
     : R8_ROW
-  return row.trim() && !/^\u2502 \S+$/.test(row.trim()) ? row : R8_ROW
+  return row.trim() ? row : R8_ROW
 }
 
 test('round 8 fuzz: one random row added to each known screen, at every row, never reads (so never presses)', async () => {
@@ -2681,20 +2716,26 @@ test('round 8 fuzz: one random row added to each known screen, at every row, nev
   let seed = 20_261
   const next = () => (seed = (seed * 48271) % 2147483647)
   const plain = (s: string) => s.replace(/\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07]*\x07/g, '').trim()
-  const cases: { name: string; gate: string; cols: number; raw: string; original: string; row: string }[] = []
+  const cases: { name: string; gate: string; cols: number; raw: string; original: string; row: string; under: string }[] = []
   for (const f of knownFrames()) {
     const rows = r8Parts(f.raw).filter((_, i) => i % 2 === 0)
     for (let i = 0; i < rows.length - 1; i++) {
-      for (let k = 0; k < 3; k++) {
-        const row = r8RandomRow(next, [plain(rows[i]!), plain(rows[i + 1] ?? '')])
-        cases.push({ ...f, name: `${f.name} row ${i}`, row, raw: r8Insert(f.raw, i, row, k === 2), original: f.raw })
+      // three random rows, and (round 9) one path box row, under or after a blank under every row
+      for (let k = 0; k < 4; k++) {
+        const row = k === 3 ? r8BoxRow(next) : r8RandomRow(next, [plain(rows[i]!), plain(rows[i + 1] ?? '')])
+        cases.push({ ...f, name: `${f.name} row ${i}`, row, under: plain(rows[i]!), raw: r8Insert(f.raw, i, row, k === 2 || (k === 3 && i % 2 === 1)), original: f.raw })
       }
     }
   }
   const out = await runAccountProcs(cases.map((c) => ({ raw: c.raw, tcl: r8Read(c.gate, c.cols, c.original) })))
   const reads = cases.filter((_, i) => out[i] === 'keys').map((c) => `${c.name}: ${JSON.stringify(c.row)}`)
   const changed = out.filter((o) => o !== 'same').length
-  assert.ok(changed >= 900, `${changed} changed screens of ${cases.length}`)
+  assert.ok(changed >= 1200, `${changed} changed screens of ${cases.length}`)
+  // The box rows are in it, as drawn, and some of them right under a recorded path box.
+  const boxRows = cases.filter((c, i) => /^\u2502 \S+$/.test(c.row) && out[i] !== 'same')
+  const underBox = boxRows.filter((c) => c.under.includes('\u2502'))
+  assert.ok(boxRows.length >= 300, `${boxRows.length} changed screens with a box row`)
+  assert.ok(underBox.length >= 8, `${underBox.length} of them right under a path box row`)
   assert.deepEqual(reads, [], `${reads.length} screens with a random row still read`)
 })
 
@@ -2744,4 +2785,168 @@ test('round 8 twin parity: the C# twin answers the dev channels warning only whe
   assert.deepEqual(gate.slice(0, 3), ['1', '1', '1'], 'the recorded warning, wrapped at another width, and with another channel name are known')
   assert.deepEqual(twin.map((t, i) => `${i}:${t}`), gate.map((g, i) => `${i}:${g}`), 'the twins agree on every screen')
   assert.equal(gate.filter((g) => g === '1').length, 3, 'every fuzzed warning is refused')
+})
+
+// -- round 9 (ACCTSCREEN9, review rvacctscreen8 finding 1): a path too long for its row goes on in the box's next rows.
+// Round 8 took every next row of the form "│ <no space>" as the path going on, whatever it said and wherever it stood, so a
+// word under the box, a second path, the same after a blank row, and a "│ /x" row above the real box were all read as the
+// recorded trust screen, and the whole gate pressed Down and Enter on them. Now a box of more than one row is the path
+// only when every row but the last fills the box and its rows, joined, are the session's own folder exactly (the folder
+// the gate runs in, which claude is spawned in); any other box is rows nobody read, so nothing is pressed and the screen
+// is reported (gate-unreadable:trust). With the session's folder unknown, no wrapped path is read.
+
+/** The recorded screens with a path box, and the keys their recordings answer: 2.1.352's repository screen (a box of
+ *  one row: the repository's path) and the long folder wrapped in a box of two rows at 80 and at 100 columns. */
+function r9BoxScreens(): { name: string; cols: number; raw: string; steps: [string, string, string][] }[] {
+  const repo = paintsFile()['trust-repo-2.1.352']! as Paint & { live: string }
+  const live = widthPaint(80).live!
+  return [
+    { name: 'trust-repo-2.1.352', cols: 100, raw: repo.screen, steps: [['\\x1b\\[B', repo.down![0]!, ''], ['\\r', repo.live, 'Yes']] },
+    ...[80, 100].map((cols) => ({ name: `trust-${cols}-2.1.353`, cols, raw: widthPaint(cols).screen, steps: [['\\x1b\\[B', widthPaint(cols).down[0]!, ''], ['\\r', live, 'Yes']] as [string, string, string][] })),
+  ]
+}
+/** The indexes (as r8Insert counts rows) of the rows of `raw`'s path box. */
+const r9BoxAt = (raw: string) =>
+  r8Parts(raw).filter((_, i) => i % 2 === 0).flatMap((row, i) => (row.replace(/\x1b\[[0-9;:?]*[A-Za-z]/g, '').trim().startsWith('\u2502') ? [i] : []))
+
+test('round 9: the review\'s rows under, after a blank under, and above a path box press nothing and are reported; the recorded screens still press', async () => {
+  if (!tclBin) return requireExpect()
+  const cases: { name: string; cols: number; raw: string; original?: string; steps: [string, string, string][] }[] = []
+  for (const s of r9BoxScreens()) {
+    const at = r9BoxAt(s.raw)
+    assert.equal(at.length, s.cols === 80 || s.name === 'trust-100-2.1.353' ? 2 : 1, `${s.name}: the box rows`)
+    const last = at[at.length - 1]!
+    const add = (what: string, raw: string, original: string | null = s.raw) => cases.push({ ...s, name: `${s.name} ${what}`, raw, original: original ?? undefined })
+    add('+ "│ token" under the box', r8Insert(s.raw, last, '\u2502 token'))
+    add('+ "│ /tmp/other" under the box (a second path)', r8Insert(s.raw, last, '\u2502 /tmp/other'))
+    add('+ a blank row and "│ token" under the box', r8Insert(s.raw, last, '\u2502 token', true))
+    add('+ a blank row and "│ /tmp/other" under the box', r8Insert(s.raw, last, '\u2502 /tmp/other', true))
+    add('+ "│ /x" above the box', r8Insert(s.raw, at[0]! - 1, '\u2502 /x'))
+    if (at.length < 2) continue
+    // The session's own folder, but not as a wrapped path is drawn: a blank row between the box's rows (the same rows
+    // without blanks, so read whole, not against the recording), and the split moved one character in from the edge.
+    add('+ a blank row between the box\'s rows', r8Insert(s.raw, at[0]!, '', true), null)
+    const parts = r8Parts(s.raw)
+    const [one, two] = at.map((i) => parts[2 * i]!.replace(/\x1b\[[0-9;:?]*[A-Za-z]/g, '').replace(/^\s*\u2502\s*/, '').trimEnd())
+    assert.equal(parts[2 * at[0]!]!.split(one!).length - 1, 1, `${s.name}: the box's first row once`)
+    assert.equal(parts[2 * at[1]!]!.split(two!).length - 1, 1, `${s.name}: the box's second row once`)
+    parts[2 * at[0]!] = parts[2 * at[0]!]!.replace(one!, () => one!.slice(0, -1))
+    parts[2 * at[1]!] = parts[2 * at[1]!]!.replace(two!, () => one!.slice(-1) + two!)
+    add('the folder split one character short of the box\'s width', parts.join(''))
+  }
+  const [reads, controls, flows] = await Promise.all([
+    runAccountProcs(cases.map((c) => ({ raw: c.raw, tcl: r8Read('trust', c.cols, c.original) }))),
+    Promise.all(r9BoxScreens().map((s) => runFlow({ first: 'paint', paint: s.raw, steps: s.steps, termCols: s.cols }))),
+    Promise.all(cases.map((c) => runFlow({ first: 'paint', paint: c.raw, steps: c.steps, termCols: c.cols }))),
+  ])
+  assert.deepEqual(
+    cases.map((c, i) => `${c.name}: ${flows[i]!.outcome} keys=${flows[i]!.keys} pressed=${flows[i]!.pressed.join(',')}`),
+    cases.map((c) => `${c.name}: gate-unreadable:trust keys= pressed=`),
+  )
+  assert.deepEqual(cases.map((c, i) => `${c.name}: ${reads[i]}`), cases.map((c) => `${c.name}: none`), 'each changed screen is read, and is not a known one')
+  assert.deepEqual(controls.map((run) => [...told(run), run.pressed]), r9BoxScreens().map(() => ['live', 'trust', D + E, ['Yes']]), 'the recorded screens: Down, Enter on Yes')
+})
+
+test('round 9: a real long folder wrapped in the box presses only when it is the folder the gate runs in; another folder, or none known, presses nothing', async () => {
+  if (!tclBin) return requireExpect()
+  // The 100 column recording, its folder (98 characters, 96 on the box's first row) swapped for a real folder as long.
+  const p = widthPaint(100)
+  const base = realpathSync(scratchDir('hoai-gate-folder-'))
+  assert.ok(base.length < RECORDED_FOLDER.length - 2 && !/[\s>\u276f\u2502{}]/.test(base), `a temp folder short and plain enough: ${base}`)
+  const real = join(base, 'f'.repeat(RECORDED_FOLDER.length - base.length - 1))
+  assert.equal(real.length, RECORDED_FOLDER.length)
+  mkdirSync(real)
+  const parts = r8Parts(p.screen)
+  const [first, rest] = r9BoxAt(p.screen).map((i) => 2 * i)
+  const head = RECORDED_FOLDER.slice(0, 96)
+  const tail = `\u001b[1m${RECORDED_FOLDER.slice(96)}\u001b[22m`
+  assert.ok(parts[first!]!.includes(head) && parts[rest!]!.includes(tail), 'the box as recorded')
+  parts[first!] = parts[first!]!.replace(head, real.slice(0, 96))
+  parts[rest!] = parts[rest!]!.replace(tail, `\u001b[1m${real.slice(96)}\u001b[22m`)
+  const screen = parts.join('')
+  // A folder as long whose wrapped rest holds a space: a box row holds no space, so the gate does not read it (as a box
+  // of one row with a space was never read), and the card reaches the owner instead.
+  const spaced = join(base, `${'f'.repeat(RECORDED_FOLDER.length - base.length - 3)} a`)
+  assert.equal(spaced.length, RECORDED_FOLDER.length)
+  assert.equal(spaced.slice(96), ' a')
+  mkdirSync(spaced)
+  const spacedParts = r8Parts(p.screen)
+  spacedParts[first!] = spacedParts[first!]!.replace(head, spaced.slice(0, 96))
+  spacedParts[rest!] = spacedParts[rest!]!.replace(tail, `\u001b[1m${spaced.slice(96)}\u001b[22m`)
+  const steps: [string, string, string][] = [['\\x1b\\[B', p.down[0]!, ''], ['\\r', widthPaint(80).live!, 'Yes']]
+  const flow = (cwd: string, workdir: string | null) => runFlow({ first: 'paint', paint: screen, steps, termCols: 100, cwd, workdir })
+  const [own, other, unknown, told80, unknown80, oneRow, oneRowUnknown, ownFolderUnset, spacedOwn] = await Promise.all([
+    // the gate's own working folder is the folder drawn: what a launch in that folder is
+    flow(real, null),
+    // the folder above it
+    flow(base, null),
+    // the folder is not known
+    flow(real, ''),
+    // the recorded 80 column screen, the gate told its folder, then told none
+    runFlow({ first: 'paint', paint: widthPaint(80).screen, steps: [['\\x1b\\[B', widthPaint(80).down[0]!, ''], ['\\r', widthPaint(80).live!, 'Yes']], termCols: 80 }),
+    runFlow({ first: 'paint', paint: widthPaint(80).screen, steps: [['\\x1b\\[B', widthPaint(80).down[0]!, ''], ['\\r', widthPaint(80).live!, 'Yes']], termCols: 80, workdir: '' }),
+    // a box of one row (2.1.352's repository) is not a wrapped path: read as before, folder known or not
+    ...[undefined, ''].map((workdir) => runFlow({ first: 'paint', paint: r9BoxScreens()[0]!.raw, steps: r9BoxScreens()[0]!.steps, workdir })),
+    // the recorded wrapped screen with no folder set: the gate's own working folder is this test's, not the recorded one
+    runFlow({ first: 'paint', paint: p.screen, steps, termCols: 100, workdir: null }),
+    // the folder with a space where it wraps, run in that very folder
+    runFlow({ first: 'paint', paint: spacedParts.join(''), steps, termCols: 100, cwd: spaced, workdir: null }),
+  ])
+  const pressed = ['live', 'trust', D + E, ['Yes']]
+  const none = ['gate-unreadable:trust', '', '', []]
+  const got = (run: FlowRun) => [...told(run), run.pressed]
+  assert.deepEqual(
+    { own: got(own), other: got(other), unknown: got(unknown), told80: got(told80), unknown80: got(unknown80), oneRow: got(oneRow), oneRowUnknown: got(oneRowUnknown), ownFolderUnset: got(ownFolderUnset), spacedOwn: got(spacedOwn) },
+    { own: pressed, other: none, unknown: none, told80: pressed, unknown80: none, oneRow: pressed, oneRowUnknown: pressed, ownFolderUnset: none, spacedOwn: none },
+  )
+})
+
+test('round 9 (review rvacctscreen8 finding 2): a path row holding ">" or "│", "Opened from" with no path after it, and another gate\'s screen are not known', async () => {
+  if (!tclBin) return requireExpect()
+  const trust = paintsFile()['trust-2.1.353']!.screen
+  const home = paintsFile()['trust-home-repo-2.1.353']!.screen
+  const channels = paintsFile()['channels-2.1.341']!.screen
+  const once = (s: string, a: string, b: string) => {
+    assert.equal(s.split(a).length - 1, 1, `one ${JSON.stringify(a)} in the recorded screen`)
+    return s.replace(a, () => b)
+  }
+  const calls: [string, string, string][] = [
+    ['the recorded trust screen', trust, 'trust'],
+    ['its path holding ">"', once(trust, '/home/you/project', '/home/you/pro>ject'), 'trust'],
+    ['its path holding "│"', once(trust, '/home/you/project', '/home/you/pro\u2502ject'), 'trust'],
+    ['the recorded home folder screen', home, 'trust'],
+    ['"Opened from" a path with no "/"', once(home, '/home/you/work', 'home/you/work'), 'trust'],
+    ['"Opened from" a word', once(home, '/home/you/work', 'there'), 'trust'],
+    ['the bypass screen read for trust', r8Frame(R8_BYPASS, R8_BYPASS_OPTS, 1), 'trust'],
+    ['the short trust screen read for bypass', r8Frame(R8_SHORT_TRUST, R8_SHORT_TRUST_OPTS, 1), 'bypass'],
+    ['the recorded trust screen read for resume', trust, 'resume'],
+    ['the resume screen read for channels', r8Frame(R8_RESUME, R8_RESUME_OPTS), 'channels'],
+    ['the recorded dev channels warning read for trust', channels, 'trust'],
+    ['the recorded dev channels warning', channels, 'channels'],
+  ]
+  const out = await runAccountProcs(calls.map(([, raw, gate]) => ({ raw, tcl: r8Read(gate, 100) })))
+  const known = new Set(['the recorded trust screen', 'the recorded home folder screen', 'the recorded dev channels warning'])
+  assert.deepEqual(calls.map(([name], i) => `${name}: ${out[i]}`), calls.map(([name]) => `${name}: ${known.has(name) ? 'keys' : 'none'}`))
+})
+
+test('round 9 (review rvacctscreen8 findings 2 and 5): the C# twin refuses the warning with no selection marker, with its footer cut at "confirm", and with a no-break space, as the gate does', { skip: r8Powershell ? false : 'no PowerShell here', timeout: 180_000 }, async () => {
+  if (!tclBin) return requireExpect()
+  const rows = CHANNEL_ROWS
+  const edit = (start: string, to: (row: string) => string) => rows.map((r) => (r.startsWith(start) ? to(r) : r))
+  const screens: [string, string[]][] = [
+    ['the recorded warning', rows],
+    ['no selection marker', edit('\u276f 1.', (r) => r.slice(2))],
+    ['a no-break space before a row', edit('Please use', (r) => `\u00a0${r}`)],
+    ['a no-break space after the channel', edit('Channels:', (r) => `${r}\u00a0`)],
+    ['a no-break space before the heading', edit('WARNING', (r) => `\u00a0${r}`)],
+    ['a no-break space after the footer', edit('enter to confirm', (r) => `${r}\u00a0`)],
+  ]
+  // the footer cut at "confirm": the gate's first read waits for the rest of it (hoai_gate_frame), the twin refuses it
+  const cut: [string, string[]] = ['the footer cut at "confirm"', edit('enter to confirm', () => 'enter to confirm')]
+  const paint = (rs: string[]) => '\x1b[2J\x1b[H' + rs.map((r) => (r ? `  ${r}\r\n` : '\r\n')).join('')
+  const tcl = await runAccountProcs(screens.map(([, rs]) => ({ raw: paint(rs), tcl: r8Read('channels', 100) })))
+  const twin = r8TwinKnows([...screens, cut].map(([, rs]) => rs.join('\n')))
+  const want = [...screens, cut].map(([name], i) => `${name}: ${i ? '0' : '1'}`)
+  assert.deepEqual(screens.map(([name], i) => `${name}: ${tcl[i] === 'keys' ? '1' : '0'}`), want.slice(0, screens.length), 'the gate')
+  assert.deepEqual([...screens, cut].map(([name], i) => `${name}: ${twin[i]}`), want, 'the twin')
 })

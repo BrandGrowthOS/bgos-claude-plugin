@@ -644,11 +644,14 @@ proc hoai_grid_feed {g raw} {
   set grid(c) $c
 }
 # The diagnostic reader uses words. The gate reader keeps every drawn
-# cell, including single strokes and unrecognized glyphs.
+# cell, including single strokes and unrecognized glyphs. With `lines` 2 it also
+# keeps where a blank row stood between two drawn rows, as one "" for any run of
+# them (ACCTSCREEN9: a path box ends at a blank row, hoai_screen_text).
 proc hoai_grid_rows {g {lines 0}} {
   upvar #0 $g grid
   set rows {}
   set at {}
+  set last ""
   foreach k [array names grid L*] { lappend at [string range $k 1 end] }
   foreach r [lsort -integer $at] {
     set line [string trim $grid(L$r) " "]
@@ -657,7 +660,10 @@ proc hoai_grid_rows {g {lines 0}} {
       regsub -all { +} $line " " line
       set line [string trim $line]
     }
-    if {$line ne ""} { lappend rows $line }
+    if {$line eq ""} { continue }
+    if {$lines == 2 && $last ne "" && $r > $last + 1} { lappend rows "" }
+    lappend rows $line
+    set last $r
   }
   return $rows
 }
@@ -807,7 +813,8 @@ proc hoai_width {} {
 #
 # A screen is its heading, its two options in their recorded order, and its footer. The selection marker
 # stands before exactly one option and nowhere else. Only these vary within a recorded screen, each in a slot
-# of its own: the folder's path (<PATH>: a row of its own, or the rows of its box, hoai_screen_text), the
+# of its own: the folder's path (<PATH>: a row of its own, or its box: one row, or more only when they are the
+# session's own folder wrapped, hoai_screen_text), the
 # folder "Opened from" (<ONEPATH>: the rest of that row), the channel's name (<CHANNEL>), and the rule over
 # the question (<RULE>: exactly as wide as the terminal, hoai_width). Rows are joined by one space and every
 # run of spaces is one space, so a paragraph wrapped at any width reads the same, and a row more never does.
@@ -851,20 +858,59 @@ proc hoai_literal {text} {
   regsub -all {[][\\.*+?(){}|^$]} $text {\\&} text
   return $text
 }
+# THE SESSION'S FOLDER (ACCTSCREEN9). Claude Code draws the folder it was started in, and it is started in the
+# folder this expect runs in: spawn gives claude expect's own working folder. hoai starts expect in the session's
+# folder (bin/hoai-core.mjs spawnExpectScript: hoai's own working folder; lib/lane-supervisor.mjs: the lane's
+# workDir), so the gate knows the folder as its own. `hoai_workdir`, when set, is the folder instead (a test's
+# stand in for a launch in a recorded folder, as hoai_cols is for its width). "" when it cannot be read (the
+# folder removed under it): then no path that wraps is this folder, and its screen is not known.
+proc hoai_session_folder {} {
+  global hoai_workdir
+  if {[info exists hoai_workdir]} { return $hoai_workdir }
+  if {[catch {pwd} folder]} { return "" }
+  return $folder
+}
+# A path box of the rows `box` (each "U+2502, a space, no other space"), as hoai_screen_text puts it: one U+0002
+# when it is one path, else its rows as drawn. One row is a path, the slot's own (a repository's path is drawn so
+# on 2.1.352). More rows are a path too long for one row only when every row but the last fills the box (two
+# cells in from the terminal's edge, so as wide as the terminal less two: 78 at 80 columns, 98 at 100, as
+# recorded) and the rows, joined, are the session's own folder exactly (hoai_session_folder). Any other box (a
+# word or a second path under the path, a path above it) is rows nobody read, and no known screen holds them.
+proc hoai_path_box {box} {
+  if {[llength $box] == 1} { return [list "\u0002"] }
+  set folder [hoai_session_folder]
+  set path ""
+  set i 0
+  foreach row $box {
+    if {[incr i] < [llength $box] && [string length $row] != [hoai_width] - 2} { return $box }
+    append path [string range $row 2 end]
+  }
+  if {$folder eq "" || $path ne $folder} { return $box }
+  return [list "\u0002"]
+}
 # The rows of a frame as one line: each row as drawn, joined by one space, every run of spaces one space; the
 # rule over a question (exactly as wide as the terminal) as one U+0001, and the folder's path as one U+0002 (no
 # drawn cell is either). The path is a row of its own that starts with "/" (spaces and all: a folder may be
-# called anything), or its box: a row of U+2502, a space and "/", then each row of U+2502, a space and no other
-# space that goes on with it. A second path where a screen shows one is a row more, and the screen is not known.
+# called anything), or its box: a row of U+2502, a space and "/" with no other space, and each next row of
+# U+2502, a space and no other space, up to the first other row or a blank row ("" in `rows`, hoai_gate_frame),
+# read whole by hoai_path_box (ACCTSCREEN9, review rvacctscreen8 finding 1: round 8 took every such row as the
+# path going on, so a word, a second path or rows after a blank under the box, or a path above it, were never
+# read). A second path where a screen shows one is a row more, and the screen is not known.
 # The folder a home folder trust screen was "Opened from" is the rest of that one row, as U+0003.
 proc hoai_screen_text {rows} {
   set rule [string repeat "\u2500" [hoai_width]]
   set out {}
-  set box 0
-  foreach row $rows {
-    if {$box && [regexp {^\u2502 [^ >\u276f\u2502]+$} $row]} { continue }
-    set box [regexp {^\u2502 /[^ >\u276f\u2502]+$} $row]
-    if {$box || [regexp {^/[^>\u276f\u2502]+$} $row]} {
+  set box {}
+  # one blank row more at the end, so a box on the last row is read too
+  set all $rows
+  lappend all ""
+  foreach row $all {
+    if {[llength $box] && [regexp {^\u2502 [^ >\u276f\u2502]+$} $row]} { lappend box $row; continue }
+    if {[llength $box]} { foreach part [hoai_path_box $box] { lappend out $part } }
+    set box {}
+    if {[regexp {^\u2502 /[^ >\u276f\u2502]+$} $row]} {
+      set box [list $row]
+    } elseif {[regexp {^/[^>\u276f\u2502]+$} $row]} {
       lappend out "\u0002"
     } elseif {[regexp {^Opened from /[^>\u276f\u2502]+$} $row]} {
       lappend out "Opened from \u0003"
@@ -893,17 +939,19 @@ proc hoai_known_screen {gate rows} {
   return ""
 }
 
-# The rows of the frame `raw` shows, when it is a screen this gate knows (hoai_known_screen), else nothing.
+# The rows of the frame `raw` shows, when it is a screen this gate knows (hoai_known_screen), else nothing. The
+# screen is read with a blank row between two rows kept as "" (a path box ends there, hoai_screen_text); the rows
+# returned have none.
 proc hoai_gate_frame {gate raw {initial 0}} {
   if {[regexp {\x1b(?:\[[0-9:;<=>?]*[ -/]*)?$} $raw]} { return {} }
-  set rows [hoai_menu_rows [string map [list "\u25b8" "\u276f"] $raw] 1]
+  set rows [hoai_menu_rows [string map [list "\u25b8" "\u276f"] $raw] 2]
   # Expect's first match stops at "confirm". A lowercase recorded footer
   # must be complete by the time the gate can authorize any key.
   if {$initial && [lindex $rows end] eq "enter to confirm"} {
     lset rows end "enter to confirm \u00b7 esc to cancel"
   }
   if {[hoai_known_screen $gate $rows] eq ""} { return {} }
-  return $rows
+  return [lsearch -all -inline -not -exact $rows ""]
 }
 
 proc hoai_gate_choice {gate rawVar original want avoid downs} {

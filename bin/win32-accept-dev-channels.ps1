@@ -131,9 +131,11 @@ $KnownGates = @(
   'WARNING: Loading development channels --dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet. Please use --channels to run a list of approved channels. Channels: server:<CHANNEL> <MARK> 1. I am using this for local development 2. Exit <FOOTER>'
   'WARNING: Loading development channels is for local channel development only. <MARK> 1. I am using this for local development 2. Exit <FOOTER>'
 )
+# Spaces only are trimmed, as the gate trims its rows (ACCTSCREEN9, review rvacctscreen8 finding 5): a no-break
+# space is drawn text, and a row that holds one is not the known screen's row.
 function Test-KnownGate([string]$screen) {
-  $text = ((($screen -split '\r?\n') | ForEach-Object { $_.Trim() }) -join ' ') -replace ' +', ' '
-  $text = $text.Trim()
+  $text = ((($screen -split '\r?\n') | ForEach-Object { $_.Trim(' ') }) -join ' ') -replace ' +', ' '
+  $text = $text.Trim(' ')
   foreach ($known in $KnownGates) {
     $pattern = '^' + [regex]::Escape($known).Replace('<CHANNEL>', '[A-Za-z0-9_.-]+').Replace('<MARK>', '(?:\u276f|>)').Replace('<FOOTER>', '(?:Enter to confirm|enter to confirm \u00b7 esc to cancel)') + '$'
     if ($text -cmatch $pattern) { return $true }

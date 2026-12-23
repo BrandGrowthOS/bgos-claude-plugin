@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.80
+
+Start up screens: a folder path too long for one row, which Claude Code draws in a box over two rows, is now taken as the path only when the rows, joined, are exactly the folder the agent was started in, and every row but the last fills the box. A word, a second path or a blank row under the box, or a path above it, now makes the screen unknown: no key is pressed and the screen is reported to you as one nobody answered.
+
+The Windows helper for the development channels screen now trims only spaces, as the start up gate does, so a row that holds a no-break space is not taken for the known screen.
+
 ## 0.92.79
 
 Start up screens: HOAI now answers the trust, bypass, resume and development channels screens only when the whole screen is, word for word, one it knows. Anything else, even one row more or the options in another order, gets no key at all, and the screen is reported to you as one nobody answered, so the card reaches you as before. No screen is answered by typing an option's number any more. The Windows helper for the development channels screen follows the same rule.
