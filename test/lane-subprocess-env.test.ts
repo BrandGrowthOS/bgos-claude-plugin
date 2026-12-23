@@ -16,7 +16,7 @@
  */
 import { strict as assert } from 'node:assert'
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -184,10 +184,17 @@ async function runSupervised(lane: ReturnType<typeof laneOnDisk>, api: Awaited<R
     args: [...(prompt ? [prompt] : []), ...lane.args, ...extraArgs],
     supervised: { stateDir: lane.paths.laneDir, interactive: false, compact: 'compact=off reason=lane', denyPermissionPrompts: true },
   })
-  const child = spawn('expect', ['-c', script.replace('set timeout 300', 'set timeout 1')], { cwd: lane.paths.workDir, env: lane.env, stdio: ['ignore', 'pipe', 'pipe'] })
-  let screen = ''
-  child.stdout.on('data', (data) => { screen += data })
-  child.stderr.on('data', (data) => { screen += data })
+  // Nobody at the terminal: the launcher keeps Claude's screen out of its own output (log_user 0), which goes to
+  // a log file. The test reads that screen from expect's own copy (log_file -a takes what log_user holds back).
+  assert.ok(script.includes('\nlog_user 0\n'), 'a launch with nobody at the terminal keeps the screen private')
+  const screenPath = join(lane.dir, `screen-${extraArgs[0] ?? 'first'}.log`)
+  const watched = script
+    .replace('set timeout 300', 'set timeout 1')
+    .replace('\nlog_user 0\n', () => `\nlog_user 0\nlog_file -noappend -a ${tclQuote(screenPath)}\n`)
+  const child = spawn('expect', ['-c', watched], { cwd: lane.paths.workDir, env: lane.env, stdio: ['ignore', 'pipe', 'pipe'] })
+  let launcherOutput = ''
+  child.stdout.on('data', (data) => { launcherOutput += data })
+  child.stderr.on('data', (data) => { launcherOutput += data })
   const closed = new Promise<void>((done) => child.on('close', () => done()))
   const started = Date.now()
   while (api.results.length === 0 && Date.now() - started < waitMs && child.exitCode === null) {
@@ -200,7 +207,9 @@ async function runSupervised(lane: ReturnType<typeof laneOnDisk>, api: Awaited<R
   const hard = setTimeout(() => child.kill('SIGKILL'), 5_000)
   await closed
   clearTimeout(hard)
-  return { answeredInMs, exitBeforeStop, exitCode: child.exitCode, screen: screen.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ' ').replace(/\s+/g, ' ').slice(-1500) }
+  const plain = (raw: string) => raw.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ' ').replace(/\s+/g, ' ')
+  const painted = existsSync(screenPath) ? readFileSync(screenPath, 'utf8') : ''
+  return { answeredInMs, exitBeforeStop, exitCode: child.exitCode, launcherOutput: plain(launcherOutput), screen: plain(`${launcherOutput}\n${painted}`).slice(-1500) }
 }
 
 test('a lane without shell on the real CLI runs in the dontAsk permission mode it asks for', { timeout: 120_000 }, async (t) => {
@@ -259,6 +268,10 @@ for (const shell of [false]) {
       const resumed = await runSupervised(lane, api, 14_000, ['--resume', pin], '')
       assert.match(resumed.screen, /Would you like to proceed/)
       assert.equal(resumed.exitBeforeStop, null, resumed.screen)
+      for (const { launcherOutput } of [first, resumed]) {
+        assert.match(launcherOutput, /\[hoai\] launch: outcome=/)
+        assert.doesNotMatch(launcherOutput, /Would you like|proceed/, 'nothing of the session reaches the launcher log')
+      }
       t.diagnostic('fresh and resumed sessions remained available after the turn ended')
     } finally { await api.close(); await lane.remove() }
   })
