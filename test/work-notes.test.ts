@@ -35,7 +35,7 @@ import {
 } from '../lib/work-notes.ts'
 import { askedDelivery, createWorkNoteRail, workNoteToolArgs } from '../lib/work-note-rail.ts'
 import { TURN_CHAT_STALE_MS, createTurnChatTracker, deliveredKind, type TurnChatRecord } from '../lib/turn-chat.ts'
-import { applyHookEventToTurn, emptyTurn, isEarlierTurnHelper, parseHookEvent, type TurnState } from '../lib/hook-events.ts'
+import { LEFT_HELPERS_MAX, applyHookEventToTurn, emptyTurn, isEarlierTurnHelper, parseHookEvent, type TurnState } from '../lib/hook-events.ts'
 
 interface Sent extends WorkNotePost {
   at: number
@@ -515,6 +515,48 @@ test('SCOPE a helper an earlier turn left working is not this ask\'s work', () =
   state = run(state, 'UserPromptSubmit', { prompt: 'something else' })
   assert.equal(isEarlierTurnHelper(state, helperTool), true, 'left behind by the turn before')
   assert.equal(isEarlierTurnHelper(state, { tool_name: 'Bash', tool_input: {} }), false, 'the agent\'s own tool')
+})
+
+test('SCOPE a helper left by an interrupted turn is not the new ask\'s work', () => {
+  const at = 1_000
+  const run = (state: TurnState, name: string, extra: Record<string, unknown>) =>
+    applyHookEventToTurn(state, parseHookEvent({ session_id: 's', hook_event_name: name, ...extra })!, at).next
+  const launch = (state: TurnState, helper: string) => {
+    const call = { tool_name: 'Agent', tool_use_id: `launch-${helper}`, tool_input: { description: 'sweep', prompt: 'p', run_in_background: true } }
+    return run(run(state, 'PreToolUse', call), 'PostToolUse', { ...call, tool_response: { isAsync: true, status: 'async_launched', agentId: helper } })
+  }
+  const tool = (helper: string) => ({ tool_name: 'Bash', tool_input: { command: 'npm test' }, agent_id: helper })
+  let state = run(emptyTurn(), 'UserPromptSubmit', { prompt: 'start two helpers' })
+  state = launch(launch(state, 'working'), 'finished')
+  state = run(state, 'SubagentStop', { agent_id: 'finished', last_assistant_message: 'done' })
+  // Escape: no Stop comes. The next prompt does.
+  state = run(state, 'UserPromptSubmit', { prompt: 'something else' })
+  assert.equal(isEarlierTurnHelper(state, tool('working')), true, 'still working for the interrupted turn')
+  assert.equal(isEarlierTurnHelper(state, tool('finished')), false, 'it had finished: work it does now is the new ask\'s')
+  // A helper of the new ask runs its first tools before this daemon knows its launch.
+  assert.equal(isEarlierTurnHelper(state, tool('unknown')), false, 'a helper never seen before')
+  assert.equal(isEarlierTurnHelper(state, { tool_name: 'Bash', tool_input: {} }), false, 'the agent\'s own tool')
+  // It stays the interrupted turn's through a Stop and the prompt after it, until it finishes.
+  state = run(run(state, 'Stop', {}), 'UserPromptSubmit', { prompt: 'a third ask' })
+  assert.equal(isEarlierTurnHelper(state, tool('working')), true, 'still working two asks later')
+  state = run(state, 'SubagentStop', { agent_id: 'working', last_assistant_message: 'done' })
+  assert.equal(isEarlierTurnHelper(state, tool('working')), false, 'finished, so work it does now is the running ask\'s')
+})
+
+test('SCOPE the helpers interrupted turns left behind are remembered up to a limit, newest first', () => {
+  let state = emptyTurn()
+  const run = (name: string, extra: Record<string, unknown>) => {
+    state = applyHookEventToTurn(state, parseHookEvent({ session_id: 's', hook_event_name: name, ...extra })!, 1_000).next
+  }
+  for (let i = 0; i <= LEFT_HELPERS_MAX; i++) {
+    run('UserPromptSubmit', { prompt: `ask ${i}` })
+    const call = { tool_name: 'Agent', tool_use_id: `launch-${i}`, tool_input: { description: 'sweep', prompt: 'p' } }
+    run('PreToolUse', call)
+    run('PostToolUse', { ...call, tool_response: { isAsync: true, status: 'async_launched', agentId: `helper${i}` } })
+  }
+  run('UserPromptSubmit', { prompt: 'the last ask' })
+  assert.equal(state.leftHelpers.size, LEFT_HELPERS_MAX)
+  assert.equal(isEarlierTurnHelper(state, { tool_name: 'Read', agent_id: `helper${LEFT_HELPERS_MAX}` }), true, 'the newest is kept')
 })
 
 // ---------------------------------------------------------------------------
