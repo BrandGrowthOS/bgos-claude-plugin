@@ -11,7 +11,7 @@
  * then a beat with that turn's own time, and a real answer clears the report. test/model-unreachable.test.ts holds the rules.
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import { randomInt, randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
@@ -33,7 +33,14 @@ const REFUSED = 'API Error: Connection refused \u2014 a firewall or proxy may be
 type Card = { content: string; meta: Record<string, string> }
 type Body = Record<string, unknown>
 
-test('a daemon that starts while the model server is off says so on its first beat, ends the next failed turn, and clears on an answer', { timeout: 240_000 }, async (t) => {
+type Recorder = {
+  prompted(at: number, content: string): void
+  failed(at: number, text?: string): void
+  answered(at: number): void
+}
+
+/** One daemon in a home of its own, started on the transcript `seed` leaves. */
+async function start(t: TestContext, seed: (cli: Recorder, askedCard: string) => void) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'model-off-')))
   const home = join(root, 'home'), folder = join(root, 'work'), claudeHome = join(home, '.claude')
   const assistantId = randomInt(1, 1000000), chatId = randomInt(1, 1000000), owner = 'user_' + randomUUID()
@@ -115,19 +122,16 @@ test('a daemon that starts while the model server is off says so on its first be
     type: 'user', isMeta: true, promptId: randomUUID(), origin: { kind: 'channel', server: 'plugin:hoai:bgos' }, promptSource: 'system',
     turnPosition: { promptIndex: 0, turnIndex: ++turnIndex }, message: { role: 'user', content },
   })
-  const failed = (at: number) => record(at, {
+  const failed = (at: number, text = REFUSED) => record(at, {
     type: 'assistant', isApiErrorMessage: true, error: 'server_error', apiError: 'connection_failed',
     apiErrorParams: { connection: 'network', connection_code: 'ECONNREFUSED' },
-    message: { model: '<synthetic>', role: 'assistant', content: [{ type: 'text', text: REFUSED }] },
+    message: { model: '<synthetic>', role: 'assistant', content: [{ type: 'text', text }] },
   })
   const answered = (at: number) => record(at, {
     type: 'assistant', message: { model: 'claude-opus-5-6', role: 'assistant', content: [{ type: 'text', text: 'Yes.' }] },
   })
-
-  // An outage half an hour old, that this daemon has never seen.
-  const began = Date.now() - 30 * 60_000
-  prompted(began - 5_000, renderChannel(WORDS, { chat_id: String(chatId), message_id: '1', assistant_id: String(assistantId) }))
-  failed(began)
+  const askedCard = renderChannel(WORDS, { chat_id: String(chatId), message_id: '1', assistant_id: String(assistantId) })
+  seed({ prompted, failed, answered }, askedCard)
 
   const bun = spawnSync('bun', ['-p', 'process.execPath'], { encoding: 'utf8' }).stdout?.trim()
   assert.ok(bun, 'bun runs the daemon')
@@ -163,9 +167,28 @@ test('a daemon that starts while the model server is off says so on its first be
     }
   }
 
+  const errorRows = () => sent.filter((body) => body.messageType === 'agent_error')
   await until(() => fullBeats().length > 0, 40_000, 'the daemon sent no beat')
-  assert.deepEqual(errorOf(fullBeats()[0]), { code: 'model_unreachable', message: REFUSED, at: new Date(began).toISOString() })
+  const firstReport = errorOf(fullBeats()[0])
   await until(() => log.includes('startup complete: polling armed'), 40_000, 'the daemon did not start')
+  return {
+    home, folder, session, transcript, chatId, owner, rows, cards, arrived, askedCard, firstReport,
+    prompted, failed, answered, until, errorRows, turnInFlight,
+    lastReport: () => errorOf(fullBeats().at(-1)),
+  }
+}
+
+test('a daemon that starts while the model server is off says so on its first beat, ends the next failed turn, and clears on an answer', { timeout: 240_000 }, async (t) => {
+  // An outage half an hour old, that this daemon has never seen.
+  const began = Date.now() - 30 * 60_000
+  const {
+    home, folder, session, transcript, chatId, owner, rows, cards, arrived, firstReport,
+    prompted, failed, answered, until, errorRows, turnInFlight, lastReport,
+  } = await start(t, (cli, askedCard) => {
+    cli.prompted(began - 5_000, askedCard)
+    cli.failed(began)
+  })
+  assert.deepEqual(firstReport, { code: 'model_unreachable', message: REFUSED, at: new Date(began).toISOString() })
 
   // The owner writes, the CLI submits the card, and the request fails: a record, and no Stop hook.
   rows.push({
@@ -186,7 +209,6 @@ test('a daemon that starts while the model server is off says so on its first be
   const failedAt = Date.now()
   failed(failedAt)
 
-  const errorRows = () => sent.filter((body) => body.messageType === 'agent_error')
   await until(() => errorRows().length > 0, 25_000, 'the chat that asked was told nothing')
   const [row] = errorRows()
   assert.equal(row!.chatId, chatId)
@@ -196,11 +218,26 @@ test('a daemon that starts while the model server is off says so on its first be
 
   // The same outage, so the code did not change: the server knows the next failed turn by its time (PR #8309),
   // and must find the row in the chat when it hears of it.
-  await until(() => errorOf(fullBeats().at(-1))?.at === new Date(failedAt).toISOString(), 10_000, 'the next failed turn was not reported at once')
+  await until(() => lastReport()?.at === new Date(failedAt).toISOString(), 10_000, 'the next failed turn was not reported at once')
   assert.deepEqual(arrived, [new Date(began).toISOString(), 'row', new Date(failedAt).toISOString()])
 
   // The server is back: one real answer.
   answered(Date.now())
-  await until(() => errorOf(fullBeats().at(-1)) === null, 25_000, 'the report was not cleared')
+  await until(() => lastReport() === null, 25_000, 'the report was not cleared')
   assert.equal(errorRows().length, 1, 'one row for one failed turn, and none for the half hour old one')
+})
+
+test('a daemon that starts a few minutes after an outage that is over tells nobody of it', { timeout: 240_000 }, async (t) => {
+  const { chatId, firstReport, askedCard, prompted, failed, until, errorRows } = await start(t, (cli, card) => {
+    cli.prompted(Date.now() - 305_000, card)
+    cli.failed(Date.now() - 300_000)
+    cli.prompted(Date.now() - 245_000, card)
+    cli.answered(Date.now() - 240_000)
+  })
+  assert.equal(firstReport, null)
+  // Rows go out oldest first, so once the next failure's row is here, the old one's would be too.
+  prompted(Date.now(), askedCard)
+  failed(Date.now(), REFUSED.replace('ECONNREFUSED', 'ECONNRESET'))
+  await until(() => errorRows().some((row) => String(row.text).includes('ECONNRESET')), 25_000, 'the new failure was not told')
+  assert.deepEqual(errorRows().map((row) => [row.chatId, /\((\w+)\)/.exec(String(row.text))?.[1]]), [[chatId, 'ECONNRESET']])
 })

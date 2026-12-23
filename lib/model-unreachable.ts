@@ -33,7 +33,12 @@
  * fails, so by the time of a sweep the last delivery may belong to the next turn. A prompt of the CLI opens a
  * turn, and prompts that queued up run as ONE turn (measured: a promptId each, one `turnPosition.turnIndex`),
  * so a turn can have several openers and is owed a row in each chat a PERSON asked in. A scheduler's card,
- * another agent, an email and the daemon's own reminders are nobody waiting: no row.
+ * another agent, an email and the daemon's own reminders are nobody waiting: no row. A card the CLI takes in while
+ * a turn runs is an `attachment` of type `queued_command` (measured on 2.1.352 to 357): its chat joins that turn.
+ * A chat the `reply` tool reached in the turn is off its list until it writes again, whatever that reply said.
+ *
+ * AFTER THE OUTAGE no first read tells of it again. The file keeps the time of its newest failed turn (overAtMs),
+ * and a failure this daemon never saw is dropped when a real answer follows it: the server is back.
  *
  * Reads the bound session's transcript only: its last 2 MB once, then the bytes appended.
  */
@@ -142,6 +147,24 @@ function isPrompt(entry: Record<string, unknown>): boolean {
   return entry.isMeta !== true || isRecord(entry.origin) || typeof entry.promptSource === 'string'
 }
 
+/** A card the CLI took in while a turn was running: its text, or null for any other record. */
+function takenInMidTurn(entry: Record<string, unknown>): string | null {
+  if (entry.type !== 'attachment' || entry.isSidechain === true || !isRecord(entry.attachment)) return null
+  return entry.attachment.type === 'queued_command' ? textOf(entry.attachment.prompt) : null
+}
+
+/** The `reply` tool's answer for a message that is in the chat (server.ts, case 'reply'), and which chat. */
+const REPLY_SENT = /^Sent \(message_id: .*\) Delivered to [a-z ]+ (\d+)\./
+
+/** The chats the agent's replies reached, by this record's tool results. */
+function repliedIn(entry: Record<string, unknown>): string[] {
+  if (entry.type !== 'user' || entry.isSidechain === true || !isRecord(entry.message) || !Array.isArray(entry.message.content)) return []
+  return entry.message.content.flatMap((block) => {
+    if (!isRecord(block) || block.type !== 'tool_result' || block.is_error === true) return []
+    return REPLY_SENT.exec(textOf(block.content))?.[1] ?? []
+  })
+}
+
 /** What one turn's prompts have in common, or null on a CLI that does not say. */
 function turnKeyOf(entry: Record<string, unknown>): string | null {
   const index = isRecord(entry.turnPosition) ? entry.turnPosition.turnIndex : undefined
@@ -164,12 +187,14 @@ export interface OwedRow {
   chatId: string
   /** The failed record's id. It stays here: the server refuses (403) a row that carries a key without a proof. */
   failureId: string
+  /** The failed record's time. */
+  atMs: number
   code: string
 }
 
-/** The row's words. */
+/** The row's words. The same codes come from a hosted model when this computer has no network, so both are named. */
 export function modelUnreachableRowText(code: string): string {
-  return `My model server cannot be reached (${code}), so I could not answer this. Please send it again once the server is running.`
+  return `My model server cannot be reached (${code}), so I could not answer this. Please send it again once the server is running and my computer is online.`
 }
 
 /** Where the outage is kept: a folder of its own in the agent's state folder, else in the shared fallback. */
@@ -183,21 +208,28 @@ function failedOf(raw: unknown): Failed | null {
   return { atMs: raw.atMs, text: raw.text.replace(CONTROL, ' ').slice(0, MESSAGE_MAX) }
 }
 
-function readOutage(path: string): Outage | null {
+/** What the file keeps: the outage held now, and the newest failed turn of the last one that ended (0: none). */
+interface Kept {
+  outage: Outage | null
+  overAtMs: number
+}
+
+function readKept(path: string): Kept {
   try {
     const raw: unknown = JSON.parse(readFileSync(path, 'utf8'))
+    if (!isRecord(raw)) return { outage: null, overAtMs: 0 }
     const newest = failedOf(raw)
-    return newest && { ...newest, told: failedOf((raw as Record<string, unknown>).told) }
+    return { outage: newest && { ...newest, told: failedOf(raw.told) }, overAtMs: typeof raw.overAtMs === 'number' ? raw.overAtMs : 0 }
   } catch {
-    return null
+    return { outage: null, overAtMs: 0 }
   }
 }
 
 /** Never throws: a status nicety, and the next change is written again. */
-function writeOutage(path: string, outage: Outage | null): void {
+function writeKept(path: string, { outage, overAtMs }: Kept): void {
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-    writeFileSync(path, JSON.stringify(outage ?? {}), { mode: 0o600 })
+    writeFileSync(path, JSON.stringify({ ...outage, overAtMs }), { mode: 0o600 })
   } catch {
     /* kept in memory */
   }
@@ -218,13 +250,16 @@ export interface ModelUnreachable {
   owed(): OwedRow[]
   /** This row was posted, or can never be. */
   settle(row: OwedRow): void
-  /** This daemon does not hold the channel now: another one may, so all of it is read again when it does. */
+  /**
+   * This daemon does not hold the channel now: another one may, so all of it is read again when it does. Asked on
+   * every look until then: the beats go on, and say what the other one put in the file.
+   */
   standDown(): void
 }
 
 /** Open it: the outage file is read now, before the first beat. Never throws. */
 export function openModelUnreachable(file: string, assistantId: string | number): ModelUnreachable {
-  let outage = readOutage(file)
+  let { outage, overAtMs } = readKept(file)
   let stoodDown = false
   /** The transcript being followed, and how far it was read. */
   let reading: { path: string; offset: number } | null = null
@@ -237,8 +272,9 @@ export function openModelUnreachable(file: string, assistantId: string | number)
 
   const move = (next: Outage | null): void => {
     if (JSON.stringify(next) === JSON.stringify(outage)) return
+    if (outage && next === null) overAtMs = Math.max(overAtMs, outage.atMs)
     outage = next
-    writeOutage(file, next)
+    writeKept(file, { outage, overAtMs })
   }
 
   /** With no row owed, a beat may tell of the newest failed turn. */
@@ -249,32 +285,43 @@ export function openModelUnreachable(file: string, assistantId: string | number)
   const asError = (failed: Failed | null) =>
     failed && { code: MODEL_UNREACHABLE_CODE, message: failed.text, at: new Date(failed.atMs).toISOString() }
 
+  /** The person whose card this is waits on the turn that runs now. */
+  const joinTurn = (card: string): void => {
+    const chat = askedIn(card, String(assistantId))
+    if (chat !== null && !turn.chats.includes(chat)) turn.chats.push(chat)
+  }
+
   function read(entry: Record<string, unknown>, first: boolean, nowMs: number, claudeStartedAtMs: number | null): void {
     if (isPrompt(entry)) {
       const key = turnKeyOf(entry)
       if (key === null || key !== turn.key) turn = { key, chats: [] }
-      const chat = askedIn(textOf((entry.message as Record<string, unknown>).content), String(assistantId))
-      if (chat !== null && !turn.chats.includes(chat)) turn.chats.push(chat)
+      joinTurn(textOf((entry.message as Record<string, unknown>).content))
       return
     }
+    const card = takenInMidTurn(entry)
+    if (card !== null) return joinTurn(card)
     if (isRealAnswer(entry)) {
       // By its own time: a resumed session's file can repeat answers from before the outage.
-      if (outage && timeOf(entry) > outage.atMs) move(null)
+      const atMs = timeOf(entry)
+      if (outage && atMs > outage.atMs) move(null)
+      if (first) owed = owed.filter((row) => !(atMs > row.atMs))
       return
     }
+    for (const chat of repliedIn(entry)) turn.chats = turn.chats.filter((one) => one !== chat)
     const failure = modelUnreachableFailure(entry)
     if (failure === null) return
     const { chats } = turn
     turn = { key: null, chats: [] }
     failedAtMs = Math.max(failedAtMs ?? 0, failure.atMs)
-    // On a first read, not the row of a turn that was told already, and not history.
-    if (!first || failure.atMs > Math.max(outage?.told?.atMs ?? 0, nowMs - ROW_FRESH_MS)) {
-      owed = [...owed, ...chats.map((chatId) => ({ chatId, failureId: failure.uuid, code: failure.code }))].slice(-OWED_MAX)
+    // On a first read, not the row of a turn that was told already or whose outage is over, and not history.
+    if (!first || failure.atMs > Math.max(outage?.told?.atMs ?? 0, overAtMs, nowMs - ROW_FRESH_MS)) {
+      owed = [...owed, ...chats.map((chatId) => ({ chatId, failureId: failure.uuid, atMs: failure.atMs, code: failure.code }))].slice(-OWED_MAX)
     }
     if (outage) {
       if (failure.atMs > outage.atMs) move({ ...outage, atMs: failure.atMs, text: failure.text })
       return
     }
+    if (first && failure.atMs <= overAtMs) return
     // Found on a first read, a failure of an earlier claude is history: this one may reach its server.
     if (first && claudeStartedAtMs !== null && claudeStartedAtMs > failure.atMs + CLAUDE_START_SKEW_MS) return
     move({ atMs: failure.atMs, text: failure.text, told: null })
@@ -315,7 +362,7 @@ export function openModelUnreachable(file: string, assistantId: string | number)
     look({ path, nowMs, claudeStartedAtMs }) {
       if (stoodDown) {
         stoodDown = false
-        outage = readOutage(file)
+        ;({ outage, overAtMs } = readKept(file))
       }
       if (path === null) return
       const { lines, first } = appended(path)
@@ -349,6 +396,7 @@ export function openModelUnreachable(file: string, assistantId: string | number)
       stoodDown = true
       reading = null
       owed = []
+      ;({ outage, overAtMs } = readKept(file))
     },
   }
 }

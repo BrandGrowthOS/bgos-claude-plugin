@@ -127,6 +127,40 @@ function prompt(at: number, content: string, turnIndex: number, extra: Record<st
   })
 }
 
+/** A card the CLI took in while a turn was running: no `user` record and no turnPosition (measured on 2.1.352 to 357). */
+function takenIn(at: number, content: string, extra: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    isSidechain: false,
+    type: 'attachment',
+    attachment: {
+      type: 'queued_command',
+      prompt: content,
+      commandMode: 'prompt',
+      isMeta: true,
+      origin: { kind: 'channel', server: 'plugin:hoai:bgos' },
+      timestamp: iso(at),
+    },
+    uuid: `taken-${at}`,
+    timestamp: iso(at),
+    sessionId: SESSION,
+    version: '2.1.357',
+    ...extra,
+  })
+}
+
+/** What the `reply` tool gave back, as the CLI records it. */
+function replied(at: number, text: string, extra: { is_error?: boolean } = {}): string {
+  return JSON.stringify({
+    isSidechain: false,
+    type: 'user',
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `toolu_${at}`, content: [{ type: 'text', text }], ...extra }] },
+    uuid: `result-${at}`,
+    timestamp: iso(at),
+    sessionId: SESSION,
+    version: '2.1.357',
+  })
+}
+
 /** What the daemon delivers for one message, by its own builder, as the CLI wraps it. */
 function card(chatId: number, opts: { senderType?: string; serverSender?: unknown; agentOrigin?: unknown } = {}): string {
   const built = buildInboundChannel({
@@ -505,7 +539,116 @@ test('contract 3: a daemon restarted before the row went out posts it first, and
   assert.equal(third.report()?.at, iso(NOW - 30_000))
 })
 
+// ── a first read after the outage is over ────────────────────────────────────
+
+test('a daemon that never saw a failure tells nobody of it once the model answered; a failure after that is told', async () => {
+  const d = await daemon('model-off-over')
+  d.write(
+    prompt(NOW - 305_000, card(OWNER_CHAT), 1), failure(NOW - 300_000),
+    prompt(NOW - 245_000, card(OWNER_CHAT), 2), answer(NOW - 240_000),
+  )
+  await d.sweep()
+  assert.deepEqual(d.posts, [], 'the server is back: "cannot be reached" would be false')
+  const later = await daemon('model-off-over-later')
+  later.write(
+    prompt(NOW - 305_000, card(OWNER_CHAT), 1), failure(NOW - 300_000),
+    prompt(NOW - 245_000, card(OWNER_CHAT), 2), answer(NOW - 240_000),
+    prompt(NOW - 65_000, card(GROUP_CHAT), 3), failure(NOW - 60_000),
+  )
+  await later.sweep()
+  assert.deepEqual(later.rows().map((row) => row.body.chatId), [GROUP_CHAT])
+})
+
+test('a told turn is not told again after the outage, though the transcript read then no longer holds the answer', async () => {
+  const first = await daemon('model-off-told')
+  const failed = [prompt(NOW - 60_000, card(OWNER_CHAT), 1), failure(NOW - 50_000)]
+  first.write(...failed)
+  await first.sweep()
+  first.write(prompt(NOW - 40_000, card(OWNER_CHAT), 2), answer(NOW - 30_000))
+  await first.sweep()
+  assert.equal(first.rows().length, 1)
+  // The session went back to the failed turn: the same daemon reads the file from its start.
+  writeFileSync(first.transcript, failed.map((line) => `${line}\n`).join(''))
+  await first.sweep()
+  assert.equal(first.rows().length, 1)
+  assert.equal(first.error(), null, 'nor does the outage that is over begin again')
+  // And so does a new one, which knows of it from the file alone.
+  const second = await daemon('model-off-told', { home: first.home })
+  await second.sweep()
+  assert.deepEqual(second.posts, [])
+  assert.equal(second.error(), null)
+})
+
+test('a daemon that stands down after the outage and takes the channel back does not tell the turn again', async () => {
+  const d = await daemon('model-off-back')
+  d.write(prompt(NOW - 60_000, card(OWNER_CHAT), 1), failure(NOW - 50_000))
+  await d.sweep()
+  d.write(prompt(NOW - 40_000, card(OWNER_CHAT), 2), answer(NOW - 30_000))
+  await d.sweep()
+  d.scope.lockHeld = false
+  await d.sweep()
+  d.scope.lockHeld = true
+  await d.sweep()
+  assert.equal(d.rows().length, 1)
+  assert.deepEqual(d.beats, [iso(NOW - 50_000), null])
+})
+
 // ── 6. the row ───────────────────────────────────────────────────────────────
+
+test('the row\'s words fit a model server that is off and a computer that is offline', async () => {
+  const { modelUnreachableRowText } = await mod()
+  for (const code of ['ECONNREFUSED', 'ENOTFOUND']) {
+    const words = modelUnreachableRowText(code)
+    assert.match(words, /model server/)
+    assert.match(words, /server is running/)
+    assert.match(words, /computer is online/)
+    assert.ok(words.includes(`(${code})`))
+  }
+})
+
+test('a message taken in while a turn runs is owed a row when that turn fails', async () => {
+  const d = await daemon('model-off-taken-in')
+  d.write(
+    prompt(NOW - 60_000, card(OWNER_CHAT), 1), answer(NOW - 50_000),
+    takenIn(NOW - 49_000, card(GROUP_CHAT)),
+    takenIn(NOW - 48_000, card(SHARED_CHAT, { senderType: 'system' })),
+    takenIn(NOW - 47_000, card(SHARED_CHAT), { isSidechain: true }),
+    failure(NOW - 5_000),
+  )
+  await d.sweep()
+  assert.deepEqual(d.rows().map((row) => row.body.chatId), [OWNER_CHAT, GROUP_CHAT], 'the turn\'s opener, and the person who joined it')
+  // The turn is over: the next one owes that chat nothing.
+  d.write(prompt(NOW - 4_000, card(OWNER_CHAT), 2), failure(NOW - 1_000))
+  await d.sweep()
+  assert.deepEqual(d.rows().slice(2).map((row) => row.body.chatId), [OWNER_CHAT])
+})
+
+test('a chat that got its reply in the failed turn gets no row; the other chat of that turn does', async () => {
+  const d = await daemon('model-off-replied')
+  d.write(
+    prompt(NOW - 60_000, card(OWNER_CHAT), 1), prompt(NOW - 59_000, card(GROUP_CHAT), 1), answer(NOW - 50_000),
+    replied(NOW - 49_000, `Sent (message_id: 777, 1 file(s), 2 button(s) (inline)) Delivered to the main chat ${OWNER_CHAT}.\nA note.`),
+    failure(NOW - 5_000),
+  )
+  await d.sweep()
+  assert.deepEqual(d.rows().map((row) => row.body.chatId), [GROUP_CHAT])
+  assert.equal(d.report()?.at, iso(NOW - 5_000), 'the outage is reported all the same')
+  // The words are the reply tool's own.
+  assert.ok(SERVER.includes("`Sent (${parts.join(', ')}) Delivered to ${replyDestination}."))
+})
+
+test('a reply that did not go out, or went before the person wrote again, does not spare the row', async () => {
+  for (const [why, ...lines] of [
+    ['refused', replied(NOW - 49_000, 'Error: chat_id is required')],
+    ['failed', replied(NOW - 49_000, `Sent (message_id: 777) Delivered to the main chat ${OWNER_CHAT}.`, { is_error: true })],
+    ['wrote again', replied(NOW - 49_000, `Sent (message_id: 777) Delivered to the main chat ${OWNER_CHAT}.`), takenIn(NOW - 48_000, card(OWNER_CHAT))],
+  ]) {
+    const d = await daemon('model-off-unreplied')
+    d.write(prompt(NOW - 60_000, card(OWNER_CHAT), 1), answer(NOW - 50_000), ...lines, failure(NOW - 5_000))
+    await d.sweep()
+    assert.deepEqual(d.rows().map((row) => row.body.chatId), [OWNER_CHAT], why)
+  }
+})
 
 test('a failed turn ends with one agent_error row in the chat that asked, marked as the connection\'s own', async () => {
   const d = await daemon('model-off-row')
@@ -695,12 +838,57 @@ test('a daemon that takes the channel back reads what the other one left', async
   a.scope.lockHeld = false
   await a.sweep()
   const b = await daemon('model-off-handover', { home: a.home })
-  b.write(answer(NOW - 40_000))
+  b.write(prompt(NOW - 40_000, card(OWNER_CHAT), 2), failure(NOW - 30_000))
   await b.sweep()
-  assert.equal(b.error(), null)
+  // A new session: only the file still holds what the other daemon saw and told.
+  writeFileSync(a.transcript, '')
   a.scope.lockHeld = true
   await a.sweep()
-  assert.equal(a.error(), null)
+  assert.equal(a.error()?.at, iso(NOW - 30_000))
+  assert.equal(a.report()?.at, iso(NOW - 30_000))
+})
+
+test('a daemon that stood down says what the one that holds the channel found, on every beat of its own', async () => {
+  const a = await daemon('model-off-stood-down')
+  a.write(prompt(NOW - 60_000, card(OWNER_CHAT), 1), failure(NOW - 50_000))
+  await a.sweep()
+  a.scope.lockHeld = false
+  await a.sweep()
+  assert.equal(a.report()?.at, iso(NOW - 50_000), 'not null while the outage stands: that would read as "works again"')
+  const b = await daemon('model-off-stood-down', { home: a.home })
+  b.write(prompt(NOW - 40_000, card(OWNER_CHAT), 2), answer(NOW - 30_000))
+  await b.sweep()
+  await a.sweep()
+  assert.deepEqual([a.report(), a.error()], [null, null])
+})
+
+test('no row goes out once the lock is lost or an update drains, also between two rows', async () => {
+  for (const [name, value] of [['lockHeld', false], ['updateDrainMode', true]] as const) {
+    const d = await daemon(`model-off-between-rows-${name}`)
+    const post = d.scope.bgosPost as (path: string, body: Record<string, unknown>) => Promise<unknown>
+    d.scope.bgosPost = async (path: string, body: Record<string, unknown>) => {
+      const answered = await post(path, body)
+      d.scope[name] = value
+      return answered
+    }
+    d.write(prompt(NOW - 9_000, card(OWNER_CHAT), 1), prompt(NOW - 8_000, card(GROUP_CHAT), 1), failure(NOW - 5_000))
+    await d.sweep()
+    assert.deepEqual(d.rows().map((row) => row.body.chatId), [OWNER_CHAT], name)
+    assert.deepEqual(d.beats, [], 'and the report waits behind the row that did not go')
+    d.scope[name] = !value
+    await d.sweep()
+    assert.equal(d.rows().at(-1)!.body.chatId, GROUP_CHAT, 'it goes when this daemon may post again')
+  }
+})
+
+test('while an update drains, the clear is still reported at once', async () => {
+  const d = await daemon('model-off-drain-clear')
+  d.write(prompt(NOW - 60_000, card(OWNER_CHAT), 1), failure(NOW - 50_000))
+  await d.sweep()
+  d.scope.updateDrainMode = true
+  d.write(answer(NOW - 40_000))
+  await d.sweep()
+  assert.deepEqual(d.beats, [iso(NOW - 50_000), null])
 })
 
 // ── the order of the one lastError ───────────────────────────────────────────

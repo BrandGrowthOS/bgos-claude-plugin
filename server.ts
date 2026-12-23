@@ -2548,6 +2548,8 @@ async function postModelRows(): Promise<void> {
   modelRowsPosting = true
   try {
     for (const row of modelUnreachable.owed()) {
+      // Asked before each post: the lock can be lost, or an update begin, while the one before it was on its way.
+      if (!lockHeld || updateDrainMode) return
       try {
         await sendConnectionNotice(row.chatId, modelUnreachableRowText(row.code), { messageType: 'agent_error' })
       } catch (err) {
