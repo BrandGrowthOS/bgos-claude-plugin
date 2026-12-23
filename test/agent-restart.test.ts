@@ -898,6 +898,35 @@ test('restartAgent posix (design): the service\'s own hoai still restarts throug
   assert.deepEqual(calls.map((c) => c.file), ['ps'])
 })
 
+test('restartAgent: every way to restart asks the caller once more, after its last read back, and does nothing when it is held', async () => {
+  const ways: Array<[string, string, Record<string, unknown>]> = [
+    ['marker', 'linux', { supervisor: 'launcher-live', launcherLive: true }],
+    ['keepalive', 'linux', { keepalive: KEEPALIVE }],
+    ['service', 'linux', { supervisor: 'service', serviceFile: '/x.service' }],
+    ['task', 'win32', { ...WIN_ROW, supervisor: 'service', service: TASK, launcherLive: false }],
+    ['recipe-tmux', 'linux', {}],
+  ]
+  for (const [how, platform, row] of ways) {
+    for (const held of [true, false]) {
+      const fs = memoryFs(), host = platform === 'win32' ? ownTaskHost(fs) : recordingExec()
+      const { spawns, spawnDetached } = recordingSpawn(), { kills, kill } = recordingKill()
+      const acts = () => host.calls.filter((c) => c.file !== 'powershell.exe').length + spawns.length + kills.length +
+        Number([...fs.files.keys()].some((path) => path.endsWith('restart-requested.json')))
+      let looks = 0
+      const lastLook = () => {
+        looks += 1
+        assert.equal(acts(), 0, `${how}: asked before the act`)
+        if (how === 'task') assert.equal(host.calls.length, 1, 'and after the read back')
+        return held ? { reason: 'turn_in_flight' } : null
+      }
+      const out = await restartAgent(agentRow(row), { ...BASE_DEPS, platform, fs, exec: host.exec, spawnDetached, kill, lastLook } as any)
+      assert.equal(looks, 1, how)
+      assert.equal(acts(), held ? 0 : 1, `${how}, held ${held}`)
+      assert.deepEqual([out.ok, held ? out.message : out.how], [!held, held ? 'turn_in_flight' : how])
+    }
+  }
+})
+
 test('restartAgent win32: a task handle that is not the canonical "HOAI Agent <digits>" runs nothing', async () => {
   const { calls, exec } = recordingExec()
   const result = await restartAgent(agentRow({ ...WIN_ROW, supervisor: 'service', service: { ...TASK, handle: 'HOAI Agent 912 & calc' }, launcherLive: false, recipe: null }), { ...BASE_DEPS, platform: 'win32', fs: memoryFs(), exec, spawnDetached: recordingSpawn().spawnDetached })

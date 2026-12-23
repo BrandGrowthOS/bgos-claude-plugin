@@ -25,17 +25,19 @@ import './helpers/real-os-sentinel.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { freeLimitResult, runWatcher } from '../lib/watcher-core.mjs'
-import { checkupTarget, endOldClaudes, isOwnerChannelText, parseTranscriptTail } from '../lib/watcher-checkup.mjs'
-import { agentServiceNamesFor, buildLaunchRecipe } from '../lib/agent-inventory.mjs'
+import { REQUEST_TIMEOUT_MS, freeLimitResult, runWatcher } from '../lib/watcher-core.mjs'
+import { checkupTarget, endOldClaudes, isOwnerChannelText, observeAgentForCheckup, parseTranscriptTail, updateKeepAliveRecord } from '../lib/watcher-checkup.mjs'
+import { switchSafe } from '../lib/helper-account-watcher.mjs'
+import { agentServiceNamesFor, buildLaunchRecipe, listAgents } from '../lib/agent-inventory.mjs'
 import { bundleFingerprint } from '../lib/watcher-bundle.mjs'
-import { CHANNEL_CORE_FILES } from '../lib/keepalive-plan.mjs'
+import { CHANNEL_CORE_FILES, buildKeepAliveCache } from '../lib/keepalive-plan.mjs'
+import { keepAliveCachePath } from '../lib/watcher-keepalive.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 import { seatToken } from './helpers/claude-auth-status.ts'
 
 const HOME = '/home/person'
-const USER = 'kc'
+const USER = 'person'
 const TOKEN = 'bgp_' + 'S3cretPairingTokenValue0123456789'
 const CONFIG = '/home/person/.claude'
 const ROOT = `${CONFIG}/plugins/cache/hoai/hoai/0.38.4`
@@ -80,7 +82,7 @@ function fakeClock(start = T0) {
 type Call = { method: string; path: string; body: any }
 
 /** An in-process fake backend: serves the given frames once, the job bodies, records every call. */
-function fakeBackend(opts: { frames?: any[]; jobs?: Record<string, any>; keepAlive?: any } = {}) {
+function fakeBackend(opts: { frames?: any[]; jobs?: Record<string, any>; keepAlive?: any; keepAliveFault?: (init: any) => any } = {}) {
   const calls: Call[] = []
   let served = false
   const respond = (status: number, json: any) => ({ ok: status < 400, status, text: async () => JSON.stringify(json) })
@@ -93,7 +95,8 @@ function fakeBackend(opts: { frames?: any[]; jobs?: Record<string, any>; keepAli
       served = true
       return respond(200, { frames: opts.frames ?? [] })
     }
-    // The keep-alive answer (GET integrations/watchers/keep-alive), only when a test gives one.
+    // The keep-alive answer (GET integrations/watchers/keep-alive), or how it fails, only when a test gives one.
+    if (opts.keepAliveFault && u.pathname.endsWith('/integrations/watchers/keep-alive')) return opts.keepAliveFault(init)
     if (opts.keepAlive !== undefined && u.pathname.endsWith('/integrations/watchers/keep-alive')) return respond(200, opts.keepAlive)
     const m = /\/machine-rpc\/([^/]+)$/.exec(u.pathname)
     if (m && init?.method === 'GET') return respond(200, opts.jobs?.[decodeURIComponent(m[1]!)] ?? {})
@@ -671,6 +674,137 @@ test('board row 23415823, round 2: the same records with the pairing moved to an
   assert.equal(restartRequested(fs), false)
 })
 
+// Lone repair, owner switched off. The app marks a check up it starts with nobody pressing
+// (`alone`); the watcher asks the server's keep-alive list itself and never starts or restarts an agent not on it.
+const keptList = (ids: string[]) => ({ enabled: true, enabledAt: '2026-08-25T00:00:00.000Z', assistantIds: ids, switchState: 'on', showAgentWindows: false })
+const switchOff = { enabled: false, enabledAt: null, assistantIds: [], switchState: 'off', showAgentWindows: false }
+function aloneCheckup(keepAlive: any, alone: unknown = true, keepAliveFault?: (init: any) => any) {
+  const job = checkupJob()
+  job.jobs['chk-1'] = { ...job.jobs['chk-1'], ...(alone === null ? {} : { alone }) }
+  return fakeBackend({ ...job, ...(keepAlive === undefined ? {} : { keepAlive }), ...(keepAliveFault ? { keepAliveFault } : {}) })
+}
+async function stoppedAgentCheckup(backend: ReturnType<typeof fakeBackend>, extra: Record<string, string> = {}) {
+  const fs = agentFs({ [`${STATE_DIR}/supervisor.json`]: '', ...extra })
+  writeTranscript(fs, [ownerMessage(T0 - 50 * MIN), assistantTurn(T0 - 49 * MIN)], T0 - 49 * MIN)
+  const clock = fakeClock()
+  daemonAnswersProbe(fs, clock)
+  const run = rig(fs, backend, clock, psLine(1, 0, '/sbin/init'))
+  await runWatcher(run.deps as any)
+  return { run, terminal: terminalOf(backend), fs }
+}
+function assertHeldNotKept(out: Awaited<ReturnType<typeof stoppedAgentCheckup>>, backend: ReturnType<typeof fakeBackend>, label: string) {
+  assert.deepEqual(out.terminal.actions.map((a: any) => [a.cause, a.did, a.outcome]), [['dead_session', 'start_agent', 'not_fixed']], label)
+  assert.match(JSON.stringify(backend.progress('chk-1')), /not_kept_running: it is not on this computer's keep-alive list, so the Helper did not start it alone\)\. Press Fix, or keep it running again\./, label)
+  assert.deepEqual(out.run.spawns, [], `${label}: nothing started`)
+  assert.equal(restartRequested(out.fs), false, label)
+  assert.ok(backend.calls.some((c) => c.method === 'GET' && c.path.endsWith('/integrations/watchers/keep-alive')), `${label}: the server's own list was asked`)
+}
+
+test('alone, Always on off (the switch on, another agent kept): the stopped agent is not started, and the check up says why', async () => {
+  for (const alone of [true, 'step']) {
+    const backend = aloneCheckup(keptList(['913']), alone)
+    assertHeldNotKept(await stoppedAgentCheckup(backend), backend, `always on off, ${alone}`)
+  }
+})
+
+test("alone, the computer's keep-alive switch off: the stopped agent is not started, and the check up says why, for a step check up too", async () => {
+  for (const alone of [true, 'step']) {
+    const backend = aloneCheckup(switchOff, alone)
+    assertHeldNotKept(await stoppedAgentCheckup(backend), backend, `switch off, ${alone}`)
+  }
+})
+
+test('alone, with no keep-alive answer and no cache: nobody is known kept, so nothing is started', async () => {
+  const backend = aloneCheckup(undefined)
+  assertHeldNotKept(await stoppedAgentCheckup(backend), backend, 'no answer')
+})
+
+test('alone, an error, no connection, a body that is no list or a slow reply: held, even when a list saved a minute ago names the agent', async (t) => {
+  // The saved list bridges an outage for the sweep, whatever its age rule. It cannot say the owner did not
+  // switch the agent off since, so a check up nobody pressed starts an agent on the server's answer only.
+  const saved = { [keepAliveCachePath(HOME)]: buildKeepAliveCache(keptList(['912']) as any, T0 - MIN) }
+  const faults: Record<string, (init: any) => any> = {
+    'an error': () => ({ ok: false, status: 500, text: async () => 'oops' }),
+    'no route': () => ({ ok: false, status: 404, text: async () => '{}' }),
+    'no connection': () => { throw new TypeError('fetch failed') },
+    'a body that is no list': () => ({ ok: true, status: 200, text: async () => '{"enabled":true}' }),
+    // The reply never comes: the client's own timer ends the request (REQUEST_TIMEOUT_MS).
+    'a slow reply': (init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))
+      t.mock.timers.tick(REQUEST_TIMEOUT_MS)
+    }),
+  }
+  for (const [label, keepAliveFault] of Object.entries(faults)) {
+    await t.test(label, async () => {
+      if (label === 'a slow reply') t.mock.timers.enable({ apis: ['setTimeout'] })
+      const backend = aloneCheckup(undefined, true, keepAliveFault)
+      const out = await stoppedAgentCheckup(backend, saved)
+      assertHeldNotKept(out, backend, label)
+      assert.equal(out.fs.readFile(keepAliveCachePath(HOME)), saved[keepAliveCachePath(HOME)], `${label}: the saved list was there`)
+    })
+  }
+})
+
+test('alone, a kept agent stopped past 15 minutes IS started (the guard is not vacuous), as a step check up too', async () => {
+  for (const alone of [true, 'step']) {
+    const backend = aloneCheckup(keptList(['912']), alone)
+    const out = await stoppedAgentCheckup(backend)
+    assert.deepEqual(out.terminal.actions.map((a: any) => [a.cause, a.did, a.outcome]), [['dead_session', 'start_agent', 'fixed']], String(alone))
+    assert.equal(out.run.spawns.length, 1, String(alone))
+  }
+})
+
+test('several agents on one computer, alone: two stopped agents, one list, two jobs, only the kept one is started', async () => {
+  // A second agent, 913 in ~/hoai-agents/bo, stopped like 912. The list keeps 913 only.
+  const BO = `${HOME}/hoai-agents/bo`
+  const SID2 = '8c1f0000-0000-4000-8000-000000000002'
+  const BO_STATE = `${HOME}/.bgos-agent/913`
+  const BO_TRANSCRIPT = `${CONFIG}/projects/${BO.replace(/[^a-zA-Z0-9]/g, '-')}/${SID2}.jsonl`
+  const fs = agentFs({
+    [`${STATE_DIR}/supervisor.json`]: '',
+    [`${HOME}/.bgos-agent/credentials-913.json`]: JSON.stringify({ pairingToken: 'agent-secret-913', backendUrl: 'x' }),
+    [`${BO_STATE}/launch.json`]: JSON.stringify(buildLaunchRecipe({ assistantId: '913', cwd: BO, argv: ['--x'], installMethod: 'marketplace', pluginRoot: ROOT, node: '/usr/bin/node', startedAt: 'x', pid: 4242 })),
+    [`${BO_STATE}/supervisor.json`]: '',
+    [`${BO_STATE}/session-id`]: `${SID2}\n`,
+    [`${BO}/.bgos-agent-id`]: '913\n',
+  })
+  fs.mkdir(BO)
+  writeTranscript(fs, [ownerMessage(T0 - 50 * MIN), assistantTurn(T0 - 49 * MIN)], T0 - 49 * MIN)
+  fs.writeFile(BO_TRANSCRIPT, `${[ownerMessage(T0 - 50 * MIN), assistantTurn(T0 - 49 * MIN)].join('\n')}\n`)
+  fs.touch(BO_TRANSCRIPT, T0 - 49 * MIN)
+  const clock = fakeClock()
+  clock.onSleep((_ms, nowMs) => {
+    for (const id of ['912', '913']) {
+      if (fs.files.has(`${HOME}/.bgos-agent/${id}/probe-requested.json`)) {
+        fs.writeFile(`${HOME}/.bgos-plugin-state/${id}/channel-live.json`, JSON.stringify({ firstLiveAt: 'x', lastLiveAt: new Date(nowMs).toISOString(), bootedAt: new Date(nowMs).toISOString() }))
+      }
+    }
+  })
+  const job = (rpcId: string, assistantId: number, pairingId: number) => ({ rpcId, op: 'reconcile', machineId: MACHINE_ID, intent: 'checkup', targets: [{ pairingId, assistantId }], alone: true })
+  const backend = fakeBackend({
+    frames: [{ rpcId: 'chk-1', op: 'reconcile' }, { rpcId: 'chk-2', op: 'reconcile' }],
+    jobs: { 'chk-1': job('chk-1', 912, 3), 'chk-2': job('chk-2', 913, 4) },
+    keepAlive: keptList(['913']),
+  })
+  const run = rig(fs, backend, clock, psLine(1, 0, '/sbin/init'))
+  await runWatcher(run.deps as any)
+  const did = (rpcId: string) => terminalOf(backend, rpcId).actions.map((a: any) => [a.cause, a.did, a.outcome])
+  assert.deepEqual(did('chk-1'), [['dead_session', 'start_agent', 'not_fixed']], '912 is not kept: held')
+  assert.match(JSON.stringify(backend.progress('chk-1')), /not_kept_running/)
+  assert.deepEqual(did('chk-2'), [['dead_session', 'start_agent', 'fixed']], '913 is kept: started')
+  assert.equal(run.spawns.length, 1, 'one start, for the kept agent only')
+  assert.match(run.spawns[0]!.args.join(' '), /913/, 'the start names 913')
+  assert.equal(restartRequested(fs), false, '912 was not restarted')
+})
+
+test("the owner's own press (no alone mark) still starts an agent nobody keeps running, and asks no list", async () => {
+  const backend = aloneCheckup(switchOff, null)
+  const out = await stoppedAgentCheckup(backend)
+  assert.deepEqual(out.terminal.actions.map((a: any) => [a.cause, a.did, a.outcome]), [['dead_session', 'start_agent', 'fixed']])
+  assert.equal(out.run.spawns.length, 1)
+  assert.equal(backend.calls.some((c) => c.method === 'GET' && c.path.endsWith('/integrations/watchers/keep-alive')), false)
+})
+
 test('the op checkup is a checkup too', async () => {
   const fs = agentFs()
   const backend = fakeBackend({ frames: [{ rpcId: 'chk-1', op: 'checkup' }], jobs: { 'chk-1': { op: 'checkup', targets: [] } } })
@@ -826,6 +960,89 @@ test('C6 stale plugin: the update runs FILE steps only (no executor restart), th
   assert.equal(restartRequested(fs), true)
   assertDtoShape(backend.progress('chk-1'))
 })
+
+// Review follow-up 2: the keep-alive tier's SIGTERM. Agent 912 runs under its own keep-alive script (3000),
+// which declared claude 5912; listAgents confirmed it when the check up began. The update step runs before
+// the restart and may take minutes, and the keep-alive may relaunch its claude meanwhile. Right before the
+// signal the check up confirms it again, pid AND start time; one that changed is never signalled.
+const KA_MARKER = `${HOME}/.bgos-agent/912/keepalive.json`
+const KA_SCRIPT_START = 'Tue Aug 25 07:00:00 2026'
+function keepaliveCheckup(change: 'none' | 'relaunched' | 'same_pid_new_start' | 'start_unreadable', during: 'update' | 'record' = 'update') {
+  const fs = agentFs({
+    [`${PLUGIN_STATE}/agent-state.json`]: agentState({ runningVersion: '0.38.3', lastActivityAt: new Date(T0 - 40 * MIN).toISOString() }),
+    [KA_MARKER]: JSON.stringify({ kind: 'keepalive', pid: 3000, claudePid: 5912, capabilities: ['relaunch'] }),
+  })
+  fs.rm(`${STATE_DIR}/supervisor.json`)
+  writeTranscript(fs, [ownerMessage(T0 - 41 * MIN), assistantTurn(T0 - 40 * MIN)], T0 - 40 * MIN)
+  let claude = 5912
+  let claudeStart: string | null = 'Tue Aug 25 08:00:00 2026'
+  // ps as the keep-alive proof and the start reads ask it: the claude's name, the table, one pid's start.
+  const execSync = (file: string, args: string[]) => {
+    if (file === 'ps' && args[0] === '-o' && args[1] === 'comm=') return Number(args[3]) === claude ? { code: 0, stdout: 'claude\n' } : { code: 1, stdout: '' }
+    if (file === 'ps' && args[0] === '-A') return { code: 0, stdout: `3000 1 501 05:00:00\n${claude} 3000 501 04:00:00\n` }
+    if (file === 'env' && args.join(' ').startsWith('LC_ALL=C ps -o lstart= -p ')) {
+      const pid = Number(args.at(-1))
+      if (pid === 3000) return { code: 0, stdout: `${KA_SCRIPT_START}\n` }
+      if (pid === claude && claudeStart) return { code: 0, stdout: `${claudeStart}\n` }
+      return { code: 1, stdout: '' }
+    }
+    return { code: 1, stdout: '' }
+  }
+  // The update step is where the time goes: the keep-alive changes while it runs.
+  const base = updateModules()
+  const land = () => {
+    if (change === 'relaunched') {
+      claude = 6161
+      fs.writeFile(KA_MARKER, JSON.stringify({ kind: 'keepalive', pid: 3000, claudePid: 6161, capabilities: ['relaunch'] }))
+    }
+    if (change === 'same_pid_new_start') claudeStart = 'Tue Aug 25 11:58:00 2026'
+    if (change === 'start_unreadable') claudeStart = null
+  }
+  let updated = false
+  const modules = {
+    ...base,
+    executePlan: async (...args: any[]) => {
+      if (during === 'update') land()
+      updated = true
+      return (base.executePlan as any)(...args)
+    },
+  }
+  // Or while the check up writes its attempt on the shared keep-alive record, its last wait before the restart.
+  const lock = fs.lockEngineSwap
+  fs.lockEngineSwap = (path) => {
+    if (during === 'record' && updated && path === `${HOME}/.bgos-agent/watcher`) land()
+    return lock(path)
+  }
+  const ps = [psLine(1, 0, '/sbin/init'), psLine(3000, 1, `/bin/bash ${HOME}/bin/keepalive-912.sh`, KA_SCRIPT_START), psLine(5912, 3000, `claude --resume ${SID}`), psLine(4912, 5912, `node ${ROOT}/server.ts`)].join('\n')
+  const backend = fakeBackend(checkupJob())
+  const clock = fakeClock()
+  daemonAnswersProbe(fs, clock)
+  const run = rig(fs, backend, clock, ps, { alive: [3000, 5912, 6161, 4912], modules, execSync })
+  return { fs, backend, run }
+}
+
+test('follow-up 2: a keep-alive unchanged since the check up began gets its SIGTERM after the update (control)', async () => {
+  const { backend, run } = keepaliveCheckup('none')
+  await runWatcher(run.deps as any)
+  const terminal = terminalOf(backend)
+  assert.deepEqual(terminal.actions.map((a: any) => [a.cause, a.did, a.outcome]).slice(0, 1), [['stale_plugin', 'update', 'fixed']])
+  assert.deepEqual(run.kills, [[5912, 'SIGTERM']], 'the claude it confirmed, through its keep-alive')
+})
+
+for (const during of ['update', 'record'] as const) for (const change of ['relaunched', 'same_pid_new_start', 'start_unreadable'] as const) {
+  test(`follow-up 2: a keep-alive that changed during the ${during} (${change}) is never signalled, and the log says why`, async () => {
+    const { backend, run } = keepaliveCheckup(change, during)
+    await runWatcher(run.deps as any)
+    const terminal = terminalOf(backend)
+    assert.deepEqual(run.kills, [], 'no SIGTERM to a claude the check up did not confirm')
+    const restart = terminal.actions.find((a: any) => a.did === 'restart_agent')
+    assert.equal(restart?.outcome, 'not_fixed', JSON.stringify(terminal.actions))
+    assert.match(restart.detail, /keep-alive changed/)
+    const why = { relaunched: /its claude is pid 6161 now, was 5912/, same_pid_new_start: /claude pid 5912 is another process now/, start_unreadable: /start of its claude \(pid 5912\) could not be read/ }[change]
+    assert.ok(run.logs.some((l) => /keep-alive changed since the check up began/.test(l) && why.test(l)), run.logs.filter((l) => /checkup 912/.test(l)).join('\n'))
+    assert.equal(terminal.steps.find((s: any) => s.kind === 'restart_agent')?.state, 'failed')
+  })
+}
 
 test('C6 with updates latched: the update is not_fixed by name and the restart it needed is skipped, nothing touched', async () => {
   const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState({ runningVersion: '0.38.3', lastActivityAt: new Date(T0 - 40 * MIN).toISOString() }) })
@@ -1175,6 +1392,259 @@ test('finding 3: parseTranscriptTail reads an owner enqueue as a delivery, and n
   assert.equal(parseTranscriptTail(owner, T0).lastActivityAtMs, null)
 })
 
+// Security review F1: a stale agent-state.json names a claude pid that another agent's claude holds now.
+// Agent A (912) died without removing its state, which still names claude 5300 (two days old). After a
+// reboot agent B's claude got pid 5300, started later than A's state was written. That claude is B's,
+// never A's: nothing is proven as A's claude, and neither a check up the Helper starts alone nor the
+// owner's Restart signals it.
+function reusedPidFs() {
+  const fs = agentFs({
+    [`${PLUGIN_STATE}/agent-state.json`]: agentState({ claudePid: 5300, updatedAt: new Date(T0 - 2 * 24 * 60 * MIN).toISOString(), lastActivityAt: new Date(T0 - 2 * 24 * 60 * MIN).toISOString() }),
+  })
+  writeTranscript(fs, [assistantTurn(T0 - 20 * MIN), ownerMessage(T0 - 15 * MIN)], T0 - 15 * MIN)
+  return fs
+}
+const B_SID = '8c1f0000-0000-4000-8000-0000000000b2'
+const REUSED_PS = [psLine(1, 0, '/sbin/init'), psLine(5300, 1, `claude --resume ${B_SID}`), psLine(5301, 5300, `node ${ROOT}/server.ts`)].join('\n')
+
+test("F1: the observation proves no claude of A from a stale state's pid that a later claude holds: claudeAlive null", async () => {
+  const fs = reusedPidFs()
+  const live = new Set([5300, 5301])
+  const pidAlive = (pid: number) => live.has(pid)
+  const row = listAgents({ home: HOME, env: { USER }, platform: 'linux', fs: fs as any, pidAlive, execSync: () => ({ code: 1, stdout: '' }), now: T0, uid: 501 }).find((a: any) => a.assistantId === '912')
+  assert.ok(row, '912 is listed')
+  const exec = async (file: string) => (file === 'ps' ? { code: 0, stdout: `${REUSED_PS}\n`, stderr: '', error: null, timedOut: false } : { code: 1, stdout: '', stderr: '', error: null, timedOut: false })
+  const seen = await observeAgentForCheckup({ row, install: { configDir: CONFIG } as any, home: HOME, env: { USER }, platform: 'linux', fs, exec, now: T0, pidAlive, uid: 501 })
+  assert.deepEqual(seen.claudes, [], 'nothing proven as A\'s claude')
+  assert.equal(seen.observation.claudeAlive, null)
+})
+
+test("a restart in flight is timed from its own stamp: an update restart's (lastUpdateRestartAt) as a recovery's (lastRestartAt)", async () => {
+  const at = T0 - 30 * MIN
+  const deadlines: unknown[] = []
+  for (const stamp of ['lastRestartAt', 'lastUpdateRestartAt']) {
+    const fs = reusedPidFs()
+    const kept = { state: 'update_pending', reason: 'restarting', target: '0.62.1', attempts: 1, [stamp]: new Date(at).toISOString() }
+    assert.ok(await updateKeepAliveRecord(HOME, fs, '912', () => kept, T0, assert.fail, undefined, { pending: true }), 'the record is on disk')
+    const pidAlive = () => false
+    const row = listAgents({ home: HOME, env: { USER }, platform: 'linux', fs: fs as any, pidAlive, execSync: () => ({ code: 1, stdout: '' }), now: T0, uid: 501 }).find((a: any) => a.assistantId === '912')
+    assert.ok(row, '912 is listed')
+    const exec = async (file: string) => (file === 'ps' ? { code: 0, stdout: `${REUSED_PS}\n`, stderr: '', error: null, timedOut: false } : { code: 1, stdout: '', stderr: '', error: null, timedOut: false })
+    const seen = await observeAgentForCheckup({ row, install: { configDir: CONFIG } as any, home: HOME, env: { USER }, platform: 'linux', fs, exec, now: T0, pidAlive, uid: 501 })
+    deadlines.push(seen.observation.update.jobDeadlineAtMs)
+  }
+  assert.equal(typeof deadlines[0], 'number')
+  assert.equal(deadlines[1], deadlines[0], 'the same act in flight, the same deadline, whichever stamp it carries')
+})
+
+test("F1: a stale state's claude pid, reused by another agent's later claude, proves nothing: a lone check up signals nothing", async () => {
+  const fs = reusedPidFs()
+  const backend = aloneCheckup(keptList(['912']))
+  const run = rig(fs, backend, fakeClock(), REUSED_PS, { alive: [5300, 5301] })
+  await runWatcher(run.deps as any)
+  const terminal = terminalOf(backend)
+  assert.deepEqual(run.kills, [], "agent B's claude is never signalled")
+  assert.deepEqual(run.spawns, [])
+  assert.equal(restartRequested(fs), false)
+  assert.equal(terminal.findings.some((f: any) => f.cause === 'wedged_session'), false, 'no live claude of A, so no wedge')
+  assert.equal(terminal.actions.some((a: any) => a.did === 'restart_agent' && a.outcome === 'fixed'), false, JSON.stringify(terminal.actions))
+})
+
+test("F1: the owner's Restart reads the same proof: the reused pid is not A's claude and is never signalled", async () => {
+  const fs = reusedPidFs()
+  const backend = fakeBackend(ownerRestartJob())
+  const run = rig(fs, backend, fakeClock(), REUSED_PS, { alive: [5300, 5301] })
+  await runWatcher(run.deps as any)
+  assert.match(JSON.stringify(backend.progress('rst-1')), /claude none/, 'nothing proven as 912\'s claude')
+  assert.equal(run.kills.some(([pid]) => pid === 5300), false, JSON.stringify(run.kills))
+})
+
+// M1: A's daemon pid, by its pairing lock, is held now by another agent's process. A crashed; its lock
+// was stamped 30 s ago and names daemon 4912, which is still "fresh". Windows hands a pid out again
+// within seconds: 4912 is now a process under agent B's claude 5300, started after that stamp. The
+// daemon route is held to the same start rule as the state's own claude pid: nothing is proven as A's
+// claude, and the owner's Restart signals nothing.
+test("M1: a daemon pid a later process of another agent holds proves nothing: the owner's Restart signals nothing", async () => {
+  const fs = agentFs({
+    [`${PLUGIN_STATE}/agent-state.json`]: agentState({ claudePid: 5912, updatedAt: new Date(T0 - 2 * 24 * 60 * MIN).toISOString() }),
+    [`${HOME}/.bgos-agent/credentials-912.json.lock`]: JSON.stringify({ pid: 4912, heartbeatAt: T0 - 30_000 }),
+  })
+  writeTranscript(fs, [assistantTurn(T0 - 20 * MIN), ownerMessage(T0 - 15 * MIN)], T0 - 15 * MIN)
+  const later = 'Wed Aug 26 12:00:00 2026'
+  const ps = [psLine(1, 0, '/sbin/init'), psLine(5300, 1, `claude --resume ${B_SID}`, later), psLine(4912, 5300, `node ${ROOT}/server.ts`, later)].join('\n')
+  const backend = fakeBackend(ownerRestartJob())
+  const run = rig(fs, backend, fakeClock(), ps, { alive: [5300, 4912] })
+  await runWatcher(run.deps as any)
+  assert.match(JSON.stringify(backend.progress('rst-1')), /claude none/, "nothing proven as 912's claude")
+  assert.equal(run.kills.some(([pid]) => pid === 5300 || pid === 4912), false, JSON.stringify(run.kills))
+})
+
+// Review follow-up 1, the Windows ancestor walk. A's daemon (4912, its fresh state names it) outlived its
+// launcher and its claude. Windows never reparents: 4912 still names its dead launcher's pid 6000 as its
+// parent, and Windows has handed 6000 to agent B's claude, started after A's daemon. The walk up from the
+// daemon stops at a parent that started after its child: nothing is proven as A's claude, and the
+// owner's Restart signals nothing. Stubbed PowerShell listings (no Windows machine runs this).
+const winListing = (rows: Array<[number, number, number | null, string]>) =>
+  JSON.stringify(rows.map(([ProcessId, ParentProcessId, CreationDate, CommandLine]) => ({ ProcessId, ParentProcessId, CreationDate, CommandLine })))
+const winExecOf = (listing: string) => async (file: string) =>
+  file === 'powershell.exe' ? { code: 0, stdout: listing, stderr: '', error: null, timedOut: false } : { code: 1, stdout: '', stderr: '', error: null, timedOut: false }
+function deadLauncherFs() {
+  const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState({ claudePid: null }) })
+  writeTranscript(fs, [assistantTurn(T0 - 20 * MIN), ownerMessage(T0 - 15 * MIN)], T0 - 15 * MIN)
+  return fs
+}
+const DEAD_LAUNCHER_ROWS: Array<[number, number, number | null, string]> = [
+  [4100, 1, T0 - 120 * MIN, 'C:\\Windows\\System32\\cmd.exe'],
+  [6000, 4100, T0 - MIN, `"C:\\Users\\person\\.local\\bin\\claude.exe" --resume ${B_SID}`],
+  [4912, 6000, T0 - 30 * MIN, 'bun C:\\x\\server.ts'],
+]
+
+test('Windows walk (follow-up 1): a daemon whose dead launcher\'s pid another agent\'s later claude holds proves no claude of A', async () => {
+  const fs = deadLauncherFs()
+  const live = new Set([6000, 4912])
+  const pidAlive = (pid: number) => live.has(pid)
+  const row = listAgents({ home: HOME, env: { USER }, platform: 'linux', fs: fs as any, pidAlive, execSync: () => ({ code: 1, stdout: '' }), now: T0, uid: 501 }).find((a: any) => a.assistantId === '912')
+  assert.ok(row, '912 is listed')
+  const exec = winExecOf(winListing(DEAD_LAUNCHER_ROWS))
+  const seen = await observeAgentForCheckup({ row, install: { configDir: CONFIG } as any, home: HOME, env: { USER }, platform: 'win32', fs, exec, now: T0, pidAlive, uid: null })
+  assert.deepEqual(seen.claudes, [], "agent B's claude on the reused pid is never proven as A's")
+  assert.equal(seen.observation.claudeAlive, null, 'the live daemon still rules no session out')
+  // Control: the same daemon under its real claude (started before it) is proven.
+  const real = DEAD_LAUNCHER_ROWS.map(([pid, ppid, at, cmd]): [number, number, number | null, string] => (pid === 6000 ? [pid, ppid, T0 - 40 * MIN, cmd] : [pid, ppid, at, cmd]))
+  const ours = await observeAgentForCheckup({ row, install: { configDir: CONFIG } as any, home: HOME, env: { USER }, platform: 'win32', fs, exec: winExecOf(winListing(real)), now: T0, pidAlive, uid: null })
+  assert.deepEqual(ours.claudes.map((c: any) => c.pid), [6000])
+})
+
+test("Windows walk (follow-up 1): the owner's Restart never signals the claude on the dead launcher's reused pid", async () => {
+  const fs = deadLauncherFs()
+  const backend = fakeBackend(ownerRestartJob())
+  const run = rig(fs, backend, fakeClock(), '', { alive: [6000, 4912], platform: 'win32', uid: null, exec: winExecOf(winListing(DEAD_LAUNCHER_ROWS)) })
+  await runWatcher(run.deps as any)
+  assert.match(JSON.stringify(backend.progress('rst-1')), /claude none/, "nothing proven as 912's claude")
+  assert.equal(run.kills.some(([pid]) => pid === 6000), false, JSON.stringify(run.kills))
+})
+
+// M3: a start time that cannot be read proves nothing. A's stale state names claude 5300; the claude
+// holding 5300 has a start this watcher cannot read. The start rule refuses it (fails closed) instead of
+// skipping the check: nothing proven, claudeAlive null, no signal.
+test('M3: an unreadable start time proves nothing: no claude of A, claudeAlive null, no signal', async () => {
+  const fs = reusedPidFs()
+  const ps = [psLine(1, 0, '/sbin/init'), psLine(5300, 1, `claude --resume ${B_SID}`, 'Tue Okt 25 08:00:00 2026'), psLine(5301, 5300, `node ${ROOT}/server.ts`)].join('\n')
+  const live = new Set([5300, 5301])
+  const pidAlive = (pid: number) => live.has(pid)
+  const row = listAgents({ home: HOME, env: { USER }, platform: 'linux', fs: fs as any, pidAlive, execSync: () => ({ code: 1, stdout: '' }), now: T0, uid: 501 }).find((a: any) => a.assistantId === '912')
+  assert.ok(row, '912 is listed')
+  const exec = async (file: string) => (file === 'ps' ? { code: 0, stdout: `${ps}\n`, stderr: '', error: null, timedOut: false } : { code: 1, stdout: '', stderr: '', error: null, timedOut: false })
+  const seen = await observeAgentForCheckup({ row, install: { configDir: CONFIG } as any, home: HOME, env: { USER }, platform: 'linux', fs, exec, now: T0, pidAlive, uid: 501 })
+  assert.deepEqual(seen.claudes, [], "nothing proven as A's claude")
+  assert.equal(seen.observation.claudeAlive, null)
+  const backend = fakeBackend(ownerRestartJob())
+  const run = rig(fs, backend, fakeClock(), ps, { alive: [5300, 5301] })
+  await runWatcher(run.deps as any)
+  assert.match(JSON.stringify(backend.progress('rst-1')), /claude none/)
+  assert.equal(run.kills.some(([pid]) => pid === 5300), false, JSON.stringify(run.kills))
+})
+
+// The two record routes still PROVE a claude: one with no pin on its command line (a hand run, say),
+// proven only by the claude pid its state names, or only as the claude above its live daemon, each
+// started before its record. A wrong record time (another field, seconds for ms) would leave such an
+// agent unknown, never repaired.
+async function observeOnly(fs: MemoryFs, ps: string, alive: number[]) {
+  const live = new Set(alive)
+  const pidAlive = (pid: number) => live.has(pid)
+  const row = listAgents({ home: HOME, env: { USER }, platform: 'linux', fs: fs as any, pidAlive, execSync: () => ({ code: 1, stdout: '' }), now: T0, uid: 501 }).find((a: any) => a.assistantId === '912')
+  assert.ok(row, '912 is listed')
+  const exec = async (file: string) => (file === 'ps' ? { code: 0, stdout: `${ps}\n`, stderr: '', error: null, timedOut: false } : { code: 1, stdout: '', stderr: '', error: null, timedOut: false })
+  return observeAgentForCheckup({ row, install: { configDir: CONFIG } as any, home: HOME, env: { USER }, platform: 'linux', fs, exec, now: T0, pidAlive, uid: 501 })
+}
+const EARLIER = 'Mon Aug 24 08:00:00 2026'
+
+test('an agent its starter ended on a question reads held at its start, and only while nothing wrote or runs since', async () => {
+  const held = '2026-08-25 11:58:00 outcome=gate-held:account why=gate-refused:account\n'
+  const look = async (status: string, over: { wroteAt?: number; ps?: string; alive?: number[] } = {}) => {
+    const fs = agentFs({ [`${STATE_DIR}/launch-status`]: status })
+    const wroteAt = over.wroteAt ?? T0 - 3 * MIN
+    writeTranscript(fs, [assistantTurn(wroteAt)], wroteAt)
+    fs.touch(`${STATE_DIR}/launch-status`, T0 - 2 * MIN)
+    return (await observeOnly(fs, over.ps ?? psLine(1, 0, '/sbin/init'), over.alive ?? [])).observation
+  }
+  const at = await look(held)
+  assert.deepEqual([at.claudeAlive, at.heldAtStart], [null, true], 'the session wrote 3 minutes ago, before its starter held it')
+  assert.equal(switchSafe(at, T0), true, 'the way back does not wait for the quiet window')
+  assert.equal((await look(held, { wroteAt: T0 - MIN })).heldAtStart, false, 'somebody opened the session since')
+  assert.equal((await look('2026-08-25 11:58:00 outcome=ready\n')).heldAtStart, false)
+  assert.equal((await look(held, { ps: psLine(5912, 1, `claude --resume ${SID}`), alive: [5912] })).heldAtStart, false, 'its claude runs')
+})
+
+test("the state's claude pid route proves a claude with no pin that started before the state", async () => {
+  const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState({ pid: 4999, claudePid: 5912, updatedAt: new Date(T0 - 10 * MIN).toISOString() }) })
+  const ps = [psLine(1, 0, '/sbin/init'), psLine(5912, 1, 'claude --dangerously-skip-permissions', EARLIER)].join('\n')
+  const seen = await observeOnly(fs, ps, [5912])
+  assert.deepEqual(seen.claudes.map((c: any) => c.pid), [5912])
+  assert.equal(seen.observation.claudeAlive, true)
+})
+
+test('the live daemon route proves the claude above a daemon that started before its record, with no pin', async () => {
+  const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState({ claudePid: null }) })
+  const ps = [psLine(1, 0, '/sbin/init'), psLine(5912, 1, 'claude --dangerously-skip-permissions', EARLIER), psLine(4912, 5912, `node ${ROOT}/server.ts`, EARLIER)].join('\n')
+  const seen = await observeOnly(fs, ps, [5912, 4912])
+  assert.deepEqual(seen.claudes.map((c: any) => c.pid), [5912])
+  assert.equal(seen.observation.claudeAlive, true)
+})
+
+// Review follow-up 4, the stale twin rule. Agent 912 runs TWO sessions on its one pin: the twin (claude
+// 6912, daemon 6913) held the pairing lock first and published agent-state.json, then lost the lock to the
+// holder (claude 5912, daemon 4912), whose heartbeat is fresh. The twin's record is the stale copy: its
+// activity is old (10 minutes), and so is its updatedAt. The check up keeps the LOCK HOLDER's daemon and
+// none of the stale copy's turn fields; both claudes on the pin are this agent's and are proven.
+const TWIN_STARTED = 'Mon Aug 24 08:00:00 2026'
+function twinFs(holderState: boolean) {
+  const twinRecord = agentState({
+    pid: 6913,
+    claudePid: 6912,
+    runningVersion: '0.38.1',
+    pendingMessages: 3,
+    ownerWaitingSince: new Date(T0 - 10 * MIN).toISOString(),
+    lastActivityAt: new Date(T0 - 10 * MIN).toISOString(),
+    updatedAt: new Date(T0 - 10 * MIN).toISOString(),
+  })
+  const holderRecord = agentState({ pid: 4912, claudePid: 5912, runningVersion: '0.38.4', lastActivityAt: new Date(T0 - MIN).toISOString(), updatedAt: new Date(T0 - 2_000).toISOString() })
+  const fs = agentFs({
+    [`${PLUGIN_STATE}/agent-state.json`]: holderState ? holderRecord : twinRecord,
+    [`${HOME}/.bgos-agent/credentials-912.json.lock`]: JSON.stringify({ pid: 4912, heartbeatAt: T0 - 2_000 }),
+  })
+  writeTranscript(fs, [ownerMessage(T0 - 12 * MIN), assistantTurn(T0 - MIN)], T0 - MIN)
+  return fs
+}
+const TWIN_PS = [
+  psLine(1, 0, '/sbin/init'),
+  psLine(6912, 1, `claude --resume ${SID}`, TWIN_STARTED),
+  psLine(6913, 6912, `node ${ROOT}/server.ts`, TWIN_STARTED),
+  psLine(5912, 1, `claude --resume ${SID}`),
+  psLine(4912, 5912, `node ${ROOT}/server.ts`),
+].join('\n')
+
+test('follow-up 4, stale twin: the twin that lost the lock left the older record; the check up keeps the lock holder\'s daemon and drops the stale copy\'s turn fields', async () => {
+  const seen = await observeOnly(twinFs(false), TWIN_PS, [6912, 6913, 5912, 4912])
+  assert.equal(seen.daemonPid, 4912, "the lock holder's daemon, never the twin's 6913 from the stale copy")
+  assert.equal(seen.observation.stateFresh, false, 'the twin\'s record is 10 minutes old: stale')
+  assert.deepEqual(seen.claudes.map((c: any) => c.pid).sort(), [5912, 6912], 'both sessions on the pin are this agent\'s claudes')
+  assert.equal(seen.observation.claudeAlive, true)
+  assert.equal(seen.observation.claudeStartedAtMs, Math.max(...seen.claudes.map((c: any) => c.startedAtMs)), "the newest start: the holder's claude")
+  assert.equal(seen.observation.runningVersion, null, "the stale copy's version is not kept")
+  assert.equal(seen.observation.messagesDeliveredAtMs, T0 - 12 * MIN, "the transcript's owner message, not the stale copy's owner wait")
+})
+
+test("follow-up 4, stale twin: once the holder publishes, its record is the one kept, and the twin's old activity is not", async () => {
+  const seen = await observeOnly(twinFs(true), TWIN_PS, [6912, 6913, 5912, 4912])
+  assert.equal(seen.daemonPid, 4912)
+  assert.equal(seen.observation.stateFresh, true)
+  assert.equal(seen.observation.agentState?.claudePid, 5912, "the holder's claude")
+  assert.equal(seen.observation.runningVersion, '0.38.4', "the holder's version, never the twin's 0.38.1")
+  assert.equal(seen.observation.activityMs[0], T0 - MIN, "the holder's activity, a minute ago")
+  assert.deepEqual(seen.claudes.map((c: any) => c.pid).sort(), [5912, 6912])
+})
+
 // -- item 5: the owner's Restart, which the Helper always carries out ---------------------------------
 
 function ownerRestartJob(rpcId = 'rst-1', body: Record<string, unknown> = {}) {
@@ -1364,6 +1834,19 @@ test('review F2 (M8): SIGKILL only reaches the SAME claude: a reused pid or a ch
   assert.deepEqual((await run(null)).kills, [], 'gone from the listing')
   const same = await run({ ...old })
   assert.deepEqual(same.kills, [[5912, 'SIGCONT'], [5912, 'SIGKILL']])
+})
+
+test('SIGKILL needs both start times: a command line match alone (a relaunch on the old pid whose start cannot be read) is never killed', async () => {
+  const old = { pid: 5912, command: `claude --resume ${SID}`, startedAtMs: T0 - 60 * MIN }
+  const run = async (was: typeof old | { pid: number, command: string, startedAtMs: null }, now: Record<string, unknown>) => {
+    const kills: Array<[number, string]> = []
+    const clock = fakeClock()
+    await endOldClaudes({ claudes: [was as any], kill: (pid: number, signal: string) => void kills.push([pid, signal]), pidAlive: () => true, sleep: clock.sleep, now: clock.now, relist: async () => [now as any], id: '912', platform: 'linux' })
+    return kills
+  }
+  assert.deepEqual(await run(old, { pid: 5912, command: old.command, startedAtMs: null }), [], 'the fresh listing cannot read its start')
+  assert.deepEqual(await run({ ...old, startedAtMs: null }, { ...old }), [], 'the check up could not read it')
+  assert.deepEqual(await run({ ...old, startedAtMs: null }, { pid: 5912, command: old.command }), [], 'neither')
 })
 
 test('review F2 (M10): a claude tied to the folder only by a cwd lookup (a person\'s own session) is never signalled', async () => {

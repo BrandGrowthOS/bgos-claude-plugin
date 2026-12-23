@@ -1,23 +1,9 @@
 /**
- * The private turn hook finishes inside its registered timeout with a margin, however slowly node starts (0.68.4).
- *
- * THE REPORT (Data, board row d6aa4f1f, 2026-10-13; Mark's run on Vera, 0.68.3, Windows). The UserPromptSubmit
- * private turn hook timed out on cold start: 3082, 3160 and 3706 ms against its 3000 ms limit. Prompts were still
- * admitted, because the marker is written before the hook waits.
- *
- * WHY. After writing a live marker the hook waits up to 2500 ms for the daemon's receipt (<marker>.ready), and that
- * 2500 ms was counted from the marker write. The CLI's timeout counts from the spawn, so every millisecond of a slow
- * node start was added on top: 2500 plus 582 to 1206 ms of start is exactly Vera's 3082 to 3706 ms. The imports cost
- * 7 to 8 ms (measured on this PC), so lazy imports would not move it. A start slower than the whole limit was killed
- * before it even wrote the marker, and that turn's private tools refused.
- *
- * NOW. The wait ends 2500 ms after the marker but never later than 3000 ms after the hook's own process start
- * (performance.now()), so the hook's own time is bounded whatever its start cost; and the CLI's timeout for the private
- * turn hook is 5 s in every registration, leaving 2 s for what the process cannot see (process creation, exit).
- *
- * These tests run the real hook as the CLI does: a stdin payload, killed at the timeout hooks/hooks.json registers.
- *
- * Run with: npx tsx --test test/private-turn-hook-budget.test.ts
+ * The CLI's timeout counts from spawn. A wait counted only from the marker
+ * used to add 2.5 s to even a slow node start. Run the real hook with stdin,
+ * files and the registered kill timer. Measure its requested sleeps on a
+ * controlled process clock. Two separate spawns need not cost the same,
+ * and the parent may not observe a marker or the exit promptly under load.
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -60,88 +46,53 @@ function agent(t: any) {
   return { root, cwd, markerPath, payload, env }
 }
 
-/**
- * The CLI running the hook: spawn, write the payload, kill at `limitMs`. `stallMs` holds node before the hook loads
- * (a cold start). `receiptAfterMs`: the daemon writes the .ready receipt this long after the marker appears (null: never).
- */
-async function runHook(a: ReturnType<typeof agent>, { stallMs = 0, receiptAfterMs = null as number | null, limitMs = registeredTimeoutMs() } = {}) {
-  // What this machine spends right now creating a node process, starting it and ending it: time the hook cannot see
-  // of itself, and that the 2 s between its deadline and the timeout is for. Measured under the same load.
-  const bareStarted = performance.now()
-  await new Promise((resolve) => spawn(process.execPath, ['-e', '0'], { env: a.env, stdio: 'ignore', windowsHide: true }).on('exit', resolve))
-  const overhead = performance.now() - bareStarted
-  const args = stallMs > 0 ? [`--import=data:text/javascript,Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,${stallMs})`, HOOK] : [HOOK]
-  const started = performance.now()
-  const child = spawn(process.execPath, args, { env: a.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+const clock = new URL('./helpers/private-turn-budget-clock.mjs', import.meta.url).href
+
+async function runHook(a: ReturnType<typeof agent>, startMs: number, receiptAfterMs: number | null) {
+  const limitMs = registeredTimeoutMs()
+  const env = { ...a.env, TEST_HOOK_CLOCK: JSON.stringify({ markerPath: a.markerPath, startMs, receiptAfterMs }) }
+  const child = spawn(process.execPath, ['--import', clock, HOOK], { env, stdio: 'pipe', windowsHide: true })
+  let stdout = ''
   let stderr = ''
+  child.stdout.on('data', (c) => { stdout += c })
   child.stderr.on('data', (c) => { stderr += c })
-  child.stdin.end(JSON.stringify(a.payload))
   let killed = false
   const killer = setTimeout(() => { killed = true; child.kill() }, limitMs)
-  // The daemon's side: once the marker is there, write its receipt (.ready) after receiptAfterMs.
-  let receipt: ReturnType<typeof setInterval> | null = null
-  if (receiptAfterMs !== null) {
-    receipt = setInterval(() => {
-      const marker = readPrivateJson(a.markerPath, 2048)
-      if (!marker?.live) return
-      clearInterval(receipt!)
-      receipt = null
-      setTimeout(() => writeFileSync(`${a.markerPath}.ready`, JSON.stringify({ turnId: marker.turnId, sessionId: marker.sessionId })), receiptAfterMs)
-    }, 10)
+  try {
+    const code = await new Promise<number | null>((resolve, reject) => {
+      child.once('error', reject)
+      child.once('close', resolve)
+      child.stdin.end(JSON.stringify(a.payload))
+    })
+    assert.equal(killed, false, `hook killed at the registered ${limitMs} ms timeout`)
+    assert.equal(code, 0, stderr)
+  } finally {
+    clearTimeout(killer)
   }
-  const code = await new Promise<number | null>((resolve) => child.on('exit', (c) => resolve(c)))
-  const elapsed = performance.now() - started
-  clearTimeout(killer)
-  if (receipt) clearInterval(receipt)
   const marker = readPrivateJson(a.markerPath, 2048)
-  return { code, killed, elapsed, overhead, stderr, markerLive: marker?.live === true && marker.sessionId === a.payload.session_id }
+  assert.equal(marker?.live, true)
+  assert.equal(marker.sessionId, a.payload.session_id)
+  const { sleeps, sent } = JSON.parse(stdout) as { sleeps: number[]; sent: boolean }
+  assert.equal(sent, receiptAfterMs !== null, 'the daemon delivered the expected receipt')
+  assert.ok(sleeps.every((ms) => ms > 0 && ms <= 25), 'each receipt poll requests at most 25 ms')
+  return sleeps.reduce((total, ms) => total + ms, 0)
 }
 
-/**
- * Ends inside the registered timeout, exit 0, its marker written, and its own time (the wall time less what a bare
- * node start costs right now) leaves a full second of the timeout and stays near its deadline.
- */
-function assertInBudget(r: Awaited<ReturnType<typeof runHook>>, label: string, stallMs = 0) {
-  const limitMs = registeredTimeoutMs()
-  const deadline = (hookModule as any).PRIVATE_TURN_HOOK_DEADLINE_MS ?? 2500
-  assert.equal(r.killed, false, `${label}: killed at the ${limitMs} ms timeout after ${Math.round(r.elapsed)} ms`)
-  assert.equal(r.code, 0, `${label}: exit ${r.code}: ${r.stderr}`)
-  assert.equal(r.markerLive, true, `${label}: the live marker was written`)
-  const own = r.elapsed - r.overhead
-  assert.ok(own + 1000 <= limitMs, `${label}: ${Math.round(own)} ms of its own (${Math.round(r.elapsed)} ms in all) leaves less than 1 s of the ${limitMs} ms timeout`)
-  assert.ok(own <= Math.max(deadline, stallMs + 100) + 700, `${label}: ${Math.round(own)} ms of its own, past its ${deadline} ms deadline`)
+for (const [startMs, receiptAfterMs, expectedWait] of [
+  [1200, null, 1800],
+  [2000, null, 1000],
+  [2013, null, 987], // the last poll must fit the time left
+  [3100, null, 0],
+  [0, null, 2500],
+  [0, 0, 0],
+  [0, 800, 800],
+] as const) {
+  test(`hook starting at ${startMs} ms with ${receiptAfterMs === null ? 'no receipt' : 'receipt after ' + receiptAfterMs + ' ms'} waits ${expectedWait} ms`, async (t) => {
+    const waited = await runHook(agent(t), startMs, receiptAfterMs)
+    assert.equal(waited, expectedWait)
+    assert.ok(startMs + waited + 1000 <= registeredTimeoutMs(), 'a full second remains for launch and exit')
+  })
 }
-
-test('Vera: a 1.2 s cold start with no receipt (the daemon late) finishes inside the timeout with a second to spare', async (t) => {
-  assertInBudget(await runHook(agent(t), { stallMs: 1200 }), '1200 ms start', 1200)
-})
-
-test('a 2 s cold start with no receipt finishes inside the timeout with a second to spare', async (t) => {
-  // Also what tells a bigger timeout alone apart: the old wait would take 2 s + 2.5 s, over a 5 s limit's margin.
-  assertInBudget(await runHook(agent(t), { stallMs: 2000 }), '2000 ms start', 2000)
-})
-
-test('a cold start slower than the old 3 s limit still writes its marker, and does not wait any more', async (t) => {
-  assertInBudget(await runHook(agent(t), { stallMs: 3100 }), '3100 ms start', 3100)
-})
-
-test('a normal start with no receipt keeps the whole 2.5 s wait, and still leaves the margin', async (t) => {
-  const r = await runHook(agent(t))
-  assertInBudget(r, 'normal start, no receipt')
-  assert.ok(r.elapsed >= 2400, `the wait is not cut short for a normal start: ${Math.round(r.elapsed)} ms`)
-})
-
-test('control: a normal start whose receipt comes at once ends at once, well under the limit', async (t) => {
-  const r = await runHook(agent(t), { receiptAfterMs: 0 })
-  assertInBudget(r, 'normal start, prompt receipt')
-  assert.ok(r.elapsed < 1500, `${Math.round(r.elapsed)} ms`)
-})
-
-test('control: a receipt 800 ms after the marker is still waited for (the wait was bounded, not removed)', async (t) => {
-  const r = await runHook(agent(t), { receiptAfterMs: 800 })
-  assertInBudget(r, 'receipt after 800 ms')
-  assert.ok(r.elapsed >= 800 && r.elapsed < 2400, `${Math.round(r.elapsed)} ms`)
-})
 
 test('the wait ends 2.5 s after the marker, never later than 3 s after the process started', () => {
   const end = (hookModule as any).readyWaitEnd
@@ -169,7 +120,10 @@ test('a clone folder registered with the old 3 s private entries is rewritten to
   t.after(() => rmSync(base, { recursive: true, force: true }))
   const settingsPath = join(base, '.claude', 'settings.local.json')
   const forwarderPath = fileURLToPath(new URL('../bin/hoai-hook.mjs', import.meta.url))
-  const first = (preseed as any).ensureHookEntries({ settingsPath, forwarderPath })
+  // An enabled plugin in the user's config supplies some or all of these hooks.
+  // This is a clone-only install, so give it an empty config of its own.
+  const register = () => preseed.ensureHookEntries({ settingsPath, forwarderPath, configDir: join(base, 'config') })
+  const first = register()
   assert.equal(first.changed, true)
   // Downgrade every private entry to the 0.68.3 timeout, as an older registrar wrote it.
   const settings = JSON.parse(readFileSync(settingsPath, 'utf8'))
@@ -179,14 +133,14 @@ test('a clone folder registered with the old 3 s private entries is rewritten to
   }
   assert.equal(downgraded, 5)
   writeFileSync(settingsPath, JSON.stringify(settings, null, 2))
-  const again = (preseed as any).ensureHookEntries({ settingsPath, forwarderPath })
+  const again = register()
   assert.equal(again.changed, true, 'an old timeout is not "already registered"')
   const now = JSON.parse(readFileSync(settingsPath, 'utf8'))
   const privates = Object.entries(now.hooks).flatMap(([event, matchers]: [string, any]) =>
     matchers.flatMap((m: any) => (m.hooks ?? []).filter((h: any) => String(h.args?.[0] ?? '').endsWith('hoai-private-turn-hook.mjs')).map((h: any) => [event, h.timeout])))
   assert.equal(privates.length, 5, 'one private entry per event, nothing stacked')
   for (const [event, timeout] of privates) assert.equal(timeout, 5, event)
-  assert.equal((preseed as any).ensureHookEntries({ settingsPath, forwarderPath }).changed, false, 'and then it holds')
+  assert.equal(register().changed, false, 'and then it holds')
   assert.ok(existsSync(settingsPath))
   // Each check sees an old entry on its own: the helper guard's two events, and the prompt, Stop and SessionEnd entries.
   for (const events of [['SubagentStart', 'PreToolUse'], ['UserPromptSubmit', 'Stop', 'SessionEnd']]) {
@@ -195,7 +149,7 @@ test('a clone folder registered with the old 3 s private entries is rewritten to
       if (String(h.args?.[0] ?? '').endsWith('hoai-private-turn-hook.mjs')) h.timeout = 3
     }
     writeFileSync(settingsPath, JSON.stringify(partly, null, 2))
-    assert.equal((preseed as any).ensureHookEntries({ settingsPath, forwarderPath }).changed, true, `an old timeout on ${events.join(', ')} alone`)
+    assert.equal(register().changed, true, `an old timeout on ${events.join(', ')} alone`)
     const fixed = JSON.parse(readFileSync(settingsPath, 'utf8'))
     for (const event of events) {
       const timeouts = fixed.hooks[event].flatMap((m: any) => (m.hooks ?? []).filter((h: any) => String(h.args?.[0] ?? '').endsWith('hoai-private-turn-hook.mjs')).map((h: any) => h.timeout))

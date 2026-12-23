@@ -445,3 +445,38 @@ test('R5: the account at a limit needs both reads to name the same account; a si
   assert.equal(accountAtLimitFrom(at(null), at(null)), null, 'signed out (or no email) on both: still unknown')
   assert.equal(accountAtLimitFrom(at('seat-a'), at(null)), null, 'the first read since it found the login signed out')
 })
+
+// -- Recorded screens of real Claude Code at its usage limit (test/fixtures/limit-screens.json) ----------
+//
+// Claude Code 2.1.348, 2.1.352 and 2.1.353, by default, show no picker at the limit: "Usage limit reached ·
+// set to continue automatically at <time>" and "Continuing automatically at <time> · esc to cancel", and
+// they go on by themselves after the reset. With autoContinueAtUsageLimit false in their settings they show
+// the picker this rule was written for, word for word. Recorded with a stand in for Claude's API on loopback.
+
+const LIMIT_SCREENS = JSON.parse(readFileSync(fileURLToPath(new URL('./fixtures/limit-screens.json', import.meta.url)), 'utf8')).screens as Record<string, { capture: string }>
+const capture = (name: string) => LIMIT_SCREENS[name]!.capture
+const decideOn = (text: string) => decideLimitFree({ now: T0 + MIN, limit: LIMIT, usage: BACK, lastEnterAtMs: null, keyPath: TMUX, screen: readLimitScreen(text) })
+
+test('recorded: at the limit 2.1.352 and 2.1.353 continue by themselves, with no picker, so the Helper presses nothing and tells nobody of a stuck screen', () => {
+  for (const name of ['auto-2.1.352', 'auto-2.1.353']) {
+    assert.match(capture(name), /Continuing automatically at \S+ · esc to cancel/, name)
+    assert.deepEqual(readLimitScreen(capture(name)), { ok: false, reason: 'no_picker', limitLine: capture(name).split('\n').find((row) => row.includes("You've hit your"))!.trim() }, name)
+    assert.notEqual(decideOn(capture(name)).act, 'press', name)
+  }
+  assert.ok(!UNSAFE_DIALOG_REASONS.includes('no_picker'), 'not a dialog the owner must be told about')
+})
+
+test('recorded: with automatic continue turned off, 2.1.352 and 2.1.353 show the same old picker; the safe choice is pressed where it opens under the limit line, and where it opens far below a short chat the owner is told instead', () => {
+  const same = (text: string) => text.replace(/2\.1\.35[23]/g, 'V').replace(/\d+:\d+am/g, 'T')
+  for (const kind of ['auto', 'picker-near', 'picker-far']) assert.equal(same(capture(`${kind}-2.1.353`)), same(capture(`${kind}-2.1.352`)), kind)
+  for (const version of ['2.1.352', '2.1.353']) {
+    const near = capture(`picker-near-${version}`)
+    assert.match(near, /What do you want to do\?[\s\S]*❯ 1\. Stop and wait for limit to reset[\s\S]*enter to confirm · esc to cancel/)
+    assert.equal(readLimitScreen(near).reason, 'limit_picker_on_safe_option', version)
+    assert.equal(decideOn(near).act, 'press', version)
+    const far = readLimitScreen(capture(`picker-far-${version}`))
+    assert.equal(far.reason, 'limit_line_far', version)
+    assert.ok(UNSAFE_DIALOG_REASONS.includes(far.reason), 'the owner is told')
+    assert.notEqual(decideOn(capture(`picker-far-${version}`)).act, 'press', version)
+  }
+})

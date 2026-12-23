@@ -697,6 +697,8 @@ function assertHeldStopDoor(server: string, extra: Record<string, string> = {}):
 const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url))
 const SOURCE_FILE = /\.(c|m)?[jt]sx?$/
 let sourcesRead: Record<string, string> | null = null
+/** Each file's first parsed tree, reused while its text is the same. Nothing here writes to a tree. */
+const treesKept = new Map<string, ts.SourceFile>()
 
 /** Whether the source walk reads a file at this path from the root: a source file outside test/ and node_modules. */
 function walkReads(rel: string): boolean {
@@ -845,6 +847,14 @@ function walkedSources(extra: Record<string, string>): Record<string, string> {
  *     commands to run; only the root README.md and CHANGELOG.md, prose that
  *     nothing runs, are skipped (docs/ and test/ stay out as before).
  *
+ * (l) A loader that can reach only Node's own modules is not one: the import
+ *     `import { createRequire } from 'node:module'`, exactly
+ *     `const require = createRequire(import.meta.url)`, and a call
+ *     `require('node:<name>')` with one plain string. The vault key codec
+ *     (vendored byte for byte) and its loopback transport read Node's crypto
+ *     and HTTP parser this way. Any other use of either name, a computed
+ *     specifier or a relative one included, is still a loader.
+ *
  * SCOPE (Data's ruling, lane stuckfix10, after the guard's third round of new
  * bypasses): this guard's job is to catch an honest mistake, such as a second
  * plain import of the store or a direct write of the held file (by its name,
@@ -927,7 +937,15 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
     if (text === null) return null
     let sf = parsed.get(rel)
     if (!sf) {
-      sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+      // The same text parses to the same tree, so one parse serves every
+      // mutant that leaves the file alone. Parsing all of them again for each
+      // mutant took 270 s on a Windows runner, the runner's whole limit.
+      const kept = treesKept.get(rel)
+      sf =
+        kept?.text === text
+          ? kept
+          : ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+      if (!kept) treesKept.set(rel, sf)
       parsed.set(rel, sf)
     }
     return sf
@@ -1127,7 +1145,7 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
           out.push(`${name}: names ${node.text}`)
         }
         // (f) A loader by name, called, read or passed (globalThis.eval too).
-        if (loads && LOADERS.has(node.text) && !isTypeOnlyName(node)) out.push(`${name}: names ${node.text}`)
+        if (loads && LOADERS.has(node.text) && !isTypeOnlyName(node) && !isBuiltinLoader(node)) out.push(`${name}: names ${node.text}`)
         // (i) A function's constructor is Function (or AsyncFunction): a loader by another name.
         // Reading only its .name or .prototype (answer-privacy.js and storage.js today) loads nothing.
         const p = node.parent
@@ -1183,6 +1201,39 @@ function isTypeOnlyName(node: ts.Identifier): boolean {
   return ts.isTypeReferenceNode(p) || ts.isExpressionWithTypeArguments(p) || ts.isQualifiedName(p)
 }
 
+/** Exactly `createRequire(import.meta.url)`, the initializer of `const require`. */
+function isOwnRequireInit(call: ts.Node): boolean {
+  if (!ts.isCallExpression(call) || !ts.isIdentifier(call.expression) || call.expression.text !== 'createRequire') return false
+  const [arg, ...rest] = call.arguments
+  const urlOfThisFile =
+    !!arg && rest.length === 0 && ts.isPropertyAccessExpression(arg) && arg.name.text === 'url' &&
+    ts.isMetaProperty(arg.expression) && arg.expression.keywordToken === ts.SyntaxKind.ImportKeyword &&
+    arg.expression.name.text === 'meta'
+  const decl = call.parent
+  return urlOfThisFile && ts.isVariableDeclaration(decl) && decl.initializer === call &&
+    ts.isIdentifier(decl.name) && decl.name.text === 'require' &&
+    ts.isVariableDeclarationList(decl.parent) && (decl.parent.flags & ts.NodeFlags.Const) !== 0
+}
+
+/** Rule (l): a createRequire or require use that can load only Node's own modules. */
+function isBuiltinLoader(node: ts.Identifier): boolean {
+  const p = node.parent
+  if (node.text === 'createRequire') {
+    if (ts.isImportSpecifier(p) && p.name === node && !p.propertyName && !p.isTypeOnly) {
+      const declaration = p.parent.parent.parent
+      return ts.isImportDeclaration(declaration) && ts.isStringLiteral(declaration.moduleSpecifier) &&
+        declaration.moduleSpecifier.text === 'node:module'
+    }
+    return ts.isCallExpression(p) && p.expression === node && isOwnRequireInit(p)
+  }
+  if (node.text === 'require') {
+    if (ts.isVariableDeclaration(p) && p.name === node) return !!p.initializer && isOwnRequireInit(p.initializer)
+    const [arg, ...rest] = ts.isCallExpression(p) && p.expression === node ? p.arguments : []
+    return !!arg && rest.length === 0 && ts.isStringLiteral(arg) && /^node:[a-z_]+(?:\/[a-z_]+)*$/.test(arg.text)
+  }
+  return false
+}
+
 test('F5 (stuckfix8): the held stop store is reached only by its one door, judged by the module', () => {
   const src = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
   const openLine = 'const heldLimitStore = openHeldLimitStore(heldLimitFilePath(homedir(), ASSISTANT_ID))\n'
@@ -1234,6 +1285,46 @@ test('stuckfix10 (f): a loader is refused on its own, by name, by a string key a
   assert.ok(judge("void (globalThis as any)['ev' + 'al']('1')\n").includes('server.ts: reaches eval by a string key'))
   assert.ok(judge("const loaderKey = 'Func' + 'tion'\nvoid (globalThis as any)[loaderKey]\n").includes('server.ts: reaches Function by a const key'))
   assert.deepEqual(judge('const typedOnly: Function | null = null\nvoid typedOnly\n'), [])
+})
+
+test('rule (l): a require of a node: builtin is not a loader, every other require still is', () => {
+  const src = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
+  const openLine = 'const heldLimitStore = openHeldLimitStore(heldLimitFilePath(homedir(), ASSISTANT_ID))\n'
+  const judge = (body: string): string[] =>
+    heldStoreModuleProblems({ ...walkedSources({}), 'server.ts': src.replace(openLine, openLine + body) })
+  const own = "import { createRequire } from 'node:module'\nconst require = createRequire(import.meta.url)\n"
+  // Two whole walks prove the rule is wired into the guard; each mutant below is judged on its own text, which is
+  // the same per identifier check (a whole walk per mutant would cost about 5 s each).
+  assert.deepEqual(judge(own + "void require('node:crypto')\nvoid require('node:_http_common')\n"), [])
+  assert.ok(judge(own + "void require('./lib/stuck-limit.js')\n").includes('server.ts: names require'))
+  const loaderNames = (body: string): string[] => {
+    const sf = ts.createSourceFile('server.ts', body, ts.ScriptTarget.Latest, true)
+    const names: string[] = []
+    const visit = (node: ts.Node): void => {
+      if (ts.isIdentifier(node) && ['require', 'createRequire'].includes(node.text) && !isTypeOnlyName(node) && !isBuiltinLoader(node)) {
+        names.push(`server.ts: names ${node.text}`)
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(sf)
+    return names
+  }
+  assert.deepEqual(loaderNames("void require('node:fs/promises')\n"), [])
+  for (const [body, problem] of [
+    [own + "void require('./lib/stuck-limit.js')\n", 'server.ts: names require'],
+    [own + "void require(['node:', 'fs'].join(''))\n", 'server.ts: names require'],
+    [own + "const builtin = 'node:fs'\nvoid require(builtin)\n", 'server.ts: names require'],
+    [own + "void require('node:fs', 'extra')\n", 'server.ts: names require'],
+    [own + "void require('fs')\n", 'server.ts: names require'],
+    [own + 'const load = require\n', 'server.ts: names require'],
+    ["import { createRequire } from 'node:module'\nconst load = createRequire(import.meta.url)\nvoid load('node:fs')\n", 'server.ts: names createRequire'],
+    ["import { createRequire } from 'node:module'\nlet require = createRequire(import.meta.url)\n", 'server.ts: names require'],
+    ["import { createRequire } from 'node:module'\nconst require = createRequire(new URL('./lib/', import.meta.url))\n", 'server.ts: names createRequire'],
+    ["import { createRequire as cr } from 'node:module'\nconst require = cr(import.meta.url)\n", 'server.ts: names createRequire'],
+    ["import { createRequire } from 'module-alias'\n", 'server.ts: names createRequire'],
+  ] as const) {
+    assert.ok(loaderNames(body).includes(problem), `${body.trim()}\n${loaderNames(body).join('\n')}`)
+  }
 })
 
 test('stuckfix10 (c): another lib file that names the file helpers is refused, with no store name in it', () => {

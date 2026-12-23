@@ -54,8 +54,6 @@ function recordingExec(outcomes: Record<string, { code: number; stderr?: string;
   const calls: Array<{ file: string; args: string[] }> = []
   const exec = async (file: string, args: readonly string[]) => {
     calls.push({ file, args: [...args] })
-    if (file === 'launchctl' && args[0] === 'print' && calls.some(c => c.args[0] === 'kickstart'))
-      return { code: 0, stdout: 'state = running\npid = 456\n', stderr: '', error: null, timedOut: false }
     const key = `${file} ${args[0] ?? ''}`.trim()
     const hit = outcomes[key] ?? outcomes[file] ?? { code: 0 }
     return { code: hit.code, stdout: hit.stdout ?? '', stderr: hit.stderr ?? '', error: null, timedOut: false }
@@ -133,7 +131,6 @@ test('darwin spec: launchd plist (KeepAlive, RunAtLoad, node + watcher run, logs
       '  <key>StandardErrorPath</key><string>/home/kc/.bgos-agent/watcher/logs/service.err.log</string>',
       '  <key>EnvironmentVariables</key>',
       '  <dict>',
-      '    <key>HOAI_HELPER_LOCK_PROTOCOL</key><string>1</string>',
       '    <key>PATH</key><string>/home/kc/.local/bin:/home/kc/.bun/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>',
       '    <key>HOME</key><string>/home/kc</string>',
       '    <key>USER</key><string>kc</string>',
@@ -197,13 +194,12 @@ test('linux spec: systemd --user unit (Restart=always, RestartSec=5, quoted Exec
       'StartLimitIntervalSec=0',
       '',
       '[Service]',
-      'Type=exec',
+      'Type=simple',
       'WorkingDirectory=/home/kc/.bgos-agent/watcher',
       'ExecStart="/usr/local/bin/node" "/home/kc/.bgos-agent/watcher/bin/hoai-watcher.mjs" run',
       'Restart=always',
       'RestartSec=5',
       'Environment=PATH=/home/kc/.local/bin:/home/kc/.bun/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
-      'Environment=HOAI_HELPER_LOCK_PROTOCOL=1',
       'Environment=HOME=/home/kc',
       'Environment=USER=kc',
       'Environment=LOGNAME=kc',
@@ -289,7 +285,7 @@ test('win32 spec: run-hidden.vbs plus a generated install-task.ps1 driven throug
       'Set shell = CreateObject("WScript.Shell")',
       'shell.CurrentDirectory = "C:\\Users\\kc\\.bgos-agent\\watcher"',
       'shell.Environment("Process")("USERPROFILE") = "C:\\Users\\kc"',
-      'shell.Run """C:\\Program Files\\nodejs\\node.exe"" ""C:\\Users\\kc\\.bgos-agent\\watcher\\bin\\hoai-watcher.mjs"" run", 0, True',
+      'shell.Run """C:\\Program Files\\nodejs\\node.exe"" ""C:\\Users\\kc\\.bgos-agent\\watcher\\bin\\hoai-watcher.mjs"" run", 0, False',
       '',
     ].join('\r\n'),
   )
@@ -305,9 +301,7 @@ test('win32 spec: run-hidden.vbs plus a generated install-task.ps1 driven throug
   // The stop action targets THIS bundle's node process by exact script path;
   // matching the bare file name killed any process that merely mentioned it.
   assert.ok(script.content.includes("$watcherScript = 'C:\\Users\\kc\\.bgos-agent\\watcher\\bin\\hoai-watcher.mjs'"), 'the exact script path is pinned')
-  assert.ok(script.content.includes('$proc.WaitForExit(15000)'))
-  assert.ok(script.content.includes('$instance.CommandLine -ine'))
-  assert.ok(script.content.includes('Stop-ScheduledTask -InputObject $task'))
+  assert.ok(script.content.includes('$_.Name -eq \"node.exe\" -and $_.ProcessId -ne $PID -and $_.CommandLine -like (\"*\" + $watcherScript + \"*\")'), 'stop matches node.exe by exact path, never itself')
   assert.ok(!script.content.includes('-match \"hoai-watcher.mjs\"'), 'never a bare file-name match')
   const ps = (action: string, ignoreFailure: boolean) => ({
     file: 'powershell.exe',
@@ -317,8 +311,8 @@ test('win32 spec: run-hidden.vbs plus a generated install-task.ps1 driven throug
   assert.deepEqual(spec.installCommands, [ps('install', false)])
   // Stop first (allowed to fail), then start: a re-install must not leave a
   // second watcher running under the old token.
-  assert.deepEqual(spec.startCommands, [ps('stop', false), ps('start', false)])
-  assert.deepEqual(spec.stopCommands, [ps('stop', false)])
+  assert.deepEqual(spec.startCommands, [ps('stop', true), ps('start', false)])
+  assert.deepEqual(spec.stopCommands, [ps('stop', true)])
   assert.deepEqual(spec.uninstallCommands, [ps('uninstall', true)])
   assert.deepEqual(spec.statusCommands, [ps('status', true)])
   // The record is read back through the same script, under this HOME's name and under the OLD one;
@@ -329,7 +323,7 @@ test('win32 spec: run-hidden.vbs plus a generated install-task.ps1 driven throug
     runValue: 'HOAIWatcher',
     probeCommand: ps('probe-legacy', true),
     retire: { task: ps('retire-legacy-task', false), run: ps('retire-legacy-run', false) },
-    restoreCommands: [{ ...ps('start', false), args: [...ps('start', false).args, '-Legacy'] }],
+    restoreCommands: [],
     files: [],
   })
   assert.ok(script.content.includes(`$name = 'HOAI Watcher home-${WIN_ID}'`))
@@ -389,7 +383,7 @@ test('win32 spec (the agent task F7 twin): a non-ASCII profile is written as pur
   const vbs = spec.files[0]!.content.split('\r\n')
   const cd = vbs.find((l) => l.startsWith('shell.CurrentDirectory = '))!
   assert.equal(evalVbs(cd.slice('shell.CurrentDirectory = '.length)), bundleDir)
-  const run = /^shell\.Run (.*), 0, True$/.exec(vbs.find((l) => l.startsWith('shell.Run '))!)![1]!
+  const run = /^shell\.Run (.*), 0, False$/.exec(vbs.find((l) => l.startsWith('shell.Run '))!)![1]!
   assert.equal(evalVbs(run), `"${nodePath}" "${bundleDir}\\bin\\hoai-watcher.mjs" run`)
   const ps1 = spec.files[1]!.content.split('\r\n')
   const decl = (name: string) => ps1.find((l) => l.startsWith(`$${name} = `))!.slice(`$${name} = `.length)
@@ -445,14 +439,9 @@ test('installWatcherService (darwin): mkdirs logs, reads back both names (print)
     [
       `launchctl print gui/501/${label}`,
       'launchctl print gui/501/ai.bgos.watcher',
-      'launchctl list',
-      'dscl /Search -list /Users UniqueID',
-      'dscl /Search -list /Users NFSHomeDirectory',
       `launchctl bootout gui/501/${label}`,
       `launchctl bootstrap gui/501 /home/kc/Library/LaunchAgents/${label}.plist`,
       `launchctl kickstart -k gui/501/${label}`,
-      `launchctl print gui/501/${label}`,
-      `launchctl print gui/501/${label}`,
     ],
   )
   assert.deepEqual(
@@ -460,14 +449,9 @@ test('installWatcherService (darwin): mkdirs logs, reads back both names (print)
     [
       ['print', 113, true],
       ['print', 113, true],
-      ['list', 0, false],
-      ['/Search', 0, false],
-      ['/Search', 0, false],
       ['bootout', 3, true],
       ['bootstrap', 0, false],
       ['kickstart', 0, false],
-      ['print', 0, false],
-      ['print', 0, false],
     ],
   )
 })
@@ -483,7 +467,6 @@ test('installWatcherService (darwin): a bootstrap that loses the race with the a
   let bootstraps = 0
   const exec = async (file: string, args: readonly string[]) => {
     calls.push(`${file} ${args[0]}`)
-    if (args[0] === 'print' && bootstraps >= 3) return { code: 0, stdout: 'state = running\npid = 456\n', stderr: '', error: null, timedOut: false }
     if (args[0] === 'print') return { ...NOT_LOADED, stdout: '', error: null, timedOut: false }
     if (args[0] === 'bootstrap') {
       bootstraps += 1
@@ -494,8 +477,8 @@ test('installWatcherService (darwin): a bootstrap that loses the race with the a
   const slept: number[] = []
   const result = await installWatcherService(spec, { exec, fs, sleep: async (ms: number) => { slept.push(ms) } })
   assert.equal(result.ok, true, result.message)
-  assert.deepEqual(calls, ['launchctl print', 'launchctl print', 'launchctl list', 'dscl /Search', 'dscl /Search', 'launchctl bootout', 'launchctl bootstrap', 'launchctl bootstrap', 'launchctl bootstrap', 'launchctl kickstart', 'launchctl print', 'launchctl print'])
-  assert.deepEqual(slept, [500, 500, 100])
+  assert.deepEqual(calls, ['launchctl print', 'launchctl print', 'launchctl bootout', 'launchctl bootstrap', 'launchctl bootstrap', 'launchctl bootstrap', 'launchctl kickstart'])
+  assert.deepEqual(slept, [500, 500])
   assert.deepEqual(result.ran.filter((r) => r.args[0] === 'bootstrap').map((r) => r.code), [5, 5, 0])
 })
 
@@ -550,9 +533,6 @@ test('installWatcherService (linux): a failing START command is reported by name
     [
       `systemctl ${show} ${unit}`,
       `systemctl ${show} bgos-watcher`,
-      'systemctl --user list-unit-files --no-legend --no-pager bgos-watcher*.service',
-      'systemctl list-units --no-legend --no-pager --plain user@*.service',
-      'getent passwd',
       'systemctl --user daemon-reload',
       `systemctl --user enable --now ${unit}`,
       'loginctl enable-linger kc',
@@ -560,7 +540,7 @@ test('installWatcherService (linux): a failing START command is reported by name
     ],
   )
   // The best-effort linger failure was recorded as ignored, not fatal.
-  assert.deepEqual(result.ran.find((r) => r.args[0] === 'enable-linger'), { file: 'loginctl', args: ['enable-linger', 'kc'], code: 1, ignored: true })
+  assert.deepEqual(result.ran.find((r) => r.file === 'loginctl'), { file: 'loginctl', args: ['enable-linger', 'kc'], code: 1, ignored: true })
 })
 
 /** A task-script exec keyed on `-Action <action>`: probes say nothing is registered, `fail` names the actions that fail. */
@@ -571,7 +551,7 @@ function taskScriptExec(fail: Record<string, { code: number; stdout?: string }> 
     actions.push(action)
     const hit = fail[action]
     if (hit) return { code: hit.code, stdout: hit.stdout ?? '', stderr: '', error: null, timedOut: false }
-    const stdout = ['probe', 'probe-legacy'].includes(action) ? 'task absent\r\nrun absent\r\n' : ''
+    const stdout = action.startsWith('probe') ? 'task absent\r\nrun absent\r\n' : ''
     return { code: 0, stdout, stderr: '', error: null, timedOut: false }
   }
   return { actions, exec }
@@ -584,13 +564,13 @@ test('installWatcherService (win32): writes the vbs + task script, reads back bo
   const result = await installWatcherService(spec, { exec: refused.exec, fs })
   assert.equal(result.ok, false)
   assert.match(result.message, /-Action install failed \(rc 1\): run key refused: Access is denied\./)
-  assert.deepEqual(refused.actions, ['probe', 'probe-legacy', 'probe-others', 'install'])
+  assert.deepEqual(refused.actions, ['probe', 'probe-legacy', 'install'])
   assert.equal(fs.files.get('C:\\Users\\kc\\.bgos-agent\\watcher\\run-hidden.vbs'), spec.files[0]!.content)
   assert.equal(fs.files.get('C:\\Users\\kc\\.bgos-agent\\watcher\\install-task.ps1'), spec.files[1]!.content)
   const fine = taskScriptExec()
   const ok = await installWatcherService(spec, { exec: fine.exec, fs })
   assert.equal(ok.ok, true, ok.message)
-  assert.deepEqual(fine.actions, ['probe', 'probe-legacy', 'probe-others', 'install', 'stop', 'start'])
+  assert.deepEqual(fine.actions, ['probe', 'probe-legacy', 'install', 'stop', 'start'])
 })
 
 test('installWatcherService: a spawn failure (command not found) is reported, never thrown; with no readable record nothing is installed', async () => {
@@ -619,7 +599,7 @@ test('installWatcherService: a file write failure is reported before any command
   const result = await installWatcherService(spec, { exec, fs })
   assert.equal(result.ok, false)
   assert.match(result.message, /write .*bgos-watcher-home-[0-9a-f]{8}\.service failed: EACCES/)
-  assert.deepEqual(calls.map((c) => c.args[1] ?? c.args[0]), ['show', 'show', 'list-unit-files', '--no-legend', 'passwd'])
+  assert.deepEqual(calls.map((c) => c.args[1]), ['show', 'show'])
 })
 
 // -- uninstallWatcherService ------------------------------------------------------------------
@@ -730,32 +710,4 @@ test('the watcher unit carries the PATH of its own OS: the launchd plist keeps H
   const line = linux.split('\n').find((l) => l.startsWith('Environment=PATH='))!
   assert.ok(line, 'the systemd unit sets PATH')
   assert.doesNotMatch(line, /\/opt\/homebrew\/bin/)
-})
-
-test('Reinstall waits for the registered launchd job to disappear before bootstrap', async () => {
-  const spec = watcherServiceSpec({ platform: 'darwin', ...POSIX })
-  let unloading = false, remaining = 2, starts = 0
-  const exec = async (_file: string, args: readonly string[]) => {
-    if (args[0] === 'print') {
-      const present = args[1]?.endsWith(spec.label) && (starts > 0 || !unloading || remaining-- > 0)
-      return { code: present ? 0 : 113, stdout: present ? 'state = running\npid = ' + (123 + starts) + '\npath = ' + spec.files[0]!.path : '' }
-    }
-    if (args[0] === 'bootout') unloading = true
-    if (args[0] === 'bootstrap') {
-      starts++
-      assert.ok(unloading && remaining < 0, 'new service started before the old job exited')
-    }
-    return { code: 0, stdout: '' }
-  }
-  const result = await installWatcherService(spec, { fs: memoryFs({ [spec.files[0]!.path]: spec.files[0]!.content }), exec: exec as any, sleep: async () => {} })
-  assert.ok(result.ok, result.message)
-  assert.equal(starts, 1)
-})
-
-test('A Windows task stop failure prevents replacement dispatch', async () => {
-  const spec = watcherServiceSpec({ platform: 'win32', ...WIN })
-  const host = taskScriptExec({ stop: { code: 1, stdout: 'still running' } })
-  const result = await installWatcherService(spec, { fs: memoryFs(), exec: host.exec })
-  assert.equal(result.ok, false)
-  assert.equal(host.actions.includes('start'), false)
 })

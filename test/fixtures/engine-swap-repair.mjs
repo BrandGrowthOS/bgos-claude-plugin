@@ -4,7 +4,6 @@ import { renameSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { lockEngineSwap } from '../../lib/engine-swap-files.mjs'
 import { nodeExec, nodeFs, watcherHome } from '../../lib/watcher-bundle.mjs'
-import { trySupervisorLock } from '../../bin/hoai-watcher.mjs'
 import { buildRpcClient } from '../../lib/watcher-core.mjs'
 import { keepAliveStatePath, runKeepAliveSweep } from '../../lib/watcher-keepalive.mjs'
 
@@ -70,7 +69,6 @@ try {
     pidAlive: pid => { try { process.kill(pid, 0); return true } catch { return false } },
     swapClient: token => buildRpcClient({ backendUrl: url, token, fetch }),
     fetchKeepAlive: async () => ({ ok: true, status: 200, json: { enabled: true, assistantIds: [config.id] } }),
-    trySupervisorLock: () => trySupervisorLock(join(home, 'machine.lock')),
     exec: (file, args) => {
       if (fault === 'missing-executable' && args.includes('--always-on')) return nodeExec()(join(home, 'absent-installer'), [])
       return execute(file, args)

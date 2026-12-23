@@ -6,19 +6,16 @@
  *
  * The window and process layer is always the fake one (test/helpers/fake-window-host.ts): when a
  * self refresh does not end the loop it goes on to the windows pass, which on win32 lists every
- * process and closes every HOAI viewer it lists while Show agent windows is off. Every exec other
+ * process and can close verified viewers while Show agent windows is off. Every exec other
  * than the staged bundle probe, and every kill, is answered by the fake; the sentinel (first
  * import) refuses anything that still reaches the real layer (board row afa70b0c).
  */
 
 import './real-os-sentinel.ts'
 
-import { refreshManager } from './watcher-refresh-manager.ts'
-import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 
 import { runWatcher } from '../../lib/watcher-core.mjs'
-import { trySupervisorLock } from '../../bin/hoai-watcher.mjs'
 import { WATCHER_BUNDLE_FILES, installWatcherBundle, nodeExec, nodeFs } from '../../lib/watcher-bundle.mjs'
 import { observeMarketplaceInstall } from '../../lib/plugin-cli.mjs'
 import { fakeWindowHost, type FakeWindowHost } from './fake-window-host.ts'
@@ -110,12 +107,26 @@ export function fakeBackend(opts: { frames?: any[]; jobs?: Record<string, any> }
 export function watcherRun(
   L: Layout,
   fs: MemoryFs,
-  opts: { now?: number; probeCode?: number; backend?: ReturnType<typeof fakeBackend>; modules?: Record<string, unknown>; spawnPid?: number | null; host?: FakeWindowHost } = {},
+  opts: {
+    now?: number
+    probeCode?: number
+    backend?: ReturnType<typeof fakeBackend>
+    modules?: Record<string, unknown>
+    spawnPid?: number | null
+    host?: FakeWindowHost
+    /** The keep-alive sweep's answer (default: switch off, Show agent windows off). */
+    keepAliveSweep?: () => Promise<Record<string, unknown>>
+    /** The loop's windows pass (default: the real one). */
+    windowsPass?: (ctx: any) => Promise<any>
+    viewerDir?: string
+  } = {},
 ) {
   let nowMs = opts.now ?? T0
   const host = opts.host ?? fakeWindowHost()
   const execs: Array<{ file: string; args: string[] }> = []
   const spawns: Array<{ file: string; args: string[] }> = []
+  /** The options of each spawn, in the order of `spawns` (the working folder above all). */
+  const spawnOptions: any[] = []
   const logs: string[] = []
   const backend = opts.backend ?? fakeBackend()
   const deps = {
@@ -124,16 +135,17 @@ export function watcherRun(
     platform: L.platform,
     fetch: backend.fetch,
     fs,
-    exec: refreshManager(L.home, fs, L.platform, L.node, async (file, args, execOpts) => {
+    exec: async (file: string, args: readonly string[], execOpts?: unknown) => {
       execs.push({ file, args: [...args] })
       const probe = args[args.length - 1] === 'help'
       if (probe) return { code: opts.probeCode ?? 0, stdout: '', stderr: '', error: null, timedOut: false }
       // Anything else (the windows pass's process listing above all) is the fake layer's.
       return host.exec(file, args, execOpts)
-    }),
+    },
     kill: host.kill,
-    spawnDetached: (file: string, args: readonly string[]) => {
+    spawnDetached: (file: string, args: readonly string[], spawnOpts?: unknown) => {
       spawns.push({ file, args: [...args] })
+      spawnOptions.push(spawnOpts)
       return { pid: opts.spawnPid === undefined ? 4343 : opts.spawnPid }
     },
     now: () => nowMs,
@@ -149,7 +161,9 @@ export function watcherRun(
     hasTmux: false,
     hasScript: false,
     echo: (line: string) => logs.push(line),
-    keepAliveSweep: async () => ({ enabled: false, agents: [] }),
+    keepAliveSweep: opts.keepAliveSweep ?? (async () => ({ enabled: false, agents: [] })),
+    viewerDir: opts.viewerDir ?? at(L, watcherDir(L), 'bin'),
+    ...(opts.windowsPass ? { windowsPass: opts.windowsPass } : {}),
     modules: {
       planMachine: () => ({ verdict: 'nothing_to_do', targetVersion: null, steps: [] }),
       executePlan: async () => {
@@ -166,6 +180,7 @@ export function watcherRun(
     run: () => runWatcher(deps as any),
     execs,
     spawns,
+    spawnOptions,
     logs,
     backend,
     host,
@@ -200,23 +215,21 @@ export async function realFilesRun(repo: string, base: string, opts: { platform?
   const realExec = nodeExec()
   // Linux is told it is darwin here: the cgroup guard would read this test runner's own cgroup.
   const platform = opts.platform ?? (process.platform === 'win32' ? 'win32' : 'darwin')
-  Object.assign(fs, { lockEngineSwap: (key: string) =>
-    trySupervisorLock(join(base, createHash('sha256').update(key).digest('hex') + '.lock')) })
+  const stagedProbe = join(live, 'next', 'bin', 'hoai-watcher.mjs')
   const code = await runWatcher({
     home,
-    trySupervisorLock: () => trySupervisorLock(join(base, 'machine.lock')),
     env: { USER: 'kc' },
     platform,
     fetch: fakeBackend().fetch as any,
     fs,
-    exec: refreshManager(home, fs as unknown as MemoryFs, platform, process.execPath, async (file, args, execOpts) => {
+    exec: async (file: string, args: readonly string[], execOpts?: any) => {
       execs.push([file, ...args])
-      if (file === process.execPath && args.length === 2 && args[0]?.startsWith(live + '/') && args[0]?.endsWith('/bin/hoai-watcher.mjs') && args[1] === 'help') {
+      if (file === process.execPath && args.length === 2 && args[0] === stagedProbe && args[1] === 'help') {
         if (opts.probe === 'fails') return { code: 1, stdout: '', stderr: 'the staged bundle does not load (this test)', error: null, timedOut: false }
         return realExec(file, args, execOpts)
       }
       return host.exec(file, args, execOpts)
-    }),
+    },
     kill: host.kill,
     spawnDetached: (file: string) => {
       spawns.push(file)

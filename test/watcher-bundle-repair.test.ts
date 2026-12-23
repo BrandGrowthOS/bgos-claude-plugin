@@ -119,7 +119,7 @@ function sandbox(pluginRoot = REPO) {
 
 function runEntry(bundle: string, home: string, args: string[], extraEnv: Record<string, string> = {}) {
   const started = Date.now()
-  const result = spawnSync(process.execPath, [join(import.meta.dirname, 'fixtures/watcher-repair-entry.mjs'), join(bundle, 'bin', 'hoai-watcher.mjs'), ...args], {
+  const result = spawnSync(process.execPath, [join(bundle, 'bin', 'hoai-watcher.mjs'), ...args], {
     cwd: home,
     // A minimal env: the temp HOME is the only home the entry can see.
     env: { PATH: process.env.PATH ?? '', HOME: home, USERPROFILE: home, USER: 'hoai-test-user', USERNAME: 'hoai-test-user', ...extraEnv },

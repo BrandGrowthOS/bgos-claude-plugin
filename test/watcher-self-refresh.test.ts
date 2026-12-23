@@ -15,7 +15,7 @@
  *
  * The window and process layer is always a fake (test/helpers/fake-window-host.ts, through the
  * harness): a refresh that does not end the loop goes on to the windows pass, which on win32 lists
- * every process and closes every HOAI viewer it lists while Show agent windows is off. The sentinel,
+ * the process table and may close verified viewers when Show agent windows is off. The sentinel,
  * imported first, refuses any real listing, signal or launch that still gets through, so this file
  * is safe to run on the owner's own computer (board row afa70b0c, test/watcher-real-os.guard.test.ts).
  *
@@ -31,10 +31,13 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { refreshManager } from './helpers/watcher-refresh-manager.ts'
 import { EXIT_SELF_REFRESH, refreshWatcherIfStale } from '../lib/watcher-core.mjs'
+import { viewerMemoryForState } from '../lib/agent-windows-plan.mjs'
+import { runWindowsPass } from '../lib/agent-windows.mjs'
+import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { SWAPPABLE_ENTRIES, WATCHER_BUNDLE_FILES, installWatcherBundle, readBundleManifest, watcherImportClosure } from '../lib/watcher-bundle.mjs'
 import { memoryFs } from './helpers/memory-fs.ts'
+import { fakeWindowHost, viewerProcess } from './helpers/fake-window-host.ts'
 import {
   MACHINE_ID,
   MINUTE,
@@ -64,19 +67,8 @@ import {
 test('a watcher whose manifest names an old versioned cache folder reaches the newer install with no job (posix and win32)', async () => {
   for (const L of [POSIX, WINDOWS]) {
     const { fs, newRoot } = await staleMachine(L)
-    // A recovery scan takes this same lock before reclaiming an unpublished stage.
-    const mkdir = fs.mkdir
-    let stageLocked = false
-    fs.mkdir = (path) => {
-      mkdir(path)
-      if (L.platform !== 'win32' && /\/\.install-[a-f0-9-]{36}$/.test(path)) {
-        const release = fs.lockEngineSwap('watcher-install')
-        stageLocked = !release
-        release?.()
-      }
-    }
-    const w = watcherRun(L, fs)
     const before = new Map(fs.files)
+    const w = watcherRun(L, fs)
     const code = await w.run()
 
     assert.equal(fs.readFile(liveEntry(L)), '// bin/hoai-watcher.mjs 0.63.2\n', `${L.name}: the live bundle is the installed plugin's`)
@@ -84,16 +76,11 @@ test('a watcher whose manifest names an old versioned cache folder reaches the n
     assert.equal(manifest.version, '0.63.2', L.name)
     assert.equal(manifest.pluginRoot, newRoot, L.name)
     // The same staged swap as a job: the staged copy was probed under the service's node first.
-    const probes = probesOf(w.execs)
-    assert.equal(probes.length, 1)
-    assert.equal(probes[0]!.file, L.node)
-    if (L.platform === 'win32') assert.equal(probes[0]!.args[0], stagedEntry(L))
-    else assert.match(probes[0]!.args[0]!, /\/\.install-[a-f0-9-]+\/bin\/hoai-watcher\.mjs$/)
+    assert.deepEqual(probesOf(w.execs), [{ file: L.node, args: [stagedEntry(L), 'help'] }], L.name)
     if (L.platform === 'win32') {
       assert.equal(code, 0, L.name)
       assert.deepEqual(w.spawns, [{ file: 'wscript.exe', args: ['//B', at(L, watcherDir(L), 'run-hidden.vbs')] }], L.name)
     } else {
-      assert.ok(stageLocked, 'recovery must wait while a refresh stages its files')
       assert.equal(code, EXIT_SELF_REFRESH, L.name)
       assert.deepEqual(w.spawns, [], L.name)
     }
@@ -224,7 +211,7 @@ test("a swap keeps the agents' Claude config dir in the manifest (the service en
   const custom = '/srv/claude-kc'
   const { fs, newRoot } = await staleMachine(L, { claudeConfigDir: custom })
   const exec = async () => ({ code: 0, stdout: '', stderr: '', error: null, timedOut: false })
-  const out = await refreshWatcherIfStale({ home: L.home, fs, now: () => T0, manifest: readBundleManifest(L.home, fs), pluginRoot: newRoot, platform: L.platform, uid: 501, exec: refreshManager(L.home, fs, L.platform, L.node, exec), nodePath: L.node })
+  const out = await refreshWatcherIfStale({ home: L.home, fs, now: () => T0, manifest: readBundleManifest(L.home, fs), pluginRoot: newRoot, exec, nodePath: L.node })
   assert.equal(out.ok, true)
   assert.equal(readBundleManifest(L.home, fs)!.version, '0.63.2')
   assert.equal(readBundleManifest(L.home, fs)!.claudeConfigDir, custom)
@@ -378,6 +365,201 @@ test('win32: when the successor did not start, this watcher stays up instead of 
   assert.equal(stateOf(WINDOWS, fs).bundleRefresh?.ok, false)
 })
 
+// Exercise both the swap and the following windows pass with an in-memory process table.
+const VIEWER_PID = 43
+const OTHER_PID = 44
+const VIEWER_STARTED = T0 - MINUTE
+
+async function heldBinMachine(holders: number[]) {
+  const { fs } = await staleMachine(WINDOWS)
+  const host = fakeWindowHost({
+    processes: [{ pid: OTHER_PID, ppid: 4, command: 'other', startedAtMs: VIEWER_STARTED }],
+  })
+  const { windowsPass } = showingWindows({ fs, host })
+  const opened = await windowsPass({
+    platform: 'win32', home: WINDOWS.home, env: {}, fs, show: true, now: () => T0, exec: host.exec,
+    spawnDetached: (_file: string, args: string[]) => {
+      const viewer = viewerProcess({ pid: VIEWER_PID, assistantId: '1', consolePid: 42, startedAtMs: VIEWER_STARTED })
+      viewer.ppid = 45
+      viewer.command = viewer.command.replace('-ExecutionPolicy Bypass', '-NonInteractive -ExecutionPolicy Bypass -STA')
+      viewer.command += ' ' + args.slice(6).join(' ')
+      host.processes.set(VIEWER_PID, viewer)
+      return { pid: viewer.ppid }
+    },
+  })
+  // Refresh before the next normal scan. The child must still prove its launch.
+  fs.writeFile(at(WINDOWS, watcherDir(WINDOWS), 'state.json'), JSON.stringify({ viewers: viewerMemoryForState(opened.memory) }))
+  const bin = at(WINDOWS, watcherDir(WINDOWS), 'bin')
+  let binMoves = 0
+  const rename = fs.rename
+  fs.rename = (from: string, to: string) => {
+    if (from === bin) {
+      binMoves++
+      const holder = holders.find((pid) => host.processes.has(pid))
+      if (holder) throw Object.assign(new Error(`EBUSY: resource busy or locked, rename '${from}' -> '${to}'`), { code: 'EBUSY' })
+    }
+    rename(from, to)
+  }
+  return { fs, host, get binMoves() { return binMoves } }
+}
+
+test('Windows closes the verified viewer by PID before moving bin', async () => {
+  const m = await heldBinMachine([VIEWER_PID])
+  const w = watcherRun(WINDOWS, m.fs, { host: m.host })
+  assert.equal(await w.run(), 0, 'swapped, successor spawned')
+  assert.equal(m.fs.readFile(liveEntry(WINDOWS)), '// bin/hoai-watcher.mjs 0.63.2\n')
+  assert.deepEqual(m.host.kills, [{ pid: VIEWER_PID, signal: 'SIGTERM' }], 'only the viewer, by pid')
+  assert.equal(m.host.processes.has(OTHER_PID), true, 'the other process runs on')
+  assert.deepEqual(m.host.refused, [], 'no kill by name, nothing else run')
+  assert.equal(stateOf(WINDOWS, m.fs).bundleRefresh?.ok, true)
+  // The successor reads state.json: the closed viewer is not one the owner closed, so it reopens it.
+  const viewers = stateOf(WINDOWS, m.fs).viewers
+  assert.equal(viewers.opened['1'], undefined)
+  assert.equal(viewers.closed['1'], undefined)
+  assert.equal(viewers.lastOpenAt['1'], undefined)
+})
+
+test('a swap uses the same viewer folder spelling as the pass', async () => {
+  const m = await heldBinMachine([VIEWER_PID])
+  const viewerDir = 'E:\\BUNDLE~1\\bin'
+  const viewer = m.host.processes.get(VIEWER_PID)!
+  viewer.command = viewer.command.replace(at(WINDOWS, watcherDir(WINDOWS), 'bin'), viewerDir)
+  const w = watcherRun(WINDOWS, m.fs, { host: m.host, viewerDir })
+  await w.run()
+  assert.deepEqual(m.host.kills, [{ pid: VIEWER_PID, signal: 'SIGTERM' }])
+  assert.equal(stateOf(WINDOWS, m.fs).bundleRefresh.ok, true)
+})
+
+const olderWindowCode = 'watcher_refresh_failed:older_window_open'
+
+function olderWindow(fs: ReturnType<typeof memoryFs>) {
+  const bin = at(WINDOWS, watcherDir(WINDOWS), 'bin')
+  const older = viewerProcess({ pid: VIEWER_PID, assistantId: '1', consolePid: 42 })
+  older.command = older.command.replace('-ExecutionPolicy Bypass', '-NonInteractive -ExecutionPolicy Bypass -STA')
+  const host = fakeWindowHost({ processes: [older] })
+  const workingFolders = new Map([[older.pid, bin]])
+  const rename = fs.rename
+  let moves = 0
+  fs.rename = (from: string, to: string) => {
+    if (from === bin) {
+      moves++
+      if (host.processes.has(older.pid) && workingFolders.get(older.pid) === from) {
+        throw Object.assign(new Error('EBUSY: directory is in use'), { code: 'EBUSY' })
+      }
+    }
+    rename(from, to)
+  }
+  return { host, older, get moves() { return moves } }
+}
+
+test('the hourly refresh reports the older window code and succeeds after the owner closes it', async () => {
+  const { fs } = await staleMachine(WINDOWS)
+  const held = olderWindow(fs)
+  const { host, older } = held
+  const first = watcherRun(WINDOWS, fs, { host })
+  await first.run()
+  assert.equal(held.moves, 4)
+  assert.equal(stateOf(WINDOWS, fs).bundleRefresh.ok, false)
+  assert.equal(fs.readFile(liveEntry(WINDOWS)), '// bin/hoai-watcher.mjs 0.61.1\n')
+  assert.deepEqual(host.kills, [])
+  assert.equal(host.processes.has(older.pid), true)
+  assert.deepEqual(stateOf(WINDOWS, fs).viewers.viewerLaunches ?? [], [])
+
+  const waiting = watcherRun(WINDOWS, fs, { host, now: T0 + 30 * MINUTE })
+  await waiting.run()
+  assert.equal(held.moves, 4)
+  assert.deepEqual(host.kills, [])
+  host.processes.delete(older.pid) // The owner closes the old window.
+  const retry = watcherRun(WINDOWS, fs, { host, now: T0 + 61 * MINUTE })
+  await retry.run()
+  assert.equal(held.moves, 5)
+  assert.equal(stateOf(WINDOWS, fs).bundleRefresh.ok, true)
+  assert.equal(fs.readFile(liveEntry(WINDOWS)), '// bin/hoai-watcher.mjs 0.63.2\n')
+  assert.deepEqual(host.kills, [])
+  assert.equal(waiting.backend.beats()[0].env.watcherHealth.bundle.lastRefresh.outcome, olderWindowCode)
+})
+
+test('the update step reports the older window code under the known refresh failure prefix', async () => {
+  const { fs } = await staleMachine(WINDOWS)
+  const { host } = olderWindow(fs)
+  // Keep the automatic attempt on cooldown so only the requested update runs.
+  fs.writeFile(at(WINDOWS, watcherDir(WINDOWS), 'state.json'), JSON.stringify({ bundleRefresh: { ok: false, at: new Date(T0).toISOString() } }))
+  const backend = fakeBackend({ frames: [{ rpcId: 'update', op: 'reconcile' }], jobs: { update: { op: 'update', intent: 'update', targets: [] } } })
+  await watcherRun(WINDOWS, fs, { host, backend }).run()
+  const progress = backend.calls.filter((call) => call.path.endsWith('/progress')).at(-1)?.body
+  assert.equal(progress?.state, 'done')
+  const refresh = progress.steps.find((step: { kind: string }) => step.kind === 'refresh_watcher')
+  assert.equal(refresh?.state, 'skipped')
+  assert.equal(refresh?.message, olderWindowCode)
+  assert.deepEqual(host.kills, [])
+})
+
+test('Windows leaves an unrelated holder running and respects the hourly backoff', async () => {
+  const m = await heldBinMachine([VIEWER_PID, OTHER_PID])
+  const w = watcherRun(WINDOWS, m.fs, { host: m.host })
+  assert.equal(await w.run(), 0)
+  assert.equal(m.fs.readFile(liveEntry(WINDOWS)), '// bin/hoai-watcher.mjs 0.61.1\n', 'the live bundle is intact')
+  assert.equal(m.binMoves, 4, 'one try and three retries')
+  assert.equal(m.host.processes.has(OTHER_PID), true)
+  assert.equal(m.host.kills.some((k) => k.pid === OTHER_PID), false, 'the other process is never signalled')
+  const state = stateOf(WINDOWS, m.fs)
+  assert.equal(state.bundleRefresh?.ok, false)
+  assert.match(state.bundleRefresh?.outcome ?? '', /^watcher_refresh_failed:swap_failed: EBUSY/)
+  assert.deepEqual(w.spawns, [], 'no successor')
+  // Half an hour later the same target is still on cooldown.
+  const later = watcherRun(WINDOWS, m.fs, { host: m.host, now: T0 + 30 * MINUTE })
+  await later.run()
+  assert.equal(m.binMoves, 4)
+})
+
+/** Give the real windows pass one running launcher with its window switched on. */
+function showingWindows(m: { fs: any; host: ReturnType<typeof fakeWindowHost> }) {
+  const CONSOLE_PID = 42
+  m.host.processes.set(CONSOLE_PID, { pid: CONSOLE_PID, ppid: 4, command: 'node', startedAtMs: VIEWER_STARTED - MINUTE })
+  const stateDir = at(WINDOWS, WINDOWS.home, '.bgos-agent', '1')
+  m.fs.writeFile(at(WINDOWS, stateDir, 'supervisor.json'), supervisorFileBody(CONSOLE_PID, new Date(VIEWER_STARTED - MINUTE).toISOString()))
+  const row = { assistantId: '1', cwd: at(WINDOWS, WINDOWS.home, 'hoai-agents', 'sample'), stateDir, launcherLive: true, supervisor: 'launcher-live', keepalive: null }
+  return {
+    keepAliveSweep: async () => ({ enabled: false, agents: [], showAgentWindows: true }),
+    windowsPass: (ctx: any) => runWindowsPass({ ...ctx, listAgents: () => [row], viewerDir: at(WINDOWS, watcherDir(WINDOWS), 'bin') }),
+  }
+}
+
+test('the same Helper reopens its viewer from home after a failed swap', async () => {
+  // The viewer is closed for the swap, but a process the watcher did not start still holds bin.
+  const m = await heldBinMachine([VIEWER_PID, OTHER_PID])
+  const w = watcherRun(WINDOWS, m.fs, { host: m.host, ...showingWindows(m) })
+  assert.equal(await w.run(), 0)
+  assert.equal(stateOf(WINDOWS, m.fs).bundleRefresh?.ok, false, 'the swap failed')
+  assert.equal(m.fs.readFile(liveEntry(WINDOWS)), '// bin/hoai-watcher.mjs 0.61.1\n')
+  assert.deepEqual(m.host.kills, [{ pid: VIEWER_PID, signal: 'SIGTERM' }], 'the viewer was closed for the swap, by pid, and nothing else')
+  // No successor: this watcher's next windows pass opens the viewer again, never from inside the bundle.
+  const reopened = w.spawns.map((s, i) => ({ ...s, cwd: w.spawnOptions[i]?.cwd }))
+  assert.equal(reopened.length, 1, JSON.stringify(reopened))
+  assert.equal(reopened[0]!.file, 'wscript.exe')
+  assert.deepEqual(reopened[0]!.args.slice(2, 6), ['-ConsolePid', '42', '-AssistantId', '1'])
+  assert.equal(reopened[0]!.cwd, WINDOWS.home, 'reopened from the home folder')
+  assert.equal(stateOf(WINDOWS, m.fs).viewers.opened['1'], 'pid:42', 'remembered as open again')
+
+  // A viewer the owner already closed stays closed through the same failure.
+  const owner = await heldBinMachine([OTHER_PID])
+  owner.host.processes.delete(VIEWER_PID)
+  const o = watcherRun(WINDOWS, owner.fs, { host: owner.host, ...showingWindows(owner) })
+  assert.equal(await o.run(), 0)
+  assert.equal(stateOf(WINDOWS, owner.fs).bundleRefresh?.ok, false)
+  assert.deepEqual(o.spawns, [], 'a viewer the owner closed stays closed')
+})
+
+test('a failed staging probe leaves the verified viewer running', async () => {
+  const m = await heldBinMachine([VIEWER_PID])
+  const w = watcherRun(WINDOWS, m.fs, { host: m.host, probeCode: 1, ...showingWindows(m) })
+  assert.equal(await w.run(), 0)
+  assert.equal(m.binMoves, 0)
+  assert.deepEqual(m.host.kills, [])
+  assert.ok(m.host.processes.has(VIEWER_PID))
+  assert.deepEqual(w.spawns, [])
+})
+
 test('an install the watcher cannot read as current is reported by reason: plugin not installed, install folder gone', async () => {
   const notInstalled = await staleMachine(POSIX)
   notInstalled.fs.writeFile(at(POSIX, configDir(POSIX), 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: {} }))
@@ -412,10 +594,7 @@ test('the real bundle of this checkout is staged, passes the real probe under th
   try {
     const { code, platform, live, execs, spawns, host } = await realFilesRun(repo, base)
     assert.equal(code, platform === 'win32' ? 0 : EXIT_SELF_REFRESH)
-    assert.equal(execs.length, 1)
-    assert.equal(execs[0]![0], process.execPath)
-    assert.equal(execs[0]![2], 'help')
-    assert.ok(execs[0]![1]!.startsWith(join(live, platform === 'win32' ? 'next' : '.install-')))
+    assert.deepEqual(execs, [[process.execPath, join(live, 'next', 'bin', 'hoai-watcher.mjs'), 'help']], 'the real probe ran once')
     assert.equal(readFileSync(join(live, 'bin', 'hoai-watcher.mjs'), 'utf8'), readFileSync(join(repo, 'bin', 'hoai-watcher.mjs'), 'utf8'))
     assert.equal(readFileSync(join(live, 'lib', 'watcher-core.mjs'), 'utf8'), readFileSync(join(repo, 'lib', 'watcher-core.mjs'), 'utf8'))
     assert.equal(JSON.parse(readFileSync(join(live, 'manifest.json'), 'utf8')).pluginRoot, repo)

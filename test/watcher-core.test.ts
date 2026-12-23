@@ -18,7 +18,6 @@
 // First: any real process listing, signal or launch from the loop fails this file instead of
 // acting on the computer it runs on (board row afa70b0c, test/watcher-real-os.guard.test.ts).
 import './helpers/real-os-sentinel.ts'
-import { refreshManager } from './helpers/watcher-refresh-manager.ts'
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -44,6 +43,7 @@ import {
 import { WATCHER_BUNDLE_FILES, bundleFingerprint, installWatcherBundle, readBundleManifest } from '../lib/watcher-bundle.mjs'
 import { buildLaunchRecipe } from '../lib/agent-inventory.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
+import { asideLine } from '../bin/bgos-pair.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 
 const HOME = '/home/kc'
@@ -724,7 +724,6 @@ test('runWatcher reconcile: a stale watcher bundle is staged, swapped and the pr
     })
     const recorder = spawnRecorder()
     const { deps, logs } = baseDeps(fs, backend, clock, { platform, modules: stubModules({ plan: updatePlan, observe }), spawnDetached: recorder.spawnDetached, hasTmux: true })
-    deps.exec = refreshManager(HOME, fs, platform, deps.nodePath, deps.exec) as typeof deps.exec
     const code = await runWatcher(deps as any)
     const terminal = backend.progress('j').at(-1)!
     assert.equal(terminal.state, 'done', platform)
@@ -839,7 +838,7 @@ test('runWatcher create_agent: folder, preseed, pair (exact argv, cwd = folder),
   )
   assert.equal(terminal.steps[2]!.message, 'paired (folder pin resolves the identity)')
   // No keep-alive answer (this backend has no such route) is a hidden one shot (board row d133ddb2).
-  assert.equal(terminal.steps[3]!.message, 'launched via recipe-tmux (keep agents running: no_answer)')
+  assert.equal(terminal.steps[3]!.message, 'launched via recipe-tmux (The Helper keeps your agents running: no_answer)')
   assert.equal(terminal.message, 'agent 55 live in ~/hoai-agents/nicole')
   // Progress was posted at every transition, in order.
   const seen = progress.map((p: any) => `${p.state}:${p.steps.map((s: any) => s.state[0]).join('')}`)
@@ -885,6 +884,39 @@ test('runWatcher create_agent: a folder pinned to another agent fails at folder;
   assert.equal(fs.files.has(`${HOME}/.bgos-agent/56/launch.json`), false, 'no recipe without a pairing')
 })
 
+test('create_agent: the note about a waiting key file that pairing moved aside reaches the step and the Helper\'s log, and no other line does', async () => {
+  const vault = `${HOME}/.bgos-agent/55/vault`
+  const aside = { from: `${vault}/vault-host.pending.json`, to: `${vault}/vault-host.pending.json.1700000000000.aside`, problem: 'is damaged' }
+  // The line as pairing really prints it, so a change of its words there turns this red.
+  const note = `[bgos-pair] ${asideLine(aside, '55')}`
+  const others = '[bgos-pair] note: could not do something else\nExperimentalWarning: made up'
+  for (const [code, stderr, told] of [
+    [0, `${others}\n${note}\n${others}`, true], [3, `${note}\r\n`, true], [0, others, false], [1, note, false],
+  ] as const) {
+    const { terminal, logs, backend } = await createAgentRun({ platform: 'linux', pairResult: { code, stderr } })
+    const step = terminal.steps.find((s: any) => s.id === 'pair')
+    if (code === 1) {
+      assert.equal(step.state, 'failed')
+      continue
+    }
+    assert.equal(terminal.state, 'done')
+    assert.equal(step.state, 'ok')
+    const paired = code === 3 ? 'paired (folder pin resolves the identity)' : 'paired'
+    const seen = told ? logs.filter((line) => line.includes('.aside')) : []
+    if (!told) {
+      assert.equal(step.message, paired)
+      assert.ok(!logs.some((line) => line.includes('something else')))
+      continue
+    }
+    assert.ok(step.message.startsWith(`${paired}; note: ~/.bgos-agent/55/vault/vault-host.pending.json is damaged`), step.message)
+    assert.ok(step.message.includes('1700000000000.aside'), step.message)
+    assert.doesNotMatch(step.message, /something else|made up/)
+    assert.equal(seen.length, 1)
+    assert.match(seen[0]!, /create_agent: pairing agent 55: note: .* moved it to .*\.aside\. .*ask the owner to change this agent's key in HOAI/)
+    assertNoSecrets(backend.calls.map((c) => JSON.stringify(c.body ?? {})), 'request body')
+  }
+})
+
 // -- create_agent: hidden, and supervised when the computer keeps agents running (board row d133ddb2) ----------
 
 // The new agent's task under this HOME's name (board row d6198bb6). 238eaec6 = watcherHomeId('/home/kc', 'win32')
@@ -903,6 +935,7 @@ async function createAgentRun(opts: {
   execCode?: (file: string, args: string[]) => number
   extraFs?: Record<string, string>
   onExec?: (file: string, args: string[], fs: MemoryFs) => void
+  pairResult?: { code: number, stderr: string }
 }) {
   const fs = machineFs({
     [`${ROOT}/bin/bgos-agent`]: '#!/usr/bin/env bash\n# writes supervisor-generation\n',
@@ -921,7 +954,7 @@ async function createAgentRun(opts: {
     if (String(args[0]).endsWith('bgos-pair.mjs')) {
       fs.writeFile(`${HOME}/.bgos-agent/credentials-55.json`, JSON.stringify({ pairingToken: 'agent-secret-55' }))
       fs.writeFile(`${execOpts.cwd}/.bgos-agent-id`, '55\n')
-      return { code: 3, stdout: '[bgos-pair] paired\n', stderr: '', error: null, timedOut: false }
+      return { code: 3, stdout: '[bgos-pair] paired\n', stderr: '', error: null, timedOut: false, ...opts.pairResult }
     }
     opts.onExec?.(file, [...args], fs)
     const code = opts.execCode ? opts.execCode(file, [...args]) : 0
@@ -942,7 +975,7 @@ async function createAgentRun(opts: {
   return { fs, backend, terminal, folder, launches, spawns: recorder.spawns, logs }
 }
 
-test('create_agent win32, Keep agents running off (or a backend without the route): ONE hidden one shot launch, wscript //B launch-hidden.vbs with window style 0; never cmd.exe, never cmd /k, nothing installed', async () => {
+test('create_agent win32, "Start with Windows" off (or a backend without the route): ONE hidden one shot launch, wscript //B launch-hidden.vbs with window style 0; never cmd.exe, never cmd /k, nothing installed', async () => {
   const cases: Array<[Record<string, unknown> | undefined, string]> = [
     [undefined, 'no_answer'],
     [{ enabled: false, enabledAt: null, assistantIds: [] }, 'switch_off'],
@@ -959,11 +992,11 @@ test('create_agent win32, Keep agents running off (or a backend without the rout
     assert.match(vbs, /, 0, False\r\n$/, `${what}: style 0, nothing waits`)
     assert.deepEqual(run.launches, [], `${what}: no task registered, none started`)
     assert.equal(run.fs.files.has(`${HOME}/.bgos-agent/55/run-agent.vbs`), false, what)
-    assert.equal(run.terminal.steps[3]!.message, `launched via recipe-hidden (keep agents running: ${reason})`, what)
+    assert.equal(run.terminal.steps[3]!.message, `launched via recipe-hidden (Start with Windows: ${reason})`, what)
   }
 })
 
-test('create_agent win32, Keep agents running on: the agent task is registered AND started (its launcher hidden, style 0); no one shot launch beside it', async () => {
+test('create_agent win32, "Start with Windows" on: the agent task is registered AND started (its launcher hidden, style 0); no one shot launch beside it', async () => {
   const run = await createAgentRun({ platform: 'win32', keepAlive: { enabled: true, enabledAt: '2026-10-01T00:00:00.000Z', assistantIds: [], switchState: 'on' } })
   assert.equal(run.terminal.state, 'done', JSON.stringify(run.terminal))
   // Read back first (this HOME's name, then the old one: neither registered), then registered and
@@ -981,7 +1014,7 @@ test('create_agent win32, Keep agents running on: the agent task is registered A
   assert.deepEqual(run.spawns, [], 'the task is the launch: no wscript one shot, no cmd')
   const vbs = run.fs.files.get(`${HOME}/.bgos-agent/55/run-agent.vbs`)!
   assert.match(vbs, /--keep-alive", 0, True\)\r\n$/, 'the task launcher runs hidden')
-  assert.equal(run.terminal.steps[3]!.message, 'launched via task (keep agents running: switch_on)')
+  assert.equal(run.terminal.steps[3]!.message, 'launched via task (Start with Windows: switch_on)')
 })
 
 test('create_agent win32, a computer never set (choice 1): the first new agent there is kept running, the task registered and started', async () => {
@@ -989,7 +1022,7 @@ test('create_agent win32, a computer never set (choice 1): the first new agent t
   assert.equal(run.terminal.state, 'done', JSON.stringify(run.terminal))
   assert.deepEqual(run.launches.map((c) => c.file), ['powershell.exe', 'powershell.exe', 'powershell.exe', 'schtasks.exe'])
   assert.deepEqual(run.spawns, [])
-  assert.equal(run.terminal.steps[3]!.message, 'launched via task (keep agents running: never_set)')
+  assert.equal(run.terminal.steps[3]!.message, 'launched via task (Start with Windows: never_set)')
   assert.deepEqual(run.launches.map((c) => c.args.at(-1)), ['probe', 'probe-legacy', 'install', TASK_55])
 })
 
@@ -1004,7 +1037,7 @@ test('create_agent win32, the task cannot be registered: the files it wrote are 
   assert.equal(run.fs.files.has(`${HOME}/.bgos-agent/55/run-agent.vbs`), false, 'no task launcher left to read as a supervisor')
   assert.equal(run.launches.some((c) => c.file === 'schtasks.exe'), false, 'an unregistered task is never run')
   assert.deepEqual(run.launches.map((c) => c.args.at(-1)), ['probe', 'probe-legacy', 'install'], 'read back (none registered), then the registration that failed')
-  assert.match(run.terminal.steps[3]!.message, /^launched via recipe-hidden \(keep agents running: switch_on; supervisor not installed: /)
+  assert.match(run.terminal.steps[3]!.message, /^launched via recipe-hidden \(Start with Windows: switch_on; supervisor not installed: /)
 })
 
 test('create_agent win32 (review), re-creating an agent that already runs with the switch on: the task is registered but NOT started beside it, and the running session restarts in place (its launcher marker), as before', async () => {
@@ -1021,7 +1054,7 @@ test('create_agent win32 (review), re-creating an agent that already runs with t
   assert.deepEqual(run.launches.map((c) => [c.file, c.args.at(-1)]), [['powershell.exe', 'probe'], ['powershell.exe', 'probe-legacy'], ['powershell.exe', 'install']], 'read back, registered, never /Run beside the live session')
   assert.deepEqual(run.spawns, [], 'no one shot beside it')
   assert.equal(run.fs.files.get(`${HOME}/.bgos-agent/55/restart-requested.json`), '{}', 'restarted in place through its live launcher')
-  assert.equal(run.terminal.steps[3]!.message, 'launched via task, restarted via marker (keep agents running: switch_on)')
+  assert.equal(run.terminal.steps[3]!.message, 'launched via task, restarted via marker (Start with Windows: switch_on)')
 })
 
 test('create_agent win32 (review): the task registered but its start refused: the task files stay (it IS registered), and the agent starts once, hidden; never a second start', async () => {
@@ -1066,23 +1099,23 @@ test('create_agent linux (review): bgos-agent install that fails AFTER installin
   assert.ok(state.agents['55'].lastInstallAt)
   assert.match(state.agents['55'].lastInstallError, /install_failed/)
   assert.deepEqual(run.spawns, [], 'the service is the launch')
-  assert.equal(run.terminal.steps[3]!.message, 'launched via service (keep agents running: switch_on)')
+  assert.equal(run.terminal.steps[3]!.message, 'launched via service (The Helper keeps your agents running: switch_on)')
 })
 
-test('create_agent linux, Keep agents running on: bgos-agent install --always-on starts the supervised service (tmux on its own socket); no recipe launch beside it', async () => {
+test('create_agent linux, "The Helper keeps your agents running" on: bgos-agent install --always-on starts the supervised service (tmux on its own socket); no recipe launch beside it', async () => {
   const run = await createAgentRun({ platform: 'linux', keepAlive: { enabled: true, enabledAt: 'x', assistantIds: [], switchState: 'on' } })
   assert.equal(run.terminal.state, 'done', JSON.stringify(run.terminal))
   assert.deepEqual(run.launches.map((c) => [c.file, ...c.args]), [['bash', `${ROOT}/bin/bgos-agent`, 'install', '--assistant', '55', '--dir', run.folder, '--always-on', '--no-clone']])
   assert.deepEqual(run.spawns, [], 'the service is the launch')
-  assert.equal(run.terminal.steps[3]!.message, 'launched via service (keep agents running: switch_on)')
+  assert.equal(run.terminal.steps[3]!.message, 'launched via service (The Helper keeps your agents running: switch_on)')
 })
 
-test('create_agent linux, Keep agents running off: the hidden tmux one shot as before, nothing installed', async () => {
+test('create_agent linux, "The Helper keeps your agents running" off: the hidden tmux one shot as before, nothing installed', async () => {
   const run = await createAgentRun({ platform: 'linux', keepAlive: { enabled: false, enabledAt: 'x', assistantIds: [], switchState: 'off' } })
   assert.equal(run.terminal.state, 'done', JSON.stringify(run.terminal))
   assert.deepEqual(run.launches, [])
   assert.deepEqual(run.spawns.map((s) => s.args.slice(0, 4)), [['new-session', '-d', '-s', 'hoai-55']])
-  assert.equal(run.terminal.steps[3]!.message, 'launched via recipe-tmux (keep agents running: switch_off)')
+  assert.equal(run.terminal.steps[3]!.message, 'launched via recipe-tmux (The Helper keeps your agents running: switch_off)')
 })
 
 // -- Show agent windows: the windows pass after the sweep, and what the heartbeat says (board row d133ddb2) --
@@ -1125,7 +1158,9 @@ async function twoCycles(opts: { platform: 'win32' | 'linux'; keepAlive?: Record
   })
   await assert.rejects(runWatcher(deps as any), /stop/)
   const beats = backend.calls.filter((c) => c.path.endsWith('/integrations/heartbeat')).map((c) => c.body.env.watcherHealth)
-  return { beats, spawns: recorder.spawns, kills, fs }
+  const root = HOME + '/.bgos-agent'
+  const liveId = fs.listDir(root).find((id) => fs.exists(root + '/' + id + '/supervisor.json'))
+  return { beats, spawns: recorder.spawns, kills, fs, liveId }
 }
 
 test('runWatcher win32: with Show agent windows ON a watch only viewer is opened for the running agent after the sweep (wscript, viewer vbs, digits only), and the next heartbeat says viewer/showing; the agent is never restarted or killed', async () => {
@@ -1136,7 +1171,9 @@ test('runWatcher win32: with Show agent windows ON a watch only viewer is opened
   assert.equal(viewer.file, 'wscript.exe')
   assert.equal(viewer.args[0], '//B')
   assert.match(viewer.args[1]!, /[\\/]bin[\\/]hoai-agent-viewer\.vbs$/)
-  assert.deepEqual(viewer.args.slice(2), ['-ConsolePid', '4242', '-AssistantId', '912'])
+  assert.deepEqual(viewer.args.slice(2, 7), ['-ConsolePid', '4242', '-AssistantId', run.liveId, '-ViewerLaunch'])
+  assert.match(viewer.args[7]!, /^\d{39}$/)
+  assert.equal(viewer.opts.cwd, HOME)
   assert.equal(viewer.opts.env.HOAI_VIEWER_NAME, 'ava')
   assert.equal(viewer.opts.windowsHide, true)
   assert.deepEqual(run.kills, [], 'nothing killed')
@@ -1153,7 +1190,7 @@ test('runWatcher win32: with Show agent windows OFF (or a backend without the fi
 
 test('runWatcher win32: agentWindows in the keep-alive answer reaches the windows pass; the agent its own value decides, not showAgentWindows', async () => {
   const on = await twoCycles({ platform: 'win32', keepAlive: { enabled: false, enabledAt: null, assistantIds: [], showAgentWindows: false, agentWindows: { '912': true } } })
-  assert.deepEqual(on.spawns.map((s) => s.args.slice(2)), [['-ConsolePid', '4242', '-AssistantId', '912']])
+  assert.deepEqual(on.spawns.map((s) => s.args.slice(2, 6)), [['-ConsolePid', '4242', '-AssistantId', on.liveId]])
   assert.deepEqual(on.beats[1]!.windows, { mode: 'viewer', reason: 'showing' })
   const off = await twoCycles({ platform: 'win32', keepAlive: { enabled: false, enabledAt: null, assistantIds: [], showAgentWindows: true, agentWindows: { '912': false } } })
   assert.deepEqual(off.spawns, [])
@@ -1518,6 +1555,65 @@ test('runWatcher: the limit pass runs right after the sweep, for the agents the 
   for (const key of ['exec', 'execSync', 'now', 'sleep', 'log', 'keepOnline', 'pidAlive']) assert.equal(typeof passes[0][key], 'function', key)
   assert.equal(passes[0].home, HOME)
   assert.equal(passes[0].platform, 'linux')
+})
+
+test('runWatcher: the account pass runs once per heartbeat, right after the limit pass and for the same agents; never when the switch is off; one that throws is logged', async () => {
+  const run = async (report: unknown, accountPass: (ctx: any) => Promise<unknown>) => {
+    const fs = machineFs()
+    manifestFor(fs)
+    const order: string[] = []
+    const backend = fakeBackend()
+    const { deps, logs } = baseDeps(fs, backend, fakeClock(), {
+      modules: stubModules(),
+      keepAliveSweep: async () => report,
+      limitPass: async () => {
+        order.push('limit')
+        return { agents: [] }
+      },
+      accountPass: async (ctx: any) => {
+        order.push('account')
+        return accountPass(ctx)
+      },
+      windowsPass: windowsNone,
+    })
+    assert.equal(await runWatcher(deps as any), 0)
+    return { order, logs, backend }
+  }
+  const passes: any[] = []
+  const on = await run({ enabled: true, agents: [{ id: '912' }, { id: 'x; rm -rf' }] }, async (ctx) => {
+    passes.push(ctx)
+    return { agents: [] }
+  })
+  assert.deepEqual(on.order, ['limit', 'account'])
+  assert.deepEqual(passes[0].assistantIds, ['912'])
+  for (const key of ['exec', 'execSync', 'now', 'sleep', 'log', 'keepOnline', 'pidAlive']) assert.equal(typeof passes[0][key], 'function', key)
+  assert.equal(passes[0].home, HOME)
+  assert.ok(passes[0].helperDir, 'where the Windows helper is')
+  assert.deepEqual((await run({ enabled: false, agents: [{ id: '912' }] }, async () => ({}))).order, [])
+  const broken = await run({ enabled: true, agents: [{ id: '912' }] }, async () => {
+    throw new Error('boom')
+  })
+  assert.ok(broken.logs.some((l) => l.includes('account watch failed: boom')))
+  assert.ok(broken.backend.calls.some((c) => c.path.includes('/machine-rpc/pending')))
+})
+
+test('runWatcher: an agent that runs on Codex now has no Claude screen, so neither the limit pass nor the account pass is given it', async () => {
+  const fs = machineFs()
+  manifestFor(fs)
+  const given: Record<string, string[]> = {}
+  const record = (pass: string) => async (ctx: any) => {
+    given[pass] = ctx.assistantIds
+    return { agents: [] }
+  }
+  const { deps } = baseDeps(fs, fakeBackend(), fakeClock(), {
+    modules: stubModules(),
+    keepAliveSweep: async () => ({ enabled: true, agents: [{ id: '912' }, { id: '913', engine: 'codex' }, { id: '914', engine: 'claude-code' }] }),
+    limitPass: record('limit'),
+    accountPass: record('account'),
+    windowsPass: windowsNone,
+  })
+  assert.equal(await runWatcher(deps as any), 0)
+  assert.deepEqual(given, { limit: ['912', '914'], account: ['912', '914'] })
 })
 
 test('runWatcher: the limit pass never runs when the keep-alive switch is off, or when the sweep cleared no agent', async () => {
@@ -2225,7 +2321,7 @@ test('refreshWatcherIfStale: a copy that comes out incomplete is cleared from ne
   assert.equal([...fs.files.keys()].some((k) => k.includes('/watcher/next/')), false, 'the half staged bundle is cleared')
   assert.equal(probes.length, 0)
   // The control: the same refresh on an honest filesystem stages, probes, swaps, and new-thing is live.
-  const ok = await refreshWatcherIfStale({ home: HOME, fs, now: () => T0, manifest: readBundleManifest(HOME, fs), pluginRoot: NEW, platform: 'linux', uid: 501, exec: refreshManager(HOME, fs, 'linux', '/usr/bin/node', exec as any), nodePath: '/usr/bin/node' })
+  const ok = await refreshWatcherIfStale({ home: HOME, fs, now: () => T0, manifest: readBundleManifest(HOME, fs), pluginRoot: NEW, exec: exec as any, nodePath: '/usr/bin/node' })
   assert.equal(ok.message, 'watcher_bundle_refreshed:0.62.1')
   assert.equal(probes.length, 1)
   assert.equal(fs.files.get(`${HOME}/.bgos-agent/watcher/lib/new-thing.mjs`), 'export const thing = 1\n')

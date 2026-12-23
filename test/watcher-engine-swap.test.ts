@@ -2,15 +2,16 @@ import assert from 'node:assert/strict'
 import { fork, spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
+import { createRequire, syncBuiltinESMExports } from 'node:module'
+import { tmpdir, uptime } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { buildLaunchRecipe } from '../lib/agent-inventory.mjs'
+import { buildKeepAliveCache } from '../lib/keepalive-plan.mjs'
 import { buildWatcherHealth } from '../lib/watcher-health.mjs'
 import { writeWatcherCredentials } from '../lib/watcher-service.mjs'
-import { trySupervisorLock } from '../bin/hoai-watcher.mjs'
 import { buildRpcClient } from '../lib/watcher-core.mjs'
 import { nodeFs } from '../lib/watcher-bundle.mjs'
 import { readKeepAliveReport, transcriptPathFor, runKeepAliveSweep } from '../lib/watcher-keepalive.mjs'
@@ -32,8 +33,19 @@ const put = (path: string, value: string | object) => {
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value))
 }
+/** The mutable module object, to simulate one failing call. */
+const nativeFs = createRequire(import.meta.url)('node:fs') as { renameSync: typeof renameSync }
+/** @returns what puts the real platform and Node version back */
+function pretend(changes: { platform: string; versions?: object }) {
+  const real = Object.entries(changes).map(([name, value]) => {
+    const own = Object.getOwnPropertyDescriptor(process, name)!
+    Object.defineProperty(process, name, { ...own, value })
+    return [name, own] as const
+  })
+  return () => { for (const [name, own] of real) Object.defineProperty(process, name, own) }
+}
 
-async function rig(t: TestContext) {
+async function rig(t: TestContext, { pairings = { [claude]: 1, [codex]: 2 } as Record<string, number>, route = 'fixture-route' } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'swap-agent-'))
   put(join(home, '.bgos-agent/watcher/keepalive-state.json'), { schemaVersion: 1, agents: {} })
   const cwd = join(home, 'workspace')
@@ -57,7 +69,7 @@ async function rig(t: TestContext) {
     await exited
     children.delete(engine)
   }
-  const mode = { beforeBinding: async () => {}, emptyWork: false, unknownId: false, noBinding: false, ready: true, off: false, refuse: false, failStart: false, failClaude: false, busy: false, queue: false, dropAnswer: false, failReport: false }
+  const mode = { beforeBinding: async () => {}, ended: [] as readonly string[], endedStatus: 401, emptyWork: false, unknownId: false, noBinding: false, ready: true, off: false, refuse: false, failStart: false, failClaude: false, busy: false, queue: false, dropAnswer: false, failReport: false }
   let swapId = randomUUID(), from = claude, state = 'idle', terminalReason = 'no_answer'
   const queued = randomUUID()
   const keys = new Map([['fixture-claude-pair', claude], ['fixture-codex-pair', codex]])
@@ -70,17 +82,18 @@ async function rig(t: TestContext) {
       res.end(JSON.stringify(value))
     }
     if (!engine || mode.off) return send({}, mode.off ? 404 : 403)
+    if (mode.ended.includes(engine)) return send({}, mode.endedStatus)
     if (req.method === 'GET' && req.url === '/api/v1/integrations/me') {
       await mode.beforeBinding()
       const bound = ['starting', 'waiting_for_answer', 'done'].includes(state) ? other(from) : from
-      return send({ pairing_id: engine === claude ? 1 : 2, user_id: 'fixture',
+      return send({ pairing_id: pairings[engine], user_id: 'fixture',
         assistants: !mode.noBinding && engine === bound ? [{ assistant_id: id, agent_route: route }] : [] })
     }
     const base = { assistantId: id, swapId }
     if (req.method === 'GET' && path === swapId) {
       if (mode.unknownId) return send({}, 404)
       return send({ id: swapId, assistantId: id, from, to: other(from), state, route,
-        fromPairingId: from === claude ? 1 : 2, toPairingId: from === claude ? 2 : 1,
+        fromPairingId: pairings[from], toPairingId: pairings[other(from)],
         ...(state === 'not_done' ? { returned: 'done', reason: terminalReason } : {}) })
     }
     if (req.method === 'GET' && path === 'work') {
@@ -129,11 +142,11 @@ async function rig(t: TestContext) {
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const backendUrl = 'http://127.0.0.1:' + (server.address() as { port: number }).port
-  put(row.credentialsPath, { assistantId: id, backendUrl, pairingToken: 'fixture-claude-pair', pairingId: 1, userId: 'fixture' })
+  put(row.credentialsPath, { assistantId: id, backendUrl, pairingToken: 'fixture-claude-pair', pairingId: pairings[claude], userId: 'fixture' })
   const codexWorkspace = join(codexHome, 'workspace')
   mkdirSync(codexWorkspace, { recursive: true })
   put(join(codexHome, 'agent.json'), { assistantId: id, name: 'Fixture', baseUrl: backendUrl, workdir: codexWorkspace, route })
-  put(join(codexHome, 'secrets', 'bgos.json'), { baseUrl: backendUrl, pairingToken: 'fixture-codex-pair', pairingId: 2, userId: 'fixture' })
+  put(join(codexHome, 'secrets', 'bgos.json'), { baseUrl: backendUrl, pairingToken: 'fixture-codex-pair', pairingId: pairings[codex], userId: 'fixture' })
   for (const [engine, dir] of [[claude, stateDir], [codex, codexHome]]) {
     put(join(dir, 'engine-swap-facts.json'), { assistantId: id, engine, sessionId: pin,
       taskTitle: 'Fixture parser', branch: 'fixture', files: ['parser.ts'], openQuestions: ['Which cases need review?'] })
@@ -187,7 +200,6 @@ async function rig(t: TestContext) {
   }
   const ctx = {
     home, env: { AGENT_ENGINE_SWAP: 'true' }, credentials: { backendUrl }, fs: nodeFs(), now: Date.now,
-    trySupervisorLock: () => trySupervisorLock(join(home, 'machine.lock')),
     platform: 'darwin', pluginRootOverride: dirname(import.meta.dirname), log: (s: string) => log.push(s),
     swapClient: (token: string) => buildRpcClient({ backendUrl, token, fetch }),
     engineServices: () => services,
@@ -221,20 +233,149 @@ async function rig(t: TestContext) {
     undo: () => { state = 'not_done'; terminalReason = 'no_answer' }, state: () => state }
 }
 
-test('A. The ordinary keep-alive tick makes zero swap requests off and polls when enabled', async t => {
+test('A. The ordinary keep-alive tick makes zero swap requests when switched off and polls otherwise', async t => {
   const r = await rig(t)
-  const sweep = { ...r.ctx, fetchKeepAlive: async () => ({ ok: true, status: 200, json: { enabled: false, assistantIds: [] } }),
-    execSync: () => ({ code: 1, stdout: '' }), exec: async () => ({ code: 1, stdout: '' }), pidAlive: () => false }
-  for (const flag of ['', '1', 'false', 'yes']) {
-    sweep.env.AGENT_ENGINE_SWAP = flag
-    await runKeepAliveSweep(sweep as any)
-  }
+  const tick = (env: Record<string, string>) => runKeepAliveSweep({ ...r.ctx, env,
+    fetchKeepAlive: async () => ({ ok: true, status: 200, json: { enabled: false, assistantIds: [] } }),
+    execSync: () => ({ code: 1, stdout: '' }), exec: async () => ({ code: 1, stdout: '' }), pidAlive: () => false } as any)
+  for (const flag of ['false', ' FALSE ']) await tick({ AGENT_ENGINE_SWAP: flag })
   assert.equal(r.requests.length, 0)
+  // The server's own switch is off, which is how every computer meets this release.
   r.mode.off = true
-  sweep.env.AGENT_ENGINE_SWAP = ' TRUE '
-  await runKeepAliveSweep(sweep as any)
-  assert.ok(r.requests.length > 0)
+  for (const env of [{}, { AGENT_ENGINE_SWAP: '' }, { AGENT_ENGINE_SWAP: 'true' }, { AGENT_ENGINE_SWAP: ' TRUE ' }] as Record<string, string>[]) {
+    const before = r.requests.length
+    await tick(env)
+    assert.ok(r.requests.length > before, JSON.stringify(env))
+  }
   assert.deepEqual(r.events, [])
+  assert.deepEqual([...r.children.keys()], [claude])
+})
+
+test('With the switch unset, an agent with no Codex side costs the server nothing', async t => {
+  const r = await rig(t)
+  rmSync(r.codexHome, { recursive: true })
+  await runKeepAliveSweep({ ...r.ctx, env: {}, fetchKeepAlive: async () => ({ ok: true, status: 200, json: { enabled: false, assistantIds: [] } }),
+    execSync: () => ({ code: 1, stdout: '' }), exec: async () => ({ code: 1, stdout: '' }), pidAlive: () => false } as any)
+  assert.deepEqual(r.requests, [])
+  assert.equal(existsSync(join(r.stateDir, 'engine-swap.json')), false)
+})
+
+/** One keep-alive sweep that is asked to keep this agent running. `starts` says when it tried to. */
+async function keepRunning(r: Rig, changes: object = {}) {
+  const starts: string[] = []
+  const report = await runKeepAliveSweep({ ...keepAliveContext(r), ...changes,
+    exec: async (_file: string, args: string[]) => {
+      if (args.includes('--always-on')) starts.push(args[args.indexOf('--assistant') + 1]!)
+      return { code: 1, stdout: '' }
+    } } as any)
+  return { starts, report }
+}
+
+test('A plugin folder without the move code never stops keep-alive, and an agent on Codex still waits', async t => {
+  const r = await rig(t)
+  publishRecipe(r)
+  await r.ctx.engineServices().stop(claude)
+  // The folder of an older plugin, or one a plugin update has just replaced.
+  const older = { pluginRootOverride: join(r.home, 'older-plugin') }
+  symlinkSync(join(dirname(import.meta.dirname), 'bin'), join(mkdirSync(older.pluginRootOverride, { recursive: true })!, 'bin'), 'dir')
+  put(join(older.pluginRootOverride, 'package.json'), { version: '0.92.76' })
+  assert.deepEqual((await keepRunning(r, older)).starts, [String(id)])
+  assert.equal(r.log.filter(line => /move code/.test(line)).length, 1)
+  await keepRunning(r, older)
+  assert.equal(r.log.filter(line => /move code/.test(line)).length, 1, 'said once, not every minute')
+  put(join(r.stateDir, 'engine-swap.json'), { schemaVersion: 1, engine: codex, swap: null, edits: [], settled: [] })
+  const moved = await keepRunning(r, { ...older, now: () => Date.now() + 2 * 3600_000 })
+  assert.deepEqual(moved.starts, [])
+  assert.match(moved.report.engineSwaps?.[0]?.reason ?? '', /bound engine service/)
+})
+
+for (const flag of ['false', 'true']) {
+  test('A damaged state file never switches keep-alive off, with the switch ' + flag, async t => {
+    const r = await rig(t), state = join(r.home, '.bgos-agent/watcher/keepalive-state.json'), aside = state + '.damaged'
+    publishRecipe(r)
+    await r.ctx.engineServices().stop(claude)
+    let time = Date.now()
+    const look = () => keepRunning(r, { env: { AGENT_ENGINE_SWAP: flag }, now: () => time += 2 * 3600_000 })
+    for (const [name, damage] of Object.entries({ empty: '', 'cut short': '{"agents":', 'zero bytes': '\0'.repeat(64), list: '[]',
+      nothing: 'null', 'invalid map': '{"agents":[]}', 'unknown version': '{"schemaVersion":9,"agents":{}}' })) {
+      put(state, damage)
+      const { starts, report } = await look()
+      assert.deepEqual(starts, [String(id)], name)
+      assert.equal(report.stateError, undefined, name)
+      assert.equal(JSON.parse(read(state)).agents[id].reason.startsWith('install_failed'), true, name)
+      assert.equal(read(aside), damage, name + ' is kept beside the new file')
+      assert.deepEqual((await look()).starts, [String(id)], name + ', the look after')
+    }
+    assert.equal(r.log.filter(line => /damaged/.test(line)).length, 7, 'said once for each')
+    // Somebody deleted it while the Helper runs.
+    rmSync(state)
+    assert.deepEqual((await look()).starts, [String(id)])
+    assert.equal(JSON.parse(read(state)).enabled, true)
+  })
+}
+
+test('A damaged part of the state file loses only itself, and the retry charge stays', async t => {
+  const r = await rig(t), state = join(r.home, '.bgos-agent/watcher/keepalive-state.json'), time = Date.now()
+  publishRecipe(r)
+  await r.ctx.engineServices().stop(claude)
+  const charge = { state: 'installing', reason: 'installed', lastInstallAt: new Date(time).toISOString() }
+  put(state, { schemaVersion: 1, agents: { [id]: charge }, watched: [] })
+  const { starts, report } = await keepRunning(r, { env: { AGENT_ENGINE_SWAP: 'false' }, now: () => time + 60_000 })
+  assert.deepEqual(starts, [])
+  assert.equal(report.agents[0]?.reason, 'install_retry_wait')
+  assert.equal(JSON.parse(read(state)).watched, undefined)
+})
+
+test('An agent whose other pairing was ended keeps running on the engine the server still names', async t => {
+  const r = await rig(t)
+  publishRecipe(r)
+  await r.ctx.engineServices().stop(claude)
+  r.mode.ended = [codex]
+  const { starts, report } = await keepRunning(r)
+  assert.deepEqual(starts, [String(id)])
+  assert.equal(report.engineSwaps, undefined)
+  assert.equal(existsSync(join(r.stateDir, 'engine-swap.json')), false)
+  // The same the other way round: the server names Codex and has ended the Claude pairing.
+  r.tap(codex)
+  r.mode.ended = [claude]
+  await r.tick()
+  assert.equal(savedJournal(r).engine, codex)
+  assert.deepEqual((await keepRunning(r, { now: () => Date.now() + 2 * 3600_000 })).starts, [])
+})
+
+test('Two ended pairings, or an answer that is not a refusal, name no engine', async t => {
+  for (const [ended, status] of [[[claude, codex], 401], [[codex], 403], [[codex], 503]] as const) {
+    const r = await rig(t)
+    publishRecipe(r)
+    await r.ctx.engineServices().stop(claude)
+    Object.assign(r.mode, { ended, endedStatus: status })
+    const { starts, report } = await keepRunning(r)
+    assert.deepEqual(starts, [], ended + ' ' + status)
+    assert.match(report.engineSwaps?.[0]?.reason ?? '', /interrupted discovery/)
+  }
+})
+
+test('A Node that cannot make the named Linux lock moves nobody and still keeps agents running', async t => {
+  const { lockEngineSwap, namedLocksWork } = await import('../lib/engine-swap-files.mjs')
+  for (const version of ['18.20.8', '20.0.0', '20.7.0']) assert.equal(namedLocksWork('linux', version), false, version)
+  for (const version of ['20.8.0', '20.19.4', '21.0.0', '22.12.0', '26.0.0']) assert.equal(namedLocksWork('linux', version), true, version)
+  for (const platform of ['darwin', 'win32']) assert.equal(namedLocksWork(platform, '18.20.8'), true)
+  const r = await rig(t)
+  publishRecipe(r)
+  await r.ctx.engineServices().stop(claude)
+  r.tap()
+  const restore = pretend({ platform: 'linux', versions: { ...process.versions, node: '20.7.0' } })
+  try {
+    const first = await lockEngineSwap(r.ctx, r.stateDir), second = await lockEngineSwap(r.ctx, r.stateDir)
+    assert.ok(first && second, 'one shared name would make every agent wait for every other')
+    first.verify()
+    const { starts, report } = await keepRunning(r)
+    assert.deepEqual(starts, [String(id)])
+    assert.match(report.engineSwaps?.[0]?.reason ?? '', /Node 20\.8/)
+    assert.equal(r.state(), 'handing_over')
+    assert.deepEqual(r.posts, [])
+    assert.equal(existsSync(join(r.stateDir, 'engine-swap.json')), false)
+  } finally { restore() }
 })
 
 test('B and C. Swap there and back with the two side pairings, the real workspace and the pinned session', async t => {
@@ -283,6 +424,90 @@ test('B and C. Swap there and back with the two side pairings, the real workspac
     ['back', 'handover', codex], ['back', 'started', claude], ['back', 'answer', claude],
   ])
   if (process.env.SWAP_FIXTURE_EVIDENCE === 'true') console.log(JSON.stringify({ posts: r.posts, processes: r.events, folderRestored: true }))
+})
+
+// The server's EngineSwapStatus answer, byte for byte as its spec gives it: no note
+// ever, a reason only for a move that ended short, and returned only for one that
+// had already changed the engine.
+const serverStatus = (swapId: string, state: string) =>
+  `{"id":"${swapId}","assistantId":31,"from":"claude-code","to":"codex","fromPairingId":11,"toPairingId":12,"route":"claude",${state}}`
+
+function answerStatus(r: Rig, state: () => string, work?: unknown[], change = (json: string) => json) {
+  const served: string[] = [], makeClient = r.ctx.swapClient
+  let swapId = ''
+  r.ctx.swapClient = token => {
+    const client = makeClient(token), get = client.get
+    const send = (json: any) => Promise.resolve({ ok: true, status: 200, json, text: '', error: null })
+    client.get = path => {
+      if (path.endsWith('/work') && work) return send(work)
+      if (!swapId || !path.endsWith(swapId)) return get(path)
+      served.push(state())
+      return send(JSON.parse(change(serverStatus(swapId, state()))))
+    }
+    return client
+  }
+  return { served, tap: () => (swapId = r.tap()) }
+}
+const contract = { pairings: { [claude]: 11, [codex]: 12 }, route: 'claude' }
+
+test('The Helper completes a move on the exact status JSON the server answers', async t => {
+  const r = await rig(t, contract)
+  const { served, tap } = answerStatus(r, () => `"state":"${r.state()}"`)
+  tap()
+  await r.tick()
+  await r.receipt(codex)
+  await r.tick()
+  await r.tick()
+  assert.equal(r.state(), 'done')
+  assert.deepEqual(r.events, ['handover', 'stop claude-code', 'start codex', 'started', 'answer'])
+  assert.deepEqual([...new Set(served)], ['handing_over', 'starting', 'waiting_for_answer', 'done'].map(s => `"state":"${s}"`))
+  const journal = JSON.parse(read(join(r.stateDir, 'engine-swap.json')))
+  assert.equal(journal.engine, codex)
+  assert.equal(journal.swap, null)
+})
+
+test('A status for another agent, pairing or route starts nothing', async t => {
+  for (const [from, to] of [
+    ['"assistantId":31', '"assistantId":32'], ['"fromPairingId":11', '"fromPairingId":13'],
+    ['"toPairingId":12', '"toPairingId":13'], ['"route":"claude"', '"route":"codex-31"'],
+  ] as const) {
+    const r = await rig(t, contract)
+    const { served, tap } = answerStatus(r, () => `"state":"${r.state()}"`, undefined, json => json.replace(from, to))
+    tap()
+    await r.tick()
+    await r.tick()
+    assert.ok(served.length > 0, to)
+    assert.deepEqual(r.events, [], to)
+    assert.deepEqual([...r.children.keys()], [claude], to)
+  }
+})
+
+test('A move the server ended before the engine changed leaves Claude alone, on the exact status JSON', async t => {
+  for (const ended of [
+    '"state":"not_done","reason":"no_handover"', '"state":"not_done","reason":"mid_turn"',
+    '"state":"not_done","reason":"agent_changed"', '"state":"undone"',
+  ]) {
+    const r = await rig(t, contract)
+    let state = '"state":"handing_over"'
+    const work: unknown[] = []
+    const { tap } = answerStatus(r, () => state, work)
+    const swapId = tap()
+    work.push({ assistantId: id, swapId, op: 'handover', to: codex })
+    r.mode.busy = true
+    await r.tick()
+    const path = join(r.stateDir, 'engine-swap.json')
+    assert.equal(JSON.parse(read(path)).swap.id, swapId, ended)
+    state = ended
+    work.length = 0
+    r.mode.busy = false
+    await r.tick()
+    const journal = JSON.parse(read(path))
+    assert.equal(journal.swap, null, ended)
+    assert.equal(journal.engine, claude, ended)
+    assert.deepEqual(journal.settled, [swapId], ended)
+    assert.deepEqual(r.events, [], ended)
+    assert.deepEqual([...r.children.keys()], [claude], ended)
+  }
 })
 
 test('B. A refused handover leaves Claude running. A failed start reports and restores it once', async t => {
@@ -424,16 +649,17 @@ test('Project instructions are optional and a failed turn restores their initial
   assert.deepEqual(folderContents(r.cwd), original)
 })
 
-test('The pairing advertises engine_swap only when enabled', async () => {
+test('The pairing advertises engine_swap unless it is switched off', async () => {
   const { declaredCapabilities } = await import('../lib/declared-capabilities.ts')
   const common = { canInjectGoal: false, floorHook: false, engineSwapReady: true }
   const before = process.env.AGENT_ENGINE_SWAP
   try {
-    for (const flag of ['', 'false', 'true']) {
-      process.env.AGENT_ENGINE_SWAP = flag
+    for (const flag of [undefined, '', 'true', 'false']) {
+      if (flag === undefined) delete process.env.AGENT_ENGINE_SWAP
+      else process.env.AGENT_ENGINE_SWAP = flag
       for (const authMode of ['pairing', 'apikey'] as const) {
         assert.equal(declaredCapabilities({ ...common, authMode, engineSwapReady: false }).includes('engine_swap'), false)
-        assert.equal(declaredCapabilities({ ...common, authMode }).includes('engine_swap'), flag === 'true' && authMode === 'pairing')
+        assert.equal(declaredCapabilities({ ...common, authMode }).includes('engine_swap'), flag !== 'false' && authMode === 'pairing')
       }
     }
   } finally {
@@ -704,11 +930,11 @@ test('The connector guide and markdown mirror pin all eight engine swap rulings'
   assert.ok(mirror.includes(ENGINE_SWAP_GUIDANCE))
   assert.match(mirror, /Legacy (?:connector|receipt) format/i)
   const rulings = [
-    'Both paired connectors must declare engine_swap. The switch defaults to off and both connector guides publish these same rules.',
+    'Both paired connectors must declare engine_swap. AGENT_ENGINE_SWAP is on unless it is set to false, and it only says that this computer can move an agent. The server has its own switch and decides whether a move happens. Both connector guides publish these same rules.',
     'Confirm the fresh binding immediately before pausing the source. Hold turn admission through its supervisor stop. Complete the handoff under the same owner lease. If the target cannot start and both supervisors confirm a stop, restart the source before the sweep ends.',
     'The private handover uses mode 0600 and only screened task title, branch, relative file names and open questions. Missing facts yield an empty note. Delete both handover copies after use.',
     'Preserve instruction bytes and concurrent owner edits. Remove only unchanged generated content. Reserve thread archives without replacing existing files on either leg.',
-    'Journal the first confirmed Codex binding under the agent lock. Keep Claude keep-alive excluded through an empty work list, a 404, a restart or switch-off. The OS releases the lock when its Helper exits. With keep-alive consent, supervise the bound engine every sweep. Report the latest wait reason on each heartbeat. Repair a missing supervisor registration using the installer for the bound engine. Only the pairing selected by the server receives this agent\'s messages. Confirm the binding again after dispatch. For an interrupted switch, recover from the fresh positive binding and local journal under the owner lease. In the first sweep with a readable binding, stop the superseded engine if present and start the selected engine if absent. Process recovery proceeds independently of a missing, failed or slow old swap status. After a service repair, a later sweep handles acknowledgements and settlement. Settlement requires the selected engine ready and the other stopped. One Helper holds the exclusive machine lock through keep-alive, switching and recovery. Only its holder writes boot records, crash.json and shared health. A standby Helper waits without publishing. The kernel releases the lock when the holder exits, including after a forced kill. Installation and update retire the registered Helper and wait for its exit before the replacement starts. Manually launching an old Helper is outside the supported upgrade path. Inspect the other user managers before installation. If a manager is inaccessible, identify its user and stop the install. Retain the previous bundle, service definition and credentials until the admitted replacement acknowledges initialization for this installation. An independent manager worker restores the previous installation if the replacement fails. Each state publication needs its own successful read. A later read failure leaves earlier checkpoints intact and prevents further publication in that sweep. Charge every Claude and Codex installer in durable state before dispatch, including missing registration repair. Installer errors retain the charge. Refund only a proven non-start. On Darwin, retain the identity of a fresh or restored plist through dispatch and the final ownership check. On lease loss, remove only that publication. A cold checkup replans its restart against the locked retry budget. The lock follows the canonical agent path across directory replacement. Heartbeats use the latest completed sweep in this process, including when its state write fails.',
+    'Journal the first confirmed Codex binding under the agent lock. Keep Claude keep-alive excluded through an empty work list, a 404, a restart or switch-off. The OS releases the lock when its Helper exits. With keep-alive consent, supervise the bound engine every sweep. Report the latest wait reason on each heartbeat. Repair a missing supervisor registration using the installer for the bound engine. Only the pairing selected by the server receives this agent\'s messages. Confirm the binding again after dispatch. For an interrupted switch, recover from the fresh positive binding and local journal under the owner lease. In the first sweep with a readable binding, stop the superseded engine if present and start the selected engine if absent. Process recovery proceeds independently of a missing, failed or slow old swap status. After a service repair, a later sweep handles acknowledgements and settlement. Settlement requires the selected engine ready and the other stopped. The agent lock covers that agent\'s keep-alive, switching and recovery. A Helper that cannot take it reports the wait and leaves that agent alone, while the other agents go on. Each state publication needs its own successful read. A later read failure leaves earlier checkpoints intact and prevents further publication in that sweep. Charge every Claude and Codex installer in durable state before dispatch, including missing registration repair. Installer errors retain the charge. Refund only a proven non-start. On Darwin, retain the identity of a fresh or restored plist through dispatch and the final ownership check. On lease loss, remove only that publication. A cold checkup replans its restart against the locked retry budget. The lock follows the canonical agent path across directory replacement. Heartbeats use the latest completed sweep in this process, including when its state write fails.',
     'A no_answer timeout is terminal. Journal and retry its failure report even while the target is busy. Ignore late receipts.',
     'Verify the specific swap ID, pairings, route, workspace and pinned session. Workspace restoration and settlement require confirmed terminal authority. The source can run in standby during a failed handoff. The server binding alone determines which engine receives messages. Retain settled IDs across restarts to prevent replay.',
     'Before each switch launch or recovery restart, record a fresh launch ID durably and publish the target marker before dispatch. Accept a receipt only for the latest recorded ready generation. An older receipt is ignored. Only the server binding selects the engine. For new connectors, engine-swap-pending.json carries swapId, assistantId, engine, sessionId and launchId. Its launchId identifies the Helper dispatch. At each boot, including automatic restarts, generate a fresh bootId. Before admitting messages, durably write engine-swap-launch.json with the pending fields, dispatchId equal to the pending launchId, launchId equal to bootId, and generation containing pid and bootId. Publish engineSwapDispatchId, engineSwapLaunchId and engineSwapBootId in the heartbeat with those same values. After delivery and successful completion of the answering turn, atomically write engine-swap-answer.json with the launch record fields, turnId and completed: true. On Claude the final text of the completed prompt must match the delivered reply. An unreadable pending marker holds admission until the connector can retry. Progress alone leaves the swap waiting.',
@@ -804,6 +1030,228 @@ test('The admission lease spans the service stop and another prompt keeps its ru
   hook({ ...end, prompt_id: '' })
   await assert.rejects(pause(), /busy/)
   assert.equal(stops, 1)
+})
+
+test('An agent that is idle since its restart is known to be idle and can be paused', async t => {
+  const r = await rig(t)
+  const { hookSwapBoundary, serveClaudePause, withClaudePause } = await import('../lib/engine-swap-pause.mjs')
+  const generation = { pid: process.pid, bootId: randomUUID() }, bootAt = Date.now(), before = randomUUID()
+  const path = join(r.stateDir, 'engine-swap-turn.json'), record = () => existsSync(path) ? JSON.parse(read(path)) : null
+  const other = { sessionId: pin, pid: process.pid + 1, epoch: before }
+  const agent = (over: object = {}) => serveClaudePause({ dir: r.stateDir, generation, bootAt, session: () => pin, active: () => true,
+    busy: () => false, drain: () => {}, alive: (pid: number) => pid === process.pid, startedAt: () => bootAt - 2000, ...over })
+  // A turn that may still run is never called idle. The connector can start again inside a running claude.
+  for (const [name, prior, over] of [
+    ['it is busy', null, { busy: () => true }],
+    ['another connector holds the channel', null, { active: () => false }],
+    ['the session is not known', null, { session: () => null }],
+    ['the start of claude is not known', null, { startedAt: () => null }],
+    ['claude runs for longer and nothing says what it did', null, { startedAt: () => bootAt - 3600_000 }],
+    ['the last connector saw a turn start', { ...other, at: bootAt - 1000, active: ['turn'] }, {}],
+    ['a prompt already wrote its record', { ...other, pid: process.pid, at: bootAt, active: ['turn'] }, {}],
+  ] as const) {
+    rmSync(path, { force: true })
+    if (prior) put(path, prior)
+    agent(over)()
+    assert.deepEqual(record(), prior, name)
+  }
+  for (const [name, prior, over] of [
+    ['no record', null, {}],
+    ['a turn that the restart ended', { ...other, at: bootAt - 60_000, active: ['turn'] }, {}],
+    ['a new connector in a claude whose last turn ended', { ...other, at: bootAt - 60_000, active: [] }, { startedAt: () => bootAt - 3600_000 }],
+  ] as const) {
+    rmSync(path, { force: true })
+    if (prior) put(path, prior)
+    agent(over)()
+    const { sessionId, pid, active, epoch } = record() ?? {}
+    assert.deepEqual([sessionId, pid, active], [pin, process.pid, []], name)
+    assert.notEqual(epoch, before, name)
+  }
+  const serve = agent()
+  let stops = 0
+  const pause = () => withClaudePause({ dir: r.stateDir, sessionId: pin, generation, swapId: randomUUID(), epoch: record().epoch,
+    idle: async () => true, waitFor: async (acknowledged: () => boolean) => { serve(); assert.equal(acknowledged(), true) }, stop: async () => { stops++ } })
+  await pause()
+  assert.equal(stops, 1)
+  hookSwapBoundary({ session_id: pin, prompt_id: randomUUID(), hook_event_name: 'UserPromptSubmit' }, process.pid, r.home, String(id))
+  serve()
+  await assert.rejects(pause(), /busy/)
+  assert.equal(stops, 1)
+})
+
+test('A move that waits for the agent says why, and stops saying it once it goes on', async t => {
+  const r = await rig(t), services = r.ctx.engineServices() as any, stamp = services.stamp
+  r.tap()
+  services.stamp = async () => null
+  await r.tick()
+  assert.match(savedJournal(r).recovery, /since its last restart/)
+  await r.tick()
+  assert.equal(r.log.filter(line => /since its last restart/.test(line)).length, 1)
+  services.stamp = stamp
+  r.mode.busy = true
+  await r.tick()
+  assert.match(savedJournal(r).recovery, /finish its work/)
+  assert.deepEqual(r.events, [])
+  r.mode.busy = false
+  await r.tick()
+  assert.equal(r.state(), 'waiting_for_answer')
+  assert.equal(savedJournal(r).recovery, undefined)
+})
+
+// With the switch on for everyone, these run on every agent's every prompt.
+const promptOf =(session_id: string, prompt_id = randomUUID()) => ({ session_id, prompt_id, hook_event_name: 'UserPromptSubmit' })
+
+test('The prompt hook keeps its turn record unless the switch is off', async t => {
+  const r = await rig(t)
+  const path = join(r.stateDir, 'engine-swap-turn.json')
+  const run = async (flag?: string) => {
+    const { AGENT_ENGINE_SWAP: _, ...env } = process.env
+    const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin', 'hoai-private-turn-hook.mjs')], {
+      env: { ...env, HOME: r.home, HOAI_SUPERVISED_ASSISTANT_ID: String(id), ...(flag === undefined ? {} : { AGENT_ENGINE_SWAP: flag }) },
+      stdio: ['pipe', 'ignore', 'ignore'] })
+    const exited = once(child, 'exit')
+    child.stdin.end(JSON.stringify({ ...promptOf(pin), cwd: r.cwd }))
+    assert.equal((await exited)[0], 0)
+  }
+  await run('false')
+  assert.equal(existsSync(path), false)
+  for (const flag of [undefined, 'true']) {
+    await run(flag)
+    assert.equal(JSON.parse(read(path)).sessionId, pin)
+    rmSync(path)
+  }
+})
+
+test('A prompt waits for another prompt that is being admitted at the same moment', async t => {
+  const r = await rig(t)
+  const { hookSwapBoundary } = await import('../lib/engine-swap-pause.mjs')
+  const lock = join(r.stateDir, 'engine-swap-admission.lock')
+  // Another live hook process of the same agent, still inside its own admission.
+  const child = spawn(process.execPath, ['-e', `const fs = require('node:fs'), path = process.argv[1]
+    fs.writeFileSync(path, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }))
+    process.stdout.write('held')
+    setTimeout(() => fs.unlinkSync(path), 150)`, lock], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const exited = once(child, 'exit')
+  await once(child.stdout, 'data')
+  const prompt = promptOf(pin)
+  hookSwapBoundary(prompt, process.pid, r.home, String(id))
+  assert.deepEqual(JSON.parse(read(join(r.stateDir, 'engine-swap-turn.json'))).active, [prompt.prompt_id])
+  assert.equal(existsSync(lock), false)
+  await exited
+})
+
+test('A claude the agent runs itself never replaces the turn record of the pinned session', async t => {
+  const r = await rig(t)
+  const { hookSwapBoundary } = await import('../lib/engine-swap-pause.mjs')
+  const hook = (event: object, daemon?: number) => hookSwapBoundary(event, daemon, r.home, String(id))
+  const turn = () => JSON.parse(read(join(r.stateDir, 'engine-swap-turn.json')))
+  const nested = promptOf(randomUUID())
+  // With no record of the agent yet, its own next prompt still takes the file.
+  hook(nested)
+  const prompt = promptOf(pin)
+  hook(prompt, process.pid)
+  assert.deepEqual([turn().sessionId, turn().active], [pin, [prompt.prompt_id]])
+  for (const daemon of [undefined, r.children.get(claude)!.pid]) {
+    hook(nested, daemon)
+    hook({ ...nested, hook_event_name: 'Stop' }, daemon)
+    assert.deepEqual([turn().sessionId, turn().pid, turn().active], [pin, process.pid, [prompt.prompt_id]])
+  }
+  hook({ ...prompt, hook_event_name: 'Stop' }, process.pid)
+  assert.deepEqual(turn().active, [])
+  // After /clear the same connector serves a new session, whose prompts do count.
+  const cleared = promptOf(randomUUID())
+  hook(cleared, process.pid)
+  assert.deepEqual([turn().sessionId, turn().active], [cleared.session_id, [cleared.prompt_id]])
+})
+
+test('A damaged turn record is replaced by the next prompt and never refuses it', async t => {
+  const r = await rig(t)
+  const { hookSwapBoundary } = await import('../lib/engine-swap-pause.mjs')
+  const path = join(r.stateDir, 'engine-swap-turn.json'), prompt = promptOf(pin)
+  for (const damage of ['', '{', '[]', '"text"', JSON.stringify({ sessionId: pin, pid: process.pid })]) {
+    put(path, damage)
+    hookSwapBoundary({ ...prompt, hook_event_name: 'Stop' }, process.pid, r.home, String(id))
+    hookSwapBoundary(prompt, process.pid, r.home, String(id))
+    assert.deepEqual(JSON.parse(read(path)).active, [prompt.prompt_id], damage)
+  }
+})
+
+test('A file another Windows program holds for a moment refuses no prompt and loses no write', async t => {
+  const r = await rig(t)
+  const { hookSwapBoundary } = await import('../lib/engine-swap-pause.mjs')
+  const rename = nativeFs.renameSync, prompt = promptOf(pin)
+  let busy = 0
+  const restore = pretend({ platform: 'win32' })
+  nativeFs.renameSync = (from, to) => {
+    if (busy-- > 0) throw Object.assign(Error('EPERM: operation not permitted, rename'), { code: 'EPERM' })
+    return rename(from, to)
+  }
+  syncBuiltinESMExports()
+  try {
+    busy = 2
+    hookSwapBoundary(prompt, process.pid, r.home, String(id))
+    busy = 2
+    nodeFs().writeFile(join(r.home, 'state.json'), '{"saved":true}', { atomic: true })
+  } finally {
+    nativeFs.renameSync = rename
+    syncBuiltinESMExports()
+    restore()
+  }
+  assert.deepEqual(JSON.parse(read(join(r.stateDir, 'engine-swap-turn.json'))).active, [prompt.prompt_id])
+  assert.equal(read(join(r.home, 'state.json')), '{"saved":true}')
+})
+
+test('An agent with no Codex side is never refused a prompt by the move records', async t => {
+  const r = await rig(t)
+  const { hookSwapBoundary } = await import('../lib/engine-swap-pause.mjs')
+  const hook = () => hookSwapBoundary(promptOf(pin), process.pid, r.home, String(id))
+  const holder = r.children.get(claude)!.pid
+  const records = { 'admission.lock': { pid: holder, at: new Date().toISOString() }, 'stopping.json': '' }
+  for (const [name, record] of Object.entries(records)) {
+    const path = join(r.stateDir, 'engine-swap-' + name)
+    put(path, record)
+    assert.throws(hook, name)
+    renameSync(r.codexHome, r.codexHome + '.away')
+    hook()
+    renameSync(r.codexHome + '.away', r.codexHome)
+    rmSync(path)
+  }
+})
+
+test('A computer restart clears a pause and a stop that it interrupted', async t => {
+  const r = await rig(t)
+  const { claudeStopPending, hookSwapBoundary, serveClaudePause, withClaudePause } = await import('../lib/engine-swap-pause.mjs')
+  const prompt = promptOf(pin), hook = (event = 'UserPromptSubmit') => hookSwapBoundary({ ...prompt, hook_event_name: event }, process.pid, r.home, String(id))
+  // Other programs have these process numbers now.
+  const reused = r.children.get(claude)!.pid
+  const lock = join(r.stateDir, 'engine-swap-admission.lock'), stopping = join(r.stateDir, 'engine-swap-stopping.json')
+  const earlier = new Date(Date.now() - uptime() * 1000 - 60_000)
+  const leave = (path: string, record: string | object, at = earlier) => { put(path, record); utimesSync(path, at, at) }
+  const held = { pid: reused, at: earlier.toISOString() }
+  const stop = { nonce: randomUUID(), generation: { pid: reused, bootId: randomUUID() }, claudePid: reused }
+  leave(lock, held)
+  hook()
+  for (const record of [stop, '']) {
+    leave(stopping, record)
+    assert.equal(claudeStopPending(r.stateDir), false)
+    hook()
+  }
+  hook('Stop')
+  // The empty record does not keep the next move from pausing the agent either.
+  const generation = { pid: process.pid, bootId: randomUUID() }
+  const serve = serveClaudePause({ dir: r.stateDir, generation, bootAt: 0, session: () => pin, active: () => true,
+    busy: () => false, drain: () => {}, alive: (pid: number) => pid === process.pid })
+  let stopped = false
+  await withClaudePause({ dir: r.stateDir, sessionId: pin, generation, swapId: randomUUID(),
+    epoch: JSON.parse(read(join(r.stateDir, 'engine-swap-turn.json'))).epoch,
+    waitFor: async (check: () => boolean) => { serve(); assert.ok(check()) }, idle: async () => true, stop: async () => { stopped = true } })
+  assert.equal(stopped, true)
+  // Written since the restart, both still hold.
+  leave(lock, held, new Date())
+  assert.throws(() => hook(), /pausing/)
+  rmSync(lock)
+  leave(stopping, stop, new Date())
+  assert.throws(() => hook(), /shutdown/)
 })
 
 test('A status read that observes a timeout on restart never launches the expired target', async t => {
@@ -982,6 +1430,114 @@ test('A completed round trip preserves owner bytes and removes both private note
   await r.receipt('claude-code')
   await r.tick()
   assert.deepEqual(readFileSync(path), Buffer.concat([original, edit]))
+})
+
+/** Moves the agent and lets the target answer, which closes the move. */
+async function move(r: Rig, from: string) {
+  r.tap(from)
+  await r.tick()
+  assert.equal(r.state(), 'waiting_for_answer', 'the move from ' + from + ' starts')
+  await r.receipt(other(from))
+  await r.tick()
+  assert.equal(r.state(), 'done')
+}
+
+const blockEnd = /\n<!-- HOAI engine swap \S+ end -->\n/
+for (const [name, edit] of [
+  ['a changed word', (text: string) => text.replace('small patches', 'tiny patches')],
+  ['a lost end line', (text: string) => text.replace(blockEnd, '\nMine now.\n')],
+  ['a second copy of the block', (text: string) => text + text],
+  ['a file grown past what the Helper reads', (text: string) => text + 'x'.repeat(1024 * 1024)],
+] as const) {
+  test('An edit by Codex stays in the file and blocks no later move: ' + name, async t => {
+    const r = await rig(t), path = join(r.cwd, 'AGENTS.md')
+    await move(r, claude)
+    const edited = edit(read(path))
+    assert.notEqual(edited, read(path))
+    put(path, edited)
+    await move(r, codex)
+    assert.equal(savedJournal(r).swap, null, 'the move back is closed')
+    assert.deepEqual(savedJournal(r).edits, [])
+    assert.equal(savedJournal(r).recovery, undefined)
+    assert.equal(read(path), edited, 'the edit is not lost')
+    assert.equal(r.log.filter(line => /AGENTS\.md/.test(line)).length, 1, 'and it is said once')
+    if (edited.length > 1024 * 1024) put(path, 'Shorter again.\n')
+    await move(r, claude)
+    assert.deepEqual([...r.children.keys()], [codex])
+    await move(r, codex)
+    assert.equal(savedJournal(r).swap, null)
+  })
+}
+
+test('A file or folder that Codex replaced with a link is left alone and blocks no move', async t => {
+  const r = await rig(t), path = join(r.cwd, 'AGENTS.md'), skills = join(r.cwd, '.agents')
+  await move(r, claude)
+  rmSync(path)
+  symlinkSync('CLAUDE.md', path)
+  rmSync(skills, { recursive: true })
+  symlinkSync('.claude', skills)
+  await move(r, codex)
+  assert.equal(savedJournal(r).swap, null)
+  assert.equal(read(path), 'Use small patches.\n')
+  assert.equal(read(join(r.cwd, '.claude/skills/review/SKILL.md')), 'Review the tests.')
+})
+
+test('A skill that Codex edited stays its own and blocks no later move', async t => {
+  const r = await rig(t), path = join(r.cwd, '.agents/skills/review/SKILL.md')
+  await move(r, claude)
+  put(path, 'Review the tests twice.')
+  await move(r, codex)
+  await move(r, claude)
+  assert.equal(read(path), 'Review the tests twice.')
+  assert.ok(r.log.some(line => /SKILL\.md/.test(line)), 'and it is said')
+  await move(r, codex)
+  assert.equal(read(path), 'Review the tests twice.')
+  assert.equal(read(join(r.cwd, '.claude/skills/review/SKILL.md')), 'Review the tests.')
+})
+
+test('A file that a stopped Helper left half done is removed at the next look', async t => {
+  const r = await rig(t), hourAgo = new Date(Date.now() - 3600_000), name = () => '.swap-' + randomUUID()
+  const old = [r.cwd, r.stateDir, r.codexHome].map(dir => join(dir, name()))
+  // One that is being written now, a name of somebody's own, and a folder are none of its business.
+  const kept = [join(r.stateDir, name()), join(r.cwd, '.swap-notes'), join(r.cwd, name(), 'mine')]
+  for (const path of [...old, ...kept]) put(path, 'The handover note.')
+  for (const path of [...old, kept[1], dirname(kept[2])]) utimesSync(path, hourAgo, hourAgo)
+  await r.tick()
+  assert.deepEqual(old.filter(path => existsSync(path)), [])
+  assert.deepEqual(kept.filter(path => !existsSync(path)), [])
+})
+
+test('A half done skill copy does not keep the folders the Helper made', async t => {
+  const r = await rig(t)
+  await move(r, claude)
+  put(join(r.cwd, '.agents/skills/review', '.swap-' + randomUUID()), 'Review')
+  await move(r, codex)
+  assert.equal(existsSync(join(r.cwd, '.agents')), false)
+})
+
+test('A Claude restart of an agent that runs on Codex says so, and says swap only during one', async t => {
+  const r = await rig(t)
+  const { restartAgent } = await import('../lib/agent-restart.mjs')
+  const restart = () => restartAgent(r.row, { fs: r.ctx.fs, platform: 'darwin' } as any)
+  await move(r, claude)
+  const settled = await restart()
+  assert.deepEqual([settled.ok, settled.message], [false, 'agent_runs_on_codex'])
+  r.tap(codex)
+  await r.tick()
+  const moving = await restart()
+  assert.deepEqual([moving.ok, moving.message], [false, 'engine_swap_in_progress'])
+})
+
+test('An edit by Claude inside its handover line closes the move back too', async t => {
+  const r = await rig(t), path = join(r.cwd, 'CLAUDE.md')
+  await move(r, claude)
+  r.tap(codex)
+  await r.tick()
+  put(path, read(path).replace('read it as prior work context', 'skim it'))
+  await r.receipt(claude)
+  await r.tick()
+  assert.equal(savedJournal(r).swap, null)
+  assert.match(read(path), /skim it/)
 })
 
 test('Two watcher processes and a restart after the target supervisor accepts a launch', { timeout: 20000 }, async t => {
@@ -1343,7 +1899,26 @@ async function repairSweep(t: TestContext, r: Rig, fault = '', flag = 'false', t
   return { ...result, starts }
 }
 
-for (const fault of ['read', 'first read', 'missing', 'malformed', 'invalid map', 'write only']) {
+for (const damage of [null, '{"agents":', { agents: [], watched: { '42': { state: 'failed' } } }]) {
+  test('A damaged state file is replaced while another Helper holds the agent: ' + JSON.stringify(damage), { timeout: 15000 }, async t => {
+    const r = await rig(t), state = join(r.home, '.bgos-agent/watcher/keepalive-state.json')
+    publishRecipe(r)
+    const { lockEngineSwap } = await import('../lib/engine-swap-files.mjs')
+    const release = await lockEngineSwap(r.ctx, r.stateDir)
+    assert.ok(release)
+    try {
+      if (damage === null) rmSync(state)
+      else put(state, damage)
+      const result = await repairSweep(t, r)
+      assert.equal(result.report.stateError, undefined)
+      assert.match(result.report.engineSwaps[0].reason, /lock/i)
+      assert.deepEqual(result.starts, [])
+      assert.deepEqual(JSON.parse(read(state)).agents, {})
+    } finally { await release() }
+  })
+}
+
+for (const fault of ['read', 'first read', 'write only']) {
   test('A competing Helper preserves shared state on read failure (' + fault + ')', { timeout: 15000 }, async t => {
     if (fault === 'write only' && (process.platform === 'win32' || process.getuid?.() === 0)) {
       t.skip('Requires a non-root POSIX file permission check')
@@ -1355,14 +1930,11 @@ for (const fault of ['read', 'first read', 'missing', 'malformed', 'invalid map'
     const release = await lockEngineSwap(r.ctx, r.stateDir)
     assert.ok(release)
     try {
-      if (fault === 'missing') rmSync(state)
-      if (fault === 'malformed') put(state, '{"agents":')
-      if (fault === 'invalid map') put(state, { agents: [], watched: { '42': { state: 'failed' } } })
-      const before = existsSync(state) ? read(state) : null
+      const before = read(state)
       if (fault === 'write only') chmodSync(state, 0o200)
       let result
       try { result = await repairSweep(t, r, fault) } finally { if (fault === 'write only') chmodSync(state, 0o600) }
-      assert.equal(existsSync(state) ? read(state) : null, before)
+      assert.equal(read(state), before)
       assert.equal(result.writes, 0)
       assert.match(result.report.stateError, /read|invalid/i)
       assert.equal(buildWatcherHealth({ boots: [], crash: null, now: Date.now(), keepAlive: result.report }).keepAlive?.stateError, result.report.stateError)
@@ -1371,6 +1943,47 @@ for (const fault of ['read', 'first read', 'missing', 'malformed', 'invalid map'
     } finally { await release() }
   })
 }
+
+test('A turn that starts while the server is asked for the engine is not cut by the restart', async t => {
+  const r = await rig(t)
+  publishRecipe(r)
+  const pid = r.children.get(claude)!.pid!
+  const marker = join(r.stateDir, 'restart-requested.json')
+  const saved = () => JSON.parse(read(join(r.home, '.bgos-agent/watcher/keepalive-state.json'))).agents[id]
+  const publish = (over: object = {}) => put(join(r.home, '.bgos-plugin-state', String(id), 'agent-state.json'), {
+    schemaVersion: 1, assistantId: String(id), sessionId: pin, pid, claudePid: pid, runningVersion: '0.92.0', pendingRestartVersion: '0.92.1',
+    updatedAt: new Date().toISOString(), lastActivityAt: new Date(Date.now() - 3600_000).toISOString(), turnSignal: 'hooks',
+    turnInFlight: false, pendingMessages: 0, pendingPermissions: 0, activeOperations: 0, ...over })
+  // A live hoai of this agent: its restart is the marker file.
+  put(join(r.stateDir, 'supervisor.json'), { pid, capabilities: ['relaunch'] })
+  const { posixAgentServiceSpec } = await import('../lib/agent-service.mjs')
+  put(join(r.home, 'Library/LaunchAgents', posixAgentServiceSpec({ platform: 'darwin', home: r.home, assistantId: id })!.label + '.plist'),
+    '<dict><key>HOME</key><string>' + r.home + '</string></dict>')
+  put(join(r.stateDir, 'supervisor-generation'), '2')
+  const quiet = new Date(Date.now() - 3600_000)
+  utimesSync(transcriptPathFor({ configDir: join(r.home, '.claude'), cwd: r.cwd, sessionId: pin }), quiet, quiet)
+  let turn = true, asked = 0
+  r.mode.beforeBinding = async () => {
+    // The questions after the attempt is on disk are the ones asked right before the restart.
+    if (saved()?.reason !== 'restarting') return
+    asked++
+    if (turn) publish({ turnInFlight: true, lastActivityAt: new Date().toISOString() })
+  }
+  const look = () => runKeepAliveSweep({ ...keepAliveContext(r), sleep: async () => {}, verifyTimeoutMs: 0,
+    exec: async (file: string) => file === 'ps'
+      ? { code: 0, stdout: '1 0 0 Fri Dec 11 12:00:00 2026 /sbin/launchd\n' + pid + ' 1 501 Fri Dec 11 12:00:00 2026 claude --resume ' + pin }
+      : { code: 1, stdout: '' } } as any)
+  publish()
+  const held = await look()
+  assert.ok(asked > 0, 'the server was asked: ' + JSON.stringify([held.agents, held.engineSwaps, r.log]))
+  assert.equal(existsSync(marker), false, 'the turn goes on')
+  assert.deepEqual([held.agents[0]?.state, held.agents[0]?.reason], ['waiting_idle', 'turn_in_flight'])
+  assert.equal(saved().attempts ?? 0, 0, 'and the wait costs no attempt')
+  turn = false
+  publish()
+  await look()
+  assert.equal(existsSync(marker), true, 'with no turn it restarts')
+})
 
 test('A failed checkpoint leaves the next install eligible immediately', async t => {
   const r = await rig(t), time = Date.now()
@@ -1743,14 +2356,19 @@ for (const liveCodex of [true, false]) {
     assert.deepEqual(await h.exited, [null, 'SIGKILL'])
     release.resolve()
     const starts: string[] = []
-    const report = await runKeepAliveSweep({ ...keepAliveContext(r), env: {}, exec: async (cmd: string, args: string[]) => {
+    const sweep = (env: Record<string, string>) => runKeepAliveSweep({ ...keepAliveContext(r), env, exec: async (cmd: string, args: string[]) => {
       if (cmd === 'bash' && args.includes('--always-on')) starts.push(claude)
       return { code: 1, stdout: '' }
     } } as any)
+    const report = await sweep({ AGENT_ENGINE_SWAP: 'false' })
     assert.deepEqual(starts, liveCodex ? [] : [claude])
     if (liveCodex) {
       assert.ok(keepAliveContext(r).pidAlive(r.children.get(codex)!.pid!))
       assert.match(report.engineSwaps?.[0]?.reason ?? '', /binding|discovery/i)
+      // With the switch left alone the next sweep reads the binding and has nothing to wait for.
+      assert.equal((await sweep({})).engineSwaps, undefined)
+      assert.deepEqual(starts, [])
+      assert.ok(keepAliveContext(r).pidAlive(r.children.get(codex)!.pid!))
     }
   })
 }
@@ -1764,7 +2382,7 @@ test('An obsolete lock naming a live unrelated process permits ordinary supervis
   try {
     put(join(r.stateDir, 'engine-swap.lock'), { pid: unrelated.pid, at: new Date(0).toISOString() })
     let installs = 0
-    for (let i = 0; i < 8; i++) await runKeepAliveSweep({ ...keepAliveContext(r), env: {},
+    for (let i = 0; i < 8; i++) await runKeepAliveSweep({ ...keepAliveContext(r), env: { AGENT_ENGINE_SWAP: 'false' },
       exec: async (cmd: string, args: string[]) => {
         if (cmd === 'bash' && args.includes('--always-on')) installs++
         return { code: 1, stdout: '' }
@@ -1936,6 +2554,30 @@ test('A pending start, withheld consent and a changed binding keep settled servi
   assert.equal(r.requests.length, requests)
 })
 
+test('A saved keep-alive list starts a stopped Codex agent for 15 minutes and no longer', async t => {
+  const r = await rig(t), svc = r.ctx.engineServices(), ctx = keepAliveContext(r)
+  publishRecipe(r)
+  r.tap()
+  await r.tick()
+  await r.receipt(codex)
+  await r.tick()
+  ctx.env = { AGENT_ENGINE_SWAP: 'false' }
+  const saved = (minutes: number) => put(join(r.home, '.bgos-agent/watcher/keepalive.json'),
+    buildKeepAliveCache({ enabled: true, enabledAt: 'e', assistantIds: [String(id)], switchState: 'on' }, Date.now() - minutes * 60_000))
+  const sweep = async () => (await runKeepAliveSweep({ ...ctx, fetchKeepAlive: async () => ({ ok: false, status: 500, json: null }) } as any))
+    .agents.map(a => [a.id, a.engine, a.state, a.reason])
+  const at = r.events.length
+  // The owner may have switched the agent off since a list that old. One that runs stays as it is.
+  saved(16)
+  assert.deepEqual(await sweep(), [[String(id), codex, 'supervised', undefined]])
+  await svc.stop(codex)
+  assert.deepEqual(await sweep(), [[String(id), codex, 'waiting_idle', 'keep_alive_list_old']])
+  assert.deepEqual(r.events.slice(at), ['stop codex'])
+  saved(14)
+  assert.deepEqual((await sweep()).map(row => row[2]), ['restarted'])
+  assert.deepEqual(r.events.slice(at), ['stop codex', 'start codex'])
+})
+
 test('A settled return supervises Claude with discovery switched off', async t => {
   const r = await rig(t), ctx = keepAliveContext(r)
   publishRecipe(r)
@@ -2003,7 +2645,7 @@ test('Missing registration after a settled return uses the ordinary installer', 
   const { posixAgentServiceSpec } = await import('../lib/agent-service.mjs')
   const label = posixAgentServiceSpec({ platform: 'darwin', home: r.home, assistantId: id })!.label
   let claudeProbe = 1
-  const ctx = { ...keepAliveContext(r), engineServices: undefined, uid: 501, env: {},
+  const ctx = { ...keepAliveContext(r), engineServices: undefined, uid: 501, env: { AGENT_ENGINE_SWAP: 'false' },
     exec: async (file: string, args: string[]) => {
       if (file === 'launchctl' && args[0] === 'print')
         return { code: args[1].includes('.codex.') ? 113 : claudeProbe, stdout: '' }
@@ -2051,7 +2693,7 @@ test('Missing Codex registration is rebuilt by its own background installer', as
   const registrations = join(r.codexHome, 'fixture-registration')
   const launches: string[] = []
   let probe = 1
-  const ctx = { ...keepAliveContext(r), engineServices: undefined, uid: 501, env: {}, sleep: async () => {},
+  const ctx = { ...keepAliveContext(r), engineServices: undefined, uid: 501, env: { AGENT_ENGINE_SWAP: 'false' }, sleep: async () => {},
     exec: async (cmd: string, args: string[]) => {
       if (cmd === 'launchctl' && args[0] === 'print') return { code: args[1].includes('.codex.') ? probe : 113, stdout: '' }
       if (cmd === 'launchctl' && args[0] === 'bootstrap') {
@@ -2096,13 +2738,13 @@ test('A contending sweep preserves the killed installer checkpoint', { timeout: 
   const checkpoint = JSON.parse(read(stateFile)).agents[id]
   assert.equal(checkpoint.lastInstallAt, new Date(time).toISOString())
   let attempts = 0, clock = time
-  const sweep = () => runKeepAliveSweep({ ...ctx, env: {}, now: () => clock,
+  const sweep = () => runKeepAliveSweep({ ...ctx, env: { AGENT_ENGINE_SWAP: 'false' }, now: () => clock,
     exec: async (_file: string, args: string[]) => {
       if (args.includes('--always-on')) attempts++
       return { code: 1, stdout: '' }
     } } as any)
   try {
-    assert.match((await sweep()).yieldReason ?? '', /lock/i)
+    assert.match((await sweep()).engineSwaps?.[0]?.reason ?? '', /lock/i)
     assert.deepEqual(JSON.parse(read(stateFile)).agents[id], checkpoint)
     const starts: string[] = []
     for (const enabled of [false, true]) {
@@ -2112,10 +2754,12 @@ test('A contending sweep preserves the killed installer checkpoint', { timeout: 
           if (args.includes('--always-on')) starts.push(args[args.indexOf('--assistant') + 1])
           return { code: 1, stdout: '' }
         } } as any)
-      assert.match(report.yieldReason ?? '', /lock/i)
+      assert.deepEqual(report.engineSwaps?.map(entry => entry.id), [String(id)])
+      assert.match(report.engineSwaps?.[0]?.reason ?? '', /lock/i)
       assert.deepEqual(JSON.parse(read(stateFile)).agents[id], checkpoint)
     }
-    assert.deepEqual(starts, [], r.log.join('\n'))
+    // Only the agent whose installer is running waits. The other one is looked after as usual.
+    assert.deepEqual(starts, [second], r.log.join('\n'))
   } finally { child.kill('SIGKILL'); await exited }
   await sweep()
   assert.equal(attempts, 0)
@@ -2144,10 +2788,10 @@ for (const replace of ['move', 'delete']) {
       assert.equal(existsSync(r.stateDir), false)
       publishRecipe(r)
       const waits = new Map()
-      await runEngineSwaps({ ...r.ctx, env: {} }, [{ ...r.row, stateDir: alias }], waits)
-      const report = await runKeepAliveSweep({ ...keepAliveContext(r), env: {} } as any)
+      await runEngineSwaps({ ...r.ctx, env: { AGENT_ENGINE_SWAP: 'false' } }, [{ ...r.row, stateDir: alias }], waits)
+      const report = await runKeepAliveSweep({ ...keepAliveContext(r), env: { AGENT_ENGINE_SWAP: 'false' } } as any)
       assert.match(waits.get(String(id)) ?? '', /lock/i)
-      assert.match(report.yieldReason ?? report.engineSwaps?.[0]?.reason ?? '', /lock/i)
+      assert.match(report.engineSwaps?.[0]?.reason ?? '', /lock/i)
       assert.equal(existsSync(join(alias, 'engine-swap.json')), false)
     } finally {
       if (replace === 'delete') holder.child.kill('SIGKILL')
@@ -2155,7 +2799,7 @@ for (const replace of ['move', 'delete']) {
       await holder.exited
     }
     assert.equal(existsSync(join(r.stateDir, 'engine-swap.json')), false, 'a stale holder cannot publish')
-    const report = await runKeepAliveSweep({ ...keepAliveContext(r), env: {} } as any)
+    const report = await runKeepAliveSweep({ ...keepAliveContext(r), env: { AGENT_ENGINE_SWAP: 'false' } } as any)
     assert.equal(report.engineSwaps, undefined)
   })
 }
@@ -2234,8 +2878,13 @@ test('A Darwin owner sweep retires an unselected login definition', async t => {
   assert.equal(existsSync(plist), false)
 })
 
-for (const cold of [false, true]) {
-  test('The first heartbeat ' + (cold ? 'preserves lazy state creation' : 'reports an invalid state document'), async t => {
+for (const [cold, name, options] of [
+  [false, 'replaces a damaged state document', { flag: 'false' }],
+  [true, 'preserves lazy state creation', { flag: 'false' }],
+  // The Helper creates the document at boot. One failed write must not switch keep-alive off until its next restart.
+  [true, 'recovers when the switch is on and the first state write fails', { refuseFirstState: true }],
+] as const) {
+  test('The first heartbeat ' + name, async t => {
     const r = await rig(t), path = join(r.home, '.bgos-agent/watcher/keepalive-state.json')
     if (cold) rmSync(path)
     else put(path, '{')
@@ -2253,36 +2902,14 @@ for (const cold of [false, true]) {
     writeWatcherCredentials(r.home, { pairingId: 3, token: 'watcher-fixture', backendUrl: 'http://127.0.0.1:' + (server.address() as any).port, machineId: 'fixture' }, nodeFs())
     const child = fork(join(import.meta.dirname, 'fixtures/engine-swap-heartbeat.ts'), [], { execArgv: ['--import', 'tsx'], stdio: ['ignore', 'ignore', 'inherit', 'ipc'] })
     const exited = once(child, 'exit')
-    child.send({ singleSweep: true, home: r.home, time: Date.now(), flag: 'false' })
+    child.send({ singleSweep: true, home: r.home, time: Date.now(), ...options })
     assert.deepEqual(await exited, [0, null])
     assert.equal(beats.length, 1)
     assert.equal(beats[0].exists, !cold)
-    if (cold) {
-      assert.equal(beats[0].health?.stateError, undefined)
-      assert.equal(JSON.parse(read(path)).enabled, false)
-    } else assert.match(beats[0].health?.stateError ?? '', /valid keep-alive state/)
+    assert.equal(beats[0].health?.stateError, undefined)
+    assert.equal(JSON.parse(read(path)).enabled, false)
   })
 }
-
-test('Standby preserves all shared state with discovery on or off', async t => {
-  const r = await rig(t)
-  publishRecipe(r)
-  r.tap()
-  const acquire = () => trySupervisorLock(join(r.home, 'machine.lock'))
-  const release = await acquire()
-  assert.ok(release)
-  try {
-    const before = folderContents(r.home)
-    for (const flag of ['true', 'false']) {
-      const report = await runKeepAliveSweep({ ...keepAliveContext(r), env: { AGENT_ENGINE_SWAP: flag },
-        trySupervisorLock: acquire } as any)
-      assert.match(report.yieldReason ?? '', /machine lock/)
-      assert.deepEqual(folderContents(r.home), before)
-      assert.deepEqual(r.requests, [])
-      assert.deepEqual(r.events, [])
-    }
-  } finally { await release() }
-})
 
 test('A later read failure preserves the charged checkpoint and blocks dispatch and later writes', async t => {
   const r = await rig(t)

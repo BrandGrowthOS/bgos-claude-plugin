@@ -63,6 +63,77 @@ You **must** have all of the following installed before setting up the plugin:
 > Verify with `claude /status` — the "Auth" line should say `Claude subscription`,
 > not `API key`. Only then will the channel deliver inbound messages to your
 > session.
+>
+> **An agent on a provider brain still needs this.** An agent whose brain is a
+> provider (OpenRouter, Venice or another address, chosen in HOAI; see
+> [An agent's brain](#an-agents-brain-your-claude-account-or-a-provider)) sends
+> every model call to that provider, but Claude Code delivers the channel only
+> when Claude Code itself is signed in on that computer. Keep it signed in; the
+> provider brain changes where that one agent thinks, not how it is reached.
+
+## An agent's brain: your Claude account or a provider
+
+Each Claude Code agent thinks with your Claude account (the default, as before) or with a provider: OpenRouter,
+Venice, or any other address, with a key from your HOAI Agent Vault and a model from that provider's live list. It
+is chosen in HOAI (Add an agent, then Brain, Key and Model; later, Runs on and Model in the agent's settings), never
+in a file you edit.
+
+How the launcher applies it, before every start of that agent:
+
+- `hoai` reads the agent's brain from HOAI with **this agent's own pairing** (`GET /api/v1/integrations/claude-code-brain`;
+  the server answers only the agent the calling pairing serves).
+- **No `claude` process ever holds the provider's key.** Every provider runs through a small bridge that this agent's
+  launcher starts on `127.0.0.1`, for this agent only, and stops with it: a relay for a provider that speaks Claude
+  Code's own format (OpenRouter, a Claude format address), which passes each call to the provider as it came and adds
+  the key, and a translator for one that speaks the OpenAI format (Venice, an OpenAI style address). The key stays in
+  the launcher's memory. Another process on the computer, another agent included, that reads this agent's environment
+  (`ps eww`) finds no key and no hash of it.
+- **No bridge passes the provider's answer on.** The relay and the translator read the provider's whole answer into
+  one strict model of a message (its content blocks in order: text, thinking and tool calls with their arguments
+  parsed; its stop reason; its usage), check that model, and send claude only events and JSON they write themselves
+  from it, with their own message and tool ids.
+- **Normalise, then match: an answer that holds the key in any form is refused whole** (round 10). The bridge does
+  not list the forms a key can take. It turns every string of the model, and all of its words, its text and its
+  thinking joined, into a normalised view: compatibility forms folded; every zero width, format, control and space
+  character removed; `\u`, `\x`, other backslash escapes, `%XX` and HTML references decoded again and again until
+  nothing changes; every base64, base64url and hex run decoded at every offset, wrapped or not, and normalised the
+  same way. When any view, case folded, holds any 8 characters in a row of the key, claude gets the bridge's plain
+  error and none of the provider's words; nothing is ever cleaned. A string that will not settle is refused too.
+  Because `sk-or-v1` is itself 8 characters of every OpenRouter key, an answer that quotes that prefix is refused.
+  Anything off that schema (an unknown or unnamed event, an array where words belong, an index out of order, a piece
+  after the message stopped) is left out or the whole answer is refused with a plain error; it is never passed on.
+  An error keeps its status and is written again in Claude's error shape, without the provider's words when they
+  hold the key, and no provider header reaches claude but Retry-After, as a number. While it reads a streamed answer, the bridge sends its
+  own keep alive pings, so claude waits as it would for a model that thinks before it writes (round 9).
+- **The same OS user is the boundary**, as it already is for Claude's own sign in. HOAI hands the key only to this
+  agent's own pairing (the server answers no other agent and no other person), and the provider call stays on this
+  computer. But any process of that user can read that pairing file and ask HOAI for the key, just as any process of
+  that user can read Claude's own login. Keep agents you do not trust under another OS user.
+- The bridge is set on the environment of **this agent's one `claude` process only**: `ANTHROPIC_BASE_URL` (the
+  bridge's local address), `ANTHROPIC_AUTH_TOKEN` (a random local token the bridge alone accepts), `ANTHROPIC_MODEL`
+  and the model names Claude Code uses for its smaller calls. `ANTHROPIC_API_KEY` and any Claude sign in variable the
+  launch carried are cleared for that process. Nothing is written to `~/.claude`, to the folder's settings or to any
+  file another agent reads, so the other Claude Code agents on the same computer are not touched (each keeps its own
+  account or provider).
+- The one thing kept on disk is a fingerprint of the brain (`~/.bgos-agent/<id>/brain-applied.json`: source,
+  provider and model id, never a key or an address). A start on a different brain than the last one starts a fresh
+  Claude Code session in the same HOAI chat: no session is carried between models.
+- A Claude account brain removes every provider variable the launch did not itself carry.
+- When the brain cannot be read at a start after a provider start, the agent is **not** started (it never falls
+  back to your Claude account by accident); a read that fails while it runs keeps the brain it has.
+
+Changing the brain in HOAI restarts that agent on its computer: the server sends `claude_code_brain_changed` (ids and
+a version, never a key) to the agent's own daemon, which restarts its claude through whatever holds it (its service
+when the service really holds it, else the `hoai` launcher it runs under). A brain saved while the agent's computer was
+away (asleep, offline, the daemon restarting) applies when it comes back: on each connect the daemon reads the saved
+version alone (`GET /api/v1/integrations/claude-code-brain/version`, no key), compares it with the version the
+launcher recorded in `brain-applied.json`, and restarts the agent the same way when the saved one is newer. It tries
+each version once (`~/.bgos-agent/<id>/brain-catchup.json`), so a launcher that cannot read its brain is not
+restarted on every connect. A saved brain always applies: its restart is a person's Save, so it never counts against
+the launcher's limit of three update restarts an hour, and that limit itself frees again once its hour has passed.
+
+Claude Code is tuned for Claude models, so another model may be weaker with tools. HOAI offers only models the
+provider reports as able to use tools.
 
 ## One-command setup: `hoai-agent` (recommended)
 
@@ -169,8 +240,24 @@ launchd / systemd --user
   watcher opens a viewer beside every running agent within a minute: a read only
   Terminal on its tmux session on a Mac or Linux desktop, a watch only window on
   Windows that mirrors the agent's hidden console and cannot type into it.
-  Closing a viewer, or turning the setting off, closes only the viewer; nothing
-  restarts. A closed viewer stays closed until the agent's next start.
+  Closing a viewer or turning the setting off leaves the agent running.
+  Turning the setting off closes the viewers the Helper opened and can still
+  verify. A viewer you close yourself stays closed until the agent restarts or
+  you turn the setting off and on.
+
+  On Windows, viewers run from your home folder so the Helper can replace its
+  files during an update. It reopens the viewers it closes for the update, even
+  if the update fails. If Windows reports a busy file or denies the move, the
+  Helper retries three times at three-second intervals.
+
+  **If an older Helper is still running and the update is stuck**, close the
+  agent windows or turn off **Show agent windows**. Keep the windows closed
+  until the update finishes, which can take up to an hour.
+
+  **After a reinstall**, close any agent windows left open by the older Helper
+  by hand. Turning off **Show agent windows** cannot close those windows.
+  The Helper retries automatically within an hour. To bring the windows back
+  after the update, turn the setting off and on.
 - **The installed plugin, at every launch.** `run.sh` resolves the plugin root
   each time it starts hoai: a marketplace agent reads its install record
   (`<config dir>/plugins/installed_plugins.json`, honouring `CLAUDE_CONFIG_DIR`),
@@ -182,6 +269,10 @@ launchd / systemd --user
   recorded at install is checked as well: when it is gone, the node on the
   service PATH is used. A restart therefore always lands on the installed
   version.
+- **The start script follows the plugin.** On macOS and Linux the Helper replaces
+  an agent's `run.sh` in place when it is one HOAI wrote; nothing is restarted and
+  the next start reads it. One changed by hand is left as it is and named in the
+  Helper's log; installing the agent again writes a new one.
 - **Stop means stop.** `run.sh` traps TERM, INT and HUP, so `hoai-agent stop`,
   `restart` and `uninstall`, `launchctl kickstart -k`, `bootout` and
   `systemctl --user restart` end the agent's tmux server (without tmux: hoai's
@@ -227,14 +318,97 @@ agent comes back by itself once the cause is fixed.
 | 6 | `identity-conflict` (and, with no service id to fall back on, `identity-ambiguous` or no identity at all) | The folder does not say which ONE agent it is: its `.bgos-agent-id` pin and `.mcp.json` name different agents, or nothing names one on a host with several. Make them agree, or pair the folder (`hoai pair <CODE>` from inside it). |
 | 7 | `identity-mismatch` | The folder belongs to another agent than the one the service was installed for. Reinstall the service from this agent's own folder. |
 | 8 | `expect-missing` | No `expect` on the service PATH, so claude would sit on its first screen. Install expect (`apt install expect`; macOS ships it). |
-| 9 | `gate-unrecognised`, `gate-unreadable:<gate>`, `gate-repeated:<gate>`, `gate-selection-stuck:<gate>` | A Claude Code startup screen hoai will not answer for anyone; its words are in the status line. Answer it once by hand (`hoai-agent attach`, or `hoai` in the folder), then restart. |
+| 9 | `gate-unrecognised`, `gate-unreadable:<gate>`, `gate-repeated:<gate>`, `gate-selection-stuck:<gate>`, `gate-refused:account`, `gate-refused:copy`, `gate-refused:login`, `gate-refused:theme`, `gate-held:<gate>` | A Claude Code startup screen hoai will not answer for anyone, or one that stayed up after the key hoai read off it (`why=key-ignored:<gate>`); its words are in the status line. After 60 s unanswered, that launch's claude is ended (by its recorded pid) and the next launch waits longer; the third in a row (or the first "Select login method" or "Choose the text style" screen, which are never answered, or an account screen hoai did not answer, `gate-refused:account` or `gate-refused:copy`: see below) is `gate-held:<gate>`, and run.sh stops relaunching and says why in `agent.log`. Answer it once by hand (`hoai` in the folder), then `hoai-agent restart`. |
 | 10 | `exited-during-startup` | claude exited before its session was up (the screens it answered first are listed). A resume gets one fresh retry. Run `hoai doctor` in the folder. |
 | 11 | `live-but-not-signed-in` | claude came up signed out. Run `claude` in a terminal, sign in with the subscription account, then restart. |
+
+**After the Claude login on this computer changes.** A resumed agent then shows
+Claude Code's "This session belongs to another account" screen. When HOAI brought
+the agent back (its service, or a restart the app or an update asked a running
+hoai for), hoai answers it with "Copy to <login> and continue", then "Continue" on
+the screen after it, only when "Logged in as" and "Copy to" name the login this
+computer's Claude Code uses now for that agent, read from the agent's own
+`.claude.json` (never from a credentials file, a token or a key), and the screen
+reads, from its heading down, as the one recorded from Claude Code. It moves the
+marker one row at a time and presses Enter only once it has read the marker on the
+row it wants. It never picks "Exit Claude Code", "Change login" or "Continue, and
+don't ask again". The agent comes back on the new login with its chat,
+`launch-status` (for a `hoai` you started, `account-launch` beside it) lists
+`account` and `copy` among the answered screens, and the agent tells you so in its
+chat. Anything else under that heading (another login, a key or token in the
+agent's environment, other words) is `gate-refused:account`, and the agent stops on
+the first sighting; a screen with another heading is `gate-unrecognised`, as any screen
+hoai does not know. After Copy, hoai waits up to 75 seconds for the confirm screen,
+whatever else stands there first, and answers it. If something else still stands there
+then, that is `gate-refused:copy` (`gate-refused:login` or `gate-refused:theme` for the
+sign in and first run screens), also held on the first sighting.
+
+Claude Code has a second form of that screen, with "your current account" where the
+login stands. What brings it up is not known; it was never seen at a start. There is
+no login to compare on it, so if it comes hoai answers it only when HOAI itself
+chose the config folder of that very start (a saved account from Settings > Devices >
+Accounts in the app) and HOAI finds no other way for Claude Code to sign in. HOAI
+then takes the current account to be the one of that folder. The screen after Copy
+was never captured in this form: it must say "your current account" again, anything
+else is `gate-refused:copy`. hoai passes the folder's choice to the screen reader in
+its own script, never through the environment, so nothing set there can claim it.
+
+This form stays `gate-refused:account` with a `CLAUDE_CONFIG_DIR` of your own, on the
+agent's own login, with `HOAI_HELPER_ACCOUNTS=false`, and when the chat was "Started
+as" the login that folder names. It also stays refused when hoai finds a provider, a
+key, a token or a profile it does not take out of the environment for a saved
+account, one in a Claude Code settings file (its `env` or `apiKeyHelper`), a stored
+profile (`~/.config/anthropic`), or managed settings it does not read
+(`managed-settings.d`, a Mac's managed preferences).
+
+For an agent on a saved account the message in its chat names that account by its
+name in the app, never by a login.
+
+In a `hoai` you typed yourself the question is yours: nothing is pressed. In a lane, and
+in an agent without the service that was started again from its launch record, nothing
+answers it at the start: open the agent's window and choose there.
+
+On Windows there is no `expect`, so `hoai` starts one hidden helper beside itself
+(`bin/win32-account-screen.ps1`) that reads its own console and answers the same
+screen by the same rules (`lib/account-screen.mjs`), with two stricter ones: it never
+answers the form that says "your current account", and a key that does not show
+within 15 seconds, the confirm screen after Copy included, ends the walk. Either is
+left to you. `launch-status` gets the same words: `live` with `answered=[account copy]`
+once the session is seen to come up, or `gate-refused:`, `gate-selection-stuck:` or
+`gate-unreadable:` with the screen's name. An answer left to you leaves Claude running
+on its question. hoai does not start it again under you, but the HOAI Helper's check up
+counts a Claude standing on a start up screen as stuck and may restart the agent, at
+most once in 30 minutes and 3 times in all; each new start meets the same question. On
+macOS and Linux the start up gate of an unattended agent ends that Claude instead.
+
+An agent that was **already running** when the login changed meets the question at its
+next message. The HOAI Helper's loop answers it (`lib/watcher-account.mjs`), for the
+agents it keeps running, in their tmux or Windows console, by the rules of the Windows
+start, the two stricter ones included. It reads an agent's screen only with a reason,
+and never while the session works: the question stops it, so a session that wrote a
+hook event or a line of its transcript in the last minute is not on it, and a busy turn
+is no reason. The reasons: the login in the agent's `.claude.json` is not the one its
+session was first seen on (five looks a minute apart, then one every ten minutes, for a
+day), or a message has waited a minute while the session wrote nothing (one look, then
+one every ten minutes while it stays so). A session is left to the start for its first
+six minutes, longer than hoai watches a start. It presses keys at most once
+for each change of login in a session: the try is in
+`~/.bgos-agent/<id>/account-answer.json` before the first key, and a look that pressed
+nothing is no try. It presses only for the claude it found there, known by its process
+id and the time it started (a Claude whose start cannot be read gets no key), and stops
+the moment that claude ends or is started again. On Windows it never presses while
+another walk has that console; on macOS and Linux the start up gate holds no such lease,
+and the six minute start window keeps the two walks apart. The agent tells you in its
+chat once the session is seen to come up, in the words of a start without "When it
+started again". The Helper's log names a screen it left alone.
 
 `run.sh` writes its own outcomes before hoai runs: `plugin-root-missing` and
 `node-missing` (exit 2: reinstall the plugin, or install Node.js),
 `tmux-failed`, and `waiting-for-incumbent` while a claude already running in the
-folder is given the time to finish. In tmux, hoai's own error output goes to
+folder is given the time to finish. `checking-folder` means the check for such a
+claude gave no answer (`step=` names it: ps, lsof); it is tried again and nothing
+is started meanwhile. After about five minutes of that it is `folder-check-stuck`,
+which the Helper reports, and it still keeps trying. In tmux, hoai's own error output goes to
 `~/.bgos-agent/<id>/hoai.err` (copied into `agent.log` when the session ends,
 and shown by `hoai-agent logs` meanwhile); a hoai that ended before it wrote any
 outcome (a Node.js too old to run it, a missing file, a fatal error) is
@@ -491,6 +665,17 @@ installer. If your shell cannot find it, run `hoai install-cli` once (or
 `npx --yes --package github:BrandGrowthOS/bgos-claude-plugin hoai install-cli`
 if you have no `hoai` at all), then open a new terminal.
 
+Pairing makes the folder it runs in the agent's folder, so it refuses your home
+folder. `hoai setup` started there (a new terminal opens there) does what the
+one-click installer does instead: it makes `~/hoai-agents/<name>`, pairs inside
+it, and prints the line that starts the agent from a new terminal
+(`cd ~/hoai-agents/<name> && hoai`; in PowerShell `cd ~\hoai-agents\<name>`,
+then `hoai.cmd`). `<name>` is `--agent-name <name>` as a folder name, else
+`agent-<id>` from `--assistant-id`, else `my-agent`, and a folder already pinned
+to another agent is left alone for `<name>-2`, `<name>-3` and so on. From any
+other folder setup pairs right there, as before. `--allow-home` still pairs in
+the home folder itself.
+
 <details>
 <summary>What <code>hoai</code> runs for you, and why you should not hardcode it</summary>
 
@@ -591,6 +776,33 @@ fits, call `vault_request_login` with `name`, `website` and an optional
 refusal means the owner must run `hoai vault-host` in a terminal on the agent
 machine; never ask for or relay the host fingerprint in chat. Setup details:
 [docs/vault.md](docs/vault.md).
+
+### A picture with the key your owner assigned (switched off by default)
+
+`make_assigned_image` takes one `prompt` (1 to 1000 UTF-8 bytes) and makes one
+1024 by 1024 picture (`gpt-image-1`, low quality) with the OpenAI key your
+owner assigned to you. Your owner's HOAI desktop app on this Mac holds the key
+and makes the call within your owner's limits; the key never reaches you. It
+answers `{ok: true, path, receipt}`: the PNG saved under
+`.hoai/assigned-images` in your folder and a receipt id. A refusal is
+`{ok: false, code, message}`; tell your owner what the message says. The
+common ones: `key_use_off` (switched off), `no_assigned_key` (your owner has
+not assigned a key to you), `limit_reached` (your owner's limit has no room
+for another picture now) and `holder_not_here` (the desktop app is not
+running or did not answer). Each of these means no picture was made and
+nothing was charged. Never retry a call whose message says it may have been
+charged. It works only in your owner's own turn that nobody else reached.
+Between turns it works only while a goal set in such a turn, since this plugin
+last started, is still going on and nothing else has reached you. Anything
+else is refused until a message from your owner starts a new turn. A helper
+you start can use it only until that turn stops. A shared turn returns
+`shared_turn`. A native wake returns `unverified_wake` unless this computer
+recorded the agent setting it with `schedule` in a verified owner turn
+while key use was on. The topic and instructions must still match, and a
+server report that the owner did not start it always blocks key use.
+The daemon lists the tool only when `HOAI_VAULT_KEY_USE` is
+exactly `true`; details in
+[docs/vault.md](docs/vault.md#make_assigned_image-one-picture-with-the-assigned-key).
 
 ### Tools
 
@@ -737,6 +949,10 @@ Each project gets its own `.mcp.json` with a unique `BGOS_ASSISTANT_ID`:
 
 All share the same plugin installation at `~/bgos-claude-plugin/`.
 
+Each agent's brain is its own: on one computer, one agent can run on your Claude account and another on OpenRouter;
+the provider's address and key reach only that agent's `claude` process (see
+[An agent's brain](#an-agents-brain-your-claude-account-or-a-provider)).
+
 ## Tools
 
 | Tool | Description |
@@ -757,9 +973,16 @@ All share the same plugin installation at `~/bgos-claude-plugin/`.
 | `schedule` | Create a native scheduled task: kind `wake` (deliver the topic back to the agent) or kind `call` (ring the owner), one-shot ISO datetime or recurring (v0.16.0+). A wake may name `boards: [{ board_id, access }]` (read or write, up to 10): each run then keeps those board actions while other people post, as the person scheduling and on those boards only, once and for at most twenty minutes; every other message waits until the run's turn ends, and what the run produces goes only to that person's private chat (v0.87.0+) |
 | `list_schedules` | List the agent's own pending scheduled tasks (v0.16.0+) |
 | `cancel_schedule` | Cancel one of the agent's scheduled tasks by id (v0.16.0+) |
+| `loops_due` | List open follow-ups, due first, when open loops are enabled for the account. |
+| `loop_set` | Change the next check or follow-up level, pin a loop, or update its Markdown note (up to 2,000 characters, no secrets). |
+| `loop_close` | Give a reason to close a settled loop. Leave pinned loops and outside email addresses to the owner or the expected reply. |
+| `loop_open` | Track a promise made in words. Name what you are waiting for and give a check date and time with its UTC offset. |
+| `watch_service` | List watches for services that sign Standard Webhooks deliveries. Start, pause, resume or stop a watch only on the owner's own turn (v0.92.58+) |
+| `trigger_event_read` | Read the outside data that woke the agent for a service watch (v0.92.58+) |
 | `vault_items` | List the vault items this agent may use, metadata only (v0.86.1+) |
 | `vault_request_login` | Open the owner's secure Add a login form for a name, website and optional username (v0.86.1+) |
 | `vault_fill_prepare` | Sign a one-use fill request for a saved login, to pass unchanged to `hoai_vault_fill` on the HOAI desktop (v0.86.1+) |
+| `make_assigned_image` | Make one 1024 by 1024 picture with the key the owner assigned, through the owner's desktop app; returns a saved file path and a receipt id, never the key. Listed only while `HOAI_VAULT_KEY_USE` is exactly `true` (v0.92.17+) |
 | `apps_list` | List the app connections the owner granted this agent (v0.91.19+) |
 | `apps_tools` | Search granted apps for actions and read their input schemas (v0.91.19+) |
 | `apps_run` | Run one action on a granted connection and wait for owner approval when required (v0.91.19+) |
@@ -1310,7 +1533,7 @@ What the flag turns on, when the backend serves the feature:
 | `BGOS_USER_ID` | Yes | Your BGOS user ID |
 | `BGOS_ASSISTANT_ID` | Yes | Numeric ID of the assistant to respond through |
 | `BGOS_AUTO_APPROVE` | No | `"true"` to auto-approve all tool permissions (default: interactive) |
-| `BGOS_AUTO_UPDATE` | No | Same-major self-updates are ON by default (unset or empty counts as on). Exact value `"off"` is the hard kill switch; any other value also disables. |
+| `BGOS_AUTO_UPDATE` | No | Same-major self-updates are ON by default (unset or empty counts as on). `"off"`, or any other value, turns them off until the owner presses the automatic updates switch in the HOAI app; on a clone it stays off whatever the app says. |
 | `BGOS_AUTO_UPDATE_INTERVAL_MS` | No | Clone release check interval in ms (default: `14400000`, four hours). Positive integer, at most `2147483647`; invalid values use the default. |
 | `BGOS_AUTO_UPDATE_JITTER_MS` | No | Maximum random delay added to each clone release check (default: `3600000`, one hour). Nonnegative integer; `0` disables jitter. Must fit with the interval within `2147483647` ms; invalid values use the default, capped to the remaining timer range. |
 | `BGOS_POLL_INTERVAL_MS` | No | Polling interval in ms (default: `2000`) |
@@ -1321,7 +1544,7 @@ What the flag turns on, when the backend serves the feature:
 | `BGOS_USAGE_REPORT` | No | `"off"` disables the per-turn usage self-report (Fleet Pulse). Default: on |
 | `BGOS_USAGE_BILLING_MODE` | No | `"api"` for API-key-billed sessions (reports as api billing). Default: `subscription` (Claude Max: token usage only, never dollars) |
 | `BGOS_REQUIRE_CONFIRMED_DISPATCH` | No | `"true"` to reject voice dispatches lacking `confirmed:true` (the Iris G5 confirm-gate belt; the backend already withholds unconfirmed proposals, this adds daemon-side defense in depth). Default: off |
-| `AGENT_ENGINE_SWAP` | No | Set to `true` in the Helper and both connectors to enable owner-requested engine swaps. |
+| `AGENT_ENGINE_SWAP` | No | On unless set to `false`. On says that this computer can move an agent between Claude and Codex when its owner asks. The server has its own switch and decides whether a move happens. Set `false` for the Helper and both connectors to keep this computer out of it. Default: on |
 | `BGOS_QUIET_TURN` | No | `"off"` (or `0`, `false`, `no`) switches off the quiet turn wait on this machine. The wait is on only while the SERVER says so (its `VOICE_ASK_STAMP` switch, read from the capabilities reply at start and on every reconnect); with the server's switch off nothing is ever held, whatever this says. When it is on: while the owner's own turn runs (a stamped voice ask, a typed message, a scheduled wake) every other channel card waits outside it, five minutes at most, so nobody else's words end that turn's trust. A card with a deadline of its own waits less (a meeting card 150 s, a voice question not at all), and a turn that ends while the session is still working keeps the others outside until the session stops. Off, every card goes out at once, as before 0.88.0. |
 | `BGOS_UPDATE_STREAM` | No | `"true"` opts into the Agent Update Stream (sequenced pushes + session-token catch-up; see the section above). Anything else, including unset, keeps the daemon byte-for-byte on the legacy paths. Default: off |
 
@@ -1382,6 +1605,14 @@ The stable wrapper records boot safety before the mutable server is imported,
 passes MCP stdin and stdout through unchanged, and refreshes its installed copy
 atomically after a successful update.
 
+The owner can also turn automatic updates on or off in the HOAI app, under
+Settings, Updates. The choice is kept in `auto-update-owner.json` beside the
+daemon's other state, and works without a restart. Turning them off there never
+takes Update now away. On a plugin installed from the marketplace, the owner's
+press decides even when `BGOS_AUTO_UPDATE` is `off`. On a clone, an `off` there
+stands and the app says so, because the wrapper does not watch for crashes or
+roll back while it is off.
+
 Set `BGOS_AUTO_UPDATE=off` to stop all checks and pulls. If a new revision
 crashes within 60 seconds of boot twice, the plugin checks out the recorded
 previous commit without reset or force and disables automatic updates. To
@@ -1397,7 +1628,8 @@ A brake nobody can confirm the shape of is a brake nobody reaches for under
 pressure. There are three levers; pick by what you actually need.
 
 **1. `BGOS_AUTO_UPDATE=off` (per daemon, needs a restart to apply).** The
-documented kill switch. It stops every check and pull for that daemon. It only
+documented kill switch. It stops every check and pull for that daemon, unless
+the owner turns updates on in the app (marketplace installs only). It only
 takes effect when the daemon next starts, so it cannot stop an update on a
 process that is already running: use it when you are restarting anyway.
 
@@ -1525,34 +1757,30 @@ Running commands is not available for people you share with yet. Person lanes ke
 
 ### Engine swap connector contract
 
-- Both paired connectors must declare engine_swap. The switch defaults to off and both connector guides publish these same rules.
+- Both paired connectors must declare engine_swap. AGENT_ENGINE_SWAP is on unless it is set to false, and it only says that this computer can move an agent. The server has its own switch and decides whether a move happens. Both connector guides publish these same rules.
 - Confirm the fresh binding immediately before pausing the source. Hold turn admission through its supervisor stop. Complete the handoff under the same owner lease. If the target cannot start and both supervisors confirm a stop, restart the source before the sweep ends.
 - The private handover uses mode 0600 and only screened task title, branch, relative file names and open questions. Missing facts yield an empty note. Delete both handover copies after use.
 - Preserve instruction bytes and concurrent owner edits. Remove only unchanged generated content. Reserve thread archives without replacing existing files on either leg.
-- Journal the first confirmed Codex binding under the agent lock. Keep Claude keep-alive excluded through an empty work list, a 404, a restart or switch-off. The OS releases the lock when its Helper exits. With keep-alive consent, supervise the bound engine every sweep. Report the latest wait reason on each heartbeat. Repair a missing supervisor registration using the installer for the bound engine. Only the pairing selected by the server receives this agent's messages. Confirm the binding again after dispatch. For an interrupted switch, recover from the fresh positive binding and local journal under the owner lease. In the first sweep with a readable binding, stop the superseded engine if present and start the selected engine if absent. Process recovery proceeds independently of a missing, failed or slow old swap status. After a service repair, a later sweep handles acknowledgements and settlement. Settlement requires the selected engine ready and the other stopped. One Helper holds the exclusive machine lock through keep-alive, switching and recovery. Only its holder writes boot records, crash.json and shared health. A standby Helper waits without publishing. The kernel releases the lock when the holder exits, including after a forced kill. Installation and update retire the registered Helper and wait for its exit before the replacement starts. Manually launching an old Helper is outside the supported upgrade path. Inspect the other user managers before installation. If a manager is inaccessible, identify its user and stop the install. Retain the previous bundle, service definition and credentials until the admitted replacement acknowledges initialization for this installation. An independent manager worker restores the previous installation if the replacement fails. Each state publication needs its own successful read. A later read failure leaves earlier checkpoints intact and prevents further publication in that sweep. Charge every Claude and Codex installer in durable state before dispatch, including missing registration repair. Installer errors retain the charge. Refund only a proven non-start. On Darwin, retain the identity of a fresh or restored plist through dispatch and the final ownership check. On lease loss, remove only that publication. A cold checkup replans its restart against the locked retry budget. The lock follows the canonical agent path across directory replacement. Heartbeats use the latest completed sweep in this process, including when its state write fails.
+- Journal the first confirmed Codex binding under the agent lock. Keep Claude keep-alive excluded through an empty work list, a 404, a restart or switch-off. The OS releases the lock when its Helper exits. With keep-alive consent, supervise the bound engine every sweep. Report the latest wait reason on each heartbeat. Repair a missing supervisor registration using the installer for the bound engine. Only the pairing selected by the server receives this agent's messages. Confirm the binding again after dispatch. For an interrupted switch, recover from the fresh positive binding and local journal under the owner lease. In the first sweep with a readable binding, stop the superseded engine if present and start the selected engine if absent. Process recovery proceeds independently of a missing, failed or slow old swap status. After a service repair, a later sweep handles acknowledgements and settlement. Settlement requires the selected engine ready and the other stopped. The agent lock covers that agent's keep-alive, switching and recovery. A Helper that cannot take it reports the wait and leaves that agent alone, while the other agents go on. Each state publication needs its own successful read. A later read failure leaves earlier checkpoints intact and prevents further publication in that sweep. Charge every Claude and Codex installer in durable state before dispatch, including missing registration repair. Installer errors retain the charge. Refund only a proven non-start. On Darwin, retain the identity of a fresh or restored plist through dispatch and the final ownership check. On lease loss, remove only that publication. A cold checkup replans its restart against the locked retry budget. The lock follows the canonical agent path across directory replacement. Heartbeats use the latest completed sweep in this process, including when its state write fails.
 - A no_answer timeout is terminal. Journal and retry its failure report even while the target is busy. Ignore late receipts.
 - Verify the specific swap ID, pairings, route, workspace and pinned session. Workspace restoration and settlement require confirmed terminal authority. The source can run in standby during a failed handoff. The server binding alone determines which engine receives messages. Retain settled IDs across restarts to prevent replay.
 - Before each switch launch or recovery restart, record a fresh launch ID durably and publish the target marker before dispatch. Accept a receipt only for the latest recorded ready generation. An older receipt is ignored. Only the server binding selects the engine. For new connectors, engine-swap-pending.json carries swapId, assistantId, engine, sessionId and launchId. Its launchId identifies the Helper dispatch. At each boot, including automatic restarts, generate a fresh bootId. Before admitting messages, durably write engine-swap-launch.json with the pending fields, dispatchId equal to the pending launchId, launchId equal to bootId, and generation containing pid and bootId. Publish engineSwapDispatchId, engineSwapLaunchId and engineSwapBootId in the heartbeat with those same values. After delivery and successful completion of the answering turn, atomically write engine-swap-answer.json with the launch record fields, turnId and completed: true. On Claude the final text of the completed prompt must match the delivered reply. An unreadable pending marker holds admission until the connector can retry. Progress alone leaves the swap waiting.
 
-On macOS and Linux, a same-label Helper upgrade allows a restart gap of at most 60 seconds from losing the last running Helper until the manager reports a running Helper again. If its worker dies during publication or restoration, recovery from that cut has a 30-second budget within the full gap. The bound assumes one interruption, worker redispatch within two seconds, local recovery I/O and lock acquisition within five seconds, and manager operations that complete within one second each, with unload complete within five seconds and the first recovery start successful. Repeated worker failures, an unavailable manager or storage, and host suspension can extend the gap. The candidate has a separate 15-second initialization deadline. If the installer returns pending, use `hoai-watcher status --installation <id> --json` for its durable decision.
-
-A lost submission reply leaves the installation pending. On an idle heartbeat, the Helper checks requests that are at least an hour old. Before querying the manager it saves the next check time for that request, so restarting the Helper preserves the one-hour interval. A clock correction or an implausible saved deadline starts a new one-hour interval before the lookup. A confirmed absence lets the Helper record a cancellation and resume automatic updates.
-
-On Linux, if a worker exits after reporting a damaged submission, systemd removes its transient unit. After you repair the record, the next check that confirms the worker is gone cancels the submission. You can then retry the installation. During an active restore, systemd retries a failed worker every two seconds without a start limit.
-
-`hoai-watcher status` reports damaged installation IDs on standard error and continues checking the others. With `--json`, `installation` still holds the latest decision. When the command checks individual requests, `installations` lists their results.
-
-Each new installation saves its submission, rollback snapshot and decision in one file under `install-records/<id>.json`. An idle heartbeat, a status check and a redelivered worker read that record. If a worker disappears during an upgrade, the service manager can deliver its command again. A missing field or unreadable record leaves the running Helper in place. Run `hoai-watcher status --installation <id> --json` to identify which record needs a verified copy. Other IDs continue through recovery. For an interrupted installation from an older release, status reports when its position relative to another decision cannot be determined.
-
-The canceled worker keeps a small entry that exits successfully if the manager runs the original command. A manager that already read those arguments still needs the submitting Node executable to start that command. On macOS, a bootstrap that first reads the plist after cancellation runs `/usr/bin/true`. The Helper keeps any imports a running worker might need. It unloads a successfully exited launchd job by its installation label and verifies its absence before removing the staged payload. On Linux, a same-label automatic refresh preserves the unit's disabled, runtime-enabled or persistently enabled state through both success and rollback.
-
-Installation checks active user managers and readable persistent Helper registrations. On Linux this includes enabled units in system user-unit directories and the conventional user-unit directories of accounts enumerated by getent passwd. On macOS it includes Helper plists in system and directory-service accounts' LaunchAgents folders. A logged-out account's inaccessible directories, unlisted directory-service homes, and custom unit search paths need an inventory by their owner before login. The installing account cannot certify those registrations.
-
 The Helper verifies the current owner, pairing IDs, assistant route, workspace identity and pinned session on each leg. The server must support a pairing-authenticated GET on `integrations/engine-swaps/{swapId}` that applies its timeout before returning `id`, `assistantId`, `from`, `to`, `fromPairingId`, `toPairingId`, `route` and `state`. Terminal status also carries `reason` and `returned` when applicable. A missing swap status leaves the journal and workspace pending. A fresh positive binding still authorizes process repair under the owner lease. After dispatching a Claude stop, the Helper keeps a private shutdown record so an unconfirmed or delayed stop continues to hold prompts and deliveries across watcher restarts. The other engine starts only after the source supervisor confirms it has stopped.
+
+A pairing that answers 401 was ended by the server and names no engine. The other pairing's own answer then decides, so an agent whose Codex pairing was ended keeps running on Claude. Any other failed answer leaves the binding unknown, and the Helper waits.
+
+The move code is read from the plugin folder. If it is missing there, for example while a plugin update replaces the folder, the Helper moves nobody and keeps every other agent running. On Linux a move needs Node 20.8 or newer, because older versions cannot make the lock that keeps two Helpers apart. There the Helper reports that reason and keeps the agent running on its current engine.
+
+The prompt hook can refuse a prompt only for an agent that also has a Codex side. An admission lock or shutdown record from before the last restart of the computer no longer counts.
+
+An agent that is idle since its restart can be moved. The Claude connector writes an empty turn record when it starts, unless a turn may still be running. While a move waits for the agent, the Helper reports why.
+
+Codex may edit what the Helper wrote for it. A changed block in `AGENTS.md`, a link in the place of a file and an edited skill copy stay as they are, the Helper's log names them, and the move closes.
 
 The source may keep an `engine-swap-facts.json` in its per-agent service state directory. Bind it to `assistantId`, `engine` and the pinned `sessionId`. Its shareable fields are `taskTitle`, `branch`, workspace-relative `files` and `openQuestions` written for handover. Missing facts produce empty fields. The local scanner checks each value before either connector receives the note.
 
-Codex publishes a random `engineSwapBootId` for each boot and a new `engineSwapTurnEpoch` UUID on each admitted turn, with `swapPauseProtocol: 1` in its pairing heartbeat. Its `pause-service-if-idle` command takes `--home`, `--swap-id`, `--boot-id`, `--pid` and `--turn-epoch`. The named generation must close admission and check for queued, active and background work while holding the lease through supervisor shutdown. A busy or mismatched generation refuses the command.
+Codex publishes a random `engineSwapBootId` for each boot and a new `engineSwapTurnEpoch` UUID at boot and on each admitted turn, with `swapPauseProtocol: 1` in its pairing heartbeat. Its `pause-service-if-idle` command takes `--home`, `--swap-id`, `--boot-id`, `--pid` and `--turn-epoch`. The named generation must close admission and check for queued, active and background work while holding the lease through supervisor shutdown. A busy or mismatched generation refuses the command.
 
 On Windows Codex also answers the read-only `swap-service-status --home` check with the home, `stopped` and `swapPauseProtocol` after checking its launch lock.
 

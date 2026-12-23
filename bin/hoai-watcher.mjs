@@ -62,97 +62,10 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
-import { createServer } from 'node:net'
-import { closeSync, constants, fchmodSync, fstatSync, openSync, linkSync, unlinkSync, appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync, writeSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-
-// The machine name is independent of the account, HOME, plugin and runtime.
-// Keep this in the builtins-only entry: even diagnosing a damaged bundle
-// publishes shared state and therefore requires the same lock.
-export async function trySupervisorLock(name = '/tmp/.hoai-helper-supervisor.lock') {
-  if (process.platform === 'darwin') {
-    // Darwin O_EXLOCK. Keep the named inode across releases, so a waiter
-    // cannot lock an unlinked file while its successor locks a new one.
-    let fd
-    try {
-      const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | 0x20
-      try {
-        fd = openSync(name, flags)
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error
-        // Publish the locked inode only after its mode is ready for other users.
-        // A creator that dies before link leaves only an unreferenced scratch name.
-        const temp = name + '.' + randomUUID()
-        fd = openSync(temp, flags | constants.O_CREAT | constants.O_EXCL, 0o600)
-        try {
-          fchmodSync(fd, 0o644)
-          try { linkSync(temp, name) } catch (race) {
-            if (race.code !== 'EEXIST') throw race
-            closeSync(fd)
-            fd = undefined
-            fd = openSync(name, flags)
-          }
-        } finally { unlinkSync(temp) }
-      }
-      if (!fstatSync(fd).isFile()) throw Error('Invalid Helper lock file.')
-      return () => closeSync(fd)
-    } catch (error) {
-      if (fd !== undefined) closeSync(fd)
-      if (['EAGAIN', 'EWOULDBLOCK'].includes(error.code)) return null
-      throw error
-    }
-  }
-  const windows = process.platform === 'win32'
-  if (!windows && process.platform !== 'linux') throw Error('Unsupported Helper lock platform.')
-  const key = 'hoai-supervisor-' + createHash('sha256').update(name).digest('hex')
-  const path = (windows ? '\\\\.\\pipe\\' : '\0') + key
-  const server = createServer(socket => socket.destroy())
-  return new Promise((resolve, reject) => {
-    server.once('error', error => {
-      if (error.code === 'EADDRINUSE' || (windows && error.code === 'EACCES')) resolve(null)
-      else reject(error)
-    })
-    server.listen({ path, exclusive: true }, () => resolve(() => new Promise(done => server.close(done))))
-  })
-}
-
-// Serialize bundle publication and service handoff across installer processes.
-// A newly admitted daemon crosses this gate before loading the bundle.
-export async function withInstallationLock(deps, work) {
-  const acquire = deps.tryInstallationLock ?? (deps.fs?.lockEngineSwap
-    ? () => deps.fs.lockEngineSwap('watcher-install')
-    : () => trySupervisorLock('/tmp/.hoai-helper-install.lock'))
-  let release
-  while (!(release = await acquire())) await new Promise(done => setTimeout(done, 100))
-  const unlock = async () => {
-    const held = release
-    release = null
-    await held?.()
-  }
-  try { return await work(unlock) } finally { await unlock() }
-}
-
-export async function withSupervisorLock(deps, work, standby = undefined) {
-  if (deps.supervisorLock) {
-    deps.supervisorLock.verify()
-    return work(deps.supervisorLock)
-  }
-  const acquire = deps.trySupervisorLock ?? deps.fs?.trySupervisorLock ?? trySupervisorLock
-  let release = await acquire()
-  while (!release) {
-    if (standby) return standby()
-    const sleep = deps.sleep ?? (ms => new Promise(done => setTimeout(done, ms)))
-    await sleep(60000)
-    release = await acquire()
-  }
-  let held = true
-  const lock = { verify() { if (!held) throw Error('The Helper lock was released.') } }
-  try { return await work(lock) }
-  finally { held = false; await release() }
-}
 
 /** Mirrors of lib/watcher-core.mjs EXIT_SELF_REFRESH / EXIT_NO_CREDENTIALS / INTENTS,
  *  restated so parsing argv never needs a module that might not load (pinned by
@@ -198,7 +111,7 @@ Usage:
                                             install + start the OS service
   hoai-watcher uninstall [--purge]          stop + unregister the service
                                             (--purge also deletes ~/.bgos-agent/watcher)
-  hoai-watcher status [--installation <id>] [--json]  installation decision or manifest, service, credentials, last heartbeat
+  hoai-watcher status [--json]              manifest, service, credentials, last heartbeat
   hoai-watcher enroll --file <json>         write credentials from the daemon's enroll JSON
                                             ({pairingId, token, backendUrl, machineId})
   hoai-watcher reconcile [--dry-run] [--intent <update|reconcile|restart_only|repair>]
@@ -218,7 +131,7 @@ Exit codes:
 
 /**
  * @param {readonly string[]} argv
- * @returns {{ command: string, flags: { file: string, pluginRoot: string, node: string, intent: string, installation?: string,
+ * @returns {{ command: string, flags: { file: string, pluginRoot: string, node: string, intent: string,
  *   dryRun: boolean, json: boolean, purge: boolean, verbose: boolean, help: boolean }, errors: string[] }}
  */
 export function parseWatcherArgs(argv) {
@@ -233,13 +146,12 @@ export function parseWatcherArgs(argv) {
     else if (arg === '--json') flags.json = true
     else if (arg === '--purge') flags.purge = true
     else if (arg === '--verbose' || arg === '-v') flags.verbose = true
-    else if (arg === '--file' || arg === '--plugin-root' || arg === '--node' || arg === '--intent' || arg === '--installation') {
+    else if (arg === '--file' || arg === '--plugin-root' || arg === '--node' || arg === '--intent') {
       const value = args[++i]
       if (value === undefined || value === '') errors.push(`${arg} needs a value`)
       else if (arg === '--file') flags.file = value
       else if (arg === '--plugin-root') flags.pluginRoot = value
       else if (arg === '--node') flags.node = value
-      else if (arg === '--installation') flags.installation = value
       else flags.intent = value
     } else if (arg.startsWith('-')) errors.push(`unknown flag: ${arg}`)
     else if (!command) command = arg.toLowerCase()
@@ -284,8 +196,8 @@ function defaultUsername(env) {
 
 // -- Commands --------------------------------------------------------------------------
 
-async function commandInstall({ m, flags, home, env, platform, fs, exec, scriptPath, out, err }, unlock) {
-  const { stageWatcherBundle, readBundleManifest, joinDir } = m.bundle
+async function commandInstall({ m, flags, home, env, platform, fs, exec, scriptPath, out, err }) {
+  const { installWatcherBundle, readBundleManifest, joinDir } = m.bundle
   const { installWatcherService, readWatcherCredentials, watcherServiceSpec } = m.service
   const manifest = readBundleManifest(home, fs)
   const pluginRoot = resolvePluginRoot({
@@ -300,13 +212,21 @@ async function commandInstall({ m, flags, home, env, platform, fs, exec, scriptP
     err('[hoai-watcher] no plugin root: pass --plugin-root <dir> (the checkout or the marketplace cache dir).')
     return EXIT.USAGE
   }
+  let bundle
+  try {
+    bundle = await installWatcherBundle({ pluginRoot, home, fs, claudeConfigDir: env.CLAUDE_CONFIG_DIR ?? null })
+  } catch (error) {
+    err(`[hoai-watcher] bundle install failed: ${error?.message ?? error}`)
+    return EXIT.FAILED
+  }
+  out(`[hoai-watcher] bundle ${bundle.version} (${bundle.fingerprint.slice(0, 12)}) installed at ${bundle.bundleDir}`)
   let spec
   try {
     spec = watcherServiceSpec({
       platform,
       home,
       nodePath: flags.node || process.execPath,
-      bundleDir: m.bundle.watcherHome(home),
+      bundleDir: bundle.bundleDir,
       uid: typeof process.getuid === 'function' ? process.getuid() : null,
       localAppData: String(env.LOCALAPPDATA ?? '').trim() || undefined,
       username: defaultUsername(env),
@@ -316,28 +236,13 @@ async function commandInstall({ m, flags, home, env, platform, fs, exec, scriptP
     err(`[hoai-watcher] service spec failed: ${error?.message ?? error}`)
     return EXIT.FAILED
   }
-  let bundle
-  try {
-    await m.service.verifyWatcherInstall(spec, { exec, fs })
-    bundle = await stageWatcherBundle({ pluginRoot, home, fs, claudeConfigDir: env.CLAUDE_CONFIG_DIR ?? null })
-  } catch (error) {
-    err(`[hoai-watcher] bundle install failed: ${error?.message ?? error}`)
-    return EXIT.FAILED
-  }
-  let result
-  try { result = await installWatcherService(spec, { exec, fs, bundle, unlock }) }
-  finally { bundle.close(result?.ok) }
+  const result = await installWatcherService(spec, { exec, fs })
   for (const ran of result.ran) out(`[hoai-watcher]   ${ran.file} ${ran.args.join(' ')} -> rc ${ran.code}${ran.ignored && ran.code !== 0 ? ' (ignored)' : ''}`)
   for (const note of result.notes ?? []) out(`[hoai-watcher] ${note}`)
-  if (result.pending) {
-    out(`[hoai-watcher] ${result.message}. Check with hoai-watcher status --installation ${result.id}`)
-    return EXIT.OK
-  }
   if (!result.ok) {
     err(`[hoai-watcher] service install failed: ${result.message}`)
     return EXIT.FAILED
   }
-  out(`[hoai-watcher] bundle ${bundle.version} (${bundle.fingerprint.slice(0, 12)}) installed at ${bundle.bundleDir}`)
   out(`[hoai-watcher] service ${spec.kind} "${spec.label}" installed and started`)
   if (!readWatcherCredentials(home, fs)) {
     out('[hoai-watcher] no credentials yet: the daemon enrolls this machine (or run: hoai-watcher enroll --file <json>)')
@@ -384,18 +289,11 @@ async function commandUninstall({ m, flags, home, env, platform, fs, exec, out, 
   return EXIT.OK
 }
 
-async function commandStatus({ m, flags, home, env, platform, fs, exec, out, err }) {
+async function commandStatus({ m, flags, home, env, platform, fs, exec, out }) {
   const { readBundleManifest, watcherHome, watcherLogPath, watcherStatePath } = m.bundle
   const { readWatcherCredentials, watcherCredentialsPath, watcherServiceSpec, watcherServiceStatus } = m.service
   const { defaultPidAlive, listAgents } = m.inventory
   const { buildWatcherHealth, readBoots, readCrash } = m.health
-  const installations = []
-  if (platform === 'darwin' || platform === 'linux') {
-    await m.core.reconcileWatcherInstallations({ home, platform, fs, exec }, decision => {
-      installations.push(decision)
-      if (decision.recoveryRequired) err(`[hoai-watcher] Helper installation ${decision.id}: ${decision.message}`)
-    })
-  }
   const manifest = readBundleManifest(home, fs)
   const credentials = readWatcherCredentials(home, fs)
   let stateJson = null
@@ -439,8 +337,6 @@ async function commandStatus({ m, flags, home, env, platform, fs, exec, out, err
   }
   const status = {
     bundleDir: watcherHome(home),
-    installation: m.service.lastWatcherInstallation(watcherHome(home), fs),
-    ...(installations.length ? { installations } : {}),
     manifest: manifest ? { version: manifest.version, fingerprint: manifest.fingerprint, installedAt: manifest.installedAt, pluginRoot: manifest.pluginRoot } : null,
     service: { kind: service.kind ?? null, label: service.label ?? null, active: service.active, output: service.output, legacy: service.legacy ?? null },
     credentials: credentials
@@ -462,11 +358,6 @@ async function commandStatus({ m, flags, home, env, platform, fs, exec, out, err
   }
   out(`[hoai-watcher] bundle     : ${manifest ? `${manifest.version} (${manifest.fingerprint.slice(0, 12)}) installed ${manifest.installedAt ?? '?'} from ${manifest.pluginRoot ?? '?'}` : 'not installed'}`)
   out(`[hoai-watcher] service    : ${status.service.kind ?? '-'} ${status.service.label ?? ''} ${status.service.active ? 'active' : 'inactive'}${status.service.output ? ` (${status.service.output.split(/\r?\n/)[0]})` : ''}`)
-  if (status.installation) out(`[hoai-watcher] installation: ${status.installation.id ?? '-'} ${status.installation.message ?? ''}`)
-  for (const decision of installations) {
-    if (!decision.recoveryRequired && decision.id !== status.installation?.id)
-      out(`[hoai-watcher] installation: ${decision.id} ${decision.pending ? 'pending' : decision.message ?? ''}`)
-  }
   const oldName = status.service.legacy
   if (oldName && oldName.state !== 'absent') {
     out(`[hoai-watcher] old name   : ${oldName.label} ${oldName.state === 'own' ? 'installed from this HOME (the next install renames it)' : `left alone (${oldName.home ? `installed from ${oldName.home}` : 'its HOME could not be read'})`}`)
@@ -883,11 +774,7 @@ function writeTextFile(path, text) {
  *   pid?: number, repair?: ((error: unknown) => Promise<{ repaired: boolean, message: string, exitCode?: number } | null>) | null }} params
  * @returns {Promise<number>}
  */
-export async function runFallbackGuard(deps) {
-  return withSupervisorLock(deps, () => fallbackHealth(deps))
-}
-
-async function fallbackHealth({
+export async function runFallbackGuard({
   error,
   home,
   env = {},
@@ -925,9 +812,9 @@ async function fallbackHealth({
   }
   const writeRing = (ring) => writeTextFile(bootsFile, `${JSON.stringify(ring.slice(-G.BOOTS_RING_SIZE), null, 2)}\n`)
 
+  const startedAt = new Date(now()).toISOString()
   const rawVersion = String(readJsonFile(joinKeep(dir, 'manifest.json'))?.version ?? '').trim()
   const version = GUARD_VERSION_RE.test(rawVersion) ? rawVersion : null
-  const startedAt = new Date(now()).toISOString()
   /** @type {Array<{ startedAt: string, pid: number | null, version: string | null, backoffMs?: number }>} */
   const boots = [...readRing(), { startedAt, pid, version }].slice(-G.BOOTS_RING_SIZE)
   try {
@@ -996,6 +883,7 @@ async function fallbackHealth({
     bootsLastHour,
     lastFatal: { at: clipTo(at, G.HEALTH_STRING_MAX), message: clipTo(message, G.HEALTH_STRING_MAX) },
   }
+  // An agent held by an unfinished engine move stays named while the Helper is down (watcher-health postFatalHeartbeat).
   const saved = globalThis[Symbol.for(G.SWEEP_HEALTH_KEY)]?.get(home) ?? readJsonFile(joinKeep(dir, G.KEEPALIVE_STATE_FILE_NAME))
   if (Array.isArray(saved?.engineSwaps)) {
     const rows = saved.engineSwaps.filter(e => /^\d+$/.test(e?.id) && typeof e.reason === 'string')
@@ -1068,7 +956,7 @@ async function fallbackHealth({
  *   fs?: object, exec?: Function, spawnDetached?: Function, scriptPath?: string, bundleDir?: string,
  *   out?: (line: string) => void, err?: (line: string) => void, runWatcherImpl?: Function,
  *   loadModules?: () => Promise<any>, loadHealth?: () => Promise<any>,
- *   trySupervisorLock?: Function, tryInstallationLock?: Function, loadRepairModule?: (pluginRoot: string | null) => Promise<any>,
+ *   loadRepairModule?: (pluginRoot: string | null) => Promise<any>,
  *   rerun?: (input: { argv: string[], scriptPath: string, env: Record<string, string | undefined>, command: string }) => number,
  *   fetch?: typeof fetch, now?: () => number, sleep?: (ms: number) => Promise<unknown>, pid?: number }} [opts]
  * @returns {Promise<number>}
@@ -1110,57 +998,36 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
       ...(opts.sleep ? { sleep: opts.sleep } : {}),
       ...(opts.pid ? { pid: opts.pid } : {}),
     }
-    return withSupervisorLock(opts, async supervisorLock => {
-      await withInstallationLock(opts, () => {})
-      // A pre-lock Windows self refresh spawns its successor before exiting.
-      // Hand that upgrade to the service installer. It can retire the old
-      // task and its detached child without running inside either process.
-      if (platform === 'win32') {
-        const launcher = join(bundleDir, HIDDEN_LAUNCHER_FILE)
-        const content = opts.fs?.readFile ? opts.fs.readFile(launcher) :
-          existsSync(launcher) ? readFileSync(launcher, 'utf8') : ''
-        if (/^shell\.Run .+, 0, False\s*$/im.test(content ?? '')) {
-          const child = (opts.spawnDetached ?? builtinSpawnDetached)(process.execPath, [scriptPath, 'install'],
-            { cwd: bundleDir, windowsHide: true })
-          return child?.pid ? EXIT.OK : EXIT.FAILED
-        }
-      }
-      let health
-      try {
-        health = await (opts.loadHealth ?? loadWatcherHealth)()
-      } catch (error) {
-        return runFallbackGuard({ ...guard, supervisorLock, error })
-      }
-      return health.runGuarded({
-        ...guard,
-        supervisorLock,
-        load: loadModules,
-        run: (m) => {
-          const runImpl = opts.runWatcherImpl ?? m.core.runWatcher
-          const fs = opts.fs ?? m.bundle.nodeFs()
-          const trial = m.service?.watcherInstallTrial?.(bundleDir, fs)
-          return runImpl({
-            installation: trial,
-            home,
-            env,
-            platform,
-            supervisorLock,
-            fs,
-            exec: opts.exec ?? m.bundle.nodeExec(),
-            spawnDetached: opts.spawnDetached ?? m.bundle.nodeSpawnDetached(),
-            nodePath: process.execPath,
-            echo: flags.verbose ? (line) => err(line) : undefined,
-            modules: m.lifecycle,
-          })
-        },
-      })
+    let health
+    try {
+      health = await (opts.loadHealth ?? loadWatcherHealth)()
+    } catch (error) {
+      return runFallbackGuard({ ...guard, error })
+    }
+    return health.runGuarded({
+      ...guard,
+      load: loadModules,
+      run: (m) => {
+        const runImpl = opts.runWatcherImpl ?? m.core.runWatcher
+        return runImpl({
+          home,
+          env,
+          platform,
+          fs: opts.fs ?? m.bundle.nodeFs(),
+          exec: opts.exec ?? m.bundle.nodeExec(),
+          spawnDetached: opts.spawnDetached ?? m.bundle.nodeSpawnDetached(),
+          nodePath: process.execPath,
+          echo: flags.verbose ? (line) => err(line) : undefined,
+          modules: m.lifecycle,
+        })
+      },
     })
   }
   let m
   try {
     m = await loadModules()
   } catch (error) {
-    const repair = await withSupervisorLock(opts, () => attemptBundleRepair(error, repairContext), () => null)
+    const repair = await attemptBundleRepair(error, repairContext)
     if (repair?.repaired) {
       err(`[hoai-watcher] ${repair.message}; running the command again`)
       return (opts.rerun ?? rerunCommand)({ argv: [...argv], scriptPath, env, command })
@@ -1170,22 +1037,6 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
     return EXIT.FAILED
   }
   if (flags.help || command === 'help') {
-    if (platform !== 'win32' && bundleDir === join(home, '.bgos-agent', 'watcher', 'next')) {
-      // Older refresh callers interpret a successful help probe as permission
-      // to rename next/ over the live tree. Hand off a private copy, then veto
-      // that second publication even when the manager accepts the request.
-      try {
-        const fs = opts.fs ?? m.bundle.nodeFs()
-        const source = m.bundle.parseBundleManifest(fs.readFile(join(bundleDir, 'manifest.json')))
-        if (!source?.pluginRoot) throw Error('Cannot identify the staged Helper source.')
-        const result = await m.core.refreshWatcherIfStale({
-          platform, home, env, uid: process.getuid?.(), now, fs, exec: opts.exec ?? m.bundle.nodeExec(),
-          nodePath: process.execPath, pluginRoot: source.pluginRoot, manifest: m.bundle.readBundleManifest(home, fs),
-        })
-        err('[hoai-watcher] ' + result.message)
-      } catch (error) { err('[hoai-watcher] ' + error.message) }
-      return EXIT.FAILED
-    }
     if (errors.length) for (const e of errors) err(`[hoai-watcher] ${e}`)
     usage()
     return errors.length ? EXIT.USAGE : EXIT.OK
@@ -1201,50 +1052,15 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
   const common = { m, flags, home, env, platform, fs, exec, spawnDetached, scriptPath, out, err }
   switch (command) {
     case 'install':
-      return withInstallationLock(common, unlock => commandInstall(common, unlock))
-    case 'activate-staged': {
-      // The user manager runs this entry outside the service being replaced.
-      // Derive the transaction location from the executing entry itself.
-      const legacyWorker = /^\.install-[a-f0-9-]{36}$/.test(relative(dirname(bundleDir), bundleDir))
-      const stage = legacyWorker ? bundleDir : dirname(bundleDir)
-      const dir = dirname(stage), id = relative(dir, stage)
-      const installedHome = dirname(dirname(dir))
-      if (!['darwin', 'linux'].includes(platform) || dir !== m.bundle.watcherHome(installedHome) ||
-          (!legacyWorker && bundleDir !== join(stage, 'owner'))) throw Error('Invalid staged Helper activation.')
-      const result = await withInstallationLock(common, unlock =>
-        m.service.deliverWatcherInstallation(installedHome, platform, id, { fs, exec, unlock }, legacyWorker))
-      if (legacyWorker) {
-        try { writeSync(1, JSON.stringify(result) + '\n') } catch (error) { if (error.code !== 'EPIPE') throw error }
-        return result.ok || result.pending ? EXIT.OK : EXIT.FAILED
-      }
-      // A damaged record needs repair. Report it once and leave the worker
-      // stopped. The Helper checks the record again on its next heartbeat.
-      if (result.recoveryRequired) err(result.message)
-      // A handled rollback is terminal too. The caller reads the decision
-      // from disk. An interrupted recovery throws, so the manager retries it.
-      return EXIT.OK
-    }
+      return commandInstall(common)
     case 'uninstall':
       return commandUninstall(common)
     case 'status':
-      if (flags.installation) {
-        try {
-          const result = await withInstallationLock(common, async () =>
-            await m.service.reconcileWatcherSubmission(home, platform, flags.installation, { fs, exec }) ??
-            m.service.watcherInstallationById(m.bundle.watcherHome(home), flags.installation, fs))
-          if (!result) throw Error('Unknown Helper installation.')
-          out(flags.json ? JSON.stringify(result) : result.message)
-          return result.ok || result.pending ? EXIT.OK : EXIT.FAILED
-        } catch (error) { err(error.message); return EXIT.FAILED }
-      }
       return commandStatus(common)
     case 'enroll':
       return commandEnroll(common)
     case 'reconcile':
-      return withSupervisorLock({ ...opts, fs }, () => commandReconcile(common), () => {
-        err('[hoai-watcher] Another Helper holds the machine lock.')
-        return EXIT.FAILED
-      })
+      return commandReconcile(common)
     default:
       err(`[hoai-watcher] unknown command: ${command}`)
       usage()

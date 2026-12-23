@@ -1,11 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
-import { createHelperAccounts, readAccountRegistry } from '../lib/helper-accounts.mjs'
+import { randomUUID, type UUID } from 'node:crypto'
+import * as accounts from '../lib/helper-accounts.mjs'
 import { seatToken } from './helpers/claude-auth-status.ts'
+
+const { backendRoot, createHelperAccounts, forkedFromPin, profileDirectory, readAccountRegistry } = accounts
 
 /** The fake Claude account a status read names, as lib/claude-account-id.mjs tokens it. */
 // Each seed is another seat (email) of one Team organization: the CLI's real key set.
@@ -19,7 +21,7 @@ const usage = (short: number, week: number, model: number) => ({
   readAt: new Date(now).toISOString(),
   resetAt: new Date(now + 86400000).toISOString(),
 })
-function fixture(t: any) {
+function fixture(t: any, sessionAfterRestart?: UUID) {
   const home = mkdtempSync(join(tmpdir(), 'watcher-accounts-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const credentials = { pairingId: 23, machineId: 'machine-12345', backendUrl: 'https://api.fixture.test' }
@@ -31,6 +33,8 @@ function fixture(t: any) {
     userId: 'user_fixture',
     accountId: null as string | null,
     sessionId: randomUUID(),
+    startedAtMs: now - 3600_000,
+    cwd: 'project',
     ready: true,
     stopped: false,
     limit: null as null | { atMs: number; resetsAtMs: number; model: string | null; agentModel: string | null },
@@ -42,7 +46,6 @@ function fixture(t: any) {
   const own: { read: boolean; account: string | null; readAt?: number } = { read: true, account: accountToken('own') }
   const measured: Array<{ id: string; after?: number }> = []
   const atLimit: boolean[] = []
-  const holds = { count: 0 }
   const port = {
     measure: async (account: any, _model?: unknown, opts?: { after?: number }): Promise<any> => {
       measured.push({ id: account.id, after: opts?.after })
@@ -53,18 +56,16 @@ function fixture(t: any) {
     home,
     credentials,
     now: () => clockRef.at,
-    inventory: async () => [row],
+    inventory: async () => [{ ...row }],
     // A reading is taken now unless a test says when (readAt).
     measure: (account: any, model?: unknown, opts?: { after?: number }) => port.measure(account, model, opts),
     ownAccount: async () => ({ readAt: clockRef.at, ...own }),
     restart: async (r: any, choice: string | null, opts: any = {}) => {
-      if (holds.count > 0) {
-        holds.count--
-        return { started: false, wait: true }
-      }
+      opts.publish?.()
       atLimit.push(opts.atLimit === true)
       restarts.push({ id: r.assistantId, choice, sessionId: r.sessionId })
       if (returns || choice === null) row.accountId = choice
+      if (choice && sessionAfterRestart) row.sessionId = sessionAfterRestart
       return returns || choice === null
     },
   }
@@ -122,7 +123,6 @@ function fixture(t: any) {
     restarts,
     setNow: (ms: number) => (clockRef.at = ms),
     atLimit,
-    holds,
     // The capkeeper statusline sample of one saved login, as its tap writes it.
     week: (id: string, used: number) => {
       const dir = join(home, '.bgos-agent', 'helper-accounts', id, 'state', 'usage')
@@ -144,24 +144,6 @@ test('a machine assignment persists the default used by the next start without r
   await f.assign('now', id)
   assert.equal((await createHelperAccounts(f.deps).snapshot()).defaultAccountId, id)
   assert.equal(f.restarts.length, 0)
-})
-
-test('one agent finishes its turn and returns through its watcher on the same pin', async (t) => {
-  const f = fixture(t)
-  const id = await f.add('Second')
-  f.sign(id, 10, 20, 30)
-  f.row.ready = false
-  await f.assign('now', id, 41)
-  assert.equal((await f.watcher.snapshot()).status, 'waiting_for_turn')
-  const firstPress = (await f.watcher.snapshot()).statusRpcId
-  // Review #7: an accepted change waiting for its turn is never silently replaced by a later press.
-  await assert.rejects(f.assign('now', id, 41), /job_in_flight/)
-  assert.equal((await f.watcher.snapshot()).statusRpcId, firstPress)
-  assert.equal(f.restarts.length, 0)
-  f.row.ready = true
-  await f.watcher.tick()
-  assert.deepEqual(f.restarts, [{ id: 41, choice: id, sessionId: f.row.sessionId }])
-  assert.equal((await f.watcher.snapshot()).status, 'back_online')
 })
 
 const HOUR = 3600000
@@ -290,23 +272,6 @@ test('Auto picks the most week room now and at each limit, never an account out 
   assert.equal(f.restarts.length, 3)
   assert.equal((await agentOf(f)).status, 'waiting_for_room')
   assert.deepEqual(f.atLimit, [false, true, true])
-})
-
-test('a switch at limit that is not safe yet waits and is tried again for the same limit', async (t) => {
-  const f = fixture(t)
-  const a = await f.add('A'),
-    b = await f.add('B')
-  f.sign(a, 1, 1, 1)
-  f.sign(b, 1, 1, 1)
-  f.row.accountId = a
-  await f.assign('limit', b, 41)
-  await f.hitLimit(now - 1000)
-  f.holds.count = 1
-  await f.watcher.tick()
-  assert.equal(f.restarts.length, 0)
-  assert.equal((await agentOf(f)).status, 'waiting_for_turn')
-  await f.watcher.tick()
-  assert.deepEqual(f.restarts.map((r: any) => r.choice), [b])
 })
 
 // -- rule A: a switch at the limit moves only to ANOTHER Claude account; rule C: a status read that
@@ -476,7 +441,7 @@ test('m4 (r5-target-old-read): Switch at limit waits when the target was last re
   assert.deepEqual(f.restarts.map((r: any) => r.choice), [s2])
 })
 
-test('M-2: a Switch press asks for a read started since the press, and keeps asking from that press while it waits', async (t) => {
+test('M-2: a Switch press asks for a read started since the press, and never asks again after refusal', async (t) => {
   const f = fixture(t)
   const a = await f.add('A'),
     b = await f.add('B')
@@ -491,7 +456,7 @@ test('M-2: a Switch press asks for a read started since the press, and keeps ask
   f.setNow(now + 9000)
   f.measured.length = 0
   await f.watcher.tick()
-  assert.deepEqual(f.measured.filter((m) => m.id === b).map((m) => m.after), [now + 5000], 'the press time, not a new read every look')
+  assert.deepEqual(f.measured.filter((m) => m.id === b).map((m) => m.after), [], 'the press ended with its refusal')
 })
 
 test('M-2: a failed read, or one from before the press, switches nothing and never says needs sign in', async (t) => {
@@ -641,29 +606,6 @@ test('A: Auto never picks from a partial view: while one candidate read is out i
   assert.deepEqual(f.restarts.map((r: any) => r.choice), [c])
 })
 
-test('A: a Switch press waiting for its turn, whose read is still out, keeps waiting and is never reported failed', { timeout: 15_000 }, async (t) => {
-  const f = fixture(t)
-  const a = await f.add('A'),
-    b = await f.add('B')
-  f.sign(a, 1, 1, 1)
-  f.sign(b, 1, 1, 1)
-  f.row.accountId = a
-  f.row.ready = false
-  await f.assign('now', b, 41)
-  assert.equal((await f.watcher.snapshot()).status, 'waiting_for_turn')
-  f.row.ready = true
-  f.setNow(now + 61_000)
-  const held = heldReads(f, [b])
-  const watcher = f.watcher
-  assert.equal(await returnsAtOnce(watcher.tick()), true)
-  assert.deepEqual(f.restarts, [])
-  assert.equal(readAccountRegistry(f.deps.home)!.status, 'waiting_for_turn')
-  await held.land()
-  held.open()
-  await watcher.tick()
-  assert.deepEqual(f.restarts.map((r: any) => r.choice), [b])
-})
-
 test('A: the tick\'s status reads run beside the loop one at a time, however many logins it asks about', async (t) => {
   const f = fixture(t)
   const a = await f.add('A'),
@@ -752,7 +694,7 @@ test('rule C: a status read of the saved login that fails or times out at the li
   }
 })
 
-test("rule C: the limited login's own account cannot be read: nothing switches, Switch at limit and Auto both wait", async (t) => {
+test("rule C: an unreadable final login blocks both modes and spends the Auto decision", async (t) => {
   for (const mode of ['limit', 'auto']) {
     const f = fixture(t)
     const b = await f.add('B')
@@ -767,11 +709,11 @@ test("rule C: the limited login's own account cannot be read: nothing switches, 
     }
     await f.watcher.tick()
     assert.equal(f.restarts.length, 0, mode)
-    assert.equal((await agentOf(f)).status, 'waiting_for_room', mode)
+    assert.equal((await agentOf(f)).status, mode === 'limit' ? 'waiting_for_room' : 'failed', mode)
     f.own.read = true
     f.own.account = accountToken('own')
     await f.watcher.tick()
-    assert.deepEqual(f.restarts.map((r: any) => r.choice), [b], mode)
+    assert.deepEqual(f.restarts.map((r: any) => r.choice), mode === 'limit' ? [b] : [], mode)
   }
 })
 
@@ -866,6 +808,10 @@ test('a damaged registry cannot send free text in a status, profile id or reques
   state.targets = { computer: { choice: canary }, '41': { status: canary } }
   writeFileSync(path, JSON.stringify(state))
   assert.equal(JSON.stringify(await f.watcher.snapshot()).includes(canary), false)
+  state.status = state.targets[41].status = 'failed'
+  state.statusReason = state.targets[41].statusReason = canary
+  writeFileSync(path, JSON.stringify(state))
+  assert.equal(JSON.stringify(await f.watcher.snapshot()).includes(canary), false)
 })
 
 // ---- REVIEW-rvacctbuild.md, one test per watcher finding, each red on 46df4d1 ----
@@ -876,6 +822,112 @@ const editRegistry = (f: any, change: (state: any) => void) => {
   change(state)
   writeFileSync(registryOf(f), JSON.stringify(state))
 }
+
+function transcript(dir: string, sessionId: string, ...lines: object[]) {
+  const project = join(dir, 'projects', 'project')
+  mkdirSync(project, { recursive: true })
+  const file = join(project, sessionId + '.jsonl')
+  writeFileSync(file, [{ type: 'session-owner', sessionId }, ...lines].map(line => JSON.stringify(line)).join('\n') + '\n')
+  return file
+}
+
+test('forkedFromPin requires a readable transcript in the account projects folder', (t) => {
+  const { deps: { home }, row: { sessionId } } = fixture(t)
+  const pin = randomUUID()
+  assert.equal(forkedFromPin(home, sessionId, pin, 'project'), false)
+  const file = transcript(home, sessionId, { forkedFrom: { sessionId: pin } })
+  assert.equal(forkedFromPin(home, randomUUID(), pin, 'project'), false)
+  assert.equal(forkedFromPin(home, sessionId, pin, 'project', { ...fs, readSync() { throw new Error('unreadable') } }), false)
+  const other = randomUUID()
+  symlinkSync(file, join(home, 'projects', 'project', other + '.jsonl'))
+  assert.equal(forkedFromPin(home, other, pin, 'project'), false)
+  assert.equal(forkedFromPin(home, sessionId, pin, 'project'), true)
+})
+
+test('forkedFromPin ignores message content, a different pin and evidence past the read limit', (t) => {
+  const { deps: { home }, row: { sessionId } } = fixture(t)
+  const pin = randomUUID()
+  const copied = { forkedFrom: { sessionId: pin } }
+  transcript(home, sessionId)
+  assert.equal(forkedFromPin(home, sessionId, pin, 'project'), false)
+  transcript(home, sessionId, { message: copied })
+  assert.equal(forkedFromPin(home, sessionId, pin, 'project'), false)
+  transcript(home, sessionId, { forkedFrom: { sessionId: randomUUID() } })
+  assert.equal(forkedFromPin(home, sessionId, pin, 'project'), false)
+  transcript(home, sessionId, { message: 'x'.repeat(256 * 1024) }, copied)
+  assert.equal(forkedFromPin(home, sessionId, pin, 'project'), false)
+})
+
+test('forkedFromPin rejects path characters in either id before touching the filesystem', () => {
+  let touched = false
+  const watched = new Proxy(fs, { get() { touched = true } })
+  const id = randomUUID()
+  assert.equal(forkedFromPin('.', '../' + id, id, 'project', watched), false)
+  assert.equal(forkedFromPin('.', id, '../' + id, 'project', watched), false)
+  assert.equal(touched, false)
+})
+
+test('a copied conversation comes back online with the saved choice and its new pin', async (t) => {
+  const copy = randomUUID()
+  const f = fixture(t, copy)
+  const id = await f.add('Saved')
+  f.sign(id, 1, 1, 1)
+  transcript(profileDirectory(f.deps.home, id), copy, { forkedFrom: { sessionId: f.row.sessionId } })
+  await f.assign('now', id, f.row.assistantId)
+  assert.equal(f.watcher.lastStatus(), 'back_online')
+  const target = readAccountRegistry(f.deps.home).targets[f.row.assistantId]
+  assert.equal(target.choice, id)
+  assert.equal(target.pin, copy)
+  assert.equal(target.transition, undefined)
+  assert.equal(f.restarts.length, 1)
+})
+
+test('an unrelated conversation after restart fails the move without a rollback restart', async (t) => {
+  const other = randomUUID()
+  const f = fixture(t, other)
+  const id = await f.add('Saved')
+  f.sign(id, 1, 1, 1)
+  transcript(profileDirectory(f.deps.home, id), other, { forkedFrom: { sessionId: randomUUID() } })
+  transcript(join(f.deps.home, '.claude'), other, { forkedFrom: { sessionId: f.row.sessionId } })
+  await f.assign('now', id, f.row.assistantId)
+  await f.watcher.tick()
+  assert.equal(f.restarts.length, 1)
+  assert.equal(f.restarts[0].choice, id)
+  assert.equal(f.watcher.lastStatus(), 'failed')
+  assert.equal(readAccountRegistry(f.deps.home).targets[f.row.assistantId].choice, null)
+})
+
+test('recovery follows a proven copy of the original pin', async (t) => {
+  const f = fixture(t)
+  const desired = await f.add('Saved')
+  const { assistantId, pairingId, sessionId: pin } = f.row
+  editRegistry(f, state => {
+    state.targets[assistantId] = { assistantId, pairingId, choice: desired, transition: { desired, previous: null, pin } }
+  })
+  const configDir = join(f.deps.home, 'own')
+  const copy = randomUUID()
+  Object.assign(f.row, { configDir, sessionId: copy })
+  transcript(configDir, copy, { forkedFrom: { sessionId: pin } })
+  const recovered = createHelperAccounts(f.deps)
+  await recovered.tick()
+  assert.equal(recovered.lastStatus(), 'restored')
+  assert.deepEqual(f.restarts, [{ id: assistantId, choice: null, sessionId: copy }])
+})
+
+test('recovery refuses an unrelated live session even while the disk pin still matches', async t => {
+  const f = fixture(t)
+  const desired = await f.add('Saved')
+  const { assistantId, pairingId, sessionId: pin } = f.row
+  editRegistry(f, state => {
+    state.targets[assistantId] = { assistantId, pairingId, choice: desired, transition: { desired, previous: null, pin } }
+  })
+  Object.assign(f.row, { accountId: desired, liveSessionId: randomUUID() })
+  const recovered = createHelperAccounts(f.deps)
+  await recovered.tick()
+  assert.deepEqual(f.restarts, [])
+  assert.equal(recovered.lastStatus(), 'failed')
+  assert.equal(readAccountRegistry(f.deps.home).targets[assistantId].choice, null)
+})
 
 test('review #1: recovery never restarts a conversation the owner opened after the interrupted switch', async (t) => {
   const f = fixture(t)
@@ -896,34 +948,6 @@ test('review #1: recovery never restarts a conversation the owner opened after t
   assert.equal(JSON.parse(readFileSync(registryOf(f), 'utf8')).targets['41'].choice, null)
 })
 
-test('review #3: a safety hold on the rollback waits and rolls back, never abandons it', async (t) => {
-  const f = fixture(t)
-  const b = await f.add('B')
-  f.sign(b, 1, 1, 1)
-  const calls: any[] = []
-  let holdRollback = 1
-  const watcher = createHelperAccounts({
-    ...f.deps,
-    restart: async (r: any, choice: string | null) => {
-      calls.push(choice)
-      if (choice === b) return false // B starts and its verification fails
-      if (holdRollback-- > 0) return { started: false, wait: true } // A must wait for activity to finish
-      f.row.accountId = choice
-      return true
-    },
-  })
-  await watcher.run(randomUUID(), {
-    op: 'helper_accounts', machineId: 'machine-12345', watcherPairingId: 23, ownerUserId: 'user_fixture', requestedBy: 'owner',
-    targets: [{ assistantId: 41, pairingId: 13 }], accountCommand: { action: 'assign', mode: 'now', accountId: b, assistantId: 41 },
-  })
-  assert.deepEqual(calls, [b, null])
-  assert.equal((await watcher.snapshot()).status, 'waiting_for_turn')
-  await watcher.tick()
-  assert.deepEqual(calls, [b, null, null])
-  assert.equal((await watcher.snapshot()).status, 'restored')
-  assert.equal(f.row.accountId, null)
-})
-
 test('review #4: a registry from another backend is never published or used', async (t) => {
   const f = fixture(t)
   const a = await f.add('Earlier deployment')
@@ -939,22 +963,6 @@ test('review #4: a registry from another backend is never published or used', as
     }),
   )
   assert.equal(JSON.parse(readFileSync(registryOf(f), 'utf8')).backendUrl, 'https://api.fixture.test')
-})
-
-test('review #7: a change waiting for its turn can be cancelled by the owner, then replaced', async (t) => {
-  const f = fixture(t)
-  const a = await f.add('A'),
-    b = await f.add('B')
-  f.sign(a, 1, 1, 1)
-  f.sign(b, 1, 1, 1)
-  f.row.ready = false
-  await f.assign('now', a, 41)
-  await f.job({ action: 'clear', assistantId: 41 })
-  assert.equal((await f.watcher.snapshot()).status, 'saved')
-  await f.assign('now', b, 41)
-  f.row.ready = true
-  await f.watcher.tick()
-  assert.deepEqual(f.restarts.map((r: any) => r.choice), [b])
 })
 
 test('review #9: a stopped agent takes the new login at its next start instead of waiting for a turn', async (t) => {
@@ -991,49 +999,21 @@ test('review #10: a failed job and the account a status is about survive a reope
   assert.equal((await f.watcher.snapshot()).statusRpcId, thrown)
 })
 
-test('verify A and B: a refused job reaches the page by its id, with or without a registry, never over a waiting change', async (t) => {
+test('verify A and B: a refused job reaches the page by its id, with or without a registry, never over the first press', async (t) => {
   const f = fixture(t)
   // No registry yet: a Restore on a fresh computer is refused, and still reported.
   const fresh = randomUUID()
   f.watcher.recordFailure(fresh, { ownerUserId: 'user_fixture', accountCommand: { action: 'rebind' } }, new Error('account_change_refused'))
   assert.deepEqual((await f.watcher.snapshot()).refusedRpcIds, [fresh])
-  // A change waiting for its turn keeps its own status when a second press is refused.
   const a = await f.add('A')
   f.sign(a, 1, 1, 1)
-  f.row.ready = false
   await f.assign('now', a, 41)
-  const waiting = (await f.watcher.snapshot()).statusRpcId
+  const first = (await f.watcher.snapshot()).statusRpcId
   const second = randomUUID()
   f.watcher.recordFailure(second, { ownerUserId: 'user_fixture', accountCommand: { action: 'assign', mode: 'now', accountId: a, assistantId: 41 } }, new Error('job_in_flight'))
   const snap = await f.watcher.snapshot()
-  assert.deepEqual([snap.status, snap.statusRpcId], ['waiting_for_turn', waiting])
+  assert.deepEqual([snap.status, snap.statusRpcId], ['back_online', first])
   assert.deepEqual(snap.refusedRpcIds, [fresh, second])
-})
-
-test('verify D: a rollback held by a safety check gives up after its bounded wait', async (t) => {
-  const f = fixture(t)
-  const b = await f.add('B')
-  f.sign(b, 1, 1, 1)
-  let clock = now
-  const calls: any[] = []
-  const watcher = createHelperAccounts({
-    ...f.deps,
-    now: () => clock,
-    restart: async (_r: any, choice: string | null) => {
-      calls.push(choice)
-      return choice === b ? false : { started: false, wait: true }
-    },
-  })
-  await watcher.run(randomUUID(), {
-    op: 'helper_accounts', machineId: 'machine-12345', watcherPairingId: 23, ownerUserId: 'user_fixture', requestedBy: 'owner',
-    targets: [{ assistantId: 41, pairingId: 13 }], accountCommand: { action: 'assign', mode: 'now', accountId: b, assistantId: 41 },
-  })
-  assert.equal((await watcher.snapshot()).status, 'waiting_for_turn')
-  clock += 31 * 60_000
-  await watcher.tick()
-  assert.equal((await watcher.snapshot()).status, 'failed')
-  // The previous login stays the next start's, and other changes are accepted again.
-  assert.equal(JSON.parse(readFileSync(registryOf(f), 'utf8')).targets['41'].transition, undefined)
 })
 
 test('review #11: the same owner rebinds a re-enrolled watcher without spending a slot', async (t) => {
@@ -1275,4 +1255,11 @@ test('m7 (r4): at a second limit on another seat, a login on the FIRST limit\'s 
   await f.hitLimit(now + 90_000)
   await f.watcher.tick()
   assert.deepEqual(f.restarts.map((r: any) => r.choice), [s2, s3], 'the account kept for limit 1 does not stand in for limit 2')
+})
+
+test('a saved address names the same server with or without /api/v1, and never another one', () => {
+  for (const same of ['https://api.fixture.test', 'https://api.fixture.test/', 'https://api.fixture.test/api/v1', 'https://api.fixture.test/api/v1/'])
+    assert.equal(backendRoot(same), 'https://api.fixture.test')
+  assert.notEqual(backendRoot('https://another.fixture.test/api/v1'), 'https://api.fixture.test')
+  for (const none of [undefined, null, '', ' ', 7]) assert.equal(backendRoot(none), null)
 })

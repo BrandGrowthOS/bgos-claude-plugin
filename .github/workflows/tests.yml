@@ -6,6 +6,7 @@ on:
   pull_request:
   schedule:
     - cron: '23 4 * * *'
+    - cron: '41 4 * * 1'
 
 # The default token only reads this plugin. Source verification uses a separate
 # credential with read-only contents access to BGOS.
@@ -119,14 +120,42 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
+      # HELPER_CHECK_WINDOWS_TESTS: the Helper check's tests that start hidden PowerShell and type into a hidden
+      # console run only where asked for, so a run on a computer whose antivirus stops that shape never starts them.
       - name: Run tests
         run: npm test
         env:
           HOAI_REQUIRE_BASH: '1'
+          HELPER_CHECK_WINDOWS_TESTS: '1'
 
       - name: Type check
         if: success() || failure()
         run: bun run build
+
+  verify-vault-key-pin:
+    needs: [test, test-windows]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Verify pinned key use contract
+        run: node scripts/check-vault-key-source.mjs
+
+      - name: Compare pinned key use contract with live source
+        if: github.event_name == 'push' || github.event_name == 'schedule'
+        run: node scripts/check-vault-key-source.mjs --live
+        env:
+          BGOS_SOURCE_READ_TOKEN: ${{ secrets.BGOS_SOURCE_READ_TOKEN }}
+
+      - name: Report key use contract drift
+        if: always() && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.schedule == '41 4 * * 1'
+        run: node scripts/check-vault-key-source.mjs --drift
+        env:
+          BGOS_SOURCE_READ_TOKEN: ${{ secrets.BGOS_SOURCE_READ_TOKEN }}
 
   test-lane-cli:
     name: test (lane CLI on macOS)

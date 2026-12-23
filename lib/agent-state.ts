@@ -95,6 +95,13 @@ export interface AgentState {
   engineSwapLaunchId?: string
   engineSwapDispatchId?: string
   updatedAt: string
+  /**
+   * Whether this daemon would update by itself now (the owner's switch and BGOS_AUTO_UPDATE). The watcher's
+   * update deadline never restarts an agent that says false. Absent from a daemon older than the field.
+   */
+  autoUpdateEnabled?: boolean
+  /** Questions this agent has asked and not had answered (cards, plans, pending asks): the deadline waits on them. */
+  openAsks?: number
 }
 
 /** Where turnInFlight comes from: the hook rail, or nothing at all. */
@@ -120,6 +127,8 @@ export interface AgentStateSnapshot {
   engineSwapBootId?: string
   engineSwapLaunchId?: string
   engineSwapDispatchId?: string
+  autoUpdateEnabled?: boolean
+  openAsks?: number
 }
 
 function count(value: unknown): number {
@@ -179,6 +188,9 @@ export function buildAgentState(
     ...(input.engineSwapLaunchId ? { engineSwapLaunchId: input.engineSwapLaunchId } : {}),
     ...(input.engineSwapDispatchId ? { engineSwapDispatchId: input.engineSwapDispatchId } : {}),
     updatedAt: isoOrNull(input.nowMs) ?? new Date(0).toISOString(),
+    // The update deadline's facts, only when the daemon gives them: a caller that does not is read as unknown.
+    ...(typeof input.autoUpdateEnabled === 'boolean' ? { autoUpdateEnabled: input.autoUpdateEnabled } : {}),
+    ...(typeof input.openAsks === 'number' ? { openAsks: count(input.openAsks) } : {}),
   }
 }
 
@@ -457,7 +469,7 @@ export function isWin32ClaudeProcess(proc: { name: string | null | undefined; co
  * holds no claude (HOAI board row 7046de2a: a timed out probe used to read as
  * the second, and was held for 10 minutes).
  */
-export type ClaudeAncestorReading = { readable: true; pid: number | null } | { readable: false }
+export type ClaudeAncestorReading = { readable: true; pid: number | null; startedAtMs?: number | null } | { readable: false }
 
 /** A synchronous exec (lib/service-supervision.mjs defaultExecSync) that may
  *  be handed its own cap; an exec that ignores the cap is still accepted. */
@@ -502,7 +514,11 @@ export function readClaudeAncestorWin32(
       if (parent.createdAtMs === null || child.createdAtMs === null) return { readable: false }
       if (parent.createdAtMs > child.createdAtMs) break
       if (WIN32_NODE_IMAGE_RE.test(parent.name.trim()) && parent.command === null) return { readable: false }
-      if (isWin32ClaudeProcess(parent)) return { readable: true, pid: parent.pid }
+      // Its start rides along: the daemon stamps its claude with it (lib/claude-stamp.mjs), so no second
+      // call is needed. GetProcessTimes here and CreationDate in the watcher's listing (lib/process-tree.mjs
+      // WIN32_PROCESS_SCRIPT) are the same creation time, both cut to whole ms; were they ever to differ,
+      // the claude would read as unstamped and the watcher would hold.
+      if (isWin32ClaudeProcess(parent)) return { readable: true, pid: parent.pid, startedAtMs: parent.createdAtMs }
       child = parent
     }
     return { readable: true, pid: null }
