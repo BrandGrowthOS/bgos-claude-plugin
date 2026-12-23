@@ -1366,6 +1366,81 @@ test('A completed round trip preserves owner bytes and removes both private note
   assert.deepEqual(readFileSync(path), Buffer.concat([original, edit]))
 })
 
+/** Moves the agent and lets the target answer, which closes the move. */
+async function move(r: Rig, from: string) {
+  r.tap(from)
+  await r.tick()
+  assert.equal(r.state(), 'waiting_for_answer', 'the move from ' + from + ' starts')
+  await r.receipt(other(from))
+  await r.tick()
+  assert.equal(r.state(), 'done')
+}
+
+const blockEnd = /\n<!-- HOAI engine swap \S+ end -->\n/
+for (const [name, edit] of [
+  ['a changed word', (text: string) => text.replace('small patches', 'tiny patches')],
+  ['a lost end line', (text: string) => text.replace(blockEnd, '\nMine now.\n')],
+  ['a second copy of the block', (text: string) => text + text],
+  ['a file grown past what the Helper reads', (text: string) => text + 'x'.repeat(1024 * 1024)],
+] as const) {
+  test('An edit by Codex stays in the file and blocks no later move: ' + name, async t => {
+    const r = await rig(t), path = join(r.cwd, 'AGENTS.md')
+    await move(r, claude)
+    const edited = edit(read(path))
+    assert.notEqual(edited, read(path))
+    put(path, edited)
+    await move(r, codex)
+    assert.equal(savedJournal(r).swap, null, 'the move back is closed')
+    assert.deepEqual(savedJournal(r).edits, [])
+    assert.equal(savedJournal(r).recovery, undefined)
+    assert.equal(read(path), edited, 'the edit is not lost')
+    assert.equal(r.log.filter(line => /AGENTS\.md/.test(line)).length, 1, 'and it is said once')
+    if (edited.length > 1024 * 1024) put(path, 'Shorter again.\n')
+    await move(r, claude)
+    assert.deepEqual([...r.children.keys()], [codex])
+    await move(r, codex)
+    assert.equal(savedJournal(r).swap, null)
+  })
+}
+
+test('A file or folder that Codex replaced with a link is left alone and blocks no move', async t => {
+  const r = await rig(t), path = join(r.cwd, 'AGENTS.md'), skills = join(r.cwd, '.agents')
+  await move(r, claude)
+  rmSync(path)
+  symlinkSync('CLAUDE.md', path)
+  rmSync(skills, { recursive: true })
+  symlinkSync('.claude', skills)
+  await move(r, codex)
+  assert.equal(savedJournal(r).swap, null)
+  assert.equal(read(path), 'Use small patches.\n')
+  assert.equal(read(join(r.cwd, '.claude/skills/review/SKILL.md')), 'Review the tests.')
+})
+
+test('A skill that Codex edited stays its own and blocks no later move', async t => {
+  const r = await rig(t), path = join(r.cwd, '.agents/skills/review/SKILL.md')
+  await move(r, claude)
+  put(path, 'Review the tests twice.')
+  await move(r, codex)
+  await move(r, claude)
+  assert.equal(read(path), 'Review the tests twice.')
+  assert.ok(r.log.some(line => /SKILL\.md/.test(line)), 'and it is said')
+  await move(r, codex)
+  assert.equal(read(path), 'Review the tests twice.')
+  assert.equal(read(join(r.cwd, '.claude/skills/review/SKILL.md')), 'Review the tests.')
+})
+
+test('An edit by Claude inside its handover line closes the move back too', async t => {
+  const r = await rig(t), path = join(r.cwd, 'CLAUDE.md')
+  await move(r, claude)
+  r.tap(codex)
+  await r.tick()
+  put(path, read(path).replace('read it as prior work context', 'skim it'))
+  await r.receipt(claude)
+  await r.tick()
+  assert.equal(savedJournal(r).swap, null)
+  assert.match(read(path), /skim it/)
+})
+
 test('Two watcher processes and a restart after the target supervisor accepts a launch', { timeout: 20000 }, async t => {
   const r = await rig(t)
   const supervisor = r.ctx.engineServices()
