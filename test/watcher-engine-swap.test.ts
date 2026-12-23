@@ -1495,6 +1495,39 @@ test('A skill that Codex edited stays its own and blocks no later move', async t
   assert.equal(read(join(r.cwd, '.claude/skills/review/SKILL.md')), 'Review the tests.')
 })
 
+test('A file that a stopped Helper left half done is removed at the next look', async t => {
+  const r = await rig(t), hourAgo = new Date(Date.now() - 3600_000), name = () => '.swap-' + randomUUID()
+  const old = [r.cwd, r.stateDir, r.codexHome].map(dir => join(dir, name()))
+  // One that is being written now, a name of somebody's own, and a folder are none of its business.
+  const kept = [join(r.stateDir, name()), join(r.cwd, '.swap-notes'), join(r.cwd, name(), 'mine')]
+  for (const path of [...old, ...kept]) put(path, 'The handover note.')
+  for (const path of [...old, kept[1], dirname(kept[2])]) utimesSync(path, hourAgo, hourAgo)
+  await r.tick()
+  assert.deepEqual(old.filter(path => existsSync(path)), [])
+  assert.deepEqual(kept.filter(path => !existsSync(path)), [])
+})
+
+test('A half done skill copy does not keep the folders the Helper made', async t => {
+  const r = await rig(t)
+  await move(r, claude)
+  put(join(r.cwd, '.agents/skills/review', '.swap-' + randomUUID()), 'Review')
+  await move(r, codex)
+  assert.equal(existsSync(join(r.cwd, '.agents')), false)
+})
+
+test('A Claude restart of an agent that runs on Codex says so, and says swap only during one', async t => {
+  const r = await rig(t)
+  const { restartAgent } = await import('../lib/agent-restart.mjs')
+  const restart = () => restartAgent(r.row, { fs: r.ctx.fs, platform: 'darwin' } as any)
+  await move(r, claude)
+  const settled = await restart()
+  assert.deepEqual([settled.ok, settled.message], [false, 'agent_runs_on_codex'])
+  r.tap(codex)
+  await r.tick()
+  const moving = await restart()
+  assert.deepEqual([moving.ok, moving.message], [false, 'engine_swap_in_progress'])
+})
+
 test('An edit by Claude inside its handover line closes the move back too', async t => {
   const r = await rig(t), path = join(r.cwd, 'CLAUDE.md')
   await move(r, claude)
