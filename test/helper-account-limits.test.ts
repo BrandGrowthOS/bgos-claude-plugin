@@ -49,6 +49,16 @@ test('agentLimitFrom reads the newest refusal, its model and the reset Claude ga
   })
 })
 
+test('only a valid UUID from the current refusal identifies a copied limit', () => {
+  const uuid = 'ABCDE123-4567-4890-ABCD-0123456789AB'
+  const previous = { ...JSON.parse(refusal(NOW - 2 * MIN, "You've hit your weekly limit")), uuid }
+  const current = JSON.parse(refusal(NOW - MIN, "You've hit your Opus limit"))
+  const limit = (id: unknown) => agentLimitFrom([line(previous), line({ ...current, uuid: id })].join('\n'), NOW)
+  assert.equal(limit(undefined)?.eventId, undefined)
+  assert.equal(limit('arbitrary transcript text')?.eventId, undefined)
+  assert.equal(limit(uuid)?.eventId, uuid.toLowerCase())
+})
+
 test('a real turn after the refusal ends the limit', () => {
   const tail = [refusal(NOW - 10 * MIN, "You've hit your session limit", NOW + HOUR), turn(NOW - 2 * MIN)].join('\n')
   assert.equal(agentLimitFrom(tail, NOW), null)

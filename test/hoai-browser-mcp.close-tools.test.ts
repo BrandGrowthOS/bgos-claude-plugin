@@ -182,8 +182,11 @@ test('a sender refusal preserves only what this connection was shown', async t =
   assert.deepEqual(await f.listNow(), ALL_NAMES)
   f.turn(true, { actingUserId: GUEST })
   assert.deepEqual(await f.listNow(), GUEST_NAMES)
+  // Their browser wrote that list, so it is taken back as their turn ends, never shown again between turns
+  // (test/hoai-browser-mcp.open-after-restart.test.ts).
   f.turn(false, { actingUserId: GUEST })
-  assert.deepEqual(await f.listNow(), GUEST_NAMES)
+  await until(() => f.listChanged() > 0, 500)
+  assert.deepEqual(await f.listNow(), ['hoai_browser_status'])
   const call = await f.request('tools/call', { name: 'browser_type', arguments: { submit: true } })
   assert.equal(text(call), senderRefusal)
   assert.equal(call.result?.isError, true)
@@ -334,10 +337,14 @@ test('mechanism: between turns the probe refuses the stale turn context before a
   assert.equal(resolves(f.frames, between), 0, 'between turns the probe never asks HOAI whether the browser can open')
   assert.equal(f.listChanged(), changedBefore, 'between turns no list_changed is sent')
   assert.deepEqual(await f.clientTools(), ALL_NAMES)
-  // Positive control in the same test: with a live turn context the same probe asks, finds the browser and says so.
+  // Positive control in the same test: with a live turn context the same probe asks and finds the browser. The client
+  // held these same tools through the close, so nothing changed for it and nothing is announced.
   f.turn(true); const live = Date.now()
-  await until(() => f.listChanged() > changedBefore, PROBE_MS * 3 + 2000)
+  await until(() => f.frames.some(frame => frame.at >= live && frame.body?.message?.method === 'tools/list'), PROBE_MS * 3 + 2000)
   assert.ok(resolves(f.frames, live) >= 1)
+  // The frame is the request reaching the backend; a notice would follow its answer, so give the shim that moment.
+  await wait(500)
+  assert.equal(f.listChanged(), changedBefore, 'the same tools are not announced again')
   assert.deepEqual(await f.clientTools(), ALL_NAMES, 'in a live turn the probe finds the browser and the list is whole')
   // A status call on a stopped browser in a live turn answers the state, and the list stays whole.
   f.turn(true); f.state.writer = 'stopped'

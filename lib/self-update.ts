@@ -594,6 +594,31 @@ export function transitionSharedSafety(
   return current
 }
 
+/** How long a staged build that never ran holds the hourly check before the newest published one is staged again. */
+export const STAGED_LATCH_MS = 6 * 60 * 60_000
+
+/**
+ * The validating latch (validationPending) holds the hourly check while new code is on disk and has not proved
+ * itself. A build that BOOTED is validating its own run and keeps the latch. A build that was staged and never
+ * ran (no unattended authority could restart the session, and nobody did) used to keep it for good: every check
+ * logged "deferred while the new code is validating" while newer releases came out, so the restart that came at
+ * last landed on a stale build. Past STAGED_LATCH_MS the latch ends for the check: 'restage'. Pure.
+ */
+export function decideStagedLatch(input: {
+  validationPending: boolean
+  targetCommit: string | null
+  runningCommit: string
+  validationBootStartedAt: number | null
+  stagedAtMs: number | null
+  now: number
+}): 'hold' | 'restage' {
+  if (!input.validationPending) return 'restage'
+  if (!input.targetCommit || input.targetCommit === input.runningCommit) return 'hold'
+  if (input.validationBootStartedAt !== null) return 'hold'
+  if (typeof input.stagedAtMs !== 'number' || !Number.isFinite(input.stagedAtMs)) return 'hold'
+  return input.now - input.stagedAtMs >= STAGED_LATCH_MS ? 'restage' : 'hold'
+}
+
 export type RollbackEvent =
   | {
       kind: 'update-installed'
@@ -1119,6 +1144,9 @@ export class SelfUpdater {
   private started = false
   private healthyTimer: ReturnType<typeof setTimeout> | null = null
   private lastInspectedVersion: string | null = null
+  /** When this daemon first saw the staged build waiting (it installed it, or found it staged at boot): the
+   *  staged latch's clock (decideStagedLatch). In memory: a new daemon starts it again, the safe error. */
+  private stagedAtMs: number | null = null
   /** Set by a scheduled update that gave up because the daemon never went quiet,
    *  so the next check is soon and not at the periodic interval. Cleared on use. */
   private nextCheckDelayOverrideMs: number | null = null
@@ -1271,16 +1299,29 @@ export class SelfUpdater {
         this.opts.log('Auto-update check skipped because this shared checkout is rollback-disabled.')
         return
       }
+      let restage = false
       if (this.state.validationPending) {
-        // Still LOOK, so a staged daemon does not report its own stale
-        // target as the latest version for as long as it waits. See
-        // observeLatestVersion.
-        await this.observeLatestVersion()
-        this.opts.log(
-          'Auto-update check deferred while the new code is validating; ' +
-            `latest published is ${this.lastInspectedVersion ?? 'unknown'}.`,
-        )
-        return
+        if (this.stagedAtMs === null && this.state.targetCommit !== this.runningCommit) this.stagedAtMs = this.now()
+        const latch = decideStagedLatch({
+          validationPending: true,
+          targetCommit: this.state.targetCommit,
+          runningCommit: this.runningCommit,
+          validationBootStartedAt: this.state.validationBootStartedAt,
+          stagedAtMs: this.stagedAtMs,
+          now: this.now(),
+        })
+        if (latch === 'hold') {
+          // Still LOOK, so a staged daemon does not report its own stale
+          // target as the latest version for as long as it waits. See
+          // observeLatestVersion.
+          await this.observeLatestVersion()
+          this.opts.log(
+            'Auto-update check deferred while the new code is validating; ' +
+              `latest published is ${this.lastInspectedVersion ?? 'unknown'}.`,
+          )
+          return
+        }
+        restage = true
       }
       const inspection = await inspectGitUpdate({
         rootDir: this.opts.rootDir,
@@ -1293,6 +1334,23 @@ export class SelfUpdater {
         return
       }
       this.lastInspectedVersion = inspection.latestVersion
+      if (restage) {
+        // The staged build never ran inside STAGED_LATCH_MS: stage the newest published one over it, only when it is
+        // strictly newer than what is staged. The way back stays the build that runs (recordInstalled).
+        const latest = parseSemver(inspection.latestVersion)
+        const staged = parseSemver(this.state.targetVersion)
+        if (!latest || !staged || compareSemver(latest, staged) <= 0) {
+          this.opts.log(
+            `Auto-update check: ${this.state.targetVersion ?? 'the staged build'} is staged and has not run yet; ` +
+              `latest published is ${inspection.latestVersion ?? 'unknown'}, nothing newer to stage.`,
+          )
+          return
+        }
+        this.opts.log(
+          `Auto-update: ${this.state.targetVersion} was staged and never ran for over ${Math.round(STAGED_LATCH_MS / 3_600_000)} h; ` +
+            `staging ${inspection.latestVersion}, the newest published, in its place.`,
+        )
+      }
       if (inspection.versionDecision.kind !== 'update') {
         this.opts.log(
           `Auto-update check: running ${this.opts.runningVersion ?? 'unknown'}, ` +
@@ -1499,6 +1557,7 @@ export class SelfUpdater {
       throw new Error('could not record rollback state')
     }
     this.state = transition.state
+    this.stagedAtMs = this.now()
   }
 
   /**
