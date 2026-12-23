@@ -56,7 +56,7 @@ function host(t: TestContext) {
     for (const field of Object.values(meta)) assert.equal(typeof field, 'string')
     const variables = {
       ...turns, privateTurns: tracker, content: built.content, text, chatId, messageId, DAEMON_START_MS: fired,
-      sentBeforeStart: () => false, isBacklog: false, recovery: null,
+      sentBeforeStart: () => false, isBacklog: false, recovery: null, sessionGone: false,
       payload: frame, wsSenderType: senderType, wsAgentOrigin: null, wsIsEmail: false, wsRoomAgent: null,
       msg: { message: { ...frame, id: messageId } }, pollSenderType: senderType, pollAgentOrigin: null, pollIsEmail: false,
       view: { ...frame, eventMetaRaw: eventMeta, raw: frame, senderKind: senderType }, isSystem: senderType === 'system', streamIsEmail: false,
