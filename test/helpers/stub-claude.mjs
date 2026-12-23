@@ -40,7 +40,7 @@ client.fallbackNotificationHandler = async ({ method, params }) => {
   while (/wait/.test(text) && !existsSync(join(HOME, 'go'))) await sleep(50)
   await client.callTool({ name: 'reply', arguments: { chat_id: String(params.meta.chat_id), text: `${id} answers` } })
 }
-log('start')
+log('start', process.pid)
 process.stdout.write(`session ${id}\r\n  bypass permissions on (shift+tab to cycle)\r\n`)
 await client.connect(new StdioClientTransport({
   command: STUB_BUN, args: [join(import.meta.dirname, '..', '..', 'server.ts')], stderr: 'ignore',

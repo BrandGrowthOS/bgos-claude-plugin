@@ -111,6 +111,31 @@ function under(window: Window, name: string, body: (r: Launched, terminal: boole
   })
 }
 
+/** The old claude, and it alone, was told to end. Its expect sends it a TERM and exits, and with that its terminal goes,
+ *  which is a HUP. A claude that was busy finds both, and sees the HUP first. */
+function wasEnded(r: Launched) {
+  const [end, ...more] = r.seen('end')
+  assert.deepEqual(more, [])
+  assert.equal(end!.id, oldPin)
+  assert.match(end!.value, /^SIG(TERM|HUP)$/)
+}
+
+under('a terminal', 'an old claude that is too busy to notice its end at once ends all the same', async (r) => {
+  await r.askNew()
+  r.ask('are you there?')
+  await r.until(() => r.posts.includes(`${oldPin} answers`), 'the old session answers')
+  const claude = Number(r.seen('start')[0]!.value)
+  process.kill(claude, 'SIGSTOP')
+  try {
+    await r.until(() => r.screen().includes(`session ${readFileSync(r.pin, 'utf8').trim()}`), 'the fresh one has the screen')
+    assert.deepEqual(r.seen('end'), [])
+  } finally {
+    process.kill(claude, 'SIGCONT')
+  }
+  await r.until(() => r.seen('end').length, 'the old one ends')
+  wasEnded(r)
+})
+
 for (const window of Object.keys(WINDOWS) as Window[]) {
   under(window, 'the old session answers, the fresh one confirms, and only then the old one ends', async (r, terminal) => {
     await r.askNew()
@@ -126,7 +151,7 @@ for (const window of Object.keys(WINDOWS) as Window[]) {
 
     writeFileSync(r.at('go'), '')
     await r.until(() => r.seen('end').length, 'the old one ends')
-    assert.deepEqual(r.seen('end'), [{ id: oldPin, what: 'end', value: 'SIGTERM' }])
+    wasEnded(r)
     assert.ok(r.posts.includes(`${oldPin} answers`), 'and not before it answered')
     await r.until(() => r.screen().includes(`session ${fresh}`), 'the fresh one has the screen')
     await r.until(() => !existsSync(r.confirmed), 'the launcher says so')
