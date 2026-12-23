@@ -750,6 +750,59 @@ test('a restart that is called failed but did start a session: refused at the ne
   }
 })
 
+/** Every restart fails, and the old session is refused again every hour for `hours`. Returns each notice the owner got. */
+async function restartsFailWhileRefused(o: Parameters<typeof world>[1], known: boolean, hours: number) {
+  const w = world(['912'], { ...o, seen: known, restart: () => ({ ok: false, back: false, message: 'launchctl timed out' }) })
+  if (known) readsLogin(w, () => 'B')
+  else w.ctx.readAccount = () => ({ ok: false, why: 'failed' })
+  w.fs.writeFile(`${HOME}/.claude.json`, account(2))
+  daemonSaw(w, '912', 1, LIMIT_AT + 20_000)
+  const told: string[] = []
+  // The daemon posts a notice and removes its file, so a file that is there after a look is one more message.
+  const look = async () => {
+    await w.pass()
+    if (w.notice('912') === null) return
+    told.push(said(w, '912'))
+    w.fs.rm(`${dir('912')}/${LIMIT_NOTICE_FILE_NAME}`)
+  }
+  const start = w.now()
+  for (let at = 0; at <= hours * HOUR; at += 10 * MIN) {
+    // A pass that waited on its Enter moved the clock already.
+    w.set(Math.max(w.now(), start + at))
+    if (at > 0 && at % HOUR === 0) write(w.fs, '912', w.now() - MIN, limitRecord(w.now() - MIN))
+    await look()
+  }
+  return { w, told, look }
+}
+
+test('every restart fails and the old session is refused every hour: the owner is asked to tap Restart once, for the stop it was, not at every refusal', async () => {
+  const screens: Array<[string, Parameters<typeof world>[1]]> = [
+    ['no tmux', { over: { tmuxPath: null } }],
+    ['a pane that cannot be read', { screen: () => ({ code: 1 }) }],
+    ['choices up, not safe to press', { screen: pointerMoved }],
+  ]
+  for (const [screen, o] of screens) {
+    for (const known of [true, false]) {
+      const name = `${screen}, ${known ? 'login known' : 'login not known'}`
+      const { w, told } = await restartsFailWhileRefused(o, known, 12)
+      assert.equal(w.restarts.length, 3, `${name}: the tries stay as they were`)
+      assert.equal(told.length, 1, `${name}: told once`)
+      assert.match(told[0]!, /stopped at 2026-12-21 06:31 UTC .*Tap Restart now/, name)
+    }
+  }
+})
+
+test('after restarts that failed the limit resets: that is news, so the owner is told once more', async () => {
+  const { w, told, look } = await restartsFailWhileRefused({ over: { tmuxPath: null } }, true, 6)
+  const before = told.length
+  for (const later of [2, 12, 22]) {
+    w.set(RESETS_AT + later * MIN)
+    await look()
+  }
+  assert.equal(told.length, before + 1)
+  assert.match(told.at(-1)!, /The limit reset at 2026-12-27 10:10 UTC, so usage is available again.*Tap Restart now/)
+})
+
 test('no proof of another login, no restart: the same account, and a reset that passed, keep the old rules', async () => {
   const same = world(['912'], { screen: pointerMoved })
   same.ctx.readAccount = Object.assign(() => ({ ok: true, token: seatToken('A'), readAt: same.now() }), {})

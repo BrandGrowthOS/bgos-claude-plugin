@@ -12,7 +12,9 @@
 > (`limit-wake/limit-wake.json`). A new session refused within 5 hours of its restart, with no real turn since,
 > spends the login proof; a later limit is a new case. A restart that failed spends nothing: the old session's next
 > refusal carries the same reset, so it is compared with the login of the stop that restart was for
-> (`limitRestart.stop`). On the daemon's record alone at most three restarts are made in 5 hours
+> (`limitRestart.stop`), and the owner notice is told once, for that stop. Not so after an Enter that the same limit
+> answered: that Enter spent the login proof, so a restart that fails after it is not tried again before the reset.
+> On the daemon's record alone at most three restarts are made in 5 hours
 > (`limitRestart.recent`); a change the watcher read itself is not held back by that. On the reset proof alone
 > nothing changed. The restart is `lib/agent-relaunch.mjs`,
 > the same path as the owner's Restart. A restart ends background jobs the old session was running.
