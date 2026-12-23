@@ -32,8 +32,10 @@ test('three keys exist: up, down and Enter, by virtual key, and no other key, te
 
 test('a press reads the screen again and compares the whole hash before the key', () => {
   const script = code()
-  const changed = script.indexOf('if ($hash -cne $ExpectHash) { exit 7 }')
+  const changed = script.indexOf('if ($hash -cne $ExpectHash) {')
   assert.ok(changed > 0)
+  assert.match(script.slice(changed, script.indexOf('::Press(')), /Get-ScreenState .*exit 9[^]*exit 7/)
+  assert.match(script, /HOAI-SCREEN-PARTIAL/)
   assert.ok(script.indexOf('::Press(') > changed, 'every key is after the check')
   assert.ok(script.indexOf("if (-not $ClaudePid -or ($Mode -eq 'press' -and (-not $ExpectHash -or -not $Key -or -not $ClaudeStart))) { exit 64 }") > 0)
 })
@@ -87,7 +89,7 @@ test('with no heading up, the watch says only whether a session is up, by the tw
   assert.ok(script.includes('StartsWith("bypass permissions on", StringComparison.Ordinal)'))
   assert.ok(script.includes("new string('\\u2500', 10)"), 'a drawn line is ten of the stroke')
   assert.ok(script.includes("(rows[i][0] == '>' || rows[i][0] == '\\u276f') && drawn[i - 1] && drawn[i + 1]"), 'the marker row between two drawn lines')
-  assert.equal([...script.matchAll(/'HOAI-SCREEN-CLEAR LIVE'/g)].length, 1)
+  assert.equal([...script.matchAll(/\$line = 'HOAI-SCREEN-CLEAR LIVE'/g)].length, 1)
 })
 
 test('the watch ends by itself: when its time is up, when the agent is gone, and when nobody reads it any more', () => {
@@ -111,7 +113,7 @@ test('plain ASCII with LF line ends, so PowerShell 5.1 reads it the same under a
 test('the exits it documents are the ones the module reads', () => {
   const header = source().split('\nparam(')[0]!
   const keys = readFileSync(new URL('../lib/account-keys.mjs', import.meta.url), 'utf8')
-  for (const exit of [0, 2, 3, 4, 5, 7, 8, 64]) {
+  for (const exit of [0, 2, 3, 4, 5, 7, 8, 9, 64]) {
     assert.match(header, new RegExp(`\\b${exit} `), `${exit} is in the header`)
     assert.match(code(), new RegExp(`exit ${exit}\\b`), `${exit} is used`)
   }

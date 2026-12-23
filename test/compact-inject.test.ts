@@ -266,14 +266,14 @@ test('automatic goal clear checks the same pane before typing and before each En
     const run = async (argv: readonly string[]) => {
       if (argv.includes('capture-pane')) {
         assert.deepEqual(argv, ['tmux', '-S', '/sock', 'capture-pane', '-p', '-t', '%42'])
-        return sent.length === blockedAt ? (blockedAt === 1 ? confirmScreen() : accountScreen()) : CHAT
+        return sent.length === blockedAt ? (blockedAt === 1 ? confirmScreen() : accountScreen()) : sent.length ? CHAT.replace('❯ ', '❯ /goal clear') : CHAT
       }
       sent.push(argv.at(-1)!)
       return ''
     }
     for (const step of buildInjectionSteps(target, 'goalClear')) {
       try {
-        await inject.guardedTmux(step.argv, run)
+        await inject.guardedTmux(step.argv, run, step.expected)
       } catch (err) {
         assert.match(String(err), /account screen/)
         break
@@ -314,12 +314,12 @@ test('cropped confirmations and unknown dialogs stop every goal clear step, even
   assert.match(cropped, /❯ Continue\n +Go Back/)
   assert.doesNotMatch(cropped, /Copy this session/)
   for (const pane of [cropped, '❯ Continue', 'Choose a destination', CHAT + '\n' + cropped, CHAT + '\n❯ Unknown option\n  Cancel', CHAT + '\nNew question?']) {
-    for (const { argv } of buildInjectionSteps(GOAL_TARGET, 'goalClear')) {
+    for (const { argv, expected } of buildInjectionSteps(GOAL_TARGET, 'goalClear')) {
       const sent: string[][] = []
       await assert.rejects(guardedTmux(argv, async args => {
         if (!args.includes('capture-pane')) sent.push(args)
         return pane
-      }))
+      }, expected))
       assert.deepEqual(sent, [])
     }
   }
@@ -328,10 +328,36 @@ test('cropped confirmations and unknown dialogs stop every goal clear step, even
 test('goal clear cannot append to or submit an unrelated draft', async () => {
   const { CHAT } = await import('./helpers/account-screens.ts')
   const { guardedTmux } = await import('../lib/compact-inject.ts')
-  for (const { argv } of buildInjectionSteps(GOAL_TARGET, 'goalClear')) {
+  for (const { argv, expected } of buildInjectionSteps(GOAL_TARGET, 'goalClear')) {
     await assert.rejects(guardedTmux(argv, async args => {
       assert.ok(args.includes('capture-pane'))
       return CHAT.replace('❯ ', '❯ /another')
-    }), /composer|account screen/)
+    }, expected), /composer|account screen/)
+  }
+})
+
+test('an empty composer after submission skips the paste Enter', async () => {
+  const { CHAT } = await import('./helpers/account-screens.ts')
+  const { guardedTmux } = await import('../lib/compact-inject.ts')
+  const sent: string[] = []
+  for (const { argv, expected } of buildInjectionSteps(GOAL_TARGET, 'goalClear')) {
+    await guardedTmux(argv, async args => {
+      if (args.includes('capture-pane')) return sent.length === 1 ? CHAT.replace('❯ ', '❯ /goal clear') : CHAT
+      sent.push(args.at(-1)!)
+      return ''
+    }, expected)
+  }
+  assert.deepEqual(sent, ['/goal clear', 'Enter'])
+})
+
+test('a verified model pane must still match at the last read', async () => {
+  const { CHAT, confirmScreen } = await import('./helpers/account-screens.ts')
+  const { guardedTmux, buildModelSwitchConfirmArgs } = await import('../lib/compact-inject.ts')
+  const approvedPane = CHAT.replace('❯ ', '❯ /model opus')
+  for (const pane of [CHAT, confirmScreen(), '  ❯ Continue\n  Go Back']) {
+    await assert.rejects(guardedTmux(buildModelSwitchConfirmArgs(GOAL_TARGET), async args => {
+      assert.ok(args.includes('capture-pane') && args.includes('-e'))
+      return pane
+    }, { approvedPane }), /account screen|pane changed/)
   }
 })

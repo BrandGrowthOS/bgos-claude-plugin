@@ -3058,7 +3058,7 @@ async function pressSteerEscape(): Promise<void> {
   if (!target) throw new Error('no tmux target')
   for (const step of buildInterruptSteps(target)) {
     if (step.delayMsBefore > 0) await sleepMs(step.delayMsBefore)
-    await guardedTmux(step.argv, runTmux)
+    await guardedTmux(step.argv, runTmux, step.expected)
   }
 }
 
@@ -3222,7 +3222,7 @@ const modelEffortControl: ModelEffortControl = new ModelEffortControl({
     processAncestry(process.pid, async (argv) => (await execFileAsync(argv[0]!, argv.slice(1), { timeout: 5_000 })).stdout),
   readObservation: (sessionId) => readObservation(MODEL_CONTROL_DIR, sessionId),
   helpText: claudeHelpText,
-  exec: (argv) => guardedTmux(argv, runTmux),
+  exec: (argv, expected) => guardedTmux(argv, runTmux, expected),
   sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
   now: Date.now,
   log,
@@ -3374,7 +3374,7 @@ async function compactAsOwner(chatId: string): Promise<void> {
     const injectedAt = Date.now()
     for (const step of buildInjectionSteps(compactTarget, 'compact')) {
       if (step.delayMsBefore > 0) await sleepMs(step.delayMsBefore)
-      await guardedTmux(step.argv, runTmux)
+      await guardedTmux(step.argv, runTmux, step.expected)
     }
     log(
       `remote compact: injected /compact into tmux target ${compactTarget.target} ` +
@@ -15747,7 +15747,7 @@ async function runGoalInjection(steps: InjectionStep[], label: string): Promise<
     await steerGate.pressDone()
     for (const step of steps) {
       if (step.delayMsBefore > 0) await sleepMs(step.delayMsBefore)
-      await guardedTmux(step.argv, runTmux)
+      await guardedTmux(step.argv, runTmux, step.expected)
     }
     return true
   } catch (err) {

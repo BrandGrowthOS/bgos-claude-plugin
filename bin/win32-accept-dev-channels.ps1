@@ -13,7 +13,7 @@
 # How: hoai-core spawns this helper right after spawning claude, hidden, with
 # the pid of the console they share. The helper attaches to that console,
 # polls the visible screen buffer, and injects a single Enter key event ONLY
-# once the gate's marker text is on screen. It never presses blindly: the
+# after reading the same complete gate twice. It never presses blindly: the
 # bypass-permissions warning (default "No, exit") is suppressed by the
 # settings file and this helper does not touch it. If the marker never shows
 # (a newer CLI stopped prompting), it exits quietly after the timeout.
@@ -96,31 +96,43 @@ $attachedNoted = Note "attached"
 # negative int32 in PowerShell and fails the cast).
 $GENERIC_RW = [uint32]3221225472; $SHARE_RW = [uint32]3; $OPEN_EXISTING = [uint32]3
 $in = [HoaiConsole]::CreateFileW('CONIN$', $GENERIC_RW, $SHARE_RW, [IntPtr]::Zero, $OPEN_EXISTING, 0, [IntPtr]::Zero)
-$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-while ((Get-Date) -lt $deadline) {
+function Read-GateScreen {
   # Re-open CONOUT$ on EVERY poll: the TUI switches to an alternate screen
   # buffer after start, and a handle opened before that switch keeps reading
   # the old buffer, where the gate never appears.
   $out = [HoaiConsole]::CreateFileW('CONOUT$', $GENERIC_RW, $SHARE_RW, [IntPtr]::Zero, $OPEN_EXISTING, 0, [IntPtr]::Zero)
-  $info = New-Object HoaiConsole+CSBI
-  if ([HoaiConsole]::GetConsoleScreenBufferInfo($out, [ref]$info)) {
-    $w = [int]$info.Size.X
-    $top = [int]$info.Win.T
-    $text = New-Object System.Text.StringBuilder
-    for ($y = $top; $y -le [int]$info.Win.B; $y++) {
-      $buf = New-Object System.Text.StringBuilder $w
-      $pos = New-Object HoaiConsole+COORD; $pos.X = 0; $pos.Y = [int16]$y
-      $read = [uint32]0
-      if (-not [HoaiConsole]::ReadConsoleOutputCharacterW($out, $buf, [uint32]$w, $pos, [ref]$read) -or $read -ne $w) { exit 4 }
-      [void]$text.Append($buf.ToString()).Append("`n")
+  try {
+    $info = New-Object HoaiConsole+CSBI
+    if ([HoaiConsole]::GetConsoleScreenBufferInfo($out, [ref]$info)) {
+      $w = [int]$info.Win.R - [int]$info.Win.L + 1
+      $top = [int]$info.Win.T
+      $text = New-Object System.Text.StringBuilder
+      for ($y = $top; $y -le [int]$info.Win.B; $y++) {
+        $buf = New-Object System.Text.StringBuilder $w
+        $pos = New-Object HoaiConsole+COORD; $pos.X = $info.Win.L; $pos.Y = [int16]$y
+        $read = [uint32]0
+        if (-not [HoaiConsole]::ReadConsoleOutputCharacterW($out, $buf, [uint32]$w, $pos, [ref]$read) -or $read -ne $w) { exit 4 }
+        [void]$text.Append($buf.ToString()).Append("`n")
+      }
+      return $text.ToString()
     }
-    # A stale channel warning must never confirm a newer account choice.
-    $visible = $text.ToString() -replace '\s+', ' '
-    if ($visible -match 'This session belongs to another account|Started as another account|Copy this session to|Copy to .+ and continue') {
+    return $null
+  } finally { [HoaiConsole]::CloseHandle($out) | Out-Null }
+}
+
+$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+while ((Get-Date) -lt $deadline) {
+  $raw = Read-GateScreen
+  if ($null -ne $raw) {
+    $visible = ($raw -replace '\s+', ' ').Trim()
+    if ($visible -match 'This session belongs to another account|Started as another account|Copy this session to|Copy to .+ and continue|This session|Copy this|Started as another|Go Back|Change login|Exit Claude Code|Logged in as') {
       [void](Note "account question left to owner")
       exit 4
     }
-    if ($text.ToString().Contains($Marker)) {
+    # The marker must point at the known first option. The footer must end
+    # the screen, with no later menu or message box under it.
+    if ($visible.Contains($Marker) -and
+        $visible -cmatch '(?:\u276f|>) 1\. I am using this for local development 2\. Exit (?i:enter to confirm)(?: . esc to cancel)?$') {
       $recs = New-Object 'HoaiConsole+INPUT_RECORD[]' 2
       for ($i = 0; $i -lt 2; $i++) {
         $r = New-Object HoaiConsole+INPUT_RECORD
@@ -128,6 +140,7 @@ while ((Get-Date) -lt $deadline) {
         $r.VirtualKeyCode = 0x0D; $r.VirtualScanCode = 0x1C; $r.UnicodeChar = [char]13; $r.ControlKeyState = 0
         $recs[$i] = $r
       }
+      if ((Read-GateScreen) -cne $raw) { exit 4 }
       $written = [uint32]0
       if (-not [HoaiConsole]::WriteConsoleInputW($in, $recs, 2, [ref]$written)) { [void](Note ("inject failed err=" + [System.Runtime.InteropServices.Marshal]::GetLastWin32Error())); exit 3 }
       # Success only with both lines on record: the log is what proves the gate
@@ -138,7 +151,6 @@ while ((Get-Date) -lt $deadline) {
       exit 6
     }
   }
-  [HoaiConsole]::CloseHandle($out) | Out-Null
   Start-Sleep -Milliseconds 500
 }
 [void](Note "timeout without the gate on screen")

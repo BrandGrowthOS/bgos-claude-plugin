@@ -19,7 +19,7 @@
 #                              account headings is on the screen; otherwise HOAI-SCREEN-CLEAR LIVE
 #                              when a live session shows (its footer row, or its message box: the
 #                              same two signs as lib/account-screen.mjs sessionUp), else
-#                              HOAI-SCREEN-CLEAR. An agent's chat never leaves this process. Sends
+#                              HOAI-SCREEN-PARTIAL on fragments, else HOAI-SCREEN-CLEAR. An agent's chat never leaves this process. Sends
 #                              nothing.
 #   -Mode press -Key K -ExpectHash H -ClaudeStart S
 #                              read the screen again; ONLY if its sha256 is still H, and,
@@ -33,7 +33,8 @@
 # console did not take the key as a whole, 4 the screen could not be read,
 # 5 add-type failed, 7 the screen is not the approved one (nothing was sent),
 # 8 the claude is not the one any more: it ended, its start cannot be read, or its
-# pid has another start (nothing was sent), 64 no claude pid, or a press without a
+# pid has another start (nothing was sent), 9 live session before a key,
+# 64 no claude pid, or a press without a
 # key, a hash or the claude's start.
 param(
   [Parameter(Mandatory = $true)][ValidatePattern('^[0-9]{1,10}$')][string]$ConsolePid,
@@ -92,7 +93,7 @@ public static class HoaiAccountConsole {
         char[] row = new char[width];
         COORD at; at.X = info.Win.L; at.Y = (short)y;
         uint read;
-        if (!ReadConsoleOutputCharacterW(output, row, (uint)width, at, out read)) return null;
+        if (!ReadConsoleOutputCharacterW(output, row, (uint)width, at, out read) || read != (uint)width) return null;
         all.Append(new string(row, 0, (int)read).TrimEnd());
         if (y < info.Win.B) all.Append('\n');
       }
@@ -186,6 +187,22 @@ try { Add-Type -TypeDefinition $src -ErrorAction Stop } catch { exit 5 }
 [HoaiAccountConsole]::FreeConsole() | Out-Null
 if (-not [HoaiAccountConsole]::AttachConsole([uint32]$ConsolePid)) { exit 2 }
 
+# Only exact headings need the row planner. Never forward chat text on a
+# fragment, or let an older message box underneath it count as recovery.
+function Get-ScreenState([string]$text) {
+  $line = 'HOAI-SCREEN-CLEAR'
+  $visible = $text -replace '\s+', ' '
+  if ($text.Contains('This session belongs to another account') -or $text.Contains('Started as another account') -or $text.Contains('Copy this session to ')) {
+    $line = 'HOAI-SCREEN'
+  } elseif ($visible -match 'This session belongs|Started as another|Copy this session|Logged in as |Exit Claude Code|Change login|Copy to .+ and continue|Continuing this conversation in a new account|Go Back\b' -or
+            $text -match '(?m)^\s*(?:This session|Copy this|Started as|Continue)\s*$') {
+    $line = 'HOAI-SCREEN-PARTIAL'
+  } elseif ([HoaiAccountConsole]::SessionUp($text)) {
+    $line = 'HOAI-SCREEN-CLEAR LIVE'
+  }
+  return $line
+}
+
 if ($Mode -eq 'watch') {
   # First and once: when the claude this walk is for started. Every press gets it back, and its key goes
   # to that very process only.
@@ -203,11 +220,9 @@ if ($Mode -eq 'watch') {
     try { [System.Diagnostics.Process]::GetProcessById([int]$ConsolePid).Dispose() } catch { exit 2 }
     $text = [HoaiAccountConsole]::Snapshot()
     if ($null -eq $text) { exit 4 }
-    $line = 'HOAI-SCREEN-CLEAR'
-    if ($text.Contains('This session belongs to another account') -or $text.Contains('Started as another account') -or $text.Contains('Copy this session to ')) {
+    $line = Get-ScreenState $text
+    if ($line -eq 'HOAI-SCREEN') {
       $line = 'HOAI-SCREEN ' + [HoaiAccountConsole]::Sha256Hex($text) + ' ' + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($text))
-    } elseif ([HoaiAccountConsole]::SessionUp($text)) {
-      $line = 'HOAI-SCREEN-CLEAR LIVE'
     }
     $bytes = [System.Text.Encoding]::ASCII.GetBytes($line + "`n")
     try {
@@ -223,7 +238,10 @@ if ($Mode -eq 'watch') {
 $text = [HoaiAccountConsole]::Snapshot()
 if ($null -eq $text) { exit 4 }
 $hash = [HoaiAccountConsole]::Sha256Hex($text)
-if ($hash -cne $ExpectHash) { exit 7 }
+if ($hash -cne $ExpectHash) {
+  if ((Get-ScreenState $text) -eq 'HOAI-SCREEN-CLEAR LIVE') { exit 9 }
+  exit 7
+}
 $claude = [uint32]$ClaudePid
 $start = [long]$ClaudeStart
 $written = switch ($Key) {

@@ -103,7 +103,7 @@ test('gate block: the Down arrow is sent only while the selection marker is NOT 
   // (gatefix1: or, with the selection unreadable, the wanted option's NUMBER must be readable.)
   assert.match(code, /set readable \[expr \{\[string first \$want \$body\] >= 0 && \[string first \$avoid \$body\] >= 0\}\]/)
   assert.match(code, /if \{!\$readable\} \{\s*\n(?:\s*#.*\n)*\s*set hoai_outcome "gate-unreadable:\$gate"/)
-  assert.match(code, /if \{\$state eq "unknown" && \$number ne ""\} \{/)
+  assert.match(code, /if \{\$number ne "" && \[hoai_option_number \$options \$want \$avoid\] eq \$number\}/)
   // A selection that will not move is a named outcome, not an endless loop of Downs.
   assert.match(code, /if \{\$downs >= 4\} \{\s*\n\s*set hoai_outcome "gate-selection-stuck:\$gate"/)
 })
@@ -225,11 +225,12 @@ const LIVE = '\\r\\n\\x1b[3G\\x1b[6Gbypass\\x1b[13Gpermissions\\x1b[25Gon\\r\\n'
 let gate = GATES[mode]
 let sel = gate?.sel ?? 0, downs = 0, got = Buffer.alloc(0)
 const lines = () => gate.opts.map((o, i) => ' ' + (i === sel ? M : ' ') + ' ' + o).join('\\r\\n')
-const up = () => '\\x1b[' + gate.opts.length + 'A'
+// The cursor finishes below the footer. Move back over it as well as the options.
+const up = () => '\\x1b[' + (gate.opts.length + 1) + 'A'
 const paintGate = () => process.stdout.write(gate.head + '\\r\\n' + lines() + '\\r\\n' + (gate.foot ?? ' Enter to confirm') + '\\r\\n')
 // The account screens are read as a terminal shows them (the grid): their repaint goes back over the
 // options AND the footer under them, and ends where the first paint did, as a terminal would show it.
-const repaint = () => gate.grid ? '\\x1b[' + (gate.opts.length + 1) + 'A' + lines() + '\\r\\n' + gate.foot + '\\r\\n' : up() + lines() + '\\r\\n'
+const repaint = () => gate.grid ? '\\x1b[' + (gate.opts.length + 1) + 'A' + lines() + '\\r\\n' + gate.foot + '\\r\\n' : up() + lines() + '\\r\\n\\r\\n'
 const save = () => fs.writeFileSync(keyFile, got.toString('hex') || 'none')
 if (process.stdin.isTTY) process.stdin.setRawMode(true)
 let enters = 0
@@ -247,7 +248,7 @@ process.stdin.on('data', (d) => {
     downs += 1
     if (mode !== 'trust-no-repaint') process.stdout.write(repaint())
     // a VISIBLE reset: the marker goes back to the declining option once, with no key pressed
-    if (mode === 'trust-reset' && downs === 1) setTimeout(() => { sel = 0; process.stdout.write(up() + lines() + '\\r\\n') }, 300)
+    if (mode === 'trust-reset' && downs === 1) setTimeout(() => { sel = 0; process.stdout.write(up() + lines() + '\\r\\n\\r\\n') }, 300)
   }
   if (gate && text.includes('\\x1b[A')) {
     sel = (sel + gate.opts.length - 1) % gate.opts.length
@@ -425,10 +426,10 @@ test('behaviour: a selection that visibly goes BACK to the declining option is m
   assert.equal(reset.keys, '1b5b421b5b420d', 'Down, then Down again after the reset, then Enter')
 })
 
-test('behaviour: a Down that draws no readable repaint is taken at its word, once, as a timed answer always was', SLOW, async () => {
+test('behaviour: a Down without a visible move cannot authorize Enter', SLOW, async () => {
   if (!expectBin) return requireExpect()
   const blind = await runBlock('trust-no-repaint')
-  assert.deepEqual([blind.outcome, blind.answered, blind.keys], ['live', 'trust', DOWN_ENTER])
+  assert.deepEqual([blind.outcome, blind.answered, blind.keys], ['gate-selection-stuck:trust', '', DOWN])
 })
 
 test('behaviour: a gate painted AGAIN after it was answered is not answered twice', SLOW, async () => {
@@ -2020,12 +2021,12 @@ test('trust: the folder\'s path, painted between 2.1.353\'s heading and its opti
   runs.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['live', 'trust', D + E, ['Yes']], TRUST_353[i]))
 })
 
-test('trust: two screens in one read: the options read are the trust screen\'s own, never those of a screen painted after it', async () => {
+test('trust: an intervening replacement invalidates the original trust gate', async () => {
   if (!tclBin) return requireExpect()
   // NOT recorded: a made up next screen whose marker stands on Yes, painted before the block has read the trust screen.
   const next = '\u001b[2J\u001b[H  WARNING: Claude Code running in Bypass Permissions mode\r\n\r\n  \u276f Yes, I accept\r\n    No, exit\r\n\r\n  enter to confirm \u00b7 esc to cancel\r\n'
   const runs = await Promise.all(TRUST_353.map((name) => trustFlow(name, { edit: (s) => (s.includes('Trust') ? s + next : s) })))
-  runs.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['live', 'trust', D + E, ['Yes']], TRUST_353[i]))
+  runs.forEach((run, i) => assert.deepEqual([run.answered, run.keys, run.pressed], ['', '', []], TRUST_353[i]))
 })
 
 test('trust: no other trust question of 2.1.353 gets a key, nor its heading over other words: only the three the Helper answered before', async () => {

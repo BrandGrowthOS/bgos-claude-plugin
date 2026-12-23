@@ -797,9 +797,9 @@ proc hoai_shown_live {raw new} {
 # Check new paints before any unrelated gate key, including a delayed Enter.
 proc hoai_block_account {raw} {
   global hoai_screen hoai_outcome hoai_copy_words hoai_gap
-  if {[regexp -- $hoai_copy_words $raw]} {
+  if {[regexp -- $hoai_copy_words $raw] || [regexp {Copy this|Continue Go Back|shares its history} $raw]} {
     set gate copy
-  } elseif {[regexp -- "(?:This${hoai_gap}session${hoai_gap}belongs${hoai_gap}to${hoai_gap}another${hoai_gap}account|Started${hoai_gap}as${hoai_gap}another${hoai_gap}account)" $raw]} {
+  } elseif {[regexp {This session|Started as another|Exit Claude Code|Change login|Logged in as} $raw] || [regexp -- "(?:This${hoai_gap}session${hoai_gap}belongs${hoai_gap}to${hoai_gap}another${hoai_gap}account|Started${hoai_gap}as${hoai_gap}another${hoai_gap}account)" $raw]} {
     set gate account
   } else {
     return 0
@@ -807,6 +807,43 @@ proc hoai_block_account {raw} {
   set hoai_screen ""
   set hoai_outcome "gate-refused:$gate"
   return 1
+}
+
+# The gate that matched must still occupy the screen. Replay from the original
+# cursor moves, including every quiet wait and diff. Ignore only the moving
+# selection and the suffix of the footer (the initial match ends at confirm).
+proc hoai_gate_frame {gate raw} {
+  set rows [hoai_menu_rows [string map [list "\u25b8" "\u276f"] $raw] 1]
+  if {[hoai_block_account [join $rows " "]]} { return {} }
+  if {![regexp {^[Ee]nter to confirm(?: esc to (?:cancel|exit))?$} [lindex $rows end]] ||
+      [hoai_prompt_name [join $rows "\n"]] ne $gate} { return {} }
+  return [lrange $rows 0 end-1]
+}
+
+proc hoai_gate_choice {gate rawVar original want avoid number} {
+  upvar 1 $rawVar raw
+  global hoai_outcome hoai_screen
+  # Drain bytes already queued, including a repaint during the previous read.
+  expect {
+    -timeout 0
+    -re {.+} { append raw $expect_out(0,string); exp_continue -continue_timer }
+    timeout {}
+    eof { set hoai_outcome "exited-during-startup"; return "" }
+  }
+  set rows [hoai_gate_frame $gate $raw]
+  if {$hoai_outcome ne ""} { return "" }
+  set options [join [lrange $rows end-1 end] "\n"]
+  set state [hoai_selected $options $want $avoid]
+  set strip [list "\u276f " ""]
+  if {[llength $rows] >= 3 && [string map $strip [join $rows "\n"]] eq [string map $strip [join $original "\n"]] &&
+      [string first $want $options] >= 0 && [string first $avoid $options] >= 0 &&
+      [regexp -all {\u276f} $options] <= 1} {
+    if {$state ne "unknown"} { return $state }
+    if {$number ne "" && [hoai_option_number $options $want $avoid] eq $number} { return digit }
+  }
+  set hoai_screen ""
+  set hoai_outcome "gate-unreadable:$gate"
+  return ""
 }
 
 # What claude painted that no pattern took, kept for the screen words when the
@@ -946,7 +983,11 @@ proc hoai_answer {gate body want avoid {lead ""}} {
     set hoai_outcome "gate-refused:$gate"
     return
   }
-  if {[hoai_block_account "$hoai_pending$lead$body"]} { return }
+  upvar #0 expect_out out
+  set raw "$hoai_pending$out(buffer)"
+  if {[hoai_block_account $raw]} { return }
+  set original [hoai_gate_frame $gate $raw]
+  if {$hoai_outcome ne ""} { return }
   set options [hoai_options $body]
   if {$gate eq "channels"} {
     # The dev-channels gate is "development channels" + the footer + a NUMBERED
@@ -957,43 +998,28 @@ proc hoai_answer {gate body want avoid {lead ""}} {
   }
   set number [hoai_option_number $body $want $avoid]
   set readable [expr {[string first $want $body] >= 0 && [string first $avoid $body] >= 0}]
-  set state unknown
-  if {$readable} { set state [hoai_selected $body $want $avoid] }
-  if {$state eq "unknown" && $number ne ""} {
-    # The selection cannot be read, the numbered options can: press the wanted
-    # option's NUMBER, which picks and confirms it at once (measured on 2.1.341).
-    # Only on a screen that stays a gate through the settle.
-    if {[hoai_wait_quiet]} { set hoai_outcome live }
-    if {$hoai_outcome ne ""} { return }
-    if {[hoai_block_account "$body$hoai_seen"]} { return }
-    lappend hoai_answered $gate
-    set hoai_keyed_gate $gate
-    set hoai_keyed_body $body
-    send -- $number
-    return
-  }
   if {!$readable} {
-    # BOTH options must be readable. With only the wanted word found, "it is
-    # painted first" would be a guess, and the guess is an Enter on "No, exit".
     set hoai_outcome "gate-unreadable:$gate"
     set hoai_screen [hoai_plain $body]
     return
   }
-  if {$state eq "unknown"} {
-    # No marker to read (a glyph this build does not know) and no numbers. Fall
-    # back to paint order: the option painted first is the highlighted default.
-    set a [string first $avoid $body]
-    set state [expr {($a >= 0 && $a < [string first $want $body]) ? "avoid" : "want"}]
-  }
+  set from [string length $hoai_seen]
   if {[hoai_wait_quiet]} { set hoai_outcome live }
   if {$hoai_outcome ne ""} { return }
-  if {[hoai_block_account "$body$hoai_seen"]} { return }
-  lappend hoai_answered $gate
-  set hoai_keyed_gate $gate
-  set hoai_keyed_body $body
+  append raw [string range $hoai_seen $from end]
   set downs 0
   while {1} {
-    set sent 0
+    set state [hoai_gate_choice $gate raw $original $want $avoid $number]
+    if {$hoai_outcome ne ""} { return }
+    if {$downs == 0} {
+      set hoai_keyed_gate $gate
+      set hoai_keyed_body $body
+    }
+    if {$state eq "digit" && !$downs} {
+      lappend hoai_answered $gate
+      send -- $number
+      return
+    }
     if {$state eq "avoid"} {
       if {$downs >= 4} {
         set hoai_outcome "gate-selection-stuck:$gate"
@@ -1002,13 +1028,7 @@ proc hoai_answer {gate body want avoid {lead ""}} {
       }
       send -- "\x1b\[B"
       incr downs
-      set sent 1
     }
-    # Collect everything painted until the screen has been quiet for a second, then
-    # read where the marker sits in it. Plain string scanning on purpose: in a Tcl
-    # ARE an alternation makes the WHOLE expression greedy, so a pattern such as
-    # marker(.{0,200}?)(Yes|exit) skips "exit" and reports "Yes". A test caught
-    # exactly that.
     set painted ""
     expect {
       -timeout 1
@@ -1016,19 +1036,19 @@ proc hoai_answer {gate body want avoid {lead ""}} {
       timeout {}
       eof { set hoai_outcome "exited-during-startup"; return }
     }
-    append body $painted
-    if {[hoai_block_account $body]} { return }
-    set seen [hoai_selected $painted $want $avoid]
-    if {$seen ne "unknown"} {
-      set state $seen
-    } elseif {$sent} {
-      # The Down drew no repaint this block can read. Take the key at its word,
-      # which is what a timed answer always did.
-      set state want
+    append raw $painted
+    set state [hoai_gate_choice $gate raw $original $want $avoid ""]
+    if {$hoai_outcome ne ""} { return }
+    if {$state eq "want"} {
+      lappend hoai_answered $gate
+      send -- "\r"
+      return
     }
-    if {$state eq "want"} { break }
+    if {$painted eq ""} {
+      set hoai_outcome "gate-selection-stuck:$gate"
+      return
+    }
   }
-  send -- "\r"
 }
 
 # A screen with the gate footer that no rule recognises. Before calling it a gate,

@@ -141,7 +141,7 @@ process.stdin.on('data', (d) => {
   if (gate && text.includes('\\x1b[B')) {
     shown = (shown + 1) % gate.opts.length
     if (!gate.deafMs || Date.now() - born > gate.deafMs) real = shown
-    process.stdout.write('\\x1b[2A' + lines() + '\\r\\n')
+    process.stdout.write('\\x1b[3A' + lines() + '\\r\\n\\r\\n')
   }
   if (text.includes('\\r')) {
     const next = mode === 'live-reworded' ? LIVE_REWORDED : mode === 'screen-after-key' ? UPDATED : mode === 'menu-after-key' ? MENU : mode === 'menu-after-key-wrapped' ? WRAPPED_MENU : LIVE

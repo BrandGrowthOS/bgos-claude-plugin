@@ -225,9 +225,7 @@ export const SUPERVISED_ASSISTANT_ID_ENV = 'HOAI_SUPERVISED_ASSISTANT_ID'
 
 /** Drop this legacy gate variable from every child environment. */
 export const GATE_LOGIN_ENV = 'HOAI_GATE_LOGIN'
-/** In the agent's state dir: what a hoai a person started records when its gate copied the chat to the
- *  new login (Copy and Continue pressed, and the session came up). It never writes launch-status
- *  (lib/agent-restart.mjs tells the two kinds by that). */
+/** Historical copy record for an interactive launch, separate from launch-status. */
 export const ACCOUNT_LAUNCH_FILE_NAME = 'account-launch'
 
 /** @param {Record<string, string | undefined> | undefined} env */
@@ -2040,6 +2038,9 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       // Defaults for a gate block that does not set them (a caller's own block, as lanes and
       // their tests may pass): the tail reads them whatever block ran.
       'set hoai_dropped 0',
+      // Without a terminal both streams go to agent.log. Keep the child PTY
+      // private from spawn onward, including the live session after the gates.
+      ...(!supervised.interactive ? ['log_user 0'] : []),
       spawnLine,
       // The pid of THIS launch's claude: the only process an unanswered gate may end.
       'set hoai_claude_pid [exp_pid]',
@@ -3807,13 +3808,9 @@ export async function superviseClaude(args, opts = {}) {
           }
           accountHeld = status.outcome !== 'live'
           noteStatus(status.outcome, status.fields)
-          // Only an unattended launch writes launch-status: a person's hoai records a copied chat beside it.
+          // Keep compatibility with historical launch records from older watchers.
           if (!unattended && !accountHeld) writeFile(joinDir(stateDir, ACCOUNT_LAUNCH_FILE_NAME), `${launchStatusLine({ ...status, at: new Date(now()) })}\n`)
-          print(
-            accountHeld
-              ? `[hoai] Claude Code asks which login to go on with, and hoai leaves that to you (${status.outcome}, ${status.fields.why})`
-              : '[hoai] Claude Code asked which login to go on with; hoai chose the one this computer uses now, and the chat was copied to it',
-          )
+          if (accountHeld) print(`[hoai] Claude Code asks which login to go on with, and hoai leaves that to you (${status.outcome}, ${status.fields.why})`)
         })
       }
       // The watch is for the first candidate that RUNS. On an npm install (claude.cmd only) the bare `claude` is not

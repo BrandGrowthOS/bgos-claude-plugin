@@ -540,7 +540,7 @@ test('the redirected noninteractive service log never echoes the child PTY', { t
   const { expectBin } = await import('./helpers/gate-expect.ts')
   if (!expectBin) return t.skip('requires Expect')
   const { scratchDir } = await import('./helpers/scratch-dirs.ts')
-  const { spawn } = await import('node:child_process')
+  const { spawnSync } = await import('node:child_process')
   const { openSync, closeSync, writeFileSync } = await import('node:fs')
   const dir = scratchDir('no-tmux-')
   const log = join(dir, 'agent.log')
@@ -553,11 +553,16 @@ test('the redirected noninteractive service log never echoes the child PTY', { t
   })
   const sink = openSync(log, 'w')
   try {
-    const code = await core.spawnExpectScript(script, {
-      childEnv: { ...process.env, TEST_MARKER: 'fake-private-marker' },
-      spawnImpl: (_bin: string, args: string[], options: any) => spawn(expectBin, args, { ...options, stdio: ['ignore', sink, sink] }),
+    // Redirect the parent exactly as run.sh does. Let the real launcher
+    // pass its inherited descriptors and child environment to Expect.
+    const launcher = new URL('../bin/hoai-core.mjs', import.meta.url).href
+    const parent = "import { spawnExpectScript } from " + JSON.stringify(launcher) + "\n" +
+      "process.exitCode = await spawnExpectScript(process.argv[1], { childEnv: process.env })"
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', parent, script], {
+      env: { ...process.env, PATH: dirname(expectBin) + ':' + process.env.PATH, TEST_MARKER: 'fake-private-marker' },
+      stdio: ['ignore', sink, sink], timeout: 25_000,
     })
-    assert.equal(code, 9)
+    assert.equal(result.status, 9)
   } finally {
     closeSync(sink)
   }

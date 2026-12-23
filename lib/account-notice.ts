@@ -1,12 +1,9 @@
 /**
- * The owner's word after HOAI answered Claude Code's account screen.
+ * Notices about verified copies and historical launch records.
  *
- * When the Claude login on this computer changes, a resumed agent stops on "This session belongs to
- * another account". The gate (lib/gate-block.tcl, the account rule) answers it with Copy to <the
- * login this computer uses now> and continue, then Continue, only when the screens name that login,
- * and the launch records the gates an Enter went to: `<stamp> outcome=live answered=[channels account
- * copy] ...`, in ~/.bgos-agent/<id>/launch-status, or in account-launch beside it for a hoai a person
- * started (the newer of the two is this launch).
+ * Current launchers leave account decisions to the owner. Older versions
+ * could record a copy at startup in launch-status or account-launch. The
+ * daemon still recognizes those historical lines during an upgrade.
  *
  * This daemon reads that line every few seconds, as tokens only. A chat was copied when BOTH were
  * answered, account (Copy) and copy (Continue), and the session then came up: outcome=live, or
@@ -39,7 +36,7 @@ import { profileDirectory, readAccountRegistry } from './helper-accounts.mjs'
 
 /** The supervised launch's status file (bin/hoai-core.mjs LAUNCH_STATUS_FILE_NAME). */
 export const LAUNCH_STATUS_FILE = 'launch-status'
-/** What a hoai a person started records instead (bin/hoai-core.mjs ACCOUNT_LAUNCH_FILE_NAME). */
+/** Historical record from an interactive launch (bin/hoai-core.mjs ACCOUNT_LAUNCH_FILE_NAME). */
 export const ACCOUNT_LAUNCH_FILE = 'account-launch'
 /** What the watcher answered for a running agent (lib/watcher-account.mjs ACCOUNT_ANSWER_FILE_NAME). */
 export const ACCOUNT_ANSWER_FILE = 'account-answer.json'
