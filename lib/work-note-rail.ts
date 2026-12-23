@@ -10,7 +10,9 @@
  * started itself (a cron wake, /loop, a helper's task notification), opens no
  * line.
  *
- * Two proofs, either one:
+ * The prompt must OPEN with the channel tag of the chat the message was
+ * delivered in (tagRefuses), and it must carry the message. Two proofs of
+ * that, either one:
  *   1. the delivered text matched (lib/turn-chat.ts matchDelivered, the same
  *      proof the hook intake binds the session on);
  *   2. a message too short to match by text (under DELIVERED_MIN_CHARS), named
@@ -51,17 +53,19 @@ function openingTagValue(prompt: unknown, name: 'chat_id' | 'message_id' | 'meet
 }
 
 /**
- * Does the tag that opens the prompt say this turn is somebody else's? The same
- * words can be delivered twice, once in the agent's own chat and once in a
- * group, and the text alone then names whichever came last. The tag names the
- * chat the turn is really in.
+ * Does the tag that opens the prompt fail to say this turn is that delivery's?
+ * It has to name the delivery's chat. The text alone proves nothing here: the
+ * same words can be delivered twice, once in the agent's own chat and once in a
+ * group, and a prompt the agent started itself (a cron wake, a helper's task
+ * notification) can hold the words of a message Claude Code put into a turn
+ * that was already running, which no prompt ever used up. Every message this
+ * daemon delivers opens its prompt with the tag; a self started one has none.
  */
 function tagRefuses(prompt: unknown, delivery: TurnChatRecord): boolean {
   if (openingTagValue(prompt, 'meeting_id') !== null) return true
   const sender = openingTagValue(prompt, 'sender_type')
   if (sender !== null && sender !== 'user') return true
-  const chatId = openingTagValue(prompt, 'chat_id')
-  return chatId !== null && chatId !== delivery.chatId
+  return openingTagValue(prompt, 'chat_id') !== delivery.chatId
 }
 
 /**

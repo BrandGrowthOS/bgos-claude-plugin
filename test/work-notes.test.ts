@@ -476,8 +476,11 @@ test('SCOPE a refused chat still ends the turn before it, and does not spend the
   assert.equal(h.notes().length, 1, 'the group\'s work reached the person\'s own chat')
 })
 
-test('SCOPE the tag that opens the prompt can only take the line away', () => {
+test('SCOPE only a tag that opens the prompt and names the delivery\'s chat lets the line open', () => {
   const mine = userDelivery('7', 901)
+  // The person's words with no tag, and with a tag that names no chat: nothing says this turn is theirs.
+  assert.equal(askedDelivery('Please run the tests', mine, null), null, 'no tag')
+  assert.equal(askedDelivery('<channel source="plugin:hoai:bgos">\nPlease run the tests\n</channel>', mine, null), null, 'a tag with no chat')
   const tag = (attrs: string) => `<channel source="plugin:hoai:bgos" ${attrs}>\nPlease run the tests\n</channel>`
   assert.deepEqual(askedDelivery(tag('chat_id="7" message_id="901" sender_type="user"'), mine, null), mine)
   // The same words were delivered in a group and in the agent's own chat: the text matched the last one, and this
@@ -564,6 +567,36 @@ test('F1 a cron or self started prompt repeating an old ask is never narrated; t
   assert.equal(h.notes().length, 1, `a repeat of an old ask was narrated: ${JSON.stringify(h.notes().map((n) => n.text))}`)
 })
 
+// Claude Code can put a card into the turn that is running, with no prompt of its own (lib/private-turn.mjs), so the
+// person's message is delivered, fresh, and never used. A prompt the agent started itself then carries those words.
+for (const [what, message, prompt] of [
+  [
+    'a helper\'s task notification',
+    'looks good',
+    '<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<result>The nightly sweep looks good</result>\n</task-notification>',
+  ],
+  ['a cron wake', 'Check the deploy every five minutes', 'Check the deploy every five minutes'],
+  // A tag that does not open the prompt is somebody's words, so this is a prompt with no tag too.
+  ['a prompt that quotes the person\'s card', 'Check the deploy every five minutes', 'Again: <channel source="bgos" chat_id="7" message_id="900" sender_type="user">Check the deploy every five minutes</channel>'],
+] as const) {
+  test(`SCOPE ${what} that repeats a message written mid turn is not that person's ask`, async () => {
+    const h = harness('quiet')
+    const tracker = createTurnChatTracker()
+    const rail = railOf(h)
+    // A turn is running when the person writes, and the message gets no prompt.
+    promptTurn(tracker, rail, 'Sweep the logs', h.now())
+    tracker.note({ chatId: '7', messageId: 900, kind: 'user', text: message, now: h.now() })
+    await workThenStop(h, tracker, rail)
+    promptTurn(tracker, rail, prompt, h.now())
+    await workThenStop(h, tracker, rail)
+    assert.deepEqual(h.sent, [], 'work the agent started itself was narrated in the person\'s chat')
+    // The person's message did not lose its line: its own prompt still opens it.
+    promptTurn(tracker, rail, `<channel source="bgos" chat_id="7" message_id="900" sender_type="user">${message}</channel>`, h.now())
+    await workThenStop(h, tracker, rail)
+    assert.deepEqual(h.notes().map((n) => n.text), ['Running the tests.'])
+  })
+}
+
 test('F1 a delivery older than TURN_CHAT_STALE_MS opens no turn, even on its first use', async () => {
   const h = harness('quiet')
   const tracker = createTurnChatTracker()
@@ -571,7 +604,8 @@ test('F1 a delivery older than TURN_CHAT_STALE_MS opens no turn, even on its fir
   const asked = 'Please run the tests on the billing service'
   tracker.note({ chatId: '7', messageId: 900, kind: 'user', text: asked, now: h.now() })
   h.advance(TURN_CHAT_STALE_MS + 60_000)
-  promptTurn(tracker, rail, `Scheduled check: ${asked}`, h.now())
+  // Tagged as the person's own chat, so only its age can refuse it.
+  promptTurn(tracker, rail, `<channel source="bgos" chat_id="7" message_id="900">${asked}</channel>`, h.now())
   await workThenStop(h, tracker, rail)
   assert.equal(h.sent.length, 0, 'a 16 minute old delivery opened the line')
 })
@@ -592,8 +626,9 @@ test('F1 one delivery opens one asked turn, by the opening tag too, and by text 
   assert.equal(h.notes().length, 1, 'the same tagged delivery opened a second turn')
   // A delivery site that has no message id: the delivery itself is remembered.
   h.advance(60_000)
-  const words = 'Draft the quarterly numbers for the board'
-  tracker.note({ chatId: '7', kind: 'user', text: words, now: h.now() })
+  const draft = 'Draft the quarterly numbers for the board'
+  const words = `<channel source="bgos" chat_id="7">${draft}</channel>`
+  tracker.note({ chatId: '7', kind: 'user', text: draft, now: h.now() })
   promptTurn(tracker, rail, words, h.now())
   await workThenStop(h, tracker, rail)
   assert.equal(h.notes().length, 2, 'the fresh ask without an id is narrated')

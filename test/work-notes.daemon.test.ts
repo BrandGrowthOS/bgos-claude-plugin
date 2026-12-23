@@ -130,7 +130,7 @@ interface Card {
   meta: Record<string, string>
 }
 
-test('a real daemon posts a work note for the person\'s own ask and for nothing else', { skip: SKIP, timeout: 118_000 }, async () => {
+test('a real daemon posts a work note for the person\'s own ask and for nothing else', { skip: SKIP, timeout: 180_000 }, async () => {
   const backend = await startBackend()
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'work-notes-')))
   const pluginRoot = join(root, 'plugin')
@@ -186,22 +186,25 @@ test('a real daemon posts a work note for the person\'s own ask and for nothing 
     `<channel source="plugin:hoai:bgos" ${Object.entries(card.meta).map(([k, v]) => `${k}="${v}"`).join(' ')}>\n${card.content}\n</channel>`
 
   /** One turn: `npm test` from its first second, still running when the first note may go out, then Stop. */
-  const turn = async (prompt: string) => {
+  const turn = async (prompt: string, midTurn: () => Promise<unknown> = async () => {}) => {
     const from = backend.notes.length
     await hook('UserPromptSubmit', { prompt })
     await hook('PreToolUse', { tool_name: 'Bash', tool_use_id: `t${from}-${Date.now()}`, tool_input: { command: 'npm test -- --token=sk-live-abc123' } })
+    await midTurn()
     await sleep(WORK_NOTE_FIRST_NOTE_MS + 1_500)
     const during = backend.notes.slice(from)
     await hook('Stop')
     return { during, from }
   }
-  /** Push one message, wait for the agent's card, and run its turn. */
-  const delivered = async (messageId: number, payload: Record<string, unknown>) => {
+  /** Push one message and wait for the agent's card. */
+  const pushed = async (messageId: number, payload: Record<string, unknown>): Promise<Card> => {
     backend.push({ messageId, ...payload })
     const card = () => cards.find((c) => c.meta.message_id === String(messageId))
     await waitFor(() => card() !== undefined, () => `the card of message ${messageId}; ${tail()}`)
-    return turn(promptOf(card()!))
+    return card()!
   }
+  /** Push one message, wait for the agent's card, and run its turn. */
+  const delivered = async (messageId: number, payload: Record<string, unknown>) => turn(promptOf(await pushed(messageId, payload)))
 
   try {
     await client.connect(transport)
@@ -227,11 +230,22 @@ test('a real daemon posts a work note for the person\'s own ask and for nothing 
     await silent('a scheduled wake', delivered(7005, { chatId: MAIN, userId: OWNER, senderType: 'system', messageType: 'event', text: 'Nightly wake: run the tests again', eventMeta: { source: 'scheduler', title: 'Nightly' } }))
     // A machine's event stored under the owner's name (a dispatch, a watcher push): nobody typed it.
     await silent('a machine event under a person\'s name', delivered(7006, { chatId: MAIN, userId: OWNER, senderUserId: OWNER, senderType: 'user', messageType: 'event', text: 'Watcher push: the build broke, run the tests', eventMeta: { source: 'watcher', title: 'Build' } }))
-    await silent('a prompt the agent started itself', turn('Check the build every hour and run the tests'))
+    // The owner writes while a turn is running, and Claude Code puts the card into that turn with no prompt of its own:
+    // the message is delivered and never used. The next prompt is the agent's own and carries the same words.
+    const own = (text: string) => ({ chatId: MAIN, userId: OWNER, senderUserId: OWNER, senderType: 'user', text })
+    await silent('a prompt the agent started itself', turn('Check the build every hour and run the tests', () => pushed(7007, own('looks good'))))
+    await silent('a helper\'s task notification with the words of a message written mid turn', turn(
+      '<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<result>The nightly sweep looks good</result>\n</task-notification>',
+      () => pushed(7008, own('Check the deploy every five minutes')),
+    ))
+    await silent('a cron wake with the words of a message written mid turn', turn('Check the deploy every five minutes'))
     assert.deepEqual(spoke, [], 'work nobody asked for in the agent\'s own chat was narrated')
 
     // Positive control, in the same daemon: the person's own ask in the agent's own chat.
-    const asked = await delivered(7010, { chatId: MAIN, userId: OWNER, senderUserId: OWNER, senderType: 'user', text: 'Please run the tests on the invoice export' })
+    // Its Stop waits for the note itself, not for a clock: a busy computer can hand the hooks over seconds late.
+    const askCard = await pushed(7010, own('Please run the tests on the invoice export'))
+    const asked = await turn(promptOf(askCard), () =>
+      waitFor(() => backend.notes.slice(reported).some((n) => n.body.text !== ''), () => `the note of the person's own ask; ${tail()}`))
     const words = asked.during.filter((n) => n.body.text !== '')
     assert.deepEqual(words.map((n) => [n.chatId, n.body.text]), [[MAIN, 'Running the tests.']], `the ask was not narrated; ${tail()}`)
     // The turn end clears it, under the same turn id.
