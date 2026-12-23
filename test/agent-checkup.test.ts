@@ -194,7 +194,7 @@ test('C4 plan: a dead session is started, then verified', () => {
 })
 
 test('C4: a named launch failure is reported, never retried in a loop', () => {
-  for (const outcome of ['exited-during-startup', 'plugin-root-missing', 'node-missing', 'gate-trust', 'hoai-exited-without-status']) {
+  for (const outcome of ['exited-during-startup', 'plugin-root-missing', 'node-missing', 'gate-trust', 'hoai-exited-without-status', 'folder-check-stuck']) {
     const over = { claudeAlive: false, daemonAlive: false, launchStatus: { outcome } }
     const findings = diagnoseAgent(obs(over))
     assert.deepEqual(causes(findings), ['C4'], outcome)

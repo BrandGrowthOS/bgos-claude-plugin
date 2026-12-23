@@ -5,7 +5,7 @@ import { test } from 'node:test'
 
 const root = new URL('../', import.meta.url)
 const forbidden = /\.credentials|credentials\.json|\.claude\.json|auth\.json|\.codex\b|keychain|find-generic-password|secret-tool|CLAUDE_CODE_OAUTH_TOKEN|access[_-]?token|refresh[_-]?token|oauth\/usage|wham\/usage|api\.anthropic\.com|chatgpt\.com/i
-const usageModules = ['lib/subscription-usage.mjs', 'lib/subscription-usage-store.mjs']
+const usageModules = ['lib/subscription-usage.mjs', 'lib/subscription-usage-store.mjs', 'lib/claude-usage.mjs']
 
 // Written exceptions (review rvproviderfix3 F4, mission 562 goal 3). Each
 // takes out only the exact words it names, in its own file, and the rest of
@@ -157,4 +157,60 @@ test('usage changes introduce no provider sign in access anywhere in the branch'
     }
   }
   assert.deepEqual(violations, [])
+})
+
+test('usage discovery is a bodyless, redirect-free GET on the watcher pairing only', async () => {
+  const { buildRpcClient } = await import('../lib/watcher-core.mjs')
+  const calls: { url: string, options: RequestInit }[] = []
+  const logs: string[] = []
+  const client = buildRpcClient({
+    backendUrl: 'https://example.invalid/api/v1', token: 'watcher-fixture', log: line => logs.push(line),
+    fetch: (async (url: string, options: RequestInit) => {
+      calls.push({ url, options })
+      return Response.json({ links: [] })
+    }) as typeof fetch,
+  })
+  const result = await client.usageLinks()
+  assert.deepEqual(result.json, { links: [] })
+  assert.equal(result.text, '')
+  assert.equal(calls.length, 1)
+  const { url, options } = calls[0]!
+  assert.equal(url, 'https://example.invalid/api/v1/vault/subscriptions/usage-links')
+  assert.equal(options.method, 'GET')
+  assert.equal(options.body, undefined)
+  assert.equal(options.redirect, 'error')
+  assert.equal(options.cache, 'no-store')
+  assert.deepEqual(options.headers, { 'X-BGOS-Pairing': 'watcher-fixture', Accept: 'application/json' })
+  assert.ok(options.signal instanceof AbortSignal)
+  assert.deepEqual(logs, [])
+})
+
+test('usage requests discard error bodies and details and bound discovery input', async () => {
+  const { buildRpcClient } = await import('../lib/watcher-core.mjs')
+  const { randomUUID } = await import('node:crypto')
+  const logs: string[] = []
+  const sensitive = 'private@example.invalid'
+  let response = () => new Response(sensitive, { status: 429, headers: { 'Retry-After': '2400' } })
+  const client = buildRpcClient({
+    backendUrl: 'https://example.invalid', token: 'watcher-fixture', log: line => logs.push(line),
+    fetch: (async (_url: string, _options: RequestInit) => response()) as typeof fetch,
+  })
+  for (const send of [client.usageLinks, () => client.postUsage({ subscriptionId: randomUUID() })]) {
+    const refused = await send()
+    assert.equal(refused.retryAfter, '2400')
+    assert.equal(JSON.stringify(refused).includes(sensitive), false)
+  }
+  for (const fail of [
+    () => { throw new Error(sensitive) },
+    () => new Response(sensitive),
+    () => Response.json({ links: [], extra: sensitive.repeat(5000) }),
+  ]) {
+    response = fail
+    const failed = await client.usageLinks()
+    assert.equal(failed.json, null)
+    assert.equal(JSON.stringify(failed).includes(sensitive), false)
+  }
+  response = () => { throw new Error(sensitive) }
+  assert.equal((await client.postUsage({ subscriptionId: randomUUID() })).ok, false)
+  assert.deepEqual(logs, [])
 })

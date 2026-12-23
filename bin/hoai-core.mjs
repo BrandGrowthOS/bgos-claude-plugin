@@ -128,7 +128,8 @@ import {
   ensureMarketplaceAutoUpdate,
   preseedClaudeTrust,
 } from '../lib/claude-preseed.mjs'
-import { agentLoginEmail } from '../lib/claude-login-email.mjs'
+import { agentLoginEmail, signsInWithFolderAccount } from '../lib/claude-login-email.mjs'
+import { ACCOUNT_CONSOLE_DIR, consoleLease, watchConsoleAccount, win32ShimClaude } from '../lib/account-keys.mjs'
 import { declaredCheckout } from '../lib/clone-hooks.mjs'
 import { ATTACH_SCOPE_DIR_ENV, ATTACH_SCOPE_ENV } from '../lib/attach-scope.mjs'
 import {
@@ -1068,18 +1069,47 @@ export function launchStatusStamp(at = new Date()) {
 /**
  * One launch-status line: `<stamp> outcome=<outcome> key=value ...`. A value
  * with a space is double quoted; quotes and line breaks inside it are dropped,
- * because the file is ONE line by contract and a reader splits on spaces.
- * @param {{ outcome: string, fields?: Record<string, string | number>, at?: Date }} input
+ * because the file is ONE line by contract and a reader splits on spaces. A list is written as the
+ * gate writes it: `answered=[account copy]`.
+ * @param {{ outcome: string, fields?: Record<string, string | number | string[]>, at?: Date }} input
  * @returns {string}
  */
 export function launchStatusLine({ outcome, fields = {}, at = new Date() }) {
   const parts = [`outcome=${outcome}`]
   for (const [key, raw] of Object.entries(fields)) {
+    if (Array.isArray(raw)) {
+      parts.push(`${key}=[${raw.join(' ')}]`)
+      continue
+    }
     const value = String(raw ?? '').replace(/["\r\n]+/g, ' ').trim()
     parts.push(/\s/.test(value) ? `${key}="${value}"` : `${key}=${value}`)
   }
   return `${launchStatusStamp(at)} ${parts.join(' ')}`
 }
+
+/**
+ * What launch-status says about the account question at a start on Windows (lib/account-keys.mjs), in
+ * the words the start up gate uses for it on macOS and Linux. Null when that screen never came.
+ * @param {import('../lib/account-keys.mjs').AccountResult} came
+ * @returns {{ outcome: string, fields: Record<string, string | string[]> } | null}
+ */
+export function accountLaunchStatus({ outcome, gate, why, answered, words }) {
+  if (outcome === 'answered') return { outcome: 'live', fields: { answered } }
+  if (gate === null) return null
+  // held: the question is up and nobody here answered it (another walk kept the console).
+  // ON PURPOSE NOT what macOS and Linux do with the same screen. There the supervised tail ends a claude
+  // whose gate went unanswered, and a refused account screen counts as the third try at once (gate-held:),
+  // so the Helper's check up finds no claude and only reports the failed launch. Here claude is left
+  // running on its question, for a person who opens the agent's window, and these words go to
+  // launch-status beside a live claude. The check up reads that as a stuck screen (watcher-checkup
+  // stuckScreen, agent-checkup C5) and may restart the agent: once in 30 minutes, 3 times, then failed,
+  // and each new start meets the same question. hoai itself does not start it again (accountHeld).
+  const named = outcome === 'refused' ? 'gate-refused' : outcome === 'stuck' || outcome === 'held' ? 'gate-selection-stuck' : 'gate-unreadable'
+  return { outcome: `${named}:${gate}`, fields: { why: why.replaceAll('_', '-'), answered, screen: words } }
+}
+
+/** How long the channel must have been up before the Windows watch for the account question may end. */
+const ACCOUNT_WATCH_AFTER_UP_MS = 30_000
 
 /** --keep-alive backoff (design section 4): 5 s, 10 s, 20 s, 40 s, then 60 s
  *  for every further quick exit, back to 5 s once a session has stayed up for
@@ -1980,17 +2010,22 @@ export function readGateBlock(read = (p) => readFileSync(p, 'utf8')) {
  * and end the agent the moment it came up.
  * THE LOGIN (the account rule, lib/gate-block.tcl): the login this computer's Claude Code uses now
  * for the agent reaches the block through the environment (GATE_LOGIN_ENV), so no address is in this
- * script. Without it the block answers no account screen. `copiedDir`: where a hoai a person started
+ * script. Without it the block answers no account screen that names a login. `savedAccount`: HOAI itself
+ * chose the config folder of this start (a saved account, applyHelperAccount), so the block
+ * answers the form that says "your current account" too. It is a line of this script and no variable of
+ * the environment, so nothing a person or an agent sets there can say it. `copiedDir`: where a hoai a person started
  * records that its gate copied the chat (ACCOUNT_LAUNCH_FILE_NAME), since only a supervised launch writes
  * launch-status; the agent's daemon tells the owner from either.
- * @param {{ claudePath: string, args: readonly string[], gateBlock?: string, copiedDir?: string,
+ * @param {{ claudePath: string, args: readonly string[], gateBlock?: string, copiedDir?: string, savedAccount?: boolean,
  *   supervised?: { stateDir: string, interactive: boolean, compact: string, denyPermissionPrompts?: boolean,
- *     gateWaitSeconds?: number } | null }} params
+ *     gateWaitSeconds?: number, signedOutWaitSeconds?: number } | null }} params
  * @returns {string}
  */
-export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGateBlock(), supervised = null, copiedDir = '' }) {
+export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGateBlock(), supervised = null, copiedDir = '', savedAccount = false }) {
   // supervised.gateWaitSeconds: how long an unanswered startup screen is given before
   // that claude is ended (gatefix1). 60 unless a whole number says otherwise; 0 is off.
+  // supervised.signedOutWaitSeconds: how long a live start is given to say it is signed out. 20 unless a
+  // whole number says otherwise. A person's own hoai always gets 3.
   const quoted = (args ?? []).map((a) => `{${a}}`).join(' ')
   const spawnLine = quoted ? `spawn ${claudePath} ${quoted}` : `spawn ${claudePath}`
   const loginLines = [
@@ -1998,6 +2033,7 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
     `  set hoai_login_email $env(${GATE_LOGIN_ENV})`,
     `  unset env(${GATE_LOGIN_ENV})`,
     '}',
+    ...(savedAccount === true ? ['set hoai_saved_account 1'] : []),
   ]
   if (supervised) {
     return [
@@ -2023,6 +2059,8 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       'if {![string is integer -strict $hoai_gate_tries] || $hoai_gate_tries < 0} { set hoai_gate_tries 0 }',
       'if {5 * $hoai_gate_tries > $hoai_extra_settle} { set hoai_extra_settle [expr {min(15, 5 * $hoai_gate_tries)}] }',
       `set hoai_gate_wait ${gateWaitSecondsOf(supervised)}`,
+      // Claude Code says it is signed out about 10 s after its live footer (lib/gate-block.tcl, CLAUDE CODE 2.1.353).
+      `set hoai_signed_out_wait ${signedOutWaitSecondsOf(supervised)}`,
       'set hoai_why ""',
       // Defaults for a gate block that does not set them (a caller's own block, as lanes and
       // their tests may pass): the tail reads them whatever block ran.
@@ -2099,6 +2137,9 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       `if {[string match "gate-*" $hoai_outcome]} { exit ${EXIT_SUPERVISED_GATE} }`,
       `if {$hoai_outcome eq "exited-during-startup"} { exit ${EXIT_SUPERVISED_STARTUP_EXIT} }`,
       `if {$hoai_outcome eq "live-but-not-signed-in"} { catch {close}; exit ${EXIT_SUPERVISED_SIGNED_OUT} }`,
+      // A live session whose claude ended during the block's signed out wait: the end the wait below is
+      // for came already, so the tail ends here as it always ended after it (code 0).
+      'if {[info exists hoai_ended_late]} { catch {close}; catch {wait}; exit 0 }',
       'set timeout -1',
       ...(supervised.denyPermissionPrompts ? [
         // Only a CLI hook event can stop the unattended tail.
@@ -2122,6 +2163,9 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
     spawnLine,
     // Kill the spawned claude on SIGTERM so a supervisor kill never orphans it.
     'trap {catch {exec kill [exp_pid]}; exit 143} SIGTERM',
+    // A person's terminal is handed over after the 3 s it always waited: what they type meanwhile is dropped,
+    // and nothing here acts on a signed out start.
+    `set hoai_signed_out_wait ${PERSON_SIGNED_OUT_WAIT_SECONDS}`,
     gateBlock,
     'if {$hoai_outcome eq "exited-during-startup"} {',
     '  puts stderr "\\n\\[hoai\\] Claude Code exited during startup, before its session was up. Gates answered first: \\[$hoai_answered\\]. Run: hoai doctor"',
@@ -2158,6 +2202,16 @@ export const SUPERVISED_GATE_WAIT_SECONDS = 60
 function gateWaitSecondsOf(supervised) {
   const n = supervised?.gateWaitSeconds
   return Number.isSafeInteger(n) && n >= 0 ? n : SUPERVISED_GATE_WAIT_SECONDS
+}
+
+/** Seconds a supervised live start is given to say it is signed out (lib/gate-block.tcl, CLAUDE CODE 2.1.353):
+ *  its notice comes about 10 s after the live footer. A person's own hoai keeps the 3 s it always had. The
+ *  block always looks for the first 3 s, so any value up to 3 means those 3 s. */
+export const SUPERVISED_SIGNED_OUT_WAIT_SECONDS = 20
+export const PERSON_SIGNED_OUT_WAIT_SECONDS = 3
+function signedOutWaitSecondsOf(supervised) {
+  const n = supervised?.signedOutWaitSeconds
+  return Number.isSafeInteger(n) && n >= 0 ? n : SUPERVISED_SIGNED_OUT_WAIT_SECONDS
 }
 
 /** A Tcl double-quoted word whose every special character is escaped, so a
@@ -2925,6 +2979,11 @@ export async function superviseClaude(args, opts = {}) {
   let warnedGate = false
   const spawnGateHelper = opts.spawnGateHelper ?? defaultSpawnGateHelper
   const clearConsole = opts.clearConsole ?? (() => clearWin32Console(process.stdout))
+  // As endProcessTree above: a caller with its own spawn (a test) gets no real helper.
+  const watchAccountScreen = opts.watchAccountScreen ?? (spawnImpl === spawn ? watchConsoleAccount : null)
+  // The claude under the npm shim, the process the watch guards (win32ShimClaude). Likewise none for a caller with its
+  // own spawn: a shim child of its gets no watch.
+  const shimClaude = opts.shimClaude ?? (spawnImpl === spawn ? (pid, still) => win32ShimClaude(pid, { env, still }) : async () => null)
   let spawnsSoFar = 0
   // THE ACCOUNT QUESTION (lib/gate-block.tcl) is answered for an agent HOAI itself brings back: its
   // service started it, or a restart was asked for (the app, an update: the restart marker). A person
@@ -2932,6 +2991,12 @@ export async function superviseClaude(args, opts = {}) {
   let helperStarted = supervised
   // Where a launch that is not supervised records a copied chat, for the owner's notice.
   let copiedDir = ''
+  // HOAI itself chose a saved account's folder for the coming start: written only by readSelection, from
+  // applyHelperAccount's answer.
+  let savedAccountChosen = false
+  // Windows has no expect, so there a helper on this console answers the question (lib/account-keys.mjs),
+  // for the same launches. An agent's own task starts hoai with --keep-alive and nothing else that says so.
+  const watchesAccount = () => platform === 'win32' && watchAccountScreen !== null && (helperStarted || keepAlive)
   const spawnSupervised = (spawnArgs, onSpawn, onGateHelperExit) => {
     const relaunch = spawnsSoFar > 0
     spawnsSoFar += 1
@@ -2977,6 +3042,8 @@ export async function superviseClaude(args, opts = {}) {
               ? { stateDir: supervisedStateDir, interactive: stdinIsTTY, compact: compactStatus(env) }
               : null,
           copiedDir,
+          // Its account is taken for the folder's only when nothing known signs claude in otherwise.
+          savedAccount: helperStarted && savedAccountChosen && signsInWithFolderAccount({ env: childEnv, home, cwd, read: readFile, exists }),
         })
         // The login claude will run as (its env, so its config folder), for the account rule.
         const login = helperStarted ? agentLoginEmail({ env: childEnv, home, read: readFile }) : null
@@ -2992,6 +3059,8 @@ export async function superviseClaude(args, opts = {}) {
         )
       }
     }
+    // The account watch reads this console too, so what a killed claude left on it goes first.
+    if (relaunch && watchesAccount()) clearConsole()
     return spawnClaude(spawnArgs, { platform, env, spawnImpl, writeErr, onSpawn, childEnv })
   }
 
@@ -3442,13 +3511,14 @@ export async function superviseClaude(args, opts = {}) {
     }
     return out
   }
+  let recipeWritten
   const recordRecipe = (launchArgs) => {
     const detection = detectInstallMethod({
       scriptPath: joinDir(scriptDir, 'bgos-install-method.mjs'),
       env,
       home,
     })
-    writeLaunchRecipe({
+    recipeWritten = writeLaunchRecipe({
       home,
       assistantId: id,
       writeFile,
@@ -3477,6 +3547,7 @@ export async function superviseClaude(args, opts = {}) {
     // Finding F6: only applyHelperAccount sets this, for the one child of an open move. An inherited
     // value (hoai run from the agent's own Bash tool) never rides past an early return below.
     delete env.HOAI_HELPER_ACCOUNT_RESTART
+    savedAccountChosen = false
     if (env.HOAI_HELPER_ACCOUNTS === 'false') return
     const registry = joinDir(joinDir(agentDir(home), 'helper-accounts'), 'registry.json')
     if (!helperApplied && !exists(registry) && !isManagedProfile(home, env.CLAUDE_CONFIG_DIR)) return
@@ -3485,6 +3556,9 @@ export async function superviseClaude(args, opts = {}) {
       home, cwd, env, assistantId: id, sessionId, sessionTranscriptPath, previousConfigDir, scriptDir, launchEnv,
     })
     helperApplied = true
+    // It also answers for an agent HOAI put back on its own login (a move that did not work): that folder
+    // is no saved account's.
+    savedAccountChosen = Boolean(helperSelected) && isManagedProfile(home, env.CLAUDE_CONFIG_DIR)
     if (env.CLAUDE_CONFIG_DIR !== before) {
       loginStore.configDir = claudeConfigDir({ env, home })
       signedInSince = createLoginCheck()
@@ -3711,6 +3785,11 @@ export async function superviseClaude(args, opts = {}) {
       // A stop that came while this launch was prepared (the identity read
       // waits up to 3 s): nothing to start, and the finally lets go of the claim.
       if (stopSignal?.aborted) return exitCodeForChild(null, 'SIGTERM')
+      // A stale launch time can make an older channel acknowledgement look current.
+      if (helperSelected === 'switching' && !recipeWritten) {
+        print('[hoai] Cannot record the launch for this account switch. Claude was not started.')
+        return 1
+      }
       /** @type {import('node:child_process').ChildProcess | null} */
       let childRef = null
       let restartRequested = false
@@ -3748,10 +3827,13 @@ export async function superviseClaude(args, opts = {}) {
       }
       // Read before the spawn: whatever daemon the beacon names now is not this launch's.
       const staleBeaconPid = unattended ? (parseChannelBeacon(readFile(beaconPath))?.pid ?? null) : null
+      // Every candidate claude reaches the account watch below, which is set up once this call has returned.
+      let onChild = null
       const exited = spawnSupervised(
         currentArgs,
         (child) => {
           childRef = child
+          onChild?.(child)
         },
         (code) => {
           if (!unattended || code !== WIN32_GATE_EXIT_UNPROVEN) return
@@ -3762,6 +3844,77 @@ export async function superviseClaude(args, opts = {}) {
           )
         },
       )
+      // The account question was left to a person, named in launch-status.
+      let accountHeld = false
+      let upSince = null
+      /** @type {{ done: Promise<any>, stop: () => void } | null} */
+      let accountWatch = null
+      // Keys for this launch's claude only: none once it ended, or once hoai was asked to start it again.
+      const current = (child) => live && !restartRequested && childRef === child && child.exitCode == null && child.signalCode == null
+      const watchAccount = (child, claudePid) => {
+        accountWatch = watchAccountScreen({
+          consolePid: process.pid,
+          login: () => agentLoginEmail({ env: childEnvWithoutSupervision(env, platform), home, read: readFile }),
+          claude: () => (current(child) ? claudePid : null),
+          // The Helper may be walking this console too (lib/watcher-account.mjs): one walk at a time.
+          claim: consoleLease({
+            dir: joinDir(stateDir, ACCOUNT_CONSOLE_DIR),
+            now,
+            pidAlive,
+            fs: {
+              mkdir: () => {},
+              write: (path, text) => {
+                if (!writeFile(path, text)) throw new Error('not written')
+              },
+              read: readFile,
+              list: listDir,
+              rm: removeFile,
+            },
+          }).take,
+          enough: () => {
+            const up = channelHeartbeatSince({ beacon: parseChannelBeacon(readFile(beaconPath)), startedAt, stalePid: staleBeaconPid })
+            upSince = up ? (upSince ?? now()) : null
+            return upSince !== null && now() - upSince >= ACCOUNT_WATCH_AFTER_UP_MS
+          },
+        })
+        accountWatch.done.then((came) => {
+          if (!live || restartRequested) return
+          const status = accountLaunchStatus(came)
+          if (!status) {
+            if (came.outcome === 'ended') print(`[hoai] could not watch this console for Claude Code's account question (${came.why})`)
+            return
+          }
+          accountHeld = status.outcome !== 'live'
+          noteStatus(status.outcome, status.fields)
+          // Only an unattended launch writes launch-status: a person's hoai records a copied chat beside it.
+          if (!unattended && !accountHeld) writeFile(joinDir(stateDir, ACCOUNT_LAUNCH_FILE_NAME), `${launchStatusLine({ ...status, at: new Date(now()) })}\n`)
+          print(
+            accountHeld
+              ? `[hoai] Claude Code asks which login to go on with, and hoai leaves that to you (${status.outcome}, ${status.fields.why})`
+              : '[hoai] Claude Code asked which login to go on with; hoai chose the one this computer uses now, and the chat was copied to it',
+          )
+        })
+      }
+      // The watch is for the first candidate that RUNS. On an npm install (claude.cmd only) the bare `claude` is not
+      // there: Node hands over a child with no pid and says so a moment later, and spawnClaude then starts
+      // `cmd.exe /c claude.cmd`. That shim runs claude under it (node with cli.js up to Claude Code 2.1.112,
+      // bin\claude.exe from 2.1.113 on), and the watch guards that process, found once it runs: cmd.exe outlives a
+      // killed claude for a moment, and a key checked against cmd.exe would reach the next one. One watch per launch.
+      let watchAsked = false
+      onChild = (child) => {
+        if (watchAsked || !watchesAccount() || !Number.isInteger(child?.pid) || !current(child)) return
+        watchAsked = true
+        if (child.spawnfile !== shimFile) return watchAccount(child, child.pid)
+        shimClaude(child.pid, () => current(child)).then(
+          (pid) => {
+            if (!current(child)) return
+            if (Number.isInteger(pid) && pid > 0) return watchAccount(child, pid)
+            print("[hoai] could not watch this console for Claude Code's account question (no_claude)")
+          },
+          () => {},
+        )
+      }
+      onChild(childRef)
       let heartbeatTimer = null
       // Alerted once per launch: the check keeps coming back while the login stays failed, quietly.
       let loginAlerted = false
@@ -3776,6 +3929,11 @@ export async function superviseClaude(args, opts = {}) {
         const beacon = parseChannelBeacon(readFile(beaconPath))
         if (channelHeartbeatSince({ beacon, startedAt, stalePid: staleBeaconPid })) {
           heartbeatRelaunchSpent = false
+          return
+        }
+        // Claude waits on the account question, already named: a relaunched one would ask it again.
+        if (accountHeld) {
+          armHeartbeatCheck()
           return
         }
         const waited = `${Math.round((now() - startedAt) / 1000)}s`
@@ -3918,6 +4076,7 @@ export async function superviseClaude(args, opts = {}) {
       poller.unref?.()
       const code = await exited
       live = false
+      accountWatch?.stop()
       if (heartbeatTimer) {
         clearTimer(heartbeatTimer)
         heartbeatTimer = null

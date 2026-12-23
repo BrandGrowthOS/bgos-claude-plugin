@@ -225,15 +225,19 @@ import { sendLocalChatFile, boardUploadLimit, type DirectUploadDeps } from './li
 import { createActingUserTracker } from './lib/acting-user.js'
 import { ARTIFACT_TOOL_DECLS, handleArtifactTool } from './lib/artifacts-tools.js'
 import { VAULT_TOOL_DECLS, handleVaultTool } from './lib/vault-tools.js'
-import { MAKE_ASSIGNED_IMAGE, VAULT_KEY_TOOL_DECLS, admitAssignedImageTurn, createAssignedImageTool, vaultKeyUseEnabled } from './lib/vault-key/tool.mjs'
-import { APPS_TOOL_DECLS, handleAppsTool } from './lib/apps-tools.js'
-import { TASK_TOOL_DECLS, TaskRefusals, UPDATE_TASK, createServerTasksSwitch, handleTaskTool, withTaskInstructions, type TaskToolDeps, type TaskToolResult } from './lib/agent-tasks.js'
-import { readHostRecord, vaultHostDir } from './lib/vault-host.mjs'
+import { MAKE_ASSIGNED_IMAGE, VAULT_KEY_TOOL_DECLS, admitAssignedImageTurn, assignedImageSwitchedOff, createAssignedImageTool, vaultKeyUseEnabled } from './lib/vault-key/tool.mjs'
+import { LOOP_TOOL_DECLS, handleLoopTool, loopPreviewRefusal } from './lib/open-loops.js'
+import { redactLoopGrants } from './lib/loop-grant.mjs'
+import { agentSigningSecret, APPS_TOOL_DECLS, handleAppsTool } from './lib/apps-tools.js'
+import { WATCH_TOOL_DECLS, handleWatchTool } from './lib/watch-service.js'
+import { TaskRefusals, UPDATE_TASK, createServerTasksSwitch, handleTaskTool, taskToolDecls, withTaskInstructions, type TaskToolDeps, type TaskToolResult } from './lib/agent-tasks.js'
+import { removeLeftoverKeyFiles, vaultHostDir } from './lib/vault-host.mjs'
 import { ensureAutoHost } from './lib/vault-host-auto.mjs'
 import { createScheduleGrantRuns, holdChannelCardsDuringGrantedRun, requireBoardsTurn, scheduleGrantOf } from './lib/schedule-grant-run.mjs'
 import { createQuietTurns, createServerQuietSwitch, holdChannelCardsDuringQuietTurn, quietCardOf, quietTurnEnabled, voiceQuietCard } from './lib/quiet-turn.mjs'
-import { createPrivateTurnTracker, emailSendBasis, PRIVATE_TURN_REFUSAL, PRIVATE_UNTRACKED_TAG, privateActor, privateBeginLine, privateSenderUserId, privateContextPath, privateLifeInherits, privateMarkerPath, privatePriorLife, privateRepeatLine, privateRevokeLine, publishPrivateContext, requireEmailSendTurn, requirePrivateTurn, turnAwarePrivateTurn, voiceDispatchActor } from './lib/private-turn.mjs'
+import { createPrivateTurnTracker, emailSendBasis, ownerOnlyTurn, PRIVATE_TURN_REFUSAL, PRIVATE_UNTRACKED_TAG, privateActor, privateBeginLine, privateSenderUserId, privateContextPath, privateLifeInherits, privateMarkerPath, privatePriorLife, privateRepeatLine, privateRevokeLine, publishPrivateContext, requireEmailSendTurn, requirePrivateTurn, turnAwarePrivateTurn, voiceDispatchActor } from './lib/private-turn.mjs'
 import { createFireLedger, createPostedButtons, privateFireKey, privateFiresPath, privateEndedLine, privateReplayLine, privateTapCard, privateUnrecordedLine } from './lib/private-turn.mjs'
+import { createOwnerWakes, isOwnerOnlyTurn, scheduledWakeTaskId } from './lib/private-turn.mjs'
 import {
   AGENT_EMAIL_OUTBOUND_FILES_PATH,
   AGENT_EMAIL_SEND_APPROVALS_PATH,
@@ -305,6 +309,7 @@ import {
   standingLimitSignal,
 } from './lib/stuck-limit.js'
 import { heldLimitFilePath, openHeldLimitStore } from './lib/held-limit-store.js'
+import { lastFailureMs, limitTurnEnd, limitWakeCard, limitWakeFilePath, loginTokenOf, openLimitWake } from './lib/limit-wake.ts'
 import { handedEmailFilePath, noteHandedEmail, openHandedEmailStore } from './lib/handed-email-store.js'
 import {
   ClaudeLoginWatcher,
@@ -541,10 +546,12 @@ import {
   LIVENESS_PROBE_POLL_MS,
 } from './lib/boot-hello.js'
 import { LIMIT_NOTICE_FILE_NAME, LIMIT_NOTICE_POLL_MS, createLimitNoticeIntake } from './lib/limit-notice.js'
-import { ACCOUNT_LAUNCH_FILE, ACCOUNT_NOTICE_POLL_MS, ACCOUNT_NOTICE_POSTED_FILE_NAME, LAUNCH_STATUS_FILE, createAccountNoticeIntake } from './lib/account-notice.js'
+import { ACCOUNT_ANSWER_FILE, ACCOUNT_ANSWER_POSTED_FILE_NAME, ACCOUNT_LAUNCH_FILE, ACCOUNT_NOTICE_POLL_MS, ACCOUNT_NOTICE_POSTED_FILE_NAME, LAUNCH_STATUS_FILE, createAccountNoticeIntake, savedClaudeAccount } from './lib/account-notice.js'
 import {
   LOCK_HEARTBEAT_INTERVAL_MS,
   acquirePairingLock,
+  createLockHeartbeat,
+  type LockHeartbeat,
   refreshPairingLockDetailed,
   releasePairingLock,
   touchBeaconHeartbeat,
@@ -711,6 +718,7 @@ import {
   type SessionMode,
 } from './lib/session-mode.js'
 import {
+  AUTH_RECHECK_MIN_INTERVAL_MS,
   authSnapshot,
   resolveAuthRecheckIntervalMs,
   AuthRecheckMonitor,
@@ -888,7 +896,8 @@ import {
 } from './lib/attach-scope.mjs'
 import { evaluateMarketplaceAttach } from './lib/marketplace-attach.js'
 import { installWatcherBundle, nodeExec } from './lib/watcher-bundle.mjs'
-import { listProcesses } from './lib/process-tree.mjs'
+import { listProcesses, readProcessCwds } from './lib/process-tree.mjs'
+import { STOPPED_JOBS_FILE_NAME, deadlineAtMs, parseStoppedJobs, stoppedJobsNotice } from './lib/update-deadline.mjs'
 import {
   drawCatchupDelayMs,
   drawReconnectBaseDelayMs,
@@ -1448,7 +1457,7 @@ const messageActivity = new MessageActivityTracker()
 const channelLiveness = new ChannelLiveness()
 
 function log(msg: string): void {
-  const line = `[bgos] ${msg}\n`
+  const line = `[bgos] ${redactLoopGrants(msg)}\n`
   // The stderr write used to be unguarded while the file append below was wrapped, and that asymmetry
   // was a real loop: when the launching terminal went away this threw EPIPE, which surfaced as an
   // uncaughtException, whose handler called log() again, which threw again. Logging is the one thing
@@ -1624,6 +1633,21 @@ function startAuthRecheck(): void {
   }
   setInterval(runAuthRecheck, intervalMs).unref()
   const watching = armCredentialsWatch()
+  // On macOS, deleting the entire directory can silently lose both Bun
+  // watches. Even a watch on its parent can miss the removal. Check only
+  // the boot path's metadata between full rechecks. Schedule the next stat
+  // after this one finishes so a slow filesystem cannot pile up requests.
+  if (credentialsRestorer.eligible && intervalMs > AUTH_RECHECK_MIN_INTERVAL_MS) {
+    const checkMissing = async () => {
+      try {
+        await stat(CREDENTIALS_PATH)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') await runAuthRecheck()
+      }
+      setTimeout(checkMissing, AUTH_RECHECK_MIN_INTERVAL_MS).unref()
+    }
+    setTimeout(checkMissing, AUTH_RECHECK_MIN_INTERVAL_MS).unref()
+  }
   log(
     `auth recheck enabled (every ${Math.round(intervalMs / 1000)}s` +
       (watching ? ' + credentials-file watch)' : ', no file watch)'),
@@ -1867,7 +1891,7 @@ const usageTracker = new UsageTracker(CLAUDE_PROJECT_CWD, CLAUDE_CONFIG_DIR)
 // `bgos_capabilities` tool. Falls back to the bundled copy on any fetch error,
 // so the plugin never hard-fails when the endpoint is unreachable.
 let cachedCapabilities: ServedCapabilities | null = null
-// The quiet turn's server switch (review round 2, F3 and F2): the backend says `quietTurn: true` in its Claude Code
+// The quiet turn's server switch: the backend says `quietTurn: true` in its Claude Code
 // capabilities reply only while its VOICE_ASK_STAMP is on. Until it does, this daemon holds no card outside the
 // owner's turn and treats an unstamped voice card as it always did. Off at boot, off when the fetch fails, and read
 // again on every socket connect, since the switch only changes with a backend restart.
@@ -1876,7 +1900,7 @@ const serverQuiet = createServerQuietSwitch({ log })
 // nothing here names one. A thread asks this when its process starts. What the main session is told is settled once,
 // before it connects (taskToolsListed): its instructions and its tool list go out once, so a later yes is the next start's.
 const serverTasks = createServerTasksSwitch({ log })
-let taskToolsListed: typeof TASK_TOOL_DECLS = []
+let taskToolsListed: ReturnType<typeof taskToolDecls> = []
 /** The longest a start waits for that answer. The request itself goes on (STARTUP_WARMUP_TIMEOUT_MS). */
 const TASKS_ANSWER_WAIT_MS = 5_000
 /** Read the switch again, off on any failure. Never throws, never holds the caller. */
@@ -1945,8 +1969,9 @@ setInterval(() => void sweepBoardFiles(BOARD_FILES_ROOT).catch(() => 0), BOARD_F
 
 // make_assigned_image (lib/vault-key/tool.mjs): one picture through the owner's
 // desktop holder with the key the owner assigned to this agent. Off unless
-// HOAI_VAULT_KEY_USE is exactly true: while off it is neither listed nor
-// routed. It saves into the folder claude runs in, under a name of its own.
+// HOAI_VAULT_KEY_USE is exactly true: while off it is not listed, and a call
+// by name answers key_use_off with nothing read or sent. It saves into the
+// folder claude runs in, under a name of its own.
 const VAULT_KEY_USE_ON = vaultKeyUseEnabled(process.env)
 const VAULT_KEY_TOOLS_LISTED = VAULT_KEY_USE_ON ? VAULT_KEY_TOOL_DECLS : []
 const ASSIGNED_IMAGE_WORKDIR = LAUNCH_CWD
@@ -1980,6 +2005,11 @@ void emailFilesRootLinkProblem(EMAIL_FILES_ROOT)
 void sweepEmailFiles(EMAIL_FILES_ROOT).catch(() => 0)
 setInterval(() => void sweepEmailFiles(EMAIL_FILES_ROOT).catch(() => 0), EMAIL_FILES_SWEEP_MS).unref()
 
+// A run killed while it wrote a vault key left its temporary file, private half included (lib/vault-host.mjs).
+void removeLeftoverKeyFiles(pathJoin(homedir(), '.bgos-agent')).then((removed) => {
+  if (removed > 0) log(`vault: removed ${removed} old temporary key file(s) a stopped run left behind`)
+})
+
 // While any email download runs, the pairing lock and the beacon are kept
 // fresh by the tick's own refresh: the poll and stream lanes await a download
 // INSIDE the tick, one email may take 20 s, and the lock goes stale at 15 s.
@@ -1987,6 +2017,9 @@ setInterval(() => void sweepEmailFiles(EMAIL_FILES_ROOT).catch(() => 0), EMAIL_F
 // until then there is no lock to keep and the beat does nothing.
 let emailDownloadHeartbeat = (): void => {}
 const emailFilesKeepalive = createEmailFilesKeepalive({ beat: () => emailDownloadHeartbeat() })
+// The pairing lock's own beat beside the tick (lib/pairing-lock.ts createLockHeartbeat): main() makes it once the
+// tick's refresh exists; it runs while this daemon holds the lock and stops on stand down and on shutdown.
+let lockHeartbeat: LockHeartbeat | null = null
 // Per chat, the emails whose files are downloading: advanceChatCursor never
 // moves a cursor to or past one until its download is over (lib/email-files.ts).
 const emailCursorHolds = createEmailCursorHolds()
@@ -2376,25 +2409,96 @@ function agentClaudeStartedAtMs(now: number): number | null {
   claudeStartRead = { pid, startedAtMs }
   return startedAtMs
 }
-// THE STOP THIS SESSION IS HELD ON (lane stuckfix2, Data's ruling R1): once
+// THE STOP THIS SESSION IS HELD ON: once
 // seen it stands until a real answer, past its reset and past the 256 KB
 // bound tail, and a restarted daemon starts from its file, so the boot beat
 // already carries it (lib/stuck-limit.ts nextHeldLimit). The stop lives only
-// in its store (lib/held-limit-store.ts, lane stuckfix4 H5), which reads the
+// in its store (lib/held-limit-store.ts), which reads the
 // file here, before the boot heartbeat, and builds every beat's account error.
 const heldLimitStore = openHeldLimitStore(heldLimitFilePath(homedir(), ASSISTANT_ID))
 function holdLimit(now: number): void {
   try {
+    const tail = sessionBinder.readBoundTail() ?? ''
     const next = nextHeldLimit({
       held: heldLimitStore.current(),
-      tail: sessionBinder.readBoundTail() ?? '',
+      tail,
       nowMs: now,
       claudeStartedAtMs: agentClaudeStartedAtMs(now),
     })
+    lookAfterLimit(next, tail, now)
     if (!heldLimitStore.move(next)) return
     log(next ? `Usage limit stop held (resetAt=${next.resetAt})` : 'Usage limit stop over: the session answered')
   } catch {
     /* a status nicety must never break the server */
+  }
+}
+// THE WAKE AFTER A USAGE LIMIT STOP (lib/limit-wake.ts, 21 Dec 2026). The look that holds the stop also reads which
+// login this computer's Claude Code uses now, from the account file the heartbeat already reads (never the credential
+// file). A stop that began on one login and another login now is the proof that usage may be back: the session, idle
+// at its prompt with no screen to press a key on, is given one card, once for that login. No window is touched, so it
+// is the same on Windows, macOS and Linux.
+const limitWake = openLimitWake(limitWakeFilePath(homedir(), ASSISTANT_ID))
+function lookAfterLimit(stop: { atMs: number } | null, tail: string, now: number): void {
+  try {
+    // Only the agent's own session, by the daemon that holds its channel: one that stood down, or is draining for an
+    // update, gives its session no turn and spends no wake. It forgets what it knew and reads the record again when
+    // it holds the channel: the daemon that held it meanwhile may have spent the wake.
+    if (!channelArmed || !lockHeld || updateDrainMode) {
+      limitWake.standDown()
+      return
+    }
+    let account: string | null = null
+    try {
+      account = readFileSync(claudeAccountFile({ env: process.env, home: homedir(), configDir: CLAUDE_CONFIG_DIR }), 'utf8')
+    } catch {
+      /* no account file: an unknown login, which is never proof */
+    }
+    const seen = limitWake.look({ held: stop, loginNow: loginTokenOf(account), failedAtMs: lastFailureMs(tail), nowMs: now })
+    // Before the wake: a card sent while the owner's dead turn still counts as running waits outside it.
+    if (seen.endedAtMs !== null) endRefusedTurn(seen.endedAtMs, seen.endedAtMs === stop?.atMs)
+    if (!seen.wake) return
+    log('Usage limit stop: the Claude login on this computer changed since, so the session is given one turn')
+    void channelNotify(() => limitWakeCard(now)).catch((err) => log(`Usage limit stop: the wake was not delivered: ${err}`))
+  } catch (err) {
+    // A nicety beside the stop's report: it must never break the sweep. Said, because a wake may be lost with it.
+    log(`Usage limit stop: the look after it failed: ${err}`)
+  }
+}
+/**
+ * A PROMPT THE USAGE LIMIT REFUSED IS A TURN THAT ENDED. Claude Code runs no Stop hook for a turn that fails at the
+ * API, so everything that ends on a Stop stayed open: agent-state.json said a turn was in flight, and the quiet turn
+ * hold kept every other card outside the owner's "running" turn for its full five minutes (21 Dec 2026: the server's
+ * notice of 07:02:04Z reached the session at 07:07:04Z). The mapper is given the Stop the CLI did not send, stamped
+ * with the limit record's own time, so a prompt that began after that record is a later turn and stands
+ * (privateTurns.end). No hook line is invented: nothing here counts as activity or as proof of a session. Never
+ * throws: the wake of the same look still goes out.
+ *
+ * SO IS A PROMPT AFTER THE STOP WHOSE REQUEST FAILED FOR GOOD (`atLimit` false: a signed out CLI, an expired login).
+ * Claude Code runs no Stop hook for that either, and the wake for the next login would wait outside that dead turn.
+ * It is ended the same way, on its failure record's own time, while the stop is held.
+ *
+ * IT IS A JUDGEMENT FROM THE RECORD, AND IT NEVER GIVES TRUST. Where the limit screen offers to carry the same turn
+ * on (wait and continue, usage credits) and somebody takes that, the turn goes on with no trust of its owner's until
+ * the owner writes again, and agent-state.json says no turn is in flight (the Helper's safe moment and the idle
+ * update read that) until that turn's next hook line. The same is the cost if Claude Code ever carries a turn on
+ * after the record of a request that failed for good.
+ */
+function endRefusedTurn(atMs: number, atLimit: boolean): void {
+  try {
+    const ended = limitTurnEnd(hookTurn, liveSessionId, atMs)
+    if (ended === null) return
+    log(`Usage limit stop: ${atLimit ? 'the turn the limit refused is over' : 'a turn that failed after it is over too'} (Claude Code runs no Stop hook for it)`)
+    hookTurn = ended.next
+    hookLineAt = atMs
+    try {
+      runHookEffects(ended.effects)
+    } finally {
+      hookLineAt = null
+    }
+    // A turn ending is what the Helper's safe moment reads, so it is published now.
+    agentStatePublisher.tick()
+  } catch (err) {
+    log(`Usage limit stop: the refused turn was not ended: ${err}`)
   }
 }
 function reportResting(): void {
@@ -2651,7 +2755,7 @@ async function sendDaemonText(chatId: string, text: string, replyToId?: number):
  *  server's stall sweep never reads it as the session answering. An answer
  *  to the owner's own command goes through sendDaemonText instead: marked, it
  *  would leave the owner's command row waiting for ever and the sweep would
- *  flag a healthy agent (board row 9c3d6b2c, review finding 2). */
+ *  flag a healthy agent. */
 async function sendConnectionNotice(chatId: string, text: string): Promise<void> {
   await bgosPost('send-message', markConnectionText({
     chatId: Number(chatId),
@@ -3127,7 +3231,7 @@ function channelNotify(
   } as unknown as Parameters<typeof mcp.notification>[0]).then(() => refusal)
 }
 
-// ── Owner model and effort control (Route A, KC 2026-10-23) ──────────────────
+// ── Owner model and effort control (2026-10-23) ──────────────────
 // The owner's picker (BGOS #3060) asks over voice_rpc, list_model_effort and
 // apply_model_effort (lib/model-effort-rpc.ts), what this session runs and may
 // run, and changes it with the model and effort steps only. lib/model-effort-control.ts checks every precondition before it types
@@ -3688,7 +3792,7 @@ function noteChatAuthor(chatId: string, human: boolean, record: unknown): void {
 const pendingPermissions = new Map<string, PendingPermission>()
 
 /**
- * The owner's Allows of email_send cards (Always ask stops a send, Data
+ * The owner's Allows of email_send cards (Always ask stops a send,
  * 2026-10-13): relayPermissionToOwner records one when the owner allows a
  * card, and emailSendApproval takes it for the one call it allowed, once.
  */
@@ -3771,7 +3875,7 @@ const mcp = new Server(
       'only. Every response to a BGOS message MUST go through the `reply` tool.',
       'If you forget to call `reply`, the user sees nothing. The plugin enforces',
       'this by sending a [reply-overdue] notification 4 minutes after any inbound',
-      'message that has not been answered via the `reply` (or `meeting_reply`) tool.',
+      'message that has not been answered via the `reply` (or `meeting_reply`) tool or a reaction (core rule 1).',
       '',
       'Once you have a response, use the `reply` tool to send it back.',
       'The reply will appear as a chat bubble in the BGOS desktop/mobile app.',
@@ -4436,25 +4540,27 @@ mcp.setNotificationHandler(PermissionRequestSchema, ({ params }) =>
 function handlePermissionRequest(params: PermissionRequestParams): Promise<void> {
   const { request_id, tool_name, description, input_preview } = params
 
-  log(`Permission request: ${tool_name} [${request_id}], ${description}`)
+  const loopWrite = /^mcp__(.*_)?bgos__loop_(?:set|close|open)$/.test(tool_name)
+  log(`Permission request: ${tool_name} [${request_id}], ${loopWrite ? 'loop change' : description}`)
 
   // An email_send the tool itself would refuse (a secret in it, an address that
   // is not plain letters, a key it does not take) never reaches the owner's
   // card, which would carry it into a chat row and a push: denied here, before
   // the floor, and the line says why without repeating it.
   const emailRefusal = emailSendPreflight(tool_name, input_preview, [AUTH.mode === 'pairing' ? AUTH.pairingToken : AUTH.apiKey], outboundFileCtx())
-  if (emailRefusal) {
+  const refusal = emailRefusal ?? (loopWrite ? loopPreviewRefusal(input_preview, Object.values(authHeaders(AUTH))) : null)
+  if (refusal) {
     // Take (delete) the hook's record for this call too, so it can never pair
     // with a later request and lend that card this email's start.
     takeOwnFloorRecord(tool_name, input_preview)
-    log(`Permission request ${tool_name} [${request_id}] denied before any card: ${emailRefusal}`)
+    log(`Permission request ${tool_name} [${request_id}] denied before any card: ${refusal}`)
     return mcp
       .notification({
         method: 'notifications/claude/channel/permission',
         params: { request_id, behavior: 'deny' },
       })
       .catch((err) => {
-        log(`Failed to send the email_send refusal verdict: ${err}`)
+        log(`Failed to send the refusal verdict: ${err}`)
       })
   }
 
@@ -4590,7 +4696,7 @@ function relayPermissionToOwner(
     })
     return
   }
-  // THE EMAIL THE OWNER'S TAP APPROVES (server approval, Data 2026-10-13): a
+  // THE EMAIL THE OWNER'S TAP APPROVES (server approval, 2026-10-13): a
   // held email_send card names it (approvalMeta.email_send), the server's
   // approval is issued for exactly that, and an email the tool would refuse
   // (a secret the CLI redacted out of the preview) reaches no card at all.
@@ -4620,7 +4726,7 @@ function relayPermissionToOwner(
   // and the agent is told so (lib/agent-email-tools.ts). Known by the exact
   // body, or, with no hook record, by a preview already over the limit (a
   // preview, without the CLI's cut line, is never longer than its body).
-  // DATA, 2026-10-14 06:43Z: the same for EVERY held email_send with no
+  // 2026-10-14: the same for EVERY held email_send with no
   // floor hook record that pairs with it, short or long. Its card could carry
   // no exact body, so it could only ever be denied: noise. The server keeps
   // the email as a draft, whose card shows the whole text and is where the
@@ -4677,7 +4783,7 @@ function relayPermissionToOwner(
       })
     : pickPermissionChat(monitoredChatIds, [hookRailRefusedChats, a2aRouteRefusedChats, permissionCardRefusedChats], chatOwnership)
   if (emailCard && !chatId) {
-    // DATA, 2026-10-15 (the 0.69.0 review, finding 4), fail closed: no main
+    // 2026-10-15, fail closed: no main
     // chat of the owner can take this card, so it is posted NOWHERE. Never
     // the default pick: that can be a group, and the card carries the whole
     // email. The call is refused, and the agent told why
@@ -5142,7 +5248,7 @@ function postFloorCheck(
 }
 
 /**
- * ALWAYS ASK STOPS A SEND (Data, 2026-10-13), the daemon's half. The normal
+ * ALWAYS ASK STOPS A SEND (2026-10-13), the daemon's half. The normal
  * path holds an email_send for the owner before the tool ever runs: the floor
  * hook asks, the relay's floor check holds it, the owner taps Allow on the
  * card (lib/email-send-approval.ts). But the floor hook fails open, so an
@@ -5155,7 +5261,7 @@ function postFloorCheck(
 async function emailSendApproval(args: unknown): Promise<string | null | EmailSendGo> {
   const grant = emailSendApprovals.claim(args)
   if (grant?.noOwnerChat) {
-    // Data, 2026-10-15: no main chat of the owner could take its card, so no
+    // 2026-10-15: no main chat of the owner could take its card, so no
     // card was posted anywhere; the call is refused here and nothing is sent.
     log(`email_send: refused, no main chat of the owner could take its card [${grant.requestId ?? '?'}]`)
     return EMAIL_SEND_NO_OWNER_CHAT
@@ -7188,6 +7294,8 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     // make_assigned_image, listed only while its switch is on (empty otherwise).
     ...VAULT_KEY_TOOLS_LISTED,
     ...APPS_TOOL_DECLS,
+    ...LOOP_TOOL_DECLS,
+    ...WATCH_TOOL_DECLS,
     // Task Threads (lib/agent-tasks.ts): prepare one task for the owner, and update it. Owner turns only, and listed
     // only when the server said it has tasks (empty otherwise).
     ...taskToolsListed,
@@ -7341,6 +7449,7 @@ function taskToolDeps(turn: { actingUserId: string; turnId: string; cliTurn?: st
     turnId: turn.cliTurn ?? turn.turnId,
     refusals,
     stillRuns: () => lockHeld && !daemonStopping && stillRuns(),
+    selfStarted: serverTasks.selfStarted(),
     apiBase: API_BASE,
     authHeaders: { ...authHeaders(AUTH), ...turn.headers },
     timeoutMs: HTTP_TIMEOUT_MS,
@@ -7408,24 +7517,30 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       isError: true,
     })
   }
-  // make_assigned_image follows its assignment in both modes: no private turn, card or tap per use, and it works
-  // while the owner is away. Who it acts for is frozen here, before any awaited work: the owner for an owner or
-  // idle turn; nobody for a turn a shared person or a peer agent reached, which the tool refuses before anything
-  // is read or sent.
+  // make_assigned_image follows its assignment in both modes: no card or tap per use. Who it acts for is frozen here,
+  // before any awaited work: the owner only for a verified owner turn nobody else reached, or between turns while a goal
+  // set in such a turn goes on (ownerOnlyTurn); nobody for anything else, which the tool refuses before anything is
+  // read or sent.
   let assignedImageTurn: ReturnType<typeof admitAssignedImageTurn> | null = null
   if (req.params.name === MAKE_ASSIGNED_IMAGE && assignedImageTool) {
+    // The goal may have been replaced in the terminal a moment ago: the transcript is read before this call goes on.
+    void pollGoalStatus()
     assignedImageTurn = admitAssignedImageTurn({
       lockHeld,
-      admit: () => turnAwarePrivateTurn({ tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID }),
+      admit: () => ownerOnlyTurn({ tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID, toolName: MAKE_ASSIGNED_IMAGE }),
       peer: () => (privateTurns as { peerTurn?: () => unknown }).peerTurn?.() ?? null,
     })
   }
+  // Decide who started this schedule before any awaited work can change the turn.
+  const ownerSchedule = req.params.name === 'schedule' && VAULT_KEY_USE_ON && lockHeld &&
+    isOwnerOnlyTurn({ tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID, toolName: MAKE_ASSIGNED_IMAGE })
   // Freeze private authority at request admission, before any awaited work.
+  let ownerWatch = false
   let privateCall: ReturnType<typeof requirePrivateTurn> | null = null
   const replyChat = req.params.name === 'reply' ? req.params.arguments?.chat_id : null
   const replyAuth = replyChat ? resolveAuthorizedChat(String(replyChat)) : null
   const replyMeeting = replyAuth?.ok ? meetingIdByChatId.get(replyAuth.chatId) : undefined
-  if (req.params.name.startsWith('boards_') || req.params.name.startsWith('artifact_') || req.params.name.startsWith('vault_') || req.params.name.startsWith('apps_') || ['schedule', 'list_schedules', 'cancel_schedule', 'prepare_task', 'update_task'].includes(req.params.name)) {
+  if (req.params.name.startsWith('boards_') || req.params.name.startsWith('artifact_') || req.params.name.startsWith('vault_') || req.params.name.startsWith('apps_') || ['schedule', 'list_schedules', 'cancel_schedule', 'loops_due', 'loop_set', 'loop_close', 'loop_open', 'watch_service', 'trigger_event_read', 'prepare_task', 'update_task'].includes(req.params.name)) {
     try {
       if (!lockHeld) throw new Error('This private action did not start because this daemon does not hold the active agent connection.')
       // A boards call in a granted scheduled run carries its grant, and is admitted on it alone after another
@@ -7433,7 +7548,10 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       // The tool's name rides along: a consult on a call the agent placed runs lookups only (2026-12-14).
       privateCall = req.params.name.startsWith('boards_')
         ? requireBoardsTurn({ requirePrivateTurn, tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID, runs: scheduleGrantRuns, toolName: req.params.name })
-        : requirePrivateTurn(privateTurns, PRIVATE_MARKER_PATHS, USER_ID, req.params.name)
+        : requirePrivateTurn(privateTurns, PRIVATE_MARKER_PATHS, USER_ID, req.params.name, req.params.arguments?.loop)
+      if (req.params.name === 'watch_service' && req.params.arguments?.action !== 'list') {
+        ownerWatch = isOwnerOnlyTurn({ tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID, toolName: req.params.name })
+      }
     }
     catch (err) {
       // A refused call on a PEER agent's turn is counted (ids and the tool's name only, no content), so the
@@ -7466,7 +7584,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       }
     } catch (err) {
       // The refusal names who made the turn not the owner's, and through which delivery, when the tracker knows
-      // (turnAwarePrivateTurn's `attribution`, Kc 15 Dec 2026): to the model and in the log line alike.
+      // (turnAwarePrivateTurn's `attribution`, 15 Dec 2026): to the model and in the log line alike.
       const attribution = typeof (err as { attribution?: unknown }).attribution === 'string' ? ` ${(err as { attribution: string }).attribution}` : ''
       const refusal = `${String((err as Error).message)}${attribution}`
       try { log(`private turn: refused ${req.params.name}: ${refusal}`) } catch { /* A diagnostic line never changes the refusal. */ }
@@ -7511,8 +7629,23 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
   return trackMessageOperation(async () => {
   const rawArgs = req.params.arguments as Record<string, unknown>
 
-  if (req.params.name === MAKE_ASSIGNED_IMAGE && assignedImageTool) {
-    return assignedImageTool.call(rawArgs, assignedImageTurn!)
+  // While the switch is off the tool is not listed, but a call by name gets a plain key_use_off refusal.
+  if (req.params.name === MAKE_ASSIGNED_IMAGE) {
+    return assignedImageTool ? assignedImageTool.call(rawArgs, assignedImageTurn!) : assignedImageSwitchedOff()
+  }
+
+  if (req.params.name === 'watch_service' || req.params.name === 'trigger_event_read') {
+    return handleWatchTool(req.params.name, rawArgs ?? {}, {
+      assistantId: ASSISTANT_ID,
+      ownerId: USER_ID,
+      actingUserId: privateCall!.actingUserId,
+      mixedTurn: privateCall!.mixedTurn,
+      ownerOnly: ownerWatch,
+      apiBase: API_BASE,
+      pairingToken: AUTH.mode === 'pairing' ? AUTH.pairingToken : '',
+      stateDir: pathDirname(CURSOR_FILE_PATH),
+      call: bgosCall,
+    })
   }
 
   if (req.params.name === 'prepare_task' || req.params.name === 'update_task') {
@@ -7528,11 +7661,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       actingUserId: privateCall!.actingUserId,
       apiBase: API_BASE,
       authHeaders: authHeaders(AUTH),
-      signingKey: async () => {
-        const dir = agentStateDir(homedir(), ASSISTANT_ID)
-        const record = dir && await readHostRecord(vaultHostDir(dir))
-        return String(record?.assistantId) === ASSISTANT_ID ? record.signingSecret : undefined
-      },
+      signingKey: () => agentSigningSecret(homedir(), ASSISTANT_ID),
       call: bgosCall,
     })
   }
@@ -7585,7 +7714,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
 
   switch (req.params.name) {
     case 'bgos_capabilities': {
-      // Never the whole guide in one result (kit check 2026-11-25, finding 1):
+      // Never the whole guide in one result (2026-11-25):
       // about 208,000 characters, which Claude Code refused and saved to a file
       // the model never read. The core rules and a topic index, or one topic,
       // each under GUIDE_ANSWER_MAX_BYTES (lib/capability-guide.ts).
@@ -7853,7 +7982,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         // and the chips are moot. An unrelated send leaves it live: the agent
         // is the chatty one (progress updates while the user is away), and
         // "any send supersedes" would have emptied the window in minutes
-        // (Ares, reviewing #129).
+        // (#129).
         if (options.length > 0 && typeof msgId === 'number') {
           postedButtons.note(msgId, options, safeText)
           notePostedButtonCard(String(resolvedChatId), msgId)
@@ -8229,7 +8358,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
     }
 
     case 'react': {
-      return handleReactTool(rawArgs, { authMode: AUTH.mode, assistantId: ASSISTANT_ID, post: bgosPost })
+      return handleReactTool(rawArgs, { authMode: AUTH.mode, assistantId: ASSISTANT_ID, post: bgosPost, answered: reactionAnswered })
     }
 
     case 'edit_message': {
@@ -8491,8 +8620,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         // hold is on disk with its deadline, so another daemon of this
         // assistant holds off too, and lets go if this process dies waiting.
         // It outlasts the last read, which may start at the deadline and take
-        // up to HTTP_TIMEOUT_MS (fourth fresh review of Data's recheck of
-        // #282, Minor 1).
+        // up to HTTP_TIMEOUT_MS (#282).
         const deadline = Date.now() + waitSeconds * 1000
         askTracker.hold(askKey, deadline + HTTP_TIMEOUT_MS + ASK_HOLD_MARGIN_MS)
         // Needs you, for as long as the owner has not answered (session
@@ -8544,7 +8672,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
           // Held again on disk (no await since the release above) until this
           // retire ends: the connected daemon retires an unheld card of a live
           // asker after ASK_LEASE_MS, and a slow retire here must not race it
-          // (second fresh review of Data's recheck of #282, Minor 3). The
+          // (#282). The
           // deadline frees it should this process die retiring it.
           askTracker.hold(askKey, Date.now() + askPassiveRetireHoldMs(ask.questions.length))
           askTracker.beginWithdraw(askKey)
@@ -9221,6 +9349,20 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       }
     }
 
+    case 'loops_due':
+    case 'loop_set':
+    case 'loop_close':
+    case 'loop_open': {
+      return handleLoopTool(req.params.name, rawArgs ?? {}, {
+        assistantId: ASSISTANT_ID,
+        apiBase: API_BASE,
+        timeoutMs: HTTP_TIMEOUT_MS,
+        authHeaders: authHeaders(AUTH),
+        headers: privateCall!.headers,
+        call: bgosCall,
+      })
+    }
+
     case 'schedule': {
       const chatIdArg = (rawArgs.chat_id as string | undefined) || privateCall!.chatId
 
@@ -9269,6 +9411,11 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
           }
         }
         const result = sent.result
+        if (ownerSchedule && built.body.kind === 'wake' && !await ownerWakes.record(
+          (result as { id?: unknown } | null)?.id, built.body.topic, built.body.instruction,
+        )) {
+          log('schedule: could not verify this wake for saved key use')
+        }
         const mode = built.body.recurrence
           ? `recurrence freq=${built.body.recurrence.freq}`
           : built.body.everyHours != null
@@ -10394,7 +10541,7 @@ let daemonStopping = false
 /**
  * When this daemon last took the connection (lockHeld or channelArmed turned
  * on): a retire counts how long a card has been seen aside from no earlier
- * than this (second fresh review of Data's recheck of #282, Minor 2).
+ * than this (#282).
  */
 let connectedSince = 0
 // Frame kinds already reported as ignored during the CURRENT stand-down.
@@ -10528,8 +10675,8 @@ const chatsPolledSinceBoot = new Set<string>()
 // the rows missed since. A read that started before the reconnect does not count
 // either, however late it finishes: it may never have seen those rows. This used
 // to rest on chatsPolledSinceBoot alone, so after a deploy the first live message
-// moved the cursor over every row of the outage: 0 of 7 reached the agent (the D04
-// report, PL2). The epoch moves on every connect, the boot's first one included.
+// moved the cursor over every row of the outage: 0 of 7 reached the
+// agent. The epoch moves on every connect, the boot's first one included.
 let socketEpoch = 0
 const chatReadAtEpoch = new Map<string, number>()
 
@@ -10693,10 +10840,13 @@ interface PendingInbound {
   firstTs: number
   reminded: boolean
   // The message was the owner's own (its lane's privateActor): only then is its reminder marked owner_inbound, the
-  // one reminder the private turn tracker carries through an owner's turn (Data's review of #261, M1).
+  // one reminder the private turn tracker carries through an owner's turn (#261).
   ownerInbound: boolean
   // A liveness probe went out for THIS message: the ladder asks once per pending message (deafSessionAction).
   probed: boolean
+  // The messages of this chat that wait for an answer, the newest one included, each id once: a reaction answers only
+  // the message it is on, so it ends the reminder only when that message is the only one waiting (reactionAnswered).
+  waitingIds?: number[]
   // Set when a voice reply to this message timed out (the reply tool): the reminder clock runs from here, so a lost
   // reply is reminded again. `ts` stays the arrival time, which the reminder words and the status read.
   remindFromTs?: number
@@ -10792,7 +10942,7 @@ const CLOSED_PEER_CHATS_MAX = 500
 // lands in it.
 const peerReplyRefusedChats = createRefusedChats()
 // 4 minutes: agents legitimately run long (some tasks work up to ~10 min), so a
-// 2-minute nudge fired too early on work still in progress. KC 2026-08-15: push
+// 2-minute nudge fired too early on work still in progress. 2026-08-15: push
 // the reply-overdue window to 4 min so the reminder only fires on genuine silence.
 const REPLY_OVERDUE_MS = 240_000
 
@@ -10876,7 +11026,7 @@ function recordInbound(
   // before this inbound, or a re-delivery after the close).
   if (closedPeerChats.has(chatId)) return
   // A scheduler / system wake card owes no reply: its own body routinely ends
-  // by asking for silence ("tell KC only if blocked"), so arming a tracker
+  // by asking for silence ("tell me only if blocked"), so arming a tracker
   // means nudging the agent four minutes later to answer a notification that
   // just told it not to. An hourly cron would produce 24 false nudges a day.
   // See inboundOwesReply in lib/channel-liveness.ts.
@@ -10895,14 +11045,36 @@ function recordInbound(
     return
   }
   const existing = pendingInbounds.get(chatId)
-  if (existing && existing.messageId >= messageId) return
+  const waitingIds = existing?.waitingIds ?? (existing ? [existing.messageId] : [])
+  if (existing && existing.messageId >= messageId) {
+    // An older message that owes a reply, learnt of after a newer one (it came late, or an answered message was
+    // edited into a new ask), waits too; the reminder stays the newest message's.
+    if (!waitingIds.includes(messageId)) existing.waitingIds = [...waitingIds, messageId]
+    return
+  }
   const ownerInbound = typeof actingUserId === 'string' && actingUserId !== '' && actingUserId === USER_ID
-  pendingInbounds.set(chatId, { messageId, ts: Date.now(), firstTs: existing?.firstTs ?? Date.now(), reminded: false, ownerInbound, probed: false })
+  pendingInbounds.set(chatId, { messageId, ts: Date.now(), firstTs: existing?.firstTs ?? Date.now(), reminded: false, ownerInbound, probed: false, waitingIds: [...waitingIds, messageId] })
 }
 
 function clearInbound(chatId: string | undefined): void {
   if (!chatId) return
   pendingInbounds.delete(chatId)
+}
+
+/** A reaction answers the message it is on, so the one still waiting for a reply there waits no longer. A newer
+ *  message in the same chat is not answered by a reaction to an older one, nor an older
+ *  one still waiting by a reaction to the newest. Only in the owner's own chat (core rule 1):
+ *  a peer never hears an agent's reaction, and a group, a meeting or a shared person's chat still owes the words. The
+ *  owner's own chat is a main chat of this agent from the inbox list, the same on every transport, and not one known
+ *  to be somebody else's; who sent the message is not asked, since a transport can leave the sender out. */
+function reactionAnswered(messageId: number): void {
+  for (const [chatId, pending] of pendingInbounds) {
+    if (pending.messageId !== messageId) continue
+    // An older message still waits for its answer (work asked for, then "thanks"): the reaction is not its answer.
+    if ((pending.waitingIds ?? [pending.messageId]).some((id) => id !== messageId)) continue
+    if (!mainChatIds.includes(chatId) || chatOwnership.isOthers(chatId)) continue
+    clearInbound(chatId)
+  }
 }
 
 // Agent rows that landed in a chat as NEW messages (a stream message_new, or a row past the poll's cursor), per chat,
@@ -11213,7 +11385,9 @@ function checkReplyOverdue(): void {
     p.reminded = true
     const ageSec = Math.round((now - p.ts) / 1000)
     log(`reply-overdue fired for chat ${chatId} message ${p.messageId} (${ageSec}s)`)
-    void trackMessageOperation(() => channelNotify(() => ({
+    // Built when it goes out: one held while the owner's turn ran is dropped if a reply or a reaction answered the
+    // message meanwhile, or a newer message took its place.
+    void trackMessageOperation(() => channelNotify(() => pendingInbounds.get(chatId)?.messageId !== p.messageId ? null : ({
         content:
           `[reply-overdue] Message in chat_id=${chatId} (message_id=${p.messageId}) ` +
           `arrived ${ageSec}s ago and ` +
@@ -11271,7 +11445,7 @@ const replyCardNudges = new ReplyCardNudges()
 /**
  * The buttons and text of the button cards this daemon life posted (the reply tool's, the plan card's), so the owner's
  * stream tap opens a private turn only on a card as posted: a card rewritten after it was posted opens none
- * (ownerTapOpens, the re-verify of Data's review of #261).
+ * (ownerTapOpens, #261).
  */
 const postedButtons = createPostedButtons()
 
@@ -11367,7 +11541,7 @@ function clearPlanStatusLine(): void {
  * Is this tap on a plan card from somebody OTHER than the person the plan was
  * proposed to? True means refuse it, and the one log line is written here.
  *
- * Data's blocker on #150: applyPlanAnswer used to take no clicker id at all,
+ * Before #150, applyPlanAnswer used to take no clicker id at all,
  * while the permission intake beside it always passed clickerUserId, so on a
  * SHARED assistant anyone who could see the chat could tap Go ahead on a plan
  * proposed to someone else and the agent went to work as if its owner had
@@ -11880,6 +12054,8 @@ function teachSessionIdle(): boolean {
 // recovery re-offers as backlog after a restart reaches the agent as text but opens no second turn. A person's own
 // message the same way, as owner:<message id>.
 const privateFires = createFireLedger({ path: privateFiresPath(FLOOR_STATE_ROOT, ASSISTANT_ID) })
+// Replace this local check with the server's account of who started a wake when it becomes available.
+const ownerWakes = createOwnerWakes({ root: FLOOR_STATE_ROOT, assistantId: ASSISTANT_ID, machineId: () => ensureMachineId({ home: homedir() }) })
 const PRIVATE_MARKER_PATHS = FLOOR_KEYS.map((key) => privateMarkerPath(FLOOR_STATE_ROOT, key))
 // The lives before this one, read before this process publishes: whether the claude may still hold what one of them
 // pushed (privateLifeInherits). Read again each time this process takes the lock (privateLockGained), since another
@@ -11895,7 +12071,7 @@ function privateClaudeStartMs(): number | null {
   }
   return privateClaudeStart.ms
 }
-const privateTurns = createPrivateTurnTracker({ ownerUserId: USER_ID, markerPaths: PRIVATE_MARKER_PATHS, fires: privateFires, onBasisChange: publishBrowserPrivateTurn, onRevoke: (info) => { log(privateRevokeLine(info)); publishBrowserPrivateTurn(); quietTurns.recheck() }, onRepeat: (repeat) => log(privateRepeatLine(repeat)), onReplay: (replay) => log(privateReplayLine(replay)), onUnrecorded: (info) => log(privateUnrecordedLine(info)), onEnded: (info) => log(privateEndedLine(info)), voiceCardsUntrusted: () => serverQuiet.on(), inheritsTurn: () => privateLifeInherits(privatePriorLifeSeen, privateClaudeStartMs()) })
+const privateTurns = createPrivateTurnTracker({ ownerUserId: USER_ID, markerPaths: PRIVATE_MARKER_PATHS, fires: privateFires, onBasisChange: publishBrowserPrivateTurn, onRevoke: (info) => { log(privateRevokeLine(info)); publishBrowserPrivateTurn(); quietTurns.recheck() }, onRepeat: (repeat) => log(privateRepeatLine(repeat)), onReplay: (replay) => log(privateReplayLine(replay)), onUnrecorded: (info) => log(privateUnrecordedLine(info)), onEnded: (info) => log(privateEndedLine(info)), voiceCardsUntrusted: () => serverQuiet.on(), inheritsTurn: () => privateLifeInherits(privatePriorLifeSeen, privateClaudeStartMs()), isOwnerWake: ownerWakes.has })
 // A trusted turn is quiet (lib/quiet-turn.mjs, 2026-11-11): while the owner's own turn is bound in the tracker above (a
 // stamped voice ask, the owner's typed message, the owner's scheduled wake), every other channel card waits in the
 // notification chain below, five minutes at most, so nobody else's words reach that turn and end its trust. It reads
@@ -12023,8 +12199,8 @@ mcp.notification = holdChannelCardsDuringQuietTurn(quietTurns, mcp.notification.
 }) as typeof mcp.notification
 // OUTERMOST, so the private turn record above runs when a held card really
 // goes out: the model and effort control's lock over every card that can open
-// a turn (lib/model-effort-control.ts holdChannelCardsWhileBusy, round 3 review
-// M2). A channel card waits while a change is being typed and confirmed, and
+// a turn (lib/model-effort-control.ts holdChannelCardsWhileBusy).
+// A channel card waits while a change is being typed and confirmed, and
 // is then sent unchanged.
 mcp.notification = holdChannelCardsWhileBusy(modelEffortControl, mcp.notification.bind(mcp), () => {
   lastChannelCardAtMs = Date.now()
@@ -12043,7 +12219,7 @@ function publishBrowserPrivateTurn(): void {
   if (!lockHeld) return
   try {
     const turn = privateTurns.current({ markerPaths: PRIVATE_MARKER_PATHS })
-    // The hook's own marker read for a turn proves it runs in this session (QUIETTURN4, privateHook below).
+    // The hook's own marker read for a turn proves it runs in this session (privateHook below).
     privateHook.noteTurn(turn)
     publishPrivateContext({
       path: privateContextPath(FLOOR_STATE_ROOT, ASSISTANT_ID),
@@ -12058,7 +12234,7 @@ let hookTurn: TurnState = emptyTurn()
 let hookTurnLive = false
 /**
  * The live Claude session this daemon serves, as its OWN hook events name it
- * (agent-state.json `sessionId`, and the session pin, finding 7). Only the
+ * (agent-state.json `sessionId`, and the session pin). Only the
  * pairing lock holder drains hooks, and the intake admits only the session it
  * has positively bound (lib/hook-intake.ts), so this is never a neighbour's
  * session. `liveSessionSeenAtMs` is when THIS id was first seen: the pin waits
@@ -12075,7 +12251,7 @@ let lastHookEventAtMs: number | null = null
  * session's events are refused until a delivered prompt binds it, so
  * agent-state.json must not let the watcher trust turnInFlight, and the hook
  * binding the binder keeps for the old transcript proves nothing about what
- * the agent writes now (lib/agent-state.ts hookTurnSignal, delta review F2).
+ * the agent writes now (lib/agent-state.ts hookTurnSignal).
  */
 let hookEndedSessionId: string | null = null
 /**
@@ -12773,13 +12949,15 @@ function onHookPayload(payload: Record<string, unknown>, line?: SpoolLine): void
     // After the tracker's begin: a pending card's own prompt hands over to the tracker's bound turn.
     quietTurns.noteBegin(payload.prompt)
     hookTurnLive = true
+    // When this prompt began: a usage limit record after it is its refusal, and ends its turn (lib/limit-wake.ts).
+    limitWake.notePrompt(lineAt)
     // The turn's chat is decided HERE and held until Stop. The prompt carries
     // the message we delivered, so the delivery it matches names the chat; with
     // no match (a cron wake the agent started itself) the last delivery stands.
     // Either way a peer message or a meeting arriving mid turn moves nothing.
     const matched = turnChat.matchDelivered(payload.prompt)
     // One line per prompt that carried a delivery token, or that carries a delivered message without one: what
-    // the private turn decided. Without it a wake that opened no turn left nothing in the log (Vera, 2026-10-12).
+    // the private turn decided. Without it a wake that opened no turn left nothing in the log (2026-10-12).
     if (began !== 'repeat' && began !== 'replayed' && (began !== 'no-token' || matched !== null)) log(privateBeginLine(began, hookSessionId))
     turnChat.beginTurn({ chatId: matched?.chatId ?? null, now: Date.now() })
     noteMissionTurnStart(turnChat.current(Date.now())?.chatId ?? null)
@@ -13381,7 +13559,7 @@ async function readPostedButtonCard(chatId: string, messageId: number): Promise<
       { conditional: false },
     ) as ChatHistoryResponse
     // The lock may have moved while the read was in flight: from then the card
-    // is the holder's (review of #417 round 4, N1).
+    // is the holder's (#417).
     if (updateDrainMode || !lockHeld) return { ok: true, status: null }
     if (raw.messages?.length === 0) { settlePostedButtonCard(messageId); return { ok: true, status: null } }
     const row = raw.messages?.find((entry) => entry.message.id === messageId && String(entry.message.chatId) === chatId)
@@ -13394,11 +13572,11 @@ async function readPostedButtonCard(chatId: string, messageId: number): Promise<
     log(`Own button card ${messageId} answer read failed: ${err}`)
     const status = readFailureStatus(err)
     // Stood down while the read was in flight: the holder closes it and says
-    // so, never a passive session (review of #417 round 4, N1).
+    // so, never a passive session (#417).
     if (updateDrainMode || !lockHeld) return { ok: false, status }
     // Refused for good (gone, or not this daemon's to read): closed unread, so
-    // it is not read again for a week (review of #417 round 2, F2), and the
-    // agent is told once, never as an answer (round 3): a tap it can no longer
+    // it is not read again for a week (#417), and the
+    // agent is told once, never as an answer: a tap it can no longer
     // see is not silently lost.
     if ((status === 403 || status === 404 || status === 410) && postedButtonCards.get(messageId)?.settled === false) {
       settlePostedButtonCard(messageId)
@@ -13618,7 +13796,7 @@ async function pollChat(chatId: string): Promise<void> {
       ? { beforeMs: chatFirstListedAtMs.get(chatId) ?? DAEMON_START_MS, max: MAX_GROUP_HISTORY_FORWARD }
       : null
 
-    // The rest of the read (D04-1). The page above holds the NEWEST rows of the
+    // The rest of the read. The page above holds the NEWEST rows of the
     // range, so everything between them and the cursor is read now, going down,
     // and only then does anything below run: the rows go out oldest first, and a
     // page that fails lands in the catch with nothing delivered and no cursor
@@ -13708,7 +13886,7 @@ async function pollChat(chatId: string): Promise<void> {
       // capped (0.71.10): the cursor advance below moves this chat to the
       // newest row of the read, so a row the selection leaves out is never
       // read again. The old cap of 10 dropped the rest of the unanswered tail
-      // silently (Data's D04 probes: 10 of 14 forwarded in a chat that was
+      // silently (measured: 10 of 14 forwarded in a chat that was
       // empty at boot).
       // System messages (capability #14) are inbound machine traffic the
       // agent must process exactly like a user message, but a wake card
@@ -13801,7 +13979,7 @@ async function pollChat(chatId: string): Promise<void> {
       // FORWARD, not on ANSWER, so a session that could not act, because its
       // account hit a limit, because the model call failed, because it was
       // killed mid turn, left those rows below the cursor where nothing would
-      // ever look again. KC's own question to Argus on 2026-09-24 sat unanswered
+      // ever look again. An owner's question on 2026-09-24 sat unanswered
       // through a restart for exactly this reason.
       //
       // The selection is pure and lives in lib/poll-core.ts. It stops at a real
@@ -14538,7 +14716,7 @@ async function pollChat(chatId: string): Promise<void> {
       const pollActor = privateActor({ senderType: pollSenderType, senderUserId: privateSenderUserId(msg.message), agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta })
       const pollGrant = scheduleGrantOf({ senderType: pollSenderType, eventMeta: msg.message.eventMeta, actingUserId: pollActor, chatId })
       const humanHandoff = trackMessageOperation(() => deliverInbound(steerPlan, (interrupted) => humanMessageEdits.isDeleted({ chatId, messageId: msg.message.id }) ? Promise.resolve() : channelNotify(() => ({
-          content: privateTurns.deliver({ content, chatId, recoveryWithoutReply: recovery === 'interrupted', peerSourceAssistantId: pollAgentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: pollSenderType, agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta, messageId: msg.message.id, backlog: isBacklog }), fireKey: privateFireKey({ senderType: pollSenderType, eventMeta: msg.message.eventMeta, messageId: msg.message.id }), actingUserId: privateActor({ senderType: pollSenderType, senderUserId: privateSenderUserId(msg.message), agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta }) }),
+          content: privateTurns.deliver({ content, chatId, loopWake: pollSenderType === 'system' && !pollAgentOrigin ? { text, eventMeta: msg.message.eventMeta } : null, recoveryWithoutReply: recovery === 'interrupted', peerSourceAssistantId: pollAgentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: pollSenderType, agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta, messageId: msg.message.id, backlog: isBacklog }), wakeTaskId: scheduledWakeTaskId(msg.message.eventMeta), fireKey: privateFireKey({ senderType: pollSenderType, eventMeta: msg.message.eventMeta, messageId: msg.message.id }), actingUserId: privateActor({ senderType: pollSenderType, senderUserId: privateSenderUserId(msg.message), agentOrigin: pollAgentOrigin, eventMeta: msg.message.eventMeta }) }),
           meta: finalInboundMeta(
             pollChannel.meta,
             slashDelivery ? slashDelivery.meta : null,
@@ -14831,7 +15009,7 @@ const ASK_TICK_MS = 5_000
 // that it runs: the lease on its own groups (lib/ask-tracker.ts heartbeat),
 // written at most every ASK_LEASE_REFRESH_MS. Another daemon takes a group's
 // asker for ended only when its lease lapses, never from its pid alone, which
-// Windows hands to the next process at once (Data's recheck of #282). Nothing
+// Windows hands to the next process at once (#282). Nothing
 // is fetched or announced here.
 setInterval(() => heartbeatAskTracker(), ASK_TICK_MS).unref()
 
@@ -14860,7 +15038,7 @@ const ASK_HOLD_MARGIN_MS = 30_000
 /**
  * How long a passive wait's own retire holds its card: a PATCH per question
  * and a read, each bounded by HTTP_TIMEOUT_MS (raised for a slow network), and
- * the margin (third fresh review of Data's recheck of #282, Minor 4).
+ * the margin (#282).
  */
 function askPassiveRetireHoldMs(questions: number): number {
   return (questions + 1) * HTTP_TIMEOUT_MS + ASK_HOLD_MARGIN_MS
@@ -14921,7 +15099,7 @@ function announceCompleteAsks(via: string): void {
     // options this daemon posted, judged on this process's memory alone
     // (askTracker.answeredByOwner): a group THIS process posted, every answer
     // one THIS process read off a backend row. Never on pending-asks.json,
-    // which the agent's own shell can write (rvtapstream2 G1): a group adopted
+    // which the agent's own shell can write: a group adopted
     // from disk or answered by another daemon is announced, but opens no
     // owner turn. Judged now, before any later merge of the file.
     const ownerAnswered = askTracker.answeredByOwner(ask.askId, USER_ID)
@@ -15001,7 +15179,7 @@ async function reconcilePendingAsks(via: string, opts: { dueOnly?: boolean } = {
  * Whether the pairing lock file names this process, read now. lockHeld is
  * cleared only by the poll tick, which slow reads can stall while a rival
  * takes the lock, so a retire asks the file itself, as the arm gate does
- * (second fresh review of Data's recheck of #282, Minor 1).
+ * (#282).
  */
 function pairingLockNamesThisDaemon(): boolean {
   try {
@@ -15025,7 +15203,7 @@ function orphanRetireMayRun(): boolean {
  * taking answers nobody receives, and this session is told in ONE
  * ask_withdrawn event what was answered and what was withdrawn. A question
  * that could not be retired keeps the group for the next pass, and nothing is
- * said yet (Data's recheck of #282, item 1). Inside a reconcile pass, so two
+ * said yet (#282). Inside a reconcile pass, so two
  * passes never retire one card at once.
  */
 async function retireOrphanedAsks(via: string): Promise<void> {
@@ -15046,7 +15224,7 @@ async function retireOrphanedAsks(via: string): Promise<void> {
       }
       // And again after the read: the slow backend that stalls the poll tick
       // stalls this read too, and a rival may have taken the lock meanwhile
-      // (third fresh review of Data's recheck of #282, Minor 1).
+      // (#282).
       if (!orphanRetireMayRun()) return
       const open = ask.questions.filter((q) => ask.answers[String(q.messageId)] === undefined).map((q) => q.messageId)
       const done = await retireOrphanAskRows(open, `card ${ask.askId}, which no session can receive (${via})`)
@@ -15060,15 +15238,14 @@ async function retireOrphanedAsks(via: string): Promise<void> {
     for (const q of ask.questions) rememberAnnouncedClick(q.messageId)
     // Another daemon may have delivered or retired it during the PATCH (a
     // passive asker's own wait retires its card, its result carrying the
-    // answers): then there is nothing to tell here (fresh review of Data's
-    // recheck of #282, Minor 2).
+    // answers): then there is nothing to tell here
+    // (#282).
     refreshAskTracker('retire')
     // This daemon's lane verdict, fresh while it holds the connection, also
-    // decides whether the asker is told (fresh review of the follow-up, Important 2).
+    // decides whether the asker is told.
     const refused = tapRefusedHere(ask.chatId)
     // Why, for this session's event, read before the retire forgets the
-    // group, from the asker's lease (Data's gaps after #284, gap 2, and its
-    // fresh reviews, Important 1).
+    // group, from the asker's lease (after #284).
     const retiredBecause = askTracker.retiredBecause(ask)
     if (!askTracker.retire(ask.askId, { withdrawn, tellAsker: !refused })) continue
     sendAskWithdrawn(ask, withdrawn, { toAsker: false, via, retiredBecause }).catch(() => {
@@ -15083,13 +15260,13 @@ async function retireOrphanedAsks(via: string): Promise<void> {
  * the ask_withdrawn event that daemon's own session got, worded for the
  * asker. On the ask tick in every daemon, armed or passive: the asker is
  * passive by then. A group handed over to a restart is never retired, so its
- * new owner is never told (Data's gate notes on #282, item 2).
+ * new owner is never told (#282).
  */
 function tellRetiredOwnAsks(): void {
   try {
     // Marked told only once the event is out; a session whose channel is not
-    // loaded hears it on its next tool result instead (withRetiredOwnAskNotes;
-    // Data's gaps after #284, gap 1).
+    // loaded hears it on its next tool result instead (withRetiredOwnAskNotes,
+    // after #284).
     tellRetiredOwnOnTick({
       tracker: askTracker,
       channelLoaded: channelPresence().loaded,
@@ -15105,8 +15282,8 @@ function tellRetiredOwnAsks(): void {
  * Every tool result of this daemon (the dispatch of the CallTool handler): a
  * session whose channel is not loaded, the holder a channel takeover moved
  * aside, drops every channel event unseen, so the ask_withdrawn of its own
- * retired cards rides here, once (lib/ask-retired-tell.ts; Data's gaps after
- * #284, gap 1). Never throws: a tool's own result is never lost to it. A
+ * retired cards rides here, once (lib/ask-retired-tell.ts, after
+ * #284). Never throws: a tool's own result is never lost to it. A
  * subagent's call carries it too (it shares this server), and that counts as
  * told: nothing here tells the two apart.
  */
@@ -15472,6 +15649,8 @@ async function missionTurnAnswerFor(ask: { chatId?: unknown }): Promise<{ chatId
   const missions = missionTurnEntries(missionTurnState?.chats?.[chatId])
     .filter((entry) => entry.status === 'active' && freshMissionTurnEntry({ chats: { [chatId]: entry } }, chatId, Date.now()))
     .map((entry) => ({ missionId: entry.missionId, passing: openPassing(entry) }))
+  // The hook hands the model these goals' words, which no delivery number shows (ownerOnlyTurn).
+  if (missions.some((mission) => mission.passing.length > 0)) privateTurns.noteStopWords()
   return { chatId, missions, passing: [] }
 }
 
@@ -15852,24 +16031,44 @@ async function confirmGoalArmed(
   }
 }
 
+/** What was read and is not written onto its mission yet, oldest first. */
+const goalEffectsWaiting: GoalEffect[] = []
+
+/** Read whatever the transcript has appended. The private turn tracker is told at once: whose work runs now
+ *  (ownerOnlyTurn) must not wait for the server. */
+function readGoalRecords(): void {
+  const chunk = goalTail.read()
+  if (chunk === '') return
+  const records = extractGoalRecords(chunk, GOAL_FLOOR_MS)
+  if (records.length === 0) return
+  const { next, effects } = applyGoalRecords(goalLane, records)
+  goalLane = next
+  for (const effect of effects) privateTurns.noteGoalRead(effect)
+  goalEffectsWaiting.push(...effects)
+}
+
 /**
  * Read whatever the transcript has appended and act on it.
  *
- * Re entrancy guarded the way flushHookCard is, because a Stop, its beat and
- * the sweep can all land inside one another. The lane state advances before
- * the writes go out, which is deliberate: a write that fails costs one check
- * line, while re reading the same records would cost a duplicate completion.
+ * The read happens before this returns, also while an earlier poll still
+ * waits for the server (make_assigned_image asks right after it). The writes
+ * are re entrancy guarded the way flushHookCard is, because a Stop, its beat
+ * and the sweep can all land inside one another. The lane state advances
+ * before the writes go out, which is deliberate: a write that fails costs one
+ * check line, while re reading the same records would cost a duplicate
+ * completion.
  */
 async function pollGoalStatus(): Promise<void> {
+  try {
+    readGoalRecords()
+  } catch (err) {
+    log(`goal lane: poll failed: ${err}`)
+  }
   if (goalPollFlight !== null) return
   const run = (async () => {
-    const chunk = goalTail.read()
-    if (chunk === '') return
-    const records = extractGoalRecords(chunk, GOAL_FLOOR_MS)
-    if (records.length === 0) return
-    const { next, effects } = applyGoalRecords(goalLane, records)
-    goalLane = next
-    for (const effect of effects) await applyGoalEffect(effect)
+    for (let effect = goalEffectsWaiting.shift(); effect !== undefined; effect = goalEffectsWaiting.shift()) {
+      await applyGoalEffect(effect)
+    }
   })()
   goalPollFlight = run
   try {
@@ -16546,8 +16745,8 @@ async function getVoiceIdentity(
  *  without one. */
 const BOOT_IDENTITY_TIMEOUT_MS = 5_000
 /** How often a running daemon reads its name again: a rename in the app while
- *  the agent runs reaches its live conversation, once (Data's review of #281,
- *  the Medium). integrations/me answers 304 while nothing changed. */
+ *  the agent runs reaches its live conversation, once (#281).
+ *  integrations/me answers 304 while nothing changed. */
 const IDENTITY_REFRESH_MS = 5 * 60_000
 /** The name this daemon's session was last told (the boot refresh, a notice);
  *  null until the boot refresh settles. */
@@ -16555,8 +16754,8 @@ let identityToldName: string | null = null
 
 /**
  * The agent's own name, for the boot hello, and a refresh of its identity
- * file (lib/agent-identity.mjs; Kc's PC test, 2026-10-24: agent 1129 read the
- * owner's global CLAUDE.md and said "Ares here"). Pairing writes the file
+ * file (lib/agent-identity.mjs; seen 2026-10-24: an agent read the owner's
+ * global CLAUDE.md and answered with another agent's name). Pairing writes the file
  * before the first launch; this keeps it right after a rename in the app and
  * gives an agent paired before it its file. The launcher passes the file from
  * its own next start (one started before the update is old code), and the CLI
@@ -16873,14 +17072,14 @@ const groupLanes = new GroupLaneManager({
   clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
   log,
   platform: process.platform,
-  // Groups ship at Talk only: another level needs this daemon's own switch (round 5, B).
+  // Groups ship at Talk only: another level needs this daemon's own switch.
   levelsEnabled: groupLevelsEnabled(process.env),
   // TEST ONLY: a live run can show a pause in a minute (README, Group threads).
   idleOverrideMs: groupIdleOverrideMs(process.env.HOAI_GROUP_LANE_IDLE_MS),
 })
 
 /**
- * The group lanes' own folders (round 3, the boundary): OUTSIDE the home
+ * The group lanes' own folders (the boundary): OUTSIDE the home
  * folder, so a lane below Full can be refused the whole home folder and
  * still work in its own. /var/tmp/hoai-group-lanes-<uid>/<assistantId>,
  * made 0700; a top folder that is a link, not a folder, or another user's is
@@ -16902,7 +17101,7 @@ function groupLaneRoot(): string {
 }
 
 /**
- * Does the CLI sandbox really START on this host (round 4, finding 3)? Asked
+ * Does the CLI sandbox really START on this host? Asked
  * once per daemon life: CLI 2.1.319 skips a sandbox it cannot run and then
  * runs Bash unfenced, so without one With approvals groups run as Talk only.
  */
@@ -16968,7 +17167,7 @@ function routeGroupPollRow(msg: ChatMessage, backlog: GroupDelivery[] | null): b
     sessionHandle: (msg.message as { sessionHandle?: unknown }).sessionHandle,
   }
   if (backlog === null) return routeGroupDelivery([msg.message, msg], input, 'poll')
-  // A backlog row (review finding 6): gathered, never a turn of its own.
+  // A backlog row: gathered, never a turn of its own.
   const chatId = groupRouteOf([msg.message, msg], groupLanesOn())
   if (chatId === null) return false
   if (!updateDrainMode) backlog.push(readGroupDelivery([msg.message, msg], { chatId, ...input }))
@@ -16987,7 +17186,7 @@ function routeGroupStreamView(view: StreamMessageView, transport: string): boole
   return routeGroupDelivery([view.raw], { key: String(view.messageId), messageId: view.messageId, text: view.text, sessionHandle: view.sessionHandle, serverFramed: transport === 'stream' }, transport)
 }
 /**
- * The taps a poll read found (review finding 7): one stamped for a group
+ * The taps a poll read found: one stamped for a group
  * goes to that group's lane, under the stream's key, and is no longer
  * announced into the main session; it is claimed so no transport announces it.
  */
@@ -17374,6 +17573,19 @@ function updateReadinessSnapshot(): UpdateReadiness {
               pathJoin(import.meta.dir, '.git', AUTO_UPDATE_SAFETY_FILE),
             ).disabled)),
     pendingRestartVersion: daemonPendingRestartVersion(state),
+    // How long the newest build has waited here, when the update deadline lets it go, and why it waits now.
+    ...updateWaitReadiness(),
+  }
+}
+
+/** The idle update's wait for the heartbeat (lib/idle-update.mjs waitState); nothing while no build is staged. */
+function updateWaitReadiness(): Pick<UpdateReadiness, 'pendingSince' | 'deadlineAt' | 'waitReason'> {
+  try {
+    const wait = idleUpdate?.waitState() ?? null
+    if (!wait) return {}
+    return { pendingSince: wait.since, deadlineAt: wait.deadlineAt, waitReason: wait.reason }
+  } catch {
+    return {}
   }
 }
 
@@ -17439,7 +17651,7 @@ function idleUpdateHeldBad(version: string): boolean {
   return isVersionHeldBad(version, { machineDir: IDLE_UPDATE_MACHINE_DIR, fs: nodeIdleUpdateFs() })
 }
 
-// ── Published agent state (design section 7, finding 9) ─────────────────────
+// ── Published agent state (design section 7) ─────────────────────
 // ~/.bgos-plugin-state/<id>/agent-state.json: what the per-machine watcher
 // reads before it restarts this agent onto an update (lib/agent-state.ts has
 // the contract and the reasons). Published by the pairing LOCK HOLDER only, on
@@ -17447,7 +17659,7 @@ function idleUpdateHeldBad(version: string): boolean {
 // 30 s; removed by both exit paths below. Never throws.
 const AGENT_STATE_TICK_MS = 1_000
 // The ancestor walk is synchronous ps spawns (one PowerShell call on Windows,
-// code review F2: before it, a Windows daemon published claudePid null forever
+// without it a Windows daemon published claudePid null forever
 // and the watcher could never read its process tree); a found claude never
 // changes, a miss is retried every 10 minutes. A Windows probe that could not
 // be read (HOAI board row 7046de2a: on a busy PC it ran past the 5 s exec cap)
@@ -17492,7 +17704,7 @@ const claudeStamper = createClaudeStamper({
 const agentStatePendingRestart = memoizeFor(AGENT_STATE_MAX_INTERVAL_MS, Date.now, () =>
   daemonPendingRestartVersion(),
 )
-// What the transcripts say (code review F1): the hook rail is the only source
+// What the transcripts say: the hook rail is the only source
 // of turnInFlight and of liveSessionId, and a clone agent whose folder
 // registers no BGOS hooks never feeds it, so without this its file said idle,
 // with no session, through a whole Read/Edit/Task job. The binder lists the
@@ -17549,7 +17761,7 @@ const agentStatePublisher = new AgentStatePublisher({
     pendingRestartVersion: agentStatePendingRestart(),
     // A child agent still working after its parent's Stop keeps the turn
     // "in flight" (the intake's own isTurnLive rule): restarting then would
-    // kill that child mid job, which finding 9 forbids.
+    // kill that child mid job, which the design forbids.
     turnInFlight: hookTurnLive || hookTurn.carried.size > 0,
     // Whether turnInFlight means anything: 'hooks' while the rail follows a
     // live session of this daemon's own (the intake admits nothing else, and
@@ -17558,7 +17770,7 @@ const agentStatePublisher = new AgentStatePublisher({
     // after the bound session's SessionEnd until another event is admitted.
     turnSignal: hookTurnSignal({ lastEventAtMs: lastHookEventAtMs, endedSessionId: hookEndedSessionId }),
     pendingMessages: pendingInbounds.size,
-    // The delivery a frozen claude never recorded: the watcher's check up reads it (helperwedge finding 3).
+    // The delivery a frozen claude never recorded: the watcher's check up reads it.
     ownerWaitingSinceMs: oldestOwnerWaitMs(pendingInbounds.values()),
     pendingPermissions: pendingPermissions.size,
     activeOperations: messageActivity.activeOperations,
@@ -17572,10 +17784,14 @@ const agentStatePublisher = new AgentStatePublisher({
     // binding chain proved (a reply marker, the CLI assigned id) does. A
     // session whose SessionEnd was consumed is not live, and is not named.
     sessionId: (hookEndedSessionId === null ? liveSessionId : null) ?? agentTranscript().sessionId,
+    // The watcher's update deadline (lib/update-deadline.mjs) never restarts an agent with updates off, or with a
+    // question of its own still open: the same readers this daemon's idle update uses.
+    autoUpdateEnabled: autoUpdateEnabledNow(),
+    openAsks: idleOpenAsks(Date.now()),
   }),
 })
 
-// ── Session pin (finding 7, design section 4) ───────────────────────────────
+// ── Session pin (design section 4) ───────────────────────────────
 // The live session this daemon's own hooks named goes into
 // ~/.bgos-agent/<id>/session-id, the pin hoai resumes on every supervised
 // (re)launch, so an agent first started with plain `claude` keeps its
@@ -17725,7 +17941,7 @@ const PRIVATE_HOOK_AT_BOOT: PrivateHookPresence = (() => {
     return { registered: false, where: `could not look (${err})` }
   }
 })()
-// QUIETTURN4 (the two account test, 2026-11-13): the boot read above is not the last word. A clone's boot that found
+// 2026-11-13: the boot read above is not the last word. A clone's boot that found
 // no entry writes it (registerCloneHooksAtBoot) and the CLI can run it from its next prompt on, long before the
 // watcher's one restart; read once, the quiet turn hold stayed off and refusals blamed a running hook for the whole
 // daemon life. PRIVATE_HOOK.registered is read at each use and says the boot read OR the hook's own marker read for a
@@ -17990,7 +18206,7 @@ function actOnBrainFrame(frame: any, label: string): void {
   }
 }
 
-// Review rvprovider1 S2: a brain saved while this computer was away.
+// A brain saved while this computer was away.
 // claude_code_brain_changed is sent once, at save; a daemon that was not
 // connected never heard it. On every connect, and when the channel arms
 // (the first connect after a boot comes before the arm), read the saved
@@ -18025,6 +18241,44 @@ async function catchUpBrain(why: string): Promise<void> {
     actOnBrainFrame(decision.frame, 'brain caught up')
   } catch (err) {
     log(`brain catch up (${why}): not read (${String(err).slice(0, 120)})`)
+  }
+}
+
+/**
+ * After a restart at the update deadline (lib/update-deadline.mjs): the watcher or the idle update wrote down each
+ * background job the restart ended. Its agent is told once, in its first wake, which they were and where they ran,
+ * so it starts the ones it still needs again. Only the pairing lock holder tells, and the record is spent once the
+ * card is sent; one that is not this agent's, malformed or too old is spent unsaid.
+ */
+let stoppedJobsTold = false
+function tellStoppedJobs(): void {
+  try {
+    if (stoppedJobsTold || !lockHeld) return
+    const dir = agentStateDir(homedir(), ASSISTANT_ID)
+    if (!dir) return
+    const path = pathJoin(dir, STOPPED_JOBS_FILE_NAME)
+    const raw = readTextOrNull(path)
+    if (raw === null) return
+    stoppedJobsTold = true
+    const spend = () => {
+      try {
+        rmSync(path, { force: true })
+      } catch {
+        // A record left behind is read again by the next daemon: told twice, never lost.
+      }
+    }
+    const record = parseStoppedJobs(raw, { assistantId: String(ASSISTANT_ID), now: Date.now() })
+    const content = record ? stoppedJobsNotice(record) : null
+    if (!record || !content) {
+      spend()
+      return
+    }
+    log(`update deadline: the restart stopped ${record.jobs.length} background job${record.jobs.length === 1 ? '' : 's'}; telling the agent which`)
+    void channelNotify(() => ({ content, meta: { event_type: 'jobs_stopped', ts: new Date().toISOString() } }))
+      .then(spend)
+      .catch((err) => log(`update deadline: the stopped jobs notice was not delivered: ${err}`))
+  } catch (err) {
+    log(`update deadline: the stopped jobs record was not read: ${String(err).slice(0, 120)}`)
   }
 }
 
@@ -18906,7 +19160,7 @@ async function forwardStreamInbound(
       const streamGrant = scheduleGrantOf({ senderType: isSystem ? 'system' : view.senderKind, eventMeta: view.eventMetaRaw, actingUserId: streamActor, chatId })
       const humanHandoff = trackMessageOperation(() =>
         deliverInbound(steerPlan, (interrupted) => humanMessageEdits.isDeleted(view) ? Promise.resolve() : channelNotify(() => ({
-            content: privateTurns.deliver({ content, chatId, peerSourceAssistantId: view.agentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: isSystem && !streamIsEmail ? 'system' : view.senderKind, agentOrigin: view.agentOrigin, eventMeta: view.eventMetaRaw, messageId: view.messageId, backlog: sentBeforeStart(view.sentDate, DAEMON_START_MS) }), fireKey: privateFireKey({ senderType: isSystem ? 'system' : view.senderKind, eventMeta: view.eventMetaRaw, messageId: view.messageId }), actingUserId: privateActor({ senderType: isSystem ? 'system' : view.senderKind, senderUserId: privateSenderUserId(view.raw), agentOrigin: view.agentOrigin, eventMeta: view.eventMetaRaw }) }),
+            content: privateTurns.deliver({ content, chatId, loopWake: isSystem && !streamIsEmail && !view.agentOrigin && !view.roomAgent ? { text: view.text, eventMeta: view.eventMetaRaw } : null, peerSourceAssistantId: view.agentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: isSystem && !streamIsEmail ? 'system' : view.senderKind, agentOrigin: view.agentOrigin, eventMeta: view.eventMetaRaw, messageId: view.messageId, backlog: sentBeforeStart(view.sentDate, DAEMON_START_MS) }), wakeTaskId: scheduledWakeTaskId(view.eventMetaRaw), fireKey: privateFireKey({ senderType: isSystem ? 'system' : view.senderKind, eventMeta: view.eventMetaRaw, messageId: view.messageId }), actingUserId: privateActor({ senderType: isSystem ? 'system' : view.senderKind, senderUserId: privateSenderUserId(view.raw), agentOrigin: view.agentOrigin, eventMeta: view.eventMetaRaw }) }),
             meta: finalInboundMeta(
               streamChannel.meta,
               slashDelivery ? slashDelivery.meta : null,
@@ -18973,7 +19227,7 @@ const roomAgentSettler = createRoomAgentSettler<StreamMessageView & { inboundTra
  * baseline keeps selectClickTransitions silent forever after.
  *
  * A tap on a card this daemon posted and noted is judged on the card's own
- * row, never on this payload (review rvtapstream3, H1): see the hand off
+ * row, never on this payload: see the hand off
  * below. `rowUnread` is true only when that row read failed and the tap comes
  * back here to be announced from the stream, never as a private turn.
  */
@@ -19072,7 +19326,7 @@ function applyStreamButtonsAnswered(update: StreamUpdate, rowUnread = false): vo
     )
     return
   }
-  // H1 (review rvtapstream3): the backend's buttons_answered payload is
+  // The backend's buttons_answered payload is
   // { answeredAt, humanPrincipal, answerPayload }, with no card text and no
   // envelope, so it cannot show the card is still as this daemon posted it,
   // and every real tap the stream claimed first opened no private turn. A tap
@@ -19792,7 +20046,7 @@ async function drainLaneEventsOnce(): Promise<void> {
       },
       notify: async (chatId, sentence) => {
         // A lane's notice belongs in that person's chat, never the owner's
-        // own (security review finding 7, defence in depth).
+        // own (defence in depth).
         if (chatOwnership.isOwners(String(chatId))) {
           log(`person lanes: notice for chat ${chatId} refused: it is the owner's own chat`)
           return
@@ -19896,14 +20150,14 @@ function connectWebsocket(): void {
     log(`WS connected (id=${realtimeSocket?.id}), polling will throttle`)
     const handshakeAgent = formatHandshakeAgent(AUTH)
     if (handshakeAgent) log(handshakeAgent)
-    // The quiet turn's server switch changes only with a backend restart, which this connect follows (review F3).
+    // The quiet turn's server switch changes only with a backend restart, which this connect follows.
     refreshServerQuietTurn()
     // From here every chat is behind this connection until a read says otherwise.
     socketEpoch++
     // Threads phase 1: a turn the person sent while this daemon was away is
     // run now (also when the channel arms, for the first connect after boot).
     reconcilePendingThreads('ws connect')
-    // A brain saved while this daemon was away applies now (review rvprovider1 S2).
+    // A brain saved while this daemon was away applies now.
     void catchUpBrain('ws connect')
     // Pending ask groups are read again on every connect: an answer given
     // while this daemon was down or disconnected is due now, and a stream
@@ -20448,7 +20702,7 @@ function connectWebsocket(): void {
       // discoverChats had just added, from 0 straight over every row no read
       // had returned yet; the next read then took the delta branch and could
       // only re-offer 10 of them through restart recovery, or none once the
-      // agent had answered (Data's D04 probes, 9 of 14). The bump was there to
+      // agent had answered (measured: 9 of 14). The bump was there to
       // stop the first poll handing this very message over again; the
       // forwarded-id dedupe in pollChat does that now, for every kind of row.
       //
@@ -20461,7 +20715,7 @@ function connectWebsocket(): void {
       // list is the socket's alone until discoverChats lists it. Driven end to
       // end in test/first-read-cursor-zero.e2e.test.ts.
       //
-      // A completed boot poll is not enough either (D04-1): the read must have
+      // A completed boot poll is not enough either: the read must have
       // started on this connection of the socket, see chatBehindSocket. Most frames
       // that are not safe never get here: holdLiveFrame keeps them until the read.
       // Driven end to end in test/catch-up-after-deploy.e2e.test.ts.
@@ -20580,8 +20834,8 @@ function connectWebsocket(): void {
         chatId,
         messageId: Number(messageId),
         kind: wsIsEmail ? 'email' : wsSenderType === 'agent' || wsRoomAgent ? 'peer' : wsSenderType === 'system' ? 'system' : 'user',
-        // The delivered text (see the poll site): the binding proof reads it.
-        text,
+        // The session proves delivery against the same text the card shows.
+        text: wsSenderType === 'system' ? redactLoopGrants(text) : text,
         now: Date.now(),
       })
       // A meeting turn's inbound twin carries the server's own verdict on
@@ -20741,7 +20995,7 @@ function connectWebsocket(): void {
       const wsActor = privateActor({ senderType: wsSenderType, senderUserId: privateSenderUserId(payload), agentOrigin: wsAgentOrigin, eventMeta: payload?.eventMeta ?? payload?.event_meta })
       const wsGrant = scheduleGrantOf({ senderType: wsSenderType, eventMeta: payload?.eventMeta ?? payload?.event_meta, actingUserId: wsActor, chatId })
       const humanHandoff = trackMessageOperation(() => deliverInbound(steerPlan, (interrupted) => humanMessageEdits.isDeleted({ chatId, messageId }) ? Promise.resolve() : channelNotify(() => ({
-          content: privateTurns.deliver({ content, chatId, peerSourceAssistantId: wsAgentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: wsSenderType, agentOrigin: wsAgentOrigin, eventMeta: payload?.eventMeta ?? payload?.event_meta, messageId, backlog: sentBeforeStart(payload?.sentDate ?? payload?.sent_date, DAEMON_START_MS) }), fireKey: privateFireKey({ senderType: wsSenderType, eventMeta: payload?.eventMeta ?? payload?.event_meta, messageId }), actingUserId: privateActor({ senderType: wsSenderType, senderUserId: privateSenderUserId(payload), agentOrigin: wsAgentOrigin, eventMeta: payload?.eventMeta ?? payload?.event_meta }) }),
+          content: privateTurns.deliver({ content, chatId, loopWake: wsSenderType === 'system' && !wsAgentOrigin ? { text, eventMeta: payload?.eventMeta ?? payload?.event_meta } : null, peerSourceAssistantId: wsAgentOrigin?.sourceAssistantId, emailBasis: emailSendBasis({ senderType: wsSenderType, agentOrigin: wsAgentOrigin, eventMeta: payload?.eventMeta ?? payload?.event_meta, messageId, backlog: sentBeforeStart(payload?.sentDate ?? payload?.sent_date, DAEMON_START_MS) }), wakeTaskId: scheduledWakeTaskId(payload?.eventMeta ?? payload?.event_meta), fireKey: privateFireKey({ senderType: wsSenderType, eventMeta: payload?.eventMeta ?? payload?.event_meta, messageId }), actingUserId: privateActor({ senderType: wsSenderType, senderUserId: privateSenderUserId(payload), agentOrigin: wsAgentOrigin, eventMeta: payload?.eventMeta ?? payload?.event_meta }) }),
           meta: finalInboundMeta(
             wsChannel.meta,
             slashDelivery ? slashDelivery.meta : null,
@@ -20871,7 +21125,7 @@ function connectWebsocket(): void {
       // add), render it INTO the invitation notification so the joining agent
       // actually starts with the full context the room already shares. Without
       // this the history[] payload was silently dropped and the newcomer only
-      // ever saw the next single message (KC live finding: "received only ONE
+      // ever saw the next single message (seen live: "received only ONE
       // message, not the full history").
       const rawHistory = Array.isArray(payload?.history) ? payload.history : []
       let historyBlock = ''
@@ -21672,9 +21926,9 @@ async function reconcileAlwaysOn(): Promise<void> {
     // implementation behind it even if it could (the script itself dies with
     // "unsupported OS"). Before this branch existed, every reconcile cycle
     // on a Windows host with always-on configured retried a spawn that can
-    // never succeed (9,852 failures on one daemon in 2.5 days, found by
-    // Mark 2026-08-09, who also caught that a quiet latch here would hide
-    // the real state). So: stand down ONCE, and say the true thing. Since
+    // never succeed (9,852 failures on one daemon in 2.5 days, seen
+    // 2026-08-09), and a quiet latch here would hide
+    // the real state. So: stand down ONCE, and say the true thing. Since
     // mission 104 (design G7) the true thing is WHO does it instead: the
     // per-machine watcher's keep-alive sweep registers this agent's logon
     // Scheduled Task when Start with Windows is on for this computer, so
@@ -21688,7 +21942,7 @@ async function reconcileAlwaysOn(): Promise<void> {
         `Logged once.`,
     )
     // The stand-down report says so only when Start with Windows is known to
-    // be ON for this agent (Data, PR #203): sent whatever the setting, it came
+    // be ON for this agent (#203): sent whatever the setting, it came
     // from every Windows box once per boot. The switch is the row the reconcile
     // reads below (the computer's switch marks every Claude Code agent on it
     // always-on first, lib/watcher-keepalive.mjs), which this branch returns
@@ -21736,7 +21990,7 @@ async function reconcileAlwaysOn(): Promise<void> {
     // file, so before installing, ask whether a bespoke job or a live
     // keepalive already keeps this agent alive. Read only on the install row:
     // the platform query is not free and no other row needs it. Unreadable is
-    // NOT none (code review F4): it waits for the next cycle, because one
+    // NOT none: it waits for the next cycle, because one
     // failed listing used to add a second supervisor for good. Anchored on the
     // agent folder (ALWAYS_ON_WORKDIR), the same folder the install below
     // names, so a bespoke job whose WorkingDirectory is that folder is found
@@ -21849,8 +22103,8 @@ async function main(): Promise<void> {
     drainSnapshot: restartDrainSnapshot,
     setDrainMode: setUpdateDrainMode,
     exit: (code) => process.exit(code),
-    // The nightly update asks the SAME ladder the clicked one uses (KC,
-    // 2026-09-26). Before this, only a click could reach it, so a scheduled
+    // The nightly update asks the SAME ladder the clicked one uses
+    // (2026-09-26). Before this, only a click could reach it, so a scheduled
     // update installed the new version and told nobody: 20 of 59 live agents
     // were running code they had already replaced. The ladder is what keeps
     // this safe, not this line: it signals a keepalive, restarts a service
@@ -21930,18 +22184,26 @@ async function main(): Promise<void> {
   ])
   if (!settled) log('agent tasks: the server has not said in time whether it has them; this session starts without them')
   if (serverTasks.on()) {
-    taskToolsListed = TASK_TOOL_DECLS
+    taskToolsListed = taskToolDecls(serverTasks.selfStarted())
     // The SDK takes the instructions at construction only, and this process had no answer then.
     const told = mcp as unknown as { _instructions?: string }
-    told._instructions = withTaskInstructions(told._instructions ?? '')
+    told._instructions = withTaskInstructions(told._instructions ?? '', serverTasks.selfStarted())
   }
 
   const transport = new StdioServerTransport()
   // The one place a card counts as handed to the session: the write to Claude Code itself, behind every hold and gate,
   // once it resolved (lib/delivery-proof.ts). A card held, dropped on the way or failed never gets here.
   const writeToClaudeCode = transport.send.bind(transport)
-  transport.send = (...args: Parameters<typeof writeToClaudeCode>) =>
-    writeToClaudeCode(...args).then(() => {
+  transport.send = (...args: Parameters<typeof writeToClaudeCode>) => {
+    // Another tool, such as list_schedules, can return the stored wake objective.
+    // Strip handles on the way out even when no loop turn is active.
+    const message = args[0]
+    if ('result' in message && Array.isArray(message.result.content)) {
+      for (const item of message.result.content) {
+        if (typeof item?.text === 'string' && item.text.includes('loop-grant:')) item.text = redactLoopGrants(item.text)
+      }
+    }
+    return writeToClaudeCode(...args).then(() => {
       const handed = cardMessage(args[0] as { method?: string; params?: unknown })
       if (handed) deliveryProof.noteHanded(handed.chatId, handed.messageId)
       // An email card now in the session turns read for the owner. Never waited on, never throws into the send.
@@ -21949,6 +22211,7 @@ async function main(): Promise<void> {
       // And is saved as handed, so restart recovery skips it and only it (lib/handed-email-store.ts).
       noteHandedEmail(handedEmails, args[0])
     })
+  }
   await mcp.connect(transport)
   log('MCP server connected over stdio')
 
@@ -21981,7 +22244,7 @@ async function main(): Promise<void> {
   log(privateHookBootLine(PRIVATE_HOOK))
   // Every boot of a clone writes the CURRENT hook set into its workspace, whoever launched
   // it (board row f83db4b7): `hoai run` does this before each launch, and an agent started
-  // any other way (KC's Windows hoai-switch.ps1) had only this, which used to run only while
+  // any other way (a local Windows script) had only this, which used to run only while
   // the private turn hook was missing. Idempotent: hooks that hold are left untouched. It
   // does not reach this session (the CLI read its hooks at launch), so it serves the next
   // launch; only a boot that found the private turn hook MISSING hands its outcomes to the
@@ -22063,6 +22326,8 @@ async function main(): Promise<void> {
       // the watcher never reads a dead daemon's "idle" as a live one's.
       agentStatePublisher.shutdown()
       flushChatCursors()
+      // The lock's beat stops first, so no beat writes the lock back while thread lanes stop below.
+      lockHeartbeat?.stop()
       // No-op unless this daemon still owns the lock.
       releasePairingLock({ lockPath: PAIRING_LOCK_PATH, selfPid: process.pid })
       // Never leave a sign-in child behind (lib/auth-login.ts).
@@ -22124,7 +22389,7 @@ async function main(): Promise<void> {
   }, 60 * 60_000).unref()
   // The mission turn check's ask (missions that stay true): answered only while this daemon holds the lock.
   startMissionTurnWatch()
-  // The session pin (finding 7): asks only while this daemon holds the channel
+  // The session pin: asks only while this daemon holds the channel
   // and its live session is not pinned yet (lib/session-pin.ts).
   setInterval(() => checkSessionPin(), SESSION_PIN_CHECK_MS).unref()
 
@@ -22301,6 +22566,10 @@ async function main(): Promise<void> {
       claudePid: () => agentClaudePid(),
       sessionId: async () => readTextOrNull(pathJoin(stateDir, SESSION_ID_FILE_NAME))?.trim() || null,
       listProcesses: () => listProcesses({ platform: process.platform, exec: nodeExec(), env: process.env }),
+      // The update deadline: the folder each background job runs in (recorded before a deadline restart ends it),
+      // and this computer's hour (the night bound is shorter).
+      processCwds: async (pids: number[]) => (await readProcessCwds({ platform: process.platform, exec: nodeExec(), pids })).cwds,
+      localHour: () => new Date().getHours(),
       launcher: () => readLauncherClaim({ stateDir, fs, alive: defaultPidAlive }),
       unattendedInputs: () => readUnattendedInputs({ platform: process.platform, home: homedir(), assistantId: ASSISTANT_ID, stateDir, fs }),
       personAttached: () => {
@@ -22478,7 +22747,7 @@ async function main(): Promise<void> {
   // hello, the liveness probe, the update stream, the pairing WebSocket, the
   // poll loop, and every recurring pairing/host loop) is the DELIVERY
   // machinery, and it must run in exactly ONE daemon per pairing. On a
-  // shared-credentials host, KC's plain sessions and default-config subagents
+  // shared-credentials host, the owner's plain sessions and default-config subagents
   // all resolve to the same credentials file and, before this lock, each
   // connected its own pairing WebSocket: several daemons joined one Socket.IO
   // room, dispatch broadcast to all, and a rival dropped the user's message
@@ -22712,6 +22981,12 @@ async function main(): Promise<void> {
         })
       }
     }
+    // The lock's own beat: the same refresh, only when the tick has not made one for two intervals, so a tick held by
+    // one long await cannot make this live holder look stale to a rival. Never the beacon. A first arm that runs again
+    // (the last one threw before the tick started) stops the beat it made then, so one beat is ever running.
+    lockHeartbeat?.stop()
+    lockHeartbeat = createLockHeartbeat({ beat: heartbeatPairingLock, lastAt: () => lastDeliveryHeartbeatAt })
+    lockHeartbeat.start()
     // Step 2: Discover and baseline chats.
     //
     // AWAITED, and it stays awaited: this is not a warm-up. It is what decides
@@ -22828,8 +23103,8 @@ async function main(): Promise<void> {
     }
 
     // The live conversation learns its name when the boot refresh just wrote a
-    // new identity (plugin review I2): an agent that was running before its
-    // file existed (agent 1129) or was renamed since is in a conversation
+    // new identity: an agent that was running before its
+    // file existed or was renamed since is in a conversation
     // whose recorded system prompt has no name, and its launcher may be one
     // started before the update, which passes no flag. Never beside the first
     // hello above, which already names it. Not awaited: nothing waits on it.
@@ -22943,11 +23218,13 @@ async function main(): Promise<void> {
     // to <the login this computer uses now> and continue, then Continue (lib/gate-block.tcl, the
     // account rule), and the launch's line lists both among the answered screens. Read here as tokens
     // only, and said once per launch, in fixed words, in the owner's own chat (the limit notice's way).
+    // The same for the watcher's answer to an agent that was running (lib/watcher-account.mjs).
     const accountNoticeDir = agentStateDir(homedir(), ASSISTANT_ID)
     if (accountNoticeDir) {
       const accountNotices = createAccountNoticeIntake({
         statusPaths: [pathJoin(accountNoticeDir, LAUNCH_STATUS_FILE), pathJoin(accountNoticeDir, ACCOUNT_LAUNCH_FILE)],
         postedPath: pathJoin(accountNoticeDir, ACCOUNT_NOTICE_POSTED_FILE_NAME),
+        running: { path: pathJoin(accountNoticeDir, ACCOUNT_ANSWER_FILE), postedPath: pathJoin(accountNoticeDir, ACCOUNT_ANSWER_POSTED_FILE_NAME) },
         readFile: (path) => {
           try {
             return readFileSync(path, 'utf8')
@@ -22969,6 +23246,7 @@ async function main(): Promise<void> {
           await sendConnectionNotice(chat, text)
           return true
         },
+        savedAccount: () => savedClaudeAccount({ env: process.env, home: homedir() }),
         now: () => Date.now(),
         log,
       })
@@ -23169,14 +23447,17 @@ async function main(): Promise<void> {
         // Stood down during this cycle (the email download keepalive refreshes
         // the lock while a download holds the tick): no beacon, no home step.
         if (!channelArmed) return
-        // Beacon heartbeat, on the same throttle as the lock refresh at the top
-        // of this tick: when the channel is actually delivering (WS up, or a
-        // poll cycle ran this tick), touch the file whose mtime an external
+        // Beacon heartbeat: when the channel is actually delivering (WS up, or
+        // a poll cycle ran this tick), touch the file whose mtime an external
         // supervisor watches to catch a dead channel behind a live process. It
+        // goes by its own age, not by whether this tick refreshed the lock: the
+        // lock's beat may have just done that, or the refresh may fall on ticks
+        // that poll nothing, and a healthy channel would then look dead. It
         // sits here rather than beside the lock refresh because it needs the
         // cycle plan, and it is unreachable while stood down, which is right:
         // a passive daemon is not delivering and must not claim it is.
-        if (heartbeatThisTick && (isWsHealthy() || plan.kind === 'full' || plan.kind === 'fast')) {
+        const beaconDue = shouldHeartbeatNow({ lastAt: beaconTouchedAtMs, now: hbNow, intervalMs: LOCK_HEARTBEAT_INTERVAL_MS })
+        if (beaconDue && (isWsHealthy() || plan.kind === 'full' || plan.kind === 'fast')) {
           const beaconWritten = touchBeaconHeartbeat({
             path: BEACON_HEARTBEAT_PATH,
             now: hbNow,
@@ -23187,7 +23468,7 @@ async function main(): Promise<void> {
         }
         // The home step, once, by the channel holder. Reached only past the
         // `if (!channelArmed) return` above, so a passive daemon never writes,
-        // and on the same heartbeat throttle as the beacon. A start from the
+        // and only on a tick that refreshed the lock. A start from the
         // agent's pinned folder confirms that folder as its home when the file
         // holds no confirmed one; a daemon that found its identity by
         // elimination never writes the home, however long it holds the channel.
@@ -23246,6 +23527,9 @@ async function main(): Promise<void> {
     // and never finished.
     startupCompleteAtMs = Date.now()
     log('startup complete: polling armed, message delivery is live')
+    // A restart at the update deadline ended this agent's background jobs: tell it which, once, now that a card
+    // reaches it.
+    tellStoppedJobs()
 
     // This version started and reached live delivery, so it is the one to name if a later release has
     // to be recalled. A few bytes, deliberately NOT a copy of the payload: one cache generation is
@@ -23401,8 +23685,8 @@ async function main(): Promise<void> {
           `network refresh ${MARKETPLACE_LATEST_INITIAL_DELAY_MS / 1000}s after boot, then every 6h)`,
       )
     }
-    // The first limit and login sweeps run NOW, before the boot beat (lane
-    // stuckfix2, review F1): the boot beat used to leave before the first 30 s
+    // The first limit and login sweeps run NOW, before the boot beat:
+    // the boot beat used to leave before the first 30 s
     // sweep with no error, and a server that took that as recovery told the
     // owner a stopped agent "works again", then announced the same stop twice.
     // Both read synchronously before their first await, so the beat below
@@ -23579,6 +23863,8 @@ async function main(): Promise<void> {
   // usable throughout.
   let lockRecheck: ReturnType<typeof setInterval> | null = null
   const resumeLockRecheck = (): void => {
+    // Without the lock its own beat stops; a promotion below starts it again.
+    lockHeartbeat?.stop()
     if (lockRecheck) return
     lockRecheck = setInterval(() => {
       // Never while the first arm runs (see firstArmInFlight): try again next interval.
@@ -23602,6 +23888,7 @@ async function main(): Promise<void> {
         // Who the pending cards belong to, seen now: the arm below can take a
         // while (fourth review of #282, Important 2).
         refreshAskTracker('promotion')
+        lockHeartbeat?.start()
         privateLockGained()
         armIdleUpdate()
         startLaneChecks()

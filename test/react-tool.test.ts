@@ -45,7 +45,7 @@ function fixture(status = 200, responseBody = '', auth: ResolvedAuth = paired) {
   assert.ok(end > start, 'react dispatch has a following case')
   const dispatchJs = ts.transpileModule(`async function dispatch(rawArgs: Record<string, unknown>) { switch ('react') { ${source.slice(start, end)} } }`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
-  const dispatch = new Function('handleReactTool', 'bgosPost', 'AUTH', 'ASSISTANT_ID', `${dispatchJs}; return dispatch`)(handleReactTool, bgosPost, auth, auth.assistantId)
+  const dispatch = new Function('handleReactTool', 'bgosPost', 'AUTH', 'ASSISTANT_ID', 'reactionAnswered', `${dispatchJs}; return dispatch`)(handleReactTool, bgosPost, auth, auth.assistantId, () => undefined)
   return { calls, dispatch }
 }
 
@@ -203,17 +203,21 @@ test('an unknown, malformed or misleading refusal is never quoted or mistaken fo
 })
 
 test('a transport exception also stays private', async () => {
+  // Counted, not asserted inside: the handler's own catch would swallow a failure thrown from there.
+  let answered = 0
   const result = await handleReactTool({ message_id: '123', emoji: '👍' }, {
     authMode: 'pairing',
     assistantId: '42',
     post: async () => { throw new Error('private fixture\n at hiddenFunction') },
+    answered: () => { answered += 1 },
   })
   assert.deepEqual(result, { content: [{ type: 'text', text: 'The reaction could not be saved; try again later.' }], isError: true })
+  assert.equal(answered, 0, 'an unsaved reaction answers nothing')
 })
 
 test('missing arguments return a plain error before HTTP', async () => {
   let calls = 0
-  const result = await handleReactTool(undefined, { authMode: 'pairing', assistantId: '42', post: async () => { calls += 1 } })
+  const result = await handleReactTool(undefined, { authMode: 'pairing', assistantId: '42', post: async () => { calls += 1 }, answered: () => { calls += 1 } })
   assert.equal(result.isError, true)
   assert.equal(calls, 0)
 })

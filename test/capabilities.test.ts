@@ -261,6 +261,7 @@ test('the daemon\'s own base declaration reaches the fetch, boards_playbook incl
     'ui_card_answers',
     'ask_answered',
     'ask_multi_select',
+    'open_loops',
     'email_label',
     'email_send',
     'email_files',

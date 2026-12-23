@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync, rmSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { findOwnAttachedKey, floorKey, floorStateRoot, pidIsAlive, sessionFolders } from '../lib/floor-state.mjs'
-import { GROUP_LANE_ENV, PRIVATE_TOOL_MATCHER, helperStartedInTurn, privateAgentsPath, privateMarkerPath, privateOwnTurnPath, privatePromptHash, privateRawCardPrompt, privateTurnRecord, privateUnservedPath, readPrivateJson, writePrivateJson } from '../lib/private-turn.mjs'
+import { GROUP_LANE_ENV, PRIVATE_TOOL_MATCHER, helperStartedInTurn, privateAgentsPath, privateMarkerPath, privateOwnTurnPath, privatePromptHash, privateRan, privateRawCardPrompt, privateTurnRecord, privateUnservedPath, readPrivateJson, writePrivateJson } from '../lib/private-turn.mjs'
 
 const envText = (env, name) => (env && typeof env[name] === 'string' ? env[name].trim() : '')
 
@@ -172,13 +172,15 @@ export function recordPrivateBoundary(payload, env = process.env, report = () =>
   const turnId = randomUUID()
   // A prompt records the CLI turn it belongs to, from the marker before it (lib/private-turn.mjs privateTurnRecord):
   // this hook runs in step with the CLI, the forwarder lines the daemon reads do not (board row f81a527c).
-  const before = event === 'UserPromptSubmit' ? previousAt(path, sessionId) : null
-  const record = before
-    ? privateTurnRecord({
+  // A prompt and a Stop both keep which prompts the session ran last (privateRan).
+  const before = event === 'SessionEnd' ? null : previousAt(path, sessionId)
+  const record = before === null ? {} : event === 'Stop' ? { ran: privateRan(before, sessionId) } : {
+    ran: privateRan(before, sessionId, payload.prompt ?? ''),
+    ...privateTurnRecord({
       previous: before.previous, previousUnreadable: before.unreadable, previousMissing: before.missing, sessionId, prompt: payload.prompt, turnId, promptId,
       daemon: target.daemon, previousLifeAlive: otherLifeRunning(before.previous, target.daemon), interloped: before.interloped,
-    })
-    : {}
+    }),
+  }
   // `ended`: a SessionEnd says its session is over, and a marker written while the entry still names a session that
   // ended says so again, until the daemon reads that SessionEnd line and names none (managedMarker).
   const ended = event === 'SessionEnd' ? sessionId : target.ended

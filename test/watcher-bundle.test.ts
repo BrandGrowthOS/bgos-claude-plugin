@@ -64,6 +64,7 @@ test('WATCHER_BUNDLE_FILES is exactly the design 7.5 list (order and names)', ()
     'lib/helper-accounts.mjs',
     'lib/subscription-usage.mjs',
     'lib/subscription-usage-store.mjs',
+    'lib/claude-usage.mjs',
     'lib/helper-account-watcher.mjs',
     'lib/helper-account-launch.mjs',
     'lib/helper-account-limits.mjs',
@@ -85,6 +86,9 @@ test('WATCHER_BUNDLE_FILES is exactly the design 7.5 list (order and names)', ()
     // The keep-alive sweep (design 5) and its imports.
     'lib/watcher-keepalive.mjs',
     'lib/keepalive-plan.mjs',
+    'lib/update-deadline.mjs',
+    // A deadline restart the watcher makes keeps the computer's update protocol (lease, canary, held bad, record).
+    'lib/idle-update.mjs',
     'lib/watcher-checkup.mjs',
     'lib/agent-checkup.mjs',
     // A lost login file named as such (board row 23415823): watcher-core imports it, so a bundle
@@ -95,9 +99,17 @@ test('WATCHER_BUNDLE_FILES is exactly the design 7.5 list (order and names)', ()
     'lib/limit-keys.mjs',
     'lib/limit-screen.mjs',
     'bin/win32-limit-screen.ps1',
+    // The account watch: a running agent on Claude Code's "This session belongs to another account".
+    'lib/watcher-account.mjs',
+    'lib/account-keys.mjs',
+    'lib/account-screen.mjs',
+    'lib/claude-login-email.mjs',
+    'bin/win32-account-screen.ps1',
     'lib/process-tree.mjs',
     // Lone repair: each agent's claude stamp, read by the keep-alive sweep (watcher-keepalive.mjs imports it).
     'lib/claude-stamp.mjs',
+    // The start script follows the plugin: read by the same sweep.
+    'lib/run-sh-refresh.mjs',
     'lib/agent-task-win32.mjs',
     // The read-back of an agent's own service before the sweep or a restart acts on it
     // (board row d6198bb6): agent-task-win32 and agent-restart import it, so a bundle

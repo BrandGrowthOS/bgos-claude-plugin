@@ -2,13 +2,149 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## Unreleased
+## 0.92.81
+
+Your agent can now say "I started this myself". When it begins a piece of work nobody asked for, and only reads and prepares, you see one quiet line in the chat and get no message about it. If it later needs your decision, it adds the question to that same task. It cannot ask in the same step as it starts, and it cannot change afterwards how a task began. This needs a server that takes it; on any other the agent is told nothing about it and sends nothing.
 
 Your agent can prepare a task for you: a decision, or a piece of work it has already looked into, with the steps, the question and its reasoning filled in. Its message names the task in ordinary words that are a link, and you follow the task on its own. Two new tools do this, `prepare_task` and `update_task`. They work only in your own turn and in a turn you scheduled.
 
 A thread can now update its task when the work is done. When the server says which task a thread belongs to, the thread knows it from the start and can update only that one. A thread still runs without a copy of this plugin: your agent's own process gives it `update_task` and no other HOAI tool, and only while that thread's turn runs.
 
 This needs a server with tasks switched on for your agent. Until the server says so, nothing changes: your agent has no new tool and is told nothing about tasks. When they are switched on later, your agent has them after its next restart at the latest. An agent now waits up to 5 seconds at its start for the server to say whether it has tasks; if no answer comes in that time, it starts without them.
+
+## 0.92.76
+
+After a computer or agent restart, the agent can open its own browser again. It used to see only the browser status tool in its first message after the restart, so it was told to open the browser but had no tool to do it. The open tool now appears in the agent's next live message, without a status call or a wait.
+
+When someone you share the agent with uses their own browser, their tool list no longer stays with the agent for your next message. It is taken back the moment their turn ends. A tool list that did not change is no longer announced again. If you stopped the browser before a restart, the agent's one try to open it is refused, and from then on its status says you stopped it instead of telling it to open the browser.
+
+Browser shim from BGOS `f275ace39cbf81ac016db55f4ac7a7b881709f29` (SHA-256 `62cf7eb413942922b80e2fc22b8db7de5b924d0d9a0d5ab86c9884567920bf6c`). The copy is the same bytes as BGOS again, so the ahead patch is gone.
+
+## 0.92.73
+
+An agent that is never idle now still loads its plugin update. An update that has waited 6 hours (2 hours between 01:00 and 06:00 on that computer) restarts the agent between turns, never in the middle of one, and messages that arrive meanwhile are delivered after it.
+
+An update that has waited past its deadline is now more careful about the moment it restarts an agent. A turn that is still running a long command is never cut, however long it has been quiet. A message that arrives, or a turn that starts, while the update is getting ready now holds it, and so does a Restart someone asked for meanwhile.
+
+On a computer where the Helper keeps agents running, an update restart at the deadline now follows the same steps as the agent's own update: one agent at a time, the first one tries the new version before the others, a version that failed on this computer is never used again, and a version that does not work goes back to the one before by itself. An agent that does not answer within two minutes of such a restart holds the new version back on that computer for a day, then it is tried again; if it does not answer the second time either, the version is held there for good. An agent whose new version starts working meanwhile lets the others follow at once. An update restart no longer uses up the time the Helper needs to restart an agent that stopped answering. An agent on an older version that may still have a question open waits ten quiet minutes, as before.
+
+Pressing Restart for an agent right after an update restart that did not work now restarts it. The app used to say the agent had just been restarted.
+
+## 0.92.72
+
+After a usage limit, an agent now carries on by itself once the Claude login on its computer changes. It used to sit idle at its prompt until its owner wrote again. About half a minute after the new login, the agent gets one card, once for that login, from the connector that holds its channel. No window is touched, and nothing of the login leaves the agent's own state folder except a one way name.
+
+A prompt the usage limit refused now ends as a turn, so other cards no longer wait five minutes behind it.
+
+The weekly Helper check has a case for the wake after a login change.
+
+## 0.92.71
+
+Moving an agent to a saved Claude account works again. On most computers the Helper did not recognise the agents beside it, so the app said "The account change failed" for every agent. The Helper writes the server's address in a short form and an agent writes it in a longer one, and the two were compared letter by letter. They are now compared by the server they name. An agent that belongs to another server is still never touched.
+
+"Switch now" no longer waits for good on an idle agent. The Helper waited for ten quiet minutes, and the agent's own regular checks with the server kept breaking them. It now switches once the agent has finished its turn and has been quiet for half a minute. A running job, a message still to be answered and an open question still hold it.
+
+On a Mac and on Linux, an agent moved to a saved account now starts again by itself. Claude Code asks there "This session belongs to another account", started as "another account", and HOAI knew that question only with the old login's name in it, so the agent stayed off. HOAI answers it the same way as before, and only for the login the agent was moved to.
+
+When a move does not work out, the agent goes back to its earlier account at once. It could stay off for up to half an hour before.
+
+When Claude Code copies a conversation during a move to a saved account, the Helper now recognises the copy and reports the agent back online. The agent keeps using the chosen account the next time it starts.
+
+If Claude restarts on the same saved login while at its limit, you can still choose Auto or Switch at limit without waiting for another refusal. The Helper checks that the agent is idle and that the limit belongs to that login. If the launch time is missing or unreadable, the Helper leaves the agent running.
+
+## 0.92.70
+
+The browser can now open on request and restore available pages without asking you to open the pane first. If you stopped the browser, only you can reopen it from the pane.
+
+Browser shim from BGOS `3374dce08b868d3052858b2271ded10c85ba352a` (source SHA-256 `ec879479f0d0f3058a519511e1f8c5f92df21e447de632ff11a5aea88b3e8551`). The existing patch for signed turns and tool availability brings the shipped SHA-256 to `4096596f76720cbbaf47869258c515ff49092395735ce51d73c9fc8467020d7b`.
+
+## 0.92.69
+
+When a reaction is the whole answer, the agent is no longer reminded four minutes later to write a reply as well. A reaction to the message that is waiting ends its reminder. 👀 does not, because it says the work has started and the result is still owed, and neither does a reaction to an older message, or one to the newest message while an older one still waits for its answer. This works in your own chat with the agent. A reminder that was waiting to be sent is dropped once the message has its answer.
+
+## 0.92.68
+
+An agent can no longer stay off in silence after a restart on a Mac or on Linux. Before it starts an agent, HOAI checks that no other session is already running in the agent's folder. If one of those checks hung, the agent stayed off, its log said nothing, and a stop was ignored until the check ended. Now each check has a time limit, the log says which one is slow, and a stop works at once. HOAI also looks up all running sessions in one go instead of one by one.
+
+A check that gave no answer is never taken as "nobody is here", so a second session cannot start beside a running one. That includes an answer that could not be saved, as on a full disk, and a process list that came back empty. After about five minutes HOAI reports that the agent is not started, and it keeps trying, and the HOAI Helper's checkup names that case instead of calling the agent simply not running.
+
+Until now the start script was written only when an agent was installed, so an update never reached it. The HOAI Helper now replaces it on agents it keeps running, without restarting them: the next start uses the new one. A start script you changed by hand is left as it is, and the Helper's log names it.
+
+## 0.92.67
+
+An agent that is already running when you change the Claude login on its computer no longer stays stuck. Claude Code asks "This session belongs to another account" the next time that agent gets a message, and the agent then waits. The HOAI Helper now sees that the login changed, or that a message has waited a minute while the agent did nothing at all, looks at that agent's screen and answers it the way it does at a start: "Copy to <the new login> and continue", then "Continue". The message is not lost: the agent goes on with it, on the new login, with its chat, and once the session is seen to come up it tells you so in its chat. This works on Windows, Mac and Linux, for the agents the Helper keeps running. An agent busy with a long turn is not looked at.
+
+The Helper presses keys at most once for each change of login. It presses only for the claude it found, stops the moment that claude ends or is started again, and never while HOAI is answering the same window at a start. If the screen names another login, says "your current account", or is not the one HOAI knows, it presses nothing, and the question stays in the agent's window for you.
+
+## 0.92.66
+
+On Windows too, an agent that starts again after the Claude login on the computer changed now comes back by itself. Claude Code stops there on "This session belongs to another account", and HOAI answers it the way it already does on a Mac and on Linux: "Copy to <the new login> and continue", then "Continue", only when the screen names the login this computer's Claude Code uses now for that agent. Once the session is seen to come up, your agent tells you in its chat that it is back on the new login with its chat. HOAI moves the marker one row at a time and presses Enter only once it has read the marker on the right row, so a slow computer cannot make it pick another row. It presses keys only for the claude it started, and stops the moment that claude ends or is started again. If the screen names another login, says "your current account", or is not the one HOAI knows, HOAI presses nothing and leaves the screen for you to answer in the agent's window.
+
+If you type `hoai` yourself, the question is left to you, as on the other computers.
+
+A key goes only to the Claude that showed the screen, known by its process id and the time it started, checked again right before the key: a Claude that has ended, or another program that has its process id since, gets none, and so does one whose start time cannot be read.
+
+An agent that shows this screen while it is already running is not answered yet, on any computer: open the agent's window and choose there.
+
+## 0.92.64
+
+The Vault now shows usage for each linked Claude plan even when no agent is using it.
+
+The Helper checks who is signed in before sending even a recent usage reading to the Vault. It asks Claude Code for just the plan limits when supported. Idle plans refresh more reliably after a restart or a clock correction. When Claude Code changes how it identifies an account, the Helper keeps reporting usage only if it can match the new name to the same account.
+
+The Helper retries a failed sign-in check once and can still send a recent reading if it cannot save the next check time. Once a version of Claude Code has answered a usage check, an error on one login no longer stops checks for every plan.
+
+If the Helper cannot start a usage check, it logs that and keeps trying, so your other plans stay up to date. A damaged usage file no longer leaves a plan blank, and a wait that began while the clock was wrong ends on time once the clock is right. The Helper also remembers a changed account when you pair the computer again.
+
+## 0.92.63
+
+Claude Code 2.1.353 asks "Trust this folder?" (or "Trust this repository?", or "Trust this repository and your home folder?") where it used to say "Quick safety check". HOAI did not know these words, so an agent started in a new folder stopped there. HOAI now answers them with "Yes", as it answered the old question. Claude Code's other trust questions (a directory, an added folder, a plugin folder, every worktree in a folder) are still left to you, and the old question is still answered as before.
+
+An agent whose Claude Code was signed out could look as if it was working: Claude Code says "Not logged in" about 10 seconds after it starts, and HOAI stopped looking after 3. When HOAI starts an agent by itself, it now looks for 20 seconds, so a signed out agent stops and says so. What HOAI types into the agent meanwhile still reaches it. A `hoai` you type yourself still hands you the window after 3 seconds, as before.
+
+Nothing changes at the usage limit. Recent versions of Claude Code wait by themselves and carry on when the limit resets, so there is no screen to answer. If you turned that off in Claude Code's settings, it shows the same choice as before, and HOAI handles it as before.
+
+## 0.92.62
+
+When you tap a button on a card your agent posted in your own chat with it, your agent can now use the browser and fill from your vault for 30 minutes after the tap, the same as after a message you type. HOAI checks the tap itself: it must be your own tap on a card that agent sent in your own chat, on a button the card offered. If you type a message or tap again in that chat while your agent is still working on that tap, the 30 minutes start again from there. Anything but your own messages in that chat that reaches your agent after the card was posted, such as someone else's message or a scheduled task, stops the tap counting. A card posted before your agent last restarted or updated, and a tap that reaches your agent more than 90 seconds after you made it, do not count, and an earlier tap then stops counting too. If a tap did not count, type a message once your agent has finished what it is doing. Skip, a tap made with an API key, a tap in a group, a tap on another agent's card, and your Allow on a site or approval card do not count. The 30 minutes are never stretched, even on a site you trust it to sign in to. Your answer to a question your agent asked works as before: it counts for 90 seconds at most, and only when your agent asked it after a message you typed, or within 90 seconds of your tap on a card it posted after one. An answer also ends an earlier tap, so type a message if your agent still needs the browser or the vault. A tap alone still never lets it send email or move another agent's plan.
+
+## 0.92.60
+
+A newly paired agent can use your connected apps right away, without a separate vault setup. Pairing creates a signing key on your computer and sends only the public part to the server. If your agent is already paired, you do not need to do anything. An older server can still pair the agent. If the agent has no key, connected apps wait for vault setup as before.
+
+Pairing now gives a slow server more time to answer and tells you when you may need a fresh code. If the reply about a new key is lost, pairing tries again and saves a copy on your computer in case the server accepted it. Your current key stays in place until the server confirms the change. Pairing tells you if it had to set a file aside or could not use it. Automatic vault setup tells you when another pairing is in progress.
+
+## 0.92.58
+
+Your agent can watch a supported service and tell you when a payment fails or a form arrives. It can check what happened when a notice arrives. It starts, pauses, resumes or stops a watch only when you ask in your own turn.
+
+With saved key use on, your agent can make a scheduled picture only if it recorded the request on this computer in your own turn and the instructions still match. If it cannot use the key, it tells you why. After a restart, the first turn that ends clears the extra checks on earlier messages for email, browser and vault actions. A scheduled picture that arrives late, because the agent was away, also needs you to ask again.
+
+The file that remembers which turn is running now also keeps short fingerprints of the last eight prompts. It never holds their words.
+
+## 0.92.56
+
+When Open loops is on, your agent can track promises and follow up on replies. It can check what is due, move a check or close a settled loop, even when several reminders arrive together. If a loop is missing, your agent now knows to check the list for the right number.
+
+Your agent can keep working on your board, schedule or browser when it gets a reply reminder, a notice that a conversation with another agent ended, your reaction or a delayed button tap from you.
+
+## 0.92.54
+
+A scheduled job that runs Claude Code in your agent's folder, such as a check in started with `claude -p`, starts a second copy of HOAI there. That copy could take your agent's connection while your agent was busy for more than 15 seconds, and for a few minutes your agent's browser actions were then refused. It no longer can. A copy that cannot deliver messages to its own session now waits while your agent is running, and your agent keeps its connection marked as alive even while one step takes a long time. When your agent really stops, another copy still takes over as before.
+
+While the live connection was down and reading all chats took a while, a healthy agent could also be taken for stuck and restarted. It now keeps showing that it is working for as long as it reads its chats.
+
+## 0.92.53
+
+Claude Code's question about which account should continue a chat has a second form. It does not name the login your agent would continue on: it says "your current account" there. What brings that form up is not known. It has been seen once, in a session that had been running for days, not at a start. HOAI now knows what to do if it comes at a start that HOAI made itself on a saved Claude account (Settings > Devices > Accounts): it picks "Copy to your current account and continue", then "Continue". Nobody has seen the screen that follows Copy in this form. HOAI presses Continue only when it says "your current account" again. If it says anything else, nothing is pressed there and the agent stops with a line that says so. Until now HOAI pressed nothing on this form.
+
+In every other case this form is still left to you: a Claude config folder you set yourself, an agent on its own login, an agent that runs on a provider, a computer where HOAI finds another way for Claude Code to sign in (a key, a token or a stored profile), a chat that was started on the same login as that saved account, or a `hoai` you typed. Still not answered at all: an agent on Windows, one that gets the question while it is already running, and one without the HOAI service that HOAI has to start again after it was closed. Open the agent's window and choose there.
+
+After HOAI picks Copy, Claude Code shows one more screen to confirm. If Claude Code ever says something else first and that screen comes 15 seconds or more later, nobody would have answered it, and nothing would have said so. HOAI now waits for that screen for a little over a minute and answers it. If something else still stands there then, the agent stops with a line that says so, and HOAI does not pick Copy again by itself.
+
+A correction to the 0.92.41 notes below: they say an agent with its own Claude config folder can get this form. That was never proven. The one screen seen came from a session on the normal folder.
+
+When HOAI answers the account question for an agent on a saved account, the message in its chat now names that account by the name you gave it in the app. It never shows a login.
 
 ## 0.92.48
 

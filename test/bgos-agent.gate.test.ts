@@ -106,11 +106,18 @@ if (mode === 'update') process.stdout.write(UPDATED)
 if (mode === 'slow-paint-init') process.stdout.write('\\x1b7\\x1b[r\\x1b8\\x1b[?25h')
 if (mode === 'slow-paint-title') process.stdout.write('\\x1b]0;claude\\x1b\\\\\\x1bPtmux;\\x1b\\x1b]0;claude\\x07\\x1b\\\\\\x1b(B\\x1b=')
 const recorded = /^(paint|late|made):(.+)$/.exec(String(mode))
+// A recorded screen with its keys (enterAt, gate-paints.json trust-*): each Down writes the next recorded
+// repaint, Enter does what it did with the marker on that row, and Enter on the wanted row writes what
+// followed it, then the notice that it is signed out, at their recorded times. A recorded start with a
+// notice (signed-out-*) writes it as long after the screen as it came after the live footer.
+let fixture = null, row = 0, entered = false
 if (recorded) {
   const paints = JSON.parse(require('node:fs').readFileSync(process.env.HOAI_SIM_PAINTS, 'utf8')).paints
   const made = { 'login-reworded': () => paints['login-2.1.346'].screen.replace('Select login method:', 'Choose how to sign in:'), menu: () => MENU }
-  const screen = recorded[1] === 'made' ? made[recorded[2]]() : paints[recorded[2]].screen
+  if (recorded[1] !== 'made') fixture = paints[recorded[2]]
+  const screen = recorded[1] === 'made' ? made[recorded[2]]() : fixture.screen
   setTimeout(() => process.stdout.write(screen), recorded[1] === 'late' ? 14000 : 0)
+  if (fixture?.notice && !fixture.enterAt) setTimeout(() => process.stdout.write(fixture.notice), fixture.noticeAfterLiveMs)
 }
 const mark = mode === 'ignore-digit' ? ' ' : M
 let shown = 0, real = 0
@@ -121,6 +128,16 @@ process.stdin.on('data', (d) => {
   if (process.env.HOAI_SIM_KEYS) require('node:fs').appendFileSync(process.env.HOAI_SIM_KEYS, d.toString('hex'))
   if (ignores) return
   const text = d.toString('latin1')
+  if (fixture?.enterAt) {
+    if (entered) return
+    if (text.includes('\\x1b[B') && row < fixture.down.length) process.stdout.write(fixture.down[row++])
+    if (!text.includes('\\r')) return
+    entered = true
+    if (fixture.enterAt[row] !== 'live') return void setTimeout(() => process.exit(0), 100)
+    setTimeout(() => process.stdout.write(fixture.live), fixture.liveAfterEnterMs)
+    setTimeout(() => process.stdout.write(fixture.notice), fixture.liveAfterEnterMs + fixture.noticeAfterLiveMs)
+    return
+  }
   if (gate && text.includes('\\x1b[B')) {
     shown = (shown + 1) % gate.opts.length
     if (!gate.deafMs || Date.now() - born > gate.deafMs) real = shown
@@ -140,12 +157,19 @@ if (mode === 'signed-out') setTimeout(() => process.stdout.write(LIVE + '\\x1b[5
 // (and, for the two gatefix2 modes, well past the block's 12 s and the wait after it)
 const LIFE = { 'slow-live': 34000, 'slow-paint': 30000, 'slow-paint-init': 30000, 'slow-paint-title': 30000, 'live-reworded': 25000, 'screen-after-key': 45000, 'menu-after-key': 45000, 'menu-after-key-wrapped': 45000, update: 45000, account: 45000 }
 setTimeout(() => process.exit(0), ignores || recorded ? 45000 : LIFE[mode] ?? 14000)
+// a claude that ends sooner, at a test's own time
+if (process.env.HOAI_SIM_END_MS) setTimeout(() => process.exit(0), Number(process.env.HOAI_SIM_END_MS))
 `
 
 /** The supervised script hoai would spawn, with the simulator standing in for claude. */
 function generate(
   failcount?: number,
-  { gateTries, gateWaitSeconds = 2, firstPaintWait }: { gateTries?: number; gateWaitSeconds?: number; firstPaintWait?: number } = {},
+  {
+    gateTries,
+    gateWaitSeconds = 2,
+    firstPaintWait,
+    signedOutWaitSeconds = 3,
+  }: { gateTries?: number; gateWaitSeconds?: number; firstPaintWait?: number; signedOutWaitSeconds?: number } = {},
 ): { dir: string; script: string } {
   const root = scratchDir('hoai-agent-gate-')
   const dir = join(root, 'state')
@@ -165,14 +189,15 @@ function generate(
     // that has painted nothing yet, so that a screen painted after it is reached in seconds.
     ...(firstPaintWait === undefined ? {} : { gateBlock: `set hoai_first_paint_wait ${firstPaintWait}\n${readGateBlock()}` }),
     // A launchd job with no tmux: no terminal, so the live session is held with expect eof.
-    // The 60 s an unanswered gate is given (gatefix1), shortened so a test does not wait a minute.
-    supervised: { stateDir: dir, interactive: false, compact: 'compact=off reason=no-tmux', gateWaitSeconds },
+    // The 60 s an unanswered gate is given (gatefix1), shortened so a test does not wait a minute, and the
+    // 20 s a live start is given to say it is signed out, the 3 s it had before unless a test asks for more.
+    supervised: { stateDir: dir, interactive: false, compact: 'compact=off reason=no-tmux', gateWaitSeconds, signedOutWaitSeconds },
   })
   writeFileSync(join(dir, 'supervised.exp'), script)
   return { dir, script }
 }
 
-function runExpect(state: string, mode: string): Promise<{ status: number | null; launchStatus: string }> {
+function runExpect(state: string, mode: string, simEnv: Record<string, string> = {}): Promise<{ status: number | null; launchStatus: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(expectBin!, ['-f', join(state, 'supervised.exp')], {
       stdio: 'ignore',
@@ -182,6 +207,7 @@ function runExpect(state: string, mode: string): Promise<{ status: number | null
         HOAI_SIM_PIDFILE: join(state, 'sim.pid'),
         HOAI_SIM_KEYS: join(state, 'sim.keys'),
         HOAI_SIM_PAINTS: join(repoRoot, 'test', 'fixtures', 'gate-paints.json'),
+        ...simEnv,
       },
     })
     child.on('error', reject)
@@ -567,6 +593,45 @@ test('the supervised script reads the unanswered count, settles 5 s more per una
   assert.match(text, /hoai_wait_unanswered \$hoai_gate_wait/)
   assert.match(text, /exec kill \$hoai_claude_pid/)
   assert.doesNotMatch(text, /pkill|killall/, 'never a kill by name')
+})
+
+test('behaviour: the trust screen RECORDED on Claude Code 2.1.353 gets Down then Enter and the agent comes up; its notice that it is signed out, 10 s later, ends it by name', SLOW, async (t) => {
+  if (!expectOrSkip(t)) return
+  const waited = generate(undefined, { signedOutWaitSeconds: 20 })
+  const held = generate()
+  const keys = (dir: string) => readFileSync(join(dir, 'sim.keys'), 'utf8')
+  const started = Date.now()
+  const [out, up] = await Promise.all([runExpect(waited.dir, 'paint:trust-2.1.353'), runExpect(held.dir, 'paint:trust-repo-2.1.353')])
+  assert.equal(out.status, EXIT_SUPERVISED_SIGNED_OUT)
+  assert.match(out.launchStatus, /outcome=live-but-not-signed-in answered=\[trust\] compact=off reason=no-tmux$/)
+  assert.equal(keys(waited.dir), '1b5b420d')
+  // with 3 s (a test's own setting) the same start is held as live until claude ends
+  assert.equal(up.status, 0)
+  assert.match(up.launchStatus, /outcome=live answered=\[trust\] compact=off reason=no-tmux$/)
+  assert.equal(keys(held.dir), '1b5b420d')
+  assert.ok(Date.now() - started > 40_000, 'held, not returned in seconds')
+})
+
+test('behaviour: a start RECORDED signed out on Claude Code 2.1.353, its notice about 10 s after the live footer, is a named exit 11 with the supervisor\'s wait', SLOW, async (t) => {
+  if (!expectOrSkip(t)) return
+  const { dir } = generate(undefined, { signedOutWaitSeconds: 20 })
+  const started = Date.now()
+  const run = await runExpect(dir, 'paint:signed-out-2.1.353')
+  assert.equal(run.status, EXIT_SUPERVISED_SIGNED_OUT)
+  assert.match(run.launchStatus, /outcome=live-but-not-signed-in answered=\[\] compact=off reason=no-tmux$/)
+  assert.ok(Date.now() - started < 16_000, 'at the notice (about 10 s), not at the end of the 20 s wait')
+})
+
+test('behaviour: a live session whose claude ends during the supervisor\'s signed out wait, after its first 3 s, ends as a live session always ended: code 0, never the start that failed', SLOW, async (t) => {
+  if (!expectOrSkip(t)) return
+  // Before the longer wait the session was handed over 3 s after the live footer and the tail saw such an
+  // end itself (code 0). Exit 10 here would make a resumed session start over fresh (decideRelaunchRecovery).
+  const { dir } = generate(undefined, { signedOutWaitSeconds: 20 })
+  const started = Date.now()
+  const run = await runExpect(dir, 'paint:signed-out-2.1.353', { HOAI_SIM_END_MS: '7000' })
+  assert.equal(run.status, 0)
+  assert.match(run.launchStatus, /outcome=live answered=\[\] compact=off reason=no-tmux$/)
+  assert.ok(Date.now() - started < 15_000, 'at the end of claude, not later')
 })
 
 test('behaviour: claude exiting during startup, and a signed-out claude, are each a named exit with the reason on disk', SLOW, async (t) => {

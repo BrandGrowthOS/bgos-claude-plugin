@@ -85,10 +85,10 @@ export const recipientFrame = (text: string, chatId = RECIPIENT_CHAT) => personF
 export function wakeFrame(chatId: number, scheduledTaskId: number, fireId: string = randomUUID()): Frame {
   return {
     chatId, messageId: ++messageId, userId: OWNER,
-    text: `${SYSTEM_MARKER}\nTask ${scheduledTaskId}\nUpdate the board card for task ${scheduledTaskId} with boards_update.`,
+    text: `${SYSTEM_MARKER}\nCheck the deploy`,
     files: [], messageType: 'event', senderType: 'system',
     eventMeta: {
-      source: 'scheduler', title: `Task ${scheduledTaskId}`, peek: `Update the board card for task ${scheduledTaskId}.`,
+      source: 'scheduler', title: 'Check the deploy',
       payload: { scheduledTaskId, fireId, actingUserId: OWNER, ack: 'Delivery ACK is automatic.', dueAt: new Date().toISOString(), missedCount: 1 },
     },
     sender: { userId: OWNER, displayName: 'Kc', relationship: 'owner' },
@@ -201,6 +201,7 @@ export function agentHost(t: any, { rivals: rivalCount = 0, firstTick = true, vo
   const markerPaths = [...new Set(folders.map((f: string) => floorKey(f)))].map((key) => privateMarkerPath(root, key))
   const contextPath = privateContextPath(root, AGENT)
   const firesPath = privateFiresPath(root, AGENT)
+  const machine = randomUUID()
   /** The daemon's private turn log lines, as server.ts writes them (begin, revoke, replay, ended). */
   const lines: string[] = []
   /** Every fire key the tracker asked the ledger to record, in order, across daemon lives. */
@@ -247,6 +248,8 @@ export function agentHost(t: any, { rivals: rivalCount = 0, firstTick = true, vo
       onReplay: (replay: any) => lines.push((privateTurn as any).privateReplayLine(replay)),
     }
     if (voiceStamp) options.voiceCardsUntrusted = () => true
+    const ownerWakes = privateTurn.createOwnerWakes({ root, assistantId: AGENT, machineId: () => machine })
+    options.isOwnerWake = ownerWakes.has
     if (typeof (privateTurn as any).privateEndedLine === 'function') options.onEnded = (info: any) => lines.push((privateTurn as any).privateEndedLine(info))
     // As server.ts: what the lives before this one published, read at module load, before this process publishes.
     const seen: { prior: unknown } = { prior: null }
@@ -264,7 +267,7 @@ export function agentHost(t: any, { rivals: rivalCount = 0, firstTick = true, vo
       })
     }
     // `at`: the floor `at` this process attaches with, fixed at its first spell (FLOOR_DAEMON_LIFE_AT); `armed` once it had one.
-    return { tracker, turnChat, publish, seen, intake: null as null | ReturnType<typeof startHookIntake>, at: undefined as number | undefined, armed: false }
+    return { tracker, turnChat, publish, seen, ownerWakes, intake: null as null | ReturnType<typeof startHookIntake>, at: undefined as number | undefined, armed: false }
   }
   type Life = ReturnType<typeof daemon>
 
@@ -375,6 +378,9 @@ export function agentHost(t: any, { rivals: rivalCount = 0, firstTick = true, vo
     unstamped: false,
     session, markerPaths, lines, recorded, firesPath, root, folder, folders, projectDir,
     get tracker(): any { return life.tracker },
+    get ownerWakes() { return life.ownerWakes },
+    /** The goal lane's read of the transcript, when a test sets one: the tool's admission runs it (server.ts pollGoalStatus). */
+    pollGoal: undefined as undefined | (() => void),
     /** A group lane paused: its summary waits for the owner's next card in the main session (agentHost `groups`). */
     groupSummary(summary: string, title = 'Launch team', chatId = '7301') { groupSummaries.add({ chatId, title, summary }) },
     /** A lane delivers a frame (server.ts deliverWsInbound): actor, reason to send, fire key. The card the CLI gets. */
@@ -392,7 +398,9 @@ export function agentHost(t: any, { rivals: rivalCount = 0, firstTick = true, vo
         emailBasis: emailSendBasis({ senderType, agentOrigin, eventMeta: frame.eventMeta, messageId: frame.messageId, backlog: opts.backlog === true }),
         fireKey: privateFireKey({ senderType, eventMeta: frame.eventMeta, messageId: frame.messageId }),
         actingUserId: privateActor({ senderType, senderUserId: privateSenderUserId(frame), agentOrigin, eventMeta: frame.eventMeta }),
-      })
+        loopWake: senderType === 'system' && !agentOrigin ? { text: frame.text, eventMeta: frame.eventMeta } : null,
+        wakeTaskId: privateTurn.scheduledWakeTaskId(frame.eventMeta),
+      } as any)
       return renderChannel(notify(content, channel.meta), channel.meta)
     },
     /**
@@ -649,11 +657,11 @@ export async function admitCall(host: Host, name: string, args?: Record<string, 
   const result = new Function(
     'req', 'lockHeld', 'privateTurns', 'PRIVATE_MARKER_PATHS', 'PRIVATE_HOOK', 'PRIVATE_HOOK_MISSING_REFUSAL', 'USER_ID', 'log',
     'requirePrivateTurn', 'turnAwarePrivateTurn', 'requireEmailSendTurn', 'PRIVATE_TURN_REFUSAL', 'recordPeerRefusal', 'pathDirname',
-    'CURSOR_FILE_PATH', 'ASSISTANT_ID', 'emailToolNeedsTurn', 'emailTurnRefusalText', 'requireBoardsTurn', 'scheduleGrantRuns', admissionJs,
+    'CURSOR_FILE_PATH', 'ASSISTANT_ID', 'emailToolNeedsTurn', 'emailTurnRefusalText', 'requireBoardsTurn', 'scheduleGrantRuns', 'isOwnerOnlyTurn', admissionJs,
   )(
     { params: { name, ...(args === undefined ? {} : { arguments: args }) } }, true, host.tracker, host.markerPaths, { registered: true }, 'hook missing', OWNER, () => {},
     requirePrivateTurn, turnAwarePrivateTurn, requireEmailSendTurn, PRIVATE_TURN_REFUSAL, () => ({ line: '' }), () => '/s',
-    '/s/c', AGENT, emailToolNeedsTurn, emailTurnRefusalText, requireBoardsTurn, createScheduleGrantRuns(),
+    '/s/c', AGENT, emailToolNeedsTurn, emailTurnRefusalText, requireBoardsTurn, createScheduleGrantRuns(), privateTurn.isOwnerOnlyTurn,
   )
   if (typeof result?.then === 'function') {
     const settled = await result

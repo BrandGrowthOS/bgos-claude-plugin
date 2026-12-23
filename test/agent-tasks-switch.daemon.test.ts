@@ -7,7 +7,8 @@
  * instructions say what a task is; without it the tools, the instructions and
  * the requests are those of a plugin that knows no tasks; a server that never
  * answers holds the start for a few seconds at most, and the session starts
- * without them.
+ * without them; prepare_task has selfStarted, and the instructions name it, only
+ * where the reply says `agentTasksSelfStarted: true` beside it.
  *
  * Run: npx tsx --test test/agent-tasks-switch.daemon.test.ts
  */
@@ -24,7 +25,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { Server } from 'socket.io'
 
-import { TASKS_INSTRUCTIONS, TASK_TOOL_DECLS } from '../lib/agent-tasks.ts'
+import { TASKS_INSTRUCTIONS, TASK_TOOL_DECLS, taskToolDecls, withTaskInstructions } from '../lib/agent-tasks.ts'
 
 const CANON = '# BGOS Channel Agent Capabilities\nA guide.'
 
@@ -140,6 +141,17 @@ test('without agentTasks in the reply nothing says task: the tools, the instruct
   assert.equal(on.instructions.split(TASKS_INSTRUCTIONS).length, 2, 'the section stands there once')
   assert.equal(on.instructions.replace(`${TASKS_INSTRUCTIONS}\n`, ''), off.instructions)
   assert.deepEqual(on.asked, off.asked)
+})
+
+test('a server that takes selfStarted: the session has the field and the words for it, and on its own the field turns nothing on', { timeout: 90_000 }, async () => {
+  const own = await start({ agentTasks: true, agentTasksSelfStarted: true })
+  assert.deepEqual(own.tools.filter((tool) => /^(prepare|update)_task$/.test(tool.name)), JSON.parse(JSON.stringify(taskToolDecls(true))))
+  assert.equal(own.instructions, withTaskInstructions(writtenInstructions(), true))
+  assert.match(own.instructions, /`selfStarted` true/)
+
+  const alone = await start({ agentTasksSelfStarted: true })
+  assert.equal(alone.tools.some((tool) => tool.name === 'prepare_task'), false)
+  assert.equal(alone.instructions, writtenInstructions())
 })
 
 test('a reconnect reads the switch again, so a thread started later has what the server says now', { timeout: 150_000 }, async () => {

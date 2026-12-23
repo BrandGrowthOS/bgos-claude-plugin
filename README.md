@@ -269,6 +269,10 @@ launchd / systemd --user
   recorded at install is checked as well: when it is gone, the node on the
   service PATH is used. A restart therefore always lands on the installed
   version.
+- **The start script follows the plugin.** On macOS and Linux the Helper replaces
+  an agent's `run.sh` in place when it is one HOAI wrote; nothing is restarted and
+  the next start reads it. One changed by hand is left as it is and named in the
+  Helper's log; installing the agent again writes a new one.
 - **Stop means stop.** `run.sh` traps TERM, INT and HUP, so `hoai-agent stop`,
   `restart` and `uninstall`, `launchctl kickstart -k`, `bootout` and
   `systemctl --user restart` end the agent's tmux server (without tmux: hoai's
@@ -332,18 +336,79 @@ don't ask again". The agent comes back on the new login with its chat,
 `launch-status` (for a `hoai` you started, `account-launch` beside it) lists
 `account` and `copy` among the answered screens, and the agent tells you so in its
 chat. Anything else under that heading (another login, a key or token in the
-agent's environment, other words) is `gate-refused:account`, another screen after
-Copy is `gate-refused:copy`, and the agent stops on the first sighting; a screen
-with another heading is `gate-unrecognised`, as any screen hoai does not know. In a `hoai` you
-typed yourself the question is yours: nothing is pressed. On Windows, in an agent
-that shows this screen while it is already running, in a lane, and in an agent
-without the service that was started again from its launch record, nothing answers
-it yet: open the agent's window and choose there.
+agent's environment, other words) is `gate-refused:account`, and the agent stops on
+the first sighting; a screen with another heading is `gate-unrecognised`, as any screen
+hoai does not know. After Copy, hoai waits up to 75 seconds for the confirm screen,
+whatever else stands there first, and answers it. If something else still stands there
+then, that is `gate-refused:copy` (`gate-refused:login` or `gate-refused:theme` for the
+sign in and first run screens), also held on the first sighting.
+
+Claude Code has a second form of that screen, with "your current account" where the
+login stands. What brings it up is not known; it was never seen at a start. There is
+no login to compare on it, so if it comes hoai answers it only when HOAI itself
+chose the config folder of that very start (a saved account from Settings > Devices >
+Accounts in the app) and HOAI finds no other way for Claude Code to sign in. HOAI
+then takes the current account to be the one of that folder. The screen after Copy
+was never captured in this form: it must say "your current account" again, anything
+else is `gate-refused:copy`. hoai passes the folder's choice to the screen reader in
+its own script, never through the environment, so nothing set there can claim it.
+
+This form stays `gate-refused:account` with a `CLAUDE_CONFIG_DIR` of your own, on the
+agent's own login, with `HOAI_HELPER_ACCOUNTS=false`, and when the chat was "Started
+as" the login that folder names. It also stays refused when hoai finds a provider, a
+key, a token or a profile it does not take out of the environment for a saved
+account, one in a Claude Code settings file (its `env` or `apiKeyHelper`), a stored
+profile (`~/.config/anthropic`), or managed settings it does not read
+(`managed-settings.d`, a Mac's managed preferences).
+
+For an agent on a saved account the message in its chat names that account by its
+name in the app, never by a login.
+
+In a `hoai` you typed yourself the question is yours: nothing is pressed. In a lane, and
+in an agent without the service that was started again from its launch record, nothing
+answers it at the start: open the agent's window and choose there.
+
+On Windows there is no `expect`, so `hoai` starts one hidden helper beside itself
+(`bin/win32-account-screen.ps1`) that reads its own console and answers the same
+screen by the same rules (`lib/account-screen.mjs`), with two stricter ones: it never
+answers the form that says "your current account", and a key that does not show
+within 15 seconds, the confirm screen after Copy included, ends the walk. Either is
+left to you. `launch-status` gets the same words: `live` with `answered=[account copy]`
+once the session is seen to come up, or `gate-refused:`, `gate-selection-stuck:` or
+`gate-unreadable:` with the screen's name. An answer left to you leaves Claude running
+on its question. hoai does not start it again under you, but the HOAI Helper's check up
+counts a Claude standing on a start up screen as stuck and may restart the agent, at
+most once in 30 minutes and 3 times in all; each new start meets the same question. On
+macOS and Linux the start up gate of an unattended agent ends that Claude instead.
+
+An agent that was **already running** when the login changed meets the question at its
+next message. The HOAI Helper's loop answers it (`lib/watcher-account.mjs`), for the
+agents it keeps running, in their tmux or Windows console, by the rules of the Windows
+start, the two stricter ones included. It reads an agent's screen only with a reason,
+and never while the session works: the question stops it, so a session that wrote a
+hook event or a line of its transcript in the last minute is not on it, and a busy turn
+is no reason. The reasons: the login in the agent's `.claude.json` is not the one its
+session was first seen on (five looks a minute apart, then one every ten minutes, for a
+day), or a message has waited a minute while the session wrote nothing (one look, then
+one every ten minutes while it stays so). A session is left to the start for its first
+six minutes, longer than hoai watches a start. It presses keys at most once
+for each change of login in a session: the try is in
+`~/.bgos-agent/<id>/account-answer.json` before the first key, and a look that pressed
+nothing is no try. It presses only for the claude it found there, known by its process
+id and the time it started (a Claude whose start cannot be read gets no key), and stops
+the moment that claude ends or is started again. On Windows it never presses while
+another walk has that console; on macOS and Linux the start up gate holds no such lease,
+and the six minute start window keeps the two walks apart. The agent tells you in its
+chat once the session is seen to come up, in the words of a start without "When it
+started again". The Helper's log names a screen it left alone.
 
 `run.sh` writes its own outcomes before hoai runs: `plugin-root-missing` and
 `node-missing` (exit 2: reinstall the plugin, or install Node.js),
 `tmux-failed`, and `waiting-for-incumbent` while a claude already running in the
-folder is given the time to finish. In tmux, hoai's own error output goes to
+folder is given the time to finish. `checking-folder` means the check for such a
+claude gave no answer (`step=` names it: ps, lsof); it is tried again and nothing
+is started meanwhile. After about five minutes of that it is `folder-check-stuck`,
+which the Helper reports, and it still keeps trying. In tmux, hoai's own error output goes to
 `~/.bgos-agent/<id>/hoai.err` (copied into `agent.log` when the session ends,
 and shown by `hoai-agent logs` meanwhile); a hoai that ended before it wrote any
 outcome (a Node.js too old to run it, a missing file, a fatal error) is
@@ -712,6 +777,33 @@ refusal means the owner must run `hoai vault-host` in a terminal on the agent
 machine; never ask for or relay the host fingerprint in chat. Setup details:
 [docs/vault.md](docs/vault.md).
 
+### A picture with the key your owner assigned (switched off by default)
+
+`make_assigned_image` takes one `prompt` (1 to 1000 UTF-8 bytes) and makes one
+1024 by 1024 picture (`gpt-image-1`, low quality) with the OpenAI key your
+owner assigned to you. Your owner's HOAI desktop app on this Mac holds the key
+and makes the call within your owner's limits; the key never reaches you. It
+answers `{ok: true, path, receipt}`: the PNG saved under
+`.hoai/assigned-images` in your folder and a receipt id. A refusal is
+`{ok: false, code, message}`; tell your owner what the message says. The
+common ones: `key_use_off` (switched off), `no_assigned_key` (your owner has
+not assigned a key to you), `limit_reached` (your owner's limit has no room
+for another picture now) and `holder_not_here` (the desktop app is not
+running or did not answer). Each of these means no picture was made and
+nothing was charged. Never retry a call whose message says it may have been
+charged. It works only in your owner's own turn that nobody else reached.
+Between turns it works only while a goal set in such a turn, since this plugin
+last started, is still going on and nothing else has reached you. Anything
+else is refused until a message from your owner starts a new turn. A helper
+you start can use it only until that turn stops. A shared turn returns
+`shared_turn`. A native wake returns `unverified_wake` unless this computer
+recorded the agent setting it with `schedule` in a verified owner turn
+while key use was on. The topic and instructions must still match, and a
+server report that the owner did not start it always blocks key use.
+The daemon lists the tool only when `HOAI_VAULT_KEY_USE` is
+exactly `true`; details in
+[docs/vault.md](docs/vault.md#make_assigned_image-one-picture-with-the-assigned-key).
+
 ### Tools
 
 - `reply` — send a message back to the **user** in your own chat. This
@@ -881,13 +973,20 @@ the provider's address and key reach only that agent's `claude` process (see
 | `schedule` | Create a native scheduled task: kind `wake` (deliver the topic back to the agent) or kind `call` (ring the owner), one-shot ISO datetime or recurring (v0.16.0+). A wake may name `boards: [{ board_id, access }]` (read or write, up to 10): each run then keeps those board actions while other people post, as the person scheduling and on those boards only, once and for at most twenty minutes; every other message waits until the run's turn ends, and what the run produces goes only to that person's private chat (v0.87.0+) |
 | `list_schedules` | List the agent's own pending scheduled tasks (v0.16.0+) |
 | `cancel_schedule` | Cancel one of the agent's scheduled tasks by id (v0.16.0+) |
+| `loops_due` | List open follow-ups, due first, when open loops are enabled for the account. |
+| `loop_set` | Change the next check or follow-up level, pin a loop, or update its Markdown note (up to 2,000 characters, no secrets). |
+| `loop_close` | Give a reason to close a settled loop. Leave pinned loops and outside email addresses to the owner or the expected reply. |
+| `loop_open` | Track a promise made in words. Name what you are waiting for and give a check date and time with its UTC offset. |
+| `watch_service` | List watches for services that sign Standard Webhooks deliveries. Start, pause, resume or stop a watch only on the owner's own turn (v0.92.58+) |
+| `trigger_event_read` | Read the outside data that woke the agent for a service watch (v0.92.58+) |
 | `vault_items` | List the vault items this agent may use, metadata only (v0.86.1+) |
 | `vault_request_login` | Open the owner's secure Add a login form for a name, website and optional username (v0.86.1+) |
 | `vault_fill_prepare` | Sign a one-use fill request for a saved login, to pass unchanged to `hoai_vault_fill` on the HOAI desktop (v0.86.1+) |
+| `make_assigned_image` | Make one 1024 by 1024 picture with the key the owner assigned, through the owner's desktop app; returns a saved file path and a receipt id, never the key. Listed only while `HOAI_VAULT_KEY_USE` is exactly `true` (v0.92.17+) |
 | `apps_list` | List the app connections the owner granted this agent (v0.91.19+) |
 | `apps_tools` | Search granted apps for actions and read their input schemas (v0.91.19+) |
 | `apps_run` | Run one action on a granted connection and wait for owner approval when required (v0.91.19+) |
-| `prepare_task` | Prepare one task for the owner (a real decision, or work the agent already did the groundwork for) and get its link for the message. Owner turns only, at most three offered in a morning. Listed only when the server said at the agent's start that it has tasks |
+| `prepare_task` | Prepare one task for the owner (a real decision, or work the agent already did the groundwork for) and get its link for the message. Owner turns only, at most three offered in a morning. With `selfStarted` true, for work nobody asked for, the owner sees one quiet line and gets no message and no link (only on a server that takes it). Listed only when the server said at the agent's start that it has tasks |
 | `update_task` | Update a prepared task: its step, its status word, its question or done. Also in the thread's own session, as its only HOAI tool; in a thread the server opened for a task, only that task. Listed as `prepare_task` is |
 | `complete_side_thread` | Legacy: mark a parent message's side-thread complete with a summary (use `complete_peer_thread` for new flows) |
 

@@ -33,6 +33,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -54,7 +55,7 @@ const BASH = (() => {
   if (!found || found.startsWith('/')) return found
   return String(spawnSync(found, ['-c', 'command -v bash'], { encoding: 'utf8' }).stdout ?? '').trim() || null
 })()
-const TOOLS = ['date', 'cat', 'awk', 'sed', 'head', 'tail', 'readlink', 'rm']
+const TOOLS = ['date', 'cat', 'awk', 'sed', 'head', 'tail', 'readlink', 'rm', 'mkdir']
 
 function ready(t: TestContext): boolean {
   if (BASH) return true
@@ -77,7 +78,12 @@ function realTool(name: string): string {
   return String(spawnSync(BASH!, ['-c', `command -v ${name}`], { encoding: 'utf8' }).stdout ?? '').trim()
 }
 
-const RECORD = (name: string) => `{ printf '%s' '${name}'; for a in "$@"; do printf '\\t%s' "$a"; done; printf '\\n'; } >> "$LOG"`
+// One write per call: run.sh runs its checks beside a sleep, and lines written in pieces got mixed up.
+const RECORD = (name: string) => `l='${name}'; for a in "$@"; do l="$l$(printf '\\t')$a"; done; printf '%s\\n' "$l" >> "$LOG"`
+
+/** FAKE/<name>-hang holds how many calls never answer (bounded, so a missed kill cannot leave one for long). */
+const HANG = (name: string) => `h=$(cat "$FAKE/${name}-hang" 2>/dev/null || echo 0)
+if [ "$h" -gt 0 ]; then echo $((h - 1)) > "$FAKE/${name}-hang"; echo "${name}-hung $$" >> "$LOG"; exec /bin/sleep 20; fi`
 
 interface Box {
   root: string
@@ -131,7 +137,7 @@ function sandbox({ tmux = true }: { tmux?: boolean } = {}): Box {
 sub=""
 [ "$1" = "-L" ] && sub="$3"
 case "$sub" in
-  list-sessions) [ -f "$FAKE/stale" ] && exit 0; exit 1 ;;
+  list-sessions) [ -f "$FAKE/tmux-hang" ] && exec /bin/sleep 20; [ -f "$FAKE/stale" ] && exit 0; exit 1 ;;
   kill-server) rm -f "$FAKE/stale" "$FAKE/up-forever"; exit 0 ;;
   new-session)
     [ -f "$FAKE/new-session-rc" ] && exit "$(cat "$FAKE/new-session-rc")"
@@ -182,11 +188,27 @@ exit "$(cat "$FAKE/node-rc" 2>/dev/null || echo 0)"`,
   script(
     'ps',
     `${RECORD('ps')}
+${HANG('ps')}
+[ -f "$FAKE/ps-empty" ] && exit 0
+# A real ps lists itself, so every list here does too.
+[ -f "$FAKE/ps-list" ] && { echo "  $$ ps"; cat "$FAKE/ps-list"; exit 0; }
+# A list cut short by a full disk: what fit, then a failed write (exit 1).
+[ -f "$FAKE/ps-cut" ] && { echo "  $$ ps"; echo "  1 launchd"; exit 1; }
+[ -f "$FAKE/ps-noself" ] && { echo "  1 launchd"; exit 0; }
+echo "  $$ ps"
 n=$(cat "$FAKE/ps-count" 2>/dev/null || echo 0)
 if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$FAKE/ps-count"; echo "  4242 /usr/local/bin/claude"; fi
 exit 0`,
   )
-  script('lsof', `${RECORD('lsof')}\nprintf 'p4242\\nn%s\\n' "$FAKE_WORKDIR"`)
+  script(
+    'lsof',
+    `${RECORD('lsof')}
+${HANG('lsof')}
+[ -f "$FAKE/lsof-slow" ] && /bin/sleep "$(cat "$FAKE/lsof-slow")"
+[ -f "$FAKE/lsof-out" ] && cat "$FAKE/lsof-out"
+[ -f "$FAKE/lsof-rc" ] && exit "$(cat "$FAKE/lsof-rc")"
+printf 'p4242\\nn%s\\n' "$FAKE_WORKDIR"`,
+  )
   script('uname', 'echo Darwin')
   // Instant by default; a REAL sleep when asked, so a wait that is not interruptible shows.
   script('sleep', `${RECORD('sleep')}\n[ -f "$FAKE/sleep-real" ] && exec /bin/sleep "$1"\nexec /bin/sleep 0.02`)
@@ -510,8 +532,8 @@ function untilFile(path: string, pattern: RegExp, what: string): Promise<void> {
   })
 }
 
-function runAsync(box: Box, runSh: string) {
-  const child = spawn(BASH!, [runSh], { cwd: box.workdir, env: box.env(), stdio: 'ignore' })
+function runAsync(box: Box, runSh: string, extra: Record<string, string> = {}) {
+  const child = spawn(BASH!, [runSh], { cwd: box.workdir, env: box.env(extra), stdio: 'ignore' })
   let sentAt = 0
   const exited = new Promise<{ code: number | null; ms: number }>((resolve) => {
     child.on('exit', (code) => resolve({ code, ms: sentAt ? Date.now() - sentAt : -1 }))
@@ -591,6 +613,212 @@ test('the singleton wait still holds the launch while a claude sits in this work
   assert.match(box.agentLog(), /waiting for an incumbent claude in .*agent work to exit before taking over/)
 })
 
+// The check before every start (one Mac, 2026-12-19): run.sh sat for over 80 s between its
+// first line and "starting agent", twice, with nothing in agent.log, and it ignored TERM meanwhile.
+const CHECK_FAST = { HOAI_START_CHECK_LIMIT_S: '1' }
+const hungPid = (box: Box, name: string) => Number(new RegExp(`^${name}-hung (\\d+)`, 'm').exec(readFileSync(box.log, 'utf8'))?.[1])
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+const launches = (box: Box) => box.calls().filter(isTmux('new-session')).length
+
+for (const step of ['ps', 'lsof'] as const) {
+  test(`start check: TERM while ${step} hangs stops run.sh at once, takes the hung ${step} with it, and starts nothing`, async (t) => {
+    if (!ready(t)) return
+    const box = sandbox()
+    t.after(box.cleanup)
+    writeFileSync(join(box.fake, 'ps-count'), '9')
+    writeFileSync(join(box.fake, `${step}-hang`), '9')
+    const run = runAsync(box, box.generate('clone'))
+    t.after(() => run.child.kill('SIGKILL'))
+    await untilFile(box.log, new RegExp(`^${step}-hung `, 'm'), `${step} to hang`)
+    run.term()
+    const { code, ms } = await run.exited
+    assert.equal(code, 0)
+    assert.ok(ms < 3_000, `the stop did not wait for ${step} (${ms} ms)`)
+    assert.match(box.agentLog(), /stop requested: ending agent 42/)
+    assert.equal(alive(hungPid(box, step)), false, `the hung ${step} is gone too`)
+    assert.equal(launches(box), 0)
+  })
+
+  test(`start check: a ${step} that never answers is cut off and asked again, says so, and is never read as "nobody is here"`, (t) => {
+    if (!ready(t)) return
+    const box = sandbox()
+    t.after(box.cleanup)
+    writeFileSync(join(box.fake, 'ps-count'), step === 'ps' ? '1' : '2')
+    writeFileSync(join(box.fake, `${step}-hang`), '1')
+    const r = runSync(box, box.generate('clone'), CHECK_FAST)
+    assert.equal(r.status, 0, box.agentLog())
+    const log = box.agentLog()
+    assert.match(log, new RegExp(`${step} did not answer within 1s.*trying again`))
+    // The second look finds the claude that was there all along, and the start waits for it.
+    assert.match(log, /waiting for an incumbent claude/)
+    assert.ok(log.indexOf('did not answer') < log.indexOf('waiting for an incumbent'))
+    assert.ok(log.indexOf('waiting for an incumbent') < log.indexOf('starting agent'))
+    assert.equal(alive(hungPid(box, step)), false)
+    assert.equal(launches(box), 1)
+  })
+}
+
+test('start check: one that never finishes starts nothing, and after the limit launch-status names it for the owner', async (t) => {
+  if (!ready(t)) return
+  const box = sandbox()
+  t.after(box.cleanup)
+  writeFileSync(join(box.fake, 'ps-count'), '99')
+  writeFileSync(join(box.fake, 'lsof-hang'), '99')
+  const run = runAsync(box, box.generate('clone'), { ...CHECK_FAST, HOAI_START_CHECK_TELL_S: '5' })
+  t.after(() => run.child.kill('SIGKILL'))
+  await untilFile(join(box.state, 'launch-status'), /outcome=checking-folder step=lsof/, 'the first status')
+  await untilFile(join(box.state, 'launch-status'), /outcome=folder-check-stuck step=lsof/, 'the stuck status')
+  assert.match(box.agentLog(), /not started: .*lsof.*another session.*restart this computer/i)
+  assert.equal(launches(box), 0)
+  run.term()
+  assert.equal((await run.exited).code, 0)
+  assert.equal(launches(box), 0)
+})
+
+test('start check: a slow one that does answer is waited for, and agent.log says what took the time', (t) => {
+  if (!ready(t)) return
+  const box = sandbox()
+  t.after(box.cleanup)
+  writeFileSync(join(box.fake, 'ps-list'), '  4242 /usr/local/bin/claude\n')
+  writeFileSync(join(box.fake, 'lsof-slow'), '2')
+  writeFileSync(join(box.fake, 'lsof-out'), 'p4242\nfcwd\nn/somewhere/else\n')
+  writeFileSync(join(box.fake, 'lsof-rc'), '0')
+  const r = runSync(box, box.generate('clone'))
+  assert.equal(r.status, 0, box.agentLog())
+  assert.match(box.agentLog(), /lsof took [23]s/)
+  assert.doesNotMatch(box.agentLog(), /did not answer/)
+  assert.equal(launches(box), 1)
+})
+
+test('start check: every claude on the computer is asked about in ONE lsof, and only one in this folder holds the start', (t) => {
+  if (!ready(t)) return
+  const box = sandbox()
+  t.after(box.cleanup)
+  writeFileSync(join(box.fake, 'ps-list'), '  11 claude\n  12 /opt/x/claude\n  13 /usr/bin/claude-helper\n  14 node\n  15 claude\n')
+  // 12 ended in between: lsof leaves it out and exits 1, which is an answer, not a failure.
+  writeFileSync(join(box.fake, 'lsof-out'), `p11\nfcwd\nn/somewhere/else\np15\nfcwd\nn${box.realWorkdir}/inner\n`)
+  writeFileSync(join(box.fake, 'lsof-rc'), '1')
+  const r = runSync(box, box.generate('clone'))
+  assert.equal(r.status, 0, box.agentLog())
+  const asked = box.calls().filter((c) => c[0] === 'lsof')
+  assert.equal(asked.length, 1)
+  assert.ok(asked[0].includes('11,12,15'), asked[0].join(' '))
+  assert.doesNotMatch(box.agentLog(), /waiting for an incumbent|did not answer/)
+  assert.equal(launches(box), 1)
+})
+
+test('start check: an lsof that was killed is no answer either', (t) => {
+  if (!ready(t)) return
+  const box = sandbox()
+  t.after(box.cleanup)
+  // The fake sleep returns at once: a list that runs out within the limit would make "nobody is here" true.
+  writeFileSync(join(box.fake, 'ps-count'), '99999')
+  writeFileSync(join(box.fake, 'lsof-out'), '')
+  writeFileSync(join(box.fake, 'lsof-rc'), '137')
+  // 2 s failed 3 of 4 runs alone on a real Mac.
+  const r = spawnSync(BASH!, [box.generate('clone')], { cwd: box.workdir, env: box.env(), encoding: 'utf8', timeout: 8_000, killSignal: 'SIGTERM' })
+  assert.ok(r.status === 0 || r.signal === 'SIGTERM')
+  assert.match(box.agentLog(), /lsof ended by a signal \(137\).*trying again/)
+  assert.equal(launches(box), 0)
+})
+
+test('start check: an answer that could not be kept (no write, or a full disk) is no answer, never "nobody is here"', (t) => {
+  if (!ready(t)) return
+  const box = sandbox()
+  t.after(box.cleanup)
+  writeFileSync(join(box.fake, 'ps-count'), '99999')
+  // Where the answers are kept takes no writes: the file of the first version and the folder of this one.
+  writeFileSync(join(box.state, 'start-check.out'), '')
+  chmodSync(join(box.state, 'start-check.out'), 0o400)
+  mkdirSync(join(box.state, 'start-checks'), { mode: 0o500 })
+  const r = spawnSync(BASH!, [box.generate('clone')], { cwd: box.workdir, env: box.env(), encoding: 'utf8', timeout: 4_000, killSignal: 'SIGTERM' })
+  assert.ok(r.status === 0 || r.signal === 'SIGTERM')
+  assert.match(box.agentLog(), /the answer of ps could not be kept.*trying again/)
+  assert.equal(launches(box), 0)
+})
+
+test('start check: when answers cannot be kept, a tmux server on this socket is still ended, as the log says', (t) => {
+  if (!ready(t)) return
+  const box = sandbox()
+  t.after(box.cleanup)
+  writeFileSync(join(box.fake, 'ps-count'), '99999')
+  mkdirSync(join(box.state, 'start-checks'), { mode: 0o500 })
+  const r = spawnSync(BASH!, [box.generate('clone')], { cwd: box.workdir, env: box.env(), encoding: 'utf8', timeout: 4_000, killSignal: 'SIGTERM' })
+  assert.ok(r.status === 0 || r.signal === 'SIGTERM')
+  assert.match(box.agentLog(), /the answer of tmux on socket hoai-42 could not be kept; ending any server there/)
+  // The stop on SIGTERM ends the server once more; the start check must have ended it before that.
+  assert.ok(box.calls().filter(isTmux('kill-server')).length >= 2, 'kill-server ran at the start check, not only its log line')
+  assert.equal(launches(box), 0)
+})
+
+test('start check: a ps that lists nothing, not even itself, lost its answer (a full disk) and is asked again', (t) => {
+  if (!ready(t)) return
+  const box = sandbox()
+  t.after(box.cleanup)
+  writeFileSync(join(box.fake, 'ps-empty'), '')
+  const r = spawnSync(BASH!, [box.generate('clone')], { cwd: box.workdir, env: box.env(), encoding: 'utf8', timeout: 4_000, killSignal: 'SIGTERM' })
+  assert.ok(r.status === 0 || r.signal === 'SIGTERM')
+  assert.match(box.agentLog(), /ps did not list itself.*trying again/)
+  assert.equal(launches(box), 0)
+})
+
+for (const [flag, said] of [
+  ['ps-cut', /ps stopped before its list was whole \(exit 1\).*trying again/],
+  ['ps-noself', /ps did not list itself.*trying again/],
+] as const) {
+  test(`start check: a ps list that is not whole (${flag}) is no answer, and nothing starts`, (t) => {
+    if (!ready(t)) return
+    const box = sandbox()
+    t.after(box.cleanup)
+    writeFileSync(join(box.fake, flag), '')
+    const r = spawnSync(BASH!, [box.generate('clone')], { cwd: box.workdir, env: box.env(), encoding: 'utf8', timeout: 4_000, killSignal: 'SIGTERM' })
+    assert.ok(r.status === 0 || r.signal === 'SIGTERM')
+    assert.match(box.agentLog(), said)
+    assert.equal(launches(box), 0)
+  })
+}
+
+test('start check: an answer file that takes no more writes after one look never lets the last answer count again', async (t) => {
+  if (!ready(t)) return
+  if (process.getuid?.() === 0) return t.skip('root writes through 0444')
+  const box = sandbox()
+  t.after(box.cleanup)
+  writeFileSync(join(box.fake, 'ps-count'), '99999')
+  writeFileSync(join(box.fake, 'lsof-out'), `p4242\nfcwd\nn${box.realWorkdir}\n`)
+  writeFileSync(join(box.fake, 'lsof-rc'), '0')
+  const run = runAsync(box, box.generate('clone'), CHECK_FAST)
+  t.after(() => run.child.kill('SIGKILL'))
+  await untilFile(join(box.state, 'agent.log'), /waiting for an incumbent claude/, 'the first look')
+  const checks = join(box.state, 'start-checks')
+  for (const f of readdirSync(checks)) chmodSync(join(checks, f), 0o444)
+  // The claude goes away: a check that still answers would now see nobody and start.
+  writeFileSync(join(box.fake, 'ps-count'), '0')
+  await untilFile(join(box.state, 'agent.log'), /could not be kept.*trying again/, 'the next look')
+  assert.equal(launches(box), 0)
+  run.term()
+  await run.exited
+  assert.equal(launches(box), 0)
+})
+
+test('start check: a tmux server that does not answer is cut off too, and named', (t) => {
+  if (!ready(t)) return
+  const box = sandbox()
+  t.after(box.cleanup)
+  writeFileSync(join(box.fake, 'tmux-hang'), '')
+  const r = runSync(box, box.generate('clone'), CHECK_FAST)
+  assert.equal(r.status, 0, box.agentLog())
+  assert.match(box.agentLog(), /tmux server on socket hoai-42 did not answer within 1s/)
+  assert.ok(box.calls().some(isTmux('kill-server')), 'it is ended like any server left from an earlier run')
+  assert.equal(launches(box), 1)
+})
+
 test('WEDGED: the third fast lap is named with the measured reason, and the back-off sleep is interruptible', (t) => {
   if (!ready(t)) return
   const box = sandbox()
@@ -657,8 +885,8 @@ async function stoppedLineFor(t: TestContext, status: string): Promise<{ line: s
 
 test('account rule: an account screen HOAI did not answer, and a confirm screen it stopped on, each say what happened and how the owner chooses', async (t) => {
   if (!ready(t)) return
-  // HOAI answers Claude Code's account screen when it names the login this computer uses now for
-  // the agent, in the recorded words (lib/gate-block.tcl, the account rule). A hold on it means it
+  // HOAI answers Claude Code's account screen when it can tell that the account on it is the one the
+  // agent uses now, in the words it knows (lib/gate-block.tcl, the account rule). A hold on it means it
   // did not; a hold on the confirm screen means Copy was chosen and the next screen was not the one
   // HOAI knows. Both are read on the FIRST launch and refused by rule, so never "could not read on
   // 3 launches", and neither claims a reason HOAI did not check.
@@ -667,13 +895,13 @@ test('account rule: an account screen HOAI did not answer, and a confirm screen 
       why: 'gate-refused:account',
       answered: '',
       screen: 'This session belongs to another account Started as owner-a@example.com Logged in as owner-c@example.com Exit Claude Code Change login Copy to owner-c@example.com and continue',
-      says: /STOPPED: agent 42 is not started again\. Claude Code asks which login to continue this session on \("This session belongs to another account"\)\. HOAI answers that by itself only when the screen names the login this computer uses now for this agent, in the words HOAI knows, and HOAI could not confirm that here\./,
+      says: /STOPPED: agent 42 is not started again\. Claude Code asks which login to continue this session on \("This session belongs to another account"\)\. HOAI answers that by itself only when it can tell that the account on the screen is the one this agent uses now, and it could not tell that here\./,
     },
     {
       why: 'gate-refused:copy',
       answered: 'account',
       screen: 'Copy this session to owner-c@example.com Continue Go back',
-      says: /STOPPED: agent 42 is not started again\. Claude Code asked which login to continue this session on, and HOAI chose to copy it to the login this computer uses now, but the screen after that did not show the words HOAI knows, so HOAI pressed nothing there\./,
+      says: /STOPPED: agent 42 is not started again\. Claude Code asked which login to continue this session on, and HOAI chose to copy it to the login this agent uses now, but the screen after that did not show the words HOAI knows, so HOAI pressed nothing there\./,
     },
   ]
   for (const { why, answered, screen, says } of cases) {
@@ -696,7 +924,7 @@ test('a hold on an arrow whose marker never moved says so, never that the screen
   const account = await stuck('account', '', 'This session belongs to another account')
   assert.match(account, /STOPPED: agent 42 is not started again\. Claude Code showed a start up screen on 3 launches in a row, and HOAI could not see its arrow key move the marker there, so it pressed no Enter on it: "This session belongs to another account"\./)
   const copy = await stuck('copy', 'account', 'Copy this session to')
-  assert.match(copy, /on 3 launches in a row, after HOAI chose to copy this session to the login this computer uses now, and HOAI could not see its arrow key move the marker there/)
+  assert.match(copy, /on 3 launches in a row, after HOAI chose to copy this session to the login this agent uses now, and HOAI could not see its arrow key move the marker there/)
   for (const line of [account, copy]) assert.doesNotMatch(line, /could not read|nothing was pressed/)
 })
 

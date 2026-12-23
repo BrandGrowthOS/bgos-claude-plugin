@@ -11,19 +11,28 @@
  *
  * Run: npx tsx --test test/account-notice.test.ts
  */
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   ACCOUNT_NOTICE_MAX_AGE_MS,
+  ACCOUNT_ANSWER_FILE,
+  ACCOUNT_ANSWER_POSTED_FILE_NAME,
   ACCOUNT_LAUNCH_FILE,
   ACCOUNT_NOTICE_POSTED_FILE_NAME,
   ACCOUNT_NOTICE_RETRY_MS,
   ACCOUNT_NOTICE_TEXT,
+  RUNNING_ACCOUNT_NOTICE_TEXT,
   LAUNCH_STATUS_FILE,
+  accountNoticeText,
   answeredAccountLaunch,
+  answeredRunningAccount,
   createAccountNoticeIntake,
+  savedClaudeAccount,
 } from '../lib/account-notice'
+import { ACCOUNT_ANSWER_FILE_NAME } from '../lib/watcher-account.mjs'
 import { ACCOUNT_LAUNCH_FILE_NAME, LAUNCH_STATUS_FILE_NAME } from '../bin/hoai-core.mjs'
 
 const LIVE = '2026-01-02 03:04:05 outcome=live answered=[channels account copy] compact=on'
@@ -54,9 +63,10 @@ test('a launch is read as copied only when the gate pressed both Copy and Contin
 test('the files read are the ones the launches write: launch-status, and account-launch for a hoai a person started', () => {
   assert.equal(LAUNCH_STATUS_FILE, LAUNCH_STATUS_FILE_NAME)
   assert.equal(ACCOUNT_LAUNCH_FILE, ACCOUNT_LAUNCH_FILE_NAME)
+  assert.equal(ACCOUNT_ANSWER_FILE, ACCOUNT_ANSWER_FILE_NAME)
 })
 
-function harness(status: string | null, opts: { mtime?: number; writeFails?: boolean; post?: (text: string) => Promise<boolean> } = {}) {
+function harness(status: string | null, opts: { mtime?: number; writeFails?: boolean; post?: (text: string) => Promise<boolean>; saved?: () => { label: string | null } | null } = {}) {
   const files = new Map<string, string>()
   if (status !== null) files.set('/s/launch-status', status)
   const posts: string[] = []
@@ -66,6 +76,7 @@ function harness(status: string | null, opts: { mtime?: number; writeFails?: boo
   const intake = createAccountNoticeIntake({
     statusPaths: ['/s/launch-status', '/s/account-launch'],
     postedPath: `/s/${ACCOUNT_NOTICE_POSTED_FILE_NAME}`,
+    running: { path: `/s/${ACCOUNT_ANSWER_FILE}`, postedPath: `/s/${ACCOUNT_ANSWER_POSTED_FILE_NAME}` },
     readFile: (p) => files.get(p) ?? null,
     mtimeMs: (p) => (files.has(p) ? (times.get(p) ?? opts.mtime ?? clock.now - 5_000) : null),
     writeFile: (p, text) => {
@@ -78,6 +89,7 @@ function harness(status: string | null, opts: { mtime?: number; writeFails?: boo
         posts.push(text)
         return true
       }),
+    savedAccount: opts.saved,
     now: () => clock.now,
     log: (l) => logs.push(l),
   })
@@ -155,11 +167,123 @@ test('a failed post is tried again after a minute, never in a loop', async () =>
   assert.deepEqual(await threw.intake.tick(), { reason: 'post_failed' })
 })
 
+const answer = (at: string, over: Record<string, unknown> = {}) => JSON.stringify({ schemaVersion: 1, event: 'claude:1 login:x', triedAt: at, outcome: 'answered', answeredAt: at, ...over })
+
+test('a running agent: only a try that ended in "answered" is a copied chat, and nothing else in the file is read', () => {
+  assert.equal(answeredRunningAccount(answer('2026-01-02T03:04:05.000Z')), '2026-01-02T03:04:05.000Z')
+  for (const text of [
+    answer('2026-01-02T03:04:05.000Z', { outcome: 'trying', answeredAt: undefined }),
+    answer('2026-01-02T03:04:05.000Z', { outcome: 'stuck' }),
+    answer('2026-01-02T03:04:05.000Z', { outcome: 'record_lost' }),
+    answer('yesterday'),
+    answer('2026-01-02T03:04:05.000Z', { answeredAt: 5 }),
+    '{"outcome":"answ',
+    'null',
+    '[]',
+    '',
+  ])
+    assert.equal(answeredRunningAccount(text), null, text)
+})
+
+test('a running agent the watcher freed: the owner gets its line, once per event, also when this daemon has told its launch already', async () => {
+  const path = `/s/${ACCOUNT_ANSWER_FILE}`
+  const h = harness(LIVE)
+  assert.deepEqual(await h.intake.tick(), { reason: 'posted' })
+  h.files.set(path, answer('2026-01-02T05:00:00.000Z'))
+  assert.deepEqual(await h.intake.tick(), { reason: 'posted' })
+  assert.deepEqual(await h.intake.tick(), { reason: 'duplicate' })
+  // a second switch later in the same session is a second event
+  h.files.set(path, answer('2026-01-02T08:00:00.000Z'))
+  assert.deepEqual(await h.intake.tick(), { reason: 'posted' })
+  assert.deepEqual(await h.intake.tick(), { reason: 'duplicate' })
+  // the launch in its words, each answer of the watcher in the words of an agent that never started again
+  assert.deepEqual(h.posts, [ACCOUNT_NOTICE_TEXT, RUNNING_ACCOUNT_NOTICE_TEXT, RUNNING_ACCOUNT_NOTICE_TEXT])
+  // the two marks are apart, so a daemon started again repeats neither
+  const again = harness(LIVE)
+  for (const [p, text] of h.files) again.files.set(p, text)
+  assert.deepEqual(await again.intake.tick(), { reason: 'duplicate' })
+  assert.deepEqual(again.posts, [])
+  // a disk that takes no mark: once all the same
+  const full = harness(null, { writeFails: true })
+  full.files.set(path, answer('2026-01-02T05:00:00.000Z'))
+  assert.deepEqual(await full.intake.tick(), { reason: 'posted' })
+  assert.deepEqual(await full.intake.tick(), { reason: 'duplicate' })
+  // an old answer is not news
+  const old = harness(null, { mtime: 1_000_000_000 - ACCOUNT_NOTICE_MAX_AGE_MS - 1 })
+  old.files.set(path, answer('2026-01-02T05:00:00.000Z'))
+  assert.deepEqual(await old.intake.tick(), { reason: 'stale' })
+  assert.deepEqual(old.posts, [])
+})
+
 test('the words are plain, one paragraph, name no login, and say the chat came along to the new login', () => {
-  assert.match(ACCOUNT_NOTICE_TEXT, /new Claude login/)
-  assert.match(ACCOUNT_NOTICE_TEXT, /with its chat/)
-  assert.doesNotMatch(ACCOUNT_NOTICE_TEXT, /@|\n|[\u2013\u2014]| - /)
-  assert.ok(ACCOUNT_NOTICE_TEXT.length < 400)
+  for (const text of [ACCOUNT_NOTICE_TEXT, RUNNING_ACCOUNT_NOTICE_TEXT]) {
+    assert.match(text, /new Claude login/)
+    assert.match(text, /with its chat/)
+    assert.doesNotMatch(text, /@|\n|[\u2013\u2014]| - /)
+    assert.ok(text.length < 400)
+  }
+  // an agent that was running did not start again: its words say nothing of a start
+  assert.match(ACCOUNT_NOTICE_TEXT, /When it started again/)
+  assert.doesNotMatch(RUNNING_ACCOUNT_NOTICE_TEXT, /start/i)
+  assert.equal(accountNoticeText(null, { running: true }), RUNNING_ACCOUNT_NOTICE_TEXT)
+  assert.equal(accountNoticeText(null), ACCOUNT_NOTICE_TEXT)
+})
+
+test('a running agent on a saved account is told by that account\'s name, and also not that it started again', async () => {
+  const h = harness(null, { saved: () => ({ label: 'Studio' }) })
+  h.files.set(`/s/${ACCOUNT_ANSWER_FILE}`, answer('2026-01-02T05:00:00.000Z'))
+  assert.deepEqual(await h.intake.tick(), { reason: 'posted' })
+  assert.deepEqual(h.posts, [accountNoticeText({ label: 'Studio' }, { running: true })])
+  assert.match(h.posts[0]!, /back on the saved Claude account "Studio", with its chat\. Claude Code asked/)
+  assert.doesNotMatch(h.posts[0]!, /start/i)
+  // at a start the same account says it did
+  assert.match(accountNoticeText({ label: 'Studio' }), /When it started again/)
+})
+
+test('an agent on a saved account is told by the name the owner gave it in the app, never by a login; with no name to read, as a saved account', async () => {
+  const named = harness(LIVE, { saved: () => ({ label: 'Studio' }) })
+  assert.deepEqual(await named.intake.tick(), { reason: 'posted' })
+  assert.deepEqual(named.posts, [accountNoticeText({ label: 'Studio' })])
+  assert.match(named.posts[0]!, /back on the saved Claude account "Studio", with its chat/)
+  const unnamed = harness(LIVE, { saved: () => ({ label: null }) })
+  await unnamed.intake.tick()
+  assert.match(unnamed.posts[0]!, /back on its saved Claude account, with its chat/)
+  // not on a saved account, or that could not be told: the words as they were
+  for (const saved of [() => null, () => { throw new Error('unreadable') }]) {
+    const other = harness(LIVE, { saved })
+    assert.deepEqual(await other.intake.tick(), { reason: 'posted' })
+    assert.deepEqual(other.posts, [ACCOUNT_NOTICE_TEXT])
+  }
+  for (const text of [...named.posts, ...unnamed.posts]) {
+    assert.doesNotMatch(text, /@|\n|[\u2013\u2014]| - |current account|this computer uses/)
+    // true for a default for new starts and for Auto too: nobody has to have set it for this agent
+    assert.doesNotMatch(text, /set for this agent|you (?:picked|chose)/)
+    assert.match(text, /HOAI chose the one this agent runs on now/)
+    assert.ok(text.length < 400)
+  }
+})
+
+test('the saved account is the one whose folder the agent runs on, by its name in the app; a name that could be a login is never read', () => {
+  const home = mkdtempSync(join(tmpdir(), 'notice-saved-'))
+  try {
+    const root = join(home, '.bgos-agent', 'helper-accounts')
+    const ids = ['0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a', '0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b', '0c0c0c0c-0c0c-4c0c-8c0c-0c0c0c0c0c0c']
+    for (const id of ids) mkdirSync(join(root, id), { recursive: true })
+    const at = (dir?: string) => savedClaudeAccount({ env: dir === undefined ? {} : { CLAUDE_CONFIG_DIR: dir }, home })
+    // no registry that reads: still a saved account, its name not known
+    assert.deepEqual(at(join(root, ids[0]!)), { label: null })
+    writeFileSync(join(root, 'registry.json'), JSON.stringify({ version: 1, accounts: [{ id: ids[0], label: 'Studio' }, { id: ids[1], label: 'Home' }, { id: ids[2], label: 'owner-b@example.com' }], targets: {} }))
+    assert.deepEqual(at(join(root, ids[0]!)), { label: 'Studio' })
+    assert.deepEqual(at(join(root, ids[1]!)), { label: 'Home' })
+    assert.deepEqual(at(join(root, ids[2]!)), { label: null })
+    assert.equal(at(), null)
+    assert.equal(at(join(home, '.claude')), null)
+    assert.equal(at(root), null)
+    writeFileSync(join(root, 'registry.json'), '{')
+    assert.deepEqual(at(join(root, ids[0]!)), { label: null })
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
 })
 
 test('server.ts reads the launch status next to the agent\'s other notices and posts the fixed words into the owner\'s chat', () => {
@@ -169,7 +293,9 @@ test('server.ts reads the launch status next to the agent\'s other notices and p
   const block = server.slice(at, server.indexOf('ACCOUNT_NOTICE_POLL_MS', at) + 40)
   assert.match(block, /statusPaths: \[pathJoin\(\w+, LAUNCH_STATUS_FILE\), pathJoin\(\w+, ACCOUNT_LAUNCH_FILE\)\]/)
   assert.match(block, /postedPath: pathJoin\(\w+, ACCOUNT_NOTICE_POSTED_FILE_NAME\)/)
+  assert.match(block, /running: \{ path: pathJoin\(\w+, ACCOUNT_ANSWER_FILE\), postedPath: pathJoin\(\w+, ACCOUNT_ANSWER_POSTED_FILE_NAME\) \}/)
   assert.match(block, /deafNoticeChat\(/)
+  assert.match(block, /savedAccount: \(\) => savedClaudeAccount\(\{ env: process\.env, home: homedir\(\) \}\)/)
   // no chat to post in is a failed post (tried again), never a told owner
   assert.match(block, /if \(!chat\) return false\n\s*await sendConnectionNotice\(chat, text\)\n\s*return true/)
   assert.match(block, /setInterval\(\(\) => \{[\s\S]*accountNotices\s*\.tick\(\)/)

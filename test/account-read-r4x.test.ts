@@ -16,7 +16,6 @@ import { createHelperAccounts, profileDirectory, readAccountRegistry } from '../
 import { createStatusReader } from '../lib/claude-account-id.mjs'
 import { seatToken } from './helpers/claude-auth-status.ts'
 
-const TMP = join(tmpdir(), 'account-read-r4x')
 const T0 = Date.UTC(2026, 10, 22, 12)
 const A = seatToken('seat-a')
 const B = seatToken('seat-b')
@@ -26,8 +25,7 @@ const limitAt = (atMs: number) => ({ atMs, resetsAtMs: atMs + 4 * 3600_000, mode
 const settle = () => new Promise((r) => setTimeout(r, 60))
 
 function rig(t: any, agents = [41], { sharedLog = true } = {}) {
-  mkdirSync(TMP, { recursive: true })
-  const home = mkdtempSync(join(TMP, 'rig-'))
+  const home = mkdtempSync(join(tmpdir(), 'account-read-r4x-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const clock = { at: T0 }
   const folders = new Map<string, any>()
@@ -55,7 +53,7 @@ function rig(t: any, agents = [41], { sharedLog = true } = {}) {
   const credentials = { pairingId: 23, machineId: 'machine-12345', backendUrl: 'https://api.fixture.test' }
   const rows = agents.map((assistantId) => ({
     assistantId, pairingId: 13, userId: 'user_fixture', accountId: null as string | null, sessionId: randomUUID(),
-    ready: true, stopped: false, limit: null as any, model: 'opus',
+    startedAtMs: T0 - 3600_000, ready: true, stopped: false, limit: null as any, model: 'opus',
   }))
   const restarts: any[] = []
   let reader = makeReader()
@@ -78,7 +76,8 @@ function rig(t: any, agents = [41], { sharedLog = true } = {}) {
       const s = await reader.read({ key: 'own', env: {}, cwd: home }, opts)
       return s.read && s.signedIn ? { read: true, account: s.account, readAt: s.readAt } : { read: false }
     },
-    restart: async (r: any, choice: string | null) => {
+    restart: async (r: any, choice: string | null, opts?: { publish: () => void }) => {
+      opts?.publish()
       restarts.push({ id: r.assistantId, choice })
       r.accountId = choice
       return true
@@ -472,7 +471,7 @@ test('R5-K2 a limit carried over from before the agent was started on its login 
   // transcript still ends on that refusal. S2's reads say seat B before and after it.
   const L = f.clock.at + 1000
   f.rows[0].limit = limitAt(L)
-  ;(f.rows[0] as any).startedAtMs = L + 30_000
+  f.rows[0].startedAtMs = L + 30_000
   for (let i = 0; i < 2; i++) {
     f.clock.at += 61_000
     await f.look()

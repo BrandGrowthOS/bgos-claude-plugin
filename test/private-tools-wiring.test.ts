@@ -38,7 +38,7 @@ test('actual schedule create/list/cancel carry frozen recipient header; omitted 
   const privateCall = execute(admissionSource + '\nreturn privateCall;', { req: { params: { name: 'schedule' } }, lockHeld: true, privateTurns: {}, PRIVATE_MARKER_PATHS: [], PRIVATE_HOOK: { registered: true }, PRIVATE_HOOK_MISSING_REFUSAL: 'hook missing', USER_ID: 'user_owner', requirePrivateTurn: () => structuredClone(current), requireBoardsTurn, scheduleGrantRuns: createScheduleGrantRuns(), })
   current = { actingUserId: 'user_other', chatId: '300', headers: { 'X-BGOS-Acting-User': 'user_other' } }
   const bindings = {
-    privateCall, buildScheduleCancelPath, buildScheduleCreateBody, buildScheduleListPath, newScheduleRequestId, sendScheduleCreate, log: () => {},
+    privateCall, ownerSchedule: false, buildScheduleCancelPath, buildScheduleCreateBody, buildScheduleListPath, newScheduleRequestId, sendScheduleCreate, log: () => {},
     resolveAuthorizedChat: (chatId: string) => ({ ok: true, chatId }),
     bgosPeerPost: async (path: string, body: any, headers: any) => { calls.push({ path, body, headers }); return { ok: true } },
     bgosPeerGet: async (path: string, headers: any) => { calls.push({ path, headers }); return [] },
@@ -85,7 +85,7 @@ test('all admitted message lanes use opaque private delivery identity and author
   // A second record of the same prompt keeps the turn and is logged (test/private-turn-duplicate-boundary.test.ts).
   // The fires this agent opened a turn for persist in its own state folder (0.68.4): a replay after a restart opens none.
   assert.match(source, /const privateFires = createFireLedger\(\{ path: privateFiresPath\(FLOOR_STATE_ROOT, ASSISTANT_ID\) \}\)/)
-  assert.match(source, /const privateTurns = createPrivateTurnTracker\(\{ ownerUserId: USER_ID, markerPaths: PRIVATE_MARKER_PATHS, fires: privateFires, onBasisChange: publishBrowserPrivateTurn, onRevoke: \(info\) => \{ log\(privateRevokeLine\(info\)\); publishBrowserPrivateTurn\(\); quietTurns\.recheck\(\) \}, onRepeat: \(repeat\) => log\(privateRepeatLine\(repeat\)\), onReplay: \(replay\) => log\(privateReplayLine\(replay\)\), onUnrecorded: \(info\) => log\(privateUnrecordedLine\(info\)\), onEnded: \(info\) => log\(privateEndedLine\(info\)\), voiceCardsUntrusted: \(\) => serverQuiet\.on\(\), inheritsTurn: \(\) => privateLifeInherits\(privatePriorLifeSeen, privateClaudeStartMs\(\)\) \}\)/)
+  assert.match(source, /const privateTurns = createPrivateTurnTracker\(\{ ownerUserId: USER_ID, markerPaths: PRIVATE_MARKER_PATHS, fires: privateFires, onBasisChange: publishBrowserPrivateTurn, onRevoke: \(info\) => \{ log\(privateRevokeLine\(info\)\); publishBrowserPrivateTurn\(\); quietTurns\.recheck\(\) \}, onRepeat: \(repeat\) => log\(privateRepeatLine\(repeat\)\), onReplay: \(replay\) => log\(privateReplayLine\(replay\)\), onUnrecorded: \(info\) => log\(privateUnrecordedLine\(info\)\), onEnded: \(info\) => log\(privateEndedLine\(info\)\), voiceCardsUntrusted: \(\) => serverQuiet\.on\(\), inheritsTurn: \(\) => privateLifeInherits\(privatePriorLifeSeen, privateClaudeStartMs\(\)\), isOwnerWake: ownerWakes\.has \}\)/)
   // A prompt that ends an open private turn is logged (c09e214e); a card's meta reaches rawCard, which carries the
   // owner's tap, a peer conversation close and a reply reminder through a prompt of the owner's turn.
   assert.match(source, /privateTurns\.rawCard\(String\(params\?\.content \?\? ''\), params\?\.meta\)/)
@@ -130,6 +130,29 @@ test('every lane names the scheduled fire it delivers, with the same fields its 
       assert.equal(execute('return ' + match![1], { ...bindings, pollSenderType: 'agent', isSystem: false, view: { ...bindings.view, senderKind: 'agent' }, wsSenderType: 'agent' }), null)
     }
   }
+})
+
+test('every lane names the scheduled task behind a wake it delivers, so make_assigned_image can check who scheduled it', () => {
+  const { scheduledWakeTaskId } = privateTurnModule as any
+  assert.equal(typeof scheduledWakeTaskId, 'function', 'lib/private-turn.mjs exports scheduledWakeTaskId')
+  const lines = source.split('\n').filter(line => line.includes('content: privateTurns.deliver(') && !line.includes('edited.chatId'))
+  assert.equal(lines.length, 3)
+  const eventMeta = { source: 'scheduler', payload: { scheduledTaskId: 77, fireId: '3f2a9c1e-0000-4000-8000-000000000001', actingUserId: 'user_owner' } }
+  for (const line of lines) {
+    const match = line.match(/wakeTaskId: (scheduledWakeTaskId\(.*?\)), fireKey: /)
+    assert.ok(match, `no wakeTaskId in: ${line.trim().slice(0, 160)}`)
+    assert.equal(execute('return ' + match[1], { scheduledWakeTaskId, msg: { message: { eventMeta } }, view: { eventMetaRaw: eventMeta }, payload: { eventMeta } }), 77)
+    const raw = line.match(/loopWake: (.*? : null), /)
+    assert.ok(raw, 'the full wake body and metadata reach both the loop and saved key checks')
+    const text = 'Topic\nComplete objective'
+    const fields = {
+      text, msg: { message: { eventMeta } }, view: { eventMetaRaw: eventMeta, text }, payload: { event_meta: eventMeta },
+      pollSenderType: 'system', pollAgentOrigin: null, isSystem: true, streamIsEmail: false,
+      wsSenderType: 'system', wsAgentOrigin: null,
+    }
+    assert.deepEqual(execute('return ' + raw[1], fields), { text, eventMeta })
+  }
+  assert.match(source, /createOwnerWakes\(\{ root: FLOOR_STATE_ROOT, assistantId: ASSISTANT_ID, machineId: \(\) => ensureMachineId\(\{ home: homedir\(\) \}\) \}\)/)
 })
 
 test('with no private turn hook registered the call is still refused, and says why', async () => {

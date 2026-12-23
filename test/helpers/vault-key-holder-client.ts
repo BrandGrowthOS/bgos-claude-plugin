@@ -385,6 +385,14 @@ export function registerHolderClientTests(test: Register) {
     assert.equal(hits, 0);
   });
 
+  test('an image request to a holder that quit after its grant is holder_not_here: no byte was sent', async t => {
+    const { lease, holder } = await setup(t);
+    const grant = await lease();
+    await holder.stop();
+    assert.deepEqual(await send(grant), { ok: false, code: 'holder_not_here' });
+    assert.equal(holder.claimCount, 0);
+  });
+
   test('refusals pass through by code only', async t => {
     const { lease, holder } = await setup(t);
     const grant = await lease();
@@ -413,7 +421,14 @@ export function registerHolderClientTests(test: Register) {
   });
 
   test('refusal text distinguishes parser setup from failures after the send', () => {
-    assert.equal(LOCAL_REFUSALS.length, 18);
+    assert.equal(LOCAL_REFUSALS.length, 21);
+    for (const code of ['key_use_off', 'no_assigned_key', 'unverified_wake']) assert.ok(LOCAL_REFUSALS.includes(code), code);
+    // Nothing reached the holder, or the holder refused before any claim: each says so and none says charged.
+    for (const code of ['key_use_off', 'no_assigned_key', 'holder_not_here', 'limit_reached', 'outside_limit_reached',
+      'person_limit_reached', 'policy_stopped']) {
+      assert.match(refusalText(code), /no picture was made and nothing was charged/i, code);
+      assert.doesNotMatch(refusalText(code), /may have been charged/, code);
+    }
     assert.ok(LOCAL_REFUSALS.includes('holder_parser_unavailable'));
     assert.match(refusalText('holder_parser_unavailable'), /parser.*no image request was sent/i);
     assert.doesNotMatch(refusalText('holder_parser_unavailable'), /charged/i);
