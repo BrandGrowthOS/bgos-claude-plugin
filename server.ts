@@ -17672,7 +17672,8 @@ const agentTranscript = memoizeFor(AGENT_TRANSCRIPT_READ_MS, Date.now, () =>
     endedSessionId: hookEndedSessionId,
   }),
 )
-// An agent that is idle since its restart has had no hook yet, so its transcript names the session.
+// The session a pause is for, named as agent-state.json names it below. An agent that is idle since its restart has
+// had no hook yet, so its transcript names it.
 const currentSessionId = (): string | null => (hookEndedSessionId === null ? liveSessionId : null) ?? agentTranscript().sessionId
 // ── Session status on the heartbeat (HOAI board row 9c3d6b2c) ──────────────
 // What the session is doing, for the server's liveness word (lib/session-
@@ -17739,7 +17740,7 @@ const agentStatePublisher = new AgentStatePublisher({
     // The hooks name the live session; without them, the transcript the
     // binding chain proved (a reply marker, the CLI assigned id) does. A
     // session whose SessionEnd was consumed is not live, and is not named.
-    sessionId: currentSessionId(),
+    sessionId: (hookEndedSessionId === null ? liveSessionId : null) ?? agentTranscript().sessionId,
     // The watcher's update deadline (lib/update-deadline.mjs) never restarts an agent with updates off, or with a
     // question of its own still open: the same readers this daemon's idle update uses.
     autoUpdateEnabled: autoUpdateEnabledNow(),
