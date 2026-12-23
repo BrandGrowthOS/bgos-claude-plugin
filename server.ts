@@ -1328,6 +1328,7 @@ import { ensureLogDir, resolveLogPath } from './lib/log-path.js'
 import {
   applyHookEventToTurn,
   emptyTurn,
+  isEarlierTurnHelper,
   parseHookEvent,
   type Effect,
   type StepRow,
@@ -1374,7 +1375,7 @@ import {
 } from './lib/peer-closed-reply.js'
 import { messagesCallerHeaders } from './lib/messages-caller-header.js'
 import { createChatOwnership } from './lib/chat-ownership.js'
-import { createTurnChatTracker } from './lib/turn-chat.js'
+import { createTurnChatTracker, deliveredKind } from './lib/turn-chat.js'
 // The live work line (5 Dec 2026): one sentence naming the
 // real step an asked turn is on, drawn in place of "{name} is working".
 import { WorkNoteNarrator } from './lib/work-notes.js'
@@ -11955,6 +11956,12 @@ const HOOK_STEPS_HEARTBEAT_MS = 60_000
  * step lands under the answer; shutdown awaits the clear inside its 2 s bound
  * (a daemon killed outright leaves the note to the server's 180 s staleness);
  * Off sends no words and, once learned, at most one empty request an hour.
+ *
+ * NEVER IN A GROUP OR A MEETING. The line opens only in a chat the inbox lists
+ * as this agent's own main chat, so a room, a channel, a shared chat, a meeting
+ * and an agent to agent side thread stay silent, and so does a chat nobody has
+ * told this daemon the kind of yet: the reply tool reads the inbox again for
+ * it, so its next ask is shown.
  */
 const workNoteNarrator = new WorkNoteNarrator(
   async ({ chatId, text, turnId }) =>
@@ -11965,7 +11972,12 @@ const workNoteNarrator = new WorkNoteNarrator(
     },
   { warn: (message) => log(`work note: ${message}`) },
 )
-const workNoteRail = createWorkNoteRail({ assistantId: Number(ASSISTANT_ID), narrator: workNoteNarrator })
+const workNoteRail = createWorkNoteRail({
+  assistantId: Number(ASSISTANT_ID),
+  narrator: workNoteNarrator,
+  isOwnMainChat: (chatId) =>
+    mainChatIds.includes(chatId) && !groupChatIds.has(chatId) && !meetingChatIds.has(chatId) && !peerSideThreadChats.has(chatId),
+})
 
 const teachWindows = createTeachWindows()
 logOriginsTo(log)
@@ -12819,6 +12831,9 @@ function runHookEffects(effects: Effect[]): void {
       }
       case 'turn_end': {
         void finishHookTurn(effect.keepCard)
+        // The live work line ends with the turn: a Stop, a SessionEnd, or a prompt the usage limit refused, for which
+        // Claude Code runs no Stop hook (endRefusedTurn). A held first step is cancelled with it.
+        void workNoteRail.end()
         break
       }
     }
@@ -12939,9 +12954,9 @@ function onHookPayload(payload: Record<string, unknown>, line?: SpoolLine): void
     // prompt that carries a person's message (lib/work-note-rail.ts).
     workNoteRail.begin(askedDelivery(payload.prompt, matched, turnChat.current(Date.now())))
   }
-  if (event.name === 'PreToolUse') workNoteRail.tool(payload.tool_name, payload.tool_input)
-  // The answer is written by the Stop: the line is cleared after it.
-  if (event.name === 'Stop' || event.name === 'SessionEnd') void workNoteRail.end()
+  // Not the tools of a helper an EARLIER turn left working: they are not this ask's work. The line is cleared where
+  // the turn ends (runHookEffects turn_end), which a prompt the usage limit refused reaches too.
+  if (event.name === 'PreToolUse' && !isEarlierTurnHelper(hookTurn, payload)) workNoteRail.tool(payload.tool_name, payload.tool_input)
   const { next, effects } = applyHookEventToTurn(hookTurn, event, receivedAt)
   hookTurn = next
   hookLineAt = lineAt
@@ -14690,11 +14705,17 @@ async function pollChat(chatId: string): Promise<void> {
       turnChat.note({
         chatId,
         messageId: Number(msg.message.id),
-        // A row with an agentOrigin is a peer's, whatever sender it declares: never a person's ask (the live work line).
-        kind: pollIsEmail ? 'email' : pollSenderType === 'agent' || pollAgentOrigin ? 'peer' : pollSenderType === 'system' ? 'system' : 'user',
         // The delivered text, so the session's next prompt can PROVE it is the
         // one we feed (lib/hook-intake.ts admission, proof a).
         text: content,
+        // 'user' only for a person's own message (lib/turn-chat.ts deliveredKind): the live work line opens on nothing else.
+        kind: deliveredKind({
+          email: pollIsEmail,
+          meeting: meetingChatIds.has(chatId),
+          agent: pollSenderType === 'agent' || !!pollAgentOrigin,
+          system: pollSenderType === 'system',
+          event: !isSlashCommand && pollEventMeta !== null,
+        }),
         now: Date.now(),
       })
       // The board grant a scheduled wake carries (0.86.20): the card names it, and the notification chain's hold opens
@@ -19118,10 +19139,16 @@ async function forwardStreamInbound(
     turnChat.note({
       chatId,
       messageId: Number(view.messageId),
-      // A row with an agentOrigin is a peer's, whatever sender it declares: never a person's ask (the live work line).
-      kind: streamIsEmail ? 'email' : isSystem ? 'system' : view.senderKind === 'agent' || view.roomAgent || view.agentOrigin ? 'peer' : 'user',
       // The delivered text (see the poll site): the binding proof reads it.
       text: content,
+      // 'user' only for a person's own message (see the poll site).
+      kind: deliveredKind({
+        email: streamIsEmail,
+        meeting: meetingChatIds.has(chatId) || readMeetingContext(view.raw) !== null,
+        agent: view.senderKind === 'agent' || !!view.roomAgent || !!view.agentOrigin,
+        system: isSystem,
+        event: streamEventMeta !== null,
+      }),
       now: Date.now(),
     })
     // Map the conversation before the awaited handoff. A close event can arrive
@@ -20817,10 +20844,17 @@ function connectWebsocket(): void {
       turnChat.note({
         chatId,
         messageId: Number(messageId),
-        // A row with an agentOrigin is a peer's, whatever sender it declares: never a person's ask (the live work line).
-        kind: wsIsEmail ? 'email' : wsSenderType === 'agent' || wsRoomAgent || wsAgentOrigin ? 'peer' : wsSenderType === 'system' ? 'system' : 'user',
         // The session proves delivery against the same text the card shows.
         text: wsSenderType === 'system' ? redactLoopGrants(text) : text,
+        // 'user' only for a person's own message (see the poll site). A meeting line reaches this socket as a plain
+        // inbound message, so the meeting is read off it here, before its card is built below.
+        kind: deliveredKind({
+          email: wsIsEmail,
+          meeting: meetingChatIds.has(chatId) || readMeetingContext(payload) !== null,
+          agent: wsSenderType === 'agent' || !!wsRoomAgent || !!wsAgentOrigin,
+          system: wsSenderType === 'system',
+          event: !isWsSlashCommand && buildEventMeta(wsMessageType, payload?.eventMeta ?? payload?.event_meta) !== null,
+        }),
         now: Date.now(),
       })
       // A meeting turn's inbound twin carries the server's own verdict on

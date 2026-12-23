@@ -22,15 +22,18 @@
  * old message as the last thing delivered, and narrating it would be exactly
  * the background noise the owner ruled out.
  *
- * And a proof counts once, while fresh: a
- * delivery opens at most one asked turn, and none once it is older than
- * TURN_CHAT_STALE_MS. A cron wake or any prompt the agent wrote that repeats
- * a person's ask carries that delivery's text again; without this rule the
- * person's chat would narrate work they never asked for.
+ * And a proof counts once, while fresh: a delivery opens at most one asked
+ * turn, and none once it is older than TURN_CHAT_STALE_MS. A cron wake or any
+ * prompt the agent wrote that repeats a person's ask carries that delivery's
+ * text again; without this rule the person's chat would narrate work they never
+ * asked for.
  *
- * The turn also ends at the answer: when the reply tool
- * posts to the turn's chat, `replied` ends it the way Gobot's finalizeTurn
- * does, so a held step or a step taken after the answer never lands under it.
+ * And only in the agent's own one to one chat (`isOwnMainChat`): never in a
+ * group, a channel, a shared chat or a meeting, whoever asked there.
+ *
+ * The turn also ends at the answer: when the reply tool posts to the turn's
+ * chat, `replied` ends it the way Gobot's finalizeTurn does, so a held step or
+ * a step taken after the answer never lands under it.
  *
  * Pure apart from the narrator and the clock it is handed: no I/O of its own.
  */
@@ -39,13 +42,26 @@ import { TURN_CHAT_STALE_MS, type TurnChatRecord } from './turn-chat.ts'
 import { baseToolName, isShellTool } from './hook-events.ts'
 import type { WorkNoteNarrator, WorkNoteTurn } from './work-notes.ts'
 
-/** The opening channel tag's message id, or null. */
-function openingTagMessageId(prompt: unknown): number | null {
+/** One attribute of the channel tag that OPENS the prompt, or null. */
+function openingTagValue(prompt: unknown, name: 'chat_id' | 'message_id' | 'meeting_id' | 'sender_type'): string | null {
   if (typeof prompt !== 'string') return null
   const tag = /^\s*<channel\b[^>]*>/.exec(prompt)
   if (!tag) return null
-  const id = /\bmessage_id="(\d+)"/.exec(tag[0])
-  return id ? Number(id[1]) : null
+  return new RegExp(`\\s${name}="([^"]*)"`).exec(tag[0])?.[1] ?? null
+}
+
+/**
+ * Does the tag that opens the prompt say this turn is somebody else's? The same
+ * words can be delivered twice, once in the agent's own chat and once in a
+ * group, and the text alone then names whichever came last. The tag names the
+ * chat the turn is really in.
+ */
+function tagRefuses(prompt: unknown, delivery: TurnChatRecord): boolean {
+  if (openingTagValue(prompt, 'meeting_id') !== null) return true
+  const sender = openingTagValue(prompt, 'sender_type')
+  if (sender !== null && sender !== 'user') return true
+  const chatId = openingTagValue(prompt, 'chat_id')
+  return chatId !== null && chatId !== delivery.chatId
 }
 
 /**
@@ -60,10 +76,9 @@ export function askedDelivery(
 ): TurnChatRecord | null {
   let proven: TurnChatRecord | null = matched
   if (proven === null && latest !== null && latest.messageId !== null) {
-    const id = openingTagMessageId(prompt)
-    if (id !== null && id === latest.messageId) proven = latest
+    if (openingTagValue(prompt, 'message_id') === String(latest.messageId)) proven = latest
   }
-  if (proven === null || proven.kind !== 'user') return null
+  if (proven === null || proven.kind !== 'user' || tagRefuses(prompt, proven)) return null
   return /^\d+$/.test(proven.chatId) ? proven : null
 }
 
@@ -101,8 +116,14 @@ export function createWorkNoteRail(options: {
   narrator: WorkNoteNarrator
   /** Injectable clock, epoch ms (the same clock the turn chat tracker is fed). */
   now?: () => number
+  /**
+   * Is this chat known to be the agent's own one to one chat? A group, a
+   * channel, a shared chat, a meeting and a side thread answer false, and so
+   * does a chat whose kind is not known: a note never goes out on a guess.
+   */
+  isOwnMainChat: (chatId: string) => boolean
 }): WorkNoteRail {
-  const { assistantId, narrator } = options
+  const { assistantId, narrator, isOwnMainChat } = options
   const now = options.now ?? (() => Date.now())
   let turn: WorkNoteTurn | null = null
   // A delivery opens at most one asked turn: a cron wake, a
@@ -138,6 +159,9 @@ export function createWorkNoteRail(options: {
     begin(delivery) {
       void end()
       if (delivery === null || !Number.isInteger(assistantId) || assistantId <= 0) return
+      // A person's message in a group or a meeting is a person's message too:
+      // the chat decides, not only the sender.
+      if (!isOwnMainChat(delivery.chatId)) return
       // Only while fresh: a person's ask older than the turn chat's own window
       // is not what this prompt is answering now.
       const age = now() - delivery.at

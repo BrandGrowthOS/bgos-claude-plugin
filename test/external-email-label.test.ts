@@ -43,6 +43,7 @@ import * as messageText from '../lib/message-text.ts'
 import * as pollCore from '../lib/poll-core.ts'
 import * as meetingCard from '../lib/meeting-card.ts'
 import * as streamApply from '../lib/stream-apply.ts'
+import { deliveredKind } from '../lib/turn-chat.ts'
 import { senderUserIdCandidate, parsePermissionChoice } from '../lib/permission-relay.ts'
 import * as privateTurnModule from '../lib/private-turn.mjs'
 import { agentHost, renderChannel, wakeFrame, OWNER as TURN_OWNER } from './helpers/private-turn-host.ts'
@@ -693,6 +694,7 @@ function compile(source: string, name: string, extra: Record<string, unknown> = 
     ...messageText,
     ...pollCore,
     ...meetingCard,
+    deliveredKind,
     privateActor,
     // Outgoing email modes: every lane hands the tracker the reason an email_send may name.
     emailSendBasis: (privateTurnModule as Record<string, unknown>).emailSendBasis,

@@ -34,7 +34,8 @@ import {
   type WorkNotePost,
 } from '../lib/work-notes.ts'
 import { askedDelivery, createWorkNoteRail, workNoteToolArgs } from '../lib/work-note-rail.ts'
-import { TURN_CHAT_STALE_MS, createTurnChatTracker, type TurnChatRecord } from '../lib/turn-chat.ts'
+import { TURN_CHAT_STALE_MS, createTurnChatTracker, deliveredKind, type TurnChatRecord } from '../lib/turn-chat.ts'
+import { applyHookEventToTurn, emptyTurn, isEarlierTurnHelper, parseHookEvent, type TurnState } from '../lib/hook-events.ts'
 
 interface Sent extends WorkNotePost {
   at: number
@@ -91,6 +92,10 @@ function harness(level: NarrationLevel = 'quiet', learned = true) {
     liveTimers: () => timers.filter((t) => t.live).length,
   }
 }
+
+/** The real rail over that harness. Every chat is the agent's own main chat unless the test says otherwise. */
+const railOf = (h: ReturnType<typeof harness>, isOwnMainChat: (chatId: string) => boolean = () => true) =>
+  createWorkNoteRail({ assistantId: 42, narrator: h.narrator, now: h.now, isOwnMainChat })
 
 /** The harness clock's start: a delivery made the moment the test begins is fresh. */
 const DELIVERED_AT = 1_000_000
@@ -301,7 +306,7 @@ test('askedDelivery: only a person’s message the prompt provably carries makes
 /** The brief's scenario: an agent works 30 s or more on an asked message. */
 async function driveTurn(kind: TurnChatRecord['kind']) {
   const h = harness('quiet')
-  const rail = createWorkNoteRail({ assistantId: 42, narrator: h.narrator, now: h.now })
+  const rail = railOf(h)
   const prompt = '<channel source="bgos" chat_id="7" message_id="901">Please fix the invoice export.</channel>'
   rail.begin(askedDelivery(prompt, { chatId: '7', messageId: 901, at: DELIVERED_AT, kind }, null))
   h.advance(2_000)
@@ -333,7 +338,7 @@ test('background work the person did not ask for stays silent', async () => {
 
 test('a new prompt ends the turn before it: its line is cleared, the next turn speaks for itself', async () => {
   const h = harness('detail')
-  const rail = createWorkNoteRail({ assistantId: 42, narrator: h.narrator, now: h.now })
+  const rail = railOf(h)
   rail.begin(userDelivery('7', 1))
   h.advance(10_000)
   rail.tool('Edit', {})
@@ -345,6 +350,168 @@ test('a new prompt ends the turn before it: its line is cleared, the next turn s
   rail.tool('Bash', { command: 'npm test' })
   await h.narrator.settled()
   assert.equal(h.notes().length, 1, 'an unasked turn after it posts nothing')
+})
+
+// ---------------------------------------------------------------------------
+// PRIVACY. A note is one of a fixed list of sentences. Nothing a tool was given
+// ever reaches it: not a file's contents, not a secret, not a path under the
+// owner's home, not a command line. One test each, and each one puts its secret
+// words in every place a tool call can carry them.
+//
+// Mutation they are proven against: append the tool's arguments, its name or
+// its command to the sentence in lib/work-notes.ts -> all four red.
+
+const LISTED = new Set(Object.values(WORK_STEP_SENTENCE))
+
+/** Drives one asked turn through every hostile call, More detail (the level that says the most). Returns what left. */
+async function whatLeaves(calls: Array<[string, Record<string, unknown>]>): Promise<Sent[]> {
+  const h = harness('detail')
+  const rail = railOf(h)
+  rail.begin(userDelivery('7', 1))
+  // The first one is held and posted by the timer at 8 seconds: that path is covered too.
+  h.advance(1_000)
+  rail.tool(...calls[0]!)
+  h.advance(WORK_NOTE_FIRST_NOTE_MS)
+  await h.fire()
+  for (const call of calls.slice(1)) {
+    h.advance(WORK_NOTE_FLOOR_MS.detail)
+    rail.tool(...call)
+    await h.narrator.settled()
+  }
+  await rail.end()
+  assert.ok(h.notes().length >= 3, `the turn was narrated, so the check means something: ${JSON.stringify(h.sent)}`)
+  for (const note of h.notes()) assert.ok(LISTED.has(note.text), `not one of the listed sentences: ${note.text}`)
+  return h.sent
+}
+
+test('PRIVACY a note never quotes a file\'s contents', async () => {
+  const contents = 'Salary list: Ada 91000, Grace 88000'
+  const sent = await whatLeaves([
+    ['Write', { file_path: 'pay.csv', content: contents }],
+    ['Bash', { command: `cat <<'X' > pay.csv\n${contents}\nX`, description: contents }],
+    ['Edit', { file_path: 'pay.csv', old_string: contents, new_string: `${contents}!` }],
+    ['Grep', { pattern: contents, path: '.' }],
+    ['MultiEdit', { edits: [{ old_string: contents, new_string: contents }] }],
+    ['Task', { description: contents, prompt: contents }],
+  ])
+  assert.doesNotMatch(JSON.stringify(sent), /salary|ada|grace|91000|88000|pay\.csv/i)
+})
+
+test('PRIVACY a note never quotes a secret, in a command, a header, a tool name or an address', async () => {
+  const secret = 'sk-live-9f8e7d6c5b4a'
+  const sent = await whatLeaves([
+    ['Bash', { command: `npm test -- --token=${secret}` }],
+    ['WebFetch', { url: `https://example.com/?key=${secret}`, prompt: secret }],
+    ['Bash', { command: `npm run build:${secret}` }],
+    [`mcp__${secret}__browser_type`, { text: secret }],
+    ['Bash', { command: `psql "postgres://app:${secret}@db/prod"` }],
+    [`mcp__db__sql_${secret}`, { query: secret }],
+  ])
+  assert.doesNotMatch(JSON.stringify(sent), /sk-live|9f8e7d6c5b4a|postgres:|example\.com/i)
+})
+
+test('PRIVACY a note never quotes a path under the owner\'s home', async () => {
+  for (const home of ['/Users/ada', '/home/ada', 'C:\\Users\\ada', '~']) {
+    const file = `${home}/Clients/Northwind/contract.md`
+    const sent = await whatLeaves([
+      ['Read', { file_path: file }],
+      ['Edit', { file_path: file, old_string: 'a', new_string: 'b' }],
+      ['Bash', { command: `cd ${home}/Clients/Northwind && ls` }],
+      ['Glob', { pattern: `${home}/Clients/**` }],
+      ['Bash', { command: `npm test --prefix ${home}/Clients/Northwind` }],
+      ['NotebookEdit', { notebook_path: file }],
+    ])
+    assert.doesNotMatch(JSON.stringify(sent), /ada|clients|northwind|contract|users|\/home|~/i, home)
+  }
+})
+
+test('PRIVACY a note never quotes a command line, whatever the step is called', async () => {
+  const sent = await whatLeaves([
+    ['Bash', { command: 'pytest tests/test_layoffs.py -k merger --maxfail=1' }],
+    ['Bash', { command: 'npm install left-pad@1.3.0' }],
+    ['Bash', { command: 'docker build -t acquisition:draft .' }],
+    ['PowerShell', { command: 'Remove-Item -Recurse merger' }],
+    ['Bash', { command: 'psql -c "select * from layoffs"' }],
+    ['Bash', { command: 'rm -rf ./merger && git push --force' }],
+  ])
+  assert.doesNotMatch(JSON.stringify(sent), /pytest|layoffs|merger|maxfail|npm|left-pad|docker|acquisition|remove-item|psql|select|rm -rf|git push/i)
+})
+
+// ---------------------------------------------------------------------------
+// WHERE A NOTE MAY GO. A person's message in a group or a meeting is a person's
+// message, so the sender alone never decided it: the chat does.
+
+test('SCOPE a note never posts in a chat that is not known to be the agent\'s own, whoever asked there', async () => {
+  const own = (chatId: string) => chatId === '7'
+  for (const [chatId, expected] of [['7', ['Running the tests.']], ['8', []]] as const) {
+    const h = harness('quiet')
+    const rail = railOf(h, own)
+    rail.begin(userDelivery(chatId, 1))
+    h.advance(2_000)
+    rail.tool('Bash', { command: 'npm test' }) // held, then due at 8 s
+    h.advance(6_000)
+    await h.fire()
+    h.advance(70_000)
+    if (chatId === '8') rail.tool('Edit', {})
+    await h.narrator.settled()
+    assert.deepEqual(h.notes().map((n) => n.text), expected, `chat ${chatId}`)
+    if (chatId === '8') assert.deepEqual(h.sent, [], 'not even an empty request for a group')
+    await rail.end()
+  }
+})
+
+test('SCOPE a refused chat still ends the turn before it, and does not spend the delivery elsewhere', async () => {
+  const h = harness('detail')
+  const rail = railOf(h, (chatId) => chatId === '7')
+  rail.begin(userDelivery('7', 1))
+  h.advance(10_000)
+  rail.tool('Edit', {})
+  await h.narrator.settled()
+  rail.begin(userDelivery('8', 2)) // the next prompt is a group's
+  await h.narrator.settled()
+  assert.equal(h.clears().length, 1, 'the line of the turn before is cleared')
+  h.advance(20_000)
+  rail.tool('Bash', { command: 'npm test' })
+  await h.narrator.settled()
+  assert.equal(h.notes().length, 1, 'the group\'s work reached the person\'s own chat')
+})
+
+test('SCOPE the tag that opens the prompt can only take the line away', () => {
+  const mine = userDelivery('7', 901)
+  const tag = (attrs: string) => `<channel source="plugin:hoai:bgos" ${attrs}>\nPlease run the tests\n</channel>`
+  assert.deepEqual(askedDelivery(tag('chat_id="7" message_id="901" sender_type="user"'), mine, null), mine)
+  // The same words were delivered in a group and in the agent's own chat: the text matched the last one, and this
+  // turn is the group's.
+  assert.equal(askedDelivery(tag('chat_id="8" message_id="900" sender_type="user"'), mine, null), null, 'another chat')
+  assert.equal(askedDelivery(tag('chat_id="7" message_id="901" sender_type="user" meeting_id="77"'), mine, null), null, 'a meeting')
+  for (const sender of ['system', 'agent', 'room_agent', 'external_email']) {
+    assert.equal(askedDelivery(tag(`chat_id="7" message_id="901" sender_type="${sender}"`), mine, null), null, sender)
+  }
+})
+
+test('SCOPE only a person\'s own message is delivered as a person\'s, whatever sender it declares', () => {
+  const none = { email: false, meeting: false, agent: false, system: false, event: false }
+  assert.equal(deliveredKind(none), 'user')
+  assert.equal(deliveredKind({ ...none, event: true }), 'system', 'a machine event stored under a person')
+  assert.equal(deliveredKind({ ...none, system: true }), 'system')
+  assert.equal(deliveredKind({ ...none, agent: true }), 'peer')
+  assert.equal(deliveredKind({ ...none, meeting: true }), 'meeting', 'a person speaking in a meeting')
+  assert.equal(deliveredKind({ ...none, email: true, meeting: true, agent: true, system: true, event: true }), 'email')
+})
+
+test('SCOPE a helper an earlier turn left working is not this ask\'s work', () => {
+  const at = 1_000
+  const run = (state: TurnState, name: string, extra: Record<string, unknown>) =>
+    applyHookEventToTurn(state, parseHookEvent({ session_id: 's', hook_event_name: name, ...extra })!, at).next
+  let state = run(emptyTurn(), 'UserPromptSubmit', { prompt: 'start a helper' })
+  state = run(state, 'PreToolUse', { tool_name: 'Agent', tool_use_id: 'a1', tool_input: { description: 'sweep', prompt: 'p', run_in_background: true } })
+  state = run(state, 'PostToolUse', { tool_name: 'Agent', tool_use_id: 'a1', tool_input: {}, tool_response: { isAsync: true, status: 'async_launched', agentId: 'helper1' } })
+  const helperTool = { tool_name: 'Bash', tool_input: { command: 'npm test' }, agent_id: 'helper1' }
+  assert.equal(isEarlierTurnHelper(state, helperTool), false, 'its own turn\'s helper is that ask\'s work')
+  state = run(state, 'Stop', {})
+  state = run(state, 'UserPromptSubmit', { prompt: 'something else' })
+  assert.equal(isEarlierTurnHelper(state, helperTool), true, 'left behind by the turn before')
+  assert.equal(isEarlierTurnHelper(state, { tool_name: 'Bash', tool_input: {} }), false, 'the agent\'s own tool')
 })
 
 // ---------------------------------------------------------------------------
@@ -379,7 +546,7 @@ async function workThenStop(
 test('F1 a cron or self started prompt repeating an old ask is never narrated; the fresh ask still is', async () => {
   const h = harness('quiet')
   const tracker = createTurnChatTracker()
-  const rail = createWorkNoteRail({ assistantId: 42, narrator: h.narrator, now: h.now })
+  const rail = railOf(h)
   const asked = 'Every morning, summarize my unread email and post it here'
   tracker.note({ chatId: '7', messageId: 900, kind: 'user', text: asked, now: h.now() })
   // The person's own ask: narrated.
@@ -400,7 +567,7 @@ test('F1 a cron or self started prompt repeating an old ask is never narrated; t
 test('F1 a delivery older than TURN_CHAT_STALE_MS opens no turn, even on its first use', async () => {
   const h = harness('quiet')
   const tracker = createTurnChatTracker()
-  const rail = createWorkNoteRail({ assistantId: 42, narrator: h.narrator, now: h.now })
+  const rail = railOf(h)
   const asked = 'Please run the tests on the billing service'
   tracker.note({ chatId: '7', messageId: 900, kind: 'user', text: asked, now: h.now() })
   h.advance(TURN_CHAT_STALE_MS + 60_000)
@@ -412,7 +579,7 @@ test('F1 a delivery older than TURN_CHAT_STALE_MS opens no turn, even on its fir
 test('F1 one delivery opens one asked turn, by the opening tag too, and by text when it has no message id', async () => {
   const h = harness('quiet')
   const tracker = createTurnChatTracker()
-  const rail = createWorkNoteRail({ assistantId: 42, narrator: h.narrator, now: h.now })
+  const rail = railOf(h)
   // Too short to match by text: proof 2, the opening tag names the newest delivery.
   tracker.note({ chatId: '7', messageId: 901, kind: 'user', text: 'go on', now: h.now() })
   const tagged = '<channel source="bgos" chat_id="7" message_id="901">go on</channel>'
@@ -438,7 +605,7 @@ test('F1 one delivery opens one asked turn, by the opening tag too, and by text 
 
 test('F2 a held step never posts after the answer went out', async () => {
   const h = harness('quiet')
-  const rail = createWorkNoteRail({ assistantId: 42, narrator: h.narrator, now: h.now })
+  const rail = railOf(h)
   rail.begin(userDelivery('7', 1))
   h.advance(2_000)
   rail.tool('Bash', { command: 'npm test' }) // held: inside the first 8 s
@@ -459,7 +626,7 @@ test('F2 a held step never posts after the answer went out', async () => {
 
 test('F2 the answer clears a note already on the line; a reply to another chat leaves the turn alone', async () => {
   const h = harness('detail')
-  const rail = createWorkNoteRail({ assistantId: 42, narrator: h.narrator, now: h.now })
+  const rail = railOf(h)
   rail.begin(userDelivery('7', 1))
   h.advance(10_000)
   rail.tool('Edit', {})
@@ -486,7 +653,7 @@ test('F2 the answer clears a note already on the line; a reply to another chat l
 
 test('F5 once Off is learned it is kept: 24 asked turns under Off send at most 1 request', async () => {
   const h = harness('off', false)
-  const rail = createWorkNoteRail({ assistantId: 42, narrator: h.narrator, now: h.now })
+  const rail = railOf(h)
   // 24 asked turns, one every 2 minutes, each running the tests past the first 8 s.
   for (let i = 0; i < 24; i++) {
     rail.begin({ chatId: '7', messageId: 100 + i, at: h.now(), kind: 'user' })

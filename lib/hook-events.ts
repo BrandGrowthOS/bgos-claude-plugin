@@ -1061,6 +1061,15 @@ function childOwnerFor(state: TurnState, raw: Record<string, unknown>): ChildOwn
 }
 
 /**
+ * Is this event a helper's that an EARLIER turn left working? Its tools go on
+ * the card that turn left behind, and they are not the work of the ask that is
+ * running now (the live work line, server.ts onHookPayload).
+ */
+export function isEarlierTurnHelper(state: TurnState, raw: Record<string, unknown>): boolean {
+  return (childOwnerFor(state, raw)?.carried ?? null) !== null
+}
+
+/**
  * Say what a child is doing right now on the child's own row.
  *
  * True when the row actually moved, which is what tells the caller the card

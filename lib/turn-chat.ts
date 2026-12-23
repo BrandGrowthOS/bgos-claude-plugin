@@ -35,6 +35,30 @@
 
 export type TurnChatKind = 'user' | 'peer' | 'system' | 'meeting' | 'email'
 
+/**
+ * What was delivered, decided in ONE place for the poll, the stream and the
+ * socket. Only 'user' can open the live work line (lib/work-note-rail.ts), so
+ * every sign that nobody typed this to the agent wins over the declared sender:
+ *   - an email is an email whoever it says it is from;
+ *   - a meeting line is the meeting's, also when a person spoke it;
+ *   - a row with an agentOrigin, or one a room's agent wrote, is a peer's;
+ *   - a system row, or an event a machine sent (a dispatch, a watcher push, a
+ *     transcript), is the system's, also when it is stored under a person.
+ */
+export function deliveredKind(facts: {
+  email: boolean
+  meeting: boolean
+  agent: boolean
+  system: boolean
+  event: boolean
+}): TurnChatKind {
+  if (facts.email) return 'email'
+  if (facts.meeting) return 'meeting'
+  if (facts.agent) return 'peer'
+  if (facts.system || facts.event) return 'system'
+  return 'user'
+}
+
 export interface TurnChatRecord {
   chatId: string
   messageId: number | null
