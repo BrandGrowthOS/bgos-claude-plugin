@@ -235,9 +235,9 @@ export interface Daemon {
   stop: (keep?: boolean) => Promise<void>
 }
 
-/** A stand in for the claude CLI that knows every flag a locked lane needs, so lanes can be declared. */
-function writeStandInClaude(binDir: string): void {
-  const flags = ['--restricted', '--strict-mcp-config', '--mcp-config', '--settings', '--permission-mode', '--tools', '--session-id', '--resume', '--debug-file', '--model', '--effort']
+/** A stand in for the claude CLI that knows every flag a locked lane needs, so lanes can be declared; or one too old for that. */
+function writeStandInClaude(binDir: string, tooOldForLanes: boolean): void {
+  const flags = [...(tooOldForLanes ? [] : ['--restricted']), '--strict-mcp-config', '--mcp-config', '--settings', '--permission-mode', '--tools', '--session-id', '--resume', '--debug-file', '--model', '--effort']
   const path = join(binDir, 'claude')
   writeFileSync(path, [
     '#!/bin/sh',
@@ -252,7 +252,7 @@ function writeStandInClaude(binDir: string): void {
   chmodSync(path, 0o755)
 }
 
-export async function startDaemon(server: PretendServer, opts: { root?: string; pluginRoot?: string; autoApprove?: boolean; cursors?: Record<string, number> } = {}): Promise<Daemon> {
+export async function startDaemon(server: PretendServer, opts: { root?: string; pluginRoot?: string; autoApprove?: boolean; cursors?: Record<string, number>; accountKey?: boolean; tooOldForLanes?: boolean } = {}): Promise<Daemon> {
   const pluginRoot = opts.pluginRoot ?? ROOT
   const root = opts.root ?? realpathSync(mkdtempSync(join(tmpdir(), 'shared-agent-')))
   const home = join(root, 'home')
@@ -260,8 +260,8 @@ export async function startDaemon(server: PretendServer, opts: { root?: string; 
   const binDir = join(root, 'bin')
   const stateDir = join(home, '.bgos-plugin-state')
   for (const dir of [folder, binDir, join(home, '.bgos-agent'), join(stateDir, String(ASSISTANT))]) mkdirSync(dir, { recursive: true })
-  writeStandInClaude(binDir)
-  writeFileSync(join(home, '.bgos-agent', `credentials-${ASSISTANT}.json`), JSON.stringify({
+  writeStandInClaude(binDir, opts.tooOldForLanes === true)
+  if (!opts.accountKey) writeFileSync(join(home, '.bgos-agent', `credentials-${ASSISTANT}.json`), JSON.stringify({
     backendUrl: server.url, pairingToken: 'MADE-UP-TOKEN', pairingId: 1, userId: OWNER, assistantId: ASSISTANT, homeDir: folder, homeSource: 'pairing',
   }))
   writeFileSync(join(folder, '.bgos-agent-id'), `${ASSISTANT}\n`)
@@ -285,6 +285,7 @@ export async function startDaemon(server: PretendServer, opts: { root?: string; 
       BGOS_BOOT_HELLO: 'off',
       HOAI_BROWSER_HOST: 'off',
       BGOS_POLL_INTERVAL_MS: '200',
+      ...(opts.accountKey ? { BGOS_API_KEY: 'MADE-UP-ACCOUNT-KEY', BGOS_BACKEND_URL: server.url, BGOS_USER_ID: OWNER, BGOS_ASSISTANT_ID: String(ASSISTANT) } : {}),
     },
   })
   let log = ''
@@ -391,10 +392,11 @@ export function edit(server: PretendServer, m: Said): void {
   server.emit('message_edited', { ...row, assistantId: ASSISTANT, messageId: m.id, senderType: 'user', ...(m.lane ? { lane: m.lane } : {}) })
 }
 
-/** A person reacts to one of the agent's messages. */
-export function react(server: PretendServer, r: { id: number; chatId: number; by: string; standing: string; lane?: string }): void {
+/** A person reacts to one of the agent's messages, or takes it back: the server names both by the same reaction id. */
+export function react(server: PretendServer, r: { id: number; chatId: number; by: string; standing: string; lane?: string; removed?: boolean }): void {
   server.emit('inbound_reaction', {
-    assistantId: ASSISTANT, chatId: r.chatId, messageId: r.id, reactionId: String(r.id), name: 'Sample Person', preview: 'Ready?', emoji: '👍',
+    assistantId: ASSISTANT, chatId: r.chatId, messageId: r.id, reactionId: String(r.id), name: 'Sample Person', preview: 'Ready?', emoji: r.removed ? '' : '👍',
+    ...(r.removed ? { removed: true } : {}),
     reactorUserId: r.by, senderRelationship: r.standing, ...(r.lane ? { lane: r.lane } : {}),
   })
 }

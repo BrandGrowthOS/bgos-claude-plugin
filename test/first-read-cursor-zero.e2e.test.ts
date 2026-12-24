@@ -175,6 +175,8 @@ async function startBackend(): Promise<Backend> {
     }
     if (req.method === 'GET' && path === 'peers/inbox') return json({ chats: inbox })
     if (req.method === 'GET' && path === 'meetings') return json(meetings)
+    // Private sessions are off here, which the real server says with a 404.
+    if (req.method === 'GET' && path === 'integrations/lanes/state') return json({ message: 'Not Found' }, 404)
     const history = /^chats\/(\d+)\/messages$/.exec(path)
     if (req.method === 'GET' && history) {
       const chatId = Number(history[1])

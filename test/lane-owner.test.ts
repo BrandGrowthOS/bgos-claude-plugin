@@ -223,7 +223,7 @@ test('server.ts: the lane frames are handled only by the lock holder, and only w
   const wake = SERVER.slice(SERVER.indexOf("realtimeSocket.on('lane_wake', whenArmed('lane_wake'"), SERVER.indexOf("realtimeSocket.on('lane_revoked'"))
   assert.ok(wake.length > 0)
   assert.match(wake, /if \(!lanesOnForThisAgent\) \{[\s\S]*await refreshLanesState\(\)/, 'a wake that finds lanes off asks the server again')
-  assert.match(wake, /handleLaneWake\(frame, lanesOnForThisAgent === true, /)
+  assert.match(wake, /handleLaneWake\(frame, lanesOnForThisAgent === true && laneSupport\(\)\.ok, /, 'and this computer must be able to run one')
   assert.match(SERVER, /realtimeSocket\.on\('lane_revoked', whenArmed\('lane_revoked', /)
   assert.match(SERVER, /let lanesOnForThisAgent: boolean \| null = null/, 'a restart requires fresh confirmation')
   assert.match(SERVER, /lanesOnForThisAgent = on\n\s*checkLanePositions\(\)/)

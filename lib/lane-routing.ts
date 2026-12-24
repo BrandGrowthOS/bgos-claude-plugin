@@ -11,11 +11,39 @@ export function eventKind(kind: LaneKind, raw: Envelope['raw']): LaneKind {
   return kind === 'message' && (raw.editedAt || raw.edited_at) ? 'edit' : kind
 }
 
+/** The server names a reaction, its removal and its final count by one reaction id: three actions, as in groupReactionKey (lib/heard-reaction.ts). */
+function reactionRevision(raw: Envelope['raw']): string {
+  return String(raw.reactionId ?? raw.reaction_id ?? '') + (raw.removed === true ? ':removed' : '') + (raw.reactionCount === undefined ? '' : ':summary')
+}
+
 export function eventKey({ kind, chatId, messageId, raw }: Envelope): string {
   kind = eventKind(kind, raw)
   const revision = kind === 'edit' ? raw.editedAt ?? raw.edited_at ?? raw.updatedAt ?? raw.updated_at :
-    kind === 'reaction' ? raw.reactionId ?? raw.reaction_id : ''
+    kind === 'reaction' ? reactionRevision(raw) : ''
   return JSON.stringify([chatId, kind, messageId, String(revision ?? '')])
+}
+
+/** How long the sharing question must go on being refused before the refusal counts as an answer. */
+export const LASTING_REFUSAL_MS = 5_000
+
+/**
+ * What a 401 or 403 to the sharing question means. The server refuses it to a
+ * connection that runs no private sessions, so a refusal that lasts is an off:
+ * otherwise a share recipient's messages would wait for good. One that may
+ * still pass is no answer, and after the server said that sharing is on, no
+ * refusal is one: only a clear answer opens that person's messages.
+ */
+export class SharingRefusal {
+  private since: number | null = null
+
+  /** A clear answer ends the run of refusals. */
+  answered() { this.since = null }
+
+  /** Refused again: does that count as off? */
+  refused(wasOn: boolean, now = Date.now()): boolean {
+    this.since ??= now
+    return !wasOn && now - this.since >= LASTING_REFUSAL_MS
+  }
 }
 
 function write(path: string, value: string | number) {
@@ -127,6 +155,20 @@ export class LanePositions {
       await send(chat, 'I am still checking sharing for this chat. Your message is on the server.')
       if (this.skipped.has(chat)) write(base + '.person', 1)
     }
+  }
+
+  /** The server's last clear word on sharing, kept for the next start (see SharingRefusal). */
+  confirmed(on: boolean) {
+    const path = join(this.dir, 'sharing-on')
+    try {
+      if (on) write(path, 1)
+      else rmSync(path, { force: true })
+    } catch { this.log('Could not save whether sharing is on.') }
+  }
+
+  /** Did the server last say that sharing is on, or send a message that only a shared agent gets? */
+  wasOn(): boolean {
+    return existsSync(join(this.dir, 'sharing-on')) || [...this.stamped.values()].some(id => id > 0)
   }
 
   publishOwner(user: string) {

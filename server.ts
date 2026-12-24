@@ -167,7 +167,7 @@ import { recordKnownGood } from './lib/known-good-store.mjs'
 import { LANE_MEMORY_RPC_TOKEN, ownerAnnounceRefused, ownerLaneVerdict, ownerToolRefused, laneDestination, readLaneStamp } from './lib/lane-core.mjs'
 import { classifyMemoryFrame, laneMemoryAnswer, LaneMemoryRpcHandler } from './lib/lane-memory-rpc.ts'
 import { laneCliSupport } from './lib/lane-cli-probe.mjs'
-import { LanePositions, eventKey, type Envelope, type LaneKind } from './lib/lane-routing.ts'
+import { LanePositions, SharingRefusal, eventKey, type Envelope, type LaneKind } from './lib/lane-routing.ts'
 import { drainLaneEvents, handleLaneRevoked, handleLaneWake, lanesOnFor, supervisorEnv, sweepUnsafePersonLanes } from './lib/lane-owner.js'
 import { claudeCandidates } from './lib/claude-binary.mjs'
 import {
@@ -14861,6 +14861,12 @@ async function pollChat(chatId: string, from?: number): Promise<void> {
     emailCursorHolds.settle(chatId, maxId)
     const readUpTo = advanceCursor({ lastSeen, maxId, pendingEmptyIds: pendingIds })
     if (from) finishLaneRead(chatId, from)
+    // A chat the inbox does not list is the socket's alone (holdLiveFrame): a
+    // message that waited there leaves what a live one leaves, no saved position.
+    if (from && !monitoredChatIds.includes(chatId)) {
+      noteLiveFloor(chatId, from)
+      return
+    }
     advanceChatCursor(chatId, readUpTo)
     if (!lanePositions.skipped.has(chatId)) settleChatReadFloor(chatId, readUpTo)
 
@@ -20064,10 +20070,15 @@ function startLaneSupervisor(userId: string): void {
 let laneGeneration = 0
 let lastConfirmedLanes: boolean | null = null
 let stateRead: Promise<boolean | null> | null = null
+// A private session needs a pairing. An account key connection can run none, and
+// the server answers its question with a 401, so sharing is off there and is never asked.
+const LANES_NEED_ASKING = AUTH.mode === 'pairing'
+const LANES_OFF_ANSWER = { assistants: [{ assistantId: ASSISTANT_ID, lanesOn: false }] }
+const sharingRefusal = new SharingRefusal()
 function forgetLanesState() {
   laneGeneration++
   stateRead = null
-  lanesOnForThisAgent = null
+  lanesOnForThisAgent = LANES_NEED_ASKING ? null : false
 }
 
 function onLanesState(frame: unknown) {
@@ -20077,7 +20088,8 @@ function onLanesState(frame: unknown) {
   if (on === false) lanePositions.refreshTaken()
   if (on !== null && on !== lastConfirmedLanes) {
     lastConfirmedLanes = on
-    log(`person lanes: the server says lanes are ${on ? 'ON' : 'off'} for this agent`)
+    log(`person lanes: ${frame === LANES_OFF_ANSWER ? 'lanes count as off' : `the server says lanes are ${on ? 'ON' : 'off'}`} for this agent`)
+    lanePositions.confirmed(on)
     if (on) lanePositions.publishOwner(USER_ID)
   }
   lanesOnForThisAgent = on
@@ -20091,10 +20103,16 @@ function refreshLanesState(): Promise<boolean | null> {
   lanesOnForThisAgent = null
   stateRead = (async () => {
     let state: unknown = null
-    try {
+    if (!LANES_NEED_ASKING) state = LANES_OFF_ANSWER
+    else try {
       state = await bgosGet('integrations/lanes/state', { conditional: false })
+      if (lanesOnFor(state, String(ASSISTANT_ID)) !== null) sharingRefusal.answered()
     } catch (err) {
-      if (/^GET 404: /.test((err as Error)?.message ?? '')) state = { assistants: [{ assistantId: ASSISTANT_ID, lanesOn: false }] }
+      const status = /^GET (\d{3}): /.exec((err as Error)?.message ?? '')?.[1]
+      if (status === '404') {
+        sharingRefusal.answered()
+        state = LANES_OFF_ANSWER
+      } else if ((status === '401' || status === '403') && sharingRefusal.refused(lanePositions.wasOn())) state = LANES_OFF_ANSWER
     }
     if (generation === laneGeneration && lockHeld) onLanesState(state)
     return lanesOnForThisAgent
@@ -20647,7 +20665,8 @@ function connectWebsocket(): void {
           log(`person lanes: lanes/state unreadable: ${String(err)}`)
         }
       }
-      handleLaneWake(frame, lanesOnForThisAgent === true, { ...LANE_OWNER_DEPS, startSupervisor: startLaneSupervisor })
+      // The server's word is not enough: this computer must be able to run a locked session.
+      handleLaneWake(frame, lanesOnForThisAgent === true && laneSupport().ok, { ...LANE_OWNER_DEPS, startSupervisor: startLaneSupervisor })
     })()
   }))
   realtimeSocket.on('lane_revoked', whenArmed('lane_revoked', (frame: unknown) => {

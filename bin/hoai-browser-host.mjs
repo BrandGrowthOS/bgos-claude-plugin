@@ -88,7 +88,7 @@ import { fillLoginInPage, forgetPageHistory } from '../lib/agent-host-page-fill.
 import { commitFillTrust, hostPinStatus, readFillTrust, readHostRecord, readOwnerAnchor, vaultHostDir } from '../lib/vault-host.mjs'
 import { ensureBrowser, bundledChromium, browserBootstrapReadiness, browserInstallActivity, cancelBrowserInstallations, whenBrowserInstallationsDrained } from '../lib/browser-bootstrap.mjs'
 import { terminateBrowserDaemon } from '../lib/browser-profile-daemon-stop.mjs'
-import { launcherProcessQuery, parseLauncherProcesses, readBootClock } from '../lib/agent-inventory.mjs'
+import { launcherProcessQuery, parseLauncherProcesses, readBootClock, startedAfterStamp } from '../lib/agent-inventory.mjs'
 import { BrowserSecretRedactor, blockedOutput, withheld } from '../lib/browser-secret-redactor.mjs'
 import privacy from '../lib/browser-host-core/answer-privacy.js'
 const { AnswerPrivacy, SAFE_TOOLS, DIALOG, validateTool, privateRoute, closesPage, leavesPage } = privacy
@@ -1958,6 +1958,8 @@ export class ChromiumEngine {
     this._scope = scope || JSON.stringify({ profile: profileDir })
     this.vault = null
     this._runtimeDir = null
+    /** The record of this browser on disk (recordPersonRuntime), or null: a clean stop deletes it. */
+    this._runtimeRecord = null
     /** A PERSON's browser starts with Chrome's password manager and autofill off. */
     this._quietPasswords = quietPasswords === true
     /** Set by the pool once a sealed copy opened in this browser. */
@@ -2177,7 +2179,14 @@ export class ChromiumEngine {
     await this._killChild()
     await this.vault?.lock()
     this._clearPageFiles()
-    if (this._runtimeDir) await this._removeRuntimeDir()
+    const runtimeDir = this._runtimeDir
+    if (runtimeDir) await this._removeRuntimeDir()
+    // Chrome exited and its folder is gone: nothing is left to account for. A
+    // folder Windows still holds keeps its record, and the next open clears both.
+    if (this._runtimeRecord && runtimeDir && !existsSync(runtimeDir)) {
+      try { unlinkSync(this._runtimeRecord) } catch {}
+      this._runtimeRecord = null
+    }
     if (persistenceFailed) throw Object.assign(new HostError('credential_storage', 'The browser closed and locked, but its latest state could not be saved encrypted. The previous saved state is retained.'), { browserClosed: true })
   }
 
@@ -2662,8 +2671,31 @@ function recordPersonRuntime(target, engine) {
   if (!existsSync(marker)) writeFileSync(marker, randomUUID(), { mode: 0o600, flag: 'wx' })
   const nonce = readFileSync(marker, 'utf8')
   const temp = file + '.' + process.pid
-  writeFileSync(temp, JSON.stringify({ pid, dir, nonce, executable: basename(engine._executable) }), { mode: 0o600 })
+  // `at`: a process that started later has the number, not this browser.
+  const boot = readBootClock()
+  const at = { startedAtMs: Date.now(), ...(boot ? { boot } : {}) }
+  writeFileSync(temp, JSON.stringify({ pid, dir, nonce, executable: basename(engine._executable), at }), { mode: 0o600 })
   renameSync(temp, file)
+  engine._runtimeRecord = file
+}
+
+/** The name of a running process, or '' when it cannot be read (always on Windows). */
+function processName(pid) {
+  if (process.platform === 'win32') return Promise.resolve('')
+  return new Promise(resolve => execFile('ps', ['-p', String(pid), '-o', 'comm='],
+    { timeout: 2000 }, (err, out) => resolve(err ? '' : basename(out.trim()))))
+}
+
+/**
+ * By its name, could the process that has the recorded number be that browser?
+ * Not asked on Windows, which keeps the folder of a running Chrome and refuses
+ * the removal of its lock file (runtimeDirBusy). A Linux Chrome started by a
+ * wrapper has another name than the file recorded, so any browser's name counts there.
+ */
+async function mayBeBrowser(pid, executable) {
+  if (process.platform === 'win32') return false
+  const name = await processName(pid)
+  return !name || name === executable || (process.platform === 'linux' && /chrom|edge|brave|headless/i.test(name))
 }
 
 async function clearPersonRuntime(target, reopening = false) {
@@ -2673,29 +2705,38 @@ async function clearPersonRuntime(target, reopening = false) {
     if (err.code === 'ENOENT') return
     throw err
   }
-  const { pid, dir, nonce, executable } = JSON.parse(body)
+  const { pid, dir, nonce, executable, at } = JSON.parse(body)
   const failed = () => { throw new Error('Browser cleanup pending') }
   const owner = runtimeDirOwner(basename(dir))
-  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid || !owner ||
+  if (!Number.isSafeInteger(pid) || pid <= 1 || !owner ||
       realpathSync(dirname(dir)) !== realpathSync(tmpdir())) failed()
   let stat
   try { stat = lstatSync(dir) } catch (err) { if (err.code !== 'ENOENT') throw err }
-  if (!stat && pidAlive(pid)) failed()
+  // A number comes back once its process ended. A process that started after
+  // the record was written is another program, and so is this host itself: that
+  // browser is gone. Not on the time alone while its folder stands: a clock
+  // that was set back makes the browser itself read as newer, so one that also
+  // looks like it is neither killed nor cleaned up under.
+  const held = pid !== process.pid && pidAlive(pid)
+  const holder = held ? (await processStartsOf([pid])).get(pid) : null
+  const newer = !!holder && startedAfterStamp(at ?? {}, holder)
+  const browserLike = held && await mayBeBrowser(pid, executable)
+  if (browserLike && (stat ? newer : !newer)) failed()
+  const reused = pid === process.pid || newer
+  const alive = (/** @type {number} */ p) => !(reused && p === pid) && pidAlive(p)
   if (stat) {
     if (!stat.isDirectory() || (process.getuid && stat.uid !== process.getuid()) ||
         readFileSync(join(dir, '.hoai-runtime'), 'utf8') !== nonce) failed()
-    if (pidAlive(pid)) {
+    if (alive(pid)) {
       if (reopening && owner.pid !== process.pid && pidAlive(owner.pid)) failed()
-      // A pid can be reused. Require the profile lock and the browser name.
+      // Nothing is killed without the profile lock and the browser name.
       if (process.platform === 'win32' || readlinkSync(join(dir, 'SingletonLock')) !== hostname() + '-' + pid) failed()
-      const name = await new Promise(resolve => execFile('ps', ['-p', String(pid), '-o', 'comm='],
-        { timeout: 2000 }, (err, out) => resolve(err ? '' : basename(out.trim()))))
-      if (name !== executable) failed()
+      if (await processName(pid) !== executable) failed()
       killChromeProcess(pid, 'SIGKILL')
       const deadline = Date.now() + BROWSER_KILL_WAIT_MS
       while (pidAlive(pid) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25))
     }
-    if (pidAlive(pid) || runtimeDirBusy(dir)) failed()
+    if (alive(pid) || runtimeDirBusy(dir, { alive })) failed()
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
     if (existsSync(dir)) failed()
   }

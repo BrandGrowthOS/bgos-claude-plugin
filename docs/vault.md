@@ -261,11 +261,16 @@ contains neither the user name nor the password in plain text.
 Masking has limits. The host does not build reversed, base64, hex or
 percent encoded copies of either value to look for. A site that rewrites
 a login in one of those ways may still show it to the agent.
+A user name of one or two letters is masked wherever those letters stand,
+also inside ordinary words, so the agent reads less of the page. The host
+hides too much there on purpose: it never shows a short name instead.
 
 When the host learns that a share ended or shrank, it stops the person's
 browser and removes its profile, saved sign-ins, downloads and page output.
-It records the running browser's process number and working folder so it
-can check both after a host interruption.
+It records the running browser's process number, working folder and time so
+it can check them after a host interruption. A clean close deletes that
+record. If another program has the number by then, the host leaves that
+program alone and finishes the cleanup.
 The browser stays closed if cleanup fails. The person gets a short notice
 when their private chat is available. Other sign-ins in that browser are
 lost too. A computer that is offline learns about changes after reconnecting.

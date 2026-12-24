@@ -2,9 +2,11 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## Unreleased
+## 0.92.84
 
-Where HOAI gives each person a private session, that session reads its messages directly from the server, including messages the owner forwards. If HOAI cannot confirm whether sharing is on, the agent saves only the chat number and where to resume reading. After ten minutes it tells both people once. Other chats can continue.
+Where HOAI gives each person a private session, that session reads its messages directly from the server, including messages the owner forwards. If HOAI cannot confirm whether sharing is on, the agent saves only the chat number, where to resume reading, and whether sharing was last on. After ten minutes it tells both people once. Other chats can continue.
+
+An agent connected with an account key cannot run private sessions, so it does not ask and hears everybody at once. If HOAI keeps refusing the question of a paired agent that never had sharing on, the agent counts sharing as off after about ten seconds and reads the messages that waited. If sharing was on before, a refusal never opens a private message to the owner's session. Those messages wait for a clear answer.
 
 When sharing turns off, the agent reads ordinary messages again in order. Private messages stay out of the owner's session. If the person's session missed a private message, they get one request to send it again. Older conversations move only when their history identifies the right folder.
 

@@ -1,18 +1,18 @@
 // Real Chromium and loopback pages exercise fill, privacy and profile removal.
 import test from 'node:test'
-import { fork } from 'node:child_process'
+import { fork, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import assert from 'node:assert/strict'
 import { generateKeyPairSync } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { BrowserHost, BrowserHostCore, BrowserPool, ChromiumEngine, resolveChromeExecutable, runPersonVaultFill } from '../bin/hoai-browser-host.mjs'
+import { BrowserHost, BrowserHostCore, BrowserPool, ChromiumEngine, resolveChromeExecutable, runPersonVaultFill, sweepEndedShares } from '../bin/hoai-browser-host.mjs'
 import * as access from '../lib/person-access.mjs'
-import { deletePersonBrowserProfile } from '../lib/person-browser-profile.mjs'
+import { deletePersonBrowserProfile, personBrowserDirs, personNamesPath, personRevokedPath } from '../lib/person-browser-profile.mjs'
 import { vaultHostDir } from '../lib/vault-host.mjs'
 import { anchorOwnerAccount, confirmHostPin, loadOrCreateHostKey, provisionSigningIdentity, registerHostKey, testSecurity } from './helpers/vault-host.mjs'
 import { account, signedState } from './helpers/vault-state-fixture.mjs'
@@ -370,7 +370,91 @@ test('shared reads mask both fields in neighbouring roles, titles and addresses 
   }
 })
 
-test('removal after an interrupted host verifies that its browser and runtime folder are gone', { skip, timeout: 60000 }, async t => {
+// ── the record of a person's running browser, and a process number that came back ──
+
+const WELCOME: Site = (req, res) => { res.end(html(req.method === 'POST' ? '<p>Welcome</p>' : FORM)) }
+
+/** Another program, alive until the test ends. */
+function anotherProgram(t: any): number {
+  const child = spawn('sleep', ['120'], { stdio: 'ignore' })
+  t.after(() => child.kill('SIGKILL'))
+  return child.pid!
+}
+const running = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
+const recordPath = (agentRoot: string) => personNamesPath({ agentRoot, assistantId: AGENT, userId: RECIPIENT }) + '.runtime'
+const readRecord = (agentRoot: string) => JSON.parse(readFileSync(recordPath(agentRoot), 'utf8'))
+const profileOf = (agentRoot: string) => personBrowserDirs({ agentRoot, assistantId: AGENT, userId: RECIPIENT })[0]!
+
+test('a clean close leaves no record of the browser it closed', { skip, timeout: 60000 }, async t => {
+  const r = await rig(t, WELCOME)
+  assert.deepEqual(await r.fill(await r.open()), { filled: true })
+  const { dir } = readRecord(r.agentRoot)
+  assert.ok(existsSync(dir))
+  await r.pool.release(CTX)
+  assert.deepEqual([existsSync(dir), existsSync(recordPath(r.agentRoot))], [false, false])
+})
+
+test('a record whose folder is gone and whose number another program has holds back no open and no removal', { skip: skip || (process.platform === 'win32' && 'posix only'), timeout: 60000 }, async t => {
+  const r = await rig(t, WELCOME)
+  assert.deepEqual(await r.fill(await r.open()), { filled: true })
+  const record = readRecord(r.agentRoot)
+  await r.pool.release(CTX)
+  const other = anotherProgram(t)
+  const plant = (more = {}) => writeFileSync(recordPath(r.agentRoot), JSON.stringify({ ...record, pid: other, ...more }), { mode: 0o600 })
+
+  plant()
+  await r.open('/account')
+  assert.ok(r.pool.peek(CTX), 'the browser opens')
+  await r.pool.release(CTX)
+
+  // A restarted host can have the number itself.
+  plant({ pid: process.pid })
+  await r.open('/account')
+  await r.pool.release(CTX)
+
+  // A live process that looks like the recorded browser is still one to account for.
+  plant({ executable: 'sleep' })
+  await assert.rejects(r.pool.acquire(CTX), /cleanup pending/)
+
+  plant()
+  const marker = personRevokedPath({ agentRoot: r.agentRoot, assistantId: AGENT, userId: RECIPIENT })
+  mkdirSync(join(marker, '..'), { recursive: true })
+  writeFileSync(marker, JSON.stringify({ shareReason: 'share_revoked' }))
+  assert.ok(existsSync(profileOf(r.agentRoot)))
+  assert.deepEqual(await sweepEndedShares({ pool: r.pool, agentRoot: r.agentRoot }), [RECIPIENT])
+  assert.deepEqual([existsSync(profileOf(r.agentRoot)), existsSync(recordPath(r.agentRoot)), running(other)], [false, false, true])
+})
+
+test('after a crash, a number that a newer program has is not the browser, and that program is left alone', { skip: skip || (process.platform === 'win32' && 'posix only'), timeout: 60000 }, async t => {
+  const r = await rig(t, WELCOME)
+  const slot = await r.open()
+  assert.deepEqual(await r.fill(slot), { filled: true })
+  const record = readRecord(r.agentRoot)
+  await r.pool.release(CTX)
+  // What a crash leaves: the folder, its marker and Chrome's own lock.
+  const other = anotherProgram(t)
+  mkdirSync(record.dir, { mode: 0o700 })
+  t.after(() => rmSync(record.dir, { recursive: true, force: true }))
+  writeFileSync(join(record.dir, '.hoai-runtime'), record.nonce)
+  symlinkSync(`${hostname()}-${other}`, join(record.dir, 'SingletonLock'))
+  const plant = (more = {}) => writeFileSync(recordPath(r.agentRoot), JSON.stringify({ ...record, pid: other, ...more }), { mode: 0o600 })
+
+  plant()
+  assert.equal(await r.revoke(), false, 'nothing proves that this is another program')
+  assert.deepEqual([existsSync(record.dir), existsSync(profileOf(r.agentRoot))], [true, true])
+
+  const hourAgo = { startedAtMs: Date.now() - 3_600_000, ...(record.at.boot ? { boot: { id: record.at.boot.id, uptimeMs: Math.max(0, record.at.boot.uptimeMs - 3_600_000) } } : {}) }
+  // A clock that was set back makes the browser itself read as newer: neither killed nor cleaned up under it.
+  plant({ at: hourAgo, executable: 'sleep' })
+  assert.equal(await r.revoke(), false)
+  assert.deepEqual([existsSync(record.dir), running(other)], [true, true])
+
+  plant({ at: hourAgo })
+  assert.equal(await r.revoke(), true)
+  assert.deepEqual([existsSync(record.dir), existsSync(profileOf(r.agentRoot)), running(other)], [false, false, true])
+})
+
+test('removal after an interrupted host verifies that its browser and runtime folder are gone',{ skip, timeout: 60000 }, async t => {
   const r = await rig(t, (req, res) => res.end(html(req.method === 'POST' ? '<p>Welcome</p>' : FORM)) as any)
   assert.deepEqual(await r.fill(await r.open()), { filled: true })
   await r.pool.release(CTX)
