@@ -3528,6 +3528,7 @@ export async function superviseClaude(args, opts = {}) {
   }
   let recipeWritten
   const recordRecipe = (launchArgs) => {
+    const pairingFile = String(env.BGOS_CREDENTIALS_PATH ?? '').trim()
     const detection = detectInstallMethod({
       scriptPath: joinDir(scriptDir, 'bgos-install-method.mjs'),
       env,
@@ -3547,6 +3548,7 @@ export async function superviseClaude(args, opts = {}) {
         claudeConfigDir: String(env.CLAUDE_CONFIG_DIR ?? '').trim() || null,
         startedAt: new Date(now()).toISOString(),
         pid: process.pid,
+        credentialsPath: pairingFile ? resolvePath(cwd, pairingFile) : null,
       }),
     })
   }
