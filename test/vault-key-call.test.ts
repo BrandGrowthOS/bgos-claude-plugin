@@ -9,7 +9,7 @@ import { createHash, createPrivateKey, generateKeyPairSync, randomUUID } from 'n
 import { chmodSync, existsSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingHttpHeaders, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { confirmHostPin, loadOrCreateHostKey, provisionSigningIdentity, readHostRecord, registerHostKey, testSecurity } from './helpers/vault-host.mjs'
@@ -92,8 +92,19 @@ test('key call intent: a changed field, another field set, a late or past expiry
   assert.equal(verifyKeyCallIntent(GOLDEN.intent, GOLDEN.signature, GOLDEN.publicKey, GOLDEN.intent.expiresAt - 65_001), false, 'too far ahead')
   const built = buildKeyCallIntent({ ...GOLDEN.intent, now: 1000 })
   assert.deepEqual(Object.keys(built), Object.keys(GOLDEN.intent))
-  assert.equal(built.expiresAt, 61_000)
   assert.notEqual(built.nonce, GOLDEN.intent.nonce, 'a fresh nonce')
+})
+
+test('a fresh intent verifies on a server up to 10 seconds behind this computer, as a fill does', () => {
+  const pair = generateKeyPairSync('ed25519')
+  const signingKey = pair.privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url')
+  const identityPublic = pair.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url')
+  const at = 1_800_000_000_000
+  const intent = buildKeyCallIntent({ ...GOLDEN.intent, now: at })
+  const signature = signKeyCallIntent(intent, signingKey)
+  const accepted = (serverNow: number) => verifyKeyCallIntent(intent, signature, identityPublic, serverNow)
+  assert.equal(intent.expiresAt - at, 55_000)
+  assert.deepEqual([accepted(at - 10_001), accepted(at - 10_000), accepted(at + 54_999), accepted(at + 55_000)], [false, true, true, false])
 })
 
 // ── The stand-ins ──────────────────────────────────────────────────────────
@@ -345,6 +356,48 @@ test('a request that is not in the signed shape is refused and nothing is sent a
   assert.deepEqual([r.server.calls.length, r.door.seen.length], [0, 0])
 })
 
+test('a host that is not a plain DNS name is refused with the address sentence and nothing is sent anywhere', async (t) => {
+  const r = await rig(t)
+  for (const host of ['api.openai.com.', '10.0.0.1', '1.2.3.4', '[::1]', '[2001:db8::1]', 'localhost', 'api_x.openai.com', '-a.openai.com', 'a-.openai.com', 'a..com', 'example.123x.', `${'a'.repeat(64)}.com`, `${'a.'.repeat(126)}com`]) {
+    assert.match(await r.refused('VAULT_INPUT_INVALID', { url: `https://${host}/v1` }), /^Give the full HTTPS address .* Nothing was sent\.$/, host)
+  }
+  assert.deepEqual([r.server.calls.length, r.door.seen.length], [0, 0])
+  for (const host of ['openrouter.ai', 'api.x.ai', 'xn--bcher-kva.example']) assert.equal((await r.call({ url: `https://${host}/v1` })).ok, true, host)
+})
+
+test('a request the door would not take once escaped is refused before a ticket is asked for', async (t) => {
+  const r = await rig(t)
+  const sentence = 'The request is larger than HOAI allows for a key call. Nothing was sent.'
+  const room = 12 * 1024 * 1024 - 64 * 1024
+  const empty = Buffer.byteLength(JSON.stringify({ method: 'POST', url: URL_OK, headers: [], body: '' }))
+  // Each quote is two bytes in JSON, so this body is under 8 MiB and its JSON is over the door's 12.
+  const quotes = Math.floor((room - empty) / 2)
+  assert.ok(quotes < 8 * 1024 * 1024)
+  assert.equal(await r.refused('VAULT_KEY_TOO_LARGE', { body: '"'.repeat(quotes + 1) }), sentence)
+  assert.deepEqual([r.server.calls.length, r.door.seen.length], [0, 0])
+  assert.equal((await r.call({ body: '"'.repeat(quotes) })).ok, true, 'the largest that fits')
+  assert.ok(Buffer.byteLength(r.door.seen[0]!.body) <= 12 * 1024 * 1024)
+})
+
+test('a refused request reaches nobody on a computer that is not set up: no offer is made and no key is created', async (t) => {
+  const root = temp(t, 'key-call-new-')
+  let offers = 0, sent = 0
+  const deps: VaultToolDeps = {
+    security: testSecurity, assistantId: ASSISTANT, ownerId: OWNER, actingUserId: OWNER, apiBase: API, pairingToken: PAIRING, stateDir: join(root, 'vault'),
+    hoaiHome: root, fetch: (async () => { sent++; return new Response('{}') }) as unknown as typeof globalThis.fetch, autoHost: async () => { offers++; return { status: 'offered' } },
+  }
+  const code = async (args: Record<string, unknown>) => {
+    const { text } = (await handleVaultTool('vault_key_call', { key: 'Gemini', url: URL_OK, ...args }, deps)).content[0]!
+    said.push(text)
+    return JSON.parse(text).code
+  }
+  assert.equal(await code({ url: 'https://10.0.0.1/v1' }), 'VAULT_INPUT_INVALID')
+  assert.equal(await code({ headers: { authorization: 'x' } }), 'VAULT_KEY_HEADER_REFUSED')
+  assert.deepEqual([offers, sent, existsSync(join(root, 'vault'))], [0, 0, false])
+  assert.equal(await code({}), 'VAULT_HOST_SETUP_PENDING')
+  assert.equal(offers, 1, 'a good request does set the computer up')
+})
+
 test('a turn not admitted for the owner is refused before any request, and so is a host the owner has not pinned', async (t) => {
   const r = await rig(t)
   await r.refused('VAULT_OWNER_ONLY', {}, { actingUserId: 'user_shared_person' })
@@ -486,6 +539,8 @@ test('the door statuses each have their own refusal, even behind a large body', 
   for (const [status, code, words] of [
     [404, 'VAULT_KEY_DESKTOP_OLD', /too old for key calls/], [401, 'VAULT_KEY_DESKTOP_REFUSED', /restart the desktop app/],
     [403, 'VAULT_KEY_DESKTOP_REFUSED', /restart the desktop app/], [500, 'VAULT_UNAVAILABLE', /may have reached the service/], [302, 'VAULT_UNAVAILABLE', /./],
+    [413, 'VAULT_KEY_TOO_LARGE', /larger than HOAI allows for a key call\. Nothing was sent\.$/], [400, 'VAULT_KEY_DESKTOP_REFUSED', /restart the desktop app/],
+    [405, 'VAULT_KEY_DESKTOP_REFUSED', /restart the desktop app/], [503, 'VAULT_KEY_DESKTOP_NOT_HERE', /not open on this computer/],
   ] as const) {
     r.door.reply = { status }
     assert.match(await r.refused(code, { body }), words, String(status))
@@ -509,10 +564,11 @@ test('every reason the desktop gives has one fixed sentence here; only wrong_hos
     app_not_ready: 'The HOAI desktop app on this computer is not signed in or did not answer. Ask your owner to open it.',
     not_allowed: "HOAI could not confirm this agent may use this key. Ask your owner to check that the key is in this agent's Vault.",
     service_unknown: 'HOAI does not know which service this key is for, so it was not sent. Ask your owner to name the key after its service, for example Gemini or OpenAI.',
-    service_unclear: "This key's name fits more than one service, so it was not sent. Ask your owner to name it after one service.",
+    service_unclear: 'HOAI could not tell for sure which service this key is for, so it was not sent. Ask your owner to name it after exactly one service, for example Gemini or OpenAI.',
     header_refused: "Leave out the key's own header and connection headers. HOAI adds the key itself. Nothing was sent.",
-    too_large: 'The request or its answer is larger than HOAI allows for a key call.',
-    timed_out: 'The service did not answer in time. The request may have reached it.',
+    too_large: 'The request is larger than HOAI allows for a key call. Nothing was sent.',
+    answer_too_large: 'The service answered, but its answer is larger than HOAI allows for a key call. The request ran, so do not repeat it without asking your owner.',
+    timed_out: 'No usable answer came back from the service. The request may have reached it, so do not repeat it without asking your owner.',
     send_failed: 'The request could not be sent to the service.',
     busy: 'Too many key calls are running. Try again in a moment.',
   }
@@ -557,7 +613,7 @@ test('an answer over the cap is too large, and a silent desktop times out', asyn
     const more = () => { while (!res.destroyed && sent++ < 30) if (!res.write(chunk)) return res.once('drain', more); res.end() }
     more()
   }
-  await r.refused('VAULT_KEY_TOO_LARGE')
+  assert.match(await r.refused('VAULT_KEY_ANSWER_TOO_LARGE'), /The request ran, so do not repeat it/)
   r.door.reply = () => {}
   assert.equal(await r.refused('VAULT_KEY_TIMED_OUT', {}, { keyCallDeadlineMs: 150 }), 'The request took too long. It may have reached the service.')
   r.door.reply = (res) => { res.writeHead(200); res.write('{') }
@@ -657,8 +713,39 @@ test("a save first removes this tool's own files older than 7 days, and nothing 
   assert.deepEqual(readdirSync(folder), before, 'a call that saves nothing removes nothing')
   r.door.reply = { body: { ok: true, status: 200, contentType: '', body: 'x'.repeat(TEXT_MAX + 1), encoding: 'utf8' } }
   const saved = (await r.call()).path.slice(folder.length + 1)
-  assert.deepEqual(readdirSync(folder).sort(), [...kept, link, taken, saved].sort())
+  assert.deepEqual(readdirSync(folder).sort(), [...kept, link, taken, saved, '.gitignore'].sort())
   assert.equal(readFileSync(outside, 'utf8'), 'x', 'the file behind the link stands')
+})
+
+test("the folder of saved answers ignores itself in git, and a .gitignore that is there is left alone", { skip: !posix }, async (t) => {
+  const r = await rig(t)
+  const folder = join(r.workspace, '.hoai', 'key-calls'), ignore = join(folder, '.gitignore')
+  r.door.reply = { body: { ok: true, status: 200, contentType: '', body: 'x'.repeat(TEXT_MAX + 1), encoding: 'utf8' } }
+  const git = (...args: string[]) => {
+    // No GIT_DIR of a hook that runs this suite, and no settings of the person who does.
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))), HOME: r.root, XDG_CONFIG_HOME: r.root }
+    const run = spawnSync('git', ['-C', r.workspace, ...args], { encoding: 'utf8', env })
+    assert.equal(run.status, 0, run.stderr)
+    return run.stdout
+  }
+  git('init', '-q')
+  writeFileSync(join(r.workspace, 'mine.txt'), 'x')
+  await r.call()
+  assert.equal(readFileSync(ignore, 'utf8'), '*\n')
+  git('add', '-A')
+  assert.equal(git('ls-files', '--cached'), 'mine.txt\n')
+  utimesSync(ignore, new Date(0), new Date(0))
+  await r.call()
+  assert.ok(existsSync(ignore), 'the sweep leaves it alone however old')
+
+  writeFileSync(ignore, 'my own\n')
+  await r.call()
+  assert.equal(readFileSync(ignore, 'utf8'), 'my own\n')
+  rmSync(ignore)
+  const outside = join(r.root, 'not-there')
+  symlinkSync(outside, ignore)
+  assert.equal((await r.call()).ok, true)
+  assert.equal(existsSync(outside), false, 'nothing is written through a link')
 })
 
 // ── 10. The door is never asked through a proxy ────────────────────────────

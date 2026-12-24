@@ -247,14 +247,16 @@ or 429 from the service is an answer too. Text over 32 KiB, and any other
 answer over 8 KiB, is saved as `.hoai/key-calls/call-<random>.<json|txt|bin>`
 in the agent's folder, readable only by the user, and the result gives its
 `path` and `bytes`: Claude Code drops a tool result over about 25,000 tokens.
-Saved answers are kept 7 days; the next save after that removes them. A refusal
-answers `{ok:false, code, message}`.
+Saved answers are kept 7 days; the next save after that removes them. The
+folder gets a `.gitignore` of its own, so git never picks an answer up. A
+refusal answers `{ok:false, code, message}`.
 
 ### How one call runs
 
-1. The plugin checks the request, finds the key's item in the vault list and
-   signs an intent with the agent's own identity: the item and its revision,
-   the host, and a SHA-256 digest of the whole request.
+1. The plugin checks the whole request before it contacts anyone. Then it finds
+   the key's item in the vault list and signs an intent with the agent's own
+   identity: the item and its revision, the host, and a SHA-256 digest of the
+   whole request. The intent lives 55 seconds, like a fill's.
 2. The server checks the pairing, the grant and the signature, and issues a
    ticket for one use within 60 seconds. It sees the host and the digest, never
    the path, the headers, the body or the answer.
@@ -267,12 +269,30 @@ answers `{ok:false, code, message}`.
    are), and the plugin's bundled browser shim already drives the browser with
    the same record without that check. Every other check is the same there.
    Proxy settings are never used for this step.
-4. The desktop app checks everything again, opens the key, tells its service
-   from the key's Vault name and refuses any other host. Then it sends the one
-   request. It never follows a redirect.
+4. The desktop app checks everything again, opens the key, decides its service
+   and refuses any other host. Then it sends the one request. It never follows
+   a redirect.
 
-Limits: 8 MiB request body, 16 MiB answer, 180 seconds, and the same computer
-only.
+Limits: 8 MiB request body (and just under 12 MiB for the request once it is
+written as JSON, where a quote or a line break takes two bytes), 16 MiB answer,
+180 seconds, and the same computer only.
+
+### Which service a key is for
+
+The desktop app decides this from what the agent cannot change: the key's Vault
+name, its env name, and a shape of the key that only one service uses. The
+services are Gemini, OpenAI, Anthropic, OpenRouter, xAI, Groq, Mistral,
+DeepSeek, Perplexity and ElevenLabs. Every sign must agree:
+
+- A name that fits two services is refused (`VAULT_KEY_SERVICE_UNCLEAR`).
+- So is a name or env name with the word azure, bedrock, vertex, proxy,
+  litellm, gateway or aws in it, because that key belongs behind another door.
+- So is a key whose shape contradicts its name.
+- A key with no sign of a service is refused as unknown
+  (`VAULT_KEY_SERVICE_UNKNOWN`).
+
+Naming the key after exactly one service, for example Gemini or OpenAI, settles
+the first and the last.
 
 ### Refusals
 
@@ -284,21 +304,24 @@ only.
 | `VAULT_HOST_NOT_PINNED`, `VAULT_OWNER_ONLY` | As for a fill |
 | `VAULT_REQUEST_REFUSED` | The server refused; the message is its own sentence |
 | `VAULT_KEY_SERVER_OLD` | The server does not offer key calls yet |
-| `VAULT_KEY_DESKTOP_NOT_HERE` | The desktop app is not open on this computer |
+| `VAULT_KEY_DESKTOP_NOT_HERE` | The desktop app is not open on this computer, or is closing |
 | `VAULT_KEY_DOOR_EXPOSED` | The desktop app's local record is not private to this user |
 | `VAULT_KEY_DESKTOP_OLD`, `VAULT_KEY_DESKTOP_REFUSED` | The desktop app needs an update, or a restart |
 | `VAULT_KEY_APP_NOT_READY` | The desktop app is not signed in or did not answer |
 | `VAULT_KEY_NOT_ALLOWED` | HOAI could not confirm this agent may use this key |
-| `VAULT_KEY_SERVICE_UNKNOWN`, `VAULT_KEY_SERVICE_UNCLEAR` | The key's name fits no known service, or more than one |
+| `VAULT_KEY_SERVICE_UNKNOWN` | Nothing says which service the key is for. It was not sent |
+| `VAULT_KEY_SERVICE_UNCLEAR` | HOAI could not tell for sure which service the key is for. It was not sent |
 | `VAULT_KEY_WRONG_HOST` | The key belongs to another service than the address |
 | `VAULT_KEY_BAD_REQUEST`, `VAULT_KEY_DIGEST_MISMATCH` | The desktop app could not match the request to what was signed. Nothing was sent |
-| `VAULT_KEY_TOO_LARGE` | The request or its answer is over the limit |
-| `VAULT_KEY_TIMED_OUT` | No answer in time. The request may have reached the service |
+| `VAULT_KEY_TOO_LARGE` | The request is over the limit. Nothing was sent |
+| `VAULT_KEY_ANSWER_TOO_LARGE` | The service answered, but its answer is over the limit. The request ran, so do not repeat it without asking the owner |
+| `VAULT_KEY_TIMED_OUT` | No usable answer came back. The request may have reached the service, so do not repeat it without asking the owner |
 | `VAULT_KEY_SEND_FAILED`, `VAULT_KEY_BUSY` | The request could not be sent, or too many calls are running |
 | `VAULT_KEY_TOO_LARGE_TO_RETURN`, `VAULT_KEY_SAVE_FAILED` | The service answered, but the answer could not be saved in the agent's folder |
 | `VAULT_UNAVAILABLE` | Anything else: the key's item is not available, or the desktop app gave no usable answer |
 
-`lib/key-call.mjs` holds every text. The daemon logs codes, the item id, the
+The texts are in `lib/key-call.mjs`, and those shared with the other vault tools
+in `lib/vault-tools.ts`. The daemon logs codes, the item id, the
 service's HTTP status and the size of the answer. It never logs the path or
 query of the address, a header, the body, the ticket or the answer.
 

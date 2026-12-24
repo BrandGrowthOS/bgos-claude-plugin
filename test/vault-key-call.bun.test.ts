@@ -78,8 +78,8 @@ test('a refusal answer reads as its own code', async () => {
 test('24 MiB is taken and one byte more is refused', async () => {
   const reply = await post({ mode: 'size', size: 24 * MIB })
   expect(reply.bytes.length).toBe(24 * MIB)
-  expect(await codeOf(post({ mode: 'size', size: 24 * MIB + 1 }))).toBe('VAULT_KEY_TOO_LARGE')
-  expect(await codeOf(post({ mode: 'size', size: 60 * MIB }))).toBe('VAULT_KEY_TOO_LARGE')
+  expect(await codeOf(post({ mode: 'size', size: 24 * MIB + 1 }))).toBe('VAULT_KEY_ANSWER_TOO_LARGE')
+  expect(await codeOf(post({ mode: 'size', size: 60 * MIB }))).toBe('VAULT_KEY_ANSWER_TOO_LARGE')
   expect((await post({ mode: 'refusal' })).status).toBe(200)
 })
 

@@ -6,11 +6,11 @@ Notable changes to the HOAI Claude Code plugin.
 
 Your agent can now use an API key you saved in its vault, for example a Gemini or OpenAI key, to make a request to that service. It names the key and says what to ask, with the new tool `vault_key_call`. Your HOAI desktop app on the same computer adds the key, sends that one HTTPS request and gives the agent the answer. The key itself never reaches the agent, the chat or a log.
 
-A key only goes to its own service. HOAI tells which service that is from the name you gave the key in the vault, so name it after the service. A request to any other address is refused and nothing is sent. Only you can have your agent do this: a turn that someone else started is refused.
+A key only goes to its own service. HOAI tells which service that is from the name you gave the key in the vault, its env name and the look of the key, and all of them must agree. So name it after exactly one service. When HOAI cannot tell for sure, the key is not sent. A request to any other address is refused and nothing is sent. Only you can have your agent do this: a turn that someone else started is refused.
 
 This needs an updated HOAI desktop app, open and signed in on the same computer as the agent, and an updated HOAI server. When something is missing, or a request is refused, the agent gets one plain sentence that says what to tell you.
 
-A large answer (text over 32 KiB, anything else over 8 KiB) is saved in the agent's folder under `.hoai/key-calls`, readable only by you. Saved answers are kept 7 days, and the next save after that removes them. A request can carry up to 8 MiB. All the refusals are listed in [docs/vault.md](docs/vault.md).
+A large answer (text over 32 KiB, anything else over 8 KiB) is saved in the agent's folder under `.hoai/key-calls`, readable only by you and ignored by git. Saved answers are kept 7 days, and the next save after that removes them. A request can carry up to 8 MiB. All the refusals are listed in [docs/vault.md](docs/vault.md).
 
 ## 0.92.85
 

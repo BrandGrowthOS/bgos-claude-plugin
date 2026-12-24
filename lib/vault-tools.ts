@@ -247,6 +247,8 @@ export async function handleVaultTool(name: string, args: unknown, deps: VaultTo
     if (!deps.ownerId || deps.actingUserId !== deps.ownerId) throw new ToolRefusal('VAULT_OWNER_ONLY')
     const parsed = schemas[name as VaultToolName].safeParse(args ?? {})
     if (!parsed.success) throw new ToolRefusal('VAULT_INPUT_INVALID')
+    // A key call's whole request is checked here, before this computer is set up or the server is asked anything.
+    const keyRequest = name === 'vault_key_call' ? keyCallOf(parsed.data as Parameters<typeof keyCallOf>[0]) : null
     const assistantId = Number(deps.assistantId)
     if (!Number.isSafeInteger(assistantId) || assistantId <= 0) throw new ToolRefusal('VAULT_NOT_PAIRED')
     // First use creates the host key; a key other users can read is refused here.
@@ -290,10 +292,9 @@ export async function handleVaultTool(name: string, args: unknown, deps: VaultTo
       return ok({ requested: true, ...(posInt(answer.messageId) ? { messageId: posInt(answer.messageId) } : {}) })
     }
 
-    if (name === 'vault_key_call') {
-      const { key, ...request } = parsed.data as { key: string; url: string; method?: string; headers?: Record<string, string>; body?: string }
-      // The whole request is checked before anything is sent anywhere.
-      const { call: keyCall, host: serviceHost } = keyCallOf(request)
+    if (keyRequest) {
+      const { key } = parsed.data as { key: string }
+      const { call: keyCall, host: serviceHost } = keyRequest
       if (hostPinStatus(host) !== 'pinned') throw new ToolRefusal('VAULT_HOST_NOT_PINNED')
       const item = findKeyItem(rows(await call('GET', 'items')), key)
       const itemId = str(item.id)
