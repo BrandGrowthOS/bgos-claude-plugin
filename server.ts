@@ -1981,6 +1981,10 @@ const assignedImageTool = VAULT_KEY_USE_ON
     })
   : null
 
+// vault_key_call (lib/key-call.mjs) saves a service's large answer in the folder
+// claude runs in, under a name of its own.
+const KEY_CALL_WORKDIR = LAUNCH_CWD
+
 // Where an email's files are saved when the owner lets the agent read them
 // (read attachments, lib/email-files.ts): ~/.bgos-agent/email-files, beside
 // the credentials, never in the agent's working folder, so a person's lane
@@ -3889,6 +3893,7 @@ const mcp = new Server(
       'Use artifact_create, artifact_update, artifact_read, artifact_list and artifact_versions.',
       'Agent vault: never ask for or repeat a password in chat. vault_items lists metadata, vault_request_login asks the owner to add a login,',
       'and vault_fill_prepare returns a signed one-use request to pass unchanged to hoai_vault_fill on the HOAI desktop browser.',
+      'vault_key_call makes one HTTPS request with an API key saved in the vault; the owner\'s desktop app adds the key and you never see it.',
       'Read artifact_read without id for the live content schema. The server posts the reference beside the chat.',
       '',
       'Links are Telegram-style: bare URLs auto-link (https://…, www.…, bare',
@@ -7619,6 +7624,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       apiBase: API_BASE,
       pairingToken: AUTH.mode === 'pairing' ? AUTH.pairingToken : '',
       stateDir: vaultHostDir(stateDir),
+      workspace: KEY_CALL_WORKDIR,
       log,
       autoHost: () => runVaultAutoHost('tool'),
     })

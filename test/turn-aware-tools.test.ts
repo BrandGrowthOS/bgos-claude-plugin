@@ -199,7 +199,7 @@ test('the admission gate, for every turn aware tool: verified, someone else unve
 })
 
 test('boards, Artifacts, the vault, connected apps, service watches and schedules require a verified private turn', async () => {
-  for (const name of ['schedule', 'list_schedules', 'cancel_schedule', 'loops_due', 'loop_set', 'loop_close', 'loop_open', 'watch_service', 'trigger_event_read', 'boards_list', 'artifact_create', 'artifact_update', 'artifact_read', 'artifact_list', 'artifact_versions', 'vault_items', 'vault_request_login', 'vault_fill_prepare', 'apps_list', 'apps_tools', 'apps_run']) {
+  for (const name of ['schedule', 'list_schedules', 'cancel_schedule', 'loops_due', 'loop_set', 'loop_close', 'loop_open', 'watch_service', 'trigger_event_read', 'boards_list', 'artifact_create', 'artifact_update', 'artifact_read', 'artifact_list', 'artifact_versions', 'vault_items', 'vault_request_login', 'vault_fill_prepare', 'vault_key_call', 'apps_list', 'apps_tools', 'apps_run']) {
     const { result, strictCalls } = admit(name, stubTracker(null, null))
     const refused = await result
     assert.equal(strictCalls, 1, name)

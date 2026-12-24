@@ -803,6 +803,13 @@ fits, call `vault_request_login` with `name`, `website` and an optional
 refusal means the owner must run `hoai vault-host` in a terminal on this
 machine; never ask for or relay the host fingerprint in chat.
 
+To use an API key your owner saved in the vault, call `vault_key_call` with the
+key's Vault name as `key` and the request's `url`, `method`, `headers` and
+`body`. Your owner's HOAI desktop app on this computer adds the key and sends
+the request; you never see the key and never send its header. A key only goes
+to its own service. When a call is refused, tell your owner what its `message`
+says.
+
 ## Missions (trained flow, capability #20)
 
 BGOS pins a live goal card in the chat when you create a mission. When a user

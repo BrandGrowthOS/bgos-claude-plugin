@@ -781,6 +781,13 @@ refusal means the owner must run `hoai vault-host` in a terminal on the agent
 machine; never ask for or relay the host fingerprint in chat. Setup details:
 [docs/vault.md](docs/vault.md).
 
+To use an API key your owner saved in the vault, call `vault_key_call` with the
+key's Vault name as `key` and the request's `url`, `method`, `headers` and
+`body`. Your owner's HOAI desktop app on this computer adds the key and sends
+the request; you never see the key and never send its header. A key only goes
+to its own service. When a call is refused, tell your owner what its `message`
+says.
+
 ### A picture with the key your owner assigned (switched off by default)
 
 `make_assigned_image` takes one `prompt` (1 to 1000 UTF-8 bytes) and makes one
@@ -986,6 +993,7 @@ the provider's address and key reach only that agent's `claude` process (see
 | `vault_items` | List the vault items this agent may use, metadata only (v0.86.1+) |
 | `vault_request_login` | Open the owner's secure Add a login form for a name, website and optional username (v0.86.1+) |
 | `vault_fill_prepare` | Sign a one-use fill request for a saved login, to pass unchanged to `hoai_vault_fill` on the HOAI desktop (v0.86.1+) |
+| `vault_key_call` | Make one HTTPS request with an API key saved in the vault, sent by the owner's desktop app on this computer; the key never reaches the agent (v0.92.86+) |
 | `make_assigned_image` | Make one 1024 by 1024 picture with the key the owner assigned, through the owner's desktop app; returns a saved file path and a receipt id, never the key. Listed only while `HOAI_VAULT_KEY_USE` is exactly `true` (v0.92.17+) |
 | `apps_list` | List the app connections the owner granted this agent (v0.91.19+) |
 | `apps_tools` | Search granted apps for actions and read their input schemas (v0.91.19+) |
