@@ -284,16 +284,18 @@ its Vault name and its env name. The services are Gemini, OpenAI, Anthropic,
 OpenRouter, xAI, Groq, Mistral, DeepSeek, Perplexity and ElevenLabs. A key is
 sent to one of them only when its value has that service's own shape:
 
-- A shape only one service uses is enough by itself: Anthropic, OpenRouter,
-  xAI, Groq and Perplexity keys.
+- A key whose format only one service uses (Anthropic, OpenRouter, xAI, Groq,
+  Perplexity) goes to that service whatever its name, unless the name points to
+  a different service.
 - A shape several services share also needs the key's Vault name or env name to
   name that one service: OpenAI, DeepSeek, Mistral, ElevenLabs and Google keys.
-- A name alone never sends a key.
+  Gemini keys may start with `AIza` or `AQ.`.
+- A name alone never sends a key. A key named for one service whose value does
+  not look like that service's keys is refused with `VAULT_KEY_SHAPE_MISMATCH`.
 
-Everything else is refused and the key is not sent: a name that fits two
-services, a name or env name of another provider, a gateway or a proxy (for
-example Azure, Bedrock, Vertex, Together or LiteLLM), and a shape that does not
-fit the named service.
+A name that fits two services is refused too, and so is a name or env name of
+another provider, a gateway or a proxy (for example Azure, Bedrock, Vertex,
+Together or LiteLLM). A refused key is not sent.
 
 ### Refusals
 
@@ -312,6 +314,7 @@ fit the named service.
 | `VAULT_KEY_NOT_ALLOWED` | HOAI could not confirm this agent may use this key |
 | `VAULT_KEY_SERVICE_UNKNOWN` | HOAI does not know which service the key is for. It was not sent |
 | `VAULT_KEY_SERVICE_UNCLEAR` | HOAI could not tell for sure which service the key is for. It was not sent |
+| `VAULT_KEY_SHAPE_MISMATCH` | The key is named for a service, but does not look like that service's keys. It was not sent |
 | `VAULT_KEY_WRONG_HOST` | The key belongs to another service than the address |
 | `VAULT_KEY_BAD_REQUEST`, `VAULT_KEY_DIGEST_MISMATCH` | The desktop app could not match the request to what was signed. Nothing was sent |
 | `VAULT_KEY_TOO_LARGE` | The request is over the limit. Nothing was sent |

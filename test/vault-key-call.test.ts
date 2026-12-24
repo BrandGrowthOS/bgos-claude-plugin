@@ -556,7 +556,7 @@ test('a door that answers before it reads the body is still understood (the desk
   await r.refused('VAULT_KEY_DESKTOP_OLD', { body: 'b'.repeat(7 * 1024 * 1024) })
 })
 
-test('every reason the desktop gives has one fixed sentence here; only wrong_host may pass its own on', async (t) => {
+test('every reason the desktop gives has one fixed sentence here; only the two that name a service may pass their own on', async (t) => {
   const r = await rig(t)
   const sentences: Record<string, string> = {
     bad_request: 'The key call was not in the right shape, so nothing was sent.',
@@ -580,12 +580,21 @@ test('every reason the desktop gives has one fixed sentence here; only wrong_hos
     r.door.reply = { body: { ok: false, reason, says: 'words of the desktop' } }
     assert.equal(await r.refused('VAULT_KEY_NOT_ALLOWED'), sentences.not_allowed)
   }
-  const says = 'This key is for Gemini. Use generativelanguage.googleapis.com. Nothing was sent.'
-  r.door.reply = { body: { ok: false, reason: 'wrong_host', says } }
-  assert.equal(await r.refused('VAULT_KEY_WRONG_HOST'), says)
-  for (const bad of ['a\nb', 'a\u001b[2Jb', 'a\u202eb', 'a\u2028b', '', ' ', 'x'.repeat(301), `see ${PAIRING}`, `see ${r.record.hostSeed}`, `see ${TICKET}`, `see ${TOKEN}`, 5, undefined]) {
-    r.door.reply = { body: { ok: false, reason: 'wrong_host', says: bad } }
-    assert.equal(await r.refused('VAULT_KEY_WRONG_HOST'), 'This key belongs to another service than this address. Nothing was sent.')
+  for (const [reason, code, says, fallback] of [
+    ['wrong_host', 'VAULT_KEY_WRONG_HOST', 'This key is for Gemini and only goes to generativelanguage.googleapis.com. Nothing was sent.',
+      'This key belongs to another service than this address. Nothing was sent.'],
+    ['shape_mismatch', 'VAULT_KEY_SHAPE_MISMATCH',
+      'This key is named for ElevenLabs, but it does not look like a ElevenLabs key, so it was not sent. If it really is one, HOAI does not know its format yet. Ask your owner to report that to HOAI.',
+      'This key does not look like a key of the service it is named for, so it was not sent.'],
+  ] as const) {
+    for (const good of [says, 'x'.repeat(300)]) {
+      r.door.reply = { body: { ok: false, reason, says: good } }
+      assert.equal(await r.refused(code), good)
+    }
+    for (const bad of ['a\nb', 'a\u001b[2Jb', 'a\u202eb', 'a\u2028b', '', ' ', 'x'.repeat(301), `see ${PAIRING}`, `see ${r.record.hostSeed}`, `see ${TICKET}`, `see ${TOKEN}`, 5, undefined]) {
+      r.door.reply = { body: { ok: false, reason, says: bad } }
+      assert.equal(await r.refused(code), fallback)
+    }
   }
 })
 
