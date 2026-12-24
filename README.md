@@ -990,7 +990,7 @@ the provider's address and key reach only that agent's `claude` process (see
 | `apps_list` | List the app connections the owner granted this agent (v0.91.19+) |
 | `apps_tools` | Search granted apps for actions and read their input schemas (v0.91.19+) |
 | `apps_run` | Run one action on a granted connection and wait for owner approval when required (v0.91.19+) |
-| `prepare_task` | Prepare one task for the owner (a real decision, or work the agent already did the groundwork for) and get its link for the message. Owner turns only, at most three offered in a morning. Listed only when the server said at the agent's start that it has tasks |
+| `prepare_task` | Prepare one task for the owner (a real decision, or work the agent already did the groundwork for) and get its link for the message. Owner turns only, at most three offered in a morning. With `selfStarted` the agent starts a task by itself, with no link and no message; offered only when the server also says `agentTasksSelfStarted: true`. Listed only when the server said at the agent's start that it has tasks |
 | `update_task` | Update a prepared task: its step, its status word, its question or done. Also in the thread's own session, as its only HOAI tool; in a thread the server opened for a task, only that task. Listed as `prepare_task` is |
 | `complete_side_thread` | Legacy: mark a parent message's side-thread complete with a summary (use `complete_peer_thread` for new flows) |
 

@@ -2,7 +2,7 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## Unreleased
+## 0.92.86
 
 Your agent can prepare a task for you: a decision, or a piece of work it has already looked into, with the steps, the question and its reasoning filled in. Its message names the task in ordinary words that are a link, and you follow the task on its own. Two new tools do this, `prepare_task` and `update_task`. They work only in your own turn, in a turn you scheduled and when your agent looks by itself at what is open for you, so it can prepare your morning before you write anything.
 

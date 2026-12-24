@@ -74,7 +74,7 @@ const TURN_ENDED = 'The turn this call belonged to ended while the server made i
 /** Added to the server's own sentence when it refuses. */
 const REFUSED_UPDATE = 'Do not send the same update again.'
 const REFUSED_CREATE = 'Correct it and call once more with the same key, or offer it in plain words with no link.'
-const REFUSED_CREATE_OVER ='Offer it in plain words with no link, and do not call prepare_task for it again in this turn.'
+const REFUSED_CREATE_OVER = 'Offer it in plain words with no link, and do not call prepare_task for it again in this turn.'
 const STOP_CREATE = 'Offer it in plain words with no link, and do not call this tool again in this turn.'
 const STOP_UPDATE = 'Do not call this tool again in this turn.'
 const STOP_DAY = 'Do not call prepare_task again in this turn.'

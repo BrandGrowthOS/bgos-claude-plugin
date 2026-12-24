@@ -64,6 +64,19 @@ test('the newest CHANGELOG heading is the first one that names a version, not Un
   assert.equal(changelogHeadVersion('text that mentions ## 9.9.9 (x) mid line\n## 1.0.0 (y)\n'), '1.0.0')
 })
 
+// The gate above compares with a pull request's base, which only CI knows. This holds the same for one
+// feature in the suite itself: 0.92.77 went out without the task tools, so a tree that has them must
+// carry a later number, and its CHANGELOG must name them under a number and not under Unreleased.
+test('the task tools ship under a version later than 0.92.77, the last one without them', () => {
+  const text = (name: string): string => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8')
+  const sections = text('CHANGELOG.md').split(/^(?=## )/m).filter((section) => section.includes('`prepare_task`'))
+  const heading = sections.at(-1)?.split('\n')[0] ?? 'no section'
+  const first = changelogHeadVersion(heading)
+  assert.ok(isAdvance(first, '0.92.77'), `the CHANGELOG first names prepare_task under "${heading}"`)
+  const pkg = JSON.parse(text('package.json')).version
+  assert.ok(pkg === first || isAdvance(pkg, first), `package.json is ${pkg}, and the task tools came with ${first}`)
+})
+
 test('passes when the version advances and both manifests agree', () => {
   const r = decideVersionBump({
     headPkg: '0.38.6',

@@ -16,6 +16,7 @@
  *
  * Run: npx tsx --test test/agent-tasks.test.ts
  */
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -774,6 +775,12 @@ test('the words say where the advice and the next step go', () => {
     assert.equal(reasoning.description, 'Why you advise this and what you checked. Needed with a question. Markdown.', decl.name)
   }
   for (const told of [TASKS_INSTRUCTIONS, TASKS_FALLBACK_BULLET]) assert.ok(told.includes('with your advice and what you will do on a yes'), told)
+})
+
+test('the README says prepare_task can carry an own start, and only where the server takes one', () => {
+  const row = readFileSync('README.md', 'utf8').split('\n').find((line) => line.startsWith('| `prepare_task` |')) ?? ''
+  assert.match(row, /`selfStarted`/)
+  assert.match(row, /`agentTasksSelfStarted: true`/)
 })
 
 test('advice that is missing is the server\'s to refuse, in its own sentence', async (t) => {
