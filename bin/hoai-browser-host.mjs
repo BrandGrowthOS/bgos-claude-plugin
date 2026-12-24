@@ -2322,7 +2322,7 @@ export class BrowserPool {
           // Restore shared-login restrictions before sign-ins or the first tool.
           try {
             await this.afterStart?.(engine, slot, ctx)
-            if (person && engine.sharedLogin) recordPersonRuntime(person, engine)
+            if (person && engine.sharedLogin) await recordPersonRuntime(person, engine)
           } catch {
             try { await engine.stop() } catch { slot.stopError = true }
             throw new HostError('browser_cleanup_failed', 'This browser could not be cleaned before use, so it was closed. Try again in a moment.')
@@ -2618,7 +2618,7 @@ export async function runPersonVaultFill({ pairing, agentRoot, assistantId, acti
       try {
         rememberPersonLogin({ agentRoot, assistantId, userId: actingUserId, name: values.username ?? '', password: values.password })
         if (engine) engine.sharedLogin = true
-        recordPersonRuntime({ agentRoot, assistantId, userId: actingUserId }, engine)
+        await recordPersonRuntime({ agentRoot, assistantId, userId: actingUserId }, engine)
         if (values.username) engine?.coverName?.(values.username)
       } catch {
         return { filled: false, reason: 'vault_name_unrecorded' }
@@ -2662,10 +2662,13 @@ export async function runPersonVaultFill({ pairing, agentRoot, assistantId, acti
 // The browser can survive a host crash. Bind its disposable folder to this
 // person before a shared fill and on every reopen. A later host must account
 // for that browser before either reusing or retiring the profile.
-function recordPersonRuntime(target, engine) {
+async function recordPersonRuntime(target, engine) {
   if (!(engine instanceof ChromiumEngine)) return
   const pid = engine._child?.pid, dir = engine._runtimeDir
   if (!Number.isSafeInteger(pid) || pid <= 1 || !dir) throw new Error('Browser unavailable')
+  // The name the browser RUNS under, not the file it was started from: Linux
+  // installs google-chrome as a script, and the browser it becomes is `chrome`.
+  const executable = await processName(pid) || basename(engine._executable)
   const file = personNamesPath(target) + '.runtime'
   const marker = join(dir, '.hoai-runtime')
   if (!existsSync(marker)) writeFileSync(marker, randomUUID(), { mode: 0o600, flag: 'wx' })
@@ -2674,23 +2677,35 @@ function recordPersonRuntime(target, engine) {
   // `at`: a process that started later has the number, not this browser.
   const boot = readBootClock()
   const at = { startedAtMs: Date.now(), ...(boot ? { boot } : {}) }
-  writeFileSync(temp, JSON.stringify({ pid, dir, nonce, executable: basename(engine._executable), at }), { mode: 0o600 })
+  writeFileSync(temp, JSON.stringify({ pid, dir, nonce, executable, at }), { mode: 0o600 })
   renameSync(temp, file)
   engine._runtimeRecord = file
 }
 
-/** The name of a running process, or '' when it cannot be read (always on Windows). */
+/**
+ * The name of a running process, or '' when it cannot be read (always on Windows).
+ * ps marks one that has ended but is not collected yet: `chrome <defunct>`, or the mark alone.
+ */
 function processName(pid) {
   if (process.platform === 'win32') return Promise.resolve('')
   return new Promise(resolve => execFile('ps', ['-p', String(pid), '-o', 'comm='],
-    { timeout: 2000 }, (err, out) => resolve(err ? '' : basename(out.trim()))))
+    { timeout: 2000 }, (err, out) => resolve(err ? '' : basename(out.trim().replace(/\s*<defunct>$/, '')))))
+}
+
+/** The process Chrome's own lock in this folder names (`<hostname>-<pid>`), or null without a lock. */
+function lockHolder(dir) {
+  try { return readlinkSync(join(dir, 'SingletonLock')) } catch (err) {
+    if (err?.code === 'ENOENT') return null
+    throw err
+  }
 }
 
 /**
  * By its name, could the process that has the recorded number be that browser?
  * Not asked on Windows, which keeps the folder of a running Chrome and refuses
- * the removal of its lock file (runtimeDirBusy). A Linux Chrome started by a
- * wrapper has another name than the file recorded, so any browser's name counts there.
+ * the removal of its lock file (runtimeDirBusy). When its running name could not
+ * be read, the record holds the name of the file it was started from, which on
+ * Linux can be a wrapper's, so any browser's name counts there.
  */
 async function mayBeBrowser(pid, executable) {
   if (process.platform === 'win32') return false
@@ -2729,10 +2744,17 @@ async function clearPersonRuntime(target, reopening = false) {
         readFileSync(join(dir, '.hoai-runtime'), 'utf8') !== nonce) failed()
     if (alive(pid)) {
       if (reopening && owner.pid !== process.pid && pidAlive(owner.pid)) failed()
-      // Nothing is killed without the profile lock and the browser name.
-      if (process.platform === 'win32' || readlinkSync(join(dir, 'SingletonLock')) !== hostname() + '-' + pid) failed()
-      if (await processName(pid) !== executable) failed()
-      killChromeProcess(pid, 'SIGKILL')
+      // Nothing is killed without the profile lock and the browser name. A
+      // browser whose host died also closes by itself, and gives up its lock and
+      // then its name on the way out: that one is only waited for, as is every
+      // browser on Windows, where neither can be read.
+      const lock = process.platform === 'win32' ? null : lockHolder(dir)
+      if (lock !== null) {
+        if (lock !== hostname() + '-' + pid) failed()
+        const name = await processName(pid)
+        if (name && name !== executable) failed()
+        if (name) killChromeProcess(pid, 'SIGKILL')
+      }
       const deadline = Date.now() + BROWSER_KILL_WAIT_MS
       while (pidAlive(pid) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25))
     }

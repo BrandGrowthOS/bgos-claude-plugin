@@ -454,11 +454,39 @@ test('after a crash, a number that a newer program has is not the browser, and t
   assert.deepEqual([existsSync(record.dir), existsSync(profileOf(r.agentRoot)), running(other)], [false, false, true])
 })
 
-test('removal after an interrupted host verifies that its browser and runtime folder are gone',{ skip, timeout: 60000 }, async t => {
+test('a recorded browser that is closing by itself is waited for, and one that never closes is left alone', { skip: skip || (process.platform === 'win32' && 'posix only'), timeout: 60000 }, async t => {
+  const r = await rig(t, WELCOME)
+  assert.deepEqual(await r.fill(await r.open()), { filled: true })
+  const record = readRecord(r.agentRoot)
+  await r.pool.release(CTX)
+  mkdirSync(record.dir, { mode: 0o700 })
+  t.after(() => rmSync(record.dir, { recursive: true, force: true }))
+  writeFileSync(join(record.dir, '.hoai-runtime'), record.nonce)
+  // A browser on its way out has given up its lock, and its process is still there for a moment.
+  const plant = (pid: number) => writeFileSync(recordPath(r.agentRoot), JSON.stringify({ ...record, pid, executable: 'sleep' }), { mode: 0o600 })
+
+  const stays = anotherProgram(t)
+  plant(stays)
+  assert.equal(await r.revoke(), false, 'without its lock nothing proves that it is ours to end')
+  assert.deepEqual([existsSync(record.dir), running(stays)], [true, true])
+
+  const closing = spawn('sleep', ['1'], { stdio: 'ignore' })
+  plant(closing.pid!)
+  assert.equal(await r.revoke(), true)
+  assert.deepEqual([running(closing.pid!), existsSync(record.dir), existsSync(profileOf(r.agentRoot))], [false, false, false])
+})
+
+for (const wrapped of [false, true]) test('removal after an interrupted host verifies that its browser and runtime folder are gone' + (wrapped ? ', browser started by a wrapper' : ''), { skip: skip || (wrapped && process.platform === 'win32' && 'posix only'), timeout: 60000 }, async t => {
   const r = await rig(t, (req, res) => res.end(html(req.method === 'POST' ? '<p>Welcome</p>' : FORM)) as any)
   assert.deepEqual(await r.fill(await r.open()), { filled: true })
   await r.pool.release(CTX)
-  const child = fork(join(import.meta.dirname, 'helpers', 'shared-browser-process.mjs'), [r.agentRoot, JSON.stringify(CTX), chrome.path!], { execArgv: [] })
+  let executable = chrome.path!
+  if (wrapped) {
+    // As Linux installs Chrome: google-chrome is a script, and the browser it becomes has another name.
+    executable = join(r.agentRoot, 'google-chrome')
+    writeFileSync(executable, `#!/bin/sh\nexec '${chrome.path!}' "$@"\n`, { mode: 0o755 })
+  }
+  const child = fork(join(import.meta.dirname, 'helpers', 'shared-browser-process.mjs'), [r.agentRoot, JSON.stringify(CTX), executable], { execArgv: [] })
   t.after(() => { if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL') })
   const [{ pid, dir }] = await once(child, 'message')
   const alive = () => { try { process.kill(pid, 0); return true } catch { return false } }
@@ -467,6 +495,8 @@ test('removal after an interrupted host verifies that its browser and runtime fo
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
   })
   assert.ok(alive() && existsSync(dir))
+  // A browser closes by itself once its host is gone. Held here, so the removal always meets a running one and must end it.
+  if (process.platform !== 'win32') process.kill(pid, 'SIGSTOP')
   const exit = once(child, 'exit')
   child.kill('SIGKILL')
   await exit
