@@ -900,6 +900,32 @@ test('the second stop is refused again before its restart is due: the login of T
   }
 })
 
+test('the Helper never looked while the agent worked between its two stops: the turn in the transcript says so, and the second stop is told once', async () => {
+  const w = world(['912'], { over: { tmuxPath: null }, restart: () => ({ ok: false, back: false, message: 'launchctl timed out' }) })
+  let login = 'B'
+  w.ctx.readAccount = Object.assign(() => ({ ok: true, token: seatToken(login), readAt: w.now() }), { before: (_input: unknown, atMs: number) => ({ readAt: atMs - MIN, account: seatToken(login) }) })
+  await w.pass()
+  w.set(w.now() + 5 * MIN)
+  await w.pass()
+  assert.equal(w.restarts.length, 1)
+  login = 'A'
+  const stopAt = w.now() + 10 * MIN
+  write(w.fs, '912', stopAt, turn(stopAt - 5 * MIN), limitRecord(stopAt))
+  w.set(stopAt + MIN)
+  assert.equal((await w.pass())['912'].outcome, 'limited')
+  login = 'B'
+  const told: string[] = []
+  for (let at = 2 * MIN; at <= 3 * HOUR; at += 5 * MIN) {
+    w.set(stopAt + at)
+    if (at > HOUR && (at - 2 * MIN) % (30 * MIN) === 0) write(w.fs, '912', w.now() - MIN, limitRecord(w.now() - MIN))
+    await w.pass()
+    const { key, limitAt } = w.notice('912')!
+    if (told.at(-1) !== key) told.push(key)
+    assert.equal(limitAt, iso(stopAt))
+  }
+  assert.equal(told.length, 1)
+})
+
 test('the turn that ended the first stop left the transcript tail before the second refusal: the Helper saw it work, so that is still a second stop', async () => {
   for (const own of [false, true]) {
     const w = world(['912'], { over: { tmuxPath: null }, restart: () => ({ ok: false, back: false, message: 'launchctl timed out' }) })
