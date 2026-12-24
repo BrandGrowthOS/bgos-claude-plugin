@@ -2,7 +2,7 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.92.84
+## 0.92.88
 
 Where HOAI gives each person a private session, that session reads its messages directly from the server, including messages the owner forwards. If HOAI cannot confirm whether sharing is on, the agent saves only the chat number, where to resume reading, and whether sharing was last on. After ten minutes it tells both people once. Other chats can continue.
 
@@ -13,6 +13,24 @@ When sharing turns off, the agent reads ordinary messages again in order. Privat
 To let someone use a login you share, run `hoai vault-host` on the agent's computer and confirm your account. You can require approval each time. The agent can submit the login and report what the page returned. A successful page load alone cannot prove that the person is signed in.
 
 After the first shared fill, that person's browser masks both the user name and password in text, even after reopening. It blocks screenshots, live pictures, downloads and file output. When the host learns that access ended or shrank, it checks that the browser has stopped and removes its files, even after an interrupted shutdown. This removes other sign-ins in the same browser too.
+
+## 0.92.85
+
+Changing a computer's default Claude account no longer moves the agents that are already there. An agent nobody had given its own account read the default at every start, so after a change it moved to the new account at its next update, crash or reboot, and nothing said so. Now an agent keeps the account it last started on, and only an agent that starts for the first time takes the new default.
+
+The Helper writes that account down for each agent within about a minute of this update, and again when a default changes. An agent that has not restarted since the update is kept too, and so is one that still uses the old shared credentials file or one started with `BGOS_CREDENTIALS_PATH`. If the account an agent was kept on is gone, the agent starts on the computer's own sign in instead of refusing to start. An agent you connect again counts as new until it starts. An account you chose for one agent works as before.
+
+A default change is refused, and the old default stays, when the agents on a computer cannot be listed, or when one that is running now cannot be read, so the Helper cannot tell which account to keep it on. For an agent that cannot be read, the reason now says so and asks you to restart your agents on that computer. Once that agent can be read again, the change goes through. An agent run by a launcher of your own (`BGOS_SUPERVISOR_KIND=launcher`) never takes the default, so it does not hold up a change.
+
+When you connect the computer itself again, its agents keep their accounts too: the first change you make after that, or restoring your saved accounts, writes them down again from each agent's last start. An account you had chosen for one agent then becomes the account it is kept on. Between connecting the computer and that first change, an agent that restarts uses its own sign in, as today.
+
+Three cases need one restart of the agent on this version first:
+
+- An agent that has not restarted since this update refuses to start if the account it was kept on is gone. Its older launcher does not know such a note. Once it runs the new version it starts normally.
+- An agent that uses a Claude folder of its own through a link (or whose settings file there is a link) follows the default as before until it has restarted. Its older launcher would refuse to start on the note.
+- An agent started with `BGOS_CREDENTIALS_PATH` follows the default as before until it has restarted. Its older launcher does not write down which file it was given.
+
+The Helper's report now says `keepsAgents`, so the app can tell which computers keep their agents. The report also lists the agent an old shared credentials file names and the agents started with `BGOS_CREDENTIALS_PATH`, running or not, as it already did for every other agent with a pairing on the computer.
 
 ## 0.92.77
 
