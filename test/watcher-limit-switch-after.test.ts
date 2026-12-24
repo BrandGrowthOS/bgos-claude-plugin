@@ -81,8 +81,9 @@ type Platform = 'win32' | 'linux' | 'darwin'
  * first read since the limit, then the ones a test asks for. `logins`: which account a status read finds, by time.
  * `calmFile` and `file`: `.claude.json` before the limit and since (null: none). `request`: the line of the refused
  * request (null: Claude Code wrote none). `configDir`: an agent with a Claude folder of its own.
+ * `restart`: the Helper may restart the agent, and it comes back; 'fails': no restart goes out, the old session stays.
  */
-function night(o: { platform?: Platform; logins?: Array<[number, Name]>; calmFile?: string | null; file?: string | null; request?: string | null; screen?: string; configDir?: string; restart?: boolean; onEnter?: (nowMs: number) => string | null } = {}) {
+function night(o: { platform?: Platform; logins?: Array<[number, Name]>; calmFile?: string | null; file?: string | null; request?: string | null; screen?: string; configDir?: string; restart?: boolean | 'fails'; onEnter?: (nowMs: number) => string | null } = {}) {
   const platform = o.platform ?? 'win32'
   const win = platform === 'win32'
   const sep = win ? '\\' : '/'
@@ -165,6 +166,7 @@ function night(o: { platform?: Platform; logins?: Array<[number, Name]>; calmFil
     ...(o.restart ? {
       restart: async () => {
         restarts.push(nowMs)
+        if (o.restart === 'fails') return { how: 'failed', message: 'no', restartedAtMs: null, ok: false, back: false }
         append(turnLine(nowMs + SEC))
         return { how: 'marker', message: 'ok', restartedAtMs: nowMs, ok: true, back: true }
       },
@@ -393,6 +395,28 @@ test('a screen that must not be pressed gets no key where the Helper may restart
   const safe = night({ restart: true })
   assert.equal((await safe.look()).outcome, 'freed')
   assert.deepEqual([safe.entered(), safe.restarts.length], [1, 0], 'the one Enter comes first')
+})
+
+test('a restart that failed keeps the account this proof found: refused again at the same reset it is still that stop, whatever the reads around that refusal say', async () => {
+  const credits = pointerOn('3. Upgrade').replace('3. Upgrade your plan', '3. Add funds to continue with usage credits')
+  const w = night({ screen: credits, restart: 'fails' })
+  assert.equal((await w.look()).outcome, 'cannot_press')
+  assert.deepEqual([w.restarts.length, w.record().limitRestart.stop], [1, { at: iso(LIMIT_AT), account: tokenOf('A') }])
+  // The next refusal is a new limit time, and the login was read as B on both sides of it.
+  const again = w.now() + 10 * MIN
+  await looks(w, 9 * MIN)
+  w.append(`${requestLine(again - SEC, 'A')}\n${limitLine(again)}`)
+  await looks(w, 45 * MIN)
+  assert.equal(w.record().limitAccount.token, tokenOf('B'), 'the reads around that refusal name B')
+  assert.equal(w.restarts.length, 2, 'tried again half an hour later')
+  assert.ok(w.restarts[1]! - w.restarts[0]! >= 30 * MIN)
+  assert.equal(w.entered(), 0)
+  // Signed in to the limited account again: no proof any more, so no third try, and no key on a screen that is safe now.
+  w.signIn('A')
+  w.show(PICKER)
+  await w.look(w.now() + 3 * MIN) // starts a read of the login now, and the last one is too old to answer for it
+  assert.equal((await looks(w, 2 * HOUR)).outcome, 'limited')
+  assert.deepEqual([w.restarts.length, w.entered()], [2, 0])
 })
 
 // -- the pure rules -----------------------------------------------------------------------------------------------
